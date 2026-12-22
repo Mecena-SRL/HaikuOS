@@ -14,6 +14,7 @@
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
+| Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
 | Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer. `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
@@ -47,6 +48,7 @@
 - **Collegare e staccare.** Una scheda staccata non ferma i suoni: vanno su quella che resta, e quando torna ci tornano. Le note rimaste giù si spengono.
 - **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra corregge di continuo (`Engine::monitor`).
 - **Riduzione a 16 bit** con rumore triangolare, solo quando ci sono bit da perdere.
+- **Chi calcola il suono da sé ha un core suo** (`Cosa::Fonte`, per Diapason): un core lascia le app (`cpumk::lend`), riempie il tubo da 40 ms e dorme; l'interrupt del suono lo sveglia quando il tubo è a metà, quindi il passo lo dà la scheda. Il disegno può fermarsi quanto vuole. Con un processore solo, o finché non se ne libera uno, il suono si calcola nel giro della finestra. In pausa il core torna alle app.
 - **Quote** (`Engine::grant`): quanti suoni e quanta memoria per app, decisi dal monolite.
 
 ## 3. Regole per un driver
@@ -84,6 +86,7 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
+| Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
@@ -110,7 +113,7 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 - **Per ascoltarli senza avviare niente:** `cargo run --release --example effetti -- entra.wav esce.wav "compressore soglia=-30" "riverbero tipo=1 mix=0.3"` dentro `prisma/`; senza argomenti elenca effetti e comandi.
 - **Dentro un mixer** (`audio::mix`): `fx::ready("compressore", 48_000.0, bpm, 1.0, &[("soglia", -20.0)])` è già un `dsp::Effect`. Montati gli effetti si chiama `Mixer::align()`: mette in pari le tracce i cui effetti guardano avanti e dice di quanto arriva tardi il mix. Chi tace da un pezzo non viene calcolato.
 - **Girare mentre suona:** `knobs()` dice i valori di un effetto, `turn(&altri)` li cambia scivolando in 20 ms, senza scrocchi e senza chiedere memoria; le code restano. Le scelte che cambiano il giro del suono (`gear` in `Info`: il tipo di riverbero, la testata dell'ampli) non si girano: l'effetto si sostituisce.
-- **Un brano che suona non si rimonta:** `suite::diapason::Engine::update(&brano, dal_vivo, &mut banca)` trova che cosa è cambiato e prepara solo quello (`Change`); chi suona (`Deck`, in `deck.rs`) scambia i pezzi fra un blocco e l'altro, abbassando per 3 ms solo le tracce a cui cambiano le note, lo strumento o il giro degli effetti. Solo un altro tempo o un'altra metrica rimontano tutto. Chi arriva a metà di una nota tenuta la sente.
+- **Un brano che suona non si rimonta:** `suite::diapason::Engine::update(&brano, dal_vivo, &mut banca)` trova che cosa è cambiato e prepara solo quello (`Change`); chi suona (`Deck`, in `deck.rs`) scambia i pezzi fra un blocco e l'altro, abbassando per 3 ms solo le tracce a cui cambiano le note, lo strumento o il giro degli effetti. Solo un altro tempo o un'altra metrica rimontano tutto. `Engine::split` divide il motore: `Remote` resta alla finestra e manda le modifiche, `Stage` va al core che suona e rimanda indietro che cosa c'è in ogni pezzo (tick, livelli) e la memoria da buttare: non ne chiede e non ne libera. Chi arriva a metà di una nota tenuta la sente.
 - **Chi li usa:** Diapason (tracce, mandate, master: `suite/src/diapason/plugin.rs` traduce i comandi di prima, brani e preset vecchi si aprono), Moviola (bus e master), Musica (il limitatore dei brani d'esempio).
 - **Un effetto nuovo** è un file con la sua `Info` e il tratto `Core`, più una riga in `EFFECTS`; le prove comuni (`prisma/tests/fx.rs`) lo prendono da sole.
 

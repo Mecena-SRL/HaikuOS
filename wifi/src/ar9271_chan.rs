@@ -25,26 +25,29 @@ pub fn chan(ch: u8) -> Chan {
 
 /// Porta la radio sul canale `c` e riapre la ricezione con `filter`; `bss` = rete associata
 /// (BSSID, AID) da riscrivere dopo il reset.
-pub fn set<R: Regs>(r: &mut R, info: &Info, c: Chan, filter: u32, bss: Option<([u8; 6], u16)>) -> Result<(), HwError> {
-    let cmd = |r: &mut R, id, body: &[u8]| r.wmi(id, body).ok_or(HwError::Io);
-    cmd(r, WMI_DISABLE_INTR, &[])?;
-    cmd(r, WMI_DRAIN_TXQ_ALL, &[])?;
-    cmd(r, WMI_STOP_RECV, &[])?;
-    let s = reset::start(r, info, c, false)?;
-    reset::tune(r, info, c, s)?;
+pub async fn set<R: Regs>(r: &mut R, info: &Info, c: Chan, filter: u32, bss: Option<([u8; 6], u16)>) -> Result<(), HwError> {
+    cmd(r, WMI_DISABLE_INTR, &[]).await?;
+    cmd(r, WMI_DRAIN_TXQ_ALL, &[]).await?;
+    cmd(r, WMI_STOP_RECV, &[]).await?;
+    let s = reset::start(r, info, c, false).await?;
+    reset::tune(r, info, c, s).await?;
     if let Some((b, aid)) = bss {
-        pcu::associd(r, b, aid)?;
+        pcu::associd(r, b, aid).await?;
     }
-    cmd(r, rx::WMI_START_RECV, &[])?;
-    rx::start(r, filter)?;
-    cmd(r, rx::WMI_SET_MODE, &rx::MODE_11NG)?;
-    cmd(r, WMI_ENABLE_INTR, &[])
+    cmd(r, rx::WMI_START_RECV, &[]).await?;
+    rx::start(r, filter).await?;
+    cmd(r, rx::WMI_SET_MODE, &rx::MODE_11NG).await?;
+    cmd(r, WMI_ENABLE_INTR, &[]).await
 }
 
 /// Associati: BSSID e AID nel MAC (`ath9k_htc_set_bssid`), filtro da stazione con i soli
 /// beacon della nostra rete (`ath9k_hw_setrxfilter` senza errori PHY).
-pub fn join<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
-    pcu::associd(r, bssid, aid)?;
-    r.write(&[(0x803c, rx::FILTER_STA), (0x810c, 0)]).ok_or(HwError::Io)?;
-    reset::rmw(r, 0x0034, 0, 0x10) // AR_RXCFG_ZLFDMA spento
+pub async fn join<R: Regs>(r: &mut R, bssid: [u8; 6], aid: u16) -> Result<(), HwError> {
+    pcu::associd(r, bssid, aid).await?;
+    r.write(&[(0x803c, rx::FILTER_STA), (0x810c, 0)]).await.ok_or(HwError::Io)?;
+    reset::rmw(r, 0x0034, 0, 0x10).await // AR_RXCFG_ZLFDMA spento
+}
+
+async fn cmd<R: Regs>(r: &mut R, id: u16, body: &[u8]) -> Result<(), HwError> {
+    r.wmi(id, body).await.ok_or(HwError::Io)
 }

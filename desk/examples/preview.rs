@@ -1198,6 +1198,59 @@ fn main() {
         d.settle();
         snap(&mut d, &dir, "pallino_dopo");
     }
+    if want("regia") {
+        // Chi presenta: le note sotto la diapositiva, la vista sua, e l'altro schermo.
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let id = d.open(AppKind::Scena, None);
+        if d.w >= 840 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, d.h - 135));
+        }
+        if d.h < 400 {
+            d.menu_action(1320);
+            d.key(Key::PgUp, Mods::NONE);
+            d.key(Key::Tab, Mods::NONE);
+        }
+        let deck: [(&str, &[&str], &str); 4] = [
+            ("L'archivio", &["Ottanta bobine, una città"], "Salutare, dire chi siamo e quanto dura: venti minuti."),
+            ("Che cosa c'è dentro", &["Quaranta ore di pellicola", "Le voci di dodici persone", "Una mappa disegnata a mano"], "Dire delle ottanta bobine, mostrare la scatola.\nFar passare la foto di via Roma: è la stessa di adesso, senza le macchine.\nSe chiedono dei costi, rimandare alla fine."),
+            ("Come lo salviamo", &["Pulire", "Leggere", "Mettere via"], "Tre passi soli. Contarli con le dita."),
+            ("Grazie", &[], ""),
+        ];
+        for (k, (t, b, n)) in deck.iter().enumerate() {
+            if k > 0 { d.key(Key::Char('m'), ctrl); }
+            type_in(&mut d, t);
+            for l in b.iter() {
+                d.key(Key::Enter, Mods::NONE);
+                type_in(&mut d, l);
+            }
+            d.settle();
+            d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+            if b.is_empty() { d.key(Key::Tab, Mods::NONE); }
+            d.key(Key::Tab, Mods::NONE);
+            for (i, l) in n.split('\n').enumerate() {
+                if i > 0 { d.key(Key::Enter, Mods::NONE); }
+                type_in(&mut d, l);
+            }
+        }
+        d.key(Key::PgUp, Mods::NONE);
+        d.key(Key::PgUp, Mods::NONE);
+        shot(&mut d, &dir, "regia1");
+        d.key(Key::F(5), Mods { alt: true, ..Mods::NONE });
+        d.settle();
+        d.tick(d.now + 402_000);
+        shot(&mut d, &dir, "regia2");
+        d.key(Key::End, Mods::NONE);
+        shot(&mut d, &dir, "regia3");
+        d.key(Key::Esc, Mods::NONE);
+        let (w, h) = (d.w, d.w * 9 / 16);
+        d.set_altro(Some((w, h)));
+        let mut px = vec![0; (w * h) as usize];
+        d.key(Key::F(5), Mods { shift: true, ..Mods::NONE });
+        d.settle();
+        assert!(d.altro(&mut px) && !d.altro(&mut px));
+        png::write(&format!("{dir}/regia4_{}x{}.png", d.dw, d.dh), w as usize, h as usize, &px);
+    }
     if want("scena") {
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -1727,6 +1780,21 @@ fn main() {
             }
         }
         haiku_desk::suono::set_apri(|_| Some(Box::new(Scheda(0))));
+        // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
+        use haiku_desk::apps::diapason::suoni::{set_disco, Disco};
+        fn tar() -> Option<std::fs::File> {
+            std::fs::File::open(std::env::var("STRUMENTI").ok()?).ok()
+        }
+        static DISCO: Disco = Disco {
+            lungo: || Some(tar().map_or(0, |f| f.metadata().unwrap().len())),
+            leggi: |at, n| {
+                let mut b = vec![0; n];
+                std::os::unix::fs::FileExt::read_exact_at(&tar()?, &mut b, at).ok()?;
+                Some(b)
+            },
+            scrivi: |_, _| false,
+        };
+        set_disco(&DISCO);
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();
@@ -2544,7 +2612,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -2599,13 +2667,22 @@ fn main() {
             let id = d.open(AppKind::Disks, None);
             warm(&mut d);
             dclick(&mut d, id, POOL);
-            for _ in 0..2 {
-                d.key(Key::Down, Mods::NONE);
+            for k in [Key::Down, Key::Down, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
             }
-            d.key(Key::End, Mods::NONE);
             shot(&mut d, &dir, "dischi_spazio_volume");
             dclick(&mut d, id, haiku_desk::apps::dischi::LIMS);
             shot(&mut d, &dir, "dischi_spazio");
+            dclick(&mut d, id, haiku_desk::apps::dischi::D_NO);
+            // «Documenti» distingue ancora.
+            warm(&mut d);
+            for k in [Key::Up, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
+            }
+            dclick(&mut d, id, haiku_desk::apps::dischi::NAMES);
+            shot(&mut d, &dir, "dischi_nomi");
         }
         if want("dischi_protezione") {
             // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.
@@ -3124,6 +3201,62 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "versioni_due_file");
     }
+    if want("codice") {
+        // Il margine del codice: che cosa è cambiato, le parti che si piegano, prima e dopo il passaggio.
+        let mut d = new(12);
+        let f = d.fs.search(0, "haiku.js", 1)[0];
+        d.open(AppKind::Editor, Some(f));
+        d.settle();
+        (0..7).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        d.key(Key::End, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("    console.log(parola);");
+        d.settle();
+        let a = d.wins.last().map(|w| w.frame).unwrap();
+        d.pointer(a.x + 20, a.y + 40 + 4 + 20 * 13 + 9);
+        d.settle();
+        shot(&mut d, &dir, "codice1");
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 23);
+        d.settle();
+        shot(&mut d, &dir, "codice2");
+    }
+    if want("prova") {
+        // Un programma fermo a un punto di sosta: console, valori, un'espressione provata; poi lo sbaglio.
+        let mut d = new(12);
+        let f = d.fs.search(0, "haiku.js", 1)[0];
+        let id = d.open(AppKind::Editor, Some(f));
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        (0..16).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        shot(&mut d, &dir, "prova1");
+        if let Some(r) = d.prova_zona(id, "1/versi") {
+            d.click(r.x + 12, r.cy());
+        }
+        d.key(Key::F(11), Mods::NONE);
+        if let Some(r) = d.prova_campo(id) {
+            d.click(r.cx(), r.cy());
+        }
+        for t in ["parola.length * 2", "versi.map(v => v.length)", "sillaba"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.settle();
+        shot(&mut d, &dir, "prova2");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('b'), ctrl);
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 42);
+        d.type_text("errore.qui();");
+        d.settle();
+        shot(&mut d, &dir, "prova3");
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        shot(&mut d, &dir, "prova4");
+    }
     if want("divisa") {
         // L'opera divisa: due punti dello stesso codice, due documenti di Carta, i conti accanto e uno sotto l'altro.
         use haiku_desk::fs::Kind;
@@ -3587,6 +3720,49 @@ fn main() {
         haiku_desk::vpn::importa("casa.conf", conf).unwrap();
         haiku_desk::vpn::set_tutto(true);
         shot(&mut d, &dir, "rete_vpn");
+    }
+    // Impostazioni › Rete › Wi-Fi con una radio finta: cerca, sceglie, collega.
+    if want("wifi") {
+        use haiku_desk::wifi::{Lavoro, Radio, Rete, Stato};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        /// Lavori chiesti e finiti; quello chiesto per ultimo è una ricerca (0) o un collegamento (1).
+        static FATTI: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+        static RADIO: Radio = Radio {
+            chiedi: |l| {
+                FATTI[2].store(matches!(l, Lavoro::Collega { .. }) as u32, Relaxed);
+                FATTI[0].fetch_add(1, Relaxed) + 1
+            },
+            esito: |id| {
+                let r = |nome: &str, segnale, protetta| Rete { nome: nome.into(), canale: 6, segnale, protetta, ok: true };
+                (id <= FATTI[1].load(Relaxed)).then(|| Ok(if FATTI[2].load(Relaxed) == 0 { vec![r("Casa", -41, true), r("Bar Centrale", -63, false), r("Officina", -78, true)] } else { vec![] }))
+            },
+            ricorda: |_, _| {},
+            stato: || (FATTI[2].load(Relaxed) == 1).then(|| Stato { rete: "Bar Centrale".into(), collegata: FATTI[1].load(Relaxed) == FATTI[0].load(Relaxed), smesso: false }),
+        };
+        haiku_desk::wifi::set(&RADIO);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        let st = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st(&mut d), haiku_desk::apps::settings::Pane::Network);
+        for (n, fatto, k) in [("wifi_ferma", 0, 0), ("wifi_cerca", 0, 600), ("wifi_reti", 1, 0), ("wifi_scelta", 1, 2001), ("wifi_collega", 1, 601), ("wifi_collegata", 2, 0)] {
+            FATTI[1].store(fatto, Relaxed);
+            if k > 0 {
+                d.settle();
+                d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                let r = d.frame_of(id).unwrap().inset(24);
+                let (x, y) = loop {
+                    let (x, y) = haiku_desk::apps::settings::dove(st(&mut d), k).expect(n);
+                    if r.contains(x, y) {
+                        break (x, y);
+                    }
+                    d.key(Key::Down, Mods::NONE);
+                    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                };
+                d.click(x, y);
+            }
+            shot(&mut d, &dir, n);
+        }
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

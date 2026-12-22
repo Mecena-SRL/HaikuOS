@@ -6,6 +6,8 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+mod codice;
+pub mod diff;
 pub mod draw;
 mod larghi;
 pub mod posti;
@@ -49,6 +51,8 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
 /// `K_SYS | SYS_DORME | si` si scrive nell'altra metà del foglio diviso (`si` 1), o di nuovo qui: senza cursore;
+/// `K_SYS | SYS_CODICE | SIGILLATO` il documento è stato sigillato: i cambiamenti si contano da qui; con `FERMO | r`
+/// il programma si è fermato alla riga `r` (da 1; 0 = non è più fermo), con `ERRORE | r` lì c'è un errore;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
 /// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
@@ -62,6 +66,10 @@ pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
 pub const SYS_DORME: u32 = SYS_CERCA | 2;
 pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
+pub const SYS_CODICE: u32 = 1 << 29 | SYS_RIGA;
+pub const SIGILLATO: u32 = 1 << 20;
+pub const FERMO: u32 = 2 << 20;
+pub const ERRORE: u32 = 3 << 20;
 pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
@@ -315,6 +323,18 @@ pub struct Testo<S: Side = ()> {
     pub sbaglio: Option<([i32; 4], rivedi::Nota)>,
     /// Dove sta il cursore nell'ultimo disegno.
     punto: [i32; 2],
+    /// Le parti piegate (`codice`): la prima riga, che resta, e quante ne nasconde.
+    pub pieghe: Vec<(usize, usize)>,
+    capsule: Vec<([i32; 4], usize)>,
+    /// Un programma che si esegue (`programma`): le righe dove si ferma, quella dov'è fermo adesso (o dove ha
+    /// sbagliato) e quante volte la persona lo ha fatto partire.
+    pub js: bool,
+    pub soste: Vec<usize>,
+    pub fermo: Option<(usize, bool)>,
+    pub esegui: u8,
+    /// Com'era il testo aperto o sigillato, e i pezzi cambiati in una versione del testo.
+    base: Option<String>,
+    cambi: (u32, Vec<diff::Pezzo>),
 }
 
 /// Le pagine della barra laterale di chi scrive.
@@ -397,6 +417,14 @@ impl<S: Side> Testo<S> {
             parentesi: (u32::MAX, None),
             sbaglio: None,
             punto: [0; 2],
+            pieghe: Vec::new(),
+            capsule: Vec::new(),
+            js: name.rsplit_once('.').is_some_and(|e| ["js", "mjs"].iter().any(|x| e.1.eq_ignore_ascii_case(x))),
+            soste: Vec::new(),
+            fermo: None,
+            esegui: 0,
+            base: None,
+            cambi: (u32::MAX, Vec::new()),
         }
     }
 
@@ -455,6 +483,8 @@ impl<S: Side> Testo<S> {
         self.lines[a.row].push_str(parts.next().unwrap_or(""));
         let new: Vec<String> = parts.map(String::from).collect();
         let r = a.row + new.len();
+        self.sposta_pieghe(a, b, new.len() + 1);
+        self.sposta_soste(a, b, new.len() + 1);
         self.lines.splice(a.row + 1..a.row + 1, new);
         self.lines[r].push_str(&tail);
         self.ver = self.ver.wrapping_add(1);
@@ -725,7 +755,8 @@ impl<S: Side> Testo<S> {
         if s + 1 < self.breaks(r).len() {
             Some((r, s + 1))
         } else {
-            (r + 1 < self.lines.len()).then_some((r + 1, 0))
+            let g = self.giu(r + 1);
+            (g < self.lines.len()).then_some((g, 0))
         }
     }
 
@@ -733,7 +764,7 @@ impl<S: Side> Testo<S> {
         if s > 0 {
             Some((r, s - 1))
         } else {
-            (r > 0).then(|| (r - 1, self.breaks(r - 1).len() - 1))
+            r.checked_sub(1).map(|p| self.su(p)).map(|p| (p, self.breaks(p).len() - 1))
         }
     }
 
@@ -774,7 +805,7 @@ impl<S: Side> Testo<S> {
             return 0;
         }
         let d = (self.lines.len().ilog10() as i32 + 1).max(2);
-        (d + 2) * self.m.adv64 / 64
+        (d + 2 + self.ha_parti() as i32) * self.m.adv64 / 64
     }
 
     /// Dove comincia il foglio, dopo la barra laterale.
@@ -861,12 +892,13 @@ impl<S: Side> Testo<S> {
 
     /// Prima riga visibile valida dopo modifiche e cambi di misura.
     fn clamp_top(&mut self) {
-        self.top.0 = self.top.0.min(self.lines.len() - 1);
+        self.top.0 = self.su(self.top.0.min(self.lines.len() - 1));
         self.top.1 = self.top.1.min(self.breaks(self.top.0).len() - 1);
     }
 
     /// Lo scorrimento segue il cursore.
     fn follow(&mut self) {
+        self.mostra(self.cur.row);
         self.clamp_top();
         let c = (self.cur.row, self.vpos(self.cur).0);
         let mut lim = c;
@@ -890,7 +922,7 @@ impl<S: Side> Testo<S> {
     pub fn resize(&mut self, m: Metrics) {
         if m != self.m {
             self.m = m;
-            self.follow();
+            self.segui();
         }
     }
 
@@ -915,12 +947,18 @@ impl<S: Side> Testo<S> {
         }
         self.focus = None;
         self.clamp_top();
-        let mut v = self.top;
+        let (mut v, mut oltre) = (self.top, false);
         for _ in 0..(y - 4 - self.riga_h()).max(0) / self.m.lh.max(1) {
             match self.next_v(v) {
                 Some(w) => v = w,
-                None => break,
+                None => {
+                    oltre = true;
+                    break;
+                }
             }
+        }
+        if !extend && !oltre && self.margine(v.0, x, y) {
+            return;
         }
         let x = ((x - self.x0()).max(0) * 64 + self.m.adv64 / 2) / self.m.adv64.max(1);
         let p = self.at_v(v, x as usize + if self.wrap { 0 } else { self.left });
@@ -1185,6 +1223,9 @@ impl<S: Side> Testo<S> {
         } else if k & K_SYS != 0 && k & SYS_DORME == SYS_DORME {
             self.dorme = k & 1 != 0;
             true
+        } else if k & (K_SYS | SYS_CODICE | SYS_CELLS) == K_SYS | SYS_CODICE {
+            self.codice(k);
+            true
         } else if k & K_SYS != 0 && k & SYS_CERCA != 0 {
             self.cerca_su(k & 1 != 0);
             true
@@ -1313,10 +1354,12 @@ impl<S: Side> Testo<S> {
             _ if ctrl && (ch == 'r' || ch == 'h') => self.open(Bar::Replace),
             _ if ctrl && ch == 'g' => self.open(Bar::Line),
             _ if ctrl && ch == 'd' => self.comment(),
+            _ if ctrl && shift && ch == 'p' => self.piega_qui(),
+            _ if ctrl && ch == 'b' && self.js => self.sosta(self.cur.row),
             K_HOME if ctrl => self.go(at(0, 0), shift),
             K_END if ctrl => self.go(self.end(), shift),
-            K_LEFT if ctrl => self.go(self.word(self.cur, false), shift),
-            K_RIGHT if ctrl => self.go(self.word(self.cur, true), shift),
+            K_LEFT if ctrl => self.go(self.in_vista(self.word(self.cur, false), false), shift),
+            K_RIGHT if ctrl => self.go(self.in_vista(self.word(self.cur, true), true), shift),
             K_PAROLA => self.erase(true, true),
             // Fino all'inizio della riga.
             K_TUTTO => match self.sel() {
@@ -1326,12 +1369,13 @@ impl<S: Side> Testo<S> {
             K_DEL if ctrl => self.erase(false, true),
             _ if ctrl => return false,
             _ if b == K_F1 + 2 => self.find(shift),
+            _ if b == K_F1 + 4 && self.js => self.esegui = self.esegui.wrapping_add(1),
             _ if b == K_F1 + 10 => self.numbers = !self.numbers,
             // Con una selezione le frecce la chiudono al suo capo.
             K_LEFT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().0, false),
             K_RIGHT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().1, false),
-            K_LEFT => self.go(self.left_of(self.cur), shift),
-            K_RIGHT => self.go(self.right_of(self.cur), shift),
+            K_LEFT => self.go(self.in_vista(self.left_of(self.cur), false), shift),
+            K_RIGHT => self.go(self.in_vista(self.right_of(self.cur), true), shift),
             K_UP => self.vmove(1, true, shift),
             K_DOWN => self.vmove(1, false, shift),
             K_PGUP => self.vmove(page, true, shift),
@@ -1404,8 +1448,25 @@ impl<S: Side> Testo<S> {
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
             14 => c('g'),
+            7 => {
+                let si = self.com_era();
+                self.follow();
+                return si.then_some(true);
+            }
             20 => K_F1 + 10,
+            22 => c('p') | K_SHIFT,
+            23 => {
+                self.piega_tutto();
+                self.follow();
+                return Some(false);
+            }
             30 => c('d'),
+            draw::ESEGUI => K_F1 + 4,
+            41 => c('b'),
+            42 => {
+                self.soste.clear();
+                return Some(false);
+            }
             31 => {
                 self.suggerisce = !self.suggerisce;
                 return Some(false);

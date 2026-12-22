@@ -1,26 +1,21 @@
 //! `brano [file.wav]`: suona «Vento di mare» su file e dice quanto pesa il motore. `brano tracce`: quanto
 //! è forte ogni traccia da sola, sezione per sezione (dB, media e punta). Con `SUONI=cartella` suonano
 //! gli strumenti registrati preparati da `suite/suoni/fai.py`.
-use suite::diapason::{render_with, vento, Bank, Sampler};
+use suite::diapason::{render_with, vento, Bank};
 
 fn main() {
-    let (mut s, mut bank) = (vento::brano(), Bank::new());
+    let (s, mut bank) = (vento::brano(), Bank::new());
     if let Ok(dir) = std::env::var("SUONI") {
-        for t in &mut s.tracks {
-            let (name, path) = (t.name.clone(), format!("{dir}/{}.sfz", t.name.to_lowercase()));
-            if std::fs::exists(&path).unwrap() {
-                t.sampler = Some(name.clone());
-                s.samplers.push(Sampler { name, path, preset: 0, root: 0, looped: false });
-            }
-        }
-        // La voce registrata non c'è: la melodia va al flauto, un'ottava sopra.
-        let v = s.tracks.iter().position(|t| t.name == "Voce").unwrap();
-        (0..s.tracks[v].regions.len()).for_each(|r| s.transpose(v, r, 12));
-        s.tracks[v].sampler = Some("Flauto".into());
-        s.samplers.push(Sampler { name: "Flauto".into(), path: format!("{dir}/flauto.sfz"), preset: 0, root: 0, looped: false });
-        let t = std::time::Instant::now();
-        bank.prepare(&s, &mut |p| std::fs::read(p).ok());
-        println!("{} strumenti registrati letti in {} ms, mancano {:?}", s.samplers.len(), t.elapsed().as_millis(), bank.missing);
+        let (t, mut read) = (std::time::Instant::now(), |p: &str| std::fs::read(format!("{dir}/{p}")).ok());
+        bank.record(&s, &mut read);
+        let n = bank.left();
+        while bank.step(&mut read).is_some() {}
+        // Più tasti e più tracce possono usare lo stesso campione: si conta una volta.
+        let mut pcm: Vec<_> = s.tracks.iter().filter_map(|t| bank.zones(t)).flat_map(|z| z.iter().map(|z| (z.pcm.data.as_ptr(), z.pcm.data.len() * 2)).collect::<Vec<_>>()).collect();
+        pcm.sort_unstable();
+        pcm.dedup();
+        let peso: usize = pcm.iter().map(|p| p.1).sum();
+        println!("{n} campioni aperti in {} ms, {} MB in memoria", t.elapsed().as_millis(), peso >> 20);
     }
     if std::env::args().nth(1).as_deref() == Some("tracce") {
         std::thread::scope(|g| (0..s.tracks.len()).for_each(|t| drop(g.spawn({

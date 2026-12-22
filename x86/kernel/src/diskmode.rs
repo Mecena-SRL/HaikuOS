@@ -95,6 +95,14 @@ impl Disks {
                         Err(e) => (format!("Spazio non cambiato: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::Names { name, nocase } => {
+                    let r = kfs::names(&name, nocase);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("«{name}» ora {} le maiuscole", if nocase { "ignora" } else { "distingue" }), false),
+                        Err(e) => (format!("Nomi non cambiati: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::KeepDisk => {
                     let r = kfs::keep_disk();
                     self.app.pool = kfs::pool_info().unwrap_or_default();

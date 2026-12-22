@@ -215,9 +215,9 @@ fn pdadc(e: &Eeprom, c: Chan, gains: usize, overlap: i32) -> ([u16; 4], [u8; 128
 }
 
 /// Potenza di trasmissione sul canale (in `ath9k_hw_reset`, fine di `ar5008_hw_process_ini`).
-pub fn set<R: Regs>(r: &mut R, e: &Eeprom, c: Chan) -> Result<(), HwError> {
+pub async fn set<R: Regs>(r: &mut R, e: &Eeprom, c: Chan) -> Result<(), HwError> {
     let minor = e.u16(4) & 0xFFF;
-    let overlap = if minor >= 2 { e.u8(76) as u32 } else { r.read(TPCRG5).ok_or(HwError::Io)? & 0xF };
+    let overlap = if minor >= 2 { e.u8(76) as u32 } else { r.read(TPCRG5).await.ok_or(HwError::Io)? & 0xF };
     // Guadagni del rilevatore scelti nell'EEPROM (al più 2, dal più alto).
     let mask = e.u8(72);
     let mut g = [0u32; 2];
@@ -228,7 +228,7 @@ pub fn set<R: Regs>(r: &mut R, e: &Eeprom, c: Chan) -> Result<(), HwError> {
             n += 1;
         }
     }
-    rmw(r, TPCRG1, ((n as u32).wrapping_sub(1) & 3) << 14 | g[0] << 16 | g[1] << 18, 0x3F_C000)?;
+    rmw(r, TPCRG1, ((n as u32).wrapping_sub(1) & 3) << 14 | g[0] << 16 | g[1] << 18, 0x3F_C000).await?;
     if e.u8(19) & 1 != 0 {
         let (bnd, val) = pdadc(e, c, n, overlap as i32);
         let mut w = [(0, 0); 33];
@@ -236,7 +236,7 @@ pub fn set<R: Regs>(r: &mut R, e: &Eeprom, c: Chan) -> Result<(), HwError> {
         for j in 0..32 {
             w[1 + j] = (PDADC + 4 * j as u32, u32::from_le_bytes(val[4 * j..4 * j + 4].try_into().unwrap()));
         }
-        r.write(&w).ok_or(HwError::Io)?;
+        r.write(&w).await.ok_or(HwError::Io)?;
     }
     // Tabella in scala: +5 dB (`AR5416_PWR_TABLE_OFFSET_DB`); a 40 MHz il PDADC chiede in più.
     let p = rates(e, c).map(|v| v.min(MAX) + 10);
@@ -259,5 +259,5 @@ pub fn set<R: Regs>(r: &mut R, e: &Eeprom, c: Chan) -> Result<(), HwError> {
         w[i] = (RATE[i], regs[i]);
     }
     w[n] = (RATE_MAX, MAX as u32);
-    r.write(&w[..=n]).ok_or(HwError::Io)
+    r.write(&w[..=n]).await.ok_or(HwError::Io)
 }

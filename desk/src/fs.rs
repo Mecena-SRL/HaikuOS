@@ -334,6 +334,7 @@ impl Fs {
         fs.add(fs.docs, "Bilancio 2026.ods", Kind::Doc, 48_210, now - 6 * 1440);
         fs.add(fs.docs, "Presentazione.odp", Kind::Doc, 1_820_000, now - 12 * 1440);
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
+        fs.add(progetti, "haiku.js", Kind::Code(HAIKU_JS.into()), HAIKU_JS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         // Appunti (docs/appunti.md): note Markdown d'esempio.
         for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE), (fs.docs, "Negozio.hbase", NEGOZIO)] {
@@ -933,6 +934,33 @@ const LEGGIMI: &str = "HaikuOS\n\nUn sistema piccolo, con confini chiari.\n\nSco
 const CONCERTI: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Comune//Concerti//IT\r\n\
 BEGIN:VEVENT\r\nUID:concerto-1@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261219T210000\r\nDTEND:20261219T230000\r\nSUMMARY:Concerto di Natale\r\nLOCATION:Duomo\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:concerto-2@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261223T180000\r\nDTEND:20261223T193000\r\nSUMMARY:Coro dei bambini\r\nLOCATION:Teatro Comunale\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Un programma da eseguire in Testo (`desk/prova.rs`).
+const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
+const versi = [
+    \"L'antico stagno\",
+    \"una rana si tuffa\",
+    \"rumore d'acqua\",
+];
+
+function nuclei(parola) {
+    const gruppi = parola.match(/[aeiou]+/gi) || [];
+    return gruppi.length;
+}
+
+function sillabe(verso) {
+    let conta = 0;
+    for (const parola of verso.split(\" \")) {
+        const n = nuclei(parola);
+        conta += n;
+    }
+    return conta;
+}
+
+const metro = versi.map(sillabe);
+console.log(\"Sillabe:\", metro);
+console.log(metro.join(\"-\") === \"5-7-5\" ? \"È un haiku\" : \"Non torna\");
+";
 
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";

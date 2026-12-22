@@ -153,6 +153,15 @@ k! {
     fn InitializeSecurityDescriptor(d: *mut [usize; 5], v: u32) -> i32 { *d = [v as usize, 0, 0, 0, 0]; 1 }
     fn SetSecurityDescriptorOwner(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[1] = s; 1 }
     fn SetSecurityDescriptorGroup(d: *mut [usize; 5], s: usize, _def: i32) -> i32 { (*d)[2] = s; 1 }
+    /// `TRUSTEE_W`: uno indicato col suo SID.
+    fn BuildTrusteeWithSidW(t: *mut [usize; 4], sid: usize) { *t = [0, 0, 0, sid]; }
+    // Di chi è un file e chi può usarlo lo sa solo il sistema.
+    fn GetNamedSecurityInfoW() -> u32 { 50 }
+    fn GetSecurityInfo() -> u32 { 50 }
+    fn GetEffectiveRightsFromAclW() -> u32 { 50 }
+    fn DuplicateToken(_t: usize, _l: i32, _o: usize) -> i32 { 0 }
+    fn AccessCheck() -> i32 { 0 }
+    fn MapGenericMask(m: *mut u32, g: *const [u32; 4]) { let g = *g; for i in 0..4 { if *m & 1 << (31 - i) != 0 { *m = *m & !(1 << (31 - i)) | g[i as usize]; } } }
     fn SetSecurityDescriptorDacl(d: *mut [usize; 5], on: i32, acl: usize, _def: i32) -> i32 { (*d)[0] |= if on != 0 { 4 << 16 } else { 0 }; (*d)[4] = acl; 1 }
 
     fn CoInitialize(_r: usize) -> i32 { 0 }

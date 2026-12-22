@@ -2,7 +2,7 @@
 //! le versioni a testo stretto (`…A`), testo, memoria, risorse, date, file `.ini`. Escono come `k_Nome`.
 use crate::time::{join, split, unix};
 use crate::*;
-use alloc::{format, vec};
+use alloc::{boxed::Box, format, vec};
 use core::ptr::{copy_nonoverlapping as copy, null, null_mut};
 
 #[link(name = "kernel32")]
@@ -15,6 +15,8 @@ extern "system" {
     fn CreateSemaphoreW(s: usize, n: i32, max: i32, name: *const u16) -> Handle;
     #[allow(clashing_extern_declarations)]
     fn CreateEventW(s: usize, manual: i32, on: i32, n: *const u16) -> Handle;
+    fn SetEvent(h: Handle) -> i32;
+    fn WaitForMultipleObjects(n: u32, v: *const Handle, all: i32, ms: u32) -> u32;
     fn GetModuleFileNameW(m: usize, o: *mut u16, n: u32) -> u32;
     fn GetEnvironmentVariableW(k: *const u16, o: *mut u16, n: u32) -> u32;
     fn GetTempPathW(n: u32, o: *mut u16) -> u32;
@@ -48,6 +50,20 @@ extern "system" {
     fn WakeByAddressSingle(a: *const AtomicU32);
     fn WakeByAddressAll(a: *const AtomicU32);
     fn HaikuMessage(id: u32, o: *mut u16, n: u32) -> u32;
+}
+
+/// Chi aspetta al posto del programma: la cosa attesa e «basta», «ho finito», chi chiamare.
+pub struct Attesa { v: [Handle; 2], fine: Handle, to: usize, arg: usize, ms: u32, how: u32 }
+unsafe extern "system" fn attendi(a: *mut Attesa) -> u32 {
+    let to: extern "system" fn(usize, u8) = core::mem::transmute((*a).to);
+    loop {
+        let r = WaitForMultipleObjects(2, (*a).v.as_ptr(), 0, (*a).ms);
+        if r != 0 && r != 258 { break; }
+        to((*a).arg, (r == 258) as u8);
+        if (*a).how & 8 != 0 { break; }
+    }
+    SetEvent((*a).fine);
+    0
 }
 
 static mut BORN: Option<u64> = None;
@@ -629,6 +645,14 @@ k! {
     fn GetSystemDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
     fn EnumSystemLocalesW(f: unsafe extern "C" fn(*const u16) -> i32, _k: u32) -> i32 { for l in [&b"00000410"[..], b"00000409"] { if f(wide(l).as_ptr()) == 0 { break; } } 1 }
     /// Con i punti delle migliaia; quante cifre dopo la virgola lo dice il programma, o due.
+    fn GetCurrencyFormatW(l: u32, f: u32, v: *const u16, _fmt: usize, o: *mut u16, n: i32) -> i32 {
+        let k = GetNumberFormatW(l, f, v, null(), core::ptr::null_mut(), 0) + 2;
+        if n == 0 { return k; }
+        if n < k { return err(122) as i32; }
+        GetNumberFormatW(l, f, v, null(), o, n);
+        copy([32, 0x20AC, 0].as_ptr(), o.add(k as usize - 3), 3);
+        k
+    }
     fn GetNumberFormatW(l: u32, _f: u32, v: *const u16, fmt: *const u32, o: *mut u16, n: i32) -> i32 {
         let s = String::from_utf16_lossy(units(v));
         let (minus, s) = s.strip_prefix('-').map_or(("", &*s), |s| ("-", s));
@@ -688,6 +712,53 @@ k! {
     // Privilegi, utenti e permessi sui file di Windows: nella sandbox non ce ne sono, e i programmi ne fanno a meno.
     fn OpenProcessToken(_p: Handle, _a: u32, o: *mut usize) -> i32 { *o = 0; err(5) as i32 }
     fn OpenThreadToken(_t: Handle, _a: u32, _s: i32, o: *mut usize) -> i32 { *o = 0; err(1008) as i32 }
+    // Nessun certificato: di chi fidarsi lo sa il sistema.
+    fn CertOpenStore() -> usize { err(2) as usize }
+    fn CertOpenSystemStoreW() -> usize { err(2) as usize }
+    fn CertCloseStore() -> i32 { 1 }
+    fn CertEnumCertificatesInStore() -> usize { 0 }
+    fn CertFindCertificateInStore() -> usize { 0 }
+    fn CertCreateCertificateContext() -> usize { err(2) as usize }
+    fn CertDuplicateCertificateContext(c: usize) -> usize { c }
+    fn CertFreeCertificateContext() -> i32 { 1 }
+    fn CertFreeCertificateChain() {}
+    fn CertGetCertificateChain() -> i32 { 0 }
+    fn CertGetCertificateContextProperty() -> i32 { 0 }
+    fn CertAddCertificateContextToStore() -> i32 { 0 }
+    fn NetShareEnum() -> u32 { 50 }
+    fn NetApiBufferFree(_p: usize) -> u32 { 0 }
+    /// Un thread aspetta e poi chiama (`how & 8`: una volta sola).
+    fn RegisterWaitForSingleObject(o: *mut *mut Attesa, h: Handle, to: usize, arg: usize, ms: u32, how: u32) -> i32 {
+        *o = Box::into_raw(Box::new(Attesa { v: [h, CreateEventW(0, 1, 0, null())], fine: CreateEventW(0, 1, 0, null()), to, arg, ms, how }));
+        CloseHandle(CreateThread(0, 1 << 16, attendi as *const () as usize, *o as usize, 0, core::ptr::null_mut()))
+    }
+    fn UnregisterWaitEx(a: *mut Attesa, done: Handle) -> i32 {
+        SetEvent((*a).v[1]);
+        if done == usize::MAX { WaitForSingleObject((*a).fine, u32::MAX); } else if done != 0 { SetEvent(done); }
+        1
+    }
+    fn UnregisterWait(a: *mut Attesa) -> i32 { SetEvent((*a).v[1]) }
+    fn GetUserGeoID(_c: i32) -> i32 { 118 }
+    /// Il paese: 4 e 5 le sue sigle, 8 il nome.
+    fn GetGeoInfoW(_g: i32, k: i32, o: *mut u16, n: i32, _l: u16) -> i32 {
+        let t = match k { 4 => "IT", 5 => "ITA", 8 => "Italia", _ => return err(87) as i32 };
+        let v: Vec<u16> = t.encode_utf16().chain([0]).collect();
+        if n > 0 { copy(v.as_ptr(), o, v.len().min(n as usize)); }
+        v.len() as i32
+    }
+    fn GetNumaHighestNodeNumber(n: *mut u32) -> i32 { *n = 0; 1 }
+    fn GetNumaNodeProcessorMaskEx(_n: u16, m: *mut [u64; 2]) -> i32 { *m = [1, 0]; 1 }
+    fn SetThreadGroupAffinity(_t: usize, _m: usize, _o: usize) -> i32 { 1 }
+    fn VirtualLock(_p: usize, _n: usize) -> i32 { 1 }
+    fn VirtualUnlock(_p: usize, _n: usize) -> i32 { 1 }
+    fn CheckRemoteDebuggerPresent(_p: usize, o: *mut i32) -> i32 { *o = 0; 1 }
+    fn WTSGetActiveConsoleSessionId() -> u32 { 1 }
+    fn WTSQuerySessionInformationW() -> i32 { 0 }
+    fn WTSFreeMemory(_p: usize) {}
+    fn GetVolumePathNamesForVolumeNameW() -> i32 { err(2) as i32 }
+    fn RegisterEventSourceW(_s: usize, _n: usize) -> usize { 1 }
+    fn DeregisterEventSource(_h: usize) -> i32 { 1 }
+    fn ReportEventW() -> i32 { 1 }
     fn GetTokenInformation(_t: usize, _c: i32, _b: usize, _n: u32, k: *mut u32) -> i32 { *k = 0; err(6) as i32 }
     fn AdjustTokenPrivileges(_t: usize, _off: i32, _n: usize, _k: u32, _p: usize, _r: usize) -> i32 { err(6) as i32 }
     fn LookupPrivilegeValueW(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }

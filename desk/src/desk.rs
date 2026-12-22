@@ -72,6 +72,8 @@ pub struct Win {
     pub doc: Option<Id>,
     /// L'altra metà, se il foglio è diviso in due.
     divisa: Option<Box<divisa::Divisa>>,
+    /// La console e i valori del programma, sotto al foglio.
+    prova: Option<Box<prova::Prova>>,
     /// La fascia sotto il titolo, se la persona l'ha tolta con la ×, e dove sono il pulsante e la ×.
     fascia: Option<crate::app::Fascia>,
     fascia_via: bool,
@@ -194,6 +196,9 @@ impl Win {
     fn campo_in(&mut self, x: i32, y: i32) -> Option<&mut ui::TextField> {
         if self.app.cerca_mut().is_some_and(|c| c.sotto(x, y)) {
             return self.app.cerca_mut();
+        }
+        if self.prova.as_ref().is_some_and(|p| p.campo.sotto(x, y)) {
+            return self.prova.as_mut().map(|p| &mut p.campo);
         }
         self.app.campi().into_iter().find(|c| c.sotto(x, y))
     }
@@ -711,6 +716,8 @@ pub struct Desk {
     /// Forma in uso (docs/forme.md), dagli ingressi o dalle Impostazioni; mai `Auto`.
     pub forma: Forma,
     pub ingressi: Ingressi,
+    /// L'altro schermo, se c'è: la misura e che cosa ci si vede già (`desk/altro.rs`).
+    altro: Option<((i32, i32), Option<(u32, u32)>)>,
 }
 
 macro_rules! ctx {
@@ -739,6 +746,7 @@ macro_rules! ctx {
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             tiene: $s.tiene,
             screen: ($s.w, $s.h),
+            altro: $s.altro.is_some(),
             has_password: $s.acc.user($s.uid).is_some_and(|u| u.has_password()),
             user: $s.acc.user($s.uid).map_or(("utente", false), |u| (u.name.as_str(), u.admin)),
             salt: $s.salt,
@@ -748,9 +756,11 @@ macro_rules! ctx {
 }
 
 // Dopo `ctx!`, che usa.
+mod altro;
 mod fogli;
 mod divisa;
 mod porta;
+mod prova;
 mod rapida;
 mod spiega;
 mod comandi;
@@ -974,6 +984,7 @@ impl Desk {
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
+            altro: None,
         }
     }
 
@@ -1363,7 +1374,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, divisa: None, prova: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2998,6 +3009,7 @@ impl Desk {
         // Le sezioni dell'isola dell'app che escono o rientrano, e il velo che scorre.
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
+        crate::wifi::tick();
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -3015,6 +3027,7 @@ impl Desk {
             }
         }
         self.divisa_tick();
+        self.prova_tick();
         self.fasce_tick(); // prima: la misura che un'app chiede è del contenuto, sotto la fascia
         for id in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
             self.ascolta(id);
@@ -3697,7 +3710,7 @@ impl Desk {
                 return Cursor::Text;
             }
             if y > f.y + self.top_h(i) && y < f.b() - self.foot_h(i) {
-                if self.sul_titolo(i, x, y) {
+                if self.sul_titolo(i, x, y) || self.sulla_prova(i, x, y) {
                     return Cursor::Arrow;
                 }
                 let m = self.meta(i);
@@ -3727,6 +3740,13 @@ impl Desk {
             return false;
         }
         let shift = self.mods.shift;
+        if let Some(p) = self.wins[i].prova.as_mut().filter(|p| p.campo.sotto(x, y)) {
+            p.campo.premi(x, y, shift, clicks);
+            self.drag = Drag::Campo { id: self.wins[i].id, x, y };
+            self.cerca_su(i, false);
+            self.prova_scrivi(i, true);
+            return true;
+        }
         let Some(c) = self.wins[i].app.campi().into_iter().find(|c| c.sotto(x, y)) else { return false };
         let (canc, fuoco) = { let v = c.vista.borrow(); (v.canc.contains(x, y), v.fuoco) };
         if !canc {
@@ -3750,7 +3770,7 @@ impl Desk {
     /// Il campo che ha il cursore nel foglio `i`: la casella del titolo o uno di `App::campi`.
     fn campo_acceso(&mut self, i: usize) -> Option<&mut ui::TextField> {
         let w = &mut self.wins[i];
-        if w.cerca { w.app.cerca_mut() } else { w.app.campi().into_iter().find(|c| c.vista.borrow().fuoco) }
+        if w.cerca { w.app.cerca_mut() } else if w.prova.as_ref().is_some_and(|p| p.scrive) { w.campo_prova() } else { w.app.campi().into_iter().find(|c| c.vista.borrow().fuoco) }
     }
 
     /// Tasti al campo acceso passando dall'app, che così si aggiorna come se si scrivesse.
@@ -3760,6 +3780,8 @@ impl Desk {
         for (k, m) in tasti {
             if titolo {
                 self.wins[i].app.cerca_key(&mut cx, k, m);
+            } else if let Some(c) = self.wins[i].campo_prova() {
+                c.key(k, m);
             } else {
                 self.wins[i].app.key(&mut cx, k, m);
             }
@@ -4549,7 +4571,7 @@ impl Desk {
                 return;
             }
             self.cerca_su(i, false);
-            if self.divisa_premi(i, x, y, clicks) {
+            if self.prova_premi(i, x, y) || self.divisa_premi(i, x, y, clicks) {
                 return self.touched(id);
             }
             {
@@ -4857,6 +4879,9 @@ impl Desk {
                 let v = vec![MenuItem::new("Personalizza la barra…", "", barra::PERSONALIZZA).sym(Sym::Sliders)];
                 return (!self.pollice()).then_some((v, x, y, Some(id), false));
             }
+            if self.sulla_prova(i, x, y) {
+                return Some((vec![MenuItem::new("Copia", "", prova::COPIA).sym(Sym::Copy)], x, y, Some(id), false));
+            }
             if self.divide(i) && self.divisa_premi(i, x, y, 1) {
                 self.drag = Drag::None;
                 return None;
@@ -4991,6 +5016,9 @@ impl Desk {
             }
             let (x, y) = (self.mx, self.my);
             if self.wins[i].app.campi().into_iter().any(|c| c.sotto(x, y) && c.rotola(d)) {
+                return;
+            }
+            if self.prova_rotella(i, x, y, d) {
                 return;
             }
             let m = self.meta(i);
@@ -5137,6 +5165,9 @@ impl Desk {
         }
         if self.divisa_tasto(k, m) {
             return;
+        }
+        if self.prova_tasto(k, m) {
+            return self.wins.last().map(|w| w.id).into_iter().for_each(|id| self.touched(id));
         }
         // Barra laterale e ispettore: gli stessi tasti in ogni app che li ha.
         let posto = match k {
@@ -6092,6 +6123,11 @@ impl Desk {
             divisa::DIVIDI..=divisa::CHIUDI | divisa::DOCUMENTO..=divisa::DOCUMENTO_FINE => {
                 if let Some(t) = tgt {
                     self.divisa_menu(t, id);
+                }
+            }
+            prova::COPIA => {
+                if let Some(p) = tgt.and_then(|t| self.index(t)).and_then(|i| self.wins[i].prova.as_ref()) {
+                    self.clip = p.testo();
                 }
             }
             fogli::VERSIONI => {
@@ -7139,8 +7175,9 @@ impl Desk {
             self.paint_dock(p);
         } else if self.lineetta() && self.overlay != Overlay::Lock {
             // La lineetta: sul foglio davanti la striscia è del suo colore, sull'Inizio resta lo sfondo.
-            let (w, h, th) = (self.w, self.h, self.th);
-            if self.top_index().is_some() && self.overlay == Overlay::None {
+            let sopra = self.top_index().filter(|_| self.overlay == Overlay::None);
+            let (w, h, th) = (self.w, self.h, sopra.map_or(self.th, |i| self.tema_di(i)));
+            if sopra.is_some() {
                 p.fill(Rect::new(0, h - LINEETTA, w, LINEETTA), th.window);
             }
             p.rrect(Rect::new(w / 2 - 56, h - LINEETTA / 2 - 2, 112, 4), 2, th.text);
@@ -7347,12 +7384,13 @@ impl Desk {
         // I campi di testo ricordano dove sono: chi non si ridisegna non prende più clic.
         self.wins[i].app.cerca_mut().into_iter().for_each(|c| c.togli());
         self.wins[i].app.campi().into_iter().for_each(|c| c.togli());
+        self.wins[i].prova.iter().for_each(|p| p.campo.togli());
         let tip = if seal { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let (tbh, hh, fh) = (self.top_h(i), th.head_h + self.righe_h(i), if seal { self.fascia_h(i) } else { 0 });
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
-        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh - self.foot_h(i));
+        let (content, sotto) = (self.contenuto(i), self.prova_r(i, self.intero(i)));
         let (diviso, tira) = (self.foglio_diviso(i), matches!(self.drag, Drag::Meta { id } if id == self.wins[i].id));
         let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
@@ -7440,6 +7478,10 @@ impl Desk {
             self.wins[i].paint_fatto(p, content, self.now, &th);
             p.mano = mano.filter(|_| !dentro);
             p.restore(oc);
+            if let Some(r) = sotto {
+                p.fill(r, th.window);
+                self.wins[i].draw_prova(&mut cx, p, r, fa);
+            }
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
             if let (Some(u), Some(v)) = (w.unica.as_mut(), w.app.riga(p, &th)) {

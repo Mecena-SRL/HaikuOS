@@ -113,6 +113,7 @@ impl Desk {
     pub(super) fn seal_win(&mut self, id: u32) -> bool {
         let Some(f) = self.autosave(id) else { return false };
         let new = self.fs.seal(f, self.now_min());
+        self.index(id).into_iter().for_each(|i| self.wins[i].app.codice(haiku_testo::SIGILLATO));
         let at = self.fs.seals_of(f).first().map_or(0, |s| s.1);
         let (.., h, m) = crate::fs::date_of(at);
         let what = crate::lang::tr(if new { "Sigillato alle" } else { "Già sigillato alle" });

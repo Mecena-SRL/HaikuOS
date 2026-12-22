@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sospensione ACPI (S3): il kernel con prova-s3 dorme, lo script lo sveglia via QMP, il kernel
 # scrive "risveglio da S3", fa lavorare il secondo core, suona e registra di nuovo (Intel HDA, AC97 e USB), riaccende
-# la rete USB (audio e rete USB stanno dietro un hub), ricarica il firmware di una chiavetta Wi-Fi finta e prova a spegnersi (pc, q35).
+# la rete USB (audio e rete USB stanno dietro un hub), ricarica il firmware di una chiavetta Wi-Fi finta (addormentata a metà di una scansione) e prova a spegnersi (pc, q35).
 # q35: SeaBIOS al risveglio non riaccende PMBASE dell'ICH9, quindi lo spegnimento dopo S3 non
 # arriva e lo script chiude QEMU da sé. Le schede audio di QEMU dopo S3 vanno a scatti di decine di
 # millisecondi: qui conta che ripartano, non i vuoti.
@@ -50,7 +50,7 @@ except Exception: pass
 os._exit(0)
 PY
   wait $q; rc=$?; kill $w 2>/dev/null
-  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "vuoti"
+  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "vuoti"
   then echo "OK    sospensione S3 ($m)"; else echo "FALLITO sospensione S3 ($m, uscita $rc)"; tail -5 build/s3.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale

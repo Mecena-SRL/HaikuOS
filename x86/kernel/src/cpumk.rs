@@ -386,6 +386,11 @@ pub fn hold() -> bool {
     }
 }
 
+/// Il core `c` passa a chi suona (`away`), o torna alle app: i loro thread che ci girano si spostano.
+pub fn lend(c: usize, away: bool) {
+    with(|s| if away { s.fed.core_off(&mut s.links, c as u16) } else { s.fed.core_on(&mut s.links, c as u16) });
+}
+
 pub fn resume() {
     with(|s| s.org.pause(false));
 }

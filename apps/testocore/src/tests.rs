@@ -301,3 +301,149 @@ fn riprende_dall_altra_meta() {
         assert_eq!(t.text(), poi);
     }
 }
+
+/// Un testo di codice largo abbastanza, con le misure di un foglio.
+fn codice(t: &str, nome: &str) -> Testo {
+    let mut t = Testo::new(t, nome);
+    t.resize(Metrics { w: 600, h: 400, ..Metrics::default() });
+    t
+}
+
+#[test]
+fn le_parti_si_piegano() {
+    let src = "fn a() {\n    uno();\n\n    if x {\n        due();\n        tre();\n    }\n}\n\nfn b(\n    x: u8,\n    y: u8,\n) {\n    q\n}\nlet z;";
+    let mut t = codice(src, "a.rs");
+    // La parentesi che chiude è della parte; una parte di una riga sola non si piega.
+    assert_eq!([0, 1, 3, 9, 12, 15].map(|r| t.parte(r)), [Some(7), None, Some(3), Some(2), Some(2), None]);
+    assert_eq!(codice("fn b(\n    x,\n    y,\n) {\n    q\n}", "a.rs").parte(0), Some(2));
+    // Le frecce saltano quel che non si vede, in su e in giù, e di lato.
+    assert!(t.piega(3) && t.piega(0));
+    t.key(K_DOWN);
+    assert_eq!(t.cur, at(8, 0));
+    t.key(K_LEFT);
+    assert_eq!(t.cur, at(0, 8));
+    t.key(K_RIGHT);
+    assert_eq!(t.cur, at(8, 0));
+    // Scrivendo sopra le pieghe vanno giù con le loro righe; dentro, si aprono.
+    t.key(K_CTRL | K_HOME);
+    t.key(13);
+    t.key(K_UP);
+    assert_eq!(t.pieghe, [(1, 7), (4, 3)]);
+    t.key(K_CTRL | 'z' as u32);
+    assert_eq!(t.pieghe, [(0, 7), (3, 3)]);
+    // Cancellare alla fine della prima riga unisce solo la seconda.
+    t.key(K_END);
+    t.key(K_DEL);
+    assert!(t.lines[0] == "fn a() {    uno();" && t.pieghe == [(2, 3)] && t.lines.len() == 15);
+    t.key(K_CTRL | 'z' as u32);
+    // Un posto cercato si apre da solo.
+    t.piega(0);
+    t.menu(10);
+    "tre".chars().for_each(|c| _ = t.key(c as u32));
+    assert!(t.pieghe.is_empty() && t.cur.row == 5, "{:?} {:?}", t.pieghe, t.cur);
+    // Tutto, e una parte sola che contiene le altre resta aperta.
+    t.key(27);
+    t.menu(23);
+    assert_eq!(t.pieghe, [(0, 7), (9, 2), (12, 2)]);
+    t.menu(23);
+    assert!(t.pieghe.is_empty());
+    let mut m = codice("# Tutto\n\n## Uno\na\nb\n\n## Due\nc\nd\n### Tre\ne\nf", "a.md");
+    m.menu(23);
+    assert_eq!(m.pieghe, [(2, 2), (6, 5)]);
+    // Ctrl+Maiusc+P dentro una parte la piega, e il cursore resta in vista.
+    m.menu(23);
+    m.go(at(10, 0), false);
+    m.key(K_CTRL | K_SHIFT | 'P' as u32);
+    assert!(m.pieghe == [(9, 2)] && m.cur == at(9, 7));
+}
+
+#[test]
+fn il_margine_del_codice() {
+    let mut t = codice("fn a() {\n    uno();\n    due();\n}\nfine", "a.rs");
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    assert!(t.pieghe.is_empty());
+    let g = t.sx() + t.gutter();
+    t.click(g - 4, 6, false);
+    assert_eq!(t.pieghe, [(0, 3)]);
+    // La seconda riga che si vede è «fine»; sotto non c'è niente da piegare.
+    t.click(g + 40, 6 + t.m.lh, false);
+    assert_eq!(t.cur.row, 4);
+    t.click(g - 4, 6 + 5 * t.m.lh, false);
+    t.paint(&mut o);
+    let (c, r) = t.capsule[0];
+    assert_eq!(r, 0);
+    t.click(c[0] + 3, c[1] + 3, false);
+    assert!(t.pieghe.is_empty());
+}
+
+#[test]
+fn si_vede_ciò_che_è_cambiato() {
+    let era = "a\nb\nc\nd\ne";
+    let mut t = codice(era, "a.rs");
+    assert!(t.cambi().is_empty());
+    t.segna(era.into());
+    let prova = |t: &mut Testo, a: Pos, b: Pos, s: &str, pezzo: [usize; 4]| {
+        t.replace_range(a, b, s);
+        assert_eq!(t.cambi(), [pezzo]);
+        t.go(at(pezzo[2].min(t.lines.len() - 1), 0), false);
+        assert_eq!(t.menu(7), Some(true));
+        assert_eq!(t.text(), era);
+        assert!(t.cambi().is_empty() && t.menu(7).is_none());
+    };
+    prova(&mut t, at(1, 0), at(1, 1), "B\nB2", [1, 2, 1, 3]);
+    prova(&mut t, at(1, 0), at(3, 0), "", [1, 3, 1, 1]);
+    prova(&mut t, at(2, 0), at(2, 0), "x\ny\n", [2, 2, 2, 4]);
+    prova(&mut t, at(4, 1), at(4, 1), "\nf", [5, 5, 5, 6]);
+    prova(&mut t, at(2, 1), at(4, 1), "", [3, 5, 3, 3]);
+    prova(&mut t, at(0, 0), at(1, 0), "", [0, 1, 0, 0]);
+    // Sigillato, si ricomincia da qui.
+    t.type_str("nuovo");
+    t.key(K_SYS | SYS_CODICE | SIGILLATO);
+    assert!(t.cambi().is_empty());
+    // Un documento nato vuoto è tutto nuovo: niente segni.
+    let mut n = codice("", "b.rs");
+    n.segna(String::new());
+    n.type_str("a\nb");
+    assert!(n.cambi().is_empty());
+}
+
+/// I punti di sosta seguono le loro righe; il programma parte con F5 e il sistema dice dov'è.
+#[test]
+fn punti_di_sosta() {
+    let mut t = Testo::new("let a = 1;\nlet b = 2;\n\nlet c = 3;\n", "prova.js");
+    let m = Metrics { w: 400, h: 200, ..Metrics::default() };
+    t.resize(m);
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    // Sul numero della seconda riga, poi Ctrl+B sulla quarta.
+    let y = |r: i32| 4 + r * m.lh + 2;
+    t.click(4, y(1), false);
+    assert_eq!((t.soste.clone(), t.cur), (vec![1], at(0, 0)));
+    t.go(at(3, 0), false);
+    t.key(K_CTRL | 'b' as u32);
+    assert_eq!(t.soste, [1, 3]);
+    // Una riga in più in cima, una in meno in mezzo.
+    t.go(at(0, 0), false);
+    t.key(13);
+    assert_eq!(t.soste, [2, 4]);
+    t.replace_range(at(3, 0), at(4, 0), "");
+    assert_eq!(t.soste, [2, 3]);
+    t.replace_range(at(1, 0), at(3, 0), "");
+    assert_eq!(t.soste, [1]);
+    // Il conto delle partenze, le righe da 1, e il messaggio di ritorno.
+    assert_eq!(t.key(K_F1 + 4), Some(false));
+    t.declare(&mut o);
+    assert!(o.windows(5).any(|w| w == [21, 1, 1, 2, 0]));
+    t.key(K_SYS | SYS_CODICE | FERMO | 2);
+    assert_eq!((t.fermo, t.cur.row), (Some((1, false)), 1));
+    t.key(K_SYS | SYS_CODICE | ERRORE | 1);
+    assert_eq!(t.fermo, Some((0, true)));
+    t.key('x' as u32);
+    assert_eq!(t.fermo, None);
+    t.key(K_MENU | 42);
+    assert!(t.soste.is_empty());
+    // Un testo qualunque non si esegue.
+    let mut t = Testo::new("a\nb", "a.txt");
+    assert_eq!(t.key(K_F1 + 4), None);
+}

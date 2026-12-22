@@ -29,6 +29,9 @@ pub mod ptr;
 pub mod rs;
 pub mod send;
 pub mod simd;
+pub mod fold;
+#[rustfmt::skip]
+mod fold_gen;
 
 pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use fs::*;

@@ -9,6 +9,8 @@ extern crate alloc;
 
 #[path = "../../heap.rs"]
 mod heap;
+#[path = "../../pila.rs"]
+mod pila;
 #[path = "../../kit.rs"]
 mod kit;
 use alloc::vec::Vec;
@@ -72,9 +74,7 @@ fn now(r: &mut [u8; 16]) -> Option<(u32, i32, u32)> {
     (r[10] >= 1).then(|| (u32_at(r, 1), days(2000 + r[9] as i32, r[10] as u32, r[11] as u32), u32_at(r, 5) % 86_400))
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-extern "C" fn _start() -> ! {
+extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);

@@ -2,6 +2,7 @@
 //! `suite::diapason`; qui ci sono la finestra, i gesti e il suono che esce. Prima tappa della 0.1: il
 //! brano con le tracce e il pannello di lato.
 mod suona;
+pub mod suoni;
 mod vista;
 
 use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Req, Stato};
@@ -38,6 +39,7 @@ const LATO: u16 = 4216;
 const MUTO: u16 = 4217;
 const SOLO: u16 = 4218;
 const VIA: u16 = 4219;
+const REGISTRATI: u16 = 4220;
 /// Da qui in poi, uno per voce: traccia nuova, suono, aggancio, tonalità.
 const NUOVA: u16 = 4240;
 const AGGANCIO: u16 = 4260;
@@ -105,6 +107,7 @@ pub struct Diapason {
     /// Da dove si è partiti: fermando si torna lì.
     da: u32,
     motore: suona::Motore,
+    suoni: suoni::Suoni,
     prima: u32,
     /// Punti per battuta (in 1/64), primo tick che si vede, quanto si è scesi.
     zoom: i32,
@@ -137,7 +140,7 @@ impl Diapason {
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
-            motore: suona::Motore::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
+            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
         };
         d.song.click = false;
@@ -159,7 +162,7 @@ impl Diapason {
     }
     fn toccato(&mut self) {
         self.modificato = true;
-        self.motore.vecchio = true;
+        (self.motore.vecchio, self.motore.chiede) = (true, true);
         self.forme.get_mut().clear();
         self.traccia = self.traccia.min(self.song.tracks.len().saturating_sub(1));
         let song = &self.song;
@@ -377,7 +380,8 @@ impl Diapason {
                 let Some(t) = self.song.tracks.get(self.traccia) else { return };
                 let cat = t.patch().cat;
                 let v = PATCHES.iter().enumerate().filter(|p| p.1.cat == cat);
-                self.chiede = sotto(v.map(|(i, p)| MenuItem::new(p.name, "", SUONO + i as u16).on(i as u16 == t.patch)).collect());
+                let pronti = self.suoni.stato() == suoni::Stato::Pronti;
+                self.chiede = sotto(v.map(|(i, p)| MenuItem::new(p.name, if pronti && p.recorded().is_some() { "dal vero" } else { "" }, SUONO + i as u16).on(i as u16 == t.patch)).collect());
             }
             _ => {}
         }
@@ -408,6 +412,7 @@ impl App for Diapason {
         self.song = if k == 1 { vento::brano() } else { suite::diapason::gen::template(nome) };
         self.nome = nome.into();
         self.adattato = false;
+        self.motore = suona::Motore::default();
         self.forme.get_mut().clear();
     }
     fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &crate::theme::Theme) {
@@ -683,8 +688,13 @@ impl App for Diapason {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let dt = cx.now_ms.wrapping_sub(self.prima).min(500);
         self.prima = cx.now_ms;
+        let arriva = matches!(self.suoni.stato(), suoni::Stato::Arriva(_));
+        if arriva && self.suoni.passo(dt) {
+            self.motore.riprova();
+        }
+        let apre = self.motore.prepara(&self.song, &mut self.suoni);
         if !self.motore.suona() {
-            return false;
+            return arriva || apre;
         }
         // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.
         if let Gesto::Volume(..) | Gesto::Tira(..) = self.gesto {
@@ -779,6 +789,10 @@ impl App for Diapason {
             ADATTA => self.adatta(),
             PIU | MENO => self.ingrandisci(id == PIU, self.x_di(self.testina).clamp(self.corsie.x, self.corsie.r())),
             LATO => self.lato ^= true,
+            REGISTRATI => {
+                self.suoni.chiedi();
+                self.motore.riprova();
+            }
             MUTO if ce => self.cambia(|s| s.tracks[t].mute ^= true),
             SOLO if ce => self.cambia(|s| s.tracks[t].solo ^= true),
             VIA if ce => {

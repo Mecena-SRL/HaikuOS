@@ -579,6 +579,31 @@ k! {
             Err(e) => bad(e),
         }
     }
+    fn WSASendTo(h: Handle, v: *const (u32, *const u8), n: u32, done: *mut u32, _f: u32, to: *const u8, tl: i32, over: usize, _cb: usize) -> i32 {
+        if over != 0 { return bad(10045); }
+        let all: Vec<u8> = core::slice::from_raw_parts(v, n as usize).iter().flat_map(|b| core::slice::from_raw_parts(b.1, b.0 as usize)).copied().collect();
+        let r = push(h, all.as_ptr(), all.len(), to, tl);
+        if let (Ok(k), false) = (r, done.is_null()) { *done = k as u32; }
+        r.err().map_or(0, |e| bad(e))
+    }
+    fn WSARecvFrom(h: Handle, v: *const (u32, *mut u8), _n: u32, done: *mut u32, f: *mut u32, from: *mut u8, fl: *mut i32, over: usize, _cb: usize) -> i32 {
+        if over != 0 { return bad(10045); }
+        let r = take(h, (*v).1, (*v).0 as usize, if f.is_null() { 0 } else { *f as i32 }, from, fl);
+        if let Ok(k) = r { if !done.is_null() { *done = k as u32; } if !f.is_null() { *f = 0; } }
+        r.err().map_or(0, |e| bad(e))
+    }
+    fn WSAAccept(h: Handle, p: *mut u8, n: *mut i32, _c: usize, _a: usize) -> Handle { accept(h, p, n) }
+    fn WSAHtonl(_h: Handle, v: u32, o: *mut u32) -> i32 { *o = v.to_be(); 0 }
+    fn WSANtohl(_h: Handle, v: u32, o: *mut u32) -> i32 { *o = v.to_be(); 0 }
+    fn WSANtohs(_h: Handle, v: u16, o: *mut u16) -> i32 { *o = v.to_be(); 0 }
+    fn getservbyport(_p: i32, _k: *const u8) -> *const Serv { bad(11004); null() }
+    // Le schede di rete le conosce solo il sistema.
+    fn GetAdaptersAddresses() -> u32 { 232 }
+    fn GetNetworkParams() -> u32 { 232 }
+    fn ConvertInterfaceIndexToLuid() -> u32 { 2 }
+    fn ConvertInterfaceLuidToIndex() -> u32 { 2 }
+    fn ConvertInterfaceLuidToNameW() -> u32 { 2 }
+    fn ConvertInterfaceNameToLuidW() -> u32 { 2 }
     fn ioctlsocket(h: Handle, c: u32, p: *mut u32) -> i32 {
         match c {
             0x8004_667E => {
