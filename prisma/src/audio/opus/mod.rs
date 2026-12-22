@@ -399,3 +399,182 @@ impl OpusDecoder {
         }
     }
 }
+
+/// Il decoder come lo vede il registro dei codec di sistema (`crate::codec`).
+struct Registered {
+    head: Vec<u8>,
+    dec: OpusDecoder,
+    /// Campioni per canale ancora da togliere all'inizio (pre-skip).
+    skip: usize,
+}
+
+impl Registered {
+    fn new(t: &crate::container::Track) -> Result<Registered> {
+        // Qualche contenitore non porta l'OpusHead: mono o stereo, senza pre-skip né guadagno.
+        let head = if t.codec_private.is_empty() {
+            if !(1..=2).contains(&t.channels) {
+                return Err(Error::Unsupported);
+            }
+            let mut h = b"OpusHead\x01".to_vec();
+            h.push(t.channels as u8);
+            h.extend([0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+            h
+        } else {
+            t.codec_private.clone()
+        };
+        let dec = OpusDecoder::new(&head)?;
+        let skip = dec.pre_skip as usize;
+        Ok(Registered { head, dec, skip })
+    }
+}
+
+impl crate::codec::AudioDecoder for Registered {
+    fn rate(&self) -> u32 {
+        48000
+    }
+    fn channels(&self) -> u16 {
+        self.dec.channels
+    }
+    fn frame_len(&self) -> usize {
+        960
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
+        let at = out.len();
+        let n = self.dec.decode(p, out)?;
+        let k = self.skip.min(n);
+        self.skip -= k;
+        out.drain(at..at + k * self.dec.channels as usize);
+        Ok(n - k)
+    }
+    fn reset(&mut self) {
+        if let Ok(d) = OpusDecoder::new(&self.head) {
+            self.dec = d;
+        }
+        // Dopo un salto il flusso riparte da metà: niente pre-skip.
+        self.skip = 0;
+    }
+}
+
+pub fn make(t: &crate::container::Track) -> Result<alloc::boxed::Box<dyn crate::codec::AudioDecoder>> {
+    Ok(alloc::boxed::Box::new(Registered::new(t)?))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::codec::AudioDecoder;
+
+    /// Codificati con libopus: (nome, differenza massima ammessa per campione).
+    const FIXTURES: &[(&str, i32)] = &[
+        ("celt_st20", 2),
+        ("celt_mono10", 2),
+        ("celt_st5", 2),
+        ("celt_st25", 2),
+        ("celt_noise", 2),
+        ("silk_nb", 2),
+        ("silk_mb", 2),
+        ("silk_wb40", 2),
+        ("silk_st", 2),
+        ("hybrid", 2),
+    ];
+
+    fn load(name: &str) -> (crate::container::Demuxed, crate::Pcm) {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        let b = std::fs::read(alloc::format!("{dir}opus_{name}.ogg")).unwrap();
+        let r = std::fs::read(alloc::format!("{dir}opus_{name}.flac")).unwrap();
+        (crate::container::demux(&b).unwrap(), crate::audio::decode(&r).unwrap())
+    }
+
+    /// Confronto con l'uscita di libopus (via ffmpeg): stesso allineamento al campione.
+    #[test]
+    fn fixtures_match_libopus() {
+        for &(name, tol) in FIXTURES {
+            let (d, want) = load(name);
+            let t = d.tracks.iter().find(|t| !t.video).unwrap();
+            let mut dec = Registered::new(t).unwrap();
+            assert_eq!(want.channels, dec.channels(), "{name}");
+            let mut got = Vec::new();
+            for p in d.packets.iter().filter(|p| p.track == t.id) {
+                dec.decode(&p.data, &mut got).unwrap();
+            }
+            assert!(got.len() + 2000 > want.data.len(), "{name}: {} {}", got.len(), want.data.len());
+            let worst = got.iter().zip(&want.data).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            std::println!("{name}: differenza massima {worst}");
+            assert!(worst <= tol, "{name}: {worst}");
+        }
+    }
+
+    /// Pacchetti rovinati non devono mandare in panico il decoder.
+    #[test]
+    fn corrupted_streams_do_not_panic() {
+        let mut seed = std::env::var("OPUS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u64);
+        let rounds: usize = std::env::var("OPUS_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(name, _) in FIXTURES {
+            let (d, _) = load(name);
+            let t = d.tracks.iter().find(|t| !t.video).unwrap();
+            let pk: Vec<_> = d.packets.iter().filter(|p| p.track == t.id).collect();
+            for _ in 0..rounds {
+                let mut dec = Registered::new(t).unwrap();
+                let mut out = Vec::new();
+                for p in pk.iter().take(30) {
+                    let mut data = p.data.clone();
+                    match rnd() % 5 {
+                        0 => {}
+                        1 => {
+                            let n = (rnd() % 4 + 1) as usize;
+                            for _ in 0..n {
+                                let i = rnd() as usize % data.len();
+                                data[i] ^= 1 << (rnd() % 8);
+                            }
+                        }
+                        2 => {
+                            let k = (rnd() as usize % data.len()).max(1);
+                            data.truncate(k);
+                        }
+                        3 => {
+                            let i = rnd() as usize % data.len();
+                            data[i] = rnd() as u8;
+                        }
+                        _ => {
+                            data[0] = rnd() as u8;
+                        }
+                    }
+                    out.clear();
+                    let _ = dec.decode(&data, &mut out);
+                }
+            }
+        }
+    }
+    /// Il registro di sistema fornisce Opus e `Stream` lo suona, anche dopo un salto.
+    #[test]
+    fn stream_from_container() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        let b = std::fs::read(alloc::format!("{dir}opus_celt_st20.ogg")).unwrap();
+        assert!(crate::codec::can_decode(crate::container::Codec::Opus));
+        let mut s = crate::audio::Stream::<Vec<u8>>::from_container(&b).unwrap();
+        assert_eq!((s.rate, s.channels), (48000, 2));
+        let mut all = Vec::new();
+        while let Some(x) = s.next_frame() {
+            all.extend_from_slice(x);
+        }
+        // 1,2 s a 48 kHz stereo, tolto il pre-skip
+        assert!(all.len() / 2 >= 57000 && all.len() / 2 <= 59000, "{}", all.len() / 2);
+        assert!(all.iter().any(|&v| v.abs() > 1000));
+        s.seek(30000);
+        let mut g = Vec::new();
+        while g.len() < 4000 {
+            let Some(x) = s.next_frame() else { break };
+            g.extend_from_slice(x);
+        }
+        assert!(g.len() >= 4000);
+        assert!(g.iter().any(|&v| v.abs() > 100));
+    }
+
+}

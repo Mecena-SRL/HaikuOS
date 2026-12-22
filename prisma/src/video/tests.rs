@@ -296,3 +296,57 @@ fn movie_any_order() {
         assert!(fresh(0) != fresh(m.ms), "{n}: fotogrammi tutti uguali");
     }
 }
+
+/// 24 clip VP9 codificate con libvpx: il motore di sistema dà gli stessi bit, passando dai contenitori.
+#[test]
+fn vp9_clips_match_libvpx() {
+    let fnv = |f: &Frame| planes(f).iter().fold(0xcbf29ce484222325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100000001b3));
+    for n in "key pb mandel odd lossless hiq loq rt err par aq1 aq2 aq3 sharp tilec tiler tiny tiny2 noise best arf layers resize intraonly".split(' ') {
+        let d = container::demux(&fixture(&format!("vp9_{n}.webm"))).unwrap();
+        let mut v = Decoder::new(&d.tracks[0]).unwrap();
+        // i pacchetti prima della prima chiave danno errore e basta
+        let got: Vec<u64> = d.packets.iter().filter_map(|p| Some(fnv(&v.decode(&p.data).ok()??.frame()))).collect();
+        let want = String::from_utf8(fixture(&format!("vp9_{n}.hash"))).unwrap();
+        let want: Vec<u64> = want.lines().map(|l| u64::from_str_radix(l, 16).unwrap()).collect();
+        assert_eq!(got.len(), want.len(), "{n}");
+        assert_eq!(got.iter().zip(&want).position(|(a, b)| a != b), None, "{n}");
+    }
+}
+
+/// Salti in ogni ordine, a VP9 con altref e a H.264 con B-frame: sempre il fotogramma giusto, anche a piccoli passi.
+#[test]
+fn movie_random_access_and_small_steps() {
+    for n in ["vp9_arf.webm", "h264_mainp.mp4"] {
+        let b = fixture(n);
+        let mut m = Movie::open(&b).unwrap();
+        let want: Vec<Image> = (0..m.frames()).map(|i| m.frame(m.frame_ms(i)).unwrap().clone()).collect();
+        assert!(m.done(), "{n}");
+        let last = want.len() - 1;
+        for i in [9, 2, last, 0, 5, 4, 3, 10, 1].map(|i| i.min(last)) {
+            assert!(m.frame(m.frame_ms(i)).unwrap() == &want[i], "{n}: fotogramma {i}");
+        }
+        m.seek(0, 1);
+        let ms = m.frame_ms(last);
+        let mut turns = 0;
+        while !m.done() {
+            m.seek(ms, 3);
+            turns += 1;
+            assert!(turns <= want.len(), "{n}: non arriva in fondo");
+        }
+        assert!(m.frame(ms).unwrap() == &want[last], "{n}: a piccoli passi");
+        // l'ultimo fotogramma rovinato: si resta sul precedente, e il filmato finisce lo stesso
+        let mut m = Movie::open(&b).unwrap();
+        m.packets[last].data = vec![0; 3];
+        m.seek(ms, usize::MAX);
+        assert!(m.done() && m.shot.is_some() && !m.seek(ms, 1), "{n}: rovinato");
+    }
+}
+
+/// Il flusso passa da 480×270 a una misura più piccola: chi chiede l'immagine naturale ha sempre 480×270.
+#[test]
+fn movie_keeps_its_size_when_the_stream_shrinks() {
+    let mut m = Movie::open(&fixture("vp9_resize.webm")).unwrap();
+    let i = m.frame(m.ms).unwrap();
+    assert_eq!((i.w, i.h), (480, 270));
+    assert!(m.shot.unwrap().size().0 < 480);
+}

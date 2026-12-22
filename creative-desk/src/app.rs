@@ -48,9 +48,11 @@ pub enum AppKind {
     Biblioteca,
     /// Lumen: sviluppo fotografico professionale. In fondo: i numeri salvati non cambiano.
     Lumen,
+    /// Proiettore: lettore e registratore di filmati (come QuickTime). In fondo: i numeri salvati non cambiano.
+    Proiettore,
 }
 
-pub const ALL_APPS: [AppKind; 23] = [
+pub const ALL_APPS: [AppKind; 24] = [
     AppKind::Browser,
     AppKind::Mail,
     AppKind::Calendar,
@@ -74,6 +76,7 @@ pub const ALL_APPS: [AppKind; 23] = [
     AppKind::Moviola,
     AppKind::Biblioteca,
     AppKind::Lumen,
+    AppKind::Proiettore,
 ];
 
 impl AppKind {
@@ -104,6 +107,7 @@ impl AppKind {
             AppKind::Moviola => "Moviola",
             AppKind::Biblioteca => "Biblioteca",
             AppKind::Lumen => "Lumen",
+            AppKind::Proiettore => "Proiettore",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -133,6 +137,7 @@ impl AppKind {
             AppKind::Moviola => AppIcon::Moviola,
             AppKind::Biblioteca => AppIcon::Biblioteca,
             AppKind::Lumen => AppIcon::Lumen,
+            AppKind::Proiettore => AppIcon::Proiettore,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -165,6 +170,7 @@ impl AppKind {
             AppKind::Diapason => "diapason musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
             AppKind::Moviola => "moviola video montaggio filmati clip film effetti transizioni",
             AppKind::Biblioteca => "biblioteca libri lettura ebook epub pdf markdown documenti segnalibri manuali",
+            AppKind::Proiettore => "proiettore lettore video filmati film quicktime vlc riproduci registra schermo schermata taglia ruota sottotitoli mp4 mkv webm avi mov",
             AppKind::Lumen => "lumen foto sviluppo modifica fotoritocco ritocco raw esposizione colore regolazioni aperture lightroom",
         }
     }
@@ -176,7 +182,8 @@ pub fn app_for(k: &Kind, name: &str) -> AppKind {
     match k {
         Kind::Blob(_) => match genre(name) {
             Genre::Image => AppKind::Lumen,
-            Genre::Audio | Genre::Video => AppKind::Music,
+            Genre::Audio => AppKind::Music,
+            Genre::Video => AppKind::Proiettore,
             Genre::Song => AppKind::Diapason,
             Genre::Movie => AppKind::Moviola,
             Genre::Book => AppKind::Biblioteca,
@@ -238,6 +245,8 @@ pub enum Req {
     NowPlaying,
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
+    /// Avvia la registrazione dello schermo intero (come Cmd Maiusc 5).
+    ScreenRecord,
 }
 
 /// Filmato vero in riproduzione: file, decodifica in avanti, ultima richiesta (w, h, t)
@@ -471,6 +480,15 @@ pub trait App {
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
         false
+    }
+    /// Il contenuto riempie tutta la finestra (come il lettore di QuickTime): la barra del
+    /// titolo non occupa spazio, compare sopra l'immagine solo quando `chrome_visible`.
+    fn immersive(&self) -> bool {
+        false
+    }
+    /// Solo con `immersive`: la barra del titolo e i semafori sono visibili adesso.
+    fn chrome_visible(&self) -> bool {
+        true
     }
     /// Colore della barra del titolo, se l'app la vuole diversa dalla finestra
     /// (presentazione nera, In riproduzione tinta).
