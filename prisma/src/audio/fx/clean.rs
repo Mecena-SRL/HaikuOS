@@ -406,8 +406,10 @@ impl Clicks {
         // Quello di chi indovina il precedente dai prossimi dice dove finisce.
         let ahead = |x: &[f32], t: usize| (0..=ORDER).map(|k| a[k] * x[t - k]).sum::<f32>().abs();
         let behind = |x: &[f32], t: usize| (0..=ORDER).map(|k| a[k] * x[t + k]).sum::<f32>().abs();
-        let usual = (ORDER..len).map(|t| ahead(x, t).min(1.0)).sum::<f32>() / (len - ORDER) as f32;
-        let force = sqrt(x.iter().map(|x| x * x).sum::<f32>() / len as f32);
+        // Il solito errore e la solita forza, qui e subito dopo: una parola che comincia cresce in fretta e non è un colpetto.
+        let most = |f: &dyn Fn(usize) -> f32| [2, 3].map(|p| (p * half..(p + 1) * half).map(f).sum::<f32>() / half as f32).into_iter().fold(0f32, f32::max);
+        let usual = most(&|t| ahead(x, t).min(1.0));
+        let force = sqrt(most(&|t| x[t] * x[t]));
         let limit = usual * (16.0 - 11.0 * self.amount) + force * (0.35 - 0.25 * self.amount) + 1e-5;
         let mut t = 2 * half;
         while t < 3 * half {
@@ -418,14 +420,23 @@ impl Clicks {
             let start = t - 1;
             let mut end = t + 1;
             while t < end + 10 && t < len - ORDER && end - start < GAP {
-                if behind(x, t) >= limit * 0.5 {
+                if behind(x, t) >= 4.0 * usual {
                     end = t + 2;
                 }
                 t += 1;
             }
             // Se non finisce non è un colpetto: è un attacco, e si lascia.
             if end - start < GAP {
-                fill(x, &a, start, end);
+                // Il pezzo più corto dopo il quale tutto torna normale: così non si porta via il colpo di voce che viene dopo.
+                let mut was = [0f32; GAP];
+                was[..end - start].copy_from_slice(&x[start..end]);
+                for to in start + 2..=end {
+                    x[start..end].copy_from_slice(&was[..end - start]);
+                    fill(x, &a, start, to);
+                    if (to..to + 2).all(|t| ahead(x, t) < 2.0 * usual) {
+                        break;
+                    }
+                }
                 for k in start..end {
                     ring[(i + k) % len] = x[k];
                 }
