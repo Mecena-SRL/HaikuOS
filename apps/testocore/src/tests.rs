@@ -407,3 +407,43 @@ fn si_vede_ciò_che_è_cambiato() {
     n.type_str("a\nb");
     assert!(n.cambi().is_empty());
 }
+
+/// I punti di sosta seguono le loro righe; il programma parte con F5 e il sistema dice dov'è.
+#[test]
+fn punti_di_sosta() {
+    let mut t = Testo::new("let a = 1;\nlet b = 2;\n\nlet c = 3;\n", "prova.js");
+    let m = Metrics { w: 400, h: 200, ..Metrics::default() };
+    t.resize(m);
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    // Sul numero della seconda riga, poi Ctrl+B sulla quarta.
+    let y = |r: i32| 4 + r * m.lh + 2;
+    t.click(4, y(1), false);
+    assert_eq!((t.soste.clone(), t.cur), (vec![1], at(0, 0)));
+    t.go(at(3, 0), false);
+    t.key(K_CTRL | 'b' as u32);
+    assert_eq!(t.soste, [1, 3]);
+    // Una riga in più in cima, una in meno in mezzo.
+    t.go(at(0, 0), false);
+    t.key(13);
+    assert_eq!(t.soste, [2, 4]);
+    t.replace_range(at(3, 0), at(4, 0), "");
+    assert_eq!(t.soste, [2, 3]);
+    t.replace_range(at(1, 0), at(3, 0), "");
+    assert_eq!(t.soste, [1]);
+    // Il conto delle partenze, le righe da 1, e il messaggio di ritorno.
+    assert_eq!(t.key(K_F1 + 4), Some(false));
+    t.declare(&mut o);
+    assert!(o.windows(5).any(|w| w == [21, 1, 1, 2, 0]));
+    t.key(K_SYS | SYS_CODICE | FERMO | 2);
+    assert_eq!((t.fermo, t.cur.row), (Some((1, false)), 1));
+    t.key(K_SYS | SYS_CODICE | ERRORE | 1);
+    assert_eq!(t.fermo, Some((0, true)));
+    t.key('x' as u32);
+    assert_eq!(t.fermo, None);
+    t.key(K_MENU | 42);
+    assert!(t.soste.is_empty());
+    // Un testo qualunque non si esegue.
+    let mut t = Testo::new("a\nb", "a.txt");
+    assert_eq!(t.key(K_F1 + 4), None);
+}

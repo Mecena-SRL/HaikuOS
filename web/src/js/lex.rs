@@ -137,6 +137,11 @@ fn regex_allowed(prev: Option<&T>) -> bool {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
+    lex_da(src, &mut |_| {})
+}
+
+/// Come `lex`; di ogni parola dice prima da che lettera comincia.
+pub fn lex_da(src: &str, da: &mut dyn FnMut(usize)) -> Result<Vec<Tok>, String> {
     let c: Vec<char> = src.chars().collect();
     let mut i = 0;
     // riga `#!` iniziale (hashbang)
@@ -166,6 +171,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
             }
             i += 2;
         } else {
+            da(i);
             let t = if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
                 let s = i;
                 if ch == '0' && matches!(c.get(i + 1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O')) {
@@ -312,6 +318,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
             nl = false;
         }
     }
+    da(c.len());
     out.push(Tok { t: T::Eof, nl });
     Ok(out)
 }
