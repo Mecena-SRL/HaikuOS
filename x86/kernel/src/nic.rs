@@ -498,7 +498,7 @@ pub fn under<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 /// Lock delle interfacce tra i core (rientrante sullo stesso core). L'interrupt del timer entra
 /// solo se è libero.
 static NET: CoreLock = CoreLock::new();
-/// Core di sistema dedicato alla rete (ID APIC + 1), 0 se la rete gira sul core di avvio.
+/// Core di sistema dedicato alla rete (numero logico + 1), 0 se la rete gira sul core di avvio.
 static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
