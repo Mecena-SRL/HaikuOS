@@ -103,7 +103,8 @@ da `by_number` in `pe.rs`.
 
 **Il registro** (`hcrt/src/reg.rs`) è uno per app: un file nella sua casa finta (`C:\home\user\.registro`) a cui si aggiunge in coda, quindi un
 programma installato ritrova le sue impostazioni e non vede quelle degli altri. Parte vuoto: non racconta niente del computer.
-Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`.
+Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`. Percorsi e testi di `shlwapi`: `hcrt/src/path.rs`. Privilegi di Windows,
+flussi e collegamenti nei file e avvisi quando una cartella cambia non ci sono, e la risposta è quella che darebbe Windows.
 
 **La rete** (`hcrt/src/ws.rs`) è Winsock intero dentro il programma, sopra gli stessi collegamenti di Linux (`cushion/src/net.rs`, da
 `HaikuSock` in `win.rs`): nomi, TCP, IPv6, attese con `select`, `WSAPoll`, eventi e messaggi alle finestre. La prima volta il programma
@@ -130,6 +131,15 @@ casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per
 file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
 o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
+**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS o Inno Setup **non si esegue**: `scarta/` lo legge e ne prende i file, il
+nome, la versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver,
+chiavi del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del
+menu Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX); NSIS 2 e 3 (deflate, bzip2, LZMA,
+interi o a pezzi); Inno Setup Unicode dalla 5.5 alla 6.5 (LZMA, LZMA2, deflate: le tabelle cambiano a ogni versione, quindi le voci dei file si
+riconoscono dalla forma). Confrontati file per file con `msiextract`, 7-Zip e `innoextract`, o con le impronte scritte nel setup: 7-Zip 24.09,
+Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60. **Non ancora:** setup chiusi con una password, divisi in più
+file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
+
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
 (`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`, con le finestre e la rete `test-win-app.sh PROGRAMMA PASSI…`; un `.exe`
@@ -145,7 +155,8 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
-   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`).
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`).
+   Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -180,11 +191,11 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
-Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
-(`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows` e `scegli_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
+(`PropertySheet` a passi) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows` e `schede_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 

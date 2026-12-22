@@ -278,6 +278,8 @@ unsafe fn handler(r: *mut Record, frame: usize, d: &Dispatcher, f: Func) -> i32 
 
 static mut TERMINATE: usize = 0;
 c! {
+    // La forma più vecchia ha le stesse tabelle, con meno voci (`read3` guarda il segno).
+    fn __CxxFrameHandler(r: *mut Record, frame: usize, c: *mut Context, d: *mut Dispatcher) -> i32 { __CxxFrameHandler3(r, frame, c, d) }
     fn __CxxFrameHandler3(r: *mut Record, frame: usize, _c: *mut Context, d: *mut Dispatcher) -> i32 { handler(r, frame, &*d, read3(&*d)) }
     fn __CxxFrameHandler4(r: *mut Record, frame: usize, _c: *mut Context, d: *mut Dispatcher) -> i32 { handler(r, frame, &*d, read4(&*d)) }
     fn _CxxThrowException(obj: usize, info: usize) -> ! {

@@ -42,6 +42,7 @@ mod io;
 mod k32;
 mod low;
 mod math;
+mod path;
 mod reg;
 mod seh;
 mod shell;

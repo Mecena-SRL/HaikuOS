@@ -185,6 +185,15 @@ c! {
     fn _set_app_type(_t: i32) {}
     fn __set_app_type(_t: i32) {}
     fn _onexit(f: Call) -> Call { later(0, f); f }
+    /// Per chi tiene da sé la sua tabella (`begin`, `end`) e la chiama uscendo.
+    fn __dllonexit(f: Call, begin: *mut *mut Call, end: *mut *mut Call) -> Call {
+        let n = (*end).offset_from(*begin) as usize;
+        let p = stdlib::realloc(*begin as *mut u8, 8 * (n + 1)) as *mut Call;
+        if p.is_null() { return None; }
+        *p.add(n) = f;
+        (*begin, *end) = (p, p.add(n + 1));
+        f
+    }
     fn atexit(f: Call) -> i32 { later(0, f); 0 }
     fn _crt_atexit(f: Call) -> i32 { later(0, f); 0 }
     fn _crt_at_quick_exit(f: Call) -> i32 { later(&raw const QUICK as usize, f); 0 }
@@ -273,4 +282,9 @@ pub unsafe extern "C" fn longjmp(buf: *mut u8, v: i32) -> ! {
         "jmp [rcx+80]")
 }
 macro_rules! same { ($($n:ident = $t:path;)*) => { $( #[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn $n() { naked_asm!("jmp {}", sym $t) } )* } }
+/// I nomi del C++ che i programmi collegati alla vecchia `msvcrt` cercano.
+#[export_name = "?terminate@@YAXXZ"]
+unsafe extern "C" fn cxx_terminate() -> ! { cxx::terminate() }
+#[export_name = "??1type_info@@UEAA@XZ"]
+unsafe extern "C" fn type_info_gone(_t: usize) {}
 same! { _setjmp = _setjmpex; setjmp = _setjmpex; __intrinsic_setjmp = _setjmpex; __intrinsic_setjmpex = _setjmpex; }
