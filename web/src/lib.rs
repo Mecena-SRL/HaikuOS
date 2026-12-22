@@ -140,13 +140,14 @@ pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<String> {
     out
 }
 
-/// Sorgente di un `<video>`: `src` o il primo `<source>` WebM (o senza tipo).
+/// Sorgente di un `<video>`: `src`, il primo `<source>` WebM (o senza tipo), o il primo MP4.
 pub fn video_src(doc: &dom::Document, n: dom::NodeId) -> Option<&str> {
     let e = doc.element(n)?;
     if let Some(s) = e.attr("src").filter(|s| !s.trim().is_empty()) {
         return Some(s);
     }
-    doc.find_all_in(n, "source").into_iter().filter_map(|k| doc.element(k)).find(|s| s.attr("type").map_or(true, |t| t.contains("webm")) && s.attr("src").is_some())?.attr("src")
+    let sources: Vec<_> = doc.find_all_in(n, "source").into_iter().filter_map(|k| doc.element(k)).filter(|s| s.attr("src").is_some()).collect();
+    ["webm", "mp4"].iter().find_map(|f| sources.iter().find(|s| s.attr("type").is_none_or(|t| t.contains(f))))?.attr("src")
 }
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.

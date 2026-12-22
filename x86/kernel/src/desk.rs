@@ -492,12 +492,14 @@ fn apps_load(d: &mut Desk) {
         d.fs.add(dl, &nome, haiku_desk::fs::Kind::Office(b), n, 0);
     }
     if cfg!(feature = "audio-test") {
-        // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, FLAC a 44,1 kHz.
+        // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
+        let b = include_bytes!("../../../prisma/tests/data/nota.m4a");
+        d.fs.add(d.fs.downloads, "Collaudo.m4a", haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
         let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
         let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
         if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
             let (dl, n) = (d.fs.downloads, b.len() as u64);
-            d.fs.add(dl, "Collaudo.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+            d.fs.add(dl, "Riprova.flac", haiku_desk::fs::Kind::Office(b), n, 0);
         }
     }
 }

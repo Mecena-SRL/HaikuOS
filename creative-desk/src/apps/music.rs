@@ -163,15 +163,7 @@ fn hash(s: &str) -> u32 {
 
 /// File vero che prisma sa suonare o mostrare.
 fn real_audio(k: &Kind) -> bool {
-    matches!(k, Kind::Blob(b) if prisma::audio::sniff(b).is_some() || m4a_playable(b))
-}
-
-/// MP4/M4A di solo audio con un codec che il registro di sistema sa decodificare (AAC).
-fn m4a_playable(b: &[u8]) -> bool {
-    if b.get(4..8) != Some(b"ftyp") {
-        return false;
-    }
-    prisma::container::demux(b).is_ok_and(|d| !d.tracks.iter().any(|t| t.video) && d.tracks.iter().any(|t| prisma::codec::can_decode(t.codec)))
+    matches!(k, Kind::Blob(b) if prisma::audio::sniff(b).is_some())
 }
 
 fn is_video(k: &Kind) -> bool {
@@ -228,8 +220,6 @@ pub struct Music {
     now: u32,
     sel: Option<usize>,
     page: Vec<usize>,
-    /// File .m4a trovati ma con un codec che non si decodifica.
-    aac: usize,
     covers: BTreeMap<(u32, i32), Bitmap>,
     tag_cover: BTreeMap<Id, Option<Bitmap>>,
     sheet_scroll: i32,
@@ -290,7 +280,6 @@ impl Music {
             now: 0,
             sel: None,
             page: Vec::new(),
-            aac: 0,
             covers: BTreeMap::new(),
             tag_cover: BTreeMap::new(),
             sheet_scroll: 0,
@@ -343,8 +332,6 @@ impl Music {
     }
 
     fn rescan(&mut self, fs: &Fs) {
-        // .m4a con un codec che non si decodifica (ALAC, ecc.): si dice quanti sono, invece di tacere
-        self.aac = fs.all_of(fs.home, |k| matches!(k, Kind::Blob(_))).iter().filter(|&&i| fs.node(i).name.to_ascii_lowercase().ends_with(".m4a") && !matches!(&fs.node(i).kind, Kind::Blob(b) if m4a_playable(b))).count();
         let ids = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. } | Kind::Video { .. }) || real_audio(k) || k.is_real_video());
         let mut keep = Vec::new();
         for &id in &ids {
@@ -1123,10 +1110,7 @@ impl Music {
             }
             Nav::Songs => {
                 let v = l.music();
-                let mut sub = summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum());
-                if self.aac > 0 {
-                    sub += &format!(" · {} file .m4a con un codec non supportato (non AAC)", self.aac);
-                }
+                let sub = summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum());
                 y = Self::heading(p, &th, r.x, y, "Brani", &sub, r.w);
                 if v.is_empty() {
                     Self::empty(p, cx, body, Sym::Music, "Nessun brano", "I file audio della cartella Inizio compaiono qui.");
