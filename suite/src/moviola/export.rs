@@ -216,7 +216,7 @@ impl Exporter {
 }
 
 /// Inizio di ogni fotogramma FLAC (blocchi da 4096, numerati da 0) e la fine.
-fn flac_frames(b: &[u8]) -> Vec<usize> {
+pub(crate) fn flac_frames(b: &[u8]) -> Vec<usize> {
     let mut cuts = Vec::new();
     let mut k = 0u64;
     let mut i = 0;
