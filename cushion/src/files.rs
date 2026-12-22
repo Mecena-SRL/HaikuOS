@@ -185,11 +185,13 @@ pub struct Tree {
     /// Byte scritti (i pezzi di pacchetto non contano) e quanti al massimo in tutto.
     used: usize,
     pub max: usize,
+    /// La data dei file che non ne hanno una loro.
+    pub born: u64,
 }
 
 impl Default for Tree {
     fn default() -> Tree {
-        Tree { nodes: alloc::vec![Node { name: String::new(), parent: 0, what: What::Dir, data: Data::Own(Vec::new()), exec: true, mtime: 0, kids: BTreeMap::new() }], used: 0, max: 256 << 20 }
+        Tree { nodes: alloc::vec![Node { name: String::new(), parent: 0, what: What::Dir, data: Data::Own(Vec::new()), exec: true, mtime: 0, kids: BTreeMap::new() }], used: 0, max: 256 << 20, born: 0 }
     }
 }
 
@@ -308,7 +310,7 @@ impl Files for Tree {
     }
     fn stat(&self, id: u64) -> Option<Stat> {
         let n = self.nodes.get(id as usize)?;
-        Some(Stat { what: n.what, size: n.data.len() as u64, mtime: n.mtime, exec: n.exec || n.what == What::Dir })
+        Some(Stat { what: n.what, size: n.data.len() as u64, mtime: if n.mtime == 0 { self.born } else { n.mtime }, exec: n.exec || n.what == What::Dir })
     }
     fn list(&self, dir: u64) -> Vec<(String, u64)> {
         self.nodes[dir as usize].kids.iter().map(|(n, i)| (n.clone(), *i)).collect()

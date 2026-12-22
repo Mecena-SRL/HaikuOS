@@ -246,6 +246,12 @@ unsafe fn text_a(p: *const u8, n: i32) -> Vec<u16> {
 pub const FAMILIES: [(&str, u8); 6] = [("Segoe UI", 0x22), ("Arial", 0x22), ("Consolas", 0x31), ("Courier New", 0x31), ("Times New Roman", 0x12), ("Comic Sans MS", 0x42)];
 
 w! {
+    fn GrayStringW(d: usize, _b: usize, f: usize, p: isize, n: i32, x: i32, y: i32, w: i32, t: i32) -> i32 {
+        let old = dc::SetTextColor(d, dc::GetSysColor(17));
+        let r = if f != 0 { core::mem::transmute::<usize, extern "system" fn(usize, isize, i32) -> i32>(f)(d, p, n) } else { draw(d, if n == 0 { units(p as *const u16) } else { core::slice::from_raw_parts(p as *const u16, n as usize) }, &mut Rect::size(w.max(1), t.max(1)).at(x, y), 0x900, 8) };
+        dc::SetTextColor(d, old);
+        r
+    }
     fn CreateFontIndirectW(l: *const [u8; 92]) -> usize { let l = *l; st(|s| { let f = font(s, &l); s.gdi.add(f) }) }
     fn CreateFontIndirectA(l: *const u8) -> usize { CreateFontIndirectW(&log_a(l)) }
     fn CreateFontIndirectExW(l: *const [u8; 92]) -> usize { CreateFontIndirectW(l) }
@@ -440,6 +446,7 @@ w! {
     fn DrawTextExA(h: usize, t: *const u8, n: i32, r: *mut Rect, how: u32, _p: *mut u8) -> i32 { DrawTextA(h, t, n, r, how) }
 
     /// I caratteri che si possono scegliere: i nomi di Windows che hanno un nostro equivalente.
+    fn EnumFontFamiliesW(h: usize, face: *const u16, f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize) -> i32 { let mut l = [0u8; 92]; copy(units(face), l.as_mut_ptr().add(28) as *mut u16, 32); EnumFontFamiliesExW(h, &l, f, arg, 0) }
     fn EnumFontFamiliesExW(_h: usize, l: *const [u8; 92], f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize, _x: u32) -> i32 {
         let want = lower(units(l.cast::<u16>().add(14)));
         let mut r = 1;

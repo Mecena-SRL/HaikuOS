@@ -70,7 +70,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    matches!(dll.split('.').next(), Some("user32" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme"))
+    matches!(dll.split('.').next(), Some("user32" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme" | "gdiplus" | "oleacc"))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
@@ -80,14 +80,16 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 29] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
+    const S: [&str; 33] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet"];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
 /// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.
 pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
     const WS: [&str; 23] = ["accept", "bind", "closesocket", "connect", "getpeername", "getsockname", "getsockopt", "htonl", "htons", "ioctlsocket", "inet_addr", "inet_ntoa", "listen", "ntohl", "ntohs", "recv", "recvfrom", "select", "send", "sendto", "setsockopt", "shutdown", "socket"];
-    const AUT: [&str; 8] = ["SysAllocString", "SysReAllocString", "SysAllocStringLen", "SysReAllocStringLen", "SysFreeString", "SysStringLen", "VariantInit", "VariantClear"];
+    const AUT: [&str; 26] = ["SysAllocString", "SysReAllocString", "SysAllocStringLen", "SysReAllocStringLen", "SysFreeString", "SysStringLen", "VariantInit", "VariantClear", "VariantCopy", "VariantCopyInd", "VariantChangeType",
+        "VariantTimeToDosDateTime", "DosDateTimeToVariantTime", "SafeArrayCreate", "SafeArrayDestroy", "SafeArrayGetDim", "SafeArrayGetElemsize", "SafeArrayGetUBound", "SafeArrayGetLBound", "SafeArrayLock", "SafeArrayUnlock",
+        "SafeArrayAccessData", "SafeArrayUnaccessData", "SafeArrayGetElement", "SafeArrayPutElement", "SafeArrayCopy"];
     Some(match (dll.split('.').next()?, ord) {
         ("ws2_32" | "wsock32", 1..=23) => WS[ord as usize - 1],
         ("ws2_32" | "wsock32", _) => match ord {
@@ -102,10 +104,30 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             151 => "__WSAFDIsSet",
             _ => return None,
         },
-        ("oleaut32", 2..=9) => AUT[ord as usize - 2],
-        ("oleaut32", 10) => "VariantCopy",
-        ("oleaut32", 149) => "SysStringByteLen",
-        ("oleaut32", 150) => "SysAllocStringByteLen",
+        ("oleaut32", 2..=27) => AUT[ord as usize - 2],
+        ("oleaut32", _) => match ord {
+            40 => "SafeArrayRedim",
+            77 => "SafeArrayGetVartype",
+            114 => "VarBstrFromDate",
+            147 => "VariantChangeTypeEx",
+            148 => "SafeArrayPtrOfIndex",
+            149 => "SysStringByteLen",
+            150 => "SysAllocStringByteLen",
+            161 => "LoadTypeLib",
+            162 => "LoadRegTypeLib",
+            163 => "RegisterTypeLib",
+            183 => "LoadTypeLibEx",
+            184 => "SystemTimeToVariantTime",
+            185 => "VariantTimeToSystemTime",
+            186 => "UnRegisterTypeLib",
+            200 => "GetErrorInfo",
+            201 => "SetErrorInfo",
+            202 => "CreateErrorInfo",
+            277 => "VarUI4FromStr",
+            411 => "SafeArrayCreateVector",
+            _ => return None,
+        },
+        ("shlwapi", 12) => "SHCreateMemStream",
         ("comctl32", 6) => "CreateStatusWindowA",
         ("comctl32", 8) => "CreateMappedBitmap",
         ("comctl32", 16) => "CreateUpDownControl",
@@ -410,7 +432,7 @@ impl Win {
                 let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
                     // Quello che ha bisogno di finestre è nell'altra (`apps/huser/src/shell.rs`).
                     Some(m) if ours => match self.export(mem, m, &format!("k_{name}"), 0, 0)? {
-                        None if ["shell32", "ole32"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
+                        None if ["shell32", "ole32", "shlwapi"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
                             let g = self.need(w, mem, "user32.dll", order, depth + 1)?.ok_or(ENOEXEC)?;
                             self.export(mem, g, &name, 0, 0)?
                         }

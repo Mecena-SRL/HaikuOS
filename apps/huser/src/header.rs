@@ -147,7 +147,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0x200 => {
             let i = hit(point(l)).0;
             if with(h, |_, x: &mut Head| core::mem::replace(&mut x.hot, i)) != Some(i) { repaint(h); }
-            TrackMouseEvent(&(24, 2, h, 0));
+            TrackMouseEvent(&C4(24, 2, h, 0));
         }
         0x2A3 => { get(&|x| { x.hot = None; 0 }); repaint(h) }
         0x201 | 0x203 => {
