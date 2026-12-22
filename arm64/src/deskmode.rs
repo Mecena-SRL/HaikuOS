@@ -25,6 +25,7 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
     let mut last_sec = u64::MAX;
     let mut moved = true;
     loop {
+        crate::cpumk::organize();
         tablet.poll(&mut |c| {
             moved = true;
             match *c {

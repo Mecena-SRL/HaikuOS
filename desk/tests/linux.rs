@@ -113,7 +113,7 @@ fn ganci(officina: &'static [u8]) {
         real: || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
         free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
-        net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
+        net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
 }
@@ -343,7 +343,93 @@ fn dialogo_windows() {
     assert_eq!(schermo(&mut t)[su], prima[su]);
 }
 
-/// I menu di un programma (`apps/win/menu.c`) stanno coi nostri: nella barra in alto, e quelli del tasto destro.
+/// Barra degli strumenti, cartellino, schede, cursore, frecce e una casella col filtro del programma (`apps/win/barre.c`).
+#[test]
+fn barre_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-barre-x86_64.exe"));
+    let prima = schermo(&mut t);
+    let f = t.0.frame_of(id).unwrap();
+    let sotto = ((f.y + 94) * 1280 + f.x + 100) as usize;
+    // Fermo su un pulsante, il cartellino arriva dopo mezzo secondo (del programma: orologio vero) e se ne va col puntatore.
+    t.0.pointer(f.x + 40, f.y + 60);
+    schermo(&mut t);
+    std::thread::sleep(Duration::from_millis(550));
+    assert_ne!(schermo(&mut t)[sotto], prima[sotto]);
+    t.0.pointer(f.x + 300, f.y + 60);
+    assert_eq!(schermo(&mut t)[sotto], prima[sotto]);
+    let mut fa = |t: &mut T, x: i32, y: i32| {
+        clic(t, (f.x + x, f.y + y), false);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    // Una spunta sua, poi una sola accesa nel gruppo; quello spento non risponde.
+    assert_eq!(fa(&mut t, 100, 60), "comando 103, 110");
+    assert_eq!(fa(&mut t, 152, 60), "comando 105, 101");
+    assert_eq!(fa(&mut t, 67, 60), "comando 105, 101");
+    assert_eq!(fa(&mut t, 150, 102), "scheda 71");
+    // Le frecce, coi punti delle migliaia; il cursore va dove si preme.
+    assert_eq!(fa(&mut t, 372, 162), "frecce 999+1");
+    assert_eq!(fa(&mut t, 372, 162), "frecce 1000+1");
+    assert_eq!(fa(&mut t, 200, 170), "cursore 7");
+    // Il filtro del programma vede i tasti prima della casella.
+    fa(&mut t, 200, 207);
+    t.text("CiAO");
+    schermo(&mut t);
+    assert_eq!(fa(&mut t, 200, 243), "ciao|1.001");
+}
+
+/// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
+/// le tiene il programma.
+#[test]
+fn elenchi_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-elenchi-x86_64.exe"));
+    schermo(&mut t);
+    let f = t.0.frame_of(id).unwrap();
+    let fa = |t: &mut T, x: i32, y: i32| {
+        clic(t, (f.x + x, f.y + y), false);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    let tasto = |t: &mut T, k: Key, shift: bool| {
+        t.0.key(k, Mods { shift, ..Mods::NONE });
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    // L'albero: il ramo si riempie quando si apre; a sinistra si torna su; un altro clic sul nome lo cambia.
+    assert_eq!(fa(&mut t, 60, 65), "ramo 1 di 4: Documenti");
+    fa(&mut t, 25, 90);
+    assert_eq!(fa(&mut t, 60, 115), "ramo 6 di 6: Cori");
+    assert_eq!(tasto(&mut t, Key::Left, false), "ramo -2 di 6: Musica");
+    fa(&mut t, 60, 90);
+    // Il tempo di un doppio clic, sull'orologio vero: quello del programma.
+    std::thread::sleep(Duration::from_millis(550));
+    schermo(&mut t);
+    t.text("Suoni");
+    assert_eq!(tasto(&mut t, Key::Enter, false), "ramo -2 ora Suoni");
+    // Le colonne mettono in ordine, coi testi che il programma dice solo quando servono.
+    assert_eq!(fa(&mut t, 240, 60), "colonna 0, prima arancia");
+    assert_eq!(fa(&mut t, 400, 60), "colonna 1, prima uva");
+    // uva, arancia, pera, limone, Mela, fico.
+    assert_eq!(fa(&mut t, 300, 117), "scelte 1: arancia");
+    tasto(&mut t, Key::Down, true);
+    assert_eq!(tasto(&mut t, Key::Down, true), "scelte 3: arancia pera limone");
+    // L'elenco è sceso di una riga per far vedere l'ultima scelta: lì ora c'è la pera.
+    assert_eq!(fa(&mut t, 213, 117), "spunta 0: 1");
+    // Una lettera va alla voce che comincia così; F2 le cambia nome; Canc la toglie.
+    assert_eq!(tasto(&mut t, Key::Char('m'), false), "scelte 1: Mela");
+    tasto(&mut t, Key::F(2), false);
+    t.text("kiwi");
+    assert_eq!(tasto(&mut t, Key::Enter, false), "nome 4: kiwi");
+    assert_eq!(tasto(&mut t, Key::Delete, false), "restano 5, tolti 2");
+    // Icone piccole, in fila, icone, e di nuovo colonne: la quarta voce si sposta.
+    assert_eq!([(); 4].map(|_| tasto(&mut t, Key::F(5), false)), ["modo 2: sotto", "modo 3: sotto", "modo 0: a destra", "modo 1: sotto"]);
+    // L'ultima di centomila.
+    assert_eq!(fa(&mut t, 60, 231), "scelte 1: voce 0");
+    assert_eq!(tasto(&mut t, Key::End, false), "scelte 1: voce 99999");
+}
+
 /// Apri e Salva: il file lo sceglie la persona in una finestra di File, e il programma vede solo quello.
 #[test]
 fn apri_e_salva_windows() {
@@ -388,6 +474,7 @@ fn apri_e_salva_windows() {
     assert_eq!(prima.iter().filter(|&&i| t.0.fs.exists(i)).count(), 3);
 }
 
+/// I menu di un programma (`apps/win/menu.c`) stanno coi nostri: nella barra in alto, e quelli del tasto destro.
 #[test]
 fn menu_windows() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
@@ -658,12 +745,17 @@ fn prova_exe() {
             t.text(x);
         } else if let Some(x) = p.strip_prefix("ctrl+") {
             t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
+        } else if let Some(x) = p.strip_prefix("F") {
+            t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
         } else if let Some(x) = p.strip_prefix("menu:") {
             let id = *t.0.window_ids().last().unwrap();
             let v = t.0.app_of(id).unwrap().menus(&haiku_desk::fs::Fs::default());
             let v = v.into_iter().flat_map(|m| m.1).find(|m| m.label.replace(' ', "_").starts_with(x)).unwrap();
             t.0.menu_action(v.id);
-        } else {
+        } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
+            let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+            t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
+        } else if p != "aspetta" {
             let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
             clic(&mut t, (f.x + v[0].parse::<i32>().unwrap(), f.y + v[1].parse::<i32>().unwrap()), v.len() > 2);
         }

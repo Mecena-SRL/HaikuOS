@@ -401,6 +401,7 @@ pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
             il_disco().and_then(|d| (d.leggi)(&app.id, a.cestino, 0, MAX + 1)).map(Cow::Owned)
         }
         Kind::Office(b) => Some(Cow::Borrowed(b)),
+        Kind::Audio { dati, .. } if !dati.is_empty() => Some(Cow::Borrowed(dati)),
         _ => None,
     }
 }

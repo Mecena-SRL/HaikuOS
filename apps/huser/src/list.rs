@@ -257,7 +257,7 @@ unsafe fn draw(h: Hwnd, d: usize, c: Rect) {
         }
         if on { dc::FillRect(d, &r, dc::GetSysColorBrush(13)); }
         write(d, &t, Rect { l: r.l + 4 - left, r: r.r.max(r.l + 1), ..r }, 0x924 | if st_ & TABS != 0 { 0x40 } else { 0 });
-        if cur && focus && many && !on { ctl::look(d, r, |j, o| look::ring(&j.pen(), o, 3.0, &draw::Ink::None, look::BLUE)); }
+        if cur && focus && many && !on { ctl::look(d, r, |j, o| look::outline(&j.pen(), o, look::BLUE)); }
     }
 }
 

@@ -97,7 +97,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
   - txg e GUID del pool;
   - l'indice del dispositivo nel pool;
   - il puntatore all'albero meta;
-  - per ogni dispositivo: la taglia e la radice della space map;
+  - per ogni dispositivo: la taglia, la radice della space map e lo stato (tolto, di scorta, in ricostruzione, mappa incompleta, in uscita);
   - un BLAKE3 di sé stesso.
 - **Puntatore di blocco (da 95 a 158 byte).**
   - Indirizzi: da 1 a 8 DVA (dispositivo, blocco): le copie di un mirror o le colonne di una stripe; numero di colonne di parità.
@@ -150,8 +150,13 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Mirror 1-3 copie su dischi di taglie diverse, montaggio degradato | Fatto | `mixed_sizes_failed_disk_degraded_and_resilver` |
 | Auto-riparazione in lettura e scrub | Fatto | `bitrot_on_mirror_is_healed` |
 | Sostituzione del disco con ricostruzione (resilver) | Fatto | come sopra |
+| Disco di scorta che entra al posto di quello rotto | Fatto | `a_spare_takes_the_place_of_a_dead_disk`, `power_loss_while_a_spare_goes_in` |
+| Togliere un disco che manca senza metterne uno nuovo (`remove_missing`) | Fatto | `a_missing_disk_can_go_without_a_new_one`, `a_missing_disk_with_the_only_copy_stays` |
+| Uscita di un disco a passi (`start_remove`), ripresa dopo un riavvio, con ripensamento (`cancel_remove`) | Fatto | `a_disk_leaves_in_steps_while_the_pool_is_used`, `a_leaving_disk_can_stay`, `power_loss_while_a_disk_leaves` |
+| Verifica e ricostruzione a passi (`start_pass`, `pass_step`), con il pool in uso; la ricostruzione riparte dopo un riavvio | Fatto | `random_ops_raid_tiering_resize` |
 | Sostituzione di un disco che manca: ricostruzione, copie finite sullo stesso disco separate di nuovo, spazio in più del disco nuovo usato subito | Fatto | `replacing_a_missing_disk_restores_full_redundancy`, `x86/scripts/test-kfs-sostituisci.sh` |
 | Cambio di protezione di un volume esistente (copie o parità), file e snapshot già scritti compresi | Fatto | `protection_of_an_existing_volume_can_change`, `changing_protection_without_space_keeps_the_data` |
+| Cambio di protezione a passi (`start_protection`), ripresa dopo un riavvio, con ripensamento; il volume dichiara sempre e solo ciò che regge davvero | Fatto | `protection_changes_in_steps_and_never_lies`, `protection_can_change_its_mind`, `power_loss_while_protection_changes` |
 | Disco che si rompe a sistema acceso: il pool continua a leggere e salvare senza di lui | Fatto | `a_disk_that_dies_while_running_does_not_stop_the_pool`, `a_disk_can_die_at_any_write` (il disco muore a ogni scrittura possibile) |
 | Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
@@ -191,6 +196,9 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 - **Copie sullo stesso disco dopo una sostituzione.** Con un disco mancante, un volume a due copie le scriveva entrambe su quello rimasto e nessuno le separava più: sembrava protetto e non lo era. Ora la sostituzione e l'aggiunta di un disco le separano (`respread`).
 - **Un disco rotto a sistema acceso bloccava tutti i salvataggi.** La sua mappa dello spazio non si scriveva e la transazione falliva per tutto il pool, anche con uno specchio. Ora due scritture fallite di fila, o una barriera fallita, mettono il disco fuori e gli altri vanno avanti; l'ultimo disco non si butta mai fuori. Se nella transazione c'erano blocchi solo su quel disco (volumi senza protezione), `sync` lo dice con un errore: mai un salvataggio perso dato per buono.
 - **Verifica che contava riparazioni mai fatte.** I blocchi di un disco assente risultavano «riparati». Ora il rapporto distingue `repaired` da `weak` (copie che mancano finché non si sostituisce il disco).
+- **Blocchi riusati con una mappa incompleta.** Con un disco assente per un po' e una space map rovinata, i blocchi dei volumi non leggibili in quel momento risultavano liberi e si potevano sovrascrivere. Ora il disco resta segnato e lì non si alloca finché tutto non torna leggibile (`an_incomplete_map_never_reuses_blocks_that_may_come_back`).
+- **Ricostruzione interrotta e dimenticata.** Dopo uno spegnimento a metà sostituzione, le copie mancanti non si rifacevano. Ora lo stato è nel superblocco e il lavoro ricomincia al montaggio.
+- **Posti finiti.** Ogni disco tolto occupava per sempre uno dei 16 posti del pool. Ora il posto si riusa (`slots_of_removed_disks_are_reused`).
 - **Commit senza superblocco persistente.** Prima era considerato riuscito.
 - **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
 - **Un dataset senza ridondanza bloccava tutto il pool.** Il montaggio pretendeva leggibile la radice di ogni dataset. Così, con due dischi mancanti su quattro, il dataset "root" a copia singola rendeva illeggibile anche un dataset RAID6 intatto; peggio, il pool tornava a una transazione vecchia in cui quella radice si leggeva ancora, perdendo le scritture successive. Ora, se mancano dischi, si monta l'ultima transazione e i dataset illeggibili finiscono in `Pool::damaged()` (rispondono `Corrupt`; il kernel li elenca nel registro). Senza dischi mancanti resta il ritorno indietro per le transazioni interrotte. Le space map ricostruite in questo stato possono non conoscere i blocchi dei dataset danneggiati: su quei dischi non si scrive per tutto il montaggio. Gc e rimozione dei dischi si rifiutano finché ci sono dataset danneggiati. Test: `raid6_survives_two_missing_disks_even_if_another_dataset_does_not`.
@@ -270,7 +278,12 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: dall'app Dischi (vista Pool) si aggiungono e tolgono dischi al pool di sistema montato, a caldo, e si fa verifica più TRIM (`kfs::add_disk`, `kfs::remove_disk`, `kfs::check`); `part::slot` dà il posto di un disco nel pool dal suo superblocco. Provato in QEMU, anche col riavvio;
    - fatto: un disco che manca all'avvio si segnala nel registro e si sostituisce da Dischi (`kfs::replace_disk`); da lì si cambia anche la protezione di un volume (`kfs::protect`). Provato in QEMU con `x86/scripts/test-kfs-sostituisci.sh`: specchio con un disco solo, sostituzione col mouse, riavvio col solo disco nuovo senza blocchi persi;
    - fatto: un disco che si rompe a sistema acceso esce dal pool, si segnala con un avviso sulla scrivania e si sostituisce da Dischi senza riavviare (stesso script, avvii 3 e 4). Salute SMART letta ogni ora, con avviso quando peggiora (`kfs::watch_health`);
-   - da fare: disco di scorta che entra da solo, togliere un disco mancante senza metterne uno nuovo;
+   - fatto: disco di scorta (`kfs::add_spare`): se un disco si rompe, all'avvio o a sistema acceso, la scorta prende il suo posto da sola e i dati si ricostruiscono (stesso script, avvii 5 e 6);
+   - fatto: verifica e ricostruzione vanno avanti in sottofondo, dal ciclo della scrivania: circa 4 ms per volta mentre si lavora, 40 ms a sistema fermo. All'avvio si controllano solo gli alberi dei metadati, non più tutti i dati;
+   - fatto: un vecchio disco del pool che ricompare si riconosce dal GUID e non si scambia più per un membro;
+   - fatto: un disco che manca si toglie anche senza metterne uno nuovo (`kfs::remove_disk`): i dati si ricostruiscono sui dischi rimasti. Se qualche file era solo lì si rifiuta (stesso script, avvii 6 e 7);
+   - fatto: la protezione di un volume cambia in sottofondo, riprende dopo un riavvio e finché dura se ne può scegliere un'altra (`kfs::protect`; stesso script, avvii 10-12);
+   - fatto: un disco, sano o mancante, esce dal pool in sottofondo e l'uscita riprende dopo un riavvio; finché dura si può tenere (`kfs::keep_disk`). Stesso script, avvii 8 e 9;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
@@ -291,9 +304,12 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Concorrenza:** le operazioni sul pool sono di un thread alla volta (il pool non è `Sync`). Al loro interno il lavoro pesante si divide sull'esecutore.
 - **Rimozione di un disco da un RAID largo quanto il pool:** si fa; i blocchi toccati diventano più stretti e restano così anche se poi si aggiunge un disco. Si riallargano solo con una riscrittura dei file. Rifiutata solo se lo spazio non basta (`NoSpace`).
 - **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
-- **Cambio di protezione:** i blocchi già scritti non cambiano indirizzo logico (così le snapshot restano intatte): la nuova disposizione sta in una tabella tenuta in memoria, che cresce con i blocchi convertiti e cala quando i file si riscrivono. Se lo spazio finisce a metà i dati restano leggibili e il volume dichiara ancora la protezione di prima. Con un disco mancante si rifiuta.
+- **Cambio di protezione:** i blocchi già scritti non cambiano indirizzo logico (così le snapshot restano intatte): la nuova disposizione sta in una tabella tenuta in memoria, che cresce con i blocchi convertiti e cala quando i file si riscrivono. Va avanti in sottofondo; restano bloccanti la raccolta dei metadati all'inizio e il controllo finale. Un volume per volta, e non mentre un disco esce o si ricostruisce. Se lo spazio finisce a metà (si tiene da parte 1/64 del pool, al massimo 64 MB) i dati restano leggibili e il volume dichiara ancora la protezione di prima; i blocchi già convertiti restano convertiti. Con un disco mancante Dischi lo rifiuta.
 - **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
+- **Verifica e ricostruzione:** la coda dei record da controllare sta in memoria (circa 100 byte per record). Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. La raccolta dei metadati all'inizio del giro non è a passi.
+- **Togliere un disco (sano o mancante):** va avanti in sottofondo; restano bloccanti la raccolta dei metadati all'inizio e il controllo finale, proporzionali ai metadati. Uno per volta. Con meno dischi delle copie, le copie in più finiscono sullo stesso disco: tornano separate aggiungendone uno.
+- **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità i dati del disco rotto restano persi.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
 - **Prestazioni su hardware reale:** non misurate.

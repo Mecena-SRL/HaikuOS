@@ -110,6 +110,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
+    haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -127,7 +128,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf });
+    haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
         machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
         mono: || timer::now_us() * 1000,
@@ -139,7 +141,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
     });
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::tables_write(t.as_bytes());
@@ -199,8 +201,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::vpn::poll();
         crate::nasd::poll();
+        crate::cpumk::organize();
         crate::snd::poll();
+        crate::snd::volume(d.media.volume);
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -443,6 +448,10 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+/// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
+const VPN: &str = "/Library/Vpn";
+/// Preferenze di rete per app (`haiku_desk::vie`).
+const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
@@ -473,6 +482,15 @@ fn apps_load(d: &mut Desk) {
     console::puts("\n");
     #[cfg(feature = "hpk-test")]
     hpk_test(d);
+    if cfg!(feature = "audio-test") {
+        // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, FLAC a 44,1 kHz.
+        let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
+        let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
+        if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, "Collaudo.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
 }
 
 /// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
@@ -519,6 +537,14 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(PERMS) {
         haiku_desk::perms::load(&t);
+    }
+    if let Some(t) = read_text(VPN) {
+        haiku_desk::vpn::load(&t);
+        console::puts("[ok] vpn: configurazione caricata\n");
+    }
+    if let Some(t) = read_text(VIE) {
+        haiku_desk::vie::load(&t);
+        console::puts("[ok] preferenze di rete per app caricate\n");
     }
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
@@ -617,13 +643,57 @@ fn setup_save() {
     }
 }
 
+/// Di chi è la VPN caricata (vuoto = del sistema).
+static mut VPN_USER: String = String::new();
+
+/// Il file della VPN dell'utente entrato: ha dentro la chiave privata, quindi sta nella sua casa cifrata.
+fn vpn_file(u: &str) -> String {
+    if u.is_empty() { VPN.into() } else { alloc::format!("/Users/{u}/Library/Vpn") }
+}
+
+/// Segue l'utente che entra e salva i cambi.
+fn vpn_save() {
+    // SAFETY: la scrivania gira su un solo thread.
+    let mio = unsafe { &mut *core::ptr::addr_of_mut!(VPN_USER) };
+    let u = haiku_desk::password_dati::user();
+    let mut migrata = false;
+    if mio != u {
+        let nuovo = read_text(&vpn_file(u));
+        // Primo utente con password e nessuna VPN sua: quella del sistema diventa la sua.
+        migrata = mio.is_empty() && nuovo.is_none() && haiku_desk::vpn::get().is_some();
+        *mio = u.into();
+        if !migrata {
+            let _ = haiku_desk::vpn::take_change();
+            haiku_desk::vpn::load(nuovo.as_deref().unwrap_or(""));
+        }
+    }
+    let t = haiku_desk::vpn::take_change().or_else(|| migrata.then(haiku_desk::vpn::file));
+    let Some(t) = t else { return };
+    let path = vpn_file(u);
+    let ok = crate::kfs::ready()
+        && match (t.is_empty(), u.is_empty()) {
+            (true, _) => crate::kfs::unlink(&path),
+            (_, true) => crate::kfs::write(&path, t.as_bytes()),
+            _ => crate::kfs::write_in(&alloc::format!("/Users/{u}/Library"), &path, t.as_bytes()),
+        };
+    if ok && migrata {
+        crate::kfs::unlink(VPN);
+    }
+    console::puts(if ok { "[ok] vpn: configurazione salvata\n" } else { "[avviso] vpn: configurazione non salvata\n" });
+}
+
 fn server_save(d: &mut Desk) {
+    vpn_save();
     if let Some(t) = haiku_desk::lang::take_change() {
         if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
             console::puts("[avviso] lingua non salvata: disco non pronto\n");
         } else {
             console::puts("[ok] lingua salvata\n");
         }
+    }
+    if let Some(t) = haiku_desk::vie::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
+        console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
@@ -775,6 +845,7 @@ fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
 
 /// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
 fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
+    crate::cpumk::organize();
     for _ in 0..64 {
         let Some((b, mouse)) = crate::input::byte() else { break };
         let mut evs: [Option<Event>; 3] = [None; 3];

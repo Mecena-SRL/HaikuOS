@@ -110,6 +110,9 @@ struct Stream {
     cfg: Config,
     src: Source,
     vol: Ramp,
+    /// Il volume chiesto, e se è in pausa: allora `vol` scende a zero e il suono resta dov'è.
+    gain: i32,
+    held: bool,
     /// Tubo riempito da un altro orologio (una registrazione, la rete): media del livello (Q8),
     /// livello voluto in fotogrammi, correzione accumulata.
     servo: Option<(i64, i64, i64)>,
@@ -210,6 +213,8 @@ pub struct Engine {
     ears: Vec<Listener>,
     /// Lo strumento di casa: suona le tastiere che nessuno ascolta.
     house: Option<u32>,
+    /// Il volume del computer, su ogni uscita.
+    loud: i32,
     quotas: Vec<(u16, Quota)>,
     next: u32,
     /// Microsecondi di giri fatti: l'ora dei messaggi MIDI.
@@ -236,7 +241,7 @@ impl Engine {
     const SAID: usize = 256;
 
     pub fn new() -> Engine {
-        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
+        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
     }
 
     /// Una scheda in più. Se era stata staccata riprende il suo posto, e i suoni che la volevano.
@@ -381,7 +386,7 @@ impl Engine {
         let seat = self.seat(dev, cfg, live)?;
         self.next += 1;
         let servo = live.then_some((0, 0, 0));
-        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, servo, frames: 0, starved: 0, fed: false, done: false });
+        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, servo, frames: 0, starved: 0, fed: false, done: false });
         Ok(self.next)
     }
 
@@ -412,7 +417,8 @@ impl Engine {
     fn open(&mut self, d: Dev, cfg: Config) -> Result<(), Error> {
         let s = &mut self.slots[d.card as usize];
         let (p, l) = (d.port as usize, &mut s.lines[d.port as usize]);
-        let vol = l.take().map_or(Ramp { now: UNITY, to: UNITY }, |l| {
+        let new = if s.card.ports()[p].input { UNITY } else { self.loud };
+        let vol = l.take().map_or(Ramp { now: new, to: new }, |l| {
             s.card.close(p);
             l.vol
         });
@@ -439,7 +445,28 @@ impl Engine {
     /// Volume di un suono, Q16 (`UNITY` = com'è).
     pub fn volume(&mut self, id: u32, gain: i32) {
         if let Some(s) = self.stream(id).filter(|s| !s.done) {
-            s.vol.to = gain.clamp(0, 4 * UNITY);
+            s.gain = gain.clamp(0, 4 * UNITY);
+            s.vol.to = if s.held { 0 } else { s.gain };
+        }
+    }
+
+    /// Ferma un suono dov'è (sfuma in un blocco), o lo fa ripartire. Una porta con soli suoni fermi riposa.
+    pub fn hold(&mut self, id: u32, on: bool) {
+        let Some(s) = self.stream(id).filter(|s| !s.done && s.held != on) else { return };
+        (s.held, s.vol.to) = (on, if on { 0 } else { s.gain });
+        let d = s.seat.dev;
+        if !on && self.line(d).is_none() {
+            self.settle();
+        }
+    }
+
+    /// Il volume del computer: ogni uscita, anche quelle che si apriranno.
+    pub fn loud(&mut self, gain: i32) {
+        self.loud = gain.clamp(0, 4 * UNITY);
+        for s in &mut self.slots {
+            for (l, _) in s.lines.iter_mut().zip(s.card.ports()).filter(|x| !x.1.input) {
+                l.iter_mut().for_each(|l| l.vol.to = self.loud);
+            }
         }
     }
 
@@ -472,6 +499,11 @@ impl Engine {
                 Err(e)
             }
         }
+    }
+
+    /// Fotogrammi presi finora a un suono (`Status::frames`, anche a porta chiusa).
+    pub fn taken(&self, id: u32) -> u64 {
+        self.streams.iter().find(|s| s.id == id).map_or(0, |s| s.frames)
     }
 
     pub fn status(&self, id: u32) -> Option<Status> {
@@ -543,7 +575,7 @@ impl Engine {
                 l.clock(pos, dt_us);
                 let dev = Dev { card: c as u8, port: p as u8 };
                 let mut mine = false;
-                for s in streams.iter_mut().filter(|s| s.seat.dev == dev) {
+                for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
                     mine = true;
                     s.follow(dt_us);
                 }
@@ -681,7 +713,7 @@ impl Line {
             let n = BLOCK.min((end - self.at) as usize).min(self.size as usize - i);
             let acc = &mut acc[..n * ch];
             acc.fill(0);
-            for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !(s.done && s.vol.now == 0)) {
+            for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
                 s.render(acc, n, ch);
             }
             let g = self.vol;
@@ -727,6 +759,11 @@ impl Ramp {
 }
 
 impl Stream {
+    /// Finito o in pausa, e già sfumato.
+    fn still(&self) -> bool {
+        (self.done || self.held) && self.vol.now == 0
+    }
+
     /// `n` fotogrammi del suono sommati in `acc`, che ha `ch` canali.
     fn render(&mut self, acc: &mut [i64], n: usize, ch: usize) {
         let sc = self.cfg.ch as usize;

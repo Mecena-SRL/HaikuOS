@@ -92,7 +92,7 @@ global_asm!(
     "sub rax, rcx",
     "movabs rcx, {win}",
     "add rax, rcx",
-    "jmp rax",
+    crate::spectre::retpoline_jmp!("rax"),
     win = const WIN,
     data = const DATA,
 );
@@ -132,6 +132,8 @@ pub fn init() -> bool {
 struct Space {
     top: Box<Frame>,
     tables: Vec<Box<Frame>>,
+    /// Per la barriera tra programmi (`spectre::enter`).
+    id: u64,
 }
 
 fn entries(f: &Frame) -> *mut u64 {
@@ -191,7 +193,7 @@ unsafe fn redeliver(h: u64) {
         "push {ss}", "push {t}", "pushfq", "push {cs}",
         "lea {t}, [rip + 2f]",
         "push {t}",
-        "jmp {h}",
+        crate::spectre::retpoline_jmp!("{h}"),
         "2:",
         t = out(reg) _,
         h = in(reg) h,
@@ -208,7 +210,7 @@ impl Machine for Cpu3 {
         let top = Box::new(Frame([0; 4096]));
         // SAFETY: pagina appena creata; la voce 510 è la finestra, senza bit utente.
         unsafe { *entries(&top).add(510) = *addr_of!(SLOT) };
-        let s = Some(Space { top, tables: Vec::new() });
+        let s = Some(Space { top, tables: Vec::new(), id: crate::spectre::program() });
         let i = self.spaces.iter().position(|x| x.is_none()).unwrap_or(self.spaces.len());
         if i == self.spaces.len() { self.spaces.push(s) } else { self.spaces[i] = s }
         Some(i as u32)
@@ -254,6 +256,7 @@ impl Machine for Cpu3 {
             // GS è di Windows (`TEB`); il kernel non lo usa.
             asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
+            crate::spectre::enter(sp.id);
             crate::unimem::away();
             idt::load_table(TABLE);
             linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64), &mut cpu.fpu);

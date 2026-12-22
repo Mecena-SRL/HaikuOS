@@ -1,4 +1,5 @@
 //! WAV (RIFF): PCM intero 8–32 bit, float 32/64, WAVE_FORMAT_EXTENSIBLE.
+use super::stream::{Num, Raw};
 use super::{to_i16, Meta};
 use crate::{Error, Pcm, Result};
 use alloc::vec::Vec;
@@ -46,6 +47,19 @@ fn parse(b: &[u8]) -> Result<Wav<'_>> {
 
 pub fn meta(b: &[u8]) -> Result<Meta> {
     parse(b).map(|w| w.m)
+}
+
+/// Dove stanno i campioni nel file e come si leggono (`stream`).
+pub(super) fn raw(b: &[u8]) -> Result<(Meta, Raw)> {
+    let w = parse(b)?;
+    let num = match (w.tag, w.m.bits) {
+        (1, 1..=8) => Num::U8,
+        (1, 9..=32) => Num::Le,
+        (3, 32) => Num::F32,
+        (3, 64) => Num::F64,
+        _ => return Err(Error::Unsupported),
+    };
+    Ok((w.m, Raw::new(b, w.data, num, w.m.bits.div_ceil(8) as usize)))
 }
 
 pub fn decode(b: &[u8]) -> Result<Pcm> {

@@ -1544,6 +1544,9 @@ impl App for Files {
     fn carried(&self) -> Option<(Vec<Id>, Rect)> {
         matches!(self.drag, FDrag::Item { moving: true, .. }).then(|| self.preso.clone())
     }
+    fn si_porta(&self, x: i32, y: i32) -> bool {
+        self.popup.is_none() && self.hit_any(x, y).is_some()
+    }
     fn paint_carried(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let (th, id) = (*cx.th, self.preso.0[0]);
         let nome = String::from(cx.fs.label(id));

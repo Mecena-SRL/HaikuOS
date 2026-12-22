@@ -12,5 +12,7 @@ blake2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 boringtun = { version = "0.7", default-features = false }
+# Il peer di prova ha dentro un server web e DNS (examples/peer.rs).
+haiku-net = { path = "../net" }
 
 [workspace]
