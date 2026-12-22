@@ -1815,6 +1815,16 @@ fn main() {
         d.event(Event::Motion(50, 66));
         snap(&mut d, &dir, "diapason_sposta");
         d.event(tasto(false));
+        // Due clic su un pezzo aprono le sue note: gli archi con tre note scelte, poi la batteria.
+        d.settle();
+        d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+        for (t, n) in [(5, "diapason_note"), (0, "diapason_note_batteria")] {
+            d.double_click(x + 60, y + 40 + 66 * t + 30);
+            snap(&mut d, &dir, n);
+            let (x, y) = (f.x + 47 + (f.w - 237 - 44) / 2, f.b() - 252);
+            d.drag_mouse(x, y, x + 110, y + 60);
+            shot(&mut d, &dir, n);
+        }
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }

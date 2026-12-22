@@ -10,6 +10,7 @@
 mod deck;
 pub mod gen;
 pub mod monta;
+pub mod scrivi;
 pub mod plugin;
 pub mod sound;
 pub mod studio;
