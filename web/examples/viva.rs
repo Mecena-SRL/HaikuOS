@@ -15,6 +15,7 @@ fn kind(p: &str) -> &'static str {
         "png" => "image/png",
         "jpg" => "image/jpeg",
         "wasm" => "application/wasm",
+        "webm" => "video/webm",
         _ => "text/plain",
     }
 }
@@ -115,7 +116,8 @@ fn main() {
                     end = next + 300.0;
                 }
             }
-            if it.host.load.busy() == 0 && it.next_due().is_none() && it.host.ready == 3 && acts.clone().next().is_none() {
+            let film = it.host.media.values().filter_map(|m| m.player.as_ref()).any(|p| p.playing || p.seeking());
+            if !film && it.host.load.busy() == 0 && it.next_due().is_none() && it.host.ready == 3 && acts.clone().next().is_none() {
                 end = end.min(now + 100.0);
             }
             now += it.next_due().unwrap_or(0.0).clamp(16.0, 50.0);

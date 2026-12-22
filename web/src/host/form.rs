@@ -411,7 +411,12 @@ impl Interp {
                     let name = |a: bool| if a { "open" } else { "closed" }.into();
                     it.send(n, "ToggleEvent", "toggle", 0, &[("oldState", name(was)), ("newState", name(open))]);
                 }
-                (Some(n), ty) => drop(it.tell(n, ty, 0)),
+                (Some(n), ty) => {
+                    it.tell(n, ty, 0);
+                    if ty == "playing" {
+                        it.rolling(n);
+                    }
+                }
                 _ => {}
             }
             Ok(Value::Undef)

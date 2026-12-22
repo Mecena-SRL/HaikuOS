@@ -11,7 +11,10 @@ pub struct Media {
     asked: bool,
     /// Deve andare: parte appena c'è.
     going: bool,
-    ended: bool,
+    /// L'attributo `autoplay`, finché nessuno lo fa partire o lo ferma.
+    auto: bool,
+    /// La pagina sa già che è pronto.
+    ready: bool,
     /// Il codice di `MediaError`; 0 = nessun errore.
     error: u8,
     /// `None` = come dice l'attributo.
@@ -22,12 +25,12 @@ pub struct Media {
     told: u32,
     /// Le promesse di `play()`.
     waits: Vec<O>,
-    /// Il lettore è stato chiuso perché la pagina non si vedeva: a che punto era.
+    /// Da dove partire, senza un lettore: la pagina non si vedeva e lo si è chiuso, o `currentTime` è arrivato prima.
     left: Option<u32>,
 }
 impl Default for Media {
     fn default() -> Media {
-        Media { url: String::new(), at: 0, player: None, asked: false, going: false, ended: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new(), left: None }
+        Media { url: String::new(), at: 0, player: None, asked: false, going: false, auto: false, ready: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new(), left: None }
     }
 }
 impl Media {
@@ -36,7 +39,10 @@ impl Media {
     }
     /// Sta suonando, o suonerà: la pulizia lo tiene anche fuori dal documento.
     pub fn busy(&self) -> bool {
-        self.going && self.error == 0
+        (self.going || self.auto) && self.error == 0
+    }
+    fn at_end(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.pos as u64 >= p.ms())
     }
 }
 
@@ -74,6 +80,10 @@ impl Interp {
         let quiet = self.host.attr(n, "muted").is_some();
         self.media(n).muted.unwrap_or(quiet)
     }
+    /// Può partire: un filmato che non si sente sempre, il resto solo dopo che chi guarda ha toccato la pagina.
+    fn allowed(&mut self, n: NodeId) -> bool {
+        self.host.acted || self.host.doc.element(n).is_some_and(|e| e.name == "video") && self.muted(n) || self.media(n).player.as_ref().is_some_and(|p| p.audio.is_none())
+    }
     /// L'elemento ha la sua sorgente, o ne ha una nuova (`again` = si riparte comunque).
     pub fn start_media(&mut self, n: NodeId, again: bool) {
         self.pick(n, 0, again);
@@ -87,15 +97,23 @@ impl Interp {
         if m.url == url && !again && at == 0 {
             return;
         }
-        let going = auto || at > 0 && m.going;
-        let waits = core::mem::take(&mut m.waits);
-        *m = Media { url, at, going, muted: m.muted, volume: m.volume, rate: m.rate, ..Media::default() };
+        let old = core::mem::take(m);
+        *m = Media { url, at, auto, going: at > 0 && old.going, muted: old.muted, volume: old.volume, rate: old.rate, left: old.left.filter(|_| old.url.is_empty()), ..Media::default() };
         if at > 0 {
-            m.waits = waits;
+            m.waits = old.waits;
         } else {
-            self.answer(waits, Some(("AbortError", "The play() request was interrupted by a new load request.")));
+            let o = self.wrap(n);
+            let rate = self.slot(o, "rate").map_or(Ok(1.0), |v| self.to_num(&v)).unwrap_or(1.0);
+            self.media(n).rate = rate;
+            self.answer(old.waits, Some(("AbortError", "The play() request was interrupted by a new load request.")));
+            let was = !old.url.is_empty();
+            for (ty, tell) in [("abort", was && old.error == 0), ("emptied", was), ("timeupdate", old.player.is_some_and(|p| p.pos > 0)), ("ratechange", rate != old.rate)] {
+                if tell {
+                    self.later(n, ty);
+                }
+            }
         }
-        if going || few && !wait {
+        if self.media(n).busy() || few && !wait {
             self.ask_media(n);
         }
     }
@@ -104,7 +122,7 @@ impl Interp {
         let m = self.media(n);
         if !m.asked && !m.url.is_empty() && crate::video::roomy() {
             m.asked = true;
-            let (url, new) = (m.url.clone(), m.left.is_none());
+            let (url, new) = (m.url.clone(), !m.ready);
             if new {
                 self.later(n, "loadstart");
             }
@@ -154,21 +172,25 @@ impl Interp {
             }
             (m.error, m.going) = (4, false);
             let waits = core::mem::take(&mut m.waits);
-            self.answer(waits, Some(("NotSupportedError", "The element has no supported sources.")));
-            self.tell(n, "error", 0);
-            return;
+            self.answer(waits, Some(("NotSupportedError", "Failed to load because no supported source was found.")));
+            return self.later(n, "error");
         }
         m.player = player;
         if let Some((at, p)) = m.left.take().zip(m.player.as_mut()) {
             p.seek(at);
-            return if m.going { self.roll(n) };
         }
-        // con una locandina il primo fotogramma si vede solo quando parte
-        if !poster {
-            self.film(n);
+        if !core::mem::replace(&mut m.ready, true) {
+            // con una locandina il primo fotogramma si vede solo quando parte
+            if !poster {
+                self.film(n);
+            }
+            for ty in ["durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+                self.later(n, ty);
+            }
         }
-        for ty in ["durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
-            self.tell(n, ty, 0);
+        if self.media(n).auto && self.allowed(n) {
+            self.media(n).going = true;
+            self.later(n, "play");
         }
         if self.media(n).going {
             self.roll(n);
@@ -186,22 +208,27 @@ impl Interp {
             }
         }
     }
-    /// Parte, se può: col suono solo dopo che chi guarda ha toccato la pagina.
+    /// Parte, se può.
     fn roll(&mut self, n: NodeId) {
-        let (quiet, acted) = (self.muted(n), self.host.acted);
+        let ok = self.allowed(n);
         let m = self.media(n);
         let Some(p) = &mut m.player else { return };
-        let waits = core::mem::take(&mut m.waits);
-        if p.audio.is_some() && !quiet && !acted {
+        m.auto = false;
+        if !ok {
             m.going = false;
-            self.answer(waits, Some(("NotAllowedError", "play() failed because the user didn't interact with the document first.")));
-            return self.later(n, "pause");
+            let waits = core::mem::take(&mut m.waits);
+            return self.answer(waits, Some(NOT_ALLOWED));
         }
         p.playing = true;
+        let ty = if p.seeking() { "waiting" } else { "playing" };
         self.sound(n);
         self.film(n);
-        self.answer(waits, None);
-        self.later(n, "playing");
+        self.later(n, ty);
+    }
+    /// La pagina sa che va: chi aspettava `play()` prosegue.
+    pub fn rolling(&mut self, n: NodeId) {
+        let waits = self.host.media.get_mut(&n).map(|m| core::mem::take(&mut m.waits));
+        self.answer(waits.unwrap_or_default(), None);
     }
     /// Il suono si sente solo a velocità normale.
     fn sound(&mut self, n: NodeId) {
@@ -212,18 +239,24 @@ impl Interp {
             p.sound = on;
         }
     }
+    fn changed_media(&mut self, n: NodeId, ty: &str, new: bool) {
+        if new {
+            self.sound(n);
+            self.later(n, ty);
+        }
+    }
     fn play_media(&mut self, n: NodeId) -> O {
         let p = self.new_promise();
         self.hold(&p.into());
-        let quiet = self.muted(n);
-        if !quiet && !self.host.acted {
-            self.answer(alloc::vec![p], Some(("NotAllowedError", "play() failed because the user didn't interact with the document first.")));
+        if !self.allowed(n) {
+            self.answer(alloc::vec![p], Some(NOT_ALLOWED));
             return p;
         }
         let m = self.media(n);
         let was = core::mem::replace(&mut m.going, true);
+        m.auto = false;
         m.waits.push(p);
-        if core::mem::take(&mut m.ended) {
+        if m.at_end() {
             self.seek(n, 0.0);
         }
         if !was {
@@ -231,10 +264,7 @@ impl Interp {
         }
         let m = self.media(n);
         match (&m.player, m.error != 0 || m.url.is_empty()) {
-            (Some(p), _) if p.playing => {
-                let waits = core::mem::take(&mut m.waits);
-                self.answer(waits, None);
-            }
+            (Some(p), _) if p.playing && !p.seeking() => self.rolling(n),
             (Some(_), _) => self.roll(n),
             (None, true) => {
                 m.going = false;
@@ -246,8 +276,11 @@ impl Interp {
         p
     }
     pub fn pause_media(&mut self, n: NodeId) {
-        let Some(m) = self.host.media.get_mut(&n).filter(|m| m.going) else { return };
-        m.going = false;
+        let Some(m) = self.host.media.get_mut(&n) else { return };
+        m.auto = false;
+        if !core::mem::take(&mut m.going) {
+            return;
+        }
         if let Some(p) = &mut m.player {
             p.playing = false;
         }
@@ -266,14 +299,17 @@ impl Interp {
     }
     fn seek(&mut self, n: NodeId, secs: f64) {
         let m = self.media(n);
-        let Some(p) = &mut m.player else { return };
-        let ms = (secs * 1000.0).max(0.0).min(p.ms() as f64) as u32;
-        m.ended = false;
-        p.seek(ms);
-        // il fotogramma arriva nei prossimi giri: `seeked` lo dice `run_media`
-        let all: &[&str] = if p.seeking() { &["seeking"] } else { &["seeking", "timeupdate", "seeked"] };
-        for ty in all {
-            self.later(n, ty);
+        let ms = (secs * 1000.0).max(0.0) as u32;
+        let Some(p) = &mut m.player else {
+            m.left = Some(ms);
+            return;
+        };
+        p.seek(ms.min(p.ms() as u32));
+        // il punto si trova nei prossimi giri: `seeked` lo dice `run_media`
+        let going = p.playing;
+        self.later(n, "seeking");
+        if going {
+            self.later(n, "waiting");
         }
     }
     /// Passano `dt` millisecondi; vero se c'è un fotogramma nuovo.
@@ -294,25 +330,36 @@ impl Interp {
                 continue;
             };
             p.looped = looped;
-            let (was, seek) = (p.playing, p.seeking());
+            let (was, seek, from) = (p.playing, p.seeking(), p.pos);
             let shot = p.advance((dt as f64 * m.rate) as u32, shown);
-            let (pos, over, found) = (p.pos, was && !p.playing, seek && !p.seeking());
+            let (pos, over, again) = (p.pos, was && !p.playing, looped && p.pos < from);
+            let found = again || seek && !p.seeking();
             let tell = over || found || pos.abs_diff(m.told) >= 250;
             if tell {
                 m.told = pos;
             }
-            if over {
-                (m.going, m.ended) = (false, true);
-            }
+            m.going &= !over;
             if shot {
                 self.film(n);
                 new = true;
             }
-            for (ty, _) in [("timeupdate", tell), ("seeked", found), ("pause", over), ("ended", over)].iter().filter(|x| x.1) {
+            let go = found && was;
+            for (ty, _) in [("seeking", again), ("waiting", again), ("timeupdate", tell), ("seeked", found), ("canplay", found), ("playing", go), ("canplaythrough", found), ("pause", over), ("ended", over)].iter().filter(|x| x.1) {
                 self.tell(n, ty, 0);
+            }
+            if go {
+                self.rolling(n);
+                self.checkpoint();
             }
         }
         new
+    }
+    /// Un numero vero, o `TypeError`.
+    fn finite(&mut self, v: &Value, what: &str) -> Result<f64, Value> {
+        match self.to_num(v)? {
+            x if x.is_finite() => Ok(x),
+            _ => self.fail("TypeError", &alloc::format!("Failed to set the '{what}' property on 'HTMLMediaElement': The provided double value is non-finite.")),
+        }
     }
     fn ranges(&mut self, n: NodeId) -> Res {
         let end = self.media(n).player.as_ref().map(|p| Value::num(p.ms() as f64 / 1000.0));
@@ -323,36 +370,41 @@ impl Interp {
     }
 }
 
-const SEEK: Def = def!(set el "currentTime" |it, n, v| { let s = it.to_num(v)?; it.seek(n, s) });
+const NOT_ALLOWED: (&str, &str) = ("NotAllowedError", "play() failed because the user didn't interact with the document first.");
+const SEEK: Def = def!(set el "currentTime" |it, n, v| { let s = it.finite(v, "currentTime")?; it.seek(n, s) });
 pub static MEDIA: &[Def] = &[
     def!(fun el "play" 0 |it, n, _a| it.play_media(n)),
     def!(fun el "pause" 0 |it, n, _a| it.pause_media(n)),
     def!(fun el "load" 0 |it, n, _a| it.start_media(n, true)),
     def!(fun el "canPlayType" 1 |it, _n, a| can_play(it.arg_str(a, 0)?.as_str())),
-    def!(fun el "fastSeek" 1 |it, n, a| { let s = it.to_num(arg(a, 0))?; it.seek(n, s) }),
+    def!(fun el "fastSeek" 1 |it, n, a| { let s = it.finite(arg(a, 0), "currentTime")?; it.seek(n, s) }),
     def!(fun el "addTextTrack" 1 |it, _n, _a| it.new_obj()),
-    def!(get el "currentTime" |it, n| Value::num(it.media(n).player.as_ref().map_or(0.0, |p| p.pos as f64 / 1000.0))),
+    def!(get el "currentTime" |it, n| { let m = it.media(n); Value::num(m.player.as_ref().map_or(m.left.unwrap_or(0), |p| p.pos) as f64 / 1000.0) }),
     SEEK,
     def!(get el "duration" |it, n| Value::num(it.media(n).player.as_ref().map_or(f64::NAN, |p| p.ms() as f64 / 1000.0))),
     def!(get el "paused" |it, n| !it.media(n).going),
-    def!(get el "ended" |it, n| it.media(n).ended),
+    def!(get el "ended" |it, n| it.host.attr(n, "loop").is_none() && it.media(n).at_end()),
     def!(get el "seeking" |it, n| it.media(n).player.as_ref().is_some_and(Player::seeking)),
     def!(get el "volume" |it, n| Value::num(it.media(n).volume)),
     def!(set el "volume" |it, n, v| {
-        let x = it.to_num(v)?;
+        let x = it.finite(v, "volume")?;
         if !(0.0..=1.0).contains(&x) {
             return it.dom_error("IndexSizeError", &alloc::format!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
         }
-        it.media(n).volume = x;
-        it.sound(n);
-        it.later(n, "volumechange")
+        let was = core::mem::replace(&mut it.media(n).volume, x);
+        it.changed_media(n, "volumechange", was != x)
     }),
     def!(get el "muted" |it, n| it.muted(n)),
-    def!(set el "muted" |it, n, v| { it.media(n).muted = Some(truthy(v)); it.sound(n); it.later(n, "volumechange") }),
+    def!(set el "muted" |it, n, v| { let was = it.muted(n); it.media(n).muted = Some(truthy(v)); it.changed_media(n, "volumechange", was != truthy(v)) }),
     def!(get el "playbackRate" |it, n| Value::num(it.media(n).rate)),
-    def!(set el "playbackRate" |it, n, v| { let x = it.to_num(v)?; it.media(n).rate = x.max(0.0).min(16.0); it.sound(n); it.later(n, "ratechange") }),
-    def!(get el "defaultPlaybackRate" |_it, _n| 1),
-    def!(get el "readyState" |it, n| if it.media(n).player.is_some() { 4 } else { 0 }),
+    def!(set el "playbackRate" |it, n, v| {
+        let x = it.finite(v, "playbackRate")?.clamp(0.0, 16.0);
+        let was = core::mem::replace(&mut it.media(n).rate, x);
+        it.changed_media(n, "ratechange", was != x)
+    }),
+    def!(get el "defaultPlaybackRate" |it, n| { let o = it.wrap(n); it.slot(o, "rate").unwrap_or(Value::Int(1)) }),
+    def!(set el "defaultPlaybackRate" |it, n, v| { let x = it.finite(v, "defaultPlaybackRate")?; let o = it.wrap(n); it.set_slot(o, "rate", Value::num(x)) }),
+    def!(get el "readyState" |it, n| it.media(n).player.as_ref().map_or(0, |p| if p.seeking() { 1 } else { 4 })),
     def!(get el "networkState" |it, n| { let m = it.media(n); if m.error != 0 { 3 } else if m.url.is_empty() { 0 } else if m.asked && m.player.is_none() { 2 } else { 1 } }),
     def!(get el "error" |it, n| {
         let code = it.media(n).error as i32;
