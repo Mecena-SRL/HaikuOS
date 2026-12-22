@@ -112,6 +112,9 @@ impl App for Mail {
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.sent.3.casella(&self.d)
     }
+    fn filtri(&self, _fs: &Fs) -> Vec<Filtro> {
+        self.d.filtri.clone()
+    }
     fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
         self.sent.3.titolo(&self.d)
     }

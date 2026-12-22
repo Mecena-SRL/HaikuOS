@@ -657,6 +657,8 @@ pub struct Desk {
     pub predefinite: Vec<(String, AppKind)>,
     /// Verbi (app, id) tolti dalla barra del titolo dalla persona, righe `barra` dei tavoli.
     pub nascosti: Vec<(AppKind, u16)>,
+    /// Le ricerche salvate dalla persona (app, testo coi filtri), righe `ricerca` dei tavoli.
+    pub ricerche: Vec<(AppKind, String)>,
     /// Le app che non seguono l'ora: sempre scure (vero) o sempre chiare; righe `luce` dei tavoli.
     pub luci: Vec<(AppKind, bool)>,
     /// I verbi del titolo scelti dalla persona, app per app, nel suo ordine (0 = filo).
@@ -918,6 +920,7 @@ impl Desk {
             alarms: Vec::new(),
             predefinite: Vec::new(),
             nascosti: Vec::new(),
+            ricerche: Vec::new(),
             luci: AL_BUIO.into(),
             titoli: Vec::new(),
             cassetto: Default::default(),
@@ -2020,6 +2023,7 @@ impl Desk {
         let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let barra = barra + &self.ricerche.iter().filter_map(|(a, t)| Some(format!("ricerca {} {t}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
         let barra = barra + &self.titoli.iter().filter_map(|(a, v)| Some(format!("titolo {}{}\n", ALL_APPS.iter().position(|k| k == a)?, v.iter().map(|i| format!(" {i}")).collect::<String>()))).collect::<String>();
         let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
@@ -2044,6 +2048,7 @@ impl Desk {
         self.alarms.clear();
         self.predefinite.clear();
         self.nascosti.clear();
+        self.ricerche.clear();
         self.luci = AL_BUIO.into();
         self.titoli.clear();
         self.sotto_app.clear();
@@ -2092,6 +2097,10 @@ impl Desk {
             } else if let Some((k, n)) = l.strip_prefix("sotto ").and_then(|r| r.split_once(' ')) {
                 if let (Some(&a), Ok(n)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), n.trim().parse::<u8>()) {
                     self.sotto_app.push((a, n.min(2)));
+                }
+            } else if let Some((k, t)) = l.strip_prefix("ricerca ").and_then(|r| r.split_once(' ')) {
+                if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
+                    self.ricerche.push((a, format!("{} ", t.trim_end())));
                 }
             } else if let Some(r) = l.strip_prefix("titolo ") {
                 let mut v = r.split(' ').filter_map(|n| n.parse::<u16>().ok());
@@ -3657,13 +3666,37 @@ impl Desk {
             self.campo_tasti(i, [(ui::SCRITTO, Mods::NONE)]);
             return true;
         }
-        f.ferma(true);
-        self.campo_tasti(i, [(Key::Backspace, ui::TUTTO)].into_iter().chain(t.chars().map(|c| (Key::Char(c), Mods::NONE))));
+        self.campo_batti(i, &t, None);
         if let Some(f) = self.campo_acceso(i) {
-            f.ferma(false);
             f.cur = cur.min(f.text.chars().count());
         }
         true
+    }
+
+    /// Il campo acceso si svuota e si riscrive passando dall'app; con `prima` è un passo di Annulla.
+    fn campo_batti(&mut self, i: usize, t: &str, prima: Option<(String, usize)>) {
+        self.campo_acceso(i).into_iter().for_each(|f| f.ferma(true));
+        self.campo_tasti(i, [(Key::Backspace, ui::TUTTO)].into_iter().chain(t.chars().map(|c| (Key::Char(c), Mods::NONE))));
+        if let Some(f) = self.campo_acceso(i) {
+            f.ferma(false);
+            prima.into_iter().for_each(|p| f.segna(p));
+        }
+    }
+
+    /// Un testo nuovo nel campo acceso: un filtro aggiunto o tolto.
+    pub(crate) fn campo_scrivi(&mut self, i: usize, t: &str) {
+        let prima = self.campo_acceso(i).map(|f| (f.text.clone(), f.cur));
+        self.campo_batti(i, t, prima);
+    }
+
+    /// Un clic su un gettone del campo acceso lo toglie: vero se ce n'era uno.
+    pub(crate) fn gettone_premi(&mut self, i: usize, x: i32, y: i32) -> bool {
+        let t = self.campo_acceso(i).and_then(|f| {
+            let v = f.vista.borrow();
+            let g = v.gettoni.iter().find(|g| g.0.contains(x, y))?;
+            Some(f.text.chars().enumerate().filter(|c| c.0 < g.1 || c.0 >= g.2).map(|c| c.1).collect::<String>())
+        });
+        t.is_some_and(|t| { self.campo_scrivi(i, &t); true })
     }
 
     /// Copia, Taglia e Incolla nel campo che ha il cursore.
@@ -8225,7 +8258,7 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200 || !self.media.sound.is_empty()
+        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
@@ -8234,16 +8267,13 @@ impl Desk {
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
-    /// retta: niente fruscio metallico) più il suono delle app. Il volume del sistema lo mette il motore.
+    /// retta: niente fruscio metallico). Il volume del sistema lo mette il motore.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
         let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
             let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
-            for x in lr {
-                let app = self.media.sound.pop_front().unwrap_or(0) as i32;
-                *x = (v + app).clamp(-32768, 32767) as i16;
-            }
+            lr.fill(v as i16);
             self.parla_pos += 1;
         }
     }

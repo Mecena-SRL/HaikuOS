@@ -37,6 +37,8 @@ const SIDE: usize = usize::MAX;
 const USED: i32 = 59;
 
 /// Tipi di «Cerca» (Dolphin): Documenti, Immagini, Audio, Video.
+/// I filtri della ricerca (`App::filtri`).
+const FILTRI: [(&str, Sym); 8] = [("tipo:documenti", Sym::Doc), ("tipo:immagini", Sym::Photo), ("ultima:settimana", Sym::Clock), ("tipo:video", Sym::Film), ("tipo:audio", Sym::Music), ("tipo:cartelle", Sym::Folder), ("di:oggi", Sym::Sun), ("oltre:10\u{a0}MB", Sym::Disk)];
 const KINDS: [(&str, Sym); 4] = [("Documenti", Sym::Doc), ("Immagini", Sym::Photo), ("Audio", Sym::Music), ("Video", Sym::Film)];
 
 fn of_kind(k: &Kind, i: usize) -> bool {
@@ -173,7 +175,6 @@ pub struct Files {
     trovati: usize,
     s_all: bool,
     s_body: bool,
-    s_kind: Option<usize>,
     /// Ci sono file da incollare (`Ctx::file_clip`, comune con la scrivania): per il ☰, che non ha `cx`.
     incolla: bool,
     /// Si guarda il Cestino.
@@ -269,12 +270,11 @@ impl Files {
             folders: false,
             previews: true,
             hidden: false,
-            search: TextField::default(),
+            search: TextField { filtri: true, ..Default::default() },
             searching: false,
             trovati: 0,
             s_all: false,
             s_body: false,
-            s_kind: None,
             incolla: false,
             cestino: false,
             tot_h: 0,
@@ -409,7 +409,6 @@ impl Files {
         self.hot = None;
         self.search.set("");
         self.searching = false;
-        self.s_kind = None;
         if d < VIRT {
             self.visited.retain(|&x| x != d);
             self.visited.push(d);
@@ -477,6 +476,26 @@ impl Files {
         }
     }
 
+    /// Da dove si cerca: la cartella in vista, o tutta la casa.
+    fn da(&self, fs: &Fs) -> Id {
+        let d = self.pane().dir;
+        if d < VIRT && fs.exists(d) && !self.s_all { d } else { fs.home }
+    }
+
+    /// L'elemento risponde al filtro della ricerca?
+    fn passa(&self, fs: &Fs, id: Id, f: &str) -> bool {
+        let n = fs.node(id);
+        let giorni = |g: u32| self.now.saturating_sub(n.mtime) < g * 1440;
+        match haiku_testo::filtro(f) {
+            ("tipo", t) if t == "cartelle" => n.is_dir(),
+            ("tipo", t) => KINDS.iter().position(|k| crate::fs::lower(k.0) == t).is_some_and(|k| of_kind(&n.kind, k)),
+            ("di", t) if t == "oggi" => giorni(1),
+            ("ultima", t) if t == "settimana" => giorni(7),
+            ("oltre", t) if t == "10 mb" => !n.is_dir() && fs.size(id) > 10_000_000,
+            _ => false,
+        }
+    }
+
     /// Elementi della vista: cartella, ricerca, recenti, tipo o etichetta; poi filtro e gruppi.
     fn items_of(&self, fs: &Fs, p: &Pane) -> Vec<Id> {
         self.elenca(fs, p).0
@@ -485,16 +504,15 @@ impl Files {
     /// Gli elementi in vista, i gruppi (posto del titolo fra gli elementi, nome, quanti ne ha dentro) e gli
     /// elementi nei gruppi piegati.
     fn elenca(&self, fs: &Fs, p: &Pane) -> (Vec<Id>, Vec<(usize, String, usize)>, Vec<Id>) {
-        let q = self.search.text.trim();
-        let mut v = if self.searching && (!q.is_empty() || self.s_kind.is_some()) {
-            let base = if p.dir < VIRT && fs.exists(p.dir) && !self.s_all { p.dir } else { fs.home };
+        let (filtri, q) = haiku_testo::filtri(&self.search.text);
+        let q = q.trim();
+        let mut v = if self.searching && (!q.is_empty() || !filtri.is_empty()) {
+            let base = self.da(fs);
             let mut v = if q.is_empty() { fs.all_of(base, |_| true) } else { fs.search(base, q, 300) };
             if self.s_body && !q.is_empty() {
                 v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
             }
-            if let Some(k) = self.s_kind {
-                v.retain(|&i| of_kind(&fs.node(i).kind, k));
-            }
+            v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
             v
         } else if p.dir == RECENTS {
             fs.recents.iter().rev().copied().filter(|&i| fs.exists(i)).collect()
@@ -933,14 +951,13 @@ impl Files {
     fn close_search(&mut self) {
         self.searching = false;
         self.search.set("");
-        self.s_kind = None;
     }
 
     /// Per le anteprime: barra della ricerca aperta con testo e tipo.
     pub fn search_for(&mut self, q: &str, kind: Option<usize>) {
         self.searching = true;
-        self.search.set(q);
-        self.s_kind = kind;
+        let tipo = kind.map_or(String::new(), |k| format!("tipo:{} ", crate::fs::lower(KINDS[k].0)));
+        self.search.set(&format!("{tipo}{q}"));
     }
 
     /// Freccia delle briciole (Dolphin): le sottocartelle di `d` in un menu.
@@ -1537,21 +1554,15 @@ impl Files {
         p.fill(Rect::new(sb.x, sb.b() - 1, sb.w, 1), th.sep);
         let h = th.row_h;
         let fy = sb.y + (sb.h - h) / 2;
-        let sk = self.s_kind;
         let chips = [
             ("Nome", 1, !self.s_body),
             ("Contenuto", 2, self.s_body),
             ("Da qui", 3, !self.s_all),
             ("Ovunque", 4, self.s_all),
-            ("Tutto", 5, sk.is_none()),
-            ("Documenti", 6, sk == Some(0)),
-            ("Immagini", 7, sk == Some(1)),
-            ("Audio", 8, sk == Some(2)),
-            ("Video", 9, sk == Some(3)),
         ];
         let mut x = sb.x + 10;
         for (i, (label, id, on)) in chips.into_iter().enumerate() {
-            x += if i == 2 || i == 4 { 10 } else { 0 };
+            x += if i == 2 { 10 } else { 0 };
             let w = p.text_w(th.fs_small, label) + 20;
             if x + w > sb.r() - 8 {
                 break;
@@ -1699,7 +1710,12 @@ impl App for Files {
     fn lati(&self) -> [Option<(u16, bool)>; 3] {
         [Some((144, if self.stretto { self.side_over } else { self.places })), Some((125, self.info)), Some((141, self.term.is_some()))]
     }
-    /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, dove e tipo.
+    fn filtri(&self, fs: &Fs) -> Vec<Filtro> {
+        let gia = haiku_testo::filtri(&self.search.text).0;
+        let v = fs.all_of(self.da(fs), |_| true).into_iter().filter(|&i| (self.hidden || !fs.hidden(i)) && gia.iter().all(|f| self.passa(fs, i, f))).collect::<Vec<_>>();
+        FILTRI.iter().map(|&(f, s)| Filtro::new(f, s, v.iter().filter(|&&i| self.passa(fs, i, f)).count())).collect()
+    }
+    /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, e dove; il tipo è un filtro.
     fn cerca(&self) -> Option<(TextField, String)> {
         let stato = match self.trovati {
             _ if !self.searching || self.search.text.is_empty() => String::new(),
@@ -2124,8 +2140,7 @@ impl App for Files {
         if let Some(&(_, k)) = self.sbar.iter().find(|(r, _)| r.contains(x, y)) {
             match k {
                 1 | 2 => self.s_body = k == 2,
-                3 | 4 => self.s_all = k == 4,
-                _ => self.s_kind = (k > 5).then(|| k as usize - 6),
+                _ => self.s_all = k == 4,
             }
             self.trovati = self.items(cx.fs).len();
             return;

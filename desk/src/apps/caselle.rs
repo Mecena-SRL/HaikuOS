@@ -163,11 +163,13 @@ impl Caselle {
     pub fn titolo(&mut self, d: &Decl) -> Option<&mut TextField> {
         let c = d.cerca.as_ref()?;
         self.titolo.accorda(&c.1, c.0 as u8, self.ora, self.coda);
+        self.titolo.t.filtri = !d.filtri.is_empty();
         self.titolo.nostra().then_some(&mut self.titolo.t)
     }
     pub fn casella(&self, d: &Decl) -> Option<(TextField, String)> {
         let c = d.cerca.as_ref()?;
         let t = if self.titolo.detto == c.1 { self.titolo.vista() } else { TextField::new(&c.1) };
+        let t = TextField { filtri: !d.filtri.is_empty(), ..t };
         Some((t, c.2.clone()))
     }
     /// Il tempo dell'attesa è finito senza risposta: si ridisegna com'è davvero.

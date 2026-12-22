@@ -851,6 +851,45 @@ fn terminal_like_konsole() {
     assert!(d.menu_view().iter().any(|r| r.1 == "Incolla"));
 }
 
+/// La riga che si scrive nel Terminale è un campo come gli altri: cursore col clic, scelta, parole, Annulla.
+#[test]
+fn la_riga_del_terminale_si_scrive_ovunque() {
+    use haiku_desk::apps::terminal::Terminal;
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Terminal, None);
+    let te = |d: &mut Desk| unsafe { &mut *(d.app_of(a).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) };
+    let testo = |d: &mut Desk| te(d).views[0].input.text.clone();
+    let (cs, ctrl) = (Mods { ctrl: true, shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("eco ciao mondo");
+    calma(&mut d);
+    render(&mut d);
+    // Un clic dopo «ec» ci mette il cursore; sotto l'ultima riga non lo sposta.
+    let (r, (cw, lh)) = (te(&mut d).views[0].area, te(&mut d).cell);
+    let riga = te(&mut d).views[0].vis.len() as i32 - 1;
+    let prompt = format!("{}@haiku ~ % ", d.fs.node(d.fs.home).name).chars().count() as i32;
+    let y = r.y + riga * lh + lh / 2;
+    d.click(r.x + (prompt + 2) * cw / 64 + 1, y);
+    d.type_text("h");
+    assert_eq!(testo(&mut d), "echo ciao mondo");
+    d.click(r.x + 2, y + 3 * lh);
+    assert_eq!(te(&mut d).views[0].input.cur, 3);
+    // Doppio clic: la parola; quel che si scrive la sostituisce, Ctrl+Z la riporta.
+    d.double_click(r.x + (prompt + 6) * cw / 64 + 1, y);
+    d.key(Key::Char('C'), cs);
+    assert_eq!(d.clip, "ciao");
+    d.type_text("x");
+    assert_eq!(testo(&mut d), "echo x mondo");
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "echo ciao mondo");
+    // Ctrl+E, Ctrl+W, Ctrl+A, Ctrl+K: i tasti di ogni shell, non quelli della finestra.
+    d.key(Key::Char('e'), ctrl);
+    d.key(Key::Char('w'), ctrl);
+    assert_eq!(testo(&mut d), "echo ciao ");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('k'), ctrl);
+    assert_eq!((testo(&mut d).as_str(), d.window_ids().len()), ("", 1));
+}
+
 #[test]
 fn mail_like_kmail() {
     use haiku_desk::app::App;
@@ -1351,11 +1390,14 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
-            let body = match req.starts_with(b"GET /due ") {
-                true => "<title>Seconda</title><p>Seconda pagina.</p>",
-                false => "<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
+            let body: &[u8] = match req.split(|&b| b == b' ').nth(1) {
+                Some(b"/due") => b"<title>Seconda</title><p>Seconda pagina.</p>",
+                Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
+                Some(b"/barra.webm") => include_bytes!("../../web/testdata/video/barra.webm"),
+                _ => b"<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
             };
-            *self = Reply(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes(), 0);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n", body.len());
+            *self = Reply([head.as_bytes(), body].concat(), 0);
             Ok(())
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
@@ -1369,6 +1411,33 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
         "carta.test" => Ok(Box::new(Reply(Vec::new(), 0))),
         _ => Err(web::http::HttpError::Transport("nessuna rete".into())),
     }
+}
+
+/// Un clic su un filmato lo fa partire col suono, un altro lo ferma; la pagina resta quella.
+#[test]
+fn un_clic_fa_partire_il_filmato() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::web::{set_net, Web};
+    set_net(carta_net);
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let a = d.open(AppKind::Browser, None);
+    let web = |d: &mut Desk| unsafe { &mut *(d.app_of(a).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    let mut draw = |d: &mut Desk| (0..2).for_each(|_| (d.settle(), d.frame(&mut buf, 1280)).0);
+    draw(&mut d);
+    d.type_text("carta.test/film");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert!(web(&mut d).b.suona().is_none(), "fermo finché non lo si chiede");
+    let r = d.wins.iter().find(|w| w.id == a).unwrap().frame;
+    let (x, y) = (r.x + 200, r.y + 100);
+    d.click(x, y);
+    draw(&mut d);
+    assert!(web(&mut d).b.suona().is_some_and(|v| v.audio.as_ref().unwrap().rate == 44_100));
+    d.click(x, y);
+    draw(&mut d);
+    assert!(web(&mut d).b.suona().is_none());
+    assert_eq!(web(&mut d).url(), "https://carta.test/film");
 }
 
 #[test]
@@ -3348,6 +3417,68 @@ fn griglia_like_calc() {
     assert_eq!(g(&mut d).status(), Some("Invio conferma, Esc annulla · un clic su una cella la aggiunge"));
 }
 
+/// La cella di Griglia si scrive come ogni campo: cursore ovunque, nella cella e nella riga in alto, scelta,
+/// appunti e Annulla del sistema; i riferimenti dei clic entrano anche in mezzo alla formula.
+#[test]
+fn la_cella_di_griglia_si_scrive_ovunque() {
+    use haiku_desk::{app::App, apps::griglia::Griglia};
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Griglia, None);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut draw = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+    };
+    let g = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Griglia) };
+    let testo = |d: &mut Desk| g(d).campi().first().map(|c| c.text.clone()).unwrap_or_default();
+    draw(&mut d);
+    // Mentre si scrive, un clic nella cella mette il cursore lì e le frecce restano nel testo.
+    d.type_text("Montagio");
+    draw(&mut d);
+    let r = g(&mut d).campi()[0].vista.borrow().r;
+    d.click(r.x + 5, r.cy());
+    assert_eq!((testo(&mut d).as_str(), g(&mut d).campi()[0].cur), ("Montagio", 0));
+    (0..5).for_each(|_| d.key(Key::Right, Mods::NONE));
+    d.type_text("g");
+    assert_eq!(testo(&mut d), "Montaggio");
+    // La riga in alto è lo stesso testo: doppio clic sceglie la parola, taglia e annulla.
+    draw(&mut d);
+    let (x, y) = (r.x + 120, r.y - 40);
+    d.click(x, y);
+    draw(&mut d);
+    let barra = g(&mut d).campi()[0].vista.borrow().r;
+    assert!(barra.contains(x, y) && barra.w > r.w * 3, "il cursore è passato nella riga in alto");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('x'), ctrl);
+    assert_eq!((testo(&mut d).as_str(), d.clip.as_str()), ("", "Montaggio"));
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "Montaggio");
+    // Il limite del motore vale anche in mezzo e incollando.
+    d.key(Key::Home, Mods::NONE);
+    (0..3).for_each(|_| d.key(Key::Char('v'), ctrl));
+    assert_eq!(testo(&mut d).len(), 24);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "MontaggioMontaggio");
+    d.key(Key::Esc, Mods::NONE);
+    // Il riferimento di un clic va dov'è il cursore; un altro clic lo sostituisce, trascinando si allarga.
+    d.type_text("=(+1)*2");
+    draw(&mut d);
+    d.click(r.x + 12, r.cy());
+    d.key(Key::Home, Mods::NONE);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!(g(&mut d).campi()[0].cur, 2);
+    let (c, h) = (g(&mut d).anchor().unwrap(), r.h);
+    d.click(c.0 + 100, c.1 + h);
+    assert_eq!(testo(&mut d), "=(B2+1)*2");
+    d.click(c.0 + 100, c.1 + 2 * h);
+    assert_eq!(testo(&mut d), "=(B3+1)*2");
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "=(+1)*2");
+    d.key(Key::Esc, Mods::NONE);
+}
+
 #[test]
 fn il_telefono_a_tasti_usa_i_tasti_funzione() {
     use haiku_desk::config::{Forma, Ingressi};
@@ -5034,6 +5165,14 @@ fn il_messaggio_di_posta_si_scrive_ovunque() {
     }
     d.key(Key::Char('x'), ctrl);
     assert_eq!(testo(&mut d), "Oh! Ciao Anna\na .");
+    // Incollando dopo un clic il pezzo non resta scelto: la lettera dopo va in coda.
+    d.tick(9000);
+    d.click(r.x + r.w / 2, r.y + 8 + lh + lh / 2);
+    d.key(Key::Char('v'), ctrl);
+    d.type_text("!");
+    assert_eq!(testo(&mut d), "Oh! Ciao Anna\na .domani!");
+    (0..2).for_each(|_| d.key(Key::Char('z'), ctrl));
+    assert_eq!(testo(&mut d), "Oh! Ciao Anna\na .");
     // Tutto copiato e incollato due volte in fondo: un Annulla per volta.
     d.key(Key::Char('a'), ctrl);
     d.key(Key::Char('c'), ctrl);
@@ -6015,4 +6154,65 @@ fn scelta_multipla_in_foto() {
     d.key(Key::Char('z'), ctrl);
     calma(&mut d);
     assert_eq!(quante(&mut d), tutte);
+}
+
+/// Filtri a gettone nella Cerca: si scelgono dal foglietto, restano pezzi interi, si salvano.
+#[test]
+fn filtri_a_gettone_nella_cerca() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let testo = |d: &mut Desk, id: u32| d.app_of(id).unwrap().cerca().unwrap().0.text;
+    let scegli = |d: &mut Desk, nome: &str| {
+        calma(d);
+        let r = d.comandi_view().into_iter().find(|v| v.1 == nome).unwrap_or_else(|| panic!("manca {nome}")).0;
+        d.click(r.cx() - 20, r.cy());
+        calma(d);
+    };
+    let home = d.fs.home;
+    let id = d.open(AppKind::Files, Some(home));
+    calma(&mut d);
+    d.key(Key::Char('f'), ctrl);
+    scegli(&mut d, "immagini");
+    assert_eq!(testo(&mut d, id), "tipo:immagini ");
+    let n = |d: &mut Desk| {
+        let (a, fs) = (app::<Files>(d, id) as *mut Files, &d.fs);
+        let v = unsafe { &*a }.items(fs);
+        assert!(v.iter().all(|&i| matches!(fs.node(i).kind, Kind::Image { .. })));
+        v.len()
+    };
+    let tutte = n(&mut d);
+    // La parola che si scrive sceglie il filtro e ne prende il posto; le altre restano.
+    d.type_text("jpg sett");
+    scegli(&mut d, "ultima settimana");
+    assert_eq!(testo(&mut d, id), "tipo:immagini ultima:settimana jpg ");
+    assert!(n(&mut d) < tutte);
+    // Salvata, si ritrova a casella vuota; Annulla rimette com'era prima.
+    scegli(&mut d, "Salva questa ricerca");
+    assert_eq!(d.ricerche.len(), 1);
+    for _ in 0..4 {
+        d.key(Key::Backspace, Mods::NONE);
+    }
+    assert_eq!(testo(&mut d, id), "tipo:immagini ultima:settimana ");
+    d.key(Key::Backspace, Mods::NONE);
+    assert_eq!(testo(&mut d, id), "tipo:immagini ", "il gettone se ne va intero");
+    // Un clic sul gettone lo toglie.
+    calma(&mut d);
+    let g = d.app_of(id).unwrap().cerca_mut().unwrap().vista.borrow().gettoni[0].0;
+    d.click(g.r() - 10, g.cy());
+    assert_eq!(testo(&mut d, id), "");
+    scegli(&mut d, "immagini, ultima settimana, jpg");
+    assert_eq!(testo(&mut d, id), "tipo:immagini ultima:settimana jpg ");
+    let righe = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&righe);
+    assert_eq!(e.ricerche, d.ricerche);
+    // Nelle app a cuore è lo stesso, e il conto lo dice il cuore.
+    let id = d.open(AppKind::Mail, None);
+    calma(&mut d);
+    d.key(Key::Char('f'), ctrl);
+    scegli(&mut d, "non letti");
+    d.type_text("giu");
+    scegli(&mut d, "da: Giulia Rossi");
+    assert_eq!(testo(&mut d, id), "non:letti da:Giulia\u{a0}Rossi ");
 }

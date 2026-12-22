@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, filtro, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -144,10 +144,11 @@ impl Rubrica {
                     let ar = if two { lh - 2 } else { lh / 2 + 2 };
                     avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
                     let (tx, tw) = (x + 24 + 2 * ar, x + w - 34 - 2 * ar);
-                    if two {
+                    let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
+                    // Senza una seconda riga il nome sta in mezzo.
+                    if two && !sub.is_empty() {
                         let ty = yy + (rh - lh - sm as i32 * 5 / 4) / 2;
                         fit(o, [tx, ty, tw], 0, TEXT, false, &c.name);
-                        let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
                         fit(o, [tx, ty + lh, tw], sm, TEXT2, false, &sub);
                     } else {
                         fit(o, [tx, self.ty(yy, rh), tw], 0, TEXT, false, &c.name);
@@ -455,6 +456,9 @@ impl Rubrica {
             if !self.dup && !(self.narrow() && sheet) {
                 let n = if self.find.trim().is_empty() { 0 } else { self.ids().count() };
                 cerca(o, self.finding, &self.find, 0, n);
+                for (s, n, f) in if self.finding || !self.find.is_empty() { self.filtri() } else { Vec::new() } {
+                    filtro(o, s, n, &f);
+                }
             }
         }
         o.push(4);

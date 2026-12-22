@@ -453,8 +453,6 @@ pub struct Media {
     pub cmd: u8,
     /// Punto del brano scelto sul cursore del tempo (ms).
     pub vai: Option<u32>,
-    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
-    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file
@@ -529,6 +527,30 @@ pub struct Ctx<'a> {
     pub salt: [u8; 16],
     /// Data e ora locali.
     pub time: crate::desk::Time,
+}
+
+/// Un filtro di Cerca (`App::filtri`): la parola che lo dice («non:letti»), il segno, quante cose lascia.
+#[derive(Clone, Debug)]
+pub struct Filtro {
+    pub parola: String,
+    pub sym: Option<Sym>,
+    pub conto: usize,
+}
+
+impl Filtro {
+    pub fn new(parola: &str, sym: Sym, conto: usize) -> Filtro {
+        Filtro { parola: parola.replace(' ', "\u{a0}"), sym: Some(sym), conto }
+    }
+    /// Come si legge: «da:Giulia» è «da: Giulia», «con:allegati» «con allegati», «tipo:video» «video».
+    pub fn nome(w: &str) -> String {
+        let (k, v) = w.split_once(':').unwrap_or(("", w));
+        let v = v.replace('\u{a0}', " ");
+        match k {
+            "da" | "a" | "dove" => alloc::format!("{}: {v}", crate::lang::tr(k)),
+            "tipo" | "mese" | "gruppo" => crate::lang::tr(&v).into(),
+            _ => crate::lang::tr(&alloc::format!("{k} {v}")).into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -918,6 +940,12 @@ pub trait App {
     /// clic o `Req::Cerca` (il tasto e la voce dell'app); i tasti arrivano a `cerca_key`, Esc la spegne.
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         None
+    }
+    /// I filtri che la ricerca sa usare (bibbia, «Filtri a gettone»): il sistema li propone sotto la casella
+    /// (`desk/comandi.rs`) e li mostra come gettoni; nel testo sono le parole in testa (`haiku_testo::filtri`).
+    /// Chi li dà mette `TextField::filtri` nel suo campo.
+    fn filtri(&self, _fs: &Fs) -> Vec<Filtro> {
+        Vec::new()
     }
     /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
     /// cursore col clic, sceglie, copia. Per le app a cuore lo tiene `apps/caselle.rs`.

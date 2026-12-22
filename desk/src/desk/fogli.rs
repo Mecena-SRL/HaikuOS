@@ -434,9 +434,11 @@ impl Desk {
         // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
         let zone = Rect::new(start + 8, f.y, tabs_x - rb - start - 16, hh);
         // La casella sta al centro tra i verbi (accanto ai cerchi) e il nome, larga fino a 280; sotto i
-        // 160 diventa lente, come quando salgono gli strumenti. Aperta dalla lente, sta sopra la zona.
+        // 160 diventa lente, come quando salgono gli strumenti. Aperta dalla lente, sta sopra la zona. Coi
+        // gettoni dei filtri si allarga.
+        let largo = if cerca.as_ref().is_some_and(|c| c.0.filtri && !haiku_testo::filtri(&c.0.text).0.is_empty()) { 440 } else { 280 };
         let py = f.y + (hh - b) / 2 - 3;
-        let cw = (zone.r() - 4 - zone.x - vt).min(280);
+        let cw = (zone.r() - 4 - zone.x - vt).min(largo);
         let mut casella = cerca.as_ref().filter(|_| sale.is_none() && cw >= 160).map(|_| Rect::new((f.cx() - cw / 2).clamp(zone.x + vt, zone.r() - 4 - cw), py, cw, b + 6));
         let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
         let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
@@ -445,7 +447,7 @@ impl Desk {
         // elementi accanto; fuori dalla casella (o Esc) torna lente.
         let mut zone = zone;
         if let Some(l) = lens.filter(|_| self.wins[i].sopra) {
-            let w = (l.r() - zone.x - vt - 16).clamp(0, 280);
+            let w = (l.r() - zone.x - vt - 16).clamp(0, largo);
             let c = Rect::new(l.r() - w, py, w, b + 6);
             zone.w = zone.w.min(c.x - 8 - zone.x).max(0);
             casella = Some(c);
@@ -821,6 +823,9 @@ impl Desk {
                     self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
                 }
                 self.cerca_su(i, !chiudi);
+                if !lente && self.gettone_premi(i, self.mx, self.my) {
+                    return;
+                }
                 // Il clic mette il cursore dov'è (le app a cuore scrivono sempre in fondo).
                 if let Some(c) = self.wins[i].app.cerca_mut().filter(|c| !lente && c.sotto(self.mx, self.my)) {
                     c.premi(self.mx, self.my, self.mods.shift, self.last_click.3);
