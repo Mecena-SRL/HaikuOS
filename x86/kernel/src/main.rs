@@ -33,6 +33,7 @@ mod blkdev;
 mod nvme;
 mod gpus;
 mod vgpu;
+mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
