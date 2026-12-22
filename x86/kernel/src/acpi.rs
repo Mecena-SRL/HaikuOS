@@ -140,6 +140,11 @@ pub fn suspend() -> bool {
         crate::cpumk::resume();
         return false;
     }
+    if !crate::unimem::sleep() {
+        crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
+        crate::cpumk::resume();
+        return false;
+    }
     crate::snd::sleep();
     crate::smp::arm();
     let osxsave = unsafe {
@@ -164,6 +169,7 @@ pub fn suspend() -> bool {
     let t = crate::timer::cycles();
     if unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::unimem::wake();
         crate::cpumk::resume();
         return false;
     }
@@ -179,6 +185,7 @@ pub fn suspend() -> bool {
     crate::snd::wake();
     let cores = crate::smp::restart();
     crate::smp::sync_simd(cores); // i thread delle app riprendono con SSE/AVX accesi
+    crate::unimem::wake();
     crate::cpumk::resume();
     true
 }

@@ -9,6 +9,8 @@ description = "Motore audio di HaikuOS: formati, ricampionamento, mixer, orologi
 [workspace]
 
 [dependencies]
+haiku-uac = { path = "../uac" }
+haiku-usb = { path = "../usb" }
 
 # Le prove misurano decibel su migliaia di campioni: ottimizzate, durano un attimo.
 [profile.test]

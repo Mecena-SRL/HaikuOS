@@ -50,7 +50,7 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
     let (pages, (code, data)) = unsafe { (&mut (*addr_of_mut!(APAGES))[app as usize], (*addr_of!(LAYOUT))[app as usize]) };
-    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages, code, data }
+    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages, code, data, zeroed: false }
 }
 
 /// Pagine di codice e di dati di ogni app, dentro le `PAGES` della sua statica.

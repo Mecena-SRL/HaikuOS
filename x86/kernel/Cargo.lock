@@ -750,6 +750,8 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-trama",
+ "haiku-uac",
+ "haiku-unimem",
  "haiku-updfetch",
  "haiku-usb",
  "haiku-uvc",
@@ -964,6 +966,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-unimem"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+]
+
+[[package]]
 name = "haiku-updfetch"
 version = "0.1.0"
 dependencies = [
@@ -1032,6 +1048,10 @@ dependencies = [
 [[package]]
 name = "haudio"
 version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
+]
 
 [[package]]
 name = "heapless"

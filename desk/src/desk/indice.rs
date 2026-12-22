@@ -1072,22 +1072,15 @@ impl Desk {
 
     // ------------------------------------------------------------ disegno
 
-    /// Il posto della barretta d'inchiostro «fatto · Annulla», in basso al centro.
+    /// Dove si preme «fatto · Annulla», in basso al centro: il biglietto disegnato, o tutto il suo posto se
+    /// non si è ancora visto.
     pub fn annulla_rect(&self) -> Rect {
-        let wk = self.work();
-        let (w, h) = (self.th.fs * 20, self.th.row_h + 6);
-        Rect::new(wk.x + (wk.w - w) / 2, wk.b() - h - 10, w, h)
+        let (wk, w, h) = (self.work(), self.th.fs * 20, self.th.fs * 36 / 13);
+        if self.annulla_r.w > 0 { self.annulla_r } else { Rect::new(wk.cx() - w / 2, wk.b() - h - 12, w, h) }
     }
 
-    pub(super) fn paint_annulla(&self, p: &mut Painter, r: Rect, cosa: &str) {
-        // Etichetta d'inchiostro con le parole della carta: si legge su tutto, senza alone.
-        let th = self.th;
-        p.rrect(r, r.h / 2, th.text);
-        let y = r.y + (r.h - th.fs * 5 / 4) / 2;
-        p.text(r.x + r.h / 2, y, th.fs, cosa, fade(th.window, 200));
-        let a = crate::lang::tr("Annulla");
-        let aw = p.text_w_ex(th.fs, a, crate::text::Face::Ui, Weight::Bold);
-        p.text_b(r.r() - r.h / 2 - aw, y, th.fs, a, th.window);
+    pub(super) fn paint_annulla(&mut self, p: &mut Painter, cosa: &str) {
+        self.annulla_r = ui::biglietto(p, self.work(), cosa, true, &self.th);
     }
 
     /// A sinistra nella barra in alto: «Indice» e il segno che torna al piccolo.
@@ -1259,7 +1252,7 @@ impl Desk {
             self.paint_tip(p, (Rect::new(r.x, r.y, r.w, r.h - 8), crate::lang::tr("Frecce per spostare, Invio per lasciare").into()));
         }
         if let Some((cosa, ..)) = self.ia.prima {
-            self.paint_annulla(p, self.annulla_rect(), cosa);
+            self.paint_annulla(p, cosa);
         }
         // Un pallino dice quali scaffali ci sono in quella pagina.
         if let Some(k) = self.ia_pallino(self.mx, self.my).filter(|_| preso.is_none() && !self.ia.menu) {

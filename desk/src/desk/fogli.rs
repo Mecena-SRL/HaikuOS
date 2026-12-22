@@ -628,14 +628,14 @@ impl Desk {
     /// Cartellino sotto un verbo della zona libera: nome e tasto.
     pub(super) fn paint_tip(&self, p: &mut Painter, (r, s): (Rect, String)) {
         let fs = self.th.fs_small;
-        let w = p.text_w(fs, &s) + 16;
+        let w = p.text_w(fs, &s) + 20;
         // Sotto il verbo, o sopra se è in fondo allo schermo (telefono).
         let y = if r.b() + fs + 18 > self.h { r.y - fs - 18 } else { r.b() + 6 };
         let t = Rect::new(r.cx() - w / 2, y, w, fs + 12);
-        // Il cartellino è d'inchiostro con le parole color carta (bibbia, tavola 9).
+        // Una capsula d'inchiostro con le parole color carta (bibbia, tavola 9).
         let t = Rect::new(t.x.clamp(6, (self.w - t.w - 6).max(6)), t.y, t.w, t.h);
-        p.rrect(t, 8, self.th.text);
-        p.text(t.x + 8, t.y + (t.h - fs * 5 / 4) / 2, fs, &s, self.th.window);
+        p.rrect(t, t.h / 2, self.th.text);
+        p.text(t.x + 10, t.y + (t.h - fs * 5 / 4) / 2, fs, &s, self.th.window);
     }
 
     /// Casella di Cerca del titolo (`ui::search_field`) coi suoi clic; ritorna il cartellino della ×.
