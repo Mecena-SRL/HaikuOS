@@ -1,4 +1,4 @@
-//! `apt install nome`, il link di un progetto GitHub i `.deb`, i `.rpm` e gli installer `.sh` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
+//! `apt install nome`, il link di un progetto GitHub, i `.deb`, i `.rpm`, gli AppImage e gli installer `.sh` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::app::estensione;
@@ -163,9 +163,9 @@ pub fn link(t: &str) -> bool {
     t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
-/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer.
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage.
 pub fn pacchetto(nome: &str) -> bool {
-    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh")
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage")
 }
 
 /// Un'installazione in corso. Buttarla la ferma.

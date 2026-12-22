@@ -80,6 +80,8 @@ fn keys() -> impl Iterator<Item = (u8, Vec<char>)> {
 }
 
 /// La tastiera come la descrive `xkb` (formato 1): il programma la legge da un file.
+/// `AltGr`, la spia e i tipi che nessun tasto usa sono per Xwayland: senza modificatori con un nome rifiuta la mappa, senza
+/// spie cade se gliele chiedono, i primi quattro tipi se mancano li inventa sbagliati, e di un tipo senza nomi perde la misura.
 fn keymap() -> String {
     let (mut codes, mut syms) = (String::new(), String::new());
     for (k, c) in keys() {
@@ -89,19 +91,21 @@ fn keymap() -> String {
     }
     for (k, _, n) in NAMED {
         codes += &format!("<K{k}>={};", k + 8);
-        syms += &format!("key <K{k}>{{type=\"O\",[{n}]}};");
+        syms += &format!("key <K{k}>{{type=\"ONE_LEVEL\",[{n}]}};");
     }
+    let two: String = ["TWO_LEVEL", "ALPHABETIC", "KEYPAD"].iter().map(|n| format!("type \"{n}\"{{modifiers=Shift;map[Shift]=Level2;level_name[Level1]=\"a\";level_name[Level2]=\"b\";}};")).collect();
     let four = |n: &str, m: &str| {
         let lock = if n == "L" { "map[Lock]=Level2;map[Lock+Mod5]=Level4;" } else { "" };
         format!("type \"{n}\"{{modifiers={m};map[Shift]=Level2;map[Mod5]=Level3;map[Shift+Mod5]=Level4;{lock}level_name[Level1]=\"a\";level_name[Level2]=\"b\";level_name[Level3]=\"c\";level_name[Level4]=\"d\";}};")
     };
     format!(
-        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}}};\nxkb_types \"h\"{{type \"O\"{{modifiers=none;level_name[Level1]=\"a\";}};{}{}}};\n\
+        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}indicator 1=\"Caps Lock\";}};\nxkb_types \"h\"{{virtual_modifiers AltGr;type \"ONE_LEVEL\"{{modifiers=none;level_name[Level1]=\"a\";}};\
+         {}{}{}}};\n\
          xkb_compatibility \"h\"{{interpret Shift_L{{action=SetMods(modifiers=Shift);}};interpret Shift_R{{action=SetMods(modifiers=Shift);}};\
          interpret Control_L{{action=SetMods(modifiers=Control);}};interpret Alt_L{{action=SetMods(modifiers=Mod1);}};\
-         interpret ISO_Level3_Shift{{action=SetMods(modifiers=Mod5);}};interpret Caps_Lock{{action=LockMods(modifiers=Lock);}};}};\n\
+         interpret ISO_Level3_Shift{{action=SetMods(modifiers=Mod5);}};interpret Caps_Lock{{action=LockMods(modifiers=Lock);}};indicator \"Caps Lock\"{{modifiers=Lock;}};}};\n\
          xkb_symbols \"h\"{{name[Group1]=\"Italian\";{syms}modifier_map Shift{{<K42>,<K54>}};modifier_map Lock{{<K58>}};modifier_map Control{{<K29>}};modifier_map Mod1{{<K56>}};modifier_map Mod5{{<K100>}};}};}};\n",
-        four("F", "Shift+Mod5"), four("L", "Shift+Lock+Mod5"),
+        two, four("F", "Shift+Mod5"), four("L", "Shift+Lock+Mod5"),
     )
 }
 
@@ -246,6 +250,8 @@ struct Surface {
     title: String,
     limits: [i32; 4],
     cursor: u16,
+    /// È una finestra di Xwayland: il suo numero per X11 (`xwm.rs`), che la governa.
+    x11: u32,
 }
 
 #[derive(Default)]
@@ -377,7 +383,7 @@ impl Session {
         let ms = ((w.mono)() / 1_000_000) as u32;
         let mut v = core::mem::take(&mut self.way.clients);
         for c in &mut v {
-            c.events(&mut self.screen, &mut self.bus, ms);
+            c.events(&mut self.screen, &mut self.bus, &mut self.xwm, ms);
             c.copied(&mut self.screen, &mut self.way);
         }
         // Copiato altrove: quello dei programmi non vale più.
@@ -386,6 +392,7 @@ impl Session {
             self.way.clips += 1;
             v.iter_mut().for_each(|c| c.lose());
         }
+        self.xwm.offer(&self.screen.clip);
         for c in &mut v {
             c.offer(self.way.clips);
             for f in core::mem::take(&mut c.frames) {
@@ -394,6 +401,44 @@ impl Session {
             }
         }
         self.way.clients.extend(v);
+    }
+}
+
+impl Session {
+    /// Le superfici che Xwayland ha fatto per le finestre di X11: diventano finestre, o cambiano titolo e posto.
+    pub(crate) fn adopt(&mut self) -> bool {
+        let Some(k) = self.way.clients.iter().position(|c| c.pid == self.xwm.pid) else { return false };
+        let mut c = self.way.clients.remove(k);
+        let mut any = false;
+        let mut wins = core::mem::take(&mut self.xwm.wins);
+        let known: Vec<(u32, u32, [i32; 4])> = wins.iter().filter(|w| w.taken).map(|w| (w.id, w.surface, w.at)).collect();
+        // Un menu è della finestra che lo dice, o di quella davanti.
+        let front = Some(c.front).filter(|&f| c.sf(f).is_some_and(|x| x.role == Role::Top)).unwrap_or(0);
+        for w in wins.iter_mut().filter(|w| w.surface != 0 && (!w.taken || w.new)) {
+            let Some(x) = c.sf(w.surface).filter(|x| x.role == Role::None || x.x11 == w.id) else { continue };
+            let up = known.iter().find(|k| k.0 == w.over).map_or(if w.popup { front } else { 0 }, |k| k.1);
+            if x.x11 == 0 {
+                // Senza una finestra a cui stare attaccato (la schermata di avvio di un programma) è una finestra anche lui.
+                (x.role, x.x11, x.told) = (if w.popup && up != 0 { Role::Popup } else { Role::Top }, w.id, true);
+            }
+            (x.parent, x.limits) = (up, w.limits);
+            x.title.clone_from(&w.title);
+            let (win, popup) = (x.win, x.role == Role::Popup);
+            if popup {
+                let from = known.iter().find(|k| k.1 == up).map_or([0; 4], |k| k.2);
+                x.at = [w.at[0] - from[0], w.at[1] - from[1]];
+            }
+            (w.taken, w.new, any) = (true, false, true);
+            if let Some(o) = self.screen.get(win) {
+                o.title.clone_from(&w.title);
+            }
+            if win == 0 || popup {
+                c.paint(self, w.surface);
+            }
+        }
+        self.xwm.wins = wins;
+        self.way.clients.insert(k, c);
+        any
     }
 }
 
@@ -535,7 +580,7 @@ impl Client {
             (Ob::Subsurface(_), _) => {}
             (Ob::Shm, 0) => {
                 let new = a.u()?;
-                let f = self.read.0.borrow_mut().fds.pop_front()?;
+                let f = self.read.0.borrow_mut().fds.pop_front()?.1;
                 self.add(new, Ob::Pool(f))?;
             }
             (Ob::Pool(f), 0) => {
@@ -696,7 +741,7 @@ impl Client {
                     self.source = new;
                     if !m.is_empty() {
                         let (r, x) = crate::sys::tube();
-                        self.write.0.borrow_mut().fds.push_back(Rc::new(RefCell::new(Open { obj: Obj::Pipe(None, Some(x)), pos: 0, flags: 1, list: Vec::new(), tries: 0 })));
+                        self.write.0.borrow_mut().attach(0, [Rc::new(RefCell::new(Open { obj: Obj::Pipe(None, Some(x)), pos: 0, flags: 1, list: Vec::new(), tries: 0 }))]);
                         self.send(Msg::new(new, 1).s(m));
                         self.copy = Some((r, Vec::new()));
                     }
@@ -704,7 +749,7 @@ impl Client {
             }
             (Ob::Offer, 1) => {
                 a.s()?;
-                let f = self.read.0.borrow_mut().fds.pop_front()?;
+                let f = self.read.0.borrow_mut().fds.pop_front()?.1;
                 let o = f.borrow();
                 if let Obj::Pipe(_, Some(p)) = &o.obj {
                     p.0.borrow_mut().buf.extend(s.way.clip.as_bytes());
@@ -776,7 +821,7 @@ impl Client {
             s.way.keymap = Some((o, t.len() as u32));
         }
         let (o, n) = s.way.keymap.clone()?;
-        self.write.0.borrow_mut().fds.push_back(o);
+        self.write.0.borrow_mut().attach(0, [o]);
         self.ev(id, 0, &[1, n]);
         if v > 3 {
             self.ev(id, 5, &[0, 600]);
@@ -909,7 +954,7 @@ impl Client {
     fn configure(&mut self, f: u32) {
         let front = self.front == f;
         let n = self.tick();
-        let Some(x) = self.sf(f) else { return };
+        let Some(x) = self.sf(f).filter(|x| x.x11 == 0) else { return };
         x.asked = n;
         let (role, top, xdg, at, [w, h]) = (x.role, x.top, x.xdg, x.at, x.size);
         match role {
@@ -949,7 +994,7 @@ impl Client {
                     px = core::mem::take(&mut x.px);
                 }
                 if let Some(Ob::Buffer(b)) = self.ob.get(&b) {
-                    b.read(s, w, self.pid, &mut px, area);
+                    b.read(s, w, &mut px, area);
                 }
                 let x = self.sf(f)?;
                 (x.px, x.w, x.h) = (px, bw, bh);
@@ -977,7 +1022,7 @@ impl Client {
         }
         let sc = &mut s.screen;
         let Some(Ob::Surface(x)) = self.ob.get(&f) else { return };
-        if !matches!(x.role, Role::Top | Role::Popup) || x.px.is_empty() || x.xdg == 0 {
+        if !matches!(x.role, Role::Top | Role::Popup) || x.px.is_empty() || x.xdg == 0 && x.x11 == 0 {
             return;
         }
         let [gx, gy, gw, gh] = x.geo.unwrap_or([0, 0, x.w, x.h]);
@@ -1042,12 +1087,16 @@ impl Client {
 
     // ---- Dalla scrivania al programma ----
 
-    fn events(&mut self, sc: &mut Screen, bus: &mut dbus::Bus, ms: u32) {
+    fn events(&mut self, sc: &mut Screen, bus: &mut dbus::Bus, xwm: &mut xwm::Wm, ms: u32) {
         // Una misura alla volta: la prossima parte quando il programma ha disegnato quella di prima.
         let busy: Vec<u32> = self.ob.values().filter_map(|o| match o { Ob::Surface(x) if x.win != 0 && x.done != x.asked => Some(x.win), _ => None }).collect();
         for (win, e) in sc.drain(self.pid, |id| busy.contains(&id)) {
             let Some(f) = self.of(win) else { continue };
+            let x11 = self.sf(f).map_or(0, |x| x.x11);
             match e {
+                Event::Size { w, h } if x11 != 0 => xwm.resize(x11, w, h),
+                Event::Place { x, y } if x11 != 0 => xwm.moved(x11, x, y),
+                Event::Close if x11 != 0 => xwm.close(x11),
                 Event::Move { x: -1, y: -1 } => self.leave(),
                 Event::Move { x, y } => self.point(f, x, y, ms),
                 Event::Button { x, y, which, down } => {
@@ -1093,6 +1142,9 @@ impl Client {
                         }
                     }
                     self.refocus();
+                    if x11 != 0 {
+                        xwm.focus(if on { x11 } else { 0 });
+                    }
                 }
                 Event::Picked { n, kind } => bus.picked(win, n, kind, &sc.picked),
                 Event::Menu(_) => {}
@@ -1189,20 +1241,14 @@ impl Client {
 
 impl Buffer {
     /// Copia in `px` (largo `self.w`) il riquadro `[l, t, r, b]`, dalla memoria in cui il programma sta disegnando.
-    fn read(&self, s: &mut Session, w: &mut World, pid: i32, px: &mut [u32], [l, t, r, b]: [i32; 4]) {
+    fn read(&self, s: &Session, w: &World, px: &mut [u32], [l, t, r, b]: [i32; 4]) {
         let Obj::File(f) = self.file.borrow().obj else { return };
         let (l, r) = (l.clamp(0, self.w), r.clamp(0, self.w));
         let mut row = alloc::vec![0; (r - l).max(0) as usize * 4];
         for y in t.clamp(0, self.h)..b.clamp(0, self.h) {
             let (at, n) = (self.at + y as u64 * self.stride + l as u64 * 4, row.len() as u64);
-            let there = s.procs.get_mut(&pid).is_some_and(|p| {
-                let z = p.shared.iter().find(|z| z[2] == f && z[3] <= at && at + n <= z[3] + (z[1] - z[0])).copied();
-                z.is_some_and(|z| p.mem.read(z[0] + (at - z[3]), &mut row).is_ok())
-            });
-            if !there {
-                let k = w.files.read(f, at, &mut row);
-                row[k.min(n as usize)..].fill(0);
-            }
+            let k = s.read_file(w, f, at, &mut row);
+            row[k.min(n as usize)..].fill(0);
             let Some(to) = px.get_mut((y * self.w + l) as usize..(y * self.w + r.max(l)) as usize) else { return };
             for (d, c) in to.iter_mut().zip(row.chunks_exact(4)) {
                 *d = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) | if self.alpha { 0 } else { 0xFF00_0000 };

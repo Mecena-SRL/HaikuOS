@@ -14,10 +14,14 @@ pub mod mem;
 pub mod net;
 pub mod screen;
 mod dbus;
+mod link;
+mod pulse;
 mod unix;
 mod wayland;
 mod sys;
 mod win;
+mod xwm;
+pub use pulse::{Audio, Voice};
 pub use wayland::pointers;
 pub use win::known_dll;
 
@@ -26,6 +30,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use files::{Files, What};
@@ -129,19 +134,39 @@ pub struct World<'a> {
     pub ram_mb: u32,
     /// La rete, se il programma ha il permesso.
     pub net: Option<&'a dyn net::Net>,
+    /// Il suono, se il programma ha il permesso.
+    pub audio: Option<Audio<'a>>,
 }
 
 /// Capo di una pipe, con il segno che lo tiene aperto.
 #[derive(Clone)]
 pub(crate) struct End(Rc<RefCell<Pipe>>, #[allow(dead_code)] Rc<()>);
 
+#[derive(Default)]
 pub(crate) struct Pipe {
     buf: VecDeque<u8>,
     /// Capi aperti: si contano i riferimenti.
     readers: alloc::rc::Weak<()>,
     writers: alloc::rc::Weak<()>,
     /// Descrittori in viaggio, se è metà di un socket.
-    fds: VecDeque<Rc<RefCell<Open>>>,
+    fds: VecDeque<([u64; 2], Rc<RefCell<Open>>)>,
+    /// Byte letti da quando c'è: i descrittori dicono con quali byte viaggiano.
+    got: u64,
+    /// Socket a messaggi interi: quanto è lungo ognuno e chi l'ha mandato.
+    cuts: Option<VecDeque<(usize, i32)>>,
+    /// L'ultimo che ci ha scritto, e se chi legge vuole saperlo (`SO_PASSCRED`).
+    who: i32,
+    pass: bool,
+    /// È un collegamento dell'app con sé stessa in rete (`127.0.0.1`): la porta di chi legge e quella dell'altro.
+    ports: Option<(bool, u16, u16)>,
+}
+
+impl Pipe {
+    /// Descrittori che partono con gli ultimi `n` byte scritti, o coi prossimi.
+    fn attach(&mut self, n: usize, v: impl IntoIterator<Item = Rc<RefCell<Open>>>) {
+        let end = self.got + self.buf.len() as u64;
+        self.fds.extend(v.into_iter().map(|o| ([end - n as u64, end], o)));
+    }
 }
 
 #[derive(Clone)]
@@ -186,8 +211,8 @@ pub(crate) struct Watch {
     open: alloc::rc::Weak<RefCell<Open>>,
     events: u64,
     data: u64,
-    /// Ultimo avviso dato (eventi e `Open::tries`): con `EPOLLET` non si ripete uguale.
-    seen: (u64, u32),
+    /// Ultimo avviso dato (`Session::news`): con `EPOLLET` non si ripete uguale.
+    seen: (u64, u32, u64),
 }
 
 pub(crate) struct Open {
@@ -237,8 +262,6 @@ pub(crate) struct Proc {
     /// `vfork`: il padre aspetta che faccia `exec` o finisca. Se `lent`, la memoria è la sua, e gli torna allora.
     vfork: Option<i32>,
     lent: bool,
-    /// Zone condivise e scrivibili di un file: inizio, fine, file, punto del file.
-    shared: Vec<[u64; 4]>,
     /// Quando è nato e quanto ha girato, in nanosecondi.
     born: u64,
     ran: u64,
@@ -291,6 +314,8 @@ impl From<i64> for Halt {
 pub(crate) type Out = Result<u64, Halt>;
 
 type Cache = BTreeMap<(u64, u64), Rc<Page>>;
+/// I file che i programmi tengono in memoria in comune (`MAP_SHARED`).
+type Maps = BTreeMap<u64, Rc<mem::Zone>>;
 
 /// Un programma avviato e tutti i suoi figli.
 pub struct Session {
@@ -303,6 +328,9 @@ pub struct Session {
     root: i32,
     /// Pagine dei file già lette: (file, pagina).
     cache: Cache,
+    maps: Maps,
+    /// Pipe in cui è passato un socket.
+    flying: Vec<alloc::rc::Weak<RefCell<Pipe>>>,
     /// Oltre queste pagine si guarda quali non usa più nessuno.
     cache_max: usize,
     /// La pagina dell'ora e i numeri che ha dentro.
@@ -345,7 +373,12 @@ pub struct Session {
     pub screen: screen::Screen,
     way: wayland::Way,
     bus: dbus::Bus,
+    pulse: pulse::Pulse,
+    xwm: xwm::Wm,
+    /// L'ambiente del primo programma, per i servizi che partono dopo.
+    env: Vec<Vec<u8>>,
     /// Socket Unix con un nome: il numero del file, o il nome astratto.
+    last_port: u16,
     names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
@@ -354,7 +387,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -370,7 +403,7 @@ impl Session {
     pub(crate) fn born(&mut self, img: Loaded, from: Option<i32>, fds: Vec<Option<Fd>>, cwd: u64, now: u64) -> i32 {
         let pid = self.pid();
         let (group, alone) = from.and_then(|f| self.procs.get(&f)).map_or((pid, false), |p| (p.group, p.alone));
-        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: now, ran: 0, alone, root: false });
+        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, born: now, ran: 0, alone, root: false });
         self.tasks.push(Task::new(pid, pid, img.cpu));
         pid
     }
@@ -409,13 +442,14 @@ impl Session {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
-            if self.wayland(w) | self.dbus() {
+            if self.wayland(w) | self.xwm() | self.dbus(w) | self.pulse.turn(w) {
                 idle = 0;
             }
             if let Some(p) = self.procs.get_mut(&pid) {
                 p.ran += (w.mono)() - a;
             }
             self.gone.drain(..).for_each(|s| m.drop_space(s));
+            self.settle(w);
             // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
             if (w.mono)() >= end || self.out.len() > OUT_STEP {
                 break;
@@ -424,6 +458,7 @@ impl Session {
         if self.code.is_some() {
             self.close(m);
             self.sweep(w);
+            self.settle(w);
             return false;
         }
         idle < self.tasks.len()
@@ -434,9 +469,10 @@ impl Session {
         let mut v = core::mem::take(&mut self.orphans);
         v.retain(|&id| {
             let is = |o: &Rc<RefCell<Open>>| matches!(o.borrow().obj, Obj::File(i) if i == id);
-            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(is)));
+            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(|f| is(&f.1))));
             let held = self.way.holds(id) || self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
             if !held {
+                self.maps.remove(&id);
                 w.files.forget(id);
             }
             held
@@ -497,11 +533,16 @@ impl Session {
                 // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
                 let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
                 if let Trap::Page(a, _) = trap {
-                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
                 }
                 let (sig, at, need) = match trap {
                     Trap::Syscall => (0, 0, 0),
-                    Trap::Page(a, need) if p.mem.fault(a, need) => continue,
+                    Trap::Page(a, need) if p.mem.fault(a, need) => {
+                        if let Some((z, k)) = p.mem.flip.take() {
+                            self.procs.values_mut().for_each(|p| p.mem.stale(&z, k));
+                        }
+                        continue;
+                    }
                     Trap::Page(a, need) => (11, a, need),
                     Trap::Signal(s) => (s as u64, 0, 0),
                     Trap::Slice => return true,
@@ -520,17 +561,26 @@ impl Session {
             let r = self.tasks[t].cpu.regs;
             let win = self.procs.get(&pid).is_some_and(|p| p.win.is_some());
             let out = if win { self.win_call(w, t) } else { self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]]) };
+            if let Some(p) = self.procs.get_mut(&pid).filter(|p| !p.mem.late.is_empty()) {
+                for (a, b) in core::mem::take(&mut p.mem.late) {
+                    Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
+                    let _ = p.mem.write(a, &b);
+                }
+                p.mem.late.clear();
+            }
             #[cfg(feature = "trace")]
             if !matches!(out, Err(Halt::Wait)) {
+                let dove = match r[RAX] { 2 | 4 | 6 | 21 | 59 | 83 | 87 | 89 => r[RDI], 257 | 262 | 263 | 267 | 332 => r[RSI], _ => 0 };
+                let dove = self.procs.get_mut(&pid).filter(|_| dove != 0).and_then(|p| p.mem.cstr(dove, 256).ok()).unwrap_or_default();
                 let o = match &out { Ok(v) => format!("{v:#x}"), Err(Halt::E(e)) => format!("-{e}"), _ => "via".into() };
-                self.err.extend(format!("[{tid}] {}({:x}, {:x}, {:x}, {:x}, {:x}, {:x}) = {o}\n", r[RAX], r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]).into_bytes());
+                self.err.extend(format!("[{tid}] {}({:x}, {:x}, {:x}, {:x}, {:x}, {:x}) = {o} {}\n", r[RAX], r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9], String::from_utf8_lossy(&dove)).into_bytes());
             }
             let v = match out {
                 Ok(v) => v,
                 Err(Halt::E(mem::LATER)) => {
                     let Some(p) = self.procs.get_mut(&pid) else { return true };
                     let a = p.mem.want;
-                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, &self.maps, w, &mut p.mem, a);
                     continue;
                 }
                 Err(Halt::E(e)) => -e as u64,
@@ -569,6 +619,17 @@ impl Session {
         let (pid, rip, blocked) = (x.pid, x.cpu.regs[RIP], x.mask >> (sig - 1) & 1 != 0);
         if !blocked && self.procs.get(&pid).is_some_and(|p| p.actions.get(&sig).is_some_and(|a| a[0] > 1)) {
             return self.deliver(t, sig, 1, at);
+        }
+        #[cfg(feature = "trace")]
+        if let Some(p) = self.procs.get_mut(&pid) {
+            let (r, mut v) = (self.tasks[t].cpu.regs, Vec::new());
+            for k in 0..400 {
+                let Ok(x) = p.mem.u64(r[RSP] + k * 8) else { break };
+                if p.mem.list().any(|(s, e, q)| (s..e).contains(&x) && q & X != 0) {
+                    v.push(format!("{x:#x}"));
+                }
+            }
+            self.err.extend(format!("PILA {}\n", v.join(" ")).into_bytes());
         }
         // Se c'è un padre, lo saprà da `wait`.
         if pid == self.root {
@@ -703,8 +764,8 @@ impl Session {
     /// L'ingresso non è la tastiera ma `b`, già tutto scritto (`cat file | programma`).
     pub fn feed(&mut self, b: Vec<u8>) {
         let (r, w) = (Rc::new(()), Rc::new(()));
-        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w), fds: VecDeque::new() };
-        let open = Open { obj: Obj::Pipe(Some(End(Rc::new(RefCell::new(pipe)), r)), None), pos: 0, flags: 0, list: Vec::new(), tries: 0 };
+        let pipe = Rc::new(RefCell::new(Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w), ..Default::default() }));
+        let open = Open { obj: Obj::Pipe(Some(End(pipe, r)), None), pos: 0, flags: 0, list: Vec::new(), tries: 0 };
         if let Some(p) = self.procs.get_mut(&self.root) {
             p.fds[0] = Some(Fd { open: Rc::new(RefCell::new(open)), cloexec: false });
         }
@@ -718,7 +779,9 @@ impl Session {
             m.drop_space(p.space);
         }
         self.cache.clear();
-        (self.way, self.bus) = Default::default();
+        // Un socket partito dentro a un altro può tenersi in vita da solo.
+        self.flying.drain(..).filter_map(|p| p.upgrade()).for_each(|p| p.borrow_mut().fds.clear());
+        (self.way, self.bus, self.pulse, self.xwm) = Default::default();
         self.code.get_or_insert(128 + 9);
     }
 
@@ -759,12 +822,17 @@ impl Session {
     }
 
     /// Pagine di un file in una zona. Quelle intere si dividono con gli altri processi.
-    pub(crate) fn map_file(cache: &mut Cache, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
+    pub(crate) fn map_file(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
         let size = if file == HMAC_ID { HMAC.len() as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
         for k in 0..len.div_ceil(PAGE) {
             let o = off + k * PAGE;
             if o >= size {
                 break;
+            }
+            // Un file che altri stanno scrivendo in memoria: il contenuto è lì.
+            if let Some(p) = maps.get(&file).and_then(|z| z.page(o)) {
+                mem.put(at + k * PAGE, Page::prova(&p).ok_or(ENOMEM)?)?;
+                continue;
             }
             let p = match Some(file).filter(|&f| f != HMAC_ID).and_then(|f| w.files.page(f, o / PAGE)).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
                 Some(p) => p,
@@ -783,20 +851,25 @@ impl Session {
     }
 
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
-    fn fetch(cache: &mut Cache, w: &World, shared: &[[u64; 4]], mem: &mut Mem, a: u64) {
+    fn fetch(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
         if mem.file(a).is_none() {
             return;
         }
         for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
             if let Some((f, off)) = mem.file(b) {
-                // Lo stesso file, che lo stesso programma scrive da un'altra parte: è la stessa pagina. Così libffi (Python,
-                // GTK) e LibreOffice preparano il codice per farsi richiamare; una pagina o si scrive o si esegue.
-                if shared.iter().any(|z| z[2] == f && off >= z[3] && off - z[3] < z[1] - z[0] && mem.twin(b, z[0] + (off - z[3]))) {
+                // Un file in comune: la pagina è la stessa per tutti quelli che lo tengono in memoria.
+                if let Some((z, k)) = mem.zone(b) {
+                    let p = z.born(k, || {
+                        let mut p = Page::zero();
+                        Rc::get_mut(&mut p).map(|p| w.files.read(f, k, p.0 .0.get_mut()));
+                        p
+                    });
+                    let _ = mem.put(b, p);
                     continue;
                 }
                 // Dopo la fine del file ci sono zeri; se la memoria è finita, il guasto resta tale.
-                if Self::map_file(cache, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
+                if Self::map_file(cache, maps, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
                     let _ = mem.put(b, Page::zero());
                 }
             }
@@ -823,7 +896,7 @@ impl Session {
         let base = if h[16] == 2 { 0 } else { mem.free(end, near)? };
         let mut head = 0;
         for &[_, fl, off, va, fs, ms] in load() {
-            let prot = Mem::prot((fl & 1) << 2 | (fl & 2) | (fl & 4) >> 2)?;
+            let prot = ((fl & 1) << 2 | (fl & 2) | (fl & 4) >> 2) as u8;
             let skew = va % PAGE;
             if off % PAGE != skew || fs > ms || off.checked_add(fs).is_none() {
                 return Err(ENOEXEC);
@@ -833,7 +906,7 @@ impl Session {
             if prot & W == 0 && ms == fs {
                 mem.back(at, file, off - skew);
             } else if fs > 0 {
-                Self::map_file(&mut self.cache, w, mem, at, fs + skew, file, off - skew)?;
+                Self::map_file(&mut self.cache, &self.maps, w, mem, at, fs + skew, file, off - skew)?;
                 // Dopo i byte del file, fino a fine pagina, ci sono zeri.
                 let (z, e) = (base + va + fs, mem::up(base + va + fs).ok_or(ENOEXEC)?);
                 if ms > fs && e > z {

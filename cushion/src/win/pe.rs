@@ -279,7 +279,7 @@ impl Win {
             for o in (0..n).step_by(CHUNK as usize) {
                 mem.write(base + va + o, &src.read(w, off + o, (n - o).min(CHUNK))?)?;
             }
-            segs.push((va, vlen, Mem::prot((c >> 29 & 1) * X as u64 | R as u64 | (c >> 31) * W as u64)?));
+            segs.push((va, vlen, ((c >> 29 & 1) * X as u64 | R as u64 | (c >> 31) * W as u64) as u8));
         }
         // Spostata da dov'era pensata: si correggono gli indirizzi scritti dentro.
         let (mut at, end) = (relocs.0, relocs.0 + relocs.1);

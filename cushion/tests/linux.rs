@@ -114,6 +114,29 @@ os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
 "#], "");
 }
 
+/// Un'app che si parla da sola in rete: ascolta su una porta, si collega, e sa con chi parla.
+#[test]
+fn porte() {
+    let py = r#"
+import errno, socket, threading
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); h, p = s.getsockname()
+v = []
+def servi():
+    c, a = s.accept(); v.append((a, c.getpeername(), c.getsockname() == (h, p), c.family.name)); c.sendall(c.recv(99).upper()); c.close()
+t = threading.Thread(target=servi); t.start()
+c = socket.create_connection((h, p)); c.sendall(b"ciao"); print(h, c.recv(99), c.recv(99), c.getpeername() == (h, p)); t.join()
+print(v[0][0] == v[0][1] == c.getsockname(), *v[0][2:])
+s2 = socket.socket()
+try: s2.bind((h, p))
+except OSError as e: print(errno.errorcode[e.errno])
+s.close(); print(errno.errorcode[socket.socket().connect_ex((h, p))])
+a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab"); a.bind(("127.0.0.1", 0)); b.sendto(b"posta", a.getsockname())
+d, da = a.recvfrom(99); print(d, da == ("127.0.0.1", b.getsockname()[1]))
+"#;
+    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_| {});
+    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
+}
+
 #[test]
 fn timer() {
     same(&[SH, "-c", r#"
