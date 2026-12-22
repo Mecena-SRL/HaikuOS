@@ -22,6 +22,8 @@ pub trait Fake: Host + Clone {
     type Gpu: Gpu;
     /// Quanti modelli imita.
     const KINDS: usize;
+    /// Divide due float come il processore, fino all'ultimo bit.
+    const DIV: bool = true;
 
     fn new(kind: usize) -> Self;
     fn power(&self, lines: &'static Lines) -> Result<Self::Gpu, Error>;
@@ -97,7 +99,7 @@ pub fn run(g: &mut impl Gpu, lines: &Lines, cmds: &[Cmd]) {
 }
 
 /// Una memoria con queste parole.
-fn load(g: &mut impl Gpu, lines: &Lines, heap: Heap, v: &[u32]) -> Mem {
+pub fn load(g: &mut impl Gpu, lines: &Lines, heap: Heap, v: &[u32]) -> Mem {
     let m = g.alloc(4 * v.len() as u64, heap).unwrap();
     if let Some(b) = g.map(m) {
         b.chunks_exact_mut(4).zip(v).for_each(|(b, v)| b.copy_from_slice(&v.to_le_bytes()));
@@ -110,7 +112,7 @@ fn load(g: &mut impl Gpu, lines: &Lines, heap: Heap, v: &[u32]) -> Mem {
 }
 
 /// Le prime `n` parole di una memoria; una copia, se la CPU non la vede.
-fn words(g: &mut impl Gpu, lines: &Lines, m: Mem, n: usize) -> Vec<u32> {
+pub fn words(g: &mut impl Gpu, lines: &Lines, m: Mem, n: usize) -> Vec<u32> {
     if let Some(b) = g.map(m) {
         return b.chunks_exact(4).take(n).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     }
@@ -139,7 +141,7 @@ pub fn programmi_a_caso<F: Fake>() {
     for seed in 0..n {
         let i = seed as usize % F::KINDS;
         let (f, g, lines) = &mut cards[i];
-        let c = caso::caso(seed, Taste { wild: true, loose: true, div: true, group: seed / 12 % 3 == 1, rows: seed / 12 % 3 == 2 });
+        let c = caso::caso(seed, Taste { wild: true, loose: true, div: F::DIV, group: seed / 12 % 3 == 1, rows: seed / 12 % 3 == 2 });
         let threads = [64u32, 100, 128][seed as usize % 5 % 3].next_multiple_of(c.p.block);
         let start = c.start(threads);
         let heap = |i: u64| if seed >> i & 1 == 0 { Heap::Shared } else { Heap::Local };
