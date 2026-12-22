@@ -445,6 +445,133 @@ fn main() {
             d.close(id);
         }
     }
+    if want("fascia") {
+        // Fascia sotto il titolo (Cestino pieno, documento buttato) e Vuoto.
+        let mut d = new(10);
+        let cestino = d.fs.trash;
+        d.open(AppKind::Files, Some(cestino));
+        d.settle();
+        shot(&mut d, &dir, "fascia_vuoto");
+        let f = d.fs.children(d.fs.desktop)[0];
+        let id = d.open(AppKind::Editor, Some(f));
+        d.settle();
+        d.fs.trash_it(f).unwrap();
+        shot(&mut d, &dir, "fascia_documento");
+        d.close(id);
+        shot(&mut d, &dir, "fascia_cestino");
+        d.open(AppKind::Preview, None);
+        shot(&mut d, &dir, "fascia_anteprima");
+    }
+    if want("spiega") {
+        // Il cartellino grande: il puntatore fermo un secondo di più su ogni comando del titolo.
+        for k in [AppKind::Files, AppKind::Browser, AppKind::Preview, AppKind::Terminal, AppKind::Calendar, AppKind::Mail, AppKind::Editor] {
+            let mut d = new(10);
+            let id = d.open(k, if k == AppKind::Preview { d.fs.lookup(d.fs.desktop, "Cartolina.jpg") } else { None });
+            d.settle();
+            let (f, mut buf, mut visti) = (d.frame_of(id).unwrap(), vec![0u32; (d.dw * d.dh) as usize], Vec::new());
+            for y in [f.y + 20, f.y + 60] {
+                for x in (f.x + 70..f.r()).step_by(9) {
+                    d.pointer(x, y);
+                    d.frame(&mut buf, d.dw as usize);
+                    d.tick(d.now + 1600);
+                    if let Some((nome, _)) = d.spiegato().filter(|s| !visti.contains(&s.0)) {
+                        snap(&mut d, &dir, &format!("spiega_{}_{}", k.name(), nome.replace(' ', "_")));
+                        visti.push(nome);
+                    }
+                }
+            }
+        }
+    }
+    if want("posto") {
+        // Una tessera in basso trascinata: le altre fanno posto, fuori dalla barra il vuoto si chiude.
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.settle();
+        let ks = d.pinned.clone();
+        let (a, b) = (d.dock_icon(ks[0]).unwrap_or_default(), d.dock_icon(ks[ks.len() - 2]).unwrap_or_default());
+        d.pointer(a.cx(), a.cy());
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        d.pointer(a.cx() + 12, a.cy() - 8);
+        d.pointer(b.cx(), b.cy());
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_scivola");
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fatto");
+        d.pointer(b.cx(), b.cy() - 160);
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fuori");
+        d.key(Key::Esc, Mods::NONE);
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_esc");
+        // L'anello d'attesa, quattro momenti del giro: la figura ingrandita otto volte.
+        for n in [0, 3, 6, 9] {
+            d.pointer(d.w / 2, d.h / 3);
+            let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+            d.frame(&mut buf, d.dw as usize);
+            d.cursor = haiku_desk::app::Cursor::Attesa(n);
+            d.frame(&mut buf, d.dw as usize);
+            std::fs::write(format!("{dir}/attesa_{n}_{}.raw", d.dw), buf.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).ok();
+        }
+        // Un file portato col tasto destro: il cartellino, poi il menu quando lo si lascia.
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut buf, d.dw as usize);
+        let cella = |d: &mut Desk, n: &str| {
+            let f = d.fs.lookup(pics, n).unwrap();
+            let a = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+            unsafe { &*a }.cell(f).unwrap_or_default()
+        };
+        let (a, b) = (cella(&mut d, "Bosco 12.jpg"), cella(&mut d, "Viaggi"));
+        let destro = |right| haiku_desk::input::Event::Button { left: false, right, middle: false };
+        d.pointer(a.cx(), a.cy());
+        d.event(destro(true));
+        d.pointer(a.cx() + 9, a.cy());
+        d.pointer(b.cx(), b.cy());
+        snap(&mut d, &dir, "posto_destro_porta");
+        d.event(destro(false));
+        snap(&mut d, &dir, "posto_destro_menu");
+    }
+    if want("comandi") {
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        // I comandi nella casella di Cerca del titolo.
+        for (k, q) in [(AppKind::Documents, "espo"), (AppKind::Documents, "gras"), (AppKind::Files, "nuo"), (AppKind::Editor, "vai"), (AppKind::Mail, "arch"), (AppKind::Notes, "nuo"), (AppKind::Calendar, "sett")] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+            d.frame(&mut buf, d.dw as usize);
+            d.key(Key::Char('f'), ctrl);
+            d.settle();
+            type_in(&mut d, q);
+            shot(&mut d, &dir, &format!("comandi_{}_{q}", k.name()));
+            println!("{} {q}: {:?}", k.name(), d.comandi_view().iter().map(|c| (&c.1, c.2)).collect::<Vec<_>>());
+        }
+    }
+    if want("luce") {
+        // Luce app per app: Fotocamera nasce al buio, File messo sempre scuro, la pagina Aspetto li elenca.
+        let mut d = new(10);
+        d.luci.push((AppKind::Files, true));
+        d.open(AppKind::Camera, None);
+        shot(&mut d, &dir, "luce_fotocamera");
+        d.open(AppKind::Files, None);
+        shot(&mut d, &dir, "luce_file");
+        let id = d.open(AppKind::Settings, None);
+        d.settle();
+        d.app_of(id).unwrap().goto("aspetto");
+        shot(&mut d, &dir, "luce_aspetto");
+    }
+    if want("vuoti") {
+        // Il vuoto nelle app a cuore: lo stesso `ui::vuoto`, detto a comandi (record 16).
+        for k in [AppKind::Notes, AppKind::Contacts, AppKind::Clock, AppKind::Base, AppKind::Officina, AppKind::Phone, AppKind::Messages, AppKind::Passwords, AppKind::Mail, AppKind::Calendar] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            shot(&mut d, &dir, &format!("vuoti_{}", k.name()));
+        }
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);
@@ -2104,6 +2231,108 @@ fn main() {
                 shot(&mut d, &dir, &format!("bordi_{n}_fine"));
                 println!("{n} {l} -> {:?}", d.bordo_di(id, l).map(|b| b.1));
             }
+        }
+    }
+    if want("schede") {
+        // Le schede: File con quattro cartelle (riga propria), due fissate, tante, una portata; Terminale nel
+        // titolo; Browser con una fissata.
+        let vai = |d: &mut Desk, nomi: &[&str]| {
+            for n in nomi {
+                let f = d.fs.lookup(d.fs.home, n).unwrap();
+                d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+                let id = *d.window_ids().last().unwrap();
+                let a = d.app_of(id).unwrap();
+                unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files) }.go(f);
+            }
+            d.settle();
+        };
+        let posto = |d: &Desk, n: &str| d.head_view(*d.window_ids().last().unwrap()).into_iter().rfind(|h| h.1 == n).map(|h| h.0);
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.settle();
+        vai(&mut d, &["Pictures", "Documents", "Downloads"]);
+        shot(&mut d, &dir, "schede_file");
+        if let Some(r) = posto(&d, "Immagini") {
+            d.pointer(r.cx(), r.cy());
+            shot(&mut d, &dir, "schede_file_sopra");
+        }
+        for n in ["Casa", "Documenti"] {
+            // Sul telefono il titolo ha solo il nome.
+            let Some(r) = posto(&d, n) else { continue };
+            d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 44);
+            d.settle();
+            shot(&mut d, &dir, "schede_fissate");
+        }
+        vai(&mut d, &["Music", "Movies", "Pictures", "Music", "Movies", "Pictures", "Documents", "Downloads"]);
+        shot(&mut d, &dir, "schede_tante");
+        let r = posto(&d, "Musica").unwrap_or_default();
+        d.event(Event::Button { left: false, right: false, middle: false });
+        d.pointer(r.cx(), r.cy());
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.pointer(r.cx() - 60, r.cy() + 3);
+        shot(&mut d, &dir, "schede_portata");
+        d.event(Event::Button { left: false, right: false, middle: false });
+        // Una sul Cestino pieno: la fascia sta sotto le righe.
+        let f = d.fs.children(d.fs.desktop)[0];
+        d.fs.trash_it(f).unwrap();
+        let c = d.fs.trash;
+        let id = *d.window_ids().last().unwrap();
+        let a = d.app_of(id).unwrap();
+        unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files) }.go(c);
+        d.settle();
+        shot(&mut d, &dir, "schede_fascia");
+        let mut d = new(10);
+        d.open(AppKind::Terminal, None);
+        d.settle();
+        d.key(Key::Char('t'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "schede_terminale");
+        let mut d = new(10);
+        d.open(AppKind::Browser, None);
+        d.settle();
+        for _ in 0..2 {
+            d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+        }
+        d.settle();
+        shot(&mut d, &dir, "schede_browser");
+        // La prima fissata, dal menu della scheda.
+        if let Some(r) = d.head_view(*d.window_ids().last().unwrap()).into_iter().find(|h| h.1 == "Nuova scheda") {
+            d.right(r.0.cx(), r.0.cy());
+            shot(&mut d, &dir, "schede_browser_menu");
+            if let Some(v) = d.menu_view().into_iter().find(|v| v.1 == "Fissa la scheda") {
+                d.click(v.0.cx(), v.0.cy());
+            }
+            d.settle();
+        }
+        shot(&mut d, &dir, "schede_browser");
+    }
+    if want("barra") {
+        // «Personalizza la barra…»: il cassetto aperto in sei app, una voce portata nel titolo, e com'è dopo.
+        for (n, k) in [("file", AppKind::Files), ("testo", AppKind::Editor), ("documenti", AppKind::Documents), ("musica", AppKind::Music), ("browser", AppKind::Browser), ("griglia", AppKind::Griglia)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.settle();
+            d.apri_cassetto(id);
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}"));
+            let v = d.cassetto_view();
+            let Some(a) = v.iter().find(|v| ["Copia", "Annulla", "Nuova finestra"].contains(&&*v.1)).map(|v| v.0) else { continue };
+            d.pointer(a.cx(), a.cy());
+            d.event(Event::Button { left: true, right: false, middle: false });
+            let t = d.frame_of(id).unwrap();
+            d.pointer(t.cx(), t.y + 60);
+            d.pointer(t.x + 250, t.y + 20);
+            shot(&mut d, &dir, &format!("barra_{n}_porta"));
+            d.event(Event::Button { left: false, right: false, middle: false });
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}_posata"));
+            if let Some(p) = d.cassetto_view().iter().find(|v| v.1 == "Segni e parole").map(|v| v.0) {
+                d.click(p.cx(), p.cy());
+            }
+            shot(&mut d, &dir, &format!("barra_{n}_parole"));
+            d.key(Key::Esc, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}_dopo"));
         }
     }
     if want("sotto") {

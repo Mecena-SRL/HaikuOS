@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use common::{frame, Machine, Mem, Model, BASE};
 use haiku_nicdrv::cage::Cage;
-use haiku_nicdrv::igb::{Igb, DMA_LEN, POLICY};
-use haiku_nicdrv::{Hw, Nic, W};
+use haiku_nicdrv::igb::{Igb, DMA_LEN, IDS_IGC, POLICY, POLICY_IGC};
+use haiku_nicdrv::{catalog, Error, Hw, Nic, W};
 
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x11, 0x22, 0x33];
 
@@ -175,4 +175,39 @@ fn corazza_blocca_flash_phy_e_code_estranee() {
     c.w32(0xC004, 0x1234); // anello sopra la zona (metà alta diversa)
     assert!(c.stopped());
     assert_eq!(c.inner().dev.g(0xC004), 0);
+}
+
+#[test]
+fn igc_avvio_e_giri_nella_corazza() {
+    let mut d = Dev::new(false);
+    d.r.insert(0x0010, 1 << 9);
+    let mut n = Igb::init_igc(Cage::new(Machine::new(d, DMA_LEN), POLICY_IGC)).unwrap();
+    assert_eq!((n.name(), n.mac()), ("igc", MAC));
+    assert_eq!(n.hw().inner().dev.g(0x0020), 0, "PHY non toccata");
+    assert_eq!(n.hw().inner().dev.g(0x0000) & (1 << 2 | 1 << 6), 1 << 6, "bus master libero, SLU");
+    let mut out = [0u8; 1514];
+    for i in 0..100u8 {
+        let f = frame(60 + i as usize * 14, i);
+        assert!(n.send(&f));
+        let m = n.hw().inner();
+        assert_eq!(m.dev.sent.last().unwrap(), &f);
+        assert!(m.dev.inject(&mut m.mem, &f));
+        assert_eq!(n.recv(&mut out), Some(f.len()));
+        assert_eq!(&out[..f.len()], &f[..]);
+    }
+    assert_eq!(n.hw().faults(), 0);
+}
+
+#[test]
+fn igc_senza_mac_non_parte_e_corazza() {
+    assert_eq!(Igb::init_igc(Machine::new(Dev::new(true), DMA_LEN)).err(), Some(Error::Mac));
+    for &(v, d) in IDS_IGC {
+        assert_eq!(catalog::pci(v, d).unwrap().ours, Some("igc"));
+    }
+    // EEPROM, PHY, MAC, reset della PHY.
+    for (off, v) in [(0x0010, 1), (0x0020, 0x0420_1200), (0x5400, 1), (0x0000, 1 << 31)] {
+        let mut c = Cage::new(Machine::new(Dev::new(false), DMA_LEN), POLICY_IGC);
+        c.w32(off, v);
+        assert!(c.stopped(), "{off:#x}");
+    }
 }

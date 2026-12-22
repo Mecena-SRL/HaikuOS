@@ -287,6 +287,8 @@ pub struct Engine {
     nfree: usize,
     /// Frame in servizio e frame di RAM compressa.
     active: usize,
+    /// Di quelli, i prestati (`lend`).
+    lent: usize,
     hosts: usize,
     hand: usize,
     sample: usize,
@@ -316,6 +318,7 @@ impl Engine {
             free: NIL,
             nfree: 0,
             active: 0,
+            lent: 0,
             hosts: 0,
             hand: 0,
             sample: 0,
@@ -333,7 +336,7 @@ impl Engine {
 
     /// Usa solo i primi `n` frame. Solo a motore vuoto (per provarlo con poca RAM).
     pub fn set_limit(&mut self, n: usize) -> bool {
-        if self.committed != 0 {
+        if self.committed + self.lent != 0 {
             return false;
         }
         let n = n.min(self.frames.len());
@@ -364,7 +367,7 @@ impl Engine {
 
     /// Pagine garantite: RAM in servizio, VRAM e SSD.
     pub fn capacity(&self) -> usize {
-        self.active + self.slots.iter().map(|s| s.meta.len() - s.bad).sum::<usize>()
+        self.ours() + self.slots.iter().map(|s| s.meta.len() - s.bad).sum::<usize>()
     }
     pub fn committed(&self) -> usize {
         self.committed
@@ -374,7 +377,32 @@ impl Engine {
     }
     /// Frame in servizio, liberi, e usati per la RAM compressa.
     pub fn ram(&self) -> (usize, usize, usize) {
-        (self.active, self.nfree, self.hosts)
+        (self.ours(), self.nfree, self.hosts)
+    }
+    fn ours(&self) -> usize {
+        self.active - self.lent
+    }
+
+    /// Frame che si possono ancora prestare: `keep` restano sempre per le regioni, oltre a quelle promesse.
+    pub fn spare(&self, keep: usize) -> usize {
+        self.capacity().saturating_sub(self.committed + keep).min(self.nfree)
+    }
+
+    pub fn lent(&self) -> usize {
+        self.lent
+    }
+
+    /// Presta un frame a chi non passa dalle regioni (i programmi Linux e Windows): il contenuto è quello
+    /// che c'era, e il motore non lo tocca finché non torna con `unlend`.
+    pub fn lend(&mut self, keep: usize) -> Option<u32> {
+        let f = (self.spare(keep) > 0).then(|| self.take_frame())??;
+        self.frames[f as usize].used = Use::Off;
+        self.lent += 1;
+        Some(f)
+    }
+    pub fn unlend(&mut self, f: u32) {
+        self.lent -= 1;
+        self.give(f);
     }
     pub fn slots(&self, b: Back) -> (usize, usize) {
         let s = &self.slots[b as usize];
@@ -555,7 +583,7 @@ impl Engine {
         // Lettura in fila: le prossime pagine salgono prima che servano, ma solo se c'è posto.
         for k in 1..=ahead as u32 {
             let Some(p) = self.pages.get((vp + k) as usize) else { break };
-            if p.region as usize != ri || self.nfree <= self.active / 32 + 1 {
+            if p.region as usize != ri || self.nfree <= self.ours() / 32 + 1 {
                 break;
             }
             if matches!(p.loc(), Loc::Zram(_) | Loc::Slot(..)) {
@@ -758,7 +786,7 @@ impl Engine {
                 self.give(f);
                 return;
             }
-            if self.hosts < self.active / 2 {
+            if self.hosts < self.ours() / 2 {
                 self.host(h, vp, f, n);
                 return;
             }
@@ -930,10 +958,10 @@ impl Engine {
                 }
             }
         }
-        if self.nfree < self.active / 32 {
+        if self.nfree < self.ours() / 32 {
             self.evict(h);
         }
-        if self.hosts > self.active * 3 / 8 && self.slots.iter().any(|s| !s.off && s.nfree >= CHUNKS) {
+        if self.hosts > self.ours() * 3 / 8 && self.slots.iter().any(|s| !s.off && s.nfree >= CHUNKS) {
             self.write_back(h);
         }
     }
@@ -993,7 +1021,7 @@ impl Engine {
             }
         }
         let count = |u: Use| self.frames.iter().filter(|f| f.used == u).count();
-        if ram != count(Use::Page) || self.hosts != count(Use::Host) || self.nfree != count(Use::Free) || ram + self.hosts + self.nfree != self.active {
+        if ram != count(Use::Page) || self.hosts != count(Use::Host) || self.nfree != count(Use::Free) || ram + self.hosts + self.nfree != self.ours() {
             return Err("frame che non tornano");
         }
         if zp != self.stats.zram_pages as usize {

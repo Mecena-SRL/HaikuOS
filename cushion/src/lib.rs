@@ -3,8 +3,8 @@
 //! questo codice è safe Rust, vede solo la memoria del programma (`Mem`) e i file che gli si danno (`Files`).
 //! La CPU la muove chi chiama (`Machine`): il kernel, o `ptrace` nelle prove sull'host.
 //!
-//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`).
-//! Non ci sono: `ptrace`, mount, memoria condivisa fra processi. Una syscall sconosciuta risponde `-ENOSYS`.
+//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`), finestre
+//! (`wayland`). Non ci sono: `ptrace`, mount, memoria System V. Una syscall sconosciuta risponde `-ENOSYS`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -12,8 +12,12 @@ extern crate alloc;
 pub mod files;
 pub mod mem;
 pub mod net;
+pub mod screen;
+mod unix;
+mod wayland;
 mod sys;
 mod win;
+pub use wayland::pointers;
 pub use win::known_dll;
 
 use alloc::boxed::Box;
@@ -99,6 +103,10 @@ pub trait Machine {
     fn free(&self) -> usize {
         usize::MAX
     }
+    /// Come `World::mono` nasce dal TSC, se i programmi possono leggerlo: cicli da aggiungere, e cicli al secondo.
+    fn tsc(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// Byte al massimo in una chiamata (`read`, `write`): Linux ne fa di meno quando vuole.
@@ -131,6 +139,8 @@ pub(crate) struct Pipe {
     /// Capi aperti: si contano i riferimenti.
     readers: alloc::rc::Weak<()>,
     writers: alloc::rc::Weak<()>,
+    /// Descrittori in viaggio, se è metà di un socket.
+    fds: VecDeque<Rc<RefCell<Open>>>,
 }
 
 #[derive(Clone)]
@@ -159,6 +169,8 @@ pub(crate) enum Obj {
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
+    /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
+    Unix(Rc<RefCell<unix::Name>>),
 }
 
 pub(crate) struct Watch {
@@ -211,11 +223,18 @@ pub(crate) struct Proc {
     actions: BTreeMap<u64, [u64; 4]>,
     /// Finito, col suo stato: resta finché il padre non lo raccoglie.
     zombie: Option<i32>,
-    /// `vfork`: il padre aspetta che faccia `exec` o finisca.
+    /// `vfork`: il padre aspetta che faccia `exec` o finisca. Se `lent`, la memoria è la sua, e gli torna allora.
     vfork: Option<i32>,
+    lent: bool,
+    /// Zone condivise e scrivibili di un file: inizio, fine, file, punto del file.
+    shared: Vec<[u64; 4]>,
     /// Quando è nato e quanto ha girato, in nanosecondi.
     born: u64,
     ran: u64,
+    /// Lui e i suoi figli non vedono la rete (`unshare`).
+    alone: bool,
+    /// Si crede l'amministratore (`unshare(CLONE_NEWUSER)`): nel suo mondo lo è, fuori non cambia niente.
+    root: bool,
 }
 
 #[derive(Clone)]
@@ -271,6 +290,11 @@ pub struct Session {
     root: i32,
     /// Pagine dei file già lette: (file, pagina).
     cache: Cache,
+    /// Oltre queste pagine si guarda quali non usa più nessuno.
+    cache_max: usize,
+    /// La pagina dell'ora e i numeri che ha dentro.
+    vdso: Option<Rc<Page>>,
+    now: [u64; 3],
     /// Scritto sul terminale e non ancora letto da chi mostra.
     pub out: Vec<u8>,
     /// Gli errori, quando il terminale non c'è (con il terminale stanno in `out`).
@@ -288,7 +312,7 @@ pub struct Session {
     /// Gruppo in primo piano: riceve Ctrl+C.
     fg: i32,
     /// Memoria al massimo per tutti i processi, in pagine.
-    pub max_pages: usize,
+    max_pages: usize,
     /// Tabelle da liberare.
     gone: Vec<u32>,
     /// File cancellati, da buttare quando nessuno li tiene più aperti.
@@ -300,6 +324,11 @@ pub struct Session {
     /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
     pub may_ask: bool,
     pub asks_net: bool,
+    /// Le finestre aperte dai programmi.
+    pub screen: screen::Screen,
+    way: wayland::Way,
+    /// Socket Unix con un nome: il numero del file, o il nome astratto.
+    names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -307,16 +336,34 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
         let term = |err| Rc::new(RefCell::new(Open { obj: Obj::Tty(err), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
         let pid = s.pid();
-        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
+        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: (w.mono)(), ran: 0, alone: false, root: false });
         s.tasks.push(Task::new(pid, pid, img.cpu));
         Ok(s)
+    }
+
+    /// La pagina dell'ora (`apps/linux/vdso.s`), rifatta se il TSC o l'ora vera sono cambiati.
+    fn clock(&mut self, m: &dyn Machine, w: &World) {
+        const PAGINA: &[u8; PAGE as usize] = include_bytes!("../../apps/bin/linux-vdso-x86_64.elf");
+        let Some((off, hz)) = m.tsc().filter(|t| t.1 > 0) else { return };
+        let now = [off, ((1_000_000_000u128 << 32) / hz as u128) as u64, w.real];
+        if self.now != now {
+            self.now = now;
+            let mut b = *PAGINA;
+            now.iter().zip(b[PAGE as usize - 24..].chunks_mut(8)).for_each(|(v, d)| d.copy_from_slice(&v.to_le_bytes()));
+            let p = Page::new(b);
+            for q in self.procs.values_mut().filter(|q| q.mem.vdso != 0) {
+                let _ = q.mem.put(q.mem.vdso, p.clone());
+            }
+            self.vdso = Some(p);
+        }
     }
 
     fn pid(&mut self) -> i32 {
@@ -330,10 +377,15 @@ impl Session {
         let mut idle = 0;
         self.sweep(w);
         self.hang_up(w);
+        self.clock(m, w);
+        self.wayland_turn(w);
         while self.code.is_none() && idle < self.tasks.len() {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
+            if self.wayland(w) {
+                idle = 0;
+            }
             if let Some(p) = self.procs.get_mut(&pid) {
                 p.ran += (w.mono)() - a;
             }
@@ -345,6 +397,7 @@ impl Session {
         }
         if self.code.is_some() {
             self.close(m);
+            self.sweep(w);
             return false;
         }
         idle < self.tasks.len()
@@ -354,14 +407,21 @@ impl Session {
     fn sweep(&mut self, w: &mut World) {
         let mut v = core::mem::take(&mut self.orphans);
         v.retain(|&id| {
-            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| matches!(f.open.borrow().obj, Obj::File(i) if i == id));
-            let held = self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
+            let is = |o: &Rc<RefCell<Open>>| matches!(o.borrow().obj, Obj::File(i) if i == id);
+            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(is)));
+            let held = self.way.holds(id) || self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
             if !held {
                 w.files.forget(id);
             }
             held
         });
         self.orphans = v;
+    }
+
+    /// Pagine vere al massimo: tutti insieme, e ognuno.
+    pub fn limit(&mut self, pages: usize) {
+        self.max_pages = pages;
+        self.procs.values_mut().for_each(|p| p.mem.max = pages);
     }
 
     /// Un turno del thread `t`. Falso se aspetta.
@@ -372,8 +432,9 @@ impl Session {
             return false;
         }
         let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.procs.values().map(|p| p.mem.used()).sum::<usize>() > s.max_pages;
-        if self.cache.len() > 8192 || full(self, m) {
+        if self.cache.len() > self.cache_max || full(self, m) {
             self.cache.retain(|_, p| Rc::strong_count(p) > 1);
+            self.cache_max = 8192.max(self.cache.len() * 2);
         }
         if full(self, m) {
             self.say(pid, "memoria finita");
@@ -385,7 +446,8 @@ impl Session {
             if self.out.len() > OUT_STEP {
                 return true;
             }
-            if self.signals(w, t) {
+            // Con poca memoria si riparte da capo: lì si decide chi si ferma.
+            if self.signals(w, t) || (k > 0 && m.free() < RESERVE.min(self.max_pages / 16)) {
                 return true;
             }
             if !self.tasks[t].waiting {
@@ -461,7 +523,8 @@ impl Session {
             (c[RAX], c[RIP]) = (v, c[RIP] + 2);
             (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
             did = true;
-            if i != t || r[RAX] == 24 || (k & 15 == 15 && (w.mono)() >= end) {
+            // Dopo `clone` si riguarda chi può girare: una `vfork` ferma il padre.
+            if i != t || matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
                 return true;
             }
         }
@@ -492,10 +555,12 @@ impl Session {
     /// Fine di un processo con lo stato come lo vede `wait`.
     fn end(&mut self, pid: i32, status: i32) {
         self.tasks.retain(|t| t.pid != pid);
+        self.give_back(pid);
         let Some(p) = self.procs.get_mut(&pid) else { return };
-        (p.zombie, p.vfork) = (Some(status), None);
+        p.zombie = Some(status);
         p.fds.clear();
         p.mem = Mem::default();
+        self.screen.windows.retain(|w| w.pid != pid);
         if p.space != u32::MAX {
             self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
         }
@@ -512,6 +577,20 @@ impl Session {
             p.parent = 1;
         }
         self.procs.retain(|_, p| p.zombie.is_none() || p.parent != 1);
+    }
+
+    /// Il figlio di una `vfork` ha finito con la memoria del padre.
+    fn give_back(&mut self, pid: i32) {
+        let Some(p) = self.procs.get_mut(&pid) else { return };
+        let Some(to) = p.vfork.take() else { return };
+        if core::mem::take(&mut p.lent) {
+            let (mem, space) = (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX));
+            match self.procs.get_mut(&to).filter(|q| q.zombie.is_none()) {
+                Some(q) => (q.mem, q.space) = (mem, space),
+                None if space != u32::MAX => self.gone.push(space),
+                None => {}
+            }
+        }
     }
 
     fn kill(&mut self, pid: i32, sig: i32) {
@@ -591,7 +670,7 @@ impl Session {
     /// L'ingresso non è la tastiera ma `b`, già tutto scritto (`cat file | programma`).
     pub fn feed(&mut self, b: Vec<u8>) {
         let (r, w) = (Rc::new(()), Rc::new(()));
-        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w) };
+        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w), fds: VecDeque::new() };
         let open = Open { obj: Obj::Pipe(Some(End(Rc::new(RefCell::new(pipe)), r)), None), pos: 0, flags: 0, list: Vec::new(), tries: 0 };
         if let Some(p) = self.procs.get_mut(&self.root) {
             p.fds[0] = Some(Fd { open: Rc::new(RefCell::new(open)), cloexec: false });
@@ -606,6 +685,7 @@ impl Session {
             m.drop_space(p.space);
         }
         self.cache.clear();
+        self.way = Default::default();
         self.code.get_or_insert(128 + 9);
     }
 
@@ -653,8 +733,8 @@ impl Session {
             if o >= size {
                 break;
             }
-            let p = match cache.get(&(file, o / PAGE)) {
-                Some(p) => p.clone(),
+            let p = match w.files.page(file, o / PAGE).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
+                Some(p) => p,
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
@@ -675,7 +755,7 @@ impl Session {
         if mem.file(a).is_none() {
             return;
         }
-        for b in (a & !(8 * PAGE - 1)..).step_by(PAGE as usize).take(8) {
+        for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
             if let Some((f, off)) = mem.file(b) {
                 // Dopo la fine del file ci sono zeri; se la memoria è finita, il guasto resta tale.
                 if Self::map_file(cache, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
@@ -781,6 +861,11 @@ impl Session {
             }
             None => (img.entry, 0),
         };
+        if let Some(p) = &self.vdso {
+            mem.vdso = mem.free(PAGE, mem.top)?;
+            mem.map(mem.vdso, PAGE, R | X)?;
+            mem.put(mem.vdso, p.clone())?;
+        }
         if args.len() + env.len() > 4096 || args.iter().chain(&env).map(|x| x.len() + 1).sum::<usize>() > 1 << 20 {
             return Err(E2BIG);
         }
@@ -803,8 +888,10 @@ impl Session {
         v.extend(envs);
         v.push(0);
         // Vettore ausiliario: intestazioni, base dell'interprete, ingresso, identità, caso.
-        for (k, x) in [(3, img.head), (4, 56), (5, img.count), (6, PAGE), (7, base), (8, 0), (9, img.entry), (11, 1000), (12, 1000), (13, 1000), (14, 1000), (15, plat), (17, 100), (23, 0), (25, rnd), (31, name), (0, 0)] {
-            v.extend([k, x]);
+        for (k, x) in [(3, img.head), (4, 56), (5, img.count), (6, PAGE), (7, base), (8, 0), (9, img.entry), (11, 1000), (12, 1000), (13, 1000), (14, 1000), (15, plat), (17, 100), (23, 0), (25, rnd), (31, name), (33, mem.vdso), (0, 0)] {
+            if k != 33 || x != 0 {
+                v.extend([k, x]);
+            }
         }
         let sp = (sp - v.len() as u64 * 8) & !15;
         mem.write(sp, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>())?;

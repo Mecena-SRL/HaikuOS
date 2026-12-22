@@ -136,7 +136,7 @@ impl App for Preview {
             }
         }
         let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else {
-            p.text_center(main, th.fs_title, "Nessun documento", th.text3, Weight::Regular);
+            crate::ui::vuoto(p, cx.icons, main, Sym::Photo, "Nessun documento", "Apri una foto o un documento da File, o trascinalo qui.", None, &th);
             return;
         };
         let n = cx.fs.node(f).clone();

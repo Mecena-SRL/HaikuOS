@@ -184,8 +184,8 @@ fn transcode(i: &str, o: &str, q: u8) -> Result<(), String> {
         let mut enc = HkvEncoder::new(q);
         let mut ps: Vec<Packet> = Vec::new();
         for p in d.packets.iter().filter(|p| p.track == t.id) {
-            if let Some(f) = dec.frame(&p.data).map_err(err)? {
-                let data = enc.encode(&f).map_err(err)?;
+            if let Some(f) = dec.decode(&p.data).map_err(err)? {
+                let data = enc.encode(&f.frame()).map_err(err)?;
                 ps.push(Packet { key: data[0] & 1 == 0, data, ..p.clone() });
             }
         }

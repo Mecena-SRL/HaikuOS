@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, pagina, put_str, rect, scelta, segno, verb, ACCENT, FIELD, tasto, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, S_SPUNTA, button, campo, campo_con, cerca, item, label, line, menu, nums, pagina, put_str, rect, scelta, segno, verb, ACCENT, FIELD, tasto, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
@@ -125,11 +125,11 @@ impl Portachiavi {
         }
         if self.view.is_empty() {
             let t = match (self.find.is_empty(), self.drawer) {
-                (false, _) => "Nessun risultato",
-                (_, Drawer::Health) => "Nessun problema: bravo",
-                _ => "Nessuna voce",
+                (false, _) => (S_CERCA, "Nessun risultato", "Prova con un'altra parola."),
+                (_, Drawer::Health) => (S_SPUNTA, "Tutto a posto", "Nessuna password debole, ripetuta o finita in rete."),
+                _ => (S_CHIAVE, "Nessuna voce", "Le password che salvi stanno qui, cifrate."),
             };
-            label(o, x + 16, y0 + 10, w - 32, 0, TEXT3, 8, t);
+            vuoto(o, &self.m, [x, y0, w, y + h - y0], t.0, t.1, t.2, "");
         }
         let tr = self.troubles();
         let mut hs = Vec::new();
@@ -186,7 +186,9 @@ impl Portachiavi {
     /// La voce: tessera grande, nome, sito, tre segni di stato; poi il biglietto a righe.
     fn sheet(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let Some(it) = self.cur().cloned() else {
-            label(o, x + 24, y + 24, w - 48, 0, TEXT3, 8, "Scegli una voce, o Ctrl+N per una nuova");
+            if !self.view.is_empty() {
+                vuoto(o, &self.m, [x, y, w, h], S_CHIAVE, "Scegli una voce", "", "");
+            }
             return;
         };
         let (lh, sm) = (self.m.lh, self.small());

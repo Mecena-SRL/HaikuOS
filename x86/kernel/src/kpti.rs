@@ -22,6 +22,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use haiku_cpu::vuln::{self, Vuln};
 
+use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt::{self, Frame, Head, CPUS, KERNEL_CS, KERNEL_DS, NGATES};
 use crate::paging;
 
@@ -103,9 +104,12 @@ global_asm!(
     "mov r12, rsp",
     "mov rax, rsp", "and rax, -4096", "mov rsp, [rax]",
     "cld",
-    "call [rbp + {htab} + 255 * 8]",
+    "mov r13, rbp",
+    fpu_in!(),
+    "call [r13 + {htab} + 255 * 8]",
+    fpu_out!(),
     "mov rsp, r12",
-    "verw word ptr [rbp + 8]",
+    "verw word ptr [r13 + 8]",
     "mov cr3, rbx",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",

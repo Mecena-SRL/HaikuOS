@@ -346,7 +346,7 @@ impl Session {
         Self::node(w, Self::walk(w, from, path, follow, 0)?)
     }
 
-    fn id(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool) -> Result<u64, i64> {
+    pub(crate) fn id(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool) -> Result<u64, i64> {
         match self.find(w, t, dir, path, follow, false)? {
             Obj::File(i) | Obj::Dir(i) => Ok(i),
             _ => Err(EACCES),
@@ -359,8 +359,10 @@ impl Session {
             Obj::File(i) | Obj::Dir(i) => {
                 let s = w.files.stat(*i).ok_or(ENOENT)?;
                 let mode = match s.what {
-                    What::Dir => 0o40755,
+                    // Le cartelle della persona sono solo sue: chi ci tiene chiavi o canali privati (ssh, tmux) lo controlla.
+                    What::Dir => if w.files.writable(*i) { 0o40700 } else { 0o40755 },
                     What::Link => 0o120777,
+                    What::File if self.is_name(*i) => 0o140755,
                     What::File => 0o100644 | if s.exec { 0o111 } else { 0 },
                 };
                 Meta { mode: if w.files.writable(*i) { mode } else { mode & !0o222 }, size: if s.what == What::Dir { PAGE } else { s.size }, ino: i + 1, dev: 0, time: s.mtime }
@@ -374,6 +376,7 @@ impl Session {
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
             Obj::Proc(_) => dev(0o40555, 0),
+            Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
@@ -521,7 +524,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -720,7 +723,15 @@ impl Session {
             self.orphans.push(o);
         }
         w.files.rename(id, d, &n)?;
+        self.moved(w, id, d, &n);
         Ok(0)
+    }
+
+    /// Spostato in un altro mondo un file cambia numero: quello di prima resta solo per chi l'ha aperto.
+    pub(crate) fn moved(&mut self, w: &World, id: u64, d: u64, n: &str) {
+        if w.files.child(d, n) != Some(id) {
+            self.orphans.push(id);
+        }
     }
 
     fn unlink(&mut self, w: &mut World, t: usize, dir: u64, path: u64, rmdir: bool) -> Out {
@@ -770,7 +781,7 @@ impl Session {
     }
 
     /// Eventi pronti: 1 si legge, 4 si scrive, 8 errore, 16 l'altro capo ha chiuso.
-    fn ready(&self, w: &World, o: &Open) -> u64 {
+    pub(crate) fn ready(&self, w: &World, o: &Open) -> u64 {
         match &o.obj {
             Obj::Tty(_) => 4 | self.typed() as u64,
             Obj::Pipe(i, o) => {
@@ -780,6 +791,7 @@ impl Session {
             Obj::Event(c, _) => 4 | (c.get() > 0) as u64,
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
+            Obj::Unix(n) => n.borrow().ready(),
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(w, &o) & (x.events | 0x18) != 0))) as u64,
             _ => 5,
         }
@@ -928,7 +940,7 @@ impl Session {
 
     // ---- Memoria ----
 
-    fn mmap(&mut self, w: &World, t: usize, a: [u64; 6]) -> Out {
+    fn mmap(&mut self, w: &mut World, t: usize, a: [u64; 6]) -> Out {
         let [at, len, prot, flags, fd, off] = a;
         let prot = Mem::prot(prot)?;
         let file = if flags & 0x20 != 0 {
@@ -943,9 +955,14 @@ impl Session {
                 _ => return Err(Halt::E(ENODEV)),
             }
         };
-        // Scrivere in un file attraverso la memoria non c'è: chi lo chiede ripiega su `write`.
-        if file.is_some() && flags & 3 != 2 && prot & W != 0 {
-            return Err(Halt::E(ENODEV));
+        // Scrivere in un file attraverso la memoria: ognuno scrive nelle sue pagine, che tornano nel file con
+        // `msync`, `munmap` o la fine del programma. Due programmi insieme non si vedono fino ad allora.
+        let shared = file.filter(|_| flags & 3 != 2 && prot & W != 0);
+        if shared.is_some() && self.open_of(t, fd)?.borrow().flags & 3 != 2 {
+            return Err(Halt::E(EACCES));
+        }
+        if flags & 0x10 != 0 {
+            self.flush(w, t, at, at.saturating_add(len), true)?;
         }
         let m = &mut self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?.mem;
         let at = if flags & 0x100000 != 0 {
@@ -965,7 +982,36 @@ impl Session {
             Some(f) => Self::map_file(&mut self.cache, w, m, at, len, f, off)?,
             None => {}
         }
+        if let Some(f) = shared {
+            self.p(t)?.shared.push([at, at + len, f, off]);
+        }
         Ok(at)
+    }
+
+    /// Le pagine cambiate delle zone condivise in `[a, e)` tornano nei loro file; con `end` la zona finisce lì.
+    fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
+        let p = self.p(t)?;
+        let mut out = Vec::new();
+        for z @ [s, x, f, off] in core::mem::take(&mut p.shared) {
+            let (from, to) = (s.max(a), x.min(e));
+            if from >= to || !end {
+                p.shared.push(z);
+            } else {
+                p.shared.extend([[s, from, f, off], [to, x, f, off + (to - s)]].into_iter().filter(|z| z[0] < z[1]));
+            }
+            if from < to {
+                out.extend(p.mem.pages_in(from, to).map(|(k, g)| (f, off + (k - s), g.clone())));
+            }
+        }
+        for (f, o, g) in out {
+            let left = w.files.stat(f).map_or(0, |s| s.size).saturating_sub(o).min(PAGE) as usize;
+            let same = |q: &Rc<Page>| Rc::ptr_eq(q, &g);
+            if left > 0 && !w.files.page(f, o / PAGE).is_some_and(|q| same(&q)) && !self.cache.get(&(f, o / PAGE)).is_some_and(same) {
+                w.files.write(f, o, &g.0 .0[..left])?;
+                self.changed(w, f);
+            }
+        }
+        Ok(0)
     }
 
     // ---- Processi ----
@@ -1000,7 +1046,10 @@ impl Session {
                 p.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
         } else {
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space: u32::MAX, mem: p.mem.fork(), fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), born: now, ran: 0 };
+            // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
+            let lent = flags & 0x4100 == 0x4100;
+            let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1030,14 +1079,17 @@ impl Session {
             None => path,
         };
         let cwd = self.p(t)?.cwd;
-        let mut img = self.load(w, cwd, &path, args, env, 0)?;
+        let img = self.load(w, cwd, &path, args, env, 0)?;
+        let _ = self.flush(w, t, 0, u64::MAX, true);
         let mut x = self.tasks.remove(t);
         self.tasks.retain(|y| y.pid != x.pid);
+        self.give_back(x.pid);
         let p = self.procs.get_mut(&x.pid).ok_or(ESRCH)?;
-        // Le tabelle hanno ancora le pagine di prima: anche quelle vanno tolte.
-        img.mem.dirty.extend(p.mem.mapped());
-        img.mem.dirty.append(&mut p.mem.dirty);
-        (p.mem, p.exe, p.name, p.args, p.vfork, p.win) = (img.mem, img.exe, img.name, img.args, None, img.win);
+        // Le tabelle con le pagine di prima si buttano: farne di nuove costa meno che svuotarle.
+        if p.space != u32::MAX {
+            self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
+        }
+        (p.mem, p.exe, p.name, p.args, p.win) = (img.mem, img.exe, img.name, img.args, img.win);
         p.fds.iter_mut().for_each(|f| if f.as_ref().is_some_and(|f| f.cloexec) { *f = None });
         p.actions.retain(|_, a| a[0] == 1);
         p.timers.clear();
@@ -1234,6 +1286,8 @@ impl Session {
             5 => Ok(self.m(t)?.write(a, &2u16.to_le_bytes()).map(|_| 0)?),
             6 | 7 | 8 | 9 => Ok(0),
             1031 | 1032 => Ok(65536),
+            // Sigilli di un `memfd`: chi li mette si fida, qui non servono.
+            1033 | 1034 => Ok(0),
             _ => Err(Halt::E(EINVAL)),
         }
     }
@@ -1362,10 +1416,15 @@ impl Session {
                 }
                 zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.protect(a[0], a[1], p) })
             }
-            11 => zero(self.m(t)?.unmap(a[0], a[1])),
+            11 => {
+                self.flush(w, t, a[0], a[0].saturating_add(a[1]), true)?;
+                zero(self.m(t)?.unmap(a[0], a[1]))
+            }
             12 => Ok(self.m(t)?.set_brk(a[0])),
+            25 if self.p(t)?.shared.iter().any(|z| (z[0]..z[1]).contains(&a[0])) => Err(Halt::E(EINVAL)),
             25 => Ok(self.m(t)?.remap(a[0], a[1], a[2], a[3], a[4])?),
-            26 | 149..=152 => Ok(0),
+            26 => self.flush(w, t, a[0], a[0].saturating_add(a[1]), false),
+            149..=152 => Ok(0),
             28 => {
                 if a[2] == 4 && a[1] > 0 {
                     self.m(t)?.discard(a[0], a[1])?;
@@ -1540,11 +1599,13 @@ impl Session {
             }
             39 => Ok(self.tasks[t].pid as u64),
             186 => Ok(self.tasks[t].tid as u64),
-            110 => Ok(self.p(t)?.parent as u64),
-            102 | 104 | 107 | 108 | 122 | 123 => Ok(UID),
+            // Il primo processo ha per padre chi lo ha avviato, che non è `init` (1): chi legge 1 si crede orfano e si chiude.
+            110 => Ok(if self.tasks[t].pid == self.root { self.root - 1 } else { self.p(t)?.parent } as u64),
+            102 | 104 | 107 | 108 | 122 | 123 => Ok(if self.p(t)?.root { 0 } else { UID }),
             118 | 120 => {
+                let u = if self.p(t)?.root { 0 } else { UID as u32 };
                 for x in &a[..3] {
-                    self.m(t)?.write(*x, &(UID as u32).to_le_bytes())?;
+                    self.m(t)?.write(*x, &u.to_le_bytes())?;
                 }
                 Ok(0)
             }
@@ -1552,16 +1613,30 @@ impl Session {
             115 => Ok(0),
             // Nessun privilegio.
             125 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[0; 24]) }),
+            // `capset`: non c'è niente da togliere.
+            126 => Ok(0),
+            // `inotify`: si accetta tutto ma non arriva niente, e chi guarda una cartella si aggiorna quando glielo dicono.
+            253 | 294 => self.add(t, Obj::Event(Rc::new(Cell::new(0)), false), if nr == 294 { a[0] & 0x80800 } else { 0 }),
+            254 => {
+                let p = self.text(t, a[1])?;
+                Ok(self.id(w, t, HERE, &p, true)? & 0x7FFF_FFFF)
+            }
+            255 => Ok(0),
             // Niente rete: chi la chiede sa che il tipo di socket non c'è.
             53 => self.socketpair(t, a),
             41..=55 | 288 | 299 | 307 => self.net(w, t, nr, a),
-            40 => Err(Halt::E(EINVAL)),
+            // `sendfile`, `splice`: chi le prova ripiega su `read` e `write`.
+            40 | 275 => Err(Halt::E(EINVAL)),
             56 => self.clone_task(now, t, a[0], a[1], a[2], a[3], a[4]),
             57 => self.clone_task(now, t, 0, 0, 0, 0, 0),
-            58 => self.clone_task(now, t, 0x4000, 0, 0, 0, 0),
+            58 => self.clone_task(now, t, 0x4100, 0, 0, 0, 0),
             59 => self.exec(w, t, a[0], a[1], a[2]),
-            60 => self.leave(t, a[0]),
+            60 => {
+                let _ = self.flush(w, t, 0, u64::MAX, false);
+                self.leave(t, a[0])
+            }
             231 => {
+                let _ = self.flush(w, t, 0, u64::MAX, false);
                 let p = self.tasks[t].pid;
                 self.end(p, (a[0] as i32 & 0xff) << 8);
                 Err(Halt::Gone)
@@ -1635,6 +1710,12 @@ impl Session {
             }
             92..=94 | 260 => Ok(0),
             95 => Ok(core::mem::replace(&mut self.p(t)?.umask, a[0] & 0o777)),
+            // `unshare`: una rete tutta sua, cioè nessuna, e utenti suoi, dove è l'amministratore.
+            272 => {
+                let p = self.p(t)?;
+                (p.alone, p.root) = (p.alone || a[0] & 0x4000_0000 != 0, p.root || a[0] & 0x1000_0000 != 0);
+                if a[0] & !0x5000_0000 == 0 { Ok(0) } else { Err(Halt::E(EPERM)) }
+            }
             96 => {
                 let n = w.real + now;
                 zero(if a[0] == 0 { Ok(()) } else { self.m(t)?.write(a[0], &words(&[n / 1_000_000_000, n % 1_000_000_000 / 1000])) })
@@ -1751,6 +1832,10 @@ impl Session {
                 }
                 Ok(0)
             }
+            319 => {
+                let o = self.memfd(w)?;
+                self.put_fd(t, o, a[1] & 1 != 0, 0)
+            }
             285 => {
                 let Obj::File(i) = self.open_of(t, a[0])?.borrow().obj else { return Err(Halt::E(ESPIPE)) };
                 if a[1] != 0 {
@@ -1790,9 +1875,9 @@ impl Session {
 }
 
 /// Una pipe nuova: capo che legge e capo che scrive.
-fn tube() -> (End, End) {
+pub(crate) fn tube() -> (End, End) {
     let (r, x) = (Rc::new(()), Rc::new(()));
-    let p = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&x) }));
+    let p = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&x), fds: VecDeque::new() }));
     (End(p.clone(), r), End(p, x))
 }
 

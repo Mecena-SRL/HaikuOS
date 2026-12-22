@@ -285,6 +285,10 @@ impl KeyQueue {
         *w = w.wrapping_add(1);
         true
     }
+    /// Vero se l'app ha tasti che non ha ancora letto.
+    pub fn pending(&self, app: u8) -> bool {
+        self.0.get(app as usize).is_some_and(|(_, r, w)| r != w)
+    }
     /// Svuota la coda (app chiusa o nuova).
     pub fn clear(&mut self, app: u8) {
         if let Some(e) = self.0.get_mut(app as usize) {

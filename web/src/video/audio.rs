@@ -1,10 +1,10 @@
-//! Audio del video: la traccia Opus o Vorbis del WebM (demux e codec di `prisma`), portata a
+//! Audio del video: la traccia Opus o Vorbis (codec di `prisma`), portata a
 //! 48 kHz stereo i16 per il suono di sistema.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use prisma::audio::{opus::OpusDecoder, vorbis::VorbisPackets};
-use prisma::container::{demux, Codec};
+use prisma::container::{Codec, Demuxed};
 
 enum Dec {
     Opus(OpusDecoder, Vec<i16>),
@@ -48,11 +48,10 @@ pub struct Audio {
 const AHEAD_MS: u32 = 250;
 
 impl Audio {
-    pub fn open(data: &[u8]) -> Option<Audio> {
-        let d = demux(data).ok()?;
+    pub fn open(d: Demuxed) -> Option<Audio> {
         let t = d.tracks.iter().find(|t| !t.video && matches!(t.codec, Codec::Opus | Codec::Vorbis))?;
         let ms = |pts: i64| (pts.max(0) as u64 * 1000 / t.timescale.max(1) as u64) as u32;
-        let pk = d.packets.iter().filter(|p| p.track == t.id).map(|p| (ms(p.pts), p.data.clone())).collect();
+        let pk = d.packets.into_iter().filter(|p| p.track == t.id).map(|p| (ms(p.pts), p.data)).collect();
         let (dec, rate, ch, skip) = Dec::new(t.codec, &t.codec_private)?;
         Some(Audio { pk, head: t.codec_private.clone(), codec: t.codec, dec, next: 0, rate, ch, skip, acc: 0, out: VecDeque::new() })
     }

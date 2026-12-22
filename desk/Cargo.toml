@@ -49,6 +49,8 @@ sha2 = { version = "0.10", default-features = false }
 haiku-cushion = { path = "../cushion" }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
 prisma = { path = "../prisma" }
+# File MIDI: durata e note (src/suono.rs); il motore sta nel kernel.
+haudio = { path = "../haudio" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # La CPU delle prove (`cushion/tests/host`).

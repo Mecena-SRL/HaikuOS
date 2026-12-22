@@ -412,9 +412,10 @@ fn video_webm_parte_col_clic_e_avanza() {
     let page = b.tab().page.as_ref().unwrap();
     let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.ends_with("v.webm") => Some(*rect), _ => None }).expect("fotogramma");
     assert_eq!((r.w, r.h), (64.0, 48.0));
-    let first = b.tab().current().unwrap().images.get("https://video.test/v.webm").unwrap().pixels.clone();
+    let shown = |b: &Browser| b.tab().current().unwrap().images.find("https://video.test/v.webm").unwrap().1.clone();
+    let first = shown(&b);
     assert!(!b.play(300), "fermo prima del clic");
     assert!(b.click(&mut c, &M, r.x + 5.0, r.y + 5.0));
     assert!(b.play(300));
-    assert_ne!(b.tab().current().unwrap().images.get("https://video.test/v.webm").unwrap().pixels, first);
+    assert!(shown(&b) != first);
 }

@@ -783,7 +783,7 @@ impl HkvDecoder {
             }
         }
         let o = &mut self.out;
-        (o.w, o.h, o.key, o.shown) = (w as u32, h as u32, !inter, true);
+        (o.w, o.h, o.key) = (w as u32, h as u32, !inter);
         o.colors = Colors { matrix: if flag & 2 != 0 { Matrix::Bt709 } else { Matrix::Bt601 }, full: flag & 4 != 0 };
         let (cw, ch) = o.chroma();
         for (dst, pl, pw, ph) in [(&mut o.y, &rec[0], w, h), (&mut o.u, &rec[1], cw, ch), (&mut o.v, &rec[2], cw, ch)] {

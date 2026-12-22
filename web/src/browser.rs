@@ -24,7 +24,7 @@ const MAX_SPRITES: usize = 8;
 /// Caratteri web per pagina e dimensione massima di ciascuno.
 pub const MAX_FONTS: usize = 24;
 pub const MAX_FONT_BYTES: usize = 2 << 20;
-/// Video per pagina e byte per video (WebM VP8, scaricato intero).
+/// Video per pagina e byte per video (scaricato intero).
 pub const MAX_VIDEOS: usize = 4;
 pub const MAX_VIDEO_BYTES: usize = 24 << 20;
 /// Riga di scorrimento (freccia o rotella), in px CSS.
@@ -777,8 +777,8 @@ impl Browser {
                 }
                 continue;
             }
-            match crate::video::Player::open(link.to_string(), r.body) {
-                Some((mut p, first)) => {
+            match crate::video::Player::open(link.to_string(), &r.body) {
+                Some(mut p) => {
                     // L'avvio automatico è sempre muto, come nei browser: il suono parte col clic.
                     p.playing = e.attr("autoplay").is_some();
                     p.sound = false;
@@ -786,7 +786,11 @@ impl Browser {
                         p.audio = None;
                     }
                     p.looped = e.attr("loop").is_some();
-                    images.insert(link.to_string(), poster.filter(|_| !p.playing).unwrap_or(first));
+                    match (poster.filter(|_| !p.playing), &p.movie.shot) {
+                        (Some(i), _) => images.insert(link.to_string(), i),
+                        (_, Some(f)) => images.insert(link.to_string(), f.clone()),
+                        _ => {}
+                    }
                     self.videos.push((base.to_string(), p));
                 }
                 None => {
@@ -805,8 +809,8 @@ impl Browser {
         let tab = &mut self.tabs[self.active];
         let e = &mut tab.entries[tab.index];
         for (_, p) in self.videos.iter_mut().filter(|v| v.0 == url) {
-            if let Some(img) = p.advance(dt) {
-                e.images.replace(&p.src, img);
+            if let (true, Some(f)) = (p.advance(dt), &p.movie.shot) {
+                e.images.replace(&p.src, f.clone());
                 changed = true;
             }
         }

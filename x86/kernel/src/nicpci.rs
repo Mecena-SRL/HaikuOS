@@ -1,5 +1,5 @@
 //! Schede di rete PCI dei driver sans-io (`nicdrv/`): RTL8139, PCnet, igb,
-//! e1000e, r8169. Ogni scheda parte
+//! igc, e1000e, r8169, r8125. Ogni scheda parte
 //! dentro la sua corazza (`haiku_nicdrv::cage`): il driver tocca solo i registri del suo elenco e la
 //! sua zona DMA. Le schede di rete che nessun driver prende vengono riconosciute col catalogo
 //! (ID da Linux) e il registro dice quale famiglia serve e cosa manca. docs/rete-driver-linux.md.
@@ -149,9 +149,21 @@ fn order_for(len: usize) -> usize {
     o
 }
 
+/// Prima BAR di memoria della scheda (le Realtek PCIe hanno l'I/O in BAR0 e la memoria in BAR2).
+fn mem_bar(d: pci::Dev) -> Option<u8> {
+    (0..6).find(|&n| {
+        let (io, base) = bar(d, n);
+        !io && base != 0
+    })
+}
+
 /// Registri e DMA per la scheda: `io` vuole la BAR0 di I/O, altrimenti BAR0 di memoria lunga `len`.
 fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
-    let (is_io, base) = bar(d, 0);
+    machine_bar(d, 0, io, len, dma)
+}
+
+fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw> {
+    let (is_io, base) = bar(d, n);
     if is_io != io || base == 0 {
         return None;
     }
@@ -240,13 +252,22 @@ pub fn probe() -> Vec<Box<dyn Port>> {
         } else if igb::IDS.contains(&key) {
             unverified("igb", igb::VERIFIED, key);
             start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY, igb::Igb::init, igb::Igb::hw, "igb")
+        } else if igb::IDS_IGC.contains(&key) {
+            unverified("igc", &[], key);
+            start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY_IGC, igb::Igb::init_igc, igb::Igb::hw, "igc")
         } else if family == Some("ethernet/intel/e1000e") {
             unverified("e1000e", e1000e::VERIFIED, key);
             let kind = e1000e::variant(id);
             start(machine(d, false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
         } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
             unverified("r8169", r8169::VERIFIED, key);
-            start(machine(d, true, 0x100, r8169::DMA_LEN), r8169::POLICY, r8169::R8169::init, r8169::R8169::hw, "r8169")
+            let mem = |len| machine_bar(d, mem_bar(d)?, false, len, r8169::DMA_LEN);
+            if r8169::MULTI.contains(&key) {
+                start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
+            } else {
+                let hw = machine(d, true, 0x100, r8169::DMA_LEN).or_else(|| mem(0x100));
+                start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
+            }
         } else {
             if !ELSEWHERE.contains(&key) {
                 tell(v, id, d.class, d.sub);

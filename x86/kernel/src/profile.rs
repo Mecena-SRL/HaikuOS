@@ -9,8 +9,8 @@
 //! - `fill`: riempimento di pixel nel buffer di lavoro.
 //!   0 = `slice::fill` (base), 1 = `rep stosd`, 2 = `rep stosq`, 3 = SSE2, 4 = AVX.
 //!
-//! Le varianti 3 e 4 esistono solo se la CPU ha le istruzioni e il kernel le ha abilitate
-//! (`enable_simd`); altrimenti sono segnate non disponibili e non si misurano.
+//! La variante 4 esiste solo se la CPU ha AVX (`fpu::init`); altrimenti è segnata non disponibile e
+//! non si misura.
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
@@ -43,9 +43,6 @@ struct State {
     grant: u64,
     frames: u32,
     saved: [u8; 2],
-    /// SSE e AVX abilitati da `enable_simd`.
-    sse: bool,
-    avx: bool,
     /// Il profilo scoperto e il nome che il processore dichiara (CPUID 0x80000002..4), per «Informazioni».
     hw: Option<Hw>,
     brand: [u8; 48],
@@ -63,8 +60,6 @@ static S: Global = Global(UnsafeCell::new(State {
     grant: 0,
     frames: 0,
     saved: [0; 2],
-    sse: false,
-    avx: false,
     hw: None,
     brand: [0; 48],
 }));
@@ -79,57 +74,17 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
     (r.eax, r.ebx, r.ecx, r.edx)
 }
 
-/// Abilita SSE e, se la CPU ha XSAVE e AVX, anche AVX. Torna (sse, avx).
-///
-/// Il codice Rust del kernel è compilato senza SSE (soft-float): i registri vettoriali li usano
-/// solo le varianti in assembly di questo file. Un solo core e nessun cambio di contesto: per ora
-/// non serve salvarli. Con il multitasking servirà XSAVE per ogni task (docs/machine-profile.md).
-fn enable_simd(max: u32, c1: u32, d1: u32) -> (bool, bool) {
-    if d1 & (1 << 26) == 0 {
-        return (false, false);
-    }
-    // XCR0 deve poter contenere lo stato AVX (bit 2), da CPUID foglia 0xD.
-    let xcr0_avx = max >= 0xD && cpuid(0xD, 0).0 & 0b111 == 0b111;
-    let avx = c1 & (1 << 26) != 0 && c1 & (1 << 28) != 0 && xcr0_avx;
-    unsafe {
-        let mut cr0: u64;
-        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
-        cr0 = (cr0 & !(1 << 2)) | (1 << 1); // EM = 0 (niente emulazione), MP = 1
-        asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
-        let mut cr4: u64;
-        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
-        cr4 |= (1 << 9) | (1 << 10); // OSFXSR, OSXMMEXCPT
-        if avx {
-            cr4 |= 1 << 18; // OSXSAVE
-        }
-        asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
-        if avx {
-            // XCR0 = x87 | SSE | AVX.
-            asm!("xsetbv", in("ecx") 0u32, in("eax") 0b111u32, in("edx") 0u32, options(nostack, preserves_flags));
-        }
-    }
-    (true, avx)
-}
-
-/// Che istruzioni vettoriali si possono usare adesso: accese dal kernel e presenti nella CPU.
-pub fn simd() -> Option<haiku_gpu::jit::Level> {
+/// Che istruzioni vettoriali si possono usare: accese dal kernel e presenti nella CPU.
+pub fn simd() -> haiku_gpu::jit::Level {
     use haiku_gpu::jit::Level::*;
-    let avx2 = st().avx && cpuid(0, 0).0 >= 7 && cpuid(7, 0).1 & 1 << 5 != 0;
-    let level = if avx2 { Avx2 } else if cpuid(1, 0).2 & 1 << 19 != 0 { Sse41 } else { Sse2 };
-    st().sse.then_some(level)
+    let avx2 = crate::fpu::avx() && cpuid(0, 0).0 >= 7 && cpuid(7, 0).1 & 1 << 5 != 0;
+    if avx2 { Avx2 } else if cpuid(1, 0).2 & 1 << 19 != 0 { Sse41 } else { Sse2 }
 }
 
 /// Scoperta: CPU da CPUID, RAM dal loader, GPU dal bus PCI 0.
 pub fn discover() -> Hw {
     let mut hw = Hw::new(Arch::X86_64);
     let (max, vb, vc, vd) = cpuid(0, 0);
-    let (_, _, c1, d1) = cpuid(1, 0);
-    let (sse, avx) = enable_simd(max, c1, d1);
-    {
-        let s = st();
-        (s.sse, s.avx) = (sse, avx);
-    }
-    // Riletta dopo l'abilitazione: ora OSXSAVE è acceso se XSAVE è attivo.
     let (a1, b1, c1, d1) = cpuid(1, 0);
     let (_, b7, _, d7) = if max >= 7 { cpuid(7, 0) } else { (0, 0, 0, 0) };
     let (ext_max, ..) = cpuid(0x8000_0000, 0);
@@ -199,10 +154,8 @@ pub fn discover() -> Hw {
         puts(" ");
         puts(n);
     }
-    puts("\n[ok] SSE ");
-    puts(if sse { "abilitato" } else { "assente" });
-    puts(", AVX ");
-    puts(if avx { "abilitato\n" } else { "assente o non abilitabile\n" });
+    puts("\n[ok] SSE abilitato, AVX ");
+    puts(if crate::fpu::avx() { "abilitato\n" } else { "assente o non abilitabile\n" });
     if cpuid::hybrid(d7) {
         // Senza avvio degli altri core si conosce solo il tipo del core di avvio.
         puts("[profilo] CPU ibrida: tipi dei core da verificare (serve SMP)\n");
@@ -315,8 +268,8 @@ pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
     s.fp = blkdev::fingerprint(hw.fingerprint());
     s.grant = cpu_mhz as u64 * 1_000_000 / 50;
     s.t.grant(s.grant);
-    // Varianti vettoriali non eseguibili su questa macchina: 3 (SSE2) e 4 (AVX).
-    let missing = if !s.sse { 0b1_1000 } else if !s.avx { 0b1_0000 } else { 0 };
+    // Variante non eseguibile su questa macchina: 4 (AVX).
+    let missing = if crate::fpu::avx() { 0 } else { 0b1_0000 };
     if f.is_some_and(|f| f.std32()) {
         s.blit = s.t.add("blit", 5).ok();
     }
@@ -559,7 +512,7 @@ fn fill_with(v: u8, p: &mut [u32], c: u32) {
                         "add rdi, 64",
                         "dec rcx",
                         "jnz 2b",
-                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, options(nostack),
+                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, out("xmm0") _, options(nostack),
                     );
                 } else if blocks > 0 {
                     asm!(
@@ -573,7 +526,7 @@ fn fill_with(v: u8, p: &mut [u32], c: u32) {
                         "dec rcx",
                         "jnz 2b",
                         "vzeroupper",
-                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, options(nostack),
+                        inout("rcx") blocks => _, inout("rdi") d => _, in("eax") c, out("xmm0") _, options(nostack),
                     );
                 }
                 p[blocks * 16..].fill(c);
@@ -621,7 +574,8 @@ pub unsafe fn blit_row(v: u8, dst: *mut u32, src: *const u32, n: usize) {
                     "add rdi, 64",
                     "dec rcx",
                     "jnz 2b",
-                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _, options(nostack),
+                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _,
+                    out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, options(nostack),
                 );
             } else if blocks > 0 {
                 asm!(
@@ -635,7 +589,8 @@ pub unsafe fn blit_row(v: u8, dst: *mut u32, src: *const u32, n: usize) {
                     "dec rcx",
                     "jnz 2b",
                     "vzeroupper",
-                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _, options(nostack),
+                    inout("rcx") blocks => _, inout("rsi") src.add(i) => _, inout("rdi") dst.add(i) => _,
+                    out("xmm0") _, out("xmm1") _, options(nostack),
                 );
             }
             i += blocks * 16;

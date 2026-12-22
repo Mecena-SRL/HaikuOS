@@ -8,8 +8,8 @@
 //! - un guasto o un'uscita chiudono l'app intera: gli altri thread si fermano alla prossima trappola
 //!   o tick, e pagine, tabelle e quote tornano al sistema solo a zero thread vivi (`userland::Life`);
 //! - prelazione: il timer ferma il thread a fine turno e il contesto si salva per (app, thread),
-//!   x87/SSE/AVX compresi (`xsave`); ogni ingresso in ring 3 parte coi registri a zero e all'uscita
-//!   il kernel torna allo stato FPU pulito.
+//!   x87/SSE/AVX compresi (`fpu.rs`); ogni ingresso in ring 3 parte coi registri a zero e ogni
+//!   chiamata al kernel li ritrova com'erano.
 //! I programmi Linux non passano di qui: hanno uno spazio di indirizzi tutto loro (`linux.rs`).
 
 use core::arch::{asm, global_asm};
@@ -21,6 +21,7 @@ use haiku_mk::ledger::Res;
 use haiku_mk::sandbox::AppManifest;
 use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAGES, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
 
+use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt;
 use crate::paging::{self, USER_BASE};
 
@@ -132,18 +133,22 @@ global_asm!(
     "lea rsp, [rcx - 32]",
     "push {uds}", "push rsi", "push r8", "push {ucs}", "push rdi",
     "mov rdi, rdx",
+    "lea rcx, [rip + FPU_CLEAN]", // niente valori del kernel o di altre app
+    fpu_load!("rcx"),
     "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor ebp, ebp",
     "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
     "jmp to_user",
-    // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: copia i
-    // 20 registri salvati (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
+    // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: rimette i
+    // registri vettoriali, copia i 20 generali (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
     ".global user_resume",
     "user_resume:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
     "pushfq", "sub rsp, 8",
     "mov [rsi - 8], rsp",
     "lea rsp, [rsi - 32 - 160]",
-    "mov rax, rdi", "mov rdi, rsp", "mov rsi, rax", "mov ecx, 20", "cld", "rep movsq",
+    "lea rcx, [rdi + {fpu}]",
+    fpu_load!("rcx"),
+    "mov rsi, rdi", "mov rdi, rsp", "mov ecx, 20", "cld", "rep movsq",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "jmp to_user",
@@ -155,8 +160,11 @@ global_asm!(
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     "mov rdi, rsp",
+    fpu_in!(),
+    "mov rsi, rsp",
     "cld",
     "call user_timer",
+    fpu_out!(),
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "jmp to_user",
@@ -169,21 +177,25 @@ global_asm!(
     "add rsp, 8", "popfq",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
-    // int 0x80: rax = numero, rdi = messaggio, rsi = risposta. Esito in rax. 40 + 64 + 8 = 112.
+    // int 0x80: rax = numero, rdi = messaggio, rsi = risposta. Esito in rax.
     ".global user_int80",
     "user_int80:",
-    "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9", "push r10", "push r11",
-    "sub rsp, 8",
+    "push rcx", "push rdx", "push rsi", "push rdi", "push r8", "push r9", "push r10", "push r11", "push rbp",
     "cld",
-    "mov rdx, rax",
+    "mov rcx, rax",
+    fpu_in!(),
+    "mov rdx, rcx",
     "call user_call",
-    "add rsp, 8",
-    "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx",
+    "mov rcx, rax",
+    fpu_out!(),
+    "mov rax, rcx",
+    "pop rbp", "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx",
     "jmp to_user",
     uds = const idt::USER_DS as u64,
     ucs = const idt::USER_CS as u64,
     kds = const idt::KERNEL_DS as u64,
     mask = const KSTACK - 1,
+    fpu = const core::mem::offset_of!(UFrame, fpu),
 );
 
 // App di prova, codice indipendente dalla posizione. Dati a USER_BASE + 0x4000 = 0x80_0000_4000.
@@ -246,11 +258,20 @@ global_asm!(
     "mov eax, 1", "int 0x80",
     "ud2",
     "app_par_end:",
-    // App che non finisce mai: conta all'infinito nei dati. Senza prelazione bloccherebbe il core.
+    // App che non finisce mai: conta all'infinito in dati + 0. Senza prelazione bloccherebbe il core. Tiene in
+    // xmm0..15 valori suoi, diversi a ogni avvio (dati + 256): a ogni giro chiama il kernel (rifiutato),
+    // li rilegge e conta in dati + 8 le volte che non li ritrova.
     ".global app_spin", ".global app_spin_end",
     "app_spin:",
     "movabs rbx, 0x8000004000",
-    "3: inc qword ptr [rbx]", "jmp 3b",
+    "rdtsc", "mov ecx, 64",
+    "2: imul eax, eax, 1103515245", "add eax, 12345", "mov [rbx + rcx * 4 + 252], eax", "dec ecx", "jnz 2b",
+    ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "movups xmm\\n, [rbx + 256 + 16 * \\n]", ".endr",
+    "3: inc qword ptr [rbx]",
+    "mov edi, 0x100000", "mov esi, edi", "xor eax, eax", "int 0x80",
+    ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15", "movups [rbx + 512 + 16 * \\n], xmm\\n", ".endr",
+    "lea rsi, [rbx + 256]", "lea rdi, [rbx + 512]", "mov ecx, 32", "repe cmpsq", "je 3b",
+    "inc qword ptr [rbx + 8]", "jmp 3b",
     "app_spin_end:",
     // Thread 0 conta senza fine (dati + 0); gli altri thread fanno poco lavoro e finiscono.
     // Serve al monolite per vedere l'uso calare e restringere la quota da solo.
@@ -272,7 +293,7 @@ global_asm!(
     "3: inc rcx", "mov [rbx], rcx", "jmp 3b",
     "app_count_end:",
     // Controlla di partire pulita: OR di tutti i registri generali e di xmm0..xmm15 in dati + 0
-    // (deve essere 0), poi 1 in dati + 8; finisce il thread. Solo con SSE acceso.
+    // (deve essere 0), poi 1 in dati + 8; finisce il thread.
     ".global app_vec", ".global app_vec_end",
     "app_vec:",
     "or rdi, rax", "or rdi, rbx", "or rdi, rcx", "or rdi, rdx", "or rdi, rsi", "or rdi, rbp",
@@ -327,45 +348,6 @@ struct UFrame {
     fpu: Fpu,
 }
 
-/// Stato FPU pulito: tutto a zero, controllo x87 0x37F, MXCSR 0x1F80 (valori di reset).
-pub(crate) static CLEAN: Fpu = {
-    let mut b = [0u8; 832];
-    (b[0], b[1], b[24], b[25]) = (0x7F, 0x03, 0x80, 0x1F);
-    Fpu(b)
-};
-
-/// `xsave` acceso (CR4.OSXSAVE, da `profile::enable_simd`); altrimenti `fxsave`.
-fn xsave_on() -> bool {
-    let cr4: u64;
-    // SAFETY: lettura di CR4 a ring 0.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    cr4 & 1 << 18 != 0
-}
-
-/// Salva lo stato FPU del thread in corso.
-pub(crate) fn fpu_save(f: &mut Fpu) {
-    // SAFETY: area allineata a 64 e grande quanto le componenti di XCR0 (x87, SSE, AVX).
-    unsafe {
-        if xsave_on() {
-            asm!("xsave64 [{}]", in(reg) f.0.as_mut_ptr(), in("eax") 7u32, in("edx") 0u32, options(nostack));
-        } else {
-            asm!("fxsave64 [{}]", in(reg) f.0.as_mut_ptr(), options(nostack));
-        }
-    }
-}
-
-/// Carica uno stato FPU salvato (o `CLEAN`).
-pub(crate) fn fpu_load(f: &Fpu) {
-    // SAFETY: come `fpu_save`; l'area viene da `fpu_save` o è `CLEAN` (intestazione a zero).
-    unsafe {
-        if xsave_on() {
-            asm!("xrstor64 [{}]", in(reg) f.0.as_ptr(), in("eax") 7u32, in("edx") 0u32, options(nostack));
-        } else {
-            asm!("fxrstor64 [{}]", in(reg) f.0.as_ptr(), options(nostack));
-        }
-    }
-}
-
 /// Thread fermati a metà dal timer: da riprendere con `user_resume`.
 static mut CTX: [[Option<UFrame>; MAX_THREADS]; MAX_APPS] = [[None; MAX_THREADS]; MAX_APPS];
 /// Esito di `run_slice`: il thread ha finito il suo turno e va ripreso.
@@ -396,7 +378,7 @@ fn free(app: u8) {
 /// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
 /// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
 #[no_mangle]
-extern "C" fn user_timer(f: *const Regs) {
+extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
     extern "C" {
         fn apic_tick_rust();
     }
@@ -419,9 +401,7 @@ extern "C" fn user_timer(f: *const Regs) {
         } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
             return;
         }
-        let mut ctx = UFrame { regs: *f, fpu: CLEAN };
-        fpu_save(&mut ctx.fpu);
-        (*addr_of_mut!(CTX))[a][t] = Some(ctx);
+        (*addr_of_mut!(CTX))[a][t] = Some(UFrame { regs: *f, fpu: *fpu });
         PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
         user_leave(PREEMPTED)
     }
@@ -541,17 +521,12 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
             0
         };
         let r = match (*addr_of_mut!(CTX))[a][t].take() {
-            Some(ctx) => {
-                fpu_load(&ctx.fpu);
-                user_resume(&ctx, top)
-            }
+            Some(ctx) => user_resume(&ctx, top),
             None => {
-                fpu_load(&CLEAN); // niente valori del kernel o di altre app nei registri FPU
                 let sp = space(a as u8).stack_top(t);
                 user_enter(rip, sp, t as u64, top, 0x202) // IF: il timer può interrompere
             }
         };
-        fpu_load(&CLEAN); // il kernel riparte da MXCSR e controllo x87 di sempre
         asm!("mov cr3, {}", in(reg) paging::kernel_cr3(), options(nostack));
         r
     };
@@ -572,8 +547,8 @@ pub(crate) fn kill(app: u8) {
     close(app);
 }
 
-/// Prelazione: due app che non finiscono mai, a turni sul core 0. Senza timer la prima
-/// bloccherebbe il core per sempre. Dopo `apic::init`. Restituisce i turni fatti, se tornano.
+/// Prelazione: due app che non finiscono mai, a turni sul core 0, ognuna coi suoi registri. Senza timer la
+/// prima bloccherebbe il core per sempre. Dopo `apic::init`. Restituisce i turni fatti, se tornano.
 pub fn preempt_selftest() -> Option<u32> {
     const A: u8 = 1;
     const B: u8 = 3;
@@ -590,8 +565,8 @@ pub fn preempt_selftest() -> Option<u32> {
             ok &= run_slice(app, 0, USER_BASE) == PREEMPTED;
         }
     }
-    let count = |app| userland::data_u64(&mut space(app), 0);
-    ok &= count(A) > 0 && count(B) > 0;
+    let data = |app, at| userland::data_u64(&mut space(app), at);
+    ok &= [A, B].iter().all(|&a| data(a, 0) > 0 && data(a, 8) == 0);
     kill(A);
     kill(B);
     let turns = PREEMPTIONS.load(Ordering::Relaxed) - before;
@@ -629,6 +604,7 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
         ok &= r == PREEMPTED;
         steps[i] = count();
     }
+    ok &= userland::data_u64(&mut space(1), 8) == 0;
     kill(1);
     (ok && steps[0] > 0 && steps[1] > steps[0] && with_mono(|m| m.idle())).then_some((steps[0], steps[1] - steps[0]))
 }
@@ -719,32 +695,25 @@ fn spin_job(_: usize) -> usize {
     run_thread(PAR, 0, USER_BASE) as usize
 }
 
-/// Sicurezza: (1) con SSE acceso, un'app parte coi registri a zero anche se il kernel ha appena
-/// usato xmm; (2) un'app in ciclo infinito sul core 1 si ferma quando il monolite la chiude, e lo
-/// slot si riusa solo dopo. Dopo `smp::sync_simd`. `None` se manca SSE (prova dei registri saltata).
-pub fn guard_selftest() -> Option<bool> {
+/// Sicurezza: (1) un'app parte coi registri a zero anche se il kernel ha appena usato xmm; (2) un'app
+/// in ciclo infinito sul core 1 si ferma quando il monolite la chiude, e lo slot si riusa solo dopo.
+pub fn guard_selftest() -> bool {
     use crate::smp::{wake, POOL};
-    let cr4: u64;
-    // SAFETY: lettura di CR4 a ring 0.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    if cr4 & 1 << 9 == 0 {
-        return None;
-    }
     // SAFETY: simboli delle app definiti sopra.
     let (vec, spin) = unsafe { ((&app_vec, &app_vec_end), (&app_spin, &app_spin_end)) };
     if !load(userland::APP, &TEST_APP, vec) {
-        return Some(false);
+        return false;
     }
-    // SAFETY: SSE acceso (CR4.OSFXSR); valori del kernel in xmm: non devono arrivare all'app.
+    // SAFETY: valori del kernel in xmm: non devono arrivare all'app.
     unsafe { asm!("pcmpeqd xmm0, xmm0", "pcmpeqd xmm15, xmm15", out("xmm0") _, out("xmm15") _) };
     let clean = run_thread(userland::APP, 0, USER_BASE) == EXITED
         && userland::data_u64(&mut space(userland::APP), 0) == 0
         && userland::data_u64(&mut space(userland::APP), 8) == 1;
     close(userland::APP);
     // Primo core secondario libero (il core 1 può avere il lavoro fisso della rete).
-    let Some(c) = (1..crate::idt::CPUS).find(|&c| crate::smp::online(c) && !POOL.busy(c)) else { return Some(clean) };
+    let Some(c) = (1..crate::idt::CPUS).find(|&c| crate::smp::online(c) && !POOL.busy(c)) else { return clean };
     if !load(PAR, &TEST_APP, spin) {
-        return Some(false);
+        return false;
     }
     while !POOL.submit(c, spin_job, 0) {}
     wake();
@@ -760,7 +729,7 @@ pub fn guard_selftest() -> Option<bool> {
         }
         core::hint::spin_loop();
     };
-    Some(clean && busy && r == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle()))
+    clean && busy && r == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle())
 }
 
 fn worker_job(t: usize) -> usize {
@@ -1202,6 +1171,10 @@ pub fn iso_close(prog: u8) {
 }
 
 /// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo).
+pub fn iso_deaf(prog: u8) -> bool {
+    iso_slot(prog).is_some_and(|app| with_mono(|m| m.keys.pending(app)))
+}
+
 pub fn iso_key(prog: u8, k: u32) {
     if let Some(app) = iso_slot(prog) {
         with_mono(|m| m.keys.push(app, k));

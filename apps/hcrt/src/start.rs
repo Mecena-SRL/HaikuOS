@@ -48,7 +48,12 @@ unsafe extern "C" fn DllMainCRTStartup(_h: usize, _why: u32, _x: usize) -> i32 {
 }
 
 // Argomenti.
-static mut ARGS: (i32, *mut *mut u8, *mut *mut u16) = (0, null_mut(), null_mut());
+#[no_mangle]
+pub static mut __argc: i32 = 0;
+#[no_mangle]
+pub static mut __argv: *mut *mut u8 = null_mut();
+#[no_mangle]
+pub static mut __wargv: *mut *mut u16 = null_mut();
 #[no_mangle]
 pub static mut _acmdln: *mut u8 = null_mut();
 #[no_mangle]
@@ -88,14 +93,14 @@ fn split(s: &[u16]) -> Vec<Vec<u16>> {
     }
 }
 unsafe fn args() {
-    if ARGS.0 != 0 { return; }
+    if __argc != 0 { return; }
     _wcmdln = GetCommandLineW();
     let line = units(_wcmdln);
     _acmdln = low::back(null_mut(), 0, narrow(line));
     let v = split(line);
     let a: Vec<_> = v.iter().map(|a| low::back(null_mut(), 0, narrow(a))).chain([null_mut()]).collect();
     let w: Vec<_> = v.iter().map(|a| give(&[a, &[0][..]].concat())).chain([null_mut()]).collect();
-    ARGS = (v.len() as i32, give(&a), give(&w));
+    (__argc, __argv, __wargv) = (v.len() as i32, give(&a), give(&w));
 }
 
 // Uscita.
@@ -119,8 +124,8 @@ static mut QUICK: u8 = 0;
 static mut SIGNALS: [usize; 32] = [0; 32];
 
 c! {
-    fn __getmainargs(n: *mut i32, a: *mut *mut *mut u8, e: *mut *mut *mut u8, _glob: i32, _s: usize) -> i32 { args(); (*n, *a, *e) = (ARGS.0, ARGS.1, stdlib::_environ); 0 }
-    fn __wgetmainargs(n: *mut i32, a: *mut *mut *mut u16, e: *mut *mut *mut u16, _glob: i32, _s: usize) -> i32 { args(); (*n, *a, *e) = (ARGS.0, ARGS.2, stdlib::_wenviron); 0 }
+    fn __getmainargs(n: *mut i32, a: *mut *mut *mut u8, e: *mut *mut *mut u8, _glob: i32, _s: usize) -> i32 { args(); (*n, *a, *e) = (__argc, __argv, stdlib::_environ); 0 }
+    fn __wgetmainargs(n: *mut i32, a: *mut *mut *mut u16, e: *mut *mut *mut u16, _glob: i32, _s: usize) -> i32 { args(); (*n, *a, *e) = (__argc, __wargv, stdlib::_wenviron); 0 }
     fn _configure_narrow_argv(_m: i32) -> i32 { args(); 0 }
     fn _configure_wide_argv(_m: i32) -> i32 { args(); 0 }
     fn _initialize_narrow_environment() -> i32 { 0 }
@@ -129,14 +134,14 @@ c! {
     fn _get_initial_wide_environment() -> *mut *mut u16 { stdlib::_wenviron }
     fn _get_narrow_winmain_command_line() -> *mut u8 { args(); tail(_acmdln) }
     fn _get_wide_winmain_command_line() -> *mut u16 { args(); tail(_wcmdln as *mut u16) }
-    fn __p___argc() -> *mut i32 { args(); &raw mut ARGS.0 }
-    fn __p___argv() -> *mut *mut *mut u8 { args(); &raw mut ARGS.1 }
-    fn __p___wargv() -> *mut *mut *mut u16 { args(); &raw mut ARGS.2 }
+    fn __p___argc() -> *mut i32 { args(); &raw mut __argc }
+    fn __p___argv() -> *mut *mut *mut u8 { args(); &raw mut __argv }
+    fn __p___wargv() -> *mut *mut *mut u16 { args(); &raw mut __wargv }
     fn __p__acmdln() -> *mut *mut u8 { args(); &raw mut _acmdln }
     fn __p__wcmdln() -> *mut *const u16 { args(); &raw mut _wcmdln }
     fn __p___initenv() -> *mut *mut *mut u8 { &raw mut stdlib::__initenv }
-    fn _get_pgmptr(o: *mut *mut u8) -> i32 { args(); *o = *ARGS.1; 0 }
-    fn _get_wpgmptr(o: *mut *mut u16) -> i32 { args(); *o = *ARGS.2; 0 }
+    fn _get_pgmptr(o: *mut *mut u8) -> i32 { args(); *o = *__argv; 0 }
+    fn _get_wpgmptr(o: *mut *mut u16) -> i32 { args(); *o = *__wargv; 0 }
 
     fn _initterm(a: *const Call, b: *const Call) { let mut a = a; while a < b { if let Some(f) = *a { f(); } a = a.add(1); } }
     fn _initterm_e(a: *const Option<unsafe extern "C" fn() -> i32>, b: *const Option<unsafe extern "C" fn() -> i32>) -> i32 {

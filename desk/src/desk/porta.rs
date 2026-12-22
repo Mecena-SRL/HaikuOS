@@ -35,6 +35,10 @@ pub(super) struct Porta {
     scorso: u32,
 }
 
+/// «Sposta qui» e «Copia qui», lasciando ciò che si portava col tasto destro.
+pub(super) const SPOSTA_QUI: u16 = 3027;
+pub(super) const COPIA_QUI: u16 = 3028;
+
 /// Quanto dura il ritorno al suo posto.
 const TORNA: u32 = 200;
 
@@ -111,11 +115,44 @@ impl Desk {
         icona.map_or_else(|| cade(Rect::default(), fs.desktop, None), |(d, r)| cade(r, d, None))
     }
 
-    /// Lasciato: succede quello che diceva il cartellino, senza domande; dove non si può, torna.
+    /// Vero se in (x, y) c'è un file che si può prendere: lì il tasto destro può anche portarlo.
+    pub(super) fn si_porta(&self, x: i32, y: i32) -> bool {
+        if self.overlay != Overlay::None || self.aiuto.asking || y < self.th.bar_h || self.dock_visible() && self.sulle_isole(x, y) && self.dock_layout().1.contains(x, y) {
+            return false;
+        }
+        match self.win_at(x, y) {
+            Some(i) => self.wins[i].app.si_porta(x, y),
+            None => self.cfg.desktop_icons && self.desk_icons().iter().any(|e| e.1.contains(x, y)),
+        }
+    }
+
+    /// Lasciato: succede quello che diceva il cartellino, senza domande; dove non si può, torna. Col
+    /// tasto destro, se il posto è una cartella, prima si sceglie nel menu.
     pub(super) fn porta_lascia(&mut self) {
-        let dove = self.posa();
+        let (dove, scegli) = (self.posa(), core::mem::take(&mut self.scegli));
         let Some(c) = self.porta.take() else { return };
-        let copia = self.mods.ctrl;
+        if let (true, Some((_, Posa::Cartella(d, _)))) = (scegli, dove) {
+            let altrove = c.ids.iter().any(|&f| self.fs.node(f).parent != d);
+            self.lasciata = Some((c, dove));
+            let v = vec![MenuItem::new("Sposta qui", "", SPOSTA_QUI).enabled(altrove), MenuItem::new("Copia qui", "", COPIA_QUI)];
+            return self.open_context(v, self.mx, self.my, None);
+        }
+        // La mano ha tremato: era un clic, si apre il menu del file.
+        let (_, px, py, _) = self.last_click;
+        if scegli && dove.is_none() && (self.mx - px).abs().max((self.my - py).abs()) < 16 {
+            return self.right_click(px, py);
+        }
+        self.porta_posa(c, dove, self.mods.ctrl);
+    }
+
+    /// Scelto nel menu dopo averla portata col tasto destro.
+    pub(super) fn porta_scelta(&mut self, copia: bool) {
+        if let Some((c, dove)) = self.lasciata.take() {
+            self.porta_posa(c, dove, copia);
+        }
+    }
+
+    fn porta_posa(&mut self, c: Porta, dove: Option<(Rect, Posa)>, copia: bool) {
         match dove.map(|d| d.1) {
             None => self.torna = Some((c, (self.mx, self.my), self.now)),
             Some(Posa::Cestino(None)) => {
@@ -162,6 +199,7 @@ impl Desk {
     /// Esc: niente succede, la cosa torna al suo posto. Vero se si portava qualcosa.
     pub(super) fn porta_rinuncia(&mut self) -> bool {
         let Some(c) = self.porta.take() else { return false };
+        self.scegli = false;
         if let Drag::App { id } = self.drag {
             if let Some(i) = self.index(id) {
                 let mut cx = ctx!(self);
@@ -191,8 +229,9 @@ impl Desk {
         let su = match pillola {
             Some(DockItem::Sheet(w)) => Some(Sosta::Foglio(w)),
             Some(DockItem::App(k) | DockItem::Gruppo(k)) => self.wins.iter().rev().find(|w| w.space == self.space && w.app.kind() == k).map(|w| Sosta::Foglio(w.id)),
-            _ => match self.posa() {
-                Some((_, Posa::Cartella(d, Some((w, true))))) => Some(Sosta::Cartella(w, d)),
+            _ => match (self.win_at(x, y).and_then(|i| self.head_at(i, x, y)), self.posa()) {
+                (Some(fogli::Head::Tab(t)), _) => Some(Sosta::Foglio(t)),
+                (_, Some((_, Posa::Cartella(d, Some((w, true)))))) => Some(Sosta::Cartella(w, d)),
                 _ => None,
             },
         };
@@ -243,10 +282,14 @@ impl Desk {
         // Una tessera dell'Orizzonte: il gettone sopra la punta, fuori dall'Orizzonte si toglie.
         if let Drag::Dock { k, moving: true, .. } = self.drag {
             let (x, y) = (self.mx, self.my);
-            let r = self.paint_gettone(p, x - 18, y - 44, k.name(), Err(k.icon()));
-            let via = !self.dock_layout_raw(false).1.inset(-50).contains(x, y);
-            let t = crate::lang::tr(if via { "Togli dall'Orizzonte" } else { "Sposta qui" });
-            return self.paint_tip(p, (Rect::new(r.x, r.y, r.w, self.h - r.y), t.into()));
+            // Sulla barra il gettone sta sopra, per non coprire le altre che fanno posto.
+            let via = self.posto_via();
+            let su = self.dock_layout_raw(false).1.y - 42;
+            let r = self.paint_gettone(p, x - 18, if via || su < self.h / 2 { y - 44 } else { su.min(y - 44) }, k.name(), Err(k.icon()));
+            if via {
+                self.paint_tip(p, (Rect::new(r.x, r.y, r.w, self.h - r.y), crate::lang::tr("Togli dall'Orizzonte").into()));
+            }
+            return;
         }
         let dove = self.posa();
         let Some(c) = self.porta.take() else { return };
@@ -262,7 +305,7 @@ impl Desk {
                 Posa::Apri(k) => format!("{} {}", tr("Apri con"), k.name()),
                 Posa::Cartella(d, _) => {
                     let say = crate::lang::say;
-                    let verbo = if self.mods.ctrl { say("Copia", "Copy") } else { say("Sposta", "Move") };
+                    let verbo = if self.scegli { say("Sposta o copia", "Move or copy") } else if self.mods.ctrl { say("Copia", "Copy") } else { say("Sposta", "Move") };
                     format!("{verbo} {} {}", say(if d == self.fs.desktop { "sulla" } else { "in" }, "to"), self.fs.display_name(d))
                 }
             };
