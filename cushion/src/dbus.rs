@@ -237,6 +237,7 @@ fn pick(save: bool, title: &str, o: &V) -> Pick {
     Pick {
         save,
         many: o.get("multiple").n() != 0,
+        folder: o.get("directory").n() != 0,
         title: Screen::title(title),
         dir: dir.into(),
         name: Screen::title(name),

@@ -81,6 +81,8 @@ static mut LAST: Option<Filter> = None;
 
 /// Un modulo in più: da qui si sa tornare indietro anche attraverso le sue funzioni.
 pub unsafe fn module(base: usize) {
+    // Posto per tutte subito: chi legge da un altro thread non deve trovarle spostate.
+    (*&raw mut MODULES).reserve(512usize.saturating_sub((*&raw const MODULES).len()));
     let h = base + at::<u32>(base + 0x3C) as usize + 24;
     (*&raw mut MODULES).push((base, base + at::<u32>(h + 56) as usize, rva(base, h + 112 + 24), at::<u32>(h + 112 + 28) as usize / 12));
 }
