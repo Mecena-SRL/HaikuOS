@@ -733,7 +733,7 @@ impl Dischi {
         if let Some(e) = s.media_errors {
             v.push((say("Errori del supporto", "Media errors"), format!("{e}")));
         }
-        let msg = wrap(p, th.fs, say(it, en), area.w - 44);
+        let msg = ui::a_capo(p, th.fs, say(it, en), area.w - 44);
         let cols = if area.w >= 520 { 4 } else { 2 };
         let rows = (v.len() as i32 + cols - 1) / cols;
         let (lh, rh) = (th.fs * 3 / 2, th.fs_small + th.fs + 16);
