@@ -42,6 +42,17 @@ fn wait_ms(ms: u64) {
     while crate::timer::now_us() < t + ms * 1000 {}
 }
 
+/// Aspetta che il contatore lasci `from` (un core lento può metterci più di qualche ms).
+fn moved(from: u64) -> bool {
+    let t = crate::timer::now_us();
+    while user::spin_count(APP) == from {
+        if crate::timer::now_us() > t + 500_000 {
+            return false;
+        }
+    }
+    true
+}
+
 /// App con un thread per core concesso: parte larga, il monolite la restringe a 1 core mentre
 /// gira (`idle`), poi la riallarga (`request`). Restituisce (core all'inizio, core dopo il
 /// restringimento, core alla fine) se ogni passo torna: thread fermati e ripresi, core liberati,
@@ -58,26 +69,35 @@ pub fn selftest(cores: u32) -> Option<(u32, u32, u32)> {
     let grant = |r: Res| app_cores(APP, r.cpu_threads as usize, online);
     let wide = grant(l.request(APP, Res { cpu_threads: 4, ..Res::default() }).ok()?);
     start(&wide, wide.mask());
+    let mut ok = moved(0);
     wait_ms(2);
-    let c0 = user::spin_count(APP);
     // Il monolite restringe: resta solo il primo core, gli altri si fermano e tornano liberi.
     let narrow = grant(l.idle(APP));
     let (wide, narrow) = (wide.mask(), narrow.mask());
-    let mut ok = stop(wide & !narrow);
+    ok &= stop(wide & !narrow);
     ok &= (0..32).filter(|c| (wide & !narrow) & (1 << c) != 0).all(|c| !POOL.busy(c));
+    // `inc` senza lock: un thread in ritardo può riportare indietro il conto. Da qui lo muove solo
+    // quello rimasto.
+    let c0 = user::spin_count(APP);
     wait_ms(2);
+    ok &= moved(c0);
     let c1 = user::spin_count(APP);
     // Di nuovo larga: i thread fermati riprendono da dove erano.
     let again = grant(l.request(APP, Res { cpu_threads: 4, ..Res::default() }).ok()?);
     start(&again, again.mask() & !narrow);
     let again = again.mask();
     wait_ms(2);
+    ok &= moved(c1);
     ok &= stop(again);
     let c2 = user::spin_count(APP);
     user::kill(APP);
     l.release(APP);
     release(APP);
-    (ok && c0 > 0 && c1 > c0 && c2 > c1 && l.granted() == Res::default())
+    let good = ok && l.granted() == Res::default();
+    if !good {
+        crate::console::puts(&alloc::format!("[quote] core {wide:#x} {narrow:#x} {again:#x}, fermati {ok}, passi {c0} {c1} {c2}\n"));
+    }
+    good
         .then_some((wide.count_ones(), narrow.count_ones(), again.count_ones()))
 }
 

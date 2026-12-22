@@ -234,6 +234,8 @@ pub struct Moved {
     pub stats: crate::run::Stats,
     /// Tutti i thread sono sempre andati avanti, nessun contesto perso.
     pub ok: bool,
+    /// Primo passo non riuscito, per la diagnosi.
+    pub why: &'static str,
 }
 
 /// Thread in corso che cambiano processore da soli: guasto, ripresa sugli altri, ritorno.
@@ -262,7 +264,13 @@ pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
     let counts = |k: &dyn Flow| -> [u64; crate::apps::THREADS] { core::array::from_fn(|t| if t < threads { k.count(t) } else { 0 }) };
     let ahead = |k: &dyn Flow, from: &[u64]| (0..threads).all(|t| k.count(t) > from[t]);
     let mut m = Moved { threads: threads as u8, ..Moved::default() };
-    let mut ok = until(k, &mut |k| ahead(k, &[0; crate::apps::THREADS]));
+    let mut why = "";
+    let mut must = |done: bool, step: &'static str| {
+        if !done && why.is_empty() {
+            why = step;
+        }
+    };
+    must(until(k, &mut |k| ahead(k, &[0; crate::apps::THREADS])), "partenza");
     let all = k.alive();
     if all >= 2 {
         // Il processore con più thread smette di rispondere.
@@ -276,17 +284,19 @@ pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
         let t0 = k.now_ms();
         k.kill(v);
         m.victim = Some(v);
-        ok &= until(k, &mut |k| k.alive() < all && (0..threads).all(|t| k.on(t).0.is_none_or(|c| cores & 1 << (c & 127) == 0)));
+        must(until(k, &mut |k| k.alive() < all && (0..threads).all(|t| k.on(t).0.is_none_or(|c| cores & 1 << (c & 127) == 0))), "core non liberati");
         m.ms = (k.now_ms() - t0) as u32;
         let from = counts(k);
-        ok &= until(k, &mut |k| ahead(k, &from));
+        must(until(k, &mut |k| ahead(k, &from)), "thread fermi dopo il guasto");
         m.back = until(k, &mut |k| k.alive() == all && (0..threads).any(|t| k.on(t).1.is_some_and(|x| x.0 == v) && k.on(t).0.is_some()));
-        ok &= m.back;
+        must(m.back, "carico non ridiviso");
     }
     let from = counts(k);
-    ok &= until(k, &mut |k| ahead(k, &from));
+    must(until(k, &mut |k| ahead(k, &from)), "thread fermi alla fine");
     m.stats = k.stats();
-    m.ok = ok && sane;
+    must(sane, "contesto perso");
+    m.why = why;
+    m.ok = why.is_empty();
     m
 }
 
@@ -307,5 +317,10 @@ pub fn flow_report(m: &Moved, out: &mut dyn FnMut(&str)) {
     dec(m.stats.moves, out);
     out(" spostamenti, ");
     dec(m.stats.turns, out);
-    out(" turni)\n");
+    out(" turni)");
+    if !m.ok {
+        out(": ");
+        out(if m.why.is_empty() { "chiusura" } else { m.why });
+    }
+    out("\n");
 }
