@@ -201,6 +201,7 @@ pub struct Files {
     term: Option<crate::apps::terminal::Terminal>,
     term_focus: bool,
     term_r: Rect,
+    term_x: Rect,
     undo: Vec<Op>,
     redo: Vec<Op>,
     /// Avviso in basso con «Annulla» dopo il Cestino.
@@ -287,6 +288,7 @@ impl Files {
             term: None,
             term_focus: false,
             term_r: Rect::default(),
+            term_x: Rect::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             toast: None,
@@ -1093,6 +1095,13 @@ impl Files {
         }
     }
 
+    /// Il terminale nel posto sotto: si apre nella cartella che si guarda, o si chiude.
+    fn terminale(&mut self, fs: &Fs) {
+        let d = self.pane().dir;
+        self.term_focus = self.term.take().is_none();
+        self.term = self.term_focus.then(|| crate::apps::terminal::Terminal::panel(fs, if d < VIRT { d } else { fs.home }));
+    }
+
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, pi: usize, active: bool) {
         let th = *cx.th;
         let pane = self.tabs[self.cur].panes[pi].clone();
@@ -1624,8 +1633,8 @@ impl App for Files {
     }
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [Some((144, if self.stretto { self.side_over } else { self.places })), Some((125, self.info))]
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [Some((144, if self.stretto { self.side_over } else { self.places })), Some((125, self.info)), Some((141, self.term.is_some()))]
     }
     /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, dove e tipo.
     fn cerca(&self) -> Option<(TextField, String)> {
@@ -1866,18 +1875,23 @@ impl App for Files {
                 p.text_fit(fr.r() + 12, fb.y + (fb.h - th.fs_small * 5 / 4) / 2, th.fs_small, "«#» diventa 1, 2, 3", th.text3, fb.r() - fr.r() - 20, Weight::Regular);
             }
         }
-        self.term_r = Rect::default();
+        (self.term_r, self.term_x) = (Rect::default(), Rect::default());
         if self.term.is_some() {
-            let (tr, rest) = main.split_bottom((main.h / 3).clamp(90, 260));
+            // Il posto sotto, dalla barra laterale al bordo, con lo stesso vuoto attorno.
+            let (tr, rest) = main.split_bottom(ui::alto(p, main.h));
             main = rest;
-            self.term_r = tr;
+            let k = if sb > 0 { ui::ISOLA } else { 0 };
+            (self.term_r, self.term_x) = ui::sotto(p, cx.icons, Rect::new(tr.x - k, tr.y, tr.w + k, tr.h), crate::lang::tr("Terminale"), &th);
             let tf = focus && self.term_focus;
             if let Some(t) = self.term.as_mut() {
-                t.draw(cx, p, tr, tf);
+                t.draw(cx, p, self.term_r, tf);
             }
-            p.fill(Rect::new(tr.x, tr.y, tr.w, 1), th.sep);
         }
-        let (info_r, main) = main.split_right(iw);
+        let (mut info_r, main) = main.split_right(iw);
+        if self.term.is_some() && iw > 0 {
+            // Il terminale a tutta altezza copre anche l'ispettore.
+            info_r = if main.h > 0 { Rect { h: info_r.h + ui::ISOLA, ..info_r } } else { Rect::default() };
+        }
         let np = self.tab().panes.len();
         let active = self.tab().active;
         for i in 0..np {
@@ -1915,22 +1929,16 @@ impl App for Files {
             format!("{} {}, {} file", nd, if nd == 1 { "cartella" } else { "cartelle" }, nf)
         };
         // Foglio stretto: F9 apre la barra laterale sopra il contenuto, con un velo.
+        let sotto_riga = Rect::new(r.x, r.y + 1, r.w, r.h - 1);
         if self.side_over {
-            p.fill(Rect::new(r.x, r.y + 1, r.w, r.h - 1), rgba(0, 40));
-            let col = Rect::new(r.x, r.y + 1, ui::LATO.min(r.w * 4 / 5), r.h - 1);
-            p.shadow(col.inset(ui::ISOLA), th.radius, 12, 3, th.shadow);
-            let sr = ui::isola(p, col, &th);
+            let (_, sr) = ui::sopra(p, sotto_riga, 0, &th);
             self.draw_sidebar(cx, p, sr);
         }
         // Foglio stretto: l'ispettore si apre sopra il contenuto, da destra, con un velo e l'ombra.
         self.info_x = if self.info_sopra { Rect::default() } else { self.info_x };
         self.info_rect = Rect::default();
         if self.info_sopra {
-            p.fill(Rect::new(r.x, r.y + 1, r.w, r.h - 1), rgba(0, 40));
-            let w = ui::ISPETTORE.min(r.w * 4 / 5);
-            let col = Rect::new(r.r() - w, r.y + 1, w, r.h - 1);
-            p.shadow(col.inset(ui::ISOLA), th.radius, 12, 3, th.shadow);
-            let ir = ui::isola(p, col, &th);
+            let (col, ir) = ui::sopra(p, sotto_riga, 1, &th);
             let d = self.pane().dir;
             match self.pane().sel.last().copied().filter(|&s| cx.fs.exists(s)).or(Some(d).filter(|&d| d < VIRT && cx.fs.exists(d))) {
                 Some(s) => self.draw_info(cx, p, ir.inset(16), s),
@@ -2044,6 +2052,9 @@ impl App for Files {
             return;
         }
         self.ctx_id = None;
+        if self.term_x.contains(x, y) {
+            return self.terminale(cx.fs);
+        }
         self.term_focus = self.term_r.contains(x, y);
         if self.term_focus {
             return;
@@ -2437,13 +2448,7 @@ impl App for Files {
                     true
                 }
                 Key::F(4) => {
-                    if self.term.take().is_some() {
-                        self.term_focus = false;
-                    } else {
-                        let d = self.pane().dir;
-                        self.term = Some(crate::apps::terminal::Terminal::panel(cx.fs, if d < VIRT { d } else { cx.fs.home }));
-                        self.term_focus = true;
-                    }
+                    self.terminale(cx.fs);
                     true
                 }
                 Key::Char(c) if cmd && m.shift && "dDhHoOaA".contains(c) => {
@@ -2744,10 +2749,7 @@ impl App for Files {
                 }
             }
             140 => self.filter = if self.filter.is_some() { None } else { Some(TextField::default()) },
-            141 => {
-                self.term = Some(crate::apps::terminal::Terminal::panel(cx.fs, if dir < VIRT { dir } else { cx.fs.home }));
-                self.term_focus = true;
-            }
+            141 => self.terminale(cx.fs),
             142 => self.edit_location(cx.fs),
             138 => self.toggle_split(),
             125 => {

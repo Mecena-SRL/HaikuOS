@@ -232,7 +232,7 @@ impl App for Gestionale {
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {

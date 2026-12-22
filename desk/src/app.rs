@@ -804,9 +804,10 @@ pub trait App {
     /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
     /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
     /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
-    /// prima del nome.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [None, None]
+    /// prima del nome, e prima dell'ispettore il posto sotto (il terzo: tempo, risultato). F9 e
+    /// Ctrl+Alt+I li fa il sistema.
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [None; 3]
     }
     /// Ricerca nell'intestazione (Ivan 21/12/2026): `Some((campo, stato))` se l'app cerca; lo stato è
     /// corto («2 di 7») e sta in fondo alla casella. La casella è al centro del titolo; se non c'è posto,

@@ -193,6 +193,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
+        for (t, b) in crate::kfs::alerts() {
+            d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
+        }
         crate::nic::poll_all();
         crate::nasd::poll();
         crate::cpumk::organize();

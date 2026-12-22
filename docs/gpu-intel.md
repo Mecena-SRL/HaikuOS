@@ -36,10 +36,40 @@ Nessuna scheda vera, per ora. Tre controlli indipendenti:
 
 Da verificare sulla scheda: precisione di quelle funzioni, anche coi numeri piccolissimi (denormali).
 
-## 4. Il driver
+## 4. Il driver (`gpudrv/src/intel.rs`)
 
-Da scrivere: `gpudrv/src/intel.rs`. Accendere la scheda, tabelle delle pagine, coda «execlist» del motore di disegno, lancio (`GPGPU_WALKER`), punti d'arrivo in RAM. Sul MacBook il firmware nasconde la GPU Intel se all'avvio non gli si dice, con una chiamata EFI, che parte un sistema Apple: va fatto nel nostro avvio.
+Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si prova senza scheda. Nel kernel `x86/kernel/src/igpu.rs` fa solo PCI e registri; poi è una scheda come le altre (`gpus.rs`).
 
-## 5. Fonti
+| Parte | File | Come |
+|---|---|---|
+| Accensione, differenze tra i modelli | `intel/chip.rs` | sveglia, unità accese lette dai fusibili, riavvio, cache, orologio, frequenza; 72 correzioni in tre tabelle, una riga l'una |
+| Memoria | `intel/pages.rs` | tabelle a 4 livelli solo nostre; dove non c'è niente la scheda trova una pagina a zero |
+| Comandi | `intel.rs` | un contesto, un anello, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
+| Copie e schermo | `hgpu/src/kernels.rs` | programmi della nostra lingua, come tutto il resto |
 
-Mesa (`src/intel`, MIT) e i manuali pubblici di Intel: elenco e licenza in [mesa-sources.md](mesa-sources.md). `ocloc` e `iga64` (pacchetti Ubuntu `intel-ocloc` e `libigc-tools`, MIT) servono solo da confronto: niente di loro è nel repo.
+- **Schermo.** Resta quello acceso dal firmware, alla sua misura: la scheda ci copia dentro il rettangolo cambiato. Prima di fidarsi, il kernel manda un'immagine quasi nera e guarda dalla CPU se è arrivata; se no resta la copia di sempre.
+- **Un programma che non finisce** entro 5 secondi fa ripartire la scheda: gli altri lavori si rifanno e l'errore si dice una volta. Dopo tre volte di fila il driver si spegne e resta lo schermo di sempre.
+- **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
+- **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
+
+Da fare, dopo la prima prova su una scheda vera:
+
+- Riposo profondo (RC6): senza, da ferma consuma di più. L'8ª e la 9ª generazione vogliono prima uno stato 3D vuoto (`gen8_renderstate.c` e `gen9_renderstate.c` in i915).
+- Dopo una sospensione la scheda si riprende solo quando scadono i 5 secondi; lo schermo di un PC vero non si riaccende da solo.
+- Modi video e cambio di pagina senza strappi: la parte schermo della scheda oggi non si tocca.
+- MacBook: il firmware nasconde la GPU Intel se all'avvio non gli si dice, con una chiamata EFI (`set_os`), che parte un sistema Apple. Lì lo schermo è della scheda AMD: Intel aiuterà solo a calcolare.
+- Cherry Trail chiede la frequenza per un'altra strada: per ora resta quella del firmware. Cannon Lake non parte. Dalla 12ª generazione in poi serve un altro driver.
+
+## 5. Prove del driver (`gpudrv/tests/intel.rs`)
+
+QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 12 modelli. I registri tacciono se dorme, le voci vecchie delle tabelle restano finché non le si dice di dimenticarle, chi non vede la cache della CPU trova la RAM com'è, gli eventi arrivano tardi; comandi e stati si leggono dai bit e i programmi girano nel simulatore del §3.
+
+- Nove prove: quella comune a tutte le schede, programmi a caso (`SEMI=n`), schermo, programmi senza fine, coda piena, RAM che finisce, memoria del blocco, orologio, frequenza.
+- 35 guasti messi apposta nel driver, uno per volta: 33 scoperti. Gli altri due: una sveglia ripetuta, che non fa danno, e un posto mai raggiunto (la RAM che finisce mentre si mette un programma).
+- `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.
+
+Questo dice che il driver fa ciò che fanno Linux e Mesa, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
+
+## 6. Fonti
+
+Mesa (`src/intel`, MIT), il driver i915 di Linux (MIT) e i manuali pubblici di Intel: elenco e licenza in [mesa-sources.md](mesa-sources.md). `ocloc` e `iga64` (pacchetti Ubuntu `intel-ocloc` e `libigc-tools`, MIT) servono solo da confronto: niente di loro è nel repo.

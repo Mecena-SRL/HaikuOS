@@ -284,7 +284,7 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
 /// Barra laterale (a sinistra, per spostarsi) e ispettore (a destra, su ciò che è scelto, sempre con
 /// la ×): isole di carta staccate `ISOLA` punti dai bordi del foglio, con gli angoli concentrici ai
 /// suoi (21/12/2026). Larghezze delle colonne: l'isola sta `ISOLA` punti dentro da ogni lato.
-pub use crate::stile::{ISOLA, ISPETTORE, LATO};
+pub use crate::stile::{ISOLA, ISPETTORE, LATO, SOTTO_MIN, INTERO};
 
 /// Disegna l'isola nella colonna `col` e la restituisce.
 pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
@@ -295,7 +295,7 @@ pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
 
 /// Larghezza di barra laterale e ispettore a fianco in un foglio largo `w` (`su` = quali si vedono).
 pub fn larghi(p: &Painter, w: i32, su: [bool; 2]) -> [i32; 2] {
-    haiku_testo::posti::larghezze(w, [LATO, ISPETTORE], p.posti, su)
+    haiku_testo::posti::larghezze(w, [LATO, ISPETTORE], [p.posti[0], p.posti[1]], su)
 }
 
 /// L'isola di un posto a fianco (`k` 0 barra laterale, 1 ispettore): il suo bordo si trascina.
@@ -304,18 +304,58 @@ pub fn posto(p: &mut Painter, k: u8, col: Rect, th: &Theme) -> Rect {
     isola(p, col, th)
 }
 
+/// Un posto (0 barra laterale, 1 ispettore) aperto sopra il contenuto, dove a fianco non ci sta: velo,
+/// ombra e isola, dal suo lato. Torna la colonna e l'isola.
+pub fn sopra(p: &mut Painter, r: Rect, k: usize, th: &Theme) -> (Rect, Rect) {
+    p.fill(r, rgba(0, 40));
+    let w = [LATO, ISPETTORE][k].min(r.w * 4 / 5);
+    let col = Rect::new(if k == 0 { r.x } else { r.r() - w }, r.y, w, r.h);
+    p.shadow(col.inset(ISOLA), th.radius, 12, 3, th.shadow);
+    (col, isola(p, col, th))
+}
+
+/// Altezza del posto sotto in un'area alta `h`: di partenza un terzo, poi quella voluta dalla persona,
+/// anche tutta (due clic sulla sua testa).
+pub fn alto(p: &Painter, h: i32) -> i32 {
+    let v = match p.posti[2] {
+        0 => (h / 3).min(260),
+        INTERO => h,
+        v => v.min(h - SOTTO_MIN),
+    };
+    v.max(SOTTO_MIN).min(h)
+}
+
+/// Il posto sotto (tempo, risultato, console) nella zona `col`: un'isola come le altre, nella prima riga
+/// il nome e la ×. Torna dove si disegna, sotto la prima riga, e la ×.
+pub fn sotto(p: &mut Painter, ic: &mut Icons, col: Rect, nome: &str, th: &Theme) -> (Rect, Rect) {
+    let r = isola(p, col, th);
+    let (testa, dentro) = r.split_top(36);
+    if p.strato != 0 {
+        p.bordi.push((p.strato, 3, p.dev(testa), col.h));
+    }
+    bordo(p, 2, col, th);
+    occhiello(p, r.x + 14, r.y + 21 - th.fs_small * 5 / 8, r.w - 60, nome, th);
+    (Rect { h: dentro.h - ISOLA, ..dentro }, chiudi(p, ic, r, th))
+}
+
 /// Il bordo del posto `k` nella colonna `col`, nel vuoto accanto all'isola: lo tira il sistema
 /// (`Drag::Bordo`), l'app riceve solo la larghezza nuova. Sotto il puntatore mostra una maniglia.
 pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
-    let x = if k == 0 { col.r() - ISOLA } else { col.x };
     let aria = if th.row_h >= 44 { 8 } else { 2 };
-    let zona = Rect::new(x - aria, col.y, ISOLA + 2 * aria, col.h);
+    // Il vuoto di 6 accanto all'isola, e la maniglia nel suo mezzo.
+    let (vuoto, m) = if k == 2 {
+        (Rect::new(col.x, col.y, col.w, ISOLA), Rect::new(col.cx() - 18, col.y + 1, 36, ISOLA - 2))
+    } else {
+        let x = if k == 0 { col.r() - ISOLA } else { col.x };
+        (Rect::new(x, col.y, ISOLA, col.h), Rect::new(x + 1, col.cy() - 18, ISOLA - 2, 36))
+    };
+    let zona = if k == 2 { vuoto.inset_xy(0, -aria) } else { vuoto.inset_xy(-aria, 0) };
     let (sopra, tira) = (p.tocco(zona) > 0, p.tira == Some(k));
     if p.strato != 0 {
-        p.bordi.push((p.strato, k, p.dev(zona), col.w));
+        p.bordi.push((p.strato, k, p.dev(zona), if k == 2 { col.h } else { col.w }));
     }
     if sopra || tira {
-        p.rrect(Rect::new(x + 1, col.cy() - 18, ISOLA - 2, 36), 2, if tira { th.accent } else { th.text3 });
+        p.rrect(m, 2, if tira { th.accent } else { th.text3 });
     }
 }
 
@@ -361,7 +401,8 @@ pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
-    p.circle(x.cx(), x.cy(), 11, th.sel_soft);
+    let c = if p.tocco(x) > 0 { mix(th.sel_soft, th.text, 40) } else { th.sel_soft };
+    p.circle(x.cx(), x.cy(), 11, c);
     draw_sym(p, ic, Sym::Close, x.inset(6), th.text2);
     x
 }

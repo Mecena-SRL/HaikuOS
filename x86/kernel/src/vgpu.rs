@@ -65,14 +65,6 @@ impl Link for Wire {
     }
 }
 
-/// Indirizzo fisico di una BAR di memoria (32 o 64 bit).
-fn bar(d: pci::Dev, n: u8) -> u64 {
-    let reg = 0x10 + 4 * n;
-    let lo = pci::read(d.bus, d.dev, d.func, reg);
-    let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, reg + 4) } else { 0 };
-    (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64
-}
-
 /// Negozia e accende la coda dei comandi. Vero = l'host offre il 3D virgl.
 fn start(d: pci::Dev) -> Result<(Wire, Queue<QN>, Dma, bool), Error> {
     let mut cfg = [0u8; 256];
@@ -81,8 +73,9 @@ fn start(d: pci::Dev) -> Result<(Wire, Queue<QN>, Dma, bool), Error> {
     }
     let caps = Caps::parse(&cfg)?;
     let at = |c: Cap, len: u64| {
-        let a = bar(d, c.bar) + c.offset as u64;
-        (c.bar < 6 && a > c.offset as u64 && reach(a, len)).then_some(a as usize).ok_or(Error::NoCaps)
+        let base = if c.bar < 6 { pci::bar(d, c.bar).0 } else { 0 };
+        let a = base + c.offset as u64;
+        (base > 0 && reach(a, len)).then_some(a as usize).ok_or(Error::NoCaps)
     };
     let r = Regs(at(caps.common, 0x38)?);
     let notify = at(caps.notify, caps.notify.length as u64)?;
@@ -136,7 +129,7 @@ pub fn init() -> bool {
             VirtioGpu::new(Kern, wire, &gpus::LINES, q, ring, three).map_err(|e| alloc::format!("{e:?}"))
         });
         match made {
-            Ok(g) => gpus::add(alloc::boxed::Box::new(g)),
+            Ok(g) => _ = gpus::add(alloc::boxed::Box::new(g)),
             Err(e) => kprintln!(&alloc::format!("[vgpu] avvio: errore {e}")),
         }
     }

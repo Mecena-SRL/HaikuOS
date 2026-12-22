@@ -426,6 +426,25 @@ fn main() {
         d.tick(d.now + 500);
         snap(&mut d, &dir, "attivita_ferma");
     }
+    if want("puntini") {
+        // Strumenti che non ci stanno: la finestra si stringe, i verbi scendono sotto i tre puntini.
+        let mut d = new(10);
+        for (k, w) in [(AppKind::Griglia, 360), (AppKind::Officina, 360), (AppKind::Documents, 420)] {
+            let id = d.open(k, None);
+            d.settle();
+            let f = d.frame_of(id).unwrap();
+            d.set_frame(id, haiku_desk::geom::Rect::new(f.x, f.y, w, f.h));
+            d.settle();
+            snap(&mut d, &dir, &format!("puntini_{}_{w}", k.name()));
+            if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 == "…") {
+                d.click(r.cx(), r.cy());
+                d.tick(d.now + 300);
+                snap(&mut d, &dir, &format!("puntini_{}_{w}_aperti", k.name()));
+                d.key(Key::Esc, Mods::NONE);
+            }
+            d.close(id);
+        }
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);
@@ -2087,6 +2106,36 @@ fn main() {
             }
         }
     }
+    if want("sotto") {
+        // Il posto sotto (il terminale di File): com'è, col bordo tirato, a tutta altezza; con l'ispettore.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        d.settle();
+        d.key(Key::F(4), Mods::NONE);
+        shot(&mut d, &dir, "sotto_file");
+        let (b, _) = d.bordo_di(id, 2).unwrap();
+        d.pointer(b.cx(), b.cy());
+        shot(&mut d, &dir, "sotto_file_sopra");
+        d.drag_mouse(b.cx(), b.cy(), b.cx(), b.cy() - 90);
+        d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+        shot(&mut d, &dir, "sotto_file_tirato");
+        let (t, _) = d.bordo_di(id, 3).unwrap();
+        d.double_click(t.x + 150, t.cy());
+        shot(&mut d, &dir, "sotto_file_intero");
+        println!("{:?}", d.bordo_di(id, 3));
+        for (n, k) in [("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("caratteri", AppKind::Fonts)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            if k == AppKind::Settings {
+                let a = d.app_of(id).unwrap();
+                haiku_desk::apps::settings::open_pane(unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) }, haiku_desk::apps::settings::Pane::Quick);
+            }
+            d.settle();
+            shot(&mut d, &dir, &format!("sotto_{n}"));
+            d.key(Key::F(9), Mods::NONE);
+            shot(&mut d, &dir, &format!("sotto_{n}_f9"));
+        }
+    }
     // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.
     for (n, svc) in [("server_servizio", "webdav"), ("server_vpn", "vpn")] {
         if want(n) {
@@ -2181,7 +2230,7 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_pagina"].iter().any(|n| want(n)) {
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
         let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
@@ -2248,6 +2297,18 @@ fn main() {
             dclick(&mut d, id, haiku_desk::apps::dischi::PROT);
             shot(&mut d, &dir, "dischi_protezione");
             set_host(host);
+        }
+        if want("dischi_salute") {
+            // HDD con qualche errore: il riquadro della salute, in fondo alla pagina.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, DISK + 1);
+            // Il puntatore resta sul disco: si porta sulla pagina, poi si scorre.
+            d.event(haiku_desk::input::Event::Motion(d.dw / 4, d.dh / 8));
+            d.event(haiku_desk::input::Event::Wheel(-20));
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_salute");
         }
         if want("dischi_pagina") {
             // Finestra stretta (PSP, telefono): l'elenco dei dispositivi, poi la pagina del disco.

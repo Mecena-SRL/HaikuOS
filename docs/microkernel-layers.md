@@ -60,9 +60,10 @@ Regole di flusso:
 | Autoconfigurazione: RAM ARM64 dal device tree, VRAM x86 dal registro della scheda | `mk/src/fdt.rs`, `arm64/src/main.rs`, `x86/kernel/src/fb.rs` | QEMU: 128/512 MB, VRAM 64 MB |
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
-| Federazione delle GPU: più schede e il processore come una sola `Gpu`, lavori divisi o in parallelo, guasti | `fusion/src/team.rs`, `x86/kernel/src/gpus.rs`, [fusion-gpu.md](fusion-gpu.md) | 12 prove con schede finte; QEMU: GPU virgl più processore. Mai su due GPU vere |
+| Federazione delle GPU: più schede e il processore come una sola `Gpu`, lavori divisi o in parallelo, guasti | `fusion/src/team.rs`, `x86/kernel/src/gpus.rs`, [fusion-gpu.md](fusion-gpu.md) | 13 prove con schede finte; QEMU: GPU virgl più processore. Mai su due GPU vere |
 | GPU: lingua dei programmi, contratto dei driver, scheda di riferimento | `hgpu/`, [gpu-api.md](gpu-api.md), [gpu-driver.md](gpu-driver.md) | fatto |
-| Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl; GPU native da fare |
+| Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl |
+| Driver Intel dall'8ª all'11ª generazione | `gpudrv/src/intel.rs`, `x86/kernel/src/igpu.rs`, [gpu-intel.md](gpu-intel.md) | scheda finta di 12 modelli. Mai su una scheda vera |
 | Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
 | Processi: tabella fissa, messaggi a 64 byte solo tramite monolite | `docs/process-management.md`, `sim/src/process.rs` | simulato |
 
