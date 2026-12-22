@@ -126,6 +126,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::suono::set_apri(crate::snd::open);
     haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
         machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
         mono: || timer::now_us() * 1000,
@@ -199,6 +200,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::nic::poll_all();
         crate::nasd::poll();
         crate::snd::poll();
+        crate::snd::volume(d.media.volume);
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -471,6 +473,15 @@ fn apps_load(d: &mut Desk) {
     console::puts("\n");
     #[cfg(feature = "hpk-test")]
     hpk_test(d);
+    if cfg!(feature = "audio-test") {
+        // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, FLAC a 44,1 kHz.
+        let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
+        let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
+        if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, "Collaudo.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
 }
 
 /// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.

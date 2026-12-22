@@ -1,6 +1,7 @@
 //! FLAC: decodifica completa (costante, verbatim, fissi, LPC, stereo decorrelato,
 //! 4–32 bit) e codifica a 16 bit con predittori fissi e partizioni di Rice.
-use super::Meta;
+use super::vorbis::{comments, picture};
+use super::{Meta, Tags};
 use crate::{Error, Pcm, Result};
 use alloc::{vec, vec::Vec};
 
@@ -50,17 +51,19 @@ impl Bits<'_> {
 
 // ---------------------------------------------------------------- decodifica
 
-fn streaminfo(b: &[u8]) -> Result<(Meta, usize)> {
+/// Caratteristiche, dove cominciano i fotogrammi e quanto è lungo un blocco (se è sempre uguale).
+fn streaminfo(b: &[u8]) -> Result<(Meta, usize, u64)> {
     if !b.starts_with(b"fLaC") {
         return Err(Error::Format);
     }
-    let (mut i, mut m) = (4, None);
+    let (mut i, mut m, mut block) = (4, None, 0);
     loop {
         let h = b.get(i..i + 4).ok_or(Error::Eof)?;
         let len = u32::from_be_bytes([0, h[1], h[2], h[3]]) as usize;
         if h[0] & 0x7F == 0 {
             let s = b.get(i + 4..i + 22).ok_or(Error::Eof)?;
             let x = u64::from_be_bytes(s[10..18].try_into().unwrap());
+            block = u16::from_be_bytes([s[0], s[1]]) as u64;
             m = Some(Meta {
                 rate: (x >> 44) as u32,
                 channels: (x >> 41 & 7) as u16 + 1,
@@ -73,120 +76,212 @@ fn streaminfo(b: &[u8]) -> Result<(Meta, usize)> {
             break;
         }
     }
-    Ok((m.ok_or(Error::Corrupt)?, i))
+    Ok((m.ok_or(Error::Corrupt)?, i, block))
 }
 
 pub fn meta(b: &[u8]) -> Result<Meta> {
     streaminfo(b).map(|r| r.0)
 }
 
-pub fn decode(b: &[u8]) -> Result<Pcm> {
-    let (m, start) = streaminfo(b)?;
-    if m.rate == 0 {
-        return Err(Error::Corrupt);
-    }
-    // tetto: i fotogrammi dichiarati, comunque non oltre 1<<27 campioni (256 MB)
-    let max = if m.frames > 0 { m.frames * m.channels as u64 } else { 1 << 27 }.min(1 << 27) as usize;
-    let mut out = Vec::with_capacity(max.min(b.len() * 2));
-    let mut p = start;
-    while p + 2 <= b.len() && out.len() < max {
-        if b[p] != 0xFF || b[p + 1] & 0xFE != 0xF8 {
-            p += 1;
-            continue;
+/// Titolo, artista, copertina: i blocchi VORBIS_COMMENT e PICTURE.
+pub fn tags(b: &[u8]) -> Tags {
+    let mut t = Tags::default();
+    let mut i = 4;
+    while let Some(h) = b.get(i..i + 4) {
+        let len = u32::from_be_bytes([0, h[1], h[2], h[3]]) as usize;
+        let Some(d) = b.get(i + 4..i + 4 + len) else { break };
+        match h[0] & 0x7F {
+            4 => comments(d, &mut t),
+            6 if t.cover.is_none() => t.cover = picture(d).map(|p| p.1),
+            _ => {}
         }
-        let mut r = Bits { b, pos: p * 8 };
-        let n = out.len();
-        match frame(&mut r, &m, &mut out) {
-            Ok(()) => p = r.pos / 8,
-            Err(_) => {
-                // Fotogramma rotto: si scarta e si cerca la sincronia successiva.
-                out.truncate(n);
-                p += 1;
-            }
+        if h[0] & 0x80 != 0 {
+            break;
         }
+        i += 4 + len;
     }
-    out.truncate(max);
-    Ok(Pcm { rate: m.rate, channels: m.channels, data: out })
+    t
 }
 
-fn frame(r: &mut Bits, m: &Meta, out: &mut Vec<i16>) -> Result<()> {
-    let start = r.pos / 8;
-    let h = r.get(32)?;
-    let (bsc, rc, ca, ssc) = (h >> 12 & 15, h >> 8 & 15, h >> 4 & 15, h >> 1 & 7);
-    // Numero di fotogramma/campione in UTF-8 esteso: lo si salta.
-    let first = r.get(8)?;
-    for _ in 0..(first as u8).leading_ones().saturating_sub(1) {
-        r.get(8)?;
+pub fn decode(b: &[u8]) -> Result<Pcm> {
+    let mut r = Reader::new(b)?;
+    let m = r.m;
+    // tetto: i fotogrammi dichiarati, comunque non oltre 1<<27 campioni (256 MB)
+    let max = if m.frames > 0 { m.frames * m.channels as u64 } else { 1 << 27 }.min(1 << 27) as usize;
+    let mut data = Vec::with_capacity(max.min(b.len() * 2));
+    let mut one = Vec::new();
+    while data.len() < max && r.next(b, &mut one) {
+        data.extend(one.iter().map(|x| (x >> 16) as i16));
     }
-    let bs = match bsc {
-        1 => 192,
-        2..=5 => 576 << (bsc - 2),
-        6 => r.get(8)? + 1,
-        7 => r.get(16)? + 1,
-        8..=15 => 256 << (bsc - 8),
-        _ => return Err(Error::Corrupt),
-    } as usize;
-    match rc {
-        12 => r.get(8).map(drop)?,
-        13 | 14 => r.get(16).map(drop)?,
-        15 => return Err(Error::Corrupt),
-        _ => {}
+    data.truncate(max);
+    Ok(Pcm { rate: m.rate, channels: m.channels, data })
+}
+
+/// Lettura un fotogramma alla volta, a piena profondità. I byte li dà ogni volta chi chiama.
+pub(crate) struct Reader {
+    pub m: Meta,
+    block: u64,
+    start: usize,
+    p: usize,
+    /// Primo campione da dare (`seek`).
+    from: u64,
+}
+
+impl Reader {
+    pub fn new(b: &[u8]) -> Result<Reader> {
+        let (m, start, block) = streaminfo(b)?;
+        if m.rate == 0 {
+            return Err(Error::Corrupt);
+        }
+        Ok(Reader { m, block, start, p: start, from: 0 })
     }
-    let bps = match ssc {
-        0 => m.bits as u32,
-        1 => 8,
-        2 => 12,
-        4 => 16,
-        5 => 20,
-        6 => 24,
-        7 => 32,
-        _ => return Err(Error::Corrupt),
-    };
-    // CRC dell'intestazione: scarta subito le false sincronie senza decodificarle
-    if r.get(8)? as u8 != crc8(&r.b[start..r.pos / 8 - 1]) {
-        return Err(Error::Corrupt);
-    }
-    let nch = if ca < 8 {
-        ca as usize + 1
-    } else if ca < 11 {
-        2
-    } else {
-        return Err(Error::Corrupt);
-    };
-    if nch != m.channels as usize {
-        return Err(Error::Corrupt);
-    }
-    let mut ch: Vec<Vec<i32>> = Vec::with_capacity(nch);
-    for c in 0..nch {
-        let side = (ca == 8 || ca == 10) && c == 1 || ca == 9 && c == 0;
-        ch.push(subframe(r, bs, bps + side as u32)?);
-    }
-    if nch == 2 {
-        let (a, b) = ch.split_at_mut(1);
-        for (x, y) in a[0].iter_mut().zip(b[0].iter_mut()) {
-            (*x, *y) = match ca {
-                8 => (*x, x.wrapping_sub(*y)),
-                9 => (x.wrapping_add(*y), *y),
-                10 => {
-                    let mid = (*x as i64) << 1 | (*y as i64 & 1);
-                    (((mid + *y as i64) >> 1) as i32, ((mid - *y as i64) >> 1) as i32)
+
+    /// I campioni (Q31, interlacciati) del prossimo fotogramma buono al posto di `out`; falso alla fine.
+    pub fn next(&mut self, b: &[u8], out: &mut Vec<i32>) -> bool {
+        while let Some(mut r) = self.sync(b, b.len()) {
+            out.clear();
+            match self.frame(&mut r, out) {
+                Ok(first) => {
+                    self.p = r.pos / 8;
+                    let skip = (self.from.saturating_sub(first) as usize).saturating_mul(self.m.channels as usize).min(out.len());
+                    out.drain(..skip);
+                    if !out.is_empty() {
+                        return true;
+                    }
                 }
-                _ => (*x, *y),
-            };
+                // Fotogramma rotto: si scarta e si cerca la sincronia successiva.
+                Err(_) => self.p += 1,
+            }
         }
+        out.clear();
+        false
     }
-    r.pos = r.pos.div_ceil(8) * 8;
-    if r.get(16)? as u16 != crc16(&r.b[start..r.pos / 8 - 2]) {
-        return Err(Error::Corrupt);
-    }
-    let sh = bps as i32 - 16;
-    for i in 0..bs {
-        for c in &ch {
-            let v = c[i];
-            out.push(if sh >= 0 { (v >> sh) as i16 } else { (v << -sh) as i16 });
+
+    /// Riparte dal campione `t`: cerca a metà e metà il fotogramma che lo contiene.
+    pub fn seek(&mut self, b: &[u8], t: u64) {
+        let (mut lo, mut hi) = (self.start, b.len());
+        while hi - lo > 1 << 14 {
+            let mid = lo + (hi - lo) / 2;
+            self.p = mid;
+            let mut at = None;
+            while let Some(mut r) = self.sync(b, hi) {
+                if let Ok(h) = self.head(&mut r) {
+                    at = Some(h.first);
+                    break;
+                }
+                self.p += 1;
+            }
+            match at {
+                Some(f) if f <= t => lo = self.p,
+                _ => hi = mid,
+            }
         }
+        (self.p, self.from) = (lo, t);
     }
-    Ok(())
+
+    /// Porta `p` alla prossima possibile sincronia prima di `end`.
+    fn sync<'a>(&mut self, b: &'a [u8], end: usize) -> Option<Bits<'a>> {
+        while self.p + 2 <= end {
+            if b[self.p] == 0xFF && b[self.p + 1] & 0xFE == 0xF8 {
+                return Some(Bits { b, pos: self.p * 8 });
+            }
+            self.p += 1;
+        }
+        None
+    }
+
+    fn head(&self, r: &mut Bits) -> Result<Head> {
+        let (start, m) = (r.pos / 8, &self.m);
+        let h = r.get(32)?;
+        let (bsc, rc, ca, ssc) = (h >> 12 & 15, h >> 8 & 15, h >> 4 & 15, h >> 1 & 7);
+        // Numero di fotogramma o di campione, in UTF-8 esteso.
+        let x = r.get(8)? as u8;
+        let more = x.leading_ones();
+        let mut n = (x & (0x7Fu32 >> more.min(7)) as u8) as u64;
+        for _ in 0..more.saturating_sub(1) {
+            n = n << 6 | (r.get(8)? & 63) as u64;
+        }
+        let bs = match bsc {
+            1 => 192,
+            2..=5 => 576 << (bsc - 2),
+            6 => r.get(8)? + 1,
+            7 => r.get(16)? + 1,
+            8..=15 => 256 << (bsc - 8),
+            _ => return Err(Error::Corrupt),
+        } as usize;
+        match rc {
+            12 => r.get(8).map(drop)?,
+            13 | 14 => r.get(16).map(drop)?,
+            15 => return Err(Error::Corrupt),
+            _ => {}
+        }
+        let bps = match ssc {
+            0 => m.bits as u32,
+            1 => 8,
+            2 => 12,
+            4 => 16,
+            5 => 20,
+            6 => 24,
+            7 => 32,
+            _ => return Err(Error::Corrupt),
+        };
+        // CRC dell'intestazione: scarta subito le false sincronie senza decodificarle
+        if r.get(8)? as u8 != crc8(&r.b[start..r.pos / 8 - 1]) {
+            return Err(Error::Corrupt);
+        }
+        let nch = match ca {
+            0..=7 => ca as usize + 1,
+            8..=10 => 2,
+            _ => return Err(Error::Corrupt),
+        };
+        let first = if h >> 16 & 1 != 0 { n } else { n * self.block };
+        if nch != m.channels as usize || m.frames > 0 && first >= m.frames {
+            return Err(Error::Corrupt);
+        }
+        Ok(Head { first, bs, ca, bps })
+    }
+
+    /// Aggiunge a `out` i campioni di un fotogramma; dà il numero del primo.
+    fn frame(&self, r: &mut Bits, out: &mut Vec<i32>) -> Result<u64> {
+        let start = r.pos / 8;
+        let Head { first, bs, ca, bps } = self.head(r)?;
+        let nch = self.m.channels as usize;
+        let mut ch: Vec<Vec<i32>> = Vec::with_capacity(nch);
+        for c in 0..nch {
+            let side = (ca == 8 || ca == 10) && c == 1 || ca == 9 && c == 0;
+            ch.push(subframe(r, bs, bps + side as u32)?);
+        }
+        if nch == 2 {
+            let (a, b) = ch.split_at_mut(1);
+            for (x, y) in a[0].iter_mut().zip(b[0].iter_mut()) {
+                (*x, *y) = match ca {
+                    8 => (*x, x.wrapping_sub(*y)),
+                    9 => (x.wrapping_add(*y), *y),
+                    10 => {
+                        let mid = (*x as i64) << 1 | (*y as i64 & 1);
+                        (((mid + *y as i64) >> 1) as i32, ((mid - *y as i64) >> 1) as i32)
+                    }
+                    _ => (*x, *y),
+                };
+            }
+        }
+        r.pos = r.pos.div_ceil(8) * 8;
+        if r.get(16)? as u16 != crc16(&r.b[start..r.pos / 8 - 2]) {
+            return Err(Error::Corrupt);
+        }
+        for i in 0..bs {
+            out.extend(ch.iter().map(|c| c[i] << (32 - bps)));
+        }
+        Ok(first)
+    }
+}
+
+/// Intestazione di un fotogramma: primo campione, quanti sono, come sono messi i canali, bit.
+struct Head {
+    first: u64,
+    bs: usize,
+    ca: u32,
+    bps: u32,
 }
 
 fn subframe(r: &mut Bits, n: usize, bps: u32) -> Result<Vec<i32>> {

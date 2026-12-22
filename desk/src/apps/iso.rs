@@ -298,13 +298,19 @@ impl Iso {
             2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
             _ => return None,
         };
-        if self.permessi().0 & bit.bits() == 0 {
-            return None;
-        }
-        let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        let ok = self.permessi().0 & bit.bits() != 0;
+        let mut ids = if ok { cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. })) } else { alloc::vec::Vec::new() };
         if which == 2 {
             // Musica comprende i filmati (Movies): si guardano nella stessa app.
-            ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            if ok {
+                ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            }
+            // E ciò che la persona le ha aperto, dovunque stia (Download).
+            let dati = self.files.iter().filter(|&&f| cx.fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Audio { .. } | Kind::Video { .. })) && !ids.contains(&f)).copied();
+            ids.extend(dati.collect::<alloc::vec::Vec<_>>());
+        }
+        if !ok && ids.is_empty() {
+            return None;
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {

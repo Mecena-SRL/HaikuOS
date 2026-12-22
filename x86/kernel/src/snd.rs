@@ -6,15 +6,16 @@
 //! che se trova occupato lascia il giro a `with`.
 
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 
 use haudio::ac97::{self, Ac97};
-use haudio::engine::{Ear, Engine, Source, To};
+use haudio::engine::{Ear, Engine, Source, To, UNITY};
 use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Mem};
 use haudio::hda::Hda;
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
+use haiku_desk::suono::{Cosa, Voce};
 use haiku_gpu::host::{Dma, Host};
 
 use crate::gpus::Kern;
@@ -327,6 +328,75 @@ impl Out {
 }
 
 impl Drop for Out {
+    fn drop(&mut self) {
+        with(|e| e.detach(self.id));
+    }
+}
+
+/// Il volume del computer, da 0 a 1000: al quadrato, perché l'orecchio lo senta salire a passi uguali.
+pub fn volume(v: i32) {
+    static LAST: AtomicI32 = AtomicI32::new(-1);
+    if LAST.swap(v, Relaxed) != v && with(|e| e.loud(((v * v) as i64 * UNITY as i64 / 1_000_000) as i32)).is_none() {
+        LAST.store(-1, Relaxed); // il motore non c'è ancora
+    }
+}
+
+/// Un brano aperto (`haiku_desk::suono`): i campioni in un tubo da un secondo, o le note suonate nel giro.
+pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
+    let (hz, ch) = match c {
+        Cosa::Campioni(hz, ch) => (hz, ch),
+        Cosa::Note(s) => return crate::synth::open(s),
+    };
+    let cfg = Config::new(hz, ch, Fmt::S32);
+    let pipe = Pipe::new((hz as usize * cfg.frame()).min(1 << 19));
+    let src = Source::Pipe(pipe.clone());
+    let id = with(|e| e.attach(SYSTEM, To::Out, cfg, src, false).ok())??;
+    Some(Box::new(Tape { id, pipe, cfg, zero: 0, from: 0, last: 0 }))
+}
+
+struct Tape {
+    id: u32,
+    pipe: Arc<Pipe>,
+    cfg: Config,
+    /// Fotogrammi presi dal motore e millisecondi del brano all'ultimo salto; ultimo `ms` dato.
+    zero: u64,
+    from: u32,
+    last: u32,
+}
+
+impl Voce for Tape {
+    fn posto(&self) -> usize {
+        self.pipe.room() / self.cfg.frame()
+    }
+    fn scrivi(&mut self, q31: &[i32]) {
+        // SAFETY: i32 senza buchi, x86-64 è little endian come `Fmt::S32`.
+        self.pipe.write(unsafe { core::slice::from_raw_parts(q31.as_ptr().cast(), q31.len() * 4) });
+    }
+    fn ms(&mut self) -> u32 {
+        // In pausa la porta può essere chiusa: resta l'ultimo.
+        if let Some(s) = with(|e| e.status(self.id)).flatten() {
+            let heard = (s.frames - self.zero) * 1000 / self.cfg.rate as u64;
+            self.last = self.from + heard.saturating_sub(s.delay_us as u64 / 1000) as u32;
+        }
+        self.last
+    }
+    fn vai(&mut self, ms: u32) {
+        (self.from, self.last) = (ms, ms);
+        self.zero = with(|e| {
+            e.flush(self.id);
+            e.taken(self.id)
+        })
+        .unwrap_or(0);
+    }
+    fn suona(&mut self, si: bool) {
+        with(|e| e.hold(self.id, !si));
+    }
+    fn vuota(&self) -> bool {
+        self.pipe.is_empty()
+    }
+}
+
+impl Drop for Tape {
     fn drop(&mut self) {
         with(|e| e.detach(self.id));
     }
