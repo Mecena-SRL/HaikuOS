@@ -174,6 +174,16 @@ c! {
     fn wcscat(d: *mut u32, s: *const u32) -> *mut u32 { wcscpy(d.add(wlen(d)), s); d }
     fn wcsncmp(a: *const u32, b: *const u32, n: usize) -> i32 { for i in 0..n { let (x, y) = (*a.add(i) as i32, *b.add(i) as i32); if x != y { return if x < y { -1 } else { 1 }; } if x == 0 { break; } } 0 }
     fn wcscmp(a: *const u32, b: *const u32) -> i32 { wcsncmp(a, b, usize::MAX) }
+    fn wcstok(s: *mut u32, stop: *const u32, at: *mut *mut u32) -> *mut u32 {
+        let (mut p, is) = (if s.is_null() { *at } else { s }, |c: u32| c != 0 && !wcschr(stop, c).is_null());
+        if p.is_null() { return p; }
+        while is(*p) { p = p.add(1); }
+        if *p == 0 { *at = null_mut(); return null_mut(); }
+        let mut z = p;
+        while *z != 0 && !is(*z) { z = z.add(1); }
+        if *z == 0 { *at = null_mut(); } else { *z = 0; *at = z.add(1); }
+        p
+    }
     fn wcschr(s: *const u32, c: u32) -> *const u32 { (0..=wlen(s)).map(|i| s.add(i)).find(|&p| *p == c).unwrap_or(null()) }
     fn wcsrchr(s: *const u32, c: u32) -> *const u32 { (0..=wlen(s)).rev().map(|i| s.add(i)).find(|&p| *p == c).unwrap_or(null()) }
     fn wcsstr(s: *const u32, w: *const u32) -> *const u32 { let n = wlen(w); (0..=wlen(s)).map(|i| s.add(i)).find(|&p| wcsncmp(p, w, n) == 0).unwrap_or(null()) }

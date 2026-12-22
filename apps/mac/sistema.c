@@ -53,6 +53,12 @@ static void files(void) {
     T(rmdir("mac-prova") == -1 && errno == 66 && !unlink("mac-prova/è.txt") && !rmdir("mac-prova"));
 }
 
+void *sem_open(const char *, int, ...); int sem_wait(void *), sem_trywait(void *), sem_post(void *), sem_unlink(const char *), lockf(int, int, long long);
+static void named(void) {
+    void *s = sem_open("/prova", O_CREAT | O_EXCL, 0600, 1), *t = sem_open("/prova", 0); int f;
+    T(s != (void *)-1 && t == s && sem_open("/prova", O_CREAT | O_EXCL, 0600, 1) == (void *)-1 && errno == 17 && !sem_wait(s) && sem_trywait(s) == -1 && errno == EAGAIN && !sem_post(t) && !sem_trywait(s) && !sem_unlink("/prova") && sem_unlink("/prova") == -1);
+    T((f = open("mac-blocco", O_RDWR | O_CREAT, 0600)) >= 0 && !lockf(f, 2, 0) && !lockf(f, 0, 0) && !close(f) && !unlink("mac-blocco"));
+}
 static void waits(void) {
     int v[2], q = kqueue(); char b[9]; struct kevent e[4]; struct timespec no = {0, 0}, some = {2, 0};
     T(q >= 0 && !socketpair(1, 1, 0, v));
@@ -108,7 +114,7 @@ static void direct(void) {
 int main(int n, char **v) {
     if (n > 1) { if (v[1][0] == 'f') puts("sono"); return v[1][0] == 'f' ? 7 : 5; }
     T(born == 42);
-    threads(); signals(); files(); waits(); processes(v[0]); machine(); patterns(); direct();
+    threads(); signals(); files(); named(); waits(); processes(v[0]); machine(); patterns(); direct();
     printf("%d errori\n", bad);
     return bad > 99 ? 99 : bad;
 }

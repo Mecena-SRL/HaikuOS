@@ -301,18 +301,24 @@ c! {
         let list: Vec<*const u8> = v.iter().map(|a| give(a) as *const u8).chain([null()]).collect();
         give(&[core::mem::transmute::<Host, [usize; 4]>(Host { name: string::strdup(n), alias: give(&[0usize]), kind: 2, len: 4, list: give(&list) })]).cast()
     }
+    fn gethostbyaddr(_a: usize, _n: u32, _f: i32) -> usize { h_errno = 1; 0 }
     fn hstrerror(_e: i32) -> *const u8 { c"Unknown host".as_ptr().cast() }
     fn getservbyname(_n: usize, _p: usize) -> usize { 0 }
     fn getservbyport(_n: i32, _p: usize) -> usize { 0 }
     fn getprotobyname(_n: usize) -> usize { 0 }
     fn inet_pton(f: i32, t: *const u8, o: *mut u8) -> i32 { match ip(&text(t)).filter(|a| (a.len() == 16) == (f == 30)) { Some(a) => { core::ptr::copy_nonoverlapping(a.as_ptr(), o, a.len()); 1 } None => 0 } }
     fn inet_ntop(f: i32, a: *const u8, o: *mut u8, n: u32) -> *const u8 { let t = show(core::slice::from_raw_parts(a, if f == 30 { 16 } else { 4 })); if t.len() >= n as usize { fail(28); return null(); } put(o, n as usize, t.as_bytes()); o }
+    fn inet_net_pton(f: i32, t: *const u8, o: *mut u8, n: usize) -> i32 { let t = text(t); let (a, bits) = t.split_once('/').map_or((&*t, None), |(a, b)| (a, b.parse::<i32>().ok())); match ip(a).filter(|a| (a.len() == 16) == (f == 30) && a.len() <= n) { Some(a) => { core::ptr::copy_nonoverlapping(a.as_ptr(), o, a.len()); bits.unwrap_or(a.len() as i32 * 8) } None => fail(2) } }
     fn inet_aton(t: *const u8, o: *mut u8) -> i32 { inet_pton(2, t, o) }
     fn inet_addr(t: *const u8) -> u32 { let mut v = u32::MAX; inet_pton(2, t, (&raw mut v).cast()); v }
     fn inet_ntoa(a: u32) -> *const u8 { let t = &mut thread::me().text; put(t.as_mut_ptr(), 256, show(&a.to_le_bytes()).as_bytes()); t.as_ptr() }
     fn htons(v: u16) -> u16 { v.to_be() }
     fn htonl(v: u32) -> u32 { v.to_be() }
+    // Le schede di rete non si vedono da dentro la sandbox.
     fn if_nametoindex(_n: usize) -> u32 { fail(6); 0 }
+    fn if_indextoname(_i: u32, _b: usize) -> usize { fail(6); 0 }
+    fn if_nameindex() -> *mut [usize; 2] { malloc::calloc(1, 16).cast() }
+    fn if_freenameindex(p: *mut u8) { malloc::free(p) }
     fn getifaddrs(o: *mut usize) -> i32 { *o = 0; 0 }
     fn freeifaddrs(_o: usize) {}
     fn res_9_ninit(_s: usize) -> i32 { -1 }
