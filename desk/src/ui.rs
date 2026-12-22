@@ -611,7 +611,7 @@ impl TextField {
         self.taglia();
         let b = self.byte(self.cur);
         self.text.insert_str(b, t);
-        self.cur += t.chars().count();
+        (self.cur, self.anc) = (self.cur + t.chars().count(), None);
         self.segna(prima);
     }
     /// Dove si arriva salendo o scendendo di `d` righe; oltre i capi, il capo.

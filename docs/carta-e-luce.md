@@ -229,7 +229,7 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Comandi | 18, senza catene | Oltre 90 in Rust (`apps/sh.rs`: grep, sed, awk, find, sort, tar, gzip...), uguali su ogni macchina; `\|`, `>`, `>>`, `<`, `2>`, `&&`, `\|\|`, `;`, `$(...)`, `$((...))`, `* ? [a-z]`, alias, script in fila (senza `if` e `for`). Un'opzione che manca dà errore; `rm` va nel Cestino; `help` e `man` li elencano |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
-Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
+Ctrl e una lettera restano alla shell e ai suoi programmi (Ctrl+C, Ctrl+L), come in Konsole. La riga che si scrive è un campo del sistema: un clic ci mette il cursore, quel che si sceglie si sostituisce scrivendo, Ctrl+A ed E vanno ai capi, Ctrl+W, U e K tolgono la parola, l'inizio e la fine, Ctrl+Z annulla; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
 
 ### Anteprima come Okular
 
@@ -300,10 +300,10 @@ Codice: `desk/src/apps/settings.rs` (`PANES`, `ATMOSFERE`, tabella `voci!` → `
 
 | | Prima | Ora (LibreOffice Calc) |
 |---|---|---|
-| Barra della formula | Casella col contenuto e due pulsanti «XLSX» e «CSV» | Casella del nome (cella o area, es. B3:B6), Σ della somma automatica e riga d'immissione: il clic la apre col cursore, come F2 |
+| Barra della formula | Casella col contenuto e due pulsanti «XLSX» e «CSV» | Casella del nome (cella o area, es. B3:B6), Σ della somma automatica e riga d'immissione. La cella che si scrive è un campo del sistema, qui e nella tabella: il clic mette il cursore, doppio clic la parola, Copia, Incolla e Annulla nel testo |
 | Selezione | Una cella | Aree col mouse o con Maiusc+frecce, colonne e righe dalle intestazioni, Ctrl+A, Ctrl+Spazio la colonna, Maiusc+Spazio la riga, Ctrl+frecce al bordo dei dati; PagSu e PagGiù |
 | Celle | Numeri a sinistra col punto | Come Calc: Invio torna alla colonna da cui è partito il Tab; il testo lungo entra nelle celle vuote a destra; numeri a destra con la virgola, «###» se non entrano, errori in rosso |
-| Formule | In inglese col punto: =SUM(A1:A3) | In italiano: =SOMMA(B3:B6), MEDIA, CONTA.NUMERI, SE, con «;» e la virgola (nel file restano in inglese, come in Excel); riferimenti colorati mentre si scrive, un clic o un trascinamento su una cella li aggiunge; `$` per i riferimenti fissi |
+| Formule | In inglese col punto: =SUM(A1:A3) | In italiano: =SOMMA(B3:B6), MEDIA, CONTA.NUMERI, SE, con «;» e la virgola (nel file restano in inglese, come in Excel); riferimenti colorati mentre si scrive, un clic o un trascinamento su una cella li aggiunge dov'è il cursore, anche in mezzo; `$` per i riferimenti fissi |
 | Riempire | No | Maniglia nell'angolo della cella: in basso o a destra copia spostando i riferimenti o continua la serie (1, 2 → 3, 4, 5); Ctrl+D e Ctrl+R |
 | Somma automatica | No | Alt+= o Σ: la colonna sopra o la riga a sinistra; con un'area scelta i totali sotto ogni colonna |
 | Modifica | Canc svuota | Taglia, Copia, Incolla (riferimenti spostati; da altre app come testo a tabulazioni), Annulla e Ripeti fino a 100 passi, menu del tasto destro con la fila di segni |
