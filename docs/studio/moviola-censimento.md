@@ -43,7 +43,7 @@ Riprese, suoni, film e da dove arrivano.
 | Contenitori | Più contenitori aperti insieme | confrontare e spostare da uno all'altro | ogni bin è una finestra o una scheda | bin in una scheda o un pannello suo | — | comune | Materiale | tieni | P |
 | Contenitori | Vista a fotogrammi | riconoscere la ripresa e scorrerla col puntatore | Frame view | Icon view | Final Cut: skimming | comune | Materiale | tieni | S A P |
 | Contenitori | Vista a elenco | dati in colonna, ordinare, filtrare | Text view, colonne tue | List view | tutti | comune | Materiale | tieni | A P |
-| Contenitori | Vista libera | mettere le riprese in giro come foto su un tavolo | Frame view, fotogrammi spostabili § | Freeform view § | — | comune | Materiale | tieni | P |
+| Contenitori | Vista libera | mettere le riprese in giro come foto su un tavolo | Frame view, fotogrammi spostabili | Freeform view | — | comune | Materiale | tieni | P |
 | Contenitori | Vista a copione | la ripresa con accanto il testo delle note | Script view | — | — | solo Avid | Materiale | unisci | P |
 | Contenitori | Colonne e viste salvate | tornare in un attimo alle colonne che ti servono | Bin Views | Metadata Display § | Final Cut: Column Sets | comune | Materiale | unisci | P |
 | Contenitori | Colori sulle riprese | distinguere scene, camere, giornate | colori dei clip | Labels | DaVinci: Clip Color, Flags § | comune | Materiale | tieni | A P |
@@ -52,7 +52,7 @@ Riprese, suoni, film e da dove arrivano.
 | Contenitori | Cerca e setaccia | trovare per nome, data, colore, qualunque colonna | Find Bin, Sift, ricerca nelle colonne | Search panel | tutti | comune | Materiale | unisci | S A P |
 | Contenitori | Cerca per quello che si vede | scrivi «barca al tramonto» e trovi la ripresa | — | Media Intelligence: immagini, suoni, riprese simili | Final Cut: ricerca visiva § | solo Premiere | Materiale | fuori: più avanti, serve un motore che riconosce le immagini | S A P |
 | Contenitori | Parte di una ripresa col suo nome | tenere solo il pezzo buono di una ripresa lunga | Subclips | Subclips | DaVinci: Subclips | comune | Materiale | unisci | A P |
-| Contenitori | Metti in fila | le riprese scelte diventano un premontato | AutoSequence | Automate to Sequence § | DaVinci: Source Tape | comune | Materiale | tieni | S A P |
+| Contenitori | Metti in fila | le riprese scelte diventano un premontato | AutoSequence | Automate to Sequence | DaVinci: Source Tape | comune | Materiale | tieni | S A P |
 | Contenitori | Unire suono e immagine registrati a parte | il suono buono del registratore va sotto la ripresa giusta | AutoSync §, gruppi per forma d'onda | Merge Clips, Synchronize | Final Cut: Sync Audio and Video | comune | Materiale | tieni | s A P |
 | Contenitori | Aprire i file di chi li conserva | vedere e togliere i media che non servono più | Media Tool | Media Cache | Final Cut: Manage Render Files | comune | Materiale | unisci | P |
 | Scheda | Dati della ripresa | macchina, obiettivo, scena, take, note | Inspector, colonne | Metadata, Info | DaVinci: Metadata Editor; Final Cut: Info | comune | Aspetto | tieni | A P |
@@ -176,7 +176,7 @@ Inserire, spostare, accorciare, agganciare.
 | Velocità | Allungare inventando i fotogrammi | due secondi che non hai girato | — | Generative Extend | — | solo Premiere | — | fuori: il film è quello girato | — |
 | Aiuti | Ritrovare i tagli in un filmato finito | un file unico torna a pezzi | — | Scene Edit Detection | DaVinci: Scene Cut Detection; Final Cut: Detect Edits | solo Premiere | Attrezzo | tieni | A P |
 | Aiuti | Tagli a tempo di musica | i pezzi si agganciano ai colpi | — | — | Final Cut: Edit to the beat; iMovie: Beat markers § | solo altri | Attrezzo | tieni | S A P |
-| Aiuti | Cambiare tanti pezzi insieme | una modifica sola per cento pezzi | Bulk Edit | proprietà su più clip | Final Cut: selezione multipla | comune | Aspetto | tieni | A P |
+| Aiuti | Cambiare tanti pezzi insieme | una modifica sola per cento pezzi | effetto salvato, due clic sui pezzi scelti (Bulk Edit rinomina soltanto) | Properties su più clip | Final Cut: selezione multipla | comune | Aspetto | tieni | A P |
 | Aiuti | Copia l'aspetto | colore, volume ed effetti da un pezzo all'altro | effetto trascinato su più clip | Paste Attributes § | iMovie: Copy effects; DaVinci: Paste Attributes | comune | Aspetto | tieni | S A P |
 
 ## 6. Suono
@@ -366,8 +366,8 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 
 | Blocco | Che cos'è | Semplice | Avanzata | Pro |
 |---|---|---|---|---|
-| Materiale | riprese, suoni, foto e film, e i posti da cui arrivano | Miniature per giornata da scorrere col puntatore; cuore per tenere, × per scartare; si trascina nel film o si tocca «Metti in fila» | Contenitori, fotogrammi o elenco, colonne, colori, raccolte che si riempiono da sole; copie leggere con un interruttore | Ogni contenitore si apre in una tessera sua; vista libera e a copione, colonne salvate, file da ricollegare, preparare, raccogliere |
-| Aspetto | i valori e i dati di quello che hai scelto | Non è un pannello: i cursori che servono compaiono sotto il film | A destra, a pagine: Immagine, Suono, Titolo, Dati. Vale anche per cento pezzi insieme | Ogni pagina può diventare una tessera; accanto a ogni valore il rombo dei fotogrammi chiave |
+| Materiale | riprese, suoni, foto e film, e i posti da cui arrivano | Miniature per giornata: passi sopra e la vedi in grande; stella per tenere, × per scartare; si trascina nel film o si tocca «Metti in fila» | Fotogrammi, Nastro o Elenco, ogni cartella ricorda la sua; I e O segnano passando, P tiene, X scarta; la riga chiara dice quale parte è già nel film; una ricerca tenuta è una cartella che si riempie da sola; copie leggere con un interruttore | Anche un Tavolo dove metterle a mucchi; ogni cartella è una finestra da tirare fuori; colonne a scelta, vista a copione, file da ricollegare, preparare, raccogliere |
+| Aspetto | i valori e i dati di quello che hai scelto | Non è un pannello: i cursori che servono compaiono sotto il film | A destra, solo le pagine che servono: Immagine, Suono, Effetti, Dati. Con niente scelto parla del pezzo che vedi. I numeri si tirano o si scrivono, anche coi conti; su più pezzi «—» dove sono diversi. Ogni gruppo si spegne, e si dà a un altro pezzo tirandone il nome | Ogni pagina è una finestra da tirare fuori; una puntina lo ferma su un pezzo; accanto a ogni valore il rombo dei fotogrammi chiave |
 | Copione | le parole dette, legate alle immagini | «Togli le pause» sul pezzo che parla | Le parole con chi le dice: una frase scelta entra nel film, una cancellata sparisce | Il copione vero: ogni battuta con tutte le riprese in cui è stata detta |
 
 **La visione**
@@ -385,7 +385,7 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 |---|---|---|---|---|
 | Tempo | la linea del tempo, con le sue viste salvate | Una riga che non lascia buchi: titoli e musica seguono i pezzi. Sopra, il film intero | Magnetica o a tracce, un tocco per cambiare; viste già pronte | Viste tue: magnetica, a tracce, a segmenti, a due piani; che cosa si vede, altezze, colori, come si comportano i vicini |
 | Testa di traccia | la targhetta di ogni riga | Non c'è: voci, musica e rumori si mettono in ordine da soli | Nome, altezza, muto, lucchetto | Anche solo, bersaglio, legame di sincronia, catena e misuratore: scegli quali tenere |
-| Pezzo | un pezzo di film, di suono o di testo, con le sue maniglie | Miniature e nome. L'angolo tira la dissolvenza, la linea alza il volume, il segno sul taglio cambia il passaggio | Fotogrammi, onda, nome; velo del colore e barra per ruolo | Colore per camera o per ripresa, doppioni in evidenza, nome del file; metà alta copre e metà bassa spinge |
+| Pezzo | un pezzo di film, di suono o di testo, con le sue maniglie | Miniature e nome. L'angolo tira la dissolvenza, la linea alza il volume, il segno sul taglio cambia il passaggio | Fotogrammi, onda, nome o tutto; colore per riga, ripresa o camera. Agli angoli quanto dura e come sale; fra [ e ] il volume cambia solo lì; i segni di colore, effetti e misure aprono l'Aspetto, con Alt si spengono; riga ambra sui fotogrammi ripetuti; la nota resta col pezzo | Scena e ciak nel nome; metà alta copre e metà bassa spinge |
 | Indice | segnalibri, note, elenco del film | Segnalibri e capitoli sul righello | Tutti i pezzi, i titoli e i segni in un elenco che ti porta lì; note di chi ha guardato | Una tabella con le colonne che vuoi; testi da correggere, durate da sommare |
 | Gruppo | più pezzi che diventano uno | È un pezzo solo; doppio clic e si apre | Scena chiusa in un pezzo, prove nello stesso posto, foglio di regolazione sopra tutto | Aperto in una tessera del tempo sua, accanto al film |
 

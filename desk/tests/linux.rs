@@ -196,6 +196,35 @@ fn programma_windows() {
     assert_eq!(v.iter().filter_map(|&i| t.0.app_of(i).map(|a| a.kind())).collect::<Vec<_>>(), [AppKind::Terminal, AppKind::Installer]);
 }
 
+/// Un programma di installazione (`scarta/tests/prova.nsi`, `prova.wxs`): non si esegue, se ne prendono i file.
+#[test]
+fn programma_di_installazione() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
+        let dl = d.fs.downloads;
+        let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
+        let (capo, app) = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();
+        // Anche i programmi oltre al primo si possono avviare.
+        assert!(capo.files.iter().all(|v| v.path.ends_with(".exe") == (v.flags & haiku_pkg::EXEC != 0)));
+        let mut file: Vec<String> = capo.files.into_iter().map(|v| v.path).collect();
+        file.sort();
+        assert_eq!(file, ["app/System.txt", "app/bin/ciao.exe", "app/dati/Appunti.txt", "app/finestra.exe", "app/mia.dll", "icona.png"]);
+        assert_eq!((app.id.as_str(), app.name.as_str(), app.version, app.entry.as_str()), ("windows.prova-uno", "Prova Uno", [1, 2, 3], "app/finestra.exe"));
+        assert_eq!(app.commands, ["app/finestra.exe", "app/bin/ciao.exe"]);
+    }
+    let f = d.fs.children(d.fs.downloads).into_iter().find(|&i| d.fs.node(i).name == "prova.msi").unwrap();
+    let mut t = T(d, 0, 1000);
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(pacchetti::elenco(&t.0.fs).len(), 1);
+}
+
 /// Un programma con la sua cartella (`apps/win/portatile.c`): nel pacchetto entra tutta, il programma parte da lì, e quello
 /// che ci scrive lo ritrova la volta dopo.
 #[test]
@@ -473,6 +502,51 @@ fn barre_windows() {
     t.text("CiAO");
     schermo(&mut t);
     assert_eq!(fa(&mut t, 200, 243), "ciao|1.001");
+}
+
+/// Impostazioni a schede (`apps/win/schede.c`): una pagina può non farsi lasciare, Applica e OK le salvano. Poi copiare,
+/// spostare e cancellare cartelle.
+#[test]
+fn schede_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, _) = apri(include_bytes!("../../apps/bin/win-schede-x86_64.exe"));
+    schermo(&mut t);
+    t.text("i");
+    schermo(&mut t);
+    let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+    let fa = |t: &mut T, x: i32, y: i32| {
+        clic(t, (f.x + x, f.y + y), false);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    let (generali, avanzate, spunta, testo) = ((48, 64), (126, 64), (36, 111), (130, 145));
+    let (ok, applica) = ((101, 279), (290, 279));
+    assert_eq!(titoli(&mut t), ["davanti1 ", "Impostazioni"]);
+    // Applica è spento finché non cambia niente.
+    assert_eq!(fa(&mut t, applica.0, applica.1), "davanti1 ");
+    fa(&mut t, spunta.0, spunta.1);
+    assert_eq!(fa(&mut t, applica.0, applica.1), "davanti1 lascia1 applica1 ");
+    assert_eq!(fa(&mut t, avanzate.0, avanzate.1), "davanti1 lascia1 applica1 lascia1 davanti2 ");
+    fa(&mut t, testo.0, testo.1);
+    for _ in 0..8 {
+        t.0.key(Key::Backspace, Mods::NONE);
+    }
+    t.text("no");
+    schermo(&mut t);
+    assert_eq!(fa(&mut t, generali.0, generali.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 ");
+    assert_eq!(fa(&mut t, ok.0, ok.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 lascia2 ");
+    fa(&mut t, testo.0, testo.1);
+    t.text("!");
+    assert_eq!(fa(&mut t, ok.0, ok.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 lascia2 lascia2 applica1 applica2 = 1");
+    assert_eq!(titoli(&mut t).len(), 1);
+    // Cancellare per sempre si chiede, e Invio da solo dice di no.
+    t.text("f");
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t).len(), 2);
+    t.0.key(Key::Tab, Mods::NONE);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["01 01 0000"]);
 }
 
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
