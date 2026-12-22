@@ -169,7 +169,7 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
-    crate::smp::restart();
+    crate::smp::sync_simd(crate::smp::restart());
     true
 }
 

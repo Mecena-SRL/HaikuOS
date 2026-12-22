@@ -23,7 +23,14 @@ pub enum Misura {
     Riga,
     /// Una riga sola (schermo bloccato, schermi bassi): senza tempo, o col filo in cima (`filo`).
     Corta { filo: bool },
+    /// Sopra un video: tempo e tasti a 10 punti dai bordi; il volume si allarga sul posto (0..=1024).
+    Sopra(i32),
+    /// Il foglio di un brano (anteprima rapida): copertina grande, tempo, titolo e tre tasti.
+    Scheda,
 }
+
+/// La `Scheda` attorno alla copertina: quanto è più larga e più alta (testa 40, tempo, titolo e tasti).
+pub const SCHEDA: (i32, i32) = (56, 188);
 
 impl Misura {
     /// La misura per un foglio largo `w` in una finestra alta `h`.
@@ -39,7 +46,7 @@ impl Misura {
         match self {
             Misura::Barra => 76,
             Misura::Riga => ALTA_RIGA + 16,
-            Misura::Corta { .. } => 60,
+            _ => 60,
         }
     }
 }
@@ -59,6 +66,7 @@ pub enum Tasto {
     Tempo,
     Muto,
     Volume,
+    Pieno,
 }
 
 impl Tasto {
@@ -73,6 +81,7 @@ impl Tasto {
             Tasto::Prec => ("Brano precedente", "Ctrl ←"),
             Tasto::Succ => ("Brano successivo", "Ctrl →"),
             Tasto::Suona => (if m.playing { "Pausa" } else { "Riproduci" }, "Spazio"),
+            Tasto::Pieno => ("Schermo intero", "F"),
             Tasto::Muto => (if m.volume > 0 { "Muto" } else { "Riattiva il suono" }, "M"),
         };
         if k.is_empty() { tr(t).into() } else { format!("{} · {}", tr(t), tr(k)) }
@@ -120,6 +129,26 @@ pub fn zone(k: Misura, r: Rect, m: &Media, th: &Theme) -> Vec<(Rect, Tasto)> {
             v.push((Rect::new(r.r() - 21, y, 22, 22), Tasto::Ripeti));
             v.push((Rect::new(r.x + 28 + cifre + 14, y, r.w - 56 - 2 * cifre - 28, 22), Tasto::Tempo));
         }
+        Misura::Sopra(e) => {
+            let (cy, d) = (r.b() - 28, r.r() - 42);
+            v.push((Rect::new(r.x + 10, r.b() - 69, r.w - 20, 22), Tasto::Tempo));
+            v.push((Rect::new(r.x + 10, cy - 18, 36, 36), Tasto::Suona));
+            v.push((Rect::new(d + 4, cy - 14, 28, 28), Tasto::Pieno));
+            let x = d - 28 - 124 * e / 1024;
+            v.push((Rect::new(x, cy - 14, 28, 28), Tasto::Muto));
+            if e == 1024 {
+                v.push((Rect::new(x + 36, cy - 14, 72, 28), Tasto::Volume));
+            }
+        }
+        Misura::Scheda => {
+            let c = r.w - SCHEDA.0;
+            let q = Rect::new(r.x + SCHEDA.0 / 2, r.y + 40, c, c);
+            v.push((q, Tasto::Brano));
+            v.push((Rect::new(q.x, q.b() + 9, q.w, 22), Tasto::Tempo));
+            for (dx, d, t) in [(-48, 28, Tasto::Prec), (0, 36, Tasto::Suona), (48, 28, Tasto::Succ)] {
+                v.push((Rect::new(r.cx() + dx - d / 2, r.b() - 46 - d / 2, d, d), t));
+            }
+        }
         Misura::Corta { filo } => {
             v.push((Rect::new(r.x, r.cy() - 20, r.w - 110, 40), Tasto::Brano));
             tasti(r.r() - 100, r.cy(), &mut v);
@@ -140,6 +169,18 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
         let foc = fuoco == Some(t);
         let hot = q.contains(m.0, m.1);
         let (sy, acceso) = match t {
+            Tasto::Brano if k == Misura::Scheda => {
+                p.shadow(q, 10, 20, 4, rgba(0, 90));
+                cop(p, ic, q);
+                // Il titolo sta fra i due tempi, subito sotto la linea; l'autore sotto.
+                let mut riga = |cy: i32, fs: i32, t: &str, c: Color, k: Weight, max: i32| {
+                    let w = p.text_w_ex(fs, t, crate::text::Face::Ui, k).min(max);
+                    p.text_fit(q.cx() - w / 2, q.b() + cy - fs * 5 / 8, fs, t, c, max, k);
+                };
+                riga(43, th.fs + 2, &s.title, th.text, Weight::Bold, q.w - 88);
+                riga(63, th.fs, &s.artist, th.text2, Weight::Regular, q.w);
+                continue;
+            }
             Tasto::Brano => {
                 cop(p, ic, Rect::new(q.x, q.y, 40, 40));
                 let x = q.x + 50;
@@ -157,10 +198,27 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
                     continue;
                 }
                 let (a, b) = (mmss(s.pos), mmss(s.dur));
-                let y = q.y + (q.h - th.fs_small * 5 / 4) / 2;
-                let w = p.text_w(th.fs_small, &a);
-                p.text(q.x - 14 - w, y, th.fs_small, &a, th.text2);
-                p.text(q.r() + 14, y, th.fs_small, &b, th.text2);
+                let (y, fs) = (q.y + (q.h - th.fs_small * 5 / 4) / 2, th.fs_small);
+                match k {
+                    // Accanto a Riproduci, una cosa sola.
+                    Misura::Sopra(_) => {
+                        let (x, y) = (q.x + 44, r.b() - 28 - th.fs * 5 / 8);
+                        let x = x + p.text(x, y, th.fs, &format!("{a} / {b}"), th.text) + 10;
+                        // Il volume aperto (da 152 a 42 dal bordo) vuole il suo posto.
+                        p.text_fit(x, y, th.fs, &s.title, th.text, (r.r() - 206 - x).max(0), Weight::Regular);
+                    }
+                    // Sotto, ai due capi.
+                    Misura::Scheda => {
+                        let w = p.text_w(fs, &b);
+                        p.text(q.x, y + 23, fs, &a, th.text2);
+                        p.text(q.r() - w, y + 23, fs, &b, th.text2);
+                    }
+                    _ => {
+                        let w = p.text_w(fs, &a);
+                        p.text(q.x - 14 - w, y, fs, &a, th.text2);
+                        p.text(q.r() + 14, y, fs, &b, th.text2);
+                    }
+                }
                 ui::slider_foc(p, q, v, foc, th);
                 continue;
             }
@@ -168,7 +226,8 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
                 ui::slider_foc(p, q, s.volume, foc, th);
                 let n = format!("{}%", s.volume.clamp(0, 1000) / 10);
                 let w = p.text_w(th.fs_small, &n);
-                p.text(r.r() - w, q.y + (q.h - th.fs_small * 5 / 4) / 2, th.fs_small, &n, th.text2);
+                let x = if let Misura::Sopra(_) = k { r.r() - 52 } else { r.r() };
+                p.text(x - w, q.y + (q.h - th.fs_small * 5 / 4) / 2, th.fs_small, &n, th.text2);
                 continue;
             }
             Tasto::Suona => {
@@ -180,7 +239,14 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
                 draw_sym(p, ic, if s.playing { Sym::Pause } else { Sym::Play }, q.centered(20, 20), th.on(th.accent));
                 continue;
             }
-            Tasto::Muto => (ui::segno_volume(s.volume), false),
+            Tasto::Muto => {
+                // La capsula che si allarga verso sinistra, ferma a destra.
+                if let Misura::Sopra(1..) = k {
+                    p.rrect(Rect::new(q.x, q.y, r.r() - 42 - q.x, q.h), 14, th.hover);
+                }
+                (ui::segno_volume(s.volume), false)
+            }
+            Tasto::Pieno => (Sym::Fullscreen, false),
             Tasto::Casuale => (Sym::Shuffle, s.casuale),
             Tasto::Ripeti => (Sym::Repeat, s.ripeti),
             Tasto::Prec => (Sym::Prev, false),
@@ -192,8 +258,9 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
         if foc {
             p.stroke(q, q.w / 2, 2, th.accent);
         }
+        let sopra = matches!(k, Misura::Sopra(_));
         let g = if matches!(t, Tasto::Prec | Tasto::Succ) { 18 } else { 16 };
-        draw_sym(p, ic, sy, q.centered(g, g), if acceso { th.accent } else if matches!(t, Tasto::Muto | Tasto::Casuale | Tasto::Ripeti) { th.text2 } else { th.text });
+        draw_sym(p, ic, sy, q.centered(g, g), if acceso { th.accent } else if !sopra && matches!(t, Tasto::Muto | Tasto::Casuale | Tasto::Ripeti) { th.text2 } else { th.text });
     }
     v
 }
@@ -211,6 +278,97 @@ pub fn premi(m: &mut Media, t: Tasto, q: Rect, x: i32) -> bool {
         _ => m.cmd = match t { Tasto::Suona => 1, Tasto::Succ => 2, Tasto::Prec => 3, Tasto::Casuale => 4, Tasto::Ripeti => 5, _ => return false },
     }
     matches!(t, Tasto::Tempo | Tasto::Volume)
+}
+
+/// I tasti sopra un video: ci sono quando il puntatore si muove o il video è fermo, e se ne vanno dopo
+/// 2 s. Il volume si apre passandoci sopra. Lo usano l'anteprima rapida e Musica.
+#[derive(Default)]
+pub struct Velo {
+    zone: Vec<(Rect, Tasto)>,
+    preso: Option<(Rect, Tasto)>,
+    m: (i32, i32),
+    mosso: u32,
+    cart: Option<(Rect, String)>,
+    /// Il volume aperto, e da quando.
+    vol: (bool, u32),
+}
+
+impl Velo {
+    /// Li fa vedere da adesso.
+    pub fn mostra(&mut self, now: u32) {
+        self.mosso = now;
+    }
+    /// Vero mentre i tasti vanno o vengono, o il volume si apre.
+    pub fn muove(&self, suona: bool, now: u32) -> bool {
+        now.wrapping_sub(self.vol.1) < 300 || suona && now.wrapping_sub(self.mosso) < 2300
+    }
+    /// Quanto si vedono i tasti, 0..=255.
+    pub fn luce(&self, suona: bool, now: u32) -> i32 {
+        let t = now.wrapping_sub(self.mosso) as i32;
+        if !suona || self.preso.is_some() || t < 2000 { 255 } else { 255 - (t - 2000).min(200) * 255 / 200 }
+    }
+    /// Disegna i pezzi della misura `k` in `r`; con `Sopra` anche il velo sfumato in fondo (`th`: `sul_buio`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, p: &mut Painter, ic: &mut Icons, k: Misura, (r, rad): (Rect, i32), s: &Media, cop: &mut dyn FnMut(&mut Painter, &mut Icons, Rect), m: (i32, i32), now: u32, th: &Theme) {
+        if m != self.m {
+            self.m = m;
+            if r.contains(m.0, m.1) {
+                self.mosso = now;
+            }
+        }
+        let Misura::Sopra(_) = k else {
+            self.zone = draw(p, ic, k, r, s, cop, m, None, th);
+            self.cart = cart(&self.zone, s, m);
+            return;
+        };
+        let luce = self.luce(s.playing, now);
+        let capsula = |q: Rect| Rect::new(q.x, q.y, r.r() - 42 - q.x, q.h).contains(m.0, m.1);
+        let sul_volume = self.zone.iter().any(|(q, t)| *t == Tasto::Muto && capsula(*q)) || matches!(self.preso, Some((_, Tasto::Volume)));
+        if sul_volume != self.vol.0 {
+            self.vol = (sul_volume, now);
+        }
+        let e = crate::desk::ease((now.wrapping_sub(self.vol.1).min(200) * 1024 / 200) as i32, false);
+        let old = p.opacity;
+        p.opacity = old * luce as u32 / 255;
+        let v = 120.min(r.h);
+        p.rrect_grad(Rect::new(r.x, r.b() - v, r.w, v), rad, rgba(0, 0), rgba(0, 200));
+        if luce > 0 {
+            self.zone = draw(p, ic, Misura::Sopra(if self.vol.0 { e } else { 1024 - e }), r, s, cop, m, None, th);
+        } else {
+            self.zone.clear();
+        }
+        self.cart = cart(&self.zone, s, m);
+        p.opacity = old;
+    }
+    /// Il pezzo premuto in (x, y), coi comandi già dati a `m`.
+    pub fn down(&mut self, m: &mut Media, x: i32, y: i32) -> Option<Tasto> {
+        let &(q, t) = self.zone.iter().rev().find(|(r, _)| r.contains(x, y))?;
+        if premi(m, t, q, x) {
+            self.preso = Some((q, t));
+        }
+        Some(t)
+    }
+    /// Trascinando il tempo o il volume: vero se il player ha il dito.
+    pub fn drag(&mut self, m: &mut Media, x: i32) -> bool {
+        self.preso.map(|(q, t)| premi(m, t, q, x)).is_some()
+    }
+    pub fn up(&mut self) {
+        self.preso = None;
+    }
+    pub fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.cart.clone().filter(|c| c.0.contains(x, y))
+    }
+}
+
+/// Il cartellino del pezzo sotto il puntatore; copertina e titolo si leggono da sé, il volume ha il numero.
+fn cart(zone: &[(Rect, Tasto)], s: &Media, m: (i32, i32)) -> Option<(Rect, String)> {
+    zone.iter().find(|(q, t)| !matches!(t, Tasto::Brano | Tasto::Volume) && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(s)))
+}
+
+/// I colori per scrivere sopra un'immagine scura: bianco, e la luce del tema.
+pub fn sul_buio(th: &Theme) -> Theme {
+    let b = rgb(0xFFFFFF);
+    Theme { text: b, text2: fade(b, 200), text3: fade(b, 170), window: b, field: fade(b, 60), sep: fade(b, 0), hover: fade(b, 40), ..*th }
 }
 
 impl Media {
@@ -245,7 +403,7 @@ impl Striscia {
         let q = bar.inset_xy(12, if misura == Misura::Barra { 8 } else { (bar.h - ALTA_RIGA).max(0) / 2 });
         let (fs, thumbs, t) = (&*cx.fs, &mut *cx.thumbs, cx.media.track);
         self.zone = draw(p, cx.icons, misura, q, cx.media, &mut |p, ic, a| crate::desk::copertina(p, ic, fs, thumbs, t, a), m, None, &th);
-        self.cart = self.zone.iter().find(|(q, t)| *t != Tasto::Brano && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(cx.media)));
+        self.cart = cart(&self.zone, cx.media, m);
     }
     /// Clic: vero se era nel player.
     pub fn down(&mut self, m: &mut Media, x: i32, y: i32) -> bool {

@@ -68,7 +68,6 @@ USO = {
  'cielo-sole': "Bagliore del cielo in alto: il sole di giorno, l'ultima luce di sera, la luna di notte. Solo sfondo.",
  'alone': "Colore dell'alone sotto fogli, menu e biglietti: l'ombra presa dall'ora di giorno, nera di sera.",
  'accento-testo': "Testo color luce: occhielli, orari, collegamenti, linguetta scelta. Almeno 5,5:1 sulle carte di giorno, 4,5:1 di sera.",
- 'accento-inverso': "Il verbo color luce sul biglietto rovesciato («Annulla» sull'inchiostro).",
  'su-pigmento': "Segno sopra le tessere piene: bianco di giorno, quasi nero di sera.",
 }
 for k in PIGMENTI: USO['pigmento-' + k] = "Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «%s». Mai per testo o controlli." % k
@@ -119,7 +118,6 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
         t['su-accento-' + k] = max([ink, carta, (255, 255, 255)], key=lambda c: cr(c, a))
     acc, soglia = t['accento-luce'], 7.0 if alto else 4.6 if scuro else 5.5
     t['accento-testo'] = acc if min(cr(acc, g) for g in G) >= soglia else cerca(acc, (255, 255, 255) if scuro else ink, G, soglia)
-    t['accento-inverso'] = cerca(acc, (0, 0, 0) if scuro else (255, 255, 255), [ink], 7.0)
     t['cielo-alto'], t['cielo-basso'], t['cielo-sole'], t['alone'] = hx(c1), hx(c2), hx(sole), hx(halo)
     for k, (c, h, g, su) in COMANDI.items():
         t['comando-' + k], t['comando-%s-passa' % k], t['comando-%s-premuto' % k], t['su-comando-' + k] = hx(c), hx(h), hx(g), hx(su)
@@ -142,7 +140,6 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
         prova('accento-' + k, 'carta', 3, 'controllo'); prova('su-accento-' + k, 'accento-' + k, 4.5, "testo sull'accento")
     prova('accento-luce', 'carta-incavo', 3, 'anello del fuoco')
     for bg in ('carta', 'carta-incavo', 'carta-viva'): prova('accento-testo', bg, testo, 'testo color luce')
-    prova('accento-inverso', 'inchiostro', 4.5, 'verbo sul biglietto rovesciato')
     for k in PIGMENTI: prova('su-pigmento', 'pigmento-' + k, 3, 'segno sulla tessera')
     for bg in ('cielo-alto', 'cielo-basso'): prova('inchiostro', bg, 4.5, "ora grande sul cielo")
     for k in COMANDI: prova('su-comando-' + k, 'comando-' + k, 3, 'segno sul cerchio')

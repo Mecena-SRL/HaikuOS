@@ -1,11 +1,13 @@
 //! Installa: la scheda di un'app `.hpk` (docs/package-format.md §5). Una pagina sola, come il disco di
 //! un'app sul Mac: l'icona si trascina su Applicazioni (o si preme Installa), oppure si apre
-//! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`.
+//! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
+//! di un programma Linux: lui e i `.deb` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
+use crate::officina::{Officina, Stato};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -17,6 +19,9 @@ use haiku_caps::Caps;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
+    /// Il nome del programma Linux da cercare.
+    Cerca,
+    Lavora,
     Scheda,
     Fatto,
     Errore,
@@ -37,7 +42,11 @@ pub struct Installer {
     /// Permessi chiesti oltre a schermo e tastiera, e quelli che l'utente accende.
     asks: u32,
     pub allow: u32,
-    pub msg: &'static str,
+    pub msg: String,
+    /// Un programma Linux: cosa cercare, se si è appena deciso, e chi lo prepara.
+    parti: bool,
+    officina: Option<Officina>,
+    pub nome: ui::TextField,
     /// Il pacchetto scaricato è già nel Cestino.
     buttato: bool,
     /// Quando è comparsa la schermata: i pulsanti si armano dopo `ARM_MS` (niente clic per sbaglio).
@@ -62,6 +71,7 @@ const INSTALLA: u16 = 1;
 const APRI: u16 = 2;
 const BUTTA: u16 = 3;
 const MOSTRA: u16 = 4;
+const CERCA: u16 = 5;
 const PERMESSO: u16 = 100;
 
 fn sym_of(bit: u32) -> Sym {
@@ -84,10 +94,15 @@ impl Installer {
             Kind::Office(b) => Some(b.clone()),
             _ => None,
         });
+        let deb = file.is_some_and(|f| estensione(&fs.node(f).name) == "deb");
+        let step = if deb { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step: Step::Scheda, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: "", buttato: false,
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: deb, officina: None, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
+        if step != Step::Scheda {
+            return s;
+        }
         match pacchetti::verifica(&s.bytes).and_then(|a| file.map_or(Ok(()), |f| pacchetti::est_ok(&fs.node(f).name, &a)).map(|_| a)) {
             Ok(a) => {
                 s.asks = a.caps & !Caps::FREE.bits();
@@ -96,7 +111,7 @@ impl Installer {
                     match pacchetti::aggiorna_ok(&old, &a) {
                         Ok(()) => s.prima = Some(old.versione()),
                         Err(_) if old.dev == a.dev => s.gia = pacchetti::di(fs, f),
-                        Err(e) => (s.step, s.msg) = (Step::Errore, e),
+                        Err(e) => (s.step, s.msg) = (Step::Errore, e.into()),
                     }
                     // I permessi già concessi restano accesi.
                     s.allow = crate::perms::get(&a.id).1 & s.asks;
@@ -104,7 +119,7 @@ impl Installer {
                 s.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
                 s.app = Some(a);
             }
-            Err(e) => (s.step, s.msg) = (Step::Errore, e),
+            Err(e) => (s.step, s.msg) = (Step::Errore, e.into()),
         }
         s
     }
@@ -116,6 +131,11 @@ impl Installer {
 
     /// Installa davvero (il pacchetto si verifica di nuovo) e salva i permessi scelti.
     pub fn run(&mut self, fs: &mut Fs, now: u32) {
+        if let Some(o) = &mut self.officina {
+            o.vai();
+            self.step = Step::Lavora;
+            return;
+        }
         match pacchetti::installa(fs, &self.bytes, now) {
             Ok(_) => {
                 if let Some(a) = self.app.as_ref().filter(|_| self.asks != 0) {
@@ -123,8 +143,38 @@ impl Installer {
                 }
                 (self.step, self.shown, self.armed) = (Step::Fatto, None, false);
             }
-            Err(e) => (self.step, self.msg) = (Step::Errore, e),
+            Err(e) => (self.step, self.msg) = (Step::Errore, e.into()),
         }
+    }
+
+    /// L'officina va avanti. Vero se c'è qualcosa di nuovo.
+    fn prepara(&mut self, cx: &mut Ctx) -> bool {
+        if core::mem::take(&mut self.parti) {
+            let deb = self.file.map(|_| core::mem::take(&mut self.bytes));
+            match Officina::nuova(cx.fs, self.nome.text.trim(), deb) {
+                Ok(o) => self.officina = Some(o),
+                Err(e) => self.fermo(e),
+            }
+            return true;
+        }
+        let Some(o) = &mut self.officina else { return false };
+        let new = o.step(cx.fs, 10_000_000, cx.now_min);
+        match o.stato.clone() {
+            Stato::Chiede if self.step == Step::Lavora => (self.step, self.shown, self.armed) = (Step::Scheda, None, false),
+            Stato::Fatta(n) => {
+                (self.n, self.app, self.officina) = (n, pacchetti::app(n), None);
+                (self.step, self.shown, self.armed) = (Step::Fatto, None, false);
+            }
+            Stato::Errore(e) => self.fermo(e),
+            _ => {}
+        }
+        new
+    }
+
+    /// Non si può: un nome si può riscrivere, un file no.
+    fn fermo(&mut self, e: String) {
+        self.officina = None;
+        (self.step, self.msg) = (if self.file.is_some() { Step::Errore } else { Step::Cerca }, e);
     }
 
     fn press(&mut self, cx: &mut Ctx, id: u16) {
@@ -134,6 +184,7 @@ impl Installer {
         }
         match (self.step, id) {
             (_, CHIUDI) => cx.reqs.push(Req::CloseMe),
+            (Step::Cerca, CERCA) if !self.nome.text.trim().is_empty() => (self.step, self.parti, self.msg) = (Step::Lavora, true, String::new()),
             (Step::Scheda, INSTALLA) if self.gia.is_some() => {
                 cx.reqs.extend([Req::CloseMe, Req::Launch(AppKind::Pkg(self.gia.unwrap_or(0)))]);
             }
@@ -141,7 +192,7 @@ impl Installer {
             (Step::Scheda, INSTALLA) if cx.has_password || !cx.user.1 => cx.reqs.push(Req::Unlock(AppKind::Installer)),
             (Step::Scheda, INSTALLA) => self.run(cx.fs, cx.now_min),
             // Senza installare: sempre nella sandbox, coi soli permessi accesi qui, finché resta aperta.
-            (Step::Scheda, APRI) => {
+            (Step::Scheda, APRI) if self.officina.is_none() => {
                 if let (Some(f), Some(a)) = (self.file.filter(|&f| cx.fs.exists(f)), self.app.clone()) {
                     if let Some(n) = pacchetti::prova(cx.fs, f, a) {
                         self.scelte(&pacchetti::chiave(n));
@@ -180,10 +231,69 @@ impl Installer {
             let ic = Rect::new(r.x + 12, y + (rh - k) / 2, k, k);
             p.circle(ic.cx(), ic.cy(), k / 2, fade(*c, 40));
             draw_sym(p, cx.icons, *sy, ic.centered(15, 15), *c);
-            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Medium);
+            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Regular);
             p.text_fit(r.x + 50, y + 12 + th.fs, th.fs_small, b, th.text2, r.w - 62, Weight::Regular);
         }
         box_.b()
+    }
+
+    /// Le pagine di un programma Linux: il nome, il lavoro in corso, cosa si sta per installare.
+    fn linux(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, inner: Rect, by: i32) {
+        let (th, tr) = (cx.th, crate::lang::tr);
+        let bh = th.fs + 18;
+        let k = if r.h < 340 { 48 } else { 72 };
+        draw_app(p, cx.icons, AppIcon::Package, Rect::new(r.cx() - k / 2, r.y + 20, k, k));
+        let scheda = self.officina.as_ref().and_then(|o| o.b.scheda.clone());
+        let mut y = r.y + 32 + k;
+        let titolo = match &scheda {
+            Some(s) => s.nome.clone(),
+            None if self.step == Step::Cerca => tr("Un programma Linux").into(),
+            None => self.file.filter(|&f| cx.fs.exists(f)).map_or(self.nome.text.trim(), |f| &cx.fs.node(f).name).into(),
+        };
+        p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
+        y += th.fs_title * 3 / 2 + 6;
+        let righe = |p: &mut Painter, y: i32, t: &str, c: Color| super::dischi::wrap(p, th.fs_small, t, inner.w).iter().take(3).fold(y, |y, l| {
+            p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 4), th.fs_small, l, c, Weight::Regular);
+            y + th.fs_small + 6
+        });
+        let mr = Rect::new(inner.r() - 130, by, 130, bh);
+        match self.step {
+            Step::Cerca => {
+                y = righe(p, y, tr("Arriva da Ubuntu con tutto quello che gli serve, in un file solo. Si toglie portandolo nel Cestino."), th.text2) + 12;
+                self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("Il suo nome: htop, vim, python3"), false, true, th);
+                righe(p, y + bh + 12, tr(&self.msg), th.seal);
+                self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
+            }
+            Step::Lavora => {
+                let (n, t) = self.officina.as_ref().map_or((0, ""), |o| (o.b.percento as i32, o.b.testo.as_str()));
+                let b = Rect::new(inner.x, y + 24, inner.w, 8);
+                p.rrect(b, 4, th.field);
+                p.rrect(Rect::new(b.x, b.y, (b.w * n / 100).max(8), 8), 4, th.accent);
+                p.text_center(Rect::new(inner.x, b.b() + 10, inner.w, th.fs + 4), th.fs_small, t, th.text2, Weight::Regular);
+                self.hits.button(p, th, mr, tr("Annulla"), false, CHIUDI);
+            }
+            _ => {
+                let Some(s) = scheda else { return };
+                y = righe(p, y, &s.cosa, th.text2) + 12;
+                let (di_chi, col) = if self.file.is_some() { ("Il pacchetto viene da te: installalo solo se ti fidi di chi te l'ha dato", th.seal) } else { ("Dall'archivio di Ubuntu, con le firme controllate", th.green) };
+                Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &[
+                    (Sym::User, col, tr(di_chi), &format!("{} {}", tr("Versione"), s.versione)),
+                    (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &s.pesa()),
+                ]);
+                self.bottone(p, th, mr, tr("Installa"));
+                self.hits.button(p, th, Rect::new(mr.x - 142, by, 130, bh), tr("Annulla"), false, CHIUDI);
+            }
+        }
+    }
+
+    /// Il pulsante che installa, spento per una breve pausa.
+    fn bottone(&mut self, p: &mut Painter, th: &crate::theme::Theme, r: Rect, t: &str) {
+        if self.armed {
+            self.hits.button(p, th, r, t, true, INSTALLA);
+        } else {
+            p.rrect(r, r.h / 2, fade(th.accent, 110));
+            p.text_center(r, th.fs, t, rgb(0xFFFFFF), Weight::Bold);
+        }
     }
 
     /// L'app e la cartella Applicazioni, con la freccia in mezzo: si trascina o si preme Installa.
@@ -225,8 +335,8 @@ impl Installer {
         }
         let ly = y + k + 6;
         let nome = self.app.as_ref().map_or("", |a| a.name.as_str());
-        p.text_center(Rect::new(da.x - 30, ly, k + 60, th.fs + 6), th.fs, if fatto { "" } else { nome }, th.text, Weight::Medium);
-        p.text_center(Rect::new(a.x - 30, ly, k + 60, th.fs + 6), th.fs, crate::lang::tr("Applicazioni"), th.text, Weight::Medium);
+        p.text_center(Rect::new(da.x - 30, ly, k + 60, th.fs + 6), th.fs, if fatto { "" } else { nome }, th.text, Weight::Regular);
+        p.text_center(Rect::new(a.x - 30, ly, k + 60, th.fs + 6), th.fs, crate::lang::tr("Applicazioni"), th.text, Weight::Regular);
         ly + th.fs + 16
     }
 }
@@ -236,7 +346,11 @@ impl App for Installer {
         AppKind::Installer
     }
     fn title(&self, _fs: &Fs) -> String {
-        self.app.as_ref().map_or(String::new(), |a| a.name.clone())
+        match &self.app {
+            Some(a) => a.name.clone(),
+            None if self.step != Step::Cerca && !self.nome.text.is_empty() => self.nome.text.clone(),
+            None => self.kind().name().into(),
+        }
     }
     fn size(&self) -> (i32, i32) {
         // Alta quanto serve: una riga per permesso.
@@ -248,7 +362,13 @@ impl App for Installer {
     fn go(&mut self, to: &str) {
         self.confirmed = to == "sblocca" && self.step == Step::Scheda;
     }
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        if self.step == Step::Cerca { alloc::vec![&mut self.nome] } else { Vec::new() }
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if self.prepara(cx) {
+            return true;
+        }
         if core::mem::take(&mut self.confirmed) {
             self.run(cx.fs, cx.now_min);
             return true;
@@ -278,10 +398,15 @@ impl App for Installer {
             draw_sym(p, cx.icons, Sym::Block, Rect::new(r.cx() - 12, cy - 12, 24, 24), rgb(0xFFFFFF));
             let t = self.app.as_ref().map_or(String::from(tr("Questa app non si può aprire")), |a| format!("{} {}", a.name, tr("non si può installare")));
             p.center_ex(Rect::new(r.x + pad, cy + 46, r.w - 2 * pad, th.fs_title * 3 / 2), th.fs_title, &t, th.text, crate::text::Face::Title, Weight::Regular);
-            p.text_center(Rect::new(r.x + pad, cy + 50 + th.fs_title * 3 / 2, r.w - 2 * pad, th.fs + 6), th.fs_small, tr(self.msg), th.text2, Weight::Regular);
-            p.text_center(Rect::new(r.x + pad, cy + 72 + th.fs_title * 3 / 2, r.w - 2 * pad, th.fs + 6), th.fs_small, tr("Non è cambiato niente."), th.text3, Weight::Regular);
+            let righe = super::dischi::wrap(p, th.fs_small, tr(&self.msg), inner.w);
+            for (i, (t, c)) in righe.iter().map(|l| (l.as_str(), th.text2)).chain([(tr("Non è cambiato niente."), th.text3)]).enumerate() {
+                p.text_center(Rect::new(inner.x, cy + 50 + th.fs_title * 3 / 2 + 22 * i as i32, inner.w, th.fs + 6), th.fs_small, t, c, Weight::Regular);
+            }
             self.hits.button(p, th, Rect::new(inner.r() - 130, by, 130, bh), tr("Chiudi"), true, CHIUDI);
             return;
+        }
+        if self.step != Step::Fatto && (self.step != Step::Scheda || self.officina.is_some()) {
+            return self.linux(cx, p, r, inner, by);
         }
         let Some(a) = self.app.clone() else { return };
         let mut y = self.scena(cx, p, r, k);
@@ -291,8 +416,9 @@ impl App for Installer {
             y += 18;
             p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &format!("{} {}", a.name, tr("è in Applicazioni")), th.text, crate::text::Face::Title, Weight::Regular);
             y += th.fs_title * 3 / 2 + 6;
-            for t in ["La trovi anche nell'Indice e in Cerca.", "Per disinstallarla portala nel Cestino."] {
-                p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 6), th.fs_small, tr(t), th.text2, Weight::Regular);
+            let cmd = if a.commands.is_empty() { String::new() } else { format!("{} {}", tr("Nel Terminale si avvia con:"), a.commands.iter().take(4).map(|c| c.rsplit('/').next().unwrap_or("")).collect::<Vec<_>>().join(", ")) };
+            for t in [tr("La trovi anche nell'Indice e in Cerca."), &cmd, tr("Per disinstallarla portala nel Cestino.")].into_iter().filter(|t| !t.is_empty()) {
+                p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 6), th.fs_small, t, th.text2, Weight::Regular);
                 y += th.fs_small + 8;
             }
             y += 10;
@@ -303,7 +429,7 @@ impl App for Installer {
                 let b = Rect::new(r.cx() - w / 2, y, w, th.fs_small + 14);
                 let c = if self.buttato { th.text3 } else { th.accent };
                 draw_sym(p, cx.icons, if self.buttato { Sym::Check } else { Sym::Trash }, Rect::new(b.x + 6, b.cy() - 7, 14, 14), c);
-                p.text_fit(b.x + 26, b.y + 6, th.fs_small, t, c, w, Weight::Medium);
+                p.text_fit(b.x + 26, b.y + 6, th.fs_small, t, c, w, Weight::Regular);
                 if !self.buttato {
                     self.hits.area(b, BUTTA);
                 }
@@ -332,7 +458,7 @@ impl App for Installer {
         y = Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &rows) + 14;
         if self.asks != 0 {
             let t = tr("Chiede di (tutto parte spento):");
-            p.text_fit(inner.x + 2, y, th.fs_small, t, if self.asks & DELICATI != 0 { th.text } else { th.text2 }, inner.w, Weight::Medium);
+            p.text_fit(inner.x + 2, y, th.fs_small, t, if self.asks & DELICATI != 0 { th.text } else { th.text2 }, inner.w, Weight::Regular);
             y += th.fs_small + 8;
             let n = self.asks.count_ones() as i32;
             // Se lo spazio è poco le righe si stringono, non spariscono.
@@ -354,25 +480,21 @@ impl App for Installer {
         // In fondo: a destra Installa, a sinistra Apri senza installare; armati dopo una breve pausa.
         let main = tr(if self.gia.is_some() { "Apri" } else if self.prima.is_some() { "Aggiorna" } else { "Installa" });
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
-        if self.armed {
-            self.hits.button(p, th, mr, main, true, INSTALLA);
-        } else {
-            p.rrect(mr, bh / 2, fade(th.accent, 110));
-            p.text_center(mr, th.fs, main, rgb(0xFFFFFF), Weight::Bold);
-        }
+        self.bottone(p, th, mr, main);
         if self.gia.is_none() {
             let w = (inner.w - 142).min(210);
             self.hits.button(p, th, Rect::new(mr.x - 12 - w, by, w, bh), tr("Apri senza installare"), false, APRI);
         }
     }
     /// Invio = pulsante principale (se armato), Esc = Chiudi.
-    fn key(&mut self, cx: &mut Ctx, k: crate::input::Key, _m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: crate::input::Key, m: Mods) -> bool {
         use crate::input::Key;
         let id = match (k, self.step) {
+            (Key::Enter, Step::Cerca) => CERCA,
             (Key::Enter, Step::Scheda) => INSTALLA,
             (Key::Enter, Step::Fatto) => APRI,
             (Key::Enter, Step::Errore) | (Key::Esc, _) => CHIUDI,
-            _ => return false,
+            _ => return self.step == Step::Cerca && self.nome.key(k, m),
         };
         self.press(cx, id);
         true

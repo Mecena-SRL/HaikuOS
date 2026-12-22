@@ -180,7 +180,7 @@ fn segments(v: &View, rows: &[Row], w: i32) -> Vec<(i32, i32)> {
 }
 
 /// Righe di testo a capo, ognuna non più larga di `w`.
-fn wrap(p: &mut Painter, size: i32, s: &str, w: i32) -> Vec<String> {
+pub(super) fn wrap(p: &mut Painter, size: i32, s: &str, w: i32) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in s.split_whitespace() {
@@ -466,7 +466,7 @@ impl Dischi {
         draw_sym(p, cx.icons, row.3, t.inset(k / 5), rgb(0xFFFFFF));
         let x = t.r() + 10;
         let w = r.r() - x - if pill { 8 } else { 28 };
-        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Medium);
+        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Regular);
         let sub = if sel && pill { fg } else if row.4 { th.red } else { th.text2 };
         raw(p, x, r.y + 8 + th.fs * 5 / 4, th.fs_small, &row.1, sub, w, Weight::Regular);
         if !pill {
@@ -528,16 +528,10 @@ impl Dischi {
     /// Pulsante di una riga di comandi: `on` falso lo spegne (nessun clic). Ritorna dove finisce.
     #[allow(clippy::too_many_arguments)]
     fn button(&mut self, p: &mut Painter, th: &Theme, x: i32, y: i32, label: &str, on: bool, red: bool, id: u16) -> Rect {
-        let w = p.text_w(th.fs, label) + 24;
-        let r = Rect::new(x, y, w, th.row_h);
+        let r = Rect::new(x, y, p.text_w(th.fs, label) + 28, th.row_h);
+        ui::tasto(p, r, label, if !on { ui::Peso::Spento } else if red { ui::Peso::Grave } else { ui::Peso::Normale }, false, th);
         if on {
-            p.rrect(r, 6, th.control);
-            p.stroke(r, 6, 1, th.sep);
-            p.text_center(r, th.fs, label, if red { th.red } else { th.text }, Weight::Regular);
             self.hits.area(r, id);
-        } else {
-            p.rrect(r, 6, th.control);
-            p.text_center(r, th.fs, label, th.text3, Weight::Regular);
         }
         r
     }
@@ -546,7 +540,7 @@ impl Dischi {
     fn buttons(&mut self, p: &mut Painter, th: &Theme, area: Rect, mut y: i32, items: &[(&str, bool, bool, u16)]) -> i32 {
         let mut x = area.x;
         for &(label, on, red, id) in items {
-            let w = p.text_w(th.fs, label) + 24;
+            let w = p.text_w(th.fs, label) + 28;
             if x > area.x && x + w > area.r() {
                 x = area.x;
                 y += th.row_h + 8;
@@ -585,7 +579,7 @@ impl Dischi {
         if !self.wide {
             let b = Rect::new(area.x - 4, y, 120, th.row_h);
             draw_sym(p, cx.icons, Sym::Back, Rect::new(b.x, b.y + (b.h - 16) / 2, 16, 16), th.accent);
-            p.text_m(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
+            p.text(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
             self.hits.area(b, BACK);
             y += th.row_h + 8;
         }
@@ -659,7 +653,7 @@ impl Dischi {
                 p.stroke(seg.inset(-1), 7, 2, th.accent);
             }
             if seg.w > th.fs * 4 {
-                raw(p, seg.x + 8, seg.y + 6, th.fs_small, &inf.name, ink, seg.w - 14, Weight::Medium);
+                raw(p, seg.x + 8, seg.y + 6, th.fs_small, &inf.name, ink, seg.w - 14, Weight::Regular);
                 raw(p, seg.x + 8, seg.y + 8 + th.fs_small * 5 / 4, th.fs_small, &human(inf.bytes), ink, seg.w - 14, Weight::Regular);
             }
             self.hits.area(seg, ROW + i as u16);
@@ -697,12 +691,12 @@ impl Dischi {
                 let used = inf.used.map(human).unwrap_or_else(|| "—".into());
                 let fsn = inf.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into());
                 if narrow {
-                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Medium);
+                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Regular);
                     let l = format!("{} · {} · {}", fsn, human(inf.bytes), used);
                     raw(p, x, rr.y + 7 + th.fs * 5 / 4, th.fs_small, &l, sub, rr.r() - x - 8, Weight::Regular);
                 } else {
                     let tx = ty(rr, th.fs);
-                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Medium);
+                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Regular);
                     if changed(r) {
                         let w = p.text_w(th.fs, &inf.name).min(cw - 52);
                         dot(p, x + w + 10, rr.cy(), if on { fg } else { th.accent });
@@ -824,7 +818,7 @@ impl Dischi {
         if !self.wide {
             let b = Rect::new(area.x - 4, y, 120, th.row_h);
             draw_sym(p, cx.icons, Sym::Back, Rect::new(b.x, b.y + (b.h - 16) / 2, 16, 16), th.accent);
-            p.text_m(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
+            p.text(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
             self.hits.area(b, BACK);
             y += th.row_h + 8;
         }
@@ -898,7 +892,7 @@ impl Dischi {
             let warn = v.protection.tolerates() == 0;
             let tx = ty(rr, th.fs);
             let sw = (rr.w * 34 / 100).max(60);
-            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Medium);
+            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Regular);
             let pc = if on { fg } else if warn { th.red } else { th.text2 };
             if rr.w >= 400 {
                 raw(p, rr.x + 12 + sw, tx, th.fs, &nm(&v.protection.name()), pc, rr.w * 28 / 100, Weight::Regular);
@@ -1027,7 +1021,7 @@ impl Dischi {
     /// Su uno schermo basso (PSP) i pulsanti salgono in cima, come nei fogli dei telefoni.
     fn sheet(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
-        p.fill(r, rgba(0, if th.dark { 120 } else { 70 }));
+        p.fill(r, ui::velo(&th));
         self.hits.clear();
         self.slider = None;
         let top = r.h < 340;
@@ -1037,11 +1031,13 @@ impl Dischi {
         let (rh, gap) = (th.row_h + if top { 2 } else { 6 }, if top { 4 } else { 6 });
         let (head, foot) = if top { (th.row_h + 16, 8) } else { (th.fs * 2 + 22, th.row_h + 22) };
         let lh = th.fs_small * 3 / 2;
-        let size_h = th.fs * 2 + if top { 10 } else { 24 };
+        let size_h = th.fs * 2 + if top { 10 } else { 34 };
+        let sopra = if top { 0 } else { lh + 2 };
         let height = |l: &Ln, n: usize| match l {
             Ln::Note(..) | Ln::List(_) => n as i32 * lh + 10,
             Ln::Size(..) => size_h,
-            _ => rh + gap,
+            // La parola sopra la sua riga; sugli schermi bassi accanto.
+            _ => rh + gap + sopra,
         };
         let mut body: Vec<(Ln, Vec<String>)> = lines
             .into_iter()
@@ -1126,7 +1122,7 @@ impl Dischi {
                     p.text(sr.x + 18, y, th.fs, say("Dimensione", "Size"), th.text);
                     let v = human(cur * SECTOR);
                     let vw = p.text_w(th.fs, &v);
-                    p.text_m(sr.r() - 18 - vw, y, th.fs, &v, th.text);
+                    p.text(sr.r() - 18 - vw, y, th.fs, &v, th.text);
                     let s = Rect::new(sr.x + 18, y + th.fs * 3 / 2, inner, 20);
                     ui::slider(p, s, (cur * 1000 / (*max).max(1)) as i32, &th);
                     if f {
@@ -1140,33 +1136,21 @@ impl Dischi {
                     self.hits.area(s.inset_xy(-8, -6), D_SIZE);
                     y += size_h;
                 }
-                Ln::Pick(label, value, id) => {
-                    let row = Rect::new(sr.x + 18, y, inner, rh);
-                    p.text_fit(row.x, ty(row, th.fs), th.fs, label, th.text2, inner / 3, Weight::Regular);
-                    let b = Rect::new(row.x + inner / 3, row.y, inner * 2 / 3, rh);
-                    p.rrect(b, 6, th.control);
-                    p.stroke(b, 6, if f { 2 } else { 1 }, if f { th.accent } else { th.sep });
-                    raw(p, b.x + 10, ty(b, th.fs), th.fs, value, th.text, b.w - 40, Weight::Regular);
-                    draw_sym(p, cx.icons, Sym::ChevronDown, Rect::new(b.r() - 26, b.cy() - 8, 16, 16), th.text3);
-                    self.hits.area(b, *id);
-                    y += rh + gap;
-                }
-                Ln::Field(label, value, secret, id) => {
-                    let row = Rect::new(sr.x + 18, y, inner, rh);
-                    p.text_fit(row.x, ty(row, th.fs), th.fs, label, th.text2, inner / 3, Weight::Regular);
-                    let b = Rect::new(row.x + inner / 3, row.y, inner * 2 / 3, rh);
-                    p.rrect(b, 6, th.field);
-                    p.stroke(b, 6, if f { 2 } else { 1 }, if f { th.accent } else { th.sep });
-                    let shown: String = if *secret { "•".repeat(value.chars().count()) } else { value.clone() };
-                    let tw = p.text_w_ex(th.fs, &shown, Face::Ui, Weight::Regular).min(b.w - 20);
-                    let old = p.clip_to(b.inset(2));
-                    p.text_raw(b.x + 10, ty(b, th.fs), th.fs, &shown, th.text, Face::Ui, Weight::Regular);
-                    if f {
-                        p.fill(Rect::new(b.x + 10 + tw + 1, b.y + 6, 1, b.h - 12), th.accent);
+                Ln::Pick(label, _, id) | Ln::Field(label, _, _, id) => {
+                    let b = if top {
+                        p.text_fit(sr.x + 18, ty(Rect::new(0, y, 0, rh), th.fs), th.fs, label, th.text2, inner / 3, Weight::Regular);
+                        Rect::new(sr.x + 18 + inner / 3, y, inner * 2 / 3, rh)
+                    } else {
+                        p.text_fit(sr.x + 18, y, th.fs_small, label, th.text2, inner, Weight::Regular);
+                        Rect::new(sr.x + 18, y + sopra, inner, rh)
+                    };
+                    match l {
+                        Ln::Field(_, v, segreto, _) => ui::TextField::new(v).campo(p, b, "", *segreto, f, &th),
+                        Ln::Pick(_, v, _) => ui::tendina(p, cx.icons, b, v, f, &th),
+                        _ => {}
                     }
-                    p.restore(old);
                     self.hits.area(b, *id);
-                    y += rh + gap;
+                    y += rh + gap + sopra;
                 }
             }
         }

@@ -8,6 +8,10 @@ pub const OPS: usize = 2048;
 pub const IN: usize = 256;
 pub const OUT: usize = 16;
 pub const ALL: usize = 8;
+/// Parametri con un significato: fili del lancio, larghezza e primo pixel dell'immagine.
+const THREADS: u8 = 29;
+const WIDTH: u8 = 30;
+const BASE: u8 = 31;
 
 pub struct Rng(pub u64);
 
@@ -49,6 +53,8 @@ pub struct Taste {
     pub loose: bool,
     /// Memoria del blocco e atomiche.
     pub group: bool,
+    /// Un'immagine: riga e colonna del filo, letture in fila, un piano per ogni uscita.
+    pub rows: bool,
 }
 
 pub struct Caso {
@@ -57,6 +63,8 @@ pub struct Caso {
     pub input: Vec<u32>,
     /// Quali uscite sono float.
     pub float: [bool; OUT],
+    /// Uscite a piani: tutti i fili dell'uscita 0, poi quelli della 1…
+    pub planes: bool,
 }
 
 struct Build<'a> {
@@ -285,12 +293,37 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
     let mut rng = Rng(seed);
     let mut p = Box::new(Program::<OPS>::new());
     p.block = rng.of(&[1, 4, 8, 16, 32, 64]);
-    p.group = p.block;
-    let params: Vec<u32> = (0..32).map(|i| if i < 16 { rng.int() } else { rng.float(taste.wild).to_bits() }).collect();
+    p.group = if taste.group { p.block } else { 0 };
+    let mut params: Vec<u32> = (0..32).map(|i| if i < 16 { rng.int() } else { rng.float(taste.wild).to_bits() }).collect();
     let input: Vec<u32> = (0..IN).map(|i| if i % 2 == 0 { rng.int() } else { rng.float(taste.wild).to_bits() }).collect();
+    if taste.rows {
+        params[WIDTH as usize] = rng.of(&[0, 1, 3, 7, 16, 33, 100, 1000]);
+        params[BASE as usize] = rng.of(&[0, 0, 1, 5, 1 << 20, !0 - 40]);
+    }
     let (g, l, b) = (p.gid(), p.lid(), p.group());
     let mut ints = vec![g, l, b];
     let mut floats = vec![];
+    let two = p.konst(2);
+    if taste.rows {
+        // Larghezza e primo pixel sono parametri; a volte la larghezza è zero.
+        let (w, base) = (p.param(WIDTH), p.param(BASE));
+        let i = p.add(g, base);
+        let y = p.div(i, w);
+        let yw = p.mul(y, w);
+        let x = p.sub(i, yw);
+        ints.extend([x, y]);
+        let at = p.shl(g, two);
+        ints.push(p.load(0, at));
+        let (one, n) = (p.konst(1), p.konst(IN as u32 - 1));
+        let next = p.sub(n, g);
+        let next = p.shl(next, two); // all'indietro
+        floats.push(p.load(0, next));
+        let row = p.and(y, n);
+        let row = p.shl(row, two); // uguale in tutta la riga
+        ints.push(p.load(0, row));
+        let y1 = p.add(y, one);
+        ints.push(y1);
+    }
     let three = p.konst(3);
     let mask = p.konst(IN as u32 / 2 - 1);
     for k in 0..3 {
@@ -305,7 +338,7 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
     }
     for k in 0..4 {
         ints.push(p.param(rng.below(16) as u8));
-        floats.push(p.param(16 + rng.below(16) as u8));
+        floats.push(p.param(16 + rng.below(13) as u8));
         ints.push(p.konst(rng.int()));
         floats.push(p.konst(rng.float(taste.wild).to_bits()));
         let _ = k;
@@ -323,8 +356,9 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
     let mut b = Build { p, rng: &mut rng, taste, ints, floats, vars, loops: 0 };
     b.block(0, steps);
     let mut float = [false; OUT];
-    let width = b.p.konst(OUT as u32 * 4);
+    let width = b.p.konst(if taste.rows { 4 } else { OUT as u32 * 4 });
     let own = b.p.mul(g, width);
+    let threads = b.p.param(THREADS);
     for (k, float) in float.iter_mut().enumerate() {
         *float = k % 8 >= 4;
         let v = match k {
@@ -332,11 +366,22 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
             8..=11 => b.i(),
             _ => b.f(),
         };
-        let off = b.p.konst(4 * k as u32);
+        let mut off = b.p.konst(4 * k as u32);
+        if taste.rows {
+            off = b.p.mul(off, threads);
+        }
         let at = b.p.add(own, off);
+        // Un piano su quattro lo scrivono solo alcuni fili.
+        let some = b.i();
+        if k % 4 == 3 {
+            b.p.begin_if(some);
+        }
         b.p.store(1, at, v);
+        if k % 4 == 3 {
+            b.p.end_if();
+        }
     }
-    Caso { p: b.p, params, input, float }
+    Caso { p: b.p, params, input, float, planes: taste.rows }
 }
 
 impl Caso {
@@ -345,11 +390,17 @@ impl Caso {
         [vec![0xdead_beef; threads as usize * OUT], vec![0, !0, 0, 0, !0, 0, 0x7fff_ffff, 1 << 31]]
     }
 
+    pub fn params(&self, threads: u32) -> Vec<u32> {
+        let mut p = self.params.clone();
+        p[THREADS as usize] = threads;
+        p
+    }
+
     /// Il risultato dell'interprete.
     pub fn want(&self, threads: u32) -> [Vec<u32>; 2] {
         let [mut out, mut all] = self.start(threads);
         let mut input = self.input.clone();
-        cpu::run(&self.p, &self.params, &mut [&mut input, &mut out, &mut all], threads).unwrap();
+        cpu::run(&self.p, &self.params(threads), &mut [&mut input, &mut out, &mut all], threads).unwrap();
         [out, all]
     }
 
@@ -359,10 +410,11 @@ impl Caso {
             let (f, g) = (f32::from_bits(x), f32::from_bits(y));
             x == y || f.is_nan() && g.is_nan() || slack > 0.0 && (f == g || (f - g).abs() <= slack * f.abs().max(g.abs()).max(1e-3))
         };
+        let threads = a[0].len() / OUT;
         for (i, (&x, &y)) in a[0].iter().zip(&b[0]).enumerate() {
-            let f = self.float[i % OUT];
-            if x != y && !(f && near(x, y)) {
-                return Some(format!("filo {} uscita {}: {x:#x} contro {y:#x} ({:e} {:e})", i / OUT, i % OUT, f32::from_bits(x), f32::from_bits(y)));
+            let (g, k) = if self.planes { (i % threads, i / threads) } else { (i / OUT, i % OUT) };
+            if x != y && !(self.float[k] && near(x, y)) {
+                return Some(format!("filo {g} uscita {k}: {x:#x} contro {y:#x} ({:e} {:e})", f32::from_bits(x), f32::from_bits(y)));
             }
         }
         (a[1] != b[1]).then(|| format!("comuni: {:x?} contro {:x?}", a[1], b[1]))

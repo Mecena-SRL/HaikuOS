@@ -46,7 +46,7 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 ## 3. Sicurezza
 
 - Il monolite non cambia: Linux, Windows, Android non entrano mai nel codice che decide.
-- Rifiuto di base: ogni syscall non elencata risponde `-ENOSYS` (niente `ptrace`, `mount`, `reboot`, moduli, rete per ora).
+- Rifiuto di base: ogni syscall non elencata risponde `-ENOSYS` (niente `ptrace`, `mount`, `reboot`, moduli).
 - W^X anche per i programmi Linux: scrivibile + eseguibile → `-EACCES`. I JIT non partono (Node solo con `--jitless`).
 - I file che vede sono solo quelli che gli dà chi lo lancia (trait `Files`): il resto del disco per lui non esiste.
 - `fork` crea processi **della sessione**, non del sistema: chiusa la sessione spariscono tutti.
@@ -87,8 +87,8 @@ binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verif
 ## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
 Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
-processi, `epoll`, `eventfd`, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono), memoria
-copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali. ELF fissi e PIE, statici e con `ld.so`.
+processi, rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono), memoria
+copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali (anche i processi, per `htop`). ELF fissi e PIE, statici e con `ld.so`.
 
 Provata su un PC con `ptrace` al posto del kernel (`cushion/tests/host`): i programmi sono quelli **veri di Ubuntu**, non
 ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `python3`, `perl`, `git`, `xz`, `gcc` e
@@ -96,10 +96,10 @@ ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `p
 
 | Manca | Effetto |
 |---|---|
-| Rete (`AF_INET`) | i programmi Linux non escono in rete |
+| Porte in ascolto, UDP oltre al DNS | niente server, niente `ping` |
 | Pagine W+X | niente JIT (Node normale, Java, LuaJIT) |
 | Memoria condivisa fra processi, `mmap` condiviso in scrittura | niente server grafici, alcuni database |
-| Hard link, `inotify`, `timerfd`, `signalfd` | errore pulito, quasi tutti ripiegano |
+| Hard link, `inotify`, `signalfd` | errore pulito, quasi tutti ripiegano |
 | Schermo (X11, Wayland) | solo programmi da terminale |
 | ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
@@ -121,7 +121,7 @@ Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di L
 1. **Fatta:** traduttore e politica misurata.
 2. **Fatta (x86-64):** `Session`, spazio di indirizzi separato, pagine a 4 KB (`mem::FRAMES`: la RAM fra 288 MB e 1 GB).
 3. **Fatta:** programmi Linux dal Terminale.
-4. Pacchetti `.hlw` ([package-format.md](package-format.md)) dai `.deb`.
+4. **Fatta:** app `.hlw` ([compat-layer.md](compat-layer.md) §0).
 5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
 6. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
 7. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.

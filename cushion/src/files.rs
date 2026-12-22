@@ -48,19 +48,41 @@ pub trait Files {
     fn forget(&mut self, _id: u64) {}
 }
 
-/// Contenuto di un file: suo, o un tratto di un pacchetto condiviso, copiato solo se il programma lo cambia.
+/// Da dove si leggono i file di un'app: il suo pacchetto, sul disco o in memoria.
+pub trait Source {
+    fn read(&self, off: u64, buf: &mut [u8]) -> usize;
+}
+
+impl Source for Vec<u8> {
+    fn read(&self, off: u64, buf: &mut [u8]) -> usize {
+        let s = (off as usize).min(self.len());
+        let n = buf.len().min(self.len() - s);
+        buf[..n].copy_from_slice(&self[s..s + n]);
+        n
+    }
+}
+
+/// Contenuto di un file: suo, o un tratto del pacchetto (inizio, byte), copiato solo se il programma lo cambia.
 #[derive(Clone)]
 enum Data {
     Own(Vec<u8>),
-    Part(Rc<Vec<u8>>, usize, usize),
+    Part(Rc<dyn Source>, u64, u64),
 }
 
-impl core::ops::Deref for Data {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
+impl Data {
+    fn len(&self) -> usize {
         match self {
-            Data::Own(v) => v,
-            Data::Part(p, a, b) => &p[*a..*b],
+            Data::Own(v) => v.len(),
+            Data::Part(_, _, n) => *n as usize,
+        }
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> usize {
+        match self {
+            Data::Own(v) => v.read(off, buf),
+            Data::Part(p, at, len) => {
+                let n = buf.len().min(len.saturating_sub(off) as usize);
+                p.read(at + off.min(*len), &mut buf[..n])
+            }
         }
     }
 }
@@ -135,13 +157,10 @@ impl Tree {
         Ok(i)
     }
 
-    /// Come `put`, ma il contenuto resta dentro `pack` (il pacchetto intero, letto una volta sola).
-    pub fn put_part(&mut self, path: &str, pack: &Rc<Vec<u8>>, at: core::ops::Range<usize>, exec: bool) -> Result<u64, i64> {
-        if at.start > at.end || at.end > pack.len() {
-            return Err(crate::EINVAL);
-        }
+    /// Come `put`, ma i `len` byte restano nel pacchetto, da `at`: si leggono quando servono.
+    pub fn put_part(&mut self, path: &str, pack: &Rc<dyn Source>, at: u64, len: u64, exec: bool) -> Result<u64, i64> {
         let i = self.place(path, What::File, exec)?;
-        self.nodes[i as usize].data = Data::Part(pack.clone(), at.start, at.end);
+        self.nodes[i as usize].data = Data::Part(pack.clone(), at, len);
         Ok(i)
     }
 
@@ -170,7 +189,8 @@ impl Tree {
         if let Data::Part(..) = d {
             let mut v = Vec::new();
             v.try_reserve_exact(len).map_err(|_| ENOSPC)?;
-            v.extend_from_slice(&d[..d.len().min(len)]);
+            v.resize(d.len().min(len), 0);
+            d.read(0, &mut v);
             *d = Data::Own(v);
         }
         let Data::Own(v) = d else { return Err(ENOSPC) };
@@ -187,8 +207,11 @@ impl Tree {
         self.nodes[up].kids.remove(&name);
     }
 
-    pub fn data(&self, id: u64) -> &[u8] {
-        &self.nodes[id as usize].data
+    pub fn data(&self, id: u64) -> Vec<u8> {
+        let d = &self.nodes[id as usize].data;
+        let mut v = alloc::vec![0; d.len()];
+        d.read(0, &mut v);
+        v
     }
 }
 
@@ -214,14 +237,10 @@ impl Files for Tree {
     }
     fn link(&self, id: u64) -> Option<String> {
         let n = &self.nodes[id as usize];
-        (n.what == What::Link).then(|| String::from_utf8_lossy(&n.data).into_owned())
+        (n.what == What::Link).then(|| String::from_utf8_lossy(&self.data(id)).into_owned())
     }
     fn read(&self, id: u64, off: u64, buf: &mut [u8]) -> usize {
-        let d = &self.nodes[id as usize].data;
-        let s = (off as usize).min(d.len());
-        let n = buf.len().min(d.len() - s);
-        buf[..n].copy_from_slice(&d[s..s + n]);
-        n
+        self.nodes[id as usize].data.read(off, buf)
     }
     fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
         let e = (off as usize).checked_add(data.len()).ok_or(ENOSPC)?;
@@ -277,21 +296,23 @@ mod tests {
     #[test]
     fn posto_contato() {
         let mut t = Tree { max: 10, ..Tree::default() };
-        let pack = Rc::new(b"..libreria grande..".to_vec());
-        let l = t.put_part("/usr/lib/l", &pack, 2..17, false).unwrap();
-        assert_eq!((t.data(l), t.used), (&b"libreria grande"[..], 0));
+        let pack: Rc<dyn Source> = Rc::new(b"..libreria grande..".to_vec());
+        let l = t.put_part("/usr/lib/l", &pack, 2, 15, false).unwrap();
+        assert_eq!((&t.data(l)[..], t.used), (&b"libreria grande"[..], 0));
+        let mut b = [0; 8];
+        assert_eq!([9, 15, 99].map(|o| t.read(l, o, &mut b)), [6, 0, 0]);
+        assert_eq!(&b[..6], b"grande");
         assert_eq!(t.write(l, 0, b"L"), Err(ENOSPC)); // copiarla non ci sta
         t.resize(l, 4).unwrap();
         t.write(l, 0, b"L").unwrap();
-        assert_eq!((t.data(l), t.used, pack[2]), (&b"Libr"[..], 4, b'l'));
+        assert_eq!((&t.data(l)[..], t.used), (&b"Libr"[..], 4));
         let f = t.create(0, "f", What::File).unwrap();
         assert_eq!(t.write(f, 5, b"xy"), Err(ENOSPC));
         t.write(f, 4, b"xy").unwrap();
-        assert_eq!((t.data(f), t.used), (&b"\0\0\0\0xy"[..], 10));
+        assert_eq!((&t.data(f)[..], t.used), (&b"\0\0\0\0xy"[..], 10));
         t.remove(f).unwrap();
         assert_eq!(t.data(f).len(), 6); // chi l'ha aperto lo legge ancora
         t.forget(f);
         assert_eq!(t.used, 4);
-        assert!(t.put_part("/x", &pack, 5..99, false).is_err());
     }
 }

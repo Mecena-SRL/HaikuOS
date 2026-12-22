@@ -211,6 +211,71 @@ pub fn trunc_int<C: Calc>(c: &mut C, x: C::V) -> C::V {
     signed(c, r, x)
 }
 
+/// Da intero senza segno a float: due metà esatte, un arrotondamento solo.
+pub fn utof<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let h = c.bk(B::Shr, x, 16);
+    let h = c.un(U::IToF, h);
+    let h = c.bf(B::FMul, h, 65536.0);
+    let l = c.bk(B::And, x, 0xffff);
+    let l = c.un(U::IToF, l);
+    c.bin(B::FAdd, h, l)
+}
+
+/// Da float a intero senza segno con la sola conversione con segno: da 2^31 in su si toglie 2^31.
+pub fn ftou<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    const TOP: f32 = 2_147_483_648.0;
+    let high = c.bf(B::FSub, x, TOP);
+    let high = c.un(U::FToI, high);
+    let high = c.bk(B::Xor, high, SIGN);
+    let low = c.bf(B::FMax, x, 0.0);
+    let low = c.un(U::FToI, low);
+    let big = c.bf(B::FGe, x, TOP);
+    c.sel(big, high, low)
+}
+
+/// Radice quadrata intera, esatta per ogni valore: quella in virgola mobile sbaglia al più di uno.
+pub fn isqrt<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let f = c.un(U::UToF, x);
+    let f = c.un(U::FSqrt, f);
+    let r = c.un(U::FToI, f);
+    let r = c.bk(B::Min, r, 0xffff);
+    let q = c.bin(B::Mul, r, r);
+    let rest = c.bin(B::Sub, x, q);
+    let low = c.bk(B::Sar, rest, 31);
+    let twice = c.bk(B::Shl, r, 1);
+    let high = c.bin(B::ILt, twice, rest);
+    let r = c.bin(B::Add, r, low);
+    c.bin(B::Sub, r, high)
+}
+
+/// Metà alta del prodotto con segno, da quella senza.
+pub fn imul_hi<C: Calc>(c: &mut C, a: C::V, b: C::V) -> C::V {
+    let mut h = c.bin(B::MulHi, a, b);
+    for (x, y) in [(a, b), (b, a)] {
+        let s = c.bk(B::Sar, x, 31);
+        let s = c.bin(B::And, s, y);
+        h = c.bin(B::Sub, h, s);
+    }
+    h
+}
+
+/// Quoziente con segno, da quello senza: per zero `!0`.
+pub fn idiv<C: Calc>(c: &mut C, a: C::V, b: C::V) -> C::V {
+    let mut abs = |x: C::V| {
+        let s = c.bk(B::Sar, x, 31);
+        let y = c.bin(B::Xor, x, s);
+        (c.bin(B::Sub, y, s), s)
+    };
+    let ((x, sa), (y, sb)) = (abs(a), abs(b));
+    let q = c.bin(B::Div, x, y);
+    let s = c.bin(B::Xor, sa, sb);
+    let q = c.bin(B::Xor, q, s);
+    let q = c.bin(B::Sub, q, s);
+    let zero = c.bk(B::Eq, b, 0);
+    let bad = c.k(!0);
+    c.sel(zero, bad, q)
+}
+
 /// Bit a uno, sommati a coppie, a quattro, a otto.
 pub fn ones<C: Calc>(c: &mut C, x: C::V) -> C::V {
     let h = c.bk(B::Shr, x, 1);
@@ -330,6 +395,14 @@ mod tests {
         for x in samples().take(200_000) {
             let want = [U::FTrunc, U::Ones, U::Msb, U::Lsb, U::Rev].map(|o| o.eval(x));
             let got = [trunc_int(c, x), ones(c, x), msb(c, x), lsb(c, x), rev(c, x)];
+            for y in [x.rotate_left(7), x >> 20, 0, 1, !0, 7] {
+                assert_eq!([imul_hi(c, x, y), idiv(c, x, y)], [B::IMulHi, B::IDiv].map(|o| o.eval(x, y)), "{x:#x} {y:#x}");
+            }
+            assert_eq!([utof(c, x), ftou(c, x)], [U::UToF, U::FToU].map(|o| o.eval(x)), "{x:#x}");
+            let q = (x >> 16) * (x >> 16); // e intorno ai quadrati esatti
+            for v in [x, q, q.wrapping_sub(1), q + 1] {
+                assert_eq!(isqrt(c, v), v.isqrt(), "{v}");
+            }
             assert!(got == want || f32::from_bits(x).is_nan() && got[1..] == want[1..], "{x:#x}: {got:x?} {want:x?}");
         }
     }

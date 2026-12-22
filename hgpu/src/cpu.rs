@@ -16,11 +16,14 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
 
 pub fn run_code(p: Code<'_>, params: &[u32], bufs: &mut [&mut [u32]], threads: u32) -> Result<(), Error> {
     let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
-    for (b, s) in b.iter_mut().zip(bufs) {
-        // SAFETY: `AtomicU32` ha la forma di `u32` e il prestito resta esclusivo per tutta la chiamata.
-        *b = unsafe { &*(&mut **s as *mut [u32] as *const [AtomicU32]) };
-    }
+    b.iter_mut().zip(bufs).for_each(|(b, s)| *b = atoms(s));
     range(p, params, &b, 0, threads)
+}
+
+/// Le stesse parole, viste come le vogliono i lanci divisi tra più core.
+pub fn atoms(s: &mut [u32]) -> &[AtomicU32] {
+    // SAFETY: `AtomicU32` ha la forma di `u32`, e il prestito esclusivo dura quanto quello che esce.
+    unsafe { &*(s as *mut [u32] as *const [AtomicU32]) }
 }
 
 /// Esegue i fili `first .. first + threads`, arrotondati per eccesso al blocco (`first` ne è

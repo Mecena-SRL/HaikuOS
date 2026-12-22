@@ -10,20 +10,64 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 
+/// Quanto pesa un pulsante (bibbia, «Azioni»): il principale al più uno per foglio; il grave per ciò
+/// che non si annulla; il quieto senza filo; lo spento non si può premere adesso.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Peso {
+    Normale,
+    Principale,
+    Grave,
+    Quieto,
+    Spento,
+    /// I tasti di un tastierino: le cifre, più grandi, e le operazioni, incavate.
+    Cifra,
+    Incavato,
+}
+
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
-    if primary {
-        p.rrect(r, r.h / 2, th.accent);
-        p.text_center(r, th.fs, label, th.on(th.accent), Weight::Bold);
-    } else {
-        p.rrect(r, r.h / 2, th.control);
-        p.stroke(r, r.h / 2, 1, th.sep);
-        p.text_center(r, th.fs, label, th.text, Weight::Regular);
+    tasto(p, r, label, if primary { Peso::Principale } else { Peso::Normale }, false, th);
+}
+
+/// Passaggio e pressione li sa il sistema (`Painter::tocco`): l'app dice solo che c'è un pulsante.
+/// `fuoco`: scelto coi tasti, l'anello di luce staccato di 2.
+pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th: &Theme) {
+    let t = if peso == Peso::Spento { 0 } else { p.tocco(r) as usize };
+    let k = r.h / 2;
+    let (fondo, filo, ink) = match peso {
+        Peso::Normale | Peso::Cifra => (mix(th.control, th.text, [0, 18, 36][t]), th.sep, th.text),
+        Peso::Incavato => (mix(incavo(th), th.text, [0, 18, 36][t]), 0, th.text),
+        Peso::Principale => ([th.accent, mix(th.accent, th.window, 36), mix(th.accent, rgb(0), 46)][t], 0, th.on(th.accent)),
+        Peso::Grave => (mix(th.control, th.red, [0, 18, 36][t]), th.red, th.red),
+        Peso::Quieto => ([0, th.hover, th.sel_soft][t], 0, th.text),
+        Peso::Spento => (0, th.sep, th.spento),
+    };
+    p.rrect(r, k, fondo);
+    p.stroke(r, k, 1, filo);
+    if fuoco {
+        p.stroke(r.inset(-4), k + 4, 2, th.accent);
     }
+    p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
+}
+
+/// Il velo sul foglio mentre c'è una domanda.
+pub fn velo(th: &Theme) -> Color {
+    rgba(0, if th.dark { 120 } else { 70 })
+}
+
+/// La tendina: un campo col segno ⌄ (bibbia, tavola 14).
+pub fn tendina(p: &mut Painter, ic: &mut Icons, r: Rect, valore: &str, fuoco: bool, th: &Theme) {
+    let t = p.tocco(r) as usize;
+    p.rrect(r, r.h / 2, mix(th.control, th.text, [0, 18, 36][t]));
+    p.stroke(r, r.h / 2, if fuoco { 2 } else { 1 }, if fuoco { th.accent } else { th.sep });
+    let pad = (r.h / 3).max(6);
+    p.fit_raw(r.x + pad, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, valore, th.text, r.w - pad - 32, Face::Ui, Weight::Regular);
+    draw_sym(p, ic, Sym::ChevronDown, Rect::new(r.r() - 26, r.cy() - 8, 16, 16), th.text2);
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
-    if active {
-        p.rrect(r, r.h / 2, th.sel_soft);
+    let t = p.tocco(r);
+    if active || t > 0 {
+        p.rrect(r, r.h / 2, if active || t > 1 { th.sel_soft } else { th.hover });
     }
     let k = r.h * 55 / 100;
     draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
@@ -36,12 +80,23 @@ pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: u
     p.stroke(r, r.h / 2, 1, th.sep);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
-        if i == sel {
-            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.accent);
-        }
-        let k = r.h * 50 / 100;
-        draw_sym(p, ic, *s, sr.centered(k, k), if i == sel { th.on(th.accent) } else { th.text });
+        let (k, q, t) = (r.h * 50 / 100, sr.inset(2), p.tocco(sr));
+        let c = segmento(p, q, i == sel, t > 0, th);
+        draw_sym(p, ic, *s, sr.centered(k, k), c);
     }
+}
+
+/// Fondo di un segmento: capsula di luce se scelto (un velo nel foglio dietro), velo al passaggio.
+/// Ritorna l'inchiostro.
+fn segmento(p: &mut Painter, q: Rect, si: bool, caldo: bool, th: &Theme) -> Color {
+    let (fondo, ink) = match (si, p.dietro) {
+        (true, false) => (th.accent, th.on(th.accent)),
+        (true, true) => (fade(th.accent, 28), th.accent),
+        _ if caldo => (th.hover, th.text),
+        _ => return th.text,
+    };
+    p.rrect(q, q.h / 2, fondo);
+    ink
 }
 
 pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
@@ -53,7 +108,7 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
 /// posto che le serve e il resto si divide in parti uguali. Torna le zone.
 pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, i32), th: &Theme) -> alloc::vec::Vec<Rect> {
     let n = parole.len().max(1) as i32;
-    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w_ex(th.fs_small, t, Face::Ui, Weight::Medium)).collect();
+    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w(th.fs, t)).collect();
     let aria = r.w - l.iter().sum::<i32>();
     let (mut x, mut v) = (r.x, alloc::vec::Vec::with_capacity(l.len()));
     for (i, w) in l.into_iter().enumerate() {
@@ -61,7 +116,7 @@ pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, 
         v.push(Rect::new(x, r.y, b - x, r.h));
         x = b;
     }
-    segmenti_in(p, &v, parole, sel, th.fs_small, m, th);
+    segmenti_in(p, &v, parole, sel, th.fs, m, th);
     v
 }
 
@@ -72,12 +127,9 @@ pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, 
     p.stroke(r, r.h / 2, 1, th.sep);
     for (i, (z, t)) in zone.iter().zip(parole).enumerate() {
         let q = z.inset(2);
-        if i == sel {
-            p.rrect(q, q.h / 2, th.accent);
-        } else if q.contains(m.0, m.1) {
-            p.rrect(q, q.h / 2, th.hover);
-        }
-        p.text_center(q, fs, t, if i == sel { th.on(th.accent) } else { th.text }, if i == sel { Weight::Medium } else { Weight::Regular });
+        let caldo = p.tocco(*z) > 0 || q.contains(m.0, m.1);
+        let c = segmento(p, q, i == sel, caldo, th);
+        p.text_center(q, fs, t, c, Weight::Regular);
     }
 }
 
@@ -111,9 +163,10 @@ pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Co
 #[allow(clippy::too_many_arguments)]
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, focus: bool, hint: &str, stato: &str, mouse: (i32, i32), th: &Theme) -> Option<Rect> {
     let (k, c) = ((r.h - 6) * 6 / 10, r.h / 2);
-    p.rrect(r, c, incavo(th));
+    // Scrivendo diventa come ogni campo: carta viva col filo di luce.
+    p.rrect(r, c, if focus { th.field } else { incavo(th) });
     if focus {
-        p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
+        p.stroke(r, c, 2, th.accent);
     }
     draw_sym(p, ic, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
     // Un tondo di 20 concentrico alla fine della capsula.
@@ -239,8 +292,8 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
         p.rrect(r, k, th.accent);
         return th.on(th.accent);
     }
-    if hot {
-        p.rrect(r, k, fade(th.accent, 28));
+    if hot || p.tocco(r) > 0 {
+        p.rrect(r, k, th.hover);
     }
     th.text
 }
@@ -334,6 +387,8 @@ pub struct TextField {
     pub cur: usize,
     /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
     pub anc: Option<usize>,
+    /// Lettere a passo fisso: una password che si legge (l, I, 1).
+    pub fisso: bool,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
     storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
@@ -343,7 +398,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -524,6 +579,7 @@ impl TextField {
     }
     /// Il campo dei moduli: capsula di carta col filo (di luce col fuoco), segnaposto, puntini se segreto.
     pub fn campo(&self, p: &mut Painter, r: Rect, hint: &str, segreto: bool, focus: bool, th: &Theme) {
+        p.scrivibile(r);
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
         let pad = (r.h / 3).max(6);
@@ -535,7 +591,8 @@ impl TextField {
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let punti;
         let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
-        let bordi = p.stops(th.fs, t, Face::Ui, Weight::Regular);
+        let face = if self.fisso { Face::Mono } else { Face::Ui };
+        let bordi = p.stops(th.fs, t, face, Weight::Regular);
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
         if t.is_empty() {
@@ -547,7 +604,7 @@ impl TextField {
         if let Some((a, b)) = self.scelta() {
             p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text_raw(x0, ty, th.fs, t, th.text, Face::Ui, Weight::Regular);
+        p.text_raw(x0, ty, th.fs, t, th.text, face, Weight::Regular);
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
