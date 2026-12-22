@@ -11,6 +11,7 @@ server MCP `suite-mcp`. Qui c'è solo quello che esiste davvero; ogni manuale ch
 | Lumen, sviluppo foto | [lumen.md](lumen.md) | `desk/src/apps/lumen.rs` | `suite/src/lumen` |
 | Diapason, musica | [diapason.md](diapason.md) | `desk/src/apps/diapason.rs` | `suite/src/diapason` |
 | Moviola, video | [moviola.md](moviola.md) | `desk/src/apps/moviola.rs` | `suite/src/moviola` |
+| Proiettore, lettore e registrazione schermo | [proiettore.md](proiettore.md) | `creative-desk/src/apps/proiettore.rs` | `suite/src/proiettore` |
 | Biblioteca, libri e manuali | [biblioteca.md](biblioteca.md) | `desk/src/apps/biblioteca.rs` | `suite/src/biblioteca` |
 | Musica, libreria e lettore | [musica.md](musica.md) | `desk/src/apps/music.rs` | `suite/src/musica` |
 | Server MCP | [mcp.md](mcp.md) | — | `suite/src/mcp.rs` |

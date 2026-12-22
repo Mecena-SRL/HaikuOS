@@ -94,6 +94,8 @@ struct State {
     disks: Vec<Entry>,
     /// Per ogni dispositivo del pool (stesso indice di `Pool::devices`): disco e partizione.
     members: Vec<Option<Place>>,
+    /// Dischi sostituiti che il pool legge ancora (`Pool::retired`): restano suoi finché servono.
+    olds: Vec<Place>,
     /// Nome leggibile di ogni dispositivo del pool: si calcola una volta, un disco rotto non si legge.
     labels: Vec<String>,
     /// Dischi del pool già segnalati come mancanti.
@@ -108,7 +110,7 @@ struct State {
     home: Option<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -439,12 +441,17 @@ pub fn boot() {
             s.members = alloc::vec![None; devs.len()];
             s.labels = (0..devs.len()).map(|i| format!("Disco {}", i + 1)).collect();
             for ((i, g), (slot, guid), name) in used {
-                // Tolto o sostituito: la sua etichetta è vecchia, il disco è libero.
-                if s.pool.as_ref().and_then(|p| p.device_guid(slot)) != Some(guid) {
+                if s.pool.as_ref().is_some_and(|p| p.retired().contains(&guid)) {
+                    // Sostituito, ma la ricostruzione può ancora averne bisogno.
+                    kprintln!(&format!("[ok] Kintsugi: {} è il disco sostituito: lo leggo ancora finché serve", name));
+                    s.olds.push((i, g));
+                } else if s.pool.as_ref().and_then(|p| p.device_guid(slot)) != Some(guid) {
+                    // Tolto o sostituito: la sua etichetta è vecchia, il disco è libero.
                     continue;
+                } else {
+                    s.members[slot] = Some((i, g));
+                    s.labels[slot] = format!("{} · {}", s.disks[i].model, name);
                 }
-                s.members[slot] = Some((i, g));
-                s.labels[slot] = format!("{} · {}", s.disks[i].model, name);
                 match g {
                     Some(g) => s.disks[i].protected.push(g),
                     None => s.disks[i].busy = true,
@@ -594,16 +601,24 @@ fn release(disk: usize, guid: Option<[u8; 16]>) {
     }
 }
 
+/// I dischi sostituiti tornano liberi quando il pool non li legge più.
+fn let_go() {
+    let s = st();
+    if !s.olds.is_empty() && s.pool.as_ref().map_or(true, |p| p.retired().is_empty()) {
+        for (i, g) in core::mem::take(&mut s.olds) {
+            release(i, g);
+        }
+    }
+}
+
 /// Annota che il posto `idx` del pool è la partizione `guid` del disco `disk`, ora protetta.
 fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
     let s = st();
     if s.members.len() <= idx {
         s.members.resize(idx + 1, None);
     }
-    // Il disco che stava lì (rotto) non è più del pool.
-    if let Some((i, g)) = s.members[idx].take() {
-        release(i, g);
-    }
+    s.olds.extend(s.members[idx].take());
+    let_go();
     s.disks[disk].protected.push(guid);
     s.members[idx] = Some((disk, Some(guid)));
     let e = &s.disks[disk];
@@ -641,7 +656,11 @@ pub fn replace_disk(shown: usize, disk: usize, guid: haiku_disks::gpt::Guid) -> 
     r.map_err(why)?;
     s.work = Some(Work::Replace(n));
     kprintln!(&format!("[ok] Kintsugi: disco {} del pool sostituito con {} ({}): si ricostruisce", n + 1, s.disks[disk].name, s.disks[disk].model));
-    Ok("i dati si ricostruiscono in sottofondo, puoi continuare a lavorare".into())
+    Ok(if s.olds.is_empty() {
+        "i dati si ricostruiscono in sottofondo, puoi continuare a lavorare".into()
+    } else {
+        "i dati si ricostruiscono in sottofondo. Non staccare ancora il disco vecchio: leggo anche da lì".into()
+    })
 }
 
 /// Un disco esce o si ricostruisce: gli altri lavori sul pool aspettano.
@@ -817,6 +836,9 @@ fn work(idle_us: u64) {
         let _ = p.write_file(s.fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| p.sync());
     }
     let mut msg = format!("{} blocchi verificati, {} riparati, {} persi", r.blocks, r.repaired, r.lost);
+    if r.salvaged > 0 {
+        msg += &format!(", {} recuperati dal disco vecchio", r.salvaged);
+    }
     if r.weak > 0 {
         msg += &format!(", {} copie mancano finché non sostituisci il disco", r.weak);
     }
@@ -831,7 +853,7 @@ fn work(idle_us: u64) {
         match w {
             Work::Check { asked: false } => {}
             Work::Check { .. } => s.alerts.push(("Verifica del pool finita".into(), if r.weak > 0 { "Manca un disco: sostituiscilo da Dischi".into() } else if r.repaired > 0 { format!("{} blocchi riparati, nessuno perso", r.repaired) } else { "Tutto a posto".into() })),
-            _ => s.alerts.push(("Il pool è di nuovo protetto".into(), "Il disco è ricostruito, niente è andato perso".into())),
+            _ => s.alerts.push(("Il disco è ricostruito".into(), if r.salvaged > 0 { format!("Niente è perso: {} blocchi ripresi dal vecchio", r.salvaged) } else { "Niente è andato perso".into() })),
         }
     }
 }
@@ -1403,9 +1425,8 @@ fn use_spares() {
             s.alerts.push(("Manca un disco del pool".into(), "La scorta non è entrata: sostituisci il disco da Dischi".into()));
             continue;
         }
-        if let Some((i, g)) = s.members.get_mut(n).and_then(Option::take) {
-            release(i, g);
-        }
+        s.olds.extend(s.members[n].take());
+        let_go();
         s.members[n] = s.members[k].take();
         s.labels[n] = core::mem::take(&mut s.labels[k]);
         s.gone.retain(|x| *x != n);
@@ -1438,6 +1459,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
     watch_pool();
+    let_go();
     // SAFETY: kernel a thread singolo, usata solo da qui.
     let next_smart = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_SMART) };
     if now_us >= *next_smart {

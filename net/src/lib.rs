@@ -161,6 +161,32 @@ impl<N: Nic> Link<N> {
         self.dhcp = Some(self.sockets.add(dhcpv4::Socket::new()));
     }
 
+    /// La scheda se n'è andata, o al suo posto ce n'è un'altra: niente indirizzo, connessioni chiuse (chi
+    /// le usa lo vede subito), DHCP da capo col MAC di adesso. I socket restano di chi li ha aperti.
+    pub fn restart(&mut self) {
+        for (_, s) in self.sockets.iter_mut() {
+            if let smoltcp::socket::Socket::Tcp(t) = s {
+                if t.state() != tcp::State::Listen {
+                    t.abort();
+                }
+            }
+        }
+        self.apply(None);
+        let hw = HardwareAddress::Ethernet(EthernetAddress(self.nic.mac()));
+        self.iface.set_hardware_addr(hw);
+        // IPv6: resta solo l'indirizzo locale, del MAC di adesso.
+        let ll = Ipv6Cidr::from_link_prefix(&Ipv6Cidr::new(Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 64), hw);
+        self.iface.update_ip_addrs(|a| {
+            a.clear();
+            if let Some(ll) = ll {
+                let _ = a.push(IpCidr::Ipv6(ll));
+            }
+        });
+        if let Some(h) = self.dhcp {
+            self.sockets.get_mut::<dhcpv4::Socket>(h).reset();
+        }
+    }
+
     /// Indirizzo statico.
     pub fn set_static(&mut self, l: Lease) {
         self.apply(Some(l));
