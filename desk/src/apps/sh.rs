@@ -106,7 +106,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
-    ("wifi", "wifi [collega NOME [password] | scollega]"),
+    ("wifi", "wifi [collega NOME [password] | scollega | accendi | spegni]"),
     ("xargs", "... | xargs [-n 1] [-I {}] comando"),
     ("xxd", "xxd [file]"),
     ("yes", "yes [testo] (10000 righe)"),
@@ -658,6 +658,10 @@ impl Sh {
         let (poi, testo) = match a[..] {
             ["scollega"] => {
                 crate::wifi::scollega();
+                return Ok(0);
+            }
+            ["accendi" | "spegni"] => {
+                crate::wifi::accendi(a[0] == "accendi");
                 return Ok(0);
             }
             [] => (None, "Cerco le reti vicine…"),
