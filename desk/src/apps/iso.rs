@@ -830,6 +830,10 @@ impl App for Iso {
 ///
 /// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
 /// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
+/// - `12` campo di testo del sistema: x, y, w, h (u16), stato u8 (bit 0 col fuoco, 1 tutto scelto,
+///   2 a passo fisso), n u8, testo, n u8, segnaposto.
+/// - `13` selettore a parole del sistema (le viste): x, y, w, h (u16), scelta u8, quante u8, poi per
+///   ognuna n u8 e la parola. Le zone sono parti uguali.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
 ///   file u16, raggio u8, modo u8 (bit 0 adatta, se no riempie ritagliando), 0. La disegna il
 ///   sistema: l'app non riceve pixel.
@@ -992,6 +996,21 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 let peso = [Peso::Normale, Peso::Principale, Peso::Grave, Peso::Quieto, Peso::Spento, Peso::Cifra, Peso::Incavato][(c[9] as usize).min(6)];
                 crate::ui::tasto(p, rc, crate::lang::tr(s), peso, false, th);
                 c = &c[11 + c[10] as usize..];
+            }
+            (13, 11..) => {
+                // Selettore a parole del sistema: zona, scelta, quante; poi le parole. Parti uguali.
+                let (rc, sel, n) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[9] as usize, c[10] as usize);
+                let (mut at, mut parole) = (11, alloc::vec::Vec::new());
+                while let Some(t) = c.get(at).and_then(|&l| c.get(at + 1..at + 1 + l as usize)).filter(|_| parole.len() < n) {
+                    parole.push(crate::lang::tr(text(t)));
+                    at += 1 + t.len();
+                }
+                if parole.len() < n {
+                    break;
+                }
+                let zone: alloc::vec::Vec<Rect> = (0..n as i32).map(|i| Rect::new(rc.x + rc.w * i / n as i32, rc.y, rc.w * (i + 1) / n as i32 - rc.w * i / n as i32, rc.h)).collect();
+                crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                c = &c[at..];
             }
             (12, 12..) if c.len() > 11 + c[10] as usize && c.len() >= 12 + c[10] as usize + c[11 + c[10] as usize] as usize => {
                 // Campo di testo del sistema: st bit 0 col fuoco, bit 1 tutto scelto, bit 2 a passo fisso;

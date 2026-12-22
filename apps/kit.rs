@@ -149,6 +149,25 @@ impl Cmds<'_> {
     }
     /// Testo lungo a capo per parole in `w`x`h` (lo va a capo la scrivania, coi suoi font);
     /// `size` 0 normale. Non tradotto: è contenuto dell'utente.
+    /// Selettore a parole del sistema (comando 13): parti uguali, `sel` è la scelta.
+    #[allow(dead_code)]
+    pub fn segments(&mut self, x: u16, y: u16, w: u16, h: u16, sel: usize, words: &[&[u8]]) {
+        let [x, y, w, h] = [x, y, w, h].map(u16::to_le_bytes);
+        self.put(&[13, x[0], x[1], y[0], y[1], w[0], w[1], h[0], h[1], sel as u8, words.len() as u8]);
+        for t in words {
+            self.put(&[t.len() as u8]);
+            self.put(t);
+        }
+    }
+    /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
+    #[allow(dead_code)]
+    pub fn field(&mut self, x: u16, y: u16, w: u16, h: u16, s: &[u8], hint: &[u8]) {
+        let [x, y, w, h] = [x, y, w, h].map(u16::to_le_bytes);
+        self.put(&[12, x[0], x[1], y[0], y[1], w[0], w[1], h[0], h[1], 1, s.len() as u8]);
+        self.put(s);
+        self.put(&[hint.len() as u8]);
+        self.put(hint);
+    }
     pub fn para(&mut self, x: u16, y: u16, w: u16, h: u16, size: u8, c: u8, s: &[u8]) {
         if self.n + 13 + s.len() <= self.b.len() {
             self.xy(5, x, y, w);

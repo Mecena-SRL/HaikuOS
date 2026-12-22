@@ -96,6 +96,18 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     }
 }
 
+/// Selettore a parole del sistema (le viste di un'app): `sel` è la scelta. Torna le zone, parti uguali.
+pub fn segmenti(o: &mut Vec<u8>, r: [i32; 4], sel: usize, parole: &[&str]) -> Vec<[i32; 4]> {
+    let n = parole.len() as i32;
+    if o.len() + 11 + parole.iter().map(|p| p.len() + 1).sum::<usize>() <= MAX_PAINT {
+        o.push(13);
+        nums(o, &r);
+        o.extend_from_slice(&[sel as u8, n as u8]);
+        parole.iter().for_each(|p| put_str(o, p));
+    }
+    (0..n).map(|i| [r[0] + r[2] * i / n, r[1], r[2] * (i + 1) / n - r[2] * i / n, r[3]]).collect()
+}
+
 /// Pezzo di riga fra due caratteri con la sua tinta; le tabulazioni come spazi.
 fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u8, t: Tint) {
     let s = &l[byte(l, c0)..byte(l, c1)];
