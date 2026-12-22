@@ -847,6 +847,11 @@ impl banco::Fake for Fake {
         (d.blocks.len(), d.seen())
     }
 
+    fn silent(&self) -> bool {
+        let d = self.0.borrow();
+        d.ctx.is_none() && d.asked.is_none() && d.elsp.is_empty() && d.regs[&0x209c] & 1 << 8 != 0
+    }
+
     fn notes(&self) -> Vec<String> {
         self.0.borrow().notes.clone()
     }

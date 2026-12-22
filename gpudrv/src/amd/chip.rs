@@ -105,8 +105,8 @@ impl Model {
         })
     }
 
-    /// Le Navi 14 da scrivania hanno firmware di calcolo diversi da quelle dei portatili.
-    pub fn desk(self, device: u16, revision: u8) -> bool {
+    /// Le Navi 14 da lavoro (Radeon Pro W5500) hanno i loro firmware di calcolo.
+    pub fn work(self, device: u16, revision: u8) -> bool {
         self.fam == NV14 && (device != 0x7340 || revision == 0)
     }
 }
@@ -167,8 +167,8 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(at + 1, (v >> 32) as u32);
     }
 
-    /// Guarda la memoria e apre le strade fra CPU e scheda.
-    pub fn open(&mut self) -> Result<(), Error> {
+    /// Guarda la memoria.
+    pub fn look(&mut self) -> Result<(), Error> {
         let mb = self.io.r32(MEMSIZE);
         if mb == 0 || mb == !0 {
             self.io.note(format_args!("il firmware del computer non l'ha accesa"));
@@ -178,12 +178,15 @@ impl<H: Host, R: Regs> Hw<H, R> {
         let (_, mc) = HUBS[0];
         self.base = (self.io.r32(mc + 0x15) as u64 & 0xff_ffff) << 24;
         self.real = (self.io.r32(mc) as u64) << 24;
-        // I campanelli, e un registro da toccare per far arrivare ciò che la CPU scrive nella memoria
-        // della scheda (`land`).
+        Ok(())
+    }
+
+    /// Apre le strade fra CPU e scheda: i campanelli, e un registro da toccare per far arrivare ciò che
+    /// la CPU scrive nella sua memoria (`land`).
+    pub fn open(&mut self) {
         self.io.w32(0xde0, 1);
         self.io.w32(0xe4d, 0x7f000);
         self.set(0xff3, 0, 1);
-        Ok(())
     }
 
     /// Ciò che la CPU ha scritto nella memoria della scheda ci arriva.

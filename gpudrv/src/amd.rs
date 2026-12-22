@@ -158,7 +158,7 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
         let model = Model::find(card.name).ok_or(Error::Unsupported)?;
         let mut hw = Hw { host, io, model, size: 0, base: 0, real: 0 };
-        hw.open()?;
+        hw.look()?;
         // Il blocco del driver sta subito dopo lo schermo, dove la CPU arriva.
         let at = card.screen.map_or(0, |f| f.at + f.pitch as u64 * f.h as u64).next_multiple_of(BIG);
         // In cima alla memoria ci sono cose del suo firmware.
@@ -167,12 +167,15 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
             hw.io.note(format_args!("memoria in un posto inatteso ({} MB, da {:#x}, finestra {} MB)", hw.size / MB, hw.base, card.window / MB));
             return Err(Error::Unsupported);
         }
+        let files = hw.files(card.firmware, model.work(card.device, card.revision))?;
+        // Da qui la scheda cambia.
         let room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
+        hw.open();
         let mut pages = Pages::new(&mut hw, at);
         let roots = Roots { top: hw.real + at + TOP, scratch: hw.real + at, blank: room.bus + 4 * BLANK as u64 };
         hw.tables(&roots, true)?;
         let mut desk = Desk { talk: at + TALK, load: at + LOAD, n: 0 };
-        let end = hw.boot(card.firmware, model.desk(card.device, card.revision), &mut desk, top)? / BIG * BIG;
+        let end = hw.boot(&files, &mut desk, top)? / BIG * BIG;
         pages.show(&mut hw, end);
         let units = hw.engine(&roots)?;
         let bus = room.bus;
@@ -247,7 +250,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         self.code.free(p.at)
     }
 
-    fn reset(&mut self, done: u64) -> Result<(), Error> {
+    fn reset(&mut self, _: u64) -> Result<(), Error> {
         if !self.hw.cut() {
             return Err(Error::Lost);
         }
@@ -255,7 +258,6 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let q = Queue { ring: self.seen(RING), read: self.seen(READ), write: self.seen(WRITE), copy: self.seen(COPY), events: self.seen(EVENTS) };
         let w = self.room.words();
         w[..SLOTTED].fill(0);
-        w[COUNT..][..2].copy_from_slice(&[done as u32, (done >> 32) as u32]);
         self.hw.queue(&q, &mut w[COPY..EVENTS]);
         Ok(())
     }

@@ -83,9 +83,9 @@ impl Pages {
         hw.land();
     }
 
-    /// Trova posto a `n` pagine di RAM, con una vuota in fondo.
+    /// Trova posto a `n` pagine di RAM.
     pub fn map<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, n: u64, bus: &dyn Fn(u64) -> u64) -> Result<u64, Error> {
-        let at = self.ram.alloc((n + 1) * PAGE, PAGE).ok_or(Error::NoSpace)?;
+        let at = self.ram.alloc(n * PAGE, PAGE).ok_or(Error::NoSpace)?;
         let first = at / PAGE;
         while self.ready * 512 < first + n {
             self.clear(hw, LAST + self.ready * PAGE, 1);

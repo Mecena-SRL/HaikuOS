@@ -20,18 +20,28 @@ const BOX: u32 = 0x16040;
 /// L'ultimo passo dell'accensione: da qui in poi risponde il suo sistema.
 const SYSTEM: u32 = 2 << 16;
 
-/// Dove sta un pezzo nel suo file.
+/// Dove sta un pezzo nel suo file: ciò che sta scritto a questi byte dell'intestazione.
+#[derive(Clone, Copy)]
 enum Piece {
     /// Tutto ciò che viene dopo l'intestazione.
     Body,
     /// Senza la tabella in fondo, che il PSP si rifà.
     Front,
-    /// Lunghezza e inizio stanno scritti a questo byte.
+    /// Lunghezza e inizio.
     At(usize),
+    /// Inizio, contato dalla fine dell'intestazione, e lunghezza.
+    In(usize),
+    /// Tutto ciò che viene prima di quello.
+    Before(usize),
 }
-use Piece::{At, Body, Front};
+use Piece::{At, Before, Body, Front, In};
 
-/// I firmware da dare al PSP, in ordine: come li chiama lui, il file, il pezzo.
+/// I pezzi del suo sistema, in ordine, coi comandi che li avviano; e l'indice di quelli che seguono.
+const STEPS: [(u32, Piece); 3] = [(8 << 16, In(60)), (1 << 16, Before(36)), (SYSTEM, In(36))];
+const INDEX: Piece = In(48);
+
+/// Chi governa la corrente, e i firmware del calcolo, in ordine: come li chiama lui, il file, il pezzo.
+const POWER: (u32, &str, Piece) = (18, "smc", Body);
 const PARTS: [(u32, &str, Piece); 11] = [
     (9, "sdma", Body),
     (10, "sdma1", Body),
@@ -46,26 +56,26 @@ const PARTS: [(u32, &str, Piece); 11] = [
     (8, "rlc", Body),
 ];
 
-struct File<'f>(&'f [u8]);
+/// Un pezzo di un firmware, se il file non è rovinato.
+fn piece(f: &[u8], p: Piece) -> Option<&[u8]> {
+    let word = |at: usize| Some(u32::from_le_bytes(f.get(at..at + 4)?.try_into().ok()?) as usize);
+    let (len, body) = (word(20)?, word(24)?);
+    let (from, len) = match p {
+        Body => (body, len),
+        Front => (body, len.checked_sub(4 * word(40)?)?),
+        At(at) => (word(at + 4)?, word(at)?),
+        In(at) => (body + word(at)?, word(at + 4)?),
+        Before(at) => (body, word(at)?),
+    };
+    f.get(from..from.checked_add(len)?).filter(|b| (1..=MB as usize).contains(&b.len()))
+}
 
-impl<'f> File<'f> {
-    fn word(&self, at: usize) -> usize {
-        self.0.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize
-    }
-
-    /// `len` byte da `from`; vuoto se il file è rotto.
-    fn cut(&self, from: usize, len: usize) -> &'f [u8] {
-        from.checked_add(len).and_then(|end| self.0.get(from..end)).unwrap_or(&[])
-    }
-
-    fn piece(&self, p: &Piece) -> &'f [u8] {
-        let (len, from) = match *p {
-            Body => (self.word(20), self.word(24)),
-            Front => (self.word(20).saturating_sub(4 * self.word(40)), self.word(24)),
-            At(at) => (self.word(at), self.word(at + 4)),
-        };
-        self.cut(from, len)
-    }
+/// I pezzi da dargli, già trovati.
+pub struct Files<'f> {
+    steps: [&'f [u8]; STEPS.len()],
+    index: &'f [u8],
+    power: &'f [u8],
+    parts: [&'f [u8]; PARTS.len()],
 }
 
 /// Ciò che si dice al PSP passa dalla memoria della scheda: una pagina di richieste in fila, una col
@@ -91,19 +101,14 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Porta un firmware dove il PSP lo legge, e riempie di zeri fino a `size`.
-    fn bring(&mut self, d: &Desk, b: &[u8], size: u64) -> Result<(), Error> {
-        if b.is_empty() || b.len() as u64 > MB {
-            self.io.note(format_args!("firmware rovinato"));
-            return Err(Error::Unsupported);
-        }
+    fn bring(&mut self, d: &Desk, b: &[u8], size: u64) {
         let words = b.chunks(8).map(|c| {
             let mut v = [0; 8];
             v[..c.len()].copy_from_slice(c);
             u64::from_le_bytes(v)
         });
-        self.lay(d.load, words.chain(repeat(0)).take((size.max(b.len() as u64)).div_ceil(8) as usize));
+        self.lay(d.load, words.chain(repeat(0)).take(size.max(b.len() as u64).div_ceil(8) as usize));
         self.land();
-        Ok(())
     }
 
     /// Dà un pezzo del suo sistema al PSP, che è ancora fermo al primo passo.
@@ -112,7 +117,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         if !self.until(2_000_000, idle) {
             return Err(self.dead("avvio"));
         }
-        self.bring(d, b, MB)?;
+        self.bring(d, b, MB);
         self.io.w32(BOX + 36, ((self.base + d.load) >> 20) as u32);
         self.io.w32(BOX + 35, step);
         let ok = if step == SYSTEM {
@@ -158,39 +163,42 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Ok(self.io.r64(d.talk + PAGE + 880) as u32 as u64)
     }
 
-    /// Accende il PSP, gli dà i firmware e gli fa avviare quelli del calcolo. Restituisce dove comincia,
-    /// sotto `top`, la memoria che da qui in poi è solo sua.
-    pub fn boot<'f>(&mut self, find: &dyn Fn(&str) -> Option<&'f [u8]>, wks: bool, d: &mut Desk, top: u64) -> Result<u64, Error> {
+    /// Cerca i firmware, senza toccare la scheda. `work`: quelli delle schede da lavoro.
+    pub fn files<'f>(&self, find: &dyn Fn(&str) -> Option<&'f [u8]>, work: bool) -> Result<Files<'f>, Error> {
         if self.io.r32(BOX + 81) != 0 {
             self.io.note(format_args!("il processore di sicurezza è già acceso: serve spegnere e riaccendere il computer"));
             return Err(Error::Unsupported);
         }
-        let files = self.model.files;
-        let get = |io: &R, name: &str| {
-            let tail = if wks && !matches!(name, "sos" | "smc" | "sdma" | "sdma1" | "rlc") { "_wks" } else { "" };
-            let name = format!("{files}_{name}{tail}.bin");
-            find(&name).map(File).ok_or_else(|| {
-                io.note(format_args!("manca il firmware {name}"));
+        let get = |name: &str, p: Piece| {
+            let tail = if work && !matches!(name, "sos" | "smc" | "sdma" | "sdma1" | "rlc") { "_wks" } else { "" };
+            let name = format!("{}_{name}{tail}.bin", self.model.files);
+            find(&name).and_then(|f| piece(f, p)).ok_or_else(|| {
+                self.io.note(format_args!("il firmware {name} manca o è rovinato"));
                 Error::Unsupported
             })
         };
-        // Prima di cominciare: se manca un file la scheda resta com'era.
-        let (sos, smc) = (get(&self.io, "sos")?, get(&self.io, "smc")?);
-        let mut parts = [(0, &[][..]); PARTS.len()];
-        for (to, (what, name, piece)) in parts.iter_mut().zip(&PARTS) {
-            *to = (*what, get(&self.io, name)?.piece(piece));
+        let mut f = Files { steps: [&[]; STEPS.len()], index: get("sos", INDEX)?, power: get(POWER.1, POWER.2)?, parts: [&[]; PARTS.len()] };
+        for (to, (_, p)) in f.steps.iter_mut().zip(STEPS) {
+            *to = get("sos", p)?;
         }
-        let from = sos.word(24);
-        let system = sos.word(36);
-        self.wake(d, sos.cut(from + sos.word(60), sos.word(64)), 8 << 16)?;
-        self.wake(d, sos.cut(from, system), 1 << 16)?;
-        self.wake(d, sos.cut(from + system, sos.word(40)), SYSTEM)?;
+        for (to, (_, name, p)) in f.parts.iter_mut().zip(PARTS) {
+            *to = get(name, p)?;
+        }
+        Ok(f)
+    }
+
+    /// Accende il PSP, gli dà i firmware e gli fa avviare quelli del calcolo. Restituisce dove comincia,
+    /// sotto `top`, la memoria che da qui in poi è solo sua.
+    pub fn boot(&mut self, f: &Files, d: &mut Desk, top: u64) -> Result<u64, Error> {
+        for (b, (step, _)) in f.steps.into_iter().zip(STEPS) {
+            self.wake(d, b, step)?;
+        }
         // La fila delle richieste.
         let ready = |r: &R| r.r32(BOX + 64) >> 31 == 1;
         if !self.until(2_000_000, ready) {
             return Err(self.dead("fila"));
         }
-        self.lay(d.talk, (0..3 * PAGE / 8).map(|_| 0));
+        self.io.w64(d.talk + 2 * PAGE, 0);
         let ring = self.base + d.talk;
         for (at, v) in [(69, ring as u32), (70, (ring >> 32) as u32), (71, PAGE as u32), (64, 2 << 16)] {
             self.io.w32(BOX + at, v);
@@ -202,21 +210,20 @@ impl<H: Host, R: Regs> Hw<H, R> {
         // Quanta memoria vuole per sé; poi chi governa la corrente, che deve esserci prima di dargliela.
         let load = self.base + d.load;
         let (lo, hi) = (load as u32, (load >> 32) as u32);
-        let toc = sos.cut(from + sos.word(48), sos.word(52));
-        self.bring(d, toc, 0)?;
-        let size = self.ask(d, 0x20, &[lo, hi, toc.len() as u32])?.next_multiple_of(PAGE);
+        self.bring(d, f.index, 0);
+        let size = self.ask(d, 0x20, &[lo, hi, f.index.len() as u32])?.next_multiple_of(PAGE);
         if size == 0 || size > top / 2 {
             return Err(self.dead("memoria"));
         }
         let own = (top - size) & !(MB - 1);
         let give = |hw: &mut Self, d: &mut Desk, what, b: &[u8]| {
-            hw.bring(d, b, 0)?;
+            hw.bring(d, b, 0);
             hw.ask(d, 6, &[lo, hi, b.len() as u32, what])
         };
-        give(self, d, 18, smc.piece(&Body))?;
+        give(self, d, POWER.0, f.power)?;
         let (seen, real) = (self.base + own, self.real + own);
         self.ask(d, 5, &[seen as u32, (seen >> 32) as u32, size as u32, 1 << 1, real as u32, (real >> 32) as u32])?;
-        for (what, b) in parts {
+        for (b, (what, ..)) in f.parts.into_iter().zip(PARTS) {
             give(self, d, what, b)?;
         }
         self.ask(d, 0x21, &[])?;

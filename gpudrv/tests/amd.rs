@@ -32,7 +32,7 @@ const MB: u64 = 1 << 20;
 const SIZE: u64 = 64 * MB;
 const WINDOW: u64 = 48 * MB;
 /// Lo schermo del firmware.
-const FRAME: Frame = Frame { at: 0x2100, pitch: PITCH, w: WIDE, h: HIGH };
+const FRAME: Frame = Frame { at: 2 * MB - 0x1f00, pitch: PITCH, w: WIDE, h: HIGH };
 
 /// Una scheda da imitare.
 struct Model {
@@ -241,6 +241,8 @@ struct Dev {
     code: HashMap<u64, Rc<Vec<Option<Ins>>>>,
     lds: u32,
     cuts: u32,
+    /// Volte che il driver ha scritto qualcosa nella scheda.
+    writes: u32,
     notes: Vec<String>,
 }
 
@@ -257,7 +259,7 @@ fn pair(lo: u32, hi: u32) -> u64 {
 impl Dev {
     fn new(m: &'static Model) -> Dev {
         let mut regs: HashMap<u32, u32> = registers().into_iter().map(|(r, v, _)| (r, v)).collect();
-        regs.extend([(0xde3, (SIZE / MB) as u32), (0x21a0, 0x8000_0001)]);
+        regs.insert(0xde3, (SIZE / MB) as u32);
         Dev {
             m,
             now: 1000,
@@ -267,7 +269,8 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             quota: None,
-            vram: (0..SIZE as u32 / 4).map(|i| i.wrapping_mul(0x5bd1_e995) | 1).collect(),
+            // I resti di chi c'era prima: numeri a caso, o quelli che il driver aspetta come risposta.
+            vram: (0..SIZE as u32 / 4).map(|i| if m.work { 1 } else { i.wrapping_mul(0x5bd1_e995) | 1 }).collect(),
             wet: vec![],
             dry: HashMap::new(),
             posted: [false; 2],
@@ -303,6 +306,7 @@ impl Dev {
             code: HashMap::new(),
             lds: 0,
             cuts: 0,
+            writes: 0,
             notes: vec![],
         }
         .wake()
@@ -341,6 +345,7 @@ impl Dev {
 
     fn put(&mut self, at: u64, v: u64) {
         let i = self.touch(at);
+        self.writes += 1;
         assert!(self.reading.is_none_or(|(from, to)| at + 8 <= from || at >= to), "scritto {at:#x} mentre il processore di sicurezza lo legge");
         self.wet.extend([(i, v as u32), (i + 1, (v >> 32) as u32)]);
         self.dry.remove(&(i / 16));
@@ -562,6 +567,7 @@ impl Dev {
     }
 
     fn set(&mut self, at: u32, v: u32) {
+        self.writes += 1;
         for (h, (vm, _)) in HUBS.into_iter().enumerate() {
             match at.wrapping_sub(vm) {
                 0x62 => {
@@ -592,7 +598,10 @@ impl Dev {
             0x16063 => return self.boot(v),
             0x16080 => return self.rings(v),
             0x16083 => return self.asks(v),
-            0x208d if v == 0 => self.unhalted = self.now,
+            0x208d if v == 0 => {
+                assert_eq!(self.regs[&0x2022], 0);
+                self.unhalted = self.now;
+            }
             0x208d => self.on = false,
             0x320b if v == 1 => self.start(),
             0x3221 if v != 0 => return self.cut(v),
@@ -720,9 +729,11 @@ impl Dev {
         self.tlb.clear();
         self.lists.clear();
         self.after(2_000, |d| {
-            d.step = 5;
             d.regs.insert(0xee8d, READY | 1);
-            d.after(200, |d| _ = d.regs.insert(0x21a0, 0));
+            d.after(200, |d| {
+                d.regs.insert(0x21a0, 0);
+                d.step = 5;
+            });
         });
     }
 
@@ -731,6 +742,7 @@ impl Dev {
     /// I registri di un blocco di traduzione, tutti come li vuole Linux.
     fn hub(&self, h: usize) {
         let (vm, mc) = HUBS[h];
+        assert!(!self.turns[h].mine);
         let near = |r: u32| (vm..vm + 0x100).contains(&r) || (mc..mc + 0x20).contains(&r);
         for (r, _, want) in registers().into_iter().filter(|r| near(r.0)) {
             assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
@@ -1162,6 +1174,12 @@ impl banco::Fake for Fake {
         (d.blocks.len(), d.seen())
     }
 
+    fn silent(&self) -> bool {
+        let d = self.0.borrow();
+        let top = (d.root(1) & WHERE) - d.m.real;
+        !d.on && d.tlb.is_empty() && d.vram[top as usize / 4] & 1 == 0
+    }
+
     fn notes(&self) -> Vec<String> {
         self.0.borrow().notes.clone()
     }
@@ -1177,4 +1195,41 @@ impl banco::Fake for Fake {
     fn group(&self, bytes: u32) {
         assert_eq!(self.0.borrow().lds, bytes.next_multiple_of(512))
     }
+}
+
+/// Ciò che non va si dice, e finché si può la scheda resta com'era.
+#[test]
+fn non_si_accende() {
+    let start = |f: &Fake, card: Card<'static>| {
+        let e = f.start(card, banco::lines()).err();
+        let d = f.0.borrow();
+        (e, d.writes > 0, d.notes.first().map(|n| n.split(['(', ':']).next().unwrap().trim().to_string()).unwrap_or_default())
+    };
+    let new = || <Fake as banco::Fake>::new(0);
+    let no = |what: &str| (Some(Error::Unsupported), false, what.to_string());
+    let lost = |what: &str| (Some(Error::Lost), true, what.to_string());
+    let f = new();
+    assert_eq!(start(&f, Card { name: "Navi 21", ..f.card() }), no(""));
+    assert_eq!(start(&f, Card { firmware: &|n| firmware(n).filter(|_| !n.contains("mec2")), ..f.card() }), no("il firmware navi14_mec2.bin manca o è rovinato"));
+    let f = new();
+    assert_eq!(start(&f, Card { firmware: &|n| firmware(n).map(|b| if n.contains("rlc") { &b[..0x900] } else { b }), ..f.card() }), no("il firmware navi14_rlc.bin manca o è rovinato"));
+    let f = new();
+    assert_eq!(start(&f, Card { window: 16 * MB, ..f.card() }), no("memoria in un posto inatteso"));
+    // Spenta, o già accesa da un altro sistema.
+    let f = new();
+    f.0.borrow_mut().regs.insert(0xde3, !0);
+    assert_eq!(start(&f, f.card()), no("il firmware del computer non l'ha accesa"));
+    let f = new();
+    f.0.borrow_mut().regs.insert(0x16091, 5);
+    assert_eq!(start(&f, f.card()), no("il processore di sicurezza è già acceso"));
+    // Si ferma a metà: un pezzo del suo sistema, una richiesta, i firmware del calcolo.
+    for (deaf, what) in [(0, "il processore di sicurezza non risponde"), (2, "il processore di sicurezza non risponde"), (3, "il processore di sicurezza non risponde"), (4, "il motore di calcolo non è partito")] {
+        let f = new();
+        f.0.borrow_mut().deaf = Some(deaf);
+        assert_eq!(start(&f, f.card()), lost(what), "{deaf}");
+    }
+    // Senza schermo.
+    let f = new();
+    let g = f.start(Card { screen: None, ..f.card() }, banco::lines()).unwrap();
+    assert!(g.screens().is_empty());
 }

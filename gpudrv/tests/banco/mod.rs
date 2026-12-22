@@ -39,6 +39,8 @@ pub trait Fake: Host + Clone {
     fn quota(&self, n: Option<usize>);
     /// Pezzi di RAM presi e pagine che la scheda vede.
     fn held(&self) -> (usize, usize);
+    /// Abbandonata dal driver: non può più toccare la RAM.
+    fn silent(&self) -> bool;
     /// Righe scritte dal driver nel registro di avvio, e volte che ha dovuto ripartire.
     fn notes(&self) -> Vec<String>;
     fn restarts(&self) -> u32;
@@ -208,7 +210,7 @@ pub fn senza_fine<F: Fake>() {
             errors.extend(until(&mut g, lines, p));
         }
         assert_eq!(errors, [BUDGET, BUDGET, Error::Lost]);
-        assert_eq!((g.submit(0, &[], &[], lines.next(0)), g.poll()), (Err(Error::Lost), Err(Error::Lost)));
+        assert_eq!((g.submit(0, &[], &[], lines.next(0)), g.poll(), f.silent()), (Err(Error::Lost), Err(Error::Lost), true));
         g.free(mems[0]).unwrap();
     }
 }
@@ -317,6 +319,14 @@ pub fn memorie<F: Fake>() {
         let m = unsafe { g.import(&[part(&a[1000..1050])]) }.unwrap();
         g.free(m).unwrap();
         assert_eq!(f.held(), before);
+        // I posti finiscono, la memoria della scheda no: resta tutta libera.
+        let mems = [(); 128].map(|_| g.alloc(9, Heap::Shared).unwrap());
+        for _ in 0..200 {
+            assert_eq!(g.alloc(5000, Heap::Local), Err(Error::NoSpace));
+        }
+        mems.into_iter().for_each(|m| g.free(m).unwrap());
+        let m = g.alloc(g.info().local.max(4), Heap::Local).unwrap();
+        g.free(m).unwrap();
     }
 }
 
