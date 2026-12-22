@@ -439,6 +439,11 @@ pub fn spare() -> usize {
     with(|s| s.e.spare(KEEP)).unwrap_or(0)
 }
 
+/// Pagine in prestito adesso.
+pub fn lent() -> usize {
+    with(|s| s.e.lent()).unwrap_or(0)
+}
+
 /// Una pagina di RAM in prestito a un programma Linux o Windows: sta ferma finché non torna.
 pub fn lend() -> Option<*mut u8> {
     with(|s| s.e.lend(KEEP).map(|f| s.m.at(f).1 as *mut u8)).flatten()

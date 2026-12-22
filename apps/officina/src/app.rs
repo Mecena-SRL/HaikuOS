@@ -24,8 +24,30 @@ const LINGUA: &str = "usr/lib/locale/C.utf8/";
 /// Lo stesso, ma solo per chi ha degli script che li vogliono.
 const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), ("python3", "python3")];
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
-/// Chi disegna finestre: qui non c'è ancora niente che le mostri.
-const FINESTRE: &[&str] = &["libx11-6", "libxcb1", "libwayland-client0"];
+const GTK: &str = "librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base";
+/// Chi disegna finestre e sa parlare Wayland, col pacchetto che gli serve per farlo.
+const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5"), ("libqt6gui6", "qt6-wayland"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", "")];
+/// Chi sa solo parlare X11.
+const X11: &[&str] = &["libx11-6", "libxcb1"];
+/// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
+const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium libgbm1 dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
+/// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
+/// alle librerie come disegnare.
+const AVVIA: &str = r#"#!/bin/sh
+L=/usr/lib/x86_64-linux-gnu; d=$HOME/.cache/avvio-VERSIONE
+if [ ! -e "$d/fatto" ]; then
+  rm -rf "$HOME"/.cache/avvio-*; mkdir -p "$d/mime"
+  [ ! -d /usr/share/glib-2.0/schemas ] || $L/glib-2.0/glib-compile-schemas --targetdir="$d" /usr/share/glib-2.0/schemas 2>/dev/null
+  [ ! -x $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders ] || $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders > "$d/loaders.cache" 2>/dev/null
+  [ ! -x /usr/bin/update-mime-database ] || { ln -s /usr/share/mime/packages "$d/mime/packages"; update-mime-database "$d/mime" 2>/dev/null; mv "$d/mime/mime.cache" "$d"; rm -rf "$d/mime"; mkdir "$d/mime"; mv "$d/mime.cache" "$d/mime"; }
+  : > "$d/fatto"
+fi
+[ ! -e "$d/gschemas.compiled" ] || export GSETTINGS_SCHEMA_DIR="$d"
+[ ! -s "$d/loaders.cache" ] || export GDK_PIXBUF_MODULE_FILE="$d/loaders.cache"
+export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none GTK_USE_PORTAL=0
+export GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software
+exec "PROGRAMMA" "$@"
+"#;
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
 enum Da {
@@ -92,6 +114,11 @@ fn posto(p: &str) -> Option<String> {
     Some(p)
 }
 
+/// Un'icona di un tema, che le app con le finestre cercano da sé.
+fn icona(p: &str) -> bool {
+    (p.starts_with("usr/share/icons/") || p.starts_with("usr/share/pixmaps/")) && !p.ends_with("/icon-theme.cache") && !p.contains("/cursors/") && !p.contains(['\\', '\n'])
+}
+
 /// Un file che dice com'è l'app: scheda o icona.
 fn da_scheda(n: &str, d: &[u8]) -> bool {
     n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20
@@ -105,13 +132,16 @@ pub struct Fabbrica {
     script: BTreeSet<&'static str>,
     /// Nomi alternativi chiesti dagli script: collegamento, file.
     alt: Vec<(String, String)>,
+    /// Ha le finestre: servono anche le icone e le schede dei tipi di file.
+    finestre: bool,
 }
 
 impl Fabbrica {
     /// Aggiunge i file di un `.deb`, tutti o `solo` quelli di una cartella. Dà quelli lasciati fuori che dicono com'è
     /// l'app (icona, scheda).
     fn metti(&mut self, deb: Vec<u8>, solo: &str) -> Res<Vec<(String, Vec<u8>)>> {
-        let posto = |p: &str| posto(p).filter(|p| p.starts_with(solo));
+        let finestre = self.finestre;
+        let posto = |p: &str| posto(p).or_else(|| (finestre && icona(p)).then(|| p.into())).filter(|p| p.starts_with(solo));
         let (k, tar, mut fuori) = (self.debs.len(), membro(&deb, b"data.tar")?, Vec::new());
         let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
         let mut hard = Vec::new();
@@ -119,6 +149,9 @@ impl Fabbrica {
             Entry::Dir(_) => {}
             Entry::File(p, d) => {
                 let Some(n) = s(p) else { return };
+                if finestre && da_scheda(&n, d) {
+                    fuori.push((n.clone(), d.to_vec()));
+                }
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
                     self.interpreti(d, 2); // chi vuole Python in un pacchetto Debian lo dichiara
@@ -155,7 +188,10 @@ impl Fabbrica {
     fn progetto(&mut self, p: Progetto) -> Vec<(String, Vec<u8>)> {
         let mut fuori = Vec::new();
         for (n, b, f) in p.pezzi {
-            if let Some(n) = posto(&n) {
+            if self.finestre && da_scheda(&n, &b) {
+                fuori.push((n.clone(), b.clone()));
+            }
+            if let Some(n) = posto(&n).or_else(|| (self.finestre && icona(&n)).then_some(n.clone())) {
                 self.interpreti(&b, 3);
                 self.file.insert(n, pronto(b, f));
             } else if da_scheda(&n, &b) {
@@ -419,7 +455,16 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     };
     passo(16, "Guardo di cosa ha bisogno");
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
-    let gia = |r: &[String]| [r, &[nome.clone()]].concat();
+    let ha = |r: &[String], n: &str| r.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
+    let x11 = X11.iter().any(|f| ha(&resto, f));
+    // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
+    let sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
+    let senza: Vec<String> = if sue.is_empty() { Vec::new() } else { SENZA.split(' ').filter(|s| !p.serve.split([',', '|']).any(|d| catalogo::nome(d) == *s)).map(String::from).collect() };
+    let gia = |r: &[String]| [r, &[nome.clone()], &senza].concat();
+    if !sue.is_empty() {
+        fab.finestre = true;
+        resto = cat.dipendenze(&[], &format!("{},{}", p.serve, sue.join(",")), &gia(&[]))?;
+    }
     resto.extend(cat.dipendenze(&[], SEMPRE, &gia(&resto))?);
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
@@ -428,8 +473,6 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         // Un progetto non dice se va in rete: i certificati ci vogliono (`openssl` serve solo a gestirli).
         resto.extend(cat.dipendenze(&[], "ca-certificates", &[gia(&resto), vec!["openssl".into()]].concat())?);
     }
-    let lib = |n: &str| resto.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
-    let finestre = FINESTRE.iter().any(|f| lib(f));
 
     // Da scaricare: il pacchetto, se non è già qui, poi le dipendenze.
     let qui = locale.is_some() || !fab.debs.is_empty();
@@ -457,9 +500,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         if fab.debs.len() == 1 {
             fuori = f; // icona e scheda contano solo dal pacchetto scelto
         }
-        // Una scheda che non vive nel Terminale, e le librerie delle finestre.
-        if fab.debs.len() == 1 && finestre && scheda_app(&fuori).is_some_and(|d| !d.2) {
-            return Err(FINESTRA.into());
+        // Una scheda che non vive nel Terminale, e solo le finestre di una volta.
+        if fab.debs.len() == 1 && x11 && !fab.finestre && scheda_app(&fuori).is_some_and(|d| !d.2) {
+            return Err(SOLO_X11.into());
         }
         k += 1;
         if k == da.len() {
@@ -472,9 +515,20 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
     }
     let desk = scheda_app(&fuori);
-    if finestre && desk.as_ref().is_some_and(|d| !d.2) {
-        return Err(FINESTRA.into());
+    let schermo = desk.as_ref().is_some_and(|d| !d.2);
+    if x11 && !fab.finestre && schermo {
+        return Err(SOLO_X11.into());
     }
+    // Un programma da terminale che si porta dietro quelle librerie (`ffmpeg`): le icone non gli servono.
+    // Un progetto senza scheda che le usa, invece, è fatto di finestre.
+    let finestre = fab.finestre && desk.as_ref().map_or(progetto, |_| schermo);
+    if fab.finestre && !finestre {
+        fab.file.retain(|n, _| !icona(n));
+    }
+    // Delle traduzioni di tutta GNOME, quelle dell'app e delle sue librerie; i nomi delle faccine in due lingue.
+    const DI_TUTTI: &[&str] = &["gtk30", "gtk40", "glib20", "libadwaita", "gtksourceview-4", "gtksourceview-5"];
+    fab.file.retain(|n, _| n.strip_prefix("usr/share/locale-langpack/").is_none_or(|n| n.rsplit('/').next().and_then(|m| m.strip_suffix(".mo")).is_some_and(|m| nome.starts_with(m) || DI_TUTTI.contains(&m))));
+    fab.file.retain(|n, _| n.split_once("/emoji/").is_none_or(|(_, n)| ["it.", "en."].iter().any(|l| n.starts_with(l))));
     fab.rifinisci();
 
     // `vim` è `vim.basic`, `nc` è `nc.openbsd`.
@@ -507,22 +561,34 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     }
     let id: String = nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect();
     let cmd: Vec<String> = std::iter::once(primo.clone()).chain(cmd.into_iter().filter(|c| *c != primo)).take(COMANDI).collect();
-    let entry = if primo.contains('/') { primo } else { format!("usr/bin/{primo}") };
-    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{icona}", versione(&p.versione), cmd.join(","));
+    let mut entry = if primo.contains('/') { primo } else { format!("usr/bin/{primo}") };
+    let mut schermo = "";
+    if finestre {
+        let s = AVVIA.replace("VERSIONE", &versione(&p.versione)).replace("PROGRAMMA", &format!("/{entry}"));
+        entry = "usr/lib/haiku/avvia".into();
+        fab.file.insert(entry.clone(), pronto(s.into(), EXEC));
+        // Chiudere e ridurre stanno già nel titolo del foglio.
+        fab.file.insert("usr/share/glib-2.0/schemas/zz_haiku.gschema.override".into(), pronto("[org.gnome.desktop.wm.preferences]\nbutton-layout=':'\n[org.gnome.desktop.interface]\ncursor-theme='haiku'\n".into(), 0));
+        schermo = "window = \"640x480\"\n";
+    }
+    let m = format!("id = \"linux.{id}\"\nname = \"{come}\"\nversion = \"{}\"\narch = \"x86_64\"\nentry = \"{entry}\"\norigin = \"linux\"\ncommands = \"{}\"\n{schermo}{icona}", versione(&p.versione), cmd.join(","));
     haiku_pkg::Manifest::parse(&m).map_err(no("Il pacchetto ha un nome che qui non va bene."))?;
     fab.scrivi(&m)
 }
 
-const FINESTRA: &str = "È un'app con le finestre: per ora partono solo i programmi che vivono nel Terminale.";
+const SOLO_X11: &str = "Le sue finestre sono di un tipo vecchio (X11), che qui non c'è ancora.";
 
-/// Nome, comando e «vive nel Terminale» dalla scheda `.desktop`.
+/// Nome, comando e «vive nel Terminale» dalla scheda `.desktop`: se sono più d'una, quella che apre l'app e basta.
 fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool)> {
-    let t = String::from_utf8_lossy(&fuori.iter().find(|f| f.0.ends_with(".desktop"))?.1).into_owned();
-    let t = t.split_once("[Desktop Entry]")?.1.split("\n[").next()?.to_string();
-    let c = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('=')).unwrap_or("").trim().to_string();
-    let exec = c("Exec");
-    let exec = exec.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-    Some((c("Name"), exec, c("Terminal") == "true"))
+    let schede = fuori.iter().filter(|f| f.0.ends_with(".desktop")).filter_map(|f| {
+        let t = String::from_utf8_lossy(&f.1).into_owned();
+        let t = t.split_once("[Desktop Entry]")?.1.split("\n[").next()?.to_string();
+        let c = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('=')).unwrap_or("").trim().to_string();
+        let exec = c("Exec");
+        let nome = exec.split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+        Some(((c("NoDisplay") == "true", exec.contains(" -"), f.0.len()), (c("Name"), nome, c("Terminal") == "true")))
+    });
+    Some(schede.min_by_key(|s| s.0)?.1)
 }
 
 #[cfg(test)]
@@ -539,6 +605,8 @@ mod tests {
         }
         let d = b"[Desktop Entry]\nName=Htop\nName[it]=Atop\nExec=/usr/bin/htop %F\nTerminal=true\n[Desktop Action x]\nExec=no\n".to_vec();
         assert_eq!(scheda_app(&[("a.desktop".into(), d)]), Some(("Htop".into(), "htop".into(), true)));
+        let s = |n: &str, e: &str| (n.to_string(), format!("[Desktop Entry]\nName={n}\nExec={e}\n").into_bytes());
+        assert_eq!(scheda_app(&[s("p-settings.desktop", "p --prefs"), s("p.desktop", "p %U")]), Some(("p.desktop".into(), "p".into(), false)));
         let mut f = Fabbrica::default();
         f.alternative("if x; then\n  update-alternatives --quiet --install /usr/bin/awk awk /usr/bin/mawk 5 \\\n    --slave /usr/share/man/man1/awk.1.gz awk.1.gz /usr/share/man/man1/mawk.1.gz\nupdate-alternatives --install /usr/bin/$i $i /usr/bin/v 3\nfi\nver=1.16\nupdate-alternatives --install /usr/bin/automake automake \\\n\t/usr/bin/automake-$ver 34");
         assert_eq!(f.alt[0], ("usr/bin/awk".into(), "usr/bin/mawk".into()));

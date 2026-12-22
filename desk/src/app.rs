@@ -895,7 +895,7 @@ pub trait App {
         None
     }
     /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
-    /// cursore col clic, sceglie, copia. Le app a cuore scrivono sempre in fondo e dicono `None`.
+    /// cursore col clic, sceglie, copia. Per le app a cuore lo tiene `apps/caselle.rs`.
     fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
         None
     }
