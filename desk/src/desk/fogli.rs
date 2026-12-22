@@ -187,16 +187,18 @@ impl Desk {
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
-        // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
+        // Fino a tre verbi, quattro se fra loro si sceglie (le viste di Musica); i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
         // gruppi (Ivan 21/12/2026).
         let mut verbs: Vec<MenuItem> = Vec::new();
         let kind = self.wins[i].app.kind();
-        for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+        let testa = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() };
+        let quanti = 3 + testa.iter().any(|v| v.checked) as usize;
+        for v in testa {
             // Quelli che la persona ha tolto dalla barra («Personalizza la barra»).
             if v.id != 0 && self.nascosti.contains(&(kind, v.id)) {
                 continue;
             }
-            if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
+            if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == quanti {
                 continue;
             }
             verbs.push(v);
