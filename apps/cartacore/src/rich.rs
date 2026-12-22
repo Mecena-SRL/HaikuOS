@@ -112,6 +112,10 @@ impl Side for Rich {
         c.runs.extend(d.runs);
         c.tags.extend(d.tags.into_iter().skip(1));
     }
+
+    fn titolo(&self, r: usize) -> u8 {
+        self.tags[r] & HEAD
+    }
 }
 
 /// Testo nativo: stile del paragrafo e segni dentro le righe.

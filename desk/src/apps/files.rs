@@ -188,7 +188,7 @@ pub struct Files {
     mouse: (i32, i32),
     // Rettangoli per i clic (ultimo disegno).
     side: Vec<(Rect, Id)>,
-    lato: Lato<Id>,
+    pub lato: Lato<Id>,
     tree_r: Vec<(Rect, Id)>,
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
@@ -2106,6 +2106,9 @@ impl App for Files {
                 }
                 return;
             }
+            if self.lato.piega(x, y) {
+                return;
+            }
             self.side_over = false;
             if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
                 self.go(id);
@@ -2163,6 +2166,9 @@ impl App for Files {
             } else {
                 self.tree_open.push(d);
             }
+            return;
+        }
+        if self.lato.piega(x, y) {
             return;
         }
         if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {

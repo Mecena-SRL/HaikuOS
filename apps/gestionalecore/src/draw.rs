@@ -75,7 +75,8 @@ impl Gestionale {
     fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
         let n = self.hits.len();
         let mut l = self.posti.barra(o, col, &self.m);
-        l.occhiello(o, "Tabelle");
+        let r = l.occhiello_piu("Tabelle");
+        self.hits.push((r, Hit::NewTable));
         for (i, tb) in self.base.tables.iter().enumerate() {
             let on = i == self.t && self.screen.is_none();
             let r = l.voce(o, (S_TABELLA, 0), &tb.name, &format!("{}", tb.rows.len()), 2 | (on && self.view.is_none()) as u8);
@@ -91,17 +92,15 @@ impl Gestionale {
                 l.dx = 0;
             }
         }
-        let r = l.voce(o, (S_PIU, 0), "Nuova tabella", "", 0);
-        self.hits.push((r, Hit::NewTable));
         if !self.base.screens.is_empty() {
-            l.occhiello(o, "Schermate");
+            l.occhiello("Schermate");
             for (k, s) in self.base.screens.iter().enumerate() {
                 let r = l.voce(o, (S_FINESTRA, 0), &s.0, "", 2 | (self.screen == Some(k)) as u8);
                 self.hits.push((r, Hit::Screen(k)));
             }
         }
         if !self.base.rules.is_empty() {
-            l.occhiello(o, "Regole");
+            l.occhiello("Regole");
             for (k, s) in self.base.rules.iter().enumerate() {
                 let r = l.voce(o, (S_COMANDI, 0), &s.0, "", 2);
                 self.hits.push((r, Hit::Rule(k)));

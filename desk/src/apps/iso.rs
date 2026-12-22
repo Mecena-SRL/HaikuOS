@@ -1147,8 +1147,13 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (t, st) = (text(&c[14..n]), c[12]);
                 let t = if st & 2 != 0 { t } else { crate::lang::tr(t) };
                 match c[1] {
-                    0 => _ = crate::ui::isola(p, rc, th),
+                    0 => {
+                        // Sul fondo dell'isola il puntatore è la freccia, anche in un'app che scrive.
+                        let ir = crate::ui::isola(p, rc, th);
+                        p.tocco(ir);
+                    }
                     5 => crate::ui::bordo(p, c[10] & 1, rc, th),
+                    1 if st & !2 != 0 || n + 1 < e => crate::ui::sezione(p, icons.as_deref_mut(), rc, t, text(&c[n + 1..e]), st, th),
                     1 => _ = crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
                     4 => {
                         let ir = crate::ui::isola(p, rc, th);
@@ -1184,7 +1189,13 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     break;
                 }
                 let zone: alloc::vec::Vec<Rect> = (0..n as i32).map(|i| Rect::new(rc.x + rc.w * i / n as i32, rc.y, rc.w * (i + 1) / n as i32 - rc.w * i / n as i32, rc.h)).collect();
-                crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                // Una parola che comincia col byte 1 è un segno, poi il suo nome.
+                let segni: alloc::vec::Vec<(Sym, &str)> = parole.iter().filter_map(|t| Some((*SEGNI.get(t.strip_prefix('\u{1}')?.bytes().next()? as usize)?, t.get(2..)?))).collect();
+                if segni.len() == n {
+                    crate::ui::segmenti_segni(p, icons.as_deref_mut(), rc, &segni, sel, th);
+                } else {
+                    crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                }
                 c = &c[at..];
             }
             (12, 12..) if c.len() > 11 + c[10] as usize && c.len() >= 12 + c[10] as usize + c[11 + c[10] as usize] as usize => {
