@@ -62,7 +62,7 @@ fn first_free_page() -> usize {
     end.max(0x10_0000).div_ceil(4096)
 }
 
-/// Archivio firmware (modulo GRUB "nvfw", solo ISO): il loader lo copia a 48 MB e lascia a
+/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 48 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
 const FW_BASE: usize = 0x0300_0000;
 const FW_MAX: usize = 0x0040_0000;
@@ -82,7 +82,7 @@ pub fn inst_module() -> Option<&'static [u8]> {
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x688);
-    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == BASE && len > 0 && len <= 0x0180_0000;
+    let ok = rd(0x680) == 0x5453_4e49 && rd(0x684) == BASE && len > 0 && BASE + len <= BIG_HEAP;
     // SAFETY: zona in identità che nessuno usa (vedi `PHYS_TOP` e `BIG_HEAP`), verificata in RAM.
     (ok && ram_covers(BASE, BASE + len)).then(|| unsafe { core::slice::from_raw_parts(BASE as *const u8, len) })
 }

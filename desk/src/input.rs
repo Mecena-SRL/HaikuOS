@@ -52,6 +52,7 @@ pub enum Event {
     /// Movimento relativo del mouse in pixel del dispositivo (y verso il basso).
     Motion(i32, i32),
     Button { left: bool, right: bool, middle: bool },
+    /// Rotella: positivo in su.
     Wheel(i32),
 }
 
@@ -209,7 +210,8 @@ impl Ps2 {
             let z = (self.pkt[3] & 0x0F) as i32;
             let z = if z >= 8 { z - 16 } else { z };
             if z != 0 {
-                out[2] = Some(Event::Wheel(z));
+                // Nel pacchetto (PS/2, e USB portato a quello) su è negativo; per il sistema su è positivo.
+                out[2] = Some(Event::Wheel(-z));
             }
         }
     }

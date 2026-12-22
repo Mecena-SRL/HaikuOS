@@ -381,7 +381,7 @@ impl Session {
             Obj::Proc(_) => dev(0o40555, 0),
             Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
-            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
+            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
     }
 
@@ -527,7 +527,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -1052,7 +1052,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done: Rc::default(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1309,7 +1309,7 @@ impl Session {
         Ok(to)
     }
 
-    fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+    pub(crate) fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
         let (r, x) = tube();
         let i = self.add(t, Obj::Pipe(Some(r), None), flags & 0x80800)?;
         let o = self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?;

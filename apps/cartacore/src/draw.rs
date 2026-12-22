@@ -34,11 +34,9 @@ impl Carta {
             }
         }
         self.paint_text(o, v);
-        if self.nav {
-            self.paint_nav(o);
-        }
         self.t.paint_bar(o, self.tb_h());
         self.paint_tools(o);
+        self.t.paint_lato(o, [0, v[1], v[0], v[3]]);
     }
 
     fn paint_text(&mut self, o: &mut Vec<u8>, v: [i32; 4]) {
@@ -126,38 +124,6 @@ impl Carta {
         }
     }
 
-    /// Pannello Struttura: i titoli, rientrati per livello; il clic porta lì.
-    fn paint_nav(&mut self, o: &mut Vec<u8>) {
-        let (m, w, top) = (self.t.m, self.nav_w(), self.tb_h() + self.t.riga_h());
-        let h = m.h - top - self.t.bar_h();
-        rect(o, [0, top, w, h], 0, SIDEBAR);
-        rect(o, [w - 1, top, 1, h], 0, SEP);
-        let (fs, rh) = (m.fs, m.lh + 6);
-        label(o, 10, top + 8, 0, fs as u8, TEXT2, 1, "Struttura");
-        let heads: Vec<usize> = (0..self.t.lines.len()).filter(|&r| self.t.side.tags[r] & HEAD != 0).collect();
-        if heads.is_empty() {
-            label(o, 10, top + 16 + rh, 0, fs as u8, TEXT3, 0, "Nessun titolo");
-            return;
-        }
-        let here = heads.iter().rposition(|&r| r <= self.t.cur.row);
-        let fit = ((h - 24 - rh) / rh).max(1) as usize;
-        let skip = here.map_or(0, |i| (i + 1).saturating_sub(fit));
-        let mut y = top + 16 + rh;
-        for (i, &r) in heads.iter().enumerate().skip(skip).take(fit) {
-            let lvl = (self.t.side.tags[r] & HEAD) as i32;
-            if Some(i) == here {
-                rect(o, [4, y, w - 9, rh], 4, SOFT);
-            }
-            let x = 10 + (lvl - 1) * fs;
-            let n = ((w - x - 10) * 64 / m.adv64.max(1)).max(1) as usize;
-            let l = &self.t.lines[r];
-            let s: String = if chars(l) > n { l.chars().take(n.saturating_sub(1)).chain(['…']).collect() } else { l.clone() };
-            line(o, x, y + (rh - fs * 5 / 4) / 2, fs as u8, TEXT, if lvl == 1 { 4 } else { 0 }, u16::MAX, &s);
-            self.btns.push(([0, y, w, rh], NAV_ID + r as u16));
-            y += rh;
-        }
-    }
-
     /// Pulsante piatto della barra, acceso col fondo tenue; `f` disegna il segno.
     fn tool(&mut self, o: &mut Vec<u8>, x: &mut i32, w: i32, on: bool, id: u16, f: impl Fn(&mut Vec<u8>, [i32; 4])) {
         let b = self.tb_h() - 8;
@@ -174,7 +140,7 @@ impl Carta {
     }
 
     /// Barra degli strumenti come Writer: stile, grassetto, corsivo, sottolineato, allineamento,
-    /// elenchi, struttura. Se non c'è posto, quelli in fondo restano solo nel ☰.
+    /// elenchi. Se non c'è posto, quelli in fondo restano solo nel ☰.
     fn paint_tools(&mut self, o: &mut Vec<u8>) {
         let (m, h) = (self.t.m, self.tb_h());
         rect(o, [0, 0, m.w, h], 0, WINDOW);
@@ -228,14 +194,6 @@ impl Carta {
                 }
             });
         }
-        x += 8;
-        let nav = self.nav;
-        self.tool(o, &mut x, b, nav, 70, |o, r| {
-            let lh = (r[3] - 6) / 3;
-            for j in 0..3 {
-                rect(o, [r[0] + 6 + j * 4, r[1] + 4 + j * lh + lh / 2 - 1, r[2] - 12 - j * 4, 2], 0, TEXT2);
-            }
-        });
         self.paint_popup(o, sw, tag);
     }
 
@@ -303,7 +261,8 @@ impl Carta {
         item(o, 62, 0, "", "Sezione · continua");
         item(o, 63, (tag & BREAK == 0) as u8, "", "Rimuovi interruzione");
         menu(o, "Visualizza");
-        item(o, 70, on(self.nav), "F5", "Struttura");
+        self.t.posti.declare(o, &self.t.m);
+        o.push(3);
         item(o, 71, on(self.paged()) | self.t.m.cells as u8, "", "Pagine");
         o.push(3);
         item(o, 72, 0, "Ctrl +", "Zoom avanti");
@@ -317,9 +276,9 @@ impl Carta {
         }
         self.t.declare_cerca(o);
         if !self.t.m.cells {
-            // Stile, B I U, quattro allineamenti, due elenchi, Struttura: come `paint_tools`.
+            // Stile, B I U, quattro allineamenti, due elenchi: come `paint_tools`.
             let (h, fs) = (self.tb_h(), self.t.m.fs);
-            riga(o, 6, 4, fs * 9 + 32 + 10 * (h - 6), h - 8, h);
+            riga(o, 6, 4, fs * 9 + 24 + 9 * (h - 6), h - 8, h);
         }
         o.push(4);
         put_str(o, &self.status());

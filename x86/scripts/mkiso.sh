@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Crea x86/build/haikuos.iso avviabile da VM (BIOS/UEFI via GRUB, Multiboot2).
-# Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel x86-64 e i686 come moduli, grub.cfg
-# (con KERNEL_FEATURES=nv-ce anche il firmware NVIDIA come secondo modulo).
+# Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel x86-64 e i686 e firmware delle schede come
+# moduli, grub.cfg.
 # Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools), openssl, sbsigntool.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,7 +63,19 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
     part_gpt fat normal search test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain reboot halt serial \
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
-cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
+# Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
+# AR9271 e schede AMD (docs/gpu-amd.md), circa 1 MB; NVIDIA solo nell'immagine di prova nv-ce
+# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
+FEATURES="${KERNEL_FEATURES:-}"
+FW_DIRS=(ath9k_htc amdgpu)
+if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
+    FW_DIRS+=(nvidia)
+fi
+for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; done
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
+cp build/nvfw.tar build/iso/boot/
+cp build/loader.elf build/kernel.bin build/kernel32.bin build/nvfw.tar build/esp/boot/
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
@@ -76,17 +88,6 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
-# Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
-# quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
-# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
-FEATURES="${KERNEL_FEATURES:-}"
-FW_DIRS=(ath9k_htc)
-if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
-    FW_DIRS+=(nvidia)
-    cp ../firmware/nvidia/LICENCE.nvidia build/iso/boot/
-fi
-tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/iso/boot/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \

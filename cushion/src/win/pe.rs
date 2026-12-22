@@ -15,17 +15,21 @@ static HCRT: &[u8] = &[];
 static HUSER: &[u8] = &[];
 /// Tetti: librerie che un programma può portarsi dietro, quante una dentro l'altra, funzioni collegate in tutto, sezioni
 /// (le stesse di Windows). Il file lo scrive chiunque, e qui lavora il sistema.
-const MODULES: usize = 64;
+pub(crate) const MODULES: usize = 256;
 const DEPTH: usize = 12;
 const LINKS: usize = 1 << 17;
 const SECTIONS: u64 = 96;
 
 #[derive(Clone, Default)]
 pub(crate) struct Module {
-    /// Nome del file, minuscolo.
+    /// Nome del file, minuscolo; vuoto se non si deve ritrovare (aperta solo per leggerla, o non partita).
     pub name: String,
+    /// Il file, come lo vede il programma.
+    pub path: String,
+    /// Aperta solo per quello che contiene: icone, testi.
+    pub data: bool,
     pub base: u64,
-    len: u64,
+    pub len: u64,
     entry: u64,
     /// Sezioni: inizio, lunghezza, permessi.
     segs: Vec<(u64, u64, u8)>,
@@ -66,7 +70,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    ["user32", "gdi32", "msimg32", "comctl32", "comdlg32"].iter().any(|p| dll.starts_with(p))
+    matches!(dll.split('.').next(), Some("user32" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme"))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
@@ -76,8 +80,45 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 18] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version"];
-    dll.starts_with("api-ms-win-") || S.iter().any(|s| dll.starts_with(s))
+    const S: [&str; 29] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
+    dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
+}
+
+/// Funzioni che i programmi chiamano per numero (`dll`, numero): quelle fisse da sempre.
+pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
+    const WS: [&str; 23] = ["accept", "bind", "closesocket", "connect", "getpeername", "getsockname", "getsockopt", "htonl", "htons", "ioctlsocket", "inet_addr", "inet_ntoa", "listen", "ntohl", "ntohs", "recv", "recvfrom", "select", "send", "sendto", "setsockopt", "shutdown", "socket"];
+    const AUT: [&str; 8] = ["SysAllocString", "SysReAllocString", "SysAllocStringLen", "SysReAllocStringLen", "SysFreeString", "SysStringLen", "VariantInit", "VariantClear"];
+    Some(match (dll.split('.').next()?, ord) {
+        ("ws2_32" | "wsock32", 1..=23) => WS[ord as usize - 1],
+        ("ws2_32" | "wsock32", _) => match ord {
+            51 => "gethostbyaddr",
+            52 => "gethostbyname",
+            55 => "getservbyname",
+            57 => "gethostname",
+            111 => "WSAGetLastError",
+            112 => "WSASetLastError",
+            115 => "WSAStartup",
+            116 => "WSACleanup",
+            151 => "__WSAFDIsSet",
+            _ => return None,
+        },
+        ("oleaut32", 2..=9) => AUT[ord as usize - 2],
+        ("oleaut32", 10) => "VariantCopy",
+        ("oleaut32", 149) => "SysStringByteLen",
+        ("oleaut32", 150) => "SysAllocStringByteLen",
+        ("comctl32", 6) => "CreateStatusWindowA",
+        ("comctl32", 8) => "CreateMappedBitmap",
+        ("comctl32", 16) => "CreateUpDownControl",
+        ("comctl32", 17) => "InitCommonControls",
+        ("comctl32", 410) => "SetWindowSubclass",
+        ("comctl32", 411) => "GetWindowSubclass",
+        ("comctl32", 412) => "RemoveWindowSubclass",
+        ("comctl32", 413) => "DefSubclassProc",
+        ("shell32", 155) => "ILFree",
+        ("shell32", 165) => "SHCreateDirectory",
+        ("shell32", 680) => "IsUserAnAdmin",
+        _ => return None,
+    })
 }
 
 /// Vero se un programma può contare su `dll` (minuscolo): c'è già, o al suo posto ce n'è una nostra.
@@ -100,11 +141,81 @@ impl Win {
 
     /// Maniglia di una libreria già caricata, o di una di sistema (che vale come il programma).
     pub(crate) fn handle(&self, name: &str) -> Option<u64> {
-        self.module(name).map(|m| m.base).or_else(|| known_dll(&dll_name(name)).then_some(self.base))
+        self.module(name).map(|m| m.base).or_else(|| is_system(&dll_name(name)).then_some(self.base))
+    }
+
+    /// `LoadLibrary`: la libreria `name` e quelle che le servono. In `order` le nuove, prima chi serve agli altri: le avvia
+    /// il programma. `data`: solo per leggerla. L'errore è quello di Windows; quello che si era già caricato torna indietro.
+    pub(crate) fn load(&mut self, w: &World, mem: &mut Mem, cwd: u64, name: &str, data: bool, order: &mut Vec<usize>) -> Result<u64, u64> {
+        let n = dll_name(name);
+        if is_system(&n) {
+            return Ok(self.base);
+        }
+        // Un percorso intero dice dov'è il file, e lì accanto stanno anche le sue librerie.
+        let file = if name.contains(['\\', '/', ':']) && ours(&n).is_none() {
+            // Se non è intero parte dalla cartella del programma, o da quella in cui è.
+            let id = self.dirs.iter().chain([&cwd]).find_map(|&d| {
+                let path = to_unix(w, d, name.trim_end_matches('.'));
+                [path.clone(), path + ".dll"].iter().find_map(|p| Session::walk(w, d, p, true, 0).ok()).filter(|&i| w.files.stat(i).is_some_and(|s| s.what == What::File))
+            });
+            Some(id.ok_or(126u64)?)
+        } else {
+            None
+        };
+        let (was, tls, dirs) = (self.modules.len(), self.tls.len(), self.dirs.len());
+        self.dirs.push(cwd);
+        if let Some(f) = file {
+            self.dirs.insert(0, w.files.parent(f));
+        }
+        let hit = match file.or_else(|| if data && ours(&n).is_none() { self.search(w, &n) } else { None }) {
+            Some(f) => {
+                let path = to_win(&Session::full(w, f));
+                match self.modules.iter().position(|m| m.path == path && m.data == data) {
+                    Some(i) => Ok(Some(i)),
+                    None => self.bring(w, mem, Src::File(f), n, data, order, 0).map(Some),
+                }
+            }
+            None => self.need(w, mem, &n, order, 0),
+        };
+        if file.is_some() {
+            self.dirs.remove(0);
+        }
+        self.dirs.truncate(dirs);
+        let e = match hit {
+            Ok(Some(i)) => return Ok(self.modules[i].base),
+            Ok(None) | Err(ENOENT) => 126,
+            Err(ENOEXEC) => 193,
+            Err(e) => code(e),
+        };
+        for m in self.modules.drain(was..) {
+            let _ = mem.unmap(m.base, m.len);
+        }
+        self.tls.truncate(tls);
+        order.clear();
+        Err(e)
+    }
+
+    /// `FreeLibrary`: una aperta per leggerla se ne va davvero; le altre restano, perché il programma può averne ancora in
+    /// giro gli indirizzi.
+    pub(crate) fn free_lib(&mut self, mem: &mut Mem, base: u64) {
+        if let Some(i) = self.modules.iter().position(|m| m.base == base && m.data) {
+            let m = self.modules.remove(i);
+            let _ = mem.unmap(m.base, m.len);
+        }
+    }
+
+    /// Base e avvio (`DllMain`, 0 se non c'è) di ognuna, per `apps/hcrt`.
+    pub(crate) fn starts(&self, order: &[usize]) -> Vec<u8> {
+        order.iter().map(|&i| &self.modules[i]).flat_map(|m| pack(&[(m.base, 8), (if m.entry != 0 { m.base + m.entry } else { 0 }, 8)])).collect()
+    }
+
+    /// Il file `n` (minuscolo) nelle cartelle del programma.
+    fn search(&self, w: &World, n: &str) -> Option<u64> {
+        self.dirs.iter().find_map(|&d| w.files.child(d, n).or_else(|| w.files.list(d).into_iter().find(|x| x.0.to_lowercase() == n).map(|x| x.1)))
     }
 
     /// Mette in memoria i byte: tutto scrivibile finché `seal` non dà a ogni sezione i suoi permessi.
-    fn place(&mut self, w: &World, mem: &mut Mem, src: Src, name: String, exe: bool) -> Result<(usize, u64), i64> {
+    fn place(&mut self, w: &World, mem: &mut Mem, src: Src, name: String, exe: bool, data: bool) -> Result<(usize, u64), i64> {
         let h = src.read(w, 0, src.size(w).min(PAGE))?;
         let get = |o: usize, n: usize| h.get(o..o + n).map(|b| le(b, 0, n)).ok_or(ENOEXEC);
         let pe = get(0x3C, 4)? as usize;
@@ -169,14 +280,18 @@ impl Win {
             at += size;
         }
         // Dati per thread (`__declspec(thread)`, `thread_local!`): ogni modulo ha un posto.
-        if tls != 0 {
+        if tls != 0 && !data {
             let t = mem.get(base + tls, 40)?;
             let (start, end, index, zeros) = (le(&t, 0, 8), le(&t, 8, 8), le(&t, 16, 8), le(&t, 32, 4));
             let n = end.checked_sub(start).filter(|&n| n < 1 << 24).ok_or(ENOEXEC)?;
             mem.write(index, &(self.tls.len() as u32).to_le_bytes())?;
             self.tls.push((start, n, zeros.min(1 << 24)));
         }
-        self.modules.push(Module { name, base, len, entry, segs, exports, imports });
+        let path = match src {
+            Src::File(f) => to_win(&Session::full(w, f)),
+            Src::Own(_) => format!("C:\\Windows\\System32\\{name}"),
+        };
+        self.modules.push(Module { name, path, data, base, len, entry, segs, exports, imports });
         Ok((self.modules.len() - 1, get(opt + 72, 8)?))
     }
 
@@ -227,27 +342,39 @@ impl Win {
     }
 
     /// La libreria `dll`, caricata adesso se serve; `None`: è di sistema, o non si trova.
-    fn need(&mut self, w: &World, mem: &mut Mem, folder: u64, dll: &str, order: &mut Vec<usize>, depth: usize) -> Result<Option<usize>, i64> {
+    fn need(&mut self, w: &World, mem: &mut Mem, dll: &str, order: &mut Vec<usize>, depth: usize) -> Result<Option<usize>, i64> {
         let mut n = dll_name(dll);
-        let src = if let Some((name, b)) = ours(&n) {
-            n = name.into();
-            Src::Own(b)
-        } else {
-            match w.files.child(folder, dll).or_else(|| w.files.list(folder).into_iter().find(|x| x.0.to_lowercase() == n).map(|x| x.1)) {
-                Some(f) if !is_system(&n) => Src::File(f),
-                _ => return Ok(None),
-            }
-        };
+        let own = ours(&n);
+        if let Some(o) = own {
+            n = o.0.into();
+        }
         if let Some(i) = self.modules.iter().position(|m| m.name == n) {
             return Ok(Some(i));
         }
-        let (i, _) = self.place(w, mem, src, n, false)?;
-        self.link(w, mem, folder, i, order, depth)?;
-        Ok(Some(i))
+        let src = match own {
+            Some(o) => Src::Own(o.1),
+            None if is_system(&n) => return Ok(None),
+            None => match self.search(w, &n) {
+                Some(f) => Src::File(f),
+                None => return Ok(None),
+            },
+        };
+        self.bring(w, mem, src, n, false, order, depth).map(Some)
+    }
+
+    /// In memoria e, se non è solo da leggere, collegata.
+    fn bring(&mut self, w: &World, mem: &mut Mem, src: Src, n: String, data: bool, order: &mut Vec<usize>, depth: usize) -> Result<usize, i64> {
+        let (i, _) = self.place(w, mem, src, if data { String::new() } else { n }, false, data)?;
+        if data {
+            mem.protect(self.modules[i].base, self.modules[i].len, R)?;
+        } else {
+            self.link(w, mem, i, order, depth)?;
+        }
+        Ok(i)
     }
 
     /// Collega le funzioni importate dal modulo `i` e ne chiude le pagine. In `order` prima chi serve agli altri.
-    fn link(&mut self, w: &World, mem: &mut Mem, folder: u64, i: usize, order: &mut Vec<usize>, depth: usize) -> Result<(), i64> {
+    fn link(&mut self, w: &World, mem: &mut Mem, i: usize, order: &mut Vec<usize>, depth: usize) -> Result<(), i64> {
         if depth > DEPTH {
             return Err(ENOEXEC);
         }
@@ -259,7 +386,12 @@ impl Win {
                 break;
             }
             let dll = String::from_utf8_lossy(&mem.cstr(base + le(&e, 12, 4), 256)?).into_owned();
-            let from = self.need(w, mem, folder, &dll, order, depth + 1)?;
+            let from = self.need(w, mem, &dll, order, depth + 1)?;
+            // A programma avviato, una libreria che manca è una risposta: chi la chiede sa farne a meno.
+            if from.is_none() && self.peb != 0 && !is_system(&dll_name(&dll)) {
+                return Err(ENOENT);
+            }
+            let own = ours(&dll_name(&dll)).is_some();
             self.links += 1;
             for k in 0.. {
                 if self.links > LINKS {
@@ -270,11 +402,21 @@ impl Win {
                 if t == 0 {
                     break;
                 }
-                let (name, ord) = if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
+                // Il numero di una libreria nostra non è quello di Windows: si passa dal nome.
+                let known = if t >> 63 != 0 { by_number(&dll.to_lowercase(), t & 0xFFFF) } else { None };
+                let (name, ord) = if let Some(n) = known { (n.into(), 0) } else if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
                 // Di sistema, ma non la fa il kernel: forse la fa la nostra libreria C, come `k_Nome`.
                 let ours = from.is_none() && !name.is_empty() && NAMES.binary_search(&&*name).is_err();
-                let hit = match if ours { self.need(w, mem, folder, "msvcrt.dll", order, depth + 1)? } else { from } {
-                    Some(m) if ours => self.export(mem, m, &format!("k_{name}"), 0, 0)?,
+                let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
+                    // Quello che ha bisogno di finestre è nell'altra (`apps/huser/src/shell.rs`).
+                    Some(m) if ours => match self.export(mem, m, &format!("k_{name}"), 0, 0)? {
+                        None if ["shell32", "ole32"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
+                            let g = self.need(w, mem, "user32.dll", order, depth + 1)?.ok_or(ENOEXEC)?;
+                            self.export(mem, g, &name, 0, 0)?
+                        }
+                        r => r,
+                    },
+                    Some(_) if name.is_empty() && own => None,
                     Some(m) => self.export(mem, m, &name, ord, 0)?,
                     None => None,
                 };
@@ -299,7 +441,7 @@ impl Win {
 
 impl Session {
     /// Un `.exe` pronto a partire, con le sue librerie.
-    pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<Loaded, i64> {
+    pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cmd: Option<&str>) -> Result<Loaded, i64> {
         let mut mem = Mem::default();
         (mem.stack, mem.top, mem.max) = (mem::TOP - PAGE, mem::TOP - (1 << 30), self.max_pages);
         let mut win = Win { exe: to_win(&Self::full(w, exe)), ..Win::default() };
@@ -307,10 +449,11 @@ impl Session {
         mem.map(win.stubs, STUBS, R | W)?;
         win.stub(&mut mem, "ExitThread")?;
         win.stub(&mut mem, "HaikuHold")?;
-        let (_, stack) = win.place(w, &mut mem, Src::File(exe), dll_name(&win.exe.clone()), true)?;
+        let (_, stack) = win.place(w, &mut mem, Src::File(exe), dll_name(&win.exe.clone()), true, false)?;
         win.base = win.modules[0].base;
-        let (folder, mut order) = (w.files.parent(exe), Vec::new());
-        win.link(w, &mut mem, folder, 0, &mut order, 0)?;
+        win.dirs.push(w.files.parent(exe));
+        let mut order = Vec::new();
+        win.link(w, &mut mem, 0, &mut order, 0)?;
         mem.map(SHARED, PAGE, R)?;
         mem.poke(SHARED + 0x260, &pack(&[(BUILD, 4), (1, 4), (1, 4), (10, 4), (0, 4)]));
         // PEB, parametri, riga di comando e ambiente.
@@ -318,11 +461,16 @@ impl Session {
         let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
         let (roaming, local) = (format!("{home}\\AppData\\Roaming"), format!("{home}\\AppData\\Local"));
         let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", "AMD64"), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
-        win.env.extend(mie.map(|(k, v)| (k.into(), v.into())));
+        // Chi nasce da un altro programma ha già le sue.
+        for (k, v) in mie {
+            if !win.env.iter().any(|e| e.0.eq_ignore_ascii_case(k)) {
+                win.env.push((k.into(), v.into()));
+            }
+        }
         if let Some(a) = args.first_mut() {
             *a = win.exe.clone().into_bytes();
         }
-        let cmd = wide(&command_line(&args));
+        let cmd = wide(&cmd.map_or_else(|| command_line(&args), Into::into));
         let mut envs: Vec<u8> = win.env.iter().flat_map(|(k, v)| wide(&format!("{k}={v}"))).collect();
         envs.extend([0, 0]);
         let image = wide(&win.exe);
@@ -346,12 +494,10 @@ impl Session {
         let mut entry = win.modules[0].base + win.modules[0].entry;
         // Con delle librerie si parte da `haiku_start` (`apps/hcrt`), che le prepara in ordine e poi va all'ingresso.
         if order.len() > 1 {
-            let crt = win.need(w, &mut mem, folder, "msvcrt.dll", &mut order, 0)?.ok_or(ENOEXEC)?;
+            let crt = win.need(w, &mut mem, "msvcrt.dll", &mut order, 0)?.ok_or(ENOEXEC)?;
             order.retain(|&i| i != 0);
             let mut b = pack(&[(entry, 8), (order.len() as u64, 8)]);
-            for m in order.iter().map(|&i| &win.modules[i]) {
-                b.extend(pack(&[(m.base, 8), (if m.entry != 0 { m.base + m.entry } else { 0 }, 8)]));
-            }
+            b.extend(win.starts(&order));
             mem.write(list, &b)?;
             entry = win.export(&mut mem, crt, "haiku_start", 0, 0)?.ok_or(ENOEXEC)?;
         }

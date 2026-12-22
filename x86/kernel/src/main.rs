@@ -19,8 +19,11 @@ mod boot;
 mod docs;
 mod fs;
 mod mem;
+#[cfg(feature = "win-test")]
+mod fwcfg;
 mod io;
 mod pci;
+mod agpu;
 mod ahci;
 mod timer;
 mod storage;

@@ -49,6 +49,19 @@ pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th:
     p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
 }
 
+/// Carta che sta sopra al resto (menu, foglietti, domande): ombra, fondo e filo.
+pub fn foglietto(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.shadow(r, rad, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
+    p.rrect(r, rad, th.window);
+    p.stroke(r, rad, 1, th.sep);
+}
+
+/// A che punto è un lavoro, o quanto è pieno: `mille` di 1000 nel colore `c`.
+pub fn avanza(p: &mut Painter, r: Rect, mille: i32, c: Color, th: &Theme) {
+    p.rrect(r, r.h / 2, th.sep);
+    p.rrect(Rect::new(r.x, r.y, (r.w * mille.clamp(0, 1000) / 1000).max(r.h), r.h), r.h / 2, c);
+}
+
 /// Il velo sul foglio mentre c'è una domanda.
 pub fn velo(th: &Theme) -> Color {
     rgba(0, if th.dark { 120 } else { 70 })
@@ -133,9 +146,55 @@ pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, 
     }
 }
 
+/// Lo stesso coi soli segni, a parti uguali: le pagine di una barra laterale. Il nome lo dice il cartellino.
+pub fn segmenti_segni(p: &mut Painter, mut ic: Option<&mut Icons>, r: Rect, voci: &[(Sym, &str)], sel: usize, th: &Theme) -> alloc::vec::Vec<Rect> {
+    p.rrect(r, r.h / 2, th.control);
+    p.stroke(r, r.h / 2, 1, th.sep);
+    let n = voci.len().max(1) as i32;
+    let zona = |i: i32| Rect::new(r.x + r.w * i / n, r.y, r.w * (i + 1) / n - r.w * i / n, r.h);
+    for (i, &(s, nome)) in voci.iter().enumerate() {
+        let z = zona(i as i32);
+        let caldo = p.tocco(z) > 0;
+        // Velata: piena è la riga scelta lì sotto.
+        let c = match i == sel {
+            true => {
+                p.rrect(z.inset(2), r.h / 2 - 2, fade(th.accent, 40));
+                th.accent
+            }
+            false => segmento(p, z.inset(2), false, caldo, th),
+        };
+        if let Some(ic) = ic.as_deref_mut() {
+            draw_sym(p, ic, s, z.centered(16, 16), c);
+        }
+        p.nome(z, crate::lang::tr(nome));
+    }
+    (0..n).map(zona).collect()
+}
+
 /// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
 pub fn incavo(th: &Theme) -> Color {
     mix(th.toolbar, th.text, 9)
+}
+
+/// Un comando tondo a solo segno: `st` è uno dei `haiku_testo::draw::TONDO…`, `caldo` sotto il puntatore.
+pub fn tondo(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, s: Sym, st: u8, caldo: bool, th: &Theme) {
+    use haiku_testo::draw::{TONDO, TONDO_ACCESO, TONDO_PIENO, TONDO_SPENTO};
+    let (fondo, ink) = match st {
+        TONDO_ACCESO => (Some(fade(th.accent, 40)), th.accent),
+        TONDO_PIENO => (Some(if caldo { mix(th.accent, th.text, 40) } else { th.accent }), th.on(th.accent)),
+        TONDO_SPENTO => (None, th.text3),
+        TONDO => (Some(incavo(th)), th.text),
+        _ => (None, th.text),
+    };
+    if let Some(c) = fondo {
+        p.circle(r.cx(), r.cy(), r.w / 2, c);
+    }
+    if caldo && st != TONDO_PIENO {
+        p.circle(r.cx(), r.cy(), r.w / 2, th.hover);
+    }
+    if let Some(ic) = ic {
+        crate::icons::draw_sym(p, ic, s, r.centered(r.w / 2, r.w / 2), ink);
+    }
 }
 
 /// Un risultato di Cerca: `t` con le lettere trovate (`q`, già minuscole) in grassetto, al più largo `w`.
@@ -205,13 +264,19 @@ pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, foc
     if sw > 0 {
         p.text(fine - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
     }
-    q.scrivi(p, r, (tx, fine - sw - tx), hint, false, focus, th);
+    let testo = (tx, fine - sw - tx);
+    q.scrivi(p, r, testo, hint, false, focus, th);
+    let old = p.clip_to(Rect::new(testo.0 - 1, r.y, testo.1 + 3, r.h));
+    for (g, ..) in &q.vista.borrow().gettoni {
+        draw_sym(p, ic, Sym::Close, Rect::new(g.r() - 17, g.cy() - 4, 9, 9), th.text2);
+    }
+    p.restore(old);
     q.vista.borrow_mut().canc = canc.unwrap_or_default();
     canc
 }
 
 pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
-    let r = Rect::new(r.x, r.y + (r.h - 20) / 2, 34, 20);
+    let r = Rect::new(r.r() - 34, r.y + (r.h - 20) / 2, 34, 20);
     // Piatto, senza ombre: spento carta col filo e pomo grigio, acceso luce piena e pomo bianco.
     p.rrect(r, 10, if on { th.accent } else { th.control });
     if !on {
@@ -360,8 +425,44 @@ pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
 }
 
 /// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
-pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
-    p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);
+pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) -> i32 {
+    p.text_fit(x, y, th.fs_small, &crate::lang::tr(s).to_uppercase(), th.accent, w, Weight::Bold)
+}
+
+/// Stato del titolo di una sezione: è piegata, si piega, ha il «+» in fondo (largo `PIU_W`).
+pub const PIEGATA: u8 = 1;
+pub const PIEGA: u8 = 8;
+pub const PIU: u8 = 16;
+const PIU_W: i32 = 28;
+
+/// Il titolo di una sezione della barra laterale. A riposo dice il nome; la freccia e quante righe ha compaiono
+/// al passaggio, o quando è piegata (col dito la freccia resta sempre).
+pub fn sezione(p: &mut Painter, mut ic: Option<&mut Icons>, r: Rect, nome: &str, quante: &str, st: u8, th: &Theme) {
+    let (piega, chiusa) = (st & PIEGA != 0, st & PIEGATA != 0);
+    let su = piega && p.tocco(r) > 0;
+    let mut dx = r.r() - 6;
+    let mut segno = |p: &mut Painter, s: Sym, q: Rect, c: Color| {
+        if let Some(ic) = ic.as_deref_mut() {
+            draw_sym(p, ic, s, q, c);
+        }
+    };
+    if st & PIU != 0 {
+        let b = Rect::new(r.r() - PIU_W, r.y, PIU_W, r.h);
+        let c = if p.tocco(b) > 0 { th.text } else { th.text2 };
+        segno(p, Sym::Plus, b.centered(12, 12), c);
+        p.nome(b, crate::lang::tr("Aggiungi"));
+        dx = b.x;
+    }
+    if piega && (chiusa || su || th.row_h >= 44) {
+        segno(p, if chiusa { Sym::Chevron } else { Sym::ChevronDown }, Rect::new(dx - 12, r.cy() - 5, 10, 10), th.text2);
+        dx -= 18;
+        if chiusa || su {
+            dx -= p.text_w(th.fs_small, quante);
+            p.text(dx, r.cy() - th.fs_small * 5 / 8, th.fs_small, quante, th.text3);
+            dx -= 6;
+        }
+    }
+    occhiello(p, r.x + 8, r.cy() - th.fs_small * 5 / 8, dx - r.x - 8, nome, th);
 }
 
 /// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
@@ -396,6 +497,11 @@ pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot
         p.rrect(r, rad, fade(th.accent, 20));
         p.stroke(r, rad, 1, fade(th.accent, 80));
     }
+}
+
+/// L'anello attorno a una figura scelta (foto, album) di raggio `rad`: 2 di luce, staccato di 2.
+pub fn anello(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.stroke(r.inset(-4), rad + 4, 2, th.accent);
 }
 
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
@@ -464,7 +570,33 @@ pub struct Vista {
     /// Inizio del testo (già scorso) e bordi delle lettere da lì.
     x: i32,
     bordi: alloc::vec::Vec<i32>,
+    /// I gettoni dei filtri: dove, e quali lettere sono.
+    pub gettoni: alloc::vec::Vec<(Rect, usize, usize)>,
+    /// A più righe (`TextField::riquadro`): di ogni riga la prima lettera e i bordi.
+    righe: alloc::vec::Vec<(usize, alloc::vec::Vec<i32>)>,
+    /// Cima della prima riga, altezza di riga e di quel che si vede, scorrimento, cursore già portato in vista.
+    y: i32,
+    lh: i32,
+    h: i32,
+    su: i32,
+    cur: usize,
 }
+
+impl Vista {
+    /// La lettera più vicina a `x` (dal bordo del testo) nella riga `k`: a capo per parole si resta sulla riga.
+    fn vicina(&self, k: usize, x: i32) -> usize {
+        let Some((da, b)) = self.righe.get(k) else { return 0 };
+        let i = b.windows(2).position(|w| x < (w[0] + w[1]) / 2).unwrap_or(b.len() - 1);
+        let stessa = self.righe.get(k + 1).is_some_and(|r| r.0 == da + b.len() - 1);
+        da + i.min(b.len() - 1 - stessa as usize)
+    }
+    fn max(&self) -> i32 {
+        (self.righe.len() as i32 * self.lh - self.h).max(0)
+    }
+}
+
+/// Il sistema ha cambiato da sé un campo a più righe (Incolla, Annulla): l'app se lo prende.
+pub const SCRITTO: Key = Key::Char('\0');
 
 /// I passi da annullare di un campo: testo e cursore com'erano. Le lettere di una parola fanno un passo.
 #[derive(Default, Debug)]
@@ -490,8 +622,16 @@ pub struct TextField {
     pub anc: Option<usize>,
     /// Lettere a passo fisso: una password che si legge (l, I, 1).
     pub fisso: bool,
+    /// Le parole in testa coi due punti sono filtri (`App::filtri`): si vedono come gettoni, pezzi interi.
+    pub filtri: bool,
+    /// A più righe: Invio va a capo, ↑ e ↓ passano di riga (`riquadro`).
+    pub righe: bool,
+    /// Come sta il riquadro: `haiku_testo::draw::{T_NUDO, T_MANDA}`.
+    pub modo: u8,
+    /// Da che punto si sale e si scende di riga: resta finché si va su e giù.
+    pub(crate) mira: Option<i32>,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
-    storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
+    pub(crate) storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
 
 impl TextField {
@@ -499,11 +639,15 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, righe: self.righe, modo: self.modo, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
         (self.anc, self.cur) = (Some(0), self.text.chars().count());
+    }
+    /// Quante lettere prendono i gettoni in testa.
+    fn testa(&self) -> usize {
+        if self.filtri { self.text.chars().count() - haiku_testo::filtri(&self.text).1.chars().count() } else { 0 }
     }
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
@@ -538,33 +682,76 @@ impl TextField {
         }
         i
     }
+    /// Prima di ogni disegno: chi non si ridisegna non c'è più. A più righe resta lo scorrimento.
+    pub fn togli(&self) {
+        let v = &mut *self.vista.borrow_mut();
+        (v.r, v.canc, v.fuoco) = Default::default();
+    }
     /// Il campo è disegnato sotto (x, y)?
     pub fn sotto(&self, x: i32, y: i32) -> bool {
         self.vista.borrow().r.contains(x, y)
     }
-    /// Lettera più vicina a `x`.
-    fn lettera(&self, x: i32) -> usize {
+    /// Lettera più vicina a (x, y).
+    fn lettera(&self, x: i32, y: i32) -> usize {
         let v = self.vista.borrow();
+        if self.righe {
+            let k = (y - v.y + v.su).div_euclid(v.lh.max(1)).clamp(0, (v.righe.len() as i32 - 1).max(0));
+            return v.vicina(k as usize, x - v.x).min(self.text.chars().count());
+        }
         let i = v.bordi.windows(2).position(|w| x - v.x < (w[0] + w[1]) / 2).unwrap_or(v.bordi.len().saturating_sub(1));
-        i.min(self.text.chars().count())
+        i.max(self.testa()).min(self.text.chars().count())
     }
-    /// Clic a `x`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la parola, il
+    /// La rotella sopra un campo a più righe: vero se scorre.
+    pub fn rotola(&self, d: i32) -> bool {
+        let v = &mut *self.vista.borrow_mut();
+        let su = (v.su - d * v.lh * 2).clamp(0, v.max());
+        self.righe && core::mem::replace(&mut v.su, su) != su
+    }
+    /// Incolla `t` al posto di quel che è scelto, in un passo solo di Annulla.
+    pub fn incolla(&mut self, t: &str) {
+        let prima = (self.text.clone(), self.cur);
+        self.taglia();
+        let b = self.byte(self.cur);
+        self.text.insert_str(b, t);
+        (self.cur, self.anc) = (self.cur + t.chars().count(), None);
+        self.segna(prima);
+    }
+    /// Dove si arriva salendo o scendendo di `d` righe; oltre i capi, il capo.
+    fn riga(&mut self, d: i32) -> usize {
+        let (v, n) = (self.vista.borrow(), self.text.chars().count());
+        let Some(k) = v.righe.iter().rposition(|r| r.0 <= self.cur) else { return self.cur };
+        let (da, b) = &v.righe[k];
+        let x = *self.mira.get_or_insert(b[(self.cur - da).min(b.len() - 1)]);
+        match usize::try_from(k as i32 + d) {
+            Err(_) => 0,
+            Ok(j) if j >= v.righe.len() => n,
+            Ok(j) => v.vicina(j, x).min(n),
+        }
+    }
+    /// Clic in (x, y): mette il cursore; Maiusc allarga la scelta, il doppio clic prende la parola, il
     /// triplo tutta la riga.
-    pub fn premi(&mut self, x: i32, shift: bool, clicks: u8) {
-        let i = self.lettera(x);
+    pub fn premi(&mut self, x: i32, y: i32, shift: bool, clicks: u8) {
+        let i = self.lettera(x, y);
+        self.mira = None;
         match clicks {
             0 | 1 => {
                 if shift { self.anc.get_or_insert(self.cur); } else { self.anc = Some(i) }
                 self.cur = i;
             }
             2 => (self.anc, self.cur) = self.intorno(i),
+            _ if self.righe => {
+                let v: alloc::vec::Vec<char> = self.text.chars().collect();
+                let i = i.min(v.len());
+                self.anc = Some(v[..i].iter().rposition(|&c| c == '\n').map_or(0, |k| k + 1));
+                self.cur = v[i..].iter().position(|&c| c == '\n').map_or(v.len(), |k| i + k);
+            }
             _ => self.tutto(),
         }
     }
-    /// Trascinando dopo il clic: la scelta arriva a `x`.
-    pub fn trascina(&mut self, x: i32) {
+    /// Trascinando dopo il clic: la scelta arriva a (x, y).
+    pub fn trascina(&mut self, x: i32, y: i32) {
         self.anc.get_or_insert(self.cur);
-        self.cur = self.lettera(x);
+        self.cur = self.lettera(x, y);
     }
     /// La parola (o gli spazi e i segni) sotto la lettera `i`.
     fn intorno(&self, i: usize) -> (Option<usize>, usize) {
@@ -594,7 +781,16 @@ impl TextField {
             return true;
         }
         let (prima, scelta) = ((self.text.clone(), self.cur), self.scelta().is_some());
-        let r = self.tasto(k, m);
+        let testa = self.testa();
+        // Dopo i gettoni Backspace toglie l'ultimo intero.
+        let r = if testa > 0 && k == Key::Backspace && self.cur <= testa && !scelta && !m.cmd() {
+            let ultimo = haiku_testo::filtri(&self.text).0.last().map_or(0, |w| w.chars().count() + 1);
+            (self.anc, self.cur) = (Some(testa - ultimo), testa);
+            self.taglia()
+        } else {
+            self.tasto(k, m)
+        };
+        self.cur = self.cur.max(self.testa());
         let (f, ferma) = { let s = self.storia.borrow(); (s.fila, s.ferma) };
         if self.text == prima.0 || ferma {
             self.storia.borrow_mut().fila = 0;
@@ -619,7 +815,8 @@ impl TextField {
             return;
         }
         let s = &mut *self.storia.borrow_mut();
-        if s.prima.len() >= 100 {
+        // Un testo lungo tiene meno passi: al più mezzo mega.
+        while s.prima.len() >= (500_000 / (self.text.len() + 1)).clamp(8, 100) {
             s.prima.remove(0);
         }
         s.prima.push(prima);
@@ -629,6 +826,9 @@ impl TextField {
     fn tasto(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();
         self.anc = self.anc.filter(|&a| a != self.cur);
+        if !matches!(k, Key::Up | Key::Down | Key::PgUp | Key::PgDn) {
+            self.mira = None;
+        }
         // Spostamenti: con Maiusc allargano la scelta, senza la chiudono.
         let vai = |s: &mut TextField, to: usize| {
             if m.shift { s.anc.get_or_insert(s.cur); } else { s.anc = None }
@@ -636,6 +836,22 @@ impl TextField {
         };
         match k {
             Key::Char('a' | 'A') if m.cmd() => self.tutto(),
+            Key::Enter if self.righe && !m.cmd() => return self.tasto(Key::Char('\n'), Mods::NONE),
+            Key::Up | Key::Down | Key::PgUp | Key::PgDn if self.righe => {
+                let pagina = { let v = self.vista.borrow(); (v.h / v.lh.max(1) - 1).max(1) };
+                let d = match k { Key::Up => -1, Key::Down => 1, Key::PgUp => -pagina, _ => pagina };
+                let t = self.riga(d);
+                vai(self, t)
+            }
+            Key::Home | Key::End if self.righe && !m.cmd() => {
+                let inizio = k == Key::Home;
+                let t = {
+                    let v = self.vista.borrow();
+                    let k = v.righe.iter().rposition(|r| r.0 <= self.cur).unwrap_or(0);
+                    v.vicina(k, if inizio { i32::MIN / 2 } else { i32::MAX / 2 })
+                };
+                vai(self, t.min(n))
+            }
             Key::Char(c) if !m.cmd() => {
                 self.taglia();
                 let b = self.byte(self.cur);
@@ -697,6 +913,65 @@ impl TextField {
         let pad = (r.h * 2 / 5).max(8);
         self.scrivi(p, r, (r.x + pad, r.w - 2 * pad), hint, segreto, focus, th);
     }
+    /// Il campo a più righe: lo stesso filo su un riquadro. Va a capo per parole, scorre col cursore e con la
+    /// rotella; le righe citate di un messaggio («> ») sono più tenui.
+    pub fn riquadro(&self, p: &mut Painter, r: Rect, hint: &str, focus: bool, th: &Theme) {
+        p.scrivibile(r);
+        let nudo = self.modo & haiku_testo::draw::T_NUDO != 0;
+        let [mx, my] = if nudo { haiku_testo::draw::NUDO } else { [14, 8] };
+        if !nudo {
+            p.rrect(r, 14, th.field);
+            p.stroke(r, 14, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
+        }
+        let (x, w, y, h, lh) = (r.x + mx, r.w - 2 * mx, r.y + my, r.h - 2 * my, th.fs * 3 / 2);
+        let v: alloc::vec::Vec<char> = self.text.chars().collect();
+        let (mut righe, mut tenui, mut da) = (alloc::vec::Vec::new(), alloc::vec::Vec::new(), 0);
+        for par in v.split(|&c| c == '\n') {
+            let b = p.stops(th.fs, &par.iter().collect::<String>(), Face::Ui, Weight::Regular);
+            let mut i = 0;
+            loop {
+                let mut e = i + b[i + 1..].iter().take_while(|&&q| q - b[i] <= w).count();
+                if e < par.len() {
+                    e = par[i..=e].iter().rposition(|&c| c == ' ').map_or(e.max(i + 1), |s| i + s + 1);
+                }
+                righe.push((da + i, b[i..=e].iter().map(|q| q - b[i]).collect::<alloc::vec::Vec<i32>>()));
+                tenui.push(par.first() == Some(&'>'));
+                if e >= par.len() {
+                    break;
+                }
+                i = e;
+            }
+            da += par.len() + 1;
+        }
+        let vista = &mut *self.vista.borrow_mut();
+        let k = righe.iter().rposition(|q| q.0 <= self.cur).unwrap_or(0) as i32;
+        // Il cursore resta in vista quando si muove; se no comanda la rotella.
+        let su = if vista.cur == self.cur && !vista.righe.is_empty() { vista.su } else { vista.su.clamp((k + 1) * lh - h, k * lh) };
+        *vista = Vista { r, fuoco: focus, x, righe, y, lh, h, su, cur: self.cur, ..Vista::default() };
+        vista.su = su.clamp(0, vista.max());
+        if v.is_empty() {
+            p.text_fit(x + 2 * focus as i32, y + (lh - th.fs * 5 / 4) / 2, th.fs, hint, th.text3, w, Weight::Regular);
+        }
+        let old = p.clip_to(Rect::new(x - 1, y, w + 3, h));
+        let scelta = self.scelta().unwrap_or((0, 0));
+        let prima = vista.su / lh;
+        for (j, (da, b)) in vista.righe.iter().enumerate().skip(prima as usize).take((h / lh + 2) as usize) {
+            let (ry, n) = (y + j as i32 * lh - vista.su, b.len() - 1);
+            let (a, z) = (scelta.0.max(*da), scelta.1.min(da + n + 1));
+            if a < z {
+                // Anche l'a capo scelto si vede: un pezzetto oltre l'ultima lettera.
+                let fine = b[(z - da).min(n)] + if z - da > n { th.fs / 3 } else { 0 };
+                p.fill(Rect::new(x + b[a - da], ry, fine - b[a - da], lh), fade(th.accent, if focus { 64 } else { 36 }));
+            }
+            let c = if tenui[j] { fade(th.text, 150) } else { th.text };
+            p.text_raw(x, ry + (lh - th.fs * 5 / 4) / 2, th.fs, &v[*da..da + n].iter().collect::<String>(), c, Face::Ui, Weight::Regular);
+            if focus && j as i32 == k {
+                p.fill(Rect::new(x + b[(self.cur - da).min(n)], ry, 1, lh), th.accent);
+            }
+        }
+        p.restore(old);
+        scrollbar(p, Rect::new(r.x, y, r.w - 2, h), vista.righe.len() as i32 * lh, h, vista.su, th);
+    }
     /// Il testo dentro `r`, largo `w` da `x`: scorre perché il cursore resti in vista; sotto, la scelta.
     #[allow(clippy::too_many_arguments)]
     pub fn scrivi(&self, p: &mut Painter, r: Rect, (x, w): (i32, i32), hint: &str, segreto: bool, focus: bool, th: &Theme) {
@@ -704,10 +979,20 @@ impl TextField {
         let punti;
         let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
         let face = if self.fisso { Face::Mono } else { Face::Ui };
-        let bordi = p.stops(th.fs, t, face, Weight::Regular);
+        let testa = self.testa();
+        let t = &t[self.byte(testa).min(t.len())..];
+        let (mut bordi, mut gettoni, mut gx) = (alloc::vec::Vec::new(), alloc::vec::Vec::new(), 0);
+        for g in if testa > 0 { haiku_testo::filtri(&self.text).0 } else { Default::default() } {
+            let (nome, n) = (crate::app::Filtro::nome(g), g.chars().count() + 1);
+            let w = p.text_w(th.fs, &nome) + 30;
+            gettoni.push((Rect::new(gx, r.y + 5, w, r.h - 10), bordi.len(), bordi.len() + n, nome));
+            bordi.extend(core::iter::repeat_n(gx, n));
+            gx += w + 5;
+        }
+        bordi.extend(p.stops(th.fs, t, face, Weight::Regular).into_iter().map(|b| b + gx));
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
-        if t.is_empty() {
+        if t.is_empty() && testa == 0 {
             // Col fuoco il segnaposto lascia posto al cursore.
             p.text_fit(x + 2 * focus as i32, ty, th.fs, hint, th.text3, w, Weight::Regular);
         }
@@ -717,12 +1002,18 @@ impl TextField {
         if let Some((a, b)) = self.scelta() {
             p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text_raw(x0, ty, th.fs, t, th.text, face, Weight::Regular);
+        for (g, .., nome) in &mut gettoni {
+            g.x += x0;
+            let su = p.tocco(*g) > 0;
+            p.rrect(*g, g.h / 2, fade(th.accent, if su { 64 } else { 40 }));
+            p.text(g.x + 9, ty, th.fs, nome, th.text);
+        }
+        p.text_raw(x0 + gx, ty, th.fs, t, th.text, face, Weight::Regular);
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
         p.restore(old);
-        *self.vista.borrow_mut() = Vista { r, canc: Rect::default(), fuoco: focus, segreto, x: x0, bordi };
+        *self.vista.borrow_mut() = Vista { r, canc: Rect::default(), fuoco: focus, segreto, x: x0, bordi, gettoni: gettoni.into_iter().map(|g| (g.0, g.1, g.2)).collect(), ..Vista::default() };
     }
 }
 
@@ -745,6 +1036,67 @@ pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme
         p.text_center(vr, fs, v, th.window, Weight::Bold);
     }
     r
+}
+
+/// Quanto spazio lascia in fondo un elenco perché la capsula dei comandi non copra le ultime righe.
+pub fn scelti_h(th: &Theme) -> i32 {
+    alta_scelti(th) + 20
+}
+
+fn alta_scelti(th: &Theme) -> i32 {
+    if th.row_h >= 44 { 52 } else { th.fs * 40 / 13 }
+}
+
+/// La capsula della scelta multipla (bibbia, «Scelta multipla»): il conto, i comandi, la ×. Ritorna dove si
+/// preme ognuno; per ultima la capsula intera, col comando 0.
+pub fn scelti(p: &mut Painter, ic: &mut Icons, s: &crate::app::Scelti, th: &Theme) -> alloc::vec::Vec<(Rect, u16)> {
+    let (fs, h) = (th.fs, alta_scelti(th));
+    let (b, seg, tr) = (h - 12, fs * 16 / 13, crate::lang::tr);
+    let conto = p.text_w_ex(fs, &s.conto, crate::text::Face::Ui, Weight::Bold);
+    let nome = |v: &crate::app::MenuItem| String::from(tr(&v.label).trim_end_matches('…'));
+    // Con le parole se ci stanno, se no solo i segni; sempre col puntatore sopra il cartellino dice il nome.
+    let largo = |p: &mut Painter, parole: usize| s.verbi.iter().enumerate().map(|(k, v)| if k < parole { 24 + seg + p.text_w(fs, &nome(v)) } else { b + 2 }).sum::<i32>();
+    let fisso = 16 + conto + 19 + 11 + b + 6;
+    let posto = s.area.w - 24;
+    let parole = [2, 1, 0].into_iter().find(|&n| fisso + largo(p, n) <= posto).unwrap_or(0);
+    // Dove non ci stanno nemmeno i segni restano i primi e l'ultimo; gli altri sono nel menu.
+    let via = ((fisso + largo(p, parole) - posto).max(0) + b + 1) / (b + 2);
+    let (n, w) = (s.verbi.len() as i32, fisso + largo(p, parole) - via * (b + 2));
+    let r = Rect::new(s.area.cx() - w / 2, s.area.b() - h - 12, w, h);
+    p.shadow(r, h / 2, 16, 3, rgba(th.shadow, if th.dark { 150 } else { 90 }));
+    p.rrect(r, h / 2, th.window);
+    p.stroke(r, h / 2, 1, th.sep);
+    _ = p.tocco(r);
+    p.text_b(r.x + 16, r.cy() - fs * 5 / 8, fs, &s.conto, th.text);
+    let filo = |p: &mut Painter, x: i32| p.fill(Rect::new(x, r.cy() - 9, 1, 18), th.sep);
+    let mut x = r.x + 16 + conto + 12;
+    filo(p, x);
+    x += 7;
+    let mut v = alloc::vec::Vec::new();
+    for (k, m) in s.verbi.iter().enumerate().filter(|v| (v.0 as i32) < n - 1 - via || v.0 as i32 == n - 1) {
+        let n = if k < parole { nome(m) } else { String::new() };
+        let q = Rect::new(x, r.y + 6, if n.is_empty() { b } else { 22 + seg + p.text_w(fs, &n) }, b);
+        let su = if m.enabled { p.tocco(q) as usize } else { 0 };
+        p.rrect(q, b / 2, [0, th.hover, th.sel_soft][su]);
+        let ink = if !m.enabled { th.spento } else { th.text };
+        if let Some(sy) = m.sym {
+            draw_sym(p, ic, sy, Rect::new(if n.is_empty() { q.cx() - seg / 2 } else { q.x + 8 }, q.cy() - seg / 2, seg, seg), ink);
+        }
+        p.text(q.x + 14 + seg, q.cy() - fs * 5 / 8, fs, &n, ink);
+        if m.enabled {
+            v.push((q, m.id));
+        }
+        x += q.w + 2;
+    }
+    x += 4;
+    filo(p, x);
+    let q = Rect::new(x + 7, r.y + 6, b, b);
+    let su = p.tocco(q) as usize;
+    p.rrect(q, b / 2, [0, th.hover, th.sel_soft][su]);
+    draw_sym(p, ic, Sym::Close, q.centered(10, 10), if su > 0 { th.text } else { th.text2 });
+    v.push((q, s.lascia));
+    v.push((r, 0));
+    v
 }
 
 /// Alta quanto serve alla fascia, col suo margine.

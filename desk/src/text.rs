@@ -3,6 +3,7 @@
 //! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use haiku_browser::faces::{COMIC, MONO, SCRIPT, SERIF, TYPEWRITER};
 use haiku_gui::ttf::Font;
 
@@ -41,7 +42,7 @@ pub enum Weight {
 }
 
 pub struct Glyph {
-    pub mask: Mask,
+    pub mask: Arc<Mask>,
     /// Avanzo in 1/64 di pixel.
     pub adv64: i32,
 }
@@ -184,7 +185,7 @@ impl Fonts {
         let (f, gid) = self.pick(face, ch, weight)?;
         let (sc, embolden, adv64) = Self::advance(f, gid, px, weight, self.vero(face, weight));
         let Some(g) = f.glyph(gid) else {
-            return Some(Glyph { mask: Mask::default(), adv64 });
+            return Some(Glyph { mask: Arc::default(), adv64 });
         };
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for p in &g.pts[..g.n] {
@@ -265,8 +266,9 @@ impl Fonts {
                     row[x] = m as u8;
                 }
             }
+            mask = Mask::new(mask.ox, mask.oy, mask.w, mask.h, mask.a);
         }
-        Some(Glyph { mask, adv64 })
+        Some(Glyph { mask: Arc::new(mask), adv64 })
     }
 
     /// Larghezza in pixel di `s` a `px`.

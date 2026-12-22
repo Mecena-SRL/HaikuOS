@@ -23,8 +23,12 @@ const K_SYS: u32 = 0x8000_0000;
 /// `K_SYS | SYS_VAI | centesimi`: il punto del brano scelto sul player.
 const SYS_VAI: u32 = 1 << 29;
 const ROW: u16 = 40;
-/// Altezza dell'intestazione dell'album: copertina, nome, artista, durata e «Riproduci».
-const ALBUM: u16 = 156;
+/// Altezza della testata dell'album (copertina, nome, una riga, Riproduci e Casuale), e quando il foglio è basso.
+const ALBUM: u16 = 252;
+const BASSA: u16 = 76;
+/// Titoli delle colonne, sopra i brani: un clic ordina, un altro rovescia. Dove comincia ognuna, in centesimi.
+const TESTA: u16 = 34;
+const COLONNE: [(&str, u16); 4] = [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 100)];
 const MAX: usize = 512;
 /// Viste: Album, Artisti, Brani, Video, nel titolo coi loro segni (`SEGNI` del sistema, più 12).
 const VIEWS: [(&str, u8); 4] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44)];
@@ -82,6 +86,8 @@ struct App {
     sel: usize,
     top: usize,
     album: Option<Txt>,
+    /// Colonna che ordina i brani, più 4 se dal fondo (`None`: album e titolo).
+    ordine: Option<u8>,
     denied: bool,
     /// Coda (copia della vista al momento del clic), brano in corso e stato.
     queue: [u16; MAX],
@@ -112,6 +118,7 @@ static mut APP: App = App {
     sel: 0,
     top: 0,
     album: None,
+    ordine: None,
     denied: false,
     queue: [0; MAX],
     nq: 0,
@@ -175,22 +182,31 @@ fn load(a: &mut App, out: &mut Out) {
     }
 }
 
-/// Ordine delle viste: album e titolo (Album, Brani), artista, album e titolo (Artisti).
-fn before(v: usize, x: &Track, y: &Track) -> bool {
+/// Ordine delle viste: la colonna scelta, poi album e titolo (Album, Brani) o artista, album e titolo (Artisti).
+fn before(v: usize, o: Option<u8>, x: &Track, y: &Track) -> bool {
+    let col = |t: &Track| match o.map(|o| o & 3) {
+        Some(0) => (txt(t.title), 0),
+        Some(1) => (txt(t.artist), 0),
+        Some(2) => (txt(t.album), 0),
+        Some(_) => (b"" as &[u8], t.secs),
+        None => (b"" as &[u8], 0),
+    };
     let key = |t: &Track| (if v == 1 { txt(t.artist) } else { b"" as &[u8] }, txt(t.album), txt(t.title));
-    key(x) < key(y)
+    let c = col(x).cmp(&col(y));
+    if o.is_some_and(|o| o > 3) { c.reverse() } else { c }.then_with(|| key(x).cmp(&key(y))).is_lt()
 }
 
 impl App {
     fn filter(&mut self) {
         self.shown = 0;
+        let ordine = self.ordine.filter(|_| self.tabella());
         for i in 0..self.n {
             let t = &tracks()[i];
             if t.video != (self.view == 3) || self.album.is_some_and(|al| txt(t.album) != txt(al)) {
                 continue;
             }
             let mut j = self.shown;
-            while j > 0 && before(self.view, t, &tracks()[self.list[j - 1] as usize]) {
+            while j > 0 && before(self.view, ordine, t, &tracks()[self.list[j - 1] as usize]) {
                 self.list[j] = self.list[j - 1];
                 j -= 1;
             }
@@ -208,6 +224,10 @@ impl App {
     /// Album come copertine: vista Album fuori dalla scheda di un album.
     fn cards(&self) -> bool {
         self.view == 0 && self.album.is_none()
+    }
+    /// Brani coi titoli delle colonne: fuori dagli album.
+    fn tabella(&self) -> bool {
+        self.view > 0 && self.album.is_none()
     }
     /// Voci visibili: album distinti (copertine) o brani.
     fn items(&self) -> usize {
@@ -241,7 +261,13 @@ impl App {
     }
     /// Dove cominciano le voci: sotto l'intestazione dell'album, se è aperto.
     fn y0(&self) -> u16 {
-        if self.cards() { 12 } else if self.album.is_some() && wh() > 2 * ALBUM { ALBUM } else { 6 }
+        match (self.cards(), self.album.is_some(), wh()) {
+            (true, ..) => 12,
+            (_, true, 420..) => ALBUM,
+            (_, true, 160..) => BASSA,
+            (_, false, _) => TESTA,
+            _ => 6,
+        }
     }
     /// Quante voci stanno in vista (righe o file di copertine).
     fn fit(&self) -> usize {
@@ -377,10 +403,18 @@ impl App {
     fn click(&mut self, x: u16, y: u16) {
         self.kbd = false;
         let y0 = self.y0();
+        if y < y0 && self.tabella() {
+            // Le colonne: la stessa rovescia l'ordine.
+            let c = (0..4).rev().find(|&c| x >= dove(c)).unwrap_or(0) as u8;
+            self.ordine = Some(if self.ordine == Some(c) { c + 4 } else { c });
+            return self.filter();
+        }
         if y < y0 {
-            // «Riproduci» nell'intestazione dell'album.
-            if y0 == ALBUM && (152..272).contains(&x) && (102..136).contains(&y) && self.shown > 0 {
-                self.play(0);
+            // I tondi della testata: Riproduci dal primo e in ordine, Casuale da uno a caso e mescola.
+            let (da, passo) = if y0 == ALBUM { ((ww() / 2).saturating_sub(72), 72) } else { (ww().saturating_sub(16 + 2 * 54), 54) };
+            if y0 >= BASSA && self.shown > 0 && (y0 == BASSA || y > 180) && (da..da + 2 * passo).contains(&x) {
+                self.shuffle = x >= da + passo;
+                self.play(if self.shuffle { self.clock as usize / 7 % self.shown } else { 0 });
             }
             return;
         }
@@ -398,6 +432,20 @@ impl App {
     }
 }
 
+/// Dove comincia la colonna `c`: la durata sta in fondo a destra.
+fn dove(c: usize) -> u16 {
+    match c {
+        0 => ROW + 20,
+        3 => ww() - 76,
+        _ => ww() * COLONNE[c].1 / 100 + 20,
+    }
+}
+
+fn scrivi(b: &mut [u8], i: usize, s: &str) -> usize {
+    b[i..i + s.len()].copy_from_slice(s.as_bytes());
+    i + s.len()
+}
+
 /// «m:ss».
 fn mmss(b: &mut [u8], ms: u32) -> usize {
     let s = ms / 1000;
@@ -411,19 +459,24 @@ fn paint(d: &mut Cmds, a: &App) {
         return; // Il video lo mostra il sistema.
     }
     let y0 = a.y0();
-    if y0 == ALBUM && a.shown > 0 {
-        let t = a.tr(0);
-        d.image(16, 16, 120, 120, t.h, 10, false);
-        d.text_st(152, 18, ww() - 168, 20, T_TEXT, 1 | 4 | 8, txt(t.album));
-        d.text_st(152, 48, ww() - 168, 0, T_TEXT2, 4 | 8, txt(t.artist));
+    if y0 >= BASSA && a.shown > 0 {
+        let (t, bassa) = (a.tr(0), y0 == BASSA);
+        let [x, k] = if bassa { [16, 44] } else { [(ww() - 120) / 2, 120] };
+        d.image(x, 12, k, k, t.h, 6, false);
+        // Una riga sola: artista, quanti brani, quanto durano.
         let secs: u32 = (0..a.shown).map(|k| a.tr(k).secs as u32).sum();
-        let mut b = [0u8; 40];
-        let mut i = num(&mut b, 0, a.shown as u32, 1);
-        b[i..i + 10].copy_from_slice(" brani · ".as_bytes());
-        i = num(&mut b, i + 10, (secs + 30) / 60, 1);
-        b[i..i + 4].copy_from_slice(b" min");
-        d.text_st(152, 70, 0, 12, T_TEXT3, 0, &b[..i + 4]);
-        d.button_h(152, 104, 120, 32, b"Riproduci", true);
+        let (mut b, ar) = ([0u8; 160], txt(t.artist));
+        let mut i = ar.len().min(100);
+        while i < ar.len() && ar[i] & 0xC0 == 0x80 {
+            i -= 1;
+        }
+        b[..i].copy_from_slice(&ar[..i]);
+        i = scrivi(&mut b, i, " · ");
+        i = num(&mut b, i, a.shown as u32, 1);
+        i = scrivi(&mut b, i, " brani · ");
+        i = num(&mut b, i, (secs + 30) / 60, 1);
+        i = scrivi(&mut b, i, " min");
+        d.testata(16, 12, ww() - 32, bassa, txt(t.album), &b[..i], &[(26, b"Riproduci"), (51, b"Casuale")]);
     }
     if a.denied {
         d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 25, "Musica non vede la tua musica", "Concedi «Musica» in Impostazioni › Privacy e permessi.");
@@ -435,21 +488,25 @@ fn paint(d: &mut Cmds, a: &App) {
             let (r, col) = ((i - a.top) / cols, (i - a.top) % cols);
             let (x, y, t) = (16 + col as u16 * (c + 16), y0 + r as u16 * (c + 48), a.tr(a.item(i)));
             if i == a.sel && a.kbd {
-                // L'anello del fuoco: 2 di luce, staccato di 2.
-                d.rect(x - 4, y - 4, c + 8, c + 8, 10, T_ACCENT);
-                d.rect(x - 2, y - 2, c + 4, c + 4, 8, T_WINDOW);
+                d.pezzo(7, [x, y, c, c], 6, 0);
             }
             d.image(x, y, c, c, t.h, 6, false);
             d.text_st(x, y + c + 6, c, 0, T_TEXT, 1 | 4 | 8, txt(t.album));
             d.text_st(x, y + c + 26, c, 12, T_TEXT2, 4 | 8, txt(t.artist));
         }
     } else {
+        for (c, (nome, _)) in COLONNE.iter().enumerate().filter(|(c, _)| a.tabella() && (a.view < 3 || c % 3 == 0)) {
+            let (x, su) = (dove(c), a.ordine.filter(|o| o & 3 == c as u8));
+            d.text_st(x, 10, 0, 12, if su.is_some() { T_TEXT } else { T_TEXT2 }, su.is_some() as u8, nome.as_bytes());
+            if let Some(o) = su {
+                d.sym(x + 7 * nome.len() as u16 + 4, 13, 10, 52 + (o > 3) as u8, T_TEXT2);
+            }
+            d.rect(6, TESTA - 4, ww() - 12, 1, 0, T_SEP);
+        }
         for i in a.top..(a.top + a.fit()).min(a.shown) {
             let (y, t) = (y0 + (i - a.top) as u16 * ROW, a.tr(i));
             let on = a.now().is_some_and(|n| n.h == t.h);
-            if i == a.sel && a.kbd {
-                d.rect(6, y, ww() - 12, ROW - 2, 6, T_SEL);
-            }
+            d.pezzo(3, [6, y, ww() - 12, ROW - 2], 255, (i == a.sel && a.kbd) as u8);
             let tc = if on { T_ACCENT } else { T_TEXT };
             let mut b = [0u8; 8];
             if a.album.is_some() {
@@ -460,11 +517,11 @@ fn paint(d: &mut Cmds, a: &App) {
             } else {
                 d.image(14, y + 3, ROW - 8, ROW - 8, t.h, 6, false);
                 d.text_st(ROW + 20, y + 10, ww() * 45 / 100 - ROW, 0, tc, 4 | 8, txt(t.title));
-                d.text_st(ww() * 45 / 100 + 20, y + 11, ww() * 25 / 100, 12, T_TEXT2, 4 | 8, txt(t.artist));
-                d.text_st(ww() * 70 / 100 + 20, y + 11, ww() * 20 / 100, 12, T_TEXT2, 4 | 8, txt(t.album));
+                d.text_st(dove(1), y + 11, ww() * 25 / 100, 12, T_TEXT2, 4 | 8, txt(t.artist));
+                d.text_st(dove(2), y + 11, ww() * 20 / 100, 12, T_TEXT2, 4 | 8, txt(t.album));
             }
             let e = mmss(&mut b, t.secs as u32 * 1000);
-            d.text_st(ww() - 60, y + 11, 0, 12, T_TEXT2, 0, &b[..e]);
+            d.text_st(dove(3), y + 11, 0, 12, T_TEXT2, 0, &b[..e]);
         }
     }
 }
@@ -559,7 +616,9 @@ extern "C" fn _start() -> ! {
             }
             continue;
         };
-        if k & (K_SYS | CLICK) == CLICK {
+        if k & (K_SYS | CLICK | K_SHIFT) == CLICK | K_SHIFT {
+            continue;
+        } else if k & (K_SYS | CLICK) == CLICK {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);

@@ -346,19 +346,18 @@ pub fn selftest() -> bool {
     ok && after == before
 }
 
-/// Prova in QEMU con programmi Windows veri, che non stanno nel repo (`scripts/test-win.sh`): la cartella `WIN_PROVA`
-/// ha `a.exe.gz`, `b.exe.gz`, `c.exe.gz`, un file `dati` e `righe`, un comando per riga.
+/// Prova in QEMU con programmi Windows veri, che non stanno nel repo (`scripts/test-win.sh`): i file di una
+/// cartella, e `righe`, un comando per riga.
 #[cfg(feature = "win-test")]
 pub fn prova_win() {
-    macro_rules! file { ($n:literal) => { include_bytes!(concat!(env!("WIN_PROVA"), "/", $n)).as_slice() }; }
-    let Some(m) = machine() else { return };
+    let (Some(m), Some((_, righe))) = (machine(), crate::fwcfg::file("righe").pop()) else { return };
     let mut files = Tree::default();
-    let _ = (files.dirs("/tmp"), files.put("/x/dati", What::File, file!("dati").to_vec(), false));
-    for (n, b) in [("a", file!("a.exe.gz")), ("b", file!("b.exe.gz")), ("c", file!("c.exe.gz"))] {
-        let _ = files.put(&alloc::format!("/x/{n}.exe"), What::File, web::inflate::gzip_decompress(b, 32 << 20).unwrap_or_default(), true);
+    let _ = files.dirs("/tmp");
+    for (n, b) in crate::fwcfg::file("x/") {
+        let _ = files.put(&alloc::format!("/x/{n}"), What::File, b, true);
     }
     let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
-    for l in core::str::from_utf8(file!("righe")).unwrap_or("").lines() {
+    for l in alloc::string::String::from_utf8_lossy(&righe).lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
         let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);

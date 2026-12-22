@@ -86,9 +86,9 @@ fn cartelle_e_stile() {
     assert_eq!(a.rows.len(), 1);
     a.menu(42);
     assert_eq!(a.style_of(&a.chats[0]).kind, Kind::Gradiente);
-    assert_eq!(a.style.kind, Kind::Intreccio, "lo stile è solo di questa conversazione");
+    assert_eq!(a.style.kind, Kind::Classica, "lo stile è solo di questa conversazione");
     a.menu(50);
-    assert_eq!(a.style_of(&a.chats[0]).kind, Kind::Intreccio);
+    assert_eq!(a.style_of(&a.chats[0]).kind, Kind::Classica);
     for k in 0..6 {
         a.menu(40 + k);
         a.menu(49);
@@ -137,16 +137,61 @@ fn tocco_apre_e_allarga_l_intestazione() {
     let r = a.hits.iter().find(|h| h.1 == Hit::Head).unwrap().0;
     a.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
     assert!(a.head_open);
+    // Aperta: i comandi più usati in tondi (qui «Fissa»).
+    paint(&mut a);
+    let r = a.hits.iter().find(|h| h.1 == Hit::Voce(3)).unwrap().0;
+    a.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
+    assert!(a.head_open && a.cur().unwrap().pinned);
     let mut d = Vec::new();
     a.declare(&mut d);
     assert!(!d.is_empty());
 }
 
 #[test]
-fn a_capo_non_perde_lettere() {
-    let l = super::draw::wrap_for_test("una parola lunghissima qui", 8);
-    assert!(l.iter().all(|s| s.chars().count() <= 8));
-    assert_eq!(l.concat().replace(' ', ""), "unaparolalunghissimaqui");
+fn il_campo_cresce_e_maiusc_invio_va_a_capo() {
+    let mut a = app(800, 560);
+    a.receive(Chan::Sms, "333", "Bob", "ciao");
+    a.open(a.chats[0].id);
+    let invia = |a: &mut Messaggi| {
+        paint(a);
+        a.hits.iter().find(|h| h.1 == Hit::Send).unwrap().0
+    };
+    // Dove comincia il campo: più righe, più in alto; dopo sei resta lì.
+    let alto = |a: &mut Messaggi| {
+        let mut o = Vec::new();
+        a.composi(&mut o, &mut Vec::new(), [0, 0, 500, 560], false)
+    };
+    "uno".chars().for_each(|c| _ = a.key(c as u32));
+    let una = alto(&mut a);
+    a.key(K_SHIFT | 13);
+    "due".chars().for_each(|c| _ = a.key(c as u32));
+    assert_eq!((a.compose.as_str(), a.cur().unwrap().msgs.len()), ("uno\ndue", 1), "va a capo, non parte");
+    let due = alto(&mut a);
+    for _ in 0..4 {
+        a.key(K_SHIFT | 13);
+    }
+    let sei = alto(&mut a);
+    a.key(K_SHIFT | 13);
+    assert!(due < una && sei < due && alto(&mut a) == sei, "{una} {due} {sei}");
+    // Nel mezzo del testo (il punto lo dice il sistema), poi parte col tondo Invia.
+    a.key(K_TUTTO);
+    "ca".chars().for_each(|c| _ = a.key(c as u32));
+    a.key(K_SYS | SYS_TESTO | 1);
+    a.key('i' as u32);
+    a.key('a' as u32);
+    let r = invia(&mut a);
+    a.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
+    let c = a.cur().unwrap();
+    assert_eq!((c.msgs.last().unwrap().text.as_str(), a.compose.is_empty()), ("ciaa", true));
+    // Lo stile di partenza: le mie colorate. Chi aveva quello vecchio di partenza passa a questo, chi l'aveva scelto no.
+    assert_eq!(a.style.kind, Kind::Classica);
+    a.load("S\t0\t18\t1\t0\t1\t10\t0\n");
+    assert_eq!(a.style, Style::default());
+    a.style.kind = Kind::Intreccio;
+    a.style.radius = 18;
+    let s = a.save();
+    a.load(&s);
+    assert_eq!(a.style.kind, Kind::Intreccio);
 }
 
 fn trama(seed: u8) -> Messaggi {

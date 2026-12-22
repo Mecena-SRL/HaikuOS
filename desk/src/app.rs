@@ -453,8 +453,6 @@ pub struct Media {
     pub cmd: u8,
     /// Punto del brano scelto sul cursore del tempo (ms).
     pub vai: Option<u32>,
-    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
-    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file
@@ -531,6 +529,30 @@ pub struct Ctx<'a> {
     pub time: crate::desk::Time,
 }
 
+/// Un filtro di Cerca (`App::filtri`): la parola che lo dice («non:letti»), il segno, quante cose lascia.
+#[derive(Clone, Debug)]
+pub struct Filtro {
+    pub parola: String,
+    pub sym: Option<Sym>,
+    pub conto: usize,
+}
+
+impl Filtro {
+    pub fn new(parola: &str, sym: Sym, conto: usize) -> Filtro {
+        Filtro { parola: parola.replace(' ', "\u{a0}"), sym: Some(sym), conto }
+    }
+    /// Come si legge: «da:Giulia» è «da: Giulia», «con:allegati» «con allegati», «tipo:video» «video».
+    pub fn nome(w: &str) -> String {
+        let (k, v) = w.split_once(':').unwrap_or(("", w));
+        let v = v.replace('\u{a0}', " ");
+        match k {
+            "da" | "a" | "dove" => alloc::format!("{}: {v}", crate::lang::tr(k)),
+            "tipo" | "mese" | "gruppo" => crate::lang::tr(&v).into(),
+            _ => crate::lang::tr(&alloc::format!("{k} {v}")).into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MenuItem {
     pub label: String,
@@ -548,6 +570,10 @@ pub struct MenuItem {
 impl MenuItem {
     pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
         MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None, verb: crate::verbs::find(label), dir: crate::verbs::dir(label) }
+    }
+    /// Una voce scritta da qualcuno (una cartella, un'opzione di una pagina): com'è, senza tradurla.
+    pub fn vera(label: String, id: u16) -> MenuItem {
+        MenuItem { label, id, enabled: true, ..MenuItem::sep() }
     }
     pub fn sep() -> MenuItem {
         MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None, verb: crate::verbs::NONE, dir: crate::verbs::NONE }
@@ -655,6 +681,27 @@ pub struct Fascia {
     pub chiudi: Option<u16>,
 }
 
+/// Più cose scelte insieme (`App::scelti`): il sistema mostra i comandi che valgono per tutte in una capsula in
+/// basso al centro di `area`, dopo il conto; la × lascia la scelta.
+pub struct Scelti {
+    pub area: Rect,
+    /// «3 scelti».
+    pub conto: String,
+    /// I primi due con la parola, se ci sta; gli altri solo il segno. Ognuno ha il suo segno.
+    pub verbi: Vec<MenuItem>,
+    pub lascia: u16,
+}
+
+/// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
+#[derive(Clone, PartialEq)]
+pub struct Fatto {
+    pub frase: String,
+    /// Cambia a ogni cosa fatta, anche se la frase è la stessa.
+    pub n: u8,
+    /// Il comando da dare all'app per tornare indietro.
+    pub annulla: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -683,6 +730,18 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// Da due cose scelte in su: quante sono e che cosa se ne può fare.
+    fn scelti(&self) -> Option<Scelti> {
+        None
+    }
+    fn fatto(&self) -> Option<Fatto> {
+        None
+    }
+    /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        None
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _destra: bool) {}
     /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
     fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
         None
@@ -903,6 +962,12 @@ pub trait App {
     /// clic o `Req::Cerca` (il tasto e la voce dell'app); i tasti arrivano a `cerca_key`, Esc la spegne.
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         None
+    }
+    /// I filtri che la ricerca sa usare (bibbia, «Filtri a gettone»): il sistema li propone sotto la casella
+    /// (`desk/comandi.rs`) e li mostra come gettoni; nel testo sono le parole in testa (`haiku_testo::filtri`).
+    /// Chi li dà mette `TextField::filtri` nel suo campo.
+    fn filtri(&self, _fs: &Fs) -> Vec<Filtro> {
+        Vec::new()
     }
     /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
     /// cursore col clic, sceglie, copia. Per le app a cuore lo tiene `apps/caselle.rs`.

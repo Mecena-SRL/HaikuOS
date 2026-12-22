@@ -87,7 +87,7 @@ prova-spectre = []
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
 hpk-test = ["dep:haiku-pkg"]
-# Prova in QEMU: programmi Windows veri presi da una cartella del PC (scripts/test-win.sh).
+# Prova in QEMU: programmi Windows veri, dati da fuori con `-fw_cfg` (scripts/test-win.sh, scripts/test-win-app.sh).
 win-test = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
@@ -136,6 +136,8 @@ debug = false
 [profile.release.package.haiku-studio]
 opt-level = "z"
 
-# I video: due o tre volte più veloci che a "s", per poche decine di KB.
+# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
 [profile.release.package.hvideo]
+opt-level = 3
+[profile.release.package.hdraw]
 opt-level = 3

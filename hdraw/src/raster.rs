@@ -1,6 +1,6 @@
 //! Rasterizzatore di contorni con antialiasing ad area esatta (accumulo di aree con segno, come
 //! font-rs). Riempie una maschera alfa: glifi, icone, poligoni. Coordinate in pixel f32.
-use crate::geom::{ceilf, floorf};
+use crate::geom::{ceilf, floorf, trita, Rect};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -12,6 +12,23 @@ pub struct Mask {
     pub w: i32,
     pub h: i32,
     pub a: Vec<u8>,
+    /// L'impronta di tutto il resto: due maschere col numero uguale sono uguali.
+    pub id: u64,
+}
+
+impl Mask {
+    pub fn new(ox: i32, oy: i32, w: i32, h: i32, a: Vec<u8>) -> Mask {
+        let (otto, resto) = a.as_chunks::<8>();
+        let n = |b: &[u8]| i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let id = otto.iter().fold(trita(1, &[ox, oy, w, h]), |h, b| trita(h, &[n(b), n(&b[4..])]));
+        let id = resto.iter().fold(id, |h, &b| trita(h, &[b as i32]));
+        Mask { ox, oy, w, h, a, id }
+    }
+
+    /// I pixel che copre posata in (`x`, `y`).
+    pub fn area(&self, x: i32, y: i32) -> Rect {
+        Rect::new(x + self.ox, y + self.oy, self.w, self.h)
+    }
 }
 
 pub struct Raster {
@@ -130,7 +147,7 @@ impl Raster {
                 a[y * self.w + x] = (v * 255.0 + 0.5) as u8;
             }
         }
-        Mask { ox, oy, w: self.w as i32, h: self.h as i32, a }
+        Mask::new(ox, oy, self.w as i32, self.h as i32, a)
     }
 }
 

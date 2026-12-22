@@ -1192,13 +1192,12 @@ pub fn iso_close(prog: u8) {
     crate::console::puts("[iso] app isolata chiusa\n");
 }
 
-/// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo).
+/// L'app isolata `prog` ha tasti che non ha ancora letto.
 pub fn iso_deaf(prog: u8) -> bool {
     iso_slot(prog).is_some_and(|app| with_mono(|m| m.keys.pending(app)))
 }
 
-pub fn iso_key(prog: u8, k: u32) {
-    if let Some(app) = iso_slot(prog) {
-        with_mono(|m| m.keys.push(app, k));
-    }
+/// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo). Falso se la coda è piena: si riprova.
+pub fn iso_key(prog: u8, k: u32) -> bool {
+    iso_slot(prog).is_none_or(|app| with_mono(|m| m.keys.push_user(app, k)))
 }

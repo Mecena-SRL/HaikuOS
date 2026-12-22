@@ -102,21 +102,26 @@ pub fn identify(slave: bool) -> Option<[u8; 512]> {
     }
 }
 
-/// Attende che il disco non sia occupato; con `drq` attende anche i dati pronti.
+/// Attende che il disco non sia occupato; con `drq` attende anche i dati pronti. Un disco occupato si
+/// aspetta circa 5 secondi (svuotare la cache può durare), uno che tace un decimo di secondo.
 unsafe fn wait(drq: bool) -> bool {
-    for _ in 0..100_000 {
+    let mut left = 5_000_000;
+    while left > 0 {
         let s = inb(STATUS);
         if s == 0xFF {
             return false; // nessun disco sul bus (UTM/AHCI): niente attesa
         }
-        if s & 0x80 == 0 {
-            if s & 0x21 != 0 {
-                return false; // ERR o DF
-            }
-            if !drq || s & 0x08 != 0 {
-                return true;
-            }
+        if s & 0x80 != 0 {
+            left -= 1;
+            continue;
         }
+        if s & 0x21 != 0 {
+            return false; // ERR o DF
+        }
+        if !drq || s & 0x08 != 0 {
+            return true;
+        }
+        left -= 50;
     }
     false
 }

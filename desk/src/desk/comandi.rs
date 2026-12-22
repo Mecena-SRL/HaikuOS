@@ -3,8 +3,22 @@
 //! quelle di `App::menus`: l'app non fa nulla.
 use super::*;
 
-/// Al più tante voci: è un suggerimento, non il menu.
+/// Al più tante voci per gruppo: è un suggerimento, non il menu.
 const VOCI: usize = 4;
+/// Ricerche salvate per app, al più.
+const SALVATE: usize = 8;
+
+/// Una voce del foglietto. `testo`: sceglierla riscrive la ricerca (un filtro, una ricerca salvata); senza,
+/// è un comando dell'app, o «Salva questa ricerca» (`SALVA`).
+#[derive(Clone)]
+struct Voce {
+    gruppo: &'static str,
+    it: MenuItem,
+    coda: String,
+    testo: Option<String>,
+}
+
+const SALVA: u16 = u16::MAX;
 
 #[derive(Default)]
 pub(super) struct Comandi {
@@ -13,46 +27,85 @@ pub(super) struct Comandi {
     scelta: (String, Option<usize>),
     /// Com'è stato disegnato (vuoto: non c'è).
     r: Rect,
-    righe: Vec<(Rect, MenuItem)>,
+    righe: Vec<(Rect, Voce)>,
+}
+
+/// Quanto una voce risponde alle parole `q`: comincia così, una sua parola comincia così, un sinonimo.
+fn grado(nome: &str, altri: &str, q: &str) -> Option<u8> {
+    let l = crate::fs::lower(nome);
+    if l.starts_with(q) {
+        Some(0)
+    } else if l.split_inclusive(' ').scan(0, |a, w| { *a += w.len(); Some(*a) }).any(|a| l[a..].starts_with(q)) {
+        Some(1)
+    } else {
+        altri.split(' ').any(|w| w.starts_with(q)).then_some(2)
+    }
+}
+
+/// I primi per grado, nell'ordine in cui sono arrivati.
+fn primi(mut v: Vec<(u8, Voce)>, n: usize) -> impl Iterator<Item = Voce> {
+    v.sort_by_key(|e| e.0);
+    v.into_iter().take(n).map(|e| e.1)
 }
 
 impl Desk {
-    /// Il foglio con la casella accesa, i comandi per le sue parole e quello scelto. Se l'app non ha
-    /// trovato niente il primo è già scelto; se no Invio resta suo, e ai comandi si scende con ↓.
-    fn comandi_ora(&self) -> Option<(usize, String, Vec<MenuItem>, Option<usize>)> {
+    /// Il foglio con la casella accesa, le voci per le sue parole e quella scelta. Se l'app non ha
+    /// trovato niente la prima è già scelta; se no Invio resta suo, e alle voci si scende con ↓.
+    fn comandi_ora(&self) -> Option<(usize, String, Vec<Voce>, Option<usize>)> {
         let i = self.top_index().filter(|&i| self.wins[i].cerca && self.overlay == Overlay::None)?;
         let (campo, stato) = self.wins[i].app.cerca()?;
-        let q = crate::fs::lower(campo.text.trim());
-        if q.chars().count() < 3 {
-            return None;
-        }
-        // Prima chi comincia così, poi chi ha la parola in mezzo, poi i sinonimi.
-        let mut v: Vec<(u8, MenuItem)> = Vec::new();
-        for it in self.wins[i].app.menus(&self.fs).into_iter().flat_map(|m| m.1).filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
-            let l = crate::fs::lower(&it.label);
-            let grado = if l.starts_with(&q) {
-                0
-            } else if l.split_inclusive(' ').scan(0, |a, w| { *a += w.len(); Some(*a) }).any(|a| l[a..].starts_with(&q)) {
-                1
-            } else if it.also().split(' ').any(|w| w.starts_with(&q)) {
-                2
-            } else {
-                continue;
-            };
-            if !v.iter().any(|o| o.1.id == it.id || o.1.label == it.label) {
-                v.push((grado, it));
+        let (gia, parole) = if campo.filtri { haiku_testo::filtri(&campo.text) } else { (Vec::new(), &*campo.text) };
+        let testa = &campo.text[..campo.text.len() - parole.len()];
+        let q = crate::fs::lower(parole.trim());
+        let kind = self.wins[i].app.kind();
+        let mut c: Vec<(u8, Voce)> = Vec::new();
+        if q.chars().count() >= 3 {
+            for it in self.wins[i].app.menus(&self.fs).into_iter().flat_map(|m| m.1).filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
+                let Some(g) = grado(&it.label, it.also(), &q) else { continue };
+                if !c.iter().any(|o| o.1.it.id == it.id || o.1.it.label == it.label) {
+                    c.push((g, Voce { gruppo: "Comandi", coda: crate::lang::tr(it.key).into(), it, testo: None }));
+                }
             }
         }
-        v.sort_by_key(|e| e.0);
-        v.truncate(VOCI);
+        let comandi: Vec<Voce> = primi(c, VOCI).collect();
+        let mut v: Vec<Voce> = Vec::new();
+        if campo.filtri {
+            let salvate = || self.ricerche.iter().filter(|s| s.0 == kind);
+            if campo.text.is_empty() {
+                v.extend(salvate().map(|(_, s)| {
+                    let (f, resto) = haiku_testo::filtri(s);
+                    let nome = f.iter().map(|w| Filtro::nome(w)).chain((!resto.trim().is_empty()).then(|| resto.trim().into())).collect::<Vec<_>>().join(", ");
+                    Voce { gruppo: "Ricerche salvate", it: MenuItem { label: nome, ..MenuItem::new("", "", 0).sym(Sym::Star) }, coda: String::new(), testo: Some(s.clone()) }
+                }));
+            }
+            // L'ultima parola scritta sceglie il filtro e ne prende il posto; senza parole si propongono tutti.
+            // Più parole che sono già un comando («nuova ca») non cercano filtri.
+            let ultima = q.rsplit(' ').next().unwrap_or("");
+            if q.is_empty() || ultima.chars().count() >= 2 && (ultima == q || comandi.is_empty()) {
+                let resto = &parole[..parole.trim_end().rfind(' ').map_or(0, |b| b + 1)];
+                let f = self.wins[i].app.filtri(&self.fs).into_iter().filter(|f| f.conto > 0 && !gia.contains(&&*f.parola)).filter_map(|f| {
+                    let nome = Filtro::nome(&f.parola);
+                    let g = if q.is_empty() { 0 } else { grado(&nome, "", ultima)? };
+                    let it = MenuItem { label: nome, sym: f.sym, ..MenuItem::new("", "", 0) };
+                    Some((g, Voce { gruppo: "Filtri", it, coda: format!("{}", f.conto), testo: Some(format!("{testa}{} {resto}", f.parola)) }))
+                });
+                v.extend(primi(f.collect(), if q.is_empty() { 6 } else { VOCI }));
+            }
+            if !gia.is_empty() && !salvate().any(|s| s.1.trim() == campo.text.trim()) {
+                v.push(Voce { gruppo: "Filtri", it: MenuItem::new("Salva questa ricerca", "", SALVA).sym(Sym::Star), coda: String::new(), testo: None });
+            }
+        }
+        v.extend(comandi);
+        let q = crate::fs::lower(&campo.text);
         let s = match &self.comandi.scelta {
             (t, s) if *t == q => *s,
-            _ => (stato == crate::lang::say("Nessun risultato", "No results")).then_some(0),
+            _ if stato == crate::lang::say("Nessun risultato", "No results") => v.iter().position(|v| v.it.id != SALVA),
+            _ => None,
         };
-        (!v.is_empty() && s.is_none_or(|s| s < v.len())).then(|| (i, q, v.into_iter().map(|e| e.1).collect(), s))
+        (!v.is_empty() && s.is_none_or(|s| s < v.len())).then_some((i, q, v, s))
     }
 
-    /// Frecce e Invio nella casella, se c'è un comando da scegliere: vero se il tasto è suo.
+    /// Frecce e Invio nella casella, se c'è una voce da scegliere: vero se il tasto è suo.
     pub(super) fn comandi_key(&mut self, k: Key, m: Mods) -> bool {
         if m != Mods::NONE || !matches!(k, Key::Up | Key::Down | Key::Enter) {
             self.comandi.scelta = Default::default();
@@ -69,19 +122,31 @@ impl Desk {
             _ => return false,
         };
         self.comandi.scelta = (q, s);
-        // Oltre l'ultimo il foglietto si chiude e la freccia va all'app.
+        // Oltre l'ultima il foglietto si chiude e la freccia va all'app.
         s.is_none_or(|s| s < v.len())
     }
 
-    /// La casella si chiude come con Esc, poi il comando parte.
-    fn comando_fai(&mut self, i: usize, it: MenuItem) {
+    /// Un filtro riscrive la ricerca e si continua a scrivere; per un comando la casella si chiude come con
+    /// Esc, poi il comando parte.
+    fn comando_fai(&mut self, i: usize, v: Voce) {
+        self.comandi.scelta = Default::default();
+        if let Some(t) = v.testo {
+            return self.campo_scrivi(i, &t);
+        }
+        if v.it.id == SALVA {
+            let (kind, t) = (self.wins[i].app.kind(), self.wins[i].app.cerca().map_or(String::new(), |c| c.0.text));
+            self.ricerche.insert(0, (kind, t));
+            let mut n = 0;
+            self.ricerche.retain(|r| { n += (r.0 == kind) as usize; r.0 != kind || n <= SALVATE });
+            return;
+        }
         let id = self.wins[i].id;
         let mut cx = ctx!(self);
         self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
         self.cerca_su(i, false);
         self.process_reqs();
         self.menu_owner = Some(id);
-        self.run(it);
+        self.run(v.it);
     }
 
     /// Il puntatore è sul foglietto: la voce sotto si sceglie da sola.
@@ -97,60 +162,78 @@ impl Desk {
         self.comandi.r.contains(x, y)
     }
 
-    /// Clic: vero se era sul foglietto.
+    /// Clic: vero se era sul foglietto. Sulla × di una ricerca salvata la dimentica.
     pub(super) fn comandi_premi(&mut self, x: i32, y: i32) -> bool {
         if self.overlay != Overlay::None || !self.comandi_in(x, y) {
             return false;
         }
-        let it = self.comandi.righe.iter().find(|r| r.0.contains(x, y)).map(|r| r.1.clone());
-        if let (Some(it), Some(i)) = (it, self.top_index()) {
-            self.comando_fai(i, it);
+        let v = self.comandi.righe.iter().find(|r| r.0.contains(x, y)).cloned();
+        if let (Some((r, v)), Some(i)) = (v, self.top_index()) {
+            if v.it.sym == Some(Sym::Star) && v.testo.is_some() && x >= r.r() - r.h {
+                let kind = self.wins[i].app.kind();
+                self.ricerche.retain(|s| s.0 != kind || Some(&s.1) != v.testo.as_ref());
+            } else {
+                self.comando_fai(i, v);
+            }
         }
         true
     }
 
-    /// Il comando scelto detto dal lettore di schermo: nome e tasto.
+    /// La voce scelta detta dal lettore di schermo: gruppo, nome e tasto.
     pub(super) fn comando_detto(&self) -> Option<String> {
         let (.., v, s) = self.comandi_ora()?;
-        let it = &v[s?];
-        Some(format!("{}: {}, {}", crate::lang::tr("Comandi"), it.label, crate::lang::tr(it.key)))
+        let v = &v[s?];
+        Some(format!("{}: {}, {}", crate::lang::tr(v.gruppo), v.it.label, v.coda))
     }
 
-    /// I comandi proposti e quello scelto, per le prove: nome, tasto e dove sono.
+    /// Le voci proposte e quella scelta, per le prove: nome e dove sono.
     pub fn comandi_view(&self) -> Vec<(Rect, String, bool)> {
         let s = self.comandi_ora().and_then(|c| c.3);
-        self.comandi.righe.iter().enumerate().map(|(k, (r, it))| (*r, it.label.clone(), s == Some(k))).collect()
+        self.comandi.righe.iter().enumerate().map(|(k, (r, v))| (*r, v.it.label.clone(), s == Some(k))).collect()
     }
 
     pub(super) fn paint_comandi(&mut self, p: &mut Painter) {
         (self.comandi.r, self.comandi.righe) = Default::default();
         let Some((i, q, v, s)) = self.comandi_ora() else { return };
         let Some(c) = self.head_rect(i, |h| matches!(h, fogli::Head::Cerca(false))) else { return };
+        let q = q.trim_end().rsplit(' ').next().unwrap_or("");
         let (th, (riga, _)) = (self.th, self.menu_passo());
         let w = c.w.max(th.fs * 24).min(self.w - 16);
         let testa = th.fs_small * 5 / 4 + 10;
         // Il posto del segno c'è solo se qualcuno lo ha.
-        let n = if v.iter().any(|it| it.sym.is_some() || it.checked) { th.fs + 3 } else { 0 };
-        let r = Rect::new(c.x.min(self.w - 8 - w).max(8), c.b() + 6, w, testa + v.len() as i32 * riga + 6);
+        let n = if v.iter().any(|v| v.it.sym.is_some() || v.it.checked) { th.fs + 3 } else { 0 };
+        let nuovo = |k: usize| k == 0 || v[k].gruppo != v[k - 1].gruppo;
+        let gruppi = (0..v.len()).filter(|&k| nuovo(k)).count() as i32;
+        let r = Rect::new(c.x.min(self.w - 8 - w).max(8), c.b() + 6, w, gruppi * testa + v.len() as i32 * riga + 6);
         self.paper(p, r, th.radius);
-        p.text_ex(r.x + 16, r.y + 7, th.fs_small, crate::lang::tr("Comandi"), th.text3, crate::text::Face::Ui, Weight::Bold);
-        for (k, it) in v.into_iter().enumerate() {
-            let rr = Rect::new(r.x + 6, r.y + testa + k as i32 * riga, w - 12, riga);
+        let mut ry = r.y;
+        for (k, v1) in v.iter().enumerate() {
+            if nuovo(k) {
+                p.text_ex(r.x + 16, ry + 7, th.fs_small, crate::lang::tr(v1.gruppo), th.text3, crate::text::Face::Ui, Weight::Bold);
+                ry += testa;
+            }
+            let rr = Rect::new(r.x + 6, ry, w - 12, riga);
+            ry += riga;
             let su = s == Some(k);
             if su {
                 p.rrect(rr, rr.h / 2, th.accent);
             }
             let (fg, fk) = if su { (rgb(0xFFFFFF), rgb(0xFFFFFF)) } else { (th.text, th.text3) };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
-            if let Some(sym) = it.sym.or(it.checked.then_some(Sym::Check)) {
+            if let Some(sym) = v1.it.sym.or(v1.it.checked.then_some(Sym::Check)) {
                 draw_sym(p, &mut self.icons, sym, Rect::new(rr.x + 10, rr.cy() - n / 2, n, n), fg);
             }
-            let tasto = if self.pollice() { "" } else { crate::lang::tr(it.key) };
-            let kw = if tasto.is_empty() { 0 } else { p.text_w(th.fs, tasto) + 12 };
+            let coda = if v1.gruppo == "Comandi" && self.pollice() { "" } else { &v1.coda };
+            let salvata = v1.gruppo == "Ricerche salvate";
+            let kw = if salvata { rr.h } else if coda.is_empty() { 0 } else { p.text_w(th.fs, coda) + 12 };
             let x = rr.x + 10 + if n > 0 { n + 10 } else { 0 };
-            ui::trovato(p, x, y, th.fs, &it.label, &q, fg, rr.r() - 12 - kw - x);
-            p.text(rr.r() - kw, y, th.fs, tasto, fk);
-            self.comandi.righe.push((rr, it));
+            ui::trovato(p, x, y, th.fs, &v1.it.label, q, fg, rr.r() - 12 - kw - x);
+            if salvata {
+                draw_sym(p, &mut self.icons, Sym::Close, Rect::new(rr.r() - rr.h / 2 - 5, rr.cy() - 5, 10, 10), fk);
+            } else {
+                p.text(rr.r() - kw, y, th.fs, coda, fk);
+            }
+            self.comandi.righe.push((rr, v1.clone()));
         }
         self.comandi.r = r;
     }

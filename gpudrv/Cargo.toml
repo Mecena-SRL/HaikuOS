@@ -8,4 +8,7 @@ description = "Driver sans-io delle GPU e catalogo di ogni famiglia dai sorgenti
 haiku-gpu = { path = "../hgpu" }
 haiku-virtio = { path = "../virtio" }
 
+[dev-dependencies]
+blake2 = { version = "0.10", default-features = false }
+
 [workspace]

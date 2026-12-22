@@ -208,7 +208,8 @@ unsafe fn set(k: &[u8], v: &[u8]) -> i32 {
         (at, _) => { let x = (give(&e), give(&wide(&e[..e.len() - 1]))); match at { Some(i) => env[i] = x, None => env.push(x) } }
     }
     publish();
-    SetEnvironmentVariableW(wide(k).as_ptr(), if v.is_empty() { core::ptr::null() } else { wide(v).as_ptr() });
+    let w = wide(v);
+    SetEnvironmentVariableW(wide(k).as_ptr(), if v.is_empty() { core::ptr::null() } else { w.as_ptr() });
     0
 }
 
@@ -400,7 +401,6 @@ c! {
     fn __p___mb_cur_max() -> *const i32 { static N: i32 = 4; &N }
     fn _getmbcp() -> i32 { 65001 }
     fn _setmbcp(_c: i32) -> i32 { 0 }
-    fn system(c: *const u8) -> i32 { if c.is_null() { 0 } else { fail(2) } }
     fn _getpid() -> i32 { GetCurrentProcessId() as i32 }
     fn _sleep(ms: u32) { Sleep(ms); }
 }

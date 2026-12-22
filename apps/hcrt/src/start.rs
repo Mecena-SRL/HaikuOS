@@ -18,17 +18,50 @@ unsafe extern "C" fn begin(peb: usize, list: *const usize) -> usize {
     for i in 0..*list.add(1) { seh::module(*list.add(2 + 2 * i)); }
     seh::module(*((peb + 0x10) as *const usize));
     HaikuFault(seh::haiku_fault as *const () as usize);
-    type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
-    for i in 0..*list.add(1) {
-        let (base, main) = (*list.add(2 + 2 * i), *list.add(3 + 2 * i));
-        callbacks(base);
-        if main != 0 && core::mem::transmute::<usize, Main>(main)(base, 1, 0) == 0 {
-            fmt::complain(format_args!("Una libreria del programma non è partita.\n"));
-            ExitProcess(1);
-        }
+    if attach(list.add(1), 1) != 0 {
+        fmt::complain(format_args!("Una libreria del programma non è partita.\n"));
+        ExitProcess(1);
     }
     callbacks(*((peb + 0x10) as *const usize));
     *list
+}
+/// Avvia le librerie di `list` (quante, poi base e avvio di ognuna). `early`: col programma, non dopo. Dà la base di quella
+/// che non ne vuole sapere, o zero.
+unsafe fn attach(list: *const usize, early: usize) -> usize {
+    type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
+    for i in 0..*list {
+        let (base, main) = (*list.add(1 + 2 * i), *list.add(2 + 2 * i));
+        callbacks(base);
+        if main != 0 && core::mem::transmute::<usize, Main>(main)(base, 1, early) == 0 { return base; }
+    }
+    0
+}
+/// Una libreria alla volta, e chi la chiede aspetta che sia partita.
+static mut LOADER: Lock = Lock::new();
+k! {
+    fn LoadLibraryExW(name: *const u16, _file: usize, how: u32) -> usize {
+        if name.is_null() { SetLastError(87); return 0; }
+        let lock = &mut *&raw mut LOADER;
+        lock.take();
+        // Quante, e due numeri per ognuna: al massimo sono 256 (`pe.rs`).
+        let mut list = alloc::vec![0usize; 513];
+        let mut h = HaikuLoad(name, how as usize, list.as_mut_ptr());
+        for i in 0..list[0] { seh::module(list[1 + 2 * i]); }
+        // `DONT_RESOLVE_DLL_REFERENCES`: non si avvia.
+        let bad = if how & 1 == 0 { attach(list.as_ptr(), 0) } else { 0 };
+        if bad != 0 {
+            HaikuLoad(core::ptr::null(), bad, null_mut());
+            if h != bad { HaikuLoad(core::ptr::null(), h, null_mut()); }
+            SetLastError(1114);
+            h = 0;
+        }
+        lock.leave();
+        h
+    }
+    fn LoadLibraryW(name: *const u16) -> usize { LoadLibraryExW(name, 0, 0) }
+    fn LoadLibraryExA(name: *const u8, file: usize, how: u32) -> usize { if name.is_null() { return LoadLibraryExW(core::ptr::null(), file, how); } LoadLibraryExW(wide(bytes(name)).as_ptr(), file, how) }
+    fn LoadLibraryA(name: *const u8) -> usize { LoadLibraryExA(name, 0, 0) }
+    fn FreeLibraryAndExitThread(m: usize, c: u32) -> ! { FreeLibrary(m); ExitThread(c) }
 }
 /// Funzioni che un modulo vuole chiamate prima di tutto (cartella TLS).
 unsafe fn callbacks(base: usize) {
@@ -60,7 +93,7 @@ pub static mut _acmdln: *mut u8 = null_mut();
 pub static mut _wcmdln: *const u16 = core::ptr::null();
 
 /// Divide la riga di comando con le regole documentate: `\"` è una virgoletta, `""` fra virgolette pure.
-fn split(s: &[u16]) -> Vec<Vec<u16>> {
+pub fn split(s: &[u16]) -> Vec<Vec<u16>> {
     const Q: u16 = b'"' as u16;
     let (mut o, mut i, mut quoted) = (Vec::new(), 0, false);
     let space = |c: u16| c == 32 || c == 9;
@@ -152,6 +185,15 @@ c! {
     fn _set_app_type(_t: i32) {}
     fn __set_app_type(_t: i32) {}
     fn _onexit(f: Call) -> Call { later(0, f); f }
+    /// Per chi tiene da sé la sua tabella (`begin`, `end`) e la chiama uscendo.
+    fn __dllonexit(f: Call, begin: *mut *mut Call, end: *mut *mut Call) -> Call {
+        let n = (*end).offset_from(*begin) as usize;
+        let p = stdlib::realloc(*begin as *mut u8, 8 * (n + 1)) as *mut Call;
+        if p.is_null() { return None; }
+        *p.add(n) = f;
+        (*begin, *end) = (p, p.add(n + 1));
+        f
+    }
     fn atexit(f: Call) -> i32 { later(0, f); 0 }
     fn _crt_atexit(f: Call) -> i32 { later(0, f); 0 }
     fn _crt_at_quick_exit(f: Call) -> i32 { later(&raw const QUICK as usize, f); 0 }
@@ -240,4 +282,9 @@ pub unsafe extern "C" fn longjmp(buf: *mut u8, v: i32) -> ! {
         "jmp [rcx+80]")
 }
 macro_rules! same { ($($n:ident = $t:path;)*) => { $( #[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn $n() { naked_asm!("jmp {}", sym $t) } )* } }
+/// I nomi del C++ che i programmi collegati alla vecchia `msvcrt` cercano.
+#[export_name = "?terminate@@YAXXZ"]
+unsafe extern "C" fn cxx_terminate() -> ! { cxx::terminate() }
+#[export_name = "??1type_info@@UEAA@XZ"]
+unsafe extern "C" fn type_info_gone(_t: usize) {}
 same! { _setjmp = _setjmpex; setjmp = _setjmpex; __intrinsic_setjmp = _setjmpex; __intrinsic_setjmpex = _setjmpex; }

@@ -264,26 +264,24 @@ fn launch(c: &super::Ce, g: &mut super::Ring, t: &Topo) -> Result<String, String
     let mut p = Program::<256>::new();
     kernels::splitmix_sum(&mut p);
     let (threads, params) = (128u32, [0x1234_5678, 0x9abc_def0, 100, 7, 600]);
-    let mut code = alloc::vec![0u32; 8192];
-    let prog = p.code().map_err(|e| format!("programma: {:?}", e))?;
-    let n = sm50::emit(prog, &mut code).map_err(|e| format!("traduzione: {:?}", e))?;
+    let k = p.code().and_then(sm50::emit).map_err(|e| format!("traduzione: {:?}", e))?;
     // Memoria locale per la pila dei salti: 64 warp per SM, uno SM per TPC (`nvk_slm_area_ensure`).
-    let per_tpc = (sm50::CRS as u64 * 64).next_multiple_of(0x8000);
+    let per_tpc = (sm50::STACK as u64 * 64).next_multiple_of(0x8000);
     let tls = (per_tpc * t.tpc_total as u64).next_multiple_of(0x2_0000);
     if tls > 3 << 20 {
         return Err(format!("memoria locale di {} KB, troppa", tls >> 10));
     }
     let out = (threads * 2) as u64;
-    let mut cb = [0u32; (sm50::CB_SIZE / 4) as usize];
-    cb[..params.len()].copy_from_slice(&params);
-    cb[(sm50::CB_BUFS / 4) as usize] = OUT as u32;
-    cb[(sm50::CB_BUFS / 4) as usize + 1] = (OUT >> 32) as u32;
-    let groups = threads.div_ceil(p.block);
-    let qmd = sm50::Launch { prog: 0, regs: sm50::regs(prog), block: p.block, groups, cbuf: CB }.qmd();
+    let mut cb = alloc::vec![0u32; sm50::HEAD as usize];
+    cb.extend(params);
+    cb.resize(k.words as usize, 0);
+    cb.push(threads);
+    cb.extend(sm50::buffer(OUT, out as u32 * 4));
+    let qmd = k.launch(0, CB, threads.div_ceil(k.width));
     vram(r, CMP, OUT - CMP + out * 4, |a, o| {
         let o = CMP + o;
         let w = |s: &[u32], b: u64| s.get(((o - b) / 4) as usize).copied().unwrap_or(0);
-        r.wr(a, if o < CB { w(&code[..n], CMP) } else if o < QMD { w(&cb, CB) } else if o < OUT { w(&qmd, QMD) } else { 0 })
+        r.wr(a, if o < CB { w(&k.code, CMP) } else if o < QMD { w(&cb, CB) } else if o < OUT { w(&qmd, QMD) } else { 0 })
     });
     let h = super::hdr;
     let cmds = [
@@ -308,7 +306,7 @@ fn launch(c: &super::Ce, g: &mut super::Ring, t: &Topo) -> Result<String, String
         }
     });
     match bad {
-        None => Ok(format!("[ok] GR: primo programma sulla GPU ({} istruzioni, {} fili): risultato uguale alla CPU", n / 2, threads)),
+        None => Ok(format!("[ok] GR: primo programma sulla GPU ({} istruzioni, {} fili): risultato uguale alla CPU", k.code.len() / 8 * 3, threads)),
         Some((i, v, w)) => Err(format!("programma eseguito ma parola {} = {:#x}, attesa {:#x}", i, v, w)),
     }
 }

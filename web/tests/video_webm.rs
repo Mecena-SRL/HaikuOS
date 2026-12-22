@@ -37,25 +37,22 @@ fn player_segue_il_tempo() {
     assert!(Player::open("v".into(), b"niente").is_none());
 }
 
-/// Audio del video (Opus a 48 kHz, Vorbis a 44,1 kHz): seno a 440 Hz, 1 s, portato a 48 kHz stereo.
+/// Audio del video alla sua frequenza (Opus a 48 kHz, Vorbis a 44,1): seno a 440 Hz, 1 s.
 #[test]
-fn audio_opus_e_vorbis_a_48k() {
-    for f in ["suono_opus.webm", "suono_vorbis.webm"] {
+fn suono_alla_sua_frequenza() {
+    for (f, rate) in [("suono_opus.webm", 48_000), ("suono_vorbis.webm", 44_100)] {
         let mut p = open(f);
-        assert!(p.audio.is_some(), "{f}");
-        (p.playing, p.sound) = (true, true);
-        let mut pcm = Vec::new();
-        for _ in 0..12 {
-            p.advance(100);
-            pcm.extend(p.audio.as_mut().unwrap().out.drain(..));
+        let a = p.audio.as_mut().unwrap();
+        assert_eq!((a.rate, a.channels), (rate, 1), "{f}");
+        let mut l: Vec<i32> = Vec::new();
+        while let Some(x) = a.next_q31() {
+            l.extend(x);
         }
-        let n = pcm.len() / 2;
-        assert!((46_000..=50_000).contains(&n), "{f}: {n} campioni");
-        let l: Vec<i16> = pcm.iter().step_by(2).copied().collect();
-        assert_eq!(l, pcm.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(), "mono su due canali");
-        // 440 Hz: ~880 passaggi per lo zero al secondo, e il seno si sente.
-        let z = l[4800..43_200].windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
-        assert!((680..=730).contains(&z), "{f}: {z} passaggi in 0,8 s");
-        assert!(l.iter().map(|&x| x.unsigned_abs()).max().unwrap() > 3000);
+        let r = rate as usize;
+        assert!(l.len().abs_diff(r) <= r / 20, "{f}: {} campioni", l.len());
+        // 440 Hz: 704 passaggi per lo zero in 0,8 s, e il seno si sente.
+        let z = l[r / 10..r * 9 / 10].windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+        assert!((702..=706).contains(&z), "{f}: {z} passaggi in 0,8 s");
+        assert!(l.iter().map(|x| x.unsigned_abs() >> 16).max().unwrap() > 3000);
     }
 }

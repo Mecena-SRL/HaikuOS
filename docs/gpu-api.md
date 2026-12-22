@@ -41,7 +41,7 @@ p.store(0, at, v);
 | CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
 | CPU (compilatore) | `hgpu/src/jit.rs`, `x86.rs` | Istruzioni vere SSE2, SSE4.1 o AVX2, tutte le operazioni, gli stessi bit dell'interprete. Per ora solo x86 a 64 bit (§4). |
 | virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
-| NVIDIA Maxwell e Pascal | `hgpu/src/sm50.rs` | Interi, confronti, somma e prodotto in virgola mobile, buffer, cicli e condizioni. Il resto risponde `Unsupported`. |
+| NVIDIA Maxwell 2 e Pascal | `hgpu/src/sm50.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §d). |
 | Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
 Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
@@ -182,7 +182,3 @@ bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
 
 Chi lo manda alle GPU usa il contratto comune ([gpu-driver.md](gpu-driver.md)): a scegliere e a
 dividere tra schede e processore pensa `Team` ([fusion-gpu.md](fusion-gpu.md)), coi tempi misurati.
-
-## Backend NVIDIA Maxwell/Pascal (`sm50.rs`)
-
-`sm50::emit(&programma, &mut parole)` dà il codice macchina per SM 5.x/6.x (GTX 1060). Ogni operazione della lingua ha la sua traduzione, divisioni comprese; i test lo eseguono in un simulatore e lo confrontano con l'interprete. Dettagli e origine in `docs/gpu-nvidia.md` (d) e `docs/mesa-sources.md`.

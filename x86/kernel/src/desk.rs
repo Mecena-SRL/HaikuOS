@@ -482,6 +482,12 @@ fn apps_load(d: &mut Desk) {
     console::puts("\n");
     #[cfg(feature = "hpk-test")]
     hpk_test(d);
+    // Programmi Windows veri con le finestre, che non stanno nel repo: li dà chi prova.
+    #[cfg(feature = "win-test")]
+    for (nome, b) in crate::fwcfg::file("scaricati/") {
+        let (dl, n) = (d.fs.downloads, b.len() as u64);
+        d.fs.add(dl, &nome, haiku_desk::fs::Kind::Office(b), n, 0);
+    }
     if cfg!(feature = "audio-test") {
         // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, FLAC a 44,1 kHz.
         let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
