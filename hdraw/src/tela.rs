@@ -187,6 +187,11 @@ fn composto(d: u32, c: Color, cov: u32) -> u32 {
     (oa + 127) / 255 << 24 | ch(16) | ch(8) | ch(0)
 }
 
+/// `c` su ogni pixel della riga per quanto dice `k`, con [`composto`].
+fn componi(riga: &mut [u32], c: Color, k: &[u8]) {
+    riga.iter_mut().zip(k).for_each(|(p, &k)| *p = composto(*p, c, k as u32));
+}
+
 /// Pixel da dipingere: il primo di `buf` è (`x`, `y`), ogni riga ne occupa `passo`.
 pub struct Tela<'a> {
     pub buf: &'a mut [u32],
@@ -212,7 +217,7 @@ impl Tela<'_> {
         let mut righe = self.buf[o..].chunks_mut(self.passo).take(z.h as usize).map(|r| &mut r[..w]);
         match k {
             Copre::Tutto(k) if alfa => righe.flatten().for_each(|p| *p = composto(*p, c, k)),
-            Copre::Uno(k) if alfa => righe.for_each(|r| r.iter_mut().zip(k).for_each(|(p, &k)| *p = composto(*p, c, k as u32))),
+            Copre::Uno(k) if alfa => righe.for_each(|r| componi(r, c, k)),
             Copre::Tutto(k) => {
                 let c = velata(c, k);
                 righe.for_each(|r| stendi(r, c));
@@ -390,7 +395,9 @@ impl Tela<'_> {
             let (a, b) = (cl.x.max(x), cl.r().min(x + m.w));
             if a < b {
                 let k = ((v - y - m.oy) * m.w + a - x) as usize;
-                self.tinta(Rect::new(a, v, b - a, 1), c, Copre::Uno(&m.a[k..k + (b - a) as usize]));
+                let (k, alfa) = (&m.a[k..k + (b - a) as usize], self.alfa);
+                let riga = self.riga(a, b, v);
+                if alfa { componi(riga, c, k) } else { tingi(riga, c, k) }
             }
         }
     }
