@@ -1,7 +1,8 @@
 //! Foto di pagine vere, senza scrivania: `cargo run --release --example foto -- CARTELLA URL…`
 //! scrive un PPM per indirizzo e i tempi. Variabili: `W`, `H` (px CSS, 1280×800), `ZOOM`,
 //! `SCROLL` (px CSS), `T` (ms che la pagina vive prima della foto, 1000), `TUTTA=1` (la pagina intera),
-//! `SALVA=1` (accanto alla foto anche la pagina, i fogli di stile, i comandi di disegno e i riquadri degli elementi).
+//! `SALVA=1` (accanto alla foto anche la pagina, i fogli di stile, i comandi di disegno e i riquadri degli elementi),
+//! `RETE=1` (elenca le richieste), `JS=espressione` (ne scrive il valore, a pagina viva).
 use haiku_browser::faces::SYSTEM;
 use haiku_browser::surface::RgbSurface;
 use haiku_browser::view::Painter;
@@ -42,6 +43,9 @@ impl Stream for Curl {
         }
         if out.is_empty() {
             return Err(HttpError::Transport("nessuna risposta".into()));
+        }
+        if std::env::var("RETE").is_ok() {
+            eprintln!("  {method} {}{path:.200} {} byte, {}", self.0, out.len(), String::from_utf8_lossy(&out[..out.len().min(80)]).lines().next().unwrap_or(""));
         }
         (self.1, self.2) = (out, 0);
         Ok(())
@@ -98,6 +102,11 @@ fn main() {
         for l in b.console.iter().take(12) {
             eprintln!("  {l:.200}");
         }
+        if let Ok(js) = std::env::var("JS") {
+            let it = b.page_mut().unwrap();
+            let v = it.eval_source(&js).map(|v| it.inspect(&v, 3));
+            eprintln!("  {}", v.unwrap_or_else(|e| e));
+        }
         let (it, page) = (b.page().unwrap(), b.layout().unwrap());
         let h = if whole { page.height.min(6000.0) } else { h };
         let (pw, ph) = ((w * z) as i32, (h * z) as i32);
@@ -122,7 +131,10 @@ fn main() {
             save("css", sheets.collect::<Vec<_>>().join("\n").into_bytes());
             save("txt", page.items.iter().map(|i| format!("{:.600}\n", format!("{i:?}"))).collect::<String>().into_bytes());
         }
-        println!("{url}: caricata {load:.0} ms, disposta {again:.1} ms, disegnata {:.1} e poi {:.1} ms, {} comandi, {}x{}", shots[0], shots[1], page.items.len(), page.width, page.height);
+        // il picco di memoria di tutto il programma, dove il sistema lo dice
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().split(' ').next()?.parse::<u32>().ok()).unwrap_or(0) / 1024;
+        println!("{url}: caricata {load:.0} ms, disposta {again:.1} ms, disegnata {:.1} e poi {:.1} ms, {} comandi, {}x{}, picco {peak} MB", shots[0], shots[1], page.items.len(), page.width, page.height);
         if std::env::var("SALVA").is_ok() {
             let it = b.page_mut().unwrap();
             let mut boxes = String::new();

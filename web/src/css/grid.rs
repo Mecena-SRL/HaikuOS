@@ -131,12 +131,26 @@ pub fn parse_auto_tracks(v: &[Cv], ctx: &UnitCtx) -> Option<Vec<Track>> {
     t.filter(|t| !t.is_empty())
 }
 
+/// Le caselle di una riga di `grid-template-areas`; il punto che le separa può stare attaccato a un nome.
+fn cells(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for mut w in s.split_ascii_whitespace() {
+        while !w.is_empty() {
+            let dots = w.starts_with('.');
+            let (cell, rest) = w.split_at(w.find(|c| (c == '.') != dots).unwrap_or(w.len()));
+            out.push(String::from(if dots { "." } else { cell }));
+            w = rest;
+        }
+    }
+    out
+}
+
 /// `grid-template-areas`: una stringa per riga, parole separate da spazi, `.` = vuota.
 pub fn parse_areas(v: &[Cv]) -> Option<Vec<Vec<String>>> {
     let mut rows = Vec::new();
     for c in items(v) {
         match c {
-            Cv::Tok(Tok::Str(s)) => rows.push(s.split_ascii_whitespace().map(String::from).collect::<Vec<_>>()),
+            Cv::Tok(Tok::Str(s)) => rows.push(cells(s)),
             Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => return Some(Vec::new()),
             _ => return None,
         }

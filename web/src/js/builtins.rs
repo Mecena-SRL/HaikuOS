@@ -391,6 +391,10 @@ fn origin(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
 fn now(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
     Ok(Value::Num(it.clock()))
 }
+fn times(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
+    let v = it.host.times.map(Value::Num).to_vec();
+    Ok(it.new_array(v))
+}
 fn tz(it: &mut Interp, _t: &Value, _: &[Value]) -> Res {
     Ok(it.tz.into())
 }
@@ -398,7 +402,7 @@ pub static HELP: &[Def] = &[
     Def("def", 2, def), Def("ctor", 1, ctor), Def("isCtor", 1, is_ctor), Def("obj", 1, to_obj), Def("speciesOf", 2, species_of), Def("blank", 1, blank), Def("kind", 1, kind), Def("now", 0, now), Def("tz", 0, tz),
     Def("len", 1, array::len), Def("species", 2, array::species), Def("gather", 2, array::gather), Def("sortText", 1, array::sort_text), Def("scatter", 4, array::scatter), Def("list", 1, array::list),
     Def("valid", 1, typed::valid), Def("typedSpecies", 1, typed::species_new), Def("typedCreate", 2, typed::create), Def("sortNum", 1, typed::sort_num), Def("clone", 1, typed::clone), Def("show", 1, show),
-    Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("prim", 1, prim), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin),
+    Def("key", 1, key), Def("own", 2, own), Def("instance", 2, instance), Def("prim", 1, prim), Def("settled", 3, settled), Def("report", 1, report), Def("load", 0, load), Def("origin", 0, origin), Def("times", 0, times),
     Def("apply", 3, proxy::r_apply),
 ];
 

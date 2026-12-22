@@ -979,6 +979,18 @@ const entry = (name, entryType, startTime, duration, detail = null) => {
   marks.push(e);
   return e;
 };
+/** I momenti del caricamento della pagina, contati da `from`. */
+const loading = (from, born) => {
+  const r = {}, [read, a, b, c, d] = $.times().map((t) => t && t - from);
+  for (const k of ["fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd", "secureConnectionStart", "requestStart", "responseStart", "responseEnd"]) r[k] = born;
+  for (const k of ["redirectStart", "redirectEnd", "unloadEventStart", "unloadEventEnd"]) r[k] = 0;
+  return { ...r, domInteractive: read, domContentLoadedEventStart: a, domContentLoadedEventEnd: b, domComplete: c, loadEventStart: c, loadEventEnd: d };
+};
+const opening = () => {
+  const t = loading($.origin(), 0.1);
+  return { name: G.location?.href, entryType: "navigation", startTime: 0, duration: t.loadEventEnd, initiatorType: "navigation", type: "navigate", nextHopProtocol: "h2", redirectCount: 0, workerStart: 0, activationStart: 0, serverTiming: [], ...t, toJSON() { return { ...this }; } };
+};
+const entries = () => [...G.document ? [opening()] : [], ...marks];
 const at = (k, def) => {
   if (typeof k === "number") return k;
   for (let i = marks.length - 1; i >= 0; i--) if (marks[i].name === k) return marks[i].startTime;
@@ -1008,14 +1020,20 @@ defineProperty(G, "performance", { writable: true, enumerable: true, configurabl
     const o = isObj(a) ? a : { start: a, end: b }, from = at(o.start, 0), to = at(o.end, since());
     return entry(name, "measure", from, o.duration ?? to - from, o.detail);
   },
-  getEntries: () => [...marks],
-  getEntriesByType: (t) => marks.filter((e) => e.entryType === t),
-  getEntriesByName: (n) => marks.filter((e) => e.name === n),
+  get timing() {
+    const o = $.origin();
+    return { navigationStart: o, domLoading: o, ...loading(0, o), toJSON() { return { ...this }; } };
+  },
+  navigation: { type: 0, redirectCount: 0 },
+  getEntries: entries,
+  getEntriesByType: (t) => entries().filter((e) => e.entryType === t),
+  getEntriesByName: (n) => entries().filter((e) => e.name === n),
   clearMarks() {
     marks.length = 0;
   },
   clearMeasures() {},
   clearResourceTimings() {},
+  setResourceTimingBufferSize() {},
   toJSON: () => ({ timeOrigin: $.origin() }),
 }) });
 

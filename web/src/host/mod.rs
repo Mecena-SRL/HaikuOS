@@ -178,6 +178,8 @@ pub struct Host {
     target: Option<NodeId>,
     /// 0 la pagina si sta leggendo, 1 letta, 2 dopo `DOMContentLoaded`, 3 finita.
     pub ready: u8,
+    /// Quando: letta, prima e dopo `DOMContentLoaded`, prima e dopo `load` (millisecondi dal 1970).
+    pub times: [f64; 5],
     /// Lo script in corso.
     script: Option<NodeId>,
     pub url: String,

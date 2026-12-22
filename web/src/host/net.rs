@@ -139,8 +139,8 @@ pub struct Load {
     done: Vec<(NodeId, bool)>,
 }
 
-const MAX_SCRIPT: usize = 6 << 20;
-const MAX_CSS: usize = 3 << 20;
+const MAX_SCRIPT: usize = 16 << 20;
+const MAX_CSS: usize = 8 << 20;
 const MAX_FONT: usize = 2 << 20;
 const MAX_FILM: usize = 24 << 20;
 /// Oltre queste, le immagini si chiedono solo quando stanno per vedersi.
@@ -530,17 +530,22 @@ impl Interp {
         match self.host.ready {
             0 => {
                 self.host.ready = 1;
+                self.host.times[0] = self.clock();
                 self.tell(Document::ROOT, "readystatechange", 0);
             }
             1 => {
                 self.host.ready = 2;
+                self.host.times[1] = self.clock();
                 self.tell(Document::ROOT, "DOMContentLoaded", BUBBLES);
+                self.host.times[2] = self.clock();
                 self.first_target();
             }
             2 if all && v.is_empty() && !styling && !self.host.load.open.values().any(|w| matches!(w, What::Script(_) | What::Module(_) | What::Image(_))) => {
                 self.host.ready = 3;
                 self.tell(Document::ROOT, "readystatechange", 0);
+                self.host.times[3] = self.clock();
                 self.tell_page("Event", "load", 0);
+                self.host.times[4] = self.clock();
                 self.tell_page("PageTransitionEvent", "pageshow", 0);
                 self.first_target();
                 if self.host.ruled {

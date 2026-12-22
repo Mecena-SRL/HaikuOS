@@ -37,6 +37,8 @@ pub static FACES: &[Face] = &[
     g("CharacterData", "Node", "", "", node::CHARS),
     Face(Def("Text", 0, node::text_ctor), "CharacterData", "", "", node::TEXT),
     Face(Def("Comment", 0, node::comment_ctor), "CharacterData", "", "", &[]),
+    f("CDATASection", "Text", "", ""),
+    f("ProcessingInstruction", "CharacterData", "", ""),
     g("DocumentType", "Node", "", "", node::DOCTYPE),
     Face(Def("DocumentFragment", 0, node::fragment_ctor), "Node", "", "", node::PARENT),
     f("ShadowRoot", "DocumentFragment", "", ""),

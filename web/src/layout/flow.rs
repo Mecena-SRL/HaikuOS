@@ -1031,6 +1031,11 @@ impl<'a> Layout<'a> {
             let y = place(t, b, cb.y, cb.h, f.h, m[0], m[2], auto[0], auto[2], o.y, o.ay);
             out.put(x, y, f);
         }
+        if fixed && !out.oof.is_empty() {
+            // I fissi che stavano dentro gli assoluti appena posati.
+            let more = core::mem::take(&mut out.oof);
+            self.absolutes(more, cb, true, out);
+        }
     }
 
     // --- Larghezze intrinseche ---------------------------------------------------------------------

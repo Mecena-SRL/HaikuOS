@@ -11,6 +11,7 @@ use crate::dom::{Document, Element, NodeId};
 use crate::math::{floor, sqrt};
 use crate::raster::{Gradient, Kind as Way};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -320,6 +321,12 @@ fn fade(i: &mut Item, k: f32) -> bool {
     true
 }
 
+/// L'elemento forma un contesto di impilamento; `item`: è figlio di flex o griglia.
+fn stacks(s: &ComputedStyle, item: bool) -> bool {
+    s.opacity < 1.0 || s.moving > 0 || s.turned() || s.filter.is_some() || s.filter_url.is_some() || !s.mask.image.is_empty() || s.clip_path.is_some()
+        || s.blend != 0 || s.isolate || matches!(s.position, Position::Fixed | Position::Sticky) || (s.z_index.is_some() && (item || s.position != Position::Static))
+}
+
 struct Painter<'l, 'a> {
     l: &'l mut Layout<'a>,
     page: Page,
@@ -330,6 +337,8 @@ struct Painter<'l, 'a> {
     fills: Vec<Rc<(Rect, Paint)>>,
     /// Qualcuno si fonde con ciò che ha sotto.
     blends: bool,
+    /// Assoluti da disegnare dentro un contesto di impilamento che non è il loro contenitore.
+    strays: BTreeMap<NodeId, Vec<(Rc<Frag>, f32, f32, Env)>>,
 }
 
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
@@ -344,11 +353,11 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let canvas = html.filter(shows).or_else(|| doc.find("body").filter(shows));
     let (vw, vh) = l.i.viewport;
     let page = Page { height: root.h, tracks: core::mem::take(&mut l.tracks), ..Page::default() };
-    let mut p = Painter { l, page, order, canvas, fills: Vec::new(), blends: false };
+    let mut p = Painter { l, page, order, canvas, fills: Vec::new(), blends: false, strays: BTreeMap::new() };
     let mut cx = Ctx::default();
     let env = Env { link: 0, cb: (0.0, root.h.max(vh)), scroller: PAGE, fill: 0, item: false, top: true };
+    p.kids(&root, 0.0, 0.0, env, &mut cx);
     for k in &root.kids {
-        p.frag(&k.f, k.x, k.y, env, &mut cx);
         if p.l.style(k.f.node).position != Position::Fixed {
             p.page.width = p.page.width.max(k.x + k.f.w.max(k.f.over.0));
             p.page.height = p.page.height.max(k.y + k.f.h.max(k.f.over.1));
@@ -397,7 +406,7 @@ impl<'a> Painter<'_, 'a> {
         let flat = turn[..4] == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none_or(|f| f.clear()) && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
         let opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
         let layer = !flat || opacity < 1.0 || s.moving > 0;
-        let stack = layer || s.turned() || s.filter.is_some() || fixed || s.position == Position::Sticky || s.isolate || zi.is_some();
+        let stack = stacks(s, env.item);
         let (cb, scroller) = (env.cb, env.scroller);
         if fixed {
             env.scroller = STILL;
@@ -407,6 +416,11 @@ impl<'a> Painter<'_, 'a> {
         }
         let mut c = Ctx::default();
         self.body(f, s, r, env, &mut c, Slot::Own);
+        for (k, x, y, e) in if stack { self.strays.remove(&n).unwrap_or_default() } else { Vec::new() } {
+            // Dentro un fisso si è già fermi.
+            let top = e.top && env.scroller != STILL;
+            self.frag(&k, x, y, Env { top, scroller: env.scroller, ..e }, &mut c);
+        }
         let mut v = if stack { c.flat() } else { c.whole(&mut cx.z) };
         if s.clip_all {
             // Non se ne vede niente, ma un posto ce l'ha.
@@ -454,6 +468,47 @@ impl<'a> Painter<'_, 'a> {
         } else {
             join(if s.float { &mut cx.floats } else { &mut cx.fg }, v);
         }
+    }
+
+    /// Disegna i figli di `f`, che sta in `(x, y)`; gli assoluti nel contesto a cui appartengono.
+    fn kids(&mut self, f: &Frag, x: f32, y: f32, env: Env, cx: &mut Ctx) {
+        let homes: Vec<_> = f.kids.iter().map(|k| self.home(&k.f, f.node)).collect();
+        for (k, home) in f.kids.iter().zip(&homes) {
+            if let Some(h) = home {
+                self.strays.entry(*h).or_default().push((k.f.clone(), x + k.x, y + k.y, env));
+            }
+        }
+        for (k, home) in f.kids.iter().zip(&homes) {
+            if home.is_none() {
+                self.frag(&k.f, x + k.x, y + k.y, env, cx);
+            }
+        }
+        // Un contesto senza riquadri non ha disegnato niente.
+        for h in homes.into_iter().flatten() {
+            for (k, x, y, env) in self.strays.remove(&h).unwrap_or_default() {
+                self.frag(&k, x, y, env, cx);
+            }
+        }
+    }
+
+    /// Contesto di impilamento fra l'assoluto `f` e il suo contenitore `top`, se c'è. Con un
+    /// ritaglio in mezzo si lascia perdere: taglierebbe anche lui.
+    fn home(&self, f: &Frag, top: NodeId) -> Option<NodeId> {
+        let doc = self.l.i.doc;
+        if !matches!(f.kind, Kind::Box) || !matches!(self.l.style(f.node).position, Position::Absolute | Position::Fixed) {
+            return None;
+        }
+        let (mut home, mut up) = (None, doc.parent(f.node)?);
+        while up != top {
+            let (s, over) = (self.l.style(up), doc.parent(up)?);
+            if home.is_some() && s.clips() {
+                return None;
+            }
+            let item = over != Document::ROOT && matches!(self.l.style(over).display, Display::Flex | Display::InlineFlex);
+            home = home.or((s.display != Display::Contents && stacks(s, item)).then_some(up));
+            up = over;
+        }
+        home
     }
 
     /// Gruppo di un elemento trasformato, trasparente, filtrato o in movimento, che disegna in `b`.
@@ -579,9 +634,7 @@ impl<'a> Painter<'_, 'a> {
             if clip {
                 env.scroller = if scroll { id - 1 } else { STILL };
             }
-            for k in &f.kids {
-                self.frag(&k.f, r.x + k.x, r.y + k.y, env, cx);
-            }
+            self.kids(f, r.x, r.y, env, cx);
             if scroll {
                 cx.wrap(m, Item::Scroll { id: Some(id - 1) }, Item::Scroll { id: None });
             }
