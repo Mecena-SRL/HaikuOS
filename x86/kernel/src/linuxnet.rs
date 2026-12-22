@@ -2,6 +2,7 @@
 //! tranne i nomi, che passano dal DNS cifrato di `netio` come quelli del Browser.
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::net::{IpAddr, SocketAddr};
@@ -23,15 +24,16 @@ struct Conn {
     end: Option<i64>,
 }
 
-#[derive(Default)]
 pub struct KNet {
+    /// Il programma, per la sua preferenza di rete (letta a ogni connessione: si cambia mentre gira).
+    chi: String,
     c: RefCell<BTreeMap<u32, Conn>>,
     /// Quando si è mosso l'ultimo byte (ms).
     last: Cell<i64>,
 }
 
-pub fn new() -> Box<dyn Net> {
-    Box::new(KNet::default())
+pub fn new(chi: &str) -> Box<dyn Net> {
+    Box::new(KNet { chi: chi.into(), c: RefCell::default(), last: Cell::new(0) })
 }
 
 /// Numeri mai riusati: chi ha ancora il numero di una rete tolta trova una connessione caduta.
@@ -72,7 +74,7 @@ impl Net for KNet {
         if self.c.borrow().len() >= MAX {
             return Err(EMFILE);
         }
-        let n = nic::uplink_for(haiku_router::fuse::Class::Normal).ok_or(ENETUNREACH)?;
+        let n = nic::uplink_prefer(haiku_router::fuse::Class::Normal, netio::prefer(&self.chi)).ok_or(ENETUNREACH)?;
         // SAFETY: core 0, dal ciclo della scrivania.
         let id = unsafe {
             NEXT = NEXT.wrapping_add(1);
@@ -140,13 +142,15 @@ impl Net for KNet {
     }
 
     fn resolve(&self, name: &str, v6: bool) -> Option<Vec<IpAddr>> {
-        let n = nic::uplink_for(haiku_router::fuse::Class::Interactive)?;
-        Some(if !v6 {
-            netio::resolve(name).map(IpAddr::from).into_iter().collect()
-        } else if nic::with(n, |i| i.link.ipv6().is_some())? {
-            netio::resolve6(name).map(IpAddr::from).into_iter().collect()
-        } else {
-            Vec::new()
+        nic::con(netio::prefer(&self.chi), || {
+            let n = nic::uplink_for(haiku_router::fuse::Class::Interactive)?;
+            Some(if !v6 {
+                netio::resolve(name).map(IpAddr::from).into_iter().collect()
+            } else if nic::with(n, |i| i.link.ipv6().is_some())? {
+                netio::resolve6(name).map(IpAddr::from).into_iter().collect()
+            } else {
+                Vec::new()
+            })
         })
     }
 }

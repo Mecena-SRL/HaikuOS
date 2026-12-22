@@ -1347,7 +1347,7 @@ fn old_files_move_into_system_accounts() {
 }
 
 /// Rete di prova: `carta.test` risponde (la pagina `/due` a parte), gli altri siti no.
-fn carta_net(host: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {

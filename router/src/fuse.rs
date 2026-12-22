@@ -34,7 +34,8 @@ pub enum Class {
     Bulk,
 }
 
-/// Preferenza di un'app o servizio.
+/// Preferenza di un'app o servizio. I tunnel portano a reti precise, non a internet: si usano solo
+/// con `Only(Tunnel)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prefer {
     Any,
@@ -42,6 +43,8 @@ pub enum Prefer {
     Only(Medium),
     /// Evita questo tipo se c'è un'altra scheda sana.
     Avoid(Medium),
+    /// Evita modem e USB (può essere un telefono che divide la sua rete) se c'è un'altra scheda sana.
+    NoModem,
 }
 
 /// Stato di una scheda, aggiornato dal kernel.
@@ -164,17 +167,19 @@ impl Fuse {
     /// Schede che possono ricevere un flusso nuovo, con la preferenza applicata.
     fn usable(&self, prefer: Prefer) -> impl Iterator<Item = (usize, &Link)> + '_ {
         let ok = |l: &Link| l.up && l.healthy;
-        let any_other = |m: Medium| self.links.iter().flatten().any(|l| ok(l) && l.medium != m);
-        let avoid = match prefer {
-            Prefer::Avoid(m) if any_other(m) => Some(m),
-            _ => None,
+        let shunned = move |m: Medium| match prefer {
+            Prefer::Avoid(a) => m == a,
+            Prefer::NoModem => matches!(m, Medium::Cellular | Medium::Usb),
+            _ => false,
         };
+        // «Evita» cede se di sano non c'è altro.
+        let other = self.links.iter().flatten().any(|l| ok(l) && l.medium != Medium::Tunnel && !shunned(l.medium));
         self.links.iter().enumerate().filter_map(move |(i, l)| {
             let l = l.as_ref()?;
             let pass = ok(l)
                 && match prefer {
                     Prefer::Only(m) => l.medium == m,
-                    _ => Some(l.medium) != avoid,
+                    _ => l.medium != Medium::Tunnel && !(other && shunned(l.medium)),
                 };
             pass.then_some((i, l))
         })
