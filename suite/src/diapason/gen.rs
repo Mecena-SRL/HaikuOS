@@ -30,7 +30,7 @@ pub struct Drummer {
     pub swing: u8,
     pub clap: bool,
     /// Carattere dei piatti: 0 charleston, 1 ride jazz, 2 trap (rullate di charleston),
-    /// 3 house (charleston aperto in levare), 4 tamburello.
+    /// 3 house (charleston aperto in levare), 4 tamburello, 5 una presa vera (`mano::presa`).
     pub style: u8,
 }
 
@@ -44,7 +44,7 @@ static DRUMMERS: [Drummer; 12] = [
     dr("Marco", "Rock alternativo", "Energico: piatti aperti e tanti tom.", "Batteria Studio", b"X.o...X.X.o...o.", b"....X.......X.g.", 0, false, 0),
     dr("Nina", "Hip hop", "Boom bap con swing e charleston veloci.", "Batteria Lo-fi", b"X.....X...X.o...", b"....X..g....X..g", 45, false, 0),
     dr("Theo", "Elettronica", "Cassa in quattro e battimani in levare.", "Batteria Elettronica", b"X...X...X...X..o", b"....X.......X...", 0, true, 0),
-    dr("Sara", "Soul", "Groove R&B pieno di note fantasma.", "Batteria Studio", b"X..o..X...X..o..", b"....X..g.g..X..g", 25, false, 0),
+    dr("Sara", "Soul", "Suona dal vero: groove R&B pieno di note fantasma.", "Batteria Studio", b"X..o..X...X..o..", b"....X..g.g..X..g", 25, false, 5),
     dr("Bruno", "Jazz", "Spazzole e ride in swing, cassa leggera.", "Batteria Spazzole", b"X.......o.......", b"......g.....x..g", 62, false, 1),
     dr("Kai", "Trap", "808 profonda e rullate di charleston.", "Batteria 808", b"X......X..X.....", b"........X.......", 0, true, 2),
     dr("Elena", "House", "Quattro sulla cassa, charleston aperto in levare.", "Batteria 909", b"X...X...X...X...", b"....X.......X...", 0, true, 3),
@@ -67,6 +67,9 @@ pub fn hash(x: u32) -> u32 {
 pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     let d = &DRUMMERS[g.who as usize % DRUMMERS.len()];
     let (x, y) = (g.x.min(100) as u32, g.y.min(100) as u32);
+    if d.style == 5 {
+        return dal_vero(g, bars, at0);
+    }
     let steps = (bar / (6 * G)).max(1);
     let swing = (g.swing as u32).max(d.swing as u32);
     let mut v = Vec::new();
@@ -181,6 +184,29 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     }
     v.append(&mut extra);
     v.sort_by_key(|n| (n.at, n.key));
+    v
+}
+
+/// Chi suona dal vero: le battute della sua presa, a frasi di otto come le ha suonate lui. Il piano XY gli
+/// chiede quante note fantasma lasciare e quanta forza metterci; piano, il rullante diventa cerchietto.
+fn dal_vero(g: &Groove, bars: u32, at0: u32) -> Vec<Note> {
+    let (x, y) = (g.x.min(100), g.y.min(100) as u32);
+    let mut v: Vec<Note> = (0..bars.div_ceil(8)).flat_map(|f| {
+        super::mano::presa(at0 / 8 * 8 + f * 8 + super::mano::PRIMA, 8.min(bars - f * 8)).map(move |n| Note { at: n.at + f * 8 * BATTUTA, ..n })
+    }).collect();
+    v.retain_mut(|n| {
+        let fantasma = n.key == 38 && n.vel < 60;
+        let pezzo = match n.key {
+            36 | 37 | 38 => KICK,
+            42 | 44 | 46 | 49 | 51 => HATS,
+            _ => TOMS,
+        };
+        if n.key == 38 && y < 35 {
+            n.key = 37;
+        }
+        n.vel = (n.vel as u32 * (60 + y / 2) / 100).clamp(8, 127) as u8;
+        g.parts & pezzo != 0 && !(fantasma && (y < 35 || n.vel as u32 + x as u32 / 2 < 30))
+    });
     v
 }
 

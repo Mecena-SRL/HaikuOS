@@ -9,6 +9,7 @@
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 mod deck;
 pub mod gen;
+pub mod mano;
 pub mod monta;
 pub mod scrivi;
 pub mod plugin;
