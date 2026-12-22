@@ -10,10 +10,12 @@
 #![allow(clippy::precedence)]
 extern crate alloc;
 
+pub mod ac97;
 pub mod conform;
 pub mod engine;
 pub mod fmt;
 pub mod hal;
+pub mod hda;
 pub mod pipe;
 pub mod rate;
 pub mod soft;

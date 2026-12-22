@@ -54,7 +54,7 @@ Regole di flusso:
 | Schermo di una GPU dietro il canale: flush e attesa (`ScreenDev`) | `x86/kernel/src/gpus.rs` | QEMU virtio-gpu |
 | Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
-| Audio dietro il canale: AC97 (`MkAudio`), coda software di 170 ms | `x86/kernel/src/ac97.rs` | `shots-studio.py --audio`: suono registrato |
+| Audio: motore unico nell'interrupt del timer, chi suona scrive in un tubo e non tocca la scheda | `haudio/`, `x86/kernel/src/snd.rs` | `test-audio.sh`, `test-voce.sh`: suono registrato |
 | Quota di banda per driver (`set_budget`, `new_period`, `QUOTA_ERR`) e contatori per `Usage` | `mk/src/chan.rs` | test host |
 | CPU dietro il canale: un microkernel per pacchetto (`CpuMk`), federazione nel monolite per due o più processori (NUMA, P/E, SMT, guasti) che sceglie anche i core delle app, catalogo da Linux v7.4 e XNU | `cpu/`, `x86/kernel/src/cpumk.rs`, `arm64/src/cpumk.rs`, [cpu-microkernel.md](cpu-microkernel.md) | 26 test host; `x86/scripts/test-cpu.sh` (5 macchine, fino a 4 socket) e `arm64/scripts/test-cpu.sh` (4 macchine) verdi in QEMU |
 | Autoconfigurazione: RAM ARM64 dal device tree, VRAM x86 dal registro della scheda | `mk/src/fdt.rs`, `arm64/src/main.rs`, `x86/kernel/src/fb.rs` | QEMU: 128/512 MB, VRAM 64 MB |
