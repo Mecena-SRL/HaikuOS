@@ -750,6 +750,19 @@ pub struct Fatto {
     pub annulla: u16,
 }
 
+/// La scelta di un colore (`Chiede::Colore`); i colori sono `0xRRGGBB`.
+pub struct Colore {
+    /// Quel che si sta colorando: il foglietto sta sotto, o sopra se non c'è posto.
+    pub sotto: Rect,
+    pub ora: Option<u32>,
+    /// Quelli che il documento ha già, dal primo che si incontra.
+    pub usati: Vec<u32>,
+    /// Come si chiama «senza colore», se si può.
+    pub niente: Option<&'static str>,
+    /// Torna uguale in `App::colore`.
+    pub id: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -758,8 +771,12 @@ pub enum Chiede {
     Apri(alloc::boxed::Box<dyn App>),
     /// Davanti agli altri.
     Davanti,
+    /// Come il verde del titolo (vero) o il giallo.
+    Zoom(bool),
     /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
     Menu(Vec<MenuItem>, i32, i32),
+    /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.
+    Colore(Colore),
     Chiudi,
 }
 
@@ -791,6 +808,8 @@ pub trait App {
     fn sbaglio(&self) -> Option<Sbaglio> {
         None
     }
+    /// Il colore scelto (`Chiede::Colore`); `None` è «senza colore».
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, _c: Option<u32>) {}
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
     fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
         None

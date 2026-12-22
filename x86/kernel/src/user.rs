@@ -354,6 +354,12 @@ struct UFrame {
 static mut CTX: [[Option<UFrame>; MAX_THREADS]; MAX_APPS] = [[None; MAX_THREADS]; MAX_APPS];
 /// Esito di `run_slice`: il thread ha finito il suo turno e va ripreso.
 pub const PREEMPTED: u64 = u64::MAX - 1;
+/// Esito di `run_turn`: il thread non ha nulla da fare (`Call::Idle`) e aspetta `cpumk::wake`.
+pub const WAITING: u64 = u64::MAX - 3;
+/// Core su cui gira un thread affidato all'organizzatore: solo lì `Idle` libera il core.
+static TURN: [AtomicBool; idt::CPUS] = [const { AtomicBool::new(false) }; idt::CPUS];
+/// Il thread ha detto `Idle` e da allora non ha ricevuto tasti: lascia il core al prossimo tick.
+static IDLE: [[AtomicBool; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicBool::new(false) }; MAX_THREADS] }; MAX_APPS];
 /// Tick del timer (1 ms) per turno.
 const SLICE_TICKS: u32 = 5;
 static mut SLICE_LEFT: u32 = 0;
@@ -378,7 +384,8 @@ fn free(app: u8) {
 
 /// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
 /// Core secondari: timer di prelazione (`smp::slice_timer`), il thread si ferma solo quando il
-/// monolite rivuole il core (`smp::preempt`): il core resta dedicato all'app finché serve.
+/// monolite rivuole il core (`smp::preempt`) o quando non ha nulla da fare (`Idle`, solo i thread
+/// dell'organizzatore): il core resta dedicato all'app finché serve.
 #[no_mangle]
 extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
     extern "C" {
@@ -400,8 +407,11 @@ extern "C" fn user_timer(f: *const Regs, fpu: *const Fpu) {
                 *addr_of_mut!(SLICE_LEFT) -= 1;
                 return;
             }
-        } else if !crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst) {
-            return;
+        } else {
+            let asked = crate::smp::PREEMPT[c].swap(false, Ordering::SeqCst);
+            if !asked && !(TURN[c].load(Ordering::Relaxed) && IDLE[a][t].load(Ordering::Relaxed)) {
+                return;
+            }
         }
         (*addr_of_mut!(CTX))[a][t] = Some(UFrame { regs: *f, fpu: *fpu });
         PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
@@ -436,11 +446,21 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: come sopra.
         unsafe { user_leave(KILLED) };
     }
-    let (r, exited) = with_mono(|m| m.call(app, &mut space(app), msg, reply));
-    // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
-    if idt::cpu() == 0 && with_mono(|_| space(app).bytes(msg, 1, false).is_some_and(|b| b[0] == 2)) {
-        // SAFETY: SLICE_LEFT è solo del core 0.
-        unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+    let ((r, exited), op, key) = with_mono(|m| {
+        let byte = |va| space(app).bytes(va, 1, false).map_or(0, |b| b[0]);
+        let op = byte(msg); // prima della chiamata: la risposta può stare nello stesso posto
+        (m.call(app, &mut space(app), msg, reply), op, op == 8 && byte(reply) == 0x85)
+    });
+    let c = idt::cpu();
+    if op == 2 || key {
+        // SAFETY: numero del thread scritto da `run_slice` in cima a questo stack.
+        let t = unsafe { *((ktop_here() - 24) as *const u64) } as usize;
+        IDLE[app as usize][t].store(op == 2, Ordering::Relaxed);
+        // `Idle` sul core 0: il turno finisce al prossimo tick (≤ 1 ms) invece che dopo `SLICE_TICKS`.
+        if c == 0 && op == 2 {
+            // SAFETY: SLICE_LEFT è solo del core 0.
+            unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+        }
     }
     if exited {
         close(app); // `Exit`: l'app intera
@@ -545,6 +565,17 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     r
 }
 
+/// Come `run_slice`, per un thread affidato all'organizzatore: `WAITING` se si è fermato perché non ha
+/// nulla da fare.
+pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
+    let (c, idle) = (idt::cpu(), &IDLE[app as usize][t.min(MAX_THREADS - 1)]);
+    idle.store(false, Ordering::Relaxed);
+    TURN[c].store(true, Ordering::Relaxed);
+    let r = run_slice(app, t, rip);
+    TURN[c].store(false, Ordering::Relaxed);
+    if r == PREEMPTED && idle.load(Ordering::Relaxed) { WAITING } else { r }
+}
+
 /// Chiude l'app: thread interrotti dimenticati, quote restituite (subito se nessun thread gira).
 pub(crate) fn kill(app: u8) {
     close(app);
@@ -638,6 +669,12 @@ pub(crate) fn count_of(app: u8, t: usize) -> u64 {
 
 /// Thread che il monolite concede adesso all'app, che ne ha `live` non finiti.
 pub(crate) fn cpu_threads(app: u8, live: usize) -> usize {
+    // Un'app che la scrivania non guarda più (foglio chiuso che si può ancora annullare, programma a
+    // schermo intero) resta ferma dov'è, fino al prossimo fotogramma.
+    let seen = ISO_SEEN[app as usize].load(Ordering::Relaxed);
+    if seen != 0 && !LIFE.dying(app) && crate::timer::now_us().saturating_sub(seen) > ISO_LEASE_US {
+        return 0;
+    }
     with_mono(|m| m.cpu_threads(app, live))
 }
 
@@ -984,6 +1021,11 @@ const ISO_TOT: usize = ISO_N + OSPITI_N;
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
 static mut ISO_ENTRY: [u64; ISO_TOT] = [0; ISO_TOT];
 static mut ISO_SLOT: [u8; ISO_TOT] = [0; ISO_TOT];
+/// Ultimo fotogramma chiesto dalla scrivania per lo slot (µs, 0 = non è un'app della scrivania) e per quanto vale.
+static ISO_SEEN: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
+const ISO_LEASE_US: u64 = 1_000_000;
+/// Il registro dice già su che core gira il programma aperto.
+static mut ISO_DETTO: [bool; ISO_TOT] = [false; ISO_TOT];
 
 /// App di un pacchetto `.hpk` (`haiku_desk::pacchetti`): programmi da `ISO_N` in su.
 struct Ospite {
@@ -1033,7 +1075,27 @@ fn iso_slot(prog: u8) -> Option<u8> {
     unsafe { (*addr_of!(ISO_SLOT)).get(prog as usize).copied().filter(|&a| a != 0) }
 }
 
-/// Un turno all'app isolata `prog` (la carica la prima volta), poi copia la sua finestra in `px`.
+/// Nome del programma: titolo dell'app di sistema o id del pacchetto.
+fn iso_name(prog: u8) -> alloc::string::String {
+    match ospite(prog).and_then(|o| o.as_ref()) {
+        Some(o) => o.id.clone(),
+        None => haiku_desk::apps::iso::PROGS.get(prog as usize).map_or("", |p| p.title).into(),
+    }
+}
+
+/// L'app nello slot `app` è finita o va chiusa: fuori dai core, memoria e quote al sistema.
+fn iso_end(app: u8) {
+    ISO_SEEN[app as usize].store(0, Ordering::Relaxed);
+    close(app);
+    if crate::cpumk::drain(app) && LIFE.gone(app) {
+        free(app); // anche se si è chiusa mentre aspettava, senza thread sui core (`doom`)
+        release(app);
+    }
+}
+
+/// Un fotogramma dell'app isolata `prog` (la carica la prima volta): copia la sua finestra in `px`, serve
+/// i suoi file e la sveglia. L'app non gira qui: il suo thread è dell'organizzatore (`cpumk::launch`),
+/// che la tiene sul core migliore mentre ha da fare e le toglie il core quando dice `Idle`.
 /// Falso se non parte o se è uscita/guasta: la prossima chiamata la ricarica da capo.
 /// Solo dal ciclo della scrivania, sul core 0.
 /// `allow`: permessi concessi dall'utente; l'app riceve solo quelli chiesti nel suo manifest, e
@@ -1046,23 +1108,31 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     let allow = haiku_caps::Caps::from_bits(allow);
     if *entry == 0 {
         slots[prog as usize] = 0;
-        let Some(app) = (2..MAX_APPS as u8).find(|a| !slots.contains(a)) else { return false };
+        let Some(app) = (2..MAX_APPS as u8).find(|&a| !slots.contains(&a) && !crate::cpumk::live(a)) else { return false };
         let m = AppManifest { caps: m.caps.restrict(allow), ..m };
         // Nome per ciò che la memoria unificata impara: titolo dell'app di sistema o id del pacchetto.
-        let name: alloc::string::String = match ospite(prog).and_then(|o| o.as_ref()) {
-            Some(o) => o.id.clone(),
-            None => haiku_desk::apps::iso::PROGS.get(prog as usize).map_or("", |p| p.title).into(),
-        };
+        let name = iso_name(prog);
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
         let Some((code, data)) = userland::layout(elf, haiku_elfload::EM_X86_64) else { return false };
         if !load_at(app, &name, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(code + data + MAX_THREADS), (code, data)) {
             return false;
         }
-        let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+        let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else {
+            iso_end(app);
+            return false;
+        };
+        // Il primo turno parte solo dopo l'orologio e i permessi qui sotto: l'organizzatore gira su questo core.
+        if !crate::cpumk::launch(app, 1, e) {
+            iso_end(app);
+            return false;
+        }
         *entry = e;
         slots[prog as usize] = app;
+        // SAFETY: solo il core 0 (ciclo della scrivania).
+        unsafe { (*addr_of_mut!(ISO_DETTO))[prog as usize] = false };
     }
     let app = slots[prog as usize];
+    ISO_SEEN[app as usize].store(crate::timer::now_us().max(1), Ordering::Relaxed);
     let (y, mo, d, h, mi, sec) = crate::rtc::datetime();
     let clock = ((crate::timer::now_us() / 1000) as u32, h * 3600 + mi * 60 + sec, [(y - 2000) as u8, mo as u8, d as u8]);
     let run = with_mono(|m| {
@@ -1076,13 +1146,17 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if !run {
         return true;
     }
-    if run_slice(app, 0, *entry) != PREEMPTED {
+    if crate::cpumk::ended(app) {
         *entry = 0;
         slots[prog as usize] = 0;
-        if LIFE.gone(app) {
-            release(app);
-        }
+        iso_end(app);
         return false;
+    }
+    // SAFETY: solo il core 0 (ciclo della scrivania).
+    let detto = unsafe { &mut (*addr_of_mut!(ISO_DETTO))[prog as usize] };
+    if let Some((p, c)) = crate::cpumk::place(app).filter(|_| !*detto) {
+        *detto = true;
+        crate::console::puts(&alloc::format!("[iso] {}: core {c}, processore {p}\n", iso_name(prog)));
     }
     iso_file(prog, app);
     with_mono(|m| {
@@ -1090,6 +1164,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         let n = px.len().min(w.len());
         px[..n].copy_from_slice(&w[..n]);
     });
+    crate::cpumk::wake(app);
     true
 }
 
@@ -1107,6 +1182,7 @@ pub fn iso_req(prog: u8) -> Req {
 pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
     if let Some(app) = iso_slot(prog) {
         with_mono(|m| m.file_answer(app, r));
+        crate::cpumk::wake(app);
     }
 }
 
@@ -1124,10 +1200,7 @@ fn iso_file(prog: u8, app: u8) {
     let name = d.get(1..1 + n).and_then(|b| core::str::from_utf8(b).ok()).filter(|s| !s.is_empty() && !s.starts_with('.') && !s.contains('/'));
     let mut o = ospite(prog).and_then(|o| o.as_mut());
     let terza = o.is_some();
-    let app_dir = match &o {
-        Some(o) => o.id.clone(),
-        None => haiku_desk::apps::iso::PROGS.get(prog as usize).map_or("", |p| p.title).into(),
-    };
+    let app_dir = iso_name(prog);
     let ram = o.as_mut().and_then(|o| o.ram.as_mut());
     let r = name.filter(|_| ram.is_some() || crate::kfs::ready()).and_then(|name| {
         let dir = alloc::format!("/Library/Application Support/{app_dir}");
@@ -1185,10 +1258,7 @@ pub fn iso_close(prog: u8) {
         (*addr_of_mut!(ISO_SLOT))[prog as usize] = 0;
         (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
     }
-    close(app);
-    if LIFE.gone(app) {
-        release(app);
-    }
+    iso_end(app);
     crate::console::puts("[iso] app isolata chiusa\n");
 }
 
@@ -1199,5 +1269,92 @@ pub fn iso_deaf(prog: u8) -> bool {
 
 /// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo). Falso se la coda è piena: si riprova.
 pub fn iso_key(prog: u8, k: u32) -> bool {
-    iso_slot(prog).is_none_or(|app| with_mono(|m| m.keys.push_user(app, k)))
+    iso_slot(prog).is_none_or(|app| {
+        let ok = with_mono(|m| m.keys.push_user(app, k));
+        crate::cpumk::wake(app);
+        ok
+    })
+}
+
+/// Prova d'avvio di un'app isolata vera (`apps/punto`) come la usa la scrivania: disegna senza occupare il
+/// core di avvio (se ce n'è un altro), ferma lascia il core, risponde a un tasto, si guasta il processore
+/// dove girava e risponde da un altro, si chiude senza lasciare nulla. Restituisce i posti (processore,
+/// core) prima e dopo il guasto, o il passo mancato.
+pub fn iso_selftest() -> Result<((u8, usize), Option<(u8, usize)>), &'static str> {
+    const PROG: u8 = 0;
+    let mut px = alloc::vec![0u8; userland::WIN_W * userland::WIN_H];
+    let now = crate::timer::now_us;
+    let app = || iso_slot(PROG).unwrap_or(0);
+    // Fotogrammi ogni 4 ms finché `ok` non è vero.
+    let mut until = |ok: &mut dyn FnMut(&[u8]) -> bool| {
+        let (t0, mut next) = (now(), 0);
+        while now() < t0 + 3_000_000 {
+            crate::cpumk::organize();
+            if now() >= next {
+                next = now() + 4_000;
+                if !iso_frame(PROG, u32::MAX, false, &mut px) {
+                    return false;
+                }
+                if ok(&px) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let mut steps = || {
+        // Senza la finestra di prima: il colore del punto dice quanti tasti ha letto.
+        let ink = |p: &[u8], c: u8| p.contains(&c);
+        if !until(&mut |p| ink(p, 1)) {
+            return Err("non disegna");
+        }
+        let quiet = || {
+            let t0 = now();
+            while now() < t0 + 1_000_000 {
+                crate::cpumk::organize();
+                if crate::cpumk::quiet() {
+                    return true;
+                }
+            }
+            false
+        };
+        if !quiet() {
+            return Err("ferma, tiene il core");
+        }
+        let first = crate::cpumk::place(app()).ok_or("nessun core")?;
+        iso_key(PROG, 'a' as u32);
+        if !until(&mut |p| ink(p, 3)) {
+            return Err("tasto non arrivato");
+        }
+        let all = crate::cpumk::alive();
+        if all < 2 {
+            return Ok((first, None));
+        }
+        // Fuori dal core prima del guasto: se no può leggere il tasto nell'ultimo millisecondo del suo turno.
+        if !quiet() {
+            return Err("ferma, tiene il core");
+        }
+        let was = crate::cpumk::place(app()).ok_or("nessun core")?;
+        crate::cpumk::break_package(was.0);
+        iso_key(PROG, 'a' as u32);
+        if !until(&mut |p| ink(p, 1)) {
+            return Err("ferma dopo il guasto");
+        }
+        let new = crate::cpumk::place(app()).ok_or("nessun core")?;
+        if new.0 == was.0 {
+            return Err("sul processore guasto");
+        }
+        // Il processore riparte: la scrivania li trova tutti.
+        if !until(&mut |_| crate::cpumk::alive() == all) {
+            return Err("processore non ripartito");
+        }
+        Ok((was, Some(new)))
+    };
+    let r = steps();
+    iso_close(PROG);
+    crate::cpumk::fresh();
+    if r.is_ok() && !(crate::cpumk::quiet() && idle()) {
+        return Err("risorse non tornate");
+    }
+    r
 }

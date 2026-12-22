@@ -520,6 +520,15 @@ impl App for Appunti {
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
+    fn chiede(&mut self) -> Option<crate::app::Chiede> {
+        let [x, y, w, h] = self.c.colora.take()?;
+        let (ora, usati) = self.c.colore();
+        Some(crate::app::Chiede::Colore(crate::app::Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora, usati, niente: Some("Senza colore"), id: 0 }))
+    }
+    fn colore(&mut self, cx: &mut Ctx, _id: u16, c: Option<u32>) {
+        self.c.dai_colore(c);
+        self.save(cx);
+    }
     fn suggeriti(&self) -> Option<crate::app::Suggeriti> {
         self.d.suggeriti(self.at)
     }

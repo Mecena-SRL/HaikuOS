@@ -531,7 +531,11 @@ impl Iso {
         self.ospite.as_ref().map_or_else(|| PROGS[self.prog as usize], |o| o.info)
     }
     fn send(&self, k: u32) {
-        self.coda.borrow_mut().push(k);
+        let mut q = self.coda.borrow_mut();
+        // Subito, se nessuno aspetta prima: l'app lo legge su un altro core e il prossimo fotogramma è già nuovo.
+        if !(self.alive && q.is_empty() && hooks().is_some_and(|h| (h.key)(self.prog, k))) {
+            q.push(k);
+        }
     }
 }
 
@@ -1051,7 +1055,10 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8],
 fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6]), mut caselle: Option<&mut super::caselle::Caselle>) {
     // Zona che scorre aperta: dove, di quanto, il ritaglio di prima.
     let mut zona: Option<(Rect, i32, Rect)> = None;
+    // L'ultimo colore dato col comando 24.
+    let tinta = core::cell::Cell::new(th.text);
     let col = |i: u8| match i {
+        38 => tinta.get(),
         0 => th.window,
         1 => th.text,
         2 => th.text2,
@@ -1271,6 +1278,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::tondo(p, icons.as_deref_mut(), rc, SEGNI.get(c[7] as usize).copied().unwrap_or(Sym::Info), c[8], caldo, th);
                 p.nome(rc, crate::lang::tr(text(&c[10..e])));
                 c = &c[e..];
+            }
+            (24, 4..) => {
+                tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
+                c = &c[4..];
             }
             (23, 7..) => {
                 crate::ui::onda(p, r.x + i(c, 1), r.y + i(c, 3), i(c, 5), th.red);

@@ -340,8 +340,8 @@ w! {
     fn SetMenuItemBitmaps(m: usize, i: u32, f: u32, off: usize, on: usize) -> i32 { change(m, i, f, |x| x.marks = [on, off]).is_some() as i32 }
     fn GetMenuCheckMarkDimensions() -> i32 { 0x10_0010 }
     // `MENUINFO`: misura, che cosa, stile, altezza, fondo, aiuto, dato.
-    fn SetMenuInfo(m: usize, p: *const (u32, u32, u32, u32, usize, u32, usize)) -> i32 { let i = &*p; st(|s| s.menus.get_mut(m).map_or(0, |k| { if i.1 & 0x10 != 0 { k.style = i.2; } if i.1 & 8 != 0 { k.data = i.6; } 1 })) }
-    fn GetMenuInfo(m: usize, p: *mut (u32, u32, u32, u32, usize, u32, usize)) -> i32 { st(|s| s.menus.get(m).map_or(0, |k| { ((*p).2, (*p).6) = (k.style, k.data); 1 })) }
+    fn SetMenuInfo(m: usize, p: *const C7<u32, u32, u32, u32, usize, u32, usize>) -> i32 { let i = &*p; st(|s| s.menus.get_mut(m).map_or(0, |k| { if i.1 & 0x10 != 0 { k.style = i.2; } if i.1 & 8 != 0 { k.data = i.6; } 1 })) }
+    fn GetMenuInfo(m: usize, p: *mut C7<u32, u32, u32, u32, usize, u32, usize>) -> i32 { st(|s| s.menus.get(m).map_or(0, |k| { ((*p).2, (*p).6) = (k.style, k.data); 1 })) }
     fn GetMenuContextHelpId(_m: usize) -> u32 { 0 }
     fn SetMenuContextHelpId(_m: usize, _i: u32) -> i32 { 1 }
     fn GetMenuItemRect(_h: Hwnd, _m: usize, _i: u32, r: *mut Rect) -> i32 { *r = Rect::default(); 0 }

@@ -238,6 +238,7 @@ both! {
     StrCmpN(a: *const T, b: *const T, n: i32) -> i32 { order(t(a).iter().take(n as usize).map(|c| c.n()), t(b).iter().take(n as usize).map(|c| c.n())) }
     StrCmpI(a: *const T, b: *const T) -> i32 { order(t(a).iter().map(|&c| low(c)), t(b).iter().map(|&c| low(c))) }
     StrCmpNI(a: *const T, b: *const T, n: i32) -> i32 { order(t(a).iter().take(n as usize).map(|&c| low(c)), t(b).iter().take(n as usize).map(|&c| low(c))) }
+    StrIsIntlEqual(exact: i32, a: *const T, b: *const T, n: i32) -> i32 { (if exact != 0 { StrCmpN(a, b, n) } else { StrCmpNI(a, b, n) } == 0) as i32 }
     StrCmpLogical(a: *const T, b: *const T) -> i32 { natural(&T::read(t(a)), &T::read(t(b))) }
     StrCpy(o: *mut T, p: *const T) -> *mut T { let v = t(p); core::ptr::copy(v.as_ptr(), o, v.len()); *o.add(v.len()) = T::of(0); o }
     StrCpyN(o: *mut T, p: *const T, n: i32) -> *mut T { give_in(&T::read(t(p)), o, n.max(0) as usize); o }

@@ -6355,13 +6355,13 @@ fn strumenti_accanto_alla_scelta() {
     calma(&mut d);
     let v = d.scelti_di(id);
     let (capsula, scelta) = (v.last().unwrap().0, app::<Documents>(&mut d, id).c.accanto().unwrap());
-    assert_eq!((v.len(), v.last().unwrap().1), (6, 0), "tre lettere, elenco, copia e la capsula");
+    assert_eq!((v.len(), v.last().unwrap().1), (7, 0), "tre lettere, colore, elenco, copia e la capsula");
     assert!(scelta[2] > 20 && capsula.w < 260);
     // Il primo è Grassetto: la scelta resta, la capsula anche.
     d.click(v[0].0.cx(), v[0].0.cy());
     calma(&mut d);
     assert_eq!(app::<Documents>(&mut d, id).c.attr() & 1, 1);
-    assert_eq!(d.scelti_di(id).len(), 6);
+    assert_eq!(d.scelti_di(id).len(), 7);
     // Scrivendo spariscono.
     d.type_text("p");
     calma(&mut d);
@@ -6389,6 +6389,73 @@ fn strumenti_accanto_alla_scelta() {
     premi(&mut d, 1);
     premi(&mut d, 3);
     assert_eq!(riga(&mut d), "una [[prova]]");
+}
+
+/// Bibbia, «Scelta del colore»: la stessa in Carta, sulla lavagna e in Scena.
+#[test]
+fn scelta_del_colore() {
+    use haiku_desk::apps::{documents::Documents, scena::Scena};
+    let (via, su, ctrl) = (Mods::NONE, Mods { shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE });
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    calma(&mut d);
+    d.type_text("Bobine rosse");
+    (0..5).for_each(|_| _ = d.key(Key::Left, su));
+    calma(&mut d);
+    let a = d.scelti_di(id)[3].0;
+    d.click(a.cx(), a.cy());
+    calma(&mut d);
+    let ora = |d: &mut Desk| app::<Documents>(d, id).c.colore();
+    let (v, [campo, goccia, _, numero]) = d.colore_di().expect("la A apre la scelta");
+    assert_eq!(v.len(), 8, "senza colore e i sette pigmenti");
+    // Un pigmento, poi il campo libero: il foglietto resta e il testo cambia sotto.
+    d.click(v[5].cx(), v[5].cy());
+    assert_eq!(ora(&mut d), Some(0xC03A20));
+    d.click(campo.r() - 1, campo.y);
+    assert!(ora(&mut d).is_some_and(|c| c >> 16 > 0xF0 && c & 0xFFFF < 0x4000), "l'angolo è il colore pieno: {:x?}", ora(&mut d));
+    // Il numero scritto a mano.
+    d.click(numero.cx(), numero.cy());
+    d.key(Key::Char('a'), ctrl);
+    d.type_text("208f5a");
+    d.key(Key::Enter, via);
+    assert_eq!(ora(&mut d), Some(0x208F5A));
+    // Il contagocce prende quel che c'è sotto; Esc lo posa senza prendere niente.
+    let premi = |d: &mut Desk, r: Rect| {
+        if d.colore_di().is_none() {
+            d.click(a.cx(), a.cy());
+            calma(d);
+        }
+        d.click(r.cx(), r.cy());
+        calma(d);
+    };
+    premi(&mut d, goccia);
+    d.key(Key::Esc, via);
+    assert_eq!(ora(&mut d), Some(0x208F5A));
+    premi(&mut d, goccia);
+    d.pointer(640, 500);
+    calma(&mut d);
+    d.click(640, 500);
+    let c = ora(&mut d).unwrap();
+    assert!([c >> 16, c >> 8 & 255, c & 255].iter().all(|&k| k > 0xF0), "la carta: {c:x}");
+    // Esc chiude, e con «Senza colore» torna com'era.
+    premi(&mut d, v[0]);
+    assert_eq!(ora(&mut d), None);
+    d.key(Key::Esc, via);
+    assert!(d.colore_di().is_none());
+
+    // In Scena è uno per tutta la presentazione, e i passi di fila sono uno solo di Annulla.
+    let id = d.open(AppKind::Scena, None);
+    calma(&mut d);
+    d.type_text("Stampe");
+    calma(&mut d);
+    d.menu_action(1319);
+    calma(&mut d);
+    let (v, _) = d.colore_di().unwrap();
+    [2, 3].iter().for_each(|&k: &usize| d.click(v[k].cx(), v[k].cy()));
+    assert_eq!(app::<Scena>(&mut d, id).tinta, 0x208F5A);
+    d.key(Key::Esc, via);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(app::<Scena>(&mut d, id).tinta, 0xDE7B63);
 }
 
 /// Bibbia, «Segnalazione sulla riga»: lo sbaglio si legge dov'è e si corregge con un tasto.

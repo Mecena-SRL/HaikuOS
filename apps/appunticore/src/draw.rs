@@ -1061,6 +1061,9 @@ impl Appunti {
         for (i, s, key, nome) in [(30, "**", "Ctrl B", "Grassetto"), (31, "*", "Ctrl I", "Corsivo"), (32, "==", "", "Evidenzia"), (33, "[[", "", "Collegamento")] {
             item(o, i, sel | (self.segnato(s) as u8) << 1, key, nome);
         }
+        if self.is_board() {
+            item(o, 29, self.scheda().is_none() as u8, "", "Colore della scheda…");
+        }
         if self.narrow() && self.page_note {
             verb(o, 6, 0, 4, "Esc", "Note");
         }

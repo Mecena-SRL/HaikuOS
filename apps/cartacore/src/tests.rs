@@ -22,12 +22,12 @@ fn keys(c: &mut Carta, s: &str) {
 
 #[test]
 fn formato_nativo_coi_segni_e_file_vecchi() {
-    let (l, t, r) = rich::decode("A\u{E001}Ciao\u{E000} mondo\n\u{52}vecchio");
+    let (l, t, r, _) = rich::decode("A\u{E001}Ciao\u{E000} mondo\n\u{52}vecchio");
     assert_eq!(l, ["Ciao mondo", "vecchio"]);
     assert_eq!(t, [1, 2]); // grassetto di riga (0x10) passato alle lettere
     assert_eq!(r[0], [1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
     assert_eq!(r[1], [1; 7]);
-    assert_eq!(rich::encode(&l, &t, &r), "A\u{E001}Ciao\u{E000} mondo\nB\u{E001}vecchio");
+    assert_eq!(rich::encode(&l, &t, &r, &[]), "A\u{E001}Ciao\u{E000} mondo\nB\u{E001}vecchio");
     let (s, b) = rich::flat(&l, &r);
     assert_eq!(rich::unflat(&s, &b), (l, r));
 }

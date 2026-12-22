@@ -80,6 +80,17 @@ fn sistema() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
+/// COM, GDI+, versioni e impronte (`apps/win/oggetti.c`).
+#[test]
+fn oggetti() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-oggetti-x86_64.exe")], "", None, |_| {});
+    let attesa = "immagine 0: 2x2, 00000000 ff112233, 1\nchiusa 0 0 0, resta 0\ntabella 0 2 fino a 3: qui, fuori 8002000b, via 0\n\
+        numero 0 3 42, testo 0 -7, no 1\nversione 1 30002.10000 Oggetti di prova, manca 0\n\
+        sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nmd5 900150983cd24fb0d6963f7d28e17f72\n\
+        base64 Y2lhbyE=\npuntatore 1 0 3,5 4x4\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
 /// Un server che ripete quello che riceve, e saluta quando l'altro ha finito: la sua porta.
 fn eco() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

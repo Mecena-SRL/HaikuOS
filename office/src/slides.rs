@@ -181,7 +181,17 @@ struct W<'a> {
     o: usize,
 }
 
+/// Il colore della presentazione se nessuno ne sceglie un altro.
+pub const SIGILLO: u32 = 0xDE7B63;
+
 impl W<'_> {
+    /// Come `s`, col colore della presentazione al posto del sigillo.
+    fn tinta(&mut self, b: &[u8], c: u32) -> Option<()> {
+        let i = b.windows(6).position(|w| w == b"DE7B63")?;
+        self.s(&b[..i])?;
+        self.s(&core::array::from_fn::<u8, 6, _>(|i| b"0123456789ABCDEF"[(c >> (20 - 4 * i) & 15) as usize]))?;
+        self.s(&b[i + 6..])
+    }
     fn s(&mut self, b: &[u8]) -> Option<()> {
         self.buf.get_mut(self.o..self.o + b.len())?.copy_from_slice(b);
         self.o += b.len();
@@ -219,20 +229,26 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(count(src), |i| slide(src, i), xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
 pub fn write_pptx_slides(slides: &[&[u8]], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_pptx_color(slides, SIGILLO, xml, out)
+}
+
+/// Come sopra col colore scelto (`0xRRGGBB`) per fili e pallini, che è anche il primo del tema.
+pub fn write_pptx_color(slides: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     if slides.is_empty() || slides.len() > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), color, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 fn write_pptx_opt<'a>(
     n: usize,
     slide_at: impl Fn(usize) -> Option<&'a [u8]>,
+    color: u32,
     xml: &mut [u8],
     out: &mut [u8],
 ) -> Option<usize> {
@@ -317,7 +333,7 @@ fn write_pptx_opt<'a>(
         w.s(REL_NS)?;
         w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/></Relationships>")
     });
-    part!({ w.s(THEME) });
+    part!({ w.tinta(THEME, color) });
     for k in 1..=n {
         part!({
             w.s(HEAD)?;
@@ -344,20 +360,20 @@ fn write_pptx_opt<'a>(
             }
             w.s(b"</a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Filo\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
             w.s(pick(b"<a:off x=\"5486400\" y=\"3771900\"/>", b"<a:off x=\"609600\" y=\"1783080\"/>"))?;
-            w.s(b"<a:ext cx=\"1219200\" cy=\"38100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"DE7B63\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>")?;
+            w.tinta(b"<a:ext cx=\"1219200\" cy=\"38100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"DE7B63\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>", color)?;
             if !body.is_empty() {
                 w.s(b"<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Testo\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
                 w.s(pick(b"<a:off x=\"609600\" y=\"3977640\"/><a:ext cx=\"10972800\" cy=\"2057400\"/>", b"<a:off x=\"609600\" y=\"1988820\"/><a:ext cx=\"10972800\" cy=\"4457700\"/>"))?;
                 w.s(b"</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\"><a:normAutofit/></a:bodyPr><a:lstStyle/>")?;
                 for line in body.split(|&b| b == b'\n') {
                     w.s(b"<a:p>")?;
-                    w.s(if c {
-                        b"<a:pPr algn=\"ctr\"/>"
+                    if c {
+                        w.s(b"<a:pPr algn=\"ctr\"/>")
                     } else if line.is_empty() {
-                        b"<a:pPr><a:buNone/></a:pPr>"
+                        w.s(b"<a:pPr><a:buNone/></a:pPr>")
                     } else {
-                        b"<a:pPr marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>"
-                    })?;
+                        w.tinta(b"<a:pPr marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>", color)
+                    }?;
                     if line.is_empty() {
                         w.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
                     } else {
@@ -417,6 +433,15 @@ fn write_pptx_opt<'a>(
         ents[i] = (names[i], &buf[s..e]);
     }
     zip::write(&ents[..np], out).ok()
+}
+
+/// Il primo colore del tema (`0xRRGGBB`): quello della presentazione.
+pub fn pptx_color(pptx: &[u8], scratch: &mut [u8]) -> Option<u32> {
+    let n = zip::extract(pptx, b"ppt/theme/theme1.xml", scratch).ok()?;
+    let t = &scratch[..n];
+    let t = &t[t.windows(12).position(|w| w == b"<a:accent1><")?..];
+    let v = &t[t.windows(5).take(40).position(|w| w == b"val=\"")? + 5..];
+    u32::from_str_radix(core::str::from_utf8(v.get(..6)?).ok()?, 16).ok()
 }
 
 /// Sezioni testuali nell'ordine stabilito da presentation.xml e dalle sue relazioni.
@@ -588,6 +613,10 @@ mod section_tests {
         assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(MAX_SLIDES));
         assert_eq!(&out[ends[8]..ends[9]], texts[9].as_bytes());
         assert_eq!(&out[ends[38]..ends[39]], texts[39].as_bytes());
+        // Il colore scelto torna, quello di sempre se nessuno sceglie.
+        assert_eq!(pptx_color(&z[..n], &mut scratch), Some(SIGILLO));
+        let n = write_pptx_color(&refs, 0x208F5A, &mut xml, &mut z).unwrap();
+        assert_eq!(pptx_color(&z[..n], &mut scratch), Some(0x208F5A));
         assert!(write_pptx_slides(&[&b"x"[..]; MAX_SLIDES + 1], &mut xml, &mut z).is_err());
         // La prima è la copertina al centro, le altre hanno i punti; senza testo niente riquadro.
         let has = |h: &[u8], n: &[u8]| h.windows(n.len()).any(|w| w == n);
