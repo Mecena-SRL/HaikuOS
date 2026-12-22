@@ -18,6 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_md::{vault::Vault, Kind as BK};
 pub use haiku_testo::{at, Pos, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_testo::draw::SUGG;
 use haiku_testo::{canc, Posti, Testo, K_ALT, K_DOWN, K_PAROLA, K_TUTTO, K_UP};
 
 /// Voci delle larghezze: lettere 32..=255 e qualche segno.
@@ -60,7 +61,6 @@ pub(crate) enum Hit {
     Link(String),
     Back,
     /// Voce del menu `/` (indice in `SLASH`).
-    Slash(usize),
     /// Carta della lavagna (nota): si apre, o si trascina in un'altra colonna.
     Card(usize),
     /// Colonna della lavagna: campo e valore che prende la carta lasciata qui.
@@ -100,22 +100,22 @@ pub(crate) struct Grab {
 }
 
 /// Menu `/`: nome a schermo e testo da inserire (`\u{1}` = dove resta il cursore, `{oggi}` = data).
-pub const SLASH: [(&str, &str); 15] = [
-    ("Titolo", "# \u{1}"),
-    ("Sottotitolo", "## \u{1}"),
-    ("Task", "- [ ] \u{1}"),
-    ("Elenco puntato", "- \u{1}"),
-    ("Elenco numerato", "1. \u{1}"),
-    ("Citazione", "> \u{1}"),
-    ("Riquadro", "> [!tip] \u{1}\n> "),
-    ("Collegamento a una nota", "[[\u{1}]]"),
-    ("Tabella", "| \u{1} |  |\n|---|---|\n|  |  |"),
-    ("Vista a tabella", "```view\nfrom: \u{1}\nshow: name\nas: table\n```"),
-    ("Lavagna", "```view\nfrom: \u{1}\ngroup: stato: da fare, in corso, fatto\nas: board\n```"),
-    ("Codice", "```\n\u{1}\n```"),
-    ("Formula", "$$\n\u{1}\n$$"),
-    ("Linea", "---\n\u{1}"),
-    ("Data di oggi", "{oggi}\u{1}"),
+pub const SLASH: [(&str, &str, &str); 15] = [
+    ("#", "Titolo", "# \u{1}"),
+    ("##", "Sottotitolo", "## \u{1}"),
+    ("[ ]", "Task", "- [ ] \u{1}"),
+    ("-", "Elenco puntato", "- \u{1}"),
+    ("1.", "Elenco numerato", "1. \u{1}"),
+    (">", "Citazione", "> \u{1}"),
+    ("[!]", "Riquadro", "> [!tip] \u{1}\n> "),
+    ("[[", "Collegamento a una nota", "[[\u{1}]]"),
+    ("|", "Tabella", "| \u{1} |  |\n|---|---|\n|  |  |"),
+    ("|=|", "Vista a tabella", "```view\nfrom: \u{1}\nshow: name\nas: table\n```"),
+    ("|||", "Lavagna", "```view\nfrom: \u{1}\ngroup: stato: da fare, in corso, fatto\nas: board\n```"),
+    ("```", "Codice", "```\n\u{1}\n```"),
+    ("$$", "Formula", "$$\n\u{1}\n$$"),
+    ("---", "Linea", "---\n\u{1}"),
+    ("31", "Data di oggi", "{oggi}\u{1}"),
 ];
 
 pub struct Appunti {
@@ -125,6 +125,8 @@ pub struct Appunti {
     pub changed: Vec<usize>,
     /// Nota aperta.
     pub cur: Option<usize>,
+    /// Il testo scelto com'è a video.
+    pub(crate) scelta: Option<[i32; 4]>,
     pub t: Testo,
     pub filter: Filter,
     /// Oggi, `AAAA-MM-GG` (per il Diario).
@@ -152,7 +154,9 @@ pub struct Appunti {
     /// Modalità Focus: solo la pagina.
     pub focus: bool,
     /// Menu `/` aperto: dove sta la `/` e la voce scelta.
-    pub(crate) slash: Option<(Pos, usize)>,
+    pub(crate) slash: Option<Pos>,
+    /// Dove comincia, nell'ultimo disegno.
+    pub(crate) slash_r: [i32; 4],
     pub(crate) grab: Option<Grab>,
     /// Lavagna libera aperta (nota `.canvas`).
     pub(crate) board: Option<board::Board>,
@@ -235,6 +239,7 @@ impl Appunti {
             followed: (u32::MAX, 0, 0, 0),
             focus: false,
             slash: None,
+            slash_r: [0; 4],
             grab: None,
             board: None,
             show_graph: false,
@@ -251,6 +256,7 @@ impl Appunti {
             want_files: false,
             pick: None,
             models: false,
+            scelta: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -610,35 +616,86 @@ impl Appunti {
         true
     }
 
-    /// Voci del menu `/` che rispondono a quanto scritto dopo la `/`.
-    pub fn slash_items(&self) -> Vec<usize> {
-        let Some((p, _)) = self.slash else { return Vec::new() };
-        let q: String = self.t.lines[p.row].chars().skip(p.col + 1).take(self.t.cur.col.saturating_sub(p.col + 1)).collect::<String>().to_lowercase();
-        (0..SLASH.len()).filter(|&i| SLASH[i].0.to_lowercase().split(' ').any(|w| w.starts_with(q.as_str()))).collect()
+    /// Le voci che finiscono quel che si scrive dopo la «/» (i blocchi) o dopo «[[» (le note): lettere, nome e che
+    /// cosa si scrive.
+    pub fn slash_items(&self) -> Vec<(&str, &str, String)> {
+        let Some(p) = self.slash else { return Vec::new() };
+        let l: String = self.t.lines[p.row].chars().skip(p.col).take(self.t.cur.col.saturating_sub(p.col)).collect::<String>().to_lowercase();
+        if let Some(q) = l.strip_prefix("[[") {
+            let qui = self.cur.map(|i| self.notes[i].0.as_str());
+            let mut v: Vec<&str> = self.notes.iter().map(|n| n.0.as_str()).filter(|n| Some(*n) != qui).map(|n| n.rsplit('/').next().unwrap_or(n)).filter(|n| n.to_lowercase().contains(q)).collect();
+            // Prima quelle che cominciano così.
+            v.sort_by_key(|n| (!n.to_lowercase().starts_with(q), n.to_lowercase()));
+            v.dedup();
+            return v.into_iter().take(12).map(|n| ("[[", n, format!("[[{n}]]\u{1}"))).collect();
+        }
+        let q = l.get(1..).unwrap_or("");
+        SLASH.iter().filter(|v| v.1.to_lowercase().split(' ').any(|w| w.starts_with(q))).map(|v| (v.0, v.1, v.2.replace("{oggi}", &self.today))).collect()
     }
 
-    /// Mette la voce `k` del menu `/` al posto di `/parola`.
+    /// Mette la voce `k` al posto di quel che si era scritto.
     pub fn slash_put(&mut self, k: usize) {
-        let Some((p, _)) = self.slash.take() else { return };
-        let s = SLASH[k].1.replace("{oggi}", &self.today);
+        let Some(s) = self.slash_items().into_iter().nth(k).map(|v| v.2) else { return };
+        let Some(p) = self.slash.take() else { return };
         let (pre, _) = s.split_once('\u{1}').unwrap_or((&s, ""));
         let (dr, dc) = (pre.matches('\n').count(), pre.rsplit('\n').next().map_or(0, |l| l.chars().count()));
-        self.t.replace_range(p, self.t.cur, &s.replace('\u{1}', ""));
+        // Un collegamento già chiuso non si chiude due volte.
+        let chiuso = s.starts_with("[[") && self.t.lines[p.row].chars().skip(self.t.cur.col).take(2).eq("]]".chars());
+        self.t.replace_range(p, at(p.row, self.t.cur.col + 2 * chiuso as usize), &s.replace('\u{1}', ""));
         self.t.go(at(p.row + dr, if dr == 0 { p.col } else { 0 } + dc), false);
+        // Scelto «Collegamento a una nota», subito le note.
+        self.slash = pre.ends_with("[[").then_some(at(p.row, p.col + dc.saturating_sub(2)));
     }
 
-    /// Tasti col menu `/` aperto: frecce, Invio, Esc; il resto si scrive e filtra.
-    fn slash_key(&mut self, b: u32) -> Option<bool> {
-        let (p, sel) = self.slash?;
-        let items = self.slash_items();
-        match b {
-            K_UP => self.slash = Some((p, sel.saturating_sub(1))),
-            K_DOWN => self.slash = Some((p, (sel + 1).min(items.len().saturating_sub(1)))),
-            13 | 9 => self.slash_put(items[sel.min(items.len() - 1)]),
-            27 => self.slash = None,
-            _ => return None,
+    /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video.
+    pub fn accanto(&self) -> Option<[i32; 4]> {
+        self.scelta.filter(|_| self.slash.is_none() && self.pick.is_none() && self.pw.is_none())
+    }
+
+    /// Le righe scelte: riga, da, a.
+    fn tratti(&self) -> Vec<(usize, usize, usize)> {
+        let Some((a, b)) = self.t.sel() else { return Vec::new() };
+        (a.row..=b.row)
+            .map(|r| (r, if r == a.row { a.col } else { 0 }, if r == b.row { b.col } else { self.t.lines[r].chars().count() }))
+            .filter(|t| t.1 < t.2)
+            .collect()
+    }
+
+    /// La scelta è già fra due segni `s` («**», «*», «==»)?
+    pub(crate) fn segnato(&self, s: &str) -> bool {
+        let c = s.chars().next().unwrap_or(' ');
+        let t = self.tratti();
+        !t.is_empty() && t.iter().all(|&(r, a, b)| {
+            let l: Vec<char> = self.t.lines[r].chars().collect();
+            let n = l[..a].iter().rev().take_while(|&&x| x == c).count().min(l[b..].iter().take_while(|&&x| x == c).count());
+            // Con gli asterischi uno è corsivo, due grassetto, tre tutti e due.
+            if s == "*" { n % 2 == 1 } else { n >= s.len() }
+        })
+    }
+
+    /// Mette la scelta fra `pre` e `post`, o li toglie se ci sono già; resta scelto lo stesso testo.
+    fn segna(&mut self, pre: &str, post: &str) -> bool {
+        let (via, t) = (self.segnato(pre), self.tratti());
+        let (Some(&(r0, a0, _)), Some(&(r1, _, b1))) = (t.first(), t.last()) else { return false };
+        let n = pre.chars().count();
+        let mut righe: Vec<Vec<char>> = self.t.lines[r0..=r1].iter().map(|l| l.chars().collect()).collect();
+        for &(r, a, b) in &t {
+            let l = &mut righe[r - r0];
+            if via {
+                l.drain(b..b + n);
+                l.drain(a - n..a);
+            } else {
+                l.splice(b..b, post.chars());
+                l.splice(a..a, pre.chars());
+            }
         }
-        Some(true)
+        let s = righe.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n");
+        let fine = self.t.lines[r1].chars().count();
+        self.t.replace_range(at(r0, 0), at(r1, fine), &s);
+        let sposta = |c: usize| if via { c - n } else { c + n };
+        self.t.go(at(r0, sposta(a0)), false);
+        self.t.go(at(r1, sposta(b1)), true);
+        true
     }
 
     // ---- tasti
@@ -781,11 +838,6 @@ impl Appunti {
             }
             return true;
         }
-        if !ctrl {
-            if let Some(r) = self.slash_key(b) {
-                return r;
-            }
-        }
         if let Some(r) = self.board_key(b, ctrl) {
             return r;
         }
@@ -794,6 +846,8 @@ impl Appunti {
             27 if self.focus => self.focus = false,
             _ if ctrl && ch == '/' => self.raw = !self.raw,
             13 if ctrl => return self.toggle_row(self.t.cur.row),
+            _ if ctrl && !alt && ch == 'b' => return self.segna("**", "**"),
+            _ if ctrl && !alt && ch == 'i' => return self.segna("*", "*"),
             27 if self.narrow() => self.page_note = false,
             27 if self.t.sel().is_none() => return false,
             13 if self.enter() => {}
@@ -802,14 +856,20 @@ impl Appunti {
                 let before = self.t.cur;
                 let start = before.col == 0 || self.t.lines[before.row].chars().nth(before.col - 1) == Some(' ');
                 let used = self.t.key(k).is_some();
+                let c = self.t.cur;
+                let l = |k: usize| self.t.lines[c.row].chars().nth(k);
                 if b == '/' as u32 && !ctrl && start && self.slash.is_none() {
-                    self.slash = Some((before, 0));
-                } else if let Some((p, sel)) = self.slash {
+                    self.slash = Some(before);
+                } else if b == '[' as u32 && c.col > 1 && l(c.col - 2) == Some('[') {
+                    self.slash = Some(at(c.row, c.col - 2));
+                } else if let Some(p) = self.slash {
                     // Si chiude se il cursore esce dalla parola o nessuna voce risponde.
-                    let c = self.t.cur;
-                    let ok = c.row == p.row && c.col > p.col && self.t.lines[p.row].chars().nth(p.col) == Some('/');
-                    let n = self.slash_items().len();
-                    self.slash = (ok && n > 0).then_some((p, sel.min(n.saturating_sub(1))));
+                    let ok = c.row == p.row && match l(p.col) {
+                        Some('/') => c.col > p.col,
+                        Some('[') => c.col > p.col + 1 && (p.col + 2..c.col).all(|k| l(k) != Some(']')),
+                        _ => false,
+                    };
+                    self.slash = self.slash.filter(|_| ok && !self.slash_items().is_empty());
                 }
                 return used;
             }
@@ -838,6 +898,11 @@ impl Appunti {
             24 if self.can_lock() => self.pw = Some((1, String::new())),
             25 | 26 if self.cur.is_some_and(|i| self.unlocked.contains(&i)) => self.want_crypt = Some((id as u8 - 23, self.cur.unwrap(), String::new())),
             20..=22 if self.cur.is_some_and(|i| !locked(&self.notes[i].1)) && !self.is_board() => self.export = Some(id as u8 - 20),
+            30 => return self.segna("**", "**"),
+            31 => return self.segna("*", "*"),
+            32 => return self.segna("==", "=="),
+            33 => return self.segna("[[", "]]"),
+            SUGG..=999 => self.slash_put((id - SUGG) as usize),
             10..=12 => return self.t.key(K_CTRL | ['z', 'y', 'a'][id as usize - 10] as u32).is_some(),
             _ => return false,
         }
@@ -913,10 +978,6 @@ impl Appunti {
         let Some((rc, h)) = self.sotto(x, y).cloned() else { return false };
         self.searching = false;
         self.posti.scelto();
-        if let Hit::Slash(k) = h {
-            self.slash_put(k);
-            return true;
-        }
         if matches!(h, Hit::BNode(_) | Hit::BHandle(_) | Hit::BBack | Hit::BTool(_) | Hit::BPick(_)) {
             return self.board_hit(&h, x, y);
         }

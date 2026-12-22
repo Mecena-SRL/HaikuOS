@@ -243,3 +243,32 @@ fn a_capo_su_misura() {
     assert_eq!((v.concat(), v[v.len() - 2]), ("unaparolalunghissimaquìfine".into(), ""));
     assert_eq!(m.a_capo("", 60, 13), [""]);
 }
+
+#[test]
+fn gli_sbagli_si_segnano_e_si_correggono() {
+    use crate::rivedi::{parentesi, prosa};
+    let v = |l: &str| prosa(l).into_iter().map(|n| (l.chars().skip(n.da).take(n.a - n.da).collect::<String>(), n.giusto.unwrap())).collect::<Vec<_>>();
+    let s = |a: &str, b: &str| (String::from(a), String::from(b));
+    assert_eq!(v("Perchè dici che qual'è un pò strano?"), [s("Perchè", "Perché"), s("qual'è", "qual è"), s("pò", "po'")]);
+    assert_eq!(v("E' il il caffè ,dopo  cena,forse"), [s("E'", "È"), s(" il", ""), s(" ,", ", "), s("  ", " "), s(",", ", ")]);
+    assert_eq!(v("Piano piano, l'altro né la città; poiché 3,5 e a@b.it,c http://x.it/a,b un po' `perchè`"), []);
+    assert_eq!(v("ciao , bello ."), [s(" ,", ","), s(" .", ".")]);
+    // Scrivendo la parola non è ancora sbagliata; Alt+Invio corregge l'ultima e il cursore non si sposta.
+    let mut t = Testo::new("", "a.txt");
+    t.rivede = true;
+    "Non so perchè".chars().for_each(|c| _ = t.key(c as u32));
+    assert!(t.sbagli(0).is_empty());
+    t.key(' ' as u32);
+    assert_eq!(t.sbagli(0).len(), 1);
+    assert_eq!(t.key(K_ALT | 13), Some(true));
+    assert_eq!((t.lines[0].as_str(), t.cur.col), ("Non so perché ", 14));
+    assert_eq!(t.key(K_ALT | 13), None);
+    t.key(K_CTRL | 'z' as u32);
+    assert_eq!(t.lines[0], "Non so perchè ");
+    // Le parentesi del codice: non quelle nelle stringhe e nei commenti.
+    let p = |s: &str, l| parentesi(&s.split('\n').map(String::from).collect::<Vec<_>>(), l).map(|(r, n)| (r, n.da, n.giusto));
+    assert_eq!(p("fn a<'a>(x: &'a str) { // (\n  let c = '('; /* [\n ( */ \"}\\\"\"; }", Lang::Rust), None);
+    assert_eq!(p("{\"a\": [1, 2}", Lang::Json), Some((0, 11, Some(String::from("]")))));
+    assert_eq!(p("a = b.replace(/[(]/g, '');\n)", Lang::C), Some((1, 0, Some(String::new()))));
+    assert_eq!(p("f(\n[1]", Lang::C), Some((0, 1, None)));
+}

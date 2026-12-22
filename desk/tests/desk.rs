@@ -6342,6 +6342,185 @@ fn conversazione_col_campo_che_cresce() {
 }
 
 #[test]
+fn strumenti_accanto_alla_scelta() {
+    use haiku_desk::apps::{appunti::Appunti, documents::Documents};
+    let su = Mods { shift: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    calma(&mut d);
+    d.type_text("Ottanta bobine");
+    calma(&mut d);
+    assert!(d.scelti_di(id).is_empty(), "niente di scelto, niente strumenti");
+    (0..6).for_each(|_| _ = d.key(Key::Left, su));
+    calma(&mut d);
+    let v = d.scelti_di(id);
+    let (capsula, scelta) = (v.last().unwrap().0, app::<Documents>(&mut d, id).c.accanto().unwrap());
+    assert_eq!((v.len(), v.last().unwrap().1), (6, 0), "tre lettere, elenco, copia e la capsula");
+    assert!(scelta[2] > 20 && capsula.w < 260);
+    // Il primo è Grassetto: la scelta resta, la capsula anche.
+    d.click(v[0].0.cx(), v[0].0.cy());
+    calma(&mut d);
+    assert_eq!(app::<Documents>(&mut d, id).c.attr() & 1, 1);
+    assert_eq!(d.scelti_di(id).len(), 6);
+    // Scrivendo spariscono.
+    d.type_text("p");
+    calma(&mut d);
+    assert!(d.scelti_di(id).is_empty());
+
+    // Negli Appunti i segni di Markdown, che si tolgono allo stesso modo.
+    let id = d.open(AppKind::Notes, None);
+    calma(&mut d);
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("una prova");
+    (0..5).for_each(|_| _ = d.key(Key::Left, su));
+    calma(&mut d);
+    let riga = |d: &mut Desk| app::<Appunti>(d, id).c.t.lines.last().unwrap().clone();
+    let premi = |d: &mut Desk, k: usize| {
+        let r = d.scelti_di(id)[k].0;
+        d.click(r.cx(), r.cy());
+        calma(d);
+    };
+    premi(&mut d, 0);
+    premi(&mut d, 1);
+    assert_eq!(riga(&mut d), "una ***prova***");
+    premi(&mut d, 0);
+    assert_eq!(riga(&mut d), "una *prova*");
+    premi(&mut d, 1);
+    premi(&mut d, 3);
+    assert_eq!(riga(&mut d), "una [[prova]]");
+}
+
+/// Bibbia, «Segnalazione sulla riga»: lo sbaglio si legge dov'è e si corregge con un tasto.
+#[test]
+fn sbagli_sulla_riga() {
+    use haiku_desk::apps::{documents::Documents, editor::Editor, griglia::Griglia};
+    let (via, alt) = (Mods::NONE, Mods { alt: true, ..Mods::NONE });
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    d.type_text("Non so perchè");
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
+    d.key(Key::Left, via);
+    calma(&mut d);
+    let (r, voce) = d.sbaglio_di().unwrap();
+    assert!(voce > 0);
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(riga(&mut d), "Non so perché");
+    assert!(d.sbaglio_di().is_none());
+    d.key(Key::End, via);
+    d.type_text(" un pò tardi");
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert_eq!(riga(&mut d), "Non so perché un po' tardi");
+
+    let id = d.open(AppKind::Documents, None);
+    calma(&mut d);
+    d.type_text("Qual'è il titolo");
+    d.key(Key::Home, via);
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_some());
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert_eq!(app::<Documents>(&mut d, id).c.t.lines[0], "Qual è il titolo");
+
+    // Griglia: accanto alla cella, col nome giusto e la parentesi che mancava; una divisione per zero non ha rimedio.
+    let id = d.open(AppKind::Griglia, None);
+    calma(&mut d);
+    for t in ["2", "3", "=SOMA(A1:A2", "=A1/0"] {
+        d.type_text(t);
+        d.key(Key::Enter, via);
+    }
+    d.key(Key::Up, via);
+    calma(&mut d);
+    assert_eq!(d.sbaglio_di().unwrap().1, 0);
+    d.key(Key::Up, via);
+    calma(&mut d);
+    assert!(d.sbaglio_di().unwrap().1 > 0);
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_none());
+    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(2, 0), Some(5.0));
+}
+
+#[test]
+fn suggerimenti_sotto_il_cursore() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::{editor::Editor, griglia::Griglia, mail::Mail};
+    let via = Mods::NONE;
+    let ctrl = Mods { ctrl: true, ..via };
+    let scrivi = |d: &mut Desk, t: &str| {
+        d.type_text(t);
+        calma(d);
+        d.suggeriti_di()
+    };
+    let mut d = desk(1280, 800);
+    // Testo: le parole già scritte. Invio va a capo finché nessuna è scelta.
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let righe = |d: &mut Desk| app::<Editor>(d, id).t.lines.clone();
+    assert_eq!(scrivi(&mut d, "laboratorio la").len(), 0, "da tre lettere in su");
+    assert_eq!(scrivi(&mut d, "b").len(), 1);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    assert_eq!(righe(&mut d), ["laboratorio lab", ""]);
+    assert!(d.suggeriti_di().is_empty());
+    scrivi(&mut d, "labora");
+    d.key(Key::Down, via);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    assert_eq!(righe(&mut d)[1], "laboratorio");
+    // Esc li manda via per quella parola, non per la prossima.
+    d.key(Key::Enter, via);
+    scrivi(&mut d, "lab");
+    d.key(Key::Esc, via);
+    assert_eq!(scrivi(&mut d, "o").len(), 0);
+    assert_eq!(scrivi(&mut d, " lab").len(), 1);
+    // Col mouse.
+    let r = d.suggeriti_di()[0].0;
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(righe(&mut d)[2], "labo laboratorio");
+
+    // Posta: le persone dei messaggi diventano gettoni; Backspace ne toglie uno intero.
+    let id = d.open(AppKind::Mail, None);
+    calma(&mut d);
+    d.key(Key::Char('n'), ctrl);
+    calma(&mut d);
+    let a = |d: &mut Desk| app::<Mail>(d, id).p.compose.as_ref().unwrap().f[0].clone();
+    assert_eq!(scrivi(&mut d, "gi").len(), 1);
+    d.key(Key::Down, via);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    assert_eq!(a(&mut d), "Giulia Rossi <giulia@esempio.it>, ");
+    assert!(d.suggeriti_di().is_empty());
+    assert!(scrivi(&mut d, "gi").is_empty(), "chi c'è già non si propone");
+    d.key(Key::Backspace, via);
+    d.key(Key::Backspace, via);
+    d.key(Key::Backspace, via);
+    calma(&mut d);
+    assert_eq!(a(&mut d), "");
+
+    // Griglia: le funzioni dentro una formula, i testi della colonna fuori.
+    let id = d.open(AppKind::Griglia, None);
+    calma(&mut d);
+    scrivi(&mut d, "Rossi");
+    d.key(Key::Enter, via);
+    assert_eq!(scrivi(&mut d, "ro").len(), 1);
+    d.key(Key::Enter, via);
+    assert_eq!(app::<Griglia>(&mut d, id).cur, (2, 0), "Invio conferma quel che si è scritto");
+    assert_eq!(scrivi(&mut d, "=2*s").len(), 2);
+    d.key(Key::Down, via);
+    d.key(Key::Tab, via);
+    calma(&mut d);
+    let t = app::<Griglia>(&mut d, id).campi()[0].text.clone();
+    assert!(t == "=2*SOMMA(" || t == "=2*SUM(", "{t}");
+}
+
+#[test]
 fn posta_a_tre_colonne_con_anteprima() {
     use haiku_desk::apps::mail::Mail;
     use haiku_posta::{ARCHIVIO, ARRIVO, CESTINO};

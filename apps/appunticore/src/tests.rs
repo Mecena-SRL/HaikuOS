@@ -131,9 +131,8 @@ fn menu_slash_viste_e_focus() {
     a.t.go(a.t_end(), false);
     typ(&mut a, "\n/la");
     assert!(a.slash.is_some());
-    let items = a.slash_items();
-    assert_eq!(SLASH[items[0]].0, "Lavagna");
-    a.key(13);
+    assert_eq!(a.slash_items()[0].1, "Lavagna");
+    a.key(K_MENU | SUGG as u32);
     assert!(a.slash.is_none());
     assert!(a.notes[1].1.contains("```view\nfrom: \ngroup: stato: da fare, in corso, fatto\nas: board\n```"), "{}", a.notes[1].1);
     // Il cursore resta dopo «from: ».
@@ -141,6 +140,16 @@ fn menu_slash_viste_e_focus() {
     // Una / in mezzo a una parola non apre niente; Esc lascia il testo.
     typ(&mut a, "e/o");
     assert!(a.slash.is_none());
+    // «[[» elenca le altre note, prima quelle che cominciano così; un collegamento già chiuso non si chiude due volte.
+    typ(&mut a, " [[al]]");
+    a.key(haiku_testo::K_LEFT);
+    a.key(haiku_testo::K_LEFT);
+    typ(&mut a, "b");
+    assert!(a.slash.is_none());
+    typ(&mut a, "]] [[al");
+    assert_eq!(a.slash_items()[0].1, "Progetto Alba");
+    a.key(K_MENU | SUGG as u32);
+    assert!(a.t.lines[a.t.cur.row].contains(" [[Progetto Alba]]") && a.slash.is_none());
     // La vista disegna le carte: un clic apre la nota.
     a.t.go(at(0, 0), false);
     let mut o = Vec::new();
