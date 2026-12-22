@@ -1,6 +1,6 @@
 //! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS e Inno Setup. Se ne prendono
 //! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
-//! (servizi, driver, chiavi) non succede. Formati dai documenti pubblici, codice nostro.
+//! (servizi, driver, chiavi) non succede. In `mac` lo stesso per i pacchetti del Mac. Formati dai documenti pubblici, codice nostro.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -10,6 +10,7 @@ mod bz;
 mod cab;
 mod inno;
 mod lzma;
+pub mod mac;
 mod msi;
 mod nsis;
 
