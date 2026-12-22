@@ -150,7 +150,7 @@ fn carta(src: &str) -> haiku_carta::Carta {
             continue;
         }
         let mut line = pre.clone();
-        let mut r: Vec<u8> = alloc::vec![0; pre.chars().count()];
+        let mut r: Vec<haiku_carta::rich::Segno> = alloc::vec![0; pre.chars().count()];
         for (k, sp) in b.spans.iter().enumerate() {
             if sp.st & haiku_md::CELL != 0 && k > 0 {
                 line.push('\t');
@@ -229,7 +229,7 @@ fn from_carta(c: &haiku_carta::Carta) -> String {
     o
 }
 
-fn close_open(was: u8, m: u8) -> String {
+fn close_open(was: haiku_carta::rich::Segno, m: haiku_carta::rich::Segno) -> String {
     use haiku_carta::rich::{RUN_B, RUN_I};
     let mut s = String::new();
     for (bit, mk) in [(RUN_I, "*"), (RUN_B, "**")] {

@@ -53,6 +53,9 @@ al secondo; a 720 righe H.265 resta a 24, H.264 ne fa circa 23 e AV1 circa 10; a
 H.264 circa 11 e AV1 circa 6. Per misurare servono scatti fitti: chi resta indietro salta al fotogramma chiave, e due scatti soli contano il salto.
 
 Su un computer vero, con questi numeri, 1080 righe dovrebbero bastare anche a un processore solo: **non ancora provato**.
+Nel browser i filmati di una pagina si chiudono quando la si lascia e si riscaricano tornando, al punto in cui erano; una scheda nascosta spegne i decoder.
+I decoder accesi, di tutte le schede insieme, stanno in 96 MB (un AV1 a 1080 righe ne prende 75): chi non ci sta aspetta fermo sull'ultimo fotogramma. Oltre
+32 MB di file, o con meno di 64 MB liberi nel sistema (`web::video::set_room`), le schede nascoste lasciano anche quelli e un video nuovo mostra solo la locandina. Prima quattro filmati grandi di fila finivano i 160 MB dello heap e il kernel si fermava.
 In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
 
 ## Come si prova

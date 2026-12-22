@@ -61,6 +61,11 @@ pub struct Wnd {
     pub surf: Option<Surface>,
     pub dirty: Rect,
     pub open: bool,
+    /// Il titolo che il programma si disegna da sé, se lo fa (`msg::heads`); se di quello che deve ancora mostrare gli è già
+    /// stato chiesto, e se ha mostrato qualcosa senza che gli si chiedesse.
+    pub row: Vec<u16>,
+    pub asked: bool,
+    pub look: bool,
     /// Il carattere che un controllo ha ricevuto (`WM_SETFONT`), le sue barre, e quello che ricorda (`ctl.rs`).
     pub font: usize,
     pub bars: [scroll::Bar; 3],

@@ -26,6 +26,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use haiku_server::services::{self, Cat, SvcError, Who};
 use haiku_server::shares::{Access, ShareError};
 use haiku_server::users::Error;
@@ -55,6 +56,9 @@ const HN_OK: u16 = 45;
 const HN_NO: u16 = 46;
 const ONLY: u16 = 1200; // 1200..=1299: utente da aggiungere o togliere da «chi può usare»
 const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
+pub const DIR: u16 = 1300; // 1300..=1399: cartella della condivisione
+pub const RIS: u16 = 1400;
+pub const DACC: u16 = 1410; // 1410..=1599: utente * 3 + livello nella cartella
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
 const PICK: u16 = 1000; // 1000..=1099: il servizio di cui si vede la scheda
@@ -72,6 +76,27 @@ const COLORS: [u32; 6] = [0x3F5FA8, 0x30B0C7, 0xD9813B, 0x8A6BB8, 0x5E9B62, 0xC8
 const NAMES: [&str; PANES] = ["Panoramica", "Condivisioni", "Condivisione file", "Rete", "Backup e dischi", "Media center", "Cloud personale", "Accesso remoto", "Utenti e gruppi"];
 const SYMS: [Sym; PANES] = [Sym::Home, Sym::Share, Sym::Folder, Sym::Wifi, Sym::Disk, Sym::Film, Sym::Share, Sym::Display, Sym::User];
 const TILE: [u32; PANES] = [0x7A7F8C, 0x5E9B62, 0x3F5FA8, 0x30B0C7, 0xD9813B, 0xC8553D, 0x8A6BB8, 0x5E9B62, 0x4B4E9A];
+
+/// Chi può usare una cartella riservata; `None` = chi può usare la condivisione.
+pub type Riservata = Option<Vec<(Uid, Access)>>;
+
+/// Le regole di accesso delle cartelle, che stanno nel file system.
+pub struct Regole {
+    /// Le cartelle dentro un percorso, con chi può usarle.
+    pub cartelle: fn(&str) -> Vec<(String, Riservata)>,
+    pub cambia: fn(&str, Riservata) -> bool,
+}
+
+static REGOLE: AtomicPtr<Regole> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn set_regole(r: &'static Regole) {
+    REGOLE.store(r as *const Regole as *mut Regole, Ordering::Relaxed);
+}
+
+fn regole() -> Option<&'static Regole> {
+    // SAFETY: il puntatore arriva solo da `set_regole`, che vi mette un riferimento `'static`.
+    unsafe { REGOLE.load(Ordering::Relaxed).as_ref() }
+}
 
 pub struct Server {
     pub acc: Accounts,
@@ -97,6 +122,9 @@ pub struct Server {
     pub fields: [TextField; 5],
     pub shares: Shares,
     share_sel: Option<String>,
+    /// Le cartelle della condivisione scelta e quella aperta.
+    dirs: Vec<(String, Riservata)>,
+    dir_sel: Option<usize>,
     new_disk: bool,
     /// Il pulsante che aspetta una seconda pressione (Elimina, Rimuovi condivisione).
     confirm: Option<u16>,
@@ -145,6 +173,8 @@ impl Server {
             fields: Default::default(),
             shares: Shares::default(),
             share_sel: None,
+            dirs: Vec::new(),
+            dir_sel: None,
             new_disk: false,
             confirm: None,
             note: String::new(),
@@ -173,7 +203,7 @@ impl Server {
             let _ = self.shares.add(&self.acc, adm, "Disco Film", "/dischi/media", true);
             let m = self.acc.by_name("mamma").map(|u| u.uid).unwrap_or(0);
             let _ = self.shares.set_access(&self.acc, adm, "Foto di famiglia", Who::User(m), Access::Read);
-            self.share_sel = Some("Foto di famiglia".into());
+            self.pick_share(Some("Foto di famiglia".into()));
         } else if demo {
             let _ = self.acc.add_user_with("mamma", "x", &[1; 16], false, 1);
             let _ = self.acc.add_user_with("ospite", "x", &[2; 16], false, 1);
@@ -272,7 +302,7 @@ impl Server {
         let (n, p) = (self.fields[2].text.clone(), self.fields[3].text.clone());
         self.note = match self.shares.add(&self.acc, self.actor, &n, &p, self.new_disk) {
             Ok(()) => {
-                self.share_sel = Some(n.trim().into());
+                self.pick_share(Some(n.trim().into()));
                 self.fields[2].set("");
                 self.fields[3].set("");
                 "Condivisione creata (privata: aggiungi chi può usarla)".into()
@@ -282,6 +312,51 @@ impl Server {
             Err(ShareError::Exists) => "Esiste già una condivisione con questo nome".into(),
             Err(_) => "Non riuscito".into(),
         };
+    }
+
+    /// Dove sta un elemento nell'ultimo disegno, se si vede tutto (prove).
+    pub fn hit(&self, id: u16) -> Option<Rect> {
+        self.hits.0.iter().find(|(r, h)| *h == id && r.y >= self.view.y && r.b() <= self.view.b()).map(|x| x.0)
+    }
+
+    fn pick_share(&mut self, name: Option<String>) {
+        self.share_sel = name;
+        self.dir_sel = None;
+        self.read_dirs();
+    }
+
+    /// Apre una cartella della condivisione scelta (anteprime).
+    pub fn apri_cartella(&mut self, i: usize) {
+        self.dir_sel = Some(i);
+    }
+
+    /// Rilegge le cartelle della condivisione scelta.
+    fn read_dirs(&mut self) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        self.dirs = sh.zip(regole()).map_or(Vec::new(), |(s, r)| (r.cartelle)(&s.path));
+        self.dirs.truncate(100);
+    }
+
+    fn set_dir(&mut self, who: Riservata) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        let (Some(r), Some(s), Some(d)) = (regole(), sh, self.dir_sel.and_then(|i| self.dirs.get(i))) else { return };
+        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+            self.note = "Serve un amministratore".into();
+            return;
+        }
+        let ok = (r.cambia)(&format!("{}/{}", s.path.trim_end_matches('/'), d.0), who);
+        self.note = if ok { "Accesso alla cartella cambiato" } else { "Non riuscito" }.into();
+        let name = d.0.clone();
+        self.read_dirs();
+        self.dir_sel = self.dirs.iter().position(|d| d.0 == name);
+    }
+
+    fn set_dir_level(&mut self, idx: usize, level: usize) {
+        let Some(uid) = self.acc.users().get(idx).map(|u| u.uid) else { return };
+        let Some(mut v) = self.dir_sel.and_then(|i| self.dirs.get(i)).and_then(|d| d.1.clone()) else { return };
+        v.retain(|x| x.0 != uid);
+        v.push((uid, [Access::None, Access::Read, Access::ReadWrite][level]));
+        self.set_dir(Some(v));
     }
 
     /// Cicla l'accesso di un utente sulla condivisione scelta: dato il livello cliccato.
@@ -440,7 +515,16 @@ impl Server {
                 }
             }
             a @ 300..=599 => self.set_level(((a - ACC) / 3) as usize, ((a - ACC) % 3) as usize),
-            h @ 600..=999 => self.share_sel = self.shares.list().get((h - SHR) as usize).map(|s| s.name.clone()),
+            h @ 600..=999 => self.pick_share(self.shares.list().get((h - SHR) as usize).map(|s| s.name.clone())),
+            c @ 1300..=1399 => {
+                let c = (c - DIR) as usize;
+                self.dir_sel = (self.dir_sel != Some(c)).then_some(c);
+            }
+            RIS => {
+                let was = self.dir_sel.and_then(|i| self.dirs.get(i)).is_some_and(|d| d.1.is_some());
+                self.set_dir(if was { None } else { Some(vec![(self.actor, Access::ReadWrite)]) });
+            }
+            a @ 1410..=1599 => self.set_dir_level(((a - DACC) / 3) as usize, ((a - DACC) % 3) as usize),
             s @ 100..=199 => self.toggle_service((s - SVC) as usize),
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
@@ -714,25 +798,14 @@ impl Server {
         if let Some(name) = self.share_sel.clone().filter(|n| self.shares.get(n).is_some()) {
             let users: Vec<(String, u32)> = self.acc.users().iter().map(|u| (u.name.clone(), u.uid)).collect();
             y = gruppo::titolo(p, area.x, y, area.w, &format!("{} «{name}»", tr("Chi può usare")), &th);
-            // Dove non sta accanto al nome, la scelta va sotto.
-            let h = gruppo::alta(&th);
-            let hh = if two { h + 34 } else { h };
-            let g = gruppo::riquadro(p, area.x, y, area.w, users.len() as i32, hh, &th);
-            for (k, (un, uid)) in users.iter().enumerate() {
-                let rr = Rect::new(g.x, g.y + k as i32 * hh, g.w, h);
-                let v = Riga::new(un, "").vera().segno(Segno::Sigla(initial(un), rgb(COLORS[(*uid % 6) as usize]))).fine(if two { Fine::No } else { Fine::Posto(270) });
-                let c = gruppo::riga(p, cx.icons, rr, &v, &th);
-                let q = if two { Rect::new(g.x + gruppo::M, rr.b() - 4, g.w - 2 * gruppo::M, 28) } else { Rect::new(c.x, c.cy() - 14, c.w, 28) };
-                let sel = [Access::None, Access::Read, Access::ReadWrite].iter().position(|a| self.shares.explicit(&name, *uid) == Some(*a)).unwrap_or(3);
-                for (l, z) in ui::segmenti(p, q, &["Nessuno", "Lettura", "Scrittura"], sel, cx.mouse, &th).into_iter().enumerate() {
-                    self.hits.area(z, ACC + (k * 3 + l) as u16);
-                }
-            }
+            let levels: Vec<Option<Access>> = users.iter().map(|u| self.shares.explicit(&name, u.1)).collect();
+            y = self.levels(cx, p, area, y, &users, &levels, ACC) + 12;
             let v = [Riga::new("Ospiti senza password", "Sola lettura").fine(Fine::Posto(38))];
-            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, g.b() + 12, area.w), &v, &th);
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
             ui::toggle(p, zone[0].1, self.shares.get(&name).is_some_and(|s| s.guest), &th);
             self.hits.area(zone[0].1, GUEST);
             y = sotto - 6;
+            y = self.page_dirs(cx, p, area, y, &users);
             let label = if self.confirm == Some(SH_DEL) { "Premi di nuovo: rimuovi" } else { "Rimuovi condivisione" };
             let bw = if two { area.w } else { 190 };
             let b = Rect::new(area.r() - bw, y, bw, 28);
@@ -754,6 +827,60 @@ impl Server {
         button(p, &th, &mut self.hits, Rect::new(g.x + 14, by, bw, 28), if self.new_disk { "Disco intero" } else { "Cartella" }, false, SH_DISK);
         button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - bw, by, bw, 28), "Condividi", true, SH_ADD);
         y + g.h + 14
+    }
+
+    /// Una riga per utente con Nessuno, Lettura, Scrittura; `base` è il primo tasto. Dà il fondo.
+    fn levels(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, y: i32, users: &[(String, u32)], now: &[Option<Access>], base: u16) -> i32 {
+        let th = *cx.th;
+        let two = !self.wide_enough(area);
+        // Dove non sta accanto al nome, la scelta va sotto.
+        let h = gruppo::alta(&th);
+        let hh = if two { h + 34 } else { h };
+        let g = gruppo::riquadro(p, area.x, y, area.w, users.len() as i32, hh, &th);
+        for (k, (un, uid)) in users.iter().enumerate() {
+            let rr = Rect::new(g.x, g.y + k as i32 * hh, g.w, h);
+            let v = Riga::new(un, "").vera().segno(Segno::Sigla(initial(un), rgb(COLORS[(*uid % 6) as usize]))).fine(if two { Fine::No } else { Fine::Posto(270) });
+            let c = gruppo::riga(p, cx.icons, rr, &v, &th);
+            let q = if two { Rect::new(g.x + gruppo::M, rr.b() - 4, g.w - 2 * gruppo::M, 28) } else { Rect::new(c.x, c.cy() - 14, c.w, 28) };
+            let sel = [Access::None, Access::Read, Access::ReadWrite].iter().position(|a| now[k] == Some(*a)).unwrap_or(3);
+            for (l, z) in ui::segmenti(p, q, &["Nessuno", "Lettura", "Scrittura"], sel, cx.mouse, &th).into_iter().enumerate() {
+                self.hits.area(z, base + (k * 3 + l) as u16);
+            }
+        }
+        g.b()
+    }
+
+    /// Le cartelle della condivisione: ognuna si può riservare ad alcuni.
+    fn page_dirs(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, users: &[(String, u32)]) -> i32 {
+        if self.dirs.is_empty() {
+            return y;
+        }
+        let th = *cx.th;
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle riservate", &th);
+        let v: Vec<Riga> = self.dirs.iter().enumerate().map(|(i, (n, r))| {
+            let (txt, col) = match r {
+                Some(l) => (format!("{} {}", say("riservata a", "only for"), l.iter().filter(|x| x.1 != Access::None).count()), rgb(0xD9813B)),
+                None => (say("come la condivisione", "like the share").into(), th.text2),
+            };
+            Riga::new(n, "").vera().segno(Segno::Tessera(Sym::Folder, rgb(0x3F5FA8))).fine(Fine::Pillole(vec![(txt.into(), col)])).scelta(self.dir_sel == Some(i))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (k, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, DIR + k as u16);
+        }
+        y = sotto;
+        let Some((n, r)) = self.dir_sel.and_then(|i| self.dirs.get(i)).cloned() else { return y };
+        y = gruppo::titolo(p, area.x, y, area.w, &format!("{} «{n}»", tr("Chi può usare")), &th);
+        let v = [Riga::new("Solo per chi scelgo io", "Con tutto ciò che c'è dentro. Gli altri non la vedono.").fine(Fine::Posto(38))];
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        ui::toggle(p, zone[0].1, r.is_some(), &th);
+        self.hits.area(zone[0].1, RIS);
+        y = sotto - 6;
+        if let Some(l) = r {
+            let now: Vec<Option<Access>> = users.iter().map(|u| Some(l.iter().find(|x| x.0 == u.1).map_or(Access::None, |x| x.1))).collect();
+            y = self.levels(cx, p, area, y, users, &now, DACC) + 12;
+        }
+        y
     }
 
     fn page_services(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {

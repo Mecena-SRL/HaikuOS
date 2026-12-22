@@ -43,7 +43,7 @@ pub fn set_apri(f: Apri) {
     APRI.store(f as *mut (), Ordering::Release);
 }
 
-fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
+pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
     let p = APRI.load(Ordering::Acquire);
     // SAFETY: ci scrive solo `set_apri`, una funzione di quel tipo.
     (!p.is_null()).then(|| unsafe { core::mem::transmute::<*mut (), Apri>(p) }).and_then(|f| f(c))

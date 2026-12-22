@@ -4,7 +4,7 @@ use super::super::math::*;
 use super::{follow, num, pick, Core, Ear, Family, Info, Time};
 use alloc::boxed::Box;
 
-pub(super) static INFO: Info = Info {
+pub static INFO: Info = Info {
     id: "transitori",
     name: "Transitori",
     family: Family::Volume,

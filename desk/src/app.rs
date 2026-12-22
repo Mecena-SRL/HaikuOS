@@ -66,12 +66,14 @@ pub enum AppKind {
     Setup,
     /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
     Proprieta,
+    /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
+    Diapason,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 29] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina];
+pub const ALL_APPS: [AppKind; 30] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -110,6 +112,7 @@ impl AppKind {
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
+            AppKind::Diapason => "Diapason",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -130,6 +133,7 @@ impl AppKind {
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
+            AppKind::Diapason => AppIcon::Diapason,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -192,6 +196,7 @@ impl AppKind {
             AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
+            AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
@@ -232,6 +237,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Notes
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
         AppKind::Base
+    } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("diapason") {
+        AppKind::Diapason
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("ics") {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
@@ -281,6 +288,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
+        Kind::Text(_) if app_for_file(k, name) == AppKind::Diapason => AppIcon::Diapason,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
         Kind::Office(_) => match app_for_file(k, name) {
@@ -346,6 +354,10 @@ pub enum Req {
     Cerca(bool),
     /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
     Luce(AppKind, Option<bool>),
+    /// Due parole sul foglio di chi lo chiede, come l'eco di un comando.
+    Eco(String),
+    /// Il confronto fra due documenti: com'era il primo, com'è il secondo.
+    Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -866,6 +878,9 @@ pub enum Chiede {
     Chiudi,
 }
 
+/// Una scheda dell'app scelta dal «+N» del titolo: `App::menu` la riceve come `SUE` più il suo numero (`App::schede`).
+pub const SUE: u16 = 60_000;
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -976,6 +991,13 @@ pub trait App {
     /// Le voci della riga ridisegnate in `r` (app a comandi; con `has_toolbar` il sistema chiama
     /// `toolbar`).
     fn draw_riga(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// Le schede che l'app avrebbe in un titolo suo (i programmi Windows): i nomi, e quale è davanti. Il sistema le mostra
+    /// nel titolo come le sue, a destra.
+    fn schede(&self) -> Option<(Vec<String>, usize)> {
+        None
+    }
+    /// La persona ha premuto la scheda `k`, o ci ha fatto un clic `destro`.
+    fn scheda(&mut self, _cx: &mut Ctx, _k: usize, _destro: bool) {}
     /// La riga è salita nell'intestazione (`su`) o è al suo posto; salita, le voci stanno `dx` punti
     /// più a destra: i menu che ne scendono le seguono.
     fn riga_su(&mut self, _su: bool, _dx: i32) {}

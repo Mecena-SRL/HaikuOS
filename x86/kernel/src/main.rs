@@ -112,7 +112,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
+/// Righe del T2 ed errori delle schede video sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};
@@ -403,6 +403,11 @@ pub extern "C" fn kmain() -> ! {
             console::puts(&to.map_or(alloc::string::String::from("\n"), |(_, n)| alloc::format!("; processore {p} guasto, riprende sul core {n}\n")));
         }
         Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
+        None => {}
+    }
+    match user::ready().then(user::fili_selftest) {
+        Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
         None => {}
     }
     let cpu_mhz = boot.cpu_mhz;

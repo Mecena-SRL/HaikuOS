@@ -12,6 +12,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod acl;
 pub mod argon2;
 pub mod blake3;
 pub mod btree;
@@ -27,6 +28,7 @@ pub mod par;
 pub mod ptr;
 pub mod rs;
 pub mod send;
+pub mod simd;
 
 pub use dev::{BlockDevice, MemDev, Shared, BS};
 pub use fs::*;
@@ -39,6 +41,8 @@ pub enum Error {
     /// Impronta o struttura non valida e nessuna copia sana.
     Corrupt,
     NoSpace,
+    /// Il volume ha raggiunto il suo limite (`Pool::set_limits`).
+    Quota,
     NotFound,
     Exists,
     NotDir,
@@ -50,6 +54,8 @@ pub enum Error {
     /// Chiave o passphrase errata, o blocco cifrato falsificato.
     BadKey,
     ReadOnly,
+    /// Una regola di accesso ([`acl`]) lo vieta.
+    Denied,
     /// Operazione impedita da dipendenze (cloni, snapshot).
     Busy,
     Invalid,

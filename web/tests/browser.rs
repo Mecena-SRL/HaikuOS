@@ -419,3 +419,57 @@ fn video_webm_parte_col_clic_e_avanza() {
     assert!(b.play(300));
     assert!(shown(&b) != first);
 }
+
+/// Lasciando la pagina i suoi video si chiudono; tornando si riaprono, scaricati di nuovo, al punto in cui erano.
+#[test]
+fn i_video_della_pagina_lasciata_si_chiudono() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "video.test");
+    let src = "https://video.test/v.webm";
+    assert!(b.videos.iter().all(|v| v.1.resting()), "aperti ma fermi: il decoder riposa");
+    assert!(b.toggle_video(src) && b.play(300));
+    let shown = |b: &Browser| b.tab().current().unwrap().images.find(src).unwrap().1.clone();
+    let (at, last) = (b.videos.iter().map(|v| v.1.pos).max().unwrap(), shown(&b));
+    // Un'ancora non cambia pagina: il video va avanti.
+    go(&mut b, &mut c, "https://video.test/#giu");
+    assert!(b.videos.len() == 2 && b.play(100));
+    b.back(&M);
+    assert!(b.videos.len() == 2 && !b.videos_left());
+
+    go(&mut b, &mut c, "sicuro.test");
+    assert!(b.videos.is_empty() && !b.videos_left());
+    b.back(&M);
+    assert!(b.videos.is_empty() && b.videos_left());
+    assert!(shown(&b) == last, "resta l'ultimo fotogramma visto");
+    b.wake_videos(&mut c, &M);
+    assert!(!b.videos_left() && b.videos.iter().any(|v| v.1.pos == at + 100 && !v.1.playing));
+    assert!(b.toggle_video(src) && (0..50).any(|_| b.play(1)));
+    assert!(b.videos.iter().any(|v| v.1.pos == at + 101), "riparte da dov'era");
+
+    // Anche da un'altra scheda.
+    b.new_tab();
+    assert!(b.videos.is_empty());
+    b.select_tab(0);
+    assert!(b.videos_left());
+    b.close_tab(0);
+    assert!(!b.videos_left());
+}
+
+/// Il decoder spento e riacceso torna allo stesso fotogramma.
+#[test]
+fn un_video_che_riposa_riprende_dallo_stesso_punto() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "video.test");
+    let src = "https://video.test/v.webm";
+    assert!(b.toggle_video(src) && b.play(500));
+    let shown = |b: &Browser| b.tab().current().unwrap().images.find(src).unwrap().1.clone();
+    (0..20).for_each(|_| drop(b.play(1)));
+    let before = shown(&b);
+    b.rest_videos();
+    assert!(b.videos.iter().all(|v| v.1.resting()) && b.suona().is_none());
+    (0..20).for_each(|_| drop(b.play(0)));
+    assert!(b.videos.iter().any(|v| !v.1.resting()));
+    assert!(shown(&b) == before);
+}

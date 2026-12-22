@@ -238,6 +238,8 @@ pub struct Browser {
     pub state: MatchState,
     /// Video delle pagine aperte: URL della pagina e lettore.
     pub videos: Vec<(String, crate::video::Player)>,
+    /// Video chiusi lasciando la pagina: pagina, URL del video e punto a cui erano (i più vecchi prima).
+    left: Vec<(String, String, u32)>,
     /// Ms dall'ultimo layout, come li ha disegnati la finestra: da qui partono le transizioni.
     pub clock: f32,
     /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
@@ -290,6 +292,14 @@ fn is_download(resp: &Response) -> bool {
     (200..300).contains(&resp.status) && (attach || !(ct.starts_with("text/") || ct.starts_with("application/xhtml")))
 }
 
+/// Cookie e cache normali, messi da parte mentre la rete lavora per una scheda privata.
+type Shared = (Option<crate::net::CookieJar>, Option<crate::net::HttpCache>);
+
+/// L'URL della pagina senza frammento: andare a un'ancora non cambia pagina.
+fn page_of(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
 impl Browser {
     pub fn new(viewport: (f32, f32)) -> Self {
         Self {
@@ -301,6 +311,7 @@ impl Browser {
             search_template: None,
             state: MatchState::default(),
             videos: Vec::new(),
+            left: Vec::new(),
             clock: 0.0,
             blocker: Some(crate::adblock::Blocker::with_defaults()),
             scripts: true,
@@ -394,6 +405,7 @@ impl Browser {
     pub fn new_tab(&mut self) -> usize {
         self.tabs.push(Tab::new());
         self.active = self.tabs.len() - 1;
+        self.leave_videos(None);
         self.active
     }
 
@@ -419,6 +431,9 @@ impl Browser {
         if self.active >= self.tabs.len() || self.active > i {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
+        self.leave_videos(None);
+        let tabs = &self.tabs;
+        self.left.retain(|l| tabs.iter().any(|t| t.entries.iter().any(|e| page_of(&e.url) == l.0)));
     }
 
     /// Addormenta le schede: via pagina disposta, interprete e immagini (restano indirizzo, titolo
@@ -428,6 +443,9 @@ impl Browser {
         for t in self.tabs.iter_mut().filter(|t| t.page.is_some()) {
             (t.page, t.js, t.focus, any) = (None, None, None, true);
             t.entries.iter_mut().for_each(|e| e.images = ImageCache::default());
+        }
+        if any {
+            self.videos.clear();
         }
         any
     }
@@ -441,6 +459,7 @@ impl Browser {
     pub fn select_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
             self.active = i;
+            self.leave_videos(None);
         }
     }
 
@@ -495,6 +514,22 @@ impl Browser {
         self.load(client, measure, crate::http::Request::get(url))
     }
 
+    /// Percorso e riservatezza della scheda: cookie e cache privati si scambiano per la durata della richiesta.
+    fn enter_private<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Shared> {
+        client.route = self.tab().route;
+        self.tab().private.then(|| {
+            let jar = self.private_cookies.take().unwrap_or_else(crate::net::CookieJar::new);
+            (client.cookies.replace(jar), client.cache.take())
+        })
+    }
+
+    fn exit_private<C: Connector>(&mut self, client: &mut Client<C>, saved: Option<Shared>) {
+        if let Some((cookies, cache)) = saved {
+            self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+            client.cache = cache;
+        }
+    }
+
     /// Carica una richiesta (GET o l'invio di un modulo) nella scheda attiva.
     pub fn load<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, req: crate::http::Request) {
         let url = req.url.clone();
@@ -518,15 +553,7 @@ impl Browser {
                 }
             }
         }
-        // Percorso e riservatezza della scheda: cookie e cache privati si scambiano per la durata della richiesta.
-        client.route = self.tab().route;
-        let private = self.tab().private;
-        let saved = if private {
-            let jar = self.private_cookies.take().unwrap_or_else(crate::net::CookieJar::new);
-            Some((core::mem::replace(&mut client.cookies, Some(jar)), client.cache.take()))
-        } else {
-            None
-        };
+        let saved = self.enter_private(client);
         let sw = self.sw_of(&url.origin());
         let sent = match sw.as_ref().and_then(|s| crate::sw::respond(client, s, &req.url, &req.method)) {
             Some(r) => Ok(r),
@@ -536,10 +563,7 @@ impl Browser {
             Ok(resp) if is_download(&resp) => {
                 let ctype = String::from(resp.content_type().unwrap_or(""));
                 self.downloads.push(Download { url: resp.url.to_string(), name: download_name(&resp), ctype, body: resp.body });
-                if let Some((cookies, cache)) = saved {
-                    self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
-                    client.cache = cache;
-                }
+                self.exit_private(client, saved);
                 return;
             }
             Ok(resp) => self.entry_from_response(client, resp, measure),
@@ -587,10 +611,7 @@ impl Browser {
         if web {
             self.fetch_needed(client, measure);
         }
-        if let Some((cookies, cache)) = saved {
-            self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
-            client.cache = cache;
-        }
+        self.exit_private(client, saved);
         self.scroll_to_fragment();
     }
 
@@ -722,6 +743,8 @@ impl Browser {
             }
         }
         self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images, measure);
+        // Prima di scaricarne altri si liberano i filmati della pagina che si lascia.
+        self.leave_videos(Some(&resp.url.to_string()));
         self.fetch_videos(client, sw.as_ref(), security, &page_host, &doc, &resp.url, &mut images);
         Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
@@ -760,7 +783,9 @@ impl Browser {
     /// con chiave l'URL del video; i lettori restano in `videos` per la riproduzione.
     #[allow(clippy::too_many_arguments)]
     fn fetch_videos<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, doc: &crate::dom::Document, base: &Url, images: &mut ImageCache) {
-        self.videos.retain(|v| v.0 != base.to_string());
+        let here = String::from(page_of(&base.to_string()));
+        self.videos.retain(|v| v.0 != here);
+        self.left.retain(|l| l.0 != here);
         for n in doc.find_all("video").into_iter().take(MAX_VIDEOS) {
             let Some(e) = doc.element(n) else { continue };
             let Some(link) = crate::video_src(doc, n).and_then(|s| base.join(s.trim()).ok()) else { continue };
@@ -770,7 +795,14 @@ impl Browser {
             }
             let poster = e.attr("poster").and_then(|p| base.join(p.trim()).ok()).filter(ok);
             let poster = poster.and_then(|p| get_sw(client, sw, &p).ok()).filter(|r| (200..300).contains(&r.status)).and_then(|r| crate::image::decode(&r.body));
-            let Ok(r) = get_sw(client, sw, &link) else { continue };
+            // Senza memoria per un altro video resta la locandina: meglio che fermare il sistema.
+            let r = if crate::video::roomy() { get_sw(client, sw, &link).ok() } else { None };
+            let Some(r) = r else {
+                if let Some(p) = poster {
+                    images.insert(link.to_string(), p);
+                }
+                continue;
+            };
             if !(200..300).contains(&r.status) || r.body.len() > MAX_VIDEO_BYTES {
                 if let Some(p) = poster {
                     images.insert(link.to_string(), p);
@@ -791,7 +823,7 @@ impl Browser {
                         (_, Some(f)) => images.insert(link.to_string(), f.clone()),
                         _ => {}
                     }
-                    self.videos.push((base.to_string(), p));
+                    self.videos.push((here.clone(), p));
                 }
                 None => {
                     if let Some(p) = poster {
@@ -802,9 +834,66 @@ impl Browser {
         }
     }
 
+    /// Chiude i video delle pagine che non si vedono (`going`: la pagina che arriva, se non è ancora nella scheda): un
+    /// lettore tiene il file e i fotogrammi del decoder, e a tenerli per ogni pagina visitata la memoria finisce.
+    fn leave_videos(&mut self, going: Option<&str>) {
+        /// Pagine lasciate di cui resta anche l'ultimo fotogramma, finché non si riaprono.
+        const SHOTS: usize = 6;
+        const LEFT: usize = 100;
+        let here = String::from(page_of(going.or(self.tab().current().map(|e| e.url.as_str())).unwrap_or("")));
+        let gone: Vec<_> = self.videos.extract_if(.., |v| v.0 != here).map(|(page, p)| (page, p.src, p.pos)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.left.retain(|l| gone.iter().all(|g| g.0 != l.0));
+        self.left.extend(gone);
+        self.left.drain(..self.left.len().saturating_sub(LEFT));
+        let shots = if crate::video::crowded() { 0 } else { SHOTS };
+        for (page, src, _) in self.left.iter().rev().skip(shots) {
+            self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter(|e| page_of(&e.url) == page).for_each(|e| e.images.remove(src));
+        }
+    }
+
+    /// La pagina davanti aveva dei video, chiusi quando la si è lasciata: li riapre `wake_videos`.
+    pub fn videos_left(&self) -> bool {
+        self.tab().current().is_some_and(|e| self.left.iter().any(|l| l.0 == page_of(&e.url)))
+    }
+
+    /// Riapre, scaricandoli di nuovo, i video della pagina davanti, al punto in cui erano.
+    pub fn wake_videos<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) {
+        let Some(e) = self.tab().current() else { return };
+        let here = String::from(page_of(&e.url));
+        let (base, security, mut images, doc) = (Url::parse(&e.url), e.security, e.images.clone(), crate::html::parse(&e.source));
+        let mut at: Vec<_> = self.left.extract_if(.., |l| l.0 == here).collect();
+        let Ok(base) = base else { return };
+        let saved = self.enter_private(client);
+        let sw = self.sw_of(&base.origin());
+        self.fetch_videos(client, sw.as_ref(), security, &base.host_str(), &doc, &base, &mut images);
+        self.exit_private(client, saved);
+        for (_, p) in self.videos.iter_mut().filter(|v| v.0 == here) {
+            // Nell'ordine della pagina: lo stesso file può esserci due volte.
+            p.pos = at.iter().position(|l| l.1 == p.src).map_or(0, |i| at.remove(i).2);
+        }
+        let t = self.tab_mut();
+        t.entries[t.index].images = images;
+        self.relayout(measure);
+    }
+
+    /// La finestra non si vede: i decoder si spengono e, se i file aperti sono troppi, si lasciano anche quelli.
+    pub fn rest_videos(&mut self) {
+        if crate::video::crowded() {
+            self.leave_videos(Some(""));
+        }
+        self.videos.iter_mut().for_each(|v| v.1.rest());
+    }
+
     /// Fa avanzare di `dt` ms i video della pagina davanti; `true` se c'è un fotogramma nuovo.
     pub fn play(&mut self, dt: u32) -> bool {
-        let Some(url) = self.tab().current().map(|e| e.url.clone()) else { return false };
+        let Some(url) = self.tab().current().map(|e| String::from(page_of(&e.url))) else { return false };
+        // Se uno che deve andare aspetta la memoria, la cedono quelli in pausa.
+        if self.videos.iter().any(|(_, p)| p.playing && p.resting()) {
+            self.videos.iter_mut().filter(|v| !v.1.playing).for_each(|v| v.1.rest());
+        }
         let mut changed = false;
         let tab = &mut self.tabs[self.active];
         let e = &mut tab.entries[tab.index];
@@ -819,7 +908,7 @@ impl Browser {
 
     /// Avvia o ferma il video `src` della pagina davanti.
     pub fn toggle_video(&mut self, src: &str) -> bool {
-        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
+        let url = self.tab().current().map(|e| String::from(page_of(&e.url))).unwrap_or_default();
         let Some(p) = self.videos.iter_mut().find(|v| v.0 == url && v.1.src == src) else { return false };
         p.1.playing = !p.1.playing;
         p.1.sound |= p.1.playing;
@@ -828,8 +917,8 @@ impl Browser {
 
     /// Il video che si sente nella pagina davanti: il primo col suono, gli altri restano muti.
     pub fn suona(&mut self) -> Option<&mut crate::video::Player> {
-        let url = self.tab().current().map(|e| e.url.clone())?;
-        self.videos.iter_mut().find(|v| v.0 == url && v.1.playing && v.1.sound && v.1.audio.is_some()).map(|v| &mut v.1)
+        let url = self.tab().current().map(|e| String::from(page_of(&e.url)))?;
+        self.videos.iter_mut().find(|v| v.0 == url && v.1.playing && !v.1.resting() && v.1.sound && v.1.audio.is_some()).map(|v| &mut v.1)
     }
 
     /// Caratteri e immagini di sfondo, che si conoscono solo dopo il layout: scaricati, si rifà.
@@ -915,6 +1004,7 @@ impl Browser {
 
     /// Ricalcola il layout della scheda attiva (dopo navigazione o ridimensionamento).
     pub fn relayout(&mut self, measure: &dyn TextMeasure) {
+        self.leave_videos(None);
         let vp = self.viewport;
         let state = self.state.clone();
         let tab = &mut self.tabs[self.active];

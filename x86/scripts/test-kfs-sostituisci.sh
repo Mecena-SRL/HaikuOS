@@ -5,6 +5,7 @@
 # acceso: il pool va avanti, avvisa, e si sostituisce senza riavviare; con un disco di scorta non serve fare
 # niente, e un disco che manca si può togliere senza metterne uno nuovo; un
 # volume cambia protezione in sottofondo, anche se a metà ci si spegne. Richiede build/haikuos.img.
+# HAIKU_CPU=max prova le vie veloci con AVX2 (la CPU predefinita di QEMU non lo ha).
 # Schermate: build/sost-*.png (servono Pillow per il PNG).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,7 +22,7 @@ controllati() { for _ in $(seq 30); do grep -aqF "metadati controllati" "$1" && 
 boot() { # $1 = registro, poi i dischi
   local log=$1; shift
   rm -f "$log" $sock
-  timeout 300 qemu-system-x86_64 -snapshot -drive file=build/sost-ide.img,format=raw,if=ide,index=0,media=disk \
+  timeout 300 qemu-system-x86_64 -cpu "${HAIKU_CPU:-qemu64}" -snapshot -drive file=build/sost-ide.img,format=raw,if=ide,index=0,media=disk \
     -device ahci,id=ahci0 "$@" -m 512M -display none -no-reboot -serial file:"$log" \
     -qmp unix:$sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 >build/sost-qemu.txt 2>&1 &
   pid=$!
@@ -180,9 +181,12 @@ check build/sost13.log "recuperati dal disco vecchio"
 absent build/sost13.log "[PANIC]"
 echo "--- avvio 14: senza il disco vecchio non manca niente ---"
 boot build/sost14.log "${tre[@]:0:2}" "${tre[@]:6}"
-passi click=285,325 click=905,197 sleep=5 shot=23
+# Poi in fondo alla pagina: «Limite e spazio garantito» del volume Sistema, una taglia, «Cambia».
+passi click=285,325 click=905,197 sleep=5 shot=23 key=end shot=24 click=490,547 shot=25 key=right key=ret sleep=1 shot=26
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost14.log "(150 MB) montato, avvio n. 2"
 check build/sost14.log " 0 riparati, 0 persi"
+check build/sost14.log "[ok] Kintsugi: volume Sistema: limite 0 MB, garantiti 1 MB"
+absent build/sost14.log "[PANIC]"
 absent build/sost14.log "manca il disco"
 exit $fail

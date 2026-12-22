@@ -13,8 +13,13 @@ boot() { # $1 = nome, poi gli argomenti di QEMU
   local name=$1 log=build/cpu-$1.log
   shift
   rm -f "$log"
-  timeout 25 qemu-system-x86_64 "$@" -drive file=build/haikuos.img,format=raw,if=ide,snapshot=on \
-    -display none -device VGA,vgamem_mb=64 -no-reboot -serial file:"$log" >/dev/null 2>&1
+  timeout 90 qemu-system-x86_64 "$@" -drive file=build/haikuos.img,format=raw,if=ide,snapshot=on \
+    -display none -device VGA,vgamem_mb=64 -no-reboot -serial file:"$log" >/dev/null 2>&1 &
+  local pid=$!
+  # Il primo fotogramma arriva dopo tutte le prove d'avvio.
+  while kill -0 "$pid" 2>/dev/null && ! grep -qsF "[desk] fotogramma" "$log"; do sleep 0.5; done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
   echo "--- $name ---"
   grep -F "[cpu]" "$log"
 }
@@ -23,7 +28,7 @@ check() { # $1 = nome, $2 = riga attesa (regex estesa)
   if grep -qE "$2" "build/cpu-$1.log"; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi
 }
 
-common() { # $1 = nome: righe che ogni avvio deve avere
+common() { # $1 = nome, $2 = thread minimi al lavoro (2): righe che ogni avvio deve avere
   check "$1" "\[cpu\] ok: [0-9]+ lavori pesanti su [0-9]+ pacchett[oi], calcolati sui core scelti"
   check "$1" "\[cpu\] ok: monolite informato, [0-9]+ thread in uso"
   check "$1" "\[cpu\] ok: lavori chiusi, risorse libere"
@@ -37,6 +42,7 @@ common() { # $1 = nome: righe che ogni avvio deve avere
   else
     check "$1" "ok: app isolata della scrivania sul core [0-9], ferma lascia il core"
   fi
+  check "$1" "\[cpu\] ok: thread chiesti da un'app: [${2:-2}-4] hanno lavorato, .*chiusi con lei"
   if grep -qF "[cpu] ERRORE" "build/cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
 }
 
@@ -92,4 +98,13 @@ check base1 "\[cpu\] 1 pacchetto, 4 CPU logiche, 4 core fisici, nodi NUMA 1"
 check base1 "\[cpu\] scheduler delle app: 3 core per le app"
 check base1 "organizzatore, 4 thread in corso \([0-9]+ spostamenti, [1-9][0-9]* turni\)" # 4 thread, 3 core
 common base1
+
+# 6. Un core solo: sistema e app a turno, e nessuna prova d'avvio si lamenta.
+boot uno -cpu qemu64 -smp 1 -m 512M
+check uno "\[cpu\] 1 pacchetto, 1 CPU logiche, 1 core fisici, nodi NUMA 1"
+check uno "\[cpu\] scheduler delle app: 1 core per le app"
+check uno "\[ok\] app da file ELF"
+check uno "\[ok\] superficie di pixel"
+common uno 1
+if grep -aE "ERRORE|PANIC" build/cpu-uno.log; then echo "FALLITO uno: errori all'avvio"; fail=1; fi
 exit $fail

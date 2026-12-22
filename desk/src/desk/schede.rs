@@ -106,13 +106,12 @@ impl Desk {
     }
 
     /// Le schede nel titolo, al posto del nome: una capsula che finisce a `end`, ognuna larga al più `per`.
-    /// Dà dove comincia; `piu` = quante restano fuori (console).
-    pub(super) fn paint_nel_titolo(&mut self, p: &mut Painter, i: usize, tabs: &[usize], end: i32, per: i32, piu: usize, focus: bool, hits: &mut Vec<(Rect, Head)>) -> i32 {
+    /// `voci`: nome, se è davanti, cosa fa il clic. Dà dove comincia; `piu` = quante restano fuori, e il loro clic.
+    pub(super) fn paint_nel_titolo(&mut self, p: &mut Painter, i: usize, voci: Vec<(String, bool, Head)>, end: i32, per: i32, piu: (usize, Head), focus: bool, hits: &mut Vec<(Rect, Head)>) -> i32 {
         let (th, f) = (self.head_theme(i), self.wins[i].frame);
         let (ts, h) = (crate::stile::corpo(&th), th.head_h * 6 / 10 + 6);
-        let nomi: Vec<String> = tabs.iter().map(|&t| self.wins[t].app.title(&self.fs)).collect();
-        let w: Vec<i32> = nomi.iter().map(|t| p.text_w_ex(ts, t, Face::Ui, Weight::Bold).min(per) + 24).collect();
-        let piu = if piu > 0 { format!("+{piu}") } else { String::new() };
+        let w: Vec<i32> = voci.iter().map(|t| p.text_w_ex(ts, &t.0, Face::Ui, Weight::Bold).min(per) + 24).collect();
+        let (piu, altre) = (if piu.0 > 0 { format!("+{}", piu.0) } else { String::new() }, piu.1);
         let pw = if piu.is_empty() { 0 } else { p.text_w(th.fs_small, &piu) + 18 };
         let r = Rect::new(end - w.iter().sum::<i32>() - pw - 4, f.y + (th.head_h - h) / 2, w.iter().sum::<i32>() + pw + 4, h);
         p.rrect(r, h / 2, ui::incavo(&th));
@@ -123,13 +122,13 @@ impl Desk {
                 p.rrect(q, q.h / 2, th.hover);
             }
             p.text_center(q, th.fs_small, &piu, th.text2, Weight::Regular);
-            hits.push((q, Head::More));
+            hits.push((q, altre));
             x += pw;
         }
-        for ((&t, nome), &w) in tabs.iter().zip(&nomi).zip(&w) {
+        for ((nome, qui, clic), w) in voci.into_iter().zip(w) {
             let q = Rect::new(x, r.y + 2, w, h - 4);
-            self.pillola_scheda(p, q, nome, 0, t == i, focus, &th);
-            hits.push((q, if t == i { Head::Glyph } else { Head::Tab(self.wins[t].id) }));
+            self.pillola_scheda(p, q, &nome, 0, qui, focus, &th);
+            hits.push((q, clic));
             x += w;
         }
         r.x

@@ -13,7 +13,7 @@ Ogni app crede di girare da sola su una macchina sua. Quella macchina è la sua 
 - Quando le serve potenza, **chiede** una quota totale. Il monolite concede tutto o una parte.
 - Non supera mai il **tetto** del manifest, anche con la macchina libera.
 - Quando è in attesa, il monolite si riprende la parte non fissa.
-- Il sistema tiene sempre libera una **riserva** (5-10% di CPU, GPU, RAM, VRAM; almeno 1 thread). Nessuna app può prenderla.
+- Il sistema tiene sempre libera una **riserva** (5-10% di CPU, GPU, RAM, VRAM; almeno 1 thread). Nessuna app può prenderla. Con un core solo la riserva di CPU è zero: sistema e app fanno a turno.
 - Una quota **fissa** (`pin`) resta all'app anche se vuota, pronta all'uso.
 
 Esempio: un gioco parte con 1 thread e 5% di GPU, chiede 4 thread e 40% di GPU, li ottiene se ci sono, torna a 1 thread in pausa.
@@ -64,6 +64,8 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 | `0x82` | `Denied` | motivo: `0` app sconosciuta, `1` messaggio non valido, `2` quota negata, `3` permesso mancante |
 | `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
 | `0x84` | `Data` | lettura riuscita: `n` u16 byte copiati dal monolite nella pagina dati dell'app, dall'inizio (4096 byte) |
+
+Oltre ai messaggi (numero di chiamata 0) ci sono la fine di un thread (1) e, su x86-64 per le app dell'organizzatore, un thread nuovo (2): argomento l'indirizzo nel codice dell'app, esito il numero del thread (da 1) o errore; il thread lo riceve come primo argomento. Vedi `docs/cpu-microkernel.md`, «Più thread per app», e `apps/thread.rs`.
 
 `Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
 

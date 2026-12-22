@@ -4,7 +4,7 @@ use super::super::{dsp::*, math::*};
 use super::{follow, num, pick, pitch::Pitch, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 
-pub(super) static INFO: Info = Info {
+pub static INFO: Info = Info {
     id: "intonazione",
     name: "Intonazione",
     family: Family::Voice,
@@ -101,7 +101,7 @@ impl Tune {
         let [low, high] = VOICES[v[9] as usize];
         let (n, len, at, rate) = (self.find.len(), self.slow.len(), self.si, self.rate / 4.0);
         let slow = &self.slow;
-        let got = self.find.find(|i| slow[(at + len - n + i) % len], rate / high, rate / low).filter(|g| g.1 > if self.wave.is_some() { 0.75 } else { 0.86 });
+        let got = self.find.find(|i| slow[(at + len - n + i) % len], rate / high, rate / low).filter(|g| g.1 > if self.wave.is_some() { 0.6 } else { 0.8 });
         let Some((t, _)) = got else {
             // Una consonante corta non ferma la nota: si lascia andare dopo due sguardi a vuoto.
             self.lost += 1;
@@ -205,6 +205,9 @@ impl Tune {
             let (left, right) = ((m - a) as f32, (b - m) as f32);
             let speed = speed(self.ratio);
             let (left, right) = (left.min(edge * speed), right.min(edge * speed));
+            // Verso l'acuto i pezzi si stringono: due colpi di voce nello stesso pezzo si cancellerebbero a vicenda.
+            let step = right;
+            let (left, right) = if self.v[8] > 0.5 { (left, right) } else { (left / self.ratio.max(1.0), right / self.ratio.max(1.0)) };
             let (lo, hi) = (-(left / speed) as i64 - 1, (right / speed) as i64 + 1);
             let base = floor64(self.next);
             let part = (self.next - base as f64) as f32;
@@ -226,7 +229,7 @@ impl Tune {
                 o[2] += w;
             }
             if self.wave.is_some() || self.ratio != 1.0 {
-                self.next += (right / self.ratio) as f64;
+                self.next += (step / self.ratio) as f64;
             } else {
                 // Senza nota si torna in riga: ogni taglio al suo posto, e il suono è quello di prima.
                 self.next = (b + self.late) as f64;

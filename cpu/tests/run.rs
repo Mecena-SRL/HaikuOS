@@ -358,3 +358,32 @@ fn chi_aspetta_riparte_su_un_altro_processore() {
     pc.run(RESTART_MS + 20);
     assert_eq!(pc.work(3, 0), 2);
 }
+
+#[test]
+fn thread_aggiunti_mentre_l_app_gira() {
+    let mut pc = Pc::new(&machine(2, 2, 1));
+    assert!(pc.org.add(1, 1, 0), "app che non c'è: richiesta chiusa");
+    pc.launch(1, 1);
+    pc.run(5);
+    for t in 1..4 {
+        assert!(pc.org.add(1, t, pc.now));
+    }
+    pc.run(10);
+    assert_eq!((pc.org.running(), pc.org.live(1)), (4, 4));
+    assert!(!pc.org.add(1, 2, pc.now), "il posto è occupato");
+    // Finisce e riparte lo stesso numero; l'app è finita solo quando lo sono tutti.
+    pc.end(1, 2);
+    pc.run(5);
+    assert_eq!(pc.org.live(1), 3);
+    pc.hw.limit.clear();
+    assert!(pc.org.add(1, 2, pc.now));
+    pc.run(5);
+    assert_eq!(pc.org.live(1), 4);
+    (0..3).for_each(|t| pc.end(1, t));
+    pc.run(5);
+    assert_eq!(pc.org.collect(1), None);
+    pc.end(1, 3);
+    pc.run(5);
+    assert_eq!(pc.org.collect(1).unwrap()[..4], [Some(7); 4]);
+    assert_eq!(pc.fed.summary().tasks, 0);
+}

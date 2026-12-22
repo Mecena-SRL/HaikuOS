@@ -4,7 +4,7 @@
 //! misure, e il suono diretto tenuto in pari col ritardo del cuore. Mentre suona non si alloca: succede
 //! solo alla costruzione e quando un valore nuovo chiede un ritardo più lungo.
 //! Disegno e comandi: docs/studio/diapason-censimento.md, «Gli effetti di sistema».
-use super::dsp::{kweight, Biquad, Coefs, Filter};
+use super::dsp::{kweight, Biquad, Coefs, Effect, Filter};
 use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
@@ -29,9 +29,10 @@ mod tune;
 mod width;
 pub use gate::learn as gate_learn;
 pub use measure::Measures;
+pub use {clean::INFO as CLEANING, deess::INFO as ESSES, transient::INFO as TRANSIENTS, tune::INFO as TUNING};
 
 /// Un comando: `pick` sono le parole fra cui si sceglie, se il valore è una scelta (0, 1, 2…).
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub id: &'static str,
     pub name: &'static str,
@@ -198,6 +199,8 @@ pub struct Fx {
     /// «A volume pari»: Prima si sente forte quanto Dopo, se no vince il più forte.
     pub even: bool,
     pub meter: Meter,
+    /// Il tempo del brano, quando a chiamare è un mixer (`Effect`).
+    pub now: Time,
     /// I colpi sentiti nell'ultima chiamata (istante, forza), per farne note.
     pub hits: Vec<(usize, f32)>,
     values: Vec<f32>,
@@ -215,7 +218,7 @@ impl Fx {
         let mut core = (info.make)(rate);
         core.set(&values);
         let dry = Late::new(core.delay());
-        Fx { info, on: true, mix: info.mix, hear: Hear::After, even: true, meter: Meter::default(), hits: Vec::with_capacity(16), values, core, dry, w: weights(info, info.mix), step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
+        Fx { info, on: true, mix: info.mix, hear: Hear::After, even: true, meter: Meter::default(), now: Time::default(), hits: Vec::with_capacity(16), values, core, dry, w: weights(info, info.mix), step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
     }
 
     pub fn values(&self) -> &[f32] {
@@ -315,24 +318,58 @@ impl Fx {
     }
 }
 
+/// Un effetto pronto per la catena di un mixer, coi valori per nome.
+pub fn ready(id: &str, rate: f32, bpm: f32, mix: f32, set: &[(&str, f32)]) -> Fx {
+    let info = find(id).unwrap_or(EFFECTS[0]);
+    let mut f = Fx::new(info, rate);
+    let all: Vec<(usize, f32)> = set.iter().filter_map(|(k, v)| Some((info.index(k)?, *v))).collect();
+    debug_assert!(info.id == id && all.len() == set.len(), "{id}: un nome non c'è");
+    f.load(&all);
+    (f.mix, f.w, f.even, f.now.bpm) = (mix, weights(info, mix), false, bpm);
+    f
+}
+
+impl Effect for Fx {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let t = self.now;
+        Fx::process(self, l, r, None, t);
+    }
+    fn reset(&mut self) {
+        Fx::reset(self);
+    }
+    fn delay(&self) -> usize {
+        Fx::delay(self)
+    }
+    fn at(&mut self, frame: u64) {
+        self.now.beat = frame as f64 / self.loud[0].rate as f64 * self.now.bpm as f64 / 60.0;
+        self.now.rolling = true;
+    }
+}
+
 /// Quanto effetto e quanto suono diretto per una manopola sola.
 fn weights(info: &Info, mix: f32) -> [f32; 2] {
     let m = mix.clamp(0.0, 1.0);
     if info.adds { [(2.0 * m).min(1.0), (2.0 - 2.0 * m).min(1.0)] } else { [m, 1.0 - m] }
 }
 
-/// Un ritardo stereo di lunghezza fissa.
-struct Late {
+/// Un ritardo stereo di lunghezza fissa, anche per mettere in pari tracce i cui effetti arrivano tardi.
+#[derive(Default)]
+pub struct Late {
     b: Vec<[f32; 2]>,
     i: usize,
 }
 
 impl Late {
-    fn new(n: usize) -> Late {
+    pub fn new(n: usize) -> Late {
         Late { b: vec![[0.0; 2]; n], i: 0 }
     }
     fn len(&self) -> usize {
         self.b.len()
+    }
+    pub fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
+        if !self.b.is_empty() {
+            l.iter_mut().zip(r).for_each(|(l, r)| [*l, *r] = self.tick([*l, *r]));
+        }
     }
     #[inline]
     fn tick(&mut self, x: [f32; 2]) -> [f32; 2] {

@@ -158,6 +158,8 @@ pub enum Dialog {
     AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize>, spare: bool },
     /// Nuova protezione (indice in `Protection::ALL`) di un volume esistente.
     Protect { name: String, prot: usize },
+    /// Limite e spazio garantito di un volume, in byte (0: nessuno).
+    Limits { name: String, quota: u64, reserve: u64 },
     /// Conferma della rimozione del disco `n` dal pool.
     RemoveDev(usize),
     ConfirmApply,
@@ -224,6 +226,8 @@ pub enum Action {
     AddDisk,
     /// Apre la finestra per cambiare la protezione del volume scelto.
     Protect,
+    /// Apre la finestra del limite e dello spazio garantito del volume scelto.
+    Limits,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -340,6 +344,10 @@ impl App {
             }
             Action::AddDisk => self.add_disk(),
             Action::Protect => self.protect(),
+            Action::Limits => match self.pool.vols.get(self.vol) {
+                Some(v) => self.dialog = Dialog::Limits { name: v.name.clone(), quota: v.quota, reserve: v.reserve },
+                None => self.err("Scegli un volume del pool"),
+            },
             Action::Tool(t) => self.tool(t),
             _ => {}
         }
@@ -612,7 +620,7 @@ impl App {
                 match self.pool.check_new(&n, p) {
                     _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
-                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false, to: None });
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false, to: None, ..Default::default() });
                         self.vol = self.pool.vols.len() - 1;
                         let locked = if passphrase.is_some() { ", cifrato" } else { "" };
                         self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
@@ -666,6 +674,22 @@ impl App {
                 } else {
                     if self.pool.vols.iter().any(|v| v.name == *name && v.to.unwrap_or(v.protection) != p) {
                         self.pool_reqs.push(PoolReq::Protect { name: name.clone(), protection: p });
+                    }
+                    keep = false;
+                }
+            }
+            (Dialog::Limits { name, quota, reserve }, which @ (Action::NextFormat | Action::NextProtection)) => {
+                let prot = self.pool.vols.iter().find(|v| v.name == *name).map_or(Protection::None, |v| v.to.unwrap_or(v.protection));
+                let v = if which == Action::NextFormat { quota } else { reserve };
+                // La taglia dopo; dopo l'ultima si torna a «nessuno».
+                *v = self.pool.sizes(prot).into_iter().find(|s| *s > *v).unwrap_or(0);
+            }
+            (Dialog::Limits { name, quota, reserve }, Action::Ok) => {
+                if *quota > 0 && *reserve > *quota {
+                    self.err("Lo spazio garantito supera il limite");
+                } else {
+                    if self.pool.vols.iter().any(|v| v.name == *name && (v.quota, v.reserve) != (*quota, *reserve)) {
+                        self.pool_reqs.push(PoolReq::Limits { name: name.clone(), quota: *quota, reserve: *reserve });
                     }
                     keep = false;
                 }

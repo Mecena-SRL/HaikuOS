@@ -71,6 +71,8 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Barra di stato | **Riga in fondo** in tre zone: i tasti, l'**eco** del verbo appena usato dal menu («Grassetto · Ctrl+B», 3 s), lo stato dell'app. Su GBA e PSP i tasti si vedono sempre fuori dai giochi |
 | Aiuto | **«Che cos'è?»** (Maiusc+F1 o il verbo Info): si indica un elemento e il sistema lo spiega. Super tenuto mostra i tasti sopra i verbi visibili |
 | Ctrl+S | Il lavoro è già salvato da solo; Ctrl+S **sigilla** una versione (istantanea Kintsugi) |
+| Ctrl+Alt+M (Carta) | Un **commento** sulla scelta o sulla parola |
+| Ctrl+Maiusc+S | Le sue **versioni** sul filo del tempo: com'era, che cosa cambia, tornare lì (manuale-design.md, «Versioni sul filo del tempo») |
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
 | Doppio clic sul titolo | Ingrandisce |

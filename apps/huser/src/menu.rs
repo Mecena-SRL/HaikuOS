@@ -359,8 +359,8 @@ w! {
         let old = st(|s| s.wnds.get_mut(h).map_or(0, |w| if again != 0 { core::mem::take(&mut w.system) } else { w.system }));
         if again != 0 { DestroyMenu(old); bar(h); return 0; }
         if old != 0 || IsWindow(h) == 0 { return old; }
-        let v = [(0xF120, "Restore"), (0xF010, "Move"), (0xF000, "Size"), (0xF020, "Minimize"), (0xF030, "Maximize"), (0, ""), (0xF060, "Close\tAlt+F4")];
-        let v = v.iter().map(|&(id, t)| Item { id, kind: if id == 0 { SEPARATOR } else { 0 }, text: t.encode_utf16().collect(), ..Item::default() }).collect();
+        let t = if dlg::italian() { ["Ripristina", "Sposta", "Ridimensiona", "Riduci a icona", "Ingrandisci", "", "Chiudi\tAlt+F4"] } else { ["Restore", "Move", "Size", "Minimize", "Maximize", "", "Close\tAlt+F4"] };
+        let v = [0xF120, 0xF010, 0xF000, 0xF020, 0xF030, 0, 0xF060].into_iter().zip(t).map(|(id, t)| Item { id, kind: if id == 0 { SEPARATOR } else { 0 }, text: t.encode_utf16().collect(), ..Item::default() }).collect();
         st(|s| { let m = s.menus.add(Menu { v, ..Menu::default() }); if let Some(w) = s.wnds.get_mut(h) { w.system = m; } m })
     }
     fn TrackPopupMenu(m: usize, f: u32, x: i32, y: i32, _z: i32, h: Hwnd, _r: usize) -> i32 { track(m, f, x, y, h) }

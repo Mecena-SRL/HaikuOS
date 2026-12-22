@@ -91,7 +91,7 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | **igc** | I225, I226, I220-V, I221-V (2,5 GbE) | `nicdrv/src/igb.rs` (`init_igc`) | code condivise con igb (QEMU), avvio solo nei test host (2): hardware **da verificare** |
 | **r8125** | RTL8125, RTL8126, Killer E3000/E5000; non RTL8127 | `nicdrv/src/r8169.rs` (`multi`) | solo test host contro il modello: hardware **da verificare** |
 | **r8169** | RTL8169/8110, RTL8168/8111 (b-h), RTL810x | `nicdrv/src/r8169.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare** |
-| ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | QEMU con una chiavetta finta (`test-usb-radio.sh`): firmware, scansione, collegamento a una rete aperta, sospensione; chiavetta vera **da verificare**. I dati non passano ancora: la scheda non è nel registro della rete |
+| ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | QEMU con una chiavetta finta (`test-usb-radio.sh`): firmware, scansione, reti aperte, WPA2 e WPA3 coi dati nella rete unica, chiavi rinnovate, ritorno da soli se la rete cade. Solo 802.11b/g (al più 54 Mbit/s): niente 802.11n, ANI né risparmio energetico; chiavetta vera **da verificare** |
 
 Le schede USB stanno sui controller di `usbhid.rs` insieme a tastiera, mouse, webcam e audio, e si attaccano e staccano a macchina accesa. Il posto nella rete unica resta: chi riattacca la stessa la ritrova, le connessioni di prima si chiudono subito. Un adattatore col chip riconosciuto conta come **cavo** nelle preferenze per app; il resto (telefoni compresi) come USB, che «No modem» evita.
 
@@ -125,7 +125,7 @@ cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza
 cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
 x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
 x86/scripts/test-usb-rete.sh   # QEMU: schede USB insieme alla tastiera, attaccate e staccate a macchina accesa
-x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 e Bluetooth finti insieme a tastiera e hub
+x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth insieme a tastiera e hub
 x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
 ```
 

@@ -300,6 +300,11 @@ pub fn vram_kb() -> Option<u32> {
     Some((gpus().team.info().local >> 10) as u32).filter(|kb| *kb > 0)
 }
 
+/// Quanto calcola la scheda con questo nome nel catalogo, in miliardi di operazioni al secondo: 0 se non lo fa.
+pub fn speed(name: &str) -> u64 {
+    gpus().team.cards().find(|c| c.0.name.starts_with(name) && c.1.ops_us > 0 && c.2).map_or(0, |c| (c.1.ops_us / 1000).max(1))
+}
+
 /// C'è almeno una scheda dietro il contratto.
 pub fn ready() -> bool {
     gpus().team.cards().next().is_some()

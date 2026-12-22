@@ -200,11 +200,11 @@ Mixer, catena, misuratori.
 | Catena | Compressore, limite, sibilanti | tenere la voce sempre alla stessa forza | AudioSuite, AAX | Dynamics § | DaVinci: Dynamics | comune | Catena | tieni | A P |
 | Catena | Effetti sulla traccia, dal vivo | un effetto per tutta la traccia mentre suona | track effects (AAX), cinque posti | effetti nel Track Mixer, cinque posti | DaVinci: Fairlight FX | comune | Catena | tieni | P |
 | Catena | Effetti calcolati sul pezzo | l'effetto diventa un suono nuovo | AudioSuite | Render and Replace § | DaVinci: Bounce § | comune | Catena | unisci | P |
-| Voce e musica | Suono facile | dici se è voce, musica o ambiente e compaiono i comandi giusti | — | Essential Sound | iMovie: Enhance; Final Cut: Enhance Audio | solo Premiere | Voce e musica | tieni | S A P |
+| Voce e musica | Suono facile | dici se è voce, musica o ambiente e compaiono i comandi giusti | — | Essential Sound | iMovie: Enhance; Final Cut: Enhance Audio, con un segno verde o giallo | solo Premiere | Voce e musica | tieni | S A P |
 | Voce e musica | Voce pulita | via il vento e il rumore di fondo | — | Enhance Speech | Final Cut: Voice Isolation §; DaVinci: Voice Isolation | solo Premiere | Voce e musica | tieni | S A P |
 | Voce e musica | Due voci una sull'altra | separare chi parla insieme | — | Separate Crosstalk | DaVinci: Dialogue Separator § | solo Premiere | Voce e musica | fuori: più avanti, serve un motore che riconosce le voci | P |
-| Voce e musica | La musica fa spazio alla voce | si abbassa da sola quando qualcuno parla | Audio Ducking | Ducking | iMovie: Lower volume of other clips; DaVinci: Ducker § | comune | Voce e musica | tieni | S A P |
-| Voce e musica | Tutto alla stessa forza | voci registrate in giorni diversi, stesso volume | — | Loudness Match, Auto-match | Final Cut: Loudness § | solo Premiere | Voce e musica | tieni | s A P |
+| Voce e musica | La musica fa spazio alla voce | si abbassa da sola quando qualcuno parla | Audio Ducking, a righe | Ducking; dalla 27 i punti si rifanno | iMovie: Lower volume of other clips; DaVinci: Ducker, sulla traccia; Final Cut: a mano | comune | Voce e musica | tieni | S A P |
+| Voce e musica | Tutto alla stessa forza | voci registrate in giorni diversi, stesso volume | — | Loudness Match, Auto-match | Final Cut: Loudness; DaVinci: Dialogue Leveler | solo Premiere | Voce e musica | tieni | s A P |
 | Voce e musica | Musica a misura | la canzone si accorcia da sola fino alla fine del film | — | Remix | DaVinci: AI Music Editor § | solo Premiere | Voce e musica | fuori: più avanti, con Diapason | S A P |
 | Voce e musica | Che suono è | riconoscere da solo voce, musica, rumori | — | Auto tags | Final Cut: Audio analysis | solo Premiere | Voce e musica | unisci | s A P |
 | Voce e musica | Passare il suono a chi lo mixa | il montaggio audio si apre nel programma del suono, e torna | Pro Tools session | Edit in Audition § | DaVinci: Fairlight | comune | Scambio | tieni | A P |
@@ -241,7 +241,7 @@ Effetti, maschere, generatori, plugin.
 
 | Finestra | Funzione | A che serve | Avid | Premiere | Altri | Comune o speciale | Blocco nostro | Da noi | Modalità |
 |---|---|---|---|---|---|---|---|---|---|
-| Effetti | Libreria degli effetti | cercare, vedere in piccolo, trascinare | Effect Palette | Effects panel | Final Cut: Effects browser; DaVinci: Effects Library | comune | Effetti | tieni | S A P |
+| Effetti | Libreria degli effetti | cercare, vedere in piccolo, trascinare | Effect Palette, solo nomi | Effects panel, con figure | Final Cut: Effects browser, sul tuo fotogramma; DaVinci: Effects Library, passandoci sopra | comune | Effetti | tieni | S A P |
 | Effetti | Valori dell'effetto | i cursori di quello che hai scelto | Effect Editor | Effect Controls, Properties | Final Cut: Inspector; DaVinci: Inspector | comune | Aspetto | tieni | S A P |
 | Effetti | Valori che cambiano nel tempo | punti e curve | grafici dei fotogrammi chiave | fotogrammi chiave e curve | DaVinci: Keyframe Editor, Spline Editor | comune | Curve nel tempo | tieni | A P |
 | Effetti | Più effetti uno dentro l'altro | l'ordine conta, si sposta col dito | nesting | pila in Effect Controls | tutti | comune | Catena | tieni | A P |
@@ -263,7 +263,7 @@ Effetti, maschere, generatori, plugin.
 | Immagine | Comporre con molti livelli | un minimo di effetti visivi senza cambiare programma | 3D Warp § | Dynamic Link con After Effects § | DaVinci: Fusion; Final Cut: Motion | comune | Nodi | tieni | P |
 | Plugin | Plugin d'immagine | effetti fatti da altri | AVX | plugin di After Effects § | DaVinci: OpenFX | comune | Gestore dei plugin | tieni | A P |
 | Plugin | Plugin di suono | effetti e strumenti VST | AAX | VST §, Audio Units § | DaVinci: VST, Audio Units § | comune | Gestore dei plugin | tieni | A P |
-| Plugin | Elenco dei plugin | che cosa c'è, che cosa funziona, spegnere quello che si pianta | — | Audio Plug-in Manager, Manage plug-ins | — | solo Premiere | Gestore dei plugin | tieni | A P |
+| Plugin | Elenco dei plugin | che cosa c'è, che cosa funziona, spegnere quello che si pianta | nessuno: si spostano i file | Manage Video Effects, Audio Plug-in Manager | Final Cut: avviso all'apertura; DaVinci: Video Plugins, Audio Plugins | comune | Gestore dei plugin | tieni | A P |
 | Plugin | Pannelli di altri dentro il programma | uno strumento in più nel banco | Extensions, SDK | Extensions § | Final Cut: Workflow Extensions | comune | Gestore dei plugin | fuori: più avanti, dopo i plugin | P |
 | Generatori | Testa del film | conto alla rovescia, ciak con titolo, rullo, durata, formato | — | Counting Leader | DaVinci: generatori § | solo Premiere | Testa del film | tieni | A P |
 | Generatori | Barre e nota | controllare colori e volume all'inizio del master | tone media § | Bars and Tone | DaVinci: SMPTE Bars § | comune | Testa del film | unisci | A P |
@@ -405,7 +405,7 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 | Mixer | i volumi, uno accanto all'altro | Tre cursori: Voci, Musica, Rumori; una frase dice se il volume va bene, «Aggiusta» lo sistema | Un canale per riga e l'uscita: lo stesso volume della testa di traccia. Il numero si scrive, anche «+3»; effetti e mandate hanno il loro posto, con sotto quanto lavorano; le righe che non usi si chiudono in tutti i canali | Traccia o Pezzo (segue la testina); canali legati dalla catena, Alt ne muove uno; «Scrivi» disegna il volume sul pezzo mentre ascolti; S tenuto fa sentire solo quello che hai sotto |
 | Catena | gli effetti in fila, di suono e d'immagine | Un effetto è un interruttore, «Voce pulita»: dietro c'è quello vero | Un filo solo: immagine, suono del pezzo, traccia, uscita. I quindici effetti di sistema, gli stessi di Diapason, coi loro disegni; uno si apre al suo posto; l'ordine si tira, e se uno starebbe meglio prima lo dice | Un effetto è anche una finestra; Prima e Dopo è un interruttore, Differenza sovrappone le due visuali; una catena si tiene con un nome e si rimette altrove; plugin e VST |
 | Misuratori | quanto è forte | Un misurino sotto l'immagine; toccato, dice con una frase se va bene | Il volume di tutto il film già disegnato, prima di ascoltarlo: ambra dove passa, e ci si va toccando. Per chi è: Rete −14 LUFS, TV −23, Piattaforme −27 sulla voce; «Aggiusta» porta l'uscita lì e mette un tetto ai picchi | Anche quanto pesa ogni riga; la spia di un picco porta al punto; la consegna avvisa prima di esportare |
-| Voce e musica | i lavori di suono che servono sempre | Tre interruttori: voce pulita, la musica fa spazio, tutto alla stessa forza | Gli stessi, con la quantità | Quello che hanno fatto è scritto nei volumi e nella catena: si ritocca a mano |
+| Voce e musica | i lavori di suono che servono sempre | Tre interruttori: voce pulita, la musica fa spazio, voci alla stessa forza. Accanto, che cosa hanno fatto | Gli stessi, con la quantità. Tutto il film in tre fili: com'era in grigio, com'è adesso a colori. Che suono è lo capisce da sola | Anche i tempi. Una buca si ritocca sul tempo, e quella toccata resta tua; se la voce si sposta la musica la segue; «Fanne dei punti» e la fai a mano |
 
 **L'immagine**
 
@@ -420,10 +420,10 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 
 | Blocco | Che cos'è | Semplice | Avanzata | Pro |
 |---|---|---|---|---|
-| Effetti | effetti, passaggi, fondi | Pochi e belli, provati sul tuo fotogramma | Libreria con Cerca e gruppi: si trascina sul pezzo o sul taglio | Anche i tuoi salvati, i plugin e gli effetti di suono |
+| Effetti | effetti, passaggi, fondi | Cinque, dentro «Stile», provati sul tuo fotogramma | Le figure sono il tuo fotogramma; passandoci sopra lo vedi grande nel film, con Alt dici quanto. Due clic li mettono su tutti i pezzi scelti, un passaggio gira sul taglio più vicino. Cerca capisce parole tue, errori e nomi di altri programmi | Anche i tuoi salvati, i plugin in un gruppo a parte e gli effetti di suono |
 | Curve nel tempo | valori che cambiano | Due momenti: com'è all'inizio, com'è alla fine | I rombi sotto il pezzo | Il grafico delle curve in una tessera, con le maniglie |
 | Maschere | l'effetto solo lì | «Copri un volto», «Sfondo verde» | Forme disegnate sul visore, bordo morbido, «Insegui» | Più maschere insieme, a punti, dentro i nodi |
-| Gestore dei plugin | gli effetti fatti da altri | Non c'è | L'elenco, con l'interruttore | Ognuno gira in una stanza sua: se si pianta, il film resta aperto. Cartelle, preferiti, quanto pesa |
+| Gestore dei plugin | gli effetti fatti da altri | Non c'è | L'elenco, con l'interruttore: vale subito, e dice in quali pezzi è usato | Quanto pesano sul fotogramma dove sei, su 40 millesimi; quello pesante si calcola una volta. Ognuno gira in una stanza sua: se si pianta il film resta aperto. Se manca, il film tiene l'immagine già fatta. Uno nuovo si prova da solo. Un file solo, nel Cestino è tolto |
 | Testa del film | conto alla rovescia, ciak e barre prima del film | Non c'è | Un modello pronto con titolo, durata e formato presi dal film | Numeri, cerchio, nota, barre, rullo, versione: scegli tutto, si aggiorna quando il film cambia |
 | Dati sull'immagine | timecode, scena, camera stampati sul film | Non c'è | Tre modelli: Provino, Per il suono, Per il colore | Nove posti sull'immagine, ogni dato con la sua misura, il marchio; solo nelle consegne che scegli |
 

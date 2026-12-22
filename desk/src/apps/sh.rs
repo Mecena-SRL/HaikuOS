@@ -106,6 +106,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
+    ("wifi", "wifi [collega NOME [password]]"),
     ("xargs", "... | xargs [-n 1] [-I {}] comando"),
     ("xxd", "xxd [file]"),
     ("yes", "yes [testo] (10000 righe)"),
@@ -1199,6 +1200,25 @@ impl Sh {
                 }
                 for c in s {
                     io.say(&format!("{}  {}  router {}", c.nome, crate::net::ip(c.ip), c.router.map_or("-".into(), crate::net::ip)));
+                }
+            }
+            "wifi" => {
+                let reti = crate::net::cerca();
+                match a.first().map(String::as_str) {
+                    None if reti.is_empty() => io.say("nessuna rete: serve una chiavetta Wi-Fi"),
+                    None => {
+                        for r in &reti {
+                            let come = if !r.ok { "non supportata" } else if r.protetta { "con password" } else { "aperta" };
+                            io.say(&format!("{} {}  canale {}  {} dBm  {come}", if r.collegata { "*" } else { " " }, r.nome, r.canale, r.segnale));
+                        }
+                    }
+                    Some("collega") => {
+                        let nome = a.get(1).ok_or("manca il nome della rete")?;
+                        let r = reti.iter().find(|r| r.nome == *nome).ok_or("rete non trovata")?;
+                        crate::password_dati::wifi_collega(r, a.get(2).map_or("", String::as_str), crate::apps::passwords::unix(cx.time) * 1000)?;
+                        io.say(&format!("collegata a {nome}"));
+                    }
+                    Some(x) => return Err(format!("non conosco «{x}»: collega")),
                 }
             }
             "vpn" => {
@@ -2525,44 +2545,17 @@ fn printf(f: &str, a: &[String], out: &mut Vec<u8>) -> Result<(), String> {
 
 /// Differenze come `diff` classico: `2c2`, `<`, `>`.
 fn diff(x: &[String], y: &[String], io: &mut Io) -> Result<i32, String> {
-    let pre = x.iter().zip(y).take_while(|p| p.0 == p.1).count();
-    let post = x[pre..].iter().rev().zip(y[pre..].iter().rev()).take_while(|p| p.0 == p.1).count();
-    let (a, b) = (&x[pre..x.len() - post], &y[pre..y.len() - post]);
-    if a.is_empty() && b.is_empty() {
-        return Ok(0);
-    }
-    if a.len().saturating_mul(b.len()) > 16_000_000 {
-        return Err("file troppo diversi e lunghi".into());
-    }
-    // Sottosequenza comune più lunga, dal fondo.
-    let w = b.len() + 1;
-    let mut t = vec![0u32; (a.len() + 1) * w];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            t[i * w + j] = if a[i] == b[j] { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) };
+    let v = crate::diff::diff(x, y);
+    let span = |s: usize, e: usize| if e - s <= 1 { format!("{e}") } else { format!("{},{e}", s + 1) };
+    for &[i, a, j, b] in &v {
+        io.say(&format!("{}{}{}", span(i, a), if i == a { 'a' } else if j == b { 'd' } else { 'c' }, span(j, b)));
+        x[i..a].iter().for_each(|l| io.say(&format!("< {l}")));
+        if a > i && b > j {
+            io.say("---");
         }
+        y[j..b].iter().for_each(|l| io.say(&format!("> {l}")));
     }
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        let (si, sj) = (i, j);
-        while i < a.len() || j < b.len() {
-            if i < a.len() && j < b.len() && a[i] == b[j] {
-                break;
-            }
-            if j == b.len() || (i < a.len() && t[(i + 1) * w + j] >= t[i * w + j + 1]) { i += 1 } else { j += 1 }
-        }
-        let span = |s: usize, e: usize| if e - s <= 1 { format!("{}", pre + e.max(s)) } else { format!("{},{}", pre + s + 1, pre + e) };
-        if i > si || j > sj {
-            io.say(&format!("{}{}{}", span(si, i), if i == si { 'a' } else if j == sj { 'd' } else { 'c' }, span(sj, j)));
-            a[si..i].iter().for_each(|l| io.say(&format!("< {l}")));
-            if i > si && j > sj {
-                io.say("---");
-            }
-            b[sj..j].iter().for_each(|l| io.say(&format!("> {l}")));
-        }
-        (i, j) = (i + 1, j + 1);
-    }
-    Ok(1)
+    Ok(!v.is_empty() as i32)
 }
 
 fn gzip(b: &[u8]) -> Vec<u8> {

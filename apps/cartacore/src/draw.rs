@@ -24,7 +24,7 @@ impl Carta {
         let paged = self.paged();
         rect(o, v, 0, if paged { SIDEBAR } else { WINDOW });
         if paged {
-            let px = v[0] + ((v[2] - pw) / 2).max(0);
+            let px = self.page_x();
             for i in 0..self.npages {
                 let y = v[1] + self.page_top(i) - self.scroll;
                 if y < v[1] + v[3] && y + ph > v[1] {
@@ -33,11 +33,18 @@ impl Carta {
                 }
             }
         }
+        self.prima_delle_note();
         self.paint_text(o, v);
+        self.paint_nota(o, v);
         self.t.paint_bar(o, self.tb_h());
         self.strumenti = o.len();
         self.paint_tools(o);
-        self.t.paint_lato(o, [0, v[1], v[0], v[3]]);
+        let col = [0, v[1], v[0], v[3]];
+        if self.t.posti.pagina == note::PAGINA {
+            self.paint_commenti(o, col);
+        } else {
+            self.t.paint_lato(o, col);
+        }
     }
 
     fn paint_text(&mut self, o: &mut Vec<u8>, v: [i32; 4]) {
@@ -46,7 +53,7 @@ impl Carta {
         let k = chars(&self.t.fields[0]);
         let find = self.t.finding() && k > 0;
         let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
-        let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
+        let cv = (self.t.focus.is_none() && !self.scrive_nota()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
         (self.scelta, self.t.sbaglio) = (None, None);
@@ -60,6 +67,7 @@ impl Carta {
                 continue;
             }
             let len = chars(&self.t.lines[vi.row]);
+            self.evidenzia(o, &vi, tx, y);
             let band = |s: &Self, o: &mut Vec<u8>, c0: usize, c1: usize, col: u8| {
                 if c0 < c1 {
                     let x0 = tx + s.x_in(&vi, c0);
@@ -122,7 +130,7 @@ impl Carta {
         let mut a = vi.a;
         while a < vi.b {
             // Un titolo è già in grassetto: delle lettere conta solo il colore.
-            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k });
+            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k & !RUN_N });
             let k = segno(a);
             let mut b = a + 1;
             while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
@@ -130,7 +138,7 @@ impl Carta {
             }
             let s: String = l[a..b].iter().collect();
             if !s.trim().is_empty() || k & RUN_U != 0 {
-                let st = (k & 7) << 2 | (vi.head as u8) << 5;
+                let st = (k as u8 & 7) << 2 | (vi.head as u8) << 5;
                 let c = match self.t.side.tinta(k) {
                     _ if qui.contains(&a) => INCHIOSTRO,
                     Some(c) => {
@@ -301,6 +309,8 @@ impl Carta {
         item(o, COLORE, self.t.m.cells as u8, "", "Colore del testo…");
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
+        item(o, note::COMMENTA, (self.t.m.cells || self.t.lines[self.t.cur.row].trim().is_empty()) as u8, "Ctrl Alt M", "Commento");
+        o.push(3);
         item(o, 60, 0, "Ctrl Invio", "Interruzione di pagina");
         item(o, 61, 0, "Ctrl Maiusc Invio", "Sezione · pagina successiva");
         item(o, 62, 0, "", "Sezione · continua");

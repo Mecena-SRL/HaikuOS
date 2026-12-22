@@ -6,9 +6,10 @@ use crate::prelude::*;
 use crate::gpt::Guid;
 
 /// Protezione di un volume, dalla più leggera alla più forte.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Protection {
     /// Una sola copia: se il disco si rompe, il volume è perso. Per cache e file temporanei.
+    #[default]
     None,
     /// Due copie su dischi diversi (specchio).
     Copies2,
@@ -189,17 +190,23 @@ pub enum WorkKind {
 }
 
 /// Un volume del pool con la sua protezione.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolVol {
     pub name: String,
     pub protection: Protection,
-    /// Byte usati, se noti.
+    /// Byte usati, se noti (copie, parità e snapshot esclusi).
     pub used: Option<u64>,
     /// Volume cifrato la cui chiave non è caricata: si apre con la passphrase.
     pub locked: bool,
     /// Protezione d'arrivo, se sta cambiando in sottofondo.
     pub to: Option<Protection>,
+    /// Byte oltre i quali il volume non cresce, e byte che nessun altro volume può prendere. 0: nessuno.
+    pub quota: u64,
+    pub reserve: u64,
 }
+
+/// Nome mostrato del volume di sistema: non ha un limite, perché senza spazio il sistema non lavora.
+pub const SYSTEM: &str = "Sistema";
 
 /// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +222,8 @@ pub enum PoolReq {
     ReplaceDisk { n: usize, disk: usize, guid: Guid },
     /// Cambia la protezione di un volume esistente, dati già scritti compresi, in sottofondo.
     Protect { name: String, protection: Protection },
+    /// Limite e spazio garantito di un volume, in byte (0: nessuno).
+    Limits { name: String, quota: u64, reserve: u64 },
     /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
     /// Ripensamento: il disco che sta uscendo resta nel pool.
@@ -266,6 +275,13 @@ impl PoolInfo {
     pub fn usable(&self, p: Protection) -> u64 {
         let v: Vec<u64> = self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).collect();
         p.usable(&v)
+    }
+    /// Taglie da proporre per limite e spazio garantito di un volume con la protezione `p`: nessuna, poi
+    /// 1, 2, 5, 10… da un millesimo dello spazio utile in su.
+    pub fn sizes(&self, p: Protection) -> Vec<u64> {
+        let max = self.usable(p);
+        let steps = (20..60).step_by(10).flat_map(|k| [1, 2, 5, 10, 20, 50, 100, 200, 500].map(|n: u64| n << k));
+        core::iter::once(0).chain(steps.filter(|s| *s >= max / 1000 && *s <= max)).collect()
     }
     pub fn at_risk(&self) -> Vec<&str> {
         self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
@@ -382,15 +398,17 @@ mod tests {
     #[test]
     fn pool_info_e_nuovo_volume() {
         let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed, ..Default::default() };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None }], work: None };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None, ..Default::default() }], work: None };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
+        let s = p.sizes(Protection::Parity(1));
+        assert!(s[0] == 0 && s.len() > 8 && s.len() < 14 && s.windows(2).all(|w| w[0] < w[1]) && *s.last().unwrap() <= 4 * TB, "{s:?}");
         assert!(p.check_new("foto", Protection::None).is_err(), "nome duplicato senza badare alle maiuscole");
         assert!(p.check_new("  ", Protection::None).is_err());
         assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
         assert!(p.check_new("Film", Protection::Parity(3)).is_err());
-        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false, to: None });
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false, to: None, ..Default::default() });
         assert_eq!(p.health(), Health::Faulted);
         assert_eq!(p.at_risk(), ["cache"]);
     }

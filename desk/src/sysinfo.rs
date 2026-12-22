@@ -11,8 +11,8 @@ pub struct Hw {
     pub cpu_detail: String,
     pub cores: u16,
     pub ram_mb: u32,
-    /// Una voce per scheda grafica.
-    pub gpus: Vec<String>,
+    /// Una voce per scheda grafica, coi miliardi di operazioni al secondo: 0 se non calcola.
+    pub gpus: Vec<(String, u64)>,
     /// Una voce per scheda audio che suona.
     pub audio: Vec<String>,
     /// «x86-64», «ARM64»; vuoto se il kernel non lo dice.

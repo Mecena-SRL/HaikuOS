@@ -572,6 +572,16 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.name.y, m.small, &format!("Vale per tutto «{name}», file già scritti compresi."), dl.body.w, MUTED);
             ("Cambiare la protezione?", "Cambia")
         }
+        Dialog::Limits { name, quota, reserve } => {
+            let v = |b: u64| if b == 0 { String::from("Nessuno") } else { human(b) };
+            label(c, dl.kind, "Garantito");
+            button(c, dl.kind, &v(*reserve), m.font, INK, BG);
+            if name != crate::pool::SYSTEM {
+                label(c, dl.format, "Limite");
+                button(c, dl.format, &v(*quota), m.font, INK, BG);
+            }
+            ("Spazio del volume", "Cambia")
+        }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);

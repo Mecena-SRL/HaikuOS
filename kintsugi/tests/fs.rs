@@ -316,3 +316,83 @@ fn send_receive_incremental() {
     assert_eq!(kintsugi::send::receive(&mut pb, "copia", &bad), Err(Error::Corrupt));
     clean(&mut pb);
 }
+
+/// Regole di accesso: la prima che corrisponde vince, le proprie prima delle ereditate; valgono per ciò che
+/// c'è già, per i file nuovi e per quelli spostati; sopravvivono a rimontaggio, snapshot e invio.
+#[test]
+fn access_rules_inherit_and_persist() {
+    use kintsugi::acl::*;
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.find("root").unwrap();
+    p.mkdir_all(fs, "/casa/conti/2025").unwrap();
+    p.write_file(fs, "/casa/conti/2025/a.txt", b"a").unwrap();
+    p.write_file(fs, "/casa/b.txt", b"b").unwrap();
+    let (anna, luca) = (Subject { uid: Some(1000), groups: &[1] }, Subject { uid: Some(1001), groups: &[1, 50] });
+    let guest = Subject { uid: None, groups: &[] };
+    assert_eq!(p.rights(fs, "/casa/conti/2025/a.txt", &anna).unwrap(), Rights::default());
+
+    // Anna tutto, il gruppo 50 legge, gli altri niente.
+    let own = [Ace::new(true, Who::User(1000), ALL), Ace::new(true, Who::Group(50), ALL_READ), Ace::new(false, Who::Everyone, ALL)];
+    p.set_acl(fs, "/casa/conti", &own).unwrap();
+    clean(&mut p);
+    let f = "/casa/conti/2025/a.txt";
+    assert_eq!(p.rights(fs, f, &anna).unwrap(), Rights { allow: ALL, deny: 0 });
+    assert_eq!(p.rights(fs, f, &luca).unwrap(), Rights { allow: ALL_READ, deny: ALL & !ALL_READ });
+    assert_eq!(p.rights(fs, f, &guest), Err(Error::Denied));
+    assert_eq!(p.rights(fs, "/casa/conti/manca", &guest), Err(Error::Denied), "non si scopre cosa manca");
+    assert_eq!(p.rights(fs, "/casa/b.txt", &guest).unwrap(), Rights::default());
+    assert!(p.acl(fs, f).unwrap().iter().all(|a| a.inherited));
+
+    // I nuovi ereditano; le regole proprie vengono prima; quelle ereditate non si passano a mano.
+    p.mkdir(fs, "/casa/conti/nuova").unwrap();
+    p.write_file(fs, "/casa/conti/nuova/c.txt", b"c").unwrap();
+    p.clone_file(fs, "/casa/b.txt", "/casa/conti/nuova/copia").unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/nuova/copia", &luca).unwrap().deny & WRITE, WRITE);
+    p.set_acl(fs, "/casa/conti/nuova/c.txt", &[Ace::new(true, Who::User(1001), WRITE)]).unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/nuova/c.txt", &luca).unwrap().allow, ALL_READ | WRITE);
+    let l = p.acl(fs, "/casa/conti/nuova/c.txt").unwrap();
+    p.set_acl(fs, "/casa/conti/nuova/c.txt", &l).unwrap();
+    assert_eq!(p.acl(fs, "/casa/conti/nuova/c.txt").unwrap(), l);
+
+    // Un file spostato dentro prende le regole, uno spostato fuori le lascia (non le sue).
+    p.mkdir(fs, "/fuori").unwrap();
+    p.write_file(fs, "/fuori/x", b"x").unwrap();
+    p.rename(fs, "/fuori", "/casa/conti/fuori").unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/fuori/x", &luca).unwrap().deny & WRITE, WRITE);
+    p.rename(fs, "/casa/conti/fuori/x", "/x").unwrap();
+    assert!(p.acl(fs, "/x").unwrap().is_empty());
+    p.rename(fs, "/casa/conti/nuova/c.txt", "/c.txt").unwrap();
+    assert_eq!(p.acl(fs, "/c.txt").unwrap(), [Ace::new(true, Who::User(1001), WRITE)]);
+    p.rename(fs, "/c.txt", "/casa/conti/c.txt").unwrap();
+    assert_eq!(p.acl(fs, "/casa/conti/c.txt").unwrap(), l);
+    // Un file spostato prima e poi regolato guarda la cartella dove sta adesso, non quella dove è nato.
+    p.set_acl(fs, "/x", &[]).unwrap();
+    assert!(p.acl(fs, "/x").unwrap().is_empty());
+    clean(&mut p);
+
+    // Snapshot, invio e rimontaggio le portano con sé; chmod non le tocca.
+    p.chmod(fs, "/casa/conti", 0o700, 5, 6).unwrap();
+    let s = p.snapshot(fs, "s").unwrap();
+    let st = kintsugi::send::send(&mut p, None, s).unwrap();
+    let r = kintsugi::send::receive(&mut p, "copia", &st).unwrap();
+    assert_eq!(p.rights(r, f, &guest), Err(Error::Denied));
+    p.sync().unwrap();
+    drop(p);
+    let mut p = remount(&[&d]);
+    assert_eq!(p.rights(fs, f, &guest), Err(Error::Denied));
+    let ino = p.lookup(fs, "/casa/conti").unwrap();
+    let x = p.stat(fs, ino).unwrap();
+    assert_eq!((x.mode, x.uid, x.gid, x.acl), (0o700, 5, 6, true));
+
+    // Senza regole tutto torna come prima, anche sotto; i limiti rifiutano senza cambiare niente.
+    assert_eq!(p.set_acl(fs, "/casa/conti", &[own[0]; OWN_MAX + 1]), Err(Error::TooBig));
+    assert_eq!(p.set_acl(s, "/casa/conti", &[]), Err(Error::ReadOnly));
+    p.set_acl(fs, "/casa/conti", &[]).unwrap();
+    assert_eq!(p.rights(fs, f, &guest).unwrap(), Rights::default());
+    assert_eq!(p.acl(fs, "/casa/conti/c.txt").unwrap(), [Ace::new(true, Who::User(1001), WRITE)]);
+    p.unlink(fs, "/casa/conti/c.txt").unwrap();
+    p.set_acl(fs, "/", &own).unwrap();
+    assert_eq!(p.rights(fs, "/casa/b.txt", &guest), Err(Error::Denied));
+    clean(&mut p);
+}
