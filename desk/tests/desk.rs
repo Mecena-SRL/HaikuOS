@@ -1392,6 +1392,7 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
             let body: &[u8] = match req.split(|&b| b == b' ').nth(1) {
                 Some(b"/due") => b"<title>Seconda</title><p>Seconda pagina.</p>",
+                Some(b"/modulo") => b"<title>Modulo</title><body style=\"margin:0\"><select><option>Italiano<option selected>Apri<option>Deutsch</select>",
                 Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
                 Some(b"/barra.webm") => include_bytes!("../../web/testdata/video/barra.webm"),
                 _ => b"<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
@@ -1438,6 +1439,49 @@ fn un_clic_fa_partire_il_filmato() {
     draw(&mut d);
     assert!(web(&mut d).b.suona().is_none());
     assert_eq!(web(&mut d).url(), "https://carta.test/film");
+}
+
+/// Il campo a scelta di una pagina e le sottocartelle di File aprono il menu del sistema, con le parole com'erano
+/// scritte; la voce scelta torna all'app.
+#[test]
+fn le_app_aprono_il_menu_del_sistema() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::{files::Files, web::{set_net, Web}};
+    set_net(carta_net);
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let a = d.open(AppKind::Browser, None);
+    let web = |d: &mut Desk| unsafe { &mut *(d.app_of(a).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    let mut draw = |d: &mut Desk| (0..2).for_each(|_| (d.settle(), d.frame(&mut buf, 1280)).0);
+    draw(&mut d);
+    d.type_text("carta.test/modulo");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let r = d.wins.iter().find(|w| w.id == a).unwrap().frame;
+    let campo = (r.x + 20, r.y + 50);
+    d.click(campo.0, campo.1);
+    draw(&mut d);
+    let v: Vec<(String, bool, &str)> = d.menu_items.iter().map(|m| (m.label.clone(), m.checked, m.key)).collect();
+    assert_eq!(v, [("Italiano".into(), false, ""), ("Apri".into(), true, ""), ("Deutsch".into(), false, "")]);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let id = web(&mut d).b.tab().page.as_ref().unwrap().links.iter().find_map(|l| l.href.strip_prefix("hk:")?.parse().ok()).unwrap();
+    assert_eq!(web(&mut d).b.options(id).unwrap().1, 0, "la prima voce");
+    // File: le sottocartelle di Casa, e quella scelta si apre.
+    let f = d.open(AppKind::Files, None);
+    let file = |d: &mut Desk| unsafe { &mut *(d.app_of(f).unwrap().as_mut() as *mut dyn App as *mut Files) };
+    draw(&mut d);
+    let casa = file(&mut d).pane().dir;
+    let fs: *const haiku_desk::fs::Fs = &d.fs;
+    file(&mut d).show_subdirs(unsafe { &*fs });
+    draw(&mut d);
+    assert!(d.menu_items.len() > 3 && d.menu_items.iter().all(|m| m.enabled));
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let dentro = file(&mut d).pane().dir;
+    assert_eq!(d.fs.node(dentro).parent, casa);
 }
 
 #[test]

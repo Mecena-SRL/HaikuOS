@@ -702,7 +702,7 @@ impl Server {
                 let people = sh.entries.iter().filter(|e| e.1 != Access::None).count();
                 let (txt, col) = if sh.guest { (format!("{people} + {}", say("ospiti", "guests")), rgb(0xD9813B)) } else { (format!("{people} {}", say("con accesso", "with access")), th.text2) };
                 let segno = if sh.disk { Segno::Tessera(Sym::Disk, rgb(0xD9813B)) } else { Segno::Tessera(Sym::Folder, rgb(0x3F5FA8)) };
-                Riga::new(&sh.name, &sh.path).segno(segno).fine(Fine::Pillole(vec![(txt.into(), col)])).scelta(self.share_sel.as_deref() == Some(sh.name.as_str()))
+                Riga::new(&sh.name, &sh.path).vera().segno(segno).fine(Fine::Pillole(vec![(txt.into(), col)])).scelta(self.share_sel.as_deref() == Some(sh.name.as_str()))
             }).collect();
             let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
             for (k, z) in zone.iter().enumerate() {
@@ -720,7 +720,7 @@ impl Server {
             let g = gruppo::riquadro(p, area.x, y, area.w, users.len() as i32, hh, &th);
             for (k, (un, uid)) in users.iter().enumerate() {
                 let rr = Rect::new(g.x, g.y + k as i32 * hh, g.w, h);
-                let v = Riga::new(un, "").segno(Segno::Sigla(initial(un), rgb(COLORS[(*uid % 6) as usize]))).fine(if two { Fine::No } else { Fine::Posto(270) });
+                let v = Riga::new(un, "").vera().segno(Segno::Sigla(initial(un), rgb(COLORS[(*uid % 6) as usize]))).fine(if two { Fine::No } else { Fine::Posto(270) });
                 let c = gruppo::riga(p, cx.icons, rr, &v, &th);
                 let q = if two { Rect::new(g.x + gruppo::M, rr.b() - 4, g.w - 2 * gruppo::M, 28) } else { Rect::new(c.x, c.cy() - 14, c.w, 28) };
                 let sel = [Access::None, Access::Read, Access::ReadWrite].iter().position(|a| self.shares.explicit(&name, *uid) == Some(*a)).unwrap_or(3);
@@ -914,7 +914,7 @@ impl Server {
         let v: Vec<Riga> = self.acc.users().iter().map(|u| {
             let pillole = [("Disattivato", th.red, u.disabled), ("Amministratore", th.accent, u.admin)].into_iter().filter(|q| q.2).map(|q| (q.0.into(), q.1)).collect();
             let c = if u.disabled { th.text3 } else { rgb(COLORS[(u.uid % 6) as usize]) };
-            Riga::new(&u.name, if u.has_password() { "Password impostata" } else { "Senza password" }).segno(Segno::Sigla(initial(&u.name), c)).fine(Fine::Pillole(pillole)).scelta(self.sel == Some(u.uid))
+            Riga::new(&u.name, if u.has_password() { "Password impostata" } else { "Senza password" }).vera().segno(Segno::Sigla(initial(&u.name), c)).fine(Fine::Pillole(pillole)).scelta(self.sel == Some(u.uid))
         }).collect();
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         for (z, u) in zone.iter().zip(self.acc.users()) {

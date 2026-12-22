@@ -272,7 +272,7 @@ impl Music {
                 p.text_fit(cell.x, cell.b() + 8, th.fs, &al, th.text, cw, Weight::Regular);
                 p.text_fit(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &ar, th.text2, cw, Weight::Regular);
                 if self.kb == Some(self.rows.len()) {
-                    p.stroke(cell.inset(-3), 8, 2, th.accent);
+                    ui::anello(p, cell, 5, &th);
                 }
             }
             self.rows.push((id, cell));
@@ -317,10 +317,10 @@ impl Music {
             if row.b() < body.y || row.y > body.b() {
                 continue;
             }
-            if self.kb == Some(i) {
-                p.rrect(row, 6, th.sel_soft);
-            } else if i % 2 == 1 {
-                p.rrect(row, 6, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
+            let caldo = p.tocco(row) > 0;
+            ui::scelta(p, row, &th, self.kb == Some(i), !p.dietro, caldo);
+            if self.kb != Some(i) && !caldo && i % 2 == 1 {
+                p.rrect(row, 8, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
             }
             let (on, w, lead) = (Some(id) == cur, row.w - 20, rh - 10);
             let ty = row.y + (rh - th.fs * 5 / 4) / 2;

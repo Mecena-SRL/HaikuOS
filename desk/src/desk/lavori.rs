@@ -119,8 +119,7 @@ impl Desk {
             p.text_fit(x0, y, th.fs, &v.l.nome, th.text, fine - x0 - rw - 12, Weight::Regular);
             p.text_fit(fine - rw, y + (th.fs - th.fs_small) * 5 / 8, th.fs_small, &resta, th.text2, rw + 1, Weight::Regular);
             let b = Rect::new(x0, y + th.fs * 5 / 4 + 5, fine - x0, 4);
-            p.rrect(b, 2, th.sep);
-            p.rrect(Rect::new(b.x, b.y, (b.w * v.l.percento.min(100) as i32 / 100).max(4), 4), 2, th.accent);
+            ui::avanza(p, b, v.l.percento as i32 * 10, th.accent, &th);
             if su {
                 p.circle(x.cx(), x.cy(), 11, th.hover);
                 tip = Some((x, tr("Ferma").into()));

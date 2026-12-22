@@ -463,14 +463,13 @@ impl Photos {
             let mut chips: Vec<(String, Option<Cat>)> = vec![(String::from(say("Tutte", "All")), None)];
             chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now, &self.hidden).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
             for (name, c) in chips {
-                let w = p.text_w(th.fs_small, &name) + 22;
-                let cr = Rect::new(x, r.y + 10, w, 26);
+                let w = p.text_w(th.fs, &name) + 24;
+                let cr = Rect::new(x, r.y + 8, w, 28);
                 let sel = match c {
                     None => self.src == Source::Library,
                     Some(c) => on(Source::Cat(c)),
                 };
-                p.rrect(cr, 13, if sel { th.accent } else { th.sel_soft });
-                p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
+                ui::tasto(p, cr, &name, if sel { ui::Peso::Principale } else { ui::Peso::Normale }, false, &th);
                 self.chips.push((cr, c));
                 x += w + 6;
             }
@@ -533,7 +532,7 @@ impl Photos {
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Regular);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
-                        p.stroke(cell.inset(-3), 12, 2, th.accent);
+                        ui::anello(p, cell, 9, &th);
                     }
                 }
                 self.cells.push((id, cell));
@@ -577,7 +576,7 @@ impl Photos {
                             p.text_fit(cell.x + 12, cell.b() - th.fs_title * 5 / 4 - th.fs_small - 14, th.fs_title, &format!("{} {}", MONTHS_LONG[(k % 12) as usize], k / 12), rgb(0xFFFFFF), cw - 24, Weight::Bold);
                             p.text(cell.x + 12, cell.b() - th.fs_small - 10, th.fs_small, &format!("{} {}", v.len(), say("foto", "photos")), rgba(0xFFFFFF, 220));
                             if self.kb == Some(idx) {
-                                p.stroke(cell.inset(-3), 14, 2, th.accent);
+                                ui::anello(p, cell, 11, &th);
                             }
                         }
                         self.cells.push((MEM_BASE + m, cell));
@@ -637,7 +636,7 @@ impl Photos {
                                 p.stroke(cell, 6, 2, th.accent);
                                 p.stroke(cell.inset(2), 4, 2, th.window);
                             } else if self.kb == Some(idx) {
-                                p.stroke(cell.inset(-3), 8, 2, th.accent);
+                                ui::anello(p, cell, 5, &th);
                             }
                             // Il tondo che sceglie: sulla foto sotto il puntatore, e su tutte mentre si sceglie.
                             if p.tocco(cell) > 0 || !self.sel.is_empty() {
@@ -779,13 +778,9 @@ impl Photos {
         if self.editing {
             // Foglio intero (PSP, telefono): etichetta e cursore sulla stessa riga per stare in una schermata.
             let (ch, sw) = if self.sheet { (24, w / 3) } else { (26, 0) };
-            let cw = (w - 3 * 4) / 4;
-            for (i, l) in LOOKS.iter().enumerate() {
-                let c = Rect::new(x + i as i32 * (cw + 4), y, cw, ch);
-                p.rrect(c, 6, if self.look as usize == i { th.accent } else { th.sel_soft });
-                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
-                self.sliders.push((c, 10 + i as u8));
-            }
+            let zone: [Rect; 4] = core::array::from_fn(|i| Rect::new(x + i as i32 * w / 4, y, w / 4, ch));
+            ui::segmenti_in(p, &zone, &LOOKS, self.look as usize, th.fs_small, cx.mouse, &th);
+            self.sliders.extend(zone.into_iter().zip(10..));
             y += ch + if self.sheet { 8 } else { 14 };
             for (k, label, v) in [(1u8, "Esposizione", self.exposure), (4, "Contrasto", self.contrast), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
                 p.text(x, y, th.fs_small, label, th.text);
