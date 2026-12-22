@@ -1,4 +1,16 @@
-//! Tabelle VP9 (da libvpx): probabilità iniziali, ordini di scansione, quantizzatori, filtri di interpolazione.
+//! Tabelle VP9 (da libvpx, licenza BSD): probabilità iniziali, ordini di scansione, quantizzatori, filtri di interpolazione.
+
+use crate::mc::Taps;
+
+pub const INTRA_TREE: [i8; 18] = [-0, 2, -9, 4, -1, 6, 8, 12, -2, 10, -4, -5, -3, 14, -8, 16, -6, -7];
+pub const PART_TREE: [i8; 6] = [-0, 2, -1, 4, -2, -3];
+pub const SEG_TREE: [i8; 14] = [2, 4, 6, 8, 10, 12, -0, -1, -2, -3, -4, -5, -6, -7];
+pub const TX_TREE: [&[i8]; 4] = [&[], &[-0, -1], &[-0, 2, -1, -2], &[-0, 2, -1, 4, -2, -3]];
+pub const INTER_TREE: [i8; 6] = [-2, 2, -0, 4, -1, -3];
+pub const INTERP_TREE: [i8; 4] = [-0, 2, -1, -2];
+pub const JOINT_TREE: [i8; 6] = [-0, 2, -1, 4, -2, -3];
+pub const CLASS_TREE: [i8; 20] = [-0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10];
+pub const FR_TREE: [i8; 6] = [-0, 2, -1, 4, -2, -3];
 
 /// [dimensione trasformata][croma][inter][banda][contesto][nodo]
 pub type Coef<T, const N: usize> = [[[[[[T; N]; 6]; 6]; 2]; 2]; 4];
@@ -156,7 +168,9 @@ pub static COEF: Coef<u8, 3> = [
         ],
     ],
 ];
-pub static PARETO: [[u8; 8]; 255] = [
+/// Riga 0 mai usata: una probabilità vale almeno 1.
+pub static PARETO: [[u8; 8]; 256] = [
+    [0; 8],
     [3, 86, 128, 6, 86, 23, 88, 29],
     [6, 86, 128, 11, 87, 42, 91, 52],
     [9, 86, 129, 17, 88, 61, 94, 76],
@@ -596,8 +610,8 @@ pub static PART: [[u8; 3]; 16] = [
     [58, 32, 12],
     [10, 7, 6],
 ];
-pub static SCAN4: [[u16; 16]; 3] = [[0, 4, 1, 5, 8, 2, 12, 9, 3, 6, 13, 10, 7, 14, 11, 15], [0, 1, 4, 2, 5, 3, 6, 8, 9, 7, 12, 10, 13, 11, 14, 15], [0, 4, 8, 1, 12, 5, 9, 2, 13, 6, 10, 3, 7, 14, 11, 15]];
-pub static SCAN8: [[u16; 64]; 3] = [
+const SCAN4: [[u16; 16]; 3] = [[0, 4, 1, 5, 8, 2, 12, 9, 3, 6, 13, 10, 7, 14, 11, 15], [0, 1, 4, 2, 5, 3, 6, 8, 9, 7, 12, 10, 13, 11, 14, 15], [0, 4, 8, 1, 12, 5, 9, 2, 13, 6, 10, 3, 7, 14, 11, 15]];
+const SCAN8: [[u16; 64]; 3] = [
     [
         0, 8, 1, 16, 9, 2, 17, 24, 10, 3, 18, 25, 32, 11, 4, 26, 33, 19, 40, 12, 34, 27, 5, 41,
         20, 48, 13, 35, 42, 28, 21, 6, 49, 56, 36, 43, 29, 7, 14, 50, 57, 44, 22, 37, 15, 51, 58, 30,
@@ -614,7 +628,7 @@ pub static SCAN8: [[u16; 64]; 3] = [
         45, 60, 30, 15, 38, 53, 23, 46, 31, 61, 39, 54, 47, 62, 55, 63,
     ],
 ];
-pub static SCAN16: [[u16; 256]; 3] = [
+const SCAN16: [[u16; 256]; 3] = [
     [
         0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 64, 34, 49, 19, 65, 80, 50, 4, 35, 66, 20, 81, 96, 51,
         5, 36, 82, 97, 67, 112, 21, 52, 98, 37, 83, 113, 6, 68, 128, 53, 22, 99, 114, 84, 7, 129, 38, 69,
@@ -655,7 +669,7 @@ pub static SCAN16: [[u16; 256]; 3] = [
         159, 190, 221, 252, 175, 206, 237, 191, 253, 222, 238, 207, 254, 223, 239, 255,
     ],
 ];
-pub static SCAN32: [u16; 1024] = [
+const SCAN32: [u16; 1024] = [
     0, 32, 1, 64, 33, 2, 96, 65, 34, 128, 3, 97, 66, 160, 129, 35, 98, 4, 67, 130, 161, 192, 36, 99,
     224, 5, 162, 193, 68, 131, 37, 100, 225, 194, 256, 163, 69, 132, 6, 226, 257, 288, 195, 101, 164, 38, 258, 7,
     227, 289, 133, 320, 70, 196, 165, 290, 259, 228, 39, 321, 102, 352, 8, 197, 71, 134, 322, 291, 260, 353, 384, 229,
@@ -726,7 +740,7 @@ pub static AC_Q: [i16; 256] = [
     864, 881, 898, 915, 933, 951, 969, 988, 1007, 1026, 1046, 1066, 1087, 1108, 1129, 1151, 1173, 1196, 1219, 1243, 1267, 1292, 1317, 1343,
     1369, 1396, 1423, 1451, 1479, 1508, 1537, 1567, 1597, 1628, 1660, 1692, 1725, 1759, 1793, 1828,
 ];
-pub static FILTERS: [[[i16; 8]; 16]; 4] = [
+pub static FILTERS: [[Taps; 16]; 4] = [
     [
         [0, 0, 0, 128, 0, 0, 0, 0],
         [0, 1, -5, 126, 8, -3, 1, 0],
@@ -812,4 +826,59 @@ pub static INV_MAP: [u8; 255] = [
     187, 188, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212,
     213, 214, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
     239, 240, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 253,
+];
+
+/// Passi di una scansione: posizione del coefficiente (per colonne), posizioni dei due vicini che danno il contesto
+/// del passo e sua banda per 6.
+pub type Step = [u16; 4];
+
+/// `side`: 0 vicini sopra e a sinistra, 1 solo a sinistra (scansione per righe), 2 solo sopra (per colonne).
+const fn steps<const N: usize>(s: &[u16; N], side: usize) -> [Step; N] {
+    const BAND4: [u16; 16] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5];
+    const BAND8: [u16; 21] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
+    let lw = N.ilog2() / 2;
+    let mut o = [[0; 4]; N];
+    let mut i = 0;
+    while i < N {
+        let (r, c) = (s[i] >> lw, s[i] & ((1 << lw) - 1));
+        // Posizione per colonne; sopra e a sinistra, dove ci sono.
+        let p = c << lw | r;
+        let (up, left) = (p.wrapping_sub(1), p.wrapping_sub(1 << lw));
+        let (a, b) = if i == 0 {
+            (0, 0)
+        } else if r > 0 && c > 0 {
+            match side {
+                1 => (left, left),
+                2 => (up, up),
+                _ => (up, left),
+            }
+        } else if r > 0 {
+            (up, up)
+        } else {
+            (left, left)
+        };
+        let band = if N == 16 {
+            BAND4[i]
+        } else if i < 21 {
+            BAND8[i]
+        } else {
+            5
+        };
+        o[i] = [p, a, b, band * 6];
+        i += 1;
+    }
+    o
+}
+
+static STEP4: [[Step; 16]; 3] = [steps(&SCAN4[0], 0), steps(&SCAN4[1], 1), steps(&SCAN4[2], 2)];
+static STEP8: [[Step; 64]; 3] = [steps(&SCAN8[0], 0), steps(&SCAN8[1], 1), steps(&SCAN8[2], 2)];
+static STEP16: [[Step; 256]; 3] = [steps(&SCAN16[0], 0), steps(&SCAN16[1], 1), steps(&SCAN16[2], 2)];
+static STEP32: [Step; 1024] = steps(&SCAN32, 0);
+
+/// Scansione per trasformata (4, 8, 16, 32) e ordine (diagonale, per righe, per colonne).
+pub static STEPS: [[&[Step]; 3]; 4] = [
+    [&STEP4[0], &STEP4[1], &STEP4[2]],
+    [&STEP8[0], &STEP8[1], &STEP8[2]],
+    [&STEP16[0], &STEP16[1], &STEP16[2]],
+    [&STEP32; 3],
 ];

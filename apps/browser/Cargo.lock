@@ -7,6 +7,7 @@ name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
  "haiku-gui",
+ "prisma",
  "web",
 ]
 
@@ -23,8 +24,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hvideo"
+version = "0.1.0"
+
+[[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "sysapps"

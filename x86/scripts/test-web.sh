@@ -22,8 +22,9 @@ def cmd(c, a=None):
     f.write(json.dumps({"execute": c, **({"arguments": a} if a else {})}) + "\n"); f.flush()
     while "return" not in (r := json.loads(f.readline())) and "error" not in r: pass
 def keys(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k]}); time.sleep(0.15)
-SPECIAL = {" ": ["spc"], ".": ["dot"], "/": ["slash"], "-": ["minus"], "_": ["shift", "minus"], "=": ["equal"], "?": ["shift", "slash"],
-           ":": ["shift", "semicolon"], "&": ["shift", "7"], "%": ["shift", "5"], "#": ["shift", "3"]}
+# Tastiera italiana, quella del sistema: i nomi di QEMU sono i tasti di quella americana.
+SPECIAL = {" ": ["spc"], ".": ["dot"], "/": ["shift", "7"], "-": ["slash"], "_": ["shift", "slash"], "=": ["shift", "0"],
+           "?": ["shift", "minus"], ":": ["shift", "dot"], "&": ["shift", "6"], "%": ["shift", "5"]}
 def write(t):
     for c in t: keys(*SPECIAL.get(c, [c]))
 cmd("qmp_capabilities")

@@ -1,6 +1,6 @@
-//! Tabelle VP8 (RFC 6386, sezione 13 e 17-20): probabilità predefinite e di
-//! aggiornamento dei coefficienti, modi 4×4 dei keyframe, vettori di moto, quantizzatori.
-//! Generate dai valori della RFC; non modificare a mano.
+//! Tabelle VP8 (RFC 6386): probabilità dei coefficienti, dei modi e dei vettori di moto, quantizzatori, filtri.
+
+use crate::mc::Taps;
 
 /// Probabilità iniziali dei token, [tipo][banda][contesto][nodo].
 pub static DEFAULT_COEFF_PROBS: [[[[u8; 11]; 3]; 8]; 4] = [
@@ -114,18 +114,6 @@ pub static KF_BMODE_PROBS: [[[u8; 9]; 10]; 10] = [
      [71, 30, 17, 119, 118, 255, 17, 18, 138], [101, 38, 60, 138, 55, 70, 43, 26, 142], [138, 45, 61, 62, 219, 1, 81, 188, 64], [32, 41, 20, 117, 151, 142, 20, 21, 163], [112, 19, 12, 61, 195, 128, 48, 4, 24]],
 ];
 
-/// Probabilità di aggiornamento dei contesti dei vettori (riga, colonna).
-pub static MV_UPDATE_PROBS: [[u8; 19]; 2] = [
-    [237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254],
-    [231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254],
-];
-
-/// Contesti iniziali dei vettori di moto.
-pub static DEFAULT_MV_PROBS: [[u8; 19]; 2] = [
-    [162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254],
-    [164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254],
-];
-
 /// Passo di quantizzazione DC per indice 0..127.
 pub static DC_QUANT: [u16; 128] = [
     4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17,
@@ -148,4 +136,52 @@ pub static AC_QUANT: [u16; 128] = [
     110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
     155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209,
     213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284,
+];
+
+/// Probabilità dei modi inter [conteggio][nodo] (`vp8_mode_contexts`).
+pub static MODE_CONTEXTS: [[u8; 4]; 6] = [[7, 1, 1, 143], [14, 18, 14, 107], [135, 64, 57, 68], [60, 56, 128, 65], [159, 134, 128, 34], [234, 188, 128, 28]];
+
+/// Sotto-vettori dello split per contesto sinistra/sopra.
+pub static SUBMV_PROBS: [[u8; 3]; 5] = [[147, 136, 18], [106, 145, 1], [179, 121, 1], [223, 1, 34], [208, 1, 1]];
+
+/// Partizioni dello split: 16×8, 8×16, 8×8, 4×4.
+pub static SPLITS: [[u8; 16]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+];
+
+/// Vettori di moto iniziali [riga, colonna][corto, segno, albero corto ×7, bit lunghi ×10].
+pub static MV_PROBS: [[u8; 19]; 2] = [
+    [162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254],
+    [164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254],
+];
+
+pub static MV_UPDATE_PROBS: [[u8; 19]; 2] = [
+    [237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254],
+    [231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254],
+];
+
+/// Filtri di interpolazione per ottavo di pixel: a sei punti e, nelle versioni 1-3, bilineare.
+pub static SIXTAP: [Taps; 8] = [
+    [0, 0, 0, 128, 0, 0, 0, 0], [0, 0, -6, 123, 12, -1, 0, 0], [0, 2, -11, 108, 36, -8, 1, 0], [0, 0, -9, 93, 50, -6, 0, 0],
+    [0, 3, -16, 77, 77, -16, 3, 0], [0, 0, -6, 50, 93, -9, 0, 0], [0, 1, -8, 36, 108, -11, 2, 0], [0, 0, -1, 12, 123, -6, 0, 0],
+];
+pub static BILINEAR: [Taps; 8] = [
+    [0, 0, 0, 128, 0, 0, 0, 0], [0, 0, 0, 112, 16, 0, 0, 0], [0, 0, 0, 96, 32, 0, 0, 0], [0, 0, 0, 80, 48, 0, 0, 0],
+    [0, 0, 0, 64, 64, 0, 0, 0], [0, 0, 0, 48, 80, 0, 0, 0], [0, 0, 0, 32, 96, 0, 0, 0], [0, 0, 0, 16, 112, 0, 0, 0],
+];
+
+/// Predizioni 4×4 dal modo 2 in poi: da che media viene ogni pixel. 0-13: del campione `i` col prossimo; 16 + `i`: dei tre
+/// attorno a `i`. I campioni vanno dal basso a sinistra a destra in alto: L3 (doppio), L3 … L0, angolo, A0 … A7, A7.
+pub static FROM: [[u8; 16]; 8] = [
+    [22, 23, 24, 25, 22, 23, 24, 25, 22, 23, 24, 25, 22, 23, 24, 25],
+    [20, 20, 20, 20, 19, 19, 19, 19, 18, 18, 18, 18, 17, 17, 17, 17],
+    [23, 24, 25, 26, 24, 25, 26, 27, 25, 26, 27, 28, 26, 27, 28, 29],
+    [21, 22, 23, 24, 20, 21, 22, 23, 19, 20, 21, 22, 18, 19, 20, 21],
+    [5, 6, 7, 8, 21, 22, 23, 24, 20, 5, 6, 7, 19, 21, 22, 23],
+    [6, 7, 8, 9, 23, 24, 25, 26, 7, 8, 9, 27, 24, 25, 26, 28],
+    [4, 21, 22, 23, 3, 20, 4, 21, 2, 19, 3, 20, 1, 18, 2, 19],
+    [3, 19, 2, 18, 2, 18, 1, 17, 1, 17, 0, 0, 0, 0, 0, 0],
 ];

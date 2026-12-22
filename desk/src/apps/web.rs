@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
@@ -252,12 +252,12 @@ pub struct Web {
     shot: Bitmap,
     sig: (u32, u32, i32, i32, u32),
     /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
-    pages: haiku_browser::view::Painter,
+    pages: Pages,
     gen: u32,
     /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
     anim: (u32, u32, f32),
-    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
-    vid: (u32, u32),
+    /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
+    vid: (u32, bool),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -338,10 +338,10 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
-            pages: haiku_browser::view::Painter::default(),
+            pages: Pages::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
-            vid: (0, 0),
+            vid: (0, false),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -1017,14 +1017,17 @@ impl Web {
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
         let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
-        let sig = (self.gen ^ self.vid.1.rotate_left(16) ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
-        if sig != self.sig {
+        let sig = (self.gen ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
+        let film = core::mem::take(&mut self.vid.1);
+        if sig != self.sig || film {
+            // Solo un fotogramma nuovo: il resto della pagina è già lì.
+            let draw = if sig == self.sig { Pages::films } else { Pages::page };
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            self.pages.page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
+            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1680,7 +1683,7 @@ impl App for Web {
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
         if !self.bg.0 && dt > 0 && self.b.play(dt) {
-            self.vid.1 = self.vid.1.wrapping_add(1);
+            self.vid.1 = true;
             redraw = true;
         }
         // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
