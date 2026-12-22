@@ -45,6 +45,8 @@ pub enum Key {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
     Key(Key, Mods),
+    /// Quel tasto è tornato su: serve ai giochi (`App::su`).
+    KeyUp(Key),
     /// Pressione di un modificatore (il tasto Super da solo apre le Attività).
     ModsDown(Mods),
     /// Rilascio di un modificatore (chiude il selettore Cmd+Tab).
@@ -68,6 +70,8 @@ pub struct Ps2 {
     /// Pacchetti del mouse a 4 byte (IntelliMouse con rotella).
     pub wheel: bool,
     buttons: u8,
+    /// I tasti tenuti giù: quello che valevano premendoli, qualunque cosa sia cambiata nel frattempo.
+    giu: [Option<(bool, u8, Key)>; 8],
 }
 
 impl Default for Ps2 {
@@ -89,7 +93,7 @@ const US: [(u8, char, char); 47] = [
 
 impl Ps2 {
     pub const fn new() -> Ps2 {
-        Ps2 { e0: false, mods: Mods::NONE, caps: false, altgr: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0 }
+        Ps2 { e0: false, mods: Mods::NONE, caps: false, altgr: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0, giu: [None; 8] }
     }
 
     /// Byte dalla tastiera (set 1, layout italiano).
@@ -124,7 +128,7 @@ impl Ps2 {
             return Some(if up { Event::ModsUp(self.mods) } else { Event::ModsDown(self.mods) });
         }
         if up {
-            return None;
+            return self.giu.iter_mut().find_map(|g| g.take_if(|g| (g.0, g.1) == (e0, code))).map(|g| Event::KeyUp(g.2));
         }
         if code == 0x3A {
             self.caps = !self.caps;
@@ -176,6 +180,11 @@ impl Ps2 {
                 }
             }
         };
+        if !self.giu.iter().flatten().any(|g| (g.0, g.1) == (e0, code)) {
+            if let Some(g) = self.giu.iter_mut().find(|g| g.is_none()) {
+                *g = Some((e0, code, k));
+            }
+        }
         Some(Event::Key(k, self.mods))
     }
 

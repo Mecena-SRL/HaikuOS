@@ -80,7 +80,7 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 33] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet"];
+    const S: [&str; 36] = ["opengl32", "setupapi", "dsound", "kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32", "winspool", "oledlg", "propsys", "wininet"];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
@@ -432,7 +432,7 @@ impl Win {
                 let hit = match if ours { self.need(w, mem, "msvcrt.dll", order, depth + 1)? } else { from } {
                     // Quello che ha bisogno di finestre è nell'altra (`apps/huser/src/shell.rs`).
                     Some(m) if ours => match self.export(mem, m, &format!("k_{name}"), 0, 0)? {
-                        None if ["shell32", "ole32", "shlwapi"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
+                        None if ["shell32", "ole32", "shlwapi", "winmm", "setupapi", "dsound", "opengl32"].iter().any(|d| dll.to_lowercase().starts_with(d)) => {
                             let g = self.need(w, mem, "user32.dll", order, depth + 1)?.ok_or(ENOEXEC)?;
                             self.export(mem, g, &name, 0, 0)?
                         }
