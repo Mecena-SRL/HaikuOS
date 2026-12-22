@@ -167,13 +167,19 @@ pub(crate) enum Obj {
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
     Thread(i32),
-    /// Memoria senza un file (`CreateFileMapping`): dove sta, quanta, e quante viste ne ha il programma.
-    Area(u64, u64, Rc<Cell<u32>>),
+    /// Memoria senza un file (`CreateFileMapping`), che può essere di più programmi: quanta.
+    Area(Rc<mem::Zone>, u64),
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
+}
+
+/// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
+pub(crate) enum Named {
+    Event(alloc::rc::Weak<Cell<u64>>, bool),
+    Area(alloc::rc::Weak<mem::Zone>, u64),
 }
 
 pub(crate) struct Watch {
@@ -324,6 +330,10 @@ pub struct Session {
     orphans: Vec<u64>,
     /// Socket aperti: si chiudono quando resta solo questo riferimento.
     socks: Vec<net::SockRef>,
+    /// Eventi e memorie con un nome (`win.rs`).
+    known: BTreeMap<String, Named>,
+    /// Chi vuole sapere quando una cartella cambia: quale, anche dentro quelle sotto, che cosa, e l'evento.
+    eyes: Vec<(u64, bool, u32, alloc::rc::Weak<Cell<u64>>)>,
     /// Stato d'uscita del primo processo, quando ha finito.
     pub code: Option<i32>,
     /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
@@ -342,7 +352,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -759,7 +769,7 @@ impl Session {
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
-                        w.files.read(file, o, &mut p.0 .0);
+                        w.files.read(file, o, p.0 .0.get_mut());
                     }
                     cache.insert((file, o / PAGE), p.clone());
                     p

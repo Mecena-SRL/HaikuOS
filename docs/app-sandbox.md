@@ -101,3 +101,7 @@ Scrivania (10/12/2026): finestra ridotta = app in background (`App::background`,
 ## Anteprima isolata (prog 12)
 
 `apps/anteprima`: visore di immagini (zoom, rotazione, scorrimento tra le immagini della stessa cartella, Esc/Spazio chiudono). Nuove chiamate: File op 15 = chiudi me (`CloseMe`), op 16 = immagini sorelle del file h (permesso `FS_READ`). `App::is_iso` lascia riusare la finestra. PDF, documenti e presentazioni restano nell'Anteprima interna finché `pagine.rs` non diventa un cuore comune.
+
+## Quante app insieme
+
+`MAX_APPS` = 12: slot 1 e 0 riservati, 10 finestre isolate aperte insieme (prima 6/4: la quinta non partiva). Costo ~110 KB di bss per slot (tabelle pagine, stack kernel, cartella file). Prova: `x86/scripts/test-molte-app.sh`.
