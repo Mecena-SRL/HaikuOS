@@ -32,6 +32,8 @@ pub(crate) fn guide(r: [i32; 4], altri: &[[i32; 4]], s: i32) -> ((i32, i32), Vec
         d[k] = m;
         let (a0, a1, r0, r1) = (a[j], a[j] + a[j + 2], r[j], r[j] + r[j + 2]);
         let vuoto = if a1 < r0 { Some((a1, r0)) } else if r1 < a0 { Some((r1, a0)) } else { None };
+        // Con un'altra in mezzo non è vuoto: niente numero.
+        let vuoto = vuoto.filter(|v| !altri.iter().any(|b| b[k] <= dove && dove <= b[k] + b[k + 2] && b[j] < v.1 && b[j] + b[j + 2] > v.0));
         v.push(Guida { ritta: k == 0, dove, tratto: (a0.min(r0), a1.max(r1)), vuoto });
     }
     // Allineata in un verso si è spostata anche nell'altro: le misure seguono.
