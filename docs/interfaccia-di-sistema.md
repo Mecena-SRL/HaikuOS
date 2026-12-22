@@ -93,7 +93,11 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 ### 4.5 Per le app isolate
 
-Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) con gli stessi `El`, anche le app fuori dal kernel avranno lo stesso strato senza disegnare pixel (oggi dichiarano solo ☰, verbi, riga e ricerca).
+**Barra laterale: fatta** (22/12/2026). Il cuore dell'app usa `haiku_testo::draw::Lato` (`largo`, `isola`, `occhiello`, `filo`, `voce`), che scrive il comando di disegno 14; la scrivania lo disegna con `lato::Voce::disegna`, lo stesso pezzo di File e Impostazioni. Usato da Telefono, Posta, Appunti, Password, Gestionale, Officina e Calendario; Contatti e Messaggi hanno l'isola con le persone dentro. Le misure arrivano da `Metrics::misura`, col dito comprese.
+
+**Riga scelta negli elenchi del contenuto**: `ui::scelta` (velo e filo di luce, curva 8, passaggio del puntatore), per i cuori `draw::scelta`. La capsula piena resta a barre laterali e menu.
+
+Manca l'ispettore, con lo stesso metodo.
 
 ## 5. Come si migra un'app
 
@@ -150,11 +154,11 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Passaggio e pressione** (`Painter::tocco`). Un controllo del sistema (`ui::button`, `icon_button`, `segmented`, `segmenti`, `riga`) chiede al pittore se il puntatore è sopra o premuto: 0, 1, 2. Il pittore segna anche dov'è il controllo (`caldi`), così la scrivania ridisegna il foglio quando il puntatore passa da uno all'altro e mostra la freccia anche dentro una pagina che si scrive. L'app non fa nulla: chi usa i mattoni ha già tutto. Nel foglio dietro gli strumenti ricevono un tema grigio (`paint_foglio`) e la scelta è un velo (`Painter::dietro`).
 
-**Anteprima rapida e tasti sopra il video** (`desk/src/desk/rapida.rs`, `player::Velo`). L'anteprima è un foglio con la sua testa (cerchio corallo, «Apri con», nome); brani e video suonano coi tasti del player. `Velo` è il pezzo per chi mostra un video: tiene zone, trascinamento, il volume che si apre sul posto e i tasti che se ne vanno dopo 2 s; le misure nuove sono `Misura::Sopra` e `Misura::Scheda`. In Musica un video riempie il foglio allo stesso modo. Sul telefono la riga è `Misura::Dito`; chi vuole il riproduttore intero mette `Striscia::sale`, e toccando il brano sale `Misura::Intero` (`intero`, `chiudi`, `muove`).
+**Anteprima rapida e tasti sopra il video** (`desk/src/desk/rapida.rs`, `player::Velo`). L'anteprima è un foglio con la sua testa (cerchio corallo, «Apri con», nome); brani e video suonano coi tasti del player. `Velo` è il pezzo per chi mostra un video: tiene zone, trascinamento, il volume che si apre sul posto e i tasti che se ne vanno dopo 2 s; le misure nuove sono `Misura::Sopra` e `Misura::Scheda`. In Musica un video riempie il foglio allo stesso modo: è `player::Visione` (disegno, clic, tasti), usata dalla Musica della scrivania e dalle app isolate che dichiarano il record 13. Sul telefono la riga è `Misura::Dito`; chi vuole il riproduttore intero mette `Striscia::sale`, e toccando il brano sale `Misura::Intero` (`intero`, `chiudi`, `muove`).
 
 **Fogli al buio** (`App::buio`). L'app dice che il foglio sta al buio e il sistema lo disegna tutto, testa compresa, coi colori della sera a ogni ora. Con `App::bare` a schermo intero resta solo il contenuto, e il puntatore fermo da 2 s se ne va.
 
-**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). «Annulla» sta a sinistra, il verbo a destra.
+**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). Le viste di un'app isolata sono i segmenti del sistema: `segmenti` in `haiku_testo::draw`, `Cmds::segments` in `apps/kit.rs` (comando 13). «Annulla» sta a sinistra, il verbo a destra.
 
 ## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
 

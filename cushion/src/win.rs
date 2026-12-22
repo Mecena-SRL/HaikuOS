@@ -1,0 +1,1459 @@
+//! Programmi Windows x86-64 (PE) da riga di comando, senza Wine e senza passare dalle chiamate di Linux:
+//! il caricatore (`win/pe.rs`) mette al posto di ogni funzione importata da una DLL di sistema un passaggio di quattro istruzioni,
+//! e la funzione è scritta qui, sopra gli stessi processi, memoria, file e terminale del cuscinetto.
+//! Comportamento preso dalla documentazione pubblica di Windows: nessun codice di Wine o di Microsoft.
+//!
+//! La libreria C (`msvcrt`, `ucrtbase`) è una DLL nostra, `apps/hcrt`, e gira nel programma.
+//!
+//! Non ci sono: finestre, 32 bit, eccezioni (SEH), registro, rete, `CreateProcess`, DLL aperte a programma
+//! avviato, distruttori dei dati per thread.
+//! Una funzione che manca ferma il programma e dice il suo nome.
+mod pe;
+
+use super::*;
+use crate::sys::{le, pack};
+use alloc::collections::BTreeSet;
+use alloc::vec;
+
+/// Indirizzi e stato di un processo Windows.
+#[derive(Clone, Default)]
+pub(crate) struct Win {
+    /// Nomi delle funzioni importate: il posto è il numero nel passaggio.
+    names: Vec<String>,
+    stubs: u64,
+    base: u64,
+    peb: u64,
+    /// Il programma e le sue librerie.
+    modules: Vec<pe::Module>,
+    /// Funzioni collegate finora: c'è un tetto.
+    links: usize,
+    /// Modelli dei dati per thread, uno per modulo che ne ha: indirizzo dei byte, quanti, zeri dopo.
+    tls: Vec<(u64, u64, u64)>,
+    cmd: u64,
+    /// La stessa in UTF-8, fatta alla prima richiesta.
+    cmd_a: u64,
+    envs: u64,
+    env: Vec<(String, String)>,
+    exe: String,
+    /// Heap: pezzi liberi, per indirizzo e per misura. Quelli in uso hanno la misura scritta davanti (`HEAD`).
+    holes: BTreeMap<u64, u64>,
+    sizes: BTreeSet<(u64, u64)>,
+    /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
+    areas: BTreeMap<u64, u64>,
+    slots: u64,
+    /// Thread nati fermi (`CREATE_SUSPENDED`), con ingresso e argomento: aspettano `ResumeThread`.
+    frozen: BTreeMap<i32, (u64, u64)>,
+}
+
+/// Le funzioni che ci sono, in ordine (`build.rs`).
+static NAMES: &[&str] = include!(concat!(env!("OUT_DIR"), "/win_names.rs"));
+/// Funzione che il passaggio di uscita chiama quando un thread ritorna.
+const EXIT: usize = 0;
+/// Passaggio in cui aspetta un thread nato fermo.
+const HOLD: usize = 1;
+/// Byte davanti a ogni pezzo di heap: misura, e un segno che dipende dal posto.
+const HEAD: u64 = 16;
+const MARK: u64 = 0x6861_696B_7520_6865;
+/// Pezzi liberi che si ricordano al massimo: stanno nella memoria del sistema, non del programma.
+const HOLES: usize = 1 << 19;
+/// Byte di un passaggio, e di tutti.
+const STUB: u64 = 64;
+const STUBS: u64 = 4096 * STUB;
+
+/// Istruzioni che un passaggio esegue prima di fermarsi da noi. Le funzioni più chiamate finiscono qui (`ret`), senza
+/// disturbare il sistema; le serrature ci arrivano solo se occupate.
+fn fast(name: &str) -> &'static [u8] {
+    match name {
+        // and ecx, 63 ; mov rax, gs:[rcx*8 + SLOTS] ; mov dword gs:[LAST], 0 ; ret
+        "TlsGetValue" | "FlsGetValue" => b"\x83\xE1\x3F\x65\x48\x8B\x04\xCD\x80\x14\0\0\x65\xC7\x04\x25\x68\0\0\0\0\0\0\0\xC3",
+        // and ecx, 63 ; mov gs:[rcx*8 + SLOTS], rdx ; mov eax, 1 ; ret
+        "TlsSetValue" | "FlsSetValue" => b"\x83\xE1\x3F\x65\x48\x89\x14\xCD\x80\x14\0\0\xB8\x01\0\0\0\xC3",
+        // mov eax, gs:[LAST] ; ret
+        "GetLastError" => b"\x65\x8B\x04\x25\x68\0\0\0\xC3",
+        // mov gs:[LAST], ecx ; ret
+        "SetLastError" => b"\x65\x89\x0C\x25\x68\0\0\0\xC3",
+        // mov eax, gs:[0x48] ; ret
+        "GetCurrentThreadId" => b"\x65\x8B\x04\x25\x48\0\0\0\xC3",
+        // mov eax, HEAP ; ret
+        "GetProcessHeap" => b"\xB8\0\0\0\x10\xC3",
+        // mov eax, gs:[0x48] ; cmp [rcx+16], rax ; je mia ; mov rdx, rax ; xor eax, eax ; lock cmpxchg [rcx+16], rdx ;
+        // jne fuori ; mia: inc dword [rcx+12] ; ret ; fuori:
+        "EnterCriticalSection" => b"\x65\x8B\x04\x25\x48\0\0\0\x48\x39\x41\x10\x74\x0D\x48\x89\xC2\x31\xC0\xF0\x48\x0F\xB1\x51\x10\x75\x04\xFF\x41\x0C\xC3",
+        // dec dword [rcx+12] ; jne fine ; mov qword [rcx+16], 0 ; fine: ret
+        "LeaveCriticalSection" => b"\xFF\x49\x0C\x75\x08\x48\xC7\x41\x10\0\0\0\0\xC3",
+        // xor eax, eax ; mov edx, 1 ; lock cmpxchg [rcx], rdx ; jne fuori ; ret ; fuori:
+        "AcquireSRWLockExclusive" => b"\x31\xC0\xBA\x01\0\0\0\xF0\x48\x0F\xB1\x11\x75\x01\xC3",
+        // mov qword [rcx], 0 ; ret
+        "ReleaseSRWLockExclusive" => b"\x48\xC7\x01\0\0\0\0\xC3",
+        _ => b"",
+    }
+}
+/// Maniglia sbagliata, e anche «questo processo»; `THIS` è «questo thread».
+const BAD: u64 = u64::MAX;
+const THIS: u64 = u64::MAX - 1;
+/// `TEB`: ultimo errore, dati per thread.
+const LAST: u64 = 0x68;
+const SLOTS: u64 = 0x1480;
+/// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
+const SHARED: u64 = 0x7FFE_0000;
+/// Versione che si dichiara: Windows 10 22H2.
+const BUILD: u64 = 19045;
+/// Secondi fra il 1601 e il 1970, in decimi di microsecondo.
+const EPOCH: u64 = 116_444_736_000_000_000;
+
+/// Gli errori che `code` può dare, a parole.
+const MESSAGES: [(u32, &str); 16] = [
+    (2, "The system cannot find the file specified."),
+    (3, "The system cannot find the path specified."),
+    (4, "The system cannot open the file."),
+    (5, "Access is denied."),
+    (6, "The handle is invalid."),
+    (8, "Not enough memory resources are available to process this command."),
+    (18, "There are no more files."),
+    (80, "The file exists."),
+    (87, "The parameter is incorrect."),
+    (109, "The pipe has been ended."),
+    (112, "There is not enough space on the disk."),
+    (145, "The directory is not empty."),
+    (183, "Cannot create a file when that file already exists."),
+    (10050, "A socket operation encountered a dead network."),
+    (126, "The specified module could not be found."),
+    (127, "The specified procedure could not be found."),
+];
+
+fn filetime(ns: u64) -> u64 {
+    ns / 100 + EPOCH
+}
+
+fn wide(s: &str) -> Vec<u8> {
+    s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+fn utf16(b: &[u8]) -> String {
+    char::decode_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]))).map(|c| c.unwrap_or('\u{FFFD}')).collect()
+}
+
+/// Errore di Windows per un errore del cuscinetto.
+fn code(e: i64) -> u64 {
+    match e {
+        ENOENT => 2,
+        ENOTDIR => 3,
+        EMFILE => 4,
+        EACCES | EPERM => 5,
+        EBADF => 6,
+        ENOMEM => 8,
+        EEXIST => 80,
+        EPIPE => 109,
+        ENOSPC => 112,
+        ENOTEMPTY => 145,
+        _ => 87,
+    }
+}
+
+/// La riga di comando come la rilegge un programma Windows.
+fn command_line(args: &[Vec<u8>]) -> String {
+    let mut out = String::new();
+    for a in args {
+        let a = String::from_utf8_lossy(a);
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+            out += &a;
+            continue;
+        }
+        out.push('"');
+        let mut back = 0;
+        for c in a.chars() {
+            if c == '"' {
+                (0..=back).for_each(|_| out.push('\\'));
+            }
+            back = if c == '\\' { back + 1 } else { 0 };
+            out.push(c);
+        }
+        (0..back).for_each(|_| out.push('\\'));
+        out.push('"');
+    }
+    out
+}
+
+/// Il solo carattere di `i`, se è uno solo.
+fn one(mut i: impl Iterator<Item = char>) -> Option<char> {
+    i.next().filter(|_| i.next().is_none())
+}
+
+fn to_win(p: &str) -> String {
+    format!("C:{}", p.replace('/', "\\"))
+}
+
+/// Percorso di Windows → percorso del cuscinetto, assoluto. Le maiuscole non contano.
+fn to_unix(w: &World, cwd: u64, path: &str) -> String {
+    let p = path.replace('\\', "/");
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let p = if p.as_bytes().get(1) == Some(&b':') { &p[2..] } else { p };
+    let from = if p.starts_with('/') { String::new() } else { Session::full(w, cwd) };
+    let mut v: Vec<&str> = Vec::new();
+    for c in from.split('/').chain(p.split('/')) {
+        match c {
+            "" | "." => {}
+            ".." => _ = v.pop(),
+            c => v.push(c),
+        }
+    }
+    let (mut at, mut out) = (Some(w.files.root()), String::new());
+    for c in v {
+        let hit = at.and_then(|d| match w.files.child(d, c) {
+            Some(i) => Some((c.to_string(), i)),
+            None => w.files.list(d).into_iter().find(|(n, _)| n.to_lowercase() == c.to_lowercase()),
+        });
+        out.push('/');
+        out += hit.as_ref().map_or(c, |h| &h.0);
+        at = hit.map(|h| h.1);
+    }
+    if out.is_empty() { "/".into() } else { out }
+}
+
+/// `*` e `?`, senza badare alle maiuscole. Tempo lineare per ogni `*`: il modello lo scrive il programma.
+fn glob(p: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (p.to_lowercase().chars().collect(), s.to_lowercase().chars().collect());
+    let (mut i, mut k, mut star) = (0, 0, None);
+    while k < s.len() {
+        if p.get(i) == Some(&'*') {
+            star = Some((i, k));
+            i += 1;
+        } else if p.get(i).is_some_and(|&c| c == '?' || c == s[k]) {
+            (i, k) = (i + 1, k + 1);
+        } else if let Some((a, b)) = star {
+            star = Some((a, b + 1));
+            (i, k) = (a + 1, b + 1);
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|&c| c == '*')
+}
+
+/// Attributi, ora, grandezza, numero.
+fn info(w: &World, id: u64) -> (u64, u64, u64) {
+    let s = w.files.stat(id);
+    let attr = if s.is_some_and(|s| s.what == What::Dir) { 0x10 } else { 0x20 } | !w.files.writable(id) as u64;
+    (attr, filetime(s.map_or(0, |s| s.mtime)), s.map_or(0, |s| if s.what == What::Dir { 0 } else { s.size }))
+}
+
+fn prot(p: u64) -> Option<u8> {
+    match p & 0xFF {
+        1 => Some(0),
+        2 => Some(R),
+        4 | 8 => Some(R | W),
+        0x10 | 0x20 => Some(R | X),
+        _ => None, // scrivibile ed eseguibile insieme: mai
+    }
+}
+
+impl Win {
+    /// Le ore nella pagina condivisa, prima di ogni turno: parte bassa, alta, e ancora alta.
+    pub(crate) fn tick(mem: &mut Mem, w: &World) {
+        let now = (w.mono)();
+        for (at, v) in [(0x08, now / 100), (0x14, filetime(w.real + now))] {
+            mem.poke(SHARED + at, &pack(&[(v, 8), (v >> 32, 4)]));
+        }
+    }
+
+    fn stub(&mut self, mem: &mut Mem, name: &str) -> Result<u64, i64> {
+        if let Some(i) = self.names.iter().position(|x| x == name) {
+            return Ok(self.stubs + i as u64 * STUB);
+        }
+        let n = self.names.len();
+        let at = self.stubs + n as u64 * STUB;
+        if n as u64 >= STUBS / STUB {
+            return Err(ENOEXEC);
+        }
+        // mov r10, rcx | rax (al ritorno di un thread) ; mov eax, n ; syscall ; ret
+        let mut b = fast(name).to_vec();
+        b.extend([0x49, 0x89, if n == EXIT { 0xC2 } else { 0xCA }, 0xB8]);
+        b.extend((n as u32).to_le_bytes());
+        b.extend([0x0F, 0x05, 0xC3]);
+        mem.write(at, &b)?;
+        self.names.push(name.into());
+        Ok(at)
+    }
+
+    fn hole(&mut self, a: u64, n: u64) {
+        self.holes.insert(a, n);
+        self.sizes.insert((n, a));
+    }
+
+    fn unhole(&mut self, a: u64) -> u64 {
+        let n = self.holes.remove(&a).unwrap_or(0);
+        self.sizes.remove(&(n, a));
+        n
+    }
+
+    /// Misura del pezzo che comincia ad `a`, se è davvero un pezzo di heap in uso.
+    fn size(mem: &mut Mem, a: u64) -> Option<u64> {
+        let h = a.checked_sub(HEAD)?;
+        (mem.u64(h + 8).ok()? == h ^ MARK).then(|| mem.u64(h).ok()).flatten()
+    }
+
+    fn alloc(&mut self, mem: &mut Mem, n: u64, zero: bool) -> Option<u64> {
+        let n = (n.checked_add(HEAD + 15).filter(|&n| n < 1 << 32)? & !15).max(2 * HEAD);
+        let (size, a) = match self.sizes.range((n, 0)..).next() {
+            Some(&(_, a)) => (self.unhole(a), a),
+            None => {
+                let size = mem::up(n.max(1 << 20))?;
+                let a = mem.free(size, mem.top).ok()?;
+                mem.map(a, size, R | W).ok()?;
+                (size, a)
+            }
+        };
+        if size > n {
+            self.hole(a + n, size - n);
+        }
+        // Le pagine mai toccate nascono già a zero: si scrive solo dove qualcuno c'è stato.
+        if zero {
+            for p in (a & !(PAGE - 1)..a + n).step_by(PAGE as usize) {
+                if mem.entry(p).is_some() {
+                    let from = p.max(a);
+                    mem.write(from, &vec![0; ((p + PAGE).min(a + n) - from) as usize]).ok()?;
+                }
+            }
+        }
+        mem.write(a, &pack(&[(n - HEAD, 8), (a ^ MARK, 8)])).ok()?;
+        Some(a + HEAD)
+    }
+
+    fn release(&mut self, mem: &mut Mem, a: u64) -> bool {
+        let Some(n) = Self::size(mem, a) else { return a == 0 };
+        let (mut a, mut n) = (a - HEAD, n.saturating_add(HEAD));
+        if mem.write(a + 8, &[0; 8]).is_err() || self.holes.len() >= HOLES {
+            return true;
+        }
+        if self.holes.contains_key(&a.wrapping_add(n)) {
+            n = n.saturating_add(self.unhole(a + n));
+        }
+        if let Some((&b, &m)) = self.holes.range(..a).next_back().filter(|(&b, &m)| b.checked_add(m) == Some(a)) {
+            self.unhole(b);
+            (a, n) = (b, n.saturating_add(m));
+        }
+        self.hole(a, n);
+        true
+    }
+
+    fn tls_len(&self) -> u64 {
+        mem::up(self.tls.iter().map(|t| (t.1 + t.2 + 63) & !63).sum::<u64>().max(1)).unwrap_or(PAGE)
+    }
+
+    /// Stack, `TEB` e dati per thread; dà la CPU pronta a chiamare `entry(arg)`.
+    fn thread(&mut self, mem: &mut Mem, pid: i32, tid: i32, entry: u64, arg: u64, stack: u64) -> Result<Cpu, i64> {
+        let stack = mem::up(stack.clamp(1 << 20, 64 << 20)).ok_or(ENOMEM)?;
+        let len = stack + 3 * PAGE + self.tls_len();
+        let low = mem.free(len + PAGE, mem.top)? + PAGE;
+        mem.map(low, len, R | W)?;
+        let (top, teb, mut data) = (low + stack, low + stack, low + stack + 3 * PAGE);
+        let slot0 = teb + 2 * PAGE;
+        for (i, &(at, n, zeros)) in self.tls.iter().enumerate() {
+            for o in (0..n).step_by(CHUNK as usize) {
+                let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
+                mem.write(data + o, &bytes)?;
+            }
+            mem.write(slot0 + 8 * i as u64, &data.to_le_bytes())?;
+            data += (n + zeros + 63) & !63;
+        }
+        for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, slot0), (0x60, self.peb)] {
+            mem.write(teb + o, &v.to_le_bytes())?;
+        }
+        // All'ingresso di una funzione rsp + 8 è multiplo di 16.
+        let sp = top - 0x48;
+        mem.write(sp, &self.stubs.to_le_bytes())?;
+        let mut cpu = Cpu::new(entry, sp);
+        cpu.gs = teb;
+        cpu.regs[RCX] = arg;
+        Ok(cpu)
+    }
+}
+
+impl Session {
+    /// La funzione Windows chiamata dal thread `t`: argomenti in r10, rdx, r8, r9 e poi sullo stack.
+    pub(crate) fn win_call(&mut self, w: &mut World, t: usize) -> Out {
+        let pid = self.tasks[t].pid;
+        let mut win = self.procs.get_mut(&pid).and_then(|p| p.win.take()).ok_or(Halt::Gone)?;
+        let out = self.win_fn(w, t, &mut win);
+        // Un puntatore sbagliato: su Windows il programma finirebbe qui, non riceverebbe un errore.
+        if let Err(Halt::E(e)) = &out {
+            if *e != mem::LATER {
+                let n = win.names.get(self.tasks[t].cpu.regs[RAX] as usize).map_or("", |n| n);
+                self.say(pid, &format!("indirizzo sbagliato dato a «{n}»"));
+                self.end(pid, 5 << 8);
+                return Err(Halt::Gone);
+            }
+        }
+        if let Some(p) = self.procs.get_mut(&pid) {
+            p.win = Some(win);
+        }
+        out
+    }
+
+    /// Apre o crea un file (`how` come in `CreateFileW`): la maniglia, o l'errore di Windows. `dirs`: vanno bene le cartelle.
+    fn open_win(&mut self, w: &mut World, t: usize, cwd: u64, raw: &str, access: u32, how: u32, dirs: bool) -> Result<u64, u64> {
+        let write = access & 0x5000_0006 != 0;
+        let flags = if write { 2 } else { 0 } | if access & 0xC000_0007 == 4 { 0x400 } else { 0 };
+        let obj = match raw.to_ascii_uppercase().as_str() {
+            "NUL" | "\\\\.\\NUL" => Obj::Null,
+            "CONOUT$" | "CONIN$" => Obj::Tty(false),
+            _ => {
+                let path = to_unix(w, cwd, raw);
+                let id = match Self::walk(w, cwd, &path, true, 0) {
+                    Ok(_) if how == 1 => return Err(80),
+                    Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
+                        let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
+                        let i = w.files.create(d, &n, What::File).map_err(code)?;
+                        self.changed(w, i);
+                        i
+                    }
+                    r => r.map_err(code)?,
+                };
+                match w.files.stat(id).map(|s| s.what) {
+                    Some(What::Dir) if dirs => Obj::Dir(id),
+                    Some(What::Dir) => return Err(5),
+                    _ => {
+                        if (write || how == 2 || how == 5) && !w.files.writable(id) {
+                            return Err(5);
+                        }
+                        if how == 2 || how == 5 {
+                            w.files.resize(id, 0).map_err(code)?;
+                            self.changed(w, id);
+                        }
+                        Obj::File(id)
+                    }
+                }
+            }
+        };
+        self.add(t, obj, flags).map(|fd| (fd + 1) * 4).map_err(|_| code(EMFILE))
+    }
+
+    fn win_fn(&mut self, w: &mut World, t: usize, win: &mut Win) -> Out {
+        let (pid, tid) = (self.tasks[t].pid, self.tasks[t].tid);
+        let r = self.tasks[t].cpu.regs;
+        let teb = self.tasks[t].cpu.gs;
+        let mut a = [r[R10], r[RDX], r[R8], r[R9], 0, 0, 0, 0, 0];
+        for (i, a) in a.iter_mut().enumerate().skip(4) {
+            *a = self.m(t)?.u64(r[RSP].wrapping_add(8 + 8 * i as u64)).unwrap_or(0);
+        }
+        let name = win.names.get(r[RAX] as usize).ok_or(Halt::Gone)?.clone();
+        let fd = |h: u64| (h / 4).wrapping_sub(1) & 0xFFFF_FFFF;
+        let handle = |fd: u64| (fd + 1) * 4;
+
+        // Uno schermo che non accetta più niente non è un errore del programma.
+        let quiet = |h| if let Halt::E(e) = h { if e == mem::LATER { Err(h) } else { Ok(0) } } else { Err(h) };
+        macro_rules! put {
+            ($at:expr, $b:expr) => {
+                if $at != 0 {
+                    self.m(t)?.write($at, $b)?
+                }
+            };
+        }
+        macro_rules! put32 {
+            ($at:expr, $v:expr) => {
+                put!($at, &($v as u32).to_le_bytes())
+            };
+        }
+        macro_rules! put64 {
+            ($at:expr, $v:expr) => {
+                put!($at, &($v as u64).to_le_bytes())
+            };
+        }
+        macro_rules! fail {
+            ($e:expr, $v:expr) => {{
+                put32!(teb + LAST, $e);
+                return Ok($v);
+            }};
+        }
+        /// Un risultato del cuscinetto: l'errore diventa `GetLastError` e il valore di fallimento.
+        macro_rules! or {
+            ($x:expr, $v:expr) => {
+                match $x {
+                    Ok(x) => x,
+                    Err(e) => fail!(code(e), $v),
+                }
+            };
+        }
+        // Stringa UTF-16 finita da zero.
+        macro_rules! wstr {
+            ($at:expr) => {{
+                let (mut b, mut at) = (Vec::new(), $at);
+                while at != 0 && b.len() < 65536 {
+                    let c = self.m(t)?.get(at, 2)?;
+                    if c == [0, 0] {
+                        break;
+                    }
+                    b.extend(c);
+                    at += 2;
+                }
+                utf16(&b)
+            }};
+        }
+        // Byte del programma con un tetto: finiscono nella memoria del sistema.
+        macro_rules! bytes {
+            ($at:expr, $n:expr) => {{
+                if $n > CHUNK {
+                    fail!(8, 0);
+                }
+                self.m(t)?.get($at, $n)?
+            }};
+        }
+        // Testo in un buffer di `cap` caratteri: quanti ne ha scritti, o quanti ne servono.
+        macro_rules! wput {
+            ($at:expr, $cap:expr, $s:expr) => {{
+                let b = wide(&$s);
+                let n = b.len() as u64 / 2;
+                if $at == 0 || ($cap & 0xFFFF_FFFF) < n {
+                    n
+                } else {
+                    put!($at, &b);
+                    n - 1
+                }
+            }};
+        }
+        macro_rules! unix {
+            ($at:expr) => {{
+                let s = wstr!($at);
+                let cwd = self.p(t)?.cwd;
+                to_unix(w, cwd, &s)
+            }};
+        }
+        macro_rules! obj {
+            ($h:expr) => {
+                self.open_of(t, fd($h)).ok().map(|o| o.borrow().obj.clone())
+            };
+        }
+        macro_rules! wait {
+            ($ms:expr) => {{
+                let ms = $ms as u32;
+                self.nap(w, t, (ms != u32::MAX).then_some(ms as u64 * 1_000_000))
+            }};
+        }
+
+        Ok(match name.as_str() {
+            "ExitThread" => {
+                // Stack, `TEB` e dati del thread tornano liberi (gli ultimi li libera la fine del processo).
+                let low = self.m(t)?.u64(teb + 0x10)?;
+                let end = teb + 3 * PAGE + win.tls_len();
+                let _ = self.m(t)?.unmap(low, end.saturating_sub(low));
+                return self.leave(t, a[0]);
+            }
+            "ExitProcess" | "TerminateProcess" | "FatalExit" => {
+                let c = if name == "TerminateProcess" { a[1] } else { a[0] };
+                self.end(pid, (c as i32 & 0xFF) << 8);
+                return Err(Halt::Gone);
+            }
+            "RaiseException" | "RtlRaiseException" | "UnhandledExceptionFilter" | "RaiseFailFastException" => {
+                self.say(pid, &format!("errore del programma (eccezione {:#x})", a[0] as u32));
+                self.end(pid, 3 << 8);
+                return Err(Halt::Gone);
+            }
+            "RtlNtStatusToDosError" => match a[0] as u32 {
+                0 => 0,
+                0xC000_0011 => 38,
+                s if s >> 16 == 0xC007 => s as u64 & 0xFFFF,
+                _ => 317,
+            },
+            "GetCurrentProcess" => BAD,
+            "GetCurrentThread" => THIS,
+            "GetCurrentProcessId" => pid as u64,
+
+            // ---- Memoria ----
+            "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
+            "HeapFree" => win.release(self.m(t)?, a[2]) as u64,
+            "HeapSize" => Win::size(self.m(t)?, a[2]).unwrap_or(BAD),
+            "HeapReAlloc" => {
+                let mem = self.m(t)?;
+                let Some(old) = Win::size(mem, a[2]) else { fail!(87, 0) };
+                if a[3] <= old {
+                    a[2]
+                } else if let Some(new) = win.alloc(mem, a[3], a[1] & 8 != 0) {
+                    for o in (0..old).step_by(CHUNK as usize) {
+                        let b = mem.get(a[2] + o, (old - o).min(CHUNK))?;
+                        mem.write(new + o, &b)?;
+                    }
+                    win.release(mem, a[2]);
+                    new
+                } else {
+                    0
+                }
+            }
+            "VirtualAlloc" => {
+                let Some(p) = prot(a[3]) else { fail!(87, 0) };
+                let (at, len) = (a[0] & !(PAGE - 1), or!(mem::up(a[1].saturating_add(a[0] & (PAGE - 1))).ok_or(ENOMEM), 0));
+                let mem = self.m(t)?;
+                if a[2] & 0x2000 != 0 || at == 0 {
+                    let at = if at != 0 { at } else { or!(mem.free(len, mem.top), 0) };
+                    if !mem.is_free(at, len) {
+                        fail!(487, 0);
+                    }
+                    or!(mem.map(at, len, p), 0);
+                    win.areas.insert(at, len);
+                    at
+                } else {
+                    or!(mem.protect(at, len, p), 0);
+                    at
+                }
+            }
+            "VirtualFree" | "UnmapViewOfFile" => {
+                let mem = self.m(t)?;
+                if name == "VirtualFree" && a[2] & 0x4000 != 0 {
+                    or!(mem.discard(a[0], a[1]), 0);
+                } else {
+                    let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
+                    or!(mem.unmap(a[0], n), 0);
+                }
+                1
+            }
+            "VirtualProtect" => {
+                let Some(p) = prot(a[2]) else { fail!(87, 0) };
+                let at = a[0] & !(PAGE - 1);
+                or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
+                put32!(a[3], 4);
+                1
+            }
+            "VirtualQuery" => {
+                let at = a[0] & !(PAGE - 1);
+                let hit = self.m(t)?.list().find(|x| (x.0..x.1).contains(&at));
+                let b = match hit {
+                    Some((s, e, p)) => pack(&[(at, 8), (s, 8), (4, 8), (e - at, 8), (0x1000, 4), (match p { 0 => 1, p if p & X != 0 => 0x20, p if p & W != 0 => 4, _ => 2 }, 4), (0x20000, 8)]),
+                    None => pack(&[(at, 8), (0, 8), (0, 8), (PAGE, 8), (0x10000, 4), (1, 4), (0, 8)]),
+                };
+                put!(a[1], &b);
+                48
+            }
+            "CreateFileMappingW" => {
+                let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
+                handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
+            }
+            "MapViewOfFile" => {
+                let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
+                let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
+                let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
+                let n = or!(mem::up(len).filter(|&n| n > 0).ok_or(EINVAL), 0);
+                let mem = self.m(t)?;
+                let at = or!(mem.free(n, mem.top), 0);
+                or!(mem.map(at, n, R), 0);
+                mem.back(at, i, off);
+                win.areas.insert(at, n);
+                at
+            }
+
+            // ---- Thread, attese, serrature ----
+            "CreateThread" => {
+                let id = self.pid();
+                let p = self.p(t)?;
+                let mut cpu = or!(win.thread(&mut p.mem, pid, id, a[2], a[3], a[1]), 0);
+                if a[4] & 4 != 0 {
+                    win.frozen.insert(id, (a[2], a[3]));
+                    cpu.regs[RIP] = win.stubs + HOLD as u64 * STUB;
+                }
+                self.tasks.push(Task::new(id, pid, cpu));
+                put32!(a[5], id);
+                handle(or!(self.add(t, Obj::Thread(id), 0).map_err(|_| EMFILE), 0))
+            }
+            "ResumeThread" => {
+                let Some(Obj::Thread(id)) = obj!(a[0]) else { fail!(6, 0xFFFF_FFFF) };
+                let (Some((entry, arg)), Some(x)) = (win.frozen.remove(&id), self.tasks.iter_mut().find(|x| x.tid == id)) else { return Ok(0) };
+                (x.cpu.regs[RIP], x.cpu.regs[RCX], x.waiting) = (entry, arg, false);
+                1
+            }
+            "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
+            "CreateSemaphoreA" | "CreateSemaphoreW" | "CreateSemaphoreExW" => {
+                handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), 2).map_err(|_| EMFILE), 0))
+            }
+            "ReleaseSemaphore" => {
+                let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
+                let n = c.get() + a[1] as u32 as u64;
+                if n > i32::MAX as u64 {
+                    fail!(298, 0);
+                }
+                put32!(a[2], c.get());
+                c.set(n);
+                1
+            }
+            "CreateEventW" | "CreateEventA" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), 2).map_err(|_| EMFILE), 0)),
+            "GetHandleInformation" => {
+                put32!(a[1], 0);
+                obj!(a[0]).is_some() as u64
+            }
+            "OpenProcess" | "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
+            // Inizializzazione una volta sola: 0 da fare, 1 in corso, 2 fatta (col dato negli altri bit).
+            "InitOnceBeginInitialize" => {
+                let v = self.m(t)?.u64(a[0])?;
+                match v & 3 {
+                    2 => put64!(a[3], v & !3),
+                    _ if a[1] & 1 != 0 => fail!(31, 0),
+                    1 => return Err(Halt::Wait),
+                    _ => put64!(a[0], 1),
+                }
+                put32!(a[2], v & 3 == 0);
+                1
+            }
+            "InitOnceComplete" => {
+                put64!(a[0], if a[1] & 4 != 0 { 0 } else { a[2] | 2 });
+                1
+            }
+            // I processi degli altri non si vedono.
+            "CreateToolhelp32Snapshot" => fail!(5, BAD),
+            // La rete non c'è ancora: si apre la libreria (Go la vuole anche per i file), poi ogni collegamento dice «rete giù».
+            "WSAStartup" => {
+                put32!(a[1], 0x0202_0202);
+                0
+            }
+            "GetAddrInfoW" | "GetAddrInfoExW" => 10050,
+            "WSASocketW" | "socket" => fail!(10050, BAD),
+            "WSAEnumProtocolsW" | "WSAIoctl" | "closesocket" => fail!(10050, 0xFFFF_FFFF),
+            "WSACleanup" => 0,
+            // Serve solo a interrompere un altro thread a metà: chi lo chiede (Go) sa farne a meno.
+            "SuspendThread" => fail!(5, 0xFFFF_FFFF),
+            "CreateIoCompletionPort" => {
+                if a[1] != 0 {
+                    return Ok(a[1]); // un file che finisce le sue operazioni subito
+                }
+                handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0))
+            }
+            "PostQueuedCompletionStatus" => {
+                let Some(Obj::Port(q)) = obj!(a[0]) else { fail!(6, 0) };
+                if q.borrow().len() >= 4096 {
+                    fail!(8, 0);
+                }
+                q.borrow_mut().push_back([a[2], a[3], a[1] & 0xFFFF_FFFF]);
+                1
+            }
+            "GetQueuedCompletionStatusEx" => {
+                let Some(Obj::Port(q)) = obj!(a[0]) else { fail!(6, 0) };
+                if q.borrow().is_empty() {
+                    wait!(a[4])?;
+                    fail!(258, 0);
+                }
+                let n = q.borrow().len().min(a[2] as u32 as usize);
+                for (i, [key, over, bytes]) in q.borrow_mut().drain(..n).enumerate() {
+                    put!(a[1] + 32 * i as u64, &pack(&[(key, 8), (over, 8), (0, 8), (bytes, 8)]));
+                }
+                put32!(a[3], n);
+                1
+            }
+            "SetEvent" | "ResetEvent" | "ReleaseMutex" => {
+                let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
+                c.set((name != "ResetEvent") as u64);
+                1
+            }
+            // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
+            "CreateMutexA" | "CreateMutexW" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), 2).map_err(|_| EMFILE), 0)),
+            "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
+                let many = name.starts_with("WaitForM");
+                let (list, all, ms) = if many {
+                    let n = (a[0] as u32 as u64).min(64);
+                    (self.m(t)?.get(a[1], n * 8)?.chunks(8).map(|c| le(c, 0, 8)).collect(), a[2] as u32 != 0, a[3])
+                } else {
+                    (vec![a[0]], false, a[1])
+                };
+                let mut ready = Vec::new();
+                for (i, &h) in list.iter().enumerate() {
+                    match obj!(h) {
+                        _ if h >= THIS => {} // sé stesso: aspetta e basta
+                        Some(Obj::Thread(id)) if self.tasks.iter().any(|x| x.tid == id) => {}
+                        Some(Obj::Event(c, _)) if c.get() == 0 => {}
+                        Some(_) => ready.push(i),
+                        None => fail!(6, 0xFFFF_FFFF),
+                    }
+                }
+                if ready.is_empty() || all && ready.len() < list.len() {
+                    return wait!(ms).map(|_| 0x102);
+                }
+                for &i in if all { &ready[..] } else { &ready[..1] } {
+                    if let Some(Obj::Event(c, true)) = obj!(list[i]) {
+                        c.set(c.get().saturating_sub(1));
+                    }
+                }
+                ready[0] as u64
+            }
+            "Sleep" | "SleepEx" => wait!(a[0]).map(|_| 0)?,
+            "SwitchToThread" => 1,
+            "WaitOnAddress" => {
+                let n = a[2].min(8);
+                if !self.tasks[t].waiting {
+                    let (x, y) = (self.m(t)?.get(a[0], n)?, self.m(t)?.get(a[1], n)?);
+                    if x != y {
+                        return Ok(1);
+                    }
+                    self.tasks[t].futex = Some(a[0]);
+                } else if self.tasks[t].futex.is_none() {
+                    return Ok(1);
+                }
+                wait!(a[3])?;
+                fail!(1460, 0)
+            }
+            "WakeByAddressSingle" | "WakeByAddressAll" => {
+                self.wake(pid, a[0], if name.ends_with("All") { u64::MAX } else { 1 });
+                0
+            }
+            "InitializeCriticalSection" | "InitializeCriticalSectionAndSpinCount" | "InitializeCriticalSectionEx" | "DeleteCriticalSection" => {
+                put!(a[0], &[0; 40]);
+                1
+            }
+            "EnterCriticalSection" | "TryEnterCriticalSection" => {
+                let owner = self.m(t)?.u64(a[0] + 16)?;
+                if owner != 0 && owner != tid as u64 {
+                    if name == "TryEnterCriticalSection" {
+                        return Ok(0);
+                    }
+                    return Err(Halt::Wait);
+                }
+                let n = self.m(t)?.u32(a[0] + 12)?;
+                put32!(a[0] + 12, n.wrapping_add(1));
+                put64!(a[0] + 16, tid);
+                1
+            }
+            "InitializeSRWLock" => {
+                put64!(a[0], 0);
+                0
+            }
+            "AcquireSRWLockExclusive" | "TryAcquireSRWLockExclusive" | "AcquireSRWLockShared" | "TryAcquireSRWLockShared" => {
+                let v = self.m(t)?.u64(a[0])?;
+                let shared = name.ends_with("Shared");
+                if if shared { v & 1 != 0 } else { v != 0 } {
+                    if name.starts_with("Try") {
+                        return Ok(0);
+                    }
+                    return Err(Halt::Wait);
+                }
+                put64!(a[0], if shared { v + 2 } else { 1 });
+                1
+            }
+            "ReleaseSRWLockShared" => {
+                let v = self.m(t)?.u64(a[0])?;
+                put64!(a[0], v.saturating_sub(2));
+                0
+            }
+            "TlsAlloc" | "FlsAlloc" => {
+                if win.slots >= 64 {
+                    fail!(8, 0xFFFF_FFFF);
+                }
+                win.slots += 1;
+                win.slots - 1
+            }
+            "TlsFree" | "FlsFree" => 1,
+            // Qui arriva solo chi le cerca per nome: le esegue `fast`.
+            "TlsGetValue" | "FlsGetValue" | "TlsSetValue" | "FlsSetValue" | "GetLastError" | "SetLastError" | "GetCurrentThreadId" | "GetProcessHeap" | "LeaveCriticalSection" | "ReleaseSRWLockExclusive" => 0,
+
+            // ---- Console e file ----
+            "GetStdHandle" => match a[0] as i32 {
+                -10 => 4,
+                -11 => 8,
+                -12 => 12,
+                _ => BAD,
+            },
+            "SetStdHandle" => {
+                let n = (-10i32).wrapping_sub(a[0] as i32) as u32 as usize;
+                let Ok(o) = self.open_of(t, fd(a[1])) else { fail!(6, 0) };
+                if let Some(f) = self.p(t)?.fds.get_mut(n).filter(|_| n < 3) {
+                    *f = Some(Fd { open: o, cloexec: false });
+                }
+                1
+            }
+            "CloseHandle" | "FindClose" => {
+                if a[0] < THIS {
+                    let f = self.p(t)?.fds.get_mut(fd(a[0]) as usize).and_then(Option::take);
+                    if f.is_none() {
+                        fail!(6, 0);
+                    }
+                }
+                1
+            }
+            "DuplicateHandle" => {
+                let h = match a[1] {
+                    BAD => BAD,
+                    THIS => handle(or!(self.add(t, Obj::Thread(tid), 0).map_err(|_| EMFILE), 0)),
+                    h => {
+                        // Lo stesso file aperto, con la stessa posizione.
+                        let Ok(o) = self.open_of(t, fd(h)) else { fail!(6, 0) };
+                        handle(or!(self.put_fd(t, o, false, 0).map_err(|_| EMFILE), 0))
+                    }
+                };
+                put64!(a[3], h);
+                1
+            }
+            "GetFileType" => match obj!(a[0]) {
+                Some(Obj::Tty(_)) if self.tty.is_none() => 3,
+                Some(Obj::Tty(_) | Obj::Null) => 2,
+                Some(Obj::Pipe(..)) => 3,
+                Some(Obj::File(_) | Obj::Dir(_)) => 1,
+                _ => fail!(6, 0),
+            },
+            "GetConsoleMode" => {
+                let Some(Obj::Tty(_)) = obj!(a[0]).filter(|_| self.tty.is_some()) else { fail!(6, 0) };
+                put32!(a[1], if fd(a[0]) == 0 { 0x1F7 } else { 7 });
+                1
+            }
+            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "FreeLibrary" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
+            "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
+            "GetConsoleScreenBufferInfo" => {
+                let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };
+                let Some((c, l)) = self.tty else { fail!(6, 0) };
+                let b = pack(&[(c as u64, 2), (l as u64, 2), (0, 4), (7, 2), (0, 4), (c as u64 - 1, 2), (l as u64 - 1, 2), (c as u64, 2), (l as u64, 2)]);
+                put!(a[1], &b);
+                1
+            }
+            "SetConsoleTextAttribute" => {
+                // I colori di Windows (blu 1, verde 2, rosso 4) diventano sequenze ANSI.
+                let c = a[1] & 15;
+                let s = if c & 7 == 7 && c < 8 { "\x1b[0m".into() } else { format!("\x1b[0;{}m", if c & 8 != 0 { 90 } else { 30 } + (c >> 2 & 1 | c & 2 | (c & 1) << 2)) };
+                if self.tty.is_some() {
+                    let Ok(o) = self.open_of(t, fd(a[0])) else { fail!(6, 0) };
+                    self.write(w, t, &o, s.as_bytes(), None).or_else(quiet)?;
+                }
+                1
+            }
+            "WriteConsoleW" => {
+                let n = (a[2] & 0xFFFF_FFFF).min(CHUNK / 2);
+                let s = utf16(&self.m(t)?.get(a[1], n * 2)?);
+                let Ok(o) = self.open_of(t, fd(a[0])) else { fail!(6, 0) };
+                self.write(w, t, &o, s.as_bytes(), None).or_else(quiet)?;
+                put32!(a[3], n);
+                1
+            }
+            "ReadConsoleW" => {
+                let Ok(o) = self.open_of(t, fd(a[0])) else { fail!(6, 0) };
+                let max = (a[2] & 0xFFFF) / 2;
+                let b = match self.read(w, &o, max.max(1), None) {
+                    Ok(b) => b,
+                    Err(Halt::E(e)) if e != mem::LATER => fail!(code(e), 0),
+                    Err(h) => return Err(h),
+                };
+                let s: Vec<u8> = String::from_utf8_lossy(&b).replace('\n', "\r\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+                put!(a[1], &s);
+                put32!(a[3], s.len() / 2);
+                1
+            }
+            "ReadFile" | "WriteFile" => {
+                let v = [(a[1], a[2] & 0xFFFF_FFFF)];
+                // Con `OVERLAPPED` la posizione sta lì dentro (e l'operazione finisce subito).
+                let off = if a[4] != 0 { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
+                let done = if name == "ReadFile" { self.readv(w, t, fd(a[0]), &v, off) } else { self.writev(w, t, fd(a[0]), &v, off) };
+                match done {
+                    Ok(n) => {
+                        put32!(a[3], n);
+                        if a[4] != 0 {
+                            put64!(a[4], 0);
+                            put64!(a[4] + 8, n);
+                        }
+                        1
+                    }
+                    Err(Halt::E(e)) if e != mem::LATER => fail!(code(e), 0),
+                    Err(h) => return Err(h),
+                }
+            }
+            "NtReadFile" | "NtWriteFile" => {
+                let v = [(a[5], a[6] & 0xFFFF_FFFF)];
+                let off = if a[7] != 0 { Some(self.m(t)?.u64(a[7])?).filter(|&o| o >> 63 == 0) } else { None };
+                let read = name == "NtReadFile";
+                let done = if read { self.readv(w, t, fd(a[0]), &v, off) } else { self.writev(w, t, fd(a[0]), &v, off) };
+                let (status, n): (u64, u64) = match done {
+                    Ok(0) if read && v[0].1 > 0 => (0xC000_0011, 0),
+                    Ok(n) => (0, n),
+                    Err(Halt::E(e)) if e != mem::LATER => (if e == EPIPE { 0xC000_014B } else { 0xC000_0022 }, 0),
+                    Err(h) => return Err(h),
+                };
+                put64!(a[4], status);
+                put64!(a[4] + 8, n);
+                status
+            }
+            "SetFilePointerEx" | "SetFilePointer" => {
+                let dist = if name == "SetFilePointerEx" { a[1] as i64 } else { a[1] as i32 as i64 };
+                let at = match self.seek(w, t, fd(a[0]), dist, a[3] & 3) {
+                    Ok(at) => at,
+                    Err(Halt::E(e)) => fail!(code(e), if name == "SetFilePointerEx" { 0 } else { 0xFFFF_FFFF }),
+                    Err(h) => return Err(h),
+                };
+                if name == "SetFilePointerEx" {
+                    put64!(a[2], at);
+                    1
+                } else {
+                    at & 0xFFFF_FFFF
+                }
+            }
+            "CreateFileW" => {
+                let raw = wstr!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                match self.open_win(w, t, cwd, &raw, a[1] as u32, a[4] as u32, a[5] & 0x0200_0000 != 0) {
+                    Ok(h) => {
+                        put32!(teb + LAST, 0);
+                        h
+                    }
+                    Err(e) => fail!(e, BAD),
+                }
+            }
+            // La forma interna: il nome può partire da una cartella aperta. L'esito è uno `NTSTATUS`.
+            "NtCreateFile" | "NtOpenFile" => {
+                let (o, new) = (self.m(t)?.get(a[2], 24)?, name == "NtCreateFile");
+                let text = self.m(t)?.get(le(&o, 16, 8), 16)?;
+                let raw = utf16(&self.m(t)?.get(le(&text, 8, 8), le(&text, 0, 2))?);
+                let from = match obj!(le(&o, 8, 8)) {
+                    Some(Obj::Dir(d)) => d,
+                    _ => self.p(t)?.cwd,
+                };
+                let how = if new { [2, 3, 1, 4, 5, 2].get(a[7] as usize).copied().unwrap_or(3) } else { 3 };
+                let options = if new { a[8] } else { a[5] };
+                match self.open_win(w, t, from, raw.strip_prefix("\\??\\").unwrap_or(&raw), a[1] as u32, how, options & 0x40 == 0) {
+                    Ok(h) => {
+                        put64!(a[0], h);
+                        put!(a[3], &pack(&[(0, 8), (1, 8)]));
+                        0
+                    }
+                    Err(e) => 0xC007_0000 | e,
+                }
+            }
+            "GetFileAttributesW" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                info(w, or!(Self::walk(w, cwd, &p, true, 0), 0xFFFF_FFFF)).0
+            }
+            "GetFileAttributesExW" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let (attr, time, size) = info(w, or!(Self::walk(w, cwd, &p, true, 0), 0));
+                put!(a[2], &pack(&[(attr, 4), (time, 8), (time, 8), (time, 8), (size >> 32, 4), (size, 4)]));
+                1
+            }
+            "SetFileTime" => {
+                let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
+                if a[3] != 0 {
+                    let ns = self.m(t)?.u64(a[3])?.saturating_sub(EPOCH).saturating_mul(100);
+                    w.files.touch(id, ns);
+                }
+                1
+            }
+            "GetVolumeInformationByHandleW" => {
+                put32!(a[3], 1);
+                put32!(a[4], 255);
+                put32!(a[5], 3);
+                put!(a[1], &[0; 2]);
+                1
+            }
+            // Il contenuto di una cartella, a pezzi: struttura con l'`id` del file (10, 11) o senza (14, 15).
+            "GetFileInformationByHandleEx" if matches!(a[1] as u32, 10 | 11 | 14 | 15) => {
+                let Ok(o) = self.open_of(t, fd(a[0])) else { fail!(6, 0) };
+                let mut o = o.borrow_mut();
+                let Obj::Dir(d) = o.obj else { fail!(267, 0) };
+                if o.list.is_empty() || matches!(a[1] as u32, 11 | 15) {
+                    o.list = vec![(".".into(), d, 0), ("..".into(), w.files.parent(d), 0)];
+                    o.list.extend(w.files.list(d).into_iter().map(|e| (e.0, e.1, 0)));
+                    o.pos = 0;
+                }
+                let head = if (a[1] as u32) < 14 { 104 } else { 68 };
+                let (mut out, mut last) = (Vec::new(), 0);
+                while let Some((n, id, _)) = o.list.get(o.pos as usize) {
+                    let (attr, time, size) = info(w, *id);
+                    let n: Vec<u8> = n.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let at = (out.len() + 7) & !7;
+                    if (at + head + n.len()) as u64 > (a[3] & 0xFFFF_FFFF).min(CHUNK) {
+                        break;
+                    }
+                    if at > 0 {
+                        out[last..last + 4].copy_from_slice(&((at - last) as u32).to_le_bytes());
+                    }
+                    out.resize(at, 0);
+                    out.extend(pack(&[(0, 8), (time, 8), (time, 8), (time, 8), (time, 8), (size, 8), (size, 8), (attr, 4), (n.len() as u64, 4), (0, 4)]));
+                    if head == 104 {
+                        out.extend(pack(&[(0, 8), (0, 8), (0, 8), (0, 4), (*id, 8)]));
+                    }
+                    out.extend(n);
+                    last = at;
+                    o.pos += 1;
+                }
+                if out.is_empty() {
+                    fail!(if (o.pos as usize) < o.list.len() { 234 } else { 18 }, 0);
+                }
+                put!(a[2], &out);
+                1
+            }
+            "GetFileInformationByHandle" | "GetFileInformationByHandleEx" => {
+                let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
+                let (attr, time, size) = info(w, id);
+                let dir = (attr >> 4) & 1;
+                let b = match (name.ends_with("Ex"), a[1] & 0xFFFF_FFFF) {
+                    (false, _) => pack(&[(attr, 4), (time, 8), (time, 8), (time, 8), (1, 4), (size >> 32, 4), (size, 4), (1, 4), (id >> 32, 4), (id, 4)]),
+                    (true, 0) => pack(&[(time, 8), (time, 8), (time, 8), (time, 8), (attr, 8)]),
+                    (true, 1) => pack(&[(size, 8), (size, 8), (1, 4), (dir << 8, 4)]),
+                    (true, 9) => pack(&[(attr, 4), (0, 4)]),
+                    _ => fail!(87, 0),
+                };
+                put!(if name.ends_with("Ex") { a[2] } else { a[1] }, &b);
+                1
+            }
+            "SetFileInformationByHandle" => {
+                let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
+                match a[1] & 0xFFFF_FFFF {
+                    4 | 21 if self.m(t)?.get(a[2], 1)?[0] & 1 != 0 => {
+                        or!(w.files.remove(id), 0);
+                        self.orphans.push(id);
+                    }
+                    6 => {
+                        let n = self.m(t)?.u64(a[2])?;
+                        or!(w.files.resize(id, n), 0);
+                        self.changed(w, id);
+                    }
+                    _ => {}
+                }
+                1
+            }
+            "FindFirstFileW" | "FindFirstFileExW" | "FindNextFileW" => {
+                let next = name == "FindNextFileW";
+                let data = if name == "FindFirstFileExW" { a[2] } else { a[1] };
+                let h = if next {
+                    a[0]
+                } else {
+                    let p = unix!(a[0]);
+                    let cwd = self.p(t)?.cwd;
+                    let (dir, pat) = p.rsplit_once('/').unwrap_or(("", &p));
+                    let d = or!(Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0), BAD);
+                    let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0)).map(|e| (e.0, e.1, 0)).collect();
+                    if pat == "*" && d != w.files.root() {
+                        list.splice(0..0, [(".".into(), d, 0), ("..".into(), w.files.parent(d), 0)]);
+                    }
+                    if list.is_empty() {
+                        fail!(2, BAD);
+                    }
+                    let h = handle(or!(self.add(t, Obj::Dir(d), 0).map_err(|_| EMFILE), BAD));
+                    self.open_of(t, fd(h))?.borrow_mut().list = list;
+                    h
+                };
+                let Ok(o) = self.open_of(t, fd(h)) else { fail!(6, 0) };
+                let found = {
+                    let mut o = o.borrow_mut();
+                    let e = o.list.get(o.pos as usize).cloned();
+                    o.pos += 1;
+                    e
+                };
+                let Some((n, id, _)) = found else { fail!(18, 0) };
+                let (attr, time, size) = info(w, id);
+                let mut b = pack(&[(attr, 4), (time, 8), (time, 8), (time, 8), (size >> 32, 4), (size, 4), (0, 8)]);
+                b.extend(wide(&n));
+                b.resize(592, 0);
+                put!(data, &b);
+                if next { 1 } else { h }
+            }
+            "DeleteFileW" | "RemoveDirectoryW" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let id = or!(Self::walk(w, cwd, &p, false, 0), 0);
+                let dir = w.files.stat(id).is_some_and(|s| s.what == What::Dir);
+                if dir != (name == "RemoveDirectoryW") {
+                    fail!(5, 0);
+                }
+                or!(w.files.remove(id), 0);
+                self.orphans.push(id);
+                1
+            }
+            "CreateDirectoryW" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                if Self::walk(w, cwd, &p, true, 0).is_ok() {
+                    fail!(183, 0);
+                }
+                let (d, n) = or!(Self::place(w, cwd, &p), 0);
+                or!(w.files.create(d, &n, What::Dir), 0);
+                1
+            }
+            "MoveFileExW" | "MoveFileW" => {
+                let (from, to) = (unix!(a[0]), unix!(a[1]));
+                let cwd = self.p(t)?.cwd;
+                let id = or!(Self::walk(w, cwd, &from, false, 0), 0);
+                let (d, n) = or!(Self::place(w, cwd, &to), 0);
+                if let Some(old) = w.files.child(d, &n).filter(|&o| o != id) {
+                    if name == "MoveFileW" || a[2] & 1 == 0 {
+                        fail!(183, 0);
+                    }
+                    or!(w.files.remove(old), 0);
+                    self.orphans.push(old);
+                }
+                or!(w.files.rename(id, d, &n), 0);
+                1
+            }
+
+            // ---- Percorsi, ambiente, moduli ----
+            "GetCurrentDirectoryW" => {
+                let cwd = self.p(t)?.cwd;
+                wput!(a[1], a[0], to_win(&Self::full(w, cwd)))
+            }
+            "SetCurrentDirectoryW" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let d = or!(Self::walk(w, cwd, &p, true, 0), 0);
+                if w.files.stat(d).is_none_or(|s| s.what != What::Dir) {
+                    fail!(267, 0);
+                }
+                self.p(t)?.cwd = d;
+                1
+            }
+            "GetFullPathNameW" => {
+                let s = to_win(&unix!(a[0]));
+                let n = wput!(a[2], a[1], s);
+                if a[3] != 0 && n < a[1] & 0xFFFF_FFFF {
+                    let last = s.rsplit_once('\\').map_or(0, |(d, _)| d.encode_utf16().count() as u64 + 1);
+                    put64!(a[3], a[2] + 2 * last);
+                }
+                n
+            }
+            "PathIsRelativeA" | "PathIsRelativeW" => {
+                let s = if name.ends_with('W') { wstr!(a[0]).into_bytes() } else { self.m(t)?.cstr(a[0], 4096)? };
+                !(matches!(s.first(), Some(b'\\' | b'/')) || s.get(1) == Some(&b':')) as u64
+            }
+            "GetFinalPathNameByHandleW" => {
+                let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
+                wput!(a[1], a[2], format!("\\\\?\\{}", to_win(&Self::full(w, id))))
+            }
+            "GetModuleFileNameW" => wput!(a[1], a[2], win.exe.clone()),
+            "GetTempPathW" => wput!(a[1], a[0], String::from("C:\\tmp\\")),
+            "GetLongPathNameW" => wput!(a[1], a[2], to_win(&unix!(a[0]))),
+            "GetWindowsDirectoryW" => wput!(a[0], a[1], String::from("C:\\Windows")),
+            "GetSystemDirectoryW" => wput!(a[0], a[1], String::from("C:\\Windows\\System32")),
+            "GetSystemDirectoryA" => {
+                let b = b"C:\\Windows\\System32\0";
+                if a[1] as u32 as usize >= b.len() {
+                    put!(a[0], b);
+                }
+                b.len() as u64 - 1
+            }
+            "GetUserProfileDirectoryW" => {
+                let home = win.env.iter().find(|e| e.0 == "USERPROFILE").map_or(String::new(), |e| e.1.clone());
+                let cap = self.m(t)?.u32(a[2])? as u64;
+                put32!(a[2], home.encode_utf16().count() + 1);
+                let n = wput!(a[1], cap, home);
+                if n >= cap {
+                    fail!(122, 0);
+                }
+                1
+            }
+            "GetComputerNameExW" => {
+                let cap = self.m(t)?.u32(a[2])? as u64;
+                let n = wput!(a[1], cap, String::from("haiku"));
+                put32!(a[2], n);
+                (n < cap) as u64
+            }
+            "GetCommandLineW" => win.cmd,
+            "GetCommandLineA" => {
+                if win.cmd_a == 0 {
+                    let mut s = wstr!(win.cmd).into_bytes();
+                    s.push(0);
+                    win.cmd_a = win.alloc(self.m(t)?, s.len() as u64, false).ok_or(Halt::E(ENOMEM))?;
+                    put!(win.cmd_a, &s);
+                }
+                win.cmd_a
+            }
+            "GetEnvironmentStringsW" => win.envs,
+            "GetEnvironmentVariableW" => {
+                let k = wstr!(a[0]);
+                let Some(v) = win.env.iter().find(|e| e.0.eq_ignore_ascii_case(&k)).map(|e| e.1.clone()) else { fail!(203, 0) };
+                put32!(teb + LAST, 0);
+                wput!(a[1], a[2], v)
+            }
+            "SetEnvironmentVariableW" => {
+                let k = wstr!(a[0]);
+                win.env.retain(|e| !e.0.eq_ignore_ascii_case(&k));
+                if a[1] != 0 {
+                    if win.env.iter().map(|e| e.0.len() + e.1.len()).sum::<usize>() > 1 << 20 {
+                        fail!(8, 0);
+                    }
+                    win.env.push((k, wstr!(a[1])));
+                }
+                1
+            }
+            "GetModuleHandleW" | "GetModuleHandleA" | "LoadLibraryExW" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryA" => {
+                if a[0] == 0 {
+                    return Ok(win.base);
+                }
+                let n = if name.ends_with('W') { wstr!(a[0]) } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[0], 4096)?).into_owned() };
+                match win.handle(&n) {
+                    Some(h) => h,
+                    None => fail!(126, 0),
+                }
+            }
+            "GetModuleHandleExW" => {
+                put64!(a[2], win.base);
+                1
+            }
+            "GetProcAddress" => {
+                // Un indirizzo piccolo è un numero (ordinale), non un nome.
+                let n = if a[1] < LOW { String::new() } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[1], 256)?).into_owned() };
+                let (mem, at) = (self.m(t)?, win.stubs);
+                mem.protect(at, STUBS, R | W)?;
+                let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
+                    Some(m) => win.export(mem, m, &n, a[1], 0),
+                    None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
+                    None => Ok(None),
+                };
+                mem.protect(at, STUBS, R | X)?;
+                match or!(r, 0) {
+                    Some(f) => f,
+                    None => fail!(127, 0),
+                }
+            }
+            "GetStartupInfoW" => {
+                let mut b = [0; 104];
+                b[0] = 104;
+                put!(a[0], &b);
+                0
+            }
+
+            // ---- Ora, caso, sistema ----
+            "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => {
+                put64!(a[0], filetime(w.real + (w.mono)()));
+                0
+            }
+            // L'ora del layer è quella universale: `TIME_ZONE_INFORMATION` coi soli nomi.
+            "GetTimeZoneInformation" => {
+                let mut b = vec![0; 172];
+                for at in [4, 88] {
+                    b[at..at + 8].copy_from_slice(&wide("UTC"));
+                }
+                put!(a[0], &b);
+                0
+            }
+            "QueryPerformanceCounter" => {
+                put64!(a[0], (w.mono)() / 100);
+                1
+            }
+            "QueryPerformanceFrequency" => {
+                put64!(a[0], 10_000_000);
+                1
+            }
+            "GetTickCount" | "GetTickCount64" => (w.mono)() / 1_000_000,
+            "ProcessPrng" | "BCryptGenRandom" | "SystemFunction036" => {
+                let bcrypt = name == "BCryptGenRandom";
+                let (at, n) = if bcrypt { (a[1], a[2] & 0xFFFF_FFFF) } else { (a[0], a[1]) };
+                for o in (0..n).step_by(8) {
+                    let v = (w.random)().to_le_bytes();
+                    put!(at + o, &v[..(n - o).min(8) as usize]);
+                }
+                !bcrypt as u64
+            }
+            "GetProcessAffinityMask" => {
+                let m = (1u64 << w.cores.min(63)) - 1;
+                put64!(a[1], m);
+                put64!(a[2], m);
+                1
+            }
+            "RtlGetCurrentPeb" => win.peb,
+            "RtlGetVersion" | "GetVersionExW" => {
+                put!(a[0].wrapping_add(4), &pack(&[(10, 4), (0, 4), (BUILD, 4), (2, 4)]));
+                (name != "RtlGetVersion") as u64
+            }
+            "GetSystemInfo" | "GetNativeSystemInfo" => {
+                let b = pack(&[(9, 4), (PAGE, 4), (LOW, 8), (HIGH - LOW, 8), (1, 8), (w.cores as u64, 4), (8664, 4), (LOW, 4), (6, 4)]);
+                put!(a[0], &b);
+                0
+            }
+            "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "AddVectoredContinueHandler" | "SetUnhandledExceptionFilter" | "RtlLookupFunctionEntry" | "RtlPcToFileHeader" | "CreateWaitableTimerExW" | "GetThreadPriority" | "IsDBCSLeadByteEx" | "IsDBCSLeadByte" => 0,
+            "AddVectoredExceptionHandler" => 1,
+            "IsProcessorFeaturePresent" => matches!(a[0] as u32, 6 | 10 | 12) as u64,
+            "EncodePointer" | "DecodePointer" => a[0],
+            "InitializeSListHead" => {
+                put!(a[0], &[0; 16]);
+                0
+            }
+
+            // ---- Testo ----
+            "FormatMessageW" => {
+                // Solo gli errori di sistema, senza allocare per chi chiede.
+                let Some(m) = MESSAGES.iter().find(|m| m.0 == a[2] as u32).filter(|_| a[0] & 0x1100 == 0x1000) else { fail!(317, 0) };
+                let n = wput!(a[4], a[5], format!("{}\r\n", m.1));
+                if n > m.1.len() as u64 + 2 { fail!(122, 0) } else { n }
+            }
+            "MultiByteToWideChar" => {
+                let n = a[3] as i32;
+                let mut b = if n < 0 { self.m(t)?.cstr(a[2], 1 << 20)? } else { bytes!(a[2], n as u64) };
+                if n < 0 {
+                    b.push(0);
+                }
+                let out: Vec<u8> = String::from_utf8_lossy(&b).encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let len = out.len() as u64 / 2;
+                if a[5] as u32 != 0 {
+                    if (a[5] as u32 as u64) < len {
+                        fail!(122, 0);
+                    }
+                    put!(a[4], &out);
+                }
+                len
+            }
+            "WideCharToMultiByte" => {
+                let n = a[3] as i32;
+                let out = if n < 0 {
+                    let mut s = wstr!(a[2]).into_bytes();
+                    s.push(0);
+                    s
+                } else {
+                    utf16(&bytes!(a[2], n as u64 * 2)).into_bytes()
+                };
+                if a[5] as u32 != 0 {
+                    if (a[5] as u32 as usize) < out.len() {
+                        fail!(122, 0);
+                    }
+                    put!(a[4], &out);
+                }
+                out.len() as u64
+            }
+            "GetCPInfo" => {
+                put!(a[1], &pack(&[(4, 4), (0x3F, 4), (0, 8), (0, 4)]));
+                1
+            }
+            "IsValidCodePage" => (a[0] as u32 == 65001) as u64,
+            "GetStringTypeW" => {
+                // `CT_CTYPE1`: maiuscola 1, minuscola 2, cifra 4, spazio 8, punteggiatura 16, controllo 32, bianco 64, esadecimale 128, lettera 256.
+                let s = if a[2] as i32 >= 0 { bytes!(a[1], a[2] & 0x7FFF_FFFF) } else { vec![] };
+                let s = if s.is_empty() { wide(&wstr!(a[1])) } else { bytes!(a[1], s.len() as u64 * 2) };
+                let out: Vec<u8> = s.chunks_exact(2).flat_map(|c| {
+                    let c = char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap_or(' ');
+                    let bits = [c.is_uppercase(), c.is_lowercase(), c.is_ascii_digit(), c.is_whitespace(), c.is_ascii_punctuation(), c.is_control(), c == ' ' || c == '\t', c.is_ascii_hexdigit(), c.is_alphabetic()];
+                    bits.iter().enumerate().fold(0u16, |a, (i, &b)| a | (b as u16) << i).to_le_bytes()
+                }).collect();
+                put!(a[3], &out);
+                1
+            }
+            "LCMapStringW" | "LCMapStringEx" => {
+                let n = a[3] as i32;
+                let mut s = if n < 0 { wide(&wstr!(a[2])) } else { bytes!(a[2], n as u64 * 2) };
+                for c in s.chunks_exact_mut(2) {
+                    let x = char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap_or('\0');
+                    // Un carattere per uno: chi ne diventerebbe due (`ß`) resta com'è.
+                    let y = match a[1] & 0x300 { 0x100 => one(x.to_lowercase()), 0x200 => one(x.to_uppercase()), _ => None };
+                    if let Some(y) = y.filter(|&y| x != '\0' && (y as u32) < 0x1_0000) {
+                        c.copy_from_slice(&(y as u16).to_le_bytes());
+                    }
+                }
+                let len = s.len() as u64 / 2;
+                if a[5] as u32 != 0 {
+                    if (a[5] as u32 as u64) < len {
+                        fail!(122, 0);
+                    }
+                    put!(a[4], &s);
+                }
+                len
+            }
+            "lstrlenW" => wstr!(a[0]).encode_utf16().count() as u64,
+            "CompareStringOrdinal" | "CompareStringW" => {
+                let i = if name == "CompareStringW" { 2 } else { 0 };
+                let fold = if name == "CompareStringW" { a[1] & 1 != 0 } else { a[4] & 1 != 0 };
+                let mut s = [String::new(), String::new()];
+                for (k, s) in s.iter_mut().enumerate() {
+                    let (at, n) = (a[i + 2 * k], a[i + 2 * k + 1] as i32);
+                    *s = if n < 0 { wstr!(at) } else { utf16(&bytes!(at, n as u64 * 2)) };
+                    if fold {
+                        *s = s.to_uppercase();
+                    }
+                }
+                (s[0].encode_utf16().cmp(s[1].encode_utf16()) as i64 + 2) as u64
+            }
+            _ => {
+                self.say(pid, &format!("usa «{name}», una funzione di Windows che HaikuOS non ha ancora"));
+                self.end(pid, 127 << 8);
+                return Err(Halt::Gone);
+            }
+        })
+    }
+}

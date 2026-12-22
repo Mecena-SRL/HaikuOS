@@ -54,13 +54,13 @@ Regole di flusso:
 | Schermo di una GPU dietro il canale: flush e attesa (`ScreenDev`) | `x86/kernel/src/gpus.rs` | QEMU virtio-gpu |
 | Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
-| Audio dietro il canale: AC97 (`MkAudio`), coda software di 170 ms | `x86/kernel/src/ac97.rs` | `shots-studio.py --audio`: suono registrato |
+| Audio: motore unico nell'interrupt del timer, chi suona scrive in un tubo e non tocca la scheda | `haudio/`, `x86/kernel/src/snd.rs` | `test-audio.sh`, `test-voce.sh`: suono registrato |
 | Quota di banda per driver (`set_budget`, `new_period`, `QUOTA_ERR`) e contatori per `Usage` | `mk/src/chan.rs` | test host |
 | CPU dietro il canale: un microkernel per pacchetto (`CpuMk`), federazione nel monolite per due o più processori (NUMA, P/E, SMT, guasti) che sceglie anche i core delle app, catalogo da Linux v7.4 e XNU | `cpu/`, `x86/kernel/src/cpumk.rs`, `arm64/src/cpumk.rs`, [cpu-microkernel.md](cpu-microkernel.md) | 26 test host; `x86/scripts/test-cpu.sh` (5 macchine, fino a 4 socket) e `arm64/scripts/test-cpu.sh` (4 macchine) verdi in QEMU |
 | Autoconfigurazione: RAM ARM64 dal device tree, VRAM x86 dal registro della scheda | `mk/src/fdt.rs`, `arm64/src/main.rs`, `x86/kernel/src/fb.rs` | QEMU: 128/512 MB, VRAM 64 MB |
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
-| Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
+| Federazione delle GPU: più schede e il processore come una sola `Gpu`, lavori divisi o in parallelo, guasti | `fusion/src/team.rs`, `x86/kernel/src/gpus.rs`, [fusion-gpu.md](fusion-gpu.md) | 12 prove con schede finte; QEMU: GPU virgl più processore. Mai su due GPU vere |
 | GPU: lingua dei programmi, contratto dei driver, scheda di riferimento | `hgpu/`, [gpu-api.md](gpu-api.md), [gpu-driver.md](gpu-driver.md) | fatto |
 | Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl; GPU native da fare |
 | Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
@@ -69,7 +69,7 @@ Regole di flusso:
 ## 4. Cosa manca
 
 - **Canale nel kernel: fatto a metà.** Code, campanello e guasti girano nei due kernel (QEMU). Mancano: la mappatura della coda in due spazi di indirizzi (serve ring 3) e la notifica con interrupt (oggi polling). **da verificare** il costo di IPI/SGI.
-- **Driver GPU e rete come microkernel separati.** Oggi la rete gira nel kernel e la GPU ha il coordinatore solo in simulazione. Il passo è spostarli dietro il contratto `mk` e il canale.
+- **Driver GPU e rete come microkernel separati.** Oggi girano nel kernel: la GPU è dietro il contratto `hal::Gpu`, e solo lo schermo passa dal canale `mk`. Il passo è dar loro uno spazio di memoria proprio.
 - **Isolamento.** Le app girano ancora in ring 0 (secondo il lavoro in corso su APIC/hlt #461 e W^X #459). Il passo successivo è ring 3 con memoria separata. Senza questo, il layer di app è solo convenzione.
 - **Layer di app.** Prototipo per le quote e i permessi: [app-sandbox.md](app-sandbox.md), `mk/src/sandbox.rs`. Mancano i messaggi per file, disegno, rete, audio.
 - **Background e clock basso.** Da definire. Ipotesi: la CPU va a frequenza minima quando tutti i processi sono fermi (`hlt` già usato); i task in background hanno quota di tempo bassa dal monolite (`sched/`, `mk/src/ledger.rs`). **da verificare** il guadagno di energia su hardware vero.
@@ -86,7 +86,7 @@ Regole di flusso:
 
 ## 6. Prossimi passi
 
-1. ~~Collegare un driver GPU simulato al monolite con il canale.~~ Fatto in `mk/tests/bus_gpu.rs` (3 test host): richieste monolite→GPU, risultati GPU→monolite, GPU fermo, rete senza regola verso la GPU. Il payload è 12 byte (id + op), non ancora `ToDevice`/`FromDevice` di `fusion/`.
+1. ~~Collegare un driver GPU simulato al monolite con il canale.~~ Fatto in `mk/tests/bus_gpu.rs` (3 test host): richieste monolite→GPU, risultati GPU→monolite, GPU fermo, rete senza regola verso la GPU. Il payload è 12 byte (id + op).
 2. ~~Spostare la rete dietro il canale.~~ Fatto: scheda → `chan` → stack, `smoltcp` invariato. Studio GPU: [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md).
 3. Ring 3 e memoria separata per una app di prova (dipende dal lavoro su APIC/W^X).
 4. ~~Definire il layer di app con il set minimo di messaggi.~~ Quote e permessi fatti in `mk/src/sandbox.rs` (10 test host); file, disegno, rete e audio da aggiungere.

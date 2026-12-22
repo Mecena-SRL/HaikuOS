@@ -298,6 +298,21 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
     th.text
 }
 
+/// Scelta e passaggio dentro il contenuto (file, messaggi, persone): velo e filo di luce, grigia se
+/// il foglio non ha il fuoco. La capsula piena (`riga`) è solo della barra laterale e dei menu.
+pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot: bool) {
+    let rad = crate::stile::CURVA_RIQUADRO;
+    if sel {
+        p.rrect(r, rad, if active { fade(th.accent, 56) } else { th.sel_soft });
+        if active {
+            p.stroke(r, rad, 1, fade(th.accent, 150));
+        }
+    } else if hot {
+        p.rrect(r, rad, fade(th.accent, 20));
+        p.stroke(r, rad, 1, fade(th.accent, 80));
+    }
+}
+
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
@@ -582,7 +597,8 @@ impl TextField {
         p.scrivibile(r);
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
-        let pad = (r.h / 3).max(6);
+        // Il testo comincia dove la curva è finita anche all'occhio.
+        let pad = (r.h * 2 / 5).max(8);
         self.scrivi(p, r, (r.x + pad, r.w - 2 * pad), hint, segreto, focus, th);
     }
     /// Il testo dentro `r`, largo `w` da `x`: scorre perché il cursore resti in vista; sotto, la scelta.
@@ -596,7 +612,8 @@ impl TextField {
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
         if t.is_empty() {
-            p.text_fit(x, ty, th.fs, hint, th.text3, w, Weight::Regular);
+            // Col fuoco il segnaposto lascia posto al cursore.
+            p.text_fit(x + 2 * focus as i32, ty, th.fs, hint, th.text3, w, Weight::Regular);
         }
         let old = p.clip_to(Rect::new(x - 1, r.y, w + 3, r.h));
         let sh = (th.fs * 8 / 5).min(r.h - 6);

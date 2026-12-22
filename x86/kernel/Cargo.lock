@@ -662,8 +662,7 @@ dependencies = [
 name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
- "haiku-mk",
- "haiku-profile",
+ "haiku-gpu",
 ]
 
 [[package]]
@@ -758,6 +757,7 @@ dependencies = [
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
+ "haudio",
  "kintsugi",
  "napoletane",
  "prisma",
@@ -1028,6 +1028,10 @@ checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
 dependencies = [
  "byteorder",
 ]
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
 
 [[package]]
 name = "heapless"

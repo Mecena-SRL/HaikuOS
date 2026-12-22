@@ -9,8 +9,6 @@ haiku-phonecore = { path = "../apps/phonecore", optional = true }
 haiku-net = { path = "../net", optional = true }
 haiku-strumenti = { path = "../apps/strumenti", optional = true }
 haiku-mk = { path = "../mk" }
-# Fusion GPU: coordinatore di più dispositivi (docs/fusion-gpu.md).
-haiku-fusion = { path = "../fusion" }
 ascon-aead = { version = "0.6", optional = true }
 
 [features]

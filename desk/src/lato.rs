@@ -3,7 +3,7 @@
 //! punti e filo sono regole di sistema: cambiate qui, cambiano in tutte le app che la usano.
 use crate::app::Ctx;
 use crate::geom::*;
-use crate::icons::{draw_sym, Sym};
+use crate::icons::{draw_sym, Icons, Sym};
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::stile::{self as st, FILO, MARGINE_RIGA, MARGINE_TESTO, SEGNO_MARGINE, SPAZIO_RIGHE};
@@ -16,6 +16,10 @@ pub enum Segno {
     No,
     Sym(Sym),
     Tessera(Sym, Color),
+    /// Pallino del colore di un'etichetta.
+    Punto(Color),
+    /// Casella del suo colore, piena con la spunta o vuota (i calendari da mostrare).
+    Casella(Color, bool),
     /// Disegno dell'app (icona di file, colore di un'etichetta): lo chiede al gancio di `righe_con`.
     Altro,
 }
@@ -29,6 +33,9 @@ pub struct Voce<T = u16> {
     pub sotto: String,
     pub rosso: bool,
     pub punto: Option<Color>,
+    /// In fondo a destra: quanti sono, o il tasto; d'allarme se `coda_rossa`.
+    pub coda: String,
+    pub coda_rossa: bool,
     pub on: bool,
     /// Barra d'uso sotto il nome (spazio usato di un disco), in centesimi.
     pub barra: Option<i32>,
@@ -40,7 +47,7 @@ pub struct Voce<T = u16> {
 
 impl<T> Voce<T> {
     pub fn new(id: T, segno: Segno, testo: &str, on: bool) -> Voce<T> {
-        Voce { id, segno, testo: testo.into(), sotto: String::new(), rosso: false, punto: None, on, barra: None, fitta: false, carattere: None }
+        Voce { id, segno, testo: testo.into(), sotto: String::new(), rosso: false, punto: None, coda: String::new(), coda_rossa: false, on, barra: None, fitta: false, carattere: None }
     }
     pub fn sotto(mut self, s: String, rosso: bool) -> Voce<T> {
         (self.sotto, self.rosso) = (s, rosso);
@@ -61,6 +68,81 @@ impl<T> Voce<T> {
     pub fn punto(mut self, c: Option<Color>) -> Voce<T> {
         self.punto = c;
         self
+    }
+    pub fn coda(mut self, s: &str, rossa: bool) -> Voce<T> {
+        (self.coda, self.coda_rossa) = (s.into(), rossa);
+        self
+    }
+
+    /// Disegna la riga in `ir` (anche per le app a comandi, `iso.rs` comando 14). Torna il quadrato
+    /// del segno, che per `Segno::Altro` riempie l'app.
+    pub fn disegna(&self, p: &mut Painter, ic: Option<&mut Icons>, ir: Rect, caldo: bool, th: &crate::theme::Theme) -> Rect {
+        let (v, two) = (self, !self.sotto.is_empty());
+        let fg = ui::riga(p, ir, v.on, caldo, th);
+        let mut x = ir.x + SEGNO_MARGINE;
+        let k = th.row_h - 10;
+        let mut q = Rect::new(x, ir.y + (ir.h - k) / 2, k, k);
+        let mut segno = None;
+        match v.segno {
+            Segno::No => {}
+            // Col dito la riga cresce, il segno no: resta 24 come in File.
+            Segno::Sym(s) => segno = Some((s, q.inset((k - 24).max(0) / 2), if v.on { fg } else { th.text2 })),
+            Segno::Tessera(s, c) => {
+                let k = ir.h - if two { 12 } else { 6 };
+                q = Rect::new(ir.x + (ir.h - k) / 2, ir.y + (ir.h - k) / 2, k, k);
+                p.rrect(q, k / 2, c);
+                segno = Some((s, q.inset(k / 5), 0xFFFF_FFFF));
+            }
+            Segno::Punto(c) => p.circle(q.cx(), q.cy(), 5, if v.on { fg } else { c }),
+            Segno::Casella(c, si) => {
+                let b = Rect::new(q.cx() - 8, q.cy() - 8, 16, 16);
+                if si {
+                    p.rrect(b, 4, c);
+                    segno = Some((Sym::Check, b.inset(3), 0xFFFF_FFFF));
+                } else {
+                    p.stroke(b, 4, 1, th.text3);
+                }
+            }
+            Segno::Altro => q = Rect::new(x, ir.y + 4, th.row_h - 8, th.row_h - 8),
+        }
+        if let (Some((s, r, c)), Some(ic)) = (segno, ic) {
+            draw_sym(p, ic, s, r, c);
+        }
+        x = match v.segno {
+            Segno::No => x,
+            Segno::Tessera(..) => q.r() + if two { 10 } else { 8 },
+            Segno::Altro => q.r() + 8,
+            _ => q.r() + 10,
+        };
+        let mut w = ir.r() - x - if v.punto.is_some() { 26 } else { 8 };
+        if !v.coda.is_empty() {
+            let cw = p.text_w(th.fs_small, &v.coda);
+            w -= cw + 10;
+            p.text(ir.r() - 12 - cw, ir.y + (ir.h - th.fs_small * 5 / 4) / 2, th.fs_small, &v.coda, if v.on { fg } else if v.coda_rossa { th.red } else { th.text3 });
+        }
+        if two {
+            match v.carattere {
+                Some((f, c)) => {
+                    p.fit_raw(x, ir.y + 7, c, &v.testo, fg, w, f, Weight::Regular);
+                }
+                None => {
+                    p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Regular);
+                }
+            }
+            let sub = if v.on { fg } else if v.rosso { th.red } else { th.text2 };
+            p.text_fit(x, ir.y + 8 + v.carattere.map_or(th.fs, |c| c.1) * 5 / 4, th.fs_small, &v.sotto, sub, w, Weight::Regular);
+        } else {
+            p.text_fit(x, ir.y + ((if v.fitta { st::riga_fitta(th) } else { ir.h.min(st::riga(th)) }) - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
+        }
+        if let Some(c) = v.barra {
+            let b = Rect::new(x, ir.b() - 6, ir.r() - x - 10, 3);
+            p.rrect(b, 1, fade(fg, 50));
+            p.rrect(Rect::new(b.x, b.y, b.w * c / 100, 3), 1, if v.on { fg } else { th.accent });
+        }
+        if let Some(c) = v.punto {
+            p.circle(ir.r() - 14, ir.cy(), 4, if v.on { fg } else { c });
+        }
+        q
     }
 }
 
@@ -158,52 +240,10 @@ impl<T: Copy + PartialEq> Lato<T> {
                 }
                 El::Aria(a) => y += a,
                 El::Voce(v) => {
-                    let two = !v.sotto.is_empty();
                     let ir = Rect::new(l.x + MARGINE_RIGA, y, l.w - 2 * MARGINE_RIGA, alto(v));
-                    let fg = ui::riga(p, ir, v.on, caldo(&v.id), &th);
-                    let mut x = ir.x + SEGNO_MARGINE;
-                    match v.segno {
-                        Segno::No => {}
-                        Segno::Sym(s) => {
-                            let k = th.row_h - 10;
-                            draw_sym(p, cx.icons, s, Rect::new(x, ir.y + (ir.h - k) / 2, k, k), if v.on { fg } else { th.text2 });
-                            x += k + 10;
-                        }
-                        Segno::Tessera(s, c) => {
-                            let k = ir.h - if two { 12 } else { 6 };
-                            let t = Rect::new(ir.x + (ir.h - k) / 2, ir.y + (ir.h - k) / 2, k, k);
-                            p.rrect(t, k / 2, c);
-                            draw_sym(p, cx.icons, s, t.inset(k / 5), 0xFFFF_FFFF);
-                            x = t.r() + if two { 10 } else { 8 };
-                        }
-                        Segno::Altro => {
-                            let k = th.row_h - 8;
-                            altro(cx, p, v.id, Rect::new(x, ir.y + 4, k, k));
-                            x += k + 8;
-                        }
-                    }
-                    let w = ir.r() - x - if v.punto.is_some() { 26 } else { 8 };
-                    if two {
-                        match v.carattere {
-                            Some((f, c)) => {
-                                p.fit_raw(x, ir.y + 7, c, &v.testo, fg, w, f, Weight::Regular);
-                            }
-                            None => {
-                                p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Regular);
-                            }
-                        }
-                        let sub = if v.on { fg } else if v.rosso { th.red } else { th.text2 };
-                        p.text_fit(x, ir.y + 8 + v.carattere.map_or(th.fs, |c| c.1) * 5 / 4, th.fs_small, &v.sotto, sub, w, Weight::Regular);
-                    } else {
-                        p.text_fit(x, ir.y + ((if v.fitta { st::riga_fitta(&th) } else { st::riga(&th) }) - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
-                    }
-                    if let Some(c) = v.barra {
-                        let b = Rect::new(x, ir.b() - 6, ir.r() - x - 10, 3);
-                        p.rrect(b, 1, fade(fg, 50));
-                        p.rrect(Rect::new(b.x, b.y, b.w * c / 100, 3), 1, if v.on { fg } else { th.accent });
-                    }
-                    if let Some(c) = v.punto {
-                        p.circle(ir.r() - 14, ir.cy(), 4, if v.on { fg } else { c });
+                    let q = v.disegna(p, Some(cx.icons), ir, caldo(&v.id), &th);
+                    if matches!(v.segno, Segno::Altro) {
+                        altro(cx, p, v.id, q);
                     }
                     self.hits.push((ir.intersect(&vista), v.id));
                     y += passo(v);
