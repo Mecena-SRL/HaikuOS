@@ -381,7 +381,14 @@ pub fn blit(p: &Pen, dr: Rect, s: Surf, sr: Rect, smooth: bool, mix: Mix) {
                         // Il colore è già moltiplicato per il suo alfa.
                         Mix::Alpha(k, own) => {
                             let a = if *own { c >> 24 } else { 255 } * k / 255;
-                            (0..3).fold(0, |o, i| o | ((c >> (8 * i) & 255) * k / 255 + (d >> (8 * i) & 255) * (255 - a) / 255).min(255) << (8 * i))
+                            let out = (0..3).fold(0, |o, i| o | ((c >> (8 * i) & 255) * k / 255 + (d >> (8 * i) & 255) * (255 - a) / 255).min(255) << (8 * i));
+                            // Anche chi riceve può avere il suo alfa.
+                            if p.s.bpp == 32 {
+                                let q = (p.s.row(y) as *mut u32).add(x as usize);
+                                *q = out | (a + (*q >> 24) * (255 - a) / 255) << 24;
+                                continue;
+                            }
+                            out
                         }
                     };
                     p.s.set(x, y, out & 0xFF_FFFF);

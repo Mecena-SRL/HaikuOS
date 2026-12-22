@@ -10,6 +10,7 @@ pub const TEXT2: u8 = 2;
 pub const SEP: u8 = 3;
 pub const ACCENT: u8 = 5;
 pub const RED: u8 = 6;
+pub const VERDE: u8 = 7;
 pub const FIELD: u8 = 8;
 pub const SOFT: u8 = 10;
 pub const SIDEBAR: u8 = 11;
@@ -17,6 +18,10 @@ pub const TEXT3: u8 = 12;
 /// Evidenziatore delle occorrenze e selezione del testo.
 pub const MARK: u8 = 13;
 pub const PICK: u8 = 14;
+/// La riga dove il programma ha sbagliato.
+pub const ERRATA: u8 = 21;
+/// Scritto sulla luce.
+pub const SU_LUCE: u8 = 34;
 /// Il velo su tutto il foglio mentre c'è una domanda.
 pub const VELO: u8 = 36;
 /// L'occorrenza dove sei (`avviso` pieno), con l'inchiostro sopra.
@@ -94,6 +99,19 @@ pub fn tinta(o: &mut Vec<u8>, c: u32) {
 pub const TINTA: u8 = 38;
 /// Il fondo delle parole commentate.
 pub const EVIDENZA: u8 = 39;
+
+/// Una parte del codice (comando 25): `r` è il margine della sua prima riga, dove il segno per piegarla compare al
+/// passaggio. Piegata il segno resta, e una capsula dice quante righe (`n`) nasconde. Con `MARGINE` è il margine
+/// intero: lì non si scrive.
+pub const MARGINE: usize = 0xFFFF;
+pub fn parte(o: &mut Vec<u8>, r: [i32; 4], capsula: Option<[i32; 4]>, n: usize) {
+    if o.len() + 19 <= MAX_PAINT {
+        o.push(25);
+        nums(o, &r);
+        nums(o, &capsula.unwrap_or([0; 4]));
+        nums(o, &[n as i32]);
+    }
+}
 
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
@@ -201,6 +219,7 @@ pub const S_FUMETTO: u8 = 9;
 pub const S_CAMPANA: u8 = 14;
 pub const S_PERSONA: u8 = 15;
 pub const S_STELLA: u8 = 16;
+pub const S_VIA: u8 = 26;
 pub const S_CERCA: u8 = 17;
 pub const S_OROLOGIO: u8 = 20;
 pub const S_PIU: u8 = 21;
@@ -659,6 +678,17 @@ pub fn suggerito(o: &mut Vec<u8>, prima: u8, lettere: &str, testo: &str, coda: &
     [lettere, testo, coda].iter().for_each(|s| put_str(o, s));
 }
 
+/// La voce che fa partire il programma.
+pub const ESEGUI: u16 = 40;
+
+/// Un programma che il sistema può eseguire (record 21): quante volte la persona lo ha fatto partire e le righe (da 0)
+/// dove si ferma. L'app salva prima di contarne una in più; il sistema risponde con `FERMO` ed `ERRORE`.
+pub fn programma(o: &mut Vec<u8>, volte: u8, soste: &[usize]) {
+    let n = soste.len().min(255);
+    o.extend([21, volte, n as u8]);
+    soste[..n].iter().for_each(|&r| o.extend((r.min(0xFFFE) as u16 + 1).to_le_bytes()));
+}
+
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
 /// `i`-esimo («2 di 7»; `i` = 0 senza posizione: «7 trovati»). La disegna il sistema (`SYS_CERCA`).
 pub fn cerca(o: &mut Vec<u8>, fuoco: bool, q: &str, i: usize, n: usize) {
@@ -703,6 +733,9 @@ impl<S: Side> Testo<S> {
         let (g, x0, h, su, sx) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h(), self.sx());
         let ty = (lh - m.fs * 5 / 4) / 2;
         rect(o, [sx, su, g, h - su], 0, SIDEBAR);
+        if g > 0 {
+            parte(o, [sx, su, g, h - su], None, MARGINE);
+        }
         let sel = self.sel();
         let k = chars(&self.fields[0]);
         let find = self.finding() && k > 0;
@@ -711,6 +744,7 @@ impl<S: Side> Testo<S> {
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
         self.sbaglio = None;
+        self.capsule.clear();
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
@@ -721,12 +755,17 @@ impl<S: Side> Testo<S> {
                     rect(o, [cx(c0), y, cx(c1) - cx(c0), lh], 0, col);
                 }
             };
-            if r == self.cur.row {
-                rect(o, [sx + g, y, m.w - sx - g, lh], 0, SIDEBAR);
+            let fermo = self.fermo.filter(|f| f.0 == r).map(|f| if f.1 { ERRATA } else { MARK });
+            if r == self.cur.row || fermo.is_some() {
+                rect(o, [sx + g, y, m.w - sx - g, lh], 0, fermo.unwrap_or(SIDEBAR));
             }
             if s == 0 && g > 0 {
-                let c = if r == self.cur.row { TEXT2 } else { TEXT3 };
-                label(o, sx, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
+                let (w, sosta) = (g - (1 + self.ha_parti() as i32) * adv / 64, self.soste.contains(&r));
+                if sosta {
+                    rect(o, [sx + 3, y + 1, w - 1, lh - 2], lh as u8 / 2 - 1, ACCENT);
+                }
+                let c = if sosta { SU_LUCE } else if r == self.cur.row { TEXT2 } else { TEXT3 };
+                label(o, sx, y + ty, w, fs, c, 6, &format!("{}", r + 1));
             }
             if find {
                 for c in self.hits(r) {
@@ -762,6 +801,7 @@ impl<S: Side> Testo<S> {
                     }
                 }
             }
+            self.paint_margine(o, r, y, s == 0, (e == len).then(|| cx(e)));
             let l = &self.lines[r];
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
@@ -951,6 +991,9 @@ impl<S: Side> Testo<S> {
         menu(o, "Modifica");
         item(o, 1, undo, "Ctrl Z", "Annulla");
         item(o, 2, redo, "Ctrl Maiusc Z", "Ripeti");
+        if self.numbers {
+            item(o, 7, self.cambio_qui().is_none() as u8, "", "Riporta com'era");
+        }
         o.push(3);
         item(o, 3, sel, "Ctrl X", "Taglia");
         item(o, 4, sel, "Ctrl C", "Copia");
@@ -967,6 +1010,11 @@ impl<S: Side> Testo<S> {
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        if self.ha_parti() {
+            let (qui, tutto) = (self.parte_qui(), self.pieghe.is_empty());
+            item(o, 22, qui.is_none() as u8, "Ctrl Maiusc P", if self.pieghe.iter().any(|p| Some(p.0) == qui) { "Riapri questa parte" } else { "Piega questa parte" });
+            item(o, 23, 0, "", if tutto { "Piega tutto" } else { "Riapri tutto" });
+        }
         o.push(3);
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
@@ -975,6 +1023,15 @@ impl<S: Side> Testo<S> {
         item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
         item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
         item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
+        if self.js {
+            menu(o, "Programma");
+            item(o, ESEGUI, 0, "F5", "Esegui");
+            o.push(3);
+            item(o, 41, (self.soste.contains(&self.cur.row) as u8) << 1, "Ctrl B", "Punto di sosta");
+            item(o, 42, self.soste.is_empty() as u8, "", "Togli i punti di sosta");
+            programma(o, self.esegui, &self.soste);
+            verb(o, ESEGUI, 0, 12 + S_VIA, "F5", "Esegui");
+        }
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
         if !self.cerca {

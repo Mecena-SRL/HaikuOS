@@ -22,6 +22,7 @@ mod combo;
 mod comdlg;
 mod band;
 mod bars;
+mod big;
 mod common;
 mod ctl;
 mod dc;
@@ -31,6 +32,7 @@ mod draw;
 mod dsound;
 mod edit;
 mod font;
+mod glyph;
 mod header;
 mod hook;
 mod list;
@@ -215,6 +217,8 @@ pub struct State {
     pub pick: Option<usize>,
     /// Un file chiesto alla persona (`comdlg::choose`): quanti e di che tipo, quando ha scelto.
     pub file: Option<Option<(usize, u32)>>,
+    /// Il thread che l'ha chiesto.
+    pub asker: u32,
     /// Elenchi di immagini, e a che punto sono i messaggi che passano fra più procedure (`common.rs`).
     pub lists: Table<common::Images>,
     pub deep: Vec<(Hwnd, usize)>,
@@ -251,6 +255,7 @@ static mut STATE: State = State {
     menus: Table::new(1),
     pick: None,
     file: None,
+    asker: 0,
     lists: Table::new(1),
     deep: Vec::new(),
     kinds: [0; 2],

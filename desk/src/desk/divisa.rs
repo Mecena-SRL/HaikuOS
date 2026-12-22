@@ -115,10 +115,16 @@ impl Win {
 }
 
 impl Desk {
-    /// Dove sta il contenuto del foglio `i`, senza intestazione né riga in fondo.
-    fn contenuto(&self, i: usize) -> Rect {
+    /// Fra l'intestazione del foglio `i` e la riga in fondo.
+    pub(super) fn intero(&self, i: usize) -> Rect {
         let (f, t) = (self.wins[i].frame, self.top_h(i));
         Rect::new(f.x, f.y + t, f.w, f.h - t - self.foot_h(i))
+    }
+
+    /// Dove sta il contenuto del foglio `i`: sopra alla console, se c'è.
+    pub(super) fn contenuto(&self, i: usize) -> Rect {
+        let r = self.intero(i);
+        Rect { h: r.h - self.prova_r(i, r).map_or(0, |s| s.h), ..r }
     }
 
     /// Quel che resta al foglio diviso sotto la riga degli strumenti, se non è salita nell'intestazione.
@@ -234,8 +240,10 @@ impl Desk {
         let w = &mut self.wins[i];
         let Some(d) = &mut w.divisa else { return };
         w.app.dorme(true);
+        w.app.codice(haiku_testo::FERMO);
         core::mem::swap(&mut w.app, &mut d.altra);
         w.app.dorme(false);
+        w.app.esegue();
         let di = w.doc.or(w.file);
         (w.file, w.doc) = (d.doc, d.doc);
         d.doc = di;

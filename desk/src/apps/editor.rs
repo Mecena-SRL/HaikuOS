@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_CODICE, SYS_DORME};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -39,6 +39,7 @@ impl Editor {
         };
         let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
         t.key(K_SYS | SYS_CERCA);
+        t.segna(text.into());
         (t.suggerisce, t.rivede) = (true, true);
         let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
@@ -176,6 +177,15 @@ impl App for Editor {
     }
     fn dorme(&mut self, si: bool) {
         self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn codice(&mut self, k: u32) {
+        self.send(K_SYS | SYS_CODICE | k);
+    }
+    fn esegue(&mut self) -> bool {
+        core::mem::take(&mut self.t.esegui) > 0
+    }
+    fn soste(&self) -> Vec<u32> {
+        self.d.soste.clone()
     }
     fn riprendi(&mut self, fs: &Fs, f: Id) {
         self.file = Some(f);

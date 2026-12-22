@@ -47,6 +47,12 @@ Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver
 
 L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
 
+Per le GPU Qualcomm ([gpu-adreno.md](gpu-adreno.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad`, file MIT di Rob Clark, Google, Igalia, Valve e Qualcomm. Da `src/freedreno/`:
+
+- `isa/ir3*.xml` (Copyright © 2020 Google, Inc.): codifiche delle istruzioni.
+- `ir3/`, soprattutto `ir3.h`, `ir3_delay.c`, `ir3_legalize.c`, `ir3_reconvergence.c`, `ir3_compiler_nir.c`, `ir3_nir*.c` (Copyright © 2013-2015 Rob Clark, 2019-2020 Google, Inc., 2019 Igalia S.L., 2023 Valve Corporation): attese, segni, rami, che cosa danno le istruzioni nei casi strani.
+- `computerator/a3xx.cc` (Copyright © Qualcomm Technologies, Inc. and/or its subsidiaries): come si lancia un calcolo, provato da loro su una Adreno 306.
+
 ## Licenza MIT (testo di Mesa, i915, amdgpu e tinygrad)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:

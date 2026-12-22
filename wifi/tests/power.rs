@@ -1,18 +1,19 @@
 //! Potenza di trasmissione: registri confrontati con l'originale C di ath9k
 //! (`ath9k_hw_4k_set_txpower` compilato a parte su questa EEPROM, registri iniziali a zero).
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::{power, reset::Chan, Eeprom, Regs, EEP4K_SIZE};
 use std::collections::BTreeMap;
 
 struct Mem(BTreeMap<u32, u32>);
 impl Regs for Mem {
-    fn read(&mut self, r: u32) -> Option<u32> {
+    async fn read(&mut self, r: u32) -> Option<u32> {
         Some(*self.0.get(&r).unwrap_or(&0))
     }
-    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
         self.0.extend(w.iter().copied());
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
+    async fn delay_us(&mut self, _: u32) {}
 }
 
 /// EEPROM 4k verosimile: (offset, byte).
@@ -52,7 +53,7 @@ fn eeprom() -> Eeprom {
 
 fn regs(mhz: u16, ht40: Option<bool>) -> Vec<(u32, u32)> {
     let mut m = Mem(BTreeMap::new());
-    power::set(&mut m, &eeprom(), Chan { mhz, ht40 }).unwrap();
+    attendi(power::set(&mut m, &eeprom(), Chan { mhz, ht40 })).unwrap();
     m.0.into_iter().filter(|&(_, v)| v != 0).collect()
 }
 

@@ -213,6 +213,21 @@ pub fn tondo(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, s: Sym, st: u8, c
     }
 }
 
+/// Una parte del codice: nel margine `r` (largo 0 = niente) il segno che la piega, al passaggio, che resta se è
+/// piegata; allora la capsula `q` dice quante righe (`n`) nasconde. Col dito il segno c'è sempre.
+pub fn parte(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, q: Rect, n: i32, th: &Theme) {
+    let caldo = r.w > 0 && p.tocco(r) > 0;
+    let margine = n == haiku_testo::draw::MARGINE as i32;
+    if let Some(ic) = ic.filter(|_| r.w > 0 && !margine && (caldo || n > 0 || th.row_h >= 44)) {
+        crate::icons::draw_sym(p, ic, if n > 0 { Sym::Chevron } else { Sym::ChevronDown }, Rect::new(r.r() - 10, r.cy() - 5, 10, 10), if caldo { th.text } else { th.text2 });
+    }
+    if q.w > 0 {
+        let t = p.tocco(q);
+        p.rrect(q, q.h / 2, if t > 0 { th.sel_soft } else { incavo(th) });
+        p.text_center(q, th.fs_small, &crate::lang::say("% righe", "% lines").replace('%', &alloc::format!("{n}")), th.text2, Weight::Regular);
+    }
+}
+
 /// Un risultato di Cerca: `t` con le lettere trovate (`q`, già minuscole) in grassetto, al più largo `w`.
 pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Color, w: i32) {
     let t = crate::lang::tr(t);
@@ -398,7 +413,11 @@ pub fn sopra(p: &mut Painter, r: Rect, k: usize, th: &Theme) -> (Rect, Rect) {
 /// Altezza del posto sotto in un'area alta `h`: di partenza un terzo, poi quella voluta dalla persona,
 /// anche tutta (due clic sulla sua testa).
 pub fn alto(p: &Painter, h: i32) -> i32 {
-    let v = match p.posti[2] {
+    alto_di(p.posti[2], h)
+}
+
+pub fn alto_di(voluto: i32, h: i32) -> i32 {
+    let v = match voluto {
         0 => (h / 3).min(260),
         INTERO => h,
         v => v.min(h - SOTTO_MIN),

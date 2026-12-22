@@ -1,38 +1,44 @@
-//! Il brano che suona: il motore di `suite` riempie la voce del sistema un poco in anticipo, e la
-//! testina è dove la scheda dice che si sente adesso. Senza scheda resta l'orologio, muto.
-use crate::suono::{apri, Cosa, Voce};
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
-use suite::diapason::{Bank, Engine, Song};
+//! Il brano che suona: il motore di `suite` diviso in due. Qui resta chi prepara le modifiche; chi suona lo
+//! tiene il sistema su un altro processore (`Cosa::Fonte`), e la testina è dove la scheda dice che si sente
+//! adesso. Senza scheda resta l'orologio, muto.
+use crate::suono::{apri, Apri, Cosa, Fonte, Voce};
+use alloc::{boxed::Box, vec::Vec};
+use suite::diapason::{Bank, Engine, Remote, Song, Stage, Track};
 
 const FREQ: u32 = 48000;
-/// Quanto si calcola per volta, quanto si sta avanti, quanto al massimo in un passo.
-const BLOCCO: usize = 1024;
-const SCORTA: u64 = FREQ as u64 / 5;
-const PASSO: usize = 8;
 
 /// I picchi di ogni traccia e dell'uscita, in decibel.
 pub type Livelli = (Vec<[f32; 2]>, [f32; 2]);
 
 const SILENZIO: Livelli = (Vec::new(), [-120.0; 2]);
 
+struct Palco(Stage);
+
+impl Fonte for Palco {
+    fn riempi(&mut self, q31: &mut [i32]) {
+        self.0.fill(q31);
+    }
+}
+
 pub struct Motore {
     bank: Bank,
-    eng: Option<Engine>,
-    voce: Option<Box<dyn Voce>>,
+    apri: Apri,
+    voce: Option<(Box<dyn Voce>, Remote)>,
     muto: bool,
     /// Il brano è cambiato: il motore prende la modifica mentre suona.
     pub vecchio: bool,
+    /// Il brano chiede forse altri campioni registrati.
+    pub chiede: bool,
     suona: bool,
-    /// Fotogrammi dati alla voce; senza voce, quelli passati sull'orologio.
-    dati: u64,
-    /// Da che fotogramma si sente quale tick, coi suoi livelli.
-    segni: VecDeque<(u64, u32, Livelli)>,
+    /// Il tick da cui si è partiti, e senza voce i millisecondi passati.
+    da: u32,
+    passati: u64,
     pub livelli: Livelli,
 }
 
 impl Default for Motore {
     fn default() -> Motore {
-        Motore { bank: Bank::default(), eng: None, voce: None, muto: false, vecchio: false, suona: false, dati: 0, segni: VecDeque::new(), livelli: SILENZIO }
+        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO }
     }
 }
 
@@ -41,23 +47,43 @@ impl Motore {
         self.suona
     }
 
+    /// Apre un campione registrato per passo, finché il brano ha i suoi; uno strumento pronto entra anche mentre
+    /// si suona. Vero se ne ha aperto uno.
+    pub fn prepara(&mut self, song: &Song, suoni: &mut super::suoni::Suoni) -> bool {
+        let mut leggi = |p: &str| suoni.leggi(p);
+        if core::mem::take(&mut self.chiede) {
+            self.bank.record(song, &mut leggi);
+        }
+        let fatto = self.bank.step(&mut leggi);
+        self.vecchio |= fatto == Some(true);
+        fatto.is_some()
+    }
+    /// Gli strumenti che prima non si sono aperti si riprovano.
+    pub fn riprova(&mut self) {
+        self.bank.retry();
+        self.chiede = true;
+    }
+    pub fn manca(&self, t: &Track) -> bool {
+        self.bank.failed(t)
+    }
+    /// La traccia suona registrazioni vere.
+    pub fn registrata(&self, t: &Track) -> bool {
+        self.bank.zones(t).is_some()
+    }
+
     pub fn parti(&mut self, da: u32) {
-        self.segni.clear();
-        self.dati = 0;
-        self.suona = true;
-        self.eng = None;
-        self.segni.push_back((0, da, SILENZIO));
-        if let Some(v) = &mut self.voce {
-            v.suona(false);
+        self.ferma();
+        (self.suona, self.da, self.passati) = (true, da, 0);
+        if let Some((v, r)) = &mut self.voce {
+            r.seek(da);
             v.vai(0);
         }
     }
 
     pub fn ferma(&mut self) {
         self.suona = false;
-        self.eng = None;
         self.livelli = SILENZIO;
-        if let Some(v) = &mut self.voce {
+        if let Some((v, _)) = &mut self.voce {
             v.suona(false);
         }
     }
@@ -68,48 +94,25 @@ impl Motore {
             return None;
         }
         if self.voce.is_none() && !self.muto {
-            self.voce = apri(Cosa::Campioni(FREQ, 2));
-            self.muto = self.voce.is_none();
+            let mut e = Engine::with(song, FREQ, None, &mut self.bank);
+            e.seek(gira(song, self.da, self.da));
+            let (r, s) = e.split();
+            self.voce = (self.apri)(Cosa::Fonte(FREQ, 2, Box::new(Palco(s)))).map(|v| (v, r));
+            (self.muto, self.vecchio) = (self.voce.is_none(), false);
         }
-        let Some(v) = &mut self.voce else {
+        let Some((v, r)) = &mut self.voce else {
             // Muto: il tempo passa lo stesso.
-            self.dati += dt as u64 * FREQ as u64 / 1000;
-            let da = self.segni.front().map_or(0, |s| s.1);
-            return Some(gira(song, da, da + song.tick_at(self.dati * 1000 / FREQ as u64)));
+            self.passati += dt as u64;
+            return Some(gira(song, self.da, self.da + song.tick_at(self.passati)));
         };
-        let nuovo = core::mem::take(&mut self.vecchio);
-        match &mut self.eng {
-            Some(e) if nuovo => e.update(song, None, &mut self.bank),
-            Some(_) => {}
-            None => {
-                let qui = self.segni.back().map_or(0, |s| s.1);
-                let e = self.eng.insert(Engine::with(song, FREQ, None, &mut self.bank));
-                e.seek(gira(song, qui, qui));
-            }
-        }
-        let e = self.eng.as_mut()?;
-        let (mut pcm, mut q31) = (vec![0i16; BLOCCO * 2], Vec::with_capacity(BLOCCO * 2));
-        for _ in 0..PASSO {
-            let qui = v.ms() as u64 * FREQ as u64 / 1000;
-            if v.posto() < BLOCCO || self.dati.saturating_sub(qui) > SCORTA {
-                break;
-            }
-            let t = e.tick();
-            e.render(&mut pcm);
-            q31.clear();
-            q31.extend(pcm.iter().map(|&x| (x as i32) << 16));
-            v.scrivi(&q31);
-            self.segni.push_back((self.dati, t, e.meters()));
-            self.dati += BLOCCO as u64;
+        if self.vecchio {
+            self.vecchio = !r.update(song, None, &mut self.bank);
         }
         v.suona(true);
         let qui = v.ms() as u64 * FREQ as u64 / 1000;
-        while self.segni.len() > 1 && self.segni[1].0 <= qui {
-            self.segni.pop_front();
-        }
-        let s = self.segni.front()?;
-        self.livelli = s.2.clone();
-        Some(gira(song, s.1, s.1 + song.tick_at((qui - s.0.min(qui)) * 1000 / FREQ as u64)))
+        let Some(m) = r.heard(qui) else { return Some(self.da) };
+        self.livelli = (m.tracks.clone(), m.master);
+        Some(gira(song, m.tick, m.tick + song.tick_at(qui.saturating_sub(m.at) * 1000 / FREQ as u64)))
     }
 }
 
@@ -130,34 +133,43 @@ mod tests {
     use super::*;
     use suite::diapason::vento;
 
-    struct Finta(u64, alloc::rc::Rc<core::cell::RefCell<Vec<i32>>>);
+    /// La scheda finta: va avanti di un passo ogni volta che la si fa suonare, e calcola come farebbe il sistema.
+    struct Finta(u64, usize, Option<Box<dyn Fonte>>);
+    std::thread_local!(static SENTITO: core::cell::RefCell<Vec<i32>> = const { core::cell::RefCell::new(Vec::new()) });
     impl Voce for Finta {
         fn posto(&self) -> usize {
-            FREQ as usize
+            0
         }
-        fn scrivi(&mut self, q: &[i32]) {
-            self.1.borrow_mut().extend_from_slice(q);
-        }
+        fn scrivi(&mut self, _: &[i32]) {}
         fn ms(&mut self) -> u32 {
+            let mut q = [0; 512];
+            while (self.1 as u64) < (self.0 + 40) * FREQ as u64 / 1000 {
+                self.2.as_mut().unwrap().riempi(&mut q);
+                SENTITO.with_borrow_mut(|s| s.extend(q));
+                self.1 += 256;
+            }
             self.0 as u32
         }
         fn vai(&mut self, ms: u32) {
-            self.0 = ms as u64;
+            (self.0, self.1) = (ms as u64, 0);
         }
         fn suona(&mut self, si: bool) {
-            // La scheda finta va avanti di un passo ogni volta che la si fa suonare.
             self.0 += si as u64 * 16;
         }
         fn vuota(&self) -> bool {
             false
         }
     }
+    fn finta(c: Cosa) -> Option<Box<dyn Voce>> {
+        let Cosa::Fonte(_, _, f) = c else { return None };
+        Some(Box::new(Finta(0, 0, Some(f))))
+    }
 
     #[test]
     fn suona_a_tempo_e_gira() {
         let mut s = vento::brano();
-        let (bar, q) = (s.bar(), alloc::rc::Rc::default());
-        let mut m = Motore { voce: Some(Box::new(Finta(0, alloc::rc::Rc::clone(&q)))), ..Motore::default() };
+        let bar = s.bar();
+        let mut m = Motore { apri: finta, ..Motore::default() };
         // Parte mezza battuta prima della fine del ciclo e torna in cima.
         s.cycle_on = true;
         m.parti(20 * bar - bar / 2);
@@ -165,7 +177,7 @@ mod tests {
         assert!(v[0] < 20 * bar && v[0] >= 20 * bar - bar / 2 && v.iter().all(|&t| (12 * bar..20 * bar).contains(&t)), "{v:?}");
         let giro = v.iter().position(|&t| t < 13 * bar).unwrap();
         assert!((70..80).contains(&giro), "mezza battuta a 100 è 1,2 secondi: {giro}");
-        assert!(q.borrow().iter().any(|&x| x > 1 << 26), "si sente");
+        assert!(SENTITO.with_borrow(|q| q.iter().any(|&x| x > 1 << 26)), "si sente");
         assert!(m.livelli.1[0] > -40.0 && m.livelli.0.len() == s.tracks.len());
         // Cambiando il brano la testina non si ferma.
         let prima = *v.last().unwrap();
@@ -174,6 +186,12 @@ mod tests {
         assert!(m.passo(&s, 16).unwrap() >= prima);
         m.ferma();
         assert_eq!(m.passo(&s, 16), None);
+        // E si riparte da dove si vuole, con le modifiche fatte da fermi.
+        s.tracks[0].vol = 30;
+        m.vecchio = true;
+        m.parti(14 * bar);
+        assert_eq!(m.passo(&s, 16).map(|t| t / bar), Some(14));
+        assert!(!m.vecchio && m.livelli.0.len() == s.tracks.len());
     }
 
     #[test]

@@ -1116,7 +1116,7 @@ fn files_like_dolphin_and_gnome() {
     d.key(Key::Backspace, Mods::CMD); // cancella il nome, l'estensione resta
     d.type_text("primo");
     d.key(Key::Enter, Mods::NONE);
-    assert!(d.fs.lookup(progetti, "primo.rs").is_some());
+    assert!(d.fs.lookup(progetti, "primo.js").is_some());
     // F4: terminale integrato nella cartella.
     d.key(Key::F(4), Mods::NONE);
     d.type_text("ls");
@@ -2255,7 +2255,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2409,7 +2409,7 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dframe(&mut d);
     assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
     // Limite e spazio garantito, in fondo alla pagina: il garantito non passa il limite.
-    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS};
+    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS, NAMES};
     d.key(Key::End, Mods::NONE);
     dframe(&mut d);
     dclick(&mut d, id, LIMS);
@@ -2423,6 +2423,16 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1), "{:?}", m.status);
+    // Ignorare le maiuscole chiede conferma (qui su «Documenti»: «Film» lo fa già, «Cache» è bloccato).
+    for k in [Key::Up, Key::Up, Key::End] {
+        d.key(k, Mods::NONE);
+        dframe(&mut d);
+    }
+    dclick(&mut d, id, NAMES);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Names { on: true, .. }));
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ignora")), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
@@ -6332,7 +6342,7 @@ fn lato_a_pagine_e_sezioni() {
     let id = d.open(AppKind::Editor, Some(f));
     d.set_frame(id, Rect::new(200, 80, 800, 500));
     calma(&mut d);
-    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<Editor>(d, id).t as *mut haiku_testo::Testo) };
+    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<haiku_desk::apps::editor::Editor>(d, id).t as *mut haiku_testo::Testo) };
     assert_eq!(testo(&mut d).sx(), 0);
     d.key(Key::F(9), Mods::NONE);
     calma(&mut d);
@@ -6668,7 +6678,7 @@ fn sbagli_sulla_riga() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    let riga = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines[0].clone();
     d.type_text("Non so perchè");
     calma(&mut d);
     assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
@@ -6730,7 +6740,7 @@ fn suggerimenti_sotto_il_cursore() {
     // Testo: le parole già scritte. Invio va a capo finché nessuna è scelta.
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let righe = |d: &mut Desk| app::<Editor>(d, id).t.lines.clone();
+    let righe = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines.clone();
     assert_eq!(scrivi(&mut d, "laboratorio la").len(), 0, "da tre lettere in su");
     assert_eq!(scrivi(&mut d, "b").len(), 1);
     d.key(Key::Enter, via);
@@ -7065,7 +7075,7 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     let f = d.fs.add(docs, "lungo.txt", Kind::Text(righe.clone()), 0, ora);
     let id = d.open(AppKind::Editor, Some(f));
     calma(&mut d);
-    let testo = |d: &mut Desk| app::<Editor>(d, id).t.text();
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.text();
     let pausa = |d: &mut Desk| { let t = d.now; [200, 350, 400].iter().for_each(|&k| _ = d.tick(t + k)) };
     d.key(Key::Char('d'), mezzo);
     calma(&mut d);
@@ -7149,4 +7159,147 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     d.key(Key::Enter, Mods::NONE);
     d.close(id);
     assert!(d.fs.testo(g).starts_with(b"7,"));
+}
+
+#[test]
+fn il_codice_dice_che_cosa_e_cambiato() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let f = d.fs.add(docs, "a.js", Kind::Code("function a() {\n    uno();\n    due();\n}\n".into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    d.type_text("// ");
+    let t = |d: &mut Desk| (app::<haiku_desk::apps::editor::Editor>(d, id).t.cambi().to_vec(), app::<haiku_desk::apps::editor::Editor>(d, id).t.pieghe.clone());
+    assert_eq!(t(&mut d).0, [[0, 1, 0, 1]]);
+    // Sigillato, si conta da qui. Il comando per piegare si trova in Cerca.
+    d.key(Key::Char('s'), Mods { ctrl: true, ..Mods::NONE });
+    assert!(t(&mut d).0.is_empty());
+    d.key(Key::Char('P'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(t(&mut d).1, [(0, 3)]);
+    // Un clic sul segno nel margine la riapre.
+    calma(&mut d);
+    let r = d.frame_of(id).unwrap();
+    d.click(r.x + 32, r.y + 40 + 12);
+    assert!(t(&mut d).1.is_empty());
+}
+
+/// Bibbia, «Chi presenta»: le note le vede solo chi parla, sull'altro schermo va la diapositiva.
+#[test]
+fn chi_presenta_vede_le_note_e_gli_altri_la_diapositiva() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Scena, None);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    d.type_text("Uno");
+    calma(&mut d);
+    // Tab: dal titolo al testo, dal testo alle note; poi una seconda diapositiva senza note.
+    d.key(Key::Tab, Mods::NONE);
+    d.key(Key::Tab, Mods::NONE);
+    d.type_text("Salutare & <sorridere>");
+    d.key(Key::Char('m'), ctrl);
+    d.type_text("Due");
+    calma(&mut d);
+    // Le note restano nel file, e non finiscono tra i punti.
+    let f = d.fs.lookup(d.fs.docs, "Senza titolo.pptx").unwrap();
+    let Kind::Office(dati) = &d.fs.node(f).kind else { panic!() };
+    let (mut a, mut b, mut c) = (vec![0; 1 << 18], vec![0; 1 << 16], [0; 40]);
+    let n = haiku_office::slides::read_pptx_notes(dati, &mut a, &mut b, &mut c).unwrap();
+    assert_eq!((n, &b[..c[1]], c[0]), (2, &b"Salutare & <sorridere>"[..], c[1]));
+    haiku_office::slides::read_pptx_slides(dati, &mut a, &mut b, &mut c).unwrap();
+    assert_eq!(&b[..c[1]], b"UnoDue");
+    // Uno schermo solo: F5 è la diapositiva, Alt+F5 la prova con le note; niente va fuori.
+    let (w, h) = (640, 360);
+    let mut fuori = vec![7u32; (w * h) as usize];
+    let buio = |d: &mut Desk| d.app_of(id).unwrap().buio();
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(!buio(&mut d) && !d.altro(&mut fuori));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::F(5), Mods { alt: true, ..Mods::NONE });
+    calma(&mut d);
+    assert!(buio(&mut d));
+    d.key(Key::Esc, Mods::NONE);
+    calma(&mut d);
+    // Con l'altro schermo la vista di chi presenta c'è da sé, e di là c'è la diapositiva com'è.
+    d.set_altro(Some((w, h)));
+    assert!(!d.altro(&mut fuori));
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(buio(&mut d) && d.altro(&mut fuori) && !d.altro(&mut fuori));
+    assert!(fuori.iter().all(|&p| p != 7) && fuori[0] == fuori[(w * h) as usize - 1]);
+    let uno = fuori.clone();
+    d.key(Key::Right, Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori != uno);
+    // Il nero, anche di là; tolto lo schermo resta la diapositiva, qui.
+    d.key(Key::Char('b'), Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori.iter().all(|p| p & 0xFFFFFF == 0));
+    d.set_altro(None);
+    calma(&mut d);
+    assert!(!buio(&mut d));
+    // Finito di presentare, di là torna il nero.
+    d.set_altro(Some((w, h)));
+    calma(&mut d);
+    d.key(Key::Char('b'), Mods::NONE);
+    assert!(d.altro(&mut fuori));
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori.iter().all(|&p| p == 0) && !d.altro(&mut fuori));
+}
+
+#[test]
+fn un_programma_si_ferma_e_si_guarda_dentro() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let testo = "let tot = 0;\nfor (const x of [1, 2, 3]) {\n    const q = { v: x * x };\n    tot += q.v;\n    console.log(tot);\n}\n";
+    let f = d.fs.add(docs, "a.js", Kind::Code(testo.into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let stato = |d: &Desk| d.prova_di(id).map(|p| p.0).unwrap_or_default();
+    // Senza punti di sosta va in fondo.
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert_eq!(d.prova_di(id), Some(("finito".into(), vec!["1/tot=14".into()], "1\n5\n14".into())));
+    // Alla quarta riga; F5 continua, F10 un passo: il valore cambiato è segnato.
+    (0..3).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+    d.key(Key::Char('b'), ctrl);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert_eq!(stato(&d), "fermo 4");
+    d.key(Key::F(5), Mods::NONE);
+    d.key(Key::F(10), Mods::NONE);
+    let (s, v, log) = d.prova_di(id).unwrap();
+    assert_eq!((s.as_str(), log.as_str()), ("fermo 5", "1"));
+    assert_eq!(v, ["0/x=2", "0/q=Object, 1", "0/q/v=4", "*1/tot=5"]);
+    assert_eq!(app::<haiku_desk::apps::editor::Editor>(&mut d, id).t.fermo, Some((4, false)));
+    // Un'espressione provata lì non cambia niente; la freccia in su la ripropone.
+    render(&mut d);
+    let c = d.prova_campo(id).unwrap();
+    d.click(c.cx(), c.cy());
+    d.type_text("tot * 10");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.prova_di(id).unwrap().2, "1\ntot * 10\n50");
+    d.key(Key::Up, Mods::NONE);
+    d.type_text("0");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(d.prova_di(id).unwrap().2.ends_with("tot * 100\n500"));
+    // Un clic apre il ramo e i tasti tornano al foglio; scrivendo il programma non è più quello.
+    render(&mut d);
+    let q = d.prova_zona(id, "0/q").unwrap();
+    d.click(q.x + 10, q.cy());
+    d.key(Key::Esc, Mods::NONE);
+    d.type_text("manca();");
+    calma(&mut d);
+    assert_eq!(stato(&d), "cambiato");
+    assert_eq!(app::<haiku_desk::apps::editor::Editor>(&mut d, id).t.fermo, None);
+    // Di nuovo, senza punti: lo sbaglio ha la sua riga.
+    d.menu_action(haiku_desk::apps::iso::APP_IDS + 42);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    let (s, _, log) = d.prova_di(id).unwrap();
+    assert!(s == "errore 5" && log.contains("manca is not defined"), "{s} {log}");
+    // Un testo qualunque non ha il pannello.
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(d.prova_di(id).is_none());
 }

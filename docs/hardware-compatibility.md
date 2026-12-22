@@ -99,9 +99,9 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 |---|---|---|
 | PC Intel/AMD a 64 bit | ISO BIOS e UEFI; prove QEMU tutte verdi | i driver mancanti qui sotto, prova su hardware vero |
 | PC Intel/AMD a 32 bit | passo 1: stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2 (paging PAE con W^X, seriale, scritta sullo schermo; prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | IDT ed eccezioni, mappa memoria, poi `mk`, `sched`, `caps` e i driver di `x86/kernel` |
-| MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, audio, gesti, Touch Bar |
+| MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, gesti, Touch Bar; audio scritto, da provare ([audio-t2.md](audio-t2.md)) |
 | MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | device tree generico, AIC e FIQ, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
-| Nexus 7 2013 | kernel ARMv7: passo 1, barre colorate da fastboot | seriale MSM, timer Krait, schermo MIPI, eMMC, tocco |
+| Nexus 7 2013 | kernel ARMv7: passo 1, barre colorate da fastboot | seriale MSM, timer Krait, schermo MIPI, eMMC, tocco, GPU (traduttore fatto: [gpu-adreno.md](gpu-adreno.md)) |
 
 | Famiglia | C'è | Manca, dal più diffuso |
 |---|---|---|
@@ -109,7 +109,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Rete cablata | Intel 8254x (`e1000.rs`), 82574 (`nicdrv/`, e1000e), 82576, RTL8139, PCnet, virtio-net, USB (ECM, NCM, RNDIS); scritti ma da verificare su hardware: Realtek RTL8111/8168, Intel I217/I218/I219, I210/I211/I350, Realtek RTL8125/8126, Intel I225/I226 | Realtek RTL8127, Marvell/Aquantia AQC |
 | Wi-Fi e Bluetooth | chiavetta AR9271 (reti aperte, WPA2 e WPA3, coi dati) e avvio dei controller Bluetooth USB, provati solo con dispositivi finti | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
 | GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dall'8ª all'11ª generazione ([gpu-intel.md](gpu-intel.md)), AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) e NVIDIA GTX 1060 ([gpu-nvidia.md](gpu-nvidia.md)), tutte e tre per calcolo e copia sullo schermo, mai su una scheda vera; più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, dalla 12ª in poi; AMD: frequenza ed energia, modi video, RDNA 2 (c'è il traduttore, manca il driver) e le altre famiglie; NVIDIA oltre Pascal |
-| Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore ([audio.md](audio.md)) | Mac col T2, telefoni |
+| Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore, Mac col T2 solo contro un T2 finto ([audio.md](audio.md)) | telefoni |
 | USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |

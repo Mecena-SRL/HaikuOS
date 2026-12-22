@@ -222,6 +222,23 @@ fn programmi_dal_terminale() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
+/// Un programma del Mac nel Terminale, da solo e insieme ai nostri comandi.
+#[test]
+fn programma_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let b = include_bytes!("../../apps/bin/mac-sistema-x86_64");
+    d.fs.add(docs, "prova-mac", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./prova-mac figlio | tr a-z A-Z; ./prova-mac muto; echo $?"), "SONO\n5");
+    assert_eq!(t.run("file prova-mac"), "prova-mac: programma del Mac (Mach-O)");
+}
+
 /// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
 #[test]
 fn programma_windows() {
@@ -756,6 +773,26 @@ fn titolo_windows() {
     t.0.click(v[1].0.cx(), v[1].0.cy());
     px = schermo(&mut t);
     assert_eq!(a(&px, f.cx(), f.cy()), blu);
+}
+
+/// Un programma che si disegna tutto da sé, come quelli fatti con Qt (`apps/win/dase.c`): testo per numero di disegno,
+/// maschera di un'icona, Ctrl con una lettera, e un menu che non dice di chi è.
+#[test]
+fn dase_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-dase-x86_64.exe"));
+    schermo(&mut t);
+    t.0.key(Key::Char('o'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["prove 15"]);
+    let f = t.0.frame_of(id).unwrap();
+    let (x, y) = (f.cx(), f.cy());
+    clic(&mut t, (x, y), true);
+    let px = schermo(&mut t);
+    // Sta sopra la sua finestra, dove si è premuto, e non è una finestra in più.
+    let rosso = |x: i32, y: i32| px[(y * 1280 + x) as usize] & 0xFF_FFFF == 0xC8_0000;
+    assert!(rosso(x + 60, y + 40) && rosso(x + 110, y + 70) && !rosso(x - 4, y) && !rosso(x + 124, y));
+    assert_eq!(titoli(&mut t), ["prove 15"]);
 }
 
 /// Il suono (`apps/win/suono.c`): un la a pezzi con `waveOut`, e insieme un altro suono che gira con DirectSound, a un'altra

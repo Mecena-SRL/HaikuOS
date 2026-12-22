@@ -171,7 +171,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                     put(b, s, 39, base * 70 / 100);
                 }
                 if s % 2 == 1 || x > 60 {
-                    put(b, s, if d.style == 4 { 56 } else { 44 }, base * 45 / 100);
+                    put(b, s, if d.style == 4 { 56 } else { 70 }, base * 45 / 100);
                 }
             }
             if g.parts & TOMS != 0 && x > 85 && s % 8 == 7 && h(b + s) % 3 == 0 {

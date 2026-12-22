@@ -246,6 +246,8 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
+    partenze: u8,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
@@ -266,7 +268,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, partenze: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -747,6 +749,17 @@ impl App for Iso {
             self.send(KEY_SYS | haiku_testo::SYS_DORME | si as u32);
         }
     }
+    fn codice(&mut self, k: u32) {
+        if self.info().kind == AppKind::Editor {
+            self.send(KEY_SYS | haiku_testo::SYS_CODICE | k);
+        }
+    }
+    fn esegue(&mut self) -> bool {
+        self.d.esegue(&mut self.partenze)
+    }
+    fn soste(&self) -> alloc::vec::Vec<u32> {
+        self.d.soste.clone()
+    }
     /// Lo rilegge l'app, se non l'ha scritto lei: sa già che è lo stesso.
     fn riprendi(&mut self, fs: &Fs, f: Id) {
         let ora = crate::desk::impronta(fs.testo(f));
@@ -967,6 +980,8 @@ impl App for Iso {
 /// - `19` che cosa fanno le righe `18` tirate di lato: segno u8 verso destra e verso sinistra, poi le due
 ///   parole (n u8 e testo; vuota = niente). Arrivano all'app come clic con `KEY_ALT` (sinistra: e `KEY_CTRL`).
 /// - `20` ritratto di una persona: x, y (u16), diametro u8, segno u8 (255 = iniziali), n u8, nome.
+/// - `25` una parte del codice (`ui::parte`): il margine e la capsula delle righe piegate (x, y, w, h u16 ognuno,
+///   largo 0 = niente), quante righe nasconde u16 (0xFFFF: è il margine intero, dove non si scrive).
 /// - `16` niente da mostrare (`ui::vuoto`): x, y, w, h (u16), segno u8 (`SEGNI`, 255 niente), stato u8
 ///   (bit 0 in fondo alla zona, sopra un pulsante dell'app), n u8, m u8, titolo, frase.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
@@ -1312,6 +1327,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 p.nome(rc, crate::lang::tr(text(&c[10..e])));
                 c = &c[e..];
             }
+            (25, 19..) => {
+                // Una parte del codice: il margine, la capsula, quante righe nasconde.
+                let (rc, q, n) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), Rect::new(r.x + u(c, 9), r.y + u(c, 11), u(c, 13), u(c, 15)), u(c, 17));
+                crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
+                c = &c[19..];
+            }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));
                 c = &c[4..];
@@ -1510,12 +1531,19 @@ pub struct Decl {
     suggeriti: alloc::vec::Vec<Suggerito>,
     /// Lo sbaglio sotto il cursore (record 20, `App::sbaglio`).
     sbaglio: Option<([i32; 4], String, Option<String>)>,
+    /// Un programma che si esegue (record 21, `App::esegue`): quante volte è partito e le righe dove si ferma.
+    partenze: u8,
+    pub soste: alloc::vec::Vec<u32>,
 }
 
 impl Decl {
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// Il programma è partito un'altra volta da quando si è guardato (`viste`).
+    pub fn esegue(&self, viste: &mut u8) -> bool {
+        core::mem::replace(viste, self.partenze) != self.partenze
     }
     /// La scelta multipla, con l'area dell'app che comincia in `at`.
     pub fn scelti(&self, at: (i32, i32)) -> Option<Scelti> {
@@ -1697,6 +1725,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let Some((g, r)) = r.split_first().and_then(|(&n, r)| r.split_at_checked(n as usize)) else { break };
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
+            }
+            21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
+                let n = 3 + 2 * c[2] as usize;
+                (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
+                c = &c[n..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));

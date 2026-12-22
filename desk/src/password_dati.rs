@@ -145,18 +145,6 @@ pub fn wifi_save(ssid: &str, pw: &str, now_ms: u64) {
     save(&v, &mut r);
 }
 
-/// Si collega alla rete `r`: senza password scritta prova quella salvata; collegati, quella scritta si salva.
-/// `Ok(true)`: è servita quella salvata.
-pub fn wifi_collega(r: &crate::net::Rete, scritta: &str, now_ms: u64) -> Result<bool, &'static str> {
-    let saved = wifi_password(&r.nome).filter(|_| r.protetta && scritta.is_empty());
-    let pw = saved.as_deref().unwrap_or(scritta);
-    crate::net::collega(&r.nome, pw)?;
-    if r.protetta && saved.is_none() {
-        wifi_save(&r.nome, pw, now_ms);
-    }
-    Ok(saved.is_some())
-}
-
 /// Cosa offre il Browser su una pagina: le credenziali del sito, o l'avviso che il sito somiglia a
 /// uno salvato senza esserlo (allora niente da copiare).
 #[derive(Debug, PartialEq)]

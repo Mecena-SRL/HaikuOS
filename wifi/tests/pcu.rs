@@ -1,5 +1,6 @@
 //! Registri del MAC dopo la sintonia: scritture confrontate con l'originale C di ath9k
 //! (code di ath9k_htc, interruzioni, QoS, tempi, DMA) partendo dalle tabelle iniziali.
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::{ini_writes, pcu, reset::Chan, Regs};
 use std::collections::BTreeMap;
 
@@ -9,15 +10,15 @@ struct Mem {
     written: BTreeMap<u32, u32>,
 }
 impl Regs for Mem {
-    fn read(&mut self, r: u32) -> Option<u32> {
+    async fn read(&mut self, r: u32) -> Option<u32> {
         Some(*self.regs.get(&r).unwrap_or(&0))
     }
-    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
         self.regs.extend(w.iter().copied());
         self.written.extend(w.iter().copied());
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
+    async fn delay_us(&mut self, _: u32) {}
 }
 
 /// Uscita dell'originale C: registri scritti e valore finale, a 20 e a 40 MHz.
@@ -69,7 +70,7 @@ fn come_ath9k() {
     for (ht40, want) in [(None, EXPECTED[0]), (Some(true), EXPECTED[1])] {
         let mut m = Mem::default();
         m.regs.extend(ini_writes(ht40.is_some(), false));
-        pcu::setup(&mut m, Chan { mhz: 2437, ht40 }).unwrap();
+        attendi(pcu::setup(&mut m, Chan { mhz: 2437, ht40 })).unwrap();
         assert_eq!(m.written.into_iter().collect::<Vec<_>>(), want, "{ht40:?}");
     }
 }

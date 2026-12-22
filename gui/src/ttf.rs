@@ -15,7 +15,7 @@ fn u32_at(d: &[u8], o: usize) -> Option<u32> {
 }
 
 /// Offset e lunghezza di una tabella (per tag).
-fn table(d: &[u8], tag: &[u8; 4]) -> Option<usize> {
+pub fn table(d: &[u8], tag: &[u8; 4]) -> Option<usize> {
     let n = u16_at(d, 4)? as usize;
     for i in 0..n {
         let r = 12 + 16 * i;
@@ -44,7 +44,7 @@ pub struct Glyph {
 
 #[derive(Clone, Copy)]
 pub struct Font<'a> {
-    d: &'a [u8],
+    pub d: &'a [u8],
     pub upem: i32,
     /// Ascendente in unità del font (hhea): distanza della linea di base dal bordo alto.
     pub ascender: i32,
