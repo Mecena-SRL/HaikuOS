@@ -14,7 +14,7 @@ const CLIP: usize = 1 << 20;
 
 macro_rules! atoms {
     ($($n:ident $s:literal)*) => {
-        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        #[allow(dead_code)]
         #[derive(Clone, Copy)]
         enum A { $($n),* }
         const ATOMS: &[&str] = &[$($s),*];
@@ -479,5 +479,53 @@ impl Session {
             return false;
         }
         self.adopt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un server finto: accoglie, dà i numeri agli atomi, e chiede di aprire una finestra.
+    #[test]
+    fn apre_una_finestra() {
+        let [(r, y), (s, x)] = sys::socket(1, false);
+        let (mut wm, mut sc) = (Wm::start(1, r, y, (800, 600)), Screen::default());
+        let put = |b: &[u32]| x.0.borrow_mut().buf.extend(words(b));
+        let sent = || {
+            let b: Vec<u8> = s.0.borrow_mut().buf.drain(..).collect();
+            let (mut v, mut at) = (Vec::new(), 0);
+            while at < b.len() {
+                let n = 4 * le(&b, at + 2, 2) as usize;
+                v.push(b[at..at + n].to_vec());
+                at += n;
+            }
+            v
+        };
+        assert_eq!(s.0.borrow_mut().buf.drain(..).count(), 12);
+        // Un formato e uno schermo: la finestra di fondo è la 77.
+        put(&[1 | 11 << 16, 11 << 16, 0, 0x20_0000, 0x1F_FFFF, 0, 0, 1 << 8 | 1, 0, 0, 0, 0, 77]);
+        assert!(wm.turn(&mut sc));
+        let ask = sent();
+        assert_eq!(ask.len(), ATOMS.len() + 2);
+        for (i, a) in ask.iter().enumerate() {
+            put(&[1 | (i as u32 + 1) << 16, 0, if a[0] == 16 { 100 + i as u32 } else { 1 | 140 << 8 }, 0, 0, 0, 0, 0]);
+        }
+        wm.turn(&mut sc);
+        let r = sent();
+        assert_eq!((r[0][0], le(&r[0], 4, 4), le(&r[0], 12, 4)), (2, 77, 3 << 19));
+        // Nasce, vuole aprirsi, e dice qual è la sua superficie.
+        put(&[16, 77, 9, 0, 300 | 200 << 16, 0, 0, 0]);
+        put(&[20, 77, 9, 0, 0, 0, 0, 0]);
+        put(&[33 | 32 << 8, 9, 100, 5, 0, 0, 0, 0]);
+        wm.turn(&mut sc);
+        assert!(sent().iter().any(|r| r[0] == 8 && le(r, 4, 4) == 9));
+        assert_eq!((wm.wins[0].surface, wm.wins[0].at, wm.wins[0].taken), (5, [0, 0, 300, 200], false));
+        // Non sa chiudersi da sola: la chiude il server.
+        wm.close(9);
+        assert_eq!(sent()[0][0], 113);
+        // Quello che arriva rotto non ferma niente.
+        x.0.borrow_mut().buf.extend([255; 4096]);
+        wm.turn(&mut sc);
     }
 }

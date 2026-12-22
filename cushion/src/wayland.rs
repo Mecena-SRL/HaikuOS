@@ -80,6 +80,7 @@ fn keys() -> impl Iterator<Item = (u8, Vec<char>)> {
 }
 
 /// La tastiera come la descrive `xkb` (formato 1): il programma la legge da un file.
+/// `AltGr` non serve a nessuno, ma Xwayland rifiuta una mappa senza modificatori con un nome.
 fn keymap() -> String {
     let (mut codes, mut syms) = (String::new(), String::new());
     for (k, c) in keys() {
@@ -96,7 +97,7 @@ fn keymap() -> String {
         format!("type \"{n}\"{{modifiers={m};map[Shift]=Level2;map[Mod5]=Level3;map[Shift+Mod5]=Level4;{lock}level_name[Level1]=\"a\";level_name[Level2]=\"b\";level_name[Level3]=\"c\";level_name[Level4]=\"d\";}};")
     };
     format!(
-        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}}};\nxkb_types \"h\"{{type \"O\"{{modifiers=none;level_name[Level1]=\"a\";}};{}{}}};\n\
+        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}}};\nxkb_types \"h\"{{virtual_modifiers AltGr;type \"O\"{{modifiers=none;level_name[Level1]=\"a\";}};{}{}}};\n\
          xkb_compatibility \"h\"{{interpret Shift_L{{action=SetMods(modifiers=Shift);}};interpret Shift_R{{action=SetMods(modifiers=Shift);}};\
          interpret Control_L{{action=SetMods(modifiers=Control);}};interpret Alt_L{{action=SetMods(modifiers=Mod1);}};\
          interpret ISO_Level3_Shift{{action=SetMods(modifiers=Mod5);}};interpret Caps_Lock{{action=LockMods(modifiers=Lock);}};}};\n\

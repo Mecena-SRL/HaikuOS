@@ -1,6 +1,7 @@
 //! Rete dei programmi Linux: TCP verso fuori, e i nomi. Le domande DNS (UDP, porta 53, verso chiunque) non
 //! escono: risponde il risolutore di HaikuOS, che le cifra e le ricorda. Chi non ha il permesso di rete
-//! (`World::net` assente) riceve `EACCES`. Non ci sono: porte in ascolto, UDP verso fuori, datagrammi Unix.
+//! (`World::net` assente) riceve `EACCES`. Su una porta si ascolta solo per la propria app: da fuori non si vede.
+//! Non ci sono: UDP verso fuori, datagrammi Unix.
 use super::sys::{le, pack};
 use super::*;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -41,6 +42,8 @@ pub(crate) struct Sock {
     v6: bool,
     udp: bool,
     to: Option<SocketAddr>,
+    /// La sua porta, se ne ha chiesta una.
+    at: u16,
     conn: Option<u32>,
     /// È stata collegata davvero: un errore dopo è una caduta, prima un rifiuto.
     up: bool,
@@ -140,15 +143,33 @@ impl Sock {
         if self.link.is_some() {
             return pack(&[(16, 4), (0, 4), (0, 4)]);
         }
-        let port = a.port().to_be() as u64;
-        match a.ip() {
-            IpAddr::V4(i) if !self.v6 => [pack(&[(2, 2), (port, 2)]), i.octets().to_vec(), alloc::vec![0; 8]].concat(),
-            i => {
-                let o = match i { IpAddr::V4(i) => i.to_ipv6_mapped(), IpAddr::V6(i) => i }.octets();
-                [pack(&[(10, 2), (port, 2), (0, 4)]), o.to_vec(), alloc::vec![0; 4]].concat()
-            }
+        write(self.v6, a)
+    }
+}
+
+fn write(v6: bool, a: SocketAddr) -> Vec<u8> {
+    let port = a.port().to_be() as u64;
+    match a.ip() {
+        IpAddr::V4(i) if !v6 => [pack(&[(2, 2), (port, 2)]), i.octets().to_vec(), alloc::vec![0; 8]].concat(),
+        i => {
+            let o = match i { IpAddr::V4(i) => i.to_ipv6_mapped(), IpAddr::V6(i) => i }.octets();
+            [pack(&[(10, 2), (port, 2), (0, 4)]), o.to_vec(), alloc::vec![0; 4]].concat()
         }
     }
+}
+
+/// Questa macchina, a una porta.
+fn local(v6: bool, port: u16) -> SocketAddr {
+    SocketAddr::new(if v6 { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() }, port)
+}
+
+pub(crate) fn here(v6: bool, port: u16) -> Vec<u8> {
+    write(v6, local(v6, port))
+}
+
+/// Un indirizzo che resta dentro l'app.
+fn inside(to: &SocketAddr) -> bool {
+    to.ip().is_loopback() || to.ip().is_unspecified() || to.ip() == IpAddr::from(link::ME)
 }
 
 /// `struct sockaddr`: indirizzo e porta; gli IPv4 travestiti da IPv6 tornano IPv4.
@@ -244,6 +265,17 @@ impl Session {
         Ok(0)
     }
 
+    /// Una porta che nessuno usa.
+    fn free_port(&mut self) -> u16 {
+        loop {
+            self.last_port = self.last_port.wrapping_add(1).max(32768);
+            let p = self.last_port;
+            if self.port(p).is_none() && self.socks.iter().all(|s| s.try_borrow().map_or(true, |s| s.at != p)) {
+                return p;
+            }
+        }
+    }
+
     fn connect(&mut self, w: &World, t: usize, a: [u64; 6]) -> Out {
         let s = self.sock(t, a[0])?;
         let mut s = s.borrow_mut();
@@ -261,8 +293,12 @@ impl Session {
             Some(c) => c,
             None => {
                 let to = self.addr_at(t, a[1], a[2])?.ok_or(EFAULT)?;
-                if to.ip().is_loopback() || to.ip().is_unspecified() || to.port() == 0 {
-                    return Err(Halt::E(ECONNREFUSED));
+                if inside(&to) {
+                    let (v6, from) = (s.v6, s.at);
+                    let from = if from == 0 { self.free_port() } else { from };
+                    let o = self.call_port(self.tasks[t].pid, v6, from, to.port())?;
+                    self.open_of(t, a[0])?.borrow_mut().obj = o;
+                    return Ok(0);
                 }
                 let c = net.connect(to)?;
                 (s.conn, s.to) = (Some(c), Some(to));
@@ -301,6 +337,22 @@ impl Session {
     fn give(&mut self, w: &World, t: usize, fd: u64, v: &[(u64, u64)], flags: u64, to: Option<SocketAddr>) -> Out {
         let s = self.sock(t, fd)?;
         let b = self.gather(t, v)?;
+        let dest = to.or(s.borrow().to).filter(|to| s.borrow().udp && s.borrow().link.is_none() && inside(to) && to.port() != 53);
+        if let Some(to) = dest {
+            if s.borrow().at == 0 {
+                let p = self.free_port();
+                s.borrow_mut().at = p;
+            }
+            let from = local(s.borrow().v6, s.borrow().at);
+            // A chi non c'è il messaggio si perde, come in rete.
+            if let Some(o) = self.socks.iter().find(|o| o.borrow().udp && o.borrow().at == to.port()) {
+                let mut o = o.borrow_mut();
+                if o.mail.len() < 256 {
+                    o.mail.push_back((b.clone(), from));
+                }
+            }
+            return Ok(b.len() as u64);
+        }
         let r = s.borrow_mut().send(w, &b, to);
         match r {
             Ok(Some(k)) => Ok(k as u64),
@@ -406,14 +458,17 @@ impl Session {
                 if link.is_none() {
                     self.may_net(w, t)?;
                 }
-                let s = Sock { link, v6, udp: kind == 2 || link.is_some(), to: None, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
+                let s = Sock { link, v6, udp: kind == 2 || link.is_some(), to: None, at: 0, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
                 let s = Rc::new(RefCell::new(s));
                 self.socks.push(s.clone());
                 self.add(t, Obj::Sock(s), a[1] & 0x80800 | 2)
             }
             42 => self.connect(w, t, a),
             // Una `socketpair`: niente indirizzi.
-            51 | 52 if self.pair(t, a[0])? || matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) => self.addr_out(t, &[1, 0], a[1], a[2]),
+            51 | 52 if self.pair(t, a[0])? || matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) => {
+                let b = Self::addr_of(&self.open_of(t, a[0])?.borrow().obj, nr == 52);
+                self.addr_out(t, &b, a[1], a[2])
+            }
             44 | 45 if self.pair(t, a[0])? => {
                 let v = [(a[1], a[2])];
                 self.eager(w, t, a[0], a[3], nr == 44)?;
@@ -466,9 +521,32 @@ impl Session {
                 }
                 Ok(0)
             }
-            // Solo per scegliere da dove si parte: qualsiasi scelta va bene.
-            49 => sock(self).map(|_| 0).map_err(Halt::E),
-            43 | 50 | 288 => Err(Halt::E(EOPNOTSUPP)),
+            49 => {
+                let (s, to) = (sock(self)?, self.addr_at(t, a[1], a[2])?.ok_or(EFAULT)?);
+                let udp = s.borrow().udp;
+                if s.borrow().link.is_none() {
+                    let used = |s: &Session, p| if udp { s.socks.iter().any(|s| s.borrow().udp && s.borrow().at == p) } else { s.port(p).is_some() };
+                    let p = match to.port() {
+                        0 => self.free_port(),
+                        p if used(self, p) => return Err(Halt::E(98)), // EADDRINUSE
+                        p => p,
+                    };
+                    s.borrow_mut().at = p;
+                }
+                Ok(0)
+            }
+            50 => {
+                let s = sock(self)?;
+                let (udp, v6, at) = (s.borrow().udp, s.borrow().v6, s.borrow().at);
+                if udp {
+                    return Err(Halt::E(EOPNOTSUPP));
+                }
+                let at = if at == 0 { self.free_port() } else { at };
+                let o = self.listen_port(v6, at);
+                self.open_of(t, a[0])?.borrow_mut().obj = o;
+                Ok(0)
+            }
+            43 | 288 => Err(Halt::E(EOPNOTSUPP)),
             51 | 52 => {
                 let s = sock(self)?;
                 let s = s.borrow();
@@ -477,6 +555,7 @@ impl Session {
                     (52, None) => return Err(Halt::E(ENOTCONN)),
                     (52, Some(to)) => s.addr(to),
                     (_, Some(to)) => s.addr(SocketAddr::new(if to.is_ipv4() { IpAddr::from(link::ME) } else { IpAddr::from([0xfd00, 0, 0, 0, 0, 0, 0, 1]) }, 40000)),
+                    _ if s.at != 0 => here(s.v6, s.at),
                     _ => s.addr(SocketAddr::new(if s.v6 { IpAddr::from([0u16; 8]) } else { IpAddr::from([0u8; 4]) }, 0)),
                 };
                 self.addr_out(t, &b, a[1], a[2])
@@ -506,6 +585,8 @@ impl Session {
                     return self.addr_out(t, &sys::pack(&[(who as u64, 4), (sys::UID, 4), (sys::UID, 4)]), a[3], a[4]);
                 }
                 let v = match (a[1], a[2], &s) {
+                    (1, 39, Err(_)) => Self::addr_of(&self.open_of(t, a[0])?.borrow().obj, false)[0] as i64,
+                    (1, 30, _) => matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) as i64,
                     (1, 3, _) if packet => 5,
                     (1, 3, Ok(s)) if s.borrow().udp => 2,
                     (1, 39, Ok(s)) if s.borrow().link.is_some() => 16,
@@ -513,7 +594,6 @@ impl Session {
                     (1, 4, Ok(s)) => s.borrow().error(w),
                     (1, 7 | 8, _) => 65536,
                     (1, 39, Ok(s)) => if s.borrow().v6 { 10 } else { 2 },
-                    (1, 39, _) => 1,
                     (6, 11, _) => return Err(Halt::E(ENOPROTOOPT)),
                     _ => 0,
                 };

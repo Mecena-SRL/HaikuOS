@@ -31,7 +31,7 @@ const GTK: &str = "librsvg2-common,gsettings-desktop-schemas,language-pack-gnome
 const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5,qt5-xdgdesktopportal-platformtheme"), ("libqt6gui6", "qt6-wayland,qt6-xdgdesktopportal-platformtheme"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", ""), ("libreoffice-core", "libreoffice-gtk3,libreoffice-l10n-it,librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base")];
 /// Chi disegna in 3D: OpenGL e Vulkan, finché non c'è il nostro motore, li fa Mesa col processore. Chi lo sostituirà mette
 /// la sua scheda accanto a quella di Mesa (`usr/share/vulkan/icd.d`, `usr/share/glvnd/egl_vendor.d`).
-const TRE_D: &[&str] = &["libgl1", "libopengl0", "libglx0", "libegl1", "libgles2", "libgl1-mesa-glx", "libglu1-mesa", "libglew2.2", "libglfw3", "libglut3.12", "libclutter-1.0-0", "libclutter-gtk-1.0-0", "libcogl20", "libvulkan1"];
+const TRE_D: &[&str] = &["libgl1", "libopengl0", "libglx0", "libegl1", "libgles2", "libgl1-mesa-glx", "libglu1-mesa", "libglew2.2", "libglfw3", "libglut3.12", "libclutter-1.0-0", "libclutter-gtk-1.0-0", "libcogl20", "libvulkan1", "libsdl1.2debian"];
 const TRE: &str = "3D";
 const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,libgles2,mesa-libgallium,mesa-vulkan-drivers";
 /// Chi sa solo parlare X11 si porta dietro un server che ne fa finestre di Wayland (`cushion/src/xwm.rs`).
@@ -508,7 +508,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     }
     let serve = |s: &str| p.serve.split([',', '|']).any(|d| catalogo::nome(d).trim_end_matches("t64") == s);
     // Le usa lui o una libreria fatta per quello (`cheese`), non chi le nomina e basta (GTK).
-    let tre_d = !sue.is_empty() && TRE_D.iter().any(|g| serve(g) || g.contains("clutter") && ha(&resto, g));
+    let tre_d = !sue.is_empty() && TRE_D.iter().any(|g| serve(g) || (g.contains("clutter") || g.contains("sdl1")) && ha(&resto, g));
     let vulkan = tre_d && serve("libvulkan1");
     let mesa = |s: &str| tre_d && (s != "mesa-vulkan-drivers" || vulkan) && MESA.split(',').any(|m| m == s);
     let senza: Vec<String> = if sue.is_empty() { Vec::new() } else { SENZA.split(' ').filter(|s| !serve(s) && !mesa(s)).map(String::from).collect() };

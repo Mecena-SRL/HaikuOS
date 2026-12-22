@@ -18,6 +18,8 @@ pub(crate) struct Name {
     /// Messaggi interi (`SOCK_SEQPACKET`), non una fila di byte.
     packet: bool,
     pass: bool,
+    /// Ascolta su una porta di rete, che da fuori non si vede (`net.rs`): se è IPv6, e quale.
+    port: Option<(bool, u16)>,
 }
 
 impl Name {
@@ -52,6 +54,38 @@ impl Session {
     /// Il file `id` è un socket.
     pub(crate) fn is_name(&self, id: u64) -> bool {
         self.names.iter().any(|n| n.0 == format!("{id}"))
+    }
+
+    /// Una porta su cui l'app ascolta, solo per sé.
+    pub(crate) fn port(&self, port: u16) -> Option<Rc<RefCell<Name>>> {
+        let key = format!("tcp {port}");
+        self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade())
+    }
+
+    pub(crate) fn listen_port(&mut self, v6: bool, port: u16) -> Obj {
+        let n = Rc::new(RefCell::new(Name { port: Some((v6, port)), calls: Some(VecDeque::new()), ..Default::default() }));
+        self.names.retain(|n| n.1.strong_count() > 0);
+        self.names.push((format!("tcp {port}"), Rc::downgrade(&n)));
+        Obj::Unix(n)
+    }
+
+    pub(crate) fn call_port(&mut self, pid: i32, v6: bool, from: u16, port: u16) -> Result<Obj, i64> {
+        let n = self.port(port).ok_or(ECONNREFUSED)?;
+        let [(r, y), (s, x)] = socket(pid, false);
+        r.0.borrow_mut().ports = Some((v6, from, port));
+        s.0.borrow_mut().ports = Some((n.borrow().port.is_some_and(|p| p.0), port, from));
+        n.borrow_mut().calls.as_mut().ok_or(ECONNREFUSED)?.push_back((s, x));
+        Ok(Obj::Pipe(Some(r), Some(y)))
+    }
+
+    /// L'indirizzo di un socket Unix (nessuno), o quello di rete di uno che parla con la sua stessa app.
+    pub(crate) fn addr_of(o: &Obj, other: bool) -> Vec<u8> {
+        match o {
+            Obj::Pipe(Some(End(p, _)), _) => p.borrow().ports.map(|p| (p.0, if other { p.2 } else { p.1 })),
+            Obj::Unix(n) => n.borrow().port,
+            _ => None,
+        }
+        .map_or(vec![1, 0], |(v6, port)| net::here(v6, port))
     }
 
     pub(crate) fn unix(&mut self, w: &mut World, t: usize, nr: u64, a: [u64; 6]) -> Out {
@@ -115,8 +149,10 @@ impl Session {
                 let n = self.name(t, a[0])?;
                 let c = n.borrow_mut().calls.as_mut().ok_or(EINVAL)?.pop_front();
                 let Some((r, x)) = c else { return Err(self.open_of(t, a[0])?.borrow_mut().dry()) };
-                let fd = self.add(t, Obj::Pipe(Some(r), Some(x)), if nr == 288 { a[3] & 0x80800 } else { 0 } | 2)?;
-                self.addr_out(t, &[1, 0], a[1], a[2])?;
+                let o = Obj::Pipe(Some(r), Some(x));
+                let from = Self::addr_of(&o, true);
+                let fd = self.add(t, o, if nr == 288 { a[3] & 0x80800 } else { 0 } | 2)?;
+                self.addr_out(t, &from, a[1], a[2])?;
                 Ok(fd)
             }
         }
