@@ -970,6 +970,13 @@ fn settings_like_kde() {
     let hot = d.cfg.hot_corner;
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.cfg.hot_corner, !hot);
+    // La Cerca è quella del titolo anche da un pannello: Esc rimette il pannello di prima.
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("accento");
+    draw(&mut d);
+    assert!(st(&mut d).home && !st(&mut d).cerca().unwrap().1.is_empty());
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!st(&mut d).home && st(&mut d).pane == Pane::Spaces && st(&mut d).q.text.is_empty());
 }
 
 #[test]
@@ -4749,6 +4756,43 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!((d.query.text.as_str(), d.overlay), ("", Overlay::Launcher));
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
+}
+
+/// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore
+/// intero, che ha anche Casuale e Ripeti; Indietro, o il dito che tira giù, lo abbassa.
+#[test]
+fn sul_telefono_sale_il_riproduttore_intero() {
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::geom::Rect;
+    use haiku_desk::player::{zone, Misura, Tasto};
+    let mut d = desk(360, 780);
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
+    let id = d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    let r = Rect::new(12, 0, 336, 64);
+    for (q, t) in zone(Misura::Dito, r, &d.media, &d.th) {
+        assert!(matches!(t, Tasto::Brano | Tasto::Tempo) || q.w == 44, "{t:?} {q:?}");
+    }
+    let f = d.frame_of(id).unwrap();
+    let titolo = d.wins.last().unwrap().app.title(&d.fs);
+    d.click(f.x + 60, f.b() - 32);
+    d.tick(d.now + 400);
+    render(&mut d);
+    let album = d.wins.last().unwrap().app.title(&d.fs);
+    assert_ne!(titolo, album, "il titolo del brano sta sotto la copertina");
+    // Casuale: in fondo a sinistra, sotto la copertina.
+    let c = f.w - 48;
+    let y = (f.y..f.b()).step_by(20).find(|&y| {
+        d.click(f.x + 24 + 22, y);
+        d.tick(d.now + 600);
+        d.media.casuale
+    });
+    assert!(y.is_some_and(|y| y > f.y + c), "Casuale sotto la copertina");
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 400);
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), titolo);
 }
 
 /// Il player di sistema è uno: dalle Regolazioni si ferma Musica, si sposta il brano, si mescola; il

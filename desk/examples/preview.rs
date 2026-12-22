@@ -1115,6 +1115,14 @@ fn main() {
                 d.set_frame(id, Rect::new(40, 48, d.w - 80, d.h - 125));
             }
             shot(&mut d, &dir, &format!("banco_{app}"));
+            if touch && app == "musica" {
+                // Toccando il brano in fondo sale il riproduttore intero.
+                let f = d.frame_of(id).unwrap();
+                d.click(f.x + 60, f.b() - 32);
+                shot(&mut d, &dir, "banco_musica_sale");
+                d.tick(d.now + 400);
+                shot(&mut d, &dir, "banco_musica_intero");
+            }
             if !touch {
                 d.set_frame(id, Rect::new(40, 48, 500, d.h - 125));
                 shot(&mut d, &dir, &format!("banco_{app}_stretta"));

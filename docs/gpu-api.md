@@ -62,7 +62,7 @@ Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi pro
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
-- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto); `run` divide i fili tra i core liberi (`smp::each`). Solo dal ciclo principale, mai negli interrupt o dentro una chiamata di sistema.
+- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Solo dal ciclo principale, mai negli interrupt o dentro una chiamata di sistema.
 
 Misurato sull'host, un core solo:
 
@@ -71,20 +71,21 @@ Misurato sull'host, un core solo:
 | Sfondo 1280×800 | 5409 ms | 101 ms | 85 ms | 61 ms | **31 ms** |
 | Ridimensionare 1920×1080 → 1280×800 | 82 ms | — | 7,7 ms | 4,3 ms | **2,1 ms** |
 
-Compilare lo sfondo costa 1 ms e dà 14–20 KB. In un emulatore senza virtualizzazione (QEMU TCG) le istruzioni vettoriali costano più di quelle semplici: lo sfondo 2560×1600 passa da 2–3 s a 10,7. Perciò il kernel la prima volta mette in gara le due strade su 96×60 pixel e tiene la più veloce (riga `[simd]` del log).
+Compilare lo sfondo costa 1 ms e dà 14–20 KB. In un emulatore senza virtualizzazione (QEMU TCG) le istruzioni vettoriali costano più di quelle semplici: lo sfondo 2560×1600 passa da 2–3 s a 10,7. Perciò il kernel la prima volta mette in gara le due strade su 160×100 pixel e tiene la più veloce (righe `[gpu] sfondo` del log).
 
 ## 5. Primo uso: il calcolo di prova di fusion
 
-`kernels::splitmix_sum` è il lavoro di prova di fusion (splitmix64) scritto nella lingua: 76 operazioni. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
+`kernels::splitmix_sum` (splitmix64) è il lavoro di prova delle schede, scritto nella lingua: 76 operazioni. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
 
-- Sull'host, l'interprete dà le stesse somme di `haiku_fusion::unit_value` (test `splitmix_come_fusion`).
+- Sull'host, l'interprete dà le stesse somme del Rust (test `splitmix_somma_le_unita`).
+- `Team` lo usa per misurare quanto va ogni scheda.
 - È il lavoro della prova di conformità di ogni driver (`hgpu/src/conform.rs`): in QEMU con virgl la GPU dà gli stessi bit dell'interprete (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
 
 ## 6. Secondo uso: lo sfondo della scrivania sulla GPU
 
 Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
 
-`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che usa la GPU se ce n'è una che calcola, altrimenti la CPU (§4).
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che lo manda a tutte le schede insieme, processore compreso ([fusion-gpu.md](fusion-gpu.md)).
 
 - I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
 - La GPU scrive direttamente nei pixel dello sfondo, mostrati alla scheda con `import`: un lancio solo.
@@ -94,13 +95,12 @@ Misurato in QEMU (TCG; GPU dell'host = Mesa llvmpipe sulla CPU dell'host):
 | Sfondo 2560×1600 | Tempo |
 |---|---|
 | CPU (emulata) | 2,2–3,0 s |
-| GPU virgl | 0,10–0,11 s |
+| GPU virgl | 0,06 s (0,10–0,11 finché si portavano alla scheda anche i pixel da riscrivere) |
 
 Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verificare** con KVM e con una GPU vera: qui la CPU è emulata e la GPU è llvmpipe.
 
 ## 7. Prossimi passi (**da verificare**)
 
-- Risorse dell'API (dispositivi, memoria, code, linee del tempo): contratto in `docs/gpu-driver.md`, da portare su virtio-gpu.
 - Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
 - Calcolo generale: ordinamenti, compressione, ricerca.
 - Traduttore SPIR-V → lingua nostra, se servirà portare programmi esistenti.
@@ -180,21 +180,8 @@ accetta stride e non alloca. Le primarie comuni e la linearizzazione sono
 responsabilità del chiamante. Il profilo di contratto non richiede parità
 bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
 
-### Percorso ibrido per RGBA32F
-
-`rgba32_hybrid::source_over` è il punto di ingresso condiviso fra la
-libreria e il servizio grafico interno x86. Riceve superfici strided già
-lineari; aggrega le superfici dense senza copie nel router e rispetta il
-padding delle altre. Le policy sono CPU, GPU richiesta e selezione per
-costo. Auto confronta il tempo stimato della CPU con il tempo critico di
-GPU + CPU, includendo il costo fisso e per pixel di staging, trasferimenti
-e fence. Senza dispositivo, o se la stima non giustifica il lancio, esegue
-su CPU. Le stime sono del chiamante: non c'è ancora autotuning di questo
-pass in produzione.
-
-Il backend virgl di prova nel kernel non c'è più: ogni programma, questo compreso, passa ora
-dal contratto comune ([gpu-driver.md](gpu-driver.md)), e a dividere il lavoro tra schede e CPU
-pensa `fusion/`.
+Chi lo manda alle GPU usa il contratto comune ([gpu-driver.md](gpu-driver.md)): a scegliere e a
+dividere tra schede e processore pensa `Team` ([fusion-gpu.md](fusion-gpu.md)), coi tempi misurati.
 
 ## Backend NVIDIA Maxwell/Pascal (`sm50.rs`)
 

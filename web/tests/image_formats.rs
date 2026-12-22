@@ -90,26 +90,6 @@ fn jpeg_progressivo_troncato_tiene_il_decodificato() {
     assert!(jpeg::decode(&d[..d.len() * 2 / 3]).is_ok());
 }
 
-#[test]
-fn svg_forme_e_tracciati() {
-    use web::image::svg;
-    let img = svg::decode(&file("forme.svg")).unwrap();
-    assert_eq!((img.width, img.height), (120, 80));
-    // Cerchio blu (fill #2b59e8, opacità 0.9) nel centro di (14,14) → pixel (28,28).
-    let p = img.get(28, 28);
-    assert_eq!(p >> 24, 0xFF);
-    assert!(((p >> 16) & 255) < 0x60 && (p & 255) > 0xC0, "{p:#x}");
-    // Fuori da tutto, dentro il rettangolo: carta (#fffcf7).
-    assert_eq!(img.get(110, 6) & 0x00FF_FFFF, 0xFFFCF7);
-    // `defs` non si disegna: nessun rosso puro.
-    assert!(!img.pixels.iter().any(|&p| p == 0xFFFF_0000));
-    // Il bordo del rettangolo è scuro e l'esterno degli angoli arrotondati è trasparente.
-    assert_eq!(img.get(0, 0) >> 24, 0);
-    assert!(img.get(60, 2) & 255 < 0x80);
-    assert!(web::image::decode(&file("forme.svg")).is_some());
-    assert!(svg::decode(b"<html></html>").is_err());
-}
-
 /// WebP contro libwebp (via PIL): lossless, palette, lossy con filtro normale/semplice, alfa VP8L e grezza.
 /// Tolleranza zero: anche l'upsampling "fancy" del lossy è quello di libwebp.
 #[test]

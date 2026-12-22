@@ -73,6 +73,8 @@ const SYS_VAI: u32 = 1 << 29;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
 /// e delle app interne.
 pub const APP_IDS: u16 = 4000;
+/// «Indietro» quando è su il riproduttore intero: è del sistema, non dell'app.
+const GIU: u16 = APP_IDS - 1;
 
 /// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
 /// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
@@ -207,6 +209,9 @@ pub struct Iso {
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
     player: crate::player::Striscia,
+    vis: crate::player::Visione,
+    /// L'ora dell'ultimo giro: fra un avviso e l'altro dell'app il tempo del brano lo porta avanti il sistema.
+    ora: u32,
 }
 
 impl Iso {
@@ -215,7 +220,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default() }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0 }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -504,9 +509,9 @@ impl App for Iso {
     fn kind(&self) -> AppKind {
         self.info().kind
     }
-    /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
+    /// Il nome del file dato (Musica dice brano o album); il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        if self.info().kind == AppKind::Preview {
+        if matches!(self.info().kind, AppKind::Preview | AppKind::Music) {
             if let Some(t) = self.d.pagina.clone().filter(|t| !t.is_empty()) {
                 return t;
             }
@@ -538,8 +543,9 @@ impl App for Iso {
                 y += th.fs + 8;
                 p.text(x + 8, y, th.fs, &alloc::format!("• {n}"), th.text2);
             }
-            let (bw, by) = ((r.w - 48) / 2, r.y + r.h - 52);
-            self.btn = [Rect::new(x, by, bw, 32), Rect::new(x + bw + 16, by, bw, 32)];
+            // In fondo a destra come in ogni domanda: il no, poi il sì.
+            let (bw, by) = (140.min((r.w - 44) / 2), r.y + r.h - 48);
+            self.btn = [r.r() - 2 * bw - 28, r.r() - bw - 16].map(|x| Rect::new(x, by, bw, 32));
             crate::ui::button(p, self.btn[0], tr("Non consentire"), false, th);
             crate::ui::button(p, self.btn[1], tr("Consenti"), true, th);
             return;
@@ -549,10 +555,14 @@ impl App for Iso {
             p.text_fit(r.x + 12, r.y + 12, th.fs, t, th.text2, r.w - 24, crate::text::Weight::Regular);
             return;
         }
+        if self.d.guarda {
+            return self.vis.draw(cx, p, r);
+        }
         if self.info().vec {
             // Il player lo tiene il sistema, in fondo: all'app resta quel che c'è sopra.
             let foglio = r;
             let r = if self.d.player {
+                self.player.sale = true;
                 let (bar, su) = crate::player::Striscia::dividi(cx, r);
                 self.player.draw(cx, p, foglio, bar);
                 su
@@ -592,6 +602,12 @@ impl App for Iso {
     fn is_iso(&self) -> bool {
         true
     }
+    fn buio(&self) -> bool {
+        self.d.guarda
+    }
+    fn bare(&self) -> bool {
+        self.d.guarda
+    }
     fn give(&mut self, f: Id) -> bool {
         if !self.files.contains(&f) {
             self.files.push(f);
@@ -610,6 +626,9 @@ impl App for Iso {
         self.d.menus.clone()
     }
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
+        if self.player.intero() {
+            return alloc::vec![MenuItem::new("Indietro", "Esc", GIU).sym(crate::icons::Sym::Back)];
+        }
         self.d.head.clone()
     }
     fn pagina(&self) -> Option<String> {
@@ -633,8 +652,10 @@ impl App for Iso {
         self.files.first().copied().filter(|&f| self.info().kind == AppKind::Editor && cx.fs.exists(f))
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if let Some(id) = id.checked_sub(APP_IDS) {
-            self.send(KEY_MENU | id as u32);
+        match id.checked_sub(APP_IDS) {
+            Some(id) => self.send(KEY_MENU | id as u32),
+            None if id == GIU => self.player.chiudi(),
+            None => {}
         }
     }
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
@@ -643,9 +664,16 @@ impl App for Iso {
         self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='4')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
-        (!self.d.status.is_empty()).then_some(self.d.status.as_str())
+        (!self.d.status.is_empty() && !self.d.guarda).then_some(self.d.status.as_str())
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.d.guarda && self.vis.tasto(cx, k, m) {
+            return true;
+        }
+        if k == Key::Esc && self.player.intero() {
+            self.player.chiudi();
+            return true;
+        }
         if self.ask != 0 {
             match k {
                 Key::Enter => self.answer(true),
@@ -659,13 +687,15 @@ impl App for Iso {
         true
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
-        self.player.cartellino(x, y)
+        if self.d.guarda { self.vis.cartellino(x, y) } else { self.player.cartellino(x, y) }
     }
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.player.up();
+        self.vis.up();
     }
     fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
-        if self.player.drag(cx.media, x) {
+        if self.d.guarda || self.player.drag(cx.media, x) {
+            self.vis.drag(cx.media, x);
             return;
         }
         let (ox, oy, _) = self.at;
@@ -674,18 +704,26 @@ impl App for Iso {
         }
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.d.sys {
+        if self.player.intero() {
+            // Il dito che tira giù lo abbassa.
+            if d > 0 {
+                self.player.chiudi();
+            }
+        } else if self.d.sys {
             self.send(KEY_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
         }
     }
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         if self.ask != 0 {
             if let Some(i) = self.btn.iter().position(|b| b.contains(x, y)) {
                 self.answer(i == 1);
             }
             return;
         }
-        if self.player.down(cx.media, x, y) {
+        if self.d.guarda {
+            return self.vis.down(cx, x, y, clicks);
+        }
+        if self.player.down(cx.media, x, y) || self.player.intero() {
             return;
         }
         let (ox, oy, k) = self.at;
@@ -768,7 +806,12 @@ impl App for Iso {
             d.segui(self.d.fuoco(), cx.reqs);
             self.d = d;
         }
-        old != self.px || self.d.player && prima != suona(cx.media)
+        let dt = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(500);
+        if self.d.player && cx.media.playing {
+            cx.media.pos = (cx.media.pos + dt).min(cx.media.dur);
+        }
+        let muove = self.player.muove(cx.now_ms) || self.d.guarda && (cx.media.playing || self.vis.muove(false, cx.now_ms));
+        old != self.px || muove || self.d.player && prima != suona(cx.media)
     }
 }
 
@@ -806,10 +849,11 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 30] = [
+const SEGNI: [Sym; 33] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
+    Sym::Gallery, Sym::Music, Sym::Film,
 ];
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
@@ -1103,6 +1147,8 @@ pub struct Decl {
     pub ferma: bool,
     /// Player del sistema in fondo al foglio (record 12).
     pub player: bool,
+    /// Si guarda il video che suona: lo mostra il sistema, al buio (record 13).
+    pub guarda: bool,
 }
 
 impl Decl {
@@ -1144,6 +1190,8 @@ impl Decl {
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
 /// - `12` l'app suona: il sistema tiene in fondo la striscia del player, con quel che l'app dice con
 ///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
+/// - `13` si guarda il video che suona (`File` op 14): il foglio va al buio, il sistema ci mette il
+///   video coi tasti sopra e prende i tasti del player (`player::Visione`); l'app non disegna niente.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -1192,8 +1240,8 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 }
                 c = &c[2 + c[1] as usize..];
             }
-            6 | 12 => {
-                if op == 6 { d.sys = true } else { d.player = true }
+            6 | 12 | 13 => {
+                *(match op { 6 => &mut d.sys, 12 => &mut d.player, _ => &mut d.guarda }) = true;
                 c = &c[1..];
             }
             9 if c.len() >= 8 => {
@@ -1227,6 +1275,7 @@ mod tests {
         let m = &d.menus;
         assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
         assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
+        assert!(!d.player && !d.guarda && super::decl(b"\x0c").player && super::decl(b"\x06\x0d").guarda);
         assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
     }
 }

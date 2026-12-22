@@ -222,7 +222,10 @@ impl<'a> Layout<'a> {
                 let (cmin, cmax) = self.unit_widths(n, &it.u);
                 let ratio = nat.and_then(|x| x.ratio).or(ks.aspect);
                 // Altezza già decisa (anche perché si allunga): la larghezza segue le proporzioni.
-                let tall = len(ks.height, sp.h).map(|h| if ks.border_box { (h - ey).max(0.0) } else { h });
+                let fills = ks.height == Size::Auto && align == Align::Stretch && sp.h != FREE && !s.flex_wrap && it.auto_c == [false; 2];
+                let tall = if fills { Some((sp.h - it.c[0] - it.c[1] - ey).max(0.0)) } else {
+                    len(ks.height, sp.h).map(|h| if ks.border_box { (h - ey).max(0.0) } else { h })
+                };
                 let content = match (tall, ratio) {
                     (Some(h), Some(r)) => h * r,
                     _ => cmax,

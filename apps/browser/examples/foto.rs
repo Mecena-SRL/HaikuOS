@@ -1,6 +1,7 @@
 //! Foto di pagine vere, senza scrivania: `cargo run --release --example foto -- CARTELLA URL…`
 //! scrive un PPM per indirizzo e i tempi. Variabili: `W`, `H` (px CSS, 1280×800), `ZOOM`,
-//! `SCROLL` (px CSS), `T` (ms dell'animazione), `TUTTA=1` (la pagina intera).
+//! `SCROLL` (px CSS), `T` (ms dell'animazione), `TUTTA=1` (la pagina intera), `SALVA=1` (accanto
+//! alla foto anche la pagina, i fogli di stile, i comandi di disegno e i riquadri degli elementi).
 use haiku_browser::faces::Faces;
 use haiku_browser::surface::RgbSurface;
 use haiku_browser::view::Painter;
@@ -107,9 +108,22 @@ fn main() {
             *s = ms(t);
         }
         let name: String = url.trim_start_matches("https://").trim_start_matches("http://").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let save = |ext: &str, data: Vec<u8>| std::fs::write(format!("{dir}/{name:.80}.{ext}"), data).unwrap();
         let mut out = format!("P6\n{pw} {ph}\n255\n").into_bytes();
         out.extend(px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
-        std::fs::write(format!("{dir}/{name:.80}.ppm"), out).unwrap();
+        save("ppm", out);
+        if let Some(e) = b.tab().current().filter(|_| std::env::var("SALVA").is_ok()) {
+            save("html", e.source.clone().into_bytes());
+            save("css", e.css.join("\n").into_bytes());
+            let doc = web::html::parse(&e.source);
+            let mut boxes = String::new();
+            for n in doc.descendants(0) {
+                let (Some(e), r) = (doc.element(n), page.box_of(n, &view).unwrap_or_default()) else { continue };
+                boxes += &format!("{}#{}.{} {} {} {} {}\n", e.name, e.id().unwrap_or(""), e.attr("class").unwrap_or("").replace(char::is_whitespace, "."), r.x, r.y, r.w, r.h);
+            }
+            save("box", boxes.into_bytes());
+            save("txt", page.items.iter().map(|i| format!("{:.600}\n", format!("{i:?}"))).collect::<String>().into_bytes());
+        }
         println!("{url}: caricata {load:.0} ms, disposta {again:.1} ms, disegnata {:.1} e poi {:.1} ms, {} comandi, {}x{}", shots[0], shots[1], page.items.len(), page.width, page.height);
     }
 }

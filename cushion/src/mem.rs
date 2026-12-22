@@ -194,6 +194,17 @@ impl Mem {
         Ok(p)
     }
 
+    /// Scrive in una pagina che il programma può solo leggere: la tiene aggiornata il sistema.
+    pub fn poke(&mut self, a: u64, b: &[u8]) {
+        let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
+        if self.page(at, R).is_err() {
+            return;
+        }
+        if let Some(d) = self.pages.get_mut(&at).and_then(Rc::get_mut).and_then(|p| p.0 .0.get_mut(o..o + b.len())) {
+            d.copy_from_slice(b);
+        }
+    }
+
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.
     pub fn fault(&mut self, a: u64, need: u8) -> bool {
         let ok = self.page(a, need).is_ok();

@@ -5,6 +5,7 @@ use super::{BulletKind, Face, Input, Rect};
 use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
+use crate::image::Pic;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -346,7 +347,7 @@ impl<'a> Layout<'a> {
                 return f.clone();
             }
             // Altezza imposta su un contenuto che non ne dipende: basta allungare il riquadro.
-            if c.h != FREE && matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell) && self.natural(n, s).is_none() {
+            if c.h != FREE && s.aspect.is_none() && matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell) && self.natural(n, s).is_none() {
                 let f = self.layout(n, Cx { h: FREE, ..c });
                 if !f.hdep {
                     let f = Rc::new(self.stretch(n, s, &f, c.h));
@@ -416,7 +417,14 @@ impl<'a> Layout<'a> {
             Size::Max => self.intrinsic(n).1,
             Size::Fit | Size::Fill => auto,
         };
-        (one(s.min_width, 0.0), one(s.max_width, f32::MAX))
+        let (mut lo, mut hi) = (one(s.min_width, 0.0), one(s.max_width, f32::MAX));
+        if let (Some(k), Size::Auto, Size::Auto) = (s.aspect, s.width, s.height) {
+            // La proporzione porta sulla larghezza anche i limiti dell'altezza.
+            let (a, z) = self.height_limits(s, FREE, 0.0);
+            hi = hi.min(z * k);
+            lo = lo.max((a * k).min(hi));
+        }
+        (lo, hi)
     }
 
     /// Limiti di altezza del contenuto (percentuali di una base non definita: nessun limite).
@@ -951,10 +959,11 @@ impl<'a> Layout<'a> {
             let m = s.margin.map(|v| mar(v, cb.w));
             let auto = s.margin.map(|v| v == Size::Auto);
             let nat = self.natural(o.node, s).is_some();
+            let tall = t.is_some() && b.is_some();
             let mut c = Cx::fit(cb.w, cb.h);
             if s.width == Size::Auto && !nat {
                 if let (Some(l), Some(r)) = (l, r) {
-                    if s.justify_self.map_or(true, |a| a == Align::Stretch) && !(s.aspect.is_some() && (s.height != Size::Auto || (t.is_some() && b.is_some()))) {
+                    if s.justify_self.map_or(true, |a| a == Align::Stretch) && !(s.aspect.is_some() && s.height != Size::Auto) {
                         let edge = s.padding[1].resolve(cb.w) + s.padding[3].resolve(cb.w) + s.border(1) + s.border(3);
                         let (min, max) = self.width_limits(o.node, s, cb.w, edge);
                         c.w = ((cb.w - l - r - m[1] - m[3] - edge).max(0.0).min(max).max(min)) + edge;
@@ -966,13 +975,13 @@ impl<'a> Layout<'a> {
                     let edge = s.padding[1].resolve(cb.w) + s.padding[3].resolve(cb.w) + s.border(1) + s.border(3);
                     let (min, max) = self.width_limits(o.node, s, cb.w, edge);
                     let (a, z) = self.intrinsic(o.node);
-                    if s.aspect.is_none() || s.height == Size::Auto {
+                    if s.aspect.is_none() || (s.height == Size::Auto && !tall) {
                         c.w = z.min((room - edge).max(0.0)).max(a).min(max).max(min) + edge;
                     }
                 }
             }
             if let (Size::Auto, Some(t), Some(b), false) = (s.height, t, b, nat) {
-                if s.aspect.is_none() || c.w == FREE {
+                if s.aspect.is_none() || (s.width == Size::Auto && c.w == FREE) {
                     let edge = s.padding[0].resolve(cb.w) + s.padding[2].resolve(cb.w) + s.border(0) + s.border(2);
                     let (min, max) = self.height_limits(s, cb.h, edge);
                     c.h = (cb.h - t - b - m[0] - m[2] - edge).max(0.0).min(max).max(min) + edge;
@@ -1084,6 +1093,10 @@ impl<'a> Layout<'a> {
                     continue;
                 }
                 if is_abs(ks) {
+                    // La riga misurata è la stessa che poi si impagina: tiene anche chi non conta.
+                    if !run.is_empty() {
+                        run.push(k);
+                    }
                     continue;
                 }
                 if ks.float && run.is_empty() {
@@ -1246,43 +1259,42 @@ impl<'a> Layout<'a> {
     // --- Elementi sostituiti e controlli ------------------------------------------------------------
 
     /// Immagine già caricata dell'elemento, con la sua chiave.
-    pub fn picture(&self, n: NodeId) -> Option<(String, Option<&'a crate::image::Image>)> {
+    pub fn picture(&self, n: NodeId) -> Option<(String, Option<&'a Pic>)> {
         let e = self.i.doc.element(n)?;
         let key = match e.name.as_str() {
-            "svg" => alloc::format!("svg:{n}"),
             "canvas" => alloc::format!("canvas:{n}"),
             "video" => self.resolve(crate::video_src(self.i.doc, n)?),
             "object" => self.resolve(e.attr("data")?),
             _ => self.resolve(crate::img_src(e)?),
         };
-        let img = self.i.images.and_then(|c| c.get(&key));
+        let img = self.i.images.and_then(|c| c.find(&key)).map(|i| i.1);
         Some((key, img))
     }
 
     pub fn resolve(&self, href: &str) -> String {
-        match self.i.base {
-            Some(b) => b.join(href.trim()).map(|u| alloc::string::ToString::to_string(&u)).unwrap_or_else(|_| href.into()),
-            None => href.into(),
-        }
+        super::resolve(self.i.base, href)
     }
 
     pub fn natural(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Nat> {
         let e = self.i.doc.element(n)?;
         let num = |k: &str| e.attr(k).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v >= 0.0);
         let fix = |w: f32, h: f32| Some(Nat { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) });
+        let pic = |p: &Pic| {
+            let (w, h, ratio) = p.size();
+            Some(Nat { w, h, ratio })
+        };
         let ctl = |w: f32, h: f32| Some(Nat { w: Some(w), h: Some(h), ratio: None });
         let lh = self.line_h(s);
         // Larghezza media di un carattere, per i campi larghi «N lettere».
         let ch = s.font_size * if s.monospace { 0.6 } else { 0.55 };
         match e.name.as_str() {
             "svg" if e.ns == Namespace::Svg => {
-                let vb = e.attr("viewBox").or_else(|| e.attr("viewbox")).map(|v| v.split([' ', ',', '\n', '\t']).filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0);
                 let (w, h) = (num("width"), num("height"));
-                let r = vb.map(|v| v[2] / v[3]).or_else(|| Some(w? / h?)).filter(|r| r.is_finite() && *r > 0.0);
+                let r = crate::svg::View::of(e).map(|v| v.b[2] / v.b[3]).or_else(|| Some(w? / h?)).filter(|r| r.is_finite() && *r > 0.0);
                 Some(Nat { w: w.or_else(|| Some(h? * r?)).or(if r.is_none() { Some(300.0) } else { None }), h: h.or_else(|| Some(w? / r?)).or(if r.is_none() { Some(150.0) } else { None }), ratio: r })
             }
             "img" => match self.picture(n).and_then(|p| p.1) {
-                Some(i) => fix(i.width as f32, i.height as f32),
+                Some(i) => pic(i),
                 None => {
                     // Non caricata: il testo alternativo, o niente.
                     let alt = e.attr("alt").unwrap_or("").trim();
@@ -1291,12 +1303,12 @@ impl<'a> Layout<'a> {
                 }
             },
             "video" => match self.picture(n).and_then(|p| p.1) {
-                Some(i) => fix(i.width as f32, i.height as f32),
+                Some(i) => pic(i),
                 None => Some(Nat { w: Some(300.0), h: Some(150.0), ratio: s.aspect.or(Some(2.0)) }),
             },
             "canvas" => fix(num("width").unwrap_or(300.0), num("height").unwrap_or(150.0)),
             "object" if self.picture(n).map_or(true, |p| p.1.is_none()) => None,
-            "object" => self.picture(n).and_then(|p| p.1).and_then(|i| fix(i.width as f32, i.height as f32)),
+            "object" => self.picture(n).and_then(|p| p.1).and_then(pic),
             "iframe" | "embed" => ctl(300.0, 150.0),
             "audio" => ctl(300.0, 40.0),
             "progress" => ctl(s.font_size * 10.0, s.font_size),
@@ -1312,7 +1324,7 @@ impl<'a> Layout<'a> {
                         ctl(self.measure_in(label, s) + 0.5, lh)
                     }
                     "image" => match self.picture(n).and_then(|p| p.1) {
-                        Some(i) => fix(i.width as f32, i.height as f32),
+                        Some(i) => pic(i),
                         None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh),
                     },
                     "file" => ctl(self.measure_in(PICK, s) + 21.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s), lh + 6.0),
