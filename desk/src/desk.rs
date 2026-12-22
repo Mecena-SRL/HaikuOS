@@ -6910,6 +6910,7 @@ impl Desk {
     }
 
     fn scena(&mut self, su: Dove, clip: Rect) {
+        self.thumbs.giro = self.thumbs.giro.wrapping_add(1);
         self.wallpaper();
         self.vetro_pronto();
         let piena = self.pagina_piena();
@@ -6919,7 +6920,7 @@ impl Desk {
         let mut p = Painter::su(su, self.dw, self.dh, self.scale, Some(&mut fonts));
         p.set_clip_dev(clip);
         if let Some(b) = self.vetro.as_ref().filter(|_| piena).map(|v| &v.1).or(self.wall.as_ref().map(|w| &w.3)) {
-            p.finestra(b, Rect::new(0, 0, w + 1, h + 1), 0);
+            p.finestra(b, (0, 0), Rect::new(0, 0, w + 1, h + 1), 0);
         }
         // Senza puntatore (tocco, console, terminale) niente evidenziazione al passaggio; nei
         // menu e nei trascinamenti la posizione resta: è la scelta, o il dito.
@@ -7108,17 +7109,22 @@ impl Desk {
                             (f.lerp(&icon_box(a.icon, f), e), 255 - (t * 200 / 1024))
                         }
                     };
-                    let old = (p.s, p.ox, p.oy, p.opacity);
-                    xform(p, f, target);
-                    p.opacity = alpha.clamp(0, 255) as u32;
-                    self.paint_window(p, i, focus);
-                    p.s = old.0;
-                    p.ox = old.1;
-                    p.oy = old.2;
-                    p.opacity = old.3;
+                    let old = core::mem::replace(&mut p.opacity, alpha.clamp(0, 255) as u32);
+                    self.paint_in(p, i, focus, target);
+                    p.opacity = old;
                 }
             }
         }
+    }
+
+    /// Il foglio `i` in piccolo, dentro `r`.
+    fn paint_in(&mut self, p: &mut Painter, i: usize, focus: bool, r: Rect) {
+        let (old, oc) = ((p.s, p.ox, p.oy), p.clip_dev());
+        self.thumbs.scala = xform(p, self.wins[i].frame, r);
+        self.paint_window(p, i, focus);
+        self.thumbs.scala = 1024;
+        (p.s, p.ox, p.oy) = old;
+        p.set_clip_dev(oc);
     }
 
     /// Il foglio `i`, col puntatore solo se gli sta sopra: i controlli del sistema si accendono da soli.
@@ -8067,11 +8073,8 @@ impl Desk {
             let (b, f) = (Rect::new(r.x + 8, r.y + 32, 200, 125), self.wins[i].frame);
             let k = (b.w * 1024 / f.w.max(1)).min(b.h * 1024 / f.h.max(1));
             let t = Rect::new(b.cx() - f.w * k / 2048, b.cy() - f.h * k / 2048, f.w * k / 1024, f.h * k / 1024);
-            let (old, oc) = ((p.s, p.ox, p.oy), p.clip_to(b));
-            let focus = self.top_index() == Some(i);
-            xform(p, f, t);
-            self.paint_window(p, i, focus);
-            (p.s, p.ox, p.oy) = old;
+            let oc = p.clip_to(b);
+            self.paint_in(p, i, self.top_index() == Some(i), t);
             p.set_clip_dev(oc);
         }
     }
@@ -8374,14 +8377,7 @@ impl Desk {
             let k2 = (inner.w * 1024 / f.w.max(1)).min(tr_h * 1024 / f.h.max(1));
             let (tw, tth) = (f.w * k2 / 1024, f.h * k2 / 1024);
             let tr = Rect::new(inner.x + (inner.w - tw) / 2, inner.y + (tr_h - tth) / 2, tw.max(2), tth.max(2));
-            let old = (p.s, p.ox, p.oy);
-            let oc = p.clip_dev();
-            xform(p, f, tr);
-            self.paint_window(p, i, false);
-            p.s = old.0;
-            p.ox = old.1;
-            p.oy = old.2;
-            p.set_clip_dev(oc);
+            self.paint_in(p, i, false, tr);
             let kind = self.wins[i].app.kind();
             let title = self.wins[i].app.title(&self.fs);
             let ik = th.fs + 4;
@@ -8448,15 +8444,7 @@ impl Desk {
                     tr = tr.offset(self.mx - x, self.my - y);
                 }
             }
-            let f = self.wins[i].frame;
-            let old = (p.s, p.ox, p.oy);
-            let oc = p.clip_dev();
-            xform(p, f, tr);
-            self.paint_window(p, i, false);
-            p.s = old.0;
-            p.ox = old.1;
-            p.oy = old.2;
-            p.set_clip_dev(oc);
+            self.paint_in(p, i, false, tr);
             if tr.contains(self.mx, self.my) {
                 p.stroke(tr.inset(-3), th.radius, 3, th.accent);
             }
@@ -8874,7 +8862,8 @@ fn icon_box(icon: Rect, f: Rect) -> Rect {
 }
 
 /// Trasforma il pittore perché `from` (logico) si disegni dentro `to` (logico corrente).
-fn xform(p: &mut Painter, from: Rect, to: Rect) {
+/// Ritorna quanto è più grande, in 1024esimi.
+fn xform(p: &mut Painter, from: Rect, to: Rect) -> i32 {
     let k = to.w * 1024 / from.w.max(1);
     let ns = (p.s * k / 1024).max(8);
     let dx = p.dx(to.x);
@@ -8882,6 +8871,7 @@ fn xform(p: &mut Painter, from: Rect, to: Rect) {
     p.s = ns;
     p.ox = dx - ((from.x * ns) >> 8);
     p.oy = dy - ((from.y * ns) >> 8);
+    k
 }
 
 impl Desk {

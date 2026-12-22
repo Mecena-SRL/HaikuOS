@@ -350,13 +350,38 @@ pub enum Req {
     Predefinita(String, Option<AppKind>),
 }
 
-/// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
-#[derive(Default)]
+/// Una miniatura: se è ridotta da un'altra (si rifà in un attimo, e non si salva), e l'ultimo disegno in cui è servita.
+struct Mini {
+    b: Bitmap,
+    ridotta: bool,
+    giro: u32,
+}
+
+impl Mini {
+    fn serve(&self, giro: u32) -> bool {
+        giro.wrapping_sub(self.giro) <= 1
+    }
+}
+
+/// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza, istante).
 pub struct Thumbs {
-    map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    map: BTreeMap<(Id, i32, i32, i32), Mini>,
     /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
     pub made: u32,
+    /// Quanto è grande il foglio che si disegna rispetto al vero, in 1024esimi: meno se si sta aprendo o se è nei Tavoli.
+    pub(crate) scala: i32,
+    /// Conta i disegni della scena.
+    pub(crate) giro: u32,
 }
+
+impl Default for Thumbs {
+    fn default() -> Thumbs {
+        Thumbs { map: BTreeMap::new(), made: 0, scala: 1024, giro: 0 }
+    }
+}
+
+/// Oltre questi pixel (32 MB) le miniature che non servono più se ne vanno, dalla più vecchia.
+const MINIATURE: usize = 8 << 20;
 
 /// Impronta dei parametri che generano la miniatura di `id` (foto, video, copertina generati);
 /// `None` per le istantanee e gli altri file (non vanno nella cache su disco).
@@ -377,24 +402,69 @@ impl Thumbs {
 
     /// Fotogramma `t` (video) o immagine fissa.
     pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
-        if self.map.len() > 260 {
-            self.map.clear();
-        }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
-        if !self.map.contains_key(&(id, w, h, t)) {
-            self.made = self.made.wrapping_add(1);
+        let k = (id, w, h, t);
+        if !self.map.contains_key(&k) {
+            self.sfoltisci();
+            let b = self.riduci(k).or_else(|| {
+                let (w, h) = self.madre(fs, k)?;
+                let s = core::mem::replace(&mut self.scala, 1024);
+                self.frame(fs, id, w, h, t);
+                self.scala = s;
+                self.riduci(k)
+            });
+            let ridotta = b.is_some();
+            let b = b.unwrap_or_else(|| {
+                self.made = self.made.wrapping_add(1);
+                // Il foglio si è fermato: quella letta mentre si muoveva era grande quasi uguale, e non serve più.
+                self.map.retain(|k, m| k.0 != id || k.3 != t || (k.1 - w).abs() > w / 16 || m.serve(self.giro));
+                genera(fs, id, w, h, t)
+            });
+            self.map.insert(k, Mini { b, ridotta, giro: 0 });
         }
-        self.map.entry((id, w, h, t)).or_insert_with(|| match fs.get(id).map(|n| &n.kind) {
-            Some(Kind::Image { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map(|b| b.downscale(w, h)).unwrap_or_default(),
-            Some(Kind::Video { cap, frames, .. }) if *cap > 0 => {
-                let k = (*cap as usize - 1) + (t / 16).max(0) as usize % (*frames).max(1) as usize;
-                fs.captures.get(k).map(|b| b.downscale(w, h)).unwrap_or_default()
-            }
-            Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
-            Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
-            _ => Bitmap::new(w, h, 0xFF808080),
-        })
+        let m = self.map.get_mut(&k).unwrap();
+        m.giro = self.giro;
+        &m.b
+    }
+
+    /// La miniatura `k` da una già letta dal file con le stesse proporzioni e grande almeno il doppio. Finché il foglio è in
+    /// piccolo basta quasi: quella è una stima del vero, e la molla che apre il foglio passa un filo oltre.
+    fn riduci(&self, (id, w, h, t): (Id, i32, i32, i32)) -> Option<Bitmap> {
+        let ferma = self.scala == 1024;
+        let da = if ferma { 2 * w } else { w * 15 / 16 };
+        let uguali = |k: &(Id, i32, i32, i32)| (k.1 * h - k.2 * w).abs() <= if ferma { k.1.max(k.2) } else { k.1 * h / 16 };
+        let (_, m) = self.map.range((id, da, 0, 0)..(id + 1, 0, 0, 0)).find(|(k, m)| !m.ridotta && k.3 == t && uguali(k))?;
+        Some(if m.b.w >= 2 * w { m.b.downscale(w, h) } else { m.b.resample(w, h) })
+    }
+
+    /// La misura da leggere dal file per ridurre poi da lì: 512 pixel per tutte le piccole di una foto vera, e per un foglio in
+    /// piccolo quella che ha da grande. Un filmato che va avanti no: ogni fotogramma serve una volta.
+    fn madre(&self, fs: &Fs, (id, w, h, t): (Id, i32, i32, i32)) -> Option<(i32, i32)> {
+        let vera = match &fs.get(id)?.kind {
+            Kind::Image { cap, .. } | Kind::Video { cap, .. } => *cap > 0,
+            Kind::Audio { dati, .. } => !dati.is_empty(),
+            _ => false,
+        };
+        let (a, b) = aspect(fs, id);
+        let m = a.max(b);
+        if t != 0 {
+            None
+        } else if vera && w.max(h) <= 256 && (m > 512 || m == 1) {
+            Some((512 * a / m, 512 * b / m))
+        } else {
+            (self.scala != 1024).then(|| (w * 1024 / self.scala.max(1), h * 1024 / self.scala.max(1)))
+        }
+    }
+
+    /// Via le ridotte che non servono più, e se le altre sono tante anche quelle, dalla più vecchia.
+    fn sfoltisci(&mut self) {
+        let giro = self.giro;
+        self.map.retain(|_, m| !m.ridotta || m.serve(giro));
+        let mut n: usize = self.map.values().map(|m| m.b.px.len()).sum();
+        while n > MINIATURE {
+            let Some((&k, _)) = self.map.iter().filter(|(_, m)| !m.serve(giro)).max_by_key(|(_, m)| giro.wrapping_sub(m.giro)) else { return };
+            n -= self.map.remove(&k).map_or(0, |m| m.b.px.len());
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -405,7 +475,8 @@ impl Thumbs {
     pub fn export(&self, fs: &Fs) -> Vec<([u32; 6], &Bitmap)> {
         self.map
             .iter()
-            .filter_map(|(&(id, w, h, t), b)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], b)))
+            .filter(|(_, m)| !m.ridotta)
+            .filter_map(|(&(id, w, h, t), m)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], &m.b)))
             .collect()
     }
 
@@ -414,12 +485,25 @@ impl Thumbs {
         let id = key[1] as Id;
         let ok = key[0] == 1 && gen_tag(fs, id) == Some(key[5]) && b.w == key[2] as i32 && b.h == key[3] as i32;
         if ok && self.map.len() < 260 {
-            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), b);
+            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), Mini { b, ridotta: false, giro: self.giro });
         }
         ok
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+}
+
+/// La miniatura dal file: per le foto vere legge tutti i pixel, per le copertine apre il brano.
+fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
+    let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
+    match fs.get(id).map(|n| &n.kind) {
+        Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
+        Some(Kind::Video { cap, frames, .. }) if *cap > 0 => scatto(*cap as usize - 1 + (t / 16).max(0) as usize % (*frames).max(1) as usize),
+        Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
+        Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
+        Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
+        _ => Bitmap::new(w, h, 0xFF808080),
     }
 }
 
@@ -999,5 +1083,62 @@ pub trait App {
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
     fn pagina(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Di una foto vera si leggono i pixel una volta per tutte le misure piccole, e ogni misura è la sua media.
+    #[test]
+    fn una_foto_si_legge_una_volta() {
+        let mut fs = Fs::empty();
+        let id = fs.add(0, "mare.jpg", Kind::Image { scene: art::Scene::Sunset, seed: 1, w: 1280, h: 800, cap: 1 }, 1, 0);
+        fs.captures.push(art::photo(art::Scene::Sunset, 1, 1280, 800, 0));
+        let mut t = Thumbs::default();
+        for (w, h) in [(64, 40), (128, 80), (200, 125), (64, 40)] {
+            let vera = fs.captures[0].downscale(w, h);
+            let b = t.get(&fs, id, w, h);
+            assert_eq!((b.w, b.h), (w, h));
+            let diff: u32 = b.px.iter().zip(&vera.px[..]).map(|(a, b)| (a >> 8 & 255).abs_diff(b >> 8 & 255)).sum();
+            assert!(diff <= 2 * (w * h) as u32, "{w}x{h}: {diff}");
+        }
+        assert_eq!((t.made, t.len()), (1, 4));
+        // Ferma, una grande si rilegge: si vede tutta, e deve essere esatta.
+        assert!(t.get(&fs, id, 600, 375).px == fs.captures[0].downscale(600, 375).px);
+        // In piccolo si tira quella che c'è, anche se il foglio passa un filo oltre il vero.
+        for s in [300, 700, 1000, 1030] {
+            t.scala = s;
+            t.giro += 1;
+            assert_eq!(t.get(&fs, id, 600 * s / 1024, 375 * s / 1024).w, 600 * s / 1024);
+        }
+        assert_eq!(t.made, 2);
+        // Le ridotte che non servono più se ne sono andate.
+        assert_eq!(t.len(), 4);
+    }
+
+    /// Le miniature viste tempo fa non restano in memoria per sempre, quelle sullo schermo sì.
+    #[test]
+    fn le_miniature_vecchie_se_ne_vanno() {
+        let mut fs = Fs::empty();
+        let ids: Vec<Id> = (0..60).map(|i| fs.add(0, &alloc::format!("{i}.jpg"), Kind::Image { scene: art::Scene::Sunset, seed: 1, w: 1000, h: 1000, cap: 1 }, 1, 0)).collect();
+        fs.captures.push(Bitmap::new(1000, 1000, 0xFF10_2030));
+        let mut t = Thumbs::default();
+        for &id in &ids {
+            t.giro += 1;
+            t.get(&fs, ids[0], 600, 600);
+            t.get(&fs, id, 600, 600);
+        }
+        assert!(t.map.values().map(|m| m.b.px.len()).sum::<usize>() <= MINIATURE + 360_000 && t.len() > 20);
+        assert!(t.map.contains_key(&(ids[0], 600, 600, 0)) && !t.map.contains_key(&(ids[1], 600, 600, 0)));
+        assert_eq!(t.made, 60);
+        // Tutte sullo schermo insieme: restano, se no si rifarebbero a ogni disegno.
+        t.giro += 2;
+        ids.iter().for_each(|&id| drop(t.get(&fs, id, 600, 600).w));
+        let made = t.made;
+        t.giro += 1;
+        ids.iter().for_each(|&id| drop(t.get(&fs, id, 600, 600).w));
+        assert_eq!((t.made, t.len()), (made, 60));
     }
 }
