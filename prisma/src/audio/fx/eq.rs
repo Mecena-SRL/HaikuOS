@@ -22,6 +22,8 @@ pub(super) static INFO: Info = Info {
         pick("parte", "Dove", &["Tutto", "Centro", "Lati", "Sinistra", "Destra"]),
     ],
     n: 16,
+    mix: 1.0,
+    adds: false,
     make: |rate| Box::new(Eq { rate, points: vec![Point { fresh: true, ..Point::default() }; 16], comb: None }),
 };
 

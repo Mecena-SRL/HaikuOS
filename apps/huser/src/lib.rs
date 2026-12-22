@@ -31,8 +31,10 @@ mod draw;
 mod edit;
 mod font;
 mod header;
+mod hook;
 mod list;
 mod look;
+mod mdi;
 mod menu;
 mod msg;
 mod paint;
@@ -41,6 +43,7 @@ mod res;
 mod scroll;
 mod sheet;
 mod pick;
+mod plus;
 mod shell;
 mod tabs;
 mod text;
@@ -130,6 +133,10 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { ExitProcess(3) }
 }
 
+macro_rules! row { ($($n:ident $($t:ident)*;)*) => { $(#[repr(C)] #[derive(Clone, Copy)] pub struct $n<$($t),*>($(pub $t),*);)* } }
+// Campi di misura diversa nell'ordine di Windows: una tupla di Rust li sposterebbe.
+row! { C3 A B C; C4 A B C D; C5 A B C D E; C6 A B C D E F; C7 A B C D E F G; }
+
 /// Cose con un numero: finestre, oggetti di disegno, menu. Il numero di una cosa tolta non vale per quella dopo.
 pub struct Table<T> {
     v: Vec<(u16, Option<T>)>,
@@ -211,6 +218,8 @@ pub struct State {
     pub kinds: [usize; 2],
     /// I cartellini (`tips.rs`).
     pub tips: Vec<Hwnd>,
+    /// Chi vuole sapere le cose prima degli altri, il più nuovo in fondo (`hook.rs`).
+    pub hooks: Vec<hook::Hook>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -242,6 +251,7 @@ static mut STATE: State = State {
     deep: Vec::new(),
     kinds: [0; 2],
     tips: Vec::new(),
+    hooks: Vec::new(),
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.

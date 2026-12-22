@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 libm = "0.2"
+prisma = { path = "../../prisma" }
 
 [profile.release]
 opt-level = "s"

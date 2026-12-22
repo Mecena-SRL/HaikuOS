@@ -771,6 +771,8 @@ pub enum Chiede {
     Apri(alloc::boxed::Box<dyn App>),
     /// Davanti agli altri.
     Davanti,
+    /// Come il verde del titolo (vero) o il giallo.
+    Zoom(bool),
     /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
     Menu(Vec<MenuItem>, i32, i32),
     /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.

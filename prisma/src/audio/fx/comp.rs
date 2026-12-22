@@ -39,6 +39,8 @@ pub(super) static INFO: Info = Info {
         pick("sola", "Solo questa", YES),
     ],
     n: 4,
+    mix: 1.0,
+    adds: false,
     make: |rate| Box::new(Comp { rate, ear: Ear::new(), hold: Late::new(0), one: Lane::default(), bands: [Lane::default(); 4], multi: false, cuts: [Split::default(); 2], pass: [Biquad::default(); 3], hush: false }),
 };
 

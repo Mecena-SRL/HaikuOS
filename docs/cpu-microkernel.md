@@ -56,6 +56,7 @@ Il monolite chiama `cpumk::organize` dai cicli del kernel, al massimo una volta 
 | Si libera un core intero | Ci passa un thread che divideva il core fisico (SMT) o stava su un core piccolo. |
 | Più thread che core | A turni di 20 ms: entra chi aspetta da più tempo, esce un thread dell'app che occupa più core. |
 | La quota cambia | `Monolith::cpu_threads` a ogni passo: la quota dei thread finiti torna subito libera, quella che manca arriva appena c'è. Se l'app si dice ferma (`Idle`) la quota non risale da sola. Un'app in sottofondo senza permesso si ferma. |
+| Un thread non ha nulla da fare (`Idle`) | Lascia il core entro 1 ms e non fa turni. Torna pronto con `cpumk::wake`: un tasto, la risposta a un file, il fotogramma dopo. Una sveglia arrivata mentre si ferma non va persa. |
 | Un core non restituisce il thread entro 2 s | Il core non riceve più lavori finché non si fa vivo. |
 | Sospensione S3 (x86-64) | `cpumk::hold`: tutti i thread lasciano i core prima di spegnerli e riprendono al risveglio. |
 
@@ -65,10 +66,23 @@ La prova d'avvio (`boot::flow`) fa girare un'app vera in ring 3 / EL0 con 4 thre
 
 Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 KB subito dopo la `.bss` (ora 64 KB, `linker.ld`), e `smp::start` aspettava un numero fisso di giri, troppo pochi sotto emulazione con 8 core (ora fino a 1 s di timer).
 
+## Le app isolate della scrivania (x86-64)
+
+Calcolatrice, Orologio, Foto, Musica, Posta, le app dei pacchetti `.hpk` e le altre app isolate non girano più a turno sul core di avvio: `user::iso_frame` le carica, affida il thread all'organizzatore (`cpumk::launch`) e a ogni fotogramma si limita a leggere la finestra, servire i file e svegliare l'app.
+
+- **Più app, più core**: ognuna ha il suo, scelto dalla federazione; con meno core che app fanno a turno. Un calcolo lungo in un'app non rallenta più la scrivania né le altre app (prima teneva il core di avvio fino a 5 ms per fotogramma, e non ne aveva di più).
+- **Ferma, non consuma**: dopo `Idle` il core è libero; di solito l'app riparte a ogni fotogramma, per meno di un millisecondo o due. Può ripartire su un core o un processore diverso.
+- **Tasti subito**: la scrivania li consegna appena arrivano, non al fotogramma dopo.
+- **Stesse regole di prima**: permessi tolti mentre gira, sottofondo senza permesso (ferma), guasto o chiusura (l'app lascia il core entro 1 ms, poi memoria e quote tornano). Se la scrivania non chiede fotogrammi per 1 s (foglio chiuso che si può ancora annullare, programma a schermo intero) l'app resta ferma dov'è.
+- **Con un core solo** l'app gira a turni brevi sul core 0, come prima, ma anche nel tempo libero tra un fotogramma e l'altro.
+
+La prova d'avvio `user::iso_selftest` apre un'app vera (`apps/punto`) dalla stessa strada della scrivania: disegna, lascia il core, risponde a un tasto, si guasta il processore dove girava, risponde da un altro, si chiude. Riga: `[cpu] ok: app isolata della scrivania sul core 5, ferma lascia il core; processore 0 guasto, riprende sul core 2`. All'apertura di ogni app: `[iso] Foto: core 3, processore 1`.
+
 ## Prove
 
-- Host: `cargo test -p haiku-cpu` (36 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
+- Host: `cargo test -p haiku-cpu` (41 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
 - QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket.
+- Scrivania: `x86/scripts/test-app-core.sh`, tre app isolate aperte insieme su due processori (nessuna sul core 0) e su un core solo; rispondono ai tasti e si chiudono.
 - Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano (pc e q35, 2 core).
 - QEMU ARM64: `arm64/scripts/test-cpu.sh`: Cortex-A72 2 socket con thread e 2 nodi NUMA, Neoverse N2 (Armv9) 4 socket, Fujitsu A64FX 2 socket, Cortex-A55 da solo.
 
@@ -76,9 +90,10 @@ Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 K
 
 - **Massimo 8 CPU logiche** nei kernel (`idt::CPUS`, `smp::MAX_AP`): il crate arriva a 128 CPU e 8 pacchetti; i kernel vanno allargati (pile, IDT e TSS per core) per i server veri.
 - QEMU non emula CPU ibride (P+E) né pacchetti con istruzioni diverse: quei casi sono provati solo sull'host. Capacità dei core piccoli: stima 512 finché il device tree o una misura non la danno (**da verificare** per ogni CPU).
-- **Oggi nessuna app della scrivania passa dall'organizzatore.** Le app isolate hanno un thread solo e fanno un turno per fotogramma sul core di avvio (`user::iso_frame`); le app interne girano nel kernel. L'organizzatore è chiamato dai cicli della scrivania, ma per ora lo usa solo la prova d'avvio: serve affidargli le app isolate con `cpumk::launch`.
+- Le app isolate hanno **un thread solo**: usano un core ciascuna, non più di uno. Più thread per app: serve una chiamata per crearli (`run` e la sandbox li reggono già, fino a 4). Le app interne girano ancora nel kernel, sul core di avvio.
+- La finestra di un'app si aggiorna al fotogramma della scrivania (16 ms) e l'ora che l'app legge (`Time`) avanza con quello, non più spesso.
+- Su ARM64 l'organizzatore c'è ma le app isolate della scrivania no: si provano solo i thread di prova.
 - Il guasto trattato è quello del **microkernel** di un processore, con i core che ancora rispondono. Se un core si blocca davvero, il contesto del thread che ci stava sopra è perso: il core viene escluso, quel thread non viene recuperato.
 - Lo spostamento non misura l'uso vero (cicli, cache): un thread conta come un core pieno.
-- La prova `quote elastiche` può fallire se il computer che esegue QEMU è carico (contatore non atomico, attese di 2 ms): succedeva anche prima della federazione.
 - Microcode: il catalogo conosce le firme (per dire "questa CPU ha un aggiornamento"), ma il kernel non carica microcode. I file sono firmware chiuso dei produttori: non sono nel repo.
 - PowerPC, LoongArch, MIPS, RISC-V: identità e catalogo pronti, nessun kernel HaikuOS per quelle architetture.

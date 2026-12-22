@@ -41,6 +41,22 @@ pub fn fract(x: f32) -> f32 {
     x - floor(x)
 }
 
+/// Radice quadrata: dove il processore la sa fare, la fa lui.
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+#[inline]
+pub fn sqrt(x: f32) -> f32 {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::*;
+    // SAFETY: SSE2 c'è, lo dice la condizione qui sopra.
+    #[allow(unused_unsafe)]
+    unsafe {
+        _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)))
+    }
+}
+
+#[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
 pub fn sqrt(x: f32) -> f32 {
     if x == 0.0 || x == f32::INFINITY {
         return x;
