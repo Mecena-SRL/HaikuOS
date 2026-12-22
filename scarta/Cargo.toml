@@ -7,3 +7,10 @@ description = "I programmi di installazione di Windows (.msi, NSIS, Inno Setup) 
 [dependencies]
 # DEFLATE.
 web = { path = "../web" }
+haiku-pkg = { path = "../pkg", features = ["alloc"] }
+# Le librerie di Windows che ci sono già.
+haiku-cushion = { path = "../cushion" }
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+prisma = { path = "../prisma" }

@@ -1,10 +1,9 @@
 //! Gli archivi `.cab` di Microsoft ([MS-CAB]), con MSZIP e LZX.
 use crate::bit::{Bit, Codici};
-use crate::{n16, n32, testo, Esito};
+use crate::{ROTTO, n16, n32, testo, Esito};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-const ROTTO: &str = "L'archivio dentro il programma di installazione è rovinato.";
 
 /// I file di `b`, col nome che hanno lì.
 pub fn apri(b: &[u8], max: usize) -> Esito<Vec<(String, Vec<u8>)>> {

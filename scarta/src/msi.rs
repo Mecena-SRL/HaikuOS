@@ -1,5 +1,5 @@
 //! I pacchetti `.msi`: un file composto ([MS-CFB]) con dentro le tabelle di una base di dati e gli archivi `.cab`.
-use crate::{cab, giunta, n16, n32, testo, Esito, Voce};
+use crate::{ROTTO, cab, giunta, n16, n32, testo, Esito, Voce};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 pub const FIRMA: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// Come cominciano i nomi delle cartelle di Windows (`ProgramFiles64Folder`…).
 const DI_WINDOWS: [&str; 16] = ["ProgramFiles", "CommonFiles", "LocalAppData", "AppData", "CommonAppData", "System", "Windows", "Fonts", "ProgramMenu", "StartMenu", "Startup", "Desktop", "Temp", "Personal", "SendTo", "Admin"];
-const ROTTO: &str = "Il pacchetto è rovinato.";
 
 /// I flussi del file composto, coi nomi già letti (`!` davanti alle tabelle).
 struct Composto(BTreeMap<String, Vec<u8>>);

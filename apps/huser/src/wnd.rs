@@ -893,7 +893,12 @@ w! {
     fn GetFocus() -> Hwnd { st(|s| s.focus) }
     fn SetActiveWindow(h: Hwnd) -> Hwnd { let o = GetActiveWindow(); activate(h, 1); o }
     fn GetActiveWindow() -> Hwnd { st(|s| s.active) }
-    fn SetForegroundWindow(h: Hwnd) -> i32 { activate(h, 1); 1 }
+    fn SetForegroundWindow(h: Hwnd) -> i32 {
+        activate(h, 1);
+        let t = st(|s| paint::top(s, h));
+        if t != 0 { HaikuWindow(t as u32, 4, 0, 0); }
+        1
+    }
     fn GetForegroundWindow() -> Hwnd { st(|s| s.active) }
     fn AllowSetForegroundWindow(_p: u32) -> i32 { 1 }
     fn SetCapture(h: Hwnd) -> Hwnd { let o = st(|s| core::mem::replace(&mut s.capture, h)); if o != 0 && o != h { send(o, 0x215, 0, h as isize); } o }
