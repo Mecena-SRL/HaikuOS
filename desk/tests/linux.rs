@@ -203,7 +203,7 @@ fn programma_di_installazione() {
     ganci(&[]);
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe"))] {
+    for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
         let dl = d.fs.downloads;
         let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
         let (capo, app) = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();

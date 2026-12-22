@@ -172,10 +172,10 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Voce> {
             if let Some(p) = posti.get(k.as_str()) { v.file.push((p.clone(), d)); }
         }
     }
-    for r in s.righe("Shortcut", ["Name", "Component_", "Target", "Arguments"]) {
+    for r in s.righe("Shortcut", ["Component_", "Target", "Arguments"]) {
         // `[#file]`, o il file principale del suo pezzo.
-        let f = r[2].strip_prefix("[#").and_then(|t| t.strip_suffix(']')).or(pezzi.get(r[1]).map(|p| p.1).filter(|_| !r[2].starts_with('[')));
-        if let (Some(p), true) = (f.and_then(|f| posti.get(f)), r[3].is_empty()) { v.menu.push((lungo(r[0]).into(), p.clone())); }
+        let f = r[1].strip_prefix("[#").and_then(|t| t.strip_suffix(']')).or(pezzi.get(r[0]).map(|p| p.1).filter(|_| !r[1].starts_with('[')));
+        if let (Some(p), true) = (f.and_then(|f| posti.get(f)), r[2].is_empty()) { v.menu.push(p.clone()); }
     }
     Ok(v)
 }

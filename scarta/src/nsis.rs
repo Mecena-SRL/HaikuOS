@@ -161,11 +161,7 @@ fn leggi(b: &[u8], max: usize) -> Option<Esito<Voce>> {
                 if preso > max { return Some(Err(TROPPO)); }
                 v.file.push((nome, d));
             }
-            VOCE => {
-                let (nome, f) = (l.parola(p(1), 0), percorso(&l, 2));
-                let nome = nome.rsplit(['\\', '/']).next().unwrap_or("");
-                if l.parola(p(3), 0).is_empty() { v.menu.push((nome.strip_suffix(".lnk").unwrap_or(nome).into(), f)); }
-            }
+            VOCE if l.parola(p(3), 0).is_empty() => v.menu.push(percorso(&l, 2)),
             // Come si presenta nell'elenco dei programmi.
             REGISTRO => match l.parola(p(3), 0).as_str() {
                 "DisplayName" => v.nome = l.parola(p(4), 0),

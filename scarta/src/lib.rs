@@ -1,4 +1,4 @@
-//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi` e NSIS. Se ne prendono
+//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS e Inno Setup. Se ne prendono
 //! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
 //! (servizi, driver, chiavi) non succede. Formati dai documenti pubblici, codice nostro.
 #![no_std]
@@ -7,7 +7,8 @@ extern crate alloc;
 
 mod bit;
 mod bz;
-pub mod cab;
+mod cab;
+mod inno;
 mod lzma;
 mod msi;
 mod nsis;
@@ -25,7 +26,7 @@ struct Voce {
     nome: String,
     versione: String,
     file: Vec<(String, Vec<u8>)>,
-    menu: Vec<(String, String)>,
+    menu: Vec<String>,
 }
 
 /// Il programma, coi percorsi dalla sua cartella.
@@ -34,18 +35,18 @@ pub struct Dentro {
     pub nome: String,
     pub versione: String,
     pub file: Vec<(String, Vec<u8>)>,
-    /// Le voci del menu Start: titolo e percorso.
-    pub menu: Vec<(String, String)>,
+    /// I programmi del menu Start.
+    pub menu: Vec<String>,
 }
 
 /// È uno di quelli che si sanno aprire?
 pub fn riconosci(b: &[u8]) -> bool {
-    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some()
+    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b)
 }
 
 /// `max`: quanti byte possono uscirne.
 pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
-    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else { nsis::apri(b, max)? };
+    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else if inno::riconosci(b) { inno::apri(b, max)? } else { nsis::apri(b, max)? };
     let di_windows = |p: &str| !["$INSTDIR", "$TARGETDIR", "$ProgramFiles", "$LocalAppData"].iter().any(|s| p.starts_with(s));
     // La cartella del programma: quella comune a tutto quello che non va in una di Windows.
     let casa = |v: &[&str]| {
@@ -62,7 +63,7 @@ pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
         _ => p.rsplit('/').next().filter(|n| p.starts_with("$System") && n.to_lowercase().ends_with(".dll")).map(String::from),
     };
     let mut d = Dentro { nome: v.nome, versione: v.versione, ..Dentro::default() };
-    d.menu = v.menu.iter().filter_map(|(t, p)| Some((t.clone(), qui(p)?))).collect();
+    d.menu = v.menu.iter().filter_map(|p| qui(p)).collect();
     for (p, b) in v.file {
         let Some(p) = qui(&p) else { continue };
         // Due versioni dello stesso file: quella a 64 bit.

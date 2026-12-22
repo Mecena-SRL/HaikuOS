@@ -1,6 +1,6 @@
 //! Da un `.exe` a un'app in un file solo (`.hwin`, docs/compat-layer.md §0.1): il programma con la sua cartella (o, se sta
 //! fra le cose della persona, con le sole `.dll` che gli servono), il nome e l'icona scritti dentro. È lo stesso pacchetto delle app Linux (`officina::Banco` lo
-//! mette in Applicazioni), fatto qui perché non c'è niente da scaricare. Un programma di installazione (`.msi`, NSIS) non si
+//! mette in Applicazioni), fatto qui perché non c'è niente da scaricare. Un programma di installazione (`.msi`, NSIS, Inno Setup) non si
 //! esegue: `scarta` ne prende i file.
 use crate::app::estensione;
 use crate::fs::{Fs, Id, Kind, ROOT};
@@ -211,13 +211,14 @@ fn tutti(fs: &Fs, d: Id) -> Vec<(String, Id)> {
 
 /// Un programma che si può aprire: ha le finestre? Se no, perché.
 fn parte(pe: &Pe) -> Result<bool, &'static str> {
-    match (n16(pe.b, pe.opt), n16(pe.b, pe.opt - 20)) {
+    let tipo = n16(pe.b, pe.opt);
+    if n32(pe.b, pe.opt + if tipo == Some(0x10B) { 208 } else { 224 }).is_some_and(|r| r != 0) {
+        return Err("È fatto con .NET, che HaikuOS non ha ancora.");
+    }
+    match (tipo, n16(pe.b, pe.opt - 20)) {
         (Some(0x10B), _) => return Err("È un programma a 32 bit: per ora partono solo quelli a 64 bit."),
         (Some(0x20B), Some(0x8664)) => {}
         _ => return Err("È fatto per un altro processore."),
-    }
-    if pe.cartella(14).is_some() {
-        return Err("È fatto con .NET, che HaikuOS non ha ancora.");
     }
     // Con le finestre (2) o da terminale (3).
     match n16(pe.b, pe.opt + 68) {
@@ -291,7 +292,7 @@ fn da_installare(d: haiku_scarta::Dentro) -> Result<Vec<u8>, String> {
     for (i, (p, b)) in dati.iter().enumerate().filter(|x| estensione(&x.1 .0) == "exe") {
         match Pe::apri(b).map(|pe| parte(&pe)) {
             Some(Ok(finestre)) => {
-                let menu = d.menu.iter().position(|m| m.1.eq_ignore_ascii_case(p));
+                let menu = d.menu.iter().position(|m| m.eq_ignore_ascii_case(p));
                 // Prima quelli del menu Start, poi quelli con le finestre, poi il più grosso.
                 buoni.push((menu.unwrap_or(usize::MAX), !finestre, usize::MAX - b.len(), i));
             }
