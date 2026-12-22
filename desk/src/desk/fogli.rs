@@ -609,12 +609,23 @@ impl Desk {
 
     /// I colori della sera, a ogni ora: per i fogli al buio (`App::buio`) e l'anteprima di un video.
     pub(super) fn sera(&self) -> Theme {
-        Theme::new(&Config { mode: crate::config::Mode::Auto, ..self.cfg }, 20, self.h)
+        self.tema(crate::config::Mode::Auto, 20)
+    }
+
+    /// I colori del foglio `i`: al buio se lo chiede, se no la luce scelta per l'app, se no quelli dell'ora.
+    pub(super) fn tema_di(&self, i: usize) -> Theme {
+        let app = &self.wins[i].app;
+        match self.luci.iter().find(|l| l.0 == app.kind()) {
+            _ if app.buio() => self.sera(),
+            Some(&(_, scura)) if scura != self.th.dark => self.tema(crate::config::Mode::Auto, if scura { 20 } else { 12 }),
+            _ => self.th,
+        }
     }
 
     /// Tema dell'intestazione del foglio `i`: quello di sistema, o sopra il colore chiesto dall'app.
     pub(super) fn head_theme(&self, i: usize) -> Theme {
-        self.wins[i].app.head_color().map_or(self.th, |c| self.th.over(c))
+        let th = self.tema_di(i);
+        self.wins[i].app.head_color().map_or(th, |c| th.over(c))
     }
 
     /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,
