@@ -426,6 +426,25 @@ fn main() {
         d.tick(d.now + 500);
         snap(&mut d, &dir, "attivita_ferma");
     }
+    if want("puntini") {
+        // Strumenti che non ci stanno: la finestra si stringe, i verbi scendono sotto i tre puntini.
+        let mut d = new(10);
+        for (k, w) in [(AppKind::Griglia, 360), (AppKind::Officina, 360), (AppKind::Documents, 420)] {
+            let id = d.open(k, None);
+            d.settle();
+            let f = d.frame_of(id).unwrap();
+            d.set_frame(id, haiku_desk::geom::Rect::new(f.x, f.y, w, f.h));
+            d.settle();
+            snap(&mut d, &dir, &format!("puntini_{}_{w}", k.name()));
+            if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 == "…") {
+                d.click(r.cx(), r.cy());
+                d.tick(d.now + 300);
+                snap(&mut d, &dir, &format!("puntini_{}_{w}_aperti", k.name()));
+                d.key(Key::Esc, Mods::NONE);
+            }
+            d.close(id);
+        }
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);

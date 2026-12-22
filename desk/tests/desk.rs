@@ -5233,6 +5233,45 @@ fn attivita_lunghe_nella_barra_in_alto() {
     }
 }
 
+#[test]
+fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
+    let mut d = desk(1280, 800);
+    let mut visti = 0;
+    for k in haiku_desk::app::ALL_APPS {
+        let id = d.open(k, None);
+        if id == 0 {
+            continue;
+        }
+        d.settle();
+        let mut px = vec![0u32; 1280 * 800];
+        let f = d.frame_of(id).unwrap();
+        let stretto = d.app_of(id).unwrap().min_size().0;
+        for w in [f.w, f.w * 3 / 4, 440, 360].map(|w| w.max(stretto)) {
+            d.set_frame(id, Rect::new(f.x, f.y, w, f.h));
+            d.settle();
+            d.frame(&mut px, 1280);
+            // Ogni verbo si vede o sta sotto i puntini, e niente si copre.
+            let mut v: Vec<(Rect, String)> = d.head_view(id).into_iter().filter(|h| h.1 != "glifo" && h.0.y < f.y + 40).collect();
+            v.sort_by_key(|h| h.0.x);
+            assert!(v.windows(2).all(|c| c[0].0.r() <= c[1].0.x || c[0].1 == "Cancella" || c[1].1 == "Cancella"), "{k:?} a {w}: {v:?}");
+            let mut n: Vec<String> = v.iter().map(|h| h.1.clone()).collect();
+            if let Some((r, _)) = v.iter().find(|h| h.1 == "…") {
+                visti += 1;
+                d.click(r.cx(), r.cy());
+                assert_eq!(d.overlay, Overlay::Context, "{k:?} a {w}");
+                n.extend(d.menu_view().into_iter().map(|v| v.1).filter(|v| !v.is_empty() && v != "-"));
+                d.key(Key::Esc, Mods::NONE);
+            }
+            for v in d.app_of(id).unwrap().head().iter().filter(|v| v.enabled && !v.is_sep()) {
+                assert!(n.contains(&v.label), "{k:?} a {w}: «{}» sparisce, restano {n:?}", v.label);
+            }
+        }
+        d.close(id);
+        d.settle();
+    }
+    assert!(visti > 1, "a {visti} finestre strette servono i puntini");
+}
+
 /// Il posto sotto: il suo tasto e la × lo aprono e lo chiudono, il bordo lo alza, due clic sulla testa lo
 /// portano a tutta altezza e ritorno. F9 è del sistema: vale anche nelle app che non lo ascoltano.
 #[test]
