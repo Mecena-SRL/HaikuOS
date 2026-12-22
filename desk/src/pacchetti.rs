@@ -291,7 +291,7 @@ fn icona(png: &[u8]) -> Option<Bitmap> {
         let mut px = web::svg::Svg::load(png, &web::layout::ApproxMeasure)?.paint((L as f32, L as f32), (0, 0), L, L, 0.0);
         // Una `Bitmap` non ha i colori già moltiplicati per la trasparenza.
         px.iter_mut().for_each(|p| *p = [16, 8, 0].iter().fold(*p & 0xFF00_0000, |o, s| o | ((*p >> s & 255) * 255 / (*p >> 24).max(1)).min(255) << s));
-        return px.iter().any(|p| *p != 0).then_some(Bitmap { w: L, h: L, px });
+        return px.iter().any(|p| *p != 0).then_some(Bitmap { w: L, h: L, px: px.into() });
     }
     let i = prisma::probe::probe(png).filter(|i| png.len() <= 1 << 20 && i.w == i.h && (16..=512).contains(&i.w))?;
     let img = prisma::image::decode(png).ok()?;

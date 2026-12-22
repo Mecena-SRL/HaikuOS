@@ -462,6 +462,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
                 cat.leggi("universe")?;
             }
             let p = cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi di Ubuntu 24.04."))?;
+            // `1:1snap1-0ubuntu5`: il pacchetto c'è, ma dentro ha solo l'invito a prendere lo snap.
+            if p.versione.contains("snap1-") {
+                return Err(format!("«{cosa}» in Ubuntu c'è solo come snap, che qui non si può usare."));
+            }
             (cosa.into(), p)
         }
     };

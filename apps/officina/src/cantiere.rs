@@ -144,8 +144,9 @@ fn testo<'a>(src: &'a [Pezzo], n: &str) -> std::borrow::Cow<'a, str> {
 impl Cantiere {
     /// Decide gli attrezzi. Legge i cataloghi, non scarica altro.
     pub fn nuovo(cat: &mut Catalogo, p: Progetto, src: Vec<Pezzo>, come: Come) -> Res<Cantiere> {
+        let t = ricette(&src);
         let liberi = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().split(' ').next()?.parse::<u64>().ok())).unwrap_or(0) >> 10;
-        let servono = match come { Come::Rust => 3000, Come::Go => 2000, Come::Script => 500, _ => 1000 };
+        let servono = match come { Come::Rust => 3000, Come::Go => 2000, Come::Script => 500, _ if qt(&t).is_some() || t.contains("gtk") => 2000, _ => 1000 };
         if liberi < servono {
             return Err(format!("Va preparato qui, e per farlo servono {},{} GB di memoria liberi: adesso ce ne sono {},{}.", servono / 1000, servono % 1000 / 100, liberi / 1000, liberi % 1000 / 100));
         }
@@ -192,7 +193,6 @@ impl Cantiere {
         }
         cat.leggi("universe")?;
         if !matches!(come, Come::Rust | Come::Go | Come::Script) {
-            let t = ricette(&src);
             for (k, d) in ATTREZZI {
                 if t.contains(k) && !serve.contains(d) {
                     serve += &format!(",{d}");
