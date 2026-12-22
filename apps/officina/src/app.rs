@@ -520,7 +520,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         return Err(SOLO_X11.into());
     }
     // Un programma da terminale che si porta dietro quelle librerie (`ffmpeg`): le icone non gli servono.
-    let finestre = fab.finestre && schermo;
+    // Un progetto senza scheda che le usa, invece, è fatto di finestre.
+    let finestre = fab.finestre && desk.as_ref().map_or(progetto, |_| schermo);
     if fab.finestre && !finestre {
         fab.file.retain(|n, _| !icona(n));
     }

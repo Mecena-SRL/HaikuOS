@@ -3,8 +3,8 @@
 //! questo codice è safe Rust, vede solo la memoria del programma (`Mem`) e i file che gli si danno (`Files`).
 //! La CPU la muove chi chiama (`Machine`): il kernel, o `ptrace` nelle prove sull'host.
 //!
-//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`).
-//! Non ci sono: `ptrace`, mount, memoria condivisa fra processi. Una syscall sconosciuta risponde `-ENOSYS`.
+//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`), finestre
+//! (`wayland`). Non ci sono: `ptrace`, mount, memoria System V. Una syscall sconosciuta risponde `-ENOSYS`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
