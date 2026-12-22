@@ -1,75 +1,1058 @@
-(function(){
-function d(o,m){for(var k in m)Object.defineProperty(o,k,{value:m[k],writable:true,configurable:true})}
-function len(o){var n=Number(o.length);return n>0?Math.min(Math.floor(n),9007199254740991):0}
-function fn(f){if(typeof f!=="function")throw new TypeError(f+" is not a function");return f}
-function rel(v,l,def){v=v===undefined?def:Number(v);if(v!==v)v=0;v=v<0?Math.max(l+Math.trunc(v),0):Math.min(Math.trunc(v),l);return v}
-function iter(next){var it={next:next};it[Symbol.iterator]=function(){return this};return it}
-function aiter(o,kind){var i=0;return iter(function(){var l=len(o);if(i>=l){i=Infinity;return{value:undefined,done:true}}var j=i++;return{value:kind==0?j:kind==1?o[j]:[j,o[j]],done:false}})}
-var AP=Array.prototype;
-d(AP,{
-findLast:function findLast(f,t){var o=Object(this),i=len(o);fn(f);while(i--)if(f.call(t,o[i],i,o))return o[i]},
-findLastIndex:function findLastIndex(f,t){var o=Object(this),i=len(o);fn(f);while(i--)if(f.call(t,o[i],i,o))return i;return -1},
-flatMap:function flatMap(f,t){fn(f);var o=Object(this),r=[],l=len(o);for(var i=0;i<l;i++){var v=f.call(t,o[i],i,o);if(Array.isArray(v))for(var j=0;j<v.length;j++)r.push(v[j]);else r.push(v)}return r},
-copyWithin:function copyWithin(tg,s,e){var o=Object(this),l=len(o);tg=rel(tg,l,0);s=rel(s,l,0);e=rel(e,l,l);var c=Math.min(e-s,l-tg),b=[];for(var i=0;i<c;i++)b.push(o[s+i]);for(i=0;i<c;i++)o[tg+i]=b[i];return o},
-toReversed:function toReversed(){var o=Object(this),l=len(o),r=[];for(var i=l-1;i>=0;i--)r.push(o[i]);return r},
-toSorted:function toSorted(c){if(c!==undefined)fn(c);var o=Object(this),l=len(o),r=[];for(var i=0;i<l;i++)r.push(o[i]);return r.sort(c)},
-toSpliced:function toSpliced(s,dc){var o=Object(this),l=len(o),r=[];for(var i=0;i<l;i++)r.push(o[i]);var a=[].slice.call(arguments,2);if(arguments.length==0)return r;if(arguments.length==1)dc=l-rel(s,l,0);r.splice.apply(r,[s,dc].concat(a));return r},
-with:function(i,v){var o=Object(this),l=len(o);i=Math.trunc(Number(i))||0;if(i<0)i+=l;if(i<0||i>=l)throw new RangeError("Invalid index");var r=[];for(var j=0;j<l;j++)r.push(j==i?v:o[j]);return r},
-keys:function keys(){return aiter(Object(this),0)},
-values:function values(){return aiter(Object(this),1)},
-entries:function entries(){return aiter(Object(this),2)},
-toLocaleString:function toLocaleString(){var o=Object(this),l=len(o),r=[];for(var i=0;i<l;i++)r.push(o[i]==null?"":o[i].toLocaleString());return r.join(",")}
+// Le funzioni di serie che chiamano altre funzioni: scritte qui girano nella macchina, senza usare la pila di Rust.
+// Il codice della pagina può cambiare ogni oggetto globale: quello che serve si prende tutto all'inizio.
+// `$call(f, this, …)` chiama con quel `this`, `$put(o, k, v)` crea una proprietà senza guardare i prototipi.
+(($) => {
+"use strict";
+const { def, ctor, isCtor, obj, show, key, speciesOf, blank, kind, now, len, species, gather, sortText, scatter, list, valid, typedSpecies, typedCreate, sortNum, clone, settled, load, TA } = $;
+const G = globalThis, A = Array, AP = A.prototype, P = Promise, M = Map, S = Set, SP = S.prototype, O = Object, T = TypeError, R = RangeError, Agg = AggregateError;
+const iter = Symbol.iterator, asyncIter = Symbol.asyncIterator, tag = Symbol.toStringTag;
+const { isArray } = A, { setPrototypeOf, defineProperty, create, is } = O, NO = {};
+const caps = P.withResolvers, resolveTo = P.resolve, mapGet = M.prototype.get, mapSet = M.prototype.set, mapEach = M.prototype.forEach;
+
+const isObj = (o) => (typeof o === "object" && o !== null) || typeof o === "function";
+const fn = (f) => {
+  if (typeof f !== "function") throw new T(show(f) + " is not a function");
+  return f;
+};
+
+// ── Liste ───────────────────────────────────────────────────────────────────────────────────────
+
+// in un array tipizzato non ci sono buchi: `typed` salta il controllo
+const common = (typed, size) => ({
+  every(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = 0; i < n; i++) if ((typed || i in o) && !$call(f, t, o[i], i, o)) return false;
+    return true;
+  },
+  some(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = 0; i < n; i++) if ((typed || i in o) && $call(f, t, o[i], i, o)) return true;
+    return false;
+  },
+  forEach(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = 0; i < n; i++) if (typed || i in o) $call(f, t, o[i], i, o);
+  },
+  find(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = 0; i < n; i++) {
+      const v = o[i];
+      if ($call(f, t, v, i, o)) return v;
+    }
+  },
+  findIndex(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = 0; i < n; i++) if ($call(f, t, o[i], i, o)) return i;
+    return -1;
+  },
+  findLast(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = n - 1; i >= 0; i--) {
+      const v = o[i];
+      if ($call(f, t, v, i, o)) return v;
+    }
+  },
+  findLastIndex(f, t = undefined) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    for (let i = n - 1; i >= 0; i--) if ($call(f, t, o[i], i, o)) return i;
+    return -1;
+  },
+  reduce(f, ...a) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    let i = 0, v = a[0];
+    if (!a.length) {
+      while (i < n && !(typed || i in o)) i++;
+      if (i >= n) throw new T("Reduce of empty array with no initial value");
+      v = o[i++];
+    }
+    for (; i < n; i++) if (typed || i in o) v = $call(f, undefined, v, o[i], i, o);
+    return v;
+  },
+  reduceRight(f, ...a) {
+    const o = obj(this), n = size(o);
+    fn(f);
+    let i = n - 1, v = a[0];
+    if (!a.length) {
+      while (i >= 0 && !(typed || i in o)) i--;
+      if (i < 0) throw new T("Reduce of empty array with no initial value");
+      v = o[i--];
+    }
+    for (; i >= 0; i--) if (typed || i in o) v = $call(f, undefined, v, o[i], i, o);
+    return v;
+  },
 });
-AP.toString=function toString(){return this.join()};Object.defineProperty(AP,'toString',{enumerable:false});AP[Symbol.iterator]=AP.values;Object.defineProperty(AP,Symbol.iterator,{enumerable:false});
-var SP=String.prototype;
-d(String,{fromCodePoint:function fromCodePoint(){var s="";for(var i=0;i<arguments.length;i++){var c=Number(arguments[i]);if(c!==Math.trunc(c)||c<0||c>1114111)throw new RangeError("Invalid code point "+c);s+=String.fromCharCode(c)}return s},
-raw:function raw(t){var r=t.raw,l=len(r),s="";for(var i=0;i<l;i++){s+=r[i];if(i+1<l&&i+1<arguments.length)s+=arguments[i+1]}return s}});
-d(SP,{normalize:function normalize(){return String(this)},isWellFormed:function isWellFormed(){return true},toWellFormed:function toWellFormed(){return String(this)},
-toLocaleLowerCase:function toLocaleLowerCase(){return String(this).toLowerCase()},toLocaleUpperCase:function toLocaleUpperCase(){return String(this).toUpperCase()}});
-d(Object,{groupBy:function groupBy(it,f){var r=Object.create(null),i=0;for(var v of it){var k=String(f(v,i++));(r[k]||(r[k]=[])).push(v)}return r}});
-d(Object.prototype,{toLocaleString:function toLocaleString(){return this.toString()}});
-d(Promise,{withResolvers:function withResolvers(){var o={};o.promise=new Promise(function(a,b){o.resolve=a;o.reject=b});return o},
-any:function any(it){var errs=[],n=0,ok,ko;var p=new Promise(function(a,b){ok=a;ko=b});var l=0;for(var x of it){(function(i,x){l++;Promise.resolve(x).then(ok,function(e){errs[i]=e;if(++n==l){var er=new Error("All promises were rejected");er.name="AggregateError";er.errors=errs;ko(er)}})})(l,x)}if(l==0){var er=new Error("All promises were rejected");er.errors=[];ko(er)}return p}});
-if(!Symbol.prototype){Symbol.prototype={constructor:Symbol};Object.defineProperty(Symbol.prototype,'description',{get:function(){return undefined},configurable:true})}
-var reg={};d(Symbol,{for:function(k){k=String(k);return reg[k]||(reg[k]=Symbol(k))},keyFor:function keyFor(s){for(var k in reg)if(reg[k]===s)return k},toPrimitive:"@@toPrimitive",toStringTag:"@@toStringTag",hasInstance:"@@hasInstance",species:"@@species"});
-var iv={},ivn=0;
-globalThis.setInterval=setInterval=function setInterval(f,ms){var a=[].slice.call(arguments,2),id=1e9+(++ivn);iv[id]=1;if(typeof f!=="function"){var c=String(f);f=function(){(0,eval)(c)}}(function t(){setTimeout(function(){if(!iv[id])return;t();f.apply(undefined,a)},ms)})();return id};
-globalThis.clearInterval=clearInterval=function clearInterval(id){delete iv[id];clearTimeout(id)};
-globalThis.requestAnimationFrame=requestAnimationFrame=function requestAnimationFrame(f){return setTimeout(function(){f(Date.now())},16)};
-globalThis.cancelAnimationFrame=cancelAnimationFrame=function cancelAnimationFrame(i){clearTimeout(i)};
-globalThis.escape=escape=function escape(s){s=String(s);var o="",k="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./";for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);o+=k.indexOf(s[i])>=0?s[i]:c<256?"%"+(c<16?"0":"")+c.toString(16).toUpperCase():"%u"+("000"+c.toString(16).toUpperCase()).slice(-4)}return o};
-globalThis.unescape=unescape=function unescape(s){s=String(s);return s.replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g,function(m,a,b){return String.fromCharCode(parseInt(a||b,16))})};
-var t0=Date.now();
-globalThis.performance=performance={now:function now(){return Date.now()-t0},timeOrigin:t0,mark:function(){},measure:function(){}};
-var B64="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-globalThis.btoa=btoa=function btoa(s){s=String(s);var o="";for(var i=0;i<s.length;i+=3){var a=s.charCodeAt(i),b=s.charCodeAt(i+1),c=s.charCodeAt(i+2);if(a>255||b>255||c>255)throw new Error("InvalidCharacterError");var n=(a<<16)|((b||0)<<8)|(c||0);o+=B64[n>>18&63]+B64[n>>12&63]+(i+1<s.length?B64[n>>6&63]:"=")+(i+2<s.length?B64[n&63]:"=")}return o};
-globalThis.atob=atob=function atob(s){s=String(s).replace(/[\t\n\f\r ]/g,"").replace(/={1,2}$/,"");var o="",b=0,n=0;for(var i=0;i<s.length;i++){var v=B64.indexOf(s[i]);if(v<0)throw new Error("InvalidCharacterError");b=(b<<6)|v;n+=6;if(n>=8){n-=8;o+=String.fromCharCode((b>>n)&255)}}return o};
-globalThis.structuredClone=structuredClone=function structuredClone(v,m){m=m||new Map();if(typeof v==="function")throw new Error("DataCloneError");if(v===null||typeof v!=="object")return v;if(m.has(v))return m.get(v);var r;if(Array.isArray(v)){r=[];m.set(v,r);for(var i=0;i<v.length;i++)r[i]=structuredClone(v[i],m)}else if(v instanceof Date)r=new Date(v.getTime());else if(v instanceof Map){r=new Map();m.set(v,r);v.forEach(function(x,k){r.set(structuredClone(k,m),structuredClone(x,m))})}else if(v instanceof Set){r=new Set();m.set(v,r);v.forEach(function(x){r.add(structuredClone(x,m))})}else{r={};m.set(v,r);for(var k in v)r[k]=structuredClone(v[k],m)}return r};
-function nfmt(n,o){o=o||{};if(n!==n)return"NaN";if(!isFinite(n))return n<0?"-∞":"∞";var mn=o.minimumFractionDigits,mx=o.maximumFractionDigits;if(mn===undefined)mn=0;if(mx===undefined)mx=Math.max(mn,o.style==="currency"?2:o.style==="percent"?0:3);if(o.style==="percent")n*=100;var s=Math.abs(n).toFixed(mx);if(s.indexOf(".")>=0){var p=s.split("."),f=p[1];while(f.length>mn&&f.charAt(f.length-1)==="0")f=f.slice(0,-1);s=p[0]+(f?"."+f:"")}var ip=s.split("."),i=ip[0],g="";if(o.useGrouping!==false)for(var k=i.length;k>0;k-=3)g=(k-3>0?",":"")+i.slice(Math.max(k-3,0),k)+g;else g=i;s=g+(ip[1]?"."+ip[1]:"");if(o.style==="currency")s=({USD:"$",EUR:"€",GBP:"£",JPY:"¥"}[o.currency]||o.currency+" ")+s;if(o.style==="percent")s+="%";return(n<0&&Number(Math.abs(n).toFixed(mx))!==0?"-":"")+s}
-d(Number.prototype,{toLocaleString:function toLocaleString(l,o){return nfmt(Number(this),o)}});
-var I={};
-I.NumberFormat=function NumberFormat(l,o){if(!(this instanceof NumberFormat))return new NumberFormat(l,o);this.o=o||{}};
-d(I.NumberFormat.prototype,{format:function format(n){return nfmt(Number(n),this.o)},resolvedOptions:function(){return{locale:"en-US"}}});
-I.DateTimeFormat=function DateTimeFormat(l,o){if(!(this instanceof DateTimeFormat))return new DateTimeFormat(l,o);this.o=o||{}};
-d(I.DateTimeFormat.prototype,{format:function format(x){return(x===undefined?new Date():new Date(x)).toLocaleDateString()},resolvedOptions:function(){return{locale:"en-US",timeZone:"UTC",calendar:"gregory"}}});
-I.Collator=function Collator(){if(!(this instanceof Collator))return new Collator()};
-d(I.Collator.prototype,{compare:function(a,b){return String(a).localeCompare(String(b))}});
-I.PluralRules=function PluralRules(){if(!(this instanceof PluralRules))return new PluralRules()};
-d(I.PluralRules.prototype,{select:function(n){return n===1?"one":"other"}});
-globalThis.Intl=Intl=I;
-var R={};
-d(R,{apply:function apply(f,t,a){return Function.prototype.apply.call(f,t,a)},
-construct:function construct(F,a){return new F(...a)},
-defineProperty:function defineProperty(o,k,a){try{Object.defineProperty(o,k,a);return true}catch(e){return false}},
-deleteProperty:function deleteProperty(o,k){return delete o[k]},
-get:function get(o,k){return o[k]},
-set:function set(o,k,v){o[k]=v;return true},
-has:function has(o,k){return k in o},
-getPrototypeOf:function getPrototypeOf(o){return Object.getPrototypeOf(o)},
-setPrototypeOf:function setPrototypeOf(o,p){try{Object.setPrototypeOf(o,p);return true}catch(e){return false}},
-getOwnPropertyDescriptor:function getOwnPropertyDescriptor(o,k){return Object.getOwnPropertyDescriptor(o,k)},
-ownKeys:function ownKeys(o){return Object.getOwnPropertyNames(o)},
-isExtensible:function isExtensible(o){return Object.isExtensible(o)},
-preventExtensions:function preventExtensions(o){Object.preventExtensions(o);return true}});
-globalThis.Reflect=Reflect=R;
-})();
+def(AP, common(false, len));
+def(TA.prototype, common(true, valid));
+
+// ordinamento stabile: pezzi da 8 per inserzione, poi fusioni
+const merge = (v, f) => {
+  const n = v.length;
+  for (let a = 0; a < n; a += 8) {
+    const e = a + 8 < n ? a + 8 : n;
+    for (let i = a + 1; i < e; i++) {
+      const x = v[i];
+      let j = i - 1;
+      while (j >= a && +$call(f, undefined, v[j], x) > 0) v[j + 1] = v[j--];
+      v[j + 1] = x;
+    }
+  }
+  let w = n > 8 ? blank(n) : v;
+  for (let s = 8; s < n; s *= 2) {
+    for (let a = 0; a < n; a += 2 * s) {
+      const m = a + s < n ? a + s : n, e = m + s < n ? m + s : n;
+      let i = a, j = m, k = a;
+      while (i < m && j < e) w[k++] = +$call(f, undefined, v[i], v[j]) > 0 ? v[j++] : v[i++];
+      while (i < m) w[k++] = v[i++];
+      while (j < e) w[k++] = v[j++];
+    }
+    const x = v;
+    v = w;
+    w = x;
+  }
+  return v;
+};
+const order = (f) => {
+  if (f !== undefined && typeof f !== "function") throw new T("The comparison function must be either a function or undefined");
+};
+def(AP, {
+  map(f, t = undefined) {
+    const o = obj(this), n = len(o);
+    fn(f);
+    const r = species(o, n);
+    for (let i = 0; i < n; i++) if (i in o) $put(r, i, $call(f, t, o[i], i, o));
+    return r;
+  },
+  filter(f, t = undefined) {
+    const o = obj(this), n = len(o);
+    fn(f);
+    const r = species(o, 0);
+    for (let i = 0, k = 0; i < n; i++) {
+      if (i in o) {
+        const v = o[i];
+        if ($call(f, t, v, i, o)) $put(r, k++, v);
+      }
+    }
+    return r;
+  },
+  flatMap(f, t = undefined) {
+    const o = obj(this), n = len(o);
+    fn(f);
+    const r = species(o, 0);
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      if (!(i in o)) continue;
+      const v = $call(f, t, o[i], i, o);
+      if (isArray(v)) {
+        const m = len(v);
+        for (let j = 0; j < m; j++) if (j in v) $put(r, k++, v[j]);
+      } else $put(r, k++, v);
+    }
+    return r;
+  },
+  sort(f) {
+    order(f);
+    const o = obj(this), n = len(o);
+    if (n < 2) return o;
+    const g = gather(o, false, n);
+    return scatter(o, f ? merge(g[0], f) : sortText(g[0]), g[1], n);
+  },
+  toSorted(f) {
+    order(f);
+    const o = obj(this), n = len(o), r = new A(n), g = gather(o, true, n);
+    return scatter(r, f ? merge(g[0], f) : sortText(g[0]), g[1], n);
+  },
+});
+const fromAsync = async (C, items, f, t) => {
+  const map = f !== undefined;
+  if (map) fn(f);
+  const m = items[asyncIter], s = m === undefined || m === null ? items[iter] : m;
+  let i = 0;
+  if (s !== undefined && s !== null) {
+    const r = isCtor(C) ? new C() : [];
+    for await (const x of { [s === m ? asyncIter : iter]: () => $call(s, items) }) {
+      $put(r, i, map ? await $call(f, t, x, i) : x);
+      i++;
+    }
+    r.length = i;
+    return r;
+  }
+  const o = obj(items), n = len(o), r = isCtor(C) ? new C(n) : new A(n);
+  for (; i < n; i++) {
+    const x = await o[i];
+    $put(r, i, map ? await $call(f, t, x, i) : x);
+  }
+  r.length = n;
+  return r;
+};
+def(A, {
+  from(items, f = undefined, t = undefined) {
+    const C = this, map = f !== undefined;
+    if (map) fn(f);
+    const m = items[iter];
+    if (m !== undefined && m !== null) {
+      if (C === A && !map) return list(items, m);
+      const r = isCtor(C) ? new C() : [];
+      let i = 0;
+      for (const x of { [iter]: () => $call(m, items) }) {
+        $put(r, i, map ? $call(f, t, x, i) : x);
+        i++;
+      }
+      r.length = i;
+      return r;
+    }
+    const o = obj(items), n = len(o), r = isCtor(C) ? new C(n) : new A(n);
+    for (let i = 0; i < n; i++) $put(r, i, map ? $call(f, t, o[i], i) : o[i]);
+    r.length = n;
+    return r;
+  },
+  fromAsync(items, f = undefined, t = undefined) {
+    return fromAsync(this, items, f, t);
+  },
+});
+
+const typedCtor = (C) => {
+  if (!isCtor(C)) throw new T(show(C) + " is not a constructor");
+};
+const { reverse } = TA.prototype;
+def(TA, {
+  from(items, f = undefined, t = undefined) {
+    const C = this, map = f !== undefined;
+    typedCtor(C);
+    if (map) fn(f);
+    const m = items[iter], v = m === undefined || m === null ? obj(items) : list(items, m), n = len(v), r = typedCreate(C, n);
+    for (let i = 0; i < n; i++) r[i] = map ? $call(f, t, v[i], i) : v[i];
+    return r;
+  },
+  of(...a) {
+    typedCtor(this);
+    const n = a.length, r = typedCreate(this, n);
+    for (let i = 0; i < n; i++) r[i] = a[i];
+    return r;
+  },
+});
+const typedSort = (o, to, f) => {
+  const n = valid(o);
+  if (f === undefined) return sortNum(to);
+  let v = blank(n);
+  for (let i = 0; i < n; i++) v[i] = o[i];
+  v = merge(v, f);
+  for (let i = 0; i < n; i++) to[i] = v[i];
+  return to;
+};
+def(TA.prototype, {
+  map(f, t = undefined) {
+    const n = valid(this);
+    fn(f);
+    const r = typedSpecies(this, n);
+    for (let i = 0; i < n; i++) r[i] = $call(f, t, this[i], i, this);
+    return r;
+  },
+  filter(f, t = undefined) {
+    const n = valid(this), v = [];
+    fn(f);
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const x = this[i];
+      if ($call(f, t, x, i, this)) $put(v, k++, x);
+    }
+    const r = typedSpecies(this, k);
+    for (let i = 0; i < k; i++) r[i] = v[i];
+    return r;
+  },
+  sort(f) {
+    order(f);
+    return typedSort(this, this, f);
+  },
+  toSorted(f) {
+    order(f);
+    return typedSort(this, clone(this), f);
+  },
+  toReversed() {
+    return $call(reverse, clone(this));
+  },
+});
+
+// una chiave debole sbagliata si scopre prima di chiamare `f`
+const probe = new WeakSet(), weakAdd = WeakSet.prototype.add;
+for (const C of [M, WeakMap]) {
+  const { has, get, set } = C.prototype;
+  def(C.prototype, {
+    getOrInsertComputed(k, f) {
+      const had = $call(has, this, k);
+      fn(f);
+      if (had) return $call(get, this, k);
+      if (C !== M) $call(weakAdd, probe, k);
+      const v = $call(f, undefined, k === 0 ? 0 : k);
+      $call(set, this, k, v);
+      return v;
+    },
+  });
+}
+
+// ── Iteratori ───────────────────────────────────────────────────────────────────────────────────
+
+const IP = $.Iterator, genNext = (function* () {})().next, genReturn = (function* () {})().return;
+const step = (o, next) => {
+  const r = $call(next, o);
+  if (!isObj(r)) throw new T(`Iterator result ${show(r)} is not an object`);
+  return r;
+};
+// chiude un iteratore lasciato a metà; `quit` lo fa per un errore, che vince su tutto
+const shut = (o) => {
+  const f = o.return;
+  if (f !== undefined && f !== null) {
+    const r = $call(f, o);
+    if (!isObj(r)) throw new T(show(r) + " is not an object");
+  }
+};
+const quit = (o, e) => {
+  try {
+    shut(o);
+  } catch {}
+  throw e;
+};
+const self = (o) => {
+  if (!isObj(o)) throw new T(`Iterator helper called on incompatible receiver ${show(o)}`);
+};
+const need = (o, f) => {
+  self(o);
+  if (typeof f !== "function") quit(o, new T(show(f) + " is not a function"));
+};
+// `f(valore, indice)` dice cosa dare (`NO` = niente); prima se ne saltano `skip`, poi se ne danno al più `max`
+function* pump(o, next, f, skip, max) {
+  for (; skip > 0; skip--) if (step(o, next).done) return;
+  for (let i = 0; ; i++) {
+    if (i >= max) return shut(o);
+    const r = step(o, next);
+    if (r.done) return;
+    const v = r.value;
+    let x, live = false;
+    try {
+      x = f(v, i);
+    } catch (e) {
+      quit(o, e);
+    }
+    if (x === NO) continue;
+    try {
+      yield x;
+      live = true;
+    } finally {
+      if (!live) shut(o);
+    }
+  }
+}
+// un oggetto da scorrere, o già un iteratore
+const opened = (v, text) => {
+  if (!isObj(v) && !(text && typeof v === "string")) throw new T(show(v) + " is not an object");
+  const m = v[iter], o = m === undefined || m === null ? v : $call(m, v);
+  if (!isObj(o)) throw new T(show(o) + " is not an object");
+  return o;
+};
+function* flat(o, next, f) {
+  for (let i = 0; ; i++) {
+    const r = step(o, next);
+    if (r.done) return;
+    const v = r.value;
+    let a, n;
+    try {
+      a = opened($call(f, undefined, v, i), false);
+      n = a.next;
+    } catch (e) {
+      quit(o, e);
+    }
+    for (;;) {
+      let end, x, live = false;
+      try {
+        const s = step(a, n);
+        end = s.done;
+        if (!end) x = s.value;
+      } catch (e) {
+        quit(o, e);
+      }
+      if (end) break;
+      try {
+        yield x;
+        live = true;
+      } finally {
+        if (!live) {
+          try {
+            shut(a);
+          } catch (e) {
+            quit(o, e);
+          }
+          shut(o);
+        }
+      }
+    }
+  }
+}
+function* chain(v) {
+  for (let i = 0; i < v.length; i++) {
+    const o = $call(v[i].m, v[i].o);
+    if (!isObj(o)) throw new T(show(o) + " is not an object");
+    const next = o.next;
+    for (;;) {
+      const r = step(o, next);
+      if (r.done) break;
+      const x = r.value;
+      let live = false;
+      try {
+        yield x;
+        live = true;
+      } finally {
+        if (!live) shut(o);
+      }
+    }
+  }
+}
+class Helper {
+  #g;
+  #o;
+  #on = false;
+  constructor(g, o) {
+    this.#g = g;
+    this.#o = o;
+  }
+  next() {
+    const g = this.#g;
+    this.#on = true;
+    return $call(genNext, g);
+  }
+  return() {
+    const r = $call(genReturn, this.#g);
+    if (!this.#on) {
+      this.#on = true;
+      if (this.#o) shut(this.#o);
+    }
+    return r;
+  }
+}
+class Wrap {
+  #o;
+  #n;
+  constructor(o, n) {
+    this.#o = o;
+    this.#n = n;
+  }
+  next() {
+    return $call(this.#n, this.#o);
+  }
+  return() {
+    const o = this.#o, f = o.return;
+    return f === undefined || f === null ? { value: undefined, done: true } : $call(f, o);
+  }
+}
+for (const C of [Helper, Wrap]) {
+  setPrototypeOf(C.prototype, IP);
+  delete C.prototype.constructor;
+}
+defineProperty(Helper.prototype, tag, { value: "Iterator Helper", configurable: true });
+
+// scorre tutto: `f` torna `NO` per andare avanti
+const run = (o, f) => {
+  const next = o.next;
+  for (let i = 0; ; i++) {
+    const r = step(o, next);
+    if (r.done) return NO;
+    const v = r.value;
+    let x;
+    try {
+      x = f(v, i);
+    } catch (e) {
+      quit(o, e);
+    }
+    if (x !== NO) {
+      shut(o);
+      return x;
+    }
+  }
+};
+const limit = (o, n) => {
+  self(o);
+  let v;
+  try {
+    v = +n;
+  } catch (e) {
+    quit(o, e);
+  }
+  if (v !== v || v <= -1 || (v > 9007199254740991 && v < Infinity)) quit(o, new R(show(n) + " must be positive"));
+  return v - (v % 1 || 0);
+};
+const ItCtor = ctor(function Iterator() {
+  if (new.target === undefined || new.target === ItCtor) throw new T("Abstract class Iterator not directly constructable");
+}, IP);
+defineProperty(G, "Iterator", { value: ItCtor, writable: true, configurable: true });
+def(ItCtor, {
+  from(v) {
+    const o = opened(v, true), next = o.next;
+    return $.instance(o, ItCtor) ? o : new Wrap(o, next);
+  },
+  concat(...items) {
+    for (let i = 0; i < items.length; i++) {
+      const o = items[i];
+      if (!isObj(o)) throw new T(show(o) + " is not an object");
+      const m = o[iter];
+      if (typeof m !== "function") throw new T(show(o) + " is not iterable");
+      items[i] = { o, m };
+    }
+    return new Helper(chain(items));
+  },
+});
+// due proprietà strane per compatibilità: si possono coprire, non cambiare
+for (const [k, v] of [["constructor", ItCtor], [tag, "Iterator"]]) {
+  defineProperty(IP, k, {
+    get() {
+      return v;
+    },
+    set(x) {
+      self(this);
+      if (this === IP) throw new T("Cannot assign to this property on Iterator.prototype");
+      if ($.own(this, k)) this[k] = x;
+      else $put(this, k, x);
+    },
+    configurable: true,
+  });
+}
+def(IP, {
+  map(f) {
+    need(this, f);
+    return new Helper(pump(this, this.next, (v, i) => $call(f, undefined, v, i), 0), this);
+  },
+  filter(f) {
+    need(this, f);
+    return new Helper(pump(this, this.next, (v, i) => ($call(f, undefined, v, i) ? v : NO), 0), this);
+  },
+  take(n) {
+    n = limit(this, n);
+    return new Helper(pump(this, this.next, (v) => v, 0, n), this);
+  },
+  drop(n) {
+    n = limit(this, n);
+    return new Helper(pump(this, this.next, (v) => v, n), this);
+  },
+  flatMap(f) {
+    need(this, f);
+    return new Helper(flat(this, this.next, f), this);
+  },
+  reduce(f, ...a) {
+    need(this, f);
+    let v = a[0];
+    if (!a.length) v = NO;
+    const next = this.next;
+    let i = 0;
+    if (v === NO) {
+      const r = step(this, next);
+      if (r.done) throw new T("Reduce of a done iterator with no initial value");
+      v = r.value;
+      i = 1;
+    }
+    for (; ; i++) {
+      const r = step(this, next);
+      if (r.done) return v;
+      const x = r.value;
+      try {
+        v = $call(f, undefined, v, x, i);
+      } catch (e) {
+        quit(this, e);
+      }
+    }
+  },
+  toArray() {
+    self(this);
+    const a = [];
+    run(this, (v, i) => ($put(a, i, v), NO));
+    return a;
+  },
+  forEach(f) {
+    need(this, f);
+    run(this, (v, i) => ($call(f, undefined, v, i), NO));
+  },
+  some(f) {
+    need(this, f);
+    return run(this, (v, i) => ($call(f, undefined, v, i) ? true : NO)) !== NO;
+  },
+  every(f) {
+    need(this, f);
+    return run(this, (v, i) => ($call(f, undefined, v, i) ? NO : true)) === NO;
+  },
+  find(f) {
+    need(this, f);
+    let x;
+    run(this, (v, i) => ($call(f, undefined, v, i) ? ((x = v), true) : NO));
+    return x;
+  },
+});
+
+// ── Promesse ────────────────────────────────────────────────────────────────────────────────────
+
+// il giro comune di `all`, `any`…: `each` si aggancia a ogni promessa, `end` conclude quando non ne manca nessuna
+const combine = (C, items, each, end) => {
+  const c = $call(caps, C), { promise, resolve, reject } = c, s = { v: [], n: 1, resolve, reject };
+  try {
+    const f = C.resolve;
+    if (typeof f !== "function") throw new T("Promise resolve or reject function is not callable");
+    let i = 0;
+    for (const x of items) {
+      if (end) $put(s.v, i, undefined);
+      s.n++;
+      each($call(f, C, x), i++, s);
+    }
+    if (--s.n === 0 && end) end(s);
+  } catch (e) {
+    $call(reject, undefined, e);
+  }
+  return promise;
+};
+// una funzione che vale una volta sola e mette il suo valore al posto `i`
+const slot = (s, i, end, once, make) => [
+  (v) => {
+    if (once.done) return;
+    once.done = true;
+    $put(s.v, i, make(v));
+    if (--s.n === 0) return end(s);
+  },
+][0];
+const allDone = (s) => $call(s.resolve, undefined, s.v);
+const noneDone = (s) => {
+  const e = new Agg([], "All promises were rejected");
+  defineProperty(e, "errors", { value: s.v, writable: true, configurable: true });
+  return $call(s.reject, undefined, e);
+};
+const same = (v) => v;
+def(P, {
+  all(items) {
+    return combine(this, items, (p, i, s) => p.then(slot(s, i, allDone, {}, same), s.reject), allDone);
+  },
+  allSettled(items) {
+    return combine(this, items, (p, i, s) => {
+      const once = {};
+      p.then(slot(s, i, allDone, once, (value) => ({ status: "fulfilled", value })), slot(s, i, allDone, once, (reason) => ({ status: "rejected", reason })));
+    }, allDone);
+  },
+  any(items) {
+    return combine(this, items, (p, i, s) => p.then(s.resolve, slot(s, i, noneDone, {}, same)), noneDone);
+  },
+  race(items) {
+    return combine(this, items, (p, i, s) => p.then(s.resolve, s.reject));
+  },
+  try(f, ...a) {
+    if (!isObj(this)) throw new T("Promise.try called on non-object");
+    let v;
+    try {
+      v = $.apply(f, undefined, a);
+    } catch (e) {
+      const { promise, reject } = $call(caps, this);
+      $call(reject, undefined, e);
+      return promise;
+    }
+    return $call(resolveTo, this, v);
+  },
+});
+def(P.prototype, {
+  catch(f) {
+    return this.then(undefined, f);
+  },
+  finally(f) {
+    if (!isObj(this)) throw new T("Promise.prototype.finally called on a non-object");
+    const C = speciesOf(this, P);
+    if (typeof f !== "function") return this.then(f, f);
+    return this.then(
+      (v) => $call(resolveTo, C, $call(f, undefined)).then(() => v),
+      (e) =>
+        $call(resolveTo, C, $call(f, undefined)).then(() => {
+          throw e;
+        }),
+    );
+  },
+});
+
+// da iteratore sincrono ad asincrono (`for await` su un array di promesse)
+const follow = (r, o, close) => {
+  const c = $call(caps, P), { promise, resolve, reject } = c;
+  try {
+    const done = !!r.done, v = r.value;
+    let p;
+    try {
+      p = $call(resolveTo, P, v);
+    } catch (e) {
+      if (!done && close) quit(o, e);
+      throw e;
+    }
+    settled(p, (value) => $call(resolve, undefined, { value, done }), done || !close ? reject : (e) => {
+      try {
+        shut(o);
+      } catch {}
+      $call(reject, undefined, e);
+    });
+  } catch (e) {
+    $call(reject, undefined, e);
+  }
+  return promise;
+};
+const refuse = (e) => {
+  const { promise, reject } = $call(caps, P);
+  $call(reject, undefined, e);
+  return promise;
+};
+const asyncFromSync = (o, n) => ({
+  next(...a) {
+    let r;
+    try {
+      r = a.length ? $call(n, o, a[0]) : $call(n, o);
+      if (!isObj(r)) throw new T(`Iterator result ${show(r)} is not an object`);
+    } catch (e) {
+      return refuse(e);
+    }
+    return follow(r, o, true);
+  },
+  return(...a) {
+    let r;
+    try {
+      const f = o.return;
+      if (f === undefined || f === null) return $call(resolveTo, P, { value: a[0], done: true });
+      r = a.length ? $call(f, o, a[0]) : $call(f, o);
+      if (!isObj(r)) throw new T(show(r) + " is not an object");
+    } catch (e) {
+      return refuse(e);
+    }
+    return follow(r, o, false);
+  },
+  throw(...a) {
+    let r;
+    try {
+      const f = o.throw;
+      if (f === undefined || f === null) {
+        shut(o);
+        throw new T("The iterator does not provide a 'throw' method");
+      }
+      r = a.length ? $call(f, o, a[0]) : $call(f, o);
+      if (!isObj(r)) throw new T(show(r) + " is not an object");
+    } catch (e) {
+      return refuse(e);
+    }
+    return follow(r, o, true);
+  },
+});
+
+// ── Raccolte ────────────────────────────────────────────────────────────────────────────────────
+
+const group = (items, f, make) => {
+  if (items === undefined || items === null) throw new T(show(items) + " is not iterable");
+  fn(f);
+  const m = new M();
+  let i = 0;
+  for (const x of items) {
+    const k = make($call(f, undefined, x, i++)), a = $call(mapGet, m, k);
+    if (a) $put(a, a.length, x);
+    else $call(mapSet, m, k, [x]);
+  }
+  return m;
+};
+def(O, {
+  groupBy(items, f) {
+    const r = create(null);
+    $call(mapEach, group(items, f, key), (v, k) => $put(r, k, v));
+    return r;
+  },
+});
+def(M, {
+  groupBy(items, f) {
+    return group(items, f, same);
+  },
+});
+
+const setHas = SP.has, setAdd = SP.add, setDel = SP.delete, setValues = SP.values, setNext = new S()[iter]().next, setSize = O.getOwnPropertyDescriptor(SP, "size").get;
+const sizeOf = (s) => $call(setSize, s);
+// l'altro insieme: basta che abbia `size`, `has` e `keys`
+const other = (o) => {
+  if (!isObj(o)) throw new T(show(o) + " is not an object");
+  const n = +o.size;
+  if (n !== n) throw new T("The 'size' property must be a number");
+  const size = n - (n % 1 || 0);
+  if (size < 0) throw new R(`'${size}' is an invalid size`);
+  const has = o.has;
+  if (typeof has !== "function") throw new T("The 'has' property must be a function");
+  const keys = o.keys;
+  if (typeof keys !== "function") throw new T("The 'keys' property must be a function");
+  return { o, size, has: (v) => $call(has, o, v), open: () => {
+    const it = $call(keys, o);
+    if (!isObj(it)) throw new T(show(it) + " is not an object");
+    const next = it.next;
+    return (f) => {
+      for (;;) {
+        const r = step(it, next);
+        if (r.done) return true;
+        if (f(r.value) === false) {
+          shut(it);
+          return false;
+        }
+      }
+    };
+  } };
+};
+// gli elementi di un insieme nostro, anche mentre cambia; `f` torna false per fermarsi
+const eachOf = (s, f) => {
+  const it = $call(setValues, s);
+  for (;;) {
+    const r = $call(setNext, it);
+    if (r.done) return true;
+    if (f(r.value) === false) return false;
+  }
+};
+const copy = (s) => {
+  const r = new S();
+  eachOf(s, (v) => {
+    $call(setAdd, r, v);
+  });
+  return r;
+};
+def(SP, {
+  union(b) {
+    sizeOf(this);
+    const each = other(b).open(), r = copy(this);
+    each((v) => {
+      $call(setAdd, r, v);
+    });
+    return r;
+  },
+  intersection(b) {
+    const n = sizeOf(this), r = new S();
+    b = other(b);
+    if (n <= b.size) {
+      eachOf(this, (v) => {
+        if (b.has(v)) $call(setAdd, r, v);
+      });
+    } else {
+      b.open()((v) => {
+        if ($call(setHas, this, v)) $call(setAdd, r, v);
+      });
+    }
+    return r;
+  },
+  difference(b) {
+    const n = sizeOf(this);
+    b = other(b);
+    const r = copy(this);
+    if (n <= b.size) {
+      eachOf(r, (v) => {
+        if (b.has(v)) $call(setDel, r, v);
+      });
+    } else {
+      b.open()((v) => {
+        $call(setDel, r, v);
+      });
+    }
+    return r;
+  },
+  symmetricDifference(b) {
+    sizeOf(this);
+    const each = other(b).open(), r = copy(this);
+    each((v) => {
+      $call($call(setHas, this, v) ? setDel : setAdd, r, v);
+    });
+    return r;
+  },
+  isSubsetOf(b) {
+    const n = sizeOf(this);
+    b = other(b);
+    return n <= b.size && eachOf(this, (v) => !!b.has(v));
+  },
+  isSupersetOf(b) {
+    const n = sizeOf(this);
+    b = other(b);
+    return n >= b.size && b.open()((v) => $call(setHas, this, v));
+  },
+  isDisjointFrom(b) {
+    const n = sizeOf(this);
+    b = other(b);
+    return n <= b.size ? eachOf(this, (v) => !b.has(v)) : b.open()((v) => !$call(setHas, this, v));
+  },
+});
+
+// ── Interfacce comuni del web ───────────────────────────────────────────────────────────────────
+
+const CODES = "IndexSize,,HierarchyRequest,WrongDocument,InvalidCharacter,,NoModificationAllowed,NotFound,NotSupported,InUseAttribute,InvalidState,Syntax,InvalidModification,Namespace,InvalidAccess,,TypeMismatch,Security,Network,Abort,URLMismatch,QuotaExceeded,Timeout,InvalidNodeType,DataClone".split(",");
+class DOMException {
+  #m;
+  #n;
+  constructor(message = "", name = "Error") {
+    this.#m = `${message}`;
+    this.#n = `${name}`;
+    defineProperty(this, "stack", { value: new Error(this.#m).stack, writable: true, configurable: true });
+  }
+  get name() {
+    return this.#n;
+  }
+  get message() {
+    return this.#m;
+  }
+  get code() {
+    for (let i = 0; i < CODES.length; i++) if (CODES[i] && CODES[i] + "Error" === this.#n) return i + 1;
+    return 0;
+  }
+}
+setPrototypeOf(DOMException.prototype, Error.prototype);
+defineProperty(DOMException.prototype, tag, { value: "DOMException", configurable: true });
+for (let i = 0; i < CODES.length; i++) {
+  if (!CODES[i]) continue;
+  // InvalidNodeType diventa INVALID_NODE_TYPE_ERR
+  const k = CODES[i].replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase() + "_ERR", d = { value: i + 1, enumerable: true };
+  defineProperty(DOMException, k, d);
+  defineProperty(DOMException.prototype, k, d);
+}
+defineProperty(G, "DOMException", { value: DOMException, writable: true, configurable: true });
+const domError = (name, msg) => new DOMException(msg, name);
+
+const ERR = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }, hasOwn = O.prototype.hasOwnProperty, keysOf = O.keys, viewCopy = ArrayBuffer.prototype.slice, empty = ArrayBuffer.prototype.transfer;
+const timeOf = Date.prototype.getTime, valueOf = O.prototype.valueOf;
+const copyOf = (v, seen) => {
+  if (typeof v === "symbol" || typeof v === "function") throw domError("DataCloneError", show(v) + " could not be cloned.");
+  if (!isObj(v)) return v;
+  const old = $call(mapGet, seen, v);
+  if (old) return old;
+  const keep = (r) => ($call(mapSet, seen, v, r), r);
+  let r;
+  switch (kind(v)) {
+    case "Array":
+      r = keep([]);
+      r.length = v.length;
+      break;
+    case "Date":
+      return keep(new Date($call(timeOf, v)));
+    case "RegExp":
+      return keep(new RegExp(v.source, v.flags));
+    case "Prim":
+      return keep(O($.prim(v)));
+    case "ArrayBuffer":
+      return keep($call(viewCopy, v, 0));
+    case "TypedArray":
+      r = copyOf(v.buffer, seen);
+      return keep(new v.constructor(r, v.byteOffset, v.length));
+    case "DataView":
+      r = copyOf(v.buffer, seen);
+      return keep(new DataView(r, v.byteOffset, v.byteLength));
+    case "Map": {
+      r = keep(new M());
+      const all = [];
+      $call(mapEach, v, (x, k) => $put(all, all.length, { k, x }));
+      for (let i = 0; i < all.length; i++) $call(mapSet, r, copyOf(all[i].k, seen), copyOf(all[i].x, seen));
+      return r;
+    }
+    case "Set": {
+      r = keep(new S());
+      const s = copy(v);
+      eachOf(s, (x) => {
+        $call(setAdd, r, copyOf(x, seen));
+      });
+      return r;
+    }
+    case "Error": {
+      const C = $call(hasOwn, ERR, v.name) ? ERR[v.name] : Error;
+      r = keep(new C(v.message));
+      if (v.stack !== undefined) r.stack = `${v.stack}`;
+      if ($call(hasOwn, v, "cause")) defineProperty(r, "cause", { value: copyOf(v.cause, seen), writable: true, configurable: true });
+      return r;
+    }
+    case "Object":
+      r = keep({});
+      break;
+    default:
+      throw domError("DataCloneError", show(v) + " could not be cloned.");
+  }
+  const ks = keysOf(v);
+  for (let i = 0; i < ks.length; i++) $put(r, ks[i], copyOf(v[ks[i]], seen));
+  return r;
+};
+
+const origin = $.origin();
+const marks = [];
+const entry = (name, entryType, startTime, duration, detail = null) => {
+  const e = { name: `${name}`, entryType, startTime, duration, detail };
+  marks.push(e);
+  return e;
+};
+const at = (k, def) => {
+  if (typeof k === "number") return k;
+  for (let i = marks.length - 1; i >= 0; i--) if (marks[i].name === k) return marks[i].startTime;
+  return def;
+};
+const shared = {
+  structuredClone(v, o = undefined) {
+    if (arguments.length === 0) throw new T("structuredClone requires at least 1 argument");
+    const t = o?.transfer === undefined ? [] : list(o.transfer);
+    for (let i = 0; i < t.length; i++) if (kind(t[i]) !== "ArrayBuffer" || t[i].detached) throw domError("DataCloneError", `Value at index ${i} does not have a transferable type.`);
+    const r = copyOf(v, new M());
+    for (let i = 0; i < t.length; i++) $call(empty, t[i], 0);
+    return r;
+  },
+  reportError(e) {
+    $.report(e);
+  },
+};
+for (const k in shared) defineProperty(G, k, { value: shared[k], writable: true, enumerable: true, configurable: true });
+defineProperty(G, "performance", { writable: true, enumerable: true, configurable: true, value: def({}, {
+  timeOrigin: origin,
+  now: () => now() - origin,
+  mark: (name, o) => entry(name, "mark", o?.startTime ?? now() - origin, 0, o?.detail),
+  measure(name, a, b) {
+    const o = isObj(a) ? a : { start: a, end: b }, from = at(o.start, 0), to = at(o.end, now() - origin);
+    return entry(name, "measure", from, o.duration ?? to - from, o.detail);
+  },
+  getEntries: () => [...marks],
+  getEntriesByType: (t) => marks.filter((e) => e.entryType === t),
+  getEntriesByName: (n) => marks.filter((e) => e.name === n),
+  clearMarks() {
+    marks.length = 0;
+  },
+  clearMeasures() {},
+  clearResourceTimings() {},
+  toJSON: () => ({ timeOrigin: origin }),
+}) });
+
+// date e numeri nelle lingue del mondo: si caricano la prima volta che servono
+let words;
+const intl = () => words || (words = load());
+defineProperty(G, "Intl", {
+  get() {
+    const value = intl().Intl;
+    defineProperty(G, "Intl", { value, writable: true, configurable: true });
+    return value;
+  },
+  set(value) {
+    defineProperty(G, "Intl", { value, writable: true, configurable: true });
+  },
+  configurable: true,
+});
+const numberOf = Number.prototype.valueOf, bigOf = BigInt.prototype.valueOf;
+def(Number.prototype, {
+  toLocaleString(l = undefined, o = undefined) {
+    return intl().number($call(numberOf, this), l, o);
+  },
+});
+def(BigInt.prototype, {
+  toLocaleString(l = undefined, o = undefined) {
+    return intl().number($call(bigOf, this), l, o);
+  },
+});
+def(Date.prototype, {
+  toLocaleString(l = undefined, o = undefined) {
+    return intl().date($call(timeOf, this), l, o, "dt");
+  },
+  toLocaleDateString(l = undefined, o = undefined) {
+    return intl().date($call(timeOf, this), l, o, "d");
+  },
+  toLocaleTimeString(l = undefined, o = undefined) {
+    return intl().date($call(timeOf, this), l, o, "t");
+  },
+});
+
+return { asyncFromSync, awaitDone: async (value) => ({ value: await value, done: true }), domError };
+})

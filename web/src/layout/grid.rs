@@ -568,5 +568,6 @@ impl<'a> Layout<'a> {
             out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y + ay * room, ax, ay });
         }
         out.h = high;
+        self.tracks.insert(n, [&xs, &ys].map(|v| v.iter().map(|t| t.1 - t.0).collect()));
     }
 }

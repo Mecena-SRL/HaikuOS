@@ -40,6 +40,13 @@ macro_rules! props {
                 })
             }
 
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(P::$id => $name,)*
+                    _ => "",
+                }
+            }
+
             pub fn inherited(self) -> bool {
                 match self {
                     $(P::$id => $inh,)*
@@ -338,6 +345,18 @@ pub fn global(v: &[Cv]) -> bool {
     matches!(keyword(v, &mut [0; 40]), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
 }
 
+/// La proprietà con questo nome, anche scritta con un prefisso o un altro nome.
+pub fn known(name: &str) -> Option<P> {
+    if name.starts_with("--") { None } else { P::by_name(&canonical(name)) }
+}
+/// Un nome che `style` conosce, anche se il disegno non lo usa.
+pub fn exists(name: &str) -> bool {
+    const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "user-select", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize", "caret-color", "accent-color",
+        "quotes", "orphans", "widows", "page-break-after", "page-break-before", "page-break-inside", "break-after", "break-before", "break-inside", "font-smoothing", "text-size-adjust", "color-scheme", "perspective", "transform-style",
+        "backface-visibility", "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "animation", "transition", "zoom", "border-image", "outline-offset", "caption-side"];
+    known(name).is_some() || !longhands(name).is_empty() || MORE.contains(&name.strip_prefix("-webkit-").unwrap_or(name))
+}
+
 /// Nome senza prefissi né alias, con i lati logici tradotti (testo da sinistra a destra).
 fn canonical(name: &str) -> String {
     let n = name.strip_prefix("-webkit-").unwrap_or(name);
@@ -373,7 +392,7 @@ fn canonical(name: &str) -> String {
 // --- Shorthand ------------------------------------------------------------------------------------
 
 /// Longhand di uno shorthand (vuoto = non è uno shorthand che conosciamo).
-fn longhands(n: &str) -> &'static [P] {
+pub fn longhands(n: &str) -> &'static [P] {
     use P::*;
     match n {
         "margin" => &[MarginTop, MarginRight, MarginBottom, MarginLeft],
@@ -466,7 +485,7 @@ fn four(w: &[&[Cv]]) -> Option<Vec<Vec<Cv>>> {
 }
 
 /// Apre uno shorthand (senza `var()`): coppie longhand e valore; `None` = non valido.
-pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
+pub fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
     let ids = longhands(name);
     if global(v) {
         return Some(ids.iter().map(|&p| (p, v.to_vec())).collect());

@@ -273,6 +273,16 @@ impl FontSet {
         FontSet { rules: Rc::new(rules), faces: RefCell::default() }
     }
 
+    /// Le stesse regole di prima tengono i caratteri che hanno già.
+    pub fn renew(&self, rules: Vec<Rule>) -> FontSet {
+        for r in &rules {
+            if let Some(o) = self.rules.iter().find(|o| o.src == r.src && o.family == r.family) {
+                *r.state.borrow_mut() = o.state.borrow().clone();
+            }
+        }
+        FontSet::new(rules)
+    }
+
     /// Aggiunge un carattere già aperto (come `document.fonts.add`).
     pub fn add(&mut self, r: Rule, f: Font) {
         *r.state.borrow_mut() = State::Ready(Rc::new(f));

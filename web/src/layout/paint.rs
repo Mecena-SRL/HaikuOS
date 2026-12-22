@@ -341,7 +341,7 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let shows = |n: &NodeId| l.i.styles.get(*n).is_some_and(|s| !s.background_color.is_transparent() || !s.bg.image.is_empty());
     let canvas = html.filter(shows).or_else(|| doc.find("body").filter(shows));
     let (vw, vh) = l.i.viewport;
-    let mut p = Painter { l, page: Page { height: root.h, ..Page::default() }, order, canvas, fills: Vec::new(), blends: false };
+    let mut p = Painter { l, page: Page { height: root.h, tracks: core::mem::take(&mut l.tracks), ..Page::default() }, order, canvas, fills: Vec::new(), blends: false };
     let mut cx = Ctx::default();
     let env = Env { link: 0, cb: (0.0, root.h.max(vh)), scroller: PAGE, fill: 0, item: false, top: true };
     for k in &root.kids {
@@ -801,18 +801,19 @@ impl<'a> Painter<'_, 'a> {
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
-                    tick(c, kind == "radio", e.attr("checked").is_some(), out);
+                    tick(c, kind == "radio", self.l.i.doc.checked(n), out);
                 }
             }
             ("input", "range") if !s.no_appearance => {
                 let (lo, hi) = (num("min", 0.0), num("max", 100.0));
-                let k = ((num("value", (lo + hi) / 2.0) - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
+                let v = self.l.i.doc.value(n).parse().unwrap_or(lo);
+                let k = ((v - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
                 let (y, x) = (c.y + c.h / 2.0, c.x + 8.0 + (c.w - 16.0).max(0.0) * k);
                 out.push(fill(Rect::new(c.x, y - 2.0, c.w, 4.0), even(2.0), PALE));
                 out.push(fill(Rect::new(c.x, y - 2.0, x - c.x, 4.0), even(2.0), BLUE));
                 out.push(fill(Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), even(8.0), BLUE));
             }
-            ("input", "color") => out.push(fill(c, even(2.0), parse_color(&parse_values(e.attr("value").unwrap_or("#000")), Color::BLACK).unwrap_or(Color::BLACK))),
+            ("input", "color") => out.push(fill(c, even(2.0), parse_color(&parse_values(&self.l.i.doc.value(n)), Color::BLACK).unwrap_or(Color::BLACK))),
             ("input", "submit" | "button" | "reset") => {
                 let t = e.attr("value").unwrap_or(match kind.as_str() { "submit" => "Invia", "reset" => "Reset", _ => "" });
                 let w = self.l.measure_in(t, s);
@@ -850,7 +851,7 @@ impl<'a> Painter<'_, 'a> {
     /// Campo di testo: valore, o indicazione se è vuoto.
     fn field(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, kind: &str, c: Rect, out: &mut Vec<Item>) {
         let area = e.name == "textarea";
-        let value = if area { self.l.i.doc.text_content(n) } else { date(kind, e.attr("value").unwrap_or("")) };
+        let value = if area { self.l.i.doc.value(n).into_owned() } else { date(kind, &self.l.i.doc.value(n)) };
         let (text, st, color) = if !value.is_empty() {
             (if kind == "password" { "•".repeat(value.chars().count()) } else { value }, s, s.color)
         } else {
@@ -902,7 +903,7 @@ impl<'a> Painter<'_, 'a> {
     fn select(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, c: Rect, out: &mut Vec<Item>) {
         let doc = self.l.i.doc;
         let opts = self.l.options(n);
-        let on = |o: NodeId| doc.element(o).is_some_and(|e| e.attr("selected").is_some());
+        let chosen = doc.chosen(n);
         let (a, d) = self.l.metrics(s);
         let at = out.len();
         let clip = Item::Clip { rect: Some((c, SHARP)) };
@@ -913,7 +914,7 @@ impl<'a> Painter<'_, 'a> {
                 if y > c.bottom() {
                     break;
                 }
-                if on(o) {
+                if chosen.contains(&o) {
                     out.push(Item::Rect { rect: Rect::new(c.x, y, c.w, lh), color: Color::rgb(0xcf, 0xe0, 0xfc) });
                 }
                 self.label(n, s, doc.text_content(o).trim().into(), c.x + 2.0, y + (lh - 1.0 - a - d) / 2.0, s.color, out);
@@ -921,8 +922,7 @@ impl<'a> Painter<'_, 'a> {
             group(out, at, &clip, &Item::Clip { rect: None });
             return;
         }
-        let pick = opts.iter().copied().rfind(|&o| on(o)).or(opts.first().copied());
-        let text = pick.map(|o| doc.text_content(o)).unwrap_or_default();
+        let text = chosen.first().map(|o| doc.element(*o).and_then(|e| e.attr("label")).map_or_else(|| doc.text_content(*o), String::from)).unwrap_or_default();
         let y = c.y + self.l.mid(c.h, s);
         self.label(n, s, text.trim().into(), c.x + if s.no_appearance { 0.0 } else { 4.0 }, y, s.color, out);
         group(out, at, &clip, &Item::Clip { rect: None });

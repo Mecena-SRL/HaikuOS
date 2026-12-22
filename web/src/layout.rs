@@ -444,6 +444,8 @@ pub struct Page {
     pub background: Color,
     /// Ancore della pagina: id (o `name` dei link) e posizione verticale.
     pub anchors: Vec<(String, f32)>,
+    /// Misure di colonne e righe di ogni griglia.
+    pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
 }
 
 impl Page {
@@ -554,6 +556,18 @@ impl Page {
     pub fn hit(&self, x: f32, y: f32, v: &View) -> Option<&Hit> {
         let pts = self.points(x, y, v);
         self.hits.iter().rev().find(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y)))
+    }
+
+    /// Tutti gli elementi sotto il punto, dal più in alto.
+    pub fn all_at(&self, x: f32, y: f32, v: &View) -> Vec<NodeId> {
+        let pts = self.points(x, y, v);
+        let mut out = Vec::new();
+        for h in self.hits.iter().rev().filter(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y))) {
+            if !out.contains(&h.node) {
+                out.push(h.node);
+            }
+        }
+        out
     }
 
     /// Riquadro che scorre più interno sotto il punto che può ancora muoversi di `(dx, dy)`.

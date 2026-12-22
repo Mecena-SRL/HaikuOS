@@ -1,6 +1,7 @@
 //! Valori CSS: colori (CSS Color 4: nomi, esadecimali, rgb/hsl), lunghezze con `calc()` lineare.
 
 use super::syntax::{Cv, Tok};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -342,7 +343,80 @@ pub fn keyword<'a>(v: &[Cv], buf: &'a mut [u8; 40]) -> &'a str {
     core::str::from_utf8(b).unwrap_or("")
 }
 
+/// Un valore riscritto come testo nella forma degli altri browser: colori `rgb(…)`, zeri con `px`, virgole seguite
+/// da uno spazio. `name` è la proprietà.
+pub fn text(v: &[Cv], name: &str) -> String {
+    let long = ["width", "height", "top", "left", "right", "bottom", "margin", "padding", "radius", "gap", "inset", "spacing", "indent", "size", "offset"].iter().any(|k| name.contains(k)) && name != "line-height";
+    let mut out = String::new();
+    put(v, long && !name.starts_with("--"), name.starts_with("--"), &mut out);
+    out
+}
+fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
+    for (i, c) in v.iter().enumerate() {
+        if let Cv::Tok(Tok::Hash(..)) | Cv::Func(..) = c {
+            let plain = match c {
+                Cv::Func(f, _) => matches!(f.as_str(), "rgb" | "rgba" | "hsl" | "hsla"),
+                _ => true,
+            };
+            if let Some(k) = parse_color(core::slice::from_ref(c), Color::BLACK).filter(|_| plain && !raw) {
+                *out += &color_text(k);
+                continue;
+            }
+        }
+        match c {
+            Cv::Tok(t) => match t {
+                Tok::Ident(s) => *out += s,
+                Tok::Hash(s, _) => *out += &format!("#{s}"),
+                Tok::AtKeyword(s) => *out += &format!("@{s}"),
+                Tok::Function(s) => *out += &format!("{s}("),
+                Tok::Str(s) => *out += &format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+                Tok::Url(s) => *out += &format!("url(\"{s}\")"),
+                Tok::Number(n, _) => *out += &if *n == 0.0 && len { "0px".into() } else { format!("{n}") },
+                Tok::Percentage(n) => *out += &format!("{n}%"),
+                Tok::Dimension(n, u) => *out += &format!("{n}{}", u.to_ascii_lowercase()),
+                Tok::Comma => *out += if raw || matches!(v.get(i + 1), Some(Cv::Tok(Tok::Ws)) | None) { "," } else { ", " },
+                Tok::Ws => out.push(' '),
+                Tok::Colon => out.push(':'),
+                Tok::Semicolon => out.push(';'),
+                Tok::Delim(c) => out.push(*c),
+                Tok::Cdo => *out += "<!--",
+                Tok::Cdc => *out += "-->",
+                _ => {}
+            },
+            Cv::Func(f, a) => {
+                // i nomi si leggono minuscoli: questi hanno una maiuscola in fondo
+                match f.as_bytes() {
+                    [head @ .., b'x' | b'y' | b'z'] if matches!(head, b"translate" | b"scale" | b"rotate" | b"skew") => {
+                        *out += &f[..f.len() - 1];
+                        out.push(f.as_bytes()[f.len() - 1].to_ascii_uppercase() as char);
+                    }
+                    _ => *out += f,
+                }
+                out.push('(');
+                put(a, f.starts_with("translate"), raw, out);
+                out.push(')');
+            }
+            Cv::Block(o, a) => {
+                out.push(*o);
+                put(a, false, raw, out);
+                out.push(match o { '(' => ')', '[' => ']', _ => '}' });
+            }
+        }
+    }
+}
+
 // --- Colori --------------------------------------------------------------------------------------
+
+/// Un colore come lo scrivono gli altri browser: l'opacità ha due cifre, o tre se due non bastano a ritrovarla.
+pub fn color_text(c: Color) -> String {
+    if c.a == 255 {
+        return format!("rgb({}, {}, {})", c.r, c.g, c.b);
+    }
+    let a = c.a as f32 / 255.0;
+    let two = crate::math::round(a * 100.0) / 100.0;
+    let a = if crate::math::round(two * 255.0) as u8 == c.a { two } else { crate::math::round(a * 1000.0) / 1000.0 };
+    format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
+}
 
 pub fn parse_color(v: &[Cv], current: Color) -> Option<Color> {
     match single(v)? {

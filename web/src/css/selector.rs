@@ -32,6 +32,7 @@ pub enum Simple {
     Class(String),
     Attr { name: String, op: AttrOp, value: String, ci: bool },
     Root,
+    Scope,
     Empty,
     FirstChild,
     LastChild,
@@ -342,7 +343,8 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
 /// `None` = sconosciuta: la regola intera non vale (come vuole la specifica).
 fn pseudo_class(p: &str) -> Option<Simple> {
     Some(match p {
-        "root" | "scope" => Simple::Root,
+        "root" => Simple::Root,
+        "scope" => Simple::Scope,
         "empty" => Simple::Empty,
         "first-child" => Simple::FirstChild,
         "last-child" => Simple::LastChild,
@@ -518,6 +520,8 @@ pub struct MatchState {
     pub active: Option<NodeId>,
     /// Elemento indicato dal frammento dell'indirizzo (`:target`).
     pub target: Option<NodeId>,
+    /// Da dove parte la ricerca di uno script (`:scope`); nei fogli è la radice.
+    pub scope: Option<NodeId>,
 }
 
 /// Posizione fra i fratelli elemento: indice da 1, quanti sono, fratello precedente (0 = nessuno).
@@ -741,7 +745,8 @@ impl<'a> Matcher<'a> {
                     AttrOp::Substring => !value.is_empty() && v.contains(value),
                 }
             }
-            Simple::Root => self.doc.parent(node).map_or(false, |p| matches!(self.doc.node(p).data, NodeData::Document)),
+            Simple::Scope if self.state.scope.is_some() => self.state.scope == Some(node),
+            Simple::Root | Simple::Scope => self.doc.parent(node).map_or(false, |p| matches!(self.doc.node(p).data, NodeData::Document)),
             Simple::Empty => self.doc.children(node).iter().all(|&k| match &self.doc.node(k).data {
                 NodeData::Comment(_) => true,
                 NodeData::Text(t) => t.is_empty(),
@@ -800,43 +805,36 @@ impl<'a> Matcher<'a> {
                 State::Active => self.state.active == Some(node),
                 State::Visited => false,
                 State::Target => self.state.target == Some(node),
-                State::Checked => e.attr("checked").is_some() || e.attr("selected").is_some(),
+                State::Checked => match e.name.as_str() {
+                    "option" => self.doc.selected(node),
+                    "input" => matches!(crate::field::kind(e), "checkbox" | "radio") && self.doc.checked(node),
+                    _ => false,
+                },
                 State::Disabled | State::Enabled => {
                     let form = matches!(e.name.as_str(), "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
-                    form && self.disabled(node) == (*st == State::Disabled)
+                    form && self.doc.disabled(node) == (*st == State::Disabled)
                 }
-                State::PlaceholderShown => e.attr("placeholder").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty(),
+                State::PlaceholderShown => e.attr("placeholder").is_some() && self.doc.value(node).is_empty(),
                 State::Required => e.attr("required").is_some(),
                 State::Optional => matches!(e.name.as_str(), "input" | "select" | "textarea") && e.attr("required").is_none(),
                 State::Valid | State::Invalid => {
-                    let field = matches!(e.name.as_str(), "input" | "select" | "textarea");
-                    let bad = e.attr("required").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty();
-                    field && bad == (*st == State::Invalid)
+                    let bad = match e.name.as_str() {
+                        "input" | "select" | "textarea" | "button" => self.doc.problem(node) != 0,
+                        "form" | "fieldset" => self.doc.walk(node).any(|n| self.doc.problem(n) != 0),
+                        _ => return false,
+                    };
+                    bad == (*st == State::Invalid)
                 }
                 State::ReadOnly | State::ReadWrite => {
                     let rw = matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none() && e.attr("disabled").is_none();
                     (rw || e.attr("contenteditable").is_some()) == (*st == State::ReadWrite)
                 }
                 State::Open => e.attr("open").is_some(),
-                State::PopoverOpen => e.attr("data-hk-open").is_some(),
-                State::Modal => e.attr("data-hk-modal").is_some(),
+                State::PopoverOpen => self.doc.top.contains(&(node, false)),
+                State::Modal => self.doc.top.contains(&(node, true)),
             },
             Simple::Never => false,
         }
-    }
-}
-
-impl Matcher<'_> {
-    /// Disattivato, anche da un `<fieldset disabled>` che lo contiene.
-    fn disabled(&self, node: NodeId) -> bool {
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if self.doc.element(n).is_some_and(|e| e.attr("disabled").is_some() && (n == node || e.name == "fieldset")) {
-                return true;
-            }
-            cur = self.doc.parent(n);
-        }
-        false
     }
 }
 

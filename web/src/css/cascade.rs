@@ -319,11 +319,13 @@ pub struct Styles {
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
     pub plain: ComputedStyle,
+    /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
+    pub made: Vec<(NodeId, NodeId, bool)>,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial() }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new() }
     }
 }
 
@@ -836,6 +838,24 @@ impl StyleEngine {
         st
     }
 
+    /// Lo stile di un elemento che `compute` ha saltato perché sta dentro un `display: none`.
+    pub fn hidden(&self, doc: &Document, state: &MatchState, st: &Styles, n: NodeId) -> Option<Rc<ComputedStyle>> {
+        let sib = sibling_index(doc);
+        let m = Matcher { doc, state, sib: &sib };
+        let mut line: Vec<NodeId> = core::iter::successors(Some(n), |n| doc.parent(*n)).filter(|n| *n != Document::ROOT).collect();
+        let root_font = line.last().and_then(|r| st.get(*r)).map_or(16.0, |s| s.font_size);
+        let (mut cache, mut anc, mut up) = (BTreeMap::new(), 0, self.init.clone());
+        while let Some(n) = line.pop() {
+            let e = doc.element(n)?;
+            up = match st.styles.get(n) {
+                Some(Some(s)) => s.clone(),
+                _ => self.element(&m, st, &mut cache, n, e, anc, "", &up, root_font, false).0,
+            };
+            anc |= own_tokens(e);
+        }
+        Some(up)
+    }
+
     /// Stile di un elemento: regole, attributi di presentazione, `style`. Dice anche se è nuovo.
     #[allow(clippy::too_many_arguments)]
     fn element(&self, m: &Matcher, st: &Styles, cache: &mut BTreeMap<u64, Vec<Shared>>, n: NodeId, e: &Element, anc: u128, quirk: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<ComputedStyle>, bool) {
@@ -1106,6 +1126,7 @@ fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style
     }
     st.styles.resize(doc.nodes.len(), None);
     st.styles[node] = Some(style);
+    st.made.push((node, n, kind == "after"));
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
