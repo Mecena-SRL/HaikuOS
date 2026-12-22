@@ -152,7 +152,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             disk_icon(c, ic, false, false);
             let tx = ic.x + ic.w + m.pad / 2;
             text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.name, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
-            let sub = format!("{} · {}", human(d.bytes), if d.failed { "guasto" } else { "sano" });
+            let sub = format!("{} · {}", human(d.bytes), if d.leaving { "sta uscendo" } else if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
             text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
         }
     }
@@ -166,7 +166,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         text(c, h.x, y, m.big, "Pool Kintsugi", h.w / 2, INK);
         let dot = Rect::new(h.x, y + m.big + m.pad / 2, m.font, m.font);
         c.rect_rounded(dot, m.font / 2, health_color(hl));
-        let line = format!("{} · {} {} su {} · {} grezzi", health_name(hl), p.working(), if p.working() == 1 { "disco" } else { "dischi" }, p.devs.len(), human(p.raw()));
+        let line = format!("{} · {} {} su {} · {} grezzi", health_name(hl), p.working(), if p.working() == 1 { "disco" } else { "dischi" }, p.members().count(), human(p.raw()));
         text(c, dot.x + dot.w + m.pad / 2, y + m.big + m.pad / 2, m.font, &line, h.w - m.font - m.pad, INK);
     }
     // Volumi.
@@ -557,7 +557,7 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.ok.y - m.small - m.pad / 2, m.small, "Le operazioni partono nell'ordine mostrato.", dl.body.w, MUTED);
             ("Applicare le operazioni?", "Applica")
         }
-        Dialog::AddDisk { choices, pick, replace } => {
+        Dialog::AddDisk { choices, pick, replace, .. } => {
             label(c, dl.kind, "Partizione");
             button(c, dl.kind, choices.get(*pick).map(|x| x.2.as_str()).unwrap_or("—"), m.font, INK, BG);
             text(c, dl.body.x, dl.format.y, m.small, "Entra nel pool di sistema a caldo: lo spazio cresce subito.", dl.body.w, INK);
@@ -575,7 +575,7 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);
-            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "I suoi dati passano prima sugli altri dischi; può volerci un po'.", dl.body.w, MUTED);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, if app.pool.devs.get(*n).is_some_and(|d| d.failed) { "I suoi dati si ricostruiscono prima sugli altri; può volerci un po'." } else { "I suoi dati passano prima sugli altri dischi; può volerci un po'." }, dl.body.w, MUTED);
             ("Togli dal pool", "Togli")
         }
         Dialog::ConfirmInit => {

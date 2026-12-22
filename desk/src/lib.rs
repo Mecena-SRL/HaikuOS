@@ -16,6 +16,7 @@ pub mod input;
 pub mod keyboard;
 pub mod lang;
 pub mod linux;
+pub mod vie;
 pub mod vt;
 pub mod net;
 pub mod officina;

@@ -156,11 +156,27 @@ pub fn at_risk(volumes: &[(String, Protection)]) -> Vec<&str> {
 }
 
 /// Un disco del pool.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolDev {
     pub name: String,
     pub bytes: u64,
     pub failed: bool,
+    /// Di scorta: vuoto, entra da solo al posto di un disco rotto.
+    pub spare: bool,
+    /// Appena entrato (o tornato): i suoi blocchi si stanno ricostruendo.
+    pub rebuilding: bool,
+    /// Sta uscendo dal pool: i suoi dati passano sugli altri.
+    pub leaving: bool,
+}
+
+/// Lavoro sul pool in corso in sottofondo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    /// Ricostruzione di un disco (altrimenti verifica).
+    pub rebuild: bool,
+    /// Un disco sta uscendo dal pool.
+    pub leaving: bool,
+    pub percent: u8,
 }
 
 /// Un volume del pool con la sua protezione.
@@ -182,13 +198,17 @@ pub enum PoolReq {
     /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
     /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
     AddDisk { disk: usize, guid: Guid },
+    /// Come `AddDisk`, ma di scorta: non dà spazio, sostituisce da solo un disco rotto.
+    AddSpare { disk: usize, guid: Guid },
     /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
     ReplaceDisk { n: usize, disk: usize, guid: Guid },
     /// Cambia la protezione di un volume esistente, dati già scritti compresi.
     Protect { name: String, protection: Protection },
-    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
-    /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.
+    /// Ripensamento: il disco che sta uscendo resta nel pool.
+    KeepDisk,
+    /// Verifica (scrub) e TRIM del pool. Va avanti in sottofondo (`PoolInfo::work`).
     Check,
 }
 
@@ -197,18 +217,35 @@ pub enum PoolReq {
 pub struct PoolInfo {
     pub devs: Vec<PoolDev>,
     pub vols: Vec<PoolVol>,
+    pub work: Option<Work>,
 }
 
 impl PoolInfo {
+    /// Dischi con dati: le scorte non contano finché non entrano.
+    pub fn members(&self) -> impl Iterator<Item = &PoolDev> {
+        self.devs.iter().filter(|d| !d.spare)
+    }
     pub fn working(&self) -> usize {
-        self.devs.iter().filter(|d| !d.failed).count()
+        self.members().filter(|d| !d.failed).count()
     }
     pub fn failed(&self) -> usize {
-        self.devs.len() - self.working()
+        self.members().filter(|d| d.failed).count()
     }
-    /// Spazio grezzo dei dischi sani.
+    /// Un disco non ha ancora tutti i suoi blocchi: la protezione non è piena.
+    pub fn rebuilding(&self) -> bool {
+        self.members().any(|d| d.rebuilding)
+    }
+    /// Scorte pronte.
+    pub fn spares(&self) -> usize {
+        self.devs.iter().filter(|d| d.spare && !d.failed).count()
+    }
+    /// Un disco sta uscendo dal pool.
+    pub fn leaving(&self) -> bool {
+        self.members().any(|d| d.leaving)
+    }
+    /// Spazio grezzo dei dischi sani, senza quello che sta uscendo.
     pub fn raw(&self) -> u64 {
-        self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).sum()
+        self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).sum()
     }
     pub fn health(&self) -> Health {
         let p: Vec<Protection> = self.vols.iter().map(|v| v.protection).collect();
@@ -216,7 +253,7 @@ impl PoolInfo {
     }
     /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
     pub fn usable(&self, p: Protection) -> u64 {
-        let v: Vec<u64> = self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).collect();
+        let v: Vec<u64> = self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).collect();
         p.usable(&v)
     }
     pub fn at_risk(&self) -> Vec<&str> {
@@ -333,8 +370,8 @@ mod tests {
 
     #[test]
     fn pool_info_e_nuovo_volume() {
-        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false }] };
+        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed, ..Default::default() };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false }], work: None };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);

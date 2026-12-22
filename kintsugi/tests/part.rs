@@ -104,12 +104,22 @@ fn slot_follows_the_superblock_not_the_mount_order() {
     p.sync().unwrap();
     drop(p);
     for (i, d) in disks.iter().enumerate() {
-        assert_eq!(part::slot(&mut Shared(d.clone())), Some(i));
+        assert_eq!(part::slot(&mut Shared(d.clone())).unwrap().0, i);
     }
     // Montaggio in ordine inverso: i posti restano quelli dei superblocchi.
     let p = Pool::mount(disks.iter().rev().map(|d| Some(Box::new(Shared(d.clone())) as Box<dyn BlockDevice>)).collect(), b"s").unwrap();
     let devs = p.devices();
     assert_eq!(devs.len(), 3);
     assert_eq!(devs.iter().map(|d| d.2).collect::<Vec<_>>(), vec![false, true, false]);
+    // Il GUID dice chi c'è ancora: quello tolto ha solo una vecchia etichetta, anche col posto riusato.
+    let known = |p: &Pool, d: &Rc<RefCell<MemDev>>| {
+        let (i, g) = part::slot(&mut Shared(d.clone())).unwrap();
+        p.device_guid(i) == Some(g)
+    };
+    assert_eq!(disks.iter().map(|d| known(&p, d)).collect::<Vec<_>>(), vec![true, false, true]);
+    let mut p = p;
+    let new = Rc::new(RefCell::new(MemDev::new(16_384)));
+    assert_eq!(p.add_device(Box::new(Shared(new.clone()))).unwrap(), 1);
+    assert!(known(&p, &new) && !known(&p, &disks[1]));
     assert_eq!(part::slot(&mut MemDev::new(16_384)), None);
 }
