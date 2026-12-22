@@ -387,7 +387,7 @@ fn svg_prende_colore_e_fill_dal_foglio() {
     let mut c = Client::new(Site);
     go(&mut b, &mut c, "tinta.test");
     let page = b.tab().page.as_ref().unwrap();
-    let px: Vec<u32> = page.items.iter().filter_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2, &comune::Squares, 0.0)[3]), _ => None }).collect();
+    let px: Vec<u32> = page.items.iter().filter_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2, 0.0)[3]), _ => None }).collect();
     assert_eq!(px, [0xffff0000, 0xff0000ff]);
 }
 
@@ -398,7 +398,7 @@ fn icone_prese_da_un_altro_file() {
     go(&mut b, &mut c, "fogli.test");
     let page = b.tab().page.as_ref().unwrap();
     let svg = page.items.iter().find_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.clone()), _ => None }).expect("icona");
-    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20, &comune::Squares, 0.0);
+    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20, 0.0);
     // Il colore viene da dove sta il `<use>`, la classe dal suo foglio.
     assert_eq!((px[10 * 20 + 5], px[10 * 20 + 15], px[5]), (0xffff0000, 0xff00ff00, 0));
 }

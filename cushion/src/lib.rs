@@ -14,6 +14,7 @@ pub mod mem;
 pub mod net;
 mod sys;
 mod win;
+pub use win::known_dll;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};

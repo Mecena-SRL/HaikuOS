@@ -65,6 +65,11 @@ fn is_system(dll: &str) -> bool {
     dll.starts_with("api-ms-win-") || S.iter().any(|s| dll.starts_with(s))
 }
 
+/// Vero se un programma può contare su `dll` (minuscolo): c'è già, o al suo posto ce n'è una nostra.
+pub fn known_dll(dll: &str) -> bool {
+    is_crt(dll) || is_system(dll)
+}
+
 /// `C:\X\Foo` → `foo.dll`.
 fn dll_name(s: &str) -> String {
     let n = s.rsplit(['\\', '/']).next().unwrap_or(s).to_lowercase();
@@ -293,7 +298,9 @@ impl Session {
         // PEB, parametri, riga di comando e ambiente.
         win.env = env.iter().filter_map(|e| core::str::from_utf8(e).ok()?.split_once('=')).map(|(k, v)| (k.into(), if v.starts_with('/') && k != "PATH" { to_win(v) } else { v.into() })).collect();
         let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
-        win.env.extend([("USERPROFILE".into(), home), ("TEMP".into(), "C:\\tmp".into()), ("TMP".into(), "C:\\tmp".into())]);
+        let (roaming, local) = (format!("{home}\\AppData\\Roaming"), format!("{home}\\AppData\\Local"));
+        let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", "AMD64"), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
+        win.env.extend(mie.map(|(k, v)| (k.into(), v.into())));
         if let Some(a) = args.first_mut() {
             *a = win.exe.clone().into_bytes();
         }

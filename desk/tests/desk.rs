@@ -3091,7 +3091,12 @@ fn l_indice_entra_fino_in_fondo() {
     render(&mut d);
     assert!(d.tick(1100));
     render(&mut d);
-    assert!(!d.tick(1500));
+    // Arrivato si ferma: ancora un paio di fotogrammi per l'ultimo cambiamento, poi niente.
+    for t in 1500..1503 {
+        d.tick(t);
+        render(&mut d);
+    }
+    assert!(!d.tick(1503));
 }
 
 #[test]

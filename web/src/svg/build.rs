@@ -8,7 +8,7 @@ use crate::css::selector::MatchState;
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::image::{ImageCache, Pic};
-use crate::layout::{face, resolve, AnimSpec, ApproxMeasure, Input};
+use crate::layout::{resolve, AnimSpec, Input, TextMeasure};
 use crate::math::{atan2, cos, sin, sqrt};
 use crate::raster::{invert, mul, put, Gradient, Kind, ID, M};
 use alloc::boxed::Box;
@@ -100,21 +100,22 @@ impl Sprite {
 }
 
 impl Svg {
-    /// Disegno di un file. Gli stili sono solo i suoi, le immagini solo quelle scritte dentro.
-    pub fn load(data: &[u8]) -> Option<Svg> {
+    /// Disegno di un file. Gli stili sono solo i suoi, le immagini solo quelle scritte dentro; i
+    /// caratteri sono quelli di sistema.
+    pub fn load(data: &[u8], measure: &dyn TextMeasure) -> Option<Svg> {
         let Sprite { doc, styles, .. } = Sprite::load(data)?;
         let root = doc.find_all_in(Document::ROOT, "svg").first().copied()?;
         let mut images = ImageCache::default();
         for n in doc.find_all_in(root, "image") {
             let href = doc.element(n).and_then(|e| e.attr("href").or_else(|| e.attr("xlink:href"))).unwrap_or("");
-            if let Some(p) = crate::url::data(href).and_then(|d| Pic::load(&d.1)) {
+            if let Some(p) = crate::url::data(href).and_then(|d| Pic::load(&d.1, measure)) {
                 images.insert(href.into(), p);
             }
         }
         let s = styles.get(root)?;
         let side = |v: Size| match v { Size::Lp(l) if l.pct == 0.0 && l.px > 0.0 => Some(l.px), _ => None };
         let size = (side(s.width), side(s.height));
-        let i = Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: Some(&images), viewport: (300.0, 150.0) };
+        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0) };
         let mut out = inline(i, root, size.0.unwrap_or(300.0), size.1.unwrap_or(150.0));
         if doc.element(root).and_then(View::of).is_none() {
             // Senza `viewBox` il disegno si stira col suo riquadro.
@@ -331,7 +332,7 @@ impl<'a> Build<'a> {
     fn graft(&mut self, e: &Element, s: &ComputedStyle, side: (Option<f32>, Option<f32>), cx: &Cx, out: &mut Vec<Node>) {
         let Some((file, id)) = e.attr("href").or_else(|| e.attr("xlink:href")).and_then(|h| h.split_once('#')) else { return };
         let file = resolve(self.i.base, file);
-        let Some((_, f)) = self.i.images.and_then(|c| c.sprites.iter().find(|s| s.0 == file)) else { return };
+        let Some((_, f)) = self.i.images.sprites.iter().find(|s| s.0 == file) else { return };
         let Some(&t) = f.styles.ids.get(id) else { return };
         let copy = f.engine.graft(&f.doc, &f.styles, t, &Rc::new(s.clone()));
         let mut b = Build { left: self.left, ..Build::new(Input { doc: &f.doc, styles: &f.styles, ..self.i }) };
@@ -549,7 +550,7 @@ impl<'a> Build<'a> {
 
     fn image(&mut self, e: &Element, s: &ComputedStyle, at: [f32; 2], size: (Option<f32>, Option<f32>), cx: &Cx<'a>, out: &mut Vec<Node>) {
         let Some(href) = e.attr("href").or_else(|| e.attr("xlink:href")).filter(|_| !s.visibility_hidden) else { return };
-        let Some((_, pic)) = self.i.images.and_then(|c| c.find(&resolve(self.i.base, href))) else { return };
+        let Some((_, pic)) = self.i.images.find(&resolve(self.i.base, href)) else { return };
         let nat = pic.natural(300.0, 150.0);
         let (w, h) = match size {
             (Some(w), Some(h)) => (w, h),
@@ -688,8 +689,7 @@ impl<'a> Build<'a> {
                 (x, w) = (v, 0.0);
             }
             y = r.y.first().copied().unwrap_or(y) + r.dy.first().copied().unwrap_or(0.0);
-            let web = self.i.images.and_then(|c| c.fonts.get((r.face.web as usize).wrapping_sub(1))).map(|f| f.data.as_slice());
-            w += r.text.chars().map(|c| self.i.measure.advance(c, r.face, web) * r.size + r.gap.0).sum::<f32>();
+            w += r.face.width(&r.text, r.size, r.gap);
             let far = r.x.iter().fold(x + w, |a, v| a.max(v + r.size));
             b = [b[0].min(x - w * anchor), b[1].min(y - r.size * 0.95), b[2].max(far - w * anchor), b[3].max(y + r.size * 0.25)];
         }
@@ -729,7 +729,6 @@ impl<'a> Build<'a> {
                     if text.is_empty() {
                         continue;
                     }
-                    let fonts = self.i.images.map_or(&[][..], |c| &c.fonts);
                     // Le posizioni che avanzano valgono per le lettere dopo.
                     let n = text.chars().count();
                     let [x, y, dx, dy, turn] = st.at.each_mut().map(|v| {
@@ -737,7 +736,7 @@ impl<'a> Build<'a> {
                         core::mem::replace(v, rest)
                     });
                     let run = Run {
-                        text, x, y, dx, dy, turn, face: face(s, fonts), size: s.font_size, gap: (s.letter_spacing, s.word_spacing),
+                        text, x, y, dx, dy, turn, face: self.i.face(s), size: s.font_size, gap: (s.letter_spacing, s.word_spacing),
                         anchor: s.ink.anchor, base: s.svg.baseline, ink: white(false), under: s.underline, along: along.cloned(),
                     };
                     out.push((run, s));

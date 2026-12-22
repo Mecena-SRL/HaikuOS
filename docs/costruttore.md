@@ -203,10 +203,11 @@ il pannello del Filo, la mappa.
 **Officina è un'app a sé** (Ivan 21/12, card «App a sé: Officina»; `AppKind::Officina`, stesso cuore del
 Gestionale con `officina = true`). A sinistra le schermate e gli elementi da posare (☰ Officina: Nuova schermata,
 Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
-valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
-recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).
+valori della prima riga, un foglio di carta coi campi del sistema; a destra la domanda con due tasti, il dietro
+(tabelle dedotte, coi tipi) e il Filo, il più recente in cima. I due posti laterali si chiudono dal titolo (F9,
+Ctrl+Alt+I) e sotto i 560 punti si aprono sopra la schermata (`haiku_testo::Posti`, 22/12/2026). Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).
 
-Secondo giro: un clic sceglie un elemento della schermata (bordo blu), le frecce lo spostano, trascinarlo
+Secondo giro: un clic sceglie un elemento della schermata (velo e filo di luce), le frecce lo spostano, trascinarlo
 su un altro gli prende il posto, Canc lo toglie dal davanti (il dato resta nella tabella, il Filo lo annota). ☰
 «Annota nel Filo…» scrive una nota tua (in blu). Riaprendo, Officina torna alla schermata nominata per ultima nel
 Filo: dove eri rimasto.

@@ -3,21 +3,13 @@
 //! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
+use haiku_browser::faces::{COMIC, MONO, SCRIPT, SERIF, TYPEWRITER};
 use haiku_gui::ttf::Font;
 
 static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
 static INTER_SEMI: &[u8] = include_bytes!("../../fonts/Inter/Inter-SemiBold-Latin.ttf");
 /// Inter leggerissimo (200), solo cifre e due punti: l'ora in grande.
 static CIFRE: &[u8] = include_bytes!("../../fonts/Inter/Inter-ExtraLight-Cifre.ttf");
-static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
-static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
-static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
-static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
-static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
-
-/// Gli stessi caratteri per le pagine web. Inter è più largo dei caratteri per cui i siti sono
-/// disegnati: qui le lettere stanno appena più vicine.
-pub static PAGES: haiku_browser::faces::Faces = haiku_browser::faces::Faces { sans: INTER, semi: INTER_SEMI, serif: TITLE, mono: MONO, extra: &[], track: -0.018 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
@@ -76,7 +68,7 @@ impl Fonts {
         Fonts {
             ui: Font::parse(INTER).or_else(haiku_gui::fonts_test::ui_font),
             semi: Font::parse(INTER_SEMI),
-            title: Font::parse(TITLE),
+            title: Font::parse(SERIF),
             mono: Font::parse(MONO),
             typewriter: Font::parse(TYPEWRITER),
             comic: Font::parse(COMIC),

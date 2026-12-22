@@ -8,6 +8,7 @@ use crate::celle::{Celle, CH, CW};
 use crate::config::{Bar, Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
+use crate::impronte::{trita, Impronte};
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods};
 use crate::player::{self, Tasto};
@@ -389,10 +390,11 @@ fn single(k: AppKind) -> bool {
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
 
-/// Copia dei pixel del dispositivo in `r` (ritagliato allo schermo disegnabile).
+/// Copia dei pixel del dispositivo in `r` (ritagliato allo schermo disegnabile); niente mentre si contano
+/// le impronte.
 fn grab(p: &Painter, r: Rect) -> (Rect, Vec<u32>) {
-    let r = r.intersect(&p.clip_dev());
-    let mut v = Vec::with_capacity((r.w.max(0) * r.h.max(0)) as usize);
+    let r = Some(r.intersect(&p.clip_dev())).filter(|r| !r.is_empty() && p.impronte.is_none()).unwrap_or_default();
+    let mut v = Vec::with_capacity((r.w * r.h) as usize);
     for y in r.y..r.b() {
         let o = y as usize * p.stride;
         v.extend_from_slice(&p.buf[o + r.x as usize..o + r.r() as usize]);
@@ -592,9 +594,16 @@ pub struct Desk {
     walls_made: u32,
     scene: Vec<u32>,
     scene_ok: bool,
-    /// Zona da ridisegnare (pixel del dispositivo) con la scena ancora valida altrove.
-    dirty: Rect,
+    /// All'ultimo scatto di tempo qualcosa si muoveva.
+    vivo: bool,
+    /// Quando è cambiato qualcosa: fermo da un po', si guarda ancora una volta.
+    cambiato: Option<u32>,
+    /// Che cosa mostra `scene`, tessera per tessera (`ridisegna`).
+    impronte: Impronte,
+    /// Dove lo schermo non ha i pixel della scena: sotto il puntatore, o dappertutto.
     cursor_drawn: Rect,
+    /// Il puntatore già disegnato: forma, misura, luce.
+    freccia: Option<((Cursor, i32, Color), Bitmap)>,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
     ptr_mosso: u32,
@@ -843,8 +852,11 @@ impl Desk {
             walls_made: 0,
             scene: Vec::new(),
             scene_ok: false,
-            dirty: Rect::new(0, 0, 0, 0),
+            vivo: false,
+            cambiato: None,
+            impronte: Impronte::default(),
             cursor_drawn: Rect::default(),
+            freccia: None,
             ptr_hide: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
@@ -887,12 +899,7 @@ impl Desk {
             self.restyle();
         }
         self.rinfresca_cartellini();
-        if min_changed {
-            self.scene_ok = false;
-        } else if matches!(self.cfg.clock, Clock::Seconds) {
-            // Solo i secondi: si ridisegna la barra, non lo schermo intero.
-            self.damage(Rect::new(0, 0, self.w, self.th.bar_h));
-        }
+        self.scene_ok &= !min_changed && !matches!(self.cfg.clock, Clock::Seconds);
     }
 
     pub fn restyle(&mut self) {
@@ -918,8 +925,9 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Sullo schermo ha disegnato qualcun altro: il prossimo fotogramma lo rimanda tutto.
     pub fn invalidate(&mut self) {
-        self.scene_ok = false;
+        (self.cursor_drawn, self.scene_ok) = (Rect::new(0, 0, self.dw, self.dh), false);
     }
 
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
@@ -1165,7 +1173,7 @@ impl Desk {
     pub fn take_external(&mut self) -> Option<AppKind> {
         let k = self.external.take();
         if k.is_some() {
-            self.scene_ok = false;
+            self.invalidate();
         }
         k
     }
@@ -2083,10 +2091,7 @@ impl Desk {
     fn rinfresca_cartellini(&mut self) {
         let c = self.cartellini();
         if c != self.cart {
-            for r in self.cartellini_rects(c.len().max(self.cart.len())) {
-                self.damage(r.inset(-2));
-            }
-            self.cart = c;
+            (self.cart, self.scene_ok) = (c, false);
         }
     }
 
@@ -2743,26 +2748,17 @@ impl Desk {
         if matches!(self.overlay, Overlay::Launcher | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
-        // Le sezioni dell'isola dell'app che escono o rientrano: si ridisegna solo la barra.
-        if now.wrapping_sub(self.isola_t0) < 240 {
-            self.damage(Rect::new(0, 0, self.w, self.th.bar_h + 2));
-        }
-        self.velo_passo();
-        // App: una finestra visibile che cambia da sola ridisegna solo la sua zona.
-        let (mut any, mut hit, space) = (false, Vec::new(), self.space);
+        // Le sezioni dell'isola dell'app che escono o rientrano, e il velo che scorre.
+        busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
+        let mut any = false;
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
                 w.app.background(w.min);
-                if w.app.tick(&mut cx) {
-                    if w.min || w.space != space { any = true } else { hit.push(w.frame) }
-                }
+                any |= w.app.tick(&mut cx);
             }
         }
-        if self.pagina_piena() {
-            (any, hit) = (false, Vec::new()); // sotto la pagina i fogli non si vedono
-        }
-        any |= !hit.is_empty() && self.overlay != Overlay::None;
+        any &= !self.pagina_piena(); // sotto la pagina i fogli non si vedono
         self.ring_alarms();
         if self.media.cmd != 0 && !self.running(AppKind::Music) {
             self.media.cmd = 0;
@@ -2786,29 +2782,17 @@ impl Desk {
             }
         }
         busy |= self.ql_tick(dt);
-        // I tre cerchi si muovono per 150 ms al passaggio: solo il foglio (o la barra) che li ha.
-        for (id, k, t0) in self.ctl {
-            if k > 0 && now.wrapping_sub(t0) <= 170 {
-                match self.index(id) {
-                    Some(i) if self.full_isola() == Some(i) => hit.push(Rect::new(0, 0, self.w, self.bar_cover())),
-                    Some(i) => hit.push(self.wins[i].frame),
-                    None => {}
-                }
-            }
+        // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
+        any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());
+        any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
+        // Il segno del salvataggio è verde per un secondo.
+        any |= self.wins.iter().any(|w| w.stato.1 != 0 && now.wrapping_sub(w.stato.1) < 1000);
+        // Ancora un fotogramma dopo l'ultimo movimento, quello in cui tutto è arrivato; e uno a cose
+        // ferme, per le animazioni partite disegnando e già finite (computer lento).
+        if core::mem::replace(&mut self.vivo, busy || any) || self.vivo || self.cambiato.is_some_and(|t| now.wrapping_sub(t) >= 50) {
+            (self.scene_ok, self.cambiato) = (false, None);
         }
-        // Barra unica: la riga che sale o scende ridisegna solo il suo foglio.
-        for w in self.wins.iter().filter(|w| !w.min && w.space == self.space) {
-            if w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220) {
-                hit.push(w.frame);
-            }
-        }
-        if busy || any {
-            self.scene_ok = false;
-        }
-        for f in hit {
-            self.damage(f);
-        }
-        !self.scene_ok || !self.dirty.is_empty() || self.rec.is_some()
+        !self.scene_ok || self.rec.is_some()
     }
 
     // ---------------------------------------------------------------- dock
@@ -3093,9 +3077,8 @@ impl Desk {
             let vista = self.anteprima.is_some_and(|a| a.2);
             self.anteprima = su.map(|d| (d, self.now, vista));
             self.scene_ok = false;
-        } else if let Some((c, _)) = self.anteprime() {
-            // Sulla carta aperta cambia solo il passaggio sulle voci.
-            self.damage(c);
+        } else if self.anteprime().is_some() {
+            self.scene_ok = false; // il passaggio sulle voci della carta
         }
     }
 
@@ -3163,6 +3146,9 @@ impl Desk {
     // ---------------------------------------------------------------- input
 
     pub fn event(&mut self, ev: Event) {
+        if !matches!(ev, Event::Motion(..)) {
+            self.cambiato = Some(self.now); // può far partire un'animazione
+        }
         match ev {
             Event::Key(k, m) => {
                 self.mods = m;
@@ -3241,25 +3227,14 @@ impl Desk {
 
     /// Il puntatore si sposta in (x, y) logici.
     pub fn pointer(&mut self, x: i32, y: i32) {
-        let (ox, oy, testa) = (self.mx, self.my, self.testa_sotto());
+        let (ox, oy) = (self.mx, self.my);
         self.mx = x;
         self.my = y;
-        if self.testa_sotto() != testa {
-            let v: Vec<Rect> = [testa, self.testa_sotto()].into_iter().flatten().filter_map(|id| self.horizon_tab(id)).collect();
-            for r in v {
-                self.damage(r.inset(-8));
-            }
-        }
         if (x, y) != (ox, oy) {
             (self.ptr_hide, self.ptr_mosso) = (false, self.now);
         }
-        // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
-        let (prima, dopo) = (self.caldo(ox, oy), self.caldo(x, y));
-        if prima != dopo {
-            for (id, ..) in [prima, dopo].into_iter().flatten() {
-                self.index(id).map(|i| self.damage(self.wins[i].frame));
-            }
-        }
+        // Che cosa si accende al passaggio lo trova `ridisegna`; sulla schermata di blocco niente.
+        self.scene_ok &= (x, y) == (ox, oy) || self.overlay == Overlay::Lock;
         // Barra nascosta (come Mac e GNOME): esce col puntatore sul bordo, rientra quando lo lascia.
         if y <= 2 {
             self.bar_out = true;
@@ -3268,13 +3243,11 @@ impl Desk {
         }
         // Isole in basso: a tutto schermo salgono dal bordo e restano finché il puntatore ci sta sopra.
         if self.menu_alto() && self.cfg.dock == DockPos::Horizon {
-            let fuori = self.basso_out;
             if y >= self.h - 2 {
                 self.basso_out = true;
             } else if y < self.h - self.horizon_h() - 4 && !self.anteprime().is_some_and(|(c, _)| c.contains(x, y)) {
                 self.basso_out = false;
             }
-            self.scene_ok &= fuori == self.basso_out;
             self.segui_anteprima(x, y);
         }
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
@@ -3287,7 +3260,6 @@ impl Desk {
                     if o == Overlay::Mission {
                         self.show_overlay(o);
                     }
-                    self.scene_ok = false;
                 }
             } else if x > 10 || y > 10 {
                 self.corner_armed = false;
@@ -3297,43 +3269,8 @@ impl Desk {
             self.drag_to(x, y);
             return;
         }
-        // Ridisegno completo solo dove il passaggio cambia qualcosa.
-        let near_dock = self.near_dock_edge() || {
-            let (_, d) = self.dock_layout();
-            d.inset(-40).contains(ox, oy)
-        };
-        let in_bar = y < self.th.bar_h + 4 || oy < self.th.bar_h + 4;
-        let hh = self.head_h();
-        let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, w.frame.w, hh).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, w.frame.w, hh).inset(-4).contains(ox, oy));
-        // Solo la zona toccata si ridisegna (dock, barra, titolo): il resto della scena resta.
-        // Schermata di blocco: il puntatore non cambia nulla, si ridisegna solo il cursore.
         if self.overlay == Overlay::Indice {
-            self.scene_ok &= !self.ia_passa((ox, oy), x, y);
-        } else if self.overlay != Overlay::None && self.overlay != Overlay::Lock {
-            self.scene_ok = false;
-        } else if self.overlay == Overlay::None {
-            if near_dock {
-                self.damage(self.dock_layout().1.inset(-40));
-            }
-            if in_bar {
-                self.damage(Rect::new(0, 0, self.w, self.th.bar_h + 4));
-            }
-            // Cartellini dei tasti dell'app: il foglio si ridisegna quando cambia il tasto sotto.
-            if self.cartellino_at(ox, oy).map(|c| c.0) != self.cartellino_at(x, y).map(|c| c.0) {
-                if let Some(i) = self.win_at(x, y).or(self.win_at(ox, oy)) {
-                    self.damage(self.wins[i].frame);
-                }
-            }
-            if over_lights {
-                let space = self.space;
-                let hit: Vec<Rect> = self.wins.iter().filter(|w| w.space == space && !w.min).map(|w| w.frame).collect();
-                for f in hit {
-                    let title = Rect::new(f.x, f.y, f.w, hh).inset(-4);
-                    if title.contains(x, y) || title.contains(ox, oy) {
-                        self.damage(f);
-                    }
-                }
-            }
+            self.ia_passa((ox, oy), x, y);
         }
         if self.overlay == Overlay::Context {
             self.segui_accanto();
@@ -4141,14 +4078,7 @@ impl Desk {
     }
 
     fn drag_to(&mut self, x: i32, y: i32) {
-        // Spostare una finestra ridisegna solo la zona vecchia e nuova (con l'ombra), non lo schermo.
-        let moving = match self.drag {
-            Drag::Move { id, .. } => self.index(id).filter(|&i| self.wins[i].saved.is_none()).map(|i| (i, self.wins[i].frame, self.snap_preview)),
-            _ => None,
-        };
-        if moving.is_none() {
-            self.scene_ok = false;
-        }
+        self.scene_ok = false;
         match self.drag {
             Drag::Gesto { ref mut fermo, .. } => *fermo = self.now,
             Drag::Move { id, dx, dy } => {
@@ -4269,14 +4199,6 @@ impl Desk {
             _ => {}
         }
         self.porta_passo();
-        if let Some((i, old, snap)) = moving {
-            if self.snap_preview != snap {
-                self.scene_ok = false;
-            } else if let Some(w) = self.wins.get(i) {
-                let f = w.frame;
-                self.damage(old.union(&f).inset(-48));
-            }
-        }
     }
 
     fn release(&mut self, x: i32, y: i32) {
@@ -6443,7 +6365,7 @@ impl Desk {
             let b = Bitmap { w: e.w as i32, h: e.h as i32, px: e.px };
             if e.key[0] == 0 {
                 self.wall = Some((e.key[1] as i32, e.key[2] as i32, e.key[3] as i32, b));
-                self.scene_ok = false;
+                (self.impronte, self.scene_ok) = (Impronte::default(), false);
                 n += 1;
             } else if self.thumbs.import(&self.fs, &e.key, b) {
                 n += 1;
@@ -6500,32 +6422,64 @@ impl Desk {
 
     /// Disegna la scena (senza puntatore) in `buf` (dispositivo `dw`×`dh`, passo `stride`).
     pub fn draw_scene(&mut self, buf: &mut [u32], stride: usize) {
-        self.draw_scene_in(buf, stride, Rect::new(0, 0, self.dw, self.dh));
+        self.scena_in(buf, stride, Rect::new(0, 0, self.dw, self.dh), None);
     }
 
-    /// Ridisegna la scena solo dentro `clip` (pixel del dispositivo).
-    fn draw_scene_in(&mut self, buf: &mut [u32], stride: usize, clip: Rect) {
-        // Sfondo: copia diretta riga per riga.
+    /// Porta la scena di prima a quella di adesso: ritorna le zone ridipinte.
+    fn ridisegna(&mut self) -> Vec<Rect> {
+        let tutto = Rect::new(0, 0, self.dw, self.dh);
+        let mut scene = core::mem::take(&mut self.scene);
+        let ora = self.scena_in(&mut scene, self.dw as usize, tutto, Some(Impronte::new(self.dw, self.dh))).unwrap_or_default();
+        let zone: Vec<Rect> = ora.diverse(&self.impronte).iter().map(|r| r.intersect(&tutto)).collect();
+        for r in &zone {
+            // Quel che le app chiedono disegnandosi l'hanno già chiesto lasciando le impronte.
+            let n = self.reqs.len();
+            self.scena_in(&mut scene, self.dw as usize, *r, None);
+            self.reqs.truncate(n);
+        }
+        (self.scene, self.impronte) = (scene, ora);
+        zone
+    }
+
+    /// I pixel che il foglio davanti copre di sicuro.
+    fn coperto(&self) -> Rect {
+        let fermi = self.space_anim.is_none() && !matches!(self.overlay, Overlay::Lock | Overlay::Mission) && !self.ia_vista() && !self.ingressi.celle;
+        let i = self.top_index().filter(|&i| fermi && self.wins[i].anim.is_none() && !self.bare(i));
+        let (r, d) = (i.map_or(Rect::default(), |i| self.wins[i].frame.inset(self.win_rad() + 1)), |v: i32| (v * self.scale) >> 8);
+        Rect::new(d(r.x), d(r.y), d(r.r()) - d(r.x), d(r.b()) - d(r.y))
+    }
+
+    /// La scena dentro `clip` (pixel del dispositivo); con `conta` solo le sue impronte, niente pixel.
+    fn scena_in(&mut self, buf: &mut [u32], stride: usize, clip: Rect, mut conta: Option<Impronte>) -> Option<Impronte> {
+        // Sfondo: copia diretta riga per riga, dove si vede.
+        let coperto = self.coperto();
         {
             let dw = self.dw as usize;
-            let (x0, x1) = (clip.x as usize, clip.r() as usize);
             self.wallpaper();
             self.vetro_pronto();
             let piena = self.pagina_piena();
-            let wall = self.vetro.as_ref().filter(|_| piena).map_or(&self.wall.as_ref().unwrap().3, |v| &v.1);
-            for y in clip.y as usize..clip.b() as usize {
-                buf[y * stride + x0..y * stride + x1].copy_from_slice(&wall.px[y * dw + x0..y * dw + x1]);
+            if let Some(g) = conta.as_mut() {
+                g.nota(clip, trita(self.walls_made as u64, &[piena as i32, self.th.window as i32]));
+            } else {
+                let wall = self.vetro.as_ref().filter(|_| piena).map_or(&self.wall.as_ref().unwrap().3, |v| &v.1);
+                for y in clip.y..clip.b() {
+                    for (x0, x1) in coperto.fuori(clip.x, clip.r(), y) {
+                        let (y, x0, x1) = (y as usize, x0 as usize, x1 as usize);
+                        buf[y * stride + x0..y * stride + x1].copy_from_slice(&wall.px[y * dw + x0..y * dw + x1]);
+                    }
+                }
             }
         }
         let scale = self.scale;
         let (dw, dh) = (self.dw, self.dh);
         // I caratteri vanno al pittore; chi misura il testo mentre si disegna usa il suo.
         let mut fonts = core::mem::replace(&mut self.fonts, Fonts::empty());
-        if let Some(g) = fonts.celle.as_mut() {
+        if let Some(g) = fonts.celle.as_mut().filter(|_| conta.is_none()) {
             g.clear(clip);
         }
         {
             let mut p = Painter::new(buf, dw, dh, stride, scale, Some(&mut fonts));
+            (p.impronte, p.coperto) = (conta, coperto);
             p.set_clip_dev(clip);
             // Senza puntatore (tocco, console, terminale) niente evidenziazione al passaggio; nei
             // menu e nei trascinamenti la posizione resta: è la scelta, o il dito.
@@ -6535,15 +6489,19 @@ impl Desk {
             }
             self.paint(&mut p);
             (self.mx, self.my) = at;
-            self.caldi.retain(|c| c.1.intersect(&clip).is_empty());
-            self.caldi.extend(p.caldi.drain(..).filter(|c| !c.1.intersect(&clip).is_empty()));
+            conta = p.impronte.take();
+            // Chi si accende sotto il puntatore: li dice tutti chi disegna tutto.
+            if clip == Rect::new(0, 0, dw, dh) {
+                self.caldi = core::mem::take(&mut p.caldi);
+            }
         }
-        if let Some(g) = fonts.celle.as_mut() {
+        if let Some(g) = fonts.celle.as_mut().filter(|_| conta.is_none()) {
             g.settle(clip, buf, stride);
         }
         self.fonts = fonts;
         self.fonts.trim();
         self.icons.trim();
+        conta
     }
 
     fn paint(&mut self, p: &mut Painter) {
@@ -6674,6 +6632,12 @@ impl Desk {
                 continue;
             }
             let focus = Some(i) == top && space == self.space;
+            // Il foglio che non arriva nella zona, o che lì è tutto coperto, non si dipinge.
+            let zona = p.dev(self.wins[i].frame.inset(-48)).intersect(&p.clip_dev());
+            if !focus && anim.is_none() && p.impronte.is_none() && (zona.is_empty() || zona.intersect(&p.coperto) == zona) {
+                continue;
+            }
+            p.coperto = if focus { Rect::default() } else { p.coperto };
             // Il posto che prenderà il foglio portato sul bordo, sotto di lui.
             if let (Some(s), Drag::Move { id, .. }) = (self.snap_preview, self.drag) {
                 if id == self.wins[i].id {
@@ -8063,10 +8027,24 @@ impl Desk {
         if !self.ingressi.puntatore || self.ptr_hide {
             return Rect::default();
         }
-        let s = self.scale;
-        let (x, y) = ((self.mx * s) >> 8, (self.my * s) >> 8);
-        let k = (s as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };
-        let mut p = Painter::new(buf, self.dw, self.dh, stride, 256, None);
+        // Le curve si fanno una volta per forma, poi si posa la figura.
+        let k = (self.scale as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };
+        let chiave = (self.cursor, (k * 256.0) as i32, self.th.accent);
+        let f = self.freccia.take().filter(|f| f.0 == chiave).unwrap_or_else(|| (chiave, self.puntatore(k)));
+        let r = f.1.w / 2 - 2;
+        let zona = Rect::new((self.mx * self.scale >> 8) - r, (self.my * self.scale >> 8) - r, f.1.w, f.1.h);
+        Painter::new(buf, self.dw, self.dh, stride, 256, None).image(&f.1, zona, 0);
+        self.freccia = Some(f);
+        zona.intersect(&Rect::new(0, 0, self.dw, self.dh))
+    }
+
+    /// La figura del puntatore `k` volte grande: la punta sta a due pixel dal centro, in su e a sinistra.
+    fn puntatore(&self, k: f32) -> Bitmap {
+        let x = (28.0 * k) as i32 + 4;
+        let (y, l) = (x, 2 * x + 4);
+        let mut b = Bitmap::new(l, l, 0);
+        let mut p = Painter::new(&mut b.px, l, l, l as usize, 256, None);
+        p.alpha_dst = true;
         let pt = |a: f32, b: f32| (x as f32 + a * k, y as f32 + b * k);
         let draw = |p: &mut Painter, pts: &[(f32, f32)], fill: u32, edge: u32| {
             let mut segs: Vec<Seg> = Vec::new();
@@ -8133,7 +8111,7 @@ impl Desk {
                     for (w, h) in [(3.2f32, 0.7f32), (0.7, 3.2)] {
                         draw(&mut p, &[m(-w, -h), m(w, -h), m(w, h), m(-w, h)], rgb(0xFFFFFF), rgba(0, 0));
                     }
-                    return self.ptr_zona(x, y, k);
+                    return b;
                 }
                 // La catena: due maglie inclinate, bianche.
                 for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
@@ -8148,104 +8126,41 @@ impl Desk {
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
-        self.ptr_zona(x, y, k)
+        b
     }
 
-    /// La zona che il puntatore può aver toccato, attorno a (x, y) in pixel del dispositivo.
-    fn ptr_zona(&self, x: i32, y: i32, k: f32) -> Rect {
-        let r = (28.0 * k) as i32 + 4;
-        Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
-    }
-
-    /// Segna da ridisegnare la zona `r` (punti logici). Le parti con vetro smerigliato (barra, dock)
-    /// si ridisegnano intere: il loro sfocato legge i pixel intorno.
-    /// Zone in basso che si ridisegnano intere: le isole una per una (trasparenti guardano cosa c'è
-    /// sotto, quindi tutta l'isola o niente) e i pallini dei tavoli; altrimenti il dock con l'ombra.
-    fn zone_basso(&self) -> Vec<Rect> {
-        if !self.menu_alto() || self.cfg.dock != DockPos::Horizon || self.cfg.isole == 1 {
-            return vec![self.dock_layout().1.inset(-24)];
-        }
-        let tavoli = self.pallini_tavoli().iter().fold(Rect::default(), |a, p| a.union(&p.1));
-        self.horizon_isole().1.into_iter().chain([tavoli]).filter(|r| !r.is_empty()).map(|r| r.inset(-2)).collect()
-    }
-
-    fn damage(&mut self, r: Rect) {
-        if !self.scene_ok {
-            return;
-        }
-        // Anche le finestre toccate (alcune hanno barre laterali smerigliate) si ridisegnano intere.
-        let mut r = r;
-        let bar = Rect::new(0, 0, self.w, self.th.bar_h);
-        let basso = self.zone_basso();
-        for _ in 0..3 {
-            let wins = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.frame.inset(-48));
-            for z in [bar].into_iter().chain(basso.iter().copied()).chain(wins) {
-                if !r.intersect(&z).is_empty() {
-                    r = r.union(&z);
-                }
-            }
-        }
-        let s = self.scale;
-        let d = Rect::new((r.x * s) >> 8, (r.y * s) >> 8, ((r.r() * s) >> 8) - ((r.x * s) >> 8) + 1, ((r.b() * s) >> 8) - ((r.y * s) >> 8) + 1);
-        self.dirty = self.dirty.union(&d.intersect(&Rect::new(0, 0, self.dw, self.dh)));
-    }
-
-    /// Fotogramma completo in `out`: ridisegna la scena solo se è cambiata, poi il puntatore.
-    /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo.
+    /// Fotogramma completo in `out`: ridisegna della scena solo ciò che è cambiato, poi il puntatore.
+    /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo. `out` è quello
+    /// dell'altra volta: per un altro, prima `invalidate`.
     pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Rect {
-        let n = (self.dw * self.dh) as usize;
+        let (n, dw) = ((self.dw * self.dh) as usize, self.dw as usize);
         if self.scene.len() != n {
-            self.scene = vec![0; n];
-            self.scene_ok = false;
+            (self.scene, self.impronte, self.scene_ok) = (vec![0; n], Impronte::default(), false);
         }
-        let dw = self.dw as usize;
-        let damage;
-        let ridisegnata = !self.scene_ok || !self.dirty.is_empty();
-        if self.scene_ok && !self.dirty.is_empty() {
-            let d = core::mem::replace(&mut self.dirty, Rect::new(0, 0, 0, 0));
-            let mut scene = core::mem::take(&mut self.scene);
-            self.draw_scene_in(&mut scene, dw, d);
-            self.scene = scene;
-            for y in d.y as usize..d.b() as usize {
-                let (a, o) = (y * dw + d.x as usize, y * stride + d.x as usize);
-                out[o..o + d.w as usize].copy_from_slice(&self.scene[a..a + d.w as usize]);
-            }
-            // Il puntatore vecchio fuori dalla zona torna com'era.
-            let r = self.cursor_drawn;
-            for y in r.y..r.b() {
-                let (a, b) = (y as usize * dw + r.x as usize, y as usize * dw + r.r() as usize);
-                let o = y as usize * stride + r.x as usize;
-                out[o..o + (b - a)].copy_from_slice(&self.scene[a..b]);
-            }
-            damage = d.union(&r);
-        } else if !self.scene_ok {
-            self.dirty = Rect::new(0, 0, 0, 0);
-            let mut scene = core::mem::take(&mut self.scene);
-            self.draw_scene(&mut scene, dw);
-            self.scene = scene;
-            self.scene_ok = true;
-            for y in 0..self.dh as usize {
-                out[y * stride..y * stride + dw].copy_from_slice(&self.scene[y * dw..y * dw + dw]);
-            }
-            damage = Rect::new(0, 0, self.dw, self.dh);
-        } else {
-            // Solo il puntatore: ripristina la zona vecchia.
-            let r = self.cursor_drawn;
-            for y in r.y..r.b() {
-                let (a, b) = (y as usize * dw + r.x as usize, y as usize * dw + r.r() as usize);
-                let o = y as usize * stride + r.x as usize;
-                out[o..o + (b - a)].copy_from_slice(&self.scene[a..b]);
-            }
-            damage = r;
+        let ridisegnata = !self.scene_ok;
+        let mut zone = if ridisegnata { self.ridisegna() } else { Vec::new() };
+        self.scene_ok = true;
+        if !zone.is_empty() {
+            self.cambiato = Some(self.now);
         }
+        // Anche il puntatore vecchio torna com'era.
+        zone.push(self.cursor_drawn);
         self.capture_from_scene();
-        let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
+        let damage = if self.lente > 4 {
+            self.magnify(out, stride)
+        } else {
+            for (r, y) in zone.iter().flat_map(|r| (r.y as usize..r.b() as usize).map(move |y| (r, y))) {
+                let (a, o, w) = (y * dw + r.x as usize, y * stride + r.x as usize, r.w as usize);
+                out[o..o + w].copy_from_slice(&self.scene[a..a + w]);
+            }
+            zone.iter().fold(Rect::default(), |a, r| a.union(r))
+        };
         // La scena può essere cambiata sotto il puntatore fermo (pagina arrivata, rotella).
         if ridisegnata && !self.left && self.ingressi.puntatore {
             self.cursor = self.cursor_at(self.mx, self.my);
         }
         let pr = self.draw_pointer(out, stride);
-        self.cursor_drawn = pr;
+        self.cursor_drawn = if self.lente > 4 { damage } else { pr };
         damage.union(&pr)
     }
 
@@ -8265,9 +8180,6 @@ impl Desk {
         Rect::new(0, 0, self.dw, self.dh)
     }
 
-    pub fn scene_valid(&self) -> bool {
-        self.scene_ok
-    }
 }
 
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
@@ -8607,7 +8519,7 @@ impl Desk {
         }
         self.toasts.clear();
         self.bounce.clear();
-        self.scene_ok = false;
+        self.invalidate();
     }
 
     pub fn window_ids(&self) -> Vec<u32> {

@@ -469,7 +469,7 @@ fn apps_load(d: &mut Desk) {
     hpk_test(d);
 }
 
-/// In Download due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
+/// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
 #[cfg(feature = "hpk-test")]
 fn hpk_test(d: &mut Desk) {
     use haiku_pkg::{pack, public_key, sign_dev_key, EXEC};
@@ -486,6 +486,9 @@ fn hpk_test(d: &mut Desk) {
             d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
         }
     }
+    // E un programma Windows com'è, da installare in un file solo.
+    let (exe, dl) = (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), d.fs.downloads);
+    d.fs.add(dl, "ciao.exe", haiku_desk::fs::Kind::Office(exe.to_vec()), exe.len() as u64, 0);
 }
 
 fn accounts_load(d: &mut Desk) {

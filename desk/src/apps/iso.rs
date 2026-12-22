@@ -637,6 +637,9 @@ impl App for Iso {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
+    }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()
     }
@@ -1018,6 +1021,12 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 match c[1] {
                     0 => _ = crate::ui::isola(p, rc, th),
                     1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
+                    4 => {
+                        let ir = crate::ui::isola(p, rc, th);
+                        if let Some(ic) = icons.as_deref_mut() {
+                            crate::ui::chiudi(p, ic, ir, th);
+                        }
+                    }
                     3 => {
                         let (sopra, davanti) = (p.tocco(rc) > 0, !p.dietro);
                         crate::ui::scelta(p, rc, th, st & 1 != 0, davanti, sopra);
@@ -1201,6 +1210,8 @@ pub struct Decl {
     pub cerca: Option<(bool, String, String)>,
     /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
     pub ferma: bool,
+    /// Barra laterale e ispettore (record 14, `App::lati`): voce che li apre e se ora si vedono.
+    pub lati: [Option<(u16, bool)>; 2],
     /// Player del sistema in fondo al foglio (record 12).
     pub player: bool,
     /// Si guarda il video che suona: lo mostra il sistema, al buio (record 13).
@@ -1313,6 +1324,12 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
                 c = &c[at + 1 + st.len()..];
             }
+            14 if c.len() >= 5 => {
+                if let Some(l) = d.lati.get_mut(c[1] as usize) {
+                    *l = Some((u16::from_le_bytes([c[2], c[3]]).saturating_add(APP_IDS), c[4] != 0));
+                }
+                c = &c[5..];
+            }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
                 c = &c[6 + c[5] as usize..];
@@ -1332,6 +1349,7 @@ mod tests {
         assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
         assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
         assert!(!d.player && !d.guarda && super::decl(b"\x0c").player && super::decl(b"\x06\x0d").guarda);
+        assert_eq!(super::decl(b"\x0e\x01\x03\x00\x01").lati, [None, Some((super::APP_IDS + 3, true))]);
         assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
     }
 }

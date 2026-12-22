@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, tasto, Lato, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
+use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, tasto, Lato, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
@@ -24,14 +24,6 @@ fn cut(s: &str, n: usize) -> &str {
 /// Testo dell'utente in `w` coi puntini, non tradotto.
 fn fit(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
-}
-
-fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
-    if o.len() + 8 <= MAX_PAINT {
-        o.push(7);
-        nums(o, &[x, y]);
-        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
-    }
 }
 
 fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
