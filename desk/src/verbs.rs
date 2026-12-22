@@ -75,7 +75,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Pannello sotto", "Apre un'isola sotto l'opera; si tira dal bordo per farla più alta", "terminale console basso"),
     ("Predefiniti", "Rimette le scelte com'erano all'inizio", "ripristina reset"),
     ("Preferito", "Lo tiene in cima, sempre a portata di mano", "stella segnalibro"),
-    ("Presenta", "Mostra a tutto schermo", "presentazione slide proietta"),
+    ("Presenta", "Mostra a tutto schermo; con un altro schermo le note restano qui", "presentazione slide proietta note"),
     ("Proprietà", "Mostra i dettagli", "info informazioni"),
     ("Punto di sosta", "Il programma si ferma a questa riga, e se ne guardano i valori", "breakpoint ferma debug pausa"),
     ("Riavvia", "Spegne e riaccende il computer", "reboot restart"),

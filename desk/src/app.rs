@@ -617,6 +617,8 @@ pub struct Ctx<'a> {
     pub tiene: bool,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
+    /// C'è un altro schermo, per chi guarda (`App::fuori`).
+    pub altro: bool,
     /// L'utente della sessione ha una password.
     pub has_password: bool,
     /// Utente della sessione: nome, amministratore.
@@ -1123,6 +1125,13 @@ pub trait App {
     fn bare(&self) -> bool {
         false
     }
+    /// L'app ha qualcosa per l'altro schermo, quello che guardano gli altri (`desk/altro.rs`): un numero che cambia
+    /// quando cambia ciò che si vede.
+    fn fuori(&self) -> Option<u32> {
+        None
+    }
+    /// Lo disegna, da bordo a bordo.
+    fn disegna_fuori(&self, _p: &mut Painter, _r: Rect) {}
     /// Stato per la riga in fondo che disegna il sistema (conteggi, posizione); `None`: niente riga.
     fn status(&self) -> Option<&str> {
         None
