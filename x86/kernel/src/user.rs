@@ -287,6 +287,13 @@ global_asm!(
     "4: movabs rbx, 0x8000004000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_mixed_end:",
+    // Ogni thread conta senza fine in un registro e copia il conto in dati + 8*t: un contesto perso
+    // nel passaggio tra due core farebbe ripartire il conto da zero.
+    ".global app_count", ".global app_count_end",
+    "app_count:",
+    "movabs rbx, 0x8000004000", "lea rbx, [rbx + rdi * 8]", "xor ecx, ecx",
+    "3: inc rcx", "mov [rbx], rcx", "jmp 3b",
+    "app_count_end:",
     // Controlla di partire pulita: OR di tutti i registri generali e di xmm0..xmm15 in dati + 0
     // (deve essere 0), poi 1 in dati + 8; finisce il thread.
     ".global app_vec", ".global app_vec_end",
@@ -325,6 +332,8 @@ extern "C" {
     static app_spin_end: u8;
     static app_mixed: u8;
     static app_mixed_end: u8;
+    static app_count: u8;
+    static app_count_end: u8;
     static app_vec: u8;
     static app_vec_end: u8;
 }
@@ -354,6 +363,7 @@ static LIFE: Life = Life::new();
 
 /// Chiude l'app; se nessun suo thread è vivo, la libera subito.
 fn close(app: u8) {
+    crate::cpumk::closed(app);
     if LIFE.kill(app) {
         free(app);
     }
@@ -585,8 +595,10 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
     for (i, c) in [a, b].into_iter().enumerate() {
         while !POOL.submit(c, slice_job, 0) {}
         wake();
-        let t0 = crate::timer::now_us();
-        while crate::timer::now_us() < t0 + 2_000 {}
+        // Il core può metterci più di 2 ms a partire: si aspetta che l'app faccia passi nuovi.
+        let (from, t0) = (if i == 0 { 0 } else { steps[0] }, crate::timer::now_us());
+        let ran = || crate::timer::now_us() - t0;
+        while ran() < 2_000 || count() == from && ran() < 500_000 {}
         preempt(c);
         let r = loop {
             if let Some(v) = POOL.take(c) {
@@ -612,6 +624,31 @@ pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
 pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
     // SAFETY: simboli dell'app definiti sopra.
     unsafe { (&app_mixed, &app_mixed_end) }
+}
+
+/// Codice dell'app coi thread che contano ognuno per sé, e il conto del thread `t`.
+pub(crate) fn count_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_count, &app_count_end) }
+}
+
+pub(crate) fn count_of(app: u8, t: usize) -> u64 {
+    userland::data_u64(&mut space(app), 8 * t as u64)
+}
+
+/// Thread che il monolite concede adesso all'app, che ne ha `live` non finiti.
+pub(crate) fn cpu_threads(app: u8, live: usize) -> usize {
+    with_mono(|m| m.cpu_threads(app, live))
+}
+
+/// Il ring 3 è attivo e il monolite c'è.
+pub(crate) fn ready() -> bool {
+    MONO_READY.load(Ordering::Acquire)
+}
+
+/// Nessuna quota concessa ad app.
+pub(crate) fn idle() -> bool {
+    with_mono(|m| m.idle())
 }
 
 /// Contatore dell'app che conta.

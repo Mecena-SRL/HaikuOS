@@ -385,6 +385,8 @@ pub extern "C" fn kmain() -> ! {
             None => console::puts("[ERRORE] monolite dall'uso\n"),
         }
     }
+    // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
+    cpumk::flow_selftest();
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
@@ -480,8 +482,10 @@ pub extern "C" fn kmain() -> ! {
             #[cfg(feature = "prova-s3")]
             {
                 console::puts("[acpi] sospensione S3\n");
+                let before = cpumk::s3_begin();
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();
@@ -561,6 +565,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                cpumk::organize();
                 unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;
