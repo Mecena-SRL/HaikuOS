@@ -323,6 +323,24 @@ impl Session {
         }
     }
 
+    /// `MSG_PEEK` su una `socketpair`: i dati restano lì.
+    fn peek(&mut self, w: &World, t: usize, fd: u64, v: &[(u64, u64)]) -> Out {
+        let o = self.open_of(t, fd)?;
+        if self.ready(w, &o.borrow()) & 1 == 0 {
+            return Err(o.borrow_mut().dry());
+        }
+        let b: Vec<u8> = match &o.borrow().obj {
+            Obj::Pipe(Some(End(p, _)), _) => {
+                let p = p.borrow();
+                let n = p.cuts.as_ref().and_then(|c| c.front()).map_or(p.buf.len(), |c| c.0);
+                p.buf.iter().take(n.min(v.iter().map(|x| x.1 as usize).sum())).copied().collect()
+            }
+            _ => Vec::new(),
+        };
+        self.scatter(t, v, &b)?;
+        Ok(b.len() as u64)
+    }
+
     /// `sendmsg` e `recvmsg`: dati e indirizzo; i descrittori allegati solo fra socket Unix (`unix.rs`).
     fn message(&mut self, w: &mut World, t: usize, fd: u64, a: u64, flags: u64, send: bool) -> Out {
         let h = self.m(t)?.get(a, 56)?;
@@ -335,6 +353,7 @@ impl Session {
                 self.attach(t, fd, fds)?;
                 return Ok(n);
             }
+            (true, false) if flags & 2 != 0 => self.peek(w, t, fd, &v)?,
             (true, false) => {
                 let n = self.readv(w, t, fd, &v, None)?;
                 let k = self.detach(t, fd, le(&h, 32, 8), le(&h, 40, 8), flags & 0x4000_0000 != 0)?;
@@ -378,7 +397,11 @@ impl Session {
             44 | 45 if self.pair(t, a[0])? => {
                 let v = [(a[1], a[2])];
                 self.eager(w, t, a[0], a[3], nr == 44)?;
-                if nr == 44 { self.writev(w, t, a[0], &v, None) } else { self.readv(w, t, a[0], &v, None) }
+                match nr {
+                    44 => self.writev(w, t, a[0], &v, None),
+                    _ if a[3] & 2 != 0 => self.peek(w, t, a[0], &v),
+                    _ => self.readv(w, t, a[0], &v, None),
+                }
             }
             44 => {
                 let to = self.addr_at(t, a[4], a[5])?;
@@ -417,6 +440,8 @@ impl Session {
                     }
                     if a[1] != 0 {
                         *x = sys::tube().1;
+                        // L'ha chiuso lui: non è un guasto da segnalare a chi aspetta (`ready`).
+                        x.0.borrow_mut().who = -1;
                     }
                 }
                 Ok(0)
@@ -440,11 +465,27 @@ impl Session {
                     let ns = sys::time(self.m(t)?, a[3], 1000)?.filter(|&n| n > 0);
                     s.borrow_mut().wait[a[2] as usize - 20] = ns;
                 }
+                if a[1] == 1 && a[2] == 16 {
+                    let on = self.m(t)?.u32(a[3])? != 0;
+                    match &self.open_of(t, a[0])?.borrow().obj {
+                        Obj::Pipe(Some(End(p, _)), _) => p.borrow_mut().pass = on,
+                        Obj::Unix(n) => n.borrow_mut().pass(on),
+                        _ => {}
+                    }
+                }
                 Ok(0)
             }
             _ => {
                 let s = sock(self);
+                let (packet, who) = match &self.open_of(t, a[0])?.borrow().obj {
+                    Obj::Pipe(Some(End(p, _)), _) => (p.borrow().cuts.is_some(), p.borrow().who),
+                    _ => (false, 0),
+                };
+                if (a[1], a[2]) == (1, 17) {
+                    return self.addr_out(t, &sys::pack(&[(who as u64, 4), (sys::UID, 4), (sys::UID, 4)]), a[3], a[4]);
+                }
                 let v = match (a[1], a[2], &s) {
+                    (1, 3, _) if packet => 5,
                     (1, 3, Ok(s)) if s.borrow().udp => 2,
                     (1, 3, _) => 1,
                     (1, 4, Ok(s)) => s.borrow().error(w),

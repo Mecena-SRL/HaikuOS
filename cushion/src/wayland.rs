@@ -949,7 +949,7 @@ impl Client {
                     px = core::mem::take(&mut x.px);
                 }
                 if let Some(Ob::Buffer(b)) = self.ob.get(&b) {
-                    b.read(s, w, self.pid, &mut px, area);
+                    b.read(s, w, &mut px, area);
                 }
                 let x = self.sf(f)?;
                 (x.px, x.w, x.h) = (px, bw, bh);
@@ -1189,20 +1189,14 @@ impl Client {
 
 impl Buffer {
     /// Copia in `px` (largo `self.w`) il riquadro `[l, t, r, b]`, dalla memoria in cui il programma sta disegnando.
-    fn read(&self, s: &mut Session, w: &mut World, pid: i32, px: &mut [u32], [l, t, r, b]: [i32; 4]) {
+    fn read(&self, s: &Session, w: &World, px: &mut [u32], [l, t, r, b]: [i32; 4]) {
         let Obj::File(f) = self.file.borrow().obj else { return };
         let (l, r) = (l.clamp(0, self.w), r.clamp(0, self.w));
         let mut row = alloc::vec![0; (r - l).max(0) as usize * 4];
         for y in t.clamp(0, self.h)..b.clamp(0, self.h) {
             let (at, n) = (self.at + y as u64 * self.stride + l as u64 * 4, row.len() as u64);
-            let there = s.procs.get_mut(&pid).is_some_and(|p| {
-                let z = p.shared.iter().find(|z| z[2] == f && z[3] <= at && at + n <= z[3] + (z[1] - z[0])).copied();
-                z.is_some_and(|z| p.mem.read(z[0] + (at - z[3]), &mut row).is_ok())
-            });
-            if !there {
-                let k = w.files.read(f, at, &mut row);
-                row[k.min(n as usize)..].fill(0);
-            }
+            let k = s.read_file(w, f, at, &mut row);
+            row[k.min(n as usize)..].fill(0);
             let Some(to) = px.get_mut((y * self.w + l) as usize..(y * self.w + r.max(l)) as usize) else { return };
             for (d, c) in to.iter_mut().zip(row.chunks_exact(4)) {
                 *d = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) | if self.alpha { 0 } else { 0xFF00_0000 };

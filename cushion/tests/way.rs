@@ -49,7 +49,7 @@ fn finestra() {
 
 /// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
 /// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
-/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
+/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `q` smette, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
 #[test]
 #[ignore]
 fn prova() {
@@ -65,7 +65,12 @@ fn prova() {
     let mut args = ENV.to_vec();
     let cmd = std::env::var("PROVA").unwrap();
     args.extend(["/bin/sh", "-c", &cmd]);
-    let r = run(&mut Real::new(), "/tmp", &args, "", None, |s| {
+    if std::env::var_os("RADICE").is_some() {
+        args = cmd.split(' ').collect();
+    }
+    let t0 = std::time::Instant::now();
+    let rete = std::env::var_os("RETE").map(|_| host::Wire::new(0));
+    let r = host::run_net(&mut Real::new(), "/tmp", &args, "", None, rete.as_ref().map(|r| r as _), |s| {
         let ora = s.screen.windows.iter().fold(0u32, |a, w| a.wrapping_mul(31).wrapping_add(w.shown ^ w.id << 20));
         calmo = if ora == visto { calmo + 1 } else { 0 };
         visto = ora;
@@ -109,6 +114,10 @@ fn prova() {
             "k" => [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: x as u8, char: 0, down, mods: y as u8 })),
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
+            "q" => {
+                println!("{}\n--- errori\n{}\n--- stato aperto in {} ms, mancanti: {}", String::from_utf8_lossy(&s.out), String::from_utf8_lossy(&s.err), t0.elapsed().as_millis(), s.missing());
+                std::process::exit(0)
+            }
             "o" => s.screen.send(id, Event::Focus(x != 0)),
             "l" => s.screen.send(id, Event::Place { x, y }),
             "a" => s.screen.clip = v[1..].join(" "),

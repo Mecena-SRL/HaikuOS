@@ -285,7 +285,8 @@ pub struct Real {
 impl Real {
     pub fn new() -> Real {
         let r = Real::default();
-        r.from.borrow_mut().insert(0, "/".into());
+        // `RADICE=cartella`: il programma vede quella come tutto il disco (un'app già spacchettata).
+        r.from.borrow_mut().insert(0, std::env::var("RADICE").unwrap_or("/".into()).into());
         r.tree.borrow_mut().max = 1 << 30;
         r
     }
@@ -482,7 +483,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
         Ok(s) => s,
         Err(e) => return Done { out: String::new(), err: format!("non parte: {e}"), code: if e == ENOENT { 127 } else { 126 }, missing: String::new(), ms: 0 },
     };
-    s.limit(1 << 18);
+    s.limit(std::env::var("PAGINE").map_or(1 << 18, |p| p.parse().unwrap()));
     s.screen.size = (1280, 800);
     if tty.is_some() {
         s.type_in(input.as_bytes());
