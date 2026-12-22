@@ -482,6 +482,19 @@ fn main() {
             }
         }
     }
+    if want("luce") {
+        // Luce app per app: Fotocamera nasce al buio, File messo sempre scuro, la pagina Aspetto li elenca.
+        let mut d = new(10);
+        d.luci.push((AppKind::Files, true));
+        d.open(AppKind::Camera, None);
+        shot(&mut d, &dir, "luce_fotocamera");
+        d.open(AppKind::Files, None);
+        shot(&mut d, &dir, "luce_file");
+        let id = d.open(AppKind::Settings, None);
+        d.settle();
+        d.app_of(id).unwrap().goto("aspetto");
+        shot(&mut d, &dir, "luce_aspetto");
+    }
     if want("vuoti") {
         // Il vuoto nelle app a cuore: lo stesso `ui::vuoto`, detto a comandi (record 16).
         for k in [AppKind::Notes, AppKind::Contacts, AppKind::Clock, AppKind::Base, AppKind::Officina, AppKind::Phone, AppKind::Messages, AppKind::Passwords, AppKind::Mail, AppKind::Calendar] {

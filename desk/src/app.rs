@@ -344,6 +344,8 @@ pub enum Req {
     Proprieta(Id),
     /// La casella di Cerca del titolo (`App::cerca`) prende i tasti (`true`) o li lascia.
     Cerca(bool),
+    /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
+    Luce(AppKind, Option<bool>),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -497,6 +499,8 @@ pub struct Ctx<'a> {
     pub reqs: &'a mut Vec<Req>,
     /// App predefinite scelte dalla persona: estensione e app (Impostazioni › App predefinite).
     pub predefinite: &'a [(String, AppKind)],
+    /// App con una luce loro (Impostazioni › Aspetto): sempre scura (vero) o sempre chiara.
+    pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
     /// Avvisi nell'elenco.
