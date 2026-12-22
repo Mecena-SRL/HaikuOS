@@ -266,6 +266,8 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 | Mixer | Etichette e scala a sinistra una volta sola, i gruppi con un tratto in alto | Clic su un'etichetta chiude quella riga in tutti i canali |
 | Suoni, File, Pezzi | Un livello per volta, sotto quello che hai scelto | Il suono scelto parte sul brano |
 
+**Dove è andato quello che non si vede più.** Griglia, Libero, Scorri e Incastra stanno nel menu di Aggancio. Gli accordi del brano sono nelle note e nello spartito, e tornano come riga sopra le tracce dal tasto destro sul righello. Volume del brano in LUFS: in Mixa. Motore, disco e ritardo: nel pannello Misuratori, e nel titolo solo se manca poco al limite. Curve: una riga sotto la traccia, dal suo menu.
+
 **Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Componi** (dal menu della disposizione) vela il lavoro: i pannelli si trascinano, si allargano, si tolgono, se ne aggiungono dalla scatola; il posto si accende prima di lasciare; portato fuori, un pannello si stacca. Con Fatto si salva, con Annulla torna com'era. Se manca il secondo schermo i pannelli rientrano.
 
 **Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li compone e li stacca.
