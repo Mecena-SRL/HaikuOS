@@ -1,7 +1,7 @@
 //! Eco: due ritardi in anello, così il dondolo e il passaggio da una parte all'altra sono lo stesso giro.
 //! A ogni salto il suono perde bassi e acuti, si scioglie e, col nastro, si scalda.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, Core, Duck, Family, Info, Time};
+use super::{follow, gear, num, pick, Core, Duck, Family, Info, Time};
 use alloc::boxed::Box;
 use core::f32::consts::TAU;
 
@@ -10,8 +10,8 @@ pub(super) static INFO: Info = Info {
     name: "Eco",
     family: Family::Space,
     params: &[
-        pick("carattere", "Carattere", &["Nastro", "Vecchio pedale", "Pulito", "Al contrario"]),
-        pick("va", "Va", &["Dove va il suono", "Da una parte all'altra", "Al centro"]),
+        gear("carattere", "Carattere", &["Nastro", "Vecchio pedale", "Pulito", "Al contrario"]),
+        gear("va", "Va", &["Dove va il suono", "Da una parte all'altra", "Al centro"]),
         pick("a_tempo", "Ogni", &["A tempo", "Libero"]),
         num("ogni", "Ogni", "sedicesimi", 0.25, 32.0, 3.0),
         num("ms", "Ogni", "ms", 1.0, 4000.0, 350.0),
@@ -90,12 +90,15 @@ impl Hop {
         for c in 0..2 {
             x[c] = self.cut.iter_mut().fold(x[c], |x, f| f.tick(c, x));
             if melt > 0.0 {
+                let dry = x[c];
                 for (l, ms) in self.melt[c].iter_mut().zip(MELT[c]) {
                     let d = l.read(ms * rate / 1000.0);
                     let v = x[c] + d * melt;
                     l.push(v);
                     x[c] = d - v * melt;
                 }
+                // Appena aperto si mescola al suono di prima: da solo lo sposterebbe di colpo.
+                x[c] = dry + (x[c] - dry) * (melt * 12.0).min(1.0);
             }
         }
         x
@@ -138,10 +141,12 @@ impl Core for Echo {
         self.v.copy_from_slice(v);
         // Posto per il tempo chiesto fino a 60 battiti al minuto.
         let most = if v[2] < 0.5 { v[3] * 0.25 * 1.5 } else { v[4] / 1000.0 * 1.5 };
-        let room = (most * self.rate) as usize + 8;
+        // A raddoppi: girando la manopola la memoria cambia di rado.
+        let pad = (0.01 * self.rate) as usize;
+        let room = ((most.max(1.125) * self.rate) as usize + 11 + pad).next_power_of_two() - 3 - pad;
         for h in &mut self.hops {
             if room > h.room {
-                h.line = [0, 1].map(|_| Line::new(room * if v[0] == 3.0 { 2 } else { 1 } + (0.01 * self.rate) as usize));
+                h.line = [0, 1].map(|_| Line::new(room * if v[0] == 3.0 { 2 } else { 1 } + pad));
                 h.room = room;
             }
         }
@@ -155,6 +160,10 @@ impl Core for Echo {
         }
         self.duck.set(self.rate, v[12]);
         self.times();
+    }
+
+    fn shape(&self) -> usize {
+        self.hops[0].room
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], key: [&[f32]; 2], t: &Time) {
@@ -185,7 +194,12 @@ impl Core for Echo {
                 a.line[c].push(x[c] + self.back[c] * self.feed);
             }
             let turn = |h: &mut Hop, x: [f32; 2]| {
-                let x = if hold && self.open < 0.01 { x } else { h.wear(x, melt, self.rate) };
+                let x = if hold && self.open < 0.001 {
+                    x
+                } else {
+                    let w = h.wear(x, melt, self.rate);
+                    [0, 1].map(|c| x[c] + (w[c] - x[c]) * self.open)
+                };
                 // Il nastro e il pedale non superano mai uno; il pulito solo se torna più di quanto parte.
                 if kind < 2 || feed > 0.99 { x.map(|x| if x.abs() > 0.1 { warm(x) } else { x }) } else { x }
             };

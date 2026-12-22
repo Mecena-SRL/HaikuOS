@@ -20,7 +20,7 @@
 //! ```
 use super::{Note, Song, TPQ};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use prisma::audio::dsp::{self, Effect};
+use prisma::audio::dsp::{self, Effect, Knobs};
 use prisma::audio::fx;
 use prisma::audio::math::{db, exp, exp2, sin, to_db};
 
@@ -37,7 +37,7 @@ pub enum Kind {
 pub use fx::Param;
 
 const fn pr(id: &'static str, name: &'static str, min: f32, max: f32, def: f32, unit: &'static str) -> Param {
-    Param { id, name, unit, min, max, def, pick: &[] }
+    Param { id, name, unit, min, max, def, pick: &[], gear: false }
 }
 
 /// I comandi di un effetto di sistema più «Quanto effetto».
@@ -96,48 +96,39 @@ struct Wah {
     rate: f32,
     env: f32,
     s: [(f32, f32); 2],
-    sens: f32,
-    lo: f32,
-    q: f32,
-    mix: f32,
+    /// Sensibilità, frequenza di partenza, risonanza, quanto effetto.
+    v: [f32; 4],
 }
 
 impl Effect for Wah {
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let [sens, lo, q, mix] = self.v;
+        let (sens, q, mix) = (sens / 50.0, 1.0 + q / 10.0, mix / 100.0);
         let (ka, kr) = (exp(-1.0 / (0.004 * self.rate)), exp(-1.0 / (0.12 * self.rate)));
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             let x = 0.5 * (a.abs() + b.abs());
             let k = if x > self.env { ka } else { kr };
             self.env = x + (self.env - x) * k;
-            let f = (self.lo * exp2((self.env * self.sens * 8.0).min(3.5))).min(self.rate * 0.4);
+            let f = (lo * exp2((self.env * sens * 8.0).min(3.5))).min(self.rate * 0.4);
             let g = 2.0 * sin(core::f32::consts::PI * f / self.rate);
             for (c, v) in [a, b].into_iter().enumerate() {
                 let (lp, bp) = self.s[c];
-                let hp = *v - lp - bp / self.q;
+                let hp = *v - lp - bp / q;
                 let bp = bp + g * hp;
                 let lp = lp + g * bp;
                 self.s[c] = (lp, bp);
-                *v += (bp * 1.6 - *v) * self.mix;
+                *v += (bp * 1.6 - *v) * mix;
             }
         }
     }
     fn reset(&mut self) {
         self.s = [(0.0, 0.0); 2];
     }
-}
-
-/// Larghezza stereo (medio/laterale) e guadagno.
-struct Stereo {
-    width: f32,
-    gain: f32,
-}
-
-impl Effect for Stereo {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            let (m, s) = (0.5 * (*a + *b), 0.5 * (*a - *b) * self.width);
-            (*a, *b) = ((m + s) * self.gain, (m - s) * self.gain);
-        }
+    fn knobs(&self) -> Option<Knobs<'_>> {
+        Some(Knobs { id: "wah", shape: 0, values: &self.v, mix: [1.0; 2] })
+    }
+    fn turn(&mut self, to: &Knobs) {
+        self.v.copy_from_slice(to.values);
     }
 }
 
@@ -146,7 +137,7 @@ impl Effect for Stereo {
 // I cuori sono quelli di sistema (`prisma::audio::fx`), gli stessi di Moviola: qui si traducono i comandi.
 
 fn with(f: fx::Fx, out: f32) -> Box<dyn Effect> {
-    if out == 0.0 { Box::new(f) } else { Box::new(Chain(vec![Box::new(f), Box::new(Stereo { width: 1.0, gain: db(out) })])) }
+    Box::new(f.louder(db(out)))
 }
 
 /// Un effetto di sistema con i suoi comandi così come sono, più «Quanto effetto» in fondo.
@@ -264,28 +255,10 @@ fn pitch(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
     Box::new(p)
 }
 fn wah(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(Wah { rate, env: 0.0, s: [(0.0, 0.0); 2], sens: v[0] / 50.0, lo: v[1], q: 1.0 + v[2] / 10.0, mix: v[3] / 100.0 })
+    Box::new(Wah { rate, env: 0.0, s: [(0.0, 0.0); 2], v: [v[0], v[1], v[2], v[3]] })
 }
-fn stereo(_: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(Stereo { width: v[0] / 100.0, gain: db(v[1]) })
-}
-
-/// Più effetti in serie dentro uno slot.
-struct Chain(Vec<Box<dyn Effect>>);
-
-impl Effect for Chain {
-    fn delay(&self) -> usize {
-        self.0.iter().map(|e| e.delay()).sum()
-    }
-    fn at(&mut self, frame: u64) {
-        self.0.iter_mut().for_each(|e| e.at(frame));
-    }
-    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        self.0.iter_mut().for_each(|e| e.process(l, r));
-    }
-    fn reset(&mut self) {
-        self.0.iter_mut().for_each(|e| e.reset());
-    }
+fn stereo(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
+    with(fx::ready("larghezza", rate, 120.0, 1.0, &[("largo", v[0])]), v[1])
 }
 
 // ------------------------------------------------------------ plugin MIDI
