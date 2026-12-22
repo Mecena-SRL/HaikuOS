@@ -193,6 +193,10 @@ BATTERIA = [
 ]
 
 
+# Tasto, registrazioni (una per giro), volume, secondi.
+PERCUSSIONI = [("39", "Claps/Clap_*", 0.7, 0.8), ("54", "Tambourine 1/*", 0.5, 0.9), ("56", "Cowbells/Cowbell2_Muted_*", 0.3, 0.6), ("70", "Shaker, Small/*Faster*", 0.35, 0.5)]
+
+
 def batteria():
     s = Strumento("batteria", 128, loop_mode="one_shot", volume=-3)
     for tasti_, cart, colpo, nst, giri, sec, mic, vol in BATTERIA:
@@ -216,23 +220,12 @@ def batteria():
                     # I tasti in più della stessa voce riusano lo stesso campione.
                     (s.zona if j == 0 else lambda f, _, **o: s.righe.append(f"<region> sample=batteria/{f}.opus " + " ".join(f"{a}={b}" for a, b in o.items())))(
                         f"{colpo}-{i}-{g}", x, key=key, lovel=lo, hivel=hi, **({"seq_length": giri, "seq_position": g} if giri > 1 else {}))
-    s.chiudi()
-
-
-def percussioni():
-    s = Strumento("percussioni", 96, loop_mode="one_shot", volume=3)
-    v = f"{RAC}/VCSL/Idiophones/Struck Idiophones"
-    for key, cerca, vol, sec in [("39", "Claps/Clap_*", 0.7, 0.8), ("44 70", "Shaker, Small/*Faster*", 0.35, 0.5), ("54", "Tambourine 1/*", 0.5, 0.9), ("56", "Cowbells/Cowbell2_Muted_*", 0.3, 0.6)]:
-        file = sorted(f for f in glob.glob(f"{glob.escape(v)}/{cerca}") if "Roll" not in f)
+    for key, cerca, vol, sec in PERCUSSIONI:
+        file = sorted(f for f in glob.glob(f"{RAC}/VCSL/Idiophones/Struck Idiophones/{cerca}") if "Roll" not in f)
         for i, f in enumerate(file):
             x = leggi(f)
             x = coda(x[attacco(x, -26) :], sec, 0.5)
-            for j, t in enumerate(key.split()):
-                op = dict(key=t, seq_length=len(file), seq_position=i + 1)
-                if j == 0:
-                    s.zona(f"{t}-{i}", x * vol / np.abs(x).max(), **op)
-                else:
-                    s.righe.append(f"<region> sample=percussioni/{key.split()[0]}-{i}.opus " + " ".join(f"{a}={b}" for a, b in op.items()))
+            s.zona(f"{key}-{i}", x * vol / np.abs(x).max(), key=key, volume=5.7, seq_length=len(file), seq_position=i + 1)
     s.chiudi()
 
 
@@ -243,7 +236,6 @@ TUTTI = {
     "archi": archi,
     "flauto": flauto,
     "batteria": batteria,
-    "percussioni": percussioni,
 }
 for n in sys.argv[3:] or TUTTI:
     TUTTI[n]()
