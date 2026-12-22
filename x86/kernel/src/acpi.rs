@@ -139,6 +139,7 @@ pub fn suspend() -> bool {
         crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
         return false;
     }
+    crate::usbhid::sleep();
     crate::snd::sleep();
     crate::smp::arm();
     let osxsave = unsafe {
@@ -176,6 +177,7 @@ pub fn suspend() -> bool {
     crate::timer::resume(t);
     crate::apic::init();
     crate::snd::wake();
+    crate::usbhid::wake();
     crate::smp::sync_simd(crate::smp::restart());
     crate::unimem::wake();
     true

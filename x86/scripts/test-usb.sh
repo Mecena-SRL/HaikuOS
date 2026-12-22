@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # USB a atomi di protocollo e porte seriali in QEMU (docs/atomic-protocols.md, §9).
 # xHCI con tastiera, mouse, disco USB (immagine da 1 MB), un adattatore seriale FTDI (vendor:
-# atomo grezzo) e una scheda audio USB (solo riconosciuta). COM1-3 presenti, COM4 assente.
+# atomo grezzo) e una scheda audio USB. COM1-3 presenti, COM4 assente. Poi, a scrivania aperta, la
+# tastiera si stacca e se ne collega un'altra a un secondo controller, vuoto all'avvio.
 # Compila con la feature `usb-test`, poi rimette l'immagine normale.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +20,7 @@ EOF
 
 timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-  -device qemu-xhci,id=xhci,p2=8,p3=8 \
+  -device qemu-xhci,id=xhci,p2=8,p3=8 -device qemu-xhci,id=vuoto \
   -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
   -drive file=build/usb-disk.img,format=raw,if=none,id=udisk -device usb-storage,bus=xhci.0,drive=udisk \
   -chardev null,id=ftdi -device usb-serial,bus=xhci.0,chardev=ftdi,always-plugged=on \
@@ -47,16 +48,24 @@ def cmd(c):
         if "return" in r or "error" in r:
             return r
 cmd({"execute": "qmp_capabilities"})
-for down in (True, False):
-    cmd({"execute": "input-send-event", "arguments": {"events": [
-        {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "a"}}}]}})
-    time.sleep(0.3)
+def key(k):
+    for down in (True, False):
+        cmd({"execute": "input-send-event", "arguments": {"events": [
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}]}})
+        time.sleep(0.3)
+key("a")
 cmd({"execute": "input-send-event", "arguments": {"events": [
     {"type": "rel", "data": {"axis": "x", "value": 10}},
     {"type": "rel", "data": {"axis": "y", "value": -5}}]}})
 time.sleep(0.5)
 cmd({"execute": "input-send-event", "arguments": {"events": [
     {"type": "btn", "data": {"down": True, "button": "left"}}]}})
+time.sleep(0.5)
+cmd({"execute": "device_del", "arguments": {"id": "ukbd"}})
+time.sleep(1)
+print(cmd({"execute": "device_add", "arguments": {"driver": "usb-kbd", "bus": "vuoto.0", "id": "due"}}))
+time.sleep(2)
+key("b")
 time.sleep(0.5)
 EOF
 kill "$QEMU_PID" 2>/dev/null
@@ -93,6 +102,8 @@ check $L "[usb-reg] cap blocchi 2048x512"
 check $L "[ok] USB HID: 2 tra tastiere e mouse"
 check $L "[usb-hid] tastiera: rapporto 00 00 04"
 check $L "[usb-hid] mouse: rapporto"
+check $L "[usb] staccato un dispositivo"
+check $L "[usb-hid] tastiera: rapporto 00 00 05"
 if grep -aqF "[PANIC]" $L; then echo "FALLITO panico"; fail=1; fi
 # Immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1

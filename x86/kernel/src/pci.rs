@@ -39,6 +39,18 @@ pub struct Dev {
     pub prog_if: u8,
 }
 
+/// Ciò che S3 cancella: comando e primi due indirizzi.
+pub fn save(d: Dev) -> [u32; 3] {
+    [4, 0x10, 0x14].map(|r| read(d.bus, d.dev, d.func, r))
+}
+
+pub fn restore(d: Dev, r: [u32; 3]) {
+    // Prima gli indirizzi, poi il comando che li accende. I bit alti sono stato: scriverli lo cancella.
+    for (reg, v) in [(0x10, r[1]), (0x14, r[2]), (4, r[0] & 0xFFFF)] {
+        write(d.bus, d.dev, d.func, reg, v);
+    }
+}
+
 /// Scansiona il bus 0 e, dietro ogni bridge, il bus secondario (NVMe, USB Thunderbolt e schede
 /// sui PC veri non stanno sul bus 0). Chiama `f` per ogni funzione presente.
 pub fn scan(mut f: impl FnMut(Dev)) {
