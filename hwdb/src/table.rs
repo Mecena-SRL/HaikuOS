@@ -136,7 +136,7 @@ pub const ENTRIES: &[Entry] = &[
         Done, "haudio/src/hda.rs", "motore haudio (docs/audio.md), provato in QEMU, mai su scheda; CS8409 (MacBook T2) da fare"),
     // ---- USB ----
     e("usb-xhci", Kind::Input, BOTH, &[PciClass(0x0C, 0x03, 0x30)],
-        &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "hub USB 2 provati in QEMU (full speed), non SuperSpeed"),
+        &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "hub anche a macchina accesa, provati in QEMU (full speed); high speed e SuperSpeed solo contro hub finti"),
     e("usb-ehci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x20)],
         &[lx("drivers/usb/host/ehci-hcd.c", L::Gpl2), spec("EHCI 1.0")], Done, "x86/kernel/src/ehci.rs", "tastiere e mouse high speed provati in QEMU, mai su scheda; hub high speed e traduttori solo sul modello; spento di default (feature ehci)"),
     e("usb-ohci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x10)],

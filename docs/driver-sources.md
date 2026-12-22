@@ -45,7 +45,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271, Intel AX200/AX201/AX210 (iwlwifi) e Realtek RTL8852BE (rtw89) scritti, sotto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
-| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub USB 2 fatti (non SuperSpeed) |
+| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
@@ -121,17 +121,17 @@ Non fatto: collegamento a caldo (i dispositivi si cercano solo all'avvio), lista
 
 ## Hub USB (22/12/2026)
 
-Crate `usbhost/` (sans-io, 5 test): il trait `Bus` comune a UHCI, OHCI ed EHCI, l'enumerazione e la logica degli hub, che usa anche l'xHCI. Fonti: USB 2.0 cap. 11, Linux v6.8 (`hub.c`, `ch11.h`, `ehci-q.c`, `ehci-sched.c`, GPL-2.0): solo fatti. Descrittori e richieste erano già in `usb/`.
+Crate `usbhost/` (sans-io, 5 test): il trait `Bus` comune a UHCI, OHCI ed EHCI, l'enumerazione e la logica degli hub. Dietro l'xHCI gli hub li fa `usb/src/hub.rs` con `usbhid.rs`. Fonti: USB 2.0 cap. 11, Linux v6.8 (`hub.c`, `ch11.h`, `ehci-q.c`, `ehci-sched.c`, GPL-2.0): solo fatti. Descrittori e richieste erano già in `usb/`.
 
 Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, velocità, fino a 5 hub in fila; un dispositivo muto si riprova 3 volte e poi la sua porta si spegne, così non disturba gli altri all'indirizzo 0.
 
 - **UHCI, OHCI**: hub full speed; il preambolo per i dispositivi low speed lo mette il controller.
 - **EHCI**: hub high speed, con i dispositivi low e full speed raggiunti dal traduttore (TT) dell'hub con transazioni spezzate, anche dalla lista periodica. Dopo un errore il traduttore si svuota (`CLEAR_TT_BUFFER`). È il caso dell'hub interno dei chipset Intel serie 5-9.
-- **xHCI** (acceso di default): rotta, slot e porta del traduttore nel contesto di slot, l'hub dichiarato al controller, fino a 32 dispositivi. Vale per tastiere, mouse, webcam e per le funzioni che attiva `usbatom`; AR9271, Bluetooth e rete USB si cercano ancora solo sulle porte del PC. I rapporti si chiedono a ricerca finita: prima un tasto premuto durante la ricerca poteva fermare la tastiera.
+- **xHCI** (acceso di default): un altro codice, in [atomic-protocols.md](atomic-protocols.md): anche SuperSpeed e a macchina accesa.
 
-**Provato in QEMU** (`x86/scripts/test-usb11.sh`): tastiera dietro due hub in fila e mouse dietro uno, su UHCI, OHCI e xHCI, senza PS/2. L'hub di QEMU è solo full speed: hub high speed e traduttori sono provati **solo col modello software** su EHCI, e su xHCI per niente. Su macchina vera **da verificare**.
+**Provato in QEMU** (`x86/scripts/test-usb11.sh`): tastiera dietro due hub in fila e mouse dietro uno, su UHCI, OHCI e xHCI, senza PS/2. L'hub di QEMU è solo full speed: hub high speed e traduttori sono provati **solo col modello software** su EHCI, e contro hub finti per xHCI (`usb/tests/hub.rs`). Su macchina vera **da verificare**.
 
-Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), sovracorrente. A caldo, su xHCI: un hub si può collegare e staccare con tutto ciò che ha dietro; ciò che si attacca dopo a un hub già collegato non si vede.
+Non fatto su EHCI, OHCI e UHCI: collegamento a caldo, un traduttore per porta (si usa quello unico), sovracorrente.
 
 ## Wi-Fi Intel AX200, AX201 e AX210 (iwlwifi)
 
