@@ -42,6 +42,8 @@ pub(crate) struct Win {
     /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
     areas: BTreeMap<u64, u64>,
     slots: u64,
+    /// Dove il programma riceve gli errori della CPU (`haiku_fault` in `apps/hcrt`); 0: non è pronto.
+    fault: u64,
     /// Thread nati fermi (`CREATE_SUSPENDED`), con ingresso e argomento: aspettano `ResumeThread`.
     frozen: BTreeMap<i32, (u64, u64)>,
 }
@@ -374,6 +376,57 @@ impl Win {
 }
 
 impl Session {
+    /// Un errore della CPU in un programma Windows: lo riceve la sua libreria C (`haiku_fault`), coi registri di adesso
+    /// e l'eccezione sullo stack. Vero se il programma finisce qui; `None` se non è pronto a riceverlo.
+    pub(crate) fn win_fault(&mut self, t: usize, sig: u64, at: u64, need: u8) -> Option<bool> {
+        let (pid, r) = (self.tasks[t].pid, self.tasks[t].cpu.regs);
+        let to = self.procs.get(&pid)?.win.as_ref()?.fault;
+        let (code, n, info) = match sig {
+            _ if to == 0 => return None,
+            11 if self.m(t).ok()?.get(r[RIP], 2).is_ok_and(|b| b == [0xCD, 0x29]) => {
+                self.say(pid, &format!("si è chiuso da solo per un errore suo (codice {})", r[RCX] as u32));
+                self.end(pid, 3 << 8);
+                return Some(true);
+            }
+            11 if need == 0 => (0xC000_0005u64, 2, [0, u64::MAX]),
+            11 => (0xC000_0005, 2, [if need & X != 0 { 8 } else { (need & W != 0) as u64 }, at]),
+            8 => (0xC000_0094, 0, [0; 2]),
+            5 => (0x8000_0003, 0, [0; 2]),
+            7 => (0x8000_0002, 0, [0; 2]),
+            _ => (0xC000_001D, 0, [0; 2]),
+        };
+        // `int3` lascia il programma all'istruzione dopo; Windows dice quella.
+        let rip = r[RIP] - (sig == 5) as u64;
+        let mut b = vec![0u8; 0x5B0];
+        let mut put = |o: usize, v: u64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        // Nell'ordine di Windows; i numeri sono rbx, rbp e r12..r15 (`Regs`).
+        for (i, k) in [RAX, RCX, RDX, 13, RSP, 8, RSI, RDI, R8, R9, R10, crate::R11, 3, 2, 1, 0].into_iter().enumerate() {
+            put(0x20 + 0x78 + 8 * i, r[k]);
+        }
+        put(0x20 + 0xF8, rip);
+        put(0x20 + 0x38, 0x2B_0033 | 0x2B << 32);
+        put(0x20 + 0x40, 0x2B << 16 | r[RFLAGS] << 32);
+        for (o, v) in [(0, code), (16, rip), (24, n), (32, info[0]), (40, info[1])] {
+            put(0x4F0 + o, v);
+        }
+        for (i, v) in [rip, 0x33, r[RFLAGS], r[RSP], 0x2B].into_iter().enumerate() {
+            put(0x588 + 8 * i, v);
+        }
+        let fpu = &self.tasks[t].cpu.fpu.0;
+        b[0x20 + 0x100..0x20 + 0x300].copy_from_slice(&fpu[..512]);
+        let mx: [u8; 4] = fpu[24..28].try_into().unwrap_or_default();
+        b[0x20 + 0x30..0x20 + 0x38].copy_from_slice(&[&[0x0F, 0, 0x10, 0][..], &mx].concat());
+        let sp = r[RSP].wrapping_sub(0x5B0) & !15;
+        if self.m(t).ok()?.write(sp, &b).is_err() {
+            self.say(pid, "ha finito lo stack");
+            self.end(pid, 3 << 8);
+            return Some(true);
+        }
+        let c = &mut self.tasks[t].cpu.regs;
+        (c[RIP], c[RSP], c[RFLAGS]) = (to, sp, 0x202);
+        Some(false)
+    }
+
     /// La funzione Windows chiamata dal thread `t`: argomenti in r10, rdx, r8, r9 e poi sullo stack.
     pub(crate) fn win_call(&mut self, w: &mut World, t: usize) -> Out {
         let pid = self.tasks[t].pid;
@@ -547,8 +600,20 @@ impl Session {
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
             }
-            "RaiseException" | "RtlRaiseException" | "UnhandledExceptionFilter" | "RaiseFailFastException" => {
-                self.say(pid, &format!("errore del programma (eccezione {:#x})", a[0] as u32));
+            // La libreria C è pronta a ricevere gli errori della CPU.
+            "HaikuFault" => {
+                win.fault = a[0];
+                0
+            }
+            "HaikuDie" => {
+                let what = match a[0] as u32 {
+                    0xC000_0005 => format!("ha usato un indirizzo sbagliato ({:#x})", a[3]),
+                    0xC000_00FD => "ha finito lo stack".into(),
+                    0xC000_0094 => "ha diviso per zero".into(),
+                    0xE06D_7363 | 0x2047_4343 => "si è chiuso per un errore che non aspettava (eccezione C++)".into(),
+                    c => format!("si è chiuso per un errore (eccezione {c:#x})"),
+                };
+                self.say(pid, &format!("{what}, istruzione {:#x}", a[1]));
                 self.end(pid, 3 << 8);
                 return Err(Halt::Gone);
             }
@@ -1284,7 +1349,9 @@ impl Session {
                 let n = if a[1] < LOW { String::new() } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[1], 256)?).into_owned() };
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
-                let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
+                let ours = win.module("msvcrt").map(|m| m.base).filter(|_| pe::SEH.contains(&&*n));
+                let r = match win.modules.iter().position(|m| ours.map_or(m.base == a[0] && m.base != win.base, |b| m.base == b)) {
+                    Some(m) if ours.is_some() => win.export(mem, m, &format!("k_{n}"), 0, 0),
                     Some(m) => win.export(mem, m, &n, a[1], 0),
                     None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
                     None => Ok(None),
@@ -1350,8 +1417,7 @@ impl Session {
                 put!(a[0], &b);
                 0
             }
-            "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "AddVectoredContinueHandler" | "SetUnhandledExceptionFilter" | "RtlLookupFunctionEntry" | "RtlPcToFileHeader" | "CreateWaitableTimerExW" | "GetThreadPriority" | "IsDBCSLeadByteEx" | "IsDBCSLeadByte" => 0,
-            "AddVectoredExceptionHandler" => 1,
+            "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "CreateWaitableTimerExW" | "GetThreadPriority" | "IsDBCSLeadByteEx" | "IsDBCSLeadByte" => 0,
             "IsProcessorFeaturePresent" => matches!(a[0] as u32, 6 | 10 | 12) as u64,
             "EncodePointer" | "DecodePointer" => a[0],
             "InitializeSListHead" => {
