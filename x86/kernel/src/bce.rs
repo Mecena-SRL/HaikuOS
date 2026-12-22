@@ -11,9 +11,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering};
 
-use crate::blkdev::{mapped, Dma, Mmio};
+use crate::blkdev::{window, Dma, Mmio};
 use crate::console::puts;
-use crate::{paging, pci, timer, usbhid};
+use crate::{pci, timer, usbhid};
 
 // BAR4: mailbox e orologio del firmware. BAR2: doorbell delle code (uno ogni 4 byte per qid).
 const MBOX_OUT: usize = 0x820;
@@ -616,12 +616,11 @@ pub fn init() {
     let cmd0 = pci::read(d.bus, d.dev, 0, 0x04);
     pci::write(d.bus, d.dev, 0, 0x04, cmd0 & 0xFFFF | 0b110);
     let (b2, b4) = (bar(d, 0x18), bar(d, 0x20));
-    let ok = |b: u64, len: u64| b != 0 && (mapped(b, len) || paging::map_mmio(b, len));
-    if !ok(b2, 0x45000) || !ok(b4, 0xD000) {
+    let (Some(r2), Some(r4)) = (window(b2, 0x45000), window(b4, 0xD000)) else {
         log(&format!("[bce] BAR2 {:#x} / BAR4 {:#x}: non mappabili", b2, b4));
         return;
-    }
-    let t = Bce::start(Mmio(b2 as usize), Mmio(b4 as usize)).and_then(T2::start).and_then(|mut t| {
+    };
+    let t = Bce::start(Mmio(r2), Mmio(r4)).and_then(T2::start).and_then(|mut t| {
         let mask = t.exec("CONTROLLER_ENABLE", 0x01, 0x7101, 0, LONG)?.p2 as u16;
         t.exec("CONTROLLER_START", 0x03, 0, 0, LONG)?;
         let ports = (0..16u32).filter(|p| mask >> p & 1 != 0);

@@ -6,7 +6,7 @@ use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 use alloc::collections::VecDeque;
 
-use crate::blkdev::{reach, wait_until, Dma};
+use crate::blkdev::{wait_until, window, Dma};
 use crate::pci;
 
 // Memoria del controller (32 KB).
@@ -276,8 +276,8 @@ impl Hc {
                 continue;
             }
             let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
-            let base = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
-            if base == 0 || !reach(base, 0x1_0000) || CLAIMED.iter().any(|c| c.load(Ordering::Relaxed) == base) {
+            let Some(base) = window((hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64, 0x1_0000).map(|b| b as u64) else { continue };
+            if CLAIMED.iter().any(|c| c.load(Ordering::Relaxed) == base) {
                 continue;
             }
             // Memoria e bus master.

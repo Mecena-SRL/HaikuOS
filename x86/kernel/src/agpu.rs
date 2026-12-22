@@ -25,36 +25,40 @@ pub const MANIFEST: Manifest = Manifest {
     deps: &[Kind::Memory],
 };
 
-/// Le finestre della scheda: registri (BAR 5), campanelli (BAR 2) e la sua memoria (BAR 0, coi byte).
+/// Le finestre della scheda: dove si vedono registri (BAR 5) e campanelli (BAR 2), dove sta la finestra
+/// sulla sua memoria (BAR 0, coi byte) e da dove si contano gli indirizzi della parte aperta.
 struct Mmio {
-    regs: u64,
-    bells: u64,
+    regs: usize,
+    bells: usize,
     ram: (u64, u64),
+    open: usize,
 }
 
 impl Regs for Mmio {
     fn r32(&self, at: u32) -> u32 {
         // SAFETY: il driver resta dentro i registri, che sono mappati.
-        unsafe { read_volatile((self.regs + 4 * at as u64) as *const u32) }
+        unsafe { read_volatile((self.regs + 4 * at as usize) as *const u32) }
     }
     fn w32(&mut self, at: u32, v: u32) {
         // SAFETY: come sopra.
-        unsafe { write_volatile((self.regs + 4 * at as u64) as *mut u32, v) }
+        unsafe { write_volatile((self.regs + 4 * at as usize) as *mut u32, v) }
     }
     fn reach(&mut self, at: u64, len: u64) -> bool {
-        at + len <= self.ram.1 && blkdev::reach(self.ram.0 + at, len)
+        let seen = if at + len <= self.ram.1 { blkdev::window(self.ram.0 + at, len) } else { None };
+        self.open = seen.map_or(0, |v| v.wrapping_sub(at as usize));
+        seen.is_some()
     }
     fn r64(&self, at: u64) -> u64 {
         // SAFETY: il driver resta dove `reach` ha detto di sì.
-        unsafe { read_volatile((self.ram.0 + at) as *const u64) }
+        unsafe { read_volatile(self.open.wrapping_add(at as usize) as *const u64) }
     }
     fn w64(&mut self, at: u64, v: u64) {
         // SAFETY: come sopra.
-        unsafe { write_volatile((self.ram.0 + at) as *mut u64, v) }
+        unsafe { write_volatile(self.open.wrapping_add(at as usize) as *mut u64, v) }
     }
     fn ring(&mut self, at: u32, v: u64) {
         // SAFETY: nella prima pagina dei campanelli, mappata.
-        unsafe { write_volatile((self.bells + at as u64) as *mut u64, v) }
+        unsafe { write_volatile((self.bells + at as usize) as *mut u64, v) }
     }
     fn note(&self, line: Arguments) {
         kprintln!(&format!("[amd] {line}"));
@@ -79,13 +83,11 @@ pub fn init() -> bool {
         }
         let cfg = |reg| pci::read(d.bus, d.dev, d.func, reg);
         let (ram, (bells, _), (regs, bytes)) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
-        if [ram.0, bells, regs].contains(&0) || !blkdev::reach(regs, bytes) || !blkdev::reach(bells, 4096) {
-            return Err(Error::Unsupported);
-        }
+        let (Some(regs), Some(bells)) = (blkdev::window(regs, bytes), blkdev::window(bells, 4096)) else { return Err(Error::Unsupported) };
         pci::wake(d);
         let tar = OnceCell::new();
         let firmware = |file: &str| fwbox::find(tar.get_or_init(|| unpack(file)), file);
         let card = Card { name, device: (cfg(0) >> 16) as u16, revision: cfg(8) as u8, screen: gpus::screen(ram), firmware: &firmware };
-        Ok(Box::new(Amd::new(Kern, Mmio { regs, bells, ram }, &gpus::LINES, card)?))
+        Ok(Box::new(Amd::new(Kern, Mmio { regs, bells, ram, open: 0 }, &gpus::LINES, card)?))
     })
 }

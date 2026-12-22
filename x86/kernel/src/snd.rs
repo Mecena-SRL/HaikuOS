@@ -129,18 +129,16 @@ fn card(d: pci::Dev) -> Option<Box<dyn Card>> {
         // I portatili Intel dal 2018 si dichiarano 01 (hanno anche un DSP), ma il controller è lo stesso.
         0x03 | 0x01 if lo & 1 == 0 && (d.sub == 3 || d.vendor == 0x8086) => {
             let at = (lo & !15) as u64 | if lo & 6 == 4 { (hi as u64) << 32 } else { 0 };
-            if at == 0 || !blkdev::reach(at, 0x4000) {
-                return None;
-            }
+            let at = blkdev::window(at, 0x4000)?;
             coherent(d);
-            Some(Box::new(Hda::new(Box::new(Regs::Mem(at as usize)))?))
+            Some(Box::new(Hda::new(Box::new(Regs::Mem(at)))?))
         }
         0x01 if lo & hi & 1 != 0 => Some(Box::new(Ac97::new(Box::new(Regs::Io(lo as u16 & !3, hi as u16 & !3)))?)),
         _ => None,
     }
 }
 
-/// Trova e accende le schede. Dopo l'APIC, prima degli altri core (`blkdev::reach`).
+/// Trova e accende le schede. Dopo l'APIC, prima degli altri core (`blkdev::window`).
 pub fn init() {
     let mut found = Vec::new();
     pci::scan(|d| if d.class == 4 { found.push(d) });

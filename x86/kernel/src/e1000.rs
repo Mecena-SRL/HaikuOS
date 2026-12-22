@@ -6,7 +6,7 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
 use crate::{pci, timer};
 
@@ -213,13 +213,12 @@ pub fn probe() -> Option<E1000> {
         }
     });
     let d = found?;
-    let base = bar0(d)?;
-    if base == 0 || !reach(base, 0x2_0000) {
+    let Some(base) = window(bar0(d)?, 0x2_0000) else {
         puts("[e1000] BAR0 fuori dalla mappa: non avviato\n");
         return None;
-    }
+    };
     pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
-    let e = E1000::init(base as usize);
+    let e = E1000::init(base);
     if e.is_none() {
         puts("[e1000] avvio fallito\n");
     }

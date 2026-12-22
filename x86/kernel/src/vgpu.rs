@@ -8,7 +8,7 @@ use haiku_gpudrv::virtio::{Link, Phys, VirtioGpu, QN};
 use haiku_mk::{Kind, Manifest};
 use haiku_virtio::{common as cc, gpu::F_VIRGL, negotiate, status as st, Cap, Caps, Error, Queue};
 
-use crate::blkdev::{reach, wait_until};
+use crate::blkdev::{wait_until, window};
 use crate::gpus::{self, Kern};
 use crate::pci;
 
@@ -74,8 +74,7 @@ fn start(d: pci::Dev) -> Result<(Wire, Queue<QN>, Dma, bool), Error> {
     let caps = Caps::parse(&cfg)?;
     let at = |c: Cap, len: u64| {
         let base = if c.bar < 6 { pci::bar(d, c.bar).0 } else { 0 };
-        let a = base + c.offset as u64;
-        (base > 0 && reach(a, len)).then_some(a as usize).ok_or(Error::NoCaps)
+        if base == 0 { None } else { window(base + c.offset as u64, len) }.ok_or(Error::NoCaps)
     };
     let r = Regs(at(caps.common, 0x38)?);
     let notify = at(caps.notify, caps.notify.length as u64)?;

@@ -321,17 +321,16 @@ pub fn probe() -> u32 {
     for d in devs.iter().flatten() {
         let lo = pci::read(d.bus, d.dev, d.func, 0x10);
         let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
-        let bar = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
-        if bar == 0 || !blkdev::reach(bar, 0x2000) {
+        let Some(bar) = blkdev::window((hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64, 0x2000) else {
             blkdev::fail("nvme: BAR0 fuori dalla mappa del kernel", Error::Controller);
             continue;
-        }
+        };
         // Memoria e bus master; interrupt INTx spenti (si lavora in polling).
         let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
         pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
         // Apple T2 (ANS2): quirk da Linux (nvme-pci, 2019) e FreeBSD. **da verificare** sul MacBook.
         let apple = pci::read(d.bus, d.dev, d.func, 0) == 0x2005_106B;
-        match Nvme::init(Mmio(bar as usize), apple) {
+        match Nvme::init(Mmio(bar), apple) {
             Ok(nv) => {
                 blkdev::register(Box::new(nv));
                 ready += 1;

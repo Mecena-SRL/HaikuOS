@@ -45,11 +45,9 @@ impl Regs for Mmio {
 pub fn init() -> bool {
     gpus::each(0x8086, "intel", |d, name| {
         let (regs, bytes) = pci::bar(d, 0);
-        if regs == 0 || !blkdev::reach(regs, bytes) {
-            return Err(Error::Unsupported);
-        }
+        let regs = blkdev::window(regs, bytes).ok_or(Error::Unsupported)?;
         pci::wake(d);
         let card = Card { name, gmch: pci::read(d.bus, d.dev, d.func, 0x50), bar: bytes as u32, screen: gpus::screen(pci::bar(d, 2)) };
-        Ok(Box::new(Intel::new(Kern, Mmio(regs as usize), &gpus::LINES, card)?))
+        Ok(Box::new(Intel::new(Kern, Mmio(regs), &gpus::LINES, card)?))
     })
 }
