@@ -1989,6 +1989,33 @@ fn main() {
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
     }
+    if want("lati") {
+        // La barra laterale delle app a cuore: com'è, e dopo F9 (chiusa, o aperta sopra sul foglio stretto).
+        for (n, k) in [("telefono", AppKind::Phone), ("posta", AppKind::Mail), ("appunti", AppKind::Notes), ("password", AppKind::Passwords), ("calendario", AppKind::Calendar), ("gestionale", AppKind::Base)] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}"));
+            d.key(Key::F(9), Mods::default());
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}_f9"));
+            // La rotella sopra la barra, poi una pagina: il messaggio e quello nuovo, l'evento nuovo.
+            d.event(Event::Wheel(-2));
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}_giu"));
+            d.key(Key::F(9), Mods::default());
+            if n == "posta" {
+                d.key(Key::Enter, Mods::NONE);
+                d.key(Key::Enter, Mods::NONE);
+                shot(&mut d, &dir, "lati_posta_pagina");
+                d.key(Key::Esc, Mods::NONE);
+            }
+            if n == "posta" || n == "calendario" {
+                d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+                shot(&mut d, &dir, &format!("lati_{n}_nuovo"));
+            }
+        }
+    }
     // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.
     for (n, svc) in [("server_servizio", "webdav"), ("server_vpn", "vpn")] {
         if want(n) {

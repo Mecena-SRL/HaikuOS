@@ -1,7 +1,7 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione del ☰.
 use super::*;
 use officina::quanti;
-use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, aspetto, button, campo, domanda, scelta, segno, verb, Lato, S_SPUNTA, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, aspetto, button, campo, domanda, scelta, scorre, scorsa, segno, verb, S_SPUNTA, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const SEAL: u8 = 20;
 
@@ -73,7 +73,8 @@ impl Gestionale {
     }
 
     fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        let mut l = Lato::new(o, col, &self.m);
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         l.occhiello(o, "Tabelle");
         for (i, tb) in self.base.tables.iter().enumerate() {
             let on = i == self.t && self.screen.is_none();
@@ -106,6 +107,7 @@ impl Gestionale {
                 self.hits.push((r, Hit::Rule(k)));
             }
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Titolo della tabella e della vista.
@@ -130,6 +132,10 @@ impl Gestionale {
         if self.chart() {
             return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
         }
+        let (rh, rows) = (fs * 2 + 6, self.rows());
+        let (bottom, alta) = (r[3] - rh * 2, (rows.len() as i32 + 1) * rh);
+        let scelta = rows.iter().position(|&r| Some(r) == self.sel).map_or(0, |p| p as i32 * rh);
+        self.in_vista(scelta, rh, bottom - top - rh, alta);
         let tb = &self.base.tables[self.t];
         let add = fs * 3;
         // Se non c'è posto (scheda aperta) le ultime colonne restano nella scheda.
@@ -141,7 +147,6 @@ impl Gestionale {
         let avail = aw - add;
         // Se non entrano si stringono fino a un minimo (così ogni campo resta raggiungibile).
         let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 6) } else { x }).collect();
-        let rh = fs * 2 + 6;
         let gw = ws.iter().sum::<i32>() + add;
         // Intestazione: nome del campo e il suo tipo.
         rect(o, [x0, top, gw, rh], 8, SOFT);
@@ -173,11 +178,12 @@ impl Gestionale {
         label(o, x, top + (rh - fs * 5 / 4) / 2, add, fs + 2, ACCENT, 4, " +");
         self.hits.push(([x, top, add, rh], Hit::NewField));
         // Righe.
-        let rows = self.rows();
-        let mut y = top + rh - self.scroll;
-        let bottom = r[3] - rh * 2;
+        let zona = [x0, top + rh, gw, bottom - top - rh];
+        let n = self.hits.len();
+        scorre(o, zona, self.scroll);
+        let mut y = zona[1];
         for &ri in &rows {
-            if y + rh > top + rh && y < bottom {
+            if y + rh > zona[1] + self.scroll && y < bottom + self.scroll {
                 let on = self.sel == Some(ri);
                 if on {
                     rect(o, [x0, y, gw, rh], 0, PICK);
@@ -192,10 +198,9 @@ impl Gestionale {
             }
             y += rh;
         }
-        if y < bottom {
-            label(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, gw, fs, ACCENT, 0, "+ Nuova riga");
-            self.hits.push(([x0, y, gw, rh], Hit::NewRow));
-        }
+        label(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, gw, fs, ACCENT, 0, "+ Nuova riga");
+        self.hits.push(([x0, y, gw, rh], Hit::NewRow));
+        scorsa(o, zona, self.scroll, alta, &mut self.hits[n..]);
         // Totali dei campi a numero, sotto la loro colonna.
         let y = (y + rh).min(bottom) + 6;
         rect(o, [x0, y, gw, rh], 8, SOFT);
@@ -329,23 +334,34 @@ impl Gestionale {
         }
         let rh = fs * 3 + 12;
         let cols = self.cols();
-        let mut y = top - self.scroll;
+        let zona = [0, top, r[2], r[3] - top];
+        let (n, mut y, mut dove) = (self.hits.len(), top, 0);
         // Lavagna sul telefono: le colonne diventano gruppi uno sotto l'altro.
         let (v, g) = self.groups();
         let groups = if v.layout == haiku_md::vault::Layout::Board { g } else { alloc::vec![(String::new(), self.rows())] };
         let one = groups.len() == 1 && groups[0].0.is_empty();
+        let testa = if one { 0 } else { fs * 2 + 14 };
+        let alta = groups.iter().map(|g| testa + g.1.len() as i32 * rh).sum::<i32>() + rh;
+        for (_, rows) in &groups {
+            dove = rows.iter().position(|&r| Some(r) == self.sel).map_or(dove, |p| y - top + testa + p as i32 * rh);
+            y += testa + rows.len() as i32 * rh;
+        }
+        self.in_vista(dove, rh, zona[3], alta);
+        scorre(o, zona, self.scroll);
+        y = top;
+        let giu = self.scroll;
         for (name, rows) in groups {
             if !one {
                 let hy = y + 6 + (fs * 2 + 4 - fs * 5 / 4) / 2;
-                if y + fs * 3 > 0 && y < r[3] {
+                if y + fs * 3 > top + giu && y < r[3] + giu {
                     rect(o, [8, y + 6, r[2] - 16, fs * 2 + 4], 8, SIDEBAR);
                     user(o, 20, hy, r[2] - 80, fs, TEXT, 1, if name.is_empty() { "Senza valore" } else { &name });
                     label(o, 20, hy, r[2] - 40, fs - 1, TEXT3, 2 | 4, &format!("{}", rows.len()));
                 }
-                y += fs * 2 + 14;
+                y += testa;
             }
             for ri in rows {
-                if y + rh > 0 && y < r[3] {
+                if y + rh > top + giu && y < r[3] + giu {
                     let tb = &self.base.tables[self.t];
                     user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
                     if let Some(v) = cols.iter().skip(1).find_map(|&f| self.base.value(self.t, ri, f)) {
@@ -359,6 +375,16 @@ impl Gestionale {
         }
         label(o, 16, y + 12, r[2], fs, ACCENT, 0, "+ Nuova riga");
         self.hits.push(([0, y, r[2], rh], Hit::NewRow));
+        scorsa(o, zona, giu, alta, &mut self.hits[n..]);
+    }
+
+    /// Lo scorrimento resta dentro l'elenco (alto `alta`, se ne vede `h`); dopo un tasto la riga scelta,
+    /// a `y` dall'inizio, resta in vista.
+    fn in_vista(&mut self, y: i32, rh: i32, h: i32, alta: i32) {
+        if core::mem::take(&mut self.segui) {
+            self.scroll = self.scroll.min(y).max(y + rh - h);
+        }
+        self.scroll = self.scroll.clamp(0, (alta - h).max(0));
     }
 
     /// Scheda della riga scelta: un campo per riga, poi chi la collega.
@@ -547,8 +573,7 @@ impl Gestionale {
             }
             o.push(3);
             item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
-            menu(o, "Vista");
-            self.posti.declare(o, &self.m);
+            self.posti.vista(o, &self.m);
             verb(o, 30, 0, 3, "", "Nuova schermata");
             verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");
             if self.map {
