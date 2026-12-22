@@ -437,6 +437,7 @@ dependencies = [
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haudio",
  "prisma",
  "sha2 0.10.9",
  "web",
@@ -477,6 +478,10 @@ dependencies = [
  "haiku-engine",
  "sysapps",
 ]
+
+[[package]]
+name = "haiku-hid"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-md"
@@ -562,6 +567,10 @@ name = "haiku-sched"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-serial"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-server"
 version = "0.1.0"
 dependencies = [
@@ -612,6 +621,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-usb"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-serial",
+]
+
+[[package]]
 name = "haiku-voce"
 version = "0.1.0"
 
@@ -622,6 +646,14 @@ dependencies = [
  "blake2",
  "chacha20poly1305",
  "curve25519-dalek",
+]
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
 ]
 
 [[package]]
