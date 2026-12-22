@@ -11,7 +11,7 @@ use crate::text::{Face, Weight};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA, SYS_WHEEL};
+use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA};
 
 pub struct Appunti {
     pub c: Core,
@@ -468,7 +468,8 @@ impl App for Appunti {
         AppKind::Notes
     }
     fn title(&self, _fs: &Fs) -> String {
-        self.c.cur.map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("").trim_end_matches(".canvas")))
+        // Sul foglio stretto l'elenco è dell'app, la nota ha il suo nome.
+        self.c.cur.filter(|_| self.c.page_note || !self.c.narrow()).map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("").trim_end_matches(".canvas")))
     }
     fn size(&self) -> (i32, i32) {
         (1100, 700)
@@ -536,8 +537,8 @@ impl App for Appunti {
         self.send(haiku_appunti::K_RELEASE | x << 12 | y);
         self.save(cx);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+tasto prima del sistema (Ctrl+N è «Nuova nota»); Ctrl+W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -549,6 +550,9 @@ impl App for Appunti {
         self.d.segui(f, cx.reqs);
         self.save(cx);
         used
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()

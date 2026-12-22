@@ -97,7 +97,9 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 **Riga scelta negli elenchi del contenuto**: `ui::scelta` (velo e filo di luce, curva 8, passaggio del puntatore), per i cuori `draw::scelta`. La capsula piena resta a barre laterali e menu.
 
-**I due posti: fatti** (22/12/2026, `haiku_testo::Posti`, `apps/testocore/src/posti.rs`). Il cuore tiene un `Posti` (`default` = barra laterale e ispettore, `lato()` = solo la prima), gli passa ogni tasto e chiede `larghi` (le colonne a fianco), `opera` (l'isola in mezzo), `sopra` (il posto aperto sopra, dove a fianco non ci sta). F9, Ctrl+Alt+I, la ×, Esc, il clic fuori e i tasti nel titolo (record 14 → `App::lati`) sono già fatti; sul telefono i due tasti stanno nella riga del titolo, anche per File. L'isola dell'ispettore è `draw::aspetto`. Usati da Officina e Gestionale.
+**I due posti: fatti** (22/12/2026, `haiku_testo::Posti`, `apps/testocore/src/posti.rs`). Il cuore tiene un `Posti` (`default` = barra laterale e ispettore, `lato()` = solo la prima), gli passa ogni tasto e chiede `larghi` (le colonne a fianco), `opera` (l'isola in mezzo), `sopra` (il posto aperto sopra, dove a fianco non ci sta). F9, Ctrl+Alt+I, la ×, Esc, il clic fuori e i tasti nel titolo (record 14 → `App::lati`) sono già fatti; sul telefono i due tasti stanno nella riga del titolo, anche per File. L'isola dell'ispettore è `draw::aspetto`. Li usano Officina, Gestionale, Telefono, Posta, Appunti, Password e Calendario: `Posti::lato(da)` dice da che larghezza la barra sta a fianco, `se(c)` la toglie dove una pagina prende tutto (telefono, Focus). La barra si scrive fra `barra` e `fine` e, se è più lunga dell'isola, scorre (la rotella porta la colonna: `iso::rotella`). Sul foglio stretto le pagine sono `draw::pagina`: ‹ nel titolo e il loro nome.
+
+**Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
 
 **Domande**: `draw::domanda` (velo, foglietto con curva 14), poi `campo` e i due pulsanti, «Annulla» a sinistra e il verbo a destra.
 

@@ -41,6 +41,7 @@ impl Gestionale {
     pub(crate) fn screen_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, k: usize) {
         let (name, src) = self.base.screens[k].clone();
         let (x0, aw) = (r[0] + 24, r[2] - 48);
+        let prima = (o.len(), self.hits.len());
         let sy = r[1] + 16 - self.scroll;
         user(o, x0, sy, aw, fs + 8, TEXT, 1, &name);
         label(o, x0, sy + fs * 2 + 10, aw, fs - 1, TEXT3, 0, "Schermata");
@@ -54,7 +55,15 @@ impl Gestionale {
         // La rotella scorre i cruscotti lunghi (i pezzi sopra il bordo si tagliano).
         let y0 = r[1] + 16 + fs * 4 + 14 - self.scroll;
         let els: Vec<String> = src.split('\n').flat_map(|l| l.split('\t')).map(|e| String::from(e.trim())).filter(|e| !e.is_empty()).collect();
-        self.layout(o, [x0, y0, aw, r[1] + r[3]], fs, &els);
+        let fine = self.layout(o, [x0, y0, aw, r[1] + r[3]], fs, &els);
+        // Non oltre la fine: si torna su di quel che avanza e si ridisegna.
+        let troppo = (r[1] + r[3] - 16 - fine).clamp(0, self.scroll);
+        if troppo > 0 {
+            self.scroll -= troppo;
+            o.truncate(prima.0);
+            self.hits.truncate(prima.1);
+            self.screen_view(o, r, fs, k);
+        }
     }
 
     /// Griglia dei pezzi: `half`, `third`, `quarter` davanti a un pezzo lo mettono accanto ai vicini (una riga si

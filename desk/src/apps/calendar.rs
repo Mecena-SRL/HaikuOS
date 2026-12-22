@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_calendario::{days, Cal, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_calendario::{days, Cal, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 
 pub struct Calendar {
     pub c: Cal,
@@ -99,8 +99,8 @@ impl App for Calendar {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+T oggi), Alt+1..4 (le viste) e tasti F prima del
     /// sistema; Ctrl+W, Q e S restano al sistema.
@@ -112,6 +112,12 @@ impl App for Calendar {
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         self.d.segui(f, cx.reqs);
         r
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()

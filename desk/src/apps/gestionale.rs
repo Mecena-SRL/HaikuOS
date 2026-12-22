@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU, K_SYS};
 
 pub struct Gestionale {
     pub c: Core,
@@ -249,8 +249,8 @@ impl App for Gestionale {
             self.save(cx);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+tasto prima del sistema (Ctrl+N nuova riga, Ctrl+F cerca, Ctrl+Z); Ctrl+W, Q e S al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
