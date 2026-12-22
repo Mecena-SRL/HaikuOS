@@ -137,6 +137,7 @@ fn trame_da_scartare() {
     f.bad_mic = true;
     f.air(&d, Some((0, 95)));
     f.bad_mic = false;
+    f.pn = 100;
     // Lunghezze false nel descrittore.
     f.notify(0, 0xc1, &[0xff; 60]);
     f.notify(0, 0xc1, &[0; 10]);
@@ -171,6 +172,11 @@ fn molte_trame_nei_due_versi() {
     fake(&mut w).notify(1, 0x1c, &r);
     assert_eq!(w.recv(&mut out), None);
     assert!(!w.send(&e));
+    // Quello vero ne libera uno.
+    r[44] = fake(&mut w).queues[1].read.wrapping_add(1);
+    fake(&mut w).notify(1, 0x1c, &r);
+    assert_eq!(w.recv(&mut out), None);
+    assert!(w.send(&e) && !w.send(&e));
     assert!(w.link());
     fake(&mut w).now += 11_000_000;
     assert!(!w.send(&e) && !w.link(), "firmware fermo");

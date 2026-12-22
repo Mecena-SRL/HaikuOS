@@ -118,6 +118,8 @@ struct Join {
 pub struct Iwl<'f, H: Hw> {
     card: Card<'f, H>,
     channels: ([Channel; MAX_CHANNELS], usize),
+    /// Antenne in uso (trasmissione, ricezione).
+    ants: (u8, u8),
     beacon: Option<Beacon>,
     nets: Option<Scan<NETS>>,
     /// Reti dell'ultima scansione e quando è finita: chi si collega non la rifà.
@@ -149,6 +151,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         let mut w = Iwl {
             card: Card::new(hw, chip, image)?,
             channels: ([Channel::default(); MAX_CHANNELS], 0),
+            ants: (1, 1),
             beacon: None,
             nets: None,
             last: None,
@@ -194,11 +197,11 @@ impl<'f, H: Hw> Iwl<'f, H> {
     }
 
     /// Un comando e la sua risposta (byte in `card.pkt`). Il resto che arriva intanto si smista.
-    fn cmd(&mut self, c: (u8, u8), version: u8, body: &[u8]) -> Result<usize, Error> {
+    fn cmd(&mut self, c: (u8, u8), body: &[u8]) -> Result<usize, Error> {
         if self.card.dead {
             return Err(Error::Dead);
         }
-        let seq = self.card.post(c.0, c.1, version, body);
+        let seq = self.card.post(c, body);
         let end = self.card.hw.now_us() + 2_000_000;
         while !self.card.dead && self.card.hw.now_us() < end {
             let Some(p) = self.card.poll() else { continue };
@@ -216,8 +219,8 @@ impl<'f, H: Hw> Iwl<'f, H> {
     }
 
     /// Comando la cui risposta è uno stato: `ok` nel byte basso.
-    fn cmd_status(&mut self, c: (u8, u8), version: u8, body: &[u8], ok: u8) -> Result<(), Error> {
-        let n = self.cmd(c, version, body)?;
+    fn cmd_status(&mut self, c: (u8, u8), body: &[u8], ok: u8) -> Result<(), Error> {
+        let n = self.cmd(c, body)?;
         (n >= 4 && self.card.pkt[0] == ok).then_some(()).ok_or(Error::Refused(c.1))
     }
 
@@ -225,30 +228,31 @@ impl<'f, H: Hw> Iwl<'f, H> {
         (self.join, self.beacon, self.used) = (None, None, false);
         (self.stashed, self.stash_first) = ([None; STASH], 0);
         self.card.boot()?;
-        self.cmd(id::INIT_CFG, 0, &2u32.to_le_bytes())?;
+        self.cmd(id::INIT_CFG, &2u32.to_le_bytes())?;
         // L'avviso di fine può arrivare prima della risposta, che non dice altro: si aspetta quello.
-        self.card.post(id::NVM_COMPLETE.0, id::NVM_COMPLETE.1, 0, &[0; 4]);
+        self.card.post(id::NVM_COMPLETE, &[0; 4]);
         self.card.wait_for(2_000_000, id::INIT_COMPLETE.1, id::INIT_COMPLETE.0).ok_or(Error::Dead)?;
 
-        let n = self.cmd(id::NVM_INFO, 0, &[0; 4])?;
+        let n = self.cmd(id::NVM_INFO, &[0; 4])?;
         // generale 8, dotazione 4, antenne 8, regole: attive, quanti canali, tabella.
         let (tx, rx) = (self.card.u32(12) as u8, self.card.u32(16) as u8);
         let (fw_tx, fw_rx) = self.card.antennas();
-        let (tx, rx) = (pick(tx, fw_tx), pick(rx, fw_rx));
+        self.ants = (pick(tx, fw_tx), pick(rx, fw_rx));
+        let (tx, rx) = self.ants;
         let count = (self.card.u32(24) as usize).min(110);
         self.channels = cmds::channels(self.card.pkt[..n].get(28..28 + 4 * count).unwrap_or(&[]));
 
-        self.cmd(id::SF_CFG, 0, &cmds::smart_fifo(false).0)?;
-        self.cmd(id::TX_ANT, 0, &(tx as u32).to_le_bytes())?;
+        self.cmd(id::SF_CFG, &cmds::smart_fifo(false).0)?;
+        self.cmd(id::TX_ANT, &(tx as u32).to_le_bytes())?;
         // Convivenza col Bluetooth: di rete, con la banda alta libera.
-        self.cmd(id::BT_CONFIG, 0, &[1, 0, 0, 0, 0x10, 0, 0, 0])?;
+        self.cmd(id::BT_CONFIG, &[1, 0, 0, 0, 0x10, 0, 0, 0])?;
         let c = self.card.chip;
         let flags = !c.integrated as u32 | (c.low_latency as u32) << 1 | c.ltr << 2;
-        self.cmd(id::SOC_CONFIG, 0, &cmds::Buf::<8>::new().w32(0, flags).w32(4, c.xtal).0)?;
-        self.cmd(id::TEMP_THS, 0, &[0; 20])?;
-        self.cmd(id::POWER, 0, &[0; 4])?;
+        self.cmd(id::SOC_CONFIG, &cmds::Buf::<8>::new().w32(0, flags).w32(4, c.xtal).0)?;
+        self.cmd(id::TEMP_THS, &[0; 20])?;
+        self.cmd(id::POWER, &[0; 4])?;
         // Regole del paese: se la scheda risponde coi canali, valgono quelli.
-        let n = self.cmd(id::MCC_UPDATE, 0, &cmds::mcc_update().0)?;
+        let n = self.cmd(id::MCC_UPDATE, &cmds::mcc_update().0)?;
         if n >= 20 {
             let count = (self.card.u32(16) as usize).min(110);
             let t = cmds::channels(self.card.pkt[..n].get(20..20 + 4 * count).unwrap_or(&[]));
@@ -256,13 +260,9 @@ impl<'f, H: Hw> Iwl<'f, H> {
                 self.channels = t;
             }
         }
-        self.cmd(id::SCAN_CFG, 0, &cmds::Buf::<12>::new().w32(4, tx as u32).w32(8, rx as u32).0)?;
-        self.cmd(id::MAC_CONTEXT, 0, &cmds::mac_context(cmds::ADD, self.card.mac, None, None).0)?;
+        self.cmd(id::SCAN_CFG, &cmds::Buf::<12>::new().w32(4, tx as u32).w32(8, rx as u32).0)?;
+        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::ADD, self.card.mac, None, None).0)?;
         Ok(())
-    }
-
-    fn ants(&self) -> (u8, u8) {
-        self.card.antennas()
     }
 
     /// Smista un pacchetto che non è una risposta attesa.
@@ -415,7 +415,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
         let (chans, n) = self.channels;
         (self.nets, self.scan_done) = (Some(Scan::default()), None);
-        let r = self.cmd(id::SCAN_REQ, 0, &cmds::scan(self.card.mac, &chans[..n], self.join.is_some()).0);
+        let r = self.cmd(id::SCAN_REQ, &cmds::scan(self.card.mac, &chans[..n], self.join.is_some()).0);
         let end = self.card.hw.now_us() + 15_000_000;
         while r.is_ok() && self.scan_done.is_none() && !self.card.dead && self.card.hw.now_us() < end {
             if let Some(p) = self.card.poll() {
@@ -428,7 +428,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
             return Err(Error::Dead);
         }
         if self.scan_done.is_none() {
-            let _ = self.cmd(id::SCAN_ABORT, 0, &cmds::scan_abort().0);
+            let _ = self.cmd(id::SCAN_ABORT, &cmds::scan_abort().0);
             return Err(Error::Timeout);
         }
         self.last = Some((self.card.hw.now_us(), nets));
@@ -477,18 +477,18 @@ impl<'f, H: Hw> Iwl<'f, H> {
     fn join(&mut self, bss: Bss, password: &[u8], rnd: [u8; 96]) -> Result<(), Error> {
         let own = self.card.mac;
         let (link, first) = Link::start(bss, own, password, rnd, &mut self.out).map_err(Error::Join)?;
-        let (_, rx) = self.ants();
+        let (_, rx) = self.ants;
         self.beacon = None;
         self.join = Some(Join { link, bss, numbered: false, synced: false, tk: None, gtk: [None; 4], slot: 1, pn: [0; 5], up: false });
         // Radio sul canale, poi MAC, AP come stazione e code.
-        self.cmd(id::PHY_CONTEXT, 0, &cmds::phy_context(cmds::ADD, bss.channel).0)?;
-        self.cmd(id::RLC_CONFIG, 0, &cmds::rlc(rx).0)?;
-        self.cmd_status(id::BINDING, 0, &cmds::binding().0, 0)?;
-        self.cmd(id::MAC_CONTEXT, 0, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), None).0)?;
-        self.cmd_status(id::ADD_STA, 0, &cmds::station(bss.bssid, None).0, 1)?;
+        self.cmd(id::PHY_CONTEXT, &cmds::phy_context(cmds::ADD, bss.channel).0)?;
+        self.cmd(id::RLC_CONFIG, &cmds::rlc(rx).0)?;
+        self.cmd_status(id::BINDING, &cmds::binding().0, 0)?;
+        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), None).0)?;
+        self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, None).0, 1)?;
         for q in [MGMT, DATA] {
             let req = self.card.queue_request(q);
-            let n = self.cmd(id::QUEUE_CONFIG, 0, &req)?;
+            let n = self.cmd(id::QUEUE_CONFIG, &req)?;
             self.card.queue_ready(q, n)?;
         }
         self.session = false;
@@ -535,7 +535,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
     fn reserve(&mut self) -> Result<(), Error> {
         if !self.session && self.join.as_ref().is_some_and(|j| !j.synced) {
             self.session = true;
-            self.cmd(id::SESSION, 0, &cmds::session(900).0)?;
+            self.cmd(id::SESSION, &cmds::session(900).0)?;
         }
         Ok(())
     }
@@ -548,18 +548,18 @@ impl<'f, H: Hw> Iwl<'f, H> {
             return Ok(());
         }
         if !j.numbered {
-            self.cmd_status(id::ADD_STA, 0, &cmds::station(bss.bssid, Some(aid)).0, 1)?;
-            let (tx, _) = self.ants();
-            self.cmd(id::TLC_CONFIG, 0, &cmds::rates(bss.channel, tx).0)?;
+            self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some(aid)).0, 1)?;
+            let (tx, _) = self.ants;
+            self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, tx).0)?;
             if let Some(j) = &mut self.join {
                 j.numbered = true;
             }
         }
         if let Some(b) = self.beacon {
             let own = self.card.mac;
-            self.cmd(id::MAC_CONTEXT, 0, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), Some((b, aid))).0)?;
-            self.cmd(id::SF_CFG, 0, &cmds::smart_fifo(true).0)?;
-            self.cmd(id::MAC_POWER, 0, &cmds::mac_power().0)?;
+            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), Some((b, aid))).0)?;
+            self.cmd(id::SF_CFG, &cmds::smart_fifo(true).0)?;
+            self.cmd(id::MAC_POWER, &cmds::mac_power().0)?;
             if let Some(j) = &mut self.join {
                 j.synced = true;
             }
@@ -609,7 +609,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
 
     fn install(&mut self, slot: u8, keyid: u8, group: bool, k: &[u8; 16]) -> Result<(), Error> {
         let mfp = self.join.as_ref().is_some_and(|j| j.bss.security == Security::Wpa3) && !group;
-        self.cmd_status(id::ADD_STA_KEY, 0, &cmds::key(slot, keyid, group, mfp, k).0, 1)
+        self.cmd_status(id::ADD_STA_KEY, &cmds::key(slot, keyid, group, mfp, k).0, 1)
     }
 
     fn group(&mut self, g: Gtk) -> Result<(), Error> {
@@ -640,7 +640,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
 
     /// Trama di gestione alla velocità più bassa della banda.
     fn manage(&mut self, f: &[u8], channel: u8, protect: bool) {
-        let ant = 1u32 << (14 + self.ants().0.trailing_zeros().min(1));
+        let ant = 1u32 << (14 + self.ants.0.trailing_zeros().min(1));
         let rate = ant | if channel <= 14 { 0 } else { 1 << 8 };
         self.transmit(MGMT, f, &[], TX_URGENT | TX_FIXED_RATE | if protect { 0 } else { TX_CLEAR }, rate);
     }

@@ -436,10 +436,10 @@ impl<'f, H: Hw> Card<'f, H> {
     }
 
     /// Mette in coda un comando; ritorna il numero che avrà la risposta.
-    pub fn post(&mut self, group: u8, cmd: u8, version: u8, body: &[u8]) -> u16 {
+    pub fn post(&mut self, (group, cmd): (u8, u8), body: &[u8]) -> u16 {
         let i = self.cmd_write;
         let buf = CMD_BUF + (i as usize % CMD_BUFS) * PAGE;
-        let mut h = [cmd, group.max(1), i, 0, 0, 0, 0, version];
+        let mut h = [cmd, group.max(1), i, 0, 0, 0, 0, 0];
         h[4..6].copy_from_slice(&(body.len() as u16).to_le_bytes());
         self.hw.dma_write(buf, &[0; TB0]);
         self.hw.dma_write(buf, &h);
