@@ -9,6 +9,7 @@ use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
 mod amp;
+mod clean;
 mod comp;
 mod conv;
 mod deess;
@@ -24,6 +25,7 @@ mod pitch;
 mod reverb;
 mod stft;
 mod transient;
+mod tune;
 mod width;
 pub use gate::learn as gate_learn;
 pub use measure::Measures;
@@ -80,7 +82,9 @@ pub static EFFECTS: &[&Info] = &[
     &comp::INFO,
     &transient::INFO,
     &limit::INFO,
+    &tune::INFO,
     &deess::INFO,
+    &clean::INFO,
     &reverb::INFO,
     &echo::INFO,
     &movement::INFO,
