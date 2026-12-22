@@ -33,6 +33,7 @@ mod blkdev;
 mod nvme;
 mod gpus;
 mod vgpu;
+mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
@@ -49,6 +50,7 @@ mod vpns;
 mod trama_net;
 mod usbnet;
 mod usbhid;
+mod usbsnd;
 mod usbatom;
 mod uart;
 mod uvc;
@@ -66,6 +68,8 @@ mod snd;
 mod cpumk;
 mod elastic;
 mod user;
+mod unimem;
+mod kpti;
 mod linux;
 mod linuxnet;
 mod mkbell;
@@ -139,11 +143,20 @@ pub extern "C" fn kmain() -> ! {
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
-            if let Some((b, n)) = fb::span() {
+            if let Some((b, n)) = fb::map_span() {
                 kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
             }
             if !linux::init() {
                 kprintln!("[avviso] programmi Linux non attivi (serve NX)");
+            }
+            let v = kpti::vulnerable();
+            kprintln!(match (v.meltdown, kpti::init()) {
+                (false, _) => "[ok] Meltdown: CPU non vulnerabile",
+                (true, true) => "[ok] Meltdown: CPU vulnerabile, kernel fuori dalle tabelle delle app",
+                (true, false) => "[ERRORE] Meltdown: CPU vulnerabile e protezione spenta",
+            });
+            if v.mds {
+                kprintln!(if v.old_microcode { "[avviso] MDS: CPU vulnerabile col microcodice vecchio, buffer non svuotabili" } else { "[ok] MDS: buffer della CPU svuotati a ogni ritorno alle app" });
             }
         }
         Err(e) => {
@@ -198,6 +211,16 @@ pub extern "C" fn kmain() -> ! {
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    // Memoria unificata (docs/fusion-memory.md): prima delle app, che la usano.
+    if unimem::init() {
+        console::puts(match unimem::selftest(cores) {
+            Some(true) => "[ok] memoria unificata: 3 MB in 768 KB di RAM con tutti i core, ogni byte al suo posto\n",
+            Some(false) => "[ok] memoria unificata: 3 MB in RAM, niente VRAM libera ne' disco di scambio dove mandarne\n",
+            None => "[ERRORE] memoria unificata\n",
+        });
+    } else {
+        kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
+    }
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
@@ -244,6 +267,18 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    if kpti::on() {
+        match user::kpti_selftest() {
+            Some((n, k)) => {
+                console::puts("[ok] tabelle di un'app: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine sue, del kernel solo le ");
+                console::put_dec(k as u32);
+                console::puts(" della finestra\n");
+            }
+            None => console::puts("[ERRORE] tabelle di un'app: kernel raggiungibile\n"),
+        }
+    }
     match user::preempt_selftest() {
         Some(n) => {
             console::puts("[ok] prelazione: 2 app infinite a turni sul core 0, ");
@@ -262,6 +297,26 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] app grande\n"
     });
+    if unimem::stats().is_some() {
+        match user::strettezza_selftest() {
+            Some(0) => console::puts("[avviso] app con poca RAM: niente VRAM libera ne' disco di scambio, prova saltata\n"),
+            Some(n) => {
+                console::puts("[ok] app con un quarto della RAM che le serve: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine tornate da fuori, risultato giusto\n");
+            }
+            None => console::puts("[ERRORE] app con poca RAM\n"),
+        }
+    }
+    match unimem::under_fire(linux::selftest) {
+        Some((true, n)) if n > 0 => {
+            console::puts("[ok] programmi Linux e memoria unificata insieme: ");
+            console::put_dec(n);
+            console::puts(" avvisi tra core, nessun danno\n");
+        }
+        Some(_) => console::puts("[ERRORE] programmi Linux e memoria unificata insieme\n"),
+        None => console::puts("[avviso] programmi Linux e memoria unificata insieme: prova saltata\n"),
+    }
     console::puts(if user::pixel_selftest() {
         "[ok] superficie di pixel in ring 3: due bitmap, l'ultima finita letta sul posto, consegne sbagliate rifiutate\n"
     } else {
@@ -358,6 +413,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
     let storage_ok = {
@@ -493,6 +549,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;
                     kfs::save_docs(&shell.fs);

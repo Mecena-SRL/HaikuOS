@@ -257,7 +257,7 @@ impl Engine {
     fn seat(&mut self, dev: Dev, cfg: Config, live: bool) -> Result<Seat, Error> {
         let port = *self.port(dev).ok_or(Error::Unsupported)?;
         // Nessun altro suono: la scheda va alla frequenza di questo, e non serve ricampionare.
-        let want = port.fit(cfg).ok_or(Error::Unsupported)?;
+        let want = self.slots[dev.card as usize].card.fit(dev.port as usize, cfg).ok_or(Error::Unsupported)?;
         let alone = !self.streams.iter().any(|s| s.seat.dev == dev);
         if self.line(dev).is_none_or(|l| alone && (l.cfg.rate != want.rate || l.cfg.fmt.bits() < want.fmt.bits() || l.cfg.ch < want.ch)) {
             self.open(dev, want)?;
@@ -326,8 +326,9 @@ impl Engine {
 
     /// Ascolto diretto: ciò che entra da `from` esce da `to`, anche se sono schede diverse.
     pub fn monitor(&mut self, app: u16, from: Dev, to: Dev) -> Result<[u32; 2], Error> {
-        let p = *self.port(from).ok_or(Error::Unsupported)?;
-        let c = self.line(from).map(|l| l.cfg).or_else(|| p.fit(Config::new(48_000, 2, Fmt::S32))).ok_or(Error::Unsupported)?;
+        self.port(from).ok_or(Error::Unsupported)?;
+        let fit = |s: &Slot| s.card.fit(from.port as usize, Config::new(48_000, 2, Fmt::S32));
+        let c = self.line(from).map(|l| l.cfg).or_else(|| fit(&self.slots[from.card as usize])).ok_or(Error::Unsupported)?;
         let c = Config { fmt: Fmt::S32, ..c };
         let pipe = Pipe::new(c.rate as usize / 20 * c.frame());
         let out = self.attach(app, To::Port(to), c, Source::Pipe(pipe.clone()), true)?;

@@ -72,6 +72,7 @@ global_asm!(
     "iretq",
     ".global apic_spurious_isr",
     "apic_spurious_isr:",
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 

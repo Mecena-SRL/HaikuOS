@@ -88,6 +88,7 @@ const SEGNI = [
   ['dividi', 'Dividi la vista', 2, RIQUADRO + '<path d="M7.5 2.5v11"/>'],
   ['pannello', 'Barra laterale (F9)', 2, RIQUADRO + '<path d="M5.5 2.5v11"/>'],
   ['ispettore', 'Ispettore (Ctrl+Alt+I)', 2, RIQUADRO + '<path d="M10.5 2.5v11"/>'],
+  ['pannello-sotto', 'Pannello sotto (tempo, risultato)', 2, RIQUADRO + '<path d="M1.5 10h13"/>'],
   ['schede', 'Schede', 2, '<path d="M1.5 6.5h13v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/><path d="M1.5 6.5v-3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3m1-2h3a1 1 0 0 1 1 1v1"/>'],
   ['presenta', 'Presenta (F5)', 2, SCHERMO + '<path d="M8 11.5v3m-2.5 0h5"/><path class="pf" d="M6.5 5v4l3.5-2z"/>'],
   // Media

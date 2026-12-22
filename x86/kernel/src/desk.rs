@@ -193,6 +193,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
+        for (t, b) in crate::kfs::alerts() {
+            d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
+        }
         crate::nic::poll_all();
         crate::nasd::poll();
         crate::snd::poll();
@@ -288,6 +291,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         let now = timer::now_us();
         if now < next {
+            crate::unimem::idle();
             // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
             crate::apic::idle();
             continue;

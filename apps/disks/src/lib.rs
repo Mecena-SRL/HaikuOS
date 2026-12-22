@@ -8,6 +8,7 @@
 //! - `probe`: riconoscimento dei file system (Kintsugi, FAT32, exFAT, NTFS, ext, APFS, HFS+);
 //! - `fat32`: formattazione FAT32 conforme per chiavette e schede SD, copia di file;
 //! - `install`, `wizard`: «Installa HaikuOS» (disco intero: EFI + Kintsugi) e le sue schermate;
+//! - `smart`: salute del disco in una frase;
 //! - `ops`: coda di operazioni, validazione e applicazione;
 //! - `app`, `layout`, `draw`: interfaccia vettoriale da 480×272 in su.
 
@@ -38,4 +39,5 @@ pub mod ops;
 pub mod pool;
 pub mod probe;
 pub mod sector;
+pub mod smart;
 pub mod slots;

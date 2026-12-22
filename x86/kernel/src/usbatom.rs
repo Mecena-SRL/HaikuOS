@@ -17,14 +17,16 @@ use haiku_usb::{msc, registry};
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Atomi che questo kernel sa eseguire. Mancano (e quindi restano spenti, fail closed):
-/// hid-report (report protocol), cdc-acm e hub (codice nel crate, mai provato qui), audio,
-/// trasporti in uscita interrupt/isocrono.
+/// hid-report (report protocol), cdc-acm e hub (codice nel crate, mai provato qui), trasporto in
+/// uscita interrupt.
 pub const AVAILABLE: &[AtomId] = &[
     AtomId::Control,
     AtomId::BulkIn,
     AtomId::BulkOut,
     AtomId::InterruptIn,
     AtomId::IsoIn,
+    AtomId::IsoOut,
+    AtomId::Audio,
     AtomId::HidDesc,
     AtomId::BootSubclass,
     AtomId::HidBootKeyboard,

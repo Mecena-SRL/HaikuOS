@@ -17,7 +17,7 @@ pub struct PhoneApp {
     pub t: Telefono,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Promemoria già dati al sistema (`Req::Alarms`).
@@ -33,7 +33,7 @@ impl Default for PhoneApp {
 
 impl PhoneApp {
     pub fn new() -> PhoneApp {
-        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
+        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
         a.sync();
         a
     }
@@ -72,10 +72,7 @@ impl App for PhoneApp {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.t.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k));
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
@@ -131,7 +128,7 @@ impl App for PhoneApp {
         self.d.segui(f, cx.reqs);
         r
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {

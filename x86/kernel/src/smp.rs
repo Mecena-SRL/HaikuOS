@@ -117,6 +117,7 @@ global_asm!(
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
     "pop rax",
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 
@@ -268,6 +269,17 @@ pub fn wake_one(core: u32) {
         while r(0x300).read_volatile() & (1 << 12) != 0 {}
         r(0x310).write_volatile(dest << 24);
         r(0x300).write_volatile(1 << 14 | WAKE_VEC as u32);
+    }
+}
+
+/// Manda un NMI al core logico `core` (memoria unificata: svuotare il TLB). A interrupt spenti.
+pub fn nmi(core: usize) {
+    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
+    unsafe {
+        let r = |off: u64| (APIC + off) as *mut u32;
+        while r(0x300).read_volatile() & (1 << 12) != 0 {}
+        r(0x310).write_volatile(apic_id(core) << 24);
+        r(0x300).write_volatile(1 << 14 | 4 << 8);
     }
 }
 

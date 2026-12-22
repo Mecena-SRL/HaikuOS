@@ -17,7 +17,7 @@ use haiku_cushion::{Cpu, Machine, Session, Trap, World};
 use crate::{idt, paging, user};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
-const WIN: u64 = 0xFFFF_FF00_0000_0000;
+pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
 const HEAD: u64 = WIN + 0x1000;
 const TABLE: u64 = WIN + 0x2000;
 const DATA: u64 = WIN + 0x3000;
@@ -59,6 +59,9 @@ global_asm!(
     "ret",
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
     "win_go:",
+    // Buffer interni della CPU svuotati (MDS), come `to_user`.
+    "movabs rbx, {data}",
+    "verw word ptr [rbx + 16]",
     "mov cr3, r8",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
@@ -96,7 +99,7 @@ extern "C" {
 #[repr(C, align(4096))]
 struct Table([[u64; 2]; 256]);
 static mut IDT: Table = Table([[0; 2]; 256]);
-/// `[0]` CR3 del kernel, `[1]` RSP del kernel; dalla fine in giù lo stack delle trappole.
+/// `[0]` CR3 del kernel, `[1]` RSP del kernel, `[2]` selettore per `verw`; dalla fine in giù lo stack delle trappole.
 #[repr(C, align(4096))]
 struct Data([u64; 512]);
 static mut SHARED: Data = Data([0; 512]);
@@ -112,6 +115,7 @@ pub fn init() -> bool {
         let pages = [(code, false), (idt::head(), true), (addr_of!(IDT) as u64, false), (addr_of!(SHARED) as u64, true)];
         let Some(e) = paging::window(&pages) else { return false };
         (*addr_of_mut!(SHARED)).0[0] = paging::kernel_cr3();
+        (*addr_of_mut!(SHARED)).0[2] = idt::KERNEL_DS as u64;
         idt::alias(HEAD);
         *addr_of_mut!(SLOT) = e;
         true
@@ -240,6 +244,7 @@ impl Machine for Cpu3 {
             // GS è di Windows (`TEB`); il kernel non lo usa.
             asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
+            crate::unimem::away();
             idt::load_table(TABLE);
             user::fpu_load(&cpu.fpu);
             linux_enter(cpu.regs.as_ptr(), entries(&sp.top) as u64);
@@ -248,6 +253,7 @@ impl Machine for Cpu3 {
             user::fpu_save(&mut cpu.fpu);
             user::fpu_load(&user::CLEAN);
             idt::load_idt();
+            crate::unimem::back();
             // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
             let f: [u64; 22] = addr_of!(SHARED).cast::<u64>().add(512 - 22).cast::<[u64; 22]>().read_volatile();
             cpu.regs[..15].copy_from_slice(&f[..15]);

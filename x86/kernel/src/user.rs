@@ -24,20 +24,46 @@ use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAG
 use crate::idt;
 use crate::paging::{self, USER_BASE};
 
-/// Pagine di ogni app dal heap del kernel (indirizzo allineato, quante, blocco del heap) e misure
-/// (codice, dati): un'app ha la memoria che le serve, rifatta al caricamento se cambia misura.
+/// Pagine di ogni app: (indirizzo, quante, blocco del heap). Vengono dalla memoria unificata
+/// (`unimem.rs`, blocco = 0): si occupa solo ciò che l'app tocca. Se è spenta, dal heap del kernel.
 static mut APAGES: [(usize, usize, usize); MAX_APPS] = [(0, 0, 0); MAX_APPS];
 static mut LAYOUT: [(usize, usize); MAX_APPS] = [(CODE_PAGES, DATA_PAGES); MAX_APPS];
 
+/// Restituisce le pagine dell'app (a zero thread vivi): il sistema impara come le ha usate.
+fn release(app: u8) {
+    // SAFETY: l'app non gira e nessuno legge più la sua memoria.
+    unsafe {
+        let e = &mut (*addr_of_mut!(APAGES))[app as usize];
+        if e.1 != 0 && e.2 == 0 {
+            crate::unimem::free(e.0 as *mut u8);
+            crate::unimem::unshare(app as usize);
+            *e = (0, 0, 0);
+        }
+    }
+}
+
 /// Prepara `code` + `data` + stack pagine per `app` (solo con l'app ferma). Falso senza memoria.
+/// `key`: programma, per ciò che la memoria unificata ha imparato di lui.
 /// Il heap allinea a 16 byte: si chiede una pagina in più e si allinea a mano.
-fn alloc_pages(app: u8, code: usize, data: usize) -> bool {
+fn alloc_pages(app: u8, key: u64, code: usize, data: usize) -> bool {
     use alloc::alloc::{alloc, dealloc, Layout};
     let n = code + data + MAX_THREADS;
     // SAFETY: l'app non gira (`LIFE.reuse`); pagine solo sue.
     unsafe {
+        release(app);
+        let mut p = crate::unimem::alloc(key, n);
+        if p.is_none() && crate::unimem::stats().is_some() {
+            // Spazio finito: le app chiuse di cui nessuno ha ancora ripreso la memoria.
+            (1..MAX_APPS as u8).filter(|&a| a != app && LIFE.gone(a)).for_each(release);
+            p = crate::unimem::alloc(key, n);
+        }
         let e = &mut (*addr_of_mut!(APAGES))[app as usize];
-        if e.1 != n {
+        if let Some(p) = p {
+            if e.2 != 0 {
+                dealloc(e.2 as *mut u8, Layout::from_size_align_unchecked((e.1 + 1) * 4096, 16));
+            }
+            *e = (p as usize, n, 0);
+        } else if e.1 != n {
             if e.2 != 0 {
                 dealloc(e.2 as *mut u8, Layout::from_size_align_unchecked((e.1 + 1) * 4096, 16));
             }
@@ -52,10 +78,10 @@ fn alloc_pages(app: u8, code: usize, data: usize) -> bool {
     true
 }
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
-const KSTACK: usize = 16 * 1024;
+pub const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
-/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread. Sotto, le
-/// trappole dal ring 3.
+/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread, `[top-32]` stack
+/// d'ingresso del core o 0 (kpti.rs). Sotto, le trappole dal ring 3.
 #[repr(C, align(16384))]
 struct KStack([u8; KSTACK]);
 static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
@@ -86,9 +112,10 @@ fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
     // SAFETY: pagine dell'app preparate da `alloc_pages` (heap del kernel, identità).
     unsafe {
-        let (p, n, _) = (*addr_of!(APAGES))[app as usize];
+        let (p, n, heap) = (*addr_of!(APAGES))[app as usize];
+        let p = if n == 0 { core::ptr::NonNull::<Page>::dangling().as_ptr() as usize } else { p };
         let (code, data) = (*addr_of!(LAYOUT))[app as usize];
-        Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: core::slice::from_raw_parts_mut(p as *mut Page, n), code, data }
+        Space { base: BASES[app as usize].load(Ordering::Relaxed), pages: core::slice::from_raw_parts_mut(p as *mut Page, n), code, data, zeroed: heap == 0 }
     }
 }
 
@@ -101,11 +128,13 @@ global_asm!(
     // RFLAGS del kernel (IF): l'uscita passa da un interrupt, che spegne IF.
     "pushfq", "sub rsp, 8",
     "mov [rcx - 8], rsp",
+    // Da qui sullo stack del thread: `to_user` trova in [ktop-32] come uscire.
+    "lea rsp, [rcx - 32]",
     "push {uds}", "push rsi", "push r8", "push {ucs}", "push rdi",
     "mov rdi, rdx",
     "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor ebp, ebp",
     "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
-    "iretq",
+    "jmp to_user",
     // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: copia i
     // 20 registri salvati (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
     ".global user_resume",
@@ -117,7 +146,7 @@ global_asm!(
     "mov rax, rdi", "mov rdi, rsp", "mov rsi, rax", "mov ecx, 20", "cld", "rep movsq",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
-    "iretq",
+    "jmp to_user",
     // Dal timer APIC con un'app interrotta (rax già sulla pila): salva i registri come `UFrame`,
     // Rust decide se riprendere (ritorna) o fermare il thread per il suo turno (`user_leave`).
     ".global user_preempt",
@@ -130,7 +159,7 @@ global_asm!(
     "call user_timer",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
-    "iretq",
+    "jmp to_user",
     // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
     ".global user_leave",
     "user_leave:",
@@ -150,7 +179,7 @@ global_asm!(
     "call user_call",
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    "iretq",
+    "jmp to_user",
     uds = const idt::USER_DS as u64,
     ucs = const idt::USER_CS as u64,
     kds = const idt::KERNEL_DS as u64,
@@ -429,6 +458,20 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
     r
 }
 
+/// Pagina assente in ring 3 a `va`: vero se era una pagina dell'app rimasta fuori dalla RAM (o mai
+/// usata), ora presente. Falso: è un guasto dell'app.
+pub fn page_in(va: u64) -> bool {
+    let app = current_app() as usize;
+    va.checked_sub(BASES[app].load(Ordering::Relaxed)).is_some_and(|o| crate::unimem::app_fault(app, (o / 4096) as usize))
+}
+
+/// L'app ha perso una pagina (disco guasto o dati alterati): i suoi thread si fermano al prossimo
+/// tick. Non prende lucchetti: si chiama anche mentre il kernel legge la memoria dell'app.
+pub fn doom(app: u8) {
+    LIFE.kill(app);
+    crate::console::puts("[sandbox] app fermata: una sua pagina e' andata persa\n");
+}
+
 /// Chiamata da `idt::exception_entry` per un guasto in ring 3: l'app si ferma, le risorse tornano.
 pub fn fault(vector: u64, rip: u64, addr: u64) -> ! {
     let app = current_app();
@@ -478,9 +521,15 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
-        idt::set_rsp0(top - 32);
         *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
-        asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
+        let cr3 = (*addr_of!(CR3S))[a];
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, cr3) // le tabelle dell'app si caricano solo all'uscita
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            0
+        };
         let r = match (*addr_of_mut!(CTX))[a][t].take() {
             Some(ctx) => {
                 fpu_load(&ctx.fpu);
@@ -593,13 +642,13 @@ pub(crate) fn spin_count(app: u8) -> u64 {
 
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
 pub(crate) fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
-    load_at(app, m, code, USER_BASE, (CODE_PAGES, DATA_PAGES))
+    load_at(app, m.name, m, code, USER_BASE, (CODE_PAGES, DATA_PAGES))
 }
 
 /// Come `load`, con lo spazio dell'app a `base`.
 /// `lay`: pagine di codice e di dati (`userland::layout` per un ELF).
-fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64, lay: (usize, usize)) -> bool {
-    if !LIFE.reuse(app) || !alloc_pages(app, lay.0, lay.1) {
+fn load_at(app: u8, name: &str, m: &AppManifest, code: (&u8, &u8), base: u64, lay: (usize, usize)) -> bool {
+    if !LIFE.reuse(app) || !alloc_pages(app, haiku_unimem::key(name, "app"), lay.0, lay.1) {
         return false; // un thread della vecchia app gira ancora, o manca memoria
     }
     BASES[app as usize].store(base, Ordering::Relaxed);
@@ -607,8 +656,12 @@ fn load_at(app: u8, m: &AppManifest, code: (&u8, &u8), base: u64, lay: (usize, u
     // SAFETY: intervallo tra due etichette dello stesso blocco di codice.
     space(app).load(unsafe { core::slice::from_raw_parts(code.0, len) }, &[0xCC]); // int3 dove non c'è codice
     let sp = space(app);
-    let pa: alloc::vec::Vec<u64> = sp.pages.iter().map(|p| p as *const Page as u64).collect(); // identità
-    let Ok(cr3) = paging::app_space(app as usize, &pa, base, sp.code) else { return false };
+    let (at, n, lazy) = (sp.pages.as_ptr() as u64, sp.pages.len(), sp.zeroed);
+    // Dal heap: identità, tutte presenti. Dalla memoria unificata: ognuna al primo uso (`page_in`).
+    let Ok(cr3) = paging::app_space(app as usize, n, base, sp.code, |i| (!lazy).then_some(at + i as u64 * 4096)) else { return false };
+    if lazy {
+        crate::unimem::share(app as usize, at as *mut u8, n);
+    }
     // SAFETY: l'app non gira mentre si scrive il suo CR3.
     unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
     with_mono(|mono| mono.launch(app, m))
@@ -728,7 +781,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 /// Prova all'avvio. `total` sono le risorse vere del monolite. `None` se il ring 3 non è
 /// disponibile (W^X non attivo); altrimenti l'esito, i thread dell'app a più thread e i core usati.
 pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
-    paging::app_space(0, &[0], USER_BASE, 1).ok()?; // W^X attivo?
+    paging::app_space(0, 1, USER_BASE, 1, |_| Some(0)).ok()?; // W^X attivo?
     idt::set_user_gate(0x80, user_int80 as *const () as u64);
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
@@ -747,6 +800,20 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
 }
 
+/// Con la protezione da Meltdown accesa: nelle tabelle di un'app che ha già girato ci sono solo le sue
+/// pagine e la finestra d'ingresso. Restituisce quante, o `None` se spunta altro del kernel.
+pub fn kpti_selftest() -> Option<(usize, usize)> {
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(userland::APP, &TEST_APP, code) || run_slice(userland::APP, 0, USER_BASE) != PREEMPTED {
+        return None;
+    }
+    // SAFETY: l'app è ferma.
+    let r = crate::kpti::audit(unsafe { (*addr_of!(CR3S))[userland::APP as usize] });
+    close(userland::APP);
+    r.filter(|r| r.0 > 0)
+}
+
 /// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
 static CIAO: &[u8] = include_bytes!("../../../apps/bin/ciao-x86_64.elf");
 
@@ -756,7 +823,7 @@ pub fn elf_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
     let Some(lay) = userland::layout(CIAO, haiku_elfload::EM_X86_64) else { return false };
-    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES), lay) {
+    if !load_at(APP, "prova", &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(PAGES), lay) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(CIAO, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
@@ -783,12 +850,35 @@ pub fn elf_selftest() -> bool {
 /// tabelle ne sovrapponessero due, la somma dell'app non tornerebbe.
 static GRANDE: &[u8] = include_bytes!("../../../apps/bin/grande-x86_64.elf");
 
+/// `apps/grande` con un quarto della RAM che le serve: mentre gira, le sue pagine vanno e tornano da
+/// RAM compressa, VRAM o disco, e la somma deve tornare. Restituisce le pagine tornate; `None` se
+/// sbaglia o se fuori dalla RAM non c'è posto (`Some(0)`: prova saltata).
+pub fn strettezza_selftest() -> Option<u64> {
+    use crate::unimem;
+    const FRAMES: usize = 64;
+    (1..MAX_APPS as u8).filter(|&a| LIFE.gone(a)).for_each(release);
+    if !unimem::limit(Some(FRAMES)) {
+        return None;
+    }
+    let back = |s: haiku_unimem::Stats| s.from_zram + s.from_vram + s.from_ssd;
+    let n = if unimem::capacity() < 2 * userland::GRANDE_PAGES {
+        Some(0)
+    } else {
+        let before = back(unimem::stats()?);
+        let ok = grande_selftest();
+        let n = back(unimem::stats()?) - before;
+        (ok && n > FRAMES as u64).then_some(n)
+    };
+    release(userland::APP);
+    unimem::limit(None).then_some(n?)
+}
+
 pub fn grande_selftest() -> bool {
     use userland::APP;
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
     let Some(lay) = userland::layout(GRANDE, haiku_elfload::EM_X86_64) else { return false };
     let base = USER_BASE + 3 * (1 << 30) + 5 * (1 << 21) + 300 * 4096;
-    if lay.1 < userland::GRANDE_PAGES || !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, base, lay) {
+    if lay.1 < userland::GRANDE_PAGES || !load_at(APP, "prova", &TEST_APP, unsafe { (&app_spin, &app_spin) }, base, lay) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(GRANDE, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
@@ -805,7 +895,7 @@ pub fn pixel_selftest() -> bool {
     use userland::{pixel_pattern, APP, PIXEL_H, PIXEL_STRIDE, PIXEL_W};
     // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
     let Some(lay) = userland::layout(PIXEL, haiku_elfload::EM_X86_64) else { return false };
-    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
+    if !load_at(APP, "prova", &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
         return false;
     }
     let Some(entry) = space(APP).load_elf(PIXEL, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
@@ -932,9 +1022,14 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
         slots[prog as usize] = 0;
         let Some(app) = (2..MAX_APPS as u8).find(|a| !slots.contains(a)) else { return false };
         let m = AppManifest { caps: m.caps.restrict(allow), ..m };
+        // Nome per ciò che la memoria unificata impara: titolo dell'app di sistema o id del pacchetto.
+        let name: alloc::string::String = match ospite(prog).and_then(|o| o.as_ref()) {
+            Some(o) => o.id.clone(),
+            None => haiku_desk::apps::iso::PROGS.get(prog as usize).map_or("", |p| p.title).into(),
+        };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
         let Some((code, data)) = userland::layout(elf, haiku_elfload::EM_X86_64) else { return false };
-        if !load_at(app, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(code + data + MAX_THREADS), (code, data)) {
+        if !load_at(app, &name, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(code + data + MAX_THREADS), (code, data)) {
             return false;
         }
         let Some(e) = space(app).load_elf(elf, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
@@ -958,6 +1053,9 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if run_slice(app, 0, *entry) != PREEMPTED {
         *entry = 0;
         slots[prog as usize] = 0;
+        if LIFE.gone(app) {
+            release(app);
+        }
         return false;
     }
     iso_file(prog, app);
@@ -1062,6 +1160,9 @@ pub fn iso_close(prog: u8) {
         (*addr_of_mut!(DESK_REQ))[prog as usize] = None;
     }
     close(app);
+    if LIFE.gone(app) {
+        release(app);
+    }
     crate::console::puts("[iso] app isolata chiusa\n");
 }
 

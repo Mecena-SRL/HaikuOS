@@ -45,7 +45,7 @@ check() {
     else printf 'FALLITO %s\n' "$1"; fail=1; fi
 }
 check "[ok] virtio-gpu: schermo legato al buffer di lavoro"
-check "[mk] gpu-virtio pronto"
+check "[mk] schermo pronto"
 check "[ok] scrivania configurata"
 if [[ ${VIRGL:-0} == 1 ]]; then check "[ok] virtio-gpu 3D: contesto virgl"; fi
 if grep -Eq '\[PANIC\]|\[ECCEZIONE\]' "$LOG"; then echo "FALLITO: panic o eccezione"; fail=1; fi
