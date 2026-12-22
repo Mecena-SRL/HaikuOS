@@ -3075,7 +3075,7 @@ fn main() {
         d.pointer(x, y);
         tasto(&mut d, true);
         for k in 0..=17 {
-            d.pointer(x + k / 8, y + k * 6);
+            d.pointer(x + k / 8, y + k * 105 / 17);
         }
         shot(&mut d, &dir, "colore_guide");
         tasto(&mut d, false);

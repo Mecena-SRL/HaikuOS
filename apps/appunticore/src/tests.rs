@@ -321,6 +321,9 @@ fn guide_e_colore_della_lavagna() {
     let (d, g) = guide([403, 102, 200, 100], &[[0, 100, 200, 100], [400, 500, 200, 100]], 6);
     assert_eq!((d, g.len()), ((-3, -2), 2));
     assert_eq!((g[1].dove, g[1].tratto, g[1].vuoto), (100, (0, 600), Some((200, 400))));
+    // Con una scheda in mezzo lo spazio non è vuoto.
+    let (_, g) = guide([700, 102, 200, 80], &[[0, 100, 200, 100], [400, 60, 200, 150]], 6);
+    assert_eq!((g[0].dove, g[0].vuoto), (100, None));
     assert_eq!(guide([50, 50, 10, 10], &[[500, 500, 10, 10]], 6), ((0, 0), Vec::new()));
 
     let mut a = app(1000);
