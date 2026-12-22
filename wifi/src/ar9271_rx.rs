@@ -54,13 +54,35 @@ const NOISE: i16 = -95;
 pub struct Frame<'a> {
     /// Orologio TSF della ricezione in µs.
     pub tsf: u64,
-    /// 0 = buona; bit 0 CRC, 1 PHY, 2 FIFO, 3 decifratura, 4 MIC.
+    /// 0 = buona; bit 0 CRC, 1 PHY, 2 FIFO, 3 decifratura, 4 MIC, 5 chiave mancante.
     pub status: u8,
     /// Segnale in dBm.
     pub rssi: i8,
     /// Codice della velocità del chip (`rs_rate`).
     pub rate: u8,
     pub data: &'a [u8],
+}
+
+impl Frame<'_> {
+    /// La trama è arrivata intera. Decifratura, MIC e chiave (bit 3-5) non contano: il chip non ha chiavi e
+    /// può segnalarle a torto, la verifica è in software (`ath9k_cmn_rx_accept`).
+    pub fn good(&self) -> bool {
+        self.status & !0x38 == 0
+    }
+
+    /// Copia della trama in `out`, senza i 2 byte che il chip mette dopo un'intestazione di lunghezza non
+    /// multipla di 4 (`ath9k_cmn_rx_skb_postprocess`). Ritorna la lunghezza.
+    pub fn unpad(&self, out: &mut [u8]) -> Option<usize> {
+        let d = self.data;
+        let h = match crate::ccmp::mac_header_len(d) {
+            Some(h) if h % 4 != 0 && d.len() >= h + 2 => h,
+            _ => d.len(),
+        };
+        let rest = d.get(h + 2..).unwrap_or(&[]);
+        out.get_mut(..h)?.copy_from_slice(&d[..h]);
+        out.get_mut(h..h + rest.len())?.copy_from_slice(rest);
+        Some(h + rest.len())
+    }
 }
 
 /// Pacchetto della pipe RX (dopo `htc::rx_stream`): intestazione HTC, `struct

@@ -147,6 +147,7 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
         fs
     };
     let count = r.u64()?;
+    let before = pool.placed();
     for _ in 0..count {
         let k = Key::new(r.u64()?, r.u8()?, r.u64()?);
         let op = r.u8()?;
@@ -169,6 +170,7 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
             _ => return Err(Error::Corrupt),
         }
     }
+    pool.charge(fs, before)?;
     if r.left() != 0 {
         return Err(Error::Corrupt);
     }

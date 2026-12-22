@@ -92,6 +92,8 @@ pub fn tinta(o: &mut Vec<u8>, c: u32) {
     }
 }
 pub const TINTA: u8 = 38;
+/// Il fondo delle parole commentate.
+pub const EVIDENZA: u8 = 39;
 
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
@@ -788,17 +790,8 @@ impl<S: Side> Testo<S> {
     /// La barra laterale di chi scrive, nella colonna `col` o sopra il foglio: l'indice (i titoli rientrati, o le
     /// funzioni e i tipi del codice) e i punti trovati. Il clic porta lì (`voce_premi`).
     pub fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        self.voci.clear();
         let m = self.m;
-        let col = match self.posti.sopra(&m) {
-            Some((_, c)) => {
-                self.posti.velo(o, &m);
-                c
-            }
-            None if col[2] > 0 => col,
-            None => return,
-        };
-        let mut l = self.posti.barra(o, col, &m);
+        let Some(mut l) = self.apri_lato(o, col) else { return };
         let mut hits = Vec::new();
         if self.posti.pagina == 0 {
             let v = self.indice();
@@ -828,6 +821,26 @@ impl<S: Side> Testo<S> {
                 vuoto(o, &m, l.r, S_CERCA, t, f, "");
             }
         }
+        self.chiudi_lato(o, l, hits);
+    }
+
+    /// La barra laterale in `col`, o sopra il foglio, se è aperta: ci si mettono le righe, poi `chiudi_lato`.
+    pub fn apri_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) -> Option<Lato> {
+        self.voci.clear();
+        let m = self.m;
+        let col = match self.posti.sopra(&m) {
+            Some((_, c)) => {
+                self.posti.velo(o, &m);
+                c
+            }
+            None if col[2] > 0 => col,
+            None => return None,
+        };
+        Some(self.posti.barra(o, col, &m))
+    }
+
+    /// Le righe messe: dove si preme, dove va il cursore e quante lettere sceglie.
+    pub fn chiudi_lato(&mut self, o: &mut Vec<u8>, l: Lato, mut hits: Vec<([i32; 4], (Pos, usize))>) {
         self.posti.fine(o, l, &mut hits);
         self.voci = hits;
     }

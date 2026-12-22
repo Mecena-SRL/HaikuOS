@@ -130,6 +130,8 @@ pub struct Rete {
     pub protetta: bool,
     /// Il sistema sa collegarsi (aperta, WPA2, WPA3).
     pub ok: bool,
+    /// Siamo collegati a questa.
+    pub collegata: bool,
 }
 
 pub type CercaFn = fn() -> Vec<Rete>;

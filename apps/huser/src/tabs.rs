@@ -30,8 +30,10 @@ unsafe fn lay(h: Hwnd) {
     with(h, |s, x: &mut Tabs| {
         let icon = s.lists.get(x.images).map_or((0, 0), |l| (l.w, l.h));
         let tall = if x.size.1 > 0 && f & FIXED != 0 { x.size.1 } else { 28.max(icon.1 + 10).max(x.size.1) };
+        // Chi le disegna da sé conta anche sul bordo che Windows lascia (WinMerge ci mette la sua ×).
+        let edge = if f & 0x2000 != 0 { 10 } else { 0 };
         for (w, (_, i)) in w.iter_mut().zip(&t) {
-            *w = if f & FIXED != 0 && x.size.0 > 0 { x.size.0 } else { (*w + 2 * x.pad + if *i >= 0 && icon.0 > 0 { icon.0 + 6 } else { 0 }).max(40) };
+            *w = if f & FIXED != 0 && x.size.0 > 0 { x.size.0 } else { (*w + 2 * x.pad + edge + if *i >= 0 && icon.0 > 0 { icon.0 + 6 } else { 0 }).max(40) };
         }
         let all: i32 = w.iter().sum();
         if f & MANY == 0 && all > c.r && all > 0 { w.iter_mut().for_each(|w| *w = (*w as i64 * c.r as i64 / all as i64) as i32); }
@@ -52,6 +54,11 @@ unsafe fn lay(h: Hwnd) {
 fn page(x: &Tabs, c: Rect, below: bool) -> Rect {
     let n = x.rows * x.v.first().map_or(28, |t| t.r.h());
     if below { Rect { b: c.b - n, ..c } } else { Rect { t: c.t + n, ..c } }
+}
+
+/// I nomi delle schede, dove sta il mezzo di ognuna, e quale è davanti; `None` se `h` non è un elenco di schede.
+pub fn names(h: Hwnd) -> Option<(Vec<(Vec<u16>, i32)>, i32)> {
+    with(h, |_, x: &mut Tabs| (x.v.iter().map(|t| (t.text.clone(), (t.r.l + t.r.r) / 2)).collect(), x.cur.max(0)))
 }
 
 /// La persona sceglie la scheda `i`: chi contiene le schede può dire di no.

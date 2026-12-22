@@ -58,7 +58,7 @@ fn handshake_completo_e_chiave_di_gruppo() {
     let pm = pmk(b"una password lunga", b"Casa");
     let mut s = Supplicant::new(pm, SPA, AA, [0x5a; 32]);
     let anonce = [0xa7; 32];
-    let gtk = Gtk { id: 1, key: [0x77; 16] };
+    let gtk = Gtk { id: 1, key: [0x77; 16], rsc: 0 };
     let (mut m, mut out) = ([0u8; 256], [0u8; 256]);
     let n = ap::msg1(&mut m, 1, &anonce);
     let r = match s.receive(&m[..n], &mut out).unwrap() { Install::Reply(r) => r, x => panic!("{x:?}") };
@@ -79,7 +79,7 @@ fn handshake_completo_e_chiave_di_gruppo() {
     // Messaggio 3 ripetuto: replay.
     assert_eq!(s.receive(&m[..n], &mut out), Err(WpaError::Replay));
     // Nuova chiave di gruppo.
-    let g2 = Gtk { id: 2, key: [0x88; 16] };
+    let g2 = Gtk { id: 2, key: [0x88; 16], rsc: 0 };
     let n = ap::group1(&mut m, 3, &p, &g2);
     assert!(matches!(s.receive(&m[..n], &mut out).unwrap(), Install::Group { gtk, .. } if gtk == g2));
 }
@@ -94,7 +94,7 @@ impl Key2<'_> {
 #[test]
 fn password_sbagliata_e_manomissioni() {
     let anonce = [0xa7; 32];
-    let gtk = Gtk { id: 1, key: [0x77; 16] };
+    let gtk = Gtk { id: 1, key: [0x77; 16], rsc: 0 };
     let (mut m, mut out) = ([0u8; 256], [0u8; 256]);
     // L'AP ha un'altra password: il messaggio 3 non passa la verifica.
     let mut s = Supplicant::new(pmk(b"sbagliata!", b"Casa"), SPA, AA, [0x5a; 32]);

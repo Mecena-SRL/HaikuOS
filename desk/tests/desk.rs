@@ -2256,7 +2256,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2409,6 +2409,21 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     d.key(Key::Enter, Mods::NONE);
     dframe(&mut d);
     assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
+    // Limite e spazio garantito, in fondo alla pagina: il garantito non passa il limite.
+    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS};
+    d.key(Key::End, Mods::NONE);
+    dframe(&mut d);
+    dclick(&mut d, id, LIMS);
+    for a in [D_FMT, D_PROT, D_PROT, D_OK] {
+        dclick(&mut d, id, a);
+    }
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    let Dialog::Limits { quota, reserve, .. } = m.dialog else { panic!("{:?}", m.dialog) };
+    assert!(quota > 0 && reserve > quota && m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+    dclick(&mut d, id, D_FMT);
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
@@ -2537,6 +2552,59 @@ fn server_panel_shares() {
     s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/x", false).unwrap();
     assert_eq!(s.shares.list().len(), n + 1);
     assert!(s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/y", false).is_err());
+}
+
+/// Una cartella della condivisione si riserva ad alcuni: le regole stanno nel file system (qui finto).
+#[test]
+fn server_cartella_riservata() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS};
+    use haiku_server::Access;
+    static FATTE: std::sync::Mutex<Vec<(String, Riservata)>> = std::sync::Mutex::new(Vec::new());
+    static R: Regole = Regole {
+        cartelle: |p| {
+            let f = FATTE.lock().unwrap();
+            ["Conti", "Vacanze"].iter().map(|n| (n.to_string(), f.iter().rev().find(|x| x.0 == format!("{p}/{n}")).and_then(|x| x.1.clone()))).collect()
+        },
+        cambia: |p, w| {
+            FATTE.lock().unwrap().push((p.into(), w));
+            true
+        },
+    };
+    set_regole(&R);
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let mut d = desk(w, h);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let id = d.open(AppKind::Server, None);
+        d.settle();
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) }.show(1, false);
+        FATTE.lock().unwrap().clear();
+        let mut click = |d: &mut Desk, z: u16| {
+            // La zona può stare più giù: si scorre finché si vede tutta.
+            for step in 0..60 {
+                d.frame(&mut buf, w as usize);
+                let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+                if let Some(r) = s.hit(z) {
+                    d.click(r.cx(), r.cy());
+                    d.frame(&mut buf, w as usize);
+                    return;
+                }
+                d.pointer(w / 2 + 60, h / 2);
+                d.event(Event::Wheel(if step < 20 { 5 } else { -1 }));
+            }
+            panic!("zona {z} non trovata a {w}x{h}");
+        };
+        let last = || FATTE.lock().unwrap().last().cloned().unwrap();
+        click(&mut d, DIR);
+        click(&mut d, RIS);
+        let (p, who) = last();
+        assert_eq!((p.as_str(), who.as_ref().map(|v| v.len())), ("/dischi/dati/foto/Conti", Some(1)), "nasce solo di chi la crea");
+        // Mamma (il secondo utente) legge.
+        click(&mut d, DACC + 4);
+        assert!(last().1.unwrap().iter().any(|x| x.1 == Access::Read));
+        click(&mut d, RIS);
+        assert_eq!(last().1, None);
+    }
 }
 
 #[test]
@@ -6395,13 +6463,13 @@ fn strumenti_accanto_alla_scelta() {
     calma(&mut d);
     let v = d.scelti_di(id);
     let (capsula, scelta) = (v.last().unwrap().0, app::<Documents>(&mut d, id).c.accanto().unwrap());
-    assert_eq!((v.len(), v.last().unwrap().1), (7, 0), "tre lettere, colore, elenco, copia e la capsula");
-    assert!(scelta[2] > 20 && capsula.w < 260);
+    assert_eq!((v.len(), v.last().unwrap().1), (8, 0), "tre lettere, colore, commento, elenco, copia e la capsula");
+    assert!(scelta[2] > 20 && capsula.w < 290);
     // Il primo è Grassetto: la scelta resta, la capsula anche.
     d.click(v[0].0.cx(), v[0].0.cy());
     calma(&mut d);
     assert_eq!(app::<Documents>(&mut d, id).c.attr() & 1, 1);
-    assert_eq!(d.scelti_di(id).len(), 7);
+    assert_eq!(d.scelti_di(id).len(), 8);
     // Scrivendo spariscono.
     d.type_text("p");
     calma(&mut d);

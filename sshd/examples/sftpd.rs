@@ -1,6 +1,6 @@
 //! Prova sull'host: SSH/SFTP su un socket vero, per provarlo con un client:
 //!   cargo run --example sftpd -- 2222      (utente anna, password uno; cartella /Foto)
-use haiku_server::vfs::{Entry, Store};
+use haiku_server::vfs::{Entry, Op, Store};
 use haiku_server::{Accounts, Shares};
 use haiku_sshd::backend::GateBackend;
 use haiku_sshd::Session;
@@ -47,6 +47,9 @@ impl Store for Mem {
             }
             None => false,
         }
+    }
+    fn may(&mut self, _: &str, _: &Accounts, _: Option<u32>, _: Op) -> bool {
+        true
     }
 }
 

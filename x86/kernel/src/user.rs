@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use haiku_cushion::Fpu;
 use haiku_mk::ledger::Res;
 use haiku_mk::sandbox::AppManifest;
-use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAGES, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, TEST_APP};
+use haiku_mk::userland::{self, Life, Monolith, Page, Space, CODE_PAGES, DATA_PAGES, EXITED, KILLED, MAX_APPS, MAX_THREADS, PAGES, SYS_MSG, SYS_THREAD_END, SYS_THREAD_START, TEST_APP};
 
 use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt;
@@ -439,6 +439,15 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
         // SAFETY: `user_enter` ha salvato lo stato del kernel in cima a questo stack.
         SYS_THREAD_END => unsafe { user_leave(EXITED) },
         SYS_MSG => {}
+        // Solo per le app dell'organizzatore: è lui che trova un core al thread nuovo.
+        SYS_THREAD_START if TURN[idt::cpu()].load(Ordering::Relaxed) => {
+            let app = current_app();
+            let t = with_mono(|m| m.thread_start(app, &space(app), msg));
+            return t.map_or(userland::EFAULT, |t| {
+                crate::cpumk::spawn(app, t, msg);
+                t as u64
+            });
+        }
         _ => return userland::EFAULT,
     }
     let app = current_app();
@@ -573,6 +582,11 @@ pub fn run_turn(app: u8, t: usize, rip: u64) -> u64 {
     TURN[c].store(true, Ordering::Relaxed);
     let r = run_slice(app, t, rip);
     TURN[c].store(false, Ordering::Relaxed);
+    if r != PREEMPTED {
+        // Il numero torna libero; chi aspettava questo thread riparte subito.
+        with_mono(|m| m.thread_end(app, t));
+        crate::cpumk::wake(app);
+    }
     if r == PREEMPTED && idle.load(Ordering::Relaxed) { WAITING } else { r }
 }
 
@@ -1274,6 +1288,65 @@ pub fn iso_key(prog: u8, k: u32) -> bool {
         crate::cpumk::wake(app);
         ok
     })
+}
+
+/// App di prova per i thread chiesti dall'app (`apps/fili`).
+static FILI: &[u8] = include_bytes!("../../../apps/bin/fili-x86_64.elf");
+
+/// Prova d'avvio dei thread chiesti da un'app: lo stesso calcolo da sola e poi insieme dà lo stesso
+/// risultato, i thread sbagliati o di troppo sono rifiutati, tre thread senza fine avanzano tutti e la
+/// chiusura li ferma. Restituisce (thread che hanno lavorato, µs da sola, µs insieme) o il passo mancato.
+pub fn fili_selftest() -> Result<(u32, u64, u64), &'static str> {
+    const APP: u8 = 2;
+    let now = crate::timer::now_us;
+    let at = |i: usize| userland::data_u64(&mut space(APP), userland::FILI[i]);
+    let until = |ok: &dyn Fn() -> bool| {
+        let t0 = now();
+        while now() < t0 + 10_000_000 {
+            crate::cpumk::organize();
+            if ok() {
+                return true;
+            }
+        }
+        false
+    };
+    let run = || {
+        let lay = userland::layout(FILI, haiku_elfload::EM_X86_64).ok_or("file")?;
+        // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+        if !load_at(APP, "fili", &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
+            return Err("memoria");
+        }
+        let entry = space(APP).load_elf(FILI, haiku_elfload::EM_X86_64, &[0xCC]).ok_or("file")?;
+        let t0 = now();
+        if !crate::cpumk::launch(APP, 1, entry) || !until(&|| at(0) >= 1) {
+            return Err("non parte");
+        }
+        let t1 = now();
+        if !until(&|| at(0) >= 2) {
+            return Err("insieme non finisce");
+        }
+        let t2 = now();
+        if at(1) == 0 || at(1) != at(2) {
+            return Err("risultati diversi");
+        }
+        if !until(&|| at(0) >= 3) {
+            return Err("thread che non ripartono");
+        }
+        if at(4) != 1 {
+            return Err("rifiuti");
+        }
+        let from = [at(5), at(6), at(7)];
+        if !until(&|| (0..3).all(|i| at(5 + i) > from[i])) {
+            return Err("un thread non avanza");
+        }
+        Ok((at(3).count_ones(), t1 - t0, t2 - t1))
+    };
+    let r = run();
+    iso_end(APP);
+    if r.is_ok() && !(crate::cpumk::quiet() && !crate::cpumk::live(APP) && idle()) {
+        return Err("chiusura");
+    }
+    r
 }
 
 /// Prova d'avvio di un'app isolata vera (`apps/punto`) come la usa la scrivania: disegna senza occupare il

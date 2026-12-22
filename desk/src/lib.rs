@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod art;
+pub mod banco;
 pub mod brani;
 pub mod art_gpu;
 pub mod celle;

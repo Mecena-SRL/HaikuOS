@@ -1,0 +1,22 @@
+[package]
+name = "fili"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# App di prova per i thread chiesti dall'app (`apps/thread.rs`). Solo x86-64. Si compila con `apps/build.sh`.
+[dependencies]
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# Heap usato da più thread (`apps/heap.rs`).
+default = ["heap-thread"]
+heap-thread = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

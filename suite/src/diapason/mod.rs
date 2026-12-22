@@ -9,10 +9,12 @@
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
 mod deck;
 pub mod gen;
+pub mod monta;
 pub mod plugin;
 pub mod sound;
 pub mod studio;
 pub mod tools;
+pub mod vento;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
@@ -112,11 +114,13 @@ pub struct Region {
     pub fade_in: u32,
     pub fade_out: u32,
     pub shift: i8,
+    /// Da che punto del suo contenuto comincia: tagliare o accorciare non butta via niente.
+    pub skip: u32,
 }
 
 impl Region {
     pub fn new(at: u32, len: u32, name: &str, body: Body) -> Region {
-        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0 }
+        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0, skip: 0 }
     }
     pub fn end(&self) -> u32 {
         self.at + self.len
@@ -743,6 +747,13 @@ impl Song {
                         _ => {}
                     }
                 }
+                "da" => {
+                    let k = nums().ok().and_then(|v| v.first().copied()).ok_or_else(|| bad(l))?;
+                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    if let Some(r) = last {
+                        r.skip = k.clamp(0, (MAX_BARS * 4 * TPQ) as i64) as u32;
+                    }
+                }
                 "n" => {
                     let v = nums().map_err(|_| bad(l))?;
                     if v.len() != 4 {
@@ -773,6 +784,9 @@ fn region_text(r: &Region) -> String {
         Body::Audio(a) => format!("audio {} {} {}", a.bpm, a.tune, a.flex as u8),
     };
     let mut s = format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
+    if r.skip > 0 {
+        s += &format!("da {}\n", r.skip);
+    }
     match &r.body {
         Body::Steps(st) => {
             for (k, v) in &st.rows {

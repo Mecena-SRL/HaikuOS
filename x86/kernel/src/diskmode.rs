@@ -87,6 +87,14 @@ impl Disks {
                         Err(e) => (format!("Protezione non cambiata: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::Limits { name, quota, reserve } => {
+                    let r = kfs::limits(&name, quota, reserve);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("Spazio di «{name}» cambiato"), false),
+                        Err(e) => (format!("Spazio non cambiato: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::KeepDisk => {
                     let r = kfs::keep_disk();
                     self.app.pool = kfs::pool_info().unwrap_or_default();

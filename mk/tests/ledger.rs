@@ -182,3 +182,20 @@ fn no_app_touches_another_quota() {
     assert_eq!(l.handle(2, Msg::Release { app: 1 }), None);
     assert_eq!(l.held(1), Some(res(1, 0, 4_000, 0)));
 }
+
+#[test]
+fn un_core_solo_va_alle_app() {
+    let total = |n| Res { cpu_threads: n, ..TOTAL };
+    let one = Res { cpu_threads: 1, ..Res::default() };
+    let mut l: Ledger<4> = Ledger::new(total(1), 10, Res::default());
+    assert_eq!(l.reserve().cpu_threads, 0);
+    assert!(l.reserve().ram_kb > 0, "le altre riserve restano");
+    assert_eq!(l.admit(1, one).unwrap().cpu_threads, 1);
+    assert_eq!(l.request(1, total(4)).unwrap().cpu_threads, 1);
+    assert_eq!(l.free().cpu_threads, 0);
+    assert!(haiku_mk::ledger::selftest(total(1)));
+    // Da due in su uno resta sempre al sistema.
+    let mut l: Ledger<4> = Ledger::new(total(2), 10, Res::default());
+    l.admit(1, one).unwrap();
+    assert_eq!((l.reserve().cpu_threads, l.request(1, total(4)).unwrap().cpu_threads), (1, 1));
+}
