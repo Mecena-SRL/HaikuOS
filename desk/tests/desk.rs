@@ -1312,6 +1312,39 @@ fn render_cache_survives_restart() {
     assert_eq!(out_a, out_b);
 }
 
+/// Un foglio di foto che si apre, si chiude o va nei Tavoli passa per decine di misure: le foto si leggono una volta in moto
+/// e una da ferme.
+#[test]
+fn le_foto_non_si_rileggono_a_ogni_passo() {
+    let mut fermo = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    fermo.open(AppKind::Photos, None);
+    fermo.settle();
+    fermo.frame(&mut buf, 1280);
+    let foto = fermo.thumbs.made;
+    let mut d = desk(1280, 800);
+    d.cfg.anim_ms = 260;
+    d.frame(&mut buf, 1280);
+    let mut gira = |d: &mut Desk| {
+        let (da, mut passi) = (d.thumbs.made, 0);
+        while d.tick(d.now + 16) {
+            d.frame(&mut buf, 1280);
+            passi += 1;
+        }
+        (passi, d.thumbs.made - da)
+    };
+    d.open(AppKind::Photos, None);
+    let (passi, lette) = gira(&mut d);
+    assert!(passi > 8 && foto > 3 && lette <= 2 * foto, "{lette} letture per {foto} foto in {passi} passi");
+    for k in [Overlay::Mission, Overlay::None, Overlay::Indice, Overlay::None] {
+        d.show(k);
+        assert_eq!(gira(&mut d).1, 0, "{k:?}");
+    }
+    d.key(Key::Char('w'), Mods { ctrl: true, ..Mods::NONE });
+    let (passi, lette) = gira(&mut d);
+    assert!(passi > 5 && lette == 0, "chiudendo, {lette} letture in {passi} passi");
+}
+
 #[test]
 fn lock_screen_requires_the_password() {
     let mut d = desk(1280, 800);

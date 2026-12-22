@@ -22,8 +22,8 @@ pub enum Cosa {
     /// Le lettere `da`..`da + n`, col bordo alto della riga in `y`. Corsivo: ogni riga si sposta di `obliquo` / 1000
     /// della sua distanza da `base`.
     Scritta { da: u32, n: u32, y: i32, base: i32, obliquo: i32, c: Color },
-    /// Immagine dentro `r`, col velo `velo` sopra.
-    Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, velo: Color, opaca: bool },
+    /// Immagine dentro `r`.
+    Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, opaca: bool },
     /// Ciò che c'è già sotto `r`, sfocato (celle di `f` pixel, `passate` volte) e tinto. `n` è il suo numero.
     Vetro { r: Rect, rad: i32, tinta: Color, f: i32, passate: u32, n: u32 },
     /// Mette via i pixel sotto i quattro angoli di lato `rad` di `r`…
@@ -36,7 +36,7 @@ impl Cosa {
     /// I pixel che può toccare (di una scritta lo sa chi mette le lettere).
     pub(crate) fn area(&self) -> Rect {
         match *self {
-            Cosa::Immagine { ref b, r, come: Come::Finestra, .. } => r.intersect(&Rect::new(0, 0, b.w, b.h)),
+            Cosa::Immagine { ref b, r, come: Come::Da(x, y), .. } => r.intersect(&Rect::new(x, y, b.w, b.h)),
             Cosa::Immagine { ref b, .. } if b.w <= 0 || b.h <= 0 => Rect::default(),
             Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => r,
             Cosa::Ombra { r, b, .. } => Rect::new(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b),
@@ -52,12 +52,8 @@ impl Cosa {
 pub enum Come {
     /// Stirata, bilineare.
     Stira,
-    /// È grande come lo schermo: si vede la parte che cade nel rettangolo.
-    Finestra,
-    /// Larga quanto il rettangolo, dall'alto; quel che avanza sotto non si vede.
-    Foto,
-    /// Lo stesso, col pixel più vicino.
-    Vicina,
+    /// Com'è, col primo pixel in questo punto: si vede la parte che cade nel rettangolo.
+    Da(i32, i32),
 }
 
 /// Un disegno: dove può toccare i pixel (già ritagliato), con quanta opacità (0..=255), e quanto copre la sua forma.
@@ -337,7 +333,7 @@ impl Tela<'_> {
                     self.maschera(m, *x, y, c, &cl, |r| (base - r) * obliquo / 1000);
                 }
             }
-            (&Cosa::Immagine { ref b, r, come, velo, opaca, .. }, Some(q)) => self.immagine(q, b, r, come, velo, opaca, op, &cl),
+            (&Cosa::Immagine { ref b, r, come, opaca, .. }, Some(q)) => self.immagine(q, b, r, come, opaca, op, &cl),
             (&Cosa::Vetro { r, rad, tinta, n, .. }, Some(q)) => {
                 let Some(g) = &s.vetri[n as usize] else {
                     // Non si sa ancora che cosa c'è sotto: la tinta e basta.
@@ -403,42 +399,28 @@ impl Tela<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn immagine(&mut self, q: &Angolo, b: &Bitmap, r: Rect, come: Come, velo: Color, opaca: bool, op: u32, cl: &Rect) {
+    fn immagine(&mut self, q: &Angolo, b: &Bitmap, r: Rect, come: Come, opaca: bool, op: u32, cl: &Rect) {
+        let fila = |b: &Bitmap, y: i32| (y * b.w) as usize..((y + 1) * b.w) as usize;
+        if let Come::Da(x0, y0) = come {
+            return self.forma(q, &r, cl, |t, z, k| for y in z.y..z.b() {
+                let s = &b.px[fila(b, y - y0)][(z.x - x0) as usize..][..z.w as usize];
+                match k {
+                    Copre::Tutto(k) => t.pixel((z.x, y), s, opaca, su255(k * op)),
+                    _ => t.fatti((z.x, y), z.w, opaca, op, k, |o, i| o.copy_from_slice(&s[i..i + o.len()])),
+                }
+            });
+        }
         if b.w == 1 {
             // Per stirare servono due pixel vicini.
             let b = Bitmap { w: 2, h: b.h, px: b.px.iter().flat_map(|p| [*p; 2]).collect::<Vec<_>>().into() };
-            return self.immagine(q, &b, r, come, velo, opaca, op, cl);
+            return self.immagine(q, &b, r, come, opaca, op, cl);
         }
-        let uno = come == Come::Finestra || come == Come::Stira && (b.w, b.h) == (r.w, r.h);
-        // Dove si legge il primo pixel, se si copia senza stirare.
-        let da = if come == Come::Finestra { (0, 0) } else { (r.x, r.y) };
-        let passo = b.w * 256 / r.w.max(1);
-        let dove = |i: i32, n: i32, d: i32| match come {
-            Come::Stira => ((i * 2 + 1) as i64 * n as i64 * 128 / d.max(1) as i64) as i32 - 128,
-            Come::Vicina => i * passo + passo / 2 & !255,
-            _ => i * passo + passo / 2 - 128,
-        };
-        let passi = Passi::di(b.w, (cl.x..if uno { cl.x } else { cl.r() }).map(|x| dove(x - r.x, b.w, r.w)));
-        let fila = |y: i32| &b.px[(y * b.w) as usize..][..b.w as usize];
+        let dove = |i: i32, n: i32, d: i32| ((i * 2 + 1) as i64 * n as i64 * 128 / d.max(1) as i64) as i32 - 128;
+        let passi = Passi::di(b.w, (cl.x..cl.r()).map(|x| dove(x - r.x, b.w, r.w)));
         self.forma(q, &r, cl, |t, z, k| for y in z.y..z.b() {
-            let at = (z.x, y);
-            if uno {
-                let s = &fila(y - da.1)[(z.x - da.0) as usize..][..z.w as usize];
-                match k {
-                    Copre::Tutto(k) if velo >> 24 == 0 => t.pixel(at, s, opaca, su255(k * op)),
-                    _ => t.fatti(at, z.w, opaca, op, k, |o, i| {
-                        o.copy_from_slice(&s[i..i + o.len()]);
-                        stendi(o, velo);
-                    }),
-                }
-                continue;
-            }
             let (j, ty) = vicini(dove(y - r.y, b.h, r.h), b.h.max(2));
-            let (s, u) = (fila(j as i32), fila((j as i32 + 1).min(b.h - 1)));
-            t.fatti(at, z.w, opaca, op, k, |o, i| {
-                passi.tira(o, (z.x - cl.x) as usize + i, s, u, ty);
-                stendi(o, velo);
-            });
+            let (s, u) = (&b.px[fila(b, j as i32)], &b.px[fila(b, (j as i32 + 1).min(b.h - 1))]);
+            t.fatti((z.x, y), z.w, opaca, op, k, |o, i| passi.tira(o, (z.x - cl.x) as usize + i, s, u, ty));
         });
     }
 }
