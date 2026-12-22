@@ -44,7 +44,7 @@ if sys.argv[1]:
     cmd("screendump", {"filename": sys.argv[1], "device": "vgpu"})
 P
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-  grep -F -e "virtio" -e "gpu-virtio" -e "[profilo] flush" -e "scrivania" -e "[desk]" "$log"
+  grep -F -e "virtio" -e "[mk] schermo" -e "[profilo] flush" -e "scrivania" -e "[desk]" "$log"
 }
 
 check() { if grep -qF "$2" "$1"; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi; }
@@ -81,8 +81,7 @@ check $L "processore: uguale"
 check $L "[desk] sfondo"
 check $L "[profilo] flush virtio-gpu "
 check $L "[profilo] flush VBE "
-check $L "[mk] gpu-virtio pronto"
-check $L "[ok] gpu-virtio: schermo dietro il canale mk"
+check $L "[mk] schermo pronto"
 check $L "[ok] scrivania configurata"
 absent $L ": errore"
 desk_avg $L "virtio-gpu"
@@ -91,7 +90,7 @@ shot_ok build/vgpu1.ppm
 echo "--- 2: solo VGA (ripiego) ---"
 L=build/vgpu2.log
 boot $L "" "${VGA[@]}"
-check $L "[mk] gpu-virtio non attivo: schermo VBE"
+check $L "[mk] nessuna scheda prende lo schermo: resta VBE"
 check $L "[ok] scrivania configurata"
 absent $L "[ok] virtio-gpu"
 desk_avg $L "VBE"

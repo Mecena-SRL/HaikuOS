@@ -402,6 +402,73 @@ fn main() {
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
     }
+    if want("attivita") {
+        // Attività lunghe: l'isola con l'anello accanto allo stato, il foglietto, la × al passaggio.
+        let mut d = new(10);
+        let v = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let id = d.open(AppKind::Photos, None);
+        *d.app_of(id).unwrap() = Box::new(Lavora(v.clone()));
+        d.open(AppKind::Files, None);
+        d.settle();
+        let l = |n: &str, t: &str, percento| haiku_desk::app::Lavoro { nome: n.into(), testo: t.into(), percento };
+        *v.borrow_mut() = vec![l("Esporta «Vacanze»", "", 12), l("Copia in Archivio", "4 di 31", 14)];
+        d.tick(d.now + 300);
+        v.borrow_mut()[0].percento = 62;
+        d.tick(d.now + 100_000);
+        d.tick(d.now + 10_000);
+        snap(&mut d, &dir, "attivita");
+        let r = d.attivita().1;
+        d.click(r.cx(), r.cy());
+        d.tick(d.now + 500);
+        snap(&mut d, &dir, "attivita_aperta");
+        let q = r.r() - 22;
+        d.pointer(q, r.b() + 24);
+        d.tick(d.now + 500);
+        snap(&mut d, &dir, "attivita_ferma");
+    }
+    if want("puntini") {
+        // Strumenti che non ci stanno: la finestra si stringe, i verbi scendono sotto i tre puntini.
+        let mut d = new(10);
+        for (k, w) in [(AppKind::Griglia, 360), (AppKind::Officina, 360), (AppKind::Documents, 420)] {
+            let id = d.open(k, None);
+            d.settle();
+            let f = d.frame_of(id).unwrap();
+            d.set_frame(id, haiku_desk::geom::Rect::new(f.x, f.y, w, f.h));
+            d.settle();
+            snap(&mut d, &dir, &format!("puntini_{}_{w}", k.name()));
+            if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 == "…") {
+                d.click(r.cx(), r.cy());
+                d.tick(d.now + 300);
+                snap(&mut d, &dir, &format!("puntini_{}_{w}_aperti", k.name()));
+                d.key(Key::Esc, Mods::NONE);
+            }
+            d.close(id);
+        }
+    }
+    if want("annulla") {
+        // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
+        let mut d = new(10);
+        d.open(AppKind::Files, Some(d.fs.desktop));
+        let id = d.open(AppKind::Clock, None);
+        d.settle();
+        d.close(id);
+        d.tick(d.now + 1000);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_foglio");
+        // Il cartellino a capsula sotto il primo verbo del titolo.
+        let id = d.window_ids()[0];
+        if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 != "glifo") {
+            d.pointer(r.cx(), r.cy());
+            d.tick(d.now + 700);
+            shot(&mut d, &dir, "annulla_cartellino");
+        }
+        d.tick(d.now + 9000);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_file");
+    }
     if want("protetta") {
         // Barra di sistema protetta: a tutto schermo la scritta per uscire, poi la password che
         // pende dalla barra; sulla scrivania l'intestazione vera accende la sua linguetta
@@ -2016,6 +2083,59 @@ fn main() {
             }
         }
     }
+    if want("bordi") {
+        // Il bordo dei posti in ogni app: la maniglia sotto il puntatore, tirato tutto largo e tutto stretto.
+        for (n, k) in [("file", AppKind::Files), ("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("dischi", AppKind::Disks), ("caratteri", AppKind::Fonts), ("telefono", AppKind::Phone), ("posta", AppKind::Mail), ("appunti", AppKind::Notes), ("password", AppKind::Passwords), ("calendario", AppKind::Calendar), ("gestionale", AppKind::Base)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.settle();
+            d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+            shot(&mut d, &dir, &format!("bordi_{n}"));
+            for (l, x) in [(0u8, 900), (0, 0), (1, 0), (1, 2000)] {
+                let Some((b, _)) = d.bordo_di(id, l) else { println!("{n}: niente bordo {l}"); continue };
+                d.pointer(b.cx(), b.cy());
+                if x == 900 {
+                    shot(&mut d, &dir, &format!("bordi_{n}_sopra"));
+                }
+                d.event(Event::Button { left: true, right: false, middle: false });
+                d.pointer(x, b.cy());
+                shot(&mut d, &dir, &format!("bordi_{n}_{l}_{x}"));
+                d.event(Event::Button { left: false, right: false, middle: false });
+                shot(&mut d, &dir, &format!("bordi_{n}_fine"));
+                println!("{n} {l} -> {:?}", d.bordo_di(id, l).map(|b| b.1));
+            }
+        }
+    }
+    if want("sotto") {
+        // Il posto sotto (il terminale di File): com'è, col bordo tirato, a tutta altezza; con l'ispettore.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        d.settle();
+        d.key(Key::F(4), Mods::NONE);
+        shot(&mut d, &dir, "sotto_file");
+        let (b, _) = d.bordo_di(id, 2).unwrap();
+        d.pointer(b.cx(), b.cy());
+        shot(&mut d, &dir, "sotto_file_sopra");
+        d.drag_mouse(b.cx(), b.cy(), b.cx(), b.cy() - 90);
+        d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+        shot(&mut d, &dir, "sotto_file_tirato");
+        let (t, _) = d.bordo_di(id, 3).unwrap();
+        d.double_click(t.x + 150, t.cy());
+        shot(&mut d, &dir, "sotto_file_intero");
+        println!("{:?}", d.bordo_di(id, 3));
+        for (n, k) in [("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("caratteri", AppKind::Fonts)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            if k == AppKind::Settings {
+                let a = d.app_of(id).unwrap();
+                haiku_desk::apps::settings::open_pane(unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) }, haiku_desk::apps::settings::Pane::Quick);
+            }
+            d.settle();
+            shot(&mut d, &dir, &format!("sotto_{n}"));
+            d.key(Key::F(9), Mods::NONE);
+            shot(&mut d, &dir, &format!("sotto_{n}_f9"));
+        }
+    }
     // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.
     for (n, svc) in [("server_servizio", "webdav"), ("server_vpn", "vpn")] {
         if want(n) {
@@ -3323,5 +3443,26 @@ fn main() {
         d.cfg.mode = haiku_desk::config::Mode::Dark;
         d.restyle();
         shot(&mut d, &dir, "desk_notte");
+    }
+}
+
+/// Un'app con due lavori lunghi, che vanno avanti da fuori.
+struct Lavora(std::rc::Rc<std::cell::RefCell<Vec<haiku_desk::app::Lavoro>>>);
+impl haiku_desk::app::App for Lavora {
+    fn kind(&self) -> AppKind {
+        AppKind::Photos
+    }
+    fn title(&self, _: &haiku_desk::fs::Fs) -> String {
+        "Lavora".into()
+    }
+    fn size(&self) -> (i32, i32) {
+        (400, 300)
+    }
+    fn draw(&mut self, _: &mut haiku_desk::app::Ctx, _: &mut haiku_desk::paint::Painter, _: haiku_desk::geom::Rect, _: bool) {}
+    fn lavori(&self) -> Vec<haiku_desk::app::Lavoro> {
+        self.0.borrow().clone()
+    }
+    fn ferma(&mut self, n: usize) {
+        self.0.borrow_mut().remove(n);
     }
 }

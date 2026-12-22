@@ -463,7 +463,7 @@ impl Dischi {
     /// Barra laterale (isola): i dischi e il pool.
     fn side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
-        let l = self.barra.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.barra.isola(p, r, &th);
         let rows = Self::devices(m);
         let last = rows.len() - 1;
         let mut els = alloc::vec![El::Occhiello(say("Dispositivi", "Devices").into())];
@@ -1158,8 +1158,8 @@ impl App for Dischi {
         k == Key::F(9) || (m.ctrl && !m.alt && !m.sup && matches!(k, Key::Char('n') | Key::Char('z') | Key::Enter))
     }
     /// La barra laterale dei dispositivi è una parte di sistema: il suo tasto sta accanto ai cerchi.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [self.m.as_ref().map(|_| (M_SIDE, if self.wide { self.lato } else { self.list })), None]
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [self.m.as_ref().map(|_| (M_SIDE, if self.wide { self.lato } else { self.list })), None, None]
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
@@ -1172,9 +1172,9 @@ impl App for Dischi {
             return self.nothing(p, r, &th, say("Questa macchina non ha dischi che Dischi possa gestire.", "This machine has no disks that Disks can manage."));
         }
         let m = self.m.take().unwrap();
-        let sb = if self.wide && self.lato { ui::LATO } else { 0 };
+        let sb = ui::larghi(p, r.w, [self.wide && self.lato, false])[0];
         if sb > 0 {
-            self.side(cx, p, r, &m);
+            self.side(cx, p, Rect { w: sb, ..r }, &m);
         }
         let area0 = Rect::new(r.x + sb, r.y, r.w - sb, r.h);
         let area = area0.inset_xy(if self.wide { 20 } else { 12 }, 12);

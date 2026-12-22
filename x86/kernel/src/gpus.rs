@@ -8,11 +8,13 @@
 
 use alloc::alloc::{alloc_zeroed, dealloc, Layout};
 use alloc::{boxed::Box, format, vec, vec::Vec};
+use core::arch::asm;
 use core::sync::atomic::AtomicU32;
 
 use haiku_desk::{art, art_gpu};
 use haiku_fusion::team::Speed;
 use haiku_fusion::{Grant, Team};
+use haiku_gpu::conform::Failure;
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
@@ -67,6 +69,15 @@ impl Host for Kern {
 
     fn now_us(&self) -> u64 {
         timer::now_us()
+    }
+
+    fn clean(&self, at: usize, len: usize) {
+        for line in (at & !63..at + len).step_by(64) {
+            // SAFETY: riga di RAM del kernel; il contenuto non cambia.
+            unsafe { asm!("clflush [{}]", in(reg) line, options(nostack, preserves_flags)) };
+        }
+        // SAFETY: solo una barriera.
+        unsafe { asm!("mfence", options(nostack, preserves_flags)) };
     }
 }
 
@@ -208,8 +219,8 @@ fn only(k: usize) -> Grant {
 }
 
 /// Prende una scheda, che lavora con le altre. Se dice di saper calcolare, prima deve passare la
-/// prova uguale per tutte.
-pub fn add(gpu: Box<dyn Gpu>) {
+/// prova uguale per tutte: qui si dice che cosa ha sbagliato.
+pub fn add(gpu: Box<dyn Gpu>) -> Result<(), Failure> {
     let (g, i, t0) = (gpus(), *gpu.info(), timer::now_us());
     let screen = gpu.screens().first().map_or("nessuno schermo".into(), |s| format!("schermo {}x{}", s.w, s.h));
     let r = g.team.add(gpu, CARDS + g.team.cards().count() as u8);
@@ -226,6 +237,7 @@ pub fn add(gpu: Box<dyn Gpu>) {
             1_000_000 / speed.byte_ps
         ),
     });
+    r
 }
 
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati
@@ -237,7 +249,7 @@ pub fn start(cores: u32) {
     };
     // La RAM sua serve solo alla prova: i dati li vede dove sono.
     let cpu = Soft::<256, 128>::new("processore", vec![0; 1024].leak(), &mut [], &LINES, timer::now_ns);
-    add(Box::new(cpu.with(cores as u16, make)));
+    let _ = add(Box::new(cpu.with(cores as u16, make)));
     if let Err(e) = gpus().learn_wall() {
         kprintln!(&format!("[ERRORE] sfondo delle schede: {e:?}"));
     }
@@ -254,7 +266,8 @@ pub fn active() -> bool {
 }
 
 /// Lega lo schermo al buffer di lavoro. Con VBE: stessa misura dello schermo VBE. Senza: quella
-/// della scheda. Se non riesce resta lo schermo VBE.
+/// della scheda. Se non riesce resta lo schermo VBE. Una scheda vera scrive nello schermo acceso dal
+/// firmware, che anche la CPU vede: prima di fidarsi si guarda se i pixel sono arrivati.
 pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
     let g = gpus();
     let Some(s) = g.team.screens().first().copied() else { return vbe };
@@ -262,12 +275,20 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
         Some(f) => f,
         None => fb::Fb::gpu_only(s.w as i32, s.h as i32)?,
     };
+    let seen = f.has_vram() && g.team.shown_by(0).is_some_and(|i| i.class != Class::Virtual);
+    if seen {
+        // Quasi nero, ma ogni pixel è diverso dal vicino.
+        for (i, p) in f.back_px().iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(0x9e37_79b1) >> 8 & 0x03_0303;
+        }
+    }
     let part = Part { addr: fb::BACK, len: f.w as usize * f.h as usize * 4 };
     // SAFETY: il buffer di lavoro esiste per tutta la vita del kernel.
     let made = unsafe { g.team.import(&[part]) }.and_then(|m| {
         g.screen = Some((m, f.w, f.h));
         g.show(0, 0, f.w, f.h)?;
-        g.settle()
+        g.settle()?;
+        if seen && !f.rows_match(f.h as usize) { Err(Error::Range) } else { Ok(()) }
     });
     match made {
         Ok(()) => {
@@ -284,7 +305,7 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
 
 /// La scheda del primo schermo.
 fn name() -> &'static str {
-    gpus().team.cards().map(|c| c.0.name).next().unwrap_or("nessuna")
+    gpus().team.shown_by(0).map_or("nessuna", |i| i.name)
 }
 
 /// Codici del canale: un rettangolo sullo schermo (4 x i16 nell'argomento), attesa dell'ultimo.
@@ -331,7 +352,7 @@ pub fn sync() {
 pub fn report() {
     sync();
     let up = if active() { "pronto" } else { "fermo" };
-    kprintln!(&format!("[mk] gpu-virtio {up}: flush completati {}, rifiutati {}", LINES.next(SHOW).value - 1, gpus().refused));
+    kprintln!(&format!("[mk] schermo {up}: flush completati {}, rifiutati {}", LINES.next(SHOW).value - 1, gpus().refused));
 }
 
 /// Media in µs su 16 prove: (tempo fino allo schermo, tempo di CPU per l'invio).

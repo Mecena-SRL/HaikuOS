@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><title>Il linguaggio delle app</title>
+<meta name="claude:search" content="Elenco disegnato dei 55 elementi grafici delle app di HaikuOS, nell'ordine in cui entrano nel sistema. Per ognuno: il disegno, a che cosa serve, che cosa c'è oggi, chi lo usa, e una scelta (sì, più avanti, no) con una nota, che restano salvate. In fondo i quattro posti fissi e tre app disegnate (Testo, Posta, Carta). Pattern library, atlante di componenti, design system.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- La pagina «Il linguaggio delle app» con le scelte di Ivan (22/12/2026). Si pubblica con pagina.py, che toglie i commenti.
+     Le scelte stanno nella raccolta «scelte» dell'artifact, un documento per elemento cambiato: v, variante, nota. -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css"><link rel="stylesheet" href="elementi.css">
+<style>
+html { scroll-padding-top: 64px; } body { margin: 0; background: var(--carta); color: var(--inchiostro); font: 16px/1.5 var(--font-testo); overflow-x: clip; -webkit-font-smoothing: antialiased; }
+.dentro { max-width: 1312px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 64px); }
+h1 { font: 600 clamp(32px, 5vw, 48px)/1.05 var(--font-titoli); letter-spacing: -.02em; margin: clamp(28px, 5vw, 52px) 0 10px; text-wrap: balance; } h2 { font: 600 clamp(26px, 3.4vw, 34px)/1.12 var(--font-titoli); letter-spacing: -.02em; margin: 0 0 6px; text-wrap: balance; } h2 small { font: 400 16px/1 var(--font-testo); letter-spacing: 0; color: var(--inchiostro-2); margin-left: 8px; }
+.apre { max-width: 66ch; margin: 0 0 22px; color: var(--inchiostro-2); } section { padding: clamp(36px, 5vw, 60px) 0 0; } footer { padding: 56px 0 64px; color: var(--inchiostro-2); font-size: 14px; } a { color: var(--accento-testo); }
+nav { position: sticky; top: 0; z-index: 20; background: var(--carta); border-bottom: 1px solid var(--linea); } nav .dentro { display: flex; gap: 4px; overflow-x: auto; } nav a { flex: none; padding: 13px 12px; color: var(--inchiostro-2); text-decoration: none; font-size: 15px; } nav a:hover { color: var(--accento-testo); }
+button { font: inherit; color: inherit; cursor: pointer; } button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--fuoco); outline-offset: 2px; }
+.scelte { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; } .scelte button { font: 400 14px/1 var(--font-testo); height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--linea); background: var(--carta-viva); color: var(--inchiostro); } .scelte button small { font-size: 12px; margin-left: 5px; opacity: .72; } .scelte button[aria-pressed=true] { background: var(--accento); border-color: var(--accento); color: var(--su-accento); }
+#conto { color: var(--inchiostro-2); margin: 14px 0 0; min-height: 24px; }
+.atl { grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 40px 24px; margin-bottom: 0; } .atl > div { display: flex; flex-direction: column; min-width: 0; } .atl > [hidden], section[hidden] { display: none; }
+.atl p { font-size: 15px; line-height: 21px; color: var(--inchiostro); } .atl .oggi { color: var(--inchiostro-2); margin-top: 6px; } .oggi b { font-weight: 600; color: var(--inchiostro); } .atl .chi-usa { font-size: 13px; line-height: 18px; margin-top: 6px; color: var(--inchiostro-2); }
+.tocca { margin-top: auto; padding-top: 12px; display: grid; gap: 8px; } .come { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--inchiostro-2); } .come .tre { flex: 1; }
+.tre { display: flex; box-sizing: border-box; min-width: 0; padding: 2px; border-radius: 16px; background: var(--carta-incavo); } .tre button { flex: 1; height: 28px; border: 0; border-radius: 14px; background: none; padding: 0 8px; font: 400 14px/1 var(--font-testo); color: var(--inchiostro-2); } .tre button[aria-pressed=true] { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea); } .tre.tua button[aria-pressed=true] { background: var(--accento); color: var(--su-accento); box-shadow: none; }
+textarea { width: 100%; box-sizing: border-box; min-height: 36px; field-sizing: content; resize: none; border: 1px solid var(--linea); border-radius: 12px; background: var(--carta); color: var(--inchiostro); padding: 7px 12px; font: 400 14px/20px var(--font-testo); } textarea::placeholder { color: var(--inchiostro-3); } textarea.piena { border-color: var(--accento); }
+.via .dis { opacity: .38; } .via .tit b { text-decoration: line-through; text-decoration-thickness: 1px; color: var(--inchiostro-2); }
+.gia { max-width: 74ch; margin: 0; padding: 0 0 0 20px; } .gia li { margin: 0 0 6px; }
+details { margin-top: 6px; } summary { cursor: pointer; width: max-content; max-width: 100%; padding: 9px 0; color: var(--accento-testo); } details[open] summary { margin-bottom: 14px; } details h3 { font: 600 19px/1.3 var(--font-titoli); margin: 36px 0 14px; } details h3:first-of-type { margin-top: 8px; }
+.palco { overflow-x: auto; margin: 0 -8px; padding: 0 8px 40px; } .palco > div { transform-origin: 0 0; width: 1312px; }
+.tre-oss { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); } .posti-s { overflow-x: auto; } .posti-s table { min-width: 720px; }
+@media (max-width: 1100px) { .cinque { columns: 1; } } @media (max-width: 960px) { .scelte button { height: 44px; border-radius: 22px; } .scelte { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 8px; } .scelte button { flex: none; } .tre { border-radius: 22px; } .tre button { height: 40px; border-radius: 20px; } textarea { font-size: 16px; min-height: 44px; padding: 11px 14px; } }
+@media (max-width: 480px) { .dis { zoom: .84; } h2 small { display: block; margin: 6px 0 0; } .come { flex-wrap: wrap; gap: 4px; } .come .tre { flex: 1 0 100%; } }
+</style></head><body>
+<header class="dentro"><h1>Il linguaggio delle app</h1><p class="apre">I 55 elementi grafici che mancano al sistema, o che ci sono solo in parte, nell'ordine in cui li metterei. Una volta nel sistema, li ricevono tutte le app. Ognuno ha già la mia proposta: tocca solo quello che cambieresti, si salva da sé. Quando hai finito, scrivimi «vai» nella chat.</p></header>
+<nav><div class="dentro" id="voci"></div></nav>
+<main class="dentro">
+<section id="filtri" style="padding-top:22px"><div class="scelte" id="f"></div><div class="scelte" id="g"></div><p id="conto" aria-live="polite"></p></section>
+<div id="giri"></div>
+<section id="gia"><h2>Piccole cose già scelte da te</h2><p class="apre">Le abbiamo decise sulle tavole e non sono mai arrivate nel sistema. Non devi scegliere niente: le metto per prime.</p><ul class="gia" id="piccole"></ul></section>
+<section id="mestiere"><h2>Tempo, suono e immagine</h2><p class="apre">Sono i pezzi di montaggio e musica. Si decidono provando le due app, che hanno la loro pagina: <a href="https://claude.ai/artifact/9stTpUtdRtEpsaJKAqKxF9" target="_blank" rel="noopener">Moviola blocco per blocco</a> e <a href="https://claude.ai/artifact/BDxX81dS8AueJ8QuqGufsW" target="_blank" rel="noopener">Diapason blocco per blocco</a>. Se qui vedi qualcosa che non ti piace, scrivilo sotto il disegno.</p><details><summary></summary><div id="m"></div></details></section>
+<section id="posti"><h2>Quattro posti, sempre gli stessi</h2><p class="apre">Sotto nomi diversi i programmi migliori hanno le stesse quattro parti. Qui ognuna ha un posto fisso, uguale in ogni app: chi ne impara una le sa usare tutte.</p><div id="ossature"></div></section>
+<section id="app"><h2>Tre app con questi elementi</h2><p class="apre">Come diventano Testo, Posta e Carta quando gli elementi ci sono tutti.</p><div class="scelte" id="quale"></div><div class="palco"><div id="scena"></div></div></section>
+<footer>HaikuOS · nomi, persone e documenti nei disegni sono inventati.</footer>
+</main>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="app-domani.js"></script><script src="elementi.js"></script>
+<script>{
+const $ = s => document.querySelector(s), scura = matchMedia('(prefers-color-scheme: dark)');
+const tema = () => { const t = document.documentElement.dataset.theme; document.body.dataset.theme = (t === 'dark' || t !== 'light' && scura.matches) ? 'sera' : 'giorno'; };
+tema(); scura.addEventListener('change', tema); new MutationObserver(tema).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+// Le varianti: due modi di fare la stessa cosa, il primo è la proposta.
+const conto = '<b>3 scelti</b><i></i><span>' + S('cartella') + 'Sposta</span><span>' + S('cestino') + '</span><i></i><span>' + S('chiudi', 12) + '</span>';
+const foto = [['tramonto', 1], ['onde', 1], ['dune', 0], ['citta', 1]].map(([k, si]) => '<div style="position:relative;width:85px;height:62px;border-radius:8px;overflow:hidden;' + (si ? 'box-shadow:0 0 0 2px var(--carta),0 0 0 4px var(--accento)' : '') + '">' + scena(k, 'width:100%;height:100%;display:block') + (si ? '<span class="casella si" style="position:absolute;right:5px;top:5px"></span>' : '') + '</div>').join('');
+const pallini = '<span style="display:flex;gap:6px">' + ['chiudi', 'riduci', 'ingrandisci'].map(c => '<i style="width:10px;height:10px;border-radius:5px;background:var(--comando-' + c + ')"></i>').join('') + '</span>';
+const anello = SVG(18, 18, '<circle cx="9" cy="9" r="6.500" stroke="var(--linea-forte)" stroke-width="2.500"/><path stroke="var(--accento)" stroke-width="2.500" d="M9 2.500a6.500 6.500 0 1 1-5.300 10.300"/>');
+const lavori = '<div class="menu" style="width:310px;gap:10px;padding:12px 14px">' + [['Esporta «Vacanze»', 'restano 2 minuti', 62], ['Copia in Archivio', '4 di 31', 14]].map(([n, r, v]) => '<div style="display:grid;grid-template-columns:1fr auto 20px;gap:5px 10px;align-items:center"><span>' + n + '</span><small class="nota">' + r + '</small><span style="color:var(--inchiostro-3)">' + S('chiudi', 12) + '</span><div class="barra-avanzamento" style="grid-column:1/3"><b style="width:' + v + '%"></b></div></div>').join('') + '</div>';
+const VARIANTI = {
+  'Scelta multipla': ['In basso', 'Nel titolo', box(372, 130, '<div style="display:flex;align-items:center;height:40px;border-radius:12px;background:var(--accento-velo);padding:0 12px;margin-bottom:18px">' + pallini + '<span class="verbi-l" style="height:32px;border:0;box-shadow:none;background:none;margin-left:auto;padding-right:0">' + conto + '</span></div><div style="display:flex;gap:10px">' + foto + '</div>')],
+  'Attività lunga': ['Nel titolo dell\'app', 'Nella barra in alto', box(390, 160, '<div style="display:flex;justify-content:space-between;align-items:center;height:36px;padding:0 6px;border-radius:12px;background:var(--carta-incavo);box-sizing:border-box"><span class="isola"><b>File</b><span class="voce">Modifica</span></span><span style="display:flex;gap:6px"><span class="isola" style="padding:0 10px 0 5px;gap:6px">' + anello + '2 attività</span><span class="isola" style="padding:0 10px">18:05</span></span></div>' + a(74, 42, lavori))],
+  'Cartellino grande': ['Con la figura', 'Solo parole', box(330, 120, '<span class="cap">' + S('scegli').replace('<svg', '<span><svg').replace('</svg>', '</svg></span>') + '<span class="si">' + S('taglia') + '</span><span>' + S('aggancio') + '</span></span>' + a(22, 38, '<div class="menu" style="width:250px;padding:12px 14px;display:block;line-height:18px"><b style="font-weight:600">Taglia</b> <span class="tasto" style="float:right">T</span><br><span class="nota" style="line-height:16px;display:block;margin-top:4px">Divide in due il pezzo nel punto dove fai clic. Con Maiusc taglia tutte le tracce.</span></div>'))],
+  'Albero': ['Coi fili', 'Senza fili', '<div class="lato senza-fili" style="width:264px;padding:6px 0"><div class="albero">' + albero([[0, 'cartella', 'motore', '', '', 1], [1, 'codice', 'mod.rs', ''], [1, 'codice', 'sillabe.rs', 'A'], [1, 'codice', 'verso.rs', 'M', 'qui'], [0, 'cartella', 'prove', '', '', 0]]).replace(/<s [^>]*><\/s>/g, '') + '</div></div>'],
+  'Versioni': ['Un filo', 'Un elenco', '<div class="lato" style="width:300px;padding:8px 6px">' + [['Adesso', '', 'bene'], ['Ieri, 18:05', 'Anna · 3 paragrafi', 'accento', 1], ['Ieri, 11:20', 'tu · il titolo'], ['12 dicembre', 'la prima']].map(([n, d, c, si]) => '<div class="riga' + (si ? ' scelta-morbida' : '') + '" style="gap:10px"><i style="width:9px;height:9px;border-radius:5px;box-sizing:border-box;' + (c ? 'background:var(--' + c + ')' : 'border:2px solid var(--inchiostro-3)') + '"></i>' + n + '<span class="dopo nota">' + (si ? '<span class="pulsante" style="height:24px">Riporta qui</span>' : d) + '</span></div>').join('') + '</div>'],
+  'Commenti a margine': ['Accanto al testo', 'Nel lato destro', box(400, 170, '<div style="width:206px;height:200px;background:var(--carta-viva);box-shadow:0 0 0 1px var(--linea);padding:28px 14px;font:400 14px/24px var(--font-lettura)">Dai <mark style="background:color-mix(in srgb,var(--avviso) 26%,transparent);color:inherit">materiali girati in casa</mark><br>nasce tutto il racconto.</div>' + a(226, 0, '<div class="lato" style="width:174px;height:170px;background:var(--carta);padding:8px 0;box-sizing:border-box"><div class="gruppo" style="padding:4px 12px 8px">Commenti<small>2</small></div>' + [['A', 'glicine', 'Anna', 'Aggiungerei l\'anno dei primi rulli.', 1], ['L', 'salvia', 'Luca', 'Qui serve una foto.']].map(([i, p, n, x, si]) => '<div style="padding:7px 12px;font:400 12px/16px var(--font-testo);' + (si ? 'background:var(--accento-velo)' : '') + '"><b style="font-weight:600">' + n + '</b><br>' + x + '</div>').join('') + '</div>'))],
+};
+// I giri: [nome, titolo, perché, [elemento, oggi, proposta]].
+const GIRI = [
+  ['Ogni app', 'Primo giro: ogni app', 'Si vedono dappertutto e si scrivono una volta sola. Partirei da qui.', [
+    ['Cartellino grande', 'il cartellino piccolo c\'è. La spiegazione è già scritta per ogni comando, ma si legge solo dal menu, con «Che cos\'è?».'],
+    ['Strumenti che non ci stanno', 'stringendo la finestra i tasti in più spariscono dal titolo e restano solo nel menu.'],
+    ['Attività lunga', 'solo Installa mostra a che punto è, dentro la sua finestra. Le altre app non dicono quanto manca.'],
+    ['Fascia sotto il titolo', 'ce ne sono due fatte a mano, nel Cestino e in Dischi, diverse fra loro.'],
+    ['Luce dell\'app', 'tutto segue l\'ora, e solo i video si vedono al buio. Non si può scegliere app per app.'],
+    ['Vuoto', 'Foto, Orologio, Contatti e Officina ce l\'hanno. Altrove resta una scritta grigia.'],
+    ['Comandi nella Cerca', 'l\'Indice trova già i comandi. La casella nel titolo trova solo le parole.']]],
+  ['Elenchi', 'Secondo giro: elenchi e ricerche', 'Oggi ogni app ha il suo elenco, un po\' diverso dagli altri. Qui diventano uno.', [
+    ['Quattro posti', 'barra laterale e lato destro ci sono già in nove app. Stiamo aggiungendo il bordo che si trascina e il posto sotto.', 'corso'],
+    ['Albero', 'File ha le cartelle ad albero, ma è un pezzo solo suo.'],
+    ['Tabella', 'File ordina e raggruppa, ma le colonne non si allargano e manca il totale. Dischi, Posta e Contatti ne hanno ognuna una diversa.'],
+    ['Elenco con anteprima', 'Posta e Messaggi ce l\'hanno. Manca lo scorrimento di lato.'],
+    ['Tre colonne, due, una', 'Posta, Messaggi, Contatti e Telefono si stringono già, ognuna a modo suo.'],
+    ['Scelta multipla', 'in File si scelgono più cose e si vede il conto, ma per farci qualcosa serve il menu.'],
+    ['Filtri a gettone', 'Foto e Telefono hanno pochi filtri fissi. Nella Cerca non ce ne sono.'],
+    ['Lato a pagine e sezioni', 'Anteprima ha le pagine: miniature, sommario, segnalibri. Le sezioni non si piegano.'],
+    ['Testata di persona o cosa', 'Contatti, Telefono e Messaggi ne hanno ognuna una diversa.'],
+    ['Conversazione', 'le bolle ci sono, in sei stili. Il campo dove scrivi resta di una riga sola.']]],
+  ['Scrivere', 'Terzo giro: scrivere e disegnare', 'Aiuti che compaiono dove stai lavorando, senza andare a cercarli in un menu.', [
+    ['Strumenti accanto alla scelta', 'non c\'è: si va agli strumenti in alto o nel menu.'],
+    ['Suggerimenti sotto il cursore', 'il Browser li dà per gli indirizzi, Appunti quando scrivi «/». Mancano in Posta, Griglia e Testo.'],
+    ['Segnalazione sulla riga', 'non c\'è in nessuna app.'],
+    ['Scelta del colore', 'non c\'è. In Impostazioni si sceglie fra pochi colori fissi.'],
+    ['Tela con le guide', 'la lavagna di Appunti non ha guide.'],
+    ['Foglio di celle', 'c\'è quasi tutto. Manca il colore dentro la formula, uguale a quello delle celle.'],
+    ['Inizio con modelli', 'solo Appunti e Gestionale hanno dei modelli.']]],
+  ['Documenti', 'Quarto giro: documenti e codice', 'I più lunghi da fare: cambiano anche come si salvano i documenti.', [
+    ['Opera divisa', 'File e Terminale si dividono già. Mancano Testo, Carta e Griglia.'],
+    ['Versioni', 'ogni file ricorda le ultime otto e si torna indietro. Mancano il filo e il confronto.'],
+    ['Confronto', 'c\'è solo come comando del Terminale.'],
+    ['Commenti a margine', 'non ci sono.'],
+    ['Codice', 'numeri e colori ci sono. Mancano la barra dei cambiamenti, le parti che si piegano e i punti di sosta.'],
+    ['Console e variabili', 'non c\'è. Prima serve un modo per fermare un programma a metà, per questo è fra gli ultimi.'],
+    ['Chi presenta', 'c\'è la presentazione a tutto schermo. Il sistema usa ancora uno schermo solo: prima viene quello.']]]];
+const PICCOLE = ['Il cartellino d\'aiuto diventa una capsula.', 'Un solo «Annulla», uguale ovunque: oggi ce ne sono due diversi.', 'Le tessere dell\'Orizzonte si fanno da parte mentre ne trascini una.', 'Il menu si sceglie anche tenendo premuto il tasto destro e lasciandolo sulla voce.', 'Messaggi non esce più dai bordi quando si apre.', 'Mentre un\'app è occupata, il puntatore mostra un anello.', 'I tasti dei posti nel titolo: a sinistra, sotto e a destra.'];
+const TUTTI = [...STANDARD, ...SPECIALI.flatMap(x => x[1])], NOMI = ['File', 'Posta', 'Messaggi', 'Telefono', 'Contatti', 'Testo', 'Carta', 'Griglia', 'Scena', 'Officina'];
+const id = n => n.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), DOC = {}, SCELTE = [['si', 'Sì'], ['poi', 'Più avanti'], ['no', 'No']];
+const scritta = 'Che cosa cambieresti?', nota = i => '<textarea rows="1" maxlength="2000" id="nota-' + i + '" data-nota="' + i + '" placeholder="' + scritta + '" aria-label="' + scritta + '"></textarea>';
+const tre = (cosa, i, v, nome) => '<div class="tre" role="group" aria-label="' + nome + '" data-' + cosa + '-di="' + i + '">' + v.map(([k, n]) => '<button data-id="' + i + '" data-' + cosa + '="' + k + '">' + n + '</button>').join('') + '</div>';
+const carta1 = (n, oggi, p) => { const v = TUTTI.find(x => x[0] === n), i = id(n), w = VARIANTI[n]; DOC[i] = { n, v, p: p || 'si', w, ora: {} };
+  const u = scheda(v); return u.replace('<div>', '<div id="e-' + i + '">').replace(/(<\/p>)(<span class="chi-usa">)(.*)<\/span><\/div>$/, (_, x, y, z) => x + (oggi ? '<p class="oggi"><b>Oggi:</b> ' + oggi + '</p>' : '') + y + 'Per: ' + z + '</span><div class="tocca">' + (w ? '<div class="come">Come' + tre('var', i, [[0, w[0]], [1, w[1]]], n + ', come') + '</div>' : '') + (p === 'corso' || p === 'mestiere' ? '' : tre('s', i, SCELTE, n)) + nota(i) + '</div></div>'); };
+const fatti = new Set(GIRI.flatMap(g => g[3].map(x => x[0]))), MEST = [['Banco di lavoro', STANDARD.filter(v => !fatti.has(v[0]))], ...SPECIALI.map(([t, v]) => [t, v.filter(x => !fatti.has(x[0]))]).filter(x => x[1].length)], quanti = MEST.reduce((n, x) => n + x[1].length, 0);
+$('#giri').innerHTML = GIRI.map(([, t, d, v], g) => '<section id="giro-' + (g + 1) + '"><h2>' + t + '<small>' + v.length + ' elementi</small></h2><p class="apre">' + d + '</p><div class="atl">' + v.map(x => carta1(...x)).join('') + '</div></section>').join('');
+$('#m').innerHTML = MEST.map(([t, v]) => '<h3>' + t + '</h3><div class="atl">' + v.map(x => carta1(x[0], '', 'mestiere')).join('') + '</div>').join(''); $('#mestiere summary').textContent = 'Mostra i ' + quanti + ' disegni';
+$('#piccole').innerHTML = PICCOLE.map(x => '<li>' + x + '</li>').join('');
+$('#voci').innerHTML = [...GIRI.map((g, i) => ['giro-' + (i + 1), g[0]]), ['gia', 'Già scelte'], ['mestiere', 'Tempo, suono, immagine'], ['posti', 'Quattro posti'], ['app', 'Tre app']].map(([h, n]) => '<a href="#' + h + '">' + n + '</a>').join('');
+$('#ossature').innerHTML = OSSATURE.replace('<table', '<div class="posti-s"><table').replace('</table>', '</table></div>');
+
+// Le scelte: in vista subito, salvate dopo. Una scelta uguale alla proposta non si scrive.
+let stato = '', chi = '', db = null, salva = 'apro le tue scelte…'; const attese = {}, DA_SCEGLIERE = Object.values(DOC).filter(d => d.p === 'si' || d.p === 'poi');
+const vale = d => d.ora.v || d.p, mia = d => !!(d.ora.v || d.ora.variante || d.ora.nota);
+const dipingi = i => { const d = DOC[i], e = document.getElementById('e-' + i), n = e.querySelector('textarea'), s = e.querySelector('[data-s-di]'), w = e.querySelector('[data-var-di]');
+  if (s) { s.classList.toggle('tua', !!d.ora.v); s.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === vale(d))); e.classList.toggle('via', vale(d) === 'no'); }
+  if (w) { const q = d.ora.variante ? 1 : 0; w.classList.toggle('tua', !!q); w.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.var === q)); if (e.dataset.disegno !== String(q)) { e.dataset.disegno = q; e.querySelector('.dis').innerHTML = q ? d.w[2] : d.v[4]; } }
+  if (document.activeElement !== n && n.value !== (d.ora.nota || '')) n.value = d.ora.nota || ''; n.classList.toggle('piena', !!d.ora.nota); };
+const passa = d => (stato === '' || (stato === 'mie' ? mia(d) : d.v[1] === +stato)) && (!chi || d.v[2].includes(chi) || d.v[2].startsWith('Tutte'));
+const bot = (k, x, n, si, c) => '<button data-' + k + '="' + x + '" aria-pressed="' + !!si + '">' + n + (c == null ? '' : '<small>' + c + '</small>') + '</button>';
+const filtra = () => { const D = Object.values(DOC).filter(d => d.p !== 'mestiere'), mie = Object.values(DOC).filter(mia), q = s => D.filter(d => d.v[1] === s).length;
+  $('#f').innerHTML = bot('stato', '', 'Tutti', stato === '', D.length) + bot('stato', 0, 'Mancano', stato === '0', q(0)) + bot('stato', 1, 'Ci sono a metà', stato === '1', q(1)) + (mie.length || stato === 'mie' ? bot('stato', 'mie', 'Cambiati da te', stato === 'mie', mie.length) : '');
+  $('#g').innerHTML = NOMI.map(n => bot('chi', n, n, chi === n)).join('');
+  for (const [i, d] of Object.entries(DOC)) document.getElementById('e-' + i).hidden = !passa(d);
+  document.querySelectorAll('#giri section').forEach(s => { s.hidden = !s.querySelector('.atl > :not([hidden])'); }); document.querySelectorAll('#m h3').forEach(h => { h.hidden = !h.nextElementSibling.querySelector(':scope > :not([hidden])'); });
+  const c = k => DA_SCEGLIERE.filter(d => vale(d) === k).length;
+  $('#conto').textContent = c('si') + ' sì, ' + c('poi') + ' più avanti, ' + c('no') + ' no. ' + (mie.length ? (mie.length === 1 ? 'Hai cambiato un elemento' : 'Hai cambiato ' + mie.length + ' elementi') + ', ' + salva + '.' : db ? 'Non hai ancora cambiato niente.' : salva === 'apro le tue scelte…' ? '' : 'Qui le scelte non si salvano: apri la pagina dal tuo account.'); };
+const scrivi = i => { clearTimeout(attese[i]); delete attese[i]; if (!db) return; const d = DOC[i], doc = db.doc('scelte/' + i); salva = 'salvo…';
+  (mia(d) ? doc.set({ ...d.ora, elemento: d.n, proposta: d.p, quando: Date.now() }) : doc.delete()).then(() => { salva = 'salvato'; filtra(); }, () => { salva = 'ma non si è salvato, riprova'; filtra(); }); filtra(); };
+const cambia = (i, k, v) => { const d = DOC[i]; if (v) d.ora[k] = v; else delete d.ora[k]; dipingi(i); };
+document.addEventListener('input', e => { const i = e.target.dataset.nota; if (!i) return; const v = e.target.value.trim(); if (v) DOC[i].ora.nota = v; else delete DOC[i].ora.nota; e.target.classList.toggle('piena', !!v); clearTimeout(attese[i]); attese[i] = setTimeout(scrivi, 700, i); });
+document.addEventListener('focusout', e => { const i = e.target.dataset?.nota; if (i && attese[i]) scrivi(i); });
+addEventListener('pagehide', () => Object.keys(attese).forEach(scrivi));
+document.addEventListener('click', e => { e.target.closest('.annota mark')?.closest('.annota').classList.toggle('aperta'); const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (d.s) { cambia(d.id, 'v', d.s === DOC[d.id].p ? '' : d.s); return scrivi(d.id); } if (d.var) { cambia(d.id, 'variante', +d.var); return scrivi(d.id); }
+  if (d.app) { app = +d.app; return mostraApp(); } if ('stato' in d) stato = d.stato; if (d.chi) chi = chi === d.chi ? '' : d.chi; filtra(); if (stato === 'mie') $('#mestiere details').open = Object.values(DOC).some(x => x.p === 'mestiere' && mia(x)); });
+const APP = [['Testo', testo], ['Posta', posta], ['Carta', carta]]; let app = 0;
+const misura = () => { const p = $('.palco'), s = $('#scena'), k = Math.max(.52, Math.min(1, (p.clientWidth - 16) / 1312)); s.style.transform = 'scale(' + k + ')'; s.style.height = 790 * k + 'px'; };
+const mostraApp = () => { $('#quale').innerHTML = APP.map(([n], i) => bot('app', i, n, i === app)).join(''); $('#scena').innerHTML = APP[app][1]('giorno'); misura(); };
+mostraApp(); new ResizeObserver(misura).observe($('.palco')); Object.keys(DOC).forEach(dipingi); filtra(); document.documentElement.dataset.pronto = '1';
+(window.claude?.use('db') ?? Promise.resolve(null)).then(d => { db = d; salva = d ? 'salvato' : 'ma qui non si salva: apri la pagina dal tuo account'; filtra();
+  d && d.collection('scelte').onSnapshot(q => { const nuovi = {}; q.docs.forEach(x => { nuovi[x.id] = x.data(); });
+    for (const [i, e] of Object.entries(DOC)) { if (attese[i]) continue; const x = nuovi[i] || {}; e.ora = {}; if (SCELTE.some(s => s[0] === x.v) && x.v !== e.p) e.ora.v = x.v; if (x.variante && e.w) e.ora.variante = 1; if (typeof x.nota === 'string' && x.nota) e.ora.nota = x.nota; dipingi(i); } filtra(); }); }, () => { salva = 'ma le scelte salvate non si sono aperte: ricarica la pagina'; filtra(); });
+}</script></body></html>

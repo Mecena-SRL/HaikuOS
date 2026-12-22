@@ -189,11 +189,21 @@ impl Installer {
             Stato::Fatta(n) => {
                 (self.n, self.app, self.officina) = (n, pacchetti::app(n), None);
                 (self.step, self.shown, self.armed) = (Step::Fatto, None, false);
+                cx.reqs.push(Req::Notify { app: AppKind::Installer, title: pacchetti::nome(n).into(), body: crate::lang::tr("è in Applicazioni").into() });
             }
-            Stato::Errore(e) => self.fermo(e),
+            Stato::Errore(e) => {
+                cx.reqs.push(Req::Notify { app: AppKind::Installer, title: self.lavoro_nome(), body: crate::lang::tr(&e).into() });
+                self.fermo(e);
+            }
             _ => {}
         }
         new
+    }
+
+    /// Quello che sta installando: il programma se si sa già, se no com'è stato chiesto.
+    fn lavoro_nome(&self) -> String {
+        let s = self.officina.as_ref().and_then(|o| o.b.scheda.as_ref()).map(|s| s.nome.as_str());
+        s.unwrap_or_else(|| self.nome.text.trim().trim_end_matches('/').rsplit('/').next().unwrap_or("")).into()
     }
 
     /// Non si può: un nome si può riscrivere, un file no.
@@ -397,6 +407,12 @@ impl App for Installer {
     }
     fn campi(&mut self) -> Vec<&mut ui::TextField> {
         if self.step == Step::Cerca { alloc::vec![&mut self.nome] } else { Vec::new() }
+    }
+    fn lavori(&self) -> Vec<Lavoro> {
+        self.officina.iter().filter(|_| self.step == Step::Lavora).map(|o| Lavoro { nome: format!("{} {}", crate::lang::tr("Installa"), self.lavoro_nome()).trim_end().into(), testo: String::new(), percento: o.b.percento }).collect()
+    }
+    fn ferma(&mut self, _n: usize) {
+        self.fermo("Fermata: non è cambiato niente.".into());
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.prepara(cx) {

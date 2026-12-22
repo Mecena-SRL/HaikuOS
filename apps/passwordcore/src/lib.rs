@@ -562,7 +562,7 @@ impl Portachiavi {
     /// Un messaggio dalla scrivania: `None` se non lo usa, `Some(true)` se le voci sono cambiate.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         self.posti = self.posti();
-        if self.ask.is_none() && self.posti.key(k, &self.m) {
+        if (self.ask.is_none() || k & K_SYS != 0) && self.posti.key(k, &self.m) {
             return Some(false);
         }
         let used = if k & K_SYS != 0 {

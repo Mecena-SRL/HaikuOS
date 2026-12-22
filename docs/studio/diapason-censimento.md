@@ -239,14 +239,79 @@ Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «pot
 
 ## Il banco, come si comporta
 
-Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modularità di Pro Tools, «un sistema professionale, elegante ma professionale». Disegni: `design/banco/diapason-banco.js`, tavole `banco*` di `design/banco/diapason.html` (proposta mostrata a Ivan). Le tavole precedenti restano valide per struttura e comportamenti, non per l'aspetto.
+Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modularità di Pro Tools, «un sistema professionale, elegante ma professionale». Visto il banco: «molto molto meglio», poi «una rifinitura estetica e funzionale su ogni pannello per cercare di non rendere troppo confusionaria l'interfaccia». Disegni: `design/banco/diapason-banco.js`, tavole `banco*` di `design/banco/diapason.html`. Le tavole precedenti restano valide per struttura e comportamenti, non per l'aspetto.
 
-- **Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11 e 12, niente schede né ombre. Il colore è solo di tre cose: la famiglia della traccia (smorzato), la luce per ciò che è scelto o acceso, il corallo per ciò che registra. La cosa scelta è piena, il resto è velato.
-- **Tessere.** Tutto è una tessera: una riga di 28 con presa, viste e strumenti, poi il contenuto. Si prende dalla presa e si posa su un bordo (divide) o su una riga di titolo (diventa una vista in più); il posto si accende prima di lasciare. Fuori dalla finestra si stacca; «Rimetti nella finestra» la riporta dov'era.
-- **Disposizioni.** Nove, richiamate con Ctrl e il numero o dal titolo. Ricordano tessere, larghezze, colonne, ingrandimento, tracce visibili e schermo. Cambiarne una non la riscrive finché non dici «Salva com'è adesso». Se manca il secondo schermo le tessere rientrano. I tre momenti sono le tre di fabbrica.
-- **Colonne.** Inserti, mandate, ingresso e uscita, curve, gruppo, ritardo, note scritte: si accendono una per una, nelle tracce e nel mixer, con le stesse voci. Anche i righelli (parti, accordi, battute, minuti, tempo) e la barra del titolo.
-- **Quattro modi di muovere**: Griglia, Libero, Scorri (gli altri fanno posto), Incastra (a un punto preciso). Il guadagno si disegna sul pezzo; due pezzi che si toccano si incrociano da soli.
-- **Quanto vedi.** Semplice tiene la stessa finestra con le tessere ferme e senza colonne; Avanzata le chiude e le allarga; Pro le sposta, le stacca e le salva.
+**Sette regole contro la confusione.** Nella stessa finestra le scritte sono passate da 413 a 168, i comandi a vista da 162 a 60; nessuna funzione tolta.
+
+1. Ogni cosa si dice una volta sola: un pezzo porta una scritta solo se dice qualcosa che traccia e parte non dicono già (nella voce unica, da quale prova viene la frase).
+2. A riposo si vede lo stato, sotto il puntatore o sulla cosa scelta arrivano i comandi. Col tocco basta scegliere. Quello che è acceso (R, muto, solo) si vede sempre.
+3. Quello che è vuoto non si disegna: niente caselle libere, un «+» solo. **Il mixer fa eccezione** (Ivan: «qui un po' piatto… potrebbe non essere subito naturale andare a mettere effetti»): effetti e mandate stanno in un vano disegnato anche quando è quasi vuoto, col «+» subito sotto l'ultimo.
+4. I numeri stanno in un posto solo, l'aspetto a destra: note scelte, pezzo, traccia, dall'alto in basso. I pannelli non hanno colonne di valori loro.
+5. Una testata per pannello: le viste a sinistra, al massimo due comandi a destra. La riga di luce sta solo sotto la vista che riceve i tasti.
+6. Il colore dice la famiglia della traccia; la luce ciò che è scelto o acceso; il corallo ciò che registra. I livelli sono neutri, ambra sopra −6, corallo sopra 0.
+7. Comporre i pannelli è un modo a parte, non una maniglia su ogni bordo.
+
+**Pannello per pannello.**
+
+| Pannello | A riposo | Quando ci passi o scegli |
+|---|---|---|
+| Titolo | Materiale, tre momenti; suona, registra, giro, posizione, tempo, tonalità; disposizione, cerca, sotto, aspetto | Clic sulla posizione: battute, minuti, fotogrammi. Clic su tempo e tonalità: si scrivono |
+| Tracce | Segno, nome, M e S, una riga che è livello e volume insieme | R, volume in numeri, direzione. Un gruppo dice quante ne tiene e si apre |
+| Pezzo | Onda o note, senza cornice | Tre maniglie: entra, guadagno, esce; i bordi accorciano |
+| Aspetto | Note, pezzo, traccia, effetti, mandate, fader | Un effetto: punto acceso o spento, apri, togli; si trascina su un'altra traccia, con Alt si copia |
+| Note | Accordi e battute in una riga, solo i tasti fuori scala velati, forza a steli | Le note scelte piene, i loro valori nell'aspetto |
+| Passi | Sei suoni, sedici passi a gruppi di quattro | Alzi e abbassi il pieno per la forza |
+| Suono | Quattro manopole, microfoni, com'è nel tempo, chi suona dove | Il valore esatto; doppio clic torna com'era |
+| Prove | La voce unica e il testo sopra, le prove sotto con le parole evidenziate; acceso è quello che si sente | Il pennarello sulle parole; tocchi un blocco e va nella voce unica |
+| Mixer | Etichette e scala a sinistra una volta sola, i gruppi con un tratto in alto; ogni effetto è una piastra (la riga in basso è quanto comprime), il pieno di una mandata è quanto manda | Clic su un'etichetta chiude quella riga in tutti i canali |
+| Suoni, File, Pezzi | Un livello per volta, sotto quello che hai scelto | Il suono scelto parte sul brano |
+
+**Dove è andato quello che non si vede più.** Griglia, Libero, Scorri e Incastra stanno nel menu di Aggancio. Gli accordi del brano sono nelle note e nello spartito, e tornano come riga sopra le tracce dal tasto destro sul righello. Volume del brano in LUFS: in Mixa. Motore, disco e ritardo: nel pannello Misuratori, e nel titolo solo se manca poco al limite. Curve: una riga sotto la traccia, dal suo menu.
+
+**Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Componi** (dal menu della disposizione) vela il lavoro: i pannelli si trascinano, si allargano, si tolgono, se ne aggiungono dalla scatola; il posto si accende prima di lasciare; portato fuori, un pannello si stacca. Con Fatto si salva, con Annulla torna com'era. Se manca il secondo schermo i pannelli rientrano.
+
+**Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li compone e li stacca.
+
+## Registra, Mixa e Semplice, con l'aspetto del banco
+
+Disegni: `design/banco/diapason-tre.js`, tavole `banco-registra`, `banco-mixa`, `banco-semplice*`. Stesso brano, stessa testina: cambiando momento o modalità il disegno rilegge gli stessi dati.
+
+**Registra.** A sinistra gli ingressi: solo quelli armati mostrano il livello, gli altri restano nomi. Al centro il brano, le tracce che non si registrano si abbassano, sotto quella scelta si aprono le prove; il pezzo che nasce è corallo e arriva alla testina. Il testo da cantare sta nel righello. A destra ingresso, ascolto, cuffia di ognuno, e in fondo il livello grande. Il registratore gira sempre: gli ultimi quattro minuti si possono mettere nel brano.
+
+**Mixa.** Sopra, il volume del brano istante per istante: ambra dove supera l'obiettivo; un clic porta lì la testina. Al centro il mixer coi gruppi chiusi; «Versione» salva tutto il mixer con un nome e ci si torna senza fermare. A destra il canale scelto, un effetto aperto per volta con la sua curva e tre valori; in fondo le misure dell'uscita. Un canale senza equalizzatore non ne mostra la curva.
+
+**Semplice.** Non è un altro programma: stessa finestra, pannelli fermi, scritte di un punto più grandi, pomelli sempre in vista. Le tre parole restano; al posto del nome della disposizione c'è «Semplice», e da quel menu si passa ad Avanzata e Pro.
+
+- **Crea**: sopra le tracce, sotto lo strumento da suonare: la chitarra coi tasti a distanze vere (gli accordi della tonalità, più due a sorpresa), la batteria dall'alto, il pianoforte, il basso, gli archi. A sinistra che suono è, a destra quattro manopole che dicono a parole com'è il suono, non a numeri. Note: solo quelle della scala, col nome. Passi: cinque suoni e il batterista.
+- **Registra**: un pulsante grande (quello piccolo del titolo sparisce, per non averne due), il volume a parole, il brano in piccolo, il testo e sotto le prove da evidenziare. Dopo la testina si vede in grigio la voce unica, per sapere che cosa arriva.
+- **Mixa**: un cursore a testa col suo colore, sala ed eco; a destra quattro caratteri per tutto il brano e quanto.
+- Quello che Semplice non mostra continua a suonare, e il punto sulla traccia lo dice.
+
+## Le prove, come si comportano
+
+Ivan, 22/12/2026: «come funzione audition di Final Cut o anche come se fosse una cartella che espandiamo»; poi «una sorta di evidenziatore verde rosso e giallo… avere subito il colpo d'occhio… anche una mini timeline con il brano che sennò si è un po' persi». Disegni: `cartellaP`, `proveT`, `branoP`, `proveSopra` in `design/banco/diapason-tre.js`.
+
+**Una cartella.** La traccia è la voce unica; il numero accanto al nome dice quante prove ha dentro. Le prove si dividono in blocchi, uno per frase, ai respiri (o alle battute, se non c'è un testo). Vale per ogni traccia, anche di note.
+
+- **Chiusa**: una traccia come le altre.
+- **Da sfogliare sul posto**: tieni premuto un blocco e si aprono le prove di quella frase sola; su e giù cambiano prova mentre il brano gira.
+- **Aperta**: tocchi un blocco e va nella voce unica; acceso è quello che si sente; i confini si trascinano, le giunte si incrociano da sole.
+
+**L'evidenziatore.** Verde piace, giallo così così, rosso no. Ogni colore ha la sua forma (piena, metà, riga sopra): si legge anche senza distinguere i colori, e il rosso non si confonde col corallo di chi registra. Si passa sulle parole, anche mezza frase; passarci di nuovo toglie. Il verde va da solo nella voce unica; con due verdi vale l'ultimo.
+
+**Meno clic.** 1 rosso, 2 giallo, 3 verde sulla frase che sta passando, mentre ascolti o canti, senza fermare. «Ascolta dove passi»: il puntatore su una prova la fa sentire a tempo. Finita una prova, Diapason propone i colori tratteggiati da intonazione e tempo; ci passi sopra e diventano tuoi. **Rifai solo quelle** gira e registra soltanto le frasi senza un verde o un giallo.
+
+**Il brano in piccolo.** Sopra le prove, tutto il brano col riquadro di dove sei e, sotto, una riga per frase col suo colore migliore; tratteggiata è una frase mai cantata. Un clic porta lì.
+
+**Un blocco, tre misure.** Nel pannello sotto (solo le parole), sopra l'interfaccia (le tracce restano dietro e rispondono), a finestra intera (è la Registra di Semplice). Dentro le tracce, dove le parole sono già nel righello, dei colori resta la riga.
+
+**Il testo.** Si scrive o si incolla e si mette a tempo sulla voce. Riconoscere le parole dalla voce chiede un modello della lingua che il sistema oggi non ha: viene dopo, col motore audio.
+
+## I giri accanto al brano, come si comportano
+
+- La vista ha tre misure: Brano, Giri e brano, Giri. I giri stanno fra la testa della traccia e il suo pezzo, una colonna per scena: stesse tracce, stesse altezze.
+- Un giro parte a tempo: quello in attesa dice fra quanto («fra 2 quarti»), quello che suona ha la riga di dov'è. Mentre suona un giro il brano di quella traccia si abbassa; la freccia lo fa tornare.
+- Si trascina un giro nel brano e un pezzo fra i giri. Registrare mentre si lanciano scrive nel brano quello che hai fatto.
 
 ## Lo spartito, come si comporta
 

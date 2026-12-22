@@ -186,7 +186,7 @@ impl<T: Copy + PartialEq> Lato<T> {
     /// Disegna l'isola nella colonna `col` e la restituisce: la testata, se c'è, la disegna l'app.
     pub fn isola(&mut self, p: &mut Painter, col: Rect, th: &crate::theme::Theme) -> Rect {
         self.hits.clear();
-        self.col = ui::isola(p, col, th);
+        self.col = ui::posto(p, 0, col, th);
         self.fondo = self.col.b();
         self.col
     }

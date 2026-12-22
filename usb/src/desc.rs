@@ -13,6 +13,7 @@ pub const DEVICE_CAPABILITY: u8 = 0x10;
 pub const HID: u8 = 0x21;
 pub const HID_REPORT: u8 = 0x22;
 pub const CS_INTERFACE: u8 = 0x24;
+pub const CS_ENDPOINT: u8 = 0x25;
 pub const HUB: u8 = 0x29;
 pub const SS_HUB: u8 = 0x2A;
 pub const SS_EP_COMPANION: u8 = 0x30;

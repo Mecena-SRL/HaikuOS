@@ -10,6 +10,7 @@ haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
+haiku-unimem = { path = "../../unimem" }
 haiku-mk = { path = "../../mk" }
 haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
@@ -34,6 +35,7 @@ haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
 haudio = { path = "../../haudio" }
+haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }

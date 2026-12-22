@@ -85,7 +85,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Notifiche | **Carta quieta**, tre livelli scelti dal sistema dalle categorie dichiarate. **Allarme**: del sistema; un'app solo con un permesso esplicito, all'inizio nessuna. **Persone**: subito, un **biglietto** sotto la barra a destra per 9 s, senza suono. **Tutto il resto**: alla prima pausa dopo gli appuntamenti delle 9, delle 16 e delle 19. Una raffica (3 in un minuto) diventa un biglietto solo e la fonte tace 2 minuti; una valanga (10 in 10 minuti) una riga sola. Il **Silenzio** trattiene e non cancella mai; **Rimanda**; tutto nel diario |
 | Widget | **Ritagli**: solo dati, 8 modelli, 4 taglie, al massimo un aggiornamento ogni 30 minuti, 4 KB (256 byte sul GBA). Stanno nel **Foglio del giorno** (orologio o Super+N) e, se la persona vuole, sul tavolo; non girano mai da soli |
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
-| Attività in corso | **Cartellini**: solo per ciò che la persona ha avviato (timer, copia, consegna), pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
+| Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
@@ -133,7 +133,7 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 |---|---|---|
 | Barra | Titolo e strumenti sopra la barra laterale | Da bordo a bordo: indietro, avanti, viste, Dividi, percorso, Cerca, ☰; i pannelli sotto |
 | Luoghi | Preferiti, Posizioni, 7 etichette fisse | Luoghi, Recenti (file e posizioni), Cerca (documenti, immagini, audio, video), Dispositivi con spazio usato, Etichette in uso; aggiungi e togli; F9 |
-| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) |
+| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) nel posto sotto, col bordo che si tira |
 | Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero (Ctrl+1…3), Colonne (Ctrl+4); ricordate per cartella; gruppi per nome, tipo, data, dimensione |
 | Schede e vista divisa | Schede semplici | Schede con chiusura, Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
 | Percorso | Briciole | Briciole con freccia che apre le sottocartelle; F6 o Ctrl+L per scrivere |
@@ -262,7 +262,7 @@ Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio 
 | Cerca | No | Ctrl+F: campo sopra l'elenco, filtra la cartella per oggetto, persone e testo |
 | Intestazione | Titolo; ☰ con Nuovo e Invia | Verbi Scrivi, Rispondi, Cestino; scrivendo Metti in uscita e Bozze; ☰ Messaggio e Cartella; Alt+1..4 le cartelle |
 
-Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
+Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, l'elenco e il messaggio («‹» nel titolo torna all'elenco), le cartelle nella barra laterale che si apre sopra; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
 
 ### Calendario come Merkuro
 

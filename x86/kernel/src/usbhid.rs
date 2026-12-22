@@ -3,7 +3,8 @@
 //! la decodifica resta una sola (`input::byte`). Polling dal core 0. Anche dietro gli hub USB 2
 //! (non SuperSpeed), cercati solo all'avvio. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
-//! Sugli stessi controller tiene le webcam (`uvc.rs`): un controller ha un solo padrone.
+//! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`): un
+//! controller ha un solo padrone.
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -28,6 +29,8 @@ struct Host {
 
 struct State {
     hosts: Vec<Host>,
+    /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
+    sounds: Vec<(usize, Dev, Vec<u8>)>,
     q: VecDeque<(u8, bool)>,
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
@@ -61,7 +64,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8] }
+        State { hosts, sounds: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8] }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -145,6 +148,8 @@ enum Found {
     Cam(crate::uvc::Cam),
     /// Hub e valore della sua configurazione.
     Hub(Dev, u8),
+    /// Scheda audio, con la sua configurazione: parte quando il controller è al suo posto.
+    Sound(Dev, Vec<u8>),
 }
 
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
@@ -173,6 +178,8 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     if let Some((f, pl)) = &plan {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
+        } else if crate::usbsnd::is_audio(&c) && !crate::usbatom::has_video(pl) {
+            crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
             crate::usbatom::activate(hc, d, f, pl);
             return None;
@@ -181,7 +188,10 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     if ifs.is_empty() {
         return match crate::uvc::attach(hc, d, &c) {
             Ok(cam) => Some(Found::Cam(cam)),
-            Err(d) => {
+            Err(mut d) => {
+                if crate::usbsnd::is_audio(&c) && hc.configure(&mut d, c[5], &[]) {
+                    return Some(Found::Sound(d, c));
+                }
                 hc.disable(d);
                 None
             }
@@ -189,7 +199,7 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     }
     let config = c[5];
     // Velocità dal contesto di slot: high/super speed contano l'intervallo in microframe.
-    let hs = unsafe { core::ptr::read_volatile(d.at(0) as *const u32) } >> 20 & 0xF >= 3;
+    let hs = d.high();
     let mut eps = Vec::new();
     let mut cfg = Vec::new();
     for (k, &(_, mouse, addr, mps, int)) in ifs.iter().enumerate() {
@@ -212,15 +222,17 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
 /// Cerca tastiere e mouse USB su tutti i controller liberi. Numero di interfacce trovate.
 pub fn init() -> usize {
     let mut hosts = Vec::new();
-    let mut n = 0;
+    let (mut n, mut sounds) = (0, Vec::new());
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
         let (mut devs, mut cams, mut hubs) = (Vec::new(), Vec::new(), Vec::new());
+        let before = sounds.len();
         // `queue`: hub trovati e ancora da aprire, anche dietro altri hub.
         let mut queue = VecDeque::new();
         let mut take = |hc: &mut Hc, d: Dev, queue: &mut VecDeque<(Dev, u8)>| match attach(hc, d) {
             Some(Found::Hid(d, eps)) => devs.push((d, eps)),
             Some(Found::Cam(c)) => cams.push(c),
+            Some(Found::Sound(d, c)) => sounds.push((hosts.len(), d, c)),
             Some(Found::Hub(d, cfg)) => queue.push_back((d, cfg)),
             None => {}
         };
@@ -251,15 +263,27 @@ pub fn init() -> usize {
                 hc.ring_db(d.slot, e.dci);
             }
         }
-        if !devs.is_empty() || !cams.is_empty() {
+        if !devs.is_empty() || !cams.is_empty() || sounds.len() > before {
             hosts.push(Host { hc, devs, cams, _hubs: hubs });
         }
         false
     });
     if !hosts.is_empty() {
-        unsafe { STATE = Some(State::new(hosts)) };
+        unsafe { STATE = Some(State { sounds, ..State::new(hosts) }) };
     }
     n
+}
+
+/// Dà al motore audio le schede trovate: dopo il timer, che lo fa girare.
+pub fn sounds() {
+    for (h, d, c) in state().map(|s| core::mem::take(&mut s.sounds)).unwrap_or_default() {
+        crate::usbsnd::start(h, d, &c);
+    }
+}
+
+/// Il controller numero `i`, per chi ha un dispositivo suo sopra (audio).
+pub fn hc<R>(i: usize, f: impl FnOnce(&mut Hc) -> R) -> Option<R> {
+    state()?.hosts.get_mut(i).map(|h| f(&mut h.hc))
 }
 
 /// Rapporto boot da un altro driver (tastiera e trackpad del T2, `bce.rs`). Crea lo stato se

@@ -7,7 +7,7 @@
 extern crate alloc;
 
 pub mod draw;
-mod posti;
+pub mod posti;
 pub use posti::Posti;
 mod syntax;
 #[cfg(test)]
@@ -45,7 +45,9 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// (`su` 1) o è al suo posto, con le voci `dx` punti più a destra: i menu che ne scendono le seguono,
 /// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale);
 /// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
-/// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo.
+/// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
+/// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
+/// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
 pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
@@ -53,6 +55,7 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
 /// Backspace di una parola (Ctrl o Alt+Backspace) e di tutto (Ctrl+Maiusc+Backspace, la × di Cerca):
 /// li manda il sistema già tradotti, così ogni app cancella allo stesso modo.

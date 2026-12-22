@@ -749,6 +749,20 @@ fn schermo_su_unaltra_scheda() {
     assert_eq!(t.submit(0, &[show(1)], &[], w.lines.next(0)), Err(Error::Range));
 }
 
+/// Chi sbaglia la prova non calcola; e se è una scheda vera, dove i pixel passano dal suo calcolo, non
+/// mostra niente.
+#[test]
+fn schermo_di_chi_sbaglia() {
+    for (class, n) in [(Class::Virtual, 1), (Class::Integrated, 0)] {
+        let w = World::new(13);
+        let (g, peek) = Slow::new(w, Spec { class, screens: &[Screen { w: 64, h: 32 }], ..CHIP });
+        peek.borrow_mut().dead = true;
+        let mut t = Team::new(Kern(w), &w.lines);
+        assert!(t.add(g, 10).is_err());
+        assert_eq!((t.screens().len(), t.shown_by(0).is_some()), (n, n == 1));
+    }
+}
+
 /// Un programma che esce dai suoi buffer lo si sa una volta; tutto il resto va avanti.
 #[test]
 fn programma_sbagliato() {

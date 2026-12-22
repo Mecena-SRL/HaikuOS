@@ -69,7 +69,7 @@ Gli atomi di classe parlano solo con il trait `Pipes` (`usb/src/pipe.rs`): contr
 - Mass storage: SCSI su Bulk-Only.
 - CDC-ACM: adattatori seriali "standard", molte schede di sviluppo.
 - Hub USB 2 (descrittore, stato delle porte).
-- Audio e video: si riconoscono e si descrivono. Il video lo attiva `uvc.rs`; l'audio non si attiva.
+- Audio e video: si riconoscono e si descrivono. Il video lo attiva `uvc.rs`, l'audio `usbsnd.rs`.
 
 **Non si riconosce da solo:**
 
@@ -137,9 +137,9 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 - `uart.rs` (nuovo): scoperta di COM1-4. COM1 è la console: la prova avviene con il lucchetto della console. Con la feature `usb-test` scrive una riga di prova su COM2-4. Senza la feature non scrive mai su porte sconosciute.
 - `main.rs`: due righe `mod`. `drivers.rs`: una riga (`uart::boot()`). `console.rs`: `exclusive`.
 
-Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, grezzo.
+Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, isocrono-out, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, audio, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, audio, interrupt-out, isocrono-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host. Gli hub li apre `usbhid.rs` prima del piano (`usbhost/`).
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host. Gli hub li apre `usbhid.rs` prima del piano (`usbhost/`).
 
 ## 9. Prova
 

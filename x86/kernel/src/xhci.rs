@@ -4,6 +4,8 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
+use alloc::collections::VecDeque;
+
 use haiku_usbhost::{hub, Speed};
 
 use crate::blkdev::{reach, wait_until, Dma};
@@ -41,6 +43,7 @@ const TRB_ADDRESS: u32 = 11;
 const TRB_CONFIGURE: u32 = 12;
 const TRB_EVALUATE: u32 = 13;
 const TRB_RESET_EP: u32 = 14;
+const TRB_STOP_EP: u32 = 15;
 const TRB_SET_DEQUEUE: u32 = 16;
 pub const EVT_TRANSFER: u32 = 32;
 const EVT_COMMAND: u32 = 33;
@@ -48,6 +51,8 @@ const EVT_COMMAND: u32 = 33;
 pub const IOC: u32 = 1 << 5;
 const IDT: u32 = 1 << 6;
 pub const ISP: u32 = 1 << 2;
+/// Il TRB dopo fa parte dello stesso trasferimento.
+pub const CHAIN: u32 = 1 << 4;
 
 /// Un anello di TRB scritto dal driver (comandi o trasferimenti), con il bit di ciclo.
 pub struct Ring {
@@ -81,8 +86,9 @@ impl Ring {
         if self.next == RING - 1 {
             let link = self.base + (RING - 1) * 16;
             unsafe {
+                // Un trasferimento in più pezzi può passare di qui: il collegamento ne porta il segno.
                 let c = read_volatile((link + 12) as *const u32);
-                write_volatile((link + 12) as *mut u32, (c & !1) | self.cycle);
+                write_volatile((link + 12) as *mut u32, (c & !(1 | CHAIN)) | self.cycle | control & CHAIN);
             }
             self.next = 0;
             self.cycle ^= 1;
@@ -92,6 +98,11 @@ impl Ring {
 
     pub fn base(&self) -> usize {
         self.base
+    }
+
+    /// Posto nell'anello di un TRB dato da `push`.
+    pub fn index(&self, trb: u64) -> Option<usize> {
+        (trb as usize).checked_sub(self.base).map(|o| o / 16).filter(|&i| i < RING - 1)
     }
 
     /// Prossimo TRB da scrivere con il bit di ciclo: il punto da cui riparte il controller dopo
@@ -143,6 +154,57 @@ impl core::fmt::Display for Path {
     }
 }
 
+/// Un anello di eventi col suo «interrupter». Il numero 0 è del ciclo principale; gli altri si danno a
+/// chi legge i suoi eventi per conto proprio, anche da un interrupt (audio, `usbsnd.rs`).
+pub struct Events {
+    base: usize,
+    len: usize,
+    next: usize,
+    cycle: u32,
+    /// Registro ERDP.
+    erdp: usize,
+}
+
+impl Events {
+    /// `ir`: registri dell'interrupter; `erst` 16 byte; `base` `len` TRB azzerati.
+    fn new(ir: usize, erst: usize, base: usize, len: usize) -> Events {
+        // SAFETY: registri del controller e memoria data da chi chiama.
+        unsafe {
+            write_volatile(erst as *mut u64, base as u64);
+            write_volatile((erst + 8) as *mut u32, len as u32);
+            write_volatile((ir + 0x08) as *mut u32, 1);
+            write_volatile((ir + 0x18) as *mut u32, base as u32);
+            write_volatile((ir + 0x1C) as *mut u32, (base as u64 >> 32) as u32);
+            write_volatile((ir + 0x10) as *mut u32, erst as u32);
+            write_volatile((ir + 0x14) as *mut u32, (erst as u64 >> 32) as u32);
+            write_volatile(ir as *mut u32, 0);
+        }
+        Events { base, len, next: 0, cycle: 1, erdp: ir + 0x18 }
+    }
+
+    /// Prossimo evento, se c'è.
+    pub fn next(&mut self) -> Option<Event> {
+        let at = self.base + self.next * 16;
+        let control = unsafe { read_volatile((at + 12) as *const u32) };
+        if control & 1 != self.cycle {
+            return None;
+        }
+        fence(Ordering::SeqCst);
+        let e = unsafe { Event { param: read_volatile(at as *const u64), status: read_volatile((at + 8) as *const u32), control } };
+        self.next += 1;
+        if self.next == self.len {
+            self.next = 0;
+            self.cycle ^= 1;
+        }
+        let erdp = (self.base + self.next * 16) as u64 | 1 << 3;
+        unsafe {
+            write_volatile(self.erdp as *mut u32, erdp as u32);
+            write_volatile((self.erdp + 4) as *mut u32, (erdp >> 32) as u32);
+        }
+        Some(e)
+    }
+}
+
 /// Un dispositivo con indirizzo: slot, memoria propria, EP0.
 pub struct Dev {
     pub slot: u8,
@@ -154,6 +216,26 @@ pub struct Dev {
 impl Dev {
     pub fn at(&self, off: usize) -> usize {
         self.mem.phys as usize + off
+    }
+
+    /// High speed o più: gli intervalli si contano in micro-frame.
+    pub fn high(&self) -> bool {
+        // SAFETY: contesto di slot scritto dal controller.
+        unsafe { read_volatile(self.at(0) as *const u32) >> 20 & 0xF >= 3 }
+    }
+
+    /// Accoda una richiesta di controllo con i dati a `buf`; gli eventi vanno all'interrupter `ir`.
+    /// Ritorna il TRB che la chiude. Il campanello (1) lo suona chi chiama.
+    pub fn request(&mut self, setup: [u8; 8], buf: u64, ir: u32) -> u64 {
+        let len = u16::from_le_bytes([setup[6], setup[7]]) as u32;
+        let input = setup[0] & 0x80 != 0;
+        let trt = if len == 0 { 0 } else if input { 3 } else { 2 };
+        self.ep0.push(u64::from_le_bytes(setup), 8 | ir << 22, TRB_SETUP << 10 | IDT | trt << 16);
+        if len > 0 {
+            self.ep0.push(buf, len | ir << 22, TRB_DATA << 10 | (input as u32) << 16 | ISP);
+        }
+        let dir = if len > 0 && input { 0 } else { 1 };
+        self.ep0.push(0, ir << 22, TRB_STATUS << 10 | dir << 16 | IOC)
     }
 }
 
@@ -168,8 +250,11 @@ pub struct Hc {
     mem: Dma,
     _scratch: Option<(Dma, Dma)>,
     ctx: usize,
-    evt_next: usize,
-    evt_cycle: u32,
+    events: Events,
+    /// Eventi arrivati mentre `wait` ne aspettava un altro: sono di chi legge dopo.
+    late: VecDeque<Event>,
+    /// Interrupter dati (un bit l'uno) e quanti ce ne sono.
+    lanes: (u32, u32),
     cmd: Ring,
     pub ports: usize,
 }
@@ -248,17 +333,19 @@ impl Hc {
         let (caplen, hcs1, hcs2, hcc1) = (cap(0) & 0xFF, cap(0x04), cap(0x08), cap(0x10));
         legacy_handoff(b, hcc1);
         let mem = Dma::new(3)?;
+        let (rt, m) = (b + (cap(0x18) & !0x1F) as usize, mem.phys as usize);
         let mut u = Hc {
             base,
             op: b + caplen as usize,
-            rt: b + (cap(0x18) & !0x1F) as usize,
+            rt,
             db: b + (cap(0x14) & !0x3) as usize,
             ctx: if hcc1 & 1 << 2 != 0 { 64 } else { 32 },
             cmd: Ring::new(mem.phys as usize + CMD_RING),
             mem,
             _scratch: None,
-            evt_next: 0,
-            evt_cycle: 1,
+            events: Events { base: m + EVT_RING, len: RING, next: 0, cycle: 1, erdp: rt + 0x38 },
+            late: VecDeque::new(),
+            lanes: (1, (hcs1 >> 8 & 0x7FF).min(32)),
             ports: (hcs1 >> 24) as usize,
         };
         // Ferma e reimposta il controller.
@@ -288,16 +375,7 @@ impl Hc {
         u.opw64(0x30, u.at(DCBAA) as u64);
         u.opw64(0x18, u.at(CMD_RING) as u64 | 1);
         // Anello degli eventi: un segmento.
-        unsafe {
-            write_volatile(u.at(ERST) as *mut u64, u.at(EVT_RING) as u64);
-            write_volatile((u.at(ERST) + 8) as *mut u32, RING as u32);
-            write_volatile((u.rt + 0x28) as *mut u32, 1);
-            write_volatile((u.rt + 0x38) as *mut u32, u.at(EVT_RING) as u32);
-            write_volatile((u.rt + 0x3C) as *mut u32, (u.at(EVT_RING) as u64 >> 32) as u32);
-            write_volatile((u.rt + 0x30) as *mut u32, u.at(ERST) as u32);
-            write_volatile((u.rt + 0x34) as *mut u32, (u.at(ERST) as u64 >> 32) as u32);
-            write_volatile((u.rt + 0x20) as *mut u32, 0);
-        }
+        u.events = Events::new(u.rt + 0x20, u.at(ERST), u.at(EVT_RING), RING);
         u.opw(0, 1);
         if !wait_until(100_000, || u.opr(4) & 1 == 0) {
             return None;
@@ -306,35 +384,44 @@ impl Hc {
         slot.map(|_| u)
     }
 
-    /// Prossimo evento, se c'è.
+    /// Prossimo evento del ciclo principale, se c'è.
     pub fn event(&mut self) -> Option<Event> {
-        let at = self.at(EVT_RING) + self.evt_next * 16;
-        let control = unsafe { read_volatile((at + 12) as *const u32) };
-        if control & 1 != self.evt_cycle {
-            return None;
-        }
-        fence(Ordering::SeqCst);
-        let e = unsafe { Event { param: read_volatile(at as *const u64), status: read_volatile((at + 8) as *const u32), control } };
-        self.evt_next += 1;
-        if self.evt_next == RING {
-            self.evt_next = 0;
-            self.evt_cycle ^= 1;
-        }
-        let erdp = (self.at(EVT_RING) + self.evt_next * 16) as u64 | 1 << 3;
-        unsafe {
-            write_volatile((self.rt + 0x38) as *mut u32, erdp as u32);
-            write_volatile((self.rt + 0x3C) as *mut u32, (erdp >> 32) as u32);
-        }
-        Some(e)
+        self.late.pop_front().or_else(|| self.events.next())
     }
 
-    /// Aspetta un evento che soddisfa `ok`; gli altri si scartano (solo durante la configurazione).
+    /// Un anello di eventi tutto di chi chiama, col suo numero di interrupter. `mem`: una tabella di 64
+    /// byte, poi i TRB; azzerata. `None`: il controller non ne ha altri.
+    pub fn lane(&mut self, mem: &Dma) -> Option<(u32, Events)> {
+        let n = self.lanes.0.trailing_ones();
+        if n >= self.lanes.1 {
+            return None;
+        }
+        self.lanes.0 |= 1 << n;
+        let at = mem.phys as usize;
+        Some((n, Events::new(self.rt + 0x20 + 32 * n as usize, at, at + 64, (mem.len() - 64) / 16)))
+    }
+
+    /// Il dispositivo che usava l'interrupter `n` non c'è più.
+    pub fn end_lane(&mut self, n: u32) {
+        self.lanes.0 &= !(1 << n);
+    }
+
+    /// Registro del campanello di uno slot, per chi lo suona da un interrupt.
+    pub fn doorbell(&self, slot: u8) -> usize {
+        self.db + 4 * slot as usize
+    }
+
+    /// Aspetta un evento che soddisfa `ok`; quelli di altri endpoint restano per chi legge dopo.
     pub fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
         let end = crate::timer::now_us() + us;
         loop {
-            match self.event() {
+            match self.events.next() {
                 Some(e) if ok(&e) => return Some(e),
-                Some(_) => continue,
+                Some(e) => {
+                    if e.kind() != EVT_COMMAND && e.ep() != 1 && self.late.len() < 64 {
+                        self.late.push_back(e);
+                    }
+                }
                 None if crate::timer::now_us() > end => return None,
                 None => core::hint::spin_loop(),
             }
@@ -351,15 +438,8 @@ impl Hc {
     /// Richiesta di controllo su EP0 di `d`. `len` byte di dati (IN se `rt & 0x80`) nel buffer di
     /// controllo (`ctrl_buf`). Byte trasferiti.
     pub fn control(&mut self, d: &mut Dev, rt: u8, req: u8, value: u16, index: u16, len: u16) -> Option<usize> {
-        let setup = rt as u64 | (req as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48;
-        let input = rt & 0x80 != 0;
-        let trt = if len == 0 { 0 } else if input { 3 } else { 2 };
-        d.ep0.push(setup, 8, TRB_SETUP << 10 | IDT | trt << 16);
-        if len > 0 {
-            d.ep0.push(self.at(CTRL_BUF) as u64, len as u32, TRB_DATA << 10 | (input as u32) << 16 | ISP);
-        }
-        let dir = if len > 0 && input { 0 } else { 1 };
-        let status = d.ep0.push(0, 0, TRB_STATUS << 10 | dir << 16 | IOC);
+        let ([v0, v1], [i0, i1], [l0, l1]) = (value.to_le_bytes(), index.to_le_bytes(), len.to_le_bytes());
+        let status = d.request([rt, req, v0, v1, i0, i1, l0, l1], self.at(CTRL_BUF) as u64, 0);
         self.ring_db(d.slot, 1);
         // Con ISP il dato corto genera un evento a parte: si aspetta quello dello stato.
         let slot = d.slot;
@@ -370,7 +450,11 @@ impl Hc {
                 1 if e.param == status => return Some(got),
                 1 => {}
                 13 => got = (len as usize).saturating_sub((e.status & 0xFF_FFFF) as usize),
-                _ => return None,
+                _ => {
+                    // Richiesta rifiutata: EP0 è fermo, e deve servire alla prossima.
+                    self.revive(d);
+                    return None;
+                }
             }
         }
     }
@@ -517,10 +601,21 @@ impl Hc {
         self.command(0, TRB_RESET_EP << 10 | c).is_some() && self.command(ring.enqueue(), TRB_SET_DEQUEUE << 10 | c).is_some()
     }
 
+    /// Rimette in moto EP0 dopo una richiesta rifiutata.
+    pub fn revive(&mut self, d: &mut Dev) {
+        let c = (d.slot as u32) << 24 | 1 << 16;
+        let _ = self.command(0, TRB_RESET_EP << 10 | c);
+        let _ = self.command(d.ep0.enqueue(), TRB_SET_DEQUEUE << 10 | c);
+    }
+
     /// Libera lo slot del dispositivo (non lo si usa): il controller non scrive più nella sua memoria.
     pub fn disable(&mut self, d: Dev) {
-        let _ = self.command(0, TRB_DISABLE_SLOT << 10 | (d.slot as u32) << 24);
-        unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, 0) };
+        self.free_slot(d.slot);
+    }
+
+    pub fn free_slot(&mut self, slot: u8) {
+        let _ = self.command(0, TRB_DISABLE_SLOT << 10 | (slot as u32) << 24);
+        unsafe { write_volatile((self.at(DCBAA) + 8 * slot as usize) as *mut u64, 0) };
     }
 
     /// Configurazione `n` intera (descrittori). `None` se non arriva.
@@ -531,7 +626,7 @@ impl Hc {
     }
 
     /// Attiva gli endpoint `eps` = (indirizzo, tipo xHCI, pacchetto max, intervallo, anello) e la
-    /// configurazione `config`. Tipi: 2 bulk OUT, 3 interrupt OUT, 5 isocrono IN, 6 bulk IN, 7 interrupt IN.
+    /// configurazione `config`. Tipi: 1 isocrono OUT, 2 bulk OUT, 3 interrupt OUT, 5 isocrono IN, 6 bulk IN, 7 interrupt IN.
     pub fn configure(&mut self, d: &mut Dev, config: u8, eps: &[(u8, u32, u32, u32, u64)]) -> bool {
         self.endpoints(d, eps, &[]) && self.control(d, 0x00, 9, config as u16, 0, 0).is_some()
     }
@@ -541,6 +636,10 @@ impl Hc {
     /// descrittore: i bit 11-12 sono le transazioni in più per micro-frame (isocrono high speed).
     pub fn endpoints(&mut self, d: &mut Dev, add: &[(u8, u32, u32, u32, u64)], drop: &[u8]) -> bool {
         let dci = |addr: u8| 2 * (addr & 0xF) as u32 + (addr >> 7) as u32;
+        for &e in drop {
+            // Fermo prima di toglierlo: può avere trasferimenti in coda.
+            let _ = self.command(0, TRB_STOP_EP << 10 | (d.slot as u32) << 24 | dci(e) << 16);
+        }
         self.clear_in_ctx();
         let a = add.iter().fold(1u32, |m, e| m | 1 << dci(e.0));
         let dr = drop.iter().fold(0u32, |m, &e| m | 1 << dci(e));
@@ -555,7 +654,7 @@ impl Hc {
             let iso = kind & 3 == 1;
             let avg = match kind & 3 {
                 3 => 8 | mps << 16,
-                1 => 3072 | mps * (burst + 1) << 16,
+                1 => mps * (burst + 1) << 16 | mps * (burst + 1),
                 _ => 1024,
             };
             let cerr = if iso { 0 } else { 3 };
