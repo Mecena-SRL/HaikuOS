@@ -531,7 +531,11 @@ impl Iso {
         self.ospite.as_ref().map_or_else(|| PROGS[self.prog as usize], |o| o.info)
     }
     fn send(&self, k: u32) {
-        self.coda.borrow_mut().push(k);
+        let mut q = self.coda.borrow_mut();
+        // Subito, se nessuno aspetta prima: l'app lo legge su un altro core e il prossimo fotogramma è già nuovo.
+        if !(self.alive && q.is_empty() && hooks().is_some_and(|h| (h.key)(self.prog, k))) {
+            q.push(k);
+        }
     }
 }
 
