@@ -272,6 +272,21 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 
 **Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li compone e li stacca.
 
+## Registra, Mixa e Semplice, con l'aspetto del banco
+
+Disegni: `design/banco/diapason-tre.js`, tavole `banco-registra`, `banco-mixa`, `banco-semplice*`. Stesso brano, stessa testina: cambiando momento o modalità il disegno rilegge gli stessi dati.
+
+**Registra.** A sinistra gli ingressi: solo quelli armati mostrano il livello, gli altri restano nomi. Al centro il brano, le tracce che non si registrano si abbassano, sotto quella scelta si aprono le prove; il pezzo che nasce è corallo e arriva alla testina. Il testo da cantare sta nel righello. A destra ingresso, ascolto, cuffia di ognuno, e in fondo il livello grande. Il registratore gira sempre: gli ultimi quattro minuti si possono mettere nel brano.
+
+**Mixa.** Sopra, il volume del brano istante per istante: ambra dove supera l'obiettivo; un clic porta lì la testina. Al centro il mixer coi gruppi chiusi; «Versione» salva tutto il mixer con un nome e ci si torna senza fermare. A destra il canale scelto, un effetto aperto per volta con la sua curva e tre valori; in fondo le misure dell'uscita. Un canale senza equalizzatore non ne mostra la curva.
+
+**Semplice.** Non è un altro programma: stessa finestra, pannelli fermi, scritte di un punto più grandi, pomelli sempre in vista. Le tre parole restano; al posto del nome della disposizione c'è «Semplice», e da quel menu si passa ad Avanzata e Pro.
+
+- **Crea**: sopra le tracce, sotto lo strumento da suonare: la chitarra coi tasti a distanze vere (gli accordi della tonalità, più due a sorpresa), la batteria dall'alto, la tastiera. A sinistra che suono è, a destra quattro manopole che dicono a parole com'è il suono, non a numeri. Note: solo quelle della scala, col nome. Passi: cinque suoni e il batterista.
+- **Registra**: un pulsante grande (quello piccolo del titolo sparisce, per non averne due), il testo, il volume a parole, le prove a destra. Dopo la testina si vede in grigio la prova migliore, per sapere che cosa arriva.
+- **Mixa**: un cursore a testa col suo colore, sala ed eco; a destra quattro caratteri per tutto il brano e quanto.
+- Quello che Semplice non mostra continua a suonare, e il punto sulla traccia lo dice.
+
 ## Lo spartito, come si comporta
 
 - È una **vista**, mai il modo in cui il programma parla: sta accanto a Note, Passi, Suono, e si apre su una traccia, su più tracce o su tutto il brano.
