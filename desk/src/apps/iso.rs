@@ -901,6 +901,7 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
         // Scritta su un fondo di colore d'accento: bianco di giorno, inchiostro sul ciano della sera.
         34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
         35 => th.yellow,
+        36 => crate::ui::velo(th),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -943,13 +944,17 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
             (3, 11..) if c.len() >= 11 + c[10] as usize => {
                 let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
                 let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
-                crate::ui::button(p, rc, crate::lang::tr(s), c[9] != 0, th);
+                use crate::ui::Peso;
+                let peso = [Peso::Normale, Peso::Principale, Peso::Grave, Peso::Quieto, Peso::Spento, Peso::Cifra, Peso::Incavato][(c[9] as usize).min(6)];
+                crate::ui::tasto(p, rc, crate::lang::tr(s), peso, false, th);
                 c = &c[11 + c[10] as usize..];
             }
             (12, 12..) if c.len() > 11 + c[10] as usize && c.len() >= 12 + c[10] as usize + c[11 + c[10] as usize] as usize => {
-                // Campo di testo del sistema: st bit 0 col fuoco, bit 1 tutto scelto; poi il segnaposto.
+                // Campo di testo del sistema: st bit 0 col fuoco, bit 1 tutto scelto, bit 2 a passo fisso;
+                // poi il segnaposto.
                 let n = 11 + c[10] as usize;
                 let mut t = crate::ui::TextField::new(text(&c[11..n]));
+                t.fisso = c[9] & 4 != 0;
                 if c[9] & 2 != 0 {
                     t.tutto();
                 }

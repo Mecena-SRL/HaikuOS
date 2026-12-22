@@ -115,6 +115,7 @@ impl App for Passwords {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if !self.pronto {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1000) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.rng.mix(&cx.now_ms.to_le_bytes());
             self.sync();
         }
