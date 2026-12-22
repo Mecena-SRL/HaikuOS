@@ -22,7 +22,7 @@ use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::{Item, TextMeasure};
+use web::layout::Item;
 
 /// Apre una connessione (host, porta, tls). Fornita dal kernel.
 pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;

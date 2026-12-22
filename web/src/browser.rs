@@ -1322,7 +1322,7 @@ impl Browser {
                     let label = if b.title.is_empty() { &b.url } else { &b.title };
                     s.push_str(&alloc::format!("<li><a href=\"{}\">{}</a></li>", escape_html(&b.url), escape_html(label)));
                 }
-                s.push_str("</ul><p><a href=\"about:history\">Cronologia</a></p><p><small>JavaScript non è supportato.</small></p>");
+                s.push_str("</ul><p><a href=\"about:history\">Cronologia</a></p><p><small>Emoji: Twemoji, © Twitter e collaboratori, CC-BY 4.0.</small></p>");
                 s
             }
         }

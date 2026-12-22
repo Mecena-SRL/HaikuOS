@@ -248,3 +248,15 @@ fn emoji_have_their_own_colours() {
     // Senza nessun carattere ogni lettera è mezzo em.
     assert_eq!(FontSet::default().face(&ApproxMeasure, want(&["x"], 400)).width("abc", 10.0, (0.0, 0.0)), 15.0);
 }
+
+#[test]
+fn fields_are_as_wide_as_the_font_says() {
+    let mut images = web::image::ImageCache::default();
+    images.fonts = loaded(&[("font-family:A;src:url(a)", ASSE)]);
+    let html = "<!DOCTYPE html><style>input,textarea{font:20px A;border:0;padding:0}</style><input size=10><textarea cols=10></textarea>";
+    let page = web::render_html_with_images(html, None, &[], &images, (480.0, 272.0), &ApproxMeasure, &Default::default()).1;
+    // Segno medio 11,64 → 12 px, il più largo 22: 10 × 12 + (22 − 12); l'area lascia il posto alla barra.
+    for w in [130.0, 135.0] {
+        assert!(page.boxes.iter().any(|b| b.1.w == w), "{w}: {:?}", page.boxes);
+    }
+}

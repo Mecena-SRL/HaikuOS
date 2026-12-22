@@ -211,7 +211,8 @@ impl<'p> Run<'p> {
                     } else {
                         self.group(sh, k, St { map: st.map.shift(-rnd(x * st.map.z), -rnd(y * st.map.z)), cut: Cut { r, ..st.cut } })
                     };
-                    if s.bars {
+                    // Le barre si vedono dopo che si è cominciato a scorrere: prima coprirebbero il contenuto.
+                    if s.bars && (x, y) != (0.0, 0.0) {
                         self.thumbs(sh, &st, s, (x, y));
                     }
                 }

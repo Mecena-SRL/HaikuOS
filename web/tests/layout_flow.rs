@@ -189,6 +189,27 @@ fn absolute_children_of_flex_and_grid_leave_the_flow() {
         assert_eq!(text_pos(&p, "dopo").1, 44.0, "{d}");
         assert_eq!(rect_of(&p, RED).h, 500.0);
     }
+    // Senza lati dati sta dove starebbe da solo, anche se l'altezza del contenitore viene dal contenuto.
+    let p = page("<style>body{margin:0} .f{display:flex;align-items:center;justify-content:flex-end;width:200px;position:relative} b{height:60px;width:9px} i{position:absolute;width:20px;height:20px;background:#f00}</style><div class=f><b></b><i></i></div>");
+    let r = rect_of(&p, RED);
+    assert_eq!((r.x, r.y), (180.0, 20.0));
+}
+
+/// Righe di `text` in una colonna in cui non entra niente, unite da `|`.
+fn split(text: &str) -> String {
+    let p = page(&format!("<!DOCTYPE html><div style='width:1px'>{text}</div>"));
+    p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.replace('\u{ad}', "")) } else { None }).collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn lines_break_where_chromium_breaks_them() {
+    for s in ["AB-|1234", "ab-|cd", "a|-5|b", "e/o", "http://a.it/b?|c=d", "sì|—|no", "sì…|no", "(a)|[b]", "f(x)", "x!|(y)", "«ciao»!", "中|文，|字", "50%", "uno&due", "👩\u{200d}💻|🇮🇹"] {
+        assert_eq!(split(&s.replace(['|'], if s == "a|-5|b" { " " } else { "" })), s);
+    }
+    assert_eq!(split("tra\u{ad}dire"), "tra|-|dire");
+    assert_eq!(split("lun\u{200b}go"), "lun|go");
+    let p = page("<!DOCTYPE html><div>tra&shy;dire</div>");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { w, .. } if *w == 56.0)), "il trattino non si vede");
 }
 
 #[test]

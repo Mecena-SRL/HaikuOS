@@ -672,7 +672,7 @@ impl<'a> Layout<'a> {
                 content |= !matches!(t.k, Tk::Open(_) | Tk::Close) && !(matches!(t.k, Tk::Word(a, b) if a == b)) || p.w != 0.0;
                 line.push(p);
                 (j, off) = (j + 1, 0);
-                if t.brk && (!soft(&r, line.last()) || used + self.text_w(ink.face, ink.s, "-") <= lw + 0.02) {
+                if t.brk && (cut.is_none() || !soft(&r, line.last()) || used + self.text_w(ink.face, ink.s, "-") <= lw + 0.02) {
                     cut = Some((line.len(), j));
                 }
             }
