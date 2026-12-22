@@ -80,6 +80,8 @@ iommu = []
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
 hpk-test = ["dep:haiku-pkg"]
+# Prova in QEMU: programmi Windows veri presi da una cartella del PC (scripts/test-win.sh).
+win-test = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
 # Prova di sospensione S3: dorme, lo script la sveglia (system_wakeup), poi si spegne da sola.
