@@ -3324,7 +3324,7 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     render(&mut d);
     // Nella zona libera i verbi di Kate: Annulla e Ripeti spenti (non si cliccano) finché non servono.
     let names = |d: &Desk| d.head_view(id).iter().map(|h| h.1.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&d), ["glifo", "Cerca"], "Cerca è la casella del titolo");
+    assert_eq!(names(&d), ["glifo", "Barra laterale", "Cerca"], "Cerca è la casella del titolo");
     // Trascinare sceglie dalla prima riga alla seconda; scrivere sostituisce la scelta.
     let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     d.drag_mouse(fr.x + 80, fr.y + hh + 10, fr.x + 80, fr.y + hh + 30);
@@ -3335,8 +3335,8 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     assert_ne!(d.fs.node(f).kind, orig);
     // Il verbo Annulla rimette il testo com'era (e il lavoro si salva da solo).
     render(&mut d);
-    assert_eq!(names(&d), ["glifo", "Cerca", "Annulla"]);
-    let undo = d.head_view(id)[2].0;
+    assert_eq!(names(&d), ["glifo", "Barra laterale", "Cerca", "Annulla"]);
+    let undo = d.head_view(id)[3].0;
     d.click(undo.cx(), undo.cy());
     d.tick(d.now + 1600);
     assert_eq!(d.fs.node(f).kind, orig);
@@ -4816,7 +4816,7 @@ fn la_barra_si_personalizza_e_si_ricorda() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let nomi = |d: &Desk| d.head_view(id).into_iter().map(|h| h.1).filter(|n| !["glifo", "Cerca", "lente"].contains(&&**n)).collect::<Vec<_>>();
+    let nomi = |d: &Desk| d.head_view(id).into_iter().map(|h| h.1).filter(|n| !["glifo", "Barra laterale", "Cerca", "lente"].contains(&&**n)).collect::<Vec<_>>();
     let nel_titolo = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|h| h.1 == n).unwrap().0;
     let nel_cassetto = |d: &Desk, n: &str| d.cassetto_view().into_iter().find(|h| h.1 == n).unwrap().0;
     // Col tasto destro sul titolo si apre il cassetto.
@@ -6150,6 +6150,73 @@ fn scelta_multipla_in_foto() {
     d.key(Key::Char('z'), ctrl);
     calma(&mut d);
     assert_eq!(quante(&mut d), tutte);
+}
+
+/// Lato a pagine e sezioni: in File le sezioni si piegano dal titolo e si riaprono, in Testo e Carta la barra ha
+/// l'indice e i punti trovati, e un clic porta lì. I tasti a solo segno dicono il nome.
+#[test]
+fn lato_a_pagine_e_sezioni() {
+    use haiku_desk::apps::{documents::Documents, editor::Editor, files::Files};
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(60, 60, 900, 640));
+    calma(&mut d);
+    let (casa, luoghi) = (d.fs.home, app::<Files>(&mut d, id).lato.testa("Luoghi").expect("il titolo si preme"));
+    let vede = |d: &mut Desk, x| app::<Files>(d, id).lato.dove(x).is_some();
+    let sotto = app::<Files>(&mut d, id).lato.testa("Recenti").unwrap().y;
+    assert!(vede(&mut d, casa));
+    d.click(luoghi.cx(), luoghi.cy());
+    calma(&mut d);
+    assert!(!vede(&mut d, casa) && app::<Files>(&mut d, id).lato.testa("Recenti").unwrap().y < sotto);
+    d.click(luoghi.cx(), luoghi.cy());
+    calma(&mut d);
+    assert!(vede(&mut d, casa));
+
+    let f = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Code(_)))[0];
+    let id = d.open(AppKind::Editor, Some(f));
+    d.set_frame(id, Rect::new(200, 80, 800, 500));
+    calma(&mut d);
+    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<Editor>(d, id).t as *mut haiku_testo::Testo) };
+    assert_eq!(testo(&mut d).sx(), 0);
+    d.key(Key::F(9), Mods::NONE);
+    calma(&mut d);
+    let w = testo(&mut d).sx();
+    assert!(w > 150);
+    // La seconda pagina ha un nome, e si apre con un clic; cercando ci si va da soli.
+    let r = d.frame_of(id).unwrap();
+    let (x, y) = (r.x + w * 3 / 4, r.y + 60);
+    d.pointer(x, y);
+    render(&mut d);
+    assert_eq!(d.nome_sotto().as_deref(), Some("Trovati"));
+    d.click(x, y);
+    assert_eq!(testo(&mut d).posti.pagina, 1);
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("verso");
+    calma(&mut d);
+    d.click(x, y + 40);
+    assert!(testo(&mut d).on_hit() && testo(&mut d).cur.row > 0);
+
+    let id = d.open(AppKind::Documents, None);
+    d.set_frame(id, Rect::new(100, 60, 900, 600));
+    calma(&mut d);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    for (n, t) in [('1', "Uno"), ('0', "testo"), ('2', "Due")] {
+        d.key(Key::Char(n), ctrl);
+        d.type_text(t);
+        d.key(Key::Enter, Mods::NONE);
+    }
+    d.key(Key::F(9), Mods::NONE);
+    calma(&mut d);
+    let c = app::<Documents>(&mut d, id);
+    assert_eq!(c.c.t.indice().iter().map(|e| (e.0, e.1, e.2.as_str())).collect::<Vec<_>>(), [(0, 1, "Uno"), (2, 2, "Due")]);
+    let r = d.frame_of(id).unwrap();
+    let y = r.b() - 400;
+    let mut trovata = false;
+    for k in 0..30 {
+        d.click(r.x + 90, y - 100 + k * 12);
+        trovata |= app::<Documents>(&mut d, id).c.t.cur.row == 0;
+    }
+    assert!(trovata, "un clic sul titolo porta lì");
 }
 
 /// Elenco con anteprima (Posta): tre colonne che diventano due e una, la scelta di molti col ritratto e con Ctrl,

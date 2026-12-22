@@ -657,6 +657,8 @@ pub struct Desk {
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
+    /// Il nome dei tasti a solo segno dentro i fogli (`Painter::nome`), per il cartellino.
+    nomi: Vec<(u32, Rect, String)>,
     /// Il comando sotto il puntatore, per il cartellino grande.
     spiega: Option<spiega::Spiega>,
     /// I comandi proposti sotto la casella di Cerca del titolo.
@@ -942,6 +944,7 @@ impl Desk {
             ptr_hide: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
+            nomi: Vec::new(),
             spiega: None,
             comandi: Default::default(),
             posto: Default::default(),
@@ -3822,7 +3825,18 @@ impl Desk {
             return Some(t);
         }
         let d = self.riga_alta(i).filter(|(r, _)| r.contains(x, y) && !self.wins[i].app.has_toolbar()).map_or((0, 0), |(_, d)| d);
-        self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s))
+        let suo = self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s));
+        let (id, s) = (self.wins[i].id, self.scale);
+        suo.or_else(|| {
+            let n = self.nomi.iter().rev().find(|n| n.0 == id && n.1.contains(x * s >> 8, y * s >> 8))?;
+            let l = |v: i32| v * 256 / s;
+            Some((Rect::new(l(n.1.x), l(n.1.y), l(n.1.w), l(n.1.h)), n.2.clone()))
+        })
+    }
+
+    /// Che cosa direbbe il cartellino sotto il puntatore (per le prove).
+    pub fn nome_sotto(&self) -> Option<String> {
+        self.cartellino_at(self.mx, self.my).map(|n| n.1)
     }
 
     /// Il foglio davanti, se in (x, y) ha un menu suo che gli sta sopra (`App::sopra`).
@@ -6969,6 +6983,7 @@ impl Desk {
             // Chi si accende sotto il puntatore: li dice tutti chi disegna tutto.
             if clip == Rect::new(0, 0, dw, dh) {
                 self.caldi = core::mem::take(&mut p.caldi);
+                self.nomi = core::mem::take(&mut p.nomi);
                 self.bordi = core::mem::take(&mut p.bordi);
             }
         }

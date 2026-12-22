@@ -301,17 +301,16 @@ impl Gestionale {
     fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
         let n = self.hits.len();
         let mut l = self.posti.barra(o, col, &self.m);
-        l.occhiello(o, "Schermate");
+        let r = l.occhiello_piu("Schermate");
+        self.hits.push((r, Hit::NewScreen));
         for (k, s) in self.base.screens.iter().enumerate() {
             let r = l.voce(o, (S_FINESTRA, 0), &s.0, "", 2 | (self.screen == Some(k) && !self.map) as u8);
             self.hits.push((r, Hit::Screen(k)));
         }
-        let r = l.voce(o, (S_PIU, 0), "Nuova schermata", "", 0);
-        self.hits.push((r, Hit::NewScreen));
         let r = l.voce(o, (S_LEGAMI, 0), "Mappa del programma", "", self.map as u8);
         self.hits.push((r, Hit::Map));
         let dash = self.dash();
-        l.occhiello(o, if dash { "Pezzi del cruscotto" } else { "Elementi" });
+        l.occhiello(if dash { "Pezzi del cruscotto" } else { "Elementi" });
         for (i, e) in (if dash { PEZZI } else { ELEMENTI }).iter().enumerate() {
             let r = l.voce(o, (S_PIU, 0), e, "", 0);
             self.hits.push((r, Hit::Element(i)));

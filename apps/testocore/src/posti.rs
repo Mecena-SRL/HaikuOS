@@ -8,6 +8,8 @@ use draw::{isola, item, menu, rect, Lato, VELO};
 const ID: u16 = 990;
 const LARGO: [i32; 2] = [220, 280];
 const OPERA_MIN: i32 = 320;
+/// Quante sezioni piegate si ricordano, e quante se ne possono piegare.
+pub(crate) const SEZIONI: usize = 12;
 /// Fin dove il bordo si tira: barra laterale, ispettore.
 pub const TIRA: [(i32, i32); 2] = [(160, 400), (220, 480)];
 
@@ -35,11 +37,20 @@ pub struct Posti {
     /// Quanto è scorsa la barra laterale, e quanto può.
     giu: i32,
     fondo: i32,
+    /// Le pagine della barra laterale (segno e nome) e quella aperta.
+    pagine: &'static [(u8, &'static str)],
+    pub pagina: usize,
+    /// Le sezioni piegate, e i titoli dell'ultimo disegno: y, dove comincia il «+», sigla.
+    chiuse: [u32; SEZIONI],
+    teste: [(i32, i32, u32); SEZIONI],
+    alta: i32,
+    /// La riga delle pagine.
+    cima: [i32; 4],
 }
 
 impl Default for Posti {
     fn default() -> Self {
-        Posti { su: [true; 2], ha: [true; 2], voluti: [0; 2], da: 560, sopra: 0, giu: 0, fondo: 0 }
+        Posti { su: [true; 2], ha: [true; 2], voluti: [0; 2], da: 560, sopra: 0, giu: 0, fondo: 0, pagine: &[], pagina: 0, chiuse: [0; SEZIONI], teste: [(0, 0, 0); SEZIONI], alta: 0, cima: [0; 4] }
     }
 }
 
@@ -47,6 +58,21 @@ impl Posti {
     /// Un'app con la sola barra laterale, a fianco da `da` punti in su.
     pub fn lato(da: i32) -> Posti {
         Posti { su: [true, false], ha: [true, false], da, ..Posti::default() }
+    }
+
+    /// Con più pagine nella stessa barra, scelte in cima (`pagina`). Chiusa finché non la si apre.
+    pub fn con(self, pagine: &'static [(u8, &'static str)]) -> Posti {
+        Posti { su: [false; 2], pagine, ..self }
+    }
+
+    /// Non ha nessun posto.
+    pub fn nessuno() -> Posti {
+        Posti { ha: [false; 2], ..Posti::default() }
+    }
+
+    /// La barra laterale si vede, a fianco o sopra.
+    pub fn aperta(&self, m: &Metrics) -> bool {
+        self.larghi(m)[0] > 0 || self.sopra(m).is_some_and(|s| s.0 == 0)
     }
 
     /// Gli stessi, con la barra laterale solo se `c`: una pagina intera (telefono, Focus) non ce l'ha.
@@ -81,9 +107,13 @@ impl Posti {
     }
 
     /// La barra laterale in `col`: ci si mettono occhielli, righe e cose proprie, poi `fine`.
-    pub fn barra(&self, o: &mut Vec<u8>, col: [i32; 4], m: &Metrics) -> Lato {
+    pub fn barra(&mut self, o: &mut Vec<u8>, col: [i32; 4], m: &Metrics) -> Lato {
         self.bordo(o, 0, col, m);
-        Lato::new(o, col, m, self.giu)
+        let h = if self.pagine.is_empty() { 0 } else { m.riga() };
+        self.cima = [col[0] + 12, col[1] + 12, col[2] - 24, h];
+        let l = Lato::new(o, col, m, self.giu, if h > 0 { h + 8 } else { 0 }, self.chiuse);
+        self.cima[3] = h;
+        l
     }
 
     /// L'ispettore in `col` (`draw::aspetto`): torna dove si scrive.
@@ -101,9 +131,49 @@ impl Posti {
 
     /// Finita la barra: `hits` sono le zone messe lì dentro, che qui prendono il loro posto sul foglio.
     pub fn fine<H>(&mut self, o: &mut Vec<u8>, l: Lato, hits: &mut [([i32; 4], H)]) {
-        let alta = l.y + 4 - l.r[1];
+        let (alta, piega) = (l.y + 4 - l.r[1], l.titoli(o));
+        self.teste = [(0, 0, 0); SEZIONI];
+        for (v, t) in self.teste.iter_mut().zip(l.teste.iter().filter(|_| piega)) {
+            let [x, y, w, h] = l.testa(t.y - l.giu);
+            // Sotto la riga delle pagine un titolo scorso via non si tocca.
+            if y + h > l.r[1] {
+                (*v, self.alta) = ((y, x + w - if t.piu { draw::PIU } else { 0 }, t.sigla), h);
+            }
+        }
         self.fondo = (alta - l.r[3]).max(0);
         draw::scorsa(o, l.r, l.giu, alta, hits);
+        if !self.pagine.is_empty() {
+            draw::segmenti_segni(o, self.cima, self.pagina, self.pagine);
+        }
+    }
+
+    /// Apre la barra laterale alla pagina `i`.
+    pub fn apri(&mut self, i: usize, m: &Metrics) {
+        (self.pagina, self.giu) = (i, 0);
+        if !self.aperta(m) {
+            self.key(K_F1 + 8, m);
+        }
+    }
+
+    /// Un clic sul titolo di una sezione la piega, uno su una pagina la apre.
+    fn premi(&mut self, x: i32, y: i32) -> bool {
+        let [px, py, pw, ph] = self.cima;
+        if (py..py + ph).contains(&y) && (px..px + pw).contains(&x) {
+            let i = ((x - px) as usize * self.pagine.len() / pw as usize).min(self.pagine.len() - 1);
+            if i != self.pagina {
+                (self.pagina, self.giu) = (i, 0);
+            }
+            return true;
+        }
+        let Some(&(.., sigla)) = self.teste.iter().find(|t| t.2 != 0 && (t.0..t.0 + self.alta).contains(&y) && x < t.1) else { return false };
+        match self.chiuse.iter().position(|&c| c == sigla) {
+            Some(i) => self.chiuse[i] = 0,
+            None => {
+                let i = self.chiuse.iter().position(|&c| c == 0).unwrap_or(0);
+                self.chiuse[i] = sigla;
+            }
+        }
+        true
     }
 
     /// Il velo sotto il posto aperto sopra l'opera.
@@ -113,6 +183,9 @@ impl Posti {
 
     /// Tasti, voci e clic dei posti; vero se l'ha usato. Da chiamare prima di `Metrics::misura`.
     pub fn key(&mut self, k: u32, m: &Metrics) -> bool {
+        if self.ha == [false; 2] {
+            return false;
+        }
         if k & K_SYS != 0 {
             if k & SYS_LATI == SYS_LATI {
                 self.voluti = [(k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32];
@@ -135,13 +208,20 @@ impl Posti {
             return false;
         }
         let sopra = self.sopra(m);
+        if let Some(i) = (k & !0xFFFF == K_MENU).then(|| (k as u16).wrapping_sub(ID + 2) as usize).filter(|&i| i < self.pagine.len()) {
+            self.apri(i, m);
+            return true;
+        }
         let i = if k == K_F1 + 8 || k == K_MENU | ID as u32 {
             0
         } else if k == K_MENU | (ID as u32 + 1) || k == 'i' as u32 | K_CTRL | K_ALT {
             1
         } else if k & (K_CLICK | K_MENU) == K_CLICK {
             let (x, y) = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
-            let largo = self.larghi(m)[1];
+            let [lato, largo] = self.larghi(m);
+            if x < sopra.map_or(lato, |s| if s.0 == 0 { s.1[2] } else { 0 }) && self.premi(x, y) {
+                return true;
+            }
             let col = sopra.map(|s| s.1).unwrap_or([m.w - largo, 0, largo, m.h]);
             // La × dell'ispettore (`ui::chiudi`), con un po' d'aria.
             let croce = (sopra.is_some_and(|s| s.0 == 1) || sopra.is_none() && largo > 0) && (col[0] + col[2] - 44..col[0] + col[2] - 6).contains(&x) && (8..44).contains(&y);
@@ -185,6 +265,9 @@ impl Posti {
 
     /// Le due voci nel menu del ☰ aperto per ultimo e i tasti nel titolo.
     pub fn declare(&self, o: &mut Vec<u8>, m: &Metrics) {
+        for (i, p) in self.pagine.iter().enumerate() {
+            item(o, ID + 2 + i as u16, ((self.aperta(m) && self.pagina == i) as u8) << 1, "", p.1);
+        }
         let (l, s) = (self.larghi(m), self.sopra(m).map(|s| s.0));
         for (k, (t, tasto)) in [("Barra laterale", "F9"), ("Ispettore", "Ctrl Alt I")].into_iter().enumerate() {
             if !self.ha[k] {

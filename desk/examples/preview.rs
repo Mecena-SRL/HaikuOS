@@ -2769,6 +2769,53 @@ fn main() {
             shot(&mut d, &dir, &format!("{n}_3"));
         }
     }
+    if want("sezioni") {
+        // Lato a pagine e sezioni: Testo (indice, trovati), Carta, File con sezioni piegate, Anteprima, Gestionale.
+        let mut d = new(12);
+        let f = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Code(_))).first().copied();
+        d.open(AppKind::Editor, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_testo");
+        d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("let");
+        d.settle();
+        shot(&mut d, &dir, "sezioni_testo_trovati");
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        for (n, t) in [('1', "Il viaggio"), ('0', "Si parte da casa la mattina presto."), ('2', "La strada"), ('0', "Tre ore di mare e una di bosco."), ('2', "L'arrivo"), ('1', "Il ritorno"), ('0', "Più lento.")] {
+            d.key(Key::Char(n), Mods { ctrl: true, ..Mods::NONE });
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_carta");
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        shot(&mut d, &dir, "sezioni_file");
+        for n in ["Recenti", "Cerca"] {
+            let r = unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const haiku_desk::apps::files::Files) }.lato.testa(n);
+            if let Some(r) = r {
+                d.click(r.cx(), r.cy());
+                d.settle();
+                shot(&mut d, &dir, &format!("sezioni_file_{n}"));
+            }
+        }
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.docs, "Negozio.hbase");
+        d.open(AppKind::Base, f);
+        shot(&mut d, &dir, "sezioni_gestionale");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "manuale.pdf");
+        d.open(AppKind::Preview, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_anteprima");
+    }
     if want("anteprime") {
         // Elenco con anteprima e tre colonne: Posta, poi la scelta, la riga tirata di lato, il biglietto.
         let mut d = new(12);

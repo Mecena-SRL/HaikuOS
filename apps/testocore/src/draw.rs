@@ -1,6 +1,7 @@
 //! Disegno a comandi e dichiarazione, nel formato di `desk/src/apps/iso.rs` (`paint_cmds`,
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
+use crate::syntax::FUNZIONE;
 
 /// Colori del tema (`paint_cmds`).
 pub const WINDOW: u8 = 0;
@@ -21,6 +22,8 @@ pub const VELO: u8 = 36;
 /// L'occorrenza dove sei (`avviso` pieno), con l'inchiostro sopra.
 pub const QUI: u8 = 35;
 pub const INCHIOSTRO: u8 = 15;
+/// Al più quanti punti trovati nella barra laterale: oltre, si cerca meglio.
+const TROVATI: usize = 100;
 /// Spazio dei comandi di disegno (`haiku_mk::userland`): oltre, il resto non si disegna.
 pub const MAX_PAINT: usize = 16384;
 
@@ -194,6 +197,19 @@ pub struct Lato {
     nota: i32,
     /// Quanto è scorsa.
     pub(crate) giu: i32,
+    /// Le sezioni messe finora; le disegna `Posti::fine`, che sa quante righe hanno.
+    pub(crate) teste: Vec<Sezione>,
+    chiuse: [u32; super::posti::SEZIONI],
+}
+
+/// Titolo di una sezione: dove, nome, quante righe, se è piegata, se ha il «+».
+pub(crate) struct Sezione {
+    pub y: i32,
+    nome: String,
+    pub sigla: u32,
+    n: u32,
+    pub piegata: bool,
+    pub piu: bool,
 }
 
 impl Lato {
@@ -202,26 +218,54 @@ impl Lato {
         (w * 22 / 100).clamp(180, 220)
     }
 
-    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32) -> Lato {
+    /// L'isola in `col`; le righe cominciano `testa` punti sotto (le pagine del lato, che non scorrono).
+    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32, testa: i32, chiuse: [u32; super::posti::SEZIONI]) -> Lato {
         let r = isola(o, col);
+        let r = [r[0], r[1] + testa, r[2], r[3] - testa];
         scorre(o, [r[0], r[1] + 2, r[2], r[3] - 4], giu);
-        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100, giu }
+        let alta = m.riga();
+        Lato { r, y: r[1] + 6, dx: 0, alta, nota: if m.dito { alta } else { m.fs * 85 / 100 * 2 }, giu, teste: Vec::new(), chiuse }
     }
 
     /// Una riga alta `h` che comincia a `y` si vede almeno in parte.
-    fn vede(&self, h: i32) -> bool {
-        self.y + h > self.r[1] + self.giu && self.y < self.r[1] + self.r[3] + self.giu
+    fn vede(&self, y: i32, h: i32) -> bool {
+        y + h > self.r[1] + self.giu && y < self.r[1] + self.r[3] + self.giu
     }
 
-    /// Titolo di un gruppo.
-    pub fn occhiello(&mut self, o: &mut Vec<u8>, t: &str) {
-        self.y += if self.y > self.r[1] + 6 { 10 } else { 4 };
-        if self.vede(2 * self.nota) {
-            occhiello(o, [self.r[0] + 14, self.y, self.r[2] - 28, self.nota * 2], t);
+    /// Titolo di una sezione: le righe che seguono sono sue. Se le sezioni sono più d'una si piegano
+    /// premendo il titolo, e lo fa il sistema: le righe di una piegata non si vedono e non si toccano.
+    pub fn occhiello(&mut self, t: &str) {
+        self.sezione(t, false);
+    }
+
+    /// Lo stesso, col «+» in fondo per aggiungerne: torna dove si preme.
+    pub fn occhiello_piu(&mut self, t: &str) -> [i32; 4] {
+        self.sezione(t, true);
+        let [x, y, w, h] = self.testa(self.teste.last().map_or(0, |t| t.y));
+        [x + w - PIU, y, PIU, h]
+    }
+
+    fn sezione(&mut self, nome: &str, piu: bool) {
+        self.y += if self.y > self.r[1] + 6 { 6 } else { 0 };
+        let sigla = nome.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) | 1;
+        self.teste.push(Sezione { y: self.y, nome: nome.into(), sigla, n: 0, piegata: self.chiuse.contains(&sigla), piu });
+        self.y += self.nota + 4;
+    }
+
+    pub(crate) fn testa(&self, y: i32) -> [i32; 4] {
+        [self.r[0] + 6, y, self.r[2] - 12, self.nota]
+    }
+
+    /// Disegna i titoli delle sezioni. Vero se si piegano.
+    pub(crate) fn titoli(&self, o: &mut Vec<u8>) -> bool {
+        let piega = self.teste.len() > 1 || self.teste.iter().any(|t| t.piegata);
+        for t in self.teste.iter().filter(|t| self.vede(t.y, self.nota)) {
+            pezzo(o, 1, self.testa(t.y), [S_NIENTE, 0, t.piegata as u8 | (piega as u8) << 3 | (t.piu as u8) << 4], &t.nome, &format!("{}", t.n));
         }
-        self.y += self.nota * 2;
+        piega
     }
 
+    /// Un filo chiude la sezione: quel che segue non si piega con lei.
     pub fn filo(&mut self, o: &mut Vec<u8>) {
         rect(o, [self.r[0] + 14, self.y + 3, self.r[2] - 28, 1], 0, SEP);
         self.y += 8;
@@ -230,14 +274,23 @@ impl Lato {
     /// Una riga: segno (`S_…`) e suo colore (per pallino e casella), nome, coda (quanti, o il tasto),
     /// stato (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme). Torna dove si clicca.
     pub fn voce(&mut self, o: &mut Vec<u8>, segno: (u8, u8), t: &str, coda: &str, st: u8) -> [i32; 4] {
+        if let Some(s) = self.teste.last_mut() {
+            s.n += 1;
+            if s.piegata {
+                return [0; 4];
+            }
+        }
         let r = [self.r[0] + 6 + self.dx, self.y, self.r[2] - 12 - self.dx, self.alta];
-        if self.vede(self.alta) {
+        if self.vede(self.y, self.alta) {
             pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
         }
         self.y += self.alta + 2;
         r
     }
 }
+
+/// Larghezza del «+» in fondo al titolo di una sezione.
+pub(crate) const PIU: i32 = 28;
 
 /// Fondo di una riga del contenuto (persone, messaggi, note): scelta o no, il sistema mette anche il
 /// passaggio del puntatore. Sopra l'app scrive coi colori di sempre.
@@ -394,6 +447,12 @@ pub fn segmenti(o: &mut Vec<u8>, r: [i32; 4], sel: usize, parole: &[&str]) -> Ve
     (0..n).map(|i| [r[0] + r[2] * i / n, r[1], r[2] * (i + 1) / n - r[2] * i / n, r[3]]).collect()
 }
 
+/// Lo stesso coi soli segni (`S_…`): il nome lo dice il cartellino. Le pagine del lato (`Posti::con`).
+pub fn segmenti_segni(o: &mut Vec<u8>, r: [i32; 4], sel: usize, voci: &[(u8, &str)]) {
+    let v: Vec<String> = voci.iter().map(|v| format!("\u{1}{}{}", v.0 as char, v.1)).collect();
+    segmenti(o, r, sel, &v.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+}
+
 /// Pezzo di riga fra due caratteri con la sua tinta; le tabulazioni come spazi.
 fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u8, t: Tint) {
     let s = &l[byte(l, c0)..byte(l, c1)];
@@ -497,9 +556,9 @@ impl<S: Side> Testo<S> {
         self.clamp_top();
         let m = self.m;
         let (adv, lh, fs) = (m.adv64, m.lh, m.fs as u8);
-        let (g, x0, h, su) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h());
+        let (g, x0, h, su, sx) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h(), self.sx());
         let ty = (lh - m.fs * 5 / 4) / 2;
-        rect(o, [0, su, g, h - su], 0, SIDEBAR);
+        rect(o, [sx, su, g, h - su], 0, SIDEBAR);
         let sel = self.sel();
         let k = chars(&self.fields[0]);
         let find = self.finding() && k > 0;
@@ -518,11 +577,11 @@ impl<S: Side> Testo<S> {
                 }
             };
             if r == self.cur.row {
-                rect(o, [g, y, m.w - g, lh], 0, SIDEBAR);
+                rect(o, [sx + g, y, m.w - sx - g, lh], 0, SIDEBAR);
             }
             if s == 0 && g > 0 {
                 let c = if r == self.cur.row { TEXT2 } else { TEXT3 };
-                label(o, 0, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
+                label(o, sx, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
             }
             if find {
                 for c in self.hits(r) {
@@ -569,6 +628,54 @@ impl<S: Side> Testo<S> {
             }
         }
         self.paint_bar(o, 0);
+        self.paint_lato(o, [0, su, sx, h - su]);
+    }
+
+    /// La barra laterale di chi scrive, nella colonna `col` o sopra il foglio: l'indice (i titoli rientrati, o le
+    /// funzioni e i tipi del codice) e i punti trovati. Il clic porta lì (`voce_premi`).
+    pub fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        self.voci.clear();
+        let m = self.m;
+        let col = match self.posti.sopra(&m) {
+            Some((_, c)) => {
+                self.posti.velo(o, &m);
+                c
+            }
+            None if col[2] > 0 => col,
+            None => return,
+        };
+        let mut l = self.posti.barra(o, col, &m);
+        let mut hits = Vec::new();
+        if self.posti.pagina == 0 {
+            let v = self.indice();
+            let qui = (0..v.len()).filter(|&i| v[i].0 <= self.cur.row).max_by_key(|&i| v[i].0);
+            for (i, (r, g, t)) in v.iter().enumerate() {
+                if *g >= FUNZIONE && (i == 0 || v[i - 1].1 != *g) {
+                    l.occhiello(if *g == FUNZIONE { "Funzioni" } else { "Tipi" });
+                }
+                l.dx = if *g < FUNZIONE { (*g as i32 - 1).min(5) * 14 } else { 0 };
+                hits.push((l.voce(o, (S_NIENTE, 0), cut(t, 80), "", 2 | (Some(i) == qui) as u8), (at(*r, 0), 0)));
+            }
+            if v.is_empty() {
+                vuoto(o, &m, l.r, S_ELENCO, "Nessun titolo", if self.lang.code() { "Qui compaiono le funzioni e i tipi." } else { "Qui compaiono i titoli del testo." }, "");
+            }
+        } else {
+            let k = chars(&self.fields[0]);
+            let qui = self.on_hit().then(|| self.sel().unwrap().0);
+            let trovati = (0..if k > 0 { self.lines.len() } else { 0 }).flat_map(|r| self.hits(r).into_iter().map(move |c| at(r, c)));
+            for p in trovati.take(TROVATI) {
+                // Qualche parola prima, così la si riconosce.
+                let t = &self.lines[p.row];
+                let t = &t[byte(t, p.col.saturating_sub(12))..];
+                hits.push((l.voce(o, (S_NIENTE, 0), cut(t.trim_start(), 80), &format!("{}", p.row + 1), 2 | (Some(p) == qui) as u8), (p, k)));
+            }
+            if hits.is_empty() {
+                let (t, f) = if k > 0 { ("Nessun risultato", "Prova con un'altra parola.") } else { ("Niente da cercare", "Quel che cerchi compare qui, un punto per riga.") };
+                vuoto(o, &m, l.r, S_CERCA, t, f, "");
+            }
+        }
+        self.posti.fine(o, l, &mut hits);
+        self.voci = hits;
     }
 
     /// Cerca (↑ ↓ Aa ×), sostituisci con (Sostituisci, Tutti ×), vai alla riga (Vai ×): in fondo come in
@@ -693,6 +800,8 @@ impl<S: Side> Testo<S> {
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        o.push(3);
+        self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
