@@ -112,7 +112,7 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Effetto | Come lavora | Misurato |
 |---|---|---|
 | Equalizzatore | 16 punti; filtri con la curva analogica fino in cima (Vicanek); «solo dove fischia» lavora sulle righe dello spettro | la curva disegnata è quella che si sente entro 0,05 dB; un fischio scende di 12-20 dB e il rumore attorno cambia meno di un decimo; ritardo 0, o 43 ms se un punto cerca i fischi |
-| Compressore | sei caratteri, quattro bande che sommate ridanno il suono, ascolta da un'altra traccia, guarda avanti | soglia e rapporto entro 0,3 dB, attacco e ritorno entro il 10% |
+| Compressore | sei caratteri, quattro bande che sommate ridanno il suono, ascolta da un'altra traccia, guarda avanti | soglia e rapporto entro 0,3 dB, attacco e ritorno entro il 10% circa |
 | Limitatore | picco vero a quattro punti per campione, guarda avanti 1-6 ms, bit finali sfumati | tetto rispettato; col rumore fino a 20 kHz sfugge meno di 0,1 dB |
 | Porta | due soglie, abbassa piano piano, fa posto a un'altra traccia, impara i colpi | apre entro 1 ms dal colpo, un colpo dà una nota sola |
 
