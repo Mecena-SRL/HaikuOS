@@ -253,9 +253,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(0x1704, 1 << 31 | (who >> 12) as u32);
         let bound = self.until(WAIT, |h| h.io.r32(0x1710) & 3 == 0);
         self.io.poke(0, !0);
-        let there = self.land() && self.get(door) == !0;
+        self.land();
         self.put(door, 0);
-        if !(bound && there && self.land() && self.io.peek(0) == 0) {
+        if !(bound && self.land() && self.io.peek(0) == 0) {
             self.io.note(format_args!("la finestra sulla memoria non risponde ({:#x})", self.io.r32(0x1710)));
             return Err(Error::Lost);
         }
@@ -302,7 +302,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Mette in moto il motore di calcolo e prepara lo stato da cui parte un programma, nel blocco a `at`.
-    pub fn engine(&mut self, desk: &mut Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), Error> {
+    pub fn engine(&mut self, desk: &Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), Error> {
         self.start(desk, files, topo, at).map_err(|e| {
             self.io.note(format_args!("il motore di calcolo non parte: {e}"));
             self.tell(at);
@@ -310,7 +310,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         })
     }
 
-    fn start(&mut self, desk: &mut Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), &'static str> {
+    fn start(&mut self, desk: &Desk, files: &Files, topo: &Topo, at: u64) -> Result<(), &'static str> {
         let [fixed, state, bundle, method] = files.lists;
         init::gr(self, topo, pairs(fixed))?;
         for who in [FECS, GPCCS] {

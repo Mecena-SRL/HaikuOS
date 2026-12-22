@@ -196,8 +196,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
             video: &[],
         };
         let screen = card.screen.filter(|f| f.at % 4 == 0 && f.pitch % 4 == 0).map(|f| (OWN + f.at, f));
-        // Chi esegue legge un po' più avanti di dove è arrivato.
-        let (code, free) = (Space::new(STACKS - CODE - 2048), Space::new(end - first));
+        let (code, free) = (Space::new(STACKS - CODE), Space::new(end - first));
         let engine = Compute { hw, pages, files, desk, topo, at: from, door, room, va, code, free, from: OWN + first, tail: 0, size: [0; SLOTS], done: 0 };
         Board::power(engine, lines, info, screen)
     }
@@ -260,11 +259,11 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     fn reset(&mut self, done: u64) -> Result<(), Error> {
         self.hw.cut(self.tail > 0);
         self.tail = 0;
-        self.done = done;
+        // Chi sembrava fermo può aver finito proprio adesso.
         self.room.words()[0] = done as u32;
         self.hw.power(true);
         self.hw.queues(self.door);
-        self.hw.engine(&mut self.desk, &self.files, &self.topo, self.at)?;
+        self.hw.engine(&self.desk, &self.files, &self.topo, self.at)?;
         let ring = self.seen(RING);
         self.hw.attach(self.at, ring)
     }
@@ -286,7 +285,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         f(&mut s)?;
         // Quando tutto è finito e scritto in memoria, il numero dell'invio.
         s.put(&FLUSH)?;
-        s.put(&[cmd(HOST, 0x10, 4), high(count), count as u32, n as u32, 1 << 24 | 2])?;
+        s.put(&[cmd(HOST, 0x10, 4), high(count), count as u32, n as u32, 2])?;
         self.size[slot] = s.n as u32;
         Ok(())
     }

@@ -73,7 +73,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 | Macchina | Avvio | Schermo | Tastiera e mouse | Rete | Disco | Manca |
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
-| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
+| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; la GTX 1060 ha il driver coi firmware nella ISO ([gpu-nvidia.md](gpu-nvidia.md), **da verificare**) | PS/2 e USB (xHCI) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
 | MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP; la GPU AMD, a cui è attaccato lo schermo, ha il driver coi firmware nella ISO ([gpu-amd.md](gpu-amd.md), **da verificare**); anche la Intel, ma il firmware del Mac la nasconde ([gpu-intel.md](gpu-intel.md) §4) | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
@@ -87,7 +87,7 @@ riga per porta; `[ok] Apple T2: tastiera interna` se è andata. Se si ferma sull
 
 ## 8. Stato GTX 1060 e gesti Mac (2/12/2026)
 
-- **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Piano e stato: [gpu-nvidia.md](gpu-nvidia.md).
+- **GTX 1060 (GP106, Pascal):** decisione presa il 3/12/2026: firmware NVIDIA firmato ammesso dentro la sandbox firmware. Frequenze ferme a quelle di avvio (firmware PMU mai pubblicato). Driver scritto il 22/12/2026, provato solo su una scheda finta: [gpu-nvidia.md](gpu-nvidia.md).
 - **Gesti Mac:** il driver T2 in `bce.rs` usa solo il protocollo HID boot (pulsanti, X, Y). I dati delle dita non arrivano al sistema. Passo successivo: leggere il descrittore HID del trackpad (richiesta GET_DESCRIPTOR tipo 0x22) e loggarlo. Verifica solo su Mac vero (nessuna emulazione del T2). **Da verificare.**
 
 ## 9. Obiettivi del 9/12/2026: macchine e mappa dei driver
@@ -108,7 +108,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Scheda madre e chipset | PCI con bridge, APIC e fino a 8 core, IOMMU VT-d (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit ovunque stiano | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 8 core |
 | Rete cablata | Intel 8254x (`e1000.rs`), 82574 (`nicdrv/`, e1000e), 82576, RTL8139, PCnet, virtio-net, USB (ECM, NCM, RNDIS); scritti ma da verificare su hardware: Realtek RTL8111/8168, Intel I217/I218/I219, I210/I211/I350, Realtek RTL8125/8126, Intel I225/I226 | Realtek RTL8127, Marvell/Aquantia AQC |
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
-| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dall'8ª all'11ª generazione ([gpu-intel.md](gpu-intel.md)) e AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)), tutte e due per calcolo e copia sullo schermo, mai su una scheda vera, NVIDIA Pascal (lettura, motore di copia); più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, dalla 12ª in poi; AMD: frequenza ed energia, modi video, RDNA 2 (c'è il traduttore, manca il driver) e le altre famiglie; NVIDIA oltre Pascal |
+| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dall'8ª all'11ª generazione ([gpu-intel.md](gpu-intel.md)), AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) e NVIDIA GTX 1060 ([gpu-nvidia.md](gpu-nvidia.md)), tutte e tre per calcolo e copia sullo schermo, mai su una scheda vera; più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, dalla 12ª in poi; AMD: frequenza ed energia, modi video, RDNA 2 (c'è il traduttore, manca il driver) e le altre famiglie; NVIDIA oltre Pascal |
 | Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore ([audio.md](audio.md)) | Mac col T2, telefoni |
 | USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |

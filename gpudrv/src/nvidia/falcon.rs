@@ -224,7 +224,6 @@ pub struct Desk {
     /// Registri fin dove ha scritto chi manda e letto chi riceve, dove comincia e quanto è lunga.
     ask: Queue,
     answer: Queue,
-    seq: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -252,24 +251,12 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Error::Lost
     }
 
-    /// Le sue memorie sono a zero.
-    fn clean(&mut self, f: Falcon) -> bool {
-        self.set(f.at + 0x40, 0, 0);
-        self.until(10_000, |h| h.io.r32(f.at + 0x10c) & 6 == 0)
-    }
-
-    fn restart(&mut self, f: Falcon) -> bool {
-        self.set(f.at + 0x3c0, 0, 1);
-        self.pause(10);
-        self.set(f.at + 0x3c0, 1, 0);
-        self.clean(f)
-    }
-
+    /// Lo accende, e aspetta che le sue memorie siano a zero.
     fn wake(&mut self, f: Falcon) -> Result<(), Error> {
-        let ok = !f.own || self.restart(f);
         self.set(POWER, 0, f.bit);
         self.io.r32(POWER);
-        if !(ok && self.clean(f)) {
+        self.set(f.at + 0x40, 0, 0);
+        if !self.until(10_000, |h| h.io.r32(f.at + 0x10c) & 6 == 0) {
             return Err(self.fail(f, "non si accende"));
         }
         let chip = self.io.r32(0);
@@ -282,7 +269,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.io.w32(f.at + 0x14, !0);
         self.set(POWER, f.bit, 0);
         if f.own {
-            self.restart(f);
+            self.set(f.at + 0x3c0, 0, 1);
+            self.pause(10);
+            self.set(f.at + 0x3c0, 1, 0);
         }
     }
 
@@ -340,7 +329,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             // Quale memoria chiudere, chi la può leggere e scrivere, dove sta la copia da controllare.
             let at = g.data.0 + 0x210;
             let zone = [1, 0, 0, 2, (s.copy + HALF) >> 8, (s.copy + 2 * HALF) >> 8, 1, 0xf, 0xc, 2, s.copy >> 8];
-            for (i, v) in zone.into_iter().enumerate().filter(|(i, _)| !(1..3).contains(i)) {
+            for (i, v) in zone.into_iter().enumerate() {
                 image[at + 4 * i..][..4].copy_from_slice(&(v as u32).to_le_bytes());
             }
             let (code, tag) = s.boot;
@@ -426,7 +415,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         if m[0] & 0xffff != 32 << 8 | 1 || m[1] & 0xff != 0 || q.iter().any(|q| q.wrote == 0) {
             return Err(self.fail(f, "si presenta male"));
         }
-        Ok(Desk { f, ask: q[0], answer: q[1], seq: 0 })
+        Ok(Desk { f, ask: q[0], answer: q[1] })
     }
 
     /// Fa partire un processore già carico.
@@ -436,9 +425,8 @@ impl<H: Host, R: Regs> Hw<H, R> {
     }
 
     /// Chiede a SEC2 di caricare FECS o GPCCS.
-    pub fn fetch(&mut self, d: &mut Desk, who: u32) -> Result<(), &'static str> {
+    pub fn fetch(&mut self, d: &Desk, who: u32) -> Result<(), &'static str> {
         let (f, q) = (d.f, d.ask);
-        d.seq = d.seq.wrapping_add(1);
         // SEC2 risponde a ogni comando prima di quello dopo: la coda è vuota, può solo essere finito il
         // giro.
         let mut at = self.io.r32(q.wrote);
@@ -446,7 +434,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
             self.write(f, at, [4 << 8].into_iter());
             at = q.at;
         }
-        self.write(f, at, [(d.seq as u32) << 24 | 3 << 16 | 16 << 8 | 8, 0, 0, who].into_iter());
+        self.write(f, at, [3 << 16 | 16 << 8 | 8, 0, 0, who].into_iter());
         self.io.w32(q.wrote, at + 16);
         let q = d.answer;
         if !self.until(1_000_000, |h| h.io.r32(q.wrote) != h.io.r32(q.read)) {
@@ -458,7 +446,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         let m: [u32; 3] = self.read(f, at);
         self.io.w32(q.read, at + (m[0] >> 8 & 0xff).next_multiple_of(4));
-        if m[0] >> 24 != d.seq as u32 || m[2] != 0 {
+        if m[2] != 0 {
             return Err("SEC2 non carica i suoi processori");
         }
         Ok(())

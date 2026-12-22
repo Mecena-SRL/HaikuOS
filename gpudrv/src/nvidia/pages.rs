@@ -91,8 +91,8 @@ impl Pages {
             hw.put64(at + who + 0x200, at + top | 1 << 10 | 1 << 11);
             hw.put64(at + who + 0x208, len - 1);
         }
+        // Le altre tabelle si fanno dimenticare a ogni cambio.
         hw.forget(at + VIEW)?;
-        hw.forget(at + TOP)?;
         Ok(Pages { at, ready: 0, ram: Space::new(RAMS * PART) })
     }
 

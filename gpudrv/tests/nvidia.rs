@@ -41,8 +41,8 @@ struct Model {
     size: u64,
     /// Dove comincia lo schermo del firmware.
     frame: u64,
-    /// La memoria delle uscite video: testo dell'avvio, stato, comandi. `blind`: non ci sono uscite, e quei
-    /// registri dicono cose a caso.
+    /// La memoria delle uscite video: testo dell'avvio, stato, comandi; o la RAM, se il primo numero finisce
+    /// per tre. `blind`: non ci sono uscite, e quei registri dicono cose a caso.
     video: [u32; 3],
     blind: bool,
     /// La fila di code del calcolo.
@@ -50,6 +50,8 @@ struct Model {
     /// Vale la firma dei prototipi; un pezzo di memoria è chiuso all'accensione.
     proto: bool,
     closed: bool,
+    /// SEC2 non sta fra i motori che si accendono e si spengono: ha solo il suo tasto per ripartire.
+    alone: bool,
     /// Le code di SEC2: quale usa per i comandi, e quanto sono lunghe.
     queue: (u32, u32),
     /// Byte dello stato di un programma.
@@ -59,9 +61,9 @@ struct Model {
 }
 
 const MODELS: [Model; 3] = [
-    Model { gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0; 3], blind: false, list: 0, proto: false, closed: false, queue: (0, 128), image: 0x6_1000, free: 82 },
-    Model { gpcs: &[5, 4], says: 1 << 30 | 1 << 4 | 7, size: 120 * MB, frame: 90 * MB - 0x100, video: [0x7_7009, 0x6_4009, 0x6_5001], blind: false, list: 3, proto: true, closed: true, queue: (1, 64), image: 0xd_4300, free: 48 },
-    Model { gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, queue: (0, 80), image: 0x100, free: 54 },
+    Model { gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
+    Model { gpcs: &[5, 4], says: 1 << 30 | 19 << 4 | 4, size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
+    Model { gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
 ];
 
 /// Chi si accende con quale bit.
@@ -92,7 +94,7 @@ const REGISTERS: [(u32, u32, Option<u32>); 27] = [
     (0x10_0c80, 0x9000_0001, Some(0x9000_1801)),
     (0x10_0cb8, 0, None),
     (0x10_0cbc, 0, None),
-    (0x10_0cec, 0, None),
+    (0x10_0cec, 7, None),
     (0x10_0cc4, 0x6_0001, Some(1)),
     (0x10_0cc8, 0, None),
     (0x10_0ccc, 0, None),
@@ -109,7 +111,7 @@ const REGISTERS: [(u32, u32, Option<u32>); 27] = [
 
 /// La fila delle code: ricomincia da capo quando si spegne. Tre lettori di comandi.
 fn queues() -> Vec<(u32, u32, Option<u32>)> {
-    let mut t = vec![(0x2004, 3, None), (0x2100, 0, Some(0)), (0x2140, 0, Some(0x7fff_ffff)), (0x2254, 0, None), (0x2270, 0, None), (0x2274, 0, None)];
+    let mut t = vec![(0x2004, 3, None), (0x2100, 0x100, Some(0)), (0x2140, 0, Some(0x7fff_ffff)), (0x2254, 0, None), (0x2270, 0, None), (0x2274, 0, None)];
     t.extend([(0x252c, 0, Some(0)), (0x256c, 0, Some(0)), (0x259c, 0, Some(0)), (0x2630, 0, Some(0)), (0x2640, 0, Some(0)), (0x2a04, 0x4000_0000, Some(!0))]);
     t.extend([0x2800, 0x2804, 0x2808, 0x280c].map(|r| (r, 0, Some(0))));
     t.extend((0..16).map(|k| (0x2284 + 8 * k, 0, None)));
@@ -138,9 +140,10 @@ fn pair(lo: u32, hi: u32) -> u64 {
 fn units(m: &Model) -> Vec<u32> {
     let mut t = vec![0];
     for (i, (kind, n, at, bit, list)) in [(19, 0, 0x10_4000, 21, 5), (16, 1, 0x8_5000, 22, 9), (0, 0, 0x40_0000, 12, m.list), (14, 0, 0x1c_8000, 18, 7), (13, 0, 0x8_7000, 14, 8), (16, 0, 0x8_4000, 15, 9)].into_iter().enumerate() {
-        let mut two = [n << 26 | at | 5 << 3 | 1 << 2 | 1, bit << 9 | 3 << 15 | list << 21 | 2 << 26 | 0x3c | 2];
+        let mut two = [n << 26 | at | 5 << 3 | 1 << 2 | 1, bit << 9 | 3 << 15 | list << 21 | 2 << 26 | if kind == 13 && m.alone { 0x38 } else { 0x3c } | 2];
         two.rotate_left(i % 2);
-        t.extend(two.map(|v| v | 1 << 31));
+        // Di quello di calcolo non sempre dice dove sta.
+        t.extend(two.into_iter().filter(|v| kind > 0 || !m.proto || v & 3 == 2).map(|v| v | 1 << 31));
         t.extend([kind << 2 | 3, 0]);
     }
     t.resize(64, 0);
@@ -256,9 +259,11 @@ enum Job {
 /// SEC2 o NVDEC.
 #[derive(Default)]
 struct Falcon {
-    /// Il suo tasto per ripartire è giù; da quando le memorie sono a zero.
+    /// Il suo tasto per ripartire è giù; da quando le memorie sono a zero, e se qualcuno ha cominciato ad
+    /// aspettarle, come Linux.
     held: bool,
     clean: u64,
+    touched: bool,
     regs: HashMap<u32, u32>,
     /// Pezzi di programma: il loro numero, se è protetto, le parole.
     text: BTreeMap<u32, (u32, bool, Vec<u32>)>,
@@ -273,8 +278,8 @@ struct Falcon {
 /// I suoi registri, appena acceso.
 fn small(proto: bool) -> HashMap<u32, u32> {
     let fuse = 0x1234 | (proto as u32) << 20;
-    let mut t: HashMap<u32, u32> = [0x4, 0x8, 0x14, 0x40, 0x44, 0x48, 0x54, 0x58, 0x84, 0x90, 0xa4, 0xdc, 0x104, 0x180, 0x1c0, 0xac0, 0x624].map(|r| (r, 0)).into();
-    t.extend([(0x100, 0x10), (0x108, 0x90 | 0x80 << 9), (0x10c, 1), (0x240, 0x3000), (0x604, 7), (0x408, fuse), (0xd00, fuse)]);
+    let mut t: HashMap<u32, u32> = [0x4, 0x8, 0x14, 0x40, 0x44, 0x54, 0x58, 0x84, 0x90, 0xa4, 0xdc, 0x104, 0x180, 0x1c0, 0xac0, 0x624].map(|r| (r, 0)).into();
+    t.extend([(0x100, 0x10), (0x108, 0x90 | 0x80 << 9), (0x10c, 1), (0x240, 0x3000), (0x48, 0x103), (0x604, 7), (0x408, fuse), (0xd00, fuse)]);
     t.extend([0xa00, 0xa04, 0xa08, 0xa0c, 0xa30, 0xa34].map(|r| (r, 0)));
     t
 }
@@ -368,6 +373,8 @@ struct Dev {
     /// Voci delle tabelle e pagine già tradotte; se c'era posto per dimenticarne.
     lists: HashMap<(u64, u64), [u64; 8]>,
     tlb: HashMap<(u64, u64), u64>,
+    /// Le radici dimenticate almeno una volta: delle altre può sapere cose di chi c'era prima.
+    fresh: BTreeSet<u64>,
     space_left: bool,
     falcons: [Falcon; 2],
     /// La memoria chiusa all'accensione, e quella chiusa dai firmware.
@@ -389,6 +396,8 @@ struct Dev {
     early: bool,
     class: u32,
     host: [u32; 4],
+    /// Dove ha scritto l'ultimo invio finito, e quale.
+    count: Option<(Place, u32)>,
     state: HashMap<u32, u32>,
     running: Vec<Launch>,
     /// Ciò che la coda ha scritto e non è ancora in RAM.
@@ -415,7 +424,8 @@ impl Dev {
     fn new(m: &'static Model) -> Dev {
         let mut regs: HashMap<u32, u32> = REGISTERS.into_iter().chain(queues()).map(|(r, v, _)| (r, v)).collect();
         regs.extend((0x2_2700..).step_by(4).zip(units(m)));
-        regs.extend([(0, BOOT), (0x2_1c04, m.blind as u32), (0x10_0ce0, m.says), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1]), (0x61_1494, m.video[2])]);
+        let on = if m.closed { NVDEC | if m.alone { 0 } else { SEC2 } } else { 0 };
+        regs.extend([(0, BOOT), (0x200, 0x4000_0121 | on), (0x2_1c04, m.blind as u32), (0x10_0ce0, m.says), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1]), (0x61_1494, m.video[2])]);
         Dev {
             m,
             now: 1000,
@@ -435,8 +445,10 @@ impl Dev {
             page: 0,
             lists: HashMap::new(),
             tlb: HashMap::new(),
+            fresh: BTreeSet::new(),
             space_left: false,
-            falcons: Default::default(),
+            // Con ancora dentro i resti del firmware del computer.
+            falcons: [(); 2].map(|_| Falcon { text: [(0, (0, false, vec![]))].into(), regs: small(m.proto), ..Falcon::default() }),
             closed: m.closed,
             shut: (0, 0),
             grid: Grid::default(),
@@ -451,6 +463,7 @@ impl Dev {
             early: false,
             class: 0,
             host: [0; 4],
+            count: None,
             state: HashMap::new(),
             running: vec![],
             posted: vec![],
@@ -490,7 +503,7 @@ impl Dev {
     fn secret(&self, at: u64, len: u64) -> bool {
         let mut no = vec![(0, 256 << 10), (self.m.size - MB, self.m.size), self.shut];
         if !self.m.blind {
-            no.extend(self.m.video.iter().zip([MB, 64 << 10, PAGE]).filter(|(v, _)| **v > 0).map(|(v, n)| ((*v as u64 & !0xf) << 8, ((*v as u64 & !0xf) << 8) + n)));
+            no.extend(self.m.video.iter().zip([MB, 64 << 10, PAGE]).filter(|(v, _)| **v & 3 == 1).map(|(v, n)| ((*v as u64 & !0xf) << 8, ((*v as u64 & !0xf) << 8) + n)));
         }
         no.iter().any(|(from, to)| at < *to && at + len > *from)
     }
@@ -506,8 +519,10 @@ impl Dev {
         self.wet.iter().rev().find(|w| w.0 == i && w.2 == bar).map_or(self.peek(i), |w| w.1)
     }
 
-    /// Le prime `n` scritture della CPU arrivano.
+    /// Le prime `n` scritture della CPU arrivano. Una strada può fare prima dell'altra.
     fn land(&mut self, n: usize) {
+        let first = self.dice.next() % 2 == 0;
+        self.wet.sort_by_key(|w| w.2 == first);
         for (i, v, _) in self.wet.drain(..n).collect::<Vec<_>>() {
             self.poke(i, v);
             let left = self.pending.get_mut(&i).unwrap();
@@ -534,6 +549,7 @@ impl Dev {
         let (top, end) = (pair(w[0], w[1]), pair(w[2], w[3]));
         assert_eq!(top & 0xfff, 1 << 10 | 1 << 11, "tabelle {top:#x}");
         assert!(end & 0xfff == 0xfff && end < 1 << 49);
+        assert!(self.fresh.contains(&(top & !0xfff)), "tabelle con voci di chi c'era prima");
         top & !0xfff
     }
 
@@ -778,6 +794,7 @@ impl Dev {
                     self.after(0, 3, move |d| {
                         d.tlb.retain(|k, _| k.0 != top << 8);
                         d.lists.retain(|k, _| k.0 != top << 8);
+                        d.fresh.insert(top << 8);
                         d.regs.insert(0x10_0cbc, 0);
                     });
                 }
@@ -810,7 +827,7 @@ impl Dev {
     /// Chi è acceso: chi si spegne dimentica tutto.
     fn power(&mut self, v: u32) {
         let old = self.regs[&0x200];
-        let new = v & (0x4000_0121 | FIFO | GRID | SEC2 | NVDEC | 1 << 18 | 1 << 21 | 1 << 22);
+        let new = v & (0x4000_0121 | FIFO | GRID | if self.m.alone { 0 } else { SEC2 } | NVDEC | 1 << 18 | 1 << 21 | 1 << 22);
         self.regs.insert(0x200, new);
         for unit in [FIFO, GRID, SEC2, NVDEC].into_iter().filter(|u| (old ^ new) & u != 0) {
             let on = new & unit != 0;
@@ -871,6 +888,9 @@ impl Dev {
     // I piccoli processori.
 
     fn blank(&mut self, k: usize) {
+        // Si spegne o riparte solo dopo aver chiuso le sue porte e le sue interruzioni.
+        let r = &self.falcons[k].regs;
+        assert!(self.regs[&0x200] & [SEC2, NVDEC][k] != 0 || (r[&0x48] & 3, r[&0x14]) == (0, !0), "{k} spento mentre lavora");
         let wait = if self.hears(["SEC2", "NVDEC"][k]) { self.dice.next() as u64 % 60 } else { 1 << 40 };
         self.later.retain(|l| l.1 != [SEC2, NVDEC][k]);
         let held = self.falcons[k].held;
@@ -880,7 +900,7 @@ impl Dev {
     /// È acceso, e le sue memorie sono a zero? Prima di allora si toccano solo i registri per aspettarlo.
     fn ready(&self, k: usize, r: u32) -> bool {
         let f = &self.falcons[k];
-        let on = self.regs[&0x200] & [SEC2, NVDEC][k] != 0 && !f.held;
+        let on = (self.regs[&0x200] & [SEC2, NVDEC][k] != 0 || k == 0 && self.m.alone) && !f.held;
         let calm = on && self.now >= f.clean || !self.hears(["SEC2", "NVDEC"][k]);
         assert!(calm || matches!(r, 0x40 | 0x10c) || r == 0x3c0 && k == 0, "registro {r:#x} di {k} prima che sia pronto");
         on
@@ -892,7 +912,7 @@ impl Dev {
         match r {
             0x3c0 => return f.held as u32,
             _ if !on => return 0xbadf_1000,
-            0x10c => return f.regs[&r] | if now < f.clean { 6 } else { 0 },
+            0x10c => return f.regs[&r] | if now < f.clean || !f.touched { 6 } else { 0 },
             0x1c4 | 0xac4 => {
                 let p = f.regs.get_mut(&(r - 4)).unwrap();
                 assert_eq!(*p >> 24, 2);
@@ -910,12 +930,15 @@ impl Dev {
         let unit = [SEC2, NVDEC][k];
         let f = &mut self.falcons[k];
         match r {
+            // Giù almeno per 10 microsecondi. Da spento non lo sente.
+            0x3c0 if v == 1 => return (f.held, f.clean) = (true, self.now + 10),
             0x3c0 => {
-                assert!(v < 2);
-                f.held = v == 1;
-                return self.blank(k);
+                assert!(v == 0 && f.held && self.now >= f.clean);
+                f.held = false;
+                return if self.m.alone || self.regs[&0x200] & SEC2 != 0 { self.blank(k) };
             }
             _ if !on => return,
+            0x40 => f.touched = true,
             4 => return *f.regs.get_mut(&8).unwrap() &= !v,
             0x184 => {
                 let p = f.regs[&0x180];
@@ -1045,6 +1068,7 @@ impl Dev {
         assert!(got == want, "l'ACR non è quello");
         let [start, stop, copy] = [start, stop, copy].map(|v| (v as u64) << 8);
         assert!(start % 0x2_0000 == 0 && stop - start == SHUT && (copy + SHUT <= start || copy >= stop) && !self.secret(start, SHUT) && !self.secret(copy, SHUT));
+        assert!(self.own(start, SHUT as usize / 4).iter().all(|w| *w == 0), "resti nella memoria da chiudere");
         self.book(copy, start);
         if !self.hears("ACR") {
             return;
@@ -1102,7 +1126,9 @@ impl Dev {
 
     /// SEC2 si presenta (`nv_sec2_init_msg`).
     fn wake(&mut self) {
-        assert_eq!(self.falcons[0].regs[&0x14], !0);
+        // Senza la richiesta dell'ACR, che si è fermato, ancora in sospeso.
+        let r = &self.falcons[0].regs;
+        assert_eq!((r[&0x14], r[&8] & 0x10), (!0, 0));
         if !self.hears("SEC2 parla") {
             return;
         }
@@ -1216,7 +1242,7 @@ impl Dev {
             0x40_9504 => self.method(v),
             // Sempre acceso, o quando serve.
             0x40_4170 if v > 0 => {
-                assert!(matches!(v, 0x12 | 0x10));
+                assert!(matches!(v, 0x12 | 0x10) && (g.pressed == 0 || self.now >= g.pressed + 10));
                 self.after(GRID, 20, move |d| _ = d.grid.regs.insert(0x40_4170, v & 2));
             }
             // Chi dà gli stati riparte, in due tempi, col motore sempre acceso.
@@ -1269,7 +1295,9 @@ impl Dev {
                 let p = self.own(who + 0x210, 2);
                 assert!(data >> 28 == 8 && asked & 0x30 == 0 && p[0] & 0xfff == 4 && self.now >= g.pressed + 10);
                 assert_eq!((g.regs[&0x40_9614], g.regs[&0x40_4170], g.regs[&0x40_802c]), (0x770, 0, 1));
-                self.space(who);
+                let top = self.space(who);
+                let at = self.at(top, pair(p[0], p[1]) - 4 - AHEAD);
+                assert!(self.own(at, (AHEAD + self.m.image as u64) as usize / 4).iter().all(|w| *w == 0), "resti nello stato da cui si parte");
                 self.after(GRID, 50, move |d| {
                     d.grid.who = Some(who);
                     *d.grid.regs.get_mut(&0x40_9800).unwrap() |= if d.hears("lega") { 0x10 } else { 0x20 };
@@ -1395,6 +1423,10 @@ impl Dev {
         assert!(self.regs[&0x2630] >> self.m.list & 1 == 1 && self.regs[&0x80_0004] & 1 == 0, "spenta mentre lavora");
         assert!(g.regs[&0x40_0500] & 1 == 0 && g.regs[&0x40_9504] == 4, "motore spento mentre lavora");
         assert!(g.regs[&0x40_9804] == 1 || self.now >= g.asked + 100_000, "motore spento troppo presto");
+        // Chi sembrava fermo finisce proprio adesso, e con lui tutti gli altri.
+        if let (Some((p, n)), true) = (self.count, self.running.iter().any(|l| l.stuck)) {
+            self.store(p, n + 1 + (self.put.wrapping_sub(self.get) % 512) as u32);
+        }
         self.on = None;
         self.cuts += 1;
         self.running.clear();
@@ -1409,6 +1441,9 @@ impl Dev {
     /// Dove porta la pagina aperta della finestra della CPU: niente, se la scheda non la sposta sulle tabelle.
     fn glass(&mut self, at: u32) -> Option<usize> {
         assert!(self.view.is_some() || !self.hears("finestra"), "la finestra non è ancora sulle tabelle");
+        if !self.hears("finestra giusta") {
+            return None;
+        }
         match self.place(self.view?, self.page + at as u64, How::Read) {
             Own(i) => Some(i),
             Out(_) => panic!("la finestra mostra la RAM"),
@@ -1506,12 +1541,13 @@ impl Dev {
                 // Alla coda, da qualunque parte si parli.
                 0x10..=0x18 => self.host[(at as usize - 0x10) / 4] = v,
                 0x1c => {
-                    let (at, short) = (pair(self.host[1], self.host[0]), v >> 24 & 1 == 1);
-                    assert_eq!((v & !(1 << 24), at >> 40), (2, 0), "semaforo {v:#x}");
-                    assert!(short || at % 16 == 0);
-                    let what = if short { vec![self.host[2]] } else { vec![self.host[2], 0, self.clock as u32, (self.clock >> 32) as u32] };
+                    let (at, n) = (pair(self.host[1], self.host[0]), self.host[2]);
+                    assert_eq!((v, at % 16, at >> 40), (2, 0, 0), "semaforo {v:#x}");
                     let p = self.place(top, at, How::Write);
-                    self.posted.push((p, what));
+                    if n > 0 {
+                        self.count = Some((p, n));
+                    }
+                    self.posted.push((p, vec![n, 0, self.clock as u32, (self.clock >> 32) as u32]));
                 }
                 0x50 => self.post(self.posted.len()),
                 ..0x100 if at != 0 => panic!("comando {at:#x} alla coda"),
@@ -1589,7 +1625,7 @@ impl Dev {
             va += 32;
             g
         });
-        self.place(top, va + 2044, How::Run);
+        self.place(top, va + 2044, How::Read);
         let c = Rc::new(warp::decode(&w));
         self.code.insert(at, c.clone());
         c
@@ -1820,7 +1856,7 @@ impl banco::Fake for Fake {
     fn silent(&self) -> bool {
         let d = self.0.borrow();
         let known = d.tlb.keys().chain(d.lists.keys()).any(|k| k.0 == d.top);
-        d.regs[&0x200] & (FIFO | GRID | SEC2) == 0 && !known && d.own(d.top, 8).iter().all(|w| *w == 0)
+        d.regs[&0x200] & (FIFO | GRID | SEC2) == 0 && (!d.m.alone || d.falcons[0].text.is_empty()) && !known && d.own(d.top, 8).iter().all(|w| *w == 0)
     }
 
     fn notes(&self) -> Vec<String> {
@@ -1872,6 +1908,7 @@ fn non_si_accende() {
         (1, "firma", "NVDEC rifiuta il programma firmato"),
         (0, "tabelle", "le tabelle delle pagine non rispondono"),
         (0, "finestra", "la finestra sulla memoria non risponde"),
+        (0, "finestra giusta", "la finestra sulla memoria non risponde"),
         (0, "SEC2", "SEC2 non si accende"),
         (0, "spazio", "SEC2 non legge le tabelle"),
         (0, "firma", "SEC2 rifiuta il programma firmato"),

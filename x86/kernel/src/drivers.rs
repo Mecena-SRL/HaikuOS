@@ -84,7 +84,6 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         "gpu-virtio" => vgpu::init(),
         "gpu-intel" => !plain() && igpu::init(),
         "gpu-amd" => !plain() && agpu::init(),
-        // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
         "gpu-nvidia" => !plain() && nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];

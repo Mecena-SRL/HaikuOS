@@ -22,7 +22,7 @@ use haiku_gpu::{surface::Rect, Code, Program};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, pci, simd, timer};
+use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -252,7 +252,14 @@ pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Re
     });
     let mut up = false;
     for d in found {
-        let Some(name) = catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16).and_then(|f| f.chip) else { continue };
+        let known = if vendor == 0x10de {
+            // Dice da sé che chip è, ma il firmware può averla lasciata muta: chi ha lo schermo altrove.
+            pci::wake(d);
+            catalog::nvidia(nvgpu::boot0(d))
+        } else {
+            catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16)
+        };
+        let Some(name) = known.and_then(|f| f.chip) else { continue };
         match start(d, name) {
             Ok(g) => match add(g) {
                 Ok(()) => up = true,
@@ -286,6 +293,11 @@ pub fn start(cores: u32) {
     if let Err(e) = gpus().learn_wall() {
         kprintln!(&format!("[ERRORE] sfondo delle schede: {e:?}"));
     }
+}
+
+/// La memoria delle schede che ne hanno di propria, in KB: la più grande.
+pub fn vram_kb() -> Option<u32> {
+    Some((gpus().team.info().local >> 10) as u32).filter(|kb| *kb > 0)
 }
 
 /// C'è almeno una scheda dietro il contratto.

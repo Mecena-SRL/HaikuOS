@@ -693,6 +693,7 @@ name = "haiku-gpudrv"
 version = "0.1.0"
 dependencies = [
  "haiku-gpu",
+ "haiku-nvgr",
  "haiku-virtio",
 ]
 
@@ -747,7 +748,6 @@ dependencies = [
  "haiku-mk",
  "haiku-net",
  "haiku-nicdrv",
- "haiku-nvgr",
  "haiku-office",
  "haiku-pkg",
  "haiku-profile",

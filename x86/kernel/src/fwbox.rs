@@ -10,39 +10,37 @@ use alloc::string::String;
 
 use blake2::{Blake2s256, Digest};
 
-const NV: &str = "gpu-nvidia";
+pub const NVIDIA: &str = "gpu-nvidia";
 pub const AMD: &str = "gpu-amd";
 const AR: &str = crate::ar9271::DRIVER;
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 24] = [
+const LIST: [(&str, &str, usize, &str); 22] = [
     // Una famiglia di schede per archivio (firmware/amdgpu/SOURCE.md).
     (AMD, "navi10.tar.gz", 307140, "7e4faa21694f950bda53b97acff193e7cdcf606bb0f131098eb231d9bf93ac01"),
     (AMD, "navi12.tar.gz", 323724, "5160534354396e5633788c606b9225e1e892d2ff06dba82f2dd4c6976108b357"),
     (AMD, "navi14.tar.gz", 373534, "cc7378eb4c151ea111047000192f38ccc8ae31e84bd9bf7ae1f49d912c2ec21a"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
-    (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
-    (NV, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
-    (NV, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
-    (NV, "gp102/acr/ucode_load.bin", 17152, "19c1a42ff984729a0b5be59fa678350e18ca77eb81cf50deea908d365b89ad08"),
-    (NV, "gp102/acr/ucode_unload.bin", 3328, "8954485085141b5d8c071b94a30500cea55cb67d1887c4b8f23d301f816daf09"),
-    (NV, "gp102/acr/unload_bl.bin", 1280, "57821ea53a0968a2b7e0caa3eb68bbec1eb1d6a16f6264c2e2d3485f41e7d80f"),
-    (NV, "gp102/gr/fecs_inst.bin", 20927, "fd33e99a986e4fcfc9fb3b85dda08de88e45b7ee5391dfbe4b0ffef2367c0625"),
-    (NV, "gp102/gr/gpccs_inst.bin", 13307, "1cbfd1c2ac1ab3713c0efd3562fe8056fb68894c27bdf680227d1999efeed003"),
-    (NV, "gp102/gr/sw_bundle_init.bin", 7680, "3dbca01bf0c529a75953de5c123abe9abbb4c2e5169dd4e601528ae77a9a60e1"),
-    (NV, "gp102/gr/sw_ctx.bin", 6216, "39add5e43270000b8c74b33f4fef956d784200d19d48a668852af0c2ec84bb94"),
-    (NV, "gp102/gr/sw_method_init.bin", 12288, "c0b3006f84d8956af2655e0db46477f352dd0ef01b955568f788830e48d71539"),
-    (NV, "gp102/gr/sw_nonctx.bin", 2496, "b2c527f5f4c385d1990edf79af8db7089f7de7dec4ef06830f9a7e0468b903cf"),
-    (NV, "gp102/nvdec/scrubber.bin", 3840, "013abb25d07f5945c28dc9d3b3002b597b93b22365d688a48d8d129218871095"),
-    (NV, "gp102/sec2/desc-1.bin", 656, "5fe23a67c17572c69c4e8298c429ca4cccf87c46fa168908f475fd5be5bd07f1"),
-    (NV, "gp102/sec2/image-1.bin", 109568, "2aacee56732287a6b4876cf9d2843df72f43109f9ebd51fcf95b6168beec7998"),
-    (NV, "gp102/sec2/sig-1.bin", 192, "adc6c5e04a9cbee7e9ff4e5374777a196211a7fbed95127bb8630c9e5f074933"),
-    (NV, "gp106/gr/fecs_data.bin", 2256, "e0337258d5a87724371c7ebf7bb3e9aa64f7c6c881385e6ffca1f76528fd58de"),
-    (NV, "gp106/gr/fecs_sig.bin", 192, "969fcc6f389c1cdf7494d85a773bada9b57dbe56ad53b1787c3d4668e0b88762"),
-    (NV, "gp106/gr/gpccs_data.bin", 1832, "abf57dd5adc57bea429715aa7bf155e4d4832c305637a9810a02431c06886c21"),
-    (NV, "gp106/gr/gpccs_sig.bin", 192, "f16db4d7abeff7a14ded71f76a9ae1a5b4a1bce698c0216c126e293b3c27e7a4"),
+    (NVIDIA, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
+    (NVIDIA, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
+    (NVIDIA, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
+    (NVIDIA, "gp102/acr/ucode_load.bin", 17152, "19c1a42ff984729a0b5be59fa678350e18ca77eb81cf50deea908d365b89ad08"),
+    (NVIDIA, "gp102/gr/fecs_inst.bin", 20927, "fd33e99a986e4fcfc9fb3b85dda08de88e45b7ee5391dfbe4b0ffef2367c0625"),
+    (NVIDIA, "gp102/gr/gpccs_inst.bin", 13307, "1cbfd1c2ac1ab3713c0efd3562fe8056fb68894c27bdf680227d1999efeed003"),
+    (NVIDIA, "gp102/gr/sw_bundle_init.bin", 7680, "3dbca01bf0c529a75953de5c123abe9abbb4c2e5169dd4e601528ae77a9a60e1"),
+    (NVIDIA, "gp102/gr/sw_ctx.bin", 6216, "39add5e43270000b8c74b33f4fef956d784200d19d48a668852af0c2ec84bb94"),
+    (NVIDIA, "gp102/gr/sw_method_init.bin", 12288, "c0b3006f84d8956af2655e0db46477f352dd0ef01b955568f788830e48d71539"),
+    (NVIDIA, "gp102/gr/sw_nonctx.bin", 2496, "b2c527f5f4c385d1990edf79af8db7089f7de7dec4ef06830f9a7e0468b903cf"),
+    (NVIDIA, "gp102/nvdec/scrubber.bin", 3840, "013abb25d07f5945c28dc9d3b3002b597b93b22365d688a48d8d129218871095"),
+    (NVIDIA, "gp102/sec2/desc-1.bin", 656, "5fe23a67c17572c69c4e8298c429ca4cccf87c46fa168908f475fd5be5bd07f1"),
+    (NVIDIA, "gp102/sec2/image-1.bin", 109568, "2aacee56732287a6b4876cf9d2843df72f43109f9ebd51fcf95b6168beec7998"),
+    (NVIDIA, "gp102/sec2/sig-1.bin", 192, "adc6c5e04a9cbee7e9ff4e5374777a196211a7fbed95127bb8630c9e5f074933"),
+    (NVIDIA, "gp106/gr/fecs_data.bin", 2256, "e0337258d5a87724371c7ebf7bb3e9aa64f7c6c881385e6ffca1f76528fd58de"),
+    (NVIDIA, "gp106/gr/fecs_sig.bin", 192, "969fcc6f389c1cdf7494d85a773bada9b57dbe56ad53b1787c3d4668e0b88762"),
+    (NVIDIA, "gp106/gr/gpccs_data.bin", 1832, "abf57dd5adc57bea429715aa7bf155e4d4832c305637a9810a02431c06886c21"),
+    (NVIDIA, "gp106/gr/gpccs_sig.bin", 192, "f16db4d7abeff7a14ded71f76a9ae1a5b4a1bce698c0216c126e293b3c27e7a4"),
 ];
 
 fn archive() -> Option<&'static [u8]> {
@@ -70,7 +68,7 @@ pub fn find<'a>(tar: &'a [u8], name: &str) -> Option<&'a [u8]> {
 /// Cartella del driver nel modulo e licenza che deve viaggiare con i suoi file.
 fn dir(driver: &str) -> (&'static str, &'static str) {
     match driver {
-        NV => ("nvidia", "LICENCE.nvidia"),
+        NVIDIA => ("nvidia", "LICENCE.nvidia"),
         AMD => ("amdgpu", "LICENSE.amdgpu"),
         _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
     }
@@ -95,11 +93,4 @@ pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
         return Err(format!("{}: impronta BLAKE2s diversa", path));
     }
     Ok(b)
-}
-
-/// Controllo all'avvio di tutti i blob di `driver`: (file, byte). `None` se il modulo non c'è.
-#[cfg(feature = "nv-ce")]
-pub fn check(driver: &str) -> Option<Result<(usize, usize), String>> {
-    archive()?;
-    Some(LIST.iter().filter(|e| e.0 == driver).try_fold((0, 0), |(n, b), e| get(driver, e.1).map(|x| (n + 1, b + x.len()))))
 }

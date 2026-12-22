@@ -438,6 +438,8 @@ impl<H: Host, R: Regs> Engine for Render<H, R> {
             w[EVENTS..EVENTS + 2 * n].fill(!0);
             w[last] = n as u32 - 1;
         }
+        // Chi sembrava fermo può aver finito proprio adesso.
+        self.own.words()[COUNT..COUNT + 2].copy_from_slice(&[done as u32, (done >> 32) as u32]);
         self.event = n - 1;
         self.context();
         self.hw.clean(self.own.at(), self.own.len());
