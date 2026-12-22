@@ -368,6 +368,7 @@ fn random_ops_raid_tiering_resize() {
         x % n
     };
     let mut m: BTreeMap<(u64, String), Vec<u8>> = BTreeMap::new();
+    let mut frag = kintsugi::Defrag::default();
     let steps: u64 = std::env::var("KINTSUGI_STORAGE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
     for step in 0..steps {
         // La ricostruzione cominciata prima va avanti in mezzo a tutto il resto.
@@ -395,6 +396,7 @@ fn random_ops_raid_tiering_resize() {
             19 => p.sync().unwrap(),
             20..=21 => {
                 p.maintain(2000).unwrap();
+                p.defrag_step(&mut frag).unwrap();
             }
             22 => {
                 // Ridimensiona a caldo un HDD (riduce o ripristina).
