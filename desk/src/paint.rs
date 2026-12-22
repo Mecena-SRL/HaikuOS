@@ -230,16 +230,10 @@ impl<'a> Painter<'a> {
             if sa == 0 {
                 return;
             }
-            let da = d >> 24;
-            let oa = sa + da * (255 - sa) / 255;
-            if oa == 0 {
-                return;
-            }
-            let ch = |s: u32, dd: u32| (s * sa + dd * da * (255 - sa) / 255) / oa;
-            let r = ch((c >> 16) & 255, (d >> 16) & 255);
-            let g = ch((c >> 8) & 255, (d >> 8) & 255);
-            let b = ch(c & 255, d & 255);
-            self.buf[i] = (oa << 24) | (r << 16) | (g << 8) | b;
+            // L'alfa finale resta moltiplicata per 255: arrotondata prima, un bianco su bianco passa 255.
+            let (sotto, oa) = ((d >> 24) * (255 - sa), sa * 255 + (d >> 24) * (255 - sa));
+            let ch = |k: u32| ((c >> k & 255) * sa * 255 + (d >> k & 255) * sotto) / oa << k;
+            self.buf[i] = (oa + 127) / 255 << 24 | ch(16) | ch(8) | ch(0);
         } else {
             self.buf[i] = over(self.buf[i], c, cov);
         }
@@ -651,6 +645,13 @@ impl<'a> Painter<'a> {
             return;
         }
         let one_to_one = d.w == b.w && d.h == b.h;
+        if one_to_one && rad == 0 && self.opacity == 255 {
+            for y in cl.y..cl.b() {
+                let a = ((y - d.y) * b.w + cl.x - d.x) as usize;
+                self.colori(y as usize * self.stride + cl.x as usize, b.px[a..a + cl.w as usize].iter());
+            }
+            return;
+        }
         for y in cl.y..cl.b() {
             let o = y as usize * self.stride;
             let fy = ((y - d.y) * 2 + 1) * b.h * 128 / d.h.max(1) - 128;

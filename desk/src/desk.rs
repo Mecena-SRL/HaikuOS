@@ -594,12 +594,16 @@ pub struct Desk {
     walls_made: u32,
     scene: Vec<u32>,
     scene_ok: bool,
-    /// Qualcosa si muoveva o è appena cambiato: allo scatto di tempo dopo si guarda ancora.
+    /// All'ultimo scatto di tempo qualcosa si muoveva.
     vivo: bool,
+    /// Quando è cambiato qualcosa: fermo da un po', si guarda ancora una volta.
+    cambiato: Option<u32>,
     /// Che cosa mostra `scene`, tessera per tessera (`ridisegna`).
     impronte: Impronte,
     /// Dove lo schermo non ha i pixel della scena: sotto il puntatore, o dappertutto.
     cursor_drawn: Rect,
+    /// Il puntatore già disegnato: forma, misura, luce.
+    freccia: Option<((Cursor, i32, Color), Bitmap)>,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
     ptr_mosso: u32,
@@ -849,8 +853,10 @@ impl Desk {
             scene: Vec::new(),
             scene_ok: false,
             vivo: false,
+            cambiato: None,
             impronte: Impronte::default(),
             cursor_drawn: Rect::default(),
+            freccia: None,
             ptr_hide: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
@@ -2781,9 +2787,10 @@ impl Desk {
         any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
         // Il segno del salvataggio è verde per un secondo.
         any |= self.wins.iter().any(|w| w.stato.1 != 0 && now.wrapping_sub(w.stato.1) < 1000);
-        // Ancora un fotogramma dopo l'ultimo cambiamento: quello in cui tutto è arrivato.
-        if core::mem::replace(&mut self.vivo, busy || any) || self.vivo {
-            self.scene_ok = false;
+        // Ancora un fotogramma dopo l'ultimo movimento, quello in cui tutto è arrivato; e uno a cose
+        // ferme, per le animazioni partite disegnando e già finite (computer lento).
+        if core::mem::replace(&mut self.vivo, busy || any) || self.vivo || self.cambiato.is_some_and(|t| now.wrapping_sub(t) >= 50) {
+            (self.scene_ok, self.cambiato) = (false, None);
         }
         !self.scene_ok || self.rec.is_some()
     }
@@ -3139,7 +3146,9 @@ impl Desk {
     // ---------------------------------------------------------------- input
 
     pub fn event(&mut self, ev: Event) {
-        self.vivo |= !matches!(ev, Event::Motion(..)); // può far partire un'animazione
+        if !matches!(ev, Event::Motion(..)) {
+            self.cambiato = Some(self.now); // può far partire un'animazione
+        }
         match ev {
             Event::Key(k, m) => {
                 self.mods = m;
@@ -8018,10 +8027,24 @@ impl Desk {
         if !self.ingressi.puntatore || self.ptr_hide {
             return Rect::default();
         }
-        let s = self.scale;
-        let (x, y) = ((self.mx * s) >> 8, (self.my * s) >> 8);
-        let k = (s as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };
-        let mut p = Painter::new(buf, self.dw, self.dh, stride, 256, None);
+        // Le curve si fanno una volta per forma, poi si posa la figura.
+        let k = (self.scale as f32 / 256.0) * if self.h < 400 { 0.85 } else { 1.0 };
+        let chiave = (self.cursor, (k * 256.0) as i32, self.th.accent);
+        let f = self.freccia.take().filter(|f| f.0 == chiave).unwrap_or_else(|| (chiave, self.puntatore(k)));
+        let r = f.1.w / 2 - 2;
+        let zona = Rect::new((self.mx * self.scale >> 8) - r, (self.my * self.scale >> 8) - r, f.1.w, f.1.h);
+        Painter::new(buf, self.dw, self.dh, stride, 256, None).image(&f.1, zona, 0);
+        self.freccia = Some(f);
+        zona.intersect(&Rect::new(0, 0, self.dw, self.dh))
+    }
+
+    /// La figura del puntatore `k` volte grande: la punta sta a due pixel dal centro, in su e a sinistra.
+    fn puntatore(&self, k: f32) -> Bitmap {
+        let x = (28.0 * k) as i32 + 4;
+        let (y, l) = (x, 2 * x + 4);
+        let mut b = Bitmap::new(l, l, 0);
+        let mut p = Painter::new(&mut b.px, l, l, l as usize, 256, None);
+        p.alpha_dst = true;
         let pt = |a: f32, b: f32| (x as f32 + a * k, y as f32 + b * k);
         let draw = |p: &mut Painter, pts: &[(f32, f32)], fill: u32, edge: u32| {
             let mut segs: Vec<Seg> = Vec::new();
@@ -8088,7 +8111,7 @@ impl Desk {
                     for (w, h) in [(3.2f32, 0.7f32), (0.7, 3.2)] {
                         draw(&mut p, &[m(-w, -h), m(w, -h), m(w, h), m(-w, h)], rgb(0xFFFFFF), rgba(0, 0));
                     }
-                    return self.ptr_zona(x, y, k);
+                    return b;
                 }
                 // La catena: due maglie inclinate, bianche.
                 for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
@@ -8103,13 +8126,7 @@ impl Desk {
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
-        self.ptr_zona(x, y, k)
-    }
-
-    /// La zona che il puntatore può aver toccato, attorno a (x, y) in pixel del dispositivo.
-    fn ptr_zona(&self, x: i32, y: i32, k: f32) -> Rect {
-        let r = (28.0 * k) as i32 + 4;
-        Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
+        b
     }
 
     /// Fotogramma completo in `out`: ridisegna della scena solo ciò che è cambiato, poi il puntatore.
@@ -8123,7 +8140,9 @@ impl Desk {
         let ridisegnata = !self.scene_ok;
         let mut zone = if ridisegnata { self.ridisegna() } else { Vec::new() };
         self.scene_ok = true;
-        self.vivo |= !zone.is_empty(); // anche disegnando può partire un'animazione
+        if !zone.is_empty() {
+            self.cambiato = Some(self.now);
+        }
         // Anche il puntatore vecchio torna com'era.
         zone.push(self.cursor_drawn);
         self.capture_from_scene();
