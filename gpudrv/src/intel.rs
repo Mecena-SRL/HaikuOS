@@ -155,7 +155,7 @@ impl Pen<Prog> for Ink<'_> {
         self.pc(STALL | FLUSH, 0, 0)
     }
 
-    fn clock(&mut self, va: u64) -> Result<(), Error> {
+    fn clock(&mut self, va: u64, _: &Prog) -> Result<(), Error> {
         self.pc(STALL | FLUSH, 0, 0)?;
         self.pc(STALL | CLOCK, va, 0)
     }
