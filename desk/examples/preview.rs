@@ -1198,6 +1198,59 @@ fn main() {
         d.settle();
         snap(&mut d, &dir, "pallino_dopo");
     }
+    if want("regia") {
+        // Chi presenta: le note sotto la diapositiva, la vista sua, e l'altro schermo.
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let id = d.open(AppKind::Scena, None);
+        if d.w >= 840 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 20, 52, d.w * 9 / 10, d.h - 135));
+        }
+        if d.h < 400 {
+            d.menu_action(1320);
+            d.key(Key::PgUp, Mods::NONE);
+            d.key(Key::Tab, Mods::NONE);
+        }
+        let deck: [(&str, &[&str], &str); 4] = [
+            ("L'archivio", &["Ottanta bobine, una città"], "Salutare, dire chi siamo e quanto dura: venti minuti."),
+            ("Che cosa c'è dentro", &["Quaranta ore di pellicola", "Le voci di dodici persone", "Una mappa disegnata a mano"], "Dire delle ottanta bobine, mostrare la scatola.\nFar passare la foto di via Roma: è la stessa di adesso, senza le macchine.\nSe chiedono dei costi, rimandare alla fine."),
+            ("Come lo salviamo", &["Pulire", "Leggere", "Mettere via"], "Tre passi soli. Contarli con le dita."),
+            ("Grazie", &[], ""),
+        ];
+        for (k, (t, b, n)) in deck.iter().enumerate() {
+            if k > 0 { d.key(Key::Char('m'), ctrl); }
+            type_in(&mut d, t);
+            for l in b.iter() {
+                d.key(Key::Enter, Mods::NONE);
+                type_in(&mut d, l);
+            }
+            d.settle();
+            d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+            if b.is_empty() { d.key(Key::Tab, Mods::NONE); }
+            d.key(Key::Tab, Mods::NONE);
+            for (i, l) in n.split('\n').enumerate() {
+                if i > 0 { d.key(Key::Enter, Mods::NONE); }
+                type_in(&mut d, l);
+            }
+        }
+        d.key(Key::PgUp, Mods::NONE);
+        d.key(Key::PgUp, Mods::NONE);
+        shot(&mut d, &dir, "regia1");
+        d.key(Key::F(5), Mods { alt: true, ..Mods::NONE });
+        d.settle();
+        d.tick(d.now + 402_000);
+        shot(&mut d, &dir, "regia2");
+        d.key(Key::End, Mods::NONE);
+        shot(&mut d, &dir, "regia3");
+        d.key(Key::Esc, Mods::NONE);
+        let (w, h) = (d.w, d.w * 9 / 16);
+        d.set_altro(Some((w, h)));
+        let mut px = vec![0; (w * h) as usize];
+        d.key(Key::F(5), Mods { shift: true, ..Mods::NONE });
+        d.settle();
+        assert!(d.altro(&mut px) && !d.altro(&mut px));
+        png::write(&format!("{dir}/regia4_{}x{}.png", d.dw, d.dh), w as usize, h as usize, &px);
+    }
     if want("scena") {
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
