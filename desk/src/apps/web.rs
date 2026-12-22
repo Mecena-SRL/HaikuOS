@@ -1577,6 +1577,9 @@ impl App for Web {
 
     fn background(&mut self, bg: bool) {
         self.bg.0 = bg;
+        if bg {
+            self.b.rest_videos();
+        }
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
@@ -1606,6 +1609,11 @@ impl App for Web {
         // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
+        // Tornando a una pagina coi filmati, che lasciandola si erano chiusi.
+        if !self.bg.0 && self.pending.is_none() && self.b.videos_left() {
+            self.b.wake_videos(&mut self.client, &SYSTEM);
+            redraw = true;
+        }
         if !self.bg.0 && dt > 0 && self.b.play(dt) {
             self.vid.1 = true;
             redraw = true;
