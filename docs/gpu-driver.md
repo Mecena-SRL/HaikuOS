@@ -37,7 +37,7 @@ Regole:
 
 1. Crate puro (`gpudrv/`): registri dietro un tratto, memoria e orologio da `hgpu::host::Host`, provato sull'host con una scheda finta. Esempio completo: `gpudrv/src/virtio.rs` e `gpudrv/tests/virtio.rs`.
 2. Implementare `Gpu`, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
-3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima.
+3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima. La voce «HaikuOS (grafica di base)» del menu di avvio non accende nessuna scheda vera.
 
 ## 4. Stato
 
@@ -46,7 +46,7 @@ Regole:
 | CPU (`soft`): interprete, o programmi compilati su più core (`with`) | tutto tranne lo schermo | host e QEMU |
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
-| Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | traduttore pronto, driver da scrivere | simulatore e strumento Intel, mai su scheda vera |
+| Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

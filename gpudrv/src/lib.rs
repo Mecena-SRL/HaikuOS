@@ -3,6 +3,9 @@
 //! Fonti, licenze e traguardi: docs/gpu-famiglie.md.
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod catalog;
 mod catalog_gen;
+pub mod intel;
 pub mod virtio;

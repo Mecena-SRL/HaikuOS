@@ -1,6 +1,7 @@
 //! Dischi di prova per le anteprime e le prove della scrivania: un SSD con EFI, il sistema (protetto)
 //! e Windows, un HDD da 4 TB e una chiavetta vergine, in memoria (solo i blocchi scritti) e un pool.
 //! Nessun kernel li usa: i dischi veri li dà chi ospita l'app.
+use crate::smart::Smart;
 use crate::prelude::*;
 
 use crate::app::{Bus, Disk, DiskInfo};
@@ -80,11 +81,14 @@ pub fn disks() -> Vec<Disk> {
     let plan = [Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: g("B1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 64 * GB, kind: Kind::Kintsugi, name: "Archivio foto".into(), format: Format::Kintsugi { compress: true, passphrase: None } }];
     ops::apply(&hdd, &v, &plan, b"demo").unwrap();
     let usb = Sparse::dev(64 * GB * 512, false);
-    vec![
+    let mut v = vec![
         Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme }, ssd, protected),
         Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata }, hdd, BTreeSet::new()),
         Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb }, usb, BTreeSet::new()),
-    ]
+    ];
+    v[0].smart = Some(Smart { ok: true, warnings: 0, temperature_c: Some(41), power_on_hours: Some(5210), percent_used: Some(7), media_errors: Some(0) });
+    v[1].smart = Some(Smart { ok: true, warnings: 0, temperature_c: Some(38), power_on_hours: Some(31_400), percent_used: None, media_errors: Some(3) });
+    v
 }
 
 /// Un pool su quattro dischi da 4 TB (uno guasto) con volumi di protezione diversa.

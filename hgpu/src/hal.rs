@@ -205,6 +205,8 @@ pub enum Isa {
     Tgsi,
     /// NVIDIA Maxwell e Pascal.
     Sm50,
+    /// Intel dall'8ª all'11ª generazione.
+    Eu,
     /// Più schede insieme, ognuna con la sua.
     Mixed,
 }
@@ -338,7 +340,8 @@ pub enum Cmd<'a> {
     Dispatch { pipe: Pipe, params: &'a [u32], bufs: &'a [Span], first: u32, threads: u32 },
     /// Ciò che hanno scritto i lavori `after` è pronto prima che comincino i lavori `before`.
     Barrier { after: Work, before: Work },
-    /// Scrive l'orologio della scheda (64 bit) quando i comandi prima sono finiti.
+    /// Scrive l'orologio della scheda (64 bit, a un multiplo di 8 byte) quando i comandi prima sono
+    /// finiti.
     Timestamp { dst: Span },
     /// Porta il rettangolo `rect` di un'immagine a 32 bit (B, G, R, X) su uno schermo. L'immagine
     /// resta in uso finché non è arrivato il punto di un `Present` successivo.
@@ -405,7 +408,7 @@ impl Cmd<'_> {
             Cmd::Barrier { .. } => true,
             Cmd::Timestamp { dst } => {
                 span(dst)?;
-                dst.len == 8
+                dst.len == 8 && dst.off % 8 == 0
             }
             Cmd::Present { src, pitch, rect, .. } => {
                 span(src)?;

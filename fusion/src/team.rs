@@ -279,8 +279,8 @@ impl<'a, H: Host> Team<'a, H> {
     }
 
     /// Prende una scheda, che da qui usa la linea del tempo `line`: la prova (`conform`) e la misura.
-    /// Se sbaglia dà solo lo schermo, e qui si dice che cosa ha sbagliato. I programmi già tradotti
-    /// non le toccano.
+    /// Se sbaglia non calcola, e qui si dice che cosa ha sbagliato; lo schermo lo dà solo se è di una
+    /// macchina virtuale, dove i pixel fanno un'altra strada. I programmi già tradotti non le toccano.
     pub fn add(&mut self, mut gpu: Box<dyn Gpu + 'a>, line: u8) -> Result<(), Failure> {
         let (k, mut i) = (self.cards.len(), *gpu.info());
         if k == CARDS {
@@ -297,8 +297,9 @@ impl<'a, H: Host> Team<'a, H> {
         if speed.is_none() {
             (i.units, i.local) = (0, 0);
         }
-        self.shows.extend((0..gpu.screens().len()).map(|s| (k, s as u8)));
-        self.screens.extend(gpu.screens());
+        let screens = if tried.is_ok() || i.class == Class::Virtual { gpu.screens() } else { &[] };
+        self.shows.extend((0..screens.len()).map(|s| (k, s as u8)));
+        self.screens.extend(screens);
         let (n, queues) = (self.info, if speed.is_some() { QUEUES } else { self.info.queues });
         self.info = Info { queues, waits: false, tick_ps: 0, ..i };
         if k > 0 {
@@ -337,6 +338,11 @@ impl<'a, H: Host> Team<'a, H> {
     /// hanno avuto in tutto.
     pub fn cards(&self) -> impl Iterator<Item = (&Info, Speed, bool, u64)> {
         self.cards.iter().map(|c| (c.gpu.info(), c.speed, c.alive, c.threads))
+    }
+
+    /// La scheda di uno schermo.
+    pub fn shown_by(&self, screen: usize) -> Option<&Info> {
+        self.shows.get(screen).map(|s| self.cards[s.0].gpu.info())
     }
 
     /// Un punto che non arriverà più: il suo invio è andato perso con una scheda.
