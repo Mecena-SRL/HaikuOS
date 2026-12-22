@@ -19,6 +19,7 @@ const SENZA: &str = "Senza accento";
 const APOSTROFO: &str = "Con l'apostrofo";
 const VIA: &str = "Senza apostrofo";
 const COSI: &str = "Si scrive così";
+const MANCA: &str = "Manca l'accento";
 
 /// Parole sbagliate e giuste, in minuscolo.
 const PAROLE: &[(&str, &str, &str)] = &[
@@ -27,14 +28,19 @@ const PAROLE: &[(&str, &str, &str)] = &[
     ("sò", "so", SENZA), ("stò", "sto", SENZA), ("nò", "no", SENZA), ("trè", "tre", SENZA), ("blù", "blu", SENZA), ("mà", "ma", SENZA), ("rè", "re", SENZA),
     ("pò", "po'", APOSTROFO), ("daccordo", "d'accordo", APOSTROFO),
     ("qual'è", "qual è", VIA), ("un'altro", "un altro", VIA), ("qualcun'altro", "qualcun altro", VIA), ("nessun'altro", "nessun altro", VIA),
-    ("e'", "è", COSI), ("perche'", "perché", COSI), ("poiche'", "poiché", COSI), ("finche'", "finché", COSI), ("piu'", "più", COSI), ("puo'", "può", COSI), ("cosi'", "così", COSI), ("gia'", "già", COSI), ("cioe'", "cioè", COSI), ("citta'", "città", COSI),
+    ("e'", "è", COSI),
     ("propio", "proprio", COSI), ("aereoporto", "aeroporto", COSI), ("pultroppo", "purtroppo", COSI), ("coscenza", "coscienza", COSI), ("conoscienza", "conoscenza", COSI), ("scenza", "scienza", COSI), ("eccezzione", "eccezione", COSI), ("eccezzionale", "eccezionale", COSI), ("metereologia", "meteorologia", COSI), ("accellerare", "accelerare", COSI), ("entusiasto", "entusiasta", COSI),
 ];
+/// Parole con l'accento in fondo che senza non vogliono dire altro («pero» e «sara» sì): «perche», «piu'».
+const TRONCHE: &str = "perché poiché finché benché affinché purché nonché anziché sicché più può così già cioè caffè città università qualità attività realtà verità libertà società possibilità necessità novità lunedì martedì mercoledì giovedì venerdì";
 /// Parole che due volte di fila sono sempre una svista («piano piano» no).
 const DOPPIE: &str = " il lo i gli le un una di del dello dei degli delle da dal dalla in nel nella nei nelle con sul sulla per tra fra e o che al allo alla ai alle the of to and an is ";
 
-/// Come `giusto`, con la prima lettera maiuscola se lo era.
+/// Come `giusto`, con le maiuscole che aveva: la prima lettera, o tutte.
 fn come(w: &str, giusto: &str) -> String {
+    if w.chars().filter(|c| c.is_uppercase()).count() > 1 {
+        return giusto.to_uppercase();
+    }
     let mut c = giusto.chars();
     match c.next() {
         Some(p) if w.chars().next().is_some_and(char::is_uppercase) => p.to_uppercase().chain(c).collect(),
@@ -46,6 +52,15 @@ fn parola(w: &str) -> Option<(&'static str, String)> {
     let l = w.to_lowercase().replace('’', "'");
     if let Some(&(_, g, f)) = PAROLE.iter().find(|p| p.0 == l) {
         return Some((f, come(w, g)));
+    }
+    let (nuda, ap) = l.strip_suffix('\'').map_or((l.as_str(), false), |n| (n, true));
+    let tronca = |g: &&str| {
+        let (i, c) = g.char_indices().last().unwrap_or_default();
+        let base = match c { 'à' => "a", 'è' | 'é' => "e", 'ì' => "i", 'ò' => "o", _ => "u" };
+        nuda.strip_suffix(base) == Some(&g[..i])
+    };
+    if let Some(g) = TRONCHE.split(' ').find(tronca) {
+        return Some((if ap { COSI } else { MANCA }, come(w, g)));
     }
     // Perchè, poichè, benchè, affinchè, ventitrè: acuto in tutte.
     let t = l.strip_suffix("chè").or(l.strip_suffix("trè")).filter(|t| t.chars().count() > 1)?;

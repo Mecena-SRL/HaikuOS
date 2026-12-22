@@ -395,6 +395,12 @@ impl Appunti {
             let (Some(a), Some(c)) = (b.c.node(&e.from), b.c.node(&e.to)) else { continue };
             elbow(o, b.screen(a), b.screen(c), &e.label, fsz);
         }
+        // Le guide passano sotto alle schede: si vedono nel vuoto e non barrano le parole.
+        for g in &b.guide {
+            let (a, e) = if g.ritta { (b.sy(g.tratto.0), b.sy(g.tratto.1)) } else { (b.sx(g.tratto.0), b.sx(g.tratto.1)) };
+            let p = if g.ritta { b.sx(g.dove) } else { b.sy(g.dove) };
+            rect(o, if g.ritta { [p, a - 8, 1, e - a + 16] } else { [a - 8, p, e - a + 16, 1] }, 0, RED);
+        }
         let sel = b.sel;
         let edit = b.edit;
         let drag = b.drag;
@@ -430,8 +436,14 @@ impl Appunti {
                 }
                 NodeKind::Text => {
                     let note = haiku_md::parse(&nd.text);
+                    // Le righe che non entrano nella scheda non si disegnano: restano tre puntini.
+                    let h = self.t.m.h;
+                    let vh = h.min(s[1] + s[3] - fsz * 11 / 8);
+                    self.t.m.h = vh;
+                    let mut altro = false;
                     for bl in &note.blocks {
                         if y + fsz > bottom {
+                            altro = true;
                             break;
                         }
                         y = match bl.kind {
@@ -452,6 +464,11 @@ impl Appunti {
                             }
                             _ => self.flow(o, &bl.spans, x, y, w, fsz, 0, TEXT, false),
                         } + 2;
+                        altro |= y - 2 - fsz * 16 / 10 >= vh;
+                    }
+                    self.t.m.h = h;
+                    if altro {
+                        label(o, x + w, s[1] + s[3] - fsz * 7 / 4, 0, fsz as u8, TEXT3, 0, "…");
                     }
                     if nd.text.trim().is_empty() {
                         label(o, x, y, 0, fsz as u8, TEXT3, 0, "Scheda vuota");
@@ -509,19 +526,18 @@ impl Appunti {
                 self.hits.push(([hx - 12, hy - 12, 24, 24], Hit::BColore(i)));
             }
         }
-        // Le guide: la linea che allinea, e nel vuoto quanti punti ci sono.
+        // Quanti punti ci sono nel vuoto fra le schede allineate.
         let b = self.board.as_ref().unwrap();
         for g in &b.guide {
-            let (a, e) = if g.ritta { (b.sy(g.tratto.0), b.sy(g.tratto.1)) } else { (b.sx(g.tratto.0), b.sx(g.tratto.1)) };
             let p = if g.ritta { b.sx(g.dove) } else { b.sy(g.dove) };
-            rect(o, if g.ritta { [p, a - 8, 1, e - a + 16] } else { [a - 8, p, e - a + 16, 1] }, 0, RED);
             let Some((v0, v1)) = g.vuoto else { continue };
             let t = format!("{}", v1 - v0);
             let m = (v0 + v1) / 2;
             let (cx, cy) = if g.ritta { (p, b.sy(m)) } else { (b.sx(m), p) };
-            let w = t.len() as i32 * fs * 6 / 10 + 12;
+            let tw = self.tw(0, fs - 1, true, &t);
+            let w = tw + fs;
             rect(o, [cx - w / 2, cy - fs * 3 / 4, w, fs * 3 / 2], (fs * 3 / 4) as u8, RED);
-            label(o, cx - w / 2, cy - fs * 5 / 8, w, (fs - 1) as u8, 34, 1 | 2, &t);
+            label(o, cx - tw / 2, cy - (fs - 1) * 5 / 8, 0, (fs - 1) as u8, 34, 1, &t);
         }
         // Freccia che si sta tirando.
         if let Some(Drag::Link { node, at }) = drag {

@@ -253,6 +253,7 @@ fn gli_sbagli_si_segnano_e_si_correggono() {
     assert_eq!(v("E' il il caffè ,dopo  cena,forse"), [s("E'", "È"), s(" il", ""), s(" ,", ", "), s("  ", " "), s(",", ", ")]);
     assert_eq!(v("Piano piano, l'altro né la città; poiché 3,5 e a@b.it,c http://x.it/a,b un po' `perchè`"), []);
     assert_eq!(v("ciao , bello ."), [s(" ,", ","), s(" .", ".")]);
+    assert_eq!(v("Perche la CITTA' e piu cara, pero sara cosi"), [s("Perche", "Perché"), s("CITTA'", "CITTÀ"), s("piu", "più"), s("cosi", "così")]);
     // Scrivendo la parola non è ancora sbagliata; Alt+Invio corregge l'ultima e il cursore non si sposta.
     let mut t = Testo::new("", "a.txt");
     t.rivede = true;
