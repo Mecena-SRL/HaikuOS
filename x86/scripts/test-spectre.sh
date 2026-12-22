@@ -2,11 +2,12 @@
 # Difese da Spectre (x86/kernel/src/spectre.rs): nessun salto indiretto nudo nel kernel, e avvio con una CPU
 # finta che ha tutte le difese (`prova-spectre`: QEMU senza KVM non ha quei registri, ma accetta le scritture).
 # QEMU non riproduce la falla: qui si prova che le difese ci sono e che il sistema funziona.
-# Uso: bash scripts/build.sh && bash scripts/test-spectre.sh (ricompila, poi rimette l'immagine com'era).
+# Ricompila il kernel, poi rimette l'immagine com'era.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 elf=kernel/target/x86_64-haikuos/release/haiku-kernel
 fail=0
+[ -f "$elf" ] && [ -f build/haikuos.img ] || bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 nudi() { # salti e chiamate indirette nel binario $1
   local d; d=$(objdump -d --no-show-raw-insn "$1") || return 1
   [ "$(grep -cE 'call .*<__x86_indirect_thunk_r11>|jmp .*<__x86_indirect_thunk_r11>' <<<"$d")" -gt 100 ] || { echo "retpoline mai usati"; return 1; }
