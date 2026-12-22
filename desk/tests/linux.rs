@@ -719,20 +719,44 @@ fn finestra_installa() {
         t.wait(ms);
     }
     assert!(t.0.app_of(t.1).is_none());
-    // Con `SCRIVI=testo` lo batte nell'app appena aperta.
-    if let Ok(s) = std::env::var("SCRIVI") {
-        t.wait(1500);
-        t.text(&s);
-        t.0.pointer(700, 400);
-        t.wait(200);
-        t.0.pointer(710, 410);
+    t.wait(1500);
+    for p in std::env::var("PASSI").unwrap_or_default().split_whitespace() {
+        self::passo(&mut t, p);
         t.wait(1500);
         foto(&mut t);
+        println!("{p}: {:?}", titoli(&mut t));
     }
 }
 
-/// Un programma a scelta, per guardarlo: `EXE=file FOTO=cartella PASSI='x,y x,y,d ctrl+n testo:ciao'` (clic, tasto destro,
-/// scorciatoia, testo), coi punti della finestra davanti.
+/// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
+/// `aspetta` (un secondo vero). I punti sono della finestra davanti.
+fn passo(t: &mut T, p: &str) {
+    let v: Vec<&str> = p.split(',').collect();
+    if p == "invio" {
+        t.0.key(Key::Enter, Mods::NONE);
+    } else if p == "aspetta" {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    } else if let Some(x) = p.strip_prefix("testo:") {
+        t.text(x);
+    } else if let Some(x) = p.strip_prefix("ctrl+") {
+        t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
+    } else if let Some(x) = p.strip_prefix("F") {
+        t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
+    } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
+    } else if let Some(x) = p.strip_prefix("menu:") {
+        let id = *t.0.window_ids().last().unwrap();
+        let v = t.0.app_of(id).unwrap().menus(&haiku_desk::fs::Fs::default());
+        let v = v.into_iter().flat_map(|m| m.1).find(|m| m.label.replace(' ', "_").starts_with(x)).unwrap();
+        t.0.menu_action(v.id);
+    } else {
+        let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+        clic(t, (f.x + v[0].parse::<i32>().unwrap(), f.y + v[1].parse::<i32>().unwrap()), v.len() > 2);
+    }
+}
+
+/// Un programma a scelta, per guardarlo: `EXE=file FOTO=cartella PASSI='x,y ctrl+n'` (vedi `passo`).
 #[test]
 #[ignore = "serve EXE"]
 fn prova_exe() {
@@ -740,25 +764,7 @@ fn prova_exe() {
     let (mut t, _) = apri(&std::fs::read(std::env::var("EXE").unwrap()).unwrap());
     schermo(&mut t);
     for p in std::env::var("PASSI").unwrap_or_default().split_whitespace() {
-        let v: Vec<&str> = p.split(',').collect();
-        if let Some(x) = p.strip_prefix("testo:") {
-            t.text(x);
-        } else if let Some(x) = p.strip_prefix("ctrl+") {
-            t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
-        } else if let Some(x) = p.strip_prefix("F") {
-            t.0.key(Key::F(x.parse().unwrap()), Mods::NONE);
-        } else if let Some(x) = p.strip_prefix("menu:") {
-            let id = *t.0.window_ids().last().unwrap();
-            let v = t.0.app_of(id).unwrap().menus(&haiku_desk::fs::Fs::default());
-            let v = v.into_iter().flat_map(|m| m.1).find(|m| m.label.replace(' ', "_").starts_with(x)).unwrap();
-            t.0.menu_action(v.id);
-        } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
-            let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
-            t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
-        } else if p != "aspetta" {
-            let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
-            clic(&mut t, (f.x + v[0].parse::<i32>().unwrap(), f.y + v[1].parse::<i32>().unwrap()), v.len() > 2);
-        }
+        passo(&mut t, p);
         schermo(&mut t);
         println!("{p}: {:?}", titoli(&mut t));
     }

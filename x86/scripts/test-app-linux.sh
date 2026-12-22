@@ -13,7 +13,7 @@ cosa=${1:-htop}; n=${cosa##*/}; n=${n%.sh}; w=${2:-60}; w2=${ATTESA:-20}
 python3 scripts/web-bridge.py $T/srv.pem $T/srv.key > build/app-$n-ponte.log 2>&1 &
 br=$!
 disk=build/app-$n.img; rm -f "$disk"; truncate -s ${DISCO:-256M} "$disk"
-giro() { # numero, tasti (`t:testo`, `k:tasto tasto`, `f:foto`, `a:riga da aspettare sulla seriale`, secondi)
+giro() { # numero, tasti (`t:testo`, `k:tasto+tasto`, `f:foto`, `a:riga da aspettare sulla seriale`, secondi)
   local g=$1 log=build/app-$n-$1.log sock=build/app-$n.sock; shift
   rm -f "$sock" "$log"
   timeout $((400 + w + w2)) qemu-system-x86_64 -snapshot -drive file=build/web.img,format=raw,if=ide,index=0,media=disk \
@@ -34,7 +34,7 @@ IT = {" ": "spc", ":": "shift dot", "-": "slash", ".": "dot", "/": "shift 7", ";
 cmd("qmp_capabilities"); tasti("ret"); time.sleep(4)
 for p in passi:
     if p[:2] == "t:": [tasti(*IT.get(c, f"shift {c.lower()}" if c.isupper() else c).split()) for c in p[2:]]
-    elif p[:2] == "k:": tasti(*p[2:].split())
+    elif p[:2] == "k:": tasti(*p[2:].replace("+", " ").split())
     elif p[:2] == "f:": cmd("screendump", {"filename": f"build/app-{n}-{p[2:]}.ppm", "device": "vgpu"})
     elif p[:2] == "a:":
         t = time.time()

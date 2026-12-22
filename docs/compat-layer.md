@@ -164,19 +164,24 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 2. **Nell'officina**: chi usa GTK 3 e 4, Qt 5 e 6 o SDL porta con sé anche le icone, le impostazioni e il pezzo che parla Wayland.
    Restano fuori scheda video, D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
    elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
-3. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
+3. **Apri e Salva** (`cushion/src/dbus.rs`): l'app trova un D-Bus con un servizio solo, quello con cui le app Linux chiedono un file
+   (`org.freedesktop.portal.FileChooser`). Diventa un `screen::Pick`, come per Windows: si apre la finestra File, e l'app vede solo il file
+   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (9 KB, `LD_PRELOAD`).
+4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
 **Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
-Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU: Galculator, installata e riaperta dopo un riavvio.
-Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU, installate e riaperte dopo un riavvio: Galculator, e
+Mousepad, che salva nei Documenti.
+Aprono e salvano nei Documenti, installate allo stesso modo: Mousepad (GTK 3), editor di testo di GNOME (GTK 4), FeatherPad (Qt 5); solo
+aprendole sul banco anche gedit e Geany. Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
 
-**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Apri e Salva
-vedono solo la casa dell'app e i file che le si danno («Apri con», trascinati sull'icona): quelli di sistema sono il prossimo passo.
+**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Scegliere una
+cartella intera resta alla finestra dell'app, che vede solo la sua casa; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 **Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
 
 Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
-`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad SCRIVI=ciao FOTO=cartella`),
+`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
 ## 1. Proposta raccomandata
