@@ -117,6 +117,7 @@ global_asm!(
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
     "pop rax",
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 

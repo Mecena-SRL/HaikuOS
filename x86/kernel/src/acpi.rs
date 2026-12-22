@@ -171,6 +171,7 @@ pub fn suspend() -> bool {
     }
     crate::idt::init();
     crate::linux::init();
+    crate::kpti::cpu_init(0);
     crate::paging::pat_wc();
     crate::console::init();
     crate::timer::resume(t);
