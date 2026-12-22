@@ -11,3 +11,8 @@ edition = "2021"
 
 [profile.release]
 opt-level = 3
+
+# I test decodificano video veri: senza ottimizzazioni il limite di tempo di tests/robust.rs
+# misurerebbe la lentezza del debug. I controlli di overflow e le asserzioni restano attivi.
+[profile.test]
+opt-level = 1
