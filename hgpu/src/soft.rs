@@ -1,7 +1,9 @@
 //! Scheda di riferimento: le regole di `hal` eseguite dalla CPU con l'interprete, dentro
 //! `submit`. Serve come ripiego senza GPU, come confronto per i driver e per provare il motore
-//! sull'host. Memoria e programmi stanno in due zone date dal chiamante.
+//! sull'host. Memoria e programmi stanno in due zone date dal chiamante. Chi sa eseguire i programmi
+//! più in fretta (il kernel, compilati e su più core) lo dice con `with`.
 
+use alloc::boxed::Box;
 use core::marker::PhantomData;
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -16,12 +18,20 @@ struct Area {
     own: Option<u64>,
 }
 
+/// Un programma pronto: parametri, buffer, primo filo, fili. Come `cpu::range`.
+pub type Run = dyn Fn(&[u32], &[&[AtomicU32]], u32, u32) -> Result<(), crate::Error>;
+
 struct Prog {
-    at: u64,
-    len: usize,
+    run: How,
     bufs: usize,
-    /// Il resto del programma: le operazioni stanno nella zona nostra.
+    /// Il resto del programma, senza le operazioni.
     shape: Code<'static>,
+}
+
+enum How {
+    Native(Box<Run>),
+    /// Interpretato: dove stanno le operazioni nella zona nostra, e quante.
+    Ops(u64, usize),
 }
 
 const QUEUES: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
@@ -33,6 +43,7 @@ pub struct Soft<'a, const M: usize, const P: usize> {
     ops: &'a mut [Op],
     lines: &'a Lines,
     clock_ns: fn() -> u64,
+    make: fn(Code<'_>) -> Option<Box<Run>>,
     space: Space<M>,
     mems: Slab<Area, M>,
     code: Space<P>,
@@ -63,12 +74,19 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
             ops,
             lines,
             clock_ns,
+            make: |_| None,
             space: Space::new(bytes),
             mems: Slab::new(),
             pipes: Slab::new(),
             fault: None,
             _ram: PhantomData,
         }
+    }
+
+    /// Come preparare i programmi su `units` core; dove non riesce resta l'interprete.
+    pub fn with(mut self, units: u16, make: fn(Code<'_>) -> Option<Box<Run>>) -> Self {
+        (self.info.units, self.make) = (units, make);
+        self
     }
 
     /// Un tratto già controllato da `Cmd::check`.
@@ -101,8 +119,11 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
                 for (b, s) in b.iter_mut().zip(bufs) {
                     *b = self.words(*s)?;
                 }
-                let code = p.shape.with(&self.ops[p.at as usize..][..p.len]);
-                cpu::range(code, params, &b, first, threads).map_err(Error::Program)?;
+                match &p.run {
+                    How::Native(run) => run(params, &b, first, threads),
+                    How::Ops(at, n) => cpu::range(p.shape.with(&self.ops[*at as usize..][..*n]), params, &b, first, threads),
+                }
+                .map_err(Error::Program)?;
             }
             Cmd::Timestamp { dst } => {
                 let (t, w) = ((self.clock_ns)(), self.words(dst)?);
@@ -154,14 +175,21 @@ impl<const M: usize, const P: usize> Gpu for Soft<'_, M, P> {
     }
 
     fn pipeline(&mut self, code: Code<'_>) -> Result<Pipe, Error> {
-        let at = self.code.alloc(code.ops.len() as u64, 1).ok_or(Error::NoSpace)?;
-        self.ops[at as usize..][..code.ops.len()].copy_from_slice(code.ops);
-        self.pipes.add(Prog { at, len: code.ops.len(), bufs: code.bufs(), shape: code.with(&[]) }).map(Pipe)
+        let run = match (self.make)(code) {
+            Some(run) => How::Native(run),
+            None => {
+                let (n, at) = (code.ops.len(), self.code.alloc(code.ops.len() as u64, 1).ok_or(Error::NoSpace)?);
+                self.ops[at as usize..][..n].copy_from_slice(code.ops);
+                How::Ops(at, n)
+            }
+        };
+        self.pipes.add(Prog { run, bufs: code.bufs(), shape: code.with(&[]) }).map(Pipe)
     }
 
     fn drop_pipeline(&mut self, p: Pipe) -> Result<(), Error> {
-        let p = self.pipes.take(p.0)?;
-        self.code.free(p.at);
+        if let How::Ops(at, _) = self.pipes.take(p.0)?.run {
+            self.code.free(at);
+        }
         Ok(())
     }
 
@@ -173,10 +201,10 @@ impl<const M: usize, const P: usize> Gpu for Soft<'_, M, P> {
             return Err(Error::Busy);
         }
         cmds.iter().try_for_each(|c| self.check(c))?;
-        match cmds.iter().try_for_each(|c| self.step(c)) {
-            Ok(()) => self.lines.signal(signal),
-            Err(e) => self.fault = Some(e),
+        for c in cmds {
+            self.fault = self.step(c).err().or(self.fault);
         }
+        self.lines.signal(signal);
         Ok(())
     }
 

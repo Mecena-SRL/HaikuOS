@@ -12,7 +12,7 @@
 | Comandi 3D virgl | `virtio/src/gpu.rs`, `virtio/src/virgl.rs` | Contesto, buffer 3D, SUBMIT_3D, andata e ritorno dall'host; shader di calcolo TGSI, costanti, buffer di shader, copie, lancio. |
 | Driver | `gpudrv/src/virtio.rs` | Il contratto comune `hal::Gpu` ([gpu-driver.md](gpu-driver.md)) sopra la coda. Puro: memoria, orologio e campanello li dà il kernel. |
 | Trasporto PCI | `x86/kernel/src/vgpu.rs` | Registri, negoziazione, microkernel `gpu-virtio`. |
-| Uso nel kernel | `x86/kernel/src/gpus.rs` | Uguale per ogni marca: prova di conformità all'avvio, schermo dietro il canale mk, sfondo della scrivania. |
+| Uso nel kernel | `x86/kernel/src/gpus.rs` | Uguale per ogni marca, insieme alle altre schede e al processore ([fusion-gpu.md](fusion-gpu.md)): schermo dietro il canale mk, sfondo della scrivania. |
 | Prova | `x86/scripts/test-virtio-gpu.sh` | Quattro avvii in QEMU (sotto). |
 
 I crate `virtio/` e `gpudrv/` sono puri: `no_std`, niente registri. `gpudrv/tests/virtio.rs` fa girare il driver contro un host finto che esegue davvero l'anello: prova di conformità, solo i dati necessari in viaggio, schermo, coda piena, errori e host muto.
@@ -22,9 +22,9 @@ I crate `virtio/` e `gpudrv/` sono puri: `no_std`, niente registri. `gpudrv/test
 - **Schermo senza copie della CPU.** Il buffer di lavoro del kernel (`fb::BACK`) è mostrato alla scheda (`import`) e il compositore disegna lì come prima. Un flush è un `Present`: manda al dispositivo solo il rettangolo cambiato, due comandi e un solo campanello.
 - **Flush asincrono.** `submit` mette in coda e torna subito. L'attesa avviene solo prima di ridisegnare il buffer di lavoro (`Fb::back_px`), così l'host copia mentre la CPU prepara il fotogramma dopo e non si vedono pixel a metà.
 - **Otto invii in volo.** Ogni invio ha il suo posto (comandi, risposte, flusso virgl). Solo l'ultimo comando porta la fence: torna a lavoro finito e segnala il punto della linea del tempo.
-- **Due copie, solo ciò che serve.** La memoria della scheda sta sull'host. Quella vista anche dalla CPU ha un doppio in RAM: prima di un lancio parte ciò che la CPU può aver cambiato, dopo torna ciò che la scheda ha scritto, e per i programmi in cui ogni filo scrive il suo pezzo (`Uso::Suo`) solo quel tratto.
+- **Due copie, solo ciò che serve.** La memoria della scheda sta sull'host. Quella vista anche dalla CPU ha un doppio in RAM: prima di un lancio parte ciò che la CPU può aver cambiato, dopo torna ciò che la scheda ha scritto, e per i programmi in cui ogni filo scrive il suo pezzo (`Uso::Suo`) solo quel tratto. Ciò che il programma riscrive per intero (`shape::fills`) non parte.
 - **Polling.** Il kernel non usa ancora MSI-X. Mentre si aspetta un lavoro 3D si risuona il campanello ogni 100 µs: a ogni squillo QEMU guarda le fence, da solo lo fa ogni 10 ms.
-- **Host fermo.** Se un invio resta fermo 10 secondi, o un comando fallisce, il driver spegne il dispositivo e dice `Lost`: lo schermo torna alla VRAM VBE. Senza VBE (`-vga none`) lo schermo nasce dal driver, alla misura che dichiara il dispositivo.
+- **Host fermo.** Se un invio resta fermo 10 secondi, o un comando fallisce, il driver spegne il dispositivo e dice `Lost`: il lavoro passa alle altre schede e lo schermo, se era suo, torna alla VRAM VBE. Senza VBE (`-vga none`) lo schermo nasce dal driver, alla misura che dichiara il dispositivo.
 - **Microkernel.** Manifest `gpu-virtio` (tipo Gpu, dipende da Memory, non obbligatorio): 260 KB presi all'avvio.
 
 ## 3. Numeri misurati
@@ -61,7 +61,7 @@ Misurato in QEMU (TCG; l'host fa girare la GPU con Mesa llvmpipe su 4 core), TSC
 | Prova di conformità | — | 14 ms (53 ms senza risuonare il campanello) |
 | Flush 2560×1600 pieno | 9,5 ms | 7–9 ms |
 | Flush di un riquadro 64×64 | 1,6 ms | 1,0–1,2 ms |
-| Sfondo 2560×1600 (CPU emulata: 1,4 s) | 0,10 s | 0,08–0,10 s |
+| Sfondo 2560×1600 (CPU emulata: 1,4 s) | 0,10 s | 0,06 s |
 
 Lo sfondo della scrivania calcolato dalla GPU è identico, pixel per pixel, a quello della CPU: [gpu-api.md](gpu-api.md) §6. **Da verificare** con una GPU vera: llvmpipe è una GPU emulata sulla CPU dell'host.
 
@@ -91,7 +91,7 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 - Ordine dei comandi: QEMU li esegue in ordine. Altri host virtio (crosvm, cloud-hypervisor) **da verificare**.
 - `Present` legge solo memoria vista anche dalla CPU (`Heap::Shared` o importata). Niente orologio della scheda (`Timestamp`).
 - Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo se si ridisegna prima che l'host abbia finito.
-- Niente EDID, niente ridimensionamento a caldo, un solo schermo.
+- Niente EDID, niente ridimensionamento a caldo. Più schede virtio insieme sì, ma la scrivania usa il primo schermo.
 
 ## 7. Prossimi passi (**da verificare**)
 
@@ -108,4 +108,4 @@ cd virtio && cargo test && cd ../gpudrv && cargo test && cd ..
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-Lo script fa quattro avvii a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE), virtio-gpu col 3D virgl (prova di conformità, sfondo della scrivania calcolato dalla GPU). Dura circa 4 minuti in TCG.
+Lo script fa quattro avvii a 512 MB sulla scrivania vettoriale: VGA più virtio-gpu (driver attivo, misure, schermata dell'host), solo VGA (ripiego su VBE, fotogrammi per il confronto), solo virtio-gpu (scrivania senza VBE), virtio-gpu col 3D virgl, una seconda scheda e 4 core (prova di conformità, sfondo della scrivania calcolato dalla GPU, e metà a testa con il processore). Dura circa 4 minuti in TCG.

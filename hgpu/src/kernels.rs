@@ -41,7 +41,7 @@ pub const START: u8 = 2;
 pub const PER_THREAD: u8 = 3;
 pub const END: u8 = 4;
 
-/// Lavoro di prova di fusion (`haiku_fusion::unit_value`, splitmix64): il filo `g` somma le
+/// Lavoro di prova (splitmix64), per la conformità e per misurare una scheda: il filo `g` somma le
 /// unità `start + g·K .. min(start + (g+1)·K, end)` e scrive la somma a 64 bit nel buffer 0,
 /// all'indirizzo g × 8.
 pub fn splitmix_sum<const N: usize>(p: &mut Program<N>) {
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn splitmix_come_fusion() {
+    fn splitmix_somma_le_unita() {
         let mut p = Program::<128>::new();
         p.block = 8;
         splitmix_sum(&mut p);

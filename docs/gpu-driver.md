@@ -12,7 +12,7 @@
 | Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia. |
 | Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. |
-| Monolite | `fusion/` | Tiene la fila, le quote e divide il lavoro tra le schede. |
+| Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |
 
 Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una Adreno o la CPU.
 
@@ -26,7 +26,7 @@ Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una
 Regole:
 
 1. **Niente attese.** `submit` accoda o risponde `Busy` (coda piena, o un punto da aspettare non è ancora arrivato e la scheda non sa aspettare da sola). La fila la tiene il monolite, che così può far rispettare le quote.
-2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati.
+2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati. Fa eccezione `Program`: un programma è uscito dai suoi buffer o girava senza fine; la scheda va avanti e il suo punto arriva lo stesso.
 3. **Un punto arrivato rende i dati visibili** alla CPU e alle altre schede. Dentro la stessa coda, tra chi scrive e chi legge serve una barriera, per fasi (copia, calcolo, disegno, video).
 4. **Riferimenti con generazione.** Un riferimento scaduto dà `Handle`, mai la memoria di un altro.
 5. **In ordine.** I punti di una coda arrivano nell'ordine degli invii. Un invio troppo lungo dà `NoSpace`: chi lo manda lo divide.
@@ -43,8 +43,9 @@ Regole:
 
 | Driver | Contratto | Provato |
 |---|---|---|
-| CPU (`soft`) | tutto tranne lo schermo | host |
+| CPU (`soft`): interprete, o programmi compilati su più core (`with`) | tutto tranne lo schermo | host e QEMU |
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
+| Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

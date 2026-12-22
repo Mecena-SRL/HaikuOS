@@ -78,7 +78,8 @@ fn programma_fuori_dai_buffer() {
     let run = |first, threads| Cmd::Dispatch { pipe, params: &[], bufs: &bufs, first, threads };
     g.submit(0, &[run(0, 32)], &[], at).unwrap();
     assert_eq!(g.poll(), Err(Error::Program(haiku_gpu::Error::OutOfBounds)));
-    assert!(!lines.reached(at)); // perso: lo rifà il monolite
+    assert!(g.poll().is_ok() && lines.reached(at)); // detto una volta, e la scheda va avanti
+    let at = lines.next(0);
     g.submit(0, &[run(0, 16), Cmd::Barrier { after: Work::COMPUTE, before: Work::ALL }], &[], at).unwrap();
     assert!(g.poll().is_ok() && lines.reached(at));
     assert_eq!(g.submit(0, &[run(2, 4)], &[], at), Err(Error::Range)); // non multiplo del blocco

@@ -4,7 +4,8 @@
 # 1) VGA + virtio-gpu-pci: driver attivo, misure, scrivania sull'host;
 # 2) solo VGA: ripiego su VBE, stessa scrivania (confronto dei fotogrammi);
 # 3) solo virtio-gpu (niente VBE): scrivania disegnata solo dal driver;
-# 4) virtio-gpu con 3D virgl (Xvfb + Mesa nell'host): prova di conformità e calcolo vero sulla GPU.
+# 4) virtio-gpu con 3D virgl (Xvfb + Mesa nell'host), una seconda scheda e più core: prova di
+#    conformità, calcolo vero sulla GPU, GPU e processore insieme sulla stessa immagine.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -75,8 +76,9 @@ L=build/vgpu1.log
 boot $L build/vgpu1.ppm "${VGA[@]}" -device virtio-gpu-pci,id=vgpu
 check $L "[ok] virtio-gpu: schermo legato al buffer di lavoro"
 check $L "VBE resta di riserva"
-check $L "calcolato dalla CPU"
-grep -F "[desk] sfondo" $L
+check $L "[ok] processore: nessuno schermo, prova di conformità superata"
+check $L "processore: uguale"
+check $L "[desk] sfondo"
 check $L "[profilo] flush virtio-gpu "
 check $L "[profilo] flush VBE "
 check $L "[mk] gpu-virtio pronto"
@@ -109,16 +111,19 @@ if ! command -v Xvfb >/dev/null; then
 else
   pgrep -x Xvfb >/dev/null || { Xvfb :9 -screen 0 1920x1200x24 >/dev/null 2>&1 & sleep 1; }
   rm -f $L
-  DISPLAY=${DISPLAY:-:9} timeout 120 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-    -m 512M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci >/dev/null 2>&1 &
+  DISPLAY=${DISPLAY:-:9} timeout 120 qemu-system-x86_64 -smp 4 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+    -m 512M -display gtk,gl=on -no-reboot -serial file:$L "${VGA[@]}" -device virtio-gpu-gl-pci -device virtio-gpu-pci >/dev/null 2>&1 &
   pid=$!
   # Fino al primo fotogramma della scrivania: lo sfondo lo calcola la GPU.
   for _ in $(seq 1 400); do grep -qF -e "[desk] sfondo" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
-  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[desk] sfondo" $L
-  check $L "prova di conformità superata"
-  check $L "[gpu] sfondo 160x100: uguale alla CPU"
-  check $L "calcolato dalla GPU"
+  grep -F -e "virtio-gpu" -e "[gpu]" -e "processore" -e "[desk] sfondo" $L
+  check $L "[ok] virtio-gpu: schermo 640x480, senza calcolo"
+  check $L "[gpu] sfondo 160x100, virtio-gpu 3D: uguale"
+  check $L "[gpu] sfondo 160x100, metà virtio-gpu 3D e metà processore: uguale"
+  check $L "calcolato da virtio-gpu 3D"
+  absent $L "conformità fallita"
+  absent $L "DIVERSO"
   absent $L ": errore"
 fi
 exit $fail
