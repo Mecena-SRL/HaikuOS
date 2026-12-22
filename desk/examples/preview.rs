@@ -2479,6 +2479,24 @@ fn main() {
             snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
     }
+    if want("server_riservata") {
+        use haiku_desk::apps::server::{set_regole, Regole, Server};
+        use haiku_server::Access;
+        static R: Regole = Regole { cartelle: |_| vec![("Conti".into(), Some(vec![(1000, Access::ReadWrite), (1001, Access::Read)])), ("Vacanze".into(), None)], cambia: |_, _| true };
+        set_regole(&R);
+        let mut d = new(10);
+        let id = d.open(AppKind::Server, None);
+        let a = d.app_of(id).unwrap();
+        let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Server) };
+        sv.show(1, false);
+        sv.apri_cartella(0);
+        shot(&mut d, &dir, "server_riservata");
+        for k in 1..3 {
+            d.pointer(d.w / 2 + 60, d.h / 2);
+            d.event(haiku_desk::input::Event::Wheel(-4));
+            snap(&mut d, &dir, &format!("server_riservata_{k}"));
+        }
+    }
     if want("desktop") {
         let mut d = new(10);
         let f = d.open(AppKind::Files, None);

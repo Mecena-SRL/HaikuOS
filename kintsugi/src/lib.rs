@@ -12,6 +12,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod acl;
 pub mod argon2;
 pub mod blake3;
 pub mod btree;
@@ -52,6 +53,8 @@ pub enum Error {
     /// Chiave o passphrase errata, o blocco cifrato falsificato.
     BadKey,
     ReadOnly,
+    /// Una regola di accesso ([`acl`]) lo vieta.
+    Denied,
     /// Operazione impedita da dipendenze (cloni, snapshot).
     Busy,
     Invalid,

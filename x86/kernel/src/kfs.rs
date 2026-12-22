@@ -16,6 +16,7 @@ use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::acl;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
@@ -1307,6 +1308,74 @@ impl haiku_server::vfs::Store for PoolStore {
         }
         let Some(p) = st().pool.as_mut() else { return false };
         p.rename(a, &from, &to).and_then(|_| p.sync()).is_ok()
+    }
+    fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
+        use haiku_server::vfs::Op;
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        let groups: Vec<u32> = who.and_then(|u| acc.user(u)).map_or(Vec::new(), |u| acc.groups().iter().map(|g| g.gid).filter(|g| u.in_group(*g)).collect());
+        let s = kintsugi::acl::Subject { uid: who, groups: &groups };
+        let r = match p.rights(ds, &path, &s) {
+            Ok(r) => r,
+            // Ciò che non c'è lo dice chi lo apre; ogni altro errore vuol dire no.
+            Err(e) => return e == Error::NotFound,
+        };
+        match op {
+            Op::Read => r.deny & acl::READ == 0,
+            Op::Write => r.deny & acl::WRITE == 0,
+            Op::AddFile => r.deny & acl::WRITE == 0,
+            Op::AddDir => r.deny & acl::APPEND == 0,
+            Op::Delete => {
+                let dir = path.trim_end_matches('/').rsplit_once('/').map_or("/", |x| x.0);
+                let up = p.rights(ds, dir, &s).unwrap_or(acl::Rights { allow: 0, deny: acl::ALL });
+                r.deny & acl::DELETE == 0 && (r.allow & acl::DELETE != 0 || up.deny & acl::DELETE_CHILD == 0)
+            }
+        }
+    }
+}
+
+/// Le cartelle dentro `path` (di una condivisione) e chi può usarle: `None` = come la condivisione.
+pub fn folder_rules(path: &str) -> Vec<(String, haiku_desk::apps::server::Riservata)> {
+    use haiku_server::Access;
+    let Some((ds, path)) = PoolStore::route(path) else { return Vec::new() };
+    let Some(p) = st().pool.as_mut() else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in p.readdir(ds, &path).unwrap_or_default().into_iter().filter(|e| e.ftype == kintsugi::FileType::Dir) {
+        let Ok(l) = p.acl(ds, &format!("{}/{}", path.trim_end_matches('/'), e.name)) else { continue };
+        let own: Vec<_> = l.iter().filter(|a| !a.inherited).collect();
+        let who = own.iter().filter(|a| a.allow).filter_map(|a| match a.who {
+            acl::Who::User(u) => Some((u, if a.mask & acl::WRITE != 0 { Access::ReadWrite } else { Access::Read })),
+            _ => None,
+        });
+        out.push((e.name, (!own.is_empty()).then(|| who.collect())));
+    }
+    out
+}
+
+/// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
+pub fn set_folder_rules(path: &str, who: haiku_desk::apps::server::Riservata) -> bool {
+    use haiku_server::Access;
+    let Some((ds, inner)) = PoolStore::route(path) else { return false };
+    let Some(p) = st().pool.as_mut() else { return false };
+    let mut l = Vec::new();
+    if let Some(who) = &who {
+        for (u, a) in who.iter().filter(|x| x.1 != Access::None) {
+            l.push(acl::Ace::new(true, acl::Who::User(*u), if *a == Access::ReadWrite { acl::ALL_READ | acl::ALL_WRITE } else { acl::ALL_READ }));
+        }
+        l.push(acl::Ace::new(false, acl::Who::Everyone, acl::ALL));
+    }
+    match p.set_acl(ds, &inner, &l).and_then(|_| p.sync()) {
+        Ok(()) => {
+            crate::console::puts(&match who {
+                Some(_) => format!("[ok] Kintsugi: {} riservata a {} utenti\n", path, l.len() - 1),
+                None => format!("[ok] Kintsugi: {} non è più riservata\n", path),
+            });
+            true
+        }
+        Err(e) => {
+            crate::console::puts(&format!("[errore] Kintsugi: regole di {}: {}\n", path, why(e)));
+            false
+        }
     }
 }
 

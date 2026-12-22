@@ -7,6 +7,7 @@
 //! snapshot e lo recupera la marcatura (GC) quando lo snapshot sparisce. I contatori servono
 //! solo per i blocchi condivisi esplicitamente (reflink e deduplica, come ReFS).
 
+use crate::acl::{self, Ace};
 use crate::blake3;
 use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
 use crate::crypto::{self, Keys, Rng};
@@ -43,6 +44,10 @@ pub const K_VAULT: u8 = 14;
 /// Radice di cassaforte: tipo, inode, nonce; poi posti da sale, costo, chiave avvolta e tag.
 const V_HEAD: usize = 1 + 8 + 16;
 const V_SLOT: usize = 16 + 12 + 32 + 32;
+/// Regole di accesso dell'inode (`acl`); ci sono solo se `Stat::acl`.
+pub const K_ACL: u8 = 15;
+/// Nel campo dei permessi sul disco: l'inode ha regole di accesso.
+const MODE_ACL: u16 = 0x8000;
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -81,6 +86,8 @@ pub struct Stat {
     pub ino: Ino,
     pub ftype: FileType,
     pub mode: u16,
+    /// Ha regole di accesso (`Pool::acl`).
+    pub acl: bool,
     pub uid: u32,
     pub gid: u32,
     pub nlink: u32,
@@ -97,16 +104,18 @@ pub struct Stat {
 impl Stat {
     fn enc(&self) -> Vec<u8> {
         let mut w = W::new();
-        w.u8(VAL_RAW).u8(self.ftype as u8).u16(self.mode).u32(self.uid).u32(self.gid).u32(self.nlink);
+        w.u8(VAL_RAW).u8(self.ftype as u8).u16(self.mode | if self.acl { MODE_ACL } else { 0 }).u32(self.uid).u32(self.gid).u32(self.nlink);
         w.u64(self.size).i64(self.mtime).i64(self.ctime).i64(self.crtime).u64(self.gen).u64(self.parent);
         w.0
     }
     fn dec(ino: Ino, v: &[u8]) -> Result<Stat, Error> {
         let mut r = R::new(v.get(1..).ok_or(Error::Corrupt)?);
+        let (ftype, mode) = (FileType::from(r.u8()?)?, r.u16()?);
         Ok(Stat {
             ino,
-            ftype: FileType::from(r.u8()?)?,
-            mode: r.u16()?,
+            ftype,
+            mode: mode & !MODE_ACL,
+            acl: mode & MODE_ACL != 0,
             uid: r.u32()?,
             gid: r.u32()?,
             nlink: r.u32()?,
@@ -993,7 +1002,7 @@ impl Pool {
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
         t.insert(&mut self.io, Key::new(0, K_SUPER, 0), u64_val(ROOT_INO + 1))?;
-        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO };
+        let root = Stat { ino: ROOT_INO, ftype: FileType::Dir, mode: 0o755, acl: false, uid: 0, gid: 0, nlink: 2, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: ROOT_INO };
         t.insert(&mut self.io, Key::new(ROOT_INO, K_INODE, 0), root.enc())?;
         self.infos.insert(id, head.info.clone());
         self.heads.insert(id, head);
@@ -1572,11 +1581,18 @@ impl Pool {
         let (parts, name) = parent_and_name(path)?;
         let now = self.now;
         let txg = self.io.txg;
-        self.admit_names(ds, INODE_COST + name.len() as u64)?;
+        self.head(ds)?;
+        let (dir, mut dst, acl) = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            let dir = Self::resolve(io, h, &parts)?;
+            let dst = Self::stat_in(io, h, dir)?;
+            let acl = acl::inherit(&Self::acl_in(io, h, &dst)?);
+            (dir, dst, acl)
+        };
+        self.admit_names(ds, INODE_COST + (name.len() + acl.len() * 10) as u64)?;
         let Pool { io, heads, rng, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
-        let dir = Self::resolve(io, h, &parts)?;
-        let mut dst = Self::stat_in(io, h, dir)?;
         if dst.ftype != FileType::Dir {
             return Err(Error::NotDir);
         }
@@ -1587,8 +1603,8 @@ impl Pool {
         let ino = val_u64(&h.t()?.get(io, &sk)?.ok_or(Error::Corrupt)?)?;
         h.rw()?.insert(io, sk, u64_val(ino + 1))?;
         let nlink = if t == FileType::Dir { 2 } else { 1 };
-        let st = Stat { ino, ftype: t, mode, uid: 0, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir };
-        Self::put_stat(io, h, &st)?;
+        let st = Stat { ino, ftype: t, mode, acl: false, uid: 0, gid: 0, nlink, size: 0, mtime: now, ctime: now, crtime: now, gen: txg, parent: dir };
+        Self::put_acl(io, h, st, &acl)?;
         // Dentro una cassaforte il figlio ne fa parte, con un nonce (quindi una chiave) suo.
         let vault = Self::vault_of(io, h, dir)?;
         if vault != 0 {
@@ -1690,8 +1706,11 @@ impl Pool {
     }
 
     /// Elimina l'inode e tutto ciò che gli appartiene (record, attributi).
-    fn destroy_inode(io: &mut Io, h: &mut Head, ino: Ino) -> Result<(), Error> {
+    fn destroy_inode(io: &mut Io, h: &mut Head, ino: Ino, acl: bool) -> Result<(), Error> {
         let t = h.rw()?;
+        if acl {
+            t.remove(io, &Key::new(ino, K_ACL, 0))?;
+        }
         for kind in [K_EXTENT, K_XATTR, K_VAULT, K_INODE] {
             for (k, _) in t.range(io, Key::new(ino, kind, 0), Key::new(ino, kind, u64::MAX))? {
                 t.remove(io, &k)?;
@@ -1719,13 +1738,13 @@ impl Pool {
                 return Err(Error::NotEmpty);
             }
             Self::dir_remove(io, h, dir, name)?;
-            Self::destroy_inode(io, h, ino)?;
+            Self::destroy_inode(io, h, ino, st.acl)?;
             dst.nlink -= 1;
         } else {
             Self::dir_remove(io, h, dir, name)?;
             st.nlink -= 1;
             if st.nlink == 0 {
-                Self::destroy_inode(io, h, ino)?;
+                Self::destroy_inode(io, h, ino, st.acl)?;
             } else {
                 st.ctime = now;
                 Self::put_stat(io, h, &st)?;
@@ -1821,7 +1840,119 @@ impl Pool {
             s.ctime = now;
             Self::put_stat(io, h, &s)?;
         }
+        // In un'altra cartella valgono le regole di quella, anche per tutto ciò che c'è dentro.
+        if fdir != tdir {
+            let had = Self::acl_in(io, h, &st)?.iter().any(|a| a.inherited);
+            let to = Self::stat_in(io, h, tdir)?;
+            if had || Self::acl_in(io, h, &to)?.iter().any(|a| a.inherit) {
+                self.spread_acl(ds, tdir, ino, None)?;
+            }
+        }
         Ok(())
+    }
+
+    // ================= regole di accesso =================
+
+    fn acl_in(io: &mut Io, h: &mut Head, st: &Stat) -> Result<Vec<Ace>, Error> {
+        if !st.acl {
+            return Ok(Vec::new());
+        }
+        // Un inode che dice di avere regole ma non le ha non si apre: meglio che aprirlo a tutti.
+        let v = h.t()?.get(io, &Key::new(st.ino, K_ACL, 0))?.ok_or(Error::Corrupt)?;
+        acl::dec(v.get(1..).ok_or(Error::Corrupt)?)
+    }
+
+    /// Scrive l'inode con le sue regole.
+    fn put_acl(io: &mut Io, h: &mut Head, mut st: Stat, list: &[Ace]) -> Result<(), Error> {
+        let k = Key::new(st.ino, K_ACL, 0);
+        if !list.is_empty() {
+            let mut w = W::new();
+            w.u8(VAL_RAW);
+            acl::enc(list, &mut w);
+            h.rw()?.insert(io, k, w.0)?;
+        } else if st.acl {
+            h.rw()?.remove(io, &k)?;
+        }
+        st.acl = !list.is_empty();
+        Self::put_stat(io, h, &st)
+    }
+
+    /// Rifà le regole ereditate di `ino` (che sta in `dir`) e di tutto ciò che contiene; `own` sostituisce le sue.
+    /// Si parte dall'alto: se ci si ferma a metà, la cartella è già protetta dalle regole nuove.
+    fn spread_acl(&mut self, ds: DsId, dir: Ino, ino: Ino, mut own: Option<Vec<Ace>>) -> Result<(), Error> {
+        let parent = {
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            let st = Self::stat_in(io, h, dir)?;
+            Self::acl_in(io, h, &st)?
+        };
+        let mut todo = alloc::vec![(ino, if ino == ROOT_INO { Vec::new() } else { acl::inherit(&parent) })];
+        while let Some((ino, from)) = todo.pop() {
+            self.admit_names(ds, INODE_COST + (from.len() + acl::OWN_MAX) as u64 * 10)?;
+            let Pool { io, heads, now, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            let mut st = Self::stat_in(io, h, ino)?;
+            let old = Self::acl_in(io, h, &st)?;
+            let mut new = own.take().unwrap_or_else(|| old.iter().filter(|a| !a.inherited).copied().collect());
+            new.extend(from);
+            if new.len() > acl::TOTAL_MAX {
+                return Err(Error::TooBig);
+            }
+            let dir = st.ftype == FileType::Dir;
+            if new != old {
+                st.ctime = *now;
+                Self::put_acl(io, h, st, &new)?;
+            }
+            if dir {
+                let down = acl::inherit(&new);
+                for (_, v) in h.t()?.range(io, Key::new(ino, K_DIRENT, 0), Key::new(ino, K_DIRENT + 1, 0))? {
+                    todo.extend(dirents_dec(&v)?.into_iter().map(|(_, i, _)| (i, down.clone())));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Regole di accesso di un file o cartella: prima le proprie, poi le ereditate.
+    pub fn acl(&mut self, ds: DsId, path: &str) -> Result<Vec<Ace>, Error> {
+        let ino = self.lookup(ds, path)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let st = Self::stat_in(io, h, ino)?;
+        Self::acl_in(io, h, &st)
+    }
+
+    /// Sostituisce le regole proprie (vuoto = nessuna) e rifà le ereditate di tutto ciò che c'è dentro.
+    /// Le voci `inherited` si ignorano: vengono sempre dalla cartella che contiene il file.
+    pub fn set_acl(&mut self, ds: DsId, path: &str, list: &[Ace]) -> Result<(), Error> {
+        let own: Vec<Ace> = list.iter().filter(|a| !a.inherited).copied().collect();
+        if own.len() > acl::OWN_MAX {
+            return Err(Error::TooBig);
+        }
+        let ino = self.lookup(ds, path)?;
+        let dir = if ino == ROOT_INO { ino } else { self.lookup(ds, &parent_and_name(path)?.0.join("/"))? };
+        self.heads.get_mut(&ds).unwrap().rw()?;
+        self.spread_acl(ds, dir, ino, Some(own))
+    }
+
+    /// Cosa decidono le regole per chi chiede. `Denied` se non può nemmeno passare per una delle cartelle
+    /// sopra. I bit rwx non si guardano: valgono per ciò che le regole non decidono.
+    pub fn rights(&mut self, ds: DsId, path: &str, who: &acl::Subject) -> Result<acl::Rights, Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let parts = split_path(path);
+        let mut ino = ROOT_INO;
+        for i in 0..=parts.len() {
+            let st = Self::stat_in(io, h, ino)?;
+            let r = acl::rights(&Self::acl_in(io, h, &st)?, who);
+            let Some(name) = parts.get(i) else { return Ok(r) };
+            if r.deny & acl::EXECUTE != 0 {
+                return Err(Error::Denied);
+            }
+            ino = Self::dir_lookup(io, h, ino, name)?.ok_or(Error::NotFound)?.0;
+        }
+        Err(Error::NotFound)
     }
 
     pub fn chmod(&mut self, ds: DsId, path: &str, mode: u16, uid: u32, gid: u32) -> Result<(), Error> {
@@ -2944,6 +3075,7 @@ impl Pool {
             let mut inodes: BTreeMap<Ino, Stat> = BTreeMap::new();
             let mut links: BTreeMap<Ino, u32> = BTreeMap::new();
             let mut subdirs: BTreeMap<Ino, u32> = BTreeMap::new();
+            let acls: BTreeSet<Ino> = all.iter().filter(|(k, _)| k.kind == K_ACL).map(|(k, _)| k.obj).collect();
             for (k, v) in &all {
                 if k.kind == K_INODE {
                     inodes.insert(k.obj, Stat::dec(k.obj, v)?);
@@ -2966,11 +3098,14 @@ impl Pool {
                         }
                     }
                 }
-                if (k.kind == K_EXTENT || k.kind == K_XATTR || (k.kind == K_VAULT && k.obj != 0)) && !inodes.contains_key(&k.obj) {
+                if (k.kind == K_EXTENT || k.kind == K_XATTR || k.kind == K_ACL || (k.kind == K_VAULT && k.obj != 0)) && !inodes.contains_key(&k.obj) {
                     rep.errors.push(alloc::format!("{}: dati orfani dell'inode {}", name, k.obj));
                 }
             }
             for (ino, s) in &inodes {
+                if s.acl != acls.contains(ino) {
+                    rep.errors.push(alloc::format!("{}: regole di accesso dell'inode {} fuori posto", name, ino));
+                }
                 let want = if s.ftype == FileType::Dir { 2 + subdirs.get(ino).copied().unwrap_or(0) } else { links.get(ino).copied().unwrap_or(0) };
                 if s.nlink != want {
                     rep.errors.push(alloc::format!("{}: inode {} nlink {} invece di {}", name, ino, s.nlink, want));
