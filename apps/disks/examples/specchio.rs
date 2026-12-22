@@ -1,5 +1,5 @@
 //! Immagini per `x86/scripts/test-kfs-sostituisci.sh`: un pool a specchio su due dischi GPT con
-//! qualche file, più un disco nuovo con una partizione vuota. Uso: `specchio <cartella>`.
+//! qualche file, più un disco nuovo con una partizione vuota. Uso: `specchio <cartella> [copie]` (di solito 2).
 
 use haiku_disks::gpt::{Guid, Kind};
 use haiku_disks::ops::{self, Format, Op, View};
@@ -9,7 +9,8 @@ use kintsugi::{BlockDevice, MemDev, Pool};
 use std::collections::BTreeSet;
 
 fn main() {
-    let dir = std::env::args().nth(1).expect("uso: specchio <cartella>");
+    let dir = std::env::args().nth(1).expect("uso: specchio <cartella> [copie]");
+    let copies = std::env::args().nth(2).map_or(2, |c| c.parse().expect("copie"));
     // (nome, MiB del disco, MiB della partizione)
     let spec = [("spec-a", 64u64, 60u64), ("spec-b", 64, 60), ("spec-nuovo", 96, 90)];
     let guid = |i: usize| Guid::parse(&format!("F0000000-0000-4000-8000-00000000020{i}")).unwrap();
@@ -26,7 +27,7 @@ fn main() {
     };
     let mut pool = Pool::format(vec![part(0), part(1)], b"specchio").unwrap();
     let fs = pool.find("root").unwrap();
-    pool.set_protection(fs, 2, 0).unwrap();
+    pool.set_protection(fs, copies, 0).unwrap();
     pool.mkdir_all(fs, "/prova").unwrap();
     for n in 0..8u32 {
         let data: Vec<u8> = (0..500_000u32).map(|i| (i.wrapping_mul(2_654_435_761).wrapping_add(n) >> 13) as u8).collect();

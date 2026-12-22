@@ -20,6 +20,9 @@ pub const LABEL: u64 = 16;
 pub const RING: u64 = 8;
 /// Letture fallite dopo cui un disco guasto non si interroga più.
 const READ_TRIES: u8 = 3;
+/// Letture fallite di fila dopo le quali un disco sostituito non si legge più: chi cede ha zone
+/// rovinate, chi è morto non risponde mai.
+const OLD_TRIES: u8 = 8;
 /// Transazioni per cui un blocco liberato non viene riusato (riavvolgimento sicuro).
 pub const QUARANTINE: u64 = 2;
 pub const MAX_DEVS: usize = 16;
@@ -116,6 +119,15 @@ impl Bitmap {
     }
 }
 
+/// Disco che stava in un posto prima di quello nuovo. Si legge soltanto, e solo ciò che nessun altro
+/// disco ha: ogni blocco si controlla con la sua impronta, quindi un contenuto vecchio non passa mai.
+pub struct OldDev {
+    pub dev: Box<dyn BlockDevice>,
+    pub guid: [u8; 16],
+    /// Letture fallite di fila.
+    errs: u8,
+}
+
 pub struct DevSlot {
     pub dev: Option<Box<dyn BlockDevice>>,
     pub blocks: u64,
@@ -130,6 +142,8 @@ pub struct DevSlot {
     /// ancora, per ciò che sta solo lì, finché non ne falliscono `READ_TRIES`.
     pub failed: bool,
     read_errs: u8,
+    /// Dischi sostituiti da questo, finché si ricostruisce.
+    pub old: Vec<OldDev>,
     /// Nella transazione aperta qualche blocco è finito solo su questo disco.
     sole: bool,
     /// Guastato nella transazione aperta.
@@ -169,6 +183,7 @@ impl DevSlot {
             leaving: false,
             failed: false,
             read_errs: 0,
+            old: Vec::new(),
             sole: false,
             just_failed: false,
             spare: false,
@@ -260,6 +275,8 @@ pub struct Stats {
     pub moved: u64,
     /// Letture servite dal livello veloce.
     pub fast_reads: u64,
+    /// Blocchi che si leggevano solo da un disco sostituito.
+    pub salvaged: u64,
 }
 
 pub struct Io {
@@ -757,6 +774,9 @@ impl Io {
 
     fn read_at(&mut self, l: Dva, n: u64) -> Option<Vec<u8>> {
         let slot = self.devs.get_mut(l.dev as usize)?;
+        if slot.failed && slot.read_errs >= READ_TRIES {
+            return None;
+        }
         let dev = slot.dev.as_mut()?;
         if l.addr + n > slot.blocks {
             return None;
@@ -767,9 +787,49 @@ impl Io {
         }
         if slot.failed {
             // Ogni tentativo può costare secondi di attesa: dopo qualcuno si smette.
+            // Resta collegato: quando si sostituisce può ancora dare ciò che si legge.
             slot.read_errs += 1;
-            if slot.read_errs >= READ_TRIES {
-                slot.dev = None;
+        }
+        None
+    }
+
+    /// Mette da parte il disco del posto `d`, che si sta sostituendo.
+    pub fn retire(&mut self, d: usize) {
+        let s = &mut self.devs[d];
+        s.read_errs = 0;
+        if let Some(dev) = s.dev.take() {
+            s.old.push(OldDev { dev, guid: s.guid, errs: 0 });
+        }
+    }
+
+    /// Ricorda un disco sostituito nel posto `d` prima di un riavvio.
+    pub fn recall(&mut self, d: usize, dev: Box<dyn BlockDevice>, guid: [u8; 16]) {
+        self.devs[d].old.push(OldDev { dev, guid, errs: 0 });
+    }
+
+    /// Cosa c'è alla posizione `l` sui dischi sostituiti di quel posto.
+    fn old_at(&mut self, l: Dva, n: u64) -> Vec<Vec<u8>> {
+        let Some(slot) = self.devs.get_mut(l.dev as usize) else { return Vec::new() };
+        let mut out = Vec::new();
+        for o in slot.old.iter_mut().filter(|o| l.addr + n <= o.dev.blocks()) {
+            let mut buf = alloc::vec![0u8; n as usize * BS];
+            if o.dev.read(l.addr, &mut buf).is_ok() {
+                o.errs = 0;
+                out.push(buf);
+            } else {
+                o.errs += 1;
+            }
+        }
+        slot.old.retain(|o| o.errs < OLD_TRIES);
+        out
+    }
+
+    /// Una copia valida del blocco dai dischi sostituiti.
+    fn old_copy(&mut self, p: &BlockPtr) -> Option<Vec<u8>> {
+        for &d in p.dvas() {
+            if let Some(b) = self.old_at(d, p.psize as u64).into_iter().find(|b| verify(p, b)) {
+                self.stats.salvaged += 1;
+                return Some(b);
             }
         }
         None
@@ -795,26 +855,11 @@ impl Io {
         let k = p.data_cols();
         let m = p.parity as usize;
         let n = p.dva_blocks();
-        let csize = p.csize as usize;
         let mut cols: Vec<Option<Vec<u8>>> = (0..k + m).map(|_| None).collect();
         for i in 0..k {
             cols[i] = self.read_at(p.dvas[i], n);
         }
-        let data_ok = |cols: &[Option<Vec<u8>>]| -> bool {
-            if cols[..k].iter().any(|c| c.is_none()) {
-                return false;
-            }
-            let mut h = blake3::Hasher::new();
-            let mut left = csize;
-            for c in &cols[..k] {
-                let c = c.as_ref().unwrap();
-                let t = left.min(c.len());
-                h.update(&c[..t]);
-                left -= t;
-            }
-            h.finalize() == p.sum
-        };
-        if !all && data_ok(&cols) {
+        if !all && stripe_ok(p, &cols) {
             // Lettura normale: bastano le colonne di dati (la parità non si legge).
             let v = cols.into_iter().take(k).map(|c| c.unwrap()).collect::<Vec<_>>();
             return Some((v, Vec::new()));
@@ -822,33 +867,31 @@ impl Io {
         for i in k..k + m {
             cols[i] = self.read_at(p.dvas[i], n);
         }
-        let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
-        if erased.len() > m {
-            return None;
-        }
-        let present: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_some()).collect();
-        // Ricostruzione combinatoria: si prova a considerare guaste 0, 1, ... colonne in più
-        // finché l'impronta torna (la checksum dice quale colonna mente, come RAIDZ).
-        for extra in 0..=(m - erased.len()) {
-            let mut sets = Vec::new();
-            combos(&present, extra, &mut sets, &mut Vec::new(), 0);
-            for s in sets {
-                let mut t = cols.clone();
-                for &i in &s {
-                    t[i] = None;
-                }
-                if !rs::reconstruct(&mut t, k, m) || !data_ok(&t) {
-                    continue;
-                }
-                // Forma canonica: dati veri, riempimento a zero, parità ricalcolata. Ogni colonna
-                // letta che differisce (anche nel riempimento o nella parità) va riscritta.
-                let mut data: Vec<u8> = t[..k].iter().flat_map(|c| c.as_ref().unwrap().iter().copied()).collect();
-                data[csize..].fill(0);
-                let dcols: Vec<&[u8]> = data.chunks(n as usize * BS).collect();
-                let par = rs::encode(&dcols, m);
-                let full: Vec<Vec<u8>> = dcols.iter().map(|c| c.to_vec()).chain(par).collect();
-                let bad: Vec<usize> = (0..k + m).filter(|&i| cols[i].as_ref() != Some(&full[i])).collect();
-                return Some((full, bad));
+        let full = match solve(p, &cols) {
+            Some(f) => f,
+            None => {
+                let f = self.old_stripe(p, &cols)?;
+                self.stats.salvaged += 1;
+                f
+            }
+        };
+        // Ogni colonna letta che differisce (anche nel riempimento o nella parità) va riscritta.
+        let bad: Vec<usize> = (0..k + m).filter(|&i| cols[i].as_ref() != Some(&full[i])).collect();
+        Some((full, bad))
+    }
+
+    /// Ricompone una stripe usando anche le colonne dei dischi sostituiti, in ogni combinazione con
+    /// quelle di adesso.
+    fn old_stripe(&mut self, p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> Option<Vec<Vec<u8>>> {
+        let n = p.dva_blocks();
+        let alt: Vec<(usize, Vec<u8>)> = (0..cols.len()).flat_map(|i| self.old_at(p.dvas[i], n).into_iter().map(move |b| (i, b))).take(6).collect();
+        for mask in 1u32..1 << alt.len() {
+            let mut t = cols.to_vec();
+            for (_, (i, b)) in alt.iter().enumerate().filter(|(j, _)| mask >> j & 1 == 1) {
+                t[*i] = Some(b.clone());
+            }
+            if let Some(f) = solve(p, &t) {
+                return Some(f);
             }
         }
         None
@@ -894,7 +937,7 @@ impl Io {
                 _ => bad.push(d),
             }
         }
-        let Some(buf) = good else {
+        let Some(buf) = good.or_else(|| self.old_copy(p)) else {
             self.stats.lost += 1;
             return Err(Error::Corrupt);
         };
@@ -947,7 +990,7 @@ impl Io {
                 _ => bad.push(d),
             }
         }
-        match good {
+        match good.or_else(|| self.old_copy(p)) {
             None => {
                 self.stats.lost += 1;
                 (0, 0, true)
@@ -1267,8 +1310,9 @@ impl Io {
         let guid = s.guid;
         let (tier, failed, sole, just) = (s.tier, s.failed, s.sole, s.just_failed);
         let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
-        let dev = s.dev.take();
+        let (dev, old, errs) = (s.dev.take(), core::mem::take(&mut s.old), s.read_errs);
         *s = DevSlot::new(dev, blocks, guid);
+        (s.old, s.read_errs) = (old, errs);
         s.tier = tier;
         s.failed = failed;
         s.sole = sole;
@@ -1548,4 +1592,49 @@ impl Io {
         self.devs.push(s);
         self.devs.len() - 1
     }
+}
+
+/// Le colonne di dati ci sono tutte e l'impronta torna.
+fn stripe_ok(p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> bool {
+    let mut h = blake3::Hasher::new();
+    let mut left = p.csize as usize;
+    for c in &cols[..p.data_cols()] {
+        let Some(c) = c else { return false };
+        let t = left.min(c.len());
+        h.update(&c[..t]);
+        left -= t;
+    }
+    h.finalize() == p.sum
+}
+
+/// Colonne corrette di una stripe da quelle lette, o `None` se non bastano.
+fn solve(p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> Option<Vec<Vec<u8>>> {
+    let (k, m) = (p.data_cols(), p.parity as usize);
+    let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
+    if erased.len() > m {
+        return None;
+    }
+    let present: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_some()).collect();
+    // Ricostruzione combinatoria: si prova a considerare guaste 0, 1, ... colonne in più
+    // finché l'impronta torna (la checksum dice quale colonna mente, come RAIDZ).
+    for extra in 0..=(m - erased.len()) {
+        let mut sets = Vec::new();
+        combos(&present, extra, &mut sets, &mut Vec::new(), 0);
+        for s in sets {
+            let mut t = cols.to_vec();
+            for &i in &s {
+                t[i] = None;
+            }
+            if !rs::reconstruct(&mut t, k, m) || !stripe_ok(p, &t) {
+                continue;
+            }
+            // Forma canonica: dati veri, riempimento a zero, parità ricalcolata.
+            let mut data: Vec<u8> = t[..k].iter().flat_map(|c| c.as_ref().unwrap().iter().copied()).collect();
+            data[p.csize as usize..].fill(0);
+            let dcols: Vec<&[u8]> = data.chunks(p.dva_blocks() as usize * BS).collect();
+            let par = rs::encode(&dcols, m);
+            return Some(dcols.iter().map(|c| c.to_vec()).chain(par).collect());
+        }
+    }
+    None
 }
