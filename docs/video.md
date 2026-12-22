@@ -47,6 +47,9 @@ Nel kernel in QEMU **senza accelerazione** (tutto emulato, 4 processori, solo SS
 | VP9 720 righe | 1.350 ms | 69 ms (14 al secondo) |
 | VP9 1080 righe | non si apre in 30 secondi | circa 225 ms (4-5 al secondo) |
 
+Gli altri formati, stessa prova (4 processori emulati, letti dal contatore dentro il filmato): H.264, H.265 e AV1 a 360 righe scorrono a 24
+al secondo; a 720 righe H.264 e AV1 ne fanno circa 10; a 1080 righe AV1 circa 6 e H.264 circa 3.
+
 Su un computer vero, con questi numeri, 1080 righe dovrebbero bastare anche a un processore solo: **non ancora provato**.
 In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
 
