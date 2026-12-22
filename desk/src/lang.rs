@@ -106,6 +106,7 @@ const EN: &[(&str, &str)] = &[
     ("Altitudine", "Altitude"),
     ("Altra durata, come 7 o 1:30", "Other duration, like 7 or 1:30"),
     ("Altra vista", "Other view"),
+    ("Altri strumenti", "More tools"),
     ("Altrimenti barra di avanzamento", "Otherwise a progress bar"),
     ("Altrimenti nell'icona dell'app", "Otherwise in the app icon"),
     ("Alza volume", "Volume up"),
