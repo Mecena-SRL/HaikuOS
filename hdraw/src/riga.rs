@@ -228,6 +228,7 @@ impl Passi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::mix;
 
     /// Righe a caso di ogni lunghezza: a gruppi o un pixel per volta, gli stessi numeri.
     #[test]
@@ -269,5 +270,13 @@ mod tests {
         // Il niente non tocca, il tutto copre, in mezzo si arrotonda al più vicino.
         assert_eq!((over(0xFF12_3456, 0xFF65_4321, 0), over(0xFF12_3456, 0xFF65_4321, 255)), (0xFF12_3456, 0xFF65_4321));
         (0..=255 * 255).for_each(|v| assert_eq!(su255(v), (v + 127) / 255));
+        // `mix` fa due canali per volta: gli stessi numeri di uno per volta, per difetto.
+        let c = |v: u32| u32::from_le_bytes([v, 255 - v, 255 - v, v].map(|v| v as u8));
+        for n in 0..1 << 24 {
+            let [a, b, t, _] = n.to_le_bytes().map(u32::from);
+            let uno = |a: u32, b: u32| (a * (255 - t) + b * t) / 255;
+            let (dritto, inverso) = (uno(a, b), uno(255 - a, 255 - b));
+            assert_eq!(mix(c(a), c(b), t), u32::from_le_bytes([dritto, inverso, inverso, dritto].map(|v| v as u8)));
+        }
     }
 }
