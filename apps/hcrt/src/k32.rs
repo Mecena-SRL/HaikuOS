@@ -35,6 +35,7 @@ extern "system" {
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     // In realtà sono di `kernelbase`.
+    fn SystemFunction036(o: *mut u8, n: u32) -> u8;
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
     fn WakeByAddressSingle(a: *const AtomicU32);
     fn WakeByAddressAll(a: *const AtomicU32);
@@ -641,6 +642,25 @@ k! {
     fn GetComputerNameA(o: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 256], 256); GetComputerNameExW(0, b.as_mut_ptr(), &mut k); let r = narrow(&b[..k as usize]); let ok = (r.len() as u32) < *n; *n = if ok { put(&r, o, *n) } else { r.len() as u32 + 1 }; ok as i32 }
     fn GetUserNameW(o: *mut u16, n: *mut u32) -> i32 { let r: Vec<u16> = "utente".encode_utf16().collect(); let ok = (r.len() as u32) < *n; if ok { put(&r, o, *n); } *n = r.len() as u32 + 1; ok as i32 }
     fn GetUserNameA(o: *mut u8, n: *mut u32) -> i32 { let ok = 6 < *n; if ok { put(b"utente", o, *n); } *n = 7; ok as i32 }
+    fn GetUserNameExW(_f: u32, _o: *mut u16, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    fn GetUserNameExA(_f: u32, _o: *mut u8, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    // Numeri a caso per chi li chiede alla vecchia maniera; chiavi e certificati di Windows non ce ne sono.
+    fn CryptAcquireContextW(o: *mut usize, _c: *const u16, _p: *const u16, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptAcquireContextA(o: *mut usize, _c: *const u8, _p: *const u8, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptGenRandom(_h: usize, n: u32, o: *mut u8) -> i32 { SystemFunction036(o, n) as i32 }
+    fn CryptReleaseContext(_h: usize, _f: u32) -> i32 { 1 }
+    // Entrare in rete con l'utente di un dominio (SSPI): qui un dominio non c'è, e i programmi provano in un altro modo.
+    fn AcquireCredentialsHandleW() -> u32 { 0x8009_030E }
+    fn AcquireCredentialsHandleA() -> u32 { 0x8009_030E }
+    fn InitializeSecurityContextW() -> u32 { 0x8009_0302 }
+    fn InitializeSecurityContextA() -> u32 { 0x8009_0302 }
+    fn QueryContextAttributesW() -> u32 { 0x8009_0301 }
+    fn QueryContextAttributesA() -> u32 { 0x8009_0301 }
+    fn MakeSignature() -> u32 { 0x8009_0301 }
+    fn VerifySignature() -> u32 { 0x8009_0301 }
+    fn DeleteSecurityContext() -> u32 { 0 }
+    fn FreeCredentialsHandle() -> u32 { 0 }
+    fn FreeContextBuffer() -> u32 { 0 }
     fn GetSystemPowerStatus(o: *mut u8) -> i32 { copy([1, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255].as_ptr(), o, 12); 1 }
     fn GetPriorityClass(_h: Handle) -> u32 { 0x20 }
     fn SetPriorityClass(_h: Handle, _c: u32) -> i32 { 1 }

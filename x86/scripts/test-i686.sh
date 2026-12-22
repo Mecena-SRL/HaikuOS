@@ -15,10 +15,11 @@ rm -rf build/iso32
 
 run() { # $1 cpu, $2 log, [$3 screendump]
   rm -f "$2" build/qmp32.sock
-  timeout 20 qemu-system-i386 -cpu "$1" -cdrom build/haikuos32.iso -m 256M -vga std -display none \
+  timeout 60 qemu-system-i386 -cpu "$1" -cdrom build/haikuos32.iso -m 256M -vga std -display none \
     -no-reboot -serial file:"$2" -qmp unix:build/qmp32.sock,server,nowait &
   local pid=$!
-  sleep 6
+  # Il menu di avvio aspetta 5 secondi, poi si guarda finché il kernel ha detto la sua.
+  while kill -0 "$pid" 2>/dev/null && ! grep -Eqs 'pronto|NON SUPPORTATA' "$2"; do sleep 0.5; done
   [ -n "${3:-}" ] && python3 - "$3" <<'PY'
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect("build/qmp32.sock"); f = s.makefile("rw"); f.readline()

@@ -1,7 +1,7 @@
 //! Programmi Windows nel layer: il programma di prova del kernel (`apps/win/ciao.c`), solo o con quelli Linux.
 mod host;
 use haiku_cushion::{files::{Files, Tree, What}, screen::Event, Session};
-use host::{run, Real};
+use host::{run, run_net, Real, Wire};
 
 const CIAO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/bin/win-ciao-x86_64.exe");
 
@@ -78,6 +78,31 @@ fn sistema() {
     let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
         {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D} 1 0, 5\nsid 1 12 1\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// La rete (`apps/win/rete.c`), e la stessa cosa senza permesso.
+#[test]
+fn rete() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || for c in l.incoming() {
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, mut b) = (c.unwrap(), [0; 4096]);
+            while let Ok(n @ 1..) = c.read(&mut b) {
+                c.write_all(&b[..n]).unwrap();
+            }
+            let _ = c.write_all(b"addio");
+        });
+    });
+    let go = |net: Option<&dyn haiku_cushion::net::Net>| {
+        let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_| {});
+        (r.out, r.code, r.err)
+    };
+    let (out, code, err) = go(Some(&Wire::new(port)));
+    let attesa = "0 202\n10.1.2.3:http, 11001, 10.1.2.3\n80 2, 70000 70005, o\n1 1 1 3, eco 0\ncollegato 0, scrive 4, ciaoaddio, chiuso\nrifiutato 10061 10061\n";
+    assert_eq!((out.as_str(), code), (attesa, 0), "{err}");
+    assert_eq!(go(None).0, "0 202\nsenza rete: 11002, socket 10013\n");
 }
 
 /// Eccezioni (`apps/win/cpp.cpp`), nelle tre forme dei compilatori: MinGW, Visual C++ di prima del 2019 e di oggi.

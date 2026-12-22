@@ -29,6 +29,11 @@ pub fn write(bus: u8, dev: u8, func: u8, reg: u8, val: u32) {
     }
 }
 
+/// Fa rispondere il dispositivo ai suoi indirizzi di memoria, e gli lascia toccare la RAM.
+pub fn wake(d: Dev) {
+    write(d.bus, d.dev, d.func, 0x04, read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+}
+
 /// Un dispositivo trovato: classe e sottoclasse PCI (es. 0x01/0x06 = AHCI).
 #[derive(Clone, Copy)]
 pub struct Dev {

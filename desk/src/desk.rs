@@ -2944,6 +2944,7 @@ impl Desk {
                 any |= w.app.tick(&mut cx);
             }
         }
+        self.fasce_tick(); // prima: la misura che un'app chiede è del contenuto, sotto la fascia
         for id in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
             self.ascolta(id);
         }
@@ -2960,7 +2961,6 @@ impl Desk {
         }
         self.process_reqs();
         self.lavori_tick();
-        self.fasce_tick();
         self.save_due();
         let _ = dt;
         if let Some(t0) = self.cap_flash {
