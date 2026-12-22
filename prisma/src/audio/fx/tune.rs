@@ -1,7 +1,7 @@
 //! Intonazione: porta ogni nota al suo posto. Taglia la voce onda per onda e la ricuce più fitta o più
 //! larga (PSOLA), così cambia la nota e non chi canta; dove non c'è una nota passa tutto com'è.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, pitch::Pitch, Core, Family, Info, Time};
+use super::{follow, gear, num, pick, pitch::Pitch, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 
 pub static INFO: Info = Info {
@@ -17,7 +17,7 @@ pub static INFO: Info = Info {
         num("quanto", "Quanto corregge", "%", 0.0, 100.0, 100.0),
         num("lascia", "Lascia stare entro", "centesimi", 0.0, 50.0, 0.0),
         num("vibrato", "Vibrato", "%", 0.0, 200.0, 100.0),
-        pick("timbro", "Timbro", &["Lo lascia stare", "Segue la nota"]),
+        gear("timbro", "Timbro", &["Lo lascia stare", "Segue la nota"]),
         pick("voce", "Voce", &["Media", "Acuta", "Grave", "Strumento"]),
         num("sposta", "Sposta di", "semitoni", -12.0, 12.0, 0.0),
     ],
@@ -211,6 +211,8 @@ impl Tune {
             let (lo, hi) = (-(left / speed) as i64 - 1, (right / speed) as i64 + 1);
             let base = floor64(self.next);
             let part = (self.next - base as f64) as f32;
+            // Ciò che è già uscito non si tocca: tornerebbe fuori al giro dopo.
+            let lo = lo.max(self.t - 1 - base);
             for i in lo..=hi {
                 // Quanto dista dal taglio, in campioni d'ingresso.
                 let u = (i as f32 - part) * speed;

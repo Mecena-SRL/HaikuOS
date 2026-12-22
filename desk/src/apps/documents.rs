@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use haiku_carta::{note, rich, slot_char, Carta, SLOTS};
 use haiku_office::rich::{read_comments, read_docx_notes, read_odt_colors, write_comment, write_docx_notes, write_odt_colors, Comments};
 use haiku_office::zip;
-use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA};
+use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIGA};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
@@ -156,12 +156,16 @@ fn quanto_fa(m: u32, ora: u32) -> String {
 }
 
 impl Documents {
-    pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
-        let mut c = match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
+    fn leggi(fs: &Fs, file: Option<Id>) -> Carta {
+        match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
-        };
+        }
+    }
+
+    pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
+        let mut c = Self::leggi(fs, file);
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
         let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, nome: "Senza titolo" };
@@ -342,6 +346,14 @@ impl App for Documents {
             self.su = k;
             self.send(K_SYS | SYS_RIGA | k);
         }
+    }
+    fn dorme(&mut self, si: bool) {
+        self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.file = Some(f);
+        self.c.riprendi(Self::leggi(fs, Some(f)));
+        self.sync();
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)

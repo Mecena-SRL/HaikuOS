@@ -318,7 +318,7 @@ Le tracce si contano da 0; la traccia **−1** è il master.
 | `diapason_region_add {track, at, bars, type, loop, name}` | nuova regione MIDI, batterista o loop |
 | `diapason_region_set {track, region, at, bars, name, gain, fade_in, fade_out}` | modifica una regione |
 | `diapason_region_remove {track, region}` | elimina una regione |
-| `diapason_notes {track, region, notes, replace}` | note del piano roll (`[inizio, durata, altezza, intensità]`, 24 tick = 1/4) |
+| `diapason_notes {track, region, notes, replace}` | note del piano roll (`[inizio, durata, altezza, intensità]`, 960 tick = 1/4) |
 | `diapason_quantize {track, region, grid, strength}` | quantizza |
 | `diapason_transpose {track, region, semitones}` | trasponi |
 | `diapason_drummer {track, region, who, x, y, fill, swing, parts}` | batterista |

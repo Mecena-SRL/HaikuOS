@@ -1,7 +1,7 @@
 //! Compressore: sei caratteri, un'orecchia che può non sentire i bassi, sguardo in avanti, e quattro bande
 //! nella stessa finestra. Il conto è in decibel: quanto togliere, poi quanto in fretta.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, Core, Ear, Family, Info, Late, Time};
+use super::{follow, gear, num, pick, Core, Ear, Family, Info, Late, Time};
 use alloc::boxed::Box;
 
 const YES: &[&str] = &["No", "Sì"];
@@ -12,7 +12,7 @@ pub(super) static INFO: Info = Info {
     family: Family::Volume,
     params: &[
         pick("carattere", "Carattere", &["Pulito", "Dolce", "Valvola", "Deciso", "Colla", "Mano"]),
-        pick("bande", "Bande", &["Tutto insieme", "4 bande"]),
+        gear("bande", "Bande", &["Tutto insieme", "4 bande"]),
         num("soglia", "Soglia", "dB", -60.0, 0.0, -18.0),
         num("rapporto", "Rapporto", "a 1", 1.0, 20.0, 2.0),
         num("piega", "Piega", "dB", 0.0, 24.0, 6.0),
@@ -36,7 +36,7 @@ pub(super) static INFO: Info = Info {
         num("attacco", "Attacco", "ms", 0.05, 250.0, 20.0),
         num("ritorno", "Ritorno", "ms", 5.0, 2500.0, 120.0),
         num("recupera", "Recupera", "dB", -24.0, 24.0, 0.0),
-        pick("sola", "Solo questa", YES),
+        gear("sola", "Solo questa", YES),
     ],
     n: 4,
     mix: 1.0,

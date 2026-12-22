@@ -313,7 +313,7 @@ fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'st
 /// Una riga per ogni permesso chiesto, app di sistema e poi installate: nome, chiave, bit.
 fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
     use crate::{apps::iso, pacchetti};
-    let mie = iso::PROGS.iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
+    let mie = iso::PROGS[..iso::TESTO_BIS as usize].iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
     let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| {
         // Un'app Linux non dichiara niente: c'è da quando ha chiesto qualcosa.
         let k = pacchetti::chiave(n);

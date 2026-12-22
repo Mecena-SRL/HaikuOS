@@ -1,6 +1,6 @@
 //! Movimento: otto moti con lo stesso giro, libero o a tempo. I bassi sotto una nota restano fermi.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, Core, Family, Info, Time};
+use super::{follow, gear, num, pick, Core, Family, Info, Time};
 use alloc::boxed::Box;
 use core::f32::consts::{FRAC_PI_2, TAU};
 
@@ -9,7 +9,7 @@ pub(super) static INFO: Info = Info {
     name: "Movimento",
     family: Family::Space,
     params: &[
-        pick("moto", "Moto", &["Coro", "Flanger", "Phaser", "Tremolo", "Vibrato", "Rotante", "Giro", "Filtro"]),
+        gear("moto", "Moto", &["Coro", "Flanger", "Phaser", "Tremolo", "Vibrato", "Rotante", "Giro", "Filtro"]),
         pick("da", "Lo muove", &["Il tempo", "Libero"]),
         num("ogni", "Un giro ogni", "quarti", 0.0625, 64.0, 4.0),
         num("hz", "Un giro ogni", "Hz", 0.02, 20.0, 0.6),
@@ -100,7 +100,9 @@ impl Core for Movement {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], _: [&[f32]; 2], t: &Time) {
         let v = self.v;
         let (kind, timed) = (v[0] as usize, v[1] < 0.5);
-        let copies = if kind == 0 { round(v[5]) as usize } else { 1 };
+        // Una copia può entrare o uscire a poco a poco.
+        let many = if kind == 0 { v[5] } else { 1.0 };
+        let copies = -floor(-many) as usize;
         let want = if timed { t.bpm / 60.0 / v[2] } else { v[3] };
         // A tempo la fase è quella del brano: se è altrove ci scivola, senza salti.
         let mut push = 0.0;
@@ -131,13 +133,13 @@ impl Core for Movement {
                 }
                 match kind {
                     0 | 1 | 4 => {
-                        let norm = 1.0 / sqrt(1.0 + copies as f32);
+                        let norm = 1.0 / sqrt(1.0 + many);
                         let d: [(f32, f32); 8] = core::array::from_fn(|k| if k < copies { (self.late(kind, was, c, k, deep0), self.late(kind, now, c, k, deep1)) } else { (1.0, 1.0) });
                         for (i, x) in s.iter_mut().enumerate() {
                             self.line[c].push(*x + if kind == 1 { self.back[c] * feed } else { 0.0 });
                             let mut wet = 0.0;
                             for (k, d) in d[..copies].iter().enumerate() {
-                                let y = self.line[c].read(slide(d.0, d.1, i, n));
+                                let y = self.line[c].read(slide(d.0, d.1, i, n)) * (many - k as f32).min(1.0);
                                 wet += if k % 2 == 1 { -y } else { y };
                             }
                             self.back[c] = wet;

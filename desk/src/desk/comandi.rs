@@ -60,7 +60,7 @@ impl Desk {
         let kind = self.wins[i].app.kind();
         let mut c: Vec<(u8, Voce)> = Vec::new();
         if q.chars().count() >= 3 {
-            for it in self.wins[i].app.menus(&self.fs).into_iter().flat_map(|m| m.1).filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
+            for it in self.wins[i].app.menus(&self.fs).into_iter().flat_map(|m| m.1).chain(self.del_foglio(i)).filter(|it| it.enabled && it.id != 0 && !it.is_sep()) {
                 let Some(g) = grado(&it.label, it.also(), &q) else { continue };
                 if !c.iter().any(|o| o.1.it.id == it.id || o.1.it.label == it.label) {
                     c.push((g, Voce { gruppo: "Comandi", coda: crate::lang::tr(it.key).into(), it, testo: None }));
