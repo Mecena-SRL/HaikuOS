@@ -137,6 +137,8 @@ enum Job {
     Scan,
     Join { ssid: Vec<u8>, password: Vec<u8> },
     Leave,
+    /// Spenta: lascia la rete ma se la ricorda.
+    Off,
     /// Di nuovo sulla rete scelta.
     Back,
 }
@@ -180,7 +182,7 @@ async fn work(c: &'static mut Card, job: Job) -> Out {
             let empty = || match &job {
                 Job::Up => Out::Up(Err("manca la memoria".into())),
                 Job::Scan => Out::Nets(Vec::new()),
-                Job::Leave => Out::Left,
+                Job::Leave | Job::Off => Out::Left,
                 Job::Join { .. } | Job::Back => Out::Join(Err("manca la memoria")),
             };
             let out = empty();
@@ -198,7 +200,7 @@ async fn usb(a: &'static mut Ar9271, job: Job) -> Out {
             None => Out::Nets(Vec::new()),
         },
         Job::Join { ssid, password } => Out::Join(a.connect(&ssid, &password, ALL, 5_000_000).await),
-        Job::Leave => {
+        Job::Leave | Job::Off => {
             a.leave().await;
             Out::Left
         }
@@ -231,7 +233,7 @@ fn on_pci(p: &mut Pci, job: Job) -> Out {
             puts(&format!("[wifi] scansione: {}\n", e));
             Vec::new()
         })),
-        Job::Leave => {
+        Job::Leave | Job::Off => {
             (p.on, _) = (false, LOST.store(false, Ordering::Relaxed));
             c.lascia();
             Out::Left
@@ -267,6 +269,9 @@ impl Jobs {
 
     /// Comincia `job`: chi porta i dati ha finito (il lock) e non ricomincia finché la radio è occupata.
     fn begin(&mut self, id: u32, job: Job) {
+        if home().off && matches!(job, Job::Scan | Job::Join { .. }) {
+            return self.end(id, Err("il Wi-Fi è spento"));
+        }
         let Some(a) = dev().as_mut() else { return self.end(id, Err(GONE)) };
         nic::locked(|| BUSY.store(true, Ordering::SeqCst));
         self.now = Some((id, job.clone(), Box::pin(work(a, job))));
@@ -329,6 +334,11 @@ impl Jobs {
                 Err("la radio non parte")
             }
             (_, Out::Nets(n)) => Ok(n),
+            (Job::Off, _) => {
+                h.out();
+                puts(&format!("[ok] wifi {}: spenta\n", who()));
+                Ok(Vec::new())
+            }
             (_, Out::Left) => {
                 (h.ssid, h.password) = (Vec::new(), Vec::new());
                 h.out();
@@ -423,6 +433,8 @@ struct Home {
     /// Canale dell'ultima volta, 0 se non si sa.
     channel: u8,
     linked: bool,
+    /// Spenta dalla persona, o in aereo.
+    off: bool,
     /// Posto nel registro della rete (dal primo collegamento), e se ora lì c'è una scheda.
     iface: Option<usize>,
     up: bool,
@@ -434,7 +446,7 @@ struct Home {
     back: u32,
 }
 
-static mut HOME: Home = Home { ssid: Vec::new(), password: Vec::new(), channel: 0, linked: false, iface: None, up: false, tries: 0, wrong: 0, at: 0, back: 0 };
+static mut HOME: Home = Home { ssid: Vec::new(), password: Vec::new(), channel: 0, linked: false, off: false, iface: None, up: false, tries: 0, wrong: 0, at: 0, back: 0 };
 
 fn home() -> &'static mut Home {
     // SAFETY: solo dal core 0, dal ciclo principale.
@@ -485,7 +497,7 @@ pub fn tick() {
         j.turn();
     } else if let Some((id, job)) = j.line.pop_front() {
         j.begin(id, job);
-    } else if !h.linked && !h.ssid.is_empty() && h.wrong < WRONG && now_us() >= h.at && dev().is_some() {
+    } else if !h.off && !h.linked && !h.ssid.is_empty() && h.wrong < WRONG && now_us() >= h.at && dev().is_some() {
         j.begin(0, Job::Back);
     }
 }
@@ -612,6 +624,15 @@ fn chiedi(l: Lavoro) -> u32 {
             let h = home();
             (h.ssid, h.password) = (Vec::new(), Vec::new());
             Job::Leave
+        }
+        Lavoro::Accendi(on) => {
+            let h = home();
+            h.off = !on;
+            h.retry(0);
+            if on {
+                return 0;
+            }
+            Job::Off
         }
     })
 }
@@ -753,8 +774,23 @@ pub fn test() {
         }
         (14, _) if leased && h.back > at.3 => {
             fetch("dopo lo stacco");
+            haiku_desk::wifi::accendi(false);
+            // Con un ricollegamento in fila la radio ci avrebbe già riprovato.
+            *at = (15, haiku_desk::wifi::cerca(), now_us(), h.back);
+        }
+        (15, r) if r.is_some() || now_us() - at.2 > 5_000_000 => {
+            if let Some(r) = r {
+                puts(&format!("[ok] prova wifi: da spento {:?}, collegata {}, indirizzo {}\n", r.err(), h.linked, leased));
+                return;
+            }
+            puts(&format!("[ok] prova wifi: spento per 5 s, ritorni {}\n", h.back - at.3));
+            haiku_desk::wifi::accendi(true);
+            *at = (16, 0, 0, h.back);
+        }
+        (16, _) if leased && h.back > at.3 => {
+            fetch("riacceso");
             puts(&format!("[ok] prova wifi: scrivania ferma al più {} ms alla volta\n", jobs().worst.div_ceil(1000)));
-            *at = (15, 0, 0, 0);
+            *at = (17, 0, 0, 0);
         }
         (20, _) if leased => {
             fetch("dopo il riavvio");

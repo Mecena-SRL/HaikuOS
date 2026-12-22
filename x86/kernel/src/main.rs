@@ -466,6 +466,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    kfs::clock(timer::now_us());
     system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.

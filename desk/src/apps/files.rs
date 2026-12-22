@@ -860,6 +860,10 @@ impl Files {
         if dir >= VIRT || !cx.fs.exists(dir) {
             return;
         }
+        if cx.fs.sigillata(dir) {
+            self.err = Some((crate::fs::SIGILLATA.into(), cx.now_ms));
+            return;
+        }
         let id = if folder {
             cx.fs.mkdir(dir, "Cartella senza titolo", cx.now_min)
         } else {
@@ -2842,6 +2846,8 @@ impl App for Files {
                 if let Some(n) = crate::archivi::comprimi(cx.fs, &sel, self.now) {
                     self.record(Op::Made(vec![n]));
                     self.select_only(n);
+                } else if sel.first().is_some_and(|&f| cx.fs.sigillata(f)) {
+                    self.err = Some((crate::fs::SIGILLATA.into(), cx.now_ms));
                 }
             }
             212 => {
