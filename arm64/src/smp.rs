@@ -78,6 +78,16 @@ extern "C" fn ap_main(id: u64) -> ! {
     }
 }
 
+/// Il monolite rivuole il core: lo legge il thread di app al suo prossimo tick (`user::run_until_asked`).
+pub static PREEMPT: [AtomicBool; MAX_AP + 1] = [const { AtomicBool::new(false) }; MAX_AP + 1];
+
+/// Chiede di fermare il thread di app sul core `c` al prossimo tick.
+pub fn preempt(c: usize) {
+    if let Some(f) = PREEMPT.get(c) {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Divide `job` su `len` elementi tra i core di `mask`. Vedi x86/kernel/src/smp.rs `run`.
 pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
     let n = mask.count_ones() as usize;
