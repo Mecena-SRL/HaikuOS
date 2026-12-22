@@ -106,7 +106,7 @@ impl App for Mail {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {

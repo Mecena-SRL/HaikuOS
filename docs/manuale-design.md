@@ -12,7 +12,7 @@ Le 29 tavole in `design/manuale/tavole/` sono la versione da guardare; questo te
 |---|---|
 | `design/manuale/colori.py` | Genera i colori di ogni luce cercando il contrasto minimo, e la prova (`prova-contrasto.md`). |
 | `design/manuale/tokens.json`, `tokens.css` | Tutti i nomi: colori, caratteri, spazi, angoli, aloni, durate, misure. Generati: non si toccano a mano. |
-| `design/manuale/icone.js` | 171 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone. |
+| `design/manuale/icone.js` | 172 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone. |
 | `design/icone/*.svg` | Gli stessi disegni in fogli di simboli SVG (`node design/manuale/esporta.js`). |
 | `design/manuale/componenti.css` | I componenti, scritti solo con i nomi. |
 | `design/manuale/manuale.html`, `tavole.js`, `tavole.css` | Le tavole; `node design/manuale/foto.js [scala]` le fotografa. |

@@ -74,8 +74,8 @@ impl App for Preview {
     }
 
     /// Il pannello di Okular è la barra laterale: il suo tasto lo mette il sistema accanto ai cerchi.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None, None]
     }
     /// Nei documenti Cerca sta nella casella del titolo (Ctrl+F).
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
