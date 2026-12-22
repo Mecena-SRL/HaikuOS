@@ -158,6 +158,11 @@ pub extern "C" fn kmain() -> ! {
         core::ptr::write_volatile(kmain as usize as *mut u8, 0xC3);
     }
     mem::init_heap();
+    if paging::low4g() {
+        console::puts("[ok] RAM per le app: ");
+        console::put_dec(mem::more_frames() as u32);
+        console::puts(" MB\n");
+    }
     {
         let v = alloc::vec![7u8; 4096];
         let ok = v.iter().all(|b| *b == 7);

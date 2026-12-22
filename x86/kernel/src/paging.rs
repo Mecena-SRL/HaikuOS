@@ -245,6 +245,11 @@ pub fn map_mmio(base: u64, len: u64) -> bool {
     map(base, len, PCD | PWT)
 }
 
+/// Mappa RAM sopra 1 GB con la cache piena (`harden` lì pensa ai registri). Dopo `mem::init_heap`.
+pub fn map_ram(base: u64, len: u64) -> bool {
+    map(base, len, 0)
+}
+
 const PWT: u64 = 1 << 3;
 const PCD: u64 = 1 << 4;
 
@@ -271,9 +276,14 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
         while a < end {
             let gb = ((a >> 30) & 511) as usize;
             if pdpt.0[gb] & P == 0 {
-                let Some(t) = fbpd.get_mut(*used) else { return false };
-                *used += 1;
-                pdpt.0[gb] = t as *const Table as u64 | P | W;
+                let t: *const Table = if cache == 0 {
+                    alloc::boxed::Box::leak(alloc::boxed::Box::new(EMPTY))
+                } else {
+                    let Some(t) = fbpd.get_mut(*used) else { return false };
+                    *used += 1;
+                    t
+                };
+                pdpt.0[gb] = t as u64 | P | W;
             }
             let pd = (pdpt.0[gb] & 0x000F_FFFF_FFFF_F000) as *mut Table;
             let i = ((a >> 21) & 511) as usize;

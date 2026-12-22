@@ -208,6 +208,10 @@ impl Machine for Cpu3 {
         crate::mem::frames_free()
     }
 
+    fn tsc(&self) -> Option<(u64, u64)> {
+        Some(crate::timer::tsc())
+    }
+
     fn drop_space(&mut self, s: u32) {
         if let Some(x) = self.spaces.get_mut(s as usize) {
             *x = None;
@@ -301,7 +305,7 @@ pub fn selftest() -> bool {
                 return false;
             }
         };
-        s.max_pages = before / 4 * 3;
+        s.limit(before / 4 * 3);
         while s.step(m, &mut w, 100_000_000) {}
         let ok = s.out == *want && s.code == Some(0);
         if !ok {

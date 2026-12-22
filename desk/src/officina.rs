@@ -21,6 +21,8 @@ pub struct Scheda {
     pub byte: u64,
     /// Il progetto, `github.com/chi/cosa`; vuoto se viene da Ubuntu.
     pub da: String,
+    /// Va compilata qui, ed è scritta in questa lingua; vuoto se è già pronta.
+    pub fare: String,
     pub cosa: String,
 }
 
@@ -42,6 +44,8 @@ pub struct Banco {
     pub testo: String,
     pub scheda: Option<Scheda>,
     motivo: Option<String>,
+    /// Le ultime righe di chi compila.
+    pub registro: Vec<String>,
     /// Il capo, finché non c'è tutto; poi solo lui. `id` vuoto: non ancora letto.
     capo: Vec<u8>,
     id: String,
@@ -64,12 +68,18 @@ impl Banco {
                     (self.percento, self.testo) = (n.parse().unwrap_or(0).min(100), t.into());
                 }
                 (Some('#'), r) => {
-                    let v: Vec<&str> = r.splitn(6, '\t').collect();
-                    if let [nome, versione, pezzi, byte, da, cosa] = v[..] {
-                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), da: da.into(), cosa: cosa.into() });
+                    let v: Vec<&str> = r.splitn(7, '\t').collect();
+                    if let [nome, versione, pezzi, byte, da, fare, cosa] = v[..] {
+                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), da: da.into(), fare: fare.into(), cosa: cosa.into() });
                     }
                 }
                 (Some('!'), r) => self.motivo = Some(r.into()),
+                (Some('|'), r) => {
+                    if self.registro.len() == 40 {
+                        self.registro.remove(0);
+                    }
+                    self.registro.push(r.chars().take(300).collect());
+                }
                 // Un guasto suo, non un messaggio.
                 _ if !l.is_empty() => _ = self.motivo.get_or_insert(l),
                 _ => {}
@@ -224,7 +234,15 @@ impl Officina {
     }
 }
 
+/// Gli attrezzi del cantiere non restano nel sistema né nell'app.
+pub const ATTREZZI: &str = "Ci vuole qualche minuto, poi gli attrezzi spariscono";
+
 impl Scheda {
+    /// «Si compila qui, da codice in Rust».
+    pub fn fare(&self) -> String {
+        format!("{} {}", crate::lang::tr("Si compila qui, da codice in"), self.fare)
+    }
+
     /// «10 pezzi · 4,9 MB da scaricare».
     pub fn pesa(&self) -> String {
         let tr = crate::lang::tr;

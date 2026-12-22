@@ -7,7 +7,7 @@ use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
-use crate::officina::{Officina, Stato};
+use crate::officina::{Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -282,10 +282,13 @@ impl Installer {
                 } else {
                     (tr("Dall'archivio di Ubuntu"), tr("Con le firme controllate"), th.green)
                 };
-                Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &[
+                let (fare, pesa) = (s.fare(), format!("{} {} · {}", tr("Versione"), s.versione, s.pesa()));
+                let c = [
                     (Sym::User, col, di_chi, sotto),
-                    (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &format!("{} {} · {}", tr("Versione"), s.versione, s.pesa())),
-                ]);
+                    (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &pesa[..]),
+                    (Sym::Clock, th.accent, &fare[..], tr(ATTREZZI)),
+                ];
+                Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &c[..if s.fare.is_empty() { 2 } else { 3 }]);
                 self.bottone(p, th, mr, tr("Installa"));
                 self.hits.button(p, th, Rect::new(mr.x - 142, by, 130, bh), tr("Annulla"), false, CHIUDI);
             }

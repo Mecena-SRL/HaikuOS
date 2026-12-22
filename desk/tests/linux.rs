@@ -21,10 +21,7 @@ use std::sync::Mutex;
 static PORTA: AtomicU16 = AtomicU16::new(0);
 static mut CPU: Option<host::Host> = None;
 
-fn mono() -> u64 {
-    static T: OnceLock<Instant> = OnceLock::new();
-    T.get_or_init(Instant::now).elapsed().as_nanos() as u64
-}
+use host::mono;
 
 struct T(Desk, u32, u32);
 
@@ -115,7 +112,7 @@ fn ganci(officina: &'static [u8]) {
         mono,
         real: || 1_797_876_000_000_000_000,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (65536, 64 << 20),
+        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
         net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -237,7 +234,7 @@ fn apt_install() {
     let t0 = Instant::now();
     let mut detto = String::new();
     while let Some(o) = &t.term().views[0].sh.officina {
-        assert!(t0.elapsed().as_secs() < 100, "troppo lenta: {detto}");
+        assert!(t0.elapsed().as_secs() < secondi(), "troppo lenta: {detto}");
         let chiede = o.stato == Stato::Chiede;
         if o.b.testo != detto {
             detto = o.b.testo.clone();
@@ -252,12 +249,17 @@ fn apt_install() {
     let n = pacchetti::comando(&t.0.fs, nome.rsplit('/').next().unwrap()).expect("non è installata").0;
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();
-    t.wait(1500);
+    t.wait(4000);
     let v = &t.term().views[0];
     let w = v.sh.wait.as_ref().map(|w| (w.run.vt.as_ref().map(|v| (0..v.rows).map(|y| v.row(y).0).collect::<Vec<_>>().join("\n")), w.run.missing()));
     println!("{:?} {:?}", v.sh.size, v.area);
     println!("{}\n{:?}", v.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"), w.as_ref().map(|w| &w.1));
     println!("{}", w.and_then(|w| w.0).unwrap_or_default());
+}
+
+/// Quanto aspettare: con `SECONDI` di più, per i progetti da compilare (e `PAGINE=1200000`, che dà loro la memoria).
+fn secondi() -> u64 {
+    std::env::var("SECONDI").map_or(100, |s| s.parse().unwrap())
 }
 
 /// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
@@ -299,7 +301,7 @@ fn finestra_installa() {
     let t0 = Instant::now();
     for fine in [Step::Scheda, Step::Fatto] {
         while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
-            assert!(t0.elapsed().as_secs() < 60);
+            assert!(t0.elapsed().as_secs() < secondi());
             t.wait(20);
             if fine == Step::Fatto && n.get() == 2 {
                 foto(&mut t);

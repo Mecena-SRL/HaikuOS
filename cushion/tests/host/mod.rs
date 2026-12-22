@@ -52,10 +52,16 @@ unsafe impl GlobalAlloc for Pages {
     }
 }
 
-std::arch::global_asm!(".globl gadget", "gadget: syscall", "int3");
+// Fa `r13` syscall in fila (numero e sei argomenti ciascuna, da `r12`), poi si ferma; se una fallisce, si ferma lì.
+std::arch::global_asm!(
+    ".globl tante", "tante:", "2: test r13, r13", "jz 3f", "mov rax, [r12]", "mov rdi, [r12 + 8]", "mov rsi, [r12 + 16]", "mov rdx, [r12 + 24]", "mov r10, [r12 + 32]", "mov r8, [r12 + 40]",
+    "mov r9, [r12 + 48]", "syscall", "cmp rax, -4096", "ja 3f", "add r12, 56", "dec r13", "jmp 2b", "3: int3"
+);
 extern "C" {
-    fn gadget();
+    fn tante();
 }
+/// Quante `mmap` in un colpo solo.
+const FILA: usize = 1024;
 
 /// `user_regs_struct` per ogni nostro registro.
 const HOST: [usize; 20] = [0, 1, 2, 3, 6, 7, 8, 9, 4, 14, 13, 12, 11, 5, 10, 16, 17, 18, 19, 20];
@@ -64,6 +70,43 @@ struct Space {
     pid: i32,
     pages: BTreeMap<u64, u8>,
     fpu: Vec<u8>,
+    /// `mmap` ancora da fare, e la memoria divisa dove il processo guidato le legge.
+    fila: Vec<[u64; 7]>,
+    tavola: *mut [u64; 7],
+    /// Quello che `Cpu` non tiene (AVX-512, che qui i programmi vedono), un posto per thread: li distingue `fs`.
+    filo: u64,
+    fili: BTreeMap<u64, Vec<u8>>,
+}
+
+impl Space {
+    unsafe fn metti(&mut self) {
+        let v = std::mem::take(&mut self.fila);
+        let mut da = 0;
+        while da < v.len() {
+            let n = (v.len() - da).min(FILA);
+            std::ptr::copy_nonoverlapping(v[da..].as_ptr(), self.tavola, n);
+            let mut r = regs(self.pid);
+            (r[2], r[3], r[15], r[16]) = (n as u64, self.tavola as u64, u64::MAX, tante as *const () as u64);
+            libc::ptrace(libc::PTRACE_SETREGS, self.pid, 0, r.as_ptr());
+            loop {
+                libc::ptrace(libc::PTRACE_CONT, self.pid, 0, 0);
+                let st = wait(self.pid);
+                assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
+                if libc::WSTOPSIG(st) == libc::SIGTRAP {
+                    break;
+                }
+            }
+            r = regs(self.pid);
+            da += n - r[2] as usize;
+            if r[2] > 0 {
+                // Linux non tiene più di 65530 zone: si ricomincia, le pagine tornano coi guasti.
+                assert_eq!(r[10] as i64, -12, "mmap {:#x?}", v[da]);
+                self.fila = vec![[11, 1 << 16, haiku_cushion::mem::TOP - (1 << 16), 0, 0, 0, 0]];
+                self.pages.retain(|&a, _| a >= haiku_cushion::mem::TOP || v[da..].iter().any(|m| (m[1]..m[1] + m[2]).contains(&a)));
+                self.metti();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -86,27 +129,32 @@ unsafe fn wait(pid: i32) -> i32 {
     st
 }
 
-/// Una syscall vera dentro il processo guidato (serve solo per `mmap`).
-unsafe fn inject(pid: i32, nr: u64, a: [u64; 6]) -> i64 {
-    let mut r = regs(pid);
-    (r[10], r[15], r[16]) = (nr, u64::MAX, gadget as *const () as u64);
-    (r[14], r[13], r[12], r[7], r[9], r[8]) = (a[0], a[1], a[2], a[3], a[4], a[5]);
-    libc::ptrace(libc::PTRACE_SETREGS, pid, 0, r.as_ptr());
-    loop {
-        libc::ptrace(libc::PTRACE_SINGLESTEP, pid, 0, 0);
-        let st = wait(pid);
-        assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
-        // Il primo passo dopo una syscall fermata si ferma senza eseguire niente.
-        let now = regs(pid);
-        if now[16] != r[16] {
-            return now[10] as i64;
-        }
-    }
+fn tsc() -> u64 {
+    unsafe { std::arch::x86_64::_rdtsc() }
+}
+
+/// Cicli al secondo, misurati una volta.
+fn hz() -> u64 {
+    static HZ: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        let (t, a) = (Instant::now(), tsc());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ((tsc() - a) as u128 * 1_000_000_000 / t.elapsed().as_nanos()) as u64
+    })
+}
+
+/// Nanosecondi, come li conta chi legge la pagina dell'ora.
+pub fn mono() -> u64 {
+    (tsc() as u128 * ((1_000_000_000u128 << 32) / hz() as u128) >> 32) as u64
 }
 
 impl Machine for Host {
+    fn tsc(&self) -> Option<(u64, u64)> {
+        Some((0, hz()))
+    }
     fn space(&mut self) -> Option<u32> {
         unsafe {
+            let tavola = libc::mmap(std::ptr::null_mut(), FILA * 56, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast();
             let pid = libc::fork();
             if pid == 0 {
                 libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
@@ -124,7 +172,7 @@ impl Machine for Host {
             assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, pid, 0x202, &mut v), 0);
             fpu.truncate(v.iov_len);
             self.next += 1;
-            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu });
+            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu, fila: Vec::new(), tavola, filo: 0, fili: BTreeMap::new() });
             Some(self.next)
         }
     }
@@ -133,36 +181,48 @@ impl Machine for Host {
         unsafe {
             libc::kill(s.pid, libc::SIGKILL);
             wait(s.pid);
+            libc::munmap(s.tavola.cast(), FILA * 56);
         }
     }
     fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool {
         self.maps += 1;
         let s = self.spaces.get_mut(&s).unwrap();
-        let r = match p {
+        match p {
             Some((p, prot)) => {
                 assert!(prot & (W | X) != W | X, "pagina scrivibile ed eseguibile");
                 s.pages.insert(va, prot);
-                let (fd, base) = { let l = POOL.lock().unwrap(); (l.0, l.1) };
-                let hw = (prot & R) | prot & W | prot & X;
-                unsafe { inject(s.pid, 9, [va, 4096, hw as u64, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, fd as u64, (&*p.0 as *const _ as usize - base) as u64]) }
+                let (l, hw) = (POOL.lock().unwrap(), (prot & (R | W | X)) as u64);
+                let off = (&*p.0 as *const _ as usize - l.1) as u64;
+                match s.fila.last_mut() {
+                    Some(m) if m[0] == 9 && m[1] + m[2] == va && m[3] == hw && m[6] + m[2] == off => m[2] += 4096,
+                    _ => s.fila.push([9, va, 4096, hw, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, l.0 as u64, off]),
+                }
             }
             None => {
                 s.pages.remove(&va);
-                unsafe { inject(s.pid, 11, [va, 4096, 0, 0, 0, 0]) }
+                match s.fila.last_mut() {
+                    Some(m) if m[0] == 11 && m[1] + m[2] == va => m[2] += 4096,
+                    _ => s.fila.push([11, va, 4096, 0, 0, 0, 0]),
+                }
             }
-        };
-        assert!(r >= 0, "mmap {va:#x}: {r}");
+        }
         true
     }
     fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap {
         self.runs += 1;
         let s = self.spaces.get_mut(&s).unwrap();
         unsafe {
+            s.metti();
             let mut r = regs(s.pid);
             let (cs, ss) = (r[17], r[20]);
             HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
             (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
             libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
+            if s.filo != cpu.fs {
+                let nuovo = s.fili.remove(&cpu.fs).unwrap_or_else(|| s.fpu.clone());
+                s.fili.insert(s.filo, std::mem::replace(&mut s.fpu, nuovo));
+                s.filo = cpu.fs;
+            }
             let high = s.fpu[512] & !7;
             s.fpu[..832].copy_from_slice(&cpu.fpu.0);
             s.fpu[512] = cpu.fpu.0[512] & 7 | high;
@@ -403,8 +463,7 @@ pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Op
 pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, net: Option<&dyn Net>, mut each: impl FnMut(&mut Session)) -> Done {
     let t0 = Instant::now();
     let limit = std::env::var("LIMITE").map_or(60, |l| l.parse().unwrap());
-    let mono = || t0.elapsed().as_nanos() as u64;
-    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono();
     let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ real;
     let mut random = move || {
         x ^= x << 13;
@@ -421,7 +480,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
         Ok(s) => s,
         Err(e) => return Done { out: String::new(), err: format!("non parte: {e}"), code: if e == ENOENT { 127 } else { 126 }, missing: String::new(), ms: 0 },
     };
-    s.max_pages = 1 << 18;
+    s.limit(1 << 18);
     if tty.is_some() {
         s.type_in(input.as_bytes());
     } else {
@@ -438,6 +497,9 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
         }
     }
     assert!(m.spaces.is_empty(), "spazi non liberati");
+    if std::env::var_os("CONTI").is_some() {
+        eprintln!("turni {}, pagine {}", m.runs, m.maps);
+    }
     Done { out: String::from_utf8_lossy(&s.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
 }
 

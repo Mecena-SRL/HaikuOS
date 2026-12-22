@@ -28,7 +28,18 @@ pub struct Page(pub Box<Frame>);
 
 impl Page {
     pub fn zero() -> Rc<Page> {
-        Rc::new(Page(Box::new(Frame([0; PAGE as usize]))))
+        Self::new([0; PAGE as usize])
+    }
+    pub fn new(b: [u8; PAGE as usize]) -> Rc<Page> {
+        Rc::new(Page(Box::new(Frame(b))))
+    }
+    /// Copia di `p`, se la memoria c'è.
+    pub fn prova(p: &Page) -> Option<Rc<Page>> {
+        // `Box` non sa dire di no: prima si prova con chi sa.
+        let mut v: Vec<Frame> = Vec::new();
+        v.try_reserve_exact(1).ok()?;
+        drop(core::hint::black_box(v));
+        Some(Rc::new(p.clone()))
     }
 }
 
@@ -48,6 +59,8 @@ pub struct Mem {
     /// Indirizzi la cui pagina va rimessa nelle tabelle della CPU (`Machine::map`).
     pub dirty: Vec<u64>,
     pub brk: (u64, u64),
+    /// Dove sta la pagina dell'ora (`Session::clock`), se c'è.
+    pub vdso: u64,
     /// Fine dello stack; sotto `top` vanno le zone nuove.
     pub stack: u64,
     pub top: u64,
@@ -196,8 +209,24 @@ impl Mem {
 
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.
     pub fn fault(&mut self, a: u64, need: u8) -> bool {
+        let a = a & !(PAGE - 1);
+        // La pagina c'era, ma la CPU non lo sapeva ancora: le si dicono anche le vicine.
+        let had = self.pages.get(&a).is_some_and(|p| need & W == 0 || Rc::strong_count(p) == 1);
         let ok = self.page(a, need).is_ok();
-        self.dirty.push(a & !(PAGE - 1));
+        self.dirty.push(a);
+        if let (true, true, Some(x)) = (ok, had, self.area(a)) {
+            let from = a & !(16 * PAGE - 1);
+            self.dirty.extend(self.pages.range(from..x.end.min(from + 16 * PAGE)).map(|x| *x.0));
+        }
+        // Chi riempie la memoria in fila avrà bisogno anche delle prossime: un guasto solo per tutte.
+        if ok && need & W != 0 && self.pages.contains_key(&a.wrapping_sub(PAGE)) {
+            let end = self.area(a).filter(|x| x.file.is_none()).map_or(a, |x| x.end.min(a + 16 * PAGE));
+            for b in (a + PAGE..end).step_by(PAGE as usize) {
+                if self.pages.contains_key(&b) || self.put(b, Page::zero()).is_err() {
+                    break;
+                }
+            }
+        }
         ok
     }
 
@@ -207,10 +236,12 @@ impl Mem {
         (x.prot != 0).then(|| (&**p, if Rc::strong_count(p) > 1 { x.prot & !W } else { x.prot }))
     }
 
-    /// Copia per `fork`: stesse pagine, divise finché nessuno scrive.
+    /// Copia per `fork`: stesse pagine, divise finché nessuno scrive. Il padre perde solo il permesso di scriverle; il
+    /// figlio, che spesso fa subito `exec`, le ritrova un guasto alla volta.
     pub fn fork(&mut self) -> Mem {
-        self.dirty = self.mapped();
-        self.clone()
+        let w: Vec<(u64, u64)> = self.areas.iter().filter(|a| a.1.prot & W != 0).map(|a| (*a.0, a.1.end)).collect();
+        w.into_iter().for_each(|(s, e)| self.dirty.extend(self.pages.range(s..e).map(|x| *x.0)));
+        Mem { dirty: Vec::new(), ..self.clone() }
     }
 
     pub fn read(&mut self, mut a: u64, mut out: &mut [u8]) -> Result<(), i64> {
@@ -358,6 +389,11 @@ impl Mem {
 
     fn mapped_in(&self, s: u64, e: u64) -> Vec<u64> {
         self.pages.range(s..e).map(|x| *x.0).collect()
+    }
+
+    /// Le pagine vere di `[s, e)`.
+    pub fn pages_in(&self, s: u64, e: u64) -> impl Iterator<Item = (u64, &Rc<Page>)> {
+        self.pages.range(s..e).map(|x| (*x.0, x.1))
     }
 
     /// Indirizzi con una pagina vera.
