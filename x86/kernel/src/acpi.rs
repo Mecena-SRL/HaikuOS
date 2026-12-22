@@ -136,8 +136,8 @@ pub fn suspend() -> bool {
         return false;
     }
     // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
-    // Poi la rete, e i lavori brevi già cominciati.
-    let ready = crate::cpumk::hold() && crate::nic::sleep() && crate::smp::settle();
+    // Poi la rete.
+    let ready = crate::cpumk::hold() && crate::nic::sleep();
     if !ready {
         crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
@@ -160,7 +160,8 @@ pub fn suspend() -> bool {
         }
     }
     let t = crate::timer::cycles();
-    if unsafe { s3_save(enter_s3) } == 0 {
+    // Il suono ha già lasciato i suoi core: restano al più lavori brevi già cominciati.
+    if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
         crate::snd::wake();
         crate::unimem::wake();
