@@ -3654,7 +3654,7 @@ impl Desk {
         let Some(c) = self.wins[i].app.campi().into_iter().find(|c| c.sotto(x, y)) else { return false };
         let (canc, fuoco) = { let v = c.vista.borrow(); (v.canc.contains(x, y), v.fuoco) };
         if !canc {
-            c.premi(x, shift, clicks);
+            c.premi(x, y, shift, clicks);
             self.drag = Drag::Campo { id: self.wins[i].id, x, y };
             if fuoco {
                 self.cerca_su(i, false);
@@ -3696,6 +3696,11 @@ impl Desk {
     fn campo_annulla(&mut self, i: usize, ripeti: bool) -> bool {
         let Some(f) = self.campo_acceso(i) else { return false };
         let Some((t, cur)) = f.passo(ripeti) else { return false };
+        if f.righe {
+            (f.text, f.cur, f.anc) = (t, cur, None);
+            self.campo_tasti(i, [(ui::SCRITTO, Mods::NONE)]);
+            return true;
+        }
         self.campo_batti(i, &t, None);
         if let Some(f) = self.campo_acceso(i) {
             f.cur = cur.min(f.text.chars().count());
@@ -3735,6 +3740,21 @@ impl Desk {
         // In Cerca, senza niente di scelto, Copia è per la cosa trovata.
         if c == 'c' && testo.is_none() && self.wins[i].cerca {
             return false;
+        }
+        // A più righe il pezzo entra intero, e l'app lo prende in un colpo.
+        if self.campo_acceso(i).is_some_and(|f| f.righe) {
+            let clip = if c == 'v' { self.clip.replace("\r\n", "\n").replace('\t', "    ") } else { String::new() };
+            if let Some(t) = testo.filter(|_| c != 'v') {
+                self.clip = t;
+            } else if c != 'v' {
+                return true;
+            }
+            if c != 'c' {
+                let t: String = clip.chars().filter(|&c| c == '\n' || !c.is_control()).take(16_000).collect();
+                self.campo_acceso(i).unwrap().incolla(&t);
+                self.campo_tasti(i, [(ui::SCRITTO, Mods::NONE)]);
+            }
+            return true;
         }
         let tasti: Vec<Key> = match c {
             'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
@@ -4121,7 +4141,7 @@ impl Desk {
             if c.vista.borrow().canc.contains(x, y) {
                 return self.key(Key::Backspace, ui::TUTTO);
             }
-            c.premi(x, shift, clicks);
+            c.premi(x, y, shift, clicks);
             self.drag = Drag::Campo { id: 0, x, y };
             return;
         }
@@ -4544,7 +4564,7 @@ impl Desk {
                     None => self.campo_di_sistema(),
                 };
                 if let Some(c) = c {
-                    c.trascina(x);
+                    c.trascina(x, y);
                 }
             }
             Drag::Slider(k) => self.control_slider(k, x),
@@ -4843,6 +4863,9 @@ impl Desk {
                 return;
             }
             let (x, y) = (self.mx, self.my);
+            if self.wins[i].app.campi().into_iter().any(|c| c.sotto(x, y) && c.rotola(d)) {
+                return;
+            }
             let mut cx = ctx!(self);
             self.wins[i].app.wheel(&mut cx, x, y, d);
         }
@@ -7186,8 +7209,8 @@ impl Desk {
         // L'intestazione per prima: decide se la riga degli strumenti sale (barra unica).
         let old = p.clip_to(f);
         // I campi di testo ricordano dove sono: chi non si ridisegna non prende più clic.
-        self.wins[i].app.cerca_mut().into_iter().for_each(|c| drop(c.vista.take()));
-        self.wins[i].app.campi().into_iter().for_each(|c| drop(c.vista.take()));
+        self.wins[i].app.cerca_mut().into_iter().for_each(|c| c.togli());
+        self.wins[i].app.campi().into_iter().for_each(|c| c.togli());
         let tip = if seal { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.

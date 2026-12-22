@@ -169,7 +169,7 @@ fn ps2_decoder_tracks_modifiers_and_wheel() {
         p.mouse(b, &mut out);
     }
     assert_eq!(out[1], Some(Event::Button { left: true, right: false, middle: false }));
-    assert_eq!(out[2], Some(Event::Wheel(-1)));
+    assert_eq!(out[2], Some(Event::Wheel(1)), "0x0F è una tacca in su");
 }
 
 #[test]
@@ -4987,6 +4987,78 @@ fn nelle_app_a_comandi_si_scrive_anche_in_mezzo() {
     render(&mut d);
     d.type_text("ciao");
     assert_eq!((testo(&mut d).as_str(), app::<haiku_desk::apps::mail::Mail>(&mut d, id).p.compose.as_ref().unwrap().f[1].as_str()), ("Gianna rossi", "ciao"));
+}
+
+/// Il messaggio di Posta è un testo a più righe del sistema (comando 17): cursore ovunque col puntatore e
+/// con le frecce, a capo, più righe incollate e annullate in un colpo, rotella.
+#[test]
+fn il_messaggio_di_posta_si_scrive_ovunque() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    calma(&mut d);
+    d.key(Key::Char('n'), ctrl);
+    d.key(Key::Tab, Mods::NONE);
+    d.key(Key::Tab, Mods::NONE);
+    render(&mut d);
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::mail::Mail>(d, id).p.compose.as_ref().unwrap().f[2].clone();
+    let campo = |d: &mut Desk| {
+        let a = d.app_of(id).unwrap();
+        let c = a.campi().into_iter().find(|c| c.righe).unwrap();
+        let r = c.vista.borrow().r;
+        (r, c.cur)
+    };
+    d.type_text("Ciao Anna");
+    d.key(Key::Enter, Mods::NONE);
+    d.type_text("a domani");
+    render(&mut d);
+    assert_eq!(testo(&mut d), "Ciao Anna\na domani");
+    // ↑ tiene il posto, Inizio va in testa alla riga, Ctrl+Fine in fondo a tutto.
+    d.key(Key::Up, Mods::NONE);
+    assert_eq!(campo(&mut d).1, 8);
+    d.key(Key::Home, Mods::NONE);
+    d.type_text("Oh! ");
+    d.key(Key::End, ctrl);
+    d.type_text(".");
+    render(&mut d);
+    assert_eq!(testo(&mut d), "Oh! Ciao Anna\na domani.");
+    // Doppio clic nella seconda riga: la parola.
+    let r = campo(&mut d).0;
+    let lh = d.th.fs * 3 / 2;
+    d.tick(5000);
+    d.pointer(r.x + 14 + 40, r.y + 8 + lh + lh / 2);
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    d.key(Key::Char('x'), ctrl);
+    assert_eq!(testo(&mut d), "Oh! Ciao Anna\na .");
+    // Tutto copiato e incollato due volte in fondo: un Annulla per volta.
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, ctrl);
+    d.key(Key::Char('v'), ctrl);
+    d.key(Key::Char('v'), ctrl);
+    let uno = "Oh! Ciao Anna\na .";
+    assert_eq!(testo(&mut d), uno.repeat(3));
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), uno.repeat(2));
+    d.key(Key::Char('z'), ctrl);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "Oh! Ciao Anna\na domani.");
+    // Lungo: il cursore si porta in vista, la rotella torna su e un clic lì scrive in cima.
+    for _ in 0..60 {
+        d.key(Key::Enter, Mods::NONE);
+    }
+    render(&mut d);
+    d.pointer(r.x + 15, r.y + 8 + lh / 2);
+    d.event(Event::Wheel(100));
+    render(&mut d);
+    d.tick(9000);
+    d.click(r.x + 14, r.y + 8 + lh / 2);
+    d.type_text("X");
+    assert!(testo(&mut d).starts_with("XOh! Ciao Anna\na domani\n"));
 }
 
 /// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore

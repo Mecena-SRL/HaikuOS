@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, filtro, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, filtro, item, label, menu, nums, pagina, put_str, rect, riquadro, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -51,23 +51,23 @@ impl Posta {
         if r[3] < self.m.lh * 3 {
             return campo(o, r, on, false, t, hint);
         }
-        // A più righe: lo stesso campo, con gli angoli del riquadro.
+        // A più righe: lo tiene il sistema. Troppo lungo per un disegno, si scrive senza cursore mobile.
+        if riquadro(o, r, on, t, hint) {
+            return;
+        }
         let k = 1 + on as i32;
         rect(o, r, 14, if on { ACCENT } else { SEP });
         rect(o, [r[0] + k, r[1] + k, r[2] - 2 * k, r[3] - 2 * k], 14 - k as u8, FIELD);
-        let lh = self.m.fs * 3 / 2;
-        if t.is_empty() && !on {
-            label(o, r[0] + 14, self.ty(r[1], self.m.lh + 8), 0, 0, TEXT3, 0, hint);
-        } else {
-            // Il cursore in fondo resta in vista: del testo lungo si mostrano le ultime righe.
-            let fits = ((r[3] - 8) / lh).max(1) as usize;
-            let all: Vec<&str> = t.split('\n').collect();
-            let mut s = all[all.len().saturating_sub(fits)..].join("\n");
-            if on {
-                s.push('|');
-            }
-            para(o, [r[0] + 14, self.ty(r[1], self.m.lh + 8), r[2] - 28, r[3] - 8], TEXT, &s);
+        // Il punto dove si scrive resta in vista, in fondo.
+        let fits = ((r[3] - 8) / (self.m.fs * 3 / 2)).max(1) as usize;
+        let mut s = String::from(t);
+        let p = self.compose.as_ref().map_or(0, |c| c.punto).min(t.len());
+        if on {
+            s.insert(p, '|');
         }
+        let riga = t[..p].matches('\n').count() + 1;
+        let s: Vec<&str> = s.split('\n').skip(riga.saturating_sub(fits)).take(fits).collect();
+        para(o, [r[0] + 14, self.ty(r[1], self.m.lh + 8), r[2] - 28, r[3] - 8], TEXT, &s.join("\n"));
     }
 
     fn folders(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {

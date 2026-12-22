@@ -68,7 +68,7 @@ impl Desk {
         } else if Self::blocco_entra(b.campo).contains(x, y) || b.campo.contains(x, y) && !self.acc.needs_login() {
             self.key(Key::Enter, Mods::NONE);
         } else if b.campo.contains(x, y) {
-            self.query.premi(x, false, 1);
+            self.query.premi(x, y, false, 1);
         }
     }
 

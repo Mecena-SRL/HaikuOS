@@ -292,6 +292,10 @@ impl KeyQueue {
     pub fn pending(&self, app: u8) -> bool {
         self.0.get(app as usize).is_some_and(|(_, r, w)| r != w)
     }
+    /// Un tasto della persona: due posti restano liberi per le risposte dei file. Falso se deve aspettare.
+    pub fn push_user(&mut self, app: u8, k: u32) -> bool {
+        self.0.get(app as usize).is_some_and(|(_, r, w)| w.wrapping_sub(*r) < 14) && self.push(app, k)
+    }
     /// Svuota la coda (app chiusa o nuova).
     pub fn clear(&mut self, app: u8) {
         if let Some(e) = self.0.get_mut(app as usize) {

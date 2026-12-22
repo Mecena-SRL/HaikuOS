@@ -132,6 +132,21 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     }
 }
 
+/// Un testo a più righe (comando 17): lo tiene il sistema, il cuore passa i tasti a `scrivi`. Falso se
+/// non ci sta nel disegno: allora lo mostra il cuore.
+pub fn riquadro(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, s: &str, cosa: &str) -> bool {
+    let ci_sta = s.len() < 15_000 && o.len() + 13 + s.len() + cosa.len() <= MAX_PAINT;
+    if ci_sta {
+        o.push(17);
+        nums(o, &r);
+        o.push(fuoco as u8);
+        o.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        o.extend_from_slice(s.as_bytes());
+        put_str(o, cosa);
+    }
+    ci_sta
+}
+
 /// Segni della barra laterale (`SEGNI` in `iso.rs`).
 pub const S_CARTELLA: u8 = 33;
 pub const S_ETICHETTA: u8 = 34;

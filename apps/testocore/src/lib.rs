@@ -48,6 +48,8 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
+/// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
+/// lettera `n`; con `SYS_VIA` se ne vanno le `n` lettere prima di lì. Li legge `scrivi`.
 pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
@@ -55,6 +57,8 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
+pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
 /// Backspace di una parola (Ctrl o Alt+Backspace) e di tutto (Ctrl+Maiusc+Backspace, la × di Cerca):
@@ -91,6 +95,42 @@ pub fn filtri(q: &str) -> (Vec<&str>, &str) {
 pub fn filtro(w: &str) -> (&str, String) {
     let (k, v) = w.split_once(':').unwrap_or(("", w));
     (k, v.replace('\u{a0}', " ").to_lowercase())
+}
+
+/// Un tasto in un testo a più righe (`draw::riquadro`): `p` è il punto dove si scrive, in byte (parte da
+/// `usize::MAX`, il fondo). Vero se il tasto era suo.
+pub fn scrivi(s: &mut String, p: &mut usize, k: u32) -> bool {
+    *p = (*p).min(s.len());
+    let indietro = |s: &str, p: usize, n: usize| s[..p].char_indices().rev().nth(n - 1).map_or(0, |c| c.0);
+    let da = match k {
+        k if k & (K_SYS | SYS_TESTO) == K_SYS | SYS_TESTO => {
+            let n = (k & 0xFF_FFFF) as usize;
+            if k & SYS_VIA == 0 {
+                *p = s.char_indices().nth(n).map_or(s.len(), |c| c.0);
+                return true;
+            }
+            indietro(s, *p, n.max(1))
+        }
+        K_TUTTO => {
+            s.clear();
+            0
+        }
+        K_PAROLA => {
+            let mut t = String::from(&s[..*p]);
+            canc(&mut t, k);
+            t.len()
+        }
+        8 => indietro(s, *p, 1),
+        _ => {
+            let Some(c) = char::from_u32(if k == 13 { 10 } else { k }).filter(|&c| c == '\n' || !c.is_control()) else { return false };
+            s.insert(*p, c);
+            *p += c.len_utf8();
+            return true;
+        }
+    };
+    s.replace_range(da..(*p).min(s.len()), "");
+    *p = da;
+    true
 }
 
 /// Riga e colonna, in caratteri.

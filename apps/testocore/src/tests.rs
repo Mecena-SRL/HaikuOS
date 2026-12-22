@@ -10,6 +10,27 @@ const fn ctrl(c: char) -> u32 {
 }
 
 #[test]
+fn testo_a_piu_righe_dal_sistema() {
+    let (mut s, mut p) = (String::from("più è"), usize::MAX);
+    for (k, dopo) in [
+        (b'!' as u32, "più è!"),
+        (K_SYS | SYS_TESTO | 3, "più è!"),
+        (13, "più\n è!"),
+        (8, "più è!"),
+        (K_SYS | SYS_TESTO | SYS_VIA | 2, "p è!"),
+        ('ò' as u32, "pò è!"),
+        (K_SYS | SYS_TESTO | 99, "pò è!"),
+        (K_PAROLA, "pò "),
+        (K_TUTTO, ""),
+        (8, ""),
+    ] {
+        assert!(scrivi(&mut s, &mut p, k));
+        assert_eq!(s, dopo);
+    }
+    assert!(!scrivi(&mut s, &mut p, 27));
+}
+
+#[test]
 fn le_lettere_di_fila_si_annullano_insieme() {
     let mut t = Testo::new("", "nota.txt");
     typed(&mut t, "ciao mondo");
