@@ -1604,6 +1604,7 @@ const EN: &[(&str, &str)] = &[
     ("usare lo schermo", "use the screen"),
     ("utente", "user"),
     ("ven", "Fri"),
+    ("vuole usare la rete.", "wants to use the network."),
     ("vuole usare la rete. La permetti? s = sì, n = no", "wants to use the network. Allow it? y = yes, n = no"),
     ("x86-64, monolite orizzontale", "x86-64, horizontal monolith"),
     ("«#» diventa 1, 2, 3", "«#» becomes 1, 2, 3"),

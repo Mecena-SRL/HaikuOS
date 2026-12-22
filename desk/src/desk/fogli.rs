@@ -132,7 +132,12 @@ impl Desk {
                 via.map(|_| crate::app::Fascia { sym: Sym::Trash, testo: "Questo documento è nel Cestino.".into(), avviso: true, verbo: Some(("Rimettilo a posto".into(), 0, ui::Peso::Normale)), chiudi: Some(0) })
             });
             if f != self.wins[i].fascia {
+                let prima = self.fascia_h(i);
                 (self.wins[i].fascia, self.wins[i].fascia_via, self.scene_ok) = (f, false, false);
+                // Un contenuto che non cambia misura non cede il posto: cresce il foglio.
+                if self.wins[i].app.rigida() && !self.wins[i].full {
+                    self.wins[i].frame.h += self.fascia_h(i) - prima;
+                }
             }
         }
     }
