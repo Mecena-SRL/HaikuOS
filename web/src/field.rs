@@ -99,6 +99,8 @@ pub const UNDER: u16 = 32;
 pub const OVER: u16 = 64;
 pub const STEP: u16 = 128;
 pub const CUSTOM: u16 = 256;
+/// C'è scritto qualcosa che non è un valore.
+pub const BAD: u16 = 512;
 
 /// Il valore di un campo come numero: le date in millisecondi.
 pub fn number(kind: &str, v: &str) -> Option<f64> {
@@ -327,6 +329,9 @@ impl Document {
         };
         if missing && (need || k == "radio") && !matches!(k, "range" | "color" | "submit" | "image") && e.name != "button" {
             out |= MISSING;
+        }
+        if v.is_empty() && f.is_some_and(|f| !f.part.is_empty()) {
+            out |= BAD;
         }
         if v.is_empty() || e.name == "select" || e.name == "button" {
             return out;

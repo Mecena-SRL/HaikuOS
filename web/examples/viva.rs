@@ -56,9 +56,15 @@ fn gesto(it: &mut Interp, l: &str) -> f64 {
         }
         "scrivi" => for c in rest.chars() { it.input(Act::Key(&c.to_string()), none); },
         "rotella" => { it.input(Act::Wheel(here.0, here.1, nums[0], nums[1]), none); }
-        "incolla" => { it.input(Act::Paste(rest), none); }
+        "incolla" => {
+            it.host.hand.board = rest.into();
+            it.input(Act::Key("v"), Mods { ctrl: true, ..none });
+        }
         "attesa" => return nums[0],
         _ => panic!("gesto sconosciuto: {l}"),
+    }
+    if let Some(t) = it.host.clip.take() {
+        it.host.hand.board = t;
     }
     50.0
 }

@@ -63,12 +63,15 @@ pub struct Hand {
     /// Tasti premuti (1 sinistro, 2 destro, 4 centrale), e l'elemento su cui si è premuto.
     held: i32,
     down: Option<NodeId>,
+    /// Da dove riparte Tab quando nessuno ha il fuoco: l'ultimo punto premuto, o chi l'aveva.
+    pub start: Option<NodeId>,
     /// L'ultimo clic: ora, posto, tasto, e quanti di fila.
     last: (f64, f64, f64, i32, i32),
     /// Fermato `pointerdown`, gli eventi `mouse…` tacciono fino al rilascio.
     quiet: bool,
-    /// Chi si è preso il puntatore (`setPointerCapture`).
+    /// Chi vuole tutti gli eventi del puntatore (`setPointerCapture`), e chi li ha: cambia al gesto dopo.
     pub caught: Option<NodeId>,
+    grip: Option<NodeId>,
     drag: Drag,
     /// Annulla e ripeti, del campo `of`: testo e scelta. `run` = si sta scrivendo di fila.
     of: Option<NodeId>,
@@ -110,6 +113,10 @@ fn code(k: &str) -> (String, i32) {
     match k.chars().next() {
         Some(c) if c.is_ascii_alphabetic() => (alloc::format!("Key{}", c.to_ascii_uppercase()), c.to_ascii_uppercase() as i32),
         Some(c) if c.is_ascii_digit() => (alloc::format!("Digit{c}"), c as i32),
+        Some(c) if ")!@#$%^&*(".contains(c) => {
+            let i = ")!@#$%^&*(".find(c).unwrap_or(0);
+            (alloc::format!("Digit{i}"), 48 + i as i32)
+        }
         _ => SIGNS.iter().find(|x| x.0.contains(k)).map_or((String::new(), 0), |x| (x.1.into(), x.2)),
     }
 }
@@ -214,7 +221,8 @@ impl Interp {
     pub fn go(&mut self, at: Option<(f64, f64)>, still: bool) {
         let old = core::mem::replace(&mut self.host.hand.at, at);
         self.host.hand.step = old.zip(at).map_or((0.0, 0.0), |(a, b)| (b.0 - a.0, b.1 - a.1));
-        let held = self.host.hand.caught.filter(|n| self.host.live(*n));
+        self.grab();
+        let held = self.host.hand.grip.filter(|n| self.host.live(*n));
         let to = held.or_else(|| at.and_then(|(x, y)| self.hit(x, y).first().copied()));
         let from = core::mem::replace(&mut self.host.hand.over, to).filter(|n| self.host.live(*n));
         let (was, now) = (self.chain(from), self.chain(to));
@@ -247,8 +255,7 @@ impl Interp {
         if matches!(self.host.hand.drag, Drag::Thing(..)) && self.carry(x, y) {
             return true;
         }
-        let still = self.host.hand.at == Some((x, y));
-        self.go(Some((x, y)), still);
+        self.go(Some((x, y)), false);
         match &self.host.hand.drag {
             Drag::Text(n, from, clicks) => {
                 let (n, from, clicks) = (*n, *from, *clicks);
@@ -281,6 +288,7 @@ impl Interp {
         h.drag = Drag::None;
         h.down = h.over;
         let Some(t) = h.over else { return false };
+        h.start = Some(t);
         let e = self.mouse(b, 0, None);
         let ok = self.send(t, "PointerEvent", if first { "pointerdown" } else { "pointermove" }, BOTH, &e);
         self.host.hand.quiet |= first && !ok;
@@ -330,6 +338,7 @@ impl Interp {
             self.stretch(n, from, clicks, at.0, at.1);
         } else if b == 0 && kind == "range" {
             self.host.hand.drag = Drag::Range(n, self.host.doc.value(n).into_owned());
+            self.capture(n, true);
             self.slide(n, at.0);
         } else if b == 0 && self.host.is_html(n, "select") {
             if self.rows(n) {
@@ -367,13 +376,6 @@ impl Interp {
                 self.send(t, "MouseEvent", "mouseup", BOTH, &e);
             }
         }
-        if last {
-            self.host.hand.quiet = false;
-            if let Some(n) = self.host.hand.caught {
-                self.capture(n, false);
-                self.go(Some((x, y)), true);
-            }
-        }
         self.under(Vec::new(), true);
         match drag {
             Drag::Range(n, was) if self.host.live(n) && self.host.doc.value(n) != was => drop(self.tell(n, "change", BUBBLES)),
@@ -381,8 +383,20 @@ impl Interp {
             _ => {}
         }
         self.dismiss();
-        // il clic va all'elemento che contiene i due punti
         let to = self.chain(self.host.hand.over);
+        if last {
+            self.host.hand.quiet = false;
+            self.host.hand.caught = None;
+            self.grab();
+        }
+        let used = self.click_on(down, &to, b, clicks);
+        if last && self.host.hand.at == Some((x, y)) {
+            self.go(Some((x, y)), true);
+        }
+        used
+    }
+    /// Il clic va all'elemento che contiene i due punti, quello premuto e quello lasciato.
+    fn click_on(&mut self, down: Option<NodeId>, to: &[NodeId], b: i32, clicks: i32) -> bool {
         let Some(n) = self.chain(down).into_iter().find(|n| to.contains(n)).filter(|n| !self.asleep(*n)) else { return false };
         let init = self.mouse(b, clicks, None);
         let e = self.new_event("PointerEvent", if b == 0 { "click" } else { "auxclick" }, BOTH, &init);
@@ -416,12 +430,19 @@ impl Interp {
     }
     /// `setPointerCapture`: tutti gli eventi del puntatore vanno a un elemento finché si tiene premuto.
     pub fn capture(&mut self, n: NodeId, on: bool) {
-        if on == (self.host.hand.caught == Some(n)) || on && self.host.hand.held == 0 {
-            return;
+        if on != (self.host.hand.caught == Some(n)) && !(on && self.host.hand.held == 0) {
+            self.host.hand.caught = on.then_some(n);
         }
-        self.host.hand.caught = on.then_some(n);
-        let e = self.mouse(if on { -1 } else { 0 }, 0, None);
-        self.send(n, "PointerEvent", if on { "gotpointercapture" } else { "lostpointercapture" }, BUBBLES, &e);
+    }
+    fn grab(&mut self) {
+        let want = self.host.hand.caught;
+        let old = core::mem::replace(&mut self.host.hand.grip, want);
+        for (n, ty) in [(old, "lostpointercapture"), (want, "gotpointercapture")] {
+            if let Some(n) = n.filter(|n| old != want && self.host.live(*n)) {
+                let e = self.mouse(if self.host.hand.held == 0 { 0 } else { -1 }, 0, None);
+                self.send(n, "PointerEvent", ty, BUBBLES, &e);
+            }
+        }
     }
     /// Il collegamento che contiene un elemento (quello sotto il puntatore, se non si dice quale).
     pub fn link_at(&self, n: Option<NodeId>) -> Option<String> {
@@ -554,15 +575,20 @@ impl Interp {
     }
     /// Mette `s` al posto di un pezzo del testo (in byte), se la pagina non si oppone.
     fn type_over(&mut self, n: NodeId, from: usize, to: usize, s: &str, ty: &str) {
-        let data = if s.is_empty() || ty == "insertLineBreak" { None } else { Some(s) };
-        let init = [("data", data.map_or(Value::Null, Value::from)), ("inputType", ty.into())];
-        if !self.send(n, "InputEvent", "beforeinput", BOTH, &init) || !self.host.live(n) {
+        let data = |s| Some(s).filter(|s: &&str| !s.is_empty() && ty != "insertLineBreak");
+        if !self.may_input(n, data(s), ty) {
             return;
         }
         let old = self.host.doc.written(n).into_owned();
         let (from, to) = if to <= old.len() && old.is_char_boundary(from) && old.is_char_boundary(to) { (from, to) } else { (old.len(), old.len()) };
         let room = self.host.attr(n, "maxlength").and_then(|m| m.trim().parse::<u32>().ok()).map_or(u32::MAX, |m| m.saturating_sub(units(&old) - units(&old[from..to])));
-        let s = &s[..byte(s, room)];
+        // in un numero entrano solo i segni dei numeri
+        let number = self.host.doc.element(n).is_some_and(|e| e.is_html("input") && field::kind(e) == "number");
+        let s: String = s.chars().filter(|c| !number || c.is_ascii_digit() || "+-.,eE".contains(*c)).collect();
+        let s = &s[..byte(&s, room)];
+        if s.is_empty() && from == to && ty == "insertText" {
+            return;
+        }
         let new = [&old[..from], s, &old[to..]].concat();
         let sel = self.host.doc.fields.get(&n).map_or((0, 0, false), |f| f.sel);
         let h = &mut self.host.hand;
@@ -580,8 +606,12 @@ impl Interp {
         }
         h.run = run;
         let at = units(&new[..from + s.len()]);
-        self.type_in(n, &new, (at, at), data, ty);
+        self.type_in(n, &new, (at, at), data(s), ty);
         self.reveal(n);
+    }
+    /// `beforeinput`: la pagina può opporsi.
+    fn may_input(&mut self, n: NodeId, data: Option<&str>, ty: &str) -> bool {
+        self.send(n, "InputEvent", "beforeinput", BOTH, &[("data", data.map_or(Value::Null, Value::from)), ("inputType", ty.into())]) && self.host.live(n)
     }
     /// Mette `s` al posto di quello che è scelto.
     pub fn put_chosen(&mut self, n: NodeId, s: &str, ty: &str) {
@@ -593,15 +623,17 @@ impl Interp {
     fn undo(&mut self, n: NodeId, redo: bool) {
         let old = self.host.doc.written(n).into_owned();
         let sel = form::selection(self, n);
-        let h = &mut self.host.hand;
-        if h.of != Some(n) {
+        let ty = if redo { "historyRedo" } else { "historyUndo" };
+        let h = &self.host.hand;
+        if h.of != Some(n) || if redo { h.undone.is_empty() } else { h.done.is_empty() } || !self.may_input(n, None, ty) {
             return;
         }
+        let h = &mut self.host.hand;
         let (from, to) = if redo { (&mut h.undone, &mut h.done) } else { (&mut h.done, &mut h.undone) };
         let Some((t, a, b)) = from.pop() else { return };
         to.push((old, sel.0, sel.1));
         h.run = false;
-        self.type_in(n, &t, (a, b), None, if redo { "historyRedo" } else { "historyUndo" });
+        self.type_in(n, &t, (a, b), None, ty);
         self.reveal(n);
     }
     fn copy(&mut self, cut: bool) -> bool {
@@ -642,7 +674,9 @@ impl Interp {
             it.send(n, "KeyboardEvent", ty, BOTH, &init)
         };
         let ok = say(self, "keydown", num, 0);
-        let ch = text.map(|c| c as i32).or((k == "Enter").then_some(13));
+        // un collegamento si apre già qui, senza `keypress`
+        let link = k == "Enter" && self.host.focus.is_some_and(|n| self.host.doc.element(n).is_some_and(|e| matches!(&*e.name, "a" | "area")));
+        let ch = text.map(|c| c as i32).or((k == "Enter" && !link).then_some(13));
         let ok = ok && ch.is_none_or(|c| say(self, "keypress", c, c));
         // la barra spaziatrice preme un bottone quando si lascia
         let late = k == " " && self.host.focus.is_some_and(|n| self.host.doc.element(n).is_some_and(|e| matches!(&*e.name, "button" | "summary" | "input") && !field::typed(e)));
@@ -692,7 +726,7 @@ impl Interp {
     fn travel_by(&mut self, k: &str) -> bool {
         self.host.layout();
         let h = &self.host;
-        let page = h.viewport.1 as f64 * 0.9;
+        let page = 0.875;
         let (dx, dy) = match k {
             "ArrowDown" => (0.0, 40.0),
             "ArrowUp" => (0.0, -40.0),
@@ -705,36 +739,57 @@ impl Interp {
             "End" => (0.0, 1e9),
             _ => return false,
         };
-        let v = self.chain(h.focus.or(h.hand.down));
+        let v = self.chain(h.focus.or(h.hand.start));
         let moves = |n: &NodeId| h.show.page.scrollers.iter().find(|s| s.node == *n).is_some_and(|s| {
             let (at, max) = (h.view().of(s), s.max());
             let free = |on: bool, d: f64, at: f32, max: f32| on && (d > 0.0 && at < max - 0.5 || d < 0.0 && at > 0.5);
             free(s.axes.0, dx, at.0, max.0) || free(s.axes.1, dy, at.1, max.1)
         });
         let n = v.into_iter().find(moves);
-        self.scroll_by(n, dx, dy)
+        let tall = h.show.page.scrollers.iter().find(|s| Some(s.node) == n).map_or(h.viewport.1, |s| s.rect.h);
+        self.scroll_by(n, dx, if dy.abs() == page { dy * tall as f64 } else { dy })
     }
-    /// Il fuoco va all'elemento dopo (o prima), nell'ordine di `tabindex`.
+    /// Un riquadro che scorre e non ha dentro niente da raggiungere: ci si arriva con Tab per muoverlo.
+    fn bare_scroller(&self, n: NodeId) -> bool {
+        let h = &self.host;
+        h.show.page.scrollers.iter().any(|s| s.node == n && (s.axes.0 && s.max().0 > 0.5 || s.axes.1 && s.max().1 > 0.5)) && h.attr(n, "tabindex").is_none() && !h.doc.walk(n).any(|k| self.focusable(k))
+    }
+    /// Il fuoco va all'elemento dopo (o prima), nell'ordine di `tabindex`; oltre l'ultimo esce dalla pagina.
     fn tab(&mut self, back: bool) -> bool {
         self.host.layout();
         let h = &self.host;
         let scope = h.doc.top.iter().rev().find(|t| t.1).map_or(Document::ROOT, |t| t.0);
-        let mut v: Vec<(i32, NodeId)> = h.doc.walk(scope).filter(|n| self.focusable(*n) && h.show.styles.get(*n).is_some_and(|s| !s.visibility_hidden && h.bare(*n).is_some())).map(|n| (self.tab_index(n), n)).filter(|t| t.0 >= 0).collect();
-        // di un gruppo di bottoni tondi conta solo quello scelto
-        v.retain(|t| !h.doc.group(t.1).iter().any(|k| h.doc.checked(*k)) || h.doc.checked(t.1));
-        v.sort_by_key(|t| if t.0 == 0 { i32::MAX } else { t.0 });
-        let at = v.iter().position(|t| Some(t.1) == h.focus);
-        let next = match (at, back) {
-            (Some(i), true) => i.checked_sub(1).unwrap_or(v.len() - 1),
-            (Some(i), false) => (i + 1) % v.len(),
-            (None, true) => v.len().wrapping_sub(1),
-            // senza fuoco si riparte da dove si è premuto
-            (None, false) => h.hand.down.filter(|d| h.live(*d)).and_then(|d| {
-                let after: Vec<NodeId> = h.doc.walk(scope).skip_while(|n| *n != d).collect();
-                v.iter().position(|t| after.contains(&t.1))
-            }).unwrap_or(0),
+        let seen = |n: NodeId| h.show.styles.get(n).is_some_and(|s| !s.visibility_hidden) && h.bare(n).is_some();
+        let mut v: Vec<(i32, usize, NodeId)> = Vec::new();
+        let mut start = None;
+        for (i, n) in h.doc.walk(scope).enumerate() {
+            if h.hand.start == Some(n) {
+                start = Some(i);
+            }
+            let order = if self.focusable(n) { self.tab_index(n) } else if self.bare_scroller(n) { 0 } else { -1 };
+            if order >= 0 && seen(n) {
+                v.push((if order == 0 { i32::MAX } else { order }, i, n));
+            }
+        }
+        // di un gruppo di bottoni tondi conta solo quello scelto, e chi ci è già dentro ne esce
+        v.retain(|t| {
+            let all = h.doc.group(t.2);
+            h.focus == Some(t.2) || !all.iter().any(|k| h.focus == Some(*k)) && (h.doc.checked(t.2) || !all.iter().any(|k| h.doc.checked(*k)))
+        });
+        v.sort_by_key(|t| t.0);
+        let next = match (v.iter().position(|t| Some(t.2) == h.focus), start) {
+            (Some(i), _) if back => i.checked_sub(1),
+            (Some(i), _) => Some(i + 1),
+            (None, Some(s)) if back => v.iter().rposition(|t| t.1 < s),
+            (None, Some(s)) => v.iter().position(|t| t.1 > s),
+            _ if back => v.len().checked_sub(1),
+            _ => Some(0),
         };
-        let Some(&(_, n)) = v.get(next) else { return false };
+        let Some(&(.., n)) = next.and_then(|i| v.get(i)) else {
+            self.set_focus(None);
+            self.host.hand.start = None;
+            return false;
+        };
         self.host.ring = true;
         self.set_focus(Some(n));
         if self.host.focus == Some(n) {
@@ -774,6 +829,8 @@ impl Interp {
                 }
                 return true;
             }
+            "ArrowUp" if !area => Some(0),
+            "ArrowDown" if !area => Some(t.len()),
             "Home" | "End" | "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" if area => {
                 self.host.layout();
                 let h = &self.host;
@@ -814,8 +871,10 @@ impl Interp {
             return true;
         }
         if k == "Enter" && !area {
-            self.changed(n);
-            self.press_enter(n);
+            if self.may_input(n, None, "insertLineBreak") {
+                self.changed(n);
+                self.press_enter(n);
+            }
             return true;
         }
         if !free {
@@ -831,7 +890,6 @@ impl Interp {
             "Enter" => (i, j, "\n".into(), "insertLineBreak"),
             "Escape" if kind == "search" && !t.is_empty() => (0, t.len(), String::new(), "deleteContentBackward"),
             _ => match c {
-                Some(c) if kind == "number" && !(c.is_ascii_digit() || "+-.,eE".contains(c)) => return true,
                 Some(c) => (i, j, c.into(), "insertText"),
                 None => return false,
             },
@@ -884,6 +942,14 @@ impl Interp {
     fn nudge(&mut self, n: NodeId, by: f64) {
         let old = self.host.doc.value(n).into_owned();
         if form::step(self, n, &[], by).is_ok() && self.host.doc.value(n) != old {
+            if self.host.doc.element(n).is_some_and(|e| field::kind(e) == "number") {
+                let new = self.host.doc.value(n).into_owned();
+                self.host.doc.set_value(n, &old);
+                if !self.may_input(n, Some(&new), "insertText") {
+                    return;
+                }
+                self.host.doc.set_value(n, &new);
+            }
             self.tell(n, "input", BUBBLES);
             self.tell(n, "change", BUBBLES);
         }
@@ -910,7 +976,11 @@ impl Interp {
         let ahead = matches!(k, "ArrowDown" | "ArrowRight" | "End" | "PageDown");
         let arrow = k.starts_with("Arrow");
         match (&*e.name, kind, k) {
-            ("a" | "area", _, "Enter") | ("button" | "summary", _, "Enter" | " ") | ("input", "submit" | "button" | "reset" | "image" | "file" | "color", "Enter" | " ") | ("input", "checkbox" | "radio", " ") => self.tap(n, 0),
+            ("a" | "area", _, "Enter") | ("button" | "summary", _, "Enter" | " ") | ("input", "submit" | "button" | "reset" | "image" | "file" | "color", "Enter" | " ") | ("input", "checkbox" | "radio", " ") => {
+                if kind != "radio" || !self.host.doc.checked(n) {
+                    self.tap(n, 0);
+                }
+            }
             ("video" | "audio", _, " ") if e.attr("controls").is_some() => self.toggle_media(n),
             ("input", _, "Enter") => self.press_enter(n),
             ("input", "radio", _) if arrow => {

@@ -337,6 +337,8 @@ impl Interp {
             format!("Il valore deve essere superiore o uguale a {}.", at("min"))
         } else if p & field::OVER != 0 {
             format!("Il valore deve essere inferiore o uguale a {}.", at("max"))
+        } else if p & field::BAD != 0 {
+            if kind == "number" { "Inserisci un numero." } else { "Inserisci un valore valido." }.into()
         } else if p & field::STEP != 0 {
             "Inserisci un valore valido.".into()
         } else {
@@ -353,6 +355,9 @@ impl Interp {
         if modal && !self.host.live(n) {
             return self.dom_error("InvalidStateError", "The element is not in a Document.");
         }
+        if !self.swings(n, false) || self.host.attr(n, "open").is_some() {
+            return Ok(());
+        }
         self.set_attr(n, "open", Some(""));
         if modal {
             self.host.doc.top.push((n, true));
@@ -364,12 +369,14 @@ impl Interp {
         if first.is_some() {
             self.set_focus(first);
         }
+        self.toggle_later(n, false);
         Ok(())
     }
     pub fn close_dialog(&mut self, n: NodeId, v: Option<String>) {
         if self.host.attr(n, "open").is_none() {
             return;
         }
+        self.swings(n, true);
         self.set_attr(n, "open", None);
         self.host.doc.top.retain(|t| t.0 != n);
         let o = self.wrap(n);
@@ -381,6 +388,12 @@ impl Interp {
             self.set_focus(back);
         }
         self.later(n, "close");
+        self.toggle_later(n, true);
+    }
+    /// `beforetoggle`: sta per aprirsi, o chiudersi (`was` = ora è aperto). Falso = la pagina non vuole.
+    fn swings(&mut self, n: NodeId, was: bool) -> bool {
+        let name = |a: bool| if a { "open" } else { "closed" }.into();
+        self.send(n, "ToggleEvent", "beforetoggle", if was { 0 } else { event::CANCEL }, &[("oldState", name(was)), ("newState", name(!was))]) && self.host.live(n)
     }
     /// Un evento semplice, dopo lo script in corso.
     pub fn later(&mut self, n: NodeId, ty: &str) {
@@ -412,9 +425,7 @@ impl Interp {
         if want == is || want && !self.host.live(n) {
             return;
         }
-        let names = |a: bool| if a { "open" } else { "closed" };
-        let init = [("oldState", names(is).into()), ("newState", names(want).into())];
-        if !self.send(n, "ToggleEvent", "beforetoggle", if want { event::CANCEL } else { 0 }, &init) && want {
+        if !self.swings(n, is) && want {
             return;
         }
         if want {
@@ -464,6 +475,7 @@ impl Interp {
         }
         let Some(n) = n.filter(|n| self.host.live(*n) && self.host.focus.is_none()) else { return };
         self.host.focus = Some(n);
+        self.host.hand.start = Some(n);
         self.host.rev += 1;
         self.send(n, "FocusEvent", "focus", 0, &[("relatedTarget", b.clone())]);
         self.send(n, "FocusEvent", "focusin", event::BUBBLES, &[("relatedTarget", b)]);
@@ -481,7 +493,8 @@ impl Interp {
         }
         if self.host.doc.element(n).is_some_and(|e| e.is_html("input") && field::kind(e) == "number") {
             // un numero a metà (`-`, `1e`) si vede, ma non è ancora un valore
-            self.host.doc.set_value(n, &v.replace(',', "."));
+            let t = v.replace(',', ".");
+            self.host.doc.set_value(n, t.strip_suffix('.').unwrap_or(&t));
             self.host.doc.field_mut(n).part = v.into();
         } else {
             self.host.doc.set_value(n, v);
@@ -503,11 +516,9 @@ const VALIDITY: Def = Def("get validity", 0, |it, t, _| {
     let n = it.el(t)?;
     let p = it.host.doc.problem(n);
     let o = it.new_obj();
-    let names = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "customError"];
+    let names = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "customError", "badInput"];
     names.iter().enumerate().for_each(|(i, k)| it.set_raw(o, k, (p >> i & 1 != 0).into(), WEC));
-    let bad = it.host.doc.fields.get(&n).is_some_and(|f| !f.part.is_empty()) && it.host.doc.value(n).is_empty();
-    it.set_raw(o, "badInput", bad.into(), WEC);
-    it.set_raw(o, "valid", (p == 0 && !bad).into(), WEC);
+    it.set_raw(o, "valid", (p == 0).into(), WEC);
     Ok(o.into())
 });
 const WHY: Def = def!(get el "validationMessage" |it, n| it.problem_text(n));

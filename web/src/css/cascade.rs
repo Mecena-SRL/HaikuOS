@@ -234,7 +234,7 @@ legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
 head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
 [hidden], input[type=hidden], dialog:not([open]) { display: none; }
-details:not([open]) > :not(summary) { display: none; }
+details:not([open]) > :not(summary) { display: none !important; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
 caption { display: table-caption; text-align: center; }
