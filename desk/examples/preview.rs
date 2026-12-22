@@ -1802,7 +1802,7 @@ fn main() {
         shot(&mut d, &dir, "diapason");
         let f = d.frame_of(id).unwrap();
         // Un clic sui numeri del righello porta lì la testina, un altro sceglie un pezzo dell'arco.
-        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 14 / 36, f.y + 44 + 32);
+        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 14 / 42, f.y + 44 + 32);
         d.click(x + 6, y + 30);
         d.click(x + 20, y + 40 + 66 * 5 + 30);
         d.key(Key::Char('c'), Mods::NONE);
@@ -1815,7 +1815,7 @@ fn main() {
         d.event(Event::Motion(50, 66));
         snap(&mut d, &dir, "diapason_sposta");
         d.event(tasto(false));
-        // Due clic su un pezzo aprono le sue note: gli archi con tre note scelte, poi la batteria.
+        // Due clic su un pezzo aprono le sue note: il pianoforte con qualche nota scelta, poi la batteria.
         d.settle();
         d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
         for (t, n) in [(5, "diapason_note"), (0, "diapason_note_batteria")] {
