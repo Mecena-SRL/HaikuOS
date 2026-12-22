@@ -39,6 +39,11 @@ pub fn ring(p: &Pen, r: Rect, k: f32, fill: &Ink, edge: u32) {
     p.path(&rr(r, k, 0.0), &Ink::Solid(edge));
     p.path(&rr(r, k, 1.0), fill);
 }
+/// Solo il contorno, di un punto.
+pub fn outline(p: &Pen, r: Rect, c: u32) {
+    let (a, b, x, y) = (r.l, r.t, r.r - 1, r.b - 1);
+    p.thick(&[(a + 2, b), (x - 2, b), (x, b + 2), (x, y - 2), (x - 2, y), (a + 2, y), (a, y - 2), (a, b + 2)], true, 1, &Ink::Solid(c));
+}
 fn plain<'a>(j: &'a Job) -> Pen<'a> {
     Pen { rop: 13, ..j.pen() }
 }

@@ -342,6 +342,8 @@ w! {
             }
             // `WM_NEXTDLGCTL`
             0x28 => { let n = if l & 0xFFFF != 0 { w } else { GetNextDlgTabItem(h, GetFocus(), w as i32) }; if n != 0 { enter(n); } 0 }
+            // `WM_NOTIFYFORMAT`: come è nato il dialogo.
+            0x55 => 1 + dlg(h, |d| d.wide) as isize,
             0x30 => { dlg(h, |d| d.font = w); 0 }
             0x31 => dlg(h, |d| d.font) as isize,
             // `DM_GETDEFID`, `DM_SETDEFID`

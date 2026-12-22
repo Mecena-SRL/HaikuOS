@@ -74,6 +74,8 @@ pub struct Wnd {
     fresh: bool,
     props: Vec<(Vec<u16>, usize)>,
     icons: [usize; 2],
+    /// Le procedure che il programma le ha messo sopra (`SetWindowSubclass`).
+    pub subs: Option<common::Subs>,
 }
 
 impl Wnd {
@@ -112,14 +114,14 @@ pub struct Create {
 /// `WINDOWPOS`
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Pos {
-    hwnd: Hwnd,
-    after: Hwnd,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    flags: u32,
+pub struct Pos {
+    pub hwnd: Hwnd,
+    pub after: Hwnd,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub flags: u32,
 }
 
 /// Il numero di un nome registrato: sempre lo stesso.

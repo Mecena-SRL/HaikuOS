@@ -44,6 +44,10 @@ pub struct Icon {
 const STOCK: usize = 0x8001_0000;
 const ARROWS: usize = 0x8000_0000;
 
+/// Un'icona da `w` per `h` punti 0xAARRGGBB.
+pub fn made(w: i32, h: i32, px: &[u32]) -> usize {
+    keep(pixels(w, h, px, (w / 2, h / 2), false))
+}
 fn pixels(w: i32, h: i32, px: &[u32], hot: (i32, i32), cursor: bool) -> Option<Icon> {
     let b = Bitmap::new(w, h, 32, false, true)?;
     let to = b.bits as *mut u32;
