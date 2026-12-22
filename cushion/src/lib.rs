@@ -297,6 +297,8 @@ pub struct Session {
     procs: BTreeMap<i32, Proc>,
     tasks: Vec<Task>,
     turn: usize,
+    /// Il thread che gira ha detto «tocca a un altro».
+    pass: bool,
     next: i32,
     root: i32,
     /// Pagine dei file già lette: (file, pagina).
@@ -352,7 +354,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -548,7 +550,7 @@ impl Session {
             (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
             did = true;
             // Dopo `clone` si riguarda chi può girare: una `vfork` ferma il padre.
-            if i != t || matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
+            if core::mem::take(&mut self.pass) || i != t || !win && matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
                 return true;
             }
         }
@@ -758,18 +760,18 @@ impl Session {
 
     /// Pagine di un file in una zona. Quelle intere si dividono con gli altri processi.
     pub(crate) fn map_file(cache: &mut Cache, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
-        let size = w.files.stat(file).ok_or(EBADF)?.size;
+        let size = if file == HMAC_ID { HMAC.len() as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
         for k in 0..len.div_ceil(PAGE) {
             let o = off + k * PAGE;
             if o >= size {
                 break;
             }
-            let p = match w.files.page(file, o / PAGE).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
+            let p = match Some(file).filter(|&f| f != HMAC_ID).and_then(|f| w.files.page(f, o / PAGE)).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
                 Some(p) => p,
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
-                        w.files.read(file, o, p.0 .0.get_mut());
+                        read(w, file, o, p.0 .0.get_mut());
                     }
                     cache.insert((file, o / PAGE), p.clone());
                     p
@@ -804,7 +806,7 @@ impl Session {
     /// Mette in memoria un ELF, dove vuole lui se è a indirizzo fisso; dà base, ingresso, intestazioni (indirizzo, quante) e interprete.
     fn elf(&mut self, w: &World, mem: &mut Mem, file: u64, near: u64) -> Result<Image, i64> {
         let mut h = [0u8; 64];
-        let n = w.files.read(file, 0, &mut h);
+        let n = read(w, file, 0, &mut h);
         let le = |b: &[u8], o: usize, n: usize| b[o..o + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
         // ELF64, x86-64; tipo 2 a indirizzo fisso, 3 PIE o libreria.
         if n < 64 || h[..6] != *b"\x7fELF\x02\x01" || le(&h, 18, 2) != 62 || !matches!(le(&h, 16, 2), 2 | 3) || le(&h, 54, 2) != 56 {
@@ -812,7 +814,7 @@ impl Session {
         }
         let (entry, phoff, phnum) = (le(&h, 24, 8), le(&h, 32, 8), le(&h, 56, 2) as usize);
         let mut ph = alloc::vec![0u8; phnum * 56];
-        if w.files.read(file, phoff, &mut ph) != ph.len() {
+        if read(w, file, phoff, &mut ph) != ph.len() {
             return Err(ENOEXEC);
         }
         let segs: Vec<[u64; 6]> = ph.chunks(56).map(|p| [le(p, 0, 4), le(p, 4, 4), le(p, 8, 8), le(p, 16, 8), le(p, 32, 8), le(p, 40, 8)]).collect();
@@ -846,7 +848,7 @@ impl Session {
         let interp = match segs.iter().find(|s| s[0] == 3) {
             Some(s) => {
                 let mut b = alloc::vec![0; s[4].min(256) as usize];
-                w.files.read(file, s[2], &mut b);
+                read(w, file, s[2], &mut b);
                 Some(String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned())
             }
             None => None,
@@ -881,12 +883,14 @@ impl Session {
         if h.starts_with(b"MZ") {
             return self.load_pe(w, exe, path, args, env, None);
         }
+        // Un programma del Mac lo mette in memoria il nostro `hmac`, che parte al suo posto e lo trova dal nome.
+        let first = if is_mac(&h[..n]) { HMAC_ID } else { exe };
         let mut mem = Mem::default();
         // Posti a caso (ASLR): lo stack in alto, sotto le librerie, il programma più in basso con l'heap dopo.
         let mut gap = |bits: u32| ((w.random)() & ((1 << bits) - 1)) * PAGE;
         let (top, low, heap) = (mem::TOP - PAGE - gap(22), (1 << 39) + (1 << 37) + gap(24), gap(8));
         (mem.stack, mem.top, mem.max) = (top, top - STACK - (1 << 20), self.max_pages);
-        let img = self.elf(w, &mut mem, exe, low)?;
+        let img = self.elf(w, &mut mem, first, low)?;
         mem.brk = (img.end + heap, img.end + heap);
         let (entry, base) = match &img.interp {
             Some(p) => {
@@ -934,6 +938,18 @@ impl Session {
         let name = path.rsplit('/').next().unwrap_or(path).into();
         Ok(Loaded { mem, cpu: Cpu::new(entry, sp), exe, name, args, win: None })
     }
+}
+
+/// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file.
+static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.elf");
+const HMAC_ID: u64 = u64::MAX - 1;
+fn read(w: &World, file: u64, off: u64, b: &mut [u8]) -> usize {
+    if file == HMAC_ID { files::Source::read(&HMAC, off, b) } else { w.files.read(file, off, b) }
+}
+/// Un programma del Mac: Mach-O a 64 bit, solo o con più processori insieme (lo stesso inizio dei `.class` di Java, che però
+/// lì hanno la versione, da 45 in su).
+pub fn is_mac(b: &[u8]) -> bool {
+    b.starts_with(b"\xCF\xFA\xED\xFE") || b.starts_with(b"\xCA\xFE\xBA") && matches!(b.get(3), Some(0xBE | 0xBF)) && matches!(b.get(4..8), Some([0, 0, 0, 1..=20]))
 }
 
 /// Stack del primo thread; le pagine nascono quando servono.

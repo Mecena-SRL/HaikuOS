@@ -155,6 +155,22 @@ impl Carta {
         encode(&self.t.lines, &self.t.side)
     }
 
+    /// Il documento è cambiato nell'altra metà del foglio diviso e adesso è `n` (`Testo::riprendi`).
+    pub fn riprendi(&mut self, mut n: Carta) {
+        let (s, q) = (&mut self.t.side, &mut n.t.side);
+        let nuovi = q.colori.iter().filter(|c| !s.colori.contains(c)).count();
+        if s.colori.len() + nuovi > 31 || s.note.len() + q.note.len() > 255 {
+            // Non c'è più posto per i numeri dei due: si riparte dal documento com'è, senza la sua storia.
+            self.aperta = None;
+            (self.t.lines, self.t.side) = (n.t.lines, n.t.side);
+            return self.t.dimentica();
+        }
+        let mut runs = core::mem::take(&mut q.runs);
+        runs.iter_mut().for_each(|r| s.prendi(q, r));
+        q.runs = runs;
+        self.t.riprendi(&n.t, None);
+    }
+
     /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
     pub fn need(&self) -> Option<u8> {
         (0..2).find(|&i| self.adv[i].len() < SLOTS).map(|i| i as u8)

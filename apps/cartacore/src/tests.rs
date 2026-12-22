@@ -269,3 +269,25 @@ fn commenti_a_margine() {
     c.key(K_CLICK | 60 << 12 | 110);
     assert_eq!((c.t.cur, c.aperta.is_some()), (at(1, 0), true));
 }
+
+/// Le due metà di un foglio diviso dicono i colori e i commenti con numeri loro: si riprende quel che è cambiato e
+/// basta, e si annulla.
+#[test]
+fn riprende_stili_e_commenti() {
+    let mut a = Carta::from_hdoc("@uno\n@due\n@tre");
+    let mut b = Carta::from_hdoc(&a.hdoc());
+    let rosso = a.t.side.colore(Some(0xC00000));
+    b.t.side.colore(Some(0x0000C0));
+    a.t.side.note.push(alloc::vec![note::Voce { chi: "Ada".into(), quando: 7, testo: "qui".into() }]);
+    a.t.side.runs[1] = alloc::vec![rosso | 1 << 8; 3];
+    b.t.cur = at(2, 3);
+    let prima = b.hdoc();
+    b.riprendi(Carta::from_hdoc(&a.hdoc()));
+    assert_eq!((rich::righe(&b.hdoc()), b.t.cur, b.commenti().len()), (rich::righe(&a.hdoc()), at(2, 3), 1));
+    assert_eq!(b.t.side.tinta(b.t.side.runs[1][0]), Some(0xC00000));
+    let v = b.t.ver;
+    b.riprendi(Carta::from_hdoc(&a.hdoc()));
+    assert_eq!(b.t.ver, v, "uguale: niente da annullare in più");
+    b.key(K_CTRL | 'z' as u32);
+    assert_eq!(b.hdoc(), prima);
+}

@@ -1207,6 +1207,16 @@ impl App for Griglia {
             || matches!(k, Key::F(_))
     }
 
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.commit();
+        let n = Griglia::new(fs, Some(f));
+        self.file = Some(f);
+        if !n.import_failed {
+            (0..ROWS * COLS).for_each(|k| self.put(k / COLS, k % COLS, n.sheet.get(k / COLS, k % COLS)));
+            self.done();
+        }
+        self.dirty = false;
+    }
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
     }

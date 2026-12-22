@@ -7,7 +7,7 @@ use super::gen::{self, loop_at, loops, template, TEMPLATES};
 use super::plugin::{self, Preset, Slot, PLUGINS};
 use super::sound::{Bank, CATS, PATCHES};
 use super::studio::{Cell, Live, Sampler, Steps};
-use super::{drummers, key_name, name, parse_key, Amp, Body, Groove, Kind, Marker, Note, Region, Song, Track, AMPS, EQ_NAMES, HATS, KICK, MAX_BARS, PERC, TOMS};
+use super::{drummers, key_name, name, parse_key, Amp, Body, Groove, Kind, Marker, Note, Region, Song, Track, AMPS, EQ_NAMES, HATS, KICK, MAX_BARS, PERC, TOMS, TPQ};
 use crate::json::Value;
 use crate::mcp::{field, int, text, State, Tool};
 use alloc::{format, string::String, vec::Vec};
@@ -318,7 +318,7 @@ fn notes(s: &mut State, a: &Value) -> Result<String, String> {
 }
 
 fn quantize(s: &mut State, a: &Value) -> Result<String, String> {
-    let grid = need(a, "grid")?.clamp(1, 96) as u32;
+    let grid = need(a, "grid")?.clamp(1, 4 * TPQ as i64) as u32;
     let (t, r) = (need(a, "track")?.max(0) as usize, need(a, "region")?.max(0) as usize);
     region(&mut s.song, a)?;
     s.song.quantize(t, r, grid, int(a, "strength").unwrap_or(100).clamp(0, 100) as u8);
@@ -793,8 +793,8 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "diapason_region_add", desc: "Nuova regione: at (battuta da 1), bars, type midi|batterista|loop, loop (id), name / Add a region", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"at":{"type":"integer"},"bars":{"type":"integer"},"type":{"type":"string"},"loop":{"type":"integer"},"name":{"type":"string"}},"required":["track","at"]}"#, run: region_add },
         Tool { name: "diapason_region_set", desc: "Cambia regione: at, bars, name, gain dB, fade_in/fade_out (tick) / Edit a region", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"at":{"type":"integer"},"bars":{"type":"integer"},"name":{"type":"string"},"gain":{"type":"integer"},"fade_in":{"type":"integer"},"fade_out":{"type":"integer"}},"required":["track","region"]}"#, run: region_set },
         Tool { name: "diapason_region_remove", desc: "Toglie una regione / Remove a region", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"}},"required":["track","region"]}"#, run: region_remove },
-        Tool { name: "diapason_notes", desc: "Note in una regione MIDI: notes [[inizio, durata (tick, 24 = 1/4), altezza MIDI, intensità], ...], replace / Add notes", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"notes":{"type":"array","items":{"type":"array","items":{"type":"integer"}}},"replace":{"type":"boolean"}},"required":["track","region","notes"]}"#, run: notes },
-        Tool { name: "diapason_quantize", desc: "Quantizza una regione MIDI: grid in tick (6 = 1/16, 12 = 1/8, 8 = terzina), strength 0-100 / Quantize", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"grid":{"type":"integer"},"strength":{"type":"integer"}},"required":["track","region","grid"]}"#, run: quantize },
+        Tool { name: "diapason_notes", desc: "Note in una regione MIDI: notes [[inizio, durata (tick, 960 = 1/4), altezza MIDI, intensità], ...], replace / Add notes", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"notes":{"type":"array","items":{"type":"array","items":{"type":"integer"}}},"replace":{"type":"boolean"}},"required":["track","region","notes"]}"#, run: notes },
+        Tool { name: "diapason_quantize", desc: "Quantizza una regione MIDI: grid in tick (240 = 1/16, 480 = 1/8, 320 = terzina), strength 0-100 / Quantize", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"grid":{"type":"integer"},"strength":{"type":"integer"}},"required":["track","region","grid"]}"#, run: quantize },
         Tool { name: "diapason_transpose", desc: "Traspone una regione di semitones / Transpose a region", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"semitones":{"type":"integer"}},"required":["track","region","semitones"]}"#, run: transpose },
         Tool { name: "diapason_drummer", desc: "Batterista della regione: who (nome), x semplice→complesso, y piano→forte, fill, swing 0-100, parts [cassa, charleston, tom, percussioni] / Drummer settings", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"who":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"fill":{"type":"integer"},"swing":{"type":"integer"},"parts":{"type":"array","items":{"type":"string"}}},"required":["track","region"]}"#, run: drummer },
         Tool { name: "diapason_library", desc: "Elenca what: suoni (per categoria), batteristi, modelli / List patches, drummers, templates", schema: r#"{"type":"object","properties":{"what":{"type":"string"}}}"#, run: library },
@@ -810,7 +810,7 @@ pub fn tools() -> &'static [Tool] {
         Tool { name: "diapason_sampler", desc: "Strumento a campioni da file: path .sf2 (preset n), .sfz o audio (Quick Sampler: root nota, loop); lo mette su track o su una traccia nuova / Load SF2, SFZ or a sample", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"},"preset":{"type":"integer"},"root":{"type":"integer"},"loop":{"type":"boolean"},"track":{"type":"integer"}},"required":["path"]}"#, run: sampler },
         Tool { name: "diapason_chords", desc: "Traccia accordi: chords \"Do Lam Fa Sol\" (uno per battuta, '-' ripete) e striscia degli accordi della tonalità / Chord track and chord strip", schema: r#"{"type":"object","properties":{"chords":{"type":"string"}}}"#, run: chords },
         Tool { name: "diapason_session", desc: "Session Player che segue gli accordi: player basso|tastiere|chitarra (nuova traccia) o track+region; style, x semplice→complesso, y piano→forte / Session players", schema: r#"{"type":"object","properties":{"player":{"type":"string"},"track":{"type":"integer"},"region":{"type":"integer"},"style":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}}}"#, run: session },
-        Tool { name: "diapason_steps", desc: "Sequencer a passi nella regione: rows [[nota, \"X.x.o...\"]] (X forte, x medio, o piano), grid tick per passo (6 = 1/16), len passi / Step sequencer", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"rows":{"type":"array"},"grid":{"type":"integer"},"len":{"type":"integer"}},"required":["track","region"]}"#, run: steps },
+        Tool { name: "diapason_steps", desc: "Sequencer a passi nella regione: rows [[nota, \"X.x.o...\"]] (X forte, x medio, o piano), grid ventiquattresimi di movimento per passo (6 = 1/16), len passi / Step sequencer", schema: r#"{"type":"object","properties":{"track":{"type":"integer"},"region":{"type":"integer"},"rows":{"type":"array"},"grid":{"type":"integer"},"len":{"type":"integer"}},"required":["track","region"]}"#, run: steps },
         Tool { name: "diapason_live", desc: "Live Loops: action show|fill (dal brano)|cell (track, scene, region)|quant (bar|beat|now)|perform (order [[scena, battute]] → arrangiamento) / Live Loops grid", schema: r#"{"type":"object","properties":{"action":{"type":"string"},"track":{"type":"integer"},"scene":{"type":"integer"},"region":{"type":"integer"},"quant":{"type":"string"},"order":{"type":"array"}}}"#, run: live },
         Tool { name: "diapason_stack", desc: "Gruppi di tracce (Track Stack): tracks [indici] + name crea; stack + vol cambia il volume / Track stacks", schema: r#"{"type":"object","properties":{"tracks":{"type":"array","items":{"type":"integer"}},"name":{"type":"string"},"stack":{"type":"integer"},"vol":{"type":"integer"}}}"#, run: stack_tool },
         Tool { name: "diapason_audio_add", desc: "Importa un file audio come regione: path, at, track; Smart Tempo trova il bpm (o bpm), flex adatta al tempo del brano, tune 0-100 correzione d'intonazione / Import audio with Smart Tempo, Flex and pitch correction", schema: r#"{"type":"object","properties":{"path":{"type":"string"},"at":{"type":"integer"},"track":{"type":"integer"},"bpm":{"type":"integer"},"flex":{"type":"boolean"},"tune":{"type":"integer"}},"required":["path"]}"#, run: audio_add },
@@ -844,10 +844,10 @@ mod tests {
         call(&mut s, "diapason_drummer", r#"{"track":1,"region":0,"who":"Theo","x":80,"y":30,"parts":["cassa","percussioni"]}"#).unwrap();
         assert_eq!(s.song.tracks[1].regions[0].body, Body::Drums(Groove { who: 4, x: 80, y: 30, parts: KICK | PERC, fill: 40, swing: 0 }));
         call(&mut s, "diapason_region_add", r#"{"track":0,"at":1}"#).unwrap();
-        call(&mut s, "diapason_notes", r#"{"track":0,"region":0,"notes":[[7,12,60,90],[25,12,64]]}"#).unwrap();
-        call(&mut s, "diapason_quantize", r#"{"track":0,"region":0,"grid":6}"#).unwrap();
+        call(&mut s, "diapason_notes", r#"{"track":0,"region":0,"notes":[[280,480,60,90],[1000,480,64]]}"#).unwrap();
+        call(&mut s, "diapason_quantize", r#"{"track":0,"region":0,"grid":240}"#).unwrap();
         call(&mut s, "diapason_transpose", r#"{"track":0,"region":0,"semitones":-12}"#).unwrap();
-        assert_eq!(s.song.tracks[0].regions[0].notes()[0], Note { at: 6, len: 12, key: 48, vel: 90 });
+        assert_eq!(s.song.tracks[0].regions[0].notes()[0], Note { at: 240, len: 480, key: 48, vel: 90 });
         call(&mut s, "diapason_track_set", r#"{"track":0,"patch":"Organo rock","vol":70,"pan":-10,"solo":true}"#).unwrap();
         assert_eq!(s.song.tracks[0].patch().name, "Organo rock");
         assert!(call(&mut s, "diapason_track_set", r#"{"track":0,"patch":"Kazoo"}"#).is_err());
@@ -856,7 +856,7 @@ mod tests {
         call(&mut s, "diapason_fx", r#"{"track":-1,"eq":[2,0,0,3],"comp":30,"amp":1,"gain":80}"#).unwrap();
         assert_eq!(s.song.master.fx.amp.unwrap().gain, 80);
         call(&mut s, "diapason_automation", r#"{"track":0,"what":"volume","points":[[1,0],[2,80]]}"#).unwrap();
-        assert_eq!(s.song.tracks[0].auto_vol, [(0, 0), (72, 80)]);
+        assert_eq!(s.song.tracks[0].auto_vol, [(0, 0), (3 * TPQ, 80)]);
         let found = call(&mut s, "diapason_loops", r#"{"query":"elettronica basso"}"#).unwrap();
         let id: i64 = found.split(':').next().unwrap().parse().unwrap();
         call(&mut s, "diapason_loop_add", &format!(r#"{{"loop":{id},"at":2}}"#)).unwrap();

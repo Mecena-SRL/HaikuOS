@@ -3124,6 +3124,80 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "versioni_due_file");
     }
+    if want("codice") {
+        // Il margine del codice: che cosa è cambiato, le parti che si piegano, prima e dopo il passaggio.
+        use haiku_desk::fs::Kind;
+        let mut d = new(12);
+        let (docs, ora) = (d.fs.docs, d.now_min());
+        let f = d.fs.add(docs, "haiku.js", Kind::Code(HAIKU_JS.into()), HAIKU_JS.len() as u64, ora);
+        d.open(AppKind::Editor, Some(f));
+        d.settle();
+        (0..7).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        d.key(Key::End, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("    console.log(parola);");
+        d.settle();
+        let a = d.wins.last().map(|w| w.frame).unwrap();
+        d.pointer(a.x + 20, a.y + 40 + 4 + 20 * 13 + 9);
+        d.settle();
+        shot(&mut d, &dir, "codice1");
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 23);
+        d.settle();
+        shot(&mut d, &dir, "codice2");
+    }
+    if want("divisa") {
+        // L'opera divisa: due punti dello stesso codice, due documenti di Carta, i conti accanto e uno sotto l'altro.
+        use haiku_desk::fs::Kind;
+        let mezzo = Mods { ctrl: true, alt: true, ..Mods::NONE };
+        let calma = |d: &mut Desk| { let t = d.now; (1..14).for_each(|i| _ = d.tick(t + i * 60)) };
+        let mut d = new(12);
+        let f = d.fs.search(0, "main.rs", 1)[0];
+        d.open(AppKind::Editor, Some(f));
+        d.settle();
+        d.key(Key::Char('d'), mezzo);
+        d.settle();
+        d.key(Key::F(6), Mods::NONE);
+        d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("// in fondo\n");
+        calma(&mut d);
+        shot(&mut d, &dir, "divisa_testo");
+        let (docs, ora) = (d.fs.docs, d.now_min());
+        let mut d = new(12);
+        for (n, t) in [("Relazione.hdoc", "ARelazione di fine anno\n`Anna Bianchi\n@\nBIn breve\n@Il laboratorio ha aperto a marzo, coi primi dodici iscritti. A dicembre sono quarantuno, e i turni non bastano più.\n@\nBCosa serve\n@Un secondo tavolo, due lampade e una persona in più il giovedì."), ("Appunti riunione.hdoc", "AAppunti riunione\n`12 dicembre\n@\n@Marco: il tavolo c'è già, è in magazzino.\n@Lucia: per il giovedì può venire Paolo.\n@\nBDa decidere\n@Le lampade: nuove o usate?")] {
+            let f = d.fs.add(docs, n, Kind::Rich(t.into()), t.len() as u64, ora);
+            d.open(AppKind::Documents, Some(f));
+            d.settle();
+        }
+        d.key(Key::Char('d'), mezzo);
+        d.settle();
+        shot(&mut d, &dir, "divisa_carta1");
+        d.menu_action(3041);
+        d.settle();
+        shot(&mut d, &dir, "divisa_carta2");
+        // Stretta: la riga degli strumenti resta sopra alle due metà; dal titolo si cambia documento.
+        d.wins.last_mut().unwrap().frame.w = 560;
+        d.settle();
+        shot(&mut d, &dir, "divisa_carta3");
+        if let Some((m, ..)) = d.wins.last().map(|w| w.id).and_then(|id| d.divisa_di(id)) {
+            d.click(m[0].x + 40, m[0].y + 10);
+            calma(&mut d);
+            shot(&mut d, &dir, "divisa_carta4");
+        }
+        let mut d = new(12);
+        let mut t = String::from("Mese,Entrate,Uscite,Resta\n");
+        (1..=40).for_each(|k| t += &format!("Mese {k},{},{},=B{}-C{}\n", 900 + k * 7, 640 + k * 5 % 90, k + 1, k + 1));
+        t += "Totale,=SUM(B2:B41),=SUM(C2:C41),=B42-C42\n";
+        let f = d.fs.add(docs, "Conti.csv", Kind::Office(t.into_bytes()), 900, ora);
+        d.open(AppKind::Griglia, Some(f));
+        d.settle();
+        d.key(Key::Char('d'), mezzo);
+        d.menu_action(47);
+        d.settle();
+        d.key(Key::F(6), Mods::NONE);
+        d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+        calma(&mut d);
+        shot(&mut d, &dir, "divisa_griglia");
+    }
     if want("commenti") {
         // I commenti di Carta: a riposo, uno aperto, uno che si scrive, la pagina del lato.
         use haiku_desk::fs::Kind;
@@ -4471,3 +4545,30 @@ impl haiku_desk::app::App for Lavora {
         self.0.borrow_mut().remove(n);
     }
 }
+
+/// Un programma d'esempio per il codice e la console.
+const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
+const versi = [
+    \"Vecchio stagno\",
+    \"una rana si tuffa\",
+    \"rumore d'acqua\",
+];
+
+function nuclei(parola) {
+    const gruppi = parola.match(/[aeiou]+/gi) || [];
+    return gruppi.length;
+}
+
+function sillabe(verso) {
+    let conta = 0;
+    for (const parola of verso.split(\" \")) {
+        const n = nuclei(parola);
+        conta += n;
+    }
+    return conta;
+}
+
+const metro = versi.map(sillabe);
+console.log(\"Sillabe:\", metro);
+console.log(metro.join(\"-\") === \"5-7-5\" ? \"È un haiku\" : \"Non torna\");
+";

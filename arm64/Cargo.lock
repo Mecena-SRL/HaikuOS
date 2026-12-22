@@ -676,6 +676,7 @@ dependencies = [
 name = "hdraw"
 version = "0.1.0"
 dependencies = [
+ "haiku-gpu",
  "hvideo",
 ]
 

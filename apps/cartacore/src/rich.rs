@@ -271,7 +271,7 @@ pub fn decode(text: &str) -> (Vec<String>, Rich) {
 
 impl Rich {
     /// Segni di un altro documento, coi suoi colori e commenti, detti coi numeri di questo.
-    fn prendi(&mut self, da: &Rich, runs: &mut [Segno]) {
+    pub(crate) fn prendi(&mut self, da: &Rich, runs: &mut [Segno]) {
         let mut note = [0; 256];
         for k in runs {
             let n = nota(*k);

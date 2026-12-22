@@ -1,56 +1,19 @@
 //! Il compilatore per il processore dà gli stessi bit dell'interprete, a ogni livello.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod caso;
+mod exec;
 use caso::{caso, Taste};
-use haiku_gpu::jit::{Level, Native};
-use haiku_gpu::{cpu, AtomOp, Code, Error, Mem, Program};
+use exec::{levels, Exec};
+use haiku_gpu::jit::Level;
+use haiku_gpu::{cpu, AtomOp, Error, Mem, Program};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-
-/// Codice in memoria eseguibile.
-struct Exec(Native, *mut u8);
-
-unsafe extern "C" {
-    fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn mprotect(at: *mut u8, len: usize, prot: i32) -> i32;
-    fn munmap(at: *mut u8, len: usize) -> i32;
-}
-
-impl Exec {
-    fn new(p: Code<'_>, level: Level) -> Self {
-        let n = Native::new(p, level).unwrap();
-        // SAFETY: pagine nuove e nostre, scritte prima di renderle eseguibili.
-        unsafe {
-            let at = mmap(std::ptr::null_mut(), n.code.len(), 3, 0x22, -1, 0);
-            assert!(at as isize != -1);
-            at.copy_from(n.code.as_ptr(), n.code.len());
-            assert_eq!(mprotect(at, n.code.len(), 5), 0);
-            Exec(n, at)
-        }
-    }
-    fn run(&self, params: &[u32], bufs: &mut [&mut [u32]], first: u32, threads: u32) -> Result<(), Error> {
-        let b: Vec<&[AtomicU32]> = bufs.iter_mut().map(|b| cpu::atoms(b)).collect();
-        // SAFETY: il codice di `new`, su un processore che ha il livello scelto.
-        unsafe { self.0.range(self.1, params, &b, first, threads) }
-    }
-}
-
-impl Drop for Exec {
-    fn drop(&mut self) {
-        // SAFETY: le pagine di `new`.
-        unsafe { munmap(self.1, self.0.code.len()) };
-    }
-}
-
-fn levels() -> impl Iterator<Item = Level> {
-    [(Level::Sse2, true), (Level::Sse41, is_x86_feature_detected!("sse4.1")), (Level::Avx2, is_x86_feature_detected!("avx2"))].into_iter().filter(|l| l.1).map(|l| l.0)
-}
 
 #[test]
 fn programmi_a_caso_come_l_interprete() {
     let one = std::env::var("SEME").ok().map(|s| s.parse::<u64>().unwrap());
     let mut bad = 0;
     for seed in one.map_or(0..900, |s| s..s + 1) {
-        let c = caso(seed, Taste { wild: true, loose: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
+        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
         for threads in [64, 192] {
             let want = c.want(threads);
             for level in levels() {

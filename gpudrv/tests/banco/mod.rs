@@ -139,7 +139,7 @@ pub fn programmi_a_caso<F: Fake>() {
     for seed in 0..n {
         let i = seed as usize % F::KINDS;
         let (f, g, lines) = &mut cards[i];
-        let c = caso::caso(seed, Taste { wild: true, loose: true, group: seed / 12 % 3 == 1, rows: seed / 12 % 3 == 2 });
+        let c = caso::caso(seed, Taste { wild: true, loose: true, div: true, group: seed / 12 % 3 == 1, rows: seed / 12 % 3 == 2 });
         let threads = [64u32, 100, 128][seed as usize % 5 % 3].next_multiple_of(c.p.block);
         let start = c.start(threads);
         let heap = |i: u64| if seed >> i & 1 == 0 { Heap::Shared } else { Heap::Local };

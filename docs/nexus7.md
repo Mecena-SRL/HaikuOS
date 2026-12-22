@@ -21,5 +21,5 @@ Cavo dal jack delle cuffie (TRRS, senza resistenze) a un adattatore USB-seriale 
 punta = RX, primo anello = TX, secondo anello = massa. 115200 baud, 8N1. Fonte: df.lth.se/~triad/krad/nexus7-flo.
 
 ## Limiti di questo passo
-Un solo core, niente tocco, Wi-Fi, suono. GPU Adreno 320: serve un firmware di Qualcomm (vedi `docs/armv7.md`).
+Un solo core, niente tocco, Wi-Fi, suono. GPU Adreno 320: c'è il traduttore dei programmi, mancano driver, accensione e i microcodici di Qualcomm ([gpu-adreno.md](gpu-adreno.md)).
 Indirizzi e registri presi da fonti pubbliche: **da verificare** sul tablet.

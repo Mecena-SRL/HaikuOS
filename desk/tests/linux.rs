@@ -103,7 +103,56 @@ fn disco() {
 /// La macchina è una sola: le prove vanno una alla volta.
 static TURNO: Mutex<()> = Mutex::new(());
 
+/// Una scheda audio finta, che suona al passo dell'orologio vero: quello che si è sentito, a che frequenza, e quante volte
+/// è rimasta senza.
+#[derive(Default)]
+struct Cassa {
+    rate: u32,
+    coda: std::collections::VecDeque<i32>,
+    sentito: Vec<i32>,
+    usciti: u64,
+    vuoti: u32,
+    passati: f64,
+    ora: Option<std::time::Instant>,
+}
+static CASSA: Mutex<Option<Cassa>> = Mutex::new(None);
+struct Finta;
+impl Finta {
+    fn con<T>(f: impl FnOnce(&mut Cassa) -> T) -> T {
+        let mut c = CASSA.lock().unwrap();
+        let c = c.get_or_insert_default();
+        let dt = c.ora.replace(std::time::Instant::now()).map_or(0.0, |o| o.elapsed().as_secs_f64());
+        let suona = !c.coda.is_empty();
+        c.passati += dt * c.rate as f64 * suona as u8 as f64;
+        let n = c.passati as usize;
+        c.passati -= n as f64;
+        let k = (n * 2).min(c.coda.len());
+        c.vuoti += (k < n * 2) as u32;
+        c.usciti += k as u64 / 2;
+        c.sentito.extend(c.coda.drain(..k));
+        f(c)
+    }
+}
+impl haiku_desk::suono::Voce for Finta {
+    fn posto(&self) -> usize { Self::con(|c| (c.rate as usize / 5).saturating_sub(c.coda.len() / 2)) }
+    fn scrivi(&mut self, q: &[i32]) { Self::con(|c| c.coda.extend(q)) }
+    fn ms(&mut self) -> u32 { Self::con(|c| (c.usciti * 1000 / c.rate as u64) as u32) }
+    fn vai(&mut self, _ms: u32) {}
+    fn suona(&mut self, _si: bool) {}
+    fn vuota(&self) -> bool { Self::con(|c| c.coda.is_empty()) }
+}
+fn cassa(c: haiku_desk::suono::Cosa) -> Option<Box<dyn haiku_desk::suono::Voce>> {
+    let haiku_desk::suono::Cosa::Campioni(rate, 2) = c else { return None };
+    let prima = CASSA.lock().unwrap().replace(Cassa { rate, ..Cassa::default() });
+    // Un'uscita che cambia frequenza non butta quello che si è già sentito, se era la stessa.
+    if let Some(p) = prima.filter(|p| p.rate == rate) {
+        CASSA.lock().unwrap().as_mut().unwrap().sentito = p.sentito;
+    }
+    Some(Box::new(Finta))
+}
+
 fn ganci(officina: &'static [u8]) {
+    haiku_desk::suono::set_apri(cassa);
     set_hooks(Hooks {
         officina,
         github: std::env::var("HAIKU_GITHUB").unwrap_or_default().leak(),
@@ -171,6 +220,23 @@ fn programmi_dal_terminale() {
     t.0.key(Key::Char('w'), Mods { ctrl: true, shift: true, ..Mods::NONE });
     t.wait(500);
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un programma del Mac nel Terminale, da solo e insieme ai nostri comandi.
+#[test]
+fn programma_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let b = include_bytes!("../../apps/bin/mac-sistema-x86_64");
+    d.fs.add(docs, "prova-mac", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./prova-mac figlio | tr a-z A-Z; ./prova-mac muto; echo $?"), "SONO\n5");
+    assert_eq!(t.run("file prova-mac"), "prova-mac: programma del Mac (Mach-O)");
 }
 
 /// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
@@ -314,15 +380,42 @@ fn cartella_del_programma() {
 
 /// Mette il programma `b` in Documenti e lo apre senza installarlo: il suo foglio.
 fn apri(b: &[u8]) -> (T, u32) {
+    apri_con(b, "", if b.starts_with(&[0xD0, 0xCF]) { "programma.msi" } else { "programma.exe" })
+}
+
+/// Lo stesso, col suo nome, e con la cartella `dir` in cui sta coi suoi file (vuoto: nessuna).
+fn apri_con(b: &[u8], dir: &str, nome: &str) -> (T, u32) {
     ganci(&[]);
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    let docs = d.fs.docs;
-    let nome = if b.starts_with(&[0xD0, 0xCF]) { "programma.msi" } else { "programma.exe" };
-    let exe = d.fs.add(docs, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let mut docs = d.fs.docs;
+    if !dir.is_empty() {
+        fn metti(fs: &mut haiku_desk::fs::Fs, dove: haiku_desk::fs::Id, dir: &std::path::Path) {
+            for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                let n = e.file_name().unwrap().to_str().unwrap();
+                if e.is_dir() {
+                    let c = fs.mkdirs(dove, n, 0);
+                    metti(fs, c, &e);
+                } else {
+                    let b = std::fs::read(&e).unwrap();
+                    let l = b.len() as u64;
+                    fs.add(dove, n, Kind::Office(b), l, 0);
+                }
+            }
+        }
+        docs = d.fs.mkdirs(docs, "programma", 0);
+        metti(&mut d.fs, docs, std::path::Path::new(dir));
+    }
+    let exe = d.fs.lookup(docs, nome).unwrap_or_else(|| d.fs.add(docs, nome, Kind::Office(b.to_vec()), b.len() as u64, 0));
     let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
     let n = pacchetti::prova(&mut d.fs, exe, a).unwrap();
-    let id = d.open(AppKind::Pkg(n), None);
+    // `DATO`: un file della persona da aprire con lui.
+    let dato = std::env::var("DATO").ok().map(|f| {
+        let b = std::fs::read(&f).unwrap();
+        let (l, docs) = (b.len() as u64, d.fs.docs);
+        d.fs.add(docs, f.rsplit('/').next().unwrap(), Kind::Office(b), l, 0)
+    });
+    let id = d.open(AppKind::Pkg(n), dato);
     (T(d, id, 1000), id)
 }
 
@@ -680,6 +773,51 @@ fn titolo_windows() {
     t.0.click(v[1].0.cx(), v[1].0.cy());
     px = schermo(&mut t);
     assert_eq!(a(&px, f.cx(), f.cy()), blu);
+}
+
+/// Il suono (`apps/win/suono.c`): un la a pezzi con `waveOut`, e insieme un altro suono che gira con DirectSound, a un'altra
+/// frequenza e solo a destra. Si sentono giusti, senza buchi, e quando si fermano tacciono.
+#[test]
+fn suono_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, _) = apri(include_bytes!("../../apps/bin/win-suono-x86_64.exe"));
+    gira(&mut t, 600);
+    // Le volte che la forza `x` cambia segno in un secondo, diviso due: la frequenza di un suono solo.
+    let hertz = |v: &[i32], lato: usize, rate: u32| {
+        let v: Vec<i32> = v.iter().skip(lato).step_by(2).copied().collect();
+        v.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as f64 * rate as f64 / v.len() as f64
+    };
+    let prendi = || CASSA.lock().unwrap().as_mut().map(|c| (c.rate, std::mem::take(&mut c.sentito), std::mem::take(&mut c.vuoti))).unwrap();
+    t.0.key(Key::Char('w'), Mods::NONE);
+    gira(&mut t, 400);
+    prendi();
+    gira(&mut t, 1500);
+    let (rate, v, vuoti) = prendi();
+    // Un vuoto può farlo anche il computer che prova, se è sotto sforzo.
+    assert!(rate == 44_100 && vuoti < 3, "{rate} {vuoti}");
+    assert!((v.len() as i32 / 2 - 66_150).abs() < 6000, "{}", v.len() / 2);
+    let (a, b) = (hertz(&v, 0, rate), hertz(&v, 1, rate));
+    assert!((a - 440.0).abs() < 3.0 && (b - 440.0).abs() < 3.0, "{a} {b}");
+    // Di continuo: fra un campione e l'altro mai un salto.
+    let salto = v.chunks(2).zip(v.chunks(2).skip(1)).map(|(a, b)| (a[0] as i64 - b[0] as i64).abs()).max().unwrap();
+    assert!(salto < 1 << 28, "{salto:#x}");
+    t.0.key(Key::Char('d'), Mods::NONE);
+    gira(&mut t, 400);
+    prendi();
+    gira(&mut t, 1500);
+    let (_, v, vuoti) = prendi();
+    // A sinistra solo il la; tolto quello, a destra l'altro.
+    let solo: Vec<i32> = v.chunks(2).flat_map(|c| [c[0], (c[1] as i64 - c[0] as i64) as i32]).collect();
+    let (a, b) = (hertz(&solo, 0, rate), hertz(&solo, 1, rate));
+    assert!(vuoti < 3 && (a - 440.0).abs() < 3.0 && (b - 1000.0).abs() < 6.0, "{vuoti} {a} {b}");
+    // I pezzi finiti (40 al secondo) e gli avvisi (uno al secondo) arrivano.
+    let n: Vec<u32> = titoli(&mut t)[0].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!((110..190).contains(&n[0]) && (1..=2).contains(&n[1]), "{n:?}");
+    t.0.key(Key::Char('f'), Mods::NONE);
+    gira(&mut t, 300);
+    prendi();
+    gira(&mut t, 300);
+    assert_eq!((prendi().1.len(), titoli(&mut t)), (0, vec!["fermo 0 0".to_string()]));
 }
 
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
@@ -1163,8 +1301,27 @@ fn finestra_installa() {
     }
 }
 
+/// Con `SUONO=file.wav` salva quello che si è sentito.
+fn ascolto() {
+    let Ok(f) = std::env::var("SUONO") else { return };
+    let c = CASSA.lock().unwrap().take().unwrap_or_default();
+    println!("suono: {} Hz, {} fotogrammi, vuoti {}", c.rate, c.sentito.len() / 2, c.vuoti);
+    let v: Vec<u8> = c.sentito.iter().flat_map(|v| ((v >> 16) as i16).to_le_bytes()).collect();
+    let n = |v: usize| (v as u32).to_le_bytes();
+    let capo = [&b"RIFF"[..], &n(36 + v.len()), b"WAVEfmt ", &n(16), &[1, 0, 2, 0], &n(c.rate as usize), &n(c.rate as usize * 4), &[4, 0, 16, 0], b"data", &n(v.len())].concat();
+    std::fs::write(f, [capo, v].concat()).unwrap();
+}
+
+/// Il tempo passa davvero, a sessanta giri al secondo.
+fn gira(t: &mut T, ms: u64) {
+    let da = std::time::Instant::now();
+    while da.elapsed().as_millis() < ms as u128 {
+        t.wait(16);
+    }
+}
+
 /// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`. I punti sono della finestra davanti.
+/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
@@ -1176,6 +1333,16 @@ fn passo(t: &mut T, p: &str) {
             std::thread::sleep(std::time::Duration::from_millis(800));
             disegna(t, 10);
         }
+    } else if let Some((k, ms)) = p.strip_prefix("tieni:").and_then(|p| p.split_once(',')) {
+        // Un tasto tenuto giù, come in un gioco: `su`, `giu`, `sinistra`, `destra`, `invio`, `spazio` o una lettera, e per quanti millesimi.
+        let k = match k { "su" => Key::Up, "giu" => Key::Down, "sinistra" => Key::Left, "destra" => Key::Right, "invio" => Key::Enter, "spazio" => Key::Char(' '), _ => Key::Char(k.chars().next().unwrap()) };
+        t.0.event(Event::KeyUp(Key::Enter)); // Quello che ha aperto il programma.
+        t.0.event(Event::Key(k, Mods::NONE));
+        gira(t, ms.parse().unwrap());
+        t.0.event(Event::KeyUp(k));
+        gira(t, 50);
+    } else if let Some(ms) = p.strip_prefix("gira:") {
+        gira(t, ms.parse().unwrap());
     } else if p == "agita" {
         // Il puntatore a spasso per la finestra (PuTTYgen ci fa le chiavi).
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
@@ -1212,18 +1379,22 @@ fn passo(t: &mut T, p: &str) {
     }
 }
 
-/// Un programma a scelta, per guardarlo: `EXE=file FOTO=cartella PASSI='x,y ctrl+n'` (vedi `passo`).
+/// Un programma a scelta, per guardarlo: `EXE=file FOTO=cartella PASSI='x,y ctrl+n'` (vedi `passo`); `CARTELLA` se ha dei
+/// file accanto, `DATO` se deve aprirne uno.
 #[test]
 #[ignore = "serve EXE"]
 fn prova_exe() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut t, _) = apri(&std::fs::read(std::env::var("EXE").unwrap()).unwrap());
+    let exe = std::env::var("EXE").unwrap();
+    let nome = std::path::Path::new(&exe).file_name().unwrap().to_str().unwrap();
+    let (mut t, _) = apri_con(&std::fs::read(&exe).unwrap(), &std::env::var("CARTELLA").unwrap_or_default(), nome);
     schermo(&mut t);
     for p in std::env::var("PASSI").unwrap_or_default().split_whitespace() {
         passo(&mut t, p);
         schermo(&mut t);
         println!("{p}: {:?}", titoli(&mut t));
     }
+    ascolto();
     let nulla = haiku_desk::fs::Fs::default();
     for id in t.0.window_ids() {
         for (n, v) in t.0.app_of(id).unwrap().menus(&nulla) {

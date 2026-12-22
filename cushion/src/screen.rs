@@ -121,6 +121,23 @@ impl Pick {
     }
 }
 
+/// I campioni di un programma in attesa di essere sentiti: stereo, a 32 bit.
+#[derive(Default)]
+pub struct Sound {
+    pub rate: u32,
+    pub q: Vec<i32>,
+    /// Fotogrammi già presi da `q` e non ancora usciti dalla scheda.
+    pub late: u64,
+    /// Ricomincia da capo: quello che la scheda ha ancora in mano non serve più.
+    pub fresh: bool,
+}
+
+impl Sound {
+    pub(crate) fn left(&self) -> u64 {
+        self.q.len() as u64 / 2 + self.late
+    }
+}
+
 /// La riga che un programma si disegna in cima al posto del titolo. La mostra la scrivania, nel suo.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Head {
@@ -160,6 +177,8 @@ pub struct Window {
     pub sizable: bool,
     /// Un menu o simile: senza titolo, sopra a chi la possiede.
     pub popup: bool,
+    /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
+    pub full: bool,
     pub title: String,
     /// Posto che il programma pensa di avere sullo schermo: per i menu conta la differenza con `owner`.
     pub x: i32,
@@ -212,6 +231,8 @@ pub struct Screen {
     pub picked: Vec<String>,
     /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
     pub link: Option<String>,
+    /// Quello che il programma fa sentire. Lo dà al motore del suono la scrivania.
+    pub sound: Option<Sound>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
     /// L'ultimo `Window::id` dato a un programma Windows.

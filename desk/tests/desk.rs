@@ -6332,7 +6332,7 @@ fn lato_a_pagine_e_sezioni() {
     let id = d.open(AppKind::Editor, Some(f));
     d.set_frame(id, Rect::new(200, 80, 800, 500));
     calma(&mut d);
-    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<Editor>(d, id).t as *mut haiku_testo::Testo) };
+    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<haiku_desk::apps::editor::Editor>(d, id).t as *mut haiku_testo::Testo) };
     assert_eq!(testo(&mut d).sx(), 0);
     d.key(Key::F(9), Mods::NONE);
     calma(&mut d);
@@ -6667,7 +6667,7 @@ fn sbagli_sulla_riga() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    let riga = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines[0].clone();
     d.type_text("Non so perchè");
     calma(&mut d);
     assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
@@ -6729,7 +6729,7 @@ fn suggerimenti_sotto_il_cursore() {
     // Testo: le parole già scritte. Invio va a capo finché nessuna è scelta.
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let righe = |d: &mut Desk| app::<Editor>(d, id).t.lines.clone();
+    let righe = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines.clone();
     assert_eq!(scrivi(&mut d, "laboratorio la").len(), 0, "da tre lettere in su");
     assert_eq!(scrivi(&mut d, "b").len(), 1);
     d.key(Key::Enter, via);
@@ -7049,4 +7049,125 @@ fn le_versioni_vanno_sul_disco_una_volta() {
     d.tick(26_000);
     d.tick(40_000);
     assert_eq!(N.load(Relaxed), 1);
+}
+
+/// L'opera divisa: si scrive in una metà e l'altra, se il documento è lo stesso, lo riprende senza spostarsi; un clic
+/// ci va e scrive lì; dal titolo si cambia documento, anche se era aperto altrove.
+#[test]
+fn l_opera_divisa_tiene_uguali_le_due_meta() {
+    use haiku_desk::apps::{documents::Documents, editor::Editor, griglia::Griglia};
+    let mezzo = Mods { ctrl: true, alt: true, ..Mods::NONE };
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let righe: String = (1..=60).map(|k| format!("riga {k}\n")).collect();
+    let f = d.fs.add(docs, "lungo.txt", Kind::Text(righe.clone()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.text();
+    let pausa = |d: &mut Desk| { let t = d.now; [200, 350, 400].iter().for_each(|&k| _ = d.tick(t + k)) };
+    d.key(Key::Char('d'), mezzo);
+    calma(&mut d);
+    let (m, seconda, nomi) = d.divisa_di(id).unwrap();
+    assert!(!seconda && nomi == ["lungo.txt", "lungo.txt"] && (m[0].w - m[1].w).abs() < 3 && m[0].r() < m[1].x);
+    // In fondo nella prima, in cima nella seconda.
+    d.key(Key::End, ctrl);
+    d.type_text("fine");
+    pausa(&mut d);
+    assert_eq!(d.fs.testo(f), format!("{righe}fine").as_bytes());
+    let (x, y) = (m[1].x + 120, m[1].y + 40);
+    assert!(app::<Editor>(&mut d, id).t.cur.row == 60);
+    d.click(x, y);
+    calma(&mut d);
+    assert!(d.divisa_di(id).unwrap().1 && app::<Editor>(&mut d, id).t.cur.row == 0, "il clic ci va e mette il cursore");
+    assert!(testo(&mut d).ends_with("fine"), "quel che si è scritto di là è anche qui");
+    d.key(Key::Home, ctrl);
+    d.type_text("inizio ");
+    // F6 torna di là, dove il cursore è ancora in fondo; Annulla toglie anche quel che si è scritto nell'altra.
+    d.key(Key::F(6), Mods::NONE);
+    assert!(testo(&mut d).starts_with("inizio riga 1\n") && app::<Editor>(&mut d, id).t.cur.row == 60);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), format!("{righe}fine"));
+    // Il comando si trova anche scrivendolo nella casella Cerca.
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    d.type_text("una metà");
+    calma(&mut d);
+    let v = d.comandi_view();
+    assert!(v.iter().any(|c| c.1 == "Una metà sotto l'altra"), "{v:?}");
+    d.key(Key::Esc, Mods::NONE);
+    calma(&mut d);
+    // Il filo si tira; un'altra volta, e il foglio è uno solo.
+    d.drag_mouse(m[0].r(), m[0].cy(), m[0].r() - 90, m[0].cy());
+    calma(&mut d);
+    assert!((d.divisa_di(id).unwrap().0[0].w - m[0].w + 90).abs() < 6);
+    d.key(Key::Char('d'), mezzo);
+    calma(&mut d);
+    assert!(d.divisa_di(id).is_none() && d.fs.testo(f) == format!("{righe}fine").as_bytes());
+
+    // Due documenti di Carta: il secondo era in un foglio suo e viene qui.
+    let c = |d: &mut Desk, n: &str, t: &str| { let f = d.fs.add(docs, n, Kind::Rich(t.into()), 0, ora); (d.open(AppKind::Documents, Some(f)), f) };
+    let (via, a) = c(&mut d, "Uno.hdoc", "@uno");
+    let (id, b) = c(&mut d, "Due.hdoc", "@due");
+    calma(&mut d);
+    d.key(Key::Char('d'), mezzo);
+    calma(&mut d);
+    d.menu_action(3041);
+    calma(&mut d);
+    assert_eq!(d.divisa_di(id).unwrap().2, ["Uno.hdoc", "Due.hdoc"]);
+    assert!(d.app_of(via).is_none(), "un documento sta in un foglio solo");
+    d.type_text("A");
+    assert_eq!(d.open(AppKind::Documents, Some(b)), id);
+    assert!(d.divisa_di(id).unwrap().1, "aprirlo porta alla sua metà");
+    d.type_text("B");
+    d.key(Key::F(6), Mods::NONE);
+    assert_eq!((d.fs.testo(a), d.fs.testo(b)), (&b"@Auno"[..], &b"@Bdue"[..]));
+    // Un file Word non si tocca: salvandolo nasce un .hdoc, e tutte e due le metà sono lì.
+    let w = haiku_desk::apps::documents::package(&haiku_carta::Carta::from_hdoc("@parola"), false).unwrap();
+    let w = d.fs.add(docs, "Vecchio.docx", Kind::Office(w), 0, ora);
+    let id = d.open(AppKind::Documents, Some(w));
+    calma(&mut d);
+    d.key(Key::Char('d'), mezzo);
+    d.type_text("Una ");
+    d.key(Key::F(6), Mods::NONE);
+    assert_eq!(d.divisa_di(id).unwrap().2, ["Vecchio.hdoc", "Vecchio.hdoc"]);
+    assert_eq!(app::<Documents>(&mut d, id).c.t.text(), "Una parola");
+
+    // I conti: la cella cambiata sopra si vede sotto, anche nella somma.
+    let g = d.fs.add(docs, "Conti.csv", Kind::Office(b"1,2,=A1+B1\n".to_vec()), 0, ora);
+    let id = d.open(AppKind::Griglia, Some(g));
+    calma(&mut d);
+    d.key(Key::Char('d'), mezzo);
+    d.type_text("40");
+    d.key(Key::Enter, Mods::NONE);
+    pausa(&mut d);
+    d.key(Key::F(6), Mods::NONE);
+    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(0, 2), Some(42.0));
+    // Chiuso il foglio, i documenti di tutte e due le metà sono salvati.
+    d.key(Key::Char('7'), Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.close(id);
+    assert!(d.fs.testo(g).starts_with(b"7,"));
+}
+
+#[test]
+fn il_codice_dice_che_cosa_e_cambiato() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let f = d.fs.add(docs, "a.js", Kind::Code("function a() {\n    uno();\n    due();\n}\n".into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    d.type_text("// ");
+    let t = |d: &mut Desk| (app::<haiku_desk::apps::editor::Editor>(d, id).t.cambi().to_vec(), app::<haiku_desk::apps::editor::Editor>(d, id).t.pieghe.clone());
+    assert_eq!(t(&mut d).0, [[0, 1, 0, 1]]);
+    // Sigillato, si conta da qui. Il comando per piegare si trova in Cerca.
+    d.key(Key::Char('s'), Mods { ctrl: true, ..Mods::NONE });
+    assert!(t(&mut d).0.is_empty());
+    d.key(Key::Char('P'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(t(&mut d).1, [(0, 3)]);
+    // Un clic sul segno nel margine la riapre.
+    calma(&mut d);
+    let r = d.frame_of(id).unwrap();
+    d.click(r.x + 32, r.y + 40 + 12);
+    assert!(t(&mut d).1.is_empty());
 }

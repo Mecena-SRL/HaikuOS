@@ -1012,8 +1012,8 @@ pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) ->
 }
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
-const ISO_N: usize = 13;
-static ISO_PROGS: [&[u8]; ISO_N] = [
+const ISO_N: usize = haiku_desk::apps::iso::PROGS.len();
+static ISO_PROGS: [&[u8]; ISO_N - 1] = [
     include_bytes!("../../../apps/bin/punto-x86_64.elf"),
     include_bytes!("../../../apps/bin/calc-x86_64.elf"),
     include_bytes!("../../../apps/bin/orologio-x86_64.elf"),
@@ -1028,6 +1028,11 @@ static ISO_PROGS: [&[u8]; ISO_N] = [
     include_bytes!("../../../apps/bin/musica-x86_64.elf"),
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
 ];
+/// Il programma di un numero: il secondo Testo è lo stesso del primo.
+fn iso_elf(prog: u8) -> Option<&'static [u8]> {
+    use haiku_desk::apps::iso::{TESTO, TESTO_BIS};
+    ISO_PROGS.get(if prog == TESTO_BIS { TESTO } else { prog } as usize).copied()
+}
 /// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
 const OSPITI_N: usize = MAX_APPS - 2;
 const ISO_TOT: usize = ISO_N + OSPITI_N;
@@ -1061,8 +1066,8 @@ fn ospite(prog: u8) -> Option<&'static mut Option<Ospite>> {
 
 /// ELF e manifest del programma `prog`: del sistema, o di un pacchetto aperto.
 fn iso_prog(prog: u8) -> Option<(&'static [u8], AppManifest)> {
-    match ISO_PROGS.get(prog as usize) {
-        Some(&elf) => Some((elf, AppManifest { caps: haiku_caps::Caps::from_bits(iso_wants(prog)), ..TEST_APP })),
+    match iso_elf(prog) {
+        Some(elf) => Some((elf, AppManifest { caps: haiku_caps::Caps::from_bits(iso_wants(prog)), ..TEST_APP })),
         None => ospite(prog)?.as_ref().map(|o| (&o.elf[..], o.m)),
     }
 }
@@ -1257,7 +1262,7 @@ pub fn iso_wants(prog: u8) -> u32 {
     if let Some(Some(o)) = ospite(prog) {
         return o.m.caps.bits();
     }
-    ISO_PROGS.get(prog as usize).and_then(|&elf| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
+    iso_elf(prog).and_then(|elf| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
 }
 
 /// Finestra chiusa: l'app si ferma, quote e slot tornano al sistema.

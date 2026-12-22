@@ -763,7 +763,7 @@ impl Sh {
     fn program(&self, cx: &Ctx, name: &str) -> Option<Prog> {
         if name.contains('/') {
             let i = cx.fs.resolve(self.cwd, name)?;
-            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ")).then_some(Prog::File(i));
+            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ") || haiku_cushion::is_mac(b)).then_some(Prog::File(i));
         }
         let (n, p) = crate::pacchetti::comando(cx.fs, name)?;
         let suo = || crate::pacchetti::app(n).is_some_and(|a| a.entry == p);
@@ -2574,9 +2574,10 @@ fn gunzip(b: &[u8]) -> Result<Vec<u8>, String> {
 fn magic(fs: &Fs, i: Id) -> String {
     let n = fs.node(i);
     let Some(b) = bytes(fs, i) else { return n.type_name().into() };
-    let known: [(&[u8], &str); 9] = [
+    let known: [(&[u8], &str); 10] = [
         (b"\x7fELF", "programma Linux (ELF)"),
         (b"MZ", "programma Windows (PE)"),
+        (b"\xCF\xFA\xED\xFE", "programma del Mac (Mach-O)"),
         (b"HPK1", "app HaikuOS (.hpk, .hlw, .hwin, .hmac)"),
         (b"!<arch>\n", "pacchetto Debian o archivio ar"),
         (b"\x1f\x8b", "dati gzip"),

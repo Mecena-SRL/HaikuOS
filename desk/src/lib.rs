@@ -10,7 +10,7 @@ pub mod art_gpu;
 pub mod celle;
 pub mod segni;
 pub mod config;
-pub mod diff;
+pub use haiku_testo::diff;
 pub mod icons;
 pub mod input;
 pub mod keyboard;

@@ -498,7 +498,7 @@ pub fn under<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 /// Lock delle interfacce tra i core (rientrante sullo stesso core). L'interrupt del timer entra
 /// solo se è libero.
 static NET: CoreLock = CoreLock::new();
-/// Core di sistema dedicato alla rete (ID APIC + 1), 0 se la rete gira sul core di avvio.
+/// Core di sistema dedicato alla rete (numero logico + 1), 0 se la rete gira sul core di avvio.
 static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
@@ -634,7 +634,7 @@ fn net_loop(_: usize) -> usize {
         ALL_IRQ.store(n == ifs.len(), Ordering::Relaxed);
         n
     };
-    NET_CORE.store(me + 1, Ordering::Release);
+    NET_CORE.store(crate::idt::cpu() as u32 + 1, Ordering::Release);
     puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
@@ -684,7 +684,7 @@ pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 pub fn poll_all() {
     // Con il core di rete attivo ci pensa lui: gli altri non contendono il lock.
     let nc = NET_CORE.load(Ordering::Acquire);
-    if nc != 0 && nc != core_id() + 1 {
+    if nc != 0 && nc != crate::idt::cpu() as u32 + 1 {
         return;
     }
     let _g = NET.enter();

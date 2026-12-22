@@ -63,8 +63,9 @@ impl Desk {
             Verso::Giu(fatte) => {
                 let n = dy / d.r.h.max(1);
                 if let Some(i) = self.index(d.id).filter(|_| n != fatte) {
+                    let m = self.meta(i);
                     let mut cx = ctx!(self);
-                    self.wins[i].app.wheel(&mut cx, d.x, d.y, n - fatte);
+                    self.wins[i].app_in(m, d.x, d.y).wheel(&mut cx, d.x, d.y, n - fatte);
                 }
                 d.verso = Verso::Giu(n);
             }

@@ -993,7 +993,7 @@ impl Session {
     }
 
     /// Le pagine cambiate delle zone condivise in `[a, e)` tornano nei loro file; con `end` la zona finisce lì.
-    fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
+    pub(crate) fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
         let p = self.p(t)?;
         let mut out = Vec::new();
         for z @ [s, x, f, off] in core::mem::take(&mut p.shared) {
@@ -1815,6 +1815,10 @@ impl Session {
                 _ => Err(Halt::E(EINVAL)),
             },
             158 => match a[0] {
+                0x1001 if a[1] < USER => {
+                    self.tasks[t].cpu.gs = a[1];
+                    Ok(0)
+                }
                 0x1002 if a[1] < USER => {
                     self.tasks[t].cpu.fs = a[1];
                     Ok(0)

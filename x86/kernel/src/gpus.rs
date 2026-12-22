@@ -18,7 +18,7 @@ use haiku_gpu::conform::Failure;
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
-use haiku_gpu::{surface::Rect, Code, Program};
+use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
@@ -166,9 +166,7 @@ impl Gpus {
     /// Traduce il programma dello sfondo e lo prova su ogni scheda da sola, giorno e notte, contro la
     /// versione in Rust: chi sbaglia non calcola più. Poi due schede insieme sulla stessa immagine.
     fn learn_wall(&mut self) -> Result<(), Error> {
-        let mut prog = Box::new(Program::<{ art_gpu::OPS }>::new());
-        art_gpu::program(&mut prog);
-        self.wall = Some(self.team.pipeline(prog.code().map_err(Error::Program)?)?);
+        self.wall = Some(self.team.pipeline(art_gpu::program().code().map_err(Error::Program)?)?);
         let (w, h, times) = (160, 100, [12 * 16, 2 * 16]);
         let t0 = timer::now_us();
         let want = times.map(|t| art::wallpaper(w, h, t).px);
