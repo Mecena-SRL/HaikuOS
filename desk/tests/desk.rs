@@ -5358,3 +5358,33 @@ fn documento_buttato_si_rimette_a_posto_dalla_fascia() {
     d.settle();
     assert!(!d.fs.nel_cestino(f) && d.fs.node(f).parent == d.fs.desktop && d.fascia_di(id).is_none());
 }
+
+#[test]
+fn il_cartellino_diventa_spiegazione() {
+    // Fermo un secondo di più sul comando: nome, frase e tasto; un clic o andare via lo toglie.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    let (r, _) = d.head_view(id).into_iter().find(|v| v.1.starts_with("Barra laterale")).expect("il tasto della barra laterale");
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 900);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "prima c'è solo il nome");
+    d.tick(d.now + 700);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), Some(("Barra laterale".into(), "F9".into())));
+    d.pointer(640, 500);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "andando via si chiude");
+    // Chi fa clic sa già che cosa fa: non torna finché resta lì.
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.click(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 2000);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None);
+}

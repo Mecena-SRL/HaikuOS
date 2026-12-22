@@ -462,6 +462,26 @@ fn main() {
         d.open(AppKind::Preview, None);
         shot(&mut d, &dir, "fascia_anteprima");
     }
+    if want("spiega") {
+        // Il cartellino grande: il puntatore fermo un secondo di più su ogni comando del titolo.
+        for k in [AppKind::Files, AppKind::Browser, AppKind::Preview, AppKind::Terminal, AppKind::Calendar, AppKind::Mail, AppKind::Editor] {
+            let mut d = new(10);
+            let id = d.open(k, if k == AppKind::Preview { d.fs.lookup(d.fs.desktop, "Cartolina.jpg") } else { None });
+            d.settle();
+            let (f, mut buf, mut visti) = (d.frame_of(id).unwrap(), vec![0u32; (d.dw * d.dh) as usize], Vec::new());
+            for y in [f.y + 20, f.y + 60] {
+                for x in (f.x + 70..f.r()).step_by(9) {
+                    d.pointer(x, y);
+                    d.frame(&mut buf, d.dw as usize);
+                    d.tick(d.now + 1600);
+                    if let Some((nome, _)) = d.spiegato().filter(|s| !visti.contains(&s.0)) {
+                        snap(&mut d, &dir, &format!("spiega_{}_{}", k.name(), nome.replace(' ', "_")));
+                        visti.push(nome);
+                    }
+                }
+            }
+        }
+    }
     if want("vuoti") {
         // Il vuoto nelle app a cuore: lo stesso `ui::vuoto`, detto a comandi (record 16).
         for k in [AppKind::Notes, AppKind::Contacts, AppKind::Clock, AppKind::Base, AppKind::Officina, AppKind::Phone, AppKind::Messages, AppKind::Passwords, AppKind::Mail, AppKind::Calendar] {

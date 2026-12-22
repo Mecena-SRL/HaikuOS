@@ -624,6 +624,8 @@ pub struct Desk {
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
+    /// Il comando sotto il puntatore, per il cartellino grande.
+    spiega: Option<spiega::Spiega>,
     /// I bordi dei posti che si trascinano (`ui::bordo`), e le misure scelte app per app.
     bordi: Vec<(u32, u8, Rect, i32)>,
     posti: Vec<(AppKind, [i32; 3])>,
@@ -718,6 +720,7 @@ macro_rules! ctx {
 mod fogli;
 mod porta;
 mod rapida;
+mod spiega;
 pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
@@ -882,6 +885,7 @@ impl Desk {
             ptr_hide: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
+            spiega: None,
             bordi: Vec::new(),
             posti: Vec::new(),
             cursor: Cursor::Arrow,
@@ -2782,6 +2786,7 @@ impl Desk {
         }
         busy |= self.ia_passo();
         busy |= self.pagina() && self.ia_tick();
+        busy |= self.spiega_tick();
         if let Some((d, t0, false)) = self.anteprima {
             if now.wrapping_sub(t0) >= 400 {
                 self.anteprima = Some((d, t0, true));
@@ -3908,6 +3913,7 @@ impl Desk {
         let clicks = if self.now.wrapping_sub(self.last_click.0) < 450 && (x - self.last_click.1).abs() < 5 && (y - self.last_click.2).abs() < 5 { self.last_click.3 + 1 } else { 1 };
         self.last_click = (self.now, x, y, clicks);
         (self.scene_ok, self.dock_foc) = (false, 0);
+        self.spiega_via();
         let mods = self.mods;
         if self.isola && self.overlay == Overlay::None && !(y < self.th.bar_h && x < self.w / 3) {
             self.isola = false;
@@ -4623,6 +4629,7 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
+        self.spiega_via();
         // La freccia sparisce mentre si scrive e torna al primo movimento (presentazione: con ogni tasto).
         self.ptr_hide = self.bare_top() || matches!(k, Key::Char(_)) && !self.mods.cmd() && !self.mods.alt && !m.cmd() && !m.alt;
         // Telefono a tasti, schermata di inizio: il tasto destro è «Rubrica».
@@ -6744,6 +6751,7 @@ impl Desk {
         if self.bar_visible() {
             self.paint_bar(p);
         }
+        self.paint_spiega(p);
         self.paint_preso(p);
         self.paint_closed(p);
         self.paint_cartellini(p);
@@ -7043,7 +7051,8 @@ impl Desk {
             self.paint_foot(p, i);
             // Cartellino dei tasti a sola icona dell'app, come quello dei verbi.
             let tip = tip.or_else(|| self.cartellino_at(self.mx, self.my).filter(|_| p.s >= 200 && self.overlay == Overlay::None && self.win_at(self.mx, self.my) == Some(i)));
-            if let Some(t) = tip {
+            let nome = self.sosta(i, tip.as_ref());
+            if let Some(t) = tip.filter(|_| nome) {
                 self.paint_tip(p, t);
             }
             p.restore(old);
