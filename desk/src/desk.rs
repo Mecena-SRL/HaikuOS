@@ -8089,10 +8089,7 @@ impl Desk {
 
     /// Carta dei menu (lista, ventaglio): il foglio con l'alone, come le finestre.
     fn paper(&self, p: &mut Painter, r: Rect, rad: i32) {
-        let th = &self.th;
-        p.shadow(r, rad, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
-        p.rrect(r, rad, th.window);
-        p.stroke(r, rad, 1, th.sep);
+        ui::foglietto(p, r, rad, &self.th);
     }
 
     /// I menu e gli elenchi del programma ospitato che è davanti (`App::sopra`).

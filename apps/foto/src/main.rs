@@ -35,7 +35,7 @@ const GAP: u16 = 8;
 const TOP: u16 = 52;
 /// Altezza della striscia dei Ricordi in cima alla Libreria.
 const STRIP: u16 = 156;
-const HEAD: u16 = 30;
+const HEAD: u16 = 36;
 const MAX: usize = 1024;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 /// Viste: le prime tre, poi le Raccolte automatiche decise dal sistema (`fotocat::CATS`, stesso ordine).
@@ -44,8 +44,16 @@ const ALBUMS: usize = 1;
 const FAVS: usize = 2;
 const HIDDEN: usize = 3;
 const CATS0: usize = 4;
+/// Colonna dell'ispettore (`stile::ISPETTORE`), larghezza utile, prima riga dei ritocchi e passo.
+const LATO: u16 = 280;
+const PW: u16 = 240;
+const RIGHE: u16 = TOP + 46;
+const RIGA: u16 = 54;
+/// Il nero del visore, a ogni ora.
+const T_BUIO: u8 = 24;
 /// Ritocchi (come la Foto della scrivania): nome, passo, minimo, massimo.
 const EDITS: [(&str, i16, i16, i16); 6] = [("Ruota", 1, 0, 3), ("Esposizione", 50, -500, 500), ("Contrasto", 50, -500, 500), ("Saturazione", 50, -500, 500), ("Calore", 50, -500, 500), ("Filtro", 1, 0, 3)];
+const GIRI: [&str; 4] = ["0°", "90°", "180°", "270°"];
 const LOOKS: [&str; 4] = ["Originale", "B/N", "Seppia", "Vivido"];
 /// Voci del ☰ oltre le viste.
 const M_EDIT: u32 = 20;
@@ -491,6 +499,21 @@ impl App {
             _ => {}
         }
     }
+    /// Il pannello dei ritocchi col puntatore: la riga presa resta quella finché si tira.
+    fn ritocca(&mut self, x: i16, y: u16, tira: bool) {
+        let (i, r) = (self.list[self.sel] as usize, (y / RIGA) as usize);
+        if !tira && r >= EDITS.len() {
+            return if x > PW as i16 / 2 { self.edit = false } else { pics()[i].ed = [0; 6] };
+        }
+        if !tira {
+            self.row = r;
+        }
+        let v = &mut pics()[i].ed[self.row];
+        *v = match self.row {
+            0 | 5 => (x * 4 / PW as i16).min(3),
+            k => EDITS[k].2 + (x as i32 * (EDITS[k].3 - EDITS[k].2) as i32 / PW as i32) as i16,
+        };
+    }
     /// Prima riga visibile tale che la foto scelta si veda (con la sua intestazione, se c'è).
     fn scroll(&mut self) {
         let (sel, mut row, mut first) = (self.sel, 0, 0);
@@ -519,7 +542,20 @@ impl App {
             self.top += 1;
         }
     }
-    fn click(&mut self, x: u16, y: u16) {
+    /// Un clic, o il dito che tira (`tira`: conta solo sui cursori dei ritocchi).
+    fn click(&mut self, x: u16, y: u16, tira: bool) {
+        let px = x as i32 - (ww() - LATO) as i32 - 20;
+        if self.open && (self.edit || self.info > 0) && px >= -20 && (tira || y >= TOP) {
+            if !tira && y < RIGHE && px > PW as i32 - 24 {
+                (self.edit, self.info) = (false, 0);
+            } else if self.edit {
+                self.ritocca(px.clamp(0, PW as i32) as i16, y.saturating_sub(RIGHE), tira);
+            }
+            return;
+        }
+        if tira {
+            return;
+        }
         if y < TOP {
             if let Some(v) = (x >= 12).then(|| ((x - 12) / tab_w()) as usize).filter(|&v| v <= CATS0) {
                 // Il quarto pulsante passa alla raccolta dopo.
@@ -530,12 +566,9 @@ impl App {
             return;
         }
         if self.open {
-            // Col pannello dei ritocchi un clic sulla foto lo chiude; senza, chiude il visore.
-            if !self.edit {
-                self.open = false;
-            } else if x < ww() - 280 {
-                self.edit = false;
-            }
+            // Col pannello aperto un clic sulla foto lo chiude; senza, chiude il visore.
+            self.open = self.edit || self.info > 0;
+            (self.edit, self.info) = (false, 0);
             return;
         }
         if y < self.grid0() {
@@ -605,7 +638,7 @@ fn cards(d: &mut Cmds, a: &App) {
         }
         let p = a.pic(a.albs[k].0 as usize);
         if k == a.sel {
-            d.rect(x - 4, y - 4, cell() + 8, cell() + 8, 12, T_ACCENT);
+            d.pezzo(7, [x, y, cell(), cell()], 8, 0);
         }
         d.image(x, y, cell(), cell(), p.h, 8, false);
         d.text_st(x, y + cell() + 4, cell(), 0, T_TEXT, 1 | 8, dir(p));
@@ -659,8 +692,8 @@ fn paint(d: &mut Cmds, a: &App) {
     }
     if a.open {
         let p = a.pic(a.sel);
-        let side = if a.edit || a.info > 0 { 280 } else { 0 };
-        d.rect(0, TOP, ww(), wh() - TOP, 0, T_TEXT);
+        let side = if a.edit || a.info > 0 { LATO } else { 0 };
+        d.rect(0, TOP, ww(), wh() - TOP, 0, T_BUIO);
         d.image_ed(8, TOP + 8, ww() - 16 - side, wh() - TOP - 52, p.h, 0, true, p.ed);
         if a.edit {
             edits(d, a, p);
@@ -668,7 +701,7 @@ fn paint(d: &mut Cmds, a: &App) {
         let mut b = [0u8; 160];
         let n = name(p).len().min(100);
         b[..n].copy_from_slice(&name(p)[..n]);
-        d.text_st(16, wh() - 36, 0, 0, T_WINDOW, 4, &b[..n]);
+        d.text_st(16, wh() - 36, 0, 0, T_WHITE, 4, &b[..n]);
         if p.fav {
             d.sym(16 + 8 * n as u16 + 16, wh() - 36, 18, 16, T_ACCENT);
         }
@@ -683,7 +716,7 @@ fn paint(d: &mut Cmds, a: &App) {
         i += MONTHS[m].len();
         b[i] = b' ';
         i = num(&mut b, i + 1, y, 4);
-        d.text_st(0, wh() - 36, ww() - 16, 0, T_WINDOW, 2, &b[..i]);
+        d.text_st(0, wh() - 36, ww() - 16 - side, 0, T_WHITE, 2, &b[..i]);
         return;
     }
     if a.cards() {
@@ -696,8 +729,8 @@ fn paint(d: &mut Cmds, a: &App) {
             d.image(x, TOP + 32, 204, 110, a.memo[k].1, 12, false);
             let mut b = [0u8; 24];
             let e = month_name(&mut b, a.pic(i).min);
-            d.rect(x, TOP + 112, 204, 30, 0, T_TEXT);
-            d.text(x + 10, TOP + 117, 0, 0, T_WINDOW, true, &b[..e]);
+            d.rect(x, TOP + 112, 204, 30, 0, T_BUIO);
+            d.text(x + 10, TOP + 117, 0, 0, T_WHITE, true, &b[..e]);
         }
     }
     if a.view == ALBUMS && a.alb != usize::MAX && a.qn == 0 {
@@ -730,7 +763,7 @@ fn paint(d: &mut Cmds, a: &App) {
             for c in 0..n {
                 let (x, p) = (16 + c as u16 * (cell() + GAP), a.pic(k + c));
                 if k + c == a.sel {
-                    d.rect(x - 4, y - 4, cell() + 8, cell() + 8, 12, T_ACCENT);
+                    d.pezzo(7, [x, y, cell(), cell()], 8, 0);
                 }
                 d.image(x, y, cell(), cell(), p.h, 8, false);
                 if p.video {
@@ -738,8 +771,8 @@ fn paint(d: &mut Cmds, a: &App) {
                     let mut i = num(&mut b, 0, p.secs as u32 / 60, 1);
                     b[i] = b':';
                     i = num(&mut b, i + 1, p.secs as u32 % 60, 2);
-                    d.rect(x + cell() - 52, y + cell() - 28, 44, 20, 6, T_TEXT);
-                    d.text(x + cell() - 52, y + cell() - 26, 44, 12, T_WINDOW, false, &b[..i]);
+                    d.rect(x + cell() - 52, y + cell() - 28, 44, 20, 6, T_BUIO);
+                    d.text(x + cell() - 52, y + cell() - 26, 44, 12, T_WHITE, false, &b[..i]);
                 }
             }
             y += cell() + GAP;
@@ -748,11 +781,18 @@ fn paint(d: &mut Cmds, a: &App) {
     });
 }
 
+/// L'ispettore del sistema a destra del visore, col titolo; torna dove cominciano le righe, larghe `PW`.
+fn pannello(d: &mut Cmds, t: &str) -> u16 {
+    let x = ww() - LATO;
+    d.rect(x, TOP, LATO, wh() - TOP, 0, T_WINDOW);
+    d.pezzo(4, [x, TOP, LATO, wh() - TOP], 0, 0);
+    d.text(x + 20, TOP + 16, 0, 18, T_TEXT, true, t.as_bytes());
+    x + 20
+}
+
 /// Proprietà della foto (dal sistema, `File` op 13): etichetta sopra il valore.
 fn info(d: &mut Cmds, a: &App) {
-    let (x, mut y) = (ww() - 272, TOP + 12);
-    d.rect(x - 8, TOP, 280, wh() - TOP, 0, T_WINDOW);
-    d.text(x, y, 0, 18, T_TEXT, true, b"Propriet\xc3\xa0");
+    let (x, mut y) = (pannello(d, "Proprietà"), TOP + 16);
     y += 36;
     // SAFETY: un solo thread per app.
     let b = unsafe { &*core::ptr::addr_of!(INFO) };
@@ -764,7 +804,7 @@ fn info(d: &mut Cmds, a: &App) {
             d.text(x, y, 0, 12, T_TEXT3, false, t);
             y += 18;
         } else {
-            d.text_st(x, y, 256, 0, T_TEXT, 8 | 4, t);
+            d.text_st(x, y, PW, 0, T_TEXT, 8 | 4, t);
             y += 30;
         }
         (i, lab) = (i + 1 + n, !lab);
@@ -773,29 +813,19 @@ fn info(d: &mut Cmds, a: &App) {
 
 /// Pannello dei ritocchi a destra del visore: frecce su e giù per la riga, sinistra e destra per il valore.
 fn edits(d: &mut Cmds, a: &App, p: &Pic) {
-    let x = ww() - 272;
-    d.rect(x - 8, TOP, 280, wh() - TOP, 0, T_WINDOW);
-    d.text(x, TOP + 12, 0, 18, T_TEXT, true, b"Ritocchi");
+    let x = pannello(d, "Ritocchi");
     for (i, &(name, _, lo, hi)) in EDITS.iter().enumerate() {
-        let y = TOP + 52 + i as u16 * 64;
-        if i == a.row {
-            d.rect(x - 4, y - 6, 264, 58, 8, T_SEL);
-        }
-        d.text(x, y, 0, 0, T_TEXT, i == a.row, name.as_bytes());
-        let v = p.ed[i];
-        if i == 0 || i == 5 {
-            let mut b = [0u8; 12];
-            let e = num(&mut b, 0, v as u32 * 90, 1);
-            b[e..e + 2].copy_from_slice("°".as_bytes());
-            let s: &[u8] = if i == 5 { LOOKS[v as usize & 3].as_bytes() } else { &b[..e + 2] };
-            d.text_st(x, y, 248, 0, T_TEXT2, 2, s);
-        } else {
-            d.rect(x, y + 30, 248, 4, 2, T_SEP);
-            let k = ((v - lo) as u32 * 240 / (hi - lo) as u32) as u16;
-            d.rect(x + k, y + 24, 8, 16, 4, T_ACCENT);
+        let (y, v) = (RIGHE + i as u16 * RIGA, p.ed[i]);
+        d.pezzo(3, [x - 8, y, PW + 16, RIGA - 2], 255, (i == a.row) as u8);
+        d.text(x, y + 5, 0, 0, T_TEXT, false, name.as_bytes());
+        match i {
+            0 | 5 => d.segments(x, y + 24, PW, 24, v as usize & 3, &if i == 0 { GIRI } else { LOOKS }.map(str::as_bytes)),
+            _ => d.pezzo(6, [x, y + 24, PW, 24], ((v - lo) as u32 * 1000 / (hi - lo) as u32) as u16, 0),
         }
     }
-    d.text(x, wh() - 30, 0, 12, T_TEXT2, false, "↑↓ scegli · ←→ cambia · ⌫ azzera · Esc fatto".as_bytes());
+    let y = RIGHE + EDITS.len() as u16 * RIGA + 8;
+    d.button(x, y, PW / 2 - 4, b"Ripristina", false);
+    d.button(x + PW / 2 + 4, y, PW / 2 - 4, b"Fatto", true);
 }
 
 /// Ritocchi salvati: per nome di file.
@@ -908,7 +938,7 @@ extern "C" fn _start() -> ! {
         };
         let was = a.edit;
         if k & CLICK != 0 {
-            a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
+            a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16, k & K_SHIFT != 0);
         } else {
             a.key(k);
         }
