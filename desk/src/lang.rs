@@ -539,6 +539,7 @@ const EN: &[(&str, &str)] = &[
     ("Evidenzia", "Highlight"),
     ("Evidenzia le modifiche", "Highlight changes"),
     ("Evita finestre", "Avoid windows"),
+    ("F11 per uscire dallo schermo intero", "F11 to leave full screen"),
     ("F2 modifica · Invio conferma · Tab sposta", "F2 edit · Return confirm · Tab move"),
     ("FAT32 (compatibile)", "FAT32 (compatible)"),
     ("Fa parte di HaikuOS: non si toglie", "Part of HaikuOS: it can't be removed"),

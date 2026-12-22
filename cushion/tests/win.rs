@@ -75,7 +75,7 @@ fn registro() {
 #[test]
 fn sistema() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-sistema-x86_64.exe")], "", None, |_| {});
-    let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
+    let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nfile 8192: salvato, ancora 111\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
         {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D} 1 0, 5\nsid 1 12 1\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }

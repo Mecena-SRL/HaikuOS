@@ -464,6 +464,8 @@ pub struct Desk {
     pub mods: Mods,
     /// Modificatore premuto da solo: 1 Super (Indice), 2 Alt (☰ del foglio davanti).
     lone: u8,
+    /// Un tasto è già tornato su: la tastiera lo dice.
+    tiene: bool,
     /// Menu del telefono a tasti: dentro la cartella «Altre app».
     tm_dentro: bool,
     corner_armed: bool,
@@ -735,6 +737,7 @@ macro_rules! ctx {
             mouse: ($s.mx, $s.my),
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
+            tiene: $s.tiene,
             screen: ($s.w, $s.h),
             has_password: $s.acc.user($s.uid).is_some_and(|u| u.has_password()),
             user: $s.acc.user($s.uid).map_or(("utente", false), |u| (u.name.as_str(), u.admin)),
@@ -819,6 +822,7 @@ impl Desk {
             left: false,
             mods: Mods::NONE,
             lone: 0,
+            tiene: false,
             tm_dentro: false,
             corner_armed: false,
             expose: None,
@@ -1658,6 +1662,7 @@ impl Desk {
                 Chiede::Davanti => self.focus_id(id),
                 Chiede::Zoom(true) => self.zoom(id),
                 Chiede::Zoom(false) => self.minimize(id),
+                Chiede::Intero(si) => if self.index(id).is_some_and(|i| self.wins[i].full != si) { self.toggle_full(id) },
                 Chiede::Menu(v, x, y) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.open_context(v, x, y, Some(id)),
                 Chiede::Colore(c) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.colore_apri(id, c),
                 Chiede::Menu(..) | Chiede::Colore(_) => {}
@@ -1941,7 +1946,7 @@ impl Desk {
                 w.frame = full;
             }
             // Una volta, entrando: come uscire (un'app a schermo intero può imitare tutto il resto).
-            self.full_hint = (self.wins[i].full && !self.bare(i) && !self.forma.fissa()).then_some(self.now);
+            self.full_hint = (self.wins[i].full && (!self.bare(i) || matches!(self.wins[i].app.kind(), AppKind::Pkg(_))) && !self.forma.fissa()).then_some(self.now);
             if self.forma.fissa() {
                 self.fit_forma();
             }
@@ -3419,10 +3424,15 @@ impl Desk {
                 self.lone = 0;
                 self.key(k, m)
             }
+            Event::KeyUp(k) => {
+                self.tiene = true;
+                self.tasto_su(Some(k))
+            }
             Event::ModsDown(m) => {
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
+                self.tasto_su(None);
                 if self.porta.is_some() {
                     self.porta_passo();
                 }
@@ -3430,6 +3440,7 @@ impl Desk {
             Event::ModsUp(m) => {
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
+                self.tasto_su(None);
                 if self.porta.is_some() {
                     self.porta_passo();
                 }
@@ -4988,6 +4999,13 @@ impl Desk {
         }
     }
 
+    /// Lo sa il foglio davanti (`App::su`).
+    fn tasto_su(&mut self, k: Option<Key>) {
+        if let Some(i) = self.top_index() {
+            self.wins[i].app.su(&mut ctx!(self), k, self.mods);
+        }
+    }
+
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
         self.spiega_via();
@@ -5099,7 +5117,7 @@ impl Desk {
         // A schermo intero F11 è del sistema prima che dell'app: da lì si esce sempre, qualunque cosa
         // l'app disegni (docs/carta-e-luce.md §5, fase 8). Esc esce se l'app non lo usa.
         if k == Key::F(11) && !m.ctrl && !m.alt && !m.sup && self.overlay == Overlay::None && !self.forma.fissa() {
-            if let Some(i) = self.top_index().filter(|&i| self.wins[i].full && !self.bare(i)) {
+            if let Some(i) = self.top_index().filter(|&i| self.wins[i].full && (!self.bare(i) || matches!(self.wins[i].app.kind(), AppKind::Pkg(_)))) {
                 return self.toggle_full(self.wins[i].id);
             }
         }
@@ -6879,7 +6897,9 @@ impl Desk {
         // Etichetta d'inchiostro come «Foglio chiuso»: si legge su tutto.
         let th = self.th;
         p.rrect(r, r.h / 2, th.text);
-        p.text_center(r, th.fs, crate::lang::tr("Esc o F11 per uscire dallo schermo intero"), th.window, Weight::Regular);
+        // In un programma ospitato Esc è suo.
+        let t = if self.bare_top() { "F11 per uscire dallo schermo intero" } else { "Esc o F11 per uscire dallo schermo intero" };
+        p.text_center(r, th.fs, crate::lang::tr(t), th.window, Weight::Regular);
     }
 
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
