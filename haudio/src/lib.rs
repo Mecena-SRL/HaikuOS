@@ -16,11 +16,15 @@ mod catalog_gen;
 pub mod conform;
 pub mod engine;
 pub mod fmt;
+#[cfg(feature = "gm")]
+pub mod gm;
 pub mod hal;
 pub mod hda;
 pub mod midi;
 pub mod pipe;
 pub mod rate;
+pub mod smf;
 #[cfg(target_has_atomic = "64")]
 pub mod soft;
+pub mod synth;
 pub mod usb;

@@ -65,6 +65,7 @@ mod apic;
 mod simd;
 mod smp;
 mod snd;
+mod synth;
 mod cpumk;
 mod elastic;
 mod user;

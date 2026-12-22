@@ -671,29 +671,35 @@ pub fn choir(rate: f32, vowel: u8) -> Poly<ChoirVoice> {
 
 // ------------------------------------------------------------ campioni generati
 
-/// Oscillatore smorzato per rotazione (due moltiplicazioni a campione, niente `sin`).
-#[derive(Clone, Copy)]
-struct Rot {
-    c: f32,
-    s: f32,
-    wc: f32,
-    ws: f32,
+/// Somma in `o` (Q24) un'oscillazione smorzata, per rotazione e a interi: il kernel, che prepara i suoni
+/// di sistema, non ha la virgola mobile e così ci mette un decimo. Smette a -100 dB.
+fn ring(o: &mut [i32], f: f32, t60: f32, phase: f32, a: f32, rate: f32) {
+    let t60 = t60.max(0.001) * rate;
+    let k = exp(-6.9 / t60) * (1u32 << 30) as f32;
+    let (ws, wc) = sincos(TAU * f / rate);
+    let (s, c) = sincos(phase);
+    let (ws, wc) = ((ws * k) as i64, (wc * k) as i64);
+    let q = a * (1u32 << 28) as f32;
+    let (mut c, mut s) = ((c * q) as i64, (s * q) as i64);
+    let n = (t60 * (ln(a.max(1e-5)) + 11.5) / 6.9) as usize;
+    for y in o.iter_mut().take(n) {
+        (c, s) = ((c * wc - s * ws + (1 << 29)) >> 30, (c * ws + s * wc + (1 << 29)) >> 30);
+        *y += (s >> 4) as i32;
+    }
 }
 
-impl Rot {
-    fn new(f: f32, t60: f32, phase: f32, rate: f32) -> Rot {
-        let k = exp(-6.9 / (t60.max(0.001) * rate));
-        let (ws, wc) = sincos(TAU * f / rate);
-        let (s, c) = sincos(phase);
-        Rot { c, s, wc: wc * k, ws: ws * k }
+fn unq(o: &[i32]) -> Vec<f32> {
+    o.iter().map(|&v| v as f32 * (1.0 / (1u32 << 24) as f32)).collect()
+}
+
+/// Un corpo che risuona dopo un colpo (barre, campane, lamelle): per ogni modo il rapporto con `f0`,
+/// il livello e il decadimento a -60 dB in secondi.
+pub fn modes(rate: f32, f0: f32, partials: &[(f32, f32, f32)], len: f32) -> Vec<f32> {
+    let mut o = vec![0; (len * rate) as usize];
+    for &(ratio, a, t60) in partials.iter().filter(|p| p.0 * f0 < rate * 0.45) {
+        ring(&mut o, f0 * ratio, t60, 0.0, a, rate);
     }
-    #[inline]
-    fn next(&mut self) -> f32 {
-        let c = self.c * self.wc - self.s * self.ws;
-        self.s = self.c * self.ws + self.s * self.wc;
-        self.c = c;
-        self.s
-    }
+    unq(&o)
 }
 
 fn to_pcm(x: &[f32], rate: u32, peak: f32) -> Arc<Pcm> {
@@ -711,7 +717,7 @@ pub fn piano_note(rate: f32, pitch: u8, v: f32, seed: u32) -> Vec<f32> {
     let b = 0.0001 * exp2((p - 21.0) / 16.0);
     let t60 = 14.0 * exp2(-(p - 21.0) / 24.0);
     let len = ((t60 * 0.45).clamp(1.0, 4.0) * rate) as usize;
-    let mut o = vec![0.0f32; len];
+    let mut o = vec![0; len];
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
     let strike = 0.12 + 0.02 * ((p - 60.0) / 40.0);
     let fc = (700.0 + 5600.0 * v * v) * (0.7 + f0 / 900.0);
@@ -729,21 +735,18 @@ pub fn piano_note(rate: f32, pitch: u8, v: f32, seed: u32) -> Vec<f32> {
         let tn = t60 / (1.0 + 0.0012 * f + 0.05 * (nf - 1.0));
         let cents = 0.3 + 0.6 * (rng.f() * 0.5 + 0.5);
         let d = exp2(cents / 1200.0);
-        let mut s1 = Rot::new(f * d, tn * 0.55, rng.f() * PI, rate);
-        let mut s2 = Rot::new(f / d, tn * 1.6, rng.f() * PI, rate);
-        let (a1, a2) = (a * 0.62, a * 0.38);
-        for y in o.iter_mut() {
-            *y += s1.next() * a1 + s2.next() * a2;
-        }
+        ring(&mut o, f * d, tn * 0.55, rng.f() * PI, a * 0.62, rate);
+        ring(&mut o, f / d, tn * 1.6, rng.f() * PI, a * 0.38, rate);
     }
     // martelletto e tavola: rumore sordo breve e una risonanza bassa
     let mut lp = 0.0;
-    let mut board = Rot::new(110.0 + p, 0.25, 0.0, rate);
     let thump = 0.05 * (0.3 + v);
+    ring(&mut o, 110.0 + p, 0.25, 0.0, 0.3 * thump, rate);
+    let mut o = unq(&o);
     for (i, y) in o.iter_mut().enumerate().take((rate * 0.25) as usize) {
         let t = i as f32 / rate;
         lp += (rng.f() - lp) * 0.08;
-        *y += (lp * exp(-t / 0.012) + board.next() * 0.3) * thump;
+        *y += lp * exp(-t / 0.012) * thump;
     }
     // coda: dissolvenza dolce negli ultimi 25%
     let fade = len / 4;
@@ -808,7 +811,7 @@ const PIECES: [(u8, u8, u8, f32, u8, u8); 18] = [
 ];
 
 /// Modi di una membrana circolare (rapporti di Bessel) con calo d'altezza iniziale.
-fn membrane(o: &mut [f32], rate: f32, f: f32, drop: f32, drop_t: f32, modes: &[(f32, f32, f32)], g: f32) {
+pub fn membrane(o: &mut [f32], rate: f32, f: f32, drop: f32, drop_t: f32, modes: &[(f32, f32, f32)], g: f32) {
     for &(ratio, amp, t60) in modes {
         let mut ph = 0.0f32;
         let k = exp(-6.9 / (t60 * rate));
@@ -827,7 +830,7 @@ fn membrane(o: &mut [f32], rate: f32, f: f32, drop: f32, drop_t: f32, modes: &[(
 }
 
 /// Rumore filtrato (0 passa-basso, 1 passa-banda, 2 passa-alto) con attacco e coda.
-fn noise(o: &mut [f32], rate: f32, rng: &mut Rng, kind: u8, fc: f32, q: f32, att: f32, t60: f32, g: f32) {
+pub fn noise(o: &mut [f32], rate: f32, rng: &mut Rng, kind: u8, fc: f32, q: f32, att: f32, t60: f32, g: f32) {
     let mut f = Svf::default();
     f.set(fc, q, rate);
     let k = exp(-6.9 / (t60 * rate));
@@ -847,14 +850,13 @@ fn noise(o: &mut [f32], rate: f32, rng: &mut Rng, kind: u8, fc: f32, q: f32, att
 /// Metallo: tante parziali inarmoniche sparse fra `lo` e `hi` (piatti, charleston, campanaccio).
 fn metal(o: &mut [f32], rate: f32, rng: &mut Rng, lo: f32, hi: f32, n: usize, t60: f32, g: f32) {
     let hi = hi.min(rate * 0.45);
+    let mut q = vec![0; o.len()];
     for i in 0..n {
         let f = lo * pow(hi / lo, (i as f32 + 0.5 + rng.f() * 0.45) / n as f32);
-        let mut r = Rot::new(f, t60 * (0.6 + 0.4 * (rng.f() * 0.5 + 0.5)) * pow(lo / f, 0.3), rng.f() * PI, rate);
-        let a = g / sqrt(n as f32);
-        for y in o.iter_mut() {
-            *y += r.next() * a;
-        }
+        let t = t60 * (0.6 + 0.4 * (rng.f() * 0.5 + 0.5)) * pow(lo / f, 0.3);
+        ring(&mut q, f, t, rng.f() * PI, g / sqrt(n as f32), rate);
     }
+    o.iter_mut().zip(unq(&q)).for_each(|(y, v)| *y += v);
 }
 
 /// Un colpo di batteria: pezzo GM, intensità 0..1, variazione (seme).

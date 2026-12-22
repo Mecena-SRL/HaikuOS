@@ -5,6 +5,7 @@
 //! allarga, poi torna stretto. Chi chiama garantisce che `tick` e gli altri metodi non si sovrappongano.
 
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
+use core::any::Any;
 
 use crate::fmt::{Dither, Fmt};
 use crate::hal::{Card, Config, Error, Port};
@@ -26,7 +27,7 @@ pub struct Dev {
 }
 
 /// Chi suona dentro il giro stesso (sintetizzatori): la latenza più bassa che c'è.
-pub trait Play: Send {
+pub trait Play: Send + Any {
     /// Riempie `out` (campioni Q31 intrecciati). Falso: ha finito, si può togliere.
     fn play(&mut self, out: &mut [i32], ch: usize) -> bool;
 
@@ -207,6 +208,8 @@ pub struct Engine {
     slots: Vec<Slot>,
     streams: Vec<Stream>,
     ears: Vec<Listener>,
+    /// Lo strumento di casa: suona le tastiere che nessuno ascolta.
+    house: Option<u32>,
     quotas: Vec<(u16, Quota)>,
     next: u32,
     /// Microsecondi di giri fatti: l'ora dei messaggi MIDI.
@@ -233,7 +236,7 @@ impl Engine {
     const SAID: usize = 256;
 
     pub fn new() -> Engine {
-        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
+        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
     }
 
     /// Una scheda in più. Se era stata staccata riprende il suo posto, e i suoni che la volevano.
@@ -280,7 +283,24 @@ impl Engine {
         }
         self.next += 1;
         self.ears.push(Listener { id: self.next, app, from, ear });
+        // I tasti giù passano a chi ascolta adesso: lo strumento di casa non li vedrebbe più alzarsi.
+        if let Some(h) = self.house {
+            (0..16).for_each(|ch| self.note(h, Msg::hush(ch)));
+        }
         Ok(self.next)
+    }
+
+    /// Dà le tastiere che nessuno ascolta allo strumento `id` (un `Source::Live`).
+    pub fn house(&mut self, id: Option<u32>) {
+        self.house = id;
+    }
+
+    /// Uno strumento del motore, per chi l'ha attaccato.
+    pub fn live<T: Play>(&mut self, id: u32) -> Option<&mut T> {
+        match &mut self.stream(id)?.src {
+            Source::Live(g) => (&mut **g as &mut dyn Any).downcast_mut(),
+            _ => None,
+        }
     }
 
     /// Manda un messaggio MIDI a una presa, al prossimo giro. Falso: non c'è, o la coda è piena.
@@ -504,7 +524,7 @@ impl Engine {
     /// Un giro. Dentro l'interrupt: niente memoria presa o resa. `dt_us` è il tempo dal giro prima.
     pub fn tick(&mut self, dt_us: u64) {
         self.clock += dt_us;
-        let Engine { slots, streams, ears, clock, acc, tmp, .. } = self;
+        let Engine { slots, streams, ears, house, clock, acc, tmp, .. } = self;
         let (acc, tmp) = (&mut acc[..], &mut tmp[..]);
         // Prima il MIDI: una nota appena arrivata suona già in questo giro.
         for (c, Slot { card, said, .. }) in slots.iter_mut().enumerate().filter(|s| !s.1.card.keys().is_empty()) {
@@ -512,7 +532,7 @@ impl Engine {
                 said.pop_front();
             }
             while let Some((port, msg)) = card.hear() {
-                tell(ears, streams, Heard { at_us: *clock, from: Dev { card: c as u8, port }, msg });
+                tell(ears, *house, streams, Heard { at_us: *clock, from: Dev { card: c as u8, port }, msg });
             }
         }
         for (c, Slot { card, lines, .. }) in slots.iter_mut().enumerate() {
@@ -554,7 +574,7 @@ impl Engine {
                 // I tasti rimasti giù non si alzeranno più.
                 for (p, _) in s.card.keys().iter().enumerate().filter(|k| *k.1) {
                     for ch in 0..16 {
-                        tell(&self.ears, &mut self.streams, Heard { at_us: self.clock, from: Dev { card: k as u8, port: p as u8 }, msg: Msg::hush(ch) });
+                        tell(&self.ears, self.house, &mut self.streams, Heard { at_us: self.clock, from: Dev { card: k as u8, port: p as u8 }, msg: Msg::hush(ch) });
                     }
                 }
                 let name = String::from(s.card.name());
@@ -598,17 +618,23 @@ impl Slot {
     }
 }
 
-/// Dà un messaggio MIDI a chi ascolta la sua presa.
-fn tell(ears: &[Listener], streams: &mut [Stream], h: Heard) {
+/// Dà un messaggio MIDI a chi ascolta la sua presa; se non c'è nessuno, allo strumento di casa.
+fn tell(ears: &[Listener], house: Option<u32>, streams: &mut [Stream], h: Heard) {
+    let mut live = |id: u32| {
+        if let Some(Source::Live(g)) = streams.iter_mut().find(|s| s.id == id).map(|s| &mut s.src) {
+            g.midi(h.msg);
+        }
+    };
+    let mut heard = false;
     for e in ears.iter().filter(|e| e.from.is_none_or(|d| d == h.from)) {
+        heard = true;
         match &e.ear {
             Ear::Pipe(p) => h.put(p),
-            Ear::Live(id) => {
-                if let Some(Source::Live(g)) = streams.iter_mut().find(|s| s.id == *id).map(|s| &mut s.src) {
-                    g.midi(h.msg);
-                }
-            }
+            Ear::Live(id) => live(*id),
         }
+    }
+    if let Some(id) = house.filter(|_| !heard) {
+        live(id);
     }
 }
 

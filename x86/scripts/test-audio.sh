@@ -32,6 +32,19 @@ wait $finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
 grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-finta.log || { echo "[ERRORE] MIDI"; bad=1; }
+# La tastiera suona da sé il pianoforte: un La a 440 Hz, pochi millesimi dopo il tasto.
+grep -qa "\[ok\] sintetizzatore: suono 0 pronto" build/audio-studio.log || { echo "[ERRORE] il pianoforte non è pronto"; bad=1; }
+grep "dal tasto al suono" build/audio-finta.log
+python3 - build/audio-finta.log build/audio-studio-usb.wav <<'P' || { echo "[ERRORE] tastiera MIDI"; bad=1; }
+import array, re, sys, wave
+n, ms = re.search(r"suono: (\d+) note, di solito ([\d.]+) ms", open(sys.argv[1]).read()).groups()
+w = wave.open(sys.argv[2]); hz = w.getframerate(); x = array.array("h", w.readframes(w.getnframes()))
+# L'ultima nota, dal suo punto più forte: il periodo dopo cui torna uguale a sé stessa.
+t = max(range(len(x) - 2 * hz, len(x) - hz // 2), key=lambda i: abs(x[i])); s = x[t : t + 3000]
+p = max(range(hz // 1000, hz // 200), key=lambda k: sum(s[i] * s[i + k] for i in range(0, 2500, 2)))
+print(f"pianoforte: {hz / p:.0f} Hz")
+sys.exit(not (int(n) >= 3 and float(ms) < 40 and abs(hz / p - 440) < 6))
+P
 grep -qaF "[usb] staccato" build/audio-studio.log || { echo "[ERRORE] staccata a macchina accesa"; bad=1; }
 for n in hda ac97 usb studio; do
   echo "== $n"; grep -a "audio" build/audio-$n.log | tr -d '\r'
