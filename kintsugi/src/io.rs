@@ -1444,6 +1444,11 @@ impl Io {
         self.devs.iter().filter(|s| s.active() && !s.leaving).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
     }
 
+    /// Dischi su cui si scrive.
+    pub fn targets(&self) -> usize {
+        self.devs.iter().filter(|d| d.active() && !d.leaving).count()
+    }
+
     /// Blocchi occupati dalla space map (per la marcatura nel GC e nella verifica).
     pub fn spacemap_blocks(&self, d: usize) -> Vec<u64> {
         let s = &self.devs[d];

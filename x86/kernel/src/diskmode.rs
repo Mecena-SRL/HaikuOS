@@ -83,7 +83,7 @@ impl Disks {
                     let r = kfs::protect(&name, copies, parity);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
-                        Ok(()) => (format!("«{name}»: {}", protection.name()), false),
+                        Ok(()) => (format!("«{name}» cambia in sottofondo: {}", protection.name()), false),
                         Err(e) => (format!("Protezione non cambiata: {e}"), true),
                     });
                 }

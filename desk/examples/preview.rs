@@ -2459,7 +2459,7 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_pagina"].iter().any(|n| want(n)) {
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
         let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
@@ -2533,7 +2533,7 @@ fn main() {
                 let mut p = haiku_disks::demo::pool();
                 p.devs.iter_mut().for_each(|d| d.failed = false);
                 p.devs[0].leaving = true;
-                p.work = Some(haiku_disks::pool::Work { rebuild: false, leaving: true, percent: 62 });
+                p.work = Some(haiku_disks::pool::Work { kind: haiku_disks::pool::WorkKind::Leave, percent: 62 });
                 p
             }, ..host });
             let mut d = new(10);
@@ -2543,6 +2543,23 @@ fn main() {
             shot(&mut d, &dir, "dischi_esce");
             set_host(host);
         }
+        if want("dischi_cambia") {
+            // Un volume passa a un'altra protezione in sottofondo.
+            set_host(Host { pool: || {
+                use haiku_disks::pool::{Protection, Work, WorkKind};
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| d.failed = false);
+                p.vols[1].to = Some(Protection::Parity(2));
+                p.work = Some(Work { kind: WorkKind::Protect, percent: 27 });
+                p
+            }, ..host });
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            shot(&mut d, &dir, "dischi_cambia");
+            set_host(host);
+        }
         if want("dischi_scorta") {
             // Un disco si è rotto, la scorta è entrata e si ricostruisce; una seconda scorta è pronta.
             let host = Host { pool: || {
@@ -2550,7 +2567,7 @@ fn main() {
                 p.devs[3].failed = false;
                 p.devs[3].rebuilding = true;
                 p.devs.push(haiku_disks::pool::PoolDev { name: "WD Red 4 TB (5)".into(), spare: true, ..p.devs[0].clone() });
-                p.work = Some(haiku_disks::pool::Work { rebuild: true, leaving: false, percent: 43 });
+                p.work = Some(haiku_disks::pool::Work { kind: haiku_disks::pool::WorkKind::Rebuild, percent: 43 });
                 p
             }, ..host };
             set_host(host);

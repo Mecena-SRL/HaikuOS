@@ -27,7 +27,7 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection};
+use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
 
@@ -329,7 +329,7 @@ impl Dischi {
                     let r = (h.protect)(&name, copies, parity);
                     m.reload((h.disks)(), (h.pool)());
                     m.status = Some(match r {
-                        Ok(()) => (format!("«{name}»: {}", nm(&protection.name())), false),
+                        Ok(()) => (format!("«{name}» {} {}", say("cambia in sottofondo e puoi continuare a lavorare:", "is changing in the background, you can keep working:"), nm(&protection.name())), false),
                         Err(e) => (format!("{}: {e}", say("Protezione non cambiata", "Protection not changed")), true),
                     });
                 }
@@ -868,7 +868,16 @@ impl Dischi {
         y += th.fs * 2 + 8;
         if let Some(w) = pl.work {
             // Lavoro in sottofondo: cosa fa e a che punto è.
-            let l = format!("{} · {}%", if w.leaving { say("Un disco sta uscendo, puoi continuare a lavorare", "A disk is leaving, you can keep working") } else if w.rebuild { say("Un disco si ricostruisce, puoi continuare a lavorare", "A disk is being rebuilt, you can keep working") } else { say("Verifica in corso", "Check in progress") }, w.percent);
+            let l = match w.kind {
+                WorkKind::Leave => say("Un disco sta uscendo, puoi continuare a lavorare", "A disk is leaving, you can keep working").to_string(),
+                WorkKind::Rebuild => say("Un disco si ricostruisce, puoi continuare a lavorare", "A disk is being rebuilt, you can keep working").to_string(),
+                WorkKind::Check => say("Verifica in corso", "Check in progress").to_string(),
+                WorkKind::Protect => match pl.vols.iter().find_map(|v| v.to.map(|t| (v, t))) {
+                    Some((v, t)) => format!("«{}»: {} → {}", nm(&v.name), nm(&v.protection.name()), nm(&t.name())),
+                    None => say("La protezione di un volume sta cambiando", "A volume's protection is changing").to_string(),
+                },
+            };
+            let l = format!("{l} · {}%", w.percent);
             p.text_fit(area.x, y, th.fs, &l, th.text, area.w, Weight::Regular);
             y += th.fs * 3 / 2 + 4;
             p.rrect(Rect::new(area.x, y, area.w, 6), 3, th.sep);
@@ -1027,7 +1036,7 @@ impl Dischi {
                 alloc::vec![
                     Ln::Pick("Protezione", nm(&Protection::ALL[*prot].name()), D_PROT),
                     Ln::Note(Protection::ALL[*prot].explain(m.pool.working()), Protection::ALL[*prot].tolerates() == 0),
-                    Ln::Note(say("Vale per tutto il volume, file già scritti compresi. Può volerci un po'.", "It covers the whole volume, existing files included. It may take a while.").into(), false),
+                    Ln::Note(say("Vale per tutto il volume, file già scritti compresi. Va avanti in sottofondo.", "It covers the whole volume, existing files included. It runs in the background.").into(), false),
                 ],
                 "Cambia",
             ),
