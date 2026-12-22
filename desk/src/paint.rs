@@ -641,7 +641,7 @@ impl<'a> Painter<'a> {
         let d = self.dev(r);
         let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
         let cl = d.intersect(&self.clip);
-        if self.nota_px(9, d, rad, b, 0) {
+        if self.nota_px(9, d, rad, b, 0) || cl.is_empty() {
             return;
         }
         let one_to_one = d.w == b.w && d.h == b.h;
