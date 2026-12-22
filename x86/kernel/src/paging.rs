@@ -182,7 +182,13 @@ pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usi
         }
         updpt.0 = [0; 512];
         updpt.0[j] = upd as *const Table as u64 | P | W | U;
-        pml4.0 = (*addr_of_mut!(PML4)).0;
+        if crate::kpti::on() {
+            // CPU vulnerabile a Meltdown: del kernel resta solo la finestra d'ingresso.
+            pml4.0 = [0; 512];
+            pml4.0[510] = (*addr_of_mut!(PML4)).0[510];
+        } else {
+            pml4.0 = (*addr_of_mut!(PML4)).0;
+        }
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
         Ok(pml4 as *const Table as u64)
     }
@@ -221,18 +227,38 @@ pub unsafe fn set_top(i: usize, pdpt: u64) {
     asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
 }
 
+static mut WINDOW: [Table; 3] = [EMPTY; 3];
+
+/// Mette `pages` nella finestra dalla pagina `first` in poi. Falso su CPU senza NX.
+pub fn window_add(first: usize, pages: &[(u64, bool)]) -> bool {
+    // SAFETY: un solo core all'avvio; tabelle solo della finestra.
+    unsafe {
+        let Some(nx) = (*addr_of_mut!(ACTIVE_NX)).filter(|&n| n != 0) else { return false };
+        let pt = &mut (*addr_of_mut!(WINDOW))[2].0;
+        for (e, &(a, w)) in pt[first..].iter_mut().zip(pages) {
+            *e = a | P | if w { W | nx } else { 0 };
+        }
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+    }
+    true
+}
+
+/// Indirizzi fisici delle pagine della finestra.
+pub fn window_pages() -> alloc::vec::Vec<u64> {
+    // SAFETY: tabella scritta solo all'avvio.
+    unsafe { (*addr_of_mut!(WINDOW))[2].0.iter().filter(|e| **e & P != 0).map(|e| e & 0x000F_FFFF_FFFF_F000).collect() }
+}
+
 /// Finestra del kernel nella parte alta degli indirizzi, per le trappole dei programmi Linux: pagina `i`
 /// = fisica `pages[i].0`, scrivibile o eseguibile. Dà la voce 510 della PML4. Dopo `harden`, prima che
 /// parta un'app.
 pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
-    static mut T: [Table; 3] = [EMPTY; 3];
-    // SAFETY: un solo core all'avvio; tabelle solo di questa funzione.
+    if !window_add(0, pages) {
+        return None;
+    }
+    // SAFETY: un solo core all'avvio; tabelle solo della finestra.
     unsafe {
-        let nx = (*addr_of_mut!(ACTIVE_NX)).filter(|&n| n != 0)?;
-        let [pdpt, pd, pt] = &mut *addr_of_mut!(T);
-        for (e, &(a, w)) in pt.0.iter_mut().zip(pages) {
-            *e = a | P | if w { W | nx } else { 0 };
-        }
+        let [pdpt, pd, pt] = &mut *addr_of_mut!(WINDOW);
         pd.0[0] = pt as *const Table as u64 | P | W;
         pdpt.0[0] = pd as *const Table as u64 | P | W;
         let e = pdpt as *const Table as u64 | P | W;
