@@ -278,6 +278,9 @@ impl App for Documents {
         self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
     }
     fn chiede(&mut self) -> Option<Chiede> {
+        if let Some((x, y)) = self.c.puntini.take() {
+            return Some(Chiede::Menu(self.c.altri.iter().map(|&id| self.d.voce(id, None)).collect(), self.at.0 + x, self.at.1 + y));
+        }
         let [x, y, w, h] = self.c.colora.take()?;
         Some(Chiede::Colore(Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora: self.c.colore(), usati: self.c.colori(), niente: Some("Colore del testo"), id: 0 }))
     }

@@ -6366,6 +6366,18 @@ fn strumenti_accanto_alla_scelta() {
     d.type_text("p");
     calma(&mut d);
     assert!(d.scelti_di(id).is_empty());
+    // Stringendo la finestra, quelli della barra che non ci stanno passano sotto i tre puntini.
+    assert!(app::<Documents>(&mut d, id).c.altri.is_empty());
+    d.set_frame(id, Rect::new(300, 60, 380, 460));
+    calma(&mut d);
+    let c = &mut app::<Documents>(&mut d, id).c;
+    assert_eq!(c.altri, [51, 52]);
+    c.act(55);
+    calma(&mut d);
+    let r = d.menu_rect_of(0);
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert!(app::<Documents>(&mut d, id).c.t.lines[0].starts_with("• "));
 
     // Negli Appunti i segni di Markdown, che si tolgono allo stesso modo.
     let id = d.open(AppKind::Notes, None);
