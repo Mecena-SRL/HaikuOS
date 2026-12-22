@@ -48,7 +48,7 @@ impl Carta {
         let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
-        self.scelta = None;
+        (self.scelta, self.t.sbaglio) = (None, None);
         for i in first..self.lay.len() {
             let vi = self.lay[i];
             let y = v[1] + vi.y - self.scroll;
@@ -82,6 +82,15 @@ impl Carta {
                 if c0 < c1 {
                     let (x0, x1) = (tx + self.x_in(&vi, c0), tx + self.x_in(&vi, c1.min(vi.b)));
                     self.scelta = Some(unisci(self.scelta, [x0, y, x1 - x0, vi.h]));
+                }
+            }
+            for n in self.t.sbagli(vi.row) {
+                let (x0, x1) = (tx + self.x_in(&vi, n.da.max(vi.a)), tx + self.x_in(&vi, n.a.min(vi.b)));
+                if n.da.max(vi.a) < n.a.min(vi.b) {
+                    onda(o, x0, y + (vi.h + vi.size * 5 / 4) / 2, x1 - x0);
+                    if self.t.tocca(vi.row, &n) {
+                        self.t.sbaglio = Some(([x0, y, x1 - x0, vi.h], n));
+                    }
                 }
             }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
@@ -245,6 +254,9 @@ impl Carta {
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
         item(o, 15, (self.t.case as u8) << 1, "", "Distingui maiuscole");
+        o.push(3);
+        item(o, CORREGGI, !self.t.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.t.rivede as u8) << 1, "", "Segna gli sbagli");
         menu(o, "Formato");
         for (i, s) in STYLES.iter().enumerate() {
             item(o, 40 + i as u16, on(tag & HEAD == i as u8), &format!("Ctrl {i}"), s);

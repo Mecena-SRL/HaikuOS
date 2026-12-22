@@ -1,7 +1,7 @@
 //! Suggerimenti sotto il cursore (`App::suggeriti`, bibbia «Scrivere»): l'app dice quali, qui si disegnano e si
 //! scelgono, con le frecce e Invio o col mouse. Invio e Tab restano dell'app finché nessuno è scelto.
 use super::*;
-use crate::app::{Prima, Suggeriti, Suggerito};
+use crate::app::{Prima, Sbaglio, Suggeriti, Suggerito};
 use crate::stile::{self, MARGINE_MENU};
 use crate::text::Face;
 
@@ -14,6 +14,8 @@ pub(super) struct Mostra {
     scelto: Option<usize>,
     via: bool,
     righe: Vec<(Rect, usize)>,
+    /// Lo sbaglio accanto al cursore: il cartellino, e il rimedio da premere.
+    sbaglio: Option<(Rect, u16)>,
 }
 
 /// Quante righe al più.
@@ -63,6 +65,12 @@ impl Desk {
 
     /// Un clic su un suggerimento del foglio `i`.
     pub(super) fn suggeriti_premi(&mut self, i: usize, x: i32, y: i32) -> bool {
+        if let Some((_, id)) = self.sugg.sbaglio.filter(|s| s.0.contains(x, y)) {
+            if id != 0 {
+                self.suggeriti_scegli(i, id);
+            }
+            return true;
+        }
         let q = self.sugg.righe.iter().find(|r| r.0.contains(x, y)).map(|r| r.1);
         let (Some(q), Some(s)) = (q, self.suggeriti(i)) else { return false };
         self.suggeriti_scegli(i, s.id + q as u16);
@@ -84,7 +92,13 @@ impl Desk {
 
     pub(super) fn paint_suggeriti(&mut self, p: &mut Painter, i: usize, area: Rect, th: &Theme) {
         self.sugg.righe.clear();
-        let Some(s) = self.suggeriti(i) else { return };
+        self.sugg.sbaglio = None;
+        let Some(s) = self.suggeriti(i) else {
+            if let Some(s) = self.wins[i].app.sbaglio().filter(|_| self.overlay == Overlay::None && matches!(self.drag, Drag::None)) {
+                self.sugg.sbaglio = Some(self.paint_sbaglio(p, &s, area.inset(4), th));
+            }
+            return;
+        };
         let (fs, small, m) = (th.fs, th.fs_small, MARGINE_MENU);
         let rh = if area.h < 300 { stile::riga_fitta(th).min(30) } else { stile::riga(th) };
         let a = area.inset(4);
@@ -132,5 +146,39 @@ impl Desk {
             p.fit_raw(q.x + 10 + sx, ty, fs, &v.testo, ink, spazio, Face::Ui, Weight::Regular);
             self.sugg.righe.push((q, k));
         }
+    }
+
+    /// Il cartellino di uno sbaglio, sotto la parola: che cos'è e, se si sa, come si scrive; si preme tutto.
+    fn paint_sbaglio(&mut self, p: &mut Painter, s: &Sbaglio, a: Rect, th: &Theme) -> (Rect, u16) {
+        let (fs, small) = (th.fs, th.fs_small);
+        let h = if th.row_h >= 44 { 44 } else { fs * 34 / 13 };
+        let k = fs * 16 / 13;
+        // Un rimedio di soli spazi si dice a parole.
+        let giusto = s.giusto.as_ref().map(|g| if g.trim().is_empty() || g.trim().chars().all(|c| c.is_ascii_punctuation()) && g.len() < 3 { String::from(crate::lang::tr("Correggi")) } else { g.clone() });
+        let tasto = crate::lang::tr("Alt Invio");
+        let (fw, gw) = (p.width_raw(fs, &s.frase, Face::Ui, Weight::Regular), giusto.as_ref().map_or(0, |g| p.width_raw(fs, g, Face::Ui, Weight::Bold) + 20));
+        // Il tasto dove c'è una tastiera, e se ci sta.
+        let tw = p.width_raw(small, tasto, Face::Ui, Weight::Regular) + 10;
+        let w = 12 + k + 8 + fw + 12 + if gw > 0 { gw + 6 } else { 0 };
+        let tw = if gw > 0 && th.row_h < 44 && w + tw <= a.w { tw } else { 0 };
+        let w = (w + tw).min(a.w);
+        let y = [s.dove.b() + 6, s.dove.y - h - 6].into_iter().find(|&y| y >= a.y && y + h <= a.b()).unwrap_or(a.y);
+        let r = Rect::new((s.dove.x - 12).min(a.r() - w).max(a.x), y, w, h);
+        ui::foglietto(p, r, 10, th);
+        let caldo = p.tocco(r) > 0 && giusto.is_some();
+        draw_sym(p, &mut self.icons, Sym::Avviso, Rect::new(r.x + 12, r.cy() - k / 2, k, k), th.red);
+        p.fit_raw(r.x + 20 + k, r.cy() - fs * 5 / 8, fs, &s.frase, th.text2, r.w - 32 - k - gw - tw, Face::Ui, Weight::Regular);
+        if let Some(g) = &giusto {
+            let b = Rect::new(r.r() - 6 - tw - gw, r.y + 5, gw, r.h - 10);
+            p.rrect(b, 7, if caldo { th.accent } else { fade(th.accent, if th.dark { 46 } else { 31 }) });
+            p.center_ex(b, fs, g, if caldo { th.on(th.accent) } else { th.accent }, Face::Ui, Weight::Bold);
+            p.text_raw(b.r() + 8, r.cy() - small * 5 / 8, small, if tw > 0 { tasto } else { "" }, th.text3, Face::Ui, Weight::Regular);
+        }
+        (r, if giusto.is_some() { s.id } else { 0 })
+    }
+
+    /// Il cartellino dello sbaglio e il suo rimedio (0 se non c'è), per le prove.
+    pub fn sbaglio_di(&self) -> Option<(Rect, u16)> {
+        self.sugg.sbaglio
     }
 }

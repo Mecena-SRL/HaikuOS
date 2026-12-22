@@ -6391,6 +6391,61 @@ fn strumenti_accanto_alla_scelta() {
     assert_eq!(riga(&mut d), "una [[prova]]");
 }
 
+/// Bibbia, «Segnalazione sulla riga»: lo sbaglio si legge dov'è e si corregge con un tasto.
+#[test]
+fn sbagli_sulla_riga() {
+    use haiku_desk::apps::{documents::Documents, editor::Editor, griglia::Griglia};
+    let (via, alt) = (Mods::NONE, Mods { alt: true, ..Mods::NONE });
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    d.type_text("Non so perchè");
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
+    d.key(Key::Left, via);
+    calma(&mut d);
+    let (r, voce) = d.sbaglio_di().unwrap();
+    assert!(voce > 0);
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(riga(&mut d), "Non so perché");
+    assert!(d.sbaglio_di().is_none());
+    d.key(Key::End, via);
+    d.type_text(" un pò tardi");
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert_eq!(riga(&mut d), "Non so perché un po' tardi");
+
+    let id = d.open(AppKind::Documents, None);
+    calma(&mut d);
+    d.type_text("Qual'è il titolo");
+    d.key(Key::Home, via);
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_some());
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert_eq!(app::<Documents>(&mut d, id).c.t.lines[0], "Qual è il titolo");
+
+    // Griglia: accanto alla cella, col nome giusto e la parentesi che mancava; una divisione per zero non ha rimedio.
+    let id = d.open(AppKind::Griglia, None);
+    calma(&mut d);
+    for t in ["2", "3", "=SOMA(A1:A2", "=A1/0"] {
+        d.type_text(t);
+        d.key(Key::Enter, via);
+    }
+    d.key(Key::Up, via);
+    calma(&mut d);
+    assert_eq!(d.sbaglio_di().unwrap().1, 0);
+    d.key(Key::Up, via);
+    calma(&mut d);
+    assert!(d.sbaglio_di().unwrap().1 > 0);
+    d.key(Key::Enter, alt);
+    calma(&mut d);
+    assert!(d.sbaglio_di().is_none());
+    assert_eq!(app::<Griglia>(&mut d, id).sheet.value(2, 0), Some(5.0));
+}
+
 #[test]
 fn suggerimenti_sotto_il_cursore() {
     use haiku_desk::app::App;

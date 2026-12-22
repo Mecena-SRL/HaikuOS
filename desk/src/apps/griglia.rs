@@ -2,7 +2,7 @@
 //! selezioni, copia e incolla coi riferimenti che si spostano, riempimento (Ctrl+D, Ctrl+R e la
 //! maniglia), somma automatica, ordina, cerca. Si salva da sola in CSV nei Documenti; un xlsx
 //! aperto resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Prima, Req, Stato, Suggeriti, Suggerito};
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Prima, Req, Sbaglio, Stato, Suggeriti, Suggerito};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::{rgb, Color, Rect};
@@ -47,6 +47,8 @@ const DESC: u16 = 1214;
 const FIND: u16 = 1215;
 const NEXT: u16 = 1216;
 const PREV: u16 = 1217;
+/// Corregge la formula della cella (`rimedio`), Alt+Invio.
+const FIX: u16 = 1218;
 /// I suggerimenti (`finisci`), l'ultimo gruppo di voci.
 const SUGG: u16 = 1300;
 
@@ -64,7 +66,7 @@ enum Drag {
 
 pub struct Griglia {
     pub file: Option<Id>,
-    sheet: Grid,
+    pub sheet: Grid,
     /// Cella attiva (riga, colonna) e ancora: la selezione è il rettangolo tra le due.
     pub cur: (usize, usize),
     anchor: (usize, usize),
@@ -83,6 +85,8 @@ pub struct Griglia {
     cell: (i32, i32),
     /// Cella in modifica; `caret`: le frecce restano nel testo (F2, doppio clic), se no la chiudono.
     edit: Option<TextField>,
+    /// L'errore della cella scelta e il suo rimedio (`rimedio`).
+    errore: Option<(String, Option<String>)>,
     caret: bool,
     /// Il testo in modifica si vede due volte, nella cella (0) e nella riga in alto (1); il cursore sta in `dove`.
     viste: [Rc<RefCell<Vista>>; 2],
@@ -160,6 +164,36 @@ fn fmt(v: f64, it: bool) -> String {
 const FN: [(&str, &str); 4] = [("SUM", "SOMMA"), ("AVERAGE", "MEDIA"), ("COUNT", "CONTA.NUMERI"), ("IF", "SE")];
 /// Che cosa fanno, nello stesso ordine.
 const FA: [(&str, &str); 4] = [("somma le celle", "adds the cells"), ("la media delle celle", "average of the cells"), ("quanti numeri ci sono", "how many numbers"), ("se è vero, se no", "if true, otherwise")];
+
+/// Quante lettere cambiano fra due nomi.
+fn distanza(a: &[u8], b: &[u8]) -> usize {
+    let mut riga: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut su = core::mem::replace(&mut riga[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let v = (su + (x != y) as usize).min(riga[j] + 1).min(riga[j + 1] + 1);
+            su = core::mem::replace(&mut riga[j + 1], v);
+        }
+    }
+    riga[b.len()]
+}
+
+/// Una formula che non torna, coi nomi di funzione più vicini e le parentesi pari.
+fn raddrizza(s: &str) -> String {
+    let nomi = || FN.iter().map(|n| if it() { n.1 } else { n.0 }).chain(["MIN", "MAX"]);
+    let (mut o, mut rest) = (String::new(), s);
+    while let Some(ch) = rest.chars().next() {
+        let n = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
+        let (w, dopo) = rest.split_at(n.max(ch.len_utf8()));
+        let vicino = nomi().map(|n| (distanza(w.as_bytes(), n.as_bytes()), n)).min().filter(|v| dopo.starts_with('(') && v.0 <= 2 && v.0 < w.len());
+        o.push_str(vicino.map_or(w, |v| v.1));
+        rest = dopo;
+    }
+    let (a, c) = (o.matches('(').count(), o.matches(')').count());
+    (c..a).for_each(|_| o.push(')'));
+    (a..c).for_each(|_| if o.ends_with(')') { o.pop(); });
+    o
+}
 
 /// Formula dalla forma del motore a quella italiana (`to_it`) o ritorno: nomi, «;» e virgola.
 fn swap(f: &str, to_it: bool) -> String {
@@ -326,6 +360,7 @@ impl Griglia {
             handle: Rect::default(),
             cell: (1, 1),
             edit: None,
+            errore: None,
             caret: false,
             viste: Default::default(),
             dove: 0,
@@ -397,6 +432,18 @@ impl Griglia {
             None if raw.first() == Some(&b'=') => (self.sheet.short(r, c).unwrap_or("#ERR!").into(), 2),
             None => (String::from_utf8_lossy(raw).into_owned(), 0),
         }
+    }
+
+    /// L'errore della cella scelta, e la formula raddrizzata se così dà un numero.
+    fn rimedio(&mut self) -> Option<(String, Option<String>)> {
+        let (r, c) = self.cur;
+        let m = crate::lang::tr(self.sheet.error(r, c)?.message());
+        let era = self.sheet.get(r, c).to_vec();
+        let t = raddrizza(&local(&era));
+        let va = self.sheet.set(r, c, norm(&t).as_bytes()).is_ok() && self.sheet.value(r, c).is_some();
+        let _ = self.sheet.set(r, c, &era);
+        // Col rimedio accanto basta dire che cos'è.
+        Some(if va { (m.split(':').next().unwrap_or(m).into(), Some(t)) } else { (m.into(), None) })
     }
 
     /// Ctrl+freccia: fino in fondo al blocco pieno, o alla prossima cella piena, o al bordo.
@@ -887,6 +934,7 @@ impl App for Griglia {
                     let w = p.width_raw(fs, &s, Face::Ui, Weight::Regular);
                     let (s, w) = if w > cw - 8 { (String::from("###"), p.width_raw(fs, "###", Face::Ui, Weight::Regular)) } else { (s, w) };
                     p.text_raw(c.r() - 5 - w, y, fs, &s, if how == 2 { th.red } else { th.text }, Face::Ui, Weight::Regular);
+                    if how == 2 { crate::ui::onda(p, c.r() - 5 - w, y + fs * 5 / 4 + 1, w, th.red); }
                 }
             }
         }
@@ -933,8 +981,9 @@ impl App for Griglia {
         p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
         p.restore(oc);
 
-        // Riga in fondo: avviso, modifica, errore della formula, o somma e media della selezione.
+        // Riga in fondo: avviso, modifica, o somma e media della selezione. L'errore si legge accanto alla cella.
         if self.sums.0 != sel || self.sums.1 != self.ver {
+            self.errore = self.rimedio();
             let (mut sum, mut n) = (0.0, 0);
             for r in sel.0..=sel.2 {
                 for c in sel.1..=sel.3 {
@@ -951,13 +1000,11 @@ impl App for Griglia {
             };
             self.sums = (sel, self.ver, t);
         }
-        let err = self.sheet.error(self.cur.0, self.cur.1).map(|e| crate::lang::tr(e.message()));
-        self.stat = match (&self.edit, err) {
+        self.stat = match &self.edit {
             _ if !self.note.is_empty() => self.note.clone(),
-            (Some(e), _) if e.text.starts_with('=') => say("Invio conferma, Esc annulla · un clic su una cella la aggiunge", "Enter confirms, Esc cancels · a click on a cell adds it").into(),
-            (Some(_), _) => say("Invio conferma, Esc annulla", "Enter confirms, Esc cancels").into(),
-            (None, Some(m)) => m.into(),
-            (None, None) => self.sums.2.clone(),
+            Some(e) if e.text.starts_with('=') => say("Invio conferma, Esc annulla · un clic su una cella la aggiunge", "Enter confirms, Esc cancels · a click on a cell adds it").into(),
+            Some(_) => say("Invio conferma, Esc annulla", "Enter confirms, Esc cancels").into(),
+            None => self.sums.2.clone(),
         };
     }
 
@@ -1079,6 +1126,7 @@ impl App for Griglia {
                 return true;
             }
             Key::F(2) => EDIT,
+            Key::Enter if m.alt => FIX,
             Key::F(3) if m.shift => PREV,
             Key::F(3) => NEXT,
             Key::Delete | Key::Backspace => CLEAR,
@@ -1103,7 +1151,7 @@ impl App for Griglia {
     /// Ctrl+Tab e Ctrl+PagSu/PagGiù (i fogli) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn)
-            || m.alt && k == Key::Char('=')
+            || m.alt && matches!(k, Key::Char('=') | Key::Enter)
             || matches!(k, Key::F(_))
     }
 
@@ -1186,6 +1234,7 @@ impl App for Griglia {
                     MenuItem::new("Cancella il contenuto", "Canc", CLEAR).enabled(ok),
                     MenuItem::sep(),
                     MenuItem::new("Modifica la cella", "F2", EDIT).sym(Sym::Rename).enabled(ok),
+                    MenuItem::new("Correggi la formula", "Alt Invio", FIX).enabled(self.errore.as_ref().is_some_and(|e| e.1.is_some())),
                     MenuItem::new("Riempi in basso", "Ctrl D", DOWN).enabled(ok),
                     MenuItem::new("Riempi a destra", "Ctrl R", RIGHT).enabled(ok),
                     MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
@@ -1210,6 +1259,12 @@ impl App for Griglia {
         let voci = self.finisci().1.into_iter().map(|[testo, coda, _]| Suggerito { prima: Prima::Niente, testo, coda }).collect();
         let r = self.edit.as_ref()?.vista.borrow().r;
         Some(Suggeriti { sotto: Rect { x: r.x + 4, w: self.cell.0 - 4, ..r }, id: SUGG, primo: false, voci })
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, c) = (self.cur.0.checked_sub(self.top)?, self.cur.1.checked_sub(self.left)?);
+        let (frase, giusto) = self.errore.clone().filter(|_| self.edit.is_none() && r < self.vis.0 && c < self.vis.1)?;
+        let dove = Rect::new(self.cells.x + c as i32 * self.cell.0, self.cells.y + r as i32 * self.cell.1, self.cell.0, self.cell.1);
+        Some(Sbaglio { dove, frase, giusto, id: FIX })
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(k) = id.checked_sub(SUGG) {
@@ -1252,6 +1307,10 @@ impl App for Griglia {
                 self.fill(a, id == DOWN, 1, false);
             }
             EDIT => self.begin(true),
+            FIX => if let Some((_, Some(t))) = self.errore.take() {
+                self.put(self.cur.0, self.cur.1, norm(&t).as_bytes());
+                self.done();
+            },
             SUM => self.autosum(),
             ASC | DESC => self.sort(id == DESC),
             FIND => cx.reqs.push(Req::Cerca(true)),

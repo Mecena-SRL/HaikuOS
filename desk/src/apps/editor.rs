@@ -39,7 +39,7 @@ impl Editor {
         };
         let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
         t.key(K_SYS | SYS_CERCA);
-        t.suggerisce = true;
+        (t.suggerisce, t.rivede) = (true, true);
         let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
@@ -176,6 +176,10 @@ impl App for Editor {
     }
     fn suggeriti(&self) -> Option<Suggeriti> {
         self.d.suggeriti(self.at)
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];

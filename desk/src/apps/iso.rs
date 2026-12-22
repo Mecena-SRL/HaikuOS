@@ -703,6 +703,9 @@ impl App for Iso {
     fn suggeriti(&self) -> Option<Suggeriti> {
         self.d.suggeriti((self.at.0, self.at.1))
     }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        self.d.sbaglio((self.at.0, self.at.1))
+    }
     fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
         Some(&mut self.sent.3.righe)
     }
@@ -1269,6 +1272,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 p.nome(rc, crate::lang::tr(text(&c[10..e])));
                 c = &c[e..];
             }
+            (23, 7..) => {
+                crate::ui::onda(p, r.x + i(c, 1), r.y + i(c, 3), i(c, 5), th.red);
+                c = &c[7..];
+            }
             (21, 12..) => {
                 // Testata di una persona o di una cosa: dove, stato (1 foglio basso, 2 la figura la fa l'app), volto, nome, nota, comandi.
                 let mut at = 9;
@@ -1457,6 +1464,8 @@ pub struct Decl {
     /// Suggerimenti sotto il cursore (record 18 e 19, `App::suggeriti`): prima voce, primo già scelto, dove.
     sugg: Option<(u16, bool, [i32; 4])>,
     suggeriti: alloc::vec::Vec<Suggerito>,
+    /// Lo sbaglio sotto il cursore (record 20, `App::sbaglio`).
+    sbaglio: Option<([i32; 4], String, Option<String>)>,
 }
 
 impl Decl {
@@ -1472,6 +1481,9 @@ impl Decl {
     /// Propone qualcosa sotto il cursore: dopo il disegno la dichiarazione si rilegge, ora che sa dove.
     pub fn propone(&self) -> bool {
         self.sugg.is_some()
+    }
+    pub fn sbaglio(&self, at: (i32, i32)) -> Option<Sbaglio> {
+        self.sbaglio.as_ref().map(|(r, frase, giusto)| sbaglio(at, *r, frase, giusto))
     }
     pub fn suggeriti(&self, at: (i32, i32)) -> Option<Suggeriti> {
         let (id, primo, [x, y, w, h]) = self.sugg?;
@@ -1526,6 +1538,8 @@ impl Decl {
 /// - `18` si può finire quel che si scrive: prima voce u16, x, y, w, h (u16) della parola, 1 se il primo è già
 ///   scelto u8; `19` un suggerimento: segno u8 (255 niente, 254 il ritratto di chi si chiama così, 253 lettere,
 ///   se no `SEGNI`), n u8, lettere, n u8, testo, n u8, coda. Scelto il `k` arriva la voce `prima + k`.
+/// - `20` lo sbaglio sotto il cursore: x, y, w, h (u16), 1 se ha un rimedio u8, n u8, frase, n u8, come si scrive
+///   (vuoto = si toglie). Premuto il rimedio arriva la voce `CORREGGI` (899).
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -1630,6 +1644,13 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.suggeriti.push(Suggerito { prima, testo: t[1].into(), coda: t[2].into() });
                 c = r;
             }
+            20 if c.len() >= 11 => {
+                let u = |k: usize| u16::from_le_bytes([c[k], c[k + 1]]) as i32;
+                let Some((f, r)) = c[11..].split_at_checked(c[10] as usize) else { break };
+                let Some((g, r)) = r.split_first().and_then(|(&n, r)| r.split_at_checked(n as usize)) else { break };
+                d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
+                c = r;
+            }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
                 c = &c[6 + c[5] as usize..];
@@ -1638,6 +1659,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
         }
     }
     d
+}
+
+/// Lo sbaglio che un cuore dice, dove sta sullo schermo.
+pub fn sbaglio(at: (i32, i32), [x, y, w, h]: [i32; 4], frase: &str, giusto: &Option<String>) -> Sbaglio {
+    Sbaglio { dove: Rect::new(at.0 + x, at.1 + y, w, h), frase: crate::lang::tr(frase).into(), giusto: giusto.clone(), id: APP_IDS + haiku_testo::draw::CORREGGI }
 }
 
 #[cfg(test)]

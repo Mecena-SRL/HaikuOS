@@ -10,6 +10,7 @@ pub mod draw;
 mod larghi;
 pub mod posti;
 pub use posti::Posti;
+pub mod rivedi;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -301,6 +302,13 @@ pub struct Testo<S: Side = ()> {
     /// Le parole che possono finire quella che si sta scrivendo (`finisci`), se l'app le vuole.
     sugg: Vec<String>,
     pub suggerisce: bool,
+    /// Gli sbagli si segnano sulla riga (`rivedi`), se l'app lo vuole; l'ultimo tasto era una lettera (la parola che
+    /// si sta scrivendo non è ancora sbagliata); la parentesi che non torna in una versione del testo.
+    pub rivede: bool,
+    batte: bool,
+    parentesi: (u32, Option<(usize, rivedi::Nota)>),
+    /// Lo sbaglio sotto il cursore nell'ultimo disegno: dove, che cos'è, come si scrive.
+    pub sbaglio: Option<([i32; 4], rivedi::Nota)>,
     /// Dove sta il cursore nell'ultimo disegno.
     punto: [i32; 2],
 }
@@ -379,6 +387,10 @@ impl<S: Side> Testo<S> {
             sul_lato: false,
             sugg: Vec::new(),
             suggerisce: false,
+            rivede: false,
+            batte: false,
+            parentesi: (u32::MAX, None),
+            sbaglio: None,
             punto: [0; 2],
         }
     }
@@ -1161,8 +1173,53 @@ impl<S: Side> Testo<S> {
         v
     }
 
+    /// Gli sbagli della riga `r`, tranne la parola che si sta ancora scrivendo.
+    pub fn sbagli(&mut self, r: usize) -> Vec<rivedi::Nota> {
+        if !self.rivede || r >= self.lines.len() {
+            return Vec::new();
+        }
+        if !self.lang.code() {
+            let mut v = rivedi::prosa(&self.lines[r]);
+            v.retain(|n| !self.batte || r != self.cur.row || n.a != self.cur.col);
+            return v;
+        }
+        if self.parentesi.0 != self.ver {
+            self.parentesi = (self.ver, rivedi::parentesi(&self.lines, self.lang));
+        }
+        // Quella appena aperta si chiuderà.
+        self.parentesi.1.iter().filter(|p| p.0 == r && (p.1.giusto.is_some() || r != self.cur.row)).map(|p| p.1.clone()).collect()
+    }
+
+    /// Lo sbaglio `n` della riga `r` tocca il cursore, e non si sta scegliendo altro.
+    pub fn tocca(&self, r: usize, n: &rivedi::Nota) -> bool {
+        self.focus.is_none() && self.sel().is_none() && r == self.cur.row && (n.da..=n.a).contains(&self.cur.col)
+    }
+
+    /// Alt+Invio: corregge lo sbaglio sotto il cursore, se no l'ultimo prima, se no il primo dopo. Il cursore resta
+    /// dov'era nel testo.
+    pub fn correggi(&mut self) -> bool {
+        let (q, n) = (self.cur, self.lines.len());
+        self.batte = false;
+        for d in 0..n {
+            // La riga del cursore, su fino in cima, poi dal fondo.
+            let r = (q.row + n - d) % n;
+            let Some(s) = self.sbagli(r).into_iter().filter(|s| s.giusto.is_some()).min_by_key(|s| if self.tocca(r, s) { 0 } else if r == q.row { 1 + s.da.abs_diff(q.col) } else { usize::MAX - s.da }) else { continue };
+            let g = s.giusto.unwrap_or_default();
+            self.edit(at(r, s.da), at(r, s.a), &g, false);
+            let c = if r != q.row || q.col < s.da { q.col } else { (q.col.max(s.a) + chars(&g)).saturating_sub(s.a - s.da) };
+            self.go(at(q.row, c), false);
+            self.follow();
+            return true;
+        }
+        false
+    }
+
     fn press(&mut self, k: u32) -> bool {
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
+        self.batte = false;
+        if k == K_ALT | 13 && self.rivede {
+            return self.correggi();
+        }
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
         if !matches!(b, K_UP | K_DOWN | K_PGUP | K_PGDN) {
             self.want = None;
@@ -1242,6 +1299,7 @@ impl<S: Side> Testo<S> {
                 Some(c) => {
                     let mut s = [0u8; 4];
                     self.put(c.encode_utf8(&mut s), true);
+                    self.batte = true;
                     if self.suggerisce {
                         self.sugg = self.finisci();
                     }
@@ -1289,6 +1347,11 @@ impl<S: Side> Testo<S> {
                 self.suggerisce = !self.suggerisce;
                 return Some(false);
             }
+            32 => {
+                self.rivede = !self.rivede;
+                return Some(false);
+            }
+            draw::CORREGGI => return self.correggi().then_some(true),
             15 => {
                 self.case = !self.case;
                 return Some(false);

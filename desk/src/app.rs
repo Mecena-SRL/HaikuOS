@@ -730,6 +730,16 @@ pub enum Prima {
     Lettere(String),
 }
 
+/// Lo sbaglio dove sta il cursore (`App::sbaglio`): l'app lo segna con un'onda (`ui::onda`), il sistema lo dice accanto
+/// a `dove`, col rimedio da premere (la voce `id`, che è anche Alt+Invio).
+pub struct Sbaglio {
+    pub dove: Rect,
+    pub frase: String,
+    /// Come si scrive; vuoto si toglie, `None` se un rimedio non c'è.
+    pub giusto: Option<String>,
+    pub id: u16,
+}
+
 /// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
 #[derive(Clone, PartialEq)]
 pub struct Fatto {
@@ -776,6 +786,9 @@ pub trait App {
         None
     }
     fn suggeriti(&self) -> Option<Suggeriti> {
+        None
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
         None
     }
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.

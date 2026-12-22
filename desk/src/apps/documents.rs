@@ -214,6 +214,10 @@ impl App for Documents {
     fn scelti(&self) -> Option<crate::app::Scelti> {
         self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (0, None), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
     }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.c.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
+    }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text
     }

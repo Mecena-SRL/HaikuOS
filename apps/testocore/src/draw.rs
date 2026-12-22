@@ -607,6 +607,27 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
 
 /// La voce del primo suggerimento: il `k` è `SUGG + k`.
 pub const SUGG: u16 = 900;
+/// La voce «Correggi» (Alt+Invio): anche il tasto accanto a uno sbaglio la dà.
+pub const CORREGGI: u16 = 899;
+
+/// Uno sbaglio (comando 23): un'onda di corallo lunga `w` col centro a `y`.
+pub fn onda(o: &mut Vec<u8>, x: i32, y: i32, w: i32) {
+    if w > 0 && o.len() + 7 <= MAX_PAINT {
+        o.push(23);
+        nums(o, &[x, y, w]);
+    }
+}
+
+/// Lo sbaglio sotto il cursore (record 20): dove, che cos'è, come si scrive (vuoto = si toglie; `None` = nessun
+/// rimedio). Lo dice il sistema lì accanto, col rimedio da premere (`CORREGGI`).
+pub fn sbaglio(o: &mut Vec<u8>, r: [i32; 4], n: &super::rivedi::Nota) {
+    o.push(20);
+    nums(o, &r);
+    o.push(n.giusto.is_some() as u8);
+    put_str(o, n.frase);
+    put_str(o, n.giusto.as_deref().unwrap_or(""));
+}
+
 /// Prima di un suggerimento: niente, il ritratto di chi si chiama così, delle lettere; se no un segno `S_…`.
 pub const P_NIENTE: u8 = 255;
 pub const P_VOLTO: u8 = 254;
@@ -677,6 +698,7 @@ impl<S: Side> Testo<S> {
         let qui = if find && self.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
+        self.sbaglio = None;
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
@@ -719,6 +741,16 @@ impl<S: Side> Testo<S> {
                 }
             }
             run(o, l, (c, e.max(c)), cx(c), y + ty, fs, Tint::Plain);
+            for n in self.sbagli(r) {
+                let (c0, c1) = (n.da.max(a), n.a.min(e));
+                if c0 < c1 {
+                    onda(o, cx(c0), y + lh - 2, cx(c1) - cx(c0));
+                    if self.tocca(r, &n) {
+                        self.sbaglio = Some(([cx(c0), y, cx(c1) - cx(c0), lh], n));
+                    }
+                }
+            }
+            let l = &self.lines[r];
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
                 if c0 < c1 {
@@ -916,6 +948,9 @@ impl<S: Side> Testo<S> {
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
+        o.push(3);
+        item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
         item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
@@ -929,6 +964,8 @@ impl<S: Side> Testo<S> {
             let w = self.parola_a_meta().map_or(0, |p| chars(p) as i32 * self.m.adv64 / 64);
             suggeriti(o, [self.punto[0] - w, self.punto[1], w, self.m.lh], false);
             self.sugg.iter().for_each(|s| suggerito(o, P_NIENTE, "", s, ""));
+        } else if let Some((r, n)) = &self.sbaglio {
+            sbaglio(o, *r, n);
         }
     }
 

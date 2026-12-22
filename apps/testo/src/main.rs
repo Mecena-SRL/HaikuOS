@@ -99,7 +99,7 @@ extern "C" fn _start() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0 }, Vec::new());
-    t.suggerisce = true;
+    (t.suggerisce, t.rivede) = (true, true);
     let mut redraw = true;
     loop {
         if redraw {
@@ -126,8 +126,9 @@ extern "C" fn _start() -> ! {
             let text = load(out, doc.h).unwrap_or_default();
             let name = ask(out, 3, doc.h, 0).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
             let m = t.m;
-            let suggerisce = t.suggerisce;
-            t = Testo { suggerisce, ..Testo::new(&text, &name) };
+            let (suggerisce, rivede) = (t.suggerisce, t.rivede);
+            t = Testo::new(&text, &name);
+            (t.suggerisce, t.rivede) = (suggerisce, rivede);
             t.resize(m);
         } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {
             (doc.dirty, doc.at) = (true, now(&mut out.reply));

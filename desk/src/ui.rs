@@ -56,6 +56,16 @@ pub fn foglietto(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
     p.stroke(r, rad, 1, th.sep);
 }
 
+/// Uno sbaglio nel testo: un'onda lunga `w` col centro a `y`, alta 3 punti.
+pub fn onda(p: &mut Painter, x: i32, y: i32, w: i32, c: Color) {
+    // In sedicesimi: mezzo passo 2 punti, su e giù di 1.
+    let passi = (w / 2).max(2);
+    for k in 0..passi {
+        let (a, b) = if k % 2 == 0 { (16, -16) } else { (-16, 16) };
+        p.seg((x + k * 2) * 16, y * 16 + a, (x + k * 2 + 2) * 16, y * 16 + b, 19, c);
+    }
+}
+
 /// A che punto è un lavoro, o quanto è pieno: `mille` di 1000 nel colore `c`.
 pub fn avanza(p: &mut Painter, r: Rect, mille: i32, c: Color, th: &Theme) {
     p.rrect(r, r.h / 2, th.sep);
