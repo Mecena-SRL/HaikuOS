@@ -53,7 +53,7 @@ numeri è sceso da 20 s a 0,4 s sul banco di prova.
 | Programma vero | Banco di prova | Nel kernel (QEMU) | Note |
 |---|---|---|---|
 | ripgrep 14.1.1 (Rust) | funziona | funziona | ricerca, cartelle, thread, pipe, JSON |
-| yq 4.44.6 (Go) | funziona | YQ_KERNEL | legge, converte e modifica file |
+| yq 4.44.6 (Go) | funziona | funziona | legge, converte e modifica file |
 | jq 1.7.1 (C, UCRT) | funziona | funziona | filtri, date, espressioni regolari, matematica |
 
 Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
@@ -124,7 +124,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). Poi libreria C, `.hwin`, finestre.
+6. **Fatta:** Windows da riga di comando (§0.1). Poi `.hwin`, eccezioni, finestre.
 
 ## 6. Da verificare
 
