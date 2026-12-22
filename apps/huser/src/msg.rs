@@ -288,6 +288,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 }
                 let was = s.keys[vk] & 0x80;
                 s.keys[vk] = if c != 0 { 0x80 | if was == 0 { (s.keys[vk] ^ 1) & 1 } else { s.keys[vk] & 1 } } else { s.keys[vk] & 1 };
+                // La tastiera non dice quale dei due: quello di sinistra.
+                for (k, left) in [(0x10, 0xA0), (0x11, 0xA2), (0x12, 0xA4)] { s.keys[left] = s.keys[k]; }
                 if c != 0 {
                     mine(s).char = b as u32;
                 }
@@ -323,7 +325,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             None
         }
         10 => {
-            st(|s| if s.file == Some(None) { s.file = Some(Some((a as usize, b as u32))) });
+            st(|s| if s.file == Some(None) { s.file = Some(Some((a as usize, b as u32))); let who = s.asker; post(s, who, Msg::default()); });
             // Un messaggio vuoto: chi aspetta si sveglia.
             Some(Msg { hwnd: t, ..Msg::default() })
         }
@@ -615,7 +617,8 @@ w! {
     }
 
     // ---- Stato ----
-    fn GetKeyState(k: i32) -> i16 { st(|s| { let v = s.keys[k as usize & 255]; ((v as i16) << 8) & -0x8000 | (v & 1) as i16 }) }
+    /// Giù: 0xFF80, come Windows; c'è chi guarda il bit 7 e chi il segno.
+    fn GetKeyState(k: i32) -> i16 { st(|s| (s.keys[k as usize & 255] & 0x81) as i8 as i16) }
     fn GetAsyncKeyState(k: i32) -> i16 { next(0, 0, 0, false).ok(); GetKeyState(k) & -0x8000 }
     fn GetKeyboardState(to: *mut u8) -> i32 { st(|s| core::ptr::copy_nonoverlapping(s.keys.as_ptr(), to, 256)); 1 }
     fn SetKeyboardState(_p: *const u8) -> i32 { 1 }
@@ -649,14 +652,15 @@ w! {
     fn ToUnicodeEx(k: u32, scan: u32, keys: *const u8, to: *mut u16, n: i32, _how: u32, _l: usize) -> i32 {
         if scan & 0x8000 != 0 { return 0; } // un tasto che torna su non scrive
         let on = |i: usize| *keys.add(i) & 0x80 != 0;
-        let c = match st(|s| { let q = mine(s); if q.last.w as u32 == k { q.char } else { 0 } }) {
-            0 => match k {
-                0x41..=0x5A if on(0x11) => k - 0x40,
-                0x41..=0x5A => k + if on(0x10) != (*keys.add(0x14) & 1 != 0) { 0 } else { 32 },
-                0x30..=0x39 | 0x20 | 0x0D | 8 | 9 | 27 if !on(0x11) => k,
-                _ => return 0,
-            },
-            c => c,
+        // Il tasto appena premuto scrive quello che ha detto la tastiera; con altri modificatori si prova a indovinare.
+        let (now, same) = st(|s| (if mine(s).last.w as u32 == k { mine(s).char } else { 0 }, (0x10..0x13).all(|i| on(i) == (s.keys[i] & 0x80 != 0))));
+        let c = match k {
+            _ if now != 0 && same => now,
+            0x41..=0x5A if on(0x11) => k - 0x40,
+            0x41..=0x5A => k + if on(0x10) != (*keys.add(0x14) & 1 != 0) { 0 } else { 32 },
+            0x30..=0x39 | 0x20 | 0x0D | 8 | 9 | 27 if !on(0x11) => k,
+            _ if now != 0 && !on(0x11) => now,
+            _ => return 0,
         };
         let mut b = [0; 2];
         let v = char::from_u32(c).map_or(&[][..], |c| c.encode_utf16(&mut b));

@@ -374,6 +374,11 @@ c! {
         *got = if v.is_null() { 0 } else { string::strlen(v) + 1 };
         if *got == 0 { if n > 0 { *b = 0; } 0 } else if n < *got { 34 } else { string::strcpy(b, v); 0 }
     }
+    fn _wgetenv_s(got: *mut usize, b: *mut u16, n: usize, k: *const u16) -> i32 {
+        let v = _wgetenv(k);
+        *got = if v.is_null() { 0 } else { string::wcslen(v) + 1 };
+        if *got == 0 { if n > 0 { *b = 0; } 0 } else if n < *got { 34 } else { string::wcscpy(b, v); 0 }
+    }
     fn _dupenv_s(o: *mut *mut u8, n: *mut usize, k: *const u8) -> i32 {
         *o = string::_strdup(getenv(k));
         if !n.is_null() { *n = if (*o).is_null() { 0 } else { string::strlen(*o) + 1 }; }

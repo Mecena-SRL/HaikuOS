@@ -41,7 +41,7 @@ pub struct Icon {
     cursor: bool,
 }
 /// Icone e puntatori già pronti del sistema: il numero di Windows con davanti questi.
-const STOCK: usize = 0x8001_0000;
+pub const STOCK: usize = 0x8001_0000;
 const ARROWS: usize = 0x8000_0000;
 
 /// Un'icona da `w` per `h` punti 0xAARRGGBB.
@@ -143,7 +143,7 @@ unsafe fn picture(d: &[u8], at: Option<usize>, section: bool) -> usize {
 /// Le icone dei file (`files.rs`): un foglio, una cartella, un archivio, un disco. Un programma è quella di Windows.
 pub const KINDS: [usize; 5] = [STOCK | 0x7E00, STOCK | 0x7E01, STOCK | 32512, STOCK | 0x7E02, STOCK | 0x7E03];
 /// Le figure del sistema: avvisi, domande, errori, un programma qualunque.
-unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
+unsafe fn stock_icon(h: usize, r: Rect, n: usize, mask: bool) {
     let (c, t) = match n {
         32513 => (0xC7_362F, "×"),
         32514 => (0x2B_59E8, "?"),
@@ -151,12 +151,14 @@ unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
         32516 => (0x2B_59E8, "i"),
         _ => (0x5C_6673, ""),
     };
+    // La maschera è la stessa figura, tutta nera.
+    let ink = |c: u32| Ink::Solid(if mask { 0 } else { c });
     let k = r.w() as f32 / 16.0;
     st(|s| s.draw(h, |j, d| {
         let o = d.r(r.l, r.t, r.r, r.b).at(j.org.0, j.org.1);
         let [x0, y0, x1, y1] = [o.l, o.t, o.r, o.b].map(|v| v as f32);
         let p = j.pen();
-        let part = |a: f32, b: f32, c: f32, d: f32, g: f32, ink: u32| p.path(&round(x0 + a * k, y0 + b * k, x0 + c * k, y0 + d * k, g * k, g * k), &Ink::Solid(ink));
+        let part = |a: f32, b: f32, c: f32, d: f32, g: f32, v: u32| p.path(&round(x0 + a * k, y0 + b * k, x0 + c * k, y0 + d * k, g * k, g * k), &ink(v));
         if n >= 0x7E00 && n < 0x7E04 {
             match n & 3 {
                 1 => { part(1.0, 2.5, 8.0, 8.0, 1.5, 0xD9_9A2B); part(1.0, 4.5, 15.0, 13.5, 1.5, 0xF2_BC4B); }
@@ -168,14 +170,14 @@ unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
                 }
             }
         } else if t.is_empty() {
-            p.path(&round(x0 + k, y0 + 2.0 * k, x1 - k, y1 - 2.0 * k, 2.0 * k, 2.0 * k), &Ink::Solid(c));
-            p.path(&round(x0 + 2.0 * k, y0 + 5.0 * k, x1 - 2.0 * k, y1 - 3.0 * k, k, k), &Ink::Solid(0xFF_FFFF));
+            p.path(&round(x0 + k, y0 + 2.0 * k, x1 - k, y1 - 2.0 * k, 2.0 * k, 2.0 * k), &ink(c));
+            p.path(&round(x0 + 2.0 * k, y0 + 5.0 * k, x1 - 2.0 * k, y1 - 3.0 * k, k, k), &ink(0xFF_FFFF));
         } else {
-            p.path(&ellipse(x0, y0, x1, y1), &Ink::Solid(c));
+            p.path(&ellipse(x0, y0, x1, y1), &ink(c));
         }
         r
     }));
-    if !t.is_empty() {
+    if !t.is_empty() && !mask {
         let name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         let f = text::CreateFontW(-(r.h() * 11 / 16), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, name.as_ptr());
         let (old, fg, bk) = (dc::SelectObject(h, f), dc::SetTextColor(h, 0xFF_FFFF), dc::SetBkMode(h, 1));
@@ -299,15 +301,20 @@ w! {
         let (w, t) = (if w != 0 { w } else if std { 32 } else { size.0 }, if t != 0 { t } else if std { 32 } else { size.1 });
         let r = Rect::size(w, t).at(x, y);
         if brush != 0 { dc::FillRect(h, &r, brush); }
+        // `DI_MASK` da solo: bianco dove si vede sotto, nero la figura.
+        let mask = f & 3 == 1;
+        if mask { dc::PatBlt(h, x, y, w, t, 0xFF_0062); }
         if i & !0xFFFF == STOCK {
-            stock_icon(h, r, i & 0xFFFF);
+            stock_icon(h, r, i & 0xFFFF, mask);
             return 1;
         }
         st(|s| {
             let Some(i) = s.icons.get(i) else { return 0 };
             let (from, sr) = (i.b.surf(), i.b.surf().rect());
+            let m = mask.then(|| split(i).1);
             s.draw(h, |j, d| {
                 let q = d.r(r.l, r.t, r.r, r.b);
+                if let Some(m) = &m { blit(&j.pen(), q.at(j.org.0, j.org.1), m.surf(), sr, false, Mix::Rop(0xCC, &Ink::Solid(0))); return q; }
                 blit(&j.pen(), q.at(j.org.0, j.org.1), from, sr, true, Mix::Alpha(255, true));
                 q
             })
