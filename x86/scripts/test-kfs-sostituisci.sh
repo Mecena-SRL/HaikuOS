@@ -2,7 +2,8 @@
 # Sostituzione di un disco guasto dall'app Dischi (docs/kintsugi.md), col kernel vero in QEMU:
 # un pool a specchio parte con un disco solo, dalla scrivania il disco nuovo prende il posto di
 # quello che manca, poi il sistema riparte col solo disco nuovo. Infine un disco muore a sistema
-# acceso: il pool va avanti, avvisa, e si sostituisce senza riavviare. Richiede build/haikuos.img.
+# acceso: il pool va avanti, avvisa, e si sostituisce senza riavviare; con un disco di scorta non serve fare
+# niente, e un disco che manca si può togliere senza metterne uno nuovo. Richiede build/haikuos.img.
 # Schermate: build/sost-*.png (servono Pillow per il PNG).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -23,7 +24,7 @@ boot() { # $1 = registro, poi i dischi
   pid=$!
   for _ in $(seq 1 240); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
 }
-# Passi sulla scrivania: click=x,y, shot=nome, hmp=comando del monitor, sleep=secondi.
+# Passi sulla scrivania: click=x,y, shot=nome, key=tasto, hmp=comando del monitor, sleep=secondi.
 passi() {
 python3 - $sock "$@" <<'P'
 import json, socket, sys, time
@@ -56,12 +57,16 @@ for a in sys.argv[2:]:
     k, _, v = a.partition("=")
     if k == "click": click(*map(int, v.split(",")))
     elif k == "shot": shot(v)
+    elif k == "key": key(v)
     elif k == "sleep": time.sleep(float(v))
     elif k == "hmp": cmd("human-monitor-command", {"command-line": v})
 P
 }
 cp build/haikuos.img build/sost-ide.img # copia: può girare insieme a test-qemu.sh
 nuovo=(-drive file=build/spec-nuovo.img,format=raw,if=none,id=s0,snapshot=off -device ide-hd,drive=s0,bus=ahci0.0)
+tre=(-drive file=build/spec-a.img,format=raw,if=ide,index=1,media=disk,snapshot=off
+  -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off,werror=report,rerror=report -device ide-hd,drive=s1,bus=ahci0.0
+  -drive file=build/spec-nuovo.img,format=raw,if=none,id=s2,snapshot=off -device ide-hd,drive=s2,bus=ahci0.1)
 echo "--- avvio 1: manca il disco 1, si sostituisce ---"
 boot build/sost1.log -drive file=build/spec-b.img,format=raw,if=ide,index=1,media=disk,snapshot=off "${nuovo[@]}"
 # Pool Kintsugi (il disco che manca è già scelto), «Sostituisci il disco», «Sostituisci».
@@ -80,20 +85,43 @@ absent build/sost2.log "blocchi persi"
 absent build/sost2.log "[PANIC]"
 echo "--- avvio 3: un disco si rompe a sistema acceso ---"
 immagini
-boot build/sost3.log -drive file=build/spec-a.img,format=raw,if=ide,index=1,media=disk,snapshot=off \
-  -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off,werror=report,rerror=report -device ide-hd,drive=s1,bus=ahci0.0 \
-  -drive file=build/spec-nuovo.img,format=raw,if=none,id=s2,snapshot=off -device ide-hd,drive=s2,bus=ahci0.1
-# Pool, il SATA muore, «Verifica», chiudi; la finestra si aggiorna da sola; poi si sostituisce.
-passi click=285,373 "hmp=drive_del s1" click=905,197 sleep=3 shot=4 click=738,412 sleep=3 shot=5 click=588,197 click=738,441 sleep=3 shot=6
+boot build/sost3.log "${tre[@]}"
+# Pool, il SATA muore, «Verifica» (in sottofondo); la finestra si aggiorna da sola; poi si sostituisce.
+passi click=285,373 "hmp=drive_del s1" click=905,197 sleep=1 shot=4 sleep=6 shot=5 click=588,197 click=738,441 sleep=1 shot=6 sleep=5
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost3.log "pool di sistema su ide1p1, ahci0p1 (2 dispositivi)"
 check build/sost3.log "[errore] Kintsugi: il disco 2 del pool (QEMU HARDDISK · ahci0p1) non risponde più"
 check build/sost3.log " 0 riparati, 0 persi"
 check build/sost3.log "[ok] Kintsugi: disco 2 del pool sostituito con ahci1"
+check build/sost3.log "[ok] Kintsugi: disco 2 del pool ricostruito"
 absent build/sost3.log "[PANIC]"
 echo "--- avvio 4: solo il disco nuovo ---"
 boot build/sost4.log "${nuovo[@]}"
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost4.log "Kintsugi: pool di sistema su ahci0p1 (90 MB) montato, avvio n. 2"
 absent build/sost4.log "blocchi persi"
+echo "--- avvio 5: disco di scorta ---"
+immagini
+boot build/sost5.log "${tre[@]}"
+# Pool, «Aggiungi un disco», «Uso: di scorta», «Aggiungi»; poi un disco muore e non si tocca niente.
+passi click=285,373 click=588,197 shot=7 click=700,381 shot=8 click=738,480 sleep=1 shot=9 sleep=4 "hmp=drive_del s1" click=905,197 sleep=1 shot=10 sleep=6 shot=11
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost5.log "[ok] Kintsugi: disco di scorta: ahci1"
+check build/sost5.log "è entrata al posto del disco 2 del pool: si ricostruisce"
+check build/sost5.log "[ok] Kintsugi: disco 2 del pool ricostruito"
+absent build/sost5.log "[PANIC]"
+echo "--- avvio 6: solo la ex scorta ---"
+boot build/sost6.log "${nuovo[@]}"
+# Manca l'altro disco e non c'è niente da mettere: «Togli dal pool», e il pool va avanti con uno.
+passi click=285,277 shot=12 click=738,197 shot=13 key=ret sleep=2 shot=14
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost6.log "Kintsugi: pool di sistema su ahci0p1 (90 MB) montato, avvio n. 2"
+check build/sost6.log "[ok] Kintsugi: il disco 1 del pool, che mancava, è tolto"
+absent build/sost6.log "blocchi persi"
+echo "--- avvio 7: nessun disco manca più ---"
+boot build/sost7.log "${nuovo[@]}"
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost7.log "Kintsugi: pool di sistema su ahci0p1 (90 MB) montato, avvio n. 3"
+absent build/sost7.log "manca il disco"
+absent build/sost7.log "blocchi persi"
 exit $fail

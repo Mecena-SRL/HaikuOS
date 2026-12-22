@@ -1466,6 +1466,7 @@ const EN: &[(&str, &str)] = &[
     ("Usa il nome di un'app del sistema.", "It uses the name of a system app."),
     ("Usa quella del sistema", "Use the system's"),
     ("Uscita forzata dalle applicazioni", "Force quit applications"),
+    ("Uso", "Use"),
     ("Uso in aereo", "Airplane mode"),
     ("Utente creato", "User created"),
     ("Utente ospite", "Guest user"),
