@@ -286,7 +286,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 ## 0.4 Programmi del Mac (22/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB): il cuscinetto lo avvia al suo posto
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB più la libreria del C++): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -296,6 +296,8 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   ferma il programma quando la chiama, e dice il suo nome.
 - **Libreria di sistema:** testo, numeri, memoria, file, processi, thread, segnali, orologi, rete (`kqueue`), espressioni regolari,
   `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
+- **C++** (`cxx.rs`): eccezioni, tipi a programma avviato e `new` sono nostri, dalla specifica «Itanium C++ ABI». `libc++` è quella di LLVM,
+  libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche: `apps/hmac/libc++/LEGGIMI.md`.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -303,20 +305,22 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | ripgrep 16, fd, bat, hexyl (Rust) | funziona | funziona |
 | yq 4.55, esbuild 0.28 (Go) | funziona | funziona |
 | jq 1.8.2, tree, Lua, SQLite 3.55, xz (C) | funziona | funziona |
+| ninja, flatc, astyle, uncrustify (C++) | funziona | funziona (ninja: si apre; compilare vuole una shell, che nella prova non c'è) |
+| DuckDB 2 (C++, 71 MB di libreria), doxygen, cppcheck, Cap'n Proto | funziona | non provati |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
-| programmi di prova nostri in C, Rust e Go (thread, panic, segnali; rete solo sul banco) | funziona | funziona |
+| programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
 
-**Non c'è ancora:** programmi in C++ (manca `libc++`), porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
+**Non c'è ancora:** porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
 Apple, le finestre (AppKit), aprire `.app`, `.dmg` e `.pkg`, il file unico `.hmac`, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Non ci sarà:** codice generato al volo (Node, Electron, Safari: vietato da W^X), estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/sistema.c`, e `apps/win/libc.c`, la stessa per Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`.
 
 ## 1. Proposta raccomandata

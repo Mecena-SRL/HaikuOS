@@ -1,4 +1,5 @@
-//! `stdio.h`. I programmi vedono l'inizio di `FILE` (le macro `getc` e `putc`): lì lasciamo zeri, e passano sempre da noi.
+//! `stdio.h`. I programmi vedono l'inizio di `FILE`: `putc` (che da loro è una macro) e la libreria `fmt` scrivono direttamente in una
+//! finestra nostra, `p`..`bf`, che a ogni chiamata si svuota in `out`. Per leggere lì ci sono zeri, e passano sempre da noi.
 use crate::sys::fail;
 use crate::thread::Lock;
 use crate::*;
@@ -7,10 +8,11 @@ use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
 
 const SIZE: usize = 32 << 10;
+const WINDOW: usize = 4 << 10;
 
 #[repr(C)]
 pub struct File {
-    p: *const u8, r: i32, w: i32, flags: i16, file: i16, bf: [usize; 2], line: i32,
+    p: *mut u8, r: i32, w: i32, flags: i16, file: i16, bf: [usize; 2], line: i32,
     fd: i32,
     lock: Lock, owner: usize, deep: u32,
     /// 0 a blocchi, 1 a righe, 2 subito; -1 da decidere alla prima scrittura.
@@ -24,7 +26,7 @@ pub struct File {
     own: Option<[usize; 5]>,
 }
 const fn file(fd: i32, mode: i8) -> File {
-    File { p: null(), r: 0, w: 0, flags: 0, file: fd as i16, bf: [0; 2], line: 0, fd, lock: Lock::new(), owner: 0, deep: 0, mode, eof: false, err: false, append: false, out: Vec::new(), inp: Vec::new(), at: 0, pid: 0, mem: None, own: None }
+    File { p: null_mut(), r: 0, w: 0, flags: if mode > 0 { mode as i16 } else { 0 }, file: fd as i16, bf: [0; 2], line: 0, fd, lock: Lock::new(), owner: 0, deep: 0, mode, eof: false, err: false, append: false, out: Vec::new(), inp: Vec::new(), at: 0, pid: 0, mem: None, own: None }
 }
 static mut STD: [File; 3] = [file(0, -1), file(1, -1), file(2, 2)];
 static mut ALL: Vec<*mut File> = Vec::new();
@@ -40,17 +42,33 @@ unsafe fn enter(f: *mut File) -> &'static mut File {
     let f = &mut *f;
     if f.owner != who { f.lock.take(); f.owner = who; }
     f.deep += 1;
+    f.absorb();
     f
 }
 unsafe fn leave(f: &mut File) {
-    (f.r, f.w) = (0, 0);
+    f.r = 0;
+    if f.p.is_null() { f.w = 0; }
     f.deep -= 1;
     if f.deep == 0 { f.owner = 0; f.lock.leave(); }
 }
 
 impl File {
+    /// Il modo di scrivere, detto anche dove lo guardano i programmi.
+    fn set(&mut self, m: i8) {
+        self.mode = m;
+        self.flags = m.max(0) as i16;
+        (self.w, self.line) = if self.p.is_null() || m == 2 { (0, 0) } else if m == 1 { (0, -(WINDOW as i32)) } else { (WINDOW as i32, 0) };
+    }
+    /// Porta in `out` quello che il programma ha scritto da sé.
+    unsafe fn absorb(&mut self) {
+        let n = self.p as usize - self.bf[0];
+        if n == 0 { return; }
+        self.p = self.bf[0] as *mut u8;
+        self.set(self.mode);
+        self.put(core::slice::from_raw_parts(self.p, n));
+    }
     unsafe fn put(&mut self, b: &[u8]) -> bool {
-        if self.mode < 0 { self.mode = (file::isatty(self.fd) != 0) as i8; }
+        if self.mode < 0 { self.set((file::isatty(self.fd) != 0) as i8); }
         // Quello letto e non ancora usato torna indietro, così si scrive al punto giusto.
         if self.at < self.inp.len() && self.own.is_none() { raw!(8, self.fd, self.at as isize - self.inp.len() as isize, 1); }
         self.inp.clear();
@@ -81,7 +99,7 @@ impl File {
     unsafe fn fill(&mut self) -> bool {
         if !self.out.is_empty() { self.flush(); }
         // Chi aspetta una risposta ha di solito scritto la domanda senza andare a capo.
-        if self.fd == 0 && STD[1].mode == 1 && !STD[1].out.is_empty() { fflush(__stdoutp); }
+        if self.fd == 0 && STD[1].mode == 1 { fflush(__stdoutp); }
         self.at = 0;
         self.inp.clear();
         self.inp.reserve(SIZE);
@@ -158,7 +176,8 @@ c! {
             raw!(33, fd, f.fd);
             raw!(3, fd);
         }
-        (f.eof, f.err, f.at, f.mode) = (false, false, 0, if f.fd == 2 { 2 } else { -1 });
+        (f.eof, f.err, f.at) = (false, false, 0);
+        f.set(if f.fd == 2 { 2 } else { -1 });
         f.inp.clear();
         leave(f);
         f
@@ -173,7 +192,7 @@ c! {
         let l = &mut *&raw mut ALL;
         let had = l.iter().position(|&x| x == f).map(|i| l.swap_remove(i));
         ALLS.leave();
-        if had.is_some() { drop(Box::from_raw(f)); }
+        if had.is_some() { malloc::free((*f).bf[0] as *mut u8); drop(Box::from_raw(f)); }
         if ok { 0 } else { -1 }
     }
     fn fflush(f: *mut File) -> i32 {
@@ -217,7 +236,20 @@ c! {
         c
     }
     fn putc(c: i32, f: *mut File) -> i32 { if emit(f, &[c as u8]) < 0 { -1 } else { c & 255 } }
-    fn __swbuf(c: i32, f: *mut File) -> i32 { putc(c, f) }
+    fn __swbuf(c: i32, f: *mut File) -> i32 {
+        let g = enter(f);
+        g.put(&[]);
+        let direct = g.mode == 0 || g.mode == 1 && c != 10;
+        if direct && g.mem.is_none() {
+            if g.p.is_null() { g.p = malloc::malloc(WINDOW); g.bf = [g.p as usize, WINDOW]; }
+            g.set(g.mode);
+            *g.p = c as u8;
+            g.p = g.p.add(1);
+            g.w -= 1;
+        }
+        leave(g);
+        if direct && g.mem.is_none() { c & 255 } else { putc(c, f) }
+    }
     fn putchar(c: i32) -> i32 { putc(c, __stdoutp) }
     fn fputs(s: *const u8, f: *mut File) -> i32 { emit(f, bytes(s)).min(1) }
     fn puts(s: *const u8) -> i32 { let f = enter(__stdoutp); let ok = f.put(bytes(s)) & f.put(b"\n"); leave(f); if ok { 10 } else { -1 } }
@@ -264,9 +296,9 @@ c! {
     fn ferror(f: *const File) -> i32 { (*f).err as i32 }
     fn clearerr(f: *mut File) { ((*f).eof, (*f).err) = (false, false); }
     fn fileno(f: *const File) -> i32 { if (*f).fd < 0 { fail(9) } else { (*f).fd } }
-    fn setvbuf(f: *mut File, _b: *mut u8, m: i32, _n: usize) -> i32 { (*f).mode = m as i8; 0 }
-    fn setbuf(f: *mut File, b: *mut u8) { (*f).mode = if b.is_null() { 2 } else { 0 }; }
-    fn setlinebuf(f: *mut File) -> i32 { (*f).mode = 1; 0 }
+    fn setvbuf(f: *mut File, _b: *mut u8, m: i32, _n: usize) -> i32 { (*f).set(m as i8); 0 }
+    fn setbuf(f: *mut File, b: *mut u8) { (*f).set(if b.is_null() { 2 } else { 0 }) }
+    fn setlinebuf(f: *mut File) -> i32 { (*f).set(1); 0 }
     fn flockfile(f: *mut File) { enter(f); }
     fn ftrylockfile(f: *mut File) -> i32 { enter(f); 0 }
     fn funlockfile(f: *mut File) { leave(&mut *f) }
@@ -305,6 +337,6 @@ static mut LINE: Vec<u8> = Vec::new();
 
 /// Tutto quello che è rimasto da scrivere.
 pub unsafe fn flush_all() {
-    for f in &mut *&raw mut STD { if !f.out.is_empty() { f.flush(); } }
-    for &f in &*&raw const ALL { if !(*f).out.is_empty() { (*f).flush(); } }
+    for f in &mut *&raw mut STD { f.absorb(); if !f.out.is_empty() { f.flush(); } }
+    for &f in &*&raw const ALL { (*f).absorb(); if !(*f).out.is_empty() { (*f).flush(); } }
 }
