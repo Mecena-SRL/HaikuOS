@@ -89,6 +89,8 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
             bufs: bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect(),
             lds: vec![0xbad0_bad0; 128 * (k.rsrc[1] >> 15) as usize],
             ulp,
+            stores: vec![],
+            stale: Default::default(),
         };
         let width = k.width.min(threads - group * k.width);
         let mut all: Vec<Wave> = (0..width.div_ceil(32))

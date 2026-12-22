@@ -1,14 +1,14 @@
 ; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
 ; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
-; copia l'eventuale modulo firmware "nvfw" (solo ISO di prova nv-ce) a FW_DST con info a 0x630,
+; copia il modulo coi firmware delle schede, "nvfw", a FW_DST con info a 0x630,
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
 FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
 FW_MAX equ 0x00400000
-IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB (tra framebuffer e heap grande)
-IN_MAX equ 0x01800000
+IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB, fino all'heap grande a 128
+IN_MAX equ 0x01c00000
 
 section .text
 align 8

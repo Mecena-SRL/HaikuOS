@@ -64,6 +64,7 @@ Regole di flusso:
 | GPU: lingua dei programmi, contratto dei driver, scheda di riferimento | `hgpu/`, [gpu-api.md](gpu-api.md), [gpu-driver.md](gpu-driver.md) | fatto |
 | Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl |
 | Driver Intel dall'8ª all'11ª generazione | `gpudrv/src/intel.rs`, `x86/kernel/src/igpu.rs`, [gpu-intel.md](gpu-intel.md) | scheda finta di 12 modelli. Mai su una scheda vera |
+| Driver AMD Navi 10, 12 e 14, firmware nella sandbox | `gpudrv/src/amd.rs`, `x86/kernel/src/agpu.rs`, [gpu-amd.md](gpu-amd.md) | scheda finta di 5 modelli, coi firmware veri. Mai su una scheda vera |
 | Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
 | Processi: tabella fissa, messaggi a 64 byte solo tramite monolite | `docs/process-management.md`, `sim/src/process.rs` | simulato |
 

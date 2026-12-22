@@ -15,7 +15,7 @@ use haiku_nicdrv::cage::{Cage, Policy};
 use haiku_nicdrv::catalog;
 use haiku_nicdrv::{e1000e, igb, pcnet, r8169, rtl8139, Error, Hw, Nic, W};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::{put_dec, puts};
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use crate::nic::Port;
@@ -167,15 +167,15 @@ fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw
     if is_io != io || base == 0 {
         return None;
     }
-    if !io && !reach(base, len) {
+    let Some(mmio) = (if io { Some(0) } else { window(base, len) }) else {
         puts("[rete] BAR fuori dalla mappa\n");
         return None;
-    }
+    };
     // I/O o memoria, più bus master per il DMA.
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
     pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | if io { 0x5 } else { 0x6 });
     let dma = Dma::new(order_for(dma))?;
-    Some(KHw { io: io.then_some(base as u16), mmio: base as usize, dma })
+    Some(KHw { io: io.then_some(base as u16), mmio, dma })
 }
 
 fn report(name: &str, e: Error) {

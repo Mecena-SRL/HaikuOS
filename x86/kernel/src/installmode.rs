@@ -4,7 +4,7 @@
 use crate::fb::Fb;
 use crate::input::Input;
 use crate::{console, mem, timer};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, format};
 use haiku_disks::layout::Screen;
 use haiku_disks::wizard::{self, Act, Cmd, Step, Wizard};
 use haiku_gui::Key;
@@ -92,10 +92,10 @@ impl Installer {
                     self.paint(f);
                 };
                 let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, take, &mut step);
-                console::puts(match &r {
-                    Ok(()) => "[ok] installazione: fatto\n",
-                    Err(_) => "[ERRORE] installazione non riuscita\n",
-                });
+                match &r {
+                    Ok(()) => console::puts("[ok] installazione: fatto\n"),
+                    Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),
+                }
                 self.w.step = r.map_or_else(Step::Failed, |_| Step::Done);
                 self.dirty = true;
             }
