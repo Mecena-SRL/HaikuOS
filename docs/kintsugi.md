@@ -72,7 +72,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
 | Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
 | Cassaforte: chiave per file (madre + nonce), nomi cifrati, regola dei 'rename' tra chiavi diverse | fscrypt v2 (Linux), APFS (chiavi per file) | Cartelle e singoli file con passphrase propria, anche in un volume non cifrato |
-| BLAKE3 a 4 corsie SIMD, lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
+| BLAKE3, XChaCha20 e parità con AVX2 (o SSE2), lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
 
 ### Cosa abbiamo scartato e perché
 
@@ -213,20 +213,32 @@ Host Xeon a 2,3 GHz con 4 core, disco in RAM, sei dischi da 512 MB (`cargo run -
 
 | Configurazione | 1 thread: scrittura / lettura | 4 thread: scrittura / lettura | File piccoli creati |
 |---|---|---|---|
-| Semplice | 318 / 342 MB/s | 688 / 590 MB/s | 257.000/s |
-| Compresso | 240 / 306 MB/s | 578 / 611 MB/s | 253.000/s |
-| Cifrato + compresso | 152 / 184 MB/s | 465 / 392 MB/s | 203.000/s |
-| Mirror 2 copie | 299 / 358 MB/s | 399 / 564 MB/s | 249.000/s |
-| RAID6 (4+2) | 269 / 383 MB/s | 356 / 539 MB/s | 253.000/s |
+| Semplice | 414 / 579 MB/s | 819 / 917 MB/s | 223.000/s |
+| Compresso | 411 / 673 MB/s | 752 / 1007 MB/s | 219.000/s |
+| Cifrato + compresso | 317 / 483 MB/s | 779 / 932 MB/s | 216.000/s |
+| Mirror 2 copie | 370 / 560 MB/s | 447 / 943 MB/s | 215.000/s |
+| RAID6 (4+2) | 399 / 639 MB/s | 494 / 929 MB/s | 213.000/s |
 
-- BLAKE3 con SSE2 a 4 corsie: 1024 MB/s per core (660 MB/s senza SIMD).
+Migliore di tre esecuzioni; tra l'una e l'altra i valori ballano anche del 20-30% (macchina virtuale condivisa).
+
+Le primitive da sole, su un core (stesso esempio, record da 64 KB):
+
+| | Via di base (SSE2 o portabile) | AVX2 |
+|---|---|---|
+| BLAKE3 | 1,0-1,4 GB/s | 2,5-3,0 GB/s |
+| BLAKE3 a pezzi di 4 KB | 0,5-0,6 GB/s | 1,1-1,5 GB/s |
+| XChaCha20 | 0,4 GB/s | 2,3-2,6 GB/s |
+| Doppia parità (4+2) | 1,1-1,3 GB/s | 10-15 GB/s |
+
+- **Scelta all'avvio** (`kintsugi/src/simd.rs`): AVX2 si usa se la CPU l'ha e il sistema l'ha acceso; altrimenti resta la via di base. I byte sono identici, quindi un disco passa da un PC all'altro. La riga del pool nel registro d'avvio dice quale è in uso.
+- **LZ**: dopo molte ricerche a vuoto il passo si allunga e le copie si confrontano otto byte alla volta. Formato invariato; su sorgenti, documenti e programmi comprime un po' meglio di prima (0,4-1,2 punti) ed è più veloce del 10-35%.
 - Argon2id predefinito (19 MiB, 2 passate): 30-40 ms per tentativo.
-- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, codifica Reed-Solomon, inserimento nell'albero, copia nel disco in RAM.
+- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, parità, inserimento nell'albero, copia nel disco in RAM.
 
 Margini noti:
 
-- AVX2/AVX-512 per BLAKE3 (serve rilevare la CPU all'avvio);
-- Reed-Solomon con tabelle SIMD;
+- copie in memoria: sono ormai più di metà del tempo dei file grandi non cifrati;
+- AVX-512, che il kernel oggi non accende;
 - commit concorrente di più dataset;
 - cache dei nodi con politica di sostituzione.
 
@@ -294,7 +306,8 @@ Prossimi, ordinati per beneficio diviso costo:
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
 2. **Parallelismo nel kernel**:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
-   - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
+   - fatto: AVX2 per impronte, cifratura e parità, se la CPU lo ha (paragrafo 6);
+   - da fare: commit concorrente dei dataset.
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
 4. fatto: quote e spazio garantito per volume; regole di accesso (ACL). Da fare: **nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
 5. **FDP/stream e ZNS** (allocazione per zone con append).

@@ -2095,17 +2095,24 @@ impl Pool {
                 let rec = abs / REC as u64;
                 let ro = (abs % REC as u64) as usize;
                 let n = (REC - ro).min(data.len() - pos);
-                let mut buf = Self::load_record(io, h, ino, rec, fk.as_ref())?;
-                let before = buf.len();
-                if buf.len() < ro + n {
-                    buf.resize(ro + n, 0);
+                let new = &data[pos..pos + n];
+                // Un record riscritto per intero non ha bisogno di quello di prima.
+                let buf = if n == REC {
+                    new.to_vec()
+                } else {
+                    let mut buf = Self::load_record(io, h, ino, rec, fk.as_ref())?;
+                    if buf.len() < ro {
+                        buf.resize(ro, 0);
+                    }
+                    let over = n.min(buf.len() - ro);
+                    buf[ro..ro + over].copy_from_slice(&new[..over]);
+                    buf.extend_from_slice(&new[over..]);
+                    buf
+                };
+                h.dirty_bytes += buf.len();
+                if let Some(old) = h.dirty.insert((ino, rec), buf) {
+                    h.dirty_bytes = h.dirty_bytes.saturating_sub(old.len());
                 }
-                buf[ro..ro + n].copy_from_slice(&data[pos..pos + n]);
-                h.dirty_bytes += buf.len().saturating_sub(before);
-                if !h.dirty.contains_key(&(ino, rec)) {
-                    h.dirty_bytes += before;
-                }
-                h.dirty.insert((ino, rec), buf);
                 pos += n;
             }
             let end = off + data.len() as u64;
@@ -2196,9 +2203,11 @@ impl Pool {
             let buf = if raw[i].is_some() { vopen(fk.as_ref(), rec, buf)? } else { buf };
             let a = (rec * REC as u64).max(off);
             let b = ((rec + 1) * REC as u64).min(end);
-            for j in (a - rec * REC as u64) as usize..(b - rec * REC as u64) as usize {
-                out.push(*buf.get(j).unwrap_or(&0));
-            }
+            let (a, b) = ((a - rec * REC as u64) as usize, (b - rec * REC as u64) as usize);
+            let have = &buf[a.min(buf.len())..b.min(buf.len())];
+            out.extend_from_slice(have);
+            // Oltre la fine del record memorizzato ci sono zeri.
+            out.resize(out.len() + (b - a) - have.len(), 0);
         }
         Ok(out)
     }
