@@ -182,9 +182,9 @@ absent build/sost13.log "[PANIC]"
 echo "--- avvio 14: senza il disco vecchio non manca niente ---"
 boot build/sost14.log "${tre[@]:0:2}" "${tre[@]:6}"
 # Poi in fondo alla pagina: «Limite e spazio garantito» del volume Sistema, una taglia, «Cambia»; e
-# «Ignora le maiuscole», «Ignora».
+# «Ignora le maiuscole», «Ignora» (il clic a vuoto chiude la barra dell'esito, che sposta la pagina).
 passi click=285,325 click=905,197 sleep=5 shot=23 key=end shot=24 click=490,547 shot=25 key=right key=ret sleep=1 shot=26 \
-  key=end sleep=1 shot=27 click=655,547 shot=28 key=ret sleep=2 shot=29
+  click=900,547 sleep=1 shot=27 click=655,566 shot=28 key=ret sleep=2 shot=29
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost14.log "(150 MB) montato, avvio n. 2"
 check build/sost14.log " 0 riparati, 0 persi"
