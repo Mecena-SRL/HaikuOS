@@ -30,6 +30,7 @@ int main(void) {
     printf("%d %d\n", m != NULL, GetProcAddress(m, "ProcessPrng") != NULL);
     coda = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
     SOCKET s = apre(7);
+    if (s == INVALID_SOCKET) return printf("senza rete %d\n", WSAGetLastError());
     GUID g = WSAID_CONNECTEX;
     DWORD n, f = 0;
     printf("%d\n", WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &g, sizeof g, &collega, sizeof collega, &n, NULL, NULL));
