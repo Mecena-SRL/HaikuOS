@@ -13,3 +13,6 @@
 .cinque { columns: 2; column-gap: 40px; padding-left: 20px; margin: 14px 0 0; } .cinque li { margin-bottom: 8px; break-inside: avoid; }
 .codice.senza::before { display: none; }
 table.posti td { font-size: 14px; padding: 9px 8px; } table.posti td:first-child { font-weight: 600; } table.posti em { font-style: normal; color: var(--accento-testo); } table.posti .noi td { background: var(--accento-velo); font-weight: 600; color: var(--accento-testo); }
+/* Il commento: la linea parte sotto la prima lettera evidenziata e arriva alla nota; si apre e si chiude toccando la parola. */
+.annota mark { position: relative; cursor: pointer; color: inherit; background: color-mix(in srgb, var(--avviso) 26%, transparent); } .annota mark::after { content: ''; position: absolute; left: 0; bottom: -3px; width: 184px; height: 1.5px; background: var(--avviso); transform: scaleX(0); transform-origin: 0 0; transition: transform .2s; }
+.annota .commento { position: relative; opacity: 0; visibility: hidden; transition: opacity .15s, visibility .15s; } .annota .commento::before { display: none; } .annota.aperta .commento { opacity: 1; visibility: visible; transition-delay: .12s; } .annota.aperta mark::after { transform: none; }
