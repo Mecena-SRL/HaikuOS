@@ -328,8 +328,7 @@ fn impacca(corto: &str, nome: &str, ver: [u16; 3], dati: &[(String, &[u8])], pro
         if parte(&pe)? { "window = \"640x480\"\n" } else { "" },
         if icona.is_some() { "icon = \"icona.png\"\n" } else { "" }
     );
-    let prog = format!("{APP}/{prog}");
-    let mut voci: Vec<Voce> = dati.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(d.1).into(), flags: if d.0 == prog { haiku_pkg::EXEC } else { 0 } }).collect();
+    let mut voci: Vec<Voce> = dati.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(d.1).into(), flags: if estensione(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 } }).collect();
     let (mut o, fine) = Capo::build(&m, &mut voci).map_err(|_| "Il nome del programma non va bene.")?;
     o.try_reserve_exact(fine as usize - o.len()).map_err(|_| "Memoria finita.")?;
     for (v, d) in voci.iter().zip(&dati) {

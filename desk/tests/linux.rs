@@ -207,6 +207,8 @@ fn programma_di_installazione() {
         let dl = d.fs.downloads;
         let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
         let (capo, app) = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();
+        // Anche i programmi oltre al primo si possono avviare.
+        assert!(capo.files.iter().all(|v| v.path.ends_with(".exe") == (v.flags & haiku_pkg::EXEC != 0)));
         let mut file: Vec<String> = capo.files.into_iter().map(|v| v.path).collect();
         file.sort();
         assert_eq!(file, ["app/System.txt", "app/bin/ciao.exe", "app/dati/Appunti.txt", "app/finestra.exe", "app/mia.dll", "icona.png"]);
