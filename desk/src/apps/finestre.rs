@@ -16,7 +16,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use haiku_cushion::screen::{Event, Item, Window, MENU_NONE};
+use haiku_cushion::screen::{Event, Head, Item, Window, MENU_NONE};
 
 /// Misura di un foglio finché il programma non dice la sua.
 const PRIMA: (i32, i32) = (640, 480);
@@ -196,6 +196,8 @@ pub struct Finestra {
     menu: Option<bool>,
     /// La finestra di File in cui la persona sceglie quello che il programma ha chiesto.
     scelta: Option<Rc<RefCell<Filo>>>,
+    /// Il titolo che si disegna da sé è salito nel nostro (`App::riga_su`).
+    su: bool,
 }
 
 impl Finestra {
@@ -205,7 +207,7 @@ impl Finestra {
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None, su: false }
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -244,6 +246,17 @@ impl Finestra {
             None => v.iter().rev().find(|s| s.1.contains(x, y)),
         };
         su.map_or((self.id, x - self.r.x, y - self.r.y), |s| (s.0, x - s.1.x, y - s.1.y))
+    }
+
+    /// La riga che il programma si disegna al posto del titolo (`screen::Window::head`), e il colore del suo fondo.
+    fn testata(&self) -> Option<(Head, u32)> {
+        let mut g = self.g.borrow_mut();
+        let w = g.finestra(self.id)?;
+        let v = w.head.clone().filter(|v| v.keys < w.w && v.high < w.h)?;
+        // Il fondo si vede fra le linguette e i tasti, o prima delle linguette.
+        let x = if v.to + 2 < v.keys { v.keys - 2 } else { (v.from - 2).max(0) };
+        let c = w.px[(v.high / 2 * w.w + x) as usize];
+        Some((v, c))
     }
 
     fn dipingi(&self, p: &mut Painter, id: u32, r: Rect, rad: i32) {
@@ -310,8 +323,14 @@ impl App for Finestra {
         AppKind::Pkg(self.g.borrow().n)
     }
     fn title(&self, _fs: &Fs) -> String {
-        let t = self.g.borrow_mut().finestra(self.id).map(|w| w.title.clone()).filter(|t| !t.is_empty());
-        t.unwrap_or_else(|| self.kind().name().into())
+        let nome = self.kind().name();
+        let mut g = self.g.borrow_mut();
+        // Con le sue linguette nella nostra barra, il documento lo dicono loro.
+        let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
+        // «Programma - [documento]» o «documento - Programma»: il nome dell'app lo mette già la scrivania.
+        let t = t.strip_prefix(nome).and_then(|t| t.strip_prefix(" - ")).or_else(|| t.strip_suffix(nome).and_then(|t| t.strip_suffix(" - "))).unwrap_or(t);
+        let t = t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(t);
+        if t.is_empty() { nome.into() } else { t.into() }
     }
     fn size(&self) -> (i32, i32) {
         if self.id == 0 { PRIMA } else { self.sua }
@@ -419,7 +438,10 @@ impl App for Finestra {
         }
         if let Some((_, x, y, v)) = g.run.as_mut().and_then(|r| r.screen().ask.take_if(|a| a.0 == self.id)) {
             let (x0, y0) = g.finestra(self.id).map_or((0, 0), |w| (w.x, w.y));
-            self.chiede.push(Chiede::Menu(voci(&v, 0, -1), self.r.x + x - x0, self.r.y + y - y0));
+            // Il menu di una sua scheda, premuta nel nostro titolo: sotto il puntatore.
+            let su = g.finestra(self.id).and_then(|w| w.head.as_ref()).is_some_and(|h| !h.tabs.is_empty() && y - y0 < h.high);
+            let (x, y) = if su { (cx.mouse.0, cx.mouse.1 + 8) } else { (self.r.x + x - x0, self.r.y + y - y0) };
+            self.chiede.push(Chiede::Menu(voci(&v, 0, -1), x, y));
             self.menu = Some(false);
         } else if self.menu.is_some_and(|visto| !visto || !cx.menu) {
             // Aperto, o chiuso senza scegliere.
@@ -482,6 +504,38 @@ impl App for Finestra {
             }
         }
         self.dipingi(p, self.id, r, 0);
+        // I suoi tasti non servono: ci sono i nostri.
+        if let Some((v, c)) = self.testata() {
+            p.fill(Rect::new(r.x + v.keys, r.y, r.w - v.keys, v.high), c);
+        }
+    }
+    /// Il titolo che si disegna da sé sale nel nostro: le schede le mostra il sistema (`schede`), se no resta quello che ci
+    /// si può premere, com'è.
+    fn riga(&self, _p: &mut Painter, _th: &crate::theme::Theme) -> Option<[i32; 5]> {
+        self.testata().map(|(v, _)| [v.from, 0, if v.tabs.is_empty() { v.to - v.from } else { 0 }, v.high, v.high])
+    }
+    fn schede(&self) -> Option<(Vec<String>, usize)> {
+        let (v, _) = self.testata()?;
+        Some((v.tabs.into_iter().map(|t| t.0).collect(), v.front))
+    }
+    fn scheda(&mut self, _cx: &mut Ctx, k: usize, destro: bool) {
+        let Some((x, y)) = self.testata().and_then(|(v, _)| Some((v.tabs.get(k)?.1, v.high / 2))) else { return };
+        let mut g = self.g.borrow_mut();
+        g.manda(self.id, Event::Move { x, y });
+        [true, false].into_iter().for_each(|down| g.manda(self.id, Event::Button { x, y, which: destro as u8, down }));
+    }
+    fn riga_su(&mut self, su: bool, _dx: i32) {
+        self.su = su;
+    }
+    fn draw_riga(&mut self, _cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let Some((Head { from: l, high: h, .. }, fondo)) = self.testata() else { return };
+        let b = self.g.borrow_mut().finestra(self.id).map(|w| {
+            let righe = w.px.chunks_exact(w.w as usize).take(h as usize);
+            righe.flat_map(|q| &q[l as usize..(l + r.w).min(w.w) as usize]).map(|&c| if c == fondo { 0 } else { c }).collect::<Vec<u32>>()
+        });
+        if let Some(px) = b.filter(|b| r.w > 0 && b.len() == (r.w * h) as usize) {
+            p.image(&Bitmap { w: r.w, h, px: px.into() }, r, 0);
+        }
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut g = self.g.borrow_mut();
@@ -499,6 +553,8 @@ impl App for Finestra {
             cx.reqs.extend(l.filter(|_| id == APRI).map(|l| Req::To(AppKind::Browser, l)));
         } else if id == CONSENTI || id == NEGA {
             self.g.borrow_mut().run.iter_mut().for_each(|r| r.allow_net(id == CONSENTI));
+        } else if id >= SUE {
+            self.scheda(cx, (id - SUE) as usize, false);
         } else if id > VOCI {
             self.menu = None;
             self.g.borrow_mut().manda(self.id, Event::Menu(id - VOCI));
@@ -527,9 +583,17 @@ impl App for Finestra {
             _ => Cursor::Arrow,
         }
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        let testata = self.testata().filter(|t| y - self.r.y < t.0.high);
+        if testata.as_ref().is_some_and(|t| x - self.r.x >= t.0.keys) {
+            return;
+        }
         self.clic(x, y, 0, true);
         self.preso = Some(self.dove.0);
+        // Dal nostro titolo il rilascio non arriva.
+        if testata.is_some() && self.su {
+            self.up(cx, x, y);
+        }
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.muovi(x, y);

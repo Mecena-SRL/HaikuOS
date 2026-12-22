@@ -184,7 +184,7 @@ resta nella sandbox e si perde quando finisce. La richiesta (`screen::Pick`) non
 vedrà e potrà cambiare tutto quello che c'è dentro. Se il programma vuole un file o una cartella (un «Apri» con un nome finto, come WinMerge), si
 può scegliere l'uno o l'altra, e la fascia dice quale dei due (`Pick::any`). **Il carattere e il colore** (`pick.rs`) sono finestre nostre dentro il programma.
 
-**Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo ne mostra due: i suoi tasti funzionano, `Chiede::Zoom`); i colori sono quelli di
+**Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo lo dice rispondendo a `WM_NCHITTEST`: `heads` in `msg.rs` ne misura la riga, `screen::Head`, che sparisce coi suoi tasti; le schede che ha lì le mostra il sistema a destra, `App::schede`, e quello che non è un elenco di schede sale com'è con la barra unica. Regola di Ivan, 22/12/2026: le funzioni restano dove le mette il programma, l'aspetto è il nostro); i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
