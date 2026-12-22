@@ -592,8 +592,10 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
     for (i, c) in [a, b].into_iter().enumerate() {
         while !POOL.submit(c, slice_job, 0) {}
         wake();
-        let t0 = crate::timer::now_us();
-        while crate::timer::now_us() < t0 + 2_000 {}
+        // Il core può metterci più di 2 ms a partire: si aspetta che l'app faccia passi nuovi.
+        let (from, t0) = (if i == 0 { 0 } else { steps[0] }, crate::timer::now_us());
+        let ran = || crate::timer::now_us() - t0;
+        while ran() < 2_000 || count() == from && ran() < 500_000 {}
         preempt(c);
         let r = loop {
             if let Some(v) = POOL.take(c) {
