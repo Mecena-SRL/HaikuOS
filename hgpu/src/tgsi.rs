@@ -18,7 +18,7 @@ pub const CONSTS: usize = PARAMS + 4;
 pub const FIRST: usize = PARAMS;
 
 /// Ciò che virglrenderer non ha o che GLSL non definisce (il resto coi negativi).
-const TARGET: Target = Target { native: |o| !matches!(o, Op::Un(UnOp::FToH | UnOp::HToF, ..) | Op::Bin(BinOp::IRem, ..)), imm: true, flat: false };
+const TARGET: Target = Target { native: |o| !matches!(o, Op::Un(UnOp::FToH | UnOp::HToF, ..) | Op::Bin(BinOp::IRem, ..)), imm: opt::consts, flat: false };
 
 /// Registro d'appoggio: diventa `TEMP[0]`.
 const TMP: R = R(!0);
@@ -93,7 +93,7 @@ const IMM0: usize = 4;
 
 /// Il programma con davanti l'azzeramento della memoria del blocco: la scheda la lascia com'era,
 /// anche dopo un'altra app.
-fn clear(p: Code<'_>) -> Option<(Vec<Op>, u16)> {
+pub(crate) fn clear(p: Code<'_>) -> Option<(Vec<Op>, u16)> {
     let n = p.regs() as u16;
     let [lid, two, at, end, step, zero, stop] = core::array::from_fn(|i| R(n + i as u16));
     let mut ops = vec![

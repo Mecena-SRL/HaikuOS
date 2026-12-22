@@ -78,7 +78,7 @@ fn target(level: Level) -> Target {
         Level::Sse2 => |o| base(o) && !matches!(o, Op::Un(U::FFloor | U::FCeil | U::FTrunc | U::FRound, ..) | Op::Bin(B::Min | B::Max | B::IMin | B::IMax, ..)),
         _ => base,
     };
-    Target { native, imm: true, flat: false }
+    Target { native, imm: opt::consts, flat: false }
 }
 
 fn base(o: &Op) -> bool {
@@ -1155,7 +1155,7 @@ impl Native {
         let [a, b, c] = &plan.parts;
         let of = |p: &Vec<(Op, usize)>| p.iter().map(|o| o.0).collect::<Vec<_>>();
         let all = [of(a), vec![Op::Loop], of(b), vec![Op::Loop], of(c), vec![Op::EndLoop, Op::EndLoop]].concat();
-        let given = opt::assign(&all, true);
+        let given = opt::assign(&all, opt::consts);
         let writes = opt::writes(&all);
         // I più usati, contando di più quelli nei cicli, stanno nei registri; gli altri nel quadro.
         let mut weight = vec![(0u64, 0u16); given.temps as usize];

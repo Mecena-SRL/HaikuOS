@@ -1,7 +1,7 @@
 //! Programmi a caso sull'interprete: sempre validi, e divisi in pezzi danno lo stesso risultato.
 mod caso;
 use caso::{caso, Taste};
-use haiku_gpu::opt::{tune, Target};
+use haiku_gpu::opt::{consts, tune, Target};
 use haiku_gpu::{cpu, BinOp, Code, Op, TriOp, UnOp};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -37,7 +37,7 @@ fn ottimizzato_da_gli_stessi_bit() {
     for seed in 0..600 {
         let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: seed % 2 == 0 });
         let want = c.want(64);
-        for (k, t) in [Target { native: |_| true, imm: false, flat: false }, Target { native: base, imm: true, flat: true }].into_iter().enumerate() {
+        for (k, t) in [Target { native: |_| true, imm: |_| false, flat: false }, Target { native: base, imm: consts, flat: true }].into_iter().enumerate() {
             let code = c.p.code().unwrap();
             let t = tune(code, t).unwrap();
             let q = t.code();
@@ -73,7 +73,7 @@ fn divisioni_per_una_costante() {
             let at = p.shl(g, two);
             p.store(1 + k as u8, at, q);
         }
-        let t = tune(p.code().unwrap(), Target { native: base, imm: true, flat: false }).unwrap();
+        let t = tune(p.code().unwrap(), Target { native: base, imm: consts, flat: false }).unwrap();
         assert!(d == 0 || !t.code().ops().iter().any(|o| matches!(o, Op::Bin(BinOp::Div | BinOp::IDiv | BinOp::Rem | BinOp::IRem, ..))));
         let mut out = vec![vec![0u32; xs.len()]; 4];
         let mut xin = xs.clone();
