@@ -35,6 +35,7 @@ pub mod server;
 pub mod dischi;
 pub mod griglia;
 pub mod scena;
+pub mod inizio;
 pub mod iso;
 pub mod installer;
 pub mod proprieta;

@@ -23,6 +23,8 @@ pub(super) static INFO: Info = Info {
     ],
     each: &[],
     n: 0,
+    mix: 1.0,
+    adds: false,
     make: |rate| Box::new(Gate { rate, ear: Ear::new(), hold: Late::new(0), mode: 0, open: 1.0, close: 1.0, ratio: 1.0, floor: 0.0, rest: 0, up: 0.0, down: 1.0, fall: follow(rate, 12.0), env: 0.0, left: 0, on: false, g: 1.0, hit: None }),
 };
 

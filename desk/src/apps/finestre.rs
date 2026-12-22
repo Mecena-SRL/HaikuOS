@@ -414,6 +414,9 @@ impl App for Finestra {
             *f = 0;
             self.chiede.push(Chiede::Davanti);
         }
+        if let Some((_, su)) = g.run.as_mut().and_then(|r| r.screen().zoom.take_if(|z| z.0 == self.id)) {
+            self.chiede.push(Chiede::Zoom(su));
+        }
         if let Some((_, x, y, v)) = g.run.as_mut().and_then(|r| r.screen().ask.take_if(|a| a.0 == self.id)) {
             let (x0, y0) = g.finestra(self.id).map_or((0, 0), |w| (w.x, w.y));
             self.chiede.push(Chiede::Menu(voci(&v, 0, -1), self.r.x + x - x0, self.r.y + y - y0));

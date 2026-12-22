@@ -409,6 +409,8 @@ struct Scan {
     seen: BTreeMap<(u64, u64), bool>,
     /// Nodi letti in questa ripartenza.
     nodes: usize,
+    /// Qualche nodo è perso: sotto non si sa cosa c'è.
+    hole: bool,
     rounds: u32,
     last: bool,
 }
@@ -687,6 +689,7 @@ impl Pool {
                     }
                     continue;
                 }
+                io.devs[d].top = sd.top;
                 if io.devs[d].dev.is_some() && (sd.partial || io.load_spacemap(d, sd.top).is_err()) {
                     rebuild.push(d);
                 }
@@ -787,8 +790,17 @@ impl Pool {
             Err(e) => return Err((e, io)),
         };
         let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None };
-        if !rebuild.is_empty() {
-            if let Err(e) = p.rebuild_spacemaps(rebuild) {
+        // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
+        // c'è altro dove scrivere serve subito.
+        let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
+        let other = (0..p.io.ndevs()).any(|d| p.io.devs[d].usable() && !rebuild.contains(&d));
+        let (later, now) = if p.damaged.is_empty() && other { (later, now) } else { (Vec::new(), rebuild.to_vec()) };
+        for d in later {
+            p.io.start_map(d);
+            p.io.devs[d].rebuilding = true;
+        }
+        if !now.is_empty() {
+            if let Err(e) = p.rebuild_spacemaps(&now) {
                 return Err((e, p.io));
             }
         }
@@ -2362,7 +2374,12 @@ impl Pool {
 
     fn begin_scan(&mut self, ps: &mut Pass) -> Result<(), Error> {
         self.io.dropped = Some(BTreeSet::new());
-        ps.scan = Some(Scan { stack: self.scan_roots(ps.data)?, seen: BTreeMap::new(), nodes: 0, rounds: 1, last: false });
+        for d in 0..self.io.ndevs() {
+            if self.io.devs[d].mapping {
+                self.io.start_map(d);
+            }
+        }
+        ps.scan = Some(Scan { stack: self.scan_roots(ps.data)?, seen: BTreeMap::new(), nodes: 0, hole: false, rounds: 1, last: false });
         Ok(())
     }
 
@@ -2398,6 +2415,7 @@ impl Pool {
                 }
                 sc.seen.insert(p.key(), family);
                 let new = old.is_none();
+                self.io.map(&p);
                 let out = new && ps.drain.is_some_and(|d| self.io.eff(&p).dvas().iter().any(|v| v.dev as usize == d));
                 let conv = first && family && goal.is_some_and(|g| !self.io.has_red(&p, red_for(&g, &p, disks)));
                 if p.kind != crate::ptr::KIND_NODE {
@@ -2411,6 +2429,7 @@ impl Pool {
                     if family {
                         return Err(Error::Corrupt);
                     }
+                    sc.hole = true;
                     continue;
                 }
                 match btree::children(&mut self.io, &p) {
@@ -2432,6 +2451,11 @@ impl Pool {
             }
             if sc.last {
                 ps.scans += 1;
+                // Con nodi persi la mappa darebbe per liberi i loro blocchi: su quel disco ancora non si
+                // scrive, e si riprova al prossimo giro.
+                if !sc.hole {
+                    self.io.finish_maps();
+                }
                 return Ok(true);
             }
             // Da capo, per ciò che è cambiato nel frattempo.
@@ -2539,7 +2563,7 @@ impl Pool {
             // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
             self.meta.rewrite_all(&mut self.io)?;
             for s in self.io.devs.iter_mut().filter(|s| s.alive()) {
-                s.rebuilding = false;
+                s.rebuilding = s.mapping;
                 s.old.clear();
             }
             ps.rep.salvaged = core::mem::take(&mut self.io.stats.salvaged);
@@ -2576,7 +2600,7 @@ impl Pool {
         let mut rep = VerifyReport::default();
         let inflight = self.io.in_flight_frees();
         for d in 0..self.io.ndevs() {
-            if !self.io.devs[d].alive() {
+            if !self.io.devs[d].alive() || self.io.devs[d].mapping {
                 continue;
             }
             let s = &self.io.devs[d];
@@ -2698,9 +2722,14 @@ impl Pool {
         if size < slot.blocks {
             return Err(Error::NoSpace);
         }
-        // La raggiungibilità si calcola prima di toccare il pool: se non si può, non cambia nulla.
+        // La mappa del disco nuovo la fa il giro, a passi. Con volumi illeggibili, o senza altri dischi
+        // su cui scrivere, serve subito: la raggiungibilità si calcola prima di toccare il pool, così
+        // se non si può non cambia nulla.
         self.sync()?;
-        self.mark_from(!self.damaged.is_empty())?;
+        let later = self.damaged.is_empty() && (0..self.io.ndevs()).any(|d| d != idx && self.io.devs[d].usable());
+        if !later {
+            self.mark_from(!self.damaged.is_empty())?;
+        }
         if matches!(&new, NewDisk::Spare(s) if !self.io.devs[*s].alive()) {
             return Err(Error::Io); // morta proprio ora
         }
@@ -2726,7 +2755,12 @@ impl Pool {
         s.leaving = false;
         self.io.mark_all_spacemap_dirty(idx);
         self.io.devs[idx].blocks = size;
-        self.rebuild_spacemaps(&[idx])?;
+        if later {
+            self.io.rebuild_spacemap(idx, &Bitmap::new(0));
+            self.io.start_map(idx);
+        } else {
+            self.rebuild_spacemaps(&[idx])?;
+        }
         self.start_pass()
     }
 

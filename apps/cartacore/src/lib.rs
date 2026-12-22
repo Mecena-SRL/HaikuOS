@@ -88,6 +88,8 @@ pub struct Carta {
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
     dx: i32,
+    /// Da qui i comandi della riga: nell'intestazione si ridisegna solo lei, non il testo che le scorre sotto.
+    pub strumenti: usize,
     scroll: i32,
     want: Option<i32>,
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
@@ -104,11 +106,17 @@ pub struct Carta {
     /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`). `colora_qui`: il
     /// pulsante della barra o il cursore.
     pub colora: Option<[i32; 4]>,
+    /// Le voci che nella barra non ci stanno, dove finisce il posto, e dove si apre il loro menu (lo toglie l'app).
+    pub altri: Vec<u16>,
+    fine: i32,
+    pub puntini: Option<(i32, i32)>,
     colora_qui: [i32; 4],
 }
 
 /// La voce «Colore del testo…».
 pub const COLORE: u16 = 54;
+/// I tre puntini della barra.
+const ALTRI: u16 = 55;
 
 impl Carta {
     pub fn new(lines: Vec<String>, tags: Vec<u8>, runs: Vec<Vec<u8>>) -> Carta {
@@ -122,7 +130,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, colora_qui: [0; 4] }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4] }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
@@ -573,7 +581,7 @@ impl Carta {
     }
 
     /// Voce del ☰, verbo, pulsante della barra o voce della struttura: se il testo è cambiato.
-    fn act(&mut self, id: u16) -> Option<bool> {
+    pub fn act(&mut self, id: u16) -> Option<bool> {
         let c = |ch: char| K_CTRL | ch as u32;
         let key = match id {
             1 => c('z'),
@@ -604,6 +612,7 @@ impl Carta {
             51 => self.list(false),
             52 => self.list(true),
             53 => self.restyle_chars(|_| 0, None),
+            ALTRI => self.puntini = self.btns.iter().find(|b| b.1 == ALTRI).map(|(r, _)| (r[0], self.tb_h())),
             COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             60 => self.split(PAGE),
             61 => self.split(SECT_NEXT),

@@ -2968,13 +2968,64 @@ fn main() {
         (0..11).for_each(|_| d.key(Key::Left, su));
         shot(&mut d, &dir, "accanto_scena");
     }
+    if want("stretta") {
+        // La barra di Carta quando non ci sta: gli altri strumenti sotto i tre puntini.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        if d.w > 1000 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 4, 60, 400, 460));
+        }
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove.");
+        d.settle();
+        shot(&mut d, &dir, "stretta");
+        // SAFETY: il foglio davanti è Carta.
+        let c = unsafe { &mut *(&mut *d.wins.last_mut().unwrap().app as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::documents::Documents) };
+        c.c.act(55);
+        d.settle();
+        shot(&mut d, &dir, "stretta_aperta");
+    }
+    if want("inizio") {
+        // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
+        for (k, n) in [(AppKind::Documents, "carta"), (AppKind::Griglia, "griglia"), (AppKind::Scena, "scena")] {
+            let mut d = new(12);
+            for j in [2, 3] {
+                d.avvia(k);
+                d.settle();
+                shot(&mut d, &dir, &format!("inizio_{n}{j}"));
+                (0..j).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                d.type_text("1");
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                let id = d.wins.last().unwrap().id;
+                d.close(id);
+                d.settle();
+            }
+            d.avvia(k);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}"));
+            d.key(Key::Right, Mods::NONE);
+            shot(&mut d, &dir, &format!("inizio_{n}_scelto"));
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}_modello"));
+            if k == AppKind::Documents {
+                // Tutto scelto: gli strumenti restano sotto l'intestazione, col testo che le scorre dietro.
+                d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+                d.settle();
+                shot(&mut d, &dir, "inizio_carta_tutto");
+            }
+        }
+    }
     if want("colore") {
         // La scelta del colore in Carta e sulla lavagna, il contagocce, le guide.
         let mut d = new(12);
         d.open(AppKind::Documents, None);
         d.settle();
         d.type_text("Il laboratorio apre alle nove. Le bobine rosse si preparano prima.");
-        (0..23).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        (0..20).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
         (0..5).for_each(|_| _ = d.key(Key::Left, Mods { shift: true, ..Mods::NONE }));
         d.settle();
         shot(&mut d, &dir, "colore_accanto");
@@ -3019,10 +3070,12 @@ fn main() {
             d.key(Key::Esc, Mods::NONE);
         }
         d.settle();
+        // La scheda a destra scende accanto all'ultima nota: stessa altezza, e quanti punti in mezzo.
+        let (x, y) = if d.w > 1000 { (1000, 365) } else { (x, y) };
         d.pointer(x, y);
         tasto(&mut d, true);
         for k in 0..=17 {
-            d.pointer(x + k * 2, y + k * 5);
+            d.pointer(x + k / 8, y + k * 6);
         }
         shot(&mut d, &dir, "colore_guide");
         tasto(&mut d, false);

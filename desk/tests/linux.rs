@@ -110,9 +110,12 @@ fn ganci(officina: &'static [u8]) {
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
-        real: || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
+        real: || {
+            static ZERO: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            *ZERO.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono())
+        },
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
+        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { 64 << 20 }),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -323,18 +326,24 @@ fn apri(b: &[u8]) -> (T, u32) {
     (T(d, id, 1000), id)
 }
 
-/// Aspetta che si fermi tutto e ridà lo schermo; con `FOTO=cartella` lo salva.
-fn schermo(t: &mut T) -> Vec<u32> {
-    static FOTO: AtomicU32 = AtomicU32::new(1);
-    static PX: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Fa passare `giri` decimi di secondo, disegnando.
+fn disegna(t: &mut T, giri: u32) -> std::sync::MutexGuard<'static, Vec<u32>> {
     // Di ogni fotogramma arriva solo quello che cambia: il resto è quello di prima.
+    static PX: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let mut px = PX.lock().unwrap();
     px.resize(1280 * 800, 0);
-    // Il fuoco lo sa chi disegna: più di un giro, perché il programma risponda.
-    for _ in 0..4 {
+    for _ in 0..giri {
         t.wait(100);
         t.0.frame(&mut px, 1280);
     }
+    px
+}
+
+/// Aspetta che si fermi tutto e ridà lo schermo; con `FOTO=cartella` lo salva.
+fn schermo(t: &mut T) -> Vec<u32> {
+    static FOTO: AtomicU32 = AtomicU32::new(1);
+    // Il fuoco lo sa chi disegna: più di un giro, perché il programma risponda.
+    let px = disegna(t, 4);
     if let Ok(c) = std::env::var("FOTO") {
         let mut b = b"P6 1280 800 255\n".to_vec();
         px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
@@ -576,6 +585,53 @@ fn fasce_windows() {
     assert_eq!(fa(&mut t, 300, 110), "2 fasce 1 riga 1 barra100 scritto ciao 1 -1 scelta uno.txt 71 ");
     tasto(&mut t, Key::Esc);
     assert_eq!(tasto(&mut t, Key::Enter), "2 fasce 1 riga 1 barra100 scritto ciao 1 -1 scelta uno.txt 71 esc scritto lasciato 0 -1 ");
+}
+
+/// Finestre dentro la finestra (`apps/win/documenti.c`), i tasti del titolo fatti dal programma, e un file o una cartella.
+#[test]
+fn documenti_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-documenti-x86_64.exe"));
+    schermo(&mut t);
+    let f = t.0.frame_of(id).unwrap();
+    let (rosso, blu) = (0xC8_0000, 0xC8);
+    // Quello che è successo dopo un tasto, il documento davanti, e il colore in mezzo.
+    let mut prima = String::new();
+    let mut fa = |t: &mut T, k: Key, ctrl: bool| {
+        t.0.key(k, Mods { ctrl, ..Mods::NONE });
+        let px = schermo(t);
+        let v = titoli(t).remove(0);
+        let nuovo = v[..v.rfind(" - ").unwrap()].to_string();
+        let r = (nuovo[prima.len()..].to_string(), v[v.rfind(" - ").unwrap() + 3..].to_string(), px[f.cy() as usize * 1280 + f.cx() as usize] & 0xFF_FFFF);
+        prima = nuovo;
+        r
+    };
+    let di = |s: &str, d: &str, c: u32| (s.to_string(), d.to_string(), c);
+    // La «q» se la tiene chi guarda i tasti.
+    assert_eq!(fa(&mut t, Key::Char('q'), false), di("4 nate, 4 voci, schermo 1 sopra ", "[due]", rosso));
+    t.0.pointer(f.x - 40, f.cy());
+    assert_eq!(fa(&mut t, Key::Char('m'), false), di("tasti 2 pieno 1 via ", "[due]", rosso));
+    assert_eq!(fa(&mut t, Key::F(6), true), di("", "[uno]", blu));
+    assert_eq!(fa(&mut t, Key::F(6), true), di("", "[due]", rosso));
+    // Grande quanto lo schermo e poi com'era: il documento lo riempie sempre.
+    fa(&mut t, Key::Char('g'), false);
+    assert!(t.0.frame_of(id).unwrap().w > 1200);
+    assert_eq!(fa(&mut t, Key::Char('m'), false), di("tasti 6 pieno 1 ", "[due]", rosso));
+    fa(&mut t, Key::Char('g'), false);
+    assert_eq!(t.0.frame_of(id), Some(f));
+    // Una cartella, poi un file.
+    fa(&mut t, Key::Char('s'), false);
+    assert_eq!(titoli(&mut t)[1], "Apri");
+    assert_eq!(fa(&mut t, Key::Enter, false).0, "cartella Documents ");
+    let docs = t.0.fs.docs;
+    t.0.fs.add(docs, "zeta.txt", Kind::Text("riga".into()), 4, 0);
+    fa(&mut t, Key::Char('s'), false);
+    "zeta".chars().for_each(|c| _ = fa(&mut t, Key::Char(c), false));
+    assert_eq!(fa(&mut t, Key::Enter, false).0, "file zeta.txt ");
+    // Uno si chiude, e davanti va l'altro; poi la finestra si riduce.
+    assert_eq!(fa(&mut t, Key::Char('c'), false), di("", "[uno]", blu));
+    fa(&mut t, Key::Char('r'), false);
+    assert_ne!(t.0.top_index(), Some(0));
 }
 
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
@@ -1060,13 +1116,18 @@ fn finestra_installa() {
 }
 
 /// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `agita`, `aspetta` (un secondo vero), `finestra:Titolo`. I punti sono della finestra davanti.
+/// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
         t.0.key(Key::Enter, Mods::NONE);
-    } else if p == "aspetta" {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    } else if p == "tab" {
+        t.0.key(Key::Tab, Mods::NONE);
+    } else if let Some(n) = p.strip_prefix("aspetta") {
+        for _ in 0..n.parse().unwrap_or(1) {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            disegna(t, 10);
+        }
     } else if p == "agita" {
         // Il puntatore a spasso per la finestra (PuTTYgen ci fa le chiavi).
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();

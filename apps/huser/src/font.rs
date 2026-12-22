@@ -9,6 +9,17 @@ use alloc::collections::BTreeMap;
 /// File, e il suo grassetto se c'è.
 const FILES: [(&str, &str); 4] = [("inter.ttf", "interb.ttf"), ("mono.ttf", ""), ("serif.ttf", ""), ("hand.ttf", "")];
 
+/// Wingdings: un carattere di soli segni. I più usati, presi da quello a spaziatura fissa.
+const SIGNS: u8 = FILES.len() as u8;
+fn sign(c: u32) -> u32 {
+    let v = match c & 0xFF {
+        0x6C | 0x9F => '●', 0x6E | 0xA7 => '■', 0x6F | 0xA8 => '□', 0x75 => '◆', 0xD8 => '▸', 0xFB => '✗', 0xFC | 0xFE => '✓',
+        0xD5 | 0xDF | 0xE7 | 0xEF => '←', 0xE0 | 0xE8 | 0xF0 => '→', 0xE1 | 0xE9 | 0xF1 => '↑', 0xE2 | 0xEA | 0xF2 => '↓', 0xF3 => '↔', 0xF4 => '↕',
+        _ => return c,
+    };
+    v as u32
+}
+
 pub struct Glyph {
     pub mask: Mask,
     pub adv: i32,
@@ -77,6 +88,7 @@ impl Fonts {
         let n = String::from_utf16_lossy(name).to_lowercase();
         let any = |l: &[&str]| l.iter().any(|x| n.contains(x));
         let file = match () {
+            _ if n == "wingdings" => SIGNS,
             _ if any(&["courier", "consol", "mono", "fixed", "terminal", "lucida c"]) => 1,
             _ if any(&["times", "georgia", "cambria", "garamond", "palatino", "roman", "serif"]) && !any(&["sans"]) => 2,
             _ if any(&["comic", "script", "segoe print"]) => 3,
@@ -119,6 +131,7 @@ impl Fonts {
     fn render(&mut self, f: &Face, c: u32) -> Glyph {
         let none = Glyph { mask: Mask::default(), adv: if c < 32 { 0 } else { f.px / 2 } };
         let Some((mut t, mut real)) = self.font(f) else { return none };
+        let c = if f.file == SIGNS { sign(c) } else { c };
         let mut g = t.glyph_id(c);
         // Un segno che il carattere non ha: quello a spaziatura fissa ne ha molti di più.
         if g == 0 {

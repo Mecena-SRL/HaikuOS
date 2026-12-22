@@ -509,6 +509,11 @@ w! {
     fn SetTextCharacterExtra(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.extra, m))) }
     fn SetROP2(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).filter(|_| (1..=16).contains(&m)).map_or(0, |d| core::mem::replace(&mut d.a.rop, m))) }
     fn GetROP2(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.rop)) }
+    fn GetPolyFillMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.fill)) }
+    // La stampa non c'è: chi chiede che cosa sa fare la stampante riceve «niente».
+    fn Escape(_h: usize, _k: i32, _n: i32, _i: usize, _o: usize) -> i32 { 0 }
+    fn SetAbortProc(_h: usize, _f: usize) -> i32 { -1 }
+    fn CopyMetaFileW(_m: usize, _p: usize) -> usize { 0 }
     fn SetPolyFillMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.fill, m))) }
     fn SetStretchBltMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.stretch, m))) }
     fn GetStretchBltMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.stretch)) }
@@ -537,6 +542,8 @@ w! {
         let p = st(|s| s.dcs.get(h).map_or((0, 0), |d| d.a.wo));
         origin(h, p.0 + x, p.1 + y, old, |a| &mut a.wo)
     }
+    fn ScaleWindowExtEx(h: usize, x: i32, dx: i32, y: i32, dy: i32, old: *mut (i32, i32)) -> i32 { let e = st(|s| s.dcs.get(h).map_or((1, 1), |d| d.a.we)); if dx == 0 || dy == 0 { 0 } else { extent(h, e.0 * x / dx, e.1 * y / dy, old, |a| &mut a.we) } }
+    fn ScaleViewportExtEx(h: usize, x: i32, dx: i32, y: i32, dy: i32, old: *mut (i32, i32)) -> i32 { let e = st(|s| s.dcs.get(h).map_or((1, 1), |d| d.a.ve)); if dx == 0 || dy == 0 { 0 } else { extent(h, e.0 * x / dx, e.1 * y / dy, old, |a| &mut a.ve) } }
     fn SetWindowExtEx(h: usize, x: i32, y: i32, old: *mut (i32, i32)) -> i32 { extent(h, x, y, old, |a| &mut a.we) }
     fn SetViewportExtEx(h: usize, x: i32, y: i32, old: *mut (i32, i32)) -> i32 { extent(h, x, y, old, |a| &mut a.ve) }
     fn GetWindowOrgEx(h: usize, p: *mut (i32, i32)) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| { *p = d.a.wo; 1 })) }
@@ -569,7 +576,7 @@ w! {
             s.gdi.add(Gdi::Brush(i))
         })
     }
-    fn CreateBrushIndirect(p: *const (u32, u32, usize)) -> usize {
+    fn CreateBrushIndirect(p: *const C3<u32, u32, usize>) -> usize {
         match (*p).0 { 0 => CreateSolidBrush((*p).1), 1 => GetStockObject(5), 2 => CreateHatchBrush((*p).2 as i32, (*p).1), 3 => CreatePatternBrush((*p).2), _ => 0 }
     }
     fn CreateCompatibleBitmap(h: usize, w: i32, t: i32) -> usize {

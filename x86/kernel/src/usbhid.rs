@@ -3,7 +3,7 @@
 //! la decodifica resta una sola (`input::byte`). Polling dal core 0. Dispositivi sulle
 //! porte del controller o dietro hub (fino a cinque in fila), anche collegati a macchina accesa. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
-//! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`) e di rete (`usbnet.rs`): un
+//! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`), di rete (`usbnet.rs`), Wi-Fi (`ar9271.rs`) e Bluetooth (`btusb.rs`): un
 //! controller ha un solo padrone.
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
@@ -56,6 +56,8 @@ struct Host {
     sounds: Vec<(usize, Arc<AtomicBool>)>,
     /// Schede di rete: posto, numero in `usbnet.rs`, segno di guasto.
     nets: Vec<(usize, usize, Arc<AtomicBool>)>,
+    /// Wi-Fi e Bluetooth: posto e nome (`Radio::id`).
+    radios: Vec<(usize, usize)>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -64,10 +66,10 @@ struct Host {
 
 struct State {
     hosts: Vec<Host>,
-    /// Hub senza niente di nostro sotto (controller, porta): `adopt` li riprende.
-    bare: Vec<(u64, usize)>,
     /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
     sounds: Vec<(usize, Dev, Vec<u8>, Arc<AtomicBool>)>,
+    /// Wi-Fi (vero) e Bluetooth trovati e non ancora avviati.
+    radios: Vec<(usize, Dev, Vec<u8>, bool)>,
     q: VecDeque<(u8, bool)>,
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
@@ -103,7 +105,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, bare: Vec::new(), sounds: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -158,7 +160,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), sounds: Vec::new(), nets: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -214,6 +216,11 @@ impl Host {
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
             crate::usbnet::stop(&mut self.hc, n.1);
+        }
+        while let Some(k) = self.radios.iter().position(|r| r.0 == p) {
+            let r = self.radios.remove(k);
+            crate::ar9271::stop(&mut self.hc, r.1, false);
+            crate::btusb::stop(&mut self.hc, r.1);
         }
         // La scheda la toglie il motore, che poi libera lo slot.
         self.sounds.retain(|x| x.0 != p || {
@@ -280,6 +287,10 @@ impl State {
             }
             Some(Found::Cam(c)) => host.cams.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
+            Some(Found::Radio(d, c, wifi)) => {
+                host.radios.push((p, host.hc.doorbell(d.slot)));
+                self.radios.push((h, d, c, wifi));
+            }
             Some(Found::Sound(d, c)) => {
                 let here = Arc::new(AtomicBool::new(true));
                 host.sounds.push((p, here.clone()));
@@ -330,6 +341,8 @@ enum Found {
     Cam(crate::uvc::Cam),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
+    /// Wi-Fi (vero) o Bluetooth, con la sua configurazione: parte come l'audio.
+    Radio(Dev, Vec<u8>, bool),
     /// Scheda audio, con la sua configurazione: parte quando il controller è al suo posto.
     Sound(Dev, Vec<u8>),
 }
@@ -372,6 +385,13 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
     };
+    if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
+        let wifi = crate::ar9271::is(f.dev.vendor, f.dev.product);
+        if wifi || crate::btusb::is((f.dev.class, f.dev.sub, f.dev.proto), &c) {
+            crate::usbatom::record(f, pl, &[]);
+            return Some(Found::Radio(d, c, wifi));
+        }
+    }
     // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
     if let Some((f, pl)) = plan.as_ref().filter(|(_, pl)| ifs.is_empty() && !crate::usbatom::has_video(pl)) {
         if let Some(e) = crate::usbnet::find(hc, &mut d, f.dev.configs) {
@@ -425,18 +445,8 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     Some(Found::Hid(d, eps))
 }
 
-/// Avvia le periferiche di ogni controller libero. I controller senza niente di nostro restano liberi
-/// per chi viene dopo (Wi-Fi, rete USB). Ritorna quante tastiere e mouse.
+/// Prende ogni controller e avvia le periferiche, anche dietro gli hub. Ritorna quante tastiere e mouse.
 pub fn init() -> usize {
-    find(true, false)
-}
-
-/// Dopo gli altri driver: i controller che nessuno ha voluto, per chi si collega più tardi.
-pub fn adopt() {
-    find(false, true);
-}
-
-fn find(plug: bool, keep: bool) -> usize {
     // SAFETY: solo il core 0 legge l'ingresso.
     let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
     let mut n = 0;
@@ -447,10 +457,8 @@ fn find(plug: bool, keep: bool) -> usize {
         s.hosts.push(Host::new(hc));
         for p in 1..=ports {
             let (on, _) = s.hosts[h].hc.port(p);
-            if on && (plug || s.bare.contains(&(base, p))) {
+            if on {
                 s.plug(h, p);
-            } else if on {
-                s.hosts[h].seen.insert(p);
             }
         }
         // Gli hub, anche in fila: si guarda finché non ce n'è altri.
@@ -459,12 +467,7 @@ fn find(plug: bool, keep: bool) -> usize {
             crate::blkdev::wait_until(at.saturating_sub(crate::timer::now_us()), || false);
             s.look(h);
         }
-        let x = &s.hosts[h];
-        n += x.devs.iter().map(|d| d.1.len()).sum::<usize>();
-        if !keep && x.devs.is_empty() && x.cams.is_empty() && x.sounds.is_empty() && x.nets.is_empty() {
-            s.bare.extend(x.hubs.iter().filter(|h| h.d.port >> 8 == 0).map(|h| (base, h.d.port)));
-            s.hosts.pop();
-        }
+        n += s.hosts[h].devs.iter().map(|d| d.1.len()).sum::<usize>();
         false
     });
     n
@@ -480,6 +483,17 @@ pub fn sounds() -> bool {
     any
 }
 
+/// Avvia Wi-Fi e Bluetooth trovati. `boot`: all'avvio del sistema.
+pub fn radios(boot: bool) {
+    for (h, d, c, wifi) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
+        if wifi {
+            crate::ar9271::start(h, d, &c, boot);
+        } else {
+            crate::btusb::start(h, d, &c);
+        }
+    }
+}
+
 /// Prima di S3 i controller si spengono: al risveglio non ricorderebbero niente.
 pub fn sleep() {
     let Some(s) = state() else { return };
@@ -487,9 +501,14 @@ pub fn sleep() {
     // Le schede audio si chiudono finché il controller risponde.
     crate::snd::with(|e| e.rest());
     s.sounds.clear();
+    s.radios.clear();
     for h in &mut s.hosts {
         for n in core::mem::take(&mut h.nets) {
             crate::usbnet::stop(&mut h.hc, n.1);
+        }
+        for r in core::mem::take(&mut h.radios) {
+            crate::ar9271::stop(&mut h.hc, r.1, true);
+            crate::btusb::stop(&mut h.hc, r.1);
         }
     }
     s.hosts.clear();
@@ -501,8 +520,9 @@ pub fn wake() {
     for (d, r) in state().map(|s| core::mem::take(&mut s.kept)).unwrap_or_default() {
         pci::restore(d, r);
     }
-    find(true, true);
+    init();
     sounds();
+    radios(false);
 }
 
 /// Il controller numero `i`, per chi ha un dispositivo suo sopra (audio).
@@ -540,6 +560,7 @@ pub fn byte() -> Option<(u8, bool)> {
         if let Some(s) = state() {
             poll(s);
         }
+        radios(false);
     }
     state()?.q.pop_front()
 }

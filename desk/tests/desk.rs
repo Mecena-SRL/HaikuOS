@@ -6366,6 +6366,25 @@ fn strumenti_accanto_alla_scelta() {
     d.type_text("p");
     calma(&mut d);
     assert!(d.scelti_di(id).is_empty());
+    // Scelta più alta del foglio: stanno sotto l'intestazione, dove la riga è salita, non a metà.
+    (0..60).for_each(|_| _ = d.key(Key::Enter, Mods::NONE));
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    let y = d.wins.iter().find(|w| w.id == id).unwrap().frame.y;
+    assert!(d.scelti_di(id).last().unwrap().0.y > y + 40);
+    d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
+    // Stringendo la finestra, quelli della barra che non ci stanno passano sotto i tre puntini.
+    assert!(app::<Documents>(&mut d, id).c.altri.is_empty());
+    d.set_frame(id, Rect::new(300, 60, 380, 460));
+    calma(&mut d);
+    let c = &mut app::<Documents>(&mut d, id).c;
+    assert_eq!(c.altri, [51, 52]);
+    c.act(55);
+    calma(&mut d);
+    let r = d.menu_rect_of(0);
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert!(app::<Documents>(&mut d, id).c.t.lines[0].starts_with("• "));
 
     // Negli Appunti i segni di Markdown, che si tolgono allo stesso modo.
     let id = d.open(AppKind::Notes, None);
@@ -6389,6 +6408,80 @@ fn strumenti_accanto_alla_scelta() {
     premi(&mut d, 1);
     premi(&mut d, 3);
     assert_eq!(riga(&mut d), "una [[prova]]");
+}
+
+/// Bibbia, «Inizio con modelli»: avviata senza un documento, l'app parte da pochi modelli e dagli ultimi.
+#[test]
+fn inizio_con_modelli() {
+    use haiku_desk::{app::App, apps::{documents::Documents, griglia::Griglia, inizio::Inizio, scena::Scena}};
+    let via = Mods::NONE;
+    let mut d = desk(1280, 800);
+    // Il foglio vuoto è il primo: chi scrive ci scrive dentro, senza perdere una lettera.
+    let id = d.avvia(AppKind::Documents);
+    calma(&mut d);
+    assert_eq!(app::<Inizio>(&mut d, id).title(&Fs::new()), "Carta");
+    assert!(d.wins[0].app.modelli().0.is_empty(), "davanti c'è l'inizio, non il documento");
+    d.type_text("Cara Anna,");
+    calma(&mut d);
+    assert_eq!(app::<Documents>(&mut d, id).c.t.lines, ["Cara Anna,"]);
+    d.close(id);
+    calma(&mut d);
+    // Lo si ritrova fra gli ultimi, e si apre nella stessa finestra.
+    let id = d.avvia(AppKind::Documents);
+    calma(&mut d);
+    d.key(Key::Down, via);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    assert_eq!(app::<Documents>(&mut d, id).c.t.lines, ["Cara Anna,"]);
+    assert_eq!(d.wins.len(), 1);
+    // Se è già aperto torna davanti lui, e l'inizio se ne va.
+    let due = d.avvia(AppKind::Documents);
+    calma(&mut d);
+    d.key(Key::Down, via);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    assert!(d.wins.len() == 1 && d.wins[0].id == id && due != id);
+    // Un modello è un documento vero col suo nome: finché non si tocca non lascia file.
+    let id = d.avvia(AppKind::Documents);
+    calma(&mut d);
+    d.key(Key::Right, via);
+    d.key(Key::Enter, via);
+    calma(&mut d);
+    let c = app::<Documents>(&mut d, id);
+    assert!(c.title(&Fs::new()) == "Lettera" && c.c.t.lines.iter().any(|l| l.starts_with("Città, 1")), "{:?}", c.c.t.lines);
+    assert!(d.fs.lookup(d.fs.docs, "Lettera.hdoc").is_none());
+    d.type_text("Io ");
+    d.close(id);
+    calma(&mut d);
+    assert!(d.fs.lookup(d.fs.docs, "Lettera.hdoc").is_some());
+    // Tutti i modelli: i conti tornano, le presentazioni si salvano.
+    for k in 1..4 {
+        let id = d.avvia(AppKind::Griglia);
+        calma(&mut d);
+        (0..k).for_each(|_| _ = d.key(Key::Right, via));
+        d.key(Key::Enter, via);
+        calma(&mut d);
+        let s = &app::<Griglia>(&mut d, id).sheet;
+        for r in 0..12 {
+            for c in 0..6 {
+                assert!(s.get(r, c).first() != Some(&b'=') || s.value(r, c).is_some(), "modello {k}, cella {r} {c}");
+            }
+        }
+        let tot = [(9, 3, 249.3), (8, 3, 1152.9), (7, 4, 40.0)][k - 1];
+        assert!((s.value(tot.0, tot.1).unwrap() - tot.2).abs() < 1e-6, "modello {k}: {:?}", s.value(tot.0, tot.1));
+        d.close(id);
+        calma(&mut d);
+        let id = d.avvia(AppKind::Scena);
+        calma(&mut d);
+        (0..k).for_each(|_| _ = d.key(Key::Right, via));
+        d.key(Key::Enter, via);
+        calma(&mut d);
+        assert_ne!(app::<Scena>(&mut d, id).tinta, 0xDE7B63);
+        d.type_text("Prova");
+        d.close(id);
+        calma(&mut d);
+    }
+    assert!(["Progetto.pptx", "Lezione.pptx", "Racconto.pptx"].iter().all(|n| d.fs.lookup(d.fs.docs, n).is_some()));
 }
 
 /// Bibbia, «Scelta del colore»: la stessa in Carta, sulla lavagna e in Scena.

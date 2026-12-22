@@ -204,12 +204,16 @@ struct Sched {
 static ENTRY: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
 /// App chiuse (bit) di cui l'organizzatore deve ancora dimenticare i thread fermi.
 static CLOSED: AtomicU32 = AtomicU32::new(0);
+/// App (bit) che hanno di nuovo qualcosa da fare.
+static WAKE: AtomicU32 = AtomicU32::new(0);
+/// Ultimo posto del primo thread di ogni app: processore << 16 | core, più uno (0 = mai partito).
+static PLACE: [AtomicU32; MAX_APPS] = [const { AtomicU32::new(0) }; MAX_APPS];
 /// Millisecondo dell'ultimo passo.
 static BEAT: AtomicU64 = AtomicU64::new(0);
 
 fn thread_job(arg: usize) -> usize {
     let (app, t) = (arg >> 8, arg & 0xFF);
-    crate::user::run_slice(app as u8, t, ENTRY[app].load(Ordering::Relaxed)) as usize
+    crate::user::run_turn(app as u8, t, ENTRY[app].load(Ordering::Relaxed)) as usize
 }
 
 struct Cpus<'a>(&'a mut Option<usize>);
@@ -237,7 +241,11 @@ impl Hw for Cpus<'_> {
     }
     fn ended(&mut self, cpu: usize) -> Option<End> {
         let v = if cpu == 0 { self.0.take() } else { crate::smp::POOL.take(cpu) }? as u64;
-        Some(if v == crate::user::PREEMPTED { End::Paused } else { End::Done(v) })
+        Some(match v {
+            crate::user::PREEMPTED => End::Paused,
+            crate::user::WAITING => End::Idle,
+            _ => End::Done(v),
+        })
     }
 }
 
@@ -256,7 +264,17 @@ impl Sched {
 
     fn step(&mut self) -> bool {
         self.forget_closed();
-        self.org.step(&mut self.fed, &mut self.links, &mut self.apps, &mut Cpus(&mut self.zero), now_ms(), &mut crate::user::cpu_threads)
+        let mask = WAKE.swap(0, Ordering::AcqRel);
+        for app in (0..MAX_APPS as u8).filter(|a| mask & 1 << a != 0) {
+            self.org.wake(app, now_ms());
+        }
+        let any = self.org.step(&mut self.fed, &mut self.links, &mut self.apps, &mut Cpus(&mut self.zero), now_ms(), &mut crate::user::cpu_threads);
+        for app in 0..MAX_APPS as u8 {
+            if let (Some(_), Some((p, c))) = (self.org.cpu(app, 0), self.apps.place_of(&self.fed, app, 0)) {
+                PLACE[app as usize].store(((p as u32) << 16 | c as u32) + 1, Ordering::Relaxed);
+            }
+        }
+        any
     }
 }
 
@@ -268,6 +286,7 @@ pub fn launch(app: u8, n: usize, entry: u64) -> bool {
         let _ = s.org.collect(app); // esiti vecchi mai letti
         s.org.launch(app, n, now_ms()) && {
             ENTRY[app as usize].store(entry, Ordering::Relaxed);
+            PLACE[app as usize].store(0, Ordering::Relaxed);
             true
         }
     })
@@ -286,6 +305,47 @@ pub fn organize() {
 /// L'app si è chiusa. Si chiama anche da una trappola su un altro core: niente lock.
 pub fn closed(app: u8) {
     CLOSED.fetch_or(1 << app, Ordering::AcqRel);
+}
+
+/// L'app `app` ha qualcosa da fare (un tasto, una risposta, un fotogramma nuovo): se aspettava, riparte al
+/// prossimo battito. Niente lock.
+pub fn wake(app: u8) {
+    WAKE.fetch_or(1 << app, Ordering::AcqRel);
+}
+
+/// Tutti i thread dell'app sono finiti: vero una volta sola.
+pub fn ended(app: u8) -> bool {
+    with(|s| s.org.collect(app)).flatten().is_some()
+}
+
+/// L'app ha ancora thread (il suo posto non si può riusare).
+pub fn live(app: u8) -> bool {
+    with(|s| s.org.live(app) > 0).unwrap_or(false)
+}
+
+/// Dove ha girato l'ultima volta il primo thread dell'app: (processore, core).
+pub fn place(app: u8) -> Option<(u8, usize)> {
+    PLACE[app as usize].load(Ordering::Relaxed).checked_sub(1).map(|v| ((v >> 16) as u8, (v & 0xFFFF) as usize))
+}
+
+/// Dopo `closed`: aspetta che l'app lasci i core (un tick, 1 ms) e la dimentica. Falso se un core non
+/// risponde. Solo dal core 0.
+pub fn drain(app: u8) -> bool {
+    let t0 = now_ms();
+    loop {
+        let left = with(|s| {
+            s.step();
+            s.org.live(app)
+        });
+        if left.unwrap_or(0) == 0 {
+            ended(app);
+            return true;
+        }
+        if now_ms() > t0 + 200 {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Prima della sospensione: ogni thread lascia il suo core e resta fermo, col contesto salvato.
@@ -312,6 +372,26 @@ pub fn resume() {
     with(|s| s.org.pause(false));
 }
 
+/// Processori in funzione.
+pub fn alive() -> u8 {
+    with(|s| s.fed.summary().alive).unwrap_or(0)
+}
+
+/// Per le prove: guasta il microkernel del processore `p`.
+pub fn break_package(p: u8) {
+    with(|s| haiku_cpu::fed::Link::kill(&mut s.links[p as usize]));
+}
+
+/// Nessun thread su un core, e nessun core tenuto da un'app.
+pub fn quiet() -> bool {
+    with(|s| s.org.running() == 0 && s.fed.summary().tasks == 0).unwrap_or(true)
+}
+
+/// Fine delle prove d'avvio: un processore ha di nuovo tutti i suoi tentativi di ripartenza.
+pub fn fresh() {
+    with(|s| s.org.fresh());
+}
+
 struct FlowApp(u8);
 
 impl haiku_cpu::boot::Flow for FlowApp {
@@ -328,10 +408,10 @@ impl haiku_cpu::boot::Flow for FlowApp {
         with(|s| (s.org.cpu(self.0, t), s.apps.place_of(&s.fed, self.0, t))).unwrap_or_default()
     }
     fn alive(&self) -> u8 {
-        with(|s| s.fed.summary().alive).unwrap_or(0)
+        alive()
     }
     fn kill(&mut self, pkg: u8) {
-        with(|s| haiku_cpu::fed::Link::kill(&mut s.links[pkg as usize]));
+        break_package(pkg);
     }
     fn stats(&self) -> haiku_cpu::run::Stats {
         with(|s| s.org.stats).unwrap_or_default()

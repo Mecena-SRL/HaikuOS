@@ -531,7 +531,11 @@ impl Iso {
         self.ospite.as_ref().map_or_else(|| PROGS[self.prog as usize], |o| o.info)
     }
     fn send(&self, k: u32) {
-        self.coda.borrow_mut().push(k);
+        let mut q = self.coda.borrow_mut();
+        // Subito, se nessuno aspetta prima: l'app lo legge su un altro core e il prossimo fotogramma è già nuovo.
+        if !(self.alive && q.is_empty() && hooks().is_some_and(|h| (h.key)(self.prog, k))) {
+            q.push(k);
+        }
     }
 }
 
@@ -1499,11 +1503,14 @@ impl Decl {
     /// Gli strumenti accanto alla scelta `r` di un cuore: voci del suo ☰ per numero (0 = un filo), col segno.
     pub fn accanto(&self, at: (i32, i32), area: Rect, r: Option<[i32; 4]>, voci: &[(u16, Option<Sym>)]) -> Option<Scelti> {
         let [x, y, w, h] = r?;
-        let voce = |&(id, sym): &(u16, Option<Sym>)| {
-            let m = self.menus.iter().flat_map(|m| &m.1).find(|m| m.id == id + APP_IDS && id > 0);
-            m.map_or_else(MenuItem::sep, |m| MenuItem { sym, ..m.clone() })
-        };
-        Some(Scelti::accanto(area, Rect::new(at.0 + x, at.1 + y, w, h), voci.iter().map(voce).collect()))
+        // Mai sopra la riga degli strumenti, che può essere salita nell'intestazione.
+        let area = area.split_top(self.riga.map_or(0, |v| v[4])).1;
+        Some(Scelti::accanto(area, Rect::new(at.0 + x, at.1 + y, w, h), voci.iter().map(|v| self.voce(v.0, v.1)).collect()))
+    }
+    /// La voce `id` del ☰, col segno `sym`; 0 è uno stacco.
+    pub fn voce(&self, id: u16, sym: Option<Sym>) -> MenuItem {
+        let m = self.menus.iter().flat_map(|m| &m.1).find(|m| m.id == id + APP_IDS && id > 0);
+        m.map_or_else(MenuItem::sep, |m| MenuItem { sym, ..m.clone() })
     }
     /// Dopo un tasto o una voce: se l'app ha dato o tolto i tasti alla casella (il fuoco di
     /// `prima` è cambiato), lo dice al sistema.

@@ -49,6 +49,8 @@ pub struct Queue {
     char: u32,
     /// Il programma sta già rispondendo a un `SendMessage` di un altro thread.
     extra: isize,
+    /// Il gancio che si sta chiamando (`hook.rs`).
+    pub hook: (usize, i32),
 }
 
 /// Misura dello schermo, com'è adesso.
@@ -62,7 +64,7 @@ fn queue(s: &mut State, tid: u32) -> &mut Queue {
     let i = s.queues.iter().position(|q| q.tid == tid).unwrap_or_else(|| {
         // SAFETY: evento senza nome.
         let wake = unsafe { CreateEventW(0, 0, 0, 0) };
-        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), char: 0, extra: 0 });
+        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), char: 0, extra: 0, hook: (0, 0) });
         s.queues.len() - 1
     });
     &mut s.queues[i]
@@ -405,7 +407,10 @@ fn inside(s: &State, h: Hwnd, mut k: Hwnd) -> bool {
 pub unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
     loop {
         match next(h, lo, hi, true) {
-            Ok(m) => {
+            Ok(mut m) => {
+                if !hook::taken(&mut m) {
+                    continue;
+                }
                 *out = m;
                 return (m.msg != 0x12) as i32;
             }
@@ -448,7 +453,15 @@ pub unsafe fn dispatch(m: *const Msg, wide: bool) -> isize {
 w! {
     fn GetMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 { get(m, h, lo, hi) }
     fn GetMessageA(m: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 { get(m, h, lo, hi) }
-    fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 { next(h, lo, hi, how & 1 != 0).map_or(0, |x| { *m = x; 1 }) }
+    fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 {
+        while let Ok(mut x) = next(h, lo, hi, how & 1 != 0) {
+            if how & 1 == 0 || hook::taken(&mut x) {
+                *m = x;
+                return 1;
+            }
+        }
+        0
+    }
     fn PeekMessageA(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 { PeekMessageW(m, h, lo, hi, how) }
     fn DispatchMessageW(m: *const Msg) -> isize { dispatch(m, true) }
     fn DispatchMessageA(m: *const Msg) -> isize { dispatch(m, true) }

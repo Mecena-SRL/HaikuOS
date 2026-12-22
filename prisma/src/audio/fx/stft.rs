@@ -30,6 +30,11 @@ impl Stft {
         }
     }
 
+    /// Un posto vuoto, senza memoria, per prestare quello vero.
+    pub fn empty() -> Stft {
+        Stft { n: 0, win: Vec::new(), tw: Vec::new(), inp: Vec::new(), out: Vec::new(), z: Vec::new(), i: 0 }
+    }
+
     pub fn len(&self) -> usize {
         self.n
     }
@@ -42,7 +47,7 @@ impl Stft {
             self.inp[self.i] = (*l, *r);
             (*l, *r) = core::mem::take(&mut self.out[self.i]);
             self.i = (self.i + 1) % n;
-            if self.i % (n / 4) == 0 {
+            if self.i.is_multiple_of(n / 4) {
                 for (k, (z, w)) in self.z.iter_mut().zip(&self.win).enumerate() {
                     let x = self.inp[(self.i + k) % n];
                     *z = (x.0 * w, x.1 * w);

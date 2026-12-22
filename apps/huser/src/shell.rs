@@ -14,6 +14,7 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     fn ILCreateFromPathW(p: *const u16) -> *mut u8;
+    fn SHGetPathFromIDListW(p: *const u16, o: *mut u16) -> i32;
 }
 
 const NO_INTERFACE: i32 = 0x8000_4002u32 as i32;
@@ -241,6 +242,35 @@ w! {
         release(o);
         r
     }
+    fn SHParseDisplayName(p: *const u16, _b: usize, o: *mut *mut u8, _in: u32, out: *mut u32) -> i32 { *o = ILCreateFromPathW(p); if !out.is_null() { *out = 0; } if (*o).is_null() { FAIL } else { 0 } }
+    fn SHCreateShellItem(_up: usize, _f: usize, p: *const u16, out: *mut This) -> i32 {
+        let mut b = [0u16; 260];
+        if SHGetPathFromIDListW(p, b.as_mut_ptr()) == 0 { *out = core::ptr::null_mut(); return FAIL; }
+        *out = new(What::Item(units(b.as_ptr()).to_vec()));
+        0
+    }
+    fn SHGetPropertyStoreFromParsingName(_p: usize, _b: usize, _f: u32, _i: usize, o: *mut usize) -> i32 { *o = 0; FAIL }
+    fn PathIsContentTypeW(_p: usize, _t: usize) -> i32 { 0 }
+    /// Un percorso accorciato in mezzo finché sta in `w` punti.
+    fn PathCompactPathW(d: usize, p: *mut u16, w: u32) -> i32 {
+        let own = if d == 0 { dc::CreateCompatibleDC(0) } else { d };
+        let all = units(p).to_vec();
+        let fits = |t: &[u16]| { let mut z = (0, 0); text::GetTextExtentPoint32W(own, t.as_ptr(), t.len() as i32, &mut z); z.0 <= w as i32 };
+        let cut = all.iter().rposition(|&c| c == 0x5C).unwrap_or(all.len());
+        let mut t = all.clone();
+        for n in (0..=cut).rev() { if fits(&t) { break; } t = all[..n].iter().copied().chain([0x2E; 3]).chain(all[cut..].iter().copied()).collect(); }
+        copy(&t, p, all.len().max(t.len().min(259)) + 1);
+        if d == 0 { dc::DeleteDC(own); }
+        1
+    }
+    // Chi legge lo schermo ad alta voce (`oleacc`) lo fa la scrivania.
+    fn CreateStdAccessibleObject(_h: Hwnd, _k: i32, _i: usize, o: *mut usize) -> i32 { *o = 0; FAIL }
+    fn AccessibleObjectFromWindow(_h: Hwnd, _k: u32, _i: usize, o: *mut usize) -> i32 { *o = 0; FAIL }
+    fn LresultFromObject(_i: usize, _w: usize, _o: usize) -> isize { 0 }
+    // Programmi che si parlano con DDE: non ce ne sono.
+    fn ReuseDDElParam(l: isize, _a: u32, _b: u32, _x: usize, _y: usize) -> isize { l }
+    fn UnpackDDElParam(_m: u32, _l: isize, a: *mut usize, b: *mut usize) -> i32 { for p in [a, b] { if !p.is_null() { *p = 0; } } 0 }
+    fn FreeDDElParam(_m: u32, _l: isize) -> i32 { 1 }
     /// `STGMEDIUM`: che cos'è, il posto, e chi lo lascia al suo posto.
     fn ReleaseStgMedium(m: *mut usize) {
         let (kind, p, who) = (*m as u32, *m.add(1), *m.add(2));

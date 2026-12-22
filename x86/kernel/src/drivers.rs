@@ -174,14 +174,12 @@ pub fn boot() -> Boot {
     }
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
-    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: sui controller che nessuno ha preso.
-    crate::ar9271::init();
-    crate::btusb::init();
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
+    crate::usbhid::radios(true);
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
-    crate::usbhid::adopt();
     if up > 0 && cfg!(feature = "hotspot") {
         crate::hotspot::start();
     }
