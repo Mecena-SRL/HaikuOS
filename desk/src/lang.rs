@@ -815,6 +815,7 @@ const EN: &[(&str, &str)] = &[
     ("Maiusc F5", "Shift F5"),
     ("Maiusc F6", "Shift F6"),
     ("Maiusc Stamp", "Shift PrtSc"),
+    ("Manca l'accento", "Missing accent"),
     ("Manca uno spazio", "Missing space"),
     ("Mano", "Hand"),
     ("Mano e scorciatoie", "Hand and shortcuts"),

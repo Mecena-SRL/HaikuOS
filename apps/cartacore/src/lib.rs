@@ -88,6 +88,8 @@ pub struct Carta {
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
     dx: i32,
+    /// Da qui i comandi della riga: nell'intestazione si ridisegna solo lei, non il testo che le scorre sotto.
+    pub strumenti: usize,
     scroll: i32,
     want: Option<i32>,
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
@@ -128,7 +130,7 @@ impl Carta {
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4] }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4] }
     }
 
     /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.

@@ -813,7 +813,29 @@ fn pulizia_toglie_lo_sporco_e_non_la_voce() {
     let y = run(&mut f, &x);
     let (before, after) = (error_db(&x, &v, 0), error_db(&y, &v, d));
     println!("colpetti: errore da {before:.1} a {after:.1} dB");
-    assert!(after < before - 10.0);
+    assert!(after < before - 20.0);
+    // In qualunque punto dell'onda cada, anche appena prima di un colpo di voce, e senza toccare l'inizio di una parola.
+    let short = |x: &[f32]| {
+        let mut f = only(&[("colpetti", 60.0)]);
+        let d = f.delay();
+        (run(&mut f, x), d)
+    };
+    let worst = |y: &[f32], d: usize| (d..y.len()).map(|i| (y[i] - v[i - d]).abs()).fold(0f32, f32::max);
+    let (y, d) = short(&v[..18_000]);
+    let own = worst(&y, d);
+    let all: Vec<f32> = (0..350)
+        .step_by(5)
+        .map(|off| {
+            let mut x = v[..18_000].to_vec();
+            (0..5).for_each(|i| x[13_000 + off + i] += [0.4, -0.5, 0.3, 0.2, -0.1][i]);
+            let (y, d) = short(&x);
+            worst(&y, d)
+        })
+        .collect();
+    let bad = all.iter().filter(|e| **e > 0.05).count();
+    println!("colpetti in {} posti: {bad} riparati male, il peggiore {:.3}; voce sola {own:.3}", all.len(), all.iter().fold(0f32, |a, b| a.max(*b)));
+    // Restano solo quelli caduti proprio sopra il colpo di voce, che nessun vicino può raccontare.
+    assert!(own < 0.01 && bad <= 2);
     // Vento: raffiche basse giù, voce intatta quando non soffia.
     let wind: Vec<f32> = run(&mut fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 4.0), ("0.dove", 60.0), ("0.pende", 1.0)]), &noise(1.0, n, 9));
     let x = add(&v, &wind);

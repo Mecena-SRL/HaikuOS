@@ -173,7 +173,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 - Il disco USB si legge una volta all'avvio (settore 0), poi si spegne. Non è ancora un disco a blocchi del sistema (`blkdev`).
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Un tasto premuto mentre si configura il dispositivo successivo può fermare la tastiera. Il limite c'era già prima; il piano aggiunge qualche richiesta in più. **Da verificare** su hardware.
-- Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB si cercano solo sulle porte del controller.
+- Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
 - CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).

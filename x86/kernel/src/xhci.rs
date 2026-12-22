@@ -1,6 +1,6 @@
 //! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
-//! dispositivo. Polling senza interrupt. Lo usa `usbhid.rs` (tastiere, mouse, webcam, audio, rete),
-//! poi Wi-Fi e Bluetooth: un controller ha un solo padrone, gli altri lo saltano (`claim`).
+//! dispositivo. Polling senza interrupt. I controller li tiene tutti `usbhid.rs`; chi muove dati per conto
+//! suo (audio, rete, Wi-Fi, Bluetooth) ha il proprio anello di eventi (`Hc::lane`).
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
@@ -226,7 +226,7 @@ impl Dev {
 }
 
 /// Basi dei controller già presi (0 = libero).
-static CLAIMED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static CLAIMED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 pub struct Hc {
     base: u64,
@@ -290,26 +290,6 @@ impl Hc {
                 return;
             }
         }
-    }
-
-    /// Primo dispositivo che `attach` accetta, porta per porta su ogni controller libero. Chi lo
-    /// rifiuta rende il controller; il controller del dispositivo trovato resta suo.
-    pub fn find<T>(mut attach: impl FnMut(Hc, usize) -> Result<T, Hc>) -> Option<T> {
-        let mut found = None;
-        Hc::each(|base| {
-            let Some(mut hc) = Hc::init(base) else { return false };
-            for p in 1..=hc.ports {
-                match attach(hc, p) {
-                    Ok(t) => {
-                        found = Some(t);
-                        return true;
-                    }
-                    Err(h) => hc = h,
-                }
-            }
-            false
-        });
-        found
     }
 
     /// Prende il controller a `base`: lo toglie al firmware, lo reimposta e lo avvia.

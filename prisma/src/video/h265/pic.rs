@@ -36,24 +36,16 @@ pub struct Pic {
     pub u: Vec<u8>,
     pub v: Vec<u8>,
     pub poc: i32,
-    pub mvf: Vec<MvField>,
-    /// Larghezza in blocchi 4×4.
-    pub w4: usize,
+    /// Il moto, per riga di CTB di lato 2^`sh`; vuoto se l'immagine è inventata.
+    pub mo: Vec<Vec<MvField>>,
+    pub sh: u32,
 }
 
 impl Pic {
-    pub fn new(w: usize, h: usize, poc: i32, gray: bool) -> Pic {
-        let fill = if gray { 128 } else { 0 };
-        Pic {
-            w,
-            h,
-            y: alloc::vec![fill; w * h],
-            u: alloc::vec![128; (w / 2) * (h / 2)],
-            v: alloc::vec![128; (w / 2) * (h / 2)],
-            poc,
-            mvf: alloc::vec![MvField::default(); (w / 4) * (h / 4)],
-            w4: w / 4,
-        }
+    /// Grigia e senza moto.
+    pub fn new(w: usize, h: usize, poc: i32) -> Pic {
+        let c = (w / 2) * (h / 2);
+        Pic { w, h, y: alloc::vec![128; w * h], u: alloc::vec![128; c], v: alloc::vec![128; c], poc, mo: Vec::new(), sh: 0 }
     }
 
     pub fn plane(&self, c: usize) -> (&[u8], usize, usize) {
@@ -62,5 +54,10 @@ impl Pic {
             1 => (&self.u, self.w / 2, self.h / 2),
             _ => (&self.v, self.w / 2, self.h / 2),
         }
+    }
+
+    /// Il moto del blocco che contiene il pixel (x, y).
+    pub fn motion(&self, x: usize, y: usize) -> Option<&MvField> {
+        self.mo.get(y >> self.sh)?.get(((y & ((1 << self.sh) - 1)) >> 2) * (self.w / 4) + (x >> 2))
     }
 }

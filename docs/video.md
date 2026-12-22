@@ -23,7 +23,7 @@ Regole per chi ci lavora:
 - **Stessi bit di libvpx**, su ogni processore. Un ciclo più veloce che cambia un pixel è un errore: le prove lo vedono.
 - Il filmato arriva da internet: niente `unwrap` sui dati, ogni scrittura passa da `Planes::area` (controllata), mai oltre `max` pixel.
 - Chi mostra un filmato chiede a `Shot::part` solo la parte e la misura visibili, e non tiene copie a grandezza piena.
-- Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi VP9 ne usa 6,6, AV1 6 e H.264 5).
+- Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi VP9 ne usa 6,6, AV1 6, H.264 5 e H.265 4).
 - Un formato nuovo è una variante di `Codec` e `Decoder` con le sue clip in `testdata/`, oppure un `VideoDecoder` in `prisma::codec`; la decodifica fatta dalla scheda video starà dietro
   lo stesso `Decoder` (`Work::VIDEO` in `hgpu::hal`, ancora da scrivere).
 
@@ -49,7 +49,8 @@ Nel kernel in QEMU **senza accelerazione** (tutto emulato, 4 processori, solo SS
 | VP9 1080 righe | non si apre in 30 secondi | circa 225 ms (4-5 al secondo) |
 
 Gli altri formati, stessa prova (4 processori emulati, letti dal contatore dentro il filmato): H.264, H.265 e AV1 a 360 righe scorrono a 24
-al secondo; a 720 righe H.264 ne fa circa 23 e AV1 circa 10; a 1080 righe H.264 circa 11 e AV1 circa 6.
+al secondo; a 720 righe H.265 resta a 24, H.264 ne fa circa 23 e AV1 circa 10; a 1080 righe H.265 circa 14,
+H.264 circa 11 e AV1 circa 6. Per misurare servono scatti fitti: chi resta indietro salta al fotogramma chiave, e due scatti soli contano il salto.
 
 Su un computer vero, con questi numeri, 1080 righe dovrebbero bastare anche a un processore solo: **non ancora provato**.
 In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
@@ -69,9 +70,11 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
 
 ## Cosa manca
 
-- AV1, H.264 e H.265 si decodificano (in `prisma`), ma senza i vettori di `hvideo`; H.265 su un processore solo.
-  H.264 legge i simboli su un processore, che consegna ogni riga appena pronta (`Hand`), mentre gli altri ricostruiscono e filtrano dietro di
-  lui: a 1080 righe con 4 processori da 45 a 90 fotogrammi al secondo secondo il peso del filmato, 2,6-4 volte più di prima.
+- AV1, H.264 e H.265 si decodificano (in `prisma`), ma senza i vettori di `hvideo`.
+  H.264 e H.265 leggono i simboli su un processore, che consegna ogni riga appena pronta (`Hand`), mentre gli altri ricostruiscono e filtrano dietro di
+  lui: a 1080 righe con 4 processori, secondo il peso del filmato, H.264 fa da 45 a 90 fotogrammi al secondo e H.265 da 57 a 135.
+  Le tile di H.265 sono provate con filmati fatti da un generatore nostro: ffmpeg 6.1 sbaglia qualche pixel del SAO accanto ai blocchi PCM,
+  e lì il confronto è con le formule della norma.
   AV1 divide fra i processori i tile e i filtri finali: con 4 processori va 2 volte più veloce se il filmato ha più tile, 1,3 se ne ha uno solo.
   Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. H.264 e H.265 hanno brevetti: si è scelto di
   tenerli attivi (22/12/2026, PR #999); per toglierli basta levare la loro riga da `prisma::codec`.

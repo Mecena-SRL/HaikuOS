@@ -49,6 +49,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 
 - **Schermo.** Resta quello acceso dal firmware, alla sua misura: la scheda ci copia dentro il rettangolo cambiato. Prima di fidarsi, il kernel manda un'immagine quasi nera e guarda dalla CPU se è arrivata; se no resta la copia di sempre.
 - **Un programma che non finisce** entro 5 secondi fa ripartire la scheda: gli altri lavori si rifanno e l'errore si dice una volta. Dopo tre volte di fila il driver si spegne e resta lo schermo di sempre.
+- **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 - **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
 
@@ -66,6 +67,7 @@ QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 12 m
 
 - Dieci prove: le nove uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
 - Guasti messi apposta nel driver, uno per volta: restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
+- Un errore vero, trovato il 22/12/2026 provando la scheda NVIDIA finta e corretto: se un programma fermo da 5 secondi finiva proprio mentre lo si buttava via, il driver poteva credere finiti anche gli invii dopo, e lasciar riusare la loro memoria troppo presto. Ora la scheda finta lo fa sempre.
 - `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.
 
 Questo dice che il driver fa ciò che fanno Linux e Mesa, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
