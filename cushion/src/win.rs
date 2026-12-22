@@ -689,7 +689,6 @@ impl Session {
             }
             "ExitProcess" | "TerminateProcess" | "FatalExit" => {
                 let c = if name == "TerminateProcess" { a[1] } else { a[0] };
-                let _ = self.flush(w, t, 0, u64::MAX, false);
                 self.p(t)?.done.set(1 << 32 | c & 0xFFFF_FFFF);
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
@@ -897,16 +896,12 @@ impl Session {
                     or!(self.m(t)?.discard(a[0], a[1]), 0);
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
-                    let _ = self.flush(w, t, a[0], a[0] + n, true);
                     or!(self.m(t)?.unmap(a[0], n), 0);
                 }
                 1
             }
             "FlushViewOfFile" => {
-                let n = if a[1] == 0 { win.areas.range(..=a[0]).next_back().map_or(0, |x| (x.0 + x.1).saturating_sub(a[0])) } else { a[1] };
-                if self.flush(w, t, a[0], a[0].saturating_add(n), false).is_err() {
-                    fail!(5, 0);
-                }
+                let _ = self.flush(w, t, a[0]);
                 1
             }
             "VirtualProtect" => {
@@ -964,7 +959,7 @@ impl Session {
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
                 let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
                 let n = or!(mem::up(len).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                // Una vista in cui si scrive torna nel file (`flush`); se è una copia (1) no.
+                // Una vista in cui si scrive è il file (`Session::maps`); se è una copia (1) no.
                 let (into, copy) = (a[1] & 2 != 0, a[1] & 7 == 1);
                 if into && self.open_of(t, fd(a[0]))?.borrow().flags & 3 != 2 {
                     fail!(5, 0);
@@ -972,13 +967,13 @@ impl Session {
                 let p = self.procs.get_mut(&pid).ok_or(ESRCH)?;
                 let at = or!(p.mem.free(n, p.mem.top), 0);
                 or!(p.mem.map(at, n, if into || copy { R | W } else { R }), 0);
-                if into || copy {
-                    Self::map_file(&mut self.cache, w, &mut p.mem, at, n, i, off)?;
+                if copy {
+                    Self::map_file(&mut self.cache, &self.maps, w, &mut p.mem, at, n, i, off)?;
                 } else {
                     p.mem.back(at, i, off);
                 }
                 if into {
-                    p.shared.push([at, at + n, i, off]);
+                    p.mem.share(at, self.maps.entry(i).or_default().clone(), off);
                 }
                 win.areas.insert(at, n);
                 at

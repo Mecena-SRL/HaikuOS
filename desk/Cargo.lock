@@ -550,6 +550,9 @@ dependencies = [
 name = "haiku-scarta"
 version = "0.1.0"
 dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "sha2 0.10.9",
  "web",
 ]
 

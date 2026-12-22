@@ -15,7 +15,7 @@ for m in pc q35; do
   rm -f build/s3.log build/s3.sock build/s3-w.sock
   python3 scripts/usb-radio-finta.py build/s3-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw >build/s3-wifi.log 2>&1 & w=$!
   for _ in $(seq 50); do [ -S build/s3-w.sock ] && break; sleep 0.1; done
-  timeout 120 qemu-system-x86_64 -M $m -smp 2 -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
+  timeout 120 qemu-system-x86_64 -M $m -smp 4 -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
     -drive file=build/haikuos.img,format=raw,index=0,media=disk -serial file:build/s3.log \
     -audiodev none,id=a,timer-period=1000 -device ich9-intel-hda -device hda-micro,audiodev=a -device AC97,audiodev=a \
     -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-audio,audiodev=a,bus=x.0,port=1.1 \
@@ -50,7 +50,7 @@ except Exception: pass
 os._exit(0)
 PY
   wait $q; rc=$?; kill $w 2>/dev/null
-  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "vuoti"
+  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[ok] audio dal vivo dopo S3" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 5 ] && [ "$(grep -acF "[ok] rete USB 0525:a4a2" build/s3.log)" = 2 ] && [ "$(grep -c "firmware intero" build/s3-wifi.log)" = 2 ] && grep -qaF "si dorme durante una scansione" build/s3.log && grep -q "firmware riavviato" build/s3-wifi.log && [ "$(grep -ac "radio calibrata" build/s3.log)" = 2 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "vuoti"
   then echo "OK    sospensione S3 ($m)"; else echo "FALLITO sospensione S3 ($m, uscita $rc)"; tail -5 build/s3.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale

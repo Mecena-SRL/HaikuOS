@@ -27,3 +27,6 @@ SECTIONS
 
     /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) }
 }
+
+/* Oltre non c'e' W^X (NPT in paging.rs), e nella ISO c'e' il loader. */
+ASSERT(__stack_top <= 0x2C00000, "il kernel in memoria supera i 44 MB")

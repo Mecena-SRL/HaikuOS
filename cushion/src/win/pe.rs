@@ -146,7 +146,7 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
 /// Vero se un programma può contare su `dll` (minuscolo): c'è già, o al suo posto ce n'è una nostra. O può partire anche senza
 /// (il 3D e i filmati della scheda video): se la chiede da sé gli si dice che non c'è, e fa a meno.
 pub fn known_dll(dll: &str) -> bool {
-    ours(dll).is_some() || is_system(dll) || matches!(dll, "d3d9.dll" | "d3d11.dll" | "dxgi.dll" | "dxva2.dll" | "evr.dll" | "mf.dll" | "mfplat.dll" | "mfreadwrite.dll")
+    is_crt(dll) || is_gui(dll) || is_system(dll) || matches!(dll, "d3d9.dll" | "d3d11.dll" | "dxgi.dll" | "dxva2.dll" | "evr.dll" | "mf.dll" | "mfplat.dll" | "mfreadwrite.dll")
 }
 
 /// `C:\X\Foo` → `foo.dll`.
@@ -279,7 +279,7 @@ impl Win {
             for o in (0..n).step_by(CHUNK as usize) {
                 mem.write(base + va + o, &src.read(w, off + o, (n - o).min(CHUNK))?)?;
             }
-            segs.push((va, vlen, Mem::prot((c >> 29 & 1) * X as u64 | R as u64 | (c >> 31) * W as u64)?));
+            segs.push((va, vlen, ((c >> 29 & 1) * X as u64 | R as u64 | (c >> 31) * W as u64) as u8));
         }
         // Spostata da dov'era pensata: si correggono gli indirizzi scritti dentro.
         let (mut at, end) = (relocs.0, relocs.0 + relocs.1);

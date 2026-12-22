@@ -157,6 +157,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
     d.set_wall_gen(Some(crate::gpus::wallpaper));
+    d.set_pittore(crate::pittore::scegli());
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
@@ -382,13 +383,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         if dirty || moved {
             let t0 = timer::now_us();
-            let r = match fo {
+            let zone = match fo {
                 Some(f) => d.frame(f.back_px(), f.w as usize),
                 None => d.frame(&mut px, w as usize),
             };
             let t1 = timer::now_us();
             match (fo, d.celle()) {
-                (Some(f), _) => f.flush_rect(r.x, r.y, r.w, r.h),
+                (Some(f), _) => zone.iter().for_each(|r| f.flush_rect(r.x, r.y, r.w, r.h)),
                 (None, Some(g)) => {
                     console::serial(&g.ansi(sent_grid.as_ref()));
                     sent_grid = Some(g.clone());
@@ -426,7 +427,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec(((timer::now_us() - t0) / 1000) as u32);
                 console::puts(" ms, flush ");
                 console::put_dec(sent as u32);
-                console::puts(" us\n");
+                console::puts(" us");
+                if let n @ 1.. = crate::pittore::fatti() {
+                    console::puts(", dalla scheda ");
+                    console::put_dec(n);
+                }
+                console::puts("\n");
             }
         }
     }
@@ -825,8 +831,7 @@ fn tour(f: &Fb, d: &mut Desk) {
             settle(d, 600);
             let t0 = timer::now_us();
             d.invalidate();
-            let r = d.frame(f.back_px(), f.w as usize);
-            f.flush_rect(r.x, r.y, r.w, r.h);
+            d.frame(f.back_px(), f.w as usize).iter().for_each(|r| f.flush_rect(r.x, r.y, r.w, r.h));
             let ms = (timer::now_us() - t0) / 1000;
             total += ms;
             console::puts("[giro] ");

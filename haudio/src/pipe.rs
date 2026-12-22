@@ -90,15 +90,27 @@ impl Pipe {
 
     /// Toglie fino a `b.len()` byte; ritorna quanti.
     pub fn read(&self, b: &mut [u8]) -> usize {
-        let (n, rd) = (b.len().min(self.len()), self.head().rd.load(Relaxed));
-        let (p, k) = self.spot(rd, n);
+        let n = self.peek(0, b);
+        self.skip(n);
+        n
+    }
+
+    /// Legge senza togliere, da `at` byte dopo il primo; ritorna quanti.
+    pub fn peek(&self, at: usize, b: &mut [u8]) -> usize {
+        let n = b.len().min(self.len().saturating_sub(at));
+        let (p, k) = self.spot(self.head().rd.load(Relaxed).wrapping_add(at as u32), n);
         // SAFETY: `n` byte pronti, del solo lettore finché non alza `rd`.
         unsafe {
             b.as_mut_ptr().copy_from_nonoverlapping(p, k);
             b.as_mut_ptr().add(k).copy_from_nonoverlapping(self.data, n - k);
         }
-        self.head().rd.store(rd.wrapping_add(n as u32), Release);
         n
+    }
+
+    /// Toglie `n` byte, se ci sono.
+    pub fn skip(&self, n: usize) {
+        let rd = self.head().rd.load(Relaxed);
+        self.head().rd.store(rd.wrapping_add(n.min(self.len()) as u32), Release);
     }
 
     /// Chi legge butta tutto ciò che c'è.

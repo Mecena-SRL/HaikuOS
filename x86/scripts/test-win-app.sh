@@ -12,7 +12,7 @@ con=(); [ -n "${CON:-}" ] && con+=(-fw_cfg "name=opt/prova/scaricati/$(basename 
 [ -n "${SUONO:-}" ] && con+=(-audiodev "wav,id=snd,path=$(realpath -m "$SUONO"),timer-period=1000" -device ich9-intel-hda -device hda-output,audiodev=snd)
 cd "$(dirname "$0")/.."
 . scripts/win-img.sh
-log=build/win-app.log; rm -f $log build/win-app*.ppm build/win-app*.png build/win-app-disco.img build/win-app.sock; truncate -s 64M build/win-app-disco.img
+log=build/win-app.log; rm -f $log build/win-app*.ppm build/win-app*.png build/win-app-disco.img build/win-app.sock; truncate -s 512M build/win-app-disco.img
 timeout 400 qemu-system-x86_64 -snapshot -drive file=build/win.img,format=raw,if=ide,index=0,media=disk \
   -drive file=build/win-app-disco.img,format=raw,if=ide,index=1,media=disk -m "${RAM:-1024}M" -display none -no-reboot \
   -fw_cfg "name=opt/prova/scaricati/prova.${exe##*.},file=$exe" -serial file:$log -qmp unix:build/win-app.sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
