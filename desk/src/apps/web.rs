@@ -780,7 +780,7 @@ impl Web {
                 let n = cx.fs.node(f);
                 let data = match &n.kind {
                     Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
-                    Kind::Office(_) => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
+                    Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
                 let name = n.name.clone();

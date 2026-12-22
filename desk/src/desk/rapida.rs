@@ -14,6 +14,12 @@ pub(super) struct Rapida {
     pieno: bool,
 }
 
+impl Rapida {
+    pub(super) fn suona(&mut self) -> &mut Media {
+        &mut self.m
+    }
+}
+
 /// I tre modi in cui il player entra nel foglio.
 fn misura(k: &Kind, r: &Rect) -> Option<Misura> {
     match k {
