@@ -267,7 +267,7 @@ impl App for FontsView {
             }
         }
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::notice(p, r, tr("Nome copiato"), &th);
+            ui::biglietto(p, r, tr("Nome copiato"), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {

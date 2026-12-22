@@ -402,6 +402,30 @@ fn main() {
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
     }
+    if want("annulla") {
+        // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
+        let mut d = new(10);
+        d.open(AppKind::Files, Some(d.fs.desktop));
+        let id = d.open(AppKind::Clock, None);
+        d.settle();
+        d.close(id);
+        d.tick(d.now + 1000);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_foglio");
+        // Il cartellino a capsula sotto il primo verbo del titolo.
+        let id = d.window_ids()[0];
+        if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 != "glifo") {
+            d.pointer(r.cx(), r.cy());
+            d.tick(d.now + 700);
+            shot(&mut d, &dir, "annulla_cartellino");
+        }
+        d.tick(d.now + 9000);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_file");
+    }
     if want("protetta") {
         // Barra di sistema protetta: a tutto schermo la scritta per uscire, poi la password che
         // pende dalla barra; sulla scrivania l'intestazione vera accende la sua linguetta

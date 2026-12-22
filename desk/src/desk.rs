@@ -492,6 +492,8 @@ pub struct Desk {
     toasts: Vec<(Notif, u32)>,
     /// Ultimo foglio chiuso, da riaprire per 8 s («Foglio chiuso · Annulla»).
     closed: Option<(Win, u32)>,
+    /// Il biglietto «Annulla» com'è stato disegnato (vuoto: non c'è).
+    annulla_r: Rect,
     pub menu_items: Vec<MenuItem>,
     menu_at: (i32, i32),
     /// Lista più alta dello schermo (PSP, terminale): quanto è scorsa, in punti.
@@ -788,6 +790,7 @@ impl Desk {
             notifs: Vec::new(),
             toasts: Vec::new(),
             closed: None,
+            annulla_r: Rect::default(),
             menu_items: Vec::new(),
             menu_at: (0, 0),
             menu_top: 0,
@@ -6294,10 +6297,16 @@ impl Desk {
 
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
     fn paint_closed(&mut self, p: &mut Painter) {
-        if let Some((t, _)) = self.avviso.as_ref().filter(|_| !self.pagina()) {
-            self.paint_annulla(p, self.annulla_rect(), t);
-        } else if let Some(r) = self.closed_rect() {
-            self.paint_annulla(p, r, "Foglio chiuso");
+        if self.pagina() {
+            return;
+        }
+        match (&self.avviso, &self.closed) {
+            (Some((t, _)), _) => {
+                let t = t.clone();
+                self.paint_annulla(p, &t)
+            }
+            (_, Some(_)) => self.paint_annulla(p, "Foglio chiuso"),
+            _ => self.annulla_r = Rect::default(),
         }
     }
 

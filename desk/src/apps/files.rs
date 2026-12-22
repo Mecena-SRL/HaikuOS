@@ -1942,14 +1942,12 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::toast(p, main, t, &th);
+            self.toast_r = ui::biglietto(p, main, t, true, &th);
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
             if cx.now_ms.wrapping_sub(*t) < 3000 {
-                let er = Rect::new(main.cx() - 160, main.b() - 44, 320, 32);
-                p.rrect(er, 8, rgba(0xC8553D, 230));
-                p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Regular);
+                ui::biglietto(p, main, e, false, &th);
             }
         }
         // Menu interno (sottocartelle) sopra a tutto, dentro la finestra.

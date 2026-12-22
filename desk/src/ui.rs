@@ -649,25 +649,25 @@ impl TextField {
     }
 }
 
-/// Avviso in basso con «Annulla» (i toast di GNOME), d'inchiostro sulla carta: ritorna il pulsante.
-pub fn toast(p: &mut Painter, main: Rect, t: &str, th: &Theme) -> Rect {
-    let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
-    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
-    p.rrect(tr, tr.h / 2, fade(th.text, 240));
-    p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
-    let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
-    p.rrect(ub, ub.h / 2, fade(th.window, 50));
+/// Il biglietto rovesciato, uno solo per la scrivania e per le app (bibbia, «Avvisi e stato»): capsula
+/// d'inchiostro alta 36 in basso al centro di `area`, larga quanto le parole; con `annulla` il verbo sta in
+/// grassetto nella sua capsula da 28. Ritorna il biglietto: si preme tutto.
+pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme) -> Rect {
+    let (fs, h) = (th.fs, th.fs * 36 / 13);
     // «Annulla» qui è Undo, non Cancel: stessa parola in italiano.
-    p.text_center(ub, th.fs_small, crate::lang::say("Annulla", "Undo"), th.window, Weight::Bold);
-    ub
-}
-
-/// Come `toast` ma senza «Annulla», per ciò che non si disfa («Dettagli copiati»).
-pub fn notice(p: &mut Painter, main: Rect, t: &str, th: &Theme) {
-    let w = (p.text_w(th.fs_small, t) + 40).min(main.w - 20);
-    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
-    p.rrect(tr, tr.h / 2, fade(th.text, 240));
-    p.text_center(tr, th.fs_small, t, th.window, Weight::Regular);
+    let v = crate::lang::say("Annulla", "Undo");
+    let vw = if annulla { p.width_raw(fs, v, crate::text::Face::Ui, Weight::Bold) + h - 8 } else { 0 };
+    let coda = if annulla { vw + 16 } else { h / 2 };
+    let w = (h / 2 + p.text_w(fs, t) + coda).min(area.w - 16);
+    let r = Rect::new(area.cx() - w / 2, area.b() - h - 12, w, h);
+    p.rrect(r, h / 2, th.text);
+    p.text_fit(r.x + h / 2, r.y + (h - fs * 5 / 4) / 2, fs, t, th.window, w - h / 2 - coda, Weight::Regular);
+    if annulla {
+        let vr = Rect::new(r.r() - vw - 4, r.y + 4, vw, h - 8);
+        p.rrect(vr, vr.h / 2, fade(th.window, 51));
+        p.text_center(vr, fs, v, th.window, Weight::Bold);
+    }
+    r
 }
 
 /// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
