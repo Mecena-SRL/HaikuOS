@@ -281,6 +281,10 @@ impl Tree {
         self.nodes[up].kids.remove(&name);
     }
 
+    /// Il file non è più quello del pacchetto (o non c'era).
+    pub fn changed(&self, id: u64) -> bool {
+        self.nodes.get(id as usize).is_some_and(|n| n.what == What::File && !matches!(n.data, Data::Part(..)))
+    }
     pub fn data(&self, id: u64) -> Vec<u8> {
         let d = &self.nodes[id as usize].data;
         let mut v = alloc::vec![0; d.len()];

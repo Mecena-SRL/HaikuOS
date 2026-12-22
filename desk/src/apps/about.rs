@@ -7,6 +7,7 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_logo, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
@@ -177,37 +178,12 @@ impl App for About {
             p.text_center(Rect::new(r.x, y, r.w, th.fs + 6), th.fs_small, &ver, th.text2, Weight::Regular);
             y += th.fs + 4;
             p.text_center(Rect::new(r.x, y, r.w, th.fs + 6), th.fs_small, "«Cinque sette cinque»", th.text3, Weight::Regular);
-            y += th.fs + 14;
+            y += th.fs + 22;
         }
         for (title, rows) in groups(cx, &self.hw, self.slot) {
-            p.text(col.x + 4, y, th.fs_small, tr(title), th.text2);
-            y += th.fs_small + 8;
-            // Larghezza della colonna dei nomi (se c'è posto) o nome sopra il valore.
-            let lw = (col.w * 30 / 100).max(96);
-            let heights: Vec<i32> = rows
-                .iter()
-                .map(|w| (if wide { th.fs * 9 / 4 } else { (th.fs_small + th.fs) * 5 / 4 + 14 }) + if w.detail.is_empty() { 0 } else { th.fs_small + 6 })
-                .collect();
-            let card = Rect::new(col.x, y, col.w, heights.iter().sum());
-            ui::group(p, card, &th);
-            let mut ry = card.y;
-            for (i, (row, h)) in rows.iter().zip(&heights).enumerate() {
-                if i > 0 {
-                    p.rrect(Rect::new(card.x + 12, ry, card.w - 24, 1), 0, th.sep);
-                }
-                let (lx, vx, ly, vy) = if wide {
-                    (card.x + 14, card.x + 14 + lw, ry + (th.fs * 9 / 4 - th.fs * 5 / 4) / 2, ry + (th.fs * 9 / 4 - th.fs * 5 / 4) / 2)
-                } else {
-                    (card.x + 12, card.x + 12, ry + 7, ry + 7 + th.fs_small * 5 / 4)
-                };
-                p.text_fit(lx, ly, th.fs_small.max(th.fs - 1), tr(row.label), th.text2, if wide { lw - 8 } else { card.w - 24 }, Weight::Regular);
-                p.text_fit(vx, vy, th.fs, &row.value, th.text, card.r() - 12 - vx, Weight::Regular);
-                if !row.detail.is_empty() {
-                    p.text_fit(vx, ry + h - th.fs_small - 6, th.fs_small, &row.detail, th.text3, card.r() - 12 - vx, Weight::Regular);
-                }
-                ry += h;
-            }
-            y = card.b() + 18;
+            y = gruppo::titolo(p, col.x, y, col.w, title, &th);
+            let v: Vec<Riga> = rows.iter().map(|w| Riga::new(w.label, &w.detail).fine(Fine::Dato((&w.value).into()))).collect();
+            y = gruppo::righe(p, cx.icons, (col.x, y, col.w), &v, &th).1;
         }
         // Verbi: copiare i dettagli, andare agli aggiornamenti.
         let bw = if wide { 168 } else { col.w };

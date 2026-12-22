@@ -196,6 +196,119 @@ fn programma_windows() {
     assert_eq!(v.iter().filter_map(|&i| t.0.app_of(i).map(|a| a.kind())).collect::<Vec<_>>(), [AppKind::Terminal, AppKind::Installer]);
 }
 
+/// Un programma di installazione (`scarta/tests/prova.nsi`, `prova.wxs`): non si esegue, se ne prendono i file.
+#[test]
+fn programma_di_installazione() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
+        let dl = d.fs.downloads;
+        let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
+        let (capo, app) = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();
+        // Anche i programmi oltre al primo si possono avviare.
+        assert!(capo.files.iter().all(|v| v.path.ends_with(".exe") == (v.flags & haiku_pkg::EXEC != 0)));
+        let mut file: Vec<String> = capo.files.into_iter().map(|v| v.path).collect();
+        file.sort();
+        assert_eq!(file, ["app/System.txt", "app/bin/ciao.exe", "app/dati/Appunti.txt", "app/finestra.exe", "app/mia.dll", "icona.png"]);
+        assert_eq!((app.id.as_str(), app.name.as_str(), app.version, app.entry.as_str()), ("windows.prova-uno", "Prova Uno", [1, 2, 3], "app/finestra.exe"));
+        assert_eq!(app.commands, ["app/finestra.exe", "app/bin/ciao.exe"]);
+    }
+    let f = d.fs.children(d.fs.downloads).into_iter().find(|&i| d.fs.node(i).name == "prova.msi").unwrap();
+    let mut t = T(d, 0, 1000);
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(pacchetti::elenco(&t.0.fs).len(), 1);
+}
+
+/// Un programma con la sua cartella (`apps/win/portatile.c`): nel pacchetto entra tutta, il programma parte da lì, e quello
+/// che ci scrive lo ritrova la volta dopo.
+#[test]
+fn cartella_del_programma() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let exe = include_bytes!("../../apps/bin/win-portatile-x86_64.exe");
+    let cartella = |fs: &mut haiku_desk::fs::Fs, dove| {
+        let c = fs.mkdir(dove, "Portatile", 0);
+        let bin = fs.mkdir(c, "bin", 0);
+        let dati = fs.mkdir(bin, "Dati", 0);
+        fs.add(dati, "testo.txt", Kind::Text("trovato".into()), 7, 0);
+        fs.add(c, "leggimi.txt", Kind::Text("ciao".into()), 4, 0);
+        fs.add(bin, "Portatile 1.exe", Kind::Office(exe.to_vec()), exe.len() as u64, 0)
+    };
+    let docs = d.fs.docs;
+    let f = cartella(&mut d.fs, docs);
+    let b = haiku_desk::exe::pacco(&d.fs, f).unwrap();
+    let file: Vec<String> = haiku_desk::exe::leggi(&b).unwrap().0.files.into_iter().map(|v| v.path).collect();
+    assert_eq!(file, ["app/bin/Dati/testo.txt", "app/bin/Portatile 1.exe", "app/leggimi.txt"]);
+    // Fra le cose della persona, invece, il programma si prende da solo.
+    let solo = d.fs.add(docs, "portatile.exe", Kind::Office(exe.to_vec()), exe.len() as u64, 0);
+    let s = haiku_desk::exe::pacco(&d.fs, solo).unwrap();
+    assert_eq!(haiku_desk::exe::leggi(&s).unwrap().0.files.len(), 1);
+    // Uno da terminale prende il nome corto, col quale si chiama.
+    let c = d.fs.mkdir(docs, "eco", 0);
+    let ciao = include_bytes!("../../apps/bin/win-ciao-x86_64.exe");
+    let eco = d.fs.add(c, "eco-windows-amd64.exe", Kind::Office(ciao.to_vec()), ciao.len() as u64, 0);
+    let e = haiku_desk::exe::pacco(&d.fs, eco).unwrap();
+    assert_eq!(haiku_desk::exe::leggi(&e).unwrap().1.commands, ["app/eco.exe"]);
+    // La scheda dice che dentro c'è tutto.
+    let mut t = T(d, 0, 1000);
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    let n = pacchetti::elenco(&t.0.fs)[0];
+    t.0.close(t.1);
+    schermo(&mut t);
+    for volta in 1..=3 {
+        t.1 = t.0.open(AppKind::Pkg(n), None);
+        schermo(&mut t);
+        assert_eq!(titoli(&mut t), [format!("trovato, volta {volta}")]);
+        // Un indirizzo del web: decide la persona, ogni volta, e lo apre il Browser.
+        if volta < 3 {
+            let id = t.1;
+            t.0.key(Key::Char('l'), Mods::NONE);
+            titolo(&mut t, "aperto");
+            schermo(&mut t);
+            let (testo, tasti) = t.0.fascia_di(id).unwrap();
+            assert!(testo.ends_with("vuole aprire prova.example."), "{testo}");
+            let r = tasti[volta - 1];
+            clic(&mut t, (r.cx(), r.cy()), false);
+            schermo(&mut t);
+            assert!(t.0.fascia_di(id).is_none());
+            let web: Vec<u32> = t.0.window_ids().into_iter().filter(|&w| w != id).collect();
+            assert_eq!(web.len(), 2 - volta);
+            for w in web {
+                let a = t.0.app_of(w).unwrap();
+                assert_eq!((a.kind(), a.keep().unwrap().as_str()), (AppKind::Browser, "https://prova.example/pagina?a=1"));
+                t.0.close(w);
+            }
+            schermo(&mut t);
+        }
+        // Ne avvia un altro e si chiude: l'app è quello che resta, e i tasti vanno a lui.
+        if volta == 3 {
+            t.0.key(Key::Char('f'), Mods::NONE);
+            (0..200).for_each(|_| if t.0.window_ids().len() < 2 { t.wait(20) });
+            schermo(&mut t);
+            assert_eq!(titoli(&mut t), ["trovato, volta 3", "secondo"]);
+            t.0.close(t.1);
+            schermo(&mut t);
+            titolo(&mut t, "secondo");
+        }
+        // Un tasto lo chiude: i suoi file si salvano.
+        t.0.key(Key::Char('x'), Mods::NONE);
+        schermo(&mut t);
+        assert!(t.0.window_ids().is_empty());
+    }
+}
+
 /// Mette il programma `b` in Documenti e lo apre senza installarlo: il suo foglio.
 fn apri(b: &[u8]) -> (T, u32) {
     ganci(&[]);
@@ -232,6 +345,18 @@ fn schermo(t: &mut T) -> Vec<u32> {
 fn titoli(t: &mut T) -> Vec<String> {
     let nulla = haiku_desk::fs::Fs::default();
     t.0.window_ids().into_iter().map(|i| t.0.app_of(i).unwrap().title(&nulla)).collect()
+}
+
+/// Aspetta che l'unica finestra abbia questo titolo.
+fn titolo(t: &mut T, come: &str) {
+    for _ in 0..500 {
+        if titoli(t) == [come] {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.wait(20);
+    }
+    panic!("{:?} invece di {come}", titoli(t));
 }
 
 /// Un clic in (x, y) dello schermo.
@@ -379,6 +504,51 @@ fn barre_windows() {
     assert_eq!(fa(&mut t, 200, 243), "ciao|1.001");
 }
 
+/// Impostazioni a schede (`apps/win/schede.c`): una pagina può non farsi lasciare, Applica e OK le salvano. Poi copiare,
+/// spostare e cancellare cartelle.
+#[test]
+fn schede_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, _) = apri(include_bytes!("../../apps/bin/win-schede-x86_64.exe"));
+    schermo(&mut t);
+    t.text("i");
+    schermo(&mut t);
+    let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+    let fa = |t: &mut T, x: i32, y: i32| {
+        clic(t, (f.x + x, f.y + y), false);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    let (generali, avanzate, spunta, testo) = ((48, 64), (126, 64), (36, 111), (130, 145));
+    let (ok, applica) = ((101, 279), (290, 279));
+    assert_eq!(titoli(&mut t), ["davanti1 ", "Impostazioni"]);
+    // Applica è spento finché non cambia niente.
+    assert_eq!(fa(&mut t, applica.0, applica.1), "davanti1 ");
+    fa(&mut t, spunta.0, spunta.1);
+    assert_eq!(fa(&mut t, applica.0, applica.1), "davanti1 lascia1 applica1 ");
+    assert_eq!(fa(&mut t, avanzate.0, avanzate.1), "davanti1 lascia1 applica1 lascia1 davanti2 ");
+    fa(&mut t, testo.0, testo.1);
+    for _ in 0..8 {
+        t.0.key(Key::Backspace, Mods::NONE);
+    }
+    t.text("no");
+    schermo(&mut t);
+    assert_eq!(fa(&mut t, generali.0, generali.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 ");
+    assert_eq!(fa(&mut t, ok.0, ok.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 lascia2 ");
+    fa(&mut t, testo.0, testo.1);
+    t.text("!");
+    assert_eq!(fa(&mut t, ok.0, ok.1), "davanti1 lascia1 applica1 lascia1 davanti2 lascia2 lascia2 lascia2 applica1 applica2 = 1");
+    assert_eq!(titoli(&mut t).len(), 1);
+    // Cancellare per sempre si chiede, e Invio da solo dice di no.
+    t.text("f");
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t).len(), 2);
+    t.0.key(Key::Tab, Mods::NONE);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["01 01 0000"]);
+}
+
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
 /// le tiene il programma.
 #[test]
@@ -513,6 +683,53 @@ fn cartella_windows() {
     assert_eq!(fa(&mut t, 'o', &[Key::Char('s'), Key::Enter]), "1, scritto.txt");
     assert_eq!(fa(&mut t, 's', &[Key::Enter]), "nuovo.txt 1");
     assert_eq!(testo(&mut t, copie, "nuovo.txt").as_deref(), Some("nuovo"));
+}
+
+/// La rete in un programma con le finestre (`apps/win/chiama.c`): la prima volta lo chiede una fascia, e il programma
+/// aspetta la risposta. Il contenuto resta della sua misura.
+#[test]
+fn rete_windows() {
+    use std::io::{Read, Write};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    PORTA.store(server.local_addr().unwrap().port(), Ordering::Relaxed);
+    std::thread::spawn(move || {
+        for c in server.incoming() {
+            let mut c = c.unwrap();
+            let mut b = [0; 5];
+            c.read_exact(&mut b).unwrap();
+            c.write_all(&b[..4]).unwrap();
+            c.write_all(b" a te").unwrap();
+        }
+    });
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-chiama-x86_64.exe"));
+    titolo(&mut t, "pronto");
+    schermo(&mut t);
+    let alto = t.0.frame_of(id).unwrap().h;
+    assert!(t.0.fascia_di(id).is_none());
+    // No: il programma lo sa, e non si chiede più.
+    t.0.key(Key::Char('c'), Mods::NONE);
+    schermo(&mut t);
+    let (testo, [_, no]) = t.0.fascia_di(id).unwrap();
+    assert!(testo.contains("vuole usare la rete"), "{testo}");
+    assert!(t.0.frame_of(id).unwrap().h > alto);
+    clic(&mut t, (no.cx(), no.cy()), false);
+    titolo(&mut t, "1: no 10013");
+    schermo(&mut t);
+    assert_eq!((t.0.fascia_di(id), t.0.frame_of(id).unwrap().h), (None, alto));
+    t.0.key(Key::Char('c'), Mods::NONE);
+    titolo(&mut t, "2: no 10013");
+    // Sì: la chiamata che aspettava parte.
+    let AppKind::Pkg(n) = t.0.app_of(id).unwrap().kind() else { panic!() };
+    haiku_desk::perms::forget(&pacchetti::chiave(n));
+    t.0.key(Key::Char('c'), Mods::NONE);
+    schermo(&mut t);
+    let (_, [si, _]) = t.0.fascia_di(id).unwrap();
+    clic(&mut t, (si.cx(), si.cy()), false);
+    titolo(&mut t, "3: ciao a te 9");
+    t.0.key(Key::Char('c'), Mods::NONE);
+    titolo(&mut t, "4: ciao a te 9");
+    PORTA.store(0, Ordering::Relaxed);
 }
 
 /// La scelta di un carattere e di un colore (`apps/win/scegli.c`).
@@ -814,7 +1031,7 @@ fn finestra_installa() {
 }
 
 /// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `agita`, `aspetta` (un secondo vero). I punti sono della finestra davanti.
+/// `agita`, `aspetta` (un secondo vero), `finestra:Titolo`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
@@ -826,6 +1043,15 @@ fn passo(t: &mut T, p: &str) {
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
         for i in 0..900 {
             t.0.pointer(f.x + 60 + i * 11 % 400, f.y + 90 + i * 17 % 150);
+            t.wait(20);
+        }
+    } else if let Some(x) = p.strip_prefix("finestra:") {
+        // Finché non si apre (la rete ha i suoi tempi).
+        for _ in 0..1000 {
+            if titoli(t).last().is_some_and(|t| t.contains(x)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
             t.wait(20);
         }
     } else if let Some(x) = p.strip_prefix("testo:") {

@@ -19,9 +19,10 @@ use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{surface::Rect, Code, Program};
+use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, simd, timer};
+use crate::{blkdev, fb, mem, pci, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -178,7 +179,7 @@ impl Gpus {
             let Some((name, cpu)) = self.team.cards().nth(k).filter(|c| c.1.ops_us > 0).map(|c| (c.0.name, c.0.class == Class::Cpu)) else { continue };
             self.team.grant(only(k));
             let t0 = timer::now_us();
-            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px == want[i]);
+            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px[..] == want[i][..]);
             let us = timer::now_us() - t0;
             kprintln!(&format!("[gpu] sfondo {w}x{h}, {name}: {} in {us} us, in Rust {rust}", if same { "uguale" } else { "DIVERSO" }));
             if same {
@@ -196,7 +197,7 @@ impl Gpus {
                 let two = g.paint(WORK2, (w, h, times[0]), s, half, (w * h) as u32 - half)?;
                 g.team.wait(one).and_then(|_| g.team.wait(two))
             });
-            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px == want[0] { "uguale" } else { "DIVERSO" }));
+            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px[..] == want[0][..] { "uguale" } else { "DIVERSO" }));
         }
         self.team.grant(Grant { devices: good.iter().fold(0, |m, g| m | 1 << g.0), power_cap_mw: 0 });
         if !worth {
@@ -238,6 +239,38 @@ pub fn add(gpu: Box<dyn Gpu>) -> Result<(), Failure> {
         ),
     });
     r
+}
+
+/// Accende con `start` le schede di una marca che il catalogo conosce, e le fa lavorare con le altre.
+/// Vero = almeno una lavora.
+pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Result<Box<dyn Gpu>, Error>) -> bool {
+    let mut found = Vec::new();
+    pci::scan(|d| {
+        if d.vendor == vendor && d.class == 3 {
+            found.push(d);
+        }
+    });
+    let mut up = false;
+    for d in found {
+        let Some(name) = catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16).and_then(|f| f.chip) else { continue };
+        match start(d, name) {
+            Ok(g) => match add(g) {
+                Ok(()) => up = true,
+                Err((what, e)) => kprintln!(&format!("[{tag}] prova fallita: {what}, {e:?}")),
+            },
+            Err(Error::Unsupported) => {} // un'altra generazione
+            Err(e) => kprintln!(&format!("[{tag}] {name}: errore {e:?}")),
+        }
+    }
+    up
+}
+
+/// Lo schermo del firmware, se sta nella finestra di una scheda sulla sua memoria: indirizzo e byte.
+pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
+    fb::init().filter(|f| f.std32()).zip(fb::span()).and_then(|(f, (at, len))| {
+        let at = at.checked_sub(window).filter(|at| at + len <= span)?;
+        Some(Frame { at, pitch: f.pitch() as u32, w: f.w as u16, h: f.h as u16 })
+    })
 }
 
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati

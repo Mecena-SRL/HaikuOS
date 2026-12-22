@@ -12,6 +12,9 @@ pub const INPUT: [u8; 12] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 pub const TIME: [u8; 12] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// Clic nella finestra: `CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 pub const CLICK: u32 = 0x2000_0000;
+/// Su un clic: il puntatore si sposta tenuto premuto (o c'è Maiusc).
+#[allow(dead_code)]
+pub const K_SHIFT: u32 = 1 << 26;
 /// Colori della scrivania: 0 sfondo, 1 testo, 2 tasto, 3 accento.
 pub const BG: u8 = 0;
 pub const FG: u8 = 1;
@@ -158,6 +161,17 @@ impl Cmds<'_> {
             self.put(&[t.len() as u8]);
             self.put(t);
         }
+    }
+    /// Un pezzo del sistema (comando 14) senza parole: 3 fondo di una riga del contenuto (`st` 1 scelta),
+    /// 4 isola dell'ispettore con la ×, 6 cursore (`v` 0-1000, `st` 1 col fuoco), 7 anello attorno a ciò
+    /// che è scelto (`v` il raggio dell'oggetto).
+    #[allow(dead_code)]
+    pub fn pezzo(&mut self, k: u8, r: [u16; 4], v: u16, st: u8) {
+        self.put(&[14, k]);
+        for v in [r[0], r[1], r[2], r[3], v] {
+            self.put(&v.to_le_bytes());
+        }
+        self.put(&[st, 0, 0]);
     }
     /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
     #[allow(dead_code)]

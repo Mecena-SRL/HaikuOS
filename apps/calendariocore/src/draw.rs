@@ -118,7 +118,7 @@ impl Cal {
             self.hits.push((c, Hit::Mini(n)));
         }
         l.y = y + rows * ch + 6;
-        l.occhiello(o, "Calendari");
+        l.occhiello("Calendari");
         for (k, n) in CALS.iter().enumerate() {
             let on = self.hide >> k & 1 == 0;
             let r = l.voce(o, (S_CASELLA + on as u8, COL[k]), n, "", 0);

@@ -11,8 +11,9 @@ use crate::input::{Key, Mods};
 use crate::lang::{say, Lang};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
-use crate::ui::TextField;
-use alloc::{format, string::String, vec, vec::Vec};
+use crate::ui::{TextField, Vista};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
+use core::cell::RefCell;
 use haiku_office::sheet::{Sheet, CELL_MAX};
 use haiku_office::text::Error;
 
@@ -53,8 +54,10 @@ enum Drag {
     Cells,
     /// Maniglia di riempimento, fin qui.
     Fill((usize, usize)),
-    /// Riferimento scritto nella formula col mouse: da dove inizia nel testo, prima cella.
-    Ref(usize, (usize, usize)),
+    /// Riferimento scritto nella formula col mouse: prima cella e ultima.
+    Ref((usize, usize), (usize, usize)),
+    /// Testo scelto nella vista senza cursore, appena toccata.
+    Testo,
 }
 
 pub struct Griglia {
@@ -79,7 +82,10 @@ pub struct Griglia {
     /// Cella in modifica; `caret`: le frecce restano nel testo (F2, doppio clic), se no la chiudono.
     edit: Option<TextField>,
     caret: bool,
-    /// Riferimento appena scritto col mouse: un altro clic lo sostituisce.
+    /// Il testo in modifica si vede due volte, nella cella (0) e nella riga in alto (1); il cursore sta in `dove`.
+    viste: [Rc<RefCell<Vista>>; 2],
+    dove: usize,
+    /// Dov'è il cursore dopo un riferimento scritto col mouse: un altro clic lo sostituisce.
     refpos: Option<usize>,
     find: Option<(TextField, Option<(usize, usize)>)>,
     drag: Drag,
@@ -300,6 +306,8 @@ impl Griglia {
             cell: (1, 1),
             edit: None,
             caret: false,
+            viste: Default::default(),
+            dove: 0,
             refpos: None,
             find: None,
             drag: Drag::None,
@@ -430,8 +438,11 @@ impl Griglia {
 
     fn begin(&mut self, keep: bool) {
         if self.import_failed || self.edit.is_some() { return; }
-        self.edit = Some(if keep { TextField::new(&local(self.sheet.get(self.cur.0, self.cur.1))) } else { TextField::default() });
-        self.caret = keep;
+        let mut e = if keep { TextField::new(&local(self.sheet.get(self.cur.0, self.cur.1))) } else { TextField::default() };
+        self.viste[0].take();
+        e.vista = self.viste[0].clone();
+        self.edit = Some(e);
+        (self.caret, self.dove) = (keep, 0);
         self.refpos = None;
     }
 
@@ -450,10 +461,30 @@ impl Griglia {
         true
     }
 
-    /// Dove scrivere il riferimento di un clic: formula col cursore in fondo, dopo un operatore.
-    fn ref_at(&self) -> Option<usize> {
-        let e = self.edit.as_ref().filter(|e| e.text.starts_with('=') && e.cur == e.text.chars().count())?;
-        self.refpos.or_else(|| e.text.ends_with(['=', '(', '+', '-', '*', '/', ';', ',', ':', '<', '>']).then_some(e.text.len()))
+    /// Il cursore passa alla vista `k` (la cella o la riga in alto), dove si è toccato.
+    fn scrivi_in(&mut self, k: usize, x: i32, y: i32, clicks: u8, m: Mods) {
+        self.begin(true);
+        let Some(e) = &mut self.edit else { return };
+        e.vista = self.viste[k].clone();
+        e.premi(x, y, m.shift, clicks);
+        (self.caret, self.dove, self.drag) = (true, k, Drag::Testo);
+    }
+
+    /// Un clic su una cella qui scrive il suo nome? In una formula, dopo un operatore.
+    fn vuole_rif(&self) -> bool {
+        let Some(e) = self.edit.as_ref().filter(|e| e.text.starts_with('=') && e.scelta().is_none()) else { return false };
+        let v: Vec<char> = e.text.chars().collect();
+        self.refpos == Some(e.cur) || e.cur > 0 && "=(+-*/;,:<>".contains(v[e.cur - 1]) && v.get(e.cur).is_none_or(|c| !c.is_alphanumeric() && *c != '(')
+    }
+
+    /// Scrive il riferimento al cursore, al posto di quello appena messo: un passo solo di Annulla.
+    fn rif(&mut self, a: Area) {
+        let Some(e) = &mut self.edit else { return };
+        if self.refpos == Some(e.cur) {
+            if let Some((t, c)) = e.passo(false) { (e.text, e.cur) = (t, c); }
+        }
+        e.incolla(&range_of(a));
+        self.refpos = Some(e.cur);
     }
 
     fn copy(&mut self, cx: &mut Ctx) {
@@ -673,22 +704,23 @@ impl Griglia {
                     self.nav(k, Mods { shift: m.shift, ..Mods::NONE });
                 }
             }
-            Key::Left | Key::Right | Key::Home | Key::End if !self.caret => {
+            Key::Left | Key::Right | Key::Home | Key::End if !self.caret && self.edit.as_ref().is_some_and(|e| e.scelta().is_none() && e.cur == e.text.chars().count()) => {
                 if self.commit() { self.nav(k, m); }
             }
             _ => {
                 let Some(e) = &mut self.edit else { return false };
                 let paste = matches!(k, Key::Char('v' | 'V')) && m.cmd();
-                if m.cmd() && !paste { return true; }
                 let add: Vec<Key> = if paste { cx.clip.lines().next().unwrap_or("").chars().map(Key::Char).collect() } else { vec![k] };
+                let m = if paste { Mods::NONE } else { m };
                 for k in add {
-                    e.key(k, Mods { ctrl: false, sup: false, ..m });
                     // Il limite del motore si vede subito, non all'Invio.
-                    if matches!(k, Key::Char(_)) && norm(&e.text).len() > CELL_MAX {
-                        e.key(Key::Backspace, Mods::NONE);
+                    let mut prova = TextField::new(&e.text);
+                    (prova.cur, prova.anc) = (e.cur, e.anc);
+                    if matches!(k, Key::Char(_)) && !m.cmd() && prova.key(k, m) && norm(&prova.text).len() > CELL_MAX {
                         self.note = say("Una cella tiene al massimo 24 caratteri.", "A cell holds at most 24 characters.").into();
                         break;
                     }
+                    e.key(k, m);
                 }
                 self.refpos = None;
             }
@@ -758,17 +790,14 @@ impl App for Griglia {
         self.sum_btn = Rect::new(name.r() + 4, line.y, line.h, line.h);
         self.bar = Rect::new(self.sum_btn.r() + 4, line.y, (line.r() - self.sum_btn.r() - 4).max(0), line.h);
         let sel = self.sel();
-        p.rrect(name, 5, th.field);
-        p.stroke(name, 5, 1, th.sep);
-        p.fit_raw(name.x + 6, ty(name, small), small, &range_of(sel), th.text, name.w - 10, Face::Ui, Weight::Regular);
-        p.rrect(self.sum_btn, 5, th.control);
+        p.rrect(name, name.h / 2, th.field);
+        p.stroke(name, name.h / 2, 1, th.sep);
+        p.fit_raw(name.x + name.h * 2 / 5, ty(name, small), small, &range_of(sel), th.text, name.w - name.h * 4 / 5, Face::Ui, Weight::Regular);
+        p.rrect(self.sum_btn, self.sum_btn.h / 2, th.control);
         mid(p, self.sum_btn, fs, "Σ", th.text, Weight::Regular);
-        p.rrect(self.bar, 5, th.field);
-        p.stroke(self.bar, 5, 1, if self.edit.is_some() { th.accent } else { th.sep });
-        let text = self.edit.as_ref().map_or_else(|| local(self.sheet.get(self.cur.0, self.cur.1)), |e| e.text.clone());
-        let oc = p.clip_to(self.bar.inset(2));
-        p.text_raw(self.bar.x + 7, ty(self.bar, fs), fs, &text, th.text, Face::Ui, Weight::Regular);
-        p.restore(oc);
+        let mut riga = self.edit.clone().unwrap_or_else(|| TextField::new(&local(self.sheet.get(self.cur.0, self.cur.1))));
+        riga.vista = self.viste[1].clone();
+        riga.draw(p, self.bar, focus && self.edit.is_some() && self.dove == 1, th);
 
         // Tabella: intestazioni, selezione, linee, testo, cella attiva e maniglia.
         self.area = Rect::new(r.x, line.b() + 5, r.w, (r.b() - line.b() - 5).max(0));
@@ -818,15 +847,14 @@ impl App for Griglia {
             }
             // La cella in modifica si allarga col testo.
             let w = p.width_raw(fs, &e.text, Face::Ui, Weight::Regular);
-            let b = Rect::new(cur.x, cur.y, cur.w.max(w + 12), cur.h);
+            let b = Rect::new(cur.x, cur.y, (w + 12).min(a.r() - cur.x).max(cur.w), cur.h);
             p.fill(b, th.field);
             p.stroke(b, 0, 2, th.accent);
-            p.text_raw(b.x + 4, ty(b, fs), fs, &e.text, th.text, Face::Ui, Weight::Regular);
-            if focus {
-                let pre: String = e.text.chars().take(e.cur).collect();
-                let x = b.x + 4 + p.width_raw(fs, &pre, Face::Ui, Weight::Regular);
-                p.fill(Rect::new(x, b.y + 4, 1, b.h - 8), th.accent);
-            }
+            let mut c = e.clone();
+            c.vista = self.viste[0].clone();
+            c.scrivi(p, b, (b.x + 4, b.w - 8), "", false, focus && self.dove == 0, th);
+            // Scorrendo il foglio la cella può finire sotto le intestazioni: lì non si tocca.
+            c.vista.borrow_mut().r = b.intersect(&self.cells);
         } else {
             p.stroke(cur, 0, 2, th.accent);
             p.fill(self.handle, th.accent);
@@ -888,24 +916,17 @@ impl App for Griglia {
         self.tab_col = None;
         let (a, g) = (self.area, self.cells);
         if self.sum_btn.contains(x, y) { return self.menu(cx, SUM); }
-        if self.bar.contains(x, y) {
-            self.begin(true);
-            self.caret = true;
-            return;
-        }
+        if self.bar.contains(x, y) { return self.scrivi_in(1, x, y, clicks, m); }
+        if self.edit.is_some() && self.viste[0].borrow().r.contains(x, y) { return self.scrivi_in(0, x, y, clicks, m); }
         if self.edit.is_none() && self.handle.contains(x, y) {
             self.drag = Drag::Fill(self.cur);
             return;
         }
         if !a.contains(x, y) { return; }
         let (r, c) = self.near(x, y);
-        if let (Some(pos), true) = (self.ref_at(), g.contains(x, y)) {
-            if let Some(e) = &mut self.edit {
-                e.text.truncate(pos);
-                e.set(&format!("{}{}", e.text, name_of(r, c)));
-            }
-            self.refpos = Some(pos);
-            self.drag = Drag::Ref(pos, (r, c));
+        if self.vuole_rif() && g.contains(x, y) {
+            self.rif((r, c, r, c));
+            self.drag = Drag::Ref((r, c), (r, c));
             return;
         }
         if !self.commit() { return; }
@@ -930,14 +951,12 @@ impl App for Griglia {
         match self.drag {
             Drag::Cells => self.go(to.0, to.1, true),
             Drag::Fill(_) => self.drag = Drag::Fill(to),
-            Drag::Ref(pos, from) => {
-                if let Some(e) = &mut self.edit {
-                    e.text.truncate(pos);
-                    let r = range_of((from.0.min(to.0), from.1.min(to.1), from.0.max(to.0), from.1.max(to.1)));
-                    e.set(&format!("{}{r}", e.text));
-                }
+            Drag::Ref(da, a) if a != to => {
+                self.rif((da.0.min(to.0), da.1.min(to.1), da.0.max(to.0), da.1.max(to.1)));
+                self.drag = Drag::Ref(da, to);
             }
-            Drag::None => {}
+            Drag::Testo => if let Some(e) = &mut self.edit { e.trascina(x, y) },
+            Drag::Ref(..) | Drag::None => {}
         }
     }
 
@@ -960,7 +979,7 @@ impl App for Griglia {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
-        if self.bar.contains(x, y) {
+        if self.bar.contains(x, y) || self.edit.is_some() && self.viste[0].borrow().r.contains(x, y) {
             Cursor::Text
         } else if self.edit.is_none() && self.handle.contains(x, y) {
             Cursor::Cross
@@ -1024,6 +1043,9 @@ impl App for Griglia {
 
     fn typing(&self) -> bool {
         !self.import_failed
+    }
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        self.edit.as_mut().into_iter().collect()
     }
 
     /// Ctrl+lettera, Alt+= e tasti F prima del sistema (come Calc); Ctrl+N, W, Q, S, Ctrl+Spazio,

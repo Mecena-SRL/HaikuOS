@@ -435,9 +435,7 @@ fn paint(d: &mut Cmds, a: &App) {
             let (r, col) = ((i - a.top) / cols, (i - a.top) % cols);
             let (x, y, t) = (16 + col as u16 * (c + 16), y0 + r as u16 * (c + 48), a.tr(a.item(i)));
             if i == a.sel && a.kbd {
-                // L'anello del fuoco: 2 di luce, staccato di 2.
-                d.rect(x - 4, y - 4, c + 8, c + 8, 10, T_ACCENT);
-                d.rect(x - 2, y - 2, c + 4, c + 4, 8, T_WINDOW);
+                d.pezzo(7, [x, y, c, c], 6, 0);
             }
             d.image(x, y, c, c, t.h, 6, false);
             d.text_st(x, y + c + 6, c, 0, T_TEXT, 1 | 4 | 8, txt(t.album));
@@ -447,9 +445,7 @@ fn paint(d: &mut Cmds, a: &App) {
         for i in a.top..(a.top + a.fit()).min(a.shown) {
             let (y, t) = (y0 + (i - a.top) as u16 * ROW, a.tr(i));
             let on = a.now().is_some_and(|n| n.h == t.h);
-            if i == a.sel && a.kbd {
-                d.rect(6, y, ww() - 12, ROW - 2, 6, T_SEL);
-            }
+            d.pezzo(3, [6, y, ww() - 12, ROW - 2], 255, (i == a.sel && a.kbd) as u8);
             let tc = if on { T_ACCENT } else { T_TEXT };
             let mut b = [0u8; 8];
             if a.album.is_some() {
@@ -559,7 +555,9 @@ extern "C" fn _start() -> ! {
             }
             continue;
         };
-        if k & (K_SYS | CLICK) == CLICK {
+        if k & (K_SYS | CLICK | K_SHIFT) == CLICK | K_SHIFT {
+            continue;
+        } else if k & (K_SYS | CLICK) == CLICK {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);

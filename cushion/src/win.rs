@@ -16,6 +16,7 @@ use super::*;
 use crate::sys::{le, pack};
 use alloc::collections::BTreeSet;
 use alloc::vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Indirizzi e stato di un processo Windows.
 #[derive(Clone, Default)]
@@ -67,6 +68,8 @@ const MARK: u64 = 0x6861_696B_7520_6865;
 /// Pezzi liberi che si ricordano al massimo: stanno nella memoria del sistema, non del programma.
 const HOLES: usize = 1 << 19;
 const ENDED: usize = 1 << 12;
+/// Un indirizzo del web da aprire.
+const LINK: u64 = 2048;
 /// Byte di un passaggio, e di tutti.
 const STUB: u64 = 64;
 const STUBS: u64 = 4096 * STUB;
@@ -114,7 +117,7 @@ const BUILD: u64 = 19045;
 const EPOCH: u64 = 116_444_736_000_000_000;
 
 /// Gli errori che `code` può dare, a parole.
-const MESSAGES: [(u32, &str); 16] = [
+const MESSAGES: [(u32, &str); 23] = [
     (2, "The system cannot find the file specified."),
     (3, "The system cannot find the path specified."),
     (4, "The system cannot open the file."),
@@ -131,6 +134,13 @@ const MESSAGES: [(u32, &str); 16] = [
     (10050, "A socket operation encountered a dead network."),
     (126, "The specified module could not be found."),
     (127, "The specified procedure could not be found."),
+    (995, "The operation was cancelled."),
+    (1225, "The remote computer refused the connection."),
+    (10013, "Network access is not allowed."),
+    (10054, "The connection was closed by the remote computer."),
+    (10060, "The connection timed out."),
+    (10061, "The remote computer refused the connection."),
+    (11001, "The host was not found."),
 ];
 
 fn filetime(ns: u64) -> u64 {
@@ -615,23 +625,35 @@ impl Session {
                 }
                 return self.leave(t, a[0]);
             }
+            "TerminateProcess" if a[0] < THIS => {
+                let Some(Obj::Event(c, false)) = obj!(a[0]) else { fail!(6, 0) };
+                let who = self.procs.values().find(|p| Rc::ptr_eq(&p.done, &c)).map(|p| p.pid);
+                if let Some(q) = who.filter(|_| c.get() == 0) {
+                    c.set(1 << 32 | a[1] & 0xFFFF_FFFF);
+                    self.post(q, 9);
+                }
+                1
+            }
             "ExitProcess" | "TerminateProcess" | "FatalExit" => {
                 let c = if name == "TerminateProcess" { a[1] } else { a[0] };
+                self.p(t)?.done.set(1 << 32 | c & 0xFFFF_FFFF);
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
             }
             // ---- Finestre (`apps/huser`) ----
             "HaikuWindow" => {
-                let id = a[0] as u32;
+                let id = self.screen.id_of(pid, a[0] as u32);
                 let two = |v: u64| (v as i32, (v >> 32) as i32);
                 if a[1] == 0 {
                     // Aperta: l'evento che sveglia il suo thread, a chi appartiene, com'è.
                     let wake = match obj!(a[2]) { Some(Obj::Event(c, _)) => Some(c), _ => None };
-                    if self.screen.full() || self.screen.get(id).is_some() {
+                    if self.screen.full() || id != 0 {
                         return Ok(0);
                     }
                     let f = (a[3] >> 32) as u32;
-                    self.screen.windows.push(screen::Window { id, pid, tid, owner: a[3] as u32, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
+                    self.screen.last += 1;
+                    let (id, owner) = (self.screen.last, self.screen.id_of(pid, a[3] as u32));
+                    self.screen.windows.push(screen::Window { id, own: a[0] as u32, pid, tid, owner, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
                     return Ok(1);
                 }
                 if a[1] == 9 {
@@ -658,6 +680,15 @@ impl Session {
                     let n = v.len().min(a[3].min(1 << 20) as usize * 2);
                     self.m(t)?.write(a[2], &v[..n])?;
                     return Ok(v.len() as u64 / 2);
+                }
+                if a[1] == 13 {
+                    let s = utf16(&self.m(t)?.get(a[2], a[3].min(LINK) * 2)?);
+                    let web = a[3] < LINK && ["http://", "https://"].iter().any(|p| s.get(..p.len()).is_some_and(|x| x.eq_ignore_ascii_case(p)));
+                    if !web || s.contains(|c: char| c.is_control() || c.is_whitespace()) {
+                        return Ok(0);
+                    }
+                    self.screen.link = Some(s);
+                    return Ok(1);
                 }
                 // Un titolo, le voci di un menu, o che file vuole.
                 let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
@@ -698,7 +729,7 @@ impl Session {
             "HaikuShow" => {
                 let b = self.m(t)?.get(a[3], 16)?;
                 let [l, u, r, d] = [0, 4, 8, 12].map(|o| le(&b, o, 4) as i32);
-                let Some(i) = self.screen.windows.iter().position(|x| x.id == a[0] as u32 && x.pid == pid) else { return Ok(0) };
+                let Some(i) = self.screen.windows.iter().position(|x| x.own == a[0] as u32 && x.pid == pid) else { return Ok(0) };
                 let x = &mut self.screen.windows[i];
                 let (w, h) = (x.w, x.h);
                 let mut px = core::mem::take(&mut x.px);
@@ -911,7 +942,63 @@ impl Session {
                 put32!(a[1], 0);
                 obj!(a[0]).is_some() as u64
             }
-            "OpenProcess" | "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
+            // ---- Altri programmi, nella stessa sandbox ----
+            // Percorso, riga di comando, ambiente (0: il suo), cartella (0: la sua), i tre canali; dove dire chi è.
+            "HaikuSpawn" => {
+                if self.tasks.len() >= 256 {
+                    fail!(8, 0);
+                }
+                let cwd = self.p(t)?.cwd;
+                let path = unix!(a[0]);
+                let exe = or!(Self::walk(w, cwd, &path, true, 0), 0);
+                let mut mz = [0; 2];
+                if w.files.read(exe, 0, &mut mz) < 2 || mz != *b"MZ" {
+                    fail!(193, 0);
+                }
+                let dir = if a[3] == 0 { cwd } else { let d = unix!(a[3]); or!(Self::walk(w, cwd, &d, true, 0), 0) };
+                if w.files.stat(dir).is_none_or(|s| s.what != What::Dir) {
+                    fail!(267, 0);
+                }
+                let (mut env, mut at) = (Vec::new(), a[2]);
+                while at != 0 && env.len() < 4096 {
+                    let s = wstr!(at);
+                    if s.is_empty() {
+                        break;
+                    }
+                    at += 2 * s.encode_utf16().count() as u64 + 2;
+                    env.push(s.into_bytes());
+                }
+                if a[2] == 0 {
+                    env = win.env.iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
+                }
+                let std = self.m(t)?.get(a[4], 24)?;
+                let std = [0, 8, 16].map(|o| self.open_of(t, fd(le(&std, o, 8))).unwrap_or_else(|_| Rc::new(RefCell::new(Open { obj: Obj::Null, pos: 0, flags: 2, list: Vec::new(), tries: 0 }))));
+                let cmd = wstr!(a[1]);
+                let path = Self::full(w, exe);
+                let img = or!(self.load_pe(w, exe, &path, Vec::new(), env, Some(&cmd)), 0);
+                let q = self.born(img, Some(pid), std.map(|open| Some(Fd { open, cloexec: false })).into(), dir, (w.mono)());
+                let done = self.procs.get(&q).map(|p| p.done.clone()).unwrap_or_default();
+                let (p, x) = (or!(self.add(t, Obj::Event(done, false), 0).map_err(|_| EMFILE), 0), or!(self.add(t, Obj::Thread(q), 0).map_err(|_| EMFILE), 0));
+                put!(a[5], &pack(&[(handle(p), 8), (handle(x), 8), (q as u64, 4), (q as u64, 4)]));
+                1
+            }
+            "OpenProcess" => {
+                let Some(d) = self.procs.get(&(a[2] as i32)).filter(|p| p.pid == pid || p.win.is_some()).map(|p| p.done.clone()) else { fail!(87, 0) };
+                handle(or!(self.add(t, Obj::Event(d, false), 0).map_err(|_| EMFILE), 0))
+            }
+            "GetProcessId" | "GetExitCodeProcess" => {
+                let done = match obj!(a[0]) {
+                    _ if a[0] >= THIS => self.p(t)?.done.clone(),
+                    Some(Obj::Event(c, false)) => c,
+                    _ => fail!(6, 0),
+                };
+                if name == "GetProcessId" {
+                    return Ok(self.procs.values().find(|p| Rc::ptr_eq(&p.done, &done)).map_or(0, |p| p.pid as u64));
+                }
+                put32!(a[1], if done.get() == 0 { 259 } else { done.get() });
+                1
+            }
+            "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
             // Inizializzazione una volta sola: 0 da fare, 1 in corso, 2 fatta (col dato negli altri bit).
             "InitOnceBeginInitialize" => {
                 let v = self.m(t)?.u64(a[0])?;
@@ -930,23 +1017,60 @@ impl Session {
             }
             // I processi degli altri non si vedono.
             "CreateToolhelp32Snapshot" => fail!(5, BAD),
-            // La rete non c'è ancora: si apre la libreria (Go la vuole anche per i file), poi ogni collegamento dice «rete giù».
-            "WSAStartup" => {
-                put32!(a[1], 0x0202_0202);
-                0
+            // La rete è quella dei programmi Linux, coi suoi numeri: il resto di Winsock sta in `hcrt/src/ws.rs`.
+            "HaikuSock" => {
+                let v = [if a[0] == 41 { a[1] } else { fd(a[1]) }, a[2], a[3], a[4], a[5], a[6]];
+                let r = match a[0] {
+                    41 | 42 | 44 | 45 | 48..=52 | 54 | 55 => self.net(w, t, a[0], v),
+                    // Chi non vuole aspettare (`FIONBIO`).
+                    72 => self.open_of(t, v[0]).map_err(Halt::E).map(|o| { let mut o = o.borrow_mut(); o.flags = o.flags & !0x800 | if v[1] == 0 { 0x800 } else { 0 }; 0 }),
+                    _ => Err(Halt::E(EINVAL)),
+                };
+                match r {
+                    Ok(n) if a[0] == 41 => handle(n),
+                    Ok(n) => n,
+                    Err(Halt::E(e)) if e != mem::LATER => -e as u64,
+                    Err(h) => return Err(h),
+                }
             }
-            "GetAddrInfoW" | "GetAddrInfoExW" => 10050,
-            "WSASocketW" | "socket" => fail!(10050, BAD),
-            "WSAEnumProtocolsW" | "WSAIoctl" | "closesocket" => fail!(10050, 0xFFFF_FFFF),
-            "WSACleanup" => 0,
+            "HaikuPoll" => {
+                let n = a[1].min(4096);
+                let list = self.m(t)?.get(a[0], n * 16)?;
+                let mut had = 0;
+                for (i, c) in list.chunks(16).enumerate() {
+                    let e = match obj!(le(c, 0, 8)) {
+                        // 16: non è collegato a niente.
+                        Some(Obj::Sock(s)) => Some(s.borrow().ready(w)).map_or(0, |e| (e | (e & 16) >> 1) & (le(c, 8, 4) | 8)),
+                        Some(Obj::Event(c, _)) => (c.get() != 0) as u64,
+                        Some(_) => 0,
+                        None => 32,
+                    };
+                    had += (e != 0) as u64;
+                    put32!(a[0] + 16 * i as u64 + 12, e);
+                }
+                if had == 0 {
+                    wait!(a[2])?;
+                }
+                had
+            }
+            "HaikuName" => {
+                if let Err(h) = self.may_net(w, t) {
+                    return if matches!(h, Halt::E(_)) { Ok(-1i64 as u64) } else { Err(h) };
+                }
+                let name = self.m(t)?.get(a[0], a[1].min(255))?;
+                let (v6, name) = (a[2] as u32 != 0, String::from_utf8_lossy(&name).into_owned());
+                match if name == "localhost" { Some(vec![if v6 { IpAddr::from(Ipv6Addr::LOCALHOST) } else { IpAddr::from(Ipv4Addr::LOCALHOST) }]) } else { w.net.and_then(|n| n.resolve(&name, v6)) } {
+                    Some(v) => {
+                        let b: Vec<Vec<u8>> = v.into_iter().filter(|i| i.is_ipv6() == v6).take(8).map(|i| match i { IpAddr::V4(i) => i.octets().to_vec(), IpAddr::V6(i) => i.octets().to_vec() }).collect();
+                        put!(a[3], &b.concat());
+                        b.len() as u64
+                    }
+                    None => -1i64 as u64,
+                }
+            }
             // Serve solo a interrompere un altro thread a metà: chi lo chiede (Go) sa farne a meno.
             "SuspendThread" => fail!(5, 0xFFFF_FFFF),
-            "CreateIoCompletionPort" => {
-                if a[1] != 0 {
-                    return Ok(a[1]); // un file che finisce le sue operazioni subito
-                }
-                handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0))
-            }
+            "HaikuPort" => handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0)),
             "PostQueuedCompletionStatus" => {
                 let Some(Obj::Port(q)) = obj!(a[0]) else { fail!(6, 0) };
                 if q.borrow().len() >= 4096 {
@@ -989,6 +1113,7 @@ impl Session {
                         _ if h >= THIS => {} // sé stesso: aspetta e basta
                         Some(Obj::Thread(id)) if self.tasks.iter().any(|x| x.tid == id) => {}
                         Some(Obj::Event(c, _)) if c.get() == 0 => {}
+                        Some(Obj::Tty(_)) if fd(h) == 0 && self.input.is_empty() && !self.eof => {}
                         Some(_) => ready.push(i),
                         None => fail!(6, 0xFFFF_FFFF),
                     }
@@ -1098,6 +1223,8 @@ impl Session {
             }
             "DuplicateHandle" => {
                 let h = match a[1] {
+                    // Senza un posto per quella nuova si vuole solo chiudere la vecchia.
+                    _ if a[3] == 0 => 0,
                     BAD => BAD,
                     THIS => handle(or!(self.add(t, Obj::Thread(tid), 0).map_err(|_| EMFILE), 0)),
                     h => {
@@ -1107,6 +1234,9 @@ impl Session {
                     }
                 };
                 put64!(a[3], h);
+                if a[6] & 1 != 0 && a[1] < THIS {
+                    self.p(t)?.fds.get_mut(fd(a[1]) as usize).map(Option::take);
+                }
                 1
             }
             "CreatePipe" => {
@@ -1125,10 +1255,21 @@ impl Session {
             },
             "GetConsoleMode" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]).filter(|_| self.tty.is_some()) else { fail!(6, 0) };
-                put32!(a[1], if fd(a[0]) == 0 { 0x1F7 } else { 7 });
+                // A chi scrive: 7. A chi legge: Ctrl+C, a righe, con l'eco, e il resto acceso.
+                let l = self.termios[12] as u32;
+                put32!(a[1], if fd(a[0]) == 0 { 0x1F0 | l & 3 | l >> 1 & 4 } else { 7 });
                 1
             }
-            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
+            "SetConsoleMode" => {
+                if fd(a[0]) == 0 && matches!(obj!(a[0]), Some(Obj::Tty(_))) {
+                    let m = a[1] as u8;
+                    self.termios[12] = self.termios[12] & !11 | m & 3 | (m & 4) << 1;
+                    // Invio è `\r` per chi prende i tasti, `\n` per chi legge le righe.
+                    self.termios[1] = self.termios[1] & !1 | m >> 1 & 1;
+                }
+                1
+            }
+            "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };

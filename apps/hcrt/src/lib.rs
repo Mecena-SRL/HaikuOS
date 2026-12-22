@@ -35,19 +35,23 @@ macro_rules! variadic {
     };
 }
 
+mod conio;
 mod cxx;
 mod fmt;
 mod io;
 mod k32;
 mod low;
 mod math;
+mod path;
 mod reg;
 mod seh;
 mod shell;
+mod spawn;
 mod start;
 mod stdlib;
 mod string;
 mod time;
+mod ws;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -80,6 +84,8 @@ extern "system" {
     pub fn SetFilePointerEx(h: Handle, d: i64, at: *mut i64, how: u32) -> i32;
     pub fn GetFileType(h: Handle) -> u32;
     pub fn GetConsoleMode(h: Handle, m: *mut u32) -> i32;
+    pub fn SetConsoleMode(h: Handle, m: u32) -> i32;
+    pub fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
     pub fn GetFileInformationByHandle(h: Handle, i: *mut u8) -> i32;
     pub fn SetFileInformationByHandle(h: Handle, class: i32, b: *const u8, n: u32) -> i32;
     pub fn GetFileAttributesW(p: *const u16) -> u32;

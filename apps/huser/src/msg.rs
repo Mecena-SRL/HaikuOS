@@ -590,7 +590,8 @@ w! {
         }
     }
     /// Il carattere di un tasto: se è l'ultimo premuto lo sa la scrivania, per qualunque tastiera; di un altro, lettere e cifre.
-    fn ToUnicodeEx(k: u32, _scan: u32, keys: *const u8, to: *mut u16, n: i32, _how: u32, _l: usize) -> i32 {
+    fn ToUnicodeEx(k: u32, scan: u32, keys: *const u8, to: *mut u16, n: i32, _how: u32, _l: usize) -> i32 {
+        if scan & 0x8000 != 0 { return 0; } // un tasto che torna su non scrive
         let on = |i: usize| *keys.add(i) & 0x80 != 0;
         let c = match st(|s| { let q = mine(s); if q.last.w as u32 == k { q.char } else { 0 } }) {
             0 => match k {

@@ -35,6 +35,7 @@ extern "system" {
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     // In realtà sono di `kernelbase`.
+    fn SystemFunction036(o: *mut u8, n: u32) -> u8;
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
     fn WakeByAddressSingle(a: *const AtomicU32);
     fn WakeByAddressAll(a: *const AtomicU32);
@@ -44,16 +45,16 @@ extern "system" {
 static mut BORN: Option<u64> = None;
 
 /// Testo stretto del programma come largo, con lo zero; nullo resta nullo.
-struct Wide(Vec<u16>);
-unsafe fn w(p: *const u8) -> Wide {
+pub struct Wide(Vec<u16>);
+pub unsafe fn w(p: *const u8) -> Wide {
     Wide(if p.is_null() { Vec::new() } else { wide(bytes(p)) })
 }
 impl Wide {
-    fn p(&self) -> *const u16 {
+    pub fn p(&self) -> *const u16 {
         if self.0.is_empty() { null() } else { self.0.as_ptr() }
     }
 }
-unsafe fn err(e: u32) -> u32 {
+pub unsafe fn err(e: u32) -> u32 {
     SetLastError(e);
     0
 }
@@ -252,7 +253,12 @@ k! {
     fn CopyFileExW(a: *const u16, b: *const u16, _f: usize, _d: usize, _c: usize, fl: u32) -> i32 { CopyFileW(a, b, fl as i32 & 1) }
     fn SearchPathW(dir: *const u16, name: *const u16, ext: *const u16, n: u32, o: *mut u16, part: *mut *mut u16) -> u32 {
         let mut f = units(name).to_vec();
-        if !ext.is_null() && !f.contains(&46) { f.extend_from_slice(units(ext)); }
+        if !ext.is_null() && !f.iter().rev().take_while(|c| !matches!(**c, 47 | 92)).any(|c| *c == 46) { f.extend_from_slice(units(ext)); }
+        // Un percorso intero non si cerca.
+        if f.get(1) == Some(&58) || matches!(f.first(), Some(47 | 92)) {
+            f.push(0);
+            return if GetFileAttributesW(f.as_ptr()) != u32::MAX { GetFullPathNameW(f.as_ptr(), n, o, part) } else { err(2) };
+        }
         let var = |k: &[u8]| { let (k, mut b) = (wide(k), vec![0; 32768]); let n = GetEnvironmentVariableW(k.as_ptr(), b.as_mut_ptr(), 32768); b.truncate(n as usize); b };
         let mut exe = vec![0; 1024];
         let n0 = GetModuleFileNameW(0, exe.as_mut_ptr(), 1024) as usize;
@@ -275,6 +281,23 @@ k! {
         for (o, i) in [(c, 1), (a, 3), (m, 5)] { if r != 0 && !o.is_null() { o.write_unaligned(b[i] as u64 | (b[i + 1] as u64) << 32); } }
         r
     }
+    fn GetCompressedFileSizeW(p: *const u16, hi: *mut u32) -> u32 { let mut b = [0u32; 9]; if GetFileAttributesExW(p, 0, b.as_mut_ptr() as *mut u8) == 0 { return u32::MAX; } if !hi.is_null() { *hi = b[7]; } SetLastError(0); b[8] }
+    fn GetCompressedFileSizeA(p: *const u8, hi: *mut u32) -> u32 { GetCompressedFileSizeW(w(p).p(), hi) }
+    fn MoveFileWithProgressW(a: *const u16, b: *const u16, _f: usize, _d: usize, how: u32) -> i32 { MoveFileExW(a, b, how) }
+    fn SetFileApisToOEM() {}
+    fn SetFileApisToANSI() {}
+    fn AreFileApisANSI() -> i32 { 1 }
+    // Un file ha un contenuto solo e un nome solo, e non avvisa chi lo guarda quando cambia.
+    fn FindFirstStreamW(_p: usize, _l: i32, _d: usize, _f: u32) -> Handle { err(38); BAD }
+    fn FindNextStreamW(_h: Handle, _d: usize) -> i32 { err(38) as i32 }
+    fn CreateHardLinkW(_a: usize, _b: usize, _s: usize) -> i32 { err(1) as i32 }
+    fn CreateSymbolicLinkW(_a: usize, _b: usize, _f: u32) -> u8 { err(1314) as u8 }
+    fn FindFirstChangeNotificationW(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
+    fn FindFirstChangeNotificationA(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
+    fn FindNextChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
+    fn FindCloseChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
+    fn ReadDirectoryChangesW(_h: Handle, _b: usize, _n: u32, _sub: i32, _f: u32, _k: usize, _o: usize, _c: usize) -> i32 { err(50) as i32 }
+    fn DeviceIoControl(_h: Handle, _c: u32, _a: usize, _n: u32, _b: usize, _m: u32, _k: usize, _o: usize) -> i32 { err(1) as i32 }
     fn LockFile(_h: Handle, _a: u32, _b: u32, _c: u32, _d: u32) -> i32 { 1 }
     fn UnlockFile(_h: Handle, _a: u32, _b: u32, _c: u32, _d: u32) -> i32 { 1 }
     fn LockFileEx(_h: Handle, _f: u32, _r: u32, _a: u32, _b: u32, _o: usize) -> i32 { 1 }
@@ -514,7 +537,7 @@ unsafe fn date(l: u32, f: u32, s: *const St, p: Option<String>, hour: bool) -> S
 }
 
 // ---- Lingua: italiano o inglese, come dice `LANG` ----
-unsafe fn italian(l: u32) -> bool {
+pub unsafe fn italian(l: u32) -> bool {
     if !matches!(l & 0x3FF, 0) { return l & 0x3FF == 0x10; }
     let (k, mut b) = (wide(b"LANG"), [0u16; 32]);
     GetEnvironmentVariableW(k.as_ptr(), b.as_mut_ptr(), 32) > 0 && b[..2] == [105, 116]
@@ -619,6 +642,28 @@ k! {
     fn SetEnvironmentVariableA(k: *const u8, v: *const u8) -> i32 { SetEnvironmentVariableW(w(k).p(), w(v).p()) }
     fn ExpandEnvironmentStringsW(p: *const u16, o: *mut u16, n: u32) -> u32 { let r = expand(units(p)); if r.len() as u32 + 1 <= n { put(&r, o, n); } r.len() as u32 + 1 }
     fn ExpandEnvironmentStringsA(p: *const u8, o: *mut u8, n: u32) -> u32 { let r = narrow(&expand(&wide(bytes(p))[..string::strlen(p).min(wide(bytes(p)).len() - 1)])); if r.len() as u32 + 1 <= n { put(&r, o, n); } r.len() as u32 + 1 }
+    // Privilegi, utenti e permessi sui file di Windows: nella sandbox non ce ne sono, e i programmi ne fanno a meno.
+    fn OpenProcessToken(_p: Handle, _a: u32, o: *mut usize) -> i32 { *o = 0; err(5) as i32 }
+    fn OpenThreadToken(_t: Handle, _a: u32, _s: i32, o: *mut usize) -> i32 { *o = 0; err(1008) as i32 }
+    fn GetTokenInformation(_t: usize, _c: i32, _b: usize, _n: u32, k: *mut u32) -> i32 { *k = 0; err(6) as i32 }
+    fn AdjustTokenPrivileges(_t: usize, _off: i32, _n: usize, _k: u32, _p: usize, _r: usize) -> i32 { err(6) as i32 }
+    fn LookupPrivilegeValueW(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
+    fn LookupPrivilegeValueA(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
+    fn LookupAccountNameW(_s: usize, _n: usize, _i: usize, _k: usize, _d: usize, _m: usize, _u: usize) -> i32 { err(1332) as i32 }
+    fn LookupAccountSidW(_s: usize, _i: usize, _n: usize, _k: usize, _d: usize, _m: usize, _u: usize) -> i32 { err(1332) as i32 }
+    fn GetFileSecurityW(_p: usize, _w: u32, _d: usize, _n: u32, k: *mut u32) -> i32 { *k = 0; err(50) as i32 }
+    fn SetFileSecurityW(_p: usize, _w: u32, _d: usize) -> i32 { err(50) as i32 }
+    fn LsaOpenPolicy(_s: usize, _a: usize, _w: u32, h: *mut usize) -> u32 { *h = 0; 0xC000_0022 }
+    fn LsaAddAccountRights(_h: usize, _s: usize, _r: usize, _n: u32) -> u32 { 0xC000_0022 }
+    fn LsaClose(_h: usize) -> u32 { 0 }
+    fn LsaNtStatusToWinError(_s: u32) -> u32 { 5 }
+    fn GetLargePageMinimum() -> usize { 0 }
+    fn OpenEventW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
+    fn OpenEventA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
+    fn OpenFileMappingW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
+    fn OpenFileMappingA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
+    fn Process32FirstW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
+    fn Process32NextW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn GetVersion() -> u32 { 10 | 19045 << 16 }
     fn GetVersionExA(o: *mut u32) -> i32 { let mut b = [0u32; 71]; b[0] = 284; GetVersionExW(b.as_mut_ptr()); copy(b.as_ptr().add(1), o.add(1), 4); *(o.add(5) as *mut u8) = 0; if *o > 148 { *o.add(37) = 0; *o.add(38) = 1 << 24; } 1 }
     fn VerSetConditionMask(m: u64, t: u32, c: u8) -> u64 { (0..8).filter(|i| t >> i & 1 != 0).fold(m | 1 << 63, |m, i| m | (c as u64 & 7) << (3 * i)) }
@@ -641,6 +686,25 @@ k! {
     fn GetComputerNameA(o: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 256], 256); GetComputerNameExW(0, b.as_mut_ptr(), &mut k); let r = narrow(&b[..k as usize]); let ok = (r.len() as u32) < *n; *n = if ok { put(&r, o, *n) } else { r.len() as u32 + 1 }; ok as i32 }
     fn GetUserNameW(o: *mut u16, n: *mut u32) -> i32 { let r: Vec<u16> = "utente".encode_utf16().collect(); let ok = (r.len() as u32) < *n; if ok { put(&r, o, *n); } *n = r.len() as u32 + 1; ok as i32 }
     fn GetUserNameA(o: *mut u8, n: *mut u32) -> i32 { let ok = 6 < *n; if ok { put(b"utente", o, *n); } *n = 7; ok as i32 }
+    fn GetUserNameExW(_f: u32, _o: *mut u16, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    fn GetUserNameExA(_f: u32, _o: *mut u8, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    // Numeri a caso per chi li chiede alla vecchia maniera; chiavi e certificati di Windows non ce ne sono.
+    fn CryptAcquireContextW(o: *mut usize, _c: *const u16, _p: *const u16, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptAcquireContextA(o: *mut usize, _c: *const u8, _p: *const u8, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptGenRandom(_h: usize, n: u32, o: *mut u8) -> i32 { SystemFunction036(o, n) as i32 }
+    fn CryptReleaseContext(_h: usize, _f: u32) -> i32 { 1 }
+    // Entrare in rete con l'utente di un dominio (SSPI): qui un dominio non c'è, e i programmi provano in un altro modo.
+    fn AcquireCredentialsHandleW() -> u32 { 0x8009_030E }
+    fn AcquireCredentialsHandleA() -> u32 { 0x8009_030E }
+    fn InitializeSecurityContextW() -> u32 { 0x8009_0302 }
+    fn InitializeSecurityContextA() -> u32 { 0x8009_0302 }
+    fn QueryContextAttributesW() -> u32 { 0x8009_0301 }
+    fn QueryContextAttributesA() -> u32 { 0x8009_0301 }
+    fn MakeSignature() -> u32 { 0x8009_0301 }
+    fn VerifySignature() -> u32 { 0x8009_0301 }
+    fn DeleteSecurityContext() -> u32 { 0 }
+    fn FreeCredentialsHandle() -> u32 { 0 }
+    fn FreeContextBuffer() -> u32 { 0 }
     fn GetSystemPowerStatus(o: *mut u8) -> i32 { copy([1, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255].as_ptr(), o, 12); 1 }
     fn GetPriorityClass(_h: Handle) -> u32 { 0x20 }
     fn SetPriorityClass(_h: Handle, _c: u32) -> i32 { 1 }
@@ -657,9 +721,7 @@ k! {
     fn SetDefaultDllDirectories(_f: u32) -> i32 { 1 }
     fn DisableThreadLibraryCalls(_m: usize) -> i32 { 1 }
     fn RegisterApplicationRestart(_p: usize, _f: u32) -> i32 { 0 }
-    // Processi figli, pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
-    fn CreateProcessW(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
-    fn CreateProcessA(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
+    // Pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
     fn CreateNamedPipeW(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
     fn CreateNamedPipeA(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
     fn ConnectNamedPipe(_h: Handle, _o: usize) -> i32 { err(6) as i32 }
@@ -671,8 +733,6 @@ k! {
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
     fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
-    /// `OVERLAPPED`: da noi leggere e scrivere finisce subito, l'esito è già lì.
-    fn GetOverlappedResult(_h: Handle, o: *const usize, n: *mut u32, _wait: i32) -> i32 { *n = *o.add(1) as u32; (*o as i32 == 0) as i32 }
     fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
     /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
     fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {

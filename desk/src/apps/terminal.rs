@@ -290,9 +290,9 @@ impl Terminal {
         (self.side, self.at) = (side, self.views.len() - 1);
     }
 
-    /// Testo scelto: righe intere in mezzo, colonne alle estremità.
+    /// Testo scelto: righe intere in mezzo, colonne alle estremità; se no quel che è scelto nella riga che si scrive.
     fn chosen(&self, fs: &Fs) -> Option<String> {
-        let (k, a, b) = self.sel?;
+        let Some((k, a, b)) = self.sel else { return self.views[self.at].input.scelto() };
         let (a, b) = (a.min(b), a.max(b));
         let mut out = String::new();
         for i in a.0..=b.0 {
@@ -372,6 +372,9 @@ impl Terminal {
             };
             if let Some((a, b)) = sel.filter(|(a, b)| (a.0..=b.0).contains(&i)) {
                 band(if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { usize::MAX }, fade(th.accent, 70));
+            }
+            if let Some((a, b)) = v.input.scelta().filter(|_| i == old && !busy) {
+                band(pl + a, pl + b, fade(th.accent, 70));
             }
             let low = t.to_ascii_lowercase();
             for (b, _) in low.match_indices(&needle).filter(|_| !needle.is_empty()) {
@@ -521,8 +524,19 @@ impl App for Terminal {
             self.sel = Some((k, a, self.pos(k, x, y)));
         }
     }
-    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+    fn up(&mut self, cx: &mut Ctx, _x: i32, y: i32) {
         self.dragging = false;
+        // Nella riga che si scrive è la scelta (o il cursore) del campo: le lettere vanno lì.
+        if let Some((k, a, b)) = self.sel {
+            let v = &mut self.views[k];
+            let (n, pl) = (v.lines.len(), v.prompt(cx.fs).chars().count() + 1);
+            let libera = v.sh.wait.is_none() && v.sh.officina.is_none();
+            if libera && a.0 == n && b.0 == n && a.1.max(b.1) >= pl && y < v.area.y + v.vis.len() as i32 * self.cell.1 {
+                let di = |c: usize| c.saturating_sub(pl).min(v.input.text.chars().count());
+                (v.input.anc, v.input.cur) = (Some(di(a.1)), di(b.1));
+                self.sel = None;
+            }
+        }
         if self.sel.is_some_and(|(_, a, b)| a == b) {
             self.sel = None;
         }
@@ -553,6 +567,10 @@ impl App for Terminal {
             cx.reqs.push(Req::CloseMe);
         }
         self.views.iter_mut().fold(false, |new, v| v.step(cx) | new)
+    }
+    /// Ctrl e una lettera sono della shell e dei suoi programmi, come in ogni terminale (Ctrl+W in nano cerca).
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m == Mods { ctrl: true, ..Mods::NONE } && matches!(k, Key::Char(c) if c.is_ascii_alphabetic())
     }
     /// Tasti di Konsole: con Ctrl+Maiusc i comandi del terminale (Ctrl da solo resta alla shell).
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
@@ -605,7 +623,7 @@ impl App for Terminal {
             (
                 "Modifica",
                 vec![
-                    MenuItem::new("Copia", "Ctrl Maiusc C", 710).sym(Sym::Copy).enabled(self.sel.is_some()),
+                    MenuItem::new("Copia", "Ctrl Maiusc C", 710).sym(Sym::Copy).enabled(self.sel.is_some() || self.views[self.at].input.scelta().is_some()),
                     MenuItem::new("Incolla", "Ctrl Maiusc V", 711).sym(Sym::Paste),
                     MenuItem::new("Seleziona tutto", "Ctrl Maiusc A", 712),
                     MenuItem::sep(),
@@ -656,9 +674,7 @@ impl App for Terminal {
                     let b = w.run.vt.as_ref().map_or(Vec::new(), |t| t.pasted(&clip));
                     return w.run.type_in(&b);
                 }
-                for c in clip.chars().take_while(|&c| c != '\n') {
-                    v.input.key(Key::Char(c), Mods::NONE);
-                }
+                v.input.incolla(clip.lines().next().unwrap_or(""));
             }
             712 => {
                 let v = &self.views[self.at];
@@ -723,7 +739,7 @@ impl Terminal {
         match k {
             Key::Enter => {
                 let l = core::mem::take(&mut v.input.text);
-                v.input.cur = 0;
+                v.input.set("");
                 v.run(cx, &l);
             }
             Key::PgUp | Key::PgDn | Key::Up | Key::Down if m.shift => {
@@ -751,7 +767,21 @@ impl Terminal {
                 v.out(&format!("{} {}^C", pr, v.input.text), TEXT);
                 v.input.set("");
             }
-            _ if m.cmd() => return false,
+            // I tasti di riga di ogni shell: inizio, fine, via la parola, via fino all'inizio o alla fine, annulla.
+            Key::Char(c @ ('a' | 'e' | 'w' | 'u' | 'k' | 'z')) if m.ctrl => {
+                match c {
+                    'a' => v.input.key(Key::Home, Mods::NONE),
+                    'e' => v.input.key(Key::End, Mods::NONE),
+                    'w' => v.input.key(Key::Backspace, m),
+                    'u' => v.input.key(Key::Backspace, Mods::CMD),
+                    'z' => v.input.key(k, m),
+                    _ => {
+                        v.input.anc = Some(v.input.text.chars().count());
+                        v.input.key(Key::Delete, Mods::NONE)
+                    }
+                };
+            }
+            _ if m.cmd() && matches!(k, Key::Char(_)) => return false,
             _ => {
                 v.input.key(k, m);
                 v.scroll = 0;

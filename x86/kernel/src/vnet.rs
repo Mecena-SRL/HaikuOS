@@ -7,7 +7,7 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_virtio::net::{self, F_MAC, FRAME_MAX};
 use haiku_virtio::{common as cc, negotiate, status as st, Caps, Error, Mem, Queue, Seg};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
 use crate::{pci, timer};
 
@@ -94,7 +94,7 @@ fn msix_table(d: pci::Dev, cfg: &[u8; 256]) -> Option<(u8, usize)> {
         if cfg[p] == 0x11 {
             let t = u32::from_le_bytes(cfg[p + 4..p + 8].try_into().ok()?);
             let a = bar(d, (t & 7) as u8) + (t & !7) as u64;
-            return reach(a, 16).then_some((p as u8, a as usize));
+            return Some((p as u8, window(a, 16)?));
         }
         p = cfg[p + 1] as usize & 0xFC;
     }
@@ -141,8 +141,8 @@ impl Net {
         }
         let caps = Caps::parse(&cfg)?;
         let at = |c: haiku_virtio::Cap, len: u64| {
-            let a = bar(d, c.bar) + c.offset as u64;
-            (c.bar < 6 && a > c.offset as u64 && reach(a, len)).then_some(a as usize)
+            let a = if c.bar < 6 { bar(d, c.bar) } else { 0 };
+            if a == 0 { None } else { window(a + c.offset as u64, len) }
         };
         let common = at(caps.common, 0x38).ok_or(Error::NoCaps)?;
         let notify = at(caps.notify, caps.notify.length as u64).ok_or(Error::NoCaps)?;

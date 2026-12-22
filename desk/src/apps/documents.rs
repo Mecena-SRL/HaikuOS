@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use haiku_carta::{rich, slot_char, Carta, SLOTS};
 use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt};
 use haiku_office::zip;
-use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA, SYS_WHEEL};
+use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
@@ -182,7 +182,7 @@ impl App for Documents {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        self.sent.disegna(p, &th, r, &self.buf, None);
+        self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
         p.restore(old);
         if fresh {
             self.sync();
@@ -219,8 +219,11 @@ impl App for Documents {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
     }
     /// Ctrl+tasto e tasti F prima del sistema (come Writer); Ctrl+N, W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {

@@ -14,7 +14,7 @@ const BLOCCHI = {
   'Il video': [['Flottante', "videoF(t)"], ['Agganciato, disposizione Immagini', "videoFisso(t)"], ['Dove può stare', "videoPosti(t)"], ['Tutte le opzioni', "videoOpzioni(t)"], ["Sull'altro schermo, per chi suona", "videoSchermo(t)"], ['Semplice', "videoS(t)"]],
   'Il master e il disco': [['Rifinire il brano', "masterB(t)"], ['Il disco', "discoB(t)"], ['La consegna', "consegnaB(t)"], ['Condividi, Semplice', "condividiS(t)"]],
   'Lo spartito': [['A pagine', "bancoPagine(t)"]],
-  'Comporre il banco': [['Componi', "bancoComponi(t)"], ['Pannelli di lato', "fogliLato(t)"], ['A riposo e quando ci passi', "riposo(t)"]],
+  'I pannelli': [['Spostarne uno dal nome', "bancoSposta(t)"], ['Pannelli di lato', "fogliLato(t)"], ['A riposo e quando ci passi', "riposo(t)"]],
 };
 const due = n => String(n).padStart(2, '0');
 (async () => {
