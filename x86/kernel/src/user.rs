@@ -78,6 +78,8 @@ fn alloc_pages(app: u8, key: u64, code: usize, data: usize) -> bool {
     }
     true
 }
+/// Numero del programma caricato in ogni posto (`spectre::program`).
+static BORN: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
 pub const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
@@ -502,6 +504,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
         *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
+        crate::spectre::enter(BORN[a].load(Ordering::Relaxed));
         let cr3 = (*addr_of!(CR3S))[a];
         *((top - 32) as *mut u64) = if crate::kpti::on() {
             crate::kpti::arm(top - 32, cr3) // le tabelle dell'app si caricano solo all'uscita
@@ -640,6 +643,7 @@ fn load_at(app: u8, name: &str, m: &AppManifest, code: (&u8, &u8), base: u64, la
     }
     // SAFETY: l'app non gira mentre si scrive il suo CR3.
     unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
+    BORN[app as usize].store(crate::spectre::program(), Ordering::Relaxed);
     with_mono(|mono| mono.launch(app, m))
 }
 
@@ -767,6 +771,22 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     let par = parallel(total.cpu_threads as usize);
     let (n, mask) = par.unwrap_or((0, 0));
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
+}
+
+/// Due app a turno sullo stesso core: una barriera a ogni cambio, nessuna se resta la stessa.
+pub fn spectre_selftest() -> bool {
+    const B: u8 = 3;
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    let mut ok = load(userland::APP, &TEST_APP, code) && load(B, &TEST_APP, code);
+    let before = crate::spectre::switches();
+    for app in [userland::APP, B, B, userland::APP, userland::APP, B] {
+        ok = ok && run_slice(app, 0, USER_BASE) == PREEMPTED;
+    }
+    let n = crate::spectre::switches() - before;
+    close(userland::APP);
+    close(B);
+    ok && n == 4
 }
 
 /// Con la protezione da Meltdown accesa: nelle tabelle di un'app che ha già girato ci sono solo le sue

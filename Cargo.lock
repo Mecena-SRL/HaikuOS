@@ -460,6 +460,7 @@ dependencies = [
 name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
+ "haiku-caps",
  "libc",
 ]
 

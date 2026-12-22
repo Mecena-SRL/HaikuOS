@@ -105,7 +105,10 @@ impl<'a> Space<'a> {
         }
         // SAFETY: `pages` è un array contiguo di pagine; l'intervallo è dentro.
         let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, self.pages.len() * PAGE) };
-        Some(&mut all[off..end])
+        // Limiti validi anche per ciò che la CPU esegue in anticipo (Spectre v1).
+        let off = haiku_caps::nospec(off, all.len() + 1);
+        let len = haiku_caps::nospec(len, all.len() - off + 1);
+        all.get_mut(off..off + len)
     }
 
     /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
@@ -419,7 +422,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=16 => match page.get(..len as usize) {
+                    1..=16 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);

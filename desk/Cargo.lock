@@ -381,6 +381,9 @@ dependencies = [
 [[package]]
 name = "haiku-cushion"
 version = "0.2.0"
+dependencies = [
+ "haiku-caps",
+]
 
 [[package]]
 name = "haiku-debpkg"

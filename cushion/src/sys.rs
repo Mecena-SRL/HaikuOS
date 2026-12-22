@@ -156,7 +156,10 @@ impl Session {
     // ---- File ----
 
     pub(crate) fn open_of(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Open>>, i64> {
-        self.p(t)?.fds.get(fd as u32 as usize).and_then(|f| f.as_ref()).map(|f| f.open.clone()).ok_or(EBADF)
+        let v = &self.p(t)?.fds;
+        let i = fd as u32 as usize;
+        // Il numero lo sceglie il programma: maschera anche per l'esecuzione anticipata (Spectre v1).
+        v.get(haiku_caps::nospec(i, v.len())).filter(|_| i < v.len()).and_then(|f| f.as_ref()).map(|f| f.open.clone()).ok_or(EBADF)
     }
 
     pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
