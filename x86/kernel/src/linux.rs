@@ -17,7 +17,7 @@ use haiku_cushion::{Cpu, Machine, Session, Trap, World};
 use crate::{idt, paging, user};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
-const WIN: u64 = 0xFFFF_FF00_0000_0000;
+pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
 const HEAD: u64 = WIN + 0x1000;
 const TABLE: u64 = WIN + 0x2000;
 const DATA: u64 = WIN + 0x3000;
@@ -59,6 +59,9 @@ global_asm!(
     "ret",
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
     "win_go:",
+    // Buffer interni della CPU svuotati (MDS), come `to_user`.
+    "movabs rbx, {data}",
+    "verw word ptr [rbx + 16]",
     "mov cr3, r8",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
@@ -96,7 +99,7 @@ extern "C" {
 #[repr(C, align(4096))]
 struct Table([[u64; 2]; 256]);
 static mut IDT: Table = Table([[0; 2]; 256]);
-/// `[0]` CR3 del kernel, `[1]` RSP del kernel; dalla fine in giù lo stack delle trappole.
+/// `[0]` CR3 del kernel, `[1]` RSP del kernel, `[2]` selettore per `verw`; dalla fine in giù lo stack delle trappole.
 #[repr(C, align(4096))]
 struct Data([u64; 512]);
 static mut SHARED: Data = Data([0; 512]);
@@ -112,6 +115,7 @@ pub fn init() -> bool {
         let pages = [(code, false), (idt::head(), true), (addr_of!(IDT) as u64, false), (addr_of!(SHARED) as u64, true)];
         let Some(e) = paging::window(&pages) else { return false };
         (*addr_of_mut!(SHARED)).0[0] = paging::kernel_cr3();
+        (*addr_of_mut!(SHARED)).0[2] = idt::KERNEL_DS as u64;
         idt::alias(HEAD);
         *addr_of_mut!(SLOT) = e;
         true

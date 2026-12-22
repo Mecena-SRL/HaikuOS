@@ -40,11 +40,14 @@ const TSS0: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0
 /// GDT e TSS del core 0, da soli in una pagina: la finestra dei programmi Linux (`linux.rs`) la mostra
 /// anche a un altro indirizzo, senza portarsi dietro altro del kernel.
 #[repr(C, align(4096))]
-struct Head {
+pub struct Head {
     gdt: [u64; 7],
     tss: Tss,
 }
-static mut HEAD: Head = Head { gdt: GDT0, tss: TSS0 };
+impl Head {
+    pub const NEW: Head = Head { gdt: GDT0, tss: TSS0 };
+}
+static mut HEAD: Head = Head::NEW;
 
 /// null, codice 64 bit, dati, TSS (16 byte), dati utente, codice utente 64 bit (DPL 3).
 const GDT0: [u64; 7] = [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0, 0x00cf_f200_0000_ffff, 0x00af_fa00_0000_ffff];
@@ -78,7 +81,7 @@ struct Gate {
 const MISSING: Gate = Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _r: 0 };
 /// 32 eccezioni + interrupt dell'APIC (apic.rs): timer a 32, spurio a 47.
 /// Fino a 0x80: chiamata di sistema delle app in ring 3 (user.rs).
-const NGATES: usize = 0x81;
+pub const NGATES: usize = 0x81;
 static mut IDT: [Gate; NGATES] = [MISSING; NGATES];
 
 // Stub per vettore: chi non ha codice d'errore ne spinge uno finto (0), così il frame è uguale
@@ -123,6 +126,8 @@ global_asm!(
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "add rsp, 16",
+    // Verso un'app si passa sempre da `to_user` (kpti.rs).
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 
@@ -215,7 +220,7 @@ fn field(name: &str, v: u64) {
 }
 
 #[no_mangle]
-extern "C" fn exception_entry(f: &mut Frame) {
+pub extern "C" fn exception_entry(f: &mut Frame) {
     let v = f.vector;
     if v == 2 && crate::unimem::on_nmi() {
         return;
@@ -317,17 +322,30 @@ pub fn init_ap(cpu: usize) {
     assert!((1..CPUS).contains(&cpu));
     // SAFETY: ogni core tocca solo le proprie voci, una volta all'avvio.
     unsafe {
-        let top = addr_of!(AP_DF[cpu]) as u64 + 4096;
-        load(addr_of_mut!(AP_GDT[cpu]), addr_of_mut!(AP_TSS[cpu]), top);
+        if crate::kpti::on() {
+            // GDT e TSS dove li vede anche un'app: la CPU li legge a ogni trappola.
+            let h = crate::kpti::head(cpu);
+            load(addr_of_mut!((*h).gdt), addr_of_mut!((*h).tss), fault_stack(cpu));
+        } else {
+            load(addr_of_mut!(AP_GDT[cpu]), addr_of_mut!(AP_TSS[cpu]), fault_stack(cpu));
+        }
     }
     load_idt();
+    crate::kpti::cpu_init(cpu);
+}
+
+/// Cima dello stack del double fault del core `cpu`.
+pub fn fault_stack(cpu: usize) -> u64 {
+    // SAFETY: solo indirizzi.
+    unsafe {
+        if cpu == 0 { addr_of!(DF_STACK) as u64 + core::mem::size_of::<Stack>() as u64 } else { addr_of!(AP_DF[cpu]) as u64 + 4096 }
+    }
 }
 
 /// Carica GDT, TSS e IDT. Va chiamata presto, prima di qualsiasi codice che possa fallire.
 pub fn init() {
     unsafe {
-        let top = addr_of!(DF_STACK) as u64 + core::mem::size_of::<Stack>() as u64;
-        load(addr_of_mut!(HEAD.gdt), addr_of_mut!(HEAD.tss), top);
+        load(addr_of_mut!(HEAD.gdt), addr_of_mut!(HEAD.tss), fault_stack(0));
 
         let table = &*addr_of!(exc_stub_table);
         let idt = &mut *addr_of_mut!(IDT);
@@ -351,6 +369,9 @@ pub fn init() {
 
 /// Core secondari: stessa IDT del core di avvio (la GDT del trampolino ha gli stessi selettori).
 pub fn load_idt() {
+    if crate::kpti::load_idt() {
+        return;
+    }
     unsafe {
         let idt = &*addr_of!(IDT);
         let ip = Pointer { limit: (core::mem::size_of::<[Gate; NGATES]>() - 1) as u16, base: idt.as_ptr() as u64 };
@@ -365,6 +386,7 @@ pub fn set_irq(v: usize, h: u64) {
     unsafe {
         (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0x8E, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
     }
+    crate::kpti::sync();
 }
 
 /// Indice logico del core che chiama (0 = core di avvio), dalla GDT caricata: ogni core ha la sua.
@@ -373,6 +395,9 @@ pub fn cpu() -> usize {
     // SAFETY: `sgdt` scrive 10 byte in `p`.
     unsafe { asm!("sgdt [{}]", in(reg) &mut p, options(nostack)) };
     let base = p.base;
+    if let Some(c) = crate::kpti::cpu_of(base) {
+        return c;
+    }
     let first = addr_of!(AP_GDT) as u64;
     let size = core::mem::size_of::<[u64; 7]>() as u64;
     if (first..first + size * CPUS as u64).contains(&base) { ((base - first) / size) as usize } else { 0 }
@@ -382,12 +407,30 @@ pub fn cpu() -> usize {
 /// Ogni core lo imposta prima di entrare in ring 3.
 pub fn set_rsp0(top: u64) {
     // SAFETY: solo il TSS di questo core; letto dalla CPU al passaggio ring 3 → ring 0.
+    unsafe { (*tss()).rsp[0] = top }
+}
+
+/// TSS del core che chiama.
+fn tss() -> *mut Tss {
+    // SAFETY: solo indirizzi.
     unsafe {
         match cpu() {
-            0 => (*addr_of_mut!(HEAD)).tss.rsp[0] = top,
-            c => (*addr_of_mut!(AP_TSS[c])).rsp[0] = top,
+            0 => addr_of_mut!(HEAD.tss),
+            c if crate::kpti::on() => addr_of_mut!((*crate::kpti::head(c)).tss),
+            c => addr_of_mut!(AP_TSS[c]),
         }
     }
+}
+
+/// Stack `n` (1..=7) della IST del core che chiama.
+pub fn set_ist(n: usize, top: u64) {
+    // SAFETY: come `set_rsp0`; il gate che lo usa si carica dopo.
+    unsafe { (*tss()).ist[n - 1] = top }
+}
+
+/// Gate di interrupt verso `h`, chiamabile dal ring `dpl`, sullo stack `ist` (0 = quello corrente).
+pub fn gate(h: u64, dpl: u64, ist: u64) -> [u64; 2] {
+    [h & 0xffff | (KERNEL_CS as u64) << 16 | ist << 32 | (0x8E | dpl << 5) << 40 | (h >> 16 & 0xffff) << 48, h >> 32]
 }
 
 /// Pagina con GDT e TSS del core 0.
@@ -419,7 +462,7 @@ pub fn handler(v: usize) -> u64 {
 /// Tabella di 256 gate verso `at(v)`; quelli senza gestore restano assenti.
 pub fn fill(t: &mut [[u64; 2]; 256], at: impl Fn(usize) -> Option<u64>) {
     for (v, g) in t.iter_mut().enumerate() {
-        *g = at(v).map_or([0; 2], |h| [h & 0xffff | (KERNEL_CS as u64) << 16 | 0x8E << 40 | (h >> 16 & 0xffff) << 48, h >> 32]);
+        *g = at(v).map_or([0; 2], |h| gate(h, 0, 0));
     }
 }
 
@@ -435,6 +478,7 @@ pub fn set_user_gate(v: usize, h: u64) {
     unsafe {
         (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0xEE, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
     }
+    crate::kpti::sync();
 }
 
 /// Prova: un breakpoint deve passare dal gestore e tornare qui.
