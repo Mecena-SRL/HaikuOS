@@ -292,7 +292,7 @@ fn background_position_in_px_for_sprites() {
     let mut images = web::image::ImageCache::default();
     images.insert(String::from("s.png"), web::image::Image { width: 20, height: 300, pixels: vec![0; 20 * 300] });
     let html = "<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>";
-    let p = web::render_html_with_images(html, None, &[], Some(&images), (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
+    let p = web::render_html_with_images(html, None, &[], &images, (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { tile, .. }, .. } if (tile.x, tile.y) == (8.0, 8.0 - 261.0))));
 }
 

@@ -1,7 +1,7 @@
 //! Disegno della display list di una pagina nell'area del contenuto: gruppi (ritagli, box fissi,
 //! riquadri che scorrono, livelli), animazioni, testo. Le coordinate della pagina sono px CSS.
 
-use crate::faces::{web_font, Faces, Signs};
+use crate::faces;
 use crate::rnd;
 use crate::sheet::{ceil, meet, Corner, Cut, Grad, Ink, Round, Shape, Sheet, Side, Soft, Tiled};
 use crate::surface::RgbSurface;
@@ -11,8 +11,9 @@ use alloc::vec::Vec;
 use haiku_gui::layout::Rect;
 use web::css::cascade::{mul, rotation};
 use web::css::values::Color;
+use web::font::{Face, Glyph};
 use web::image::{Image, ImageCache, Pic};
-use web::layout::{BulletKind, Face, Item, LayerSpec, Page, Paint, Radii, Scroller, View};
+use web::layout::{BulletKind, Item, LayerSpec, Page, Paint, Radii, Scroller, View};
 use web::math::sqrt;
 use web::raster::{blend, lerp, over, premul, resize, scale, Mask, Raster};
 use web::svg::{cover, fx, Svg};
@@ -26,9 +27,10 @@ const MAX_SCALED: i64 = 4 << 20;
 /// Disegna le pagine e tiene pronti glifi, angoli, ombre e immagini già ridimensionate.
 #[derive(Default)]
 pub struct Painter {
-    pub faces: Faces,
-    glyphs: BTreeMap<(u32, u32, u32), (Mask, f32)>,
+    glyphs: BTreeMap<(u32, u16, u32), Mask>,
     glyph_bytes: usize,
+    /// Appoggio per i segni di un testo.
+    line: Vec<Glyph>,
     corners: Vec<((u32, u32), Rc<Corner>)>,
     softs: Vec<([u32; 11], Rc<Soft>)>,
     images: Vec<((u32, i32, i32), Rc<Vec<u32>>)>,
@@ -79,10 +81,6 @@ fn grow(r: Rect, by: i32) -> Rect {
 }
 
 impl Painter {
-    pub fn new(faces: Faces) -> Painter {
-        Painter { faces, ..Default::default() }
-    }
-
     /// Disegna `page` in `area` (px dello schermo) vista da `view`, con `zoom` px dello schermo per
     /// px CSS e le animazioni al tempo `t` (ms dal caricamento).
     #[allow(clippy::too_many_arguments)]
@@ -121,7 +119,7 @@ impl Painter {
 
     /// Disegno `svg` nel riquadro `r` del dispositivo; se è enorme o si muove, solo la parte che sta
     /// in `cut`.
-    fn vector(&mut self, images: Option<&ImageCache>, svg: &Rc<Svg>, r: Rect, cut: Rect, t: f32) -> Option<Tiled> {
+    fn vector(&mut self, svg: &Rc<Svg>, r: Rect, cut: Rect, t: f32) -> Option<Tiled> {
         let size = (r.w as f32, r.h as f32);
         let whole = Rect::new(0, 0, r.w, r.h);
         let mut part = whole;
@@ -146,7 +144,7 @@ impl Painter {
                 e.3
             }
             None => {
-                let px = Rc::new(svg.paint(size, (part.x, part.y), part.w, part.h, &Signs { faces: &self.faces, images }, t));
+                let px = Rc::new(svg.paint(size, (part.x, part.y), part.w, part.h, t));
                 if !svg.live {
                     self.vectors.push((svg.clone(), (r.w, r.h), part, px.clone()));
                 }
@@ -285,7 +283,7 @@ impl<'p> Run<'p> {
         if let Some(f) = filter {
             fx::css(f, &mut px, r.w as usize, map.z);
         }
-        if let Some(c) = l.clip.as_ref().and_then(|c| cover(c, &to, r.w, r.h, &Signs { faces: &self.p.faces, images: self.images })) {
+        if let Some(c) = l.clip.as_ref().and_then(|c| cover(c, &to, r.w, r.h)) {
             px.iter_mut().zip(c).for_each(|(p, a)| *p = scale(*p, a as u32));
         }
         if !l.mask.is_empty() {
@@ -374,7 +372,7 @@ impl<'p> Run<'p> {
                 if empty(r) || (!svg.open && empty(meet(r, cut.r))) {
                     return;
                 }
-                if let Some(t) = self.p.vector(self.images, svg, r, cut.r, self.t) {
+                if let Some(t) = self.p.vector(svg, r, cut.r, self.t) {
                     let s = if svg.open { Shape::plain(t.tile) } else { self.shape(map, rect, radius) };
                     sh.fill(cut, &s, &Ink::Image(t));
                 }
@@ -473,7 +471,7 @@ impl<'p> Run<'p> {
                 Tiled { px, w, h, tile, repeat }
             }
             // Una mattonella che si ripete serve intera.
-            Pic::Vector(v) => Tiled { repeat, ..self.p.vector(self.images, v, tile, if repeat == (false, false) { seen } else { tile }, self.t)? },
+            Pic::Vector(v) => Tiled { repeat, ..self.p.vector(v, tile, if repeat == (false, false) { seen } else { tile }, self.t)? },
         }))
     }
 
@@ -496,16 +494,33 @@ impl<'p> Run<'p> {
             sh.rect(cut, Rect::new(x0, by + rnd(px * 0.1).max(1), x1 - x0, thick), premul(*line));
         }
         if !matches!(ink, Ink::Flat(c) if c >> 24 == 0) {
-            let mut pen = x * map.z + map.x;
-            for c in text.chars() {
-                // La penna si ferma ogni quarto di pixel: basta per spaziature regolari.
-                let q = crate::rnd(pen * 4.0);
-                let (m, adv) = self.p.glyph(self.images, c, *face, px, (q & 3) as u32);
-                if pen < (cut.r.x + cut.r.w) as f32 {
-                    sh.stamp(cut, m, (q >> 2) + m.ox, by + m.oy, &ink);
+            let mut line = core::mem::take(&mut self.p.line);
+            line.clear();
+            face.shape(text, gap.0 != 0.0, &mut line);
+            let (mut pen, k, end) = (x * map.z + map.x, px / 65536.0, (cut.r.x + cut.r.w + em) as f32);
+            for g in &line {
+                if pen > end {
+                    break;
                 }
-                pen += (adv * size + gap.0 + if c == ' ' || c == '\u{a0}' { gap.1 } else { 0.0 }) * map.z;
+                // La penna si ferma ogni quarto di pixel: basta per spaziature regolari.
+                let q = rnd((pen + g.dx as f32 * k) * 4.0);
+                let y = by - rnd(g.dy as f32 * k);
+                let mut put = |p: &mut Painter, g: &Glyph, ink: &Ink| {
+                    let m = p.glyph(face, g, px, (q & 3) as u32);
+                    sh.stamp(cut, m, (q >> 2) + m.ox, y + m.oy, ink);
+                };
+                match face.layers(g) {
+                    // Un'emoji ha i suoi colori, strato per strato.
+                    Some(l) => l.iter().for_each(|(g, c)| match c {
+                        Some(c) => put(&mut *self.p, g, &Ink::Flat(premul(*c))),
+                        None => put(&mut *self.p, g, &ink),
+                    }),
+                    None if g.space => {}
+                    None => put(&mut *self.p, g, &ink),
+                }
+                pen += g.adv as f32 * k + (if g.mark { 0.0 } else { gap.0 } + if g.space { gap.1 } else { 0.0 }) * map.z;
             }
+            self.p.line = line;
         }
         if *strike {
             sh.rect(cut, Rect::new(x0, by - rnd(px * 0.29), x1 - x0, thick), premul(*line));
@@ -536,20 +551,14 @@ impl<'p> Run<'p> {
 }
 
 impl Painter {
-    /// Maschera e avanzo (em) di `c`, con la penna a `phase` quarti di pixel.
-    fn glyph(&mut self, images: Option<&ImageCache>, c: char, face: Face, px: f32, phase: u32) -> (&Mask, f32) {
-        let web = web_font(images, face);
-        // I byte dell'indice delle tabelle (con le somme di controllo) distinguono un carattere web.
-        let id = web.map_or(0, |f| f.data.iter().take(256).fold(0x811c_9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193)) | 1);
-        let key = (id, c as u32 | (face.kind as u32) << 21 | (face.weight as u32) << 23 | (face.italic as u32) << 27, (px * 16.0) as u32 * 4 + phase);
-        if !self.glyphs.contains_key(&key) {
-            let sign = self.faces.sign(c, face, web.map(|f| f.data.as_slice()), web.map_or((400, false), |f| (f.drawn(), f.italic)));
-            let g = sign.map_or((Mask::default(), 0.5), |s| (s.mask(px, phase as f32 / 4.0), s.adv));
-            self.glyph_bytes += g.0.a.len() + 64;
-            self.glyphs.insert(key, g);
-        }
-        let g = &self.glyphs[&key];
-        (&g.0, g.1)
+    /// Maschera di un segno, con la penna a `phase` quarti di pixel.
+    fn glyph(&mut self, face: &Face, g: &Glyph, px: f32, phase: u32) -> &Mask {
+        let key = (face.cut(g).map_or(0, |c| c.id), g.gid, (px * 16.0) as u32 * 4 + phase);
+        self.glyphs.entry(key).or_insert_with(|| {
+            let m = faces::mask(face, g, px, phase as f32 / 4.0);
+            self.glyph_bytes += m.a.len() + 64;
+            m
+        })
     }
 }
 

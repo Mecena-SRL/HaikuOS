@@ -9,6 +9,7 @@
 use crate::css::selector::MatchState;
 use crate::http::{Client, Connector, HttpError, Response};
 use crate::image::{ImageCache, Pic};
+use crate::font::{Font, FontSet};
 use crate::layout::{Item, Page, Paint, TextMeasure, View};
 use crate::url::Url;
 use alloc::rc::Rc;
@@ -21,7 +22,7 @@ pub const MAX_IMAGES: usize = 64;
 /// File di disegni (`<use href="icone.svg#nome">`) per pagina.
 const MAX_SPRITES: usize = 8;
 /// Caratteri web per pagina e dimensione massima di ciascuno.
-pub const MAX_FONTS: usize = 6;
+pub const MAX_FONTS: usize = 24;
 pub const MAX_FONT_BYTES: usize = 2 << 20;
 /// Video per pagina e byte per video (WebM VP8, scaricato intero).
 pub const MAX_VIDEOS: usize = 4;
@@ -541,7 +542,7 @@ impl Browser {
                 }
                 return;
             }
-            Ok(resp) => self.entry_from_response(client, resp),
+            Ok(resp) => self.entry_from_response(client, resp, measure),
             Err(HttpError::Certificate(why)) => Entry {
                 url: url.to_string(),
                 title: String::from("Connessione non sicura"),
@@ -584,7 +585,7 @@ impl Browser {
         let web = entry.security != Security::Internal && entry.security != Security::CertificateError;
         self.push_entry(entry, measure);
         if web {
-            self.fetch_backgrounds(client, measure);
+            self.fetch_needed(client, measure);
         }
         if let Some((cookies, cache)) = saved {
             self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
@@ -602,7 +603,7 @@ impl Browser {
         self.scroll_by(y - cur);
     }
 
-    fn entry_from_response<C: Connector>(&mut self, client: &mut Client<C>, resp: Response) -> Entry {
+    fn entry_from_response<C: Connector>(&mut self, client: &mut Client<C>, resp: Response, measure: &dyn TextMeasure) -> Entry {
         let security = if resp.downgraded {
             Security::Downgraded
         } else if resp.secure {
@@ -713,31 +714,14 @@ impl Browser {
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
         let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
-        // Di una famiglia divisa in pezzi (`unicode-range`) serve quello che copre più testo.
-        let text = doc.text_content(0);
-        let covers = |f: &crate::font::Face| if f.range.is_empty() { text.len() } else { text.chars().filter(|c| f.range.iter().any(|r| (r.0..=r.1).contains(&(*c as u32)))).count() };
-        let mut faces: Vec<_> = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c)).map(|f| (covers(&f), f)).collect();
-        faces.sort_by_key(|f| core::cmp::Reverse(f.0));
-        let mut tried = 0;
-        for (_, f) in faces {
-            let Ok(link) = resp.url.join(&f.url) else { continue };
-            if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.weight == f.weight && w.italic == f.italic) {
-                continue;
-            }
-            tried += 1;
-            let r = self.resource(client, sw.as_ref(), security, &page_host, &link, crate::adblock::Kind::Font);
-            let data = r.and_then(|r| crate::font::sfnt(&r.body, MAX_FONT_BYTES));
-            if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
-                images.fonts.push(crate::font::WebFont { family: f.family, weight: f.weight, italic: f.italic, data });
-            }
-        }
+        images.fonts = FontSet::new(css.iter().chain(inline.iter()).flat_map(|c| crate::font::rules(c)).collect());
         for link in crate::sprite_links(&doc, &resp.url).into_iter().take(MAX_SPRITES) {
             let r = self.resource(client, sw.as_ref(), security, &page_host, &link, crate::adblock::Kind::Image);
             if let Some(s) = r.and_then(|r| crate::svg::Sprite::load(&r.body)) {
                 images.sprites.push((link.to_string(), Rc::new(s)));
             }
         }
-        self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
+        self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images, measure);
         self.fetch_videos(client, sw.as_ref(), security, &page_host, &doc, &resp.url, &mut images);
         Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
@@ -755,18 +739,18 @@ impl Browser {
 
     /// Decodifica `links` in `images`: quelle scritte nell'indirizzo (`data:`) subito, le altre
     /// scaricate; niente http in pagine https, blocco come immagine, al massimo `MAX_IMAGES`.
-    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<String>, images: &mut ImageCache) {
+    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<String>, images: &mut ImageCache, measure: &dyn TextMeasure) {
         let mut left = MAX_IMAGES;
         for key in links {
             if key.starts_with("data:") {
-                if let Some(p) = crate::url::data(&key).and_then(|d| Pic::load(&d.1)) {
+                if let Some(p) = crate::url::data(&key).and_then(|d| Pic::load(&d.1, measure)) {
                     images.insert(key, p);
                 }
                 continue;
             }
             let Some(link) = Url::parse(&key).ok().filter(|_| left > 0) else { continue };
             left -= 1;
-            if let Some(p) = self.resource(client, sw, security, page_host, &link, crate::adblock::Kind::Image).and_then(|r| Pic::load(&r.body)) {
+            if let Some(p) = self.resource(client, sw, security, page_host, &link, crate::adblock::Kind::Image).and_then(|r| Pic::load(&r.body, measure)) {
                 images.insert(key, p);
             }
         }
@@ -850,35 +834,52 @@ impl Browser {
         }
     }
 
-    /// Immagini di sfondo CSS: si conoscono solo dopo il layout; scaricate, si rifà il layout.
-    fn fetch_backgrounds<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) {
-        let tab = self.tab();
-        let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
-        let Ok(base) = Url::parse(&e.url) else { return };
-        let mut links: Vec<String> = Vec::new();
-        let mut want = |p: &Paint| {
-            if let Paint::Image { src, .. } = p {
-                if e.images.find(src).is_none() && !links.contains(src) {
-                    links.push(src.clone());
+    /// Caratteri e immagini di sfondo, che si conoscono solo dopo il layout: scaricati, si rifà.
+    /// Ogni giro può scoprirne altri.
+    fn fetch_needed<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) {
+        let mut asked: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let tab = self.tab();
+            let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
+            let Ok(base) = Url::parse(&e.url) else { return };
+            let mut links: Vec<String> = Vec::new();
+            let mut want = |p: &Paint| {
+                if let Paint::Image { src, .. } = p {
+                    if e.images.find(src).is_none() && !links.contains(src) && !asked.contains(src) {
+                        links.push(src.clone());
+                    }
+                }
+            };
+            for it in &page.items {
+                match it {
+                    Item::Fill { paint, .. } => want(paint),
+                    Item::Layer { spec: Some(l) } => l.mask.iter().for_each(|m| want(&m.1)),
+                    _ => {}
                 }
             }
-        };
-        for it in &page.items {
-            match it {
-                Item::Fill { paint, .. } => want(paint),
-                Item::Layer { spec: Some(l) } => l.mask.iter().for_each(|m| want(&m.1)),
-                _ => {}
+            let fonts = e.images.fonts.wanted();
+            if links.is_empty() && fonts.is_empty() {
+                return;
             }
+            asked.extend(links.iter().cloned());
+            let (security, mut images, host) = (e.security, e.images.clone(), base.host_str());
+            let sw = self.sw_of(&base.origin());
+            for (i, src) in fonts {
+                // La prima sorgente che risponde e si apre.
+                let font = src.iter().filter(|_| images.fonts.loaded() < MAX_FONTS).find_map(|u| {
+                    let data = match crate::url::data(u) {
+                        Some(d) => d.1,
+                        None => self.resource(client, sw.as_ref(), security, &host, &base.join(u).ok()?, crate::adblock::Kind::Font)?.body,
+                    };
+                    Font::open(crate::font::sfnt(&data, MAX_FONT_BYTES)?)
+                });
+                images.fonts.settle(i, font);
+            }
+            self.fetch_images(client, sw.as_ref(), security, &host, links, &mut images, measure);
+            let t = self.tab_mut();
+            t.entries[t.index].images = images;
+            self.relayout(measure);
         }
-        if links.is_empty() {
-            return;
-        }
-        let (security, mut images) = (e.security, e.images.clone());
-        let sw = self.sw_of(&base.origin());
-        self.fetch_images(client, sw.as_ref(), security, &base.host_str(), links, &mut images);
-        let t = self.tab_mut();
-        t.entries[t.index].images = images;
-        self.relayout(measure);
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {
@@ -930,7 +931,7 @@ impl Browser {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
             None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
-        let (_, mut page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        let (_, mut page) = crate::render_html_with_images(src, base.as_ref(), &css, &e.images, vp, measure, &state);
         if let Some(old) = tab.page.as_ref().filter(|_| tab.address == e.url) {
             page.carry_transitions(old, self.clock);
         }
@@ -1148,7 +1149,10 @@ impl Browser {
         self.tab_mut().js = Some(it);
         match req {
             Some(r) => self.load(client, measure, r),
-            None => self.refresh_live(measure),
+            None => {
+                self.refresh_live(measure);
+                self.fetch_needed(client, measure);
+            }
         }
         true
     }
@@ -1253,7 +1257,10 @@ impl Browser {
         self.tab_mut().js = Some(it);
         match req {
             Some(r) => self.load(client, measure, r),
-            None => self.refresh_live(measure),
+            None => {
+                self.refresh_live(measure);
+                self.fetch_needed(client, measure);
+            }
         }
         true
     }
@@ -1267,6 +1274,7 @@ impl Browser {
         self.tab_mut().js = Some(it);
         if any {
             self.refresh_live(measure);
+            self.fetch_needed(client, measure);
         }
         any
     }

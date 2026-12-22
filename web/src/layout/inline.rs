@@ -2,24 +2,15 @@
 //! dai pezzi, ogni riga allinea i suoi contenuti sulla linea di base (CSS 2.1 §10.8, CSS Text 3).
 
 use super::flow::{bullet, collapses, inline_level, is_abs, mar, Cx, Deco, Frag, Kind, Layout, Out, Oof, Space, TextFrag};
-use super::{Face, Rect};
+use super::Rect;
+use crate::math::{ceil, floor};
+use crate::font::{invisible, joiner, Glyph};
 use crate::css::cascade::{ComputedStyle, Display, LineHeight, ListStyle, Position, TextAlign, TextTransform, VAlign, WhiteSpace};
 use crate::dom::{NodeData, NodeId, QuirksMode};
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-
-/// Carattere già usato: metriche e avanzamenti (in em), chiesti una volta per lettera.
-pub(super) struct FaceInfo {
-    face: Face,
-    asc: f32,
-    desc: f32,
-    gap: f32,
-    ascii: [f32; 128],
-    other: BTreeMap<char, f32>,
-}
 
 /// Stile di un pezzo di testo, con le misure in px.
 #[derive(Clone, Copy)]
@@ -70,8 +61,12 @@ pub(super) struct Run<'a> {
     inks: Vec<Ink<'a>>,
     /// L'ultimo pezzo è uno spazio che collassa (o l'inizio).
     space: bool,
+    /// Ultimo segno del testo in corso: con il prossimo può stare più vicino o più lontano.
+    last: Option<Glyph>,
 }
 
+/// In testa a ogni testo ci sono i puntini delle righe accorciate e il trattino di chi va a capo.
+const EXTRA: &str = "…-";
 const DOTS: u32 = 3;
 
 impl Run<'_> {
@@ -149,68 +144,60 @@ fn round(v: f32) -> f32 {
     (v + 0.5) as i32 as f32
 }
 
+/// Ideogrammi ed emoji: fra l'uno e l'altro si va a capo senza spazi.
 fn cjk(c: char) -> bool {
-    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x20000..=0x3ffff)
+    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x1f300..=0x1f3fa | 0x1f400..=0x1faff | 0x20000..=0x3ffff)
 }
 
-/// Si può andare a capo fra `p` e `c`? `inner`: prima di `p` c'è altro testo nella parola.
-fn breaks(p: char, c: char, inner: bool) -> bool {
-    match p {
-        '-' | '\u{2010}' => inner && c.is_alphanumeric(),
-        '\u{2013}' | '\u{2014}' => inner && c.is_alphanumeric(),
-        _ if cjk(p) || cjk(c) => !"、。，．：；？！）」』】〕〉》’”ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ%:;,.!?)]}".contains(c) && !"（「『【〔〈《‘“([{".contains(p),
-        _ => false,
+/// La parola finisce con un trattino morbido?
+fn soft(r: &Run, p: Option<&Piece>) -> bool {
+    p.is_some_and(|p| r.buf[p.a as usize..p.b as usize].ends_with('\u{ad}'))
+}
+
+/// Segni che tengono con sé quello che segue.
+const OPEN: &str = "'([{«»‘’‚“”„‹›「『【〔〈《（［｛\u{a0}\u{202f}\u{2007}\u{2060}";
+/// Segni che restano con quello che precede.
+const SHUT: &str = "!),.:;?]}/'\"«»‘’“”‹›…–‐\u{a0}\u{202f}\u{2007}\u{2060}、。，．：；？！）］｝」』】〕〉》ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ";
+
+/// Si può andare a capo fra `p` e `c`? Le stesse scelte di Chromium; `o` è il segno prima di `p`.
+fn breaks(o: char, p: char, c: char) -> bool {
+    if joiner(c) || p == '\u{200d}' || matches!(c, '\u{1f3fb}'..='\u{1f3ff}') || OPEN.contains(p) {
+        return false;
     }
-}
-
-/// Caratteri che non occupano spazio e non si disegnano.
-fn invisible(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200c}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}') || (c < ' ' && c != '\t')
+    if SHUT.contains(c) {
+        return p == '-' && matches!(c, '"' | '\'');
+    }
+    match (p, c) {
+        // Un meno davanti a un numero resta con lui.
+        ('-', '0'..='9') => o.is_ascii_alphanumeric(),
+        ('-', _) => c != '$',
+        ('?', _) => true,
+        ('–' | '—' | '…' | '‐', _) => !matches!(c, '-' | '|' | '—'),
+        (_, '(' | '<' | '[' | '{') => cjk(p) || (p.is_ascii_punctuation() && !"$/<@^_`".contains(p)),
+        ('"', _) => false,
+        ('!' | '/' | '|' | '}', _) if !c.is_ascii() => true,
+        (_, '—') => true,
+        _ => (cjk(p) && !matches!(c, '-' | '|' | '%')) || (cjk(c) && !"$+\\".contains(p)),
+    }
 }
 
 impl<'a> Layout<'a> {
     // --- Misura del testo --------------------------------------------------------------------------
 
     fn face(&mut self, s: &ComputedStyle) -> usize {
-        let fonts = self.i.images.map_or(&[][..], |c| &c.fonts);
-        let face = super::face(s, fonts);
-        if let Some(i) = self.faces.iter().position(|f| f.face == face) {
-            return i;
-        }
-        let (asc, desc, gap) = self.i.measure.metrics(face, self.web_font(face));
-        self.faces.push(FaceInfo { face, asc, desc, gap, ascii: [f32::NAN; 128], other: BTreeMap::new() });
-        self.faces.len() - 1
+        self.faces.iter().position(|f| f.want.suits(s)).unwrap_or_else(|| {
+            self.faces.push(self.i.face(s));
+            self.faces.len() - 1
+        })
     }
 
-    fn web_font(&self, f: Face) -> Option<&'a [u8]> {
-        self.i.images?.fonts.get((f.web as usize).wrapping_sub(1)).map(|f| f.data.as_slice())
+    /// Avanzamento di una lettera da sola, in em.
+    fn advance(&self, face: usize, c: char) -> f32 {
+        self.faces[face].width(c.encode_utf8(&mut [0; 4]), 1.0, (0.0, 0.0))
     }
 
-    fn advance(&mut self, face: usize, c: char) -> f32 {
-        let i = c as usize;
-        let known = if i < 128 { Some(self.faces[face].ascii[i]).filter(|v| !v.is_nan()) } else { self.faces[face].other.get(&c).copied() };
-        if let Some(v) = known {
-            return v;
-        }
-        let f = self.faces[face].face;
-        // I segni che si combinano stanno sopra la lettera precedente.
-        let v = if matches!(c as u32, 0x300..=0x36f | 0x20d0..=0x20ff) { 0.0 } else { self.i.measure.advance(c, f, self.web_font(f)) };
-        if i < 128 {
-            self.faces[face].ascii[i] = v;
-        } else {
-            self.faces[face].other.insert(c, v);
-        }
-        v
-    }
-
-    fn text_w(&mut self, face: usize, s: &ComputedStyle, text: &str) -> f32 {
-        let (mut em, mut n, mut sp) = (0.0, 0, 0);
-        for c in text.chars() {
-            em += self.advance(face, c);
-            n += 1;
-            sp += (c == ' ' || c == '\u{a0}') as i32;
-        }
-        em * s.font_size + s.letter_spacing * n as f32 + s.word_spacing * sp as f32
+    fn text_w(&self, face: usize, s: &ComputedStyle, text: &str) -> f32 {
+        self.faces[face].width(text, s.font_size, (s.letter_spacing, s.word_spacing))
     }
 
     /// Larghezza di un testo su una riga con lo stile `s`.
@@ -223,7 +210,7 @@ impl<'a> Layout<'a> {
     /// browser.
     pub fn metrics(&mut self, s: &ComputedStyle) -> (f32, f32) {
         let f = self.face(s);
-        (round(self.faces[f].asc * s.font_size), round(self.faces[f].desc * s.font_size))
+        (round(self.faces[f].line.0 * s.font_size), round(self.faces[f].line.1 * s.font_size))
     }
 
     /// Altezza di una riga: quella chiesta o, con `normal`, quella del carattere.
@@ -231,9 +218,44 @@ impl<'a> Layout<'a> {
         if s.line_height != LineHeight::Normal {
             return s.line_height_px();
         }
+        self.own_line_h(s)
+    }
+
+    /// Altezza di riga che il carattere vuole per sé.
+    pub fn own_line_h(&mut self, s: &ComputedStyle) -> f32 {
         let (a, d) = self.metrics(s);
         let f = self.face(s);
-        a + d + round(self.faces[f].gap * s.font_size)
+        a + d + round(self.faces[f].line.2 * s.font_size)
+    }
+
+    /// Larghezza di un campo da `n` lettere, come negli altri browser: `n` volte quella media del
+    /// carattere (e il resto della più larga, per i campi su una riga).
+    pub fn field_w(&mut self, n: f32, s: &ComputedStyle, line: bool) -> f32 {
+        let zero = self.measure_in("0", s);
+        let f = self.face(s);
+        let (avg, max) = self.faces[f].room;
+        let (avg, max) = (avg * s.font_size, round(max * s.font_size));
+        let avg = avg.max(round(avg));
+        // Media assente, falsata da ideogrammi, o di caratteri che gli altri browser non ascoltano:
+        // vale lo zero.
+        let deaf = s.font_family.first().is_some_and(|f| ["courier", "geneva", "helvetica", "lucida grande", "monaco", "times"].iter().any(|k| f.eq_ignore_ascii_case(k)));
+        ceil(if deaf || avg <= 0.0 || avg > zero * 1.7 {
+            zero * n
+        } else {
+            n * avg + if line { (max - avg).max(0.0) } else { 0.0 }
+        })
+    }
+
+    /// Dove comincia una riga di testo sola, centrata in un campo alto `h`.
+    pub fn mid(&mut self, h: f32, s: &ComputedStyle) -> f32 {
+        let (a, d) = self.metrics(s);
+        let lh = self.field_h(s);
+        (h - lh) / 2.0 + floor((lh - a - d) / 2.0)
+    }
+
+    /// Altezza di riga di un campo: mai meno di quella del carattere, che resterebbe tagliato.
+    pub fn field_h(&mut self, s: &ComputedStyle) -> f32 {
+        self.line_h(s).max(self.own_line_h(s))
     }
 
     /// Testo su una riga come frammento a sé (segni degli elenchi, controlli).
@@ -249,7 +271,7 @@ impl<'a> Layout<'a> {
 
     fn word_frag(&self, ink: &Ink<'a>, text: String, w: f32, space: f32) -> Frag {
         let h = ink.asc + ink.desc;
-        let t = TextFrag { text, face: self.faces[ink.face].face, base: ink.asc, deco: ink.deco, space, mark: false };
+        let t = TextFrag { text, face: self.faces[ink.face].clone(), base: ink.asc, deco: ink.deco, space, mark: false };
         Frag { node: ink.node, kind: Kind::Text(Box::new(t)), w, h, pad: [0.0; 4], kids: Vec::new(), base: Some((ink.asc, ink.asc)), over: (w, h), clip: false, oof: Vec::new(), hdep: false }
     }
 
@@ -290,7 +312,7 @@ impl<'a> Layout<'a> {
         }
         let up = self.deco(n);
         let ink = self.ink(n, s, up);
-        let mut r = Run { buf: String::from("…"), toks: Vec::new(), inks: alloc::vec![ink], space: true };
+        let mut r = Run { buf: String::from(EXTRA), toks: Vec::new(), inks: alloc::vec![ink], space: true, last: None };
         if s.display == Display::ListItem && s.list_inside && s.list_style != ListStyle::None && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
             match self.mark(n, s) {
                 Ok(_) => r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.85, ink: 0, brk: false }),
@@ -355,21 +377,21 @@ impl<'a> Layout<'a> {
 
     /// Spezza un testo in parole e spazi, con maiuscole, tabulazioni e punti di a capo.
     fn words(&mut self, r: &mut Run<'a>, text: &str, ink: u32) {
-        let Ink { s, face, .. } = r.inks[ink as usize];
+        let s = r.inks[ink as usize].s;
         let ws = s.white_space;
         let (coll, wrap) = (collapses(ws), !matches!(ws, WhiteSpace::Pre | WhiteSpace::Nowrap));
         let lines = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine);
-        let space_w = self.advance(face, ' ') * s.font_size + s.letter_spacing + s.word_spacing;
-        let (mut a, mut col, mut cap, mut prev) = (r.buf.len(), 0usize, true, ' ');
+        r.last = None;
+        let (mut a, mut col, mut cap, mut prev) = (r.buf.len(), 0usize, true, (' ', ' '));
         for c in text.chars() {
             if c == '\n' && lines {
                 self.word(r, &mut a, ink, false);
                 r.toks.push(Tok { k: Tk::Br((false, false)), w: 0.0, ink, brk: false });
-                (r.space, col, cap, prev) = (coll, 0, true, ' ');
+                (r.space, r.last, col, cap, prev) = (coll, None, 0, true, (' ', ' '));
                 continue;
             }
             if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
-                (cap, prev) = (true, ' ');
+                (cap, prev) = (true, (' ', ' '));
                 if !coll && c == '\r' {
                     continue;
                 }
@@ -382,20 +404,25 @@ impl<'a> Layout<'a> {
                 self.word(r, &mut a, ink, false);
                 if !coll || !r.space {
                     (0..n).for_each(|_| r.buf.push(' '));
-                    r.toks.push(Tok { k: Tk::Space(a as u32, r.buf.len() as u32, coll), w: space_w * n as f32, ink, brk: wrap });
+                    let k = Tk::Space(a as u32, r.buf.len() as u32, coll);
+                    self.text_tok(r, k, a, ink, wrap);
                     a = r.buf.len();
                 }
                 r.space = coll;
                 continue;
             }
-            if c == '\u{200b}' {
+            if c == '\u{200b}' || c == '\u{ad}' {
+                // Il trattino morbido resta in fondo alla parola: si vede solo se si va a capo lì.
+                if wrap && c == '\u{ad}' && a < r.buf.len() {
+                    r.buf.push(c);
+                }
                 self.word(r, &mut a, ink, wrap);
                 continue;
             }
-            if invisible(c) {
+            if invisible(c) && !joiner(c) {
                 continue;
             }
-            if wrap && a < r.buf.len() && breaks(prev, c, r.buf.len() - a > prev.len_utf8()) {
+            if wrap && a < r.buf.len() && breaks(prev.0, prev.1, c) {
                 self.word(r, &mut a, ink, true);
             }
             match s.text_transform {
@@ -405,7 +432,7 @@ impl<'a> Layout<'a> {
                 _ => r.buf.push(c),
             }
             cap &= !c.is_alphanumeric();
-            (prev, r.space) = (c, false);
+            (prev, r.space) = ((prev.1, c), false);
             col += 1;
         }
         self.word(r, &mut a, ink, false);
@@ -415,15 +442,23 @@ impl<'a> Layout<'a> {
     fn word(&mut self, r: &mut Run<'a>, a: &mut usize, ink: u32, brk: bool) {
         let b = r.buf.len();
         if *a < b {
-            let Ink { s, face, .. } = r.inks[ink as usize];
-            let w = self.text_w(face, s, &r.buf[*a..b]);
-            r.toks.push(Tok { k: Tk::Word(*a as u32, b as u32), w, ink, brk });
+            self.text_tok(r, Tk::Word(*a as u32, b as u32), *a, ink, brk);
             *a = b;
         } else if brk {
             if let Some(t) = r.toks.last_mut() {
                 t.brk = true;
             }
         }
+    }
+
+    /// Aggiunge il pezzo `k`, il testo di `buf` da `a` in poi.
+    fn text_tok(&self, r: &mut Run<'a>, k: Tk, a: usize, ink: u32, brk: bool) {
+        let Ink { s, face, .. } = r.inks[ink as usize];
+        let (near, w) = self.faces[face].width_after(&mut r.last, &r.buf[a..], s.font_size, (s.letter_spacing, s.word_spacing));
+        if let Some(t) = r.toks.last_mut().filter(|_| near != 0.0) {
+            t.w += near;
+        }
+        r.toks.push(Tok { k, w, ink, brk });
     }
 
     /// Larghezza minima (pezzo più lungo) e massima (senza a capo) di una sequenza.
@@ -637,9 +672,13 @@ impl<'a> Layout<'a> {
                 content |= !matches!(t.k, Tk::Open(_) | Tk::Close) && !(matches!(t.k, Tk::Word(a, b) if a == b)) || p.w != 0.0;
                 line.push(p);
                 (j, off) = (j + 1, 0);
-                if t.brk {
+                if t.brk && (!soft(&r, line.last()) || used + self.text_w(ink.face, ink.s, "-") <= lw + 0.02) {
                     cut = Some((line.len(), j));
                 }
+            }
+            if let Some(p) = line.last().filter(|_| !last && soft(&r, line.last())) {
+                let (t, ink) = (p.t, r.inks[toks[p.t].ink as usize]);
+                line.push(Piece { t, a: DOTS, b: DOTS + 1, w: self.text_w(ink.face, ink.s, "-"), f: None, dots: true });
             }
             if content {
                 y += below;

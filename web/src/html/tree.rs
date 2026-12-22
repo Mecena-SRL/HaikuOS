@@ -416,13 +416,6 @@ impl Builder {
     }
 
     fn insert_char(&mut self, c: char) {
-        // Spazi tipografici e caratteri invisibili che il carattere di sistema non ha.
-        let c = match c {
-            '\u{2000}'..='\u{200A}' | '\u{205F}' => ' ',
-            '\u{202F}' => '\u{A0}',
-            '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{AD}' | '\u{2060}' => return,
-            c => c,
-        };
         let (parent, before) = self.insertion_place(None);
         if parent == Document::ROOT {
             return;

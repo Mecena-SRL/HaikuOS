@@ -2,7 +2,7 @@
 //! scrive un PPM per indirizzo e i tempi. Variabili: `W`, `H` (px CSS, 1280×800), `ZOOM`,
 //! `SCROLL` (px CSS), `T` (ms dell'animazione), `TUTTA=1` (la pagina intera), `SALVA=1` (accanto
 //! alla foto anche la pagina, i fogli di stile, i comandi di disegno e i riquadri degli elementi).
-use haiku_browser::faces::Faces;
+use haiku_browser::faces::SYSTEM;
 use haiku_browser::surface::RgbSurface;
 use haiku_browser::view::Painter;
 use haiku_gui::layout::Rect;
@@ -12,15 +12,6 @@ use std::time::Instant;
 use web::browser::Browser;
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::View;
-
-pub const FACES: Faces = Faces {
-    sans: include_bytes!("../../../fonts/Inter/Inter-Regular-Latin.ttf"),
-    semi: include_bytes!("../../../fonts/Inter/Inter-SemiBold-Latin.ttf"),
-    serif: include_bytes!("../../../fonts/SourceSerif4/SourceSerif4-Regular.ttf"),
-    mono: include_bytes!("../../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf"),
-    extra: &[],
-    track: -0.018,
-};
 
 /// La richiesta scritta dal motore la manda `curl` (TLS e proxy dell'ambiente).
 struct Curl(String, Vec<u8>, usize);
@@ -87,10 +78,10 @@ fn main() {
         let mut net = Client::new(Net);
         let t = Instant::now();
         b.tabs[0].address = url.clone();
-        b.submit_address(&mut net, &FACES);
+        b.submit_address(&mut net, &SYSTEM);
         let load = ms(t);
         let t = Instant::now();
-        b.relayout(&FACES);
+        b.relayout(&SYSTEM);
         let again = ms(t);
         for l in b.console.iter().take(12) {
             eprintln!("  {l:.200}");
@@ -99,7 +90,7 @@ fn main() {
         let h = if std::env::var("TUTTA").is_ok() { page.height.min(6000.0) } else { h };
         let (pw, ph) = ((w * z) as i32, (h * z) as i32);
         let mut px = vec![0u32; (pw * ph) as usize];
-        let mut p = Painter::new(FACES);
+        let mut p = Painter::default();
         let view = View { scroll: var("SCROLL", 0.0), inner: &[], height: h };
         let mut shots = [0.0; 2];
         for s in &mut shots {
