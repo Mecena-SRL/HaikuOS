@@ -314,13 +314,13 @@ impl Appunti {
             self.hits.push((r, Hit::Filter(f)));
         };
         if !folders.is_empty() {
-            l.occhiello(o, "Cartelle");
+            l.occhiello("Cartelle");
             for (d, n) in folders {
                 voce(o, &mut l, S_CARTELLA, &d, n, Filter::Folder(d.clone()));
             }
         }
         if !tags.is_empty() {
-            l.occhiello(o, "Etichette");
+            l.occhiello("Etichette");
             for (t, n) in tags.iter().filter(|t| !t.0.contains('/')) {
                 voce(o, &mut l, S_ETICHETTA, t, *n as usize, Filter::Tag(t.clone()));
             }

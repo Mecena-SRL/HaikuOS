@@ -62,7 +62,7 @@ impl Posta {
     fn folders(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
         let n = self.hits.len();
         let mut l = self.posti.barra(o, col, &self.m);
-        l.occhiello(o, "Cartelle locali");
+        l.occhiello("Cartelle locali");
         for k in IN_FILA {
             let u = self.unread(k);
             let u = if u > 0 { format!("{u}") } else { String::new() };

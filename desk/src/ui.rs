@@ -133,6 +133,31 @@ pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, 
     }
 }
 
+/// Lo stesso coi soli segni, a parti uguali: le pagine di una barra laterale. Il nome lo dice il cartellino.
+pub fn segmenti_segni(p: &mut Painter, mut ic: Option<&mut Icons>, r: Rect, voci: &[(Sym, &str)], sel: usize, th: &Theme) -> alloc::vec::Vec<Rect> {
+    p.rrect(r, r.h / 2, th.control);
+    p.stroke(r, r.h / 2, 1, th.sep);
+    let n = voci.len().max(1) as i32;
+    let zona = |i: i32| Rect::new(r.x + r.w * i / n, r.y, r.w * (i + 1) / n - r.w * i / n, r.h);
+    for (i, &(s, nome)) in voci.iter().enumerate() {
+        let z = zona(i as i32);
+        let caldo = p.tocco(z) > 0;
+        // Velata: piena è la riga scelta lì sotto.
+        let c = match i == sel {
+            true => {
+                p.rrect(z.inset(2), r.h / 2 - 2, fade(th.accent, 40));
+                th.accent
+            }
+            false => segmento(p, z.inset(2), false, caldo, th),
+        };
+        if let Some(ic) = ic.as_deref_mut() {
+            draw_sym(p, ic, s, z.centered(16, 16), c);
+        }
+        p.nome(z, crate::lang::tr(nome));
+    }
+    (0..n).map(zona).collect()
+}
+
 /// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
 pub fn incavo(th: &Theme) -> Color {
     mix(th.toolbar, th.text, 9)
@@ -368,6 +393,42 @@ pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
 /// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
 pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
     p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);
+}
+
+/// Stato del titolo di una sezione: è piegata, si piega, ha il «+» in fondo (largo `PIU_W`).
+pub const PIEGATA: u8 = 1;
+pub const PIEGA: u8 = 8;
+pub const PIU: u8 = 16;
+const PIU_W: i32 = 28;
+
+/// Il titolo di una sezione della barra laterale. A riposo dice il nome; la freccia e quante righe ha compaiono
+/// al passaggio, o quando è piegata (col dito la freccia resta sempre).
+pub fn sezione(p: &mut Painter, mut ic: Option<&mut Icons>, r: Rect, nome: &str, quante: &str, st: u8, th: &Theme) {
+    let (piega, chiusa) = (st & PIEGA != 0, st & PIEGATA != 0);
+    let su = piega && p.tocco(r) > 0;
+    let mut dx = r.r() - 6;
+    let mut segno = |p: &mut Painter, s: Sym, q: Rect, c: Color| {
+        if let Some(ic) = ic.as_deref_mut() {
+            draw_sym(p, ic, s, q, c);
+        }
+    };
+    if st & PIU != 0 {
+        let b = Rect::new(r.r() - PIU_W, r.y, PIU_W, r.h);
+        let c = if p.tocco(b) > 0 { th.text } else { th.text2 };
+        segno(p, Sym::Plus, b.centered(12, 12), c);
+        p.nome(b, crate::lang::tr("Aggiungi"));
+        dx = b.x;
+    }
+    if piega && (chiusa || su || th.row_h >= 44) {
+        segno(p, if chiusa { Sym::Chevron } else { Sym::ChevronDown }, Rect::new(dx - 12, r.cy() - 5, 10, 10), th.text2);
+        dx -= 18;
+        if chiusa || su {
+            dx -= p.text_w(th.fs_small, quante);
+            p.text(dx, r.cy() - th.fs_small * 5 / 8, th.fs_small, quante, th.text3);
+            dx -= 6;
+        }
+    }
+    occhiello(p, r.x + 8, r.cy() - th.fs_small * 5 / 8, dx - r.x - 8, nome, th);
 }
 
 /// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.

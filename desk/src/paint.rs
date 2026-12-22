@@ -114,6 +114,8 @@ pub struct Painter<'a> {
     pub mano: Mano,
     /// I controlli disegnati dentro il foglio `strato`: il sistema ridisegna quando il puntatore ci passa.
     pub caldi: Vec<(u32, Rect, bool)>,
+    /// Il nome dei tasti a solo segno, per il cartellino.
+    pub nomi: Vec<(u32, Rect, alloc::string::String)>,
     pub strato: u32,
     /// I bordi che si trascinano (`ui::bordo`): foglio, quale posto (0 barra laterale, 1 ispettore, 2 sotto,
     /// 3 la testa di quello sotto), dove, quanto è largo o alto.
@@ -153,7 +155,7 @@ fn stendi(riga: &mut [u32], c: Color, a: u32) {
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), strato: 0, bordi: Vec::new(), posti: [0; 3], tira: None, alpha_dst: false, slant: 0, fonts, impronte: None, coperto: Rect::default() }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), nomi: Vec::new(), strato: 0, bordi: Vec::new(), posti: [0; 3], tira: None, alpha_dst: false, slant: 0, fonts, impronte: None, coperto: Rect::default() }
     }
 
     /// Mentre si contano le impronte: `r` (pixel) sarà coperto da un disegno deciso da `v` e basta.
@@ -178,6 +180,13 @@ impl<'a> Painter<'a> {
         match self.mano {
             Some((m, giu)) if d.contains(m.0, m.1) => giu.map_or(1, |g| if d.contains(g.0, g.1) { 2 } else { 0 }),
             _ => 0,
+        }
+    }
+
+    /// In `r` c'è un tasto a solo segno: come si chiama, per il cartellino.
+    pub fn nome(&mut self, r: Rect, s: &str) {
+        if self.strato != 0 {
+            self.nomi.push((self.strato, self.dev(r), s.into()));
         }
     }
 
