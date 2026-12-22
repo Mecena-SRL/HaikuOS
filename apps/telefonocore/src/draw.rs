@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{vuoto, S_OROLOGIO, cerca, item, label, menu, put_str, rect, scelta, segno, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{anteprima, azioni, fatto, vuoto, Anteprima, R_ALLARME, R_LATO, R_SCELTA, scelta, S_CESTINO, S_NIENTE, S_OROLOGIO, cerca, item, label, menu, put_str, rect, segno, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -131,7 +131,8 @@ impl Telefono {
         let (fs, sm, f) = (self.m.fs, self.sm(), self.forma());
         let mut y = y0 + 10;
         if self.posti().larghi(&self.m)[0] == 0 {
-            let pref: Vec<String> = self.preferiti().iter().map(|c| c.name.clone()).collect();
+            // In un foglio basso i preferiti lasciano il posto alle chiamate.
+            let pref: Vec<String> = self.preferiti().iter().filter(|_| h >= 320).map(|c| c.name.clone()).collect();
             let cw = (w - 24) / 5;
             for (i, n) in pref.iter().enumerate() {
                 let cx = x + 12 + cw * i as i32 + cw / 2;
@@ -168,7 +169,8 @@ impl Telefono {
             y += 42;
         }
         // Righe per giorno; la scelta resta in vista.
-        let rh = if f == 3 { 52 } else { 60 };
+        let rh = self.m.anteprima(false);
+        azioni(o, (S_CALL, "Chiama"), (S_CESTINO, "Elimina"));
         if core::mem::take(&mut self.reveal) {
             if let Some(p) = self.sel.and_then(|s| self.rows.iter().position(|r| r.0 == s)) {
                 if p < self.top {
@@ -197,8 +199,9 @@ impl Telefono {
             if y + rh > bottom {
                 break;
             }
-            self.riga(o, [x, y, w, rh], j, n);
-            self.hits.push(([x, y, w, rh], Hit::Riga(i)));
+            let r = [x + 6, y, w - 12, rh - 2];
+            self.riga(o, r, j, n);
+            self.hits.push((r, Hit::Riga(i)));
             (y, i) = (y + rh, i + 1);
         }
         self.vis = i - self.top;
@@ -209,45 +212,31 @@ impl Telefono {
         }
     }
 
-    /// Una riga: chi, cosa è successo (verso, registrata, filtrata, persa, segreteria) e l'ora.
-    fn riga(&self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4], j: usize, n: u32) {
+    /// Una riga: chi, cosa è successo (il segno dice il verso) e l'ora.
+    fn riga(&self, o: &mut Vec<u8>, r: [i32; 4], j: usize, n: u32) {
         let c = &self.log[j];
-        let (fs, sm) = (self.m.fs, self.sm());
-        scelta(o, [x + 6, y + 2, w - 12, h - 4], self.sel == Some(j) && self.forma() >= 2);
-        let cy = y + h / 2;
-        match self.chi(&c.num) {
-            Some(p) => avatar(o, x + 32, cy, 20, &p.name),
-            None => {
-                let spam = self.spam_di(&c.num).is_some();
-                dot(o, x + 32, cy, 20, SIDEBAR);
-                segno(o, x + 22, cy - 10, 20, if spam { S_SHIELD } else { S_USER }, if spam { DIST } else { TEXT2 });
-            }
-        }
-        let persa = c.esito == Esito::Persa;
+        let noto = self.chi(&c.num);
         let nome = match n {
             1 => self.nome(&c.num),
             n => format!("{} ({n})", self.nome(&c.num)),
         };
-        let (tx, tw) = (x + 64, w - 64 - 64);
-        fit(o, [tx, cy - fs * 5 / 4 - 1, tw], fs as u8, if persa { DIST } else { TEXT }, false, &nome);
-        let (s, sc) = match c.esito {
-            Esito::Fatta => (S_OUT, TEXT2),
-            Esito::Ricevuta => (S_IN, TEXT2),
-            Esito::Persa => (S_IN, DIST),
-            Esito::Filtrata => (S_SHIELD, TEXT2),
-            Esito::Segreteria => (S_VM, TEXT2),
-            Esito::Fermata => (S_BLOCK, TEXT2),
+        let segno = match c.esito {
+            Esito::Fatta => S_OUT,
+            Esito::Ricevuta | Esito::Persa => S_IN,
+            Esito::Filtrata => S_SHIELD,
+            Esito::Segreteria => S_VM,
+            Esito::Fermata => S_BLOCK,
         };
-        let y2 = cy + 2;
-        segno(o, tx, y2 + 2, sm, s, sc);
-        let mut x2 = tx + sm + 5;
-        if c.reg {
-            dot(o, x2 + 3, y2 + sm * 5 / 8, 3, DIST);
-            x2 += 11;
-        }
-        fit(o, [x2, y2, tx + tw - x2], sm as u8, TEXT2, false, &self.dice(c));
-        let hm = c.at % 1440;
-        label(o, x + w - 76, ty(y, h, sm), 60, sm as u8, TEXT2, 2 | 4, &format!("{:02}:{:02}", hm / 60, hm % 60));
+        let scelta = self.sel == Some(j) && self.forma() >= 2;
+        anteprima(o, r, &Anteprima {
+            chi: &nome,
+            quando: &format!("{:02}:{:02}", c.at % 1440 / 60, c.at % 60),
+            assaggio: &self.dice(c),
+            st: R_LATO | if scelta { R_SCELTA } else { 0 } | if c.esito == Esito::Persa { R_ALLARME } else { 0 },
+            volto: if noto.is_some() { S_NIENTE } else if self.spam_di(&c.num).is_some() { S_SHIELD } else { S_USER },
+            segno,
+            ..Anteprima::default()
+        });
     }
 
     /// Cosa è successo, in poche parole: «14 min · registrata», «filtrata · «offerta…»».
@@ -876,6 +865,10 @@ impl Telefono {
         item(o, 6, sel, "Ctrl B", if b { "Sblocca il numero" } else { "Blocca il numero" });
         item(o, 7, sel, "", "Segnala come spam");
         item(o, 8, sel, "Canc", "Elimina dalla cronologia");
+        item(o, 9, self.tolte.is_empty() as u8, "Ctrl Z", "Annulla");
+        if !self.tolte.is_empty() {
+            fatto(o, 9, self.fatti, "Tolta dalla cronologia");
+        }
         menu(o, "Vista");
         for (i, f) in FILTRI.iter().enumerate() {
             item(o, 10 + i as u16, ((self.filtro == i as u8) as u8) << 1, "", f);

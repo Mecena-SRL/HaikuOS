@@ -173,6 +173,17 @@ impl Metrics {
     pub fn riga(&self) -> i32 {
         if self.dito { 46 } else { self.lh + 12 }
     }
+
+    /// Riga con anteprima (`draw::anteprima`): con l'oggetto o senza.
+    pub fn anteprima(&self, oggetto: bool) -> i32 {
+        self.fs * 4 / 3 * (1 + oggetto as i32) + self.fs * 85 / 100 * 4 / 3 + if self.dito { 22 } else { 16 }
+    }
+
+    /// Elenco e contenuto affiancati in `w` punti: quanto è largo l'elenco, 0 se ci sta una cosa sola
+    /// (allora si entra con un clic e si torna con Indietro, `draw::pagina`).
+    pub fn elenco(w: i32) -> i32 {
+        if w < 560 { 0 } else { (w * 38 / 100).clamp(230, 340) }
+    }
 }
 
 impl Default for Metrics {
