@@ -1800,7 +1800,6 @@ impl App for Files {
         self.mark_r = None;
         self.info_id = None;
         // Dolphin: la barra va da bordo a bordo; sotto, la barra laterale di sistema (isola).
-        p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         self.stretto = !crate::stile::lato_a_fianco(r.w);
         self.side_over &= self.stretto;
         // Ispettore (regola di sistema): a fianco se ci sta, se no sopra il contenuto da destra (più sotto).
