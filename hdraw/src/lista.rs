@@ -252,7 +252,7 @@ impl Lista {
             };
             let mut h = trita(if bordo { agli } else { altrove }, &[op as i32]);
             if let Some((f, x, y)) = pezzi {
-                h = trita_64(trita(h, &[x & 63, y & 63]), f.parte(c.offset(-x, -y)));
+                h = trita_64(h, f.parte(c.offset(-x, -y)));
             }
             let t = &mut self.tessere[k];
             let sola = copre.is_some_and(|(r, rad)| c == q.intersect(&schermo) && !angolo(&c, &r, rad)) && !self.aperti.iter().any(|(r, rad, _)| angolo(&q, r, *rad));

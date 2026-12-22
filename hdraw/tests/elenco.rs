@@ -32,9 +32,10 @@ impl Caso {
         self.0 ^= self.0 << 17;
         ((self.0 >> 20) % m as u64) as i32
     }
+    /// Spesso uno dei soliti: due cose uguali una sull'altra devono contare due volte.
     fn colore(&mut self) -> u32 {
         let a = [255, 255, 255, 180, 60, 0][self.n(6) as usize];
-        a << 24 | (self.n(1 << 24) as u32)
+        a << 24 | if self.n(2) == 0 { [0xFF_FFFF, 0x30_60C0][self.n(2) as usize] } else { self.n(1 << 24) as u32 }
     }
     /// Spesso a filo delle tessere, o quasi: lì una tessera è coperta per intero.
     fn rett(&mut self, w: i32, h: i32) -> Rect {
@@ -115,11 +116,57 @@ fn voce(c: &mut Caso, w: i32, h: i32, dentro: Rect) -> Voce {
     }
 }
 
+/// La stessa voce, più in là.
+fn sposta(v: &mut Voce, x: i32, y: i32) {
+    let va = |r: &mut Rect| *r = r.offset(x, y);
+    match v {
+        Voce::Una(a, _, cosa) => {
+            va(a);
+            match cosa {
+                Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => va(r),
+                Cosa::Ombra { r, buco, .. } => (va(r), va(buco)).0,
+                Cosa::Segmento { a, .. } => *a = (a.0 + 16 * x, a.1 + 16 * y),
+                Cosa::Maschera { x: a, y: b, .. } => (*a, *b) = (*a + x, *b + y),
+                Cosa::Scritta { .. } => {}
+            }
+        }
+        Voce::Scritta(a, _, v, riga, ..) => {
+            va(a);
+            *riga += y;
+            v.iter_mut().for_each(|l| l.1 += x);
+        }
+        Voce::Curva(a, _, _, t, _) => {
+            va(a);
+            (t[2], t[3]) = (t[2] + x as f32, t[3] + y as f32);
+        }
+        Voce::Luce(a) => va(a),
+    }
+}
+
+/// La stessa voce coi colori di un altro tema.
+fn tinge(v: &mut Voce, m: u32) {
+    match v {
+        Voce::Una(_, _, cosa) => match cosa {
+            Cosa::Piena { c, .. } => c.iter_mut().for_each(|c| *c ^= m),
+            Cosa::Filo { c, .. } | Cosa::Ombra { c, .. } | Cosa::Segmento { c, .. } | Cosa::Maschera { c, .. } | Cosa::Vetro { tinta: c, .. } => *c ^= m,
+            _ => {}
+        },
+        Voce::Scritta(.., c) | Voce::Curva(.., c) => *c ^= m,
+        Voce::Luce(_) => {}
+    }
+}
+
 /// Una cosa sola diversa, tutto il resto uguale.
 fn ritocca(c: &mut Caso, v: &mut Voce) {
     let (k, col, op) = (c.n(5) - 2, c.colore(), [255, 254, 90][c.n(3) as usize]);
-    let quale = c.n(4);
-    let ritaglia = |c: &mut Caso, a: &mut Rect| *a = Rect::new(a.x + c.n(9), a.y + c.n(9), (a.w - c.n(20)).max(0), (a.h - c.n(20)).max(0));
+    let quale = c.n(5);
+    if quale == 4 {
+        return sposta(v, k, c.n(5) - 2);
+    }
+    let ritaglia = |c: &mut Caso, a: &mut Rect| {
+        let (x, y) = (c.n(2) * c.n(9), c.n(2) * c.n(9));
+        *a = Rect::new(a.x + x, a.y + y, (a.w - c.n(20)).max(0), (a.h - c.n(20)).max(0));
+    };
     match v {
         Voce::Una(a, ..) | Voce::Scritta(a, ..) | Voce::Curva(a, ..) | Voce::Luce(a) if quale == 0 => ritaglia(c, a),
         Voce::Una(_, o, _) | Voce::Scritta(_, o, ..) | Voce::Curva(_, o, ..) if quale == 1 => *o = op,
@@ -136,9 +183,8 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
             Cosa::Vetro { tinta, passate, .. } => if quale == 2 { *tinta = col } else { *passate ^= 1 },
             _ => {}
         },
-        Voce::Scritta(_, _, v, y, obliquo, col2) => match quale {
+        Voce::Scritta(_, _, v, _, obliquo, col2) => match quale {
             2 => *col2 = col,
-            _ if c.n(2) == 0 => *y += k,
             _ => match v.last_mut().filter(|_| c.n(3) > 0) {
                 Some(l) if c.n(2) == 0 => l.1 += k,
                 Some(l) => l.0 = c.maschera(),
@@ -155,8 +201,8 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
 }
 
 /// Disegna tutto: ritorna le luci chieste.
-fn disegna(p: &mut Dove, tutto: Rect, sfondo: &Bitmap, fogli: &[Foglio]) -> Vec<Option<u32>> {
-    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come: Come::Stira, velo: 0, opaca: false });
+fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[Foglio]) -> Vec<Option<u32>> {
+    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, velo: 0, opaca: false });
     let mut luci = Vec::new();
     for f in fogli {
         if f.rad > 0 {
@@ -187,8 +233,9 @@ fn prova(seme: u64, vetri: bool) -> usize {
     let (mut l, mut a, mut dipinte) = (Lista::default(), vec![0u32; passo * h as usize], 0);
     for giro in 0..80 {
         for _ in 0..=c.n(3) {
-            let k = c.n(fogli.len().max(1) as i32) as usize;
-            match c.n(10) {
+            // Di solito cambia il foglio davanti.
+            let k = if c.n(2) == 0 { fogli.len().saturating_sub(1) } else { c.n(fogli.len().max(1) as i32) as usize };
+            match c.n(13) {
                 0 | 1 if fogli.len() < 5 => {
                     let r = c.rett(w, h);
                     let rad = c.n(20).min(r.w / 2).min(r.h / 2) * c.n(2);
@@ -207,6 +254,13 @@ fn prova(seme: u64, vetri: bool) -> usize {
                     sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
                 }
                 5 => sfondo.px[c.n(w * h) as usize] ^= 0xFF_FFFF,
+                // Trascinato.
+                6 | 7 if !fogli.is_empty() => {
+                    let (x, y, f) = (c.n(25) - 12, c.n(25) - 12, &mut fogli[k]);
+                    f.r = f.r.offset(x, y);
+                    f.voci.iter_mut().for_each(|v| sposta(v, x, y));
+                }
+                8 => fogli.iter_mut().flat_map(|f| &mut f.voci).for_each(|v| tinge(v, 0x20_4060)),
                 _ if !fogli.is_empty() => {
                     let f = &mut fogli[k];
                     let i = c.n(f.voci.len() as i32) as usize;
@@ -224,9 +278,10 @@ fn prova(seme: u64, vetri: bool) -> usize {
             fogli.retain(|f| !f.voci.is_empty());
         }
         let mut b = vec![0u32; passo * h as usize];
-        let vere = disegna(&mut Dove::pixel(&mut b, w, h, passo), tutto, &sfondo, &fogli);
+        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Finestra });
+        let vere = disegna(&mut Dove::pixel(&mut b, w, h, passo), tutto, fondo, &fogli);
         l.comincia(w, h);
-        let luci = disegna(&mut Dove::Elenco(&mut l), tutto, &sfondo, &fogli);
+        let luci = disegna(&mut Dove::Elenco(&mut l), tutto, fondo, &fogli);
         let prima = a.clone();
         let zone = if giro % 2 == 0 { l.dipingi(&mut a, passo, &Quattro) } else { l.dipingi(&mut a, passo, &hvideo::Solo) };
         for (k, (x, y)) in a.iter().zip(&b).enumerate().filter(|(k, _)| (k % passo) < w as usize) {
