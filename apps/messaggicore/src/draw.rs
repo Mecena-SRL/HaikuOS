@@ -1,6 +1,6 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, isola, item, label, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
@@ -88,10 +88,9 @@ impl Messaggi {
             return self.list(o, [0, 0, w, h]);
         }
         let lw = (w * 34 / 100).clamp(220, 320);
-        rect(o, [0, 0, lw, h], 0, SIDEBAR);
-        rect(o, [lw, 0, 1, h], 0, SEP);
-        self.list(o, [0, 0, lw, h]);
-        self.chat_view(o, [lw + 1, 0, w - lw - 1, h]);
+        let r = isola(o, [0, 0, lw, h]);
+        self.list(o, r);
+        self.chat_view(o, [lw, 0, w - lw, h]);
     }
 
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -139,9 +138,7 @@ impl Messaggi {
                 break;
             }
             let c = &self.chats[ci];
-            if self.sel == Some(c.id) && (self.page || !self.narrow()) {
-                rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, PICK);
-            }
+            scelta(o, [x + 6, yy + 1, w - 12, rh - 2], self.sel == Some(c.id) && (self.page || !self.narrow()));
             let ar = lh;
             avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
             let (tx, tw) = (x + 24 + 2 * ar, w - 34 - 2 * ar);

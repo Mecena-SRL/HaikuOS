@@ -423,14 +423,11 @@ impl Calcolatrice {
     /// sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_WHEEL != 0 {
                 let d = k as u8 as i8 as i32;
                 self.back = (self.back as i32 + d).clamp(0, self.hist.len().saturating_sub(1) as i32) as usize;
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else if k & K_MENU != 0 {

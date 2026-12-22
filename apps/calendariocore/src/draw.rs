@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, segmenti, verb, Lato, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -103,8 +103,9 @@ impl Cal {
     }
 
     /// Mese a lato (giorni con eventi in grassetto) e calendari da accendere e spegnere.
-    fn side(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
-        rect(o, r, 0, SIDEBAR);
+    fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let mut l = Lato::new(o, col, &self.m);
+        let r = l.r;
         let sm = self.small();
         let (x, w) = (r[0] + 10, r[2] - 20);
         let (yy, mm, _) = ymd(self.sel);
@@ -127,20 +128,12 @@ impl Cal {
             label(o, c[0], c[1] + (ch - sm * 5 / 4) / 2, cw, sm as u8, col, 4 | (!self.of(n).is_empty()) as u8, &format!("{d}"));
             self.hits.push((c, Hit::Mini(n)));
         }
-        y += rows * ch + 18;
-        label(o, x, y, 0, sm as u8, TEXT3, 0, "Calendari");
-        y += sm * 2;
-        let rh = self.m.lh + 6;
+        l.y = y + rows * ch + 6;
+        l.occhiello(o, "Calendari");
         for (k, n) in CALS.iter().enumerate() {
             let on = self.hide >> k & 1 == 0;
-            let b = [x, y + (rh - 12) / 2, 12, 12];
-            rect(o, b, 3, if on { COL[k] } else { TEXT3 });
-            if !on {
-                rect(o, [b[0] + 2, b[1] + 2, 8, 8], 2, SIDEBAR);
-            }
-            label(o, x + 20, self.ty(y, rh), 0, 0, if on { TEXT } else { TEXT3 }, 0, n);
-            self.hits.push(([r[0], y, r[2], rh], Hit::Cal(k as u8)));
-            y += rh;
+            let r = l.voce(o, (S_CASELLA + on as u8, COL[k]), n, "", 0);
+            self.hits.push((r, Hit::Cal(k as u8)));
         }
     }
 
@@ -473,12 +466,11 @@ impl Cal {
             let y = self.bar(o, "Annulla", if new { "Nuovo evento" } else { "Evento" });
             return self.editor(o, [0, y, w, h - y]);
         }
-        let sw = if w >= 760 { (w / 5).clamp(180, 230) } else { 0 };
+        let sw = if w >= 760 { Lato::largo(w) } else { 0 };
         if sw > 0 {
             self.side(o, [0, 0, sw, h]);
-            rect(o, [sw, 0, 1, h], 0, SEP);
         }
-        let x = sw + (sw > 0) as i32;
+        let x = sw;
         // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
         let ew = if self.ed.is_some() { (w / 3).clamp(300, 400) } else { 0 };
         let y = self.head(o, x, w - x - ew);

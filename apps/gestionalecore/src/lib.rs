@@ -450,13 +450,10 @@ impl Gestionale {
     /// Un messaggio della scrivania: se l'ha usato.
     pub fn key(&mut self, k: u32) -> bool {
         if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_WHEEL != 0 {
                 self.scroll = (self.scroll - (k as u8 as i8 as i32) * 40).max(0);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             return true;
         }

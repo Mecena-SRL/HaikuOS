@@ -93,7 +93,11 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 ### 4.5 Per le app isolate
 
-Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) con gli stessi `El`, anche le app fuori dal kernel avranno lo stesso strato senza disegnare pixel (oggi dichiarano solo ☰, verbi, riga e ricerca).
+**Barra laterale: fatta** (22/12/2026). Il cuore dell'app usa `haiku_testo::draw::Lato` (`largo`, `isola`, `occhiello`, `filo`, `voce`), che scrive il comando di disegno 14; la scrivania lo disegna con `lato::Voce::disegna`, lo stesso pezzo di File e Impostazioni. Usato da Telefono, Posta, Appunti, Password, Gestionale, Officina e Calendario; Contatti e Messaggi hanno l'isola con le persone dentro. Le misure arrivano da `Metrics::misura`, col dito comprese.
+
+**Riga scelta negli elenchi del contenuto**: `ui::scelta` (velo e filo di luce, curva 8, passaggio del puntatore), per i cuori `draw::scelta`. La capsula piena resta a barre laterali e menu.
+
+Manca l'ispettore, con lo stesso metodo.
 
 ## 5. Come si migra un'app
 

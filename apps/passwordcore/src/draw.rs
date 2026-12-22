@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, put_str, rect, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
+use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, tasto, Lato, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
@@ -79,13 +79,14 @@ impl Portachiavi {
     }
 
     /// Cassetti: in cima la Salute (cerchio col numero), poi ognuno col suo conto.
-    fn drawers(&mut self, o: &mut Vec<u8>, [x, y, w, _h]: [i32; 4]) {
+    fn drawers(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let mut l = Lato::new(o, col, &self.m);
         let (lh, sm) = (self.m.lh, self.small());
         let (score, bad) = self.health();
-        let hr = [x + 8, y + 8, w - 16, lh * 3];
+        let hr = [l.r[0] + 6, l.y, l.r[2] - 12, lh * 3];
         let on = self.drawer == Drawer::Health;
-        rect(o, hr, 12, if on { ACCENT } else { SEP });
-        rect(o, [hr[0] + 1, hr[1] + 1, hr[2] - 2, hr[3] - 2], 11, WINDOW);
+        rect(o, hr, 8, if on { ACCENT } else { SEP });
+        rect(o, [hr[0] + 1, hr[1] + 1, hr[2] - 2, hr[3] - 2], 7, WINDOW);
         let (cx, cy, r) = (hr[0] + lh * 3 / 2, hr[1] + hr[3] / 2, lh * 11 / 10);
         dot(o, cx, cy, r, if bad == 0 { GREEN } else if score >= 70 { SAND } else { TERRA });
         dot(o, cx, cy, r - 4, WINDOW);
@@ -98,20 +99,10 @@ impl Portachiavi {
         };
         label(o, hr[0] + lh * 3, hr[1] + lh * 3 / 2, 0, sm, TEXT2, 4, &sub);
         self.hit(hr, Hit::Drawer(0));
-        let mut yy = hr[1] + hr[3] + 8;
-        for (i, (d, n)) in DRAWERS.iter().enumerate().skip(1) {
-            let r = [x + 8, yy, w - 16, lh + 12];
-            if *d == self.drawer {
-                rect(o, r, 9, SEP);
-                rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 8, WINDOW);
-            }
-            let ts = lh;
-            rect(o, [r[0] + 8, r[1] + 6, ts, ts], (ts / 4) as u8, TINT[i % TINT.len()].0);
-            label(o, r[0] + 8, r[1] + 6 + (ts - sm as i32 * 5 / 4) / 2, ts, sm, TINT[i % TINT.len()].1, 1 | 4, cut(n, 1));
-            label(o, r[0] + 16 + ts, self.ty(r[1], r[3]), 0, 0, TEXT, (*d == self.drawer) as u8, n);
-            label(o, r[0], self.ty(r[1], r[3]), r[2] - 10, sm, if *d == self.drawer { ACCENT } else { TEXT3 }, 2 | 4, &format!("{}", self.count(*d)));
+        l.y = hr[1] + hr[3] + 8;
+        for (i, ((d, n), s)) in DRAWERS.iter().zip([S_NIENTE, S_TUTTO, S_GLOBO, S_CHIAVE, S_OROLOGIO, S_WIFI, S_TESSERA, S_TESTO]).enumerate().skip(1) {
+            let r = l.voce(o, (s, 0), n, &format!("{}", self.count(*d)), (*d == self.drawer) as u8);
             self.hit(r, Hit::Drawer(i));
-            yy += r[3] + 2;
         }
     }
 
@@ -121,7 +112,7 @@ impl Portachiavi {
         let (lh, sm) = (self.m.lh, self.small());
         // In riga con la tessera della Salute.
         let y0 = if self.cerca {
-            y + 8
+            y + 12
         } else {
             let fr = [x + 10, y + 10, w - 20, lh + 10];
             let hint = format!("Cerca tra {} voci", self.count(Drawer::All));
@@ -152,10 +143,7 @@ impl Portachiavi {
             let it = &self.items[n];
             let r = [x + 6, y0 + (k - self.top) as i32 * rh, w - 12, rh - 2];
             let on = Some(it.id) == self.sel;
-            if on {
-                rect(o, r, 10, ACCENT);
-            }
-            let (c1, c2) = if on { (SU_LUCE, SU_LUCE) } else { (TEXT, TEXT2) };
+            scelta(o, r, on);
             let ts = lh + 12;
             tile(o, r[0] + 8, r[1] + (r[3] - ts) / 2, ts, name(it));
             let tx = r[0] + 16 + ts;
@@ -163,7 +151,7 @@ impl Portachiavi {
             let right = match (&code, tr[n]) {
                 (Some(c), _) => {
                     let cw = c.chars().count() as i32 * self.m.adv64 / 64 + 12;
-                    line(o, r[0] + r[2] - cw, self.ty(r[1], r[3]), 0, if on { SU_LUCE } else { ACCENT }, 1 | 4, u16::MAX, c);
+                    line(o, r[0] + r[2] - cw, self.ty(r[1], r[3]), 0, ACCENT, 1 | 4, u16::MAX, c);
                     cw + 8
                 }
                 (None, Trouble::None) => 0,
@@ -178,9 +166,10 @@ impl Portachiavi {
                 }
             };
             let tw = r[2] - (tx - r[0]) - right - 8;
-            fit(o, tx, r[1] + 4, tw, 0, c1, true, name(it));
+            let ty = r[1] + (r[3] - lh - sm as i32 * 5 / 4) / 2;
+            fit(o, tx, ty, tw, 0, TEXT, true, name(it));
             let sub = [text(it, Field::User), text(it, Field::Site)].into_iter().find(|s| !s.is_empty()).unwrap_or("");
-            fit(o, tx, r[1] + 6 + lh, tw, sm, c2, false, sub);
+            fit(o, tx, ty + lh, tw, sm, TEXT2, false, sub);
             hs.push((r, Hit::Row(k)));
         }
         self.hits.extend(hs);
@@ -455,9 +444,8 @@ impl Portachiavi {
                 self.list(o, [0, 0, w, h]);
             }
         } else {
-            let sw = (w * 22 / 100).clamp(170, 220);
+            let sw = Lato::largo(w);
             let lw = (w * 30 / 100).clamp(230, 320);
-            rect(o, [0, 0, sw, h], 0, SIDEBAR);
             self.drawers(o, [0, 0, sw, h]);
             rect(o, [sw + lw, 0, 1, h], 0, SEP);
             self.list(o, [sw, 0, lw, h]);

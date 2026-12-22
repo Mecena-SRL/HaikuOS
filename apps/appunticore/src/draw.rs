@@ -2,7 +2,7 @@
 use super::*;
 use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{cerca, item, menu, nums, put_str, verb};
+use haiku_testo::draw::{cerca, item, menu, nums, put_str, verb, Lato, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
 pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
@@ -256,7 +256,7 @@ impl Appunti {
         let (w, h, fs) = (m.w, m.h, m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
         let narrow = self.narrow();
-        let side = if w >= 860 && !self.focus { fs * 14 } else { 0 };
+        let side = if w >= 860 && !self.focus { Lato::largo(w) } else { 0 };
         let list = if self.focus { 0 } else if narrow { if self.page_note && self.cur.is_some() { 0 } else { w } } else { fs * 19 };
         if side > 0 {
             self.side(o, [0, 0, side, h], fs);
@@ -273,69 +273,49 @@ impl Appunti {
         }
     }
 
-    fn side(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
-        rect(o, r, 0, SIDEBAR);
-        let (x, w) = (r[0] + 10, r[2] - 20);
-        let mut y = 10;
+    fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4], fs: i32) {
+        let mut l = Lato::new(o, col, &self.t.m);
+        let (x, w) = (l.r[0] + 6, l.r[2] - 12);
         // Il Diario di oggi: la porta d'ingresso.
-        let card = [x, y, w, fs * 4 + 6];
-        rect(o, card, 10, ACCENT);
+        let card = [x, l.y, w, fs * 4 + 6];
+        rect(o, card, 8, ACCENT);
         let day = self.today.get(8..10).unwrap_or("").trim_start_matches('0');
-        label(o, x + 12, y + 6, 0, (fs * 2 + 2) as u8, WINDOW, 4, day);
-        label(o, x + 12, y + fs * 2 + 12, 0, fs as u8, WINDOW, 1, "Diario di oggi");
+        label(o, x + 12, l.y + 6, 0, (fs * 2 + 2) as u8, WINDOW, 4, day);
+        label(o, x + 12, l.y + fs * 2 + 12, 0, fs as u8, WINDOW, 1, "Diario di oggi");
         self.hits.push((card, Hit::Today));
-        y += card[3] + 8;
+        l.y += card[3] + 8;
         // La Cerca è quella del titolo; qui solo dove il titolo non ce l'ha.
         if !self.cerca {
-            let f = [x, y, w, fs * 2 + 4];
-            rect(o, f, (fs + 2) as u8, WINDOW);
-            label(o, x + 12, y + fs / 2 + 1, 0, fs as u8, TEXT3, 0, "Cerca");
-            label(o, x + w - fs * 4 - 10, y + fs / 2 + 2, fs * 4, (fs - 2) as u8, TEXT3, 2 | 4, "Ctrl K");
-            self.hits.push((f, Hit::Filter(Filter::Search(String::new()))));
-            y += f[3] + 8;
+            let r = l.voce(o, (S_CERCA, 0), "Cerca", "Ctrl K", 0);
+            self.hits.push((r, Hit::Filter(Filter::Search(String::new()))));
         }
-        let rh = fs * 2 + 2;
-        let tasks = self.vault.notes.iter().filter(|e| e.open > 0).count();
-        let row = |o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, y: &mut i32, t: &str, n: usize, f: Filter, on: bool, dot: u8| {
-            let rr = [x, *y, w, rh];
-            if on {
-                rect(o, rr, 8, WINDOW);
-            }
-            circle(o, x + 14, *y + rh / 2, fs / 3 + 1, dot);
-            user(o, x + 26, *y + (rh - fs * 5 / 4) / 2, w - 60, fs, TEXT, on, t);
-            label(o, x + w - 44, *y + (rh - fs * 5 / 4) / 2, 36, (fs - 1) as u8, TEXT3, 2 | 4, &format!("{n}"));
-            hits.push((rr, Hit::Filter(f)));
-            *y += rh;
-        };
         let fl = self.filter.clone();
-        row(o, &mut self.hits, &mut y, "Tutte le note", self.notes.len(), Filter::All, fl == Filter::All, TEXT3);
-        row(o, &mut self.hits, &mut y, "Task", tasks, Filter::Tasks, fl == Filter::Tasks, ACCENT);
+        let mut voce = |o: &mut Vec<u8>, l: &mut Lato, s: u8, t: &str, n: usize, f: Filter, st: u8| {
+            let r = l.voce(o, (s, 0), t, &format!("{n}"), st | (fl == f) as u8);
+            self.hits.push((r, Hit::Filter(f)));
+        };
+        let tasks = self.vault.notes.iter().filter(|e| e.open > 0).count();
+        voce(o, &mut l, S_TESTO, "Tutte le note", self.notes.len(), Filter::All, 0);
+        voce(o, &mut l, S_SPUNTA, "Task", tasks, Filter::Tasks, 0);
         // Grafo: una vista, non un filtro.
-        let rr = [x, y, w, rh];
-        if self.show_graph {
-            rect(o, rr, 8, WINDOW);
-        }
-        circle(o, x + 14, y + rh / 2, fs / 3 + 1, 19);
-        label(o, x + 26, y + (rh - fs * 5 / 4) / 2, 0, fs as u8, TEXT, self.show_graph as u8, "Grafo");
-        label(o, x + w - 60, y + (rh - fs * 5 / 4) / 2 + 1, 52, (fs - 2) as u8, TEXT3, 2 | 4, "Ctrl G");
-        self.hits.push((rr, Hit::Graph));
-        y += rh;
+        let r = l.voce(o, (S_LEGAMI, 0), "Grafo", "Ctrl G", self.show_graph as u8);
+        self.hits.push((r, Hit::Graph));
         let folders = self.folders();
+        let tags = self.vault.tags();
+        let mut voce = |o: &mut Vec<u8>, l: &mut Lato, s: u8, t: &str, n: usize, f: Filter| {
+            let r = l.voce(o, (s, 0), t, &format!("{n}"), 2 | (fl == f) as u8);
+            self.hits.push((r, Hit::Filter(f)));
+        };
         if !folders.is_empty() {
-            label(o, x + 6, y + 10, 0, (fs - 2) as u8, ACCENT, 1, "CARTELLE");
-            y += fs + 16;
+            l.occhiello(o, "Cartelle");
             for (d, n) in folders {
-                let on = fl == Filter::Folder(d.clone());
-                row(o, &mut self.hits, &mut y, &d, n, Filter::Folder(d.clone()), on, 17);
+                voce(o, &mut l, S_CARTELLA, &d, n, Filter::Folder(d.clone()));
             }
         }
-        let tags = self.vault.tags();
         if !tags.is_empty() {
-            label(o, x + 6, y + 10, 0, (fs - 2) as u8, ACCENT, 1, "ETICHETTE");
-            y += fs + 16;
-            for (t, n) in tags.iter().filter(|t| !t.0.contains('/')).take(((r[3] - y) / rh).max(0) as usize) {
-                let on = fl == Filter::Tag(t.clone());
-                row(o, &mut self.hits, &mut y, &format!("#{t}"), *n as usize, Filter::Tag(t.clone()), on, ACCENT);
+            l.occhiello(o, "Etichette");
+            for (t, n) in tags.iter().filter(|t| !t.0.contains('/')) {
+                voce(o, &mut l, S_ETICHETTA, t, *n as usize, Filter::Tag(t.clone()));
             }
         }
     }
@@ -362,7 +342,7 @@ impl Appunti {
             line(o, x + 24, y + fs / 2, fs as u8, if q.is_empty() { TEXT3 } else { TEXT }, 0, if self.searching { q.chars().count() as u16 } else { u16::MAX }, shown);
             y += f[3] + 8;
         }
-        let ih = fs * 4 + 14;
+        let ih = fs * 4 + 20;
         let top = y;
         let sel = if self.narrow() || self.searching { items.get(self.sel_list).copied() } else { self.cur };
         self.scroll[0] = self.scroll[0].min((items.len() as i32 * ih - (r[3] - top)).max(0));
@@ -373,10 +353,9 @@ impl Appunti {
             }
             let e = &self.vault.notes[i];
             let card = [x + 8, yy, w - 16, ih - 4];
-            if sel == Some(i) {
-                rect(o, card, 10, PICK);
-                rect(o, [x + 8, yy + 8, 3, ih - 20], 1, ACCENT);
-            }
+            // In alto, a metà sotto il bordo, la carta comincia dal bordo.
+            let su = card[1].min(0);
+            haiku_testo::draw::scelta(o, [card[0], card[1] - su, card[2], card[3] + su], sel == Some(i));
             let t = e.note.title();
             let name = if t.is_empty() { e.name().trim_end_matches(".canvas") } else { &t };
             user(o, x + 20, yy + 8, w - 40, fs + 1, TEXT, true, name);
