@@ -139,6 +139,17 @@ impl Organizer {
         true
     }
 
+    /// Un thread in più per un'app già in carico (lo ha chiesto lei): parte come gli altri. Falso se il
+    /// posto `t` ha ancora un thread che sta uscendo: si riprova. Vero anche se l'app non c'è più.
+    pub fn add(&mut self, app: u8, t: usize, now: u64) -> bool {
+        let Some(a) = self.th.get_mut(app as usize).filter(|a| t < THREADS && a[0].st != St::Off) else { return true };
+        if a[t].live() {
+            return false;
+        }
+        a[t] = Th { st: St::Ready, since: now, ..OFF };
+        true
+    }
+
     /// Esiti dei thread di `app`, se sono finiti tutti: poi l'app è dimenticata.
     pub fn collect(&mut self, app: u8) -> Option<[Option<u64>; THREADS]> {
         let a = self.th.get_mut(app as usize)?;

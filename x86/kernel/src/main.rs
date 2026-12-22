@@ -405,6 +405,11 @@ pub extern "C" fn kmain() -> ! {
         Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
         None => {}
     }
+    match user::ready().then(user::fili_selftest) {
+        Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
+        None => {}
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

@@ -22,6 +22,9 @@ cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
+# App di prova per i thread chiesti dall'app (`thread.rs`): solo x86-64.
+(cd fili && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp fili/target/x86_64-unknown-none/release/fili bin/fili-x86_64.elf
 # La finestra File del sistema nelle app GTK 3: una libreria Linux senza libc.
 (cd hgtk && cargo build -q --release --target x86_64-unknown-linux-gnu)
 cp hgtk/target/x86_64-unknown-linux-gnu/release/libhgtk.so bin/hgtk-x86_64.so
