@@ -130,6 +130,13 @@ casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per
 file, sotto `.programma/`: la volta dopo è di nuovo al suo posto (`Root::{casa, app}`). Se manca una `.dll`, o è a 32 bit
 o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
+**Programmi di installazione.** Un `.msi` o un setup fatto con NSIS **non si esegue**: `scarta/` lo legge e ne prende i file, il nome, la
+versione e le voci del menu Start, poi è un `.hwin` come gli altri. Quello che il setup farebbe in più al computer (servizi, driver, chiavi
+del registro, collegamenti) non succede, e anche un setup a 32 bit va bene se il programma dentro è a 64. Si apre il primo programma del menu
+Start; tutti si chiamano dal Terminale. Formati: file composto e tabelle di `.msi`, `.cab` (MSZIP, LZX), NSIS 2 e 3 (deflate, bzip2, LZMA,
+interi o a pezzi). Confrontati file per file con `msiextract` e 7-Zip: 7-Zip 24.09, Node 22.12 (LZX), NSIS 3.10. **Non ancora:** Inno Setup,
+archivi divisi o fuori dal pacchetto, i setup che scaricano il programma, i valori del registro che il programma si aspetta già scritti.
+
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
 (`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`, con le finestre e la rete `test-win-app.sh PROGRAMMA PASSI…`; un `.exe`

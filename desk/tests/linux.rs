@@ -196,6 +196,33 @@ fn programma_windows() {
     assert_eq!(v.iter().filter_map(|&i| t.0.app_of(i).map(|a| a.kind())).collect::<Vec<_>>(), [AppKind::Terminal, AppKind::Installer]);
 }
 
+/// Un programma di installazione (`scarta/tests/prova.nsi`, `prova.wxs`): non si esegue, se ne prendono i file.
+#[test]
+fn programma_di_installazione() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe"))] {
+        let dl = d.fs.downloads;
+        let f = d.fs.add(dl, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
+        let (capo, app) = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, f).unwrap()).unwrap();
+        let mut file: Vec<String> = capo.files.into_iter().map(|v| v.path).collect();
+        file.sort();
+        assert_eq!(file, ["app/System.txt", "app/bin/ciao.exe", "app/dati/Appunti.txt", "app/finestra.exe", "app/mia.dll", "icona.png"]);
+        assert_eq!((app.id.as_str(), app.name.as_str(), app.version, app.entry.as_str()), ("windows.prova-uno", "Prova Uno", [1, 2, 3], "app/finestra.exe"));
+        assert_eq!(app.commands, ["app/finestra.exe", "app/bin/ciao.exe"]);
+    }
+    let f = d.fs.children(d.fs.downloads).into_iter().find(|&i| d.fs.node(i).name == "prova.msi").unwrap();
+    let mut t = T(d, 0, 1000);
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    schermo(&mut t);
+    t.wait(1000);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(pacchetti::elenco(&t.0.fs).len(), 1);
+}
+
 /// Un programma con la sua cartella (`apps/win/portatile.c`): nel pacchetto entra tutta, il programma parte da lì, e quello
 /// che ci scrive lo ritrova la volta dopo.
 #[test]

@@ -44,6 +44,8 @@ haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
 # Terminale: tar e sha256sum.
 haiku-debpkg = { path = "../debpkg" }
+# I programmi di installazione di Windows (src/exe.rs).
+haiku-scarta = { path = "../scarta" }
 sha2 = { version = "0.10", default-features = false }
 # VPN: lettura dei file .conf di WireGuard (src/vpn.rs).
 haiku-wg = { path = "../wg" }

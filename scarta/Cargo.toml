@@ -1,0 +1,9 @@
+[package]
+name = "haiku-scarta"
+version = "0.1.0"
+edition = "2021"
+description = "I programmi di installazione di Windows (.msi, NSIS) letti senza eseguirli (no_std + alloc)"
+
+[dependencies]
+# DEFLATE.
+web = { path = "../web" }
