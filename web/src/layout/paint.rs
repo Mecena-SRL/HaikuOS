@@ -1,13 +1,15 @@
 //! Seconda passata: dai frammenti ai comandi di disegno, nell'ordine di impilamento (CSS 2.1
 //! App. E), con le zone sensibili al puntatore e i riquadri degli elementi.
 
+use crate::svg;
 use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
-use super::{direction, AnimSpec, BulletKind, Gradient, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
+use super::{direction, AnimSpec, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
 use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign};
 use crate::css::syntax::parse_values;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
-use crate::image::svg::sqrt;
+use crate::math::sqrt;
+use crate::raster::{Gradient, Kind as Way};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -234,7 +236,7 @@ fn stops(g: &crate::css::cascade::Gradient, len: f32) -> Vec<(f32, Color)> {
 /// Sfumatura distesa sulla mattonella `t`.
 fn gradient(g: &crate::css::cascade::Gradient, t: Rect) -> Gradient {
     let at = (t.x + g.at.0.resolve(t.w), t.y + g.at.1.resolve(t.h));
-    let base = Gradient { kind: g.kind, a: at, b: (0.0, 0.0), repeat: g.repeat, stops: Vec::new(), tile: None };
+    let make = |kind: Way, m: [f32; 4], o: (f32, f32), len: f32| Gradient { kind, m: [m[0], m[1], m[2], m[3], o.0, o.1], spread: g.repeat as u8, stops: stops(g, len) };
     match g.kind {
         0 => {
             let (mut dx, mut dy) = direction(g.angle);
@@ -245,7 +247,7 @@ fn gradient(g: &crate::css::cascade::Gradient, t: Rect) -> Gradient {
             }
             let len = ((t.w * dx).abs() + (t.h * dy).abs()).max(0.001);
             let (cx, cy, h) = (t.x + t.w / 2.0, t.y + t.h / 2.0, len / 2.0);
-            Gradient { a: (cx - dx * h, cy - dy * h), b: (cx + dx * h, cy + dy * h), stops: stops(g, len), ..base }
+            make(Way::Line, [dx * len, dy * len, -dy * len, dx * len], (cx - dx * h, cy - dy * h), len)
         }
         1 => {
             let (l, r, u, d) = ((at.0 - t.x).abs(), (t.right() - at.0).abs(), (at.1 - t.y).abs(), (t.bottom() - at.1).abs());
@@ -266,9 +268,12 @@ fn gradient(g: &crate::css::cascade::Gradient, t: Rect) -> Gradient {
                 _ => (far.0 * k, far.1 * k),
             };
             let rx = rx.max(0.001);
-            Gradient { b: (rx, ry.max(0.001)), stops: stops(g, rx), ..base }
+            make(Way::Ring((0.0, 0.0)), [rx, 0.0, 0.0, ry.max(0.001)], at, rx)
         }
-        _ => Gradient { b: (g.angle, 0.0), stops: stops(g, 1.0), ..base },
+        _ => {
+            let (sn, cs) = crate::math::sincos(g.angle.to_radians());
+            make(Way::Turn, [cs, sn, -sn, cs], at, 1.0)
+        }
     }
 }
 
@@ -281,6 +286,22 @@ pub(super) fn turn(r: &Rect, m: &[f32; 4], o: (f32, f32)) -> Rect {
     let lo = p.iter().fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
     let hi = p.iter().fold((f32::MIN, f32::MIN), |a, b| (a.0.max(b.0), a.1.max(b.1)));
     Rect::new(lo.0, lo.1, hi.0 - lo.0, hi.1 - lo.1)
+}
+
+/// C'è qualcuno che si fonde con ciò che ha sotto e non sta già in un gruppo suo?
+fn blended(v: &[Item]) -> bool {
+    let mut deep = 0;
+    v.iter().any(|i| match i {
+        Item::Layer { spec: Some(l) } => {
+            deep += 1;
+            deep == 1 && l.blend != 0
+        }
+        Item::Layer { spec: None } => {
+            deep -= 1;
+            false
+        }
+        _ => false,
+    })
 }
 
 /// Rende trasparente un disegno semplice; `false` se serve un gruppo.
@@ -305,6 +326,8 @@ struct Painter<'l, 'a> {
     /// Elemento il cui sfondo copre tutta la pagina.
     canvas: Option<NodeId>,
     fills: Vec<Rc<(Rect, Paint)>>,
+    /// Qualcuno si fonde con ciò che ha sotto.
+    blends: bool,
 }
 
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
@@ -318,7 +341,7 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let shows = |n: &NodeId| l.i.styles.get(*n).is_some_and(|s| !s.background_color.is_transparent() || !s.bg.image.is_empty());
     let canvas = html.filter(shows).or_else(|| doc.find("body").filter(shows));
     let (vw, vh) = l.i.viewport;
-    let mut p = Painter { l, page: Page { height: root.h, ..Page::default() }, order, canvas, fills: Vec::new() };
+    let mut p = Painter { l, page: Page { height: root.h, ..Page::default() }, order, canvas, fills: Vec::new(), blends: false };
     let mut cx = Ctx::default();
     let env = Env { link: 0, cb: (0.0, root.h.max(vh)), scroller: PAGE, fill: 0, item: false, top: true };
     for k in &root.kids {
@@ -371,7 +394,8 @@ impl<'a> Painter<'_, 'a> {
         let fixed = s.position == Position::Fixed && env.top;
         let sticky = s.position == Position::Sticky && (s.top, s.bottom) != (Size::Auto, Size::Auto) && env.scroller != STILL;
         let zi = s.z_index.filter(|_| placed || env.item);
-        let layer = s.xform != [1.0, 0.0, 0.0, 1.0] || s.filter.is_some() || !s.mask.image.is_empty() || s.opacity < 1.0 || s.anim.as_ref().is_some_and(|a| !a.trans);
+        let flat = s.xform == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none() && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
+        let layer = !flat || s.opacity < 1.0 || s.anim.as_ref().is_some_and(|a| !a.trans);
         let stack = layer || shift != (0.0, 0.0) || fixed || s.position == Position::Sticky || s.isolate || zi.is_some();
         let (cb, scroller) = (env.cb, env.scroller);
         if fixed {
@@ -391,8 +415,9 @@ impl<'a> Painter<'_, 'a> {
         let mut c = Ctx::default();
         self.body(f, s, r, env, &mut c, Slot::Own);
         let mut v = if stack { c.flat() } else { c.whole(&mut cx.z) };
-        if layer || s.anim.is_some() {
-            let plain = s.xform == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none() && s.anim.is_none() && s.mask.image.is_empty();
+        let apart = stack && self.blends && blended(&v);
+        if layer || apart || s.anim.is_some() {
+            let plain = flat && !apart && s.anim.is_none();
             // Un disegno solo: l'opacità va nel suo colore, senza un gruppo.
             let faded = plain && s.opacity > 0.0 && {
                 let mut seen = v.iter_mut().filter(|i| !matches!(i, Item::Hit { .. }));
@@ -406,7 +431,8 @@ impl<'a> Painter<'_, 'a> {
                 v.retain(|i| i.bounds().is_none());
             } else if !faded {
                 let b = self.extent(&v).unwrap_or(r);
-                let spec = self.spec(n, s, r, shift, b);
+                let spec = LayerSpec { apart, ..self.spec(n, s, r, shift, b) };
+                self.blends |= s.blend != 0;
                 group(&mut v, 0, &Item::Layer { spec: Some(Box::new(spec)) }, &close);
             }
         }
@@ -429,21 +455,18 @@ impl<'a> Painter<'_, 'a> {
 
     /// Gruppo di un elemento trasformato, trasparente, filtrato o animato.
     fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, shift: (f32, f32), b: Rect) -> LayerSpec {
-        let blur = s.filter.map_or(0.0, |f| f.blur * 3.0);
-        let anim = s.anim.as_ref().map(|a| AnimSpec {
-            dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill,
-            frames: a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(r.w), f.translate.1.resolve(r.h))).collect(),
-            base: (s.opacity, shift.0, shift.1),
-            // La matrice ferma resta nel gruppo: rotazioni e scale dei fotogrammi si sommano a quella.
-            spin: if a.trans || a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0) { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() },
-            turn: (s.rot, s.sc),
-            node: if a.trans { n } else { usize::MAX },
-        });
+        let anim = s.anim.as_ref().map(|a| AnimSpec::new(a, s, shift, (r.w, r.h), n));
+        let i = self.l.i;
+        let side = [r.x, r.y, r.w, r.h];
+        let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side));
+        let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side));
+        let blur = s.filter.as_ref().map_or(0.0, svg::fx::spread) + fx.as_ref().map_or(0.0, |f| f.spread());
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
         let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
-        LayerSpec { mask, m: s.xform, origin: (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h)), opacity: if anim.is_some() { 1.0 } else { s.opacity }, filter: s.filter, bounds: b.inset([-blur; 4]), anim }
+        let origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
+        LayerSpec { mask, clip, fx, m: s.xform, origin, opacity: if anim.is_some() { 1.0 } else { s.opacity }, blend: s.blend, apart: false, filter: s.filter, bounds: b.inset([-blur; 4]), anim }
     }
 
     /// Riquadro che contiene tutto il disegno di `v`.
@@ -627,11 +650,11 @@ impl<'a> Painter<'_, 'a> {
             BgImage::Grad(_) => (String::new(), None),
             BgImage::Url(u) => {
                 let k = self.l.resolve(u);
-                let Some(img) = self.l.i.images.and_then(|c| c.get(&k)) else {
+                let Some((_, img)) = self.l.i.images.and_then(|c| c.find(&k)) else {
                     // Non ancora caricata: il browser legge da qui cosa scaricare.
                     return Some(Paint::Image { src: k, tile: a, repeat });
                 };
-                (k, Some((img.width.max(1) as f32, img.height.max(1) as f32)))
+                (k, Some(img.natural(a.w, a.h)))
             }
         };
         let (w, h) = match (size, nat) {
@@ -656,7 +679,7 @@ impl<'a> Painter<'_, 'a> {
         Some(match &b.image[i] {
             BgImage::Grad(g) => {
                 let whole = (w - a.w).abs() < 0.01 && (h - a.h).abs() < 0.01;
-                Paint::Gradient(Gradient { tile: (!whole).then_some((tile, repeat)), ..gradient(g, tile) })
+                Paint::Gradient(gradient(g, tile), (!whole).then_some((tile, repeat)))
             }
             _ => Paint::Image { src, tile, repeat },
         })
@@ -712,8 +735,8 @@ impl<'a> Painter<'_, 'a> {
             let b = sh.bounds().unwrap_or_default().inset([-h.blur * 1.5; 4]);
             out.push(sh);
             if h.blur > 1.0 {
-                let filter = Filter { blur: h.blur / 2.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0 };
-                let spec = LayerSpec { m: [1.0, 0.0, 0.0, 1.0], origin: (b.x, b.y), opacity: 1.0, filter: Some(filter), bounds: b, mask: Vec::new(), anim: None };
+                let filter = Filter { blur: h.blur / 2.0, ..Filter::NONE };
+                let spec = LayerSpec { m: [1.0, 0.0, 0.0, 1.0], origin: (b.x, b.y), opacity: 1.0, blend: 0, apart: false, filter: Some(filter), fx: None, clip: None, bounds: b, mask: Vec::new(), anim: None };
                 group(out, at, &Item::Layer { spec: Some(Box::new(spec)) }, &Item::Layer { spec: None });
             }
         }
@@ -744,7 +767,13 @@ impl<'a> Painter<'_, 'a> {
         let (a, d) = self.l.metrics(s);
         let mid = c.y + (c.h - a - d) / 2.0;
         match (e.name.as_str(), kind.as_str()) {
-            ("img" | "video" | "svg" | "canvas" | "object", _) | ("input", "image") => {
+            ("svg", _) => {
+                let svg = svg::inline(self.l.i, n, c.w, c.h);
+                if !svg.kids.is_empty() {
+                    out.push(Item::Vector { rect: c, radius, svg: Rc::new(svg) });
+                }
+            }
+            ("img" | "video" | "canvas" | "object", _) | ("input", "image") => {
                 let Some((key, img)) = self.l.picture(n) else { return };
                 let alt = e.attr("alt").unwrap_or("").trim();
                 let Some(img) = img else {
@@ -756,10 +785,9 @@ impl<'a> Painter<'_, 'a> {
                     }
                     return;
                 };
-                let (w, h) = (img.width.max(1) as f32, img.height.max(1) as f32);
-                let (kx, ky) = (c.w / w, c.h / h);
-                // Un SVG in linea tiene sempre le proporzioni.
-                let k = match if e.name == "svg" { 1 } else { s.object_fit } {
+                let (w, h) = img.natural(c.w, c.h);
+                let (kx, ky) = (c.w / w.max(0.01), c.h / h.max(0.01));
+                let k = match s.object_fit {
                     0 => None,
                     1 => Some(kx.min(ky)),
                     2 => Some(kx.max(ky)),
