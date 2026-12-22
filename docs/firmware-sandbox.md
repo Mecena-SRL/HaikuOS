@@ -1,6 +1,6 @@
 # Firmware originale in sandbox (design)
 
-> Stato: design; elenco e controllo dei firmware in `x86/kernel/src/fwbox.rs` per la chiavetta Wi-Fi AR9271 e le schede AMD ([gpu-amd.md](gpu-amd.md) §4) e NVIDIA ([gpu-nvidia.md](gpu-nvidia.md) §5). Le ipotesi non provate sono segnate **da verificare**.
+> Stato: design; elenco e controllo dei firmware in `x86/kernel/src/fwbox.rs` per la chiavetta Wi-Fi AR9271 e le schede AMD ([gpu-amd.md](gpu-amd.md) §4) e NVIDIA ([gpu-nvidia.md](gpu-nvidia.md) §5). Quelli della GPU del Nexus 7 stanno in `firmware/qcom` ([gpu-adreno.md](gpu-adreno.md) §6). Le ipotesi non provate sono segnate **da verificare**.
 > Legato a [microkernel-layers.md](microkernel-layers.md), [resource-microkernels.md](resource-microkernels.md), [modem-sim7600.md](modem-sim7600.md), [gpu-nvdriver-studio.md](gpu-nvdriver-studio.md).
 
 ## Obiettivo

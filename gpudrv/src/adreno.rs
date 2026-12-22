@@ -8,7 +8,7 @@
 //!
 //! Come si lancia un calcolo dai due esempi pubblici, tutti e due MIT: quello di Qualcomm in Mesa
 //! (`src/freedreno/computerator/a3xx.cc`, Copyright © Qualcomm Technologies, Inc.) e quello di Rob Clark
-//! (`freedreno/freedreno`, `fdre-a3xx/{freedreno,program}.c`, Copyright © 2012-2013 Rob Clark), l'unico che
+//! (`freedreno/freedreno`, `fdre-a3xx/{freedreno,program}.c`, Copyright © 2012 Rob Clark), l'unico che
 //! si sa aver girato su una 320: dove non vanno d'accordo vale il secondo. Mai provato sul tablet:
 //! `tests/adreno.rs` ne imita uno.
 
