@@ -238,7 +238,8 @@ pub extern "C" fn kmain() -> ! {
         });
         #[cfg(feature = "prova-nmi")]
         for _ in 0..10 {
-            let (n, ms) = unimem::storm(cores, 10_000);
+            // Oltre 8 core QEMU ne ha più di quanti ne abbia il PC che lo ospita: bastano meno giri.
+            let (n, ms) = unimem::storm(cores, if cores <= 8 { 10_000 } else { 2048 / cores as usize });
             console::puts(&alloc::format!("[ok] avvisi tra core: {n} in {ms} ms\n"));
         }
     } else {
@@ -524,6 +525,7 @@ pub extern "C" fn kmain() -> ! {
                 sleep();
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
                 #[cfg(feature = "radio-test")]
                 ar9271::test_s3(false);
                 #[cfg(feature = "audio-test")]

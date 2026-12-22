@@ -21,6 +21,15 @@ fn libreria_c() {
     assert_eq!((r.out.as_str(), r.code), ("[a b][]\n0 errori\nfine\n", 0), "{}", r.err);
 }
 
+/// Le librerie di Apple senza finestre (`apps/mac/apple.c`): CoreFoundation, impronte, `libffi`.
+#[test]
+fn apple() {
+    let d = cartella("apple");
+    let r = run(&mut Real::new(), &d, &[&bin("apple")], "", None, |_| {});
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
 /// Quello che il Mac ha di suo (`apps/mac/sistema.c`): thread, segnali, `kqueue`, processi, `sysctl`, librerie.
 #[test]
 fn sistema() {

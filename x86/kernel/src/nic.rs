@@ -566,18 +566,59 @@ pub fn background_tick() {
 /// Se c'è un core di sistema oltre il core di avvio (da 8 core in su, vedi governor::split),
 /// la rete gira lì in un ciclo continuo e l'interrupt del timer smette di occuparsene.
 pub fn start_core(cores: u32) {
-    if !BACKGROUND.load(Ordering::Relaxed) {
+    if !BACKGROUND.load(Ordering::Relaxed) || ON.load(Ordering::Acquire) != 0 {
         return;
     }
     let sys = haiku_sched::governor::split(cores as usize).0.mask;
-    let Some(c) = (1..32).rev().find(|c| sys & (1 << c) != 0) else { return };
+    let Some(c) = haiku_sched::cores::each(sys & !1).last() else { return };
     crate::idt::set_irq(NET_VEC, net_irq_isr as usize as u64);
+    HALT.store(false, Ordering::Release);
+    ON.store(c as u32, Ordering::Release);
     if crate::smp::POOL.submit(c, net_loop, 0) {
         crate::smp::wake();
-        puts("[ok] rete: gira sul core di sistema ");
-        put_dec(c as u32);
-        puts("\n");
+        // In un colpo solo: il core della rete scrive già anche lui.
+        puts(&alloc::format!("[ok] rete: gira sul core di sistema {c}\n"));
+    } else {
+        ON.store(0, Ordering::Release);
     }
+}
+
+/// Core logico col lavoro della rete (0 = nessuno), e la richiesta di lasciarlo.
+static ON: AtomicU32 = AtomicU32::new(0);
+static HALT: AtomicBool = AtomicBool::new(false);
+
+/// Prima di spegnere i core (S3): quello della rete lascia il suo lavoro, che altrimenti andrebbe perso
+/// col core, magari col lock in mano. Falso se non lo lascia entro 1 s.
+pub fn sleep() -> bool {
+    let c = ON.load(Ordering::Acquire) as usize;
+    if c == 0 {
+        return true;
+    }
+    HALT.store(true, Ordering::Release);
+    let end = timer::now_us() + 1_000_000;
+    while crate::smp::POOL.take(c).is_none() {
+        if timer::now_us() > end {
+            HALT.store(false, Ordering::Release);
+            return false;
+        }
+        crate::smp::wake_one(c as u32);
+        core::hint::spin_loop();
+    }
+    ON.store(0, Ordering::Release);
+    true
+}
+
+/// Prova dopo S3: la rete gira di nuovo sul suo core (vero anche se non ne ha uno).
+#[cfg(feature = "prova-s3")]
+pub fn core_alive() -> bool {
+    let (t0, end) = (LAST_POLL.load(Ordering::Relaxed), timer::now_us() + 1_000_000);
+    while ON.load(Ordering::Acquire) != 0 && (NET_CORE.load(Ordering::Acquire) == 0 || LAST_POLL.load(Ordering::Relaxed) == t0) {
+        if timer::now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
 }
 
 /// Il lavoro del core di rete. Con traffico gira senza sosta; senza traffico dorme (`hlt`) fino
@@ -597,7 +638,7 @@ fn net_loop(_: usize) -> usize {
     puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
-    loop {
+    while !HALT.load(Ordering::Acquire) {
         let before = FRAMES.load(Ordering::Relaxed);
         let changed = {
             let _g = NET.enter();
@@ -617,6 +658,8 @@ fn net_loop(_: usize) -> usize {
             puts(&alloc::format!("[ok] rete: core di rete a riposo il {pct}% del tempo nei primi 30 s, interrupt dalle schede: {irqs}\n"));
         }
     }
+    NET_CORE.store(0, Ordering::Release);
+    0
 }
 
 /// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
@@ -626,7 +669,8 @@ pub fn kick_core() {
     static TICK: AtomicU32 = AtomicU32::new(0);
     let t = TICK.fetch_add(1, Ordering::Relaxed);
     if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
-        crate::smp::wake_one(nc - 1);
+        // Numero logico, non `nc - 1`: l'ID APIC è un altro numero.
+        crate::smp::wake_one(ON.load(Ordering::Relaxed));
     }
 }
 

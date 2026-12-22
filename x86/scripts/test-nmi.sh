@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 KERNEL_FEATURES=prova-nmi bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 f=0
-for n in 4 6; do
+for n in 4 6 24 64; do
   log=build/nmi-$n.log; rm -f "$log"
   timeout 300 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw -m 512M -smp $n -cpu EPYC-Genoa -display none -no-reboot -serial "file:$log" &
   q=$!

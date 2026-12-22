@@ -7,6 +7,8 @@
 //! - Ogni core tiene il 10% di margine: sopra `CEILING_PCT` non riceve altro lavoro.
 //! Valori di livelli e soglie: **da verificare** su hardware (QEMU non misura potenza).
 
+use crate::cores::{first, Mask, MASK_BITS};
+
 /// Frequenze disponibili per core, in MHz, dal più basso. **da verificare** per ogni CPU.
 pub const LEVELS_MHZ: [u32; 4] = [800, 1200, 2000, 3000];
 /// Margine per core: un core oltre questa occupazione non riceve lavoro.
@@ -76,27 +78,29 @@ pub enum Class {
 /// Il massimo è il tetto: il carico non lo supera, neanche con coda enorme (autolimitante).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Domain {
-    pub mask: u32,
+    pub mask: Mask,
     pub min: usize,
     pub max: usize,
 }
 
 /// Divisione dei core tra i due domini, in base al numero di core online.
-/// Il sistema prende circa un quarto dei core (almeno 1); il pesante il resto.
+/// Il sistema prende circa un quarto dei core (da 1 a `SYSTEM_MAX`); il pesante il resto.
 /// Con 1 solo core i due domini condividono il core 0. Con 0 core, nessun dominio.
 pub fn split(online: usize) -> (Domain, Domain) {
-    let n = online.min(32);
-    let all: u32 = if n == 0 { 0 } else if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+    let n = online.min(MASK_BITS);
+    let all = first(n);
     match n {
         0 => (Domain { mask: 0, ..SYSTEM_LIMITS }, Domain { mask: 0, ..HEAVY_LIMITS }),
         1 => (Domain { mask: 1, ..SYSTEM_LIMITS }, Domain { mask: 1, ..HEAVY_LIMITS }),
         _ => {
-            let s = (n / 4).max(1);
-            let sys = (1u32 << s) - 1;
+            let sys = first((n / 4).clamp(1, SYSTEM_MAX));
             (Domain { mask: sys, ..SYSTEM_LIMITS }, Domain { mask: all & !sys, ..HEAVY_LIMITS })
         }
     }
 }
+
+/// Core di sistema al massimo: rete e servizi del kernel non ne riempiono di più, anche su un server.
+pub const SYSTEM_MAX: usize = 4;
 
 /// Limiti di clock del dominio di sistema: non sale oltre il livello 1 (1200 MHz).
 const SYSTEM_LIMITS: Domain = Domain { mask: 0, min: 0, max: 1 };
@@ -205,11 +209,11 @@ mod tests {
 
     #[test]
     fn domini_disgiunti_con_piu_core() {
-        for n in 2..=32 {
+        for n in 2..=MASK_BITS {
             let (s, h) = split(n);
             assert_eq!(s.mask & h.mask, 0, "n={n}");
-            let all = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
-            assert_eq!((s.mask | h.mask) & all, all, "n={n}");
+            assert_eq!(s.mask | h.mask, first(n), "n={n}");
+            assert!((1..=SYSTEM_MAX as u32).contains(&s.mask.count_ones()), "n={n}");
         }
     }
 

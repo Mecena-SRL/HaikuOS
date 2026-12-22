@@ -2,7 +2,7 @@
 use crate::sys::{fail, mac_errno};
 use crate::*;
 use alloc::vec::Vec;
-use core::ptr::{null, null_mut};
+use core::ptr::{null};
 use core::sync::atomic::{AtomicU32, Ordering::*};
 
 /// Posti per i dati dei thread: i primi 256 sono del sistema, 512 le chiavi del programma, poi le variabili `thread_local` dei moduli.
@@ -15,6 +15,8 @@ pub struct Thread {
     /// Il posto 0 è l'indirizzo del blocco stesso; il 6 è di Go.
     pub slots: [usize; SLOTS],
     pub errno: i32,
+    /// Un segnale è arrivato a una funzione del programma: chi aspettava si deve fermare.
+    pub called: bool,
     pub tid: i32,
     detached: bool,
     main: bool,
@@ -171,10 +173,11 @@ c! {
         let map = malloc::map(len) as usize;
         if map == 0 { return 35; }
         raw!(10, map, 4096, 0);
-        let t = (map + len - core::mem::size_of::<Thread>()) & !63;
+        // Lo stack finisce dove comincia questo blocco, a inizio pagina: V8 controlla che i suoi dati stiano tutti sotto quel punto.
+        let t = (map + len - core::mem::size_of::<Thread>()) & !4095;
         let p = &mut *(t as *mut Thread);
         p.slots[0] = t;
-        (p.start, p.arg, p.map, p.len, p.stack) = (f, arg, map, len, t & !4095);
+        (p.start, p.arg, p.map, p.len, p.stack) = (f, arg, map, len, t);
         p.detached = !attr.is_null() && (*attr).detached == 2;
         p.tid = -1;
         core::ptr::write(&mut p.ends, Vec::new());
@@ -372,7 +375,26 @@ c! {
     }
     fn dispatch_once(o: *mut Once, b: *const usize) { dispatch_once_f(o, b as usize, core::mem::transmute::<usize, extern "C" fn(usize)>(*b.add(2))) }
 
-    fn sem_open(_n: *const u8, _f: i32) -> *mut u8 { fail(78); null_mut::<u8>().wrapping_sub(1) }
+// Semafori con un nome: valgono fra i thread di questo programma, non fra programmi diversi.
+    fn sem_unlink(n: *const u8) -> i32 { NAMED_LOCK.take(); let gone = (*&raw mut NAMED).remove(&text(n)).is_some(); NAMED_LOCK.leave(); if gone { 0 } else { fail(2) } }
+    fn sem_close(_s: usize) -> i32 { 0 }
+    fn sem_init(_s: usize, _p: i32, _n: u32) -> i32 { fail(78) }
+    fn sem_destroy(_s: usize) -> i32 { fail(78) }
+    fn sem_getvalue(_s: usize, _o: usize) -> i32 { fail(78) }
+    fn sem_post(s: *mut AtomicU32) -> i32 { dispatch_semaphore_signal(s); 0 }
+    fn sem_wait(s: *mut AtomicU32) -> i32 { dispatch_semaphore_wait(s, u64::MAX) as i32 }
+    fn sem_trywait(s: *mut AtomicU32) -> i32 { if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { 0 } else { fail(35) } }
+}
+static NAMED_LOCK: Lock = Lock::new();
+static mut NAMED: alloc::collections::BTreeMap<alloc::string::String, usize> = alloc::collections::BTreeMap::new();
+variadic! { sem_open 2 sem_open_with; }
+unsafe extern "C" fn sem_open_with(n: *const u8, f: i32, va: fmt::Va) -> usize {
+    let (name, n) = (text(n), if f & 0x200 != 0 { fmt::next(va); fmt::next(va) } else { 0 });
+    NAMED_LOCK.take();
+    let old = (*&raw const NAMED).get(&name).copied();
+    let r = match old { Some(_) if f & 0xA00 == 0xA00 => Err(17), Some(s) => Ok(s), None if f & 0x200 == 0 => Err(2), None => { let s = dispatch_semaphore_create(n as i64) as usize; (*&raw mut NAMED).insert(name, s); Ok(s) } };
+    NAMED_LOCK.leave();
+    r.unwrap_or_else(|e| fail(e) as usize)
 }
 also! { "os_unfair_lock_lock_with_options" os_unfair_lock_lock; }
 
