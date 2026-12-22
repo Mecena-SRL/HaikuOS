@@ -947,6 +947,7 @@ const EN: &[(&str, &str)] = &[
     ("Pannello informazioni", "Info panel"),
     ("Pannello laterale", "Sidebar"),
     ("Pannello rapido", "Quick panel"),
+    ("Pannello sotto", "Lower panel"),
     ("Panoramica", "Overview"),
     ("Parlare", "Talking"),
     ("Parole e traduzioni", "Words and translations"),

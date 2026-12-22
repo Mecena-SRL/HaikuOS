@@ -136,8 +136,8 @@ enum Drag {
     Move { id: u32, dx: i32, dy: i32 },
     Resize { id: u32, edge: u8, start: Rect, mx: i32, my: i32 },
     App { id: u32 },
-    /// Bordo della barra laterale (`k` 0) o dell'ispettore (1), preso a `dx` da dove comincia la colonna.
-    Bordo { id: u32, k: u8, dx: i32 },
+    /// Bordo della barra laterale (`k` 0), dell'ispettore (1) o del posto sotto (2): `da` è il lato fermo.
+    Bordo { id: u32, k: u8, da: i32 },
     /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
     Campo { id: u32, x: i32, y: i32 },
     /// Cursore delle Regolazioni (10 luce, 11 volume).
@@ -620,9 +620,9 @@ pub struct Desk {
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
-    /// I bordi dei posti che si trascinano (`ui::bordo`), e le larghezze scelte app per app.
+    /// I bordi dei posti che si trascinano (`ui::bordo`), e le misure scelte app per app.
     bordi: Vec<(u32, u8, Rect, i32)>,
-    posti: Vec<(AppKind, [i32; 2])>,
+    posti: Vec<(AppKind, [i32; 3])>,
     pub cursor: Cursor,
     reqs: Vec<Req>,
     /// Appunti di testo del sistema (`Ctx::clip`).
@@ -1934,7 +1934,7 @@ impl Desk {
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
         let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
-        let posti: String = self.posti.iter().map(|(a, v)| format!("posti {} {} {}\n", indice::segno(*a), v[0], v[1])).collect();
+        let posti: String = self.posti.iter().map(|(a, v)| format!("posti {} {} {} {}\n", indice::segno(*a), v[0], v[1], v[2])).collect();
         t + &barra + &posti + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
@@ -1989,10 +1989,10 @@ impl Desk {
                 if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
                     self.predefinita(e.into(), Some(a));
                 }
-            } else if let Some((v, r)) = l.strip_prefix("posti ").and_then(|r| r.rsplit_once(' ')) {
-                let Some(((a, l), r)) = v.split_once(' ').zip(r.parse().ok()) else { continue };
-                if let Some((&a, l)) = self.ia_app().iter().find(|&&k| indice::segno(k) == a).zip(l.parse().ok()) {
-                    self.posti.push((a, [l, r]));
+            } else if let Some((a, v)) = l.strip_prefix("posti ").and_then(|r| r.split_once(' ')) {
+                let mut v = v.split(' ').map(|n| n.parse().unwrap_or(0));
+                if let Some(&a) = self.ia_app().iter().find(|&&k| indice::segno(k) == a) {
+                    self.posti.push((a, [0; 3].map(|_| v.next().unwrap_or(0))));
                 }
             } else if let Some((k, n)) = l.strip_prefix("sotto ").and_then(|r| r.split_once(' ')) {
                 if let (Some(&a), Ok(n)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), n.trim().parse::<u8>()) {
@@ -3354,28 +3354,33 @@ impl Desk {
         }).unwrap_or((0, 0))
     }
 
-    /// Il bordo di un posto in (x, y): quale lato, quanto è larga adesso la sua colonna.
+    /// Il bordo di un posto in (x, y): quale (3 = la testa di quello sotto, dove non c'è un controllo),
+    /// e quanto è largo o alto adesso.
     fn bordo_at(&self, x: i32, y: i32) -> Option<(u8, i32)> {
         let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None)?].id;
+        let calda = self.caldo(x, y);
         let (x, y) = (x * self.scale >> 8, y * self.scale >> 8);
-        self.bordi.iter().rev().find(|b| b.0 == id && b.2.contains(x, y)).map(|b| (b.1, b.3))
+        self.bordi.iter().rev().find(|b| b.0 == id && b.2.contains(x, y)).map(|b| (b.1, b.3)).filter(|b| b.0 < 3 || calda.is_none())
     }
 
-    /// Larghezze di barra laterale e ispettore scelte per l'app `a`, 0 = di partenza.
-    fn posti_di(&self, a: AppKind) -> [i32; 2] {
-        self.posti.iter().find(|p| p.0 == a).map_or([0; 2], |p| p.1)
+    /// Misure di barra laterale, ispettore e posto sotto scelte per l'app `a`, 0 = di partenza.
+    fn posti_di(&self, a: AppKind) -> [i32; 3] {
+        self.posti.iter().find(|p| p.0 == a).map_or([0; 3], |p| p.1)
     }
 
-    /// La colonna `k` del foglio `id` diventa larga `w` (0 = di partenza), in tutti i fogli di quell'app.
+    /// Il posto `k` del foglio `id` diventa largo o alto `w` (0 = di partenza), in tutti i fogli di quell'app.
     fn allarga(&mut self, id: u32, k: u8, w: i32) {
         let Some(i) = self.index(id) else { return };
         let (a, f) = (self.wins[i].app.kind(), self.wins[i].frame);
-        let altro = self.bordi.iter().find(|b| b.0 == id && b.1 != k).map_or(0, |b| b.3);
-        let (min, max) = haiku_testo::posti::TIRA[k as usize];
+        let altro = self.bordi.iter().find(|b| b.0 == id && b.1 == k ^ 1).map_or(0, |b| b.3);
         let mut v = self.posti_di(a);
-        v[k as usize] = if w == 0 { 0 } else { w.min(max).min(f.w - altro - crate::stile::CONTENUTO_MIN).max(min) };
+        v[k as usize] = match haiku_testo::posti::TIRA.get(k as usize) {
+            _ if w == 0 || w == ui::INTERO => w,
+            Some(&(min, max)) => w.min(max).min(f.w - altro - crate::stile::CONTENUTO_MIN).max(min),
+            None => w.clamp(ui::SOTTO_MIN, f.h),
+        };
         self.posti.retain(|p| p.0 != a);
-        if v != [0; 2] {
+        if v != [0; 3] {
             self.posti.push((a, v));
         }
         self.scene_ok = false;
@@ -3400,8 +3405,8 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            if self.bordo_at(x, y).is_some() {
-                return Cursor::ResizeH;
+            if let Some((k @ 0..=2, _)) = self.bordo_at(x, y) {
+                return if k == 2 { Cursor::ResizeV } else { Cursor::ResizeH };
             }
             // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive; sopra un campo la I.
             if let Some((.., scrive)) = self.caldo(x, y) {
@@ -4053,10 +4058,11 @@ impl Desk {
                 return;
             }
             if let Some((k, w)) = self.bordo_at(x, y) {
-                if clicks == 2 {
-                    self.allarga(id, k, 0);
-                } else {
-                    self.drag = Drag::Bordo { id, k, dx: if k == 0 { x - w } else { x + w } };
+                let alto = self.posti_di(self.wins[i].app.kind())[2] == ui::INTERO;
+                match k {
+                    _ if clicks != 2 => self.drag = Drag::Bordo { id, k: k.min(2), da: match k { 0 => x - w, 1 => x + w, _ => y + w } },
+                    3 if !alto => self.allarga(id, 2, ui::INTERO),
+                    _ => self.allarga(id, k.min(2), 0),
                 }
                 return self.touched(id);
             }
@@ -4242,8 +4248,8 @@ impl Desk {
                     self.wins[i].app.drag(&mut cx, x, y);
                 }
             }
-            Drag::Bordo { id, k, dx } => {
-                let w = if k == 0 { x - dx } else { dx - x };
+            Drag::Bordo { id, k, da } => {
+                let w = match k { 0 => x - da, 1 => da - x, _ => da - y };
                 // Premuto e fermo non è una scelta: resta la misura di partenza.
                 if self.bordi.iter().any(|b| b.0 == id && b.1 == k && b.3 != w) {
                     self.allarga(id, k, w.max(1));
@@ -4676,6 +4682,21 @@ impl Desk {
             };
             if nel_campo {
                 return self.touched(self.wins[i].id);
+            }
+        }
+        // Barra laterale e ispettore: gli stessi tasti in ogni app che li ha.
+        let posto = match k {
+            Key::F(9) if m == Mods::NONE => Some(0),
+            Key::Char('i') if m == (Mods { ctrl: true, alt: true, ..Mods::NONE }) => Some(1),
+            _ => None,
+        };
+        if let (Some(q), Some(i), Overlay::None) = (posto, self.top_index(), self.overlay) {
+            if let Some((voce, _)) = self.wins[i].app.lati()[q] {
+                let id = self.wins[i].id;
+                let mut cx = ctx!(self);
+                self.wins[i].app.menu(&mut cx, voce);
+                self.process_reqs();
+                return self.touched(id);
             }
         }
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
@@ -6817,7 +6838,7 @@ impl Desk {
         }
         self.paint_foglio(p, i, focus, mano);
         self.th = th;
-        (p.strato, p.mano, p.dietro, p.posti, p.tira) = (0, None, false, [0; 2], None);
+        (p.strato, p.mano, p.dietro, p.posti, p.tira) = (0, None, false, [0; 3], None);
     }
 
     fn paint_foglio(&mut self, p: &mut Painter, i: usize, focus: bool, mano: Mano) {

@@ -429,7 +429,7 @@ fn main() {
     if want("puntini") {
         // Strumenti che non ci stanno: la finestra si stringe, i verbi scendono sotto i tre puntini.
         let mut d = new(10);
-        for (k, w) in [(AppKind::Scena, 440), (AppKind::Griglia, 560), (AppKind::Documents, 560), (AppKind::Editor, 460), (AppKind::Files, 460)] {
+        for (k, w) in [(AppKind::Griglia, 360), (AppKind::Officina, 360), (AppKind::Documents, 420)] {
             let id = d.open(k, None);
             d.settle();
             let f = d.frame_of(id).unwrap();
@@ -2104,6 +2104,36 @@ fn main() {
                 shot(&mut d, &dir, &format!("bordi_{n}_fine"));
                 println!("{n} {l} -> {:?}", d.bordo_di(id, l).map(|b| b.1));
             }
+        }
+    }
+    if want("sotto") {
+        // Il posto sotto (il terminale di File): com'è, col bordo tirato, a tutta altezza; con l'ispettore.
+        let mut d = new(10);
+        let id = d.open(AppKind::Files, None);
+        d.settle();
+        d.key(Key::F(4), Mods::NONE);
+        shot(&mut d, &dir, "sotto_file");
+        let (b, _) = d.bordo_di(id, 2).unwrap();
+        d.pointer(b.cx(), b.cy());
+        shot(&mut d, &dir, "sotto_file_sopra");
+        d.drag_mouse(b.cx(), b.cy(), b.cx(), b.cy() - 90);
+        d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+        shot(&mut d, &dir, "sotto_file_tirato");
+        let (t, _) = d.bordo_di(id, 3).unwrap();
+        d.double_click(t.x + 150, t.cy());
+        shot(&mut d, &dir, "sotto_file_intero");
+        println!("{:?}", d.bordo_di(id, 3));
+        for (n, k) in [("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("caratteri", AppKind::Fonts)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            if k == AppKind::Settings {
+                let a = d.app_of(id).unwrap();
+                haiku_desk::apps::settings::open_pane(unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) }, haiku_desk::apps::settings::Pane::Quick);
+            }
+            d.settle();
+            shot(&mut d, &dir, &format!("sotto_{n}"));
+            d.key(Key::F(9), Mods::NONE);
+            shot(&mut d, &dir, &format!("sotto_{n}_f9"));
         }
     }
     // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.

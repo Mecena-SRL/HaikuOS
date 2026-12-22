@@ -35,6 +35,7 @@ haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
 haudio = { path = "../../haudio" }
+haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }

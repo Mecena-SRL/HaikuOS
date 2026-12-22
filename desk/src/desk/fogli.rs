@@ -9,6 +9,8 @@ use crate::text::Face;
 
 /// Pausa dopo l'ultimo tasto o clic in un foglio, prima di salvarlo.
 const PAUSE: u32 = 1500;
+/// I tasti di sistema dei posti: segno, nome, tasto.
+const POSTI: [(Sym, &str, &str); 3] = [(Sym::Lato, "Barra laterale", "F9"), (Sym::Ispettore, "Ispettore", "Ctrl Alt I"), (Sym::Sotto, "Pannello sotto", "")];
 /// Voci del foglietto: torna al sigillo k (0 = il più recente).
 pub(super) const UNSEAL: u16 = 45;
 /// Voci del fascicolo: porta davanti il foglio k (al massimo 16).
@@ -234,7 +236,7 @@ impl Desk {
         // la capsula dei verbi, poi 8 punti.
         let lati = self.wins[i].app.lati();
         let lw = |k: usize| if lati[k].is_some() { b + 14 } else { 0 };
-        let (lb, rb) = (lw(0), lw(1));
+        let (lb, rb) = (lw(0), lw(1) + lw(2));
         let start = start + lb;
         // Ricerca (Ivan 21/12/2026): la casella al centro del titolo; la lente (30 punti, poi 15) se
         // salgono gli strumenti o se la casella non ci sta. La barra unica fa i conti con la lente.
@@ -422,13 +424,16 @@ impl Desk {
         for (k, l) in lati.iter().enumerate() {
             let Some((id, on)) = *l else { continue };
             // 15 punti dai cerchi e dal nome, come la capsula dei verbi.
-            let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
-            let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
+            let r = Rect::new(match k { 0 => start - lb + 8, 1 => tabs_x - lw(1) + 3, _ => tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
+            let (s, label, mut key) = POSTI[k];
             p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
             draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on && focus { th.accent } else if focus { th.text } else { th.text3 });
             let it = MenuItem::new(label, key, id).sym(s).on(on);
             if hot(&r) {
-                tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
+                // Il posto sotto ha il nome che gli dà l'app nel suo menu («Terminale · F4»).
+                let voce = self.wins[i].app.menus(&self.fs).into_iter().flat_map(|m| m.1).find(|v| k == 2 && v.id == id);
+                let nome = voce.map_or(it.label.clone(), |v| { key = v.key; v.label });
+                tip = Some((r, format!("{nome} · {}", crate::lang::tr(key))));
             }
             hits.push((r, Head::Verb(it)));
         }
@@ -447,7 +452,7 @@ impl Desk {
                 tip = self.paint_casella(p, r, q, stato, on, &mut hits).or(tip);
             }
         }
-        if total > 0 {
+        if k > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total - pt + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
         }
         if pt > 0 {
@@ -583,7 +588,7 @@ impl Desk {
         verbs.retain(|v| !v.is_sep());
         // Barra laterale e ispettore, che qui si aprono sopra: i primi segni dopo Indietro.
         let lati = self.wins[i].app.lati();
-        let mut posti = [(Sym::Lato, "Barra laterale"), (Sym::Ispettore, "Ispettore")].into_iter().zip(lati).filter_map(|((s, t), l)| l.map(|(id, on)| MenuItem::new(t, "", id).sym(s).on(on))).collect::<Vec<_>>();
+        let mut posti = POSTI.into_iter().zip(lati).filter_map(|((s, t, _), l)| l.map(|(id, on)| MenuItem::new(t, "", id).sym(s).on(on))).collect::<Vec<_>>();
         let mut hits = Vec::new();
         let mut x = f.x + 16;
         if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {

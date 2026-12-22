@@ -470,10 +470,12 @@ impl App for Terminal {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
-        p.fill(r, th.window);
+        if !self.panel {
+            p.fill(r, th.window); // Nel posto sotto la carta è quella dell'isola.
+        }
         let size = (th.fs + self.zoom).max(8);
         self.cell = (p.text_w_ex(size, &"M".repeat(64), Face::Mono, Weight::Regular).max(64), size + 5);
-        let body = r;
+        let body = if self.panel { r.inset_xy(2, 0) } else { r }; // In fila col nome del posto.
         for k in 0..self.views.len() {
             let vr = self.view_rect(body, k);
             if k > 0 {

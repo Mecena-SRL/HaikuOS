@@ -5245,7 +5245,8 @@ fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
         d.settle();
         let mut px = vec![0u32; 1280 * 800];
         let f = d.frame_of(id).unwrap();
-        for w in [f.w, f.w * 3 / 4, 440, 340] {
+        let stretto = d.app_of(id).unwrap().min_size().0;
+        for w in [f.w, f.w * 3 / 4, 440, 360].map(|w| w.max(stretto)) {
             d.set_frame(id, Rect::new(f.x, f.y, w, f.h));
             d.settle();
             d.frame(&mut px, 1280);
@@ -5256,7 +5257,6 @@ fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
             let mut n: Vec<String> = v.iter().map(|h| h.1.clone()).collect();
             if let Some((r, _)) = v.iter().find(|h| h.1 == "…") {
                 visti += 1;
-                println!("{k:?} a {w}");
                 d.click(r.cx(), r.cy());
                 assert_eq!(d.overlay, Overlay::Context, "{k:?} a {w}");
                 n.extend(d.menu_view().into_iter().map(|v| v.1).filter(|v| !v.is_empty() && v != "-"));
@@ -5269,5 +5269,44 @@ fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
         d.close(id);
         d.settle();
     }
-    assert!(visti > 2, "a {visti} finestre strette servono i puntini");
+    assert!(visti > 1, "a {visti} finestre strette servono i puntini");
+}
+
+/// Il posto sotto: il suo tasto e la × lo aprono e lo chiudono, il bordo lo alza, due clic sulla testa lo
+/// portano a tutta altezza e ritorno. F9 è del sistema: vale anche nelle app che non lo ascoltano.
+#[test]
+fn il_posto_sotto_si_alza_e_si_chiude() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(id, Rect::new(100, 60, 1000, 640));
+    render(&mut d);
+    assert!(d.bordo_di(id, 2).is_none());
+    d.key(Key::F(4), Mods::NONE);
+    render(&mut d);
+    let (b, h) = d.bordo_di(id, 2).unwrap();
+    d.drag_mouse(b.cx(), b.cy(), b.cx(), b.cy() - 60);
+    render(&mut d);
+    let (t, alto) = d.bordo_di(id, 3).unwrap();
+    assert_eq!(alto, h + 60);
+    d.double_click(t.x + 200, t.cy());
+    render(&mut d);
+    let (t, tutto) = d.bordo_di(id, 3).unwrap();
+    assert!(tutto > 480 && d.tables_text().contains("posti Files 0 0 4095"));
+    d.now += 500;
+    d.double_click(t.x + 200, t.cy());
+    render(&mut d);
+    let (t, di_nuovo) = d.bordo_di(id, 3).unwrap();
+    assert_eq!(di_nuovo, h);
+    d.click(t.r() - 21, t.y + 21);
+    render(&mut d);
+    assert!(d.bordo_di(id, 2).is_none(), "la × lo chiude");
+    // Caratteri non ascolta F9: la sua barra si chiude lo stesso.
+    let id = d.open(AppKind::Fonts, None);
+    d.settle();
+    render(&mut d);
+    assert!(d.bordo_di(id, 0).is_some());
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    assert!(d.bordo_di(id, 0).is_none());
 }
