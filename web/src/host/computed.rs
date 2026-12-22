@@ -53,6 +53,16 @@ fn size(s: Size, auto: &str) -> String {
 fn pair(a: String, b: String) -> String {
     if a == b { a } else { format!("{a} {b}") }
 }
+/// Quattro lati: si dicono solo quelli che servono.
+fn sides([a, b, c, d]: &[String; 4]) -> String {
+    if a == c && b == d {
+        pair(a.clone(), b.clone())
+    } else if b == d {
+        format!("{a} {b} {c}")
+    } else {
+        format!("{a} {b} {c} {d}")
+    }
+}
 fn all<X>(v: &[X], none: &str, f: impl Fn(&X) -> String) -> String {
     if v.is_empty() { none.into() } else { v.iter().map(f).collect::<Vec<_>>().join(", ") }
 }
@@ -148,7 +158,8 @@ fn times(v: &[f32]) -> String {
 /// `transition` e `animation` scritte in breve: si dice solo quello che non è come di partenza.
 fn plan(p: &Plan, moves: bool) -> String {
     let one = |i: usize| {
-        let name = nth(&p.names, i, if moves { "none" } else { "all" }.into());
+        let every = if moves { "none" } else { "all" };
+        let name = nth(&p.names, i, every.into());
         let (t, wait) = (nth(&p.dur, i, 0.0), nth(&p.delay, i, 0.0));
         let mut v = Vec::new();
         if t != 0.0 || wait != 0.0 {
@@ -171,10 +182,31 @@ fn plan(p: &Plan, moves: bool) -> String {
         if nth(&p.flag, i, false) {
             v.push(if moves { "paused" } else { "allow-discrete" }.into());
         }
-        v.insert(if moves { v.len() } else { 0 }, name);
+        if v.is_empty() || name != every {
+            v.insert(if moves { v.len() } else { 0 }, name);
+        }
         v.join(" ")
     };
     (0..p.names.len().max(1)).map(one).collect::<Vec<_>>().join(", ")
+}
+/// Una forma di `clip-path`.
+fn shape(c: &ClipShape) -> String {
+    let at = |p: &(Lp, Lp)| if *p == (Lp::pct(50.0), Lp::pct(50.0)) { String::new() } else { format!(" at {} {}", lp(p.0), lp(p.1)) };
+    let even = |e: bool| if e { "evenodd, " } else { "" };
+    match c {
+        ClipShape::Url(u) => format!("url(\"{u}\")"),
+        ClipShape::Inset(e, r) => {
+            let [x, y] = [0, 1].map(|k| sides(&r.map(|r| lp(if k == 0 { r.0 } else { r.1 }))));
+            let round = if r.iter().all(|r| *r == (Lp::ZERO, Lp::ZERO)) { String::new() } else if x == y { format!(" round {x}") } else { format!(" round {x} / {y}") };
+            format!("inset({}{round})", sides(&e.map(lp)))
+        }
+        ClipShape::Ellipse(r, round, p) => {
+            let r = r.map(|r| r.map_or_else(|k| ["closest-side", "farthest-side"][k as usize].into(), lp));
+            format!("{}({}{})", if *round { "circle" } else { "ellipse" }, if *round { r[0].clone() } else { r.join(" ") }, at(p))
+        }
+        ClipShape::Polygon(e, v) => format!("polygon({}{})", even(*e), v.iter().map(|p| lp(p.0) + " " + &lp(p.1)).collect::<Vec<_>>().join(", ")),
+        ClipShape::Path(e, d) => format!("path({}\"{d}\")", even(*e)),
+    }
 }
 fn count(n: f32) -> String {
     if n.is_finite() { num(n) } else { "infinite".into() }
@@ -352,7 +384,7 @@ impl Host {
             MaxHeight => size(s.max_height, "none"),
             AspectRatio => s.aspect.map_or("auto".into(), |a| {
                 // la frazione più semplice con quel valore
-                let q = (1..100).map(|q| q as f32).find(|q| { let p = a * q; (p - crate::math::floor(p + 0.5)).abs() < 0.001 * q }).unwrap_or(1.0);
+                let q = (1..100).map(|q| q as f32).find(|q| { let p = a * q; (p - crate::math::floor(p + 0.5)).abs() < 1e-5 * q }).unwrap_or(1.0);
                 format!("{} / {}", num(if q > 1.0 { crate::math::floor(a * q + 0.5) } else { a }), num(q))
             }),
             BoxSizing => yes(s.border_box, "border-box", "content-box"),
@@ -487,7 +519,8 @@ impl Host {
                 c.as_ref().map_or("none".into(), |c| c.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(" "))
             }
             WillChange | DominantBaseline | Clip => "auto".into(),
-            Contain | ClipPath => "none".into(),
+            ClipPath => s.clip_path.as_ref().map_or("none".into(), |c| shape(c)),
+            Contain => "none".into(),
             _ => String::new(),
         }
     }
@@ -532,15 +565,7 @@ impl Interp {
                 _ => "",
             }
             .into(),
-            ("margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" | "border-radius", [a, b, c, d]) => {
-                if a == c && b == d {
-                    pair(a.clone(), b.clone())
-                } else if b == d {
-                    format!("{a} {b} {c}")
-                } else {
-                    join(" ")
-                }
-            }
+            ("margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" | "border-radius", v) if v.len() == 4 => sides(v.first_chunk().unwrap_or(&Default::default())),
             ("transition", _) => plan(&s.trans, false),
             ("animation", _) => plan(&s.anim, true),
             ("outline", [w, style, c]) => format!("{c} {style} {w}"),

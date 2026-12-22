@@ -26,6 +26,10 @@ impl Interp {
         }
         let new = self.paint(dt as u32);
         self.host.moves.launch();
+        if core::mem::take(&mut self.host.moves.ask) {
+            self.said(window::JS_DOM, "launched", &[]);
+            self.rest();
+        }
         self.temps.truncate(base);
         new
     }

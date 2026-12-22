@@ -22,13 +22,18 @@ impl Interp {
             return;
         }
         self.fresh();
+        // chi può sparire mentre la pagina ascolta resta qui
+        notes.iter().for_each(|n| drop(self.wrap(n.who.0)));
+        for n in notes.iter().filter(|n| n.ty == "finish") {
+            self.said(window::JS_DOM, "motion", &[Value::num(n.id as f64), "".into()]);
+        }
+        self.rest();
         for n in notes {
-            if n.ty != "finish" {
+            if n.ty.len() > 6 {
                 let (class, name) = if n.ty.starts_with('t') { ("TransitionEvent", "propertyName") } else { ("AnimationEvent", "animationName") };
                 let part = ["", "::before", "::after"].get(n.who.1 as usize).copied().unwrap_or("");
                 self.send(n.who.0, class, n.ty, BUBBLES | event::CANCEL, &[(name, n.name.as_str().into()), ("elapsedTime", Value::num(n.secs)), ("pseudoElement", part.into())]);
-            }
-            if n.ty == "finish" || n.ty.ends_with("cancel") {
+            } else {
                 self.said(window::JS_DOM, "motion", &[Value::num(n.id as f64), n.ty.into()]);
             }
         }
@@ -86,18 +91,21 @@ pub static TOOLS: &[Def] = &[
         it.host.touch();
         Ok(Value::num(it.host.moves.animate((n, part), keys, time) as f64))
     }),
-    // partenza, tempo fermo, velocità, se aspetta il fotogramma, suo tempo, avanzamento, ripetizione
+    Def("mWait", 0, |it, _, _| { it.host.moves.ask = true; Ok(Value::Undef) }),
+    // partenza, tempo fermo, velocità, se aspetta il fotogramma, avanzamento, ripetizione
     Def("mGet", 1, |it, _, a| {
         let (id, now) = (it.to_num(arg(a, 0))? as u32, it.host.moves.now);
-        let Some(m) = it.host.moves.find(id) else { return Ok(Value::Null) };
+        // non c'è più: vero se l'hanno fermato gli stili, e la pagina non lo sa ancora
+        let Some(m) = it.host.moves.find(id) else { return Ok(it.host.moves.notes.iter().any(|n| n.id == id && n.ty == "cancel").into()) };
         let p = m.point(now);
-        let v = alloc::vec![opt(m.start), opt(m.hold), Value::num(m.rate), m.wait.into(), opt(m.at(now)), opt(p.at), opt(p.at.map(|_| p.turn))];
+        let v = alloc::vec![opt(m.start), opt(m.hold), Value::num(m.rate), m.wait.into(), opt(p.at), opt(p.at.map(|_| p.turn))];
         Ok(it.new_array(v))
     }),
     Def("mSet", 5, |it, _, a| {
         let (id, start, hold, rate) = (it.to_num(arg(a, 0))? as u32, want(it, arg(a, 1))?, want(it, arg(a, 2))?, it.to_num(arg(a, 3))?);
+        let now = it.host.moves.now;
         if let Some(m) = it.host.moves.find(id) {
-            (m.start, m.hold, m.rate, m.wait) = (start, hold, rate, truthy(arg(a, 4)));
+            m.set(now, start, hold, rate, truthy(arg(a, 4)));
         }
         it.host.touch();
         Ok(Value::Undef)
@@ -137,7 +145,7 @@ pub static TOOLS: &[Def] = &[
             }).collect(),
             _ => m.keys.iter().map(|k| {
                 let ease = k.ease.as_ref().unwrap_or(&m.ease).text();
-                [Value::num(k.at), ease.into()].into_iter().chain(k.decls.iter().filter(|d| d.id != props::P::AnimationTiming).flat_map(|d| [d.name.as_str().into(), text(&d.value, &d.name).into()])).collect()
+                [Value::num(k.at), ease.into()].into_iter().chain(k.decls.iter().filter(|d| d.id != props::P::AnimationTiming).flat_map(|d| [if d.name.is_empty() { d.id.name() } else { &d.name }.into(), text(&d.value, &d.name).into()])).collect()
             }).collect(),
         };
         let mut out = alloc::vec![it.new_array(time)];

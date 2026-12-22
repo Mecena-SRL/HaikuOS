@@ -7,6 +7,7 @@ use super::motion::{mix_tokens, nth, Ease, Point, Timing};
 use super::props::{known, longhands, Decl, P};
 use super::style::{ComputedStyle, Display};
 use crate::dom::{Document, NodeId};
+use crate::js::math::floor;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -99,6 +100,8 @@ pub struct Moves {
     /// Chi, all'ultimo giro, è cambiato solo nel disegno.
     lit: Vec<Who>,
     pub notes: Vec<Note>,
+    /// Uno script vuole sapere quando il fotogramma è disegnato.
+    pub ask: bool,
 }
 
 /// Le proprietà dette dai fotogrammi, ognuna coi suoi.
@@ -174,8 +177,14 @@ impl Motion {
     }
 
     /// È arrivato in fondo?
-    pub fn over(&self, now: f64) -> bool {
+    fn over(&self, now: f64) -> bool {
         self.at(now).is_some_and(|t| if self.rate < 0.0 { t <= 0.0 } else { t >= self.time.end() })
+    }
+
+    /// Uno script gli dà un altro tempo.
+    pub fn set(&mut self, now: f64, start: Option<f64>, hold: Option<f64>, rate: f64, wait: bool) {
+        (self.start, self.hold, self.rate, self.wait) = (start, hold, rate, wait);
+        self.over &= self.over(now);
     }
 
     /// Fermo al suo tempo di adesso.
@@ -319,7 +328,7 @@ impl Moves {
     fn stop(&mut self, who: Who) {
         let Some(own) = self.all.remove(&who) else { return };
         let (keep, end): (Vec<Motion>, Vec<Motion>) = own.into_iter().partition(Motion::script);
-        end.iter().for_each(|m| self.cancel(who, m));
+        end.iter().for_each(|m| self.end(who, m));
         if !keep.is_empty() {
             self.all.insert(who, keep);
         }
@@ -331,6 +340,12 @@ impl Moves {
         gone.into_iter().for_each(|w| self.stop(w));
     }
 
+    /// Gli stili fermano un movimento: lo sentono l'elemento e, se c'è, il suo oggetto.
+    fn end(&mut self, who: Who, m: &Motion) {
+        self.cancel(who, m);
+        self.note(who, m, "cancel", self.now, 0.0);
+    }
+
     /// Un movimento finisce prima del tempo.
     fn cancel(&mut self, who: Who, m: &Motion) {
         if m.seen.phase < 2 {
@@ -340,7 +355,7 @@ impl Moves {
     }
 
     fn note(&mut self, who: Who, m: &Motion, ty: &'static str, when: f64, t: f64) {
-        self.notes.push(Note { when, who, id: m.id, ty, name: m.name(), secs: t / 1000.0 });
+        self.notes.push(Note { when, who, id: m.id, ty, name: m.name(), secs: floor(t * 1000.0 + 0.5) / 1e6 });
     }
 
     /// Un elemento con lo stile `old` adesso ha `new`: nascono, cambiano e finiscono i suoi movimenti. Torna i valori di
@@ -397,7 +412,9 @@ impl Moves {
         let runs = |p: P, n: &str| running.iter().any(|r| r.0 == p && r.1 == n);
         vars.extend(running.iter().filter(|r| r.0 == P::Custom && !vars.iter().any(|v| v.0 == r.1)).map(|r| (r.1.as_str(), None)).collect::<Vec<_>>());
         let long = P::LONG.iter().filter(|p| !p.still()).map(|p| (*p, "", rows[*p as usize]));
-        let work: Vec<(P, &str, Option<usize>)> = long.chain(vars.iter().map(|v| (P::Custom, v.0, v.1))).filter(|w| runs(w.0, w.1) || (w.2.is_some() && !same(w.0, w.1, a, b))).collect();
+        let mut work: Vec<(P, &str, Option<usize>)> = long.chain(vars.iter().map(|v| (P::Custom, v.0, v.1))).filter(|w| runs(w.0, w.1) || (w.2.is_some() && !same(w.0, w.1, a, b))).collect();
+        // in ordine di nome: così li sente la pagina
+        work.sort_by_key(|w| if w.0 == P::Custom { w.1 } else { w.0.name() });
         let mut s: Option<ComputedStyle> = None;
         for (p, name, row) in work {
             let s = s.get_or_insert_with(|| (**b).clone());
@@ -407,7 +424,7 @@ impl Moves {
                     continue;
                 }
                 let m = own.remove(i);
-                self.cancel(who, &m);
+                self.end(who, &m);
                 let (Some(_), Kind::Change { from: x, to: y, back: was, short: cut, .. }) = (row, &m.kind) else { continue };
                 // Riparte da dov'era arrivata; se torna indietro, ci mette il tempo che ha fatto.
                 let k = m.point(self.now).at.unwrap_or(1.0);
@@ -444,7 +461,7 @@ impl Moves {
         for m in core::mem::take(own) {
             match m.kind {
                 Kind::Named(_) => old.push(m),
-                Kind::Change { .. } if gone => self.cancel(who, &m),
+                Kind::Change { .. } if gone => self.end(who, &m),
                 _ => rest.push(m),
             }
         }
@@ -468,7 +485,7 @@ impl Moves {
             }
             list.push(m);
         }
-        old.iter().for_each(|m| self.cancel(who, m));
+        old.iter().for_each(|m| self.end(who, m));
         let at = rest.iter().take_while(|m| m.changes()).count();
         rest.splice(at..at, list.into_iter().rev());
         *own = rest;
@@ -528,7 +545,7 @@ impl Moves {
                     gone.push(m.id);
                 }
                 let marks = p.at.map_or(Vec::new(), |x| m.spots(x));
-                let ends = p.phase == 2 && m.seen.phase < 2;
+                let ends = p.phase == 2 && m.seen.phase != 2;
                 if shown && (ends || marks.len() != m.marks.len()) {
                     todo = 2;
                 } else if shown && marks != m.marks {
@@ -541,9 +558,13 @@ impl Moves {
                 // l'ultimo che resta fermo su una proprietà prende il posto di quelli prima
                 if ends && m.script() && p.at.is_some() {
                     let what: Vec<_> = m.what.iter().map(|w| (w.0, w.1.clone())).collect();
-                    own[..i].iter_mut().filter(|m| m.script() && m.seen.phase == 2 && m.what.iter().all(|w| what.iter().any(|x| x.0 == w.0 && x.1 == w.1))).for_each(|m| m.time.fill = 0);
+                    for m in own[..i].iter_mut().filter(|m| m.script() && m.seen.phase == 2 && m.time.fill > 0 && m.what.iter().all(|w| what.iter().any(|x| x.0 == w.0 && x.1 == w.1))) {
+                        m.time.fill = 0;
+                        self.note(*who, m, "remove", now, 0.0);
+                    }
                 }
             }
+            own.iter().filter(|m| gone.contains(&m.id)).for_each(|m| self.note(*who, m, "gone", now, 0.0));
             own.retain(|m| if m.changes() { m.seen.phase != 2 } else { !gone.contains(&m.id) });
             !own.is_empty()
         });
@@ -557,7 +578,7 @@ impl Moves {
         let (was, t) = (m.seen, &m.time);
         // l'ora della pagina in cui il suo tempo era `x`
         let when = |x: f64| m.start.map_or(self.now, |s| s + x / m.rate).min(self.now);
-        let (from, to) = ((-t.delay).clamp(0.0, t.active()), t.active());
+        let (from, to) = ((0.0 - t.delay).clamp(0.0, t.active()), t.active());
         let (begin, end) = (when(t.delay.max(0.0)), when(t.delay + to));
         let fresh = was.phase == 3;
         if p.phase == 3 || (p.phase == was.phase && (p.phase != 1 || p.turn == was.turn)) {
@@ -593,8 +614,9 @@ impl Moves {
 
     /// Il fotogramma è disegnato: chi aspettava parte adesso.
     pub fn launch(&mut self) {
-        for m in self.all.values_mut().flatten().filter(|m| m.wait && m.rate != 0.0) {
-            (m.start, m.wait) = (Some(self.now - m.hold.take().unwrap_or(0.0) / m.rate), false);
+        for m in self.all.values_mut().flatten().filter(|m| m.wait) {
+            let gone = if m.rate == 0.0 { 0.0 } else { m.hold.take().unwrap_or(0.0) / m.rate };
+            (m.start, m.wait) = (Some(self.now - gone), false);
         }
     }
 

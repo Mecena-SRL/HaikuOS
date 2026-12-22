@@ -46,6 +46,12 @@ pub fn open(html: &str, url: &str, ms: u32, net: &mut dyn FnMut(&str) -> Option<
     }
     it
 }
+/// Fa passare altri `ms` millisecondi, senza rete.
+pub fn pass(it: &mut Interp, ms: u32) {
+    for _ in 0..ms / 5 {
+        it.turn(it.now_ms + 5.0);
+    }
+}
 /// Un'espressione nella pagina, scritta come testo.
 pub fn eval(it: &mut Interp, e: &str) -> String {
     let v = it.eval_source(e).unwrap_or_else(|x| panic!("{x} — console {:?}", it.log));

@@ -51,7 +51,8 @@ impl Ease {
                 let (n, at) = (num(v.first()?)?, v.get(1).copied().unwrap_or(&[]));
                 let at = match keyword(at, &mut [0; 40]) {
                     "jump-end" | "end" => 0,
-                    "jump-start" | "start" => 1,
+                    "start" => 1,
+                    "jump-start" => 5,
                     "jump-none" => 2,
                     "jump-both" => 3,
                     _ if v.len() == 1 => 0,
@@ -146,7 +147,7 @@ impl Ease {
         match self {
             Ease::Linear => "linear".into(),
             Ease::Curve(c) => NAMED.iter().find(|n| n.1 == *c).map_or_else(|| format!("cubic-bezier({}, {}, {}, {})", c[0], c[1], c[2], c[3]), |n| n.0.into()),
-            Ease::Steps(n, at) => format!("steps({n}{})", ["", ", start", ", jump-none", ", jump-both"][*at as usize]),
+            Ease::Steps(n, at) => format!("steps({n}{})", ["", ", start", ", jump-none", ", jump-both", "", ", jump-start"][*at as usize]),
             Ease::Points(p) => format!("linear({})", p.iter().map(|p| format!("{} {}%", p.1, p.0 * 100.0)).collect::<Vec<_>>().join(", ")),
         }
     }
@@ -698,10 +699,16 @@ impl P {
             // chi non lo dice ha il colore del testo
             P::TextDecorationColor => out.deco_color = a.deco_color.unwrap_or(a.color).mix(&b.deco_color.unwrap_or(b.color), k),
             P::CaretColor => out.caret = a.caret.unwrap_or(a.color).mix(&b.caret.unwrap_or(b.color), k),
+            // da un quadrato a un rettangolo si va per moltiplicazioni
+            P::AspectRatio => match (a.aspect, b.aspect) {
+                (Some(x), Some(y)) => out.aspect = Some(x * crate::math::pow(y / x, k)),
+                _ => return false,
+            },
             _ if !self.blend(a, b, k, out) => return false,
             _ => {}
         }
-        if !(0.0..=1.0).contains(&k) {
+        // i bordi sono di punti interi
+        if !(0.0..=1.0).contains(&k) || matches!(self, P::BorderTopWidth | P::BorderRightWidth | P::BorderBottomWidth | P::BorderLeftWidth | P::OutlineWidth) {
             self.tame(out);
         }
         true
@@ -718,6 +725,7 @@ impl P {
     fn tame(self, s: &mut ComputedStyle) {
         use P::*;
         let up = |v: &mut f32| *v = v.max(0.0);
+        let thin = |v: &mut f32| *v = if *v > 0.0 && *v < 1.0 { 1.0 } else { crate::math::floor(v.max(0.0)) };
         let one = |v: &mut f32| *v = v.clamp(0.0, 1.0);
         let len = |l: &mut Lp| if l.pct == 0.0 { l.px = l.px.max(0.0) } else { l.lo = l.lo.max(0.0) };
         let size = |z: &mut Size| if let Size::Lp(l) = z { len(l) };
@@ -725,9 +733,9 @@ impl P {
             FontSize => up(&mut s.font_size),
             LineHeight => match &mut s.line_height { super::style::LineHeight::Number(n) | super::style::LineHeight::Px(n) => up(n), _ => {} },
             PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => s.padding.iter_mut().for_each(len),
-            BorderTopWidth | BorderRightWidth | BorderBottomWidth | BorderLeftWidth => s.border_width.iter_mut().for_each(up),
+            BorderTopWidth | BorderRightWidth | BorderBottomWidth | BorderLeftWidth => s.border_width.iter_mut().for_each(thin),
             RadiusTl | RadiusTr | RadiusBr | RadiusBl => s.radius.iter_mut().for_each(|r| (len(&mut r.0), len(&mut r.1)).0),
-            OutlineWidth => up(&mut s.outline.0),
+            OutlineWidth => thin(&mut s.outline.0),
             Width => size(&mut s.width),
             Height => size(&mut s.height),
             MinWidth => size(&mut s.min_width),

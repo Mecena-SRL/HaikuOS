@@ -867,265 +867,479 @@ const xpath = (s, ctx = document) => {
   return v;
 };
 
-// ── Animazioni chieste dagli script ─────────────────────────────────────────────────────────────
+// ── Animazioni viste dagli script (web-animations-1): i tempi li tiene il registro dei movimenti ─
 
-/** La curva di un tempo (`ease-out`, `cubic-bezier(…)`, `steps(4)`). */
-const curve = (s = "linear") => {
-  const c = /cubic-bezier\(([^)]+)\)/.exec(s)?.[1].split(",").map(Number) ?? { ease: [0.25, 0.1, 0.25, 1], "ease-in": [0.42, 0, 1, 1], "ease-out": [0, 0, 0.58, 1], "ease-in-out": [0.42, 0, 0.58, 1] }[s];
-  const n = /steps\((\d+)/.exec(s)?.[1];
-  if (n) return (t) => (s.includes("start") ? Math.ceil(t * n) : Math.floor(t * n)) / n;
-  if (!c) return (t) => t;
-  const at = (a, b, t) => ((1 - 3 * b + 3 * a) * t + 3 * b - 6 * a) * t * t + 3 * a * t;
-  return (x) => {
-    if (x <= 0 || x >= 1) return x;
-    let lo = 0, hi = 1;
-    for (let i = 0; i < 24; i++) {
-      const t = (lo + hi) / 2;
-      if (at(c[0], c[2], t) < x) lo = t;
-      else hi = t;
-    }
-    return at(c[1], c[3], lo);
-  };
-};
-/** Un valore fra due: si mescolano i numeri, se i testi hanno la stessa forma. */
-const mix = (a, b, t) => {
-  if (t <= 0 || a === b) return a;
-  if (t >= 1) return b;
-  const re = /-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?/g, x = a.match(re) ?? [], y = b.match(re) ?? [], shape = (s) => s.replace(re, "#").replace(/#(px|%|deg)?/g, "#");
-  if (x.length !== y.length || shape(a) !== shape(b)) return t < 0.5 ? a : b;
-  let i = 0;
-  const color = /^rgb/.test(b);
-  return (/[a-z%]/i.test(b) ? b : a).replace(re, () => {
-    const v = +x[i] + (y[i++] - x[i - 1]) * t;
-    return color && i < 4 ? Math.round(v) : +v.toFixed(4);
-  });
-};
 const dashed = (k) => (k === "cssFloat" ? "float" : k === "cssOffset" ? "offset" : k.startsWith("--") ? k : k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`));
-const HOLD = ["offset", "easing", "composite"], running = new Set();
+const camel = (k) => (k === "float" ? "cssFloat" : k.startsWith("--") ? k : k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()));
+const HOLD = ["offset", "easing", "composite"], PARTS = [null, "::before", "::after"];
+const NUMS = { delay: -Infinity, endDelay: -Infinity, iterationStart: 0, iterations: 0, duration: 0 };
+const WORDS = { direction: ["normal", "reverse", "alternate", "alternate-reverse"], fill: ["none", "forwards", "backwards", "both", "auto"] };
+const bad = (msg) => {
+  throw new T(msg);
+};
+const easing = (s) => $.mCurve(`${s}`) ?? bad(`'${s}' is not a valid value for easing`);
+/** Un elenco di fotogrammi, o un elenco di valori per ogni proprietà: ognuno col suo posto. */
+const readFrames = (v) => {
+  let f = [];
+  if (v != null && typeof v !== "object") bad("Failed to convert value to 'object'.");
+  if (v?.[iter]) {
+    for (const x of v) {
+      if (x != null && typeof x !== "object") bad("Keyframes must be objects, or null or undefined.");
+      const props = {};
+      for (const k of keys(x ?? {})) if (!HOLD.includes(k)) props[k] = `${x[k]}`;
+      f.push({ offset: x?.offset ?? null, easing: x?.easing ?? "linear", composite: x?.composite ?? "auto", props });
+    }
+  } else if (v != null) {
+    const list = (x) => (x === undefined ? [] : typeof x === "object" && x?.[iter] ? [...x] : [x]), at = new Map();
+    for (const k of keys(v)) {
+      if (HOLD.includes(k)) continue;
+      list(v[k]).forEach((x, i, all) => {
+        const o = all.length > 1 ? i / (all.length - 1) : 1;
+        if (!at.has(o)) at.set(o, {});
+        at.get(o)[k] = `${x}`;
+      });
+    }
+    const [off, ease, mode] = HOLD.map((k) => list(v[k]));
+    f = [...at].sort((a, b) => a[0] - b[0]).map(([, props], i) => ({ offset: off[i] ?? null, easing: ease[i % ease.length] ?? "linear", composite: mode[i % mode.length] ?? "auto", props }));
+  }
+  let last = 0;
+  for (const x of f) {
+    x.easing = easing(x.easing);
+    if (x.offset === null) continue;
+    x.offset = +x.offset;
+    if (!(x.offset >= 0 && x.offset <= 1)) bad("Offsets must be null or in the range [0,1].");
+    if (x.offset < last) bad("Offsets must be monotonically non-decreasing.");
+    last = x.offset;
+  }
+  // chi non dice dove sta si divide lo spazio che c'è
+  f.forEach((x, i) => (x.at = x.offset ?? (i === f.length - 1 ? 1 : i ? null : 0)));
+  for (let i = 1; i < f.length; i++) {
+    if (f[i].at !== null) continue;
+    let j = i;
+    while (f[j].at === null) j++;
+    f[i].at = f[i - 1].at + (f[j].at - f[i - 1].at) / (j - i + 1);
+  }
+  return f;
+};
+
+let owner, own, ends, terms, stateOf, refresh, hear, adopt, awake;
 class AnimationEffect {
-  #t;
-  constructor(o) {
-    this.#t = { delay: 0, endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1, duration: "auto", direction: "normal", easing: "linear", ...(typeof o === "number" ? { duration: o } : o) };
+  #t = { delay: 0, direction: "normal", duration: "auto", easing: "linear", endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1 };
+  #by = null;
+  static {
+    /** L'animazione che lo fa correre. */
+    owner = (e) => e.#by;
+    own = (e, a) => {
+      e.#by = a;
+    };
+    const active = ({ duration: d, iterations: n }) => (n && d > 0 ? d * n : 0);
+    ends = (e) => (e ? Math.max(0, e.#t.delay + active(e.#t) + e.#t.endDelay) : 0);
+    /** I tempi come li vuole il registro. */
+    terms = (e) => {
+      const t = e?.#t ?? {};
+      return [t.delay ?? 0, t.endDelay ?? 0, +t.duration || 0, t.iterations ?? 1, t.iterationStart ?? 0, t.direction, t.fill, t.easing];
+    };
+    this.active = active;
   }
   getTiming() {
     return { ...this.#t };
   }
   getComputedTiming() {
-    const t = this.#t, duration = +t.duration || 0, activeDuration = duration * t.iterations;
-    return { ...t, duration, activeDuration, endTime: Math.max(0, t.delay + activeDuration + t.endDelay), fill: t.fill === "auto" ? "none" : t.fill, localTime: null, progress: null, currentIteration: null };
+    const t = this.#t, duration = +t.duration || 0, [localTime, progress, currentIteration] = this.#by ? stateOf(this.#by) : [null, null, null];
+    return { ...t, duration, fill: t.fill === "auto" ? "none" : t.fill, activeDuration: duration && t.iterations ? duration * t.iterations : 0, endTime: ends(this), localTime, progress, currentIteration };
   }
   updateTiming(o) {
-    assign(this.#t, o);
+    const t = {};
+    for (const k of keys(NUMS)) {
+      if (o?.[k] === undefined) continue;
+      t[k] = k === "duration" && o[k] === "auto" ? "auto" : +o[k];
+      if (t[k] !== "auto" && !(t[k] >= NUMS[k] && (Number.isFinite(t[k]) || k === "duration" || k === "iterations"))) bad(`${k} must be ${NUMS[k] ? "a number" : "non-negative"}.`);
+    }
+    for (const k of keys(WORDS)) {
+      if (o?.[k] === undefined) continue;
+      t[k] = `${o[k]}`;
+      if (!WORDS[k].includes(t[k])) bad(`The provided value '${t[k]}' is not a valid enum value of type ${k === "fill" ? "FillMode" : "PlaybackDirection"}.`);
+    }
+    if (o?.easing !== undefined) t.easing = easing(o.easing);
+    assign(this.#t, t);
+    if (this.#by) refresh(this.#by, "mTime", terms(this));
   }
 }
 class KeyframeEffect extends AnimationEffect {
+  #target;
+  #part = 0;
+  #frames;
+  composite = "replace";
   constructor(target, frames, o) {
-    super(o);
-    this.target = target;
-    this.pseudoElement = o?.pseudoElement ?? null;
-    this.setKeyframes(frames);
+    super();
+    if (target instanceof KeyframeEffect) {
+      this.#target = target.#target;
+      this.#part = target.#part;
+      this.#frames = target.#frames;
+      this.updateTiming(target.getTiming());
+      return;
+    }
+    this.updateTiming(typeof o === "number" ? { duration: o } : o);
+    this.#target = target ?? null;
+    this.#part = Math.max(0, PARTS.indexOf(o?.pseudoElement?.replace(/^:+/, "::") ?? null));
+    if (o?.composite) this.composite = o.composite;
+    this.#frames = readFrames(frames);
+  }
+  get target() {
+    return this.#target;
+  }
+  set target(v) {
+    this.#target = v;
+    if (owner(this)) refresh(owner(this));
+  }
+  get pseudoElement() {
+    return PARTS[this.#part];
+  }
+  set pseudoElement(v) {
+    this.#part = Math.max(0, PARTS.indexOf(v));
+    if (owner(this)) refresh(owner(this));
   }
   getKeyframes() {
-    return this._frames.map((f) => ({ offset: f.offset, computedOffset: f.at, easing: f.easing ?? "linear", composite: "auto", ...f.raw }));
+    return this.#frames.map((f) => ({ offset: f.offset, computedOffset: f.at, easing: f.easing, composite: f.composite, ...f.props }));
   }
   setKeyframes(v) {
-    let f = v;
-    if (v && !v[iter]) {
-      // `{ opacity: [0, 1] }`: un elenco per proprietà
-      const n = Math.max(1, ...keys(v).map((k) => [v[k]].flat().length));
-      f = Array.from({ length: n }, (_, i) => {
-        const r = {};
-        for (const k of keys(v)) {
-          const a = [v[k]].flat();
-          if (a.length === n) r[k] = a[i];
-          else if (a.length === 1 && i === n - 1) r[k] = a[0];
-        }
-        return r;
-      });
-    }
-    f = [...(f ?? [])].map((x) => {
-      const props = {}, raw = {};
-      for (const k of keys(x)) if (!HOLD.includes(k)) (raw[k] = x[k]), (props[dashed(k)] = `${x[k]}`);
-      return { offset: x.offset ?? null, easing: x.easing, props, raw };
-    });
-    // i fotogrammi senza un posto si dividono lo spazio che c'è
-    if (f.length === 1) f[0].at = f[0].offset ?? 1;
-    f.forEach((x, i) => (x.at = x.offset ?? (i === f.length - 1 ? 1 : i === 0 ? 0 : null)));
-    for (let i = 1; i < f.length; i++) {
-      if (f[i].at !== null) continue;
-      let j = i;
-      while (f[j].at === null) j++;
-      f[i].at = f[i - 1].at + (f[j].at - f[i - 1].at) / (j - i + 1);
-    }
-    defineProperty(this, "_frames", { value: f, writable: true, configurable: true });
+    this.#frames = readFrames(v);
+    if (owner(this)) refresh(owner(this), "mKeys", this._rows());
+  }
+  _rows() {
+    return this.#frames.map((f) => [f.at, f.easing, ...keys(f.props).flatMap((k) => [dashed(k), f.props[k]])]);
   }
 }
+
+/** I movimenti di adesso che hanno un oggetto, e chi aspetta il prossimo fotogramma. */
+const moving = new Map(), waiting = new Map(), now = $.mNow;
+const later = () => {
+  const p = P.withResolvers();
+  p.promise.catch(() => {});
+  return p;
+};
+const wrong = (name, why) => new DOMException(`Failed to execute '${name}' on 'Animation': ${why}`, "InvalidStateError");
+const stopped = () => new DOMException("The user aborted a request.", "AbortError");
 class Animation extends EventTarget {
   id = "";
+  #id = 0;
   #effect;
+  #timeline;
+  #start = null;
+  #hold = null;
   #rate = 1;
-  #from = null;
-  #hold = 0;
-  #state = "idle";
-  #done = P.withResolvers();
-  #old = new Map();
-  constructor(effect = null) {
+  /** Parte col prossimo fotogramma, e fino ad allora dice la velocità di prima. */
+  #wait = false;
+  #was;
+  #ready;
+  #done = later();
+  /** 1: `finished` è mantenuta; 2: la pagina ha avuto anche l'evento. */
+  #over = 0;
+  #replace = "active";
+  static {
+    stateOf = (a) => {
+      const m = a.#see();
+      return [a.#time, m?.[4] ?? null, m?.[5] ?? null];
+    };
+    refresh = (a, what, v) => {
+      a.#see();
+      if (!what) a.#drop();
+      else if (a.#id) $[what](a.#id, v);
+      a.#settle();
+    };
+    /** Il registro dice che cosa è successo a un movimento. */
+    hear = (id, ty) => {
+      const a = moving.get(id);
+      if (!a) return;
+      const m = a.#see(), leave = () => {
+        moving.delete(id);
+        a.#id = 0;
+      };
+      if (ty === "gone") return leave();
+      if (ty === "remove") {
+        leave();
+        if (a.#replace === "persisted") return a.#put();
+        a.#replace = "removed";
+      } else if (ty === "cancel") {
+        leave();
+        a.#reset();
+      } else {
+        if (!m) a.#hold = a.#rate < 0 ? 0 : ends(a.#effect);
+        if (a.#state !== "finished") return;
+        a.#tell();
+        if (!ty || a.#over > 1) return;
+        a.#over = 2;
+        if (!m) leave();
+      }
+      emit(a, "AnimationPlaybackEvent", ty, { currentTime: a.#time, timelineTime: now() }, 0);
+    };
+    awake = () => {
+      for (const a of [...waiting.keys()]) a.#wake();
+    };
+    /** L'oggetto di un movimento nato dai fogli di stile. */
+    adopt = (id, sort, name, el, part) => {
+      const [t, ...rows] = $.mRead(id), a = new (sort ? CSSAnimation : CSSTransition)(new KeyframeEffect(el, rows.map(([offset, easing, ...v]) => {
+        const f = { offset, easing };
+        for (let i = 0; i < v.length; i += 2) f[camel(v[i])] = v[i + 1];
+        return f;
+      }), { delay: t[0], endDelay: t[1], duration: t[2], iterations: t[3], iterationStart: t[4], direction: t[5], fill: t[6], easing: t[7], pseudoElement: PARTS[part] ?? undefined }));
+      defineProperty(a, sort ? "animationName" : "transitionProperty", { value: name, configurable: true });
+      a.#id = id;
+      a.#see();
+      moving.set(id, a);
+      return a;
+    };
+  }
+  constructor(effect = null, line = timeline) {
     super();
-    this.#effect = effect;
-    this.#done.promise.catch(() => {});
+    this.#timeline = line;
+    this.#take(effect);
+  }
+  #take(e) {
+    if (e && owner(e)) owner(e).effect = null;
+    this.#effect = e;
+    if (e) own(e, this);
+  }
+  /** Prende lo stato dal registro, se c'è ancora: tutto il resto lavora su questa copia, e `#put` la riporta là. */
+  #see() {
+    const m = this.#id && $.mGet(this.#id);
+    if (m === true) [this.#start, this.#hold, this.#wait] = [null, null, false];
+    else if (m) [this.#start, this.#hold, this.#rate, this.#wait] = m;
+    return m === true ? null : m || null;
+  }
+  #put() {
+    if (!this.#id || !$.mGet(this.#id)) {
+      if (this.#start === null && this.#hold === null) return;
+      const e = this.#effect;
+      this.#id = $.mNew(e?.target ?? null, Math.max(0, PARTS.indexOf(e?.pseudoElement ?? null)), e?._rows?.() ?? [], terms(e));
+      moving.set(this.#id, this);
+    }
+    $.mSet(this.#id, this.#start, this.#hold, this.#rate, this.#wait);
+  }
+  #drop() {
+    if (this.#id) $.mStop(this.#id);
+    moving.delete(this.#id);
+    this.#id = 0;
+  }
+  get #time() {
+    if (this.#hold !== null || this.#start === null) return this.#hold;
+    const t = (now() - this.#start) * this.#rate;
+    return this.#rate < 0 ? Math.max(t, 0) : Math.min(t, ends(this.#effect));
+  }
+  get #state() {
+    const t = this.#time, r = this.#rate;
+    return t === null ? "idle" : this.#start === null && !this.#wait ? "paused" : (r > 0 && t >= ends(this.#effect)) || (r < 0 && t <= 0) ? "finished" : "running";
+  }
+  /** Dopo un cambio: chi è arrivato in fondo si ferma, gli altri corrono; `jump`: il suo tempo è stato deciso adesso. */
+  #settle(jump) {
+    const r = this.#rate;
+    if (!this.#wait && this.#start !== null && r) {
+      const t = jump && this.#hold !== null ? this.#hold : (now() - this.#start) * r;
+      if (r > 0 ? t < ends(this.#effect) : t > 0) {
+        if (jump && this.#hold !== null) this.#start = now() - this.#hold / r;
+        this.#hold = null;
+      } else if (jump) this.#hold = t;
+    }
+    this.#put();
+    if (this.#state !== "finished") {
+      if (this.#over) this.#done = later();
+      this.#over = 0;
+    } else if (!this.#over) P.resolve().then(() => this.#state === "finished" && this.#tell());
+  }
+  #tell() {
+    this.#over ||= 1;
+    this.#done.resolve(this);
+  }
+  #pend() {
+    if (waiting.has(this)) return;
+    const p = later();
+    waiting.set(this, p);
+    this.#ready = p.promise;
+    $.mWait();
+  }
+  #wake() {
+    this.#was = undefined;
+    waiting.get(this)?.resolve(this);
+    waiting.delete(this);
+  }
+  #reset() {
+    waiting.get(this)?.reject(stopped());
+    if (waiting.delete(this)) this.#ready = undefined;
+    this.#done.reject(stopped());
+    this.#done = later();
+    this.#over = 0;
+    this.#start = this.#hold = null;
+    this.#wait = false;
+  }
+  /** Parte da dov'è; se è già in fondo, da capo. */
+  #go(name, rewind) {
+    const t = this.#time, r = this.#rate, end = ends(this.#effect);
+    if (rewind && (t === null || (r < 0 ? t <= 0 || t > end : t < 0 || t >= end))) {
+      if (r < 0 && end === Infinity) throw wrong(name, "Cannot play reversed Animation with infinite target effect end.");
+      this.#hold = r < 0 ? end : 0;
+    } else if (this.#hold === null) {
+      if (rewind) return;
+      this.#hold = t;
+    }
+    this.#start = null;
+    this.#wait = true;
+    this.#pend();
+    this.#settle();
   }
   get effect() {
     return this.#effect;
   }
+  set effect(e) {
+    if (e === this.#effect) return;
+    this.#see();
+    if (this.#effect) own(this.#effect, null);
+    this.#take(e);
+    this.#drop();
+    this.#settle();
+  }
   get timeline() {
-    return timeline;
+    return this.#timeline;
+  }
+  set timeline(v) {
+    this.#timeline = v;
   }
   get playState() {
+    this.#see();
     return this.#state;
   }
   get pending() {
-    return false;
+    return waiting.has(this);
   }
   get replaceState() {
-    return "active";
-  }
-  get startTime() {
-    return this.#from;
-  }
-  set startTime(v) {
-    this.#from = v;
+    return this.#replace;
   }
   get finished() {
     return this.#done.promise;
   }
   get ready() {
-    return P.resolve(this);
+    return (this.#ready ??= P.resolve(this));
   }
-  get playbackRate() {
-    return this.#rate;
+  get startTime() {
+    this.#see();
+    return this.#start;
   }
-  set playbackRate(r) {
-    const t = this.currentTime;
-    this.#rate = r;
-    if (t !== null) this.currentTime = t;
+  set startTime(v) {
+    this.#see();
+    const t = this.#time;
+    this.#start = v == null ? null : +v;
+    if (this.#start === null) this.#hold = t;
+    else if (this.#rate) this.#hold = null;
+    this.#wait = false;
+    this.#wake();
+    this.#settle(true);
   }
   get currentTime() {
-    return this.#state === "idle" ? null : this.#state === "running" ? (performance.now() - this.#from) * this.#rate : this.#hold;
+    this.#see();
+    return this.#time;
   }
-  set currentTime(t) {
-    this.#hold = +t;
-    this.#from = performance.now() - t / this.#rate;
-    if (this.#state === "idle") this.#state = "paused";
-    if (this.#state === "finished") this.play();
-    this.#draw();
+  set currentTime(v) {
+    this.#see();
+    if (v != null) this.#seek(+v);
+    else if (this.#time !== null) bad("Failed to set the 'currentTime' property on 'Animation': currentTime may not be changed from resolved to unresolved");
   }
-  get #end() {
-    return this.#effect?.getComputedTiming().endTime ?? 0;
+  #seek(t) {
+    if (this.#start === null && !this.#wait) this.#wake();
+    if (this.#hold !== null || this.#start === null || !this.#rate) this.#hold = t;
+    else this.#start = now() - t / this.#rate;
+    this.#settle(true);
   }
-  play() {
-    let t = this.#state === "idle" ? (this.#rate < 0 ? this.#end : 0) : this.currentTime;
-    if (this.#rate > 0 && t >= this.#end) t = 0;
-    if (this.#rate < 0 && t <= 0) t = this.#end;
-    if (this.#state === "finished") this.#renew();
-    this.#from = performance.now() - t / this.#rate;
-    this.#state = "running";
-    if (!running.size) requestAnimationFrame(frame);
-    running.add(this);
-    this.#draw();
+  get playbackRate() {
+    this.#see();
+    return this.#was ?? this.#rate;
   }
-  pause() {
-    this.#hold = this.currentTime ?? 0;
-    this.#state = "paused";
-    running.delete(this);
-  }
-  reverse() {
-    this.updatePlaybackRate(-this.#rate);
-    this.play();
+  set playbackRate(r) {
+    this.#see();
+    const t = this.#time;
+    this.#was = undefined;
+    this.#rate = +r;
+    if (t !== null) this.#seek(t);
   }
   updatePlaybackRate(r) {
-    this.playbackRate = r;
+    this.#see();
+    const t = this.#time, s = this.#state;
+    if (s === "idle" || s === "paused") {
+      this.#rate = +r;
+      return this.#put();
+    }
+    this.#was ??= this.#rate;
+    this.#rate = +r;
+    this.#hold = t;
+    this.#go("updatePlaybackRate");
+  }
+  play() {
+    this.#see();
+    this.#go("play", true);
+  }
+  reverse() {
+    this.#see();
+    const t = this.#time, r = this.#rate;
+    this.#was ??= r;
+    this.#rate = -r;
+    this.#hold = t;
+    try {
+      this.#go("reverse", true);
+    } catch (e) {
+      this.#rate = r;
+      this.#was = undefined;
+      throw e;
+    }
+  }
+  pause() {
+    this.#see();
+    const t = this.#time, back = this.#rate < 0, end = ends(this.#effect);
+    if (this.#state === "paused") return;
+    if (t === null && back && end === Infinity) throw wrong("pause", "Cannot play reversed Animation with infinite target effect end.");
+    this.#hold = t ?? (back ? end : 0);
+    this.#start = null;
+    this.#wait = false;
+    this.#pend();
+    this.#settle();
   }
   finish() {
-    this.#hold = this.#rate > 0 ? this.#end : 0;
-    this.#finish();
+    this.#see();
+    const r = this.#rate, end = ends(this.#effect);
+    if (!r) throw wrong("finish", "Cannot finish Animation with a playbackRate of 0.");
+    if (r > 0 && end === Infinity) throw wrong("finish", "Cannot finish Animation with an infinite target effect end.");
+    this.#hold = r > 0 ? end : 0;
+    this.#start = now() - this.#hold / r;
+    this.#wait = false;
+    this.#wake();
+    this.#settle(true);
+    this.#tell();
   }
   cancel() {
-    const was = this.#state;
-    this.#state = "idle";
-    running.delete(this);
-    this.#undo();
-    if (was === "idle") return;
-    this.#done.reject(new DOMException("The user aborted a request.", "AbortError"));
-    this.#renew();
-    task(emit, this, "AnimationPlaybackEvent", "cancel", { currentTime: null }, 0);
+    this.#see();
+    if (this.#state !== "idle") {
+      this.#reset();
+      task(emit, this, "AnimationPlaybackEvent", "cancel", { currentTime: null, timelineTime: now() }, 0);
+    }
+    if (this.#id) $.mStop(this.#id);
   }
-  #renew() {
-    this.#done = P.withResolvers();
-    this.#done.promise.catch(() => {});
-  }
-  #finish() {
-    this.#state = "finished";
-    running.delete(this);
-    this.#draw();
-    this.#done.resolve(this);
-    task(emit, this, "AnimationPlaybackEvent", "finish", { currentTime: this.#hold, timelineTime: performance.now() }, 0);
+  persist() {
+    if (this.#replace === "removed") this.#put();
+    this.#replace = "persisted";
   }
   commitStyles() {
-    this.#old.clear();
-  }
-  persist() {}
-  _tick() {
-    const t = this.currentTime;
-    if (this.#rate > 0 ? t >= this.#end : t <= 0) this.finish();
-    else this.#draw();
-  }
-  #undo() {
-    for (const [k, v] of this.#old) if (v === "") this.#effect.target.style.removeProperty(k); else this.#effect.target.style.setProperty(k, v);
-    this.#old.clear();
-  }
-  /** Mette sull'elemento i valori di questo momento. */
-  #draw() {
-    const e = this.#effect, el = e?.target, t = this.currentTime;
-    if (!el || t === null) return;
-    const o = e.getComputedTiming(), x = t - o.delay, fill = o.fill;
-    if ((x < 0 && fill !== "backwards" && fill !== "both") || (x >= o.activeDuration && this.#state === "finished" && fill !== "forwards" && fill !== "both")) return this.#undo();
-    let p = o.duration ? Math.min(Math.max(x, 0), o.activeDuration) / o.duration + o.iterationStart : x < 0 ? 0 : o.iterations + o.iterationStart;
-    let n = Math.floor(p);
-    if (n && x >= o.activeDuration && p === n) n--;
-    p -= n;
-    if (o.direction === "reverse" || (o.direction === "alternate" && n % 2) || (o.direction === "alternate-reverse" && !(n % 2))) p = 1 - p;
-    p = curve(o.easing)(p);
-    const f = e._frames, names = new Set(f.flatMap((k) => keys(k.props)));
-    for (const k of names) {
-      const v = f.filter((a) => k in a.props);
-      if (!this.#old.has(k)) this.#old.set(k, el.style.getPropertyValue(k));
-      // dove manca il primo o l'ultimo valore vale quello che l'elemento ha senza animazione
-      const own = () => {
-        const now = el.style.getPropertyValue(k);
-        el.style.setProperty(k, this.#old.get(k));
-        const r = getComputedStyle(el).getPropertyValue(k);
-        el.style.setProperty(k, now);
-        return r;
-      };
-      if (v[0].at > 0) v.unshift({ at: 0, props: { [k]: (v[0].base ??= own()) } });
-      if (v.at(-1).at < 1) v.push({ at: 1, props: { [k]: (v.at(-1).base ??= own()) } });
-      let i = v.findLastIndex((a) => a.at <= p);
-      i = Math.min(Math.max(i, 0), v.length - 2);
-      const a = v[i], b = v[i + 1];
-      el.style.setProperty(k, mix(a.props[k], b.props[k], curve(a.easing)((p - a.at) / (b.at - a.at || 1))));
-    }
+    const e = this.#effect, el = e?.target;
+    if (!el?.isConnected) throw wrong("commitStyles", "Target element is not rendered.");
+    const s = getComputedStyle(el), names = new Set(e._rows().flatMap((r) => r.slice(2).filter((_, i) => i % 2 === 0)));
+    for (const k of names) el.style.setProperty(k, s.getPropertyValue(k));
   }
 }
 ons(Animation.prototype, "finish cancel remove");
-const frame = () => {
-  for (const a of [...running]) a._tick();
-  if (running.size) requestAnimationFrame(frame);
-};
-class DocumentTimeline {
+class CSSTransition extends Animation {}
+class CSSAnimation extends Animation {}
+class AnimationTimeline {
   get currentTime() {
-    return performance.now();
+    return now();
   }
 }
+class DocumentTimeline extends AnimationTimeline {}
 const timeline = new DocumentTimeline();
 
 // ── Parti ombra: per ora un riquadro dentro l'elemento ──────────────────────────────────────────
@@ -1171,7 +1385,7 @@ const flat = (el) => ($.flatPath(el) ?? []);
 
 give({
   DOMRectReadOnly, DOMRect, DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, WebKitCSSMatrix: DOMMatrix, AbstractRange, StaticRange, Range, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, DOMImplementation, XPathResult,
-  AnimationEffect, KeyframeEffect, Animation, DocumentTimeline, ShadowRoot, SVGLength, SVGAnimatedLength, SVGAnimatedString,
+  AnimationEffect, KeyframeEffect, Animation, CSSTransition, CSSAnimation, AnimationTimeline, DocumentTimeline, ShadowRoot, SVGLength, SVGAnimatedLength, SVGAnimatedString,
 });
 
 /** Chiama con l'elemento come primo argomento. */
@@ -1227,7 +1441,15 @@ return {
     a.play();
     return a;
   }),
-  animations: on((el, o) => [...running].filter((a) => a.effect?.target === el || (el === document || o?.subtree) && el.contains(a.effect?.target))),
+  animations: on((el, o) => {
+    if (!el.isConnected) return [];
+    for (const id of moving.keys()) if (!$.mGet(id)) moving.delete(id);
+    const v = $.mList(el, el === document || !!o?.subtree), r = [];
+    for (let i = 0; i < v.length; i += 5) r.push(moving.get(v[i]) ?? adopt(...v.slice(i, i + 5)));
+    return r;
+  }),
+  motion: hear,
+  launched: awake,
   styleMap: on((el) => {
     const s = getComputedStyle(el), get = (k) => {
       const v = s.getPropertyValue(k), n = parseFloat(v);
