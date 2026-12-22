@@ -123,21 +123,22 @@ fn start(d: pci::Dev) -> Result<(Wire, Queue<QN>, Dma, bool), Error> {
     Ok((Wire { regs: r, bell }, q, ring, ok & F_VIRGL != 0))
 }
 
-/// Attivazione del microkernel: trova il dispositivo, lo accende e lo consegna a `gpus`.
+/// Attivazione del microkernel: trova i dispositivi, li accende e li consegna a `gpus`.
 pub fn init() -> bool {
-    let mut found = None;
+    let mut found = alloc::vec::Vec::new();
     pci::scan(|d| {
         if d.vendor == haiku_virtio::VENDOR && pci::read(d.bus, d.dev, d.func, 0) >> 16 == haiku_virtio::DEV_GPU as u32 {
-            found.get_or_insert(d);
+            found.push(d);
         }
     });
-    let Some(d) = found else { return false };
-    let made = start(d).map_err(|e| alloc::format!("{e:?}")).and_then(|(wire, q, ring, three)| {
-        VirtioGpu::new(Kern, wire, &gpus::LINES, q, ring, three).map_err(|e| alloc::format!("{e:?}"))
-    });
-    match made {
-        Ok(g) => gpus::add(alloc::boxed::Box::new(g)),
-        Err(e) => kprintln!(&alloc::format!("[vgpu] avvio: errore {e}")),
+    for d in found {
+        let made = start(d).map_err(|e| alloc::format!("{e:?}")).and_then(|(wire, q, ring, three)| {
+            VirtioGpu::new(Kern, wire, &gpus::LINES, q, ring, three).map_err(|e| alloc::format!("{e:?}"))
+        });
+        match made {
+            Ok(g) => gpus::add(alloc::boxed::Box::new(g)),
+            Err(e) => kprintln!(&alloc::format!("[vgpu] avvio: errore {e}")),
+        }
     }
     gpus::ready()
 }
