@@ -10,7 +10,7 @@ use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
-use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
@@ -151,6 +151,9 @@ fn cassa(c: haiku_desk::suono::Cosa) -> Option<Box<dyn haiku_desk::suono::Voce>>
     Some(Box::new(Finta))
 }
 
+/// Byte liberi nella memoria del sistema.
+static HEAP: AtomicUsize = AtomicUsize::new(64 << 20);
+
 fn ganci(officina: &'static [u8]) {
     haiku_desk::suono::set_apri(cassa);
     set_hooks(Hooks {
@@ -164,7 +167,7 @@ fn ganci(officina: &'static [u8]) {
             *ZERO.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 - mono())
         },
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { 64 << 20 }),
+        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), if std::env::var("PAGINE").is_ok() { 1 << 30 } else { HEAP.load(Ordering::Relaxed) }),
         net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -269,7 +272,7 @@ fn programma_windows() {
 #[test]
 fn programma_di_installazione() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    ganci(&[]);
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
     for (nome, b) in [("prova.msi", &include_bytes!("../../scarta/tests/prova.msi")[..]), ("prova-setup.exe", include_bytes!("../../scarta/tests/prova-lzma.exe")), ("prova-inno.exe", include_bytes!("../../scarta/tests/prova-inno6.exe"))] {
@@ -292,6 +295,22 @@ fn programma_di_installazione() {
     t.0.key(Key::Enter, Mods::NONE);
     schermo(&mut t);
     assert_eq!(pacchetti::elenco(&t.0.fs).len(), 1);
+
+    // Uno troppo grande per la memoria del sistema lo scioglie l'officina, che usa quella delle app.
+    let via = pacchetti::file_di(&t.0.fs, pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert!(t.0.fs.trash_it(via).is_ok());
+    HEAP.store(1024, Ordering::Relaxed);
+    let f = t.0.fs.children(t.0.fs.downloads).into_iter().find(|&i| t.0.fs.node(i).name == "prova-inno.exe").unwrap();
+    t.1 = t.0.open(AppKind::Installer, Some(f));
+    for _ in 0..2 {
+        (0..200).for_each(|_| t.wait(20));
+        schermo(&mut t);
+        t.wait(1000);
+        t.0.key(Key::Enter, Mods::NONE);
+    }
+    HEAP.store(64 << 20, Ordering::Relaxed);
+    let a = pacchetti::app(pacchetti::elenco(&t.0.fs)[0]).unwrap();
+    assert_eq!((a.id.as_str(), a.name.as_str(), a.version, a.entry.as_str()), ("windows.prova-uno", "Prova Uno", [1, 2, 3], "app/finestra.exe"));
 }
 
 /// Un programma con la sua cartella (`apps/win/portatile.c`): nel pacchetto entra tutta, il programma parte da lì, e quello
@@ -1253,7 +1272,7 @@ fn secondi() -> u64 {
 }
 
 /// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
-/// le pagine (PPM). `NOME` può essere un file `.deb` o `.rpm` di questo computer.
+/// le pagine (PPM). `NOME` può essere un file di questo computer (`.deb`, `.rpm`, `.exe`…) o un link.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn finestra_installa() {
@@ -1264,7 +1283,7 @@ fn finestra_installa() {
     let nome = std::env::var("NOME").unwrap_or("htop".into());
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    let deb = haiku_desk::officina::pacchetto(&nome).then(|| {
+    let deb = std::path::Path::new(&nome).is_file().then(|| {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
