@@ -5,6 +5,8 @@
 
 extern crate alloc;
 
+pub mod amd;
+mod board;
 pub mod catalog;
 mod catalog_gen;
 pub mod intel;
