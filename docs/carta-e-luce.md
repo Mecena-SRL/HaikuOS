@@ -74,6 +74,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Ctrl+Alt+M (Carta) | Un **commento** sulla scelta o sulla parola |
 | Ctrl+Alt+D (Testo, Carta, Griglia) | **Divide** il foglio in due metà, o le riunisce; F6 passa all'altra metà |
 | Ctrl+Maiusc+P (Testo) | **Piega** la parte di codice intorno al cursore, o la riapre |
+| F5 (Testo, programmi JavaScript) | **Esegue** il programma, o continua se è fermo; Ctrl+B mette un punto di sosta, F10 la prossima riga, F11 e Maiusc+F11 dentro e fuori dalla funzione, Maiusc+F5 lo ferma |
 | Ctrl+Maiusc+S | Le sue **versioni** sul filo del tempo: com'era, che cosa cambia, tornare lì (manuale-design.md, «Versioni sul filo del tempo») |
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
@@ -327,6 +328,7 @@ Codice: `desk/src/apps/griglia.rs` (motore `office/src/sheet.rs`, ora con `$`). 
 | Testo | Casella semplice | Titolo e punti che vanno a capo come in presentazione; cursore, scelta col mouse o con Maiusc, doppio clic sulla parola; il testo lungo rimpicciolisce per stare nella diapositiva |
 | Ordine diapositive | No | Griglia come in Impress («Ordine» o ☰ Vista): frecce, Invio apre, trascinamento sposta; sulla PSP una diapositiva per riga |
 | Presentazione | Dentro la finestra | Tutto lo schermo senza intestazione, barra né dock; F5 dall'inizio, Maiusc+F5 da qui; avanti con → PagGiù Spazio Invio clic, indietro con ← PagSu Backspace clic destro; numero e Invio salta, B o «.» nero, W o «,» bianco, Esc o «-» esce; dopo l'ultima «Fine della presentazione»; la freccia sparisce coi tasti e torna col mouse |
+| Note di chi presenta (22/12/2026) | Nessuna | Un campo sotto la diapositiva, salvato nel `.pptx`; con un altro schermo, o con «Prova con le note» (Alt+F5), chi presenta vede adesso, la prossima, le note e il tempo, gli altri solo la diapositiva |
 | File | Copia `.pptx` di solo testo con Ctrl+S | 16:9 coi colori e i caratteri di Carta e luce (carta, filo e punti color sigillo, titoli Source Serif 4 poggiati sul filo), la prima è la copertina; salvataggio continuo al suo posto nei Documenti (un `.pptx` d'altri resta com'era: nasce «Nome 2.pptx»); Ctrl+S sigilla; ☰ «Esporta come PDF». LibreOffice lo apre uguale |
 | Annulla | No | Ctrl+Z e Ctrl+Y fino a 50 passi |
 | Riga in fondo | Suggerimento fisso | «Diapositiva 2 di 4 · Titolo, contenuto» come la barra di stato di Impress |

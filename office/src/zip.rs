@@ -130,10 +130,7 @@ pub fn write(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Result<usize, Error>
 
 fn write_opt(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
-    let mut central = [0u8; 8192];
-    let mut cn = 0;
     for &(name, data) in entries {
-        let local = o;
         let crc = crc32(data).to_le_bytes();
         let size = (data.len() as u32).to_le_bytes();
         let nlen = (name.len() as u16).to_le_bytes();
@@ -145,28 +142,27 @@ fn write_opt(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
         put(out, &mut o, &[0, 0])?;
         put(out, &mut o, name)?;
         put(out, &mut o, data)?;
-        // Voce della directory centrale: 46 byte fissi + nome.
+    }
+    // La directory centrale: 46 byte fissi e il nome. Somma, misure e lunghezza del nome sono quelle
+    // appena scritte davanti ai dati.
+    let (cd_start, mut local) = (o, 0);
+    for &(name, data) in entries {
         let mut c = [0u8; 46];
         c[..4].copy_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
         c[4..6].copy_from_slice(&[20, 0]);
         c[6..8].copy_from_slice(&[20, 0]);
-        c[16..20].copy_from_slice(&crc);
-        c[20..24].copy_from_slice(&size);
-        c[24..28].copy_from_slice(&size);
-        c[28..30].copy_from_slice(&nlen);
+        c[16..30].copy_from_slice(&out[local + 14..local + 28]);
         c[42..46].copy_from_slice(&(local as u32).to_le_bytes());
-        central.get_mut(cn..cn + 46)?.copy_from_slice(&c);
-        central.get_mut(cn + 46..cn + 46 + name.len())?.copy_from_slice(name);
-        cn += 46 + name.len();
+        put(out, &mut o, &c)?;
+        put(out, &mut o, name)?;
+        local += 30 + name.len() + data.len();
     }
-    let cd_start = o;
-    put(out, &mut o, &central[..cn])?;
     let count = (entries.len() as u16).to_le_bytes();
     let mut e = [0u8; 22];
     e[..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
     e[8..10].copy_from_slice(&count);
     e[10..12].copy_from_slice(&count);
-    e[12..16].copy_from_slice(&(cn as u32).to_le_bytes());
+    e[12..16].copy_from_slice(&((o - cd_start) as u32).to_le_bytes());
     e[16..20].copy_from_slice(&(cd_start as u32).to_le_bytes());
     put(out, &mut o, &e)?;
     Some(o)

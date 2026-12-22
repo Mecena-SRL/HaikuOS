@@ -30,6 +30,7 @@ pub static LINES: Lines = Lines::new();
 const SHOW: u8 = 0;
 const WORK: u8 = 1;
 const WORK2: u8 = 2;
+const OTHER: u8 = 3;
 const CARDS: u8 = 8;
 
 /// Ciò che il kernel dà ai driver. RAM in identità: l'indirizzo della CPU è quello della scheda.
@@ -92,6 +93,8 @@ struct Gpus {
     /// Punto dell'ultimo flush.
     shown: Point,
     refused: u32,
+    /// I pixel dell'altro schermo, e la stessa memoria vista dalle schede.
+    other: (Vec<u32>, Option<Mem>),
 }
 
 fn gpus() -> &'static mut Gpus {
@@ -102,7 +105,7 @@ fn gpus() -> &'static mut Gpus {
 
 impl Gpus {
     fn new() -> Self {
-        Gpus { team: Team::new(Kern, &LINES), wall: None, screen: None, shown: LINES.next(SHOW), refused: 0 }
+        Gpus { team: Team::new(Kern, &LINES), wall: None, screen: None, shown: LINES.next(SHOW), refused: 0, other: (Vec::new(), None) }
     }
 
     /// Manda sullo schermo un rettangolo del buffer di lavoro, senza aspettare. Se quello di prima è
@@ -349,6 +352,36 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
             f.has_vram().then_some(f)
         }
     }
+}
+
+/// L'altro schermo, quello per chi guarda: la seconda uscita accesa, di questa scheda o di un'altra. Si sa solo
+/// all'avvio, e solo dove il driver sa mostrare su più uscite (oggi virtio-gpu).
+pub fn other() -> Option<(i32, i32)> {
+    gpus().team.screens().get(1).filter(|_| active()).map(|s| (s.w as i32, s.h as i32))
+}
+
+/// Ci mostra ciò che `draw` disegna; se `draw` dice falso non cambia niente. Falso = la scheda non ce la fa.
+pub fn show_other(draw: impl FnOnce(&mut Vec<u32>) -> bool) -> bool {
+    let (g, Some((w, h))) = (gpus(), other()) else { return false };
+    if !draw(&mut g.other.0) {
+        return true;
+    }
+    let len = g.other.0.len() * 4;
+    let mem = match g.other.1 {
+        Some(m) => Ok(m),
+        // SAFETY: il buffer nasce qui sopra alla prima volta e non si muove più.
+        None => unsafe { g.team.import(&[Part { addr: g.other.0.as_mut_ptr() as usize, len }]) },
+    };
+    let done = mem.and_then(|mem| {
+        g.other.1 = Some(mem);
+        let (p, src) = (LINES.next(OTHER), Span { mem, off: 0, len: len as u64 });
+        g.team.submit(0, &[Cmd::Present { screen: 1, src, pitch: w as u32 * 4, rect: Rect { x: 0, y: 0, w: w as u16, h: h as u16 } }], &[], p)?;
+        g.team.wait(p)
+    });
+    if let Err(e) = done {
+        kprintln!(&format!("[mk] altro schermo: errore {e:?}"));
+    }
+    done.is_ok()
 }
 
 /// La scheda del primo schermo.

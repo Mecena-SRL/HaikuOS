@@ -617,6 +617,8 @@ pub struct Ctx<'a> {
     pub tiene: bool,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
+    /// C'è un altro schermo, per chi guarda (`App::fuori`).
+    pub altro: bool,
     /// L'utente della sessione ha una password.
     pub has_password: bool,
     /// Utente della sessione: nome, amministratore.
@@ -1123,6 +1125,13 @@ pub trait App {
     fn bare(&self) -> bool {
         false
     }
+    /// L'app ha qualcosa per l'altro schermo, quello che guardano gli altri (`desk/altro.rs`): un numero che cambia
+    /// quando cambia ciò che si vede.
+    fn fuori(&self) -> Option<u32> {
+        None
+    }
+    /// Lo disegna, da bordo a bordo.
+    fn disegna_fuori(&self, _p: &mut Painter, _r: Rect) {}
     /// Stato per la riga in fondo che disegna il sistema (conteggi, posizione); `None`: niente riga.
     fn status(&self) -> Option<&str> {
         None
@@ -1134,8 +1143,17 @@ pub trait App {
     }
     /// Nel foglio diviso (`desk/divisa.rs`) si scrive nell'altra metà (`si`), o di nuovo qui: il cursore non si vede.
     fn dorme(&mut self, _si: bool) {}
-    /// Il documento è stato sigillato: ciò che è cambiato si conta da qui.
-    fn sigillato(&mut self) {}
+    /// Una notizia sul suo codice (`haiku_testo::SYS_CODICE`): il documento è stato sigillato, e ciò che è cambiato si
+    /// conta da qui; il programma si è fermato, o ha sbagliato, a una riga.
+    fn codice(&mut self, _k: u32) {}
+    /// La persona ha fatto partire il programma del documento: vero una volta sola. Lo esegue il sistema
+    /// (`desk/prova.rs`), e si ferma alle righe `soste` (da 1).
+    fn esegue(&mut self) -> bool {
+        false
+    }
+    fn soste(&self) -> Vec<u32> {
+        Vec::new()
+    }
     /// Il documento `f` è cambiato nell'altra metà: entra come una modifica, senza spostarsi da dove si era.
     fn riprendi(&mut self, _fs: &Fs, _f: Id) {}
     /// Una seconda app uguale, per l'altra metà, se non basta rifarla (quelle fuori dal kernel sono contate).

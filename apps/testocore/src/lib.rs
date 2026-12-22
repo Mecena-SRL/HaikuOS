@@ -51,7 +51,8 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
 /// `K_SYS | SYS_DORME | si` si scrive nell'altra metà del foglio diviso (`si` 1), o di nuovo qui: senza cursore;
-/// `K_SYS | SYS_CODICE | SIGILLATO` il documento è stato sigillato: i cambiamenti si contano da qui;
+/// `K_SYS | SYS_CODICE | SIGILLATO` il documento è stato sigillato: i cambiamenti si contano da qui; con `FERMO | r`
+/// il programma si è fermato alla riga `r` (da 1; 0 = non è più fermo), con `ERRORE | r` lì c'è un errore;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
 /// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
@@ -67,6 +68,8 @@ pub const SYS_DORME: u32 = SYS_CERCA | 2;
 pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
 pub const SYS_CODICE: u32 = 1 << 29 | SYS_RIGA;
 pub const SIGILLATO: u32 = 1 << 20;
+pub const FERMO: u32 = 2 << 20;
+pub const ERRORE: u32 = 3 << 20;
 pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
@@ -323,6 +326,12 @@ pub struct Testo<S: Side = ()> {
     /// Le parti piegate (`codice`): la prima riga, che resta, e quante ne nasconde.
     pub pieghe: Vec<(usize, usize)>,
     capsule: Vec<([i32; 4], usize)>,
+    /// Un programma che si esegue (`programma`): le righe dove si ferma, quella dov'è fermo adesso (o dove ha
+    /// sbagliato) e quante volte la persona lo ha fatto partire.
+    pub js: bool,
+    pub soste: Vec<usize>,
+    pub fermo: Option<(usize, bool)>,
+    pub esegui: u8,
     /// Com'era il testo aperto o sigillato, e i pezzi cambiati in una versione del testo.
     base: Option<String>,
     cambi: (u32, Vec<diff::Pezzo>),
@@ -410,6 +419,10 @@ impl<S: Side> Testo<S> {
             punto: [0; 2],
             pieghe: Vec::new(),
             capsule: Vec::new(),
+            js: name.rsplit_once('.').is_some_and(|e| ["js", "mjs"].iter().any(|x| e.1.eq_ignore_ascii_case(x))),
+            soste: Vec::new(),
+            fermo: None,
+            esegui: 0,
             base: None,
             cambi: (u32::MAX, Vec::new()),
         }
@@ -471,6 +484,7 @@ impl<S: Side> Testo<S> {
         let new: Vec<String> = parts.map(String::from).collect();
         let r = a.row + new.len();
         self.sposta_pieghe(a, b, new.len() + 1);
+        self.sposta_soste(a, b, new.len() + 1);
         self.lines.splice(a.row + 1..a.row + 1, new);
         self.lines[r].push_str(&tail);
         self.ver = self.ver.wrapping_add(1);
@@ -908,7 +922,7 @@ impl<S: Side> Testo<S> {
     pub fn resize(&mut self, m: Metrics) {
         if m != self.m {
             self.m = m;
-            self.follow();
+            self.segui();
         }
     }
 
@@ -1210,7 +1224,7 @@ impl<S: Side> Testo<S> {
             self.dorme = k & 1 != 0;
             true
         } else if k & (K_SYS | SYS_CODICE | SYS_CELLS) == K_SYS | SYS_CODICE {
-            self.segna(self.text());
+            self.codice(k);
             true
         } else if k & K_SYS != 0 && k & SYS_CERCA != 0 {
             self.cerca_su(k & 1 != 0);
@@ -1341,6 +1355,7 @@ impl<S: Side> Testo<S> {
             _ if ctrl && ch == 'g' => self.open(Bar::Line),
             _ if ctrl && ch == 'd' => self.comment(),
             _ if ctrl && shift && ch == 'p' => self.piega_qui(),
+            _ if ctrl && ch == 'b' && self.js => self.sosta(self.cur.row),
             K_HOME if ctrl => self.go(at(0, 0), shift),
             K_END if ctrl => self.go(self.end(), shift),
             K_LEFT if ctrl => self.go(self.in_vista(self.word(self.cur, false), false), shift),
@@ -1354,6 +1369,7 @@ impl<S: Side> Testo<S> {
             K_DEL if ctrl => self.erase(false, true),
             _ if ctrl => return false,
             _ if b == K_F1 + 2 => self.find(shift),
+            _ if b == K_F1 + 4 && self.js => self.esegui = self.esegui.wrapping_add(1),
             _ if b == K_F1 + 10 => self.numbers = !self.numbers,
             // Con una selezione le frecce la chiudono al suo capo.
             K_LEFT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().0, false),
@@ -1445,6 +1461,12 @@ impl<S: Side> Testo<S> {
                 return Some(false);
             }
             30 => c('d'),
+            draw::ESEGUI => K_F1 + 4,
+            41 => c('b'),
+            42 => {
+                self.soste.clear();
+                return Some(false);
+            }
             31 => {
                 self.suggerisce = !self.suggerisce;
                 return Some(false);

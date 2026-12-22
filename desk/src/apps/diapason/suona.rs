@@ -7,7 +7,7 @@
 use crate::suono::{apri, Apri, Cosa, Fonte, Voce};
 use alloc::{boxed::Box, vec::Vec};
 use haudio::{engine::Play, midi::Msg};
-use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Voice};
+use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Track, Voice};
 
 const FREQ: u32 = 48000;
 
@@ -53,6 +53,8 @@ pub struct Motore {
     muto: bool,
     /// Il brano è cambiato: il motore prende la modifica mentre suona.
     pub vecchio: bool,
+    /// Il brano chiede forse altri campioni registrati.
+    pub chiede: bool,
     suona: bool,
     /// Il tick da cui si è partiti, e senza voce i millisecondi passati.
     da: u32,
@@ -63,13 +65,37 @@ pub struct Motore {
 
 impl Default for Motore {
     fn default() -> Motore {
-        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, suona: false, da: 0, passati: 0, livelli: SILENZIO, vivo: None }
+        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO, vivo: None }
     }
 }
 
 impl Motore {
     pub fn suona(&self) -> bool {
         self.suona
+    }
+
+    /// Apre un campione registrato per passo, finché il brano ha i suoi; uno strumento pronto entra anche mentre
+    /// si suona. Vero se ne ha aperto uno.
+    pub fn prepara(&mut self, song: &Song, suoni: &mut super::suoni::Suoni) -> bool {
+        let mut leggi = |p: &str| suoni.leggi(p);
+        if core::mem::take(&mut self.chiede) {
+            self.bank.record(song, &mut leggi);
+        }
+        let fatto = self.bank.step(&mut leggi);
+        self.vecchio |= fatto == Some(true);
+        fatto.is_some()
+    }
+    /// Gli strumenti che prima non si sono aperti si riprovano.
+    pub fn riprova(&mut self) {
+        self.bank.retry();
+        self.chiede = true;
+    }
+    pub fn manca(&self, t: &Track) -> bool {
+        self.bank.failed(t)
+    }
+    /// La traccia suona registrazioni vere.
+    pub fn registrata(&self, t: &Track) -> bool {
+        self.bank.zones(t).is_some()
     }
 
     pub fn parti(&mut self, da: u32) {

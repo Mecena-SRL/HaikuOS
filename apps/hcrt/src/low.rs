@@ -238,6 +238,7 @@ c! {
         if k > n as usize { fail(34); return core::ptr::null_mut(); }
         string::wcscpy(b, v.as_ptr())
     }
+    fn _wgetdcwd(_d: i32, b: *mut u16, n: i32) -> *mut u16 { _wgetcwd(b, n) }
     fn _getcwd(b: *mut u8, n: i32) -> *mut u8 {
         let mut v = [0u16; 1024];
         GetCurrentDirectoryW(1024, v.as_mut_ptr());

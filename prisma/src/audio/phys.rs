@@ -789,7 +789,7 @@ pub const KITS: [(KitKind, &str); 5] = [(KitKind::Studio, "Studio"), (KitKind::B
 
 /// Pezzi della batteria: nota GM di riferimento, note coperte, lunghezza (s),
 /// giri di variazione, strati d'intensità.
-const PIECES: [(u8, u8, u8, f32, u8, u8); 18] = [
+const PIECES: [(u8, u8, u8, f32, u8, u8); 19] = [
     (36, 35, 36, 0.9, 3, 2),
     (37, 37, 37, 0.2, 2, 1),
     (38, 38, 38, 0.55, 3, 2),
@@ -808,6 +808,7 @@ const PIECES: [(u8, u8, u8, f32, u8, u8); 18] = [
     (51, 51, 51, 2.4, 2, 1),
     (53, 52, 53, 2.0, 1, 1),
     (56, 54, 57, 0.4, 1, 1),
+    (70, 69, 70, 0.16, 2, 1),
 ];
 
 /// Modi di una membrana circolare (rapporti di Bessel) con calo d'altezza iniziale.
@@ -862,6 +863,8 @@ fn metal(o: &mut [f32], rate: f32, rng: &mut Rng, lo: f32, hi: f32, n: usize, t6
 /// Un colpo di batteria: pezzo GM, intensità 0..1, variazione (seme).
 pub fn drum_hit(kit: KitKind, piece: u8, v: f32, seed: u32, rate: f32, len: f32) -> Vec<f32> {
     use KitKind::*;
+    // Lo shaker è il charleston a pedale, senza il pedale: non zittisce quello aperto.
+    let piece = if piece == 70 { 44 } else { piece };
     let mut o = vec![0.0f32; (len * rate) as usize];
     let mut rng = Rng(seed.wrapping_mul(0x2545_F491).wrapping_add(piece as u32 * 7919) | 1);
     let j = |r: &mut Rng, a: f32| 1.0 + r.f() * a;
