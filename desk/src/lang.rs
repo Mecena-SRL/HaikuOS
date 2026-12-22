@@ -1036,6 +1036,7 @@ const EN: &[(&str, &str)] = &[
     ("Proprietà", "Properties"),
     ("Proprietà di", "Properties of"),
     ("Protezione", "Protection"),
+    ("Uso", "Use"),
     ("Prova", "Sample"),
     ("Pulisci", "Clear"),
     ("Pulsanti del foglio", "Sheet buttons"),

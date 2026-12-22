@@ -41,13 +41,15 @@ pub struct Host {
     pub unlock: fn(&str, &str) -> bool,
     /// Aggiunge al pool la partizione (disco, GUID) a caldo.
     pub add_disk: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
-    /// Mette la partizione (disco, GUID) al posto del disco `n` che manca: il rapporto.
+    /// Come `add_disk`, ma di scorta.
+    pub add_spare: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
+    /// Mette la partizione (disco, GUID) al posto del disco `n` che manca; i dati si ricostruiscono dopo.
     pub replace_disk: fn(usize, usize, haiku_disks::gpt::Guid) -> Result<String, String>,
     /// Cambia la protezione di un volume: nome, copie, parità.
     pub protect: fn(&str, u8, u8) -> Result<(), String>,
     /// Toglie dal pool il disco `n` (i dati passano sugli altri).
     pub remove_disk: fn(usize) -> Result<(), String>,
-    /// Verifica e TRIM del pool: il rapporto.
+    /// Comincia la verifica del pool, che va avanti in sottofondo.
     pub check: fn() -> Result<String, String>,
 }
 
@@ -180,8 +182,9 @@ fn segments(v: &View, rows: &[Row], w: i32) -> Vec<(i32, i32)> {
     out
 }
 
-fn pool_state(h: Health) -> (&'static str, &'static str) {
-    match h {
+fn pool_state(p: &PoolInfo) -> (&'static str, &'static str) {
+    match p.health() {
+        Health::Online if p.rebuilding() => ("Si ricostruisce", "Rebuilding"),
         Health::Online => ("In linea", "Online"),
         Health::Degraded => ("Degradato: sostituisci il disco rotto", "Degraded: replace the failed disk"),
         Health::Faulted => ("Dati a rischio", "Data at risk"),
@@ -300,6 +303,14 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
                     });
                 }
+                PoolReq::AddSpare { disk, guid } => {
+                    let r = (h.add_spare)(disk, guid);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(()) => (say("Disco di scorta pronto: entra da solo se un altro si rompe", "Spare disk ready: it steps in by itself if another one fails").into(), false),
+                        Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
+                    });
+                }
                 PoolReq::ReplaceDisk { n, disk, guid } => {
                     let r = (h.replace_disk)(n, disk, guid);
                     m.reload((h.disks)(), (h.pool)());
@@ -326,10 +337,12 @@ impl Dischi {
                     });
                 }
                 PoolReq::Check => {
-                    m.dialog = Dialog::Report(alloc::vec![match (h.check)() {
-                        Ok(r) => format!("{}: {r}", say("Pool Kintsugi", "Kintsugi pool")),
-                        Err(e) => format!("{}: {e}", say("Verifica non riuscita", "Check failed")),
-                    }]);
+                    let r = (h.check)();
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(r) => (format!("{}: {r}", say("Pool Kintsugi", "Kintsugi pool")), false),
+                        Err(e) => (format!("{}: {e}", say("Verifica non cominciata", "Check not started")), true),
+                    });
                 }
             }
         }
@@ -435,7 +448,7 @@ impl Dischi {
             })
             .collect();
         let p = &m.pool;
-        let sub = if p.devs.is_empty() { say("Nessun pool", "No pool").to_string() } else { format!("{} {} · {}", p.devs.len(), if p.devs.len() == 1 { say("disco", "disk") } else { say("dischi", "disks") }, say(pool_state(p.health()).0, pool_state(p.health()).1)) };
+        let sub = if p.devs.is_empty() { say("Nessun pool", "No pool").to_string() } else { format!("{} {} · {}", p.members().count(), if p.members().count() == 1 { say("disco", "disk") } else { say("dischi", "disks") }, say(pool_state(p).0, pool_state(p).1)) };
         v.push((say("Pool Kintsugi", "Kintsugi pool").into(), sub, 0xD4A72C, Sym::Shield, p.health() != Health::Online && !p.devs.is_empty()));
         v
     }
@@ -862,18 +875,28 @@ impl Dischi {
         }
         let hl = pl.health();
         let hc = match hl {
+            Health::Online if pl.rebuilding() => th.yellow,
             Health::Online => th.green,
             Health::Degraded => th.yellow,
             Health::Faulted => th.red,
         };
         dot(p, area.x + 4, y + th.fs / 2 + 2, hc);
-        let s = pool_state(hl);
-        let cnt = if pl.devs.len() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), if pl.working() == 1 { say("disco su", "disk of") } else { say("dischi su", "disks of") }, pl.devs.len()) };
+        let s = pool_state(pl);
+        let cnt = if pl.members().count() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), if pl.working() == 1 { say("disco su", "disk of") } else { say("dischi su", "disks of") }, pl.members().count()) };
         let line = format!("{} · {} · {} {}", say(s.0, s.1), cnt, human(pl.raw()), say("grezzi", "raw"));
         p.text_fit(area.x + 14, y, th.fs, &line, th.text2, area.w - 14, Weight::Regular);
         y += th.fs * 2 + 8;
+        if let Some(w) = pl.work {
+            // Lavoro in sottofondo: cosa fa e a che punto è.
+            let l = format!("{} · {}%", if w.rebuild { say("Un disco si ricostruisce, puoi continuare a lavorare", "A disk is being rebuilt, you can keep working") } else { say("Verifica in corso", "Check in progress") }, w.percent);
+            p.text_fit(area.x, y, th.fs, &l, th.text, area.w, Weight::Regular);
+            y += th.fs * 3 / 2 + 4;
+            p.rrect(Rect::new(area.x, y, area.w, 6), 3, th.sep);
+            p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
+            y += 20;
+        }
         y = self.banner(cx, p, area, y, m);
-        let two = pl.working() >= 2 && pl.devs.get(m.dev).is_some_and(|d| !d.failed);
+        let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || (pl.working() >= 2 && !d.failed));
         y = self.buttons(
             p,
             &th,
@@ -884,7 +907,7 @@ impl Dischi {
                 (if m.replacing().is_some() { say("Sostituisci il disco", "Replace the disk") } else { say("Aggiungi un disco", "Add a disk") }, !m.pool_candidates().is_empty(), false, ADDD),
                 (say("Togli dal pool", "Remove from pool"), two, true, TOOL + 2),
                 (say("Protezione", "Protection"), pl.failed() == 0 && pl.vols.get(m.vol).is_some(), false, PROT),
-                (say("Verifica", "Check"), true, false, TOOL + 5),
+                (say("Verifica", "Check"), pl.work.is_none(), false, TOOL + 5),
             ],
         );
         // Dischi del pool: si sceglie quello da togliere.
@@ -901,7 +924,12 @@ impl Dischi {
             p.rrect(t, 7, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }));
             draw_sym(p, cx.icons, Sym::Disk, t.inset(4), rgb(0xFFFFFF));
             raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if on { fg } else if d.failed { th.red } else { th.text }, rr.w * 6 / 10, Weight::Regular);
-            let st = format!("{} · {}", human(d.bytes), say(if d.failed { "manca" } else { "sano" }, if d.failed { "missing" } else { "healthy" }));
+            let st = format!("{} · {}", human(d.bytes), match d {
+                _ if d.failed => say("manca", "missing"),
+                _ if d.spare => say("di scorta", "spare"),
+                _ if d.rebuilding => say("si ricostruisce", "rebuilding"),
+                _ => say("sano", "healthy"),
+            });
             let w = p.text_w(th.fs_small, &st);
             p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if on { fg } else if d.failed { th.red } else { th.text2 });
             self.hits.area(rr, DEVR + i as u16);
@@ -1022,7 +1050,7 @@ impl Dischi {
                 ],
                 "Cambia",
             ),
-            Dialog::AddDisk { choices, pick, replace: Some(n) } => (
+            Dialog::AddDisk { choices, pick, replace: Some(n), .. } => (
                 format!("{} «{}»", say("Sostituisci", "Replace"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
                 alloc::vec![
                     Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
@@ -1030,11 +1058,16 @@ impl Dischi {
                 ],
                 "Sostituisci",
             ),
-            Dialog::AddDisk { choices, pick, .. } => (
+            Dialog::AddDisk { choices, pick, spare, .. } => (
                 say("Aggiungi un disco al pool", "Add a disk to the pool").into(),
                 alloc::vec![
                     Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
-                    Ln::Note(say("Entra nel pool a caldo: lo spazio cresce subito. Diventa di tipo Kintsugi e resta protetta finché è nel pool.", "It joins the pool live: space grows at once. It becomes a Kintsugi partition, protected while in the pool.").into(), false),
+                    Ln::Pick("Uso", if *spare { say("Di scorta", "Spare") } else { say("Più spazio", "More space") }.into(), D_PROT),
+                    if *spare {
+                        Ln::Note(say("Resta vuoto. Se un disco si rompe prende il suo posto da solo e i dati si ricostruiscono. Deve essere grande almeno quanto gli altri.", "It stays empty. If a disk fails it takes its place by itself and the data is rebuilt. It must be at least as large as the others.").into(), false)
+                    } else {
+                    Ln::Note(say("Entra nel pool a caldo: lo spazio cresce subito. Diventa di tipo Kintsugi e resta protetta finché è nel pool.", "It joins the pool live: space grows at once. It becomes a Kintsugi partition, protected while in the pool.").into(), false)
+                    },
                 ],
                 "Aggiungi",
             ),
@@ -1257,9 +1290,14 @@ impl App for Dischi {
             if let (Some(m), Some(h)) = (self.m.as_mut(), host()) {
                 if matches!(m.dialog, Dialog::None) && m.disks.iter().all(|d| d.ops.is_empty()) {
                     let now = (h.pool)();
+                    if now.work != m.pool.work && now.devs == m.pool.devs {
+                        // Solo l'avanzamento: i dischi non si rileggono.
+                        m.pool = now;
+                        return true;
+                    }
                     if now != m.pool {
                         m.reload((h.disks)(), now);
-                        if let Some(i) = m.pool.devs.iter().position(|d| d.failed) {
+                        if let Some(i) = m.pool.devs.iter().position(|d| d.failed && !d.spare) {
                             m.dev = i;
                         }
                         return true;

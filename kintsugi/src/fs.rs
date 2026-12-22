@@ -2216,6 +2216,18 @@ impl Pool {
     /// è da ricostruire ([`Pool::behind`]) lo rimette in pari. Qui si controllano solo gli alberi; i
     /// dati, che sono il grosso, si fanno con [`Pool::pass_step`] mentre il pool si usa.
     pub fn start_pass(&mut self) -> Result<(), Error> {
+        let ps = self.walk(true)?;
+        self.io.dropped = Some(BTreeSet::new());
+        self.pass = Some(ps);
+        Ok(())
+    }
+
+    /// Verifica e ripara i soli alberi (metadati), senza leggere i dati: veloce anche su dischi grandi.
+    pub fn check_trees(&mut self) -> Result<ScrubReport, Error> {
+        Ok(self.walk(false)?.rep)
+    }
+
+    fn walk(&mut self, data: bool) -> Result<Pass, Error> {
         self.pass = None;
         self.io.dropped = None;
         self.sync()?;
@@ -2234,7 +2246,9 @@ impl Pool {
                     continue;
                 }
                 if p.kind != crate::ptr::KIND_NODE {
-                    ps.queue.push(p);
+                    if data {
+                        ps.queue.push(p);
+                    }
                     continue;
                 }
                 if !ps.rep.check(&mut self.io, &p) {
@@ -2247,9 +2261,7 @@ impl Pool {
                 }
             }
         }
-        self.io.dropped = Some(BTreeSet::new());
-        self.pass = Some(ps);
-        Ok(())
+        Ok(ps)
     }
 
     /// Il giro in corso, se c'è.
@@ -2580,6 +2592,23 @@ impl Pool {
     /// Dischi del pool che mancano (guasti o scollegati, non tolti apposta, non di scorta).
     pub fn missing(&self) -> Vec<usize> {
         self.io.devs.iter().enumerate().filter(|(_, s)| !s.alive() && !s.removed && !s.spare).map(|(i, _)| i).collect()
+    }
+
+    /// Identità del disco al posto `idx`; `None` se il posto è vuoto o il disco è stato tolto.
+    pub fn device_guid(&self, idx: usize) -> Option<[u8; 16]> {
+        self.io.devs.get(idx).filter(|s| !s.removed).map(|s| s.guid)
+    }
+
+    /// Toglie una scorta, anche se non risponde più.
+    pub fn remove_spare(&mut self, idx: usize) -> Result<(), Error> {
+        let s = self.io.devs.get_mut(idx).filter(|s| s.spare && !s.removed).ok_or(Error::Invalid)?;
+        (s.spare, s.removed, s.dev) = (false, true, None);
+        self.sync()
+    }
+
+    /// Il disco `idx` si sta ricostruendo.
+    pub fn rebuilding(&self, idx: usize) -> bool {
+        self.io.devs.get(idx).is_some_and(|s| s.alive() && s.rebuilding)
     }
 
     /// Dischi di scorta, con vero se rispondono.
