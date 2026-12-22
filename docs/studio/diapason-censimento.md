@@ -224,7 +224,7 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 
 ## Tre momenti, un brano solo
 
-Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «poter essere garage band e pro tools allo stesso tempo». Quindi due scelte separate: **che cosa fai** (il momento) e **quanto vuoi vedere** (Semplice, Avanzata, Pro). Il progetto è sempre lo stesso. Disegni: `design/banco/diapason.html`, tavola «Tre momenti». Come si passa dall'uno all'altro (tre parole nel titolo, o niente momenti) lo sceglie Ivan.
+Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «poter essere garage band e pro tools allo stesso tempo». Quindi due scelte separate: **che cosa fai** (il momento) e **quanto vuoi vedere** (Semplice, Avanzata, Pro). Il progetto è sempre lo stesso. Disegni: `design/banco/diapason.html`, tavola «Tre momenti». Si passa dall'uno all'altro con **tre parole nel titolo**, scelte da Ivan il 22/12/2026.
 
 | Momento | Al centro | Materiale | Aspetto | Sotto | Semplice | Pro |
 |---|---|---|---|---|---|---|
@@ -247,6 +247,30 @@ Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «pot
 - **Caso**: probabilità sotto il 100% = nota tratteggiata col numero dentro; ripetizioni = tacche dentro la nota. «Suona» dice in quali giri (ogni giro, uno sì e uno no, solo il primo).
 
 Letto per questo blocco: FL Studio (Piano roll), Ableton Live 12 (Editing MIDI, MIDI Tools), Bitwig (eventi di nota, funzioni degli operatori; non il capitolo che li spiega uno per uno), Logic (Piano Roll), Studio One, oggi Fender Studio Pro (Note Editor).
+
+## Il ritmo, come si comporta
+
+- **La stessa griglia ovunque.** Semplice mostra 16 passi e cinque suoni accanto al batterista; Pro la apre a tutta altezza (`design/banco/diapason-suoni.js`). I passi sono note: si vedono e si toccano anche nel rullo.
+- **Il passo**: clic lo mette o lo toglie, trascinando se ne mettono in fila. L'altezza del pieno è la forza; più caselle unite = dura di più; tacche = ripetizioni; tratteggio col numero = probabilità.
+- **Le parole in alto** (Forza, Durata, Caso, Ripeti, Sposta, Tono) dicono che cosa cambia trascinando su e giù dentro un passo. La griglia non cambia mai forma.
+- **La riga** ha la sua lunghezza, da 1 a 64 passi: oltre la fine torna da capo in trasparenza. Ha anche la sua velocità e il suo giro. Una riga può muovere una manopola invece di suonare.
+- **Riempi**: ogni 2, 4, 8, o un numero di colpi sparsi in parti uguali. Mostra i passi tratteggiati prima di metterli.
+- **Il batterista** (Semplice e Avanzata): un quadrato, semplice-ricco e piano-forte. Spostare il pallino riscrive i suoi passi, mai i tuoi: quelli toccati da te portano un punto e restano. «Un'altra idea» cambia i suoi e si annulla.
+- Quello che Semplice non sa cambiare (ripetizioni, probabilità, righe di lunghezza diversa) resta e si vede col suo segno; un clic apre Pro su quel passo.
+
+Letto per questo blocco: Logic (Step Sequencer), FL Studio (Channel Rack, Graph Editor).
+
+## Il suono, come si comporta
+
+- **Semplice**: lo strumento da suonare, quattro manopole grandi, quattro varianti. **Pro**: Sorgente, Filtro, Volume, chi li muove, gli strati. Le quattro manopole di Semplice sono le prime quattro «Manopole grandi» di Pro: girarle muove i valori veri.
+- **Manopole grandi**: otto, ognuna ne muove quante si vuole, con la sua corsa. Le decide chi fa il suono.
+- **Chi li muove** (onda lenta, colpo, passi, dito, caso): si trascina la mossa su una manopola e l'arco colorato attorno dice fin dove la porta. Il colore è quello della mossa. Clic sull'arco cambia la quantità, portandolo fuori si stacca.
+- **Strati**: ogni strato è una striscia sopra la tastiera, larga quanto i tasti su cui suona; accanto, con che forza entra. I bordi si trascinano.
+- **Sintesi, Campione, Nodi** sono tre pagine dello stesso riquadro. Campione: inizio, fine, ripetizione, affetta sui tasti. Nodi: solo Pro.
+- **Varianti**: fotografie di tutte le manopole. Il dado ne propone una nuova e lascia ferme quelle bloccate.
+- Uno strumento di altri si apre nella sua finestra; nel riquadro restano le sue manopole grandi e gli effetti.
+
+Letto per questo blocco: Logic (Quick Sampler), Ableton Live (Racks, Macro), Bitwig (Modulatori).
 
 ## I nostri blocchi
 
