@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel da terminale partono (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -268,11 +268,47 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
+## 0.4 Programmi del Mac (22/12/2026)
+
+`./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB): il cuscinetto lo avvia al suo posto
+(`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
+da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
+cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
+
+- **Caricatore** (`dyld.rs`): i due modi di collegare (tabelle vecchie e «chained fixups»), librerie accanto al programma (`@rpath`,
+  `@loader_path`), variabili per thread, `dlopen`. Una pagina o si scrive o si esegue. Una funzione che manca non impedisce di partire:
+  ferma il programma quando la chiama, e dice il suo nome.
+- **Libreria di sistema:** testo, numeri, memoria, file, processi, thread, segnali, orologi, rete (`kqueue`), espressioni regolari,
+  `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
+- **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
+
+| Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
+|---|---|---|
+| ripgrep 16, fd, bat, hexyl (Rust) | funziona | funziona |
+| yq 4.55, esbuild 0.28 (Go) | funziona | funziona |
+| jq 1.8.2, tree, Lua, SQLite 3.55, xz (C) | funziona | funziona |
+| zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
+| programmi di prova nostri in C, Rust e Go (thread, panic, segnali; rete solo sul banco) | funziona | funziona |
+
+`file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
+che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
+
+**Non c'è ancora:** programmi in C++ (manca `libc++`), porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
+Apple, le finestre (AppKit), aprire `.app`, `.dmg` e `.pkg`, il file unico `.hmac`, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+**Non ci sarà:** codice generato al volo (Node, Electron, Safari: vietato da W^X), estensioni del kernel, app protette da DRM o legate all'App
+Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
+Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
+
+Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
+Prove: `cushion/tests/mac.rs` (`apps/mac/sistema.c`, e `apps/win/libc.c`, la stessa per Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
+scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`.
+
 ## 1. Proposta raccomandata
 
 Compatibilità **a strati, dal più realistico al meno**, sempre come **programmi utente** sopra la sandbox esistente
 (ring 3/EL0, ELF64, quote dal monolite: [app-sandbox.md](app-sandbox.md), [monolith-resources.md](monolith-resources.md)).
-Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente emulazione della CPU (decisione già presa).
+Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente emulazione della CPU (decisione già presa; sola eccezione, le app Apple Silicon: §0.4).
 
 | # | Strato | Cosa fa | Realismo |
 |---|---|---|---|
@@ -281,14 +317,14 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel (§0.4). Le finestre (AppKit) sono un lavoro grande, app per app |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 
-**Aggiornamento 09/12/2026:** lo strato 4 è la personalità "Linux leggera" del [cuscinetto del processo](process-cushion.md) (fase 1 fatta: `cushion/`). Per la compatibilità completa si aggiunge una VM con un kernel Linux vero dove la CPU ha la virtualizzazione (non è emulazione). Windows: VM con licenza dell'utente; Android: AOSP nella VM; macOS: nessuna strada lecita con HaikuOS come host.
+**Aggiornamento 09/12/2026:** lo strato 4 è la personalità "Linux leggera" del [cuscinetto del processo](process-cushion.md) (fase 1 fatta: `cushion/`). Per la compatibilità completa si aggiunge una VM con un kernel Linux vero dove la CPU ha la virtualizzazione (non è emulazione). Windows: VM con licenza dell'utente; Android: AOSP nella VM; macOS intero in una VM: nessuna strada lecita con HaikuOS come host (i singoli programmi: §0.4).
 
 Il `.dmg` non è un programma: va prima letto come immagine (zlib/lzfse + APFS/HFS+, già nel [piano file system](compatibility.md)).
-Anche con i file in mano, le app Mac usano framework Apple (AppKit, Metal) non ridistribuibili: **non si promette**.
+I framework di Apple (AppKit, Metal) non si possono ridistribuire: le app con le finestre girano solo per quello che ne riscriviamo noi.
 
 ## 2. Licenze: riuso di Wine, Darling, ecc.
 

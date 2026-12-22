@@ -7,8 +7,8 @@
 
 - **58 famiglie, 469 chip Intel HDA e 290 schede PCI**, dal 1981 a oggi, più USB, FireWire, telefoni e schede ARM. HaikuOS ne dice il nome all'avvio e in Informazioni; se manca il driver lo scrive nel registro.
 - **Il suono è molto più regolare delle GPU.** Tre standard coprono quasi tutto ciò che si compra: Intel HDA dentro i PC, USB Audio fuori, USB MIDI per gli strumenti. Un driver ciascuno, non uno per modello.
-- **Fatto:** Intel HDA, AC97, USB Audio 1 e 2, USB MIDI. Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
-- **Adesso:** virtio-sound, MacBook 2019, Nexus 7.
+- **Fatto:** Intel HDA, AC97, USB Audio 1 e 2, USB MIDI, Mac col T2 ([audio-t2.md](audio-t2.md)). Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
+- **Adesso:** virtio-sound, Nexus 7.
 - **La parte difficile è nei portatili nuovi:** dal 2020 i microfoni e a volte gli altoparlanti passano da un processore audio (Intel, AMD) col firmware firmato, o da amplificatori che vogliono la taratura di fabbrica.
 - **Decompilare non serve.** Ogni famiglia con un pubblico vero ha un driver aperto da cui prendere i fatti.
 
@@ -66,7 +66,7 @@ Passi: 1 adesso, 2 il resto dei PC comuni, 3 esterne particolari, da studio e AR
 |---|---|---|
 | Macchina virtuale | HDA, AC97, virtio-sound | Va (HDA e AC97). |
 | Desktop Intel i5 | Intel HDA, quasi di certo Realtek; HDMI della GTX 1060 | Il driver è pronto, da provare. HDMI arriva col driver NVIDIA. |
-| MacBook Pro 16" 2019 | dietro il chip T2 | Realistico: su Linux vanno cuffie, altoparlanti e microfono ([guida t2linux](https://wiki.t2linux.org/guides/audio-config/)), e il canale verso il T2 lo abbiamo già per la tastiera (`bce.rs`). Gli altoparlanti vogliono un filtro nostro per suonare bene. |
+| MacBook Pro 16" 2019 | dietro il chip T2 | Il driver è pronto, da provare: cuffie, altoparlanti col loro filtro, microfoni ([audio-t2.md](audio-t2.md)). |
 | Nexus 7 2013 | processore audio Qualcomm Q6, codec WCD9310 su SLIMbus | Difficile: Linux ufficiale non ha questo codec, e il firmware del Q6 è firmato e sta sul tablet. Intanto suona da una cuffia o DAC USB. |
 
 ## 6. Che cosa hanno in comune

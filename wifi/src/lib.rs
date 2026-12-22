@@ -16,3 +16,15 @@ pub mod mac;
 pub mod sae;
 pub mod traffic;
 pub mod wpa;
+
+/// Porta a termine `f` girando a vuoto: per le prove, dove i registri rispondono subito.
+pub fn attendi<F: core::future::Future>(f: F) -> F::Output {
+    let mut f = core::pin::pin!(f);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    loop {
+        if let core::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        core::hint::spin_loop();
+    }
+}

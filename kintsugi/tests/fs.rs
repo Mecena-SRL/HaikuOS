@@ -396,3 +396,106 @@ fn access_rules_inherit_and_persist() {
     assert_eq!(p.rights(fs, "/casa/b.txt", &guest), Err(Error::Denied));
     clean(&mut p);
 }
+
+#[test]
+fn names_that_ignore_case() {
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.create_fs("v", FsOpts { nocase: true, ..Default::default() }).unwrap();
+    p.mkdir_all(fs, "/Foto/Città").unwrap();
+    p.write_file(fs, "/Foto/Città/Mare.JPG", b"uno").unwrap();
+    // Si apre comunque lo si scriva, anche con l'accento staccato, e resta scritto com'era.
+    assert_eq!(p.read_file(fs, "/FOTO/citta\u{300}/mare.jpg").unwrap(), b"uno");
+    assert_eq!(p.create(fs, "/foto/CITTÀ/MARE.jpg"), Err(Error::Exists));
+    assert_eq!(p.mkdir(fs, "/foto"), Err(Error::Exists));
+    p.write_file(fs, "/foto/città/MARE.jpg", b"due").unwrap();
+    let names = |p: &mut Pool, fs, d: &str| p.readdir(fs, d).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+    assert_eq!(names(&mut p, fs, "/foto/città"), ["Mare.JPG"]);
+    // Cambiare solo le maiuscole è una rinomina vera.
+    p.rename(fs, "/foto/città/mare.jpg", "/foto/città/MARE.jpg").unwrap();
+    p.rename(fs, "/foto", "/FOTO").unwrap();
+    assert_eq!(names(&mut p, fs, "/foto/città"), ["MARE.jpg"]);
+    assert_eq!(names(&mut p, fs, "/"), ["FOTO"]);
+    assert_eq!(p.rename(fs, "/foto", "/Foto/città/x"), Err(Error::Loop));
+    clean(&mut p);
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(boxed(&d))], b"m").unwrap();
+    assert!(p.info(fs).unwrap().nocase);
+    assert_eq!(p.read_file(fs, "/foto/CITTÀ/mare.JPG").unwrap(), b"due");
+    p.unlink(fs, "/foto/città/Mare.jpg").unwrap();
+    assert!(names(&mut p, fs, "/foto/città").is_empty());
+    clean(&mut p);
+}
+
+#[test]
+fn a_volume_starts_and_stops_ignoring_case() {
+    use kintsugi::send::{receive, send};
+    let (d, d2) = (disk(64), disk(64));
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.create_fs("v", FsOpts::default()).unwrap();
+    p.mkdir_all(fs, "/Lavoro/Conti").unwrap();
+    for i in 0..500 {
+        p.write_file(fs, &format!("/Lavoro/Conti/File{i}"), &[i as u8]).unwrap();
+    }
+    p.write_file(fs, "/Lavoro/a", b"1").unwrap();
+    p.write_file(fs, "/Lavoro/A", b"2").unwrap();
+    p.mkdir(fs, "/Segreti").unwrap();
+    p.seal(fs, "/Segreti", b"pw", Some(argon2::Params { t: 1, m: 64, p: 1 })).unwrap();
+    p.write_file(fs, "/Segreti/Diario", b"caro").unwrap();
+    // Due nomi che si scontrerebbero: lo dice e non cambia niente.
+    let c = p.set_nocase(fs, true).unwrap().unwrap();
+    assert_eq!((c.dir.as_str(), c.a.to_lowercase(), c.b.to_lowercase()), ("/Lavoro", "a".into(), "a".into()));
+    assert!(!p.info(fs).unwrap().nocase);
+    assert_eq!(p.read_file(fs, "/Lavoro/A").unwrap(), b"2");
+    clean(&mut p);
+    let s1 = p.snapshot(fs, "prima").unwrap();
+    p.unlink(fs, "/Lavoro/A").unwrap();
+    // Una cassaforte chiusa non si può convertire.
+    p.lock(fs, "/Segreti").unwrap();
+    assert_eq!(p.set_nocase(fs, true), Err(Error::Locked));
+    p.unlock(fs, "/Segreti", b"pw").unwrap();
+    assert_eq!(p.set_nocase(fs, true).unwrap(), None);
+    clean(&mut p);
+    assert_eq!(p.read_file(fs, "/lavoro/CONTI/file77").unwrap(), [77]);
+    assert_eq!(p.read_file(fs, "/segreti/DIARIO").unwrap(), b"caro");
+    assert_eq!(p.create(fs, "/segreti/diario"), Err(Error::Exists));
+    p.rename(fs, "/segreti/diario", "/segreti/DIARIO").unwrap();
+    assert_eq!(p.readdir(fs, "/segreti").unwrap()[0].name, "DIARIO");
+    let s2 = p.snapshot(fs, "dopo").unwrap();
+    // Lo snapshot di prima distingue ancora, e un clone fa come il suo snapshot.
+    assert_eq!(p.read_file(s1, "/Lavoro/A").unwrap(), b"2");
+    assert_eq!(p.lookup(s1, "/lavoro"), Err(Error::NotFound));
+    let c = p.clone_snapshot(s2, "c").unwrap();
+    assert_eq!(p.read_file(c, "/LAVORO/A").unwrap(), b"1");
+    // Riapertura.
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(boxed(&d))], b"m").unwrap();
+    assert_eq!(p.read_file(fs, "/LAVORO/a").unwrap(), b"1");
+    assert_eq!(p.read_file(fs, "/segreti/diario"), Err(Error::Locked));
+    clean(&mut p);
+    // Invio: prima lo snapshot che distingue, poi la differenza che non distingue più.
+    p.unlock(s1, "/Segreti", b"pw").unwrap();
+    let (full, inc) = (send(&mut p, None, s1).unwrap(), send(&mut p, Some(s1), s2).unwrap());
+    let mut q = Pool::format(vec![boxed(&d2)], b"altro").unwrap();
+    receive(&mut q, "r", &full).unwrap();
+    let r = q.find("r").unwrap();
+    assert_eq!(q.lookup(r, "/lavoro"), Err(Error::NotFound));
+    receive(&mut q, "r", &inc).unwrap();
+    assert!(q.info(r).unwrap().nocase);
+    assert_eq!(q.read_file(r, "/lavoro/conti/FILE499").unwrap(), [499u32 as u8]);
+    clean(&mut q);
+    // Tornare indietro: con lo snapshot, o togliendo la scelta.
+    p.unlock(fs, "/segreti", b"pw").unwrap();
+    assert_eq!(p.set_nocase(fs, false).unwrap(), None);
+    assert_eq!(p.lookup(fs, "/lavoro"), Err(Error::NotFound));
+    assert_eq!(p.read_file(fs, "/Segreti/DIARIO").unwrap(), b"caro");
+    clean(&mut p);
+    p.rollback(fs, s2).unwrap();
+    assert_eq!(p.read_file(fs, "/lavoro/a").unwrap(), b"1");
+    clean(&mut p);
+    p.rollback(fs, s1).unwrap();
+    assert_eq!(p.read_file(fs, "/Lavoro/A").unwrap(), b"2");
+    clean(&mut p);
+}
