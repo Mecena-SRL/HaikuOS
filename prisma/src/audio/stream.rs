@@ -2,7 +2,7 @@
 //! profondità (`next_q31`). MP3, Vorbis e Opus un pacchetto alla volta, FLAC un fotogramma, WAV e
 //! AIFF direttamente dai byte del file.
 use super::{aiff, flac, mp3, opus, sniff, vorbis, wav, Format, Meta, Tags};
-use crate::container::{demux, Codec, Packet};
+use crate::container::{demux, ogg, Codec, Packet};
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, vec::Vec};
 
@@ -198,7 +198,8 @@ impl Opus {
         let dec = opus::OpusDecoder::new(&t.codec_private)?;
         let pk = d.packets.into_iter().filter(|p| p.track == t.id).collect();
         let tags = Tags { title: d.meta.title, artist: d.meta.artist, album: d.meta.album, genre: d.meta.genre, ..Tags::default() };
-        Ok(Opus { pk, head: t.codec_private, skip: dec.pre_skip as usize, dec, i: 0, frames: t.duration_ms * 48, tags })
+        let frames = ogg::info(b).map_or(0, |i| i.2 * 48);
+        Ok(Opus { pk, head: t.codec_private, skip: dec.pre_skip as usize, dec, i: 0, frames, tags })
     }
 
     pub fn meta(&self) -> Meta {
@@ -276,6 +277,16 @@ mod tests {
         assert_eq!(all(&mut Stream::open(&wav(3, 1, 64, &d)[..]).unwrap()), want);
         let d: Vec<u8> = v.iter().flat_map(|x| (*x as f32).to_le_bytes()).collect();
         assert_eq!(all(&mut Stream::open(&wav(3, 1, 32, &d)[..]).unwrap()), want);
+    }
+
+    /// Opus in Ogg: la durata dichiarata è quella che suona (al più una coda di un pacchetto).
+    #[test]
+    fn opus_dura_quanto_dice() {
+        let b = include_bytes!("../../tests/data/ct_opus.ogg");
+        let mut s = Stream::open(&b[..]).unwrap();
+        let (n, ch) = (s.frames as usize, s.channels as usize);
+        assert!(n.abs_diff(24_000) < 100, "{n}");
+        assert!((n..n + 960).contains(&(all(&mut s).len() / ch)));
     }
 
     #[test]

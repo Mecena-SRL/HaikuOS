@@ -133,6 +133,8 @@ impl Reader {
         if m.rate == 0 {
             return Err(Error::Corrupt);
         }
+        // Un file tronco può dichiarare metadati oltre la sua fine.
+        let start = start.min(b.len());
         Ok(Reader { m, block, start, p: start, from: 0 })
     }
 

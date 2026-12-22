@@ -130,7 +130,7 @@ pub fn componi(artista: &str, seme: u32, secs: u32) -> Song {
                     (0..8).filter(|e| quando >> e & 1 != 0).for_each(|e| c.nota(9, tasto as i32, t0 + e, 1, forza as u32));
                 }
                 if b == 3 && verso % 4 == 3 {
-                    [(4, 47), (5, 47), (6, 45), (7, 43)].map(|(e, k)| c.nota(9, k, t0 + e, 1, 78));
+                    [(4, 47), (5, 47), (6, 45), (7, 43)].into_iter().for_each(|(e, k)| c.nota(9, k, t0 + e, 1, 78));
                 }
             }
         }
@@ -152,7 +152,7 @@ pub fn componi(artista: &str, seme: u32, secs: u32) -> Song {
         }
     }
     // La fine: la tonica, tenuta.
-    [-14, -7, 0, 2, 4, 7].map(|x| c.nota(0, nota(x), versi * 32, 8, 60));
+    [-14, -7, 0, 2, 4, 7].into_iter().for_each(|x| c.nota(0, nota(x), versi * 32, 8, 60));
     let len = secs as u64 * HZ;
     c.ev.retain(|e| e.0 < len);
     c.ev.sort_by_key(|e| (e.0, e.1.b[0] >> 4 == 9));
