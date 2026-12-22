@@ -2,14 +2,14 @@
 //! dentro l'interrupt del timer, un millesimo alla volta, anche mentre la scrivania disegna o
 //! un'app calcola. Chi suona scrive in un tubo e non aspetta mai la scheda.
 //!
-//! Il motore si tocca solo sul core 0: dal ciclo principale con `with`, dall'interrupt con `tick`,
-//! che se trova occupato lascia il giro a `with`.
+//! Il motore si tocca dal ciclo principale con `with`, e dal giro: nell'interrupt del core 0 (`tick`, che se
+//! trova occupato lascia il giro a `with`), o su un core tutto suo quando qualcuno suona dal vivo (`hand`).
 
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 
 use haudio::ac97::{self, Ac97};
-use haudio::engine::{Ear, Engine, Source, To, UNITY};
+use haudio::engine::{Ear, Engine, Play, Source, To, UNITY};
 use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Mem};
 use haudio::hda::Hda;
@@ -32,6 +32,10 @@ static mut ENGINE: Option<Engine> = None;
 static mut CARDS: Vec<(pci::Dev, [u32; 3])> = Vec::new();
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MISSED: AtomicBool = AtomicBool::new(false);
+/// Quanti suonano o si ascoltano dal vivo, il core che per loro fa i giri (0: l'interrupt), e se ne sta facendo uno.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static HAND: AtomicUsize = AtomicUsize::new(0);
+static TURNING: AtomicBool = AtomicBool::new(false);
 /// Istante dell'ultimo giro (0 = fermo), e misure: giri, nanosecondi in tutto, il giro più lungo.
 static LAST: AtomicU64 = AtomicU64::new(0);
 static TURNS: AtomicU64 = AtomicU64::new(0);
@@ -205,9 +209,11 @@ pub fn names() -> Vec<String> {
 
 /// Il motore, dal ciclo principale. `None` se non ci sono schede.
 pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
-    BUSY.store(true, Relaxed);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    // SAFETY: core 0, e con `BUSY` acceso l'interrupt non lo tocca.
+    let was = BUSY.swap(true, SeqCst);
+    while TURNING.load(SeqCst) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: core 0, e con `BUSY` acceso i giri non lo toccano.
     let r = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() }.map(|e| {
         let r = f(e);
         if MISSED.swap(false, Relaxed) {
@@ -215,8 +221,7 @@ pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
         }
         r
     });
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    BUSY.store(false, Relaxed);
+    BUSY.store(was, SeqCst);
     r
 }
 
@@ -226,7 +231,7 @@ fn turn(e: &mut Engine) {
     }
     let t0 = timer::now_ns();
     let last = LAST.swap(t0, Relaxed);
-    let dt = if last == 0 { 1000 } else { (t0 - last) / 1000 };
+    let dt = if last == 0 { 1000 } else { t0.saturating_sub(last) / 1000 };
     e.tick(dt);
     let ns = timer::now_ns() - t0;
     TURNS.fetch_add(1, Relaxed);
@@ -237,12 +242,14 @@ fn turn(e: &mut Engine) {
 
 /// Dall'interrupt del timer sul core 0, ogni millesimo.
 pub fn tick() {
-    if BUSY.load(Relaxed) {
-        return MISSED.store(true, Relaxed);
-    }
-    // SAFETY: interrupt sul core 0, e `BUSY` dice che il ciclo principale non lo sta usando.
-    if let Some(e) = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() } {
-        turn(e);
+    if HAND.load(Acquire) == 0 {
+        if BUSY.load(Relaxed) {
+            return MISSED.store(true, Relaxed);
+        }
+        // SAFETY: interrupt sul core 0, `BUSY` dice che il ciclo principale non lo sta usando, e nessun core fa i giri.
+        if let Some(e) = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() } {
+            turn(e);
+        }
     }
     for (c, p) in COOKS.iter().enumerate() {
         // SAFETY: il tubo resta in vita finché è scritto qui, e lo toglie il ciclo principale di questo core.
@@ -252,6 +259,60 @@ pub fn tick() {
     }
 }
 
+/// Giri per millesimo quando qualcuno suona dal vivo.
+const QUICK: u32 = 4;
+
+/// Il lavoro di un core finché qualcuno suona dal vivo: solo giri, più fitti, senza chi disegna in mezzo.
+fn hand(_: usize) -> usize {
+    smp::slice_timer(QUICK);
+    while LIVE.load(Acquire) > 0 {
+        TURNING.store(true, SeqCst);
+        if !BUSY.load(SeqCst) {
+            // SAFETY: `with` aspetta che `TURNING` si spenga, e l'interrupt del core 0 vede `HAND`.
+            if let Some(e) = unsafe { (*core::ptr::addr_of_mut!(ENGINE)).as_mut() } {
+                turn(e);
+            }
+        }
+        TURNING.store(false, SeqCst);
+        // SAFETY: come in `cook`; sveglia il timer di questo core.
+        unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+    }
+    smp::slice_timer(0);
+    0
+}
+
+/// Dà i giri a un core se qualcuno suona dal vivo, e se li riprende quando ha finito. Con meno di tre core restano
+/// all'interrupt: l'altro serve al brano.
+fn hands() {
+    let (live, c) = (LIVE.load(Relaxed) > 0, HAND.load(Relaxed));
+    if live && c == 0 && smp::online(2) {
+        let Some(c) = borrow() else { return };
+        HAND.store(c, Release);
+        if POOL.submit(c, hand, 0) {
+            smp::wake_one(c as u32);
+        } else {
+            // Ci gira ancora un'app: si riprova fra poco.
+            HAND.store(0, Release);
+            crate::cpumk::lend(c, false);
+        }
+    } else if !live && c != 0 {
+        smp::wake_one(c as u32);
+        while POOL.take(c).is_none() {
+            core::hint::spin_loop();
+        }
+        HAND.store(0, Release);
+        crate::cpumk::lend(c, false);
+    }
+}
+
+/// Toglie alle app il core meno occupato, fra quelli che non suonano già.
+fn borrow() -> Option<usize> {
+    let free = |c: &usize| smp::online(*c) && HAND.load(Relaxed) != *c && COOKS[*c].load(Relaxed).is_null();
+    let c = (1..idt::CPUS).rev().filter(free).min_by_key(|&c| POOL.busy(c))?;
+    crate::cpumk::lend(c, true);
+    Some(c)
+}
+
 /// Dal ciclo della scrivania: suoni finiti, porte a riposo, prese collegate o tolte.
 pub fn poll() {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -259,6 +320,7 @@ pub fn poll() {
     if now >= NEXT.load(Relaxed) {
         NEXT.store(now + 50_000, Relaxed);
         with(|e| e.rest());
+        hands();
         crate::synth::poll();
         if crate::usbhid::sounds() && cfg!(feature = "audio-test") {
             selftest();
@@ -271,6 +333,9 @@ pub fn poll() {
 pub fn sleep() {
     crate::synth::settle();
     (0..idt::CPUS).for_each(halt); // ripartono da `Voce::ms`
+    let live = LIVE.swap(0, Release);
+    hands(); // riparte da `poll`
+    LIVE.store(live, Release);
     with(|e| e.sleep());
     BUSY.store(true, Relaxed);
 }
@@ -304,7 +369,7 @@ impl Out {
     pub fn new() -> Option<Out> {
         let pipe = Pipe::new(RATE as usize * 4);
         let src = Source::Pipe(pipe.clone());
-        let id = with(|e| e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S16), src, false).ok())??;
+        let id = with(|e| e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S16), src).ok())??;
         Some(Out { id, pipe, pcm: Vec::new(), last: timer::now_us(), pause: 40_000 })
     }
 
@@ -398,12 +463,59 @@ fn halt(c: usize) {
 }
 
 /// Un brano aperto (`haiku_desk::suono`): i campioni in un tubo da un secondo, una `Fonte` calcolata da un altro
-/// core, o le note suonate nel giro.
+/// core, o le note suonate nel giro. O chi suona dal vivo, nel giro anche lui.
 pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
     match c {
         Cosa::Campioni(hz, ch) => Some(Box::new(tape(hz, ch, None)?)),
         Cosa::Fonte(hz, ch, f) => Some(Box::new(tape(hz, ch, Some(f))?)),
         Cosa::Note(s) => crate::synth::open(s),
+        Cosa::Viva(hz, by, ear) => {
+            let cfg = Config::new(hz, 2, Fmt::S32);
+            let id = with(|e| {
+                let id = if ear { e.monitor(SYSTEM, To::In, To::Out, cfg, by) } else { e.attach(SYSTEM, To::Out, cfg, Source::Live(by)) }.ok()?;
+                if !ear {
+                    e.listen(SYSTEM, None, Ear::Live(id)).ok();
+                }
+                Some(id)
+            })??;
+            LIVE.fetch_add(1, Release);
+            hands();
+            Some(Box::new(Live(id)))
+        }
+    }
+}
+
+/// Chi suona o si ascolta dal vivo.
+struct Live(u32);
+
+impl Voce for Live {
+    fn posto(&self) -> usize {
+        0
+    }
+    fn scrivi(&mut self, _: &[i32]) {}
+    fn ms(&mut self) -> u32 {
+        0
+    }
+    fn vai(&mut self, _: u32) {}
+    fn suona(&mut self, si: bool) {
+        with(|e| e.hold(self.0, !si));
+    }
+    fn vuota(&self) -> bool {
+        false
+    }
+    fn nota(&mut self, m: Msg) {
+        with(|e| e.note(self.0, m));
+    }
+    fn ritardo(&mut self) -> Option<u32> {
+        with(|e| Some(e.status(self.0)?.delay_us).filter(|_| !e.howls(self.0))).flatten()
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        with(|e| e.detach(self.0));
+        LIVE.fetch_sub(1, Release);
+        hands();
     }
 }
 
@@ -413,7 +525,7 @@ fn tape(hz: u32, ch: u8, src: Option<Box<dyn Fonte>>) -> Option<Tape> {
     let ahead = if src.is_none() { hz } else if smp::online(1) { hz / 24 } else { hz / 6 };
     let pipe = Pipe::new((ahead as usize * cfg.frame()).min(1 << 19));
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, cfg, Source::Pipe(pipe.clone()), false).ok()?;
+        let id = e.attach(SYSTEM, To::Out, cfg, Source::Pipe(pipe.clone())).ok()?;
         e.calm(id);
         Some(id)
     })??;
@@ -447,11 +559,8 @@ impl Tape {
             return;
         }
         let Some(oven) = &mut self.oven else { return };
-        let free = || (1..idt::CPUS).rev().filter(|&c| smp::online(c) && COOKS[c].load(Relaxed).is_null()).min_by_key(|&c| POOL.busy(c));
-        if let Some(c) = self.lent.or_else(free) {
-            if self.lent.replace(c).is_none() {
-                crate::cpumk::lend(c, true);
-            }
+        self.lent = self.lent.or_else(borrow);
+        if let Some(c) = self.lent {
             COOKS[c].store(Arc::as_ptr(&self.pipe).cast_mut(), Release);
             if POOL.submit(c, cook, &mut **oven as *mut Oven as usize) {
                 return smp::wake_one(c as u32);
@@ -530,7 +639,7 @@ fn conform(c: &mut dyn Card) {
 /// Nota di prova fatta dentro il giro: 1 kHz a un quarto del massimo, dall'onda esatta di 48 campioni.
 struct Note(usize);
 
-impl haudio::engine::Play for Note {
+impl Play for Note {
     fn play(&mut self, out: &mut [i32], ch: usize) -> bool {
         // Seno di k·7,5° per il primo quarto d'onda, Q15.
         const Q: [i32; 13] = [0, 4277, 8481, 12540, 16384, 19948, 23170, 25997, 28378, 30274, 31651, 32488, 32768];
@@ -555,7 +664,7 @@ pub fn selftest() {
             .map(|(d, name, input)| {
                 let ear = Pipe::new(64 << 10);
                 let src = if input { Source::Pipe(ear.clone()) } else { Source::Live(Box::new(Note(0))) };
-                (d, name, input, e.attach(SYSTEM, To::Port(d), c, src, false), ear)
+                (d, name, input, e.attach(SYSTEM, To::Port(d), c, src), ear)
             })
             .collect::<Vec<_>>()
     });
@@ -608,7 +717,7 @@ pub fn cook_selftest() {
     struct Nota(usize);
     impl Fonte for Nota {
         fn riempi(&mut self, q31: &mut [i32]) {
-            haudio::engine::Play::play(&mut Note(self.0), q31, 2);
+            Note(self.0).play(q31, 2);
             self.0 += q31.len() / 2;
         }
     }
@@ -625,4 +734,34 @@ pub fn cook_selftest() {
     let ok = free && ms > 1_700 && s.is_some_and(|s| s.starved == 0);
     let tag = if ok { "[ok]" } else { "[ERRORE]" };
     kprintln!(&format!("{tag} audio calcolato da un altro core ({core:?}): {ms} ms sentiti in 2 s col ciclo principale fermo, {s:?}"));
+}
+
+/// Dal vivo: i giri passano a un core solo loro, e tornano all'interrupt. Una nota, e ciò che entra, per due secondi.
+#[cfg(feature = "audio-test")]
+pub fn live_selftest() {
+    for ear in [false, true] {
+        let by: Box<dyn Play> = if ear { Box::new(haudio::engine::Thru) } else { Box::new(Note(0)) };
+        let Some(mut v) = open(Cosa::Viva(RATE, by, ear)) else { continue };
+        v.suona(true);
+        let wait = |us| {
+            let t = timer::now_us();
+            while timer::now_us() < t + us {
+                poll();
+                core::hint::spin_loop();
+            }
+        };
+        wait(6_000_000);
+        [&TURNS, &SPENT, &WORST, &PAUSE].iter().for_each(|x| x.store(0, Relaxed));
+        let xruns = || with(|e| e.ports().map(|p| p.0).collect::<Vec<_>>().into_iter().filter_map(|d| e.health(d)).map(|h| (h.lead, h.xruns)).collect::<Vec<_>>());
+        let was = xruns();
+        wait(2_000_000);
+        // Dal microfono agli altoparlanti dello stesso computer si tace, e il ritardo non c'è.
+        let howl = ear && with(|e| e.default_port(false).is_some_and(|d| e.ports().any(|p| p.0 == d && p.2.kind == haudio::hal::Kind::Speaker))) == Some(true);
+        let (core, n, late) = (HAND.load(Relaxed), TURNS.load(Relaxed), v.ritardo());
+        kprintln!(&format!("[audio] dal vivo: {n} giri in 2 s, in media {} ns, il più lungo {} ns, pausa più lunga {} us, anticipo e vuoti {was:?} {:?}", SPENT.load(Relaxed) / n.max(1), WORST.load(Relaxed), PAUSE.load(Relaxed), xruns()));
+        drop(v);
+        let ok = late.is_none() == howl && HAND.load(Relaxed) == 0 && (core == 0 || n > 5_000 && !POOL.busy(core));
+        let tag = if ok { "[ok]" } else { "[ERRORE]" };
+        kprintln!(&format!("{tag} audio dal vivo {}: {late:?} us, giri sul core {core}", if ear { "da un ingresso all'uscita" } else { "dalla nota all'uscita" }));
+    }
 }

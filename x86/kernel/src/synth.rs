@@ -70,7 +70,7 @@ impl State {
         match self.house {
             None if keys => {
                 self.house = with(|e| {
-                    let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(Box::new(Synth::new())), false).ok()?;
+                    let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(Box::new(Synth::new()))).ok()?;
                     e.house(Some(id));
                     e.note(id, Msg::new(&[0xC0, 0]));
                     Some(id)
@@ -196,7 +196,7 @@ pub fn open(song: Song) -> Option<Box<dyn Voce>> {
     }
     p.run(want.is_empty());
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p), false).ok()?;
+        let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p)).ok()?;
         e.hold(id, true);
         e.calm(id);
         Some(id)

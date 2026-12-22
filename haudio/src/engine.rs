@@ -1,4 +1,5 @@
-//! Il motore: tiene le porte aperte, i suoni attaccati e fa un giro ogni millisecondo (`tick`).
+//! Il motore: tiene le porte aperte, i suoni attaccati e fa un giro ogni millisecondo (`tick`), o più spesso
+//! se qualcuno suona dal vivo.
 //!
 //! Il giro legge dove è arrivata ogni scheda e la rifornisce fino a un anticipo che si regola da
 //! solo: poco più del salto più lungo visto di recente. Se la macchina balbetta l'anticipo si
@@ -8,7 +9,7 @@ use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, v
 use core::any::Any;
 
 use crate::fmt::{Dither, Fmt};
-use crate::hal::{Card, Config, Error, Port};
+use crate::hal::{Card, Config, Error, Kind, Port};
 use crate::midi::{Heard, Msg};
 use crate::pipe::Pipe;
 use crate::rate::Rate;
@@ -26,13 +27,23 @@ pub struct Dev {
     pub port: u8,
 }
 
-/// Chi suona dentro il giro stesso (sintetizzatori): la latenza più bassa che c'è.
+/// Chi suona dentro il giro stesso (sintetizzatori, effetti su chi canta): la latenza più bassa che c'è.
 pub trait Play: Send + Any {
-    /// Riempie `out` (campioni Q31 intrecciati). Falso: ha finito, si può togliere.
+    /// Riempie `out` (campioni Q31 intrecciati), che con un ingresso (`monitor`) arriva già pieno di ciò
+    /// che entra. Falso: ha finito, si può togliere.
     fn play(&mut self, out: &mut [i32], ch: usize) -> bool;
 
     /// Un messaggio MIDI per lui, prima del pezzo di suono che lo segue.
     fn midi(&mut self, _m: Msg) {}
+}
+
+/// Ciò che entra esce com'è.
+pub struct Thru;
+
+impl Play for Thru {
+    fn play(&mut self, _: &mut [i32], _: usize) -> bool {
+        true
+    }
 }
 
 /// Chi riceve i messaggi MIDI: un'app, dal suo tubo (`Heard::take`), o uno strumento che suona già nel
@@ -115,13 +126,110 @@ struct Stream {
     held: bool,
     /// Nessuno lo suona dal vivo: vedi `calm`.
     calm: bool,
-    /// Tubo riempito da un altro orologio (una registrazione, la rete): media del livello (Q8),
-    /// livello voluto in fotogrammi, correzione accumulata.
-    servo: Option<(i64, i64, i64)>,
+    tap: Option<Tap>,
     frames: u64,
     starved: u64,
     fed: bool,
     done: bool,
+}
+
+/// Ciò che entra da una porta e passa da un suono del giro (`monitor`), letto appena arriva. Se manca
+/// qualcosa si torna indietro di quel poco, se avanza si salta avanti, sempre sfumando da un punto
+/// all'altro: nessun vuoto, nessun filtro da aspettare, e va bene anche fra due orologi diversi.
+struct Tap {
+    /// Il suono dell'ingresso, che riempie il tubo.
+    from: u32,
+    pipe: Arc<Pipe>,
+    /// Fotogrammi già sentiti rimasti nel tubo per poter tornare indietro, e quanti al massimo (10 ms).
+    kept: usize,
+    keep: usize,
+    /// Scorta da non intaccare, e quella rimasta più bassa in questo quarto di secondo e in quello prima,
+    /// contando gli spostamenti fatti da allora.
+    spare: isize,
+    low: isize,
+    was: isize,
+    /// La scorta cala di colpo così tanto, ogni tanto: un pacchetto che arriva un giro dopo (Q8, cala di metà
+    /// in tre quarti di minuto).
+    jolt: isize,
+    /// Quanto avanza (o manca), da recuperare un fotogramma ogni millesimo.
+    extra: isize,
+    /// Fotogrammi di questo quarto di secondo, e quando si è recuperato l'ultima volta.
+    seen: usize,
+    moved: usize,
+    /// L'ultimo fotogramma sentito.
+    last: [i32; CH],
+    /// Un microfono verso gli altoparlanti dello stesso computer: tace, o fischierebbe.
+    howl: bool,
+}
+
+impl Tap {
+    fn new(from: u32, pipe: Arc<Pipe>, rate: u32) -> Tap {
+        Tap { from, pipe, kept: 0, keep: rate as usize / 100, spare: rate as isize / 6000, low: isize::MAX / 2, was: isize::MIN >> 16, jolt: 0, extra: 0, seen: 0, moved: 0, last: [0; CH], howl: false }
+    }
+
+    /// Di quanto spostarsi, avanti o indietro, se ne servono `n` e ce ne sono `have` nuovi.
+    fn hop(&mut self, have: isize, n: isize) -> isize {
+        let left = have - n - self.spare;
+        let hop = if left < 0 {
+            left
+        } else if self.extra > self.keep as isize / 2 {
+            self.extra.min(left)
+        } else if self.seen >= self.moved + self.keep / 10 {
+            self.moved = self.seen;
+            self.extra.signum().min(left)
+        } else {
+            0
+        };
+        hop.max(-(self.kept as isize))
+    }
+
+    fn read(&mut self, raw: &mut [u8], out: &mut [i32], ch: usize) {
+        let (n, f) = (out.len() / ch, 4 * ch);
+        let have = (self.pipe.len() / f) as isize - self.kept as isize;
+        let hop = self.hop(have, n as isize);
+        let left = have - hop - n as isize;
+        // Ciò che si sarebbe sentito senza spostarsi; dove non c'è, si tiene l'ultimo.
+        let old = if left >= 0 { n.min(have.max(0) as usize) } else { 0 };
+        self.pipe.peek(self.kept * f, &mut raw[..old * f]);
+        Fmt::S32.read(&raw[..old * f], &mut out[..old * ch]);
+        if old > 0 {
+            self.last[..ch].copy_from_slice(&out[(old - 1) * ch..][..ch]);
+        }
+        out[old * ch..].chunks_exact_mut(ch).for_each(|o| o.copy_from_slice(&self.last[..ch]));
+        let from = (self.kept as isize + hop) as usize;
+        if hop != 0 || old < n {
+            let new = &mut raw[..n * f];
+            new.fill(0);
+            if left >= 0 {
+                self.pipe.peek(from * f, new);
+            }
+            for (i, (o, b)) in out.iter_mut().zip(new.chunks_exact(4)).enumerate() {
+                let (v, t) = (i32::from_le_bytes([b[0], b[1], b[2], b[3]]), (i / ch + 1) as i64);
+                *o = ((*o as i64 * (n as i64 - t) + v as i64 * t) / n as i64) as i32;
+            }
+        }
+        self.last[..ch].copy_from_slice(&out[(n - 1) * ch..]);
+        if left < 0 {
+            return;
+        }
+        self.kept = (from + n).min(self.keep);
+        self.pipe.skip((from + n - self.kept) * f);
+        (self.extra, self.was, self.low) = (self.extra - hop.max(self.extra.min(0)), self.was - hop, (self.low - hop).min(left));
+        self.seen += n;
+        if self.seen >= 25 * self.keep {
+            self.jolt = (self.was - self.low << 8).max(self.jolt - (self.jolt >> 8));
+            self.extra = self.low - self.spare - (self.jolt >> 8);
+            if self.extra.abs() <= self.spare {
+                self.extra = 0;
+            }
+            (self.was, self.low, self.seen, self.moved) = (self.low, isize::MAX / 2, 0, 0);
+        }
+    }
+
+    /// Fotogrammi che aspettano nel tubo.
+    fn wait(&self, frame: usize) -> usize {
+        (self.pipe.len() / frame).saturating_sub(self.kept)
+    }
 }
 
 struct Line {
@@ -372,9 +480,9 @@ impl Engine {
         self.quotas.push((app, q));
     }
 
-    /// Attacca un suono (o, su un ingresso, una registrazione) di `app` alla porta `to`. `live`: il
-    /// tubo lo riempie un altro orologio, e il motore gli va dietro. Ritorna il numero del suono.
-    pub fn attach(&mut self, app: u16, to: To, cfg: Config, src: Source, live: bool) -> Result<u32, Error> {
+    /// Attacca un suono (o, su un ingresso, una registrazione) di `app` alla porta `to`. Ritorna il
+    /// numero del suono.
+    pub fn attach(&mut self, app: u16, to: To, cfg: Config, src: Source) -> Result<u32, Error> {
         let dev = match to {
             To::Port(d) => d,
             _ => self.default_port(to == To::In).ok_or(Error::Unsupported)?,
@@ -387,15 +495,14 @@ impl Engine {
         if cfg.ch == 0 || cfg.ch as usize > CH || (input && matches!(src, Source::Live(_))) {
             return Err(Error::Unsupported);
         }
-        let seat = self.seat(dev, cfg, live)?;
+        let seat = self.seat(dev, cfg)?;
         self.next += 1;
-        let servo = live.then_some((0, 0, 0));
-        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, calm: false, servo, frames: 0, starved: 0, fed: false, done: false });
+        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, calm: false, tap: None, frames: 0, starved: 0, fed: false, done: false });
         Ok(self.next)
     }
 
     /// Apre la porta, se serve, e prepara il passaggio da `cfg` a come lavora la scheda.
-    fn seat(&mut self, dev: Dev, cfg: Config, live: bool) -> Result<Seat, Error> {
+    fn seat(&mut self, dev: Dev, cfg: Config) -> Result<Seat, Error> {
         let port = *self.port(dev).ok_or(Error::Unsupported)?;
         // Nessun altro suono: la scheda va alla frequenza di questo, e non serve ricampionare.
         let want = self.slots[dev.card as usize].card.fit(dev.port as usize, cfg).ok_or(Error::Unsupported)?;
@@ -405,9 +512,9 @@ impl Engine {
         }
         let line = self.line(dev).ok_or(Error::Lost)?.cfg;
         let (from, to) = if port.input { (line, cfg) } else { (cfg, line) };
-        let rate = Rate::new(from.ch as usize, from.rate, to.rate, live).ok_or(Error::Unsupported)?;
-        // Un blocco d'uscita ne chiede al massimo questi in ingresso (con le correzioni dell'orologio).
-        let most = if port.input { 1 } else { rate.need(BLOCK) + 2 };
+        let rate = Rate::new(from.ch as usize, from.rate, to.rate).ok_or(Error::Unsupported)?;
+        // Un blocco d'uscita ne chiede al massimo questi in ingresso.
+        let most = if port.input { 1 } else { rate.need(BLOCK) + 1 };
         Ok(Seat {
             dev,
             rate,
@@ -443,6 +550,9 @@ impl Engine {
         self.ears.retain(|e| e.id != id);
         if let Some(s) = self.stream(id) {
             (s.vol.to, s.done) = (0, true);
+            if let Some(from) = s.tap.as_ref().map(|t| t.from) {
+                self.detach(from);
+            }
         }
     }
 
@@ -499,21 +609,39 @@ impl Engine {
         }
     }
 
-    /// Ascolto diretto: ciò che entra da `from` esce da `to`, anche se sono schede diverse.
-    pub fn monitor(&mut self, app: u16, from: Dev, to: Dev) -> Result<[u32; 2], Error> {
-        self.port(from).ok_or(Error::Unsupported)?;
-        let fit = |s: &Slot| s.card.fit(from.port as usize, Config::new(48_000, 2, Fmt::S32));
-        let c = self.line(from).map(|l| l.cfg).or_else(|| fit(&self.slots[from.card as usize])).ok_or(Error::Unsupported)?;
-        let c = Config { fmt: Fmt::S32, ..c };
-        let pipe = Pipe::new(c.rate as usize / 20 * c.frame());
-        let out = self.attach(app, To::Port(to), c, Source::Pipe(pipe.clone()), true)?;
-        match self.attach(app, To::Port(from), c, Source::Pipe(pipe), false) {
-            Ok(i) => Ok([i, out]),
-            Err(e) => {
-                self.detach(out);
-                Err(e)
+    /// Ascolto diretto: ciò che entra da `from` passa da `by` ed esce da `to` nello stesso giro, anche se sono
+    /// schede diverse. Si toglie con `detach`. `cfg`: frequenza e canali di `by`.
+    pub fn monitor(&mut self, app: u16, from: To, to: To, cfg: Config, by: Box<dyn Play>) -> Result<u32, Error> {
+        let cfg = Config { fmt: Fmt::S32, ..cfg };
+        let pipe = Pipe::new(cfg.rate as usize / 20 * cfg.frame());
+        let from = self.attach(app, from, cfg, Source::Pipe(pipe.clone()))?;
+        match self.attach(app, to, cfg, Source::Live(by)) {
+            Ok(id) if !self.stream(id).is_some_and(|s| s.input) => {
+                self.stream(id).unwrap().tap = Some(Tap::new(from, pipe, cfg.rate));
+                self.guard();
+                Ok(id)
+            }
+            r => {
+                self.detach(from);
+                r
             }
         }
+    }
+
+    /// Da richiamare quando un suono cambia porta.
+    fn guard(&mut self) {
+        let kind = |e: &Engine, id| e.streams.iter().find(|s| s.id == id).and_then(|s| e.port(s.seat.dev)).map(|p| p.kind);
+        for i in 0..self.streams.len() {
+            let s = &self.streams[i];
+            let Some(from) = s.tap.as_ref().map(|t| t.from) else { continue };
+            let howl = matches!((kind(self, from), kind(self, s.id)), (Some(Kind::Mic | Kind::Usb), Some(Kind::Speaker)));
+            self.streams[i].tap.as_mut().unwrap().howl = howl;
+        }
+    }
+
+    /// Ascolto diretto messo a tacere: il microfono sentirebbe gli altoparlanti. Con le cuffie si riaccende da sé.
+    pub fn howls(&self, id: u32) -> bool {
+        self.streams.iter().any(|s| s.id == id && s.tap.as_ref().is_some_and(|t| t.howl))
     }
 
     /// Fotogrammi presi finora a un suono (`Status::frames`, anche a porta chiusa).
@@ -521,11 +649,13 @@ impl Engine {
         self.streams.iter().find(|s| s.id == id).map_or(0, |s| s.frames)
     }
 
+    /// Con un ingresso (`monitor`) il ritardo è tutto, da ciò che entra a ciò che esce.
     pub fn status(&self, id: u32) -> Option<Status> {
         let s = self.streams.iter().find(|s| s.id == id)?;
         let l = self.slots.get(s.seat.dev.card as usize)?.lines.get(s.seat.dev.port as usize)?.as_ref()?;
         let filter = s.seat.rate.delay() as u64 * 1_000_000 / s.cfg.rate as u64;
-        Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + filter as u32, starved: s.starved })
+        let wait = s.tap.as_ref().map_or(0, |t| (t.wait(s.cfg.frame()) as u64 * 1_000_000 / s.cfg.rate as u64) as u32 + self.status(t.from).map_or(0, |i| i.delay_us));
+        Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + filter as u32 + wait, starved: s.starved })
     }
 
     pub fn health(&self, d: Dev) -> Option<Health> {
@@ -585,26 +715,25 @@ impl Engine {
                 tell(ears, *house, streams, Heard { at_us: *clock, from: Dev { card: c as u8, port }, msg });
             }
         }
-        for (c, Slot { card, lines, .. }) in slots.iter_mut().enumerate() {
-            for (p, l) in lines.iter_mut().enumerate() {
-                let Some(l) = l else { continue };
-                let port = card.ports()[p];
-                let Ok(pos) = card.pos(p) else { continue };
-                l.clock(pos, dt_us);
-                let dev = Dev { card: c as u8, port: p as u8 };
-                let (mut mine, mut live) = (false, false);
-                for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
-                    (mine, live) = (true, live || !s.calm);
-                    s.follow(dt_us);
+        // Poi gli ingressi, e per ultime le uscite: ciò che è entrato esce in questo stesso giro.
+        for input in [true, false] {
+            for (c, Slot { card, lines, .. }) in slots.iter_mut().enumerate() {
+                for (p, l) in lines.iter_mut().enumerate() {
+                    let port = card.ports()[p];
+                    let Some(l) = l.as_mut().filter(|_| port.input == input) else { continue };
+                    let Ok(pos) = card.pos(p) else { continue };
+                    l.clock(pos, dt_us);
+                    let dev = Dev { card: c as u8, port: p as u8 };
+                    let mut mine = streams.iter().filter(|s| s.seat.dev == dev && !s.still()).peekable();
+                    l.idle_us = if mine.peek().is_some() { 0 } else { l.idle_us + dt_us };
+                    l.calm = l.idle_us == 0 && mine.all(|s| s.calm);
+                    if input {
+                        l.capture(card.ring(p), streams, dev, tmp);
+                    } else {
+                        l.fill(card.ring(p), l.lead(&port), streams, dev, acc, tmp);
+                    }
+                    card.commit(p, l.at);
                 }
-                l.calm = mine && !live;
-                l.idle_us = if mine { 0 } else { l.idle_us + dt_us };
-                if port.input {
-                    l.capture(card.ring(p), streams, dev, tmp);
-                } else {
-                    l.fill(card.ring(p), l.lead(&port), streams, dev, acc, tmp);
-                }
-                card.commit(p, l.at);
             }
         }
     }
@@ -651,14 +780,15 @@ impl Engine {
     fn settle(&mut self) {
         for i in 0..self.streams.len() {
             let s = &self.streams[i];
-            let (cfg, live) = (s.cfg, s.servo.is_some());
+            let cfg = s.cfg;
             let own = if let To::Port(d) = s.to { Some(d).filter(|d| self.port(*d).is_some()) } else { None };
             let (input, done, now) = (s.input, s.done, s.seat.dev);
             let Some(d) = own.or_else(|| self.default_port(input)).filter(|d| !done && (*d != now || self.line(*d).is_none())) else { continue };
-            if let Ok(seat) = self.seat(d, cfg, live) {
+            if let Ok(seat) = self.seat(d, cfg) {
                 self.streams[i].seat = seat;
             }
         }
+        self.guard();
     }
 }
 
@@ -791,20 +921,21 @@ impl Stream {
         match &mut self.src {
             Source::Pipe(p) => {
                 let frame = self.cfg.frame();
-                // Chi segue un altro orologio aspetta di avere una scorta prima di partire.
-                let ready = p.len() / frame;
-                let ready = if self.servo.is_some_and(|s| !self.fed && (ready as i64) < s.1) { 0 } else { ready };
-                let got = ready.min(need);
+                let got = (p.len() / frame).min(need);
                 p.read(&mut self.seat.raw[..got * frame]);
                 self.cfg.fmt.read(&self.seat.raw[..got * frame], input);
                 input[got * sc..].fill(0);
                 self.frames += got as u64;
                 self.fed |= got > 0;
                 self.starved += (self.fed as usize * (need - got)) as u64;
-                // Rimasto a secco: chi segue rifà la scorta.
-                self.fed &= !(self.servo.is_some() && got < need);
             }
             Source::Live(g) => {
+                if let Some(t) = &mut self.tap {
+                    t.read(&mut self.seat.raw, input, sc);
+                    if t.howl {
+                        input.fill(0);
+                    }
+                }
                 if !g.play(input, sc) {
                     (self.vol.to, self.done) = (0, true);
                 }
@@ -846,23 +977,5 @@ impl Stream {
                 *starved += 1;
             }
         });
-    }
-
-    /// Insegue l'orologio di chi riempie il tubo: tiene costante la scorta.
-    fn follow(&mut self, dt_us: u64) {
-        let (Some((avg, want, sum)), Source::Pipe(p), true) = (&mut self.servo, &self.src, dt_us > 0) else { return };
-        let level = (p.len() / self.cfg.frame()) as i64;
-        // Scorta: 4 ms, contro i salti di tutte e due le schede.
-        *want = self.cfg.rate as i64 / 250;
-        if !self.fed {
-            (*avg, *sum) = (*want << 8, 0);
-            return;
-        }
-        let dt = dt_us as i64;
-        *avg += ((level << 8) - *avg) * dt / 200_000;
-        let err = *avg - (*want << 8);
-        *sum = (*sum + err * dt / 1000).clamp(-(2000 << 14), 2000 << 14);
-        // 8 ppm ogni fotogramma di troppo subito, il resto col tempo.
-        self.seat.rate.trim(((err >> 5) + (*sum >> 14)).clamp(-3000, 3000) as i32);
     }
 }

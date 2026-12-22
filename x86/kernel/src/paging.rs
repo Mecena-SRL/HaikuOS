@@ -13,8 +13,8 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 44 MB: copre l'immagine del kernel con bss (oggi ~33 MB) fino a dove il
-/// loader GRUB si carica (0x2c00000, `scripts/mkiso.sh`).
+/// Pagine da 4 KB per i primi 44 MB: copre l'immagine del kernel con bss (oggi ~33 MB). Il file non passa i 30
+/// (`mkimage.py`), e da 44 in su la ISO tiene il suo caricatore.
 const NPT: usize = 22;
 
 #[repr(C, align(4096))]

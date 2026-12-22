@@ -177,15 +177,15 @@ extern "C" fn ap_main(id: u32) -> ! {
     }
 }
 
-/// Timer APIC di questo core: periodico a 1 ms sul vettore di prelazione (`on`), o mascherato.
-pub fn slice_timer(on: bool) {
+/// Timer APIC di questo core: `n` volte per millesimo sul vettore di prelazione, o mascherato (0).
+pub fn slice_timer(n: u32) {
     // SAFETY: APIC locale di questo core; LVT timer 0x320, conteggio iniziale 0x380, divisore 0x3E0.
     unsafe {
         let r = |o: u64| (APIC + o) as *mut u32;
-        if on {
+        if n > 0 {
             r(0x3E0).write_volatile(0b0011);
             r(0x320).write_volatile(PREEMPT_VEC as u32 | 1 << 17);
-            r(0x380).write_volatile(crate::apic::per_tick());
+            r(0x380).write_volatile((crate::apic::per_tick() / n).max(1));
         } else {
             r(0x320).write_volatile(1 << 16);
             r(0x380).write_volatile(0);
