@@ -1,8 +1,8 @@
 //! Lettura a pezzi: un brano suona senza decodificarlo tutto, a 16 bit (`next_frame`) o a piena
 //! profondità (`next_q31`). MP3, Vorbis e Opus un pacchetto alla volta, FLAC un fotogramma, WAV e
-//! AIFF direttamente dai byte del file.
+//! AIFF direttamente dai byte del file. `track` fa lo stesso col suono di un filmato.
 use super::{aiff, flac, mp3, opus, sniff, vorbis, wav, Format, Meta, Tags};
-use crate::container::{demux, ogg, Codec, Packet, Track};
+use crate::container::{demux, ogg, opus_samples, Codec, Demuxed, Packet, Track};
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, vec::Vec};
 
@@ -15,12 +15,17 @@ pub struct Stream<B: AsRef<[u8]>> {
     src: Src<B>,
     wide: Vec<i32>,
     short: Vec<i16>,
+    /// Fotogrammi di silenzio prima della traccia (in un filmato può partire dopo le immagini), e quanti ne restano.
+    lead: u64,
+    pad: u64,
 }
 
 enum Src<B: AsRef<[u8]>> {
     Mp3(Box<mp3::Mp3Decoder<B>>),
     Vorbis(Box<vorbis::VorbisDecoder<B>>),
-    Opus(Box<Opus>),
+    Packs(Box<Packs>),
+    /// Traccia presa da un contenitore, coi suoi byte.
+    Inner(Box<Stream<Vec<u8>>>),
     Flac(B, flac::Reader),
     Raw(B, Raw),
     /// Pacchetti di una traccia, dal decoder del registro (`codec`).
@@ -38,7 +43,7 @@ impl<B: AsRef<[u8]>> Stream<B> {
         let m = super::meta(d)?;
         let src = match sniff(d).ok_or(Error::Format)? {
             Format::Mp3 => Src::Mp3(Box::new(mp3::Mp3Decoder::new(b)?)),
-            Format::Ogg if is_opus(d) => Src::Opus(Box::new(Opus::open(d)?)),
+            Format::Ogg if not_vorbis(d) => Src::Inner(Box::new(Stream::track(&mut demux(d)?).ok_or(Error::Unsupported)?)),
             Format::Ogg => Src::Vorbis(Box::new(vorbis::VorbisDecoder::new(b)?)),
             Format::Flac => {
                 let r = flac::Reader::new(d)?;
@@ -53,12 +58,16 @@ impl<B: AsRef<[u8]>> Stream<B> {
                 Src::Raw(b, r)
             }
         };
-        Ok(Stream { rate: m.rate, channels: m.channels, frames: m.frames, src, wide: Vec::new(), short: Vec::new() })
+        Ok(Stream::of(m.rate, m.channels, m.frames, src))
+    }
+
+    fn of(rate: u32, channels: u16, frames: u64, src: Src<B>) -> Stream<B> {
+        Stream { rate, channels, frames, src, wide: Vec::new(), short: Vec::new(), lead: 0, pad: 0 }
     }
 
     /// Flusso da PCM già in memoria.
     pub fn pcm(p: Pcm) -> Stream<B> {
-        Stream { rate: p.rate, channels: p.channels, frames: p.frames() as u64, src: Src::Pcm(p.data, 0), wide: Vec::new(), short: Vec::new() }
+        Stream::of(p.rate, p.channels, p.frames() as u64, Src::Pcm(p.data, 0))
     }
 
     /// Traccia di un contenitore con un decoder a pacchetti del registro (`codec`), come AAC.
@@ -68,22 +77,18 @@ impl<B: AsRef<[u8]>> Stream<B> {
         let (rate, channels) = (dec.rate(), dec.channels());
         let frames = if t.duration_ms > 0 { t.duration_ms * rate as u64 / 1000 } else { (packets.len() * dec.frame_len()) as u64 };
         let src = Src::Packets(Box::new(Packets { dec, pk: packets, next: 0, drop: 0 }));
-        Ok(Stream { rate, channels, frames, src, wide: Vec::new(), short: Vec::new() })
+        Ok(Stream::of(rate, channels, frames, src))
     }
 
-    /// La prima traccia audio di un filmato (MP4, MKV, AVI, TS…) con un decoder a pacchetti
-    /// del registro (AAC…); gli altri codec li legge `open` o il chiamante.
+    /// Il suono di un filmato (MP4, MKV, AVI, TS…): vedi `track`.
     pub fn from_container(file: &[u8]) -> Result<Stream<B>> {
-        let d = demux(file)?;
-        let t = d.tracks.iter().find(|t| !t.video && matches!(crate::codec::find(t.codec).map(|e| e.make), Some(crate::codec::Make::Audio(_)))).ok_or(Error::Unsupported)?;
-        let mut pk: Vec<Packet> = d.packets.iter().filter(|p| p.track == t.id).cloned().collect();
-        pk.sort_by_key(|p| p.dts);
-        Stream::from_track(t, pk)
+        let s = Stream::track(&mut demux(file)?).ok_or(Error::Unsupported)?;
+        Ok(Stream::of(s.rate, s.channels, s.frames, Src::Inner(Box::new(s))))
     }
 
     /// Prossimi campioni interlacciati, a 16 bit; `None` alla fine.
     pub fn next_frame(&mut self) -> Option<&[i16]> {
-        if matches!(self.src, Src::Flac(..) | Src::Raw(..)) {
+        if self.pad > 0 || matches!(self.src, Src::Flac(..) | Src::Raw(..) | Src::Inner(..)) {
             self.next_q31()?;
             self.short.clear();
             self.short.extend(self.wide.iter().map(|x| (x.saturating_add(1 << 15) >> 16) as i16));
@@ -94,9 +99,20 @@ impl<B: AsRef<[u8]>> Stream<B> {
 
     /// Prossimi campioni interlacciati, Q31, con tutti i bit del file; `None` alla fine.
     pub fn next_q31(&mut self) -> Option<&[i32]> {
+        if self.pad > 0 {
+            let n = self.pad.min(STEP as u64);
+            self.pad -= n;
+            self.wide.clear();
+            self.wide.resize(n as usize * self.channels as usize, 0);
+            return Some(&self.wide);
+        }
         let ok = match &mut self.src {
             Src::Flac(b, r) => r.next(b.as_ref(), &mut self.wide),
             Src::Raw(b, r) => r.next(b.as_ref(), STEP * self.channels.max(1) as usize, &mut self.wide),
+            Src::Inner(s) => {
+                self.wide.clear();
+                s.next_q31().map(|x| self.wide.extend_from_slice(x)).is_some()
+            }
             _ => {
                 self.wide.clear();
                 let got = narrow(&mut self.src, &mut self.short, self.channels);
@@ -109,15 +125,64 @@ impl<B: AsRef<[u8]>> Stream<B> {
     /// Riparte dal fotogramma `t`.
     pub fn seek(&mut self, t: u64) {
         let ch = self.channels.max(1) as usize;
+        self.pad = self.lead.saturating_sub(t);
+        let t = t.saturating_sub(self.lead);
         match &mut self.src {
             Src::Mp3(d) => d.seek(t),
             Src::Vorbis(d) => d.seek(t),
-            Src::Opus(d) => d.seek(t),
             Src::Packets(d) => d.seek(t),
+            Src::Packs(d) => d.seek(t),
+            Src::Inner(d) => d.seek(t),
             Src::Flac(b, r) => r.seek(b.as_ref(), t),
             Src::Raw(_, r) => r.i = (t as usize).saturating_mul(ch),
             Src::Pcm(d, i) => *i = (t as usize).saturating_mul(ch).min(d.len() / ch * ch),
         }
+    }
+}
+
+impl Stream<Vec<u8>> {
+    /// Il suono di un filmato o di un altro contenitore: la prima traccia che si sa leggere, coi suoi
+    /// pacchetti tolti da `d`.
+    pub fn track(d: &mut Demuxed) -> Option<Stream<Vec<u8>>> {
+        use Codec::{Flac, Mp2, Mp3, Opus, Pcm, PcmBe, PcmF32, Vorbis};
+        let listed = |c| crate::codec::find(c).is_some_and(|e| matches!(e.make, crate::codec::Make::Audio(_)));
+        let t = d.tracks.iter().find(|t| !t.video && (listed(t.codec) || matches!(t.codec, Vorbis | Mp3 | Mp2 | Flac | Pcm | PcmBe | PcmF32)))?;
+        let (pk, rest) = core::mem::take(&mut d.packets).into_iter().partition::<Vec<_>, _>(|p| p.track == t.id);
+        d.packets = rest;
+        let [first, last] = [pk.first()?.pts, pk.last()?.pts].map(|x| x.max(0) as u64);
+        let bytes = |head: &[u8]| pk.iter().fold(head.to_vec(), |mut v, p| (v.extend_from_slice(&p.data), v).1);
+        let mut s = match t.codec {
+            Mp3 | Mp2 => Stream::open(bytes(&[])).ok()?,
+            Flac => Stream::open(bytes(&t.codec_private)).ok()?,
+            Opus | Vorbis => {
+                let p = Packs::new(t, pk).ok()?;
+                Stream::of(p.rate, p.channels, p.frames(), Src::Packs(Box::new(p)))
+            }
+            c if listed(c) => Stream::from_track(t, pk).ok()?,
+            c => {
+                let num = match (c, t.bits) {
+                    (Pcm, 1..=8) => Num::U8,
+                    (Pcm, 9..=32) => Num::Le,
+                    (PcmBe, 9..=32) => Num::Be,
+                    (PcmF32, _) => Num::F32,
+                    _ => return None,
+                };
+                let (b, ch) = (bytes(&[]), t.channels.max(1));
+                let r = Raw::new(&b, &b, num, if c == PcmF32 { 4 } else { t.bits.div_ceil(8) as usize });
+                Stream::of(t.rate, ch, (r.n / ch as usize) as u64, Src::Raw(b, r))
+            }
+        };
+        if s.rate == 0 || s.channels == 0 {
+            return None;
+        }
+        let at = |pts: u64| pts.saturating_mul(s.rate as u64) / t.timescale.max(1) as u64;
+        s.lead = at(first);
+        if s.frames == 0 {
+            s.frames = at(last);
+        }
+        s.pad = s.lead;
+        s.frames = s.frames.saturating_add(s.lead);
+        Some(s)
     }
 }
 
@@ -126,14 +191,14 @@ fn narrow<'a, B: AsRef<[u8]>>(src: &'a mut Src<B>, buf: &'a mut Vec<i16>, ch: u1
     match src {
         Src::Mp3(d) => d.next_frame(),
         Src::Vorbis(d) => d.next_frame(),
-        Src::Opus(d) => d.next(buf).then_some(&buf[..]),
         Src::Packets(d) => d.next(ch.max(1) as usize, buf).then_some(&buf[..]),
+        Src::Packs(d) => d.next(buf).then_some(&buf[..]),
         Src::Pcm(d, i) => {
             let a = (*i).min(d.len());
             *i = (a + STEP * ch.max(1) as usize).min(d.len());
             (a < *i).then(|| &d[a..*i])
         }
-        Src::Flac(..) | Src::Raw(..) => None,
+        Src::Flac(..) | Src::Raw(..) | Src::Inner(..) => None,
     }
 }
 
@@ -237,48 +302,83 @@ impl Packets {
     }
 }
 
-// ------------------------------------------------------------ Opus in Ogg
+// ------------------------------------------------------------ Ogg e tracce a pacchetti
 
-/// È Opus, e non Vorbis, dentro la prima pagina Ogg?
-pub(super) fn is_opus(b: &[u8]) -> bool {
-    b.get(26).and_then(|&n| b.get(27 + n as usize..)).is_some_and(|p| p.starts_with(b"OpusHead"))
+/// Nella prima pagina Ogg c'è Opus o FLAC, e non Vorbis?
+pub(super) fn not_vorbis(b: &[u8]) -> bool {
+    b.get(26).and_then(|&n| b.get(27 + n as usize..)).is_some_and(|p| p.starts_with(b"OpusHead") || p.starts_with(b"\x7fFLAC"))
 }
 
-pub(super) struct Opus {
+/// Dati e titoli di un Ogg che non è Vorbis.
+pub(super) fn ogg_meta(b: &[u8]) -> Result<Meta> {
+    let (rate, channels, ms) = ogg::info(b).ok_or(Error::Corrupt)?;
+    Ok(Meta { rate, channels, bits: 16, frames: ms * rate as u64 / 1000 })
+}
+
+pub(super) fn ogg_tags(b: &[u8]) -> Tags {
+    let Ok(crate::container::Meta { title, artist, album, genre, .. }) = demux(b).map(|d| d.meta) else { return Tags::default() };
+    Tags { title, artist, album, genre, ..Tags::default() }
+}
+
+enum Dec {
+    Opus(Box<opus::OpusDecoder>),
+    Vorbis(vorbis::VorbisPackets),
+}
+
+/// Opus o Vorbis un pacchetto alla volta, da qualsiasi contenitore.
+struct Packs {
     pk: Vec<Packet>,
+    codec: Codec,
     head: Vec<u8>,
-    dec: opus::OpusDecoder,
+    ticks: i64,
+    dec: Dec,
+    rate: u32,
+    channels: u16,
+    /// Campioni di avvio del decodificatore, prima dell'inizio vero.
+    pre: usize,
     i: usize,
-    /// Campioni da scartare: l'avvio del decodificatore, o ciò che precede il punto cercato.
+    /// Campioni da scartare: l'avvio, o ciò che precede il punto cercato.
     skip: usize,
-    frames: u64,
-    pub tags: Tags,
 }
 
-impl Opus {
-    pub fn open(b: &[u8]) -> Result<Opus> {
-        let d = demux(b)?;
-        let t = d.tracks.into_iter().find(|t| t.codec == Codec::Opus).ok_or(Error::Unsupported)?;
-        let dec = opus::OpusDecoder::new(&t.codec_private)?;
-        let pk = d.packets.into_iter().filter(|p| p.track == t.id).collect();
-        let tags = Tags { title: d.meta.title, artist: d.meta.artist, album: d.meta.album, genre: d.meta.genre, ..Tags::default() };
-        let frames = ogg::info(b).map_or(0, |i| i.2 * 48);
-        Ok(Opus { pk, head: t.codec_private, skip: dec.pre_skip as usize, dec, i: 0, frames, tags })
+impl Packs {
+    fn new(t: &Track, pk: Vec<Packet>) -> Result<Packs> {
+        let dec = Packs::dec(t.codec, &t.codec_private)?;
+        let (rate, channels, pre) = match &dec {
+            Dec::Opus(d) => (48_000, d.channels, d.pre_skip as usize),
+            Dec::Vorbis(d) => (d.rate, d.channels, 0),
+        };
+        Ok(Packs { pk, codec: t.codec, head: t.codec_private.clone(), ticks: t.timescale.max(1) as i64, dec, rate, channels, pre, i: 0, skip: pre })
     }
 
-    pub fn meta(&self) -> Meta {
-        Meta { rate: 48_000, channels: self.dec.channels, bits: 16, frames: self.frames }
+    fn dec(c: Codec, head: &[u8]) -> Result<Dec> {
+        Ok(if c == Codec::Opus { Dec::Opus(Box::new(opus::OpusDecoder::new(head)?)) } else { Dec::Vorbis(vorbis::VorbisPackets::new(head)?) })
+    }
+
+    /// A che campione comincia un pacchetto; l'avvio sta prima dello zero.
+    fn at(&self, p: &Packet) -> i64 {
+        let zero = self.pk.first().map_or(0, |p| p.pts);
+        // Tempi assurdi in un file rovinato: un tetto, così i conti dopo non traboccano.
+        (p.pts.saturating_sub(zero) as i128 * self.rate as i128 / self.ticks as i128).clamp(-(1 << 50), 1 << 50) as i64 - self.pre as i64
+    }
+
+    fn frames(&self) -> u64 {
+        let last = |p: &Packet| self.at(p) + if self.codec == Codec::Opus { opus_samples(&p.data) as i64 } else { 0 };
+        self.pk.last().map_or(0, last).max(0) as u64
     }
 
     fn next(&mut self, out: &mut Vec<i16>) -> bool {
-        let ch = self.dec.channels as usize;
+        let ch = self.channels.max(1) as usize;
         while let Some(p) = self.pk.get(self.i) {
             self.i += 1;
             out.clear();
-            let n = self.dec.decode(&p.data, out).unwrap_or(0);
-            let cut = self.skip.min(n);
+            match &mut self.dec {
+                Dec::Opus(d) => drop(d.decode(&p.data, out)),
+                Dec::Vorbis(d) => out.extend_from_slice(d.decode(&p.data)),
+            }
+            let cut = self.skip.min(out.len() / ch);
             self.skip -= cut;
-            out.drain(..(cut * ch).min(out.len()));
+            out.drain(..cut * ch);
             if !out.is_empty() {
                 return true;
             }
@@ -287,15 +387,17 @@ impl Opus {
         false
     }
 
-    /// Riparte 80 ms prima di `t`, come chiede il formato: il decodificatore si assesta.
+    /// Riparte dal campione `t`. Opus vuole 80 ms prima, per assestarsi; il primo pacchetto Vorbis dopo
+    /// un salto serve solo alla sovrapposizione.
     fn seek(&mut self, t: u64) {
         let t = t.min(1 << 40) as i64;
-        if let Ok(d) = opus::OpusDecoder::new(&self.head) {
+        let (warm, back) = if self.codec == Codec::Opus { (3840, 0) } else { (0, 1) };
+        let i = self.pk.partition_point(|p| self.at(p) <= t - warm).saturating_sub(1);
+        self.skip = self.pk.get(i).map_or(0, |p| (t - self.at(p)).max(0) as usize);
+        self.i = i.saturating_sub(back);
+        if let Ok(d) = Packs::dec(self.codec, &self.head) {
             self.dec = d;
         }
-        self.i = self.pk.partition_point(|p| p.pts <= t - 3840).saturating_sub(1);
-        // I tempi partono da -`pre_skip`.
-        self.skip = self.pk.get(self.i).map_or(0, |p| (t - p.pts).max(0) as usize);
     }
 }
 
@@ -343,14 +445,37 @@ mod tests {
         assert_eq!(all(&mut Stream::open(&wav(3, 1, 32, &d)[..]).unwrap()), want);
     }
 
-    /// Opus in Ogg: la durata dichiarata è quella che suona (al più una coda di un pacchetto).
+    /// La traccia di ogni contenitore dura quanto dice, e un salto porta dove si sarebbe arrivati suonando.
     #[test]
-    fn opus_dura_quanto_dice() {
-        let b = include_bytes!("../../tests/data/ct_opus.ogg");
-        let mut s = Stream::open(&b[..]).unwrap();
-        let (n, ch) = (s.frames as usize, s.channels as usize);
-        assert!(n.abs_diff(24_000) < 100, "{n}");
-        assert!((n..n + 960).contains(&(all(&mut s).len() / ch)));
+    fn tracce_dei_contenitori() {
+        for (nome, b, tol) in [
+            // Una nota ferma in Opus si assesta piano, come in libopus: le tolleranze sono larghe.
+            ("opus.ogg", &include_bytes!("../../tests/data/ct_opus.ogg")[..], 2000),
+            ("flac.ogg", include_bytes!("../../tests/data/ct_flac.ogg"), 0),
+            ("switch.webm", include_bytes!("../../tests/data/opus_switch.webm"), 100),
+            ("celt.webm", include_bytes!("../../tests/data/opus_celt_st.webm"), 1500),
+            ("vorbis.webm", include_bytes!("../../../web/testdata/video/suono_vorbis.webm"), 400),
+            ("png_flac.mkv", include_bytes!("../../tests/data/ct_png_flac.mkv"), 0),
+            ("pcm.avi", include_bytes!("../../tests/data/ct_mjpeg_pcm.avi"), 0),
+            ("pcm.mov", include_bytes!("../../tests/data/ct_mjpeg_pcm.mov"), 0),
+            ("aac_51.m4a", include_bytes!("../../tests/data/aac_51.m4a"), 100),
+        ] {
+            let mut s = Stream::track(&mut demux(b).unwrap()).unwrap();
+            let ch = s.channels as usize;
+            let mut v = Vec::new();
+            while let Some(x) = s.next_q31() {
+                v.extend_from_slice(x);
+            }
+            let (n, len) = (s.frames as usize, v.len() / ch);
+            assert!(len.abs_diff(n) <= s.rate as usize / 7, "{nome}: dura {len}, dice {n}");
+            s.seek(n as u64 / 2);
+            let half: Vec<i32> = core::iter::from_fn(|| s.next_q31().map(|x| x.to_vec())).flatten().collect();
+            // I tempi di WebM sono in millesimi: il salto può sbagliare di uno.
+            let ms = s.rate as usize / 1000 * (tol > 0) as usize;
+            let err = |k: usize| half.iter().zip(&v[k * ch..]).skip(200).take(4000).map(|(a, b)| a.abs_diff(*b) >> 16).max().unwrap_or(9999);
+            let best = (n / 2 - ms..=n / 2 + ms).map(err).min().unwrap();
+            assert!(best <= tol, "{nome}: salto diverso di {best}");
+        }
     }
 
     #[test]

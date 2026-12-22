@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
@@ -96,7 +96,7 @@ impl Messages {
     /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
     pub fn thumb(&mut self, name: &str, data: &[u8]) {
         let Ok(img) = prisma::image::decode(data) else { return };
-        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
         let k = 340 * 1000 / b.w.max(b.h).max(1);
         if k < 1000 {
             b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
@@ -109,7 +109,7 @@ impl Messages {
             let row = ((oy + y) * b.w + ox) as usize;
             px.extend_from_slice(&b.px[row..row + cw as usize]);
         }
-        b = crate::paint::Bitmap { w: cw, h: ch, px };
+        b = crate::paint::Bitmap { w: cw, h: ch, px: px.into() };
         let key = haiku_messaggi::att_key(name, data.len());
         self.thumbs.retain(|t| t.0 != key);
         if self.thumbs.len() >= 24 {
@@ -125,7 +125,7 @@ impl Messages {
         for (k, b) in self.thumbs.iter().rev().take(12) {
             let (w, h) = (170.min(b.w), 170.min(b.w) * b.h / b.w.max(1));
             let b = b.downscale(w.max(1), h.max(1));
-            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() };
             if let Ok(j) = prisma::image::jpeg::encode(&img, 70) {
                 o += &alloc::format!("T\t{k}\t{}\n", haiku_messaggi::cifra::hex(&j));
             }
@@ -139,7 +139,7 @@ impl Messages {
             let (Some(k), Some(h)) = (f.next().and_then(|k| k.parse::<u32>().ok()), f.next()) else { continue };
             let Some(j) = haiku_messaggi::cifra::unhex(h) else { continue };
             if let Ok(img) = prisma::image::decode(&j) {
-                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px }));
+                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() }));
             }
         }
         self.c.have = self.thumbs.iter().map(|t| t.0).collect();
@@ -413,12 +413,15 @@ impl App for Messages {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
+        if core::mem::take(&mut self.c.foto) {
+            cx.reqs.push(Req::Launch(AppKind::Photos));
+        }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+F cerca, Ctrl+D preferito, Ctrl+Z) prima del sistema;
     /// Ctrl+W, Q e S restano al sistema.
@@ -445,6 +448,18 @@ impl App for Messages {
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn scelti(&self) -> Option<Scelti> {
+        self.d.scelti(self.at)
+    }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(iso::di_lato((x - self.at.0, y - self.at.1), destra));
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()

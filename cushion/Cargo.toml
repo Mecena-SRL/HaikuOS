@@ -11,6 +11,8 @@ trace = []
 
 [dependencies]
 haiku-caps = { path = "../caps" }
+# I pixel delle finestre: la scrivania li disegna senza copiarli.
+hdraw = { path = "../hdraw" }
 
 [dev-dependencies]
 libc = "0.2"

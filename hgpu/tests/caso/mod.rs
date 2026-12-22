@@ -80,6 +80,8 @@ struct Build<'a> {
     taste: Taste,
     ints: Vec<R>,
     floats: Vec<R>,
+    /// Confronti che servono solo da condizione, anche molto dopo.
+    conds: Vec<R>,
     vars: [R; 8], // interi, poi float
     loops: usize,
 }
@@ -91,8 +93,14 @@ impl Build<'_> {
     fn f(&mut self) -> R {
         self.rng.of(&self.floats)
     }
+    fn c(&mut self) -> R {
+        if self.conds.is_empty() || self.rng.below(2) == 0 { self.i() } else { self.rng.of(&self.conds) }
+    }
     fn add_i(&mut self, r: R) {
         self.ints.push(r)
+    }
+    fn add_c(&mut self, r: R) {
+        if self.rng.below(2) == 0 { self.ints.push(r) } else { self.conds.push(r) }
     }
     fn small(&mut self, r: R, mask: u32) -> R {
         let m = self.p.konst(mask);
@@ -112,7 +120,7 @@ impl Build<'_> {
                     b = self.p.or(b, one);
                 }
                 let r = self.p.bin(o, a, b);
-                self.add_i(r);
+                if matches!(o, Eq | Ne | Lt | Ge | ILt | IGe) { self.add_c(r) } else { self.add_i(r) }
             }
             7 => {
                 let o = self.rng.of(&[Mov, Not, Ones, Msb, Lsb, Rev]);
@@ -121,7 +129,8 @@ impl Build<'_> {
                 self.add_i(r);
             }
             8 => {
-                let (o, a, b, c) = (self.rng.of(&[TriOp::Mad, TriOp::Sel]), self.i(), self.i(), self.i());
+                let o = self.rng.of(&[TriOp::Mad, TriOp::Sel]);
+                let (a, b, c) = (if o == TriOp::Sel { self.c() } else { self.i() }, self.i(), self.i());
                 let r = self.p.tri(o, a, b, c);
                 self.add_i(r);
             }
@@ -149,14 +158,14 @@ impl Build<'_> {
                     let r = self.p.fmad(a, b, c);
                     self.floats.push(r);
                 }
-                let (c, a, b) = (self.i(), self.f(), self.f());
+                let (c, a, b) = (self.c(), self.f(), self.f());
                 let r = self.p.sel(c, a, b);
                 self.floats.push(r);
             }
             15 => {
                 let (o, a, b) = (self.rng.of(&[FEq, FNe, FLt, FGe]), self.f(), self.f());
                 let r = self.p.bin(o, a, b);
-                self.add_i(r);
+                self.add_c(r);
             }
             16 => {
                 let a = self.i();
@@ -204,14 +213,15 @@ impl Build<'_> {
             if self.p.ops().len() > OPS - 200 {
                 return;
             }
-            let (ni, nf) = (self.ints.len(), self.floats.len());
+            let (ni, nf, nc) = (self.ints.len(), self.floats.len(), self.conds.len());
             match self.rng.below(12) {
                 0 if depth < 4 => {
-                    let c = self.i();
+                    let c = self.c();
                     self.p.begin_if(c);
                     self.block(depth + 1, 4);
                     self.ints.truncate(ni);
                     self.floats.truncate(nf);
+                    self.conds.truncate(nc);
                     if self.rng.below(2) == 0 {
                         self.p.begin_else();
                         self.block(depth + 1, 4);
@@ -238,7 +248,7 @@ impl Build<'_> {
                     self.p.end_loop();
                 }
                 2 if self.loops > 0 => {
-                    let c = self.i();
+                    let c = self.c();
                     if self.rng.below(2) == 0 {
                         self.p.break_if(c)
                     } else {
@@ -292,6 +302,7 @@ impl Build<'_> {
             }
             self.ints.truncate(ni);
             self.floats.truncate(nf);
+            self.conds.truncate(nc);
         }
     }
 }
@@ -360,7 +371,7 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
     ints.extend(&vars[..4]);
     floats.extend(&vars[4..]);
     let steps = 10 + rng.below(50);
-    let mut b = Build { p, rng: &mut rng, taste, ints, floats, vars, loops: 0 };
+    let mut b = Build { p, rng: &mut rng, taste, ints, floats, conds: vec![], vars, loops: 0 };
     b.block(0, steps);
     let mut float = [false; OUT];
     let width = b.p.konst(if taste.rows { 4 } else { OUT as u32 * 4 });
@@ -430,7 +441,7 @@ impl Caso {
 
 /// Valori scomodi: limiti degli interi, float speciali, piccolissimi, a metà strada tra due.
 const HARD: [u32; 32] = [
-    0, 1, 2, 31, 32, 33, 0xffff, 0x1_0000, 0xff_ffff, 0x100_0000, 0x7fff_ffff, 1 << 31, 0x8000_0001, !0 - 1, !0, 0x3f80_0000, 0xbf80_0000, 0x3f00_0000, 0x4020_0000, 0xc020_0000,
+    0, 1, 2, 31, 32, 33, 0xffff, 0x1_0000, 0xff_ffff, 0x100_0000, 0x7fff_ffff, 1 << 31, 0x8000_0800, !0 - 1, !0, 0x3f80_0000, 0xbf80_0000, 0x3f00_0000, 0x4020_0000, 0xc020_0000,
     0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 0xffc0_1234, 0x0040_0000, 0x4f00_0000, 0xcf00_0000, 0x4f80_0000, 0x3380_0000, 0x477f_f000, 0x4b00_0001, 0x3e22_f983,
 ];
 
@@ -546,6 +557,27 @@ pub fn angoli(mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) 
         vec![i, sum, l, x, y].into_iter().take(4).collect()
     });
     check("condizioni", false, &p, &[]);
+    let p = build(&|p, [a, b, c]| {
+        // La stessa condizione prima, dentro e dopo un ramo, e all'inizio di ogni giro.
+        let (one, six) = (one(p), six(p));
+        let (i, v) = (p.reg(), p.reg());
+        [i, v].iter().for_each(|r| p.set(*r, one));
+        let less = p.lt(a, b);
+        p.begin_if(less);
+        p.set(v, c);
+        p.end_if();
+        let x = p.sel(less, v, a);
+        let less = p.ilt(c, a);
+        p.begin_loop();
+        p.break_if(less);
+        let j = p.add(i, one);
+        p.set(i, j);
+        let stop = p.ge(j, six);
+        p.break_if(stop);
+        p.end_loop();
+        vec![x, i]
+    });
+    check("condizioni che restano", false, &p, &[]);
     let atoms = [AtomOp::Add, AtomOp::And, AtomOp::Or, AtomOp::Xor, AtomOp::Min, AtomOp::Max, AtomOp::IMin, AtomOp::IMax, AtomOp::Swap];
     for (o, shared, used) in atoms.into_iter().map(Some).chain([None]).flat_map(|o| [(o, true, true), (o, false, true), (o, false, false)]) {
         // Ogni filo la sua parola, dall'ultima: l'indirizzo non serve più e lascia il registro al valore che torna.

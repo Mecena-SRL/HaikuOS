@@ -7,6 +7,7 @@
 extern crate alloc;
 
 pub mod draw;
+mod larghi;
 pub mod posti;
 pub use posti::Posti;
 mod syntax;
@@ -48,6 +49,8 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
+/// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
+/// lettera `n`; con `SYS_VIA` se ne vanno le `n` lettere prima di lì. Li legge `scrivi`.
 pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
@@ -55,6 +58,8 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
+pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
 /// Backspace di una parola (Ctrl o Alt+Backspace) e di tutto (Ctrl+Maiusc+Backspace, la × di Cerca):
@@ -70,6 +75,63 @@ pub fn canc(s: &mut String, b: u32) {
         K_PAROLA => s.truncate(s.trim_end_matches(|c| !w(c)).trim_end_matches(w).len()),
         _ => _ = s.pop(),
     }
+}
+
+/// I filtri in testa a una ricerca («da:Giulia non:letti pranzo») e le parole che restano. Un filtro è una
+/// parola coi due punti in mezzo, chiusa da uno spazio; al suo interno lo spazio è U+00A0. Il sistema li
+/// mostra come gettoni, l'app li legge da qui.
+pub fn filtri(q: &str) -> (Vec<&str>, &str) {
+    let (mut v, mut r) = (Vec::new(), q);
+    while let Some((w, dopo)) = r.split_once(' ') {
+        if !w.split_once(':').is_some_and(|(k, v)| !k.is_empty() && !v.is_empty() && k.chars().all(char::is_alphabetic)) {
+            break;
+        }
+        v.push(w);
+        r = dopo;
+    }
+    (v, r)
+}
+
+/// Un filtro letto: «da:Giulia Rossi» è («da», «giulia rossi»).
+pub fn filtro(w: &str) -> (&str, String) {
+    let (k, v) = w.split_once(':').unwrap_or(("", w));
+    (k, v.replace('\u{a0}', " ").to_lowercase())
+}
+
+/// Un tasto in un testo a più righe (`draw::riquadro`): `p` è il punto dove si scrive, in byte (parte da
+/// `usize::MAX`, il fondo). Vero se il tasto era suo.
+pub fn scrivi(s: &mut String, p: &mut usize, k: u32) -> bool {
+    *p = (*p).min(s.len());
+    let indietro = |s: &str, p: usize, n: usize| s[..p].char_indices().rev().nth(n - 1).map_or(0, |c| c.0);
+    let da = match k {
+        k if k & (K_SYS | SYS_TESTO) == K_SYS | SYS_TESTO => {
+            let n = (k & 0xFF_FFFF) as usize;
+            if k & SYS_VIA == 0 {
+                *p = s.char_indices().nth(n).map_or(s.len(), |c| c.0);
+                return true;
+            }
+            indietro(s, *p, n.max(1))
+        }
+        K_TUTTO => {
+            s.clear();
+            0
+        }
+        K_PAROLA => {
+            let mut t = String::from(&s[..*p]);
+            canc(&mut t, k);
+            t.len()
+        }
+        8 => indietro(s, *p, 1),
+        _ => {
+            let Some(c) = char::from_u32(if k == 13 { 10 } else { k }).filter(|&c| c == '\n' || !c.is_control()) else { return false };
+            s.insert(*p, c);
+            *p += c.len_utf8();
+            return true;
+        }
+    };
+    s.replace_range(da..(*p).min(s.len()), "");
+    *p = da;
+    true
 }
 
 /// Riga e colonna, in caratteri.
@@ -112,6 +174,17 @@ impl Metrics {
     pub fn riga(&self) -> i32 {
         if self.dito { 46 } else { self.lh + 12 }
     }
+
+    /// Riga con anteprima (`draw::anteprima`): con l'oggetto o senza.
+    pub fn anteprima(&self, oggetto: bool) -> i32 {
+        self.fs * 4 / 3 * (1 + oggetto as i32) + self.fs * 85 / 100 * 4 / 3 + if self.dito { 22 } else { 16 }
+    }
+
+    /// Elenco e contenuto affiancati in `w` punti: quanto è largo l'elenco, 0 se ci sta una cosa sola
+    /// (allora si entra con un clic e si torna con Indietro, `draw::pagina`).
+    pub fn elenco(w: i32) -> i32 {
+        if w < 560 { 0 } else { (w * 38 / 100).clamp(230, 340) }
+    }
 }
 
 impl Default for Metrics {
@@ -145,6 +218,10 @@ pub trait Side {
     fn put(&mut self, a: Pos, b: Pos, s: &str, c: &Self::Cut);
     /// `d`, scritto subito dopo, si unisce a `c` (lettere di fila).
     fn join(c: &mut Self::Cut, d: Self::Cut);
+    /// Livello del titolo nella riga `r`, 0 se non lo è.
+    fn titolo(&self, _r: usize) -> u8 {
+        0
+    }
 }
 
 impl Side for () {
@@ -205,7 +282,18 @@ pub struct Testo<S: Side = ()> {
     btns: Vec<([i32; 4], u8)>,
     /// Dove sta la barra: dalla riga di punti alla riga di punti.
     barra: (i32, i32),
+    /// La barra laterale (`draw::paint_lato`): indice e trovati. Chi scrive in una scheda non ce l'ha.
+    pub posti: Posti,
+    /// Le sue righe: dove portano e quanti caratteri scelgono.
+    voci: Vec<([i32; 4], (Pos, usize))>,
+    /// L'indice di una versione del testo: riga, genere (`syntax::voce`), nome.
+    indice: (u32, Vec<(usize, u8, String)>),
+    /// Il clic è cominciato sulla barra laterale: trascinando non si sceglie testo.
+    sul_lato: bool,
 }
+
+/// Le pagine della barra laterale di chi scrive.
+pub const PAGINE: &[(u8, &str)] = &[(draw::S_ELENCO, "Indice"), (draw::S_CERCA, "Trovati")];
 
 fn byte(s: &str, col: usize) -> usize {
     s.char_indices().nth(col).map_or(s.len(), |(b, _)| b)
@@ -237,7 +325,7 @@ pub fn wrap_at(s: &str, cols: usize) -> Vec<usize> {
 
 impl Testo {
     pub fn new(text: &str, name: &str) -> Testo {
-        Testo::with_side(text, name, ())
+        Testo { posti: Posti::lato(560).con(PAGINE), ..Testo::with_side(text, name, ()) }
     }
 }
 
@@ -272,6 +360,10 @@ impl<S: Side> Testo<S> {
             words: (u32::MAX, 0),
             btns: Vec::new(),
             barra: (0, 0),
+            posti: Posti::nessuno(),
+            voci: Vec::new(),
+            indice: (u32::MAX, Vec::new()),
+            sul_lato: false,
         }
     }
 
@@ -597,8 +689,53 @@ impl<S: Side> Testo<S> {
         (d + 2) * self.m.adv64 / 64
     }
 
+    /// Dove comincia il foglio, dopo la barra laterale.
+    pub fn sx(&self) -> i32 {
+        self.posti.larghi(&self.m)[0]
+    }
+
     fn x0(&self) -> i32 {
-        self.gutter() + self.m.adv64 / 64
+        self.sx() + self.gutter() + self.m.adv64 / 64
+    }
+
+    /// I titoli (`Side::titolo`), le funzioni e i tipi del testo; del codice prima i tipi.
+    pub fn indice(&mut self) -> Vec<(usize, u8, String)> {
+        if self.indice.0 != self.ver {
+            let v = self.lines.iter().enumerate().filter_map(|(r, l)| match self.side.titolo(r) {
+                0 => syntax::voce(self.lang, l).map(|(g, t)| (r, g, t.into())),
+                n => Some((r, n, l.clone())),
+            });
+            let mut v: Vec<_> = v.collect();
+            if self.lang.code() {
+                v.sort_by_key(|e: &(usize, u8, String)| core::cmp::Reverse(e.1));
+            }
+            self.indice = (self.ver, v);
+        }
+        self.indice.1.clone()
+    }
+
+    /// Tasti, voci e clic della barra laterale: vero se li ha usati. Un clic su una riga porta lì il cursore.
+    pub fn lato_key(&mut self, k: u32) -> bool {
+        let clic = k & (K_CLICK | K_MENU | K_SYS) == K_CLICK;
+        if clic && k & K_SHIFT != 0 && self.sul_lato {
+            return true;
+        }
+        let (x, y) = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+        let voce = self.voci.iter().find(|(r, _)| clic && x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map(|v| v.1);
+        self.sul_lato = clic && (self.posti.sopra(&self.m).is_some() || x < self.sx());
+        if self.posti.key(k, &self.m) {
+            return true;
+        }
+        if let Some((p, n)) = voce {
+            self.go(p, false);
+            if n > 0 {
+                self.go(at(p.row, p.col + n), true);
+            }
+            self.focus = None;
+            self.posti.scelto();
+            self.follow();
+        }
+        self.sul_lato
     }
 
     /// Barra in fondo al foglio, per chi non ha la casella nel titolo.
@@ -721,6 +858,9 @@ impl<S: Side> Testo<S> {
             self.fields[2].clear();
         }
         self.bar = b;
+        if b != Bar::Line && self.posti.aperta(&self.m) {
+            self.posti.pagina = 1;
+        }
         let f = if b == Bar::Line { 2 } else { poi as usize };
         (self.focus, self.pick) = (Some(f), !self.cerca && !self.fields[f].is_empty());
     }
@@ -942,7 +1082,10 @@ impl<S: Side> Testo<S> {
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.ver;
-        let used = if k & K_SYS != 0 && k & SYS_CERCA != 0 {
+        let used = if self.lato_key(k) {
+            self.follow();
+            true
+        } else if k & K_SYS != 0 && k & SYS_CERCA != 0 {
             self.cerca_su(k & 1 != 0);
             true
         } else if k & K_SYS != 0 {

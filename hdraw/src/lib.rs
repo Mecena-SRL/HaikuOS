@@ -1,0 +1,18 @@
+//! Motore 2D di HaikuOS (docs/disegno.md). Chi disegna scrive un elenco ([`Lista`]) di cose da disegnare ([`Cosa`]), senza
+//! toccare i pixel; poi l'elenco si dipinge solo dove è diverso da quello di prima, a fasce, su tutti i processori insieme.
+//! Rust puro, gli stessi pixel ovunque.
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+mod dove;
+pub mod geom;
+mod lista;
+mod px;
+pub mod raster;
+mod tela;
+
+pub use dove::Dove;
+pub use lista::Lista;
+pub use px::{Bitmap, Px};
+pub use tela::{Come, Cosa, Tela};

@@ -1,0 +1,306 @@
+//! Fotogrammi a caso: dipingere dall'elenco solo ciò che cambia, su più processori, dà gli stessi pixel di chi disegna
+//! tutto da capo, una cosa dopo l'altra.
+use hdraw::geom::Rect;
+use hdraw::raster::{Mask, Seg};
+use hdraw::{Bitmap, Come, Cosa, Dove, Lista};
+use hvideo::Team;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+struct Quattro;
+
+impl Team for Quattro {
+    fn cores(&self) -> usize {
+        4
+    }
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        let i = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| while let Some(k) = Some(i.fetch_add(1, Ordering::Relaxed)).filter(|k| *k < n) { f(k) });
+            }
+        });
+    }
+}
+
+struct Caso(u64);
+
+impl Caso {
+    fn n(&mut self, m: i32) -> i32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 20) % m as u64) as i32
+    }
+    /// Spesso uno dei soliti: due cose uguali una sull'altra devono contare due volte.
+    fn colore(&mut self) -> u32 {
+        let a = [255, 255, 255, 180, 60, 0][self.n(6) as usize];
+        a << 24 | if self.n(2) == 0 { [0xFF_FFFF, 0x30_60C0][self.n(2) as usize] } else { self.n(1 << 24) as u32 }
+    }
+    /// Spesso a filo delle tessere, o quasi: lì una tessera è coperta per intero.
+    fn rett(&mut self, w: i32, h: i32) -> Rect {
+        let (l, a) = if self.n(3) == 0 { (w, h) } else { (90, 40) };
+        let r = Rect::new(self.n(w + 40) - 30, self.n(h + 40) - 30, self.n(l) + 1, self.n(a) + 1);
+        match self.n(3) {
+            0 => r,
+            k => Rect::new(r.x & !63, r.y & !63, (r.w + 64) & !63, (r.h + 64) & !63).inset((k - 1) * -self.n(6)),
+        }
+    }
+    fn immagine(&mut self, w: i32, h: i32) -> Bitmap {
+        let opaca = self.n(2) == 0;
+        let px: Vec<u32> = (0..w * h).map(|_| self.n(1 << 24) as u32 | if opaca { 255 << 24 } else { (self.n(3) as u32 * 127) << 24 }).collect();
+        Bitmap { w, h, px: px.into() }
+    }
+    fn maschera(&mut self) -> Arc<Mask> {
+        let (w, h) = (self.n(30) + 1, self.n(24) + 1);
+        Arc::new(Mask::new(self.n(5) - 2, self.n(5) - 2, w, h, (0..w * h).map(|_| [0, 255, self.n(256)][self.n(3) as usize] as u8).collect()))
+    }
+}
+
+#[derive(Clone)]
+enum Voce {
+    Una(Rect, u32, Cosa),
+    Scritta(Rect, u32, Vec<(Arc<Mask>, i32)>, i32, i32, u32),
+    Curva(Rect, u32, Vec<Seg>, [f32; 4], u32),
+    Luce(Rect),
+}
+
+/// Un foglio: angoli messi via, contenuto, angoli rimessi.
+#[derive(Clone)]
+struct Foglio {
+    r: Rect,
+    rad: i32,
+    voci: Vec<Voce>,
+}
+
+fn voce(c: &mut Caso, w: i32, h: i32, dentro: Rect) -> Voce {
+    let r = c.rett(w, h).offset(dentro.x, dentro.y);
+    let clip = if c.n(4) == 0 { dentro.intersect(&c.rett(w, h).offset(dentro.x, dentro.y)) } else { dentro };
+    let op = [255, 255, 255, 120, 0][c.n(5) as usize];
+    let rad = c.n(20).min(r.w / 2).min(r.h / 2) * c.n(2);
+    let una = |cosa| Voce::Una(clip, op, cosa);
+    match c.n(16) {
+        0 | 1 => { let k = c.colore(); una(Cosa::Piena { r, rad, c: [k, k] }) }
+        2 => una(Cosa::Piena { r, rad, c: [c.colore(), c.colore()] }),
+        3 => una(Cosa::Filo { r, rad, w: c.n(4) + 1, c: c.colore() }),
+        4 | 13 => { let b = c.n(20) + 1; una(Cosa::Ombra { r, rad, b, buco: r.offset(0, -c.n(4)).inset(rad + 1), c: c.colore() }) }
+        5 => {
+            let (a, d, rag) = ((r.x * 16 + c.n(16), r.y * 16 + c.n(16)), (c.n(1600) - 800, c.n(900) - 450), c.n(60) + 8);
+            una(Cosa::Segmento { a, d, rag, c: c.colore() })
+        }
+        6 => { let (m, x, y) = (c.maschera(), r.x, r.y); una(Cosa::Maschera { m, x, y, c: c.colore() }) }
+        7 | 8 => {
+            let mut x = r.x;
+            let v: Vec<_> = (0..c.n(30)).map(|_| { x += c.n(14); (c.maschera(), x) }).collect();
+            Voce::Scritta(clip, op, v, r.y, [0, 0, 200][c.n(3) as usize], c.colore())
+        }
+        9 => {
+            let come = [Come::Stira, Come::Stira, Come::Foto, Come::Vicina, Come::Finestra][c.n(5) as usize];
+            let (bw, bh) = if come == Come::Finestra { (w - c.n(9), h) } else if c.n(2) == 0 { (r.w, r.h) } else { (c.n(40) + 1, c.n(40) + 1) };
+            let b = c.immagine(bw, bh);
+            let velo = if c.n(3) == 0 { c.colore() } else { 0 };
+            una(Cosa::Immagine { b, r, rad, come, velo, opaca: false })
+        }
+        10 | 14 => una(Cosa::Vetro { r, rad, tinta: c.colore(), f: c.n(12) + 3, passate: c.n(4) as u32, n: 0 }),
+        11 => {
+            let p = |c: &mut Caso| (c.n(100) as f32, c.n(100) as f32);
+            let mut v = vec![{ let a = p(c); Seg::M(a.0, a.1) }];
+            for _ in 0..c.n(5) + 2 {
+                let (a, b, d) = (p(c), p(c), p(c));
+                v.push([Seg::L(a.0, a.1), Seg::Q(a.0, a.1, b.0, b.1), Seg::C(a.0, a.1, b.0, b.1, d.0, d.1)][c.n(3) as usize]);
+            }
+            v.push(Seg::Z);
+            Voce::Curva(clip, op, v, [r.w as f32 / 100.0, r.h as f32 / 100.0, r.x as f32, r.y as f32], c.colore())
+        }
+        _ => Voce::Luce(r.intersect(&clip)),
+    }
+}
+
+/// La stessa voce, più in là.
+fn sposta(v: &mut Voce, x: i32, y: i32) {
+    let va = |r: &mut Rect| *r = r.offset(x, y);
+    match v {
+        Voce::Una(a, _, cosa) => {
+            va(a);
+            match cosa {
+                Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => va(r),
+                Cosa::Ombra { r, buco, .. } => (va(r), va(buco)).0,
+                Cosa::Segmento { a, .. } => *a = (a.0 + 16 * x, a.1 + 16 * y),
+                Cosa::Maschera { x: a, y: b, .. } => (*a, *b) = (*a + x, *b + y),
+                Cosa::Scritta { .. } => {}
+            }
+        }
+        Voce::Scritta(a, _, v, riga, ..) => {
+            va(a);
+            *riga += y;
+            v.iter_mut().for_each(|l| l.1 += x);
+        }
+        Voce::Curva(a, _, _, t, _) => {
+            va(a);
+            (t[2], t[3]) = (t[2] + x as f32, t[3] + y as f32);
+        }
+        Voce::Luce(a) => va(a),
+    }
+}
+
+/// La stessa voce coi colori di un altro tema.
+fn tinge(v: &mut Voce, m: u32) {
+    match v {
+        Voce::Una(_, _, cosa) => match cosa {
+            Cosa::Piena { c, .. } => c.iter_mut().for_each(|c| *c ^= m),
+            Cosa::Filo { c, .. } | Cosa::Ombra { c, .. } | Cosa::Segmento { c, .. } | Cosa::Maschera { c, .. } | Cosa::Vetro { tinta: c, .. } => *c ^= m,
+            _ => {}
+        },
+        Voce::Scritta(.., c) | Voce::Curva(.., c) => *c ^= m,
+        Voce::Luce(_) => {}
+    }
+}
+
+/// Una cosa sola diversa, tutto il resto uguale.
+fn ritocca(c: &mut Caso, v: &mut Voce) {
+    let (k, col, op) = (c.n(5) - 2, c.colore(), [255, 254, 90][c.n(3) as usize]);
+    let quale = c.n(5);
+    if quale == 4 {
+        return sposta(v, k, c.n(5) - 2);
+    }
+    let ritaglia = |c: &mut Caso, a: &mut Rect| {
+        let (x, y) = (c.n(2) * c.n(9), c.n(2) * c.n(9));
+        *a = Rect::new(a.x + x, a.y + y, (a.w - c.n(20)).max(0), (a.h - c.n(20)).max(0));
+    };
+    match v {
+        Voce::Una(a, ..) | Voce::Scritta(a, ..) | Voce::Curva(a, ..) | Voce::Luce(a) if quale == 0 => ritaglia(c, a),
+        Voce::Una(_, o, _) | Voce::Scritta(_, o, ..) | Voce::Curva(_, o, ..) if quale == 1 => *o = op,
+        Voce::Una(_, _, cosa) => match cosa {
+            Cosa::Piena { r, rad, c: v } => match quale {
+                2 => v[0] = col,
+                _ => (*r, *rad) = (r.inset(-1), *rad + 1),
+            },
+            Cosa::Filo { w, c: v, .. } => if quale == 2 { *v = col } else { *w += 1 },
+            Cosa::Ombra { buco, c: v, .. } => if quale == 2 { *v = col } else { *buco = buco.offset(0, k) },
+            Cosa::Segmento { a, c: v, .. } => if quale == 2 { *v = col } else { a.0 += k },
+            Cosa::Maschera { m, c: v, .. } => if quale == 2 { *v = col } else { *m = c.maschera() },
+            Cosa::Immagine { b, velo, .. } => if quale == 2 { *velo = col } else { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF },
+            Cosa::Vetro { tinta, passate, .. } => if quale == 2 { *tinta = col } else { *passate ^= 1 },
+            _ => {}
+        },
+        Voce::Scritta(_, _, v, _, obliquo, col2) => match quale {
+            2 => *col2 = col,
+            _ => match v.last_mut().filter(|_| c.n(3) > 0) {
+                Some(l) if c.n(2) == 0 => l.1 += k,
+                Some(l) => l.0 = c.maschera(),
+                None => *obliquo ^= 100,
+            },
+        },
+        Voce::Curva(_, _, s, t, v) => match quale {
+            2 => *v = col,
+            _ if c.n(2) == 0 => t[2] += k as f32 * 0.25,
+            _ => drop(s.pop()),
+        },
+        Voce::Luce(_) => {}
+    }
+}
+
+/// Disegna tutto: ritorna le luci chieste.
+fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[Foglio]) -> Vec<Option<u32>> {
+    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, velo: 0, opaca: false });
+    let mut luci = Vec::new();
+    for f in fogli {
+        if f.rad > 0 {
+            p.prendi(tutto, f.r, f.rad);
+        }
+        for v in &f.voci {
+            match v.clone() {
+                Voce::Una(clip, op, cosa) => p.metti(clip.intersect(&tutto), op, cosa),
+                Voce::Scritta(clip, op, v, y, obliquo, c) => p.scritta(clip.intersect(&tutto), op, v.into_iter(), y, y + 12, obliquo, c),
+                Voce::Curva(clip, op, s, t, c) => p.tracciato(clip.intersect(&tutto), op, &s, t, c),
+                Voce::Luce(r) => luci.push(p.luce(r.intersect(&tutto))),
+            }
+        }
+        if f.rad > 0 {
+            p.rendi(tutto);
+        }
+    }
+    luci
+}
+
+fn prova(seme: u64, vetri: bool) -> usize {
+    let mut c = Caso(seme.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let (w, h) = (100 + c.n(500), 60 + c.n(400));
+    let (tutto, passo) = (Rect::new(0, 0, w, h), (w + c.n(9)) as usize);
+    let mut sfondo = c.immagine(w, h);
+    sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
+    let mut fogli: Vec<Foglio> = Vec::new();
+    let (mut l, mut a, mut dipinte) = (Lista::default(), vec![0u32; passo * h as usize], 0);
+    for giro in 0..80 {
+        for _ in 0..=c.n(3) {
+            // Di solito cambia il foglio davanti.
+            let k = if c.n(2) == 0 { fogli.len().saturating_sub(1) } else { c.n(fogli.len().max(1) as i32) as usize };
+            match c.n(13) {
+                0 | 1 if fogli.len() < 5 => {
+                    let r = c.rett(w, h);
+                    let rad = c.n(20).min(r.w / 2).min(r.h / 2) * c.n(2);
+                    let mut voci: Vec<Voce> = (0..c.n(14) + 1).map(|_| voce(&mut c, w, h, r)).collect();
+                    if c.n(4) > 0 {
+                        // Il fondo, come ogni foglio vero.
+                        let k = c.colore() | 255 << 24;
+                        voci.insert(0, Voce::Una(r, 255, Cosa::Piena { r, rad: c.n(2) * rad, c: [k, k] }));
+                    }
+                    fogli.push(Foglio { r, rad, voci });
+                }
+                2 if !fogli.is_empty() => drop(fogli.remove(k)),
+                3 if fogli.len() > 1 => fogli.swap(0, k),
+                4 if c.n(6) == 0 => {
+                    sfondo = c.immagine(w, h);
+                    sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
+                }
+                5 => sfondo.px[c.n(w * h) as usize] ^= 0xFF_FFFF,
+                // Trascinato.
+                6 | 7 if !fogli.is_empty() => {
+                    let (x, y, f) = (c.n(25) - 12, c.n(25) - 12, &mut fogli[k]);
+                    f.r = f.r.offset(x, y);
+                    f.voci.iter_mut().for_each(|v| sposta(v, x, y));
+                }
+                8 => fogli.iter_mut().flat_map(|f| &mut f.voci).for_each(|v| tinge(v, 0x20_4060)),
+                _ if !fogli.is_empty() => {
+                    let f = &mut fogli[k];
+                    let i = c.n(f.voci.len() as i32) as usize;
+                    if c.n(3) == 0 {
+                        f.voci[i] = voce(&mut c, w, h, f.r);
+                    } else {
+                        ritocca(&mut c, &mut f.voci[i]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !vetri {
+            fogli.iter_mut().for_each(|f| f.voci.retain(|v| !matches!(v, Voce::Una(_, _, Cosa::Vetro { .. }))));
+            fogli.retain(|f| !f.voci.is_empty());
+        }
+        let mut b = vec![0u32; passo * h as usize];
+        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Finestra });
+        let vere = disegna(&mut Dove::pixel(&mut b, w, h, passo), tutto, fondo, &fogli);
+        l.comincia(w, h);
+        let luci = disegna(&mut Dove::Elenco(&mut l), tutto, fondo, &fogli);
+        let prima = a.clone();
+        let zone = if giro % 2 == 0 { l.dipingi(&mut a, passo, &Quattro) } else { l.dipingi(&mut a, passo, &hvideo::Solo) };
+        for (k, (x, y)) in a.iter().zip(&b).enumerate().filter(|(k, _)| (k % passo) < w as usize) {
+            assert_eq!(x, y, "seme {seme} giro {giro}: ({}, {}) di {w}×{h}", k % passo, k / passo);
+            let q = (k % passo, k / passo);
+            assert!(prima[k] == *x || zone.iter().any(|z| z.contains(q.0 as i32, q.1 as i32)), "seme {seme} giro {giro}: cambiato fuori dalle zone");
+        }
+        // Un vetro che non si è ancora dipinto conta per la sua tinta e basta.
+        assert!(vetri || luci == vere, "seme {seme} giro {giro}: luci {luci:?}, vere {vere:?}");
+        dipinte += zone.iter().map(|z| (z.w * z.h) as usize).sum::<usize>() * 100 / (w * h) as usize;
+    }
+    dipinte / 80
+}
+
+#[test]
+fn gli_stessi_pixel_di_chi_ridisegna_tutto() {
+    let n: u64 = std::env::var("SEMI").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let da: u64 = std::env::var("DA").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let somma = AtomicUsize::new(0);
+    Quattro.each(n as usize, &|k| _ = somma.fetch_add(prova(da + k as u64, k % 2 == 0), Ordering::Relaxed));
+    println!("dipinto in media il {}% dello schermo", somma.into_inner() / n as usize);
+}

@@ -64,6 +64,8 @@ pub struct Photos {
     pub look: u8,
     /// Parole della ricerca: si scrivono direttamente, Esc le toglie.
     pub query: ui::TextField,
+    /// Quante ne trova la ricerca.
+    trovate: usize,
     /// Ritocchi per foto (rotazione, esposizione, contrasto, saturazione, calore, filtro): restano finché il programma è aperto.
     saved: Vec<(Id, [i32; 6])>,
     now: u32,
@@ -95,8 +97,13 @@ pub struct Photos {
     fav: bool,
     /// Proprietà a foglio intero al posto della foto (schermo stretto).
     sheet: bool,
-    /// Foto mandate nel Cestino dal visore (Ctrl+Z le rimette) e l'avviso con «Annulla».
-    trashed: Vec<Id>,
+    /// Foto scelte nella griglia, da dove parte Maiusc+clic, i tondi che scelgono, e quella del menu del tasto destro.
+    sel: Vec<Id>,
+    ancora: Option<Id>,
+    tondi: Vec<(Rect, Id)>,
+    ctx: Option<Id>,
+    /// Foto mandate nel Cestino, volta per volta (Ctrl+Z le rimette), e l'avviso con «Annulla».
+    trashed: Vec<Vec<Id>>,
     toast: Option<(String, u32)>,
     toast_r: Rect,
     stat: String,
@@ -163,7 +170,8 @@ impl Photos {
             warmth: 0,
             contrast: 0,
             look: 0,
-            query: ui::TextField::default(),
+            query: ui::TextField { filtri: true, ..Default::default() },
+            trovate: 0,
             saved: Vec::new(),
             now: 0,
             chips: Vec::new(),
@@ -186,6 +194,10 @@ impl Photos {
             edited: None,
             fav: false,
             sheet: false,
+            sel: Vec::new(),
+            ancora: None,
+            tondi: Vec::new(),
+            ctx: None,
             trashed: Vec::new(),
             toast: None,
             toast_r: Rect::default(),
@@ -278,6 +290,7 @@ impl Photos {
         }
         self.store();
         self.query.set("");
+        self.sel.clear();
         (self.src, self.open, self.slideshow, self.scroll) = (s, None, None, 0);
         self.kb = self.kb.map(|_| 0);
     }
@@ -290,6 +303,8 @@ impl Photos {
             if self.open.is_some() {
                 self.store();
                 self.open = None;
+            } else if !self.sel.is_empty() {
+                self.sel.clear();
             } else if !self.query.text.is_empty() {
                 self.query.set("");
             } else if matches!(self.src, Source::Month(_)) {
@@ -303,27 +318,66 @@ impl Photos {
         true
     }
 
-    /// Canc nel visore: la foto va nel Cestino, si passa alla seguente e resta l'avviso con
-    /// «Annulla» (Loupe); Ctrl+Z la rimette.
+    /// Le foto su cui agisce un comando: quella aperta, quelle scelte, o quella del menu.
+    fn bersagli(&self) -> Vec<Id> {
+        match (self.open, self.ctx) {
+            (Some(o), _) => vec![o],
+            (_, Some(c)) if !self.sel.contains(&c) => vec![c],
+            _ => self.sel.clone(),
+        }
+    }
+
+    /// «il nome» se è una, il conto se sono di più.
+    fn quali(fs: &Fs, v: &[Id]) -> String {
+        if let [id] = v { format!("«{}»", fs.label(*id)) } else { format!("{} {}", v.len(), say("foto", "photos")) }
+    }
+
+    /// Nel visore, tolta la foto aperta si passa alla vicina.
+    fn vicina(&mut self, list: &[Id], v: &[Id]) {
+        if let Some(id) = self.open {
+            let k = list.iter().position(|&x| x == id).unwrap_or(0);
+            self.open = list.get(k + 1).or(list.get(k.wrapping_sub(1))).copied().filter(|n| !v.contains(n));
+            self.load();
+            (self.prev_slide, self.slideshow) = (None, None);
+        }
+        self.sel.clear();
+    }
+
+    /// Canc: le foto vanno nel Cestino e resta l'avviso con «Annulla» (Loupe); Ctrl+Z le rimette.
     fn trash(&mut self, cx: &mut Ctx) {
-        let Some(id) = self.open else { return };
-        let (list, name) = (self.photos(cx.fs), String::from(cx.fs.label(id)));
-        if cx.fs.trash_it(id).is_err() {
+        let (list, mut v) = (self.photos(cx.fs), self.bersagli());
+        let nome = Self::quali(cx.fs, &v);
+        v.retain(|&id| cx.fs.trash_it(id).is_ok());
+        if v.is_empty() {
             return;
         }
-        let k = list.iter().position(|&x| x == id).unwrap_or(0);
-        self.open = list.get(k + 1).or(list.get(k.wrapping_sub(1))).copied();
-        self.saved.retain(|s| s.0 != id);
-        self.load();
-        (self.prev_slide, self.slideshow) = (None, None);
-        self.trashed.push(id);
-        self.toast = Some((format!("«{}» {}", name, say("nel Cestino", "moved to Trash")), cx.now_ms));
+        self.saved.retain(|s| !v.contains(&s.0));
+        self.vicina(&list, &v);
+        self.toast = Some((format!("{} {}", nome, say("nel Cestino", "moved to Trash")), cx.now_ms));
+        self.trashed.push(v);
     }
 
     fn undo(&mut self, cx: &mut Ctx) {
-        if let Some(id) = self.trashed.pop() {
-            cx.fs.restore(id);
-            (self.open, self.toast) = (Some(id), None);
+        if let Some(v) = self.trashed.pop() {
+            for &id in &v {
+                cx.fs.restore(id);
+            }
+            self.toast = None;
+            // Di una sola si torna a guardarla; di più, tornano scelte.
+            if let [id] = v[..] { self.open = Some(id) } else { (self.open, self.sel) = (None, v) }
+        }
+    }
+
+    /// Le foto della griglia si scelgono; raccolte, album e ricordi si aprono e basta.
+    fn si_sceglie(&self, id: Id) -> bool {
+        id < MEM_BASE && !(self.src == Source::Albums && self.query.text.is_empty())
+    }
+
+    fn scegli(&mut self, id: Id) {
+        self.ancora = Some(id);
+        match self.sel.iter().position(|&s| s == id) {
+            Some(i) => _ = self.sel.remove(i),
+            None => self.sel.push(id),
         }
     }
 
@@ -352,21 +406,20 @@ impl Photos {
 
     /// Nascondi (o, in Nascoste, mostra di nuovo): la foto esce dalla vista e si passa alla seguente.
     fn hide(&mut self, cx: &mut Ctx) {
-        let Some(id) = self.open else { return };
-        let list = self.photos(cx.fs);
-        let k = list.iter().position(|&x| x == id).unwrap_or(0);
+        let (list, v) = (self.photos(cx.fs), self.bersagli());
+        if v.is_empty() {
+            return;
+        }
         let msg = if self.src == Source::Hidden {
-            self.hidden.retain(|&h| h != id);
+            self.hidden.retain(|h| !v.contains(h));
             "di nuovo in Foto"
         } else {
-            self.hidden.push(id);
+            self.hidden.extend(&v);
             "in Album › Nascoste"
         };
-        self.toast = Some((format!("«{}» {}", cx.fs.label(id), msg), cx.now_ms));
+        self.toast = Some((format!("{} {}", Self::quali(cx.fs, &v), msg), cx.now_ms));
         self.store();
-        self.open = list.get(k + 1).or(list.get(k.wrapping_sub(1))).copied().filter(|&n| n != id);
-        self.load();
-        (self.prev_slide, self.slideshow) = (None, None);
+        self.vicina(&list, &v);
     }
 
     fn slides(&mut self, cx: &mut Ctx) {
@@ -396,34 +449,29 @@ impl Photos {
         b
     }
 
-    /// In cima Cerca e i filtri (chip), poi i Ricordi; sotto le foto a righe che tengono le proporzioni,
+    /// In cima i filtri (chip), poi i Ricordi; sotto le foto a righe che tengono le proporzioni,
     /// divise per mese. Nella vista Album: Raccolte automatiche e album con copertina.
     fn draw_grid(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.now = cx.now_min;
         self.chips.clear();
-        let head = r.h >= 300 || !self.query.text.is_empty();
-        let top = if head { 48 } else { 0 };
+        let head = r.h >= 300 && r.w >= 700 && self.src != Source::Albums;
+        let top = if head { 40 } else { 0 };
         if head {
-            let sf = Rect::new(r.x + 16, r.y + 10, (r.w - 32).min(250), 30);
-            ui::search_field(p, cx.icons, sf, &self.query, !self.query.text.is_empty(), say("Cerca…", "Search…"), "", cx.mouse, &th);
-            if r.w >= 700 && self.src != Source::Albums {
-                let mut x = sf.r() + 14;
-                let on = |s: Source| self.src == s;
-                let mut chips: Vec<(String, Option<Cat>)> = vec![(String::from(say("Tutte", "All")), None)];
-                chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now, &self.hidden).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
-                for (name, c) in chips {
-                    let w = p.text_w(th.fs_small, &name) + 22;
-                    let cr = Rect::new(x, r.y + 12, w, 26);
-                    let sel = match c {
-                        None => self.src == Source::Library,
-                        Some(c) => on(Source::Cat(c)),
-                    };
-                    p.rrect(cr, 13, if sel { th.accent } else { th.sel_soft });
-                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
-                    self.chips.push((cr, c));
-                    x += w + 6;
-                }
+            let mut x = r.x + 16;
+            let on = |s: Source| self.src == s;
+            let mut chips: Vec<(String, Option<Cat>)> = vec![(String::from(say("Tutte", "All")), None)];
+            chips.extend(CATS.iter().filter(|&&c| !media(cx.fs, Source::Cat(c), "", self.now, &self.hidden).is_empty()).map(|&c| (String::from(c.name()), Some(c))));
+            for (name, c) in chips {
+                let w = p.text_w(th.fs, &name) + 24;
+                let cr = Rect::new(x, r.y + 8, w, 28);
+                let sel = match c {
+                    None => self.src == Source::Library,
+                    Some(c) => on(Source::Cat(c)),
+                };
+                ui::tasto(p, cr, &name, if sel { ui::Peso::Principale } else { ui::Peso::Normale }, false, &th);
+                self.chips.push((cr, c));
+                x += w + 6;
             }
         }
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
@@ -438,6 +486,8 @@ impl Photos {
         };
         let old = p.clip_to(r);
         self.cells.clear();
+        self.tondi.clear();
+        self.sel.retain(|s| list.contains(s));
         let pad = if albums { 16 } else { 14 };
         let mut y = r.y + 4 - self.scroll;
         let mut idx = 0usize;
@@ -482,7 +532,7 @@ impl Photos {
                     p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Regular);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
-                        p.stroke(cell.inset(-3), 12, 2, th.accent);
+                        ui::anello(p, cell, 9, &th);
                     }
                 }
                 self.cells.push((id, cell));
@@ -526,7 +576,7 @@ impl Photos {
                             p.text_fit(cell.x + 12, cell.b() - th.fs_title * 5 / 4 - th.fs_small - 14, th.fs_title, &format!("{} {}", MONTHS_LONG[(k % 12) as usize], k / 12), rgb(0xFFFFFF), cw - 24, Weight::Bold);
                             p.text(cell.x + 12, cell.b() - th.fs_small - 10, th.fs_small, &format!("{} {}", v.len(), say("foto", "photos")), rgba(0xFFFFFF, 220));
                             if self.kb == Some(idx) {
-                                p.stroke(cell.inset(-3), 14, 2, th.accent);
+                                ui::anello(p, cell, 11, &th);
                             }
                         }
                         self.cells.push((MEM_BASE + m, cell));
@@ -581,8 +631,22 @@ impl Photos {
                                 p.rrect(Rect::new(cell.r() - sw - 16, cell.b() - th.fs_small - 14, sw + 10, th.fs_small + 8), 7, rgba(0, 120));
                                 p.text(cell.r() - sw - 11, cell.b() - th.fs_small - 10, th.fs_small, &s, rgb(0xFFFFFF));
                             }
-                            if self.kb == Some(idx) {
-                                p.stroke(cell.inset(-3), 8, 2, th.accent);
+                            let scelta = self.sel.contains(&id);
+                            if scelta {
+                                p.stroke(cell, 6, 2, th.accent);
+                                p.stroke(cell.inset(2), 4, 2, th.window);
+                            } else if self.kb == Some(idx) {
+                                ui::anello(p, cell, 5, &th);
+                            }
+                            // Il tondo che sceglie: sulla foto sotto il puntatore, e su tutte mentre si sceglie.
+                            if p.tocco(cell) > 0 || !self.sel.is_empty() {
+                                let q = Rect::new(cell.r() - 28, cell.y + 6, 22, 22);
+                                p.circle(q.cx(), q.cy(), 11, if scelta { th.accent } else { rgba(0, 90) });
+                                p.ring(q.cx(), q.cy(), 11, 2, rgb(0xFFFFFF));
+                                if scelta {
+                                    draw_sym(p, cx.icons, Sym::Check, q.inset(5), th.on(th.accent));
+                                }
+                                self.tondi.push((q.inset(-4), id));
                             }
                         }
                         self.cells.push((id, cell));
@@ -596,7 +660,7 @@ impl Photos {
                 i = j;
             }
         }
-        self.content_h = y + self.scroll - r.y + pad;
+        self.content_h = y + self.scroll - r.y + pad + if self.sel.is_empty() { 0 } else { ui::scelti_h(&th) };
         if list.is_empty() {
             let (s, t) = match (self.query.text.is_empty(), self.src) {
                 (false, _) => (Sym::Search, "Nessun risultato"),
@@ -714,13 +778,9 @@ impl Photos {
         if self.editing {
             // Foglio intero (PSP, telefono): etichetta e cursore sulla stessa riga per stare in una schermata.
             let (ch, sw) = if self.sheet { (24, w / 3) } else { (26, 0) };
-            let cw = (w - 3 * 4) / 4;
-            for (i, l) in LOOKS.iter().enumerate() {
-                let c = Rect::new(x + i as i32 * (cw + 4), y, cw, ch);
-                p.rrect(c, 6, if self.look as usize == i { th.accent } else { th.sel_soft });
-                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
-                self.sliders.push((c, 10 + i as u8));
-            }
+            let zone: [Rect; 4] = core::array::from_fn(|i| Rect::new(x + i as i32 * w / 4, y, w / 4, ch));
+            ui::segmenti_in(p, &zone, &LOOKS, self.look as usize, th.fs_small, cx.mouse, &th);
+            self.sliders.extend(zone.into_iter().zip(10..));
             y += ch + if self.sheet { 8 } else { 14 };
             for (k, label, v) in [(1u8, "Esposizione", self.exposure), (4, "Contrasto", self.contrast), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
                 p.text(x, y, th.fs_small, label, th.text);
@@ -790,6 +850,7 @@ pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = Bitmap::new(nw, nh, 0);
+    let px = &mut o.px[..];
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = match q % 4 {
@@ -798,7 +859,7 @@ pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
                 3 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            o.px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
+            px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
         }
     }
     o
@@ -856,6 +917,49 @@ impl App for Photos {
     }
     fn size(&self) -> (i32, i32) {
         (980, 620)
+    }
+    fn scelti(&self) -> Option<Scelti> {
+        if self.open.is_some() || self.sel.is_empty() {
+            return None;
+        }
+        let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
+        let nasc = if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" };
+        let conto = format!("{} {}", self.sel.len(), if self.sel.len() == 1 { say("scelta", "selected") } else { say("scelte", "selected") });
+        Some(Scelti { area: self.view, conto, verbi: vec![v("Preferito", ".", 401, Sym::Heart), v(nasc, "", 407, Sym::Eye), v("Sposta nel Cestino", "Canc", 405, Sym::Trash)], lascia: 442 })
+    }
+    fn cerca(&self) -> Option<(ui::TextField, String)> {
+        let stato = match self.trovate {
+            _ if self.query.text.is_empty() => String::new(),
+            0 => say("Nessun risultato", "No results").into(),
+            n => format!("{n} {}", say(if n == 1 { "trovata" } else { "trovate" }, "found")),
+        };
+        self.open.is_none().then(|| (self.query.clone(), stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut ui::TextField> {
+        self.open.is_none().then_some(&mut self.query)
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        if k == Key::Esc {
+            self.query.set("");
+        } else {
+            self.query.key(k, m);
+        }
+        (self.scroll, self.kb) = (0, None);
+        self.trovate = self.photos(cx.fs).len();
+    }
+    fn filtri(&self, fs: &Fs) -> Vec<Filtro> {
+        let testa = self.query.text.len() - haiku_testo::filtri(&self.query.text).1.len();
+        let v = media(fs, self.src, &self.query.text[..testa], self.now, &self.hidden);
+        // I mesi e i luoghi che ci sono, i più pieni prima.
+        let mut p: Vec<Filtro> = Vec::new();
+        for (n, sym) in v.iter().flat_map(|&i| [Some((fotocat::mese(fs, i), Sym::Clock)), fotocat::dove(fs, i).map(|d| (d, Sym::Globo))]).flatten() {
+            match p.iter_mut().find(|f| f.parola == n) {
+                Some(f) => f.conto += 1,
+                None => p.push(Filtro { parola: n, sym: Some(sym), conto: 1 }),
+            }
+        }
+        p.sort_by_key(|f| core::cmp::Reverse(f.conto));
+        fotocat::FILTRI.iter().map(|&(f, s)| Filtro::new(f, s, v.iter().filter(|&&i| fotocat::passa(fs, i, f, self.now)).count())).chain(p.into_iter().take(12)).collect()
     }
     fn head(&self) -> Vec<MenuItem> {
         if self.open.is_none() {
@@ -919,8 +1023,9 @@ impl App for Photos {
         }
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
         self.kb = None;
+        self.ctx = None;
         self.press = Some((x, y));
         if self.toast_r.contains(x, y) {
             return self.undo(cx);
@@ -929,8 +1034,18 @@ impl App for Photos {
             if let Some(&(_, c)) = self.chips.iter().find(|(r, _)| r.contains(x, y)) {
                 return self.go(c.map_or(Source::Library, Source::Cat));
             }
+            if let Some(&(_, id)) = self.tondi.iter().find(|(r, _)| r.contains(x, y)) {
+                return self.scegli(id);
+            }
             if let Some(&(id, _)) = self.cells.iter().find(|(_, r)| r.contains(x, y)) {
-                self.pick(cx, id);
+                let k = |id: Id| self.cells.iter().position(|c| c.0 == id);
+                match (k(id), self.ancora.and_then(k)) {
+                    _ if !self.si_sceglie(id) => self.pick(cx, id),
+                    (Some(b), Some(a)) if m.shift => self.sel = self.cells[a.min(b)..=a.max(b)].iter().map(|c| c.0).collect(),
+                    // Mentre si sceglie, un clic aggiunge o toglie.
+                    _ if m.cmd() || m.shift || !self.sel.is_empty() => self.scegli(id),
+                    _ => self.pick(cx, id),
+                }
             }
             return;
         }
@@ -990,15 +1105,26 @@ impl App for Photos {
         self.scroll = (self.scroll - d * 20).clamp(0, max);
     }
 
-    fn context(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) -> Option<Vec<MenuItem>> {
-        self.open.map(|_| self.image_menu())
+    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
+        if self.open.is_some() {
+            return Some(self.image_menu());
+        }
+        let id = self.cells.iter().find(|(_, r)| r.contains(x, y)).map(|c| c.0).filter(|&i| self.si_sceglie(i))?;
+        self.ctx = Some(id);
+        let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
+        Some(vec![
+            v("Apri", "Invio", 441, Sym::Photo),
+            v(if self.sel.contains(&id) { "Togli dalla scelta" } else { "Seleziona" }, "", 443, Sym::Check),
+            MenuItem::sep(),
+            v("Preferito", ".", 401, Sym::Heart),
+            v(if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" }, "", 407, Sym::Eye),
+            MenuItem::sep(),
+            v("Sposta nel Cestino", "Canc", 405, Sym::Trash),
+        ])
     }
 
     /// Tasti di Loupe e GNOME Foto: Ctrl+R ruota a destra (con Maiusc a sinistra), F9 proprietà,
     /// Canc nel Cestino, Ctrl+Z lo annulla, F5 presentazione, Alt+1..3 le viste, Esc indietro.
-    fn campi(&mut self) -> Vec<&mut ui::TextField> {
-        if self.open.is_some() { Vec::new() } else { alloc::vec![&mut self.query] }
-    }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let (v, ctrl) = (self.open.is_some(), m.ctrl && !m.sup);
         // Telefono a tasti: le cifre non scrivono nella ricerca; nel visore OK segna il preferito.
@@ -1012,15 +1138,18 @@ impl App for Photos {
                 _ => {}
             }
         }
+        self.ctx = None;
         let id = match k {
+            Key::Char('.') if !self.sel.is_empty() => 401,
+            Key::Char('f' | 'F') if ctrl && !v => 445,
             Key::Backspace if !v && !self.query.text.is_empty() => {
-                self.query.key(k, m);
-                self.scroll = 0;
+                self.cerca_key(cx, k, m);
+                cx.reqs.push(Req::Cerca(true));
                 return true;
             }
             Key::Char(c) if !v && !m.ctrl && !m.alt && !m.sup && (c as u32) >= 32 => {
-                self.query.key(k, m);
-                (self.scroll, self.kb) = (0, None);
+                self.cerca_key(cx, k, m);
+                cx.reqs.push(Req::Cerca(true));
                 return true;
             }
             Key::Esc | Key::Backspace => return self.back(),
@@ -1036,6 +1165,7 @@ impl App for Photos {
                 return true;
             }
             Key::Char('r' | 'R') if ctrl && v => 400 + 4 * m.shift as u16,
+            Key::Char('a') if ctrl && !v => 444,
             Key::Char('.') if v => 401,
             Key::Char(c @ '0'..='5') if v && !m.alt && !ctrl => {
                 if let Some(o) = self.open {
@@ -1045,7 +1175,7 @@ impl App for Photos {
             }
             Key::F(9) if v => 412,
             Key::F(5) => 403,
-            Key::Delete if v => 405,
+            Key::Delete if v || !self.sel.is_empty() => 405,
             Key::Char('z') if ctrl && !self.trashed.is_empty() => 406,
             Key::Char('+') if ctrl => 410,
             Key::Char('-') if ctrl => 411,
@@ -1080,16 +1210,18 @@ impl App for Photos {
     }
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Vai", self.views()), ("Immagine", self.image_menu()), ("Vista", vec![MenuItem::new("Ingrandisci miniature", "Ctrl +", 410), MenuItem::new("Riduci miniature", "Ctrl -", 411)])]
+        vec![("Vai", self.views()), ("Immagine", self.image_menu()), ("Vista", vec![MenuItem::new("Cerca", "Ctrl F", 445).sym(Sym::Search).enabled(self.open.is_none()), MenuItem::new("Seleziona tutto", "Ctrl A", 444).enabled(self.open.is_none()), MenuItem::sep(), MenuItem::new("Ingrandisci miniature", "Ctrl +", 410), MenuItem::new("Riduci miniature", "Ctrl -", 411)])]
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             400 | 404 => self.rotate = (self.rotate + if id == 400 { 1 } else { 3 }) % 4,
             401 => {
-                if let Some(o) = self.open {
-                    let f = !cx.fs.node(o).fav;
-                    (cx.fs.node_mut(o).fav, self.fav) = (f, f);
+                // Preferite tutte, o nessuna se lo sono già tutte.
+                let v = self.bersagli();
+                let f = !v.iter().all(|&i| cx.fs.node(i).fav);
+                for id in v {
+                    (cx.fs.node_mut(id).fav, self.fav) = (f, f);
                 }
             }
             402 => (self.editing, self.info) = (!self.editing, false),
@@ -1117,7 +1249,21 @@ impl App for Photos {
             440 => {
                 self.back();
             }
+            441 => {
+                if let Some(id) = self.ctx {
+                    self.pick(cx, id);
+                }
+            }
+            442 => self.sel.clear(),
+            443 => {
+                if let Some(id) = self.ctx {
+                    self.scegli(id);
+                }
+            }
+            445 => cx.reqs.push(Req::Cerca(true)),
+            444 => self.sel = self.cells.iter().map(|c| c.0).filter(|&i| self.si_sceglie(i)).collect(),
             _ => {}
         }
+        self.ctx = None;
     }
 }

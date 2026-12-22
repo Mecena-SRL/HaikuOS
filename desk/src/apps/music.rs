@@ -6,6 +6,7 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::elenco::{Colonne, Testa};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::say;
@@ -42,7 +43,7 @@ pub struct Music {
     rows: Vec<(Id, Rect)>,
     kb: Option<usize>,
     /// «Riproduci» della scheda dell'album.
-    tutto: Rect,
+    pub tondi: [Rect; 2],
     /// Il player di sistema in fondo.
     player: Striscia,
     /// Si sta guardando un video: riempie il foglio, al buio, coi tasti sopra.
@@ -50,6 +51,9 @@ pub struct Music {
     vis: Visione,
     view: Rect,
     content_h: i32,
+    /// La tabella dei brani: le sue colonne e quella che ordina (vero: all'indietro).
+    colonne: Colonne,
+    ordine: Option<(usize, bool)>,
 }
 
 pub(crate) fn secs(fs: &Fs, id: Id) -> u32 {
@@ -114,9 +118,11 @@ impl Music {
             player: Striscia::default(),
             guarda: false,
             vis: Visione::default(),
-            tutto: Rect::default(),
+            tondi: Default::default(),
             view: Rect::default(),
             content_h: 0,
+            colonne: Colonne::new(&[450, 250, 180, 120]),
+            ordine: None,
         };
         if let Some(f) = file {
             m.play_file(fs, f);
@@ -138,8 +144,21 @@ impl Music {
         });
         if let Some(al) = &self.album {
             v.retain(|&i| &meta(fs, i).2 == al);
+        } else if let Some((k, giu)) = self.ordine.filter(|_| self.tabella()) {
+            v.sort_by_cached_key(|&i| {
+                let m = meta(fs, i);
+                (if k == 3 { secs(fs, i) } else { 0 }, crate::fs::lower([&m.0, &m.1, &m.2, ""][k]))
+            });
+            if giu {
+                v.reverse();
+            }
         }
         v
+    }
+
+    /// Brani e video stanno in una tabella; gli album e gli artisti hanno la loro forma.
+    fn tabella(&self) -> bool {
+        self.album.is_none() && matches!(self.section, Section::Songs | Section::Videos)
     }
 
     pub fn current(&self) -> Option<Id> {
@@ -253,7 +272,7 @@ impl Music {
                 p.text_fit(cell.x, cell.b() + 8, th.fs, &al, th.text, cw, Weight::Regular);
                 p.text_fit(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &ar, th.text2, cw, Weight::Regular);
                 if self.kb == Some(self.rows.len()) {
-                    p.stroke(cell.inset(-3), 8, 2, th.accent);
+                    ui::anello(p, cell, 5, &th);
                 }
             }
             self.rows.push((id, cell));
@@ -266,33 +285,25 @@ impl Music {
     fn draw_rows(&mut self, cx: &mut Ctx, p: &mut Painter, body: Rect, list: &[Id], mut y: i32) -> i32 {
         let th = *cx.th;
         let (cur, detail, rh) = (self.current(), self.album.is_some(), th.row_h + 6);
+        let mut celle = Vec::new();
         if detail && !list.is_empty() {
-            // Scheda dell'album: copertina, titolo, artista, durata e «Riproduci» (a destra se c'è
-            // poca altezza, come sulla PSP).
-            let k = 140.min(body.w / 3).min(body.h / 2);
-            let cover = Rect::new(body.x + 16, y, k, k);
-            art(cx, p, list[0], cover, 6);
+            // Testata dell'album: copertina, titolo, una riga (artista, brani, durata) e i comandi.
             let (_, ar, al) = meta(cx.fs, list[0]);
-            let (tx, ts, low) = (cover.r() + 20, th.fs_title * 3 / 2, k < 100);
-            let tw = body.r() - tx - 16 - if low { 136 } else { 0 };
-            p.title_fit(tx, y + 2, ts, &al, th.text, tw);
-            p.text_fit(tx, y + 8 + ts * 5 / 4, th.fs, &ar, th.text2, tw, Weight::Regular);
             let total: u32 = list.iter().map(|&i| secs(cx.fs, i)).sum();
-            let iy = y + 12 + ts * 5 / 4 + th.fs * 5 / 4;
-            p.text(tx, iy, th.fs_small, &format!("{} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60), th.text3);
-            let pb = if low { Rect::new(body.r() - 136, y + 2, 120, 30) } else { Rect::new(tx, cover.b() - 30, 120.min(tw), 30) };
-            ui::button(p, pb, "Riproduci", true, &th);
-            self.tutto = pb;
-            y = cover.b().max(iy + th.fs_small * 5 / 4) + 20;
+            let nota = format!("{ar} · {} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60);
+            let (bassa, verbi) = (body.h < 320, [(Sym::Play, "Riproduci", false), (Sym::Shuffle, "Casuale", false)]);
+            let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, bassa, [body.x + 16, y, body.w - 32], 120.min(body.h / 4), true, verbi.len());
+            let [vx, vy, vw, vh] = posa.volto;
+            art(cx, p, list[0], Rect::new(vx, vy, vw, vh), 6);
+            crate::anteprima::testata(p, Some(cx.icons), &posa, bassa, &al, &nota, &verbi, &th);
+            self.tondi = [0, 1].map(|i| Rect::new(posa.comandi[i][0], posa.comandi[i][1], posa.comandi[i][2], posa.comandi[i][3]));
+            y += posa.alta + 20;
         } else if self.section != Section::Artists {
-            for (label, pct) in [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)] {
-                let x = body.x + 16 + (body.w - 32) * pct / 100 + if pct == 0 { rh - 6 } else { 0 };
-                p.text(x, y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text3);
-            }
-            p.fill(Rect::new(body.x + 12, y + rh - 1, body.w - 24, 1), th.sep);
-            y += rh + 2;
+            celle = self.colonne.testa(p, cx.icons, Rect::new(body.x + 6, y, body.w - 12, th.row_h), &[("Titolo", false), ("Artista", false), ("Album", false), ("Durata", true)], self.ordine, &th);
+            y += th.row_h + 4;
         }
         let mut group = String::new();
+        let sm = th.fs_small;
         for &id in list {
             let (t, a, al) = meta(cx.fs, id);
             if self.section == Section::Artists && !detail && a != group {
@@ -306,10 +317,10 @@ impl Music {
             if row.b() < body.y || row.y > body.b() {
                 continue;
             }
-            if self.kb == Some(i) {
-                p.rrect(row, 6, th.sel_soft);
-            } else if i % 2 == 1 {
-                p.rrect(row, 6, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
+            let caldo = p.tocco(row) > 0;
+            ui::scelta(p, row, &th, self.kb == Some(i), !p.dietro, caldo);
+            if self.kb != Some(i) && !caldo && i % 2 == 1 {
+                p.rrect(row, 8, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
             }
             let (on, w, lead) = (Some(id) == cur, row.w - 20, rh - 10);
             let ty = row.y + (rh - th.fs * 5 / 4) / 2;
@@ -326,22 +337,29 @@ impl Music {
             } else {
                 p.text_center(ar, th.fs_small, &format!("{}", i + 1), th.text3, Weight::Regular);
             }
+            let ink = if on { th.accent } else { th.text };
+            if let [c0, c1, c2, c3] = celle[..] {
+                let c = |c: Rect| Rect { y: row.y, h: rh, ..c };
+                Colonne::dato(p, Rect::new(ar.r(), row.y, c0.r() - ar.r(), rh), th.fs, &t, ink, false);
+                Colonne::dato(p, c(c1), sm, &a, th.text2, false);
+                Colonne::dato(p, c(c2), sm, &al, th.text2, false);
+                Colonne::dato(p, c(c3), sm, &mmss(secs(cx.fs, id) * 1000), th.text2, true);
+                continue;
+            }
             let cols: [(&str, i32, i32); 3] = if detail {
                 [(&t, 0, 88), ("", 0, 0), ("", 0, 0)]
-            } else if self.section == Section::Artists {
-                [(&t, 0, 55), (&al, 55, 35), ("", 0, 0)]
             } else {
-                [(&t, 0, 45), (&a, 45, 25), (&al, 70, 20)]
+                [(&t, 0, 55), (&al, 55, 35), ("", 0, 0)]
             };
             for (k, (s, x0, cw)) in cols.into_iter().enumerate().filter(|c| !c.1 .0.is_empty()) {
                 let (x, cw) = (row.x + 10 + w * x0 / 100, w * cw / 100 - 8);
                 if k == 0 {
-                    p.text_fit(x + lead + 4, ty, th.fs, s, if on { th.accent } else { th.text }, cw - lead - 4, Weight::Regular);
+                    p.text_fit(x + lead + 4, ty, th.fs, s, ink, cw - lead - 4, Weight::Regular);
                 } else {
-                    p.text_fit(x, ty, th.fs_small, s, th.text2, cw, Weight::Regular);
+                    p.text_fit(x, ty, sm, s, th.text2, cw, Weight::Regular);
                 }
             }
-            p.text(row.x + 10 + w * 90 / 100, ty, th.fs_small, &mmss(secs(cx.fs, id) * 1000), th.text2);
+            p.text(row.x + 10 + w * 90 / 100, ty, sm, &mmss(secs(cx.fs, id) * 1000), th.text2);
         }
         y
     }
@@ -387,7 +405,8 @@ impl App for Music {
         self.view = body;
         let old = p.clip_to(body);
         self.rows.clear();
-        self.tutto = Rect::default();
+        self.colonne.via();
+        self.tondi = Default::default();
         let list = self.list(cx.fs);
         let y = body.y + 12 - self.scroll;
         let end = if self.section == Section::Albums && self.album.is_none() { self.draw_albums(cx, p, body, &list, y) } else { self.draw_rows(cx, p, body, &list, y) };
@@ -415,15 +434,40 @@ impl App for Music {
         if self.player.down(cx.media, x, y) {
             return;
         }
-        if self.tutto.contains(x, y) {
-            return self.menu(cx, 507);
+        if let Some(k) = self.tondi.iter().position(|r| r.contains(x, y)) {
+            // Casuale parte da un brano a caso e mescola, Riproduci dal primo e in ordine.
+            self.shuffle = k == 1;
+            let i = if k == 1 { (cx.now_ms as usize / 16) % self.rows.len().max(1) } else { 0 };
+            if let Some(&(f, _)) = self.rows.get(i) {
+                self.play(cx.fs, f);
+            }
+            return self.sync(cx);
+        }
+        match self.colonne.premi(x, y, clicks) {
+            // Il terzo tocco torna all'ordine di partenza: per album.
+            Some(Testa::Ordina(k)) => {
+                self.ordine = match self.ordine {
+                    Some((o, giu)) if o == k => (!giu).then_some((k, true)),
+                    _ => Some((k, false)),
+                };
+                return;
+            }
+            Some(Testa::Bordo) => return,
+            None => {}
         }
         if let Some(&(id, _)) = self.rows.iter().find(|(_, r)| r.contains(x, y)) {
             self.pick(cx.fs, id);
         }
     }
 
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.colonne.sul_bordo(x, y) { Cursor::ResizeH } else { Cursor::Arrow }
+    }
+
     fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
+        if self.colonne.tira(x) {
+            return;
+        }
         self.vis.drag(cx.media, x);
         self.player.drag(cx.media, x);
     }
@@ -431,6 +475,7 @@ impl App for Music {
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.vis.up();
         self.player.up();
+        self.colonne.lascia();
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {

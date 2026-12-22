@@ -5,8 +5,7 @@
 //!
 //! `TRACCIA=file` scrive ogni comando e stato letto, da confrontare con le descrizioni di Mesa.
 
-#[path = "../../hgpu/tests/caso/mod.rs"]
-mod caso;
+mod banco;
 #[path = "../../hgpu/tests/sim/mod.rs"]
 mod sim;
 
@@ -16,18 +15,20 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
 
-use caso::{Rng, Taste};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Mem, Part, Point, Screen, Span, Work};
+use banco::caso::Rng;
+use banco::{lines, until, HIGH, PITCH, WIDE};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::surface::Rect;
-use haiku_gpu::{conform, kernels, Program};
-use haiku_gpudrv::intel::{Card, Frame, Intel, Regs};
+use haiku_gpudrv::intel::{Card, Intel, Regs};
+use haiku_gpudrv::Frame;
 use sim::{read, Ins, Ram, Thread};
+
+banco!(Fake);
 
 const BAR: u32 = 16 << 20;
 const PAGE: u64 = 4096;
 /// Lo schermo del firmware: dove sta nella tabella globale, e la sua misura.
-const FRAME: Frame = Frame { at: 0x20_0100, pitch: 1280, w: 300, h: 200 };
+const FRAME: Frame = Frame { at: 0x20_0100, pitch: PITCH, w: WIDE, h: HIGH };
 
 /// Una scheda da imitare e ciò che il driver ne deve capire.
 struct Kind {
@@ -140,7 +141,9 @@ struct Dev {
     resets: u32,
     notes: Vec<String>,
     /// Quante volte ancora si trova RAM.
-    quota: Option<u32>,
+    quota: Option<usize>,
+    /// Le pagine dello schermo.
+    px: &'static [u32],
     trace: Option<std::fs::File>,
 }
 
@@ -185,6 +188,7 @@ impl Dev {
             resets: 0,
             notes: vec![],
             quota: None,
+            px: &[],
             trace,
         }
     }
@@ -733,14 +737,6 @@ impl Fake {
     fn new(k: &'static Kind) -> Fake {
         Fake(Rc::new(RefCell::new(Dev::new(k))))
     }
-
-    /// RAM di un altro programma, che la scheda può vedere.
-    fn lend(&self, words: usize) -> &'static mut [u32] {
-        let mut h = self.clone();
-        let d = h.dma(4 * words).unwrap();
-        // SAFETY: appena presa, resta fino alla fine della prova.
-        unsafe { std::slice::from_raw_parts_mut(d.at() as *mut u32, words) }
-    }
 }
 
 impl Host for Fake {
@@ -794,327 +790,85 @@ impl Regs for Fake {
     }
 }
 
-type G<'a> = Intel<'a, Fake, Fake>;
+type G = Intel<'static, Fake, Fake>;
 
-/// Una scheda accesa, con lo schermo del firmware (la sua memoria).
-fn power(f: &Fake, lines: &'static Lines) -> (G<'static>, &'static mut [u32]) {
-    let k = f.0.borrow().k;
-    let px = f.lend((FRAME.pitch as usize * FRAME.h as usize + 4096) / 4);
-    let bus = f.bus(px.as_ptr() as usize, 4).unwrap();
-    for i in 0..px.len() as u32 / 1024 {
-        let at = BAR / 2 + 8 * (FRAME.at as u32 / 4096 + i);
-        let v = bus + i as u64 * PAGE | 1;
-        f.0.borrow_mut().regs.extend([(at, v as u32), (at + 4, (v >> 32) as u32)]);
+impl banco::Fake for Fake {
+    type Gpu = G;
+    const KINDS: usize = KINDS.len();
+
+    fn new(kind: usize) -> Fake {
+        Fake::new(&KINDS[kind])
     }
-    let card = Card { name: k.name, gmch: k.gmch, bar: BAR, screen: Some(FRAME) };
-    let g = Intel::new(f.clone(), f.clone(), lines, card).unwrap_or_else(|e| panic!("{}: {e:?}\n{}", k.name, f.0.borrow().notes.join("\n")));
-    (g, px)
-}
 
-fn lines() -> &'static Lines {
-    Box::leak(Box::default())
-}
-
-fn all(mem: Mem, words: usize) -> Span {
-    Span { mem, off: 0, len: 4 * words as u64 }
-}
-
-fn words(g: &mut G, m: Mem) -> Vec<u32> {
-    g.map(m).unwrap().chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
-}
-
-/// Guarda finché il punto non arriva, e raccoglie gli errori che la scheda dice intanto.
-fn until(g: &mut G, lines: &Lines, p: Point) -> Vec<Error> {
-    let mut errors = vec![];
-    while !lines.reached(p) && errors.last() != Some(&Error::Lost) {
-        errors.extend(g.poll().err());
-    }
-    errors
-}
-
-#[test]
-fn conformita_su_ogni_famiglia() {
-    for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
-        let i = *g.info();
-        assert_eq!((i.name, i.units as u32, i.tick_ps), (k.name, k.eus, k.tick));
-        assert_eq!(g.screens(), [Screen { w: FRAME.w, h: FRAME.h }]);
-        for _ in 0..3 {
-            let done = conform::run(&mut g, lines, 3, &|| f.now_us());
-            assert_eq!(done, Ok(()), "{}: {}", k.name, f.0.borrow().notes.join("\n"));
-        }
-        let d = f.0.borrow();
-        assert_eq!((d.notes.len(), d.resets), (0, 2), "{}: {}", k.name, d.notes.join("\n"));
-    }
-}
-
-/// Programmi a caso, dal registro alla memoria: gli stessi risultati dell'interprete.
-#[test]
-fn programmi_a_caso() {
-    let n = std::env::var("SEMI").ok().and_then(|s| s.parse().ok()).unwrap_or(120u64);
-    let mut cards: Vec<_> = KINDS.iter().map(|k| (Fake::new(k), lines())).map(|(f, l)| (power(&f, l).0, l)).collect();
-    for seed in 0..n {
-        let i = seed as usize % KINDS.len();
-        let (g, lines) = &mut cards[i];
-        let c = caso::caso(seed, Taste { wild: true, loose: true, group: seed / 12 % 3 == 1, rows: seed / 12 % 3 == 2 });
-        let threads = [64u32, 100, 128][seed as usize % 5 % 3].next_multiple_of(c.p.block);
-        let start = c.start(threads);
-        let bufs = [&c.input, &start[0], &start[1]].map(|v| {
-            let m = g.alloc(4 * v.len() as u64, Heap::Shared).unwrap();
-            g.map(m).unwrap().chunks_exact_mut(4).zip(v).for_each(|(b, v)| b.copy_from_slice(&v.to_le_bytes()));
-            all(m, v.len())
-        });
-        let (pipe, p) = (g.pipeline(c.p.code().unwrap()).unwrap(), lines.next(0));
-        // Uno su due in due pezzi, dal secondo al primo.
-        let half = (seed as u32 % 2 * threads / 2).next_multiple_of(c.p.block).min(threads);
-        let (params, bufs) = (&c.params(threads)[..], &bufs[..]);
-        let part = |first, threads| Cmd::Dispatch { pipe, params, bufs, first, threads };
-        g.submit(0, &[part(half, threads - half), part(0, half)], &[], p).unwrap();
-        assert_eq!(until(g, lines, p), []);
-        let got = [words(g, bufs[1].mem), words(g, bufs[2].mem)];
-        assert_eq!(c.differ(&c.want(threads), &got, 0.0), None, "seme {seed}, {}", KINDS[i].name);
-        bufs.iter().for_each(|b| g.free(b.mem).unwrap());
-        g.drop_pipeline(pipe).unwrap();
-    }
-}
-
-#[test]
-fn schermo() {
-    for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, px) = power(&f, lines);
+    /// Lo schermo del firmware è RAM, che la tabella globale mostra già.
+    fn power(&self, lines: &'static Lines) -> Result<G, Error> {
+        let k = self.0.borrow().k;
+        let px = self.lend((PITCH as usize * HIGH as usize + 4096) / 4);
         px.fill(7);
-        let (from, pitch) = (FRAME.at as usize % 4096 / 4, FRAME.pitch as usize / 4);
-        // Un'immagine più grande dello schermo, che comincia a metà di una memoria.
-        let (w, h) = (330, 230);
-        let m = g.alloc(4 * (w * h + 5) as u64, Heap::Shared).unwrap();
-        g.map(m).unwrap().chunks_exact_mut(4).enumerate().for_each(|(i, b)| b.copy_from_slice(&(i as u32 * 3).to_le_bytes()));
-        let src = Span { mem: m, off: 20, len: 4 * (w * h) as u64 };
-        let mut want = px.to_vec();
-        for (n, r) in [(10, 20, 100, 50), (290, 190, 40, 40), (299, 199, 1, 1), (300, 0, 30, 9), (0, 200, 9, 30), (5, 5, 0, 0), (0, 0, 300, 200)].into_iter().enumerate() {
-            let rect = Rect { x: r.0, y: r.1, w: r.2, h: r.3 };
-            for y in r.1 as usize..(r.1 + r.3).min(FRAME.h) as usize {
-                for x in r.0 as usize..(r.0 + r.2).min(FRAME.w) as usize {
-                    want[from + y * pitch + x] = 3 * (5 + y * w + x) as u32;
-                }
-            }
-            let p = lines.next(0);
-            g.submit(0, &[Cmd::Present { screen: 0, src, pitch: 4 * w as u32, rect }], &[], p).unwrap();
-            assert_eq!(until(&mut g, lines, p), []);
-            assert!(px == want, "{}: rettangolo {n}", k.name);
+        let bus = self.bus(px.as_ptr() as usize, 4).unwrap();
+        for i in 0..px.len() as u32 / 1024 {
+            let at = BAR / 2 + 8 * (FRAME.at as u32 / 4096 + i);
+            let v = bus + i as u64 * PAGE | 1;
+            self.0.borrow_mut().regs.extend([(at, v as u32), (at + 4, (v >> 32) as u32)]);
         }
-        let rect = Rect { x: 0, y: 0, w: 1, h: 1 };
-        assert_eq!(g.submit(0, &[Cmd::Present { screen: 1, src, pitch: 4 * w as u32, rect }], &[], lines.next(0)), Err(Error::Range));
+        self.0.borrow_mut().px = px;
+        let g = G::new(self.clone(), self.clone(), lines, Card { name: k.name, gmch: k.gmch, bar: BAR, screen: Some(FRAME) })?;
+        assert_eq!((g.info().units as u32, g.info().tick_ps), (k.eus, k.tick));
+        Ok(g)
     }
-}
 
-/// Un lancio che non finisce mai: la scheda riparte, i lavori dopo di lui si fanno, l'errore si dice
-/// una volta. Se succede tre volte di fila si rinuncia.
-#[test]
-fn riparte_da_un_programma_senza_fine() {
-    for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
-        let mems = [(); 6].map(|_| g.alloc(4000, Heap::Local).unwrap());
-        f.0.borrow_mut().fuse = Some(3);
-        for (i, m) in mems.iter().enumerate() {
-            g.submit(0, &[Cmd::Fill { dst: all(*m, 1000), value: i as u32 + 1 }], &[], Point { line: 0, value: i as u64 + 1 }).unwrap();
-        }
-        assert_eq!(until(&mut g, lines, Point { line: 0, value: 6 }), [Error::Program(haiku_gpu::Error::Budget)], "{}", k.name);
-        for (i, m) in mems.iter().enumerate() {
-            assert!(words(&mut g, *m).iter().all(|v| *v == if i == 2 { 0 } else { i as u32 + 1 }), "{}: {i}", k.name);
-        }
-        assert_eq!(f.0.borrow().resets, 4);
-        assert!(f.0.borrow().notes[0].contains("all'invio 4")); // il primo prepara il contesto
-        assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
-        let mut errors = vec![];
-        while errors.last() != Some(&Error::Lost) {
-            f.0.borrow_mut().fuse = Some(1);
-            let p = lines.next(0);
-            g.submit(0, &[Cmd::Fill { dst: all(mems[0], 1000), value: 9 }], &[], p).unwrap();
-            errors.extend(until(&mut g, lines, p));
-        }
-        let budget = Error::Program(haiku_gpu::Error::Budget);
-        assert_eq!(errors, [budget, budget, Error::Lost]);
-        assert_eq!(g.submit(0, &[], &[], lines.next(0)), Err(Error::Lost));
-        g.free(mems[0]).unwrap();
+    fn name(&self) -> &'static str {
+        self.0.borrow().k.name
     }
-}
 
-/// Molti invii di fila, ognuno sul risultato di quello prima: otto alla volta, in ordine, mentre
-/// l'anello gira più volte.
-#[test]
-fn fila_piena() {
-    let mut p = Program::<64>::new();
-    let (g0, n, three, four) = (p.gid(), p.param(0), p.konst(3), p.konst(4));
-    let at = p.mul(g0, four);
-    let v = p.load(0, at);
-    let v = p.mad(v, three, n);
-    p.store(0, at, v);
-    for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
-        let (m, pipe) = (g.alloc(400, Heap::Shared).unwrap(), g.pipeline(p.code().unwrap()).unwrap());
-        let (mut want, mut busy) = (0u32, 0);
-        let fence = Cmd::Barrier { after: Work::ALL, before: Work::ALL };
-        for n in 1..=100u32 {
-            want = want.wrapping_mul(3).wrapping_add(n);
-            let cmds = [fence, Cmd::Dispatch { pipe, params: &[n], bufs: &[all(m, 100)], first: 0, threads: 100 }];
-            while let Err(e) = g.submit(0, &cmds, &[], Point { line: 0, value: n as u64 }) {
-                assert_eq!(e, Error::Busy);
-                assert_eq!(n as u64 - 1 - lines.next(0).value + 1, 8);
-                busy += 1;
-                g.poll().unwrap();
-            }
-        }
-        assert_eq!(until(&mut g, lines, Point { line: 0, value: 100 }), []);
-        assert_eq!(words(&mut g, m), [want; 100], "{}", k.name);
-        let d = f.0.borrow();
-        assert!(busy > 0 && d.lite > 10 && d.resets == 2, "{busy} {}", d.lite);
+    fn lend(&self, words: usize) -> &'static mut [u32] {
+        let d = self.clone().dma(4 * words).unwrap();
+        // SAFETY: appena presa, resta fino alla fine della prova.
+        unsafe { std::slice::from_raw_parts_mut(d.at() as *mut u32, words) }
     }
-}
 
-#[test]
-fn memorie_e_programmi() {
-    for k in [&LOW, &OLD, &NEW] {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
-        let fill = |g: &mut G, dst: Span, value: u32| {
-            let p = lines.next(0);
-            g.submit(0, &[Cmd::Fill { dst, value }], &[], p).unwrap();
-            assert_eq!(until(g, lines, p), []);
-        };
-        // RAM d'altri che comincia e finisce in mezzo a una pagina.
-        let (a, b) = (f.lend(4096), f.lend(4096));
-        let part = |s: &[u32]| Part { addr: s.as_ptr() as usize, len: 4 * s.len() };
-        // SAFETY: `a` e `b` restano fino alla fine e la scheda li usa da sola.
-        let m = unsafe { g.import(&[part(&a[3..1500])]) }.unwrap();
-        fill(&mut g, Span { mem: m, off: 8, len: 4 * 1494 }, 5);
-        assert!(a.iter().enumerate().all(|(i, v)| *v == if (5..1499).contains(&i) { 5 } else { 0 }));
-        assert_eq!(g.map(m).map(|m| m.len()), Some(4 * 1497));
-        g.free(m).unwrap();
-        // Pezzi sparsi, che per la scheda stanno in fila.
-        // SAFETY: come sopra.
-        let m = unsafe { g.import(&[part(&b[1000..1024]), part(&a[2048..3072]), part(&b[..7])]) }.unwrap();
-        assert!(g.map(m).is_none());
-        fill(&mut g, all(m, 24 + 1024 + 7), 6);
-        assert!(b[1000..1024].iter().chain(&a[2048..3072]).chain(&b[..7]).all(|v| *v == 6) && b[7] == 0 && b[999] == 0 && a[3072] == 0);
-        g.free(m).unwrap();
-        // SAFETY: rifiutati, non li usa nessuno.
-        let bad = [&[][..], &[part(&a[..5]), part(&b[..5])], &[part(&a[..0])]].map(|p| unsafe { g.import(p) });
-        assert_eq!(bad, [Err(Error::Range); 3]);
-        // Uno stesso posto che cambia RAM mentre la scheda lavora: la voce vecchia non deve servire.
-        let other = g.alloc(100_000, Heap::Local).unwrap();
-        for n in 1..50u32 {
-            let m = g.alloc(4096 * (1 + n as u64 % 5), Heap::Shared).unwrap();
-            assert!(words(&mut g, m).iter().all(|v| *v == 0));
-            let (p, q) = (Point { line: 1, value: 2 * n as u64 }, Point { line: 1, value: 2 * n as u64 + 1 });
-            g.submit(0, &[Cmd::Fill { dst: all(m, 1024), value: n }], &[], p).unwrap();
-            while g.submit(0, &[Cmd::Fill { dst: all(other, 25_000), value: n }], &[], q) == Err(Error::Busy) {
-                g.poll().unwrap();
-            }
-            assert_eq!(until(&mut g, lines, p), []);
-            assert!(words(&mut g, m)[..1024].iter().all(|v| *v == n));
-            g.free(m).unwrap();
-        }
-        assert_eq!(until(&mut g, lines, Point { line: 1, value: 99 }), []);
-        g.free(other).unwrap();
-        // Tutto ciò che si è preso torna indietro, anche quando non c'è più posto.
-        let count = || {
-            let mut d = f.0.borrow_mut();
-            (d.blocks.len(), d.seen())
-        };
-        let before = count();
-        let mut p = Program::<64>::new();
-        kernels::copy(&mut p);
-        let mut pipes = vec![];
-        let full = loop {
-            match g.pipeline(p.code().unwrap()) {
-                Ok(p) => pipes.push(p),
-                Err(e) => break e,
-            }
-        };
-        let mut mems = vec![];
-        let none = loop {
-            match g.alloc(5000, Heap::Local) {
-                Ok(m) => mems.push(m),
-                Err(e) => break e,
-            }
-        };
-        assert_eq!((full, pipes.len(), none, mems.len()), (Error::NoSpace, 64, Error::NoSpace, 128));
-        pipes.into_iter().for_each(|p| g.drop_pipeline(p).unwrap());
-        mems.into_iter().for_each(|m| g.free(m).unwrap());
-        assert_eq!((g.alloc(0, Heap::Local), g.alloc((1 << 30) + 1, Heap::Local)), (Err(Error::NoSpace), Err(Error::NoSpace)));
-        assert_eq!(count(), before);
-        // SAFETY: come sopra.
-        let m = unsafe { g.import(&[part(&a[1000..1050])]) }.unwrap();
-        g.free(m).unwrap();
-        assert_eq!(count(), before);
+    fn pixels(&self) -> Vec<u32> {
+        self.0.borrow().px[FRAME.at as usize % 4096 / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
     }
-}
 
-/// Se la RAM finisce a metà di un lavoro, ciò che si era preso torna indietro.
-#[test]
-fn ram_finita() {
-    let live = [false, true].map(|poor| {
-        let f = Fake::new(&BIG);
-        let (mut g, _) = power(&f, lines());
-        let mut p = Program::<64>::new();
-        kernels::copy(&mut p);
-        // Così grande che servono più tabelle.
-        for n in 0.. {
-            f.0.borrow_mut().quota = poor.then_some(n);
-            if g.alloc(5 << 20, Heap::Local).and_then(|m| g.free(m)).is_ok() {
-                break;
-            }
-        }
-        for n in 0.. {
-            f.0.borrow_mut().quota = poor.then_some(n);
-            if g.pipeline(p.code().unwrap()).and_then(|p| g.drop_pipeline(p)).is_ok() {
-                break;
-            }
-        }
-        let n = f.0.borrow().blocks.len();
-        n
-    });
-    assert_eq!(live[0], live[1]);
-}
+    fn fuse(&self, n: u32) {
+        self.0.borrow_mut().fuse = Some(n)
+    }
 
-/// La memoria del blocco, di ogni misura, e l'orologio senza barriere in mezzo.
-#[test]
-fn blocco_e_orologio() {
-    for k in &KINDS {
-        let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
-        let (m, t) = (g.alloc(256, Heap::Shared).unwrap(), g.alloc(16, Heap::Shared).unwrap());
-        for group in [1u32, 256, 257, 512, 1024, 2000, 8192] {
-            let mut p = Program::<64>::new();
-            (p.block, p.group) = (64, group);
-            // Il primo filo lascia un numero in fondo alla memoria del blocco, e lo leggono tutti.
-            let (l, zero, end, four, g0, b) = (p.lid(), p.konst(0), p.konst(4 * (group - 1)), p.konst(4), p.gid(), p.group());
-            let first = p.eq(l, zero);
-            p.begin_if(first);
-            let v = p.add(b, four);
-            p.gstore(end, v);
-            p.end_if();
-            p.barrier();
-            let (v, at) = (p.gload(end), p.mul(l, four));
-            let v = p.mad(g0, end, v);
-            p.store(0, at, v);
-            let pipe = g.pipeline(p.code().unwrap()).unwrap();
-            let q = lines.next(0);
-            let clock = |off| Cmd::Timestamp { dst: Span { mem: t, off, len: 8 } };
-            let run = Cmd::Dispatch { pipe, params: &[], bufs: &[all(m, 64)], first: 192, threads: 64 };
-            g.submit(0, &[clock(0), run, clock(8)], &[], q).unwrap();
-            assert_eq!(until(&mut g, lines, q), []);
-            let want: Vec<u32> = (0..64).map(|i| (192 + i) * 4 * (group - 1) + 3 + 4).collect();
-            assert_eq!(words(&mut g, m), want, "{}: {group}", k.name);
-            assert_eq!(f.0.borrow().slm, (4 * group).next_power_of_two().max(if k.ver == 8 { 4096 } else { 1024 }));
-            let t = words(&mut g, t);
-            assert!(t[1] == 0 && t[3] == 0 && t[0] < t[2]);
-            g.drop_pipeline(pipe).unwrap();
-        }
+    fn sleep(&self, us: u64) {
+        self.0.borrow_mut().now += us
+    }
+
+    fn quota(&self, n: Option<usize>) {
+        self.0.borrow_mut().quota = n
+    }
+
+    fn held(&self) -> (usize, usize) {
+        let mut d = self.0.borrow_mut();
+        (d.blocks.len(), d.seen())
+    }
+
+    fn silent(&self) -> bool {
+        let d = self.0.borrow();
+        d.ctx.is_none() && d.asked.is_none() && d.elsp.is_empty() && d.regs[&0x209c] & 1 << 8 != 0
+    }
+
+    fn notes(&self) -> Vec<String> {
+        self.0.borrow().notes.clone()
+    }
+
+    /// Ogni volta il driver riavvia due volte; la prima è l'accensione.
+    fn restarts(&self) -> u32 {
+        self.0.borrow().resets / 2 - 1
+    }
+
+    fn busy(&self) {
+        assert!(self.0.borrow().lite > 10)
+    }
+
+    fn group(&self, bytes: u32) {
+        let d = self.0.borrow();
+        assert_eq!(d.slm, bytes.next_power_of_two().max(if d.k.ver == 8 { 4096 } else { 1024 }))
     }
 }
 
@@ -1122,7 +876,7 @@ fn blocco_e_orologio() {
 fn frequenza_e_silenzio() {
     for k in &KINDS {
         let (f, lines) = (Fake::new(k), lines());
-        let (mut g, _) = power(&f, lines);
+        let mut g = banco::Fake::power(&f, lines).unwrap();
         let m = g.alloc(4096, Heap::Local).unwrap();
         for _ in 0..2 {
             let p = lines.next(0);

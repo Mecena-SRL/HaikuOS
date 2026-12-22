@@ -8,7 +8,7 @@ static FERMA: AtomicBool = AtomicBool::new(false);
 
 #[test]
 fn l_app_che_non_risponde_ha_l_anello() {
-    set_hooks(Hooks { load: |_| Err("no"), frame: |_, _, _, _| true, wants: |_| 0, key: |_, _| {}, close: |_| {}, req: |_| None, answer: |_, _| {}, sorda: |_| FERMA.load(Relaxed) });
+    set_hooks(Hooks { load: |_| Err("no"), frame: |_, _, _, _| true, wants: |_| 0, key: |_, _| true, close: |_| {}, req: |_| None, answer: |_, _| {}, sorda: |_| FERMA.load(Relaxed) });
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
     d.event(haiku_desk::input::Event::Key(haiku_desk::input::Key::Enter, haiku_desk::input::Mods::NONE));

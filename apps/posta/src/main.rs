@@ -90,15 +90,17 @@ extern "C" fn _start() -> ! {
             p.declare(&mut v);
             send(out, &v, true);
         }
-        let Some(k) = next_key(&mut out.reply) else {
-            call(&IDLE, &mut out.reply);
-            redraw = false;
-            continue;
-        };
-        if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
-            save(out, &p.save());
+        // Tutti i tasti in coda (un testo incollato), poi un disegno solo.
+        redraw = false;
+        while let Some(k) = next_key(&mut out.reply) {
+            if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
+                save(out, &p.save());
+            }
+            redraw = true;
         }
-        redraw = true;
+        if !redraw {
+            call(&IDLE, &mut out.reply);
+        }
     }
 }
 

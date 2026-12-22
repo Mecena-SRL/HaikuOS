@@ -142,7 +142,7 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 | Effetti sulle note (arpeggi, accordi, scala) | Da una nota a una frase | LG AB BW FL S1 RS CW RP | comune | Catena | tieni | A P |
 | Gestore dei plugin con stato, preferiti, scansione | Ordine fra centinaia di plugin | LG AB BW FL S1 CW RP | comune | Gestore plugin | tieni | A P |
 | Plugin chiuso in una stanza sua: se cade, il brano resta | Non perdere il lavoro | BW RP | speciale | Gestore plugin | tieni | S A P |
-| Formati CLAP, VST3, LV2 (AU e AAX) | Usare i plugin che hai | tutti | comune | Gestore plugin | tieni i nostri e CLAP; VST3 e LV2 quando ci sono gli strati di compatibilità; fuori AU e AAX | A P |
+| Formati CLAP, VST3, LV2 (AU e AAX) | Usare i plugin che hai | tutti | comune | Gestore plugin | tieni i nostri e CLAP; VST3 e LV2 quando ci sono gli strati di compatibilità; i nostri escono anche come VST3 e AU (vedi «Gli effetti di sistema»); fuori AAX | A P |
 | Elaborare il file e non la traccia | Una pulizia definitiva | PT LG FL CW RP | comune | Pezzo | unisci: effetto sul pezzo, poi «stampa» | P |
 | Catena laterale fra tracce | La cassa fa respirare il basso | PT LG AB BW FL S1 RS CW RP | comune | Catena | tieni | A P |
 | Congelare e stampare la traccia | Liberare il processore | PT LG AB BW FL S1 RS CW RP | comune | Testa di traccia | tieni; in Semplice lo fa da solo | S A P |
@@ -249,7 +249,7 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 4. I numeri stanno in un posto solo, l'aspetto a destra: note scelte, pezzo, traccia, dall'alto in basso. I pannelli non hanno colonne di valori loro.
 5. Una testata per pannello: le viste a sinistra, al massimo due comandi a destra. La riga di luce sta solo sotto la vista che riceve i tasti.
 6. Il colore dice la famiglia della traccia; la luce ciò che è scelto o acceso; il corallo ciò che registra. I livelli sono neutri, ambra sopra −6, corallo sopra 0.
-7. Comporre i pannelli è un modo a parte, non una maniglia su ogni bordo.
+7. Un pannello si sposta prendendolo dal nome, sempre e senza un modo a parte (Ivan, 22/12/2026, scelta che vale anche per Moviola). A riposo non c'è nessuna maniglia: il bordo che si tira si accende quando ci passi.
 
 **Pannello per pannello.**
 
@@ -268,9 +268,9 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 
 **Dove è andato quello che non si vede più.** Griglia, Libero, Scorri e Incastra stanno nel menu di Aggancio. Gli accordi del brano sono nelle note e nello spartito, e tornano come riga sopra le tracce dal tasto destro sul righello. Volume del brano in LUFS: in Mixa. Motore, disco e ritardo: nel pannello Misuratori, e nel titolo solo se manca poco al limite. Curve: una riga sotto la traccia, dal suo menu.
 
-**Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Componi** (dal menu della disposizione) vela il lavoro: i pannelli si trascinano, si allargano, si tolgono, se ne aggiungono dalla scatola; il posto si accende prima di lasciare; portato fuori, un pannello si stacca. Con Fatto si salva, con Annulla torna com'era. Se manca il secondo schermo i pannelli rientrano.
+**Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Un pannello si prende dal nome** e il lavoro continua: si accende il posto dove va, sul bordo divide, sopra un nome si impila, in mezzo resta una finestra libera (le regole sono in «Il video, come si comporta»). Se ne aggiunge o se ne toglie uno dal menu della disposizione. La disposizione si salva da sola quando la lasci, «Com'era» la rimette in ordine, Ctrl+Alt+Z annulla l'ultimo spostamento. Se manca il secondo schermo i pannelli rientrano.
 
-**Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li compone e li stacca.
+**Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li sposta dal nome e li stacca.
 
 ## Registra, Mixa e Semplice, con l'aspetto del banco
 
@@ -333,6 +333,46 @@ Disegni: `design/banco/diapason-master.js` (`masterB`, `discoB`, `consegnaB`, `c
 - **Il disco**: ogni riga è un progetto. Se cambi il mix là, qui si rifà da solo e resta la versione di prima. Il volume è pari a orecchio: un brano si può lasciare piano apposta. I silenzi e le dissolvenze si trascinano nel passaggio, da vicino.
 - **La consegna**: parti in riga, mix in colonna, un punto dove le vuoi; conto, nomi e peso dei file si vedono prima. La fila lavora in sottofondo.
 - **Semplice**: «Condividi» fa sentire prima e dopo, poi chiede solo a che cosa serve: la canzone, alla massima qualità, la base, le tracce.
+
+## Gli effetti di sistema
+
+Ivan, 22/12/2026: «non devono essere troppi ma dobbiamo poter portare il lavoro a casa con i plugin a disposizione del sistema così come lo installiamo». Disegni: `design/banco/diapason-plugin.js` (`PLUGIN_P`, diciassette finestre), più come si scelgono (`scegliP`), sul mixer (`inOperaP`) e in Semplice (`sempliciP`).
+
+**Quindici, in cinque famiglie.** Logic ne ha quasi ottanta: qui ogni effetto tiene insieme le varianti dello stesso mestiere (un riverbero solo, con dentro stanza, piastra, molla e luogo vero).
+
+| Famiglia | Effetto | Che cosa si vede e si tocca | Che cosa ha |
+|---|---|---|---|
+| Tono | Equalizzatore | La curva sul suono che passa; i punti si trascinano, la rotella allarga | Punti liberi con forma, larghezza e parte (tutto, centro, lati, sinistra, destra); ogni punto può lavorare sempre, solo se forte, o solo dove fischia; altre tracce dietro, con la zona in cui si coprono; «Somiglia a…» |
+| | Saturazione | Il suono entra da sotto, sale sulla curva, esce di lato; accanto le armoniche che nascono | Nastro, valvola, transistor, trasformatore, digitale; da quale nota lavora; pende; soffio e oscillazione del nastro |
+| | Ampli | Pedali, testata, cassa; il microfono si sposta davanti al cono | Cinque testate, casse, due microfoni, stanza, accordatore, diretta pulita tenuta accanto |
+| Volume | Compressore | Dietro com'è, davanti com'esce, dall'alto quanto stringe; la soglia si trascina sul suono | Sei caratteri, rapporto, piega, «mai più di», stringe anche il piano, ascolta da un'altra traccia, guarda avanti; quattro bande nella stessa finestra |
+| | Transitori | Gli ultimi otto colpi uno sopra l'altro; attacco e coda si tirano | Dove finisce il colpo, su quali altezze, quanto segue i colpi piano |
+| | Limitatore | Quello che passa il tetto è ambra | Spinta, tetto sul picco vero, LUFS e obiettivo (rete, radio, cinema), caratteri, bit finali |
+| Voce | Intonazione | La nota cantata e quella che esce, sulla tastiera del brano | Tonalità dal brano, fretta, quanto, vibrato e timbro lasciati stare, effetto robot |
+| | Sibilanti | La voce col testo: si accendono solo le esse | Fascia cercata da sola, «mai più di», ascolto delle sole esse, solo la fascia o tutto |
+| | Pulizia | Il suono come una fotografia, lo sporco è ambra, una linea divide com'era da adesso | Fruscio, ronzio, stanza, colpetti, vento; impara lo sporco da un silenzio; voce sempre uguale; si ferma prima di rovinarla |
+| Spazio | Riverbero | Il posto dall'alto, con chi suona e chi ascolta; la coda, una riga per altezza | Stanza, sala, piastra, molla, luogo vero (si aggiungono i propri); durata per altezza, distanza, muri, si fa da parte se canti, congela |
+| | Eco | Le ripetizioni sulla griglia del brano | Nastro, vecchio pedale, pulito, al contrario; stessi comandi in ogni carattere; filtro a ogni giro, dondolo, si fa da parte, tieni |
+| | Movimento | Il giro del suono nel tempo | Otto moti in uno (coro, flanger, phaser, tremolo, vibrato, rotante, giro, filtro); a tempo o libero |
+| Ordine | Porta | Il suono, le due soglie, quando è aperta | Porta, abbassa piano piano, fa posto (la cassa apre un buco nel basso); ascolta da un'altra traccia; impara i colpi; manda una nota |
+| | Larghezza | Il ventaglio intorno a chi ascolta; quanto è largo a ogni altezza | Bassi al centro, da una traccia sola a due, verso, prova in una cassa sola |
+| | Misure | Quattro quadranti | Volume in LUFS, tono, fase, accordatore; non cambia il suono, quindi niente confronto e niente piede |
+
+**Una lingua sola.** Grigio è quello che entra, il colore della traccia quello che esce, bianco (di giorno nero) quello che muovi, ambra il troppo e lo sporco. Il disegno è fatto con la materia di quell'effetto e si comanda da lì; sotto, i valori che si trascinano o si scrivono. Nessuna manopola, tranne sull'ampli dove è vera.
+
+**Una cornice sola.** Testata: acceso, nome, traccia; al centro il modello, con le frecce per provare il prossimo; a destra il confronto. Piede: entra, quanto effetto, a volume pari, esce. «A volume pari» è acceso da solo, se no vince il più forte. Le finestre si comportano come ogni altra (regola 7 e «Il video»).
+
+**Semplice.** Lo stesso disegno e una corsa sola fra due parole (Calda e Chiara, Pulito e Ruvido). Aperto in Avanzata mostra i valori veri a cui la corsa ha portato: niente si perde passando da un modo all'altro.
+
+**Come si scelgono.** Dal «+» del mixer: le cinque famiglie col disegno in piccolo, cerca, e i plugin tuoi in una seconda linguetta. In fondo la catena consigliata per quel tipo di traccia, con quello che manca. Un effetto difficile (intonazione, pulizia) si calcola prima e poi si ascolta, senza ritardo.
+
+**Il selettore**, rifatto in tutto Diapason (Ivan: «lo potremmo fare un pochino meglio, magari con delle icone»). Dove si *confronta*: solo icone, i tasti non si spostano mai, il nome di quello acceso è scritto accanto (`gr(…, 'fermo')`). Dove si *sceglie* un modo: icona e parola, l'icona accesa prende il colore della traccia. Strumenti: solo icona (`'segni'`). Accordi: solo testo (`'testo'`).
+
+**Fuori da Diapason.** Ogni effetto è un cuore solo, senza finestra né sistema attorno. Diapason e Moviola lo usano così com'è (Pulizia e Sibilanti servono al parlato di un film). Per gli altri programmi un involucro: VST3, la cui licenza è MIT dalla 3.8 (ottobre 2025), e Audio Unit, l'unico formato che Logic legge. Strada: CLAP come forma di base e la crate `clap-wrapper` (Apache-2.0 o MIT) che ne fa VST3 e AUv2. Pro Tools vuole AAX, con un contratto Avid: resta fuori. Le finestre sono le stesse, disegnate dal nostro motore. Il calcolo lo fa il thread del motore audio.
+
+**Lasciati fuori, e perché.** Vocoder e armonie (sono strumenti da suonare, non pulizia o mix: dopo). Dividere un brano finito in voce e strumenti (chiede un modello che non abbiamo). Disegnare la curva a mano (in Pro-Q 4 il recensore la trova raramente più svelta dei punti). Copie di macchine famose col loro nome: i caratteri dicono come suona, non chi l'ha fatta.
+
+**Letti per questo.** [Effetti di Logic](https://help.apple.com/pdf/logicpro-effects/en_US/logic-pro-effects-user-guide.pdf), [Ableton](https://www.ableton.com/en/live-manual/12/live-audio-effect-reference/), [Pro Tools](https://www.soundonsound.com/techniques/pro-tools-stock-plug-ins), [Fender Studio Pro](https://fenderstudiopromanual.fender.com/en/Content/Built-In_Effects_Topics/Mixing.htm), [ReaPlugs](https://www.reaper.fm/reaplugs/), [Fairlight](https://www.blackmagicdesign.com/products/davinciresolve/fairlight); prove di [Pro-Q 4](https://www.soundonsound.com/reviews/fabfilter-pro-q-4?amp), [Pro-C 3](https://www.soundonsound.com/reviews/fabfilter-pro-c-3?amp), [Pro-L 2](https://www.soundonsound.com/reviews/fabfilter-pro-l-2), [Pro-R 2](https://tapeop.com/reviews/gear/159/pro-r-2-reverb-plug-in), [Valhalla Delay](https://www.soundonsound.com/reviews/valhalla-delay), [Soothe 3](https://www.soundonsound.com/reviews/oeksound-soothe-3?amp) (il «mai più di» è la sua idea più lodata), [RX 11](https://www.soundonsound.com/reviews/izotope-rx11-advanced), [AutoTune 2026](https://www.soundonsound.com/reviews/antares-autotune-2026); [che cosa piace e che cosa no nelle finestre dei plugin](https://www.production-expert.com/production-expert-1/plugin-designs-why-we-love-some-and-hate-others); licenza [VST3](https://steinbergmedia.github.io/vst3_dev_portal/pages/VST+3+Licensing/VST3+License), [Logic e Audio Unit](https://support.apple.com/en-us/102082), [clap-wrapper](https://docs.rs/crate/clap-wrapper/0.3.1/source/README.md).
 
 ## I giri accanto al brano, come si comportano
 

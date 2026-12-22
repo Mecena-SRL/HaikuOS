@@ -16,6 +16,8 @@ pub enum Segno {
     No,
     Sym(Sym),
     Tessera(Sym, Color),
+    /// La prima lettera di un nome su un tondo pieno: una persona, un servizio.
+    Sigla(char, Color),
     /// Pallino del colore di un'etichetta.
     Punto(Color),
     /// Casella del suo colore, piena con la spunta o vuota (i calendari da mostrare).
@@ -93,6 +95,10 @@ impl<T> Voce<T> {
                 p.rrect(q, k / 2, c);
                 segno = Some((s, q.inset(k / 5), 0xFFFF_FFFF));
             }
+            Segno::Sigla(s, c) => {
+                p.circle(q.cx(), q.cy(), k / 2, c);
+                p.text_center(q, th.fs_small, s.encode_utf8(&mut [0; 4]), th.on(c), Weight::Bold);
+            }
             Segno::Punto(c) => p.circle(q.cx(), q.cy(), 5, if v.on { fg } else { c }),
             Segno::Casella(c, si) => {
                 let b = Rect::new(q.cx() - 8, q.cy() - 8, 16, 16);
@@ -163,11 +169,14 @@ pub struct Lato<T = u16> {
     /// Una riga da portare in vista al prossimo disegno (frecce, ricerca).
     pub mostra: Option<T>,
     hits: Vec<(Rect, T)>,
+    /// Le sezioni piegate, e i titoli che si premono.
+    chiuse: Vec<String>,
+    teste: Vec<(Rect, String)>,
 }
 
 impl<T> Default for Lato<T> {
     fn default() -> Self {
-        Lato { col: Rect::default(), scroll: 0, fondo: 0, mostra: None, hits: Vec::new() }
+        Lato { col: Rect::default(), scroll: 0, fondo: 0, mostra: None, hits: Vec::new(), chiuse: Vec::new(), teste: Vec::new() }
     }
 }
 
@@ -204,35 +213,64 @@ impl<T: Copy + PartialEq> Lato<T> {
         let (h1, h2) = (st::riga(&th), st::riga_doppia(&th));
         let alto = |v: &Voce<T>| if !v.sotto.is_empty() { h2 + v.carattere.map_or(0, |c| (c.1 - th.fs) * 5 / 4) } else if v.fitta { st::riga_fitta(&th) + if v.barra.is_some() { 6 } else { 0 } } else { h1 + if v.barra.is_some() { 4 } else { 0 } };
         let passo = |v: &Voce<T>| alto(v) + if v.fitta { 0 } else { SPAZIO_RIGHE };
-        let tot: i32 = els.iter().map(|e| match e {
-            El::Occhiello(_) => th.fs_small * 2,
+        // Più sezioni si piegano dal titolo; una sola no. Quella che contiene la riga da mostrare si apre.
+        let piega = els.iter().filter(|e| matches!(e, El::Occhiello(_))).count() > 1;
+        let titolo = if th.row_h >= 44 { h1 } else { th.fs_small * 2 };
+        if let Some(m) = self.mostra {
+            let da = els.iter().position(|e| matches!(e, El::Voce(v) if v.id == m)).unwrap_or(0);
+            if let Some(El::Occhiello(s)) = els[..da].iter().rfind(|e| matches!(e, El::Occhiello(_))) {
+                self.chiuse.retain(|c| c != s);
+            }
+        }
+        let mut chiusa = false;
+        let si: Vec<bool> = els.iter().map(|e| match e {
+            El::Voce(_) => !chiusa,
+            El::Occhiello(s) => {
+                chiusa = piega && self.chiuse.contains(s);
+                true
+            }
+            El::Filo => {
+                chiusa = false;
+                true
+            }
+            El::Aria(_) => true,
+        }).collect();
+        let tot: i32 = els.iter().zip(&si).filter(|e| *e.1).map(|(e, _)| match e {
+            El::Occhiello(_) => titolo,
             El::Filo => FILO,
             El::Aria(a) => *a,
             El::Voce(v) => passo(v),
         }).sum::<i32>() + (y0 - l.y) + 6;
         if let Some(m) = self.mostra.take() {
             let mut y = y0 - l.y;
-            for e in els {
+            for (e, _) in els.iter().zip(&si).filter(|e| *e.1) {
                 match e {
                     El::Voce(v) if v.id == m => {
                         self.scroll = self.scroll.clamp(y + passo(v) - vista.h, y);
                         break;
                     }
                     El::Voce(v) => y += passo(v),
-                    El::Occhiello(_) => y += th.fs_small * 2,
+                    El::Occhiello(_) => y += titolo,
                     El::Filo => y += FILO,
                     El::Aria(a) => y += *a,
                 }
             }
         }
         self.scroll = self.scroll.clamp(0, (tot - vista.h).max(0));
+        self.teste.clear();
         let oc = p.clip_to(vista);
         let mut y = y0 - self.scroll;
-        for e in els {
+        for (i, e) in els.iter().enumerate().filter(|(i, _)| si[*i]) {
             match e {
                 El::Occhiello(s) => {
-                    ui::occhiello(p, l.x + MARGINE_TESTO, y, l.w - 2 * MARGINE_TESTO, s, &th);
-                    y += th.fs_small * 2;
+                    let r = Rect::new(l.x + MARGINE_RIGA, y, l.w - 2 * MARGINE_RIGA, titolo);
+                    let n = els[i + 1..].iter().take_while(|e| !matches!(e, El::Occhiello(_) | El::Filo)).filter(|e| matches!(e, El::Voce(_))).count();
+                    let st = if piega { ui::PIEGA | if self.chiuse.contains(s) { ui::PIEGATA } else { 0 } } else { 0 };
+                    ui::sezione(p, Some(cx.icons), r, s, &alloc::format!("{n}"), st, &th);
+                    if piega {
+                        self.teste.push((r.intersect(&vista), s.clone()));
+                    }
+                    y += titolo;
                 }
                 El::Filo => {
                     p.fill(Rect::new(l.x + MARGINE_TESTO, y, l.w - 2 * MARGINE_TESTO, 1), th.sep);
@@ -264,9 +302,25 @@ impl<T: Copy + PartialEq> Lato<T> {
         self.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1)
     }
 
+    /// Dov'è il titolo della sezione `nome`, se si piega (per le prove).
+    pub fn testa(&self, nome: &str) -> Option<Rect> {
+        self.teste.iter().find(|t| t.1 == nome).map(|t| t.0)
+    }
+
+    /// Un clic sul titolo di una sezione la piega o la riapre: vero se era lì.
+    pub fn piega(&mut self, x: i32, y: i32) -> bool {
+        let Some((_, s)) = self.teste.iter().find(|t| t.0.contains(x, y)).cloned() else { return false };
+        match self.chiuse.iter().position(|c| *c == s) {
+            Some(i) => _ = self.chiuse.remove(i),
+            None => self.chiuse.push(s),
+        }
+        true
+    }
+
     /// Non c'è (più) a schermo: niente clic né rotella.
     pub fn togli(&mut self) {
         (self.hits, self.col, self.fondo) = (Vec::new(), Rect::default(), 0);
+        self.teste.clear();
     }
 
     /// Dov'è la riga `id` nell'ultimo disegno (per le prove).

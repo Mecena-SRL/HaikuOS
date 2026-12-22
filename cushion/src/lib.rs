@@ -13,6 +13,7 @@ pub mod files;
 pub mod mem;
 pub mod net;
 pub mod screen;
+mod dbus;
 mod unix;
 mod wayland;
 mod sys;
@@ -166,6 +167,8 @@ pub(crate) enum Obj {
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
     Thread(i32),
+    /// Memoria senza un file (`CreateFileMapping`): dove sta, quanta, e quante viste ne ha il programma.
+    Area(u64, u64, Rc<Cell<u32>>),
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
@@ -221,6 +224,8 @@ pub(crate) struct Proc {
     fired: Vec<(u64, u64)>,
     /// Gestori dei segnali: funzione, opzioni, ritorno, segnali bloccati.
     actions: BTreeMap<u64, [u64; 4]>,
+    /// Per chi tiene una maniglia Windows del processo: 0 finché gira, poi il codice d'uscita e il bit 32.
+    done: Rc<Cell<u64>>,
     /// Finito, col suo stato: resta finché il padre non lo raccoglie.
     zombie: Option<i32>,
     /// `vfork`: il padre aspetta che faccia `exec` o finisca. Se `lent`, la memoria è la sua, e gli torna allora.
@@ -327,6 +332,7 @@ pub struct Session {
     /// Le finestre aperte dai programmi.
     pub screen: screen::Screen,
     way: wayland::Way,
+    bus: dbus::Bus,
     /// Socket Unix con un nome: il numero del file, o il nome astratto.
     names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Syscall mai viste, per dire cosa manca.
@@ -336,17 +342,25 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
         let term = |err| Rc::new(RefCell::new(Open { obj: Obj::Tty(err), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
-        let pid = s.pid();
-        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: (w.mono)(), ran: 0, alone: false, root: false });
-        s.tasks.push(Task::new(pid, pid, img.cpu));
+        s.born(img, None, fds, cwd, (w.mono)());
+        s.p(0)?.space = space;
         Ok(s)
+    }
+
+    /// Un processo nuovo dal programma `img`, nel gruppo di `from`.
+    pub(crate) fn born(&mut self, img: Loaded, from: Option<i32>, fds: Vec<Option<Fd>>, cwd: u64, now: u64) -> i32 {
+        let pid = self.pid();
+        let (group, alone) = from.and_then(|f| self.procs.get(&f)).map_or((pid, false), |p| (p.group, p.alone));
+        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: now, ran: 0, alone, root: false });
+        self.tasks.push(Task::new(pid, pid, img.cpu));
+        pid
     }
 
     /// La pagina dell'ora (`apps/linux/vdso.s`), rifatta se il TSC o l'ora vera sono cambiati.
@@ -383,7 +397,7 @@ impl Session {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
-            if self.wayland(w) {
+            if self.wayland(w) | self.dbus() {
                 idle = 0;
             }
             if let Some(p) = self.procs.get_mut(&pid) {
@@ -558,6 +572,9 @@ impl Session {
         self.give_back(pid);
         let Some(p) = self.procs.get_mut(&pid) else { return };
         p.zombie = Some(status);
+        if p.done.get() == 0 {
+            p.done.set(1 << 32 | if status & 0x7f != 0 { 0xC000_0005 } else { status as u64 >> 8 & 0xff });
+        }
         p.fds.clear();
         p.mem = Mem::default();
         self.screen.windows.retain(|w| w.pid != pid);
@@ -565,7 +582,11 @@ impl Session {
             self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
         }
         let parent = p.parent;
-        if pid == self.root {
+        // Un programma Windows con le finestre può aprirne un altro e andarsene: l'app è quello che resta.
+        let resta = self.procs.values().find(|q| self.screen.size.0 > 0 && q.win.is_some() && q.zombie.is_none()).map(|q| q.pid);
+        if let Some(q) = resta.filter(|_| pid == self.root) {
+            self.root = q;
+        } else if pid == self.root {
             self.code = Some(if status & 0x7f != 0 { 128 + (status & 0x7f) } else { status >> 8 & 0xff });
         }
         // Gli orfani, e i figli di chi ignora SIGCHLD, non li aspetta nessuno.
@@ -685,7 +706,7 @@ impl Session {
             m.drop_space(p.space);
         }
         self.cache.clear();
-        self.way = Default::default();
+        (self.way, self.bus) = Default::default();
         self.code.get_or_insert(128 + 9);
     }
 
@@ -843,7 +864,7 @@ impl Session {
             return self.load(w, cwd, i, v, env, depth + 1);
         }
         if h.starts_with(b"MZ") {
-            return self.load_pe(w, exe, path, args, env);
+            return self.load_pe(w, exe, path, args, env, None);
         }
         let mut mem = Mem::default();
         // Posti a caso (ASLR): lo stack in alto, sotto le librerie, il programma più in basso con l'heap dopo.

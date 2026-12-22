@@ -25,6 +25,7 @@ mod common;
 mod ctl;
 mod dc;
 mod dlg;
+mod files;
 mod draw;
 mod edit;
 mod font;
@@ -37,6 +38,9 @@ mod paint;
 mod region;
 mod res;
 mod scroll;
+mod sheet;
+mod pick;
+mod shell;
 mod tabs;
 mod text;
 mod tips;
@@ -44,10 +48,10 @@ mod tools;
 mod tree;
 mod view;
 mod wnd;
-#[path = "../../../desk/src/geom.rs"]
+#[path = "../../../hdraw/src/geom.rs"]
 #[allow(dead_code)]
 mod geom;
-#[path = "../../../desk/src/raster.rs"]
+#[path = "../../../hdraw/src/raster.rs"]
 #[allow(dead_code)]
 mod raster;
 #[path = "../../../gui/src/ttf.rs"]
@@ -82,6 +86,7 @@ extern "system" {
     pub fn CreateFileW(p: *const u16, access: u32, share: u32, sa: usize, how: u32, attr: u32, t: usize) -> usize;
     pub fn ReadFile(h: usize, b: *mut u8, n: u32, got: *mut u32, o: usize) -> i32;
     pub fn CloseHandle(h: usize) -> i32;
+    pub fn GetFileAttributesW(p: *const u16) -> u32;
 }
 // La libreria C (la nostra): copie di memoria.
 #[link(name = "msvcrt")]
@@ -201,6 +206,8 @@ pub struct State {
     /// Elenchi di immagini, e a che punto sono i messaggi che passano fra più procedure (`common.rs`).
     pub lists: Table<common::Images>,
     pub deep: Vec<(Hwnd, usize)>,
+    /// Gli elenchi con le icone dei file, piccole e grandi (`files.rs`).
+    pub kinds: [usize; 2],
     /// I cartellini (`tips.rs`).
     pub tips: Vec<Hwnd>,
 }
@@ -232,6 +239,7 @@ static mut STATE: State = State {
     file: None,
     lists: Table::new(1),
     deep: Vec::new(),
+    kinds: [0; 2],
     tips: Vec::new(),
 };
 

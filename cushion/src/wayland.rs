@@ -377,7 +377,7 @@ impl Session {
         let ms = ((w.mono)() / 1_000_000) as u32;
         let mut v = core::mem::take(&mut self.way.clients);
         for c in &mut v {
-            c.events(&mut self.screen, ms);
+            c.events(&mut self.screen, &mut self.bus, ms);
             c.copied(&mut self.screen, &mut self.way);
         }
         // Copiato altrove: quello dei programmi non vale più.
@@ -1042,7 +1042,7 @@ impl Client {
 
     // ---- Dalla scrivania al programma ----
 
-    fn events(&mut self, sc: &mut Screen, ms: u32) {
+    fn events(&mut self, sc: &mut Screen, bus: &mut dbus::Bus, ms: u32) {
         // Una misura alla volta: la prossima parte quando il programma ha disegnato quella di prima.
         let busy: Vec<u32> = self.ob.values().filter_map(|o| match o { Ob::Surface(x) if x.win != 0 && x.done != x.asked => Some(x.win), _ => None }).collect();
         for (win, e) in sc.drain(self.pid, |id| busy.contains(&id)) {
@@ -1094,7 +1094,8 @@ impl Client {
                     }
                     self.refocus();
                 }
-                Event::Menu(_) | Event::Picked { .. } => {}
+                Event::Picked { n, kind } => bus.picked(win, n, kind, &sc.picked),
+                Event::Menu(_) => {}
             }
         }
     }
@@ -1149,10 +1150,14 @@ impl Client {
             self.keyboards(|k| Msg::new(k, 2).u(n).u(old));
         }
         if to != 0 {
-            let m = self.mods;
             self.keyboards(|k| Msg::new(k, 1).u(n).u(to).b(&[]));
-            self.keyboards(|k| [n, m, 0, 0, 0].iter().fold(Msg::new(k, 4), |a, &x| a.u(x)));
+            self.modify(n, 0);
         }
+    }
+
+    fn modify(&mut self, n: u32, mods: u32) {
+        self.mods = mods;
+        self.keyboards(|k| [n, mods, 0, 0, 0].iter().fold(Msg::new(k, 4), |a, &x| a.u(x)));
     }
 
     fn key(&mut self, code: u8, char: u32, down: bool, mods: u8, ms: u32) {
@@ -1161,9 +1166,9 @@ impl Client {
         }
         let k = if down {
             let Some((k, m)) = key(code, char, mods) else { return };
-            if core::mem::replace(&mut self.mods, m) != m {
+            if self.mods != m {
                 let n = self.tick();
-                self.keyboards(|k| [n, m, 0, 0, 0].iter().fold(Msg::new(k, 4), |a, &x| a.u(x)));
+                self.modify(n, m);
             }
             self.down = Some((code, k));
             k
@@ -1175,6 +1180,10 @@ impl Client {
         };
         let n = self.tick();
         self.keyboards(|o| [n, ms, k, down as u32].iter().fold(Msg::new(o, 3), |a, &x| a.u(x)));
+        // Quando Ctrl torna su la scrivania non lo dice: un clic, dopo, sarebbe ancora con Ctrl.
+        if !down && self.mods != 0 {
+            self.modify(n, 0);
+        }
     }
 }
 

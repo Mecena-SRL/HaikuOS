@@ -63,7 +63,19 @@ unsafe fn unit(font: usize) -> (i32, i32) {
     ((z.0 / 26 + 1) / 2, z.1)
 }
 
-unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, wide: bool, modal: bool) -> Hwnd {
+/// Come nasce un dialogo: da solo, fermando chi l'ha aperto, o come pagina dentro un altro (`sheet.rs`).
+#[derive(Clone, Copy, PartialEq)]
+pub enum As { Free, Modal, Page }
+/// Titolo e misure di un modello, in punti con le lettere del dialogo `h`.
+pub unsafe fn about(t: *const u8, h: Hwnd) -> (Vec<u16>, i32, i32) {
+    let w = |i: usize| (t as *const u16).add(i).read_unaligned();
+    let at = if w(0) == 1 && w(1) == 0xFFFF { 16 } else { 8 };
+    let mut p = at + 10;
+    for _ in 0..2 { p += name(t.add(p)).1; }
+    let (title, u) = (name(t.add(p)).0, dlg(h, |d| d.unit));
+    (units(title as *const u16).to_vec(), (w(at / 2 + 3) as i32 * u.0 + 2) / 4, (w(at / 2 + 4) as i32 * u.1 + 4) / 8)
+}
+pub unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, wide: bool, how: As) -> Hwnd {
     if t.is_null() {
         return 0;
     }
@@ -71,6 +83,8 @@ unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, w
     let b = core::slice::from_raw_parts(t, isize::MAX as usize / 2);
     let new = u32_at(b, 0) == 0xFFFF_0001;
     let (style, ex, mut p) = if new { (u32_at(b, 12), u32_at(b, 8), 16) } else { (u32_at(b, 0), u32_at(b, 4), 8) };
+    // Una pagina sta dentro, senza cornice né titolo.
+    let (style, ex) = if how == As::Page { (style & 0x3FFF | WS_CHILD, ex & INSIDE) } else { (style, ex) };
     let n = u16_at(b, p);
     let i16_at = |o: usize| u16_at(b, o) as i16 as i32;
     let r = [2, 4, 6, 8].map(|k| i16_at(p + k));
@@ -140,21 +154,21 @@ unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, w
         return 0;
     }
     if dlg(h, |d| d.end).is_none() {
-        if set && !(child && !modal) {
+        if set && !(child && how != As::Modal) {
             let first = GetNextDlgTabItem(h, 0, 0);
             if first != 0 { enter(first); }
         }
-        if modal || style & WS_VISIBLE != 0 { ShowWindow(h, if child { 5 } else { 1 }); }
+        if how == As::Modal || style & WS_VISIBLE != 0 { ShowWindow(h, if child { 5 } else { 1 }); }
     }
     h
 }
 
 /// Il dialogo resta finché il programma non lo chiude, e intanto chi l'ha aperto sta fermo.
-unsafe fn run(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, wide: bool) -> isize {
+pub unsafe fn run(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, wide: bool) -> isize {
     let owner = GetAncestor(owner, 2);
     // Prima il modello: se è sbagliato chi l'ha aperto non deve restare fermo.
     let stop = owner != 0 && EnableWindow(owner, 0) == 0;
-    let h = make(inst, t, owner, f, param, wide, true);
+    let h = make(inst, t, owner, f, param, wide, As::Modal);
     let mut m = Msg::default();
     let mut quit = false;
     while h != 0 && IsWindow(h) != 0 && dlg(h, |d| d.end).is_none() {
@@ -291,22 +305,38 @@ unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     }
 }
 
-unsafe fn message(owner: Hwnd, text: Vec<u16>, title: Vec<u16>, kind: u32, icon: usize) -> i32 {
-    let icon = match kind >> 4 & 15 { 0 => 0, 8 => icon, k => res::LoadIconW(0, 32512 + (k as usize).min(4)) };
-    // Un modello senza controlli: li mette `ask`, che sa quanto è lungo il testo.
+/// Un dialogo da un modello senza controlli: li mette `f` quando riceve `WM_INITDIALOG`.
+unsafe fn bare(owner: Hwnd, title: &[u16], f: usize, param: isize) -> isize {
+    run(0, empty(title).as_ptr() as *const u8, owner, f, param, true)
+}
+pub fn empty(title: &[u16]) -> Vec<u16> {
     let mut t: Vec<u16> = Vec::from([0, 0x90C8, 0, 0, 0, 0, 0, 100, 40, 0, 0]);
-    let title = if title.is_empty() { (if italian() { "Errore" } else { "Error" }).encode_utf16().collect() } else { title };
     t.extend(title.iter().copied().take_while(|&c| c != 0));
     t.extend([0, 0]);
+    t
+}
+pub type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
+pub unsafe fn open(owner: Hwnd, title: &str, f: Proc, param: isize) -> isize {
+    bare(owner, &title.encode_utf16().collect::<Vec<_>>(), f as *const () as usize, param)
+}
+/// Un controllo in un dialogo, in punti, col carattere di sistema.
+pub unsafe fn add(h: Hwnd, class: &str, t: &str, style: u32, r: Rect, id: usize) -> Hwnd {
+    let c = CreateWindowExW(4, wide(class.as_bytes()).as_ptr(), wide(t.as_bytes()).as_ptr(), WS_CHILD | WS_VISIBLE | style, r.l, r.t, r.w(), r.h(), h, id, 0, 0);
+    send(c, 0x30, dc::GetStockObject(17), 0);
+    c
+}
+unsafe fn message(owner: Hwnd, text: Vec<u16>, title: Vec<u16>, kind: u32, icon: usize) -> i32 {
+    let icon = match kind >> 4 & 15 { 0 => 0, 8 => icon, k => res::LoadIconW(0, 32512 + (k as usize).min(4)) };
+    let title = if title.is_empty() { (if italian() { "Errore" } else { "Error" }).encode_utf16().collect() } else { title };
     let a = Ask { text, kind, icon };
-    run(0, t.as_ptr() as *const u8, owner, ask as *const () as usize, &a as *const Ask as isize, true).max(0) as i32
+    bare(owner, &title, ask as *const () as usize, &a as *const Ask as isize).max(0) as i32
 }
 
 w! {
-    fn CreateDialogIndirectParamW(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { make(inst, t, owner, f, param, true, false) }
-    fn CreateDialogIndirectParamA(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { make(inst, t, owner, f, param, false, false) }
-    fn CreateDialogParamW(inst: usize, n: usize, owner: Hwnd, f: usize, param: isize) -> Hwnd { res::find(inst, n, 5).map_or(0, |t| make(inst, t.as_ptr(), owner, f, param, true, false)) }
-    fn CreateDialogParamA(inst: usize, n: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { let k = res::wname(n); res::find(inst, k.0, 5).map_or(0, |t| make(inst, t.as_ptr(), owner, f, param, false, false)) }
+    fn CreateDialogIndirectParamW(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { make(inst, t, owner, f, param, true, As::Free) }
+    fn CreateDialogIndirectParamA(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { make(inst, t, owner, f, param, false, As::Free) }
+    fn CreateDialogParamW(inst: usize, n: usize, owner: Hwnd, f: usize, param: isize) -> Hwnd { res::find(inst, n, 5).map_or(0, |t| make(inst, t.as_ptr(), owner, f, param, true, As::Free)) }
+    fn CreateDialogParamA(inst: usize, n: *const u8, owner: Hwnd, f: usize, param: isize) -> Hwnd { let k = res::wname(n); res::find(inst, k.0, 5).map_or(0, |t| make(inst, t.as_ptr(), owner, f, param, false, As::Free)) }
     fn DialogBoxIndirectParamW(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> isize { run(inst, t, owner, f, param, true) }
     fn DialogBoxIndirectParamA(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize) -> isize { run(inst, t, owner, f, param, false) }
     fn DialogBoxParamW(inst: usize, n: usize, owner: Hwnd, f: usize, param: isize) -> isize { res::find(inst, n, 5).map_or(-1, |t| run(inst, t.as_ptr(), owner, f, param, true)) }

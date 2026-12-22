@@ -10,6 +10,27 @@ const fn ctrl(c: char) -> u32 {
 }
 
 #[test]
+fn testo_a_piu_righe_dal_sistema() {
+    let (mut s, mut p) = (String::from("più è"), usize::MAX);
+    for (k, dopo) in [
+        (b'!' as u32, "più è!"),
+        (K_SYS | SYS_TESTO | 3, "più è!"),
+        (13, "più\n è!"),
+        (8, "più è!"),
+        (K_SYS | SYS_TESTO | SYS_VIA | 2, "p è!"),
+        ('ò' as u32, "pò è!"),
+        (K_SYS | SYS_TESTO | 99, "pò è!"),
+        (K_PAROLA, "pò "),
+        (K_TUTTO, ""),
+        (8, ""),
+    ] {
+        assert!(scrivi(&mut s, &mut p, k));
+        assert_eq!(s, dopo);
+    }
+    assert!(!scrivi(&mut s, &mut p, 27));
+}
+
+#[test]
 fn le_lettere_di_fila_si_annullano_insieme() {
     let mut t = Testo::new("", "nota.txt");
     typed(&mut t, "ciao mondo");
@@ -166,4 +187,59 @@ fn la_barra_si_usa_col_mouse() {
     assert_eq!(t.key(K_CLICK | ((r[0] + 2) as u32) << 12 | (r[1] + 2) as u32), Some(true));
     assert_eq!(t.key(K_CTRL | 'k' as u32), None, "Ctrl+K resta al sistema");
     assert_eq!(t.text(), "x b x");
+}
+
+/// L'indice riconosce titoli, funzioni e tipi; il clic su una riga porta lì, trascinando dalla barra non si sceglie.
+#[test]
+fn indice_e_trovati_nella_barra_laterale() {
+    let v = |l, s: &str| syntax::voce(l, s).map(|(g, t)| (g, String::from(t)));
+    let f = |t: &str| Some((syntax::FUNZIONE, String::from(t)));
+    let ty = |t: &str| Some((syntax::TIPO, String::from(t)));
+    assert_eq!(v(Lang::Markdown, "## Le righe"), Some((2, "Le righe".into())));
+    assert_eq!((v(Lang::Markdown, "#tag"), v(Lang::Plain, "fn x()")), (None, None));
+    assert_eq!((v(Lang::Rust, "    pub(crate) const fn alza(&self) {"), v(Lang::Rust, "impl<T> Lato<T> {"), v(Lang::Rust, "impl Side for () {")), (f("alza"), ty("Lato<T>"), ty("Side for ()")));
+    assert_eq!((v(Lang::Rust, "pub struct Lato<T> {"), v(Lang::Rust, "let fn_ = 3;"), v(Lang::Python, "    async def leggi(a):")), (ty("Lato"), None, f("leggi")));
+    assert_eq!((v(Lang::C, "static int somma(int a) {"), v(Lang::C, "    if (a) {"), v(Lang::C, "struct pezzo {"), v(Lang::C, "struct pezzo p;")), (f("somma"), None, ty("pezzo"), None));
+    assert_eq!((v(Lang::Shell, "pulisci() {"), v(Lang::Shell, "function vai {"), v(Lang::Json, "{")), (f("pulisci"), f("vai"), None));
+
+    let mut t = Testo::new("struct A;\nfn uno() {}\nfn due() {}\nuno();\n", "a.rs");
+    t.key(K_SYS | 900 << 12 | 600);
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    assert!(t.voci.is_empty() && t.sx() == 0, "chiusa finché non la si apre");
+    assert_eq!(t.key(K_F1 + 8), Some(false));
+    t.paint(&mut o);
+    assert!(t.sx() > 0 && t.voci.len() == 3);
+    let clic = |r: [i32; 4], k: u32| K_CLICK | k | ((r[0] + 9) as u32) << 12 | (r[1] + 9) as u32;
+    let due = t.voci[2].0;
+    assert_eq!(t.key(clic(due, 0)), Some(false));
+    assert_eq!(t.key(clic([due[0], 400, 0, 0], K_SHIFT)), Some(false));
+    assert_eq!((t.cur, t.sel()), (at(2, 0), None));
+    // La sezione si piega dal titolo: due sezioni, le righe della prima spariscono.
+    let sotto = |t: &Testo| t.voci.iter().filter(|v| v.0[3] > 0).count();
+    t.key(clic([t.voci[0].0[0], t.voci[0].0[1] - 20, 0, 0], 0));
+    t.paint(&mut o);
+    assert_eq!(sotto(&t), 2);
+    // Cercando la barra passa ai punti trovati, e il clic sceglie quello.
+    t.key(ctrl('f'));
+    typed(&mut t, "uno");
+    t.paint(&mut o);
+    assert_eq!((t.posti.pagina, t.voci.len()), (1, 2));
+    t.key(clic(t.voci[1].0, 0));
+    assert_eq!((t.sel(), t.on_hit()), (Some((at(3, 0), at(3, 3))), true));
+}
+
+#[test]
+fn a_capo_su_misura() {
+    let m = Metrics::default();
+    // «i» stretta, «W» larga, l'accento non conta.
+    assert!(m.largo("iiii", 13) < m.largo("WW", 13) && m.largo("perché", 13) == m.largo("perche", 13));
+    let s = "Ci vediamo alle dieci davanti al cinema, porto io lo schermo";
+    let v = m.a_capo(s, 120, 13);
+    assert!(v.len() > 2 && v.iter().all(|r| m.largo(r, 13) <= 121), "{v:?}");
+    assert_eq!(v.join(" "), s);
+    // Una parola più lunga della riga si spezza senza perdere lettere, e un a capo resta.
+    let v = m.a_capo("una parolalunghissimaquì\n\nfine", 60, 13);
+    assert_eq!((v.concat(), v[v.len() - 2]), ("unaparolalunghissimaquìfine".into(), ""));
+    assert_eq!(m.a_capo("", 60, 13), [""]);
 }

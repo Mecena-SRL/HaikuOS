@@ -14,7 +14,7 @@ WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodifi
 | `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
 | `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
 | `prisma::codec` | `prisma/src/codec.rs` | Registro dei codec di sistema: dice cosa si decodifica e con quale decoder. Dietro ci sono anche AV1, H.264 e H.265 (`prisma/src/video/`). |
-| `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo, giro da capo, suono. |
+| `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo e giro da capo. Il suono è una traccia (`audio`) che suona il sistema; `segui` porta le immagini dov'è lui (`docs/audio.md`). |
 | `films()` | `apps/browser/src/view.rs` | Quando cambia solo il filmato si ridipinge solo il suo riquadro. |
 
 Regole per chi ci lavora:

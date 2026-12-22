@@ -46,8 +46,11 @@ impl Scelta {
         let e = self.q.kinds.get(self.q.kind).and_then(|k| k.1.first()).unwrap_or(&self.q.ext);
         if n.is_empty() || n.contains('.') { n.into() } else { format!("{n}{e}") }
     }
-    /// Il file `i` si può scegliere: è vero, ed è del tipo giusto.
+    /// Il file `i` si può scegliere: è vero, ed è del tipo giusto. Se si sceglie una cartella, i file no.
     pub fn va(&self, fs: &Fs, i: Id) -> bool {
+        if self.q.folder {
+            return false;
+        }
         let e = self.q.kinds.get(self.q.kind).map_or(&[][..], |k| &k.1);
         let n = crate::fs::lower(&fs.node(i).name);
         reale(fs, i) && (e.is_empty() || e.iter().any(|e| n.ends_with(e.as_str())))
@@ -91,6 +94,10 @@ impl Files {
                     None => Ok(Scelto::Nuovo(dir, n)),
                 }
             }
+        } else if s.q.folder {
+            // Quella segnata, o quella in cui si è. Le app e le cartelle del sistema no.
+            let d = match sel[..] { [] => dir, [d] if cx.fs.node(d).is_dir() => d, _ => VIRT };
+            if d < VIRT && puo(cx.fs, d) { Ok(Scelto::File(vec![d])) } else { Err(say("Scegli una tua cartella.", "Choose a folder of yours.")) }
         } else {
             if let [d] = sel[..] {
                 if cx.fs.node(d).is_dir() {
@@ -118,12 +125,14 @@ impl Files {
             (format!("«{n}» {}", say("c'è già. Se salvi, lo sostituisci.", "is already here. If you save, you replace it.")), say("Sostituisci", "Replace"), ui::Peso::Grave)
         } else if s.q.save {
             (format!("{chi} {}", say("scriverà solo questo file.", "will write only this file.")), say("Salva", "Save"), ui::Peso::Principale)
+        } else if s.q.folder {
+            (format!("{chi} {}", say("vedrà e potrà cambiare tutto quello che c'è nella cartella.", "will see and can change everything in the folder.")), say("Scegli", "Choose"), ui::Peso::Principale)
         } else if s.q.many {
             (format!("{chi} {}", say("vedrà solo i file che scegli.", "will see only the files you choose.")), say("Apri", "Open"), ui::Peso::Principale)
         } else {
             (format!("{chi} {}", say("vedrà solo il file che scegli.", "will see only the file you choose.")), say("Apri", "Open"), ui::Peso::Principale)
         };
-        Some(Fascia { sym: if s.q.save { Sym::Download } else { Sym::Doc }, testo, avviso: sopra, verbo: Some((verbo.into(), FATTO, peso)), chiudi: Some(NIENTE) })
+        Some(Fascia { sym: if s.q.save { Sym::Download } else if s.q.folder { Sym::Folder } else { Sym::Doc }, testo, avviso: sopra, verbo: Some((verbo.into(), FATTO, peso)), chiudi: Some(NIENTE) })
     }
 
     /// La riga in fondo: il nome, se si salva, e il tipo, se ce n'è più di uno. Ridà quello che resta.
@@ -166,12 +175,13 @@ impl Files {
     pub(super) fn tipo_giu(&mut self, x: i32, y: i32) -> bool {
         let Some(s) = self.scelta.as_ref().filter(|s| s.tipo_r.contains(x, y)) else { return false };
         let items = s.q.kinds.iter().enumerate().map(|(i, k)| (k.0.clone(), Act::Tipo(i))).collect();
-        self.popup = Some(Popup { at: (s.tipo_r.x, s.tipo_r.b()), items, sel: s.q.kind, r: Rect::default() });
+        let (sel, at) = (s.q.kind, (s.tipo_r.x, s.tipo_r.b()));
+        self.apri_menu(items, None, Some(sel), at);
         true
     }
 
     pub(super) fn tasto_scelta(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if self.campo_aperto() || self.popup.is_some() {
+        if self.campo_aperto() {
             return false;
         }
         let Some(s) = &mut self.scelta else { return false };
