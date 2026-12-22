@@ -9,6 +9,7 @@
 //! avviato, distruttori dei dati per thread.
 //! Una funzione che manca ferma il programma e dice il suo nome.
 mod pe;
+pub use pe::known_dll;
 
 use super::*;
 use crate::sys::{le, pack};

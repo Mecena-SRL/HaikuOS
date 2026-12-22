@@ -35,6 +35,7 @@ pub mod app;
 pub mod archivi;
 pub mod apps;
 pub mod desk;
+pub mod exe;
 pub mod fs;
 pub mod importa;
 pub mod lato;
