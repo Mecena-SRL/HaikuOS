@@ -316,13 +316,13 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
 /// Li esegue e controlla uscita, stato e che la memoria torni tutta.
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
-    let before = crate::mem::frames_free();
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
     let ok = PROVE.iter().all(|(elf, want, code)| {
         let mut files = Tree::default();
         if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
-        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), before / 4 * 3) {
+        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3) {
             Ok((out, _, c)) if out == *want && c == *code => true,
             r => {
                 crate::console::puts(&alloc::format!("[linux] {r:?}\n"));
@@ -330,7 +330,7 @@ pub fn selftest() -> bool {
             }
         }
     });
-    let after = crate::mem::frames_free();
+    let after = crate::mem::frames_out();
     if after != before {
         crate::console::puts("[linux] pagine non tornate: ");
         crate::console::put_dec(before.abs_diff(after) as u32);
@@ -350,14 +350,14 @@ pub fn prova_win() {
     for (n, b) in [("a", file!("a.exe.gz")), ("b", file!("b.exe.gz")), ("c", file!("c.exe.gz"))] {
         let _ = files.put(&alloc::format!("/x/{n}.exe"), What::File, web::inflate::gzip_decompress(b, 32 << 20).unwrap_or_default(), true);
     }
-    let before = crate::mem::frames_free();
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
     for l in core::str::from_utf8(file!("righe")).unwrap_or("").lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
-        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], before / 4 * 3);
+        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);
         let ms = (crate::timer::now_us() - t) / 1000;
         let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
         crate::console::puts(&alloc::format!("### {l}\n{o}{e}--- stato {c}, {ms} ms\n"));
     }
-    crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_free())));
+    crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
 }

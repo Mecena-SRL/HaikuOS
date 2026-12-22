@@ -1,6 +1,6 @@
 //! Programmi Windows nel layer: il programma di prova del kernel (`apps/win/ciao.c`), solo o con quelli Linux.
 mod host;
-use haiku_cushion::{files::{Files, What}, screen::Event, Session};
+use haiku_cushion::{files::{Files, Tree, What}, screen::Event, Session};
 use host::{run, Real};
 
 const CIAO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/bin/win-ciao-x86_64.exe");
@@ -30,6 +30,13 @@ fn libreria_c() {
     let r = run(&mut Real::new(), d.to_str().unwrap(), &[&bin("win-libc-x86_64.exe"), "a b", "\"c\"", "x\\", ""], "", None, |_| {});
     std::fs::remove_dir_all(&d).unwrap();
     assert_eq!((r.out.as_str(), r.code), ("[a b][\"c\"][x\\][]\n0 errori\nfine\n", 0), "{}", r.err);
+
+    // Nel mondo tutto finto, come nel kernel: dei file che ha cancellato, anche alla fine, non resta niente.
+    let mut f = Tree::default();
+    f.put("/x/libc.exe", What::File, std::fs::read(bin("win-libc-x86_64.exe")).unwrap(), true).unwrap();
+    let prima = f.used();
+    let r = run(&mut f, "/x", &["/x/libc.exe"], "", None, |_| {});
+    assert_eq!((r.code, f.used()), (0, prima), "{}{}", r.out, r.err);
 }
 
 /// Un programma con la sua `.dll` accanto, e `pthread` (`apps/win/dll.c`).

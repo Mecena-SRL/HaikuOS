@@ -397,6 +397,7 @@ impl Session {
         }
         if self.code.is_some() {
             self.close(m);
+            self.sweep(w);
             return false;
         }
         idle < self.tasks.len()
@@ -684,6 +685,7 @@ impl Session {
             m.drop_space(p.space);
         }
         self.cache.clear();
+        self.way = Default::default();
         self.code.get_or_insert(128 + 9);
     }
 

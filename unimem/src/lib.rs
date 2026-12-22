@@ -388,6 +388,10 @@ impl Engine {
         self.capacity().saturating_sub(self.committed + keep).min(self.nfree)
     }
 
+    pub fn lent(&self) -> usize {
+        self.lent
+    }
+
     /// Presta un frame a chi non passa dalle regioni (i programmi Linux e Windows): il contenuto è quello
     /// che c'era, e il motore non lo tocca finché non torna con `unlend`.
     pub fn lend(&mut self, keep: usize) -> Option<u32> {
