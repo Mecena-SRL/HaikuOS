@@ -2,11 +2,15 @@
 //! `usbhid.rs`, che lo trova e lo stacca anche a macchina accesa. I trasferimenti hanno un anello di eventi
 //! loro, come l'audio e la rete, e non toccano quelli di tastiere e mouse; le richieste di controllo passano
 //! dal controller.
+use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering};
 
 use crate::blkdev::Dma;
 use crate::timer::now_us;
 use crate::xhci::{Dev, Events, Hc, Ring, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+
+/// Al più tanti trasferimenti finiti tenuti da parte: i più vecchi sono di chi non li aspetta più.
+const DONE: usize = 64;
 
 pub struct Radio {
     host: usize,
@@ -15,6 +19,8 @@ pub struct Radio {
     ir: u32,
     events: Events,
     _ev: Dma,
+    /// Trasferimenti finiti e non ancora chiesti: TRB e byte mancanti.
+    done: Vec<(u64, usize)>,
     /// Un trasferimento è fallito o non è tornato: staccata o bloccata. Da qui ogni richiesta fallisce
     /// subito, senza far aspettare la scrivania.
     dead: bool,
@@ -38,7 +44,7 @@ impl Radio {
                 Ok((ev, ir, events))
             })();
             match r {
-                Ok((ev, ir, events)) => Ok(Radio { host, door: hc.doorbell(d.slot), d, ir, events, _ev: ev, dead: false }),
+                Ok((ev, ir, events)) => Ok(Radio { host, door: hc.doorbell(d.slot), d, ir, events, _ev: ev, done: Vec::with_capacity(DONE), dead: false }),
                 Err(e) => {
                     hc.disable(d);
                     Err(e)
@@ -83,6 +89,8 @@ impl Radio {
     /// Accoda un trasferimento di `len` byte a `at` sull'endpoint `ep`; ritorna il suo TRB.
     pub fn push(&mut self, ring: &mut Ring, ep: u8, at: u64, len: usize) -> u64 {
         let trb = ring.push(at, len as u32 | self.ir << 22, TRB_NORMAL << 10 | IOC | ISP);
+        // Il TRB torna in uso: un esito di prima non è il suo.
+        self.done.retain(|d| d.0 != trb);
         if !self.dead {
             fence(Ordering::SeqCst);
             // SAFETY: registro del campanello dello slot di questo dispositivo, ancora suo.
@@ -91,21 +99,40 @@ impl Radio {
         trb
     }
 
-    /// Aspetta il trasferimento `trb` (di `len` byte) entro l'istante `end`: byte arrivati. A tempo scaduto
-    /// resta in volo; un errore ferma il dispositivo.
-    pub fn wait(&mut self, trb: u64, len: usize, end: u64) -> Option<usize> {
-        while !self.dead {
-            match self.events.next() {
-                Some(e) if e.kind() == EVT_TRANSFER && e.param == trb => {
-                    self.dead = !matches!(e.code(), 1 | 13);
-                    return (!self.dead).then(|| len.saturating_sub((e.status & 0xFF_FFFF) as usize));
-                }
-                Some(_) => {}
-                None if now_us() > end => return None,
-                None => core::hint::spin_loop(),
+    /// Il trasferimento `trb` (di `len` byte) è finito? Byte arrivati. Un errore ferma il dispositivo.
+    pub fn poll(&mut self, trb: u64, len: usize) -> Option<usize> {
+        while let Some(e) = self.events.next() {
+            // 14, 15 coda svuotata e 26-28 endpoint fermato: di nessun trasferimento.
+            if e.kind() != EVT_TRANSFER || matches!(e.code(), 14 | 15 | 26..=28) {
+                continue;
             }
+            self.dead |= !matches!(e.code(), 1 | 13);
+            if self.done.len() == DONE {
+                self.done.remove(0);
+            }
+            self.done.push((e.param, (e.status & 0xFF_FFFF) as usize));
         }
-        None
+        if self.dead {
+            return None;
+        }
+        let k = self.done.iter().position(|d| d.0 == trb)?;
+        Some(len.saturating_sub(self.done.remove(k).1))
+    }
+
+    /// Aspetta il trasferimento `trb` entro l'istante `end`; a tempo scaduto resta in volo.
+    pub fn wait(&mut self, trb: u64, len: usize, end: u64) -> Option<usize> {
+        loop {
+            let n = self.poll(trb, len);
+            if n.is_some() || self.dead || now_us() >= end {
+                return n;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Non risponde più: da qui è fermo.
+    pub fn fail(&mut self) {
+        self.dead = true;
     }
 
     /// Trasferimento intero, al più `us`: se non torna, il dispositivo è fermo.
