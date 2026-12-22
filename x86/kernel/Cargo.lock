@@ -629,6 +629,7 @@ dependencies = [
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haiku-wg",
  "haudio",
  "prisma",
  "sha2 0.10.9",

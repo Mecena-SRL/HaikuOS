@@ -91,7 +91,7 @@ pub fn poll(on: bool, port: u16) {
     }
     let Some((secret, keys)) = hnet::vpn_keys() else { return };
     if v.iface.is_none() {
-        v.iface = Some(nic::add_tunnel(Box::new(TunPort), SERVER, 24));
+        v.iface = Some(nic::add_tunnel("vpn", Box::new(TunPort), SERVER, 24, false));
     }
     // Il socket segue la rete predefinita e la porta scelta.
     let Some(up) = nic::uplink() else { return };

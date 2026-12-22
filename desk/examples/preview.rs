@@ -2820,6 +2820,15 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         shot(&mut d, &dir, "rete_app_tasti");
         println!("aggiornamenti: {:?}", haiku_desk::vie::get(haiku_desk::vie::AGGIORNAMENTI));
+        // La VPN: prima coi file trovati nei Documenti, poi accesa.
+        let conf = "[Interface]\nPrivateKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAddress = 10.9.0.2/24\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.casa.it:51820\n";
+        let docs = d.fs.docs;
+        d.fs.add(docs, "casa.conf", haiku_desk::fs::Kind::Text(conf.into()), conf.len() as u64, 0);
+        shot(&mut d, &dir, "rete_vpn_file");
+        haiku_desk::vpn::set_stato(|| haiku_desk::vpn::Stato::Attiva(48_300_000, 2_100_000));
+        haiku_desk::vpn::importa("casa.conf", conf).unwrap();
+        haiku_desk::vpn::set_tutto(true);
+        shot(&mut d, &dir, "rete_vpn");
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

@@ -421,6 +421,7 @@ dependencies = [
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haiku-wg",
  "haudio",
  "libc",
  "prisma",

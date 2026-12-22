@@ -17,6 +17,7 @@ pub mod keyboard;
 pub mod lang;
 pub mod linux;
 pub mod vie;
+pub mod vpn;
 pub mod vt;
 pub mod net;
 pub mod officina;
