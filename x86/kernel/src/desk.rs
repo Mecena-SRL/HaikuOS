@@ -114,7 +114,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
-    haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
+    haiku_desk::net::set_wifi(crate::wifi::reti, crate::wifi::collega);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();

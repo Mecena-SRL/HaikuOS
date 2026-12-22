@@ -717,6 +717,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-iwl"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
+]
+
+[[package]]
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
@@ -740,6 +748,7 @@ dependencies = [
  "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
+ "haiku-iwl",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",

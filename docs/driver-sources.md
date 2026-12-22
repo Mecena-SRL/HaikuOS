@@ -42,7 +42,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
 | ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225 da fare |
-| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
+| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 e Intel AX200/AX201 (iwlwifi, sotto) scritti; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub USB 2 fatti (non SuperSpeed) |
@@ -73,7 +73,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
-3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
+3. **Intel I225** e poi **Wi-Fi** (iwlwifi scritto per AX200/AX201, sezione sotto; seguono AX210, rtw89, mt76).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
 6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
@@ -132,3 +132,15 @@ Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, veloci
 **Provato in QEMU** (`x86/scripts/test-usb11.sh`): tastiera dietro due hub in fila e mouse dietro uno, su UHCI, OHCI e xHCI, senza PS/2. L'hub di QEMU è solo full speed: hub high speed e traduttori sono provati **solo col modello software** su EHCI, e su xHCI per niente. Su macchina vera **da verificare**.
 
 Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), collegamento a caldo, sovracorrente.
+
+## Wi-Fi Intel AX200 e AX201 (iwlwifi)
+
+Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wireless/intel/iwlwifi/` di Linux v6.8 (GPL-2.0 o BSD-3-Clause, a scelta), da cui vengono registri, ordine dell'avvio e forma dei comandi; il codice è nostro. Firmware in `firmware/iwlwifi/`, con origine, impronte e licenza in `SOURCE.md`.
+
+**Come funziona.** La scheda carica da sé il firmware da un elenco di indirizzi in memoria e poi parla a comandi e avvisi su anelli DMA. Il driver fa scansione (2,4 e 5 GHz, solo i canali che le regole del paese nella scheda permettono), associazione, WPA2 e WPA3 (`wifi/`), cambio della chiave di gruppo e dati. La cifratura CCMP la fa la scheda; il driver controlla che ogni trama sia garantita e con un numero mai visto, e non reinstalla mai una chiave già in uso (KRACK). Con WPA3 un addio in chiaro si ignora.
+
+**Nel kernel.** Una zona DMA da 2 MB, registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. Per lo stack è la scheda "wifi": l'indirizzo si chiede dopo il collegamento, che parte da Impostazioni › Rete. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
+
+**Limiti.** Velocità 802.11a/b/g (al massimo 54 Mbit/s nominali), niente 802.11n/ac/ax, aggregazione, QoS, risparmio energetico, 6 GHz. Si ricollega solo a mano. Durante scansione e collegamento chi li chiede aspetta (alcuni secondi). Le AX201 con MAC Qu si riconoscono ma il loro firmware non è nel repo. AX210/AX211, BE200, 9560 e 7000-9000 vogliono altri protocolli. Il firmware arriva dal modulo GRUB `nvfw`: senza, la scheda resta ferma e il registro lo dice.
+
+**Provato**: 12 test host contro una scheda finta con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.

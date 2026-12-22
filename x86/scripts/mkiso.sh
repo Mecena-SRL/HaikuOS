@@ -77,10 +77,12 @@ python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img b
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
-# quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
-# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
+# quello aperto della chiavetta Wi-Fi AR9271 (50 KB) e quello chiuso delle Wi-Fi Intel AX200/AX201
+# (2,8 MB, firmware/iwlwifi/SOURCE.md); NVIDIA solo nell'immagine di prova nv-ce (docs/gpu-nvidia.md,
+# passo c). In tutto al massimo 4 MB (`FW_MAX` in loader.asm). Il disco BIOS non cambia.
 FEATURES="${KERNEL_FEATURES:-}"
-FW_DIRS=(ath9k_htc)
+FW_DIRS=(ath9k_htc iwlwifi)
+cp ../firmware/iwlwifi/LICENCE.iwlwifi-firmware build/iso/boot/
 if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
     FW_DIRS+=(nvidia)
     cp ../firmware/nvidia/LICENCE.nvidia build/iso/boot/

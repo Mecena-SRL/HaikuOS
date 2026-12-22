@@ -89,6 +89,7 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | **e1000e** | 82571-82574, 82583, 80003; chipset ICH8-10, 82577/82578/82579, I217, I218, I219 | `nicdrv/src/e1000e.rs` | QEMU 82574L (`test-nic-compat.sh`), 7 test host; tutti gli altri modelli **da verificare** |
 | **r8169** | RTL8169/8110, RTL8168/8111 (b-h), RTL810x; non RTL8125/8126/8127 | `nicdrv/src/r8169.rs` | solo 5 test host contro il modello (QEMU non la emula): hardware **da verificare** |
 | ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | serve la chiavetta vera |
+| **iwlwifi** | Intel AX200 e AX201 (firmware chiuso nella sandbox) | `iwl/`, `x86/kernel/src/iwlwifi.rs` | solo 12 test host contro il modello (QEMU non la emula): hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
 
 ## 5. Priorità (dalla diffusione, non dal numero di ID)
 
@@ -101,7 +102,7 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 | 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE) | schede madri 2019-oggi | GPL → datasheet | no | hardware |
 | 4 | `usb/r8152` (RTL8152/8153/8156) | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
 | 5 | `usb/cdc_ncm`, `usb/rndis_host` | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
-| 6 | `wireless/intel/iwlwifi` | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
+| 6 | `wireless/intel/iwlwifi` (AX200 e AX201 scritte; restano AX210/211, BE200 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
 | 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
 | 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
 | 9 | `ethernet/stmicro/stmmac` (DesignWare GMAC) | quasi tutti i SoC ARM e RISC-V (Allwinner, Rockchip, Amlogic, StarFive) | GPL → manuale Synopsys/SoC | no | QEMU no; schede |

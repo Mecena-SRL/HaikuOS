@@ -253,6 +253,9 @@ impl Ar9271 {
                     self.joined = Some((link, tk, gtk));
                     return Ok(b);
                 }
+                Some(Step::Rekey { send, .. }) => {
+                    self.tx(ar::tx::NODE_AP, &out[..send]);
+                }
                 Some(Step::Down(Fail::Password)) => return Err("password sbagliata"),
                 Some(Step::Down(Fail::Refused(_))) => return Err("rifiutato dall'AP"),
                 Some(Step::Down(Fail::Unsupported)) => return Err("sicurezza non supportata"),
@@ -404,7 +407,6 @@ pub fn connect(ssid: &[u8], password: &[u8]) -> Result<(), &'static str> {
 
 /// Scansione per Impostazioni › Rete: reti viste, dalla più forte (circa 1,5 s).
 pub fn reti() -> alloc::vec::Vec<haiku_desk::net::Rete> {
-    use haiku_wifi::mac::Security;
     // SAFETY: DEV è scritto solo all'avvio; un solo chiamante alla volta (core di sistema).
     let Some(a) = (unsafe { (*core::ptr::addr_of_mut!(DEV)).as_mut() }) else { return alloc::vec::Vec::new() };
     let Some(info) = a.info else { return alloc::vec::Vec::new() };
@@ -412,13 +414,7 @@ pub fn reti() -> alloc::vec::Vec<haiku_desk::net::Rete> {
     let mut v: alloc::vec::Vec<_> = nets
         .iter()
         .filter(|b| !b.ssid().is_empty())
-        .map(|b| haiku_desk::net::Rete {
-            nome: core::str::from_utf8(b.ssid()).unwrap_or("?").into(),
-            canale: b.channel,
-            segnale: b.rssi,
-            protetta: !matches!(b.security, Security::Open),
-            ok: !matches!(b.security, Security::Other),
-        })
+        .map(crate::wifi::rete)
         .collect();
     v.sort_by(|x, y| y.segnale.cmp(&x.segnale));
     v

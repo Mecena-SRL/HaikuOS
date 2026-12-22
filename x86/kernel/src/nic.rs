@@ -277,6 +277,7 @@ pub fn init() -> usize {
     if let Some(u) = usbnet::probe() {
         ports.push(Box::new(u));
     }
+    ports.extend(crate::iwlwifi::port());
     for p in ports {
         puts("[ok] ");
         puts(p.name());
@@ -291,12 +292,15 @@ pub fn init() -> usize {
         // Seme per ISN e porte (RFC 6528/6056).
         let idx = ifaces().len();
         let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
-        link.start_dhcp();
+        // Il Wi-Fi chiede l'indirizzo quando si collega (`renew`).
+        if name != crate::iwlwifi::PORT {
+            link.start_dhcp();
+        }
         ifaces().push(Iface { name, link });
         fuse().add(idx, medium(name));
     }
     let end = now_ms() + 5000;
-    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
+    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none() && i.name != crate::iwlwifi::PORT) {
         for i in ifaces().iter_mut() {
             i.link.poll(now_ms());
         }
@@ -319,6 +323,7 @@ pub fn init() -> usize {
                     puts(&alloc::format!("[ok] IPv6: {} ({})\n", core::net::Ipv6Addr::from(v6), i.name));
                 }
             }
+            None if i.name == crate::iwlwifi::PORT => {}
             None => {
                 puts("[rete] ");
                 puts(i.name);
@@ -428,6 +433,15 @@ pub fn fusion() -> Vec<FuseInfo> {
             Some(FuseInfo { name: i.name, medium: l.medium, healthy: l.up && l.healthy, rtt_ms: l.rtt_ms, rate_bps: l.rate_bps, cap_bps: fuse().capacity(k), flows: l.flows })
         })
         .collect()
+}
+
+/// La scheda `name` è entrata in un'altra rete: nuovo indirizzo.
+pub fn renew(name: &str) {
+    let _g = NET.enter();
+    if let Some(i) = ifaces().iter_mut().find(|i| i.name == name) {
+        i.link.nic.gw = None;
+        i.link.restart_dhcp();
+    }
 }
 
 /// Esegue `f` sulla scheda `n`.

@@ -59,6 +59,7 @@ haiku-ehci = { path = "../../ehci" }
 haiku-usbhost = { path = "../../usbhost" }
 haiku-usb11 = { path = "../../usb11" }
 haiku-nicdrv = { path = "../../nicdrv" }
+haiku-iwl = { path = "../../iwl" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }

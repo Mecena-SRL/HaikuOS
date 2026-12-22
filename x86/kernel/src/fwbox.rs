@@ -3,7 +3,7 @@
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati con la
 //! loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
-//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.
+//! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, scheda Wi-Fi) e basta.
 
 use alloc::format;
 use alloc::string::String;
@@ -12,10 +12,14 @@ use blake2::{Blake2s256, Digest};
 
 const NV: &str = "gpu-nvidia";
 const AR: &str = crate::ar9271::DRIVER;
+const IW: &str = crate::iwlwifi::DRIVER;
 
 /// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
 /// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 21] = [
+const LIST: [(&str, &str, usize, &str); 23] = [
+    // Firmware chiuso di Intel per AX200 e AX201, da linux-firmware (firmware/iwlwifi/SOURCE.md).
+    (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
+    (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
@@ -64,7 +68,11 @@ fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
 
 /// Cartella del driver nel modulo e licenza che deve viaggiare con i suoi file.
 fn dir(driver: &str) -> (&'static str, &'static str) {
-    if driver == NV { ("nvidia", "LICENCE.nvidia") } else { ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware") }
+    match driver {
+        NV => ("nvidia", "LICENCE.nvidia"),
+        IW => ("iwlwifi", "LICENCE.iwlwifi-firmware"),
+        _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
+    }
 }
 
 /// Blob `path` (sotto la cartella del driver) per `driver`: in elenco, suo, con misura e impronta giuste.

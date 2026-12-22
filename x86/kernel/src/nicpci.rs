@@ -150,7 +150,7 @@ fn order_for(len: usize) -> usize {
 }
 
 /// Registri e DMA per la scheda: `io` vuole la BAR0 di I/O, altrimenti BAR0 di memoria lunga `len`.
-fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
+pub fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
     let (is_io, base) = bar(d, 0);
     if is_io != io || base == 0 {
         return None;
@@ -252,7 +252,7 @@ pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
             unverified("r8169", r8169::VERIFIED, key);
             start(machine(d, true, 0x100, r8169::DMA_LEN), r8169::POLICY, r8169::R8169::init, r8169::R8169::hw, "r8169")
         } else {
-            if !ELSEWHERE.contains(&key) {
+            if !ELSEWHERE.contains(&key) && !crate::iwlwifi::present(key) {
                 tell(v, id, d.class, d.sub);
             }
             continue;

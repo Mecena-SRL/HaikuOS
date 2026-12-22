@@ -1,0 +1,623 @@
+//! Scheda AX200 finta: registri, anelli e firmware (versioni API 77), con un access point dietro.
+//! Controlla quello che il driver scrive; la cifratura vera non c'è, solo i suoi segni.
+#![allow(dead_code)]
+use haiku_iwl::regs::*;
+use haiku_nicdrv::{Hw, W};
+use haiku_wifi::sae::{self, Sae};
+use haiku_wifi::wpa::{self, ap, Akm, Gtk, Igtk};
+use std::collections::VecDeque;
+
+pub const OWN: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+pub const AP: [u8; 6] = [0x0a, 1, 2, 3, 4, 5];
+pub const BASE: u64 = 0x0140_0000;
+
+pub struct Ap {
+    pub ssid: &'static [u8],
+    pub channel: u8,
+    /// Password (WPA2); vuota: rete aperta.
+    pub password: &'static [u8],
+    pub gtk: Gtk,
+    pub ptk: Option<wpa::Ptk>,
+    /// WPA3 al posto di WPA2, col suo stato e la chiave concordata.
+    pub wpa3: bool,
+    pub sae: Option<Sae>,
+    pub pmk: [u8; 32],
+    /// Quante volte ripetere il messaggio 3.
+    pub repeat_m3: u32,
+    /// Messaggio 1 subito dopo l'associazione, prima che il driver finisca i comandi.
+    pub mute: bool,
+    pub authed: bool,
+    pub got: Vec<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub struct Queue {
+    ring: usize,
+    counts: usize,
+    size: usize,
+    pub read: u8,
+}
+
+pub struct Fake {
+    pub regs: std::collections::HashMap<u32, u32>,
+    pub prph: std::collections::HashMap<u32, u32>,
+    pub dma: Vec<u8>,
+    pub now: u64,
+    pub running: bool,
+    pub boots: u32,
+    ctxt: usize,
+    cmd_ring: usize,
+    cmd_read: u8,
+    rx: [usize; 3],
+    rx_free: usize,
+    rx_used: usize,
+    /// Buffer aperto: indirizzo, id, byte scritti.
+    rb: Option<(usize, u32, usize)>,
+    pub queues: Vec<Queue>,
+    pub cmds: Vec<(u8, u8, Vec<u8>)>,
+    pub ap: Ap,
+    pub keys: Vec<(u8, u16, [u8; 16])>,
+    pub pn: u64,
+    pub pn_group: u64,
+    /// Consegne da fare: (quando, avviso già composto).
+    later: VecDeque<(u64, u8, u8, u16, Vec<u8>)>,
+    pub associated: bool,
+    next_beacon: u64,
+    pub tuned: u8,
+    /// Difetti da simulare.
+    pub refuse: Option<u8>,
+    pub no_alive: bool,
+    pub wrong_vid: bool,
+    pub fw_sections: usize,
+    pub hold_tx: bool,
+    pub bad_mic: bool,
+}
+
+pub fn le16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+pub fn le32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+pub fn le64(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+
+/// File `.ucode` finto: 2 sezioni LMAC, 3 UMAC, 2 di pagine.
+pub fn firmware() -> Vec<u8> {
+    let mut f = vec![0u8; 88];
+    f[4..8].copy_from_slice(&0x0a4c_5749u32.to_le_bytes());
+    f[72..76].copy_from_slice(&77u32.to_le_bytes());
+    let mut tlv = |t: u32, d: &[u8]| {
+        f.extend(t.to_le_bytes());
+        f.extend((d.len() as u32).to_le_bytes());
+        f.extend(d);
+        f.resize(f.len().next_multiple_of(4), 0);
+    };
+    tlv(23, &0x0033_0024u32.to_le_bytes());
+    let sec = |at: u32, n: usize| [at.to_le_bytes().to_vec(), (0..n).map(|i| (i as u32 ^ at) as u8).collect()].concat();
+    tlv(19, &sec(0x43_3000, 1656));
+    tlv(19, &sec(0x80_0000, 5001));
+    tlv(19, &sec(0xffff_cccc, 0));
+    for i in 0..3 {
+        tlv(19, &sec(0xc008_0000 + i, 4096));
+    }
+    tlv(19, &sec(0xaaaa_bbbb, 0));
+    tlv(19, &sec(0, 100));
+    tlv(19, &sec(0x0100_0000, 8192));
+    tlv(48, &[1, 2, 3, 4]);
+    f
+}
+
+impl Ap {
+    fn akm(&self) -> Akm {
+        if self.wpa3 { Akm::Sae } else { Akm::Psk }
+    }
+}
+
+impl Fake {
+    pub fn new() -> Fake {
+        let mut f = Fake {
+            regs: Default::default(),
+            prph: Default::default(),
+            dma: vec![0xEE; haiku_iwl::DMA_LEN],
+            now: 0,
+            running: false,
+            boots: 0,
+            ctxt: 0,
+            cmd_ring: 0,
+            cmd_read: 0,
+            rx: [0; 3],
+            rx_free: 0,
+            rx_used: 0,
+            rb: None,
+            queues: vec![],
+            cmds: vec![],
+            ap: Ap { ssid: b"Casa", channel: 36, password: b"una password", gtk: Gtk { id: 1, key: [0x77; 16] }, ptk: None, wpa3: false, sae: None, pmk: [0; 32], repeat_m3: 1, mute: false, authed: false, got: vec![] },
+            keys: vec![],
+            pn: 0,
+            pn_group: 0,
+            later: VecDeque::new(),
+            associated: false,
+            next_beacon: 0,
+            tuned: 0,
+            refuse: None,
+            no_alive: false,
+            wrong_vid: false,
+            fw_sections: 0,
+            hold_tx: false,
+            bad_mic: false,
+        };
+        f.regs.insert(HW_REV, 0x340);
+        f.regs.insert(HW_RF_ID, 0x10a << 12);
+        f.regs.insert(GP_CNTRL, GP_RADIO_ON);
+        // MAC nell'OTP, niente valore imposto.
+        f.regs.insert(MAC_ADDR, u32::from_be_bytes([OWN[0], OWN[1], OWN[2], OWN[3]]));
+        f.regs.insert(MAC_ADDR + 4, (OWN[4] as u32) << 8 | OWN[5] as u32);
+        f
+    }
+
+    fn off(&self, a: u64) -> usize {
+        assert!(a >= BASE && a < BASE + self.dma.len() as u64, "indirizzo {a:#x} fuori dalla zona");
+        (a - BASE) as usize
+    }
+    fn mem(&self, a: u64, n: usize) -> Vec<u8> {
+        let o = self.off(a);
+        self.dma[o..o + n].to_vec()
+    }
+
+    fn start_cpu(&mut self) {
+        assert!(!self.running);
+        assert_eq!(self.regs[&GP_CNTRL] & 0xc, 0xc, "orologio acceso e MAC sveglio");
+        let c = self.off(self.regs[&CTXT_INFO_BA] as u64);
+        self.ctxt = c;
+        assert_eq!((le16(&self.dma, c), le16(&self.dma, c + 4)), (0x340, 448));
+        assert_eq!(le32(&self.dma, c + 8), 0x100 | 9 << 4 | 4 << 9);
+        self.rx = [24, 32, 40].map(|o| self.off(le64(&self.dma, c + o)));
+        self.cmd_ring = self.off(le64(&self.dma, c + 48));
+        assert_eq!(self.dma[c + 56], 2, "32 comandi");
+        // Il firmware arrivato è quello del file, nelle tabelle giuste.
+        let fw = firmware();
+        let im = haiku_iwl::fw::Image::parse(&fw).unwrap();
+        let mut n = [0; 3];
+        for (p, s) in im.sections() {
+            let k = [1, 0, 2][p as usize];
+            let a = le64(&self.dma, c + 192 + 8 * (64 * k + n[k]));
+            assert_eq!(a % 4096, 0);
+            assert_eq!(self.mem(a, s.len()), s);
+            n[k] += 1;
+        }
+        self.fw_sections = n.iter().sum();
+        assert_eq!(n, [3, 2, 2]);
+        (self.rx_free, self.rx_used, self.rb, self.cmd_read) = (0, 0, None, 0);
+        self.queues.clear();
+        self.keys.clear();
+        self.later.clear();
+        (self.ap.authed, self.associated, self.tuned) = (false, false, 0);
+        if self.no_alive {
+            return;
+        }
+        self.running = true;
+        self.boots += 1;
+        *self.regs.entry(INT).or_default() |= 1;
+        let mut a = vec![0u8; 200];
+        a[..2].copy_from_slice(&0xcafeu16.to_le_bytes());
+        self.later.push_back((0, 1, 1, 0x8000, a));
+    }
+
+    /// Scrive un pacchetto nei buffer liberi; due pacchetti piccoli stanno nello stesso.
+    fn rx(&mut self, group: u8, cmd: u8, seq: u16, body: &[u8]) {
+        let need = 8 + body.len() + 64;
+        if self.rb.is_some_and(|r| r.2 + need > 4096) {
+            self.close();
+        }
+        let (at, id, fill) = self.rb.take().unwrap_or_else(|| {
+            let w = self.regs.get(&RX_WIDX).copied().unwrap_or(0) as usize;
+            assert_ne!(self.rx_free, w, "buffer finiti");
+            let d = le64(&self.dma, self.rx[0] + 8 * self.rx_free);
+            self.rx_free = (self.rx_free + 1) % 512;
+            (self.off(d & !0xfff), (d & 0xfff) as u32, 0)
+        });
+        let p = at + fill;
+        self.dma[p..p + 4].copy_from_slice(&(4 + body.len() as u32).to_le_bytes());
+        self.dma[p + 4..p + 8].copy_from_slice(&[cmd, group, seq as u8, (seq >> 8) as u8]);
+        self.dma[p + 8..p + 8 + body.len()].copy_from_slice(body);
+        let fill = (fill + 8 + body.len()).next_multiple_of(64);
+        self.dma[at + fill..at + fill + 4].copy_from_slice(&0x5555_0000u32.to_le_bytes());
+        self.rb = Some((at, id, fill));
+    }
+    fn close(&mut self) {
+        let Some((_, id, _)) = self.rb.take() else { return };
+        let id = if self.wrong_vid { 999 } else { id };
+        let u = self.rx[1] + 4 * self.rx_used;
+        self.dma[u..u + 4].copy_from_slice(&(id | 0x7000_0000).to_le_bytes());
+        self.rx_used = (self.rx_used + 1) % 512;
+        let s = self.rx[2];
+        self.dma[s..s + 2].copy_from_slice(&(self.rx_used as u16).to_le_bytes());
+    }
+
+    /// Una trama 802.11 dall'aria, col descrittore; `key`: cifrata (0 coppia, 1.. gruppo).
+    pub fn air(&mut self, f: &[u8], key: Option<(u8, u64)>) {
+        let mut d = vec![0u8; 48];
+        let mut m = f[..24].to_vec();
+        let mut status = 3u32;
+        if let Some((k, pn)) = key {
+            m[1] |= 0x40;
+            let p = pn.to_le_bytes();
+            m.extend([p[0], p[1], 0, 0x20 | k << 6, p[2], p[3], p[4], p[5]]);
+            status |= 2 << 8 | (!self.bad_mic as u32) << 6 | 1 << 11;
+        }
+        m.extend([0xDD; 2]); // riempimento dopo intestazione e vettore
+        m.extend(&f[24..]);
+        m.extend([0xFC; 4]); // codice di controllo
+        d[..2].copy_from_slice(&(m.len() as u16).to_le_bytes());
+        d[2] = 2 << 4;
+        d[3] = 12 | 0x20;
+        d[12..16].copy_from_slice(&status.to_le_bytes());
+        (d[32], d[33], d[34]) = (0, 50, self.ap.channel);
+        d[36..40].copy_from_slice(&(self.now as u32).to_le_bytes());
+        d.extend(m);
+        self.rx(0, 0xc1, 0x8000, &d);
+    }
+
+    pub fn frame(&self, fc: [u8; 2], a1: [u8; 6], a3: [u8; 6], body: &[u8]) -> Vec<u8> {
+        [&fc[..], &[0, 0], &a1, &AP, &a3, &[0x10, 0], body].concat()
+    }
+
+    fn beacon(&self) -> Vec<u8> {
+        let mut b = self.now.to_le_bytes().to_vec();
+        b.extend([100, 0, if self.ap.password.is_empty() { 1 } else { 0x11 }, 0]);
+        b.extend([0, self.ap.ssid.len() as u8]);
+        b.extend(self.ap.ssid);
+        b.extend([5, 4, 1, 3, 0, 0]);
+        if self.ap.channel <= 14 {
+            b.extend([3, 1, self.ap.channel]);
+        }
+        if !self.ap.password.is_empty() {
+            b.extend(self.ap.akm().rsn_ie());
+        }
+        self.frame([0x80, 0], [0xff; 6], AP, &b)
+    }
+
+    fn command(&mut self, group: u8, cmd: u8, seq: u16, body: Vec<u8>) {
+        self.cmds.push((group, cmd, body.clone()));
+        let g = if group == 1 { 0 } else { group };
+        let (add, modify) = (1, 2);
+        let action = if body.len() >= 8 { le32(&body, 4) } else { 0 };
+        let size = |n: usize| assert_eq!(body.len(), n, "comando {g}/{cmd:#x}");
+        let mut reply = vec![0u8; 4];
+        match (g, cmd) {
+            (2, 3) | (0x77, _) => size(4),
+            (0x0c, 0) => {
+                size(4);
+                self.later.push_back((self.now + 300, 1, 4, 0x8000, vec![0; 4]));
+            }
+            (0x0c, 2) => {
+                size(4);
+                reply = vec![0u8; 28 + 440];
+                (reply[12], reply[16], reply[24]) = (3, 3, 110);
+                reply[28] = 1;
+            }
+            (0, 0xd1) => size(92),
+            (0, 0x98) => assert_eq!(body, [3, 0, 0, 0], "due antenne"),
+            (0, 0x9b) => size(8),
+            (2, 1) => assert_eq!(body, [1, 0, 0, 0, 0, 0, 0, 0], "AX200 fuori dal chipset"),
+            (4, 4) => size(20),
+            (0, 0x77) => size(4),
+            (0, 0xc8) => {
+                size(28);
+                reply = vec![0u8; 20 + 4 * 51];
+                reply[16] = 51;
+                for i in 0..51 {
+                    // 1-13 e 36-48 liberi, 52-144 solo ascolto (radar), il resto vietato.
+                    reply[20 + 4 * i] = match i {
+                        0..=12 | 14..=17 => 9,
+                        18..=41 => 0x11,
+                        _ => 0,
+                    };
+                }
+            }
+            (0, 0x0c) => assert_eq!((body.len(), body[4], body[8]), (12, 3, 3)),
+            (0, 0x28) => {
+                size(148);
+                assert_eq!(body[16..22], OWN);
+                assert_eq!((le32(&body, 32), le32(&body, 36)), (if self.tuned > 14 { 0 } else { 0xf }, 0x15));
+                if action == modify && le32(&body, 100) == 1 {
+                    assert_eq!(body[24..30], AP);
+                    assert_eq!((le32(&body, 116), le32(&body, 124), le32(&body, 136)), (100, 300, 5));
+                    let ahead = le32(&body, 104).wrapping_sub(le32(&body, 140));
+                    assert_eq!(ahead, 102_400, "prossimo DTIM tra un beacon");
+                    assert_eq!(le32(&body, 52), 4, "beacon non più inoltrati");
+                    self.associated = true;
+                }
+            }
+            (0, 0x0d) => {
+                size(1940);
+                let n = body[45] as usize;
+                let list: Vec<_> = (0..n).map(|i| (body[52 + 8 * i], body[53 + 8 * i], body[48 + 8 * i])).collect();
+                assert_eq!(n, 41);
+                assert!(list.contains(&(13, 1, 1)) && list.contains(&(36, 0, 1)) && list.contains(&(100, 0, 0)));
+                assert!(!list.iter().any(|c| c.0 == 14 || c.0 > 144));
+                let b = self.beacon();
+                self.air(&b, None);
+                let mut other = b.clone();
+                (other[10], other[16]) = (0x1a, 0x1a);
+                other[38] = b'X';
+                self.air(&other, None);
+                self.later.push_back((self.now + 1000, 1, 0x0f, 0x8000, vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]));
+            }
+            (0, 8) => {
+                size(32);
+                self.tuned = body[8];
+                assert_eq!(body[12], (body[8] <= 14) as u8);
+            }
+            (5, 8) => assert_eq!((body.len(), le32(&body, 4)), (32, 3 << 1 | 2 << 10 | 2 << 12)),
+            (0, 0x2b) => {
+                size(28);
+                assert!(self.tuned != 0 && action == add);
+                assert_eq!(body[8..20], [0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255]);
+            }
+            (0, 0x18) => {
+                size(48);
+                assert_eq!(body[8..14], AP);
+                assert_eq!(le16(&body, 36), if body[0] == 1 { 5 } else { 0 });
+                reply[0] = 1;
+            }
+            (5, 0x17) => {
+                size(36);
+                assert_eq!(le32(&body, 4), 1);
+                let id = self.queues.len() + 1;
+                assert_eq!(body[8], [15, 0][id - 1], "prima gestione, poi dati");
+                let q = Queue { counts: self.off(le64(&body, 20)), ring: self.off(le64(&body, 28)), size: 8 << body[16], read: 0 };
+                assert_eq!((q.size, q.ring % 256, q.counts % 256), ([16, 64][id - 1], 0, 0));
+                self.queues.push(q);
+                reply = vec![id as u8, 0, 0, 0, 0, 0, 0, 0];
+            }
+            (3, 5) => {
+                size(24);
+                self.later.push_back((self.now + 900_000, 3, 0xfb, 0x8000, vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+            }
+            (5, 0x0f) => assert_eq!((body.len(), body[6], le16(&body, 10)), (28, 3, if self.tuned <= 14 { 0xfff } else { 0xff0 })),
+            (0, 0xa9) => size(40),
+            (0, 0x17) => {
+                size(76);
+                self.keys.push((body[1], le16(&body, 2), body[4..20].try_into().unwrap()));
+                reply[0] = 1;
+            }
+            _ => panic!("comando sconosciuto {group}/{cmd:#x}"),
+        }
+        if self.refuse == Some(cmd) {
+            reply[0] = 9;
+        }
+        self.rx(group, cmd, seq, &reply);
+    }
+
+    /// Una trama mandata dal driver: la riceve l'AP.
+    fn sent(&mut self, q: usize, seq: u16, cmd: Vec<u8>, frame: Vec<u8>) {
+        let (len, flags, rate) = (le16(&cmd, 4) as usize, le32(&cmd, 8), le32(&cmd, 20));
+        assert_eq!(len, frame.len());
+        assert_eq!(le16(&cmd, 6), 12 << 8);
+        let mgmt = frame[0] & 0xc == 0;
+        assert_eq!(mgmt, q == 0);
+        assert_eq!(flags & 1 != 0, mgmt, "velocità fissa solo alla gestione");
+        if mgmt {
+            assert_eq!(rate, if self.tuned > 14 { 1 << 14 | 1 << 8 } else { 1 << 14 });
+        }
+        assert_eq!(frame[1] & 0x40 != 0, flags & 2 == 0, "bit protetto e cifratura insieme");
+        assert!(flags & 2 != 0 || self.keys.iter().any(|k| k.0 == 0), "cifrata senza chiave");
+        let queue = &mut self.queues[q];
+        if !self.hold_tx {
+            queue.read = queue.read.wrapping_add(1);
+            let mut r = vec![0u8; 48];
+            (r[36], r[40]) = (q as u8 + 1, 1);
+            r[44] = queue.read;
+            self.rx(1, 0x1c, seq, &r);
+        }
+        self.ap_receive(frame, flags);
+    }
+
+    fn ap_receive(&mut self, f: Vec<u8>, flags: u32) {
+        self.ap.got.push(f.clone());
+        if self.ap.mute {
+            return;
+        }
+        let e = |b: &[u8]| [&[0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e], b].concat();
+        let mut m = [0u8; 256];
+        match f[0] {
+            0xb0 if self.ap.wpa3 => {
+                let (seq, _, b) = sae::parse_auth(&f[24..]).unwrap();
+                let mut c = [0u8; 98];
+                if seq == 1 {
+                    let mut a = Sae::new(sae::pwe_hnp(self.ap.password, AP, OWN).unwrap(), AP, OWN, false, [3; 32], [4; 32]).unwrap();
+                    a.process_commit(b).unwrap();
+                    a.commit(&[], &mut c).unwrap();
+                    self.ap.sae = Some(a);
+                } else {
+                    let a = self.ap.sae.as_mut().unwrap();
+                    self.ap.pmk = a.check_confirm(b).unwrap();
+                    self.ap.authed = true;
+                }
+                let k = self.ap.sae.as_mut().unwrap().confirm();
+                let body: &[u8] = if seq == 1 { &c } else { &k.unwrap() };
+                let r = self.frame([0xb0, 0], OWN, AP, &[&[3, 0, seq as u8, 0, 0, 0], body].concat());
+                self.air(&r, None);
+            }
+            0xb0 => {
+                assert_eq!(self.tuned, self.ap.channel);
+                self.ap.authed = true;
+                let r = self.frame([0xb0, 0], OWN, AP, &[0, 0, 2, 0, 0, 0]);
+                self.air(&r, None);
+            }
+            0x00 => {
+                assert!(self.ap.authed);
+                let r = self.frame([0x10, 0], OWN, AP, &[1, 0, 0, 0, 5, 0xc0]);
+                self.air(&r, None);
+                // Subito il messaggio 1: arriva mentre il driver manda ancora comandi.
+                if !self.ap.password.is_empty() {
+                    let k = ap::msg1_for(self.ap.akm(), &mut m, 1, &[0xa7; 32]);
+                    let r = self.frame([0x08, 2], OWN, AP, &e(&m[..k]));
+                    self.air(&r, None);
+                }
+            }
+            0x08 if f[24..32] == [0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e] => {
+                assert_ne!(flags & 4, 0, "EAPOL urgente");
+                if self.ap.ptk.is_none() {
+                    let nonce: [u8; 32] = f[32 + 17..32 + 49].try_into().unwrap();
+                    let pmk = if self.ap.wpa3 { self.ap.pmk } else { wpa::pmk(self.ap.password, self.ap.ssid) };
+                    let p = wpa::ptk_for(self.ap.akm(), &pmk, AP, OWN, &[0xa7; 32], &nonce);
+                    if ap::verify(&f[32..], &p).is_none() {
+                        return; // password sbagliata: l'AP tace
+                    }
+                    self.ap.ptk = Some(p);
+                }
+                let p = self.ap.ptk.clone().unwrap();
+                if self.ap.repeat_m3 > 0 {
+                    self.ap.repeat_m3 -= 1;
+                    let k = ap::msg3_igtk(&mut m, 5 - self.ap.repeat_m3 as u64, &[0xa7; 32], &p, &self.ap.gtk, self.ap.wpa3.then_some(&Igtk { id: 4, ipn: 7, key: [0x22; 16] }));
+                    let r = self.frame([0x08, 2], OWN, AP, &e(&m[..k]));
+                    self.air(&r, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Dati dell'AP cifrati con la chiave di coppia o di gruppo.
+    pub fn data(&mut self, to: [u8; 6], from: [u8; 6], body: &[u8]) {
+        let f = self.frame([0x08, 2], to, from, body);
+        let key = if to[0] & 1 == 0 {
+            self.pn += 1;
+            (0, self.pn)
+        } else {
+            self.pn_group += 1;
+            (self.ap.gtk.id, self.pn_group)
+        };
+        self.air(&f, Some(key));
+        self.close();
+    }
+
+    pub fn notify(&mut self, group: u8, cmd: u8, body: &[u8]) {
+        self.rx(group, cmd, 0x8000, body);
+        self.close();
+    }
+
+    fn pull(&mut self, tfd: usize) -> Vec<Vec<u8>> {
+        (0..le16(&self.dma, tfd) as usize & 0x1f)
+            .map(|i| {
+                let t = tfd + 2 + 10 * i;
+                assert!(le16(&self.dma, t) > 0);
+                self.mem(le64(&self.dma, t + 2), le16(&self.dma, t) as usize)
+            })
+            .collect()
+    }
+
+    fn doorbell(&mut self, v: u32) {
+        assert!(self.running);
+        let (q, w) = ((v >> 16) as usize, v as u8);
+        if q == 0 {
+            while self.cmd_read != w {
+                let i = self.cmd_read;
+                let tb = self.pull(self.cmd_ring + 256 * (i as usize % 32));
+                assert_eq!(tb[0].len(), 20);
+                let c = tb.concat();
+                let len = le16(&c, 4) as usize;
+                assert_eq!(c.len(), (8 + len).max(20));
+                assert_eq!((c[2], c[3]), (i, 0));
+                self.command(c[1], c[0], i as u16, c[8..8 + len].to_vec());
+                self.cmd_read = i.wrapping_add(1);
+            }
+        } else {
+            let (ring, counts, size) = (self.queues[q - 1].ring, self.queues[q - 1].counts, self.queues[q - 1].size);
+            let i = w.wrapping_sub(1);
+            let slot = i as usize % size;
+            let tb = self.pull(ring + 256 * slot);
+            assert_eq!((tb[0].len(), tb[1].len()), (20, 28));
+            let c = tb.concat();
+            assert_eq!(le16(&self.dma, counts + 2 * slot), (c.len() as u16 - 24).div_ceil(4), "conto dei byte");
+            assert_eq!((c[0], c[2], c[3] as usize), (0x1c, i, q));
+            self.sent(q - 1, i as u16 | (q as u16) << 8, c[..24].to_vec(), c[24..].to_vec());
+        }
+        self.close();
+    }
+
+    fn tick(&mut self) {
+        self.now += 5;
+        // Come la scheda: gli avvisi aspettano i primi buffer concessi.
+        if !self.running || self.regs.get(&RX_WIDX).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        while self.later.iter().any(|l| l.0 <= self.now) {
+            let i = self.later.iter().position(|l| l.0 <= self.now).unwrap();
+            let (_, g, c, s, b) = self.later.remove(i).unwrap();
+            self.rx(g, c, s, &b);
+            self.close();
+        }
+        if self.tuned == self.ap.channel && !self.associated && self.now >= self.next_beacon {
+            self.next_beacon = self.now + 102_400;
+            let b = self.beacon();
+            self.air(&b, None);
+            self.close();
+        }
+    }
+}
+
+impl Hw for Fake {
+    fn read(&mut self, w: W, off: u32) -> u32 {
+        assert_eq!(w, W::B32);
+        match off {
+            PRPH_RDAT => {
+                let a = self.regs[&PRPH_RADDR];
+                self.prph.get(&a).copied().unwrap_or(0)
+            }
+            _ => self.regs.get(&off).copied().unwrap_or(0),
+        }
+    }
+    fn write(&mut self, w: W, off: u32, v: u32) {
+        assert_eq!(w, W::B32);
+        match off {
+            INT => *self.regs.entry(INT).or_default() &= !v,
+            RESET => {
+                if v & RESET_SW != 0 {
+                    self.running = false;
+                    self.regs.insert(RESET, 0);
+                    self.regs.entry(GP_CNTRL).and_modify(|g| *g &= GP_RADIO_ON);
+                    self.regs.insert(HW_IF_CONFIG, 0);
+                    self.regs.insert(RX_WIDX, 0);
+                } else {
+                    self.regs.insert(RESET, v | RESET_MASTER_OFF);
+                }
+            }
+            GP_CNTRL => {
+                let ready = (v & GP_INIT_DONE != 0) as u32;
+                self.regs.insert(off, v & !1 | ready);
+            }
+            PRPH_WDAT => {
+                let a = self.regs[&PRPH_WADDR];
+                self.prph.insert(a, v);
+                if a == window(prph::CPU_INIT_RUN) {
+                    self.start_cpu();
+                }
+            }
+            WRPTR => self.doorbell(v),
+            _ => {
+                self.regs.insert(off, v);
+            }
+        }
+    }
+    fn dma_base(&self) -> u64 {
+        BASE
+    }
+    fn dma_len(&self) -> usize {
+        self.dma.len()
+    }
+    fn dma_read(&mut self, off: usize, out: &mut [u8]) {
+        out.copy_from_slice(&self.dma[off..off + out.len()]);
+    }
+    fn dma_write(&mut self, off: usize, data: &[u8]) {
+        self.dma[off..off + data.len()].copy_from_slice(data);
+    }
+    fn now_us(&mut self) -> u64 {
+        self.tick();
+        self.now
+    }
+}

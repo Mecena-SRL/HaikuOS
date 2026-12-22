@@ -161,6 +161,15 @@ impl<N: Nic> Link<N> {
         self.dhcp = Some(self.sockets.add(dhcpv4::Socket::new()));
     }
 
+    /// Rete cambiata sotto la scheda (Wi-Fi): si lascia l'indirizzo e se ne chiede uno nuovo.
+    pub fn restart_dhcp(&mut self) {
+        self.apply(None);
+        match self.dhcp {
+            Some(h) => self.sockets.get_mut::<dhcpv4::Socket>(h).reset(),
+            None => self.start_dhcp(),
+        }
+    }
+
     /// Indirizzo statico.
     pub fn set_static(&mut self, l: Lease) {
         self.apply(Some(l));

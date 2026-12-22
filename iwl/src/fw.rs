@@ -1,0 +1,78 @@
+//! File `.ucode` di Intel: intestazione e campi tipo-lunghezza-valore. Il contenuto non si guarda
+//! e non si tocca: si leggono solo gli indirizzi di carico delle sezioni.
+
+const MAGIC: u32 = 0x0a4c_5749;
+const HEADER: usize = 88;
+const TLV_PHY_SKU: u32 = 23;
+const TLV_SECTION: u32 = 19;
+/// Separatori tra le sezioni: prima LMAC, poi UMAC, poi le pagine del firmware.
+const SEP_CPU: u32 = 0xffff_cccc;
+const SEP_PAGING: u32 = 0xaaaa_bbbb;
+/// Voci per tabella nelle informazioni di contesto.
+pub const MAX_SECTIONS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Lmac,
+    Umac,
+    Paging,
+}
+
+/// Un file firmware controllato.
+#[derive(Clone, Copy)]
+pub struct Image<'f> {
+    data: &'f [u8],
+    /// Tipo, passo e variante della radio (bit 0-5), antenne.
+    pub phy: u32,
+    /// Versione (maggiore = API).
+    pub version: u32,
+    /// Pagine da 4 KB per tutte le sezioni.
+    pub pages: usize,
+}
+
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+struct Tlvs<'f>(&'f [u8]);
+
+impl<'f> Iterator for Tlvs<'f> {
+    type Item = (u32, &'f [u8]);
+    fn next(&mut self) -> Option<Self::Item> {
+        let (t, len) = (u32_at(self.0, 0)?, u32_at(self.0, 4)? as usize);
+        let end = 8usize.checked_add(len)?;
+        let v = self.0.get(8..end)?;
+        self.0 = self.0.get(end.next_multiple_of(4)..).unwrap_or(&[]);
+        Some((t, v))
+    }
+}
+
+impl<'f> Image<'f> {
+    /// Controlla il file: firma, sezioni nell'ordine atteso, non più di 64 per parte.
+    pub fn parse(data: &'f [u8]) -> Option<Image<'f>> {
+        if u32_at(data, 0)? != 0 || u32_at(data, 4)? != MAGIC || data.len() < HEADER {
+            return None;
+        }
+        let mut im = Image { data, phy: 0, version: u32_at(data, 72)?, pages: 0 };
+        im.phy = Tlvs(&data[HEADER..]).find(|t| t.0 == TLV_PHY_SKU).and_then(|t| u32_at(t.1, 0))?;
+        let mut n = [0usize; 3];
+        for (p, s) in im.sections() {
+            n[p as usize] += 1;
+            im.pages += s.len().div_ceil(4096);
+        }
+        n.iter().all(|&n| (1..=MAX_SECTIONS).contains(&n)).then_some(im)
+    }
+
+    /// Sezioni in ordine, senza l'indirizzo che le precede.
+    pub fn sections(&self) -> impl Iterator<Item = (Part, &'f [u8])> {
+        let mut part = Part::Lmac;
+        Tlvs(&self.data[HEADER..]).filter(|t| t.0 == TLV_SECTION).filter_map(move |(_, v)| {
+            match u32_at(v, 0)? {
+                SEP_CPU => part = Part::Umac,
+                SEP_PAGING => part = Part::Paging,
+                _ => return Some((part, &v[4..])),
+            }
+            None
+        })
+    }
+}
