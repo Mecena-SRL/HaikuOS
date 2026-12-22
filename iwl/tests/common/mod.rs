@@ -1,4 +1,4 @@
-//! Scheda AX200 finta: registri, anelli e firmware (versioni API 77), con un access point dietro.
+//! Scheda AX200 o AX210 finta: registri, anelli e firmware (API 77), con un access point dietro.
 //! Controlla quello che il driver scrive; la cifratura vera non c'è, solo i suoi segni.
 #![allow(dead_code)]
 use haiku_iwl::regs::*;
@@ -35,10 +35,18 @@ pub struct Queue {
     ring: usize,
     counts: usize,
     size: usize,
-    pub read: u8,
+    write: u16,
+    pub read: u16,
 }
 
 pub struct Fake {
+    /// AX210: generazione 3.
+    pub gen3: bool,
+    /// Dotazione detta nell'avviso di avvio, e dati della radio arrivati col campanello.
+    pub sku: [u32; 3],
+    pub radio: Option<Vec<u8>>,
+    /// Indice di partenza delle code nuove.
+    pub first: u16,
     pub regs: std::collections::HashMap<u32, u32>,
     pub prph: std::collections::HashMap<u32, u32>,
     pub dma: Vec<u8>,
@@ -47,7 +55,7 @@ pub struct Fake {
     pub boots: u32,
     ctxt: usize,
     cmd_ring: usize,
-    cmd_read: u8,
+    cmd_read: u16,
     rx: [usize; 3],
     rx_free: usize,
     rx_used: usize,
@@ -85,6 +93,36 @@ pub fn le64(b: &[u8], o: usize) -> u64 {
 
 /// File `.ucode` finto: 2 sezioni LMAC, 3 UMAC, 2 di pagine.
 pub fn firmware() -> Vec<u8> {
+    build(false)
+}
+/// Lo stesso per la AX210, col caricatore.
+pub fn firmware3() -> Vec<u8> {
+    build(true)
+}
+pub fn loader() -> Vec<u8> {
+    (0..13944).map(|i| (i % 251) as u8).collect()
+}
+/// File `.pnvm` finto: una dotazione per un'altra radio, poi due buone.
+pub fn pnvm() -> Vec<u8> {
+    let mut f = vec![];
+    let mut tlv = |t: u32, d: &[u8]| {
+        f.extend(t.to_le_bytes());
+        f.extend((d.len() as u32).to_le_bytes());
+        f.extend(d);
+        f.resize(f.len().next_multiple_of(4), 0);
+    };
+    let sku = |a: u32| [a.to_le_bytes(), [0; 4], [0; 4]].concat();
+    for (s, rf, k) in [(7, 0x10c, 1u8), (7, 0x10d, 2), (8, 0x10d, 3)] {
+        tlv(64, &sku(s));
+        tlv(58, &[0x42, 0, rf as u8, (rf >> 8) as u8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        tlv(62, &[1, 2, 3, 4]);
+        tlv(19, &0xdddd_eeeeu32.to_le_bytes());
+        tlv(19, &[&[0; 4][..], &[k; 1657]].concat());
+        tlv(19, &[&[9; 4][..], &[k + 0x10; 12000]].concat());
+    }
+    f
+}
+fn build(gen3: bool) -> Vec<u8> {
     let mut f = vec![0u8; 88];
     f[4..8].copy_from_slice(&0x0a4c_5749u32.to_le_bytes());
     f[72..76].copy_from_slice(&77u32.to_le_bytes());
@@ -94,6 +132,9 @@ pub fn firmware() -> Vec<u8> {
         f.extend(d);
         f.resize(f.len().next_multiple_of(4), 0);
     };
+    if gen3 {
+        tlv(52, &loader());
+    }
     tlv(23, &0x0033_0024u32.to_le_bytes());
     let sec = |at: u32, n: usize| [at.to_le_bytes().to_vec(), (0..n).map(|i| (i as u32 ^ at) as u8).collect()].concat();
     tlv(19, &sec(0x43_3000, 1656));
@@ -118,9 +159,13 @@ impl Ap {
 impl Fake {
     pub fn new() -> Fake {
         let mut f = Fake {
+            gen3: false,
+            sku: [0; 3],
+            radio: None,
+            first: 0,
             regs: Default::default(),
             prph: Default::default(),
-            dma: vec![0xEE; haiku_iwl::DMA_LEN],
+            dma: vec![0xEE; haiku_iwl::chip::dma_len(0x2723)],
             now: 0,
             running: false,
             boots: 0,
@@ -157,6 +202,19 @@ impl Fake {
         f
     }
 
+    /// Una AX210 con la dotazione 7 e le code che partono vicino al giro degli indici.
+    pub fn new3() -> Fake {
+        let mut f = Fake::new();
+        (f.gen3, f.sku, f.first) = (true, [7, 0, 0], 0xfff0);
+        f.dma.resize(haiku_iwl::chip::dma_len(0x2725), 0xEE);
+        f.regs.insert(HW_REV, 0x420);
+        f.regs.insert(HW_RF_ID, 0x10d << 12);
+        f
+    }
+    fn index(&self) -> u16 {
+        if self.gen3 { 0xffff } else { 0xff }
+    }
+
     fn off(&self, a: u64) -> usize {
         assert!(a >= BASE && a < BASE + self.dma.len() as u64, "indirizzo {a:#x} fuori dalla zona");
         (a - BASE) as usize
@@ -169,20 +227,14 @@ impl Fake {
     fn start_cpu(&mut self) {
         assert!(!self.running);
         assert_eq!(self.regs[&GP_CNTRL] & 0xc, 0xc, "orologio acceso e MAC sveglio");
-        let c = self.off(self.regs[&CTXT_INFO_BA] as u64);
-        self.ctxt = c;
-        assert_eq!((le16(&self.dma, c), le16(&self.dma, c + 4)), (0x340, 448));
-        assert_eq!(le32(&self.dma, c + 8), 0x100 | 9 << 4 | 4 << 9);
-        self.rx = [24, 32, 40].map(|o| self.off(le64(&self.dma, c + o)));
-        self.cmd_ring = self.off(le64(&self.dma, c + 48));
-        assert_eq!(self.dma[c + 56], 2, "32 comandi");
+        let table = if self.gen3 { self.context3() } else { self.context() };
         // Il firmware arrivato è quello del file, nelle tabelle giuste.
         let fw = firmware();
         let im = haiku_iwl::fw::Image::parse(&fw).unwrap();
         let mut n = [0; 3];
         for (p, s) in im.sections() {
             let k = [1, 0, 2][p as usize];
-            let a = le64(&self.dma, c + 192 + 8 * (64 * k + n[k]));
+            let a = le64(&self.dma, table + 8 * (64 * k + n[k]));
             assert_eq!(a % 4096, 0);
             assert_eq!(self.mem(a, s.len()), s);
             n[k] += 1;
@@ -190,6 +242,7 @@ impl Fake {
         self.fw_sections = n.iter().sum();
         assert_eq!(n, [3, 2, 2]);
         (self.rx_free, self.rx_used, self.rb, self.cmd_read) = (0, 0, None, 0);
+        self.radio = None;
         self.queues.clear();
         self.keys.clear();
         self.later.clear();
@@ -202,20 +255,65 @@ impl Fake {
         *self.regs.entry(INT).or_default() |= 1;
         let mut a = vec![0u8; 200];
         a[..2].copy_from_slice(&0xcafeu16.to_le_bytes());
+        for i in 0..3 {
+            a[116 + 4 * i..120 + 4 * i].copy_from_slice(&self.sku[i].to_le_bytes());
+        }
         self.later.push_back((0, 1, 1, 0x8000, a));
+    }
+
+    fn context3(&mut self) -> usize {
+        assert_ne!(self.regs[&HW_IF_CONFIG] & 2, 0, "avvio da sé");
+        let c = self.off(self.regs[&CTXT_ADDR] as u64);
+        let l = self.regs[&LOADER_ADDR] as u64;
+        assert_eq!(self.mem(l, self.regs[&LOADER_SIZE] as usize), loader());
+        self.regs.insert(HW_CAUSES, CAUSE_LOADER);
+        let d = &self.dma;
+        let s = self.off(le64(d, c + 88));
+        self.ctxt = s;
+        assert_eq!((le16(d, s), le16(d, s + 4), le32(d, s + 8), le32(d, c + 96)), (0x420, 415, 0xf_0000, 1660));
+        self.rx = [s + 48, c + 60, c + 16].map(|o| self.off(le64(d, o)));
+        self.cmd_ring = self.off(le64(d, c + 52));
+        assert_eq!((le16(d, c + 68), le16(d, c + 70)), (4, 9), "128 comandi, 512 buffer");
+        // Pagine che la scheda scrive per conto suo: fuori da tutto il resto.
+        let own = self.off(le64(d, c + 8));
+        assert_eq!([24, 32].map(|o| self.off(le64(d, c + o))), [own + 2048, own + 3072]);
+        self.dma[own..own + 4096].fill(0xA5);
+        s + 124
+    }
+
+    fn doorbell_radio(&mut self) {
+        let (a, n) = (le64(&self.dma, self.ctxt + 16), le32(&self.dma, self.ctxt + 24) as usize);
+        self.radio = (n > 0).then(|| self.mem(a, n));
+        self.later.push_back((self.now + 1000, 0xc, 0xfe, 0x8000, vec![0; 4]));
+    }
+
+    fn context(&mut self) -> usize {
+        let c = self.off(self.regs[&CTXT_INFO_BA] as u64);
+        self.ctxt = c;
+        assert_eq!((le16(&self.dma, c), le16(&self.dma, c + 4)), (0x340, 448));
+        assert_eq!(le32(&self.dma, c + 8), 0x100 | 9 << 4 | 4 << 9);
+        self.rx = [24, 32, 40].map(|o| self.off(le64(&self.dma, c + o)));
+        self.cmd_ring = self.off(le64(&self.dma, c + 48));
+        assert_eq!(self.dma[c + 56], 2, "32 comandi");
+        c + 192
     }
 
     /// Scrive un pacchetto nei buffer liberi; due pacchetti piccoli stanno nello stesso.
     fn rx(&mut self, group: u8, cmd: u8, seq: u16, body: &[u8]) {
         let need = 8 + body.len() + 64;
-        if self.rb.is_some_and(|r| r.2 + need > 4096) {
+        if self.rb.is_some_and(|r| self.gen3 || r.2 + need > 4096) {
             self.close();
         }
         let (at, id, fill) = self.rb.take().unwrap_or_else(|| {
             let w = self.regs.get(&RX_WIDX).copied().unwrap_or(0) as usize;
             assert_ne!(self.rx_free, w, "buffer finiti");
-            let d = le64(&self.dma, self.rx[0] + 8 * self.rx_free);
-            self.rx_free = (self.rx_free + 1) % 512;
+            let f = self.rx_free;
+            self.rx_free = (f + 1) % 512;
+            if self.gen3 {
+                let d = self.rx[0] + 16 * f;
+                return (self.off(le64(&self.dma, d + 8)), le16(&self.dma, d) as u32, 0);
+            }
+            let d = le64(&self.dma, self.rx[0] + 8 * f);
             (self.off(d & !0xfff), (d & 0xfff) as u32, 0)
         });
         let p = at + fill;
@@ -223,14 +321,30 @@ impl Fake {
         self.dma[p + 4..p + 8].copy_from_slice(&[cmd, group, seq as u8, (seq >> 8) as u8]);
         self.dma[p + 8..p + 8 + body.len()].copy_from_slice(body);
         let fill = (fill + 8 + body.len()).next_multiple_of(64);
-        self.dma[at + fill..at + fill + 4].copy_from_slice(&0x5555_0000u32.to_le_bytes());
+        if self.gen3 {
+            // Un solo pacchetto per buffer: dopo restano byte vecchi, qui un falso "rete persa".
+            let old = [&[24, 0, 0, 0, 0xa2, 1, 0, 0x80][..], &[25; 20]].concat();
+            self.dma[at + fill..at + fill + 28].copy_from_slice(&old);
+        } else {
+            self.dma[at + fill..at + fill + 4].copy_from_slice(&0x5555_0000u32.to_le_bytes());
+        }
         self.rb = Some((at, id, fill));
     }
     fn close(&mut self) {
+        self.close_as(false);
+    }
+    /// `more`: il pacchetto continua nel buffer dopo.
+    fn close_as(&mut self, more: bool) {
         let Some((_, id, _)) = self.rb.take() else { return };
         let id = if self.wrong_vid { 999 } else { id };
-        let u = self.rx[1] + 4 * self.rx_used;
-        self.dma[u..u + 4].copy_from_slice(&(id | 0x7000_0000).to_le_bytes());
+        if self.gen3 {
+            let u = self.rx[1] + 32 * self.rx_used;
+            self.dma[u..u + 32].fill(0xEE);
+            self.dma[u + 4..u + 8].copy_from_slice(&[id as u8, (id >> 8) as u8, 0xEE | more as u8, 0xEE]);
+        } else {
+            let u = self.rx[1] + 4 * self.rx_used;
+            self.dma[u..u + 4].copy_from_slice(&(id | 0x7000_0000).to_le_bytes());
+        }
         self.rx_used = (self.rx_used + 1) % 512;
         let s = self.rx[2];
         self.dma[s..s + 2].copy_from_slice(&(self.rx_used as u16).to_le_bytes());
@@ -238,7 +352,8 @@ impl Fake {
 
     /// Una trama 802.11 dall'aria, col descrittore; `key`: cifrata (0 coppia, 1.. gruppo).
     pub fn air(&mut self, f: &[u8], key: Option<(u8, u64)>) {
-        let mut d = vec![0u8; 48];
+        let at = if self.gen3 { 40 } else { 32 };
+        let mut d = vec![0u8; at * 2 - 16];
         let mut m = f[..24].to_vec();
         let mut status = 3u32;
         if let Some((k, pn)) = key {
@@ -254,8 +369,8 @@ impl Fake {
         d[2] = 2 << 4;
         d[3] = 12 | 0x20;
         d[12..16].copy_from_slice(&status.to_le_bytes());
-        (d[32], d[33], d[34]) = (0, 50, self.ap.channel);
-        d[36..40].copy_from_slice(&(self.now as u32).to_le_bytes());
+        (d[at], d[at + 1], d[at + 2]) = (0, 50, self.ap.channel);
+        d[at + 4..at + 8].copy_from_slice(&(self.now as u32).to_le_bytes());
         d.extend(m);
         self.rx(0, 0xc1, 0x8000, &d);
     }
@@ -301,7 +416,7 @@ impl Fake {
             (0, 0xd1) => size(92),
             (0, 0x98) => assert_eq!(body, [3, 0, 0, 0], "due antenne"),
             (0, 0x9b) => size(8),
-            (2, 1) => assert_eq!(body, [1, 0, 0, 0, 0, 0, 0, 0], "AX200 fuori dal chipset"),
+            (2, 1) => assert_eq!(body, if self.gen3 { [4, 0, 0, 0, 0xf4, 1, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }, "AX200 fuori dal chipset"),
             (4, 4) => size(20),
             (0, 0x77) => size(4),
             (0, 0xc8) => {
@@ -368,10 +483,11 @@ impl Fake {
                 assert_eq!(le32(&body, 4), 1);
                 let id = self.queues.len() + 1;
                 assert_eq!(body[8], [15, 0][id - 1], "prima gestione, poi dati");
-                let q = Queue { counts: self.off(le64(&body, 20)), ring: self.off(le64(&body, 28)), size: 8 << body[16], read: 0 };
-                assert_eq!((q.size, q.ring % 256, q.counts % 256), ([16, 64][id - 1], 0, 0));
+                let q = Queue { counts: self.off(le64(&body, 20)), ring: self.off(le64(&body, 28)), size: 8 << body[16], write: self.first, read: self.first };
+                let sizes = if self.gen3 { [128, 128] } else { [16, 64] };
+                assert_eq!((q.size, q.ring % 256, q.counts % 256), (sizes[id - 1], 0, 0));
                 self.queues.push(q);
-                reply = vec![id as u8, 0, 0, 0, 0, 0, 0, 0];
+                reply = vec![id as u8, 0, 0, 0, self.first as u8, (self.first >> 8) as u8, 0, 0];
             }
             (3, 5) => {
                 size(24);
@@ -394,9 +510,10 @@ impl Fake {
 
     /// Una trama mandata dal driver: la riceve l'AP.
     fn sent(&mut self, q: usize, seq: u16, cmd: Vec<u8>, frame: Vec<u8>) {
-        let (len, flags, rate) = (le16(&cmd, 4) as usize, le32(&cmd, 8), le32(&cmd, 20));
+        let (len, rate) = (le16(&cmd, 4) as usize, le32(&cmd, 20));
+        let (head, flags) = if self.gen3 { (le32(&cmd, 8), le16(&cmd, 6) as u32) } else { (le16(&cmd, 6) as u32, le32(&cmd, 8)) };
         assert_eq!(len, frame.len());
-        assert_eq!(le16(&cmd, 6), 12 << 8);
+        assert_eq!(head, 12 << 8);
         let mgmt = frame[0] & 0xc == 0;
         assert_eq!(mgmt, q == 0);
         assert_eq!(flags & 1 != 0, mgmt, "velocità fissa solo alla gestione");
@@ -410,7 +527,8 @@ impl Fake {
             queue.read = queue.read.wrapping_add(1);
             let mut r = vec![0u8; 48];
             (r[36], r[40]) = (q as u8 + 1, 1);
-            r[44] = queue.read;
+            // Dodici bit dell'indice.
+            r[44..46].copy_from_slice(&(queue.read & 0xfff).to_le_bytes());
             self.rx(1, 0x1c, seq, &r);
         }
         self.ap_receive(frame, flags);
@@ -496,6 +614,14 @@ impl Fake {
         self.close();
     }
 
+    /// Un avviso che non sta in un buffer: due buffer col segno di pezzo.
+    pub fn long(&mut self) {
+        self.rx(1, 0xa2, 0x8000, &[1; 2000]);
+        self.close_as(true);
+        self.rx(1, 0xa2, 0x8000, &[1; 2000]);
+        self.close();
+    }
+
     pub fn notify(&mut self, group: u8, cmd: u8, body: &[u8]) {
         self.rx(group, cmd, 0x8000, body);
         self.close();
@@ -513,29 +639,34 @@ impl Fake {
 
     fn doorbell(&mut self, v: u32) {
         assert!(self.running);
-        let (q, w) = ((v >> 16) as usize, v as u8);
+        let (q, w) = ((v >> 16) as usize, v as u16);
+        assert!(w <= self.index());
         if q == 0 {
             while self.cmd_read != w {
                 let i = self.cmd_read;
-                let tb = self.pull(self.cmd_ring + 256 * (i as usize % 32));
+                let tb = self.pull(self.cmd_ring + 256 * (i as usize % if self.gen3 { 128 } else { 32 }));
                 assert_eq!(tb[0].len(), 20);
                 let c = tb.concat();
                 let len = le16(&c, 4) as usize;
                 assert_eq!(c.len(), (8 + len).max(20));
-                assert_eq!((c[2], c[3]), (i, 0));
-                self.command(c[1], c[0], i as u16, c[8..8 + len].to_vec());
-                self.cmd_read = i.wrapping_add(1);
+                assert_eq!((c[2], c[3]), (i as u8, 0));
+                self.command(c[1], c[0], i & 0xff, c[8..8 + len].to_vec());
+                self.cmd_read = i.wrapping_add(1) & self.index();
             }
         } else {
             let (ring, counts, size) = (self.queues[q - 1].ring, self.queues[q - 1].counts, self.queues[q - 1].size);
-            let i = w.wrapping_sub(1);
+            let i = w.wrapping_sub(1) & self.index();
+            assert_eq!(self.queues[q - 1].write, i, "un posto alla volta");
+            self.queues[q - 1].write = w;
             let slot = i as usize % size;
             let tb = self.pull(ring + 256 * slot);
-            assert_eq!((tb[0].len(), tb[1].len()), (20, 28));
+            let head = if self.gen3 { 32 } else { 24 };
+            assert_eq!((tb[0].len(), tb[1].len()), (20, head + 4));
             let c = tb.concat();
-            assert_eq!(le16(&self.dma, counts + 2 * slot), (c.len() as u16 - 24).div_ceil(4), "conto dei byte");
-            assert_eq!((c[0], c[2], c[3] as usize), (0x1c, i, q));
-            self.sent(q - 1, i as u16 | (q as u16) << 8, c[..24].to_vec(), c[24..].to_vec());
+            let len = (c.len() - head) as u16;
+            assert_eq!(le16(&self.dma, counts + 2 * slot), if self.gen3 { len } else { len.div_ceil(4) }, "conto dei byte");
+            assert_eq!((c[0], c[2], c[3] as usize), (0x1c, i as u8, q));
+            self.sent(q - 1, i & 0xff | (q as u16) << 8, c[..head].to_vec(), c[head..].to_vec());
         }
         self.close();
     }
@@ -575,6 +706,7 @@ impl Hw for Fake {
     fn write(&mut self, w: W, off: u32, v: u32) {
         assert_eq!(w, W::B32);
         match off {
+            HW_CAUSES => *self.regs.entry(HW_CAUSES).or_default() &= !v,
             INT => *self.regs.entry(INT).or_default() &= !v,
             RESET => {
                 if v & RESET_SW != 0 {
@@ -594,8 +726,16 @@ impl Hw for Fake {
             PRPH_WDAT => {
                 let a = self.regs[&PRPH_WADDR];
                 self.prph.insert(a, v);
-                if a == window(prph::CPU_INIT_RUN) {
+                let at = if self.gen3 { window3 } else { window };
+                if a == at(prph::CPU_INIT_RUN) {
                     self.start_cpu();
+                } else if a == window3(prph::DOORBELL) {
+                    assert!(self.gen3 && self.running && v == DOORBELL_PNVM);
+                    self.doorbell_radio();
+                } else if a == at(prph::CHICK) {
+                    assert_eq!(v, 1 << 24);
+                } else {
+                    assert!(!self.gen3, "registro della generazione 2");
                 }
             }
             WRPTR => self.doorbell(v),

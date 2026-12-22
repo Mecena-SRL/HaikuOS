@@ -1,4 +1,4 @@
-//! Wi-Fi Intel AX200 e AX201 (famiglia 22000), sans-io. Il driver accende la scheda, le dà il
+//! Wi-Fi Intel AX200, AX201 (famiglia 22000) e AX210 (generazione 3), sans-io. Il driver accende la scheda, le dà il
 //! firmware chiuso di Intel (non modificato, API 77) e gli parla a comandi: scansione, collegamento
 //! a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati Ethernet cifrati dalla scheda.
 //!
@@ -20,7 +20,7 @@ use haiku_nicdrv::Hw;
 use haiku_wifi::mac::{self, parse_bss, Bss, Fail, Link, Mac, Scan, Security, Step};
 use haiku_wifi::wpa::Gtk;
 
-pub use card::{identify, DMA_LEN};
+pub use card::identify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -146,10 +146,11 @@ const EAPOL: [u8; 2] = [0x88, 0x8e];
 
 impl<'f, H: Hw> Iwl<'f, H> {
     /// Carica `file` nella scheda e la porta pronta a cercare reti. `hw`: dentro la corazza.
-    pub fn start(hw: H, chip: chip::Chip, file: &'f [u8]) -> Result<Self, Error> {
+    /// `pnvm`: contenuto del file `chip.pnvm`, vuoto se la scheda non lo vuole.
+    pub fn start(hw: H, chip: chip::Chip, file: &'f [u8], pnvm: &'f [u8]) -> Result<Self, Error> {
         let image = fw::Image::parse(file).ok_or(Error::Firmware)?;
         let mut w = Iwl {
-            card: Card::new(hw, chip, image)?,
+            card: Card::new(hw, chip, image, pnvm)?,
             channels: ([Channel::default(); MAX_CHANNELS], 0),
             ants: (1, 1),
             beacon: None,
@@ -325,19 +326,20 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// Controlla la trama 802.11 in `card.pkt` e la copia ripulita in `frame`: senza riempimento,
     /// vettore di cifratura, codici di controllo e campo QoS. Beacon e reti si annotano qui.
     fn mpdu(&mut self, plen: usize) -> Option<Frame> {
-        const DESC: usize = 48;
-        let d = self.card.pkt.get(..DESC.min(plen)).filter(|d| d.len() == DESC)?;
+        // Lunghezza del descrittore e inizio di livelli, canale e orologio.
+        let (desc, air) = if self.card.chip.gen3() { (64, 40) } else { (48, 32) };
+        let d = self.card.pkt.get(..desc).filter(|_| plen >= desc)?;
         let mut len = u16::from_le_bytes([d[0], d[1]]) as usize;
         let status = u32::from_le_bytes(d[12..16].try_into().ok()?);
         let (pad, tail) = (if d[3] & 0x20 != 0 { 2 } else { 0 }, (d[2] as usize >> 4) * 2);
         let level = |e: u8| if e == 0 { i8::MIN } else { -(e.min(127) as i8) };
-        let (rssi, channel) = (level(d[32]).max(level(d[33])), d[34]);
-        let local = u32::from_le_bytes(d[36..40].try_into().ok()?);
-        if status & 3 != 3 || DESC + len > plen || len < 24 + pad + tail {
+        let (rssi, channel) = (level(d[air]).max(level(d[air + 1])), d[air + 2]);
+        let local = u32::from_le_bytes(d[air + 4..air + 8].try_into().ok()?);
+        if status & 3 != 3 || desc + len > plen || len < 24 + pad + tail {
             return None;
         }
         len -= pad + tail;
-        let p = &self.card.pkt[DESC..plen];
+        let p = &self.card.pkt[desc..plen];
         let (fc0, fc1) = (p[0], p[1]);
         let data = fc0 & 0x0c == 0x08;
         let qos = data && fc0 & 0x80 != 0;

@@ -73,7 +73,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
-3. **Wi-Fi** (iwlwifi scritto per AX200/AX201, sezione sotto; seguono AX210, rtw89, mt76).
+3. **Wi-Fi** (iwlwifi scritto per AX200/AX201/AX210, sezione sotto; seguono rtw89, mt76).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
 6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
@@ -133,14 +133,16 @@ Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, veloci
 
 Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), sovracorrente. A caldo, su xHCI: un hub si può collegare e staccare con tutto ciò che ha dietro; ciò che si attacca dopo a un hub già collegato non si vede.
 
-## Wi-Fi Intel AX200 e AX201 (iwlwifi)
+## Wi-Fi Intel AX200, AX201 e AX210 (iwlwifi)
 
 Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wireless/intel/iwlwifi/` di Linux v6.8 (GPL-2.0 o BSD-3-Clause, a scelta), da cui vengono registri, ordine dell'avvio e forma dei comandi; il codice è nostro. Firmware in `firmware/iwlwifi/`, con origine, impronte e licenza in `SOURCE.md`.
 
 **Come funziona.** La scheda carica da sé il firmware da un elenco di indirizzi in memoria e poi parla a comandi e avvisi su anelli DMA. Il driver fa scansione (2,4 e 5 GHz, solo i canali che le regole del paese nella scheda permettono), associazione, WPA2 e WPA3 (`wifi/`), cambio della chiave di gruppo e dati. La cifratura CCMP la fa la scheda; il driver controlla che ogni trama sia garantita e con un numero mai visto, e non reinstalla mai una chiave già in uso (KRACK). Con WPA3 un addio in chiaro si ignora.
 
-**Nel kernel.** Una zona DMA da 2 MB, registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. Per lo stack è la scheda "wifi": l'indirizzo si chiede dopo il collegamento, che parte da Impostazioni › Rete. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
+**La AX210 (generazione 3)** parla gli stessi comandi, ma si avvia in un altro modo: copia ed esegue prima un piccolo caricatore preso dal file del firmware, poi carica il resto; quando è viva dice la sua dotazione e aspetta i dati della radio (`.pnvm`) adatti. Cambiano anche gli anelli (almeno 128 voci, indici a 16 bit), un solo pacchetto per buffer, i descrittori di ricezione e il comando di trasmissione. Come Linux, il driver la tratta come un MAC nel chipset anche se è una scheda a sé. Le tabelle di potenza ridotta che alcune macchine tengono in UEFI non si leggono.
 
-**Limiti.** Velocità 802.11a/b/g (al massimo 54 Mbit/s nominali), niente 802.11n/ac/ax, aggregazione, QoS, risparmio energetico, 6 GHz. Si ricollega solo a mano. Durante scansione e collegamento chi li chiede aspetta (alcuni secondi). Le AX201 con MAC Qu si riconoscono ma il loro firmware non è nel repo. AX210/AX211, BE200, 9560 e 7000-9000 vogliono altri protocolli. Il firmware arriva dal modulo GRUB `nvfw`, che oggi c'è solo nella ISO live e non sul disco installato: senza, la scheda resta ferma e il registro lo dice.
+**Nel kernel.** Una zona DMA da 2 MB (4 MB per la AX210), registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. Per lo stack è la scheda "wifi": l'indirizzo si chiede dopo il collegamento, che parte da Impostazioni › Rete. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
 
-**Provato**: 12 test host contro una scheda finta con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
+**Limiti.** Velocità 802.11a/b/g (al massimo 54 Mbit/s nominali), niente 802.11n/ac/ax, aggregazione, QoS, risparmio energetico, 6 GHz. Si ricollega solo a mano. Durante scansione e collegamento chi li chiede aspetta (alcuni secondi). Le AX201 con MAC Qu si riconoscono ma il loro firmware non è nel repo. Le AX211 (stessa generazione, altro firmware e valori), le AX210 con MAC So, BE200, 9560 e 7000-9000 non sono gestite. Il firmware arriva dal modulo GRUB `nvfw`, che oggi c'è solo nella ISO live e non sul disco installato: senza, la scheda resta ferma e il registro lo dice.
+
+**Provato**: 14 test host contro una scheda finta delle due generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.

@@ -1,4 +1,4 @@
-//! Wi-Fi Intel AX200/AX201 su PCI: colla del driver sans-io `haiku_iwl` (`iwl/`). La scheda sta
+//! Wi-Fi Intel AX200, AX201 e AX210 su PCI: colla del driver sans-io `haiku_iwl` (`iwl/`). La scheda sta
 //! dentro la corazza dei registri, il firmware chiuso arriva dalla sandbox (`fwbox`), i dati
 //! passano come una scheda di rete qualunque ("wifi" in `nic.rs`). Senza scheda o senza firmware
 //! il sistema continua. Mai provato su una scheda vera.
@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use haiku_iwl::{chip, identify, regs, Iwl, DMA_LEN};
+use haiku_iwl::{chip, identify, regs, Iwl};
 use haiku_net::MTU as FRAME_MAX;
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::Nic;
@@ -78,14 +78,15 @@ pub fn init() {
     // Niente interrupt: si interroga.
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
     pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xffff | 1 << 10);
-    let Some(hw) = machine(d, false, 0x2000, DMA_LEN) else {
+    let Some(hw) = machine(d, false, 0x4000, chip::dma_len(id)) else {
         return puts("[wifi] Intel: registri o memoria DMA non disponibili\n");
     };
     let mut hw = Cage::new(hw, regs::POLICY);
     let r = identify(&mut hw, id).map_err(|e| format!("{} ({:?})", e.text(), e)).and_then(|c| {
         let fw = crate::fwbox::get(DRIVER, c.fw)?;
+        let pnvm = c.pnvm.map_or(Ok(&[][..]), |f| crate::fwbox::get(DRIVER, f))?;
         // Via dallo stack: la scheda porta con sé i buffer delle trame.
-        Iwl::start(hw, c, fw).map(Box::new).map_err(|e| format!("{} ({:?})", e.text(), e))
+        Iwl::start(hw, c, fw, pnvm).map(Box::new).map_err(|e| format!("{} ({:?})", e.text(), e))
     });
     match r {
         Ok(c) => {

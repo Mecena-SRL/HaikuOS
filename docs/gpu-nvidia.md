@@ -75,7 +75,7 @@ Solo immagine `nv-ce`, dopo il passo (b) riuscito (serve la mappa GPU del canale
 
 - File in `firmware/nvidia/` del repo, **non modificati**, con `LICENCE.nvidia` (presi dal mirror GitHub `endlessm/linux-firmware`; i 4 file `gp106/gr/*` controllati contro gli hash git di linux-firmware, gli altri uguali a un secondo mirror).
 - Solo la ISO di prova: `KERNEL_FEATURES=nv-ce bash x86/scripts/mkiso.sh` mette `boot/nvfw.tar` (tar ustar) e `grub.cfg` lo carica come modulo `nvfw` se c'è. Il disco BIOS e la ISO normale non cambiano.
-- `loader.asm`: primo modulo = kernel; il modulo di nome `nvfw` va copiato a 48 MB (`0x03000000`, max 4 MB) **prima** del kernel, e solo se non copre l'origine del kernel; a `0x630` scrive `'NVFW'`, indirizzo, byte. `mem::fw_module`/`init_phys` tengono quelle pagine fuori dall'allocatore.
+- `loader.asm`: primo modulo = kernel; il modulo di nome `nvfw` va copiato a 48 MB (`0x03000000`, max 8 MB) **prima** del kernel, e solo se non copre l'origine del kernel; a `0x630` scrive `'NVFW'`, indirizzo, byte. `mem::fw_module`/`init_phys` tengono quelle pagine fuori dall'allocatore.
 - `fwbox::get(driver, percorso)`: elenco chiuso di 20 file con driver (`gpu-nvidia`), misura e BLAKE2s-256; rifiuta file fuori elenco, di un altro driver, assenti, di misura o impronta diversa, e tutto se manca `LICENCE.nvidia`. Ritorna `&'static [u8]`: il driver copia nella GPU (o in una sua copia da ritoccare), la CPU non esegue nulla. Le pagine non sono ancora protette da scrittura (**da fare**).
 - Riga d'avvio (anche in QEMU, senza scheda): `[ok] firmware NVIDIA: 20 file verificati (BLAKE2s), 201 KB, modulo nvfw` oppure `[nv] firmware: <file>: <motivo>`.
 

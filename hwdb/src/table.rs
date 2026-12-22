@@ -109,7 +109,7 @@ pub const ENTRIES: &[Entry] = &[
     with_fw(e("wifi-iwlwifi", Kind::Network, X86, &[PciVendorClass(0x8086, 0x02, 0x80)],
         &[lx("drivers/net/wireless/intel/iwlwifi/pcie/drv.c", L::DualPermissive)],
         Written, "x86/kernel/src/iwlwifi.rs",
-        "crate iwl/: solo AX200 e AX201 (famiglia 22000, API 77), 802.11a/b/g, WPA2/WPA3; AX210 e successive, 9560 e 7000-9000 non gestite. Firmware chiuso (linux-firmware) nella sandbox. Provato solo con un modello software, mai su scheda")),
+        "crate iwl/: solo AX200, AX201 e AX210 (API 77), 802.11a/b/g, WPA2/WPA3; AX211 e successive, 9560 e 7000-9000 non gestite. Firmware chiuso (linux-firmware) nella sandbox. Provato solo con un modello software, mai su scheda")),
     with_fw(e("wifi-rtw89", Kind::Network, X86, &[PciVendorClass(0x10EC, 0x02, 0x80)],
         &[lx("drivers/net/wireless/realtek/rtw89/pci.c", L::DualPermissive)],
         Planned, "", "Realtek 8852; firmware chiuso")),

@@ -5,9 +5,14 @@ const MAGIC: u32 = 0x0a4c_5749;
 const HEADER: usize = 88;
 const TLV_PHY_SKU: u32 = 23;
 const TLV_SECTION: u32 = 19;
+/// Caricatore del firmware per la generazione 3: la scheda lo esegue per primo.
+const TLV_LOADER: u32 = 52;
+const TLV_HW_TYPE: u32 = 58;
+const TLV_SKU: u32 = 64;
 /// Separatori tra le sezioni: prima LMAC, poi UMAC, poi le pagine del firmware.
 const SEP_CPU: u32 = 0xffff_cccc;
 const SEP_PAGING: u32 = 0xaaaa_bbbb;
+const SEP_OLD: u32 = 0xdddd_eeee;
 /// Voci per tabella nelle informazioni di contesto.
 pub const MAX_SECTIONS: usize = 64;
 
@@ -28,6 +33,8 @@ pub struct Image<'f> {
     pub version: u32,
     /// Pagine da 4 KB per tutte le sezioni.
     pub pages: usize,
+    /// Caricatore, vuoto se il file non lo porta.
+    pub loader: &'f [u8],
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -53,8 +60,9 @@ impl<'f> Image<'f> {
         if u32_at(data, 0)? != 0 || u32_at(data, 4)? != MAGIC || data.len() < HEADER {
             return None;
         }
-        let mut im = Image { data, phy: 0, version: u32_at(data, 72)?, pages: 0 };
+        let mut im = Image { data, phy: 0, version: u32_at(data, 72)?, pages: 0, loader: &[] };
         im.phy = Tlvs(&data[HEADER..]).find(|t| t.0 == TLV_PHY_SKU).and_then(|t| u32_at(t.1, 0))?;
+        im.loader = Tlvs(&data[HEADER..]).find(|t| t.0 == TLV_LOADER).map_or(&[], |t| t.1);
         let mut n = [0usize; 3];
         for (p, s) in im.sections() {
             n[p as usize] += 1;
@@ -75,4 +83,25 @@ impl<'f> Image<'f> {
             None
         })
     }
+}
+
+/// I due pezzi del file `.pnvm` (dati della radio) per la dotazione `sku`, il MAC e la radio dati.
+/// Il firmware API 77 li vuole uno dopo l'altro in memoria.
+pub fn pnvm(data: &[u8], sku: [u32; 3], mac: u16, rf: u16) -> Option<[&[u8]; 2]> {
+    let mut all = Tlvs(data);
+    while let Some((t, v)) = all.next() {
+        if t != TLV_SKU || (0..3).any(|i| u32_at(v, 4 * i) != Some(sku[i])) {
+            continue;
+        }
+        let section = || Tlvs(all.0).take_while(|t| t.0 != TLV_SKU);
+        let hw = mac as u32 | (rf as u32) << 16;
+        let mut parts = section().filter(|t| t.0 == TLV_SECTION && u32_at(t.1, 0).is_some_and(|a| a != SEP_OLD)).map(|t| &t.1[4..]);
+        if !section().any(|t| t.0 == TLV_HW_TYPE && u32_at(t.1, 0) == Some(hw)) {
+            continue;
+        }
+        if let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) {
+            return Some([a, b]);
+        }
+    }
+    None
 }

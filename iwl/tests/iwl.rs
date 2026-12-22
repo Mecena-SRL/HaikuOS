@@ -1,7 +1,7 @@
 //! Il driver contro la scheda finta, sempre dentro la corazza dei registri.
 mod common;
-use common::{firmware, Fake, AP, OWN};
-use haiku_iwl::chip::{Chip, Unsupported};
+use common::{firmware, firmware3, pnvm, Fake, AP, OWN};
+use haiku_iwl::chip::{dma_len, Chip, Unsupported};
 use haiku_iwl::{identify, regs, Error, Iwl};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, Nic};
@@ -10,9 +10,11 @@ use haiku_wifi::wpa::{ap, Gtk};
 type Card = Iwl<'static, Cage<Fake>>;
 
 fn start(f: Fake) -> Result<Card, Error> {
+    let gen3 = f.gen3;
     let mut hw = Cage::new(f, regs::POLICY);
-    let chip = identify(&mut hw, 0x2723)?;
-    Iwl::start(hw, chip, firmware().leak())
+    let chip = identify(&mut hw, if gen3 { 0x2725 } else { 0x2723 })?;
+    let (file, radio) = if gen3 { (firmware3(), pnvm()) } else { (firmware(), vec![]) };
+    Iwl::start(hw, chip, file.leak(), radio.leak())
 }
 fn fake(w: &mut Card) -> &mut Fake {
     w.cage().inner()
@@ -35,6 +37,10 @@ fn schede() {
     assert_eq!((c.name, c.fw, c.xtal, c.ltr), ("AX201", "iwlwifi-QuZ-a0-hr-b0-77.ucode", 500, 1));
     assert_eq!(Chip::detect(0xa0f0, 0x332, 0x10a << 12).unwrap().fw, "iwlwifi-Qu-c0-hr-b0-77.ucode");
     assert_eq!(Chip::detect(0x02f0, 0x351, 0x108 << 12), Err(Unsupported::Radio(0x108)), "9560");
+    let c = Chip::detect(0x2725, 0x420, 0x10d << 12).unwrap();
+    assert_eq!((c.name, c.fw, c.pnvm, c.gen3()), ("AX210", "iwlwifi-ty-a0-gf-a0-77.ucode", Some("iwlwifi-ty-a0-gf-a0.pnvm"), true));
+    assert_eq!(Chip::detect(0x2725, 0x420, 0x10a << 12), Err(Unsupported::Radio(0x10a)));
+    assert_eq!(Chip::detect(0x2725, 0x370, 0x10d << 12), Err(Unsupported::Mac(0x37)));
     assert!(Chip::detect(0x1234, 0x351, 0x10a << 12).is_err());
 }
 
@@ -54,7 +60,10 @@ fn avvio_e_scansione() {
 
 #[test]
 fn wpa2_fino_ai_dati() {
-    let mut f = Fake::new();
+    wpa2(Fake::new());
+    wpa2(Fake::new3());
+}
+fn wpa2(mut f: Fake) {
     f.ap.repeat_m3 = 2; // il primo messaggio 4 si perde
     let mut w = joined(f);
     assert!(w.link());
@@ -114,7 +123,11 @@ fn wpa3_e_gestione_protetta() {
 
 #[test]
 fn trame_da_scartare() {
-    let mut w = joined(Fake::new());
+    scarta(Fake::new());
+    scarta(Fake::new3());
+}
+fn scarta(f: Fake) {
+    let mut w = joined(f);
     let mut out = [0u8; 1514];
     let ok = [&[0xaa, 0xaa, 3, 0, 0, 0, 8, 0][..], &[7; 28]].concat();
     let f = fake(&mut w);
@@ -150,7 +163,10 @@ fn trame_da_scartare() {
 
 #[test]
 fn molte_trame_nei_due_versi() {
-    let mut f = Fake::new();
+    molte(Fake::new());
+    molte(Fake::new3());
+}
+fn molte(mut f: Fake) {
     f.ap.channel = 6;
     let mut w = joined(f);
     let mut out = [0u8; 1514];
@@ -168,12 +184,12 @@ fn molte_trame_nei_due_versi() {
     assert_eq!(n, 62);
     // Esito con un indice mai mandato: non libera niente.
     let mut r = [0u8; 48];
-    (r[36], r[40], r[44]) = (2, 1, fake(&mut w).queues[1].read.wrapping_add(63));
+    (r[36], r[40], r[44]) = (2, 1, fake(&mut w).queues[1].read.wrapping_add(63) as u8);
     fake(&mut w).notify(1, 0x1c, &r);
     assert_eq!(w.recv(&mut out), None);
     assert!(!w.send(&e));
     // Quello vero ne libera uno.
-    r[44] = fake(&mut w).queues[1].read.wrapping_add(1);
+    r[44] = fake(&mut w).queues[1].read.wrapping_add(1) as u8;
     fake(&mut w).notify(1, 0x1c, &r);
     assert_eq!(w.recv(&mut out), None);
     assert!(w.send(&e) && !w.send(&e));
@@ -293,7 +309,60 @@ fn firmware_guasto() {
 }
 
 #[test]
+fn ax210_dati_della_radio() {
+    let mut w = start(Fake::new3()).unwrap();
+    let f = fake(&mut w);
+    assert_eq!(f.radio, Some([vec![2; 1657], vec![0x12; 12000]].concat()), "quelli della sua radio");
+    assert_eq!((f.fw_sections, w.scan().unwrap().iter().count()), (7, 2));
+    clean(&mut w);
+    // Dotazione assente dal file: il firmware aspetta comunque il campanello.
+    let mut f = Fake::new3();
+    f.sku = [99, 0, 0];
+    assert_eq!(fake(&mut start(f).unwrap()).radio, None);
+    // Dotazione zero: niente campanello.
+    let mut f = Fake::new3();
+    f.sku = [0; 3];
+    let mut w = start(f).unwrap();
+    assert!(!fake(&mut w).prph.contains_key(&regs::window3(regs::prph::DOORBELL)));
+    // Senza caricatore nel file non si parte.
+    let mut hw = Cage::new(Fake::new3(), regs::POLICY);
+    let chip = identify(&mut hw, 0x2725).unwrap();
+    assert_eq!(Iwl::start(hw, chip, firmware().leak(), &[]).err(), Some(Error::Firmware));
+}
+
+#[test]
+fn ax210_guasti() {
+    // Un pacchetto su due buffer si butta, quello dopo no.
+    let mut w = joined(Fake::new3());
+    let mut out = [0u8; 1514];
+    let ok = [&[0xaa, 0xaa, 3, 0, 0, 0, 8, 0][..], &[7; 28]].concat();
+    fake(&mut w).long();
+    fake(&mut w).data(OWN, [8; 6], &ok);
+    assert!(w.recv(&mut out).is_some());
+    assert!(w.recv(&mut out).is_none() && w.link());
+    // Rete persa e ripresa con un firmware ricaricato.
+    fake(&mut w).notify(1, 0xa2, &[0, 0, 0, 0, 25, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((w.recv(&mut out), w.link()), (None, false));
+    let p = &mut fake(&mut w).ap;
+    (p.ptk, p.repeat_m3) = (None, 1);
+    w.connect(b"Casa", b"una password", [3; 96]).unwrap();
+    assert_eq!(fake(&mut w).boots, 2);
+    clean(&mut w);
+    fake(&mut w).wrong_vid = true;
+    fake(&mut w).notify(0, 0x99, &[1, 2, 3, 4]);
+    assert_eq!((w.recv(&mut out), w.link()), (None, false));
+    let mut f = Fake::new3();
+    f.no_alive = true;
+    assert_eq!(start(f).err(), Some(Error::NoAlive));
+}
+
+#[test]
 fn corazza() {
+    for (r, v) in [(regs::CTXT_ADDR, 0x1000), (regs::LOADER_ADDR, common::BASE as u32 + (4 << 20) - 0x4000), (regs::LOADER_SIZE, 0x8000)] {
+        let mut c = Cage::new(Fake::new3(), regs::POLICY);
+        c.w32(r, v);
+        assert!(c.stopped(), "{r:#x} = {v:#x}");
+    }
     let mut c = Cage::new(Fake::new(), regs::POLICY);
     c.w32(regs::CTXT_INFO_BA, 0x1000);
     assert!(c.stopped(), "informazioni di contesto fuori dalla zona");
@@ -315,11 +384,24 @@ fn file_firmware() {
     b[4] ^= 1;
     assert!(Image::parse(&b).is_none());
     // File veri della cartella firmware/, se ci sono: devono stare nella zona DMA.
-    for n in ["cc-a0-77", "QuZ-a0-hr-b0-77"] {
+    for (n, fixed, id) in [("cc-a0-77", 53 + 96, 0x2723), ("QuZ-a0-hr-b0-77", 53 + 96, 0x02f0), ("ty-a0-gf-a0-77", 92 + 256, 0x2725)] {
         let p = format!("{}/../firmware/iwlwifi/iwlwifi-{n}.ucode", env!("CARGO_MANIFEST_DIR"));
         let b = std::fs::read(&p).expect(&p);
         let i = Image::parse(&b).unwrap();
-        assert!(i.pages > 300 && (53 + 96 + i.pages) * 4096 <= haiku_iwl::DMA_LEN, "{n}: {} pagine", i.pages);
+        assert!(i.pages > 300 && (fixed + i.pages) * 4096 <= dma_len(id), "{n}: {} pagine", i.pages);
         assert_eq!((i.phy >> 16 & 15, i.phy >> 20 & 15), (3, 3), "{n}: due antenne");
+        assert_eq!(i.loader.len(), if id == 0x2725 { 13944 } else { 0 }, "{n}");
+    }
+    // Dati della radio: le quattro dotazioni del file vero, due pezzi l'una.
+    let p = format!("{}/../firmware/iwlwifi/iwlwifi-ty-a0-gf-a0.pnvm", env!("CARGO_MANIFEST_DIR"));
+    let b = std::fs::read(&p).expect(&p);
+    for s in [0x0610d0, 0x0510d0, 0x4510d0, 0x4610d0] {
+        let [x, y] = haiku_iwl::fw::pnvm(&b, [s, 0, 0], 0x42, 0x10d).unwrap();
+        assert!(x.len() == 1656 && (11996..=12048).contains(&y.len()), "{s:#x}: {} {}", x.len(), y.len());
+    }
+    assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 0, 0], 0x42, 0x10a), None);
+    assert_eq!(haiku_iwl::fw::pnvm(&b, [0x0610d0, 1, 0], 0x42, 0x10d), None);
+    for n in 0..pnvm().len() {
+        let _ = haiku_iwl::fw::pnvm(&pnvm()[..n], [7, 0, 0], 0x42, 0x10d);
     }
 }

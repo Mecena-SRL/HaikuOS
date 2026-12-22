@@ -2,7 +2,7 @@
 name = "haiku-iwl"
 version = "0.1.0"
 edition = "2021"
-description = "Driver sans-io delle Wi-Fi Intel AX200/AX201 (famiglia 22000, firmware API 77)"
+description = "Driver sans-io delle Wi-Fi Intel AX200, AX201 e AX210 (firmware API 77)"
 
 [dependencies]
 haiku-nicdrv = { path = "../nicdrv" }

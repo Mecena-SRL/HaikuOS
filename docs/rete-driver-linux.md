@@ -104,7 +104,7 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 | 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE): **scritto**, da provare | schede madri 2019-oggi | GPL → datasheet | no | hardware |
 | 4 | `usb/r8152` (RTL8152/8153/8156) | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
 | 5 | `usb/cdc_ncm`, `usb/rndis_host` | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
-| 6 | `wireless/intel/iwlwifi` (AX200 e AX201 scritte; restano AX210/211, BE200 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
+| 6 | `wireless/intel/iwlwifi` (AX200, AX201 e AX210 scritte; restano AX211, BE200 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
 | 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
 | 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
 | 9 | `ethernet/stmicro/stmmac` (DesignWare GMAC) | quasi tutti i SoC ARM e RISC-V (Allwinner, Rockchip, Amlogic, StarFive) | GPL → manuale Synopsys/SoC | no | QEMU no; schede |

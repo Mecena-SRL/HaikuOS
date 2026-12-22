@@ -16,10 +16,12 @@ const IW: &str = crate::iwlwifi::DRIVER;
 
 /// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
 /// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 23] = [
-    // Firmware chiuso di Intel per AX200 e AX201, da linux-firmware (firmware/iwlwifi/SOURCE.md).
+const LIST: [(&str, &str, usize, &str); 25] = [
+    // Firmware chiuso di Intel per AX200, AX201 e AX210, da linux-firmware (firmware/iwlwifi/SOURCE.md).
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
+    (IW, "iwlwifi-ty-a0-gf-a0-77.ucode", 1594276, "d34502535929b09e568f251bbea5fbb032defa79794970db12f42a69df9cab5e"),
+    (IW, "iwlwifi-ty-a0-gf-a0.pnvm", 55020, "73c6a20771c0b8f5026a9d491ef336f7e305316a45b945bd926d3d553567b3b2"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
