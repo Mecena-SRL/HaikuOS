@@ -201,6 +201,8 @@ pub enum Step {
     Send(usize),
     /// Collegato: chiave di coppia (vuota se aperta) e di gruppo; prima trasmettere `send` byte.
     Up { send: usize, tk: Option<[u8; 16]>, gtk: Option<Gtk> },
+    /// Chiave di gruppo nuova, dopo aver trasmesso `send` byte.
+    Group { send: usize, gtk: Gtk },
     Down(Fail),
 }
 
@@ -250,7 +252,8 @@ impl Link {
         Ok((l, Step::Send(n.ok_or(Fail::Unsupported)?)))
     }
 
-    fn next(&mut self) -> u16 {
+    /// Numero di sequenza della prossima trama.
+    pub(crate) fn next(&mut self) -> u16 {
         self.seq = (self.seq + 1) & 0xfff;
         self.seq
     }
@@ -260,12 +263,21 @@ impl Link {
         (self.bss, self.aid)
     }
 
+    pub fn own(&self) -> Mac {
+        self.own
+    }
+
     pub fn up(&self) -> bool {
         match &self.state {
             State::Open => true,
             State::Keys(s) => s.established(),
             _ => false,
         }
+    }
+
+    /// L'AP ci ha accettati e mancano le chiavi: se qui tace, di solito è la password.
+    pub fn keying(&self) -> bool {
+        matches!(&self.state, State::Keys(s) if !s.established())
     }
 
     fn rsn(&self) -> &'static [u8] {
@@ -290,6 +302,8 @@ impl Link {
         let (ty, sub) = (f[0] >> 2 & 3, f[0] >> 4);
         let fixed = |i: usize| f.get(24 + i..26 + i).map_or(0xffff, |b| u16::from_le_bytes([b[0], b[1]]));
         match (&mut self.state, ty, sub) {
+            // Un AP che non riconosce la firma tace, poi ci stacca: la password è sbagliata.
+            (State::Keys(s), 0, 12 | 10) if !s.established() => Step::Down(Fail::Password),
             (_, 0, 12) | (_, 0, 10) => Step::Down(Fail::Refused(fixed(0))),
             (State::Auth, 0, 11) if fixed(0) == 0 && fixed(2) == 2 => match fixed(4) {
                 0 => self.assoc(out),
@@ -349,7 +363,7 @@ impl Link {
                         let s = send(n);
                         Step::Up { send: s, tk: Some(tk), gtk: Some(gtk) }
                     }
-                    Ok(Install::Group { reply: n, .. }) => Step::Send(send(n)),
+                    Ok(Install::Group { reply: n, gtk, .. }) => Step::Group { send: send(n), gtk },
                     Err(wpa::WpaError::Mic) => Step::Down(Fail::Password),
                     Err(_) => Step::Nothing,
                 }

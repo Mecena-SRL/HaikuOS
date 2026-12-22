@@ -352,9 +352,9 @@ pub fn init() -> usize {
 }
 
 /// Da qui la rete gira anche dall'interrupt del timer. Dopo l'avvio di hotspot e prove, che
-/// toccano lo stato di rete senza guardie.
+/// toccano lo stato di rete senza guardie. Anche senza schede: USB e Wi-Fi arrivano dopo.
 pub fn start_background() {
-    BACKGROUND.store(!ifaces().is_empty(), Ordering::Relaxed);
+    BACKGROUND.store(true, Ordering::Relaxed);
 }
 
 /// Una scheda è sana se il suo gateway ha risposto all'ARP negli ultimi 7 s (sonda ogni 2 s).

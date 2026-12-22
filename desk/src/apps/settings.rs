@@ -586,19 +586,17 @@ impl Settings {
                 return;
             }
             601 => {
-                if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
-                    // Senza password scritta si prova quella salvata in Password; collegati, si salva lì.
-                    let saved = crate::password_dati::wifi_password(&r.nome).filter(|_| r.protetta && self.pw.text.is_empty());
-                    let pw = saved.clone().unwrap_or_else(|| self.pw.text.clone());
-                    self.esito = match crate::net::collega(&r.nome, &pw) {
-                        Ok(()) => {
-                            if r.protetta && saved.is_none() {
-                                crate::password_dati::wifi_save(&r.nome, &pw, crate::apps::passwords::unix(cx.time) * 1000);
-                            }
-                            if saved.is_some() { "Collegata con la password salvata in Password".into() } else { "Collegata · password salvata in Password".into() }
-                        }
+                if let Some(k) = self.rete.filter(|&k| k < self.reti.len()) {
+                    let r = crate::password_dati::wifi_collega(&self.reti[k], &self.pw.text, crate::apps::passwords::unix(cx.time) * 1000);
+                    self.esito = match r {
+                        Ok(true) => "Collegata con la password salvata in Password".into(),
+                        Ok(false) if self.reti[k].protetta => "Collegata · password salvata in Password".into(),
+                        Ok(false) => "Collegata".into(),
                         Err(e) => format!("Non collegata: {e}"),
                     };
+                    for (i, x) in self.reti.iter_mut().enumerate() {
+                        x.collegata = r.is_ok() && i == k;
+                    }
                     self.pw.set("");
                 }
                 return;
@@ -1329,7 +1327,7 @@ impl Settings {
                         let g = group!(n);
                         for k in 0..n as usize {
                             let r = &reti[k];
-                            let sub = format!("canale {} · {} dBm{}{}", r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
+                            let sub = format!("{}canale {} · {} dBm{}{}", if r.collegata { "collegata · " } else { "" }, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
                             self.rows.push(row);
                             let v = Riga::new(&r.nome, sub).vera().segno(Segno::Sym(Sym::Wifi));

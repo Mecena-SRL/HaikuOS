@@ -561,6 +561,7 @@ pub fn byte() -> Option<(u8, bool)> {
             poll(s);
         }
         radios(false);
+        crate::ar9271::tick();
     }
     state()?.q.pop_front()
 }
