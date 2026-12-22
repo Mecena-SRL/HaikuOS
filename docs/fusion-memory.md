@@ -80,10 +80,10 @@ Motore puro in `unimem/` (test con `cargo test`), aggancio in `x86/kernel/src/un
 ### Come funziona
 
 - **Chi la usa:** tutte le app in ring 3, dalle prove d'avvio alle finestre isolate (Calcolatrice, Testo, Musica...). Prima la loro memoria veniva dall'heap, tutta subito; ora una pagina occupa RAM solo quando l'app la tocca.
-- **RAM:** il kernel usava solo i primi 288 MB. La memoria unificata prende il resto, anche oltre 4 GB, fino a 64 GB. Sotto 288 MB prende 8 MB dall'allocatore di pagine.
+- **RAM:** fino a 288 MB la usa il resto del kernel, poi fino a 1 GB c'è la riserva dei programmi Linux (`mem.rs`). La memoria unificata prende tutto quello che viene dopo, anche oltre 4 GB, fino a 64 GB; se dopo resta poco, l'ultimo quarto della riserva Linux. Sotto 288 MB prende 8 MB dall'allocatore di pagine.
 - **Errore di pagina:** la CPU ferma chi tocca una pagina assente, il motore la porta in RAM e l'istruzione riparte. Vale per le app e per il kernel quando legge la memoria di un'app.
 - **Chi esce dalla RAM:** algoritmo dell'orologio sui bit "usata" scritti dalla CPU. Ordine: pagina a zero (non occupa nulla), RAM compressa (LZ, al massimo 3/4 di pagina), poi il più svelto tra VRAM e disco, misurati all'avvio.
-- **Più core:** tolta una pagina, gli altri core svuotano il TLB con un NMI. Arriva anche a interrupt spenti, quindi non si blocca con chi aspetta un lucchetto.
+- **Più core:** tolta una pagina, gli altri core svuotano il TLB con un NMI. Arriva anche a interrupt spenti, quindi non si blocca con chi aspetta un lucchetto. Mentre il core 0 è in un programma Linux (altre tabelle, altra IDT) l'NMI non si manda: quel core svuota il TLB da sé quando torna (`away`, `back`).
 - **Letture in fila:** le pagine successive salgono in anticipo, fino a 8, se c'è RAM libera.
 - **A riposo:** ogni 16 ms la scrivania misura l'uso di 64 frame, tiene libera una scorta (1/32) e sposta la RAM compressa in eccesso.
 
@@ -110,4 +110,5 @@ Il kernel non tocca mai un disco che non sia stato marcato apposta: `python3 x86
 - **CPU e GPU insieme:** nessun lavoro della GPU usa ancora queste pagine, quindi non si impara cosa conviene tenere in VRAM. È il passo che serve ai modelli linguistici grandi.
 - **App al massimo da 16 MB** (`MAX_SPACE`): il limite è nelle tabelle delle app, non qui.
 - **ARM64:** il motore compila, l'aggancio al kernel manca.
+- I programmi Linux e Windows hanno la loro riserva di RAM, non questa memoria.
 - Il resto del kernel (heap, scrivania, file system) non sta in questa memoria.

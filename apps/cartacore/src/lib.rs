@@ -152,7 +152,7 @@ impl Carta {
     /// Area del documento: x, y, w, h.
     fn view(&self) -> [i32; 4] {
         let m = self.t.m;
-        let (x, y) = (self.nav_w(), self.tb_h());
+        let (x, y) = (self.nav_w(), self.tb_h() + self.t.riga_h());
         [x, y, (m.w - x).max(1), (m.h - y - self.t.bar_h()).max(1)]
     }
 
@@ -611,7 +611,7 @@ impl Carta {
             }
         }
         let v = self.view();
-        if y >= v[1] + v[3] {
+        if self.t.in_barra(y) && !self.press_doc {
             if !extend {
                 self.t.click(x, y, false);
             }

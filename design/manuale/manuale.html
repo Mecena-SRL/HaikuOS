@@ -112,7 +112,7 @@
 
 <!-- 05 ─────────────────────────────────────────────── contrasto -->
 <section class="tavola" id="contrasto">
-  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, bordi, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 312 prove passano tutte. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
+  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 314 prove passano tutte. Il filo dei controlli è leggero per scelta (1,3:1): col Contrasto alto sale a 4,7:1. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
   <div class="g2" style="grid-template-columns:1.25fr 1fr">
     <div>
       <h4 class="sez">Prima (desk/src/theme.rs) e dopo, sulla carta del giorno</h4>
@@ -213,12 +213,12 @@
 
 <!-- 07 ─────────────────────────────────────────────── forme, aloni, movimento -->
 <section class="tavola" id="forme">
-  <header class="tt"><span class="num">07</span><h2>Angoli, aloni e movimento</h2><p>Due famiglie di curve: i contenitori sono concentrici (foglio 20, isole e menu 14, riquadri 8, ognuno la curva di chi lo tiene meno la distanza dal suo bordo) e ciò che sta su una riga è una capsula (Ivan, 21/12/2026). Un'ombra presa dall'ora di giorno e un bagliore color luce di sera, movimenti brevi che si posano senza rimbalzi.</p></header>
+  <header class="tt"><span class="num">07</span><h2>Angoli, aloni e movimento</h2><p>Due famiglie di curve: i contenitori sono concentrici (foglio 20, isole e menu 14, riquadri 8, ognuno la curva di chi lo tiene meno la distanza dal suo bordo) e ciò che sta su una riga è una capsula (Ivan, 21/12/2026). Un'ombra presa dall'ora di giorno, nera di sera, movimenti brevi che si posano senza rimbalzi.</p></header>
   <h4 class="sez">Gli angoli</h4>
   <div id="angoli" style="display:grid;grid-template-columns:repeat(6,1fr);gap:20px 16px"></div>
   <h4 class="sez" style="margin-top:36px">Livelli e aloni: lo stesso tavolo a tre ore</h4>
   <div class="g3" id="livelli"></div>
-  <p class="didascalia">Il foglio dietro ha solo il filo; quello davanti prende l'alone e il filo color luce, che di sera si accende in un bagliore; menu e biglietti un alone corto. Non ci sono altri livelli.</p>
+  <p class="didascalia">Il filo è lo stesso per tutti, leggero. Il foglio dietro ha un alone corto, come menu e biglietti; quello davanti uno più profondo, i tre cerchi colorati e il nome d'inchiostro: nessuna cornice di luce. Non ci sono altri livelli.</p>
   <div class="g2" style="margin-top:32px;grid-template-columns:1.3fr 1fr">
     <div>
       <h4 class="sez">Le durate</h4>
@@ -344,7 +344,7 @@
 
 <!-- 13 ─────────────────────────────────────────────── azioni -->
 <section class="tavola" id="azioni">
-  <header class="tt"><span class="num">13</span><h2>Componenti: azioni</h2><p>Il pulsante è una parola su carta viva con un filo. Al più uno principale per foglio, colorato dall'accento; «grave» per ciò che non si può annullare.</p></header>
+  <header class="tt"><span class="num">13</span><h2>Componenti: azioni</h2><p>Il pulsante è una parola su carta viva con un filo leggero. Al più uno principale per foglio, colorato dall'accento; «grave» per ciò che non si può annullare.</p></header>
   <div class="hk"><table class="t stati" id="pulsanti"></table></div>
   <div class="g3" style="margin-top:36px">
     <div class="hk">
@@ -382,14 +382,14 @@
 
 <!-- 14 ─────────────────────────────────────────────── campi e scelte -->
 <section class="tavola" id="campi">
-  <header class="tt"><span class="num">14</span><h2>Componenti: campi e scelte</h2><p>Il campo è carta viva con il filo; scrivendo il filo diventa color luce, doppio. L'etichetta sta sopra, l'aiuto e l'errore sotto, con un segno e una frase che dice cosa fare.</p></header>
+  <header class="tt"><span class="num">14</span><h2>Componenti: campi e scelte</h2><p>Il campo è carta viva col filo leggero, lo stesso dei fogli; scrivendo il filo diventa color luce, doppio. L'etichetta sta sopra, l'aiuto e l'errore sotto, con un segno e una frase che dice cosa fare.</p></header>
   <div class="hk" style="display:grid;grid-template-columns:repeat(3,1fr);gap:28px 40px">
     <div><span class="etichetta-campo">Nome · a riposo</span><div class="campo"><span class="vuoto">Per esempio: Relazione di dicembre</span></div><div class="aiuto-campo">Al più 255 caratteri</div></div>
     <div><span class="etichetta-campo">Nome · si scrive</span><div class="campo attivo">Relazione di dicembre<span class="cursore-testo" style="margin-left:1px"></span></div><div class="aiuto-campo">Il file si salva da solo</div></div>
     <div><span class="etichetta-campo">Password · errata</span><div class="campo errato">••••••</div><div class="aiuto-campo errato"><i data-s="errore"></i>Serve almeno un numero</div></div>
     <div><span class="etichetta-campo">Cartella · spento</span><div class="campo spento">Documenti</div><div class="aiuto-campo">Si sceglie dopo il nome</div></div>
     <div><span class="etichetta-campo">Cerca · a riposo</span><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca</span></div></div>
-    <div><span class="etichetta-campo">Cerca · si scrive</span><div class="campo cerca attivo"><i data-s="cerca"></i>calen<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">Esc</span></div></div>
+    <div><span class="etichetta-campo">Cerca · si scrive</span><div class="campo cerca attivo"><i data-s="cerca"></i>calen<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
   </div>
   <div class="g3" style="margin-top:40px">
     <div class="hk">
@@ -504,7 +504,7 @@
   <div class="stati-vere">
     <p class="didascalia"><b>Cerca aperta</b> · Ctrl+F o la lente: la casella si apre sopra gli strumenti saliti e conta i risultati; Esc la chiude.</p>
     <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_cerca_2560x1600.png"></div></div>
-    <p class="didascalia"><b>Dietro</b> · Cerchi e nome in grigio; strumenti e tasti restano come sono.</p>
+    <p class="didascalia"><b>Dietro</b> · Cerchi, nome e strumenti in grigio, la scelta un velo di luce: il colore pieno è del foglio davanti.</p>
     <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_dietro_2560x1600.png"></div></div>
     <p class="didascalia"><b>Fascicolo</b> · Un foglio lasciato sull'intestazione di un altro: al posto del nome le linguette, al più sei e poi «+N»; Ctrl+PagSu e PagGiù passano dall'una all'altra.</p>
     <div class="vera" style="--x:100;--y:46;--w:866;--h:48;--k:1.0632"><div><img src="../banco/vere/giorno/desk_fascicolo_2560x1600.png"></div></div>
@@ -526,7 +526,7 @@
       <p class="didascalia" style="font-size:13px;line-height:20px">Barra laterale a fianco da 560 punti. Ispettore a fianco se al contenuto restano 320 punti, se no sopra. Casella di Cerca da 160 a 280, sotto è lente. Cerchi 150 ms; la riga che sale o scende 200 ms, gli strumenti compaiono nell'ultimo terzo. Eco del comando 3 s.</p>
     </div>
   </div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:40px;align-items:start">
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:36px;margin-top:40px;align-items:start">
     <div>
       <h4 class="sez">I tre comandi</h4>
       <div class="hk" style="display:grid;grid-template-columns:auto 1fr;gap:10px 16px;align-items:center">
@@ -537,6 +537,17 @@
         <span class="comandi pieno"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">a tutto schermo, nell'isola: gli angoli verso dentro</span>
       </div>
       <p class="didascalia">Corallo, ambra e luce, uguali di giorno e di sera; niente verde. I segni si disegnano con numeri interi.</p>
+    </div>
+    <div>
+      <h4 class="sez">Il punto</h4>
+      <div class="hk intestazione" style="display:grid;grid-template-columns:auto 1fr;gap:12px 16px;height:auto;padding:0;border:0">
+        <span class="nome">Relazione<i class="stato"></i><small>Carta</small></span><span class="nota">tutto salvato: quieto, 4 punti</span>
+        <span class="nome">Relazione<i class="stato salvato"></i><small>Carta</small></span><span class="nota">appena salvato, per 1 s</span>
+        <span class="nome">Relazione<i class="stato da-salvare"></i><small>Carta</small></span><span class="nota">da scrivere: 6 punti, anello ambra</span>
+        <span class="nome">Relazione<i class="stato altrove"></i><small>Carta</small></span><span class="nota">cambiato altrove: mezzo pieno</span>
+        <span class="nome">Relazione<i class="stato errore"></i><small>Carta</small></span><span class="nota">non si riesce a salvare: pieno</span>
+      </div>
+      <p class="didascalia">A metà fra i due nomi, sul mezzo delle lettere minuscole. Dove non c'è niente da salvare (una cartella) resta un semplice «·».</p>
     </div>
     <div>
       <h4 class="sez">Domanda</h4>
@@ -611,7 +622,7 @@
     <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Trasparente</span><div class="cielo" data-theme="sera" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole-basso trasparente"><span class="tavoli"><i class="qui"></i><i></i><i></i></span><span class="isola-b"><span class="v"><i data-tt="logo"></i></span><span class="v"><i data-tt="file"></i></span><span class="v"><i data-tt="testo"></i></span><span class="v"><i data-tt="posta"></i></span><span class="v"><i data-tt="browser"></i></span></span><span class="isola-b centro"><span class="v n davanti"><i data-tt="testo"></i><span>Lettera ad Anna</span></span><span class="v n"><i data-tt="file"></i><span>Documenti</span></span><span class="v n ridotto"><i data-tt="terminale"></i><span>casa · 3</span></span></span><span class="isola-b destra"><span class="v"><i data-tt="scaricati"></i></span><span class="v"><i data-tt="cestino"></i></span></span></div></div></div>
     <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Al passaggio</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole-basso" style="height:260px"><div class="anteprime" style="position:absolute;bottom:56px;left:50%;transform:translateX(-50%)"><div class="voce"><div class="tit"><i data-tt="file" data-z="16"></i>Documenti</div><div class="mini"><b></b><s></s><s></s><s></s></div></div><div class="voce passa"><div class="tit"><i data-tt="file" data-z="16"></i>Immagini</div><div class="mini"><b></b><s></s><s></s><s></s></div><i class="comando chiudi" style="position:absolute;right:8px;top:6px"></i></div></div><span class="isola-b"><span class="v"><i data-tt="logo"></i></span><span class="v"><i data-tt="file"></i></span><span class="v"><i data-tt="testo"></i></span><span class="v"><i data-tt="posta"></i></span><span class="v"><i data-tt="browser"></i></span></span><span class="isola-b centro"><span class="v su" data-n="1"><i data-tt="testo"></i></span><span class="v passa" data-n="2"><i data-tt="file"></i></span><span class="v ridotto" data-n="1"><i data-tt="terminale"></i></span><span class="v" data-n="1"><i data-tt="musica"></i></span></span><span class="isola-b destra"><span class="v"><i data-tt="scaricati"></i></span><span class="v"><i data-tt="cestino"></i></span></span></div></div></div>
   </div>
-  <p class="didascalia">Tre isole come in alto, alte 44 a 6 punti dal bordo, angolo 22: a sinistra l'Indice e le app fisse, al centro i fogli aperti, a destra Scaricati e il Cestino. Tutto concentrico: pillole alte 36 a 4 punti dal bordo (angolo 18), tessere tonde da 28 (angolo 14). Ogni foglio è una pillola col nome intero, quello davanti d'inchiostro; col poco spazio si accorciano i nomi, poi restano le tessere. Senza nomi (Impostazioni › Dock) una tessera per app: una linea se ha un foglio, due o tre pallini se ne ha di più, davanti più lunga e d'inchiostro, ridotta sbiadita. Dopo 400 ms sopra un foglio o un'app escono le anteprime: un clic apre il foglio, il cerchio corallo lo chiude. I tavoli sono pallini senza isola sopra l'isola al centro, solo se sono due o più; un clic cambia tavolo. Trasparente: niente carta, voci chiare o scure secondo lo sfondo sotto ogni isola. A tutto schermo le isole escono dal bordo in basso, di carta con l'ombra.</p>
+  <p class="didascalia">Tre isole come in alto, alte 44 a 6 punti dal bordo, angolo 22: a sinistra l'Indice e le app fisse, al centro i fogli aperti, a destra Scaricati e il Cestino. Tutto concentrico: pillole alte 36 a 4 punti dal bordo (angolo 18), tessere tonde da 28 (angolo 14). Ogni foglio è una pillola col nome intero; quello davanti ha un velo di luce e il nome in grassetto, dello stesso colore, e cambiando foglio il velo scorre dietro il nome nuovo in 200 ms (lo stesso velo, tondo, sta dietro l'icona dell'Indice aperto); col poco spazio si accorciano i nomi, poi restano le tessere. Senza nomi (Impostazioni › Dock) una tessera per app: una linea se ha un foglio, due o tre pallini se ne ha di più, davanti più lunga e d'inchiostro, ridotta sbiadita. Dopo 400 ms sopra un foglio o un'app escono le anteprime: un clic apre il foglio, il cerchio corallo lo chiude. I tavoli sono pallini senza isola sopra l'isola al centro, solo se sono due o più; un clic cambia tavolo. Trasparente: niente carta, voci chiare o scure secondo lo sfondo sotto ogni isola, il velo del loro colore. A tutto schermo le isole escono dal bordo in basso, di carta con l'ombra.</p>
   <div style="display:grid;grid-template-columns:560px 1fr;gap:40px;margin-top:28px;align-items:start">
     <div>
       <h4 class="sez">Indice</h4>
@@ -710,7 +721,7 @@
     <div>
       <h4 class="sez">TV: il fuoco</h4>
       <div class="hk tv" style="display:flex;gap:18px;padding:12px">
-        <div style="text-align:center" class="fuoco-tv"><i data-t="musica" data-z="64"></i><div style="font-size:16px">Musica</div></div>
+        <div style="text-align:center;border-radius:22px;padding:6px 8px;margin:-6px -8px" class="fuoco-tv"><i data-t="musica" data-z="64"></i><div style="font-size:16px">Musica</div></div>
         <div style="text-align:center;opacity:.9"><i data-t="foto" data-z="64"></i><div style="font-size:16px;color:var(--inchiostro-2)">Foto</div></div>
       </div>
       <p class="didascalia">Senza puntatore: anello color luce di 3 punti, staccato di 3. Si sposta solo con le frecce del pad, mai un puntatore finto.</p>
@@ -720,7 +731,7 @@
 
 <!-- 20 ─────────────────────────────────────────────── scrivania -->
 <section class="tavola" id="scrivania">
-  <header class="tt"><span class="num">20</span><h2>Composizione: la scrivania</h2><p>1280×800, un giovedì alle 17:16: luce del tramonto. In alto le tre isole. Un foglio dietro coi cerchi grigi, uno davanti col filo color luce e l'ombra del tramonto, il menu del tasto destro aperto su un file, l'orologio posato sul tavolo.</p></header>
+  <header class="tt"><span class="num">20</span><h2>Composizione: la scrivania</h2><p>1280×800, un giovedì alle 17:16: luce del tramonto. In alto le tre isole. Un foglio dietro coi cerchi grigi, uno davanti coi cerchi colorati e l'ombra del tramonto, il menu del tasto destro aperto su un file, l'orologio posato sul tavolo.</p></header>
   <div class="schermo" data-theme="tramonto" style="width:1280px;height:800px;margin:0 auto">
     <div class="cielo" style="position:absolute;inset:0"></div>
     <div class="isole hk" style="position:absolute;left:0;right:0;top:0"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16<span class="punto"></span></span><span class="isola stato"><span class="segno"><i data-s="cerca"></i></span><span class="segni"><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i></span><span class="spegni"><i data-s="spegni"></i></span></span></div>

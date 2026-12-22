@@ -16,7 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
 pub const FOLDERS: [&str; 4] = ["Arrivo", "In uscita", "Bozze", "Cestino"];
@@ -60,7 +60,6 @@ enum Hit {
     Find,
     Field(usize),
     Send,
-    Back,
 }
 
 pub struct Posta {
@@ -68,8 +67,8 @@ pub struct Posta {
     pub folder: u8,
     /// Messaggio scelto (indice in `msgs`).
     pub open: Option<usize>,
-    /// Schermi stretti: 0 cartelle, 1 elenco, 2 messaggio.
-    pub level: u8,
+    /// Foglio stretto: il messaggio a tutta pagina sopra l'elenco.
+    pub page: bool,
     /// Cerca veloce: parola, e se ha il fuoco.
     pub find: Option<String>,
     pub finding: bool,
@@ -77,6 +76,7 @@ pub struct Posta {
     pub cerca: bool,
     pub compose: Option<Compose>,
     pub m: Metrics,
+    posti: Posti,
     /// Adesso (`stamp`): l'ora per i messaggi di oggi e per quelli nuovi.
     pub now: u32,
     /// Prima riga dell'elenco a schermo, righe che ci stanno, righe del messaggio saltate.
@@ -142,7 +142,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, level: 1, find: None, finding: false, cerca: false, compose: None, m: Metrics::default(), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, undo: None, note: "", dirty: false, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, m: Metrics::default(), posti: Posti::lato(600), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, undo: None, note: "", dirty: false, hits: Vec::new() }
     }
 
     /// Cartelle salvate (`save`): campi separati da 0x1F, messaggi da 0x1E.
@@ -167,6 +167,11 @@ impl Posta {
 
     pub fn narrow(&self) -> bool {
         self.m.w < 600
+    }
+
+    /// Le cartelle: a fianco, o sopra l'elenco sul foglio stretto; non sopra un messaggio a tutta pagina.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(!self.narrow() || !self.page && self.compose.is_none())
     }
 
     pub fn unread(&self, f: u8) -> usize {
@@ -211,7 +216,8 @@ impl Posta {
     }
 
     fn go_folder(&mut self, f: u8) {
-        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.level) = (f.min(CESTINO), None, 0, 0, None, false, 1);
+        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.page) = (f.min(CESTINO), None, 0, 0, None, false, false);
+        self.posti.scelto();
     }
 
     fn flag(&mut self, bit: u8) {
@@ -320,24 +326,22 @@ impl Posta {
 
     fn start_find(&mut self) {
         self.find.get_or_insert_with(String::new);
-        (self.finding, self.level) = (true, self.level.max(1));
+        (self.finding, self.page) = (true, false);
     }
 
-    /// Invio: apre la cartella, il messaggio (stretto) o la bozza.
+    /// Invio: apre il messaggio (stretto) o la bozza.
     fn enter(&mut self) {
-        match (self.narrow(), self.level, self.open) {
-            (true, 0, _) => self.level = 1,
-            (_, _, None) => self.step(1),
-            (_, _, Some(i)) if self.msgs[i].folder == BOZZE => self.edit(i),
-            (true, _, Some(_)) => self.level = 2,
-            _ => {}
+        match self.open {
+            None => self.step(1),
+            Some(i) if self.msgs[i].folder == BOZZE => self.edit(i),
+            _ => self.page = self.narrow(),
         }
     }
 
     /// Indietro (Esc, ←): un foglio indietro sugli schermi stretti, se no chiude Cerca.
     fn back(&mut self) -> bool {
-        if self.narrow() && self.level > 0 {
-            self.level -= 1;
+        if self.narrow() && self.page {
+            self.page = false;
         } else if self.find.is_some() {
             (self.find, self.finding) = (None, false);
         } else {
@@ -347,7 +351,7 @@ impl Posta {
     }
 
     pub fn wheel(&mut self, d: i32) {
-        if self.narrow() && self.level == 2 {
+        if self.narrow() && self.page {
             self.skip = (self.skip as i32 - d * 2).max(0) as usize;
         } else {
             self.top = (self.top as i32 - d).clamp(0, self.rows().len().saturating_sub(1) as i32) as usize;
@@ -363,7 +367,7 @@ impl Posta {
             Hit::Folder(f) => self.go_folder(f),
             Hit::Row(i) => {
                 self.pick(i);
-                (self.finding, self.level) = (false, if self.narrow() { 2 } else { self.level });
+                (self.finding, self.page) = (false, self.narrow());
             }
             Hit::Find => self.start_find(),
             Hit::Field(k) => {
@@ -372,16 +376,17 @@ impl Posta {
                 }
             }
             Hit::Send => self.send(),
-            Hit::Back if self.compose.is_some() => self.keep(),
-            Hit::Back => _ = self.back(),
         }
     }
 
     /// Un messaggio dalla scrivania o dal kernel: `None` se non lo usa, `Some(true)` se i
     /// messaggi sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
+        self.posti = self.posti();
+        if self.posti.key(k, &self.m) {
+            return Some(false);
+        }
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.cerca = true;
@@ -393,10 +398,8 @@ impl Posta {
                 }
             } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else if k & K_MENU != 0 {
@@ -463,9 +466,6 @@ impl Posta {
             (K_DEL, _) => self.trash(),
             (13, _) => self.enter(),
             (27 | 8, _) => return self.back(),
-            (K_UP | K_DOWN, _) if self.narrow() && self.level == 0 => {
-                self.folder = (self.folder as i32 + if b == K_UP { -1 } else { 1 }).clamp(0, CESTINO as i32) as u8;
-            }
             (K_UP, _) => self.step(-1),
             (K_DOWN, _) => self.step(1),
             (K_PGUP, _) => self.step(-(self.vis.max(1) as i32)),
@@ -493,6 +493,7 @@ impl Posta {
             20 => self.start_find(),
             30 => self.send(),
             31 => self.keep(),
+            33 => _ = self.back(),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))

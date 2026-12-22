@@ -1,16 +1,24 @@
-# Formato pacchetto nativo HaikuOS (`.hpk`)
+# App di HaikuOS: un file solo (`.hpk`, `.hlw`, `.hwin`, `.hmac`)
 
-Stato: proposta (15/12/2026); passi 1-3, 5 e 6 fatti (crate `pkg/`, comando `hdev hpk`, `pkg::install`, app Installa), passo 4 in parte (21/12/2026). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
+Decisioni di Ivan (21/12/2026): un posto solo per le app come sul Mac, si disinstallano portandole nel
+Cestino, si possono aprire senza installarle ma sempre in sandbox, quelle di altri sistemi portano un segno
+piccolo del loro sistema, e ogni app è un file unico. I dettagli sotto li ho scelti io.
 
 ## 1. Idea in breve
 
-Un file `.hpk` è un pacchetto firmato che contiene un'app: manifest, file, permessi richiesti.
-Si installa con un wizard nella scrivania, si disinstalla cancellando una cartella. Niente script
-che girano nel sistema, niente dipendenze risolte (v1).
+Un'app è **un file firmato**: dentro ci sono il programma, i suoi file e i permessi che chiede. Installarla è
+mettere quel file in Applicazioni; toglierla è portarlo nel Cestino. Niente script, niente pezzi sparsi.
 
-Perché così: un `.deb` ha script, dipendenze e prende il sistema intero. Qui ogni app è un programma
-utente in ring 3/EL0 (sandbox, [app-sandbox.md](app-sandbox.md)) con permessi scritti nel manifest,
-quindi installare non può cambiare il sistema.
+| File | App nata per | Oggi |
+|---|---|---|
+| `.hpk` | HaikuOS | parte |
+| `.hlw` | Linux | parte: la prepara questo computer dai pacchetti di Ubuntu ([compat-layer.md](compat-layer.md) §0) |
+| `.hwin` | Windows | fatto sul posto da un `.exe` ([compat-layer.md](compat-layer.md) §0.1) |
+| `.hmac` | Mac | come sopra, per ultimo |
+
+Il contenitore è lo stesso per tutti: cambia `origin` nel manifest. Se il nome del file dice un sistema e il
+manifest un altro, il pacchetto è rifiutato (un'app Linux non si traveste da nostra). Android per ora usa
+`.hpk` con `origin = "android"`. Un `.exe` si apre o si installa direttamente.
 
 ## 2. Formato
 
@@ -30,23 +38,31 @@ catena certificato        chiave dello sviluppatore + firma della chiave radice 
 ```
 
 Regole di lettura (come `debpkg`): percorso assoluto, `..`, componenti vuote o tipo sconosciuto
-rifiutano **l'intero pacchetto**. Nessun link simbolico. Limiti: 64 MB per file, 256 file, manifest 16 KB.
+rifiutano **l'intero pacchetto**. Nessun link simbolico. Limiti: 64 MB per file, 256 file, manifest 16 KB; la scrivania apre pacchetti fino a 32 MB.
+
+**Versione 2 (`pkg/src/capo.rs`), per le app grandi.** In testa sta il *capo*: manifest e indice, con percorso, posto,
+misura e SHA-256 di ogni file. La firma copre il capo, quindi per aprire un'app da 100 MB se ne leggono pochi KB e il resto
+arriva dal disco quando serve. I file da 64 KB in su cominciano a multipli di 64 KB, così due app con la stessa libreria
+ne tengono una copia sola. Oggi la usano solo le app Linux, firmate con la chiave di questo computer.
 
 ## 3. Manifest (`haiku-package.toml`)
 
 ```toml
 id = "org.esempio.note"        # nome unico, stile dominio inverso
-name = "Note"                  # nome visibile
+name = "Note"                  # nome visibile, e nome del file in Applicazioni
 version = "1.2.0"
 arch = ["x86_64", "aarch64"]   # oppure "any" per dati o giochi
 entry = "bin/note"             # ELF64 da lanciare
-caps = ["input", "fs-docs"]    # permessi chiesti (stessi bit della nota ELF `Haiku`)
+caps = ["input", "net"]        # permessi chiesti (stessi bit della nota ELF `Haiku`)
 quota = { threads = 1, ram_kb = 4096, vram_kb = 0 }   # chiesta al monolite, non garantita
-icon = "icona.svg"
+icon = "icona.png"             # quadrata, 16-512 punti; senza, una tessera con l'iniziale
+origin = "linux"               # haiku (se manca), linux, windows, android, mac
+window = "760x560"             # finestra all'apertura
+commands = "htop"              # app Linux: programmi che il Terminale trova per nome
 ```
 
-Ogni `caps` non in `FREE` (schermo, tastiera) si chiede all'utente nel wizard e si salva in
-`/Library/Permissions`, come già fa `desk/src/perms.rs`.
+Ogni permesso fuori da `FREE` (schermo, tastiera) si chiede alla persona e sta in `/Library/Permissions`
+(`desk/src/perms.rs`); si cambia in Impostazioni › Privacy e permessi.
 
 ## 4. Strumento di creazione (`hdev hpk`)
 
@@ -61,63 +77,71 @@ Dentro `hdev` (host, `devtools/`), i semi segreti sempre da stdin:
 
 Esempio: `echo $SEME_DEV | hdev hpk build note/ note.hpk dev.catena x86_64-unknown-none`.
 
-## 5. Installazione: il wizard
+## 5. Installare, aprire, togliere
 
-Un'app nella scrivania «Installa», con lo stile «Carta e luce»:
+**La scheda «Installa»** (`desk/src/apps/installer.rs`) si apre col doppio clic sul file. Una pagina sola: l'app
+da una parte e la cartella Applicazioni dall'altra, chi l'ha firmata, un interruttore per ogni permesso (spenti).
+Tre strade:
 
-1. **Apri:** doppio clic sul `.hpk` o «Apri con Installa».
-2. **Verifica:** firma, catena e digest. Mostra chi ha firmato. Pacchetto non firmato: rifiutato in v1.
-3. **Permessi:** un interruttore per ogni permesso chiesto. Quelli di sistema (`FREE`) sono già attivi;
-   gli altri partono spenti, come in Impostazioni → Privacy e permessi.
-4. **Dove:** `~/Applications` per l'utente (default, nessuna password). `/Applications` per tutti
-   richiede la conferma amministratore già prevista da Monolite/Accounts.
-5. **Installa:** scrive in una cartella temporanea, controlla i digest, poi rinomina in un colpo solo.
-   Se qualcosa fallisce, il pacchetto è rimosso e l'installazione torna com'era.
-6. **Fine:** «Apri» o «Chiudi». L'app compare nel menu Applicazioni.
+- **Installa** (pulsante, Invio, o trascinando l'icona sulla cartella): prima la password della persona, o di un
+  amministratore se non lo è. Un aggiornamento prende il posto di prima solo se è più nuovo e dello stesso sviluppatore.
+- **Apri senza installare:** stessa verifica, stessa sandbox. I dati stanno solo in memoria e spariscono alla
+  chiusura; i permessi sono solo quelli accesi lì. Il titolo dice «(non installata)».
+- **Trascinare il file in Applicazioni** da File: vale come installare, i permessi si chiedono al primo avvio. Un
+  pacchetto che non passa la verifica resta un file qualunque.
 
-**Senza installare (standalone):** al doppio clic il wizard offre anche «Apri». Stessa verifica e stessi
-permessi, poi l'app parte nella sandbox leggendo i file dal pacchetto, ovunque sia (chiavetta, Download).
-Non copia niente e non entra nel menu. Permessi e dati (`~/Library/Apps/<id>/`) restano legati all'`id`,
-quindi valgono al prossimo avvio e se poi la si installa.
+**Applicazioni è l'unico posto.** Un'app installata non si sposta e non si rinomina; si vede in File (anche fra i Luoghi), nell'Indice (scaffale «Installate», poi dove la persona la mette),
+in Cerca e sull'Orizzonte.
 
-Disinstallazione: stessa app, elenco «Installate», cancella la cartella e i permessi salvati.
+**Nel Cestino = disinstallata.** Da File, dall'Indice (trascinando o dal menu) o da Terminale (`rm`). La finestra si
+chiude; dati e permessi restano finché non si svuota il Cestino, quindi Ripristina la riporta com'era. Svuotare
+cancella file, dati e permessi. Le app del sistema e, per chi non è amministratore, anche quelle installate non si toccano.
+
+**Segno del sistema d'origine:** tondo piccolo in basso a destra sull'icona (`icons.rs`), ovunque compaia l'app.
 
 ## 6. Sicurezza
 
-- Chiave radice HaikuOS fissata a compilazione (come `HAIKU_RELEASE_PUBKEY` in `updfetch`).
-  Le chiavi degli sviluppatori sono firmate dalla radice; senza catena, niente installazione.
-- Nessuno script di installazione. Tutto ciò che serve (file, icone, dati) sta nel pacchetto.
-- L'app installata parte con il minimo (come ogni app in sandbox) e cresce solo con i permessi concessi.
-- Aggiornamento di un'app: stesso `id`, versione più alta, stessa chiave di sviluppatore. Se cambia
-  chiave, il wizard lo mostra come nuova app.
+- Firma, catena, digest e architettura si controllano a **ogni** avvio, non solo installando; id e sviluppatore
+  devono essere quelli di quando è stata installata.
+- La chiave radice è fissata a compilazione (`HAIKU_PKG_ROOTKEY`). La ricava `release.yml` dalla stessa frase segreta
+  degli aggiornamenti con un prefisso suo: nel kernel e nei log va solo la parte pubblica. Un kernel compilato a mano
+  senza questa variabile non accetta nessun pacchetto.
+- Il kernel mette tetti alla quota chiesta (`TEST_APP`) e il monolite decide quanto dare (`docs/app-sandbox.md`).
+- Nomi delle app del sistema, caratteri invisibili e percorsi che escono dal pacchetto: rifiutati.
+- Chi non è amministratore installa solo passando dalla scheda, che ne chiede uno (`Fs::approvata`).
+- Un programma rovinato dentro un pacchetto firmato non ferma il kernel: prova con 40.000 ELF alterati in
+  `mk/src/userland.rs`.
 
-## 7. Dove sta nel codice (previsto)
+## 7. Dove sta nel codice
 
-| Parte | Dove | Note |
-|---|---|---|
-| Lettore/verifica `no_std` | `pkg/` (`haiku-pkg`, **fatto**) | Condiviso da kernel e installer; `pack` con la feature `alloc` |
-| Strumento `hdev hpk` | `devtools/src/hpk.rs` (**fatto**) | std, solo sull'host |
-| Wizard | `desk/src/apps/installer.rs` (**fatto**) | App della scrivania, come le altre |
-| Permessi | `desk/src/perms.rs` | Già esistente |
+| Parte | Dove |
+|---|---|
+| Formato, verifica, `Origin` ed estensioni (`no_std`) | `pkg/` |
+| Creare e leggere pacchetti | `devtools/src/hpk.rs` (`hdev hpk`) |
+| App installate: registro, `sync` fra cartelle e disco, `set_strato` | `desk/src/pacchetti.rs` |
+| Scheda Installa | `desk/src/apps/installer.rs` |
+| Finestra di un'app isolata e ganci col kernel (`Hooks.load(&Pacco)`) | `desk/src/apps/iso.rs` |
+| Avvio in ring 3, quattro app installate aperte insieme | `x86/kernel/src/user.rs` (`iso_load`) |
+| Disco: `/Applications/<id>.hpk`, Cestino in `/Applications/.Trash/`, dati in `/Library/Application Support/<id>/` | `x86/kernel/src/kfs.rs` |
 
-Su GBA (288 KB) niente wizard: le app sono cartucce, non servono `.hpk`.
+Sul disco il nome è sempre `<id>.hpk`, qualunque sia l'origine. All'avvio il kernel legge ogni pacchetto per averne la
+descrizione, poi lascia libera la memoria: i byte si rileggono solo per aprire l'app.
 
-## 8. Passi di implementazione
+**Strati di compatibilità.** Il kernel chiama `pacchetti::set_strato(Origin::Linux)` quando sa far partire quelle app;
+prima si rifiutano già all'installazione, con le parole giuste. `Pacco.origin` dice a `iso_load` quale strato usare.
 
-1. **Fatto:** crate `pkg/` con lettore/verifica `.hpk` (`no_std`), test: magic, percorso invalido, firma errata, digest errato. Nessun I/O.
-2. **Fatto:** parser del manifest TOML minimo (`pkg/src/manifest.rs`: solo chiavi sopra; campi ignoti o ripetuti = errore). 6 prove in `pkg/tests/hpk.rs`; compila `no_std` per x86-64 e aarch64.
-3. **Fatto:** `hdev hpk` (`devtools/src/hpk.rs`) con `build` (anche con cargo), `info`, `sign-root`; prova su pacchetto creato e riletto, e a mano con l'ELF vero di `apps/ciao`.
-4. **In parte:** catena di firma. Fatti `sign-root`, controllo della catena in `pkg/` e `pkg::root_key()` (`HAIKU_PKG_ROOTKEY` a compilazione). Manca: generare la chiave radice vera e tenerla nei secret GitHub, come la chiave degli aggiornamenti.
-5. **Fatto:** installazione transazionale (`pkg/src/install.rs`, feature `alloc`): `install` scrive in `<base>/.<id>.new`, sposta la vecchia in `.<id>.old`, rinomina; aggiornamento solo con versione più alta e stessa chiave di sviluppatore; `uninstall`. Il disco è il tratto `Store` (adattatori per Kintsugi e `desk` nel passo 6). Prova con disco finto che fa fallire ogni singola operazione: il disco resta identico a prima.
-6. **Fatto (senza «Apri»):** app «Installa» in `desk/src/apps/installer.rs` (`AppKind::Installer`, si apre col doppio clic su un `.hpk`): Verifica → Permessi (interruttori, salvati in `perms.rs` con l'`id`) → Dove (solo per me; «per tutti» solo se la persona è amministratore) → Fatto, o Errore con il motivo. `FsStore` adatta l'albero di `desk` al tratto `Store`. Anteprime: `cargo run --release --example preview -- 1280 800 DIR installa`. Sicurezza (21/12): password della persona prima di installare (`Req::Unlock`), Continua/Installa si armano dopo 700 ms su ogni schermata (niente clic per sbaglio o da un'altra finestra), impronta dello sviluppatore a 16 cifre, avviso per i permessi delicati (rete, scrittura, fotocamera, background, altre app), pacchetto verificato di nuovo al momento di scrivere. Poi (21/12): «Aggiornamento da X a Y» e «Stesso sviluppatore di prima», sviluppatore «già conosciuto» (ha altre app installate) o «nuovo per te» (in rosso caldo), aggiornamento vecchio o di un altro sviluppatore fermato già alla verifica, permessi concessi prima restano accesi, «Mostra i file», Invio/Esc. Manca: «Apri» senza installare (serve avviare un ELF dal pacchetto nella sandbox, passo 8), scrittura su Kintsugi nel kernel.
-7. Permessi: collegare l'interruttore allo stesso store di `perms.rs`; test che un permesso spento blocchi la chiamata.
-8. Menu Applicazioni legge `~/Applications` e `/Applications`; voce «Installate» per disinstallare.
-9. Prova in QEMU x86-64: installare un `.hpk` di prova (app «Ciao» già in `apps/ciao`), avviarla, disinstallarla.
-10. Prova aarch64 con la stessa app (`arch = "aarch64"`).
-11. Decompressione (fase 2 del layer di compatibilità) per pacchetti compressi.
-12. Conversione `.deb` → `.hpk` come strumento separato, solo se serve (non nel formato).
+Su GBA (288 KB) niente pacchetti: le app sono cartucce.
 
-## 9. Da verificare
+## 8. Prove
 
-- Dimensione del verificatore nel kernel (quanta memoria occupa SHA-256 + Ed25519 su 64 MB).
-- Tempo di verifica sui computer lenti di Ivan (Nexus 7, MacBook 2019): da misurare.
+- `cargo test` in `pkg/`, `devtools/`, `mk/`, `desk/` (`pacchetti::prove`, `installer`, `app_installate_nell_indice_e_nel_cestino`).
+- Nel kernel: `KERNEL_FEATURES=hpk-test bash x86/scripts/build.sh && bash x86/scripts/test-hpk.sh` (installa, riavvia,
+  mette nel Cestino, riavvia). La funzione `hpk-test` porta due pacchetti di prova in Download e non sta nelle versioni pubblicate.
+- Tavole: `cargo run --release --example preview -- 1280 800 DIR installa`.
+
+## 9. Manca
+
+- App di altri da scaricare: oggi non ce ne sono, e ogni sviluppatore va autorizzato con `hdev hpk sign-root`.
+- Avvio su ARM64: la scrivania installa e mostra, il gancio che fa partire i pacchetti c'è solo su x86-64.
+- Compressione, e la versione 2 per le app di HaikuOS (oggi fino a 32 MB).
+- Prova su un PC vero e misura del tempo di verifica sui computer lenti di Ivan (Nexus 7, MacBook 2019).

@@ -41,7 +41,6 @@ pub mod geom;
 #[cfg(feature = "std")]
 pub mod gpu;
 #[cfg(feature = "std")]
-pub mod fusion_gpu;
 pub mod gpu_ring;
 #[cfg(feature = "std")]
 pub mod virtio_blk;

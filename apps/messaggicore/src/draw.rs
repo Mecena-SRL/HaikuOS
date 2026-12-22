@@ -1,13 +1,12 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, isola, item, label, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
 const GREEN: u8 = 7;
-const PICK: u8 = 14;
 /// Colore di ogni persona: sempre lo stesso per lo stesso nome.
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
 
@@ -74,17 +73,6 @@ impl Messaggi {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        if t.is_empty() && !on {
-            label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint);
-        } else {
-            fit(o, r[0] + 10, y, r[2] - 20, 0, TEXT, false, &if on { format!("{t}|") } else { t.into() });
-        }
-    }
-
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
@@ -99,18 +87,14 @@ impl Messaggi {
             return self.list(o, [0, 0, w, h]);
         }
         let lw = (w * 34 / 100).clamp(220, 320);
-        rect(o, [0, 0, lw, h], 0, SIDEBAR);
-        rect(o, [lw, 0, 1, h], 0, SEP);
-        self.list(o, [0, 0, lw, h]);
-        self.chat_view(o, [lw + 1, 0, w - lw - 1, h]);
+        let r = isola(o, [0, 0, lw, h]);
+        self.list(o, r);
+        self.chat_view(o, [lw, 0, w - lw, h]);
     }
 
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
-        let fr = [x + 10, y + 10, w - 20, lh + 8];
-        self.field(o, fr, &self.find, "Cerca o scrivi a…", self.finding);
-        self.hits.push((fr, Hit::Find));
-        let mut y0 = fr[1] + fr[3] + 8;
+        let mut y0 = y + 10;
         if !self.folders.is_empty() {
             let mut px = x + 10;
             for i in 0..=self.folders.len() {
@@ -153,9 +137,7 @@ impl Messaggi {
                 break;
             }
             let c = &self.chats[ci];
-            if self.sel == Some(c.id) && (self.page || !self.narrow()) {
-                rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, PICK);
-            }
+            scelta(o, [x + 6, yy + 1, w - 12, rh - 2], self.sel == Some(c.id) && (self.page || !self.narrow()));
             let ar = lh;
             avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
             let (tx, tw) = (x + 24 + 2 * ar, w - 34 - 2 * ar);
@@ -220,7 +202,7 @@ impl Messaggi {
         let tx = x + 24 + lh + 4;
         fit(o, tx, y + 4, w - (tx - x) - 12, 0, TEXT, true, &c.name);
         let sub = if trama { if c.verified { "Trama · verificata" } else { "Trama · cifrata" } } else { "SMS · non cifrata" };
-        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { SAND }, false, sub);
+        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
         hits.push(([x, y, w, hh], Hit::Head));
         let mut top = y + hh;
         if self.head_open {
@@ -243,7 +225,7 @@ impl Messaggi {
         let by = y + h - ch;
         let bw = 6 * self.m.adv64 / 64 + 24;
         rect(o, [x, by, w, ch], 0, WINDOW);
-        self.field(o, [x + 10, by + 4, w - bw - 28, ch - 8], &self.compose, "Scrivi un messaggio", !self.finding);
+        campo(o, [x + 10, by + 4, w - bw - 28, ch - 8], !self.finding, false, &self.compose, "Scrivi un messaggio");
         let sb = [x + w - bw - 10, by + 4, bw, ch - 8];
         button(o, sb, true, "Invia");
         hits.push((sb, Hit::Send));
@@ -407,6 +389,7 @@ impl Messaggi {
             put_str(o, "");
         } else {
             verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
+            cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.rows.len() });
         }
         o.push(4);
         put_str(o, &self.status());

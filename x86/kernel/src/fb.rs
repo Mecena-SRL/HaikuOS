@@ -144,7 +144,7 @@ impl Fb {
     pub fn back_px(&self) -> &mut [u32] {
         // virtio-gpu può ancora leggere l'ultimo flush: si aspetta prima di ridisegnare.
         if self.back == BACK {
-            crate::vgpu::sync();
+            crate::gpus::sync();
         }
         // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
         unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, self.w as usize * self.h as usize) }
@@ -199,7 +199,7 @@ impl Fb {
     /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: virtio-gpu se attivo, poi il
     /// motore di copia NVIDIA, altrimenti copia la CPU nella VRAM VBE.
     pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
-        if self.back == BACK && crate::vgpu::flush(x, y, w, h) || self.nv_rect(x, y, w, h) {
+        if self.back == BACK && crate::gpus::flush(x, y, w, h) || self.nv_rect(x, y, w, h) {
             return;
         }
         self.vram_rect(x, y, w, h);
@@ -265,7 +265,7 @@ impl Fb {
     /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
     /// La variante di copia la sceglie il profilo macchina, che riceve il costo misurato.
     pub fn flush(&self) {
-        if self.back == BACK && crate::vgpu::flush(0, 0, self.w, self.h) || self.nv_rect(0, 0, self.w, self.h) {
+        if self.back == BACK && crate::gpus::flush(0, 0, self.w, self.h) || self.nv_rect(0, 0, self.w, self.h) {
             return;
         }
         match crate::profile::blit_pick() {

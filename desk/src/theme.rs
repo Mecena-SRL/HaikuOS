@@ -62,6 +62,8 @@ pub struct Theme {
     pub text: Color,
     pub text2: Color,
     pub text3: Color,
+    /// Solo per ciò che non si può usare: apposta sotto la soglia dei testi (`inchiostro-spento`).
+    pub spento: Color,
     pub sep: Color,
     /// Controlli (pulsanti secondari, campi).
     pub control: Color,
@@ -116,8 +118,10 @@ impl Theme {
             sidebar: fade(tono(12), 235),
             toolbar: tono(6),
             text: rgb(ink),
-            text2: tono(165),
-            text3: tono(105),
+            // Anche il terzo inchiostro resta sopra 4,6:1 (docs/manuale-design.md §2).
+            text2: tono(if dark { 165 } else { 185 }),
+            text3: tono(if dark { 136 } else { 165 }),
+            spento: tono(if dark { 70 } else { 94 }),
             sep: rgba(ink, if dark { 34 } else { 28 }),
             control: if dark { tono(24) } else { rgb(0xFFFFFF) },
             control_hi: tono(if dark { 38 } else { 16 }),
@@ -144,7 +148,7 @@ impl Theme {
         };
         if cfg.contrasto {
             // Contrasto alto: testo secondario quasi d'inchiostro, bordi e fili netti, niente velature.
-            (t.text2, t.text3) = (tono(235), tono(200));
+            (t.text2, t.text3, t.spento) = (tono(235), tono(200), tono(112));
             (t.sep, t.glass_border, t.hover, t.sel_soft) = (rgba(ink, 140), rgba(ink, 200), rgba(ink, 46), rgba(ink, 52));
             (t.sidebar, t.glass, t.toolbar) = (rgb(carta), rgb(carta), rgb(carta));
         }
@@ -182,6 +186,7 @@ impl Theme {
         t.text = ink;
         t.text2 = crate::geom::fade(ink, 215);
         t.text3 = crate::geom::fade(ink, 150);
+        t.spento = crate::geom::fade(ink, 90);
         t.hover = crate::geom::fade(ink, 36);
         t.sep = crate::geom::fade(ink, 40);
         t.field = if dark { crate::geom::mix(bg, 0xFFFF_FFFF, 40) } else { crate::geom::mix(bg, 0xFF00_0000, 18) };

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Memoria unificata nel kernel (docs/fusion-memory.md, sezione 7) in QEMU, quattro macchine insieme:
-#   poca   128 MB, 4 core, disco di scambio NVMe
+#   poca   128 MB, 4 core, disco di scambio NVMe, scheda che non dichiara la VRAM
 #   scri   512 MB, 4 core, VRAM libera, file system: due avvii, i profili imparati restano
 #   tanta  6 GB: la RAM oltre 4 GB si usa
 #   sola   512 MB, 1 core, scheda che non dichiara la VRAM (come una GPU vera), niente disco
@@ -32,7 +32,7 @@ boot() { # nome, riga da aspettare, opzioni di QEMU
 }
 VGA="-device VGA,vgamem_mb=64"
 DATI="-drive file=$B/mm-dati.img,format=raw,if=ide,index=1"
-boot poca "framebuffer VBE con desktop" -smp 4 -m 128M $VGA \
+boot poca "framebuffer VBE con desktop" -smp 4 -m 128M -vga cirrus \
   -drive file=$B/mm-swap.img,format=raw,if=none,id=nv0 -device nvme,serial=scambio,drive=nv0 &
 { boot scri "scrivania pronta" -smp 4 -m 512M $VGA $DATI; boot scri2 "scrivania pronta" -smp 4 -m 512M $VGA $DATI; } &
 boot tanta "scrivania pronta" -smp 2 -m 6G $VGA &
@@ -45,15 +45,17 @@ for n in poca scri scri2 tanta; do
   check $n '^\[ok\] memoria unificata: 3 MB in 768 KB'
   check $n '^\[ok\] app con un quarto della RAM che le serve'
   check $n '^\[ok\] app in ring 3: quote dal monolite'
+  check $n '^\[ok\] programma Linux in ring 3, e uno Windows'
+  check $n '^\[ok\] programmi Linux e memoria unificata insieme: [1-9]'
 done
 check poca 'disco di scambio 32 MB'
 check poca '^\[memoria\] prova: .* disco [1-9]'
 check scri '^\[memoria\] prova: 4 core.* VRAM [1-9]'
 check scri2 '^\[ok\] memoria unificata: [1-9][0-9]* profili di programmi ricordati'
-check tanta 'memoria unificata: RAM 5[0-9]{3} MB'
+check tanta 'memoria unificata: RAM [45][0-9]{3} MB'
 check sola '^\[ok\] memoria unificata: 3 MB in RAM'
 check sola 'niente VRAM libera'
-if grep -aE "ERRORE\] (memoria|app con poca)|parole sbagliate|andata persa|ECCEZIONE|PANIC" $B/mm-*.log; then echo "FALLITO errori nei log"; fail=1; else echo "OK    nessun errore di memoria nei log"; fi
+if grep -aE "ERRORE\] (memoria|app con poca|programm)|parole sbagliate|andata persa|ECCEZIONE|PANIC" $B/mm-*.log; then echo "FALLITO errori nei log"; fail=1; else echo "OK    nessun errore di memoria nei log"; fi
 if [ "$before" = "$(outside)" ]; then echo "OK    disco di scambio: fuori dall'area nessun byte cambiato"; else echo "FALLITO scritto fuori dall'area"; fail=1; fi
 # Le pagine casuali della prova finiscono sul disco: si cercano in chiaro, dal programma `word`.
 python3 - $B/mm-swap.img <<'PY' || fail=1

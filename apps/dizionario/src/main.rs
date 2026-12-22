@@ -38,10 +38,10 @@ struct Dict {
 }
 
 impl Dict {
-    /// Clic: il pulsante in alto inverte la direzione; una voce cerca la sua traduzione.
-    fn click(&mut self, y: u16) {
-        if y < 44 {
-            self.it = !self.it;
+    /// Clic: in alto si sceglie la direzione; una voce cerca la sua traduzione.
+    fn click(&mut self, x: u16, y: u16) {
+        if y < 48 {
+            self.it = x < WW / 2;
         } else if let Some(r) = y.checked_sub(ROW0).map(|v| v as usize / ROW) {
             let hit = self.hits().nth(r).map(|h| h.1);
             if let Some(t) = hit {
@@ -93,15 +93,8 @@ impl Dict {
 }
 
 fn paint(d: &mut Cmds, s: &Dict) {
-    let head: &[u8] = if s.it { "Italiano → Inglese".as_bytes() } else { "Inglese → Italiano".as_bytes() };
-    d.button_h(12, 8, WW - 24, 32, head, false);
-    d.rect(12, 52, WW - 24, 40, 8, T_SEP);
-    d.rect(13, 53, WW - 26, 38, 7, T_FIELD);
-    if s.n == 0 {
-        d.text(24, 62, 0, 0, T_TEXT2, false, b"Scrivi una parola");
-    } else {
-        d.text(24, 62, 0, 0, T_TEXT, false, &s.q[..s.n]);
-    }
+    d.segments(12, 12, WW - 24, 30, !s.it as usize, &["Italiano → Inglese".as_bytes(), "Inglese → Italiano".as_bytes()]);
+    d.field(12, 56, WW - 24, 32, &s.q[..s.n], b"Scrivi una parola");
     let mut y = ROW0;
     for (a, b) in s.hits() {
         d.text(16, y, 0, 20, T_TEXT, true, a);
@@ -137,7 +130,7 @@ extern "C" fn _start() -> ! {
         if k & CLICK == 0 {
             s.key(k);
         } else {
-            s.click((k & 0xFFF) as u16);
+            s.click((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16);
         }
         dirty = true;
     }

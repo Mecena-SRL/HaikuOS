@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use haiku_gpudrv::catalog::{self, Fam};
 use haiku_mk::{Arch, Kind, Manifest};
 
 use crate::blkdev::{mapped, Dma};
@@ -69,36 +70,6 @@ fn log(s: &str) {
 /// Valori 0xbadXXXXX: registro di un'unità spenta o senza clock (**da verificare** su Pascal).
 fn bad(v: u32) -> bool {
     v >> 20 == 0xbad
-}
-
-/// Nome dei chip Pascal discreti (nouveau `engine/device/base.c`).
-fn pascal(chipset: u32) -> Option<&'static str> {
-    Some(match chipset {
-        0x130 => "GP100",
-        0x132 => "GP102",
-        0x134 => "GP104",
-        0x136 => "GP106",
-        0x137 => "GP107",
-        0x138 => "GP108",
-        _ => return None,
-    })
-}
-
-/// Famiglia dal chipset (nouveau `nvkm_device_ctor`).
-fn family(chipset: u32) -> &'static str {
-    match chipset & 0x1f0 {
-        0x0c0 | 0x0d0 => "Fermi",
-        0x0e0 | 0x0f0 | 0x100 => "Kepler",
-        0x110 | 0x120 => "Maxwell",
-        0x130 => "Pascal",
-        0x140 => "Volta",
-        0x160 => "Turing",
-        0x170 => "Ampere",
-        0x180 => "Hopper",
-        0x190 => "Ada",
-        0x1a0 | 0x1b0 => "Blackwell",
-        _ => "sconosciuta",
-    }
 }
 
 /// VRAM in MB da 0x100ce0 (nouveau `gp102_fb_vidmem_size`): mantissa << (scala + 20) byte.
@@ -181,47 +152,59 @@ fn pcie(d: pci::Dev) -> Option<[u32; 4]> {
 }
 
 /// Prova una scheda. `true` solo se è un Pascal letto per intero.
-fn probe(d: pci::Dev) -> bool {
-    let id = pci::read(d.bus, d.dev, d.func, 0) >> 16;
-    let at = format!("[nv] {:02x}:{:02x}.{} 10de:{:04x}", d.bus, d.dev, d.func, id);
+/// BAR0 della scheda, mappata non in cache; l'errore dice perché non si può usare.
+fn bar0(d: pci::Dev) -> Result<Bar0, String> {
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04) & 0xffff;
     if cmd & 2 == 0 {
-        log(&format!("{}: decodifica memoria spenta (comando PCI {:#06x}), non la accendo", at, cmd));
-        return false;
+        return Err(format!("decodifica memoria spenta (comando PCI {:#06x}), non la accendo", cmd));
     }
     let raw = pci::read(d.bus, d.dev, d.func, 0x10);
     let hi = if raw & 6 == 4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
     let base = (hi as u64) << 32 | (raw & 0xffff_fff0) as u64;
     if raw & 1 != 0 || base == 0 {
-        log(&format!("{}: BAR0 non valido ({:#x})", at, raw));
-        return false;
+        return Err(format!("BAR0 non valido ({:#x})", raw));
     }
     if !mapped(base, BAR0_LEN) && !paging::map_mmio(base, BAR0_LEN) {
-        log(&format!("{}: BAR0 {:#x} non mappabile", at, base));
-        return false;
+        return Err(format!("BAR0 {:#x} non mappabile", base));
     }
-    let r = Bar0(base as usize);
+    Ok(Bar0(base as usize))
+}
+
+/// Registro d'identità (PMC_BOOT_0) per il catalogo delle GPU; 0 se la scheda non risponde.
+pub fn boot0(d: pci::Dev) -> u32 {
+    bar0(d).map_or(0, |r| r.rd(0))
+}
+
+fn probe(d: pci::Dev) -> bool {
+    let id = pci::read(d.bus, d.dev, d.func, 0) >> 16;
+    let at = format!("[nv] {:02x}:{:02x}.{} 10de:{:04x}", d.bus, d.dev, d.func, id);
+    let r = match bar0(d) {
+        Ok(r) => r,
+        Err(e) => {
+            log(&format!("{}: {}", at, e));
+            return false;
+        }
+    };
     let (boot0, boot1) = (r.rd(0), r.rd(4));
-    if boot0 == 0xffff_ffff || boot0 & 0x1f00_0000 == 0 {
+    let Some(found) = catalog::nvidia(boot0) else {
         log(&format!("{}: PMC_BOOT_0 {:#010x}, scheda spenta o fuori dal bus", at, boot0));
         return false;
-    }
+    };
     // PMC_BOOT_1 0x01000001 = registri in big endian (nouveau `nvkm_device_endianness`).
     if boot1 == 0x0100_0001 {
         log(&format!("{}: registri in big endian (PMC_BOOT_1), non li cambio", at));
         return false;
     }
-    let chipset = boot0 >> 20 & 0x1ff;
     let link = match pcie(d) {
         Some([g, w, mg, mw]) => format!("PCIe Gen{} x{} (max Gen{} x{})", g, w, mg, mw),
         None => "PCIe: capacita' non trovata".into(),
     };
-    log(&format!("{}: PMC_BOOT_0 {:#010x}, chipset {:#x} ({}), rev {:#04x}, {}", at, boot0, chipset, family(chipset), boot0 & 0xff, link));
-    let Some(name) = pascal(chipset) else {
+    log(&format!("{}: PMC_BOOT_0 {:#010x}, {}, rev {:#04x}, {}", at, boot0, found, boot0 & 0xff, link));
+    let (Fam::Pascal, Some(name)) = (found.family.fam, found.chip) else {
         log(&format!("{}: non Pascal, solo identificata", at));
         return false;
     };
-    if chipset == 0x130 {
+    if name == "GP100" {
         log(&format!("{}: GP100 (HBM2): VRAM con altri registri, non letta", at));
         return false;
     }

@@ -327,13 +327,13 @@ fn sibling(doc: &Document, id: NodeId, d: isize, only_el: bool) -> Option<NodeId
 fn query_all(it: &Interp, root: NodeId, sel: &str) -> Vec<NodeId> {
     let Some(sels) = parse_selectors(sel) else { return Vec::new() };
     let st = MatchState::default();
-    let m = Matcher { doc: &it.doc, state: &st };
+    let m = Matcher::new(&it.doc, &st);
     it.doc.descendants(root).into_iter().filter(|&n| n != root && it.doc.element(n).is_some() && sels.iter().any(|s| m.matches(s, n))).collect()
 }
 
 fn matches_sel(it: &Interp, id: NodeId, sels: &[Selector]) -> bool {
     let st = MatchState::default();
-    let m = Matcher { doc: &it.doc, state: &st };
+    let m = Matcher::new(&it.doc, &st);
     sels.iter().any(|s| m.matches(s, id))
 }
 

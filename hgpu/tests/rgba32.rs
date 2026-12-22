@@ -55,7 +55,7 @@ fn compute_ir_matches_reference_and_emits_gpu_float_ops() {
     cpu::run(&p, &d.params(), &mut [&mut f, &mut b, &mut out], d.pixels()).unwrap();
     assert_eq!(out, expected);
     let mut text = [0; 4096];
-    let n = tgsi::emit(&p, &mut text).unwrap();
+    let n = tgsi::emit(p.code().unwrap(), &mut text).unwrap();
     let shader = core::str::from_utf8(&text[..n]).unwrap();
     assert_eq!(
         shader

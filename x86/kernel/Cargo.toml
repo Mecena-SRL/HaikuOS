@@ -33,6 +33,8 @@ haiku-messaggi = { path = "../../apps/messaggicore" }
 haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
+haiku-gpudrv = { path = "../../gpudrv" }
+haudio = { path = "../../haudio" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
@@ -60,22 +62,27 @@ haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
+haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
+# Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).
+audio-test = []
 # Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
 usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
-# Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
-virgl-resize-test = []
 # GTX 1060 (Pascal): motore di copia senza firmware e flush dello schermo (immagine di prova).
 nv-ce = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
 iommu = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
+# Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
+hpk-test = ["dep:haiku-pkg"]
+# Prova in QEMU: programmi Windows veri presi da una cartella del PC (scripts/test-win.sh).
+win-test = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
 # Prova di sospensione S3: dorme, lo script la sveglia (system_wakeup), poi si spegne da sola.

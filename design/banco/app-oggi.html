@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Le nostre app oggi</title>
+<!-- Le app del banco fotografate nel sistema vero, a gruppi per come sono fatte: si rifà con design/banco/fai.sh. -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<style>
+  .due { display: grid; grid-template-columns: 1fr 1fr; gap: 26px 20px; margin-bottom: 52px; }
+  .due > div > b { font: 600 17px/24px var(--font-titoli); } .due > div > span { font-size: 13px; color: var(--inchiostro-3); }
+  .due p { margin: 8px 0 0; font-size: 13px; line-height: 19px; color: var(--inchiostro-2); }
+  .foto { background-repeat: no-repeat; border-radius: 10px; box-shadow: 0 0 0 1px var(--linea); margin-top: 6px; }
+  .tel { display: flex; gap: 22px; margin-top: 6px; } .tel .foto { margin: 0; }
+</style></head><body>
+<section class="tavola" id="app-oggi">
+  <header class="tt"><span class="num">A</span><h2>Le nostre app oggi</h2><p>Fotografate nel sistema vero nella notte del 22/12/2026, a gruppi per come sono fatte. Accanto a ognuna, l'app con cui si misura: è il metro, non il modello.</p></header>
+  <div id="g"></div>
+</section>
+<script>
+// Gruppo: titolo, app (chiave, nome, metro, cosa si vede), telefoni.
+const G = [
+  ['Un foglio, un contenuto: parlano già la lingua nuova', [
+    ['file', 'File', 'Finder', 'Barra laterale e ispettore a isola, strumenti e percorso nel titolo. È il modello per le altre.'],
+    ['carta', 'Carta', 'Pages', 'La pagina e una riga di strumenti. Manca un posto per le scelte di pagina, paragrafo e immagine.'],
+    ['musica', 'Musica', 'Musica', 'Il riproduttore è quello scelto insieme. Sopra, una pagina di album semplice.']], ['file', 'carta', 'musica']],
+  ['Elenco e dettaglio: ognuna a modo suo', [
+    ['posta', 'Posta', 'Mail', 'Colonne piatte, senza isole; elenco a tabella e lettura sotto.'],
+    ['messaggi', 'Messaggi', 'Messaggi', 'Cerca fuori dal titolo, campi squadrati, i miei messaggi in grigio.'],
+    ['telefono', 'Telefono', 'Telefono', 'La più curata delle tre, ma con una barra, una Cerca e una tastiera solo sue.']], ['posta', 'messaggi', 'telefono']],
+  ['Banchi di lavoro: qui il linguaggio manca', [
+    ['testo', 'Testo', 'Visual Studio', 'Un file alla volta: niente progetto, errori, console, confronto.'],
+    ['officina', 'Officina', 'Xcode', 'Elementi, tela e pannello ci sono, ma li disegna l\'app: non si chiudono e non si spostano.'],
+    ['moviola', 'Moviola', 'Final Cut Pro, Motion', 'Fa già moltissimo, ma è ancora nella vecchia scrivania, troppo simile al Mac.'],
+    ['diapason', 'Diapason', 'GarageBand, Logic Pro', 'Tracce, note, mixer, ritmi: anche lei ha tutto, e anche lei nell\'aspetto di prima.']]]];
+const GIORNO = k => ['vere/giorno/banco_' + k + '_2560x1600.png', [28, 36, 1224, 699]];
+const FOTO = { moviola: ['vere/moviola/moviola_pro_montaggio_2560x1600.png', [0, 28, 1280, 731]], diapason: ['vere/creative/diapason_editor_2560x1600.png', [0, 28, 1280, 731]] };
+const taglia = ([f, [x, y, w, h]], W, tutto) => { const k = W / w; return '<div class="foto" style="width:' + W + 'px;height:' + Math.round(h * k) + 'px;background-image:url(' + f + ');background-size:' + tutto * k + 'px auto;background-position:' + -x * k + 'px ' + -y * k + 'px"></div>'; };
+document.getElementById('g').innerHTML = G.map(([t, app, tel]) => '<h3 class="sez">' + t + '</h3><div class="due">' +
+  app.map(([k, n, m, d]) => '<div><b>' + n + '</b> <span>· si misura con ' + m + '</span>' + taglia(FOTO[k] || GIORNO(k), 646, 1280) + '<p>' + d + '</p></div>').join('') +
+  (tel ? '<div><b>Sul telefono</b><div class="tel">' + tel.map(k => taglia(['vere/telefono/banco_' + k + '_768x1560.png', [0, 0, 384, 780]], 181, 384)).join('') + '</div></div>' : '') + '</div>').join('');
+// Una foto che manca ferma la tavola: prima design/banco/fai.sh.
+Promise.all([...document.querySelectorAll('.foto')].map(e => { const i = new Image(); i.src = e.style.backgroundImage.slice(5, -2); return i.decode(); }))
+  .then(() => { document.documentElement.dataset.pronto = '1'; }, e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+</script></body></html>

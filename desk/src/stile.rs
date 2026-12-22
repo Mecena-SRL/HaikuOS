@@ -20,6 +20,11 @@ pub const FILO: i32 = 8;
 /// Il segno nudo e la tessera dentro una riga.
 pub const SEGNO_MARGINE: i32 = 8;
 
+/// Premendo e spostandosi di 4 punti si comincia a portare (o a scegliere una zona), non prima.
+pub fn mosso(dx: i32, dy: i32) -> bool {
+    dx.abs().max(dy.abs()) >= 4
+}
+
 /// La barra laterale sta a fianco in un foglio largo `w`.
 pub fn lato_a_fianco(w: i32) -> bool {
     w >= LATO_MIN

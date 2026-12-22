@@ -1,0 +1,385 @@
+//! Programmi Linux dal Terminale: la scrivania vera, con la CPU delle prove del layer (`ptrace`).
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(dead_code)]
+#[path = "../../cushion/tests/host/mod.rs"]
+mod host;
+use haiku_cushion::Machine;
+use haiku_desk::app::AppKind;
+use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
+use haiku_desk::fs::Kind;
+use haiku_desk::input::{Key, Mods};
+use haiku_desk::linux::{set_hooks, Hooks};
+use haiku_desk::Desk;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use haiku_desk::officina::{Banco, Stato};
+use haiku_desk::pacchetti::{self, Disco, Op};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+static PORTA: AtomicU16 = AtomicU16::new(0);
+static mut CPU: Option<host::Host> = None;
+
+fn mono() -> u64 {
+    static T: OnceLock<Instant> = OnceLock::new();
+    T.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+struct T(Desk, u32, u32);
+
+impl T {
+    fn term(&mut self) -> &mut Terminal {
+        // SAFETY: la finestra è un Terminale.
+        unsafe { &mut *(self.0.app_of(self.1).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) }
+    }
+    fn text(&mut self, s: &str) {
+        s.chars().for_each(|c| _ = self.0.key(if c == '\n' { Key::Enter } else { Key::Char(c) }, Mods::NONE));
+    }
+    /// Un'app parte quando la sua finestra sa quanto è grande.
+    /// Due fotogrammi: il primo mentre la finestra si apre, in piccolo, il secondo a grandezza vera.
+    fn disegna(&mut self) {
+        for _ in 0..2 {
+            self.0.frame(&mut vec![0; 1280 * 800], 1280);
+            self.wait(300);
+        }
+    }
+    fn ctrl(&mut self, c: char) {
+        self.0.key(Key::Char(c), Mods { ctrl: true, ..Mods::NONE });
+    }
+    fn wait(&mut self, ms: u32) {
+        for _ in 0..ms / 10 {
+            self.2 += 16;
+            self.0.tick(self.2);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    /// Una riga fino alla fine: quello che ha scritto.
+    fn run(&mut self, l: &str) -> String {
+        let n = self.term().views[0].lines.len();
+        self.text(l);
+        self.text("\n");
+        for _ in 0..200 {
+            if self.term().views[0].sh.wait.is_none() {
+                break;
+            }
+            self.wait(10);
+        }
+        self.term().views[0].lines[n + 1..].iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n")
+    }
+    fn file(&mut self, p: &str) -> String {
+        let fs = &self.0.fs;
+        let i = fs.resolve(fs.docs, p).unwrap_or_else(|| panic!("manca {p}"));
+        String::from_utf8(sh::bytes(fs, i).unwrap()).unwrap()
+    }
+}
+
+/// Il disco delle app: nome del file e byte.
+static DISCO: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+fn disco() {
+    pacchetti::set_disco(Disco {
+        fai: |o| {
+            let mut d = DISCO.lock().unwrap();
+            match o {
+                Op::Pezzo(id, at, b) => {
+                    let v = d.entry(format!(".{id}")).or_default();
+                    v.truncate(at as usize);
+                    v.extend(b);
+                }
+                Op::Metti(id) => {
+                    let b = d.remove(&format!(".{id}")).unwrap();
+                    d.insert(id.into(), b);
+                }
+                Op::Lascia(id) => drop(d.remove(&format!(".{id}"))),
+                Op::Casa(id, b) => drop(d.insert(format!("casa {id}"), b.into())),
+                _ => {}
+            }
+            true
+        },
+        leggi: |id, _, at, n| DISCO.lock().unwrap().get(id).map(|b| b[(at as usize).min(b.len())..].iter().take(n).copied().collect()),
+        casa: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
+        seme: || Some([9; 32]),
+    });
+}
+
+/// La macchina è una sola: le prove vanno una alla volta.
+static TURNO: Mutex<()> = Mutex::new(());
+
+fn ganci(officina: &'static [u8]) {
+    set_hooks(Hooks {
+        officina,
+        github: std::env::var("HAIKU_GITHUB").unwrap_or_default().leak(),
+        // SAFETY: una prova sola, un thread solo.
+        machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
+        mono,
+        real: || 1_797_876_000_000_000_000,
+        random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        free: || (65536, 64 << 20),
+        net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
+    });
+    disco();
+}
+
+#[test]
+fn programmi_dal_terminale() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    for (n, b) in [("ciao", &include_bytes!("../../apps/bin/linux-ciao-x86_64.elf")[..]), ("eco", include_bytes!("../../apps/bin/linux-eco-x86_64.elf"))] {
+        d.fs.add(docs, n, Kind::Office(b.to_vec()), b.len() as u64, 0);
+    }
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+
+    // Da solo, in una catena, in un file, dentro `$(...)`: la riga riprende dopo il programma.
+    assert_eq!(t.run("./ciao"), "ciao da Linux\nENOSYS ok");
+    assert_eq!(t.run("./ciao | wc -l && echo dopo; echo $?"), "2\ndopo\n0");
+    assert_eq!(t.run("./ciao | ./eco | ./eco > copia.txt; cat copia.txt"), "ciao da Linux\nENOSYS ok");
+    assert_eq!(t.run("x=$(./ciao | head -1); echo \"[$x]\""), "[ciao da Linux]");
+    assert_eq!(t.run("./eco /nonce/x || echo no; ./eco /System/x < copia.txt || echo no"), "no\nno");
+
+    // Tastiera: riga corretta, eco, Ctrl+D; il file che scrive compare nella scrivania.
+    t.text("./eco nota.txt\n");
+    t.text("prixma\n");
+    t.0.key(Key::Char('d'), Mods { ctrl: true, ..Mods::NONE });
+    t.wait(100);
+    assert!(t.term().views[0].sh.wait.is_none());
+    assert_eq!(t.file("nota.txt"), "prixma\n");
+    t.text("./eco && echo mai\n");
+    t.text("ab");
+    t.0.key(Key::Backspace, Mods::NONE);
+    t.text("c\n");
+    t.wait(50);
+    let n = t.term().views[0].lines.len();
+    t.ctrl('c');
+    t.wait(50);
+    assert_eq!(t.term().views[0].lines[n..].iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["ac", "ac", "^C"]);
+    assert_eq!(t.run("echo $?"), "130");
+
+    // Vede solo dove siamo: i file altrove no, se la riga non li nomina.
+    t.run("mkdir -p altro/dentro; ./ciao > altro/segreto; cd altro/dentro");
+    assert_eq!(t.run("../../eco < ../segreto"), "ciao da Linux\nENOSYS ok");
+    assert_eq!(t.run("../../eco /Users/nessuno/x; echo $?"), "1");
+    assert_eq!(t.run("./manca; echo $?; cd ..; ./segreto; echo $?").lines().filter(|l| l.len() < 4).collect::<Vec<_>>(), ["127", "126"]);
+    // Chiudere la finestra ferma il programma e libera la CPU.
+    t.text("../eco\n");
+    assert!(t.term().views[0].sh.wait.is_some());
+    t.0.key(Key::Char('w'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    t.wait(500);
+    assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre dice perché non parte.
+#[test]
+fn programma_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let exe = include_bytes!("../../apps/bin/win-ciao-x86_64.exe");
+    let mut finestre = exe.to_vec();
+    let pe = u32::from_le_bytes(exe[0x3C..0x40].try_into().unwrap()) as usize;
+    finestre[pe + 24 + 68] = 2;
+    for (n, b) in [("ciao.exe", exe.to_vec()), ("finestre.exe", finestre)] {
+        let len = b.len() as u64;
+        d.fs.add(docs, n, Kind::Office(b), len, 0);
+    }
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./ciao.exe; echo $?"), "ciao da Windows\n3");
+    assert_eq!(t.run("./ciao.exe | tr a-z A-Z"), "CIAO DA WINDOWS");
+    let r = t.run("./finestre.exe");
+    assert!(r.contains("con le finestre"), "{r}");
+}
+
+/// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.
+#[test]
+fn exe_in_un_file_solo() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let metti = |d: &mut Desk, n: &str, b: &[u8]| d.fs.add(docs, n, Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let exe = metti(&mut d, "win-dll-1.2.3-x86_64.exe", include_bytes!("../../apps/bin/win-dll-x86_64.exe"));
+    // Nome, versione e icona sono quelli scritti dentro.
+    let ciao = metti(&mut d, "ciao.exe", include_bytes!("../../apps/bin/win-ciao-x86_64.exe"));
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, ciao).unwrap()).unwrap().1;
+    assert_eq!((&a.id[..], &a.name[..], a.version, a.icon.map(|i| i.w)), ("windows.ciao", "Ciao Windows", [2, 5, 1], Some(32)));
+    // Quello che gli manca lo dice col nome.
+    let e = haiku_desk::exe::pacco(&d.fs, exe).unwrap_err();
+    assert!(e.contains("«win-dll-x86_64.dll»"), "{e}");
+    let dll = metti(&mut d, "win-dll-x86_64.dll", include_bytes!("../../apps/bin/win-dll-x86_64.dll"));
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
+    assert_eq!((&a.id[..], &a.name[..], a.version, a.files), ("windows.win-dll", "win-dll", [1, 2, 3], 2));
+    // «Apri» senza installare: gira, e non resta niente.
+    let n = pacchetti::prova(&mut d.fs, exe, a.clone()).unwrap();
+    let id = d.open(AppKind::Pkg(n), None);
+    let mut t = T(d, id, 1000);
+    t.disegna();
+    t.wait(200);
+    let righe = format!("{:?}", t.term().views[0].lines);
+    assert!(righe.contains("4000 4000"), "{righe}");
+    assert!(pacchetti::elenco(&t.0.fs).is_empty());
+    // Installata: il file di partenza e la `.dll` non servono più.
+    let mut i = Installer::new(&t.0.fs, Some(exe));
+    i.run(&mut t.0.fs, 1);
+    let n = pacchetti::elenco(&t.0.fs)[0];
+    assert_eq!((pacchetti::nome(n), t.0.fs.node(pacchetti::file_di(&t.0.fs, n).unwrap()).name.as_str()), ("win-dll", "win-dll.hwin"));
+    [exe, dll].into_iter().for_each(|f| t.0.fs.trash_it(f).unwrap());
+    t.1 = t.0.open(AppKind::Terminal, None);
+    assert_eq!(t.run("which win-dll"), "win-dll: comando dell'app win-dll");
+    let r = t.run("win-dll; echo $?");
+    assert!(r.starts_with("dalla dll") && r.ends_with("4000 4000\n0"), "{r}");
+    assert_eq!(t.run("apt remove win-dll"), "win-dll: nel Cestino");
+}
+
+/// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.
+#[test]
+fn app_installata() {
+    use haiku_pkg::capo::{Capo, Voce};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let eco = include_bytes!("../../apps/bin/linux-eco-x86_64.elf");
+    let file: [(&str, &[u8], u32); 3] = [("usr/bin/eco2", eco, 1), ("usr/bin/prova", b"eco2", 2), ("usr/share/dati", &[7; 100_000], 0)];
+    let mut v: Vec<Voce> = file.iter().map(|f| Voce { path: f.0.into(), at: 0, size: f.1.len() as u64, sha256: [0; 32], flags: f.2 }).collect();
+    let (mut b, _) = Capo::build("id = \"linux.prova\"\nname = \"Prova\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"usr/bin/prova\"\norigin = \"linux\"\ncommands = \"prova,eco2\"\n", &mut v).unwrap();
+    for (v, f) in v.iter().zip(&file) {
+        b.resize(v.at as usize, 0);
+        b.extend(f.1);
+    }
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let mut o = Banco::default();
+    o.riceve(&d.fs, &b).unwrap();
+    let n = o.finisce(&mut d.fs, 1).unwrap();
+    let docs = d.fs.docs;
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("echo ciao | prova | eco2 > uscita.txt; cat uscita.txt; which prova"), "ciao\nprova: comando dell'app Prova");
+    // Scrive in casa sua: lì resta, e la scrivania non la vede.
+    t.run("echo mio | prova /home/user/.nota; echo $?");
+    assert!(String::from_utf8_lossy(&pacchetti::casa("linux.prova").unwrap()).contains("mio\n"));
+    let prima = pacchetti::casa("linux.prova");
+    t.run("echo altro | prova altro.txt");
+    assert_eq!((pacchetti::casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
+    // La sua finestra: il programma dentro, coi tasti; chi non ha preso tutto lo schermo lascia il Terminale aperto.
+    t.1 = t.0.open(AppKind::Pkg(n), None);
+    t.disegna();
+    t.wait(50);
+    t.text("dentro\n");
+    t.wait(50);
+    assert_eq!(t.term().views[0].sh.wait.as_ref().unwrap().run.vt.as_ref().unwrap().row(1).0, "dentro");
+    t.ctrl('d');
+    t.wait(50);
+    assert!(t.term().views[0].sh.wait.is_none());
+    assert_eq!(t.run("which eco2"), "eco2: comando dell'app Prova");
+    // Nel Cestino: il comando non c'è più e la finestra si chiude.
+    assert_eq!(t.run("apt remove prova"), "prova: nel Cestino");
+    t.wait(50);
+    assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
+/// `cargo test --release --test linux -- --ignored`. `NOME` può essere un link, con `HAIKU_GITHUB` un GitHub finto.
+#[test]
+#[ignore = "scarica da archive.ubuntu.com"]
+fn apt_install() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
+    PORTA.store(0, Ordering::Relaxed);
+    let nome = std::env::var("NOME").unwrap_or("htop".into());
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.text(&format!("apt install {nome}\n"));
+    let t0 = Instant::now();
+    let mut detto = String::new();
+    while let Some(o) = &t.term().views[0].sh.officina {
+        assert!(t0.elapsed().as_secs() < 100, "troppo lenta: {detto}");
+        let chiede = o.stato == Stato::Chiede;
+        if o.b.testo != detto {
+            detto = o.b.testo.clone();
+            println!("{:6} ms {}% {detto}", t0.elapsed().as_millis(), o.b.percento);
+        }
+        if chiede {
+            t.text("s");
+        }
+        t.wait(10);
+    }
+    println!("{} ms\n{}", t0.elapsed().as_millis(), t.term().views[0].lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"));
+    let n = pacchetti::comando(&t.0.fs, nome.rsplit('/').next().unwrap()).expect("non è installata").0;
+    t.1 = t.0.open(AppKind::Pkg(n), None);
+    t.disegna();
+    t.wait(1500);
+    let v = &t.term().views[0];
+    let w = v.sh.wait.as_ref().map(|w| (w.run.vt.as_ref().map(|v| (0..v.rows).map(|y| v.row(y).0).collect::<Vec<_>>().join("\n")), w.run.missing()));
+    println!("{:?} {:?}", v.sh.size, v.area);
+    println!("{}\n{:?}", v.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"), w.as_ref().map(|w| &w.1));
+    println!("{}", w.and_then(|w| w.0).unwrap_or_default());
+}
+
+/// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
+/// le pagine (PPM). `NOME` può essere un file `.deb` di questo computer.
+#[test]
+#[ignore = "scarica da archive.ubuntu.com"]
+fn finestra_installa() {
+    use haiku_desk::apps::installer::{Installer, Step};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
+    PORTA.store(0, Ordering::Relaxed);
+    let nome = std::env::var("NOME").unwrap_or("htop".into());
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let deb = nome.ends_with(".deb").then(|| {
+        let dl = d.fs.downloads;
+        d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
+    });
+    let id = d.open(AppKind::Installer, deb);
+    let mut t = T(d, id, 1000);
+    let n = std::cell::Cell::new(0);
+    let foto = |t: &mut T| {
+        let mut px = vec![0u32; 1280 * 800];
+        t.0.frame(&mut px, 1280);
+        n.set(n.get() + 1);
+        if let Ok(c) = std::env::var("FOTO") {
+            let mut b = b"P6 1280 800 255\n".to_vec();
+            px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
+            std::fs::write(format!("{c}/installa-{}.ppm", n.get()), b).unwrap();
+        }
+    };
+    t.wait(400);
+    let passo = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) }.step;
+    if deb.is_none() {
+        assert_eq!(passo(&mut t), Step::Cerca);
+        foto(&mut t);
+        t.text(&format!("{nome}\n"));
+    }
+    let t0 = Instant::now();
+    for fine in [Step::Scheda, Step::Fatto] {
+        while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
+            assert!(t0.elapsed().as_secs() < 60);
+            t.wait(20);
+            if fine == Step::Fatto && n.get() == 2 {
+                foto(&mut t);
+            }
+        }
+        t.wait(1000);
+        foto(&mut t);
+        assert_eq!(passo(&mut t), fine);
+        t.0.key(Key::Enter, Mods::NONE);
+        t.wait(20);
+    }
+    // Dopo Fatto, Invio apre: la finestra è quella dell'app.
+    t.wait(1000);
+    foto(&mut t);
+    assert!(t.0.app_of(t.1).is_none());
+}

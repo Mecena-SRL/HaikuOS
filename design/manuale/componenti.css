@@ -17,9 +17,10 @@
 /* Fuoco: anello color luce di 2 punti staccato di 2 */
 .hk :focus-visible, .hk .fuoco { outline: 2px solid var(--fuoco); outline-offset: 2px; }
 
+/* Il filo dei controlli è uno, leggero (`linea`), come quello dei fogli; netto solo col Contrasto alto (Ivan, 21/12/2026). */
 /* Pulsanti */
 .pulsante { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--alto); padding: 0 var(--pad);
-  border-radius: var(--r); border: 1px solid var(--linea-forte); background: var(--carta-viva); color: var(--inchiostro);
+  border-radius: var(--r); border: 1px solid var(--linea); background: var(--carta-viva); color: var(--inchiostro);
   font: inherit; font-size: var(--fs); font-weight: 400; white-space: nowrap; cursor: pointer; }
 .pulsante:hover, .pulsante.passa { background: color-mix(in srgb, var(--carta-viva), var(--inchiostro) 7%); }
 .pulsante.preme { background: color-mix(in srgb, var(--carta-viva), var(--inchiostro) 14%); }
@@ -44,13 +45,13 @@
 
 /* Segmenti: poche viste di una cosa sola (Icone, Elenco, Colonne) */
 /* Fuori una capsula, dentro capsule concentriche (Ivan, 21/12/2026: ciò che sta su una riga è una capsula). */
-.segmenti { display: inline-flex; padding: 2px; border: 1px solid var(--linea-forte); border-radius: var(--r); background: var(--carta-viva); }
+.segmenti { display: inline-flex; padding: 2px; border: 1px solid var(--linea); border-radius: var(--r); background: var(--carta-viva); }
 .segmenti > span { height: calc(var(--alto) - 6px); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--r); color: var(--inchiostro-2); }
 .segmenti > .si { background: var(--accento); color: var(--su-accento); }
 
 /* Campi */
 .campo { display: flex; align-items: center; gap: 6px; height: var(--alto); padding: 0 12px; border-radius: var(--r);
-  border: 1px solid var(--linea-forte); background: var(--carta-viva); color: var(--inchiostro); min-width: 0;
+  border: 1px solid var(--linea); background: var(--carta-viva); color: var(--inchiostro); min-width: 0;
   white-space: nowrap; overflow: hidden; }
 .campo .vuoto { color: var(--inchiostro-3); overflow: hidden; text-overflow: ellipsis; }
 .campo.attivo { border: 2px solid var(--accento); padding: 0 11px; }
@@ -67,7 +68,7 @@
 .aiuto-campo.errato { color: var(--sigillo-testo); }
 
 /* Scelte */
-.casella, .scelta { width: 16px; height: 16px; flex: none; border: 1px solid var(--linea-forte); background: var(--carta-viva);
+.casella, .scelta { width: 16px; height: 16px; flex: none; border: 1px solid var(--linea); background: var(--carta-viva);
   border-radius: var(--angolo-3); display: inline-grid; place-items: center; color: var(--su-accento); }
 .scelta { border-radius: 50%; }
 .casella.si { background: var(--accento); border-color: var(--accento); }
@@ -75,7 +76,7 @@
 .casella.mezza { background: var(--accento); border-color: var(--accento); }
 .casella.mezza::after { content: ''; width: 8px; height: 2px; background: currentColor; }
 .scelta.si { border: 5px solid var(--accento); }
-.interruttore { width: 34px; height: 20px; border-radius: 10px; border: 1px solid var(--linea-forte); background: var(--carta-viva);
+.interruttore { width: 34px; height: 20px; border-radius: 10px; border: 1px solid var(--linea); background: var(--carta-viva);
   position: relative; flex: none; display: inline-block; }
 .interruttore::after { content: ''; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--inchiostro-3); }
 .interruttore.si { background: var(--accento); border-color: var(--accento); }
@@ -85,7 +86,7 @@
 .tocco .interruttore.si::after { left: 23px; }
 .tocco .casella, .tocco .scelta { width: 22px; height: 22px; }
 .cursore { position: relative; height: 16px; flex: 1; min-width: 80px; }
-.cursore::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; border-radius: 2px; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea-forte); }
+.cursore::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; border-radius: 2px; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
 .cursore .pieno { position: absolute; left: 0; top: 6px; height: 4px; border-radius: 2px; background: var(--accento); }
 .cursore .pomo { position: absolute; top: 0; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--accento); box-shadow: 0 0 0 3px var(--carta); }
 .scelta-riga { display: flex; align-items: center; gap: 8px; min-height: var(--riga); }
@@ -110,12 +111,12 @@
 .filetto { height: 1px; background: var(--linea); margin: 4px 0; border: 0; }
 
 /* Menu (tasto destro e ☰): lista di parole, fila di segni in cima solo per un oggetto */
-.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
+.menu { background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
   padding: 6px; min-width: 220px; display: inline-flex; flex-direction: column; }
 .menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
 .menu .voce.passa { background: var(--accento); color: var(--su-accento); }
-.menu .voce.passa .tasto-menu, .menu .voce.passa::after { color: inherit; opacity: .8; }
+.menu .voce.passa .tasto-menu, .menu .voce.sotto.passa::after { color: inherit; opacity: .8; }
 .menu .voce.prima { font-weight: 600; }
 .menu .voce.spenta { color: var(--inchiostro-spento); }
 .menu .voce.sotto::after { content: '›'; margin-left: auto; color: var(--inchiostro-3); }
@@ -128,13 +129,14 @@
 
 /* Tasti disegnati */
 .tasto { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; font-size: 11px;
-  line-height: 1; border: 1px solid var(--linea-forte); border-bottom-width: 2px; border-radius: var(--angolo-3); background: var(--carta-viva); color: var(--inchiostro-2); }
+  line-height: 1; border: 1px solid var(--linea); border-bottom-width: 2px; border-radius: var(--angolo-3); background: var(--carta-viva); color: var(--inchiostro-2); }
 .tasto.pad { border-radius: 50%; width: 22px; height: 22px; min-width: 22px; padding: 0; font-weight: 600; color: var(--inchiostro); border-width: 1.5px; }
 .tasto.pad.lungo { border-radius: 11px; width: auto; padding: 0 8px; font-weight: 400; }
 
 /* Il foglio (finestra) */
-.foglio { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
-.foglio.davanti { box-shadow: var(--alone-foglio), var(--bagliore); }
+.foglio { box-shadow: var(--alone-menu); background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
+/* Davanti niente cornici di luce (Ivan 21/12/2026): solo l'alone più profondo, i cerchi colorati e il nome d'inchiostro */
+.foglio.davanti { box-shadow: var(--alone-foglio); }
 .intestazione { height: var(--misura-intestazione); display: flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; position: relative;
   border-bottom: 1px solid var(--linea); background: var(--carta); }
 .tocco .intestazione { height: 52px; }
@@ -184,6 +186,17 @@
 .intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
+/* Il punto tra documento e app dice lo stato (Ivan, 21-22/12/2026): 4 da quieto, 6 gli altri; a metà fra i due nomi, sul mezzo delle minuscole */
+.nome .stato { display: inline-block; width: 4px; height: 4px; margin: 0 8px; border-radius: 50%; vertical-align: middle; background: var(--inchiostro-3); }
+.nome .stato ~ small::before { content: none; }
+.nome .stato.salvato { background: var(--bene); }
+.nome .stato.da-salvare, .nome .stato.altrove, .nome .stato.errore { width: 6px; height: 6px; margin: 0 7px; background: none; }
+.nome .stato.da-salvare { box-shadow: inset 0 0 0 1.4px var(--avviso); }
+.nome .stato.altrove { box-shadow: inset 0 0 0 1.4px var(--accento); background: linear-gradient(90deg, var(--accento) 50%, transparent 50%); }
+.nome .stato.errore { background: var(--sigillo); }
+/* Dietro si fanno grigi anche il nome e gli strumenti, come i tre cerchi, e la scelta è un velo di luce */
+.comandi.dietro ~ .nome, .comandi.dietro ~ .pulsante, .comandi.dietro ~ .strumenti .pulsante:not(.spento), .comandi.dietro ~ .segmenti > span { color: var(--inchiostro-3); }
+.comandi.dietro ~ .segmenti > .si { background: var(--accento-velo); color: var(--accento-testo); }
 .intestazione .linguette { margin-left: auto; }
 .intestazione .linguette .titolo { font-size: 13px; font-weight: 400; }
 .intestazione .linguette .attiva .titolo { font-weight: 600; }
@@ -200,22 +213,22 @@
 .laterale { background: var(--carta-incavo); border-right: 1px solid var(--linea); padding: 6px; display: flex; flex-direction: column; }
 
 /* Domanda (dialogo) */
-.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
+.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
 .domanda h3 { font-family: var(--font-titoli); font-weight: 600; font-size: 19px; line-height: 26px; margin: 0 0 8px; }
 .domanda p { margin: 0 0 18px; color: var(--inchiostro-2); }
 .domanda .verbi { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* Avvisi */
-.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
+.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
 .biglietto .chi { font-weight: 600; display: flex; justify-content: space-between; }
 .biglietto .chi span { font-weight: 400; color: var(--inchiostro-3); font-size: var(--fs-nota); }
 .biglietto .cosa { grid-column: 2; color: var(--inchiostro-2); }
 .biglietto .verbi { grid-column: 2; display: flex; gap: 6px; margin-top: 6px; }
 .biglietto.allarme { border: 2px solid var(--sigillo); }
 .biglietto.allarme .chi { color: var(--sigillo-testo); }
-.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 6px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
-.annulla-toast b { font-weight: 600; padding: 6px 12px; border-radius: var(--angolo-pillola); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
-.cartellino { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--linea-forte); border-top: 0;
+.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 4px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
+.annulla-toast b { font-weight: 600; padding: 0 14px; line-height: 28px; border-radius: var(--angolo-pillola); background: color-mix(in srgb, var(--carta) 20%, transparent); }
+.cartellino { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--linea); border-top: 0;
   border-radius: 0 0 var(--r) var(--r); background: var(--carta); font-size: var(--fs-nota); }
 .distintivo { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600;
   background: var(--accento); color: var(--su-accento); line-height: 1; }
@@ -287,7 +300,9 @@
 .isola-b .v.n { width: auto; max-width: 176px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 4px; }
 .isola-b .v.n > span { overflow: hidden; text-overflow: ellipsis; }
 .isola-b .v.passa { background: var(--velo); }
-.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 600; }
+/* Davanti (Ivan 21/12/2026: «più discreto ed elegante»): un velo di luce e il nome forte, senza cambiare colore; lo stesso velo,
+   tondo, dietro l'icona dell'Indice aperto. Cambiando foglio il velo scorre in 200 ms. */
+.isola-b .v.davanti { background: var(--accento-velo); font-weight: 600; } [data-theme=contrasto] .isola-b .v.davanti { box-shadow: inset 0 0 0 1px var(--accento); }
 .isola-b .v.ridotto { color: var(--inchiostro-3); }
 .isola-b .v.ridotto > i[data-tt] { opacity: .45; }
 .isola-b .v[data-n] { color: var(--inchiostro-3); }
@@ -300,9 +315,9 @@
 .isole-basso .tavoli i { width: 6px; height: 6px; border-radius: 3px; background: var(--inchiostro); opacity: .55; }
 .isole-basso .tavoli i.qui { width: 18px; opacity: 1; }
 .isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 11px; font-weight: 400; color: var(--inchiostro); }
-/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il foglio davanti in una pillola di carta */
+/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il velo del colore delle voci (di quello opposto se il nome non si leggesse) */
 .isole-basso.trasparente .isola-b { background: none; box-shadow: none; color: #FFFCF7; }
-.isole-basso.trasparente .isola-b .v.davanti { background: #FFFCF7; color: #0D1B2E; }
+.isole-basso.trasparente .isola-b .v.davanti { background: rgba(255, 252, 247, .2); }
 .isole-basso.trasparente .isola-b .v[data-n], .isole-basso.trasparente .isola-b .v.ridotto { color: rgba(255, 252, 247, .6); }
 .isole-basso.trasparente .isola-b .v[data-n].su { color: #FFFCF7; }
 .isole-basso.trasparente .tavoli i { background: #FFFCF7; }
@@ -368,7 +383,7 @@
 .orizzonte .tab svg.s { width: 16px; height: 16px; }
 .orizzonte .fine { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .tessera-img { display: block; flex: none; }
-.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
+.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
 .indice .testa { padding: 12px 12px 0; }
 /* Le categorie sono i segmenti del sistema (Ivan 21/12/2026); la riga scelta è la capsula di luce dei menu. */
 .indice > .segmenti { display: flex; margin: 8px 12px 0; }

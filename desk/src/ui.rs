@@ -10,20 +10,64 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 
+/// Quanto pesa un pulsante (bibbia, «Azioni»): il principale al più uno per foglio; il grave per ciò
+/// che non si annulla; il quieto senza filo; lo spento non si può premere adesso.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Peso {
+    Normale,
+    Principale,
+    Grave,
+    Quieto,
+    Spento,
+    /// I tasti di un tastierino: le cifre, più grandi, e le operazioni, incavate.
+    Cifra,
+    Incavato,
+}
+
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
-    if primary {
-        p.rrect(r, r.h / 2, th.accent);
-        p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Bold);
-    } else {
-        p.rrect(r, r.h / 2, th.control);
-        p.stroke(r, r.h / 2, 1, th.sep);
-        p.text_center(r, th.fs, label, th.text, Weight::Regular);
+    tasto(p, r, label, if primary { Peso::Principale } else { Peso::Normale }, false, th);
+}
+
+/// Passaggio e pressione li sa il sistema (`Painter::tocco`): l'app dice solo che c'è un pulsante.
+/// `fuoco`: scelto coi tasti, l'anello di luce staccato di 2.
+pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th: &Theme) {
+    let t = if peso == Peso::Spento { 0 } else { p.tocco(r) as usize };
+    let k = r.h / 2;
+    let (fondo, filo, ink) = match peso {
+        Peso::Normale | Peso::Cifra => (mix(th.control, th.text, [0, 18, 36][t]), th.sep, th.text),
+        Peso::Incavato => (mix(incavo(th), th.text, [0, 18, 36][t]), 0, th.text),
+        Peso::Principale => ([th.accent, mix(th.accent, th.window, 36), mix(th.accent, rgb(0), 46)][t], 0, th.on(th.accent)),
+        Peso::Grave => (mix(th.control, th.red, [0, 18, 36][t]), th.red, th.red),
+        Peso::Quieto => ([0, th.hover, th.sel_soft][t], 0, th.text),
+        Peso::Spento => (0, th.sep, th.spento),
+    };
+    p.rrect(r, k, fondo);
+    p.stroke(r, k, 1, filo);
+    if fuoco {
+        p.stroke(r.inset(-4), k + 4, 2, th.accent);
     }
+    p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
+}
+
+/// Il velo sul foglio mentre c'è una domanda.
+pub fn velo(th: &Theme) -> Color {
+    rgba(0, if th.dark { 120 } else { 70 })
+}
+
+/// La tendina: un campo col segno ⌄ (bibbia, tavola 14).
+pub fn tendina(p: &mut Painter, ic: &mut Icons, r: Rect, valore: &str, fuoco: bool, th: &Theme) {
+    let t = p.tocco(r) as usize;
+    p.rrect(r, r.h / 2, mix(th.control, th.text, [0, 18, 36][t]));
+    p.stroke(r, r.h / 2, if fuoco { 2 } else { 1 }, if fuoco { th.accent } else { th.sep });
+    let pad = (r.h / 3).max(6);
+    p.fit_raw(r.x + pad, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, valore, th.text, r.w - pad - 32, Face::Ui, Weight::Regular);
+    draw_sym(p, ic, Sym::ChevronDown, Rect::new(r.r() - 26, r.cy() - 8, 16, 16), th.text2);
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
-    if active {
-        p.rrect(r, r.h / 2, th.sel_soft);
+    let t = p.tocco(r);
+    if active || t > 0 {
+        p.rrect(r, r.h / 2, if active || t > 1 { th.sel_soft } else { th.hover });
     }
     let k = r.h * 55 / 100;
     draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
@@ -36,17 +80,100 @@ pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: u
     p.stroke(r, r.h / 2, 1, th.sep);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
-        if i == sel {
-            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.accent);
-        }
-        let k = r.h * 50 / 100;
-        draw_sym(p, ic, *s, sr.centered(k, k), if i == sel { th.on(th.accent) } else { th.text });
+        let (k, q, t) = (r.h * 50 / 100, sr.inset(2), p.tocco(sr));
+        let c = segmento(p, q, i == sel, t > 0, th);
+        draw_sym(p, ic, *s, sr.centered(k, k), c);
     }
+}
+
+/// Fondo di un segmento: capsula di luce se scelto (un velo nel foglio dietro), velo al passaggio.
+/// Ritorna l'inchiostro.
+fn segmento(p: &mut Painter, q: Rect, si: bool, caldo: bool, th: &Theme) -> Color {
+    let (fondo, ink) = match (si, p.dietro) {
+        (true, false) => (th.accent, th.on(th.accent)),
+        (true, true) => (fade(th.accent, 28), th.accent),
+        _ if caldo => (th.hover, th.text),
+        _ => return th.text,
+    };
+    p.rrect(q, q.h / 2, fondo);
+    ink
 }
 
 pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
     let w = r.w / n.max(1) as i32;
     Rect::new(r.x + w * i as i32, r.y, w, r.h)
+}
+
+/// Il selettore a parole: capsula di carta col filo, la scelta è una capsula di luce. Ogni parola ha il
+/// posto che le serve e il resto si divide in parti uguali. Torna le zone.
+pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, i32), th: &Theme) -> alloc::vec::Vec<Rect> {
+    let n = parole.len().max(1) as i32;
+    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w(th.fs, t)).collect();
+    let aria = r.w - l.iter().sum::<i32>();
+    let (mut x, mut v) = (r.x, alloc::vec::Vec::with_capacity(l.len()));
+    for (i, w) in l.into_iter().enumerate() {
+        let b = if i as i32 == n - 1 { r.r() } else { x + w + aria / n };
+        v.push(Rect::new(x, r.y, b - x, r.h));
+        x = b;
+    }
+    segmenti_in(p, &v, parole, sel, th.fs, m, th);
+    v
+}
+
+/// Il selettore a parole su zone già decise, una accanto all'altra.
+pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, fs: i32, m: (i32, i32), th: &Theme) {
+    let Some(r) = zone.iter().copied().reduce(|a, b| a.union(&b)) else { return };
+    p.rrect(r, r.h / 2, th.control);
+    p.stroke(r, r.h / 2, 1, th.sep);
+    for (i, (z, t)) in zone.iter().zip(parole).enumerate() {
+        let q = z.inset(2);
+        let caldo = p.tocco(*z) > 0 || q.contains(m.0, m.1);
+        let c = segmento(p, q, i == sel, caldo, th);
+        p.text_center(q, fs, t, c, Weight::Regular);
+    }
+}
+
+/// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
+pub fn incavo(th: &Theme) -> Color {
+    mix(th.toolbar, th.text, 9)
+}
+
+/// Un risultato di Cerca: `t` con le lettere trovate (`q`, già minuscole) in grassetto, al più largo `w`.
+pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Color, w: i32) {
+    let t = crate::lang::tr(t);
+    let v: alloc::vec::Vec<(usize, char)> = t.char_indices().collect();
+    let n = q.chars().count();
+    let i = (0..(v.len() + 1).saturating_sub(n)).find(|&i| n > 0 && v[i..i + n].iter().zip(q.chars()).all(|(a, b)| a.1.to_lowercase().next() == Some(b)));
+    let Some(i) = i else {
+        p.text_fit(x, y, fs, t, c, w, Weight::Regular);
+        return;
+    };
+    let (a, b) = (v[i].0, v.get(i + n).map_or(t.len(), |e| e.0));
+    let mut da = x;
+    for (pezzo, peso) in [(&t[..a], Weight::Regular), (&t[a..b], Weight::Bold), (&t[b..], Weight::Regular)] {
+        if !pezzo.is_empty() && da < x + w {
+            da += p.fit_ex(da, y, fs, pezzo, c, x + w - da, crate::text::Face::Ui, peso);
+        }
+    }
+}
+
+/// Righe di testo a capo, ognuna non più larga di `w`.
+pub fn a_capo(p: &mut Painter, size: i32, s: &str, w: i32) -> alloc::vec::Vec<String> {
+    let mut out = alloc::vec::Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let t = if cur.is_empty() { String::from(word) } else { alloc::format!("{cur} {word}") };
+        if !cur.is_empty() && p.text_w(size, &t) > w {
+            out.push(core::mem::take(&mut cur));
+            cur = String::from(word);
+        } else {
+            cur = t;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// Casella di Cerca, una sola in tutto il sistema (titolo, Indice, filtri delle app): capsula incavata,
@@ -55,9 +182,10 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
 #[allow(clippy::too_many_arguments)]
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, focus: bool, hint: &str, stato: &str, mouse: (i32, i32), th: &Theme) -> Option<Rect> {
     let (k, c) = ((r.h - 6) * 6 / 10, r.h / 2);
-    p.rrect(r, c, mix(th.toolbar, th.text, 9));
+    // Scrivendo diventa come ogni campo: carta viva col filo di luce.
+    p.rrect(r, c, if focus { th.field } else { incavo(th) });
     if focus {
-        p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
+        p.stroke(r, c, 2, th.accent);
     }
     draw_sym(p, ic, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
     // Un tondo di 20 concentrico alla fine della capsula.
@@ -93,8 +221,13 @@ pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
     p.circle(kx + 6, r.y + 10, 6, if on { th.on(th.accent) } else { th.text3 });
 }
 
-/// Slider: `v` 0..=1000.
+/// Il cursore del sistema: `v` 0..=1000.
 pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
+    slider_foc(p, r, v, false, th);
+}
+
+/// Il cursore, con l'anello del fuoco attorno al pomo se è scelto coi tasti.
+pub fn slider_foc(p: &mut Painter, r: Rect, v: i32, fuoco: bool, th: &Theme) {
     let cy = r.cy();
     let tr = Rect::new(r.x, cy - 2, r.w, 4);
     // Piatto: traccia incavata col filo, parte piena di luce, pomo di luce con l'anello di carta.
@@ -102,8 +235,44 @@ pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.stroke(tr, 2, 1, th.sep);
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
+    if fuoco {
+        p.circle(x, cy, 13, th.accent);
+    }
     p.circle(x, cy, 11, th.window);
     p.circle(x, cy, 8, th.accent);
+}
+
+/// Un cursore coi suoi pezzi: il segno a sinistra, largo `segno` (0 = senza), la traccia, e 44 punti
+/// a destra per il valore in numeri. Torna segno e traccia.
+pub fn slider_zone(r: Rect, segno: i32) -> (Rect, Rect) {
+    let x = r.x + segno + 8;
+    (Rect::new(r.x, r.cy() - 14, segno, 28), Rect::new(x, r.y, r.r() - 48 - x, r.h))
+}
+
+/// Il cursore con le sue parole (bibbia, «Controlli»): il segno (un clic: muto, o la luce al minimo),
+/// la traccia e il valore `n` in numeri a destra. Torna la traccia.
+#[allow(clippy::too_many_arguments)]
+pub fn slider_num(p: &mut Painter, ic: &mut Icons, r: Rect, v: i32, segno: Option<(Sym, bool)>, n: &str, fuoco: bool, th: &Theme) -> Rect {
+    let (s, t) = slider_zone(r, if segno.is_some() { 28 } else { 0 });
+    if let Some((sy, caldo)) = segno {
+        if caldo {
+            p.circle(s.cx(), s.cy(), 14, th.hover);
+        }
+        draw_sym(p, ic, sy, s.centered(18, 18), th.text);
+    }
+    slider_foc(p, t, v, fuoco, th);
+    let w = p.text_w(th.fs_small, n);
+    p.text(r.r() - w, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, n, th.text2);
+    t
+}
+
+/// Il segno del volume: muto, basso, alto.
+pub fn segno_volume(v: i32) -> Sym {
+    match v {
+        ..=0 => Sym::Mute,
+        1..=499 => Sym::VolumeLow,
+        _ => Sym::Volume,
+    }
 }
 
 pub fn slider_value(r: Rect, x: i32) -> i32 {
@@ -142,10 +311,25 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
         p.rrect(r, k, th.accent);
         return th.on(th.accent);
     }
-    if hot {
-        p.rrect(r, k, fade(th.accent, 28));
+    if hot || p.tocco(r) > 0 {
+        p.rrect(r, k, th.hover);
     }
     th.text
+}
+
+/// Scelta e passaggio dentro il contenuto (file, messaggi, persone): velo e filo di luce, grigia se
+/// il foglio non ha il fuoco. La capsula piena (`riga`) è solo della barra laterale e dei menu.
+pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot: bool) {
+    let rad = crate::stile::CURVA_RIQUADRO;
+    if sel {
+        p.rrect(r, rad, if active { fade(th.accent, 56) } else { th.sel_soft });
+        if active {
+            p.stroke(r, rad, 1, fade(th.accent, 150));
+        }
+    } else if hot {
+        p.rrect(r, rad, fade(th.accent, 20));
+        p.stroke(r, rad, 1, fade(th.accent, 80));
+    }
 }
 
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
@@ -215,6 +399,17 @@ pub struct Vista {
     bordi: alloc::vec::Vec<i32>,
 }
 
+/// I passi da annullare di un campo: testo e cursore com'erano. Le lettere di una parola fanno un passo.
+#[derive(Default, Debug)]
+pub struct Storia {
+    prima: alloc::vec::Vec<(String, usize)>,
+    dopo: alloc::vec::Vec<(String, usize)>,
+    /// L'ultima modifica: 1 lettere, 2 cancellature; la prossima uguale si unisce.
+    fila: u8,
+    /// Il sistema sta riscrivendo un passo annullato.
+    ferma: bool,
+}
+
 /// Ctrl+Maiusc: con Backspace cancella tutto il campo, dovunque sia il cursore; lo manda la × di Cerca.
 pub const TUTTO: Mods = Mods { ctrl: true, shift: true, ..Mods::NONE };
 
@@ -226,7 +421,10 @@ pub struct TextField {
     pub cur: usize,
     /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
     pub anc: Option<usize>,
+    /// Lettere a passo fisso: una password che si legge (l, I, 1).
+    pub fisso: bool,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
+    storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
 
 impl TextField {
@@ -234,9 +432,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        self.text = s.into();
-        self.cur = s.chars().count();
-        self.anc = None;
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -310,8 +506,50 @@ impl TextField {
         let i = i.min(v.len() - 1);
         (Some(v[..i].iter().rposition(|&c| c != w).map_or(0, |k| k + 1)), v[i..].iter().position(|&c| c != w).map_or(v.len(), |k| i + k))
     }
+    /// Annulla (o ripete): il testo e il cursore del passo, che lascia il posto a quello di adesso.
+    pub fn passo(&self, ripeti: bool) -> Option<(String, usize)> {
+        let s = &mut *self.storia.borrow_mut();
+        let (da, a) = if ripeti { (&mut s.dopo, &mut s.prima) } else { (&mut s.prima, &mut s.dopo) };
+        let p = da.pop()?;
+        a.push((self.text.clone(), self.cur));
+        s.fila = 0;
+        Some(p)
+    }
+    /// Mentre il sistema riscrive un passo annullato (`Desk::campo_annulla`) non se ne segnano altri.
+    pub fn ferma(&self, si: bool) {
+        self.storia.borrow_mut().ferma = si;
+    }
     /// Ritorna true se il tasto ha modificato il testo o il cursore.
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
+        if m.cmd() && matches!(k, Key::Char('z' | 'Z' | 'y')) {
+            let Some((t, c)) = self.passo(m.shift || k == Key::Char('y')) else { return false };
+            (self.text, self.cur, self.anc) = (t, c, None);
+            return true;
+        }
+        let (prima, scelta) = ((self.text.clone(), self.cur), self.scelta().is_some());
+        let r = self.tasto(k, m);
+        let s = &mut *self.storia.borrow_mut();
+        // Una password non lascia copie in giro.
+        if self.text == prima.0 || s.ferma || self.vista.borrow().segreto {
+            s.fila = 0;
+            return r;
+        }
+        let fila = match k {
+            Key::Char(c) if c != ' ' => 1,
+            Key::Backspace | Key::Delete if !m.cmd() && !m.alt => 2,
+            _ => 0,
+        };
+        if fila == 0 || fila != s.fila || scelta {
+            if s.prima.len() >= 100 {
+                s.prima.remove(0);
+            }
+            s.prima.push(prima);
+        }
+        s.dopo.clear();
+        s.fila = fila;
+        r
+    }
+    fn tasto(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();
         self.anc = self.anc.filter(|&a| a != self.cur);
         // Spostamenti: con Maiusc allargano la scelta, senza la chiudono.
@@ -328,7 +566,10 @@ impl TextField {
                 self.cur += 1;
             }
             // Ctrl+Maiusc+Backspace: tutto (è anche quel che fa la × di Cerca).
-            Key::Backspace if m.ctrl && m.shift => self.set(""),
+            Key::Backspace if m.ctrl && m.shift => {
+                self.tutto();
+                self.taglia();
+            }
             Key::Backspace | Key::Delete if self.taglia() => {}
             // Alt+Backspace (Mac) o Ctrl+Backspace (PC): la parola prima; Super: tutto fino all'inizio.
             Key::Backspace if self.cur > 0 && (m.alt || m.ctrl) && !m.sup => {
@@ -372,9 +613,11 @@ impl TextField {
     }
     /// Il campo dei moduli: capsula di carta col filo (di luce col fuoco), segnaposto, puntini se segreto.
     pub fn campo(&self, p: &mut Painter, r: Rect, hint: &str, segreto: bool, focus: bool, th: &Theme) {
+        p.scrivibile(r);
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
-        let pad = (r.h / 3).max(6);
+        // Il testo comincia dove la curva è finita anche all'occhio.
+        let pad = (r.h * 2 / 5).max(8);
         self.scrivi(p, r, (r.x + pad, r.w - 2 * pad), hint, segreto, focus, th);
     }
     /// Il testo dentro `r`, largo `w` da `x`: scorre perché il cursore resti in vista; sotto, la scelta.
@@ -383,11 +626,13 @@ impl TextField {
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let punti;
         let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
-        let bordi = p.stops(th.fs, t, Face::Ui, Weight::Regular);
+        let face = if self.fisso { Face::Mono } else { Face::Ui };
+        let bordi = p.stops(th.fs, t, face, Weight::Regular);
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
         if t.is_empty() {
-            p.text_fit(x, ty, th.fs, hint, th.text3, w, Weight::Regular);
+            // Col fuoco il segnaposto lascia posto al cursore.
+            p.text_fit(x + 2 * focus as i32, ty, th.fs, hint, th.text3, w, Weight::Regular);
         }
         let old = p.clip_to(Rect::new(x - 1, r.y, w + 3, r.h));
         let sh = (th.fs * 8 / 5).min(r.h - 6);
@@ -395,7 +640,7 @@ impl TextField {
         if let Some((a, b)) = self.scelta() {
             p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text_raw(x0, ty, th.fs, t, th.text, Face::Ui, Weight::Regular);
+        p.text_raw(x0, ty, th.fs, t, th.text, face, Weight::Regular);
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
@@ -469,6 +714,34 @@ mod campo_tests {
         t.set("uno due");
         t.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
         assert_eq!(t.scelto().as_deref(), Some("due"));
+    }
+
+    #[test]
+    fn il_campo_annulla_a_parole() {
+        let (ctrl, su) = (Mods { ctrl: true, ..Mods::NONE }, Mods { ctrl: true, shift: true, ..Mods::NONE });
+        let mut t = TextField::new("casa");
+        let mut passi = |t: &mut TextField, k: Key, m: Mods| {
+            t.key(k, m);
+            t.text.clone()
+        };
+        for c in " bella mia".chars() {
+            t.key(Key::Char(c), Mods::NONE);
+        }
+        t.key(Key::Backspace, TUTTO);
+        assert_eq!(t.text, "");
+        let v: alloc::vec::Vec<String> = (0..5).map(|_| passi(&mut t, Key::Char('z'), ctrl)).collect();
+        assert_eq!(v, ["casa bella mia", "casa bella ", "casa bella", "casa ", "casa"]);
+        assert_eq!((passi(&mut t, Key::Char('Z'), su), t.cur), ("casa ".into(), 5));
+        assert_eq!(passi(&mut t, Key::Char('y'), ctrl), "casa bella");
+        // Scrivere dopo aver annullato: quel che c'era dopo non torna.
+        t.key(Key::Char('!'), Mods::NONE);
+        assert!(!t.key(Key::Char('y'), ctrl) && t.text == "casa bella!");
+        // Un testo messo dall'app ricomincia da capo; le password non si segnano.
+        t.set("nuovo");
+        assert!(!t.key(Key::Char('z'), ctrl));
+        t.vista.borrow_mut().segreto = true;
+        t.key(Key::Char('x'), Mods::NONE);
+        assert!(!t.key(Key::Char('z'), ctrl) && t.text == "nuovox");
     }
 }
 

@@ -1,0 +1,11 @@
+[package]
+name = "haiku-gpudrv"
+version = "0.1.0"
+edition = "2021"
+description = "Driver sans-io delle GPU e catalogo di ogni famiglia dai sorgenti di Linux e Mesa (docs/gpu-famiglie.md)"
+
+[dependencies]
+haiku-gpu = { path = "../hgpu" }
+haiku-virtio = { path = "../virtio" }
+
+[workspace]

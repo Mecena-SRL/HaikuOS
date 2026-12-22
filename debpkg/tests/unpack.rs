@@ -42,6 +42,7 @@ fn collect(deb: &[u8]) -> Result<Vec<String>, Error> {
         out.push(match e {
             Entry::Dir(p) => format!("d {}", String::from_utf8_lossy(p)),
             Entry::File(p, d) => format!("f {} {}", String::from_utf8_lossy(p), String::from_utf8_lossy(d)),
+            Entry::Hard(p, t) => format!("h {} {}", String::from_utf8_lossy(p), String::from_utf8_lossy(t)),
             Entry::Link(p, t) => format!("l {} {}", String::from_utf8_lossy(p), String::from_utf8_lossy(t)),
         })
     })?;

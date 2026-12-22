@@ -2,8 +2,8 @@
 //!
 //! - **Zona**: PML4[2], indirizzi da 1 TB. Chi chiede memoria riceve un intervallo di pagine
 //!   assenti; la prima volta che le tocca, la CPU dà un errore di pagina e qui si dà il frame.
-//! - **RAM**: tutta quella che il resto del kernel non usa, cioè sopra l'heap grande (288 MB),
-//!   anche oltre 4 GB, vista da PML4[3]. Con poca RAM, qualche MB dell'allocatore di pagine.
+//! - **RAM**: tutta quella che il resto del kernel non usa, cioè sopra l'heap grande e la riserva dei
+//!   programmi Linux (`mem::high_start`), anche oltre 4 GB, vista da PML4[3]. Con poca RAM, qualche MB dell'allocatore di pagine.
 //! - **RAM compressa, VRAM libera, disco di scambio**: dove vanno le pagine che non si usano. VRAM
 //!   solo se la scheda la dichiara (VBE Bochs/QEMU/VirtualBox): su una GPU vera non si sa cosa sia
 //!   libero senza il suo driver. Disco solo se marcato apposta (`blk-area.py --scambio`): mai i
@@ -185,6 +185,27 @@ fn with<R>(f: impl FnOnce(&mut Mem) -> R) -> Option<R> {
 
 /// Core che devono ancora svuotare il TLB (un bit a testa).
 static PENDING: AtomicU32 = AtomicU32::new(0);
+/// Avvisi mandati dall'avvio.
+static SHOTS: AtomicU32 = AtomicU32::new(0);
+
+/// Il core 0 è (o sta per essere) in un programma Linux: tabelle e IDT non sono quelle del kernel.
+static AWAY: AtomicBool = AtomicBool::new(false);
+
+/// Prima di entrare in un programma Linux (`linux.rs`), sul core 0 a interrupt spenti e ancora con la
+/// IDT del kernel. Da qui a `back` niente NMI: quel core non tocca la zona, e tornando svuota il TLB.
+pub fn away() {
+    AWAY.store(true, Ordering::SeqCst);
+    // Un avviso già partito deve arrivare adesso: la IDT del programma non saprebbe gestirlo.
+    while PENDING.load(Ordering::SeqCst) & 1 != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// Tornati dal programma Linux, con tabelle e IDT del kernel di nuovo al loro posto.
+pub fn back() {
+    AWAY.store(false, Ordering::SeqCst);
+    flush_local(); // ciò che è stato tolto mentre si era via
+}
 
 fn flush_local() {
     // SAFETY: ricaricare lo stesso CR3 svuota le traduzioni di questo core (nessuna pagina globale,
@@ -202,8 +223,15 @@ fn shootdown() {
         return;
     }
     PENDING.store(mask, Ordering::SeqCst);
+    SHOTS.fetch_add(1, Ordering::Relaxed);
     for c in (0..idt::CPUS).filter(|c| mask & 1 << c != 0) {
-        smp::nmi(c);
+        // L'ordine conta (tutto SeqCst): prima PENDING, poi AWAY; `away` fa il contrario. Così o si
+        // vede che il core è via, o il core vede l'avviso e lo aspetta.
+        if c == 0 && AWAY.load(Ordering::SeqCst) {
+            PENDING.fetch_and(!1, Ordering::SeqCst);
+        } else {
+            smp::nmi(c);
+        }
     }
     let end = timer::now_us() + 2_000_000;
     while PENDING.load(Ordering::SeqCst) != 0 {
@@ -565,6 +593,53 @@ fn test_job(arg: usize) -> usize {
         }
     }
     bad
+}
+
+/// Esegue `f` sul core di avvio mentre un altro core fa andare e venire pagine senza sosta: ogni volta
+/// gli altri core ricevono un NMI. Torna l'esito di `f` e gli avvisi mandati; `None` se manca un core
+/// libero o un posto fuori dalla RAM, o se una pagina torna sbagliata. A memoria tutta restituita.
+pub fn under_fire(f: impl FnOnce() -> bool) -> Option<(bool, u32)> {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    fn job(n: usize) -> usize {
+        let mut bad = 0;
+        while !STOP.load(Ordering::Acquire) {
+            bad += test_job(n);
+        }
+        bad
+    }
+    const N: usize = 3 * TEST_FRAMES / 2;
+    let c = (1..idt::CPUS).find(|&c| smp::online(c) && !smp::POOL.busy(c))?;
+    if !limit(Some(TEST_FRAMES)) {
+        return None;
+    }
+    let r = (|| {
+        // `test_job` rilegge anche le ultime 16 pagine della prova: qui si riempiono allo stesso modo.
+        let p = (capacity() >= TEST_PAGES).then(|| alloc(haiku_unimem::key("prova", "fuoco"), TEST_PAGES))??;
+        TEST.store(p as u64, Ordering::Release);
+        for q in TEST_PAGES - 16..TEST_PAGES {
+            for w in 0..512 {
+                // SAFETY: memoria appena presa.
+                unsafe { (p as *mut u64).add(q * 512 + w).write_volatile(word(q, w, 9)) };
+            }
+        }
+        STOP.store(false, Ordering::Release);
+        let before = SHOTS.load(Ordering::Relaxed);
+        let started = smp::POOL.submit(c, job, N);
+        smp::wake();
+        let ok = started && f();
+        STOP.store(true, Ordering::Release);
+        let bad = loop {
+            match smp::POOL.take(c) {
+                _ if !started => break 0,
+                Some(v) => break v,
+                None => core::hint::spin_loop(),
+            }
+        };
+        free(p);
+        (started && bad == 0).then(|| (ok, SHOTS.load(Ordering::Relaxed) - before))
+    })();
+    limit(None);
+    r
 }
 
 /// Prova all'avvio, con tutti i core insieme e un quarto della RAM che servirebbe: ogni pagina va e

@@ -1,9 +1,11 @@
 //! Layout: geometrie calcolate a mano con `ApproxMeasure` (0,5 em per carattere, 16 px → 8 px).
 //! Viewport minimo di progetto 480×272 (prima PSP), più una prova a 1280×800.
 
+mod comune;
+
 use web::css::selector::MatchState;
 use web::css::values::Color;
-use web::layout::{ApproxMeasure, Item, Page, Rect};
+use web::layout::{ApproxMeasure, Item, Page, Rect, View};
 use web::url::Url;
 
 const PSP: (f32, f32) = (480.0, 272.0);
@@ -13,14 +15,11 @@ fn page(html: &str, vp: (f32, f32)) -> Page {
     web::render_html(html, Some(&base), &[], vp, &ApproxMeasure, &MatchState::default()).1
 }
 
-fn texts(p: &Page) -> Vec<(String, f32, f32)> {
-    p.items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Text { text, x, y, .. } => Some((text.clone(), *x, *y)),
-            _ => None,
-        })
-        .collect()
+use comune::words as texts;
+
+/// Comandi di testo interi.
+fn runs(p: &Page) -> Vec<&str> {
+    p.items.iter().filter_map(|i| match i { Item::Text { text, .. } => Some(text.trim_end()), _ => None }).collect()
 }
 
 fn rects(p: &Page, color: Color) -> Vec<Rect> {
@@ -43,8 +42,8 @@ fn block_width_padding_border_and_auto_margins() {
         PSP,
     );
     let bg = rects(&p, BLUE);
-    // Bordo largo 200 + 2·10 + 2·5 = 230, centrato in 480 → x = 125.
-    assert_eq!(bg[0], Rect { x: 125.0, y: 0.0, w: 230.0, h: 19.2 + 30.0 });
+    // Bordo largo 200 + 2·10 + 2·5 = 230, centrato in 480 → x = 125; una riga è alta 13 + 3 + 3 px.
+    assert_eq!(bg[0], Rect { x: 125.0, y: 0.0, w: 230.0, h: 19.0 + 30.0 });
     let t = texts(&p);
     assert_eq!((t[0].1, t[0].0.as_str()), (140.0, "x"));
 }
@@ -91,8 +90,7 @@ fn line_breaking_and_text_align() {
 #[test]
 fn whitespace_collapsing_and_pre() {
     let p = page("<!DOCTYPE html><p>  a   b\n c  </p><pre>x  y\nz</pre>", PSP);
-    let t: Vec<String> = texts(&p).into_iter().map(|x| x.0).collect();
-    assert_eq!(t, vec!["a", "b", "c", "x  y", "z"]);
+    assert_eq!(runs(&p), ["a b c", "x  y", "z"]);
     let p2 = page("<!DOCTYPE html><p style='white-space:nowrap;width:10px'>aa bb cc</p>", PSP);
     let ys: Vec<f32> = texts(&p2).iter().map(|x| x.2).collect();
     assert!(ys.windows(2).all(|w| w[0] == w[1]), "nowrap: una sola riga");
@@ -101,9 +99,9 @@ fn whitespace_collapsing_and_pre() {
 #[test]
 fn inline_styles_links_and_br() {
     let p = page("<!DOCTYPE html><p>uno <b>due</b> <a href='../x.html'>tre</a><br>quattro</p>", PSP);
-    let items: Vec<&Item> = p.items.iter().filter(|i| matches!(i, Item::Text { .. })).collect();
+    let items: Vec<&Item> = p.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if !text.trim().is_empty())).collect();
     match items[1] {
-        Item::Text { text, bold, .. } => assert!(text == "due" && *bold),
+        Item::Text { text, face, .. } => assert!(text == "due" && face.want.weight == 700),
         _ => unreachable!(),
     }
     match items[2] {
@@ -176,7 +174,7 @@ fn tables_share_width_by_content() {
 fn images_are_placeholders_with_resolved_src() {
     let p = page("<!DOCTYPE html><p><img src=a.png width=40 height=30 alt=Logo> testo</p>", PSP);
     let img = p.items.iter().find_map(|i| match i {
-        Item::Image { rect, src, alt } => Some((*rect, src.clone(), alt.clone())),
+        Item::Image { rect, src, alt, .. } => Some((*rect, src.clone(), alt.clone())),
         _ => None,
     });
     let (rect, src, alt) = img.expect("segnaposto");
@@ -188,8 +186,7 @@ fn images_are_placeholders_with_resolved_src() {
 #[test]
 fn display_none_hidden_and_body_background() {
     let p = page("<!DOCTYPE html><body style='background:#eee'><p style='display:none'>no</p><p style='visibility:hidden'>nascosto</p><p>si</p>", PSP);
-    let t: Vec<String> = texts(&p).into_iter().map(|x| x.0).collect();
-    assert_eq!(t, vec!["si"]);
+    assert_eq!(runs(&p), ["si"]);
     assert_eq!(p.background, Color::rgb(0xee, 0xee, 0xee));
     assert!(p.height >= 272.0);
 }
@@ -360,7 +357,7 @@ fn tabella_cellspacing_e_collapse() {
 #[test]
 fn fissi_e_appiccicosi_seguono_lo_scorrimento() {
     let p = page(
-        r#"<body style="margin:0"><div style="position:fixed;top:0;height:20px"><a href="/su">Su</a></div>
+        r#"<body style="margin:0"><div style="position:fixed;top:0;height:20px;z-index:1"><a href="/su">Su</a></div>
         <section style="height:400px"><h2 style="position:sticky;top:0;height:30px;margin:0">Capitolo</h2><p style="height:300px">x</p></section>
         <p style="height:800px">fine</p></body>"#,
         (300.0, 200.0),
@@ -368,14 +365,16 @@ fn fissi_e_appiccicosi_seguono_lo_scorrimento() {
     assert_eq!(p.pins.len(), 2, "{:?}", p.pins.iter().map(|p| p.fixed).collect::<Vec<_>>());
     let fixed = p.pins.iter().find(|p| p.fixed).unwrap();
     let sticky = p.pins.iter().find(|p| !p.fixed).unwrap();
-    assert_eq!(fixed.dy(250.0), 250.0);
-    assert_eq!(sticky.dy(0.0), 0.0);
-    assert_eq!(sticky.top + sticky.dy(100.0), 100.0, "resta in cima");
-    assert_eq!(sticky.top + sticky.dy(1000.0), sticky.until, "non esce dalla sua sezione");
-    assert!((sticky.until - (sticky.top + 400.0 - 30.0)).abs() < 1.0);
+    let at = |scroll| View { scroll, inner: &[], height: 200.0 };
+    let dy = |pin: &web::layout::Pin, s| p.pin_dy(p.pins.iter().position(|q| q == pin).unwrap() as u32, &at(s));
+    assert_eq!(dy(fixed, 250.0), 250.0);
+    assert_eq!(dy(sticky, 0.0), 0.0);
+    assert_eq!(sticky.top + dy(sticky, 100.0), 100.0, "resta in cima");
+    assert_eq!(sticky.top + dy(sticky, 1000.0), sticky.range.1, "non esce dalla sua sezione");
+    assert!((sticky.range.1 - (sticky.top + 400.0 - 30.0)).abs() < 1.0);
     // Il link fisso si clicca anche con la pagina scorsa.
-    let l = &fixed.links[0];
-    assert_eq!(p.link_at_scrolled(l.rect.x + 1.0, l.rect.y + 1.0 + 300.0, 300.0), Some("https://example.org/su"));
+    let l = &p.links[0];
+    assert_eq!(p.link_in(l.rect.x + 1.0, l.rect.y + 1.0 + 300.0, &at(300.0)), Some("https://example.org/su"));
     assert!(p.text().contains("Capitolo"));
 }
 

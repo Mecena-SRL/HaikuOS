@@ -324,3 +324,31 @@ fn filtri_e_strisce() {
     g.drop_at(x, y);
     assert_eq!((g.t, g.sel), (s, Some(0)));
 }
+
+/// Un elenco lungo scorre fin dove c'è qualcosa, i clic seguono, e la riga scelta coi tasti resta in vista.
+#[test]
+fn elenco_lungo() {
+    for w in [1000, 360] {
+        let mut g = Gestionale::new(Base::default());
+        for _ in g.base.tables[0].rows.len()..40 {
+            g.base.add_row_oggi(0, "");
+        }
+        g.key(K_SYS | w << 12 | 500);
+        let viste = |g: &mut Gestionale| {
+            g.paint(&mut Vec::new());
+            g.hits.iter().filter_map(|h| match h.1 {
+                Hit::Cell(r, 0) if h.0[3] > 0 => Some(r),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let prima = viste(&mut g);
+        assert!(prima[0] == 0 && prima.len() < 30);
+        for _ in 0..200 {
+            g.key(K_SYS | SYS_WHEEL | (w - 10) << 12 | (-3i8) as u8 as u32);
+        }
+        assert_eq!(viste(&mut g).last(), Some(&39));
+        assert!(g.hits.iter().any(|h| h.1 == Hit::NewRow && h.0[3] > 0), "in fondo c'è «Nuova riga»");
+        g.key(K_UP);
+        assert!(viste(&mut g).contains(&g.sel.unwrap()));
+    }
+}

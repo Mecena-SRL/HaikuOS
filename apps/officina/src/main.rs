@@ -1,0 +1,40 @@
+//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome) o dal link di un progetto GitHub fa un'app HaikuOS in un file solo (`.hlw`), con
+//! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. È un programma Linux e gira nel layer
+//! `cushion`, isolato: i pacchetti arrivano da fuori, e se uno è fatto male si ferma lui, non il sistema.
+//!
+//! `officina [--chiedi] nome|file.deb|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
+//! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥descrizione`
+//! cosa installerebbe, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
+mod app;
+mod catalogo;
+mod progetto;
+mod rete;
+
+use std::io::Write;
+
+pub type Res<T> = Result<T, String>;
+
+/// A che punto è, per chi guarda.
+pub fn passo(percento: u64, testo: &str) {
+    let _ = writeln!(std::io::stderr(), "@{} {testo}", percento.min(100));
+}
+
+pub fn no<E>(testo: &str) -> impl FnOnce(E) -> String + '_ {
+    move |_| testo.into()
+}
+
+fn main() {
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let chiedi = a.first().is_some_and(|x| x == "--chiedi");
+    if chiedi {
+        a.remove(0);
+    }
+    let r = match &a[..] {
+        [cosa] => app::fai(cosa, chiedi),
+        _ => Err("si usa così: officina nome, officina file.deb, oppure officina link".into()),
+    };
+    if let Err(e) = r {
+        let _ = writeln!(std::io::stderr(), "!{e}");
+        std::process::exit(1);
+    }
+}
