@@ -10,7 +10,7 @@ use haiku_desk::fs::Kind;
 use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use haiku_desk::officina::{Banco, Stato};
@@ -196,40 +196,62 @@ fn programma_windows() {
     assert_eq!(v.iter().filter_map(|&i| t.0.app_of(i).map(|a| a.kind())).collect::<Vec<_>>(), [AppKind::Terminal, AppKind::Installer]);
 }
 
+/// Mette il programma `b` in Documenti e lo apre senza installarlo: il suo foglio.
+fn apri(b: &[u8]) -> (T, u32) {
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let exe = d.fs.add(docs, "programma.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
+    let n = pacchetti::prova(&mut d.fs, exe, a).unwrap();
+    let id = d.open(AppKind::Pkg(n), None);
+    (T(d, id, 1000), id)
+}
+
+/// Aspetta che si fermi tutto e ridà lo schermo; con `FOTO=cartella` lo salva.
+fn schermo(t: &mut T) -> Vec<u32> {
+    static FOTO: AtomicU32 = AtomicU32::new(1);
+    static PX: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    // Di ogni fotogramma arriva solo quello che cambia: il resto è quello di prima.
+    let mut px = PX.lock().unwrap();
+    px.resize(1280 * 800, 0);
+    // Il fuoco lo sa chi disegna: più di un giro, perché il programma risponda.
+    for _ in 0..4 {
+        t.wait(100);
+        t.0.frame(&mut px, 1280);
+    }
+    if let Ok(c) = std::env::var("FOTO") {
+        let mut b = b"P6 1280 800 255\n".to_vec();
+        px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
+        std::fs::write(format!("{c}/scrivania-{:02}.ppm", FOTO.fetch_add(1, Ordering::Relaxed)), b).unwrap();
+    }
+    px.clone()
+}
+
+fn titoli(t: &mut T) -> Vec<String> {
+    let nulla = haiku_desk::fs::Fs::default();
+    t.0.window_ids().into_iter().map(|i| t.0.app_of(i).unwrap().title(&nulla)).collect()
+}
+
+/// Un clic in (x, y) dello schermo.
+fn clic(t: &mut T, (x, y): (i32, i32), right: bool) {
+    t.0.pointer(x, y);
+    t.0.event(Event::Button { left: !right, right, middle: false });
+    t.0.event(Event::Button { left: false, right: false, middle: false });
+}
+
 /// Un programma con le finestre (`apps/win/finestra.c`): ognuna è un foglio, e chiusa l'ultima il programma finisce.
 /// Con `FOTO=cartella` salva quello che si vede.
 #[test]
 fn finestre() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
-    ganci(&[]);
-    let mut d = Desk::new(1280, 800, 256);
-    d.tick(1000);
-    let (docs, b) = (d.fs.docs, include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
-    let exe = d.fs.add(docs, "finestra.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
-    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
-    let n = pacchetti::prova(&mut d.fs, exe, a).unwrap();
-    let id = d.open(AppKind::Pkg(n), None);
-    let mut t = T(d, id, 1000);
-    let (mut foto, mut px) = (0, vec![0u32; 1280 * 800]);
-    let mut disegna = |t: &mut T| {
-        t.wait(300);
-        t.0.frame(&mut px, 1280);
-        t.wait(100);
-        t.0.frame(&mut px, 1280);
-        foto += 1;
-        if let Ok(c) = std::env::var("FOTO") {
-            let mut b = b"P6 1280 800 255\n".to_vec();
-            px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
-            std::fs::write(format!("{c}/scrivania-{foto}.ppm"), b).unwrap();
-        }
-    };
-    let nulla = haiku_desk::fs::Fs::default();
-    let titoli = |t: &mut T| t.0.window_ids().into_iter().map(|i| t.0.app_of(i).unwrap().title(&nulla)).collect::<Vec<_>>();
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
     // Il punto (x, y) della finestra: sopra ha solo l'intestazione.
     let punto = |t: &T, id: u32, h: i32, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - h + y) };
     let vai = |t: &mut T, (x, y): (i32, i32)| t.0.pointer(x, y);
     let tasto = |t: &mut T, left: bool, right: bool| t.0.event(Event::Button { left, right, middle: false });
-    disegna(&mut t);
+    schermo(&mut t);
     assert_eq!(titoli(&mut t), ["Prova delle finestre"]);
     let f = t.0.frame_of(id).unwrap();
     assert_eq!((f.w, f.h > 280 && f.h < 340), (440, true), "{f:?}");
@@ -238,18 +260,18 @@ fn finestre() {
     let p = punto(&t, id, 280, 60, 245);
     vai(&mut t, p);
     tasto(&mut t, true, false);
-    disegna(&mut t);
+    schermo(&mut t);
     tasto(&mut t, false, false);
-    // Tasto destro: un riquadro sopra la finestra; il clic è suo, e se ne va.
-    let p = punto(&t, id, 280, 300, 90);
-    vai(&mut t, p);
-    tasto(&mut t, false, true);
-    tasto(&mut t, false, false);
-    disegna(&mut t);
+    // Tasto destro nell'angolo: un riquadro che esce dalla finestra; il clic è suo anche lì, e se ne va.
+    let p = punto(&t, id, 280, 425, 265);
+    let prima = schermo(&mut t);
+    clic(&mut t, p, true);
+    let (fuori, qui) = ((p.0 + 40, p.1 + 25), ((p.1 + 25) * 1280 + p.0 + 100) as usize);
+    let cambia = |s: Vec<u32>| s[qui] != prima[qui];
+    assert!(cambia(schermo(&mut t)));
     assert_eq!(titoli(&mut t), ["Cliccato"]);
-    vai(&mut t, (p.0 + 20, p.1 + 10));
-    tasto(&mut t, true, false);
-    tasto(&mut t, false, false);
+    clic(&mut t, fuori, false);
+    assert!(!cambia(schermo(&mut t)));
     // Tirata dall'angolo: il programma si ridisegna alla misura nuova.
     let f = t.0.frame_of(id).unwrap();
     vai(&mut t, (f.r() - 2, f.b() - 2));
@@ -258,7 +280,7 @@ fn finestre() {
     tasto(&mut t, false, false);
     // F2: un'altra finestra, un altro foglio, che non si tira.
     t.0.key(Key::F(2), Mods::NONE);
-    disegna(&mut t);
+    schermo(&mut t);
     assert_eq!(titoli(&mut t), ["Cliccato", "Seconda"]);
     let due = t.0.window_ids()[1];
     let g = t.0.frame_of(due).unwrap();
@@ -271,10 +293,54 @@ fn finestre() {
     t.0.close(due);
     t.wait(200);
     assert_eq!(titoli(&mut t), ["Cliccato"]);
-    disegna(&mut t);
+    schermo(&mut t);
     t.0.close(id);
     t.wait(200);
     assert!(t.0.window_ids().is_empty() && t.0.closed_rect().is_none());
+}
+
+/// Un dialogo vero (`apps/win/controlli.c`): menu a tendina, appunti, un avviso che ferma la finestra sotto.
+#[test]
+fn dialogo_windows() {
+    const CTRL: Mods = Mods { ctrl: true, ..Mods::NONE };
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-controlli-x86_64.exe"));
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["Controlli"]);
+    let punto = |t: &T, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - 356 + y) };
+    // Quello che si copia altrove si incolla qui, e il contrario.
+    t.0.clip = "Ivan".into();
+    t.0.key(Key::Char('v'), CTRL);
+    t.text(" M");
+    t.0.key(Key::Char('a'), CTRL);
+    t.0.key(Key::Char('c'), CTRL);
+    schermo(&mut t);
+    assert_eq!(t.0.clip, "Ivan M");
+    // L'avviso sta davanti, e un clic sulla finestra ferma sotto lo riporta lì.
+    let p = punto(&t, 58, 331);
+    clic(&mut t, p, false);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["Controlli", "Avviso"]);
+    let p = punto(&t, 20, 20);
+    clic(&mut t, p, false);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["Controlli", "Avviso"]);
+    t.0.key(Key::Enter, Mods::NONE);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["Controlli"]);
+    // In fondo allo schermo la tendina si apre in su; un clic sul titolo la chiude.
+    let f = t.0.frame_of(id).unwrap();
+    t.0.pointer(f.cx(), f.y + 8);
+    t.0.event(Event::Button { left: true, right: false, middle: false });
+    t.0.pointer(f.cx(), 630);
+    t.0.event(Event::Button { left: false, right: false, middle: false });
+    let prima = schermo(&mut t);
+    let p = punto(&t, 200, 94);
+    clic(&mut t, p, false);
+    let su = ((p.1 - 78) * 1280 + p.0) as usize;
+    assert_ne!(schermo(&mut t)[su], prima[su]);
+    clic(&mut t, (f.cx(), 630), false);
+    assert_eq!(schermo(&mut t)[su], prima[su]);
 }
 
 /// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.

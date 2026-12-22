@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1), quelli con finestre semplici cominciano (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1), le finestre, i controlli e i dialoghi dei programmi Windows ci sono, i menu ancora no (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -118,20 +118,25 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
 
 1. **Nel programma**, `apps/huser`: una DLL in Rust che prende il posto di `user32` e `gdi32`. Finestre, messaggi, timer, disegno,
    testo (con i caratteri di HaikuOS, nella sua `C:\Windows\Fonts`), figure, immagini, cursori. Un suo difetto non tocca il sistema.
+   **I controlli** sono scritti da noi con l'aspetto di HaikuOS: pulsanti, spunte e scritte (`ctl.rs`), caselle di testo (`edit.rs`),
+   barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: servirà anche alle app Linux con le finestre.
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
    HaikuOS. La × chiede al programma, che può voler salvare; se non risponde la seconda la ferma. I menu e gli elenchi aperti stanno sopra
-   la finestra che li ha aperti (per ora solo dentro il suo bordo). Chi ospita finestre parla al sistema con `App::chiede`.
+   a tutto, possono uscire dalla finestra (`App::sopra`) e un clic altrove li chiude. Un avviso ferma la finestra sotto: toccarla riporta
+   davanti l'avviso. Chi ospita finestre parla al sistema con `App::chiede`.
 
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto; i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
+Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Fin qui gira** un programma nostro (`apps/win/finestra.c`: disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra).
-**Mancano** pulsanti, caselle di testo, elenchi, menu e finestre di dialogo: senza, quasi nessun programma vero parte. Sono il
-prossimo passo. Prove: `finestra` in `cushion/tests/win.rs`, `finestre` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini),
-`x86/scripts/test-hpk.sh` nel kernel.
+**Fin qui girano** due programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
+`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso). Nessun programma con le finestre fatto da altri è ancora stato
+provato. **Mancano** i menu, `LoadLibrary` a programma avviato, il registro, `comctl32` (barre di strumenti e di stato, alberi, schede) e
+`comdlg32` (Apri e Salva). Elenchi a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre` e `dialogo_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 1. Proposta raccomandata
 
@@ -145,7 +150,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 2 | Decompressione | gz (deflate), poi xz/zstd: servono a quasi tutti i pacchetti reali | Alto, lavoro puro (`no_std`) |
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
-| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre semplici fatte (§0.2), controlli e dialoghi no. DirectX: molto dopo |
+| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli e dialoghi fatti (§0.2), menu no. DirectX: molto dopo |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
@@ -190,7 +195,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Finestre semplici fatte (§0.2), poi controlli e dialoghi.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Finestre, controlli e dialoghi fatti (§0.2), poi menu, registro e `comctl32`.
 
 ## 6. Da verificare
 

@@ -651,6 +651,8 @@ pub enum Chiede {
     Misura(i32, i32, bool),
     /// Un altro foglio.
     Apri(alloc::boxed::Box<dyn App>),
+    /// Davanti agli altri.
+    Davanti,
     Chiudi,
 }
 
@@ -780,6 +782,12 @@ pub trait App {
     fn chiudi(&mut self) -> bool {
         true
     }
+    /// I menu e gli elenchi che un programma ospitato tiene aperti: stanno sopra a tutto e possono uscire dal foglio.
+    /// Li disegna `draw_sopra`; lì il puntatore è dell'app.
+    fn sopra(&self) -> alloc::vec::Vec<Rect> {
+        alloc::vec::Vec::new()
+    }
+    fn draw_sopra(&mut self, _p: &mut Painter, _n: usize, _rad: i32) {}
     /// Il foglio non cambia misura.
     fn rigida(&self) -> bool {
         false
