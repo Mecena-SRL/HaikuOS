@@ -91,6 +91,7 @@ impl App for PhoneApp {
             self.t.esempio();
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             self.t.m.w = if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) };
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.sync();
         }
         let r = self.t.tick(now * 60 + t.sec, now);

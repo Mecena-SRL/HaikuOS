@@ -111,7 +111,7 @@ pub struct Painter<'a> {
     /// Il puntatore in pixel, e dove è stato premuto: solo mentre si disegna ciò che gli sta sotto.
     pub mano: Mano,
     /// I controlli disegnati dentro il foglio `strato`: il sistema ridisegna quando il puntatore ci passa.
-    pub caldi: Vec<(u32, Rect)>,
+    pub caldi: Vec<(u32, Rect, bool)>,
     pub strato: u32,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
@@ -129,11 +129,18 @@ impl<'a> Painter<'a> {
     pub fn tocco(&mut self, r: Rect) -> u8 {
         let d = self.dev(r);
         if self.strato != 0 {
-            self.caldi.push((self.strato, d));
+            self.caldi.push((self.strato, d, false));
         }
         match self.mano {
             Some((m, giu)) if d.contains(m.0, m.1) => giu.map_or(1, |g| if d.contains(g.0, g.1) { 2 } else { 0 }),
             _ => 0,
+        }
+    }
+
+    /// In `r` si scrive: il puntatore diventa la barra a I.
+    pub fn scrivibile(&mut self, r: Rect) {
+        if self.strato != 0 {
+            self.caldi.push((self.strato, self.dev(r), true));
         }
     }
 
