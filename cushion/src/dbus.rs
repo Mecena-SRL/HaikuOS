@@ -10,6 +10,8 @@ pub(crate) const PATH: &str = "/run/user/1000/bus";
 const BUS: &str = "org.freedesktop.DBus";
 const DESK: &str = "org.freedesktop.portal.Desktop";
 const FILES: &str = "org.freedesktop.portal.FileChooser";
+/// Dalla 3 si chiedono anche cartelle intere, che non si possono ancora dare.
+const VERSION: u32 = 2;
 /// Un messaggio più lungo non è per noi.
 const MESSAGE: usize = 128 << 10;
 
@@ -368,12 +370,11 @@ impl Client {
             (BUS, _, "GetNameOwner") => who(s(0)).map(|n| ("s", o.s(n))).ok_or("NameHasNoOwner"),
             (BUS, _, "StartServiceByName") => who(s(0)).map(|_| ("u", o.u(2))).ok_or("ServiceUnknown"),
             (BUS, _, _) => Err("UnknownMethod"),
-            (DESK | ":1.0", "org.freedesktop.DBus.Properties", "Get") if s(0) == FILES && s(1) == "version" => Ok(("v", o.g("u").u(3))),
-            (DESK | ":1.0", "org.freedesktop.DBus.Properties", "GetAll") => Ok(("a{sv}", o.a(8, |o| if s(0) == FILES { o.s("version").g("u").u(3) } else { o }))),
+            (DESK | ":1.0", "org.freedesktop.DBus.Properties", "Get") if s(0) == FILES && s(1) == "version" => Ok(("v", o.g("u").u(VERSION))),
+            (DESK | ":1.0", "org.freedesktop.DBus.Properties", "GetAll") => Ok(("a{sv}", o.a(8, |o| if s(0) == FILES { o.s("version").g("u").u(VERSION) } else { o }))),
             (DESK | ":1.0", FILES, "OpenFile" | "SaveFile") => {
                 let (Some(opt), save) = (a.get(2), name == "SaveFile") else { return Err("InvalidArgs") };
                 let win = sc.windows.iter().rev().find(|w| w.pid == self.pid && !w.popup).map(|w| w.id);
-                // Una cartella intera non si può ancora dare.
                 let Some(win) = win.filter(|_| opt.get("directory").n() == 0 && sc.pick.is_none()) else { return Err("Failed") };
                 let token: String = opt.get("handle_token").s().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", self.me[1..].replace('.', "_"), if token.is_empty() { "t" } else { &token });

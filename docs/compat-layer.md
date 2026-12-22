@@ -171,7 +171,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
 **Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
-Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU: Galculator, installata e riaperta dopo un riavvio.
+Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU, installate e riaperte dopo un riavvio: Galculator, e
+Mousepad, che salva nei Documenti.
 Aprono e salvano nei Documenti, installate allo stesso modo: Mousepad (GTK 3), editor di testo di GNOME (GTK 4), FeatherPad (Qt 5); solo
 aprendole sul banco anche gedit e Geany. Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
 
