@@ -485,7 +485,7 @@ impl Dischi {
         let th = *cx.th;
         let rows = Self::devices(m);
         let last = rows.len() - 1;
-        let v: Vec<Riga> = rows.iter().map(|r| Riga::new(&r.0, &r.1).segno(Segno::Tessera(r.3, rgb(r.2))).punto(r.4.then_some(th.red)).fine(Fine::Freccia).scelta(false)).collect();
+        let v: Vec<Riga> = rows.iter().map(|r| Riga::new(&r.0, &r.1).vera().segno(Segno::Tessera(r.3, rgb(r.2))).punto(r.4.then_some(th.red)).fine(Fine::Freccia).scelta(false)).collect();
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         for (i, z) in zone.iter().enumerate() {
             self.hits.area(z.0, if i == last { POOL } else { DISK + i as u16 });
@@ -628,7 +628,7 @@ impl Dischi {
                     let inf = info(&pv, r);
                     let (fsn, used) = testi(&inf);
                     let nota = if inf.fs.is_some() { format!("{fsn} · {} · {used}", human(inf.bytes)) } else { human(inf.bytes) };
-                    Riga::new(inf.name.clone(), nota).segno(Segno::Punto(colore(&inf))).punto(changed(r).then_some(th.accent)).scelta(i == m.row)
+                    Riga::new(inf.name.clone(), nota).vera().segno(Segno::Punto(colore(&inf))).punto(changed(r).then_some(th.accent)).scelta(i == m.row)
                 }).collect();
                 let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
                 for (i, z) in zone.iter().enumerate() {
@@ -754,9 +754,7 @@ impl Dischi {
         let mut cy = g.y + th.fs * 2 + 18;
         if let Some(u) = inf.used {
             let bar = Rect::new(g.x + 14, cy, g.w - 28, 6);
-            p.rrect(bar, 3, th.sep);
-            let w = (bar.w as u64 * u.min(inf.bytes) / inf.bytes.max(1)) as i32;
-            p.rrect(Rect::new(bar.x, bar.y, w.max(6), 6), 3, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)));
+            ui::avanza(p, bar, (u.min(inf.bytes) as u128 * 1000 / inf.bytes.max(1) as u128) as i32, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)), th);
             let t = format!("{} {} {} {} ({}%)", say("Occupato", "Used"), human(u), say("su", "of"), human(inf.bytes), u * 100 / inf.bytes.max(1));
             p.text(g.x + 14, cy + 10, th.fs_small, &t, th.text2);
             cy += th.fs_small * 2 + 6;
@@ -853,8 +851,7 @@ impl Dischi {
             let l = format!("{l} · {}%", w.percent);
             p.text_fit(area.x, y, th.fs, &l, th.text, area.w, Weight::Regular);
             y += th.fs * 3 / 2 + 4;
-            p.rrect(Rect::new(area.x, y, area.w, 6), 3, th.sep);
-            p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
+            ui::avanza(p, Rect::new(area.x, y, area.w, 6), w.percent as i32 * 10, th.accent, &th);
             y += 20;
         }
         let stays = pl.devs.get(m.dev).is_some_and(|d| d.leaving);
@@ -882,7 +879,7 @@ impl Dischi {
                 _ if d.rebuilding => say("si ricostruisce", "rebuilding"),
                 _ => say("sano", "healthy"),
             });
-            Riga::dato(&d.name, st).segno(Segno::Tessera(Sym::Disk, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }))).tinta(d.failed.then_some(th.red)).scelta(i == m.dev && pl.devs.len() > 1)
+            Riga::dato(&d.name, st).vera().segno(Segno::Tessera(Sym::Disk, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }))).tinta(d.failed.then_some(th.red)).scelta(i == m.dev && pl.devs.len() > 1)
         }).collect();
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         for (i, z) in zone.iter().enumerate() {
@@ -897,7 +894,7 @@ impl Dischi {
         let v: Vec<Riga> = pl.vols.iter().enumerate().map(|(i, v)| {
             let used = if v.locked { say("Bloccato", "Locked").to_string() } else { v.used.map(human).unwrap_or_else(|| "—".into()) };
             let nota = format!("{} · {}", nm(&v.protection.name()), human(pl.usable(v.protection)));
-            Riga::new(&v.name, nota).punto((v.protection.tolerates() == 0).then_some(th.red)).fine(Fine::Dato(used.into())).scelta(i == m.vol)
+            Riga::new(&v.name, nota).vera().punto((v.protection.tolerates() == 0).then_some(th.red)).fine(Fine::Dato(used.into())).scelta(i == m.vol)
         }).collect();
         let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
         for (i, z) in zone.iter().enumerate() {
@@ -1065,9 +1062,7 @@ impl Dischi {
         }
         let h = (head + foot + body.iter().map(|(l, wr)| height(l, wr.len())).sum::<i32>()).min(r.h - 8);
         let sr = Rect::new(r.cx() - w / 2, r.cy() - h / 2, w, h);
-        p.shadow(sr, 12, 24, 6, rgba(0, 90));
-        p.rrect(sr, 12, th.window);
-        p.stroke(sr, 12, 1, th.sep);
+        ui::foglietto(p, sr, 14, &th);
         // Pulsanti: in fondo a destra, o in cima con il titolo in mezzo.
         let by = if top { sr.y + 8 } else { sr.b() - th.row_h - 16 };
         let mut left = sr.x + 18;

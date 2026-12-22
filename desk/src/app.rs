@@ -571,6 +571,10 @@ impl MenuItem {
     pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
         MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None, verb: crate::verbs::find(label), dir: crate::verbs::dir(label) }
     }
+    /// Una voce scritta da qualcuno (una cartella, un'opzione di una pagina): com'è, senza tradurla.
+    pub fn vera(label: String, id: u16) -> MenuItem {
+        MenuItem { label, id, enabled: true, ..MenuItem::sep() }
+    }
     pub fn sep() -> MenuItem {
         MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None, verb: crate::verbs::NONE, dir: crate::verbs::NONE }
     }

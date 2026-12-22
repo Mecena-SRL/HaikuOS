@@ -99,6 +99,8 @@ let y = gruppo::nota(p, x, y, w, "Che cosa comporta.", th);
 - **Dove è stretto** decide il sistema: il dato che non sta accanto al nome passa sotto; la nota lunga usa tutta la riga e il dato sale accanto al nome; le pillole passano nella nota, per tutte le righe insieme.
 - **Scelta**: `ui::scelta` (velo e filo di luce); la capsula piena resta alla barra laterale e ai menu. I fili accanto alla riga scelta spariscono.
 - L'app che disegna le righe a una a una (Impostazioni, che le ricorda per le frecce) usa `riquadro` e `riga`. Gli elenchi lunghi e le tabelle restano di `elenco.rs`.
+- **Le parole di altri** (titoli di pagine, reti, file) non si traducono: `Riga::vera`, e `MenuItem::vera` nei menu.
+- Il Browser lo usa per Protezione, cronologia, segnalibri e scaricati (22/12/2026).
 
 ### 4.4 Barra degli strumenti — *poi*
 
@@ -117,6 +119,8 @@ let y = gruppo::nota(p, x, y, w, "Che cosa comporta.", th);
 **Il posto sotto** (22/12/2026, `ui::sotto`, prima app il terminale di File). Un'isola uguale agli altri posti, dalla barra laterale al bordo destro: nome in occhiello, × e il suo tasto nel titolo (`pannello-sotto`) prima di quello dell'ispettore. Parte da un terzo dell'opera (al più 260), il bordo la tira da 120 in su, due clic sulla testa la portano a tutta altezza e la rimettono com'era. `ui::alto(p, h)` dà l'altezza scelta, `ui::sotto(p, ic, col, nome, th)` disegna e dà il dentro e la ×, `ui::sopra(p, r, k, th)` è la barra o l'ispettore che passa sopra l'opera dove non ci stanno.
 
 **Chi ha un posto lo dichiara**: `App::lati` = barra, ispettore, sotto, ognuno col verbo di menu che lo apre e se è aperto. Da lì il sistema fa i tasti nel titolo, F9 e Ctrl+Alt+I, anche nelle app che non li ascoltano (Impostazioni, Server, Caratteri).
+
+**Pezzi senza parole** (comando 14, `Cmds::pezzo` in `apps/kit.rs`): 3 fondo di una riga, 4 isola dell'ispettore, 6 cursore (`ui::slider_foc`), 7 anello attorno a una figura scelta (`ui::anello`). Li usano Foto e Musica, che non hanno un cuore: i ritocchi e le Proprietà di Foto sono l'ispettore di tutti, e i cursori si tirano.
 
 **Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
 
@@ -140,6 +144,8 @@ I thread «Ridisegnare barra del titolo e chiusura» e «Rivedere le app una per
 ## 8. Menu (Ivan 21/12/2026: coerenza profonda di misure e curve)
 
 Ogni menu (tasto destro, isola dell'app, ☰, «Apri con», popup delle sottocartelle di File) è carta con la **curva delle isole** (`Theme::radius`), `MARGINE_MENU` (6) di margine, righe `stile::riga`, la voce sotto il puntatore in una **capsula** di luce piena con parole bianche, il tasto a destra in inchiostro 3. Fatto in `paint_menu`, `paint_accanto` e nel popup di File. Resta: popup del Browser (select) e i menu di File per rilascio/path sul menu di sistema vero (oggi un disegno a parte con le stesse misure).
+
+**Un menu solo** (22/12/2026): un'app che vuole una tendina non la disegna, la chiede: `App::chiede` torna `Chiede::Menu(voci, x, y)`, il sistema apre il suo menu (tastiera, scorrimento, bordi dello schermo) e la voce scelta arriva a `App::menu`. Così le sottocartelle di File e i campi a scelta delle pagine web. Ciò che non è un menu ma sta sopra il foglio (Protezione, i suggerimenti dell'indirizzo, le domande di Dischi) è un `ui::foglietto`: ombra, carta e filo. Quanto manca o quanto è pieno è `ui::avanza`.
 
 ## 9. Testi (Ivan 21/12/2026: «coerenza profonda di dimensione, grassetti, colori»)
 

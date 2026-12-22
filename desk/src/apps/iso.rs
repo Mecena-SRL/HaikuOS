@@ -1165,6 +1165,8 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                         let (sopra, davanti) = (p.tocco(rc) > 0, !p.dietro);
                         crate::ui::scelta(p, rc, th, st & 1 != 0, davanti, sopra);
                     }
+                    6 => crate::ui::slider_foc(p, rc, u(c, 10), st & 1 != 0, th),
+                    7 => crate::ui::anello(p, rc, u(c, 10), th),
                     _ => {
                         let segno = match c[10] {
                             255 => Segno::No,
@@ -1194,7 +1196,9 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 if segni.len() == n {
                     crate::ui::segmenti_segni(p, icons.as_deref_mut(), rc, &segni, sel, th);
                 } else {
-                    crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                    // Se una parola non ci sta comoda, tutte in piccolo.
+                let fs = if parole.iter().zip(&zone).all(|(t, z)| p.text_w(th.fs, t) + 12 <= z.w) { th.fs } else { th.fs_small };
+                crate::ui::segmenti_in(p, &zone, &parole, sel, fs, (-1, -1), th);
                 }
                 c = &c[at..];
             }
