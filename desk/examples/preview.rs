@@ -26,6 +26,7 @@ fn shot(d: &mut Desk, dir: &str, name: &str) {
 fn snap(d: &mut Desk, dir: &str, name: &str) {
     let (w, h) = (d.dw as usize, d.dh as usize);
     let mut buf = vec![0u32; w * h];
+    d.invalidate();
     let t0 = std::time::Instant::now();
     d.frame(&mut buf, w);
     let ms = t0.elapsed().as_millis();
@@ -3023,6 +3024,7 @@ fn main() {
         // Senza `settle`: l'eco dura 3 s.
         let (w, h) = (d.dw as usize, d.dh as usize);
         let mut buf = vec![0u32; w * h];
+        d.invalidate();
         d.frame(&mut buf, w);
         png::write(&format!("{}/desk_sigillo_{}x{}.png", dir, w, h), w, h, &buf);
         let f = d.frame_of(id).unwrap();

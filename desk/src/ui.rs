@@ -157,6 +157,25 @@ pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Co
     }
 }
 
+/// Righe di testo a capo, ognuna non più larga di `w`.
+pub fn a_capo(p: &mut Painter, size: i32, s: &str, w: i32) -> alloc::vec::Vec<String> {
+    let mut out = alloc::vec::Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let t = if cur.is_empty() { String::from(word) } else { alloc::format!("{cur} {word}") };
+        if !cur.is_empty() && p.text_w(size, &t) > w {
+            out.push(core::mem::take(&mut cur));
+            cur = String::from(word);
+        } else {
+            cur = t;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Casella di Cerca, una sola in tutto il sistema (titolo, Indice, filtri delle app): capsula incavata,
 /// lente al centro della curva, testo (o `hint`), `stato` in fondo («2 di 7») e, appena c'è del testo,
 /// la × di Cancella: ne ritorna il posto. `mouse` serve al velo sotto la ×.
