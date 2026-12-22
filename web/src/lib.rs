@@ -47,7 +47,7 @@ pub fn render_html(
     measure: &dyn layout::TextMeasure,
     state: &MatchState,
 ) -> (dom::Document, layout::Page) {
-    render_html_with_images(html, base, extra_css, None, viewport, measure, state)
+    render_html_with_images(html, base, extra_css, &image::ImageCache::default(), viewport, measure, state)
 }
 
 /// Come [`render_html`], con le immagini già scaricate e decodificate.
@@ -55,7 +55,7 @@ pub fn render_html_with_images(
     html: &str,
     base: Option<&url::Url>,
     extra_css: &[&str],
-    images: Option<&image::ImageCache>,
+    images: &image::ImageCache,
     viewport: (f32, f32),
     measure: &dyn layout::TextMeasure,
     state: &MatchState,
@@ -77,7 +77,7 @@ pub fn render(
     state: &MatchState,
     measure: &dyn layout::TextMeasure,
     base: Option<&url::Url>,
-    images: Option<&image::ImageCache>,
+    images: &image::ImageCache,
     viewport: (f32, f32),
 ) -> layout::Page {
     let mut again = engine.uses_containers();

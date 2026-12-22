@@ -44,7 +44,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Rete reale**: connettore TCP/TLS sopra lo stack ARM64 (`arm64/uefi/src/tcp.rs`, oggi solo HTTP/1.0 verso un IP noto) e un **risolutore DNS**.
 - **Layout fatto in questo giro**: collasso dei margini genitore/figlio, float con testo che scorre attorno e `clear`, contesti di formattazione a blocco che contengono i float, posizionamento assoluto (e `right`/`bottom`), ancore `#frammento` con scorrimento.
 - **Layout ancora mancante**: margini dei blocchi vuoti che collassano attraverso se stessi, baseline tipografica vera, `overflow` con ritaglio e barre di scorrimento interne, float dentro le righe (si posizionano all'inizio della riga corrente).
-- **Testo**: corsivo vero (oggi dritto), grassetto sintetico, monospazio simulato su griglia; nessuno shaping né testo bidirezionale.
+- **Testo** fatto (22/12, vedi sotto «Caratteri»); manca quello da destra a sinistra e l'arabo unito.
 - Il chrome a token funziona su tutti i backend; il disegno della pagina con colori veri richiede il framebuffer a 32 bit (su GBA servirebbe una riduzione a 4 toni).
 
 ### 2. Sicurezza
@@ -70,7 +70,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **z-index** (box assoluti con z esplicito: negativi sotto, positivi sopra) e **tabelle** (`rowspan`, `colspan` che pesa sulle colonne, `border-spacing`/`cellspacing`, `border-collapse` semplice) fatti.
 - `position: fixed/sticky` fatti (`Page::pins`, `Pin::dy`: tolti dal flusso, spostati con lo scorrimento, disegnati sopra). Layout mancanti: `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
 - Fatti (21/12): `border-radius`, `box-shadow`, gradienti lineari/radiali, `background-image` (size/position/repeat), `opacity`, `transform: translate`, `@keyframes` + `animation` su opacità e spostamento (nel disegno, senza rifare il layout, 20 fotogrammi/s). Mancano: `transition` (serve il confronto tra vecchio e nuovo stile per elemento), rotate/scale/matrici, filtri, `z-index` e contesti di impilamento completi.
-- Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
+- Sillabazione automatica (il trattino morbido c'è), ideogrammi (nessun carattere di sistema li ha).
 
 ### 6. Immagini
 - **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
@@ -94,6 +94,6 @@ lavora già con "scripting disattivato" (`<noscript>` viene mostrato).
 
 - Schede che dormono: posate o ridotte da 10 minuti liberano pagina, JS e immagini (`Browser::nap`), tornando davanti si ricaricano.
 - Forma a tasti: numeri 1-9 sui primi link visibili.
-- **`@font-face` fatto (21/12)**: `web/src/font.rs` legge le regole, sceglie la prima sorgente TrueType/WOFF/WOFF2 (WOFF 1 con `inflate`, WOFF2 con `brotli` e ricostruzione di glyf/loca/hmtx), al massimo 6 caratteri da 2 MB per pagina; misura e disegno con `haiku_gui::vfont::{advance_with, draw_text_with}` (i caratteri che mancano vengono dal carattere di sistema). Google Fonts manda TTF al nostro UA. Mancano contorni CFF e collezioni.
+- **Caratteri rifatti (22/12)**, `web/src/font/`: TrueType, CFF e CFF2, WOFF e WOFF2, assi variabili, kerning, accenti, legature e le altre sostituzioni OpenType, icone scritte a parole, emoji a colori a strati (COLR 0). Provato segno per segno contro HarfBuzz su 40 caratteri veri. Un carattere si scarica solo se una lettera della pagina lo chiede (fino a 24 per pagina). I nomi che i siti usano (Arial, Times, Georgia, Verdana, `system-ui`…) hanno un carattere libero con le stesse larghezze, così i testi vanno a capo dove vanno negli altri browser; i campi dei moduli si misurano allo stesso modo. Mancano COLR 1, le regole per singola lingua e la composizione degli accenti sciolti.
 - **VPN per scheda e processo per sito rimandati al lavoro di sistema**: la presa c'è (`Connector::connect_via`, `Tab::route`), il tunnel `haiku-wg` esiste (Trama). Manca la rete TCP del kernel sotto il Browser e un modello di processi isolati con quote (filone app isolate): senza, non si può provare né l'uno né l'altro.
 - 21/12: Scaricati (file in Download, pannello), menu a tendina dei `<select>`, `XMLHttpRequest` asincrono scritto in JS sopra `fetch` (niente richieste sincrone), `<input type=file>` con scelta dai file di Download e Documenti e invio `multipart/form-data`. La scrittura sul telefono a tasti usa i tocchi ripetuti del sistema (niente T9 predittivo).

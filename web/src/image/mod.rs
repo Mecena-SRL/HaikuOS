@@ -64,8 +64,9 @@ pub enum Pic {
 }
 
 impl Pic {
-    pub fn load(data: &[u8]) -> Option<Pic> {
-        decode(data).map(Pic::from).or_else(|| Some(Pic::Vector(Rc::new(Svg::load(data)?))))
+    /// `measure`: i caratteri di sistema, per i testi dei disegni.
+    pub fn load(data: &[u8], measure: &dyn crate::layout::TextMeasure) -> Option<Pic> {
+        decode(data).map(Pic::from).or_else(|| Some(Pic::Vector(Rc::new(Svg::load(data, measure)?))))
     }
 
     /// Larghezza, altezza e proporzioni, per quel che l'immagine dichiara.
@@ -106,8 +107,8 @@ pub struct ImageCache {
     entries: Vec<(String, u32, Pic)>,
     /// File di cui la pagina disegna dei pezzi (`<use href="icone.svg#nome">`).
     pub sprites: Vec<(String, Rc<Sprite>)>,
-    /// Caratteri web (`@font-face`) della pagina: il layout li usa per misurare, il disegno per scrivere.
-    pub fonts: Vec<crate::font::WebFont>,
+    /// Caratteri web (`@font-face`) della pagina.
+    pub fonts: crate::font::FontSet,
 }
 
 impl ImageCache {
