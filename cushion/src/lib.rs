@@ -495,7 +495,7 @@ impl Session {
                 // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
                 let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
                 if let Trap::Page(a, _) = trap {
-                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
                 }
                 let (sig, at, need) = match trap {
                     Trap::Syscall => (0, 0, 0),
@@ -528,7 +528,7 @@ impl Session {
                 Err(Halt::E(mem::LATER)) => {
                     let Some(p) = self.procs.get_mut(&pid) else { return true };
                     let a = p.mem.want;
-                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
                     continue;
                 }
                 Err(Halt::E(e)) => -e as u64,
@@ -781,13 +781,18 @@ impl Session {
     }
 
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
-    fn fetch(cache: &mut Cache, w: &World, mem: &mut Mem, a: u64) {
+    fn fetch(cache: &mut Cache, w: &World, shared: &[[u64; 4]], mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
         if mem.file(a).is_none() {
             return;
         }
         for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
             if let Some((f, off)) = mem.file(b) {
+                // Lo stesso file, che lo stesso programma scrive da un'altra parte: è la stessa pagina. Così libffi (Python,
+                // GTK) e LibreOffice preparano il codice per farsi richiamare; una pagina o si scrive o si esegue.
+                if shared.iter().any(|z| z[2] == f && off >= z[3] && off - z[3] < z[1] - z[0] && mem.twin(b, z[0] + (off - z[3]))) {
+                    continue;
+                }
                 // Dopo la fine del file ci sono zeri; se la memoria è finita, il guasto resta tale.
                 if Self::map_file(cache, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
                     let _ = mem.put(b, Page::zero());
