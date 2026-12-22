@@ -9,4 +9,5 @@ json-target-spec = true
 build-std = ["core", "alloc"]
 
 [target.x86_64-haikuos]
-rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
+# Ogni salto indiretto passa da `__x86_indirect_thunk_r11` (src/spectre.rs).
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"', "-Zretpoline-external-thunk"]

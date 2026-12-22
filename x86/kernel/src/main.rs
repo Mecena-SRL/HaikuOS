@@ -72,6 +72,7 @@ mod elastic;
 mod user;
 mod unimem;
 mod kpti;
+mod spectre;
 mod linux;
 mod linuxnet;
 mod mkbell;
@@ -143,6 +144,9 @@ pub extern "C" fn kmain() -> ! {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
+    let s = spectre::init();
+    kprintln!(if s.direct { "[ok] Spectre: salti del kernel protetti dalla CPU" } else { "[ok] Spectre: salti del kernel protetti da retpoline" });
+    kprintln!(if s.ibpb { "[ok] Spectre: barriera tra un programma e l'altro" } else { "[avviso] Spectre: CPU o microcodice senza barriera tra programmi" });
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
@@ -275,6 +279,7 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    console::puts(if user::spectre_selftest() { "[ok] Spectre: barriera a ogni cambio di programma\n" } else { "[ERRORE] Spectre: barriera a ogni cambio di programma\n" });
     if kpti::on() {
         match user::kpti_selftest() {
             Some((n, k)) => {
