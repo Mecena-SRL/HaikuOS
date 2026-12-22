@@ -112,7 +112,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
+/// Righe del T2 ed errori delle schede video sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};

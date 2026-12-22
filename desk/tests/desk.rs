@@ -1312,6 +1312,39 @@ fn render_cache_survives_restart() {
     assert_eq!(out_a, out_b);
 }
 
+/// Un foglio di foto che si apre, si chiude o va nei Tavoli passa per decine di misure: le foto si leggono una volta in moto
+/// e una da ferme.
+#[test]
+fn le_foto_non_si_rileggono_a_ogni_passo() {
+    let mut fermo = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    fermo.open(AppKind::Photos, None);
+    fermo.settle();
+    fermo.frame(&mut buf, 1280);
+    let foto = fermo.thumbs.made;
+    let mut d = desk(1280, 800);
+    d.cfg.anim_ms = 260;
+    d.frame(&mut buf, 1280);
+    let mut gira = |d: &mut Desk| {
+        let (da, mut passi) = (d.thumbs.made, 0);
+        while d.tick(d.now + 16) {
+            d.frame(&mut buf, 1280);
+            passi += 1;
+        }
+        (passi, d.thumbs.made - da)
+    };
+    d.open(AppKind::Photos, None);
+    let (passi, lette) = gira(&mut d);
+    assert!(passi > 8 && foto > 3 && lette <= 2 * foto, "{lette} letture per {foto} foto in {passi} passi");
+    for k in [Overlay::Mission, Overlay::None, Overlay::Indice, Overlay::None] {
+        d.show(k);
+        assert_eq!(gira(&mut d).1, 0, "{k:?}");
+    }
+    d.key(Key::Char('w'), Mods { ctrl: true, ..Mods::NONE });
+    let (passi, lette) = gira(&mut d);
+    assert!(passi > 5 && lette == 0, "chiudendo, {lette} letture in {passi} passi");
+}
+
 #[test]
 fn lock_screen_requires_the_password() {
     let mut d = desk(1280, 800);
@@ -1668,7 +1701,7 @@ fn informazioni_come_gnome() {
     use haiku_desk::apps::settings::{Pane, Settings};
     use haiku_desk::sysinfo::{self, Hw};
     fn macchina() -> Hw {
-        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
+        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec![("Intel 8086:9a49".into(), 412)], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
     }
     // Il nome del processore perde marchi, frequenza e parole inutili.
     assert_eq!(sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), "Intel Core i7-1165G7");
@@ -1687,7 +1720,7 @@ fn informazioni_come_gnome() {
     d.settle();
     let t = d.tray()[0].clone();
     assert!(t.starts_with("HaikuOS "), "{t}");
-    for s in ["Processore: Intel Core i7-1165G7 · 8 core", "x86-64-v3 · avx2", "Memoria: 15,5 GB", "Grafica: Intel 8086:9a49", "Schermo: 1280 × 800 punti", "Kernel: x86-64"] {
+    for s in ["Processore: Intel Core i7-1165G7 · 8 core", "x86-64-v3 · avx2", "Memoria: 15,5 GB", "Grafica: Intel 8086:9a49\n  calcola: 412 miliardi di operazioni al secondo\n", "Schermo: 1280 × 800 punti", "Kernel: x86-64"] {
         assert!(t.contains(s), "{s}: {t}");
     }
     // Le voci del ☰ stanno fuori dagli id del sistema: «Copia» non apre un'altra finestra.

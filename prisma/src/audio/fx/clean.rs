@@ -6,7 +6,7 @@ use super::{follow, num, pick, stft::Stft, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::f32::consts::TAU;
 
-pub(super) static INFO: Info = Info {
+pub static INFO: Info = Info {
     id: "pulizia",
     name: "Pulizia",
     family: Family::Voice,

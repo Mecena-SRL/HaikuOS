@@ -6,6 +6,7 @@
 //! uguali qualunque sia la lunghezza dei blocchi.
 //! Le tracce si aggiungono prima di suonare; `render` non alloca.
 use super::dsp::Effect;
+use super::fx::Late;
 use super::math::{cos, Rng};
 use crate::{Error, Pcm, Result};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
@@ -111,6 +112,9 @@ pub struct Strip {
     pub mute: bool,
     pub fx: Vec<Box<dyn Effect>>,
     pub meter: Meter,
+    late: Late,
+    /// Da quanti campioni non entra né esce niente: gli effetti di chi tace si saltano.
+    quiet: u32,
     l: Vec<f32>,
     r: Vec<f32>,
     g: [Ramp; 2],
@@ -118,13 +122,27 @@ pub struct Strip {
 
 impl Strip {
     fn new(rate: f32, block: usize) -> Self {
-        Strip { gain: 1.0, mute: false, fx: Vec::new(), meter: Meter::new(rate), l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(1.0); 2] }
+        Strip { gain: 1.0, mute: false, fx: Vec::new(), meter: Meter::new(rate), late: Late::default(), quiet: u32::MAX, l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(1.0); 2] }
     }
 
-    fn effects(&mut self, n: usize) {
-        for e in self.fx.iter_mut() {
-            e.process(&mut self.l[..n], &mut self.r[..n]);
+    fn effects(&mut self, pos: u64, n: usize) {
+        let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
+        let none = |l: &[f32], r: &[f32], x: f32| l.iter().chain(r).all(|v| v.abs() <= x);
+        if self.quiet > QUIET && none(l, r, 0.0) {
+            return;
         }
+        let mut still = none(l, r, 0.0);
+        for e in self.fx.iter_mut() {
+            e.at(pos);
+            e.process(l, r);
+        }
+        self.late.run(l, r);
+        still &= none(l, r, 1e-7);
+        self.quiet = if still { self.quiet.saturating_add(n as u32) } else { 0 };
+    }
+
+    fn delay(&self) -> usize {
+        self.fx.iter().map(|e| e.delay()).sum()
     }
 
     /// Porta il guadagno verso `to` e misura.
@@ -141,6 +159,8 @@ impl Strip {
 }
 
 const RAMP: u32 = 128;
+/// Più lungo dell'eco più lenta (32 sedicesimi a 60 battiti, 96 kHz): dopo, una coda non può tornare.
+const QUIET: u32 = 800_000;
 
 /// Guadagno che raggiunge il nuovo valore in `RAMP` campioni.
 #[derive(Clone, Copy, Debug)]
@@ -264,6 +284,16 @@ impl Mixer {
         }
     }
 
+    /// Mette in pari le tracce quando i loro effetti arrivano tardi, e dice di quanti campioni arriva tardi
+    /// tutto il mix. Da richiamare quando cambiano gli effetti; quelli dei bus si suppongono senza ritardo.
+    pub fn align(&mut self) -> usize {
+        let top = self.tracks.iter().map(|t| t.strip.delay()).max().unwrap_or(0);
+        for s in self.tracks.iter_mut().map(|t| &mut t.strip) {
+            s.late = Late::new(top - s.delay());
+        }
+        top + self.master.delay()
+    }
+
     /// Un passo di `n ≤ block` fotogrammi nel buffer del master.
     fn step(&mut self, n: usize) {
         let Mixer { tracks, buses, master, pos, .. } = self;
@@ -283,7 +313,7 @@ impl Mixer {
             if let Some(src) = t.source.as_mut() {
                 src.render(*pos, l, r);
             }
-            s.effects(n);
+            s.effects(*pos, n);
             let on = !s.mute && (!solo || t.solo);
             let to = if on { t.sends } else { [0.0; BUSES] };
             let fader = if on { pan(t.pan).map(|p| p * s.gain) } else { [0.0; 2] };
@@ -301,13 +331,13 @@ impl Mixer {
             add(&mut master.r[..n], &s.r[..n]);
         }
         for b in buses.iter_mut() {
-            b.effects(n);
+            b.effects(*pos, n);
             let g = if b.mute { 0.0 } else { b.gain };
             b.fader([g; 2], n);
             add(&mut master.l[..n], &b.l[..n]);
             add(&mut master.r[..n], &b.r[..n]);
         }
-        master.effects(n);
+        master.effects(*pos, n);
         let g = if master.mute { 0.0 } else { master.gain };
         master.fader([g; 2], n);
         *pos += n as u64;
@@ -356,7 +386,7 @@ fn add(dst: &mut [f32], src: &[f32]) {
 pub(crate) mod tests {
     extern crate std;
     use super::*;
-    use crate::audio::dsp::{Delay, Reverb};
+    use crate::audio::fx::ready;
     use crate::audio::math::sin;
     use core::cell::Cell;
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -402,6 +432,22 @@ pub(crate) mod tests {
             i += k;
         }
         (l, r)
+    }
+
+    #[test]
+    fn late_effects_stay_in_time() {
+        let mut m = Mixer::new(48000, 256);
+        for late in [false, true] {
+            let t = m.add_track();
+            m.add_clip(t, Clip::new(impulse(0, 10), 1000)).unwrap();
+            if late {
+                m.tracks[t].strip.fx.push(Box::new(ready("limitatore", 48000.0, 120.0, 1.0, &[])));
+            }
+        }
+        let late = m.align();
+        let (l, _) = render(&mut m, 4000, 1);
+        let hits: Vec<(usize, f32)> = l.iter().copied().enumerate().filter(|(_, v)| v.abs() > 1e-3).collect();
+        assert!(late > 0 && hits.len() == 1 && hits[0].0 == 1000 + late && (hits[0].1 - 1.0).abs() < 1e-3, "{late}: {hits:?}");
     }
 
     #[test]
@@ -468,13 +514,20 @@ pub(crate) mod tests {
         assert!((l[0] - 0.5 * 127.0 / 128.0).abs() < 1e-6 && l[127] == 0.0);
     }
 
+    struct Wait(Late);
+    impl Effect for Wait {
+        fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+            self.0.run(l, r);
+        }
+    }
+
     #[test]
     fn sends_and_buses() {
         let mut m = Mixer::new(48000, 64);
         let t = m.add_track();
         let bus = m.add_bus().unwrap();
         m.add_clip(t, Clip::new(impulse(0, 4), 0)).unwrap();
-        m.buses[bus].fx.push(Box::new(Delay::new(48000.0, 0.1, 0.01, 0.0, 1.0)));
+        m.buses[bus].fx.push(Box::new(Wait(Late::new(480))));
         m.tracks[t].sends[bus] = 0.5;
         m.tracks[t].sg[bus] = Ramp::new(0.5); // nessuna rampa iniziale
         let (l, _) = render(&mut m, 1000, 2);
@@ -555,12 +608,12 @@ pub(crate) mod tests {
                 let t = m.add_track();
                 m.add_clip(t, Clip::new(pcm(2, vec![1000 * k as i16; 96000]), k * 1000)).unwrap();
                 m.tracks[t].source = Some(Box::new(Saw(0.1)));
-                m.tracks[t].strip.fx.push(Box::new(Delay::new(48000.0, 0.5, 0.2, 0.3, 0.3)));
+                m.tracks[t].strip.fx.push(Box::new(ready("eco", 48000.0, 120.0, 0.3, &[])));
                 m.tracks[t].sends[0] = 0.2;
                 m.tracks[t].pan = k as f32 / 4.0 - 1.0;
             }
             let b = m.add_bus().unwrap();
-            m.buses[b].fx.push(Box::new(Reverb::new(48000.0)));
+            m.buses[b].fx.push(Box::new(ready("riverbero", 48000.0, 120.0, 0.3, &[])));
             m
         };
         let mut m = build();

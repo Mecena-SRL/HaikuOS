@@ -49,6 +49,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 
 - **Schermo.** Resta quello acceso dal firmware, alla sua misura: la scheda ci copia dentro il rettangolo cambiato. Prima di fidarsi, il kernel manda un'immagine quasi nera e guarda dalla CPU se è arrivata; se no resta la copia di sempre.
 - **Un programma che non finisce** entro 5 secondi fa ripartire la scheda: gli altri lavori si rifanno e l'errore si dice una volta. Dopo tre volte di fila il driver si spegne e resta lo schermo di sempre.
+- **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 - **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
 

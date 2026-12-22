@@ -1,5 +1,7 @@
 //! Pixel condivisi e immagini.
-use crate::geom::mix;
+use crate::geom::Rect;
+use crate::riga::somma;
+use crate::tela::{Angoli, Come, Cosa, Disegno, Scorte, Tela};
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -91,30 +93,31 @@ impl Bitmap {
     /// Riduzione di qualità (media d'area) a `w`×`h`: per le miniature.
     pub fn downscale(&self, w: i32, h: i32) -> Bitmap {
         let (w, h) = (w.max(1), h.max(1));
-        if w >= self.w || h >= self.h {
+        if w > self.w || h > self.h {
             return self.resample(w, h);
         }
-        let mut out = Vec::with_capacity((w * h) as usize);
+        if self.h > h * 256 {
+            // Oltre 256 righe le somme non stanno in sedici bit.
+            return self.downscale(w, h * 128).downscale(w, h);
+        }
+        const DUE: u64 = 0xFFFF_0000_FFFF;
+        let (stretta, mut o) = (self.w / w, Vec::with_capacity((w * h) as usize));
+        let mut somme = vec![0; (self.w as usize).next_multiple_of(4)];
         for y in 0..h {
-            let sy0 = y * self.h / h;
-            let sy1 = ((y + 1) * self.h / h).max(sy0 + 1);
+            let righe = y * self.h / h..(y + 1) * self.h / h;
+            // Metà e inverso di quanti pixel si sommano, nelle colonne strette e in quelle larghe uno in più.
+            let quanti = [stretta, stretta + 1].map(|c| (righe.len() as u64 * c as u64 / 2, (1 << 32) / (righe.len() as u64 * c as u64) + 1));
+            somme.fill(0);
+            righe.for_each(|r| somma(&mut somme, &self.px[(r * self.w) as usize..][..self.w as usize]));
             for x in 0..w {
-                let sx0 = x * self.w / w;
-                let sx1 = ((x + 1) * self.w / w).max(sx0 + 1);
-                let (mut a, mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-                for sy in sy0..sy1 {
-                    for p in &self.px[(sy * self.w + sx0) as usize..(sy * self.w + sx1) as usize] {
-                        a += p >> 24;
-                        r += (p >> 16) & 255;
-                        g += (p >> 8) & 255;
-                        b += p & 255;
-                        n += 1;
-                    }
-                }
-                out.push(((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n));
+                let (a, b) = (x * self.w / w, (x + 1) * self.w / w);
+                let (br, ga) = somme[a as usize..b as usize].iter().fold((0, 0), |(br, ga), s| (br + (s & DUE), ga + (s >> 16 & DUE)));
+                let (m, k) = quanti[(b - a - stretta) as usize];
+                let media = |v: u64| ((v + m) * k >> 32) as u32;
+                o.push(media(ga >> 32) << 24 | media(br >> 32) << 16 | media(ga & 0xFFFF_FFFF) << 8 | media(br & 0xFFFF_FFFF));
             }
         }
-        Bitmap { w, h, px: out.into() }
+        Bitmap { w, h, px: o.into() }
     }
 
     /// Riempie `w`×`h` senza deformare: ritaglio al centro con quelle proporzioni, poi ridotto o ingrandito.
@@ -132,25 +135,16 @@ impl Bitmap {
 
     /// Ricampionamento bilineare.
     pub fn resample(&self, w: i32, h: i32) -> Bitmap {
-        let at = |i: i32, a: i32, b: i32| ((i * 2 + 1) as i64 * a as i64 * 128 / b as i64) as i32 - 128;
-        let px: Vec<u32> = (0..h).flat_map(|y| (0..w).map(move |x| self.sample(at(x, self.w, w), at(y, self.h, h)))).collect();
-        Bitmap { w, h, px: px.into() }
+        let (mut o, r) = (Bitmap::new(w, h, 0), Rect::new(0, 0, w, h));
+        if self.px.is_empty() || o.px.is_empty() {
+            return o;
+        }
+        // Copia i pixel come sono, anche con la loro alfa.
+        let cosa = Cosa::Immagine { b: self.clone(), r, rad: 0, come: Come::Stira, opaca: true };
+        let q = Angoli::default().di(&cosa);
+        Tela { buf: &mut o.px, passo: w as usize, x: 0, y: 0, alfa: false }.disegna(&Disegno { area: r, op: 255, cosa, q }, r, &Scorte::default());
+        o
     }
-
-    /// Campione bilineare in coordinate 24.8.
-    pub fn sample(&self, fx: i32, fy: i32) -> u32 {
-        let ((x0, x1, tx), (y0, y1, ty)) = (vicini(fx, self.w), vicini(fy, self.h));
-        let p = |x: usize, y: usize| self.px[y * self.w as usize + x];
-        mix(mix(p(x0, y0), p(x1, y0), tx), mix(p(x0, y1), p(x1, y1), tx), ty)
-    }
-}
-
-/// I due pixel intorno a `f` (24.8) in una fila di `n`, e quanto si va verso il secondo (0..=255). Prima del centro del
-/// primo pixel c'è solo lui.
-pub(crate) fn vicini(f: i32, n: i32) -> (usize, usize, u32) {
-    let f = f.max(0);
-    let a = (f >> 8).clamp(0, n - 1);
-    (a as usize, (a + 1).min(n - 1) as usize, (f & 255) as u32)
 }
 
 #[cfg(test)]
@@ -170,5 +164,44 @@ mod tests {
         a.px[4] = 1;
         assert_eq!(a.px.as_ptr(), p);
         assert_eq!(a.px.into_vec().as_ptr(), p);
+    }
+
+    /// Ridurre fa la media dei pixel, ingrandire va da un pixel all'altro: contro i conti fatti in virgola mobile.
+    #[test]
+    fn le_misure_nuove_sono_medie() {
+        let mut h = 5u64;
+        let mut caso = |n: i32| {
+            h = crate::geom::trita(h, &[7]);
+            ((h >> 32) as i32 & i32::MAX) % n
+        };
+        for giro in 0..300 {
+            let alta = if giro % 50 == 0 { 1500 } else { 60 };
+            let mut b = Bitmap::new(caso(60) + 1, caso(alta) + 1, 0);
+            b.px.iter_mut().for_each(|p| *p = caso(i32::MAX) as u32 ^ (caso(4) as u32) << 30);
+            let (w, h) = (caso(80) + 1, caso(80) + 1);
+            let o = b.downscale(w, h);
+            assert_eq!((o.w, o.h, o.px.len()), (w, h, (w * h) as usize));
+            for (i, p) in o.px.iter().enumerate() {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                let vero = |k: u32| -> f64 {
+                    let ch = |x: i32, y: i32| (b.px[(y.clamp(0, b.h - 1) * b.w + x.clamp(0, b.w - 1)) as usize] >> k & 255) as f64;
+                    if w > b.w || h > b.h {
+                        let f = |i: i32, n: i32, d: i32| ((i as f64 + 0.5) * n as f64 / d as f64 - 0.5).clamp(0.0, (n - 1) as f64);
+                        let (fx, fy) = (f(x, b.w, w), f(y, b.h, h));
+                        let (x, y) = (fx.floor(), fy.floor());
+                        let riga = |y: i32| ch(x as i32, y) * (1.0 - fx + x) + ch(x as i32 + 1, y) * (fx - x);
+                        return riga(y as i32) * (1.0 - fy + y) + riga(y as i32 + 1) * (fy - y);
+                    }
+                    let (xs, ys) = (x * b.w / w..(x + 1) * b.w / w, y * b.h / h..(y + 1) * b.h / h);
+                    let n = (xs.len() * ys.len()) as f64;
+                    ys.flat_map(|y| xs.clone().map(move |x| (x, y))).map(|(x, y)| ch(x, y)).sum::<f64>() / n
+                };
+                for k in [0, 8, 16, 24] {
+                    let d = (vero(k) - (p >> k & 255) as f64).abs();
+                    assert!(d <= if b.h > h * 256 { 3.0 } else if w > b.w || h > b.h { 2.6 } else { 0.51 }, "giro {giro}, {}x{} -> {w}x{h}, pixel {x},{y}: {d}", b.w, b.h);
+                }
+            }
+        }
+        assert_eq!(Bitmap::default().downscale(3, 2).px.len(), 6);
     }
 }

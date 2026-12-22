@@ -4,7 +4,7 @@ use super::super::{dsp::*, math::*};
 use super::{follow, num, pick, Core, Ear, Family, Info, Late, Time};
 use alloc::boxed::Box;
 
-pub(super) static INFO: Info = Info {
+pub static INFO: Info = Info {
     id: "sibilanti",
     name: "Sibilanti",
     family: Family::Voice,

@@ -42,15 +42,28 @@ Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`),
 - Due impronte non si combinano mai con uno XOR: due voci uguali si annullano, e la tessera resta vecchia. Si usa `trita`, che conta l'ordine.
 - Il pittore disegna un foglio dopo l'altro: un'app può cambiare il proprio stato mentre si disegna, e la scrivania la riguarda al giro dopo.
 - `Desk::frame` vuole lo stesso buffer dell'altra volta: per un altro, o se ci ha disegnato qualcun altro, prima `Desk::invalidate`.
+- Per mostrare un pezzo di un'immagine non si copia: `Painter::finestra` la posa dove si vuole e ne fa vedere la parte che cade nel rettangolo.
+- Le immagini dei file si chiedono a `Thumbs` (`cx.thumbs`), nella misura in cui si vedono. Il file si legge una volta: le misure piccole, e tutte
+  quelle per cui passa un foglio che si apre, si ricavano da una già letta.
+
+## Un foglio che si muove si ridisegna, non si fotografa
+
+Aprendo, chiudendo, nell'Indice e nei Tavoli un foglio si ridisegna intero a ogni misura. Provata anche la strada solita, fotografarlo una volta
+e stirare la foto, il 22/12/2026: costa di più, perché stirare tocca ogni pixel mentre l'elenco riempie d'un colpo le parti a tinta unita, e le
+parole vengono sfocate. Milioni di istruzioni per fotogramma a 1280×800, dal vivo e con la foto: Calendario 9,9 e 12,2; Posta 9,6 e 10,4;
+Griglia 7,3 e 10,2. Una scheda video stira gratis: quando l'elenco lo dipingerà lei si potrà rifare il conto.
 
 ## Quanto costa
 
-Milioni di istruzioni per fotogramma a 1280×800, sfondo escluso (`valgrind --tool=callgrind`), prima e dopo le righe a vettori:
+Milioni di istruzioni per fotogramma a 1280×800, sfondo escluso (`valgrind --tool=callgrind`), prima e dopo le righe a vettori (Foto e Musica:
+prima e dopo che le miniature si leggono una volta sola):
 
 | | Prima | Adesso |
 |---|---|---|
 | Finestra trascinata | 10,4 | 4,9 |
 | Aprire una finestra | 17,1 | 10,0 |
+| Aprire Foto, undici foto in vista | 84,1 | 22,7 |
+| Aprire Musica | 29,9 | 11,6 |
 | Indice che si apre | 44,4 | 13,4 |
 | Tavoli, il primo | 116,5 | 30,8 |
 
@@ -85,5 +98,4 @@ cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la s
 
 ## Prossimi passi
 
-- Aprire e chiudere una finestra spostando la sua fotografia, senza ridisegnarla a ogni passo.
 - L'elenco dipinto dalla scheda video: un programma `hgpu` che per ogni tessera esegue le stesse voci, con gli stessi pixel.

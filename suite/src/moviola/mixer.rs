@@ -1,14 +1,15 @@
 //! Pagina Audio: il mixer. Ogni suono va in un bus secondo il suo ruolo (dialoghi, musica,
-//! effetti, voce); ogni bus ha riduzione del rumore (gate), equalizzatore a tre bande,
-//! compressore, volume e panoramica, muto e solo (gli effetti sono quelli di `prisma::audio::dsp`).
-//! Poi il master: volume, normalizzazione della loudness (LUFS, ITU BS.1770) e limitatore morbido.
+//! effetti, voce); ogni bus ha riduzione del rumore, equalizzatore a tre bande, compressore, volume
+//! e panoramica, muto e solo (gli effetti sono quelli di sistema, `prisma::audio::fx`).
+//! Poi il master: volume, normalizzazione della loudness (LUFS, ITU BS.1770) e limitatore.
 //! `mixdown` lavora a blocchi di 100 ms: la memoria è quella dell'uscita, non del progetto intero.
 use super::pro::{self, Keyf};
 use super::render::{self, Media};
 use super::{gen, kv, num, Project};
 use alloc::{format, string::String, vec, vec::Vec};
-use prisma::audio::dsp::{Band, Compressor, Effect, Eq, Filter, Gate, Loudness};
-use prisma::audio::math::{db, tanh, to_db};
+use prisma::audio::dsp::{Effect, Loudness};
+use prisma::audio::fx::{self, Fx, Late};
+use prisma::audio::math::{db, to_db};
 use prisma::Pcm;
 
 pub const BUSES: [(&str, &str); 4] = [("dialog", "Dialoghi"), ("music", "Musica"), ("effects", "Effetti"), ("voice", "Voce")];
@@ -231,22 +232,32 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
     let mx = p.mixer;
     let solo = mx.bus.iter().any(|b| b.solo);
     // catena di ogni bus, creata una volta: gli stati passano da un blocco all'altro
-    let mut chains: Vec<(Option<Gate>, Option<Eq>, Option<Compressor>)> = mx
+    let ready = |id: &str, set: &[(&str, f32)]| fx::ready(id, fr, 120.0, 1.0, set);
+    let mut chains: Vec<(Vec<Fx>, Late)> = mx
         .bus
         .iter()
         .map(|b| {
-            let gate = (b.nr > 0).then(|| Gate::new(fr, -62.0 + b.nr as f32 * 0.25, -(b.nr as f32) * 0.4, 2.0, 60.0, 180.0));
-            let eq = (b.eq != [0; 3]).then(|| Eq::new(fr, &[Band::new(Filter::LowShelf, 120.0, 0.707, b.eq[0] as f32), Band::new(Filter::Peak, 1000.0, 0.8, b.eq[1] as f32), Band::new(Filter::HighShelf, 8000.0, 0.707, b.eq[2] as f32)]));
-            let comp = (b.comp > 0).then(|| {
-                let mut c = Compressor::new(fr);
-                c.threshold = -8.0 - b.comp as f32 * 0.24;
-                c.ratio = 1.5 + b.comp as f32 / 20.0;
-                c.makeup = b.comp as f32 * 0.07;
-                c
-            });
-            (gate, eq, comp)
+            let mut v = Vec::new();
+            if b.nr > 0 {
+                v.push(ready("pulizia", &[("fruscio", b.nr as f32)]));
+            }
+            if b.eq != [0; 3] {
+                let [low, mid, high] = b.eq.map(|x| x as f32);
+                v.push(ready("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 1.0), ("0.dove", 120.0), ("0.quanto", low), ("1.acceso", 1.0), ("1.quanto", mid), ("1.largo", 1.7), ("2.acceso", 1.0), ("2.forma", 2.0), ("2.dove", 8000.0), ("2.quanto", high)]));
+            }
+            if b.comp > 0 {
+                let c = b.comp as f32;
+                v.push(ready("compressore", &[("soglia", -8.0 - c * 0.24), ("rapporto", 1.5 + c / 20.0), ("recupera", c * 0.07)]));
+            }
+            (v, Late::default())
         })
         .collect();
+    // I bus arrivano insieme, e tutto il mix di quanto guarda avanti il limitatore: quel pezzo si toglie in testa.
+    let delay = |v: &[Fx]| v.iter().map(Fx::delay).sum::<usize>();
+    let top = chains.iter().map(|c| delay(&c.0)).max().unwrap_or(0);
+    chains.iter_mut().for_each(|c| c.1 = Late::new(top - delay(&c.0)));
+    let mut limit = ready("limitatore", &[]);
+    let late = top + limit.delay();
     let gains: Vec<(f32, f32)> = mx
         .bus
         .iter()
@@ -257,6 +268,7 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
         })
         .collect();
     let master = db(mx.gain as f32 / 10.0 + extra_db);
+    let end = total + late as u64;
     let duckers: Vec<(u64, u64)> = items.iter().filter(|i| i.duck).map(|i| (i.at, i.at + i.n)).collect();
     let (low, ramp, look) = (p.duck as f32 / 100.0, 1.0 / (fr * 0.15), rate / 10);
     let mut env = 1.0f32;
@@ -270,8 +282,8 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
     let mut cur = [0f32; 6];
     let mut wn = 0;
     let mut b0 = 0u64;
-    while b0 < total {
-        let len = (total - b0).min(B as u64) as usize;
+    while b0 < end {
+        let len = (end - b0).min(B as u64) as usize;
         for o in 0..len {
             let t = b0 + o as u64;
             let on = duckers.iter().any(|&(s, e)| (t >= s && t < e) || (t + look >= s && t + look < e));
@@ -324,17 +336,12 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
         ml[..len].fill(0.0);
         mr[..len].fill(0.0);
         let mut peaks = [0f32; 4];
-        for (k, ([l, r], (gate, eq, comp))) in bus.iter_mut().zip(chains.iter_mut()).enumerate() {
+        for (k, ([l, r], (chain, even))) in bus.iter_mut().zip(chains.iter_mut()).enumerate() {
             let (l, r) = (&mut l[..len], &mut r[..len]);
-            if let Some(x) = gate {
-                x.process(l, r);
+            for e in chain {
+                Effect::process(e, l, r);
             }
-            if let Some(x) = eq {
-                x.process(l, r);
-            }
-            if let Some(x) = comp {
-                x.process(l, r);
-            }
+            even.run(l, r);
             let (gl, gr) = gains[k];
             for o in 0..len {
                 let (a, b) = (l[o] * gl, r[o] * gr);
@@ -343,16 +350,17 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
                 peaks[k] = peaks[k].max(a.abs().max(b.abs()));
             }
         }
-        for o in 0..len {
-            for x in [&mut ml[o], &mut mr[o]] {
-                // limitatore morbido sopra il 70%
-                let v = *x * master;
-                *x = if v.abs() < 0.7 { v } else { v.signum() * (0.7 + 0.3 * tanh((v.abs() - 0.7) / 0.3)) };
-            }
-        }
-        loud.push(&ml[..len], &mr[..len]);
+        ml[..len].iter_mut().chain(&mut mr[..len]).for_each(|x| *x *= master);
+        Effect::process(&mut limit, &mut ml[..len], &mut mr[..len]);
+        let head = (late as u64).saturating_sub(b0).min(len as u64) as usize;
+        loud.push(&ml[head..len], &mr[head..len]);
         if keep {
-            for o in 0..len {
+            // i bus si misurano a blocchi: bastano per gli strumenti
+            let [a, b, c, d] = peaks;
+            for (c, p) in cur.iter_mut().zip(peaks) {
+                *c = c.max(p);
+            }
+            for o in head..len {
                 data.push((ml[o] * 32767.0) as i16);
                 data.push((mr[o] * 32767.0) as i16);
                 cur[4] = cur[4].max(ml[o].abs());
@@ -360,12 +368,8 @@ fn run(p: &Project, items: &[Item], pcms: &[Option<Pcm>], total: u64, extra_db: 
                 wn += 1;
                 if wn == win {
                     meters.push(cur.map(level));
-                    (cur, wn) = ([0.0; 6], 0);
+                    (cur, wn) = ([a, b, c, d, 0.0, 0.0], 0);
                 }
-            }
-            // i bus si misurano a blocchi: bastano per gli strumenti
-            for k in 0..4 {
-                cur[k] = cur[k].max(peaks[k]);
             }
         }
         b0 += len as u64;
