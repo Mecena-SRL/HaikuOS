@@ -78,6 +78,8 @@ fn alloc_pages(app: u8, key: u64, code: usize, data: usize) -> bool {
     }
     true
 }
+/// Numero del programma caricato in ogni posto (`spectre::program`).
+static BORN: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
 pub const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
@@ -285,6 +287,13 @@ global_asm!(
     "4: movabs rbx, 0x8000004000",
     "3: inc qword ptr [rbx]", "jmp 3b",
     "app_mixed_end:",
+    // Ogni thread conta senza fine in un registro e copia il conto in dati + 8*t: un contesto perso
+    // nel passaggio tra due core farebbe ripartire il conto da zero.
+    ".global app_count", ".global app_count_end",
+    "app_count:",
+    "movabs rbx, 0x8000004000", "lea rbx, [rbx + rdi * 8]", "xor ecx, ecx",
+    "3: inc rcx", "mov [rbx], rcx", "jmp 3b",
+    "app_count_end:",
     // Controlla di partire pulita: OR di tutti i registri generali e di xmm0..xmm15 in dati + 0
     // (deve essere 0), poi 1 in dati + 8; finisce il thread.
     ".global app_vec", ".global app_vec_end",
@@ -323,6 +332,8 @@ extern "C" {
     static app_spin_end: u8;
     static app_mixed: u8;
     static app_mixed_end: u8;
+    static app_count: u8;
+    static app_count_end: u8;
     static app_vec: u8;
     static app_vec_end: u8;
 }
@@ -352,6 +363,7 @@ static LIFE: Life = Life::new();
 
 /// Chiude l'app; se nessun suo thread è vivo, la libera subito.
 fn close(app: u8) {
+    crate::cpumk::closed(app);
     if LIFE.kill(app) {
         free(app);
     }
@@ -502,6 +514,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
         *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
+        crate::spectre::enter(BORN[a].load(Ordering::Relaxed));
         let cr3 = (*addr_of!(CR3S))[a];
         *((top - 32) as *mut u64) = if crate::kpti::on() {
             crate::kpti::arm(top - 32, cr3) // le tabelle dell'app si caricano solo all'uscita
@@ -582,8 +595,10 @@ pub fn migrate_selftest(a: usize, b: usize) -> Option<(u64, u64)> {
     for (i, c) in [a, b].into_iter().enumerate() {
         while !POOL.submit(c, slice_job, 0) {}
         wake();
-        let t0 = crate::timer::now_us();
-        while crate::timer::now_us() < t0 + 2_000 {}
+        // Il core può metterci più di 2 ms a partire: si aspetta che l'app faccia passi nuovi.
+        let (from, t0) = (if i == 0 { 0 } else { steps[0] }, crate::timer::now_us());
+        let ran = || crate::timer::now_us() - t0;
+        while ran() < 2_000 || count() == from && ran() < 500_000 {}
         preempt(c);
         let r = loop {
             if let Some(v) = POOL.take(c) {
@@ -609,6 +624,31 @@ pub(crate) fn spin_code() -> (&'static u8, &'static u8) {
 pub(crate) fn mixed_code() -> (&'static u8, &'static u8) {
     // SAFETY: simboli dell'app definiti sopra.
     unsafe { (&app_mixed, &app_mixed_end) }
+}
+
+/// Codice dell'app coi thread che contano ognuno per sé, e il conto del thread `t`.
+pub(crate) fn count_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_count, &app_count_end) }
+}
+
+pub(crate) fn count_of(app: u8, t: usize) -> u64 {
+    userland::data_u64(&mut space(app), 8 * t as u64)
+}
+
+/// Thread che il monolite concede adesso all'app, che ne ha `live` non finiti.
+pub(crate) fn cpu_threads(app: u8, live: usize) -> usize {
+    with_mono(|m| m.cpu_threads(app, live))
+}
+
+/// Il ring 3 è attivo e il monolite c'è.
+pub(crate) fn ready() -> bool {
+    MONO_READY.load(Ordering::Acquire)
+}
+
+/// Nessuna quota concessa ad app.
+pub(crate) fn idle() -> bool {
+    with_mono(|m| m.idle())
 }
 
 /// Contatore dell'app che conta.
@@ -640,6 +680,7 @@ fn load_at(app: u8, name: &str, m: &AppManifest, code: (&u8, &u8), base: u64, la
     }
     // SAFETY: l'app non gira mentre si scrive il suo CR3.
     unsafe { (*addr_of_mut!(CR3S))[app as usize] = cr3 };
+    BORN[app as usize].store(crate::spectre::program(), Ordering::Relaxed);
     with_mono(|mono| mono.launch(app, m))
 }
 
@@ -767,6 +808,22 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     let par = parallel(total.cpu_threads as usize);
     let (n, mask) = par.unwrap_or((0, 0));
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
+}
+
+/// Due app a turno sullo stesso core: una barriera a ogni cambio, nessuna se resta la stessa.
+pub fn spectre_selftest() -> bool {
+    const B: u8 = 3;
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    let mut ok = load(userland::APP, &TEST_APP, code) && load(B, &TEST_APP, code);
+    let before = crate::spectre::switches();
+    for app in [userland::APP, B, B, userland::APP, userland::APP, B] {
+        ok = ok && run_slice(app, 0, USER_BASE) == PREEMPTED;
+    }
+    let n = crate::spectre::switches() - before;
+    close(userland::APP);
+    close(B);
+    ok && n == 4
 }
 
 /// Con la protezione da Meltdown accesa: nelle tabelle di un'app che ha già girato ci sono solo le sue

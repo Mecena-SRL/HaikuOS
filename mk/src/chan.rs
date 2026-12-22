@@ -125,6 +125,18 @@ impl<D: Device, const S: usize, const N: usize> Chan<D, S, N> {
         true
     }
 
+    /// Monolite: il driver è ripartito da capo (`dev` già pronto). Code e buffer vuoti, guasti azzerati.
+    pub fn restart(&mut self) {
+        self.sup = Supervisor::new(u32::MAX, 2);
+        self.sup.watch(EP, 0);
+        self.link.down.reset();
+        self.link.up.reset();
+        self.owner = [Owner::Free; N];
+        self.posted = NONE;
+        self.ready = None;
+        self.fault = None;
+    }
+
     pub fn stopped(&self) -> bool {
         self.sup.is_stopped(EP)
     }

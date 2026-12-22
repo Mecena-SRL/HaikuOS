@@ -30,7 +30,8 @@ pub struct Hooks {
     /// Memoria libera: pagine per i programmi, byte per i loro file.
     pub free: fn() -> (usize, usize),
     /// La rete per un programma che ha il permesso. Buttarla chiude le sue connessioni.
-    pub net: fn() -> Box<dyn Net>,
+    /// La rete per il programma con questa chiave (`Run::chi`), con la sua preferenza (`crate::vie`).
+    pub net: fn(&str) -> Box<dyn Net>,
     /// Il programma che prepara le app dai pacchetti (`apps/officina`), in gzip; vuoto se non c'è.
     pub officina: &'static [u8],
     /// Un GitHub finto, solo per le prove (`x86/scripts/github-finto.py`); vuoto: quello vero.
@@ -567,7 +568,7 @@ impl Run {
         if concessi & NET == 0 && !self.di_sistema {
             self.net = None;
         } else {
-            self.net.get_or_insert_with(h.net);
+            self.net.get_or_insert_with(|| (h.net)(&self.chi));
         }
         let end = mono() + ns;
         // I file che scrive stanno in memoria: al massimo tre quarti di quella libera adesso.

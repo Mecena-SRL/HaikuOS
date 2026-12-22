@@ -358,7 +358,7 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 
 | Blocco | Che cos'è | Semplice | Avanzata | Pro |
 |---|---|---|---|---|
-| Tessera | ogni pannello: una testa col nome, il corpo, un bordo da tirare | Due pannelli e il tempo, fermi: non c'è niente da sistemare. Su uno schermo stretto si mettono in fila da soli | Quattro posti fissi (materiale, visore, aspetto, tempo): si allargano, si stringono, si chiudono dal titolo | Tutto si sposta prendendolo dal nome: al bordo divide, al centro diventa una scheda. Si stacca in un foglio o va su un altro schermo; una puntina la tiene ferma sul pezzo scelto |
+| Tessera | ogni pannello: una testa col nome, il corpo, un bordo da tirare | Due pannelli e il tempo, fermi: non c'è niente da sistemare. Su uno schermo stretto si mettono in fila da soli | Quattro posti fissi (materiale, visore, aspetto, tempo): si allargano, si stringono, si chiudono dal titolo | Tutto si sposta prendendolo dal nome, sempre, senza un modo per comporre (Ivan, 22/12/2026): al bordo divide, sopra un nome si impila, in mezzo resta libero. Quelli liberi si attaccano con la calamita e si muovono insieme, su uno, due o tre schermi; una puntina tiene fermo il pezzo scelto |
 | Disposizioni | il banco salvato con un nome, su uno o due schermi | Una sola, quella giusta | Sei pagine nel titolo: Materiale, Montaggio, Effetti, Colore, Suono, Esporta. Sul secondo schermo il visore, il tempo o gli strumenti | Le tue, un tasto ognuna: quella che lasci si salva da sola, «Com'era» la rimette in ordine |
 | Comandi | un elenco solo di tutto quello che si può fare | Una riga di verbi sotto il film, che cambia con quello che scegli: Dividi, Volume, Velocità, Filtri, Testo, Elimina | Si trovano da Cerca, ognuno col suo tasto; una tastiera disegnata, anche con le mani di Avid o di Premiere | Un comando trascinato sulla testa di una tessera diventa un pulsante |
 
@@ -394,7 +394,7 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 | Blocco | Che cos'è | Semplice | Avanzata | Pro |
 |---|---|---|---|---|
 | Attrezzo | uno solo, che cambia secondo dove lo appoggi | Il bordo accorcia, il centro sposta, il taglio fra due pezzi si tira. Niente da scegliere | Lo stesso, più la lama e l'intervallo; «Spinge» o «Libero» in vista | Anche alla maniera di Avid (sopra copre, sotto spinge) o con gli attrezzi uno per uno come in Premiere |
-| Dove lo metto | come entra una ripresa nel film | Fra due pezzi entra, sopra un pezzo lo copre e lo segue, in fondo si accoda | Mentre trascini compaiono gli arrivi: Entra, Copri, Sopra, Al posto di | Anche A misura e Punto contro punto; ogni arrivo ha il suo tasto |
+| Dove lo metto | come entra una ripresa nel film | Fra due pezzi entra, sopra un pezzo lo copre e lo segue, in fondo si accoda | Sei arrivi, sull'immagine del film mentre trascini e sotto la ripresa: Entra, Copri, Sopra, In coda, Al posto di, A misura. Il film mostra già come verrà | Gli stessi, coi tasti da 1 a 6 e Invio per l'ultimo; [ e ] del film dicono dove e quanto. Anche Punto contro punto |
 | Taglio fine | rifinire il punto esatto | Tirando un bordo vedi l'ultimo fotogramma che esce e il primo che entra | Doppio clic sul taglio: il punto gira da solo e J K L lo spostano | Più tagli insieme, quattro fotogrammi, il suono anche sotto il fotogramma |
 | Velocità | più lento, più veloce, fermo | Cinque velocità, al contrario, fermo, replay | Un cursore, e tratti con velocità diverse | La curva della velocità, e come si mescolano i fotogrammi |
 

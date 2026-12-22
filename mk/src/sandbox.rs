@@ -369,20 +369,28 @@ pub fn draw_with_data<D: Screen, const N: usize>(sb: &Sandboxes<N>, scr: &mut D,
         return Reply::Denied(Deny::UnknownApp);
     };
     match (content(s.caps, call), call) {
-        (Reply::Ok, Call::Draw { x, y, w, h }) => match page.get(..w as usize * h as usize) {
+        (Reply::Ok, Call::Draw { x, y, w, h }) => match first(page, w as usize * h as usize) {
             Some(px) if scr.draw(app, x, y, w, h, px) => Reply::Ok,
             _ => Reply::Denied(Deny::BadCall),
         },
-        (Reply::Ok, Call::Paint { len }) => match page.get(..len as usize) {
+        (Reply::Ok, Call::Paint { len }) => match first(page, len as usize) {
             Some(c) if scr.paint(app, c) => Reply::Ok,
             _ => Reply::Denied(Deny::BadCall),
         },
-        (Reply::Ok, Call::Declare { len }) => match page.get(..len as usize) {
+        (Reply::Ok, Call::Declare { len }) => match first(page, len as usize) {
             Some(d) if scr.declare(app, d) => Reply::Ok,
             _ => Reply::Denied(Deny::BadCall),
         },
         (r, _) => r,
     }
+}
+
+/// I primi `n` byte (quanti ne dice l'app), o niente: limite valido anche per l'esecuzione anticipata.
+pub(crate) fn first(page: &[u8], n: usize) -> Option<&[u8]> {
+    if n > page.len() {
+        return None;
+    }
+    page.get(..haiku_caps::nospec(n, page.len() + 1))
 }
 
 /// Coda dei tasti nel monolite: il compositore ci mette i tasti della finestra col fuoco.
