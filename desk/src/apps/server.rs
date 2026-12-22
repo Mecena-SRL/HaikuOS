@@ -58,6 +58,7 @@ const SHR: u16 = 600; // 600..=999
 const PICK: u16 = 1000; // 1000..=1099: il servizio di cui si vede la scheda
 /// Voci di menu e verbi: fuori da 1-52 e 900-999, che sono del sistema.
 const M_GO: u16 = 1600; // 1600..=1608
+const M_SIDE: u16 = 1609;
 const M_NEWU: u16 = 1620;
 const M_NEWS: u16 = 1621;
 const M_ADDR: u16 = 1622;
@@ -79,6 +80,8 @@ pub struct Server {
     /// Finestra stretta: si vede l'elenco dei pannelli invece di un pannello.
     list: bool,
     wide: bool,
+    /// La barra laterale chiusa dal suo tasto (foglio largo).
+    chiusa: bool,
     lato: Lato,
     sel: Option<Uid>,
     /// Il servizio di cui si vede la scheda (indice in `CATALOG`).
@@ -129,6 +132,7 @@ impl Server {
             actor,
             pane: 0,
             list: true,
+            chiusa: false,
             wide: true,
             lato: Lato::default(),
             sel: Some(actor),
@@ -568,11 +572,16 @@ impl Server {
         p.text(x + 40, y + 8 + th.fs, th.fs_small, "Amministratore", th.text2);
     }
 
+    /// L'elenco dei pannelli si vede: a fianco, o da solo nel foglio stretto.
+    fn barra_su(&self) -> bool {
+        if self.wide { !self.chiusa } else { self.list }
+    }
+
     /// Barra laterale di sistema (isola): chi sono, poi i pannelli con la tessera tonda, concentrica
     /// alla riga.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
-        let l = self.lato.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.lato.isola(p, r, &th);
         let oc = p.clip_to(l);
         self.who_am_i(cx, p, l.x + 10, l.y + 8);
         p.restore(oc);
@@ -1124,11 +1133,11 @@ impl App for Server {
             self.nets = net::schede().iter().map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
             self.nets_t = cx.now_ms.max(1);
         }
-        let sb = if self.wide { ui::LATO } else { 0 };
+        let sb = ui::larghi(p, r.w, [self.wide && !self.chiusa, false])[0];
         let x0 = r.x + sb;
         let area0 = Rect::new(x0, r.y, r.r() - x0, r.h);
-        if self.wide {
-            self.draw_side(cx, p, r);
+        if sb > 0 {
+            self.draw_side(cx, p, Rect { w: sb, ..r });
         }
         self.side = self.hits.0.len();
         let area = area0.inset_xy(if self.wide { 20 } else { 12 }, 12);
@@ -1146,7 +1155,7 @@ impl App for Server {
         if !self.note.is_empty() {
             let t = *self.said.get_or_insert(cx.now_ms);
             if cx.now_ms.wrapping_sub(t) < SAID {
-                ui::notice(p, r, &self.note, &th);
+                ui::biglietto(p, r, &self.note, false, &th);
             } else {
                 self.note.clear();
                 self.said = None;
@@ -1238,7 +1247,11 @@ impl App for Server {
         for (i, n) in NAMES.iter().enumerate() {
             v.push(MenuItem::new(n, "", M_GO + i as u16).on(self.pane == i && (self.wide || !self.list)));
         }
+        v.extend([MenuItem::sep(), MenuItem::new("Barra laterale", "F9", M_SIDE).on(self.barra_su())]);
         alloc::vec![("Server", v)]
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [Some((M_SIDE, self.barra_su())), None, None]
     }
     fn head(&self) -> Vec<MenuItem> {
         // Non dipende dalla larghezza: l'intestazione si disegna prima della pagina.
@@ -1251,6 +1264,8 @@ impl App for Server {
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.touched = true;
         match id {
+            M_SIDE if self.wide => self.chiusa = !self.chiusa,
+            M_SIDE => self.list = !self.list,
             M_NEWU => {
                 self.go_pane(8);
                 self.focus = Some(0);

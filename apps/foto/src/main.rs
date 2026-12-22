@@ -624,12 +624,15 @@ fn month_name(b: &mut [u8], min: u32) -> usize {
 }
 
 fn paint(d: &mut Cmds, a: &App) {
-    let tw = tab_w();
-    for (i, v) in VIEWS[..CATS0].iter().enumerate() {
-        d.button_h(12 + i as u16 * tw, 8, tw - 8, 32, v.as_bytes(), i == a.view);
+    // Le viste col selettore del sistema; l'ultima passa da una raccolta all'altra.
+    let mut w: [&[u8]; CATS0 + 1] = [b"Raccolte"; CATS0 + 1];
+    for (w, v) in w.iter_mut().zip(&VIEWS[..CATS0]) {
+        *w = v.as_bytes();
     }
-    let c = if a.view >= CATS0 { VIEWS[a.view] } else { "Raccolte" };
-    d.button_h(12 + CATS0 as u16 * tw, 8, tw - 8, 32, c.as_bytes(), a.view >= CATS0);
+    if a.view >= CATS0 {
+        w[CATS0] = VIEWS[a.view].as_bytes();
+    }
+    d.segments(12, 10, tab_w() * w.len() as u16, 30, a.view.min(CATS0), &w);
     if a.qn > 0 {
         let mut b = [0u8; 48];
         b[..7].copy_from_slice(b"Cerca: ");

@@ -157,6 +157,25 @@ pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Co
     }
 }
 
+/// Righe di testo a capo, ognuna non più larga di `w`.
+pub fn a_capo(p: &mut Painter, size: i32, s: &str, w: i32) -> alloc::vec::Vec<String> {
+    let mut out = alloc::vec::Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let t = if cur.is_empty() { String::from(word) } else { alloc::format!("{cur} {word}") };
+        if !cur.is_empty() && p.text_w(size, &t) > w {
+            out.push(core::mem::take(&mut cur));
+            cur = String::from(word);
+        } else {
+            cur = t;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Casella di Cerca, una sola in tutto il sistema (titolo, Indice, filtri delle app): capsula incavata,
 /// lente al centro della curva, testo (o `hint`), `stato` in fondo («2 di 7») e, appena c'è del testo,
 /// la × di Cancella: ne ritorna il posto. `mouse` serve al velo sotto la ×.
@@ -265,13 +284,79 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
 /// Barra laterale (a sinistra, per spostarsi) e ispettore (a destra, su ciò che è scelto, sempre con
 /// la ×): isole di carta staccate `ISOLA` punti dai bordi del foglio, con gli angoli concentrici ai
 /// suoi (21/12/2026). Larghezze delle colonne: l'isola sta `ISOLA` punti dentro da ogni lato.
-pub use crate::stile::{ISOLA, ISPETTORE, LATO};
+pub use crate::stile::{ISOLA, ISPETTORE, LATO, SOTTO_MIN, INTERO};
 
 /// Disegna l'isola nella colonna `col` e la restituisce.
 pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
     let r = col.inset(ISOLA);
     p.rrect(r, th.radius, th.sidebar | 0xFF00_0000);
     r
+}
+
+/// Larghezza di barra laterale e ispettore a fianco in un foglio largo `w` (`su` = quali si vedono).
+pub fn larghi(p: &Painter, w: i32, su: [bool; 2]) -> [i32; 2] {
+    haiku_testo::posti::larghezze(w, [LATO, ISPETTORE], [p.posti[0], p.posti[1]], su)
+}
+
+/// L'isola di un posto a fianco (`k` 0 barra laterale, 1 ispettore): il suo bordo si trascina.
+pub fn posto(p: &mut Painter, k: u8, col: Rect, th: &Theme) -> Rect {
+    bordo(p, k, col, th);
+    isola(p, col, th)
+}
+
+/// Un posto (0 barra laterale, 1 ispettore) aperto sopra il contenuto, dove a fianco non ci sta: velo,
+/// ombra e isola, dal suo lato. Torna la colonna e l'isola.
+pub fn sopra(p: &mut Painter, r: Rect, k: usize, th: &Theme) -> (Rect, Rect) {
+    p.fill(r, rgba(0, 40));
+    let w = [LATO, ISPETTORE][k].min(r.w * 4 / 5);
+    let col = Rect::new(if k == 0 { r.x } else { r.r() - w }, r.y, w, r.h);
+    p.shadow(col.inset(ISOLA), th.radius, 12, 3, th.shadow);
+    (col, isola(p, col, th))
+}
+
+/// Altezza del posto sotto in un'area alta `h`: di partenza un terzo, poi quella voluta dalla persona,
+/// anche tutta (due clic sulla sua testa).
+pub fn alto(p: &Painter, h: i32) -> i32 {
+    let v = match p.posti[2] {
+        0 => (h / 3).min(260),
+        INTERO => h,
+        v => v.min(h - SOTTO_MIN),
+    };
+    v.max(SOTTO_MIN).min(h)
+}
+
+/// Il posto sotto (tempo, risultato, console) nella zona `col`: un'isola come le altre, nella prima riga
+/// il nome e la ×. Torna dove si disegna, sotto la prima riga, e la ×.
+pub fn sotto(p: &mut Painter, ic: &mut Icons, col: Rect, nome: &str, th: &Theme) -> (Rect, Rect) {
+    let r = isola(p, col, th);
+    let (testa, dentro) = r.split_top(36);
+    if p.strato != 0 {
+        p.bordi.push((p.strato, 3, p.dev(testa), col.h));
+    }
+    bordo(p, 2, col, th);
+    occhiello(p, r.x + 14, r.y + 21 - th.fs_small * 5 / 8, r.w - 60, nome, th);
+    (Rect { h: dentro.h - ISOLA, ..dentro }, chiudi(p, ic, r, th))
+}
+
+/// Il bordo del posto `k` nella colonna `col`, nel vuoto accanto all'isola: lo tira il sistema
+/// (`Drag::Bordo`), l'app riceve solo la larghezza nuova. Sotto il puntatore mostra una maniglia.
+pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
+    let aria = if th.row_h >= 44 { 8 } else { 2 };
+    // Il vuoto di 6 accanto all'isola, e la maniglia nel suo mezzo.
+    let (vuoto, m) = if k == 2 {
+        (Rect::new(col.x, col.y, col.w, ISOLA), Rect::new(col.cx() - 18, col.y + 1, 36, ISOLA - 2))
+    } else {
+        let x = if k == 0 { col.r() - ISOLA } else { col.x };
+        (Rect::new(x, col.y, ISOLA, col.h), Rect::new(x + 1, col.cy() - 18, ISOLA - 2, 36))
+    };
+    let zona = if k == 2 { vuoto.inset_xy(0, -aria) } else { vuoto.inset_xy(-aria, 0) };
+    let (sopra, tira) = (p.tocco(zona) > 0, p.tira == Some(k));
+    if p.strato != 0 {
+        p.bordi.push((p.strato, k, p.dev(zona), if k == 2 { col.h } else { col.w }));
+    }
+    if sopra || tira {
+        p.rrect(m, 2, if tira { th.accent } else { th.text3 });
+    }
 }
 
 /// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
@@ -298,10 +383,26 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
     th.text
 }
 
+/// Scelta e passaggio dentro il contenuto (file, messaggi, persone): velo e filo di luce, grigia se
+/// il foglio non ha il fuoco. La capsula piena (`riga`) è solo della barra laterale e dei menu.
+pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot: bool) {
+    let rad = crate::stile::CURVA_RIQUADRO;
+    if sel {
+        p.rrect(r, rad, if active { fade(th.accent, 56) } else { th.sel_soft });
+        if active {
+            p.stroke(r, rad, 1, fade(th.accent, 150));
+        }
+    } else if hot {
+        p.rrect(r, rad, fade(th.accent, 20));
+        p.stroke(r, rad, 1, fade(th.accent, 80));
+    }
+}
+
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
-    p.circle(x.cx(), x.cy(), 11, th.sel_soft);
+    let c = if p.tocco(x) > 0 { mix(th.sel_soft, th.text, 40) } else { th.sel_soft };
+    p.circle(x.cx(), x.cy(), 11, c);
     draw_sym(p, ic, Sym::Close, x.inset(6), th.text2);
     x
 }
@@ -582,7 +683,8 @@ impl TextField {
         p.scrivibile(r);
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
-        let pad = (r.h / 3).max(6);
+        // Il testo comincia dove la curva è finita anche all'occhio.
+        let pad = (r.h * 2 / 5).max(8);
         self.scrivi(p, r, (r.x + pad, r.w - 2 * pad), hint, segreto, focus, th);
     }
     /// Il testo dentro `r`, largo `w` da `x`: scorre perché il cursore resti in vista; sotto, la scelta.
@@ -596,7 +698,8 @@ impl TextField {
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
         if t.is_empty() {
-            p.text_fit(x, ty, th.fs, hint, th.text3, w, Weight::Regular);
+            // Col fuoco il segnaposto lascia posto al cursore.
+            p.text_fit(x + 2 * focus as i32, ty, th.fs, hint, th.text3, w, Weight::Regular);
         }
         let old = p.clip_to(Rect::new(x - 1, r.y, w + 3, r.h));
         let sh = (th.fs * 8 / 5).min(r.h - 6);
@@ -613,25 +716,25 @@ impl TextField {
     }
 }
 
-/// Avviso in basso con «Annulla» (i toast di GNOME), d'inchiostro sulla carta: ritorna il pulsante.
-pub fn toast(p: &mut Painter, main: Rect, t: &str, th: &Theme) -> Rect {
-    let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
-    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
-    p.rrect(tr, tr.h / 2, fade(th.text, 240));
-    p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
-    let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
-    p.rrect(ub, ub.h / 2, fade(th.window, 50));
+/// Il biglietto rovesciato, uno solo per la scrivania e per le app (bibbia, «Avvisi e stato»): capsula
+/// d'inchiostro alta 36 in basso al centro di `area`, larga quanto le parole; con `annulla` il verbo sta in
+/// grassetto nella sua capsula da 28. Ritorna il biglietto: si preme tutto.
+pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme) -> Rect {
+    let (fs, h) = (th.fs, th.fs * 36 / 13);
     // «Annulla» qui è Undo, non Cancel: stessa parola in italiano.
-    p.text_center(ub, th.fs_small, crate::lang::say("Annulla", "Undo"), th.window, Weight::Bold);
-    ub
-}
-
-/// Come `toast` ma senza «Annulla», per ciò che non si disfa («Dettagli copiati»).
-pub fn notice(p: &mut Painter, main: Rect, t: &str, th: &Theme) {
-    let w = (p.text_w(th.fs_small, t) + 40).min(main.w - 20);
-    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
-    p.rrect(tr, tr.h / 2, fade(th.text, 240));
-    p.text_center(tr, th.fs_small, t, th.window, Weight::Regular);
+    let v = crate::lang::say("Annulla", "Undo");
+    let vw = if annulla { p.width_raw(fs, v, crate::text::Face::Ui, Weight::Bold) + h - 8 } else { 0 };
+    let coda = if annulla { vw + 16 } else { h / 2 };
+    let w = (h / 2 + p.text_w(fs, t) + coda).min(area.w - 16);
+    let r = Rect::new(area.cx() - w / 2, area.b() - h - 12, w, h);
+    p.rrect(r, h / 2, th.text);
+    p.text_fit(r.x + h / 2, r.y + (h - fs * 5 / 4) / 2, fs, t, th.window, w - h / 2 - coda, Weight::Regular);
+    if annulla {
+        let vr = Rect::new(r.r() - vw - 4, r.y + 4, vw, h - 8);
+        p.rrect(vr, vr.h / 2, fade(th.window, 51));
+        p.text_center(vr, fs, v, th.window, Weight::Bold);
+    }
+    r
 }
 
 /// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza

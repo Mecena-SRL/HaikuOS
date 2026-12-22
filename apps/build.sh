@@ -36,3 +36,6 @@ as linux/vdso.s -o linux/p.o
 ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
 objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
 rm linux/p.o
+# La libreria C dei programmi Windows (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+(cd hcrt && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
+cp hcrt/target/x86_64-pc-windows-gnu/release/hcrt.dll bin/hcrt-x86_64.dll

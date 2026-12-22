@@ -195,8 +195,9 @@ impl<'a> Layout<'a> {
             let j = if back { 1.0 - j } else { j };
             let a = share(ks.align_self.unwrap_or(s.align_items));
             let (ax, ay) = if row { (j, a) } else { (a, j) };
-            out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y + if sp.h != FREE { ay * sp.h } else { 0.0 }, ax, ay: if sp.h != FREE { ay } else { 0.0 } });
+            out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y, ax, ay });
         }
+        let own = out.oof.len();
         // Fila 1: basi e limiti.
         let mut items: Vec<It> = Vec::with_capacity(units.len());
         for u in units {
@@ -222,7 +223,10 @@ impl<'a> Layout<'a> {
                 let (cmin, cmax) = self.unit_widths(n, &it.u);
                 let ratio = nat.and_then(|x| x.ratio).or(ks.aspect);
                 // Altezza già decisa (anche perché si allunga): la larghezza segue le proporzioni.
-                let tall = len(ks.height, sp.h).map(|h| if ks.border_box { (h - ey).max(0.0) } else { h });
+                let fills = ks.height == Size::Auto && align == Align::Stretch && sp.h != FREE && !s.flex_wrap && it.auto_c == [false; 2];
+                let tall = if fills { Some((sp.h - it.c[0] - it.c[1] - ey).max(0.0)) } else {
+                    len(ks.height, sp.h).map(|h| if ks.border_box { (h - ey).max(0.0) } else { h })
+                };
                 let content = match (tall, ratio) {
                     (Some(h), Some(r)) => h * r,
                     _ => cmax,
@@ -397,6 +401,8 @@ impl<'a> Layout<'a> {
             at += h + line_gap + between;
         }
         out.h = if row { if lines.is_empty() { 0.0 } else { room.max(0.0) } } else { main };
+        let high = if sp.h != FREE { sp.h } else { out.h.min(sp.max_h).max(sp.min_h) };
+        out.oof[..own].iter_mut().for_each(|o| o.y += o.ay * high);
     }
 
     /// Vincoli di un elemento di una colonna prima di sapere la sua altezza.

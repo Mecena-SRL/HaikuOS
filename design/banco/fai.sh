@@ -20,6 +20,6 @@ HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/n
 (cd creative-desk && cargo build --release --example preview -q 2>/dev/null)
 creative-desk/target/release/examples/preview 2560 1600 $v/moviola moviola 2>/dev/null
 creative-desk/target/release/examples/preview 2560 1600 $v/creative diapason-editor 2>/dev/null
-# Le tavole: le app oggi, le app del banco, i testi, i controlli, scrivere, il puntatore, i player, il sistema, l'Indice aperto.
-printf '%s\n' app-oggi banco testi controlli editor puntatore player sistema indice-grande |
+# Le tavole: le app oggi e domani, Diapason coi giri, il linguaggio delle app, le app del banco, i testi, i controlli, scrivere, il puntatore, i player, il sistema, l'Indice aperto.
+printf '%s\n' app-oggi app-domani diapason linguaggio banco testi controlli editor puntatore player sistema indice-grande |
   OUT="$out" xargs -P4 -I% env PAGINA=design/banco/%.html node design/manuale/foto.js 2

@@ -24,7 +24,7 @@ Priorità: **P1** avvio e uso base; **P2** sistema utilizzabile; **P3** più ava
 | **GPU** | PCI (classe 0x03), ACPI | Framebuffer UEFI (GOP) o modo lineare; nessuna accelerazione | NVIDIA, AMD, Intel integrata: DRM-like, a comandi asincroni | P1 generico, P3 specifici | Solo framebuffer |
 | **Accelerazione grafica** | Come sopra | Rendering software (sempre) | Vulkan/compute tramite driver specifico | P2 | No |
 | **Risoluzione e più schermi** | EDID via DDC, GOP | Scala a risoluzione nativa; fallback 640×480 | Modi multipli, HDMI/DP specifici | P2 | Solo fallback |
-| **Audio** | PCI (HDA, 0x0403), USB Audio Class | Intel HDA (quasi universale) + USB Audio Class | Codec specifici (Realtek, ecc.) | P2 | No |
+| **Audio** | PCI (HDA, 0x0403), USB Audio Class | Intel HDA (quasi universale) + USB Audio Class | Codec specifici (Realtek, ecc.) | P2 | Intel HDA, AC97, USB Audio 1 e 2 in emulatore ([audio.md](audio.md)), mai su un PC vero |
 | **Wi-Fi / Bluetooth** | PCI, USB | Solo rete cablata (ethernet) come base | Chip per chip; firmware redistribuibile **da verificare** | P2 | Frame ethernet: sì (`sim/src/net.rs`) |
 | **Ethernet** | PCI, USB | Driver per controller standard (e1000-like, virtio-net) | Per scheda | P1 | Frame: sì |
 | **SSD / dischi** | PCI classe 0x01: NVMe (0x0108), AHCI (0x0106), USB Mass Storage | NVMe e AHCI (standard, coprono quasi tutto) | Solo se una scheda non segue lo standard | P1 | Blocchi: sì (`storage.rs`) |
@@ -74,7 +74,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
 | Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
-| MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
+| MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP; la GPU Intel ha il driver ma il firmware la nasconde ([gpu-intel.md](gpu-intel.md) §4), quella AMD no | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
 
@@ -106,10 +106,10 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Famiglia | C'è | Manca, dal più diffuso |
 |---|---|---|
 | Scheda madre e chipset | PCI con bridge, APIC e fino a 8 core, IOMMU VT-d (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit fino a 512 GB | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 8 core |
-| Rete cablata | Intel 8254x e 82574 (`e1000.rs`), virtio-net, USB CDC-ECM | Realtek RTL8111/8168, Intel I219 (e1000e), Intel I210/I225/I226 |
+| Rete cablata | Intel 8254x (`e1000.rs`), 82574 (`nicdrv/`, e1000e), 82576, RTL8139, PCnet, virtio-net, USB CDC-ECM; scritti ma da verificare su hardware: Realtek RTL8111/8168, Intel I217/I218/I219, I210/I211/I350, Realtek RTL8125/8126, Intel I225/I226 | Realtek RTL8127, Marvell/Aquantia AQC |
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
-| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
-| Audio | AC97 (macchine virtuali) | Intel HDA (quasi tutti i PC dal 2004), audio USB |
+| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dall'8ª all'11ª generazione ([gpu-intel.md](gpu-intel.md): calcolo e copia sullo schermo, mai su una scheda vera), NVIDIA Pascal (lettura, motore di copia); più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, dalla 12ª in poi; AMD; NVIDIA oltre Pascal |
+| Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore ([audio.md](audio.md)) | Mac col T2, telefoni |
 | USB | xHCI, tastiera e mouse HID | hub, EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |

@@ -8,6 +8,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use crate::font::Tag;
 
 /// Proprietà personalizzate (`--x`) con i valori già sostituiti.
 pub type Custom = BTreeMap<String, Rc<Vec<Cv>>>;
@@ -197,6 +198,74 @@ pub enum BgSize {
     Wh(Option<Lp>, Option<Lp>),
 }
 
+/// Con che cosa si riempie o si traccia una forma SVG.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvgPaint {
+    None,
+    /// `currentcolor`.
+    Current,
+    Color(Color),
+    /// `url(#id)` e il colore di riserva.
+    Url(String, Option<Color>),
+    /// Riempimento (o tratto, se vero) della linea di cui si disegna la freccia.
+    Context(bool),
+}
+
+/// Proprietà delle forme SVG che si ereditano.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ink {
+    pub fill: SvgPaint,
+    pub stroke: SvgPaint,
+    pub fill_op: f32,
+    pub stroke_op: f32,
+    /// `fill-rule` e `clip-rule`: pari-dispari.
+    pub even: bool,
+    pub clip_even: bool,
+    pub width: Lp,
+    /// `butt`, `round`, `square`; `miter`, `round`, `bevel`.
+    pub cap: u8,
+    pub join: u8,
+    pub miter: f32,
+    pub dash: Vec<Lp>,
+    pub dash_at: Lp,
+    /// `text-anchor`: 0 inizio, 1 centro, 2 fine.
+    pub anchor: u8,
+    /// `paint-order`: prima il tratto, poi il riempimento.
+    pub stroke_first: bool,
+    /// `marker-start`, `marker-mid`, `marker-end`: riferimenti.
+    pub markers: [Option<Rc<str>>; 3],
+}
+
+/// Proprietà delle forme SVG che non si ereditano.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgOwn {
+    pub stop: Color,
+    pub stop_op: f32,
+    pub flood: Color,
+    pub flood_op: f32,
+    /// `vector-effect: non-scaling-stroke`.
+    pub fixed_stroke: bool,
+    /// `dominant-baseline`: 0 alfabetica, 1 a metà della x, 2 centrale, 3 appesa, 4 in cima, 5 in fondo.
+    pub baseline: u8,
+    /// `transform-box: fill-box`.
+    pub fill_box: bool,
+    /// `mask-type: alpha`.
+    pub mask_alpha: bool,
+}
+
+/// `clip-path`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipShape {
+    Url(String),
+    /// Distanze dai lati (alto, destra, basso, sinistra) e raggi.
+    Inset([Lp; 4], [(Lp, Lp); 4]),
+    /// Raggi (`None`: 0 lato più vicino, 1 più lontano) e centro.
+    Ellipse([Result<Lp, u8>; 2], bool, (Lp, Lp)),
+    /// Regola pari-dispari e vertici.
+    Polygon(bool, Vec<(Lp, Lp)>),
+    Path(bool, String),
+}
+
 /// `vertical-align`; `Len`: percentuale dell'interlinea.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VAlign {
@@ -252,6 +321,12 @@ pub struct Frame {
     pub sc: f32,
 }
 
+/// Nomi di `mix-blend-mode`, nell'ordine usato dal disegno.
+pub const BLENDS: [&str; 17] = [
+    "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion",
+    "hue", "saturation", "color", "luminosity", "plus-lighter",
+];
+
 /// `filter`: sfocatura in px e funzioni di colore (identità: 0 per blur/gray/sepia/invert, 1 per gli altri).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Filter {
@@ -262,6 +337,14 @@ pub struct Filter {
     pub bright: f32,
     pub contrast: f32,
     pub saturate: f32,
+    /// `hue-rotate`, gradi.
+    pub hue: f32,
+    /// `drop-shadow`: spostamento, sfocatura (deviazione), colore.
+    pub shadow: Option<(f32, f32, f32, Color)>,
+}
+
+impl Filter {
+    pub const NONE: Filter = Filter { blur: 0.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0, hue: 0.0, shadow: None };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -442,10 +525,14 @@ pub struct ComputedStyle {
     pub mono13: bool,
     pub font_weight: u16,
     pub italic: bool,
-    pub monospace: bool,
-    /// Famiglia con le grazie (`serif`, Georgia, Times…).
-    pub serif: bool,
     pub font_family: Rc<Vec<String>>,
+    /// `font-stretch`, in percento.
+    pub font_stretch: f32,
+    /// `font-variation-settings`.
+    pub font_axes: Rc<Vec<(Tag, f32)>>,
+    /// Funzioni OpenType accese (1) o spente (0), in ordine di importanza: il terzo numero dice da
+    /// quale proprietà vengono.
+    pub font_features: Rc<Vec<(Tag, u16, u8)>>,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     /// Allineamento dei blocchi figli (`<center>`, `align=…`): 0 nessuno, 1 centro, 2 destra.
@@ -457,6 +544,8 @@ pub struct ComputedStyle {
     pub deco_color: Option<Color>,
     pub text_shadow: Option<Shadow>,
     pub white_space: WhiteSpace,
+    /// `text-wrap: balance`: righe di lunghezza simile.
+    pub balance: bool,
     pub text_transform: TextTransform,
     pub text_indent: Lp,
     pub letter_spacing: f32,
@@ -531,9 +620,13 @@ pub struct ComputedStyle {
     /// `backface-visibility: hidden`, e se la faccia è girata (rotazioni oltre i 90°).
     pub backface: (bool, bool),
     pub filter: Option<Filter>,
+    /// `filter: url(#id)`.
+    pub filter_url: Option<String>,
+    /// `mix-blend-mode`, come indice in `BLENDS`.
+    pub blend: u8,
     pub trans: Option<Trans>,
-    /// `fill` (ereditato): colore delle forme SVG dato dal foglio di stile.
-    pub fill: Option<Color>,
+    pub ink: Ink,
+    pub svg: SvgOwn,
     pub top: Size,
     pub left: Size,
     pub right: Size,
@@ -561,6 +654,7 @@ pub struct ComputedStyle {
     pub container_name: Vec<String>,
     /// `clip`/`clip-path` che non lascia vedere nulla (testo per i soli lettori di schermo).
     pub clip_all: bool,
+    pub clip_path: Option<Rc<ClipShape>>,
     /// `content` degli pseudo-elementi (None = `normal`).
     pub content: Option<Rc<Vec<Cv>>>,
     /// `counter-reset`, `counter-increment`, `counter-set`.
@@ -591,9 +685,10 @@ impl ComputedStyle {
             mono13: false,
             font_weight: 400,
             italic: false,
-            monospace: false,
-            serif: false,
             font_family: Rc::default(),
+            font_stretch: 100.0,
+            font_axes: Rc::default(),
+            font_features: Rc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             align_blocks: 0,
@@ -603,6 +698,7 @@ impl ComputedStyle {
             deco_color: None,
             text_shadow: None,
             white_space: WhiteSpace::Normal,
+            balance: false,
             text_transform: TextTransform::None,
             text_indent: Lp::ZERO,
             letter_spacing: 0.0,
@@ -662,8 +758,27 @@ impl ComputedStyle {
             sc: 1.0,
             backface: (false, false),
             filter: None,
+            filter_url: None,
+            blend: 0,
             trans: None,
-            fill: None,
+            ink: Ink {
+                fill: SvgPaint::Color(Color::BLACK),
+                stroke: SvgPaint::None,
+                fill_op: 1.0,
+                stroke_op: 1.0,
+                even: false,
+                clip_even: false,
+                width: Lp::px(1.0),
+                cap: 0,
+                join: 0,
+                miter: 4.0,
+                dash: Vec::new(),
+                dash_at: Lp::ZERO,
+                anchor: 0,
+                stroke_first: false,
+                markers: [None, None, None],
+            },
+            svg: SvgOwn { stop: Color::BLACK, stop_op: 1.0, flood: Color::BLACK, flood_op: 1.0, fixed_stroke: false, baseline: 0, fill_box: false, mask_alpha: false },
             top: Size::Auto,
             left: Size::Auto,
             right: Size::Auto,
@@ -681,6 +796,7 @@ impl ComputedStyle {
             container: 0,
             container_name: Vec::new(),
             clip_all: false,
+            clip_path: None,
             content: None,
             counters: [None, None, None],
             no_appearance: false,

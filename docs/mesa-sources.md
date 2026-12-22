@@ -10,7 +10,20 @@ Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA Maxwell
 - `src/nouveau/vulkan/nvk_cmd_dispatch.c`, `nvk_queue.c`, `nvk_device.c` (MIT): stato iniziale di calcolo e misura della memoria locale.
 - `src/compiler/nir/nir_lower_idiv.c` (Copyright © 2015 Red Hat, MIT): divisione intera con reciproco in virgola mobile.
 
-## Licenza MIT (testo di Mesa)
+Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daaa32a3eeb90d2c17e0bf74ec19e53844ad` (21/12/2026), tutto MIT e Copyright © 2006-2026 Intel Corporation:
+
+- `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole della generazione 9.
+- `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
+- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`: comandi e tabelle in memoria.
+- `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
+
+Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
+
+- `intel_uncore.c`, `gt/intel_reset.c`, `gt/intel_workarounds.c`, `gt/intel_sseu.c`, `gt/intel_mocs.c`, `gt/intel_rps.c`, `gt/intel_gt_clock_utils.c`: sveglia, riavvio, correzioni, fusibili, cache, frequenza, orologio.
+- `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
+- `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
+
+## Licenza MIT (testo di Mesa e di i915)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

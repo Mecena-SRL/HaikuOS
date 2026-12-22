@@ -7,7 +7,7 @@ use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
-use crate::officina::{Officina, Stato, ATTREZZI};
+use crate::officina::{Banco, Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -46,6 +46,8 @@ pub struct Installer {
     /// Un programma Linux: cosa cercare, se si è appena deciso, e chi lo prepara.
     parti: bool,
     officina: Option<Officina>,
+    /// Un `.exe`: il pacchetto fatto qui, senza firma, è in `bytes`.
+    exe: bool,
     pub nome: ui::TextField,
     /// Il pacchetto scaricato è già nel Cestino.
     buttato: bool,
@@ -97,10 +99,25 @@ impl Installer {
         let deb = file.is_some_and(|f| estensione(&fs.node(f).name) == "deb");
         let step = if deb { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: deb, officina: None, nome: Default::default(),
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: deb, officina: None, exe: false, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
         if step != Step::Scheda {
+            return s;
+        }
+        if let Some(f) = file.filter(|&f| crate::exe::is_exe(&fs.node(f).kind, &fs.node(f).name)) {
+            s.exe = true;
+            match crate::exe::pacco(fs, f).and_then(|b| crate::exe::leggi(&b).map(|x| (b, x.1)).ok_or("Il file non si legge.".into())) {
+                Ok((b, a)) => {
+                    if let Some((f, old)) = pacchetti::installata(fs, &a.id) {
+                        // Senza una versione scritta non si sa quale è più nuova: si sostituisce.
+                        if a.version != [0; 3] && a.version <= old.version { s.gia = pacchetti::di(fs, f) } else { s.prima = Some(old.versione()) }
+                    }
+                    s.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
+                    (s.bytes, s.app) = (b, Some(a));
+                }
+                Err(e) => (s.step, s.msg) = (Step::Errore, e),
+            }
             return s;
         }
         match pacchetti::verifica(&s.bytes).and_then(|a| file.map_or(Ok(()), |f| pacchetti::est_ok(&fs.node(f).name, &a)).map(|_| a)) {
@@ -136,6 +153,14 @@ impl Installer {
             self.step = Step::Lavora;
             return;
         }
+        if self.exe {
+            let mut b = Banco::default();
+            match b.riceve(fs, &self.bytes).and_then(|_| b.finisce(fs, now)) {
+                Ok(n) => (self.step, self.shown, self.armed, self.n) = (Step::Fatto, None, false, n),
+                Err(e) => (self.step, self.msg) = (Step::Errore, e),
+            }
+            return;
+        }
         match pacchetti::installa(fs, &self.bytes, now) {
             Ok(_) => {
                 if let Some(a) = self.app.as_ref().filter(|_| self.asks != 0) {
@@ -164,11 +189,21 @@ impl Installer {
             Stato::Fatta(n) => {
                 (self.n, self.app, self.officina) = (n, pacchetti::app(n), None);
                 (self.step, self.shown, self.armed) = (Step::Fatto, None, false);
+                cx.reqs.push(Req::Notify { app: AppKind::Installer, title: pacchetti::nome(n).into(), body: crate::lang::tr("è in Applicazioni").into() });
             }
-            Stato::Errore(e) => self.fermo(e),
+            Stato::Errore(e) => {
+                cx.reqs.push(Req::Notify { app: AppKind::Installer, title: self.lavoro_nome(), body: crate::lang::tr(&e).into() });
+                self.fermo(e);
+            }
             _ => {}
         }
         new
+    }
+
+    /// Quello che sta installando: il programma se si sa già, se no com'è stato chiesto.
+    fn lavoro_nome(&self) -> String {
+        let s = self.officina.as_ref().and_then(|o| o.b.scheda.as_ref()).map(|s| s.nome.as_str());
+        s.unwrap_or_else(|| self.nome.text.trim().trim_end_matches('/').rsplit('/').next().unwrap_or("")).into()
     }
 
     /// Non si può: un nome si può riscrivere, un file no.
@@ -252,7 +287,7 @@ impl Installer {
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
         y += th.fs_title * 3 / 2 + 6;
-        let righe = |p: &mut Painter, y: i32, t: &str, c: Color| super::dischi::wrap(p, th.fs_small, t, inner.w).iter().take(3).fold(y, |y, l| {
+        let righe = |p: &mut Painter, y: i32, t: &str, c: Color| ui::a_capo(p, th.fs_small, t, inner.w).iter().take(3).fold(y, |y, l| {
             p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 4), th.fs_small, l, c, Weight::Regular);
             y + th.fs_small + 6
         });
@@ -376,6 +411,12 @@ impl App for Installer {
     fn campi(&mut self) -> Vec<&mut ui::TextField> {
         if self.step == Step::Cerca { alloc::vec![&mut self.nome] } else { Vec::new() }
     }
+    fn lavori(&self) -> Vec<Lavoro> {
+        self.officina.iter().filter(|_| self.step == Step::Lavora).map(|o| Lavoro { nome: format!("{} {}", crate::lang::tr("Installa"), self.lavoro_nome()).trim_end().into(), testo: String::new(), percento: o.b.percento }).collect()
+    }
+    fn ferma(&mut self, _n: usize) {
+        self.fermo("Fermata: non è cambiato niente.".into());
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.prepara(cx) {
             return true;
@@ -409,7 +450,7 @@ impl App for Installer {
             draw_sym(p, cx.icons, Sym::Block, Rect::new(r.cx() - 12, cy - 12, 24, 24), rgb(0xFFFFFF));
             let t = self.app.as_ref().map_or(String::from(tr("Questa app non si può aprire")), |a| format!("{} {}", a.name, tr("non si può installare")));
             p.center_ex(Rect::new(r.x + pad, cy + 46, r.w - 2 * pad, th.fs_title * 3 / 2), th.fs_title, &t, th.text, crate::text::Face::Title, Weight::Regular);
-            let righe = super::dischi::wrap(p, th.fs_small, tr(&self.msg), inner.w);
+            let righe = ui::a_capo(p, th.fs_small, tr(&self.msg), inner.w);
             for (i, (t, c)) in righe.iter().map(|l| (l.as_str(), th.text2)).chain([(tr("Non è cambiato niente."), th.text3)]).enumerate() {
                 p.text_center(Rect::new(inner.x, cy + 50 + th.fs_title * 3 / 2 + 22 * i as i32, inner.w, th.fs + 6), th.fs_small, t, c, Weight::Regular);
             }
@@ -422,12 +463,14 @@ impl App for Installer {
         let Some(a) = self.app.clone() else { return };
         let mut y = self.scena(cx, p, r, k);
         let da = pacchetti::origine_nome(a.origin).map_or(String::new(), |o| format!(" · {} {o}", tr("app per")));
-        let sub = format!("{} {} · {}{da}", tr("Versione"), a.versione(), crate::fs::human_size(a.size));
+        // Un `.exe` può non dire che versione è.
+        let ver = if a.version == [0; 3] { String::new() } else { format!("{} {} · ", tr("Versione"), a.versione()) };
+        let sub = format!("{ver}{}{da}", crate::fs::human_size(a.size));
         if self.step == Step::Fatto {
             y += 18;
             p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &format!("{} {}", a.name, tr("è in Applicazioni")), th.text, crate::text::Face::Title, Weight::Regular);
             y += th.fs_title * 3 / 2 + 6;
-            let cmd = if a.commands.is_empty() { String::new() } else { format!("{} {}", tr("Nel Terminale si avvia con:"), a.commands.iter().take(4).map(|c| c.rsplit('/').next().unwrap_or("")).collect::<Vec<_>>().join(", ")) };
+            let cmd = if a.commands.is_empty() { String::new() } else { format!("{} {}", tr("Nel Terminale si avvia con:"), a.commands.iter().take(4).map(|c| pacchetti::nome_comando(c)).collect::<Vec<_>>().join(", ")) };
             for t in [tr("La trovi anche nell'Indice e in Cerca."), &cmd, tr("Per disinstallarla portala nel Cestino.")].into_iter().filter(|t| !t.is_empty()) {
                 p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 6), th.fs_small, t, th.text2, Weight::Regular);
                 y += th.fs_small + 8;
@@ -458,6 +501,10 @@ impl App for Installer {
         let mut rows = Vec::new();
         if self.gia.is_some() {
             rows.push((Sym::Check, ok, tr("È già installata"), tr("Questa versione, o una più nuova")));
+        } else if self.exe {
+            // Nessuno l'ha firmato per noi: lo garantisce solo chi l'ha dato alla persona.
+            let t = tr(if self.prima.is_some() { "Prende il posto, i file e i permessi di quella che hai" } else { "Il programma viene da te" });
+            rows.push((Sym::User, th.seal, t, tr("Installa solo se ti fidi di chi te l'ha dato")));
         } else if self.prima.is_some() {
             rows.push((Sym::Rotate, th.accent, tr("Aggiornamento, dallo stesso sviluppatore"), upd.as_str()));
         } else if self.note > 0 {
@@ -465,7 +512,11 @@ impl App for Installer {
         } else {
             rows.push((Sym::User, th.seal, tr("Sviluppatore nuovo per te"), tr("Installa solo se ti fidi di chi te l'ha dato")));
         }
-        rows.push((Sym::Shield, ok, tr("Firmata, intera, nella sua sandbox"), dev.as_str()));
+        if self.exe {
+            rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
+        } else {
+            rows.push((Sym::Shield, ok, tr("Firmata, intera, nella sua sandbox"), dev.as_str()));
+        }
         y = Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &rows) + 14;
         if self.asks != 0 {
             let t = tr("Chiede di (tutto parte spento):");

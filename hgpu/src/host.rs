@@ -48,5 +48,8 @@ pub trait Host {
     /// Indirizzo per la scheda della RAM a `at`, se la può vedere tutta.
     fn bus(&self, at: usize, len: usize) -> Option<u64>;
 
+    /// Porta in RAM ciò che la CPU ha solo in cache: serve alle schede che non guardano lì.
+    fn clean(&self, _at: usize, _len: usize) {}
+
     fn now_us(&self) -> u64;
 }

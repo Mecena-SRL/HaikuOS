@@ -100,7 +100,7 @@ impl Banco {
                 return Ok(());
             }
             let c = Capo::parse(&self.capo[..n], u64::MAX).map_err(|_| rotta())?;
-            let a = pacchetti::app_del_capo(&c, |_, _| None).filter(|a| a.origin == Origin::Linux && a.id.starts_with("linux.")).ok_or_else(rotta)?;
+            let a = pacchetti::app_del_capo(&c, |_, _| None).filter(|a| matches!((a.origin, a.id.split_once('.')), (Origin::Linux, Some(("linux", _))) | (Origin::Windows, Some(("windows", _))))).ok_or_else(rotta)?;
             pacchetti::puo_entrare(fs, &a)?;
             self.fine = c.files.iter().map(|f| f.at + f.size).max().unwrap_or(0).max(n as u64);
             self.id = a.id;

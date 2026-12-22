@@ -41,7 +41,7 @@ pub const START: u8 = 2;
 pub const PER_THREAD: u8 = 3;
 pub const END: u8 = 4;
 
-/// Lavoro di prova di fusion (`haiku_fusion::unit_value`, splitmix64): il filo `g` somma le
+/// Lavoro di prova (splitmix64), per la conformità e per misurare una scheda: il filo `g` somma le
 /// unità `start + g·K .. min(start + (g+1)·K, end)` e scrive la somma a 64 bit nel buffer 0,
 /// all'indirizzo g × 8.
 pub fn splitmix_sum<const N: usize>(p: &mut Program<N>) {
@@ -100,6 +100,18 @@ pub fn fill<const N: usize>(p: &mut Program<N>) {
     }
 }
 
+/// Copia tutto il buffer 0 nel buffer 1, quattro parole per filo. Conta sui limiti dei buffer: ciò che
+/// l'ultimo filo legge e scrive oltre la fine non c'è.
+pub fn copy<const N: usize>(p: &mut Program<N>) {
+    let (g, four, sixteen) = (p.gid(), p.konst(4), p.konst(16));
+    let mut at = p.mul(g, sixteen);
+    for _ in 0..4 {
+        let v = p.load(0, at);
+        p.store(1, at, v);
+        at = p.add(at, four);
+    }
+}
+
 /// Copia a righe dal buffer 0 al buffer 1, una parola per filo. Parametri, in parole: riga, tutte,
 /// poi passo e inizio da dove si legge, passo e inizio dove si scrive.
 pub fn copy_rect<const N: usize>(p: &mut Program<N>) {
@@ -150,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn splitmix_come_fusion() {
+    fn splitmix_somma_le_unita() {
         let mut p = Program::<128>::new();
         p.block = 8;
         splitmix_sum(&mut p);

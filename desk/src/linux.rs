@@ -4,7 +4,7 @@
 //! Il kernel dà la macchina con `set_hooks`; senza, i programmi Linux non partono e lo dicono.
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
-use crate::pacchetti::{self, SuDisco};
+use crate::pacchetti;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -42,6 +42,9 @@ pub fn set_hooks(h: Hooks) {
     // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
     unsafe { HOOKS = Some(h) };
 }
+/// Perché non si può, dove il kernel non dà la macchina.
+pub const MANCA: &str = "i programmi Linux e Windows non partono su questo computer";
+
 pub(crate) fn hooks() -> Option<Hooks> {
     // SAFETY: vedi `set_hooks`.
     unsafe { *core::ptr::addr_of!(HOOKS) }
@@ -100,9 +103,9 @@ impl Root {
     }
 
     /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi.
-    pub fn app(user: &str, d: SuDisco, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
+    pub fn app(user: &str, d: Rc<dyn Source>, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
         let mut r = Root::new(user, CASA);
-        r.metti("", &(Rc::new(d) as Rc<dyn Source>), c);
+        r.metti("", &d, c);
         if let Some(b) = casa {
             if let Some(Ok(c)) = capo_len(b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
                 r.metti(CASA, &(b.clone() as Rc<dyn Source>), &c);
@@ -260,7 +263,7 @@ impl Files for View<'_> {
             return None;
         }
         // Chi non ha mai detto niente: si esegue quello che è un programma o uno script.
-        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!")));
+        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!") || b.starts_with(b"MZ")));
         let mtime = self.r.times.get(&i).copied().unwrap_or((Y2026 + min as u64 * 60) * 1_000_000_000);
         Some(Stat { what: if dir { What::Dir } else { What::File }, size: b.map_or(0, |b| b.len() as u64), mtime, exec })
     }
@@ -419,8 +422,8 @@ impl Run {
     /// `path` e `cwd` sono percorsi come li vede il programma. `input`: quello che legge al posto della tastiera.
     /// `chi`: il nome sotto cui la persona gli concede i permessi.
     pub fn start(fs: &mut Fs, mut root: Root, chi: &str, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
-        let h = hooks().ok_or("i programmi Linux non partono su questo computer")?;
-        let m = (h.machine)().ok_or("i programmi Linux non partono su questo computer")?;
+        let h = hooks().ok_or(MANCA)?;
+        let m = (h.machine)().ok_or(MANCA)?;
         let (pages, _) = (h.free)();
         let bytes = |v: &str| v.as_bytes().to_vec();
         let args = args.iter().map(|a| bytes(a)).collect();
@@ -431,7 +434,8 @@ impl Run {
         let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
-            ENOEXEC => "non è un programma Linux per questo computer (x86-64)".into(),
+            ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
+            haiku_cushion::ENOSYS => "programma Windows con le finestre: per ora partono solo quelli da terminale".into(),
             ENOMEM => "memoria finita".into(),
             EACCES => "non è un programma".into(),
             e => format!("non parte (errore {e})"),
@@ -446,13 +450,22 @@ impl Run {
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
     /// cartelle della persona che vede.
     pub fn app(fs: &mut Fs, n: u8, path: &str, monta: &[Id], args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
-        let (d, c) = pacchetti::a_pezzi(fs, n)?;
+        // Aperto senza installarlo: il pacchetto si fa adesso, in memoria, e di suo non resta niente.
+        let prova = pacchetti::in_prova(n);
+        let (d, c): (Rc<dyn Source>, Capo) = if prova {
+            let b = crate::exe::pacco(fs, pacchetti::file_di(fs, n).ok_or("Il file non c'è più.")?)?;
+            let c = crate::exe::leggi(&b).ok_or("Il file non si legge.")?.0;
+            (Rc::new(b), c)
+        } else {
+            let (d, c) = pacchetti::a_pezzi(fs, n)?;
+            (Rc::new(d), c)
+        };
         let id = pacchetti::chiave(n);
-        let casa = Rc::new(pacchetti::casa(&id).unwrap_or_default());
+        let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
-        r.casa = Some(casa);
+        r.casa = Some(casa).filter(|_| !prova);
         Ok(r)
     }
 

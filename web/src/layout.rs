@@ -9,11 +9,14 @@
 //! Ciò che si muove senza rifare i conti sta in gruppi dentro la lista: `Pin` (fissi e
 //! appiccicosi), `Scroll` (riquadri che scorrono), `Layer` (trasformazioni, opacità, animazioni).
 
-use crate::css::cascade::{Filter, Styles};
+use crate::css::cascade::{Anim, ComputedStyle, Filter, Styles};
 use crate::css::values::Color;
 use crate::dom::{Document, NodeId};
-use crate::image::svg::{cos, sin, sqrt};
+use crate::font::Face;
 use crate::image::ImageCache;
+use crate::math::{cos, sin};
+use crate::raster::Gradient;
+use crate::svg::{fx::Fx, Node, Svg};
 use crate::url::Url;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -81,18 +84,6 @@ pub enum BulletKind {
     Down,
 }
 
-/// Carattere di un testo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct Face {
-    /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
-    pub web: u8,
-    /// Famiglia di sistema: 0 senza grazie, 1 con le grazie, 2 monospazio.
-    pub kind: u8,
-    /// Peso chiesto, in centinaia (4 normale, 7 grassetto).
-    pub weight: u8,
-    pub italic: bool,
-}
-
 /// Raggi degli angoli (alto sinistra, alto destra, basso destra, basso sinistra), orizzontale e
 /// verticale.
 pub type Radii = [(f32, f32); 4];
@@ -111,7 +102,7 @@ pub enum Item {
         text: String,
         color: Color,
         size: f32,
-        face: Face,
+        face: Rc<Face>,
         base: f32,
         underline: bool,
         strike: bool,
@@ -126,6 +117,8 @@ pub enum Item {
     /// Immagine: riquadro visibile, dove cade l'immagine intera (`object-fit`), sorgente risolta e
     /// testo alternativo.
     Image { rect: Rect, at: Rect, radius: Radii, src: Option<String>, alt: String },
+    /// Disegno SVG scritto nella pagina.
+    Vector { rect: Rect, radius: Radii, svg: Rc<Svg> },
     /// Ritaglio (`overflow`): `Some` apre, `None` chiude l'ultimo aperto.
     Clip { rect: Option<(Rect, Radii)> },
     /// Riempimento con angoli arrotondati.
@@ -175,7 +168,15 @@ pub struct LayerSpec {
     pub m: [f32; 4],
     pub origin: (f32, f32),
     pub opacity: f32,
+    /// Fusione con ciò che sta sotto (indice in `css::style::BLENDS`).
+    pub blend: u8,
+    /// Dentro c'è chi si fonde: deve vedere solo questo gruppo.
+    pub apart: bool,
     pub filter: Option<Filter>,
+    /// Filtro `url(#…)`, in px della pagina.
+    pub fx: Option<Rc<Fx>>,
+    /// `clip-path`: forme in px della pagina.
+    pub clip: Option<Rc<Vec<Node>>>,
     /// Area che contiene il disegno del gruppo prima della trasformazione.
     pub bounds: Rect,
     /// Maschera: strati dal più vicino (riquadro, disegno di cui conta l'alfa, unione con quelli
@@ -185,6 +186,20 @@ pub struct LayerSpec {
 }
 
 impl AnimSpec {
+    /// Animazione `a` di un elemento con lo stile `s`, spostato da fermo di `shift` px; `size`: riquadro
+    /// su cui valgono le percentuali.
+    pub fn new(a: &Anim, s: &ComputedStyle, shift: (f32, f32), size: (f32, f32), node: NodeId) -> AnimSpec {
+        AnimSpec {
+            dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill,
+            frames: a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(size.0), f.translate.1.resolve(size.1))).collect(),
+            base: (s.opacity, shift.0, shift.1),
+            // La matrice ferma resta nel gruppo: rotazioni e scale dei fotogrammi si sommano a quella.
+            spin: if a.trans || a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0) { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() },
+            turn: (s.rot, s.sc),
+            node: if a.trans { node } else { usize::MAX },
+        }
+    }
+
     /// Ms dopo l'inizio in cui l'animazione finisce (`INFINITY` se non finisce).
     pub fn end(&self) -> f32 {
         self.delay + self.dur * self.iter
@@ -241,63 +256,11 @@ impl AnimSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
     Color(Color),
-    Gradient(Gradient),
+    /// Sfumatura in px della pagina; mattonella e ripetizione (orizzontale, verticale) se non copre
+    /// tutto il riquadro.
+    Gradient(Gradient, Option<(Rect, (bool, bool))>),
     /// Immagine ripetuta (orizzontale, verticale) a partire dalla mattonella `tile`.
     Image { src: String, tile: Rect, repeat: (bool, bool) },
-}
-
-/// Sfumatura pronta per il disegno, nelle coordinate della pagina.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Gradient {
-    /// 0 lineare (da `a` a `b`), 1 radiale (centro `a`, raggi `b`), 2 conica (centro `a`, gradi `b.0`).
-    pub kind: u8,
-    pub a: (f32, f32),
-    pub b: (f32, f32),
-    pub repeat: bool,
-    pub stops: Vec<(f32, Color)>,
-    /// Mattonella e ripetizione (orizzontale, verticale), se non copre tutto il riquadro.
-    pub tile: Option<(Rect, (bool, bool))>,
-}
-
-impl Gradient {
-    /// Posizione (0..1, prima delle ripetizioni) del punto nella sfumatura.
-    pub fn pos(&self, x: f32, y: f32) -> f32 {
-        let (px, py) = (x - self.a.0, y - self.a.1);
-        match self.kind {
-            0 => {
-                let (dx, dy) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
-                (px * dx + py * dy) / (dx * dx + dy * dy).max(1e-6)
-            }
-            1 => {
-                let (u, v) = (px / self.b.0.max(1e-3), py / self.b.1.max(1e-3));
-                sqrt(u * u + v * v)
-            }
-            _ => {
-                let t = atan2(px, -py) / 360.0 - self.b.0 / 360.0;
-                t - floor(t)
-            }
-        }
-    }
-}
-
-/// Angolo in gradi (0..360) del vettore, in senso orario da `x` verso `y`.
-fn atan2(y: f32, x: f32) -> f32 {
-    let (ax, ay) = (x.abs(), y.abs());
-    let k = ax.min(ay) / ax.max(ay).max(1e-9);
-    // Approssimazione razionale dell'arcotangente tra 0 e 1 (errore sotto 0,1°).
-    let mut a = k * (45.0 - (k - 1.0) * (14.0 + 3.83 * k));
-    if ay > ax {
-        a = 90.0 - a;
-    }
-    if x < 0.0 {
-        a = 180.0 - a;
-    }
-    if y < 0.0 { 360.0 - a } else { a }
-}
-
-pub(crate) fn floor(v: f32) -> f32 {
-    let t = v as i64 as f32;
-    if t > v { t - 1.0 } else { t }
 }
 
 impl Item {
@@ -305,6 +268,11 @@ impl Item {
     pub fn bounds(&self) -> Option<Rect> {
         Some(match self {
             Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Border { rect, .. } => *rect,
+            Item::Vector { rect, svg, .. } if svg.open => {
+                let b = svg.extent((rect.w, rect.h));
+                Rect { x: rect.x + b[0], y: rect.y + b[1], w: b[2] - b[0], h: b[3] - b[1] }
+            }
+            Item::Vector { rect, .. } => *rect,
             Item::Text { x, y, w, size, .. } => Rect { x: *x, y: *y, w: *w, h: size * 1.3 },
             Item::Bullet { x, y, size, .. } => Rect { x: *x, y: *y, w: *size, h: *size },
             Item::Shadow { rect, blur, .. } => rect.inset([-blur, -blur, -blur, -blur]),
@@ -319,12 +287,9 @@ impl Item {
         };
         let paint = |p: &mut Paint| match p {
             Paint::Color(_) => {}
-            Paint::Gradient(g) => {
-                g.a = (g.a.0 + dx, g.a.1 + dy);
-                if g.kind == 0 {
-                    g.b = (g.b.0 + dx, g.b.1 + dy);
-                }
-                if let Some((t, _)) = &mut g.tile {
+            Paint::Gradient(g, tile) => {
+                (g.m[4], g.m[5]) = (g.m[4] + dx, g.m[5] + dy);
+                if let Some((t, _)) = tile {
                     (t.x, t.y) = (t.x + dx, t.y + dy);
                 }
             }
@@ -334,7 +299,7 @@ impl Item {
             }
         };
         match self {
-            Item::Rect { rect, .. } | Item::Border { rect, .. } | Item::Clip { rect: Some((rect, _)) } | Item::Hit { rect, .. } => m(rect),
+            Item::Rect { rect, .. } | Item::Border { rect, .. } | Item::Clip { rect: Some((rect, _)) } | Item::Hit { rect, .. } | Item::Vector { rect, .. } => m(rect),
             Item::Image { rect, at, .. } => {
                 m(rect);
                 m(at);
@@ -363,6 +328,13 @@ impl Item {
             Item::Layer { spec: Some(l) } => {
                 m(&mut l.bounds);
                 l.origin = (l.origin.0 + dx, l.origin.1 + dy);
+                if let Some(c) = &mut l.clip {
+                    crate::svg::shift(Rc::<Vec<Node>>::make_mut(c), &[1.0, 0.0, 0.0, 1.0, dx, dy]);
+                }
+                if let Some(f) = &mut l.fx {
+                    let f = Rc::make_mut(f);
+                    (f.m[4], f.m[5]) = (f.m[4] + dx, f.m[5] + dy);
+                }
             }
             Item::Clip { rect: None } | Item::Layer { spec: None } | Item::Pin { .. } | Item::Scroll { .. } => {}
         }
@@ -651,22 +623,24 @@ impl Page {
     }
 }
 
-/// Misura del testo: la fornisce il backend grafico (font vettoriale); [`ApproxMeasure`] per i test.
+/// Chi usa il motore gli dà i caratteri di sistema, e quindi la misura del testo.
 pub trait TextMeasure {
-    /// Avanzamento di un carattere, in em; `web` sono i byte sfnt del carattere web, se c'è.
-    fn advance(&self, c: char, face: Face, web: Option<&[u8]>) -> f32;
-    /// Ascendente, discendente e spazio in più fra due righe, in em.
-    fn metrics(&self, _face: Face, _web: Option<&[u8]>) -> (f32, f32, f32) {
-        (0.8, 0.2, 0.2)
+    fn families(&self) -> &'static [crate::font::Family] {
+        &[]
     }
 }
 
-/// Larghezza media: 0,5 em per carattere (0,6 monospazio), +5% in grassetto.
+/// Nessun carattere: ogni lettera è larga 0,5 em (0,6 monospazio), +5% in grassetto. Per le prove.
 pub struct ApproxMeasure;
 
-impl TextMeasure for ApproxMeasure {
-    fn advance(&self, _c: char, face: Face, _web: Option<&[u8]>) -> f32 {
-        (if face.kind == 2 { 0.6 } else { 0.5 }) * if face.weight >= 6 { 1.05 } else { 1.0 }
+impl TextMeasure for ApproxMeasure {}
+
+/// Indirizzo completo di una risorsa: è anche la chiave di `ImageCache`.
+pub fn resolve(base: Option<&Url>, href: &str) -> String {
+    let href = href.trim();
+    match base.filter(|_| !href.starts_with("data:")) {
+        Some(b) => b.join(href).map_or_else(|_| href.into(), |u| alloc::string::ToString::to_string(&u)),
+        None => href.into(),
     }
 }
 
@@ -677,8 +651,15 @@ pub struct Input<'a> {
     pub styles: &'a Styles,
     pub measure: &'a dyn TextMeasure,
     pub base: Option<&'a Url>,
-    pub images: Option<&'a ImageCache>,
+    pub images: &'a ImageCache,
     pub viewport: (f32, f32),
+}
+
+impl Input<'_> {
+    /// Caratteri che scrivono un testo con lo stile `s`.
+    pub fn face(&self, s: &ComputedStyle) -> Rc<Face> {
+        self.images.fonts.face(self.measure, crate::font::Want::of(s))
+    }
 }
 
 /// Impagina il documento alla larghezza della finestra (px CSS). Con `sizes` riceve anche le

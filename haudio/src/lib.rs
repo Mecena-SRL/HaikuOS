@@ -10,10 +10,16 @@
 #![allow(clippy::precedence)]
 extern crate alloc;
 
+pub mod ac97;
+pub mod catalog;
+mod catalog_gen;
 pub mod conform;
 pub mod engine;
 pub mod fmt;
 pub mod hal;
+pub mod hda;
 pub mod pipe;
 pub mod rate;
+#[cfg(target_has_atomic = "64")]
 pub mod soft;
+pub mod usb;

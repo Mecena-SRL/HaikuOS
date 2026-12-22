@@ -9,10 +9,10 @@
 | Contratto | `hgpu/src/hal.rs` | Il tratto `Gpu`: memoria, programmi, comandi, linee del tempo. Uguale per tutte le schede. |
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
-| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia. |
+| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel. |
 | Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. |
-| Monolite | `fusion/` | Tiene la fila, le quote e divide il lavoro tra le schede. |
+| Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |
 
 Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una Adreno o la CPU.
 
@@ -26,7 +26,7 @@ Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una
 Regole:
 
 1. **Niente attese.** `submit` accoda o risponde `Busy` (coda piena, o un punto da aspettare non è ancora arrivato e la scheda non sa aspettare da sola). La fila la tiene il monolite, che così può far rispettare le quote.
-2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati.
+2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati. Fa eccezione `Program`: un programma è uscito dai suoi buffer o girava senza fine; la scheda va avanti e il suo punto arriva lo stesso.
 3. **Un punto arrivato rende i dati visibili** alla CPU e alle altre schede. Dentro la stessa coda, tra chi scrive e chi legge serve una barriera, per fasi (copia, calcolo, disegno, video).
 4. **Riferimenti con generazione.** Un riferimento scaduto dà `Handle`, mai la memoria di un altro.
 5. **In ordine.** I punti di una coda arrivano nell'ordine degli invii. Un invio troppo lungo dà `NoSpace`: chi lo manda lo divide.
@@ -37,14 +37,16 @@ Regole:
 
 1. Crate puro (`gpudrv/`): registri dietro un tratto, memoria e orologio da `hgpu::host::Host`, provato sull'host con una scheda finta. Esempio completo: `gpudrv/src/virtio.rs` e `gpudrv/tests/virtio.rs`.
 2. Implementare `Gpu`, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
-3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima.
+3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima. La voce «HaikuOS (grafica di base)» del menu di avvio non accende nessuna scheda vera.
 
 ## 4. Stato
 
 | Driver | Contratto | Provato |
 |---|---|---|
-| CPU (`soft`) | tutto tranne lo schermo | host |
+| CPU (`soft`): interprete, o programmi compilati su più core (`with`) | tutto tranne lo schermo | host e QEMU |
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
+| Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
+| Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

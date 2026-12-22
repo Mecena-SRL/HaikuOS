@@ -1,19 +1,22 @@
 //! Disegno della display list di una pagina nell'area del contenuto: gruppi (ritagli, box fissi,
 //! riquadri che scorrono, livelli), animazioni, testo. Le coordinate della pagina sono px CSS.
 
-use crate::faces::Faces;
+use crate::faces;
 use crate::rnd;
-use crate::sheet::{blur_px, ceil, lerp, meet, over, premul, resize, scale, Corner, Cut, Grad, Ink, Round, Shape, Sheet, Side, Soft, Tiled};
+use crate::sheet::{ceil, meet, Corner, Cut, Grad, Ink, Round, Shape, Sheet, Side, Soft, Tiled};
 use crate::surface::RgbSurface;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use haiku_gui::layout::Rect;
-use web::css::cascade::{mul, rotation, Filter};
+use web::css::cascade::{mul, rotation};
 use web::css::values::Color;
-use web::image::{svg::sqrt, Image, ImageCache};
-use web::layout::{BulletKind, Face, Item, LayerSpec, Page, Paint, Radii, Scroller, View};
-use web::raster::{Mask, Raster};
+use web::font::{Face, Glyph};
+use web::image::{Image, ImageCache, Pic};
+use web::layout::{BulletKind, Item, LayerSpec, Page, Paint, Radii, Scroller, View};
+use web::math::sqrt;
+use web::raster::{blend, lerp, over, premul, resize, scale, Mask, Raster};
+use web::svg::{cover, fx, Svg};
 
 /// Tetti delle cose tenute da parte fra un disegno e l'altro.
 const MAX_GLYPHS: usize = 4 << 20;
@@ -24,12 +27,15 @@ const MAX_SCALED: i64 = 4 << 20;
 /// Disegna le pagine e tiene pronti glifi, angoli, ombre e immagini già ridimensionate.
 #[derive(Default)]
 pub struct Painter {
-    pub faces: Faces,
-    glyphs: BTreeMap<(u32, u32, u32), (Mask, f32)>,
+    glyphs: BTreeMap<(u32, u16, u32), Mask>,
     glyph_bytes: usize,
+    /// Appoggio per i segni di un testo.
+    line: Vec<Glyph>,
     corners: Vec<((u32, u32), Rc<Corner>)>,
     softs: Vec<([u32; 11], Rc<Soft>)>,
     images: Vec<((u32, i32, i32), Rc<Vec<u32>>)>,
+    /// Disegni SVG già in pixel: misura del disegno intero, parte disegnata.
+    vectors: Vec<(Rc<Svg>, (i32, i32), Rect, Rc<Vec<u32>>)>,
 }
 
 /// Dalla pagina al dispositivo.
@@ -75,10 +81,6 @@ fn grow(r: Rect, by: i32) -> Rect {
 }
 
 impl Painter {
-    pub fn new(faces: Faces) -> Painter {
-        Painter { faces, ..Default::default() }
-    }
-
     /// Disegna `page` in `area` (px dello schermo) vista da `view`, con `zoom` px dello schermo per
     /// px CSS e le animazioni al tempo `t` (ms dal caricamento).
     #[allow(clippy::too_many_arguments)]
@@ -113,6 +115,46 @@ impl Painter {
 
     fn rounded(&mut self, r: Rect, radii: [(f32, f32); 4]) -> Shape {
         Shape { r, c: radii.map(|(x, y)| self.corner(x, y)) }
+    }
+
+    /// Disegno `svg` nel riquadro `r` del dispositivo; se è enorme o si muove, solo la parte che sta
+    /// in `cut`.
+    fn vector(&mut self, svg: &Rc<Svg>, r: Rect, cut: Rect, t: f32) -> Option<Tiled> {
+        let size = (r.w as f32, r.h as f32);
+        let whole = Rect::new(0, 0, r.w, r.h);
+        let mut part = whole;
+        if svg.open {
+            let b = svg.extent(size);
+            let (x, y) = (-ceil(-b[0]), -ceil(-b[1]));
+            part = Rect::new(x, y, ceil(b[2]) - x, ceil(b[3]) - y);
+        }
+        if svg.live || part.w as i64 * part.h as i64 > MAX_SCALED {
+            part = meet(part, Rect::new(cut.x - r.x, cut.y - r.y, cut.w, cut.h));
+        }
+        if empty(part) {
+            return None;
+        }
+        // Lo stesso disegno a ogni impaginazione è un altro oggetto: vale il contenuto.
+        let same = |v: &(Rc<Svg>, (i32, i32), Rect, Rc<Vec<u32>>)| v.1 == (r.w, r.h) && v.2 == part && (Rc::ptr_eq(&v.0, svg) || v.0 == *svg);
+        let px = match self.vectors.iter().position(same).filter(|_| !svg.live) {
+            Some(i) => {
+                let mut e = self.vectors.remove(i);
+                e.0 = svg.clone();
+                self.vectors.push(e.clone());
+                e.3
+            }
+            None => {
+                let px = Rc::new(svg.paint(size, (part.x, part.y), part.w, part.h, t));
+                if !svg.live {
+                    self.vectors.push((svg.clone(), (r.w, r.h), part, px.clone()));
+                }
+                while self.vectors.len() > 512 || (self.vectors.len() > 1 && self.vectors.iter().map(|i| i.3.len()).sum::<usize>() > MAX_IMAGES) {
+                    self.vectors.remove(0);
+                }
+                px
+            }
+        };
+        Some(Tiled { px, w: part.w, h: part.h, tile: Rect::new(r.x + part.x, r.y + part.y, part.w, part.h), repeat: (false, false) })
     }
 
     /// Copia di `img` premoltiplicata a `w`×`h` px; `None` se conviene leggere dall'originale.
@@ -169,7 +211,8 @@ impl<'p> Run<'p> {
                     } else {
                         self.group(sh, k, St { map: st.map.shift(-rnd(x * st.map.z), -rnd(y * st.map.z)), cut: Cut { r, ..st.cut } })
                     };
-                    if s.bars {
+                    // Le barre si vedono dopo che si è cominciato a scorrere: prima coprirebbero il contenuto.
+                    if s.bars && (x, y) != (0.0, 0.0) {
                         self.thumbs(sh, &st, s, (x, y));
                     }
                 }
@@ -219,10 +262,10 @@ impl<'p> Run<'p> {
         let m = m.map(|v| v / by);
         let map = Map { z: z * by, x: o.0 - l.origin.0 * z * by, y: o.1 - l.origin.1 * z * by };
         let straight = m.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-3);
-        if straight && filter.is_none() && op == 255 && l.mask.is_empty() {
+        if straight && filter.is_none() && op == 255 && l.mask.is_empty() && l.clip.is_none() && l.fx.is_none() && l.blend == 0 && !l.apart {
             return self.group(sh, k, St { map, cut: st.cut });
         }
-        let halo = filter.map_or(0, |f| ceil(f.blur * map.z * 3.0));
+        let halo = ceil((filter.map_or(0.0, fx::spread) + l.fx.as_ref().map_or(0.0, |f| f.spread())) * map.z);
         let area = grow(map.rect(&l.bounds), 1 + halo);
         let det = m[0] * m[3] - m[1] * m[2];
         let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
@@ -233,14 +276,31 @@ impl<'p> Run<'p> {
         }
         let mut px = alloc::vec![0u32; (r.w * r.h) as usize];
         let k = self.group(&mut Sheet { px: &mut px, stride: r.w, r }, k, St { map, cut: Cut { r, round: None } });
+        // Dalla pagina a questo foglio.
+        let to = [map.z, 0.0, 0.0, map.z, map.x - r.x as f32, map.y - r.y as f32];
+        if let Some(f) = &l.fx {
+            f.run(&mut px, r.w as usize, &to);
+        }
         if let Some(f) = filter {
-            blur_px(&mut px, r.w as usize, r.h as usize, f.blur * map.z);
-            tones(&mut px, f);
+            fx::css(f, &mut px, r.w as usize, map.z);
+        }
+        if let Some(c) = l.clip.as_ref().and_then(|c| cover(c, &to, r.w, r.h)) {
+            px.iter_mut().zip(c).for_each(|(p, a)| *p = scale(*p, a as u32));
         }
         if !l.mask.is_empty() {
             self.mask(&mut px, r, &map, &l.mask);
         }
-        if straight {
+        if straight && l.blend > 0 {
+            // La fusione guarda ciò che sta già sul foglio.
+            let c = meet(r, st.cut.r);
+            for y in c.y..c.y + c.h {
+                for x in c.x..c.x + c.w {
+                    let i = ((y - sh.r.y) * sh.stride + x - sh.r.x) as usize;
+                    let p = scale(px[((y - r.y) * r.w + x - r.x) as usize], op * st.cut.at(x, y) / 255);
+                    sh.px[i] = blend(l.blend, sh.px[i], p);
+                }
+            }
+        } else if straight {
             for y in r.y..r.y + r.h {
                 let row = &px[((y - r.y) * r.w) as usize..];
                 sh.span(&st.cut, y, r.x, r.x + r.w, |x| scale(row[(x - r.x) as usize], op));
@@ -257,7 +317,7 @@ impl<'p> Run<'p> {
         for (i, (rect, paint, op)) in layers.iter().enumerate().rev() {
             one.fill(0);
             let q = map.rect(rect);
-            if let Some(ink) = self.ink(paint, map, q) {
+            if let Some(ink) = self.ink(paint, map, q, r) {
                 Sheet { px: &mut one, stride: r.w, r }.fill(&Cut { r, round: None }, &Shape::plain(q), &ink);
             }
             let op = if i + 1 == layers.len() { 0 } else { *op };
@@ -295,7 +355,7 @@ impl<'p> Run<'p> {
                     return;
                 }
                 let s = self.shape(map, rect, radius);
-                if let Some(ink) = self.ink(paint, map, r) {
+                if let Some(ink) = self.ink(paint, map, r, cut.r) {
                     sh.fill(cut, &s, &ink);
                 }
             }
@@ -304,8 +364,18 @@ impl<'p> Run<'p> {
                     return;
                 }
                 let s = self.shape(map, rect, radius);
-                if let Some(ink) = src.as_deref().and_then(|u| self.tiled(u, map.rect(at), (false, false))) {
+                if let Some(ink) = src.as_deref().and_then(|u| self.tiled(u, map.rect(at), cut.r, (false, false))) {
                     sh.fill(cut, &s, &ink);
+                }
+            }
+            Item::Vector { rect, radius, svg } => {
+                let r = map.rect(rect);
+                if empty(r) || (!svg.open && empty(meet(r, cut.r))) {
+                    return;
+                }
+                if let Some(t) = self.p.vector(svg, r, cut.r, self.t) {
+                    let s = if svg.open { Shape::plain(t.tile) } else { self.shape(map, rect, radius) };
+                    sh.fill(cut, &s, &Ink::Image(t));
                 }
             }
             Item::Border { rect, radius, width, color, dash } => {
@@ -380,22 +450,30 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Che cosa riempie: colore, sfumatura o immagine. `r` è il riquadro nel dispositivo.
-    fn ink(&mut self, paint: &Paint, map: &Map, r: Rect) -> Option<Ink> {
+    /// Che cosa riempie: colore, sfumatura o immagine. `r` è il riquadro nel dispositivo, `seen` la
+    /// parte che si vede.
+    fn ink(&mut self, paint: &Paint, map: &Map, r: Rect, seen: Rect) -> Option<Ink> {
         Some(match paint {
             Paint::Color(c) => Ink::Flat(premul(*c)),
-            Paint::Gradient(g) => Ink::Grad(Grad::new(g, r, map.z, (map.x, map.y))),
-            Paint::Image { src, tile, repeat } => return self.tiled(src, tile_of(map, tile), *repeat),
+            Paint::Gradient(g, tile) => Ink::Grad(Grad::new(g, r, map.z, (map.x, map.y), tile.map(|(t, rep)| (tile_of(map, &t), rep)))?),
+            Paint::Image { src, tile, repeat } => return self.tiled(src, tile_of(map, tile), seen, *repeat),
         })
     }
 
-    fn tiled(&mut self, src: &str, tile: Rect, repeat: (bool, bool)) -> Option<Ink> {
-        let (id, img) = self.images?.find(src)?;
-        if empty(tile) || img.width == 0 || img.height == 0 {
+    fn tiled(&mut self, src: &str, tile: Rect, seen: Rect, repeat: (bool, bool)) -> Option<Ink> {
+        let (id, pic) = self.images?.find(src)?;
+        if empty(tile) {
             return None;
         }
-        let (px, w, h) = self.p.scaled(id, img, tile.w, tile.h);
-        Some(Ink::Image(Tiled { px, w, h, tile, repeat }))
+        Some(Ink::Image(match pic {
+            Pic::Pixels(i) if i.width == 0 || i.height == 0 => return None,
+            Pic::Pixels(i) => {
+                let (px, w, h) = self.p.scaled(id, i, tile.w, tile.h);
+                Tiled { px, w, h, tile, repeat }
+            }
+            // Una mattonella che si ripete serve intera.
+            Pic::Vector(v) => Tiled { repeat, ..self.p.vector(v, tile, if repeat == (false, false) { seen } else { tile }, self.t)? },
+        }))
     }
 
     fn text(&mut self, sh: &mut Sheet, st: &St, it: &Item) {
@@ -408,7 +486,7 @@ impl<'p> Run<'p> {
             return;
         }
         let ink = match fill.as_deref() {
-            Some((r, p)) => self.ink(p, map, map.rect(r)).unwrap_or(Ink::Flat(0)),
+            Some((r, p)) => self.ink(p, map, map.rect(r), cut.r).unwrap_or(Ink::Flat(0)),
             None => Ink::Flat(premul(*color)),
         };
         let (x0, x1) = (rnd(x * map.z + map.x), rnd((x + w) * map.z + map.x));
@@ -417,16 +495,33 @@ impl<'p> Run<'p> {
             sh.rect(cut, Rect::new(x0, by + rnd(px * 0.1).max(1), x1 - x0, thick), premul(*line));
         }
         if !matches!(ink, Ink::Flat(c) if c >> 24 == 0) {
-            let mut pen = x * map.z + map.x;
-            for c in text.chars() {
-                // La penna si ferma ogni quarto di pixel: basta per spaziature regolari.
-                let q = crate::rnd(pen * 4.0);
-                let (m, adv) = self.p.glyph(self.images, c, *face, px, (q & 3) as u32);
-                if pen < (cut.r.x + cut.r.w) as f32 {
-                    sh.stamp(cut, m, (q >> 2) + m.ox, by + m.oy, &ink);
+            let mut line = core::mem::take(&mut self.p.line);
+            line.clear();
+            face.shape(text, gap.0 != 0.0, &mut line);
+            let (mut pen, k, end) = (x * map.z + map.x, px / 65536.0, (cut.r.x + cut.r.w + em) as f32);
+            for g in &line {
+                if pen > end {
+                    break;
                 }
-                pen += (adv * size + gap.0 + if c == ' ' || c == '\u{a0}' { gap.1 } else { 0.0 }) * map.z;
+                // La penna si ferma ogni quarto di pixel: basta per spaziature regolari.
+                let q = rnd((pen + g.dx as f32 * k) * 4.0);
+                let y = by - rnd(g.dy as f32 * k);
+                let mut put = |p: &mut Painter, g: &Glyph, ink: &Ink| {
+                    let m = p.glyph(face, g, px, (q & 3) as u32);
+                    sh.stamp(cut, m, (q >> 2) + m.ox, y + m.oy, ink);
+                };
+                match face.layers(g) {
+                    // Un'emoji ha i suoi colori, strato per strato.
+                    Some(l) => l.iter().for_each(|(g, c)| match c {
+                        Some(c) => put(&mut *self.p, g, &Ink::Flat(premul(*c))),
+                        None => put(&mut *self.p, g, &ink),
+                    }),
+                    None if g.space => {}
+                    None => put(&mut *self.p, g, &ink),
+                }
+                pen += g.adv as f32 * k + (if g.mark { 0.0 } else { gap.0 } + if g.space { gap.1 } else { 0.0 }) * map.z;
             }
+            self.p.line = line;
         }
         if *strike {
             sh.rect(cut, Rect::new(x0, by - rnd(px * 0.29), x1 - x0, thick), premul(*line));
@@ -457,20 +552,14 @@ impl<'p> Run<'p> {
 }
 
 impl Painter {
-    /// Maschera e avanzo (em) di `c`, con la penna a `phase` quarti di pixel.
-    fn glyph(&mut self, images: Option<&ImageCache>, c: char, face: Face, px: f32, phase: u32) -> (&Mask, f32) {
-        let web = images.and_then(|i| i.fonts.get((face.web as usize).wrapping_sub(1)));
-        // I byte dell'indice delle tabelle (con le somme di controllo) distinguono un carattere web.
-        let id = web.map_or(0, |f| f.data.iter().take(256).fold(0x811c_9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193)) | 1);
-        let key = (id, c as u32 | (face.kind as u32) << 21 | (face.weight as u32) << 23 | (face.italic as u32) << 27, (px * 16.0) as u32 * 4 + phase);
-        if !self.glyphs.contains_key(&key) {
-            let sign = self.faces.sign(c, face, web.map(|f| f.data.as_slice()), web.map_or((400, false), |f| (f.drawn(), f.italic)));
-            let g = sign.map_or((Mask::default(), 0.5), |s| (s.mask(px, phase as f32 / 4.0), s.adv));
-            self.glyph_bytes += g.0.a.len() + 64;
-            self.glyphs.insert(key, g);
-        }
-        let g = &self.glyphs[&key];
-        (&g.0, g.1)
+    /// Maschera di un segno, con la penna a `phase` quarti di pixel.
+    fn glyph(&mut self, face: &Face, g: &Glyph, px: f32, phase: u32) -> &Mask {
+        let key = (face.cut(g).map_or(0, |c| c.id), g.gid, (px * 16.0) as u32 * 4 + phase);
+        self.glyphs.entry(key).or_insert_with(|| {
+            let m = faces::mask(face, g, px, phase as f32 / 4.0);
+            self.glyph_bytes += m.a.len() + 64;
+            m
+        })
     }
 }
 
@@ -533,40 +622,5 @@ fn turned(sh: &mut Sheet, cut: &Cut, px: &[u32], r: Rect, m: [f32; 4], inv: [f32
             let p = lerp(lerp(get(ix, iy), get(ix + 1, iy), fx), lerp(get(ix, iy + 1), get(ix + 1, iy + 1), fx), fy);
             scale(p, op)
         });
-    }
-}
-
-/// Filtri di colore di un livello, ridotti a una matrice sola.
-fn tones(px: &mut [u32], f: &Filter) {
-    const LUM: [f32; 3] = [0.2126, 0.7152, 0.0722];
-    const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
-    const ZERO: [[f32; 3]; 3] = [[0.0; 3]; 3];
-    let one = |i: usize, j: usize| if i == j { 1.0 } else { 0.0 };
-    let mut m: [[f32; 3]; 3] = core::array::from_fn(|i| core::array::from_fn(|j| one(i, j)));
-    let mut o = [0.0f32; 3];
-    // Ogni passo tiene `keep` dei colori, prende il resto da `to` e aggiunge `add`.
-    for (keep, to, add) in [
-        (1.0 - f.gray, [LUM; 3], 0.0),
-        (f.saturate, [LUM; 3], 0.0),
-        (1.0 - f.sepia, SEPIA, 0.0),
-        (1.0 - 2.0 * f.invert, ZERO, f.invert),
-        (f.bright, ZERO, 0.0),
-        (f.contrast, ZERO, 0.5 - 0.5 * f.contrast),
-    ] {
-        let t = |i: usize, k: usize| to[i][k] * (1.0 - keep) + one(i, k) * keep;
-        let was = (m, o);
-        m = core::array::from_fn(|i| core::array::from_fn(|j| (0..3).map(|k| t(i, k) * was.0[k][j]).sum()));
-        o = core::array::from_fn(|i| (0..3).map(|k| t(i, k) * was.1[k]).sum::<f32>() + add);
-    }
-    if m.iter().flatten().enumerate().all(|(i, v)| (v - one(i / 3, i % 3)).abs() < 1e-3) && o.iter().all(|v| v.abs() < 1e-3) {
-        return;
-    }
-    let k = m.map(|r| r.map(|v| (v * 65536.0) as i64));
-    let o = o.map(|v| (v * 65536.0) as i64);
-    for p in px.iter_mut().filter(|p| **p != 0) {
-        let a = (*p >> 24) as i64;
-        let c = [(*p >> 16 & 255) as i64, (*p >> 8 & 255) as i64, (*p & 255) as i64];
-        let v = |i: usize| ((k[i][0] * c[0] + k[i][1] * c[1] + k[i][2] * c[2] + o[i] * a + 32768) >> 16).clamp(0, a) as u32;
-        *p = (a as u32) << 24 | v(0) << 16 | v(1) << 8 | v(2);
     }
 }

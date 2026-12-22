@@ -4,7 +4,9 @@
 use super::{BulletKind, Face, Input, Rect};
 use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
-use crate::dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
+use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use crate::image::Pic;
+use crate::math::ceil;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -71,7 +73,7 @@ pub(super) enum Kind {
 #[derive(Clone)]
 pub(super) struct TextFrag {
     pub text: String,
-    pub face: Face,
+    pub face: Rc<Face>,
     /// Distanza della linea di base dal bordo alto.
     pub base: f32,
     pub deco: Deco,
@@ -200,7 +202,7 @@ pub(super) struct Layout<'a> {
     margins: Vec<Option<(f32, Mg)>>,
     kids: Vec<Option<Rc<Vec<NodeId>>>>,
     pub runs: BTreeMap<NodeId, Rc<super::inline::Run<'a>>>,
-    pub faces: Vec<super::inline::FaceInfo>,
+    pub faces: Vec<Rc<Face>>,
     floats: Vec<FloatBox>,
     /// Bordo del blocco corrente nelle coordinate dei float.
     org: (f32, f32),
@@ -346,7 +348,7 @@ impl<'a> Layout<'a> {
                 return f.clone();
             }
             // Altezza imposta su un contenuto che non ne dipende: basta allungare il riquadro.
-            if c.h != FREE && matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell) && self.natural(n, s).is_none() {
+            if c.h != FREE && s.aspect.is_none() && matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell) && self.natural(n, s).is_none() {
                 let f = self.layout(n, Cx { h: FREE, ..c });
                 if !f.hdep {
                     let f = Rc::new(self.stretch(n, s, &f, c.h));
@@ -416,7 +418,14 @@ impl<'a> Layout<'a> {
             Size::Max => self.intrinsic(n).1,
             Size::Fit | Size::Fill => auto,
         };
-        (one(s.min_width, 0.0), one(s.max_width, f32::MAX))
+        let (mut lo, mut hi) = (one(s.min_width, 0.0), one(s.max_width, f32::MAX));
+        if let (Some(k), Size::Auto, Size::Auto) = (s.aspect, s.width, s.height) {
+            // La proporzione porta sulla larghezza anche i limiti dell'altezza.
+            let (a, z) = self.height_limits(s, FREE, 0.0);
+            hi = hi.min(z * k);
+            lo = lo.max((a * k).min(hi));
+        }
+        (lo, hi)
     }
 
     /// Limiti di altezza del contenuto (percentuali di una base non definita: nessun limite).
@@ -525,10 +534,14 @@ impl<'a> Layout<'a> {
         if nat.is_some() {
             out.h = h;
             out.hdep = true;
-            if matches!(self.name(n), "input" | "textarea" | "select") && s.display != Display::None {
-                let (a, d) = self.metrics(s);
-                let y = e[0] + if self.name(n) == "textarea" { 0.0 } else { (h - a - d) / 2.0 };
-                out.base = (!matches!(self.i.doc.element(n).and_then(|x| x.attr("type")), Some("checkbox" | "radio" | "range" | "color" | "image"))).then_some((y + a, y + a));
+            if matches!(self.name(n), "input" | "select") && s.display != Display::None {
+                let y = match self.i.doc.element(n).and_then(|x| x.attr("type")).unwrap_or("") {
+                    "checkbox" | "radio" | "range" => Some(e[0] + h + e[2]),
+                    "color" => Some(e[0] + h - 3.0),
+                    "image" => None,
+                    _ => Some(e[0] + self.mid(h, s) + self.metrics(s).0),
+                };
+                out.base = y.map(|y| (y, y));
             }
         } else {
             match s.display {
@@ -951,10 +964,11 @@ impl<'a> Layout<'a> {
             let m = s.margin.map(|v| mar(v, cb.w));
             let auto = s.margin.map(|v| v == Size::Auto);
             let nat = self.natural(o.node, s).is_some();
+            let tall = t.is_some() && b.is_some();
             let mut c = Cx::fit(cb.w, cb.h);
             if s.width == Size::Auto && !nat {
                 if let (Some(l), Some(r)) = (l, r) {
-                    if s.justify_self.map_or(true, |a| a == Align::Stretch) && !(s.aspect.is_some() && (s.height != Size::Auto || (t.is_some() && b.is_some()))) {
+                    if s.justify_self.map_or(true, |a| a == Align::Stretch) && !(s.aspect.is_some() && s.height != Size::Auto) {
                         let edge = s.padding[1].resolve(cb.w) + s.padding[3].resolve(cb.w) + s.border(1) + s.border(3);
                         let (min, max) = self.width_limits(o.node, s, cb.w, edge);
                         c.w = ((cb.w - l - r - m[1] - m[3] - edge).max(0.0).min(max).max(min)) + edge;
@@ -966,13 +980,13 @@ impl<'a> Layout<'a> {
                     let edge = s.padding[1].resolve(cb.w) + s.padding[3].resolve(cb.w) + s.border(1) + s.border(3);
                     let (min, max) = self.width_limits(o.node, s, cb.w, edge);
                     let (a, z) = self.intrinsic(o.node);
-                    if s.aspect.is_none() || s.height == Size::Auto {
+                    if s.aspect.is_none() || (s.height == Size::Auto && !tall) {
                         c.w = z.min((room - edge).max(0.0)).max(a).min(max).max(min) + edge;
                     }
                 }
             }
             if let (Size::Auto, Some(t), Some(b), false) = (s.height, t, b, nat) {
-                if s.aspect.is_none() || c.w == FREE {
+                if s.aspect.is_none() || (s.width == Size::Auto && c.w == FREE) {
                     let edge = s.padding[0].resolve(cb.w) + s.padding[2].resolve(cb.w) + s.border(0) + s.border(2);
                     let (min, max) = self.height_limits(s, cb.h, edge);
                     c.h = (cb.h - t - b - m[0] - m[2] - edge).max(0.0).min(max).max(min) + edge;
@@ -1084,6 +1098,10 @@ impl<'a> Layout<'a> {
                     continue;
                 }
                 if is_abs(ks) {
+                    // La riga misurata è la stessa che poi si impagina: tiene anche chi non conta.
+                    if !run.is_empty() {
+                        run.push(k);
+                    }
                     continue;
                 }
                 if ks.float && run.is_empty() {
@@ -1246,43 +1264,40 @@ impl<'a> Layout<'a> {
     // --- Elementi sostituiti e controlli ------------------------------------------------------------
 
     /// Immagine già caricata dell'elemento, con la sua chiave.
-    pub fn picture(&self, n: NodeId) -> Option<(String, Option<&'a crate::image::Image>)> {
+    pub fn picture(&self, n: NodeId) -> Option<(String, Option<&'a Pic>)> {
         let e = self.i.doc.element(n)?;
         let key = match e.name.as_str() {
-            "svg" => alloc::format!("svg:{n}"),
             "canvas" => alloc::format!("canvas:{n}"),
             "video" => self.resolve(crate::video_src(self.i.doc, n)?),
             "object" => self.resolve(e.attr("data")?),
             _ => self.resolve(crate::img_src(e)?),
         };
-        let img = self.i.images.and_then(|c| c.get(&key));
+        let img = self.i.images.find(&key).map(|i| i.1);
         Some((key, img))
     }
 
     pub fn resolve(&self, href: &str) -> String {
-        match self.i.base {
-            Some(b) => b.join(href.trim()).map(|u| alloc::string::ToString::to_string(&u)).unwrap_or_else(|_| href.into()),
-            None => href.into(),
-        }
+        super::resolve(self.i.base, href)
     }
 
     pub fn natural(&mut self, n: NodeId, s: &'a ComputedStyle) -> Option<Nat> {
         let e = self.i.doc.element(n)?;
         let num = |k: &str| e.attr(k).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| *v >= 0.0);
         let fix = |w: f32, h: f32| Some(Nat { w: Some(w), h: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) });
+        let pic = |p: &Pic| {
+            let (w, h, ratio) = p.size();
+            Some(Nat { w, h, ratio })
+        };
         let ctl = |w: f32, h: f32| Some(Nat { w: Some(w), h: Some(h), ratio: None });
         let lh = self.line_h(s);
-        // Larghezza media di un carattere, per i campi larghi «N lettere».
-        let ch = s.font_size * if s.monospace { 0.6 } else { 0.55 };
         match e.name.as_str() {
             "svg" if e.ns == Namespace::Svg => {
-                let vb = e.attr("viewBox").or_else(|| e.attr("viewbox")).map(|v| v.split([' ', ',', '\n', '\t']).filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0);
                 let (w, h) = (num("width"), num("height"));
-                let r = vb.map(|v| v[2] / v[3]).or_else(|| Some(w? / h?)).filter(|r| r.is_finite() && *r > 0.0);
+                let r = crate::svg::View::of(e).map(|v| v.b[2] / v.b[3]).or_else(|| Some(w? / h?)).filter(|r| r.is_finite() && *r > 0.0);
                 Some(Nat { w: w.or_else(|| Some(h? * r?)).or(if r.is_none() { Some(300.0) } else { None }), h: h.or_else(|| Some(w? / r?)).or(if r.is_none() { Some(150.0) } else { None }), ratio: r })
             }
             "img" => match self.picture(n).and_then(|p| p.1) {
-                Some(i) => fix(i.width as f32, i.height as f32),
+                Some(i) => pic(i),
                 None => {
                     // Non caricata: il testo alternativo, o niente.
                     let alt = e.attr("alt").unwrap_or("").trim();
@@ -1291,12 +1306,12 @@ impl<'a> Layout<'a> {
                 }
             },
             "video" => match self.picture(n).and_then(|p| p.1) {
-                Some(i) => fix(i.width as f32, i.height as f32),
+                Some(i) => pic(i),
                 None => Some(Nat { w: Some(300.0), h: Some(150.0), ratio: s.aspect.or(Some(2.0)) }),
             },
             "canvas" => fix(num("width").unwrap_or(300.0), num("height").unwrap_or(150.0)),
             "object" if self.picture(n).map_or(true, |p| p.1.is_none()) => None,
-            "object" => self.picture(n).and_then(|p| p.1).and_then(|i| fix(i.width as f32, i.height as f32)),
+            "object" => self.picture(n).and_then(|p| p.1).and_then(pic),
             "iframe" | "embed" => ctl(300.0, 150.0),
             "audio" => ctl(300.0, 40.0),
             "progress" => ctl(s.font_size * 10.0, s.font_size),
@@ -1306,25 +1321,38 @@ impl<'a> Layout<'a> {
                 match t.as_str() {
                     "checkbox" | "radio" => ctl(13.0, 13.0),
                     "range" => ctl(129.0, 16.0),
-                    "color" => ctl(44.0, 23.0),
+                    "color" => ctl(42.0, 21.0),
                     "submit" | "button" | "reset" => {
                         let label = e.attr("value").unwrap_or(match t.as_str() { "reset" => "Reset", "submit" => "Invia", _ => "" });
-                        ctl(self.measure_in(label, s) + 0.5, lh)
+                        ctl(self.measure_in(label, s), lh)
                     }
                     "image" => match self.picture(n).and_then(|p| p.1) {
-                        Some(i) => fix(i.width as f32, i.height as f32),
+                        Some(i) => pic(i),
                         None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh),
                     },
-                    "file" => ctl(self.measure_in(PICK, s) + 21.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s), lh + 6.0),
-                    _ => ctl(num("size").filter(|v| *v > 0.0).unwrap_or(20.0) * ch, lh),
+                    "file" => {
+                        let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s);
+                        ctl(ceil(text.max(self.measure_in("0", s) * 34.0)), lh + 6.0)
+                    }
+                    k => match date_hint(k) {
+                        Some(t) => ctl(self.measure_in(t, s) + 45.0, self.field_h(s) + 3.0),
+                        None => ctl(self.field_w(num("size").filter(|v| *v > 0.0).unwrap_or(20.0), s, true), self.field_h(s)),
+                    },
                 }
             }
-            "textarea" => ctl(num("cols").unwrap_or(20.0) * ch, num("rows").unwrap_or(2.0).max(1.0) * lh),
+            // Accanto alle lettere, il posto della barra per scorrere.
+            "textarea" => ctl(self.field_w(num("cols").filter(|v| *v > 0.0).unwrap_or(20.0), s, false) + 15.0, num("rows").filter(|v| *v > 0.0).unwrap_or(2.0) * lh),
             "select" => {
                 let opts: Vec<NodeId> = self.options(n);
                 let w = opts.iter().take(300).map(|&o| self.measure_in(self.i.doc.text_content(o).trim(), s)).fold(0.0, f32::max);
-                let rows = num("size").unwrap_or(if e.attr("multiple").is_some() { 4.0 } else { 1.0 }).max(1.0);
-                ctl(w + if s.no_appearance { 1.0 } else { s.font_size * 1.4 }, lh * rows)
+                match rows(e) {
+                    Some(r) => ctl(w + 4.0, list_h(lh, s) * r),
+                    None if s.no_appearance => ctl(ceil(w), lh),
+                    None => {
+                        let (a, d) = self.metrics(s);
+                        ctl(ceil(w) + ARROW, a + d + 2.0)
+                    }
+                }
             }
             _ => None,
         }
@@ -1333,6 +1361,33 @@ impl<'a> Layout<'a> {
     pub fn options(&self, n: NodeId) -> Vec<NodeId> {
         self.i.doc.descendants(n).into_iter().filter(|&k| self.i.doc.element(k).is_some_and(|o| o.name == "option")).collect()
     }
+}
+
+/// Righe mostrate da un elenco sempre aperto; niente per un menu a tendina.
+pub(super) fn rows(e: &Element) -> Option<f32> {
+    let n = e.attr("size").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+    let many = e.attr("multiple").is_some();
+    (many || n.is_some_and(|n| n > 1)).then(|| n.unwrap_or(4).min(1000) as f32)
+}
+
+/// Altezza di una voce di un elenco sempre aperto.
+pub(super) fn list_h(lh: f32, s: &ComputedStyle) -> f32 {
+    lh.max(s.font_size * 1.2) + 1.0
+}
+
+/// Quello che un menu a tendina aggiunge alla scritta: 4 px prima, poi la freccia.
+const ARROW: f32 = 20.0;
+
+/// Come si scrive un campo di data o di ora vuoto.
+pub(super) fn date_hint(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "date" => "gg/mm/aaaa",
+        "datetime-local" => "gg/mm/aaaa, --:--",
+        "time" => "--:--",
+        "month" => "mm/aaaa",
+        "week" => "settimana --, ----",
+        _ => return None,
+    })
 }
 
 /// Scritte di un campo per scegliere un file.

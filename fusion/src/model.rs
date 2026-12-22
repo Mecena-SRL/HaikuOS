@@ -24,30 +24,23 @@ pub const P_RATIO: u64 = 2;
 /// risultati dove servono, unione. Lo paga anche il coordinatore a fine lavoro. **Da verificare.**
 pub const SYNC_NS: u64 = 20_000;
 
-/// Indice del dispositivo: coincide con la posizione del suo microkernel nell'elenco dei backend.
+/// Posto del dispositivo tra quelli della fusione.
 pub type DevId = usize;
 
+/// Quote e permessi decisi dal monolite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DevClass {
-    Cpu,
-    /// GPU nello stesso chip della CPU: memoria condivisa, niente copia sul PCIe.
-    Integrated,
-    /// GPU su PCIe con VRAM propria.
-    Discrete,
+pub struct Grant {
+    /// Bit per `DevId` permesso.
+    pub devices: u8,
+    /// Potenza massima della fusione (somma dei dispositivi attivi), in mW.
+    pub power_cap_mw: u32,
 }
 
-/// Ciò che il microkernel di risorsa **dichiara** (spazio PCI, firmware). Non è una misura.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeviceSpec {
-    pub name: &'static str,
-    pub class: DevClass,
-    /// Unità di calcolo dichiarate (SM, CU, EU, core). Solo informative: il sistema operativo
-    /// non le indirizza una per una, le gestisce il firmware e lo scheduler della GPU.
-    pub compute_units: u16,
-    /// VRAM in MiB; 0 = usa la RAM di sistema.
-    pub vram_mb: u32,
-    /// Motore di copia (DMA) che lavora in parallelo al calcolo.
-    pub copy_engine: bool,
+impl Grant {
+    pub const NONE: Grant = Grant { devices: 0, power_cap_mw: 0 };
+    pub const fn all(power_cap_mw: u32) -> Grant {
+        Grant { devices: u8::MAX, power_cap_mw }
+    }
 }
 
 /// Ciò che si **misura** con la sonda e si corregge durante l'uso.
@@ -114,8 +107,6 @@ pub struct Job {
     pub bytes_per_unit: u32,
     /// Parte minima che ha senso dare a un dispositivo (es. un tile intero, un GOP video).
     pub min_part: u64,
-    /// Seme del lavoro di prova (`msg::unit_value`).
-    pub seed: u64,
     pub intent: Intent,
     /// Energia massima per questo lavoro in µJ; 0 = nessun limite.
     pub energy_cap_uj: u64,
@@ -123,7 +114,7 @@ pub struct Job {
 
 impl Job {
     pub const fn new(units: u64, bytes_per_unit: u32) -> Job {
-        Job { units, bytes_per_unit, min_part: 1, seed: 0, intent: Intent::Fast, energy_cap_uj: 0 }
+        Job { units, bytes_per_unit, min_part: 1, intent: Intent::Fast, energy_cap_uj: 0 }
     }
 }
 
@@ -178,25 +169,15 @@ pub fn levels(c: &[Cand]) -> [Level; MAX_DEV] {
     out
 }
 
-/// Strategia di divisione. È la manopola del `Tuner` (variante 0 = base sicura).
+/// Strategia di divisione.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strategy {
     /// Un solo dispositivo.
-    Single = 0,
+    Single,
     /// Divisione tra i livelli prestazioni ed efficienza.
-    Levels = 1,
+    Levels,
     /// Divisione tra tutti i dispositivi permessi.
-    All = 2,
-}
-
-impl Strategy {
-    pub fn from_u8(v: u8) -> Strategy {
-        match v {
-            1 => Strategy::Levels,
-            2 => Strategy::All,
-            _ => Strategy::Single,
-        }
-    }
+    All,
 }
 
 /// Piano: quante unità per dispositivo e stime.
@@ -413,7 +394,7 @@ pub fn plan(c: &[Cand], job: &Job, strategy: Strategy, power_cap_mw: u32) -> Res
 mod tests {
     use super::*;
 
-    // Valori del simulatore (simdev), lavoro di calcolo con 64 byte per unità.
+    // Lavoro di calcolo con 64 byte per unità: due schede PCIe, una integrata, la CPU.
     fn cands() -> [Cand; 4] {
         [
             Cand { id: 0, unit_ps: 20_000, launch_ns: 10_000, power_mw: 350_000 },

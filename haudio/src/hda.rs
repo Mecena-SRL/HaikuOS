@@ -1,0 +1,531 @@
+//! Intel High Definition Audio (specifica pubblica Intel, 1.0a): il suono di quasi tutti i PC dal
+//! 2004, delle uscite HDMI e delle macchine virtuali. Il controller muove i campioni, il codec li
+//! converte. Il codec si descrive da solo: qui si legge il suo schema e si cerca la strada da ogni
+//! presa al suo convertitore, senza un elenco di modelli.
+//!
+//! Una porta è un gruppo di prese che suonano insieme (davanti, centro, dietro). Nessun interrupt:
+//! la posizione la chiede il giro del motore.
+
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+
+use crate::catalog;
+use crate::fmt::Fmt;
+use crate::hal::{rates, wait, Bus, Card, Config, Error, Kind, Lap, Mem, Port};
+
+// Registri del controller.
+const GCAP: usize = 0x00;
+const GCTL: usize = 0x08;
+const STATESTS: usize = 0x0E;
+const INTCTL: usize = 0x20;
+const CORB: usize = 0x40;
+const RIRB: usize = 0x50;
+/// Un blocco di registri per flusso, prima gli ingressi e poi le uscite.
+const SD: usize = 0x80;
+const SD_CTL: usize = 0x00;
+const SD_LPIB: usize = 0x04;
+const SD_CBL: usize = 0x08;
+const SD_LVI: usize = 0x0C;
+const SD_FIFOS: usize = 0x10;
+const SD_FMT: usize = 0x12;
+const SD_BDL: usize = 0x18;
+
+/// Anello dei campioni di una porta aperta.
+const RING: usize = 128 << 10;
+/// Dove stanno le risposte nella pagina dei comandi.
+const ANSWERS: usize = 2048;
+
+// Tipi di elemento del codec.
+const DAC: u32 = 0;
+const ADC: u32 = 1;
+const MIXER: u32 = 2;
+const SELECTOR: u32 = 3;
+const PIN: u32 = 4;
+
+/// Elemento del codec, come si dichiara.
+#[derive(Clone, Default)]
+struct Widget {
+    nid: u8,
+    caps: u32,
+    conn: Vec<u8>,
+    /// Capacità della presa e a cosa la collega chi ha fatto la scheda madre.
+    pin: u32,
+    cfg: u32,
+}
+
+impl Widget {
+    fn kind(&self) -> u32 {
+        self.caps >> 20 & 0xF
+    }
+}
+
+/// Un passaggio della strada: elemento e quale dei suoi ingressi usare.
+type Hop = (u8, u8);
+
+/// Le prese di una porta, ognuna con la strada fino al convertitore (l'ultimo; per gli ingressi il primo).
+struct Way {
+    codec: u8,
+    /// Il gruppo audio del codec: dà le capacità a chi non ne ha di sue.
+    afg: u8,
+    pins: Vec<(u8, Vec<Hop>)>,
+    /// La presa sa dire se c'è qualcosa collegato.
+    sense: bool,
+}
+
+struct Run {
+    sd: usize,
+    buf: Mem,
+    size: usize,
+    frame: usize,
+    lap: Lap,
+}
+
+pub struct Hda {
+    bus: Box<dyn Bus>,
+    name: String,
+    cmd: Mem,
+    bdl: Mem,
+    wp: usize,
+    rp: usize,
+    ports: Vec<Port>,
+    ways: Vec<Way>,
+    runs: Vec<Option<Run>>,
+    streams: (usize, usize),
+    /// Quando e quale presa si guarda la prossima volta.
+    polled: (u64, usize),
+}
+
+impl Hda {
+    /// Accende il controller e legge i codec. `None`: non risponde o non ha prese.
+    pub fn new(mut bus: Box<dyn Bus>) -> Option<Hda> {
+        let cap = bus.read(GCAP, 2) as usize;
+        // Versione 1: l'unica che esiste. Un byte solo: letta insieme alla minore, in QEMU viene zero.
+        if cap == 0xFFFF || bus.read(GCAP + 3, 1) != 1 {
+            return None;
+        }
+        let (cmd, bdl) = (bus.dma(4096)?, bus.dma(4096)?);
+        let mut h = Hda { bus, name: String::new(), cmd, bdl, wp: 0, rp: 0, ports: vec![], ways: vec![], runs: vec![], streams: (cap >> 8 & 15, cap >> 12), polled: (0, 0) };
+        let codecs = h.start()?;
+        for c in (0..15).filter(|c| codecs >> c & 1 != 0) {
+            h.codec(c);
+        }
+        h.runs = h.ports.iter().map(|_| None).collect();
+        (!h.ports.is_empty()).then_some(h)
+    }
+
+    /// Reset e anelli dei comandi. Ritorna un bit per ogni codec presente.
+    fn start(&mut self) -> Option<u32> {
+        let b = &*self.bus;
+        b.write(GCTL, 4, 0);
+        if !wait(b, 100_000, |b| b.read(GCTL, 4) & 1 == 0) {
+            return None;
+        }
+        let t = b.now_us();
+        wait(b, 1000, |b| b.now_us() > t + 200);
+        b.write(GCTL, 4, 1);
+        if !wait(b, 100_000, |b| b.read(GCTL, 4) & 1 != 0) {
+            return None;
+        }
+        // I codec si presentano entro 25 fotogrammi del bus (521 µs): si dà il doppio.
+        let t = b.now_us();
+        wait(b, 5000, |b| b.now_us() > t + 1100);
+        let codecs = b.read(STATESTS, 2);
+        b.write(INTCTL, 4, 0);
+        for (r, at) in [(CORB, 0), (RIRB, ANSWERS as u64)] {
+            b.write(r + 0xC, 1, 0);
+            wait(b, 1000, |b| b.read(r + 0xC, 1) & 2 == 0);
+            b.write(r, 4, (self.cmd.bus + at) as u32);
+            b.write(r + 4, 4, (self.cmd.bus + at >> 32) as u32);
+            b.write(r + 0xE, 1, 2); // 256 posti
+        }
+        b.write(CORB + 8, 2, 0);
+        // Lettura dei comandi da capo: il bit 15 va messo, visto e tolto (QEMU e alcuni non lo mostrano).
+        b.write(CORB + 0xA, 2, 0x8000);
+        wait(b, 1000, |b| b.read(CORB + 0xA, 2) & 0x8000 != 0);
+        b.write(CORB + 0xA, 2, 0);
+        wait(b, 1000, |b| b.read(CORB + 0xA, 2) & 0x8000 == 0);
+        b.write(RIRB + 8, 2, 0x8000);
+        b.write(RIRB + 0xA, 2, 1);
+        b.write(CORB + 0xC, 1, 2);
+        // Avviso di risposta acceso (certi controller, e QEMU, se no non lasciano confermarla): alla CPU
+        // non arriva niente, `INTCTL` è spento.
+        b.write(RIRB + 0xC, 1, 3);
+        Some(codecs)
+    }
+
+    /// Un comando di 20 bit a un elemento, con la risposta.
+    fn verb(&mut self, codec: u8, nid: u8, v: u32) -> Option<u32> {
+        self.wp = (self.wp + 1) % 256;
+        self.cmd.put(self.wp * 4, (codec as u32) << 28 | (nid as u32) << 20 | v);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.bus.write(CORB + 8, 2, self.wp as u32);
+        loop {
+            let rp = self.rp;
+            if !wait(&*self.bus, 20_000, |b| b.read(RIRB + 8, 2) as usize % 256 != rp) {
+                return None;
+            }
+            self.rp = (rp + 1) % 256;
+            let at = ANSWERS + self.rp * 8;
+            // Alcuni controller si fermano se non si conferma la risposta.
+            self.bus.write(RIRB + 0xD, 1, 5);
+            if self.cmd.get(at + 4) & 1 << 4 == 0 {
+                return Some(self.cmd.get(at));
+            }
+        }
+    }
+
+    fn param(&mut self, codec: u8, nid: u8, p: u32) -> u32 {
+        self.verb(codec, nid, 0xF_0000 | p).unwrap_or(0)
+    }
+
+    /// Legge lo schema di un codec e ne ricava le porte.
+    fn codec(&mut self, c: u8) {
+        let id = self.param(c, 0, 0);
+        let nodes = self.param(c, 0, 4);
+        if id == 0 || id == u32::MAX {
+            return;
+        }
+        for afg in (nodes >> 16 & 0xFF..).take(nodes as usize & 0xFF).map(|n| n as u8) {
+            if self.param(c, afg, 5) & 0xFF != 1 {
+                continue;
+            }
+            // Acceso, e il tempo di accendersi.
+            self.verb(c, afg, 0x70500);
+            for _ in 0..100 {
+                if self.verb(c, afg, 0xF0500).is_none_or(|p| p >> 4 & 0xF == 0) {
+                    break;
+                }
+            }
+            let n = self.param(c, afg, 4);
+            let ws: Vec<Widget> = (n >> 16 & 0xFF..).take(n as usize & 0xFF).map(|n| self.widget(c, n as u8)).collect();
+            self.map(c, afg, &ws);
+        }
+        // Il nome lo dà il primo codec che ha delle prese.
+        if self.name.is_empty() && !self.ports.is_empty() {
+            self.name = name(id);
+        }
+    }
+
+    fn widget(&mut self, c: u8, nid: u8) -> Widget {
+        let caps = self.param(c, nid, 9);
+        let mut w = Widget { nid, caps, ..Default::default() };
+        if w.kind() == PIN {
+            (w.pin, w.cfg) = (self.param(c, nid, 0xC), self.verb(c, nid, 0xF1C00).unwrap_or(0));
+        }
+        if caps & 1 << 8 != 0 {
+            let len = self.param(c, nid, 0xE);
+            let (long, n) = (len & 0x80 != 0, len as usize & 0x7F);
+            while w.conn.len() < n {
+                let r = self.verb(c, nid, 0xF0200 | w.conn.len() as u32).unwrap_or(0);
+                let bits = if long { 16 } else { 8 };
+                for k in 0..32 / bits {
+                    let e = r >> (k * bits) & ((1 << bits) - 1);
+                    // Il bit alto vuol dire «dal precedente fino a qui».
+                    let (range, e) = (e >> (bits - 1) != 0, (e & ((1 << (bits - 1)) - 1)) as u8);
+                    match w.conn.last() {
+                        Some(&p) if range && p < e => w.conn.extend(p + 1..=e),
+                        _ => w.conn.push(e),
+                    }
+                }
+            }
+            w.conn.truncate(n.max(1));
+        }
+        w
+    }
+
+    /// Dalle prese collegate alle porte.
+    fn map(&mut self, c: u8, afg: u8, ws: &[Widget]) {
+        let mut pins: Vec<&Widget> = ws.iter().filter(|w| w.kind() == PIN && w.cfg >> 30 != 1 && use_of(w).is_some()).collect();
+        // Prima le uscite, in ordine di gruppo e di posto nel gruppo; altoparlanti e linee prima delle cuffie.
+        pins.sort_by_key(|w| (use_of(w).map(|u| u.0), w.cfg >> 20 & 0xF, w.cfg & 0xFF));
+        let mut used: Vec<u8> = Vec::new();
+        let mut last = None;
+        for w in pins {
+            let Some((input, kind)) = use_of(w) else { continue };
+            let found = |used: &[u8]| {
+                if input {
+                    ws.iter().filter(|a| a.kind() == ADC && !used.contains(&a.nid)).filter_map(|a| path(ws, a.nid, &|x| x.nid == w.nid, 6)).min_by_key(Vec::len)
+                } else {
+                    path(ws, w.nid, &|x| x.kind() == DAC && !used.contains(&x.nid), 6)
+                }
+            };
+            // Più prese che convertitori: alcune ne dividono uno, e suonano una alla volta.
+            let Some(way) = found(&used).or_else(|| found(&[])) else { continue };
+            let conv = if input { way[0].0 } else { way[way.len() - 1].0 };
+            let fresh = !used.contains(&conv);
+            used.push(conv);
+            // Stesso gruppo della presa prima: due canali in più.
+            let group = (w.cfg >> 20 & 0xF, w.cfg >> 4 & 0xF);
+            if !input && fresh && last == Some(group) && !matches!(group.1, 0 | 0xF) {
+                let (p, y) = (self.ports.last_mut().unwrap(), self.ways.last_mut().unwrap());
+                y.pins.push((w.nid, way));
+                p.ch |= 1 << (2 * y.pins.len() - 1);
+                continue;
+            }
+            last = Some(group);
+            // Frequenze e bit del convertitore, o quelli comuni a tutto il codec.
+            let own = ws.iter().any(|x| x.nid == conv && x.caps & 1 << 4 != 0);
+            let pcm = match self.param(c, conv, 0xA) {
+                p if own && p != 0 => p,
+                _ => self.param(c, afg, 0xA),
+            };
+            const HZ: [u32; 12] = [8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000];
+            let r = HZ.iter().enumerate().filter(|(i, _)| pcm >> i & 1 != 0).fold(0, |m, (_, hz)| m | rates(&[*hz]));
+            let fmts = (pcm >> 17 & 1) as u8 * Fmt::S16.bit() | (pcm >> 18 & 7 != 0) as u8 * Fmt::S32.bit();
+            let sense = w.pin & 4 != 0 && w.cfg >> 8 & 1 == 0 && w.cfg >> 30 != 2;
+            self.ports.push(Port { input, kind, ch: 0b10, rates: r, fmts, plugged: true, fifo: 0 });
+            self.ways.push(Way { codec: c, afg, pins: vec![(w.nid, way)], sense });
+        }
+        for i in 0..self.ports.len() {
+            self.ports[i].plugged = self.sense(i);
+        }
+    }
+
+    fn sense(&mut self, port: usize) -> bool {
+        let w = &self.ways[port];
+        let (c, pin) = (w.codec, w.pins[0].0);
+        !w.sense || self.verb(c, pin, 0xF0900).is_some_and(|s| s >> 31 != 0)
+    }
+
+    /// Volume a 0 dB e audio acceso su un elemento: `side` 15 uscita, 14 ingresso numero `i`.
+    fn amp(&mut self, (c, afg): (u8, u8), nid: u8, side: u32, i: u8, on: bool) {
+        let caps = self.param(c, nid, 9);
+        if caps >> (side - 13) & 1 == 0 {
+            return;
+        }
+        let zero = self.param(c, if caps & 8 != 0 { nid } else { afg }, if side == 15 { 0x12 } else { 0xD }) & 0x7F;
+        self.verb(c, nid, 0x3_0000 | 1 << side | 3 << 12 | (i as u32) << 8 | if on { zero } else { 0x80 });
+    }
+
+    /// Accende la strada di una presa.
+    fn light(&mut self, port: usize, k: usize) {
+        let (c, input, kind) = (self.ways[port].codec, self.ports[port].input, self.ports[port].kind);
+        let (at, (pin, way)) = ((c, self.ways[port].afg), self.ways[port].pins[k].clone());
+        self.verb(c, at.1, 0x70500);
+        for &(nid, sel) in &way {
+            let caps = self.param(c, nid, 9);
+            if caps & 1 << 10 != 0 {
+                self.verb(c, nid, 0x70500); // acceso
+            }
+            let n = if caps & 1 << 8 != 0 { self.param(c, nid, 0xE) as u8 & 0x7F } else { 0 };
+            if caps >> 20 & 0xF == MIXER {
+                // Un miscelatore somma tutto: resta acceso solo l'ingresso che serve.
+                (0..n).for_each(|i| self.amp(at, nid, 14, i, i == sel));
+            } else {
+                if n > 1 {
+                    self.verb(c, nid, 0x70100 | sel as u32);
+                }
+                self.amp(at, nid, 14, sel, true);
+            }
+            self.amp(at, nid, 15, 0, true);
+        }
+        let cap = self.param(c, pin, 0xC);
+        // Microfono: alimentazione all'80% se la presa la dà.
+        let ctl = match (input, kind) {
+            (true, Kind::Mic) if cap >> 12 & 1 != 0 => 0x24,
+            (true, _) => 0x20,
+            (false, Kind::Headphones) if cap & 8 != 0 => 0xC0,
+            _ => 0x40,
+        };
+        self.verb(c, pin, 0x70700 | ctl);
+        if cap & 1 << 16 != 0 {
+            self.verb(c, pin, 0x70C02); // amplificatore esterno acceso
+        }
+    }
+
+    /// Lega (o scioglie, con `tag` 0) i convertitori della porta al flusso `tag`.
+    fn bind(&mut self, port: usize, tag: u32, fmt: u32, ch: u8) {
+        let w = &self.ways[port];
+        let (c, input) = (w.codec, self.ports[port].input);
+        let convs: Vec<u8> = w.pins.iter().map(|(_, y)| if input { y[0].0 } else { y[y.len() - 1].0 }).collect();
+        for (k, nid) in convs.into_iter().enumerate() {
+            let on = tag != 0 && 2 * k < ch as usize;
+            if on {
+                self.verb(c, nid, 0x2_0000 | fmt);
+            }
+            self.verb(c, nid, 0x70600 | if on { tag << 4 | 2 * k as u32 } else { 0 });
+            if on && self.param(c, nid, 9) & 1 << 9 != 0 {
+                self.verb(c, nid, 0x70D01); // convertitore digitale acceso
+                self.verb(c, nid, 0x72D00 | ch as u32 - 1);
+            }
+        }
+    }
+
+    fn stop(&mut self, sd: usize) {
+        let ctl = self.bus.read(sd + SD_CTL, 1);
+        self.bus.write(sd + SD_CTL, 1, ctl & !2);
+        wait(&*self.bus, 10_000, |b| b.read(sd + SD_CTL, 1) & 2 == 0);
+    }
+}
+
+/// Uso di una presa: ingresso o uscita, e che cos'è.
+fn use_of(w: &Widget) -> Option<(bool, Kind)> {
+    let hdmi = w.pin & (1 << 7 | 1 << 24) != 0;
+    let (out, inp) = (w.pin & 1 << 4 != 0, w.pin & 1 << 5 != 0);
+    match w.cfg >> 20 & 0xF {
+        0 if out => Some((false, Kind::Line)),
+        1 if out => Some((false, Kind::Speaker)),
+        2 if out => Some((false, Kind::Headphones)),
+        4 | 5 if out => Some((false, if hdmi { Kind::Hdmi } else { Kind::Digital })),
+        8 if inp => Some((true, Kind::Line)),
+        0xA | 0xD if inp => Some((true, Kind::Mic)),
+        0xC if inp => Some((true, Kind::Digital)),
+        _ => None,
+    }
+}
+
+/// La strada più corta da `from` a un elemento che va bene, passando solo da miscelatori e selettori.
+fn path(ws: &[Widget], from: u8, goal: &dyn Fn(&Widget) -> bool, max: usize) -> Option<Vec<Hop>> {
+    fn go(ws: &[Widget], at: u8, goal: &dyn Fn(&Widget) -> bool, left: usize) -> Option<Vec<Hop>> {
+        let w = ws.iter().find(|w| w.nid == at)?;
+        w.conn.iter().enumerate().find_map(|(i, &n)| {
+            let next = ws.iter().find(|w| w.nid == n)?;
+            let mut rest = match left {
+                1 if goal(next) => vec![(n, 0)],
+                2.. if matches!(next.kind(), MIXER | SELECTOR) => go(ws, n, goal, left - 1)?,
+                _ => return None,
+            };
+            rest.insert(0, (at, i as u8));
+            Some(rest)
+        })
+    }
+    (1..=max).find_map(|n| go(ws, from, goal, n))
+}
+
+fn name(id: u32) -> String {
+    let brand = match id >> 16 {
+        0x1AF4 => return "HDA virtuale".into(),
+        0x10EC => "Realtek ",
+        0x1013 => "Cirrus Logic ",
+        0x14F1 => "Conexant ",
+        0x111D | 0x8384 => "IDT ",
+        0x11D4 => "Analog Devices ",
+        0x1102 => "Creative ",
+        0x1002 => "AMD ",
+        0x10DE => "NVIDIA ",
+        0x8086 => "Intel ",
+        _ => "",
+    };
+    match catalog::codec(id) {
+        Some(n) => format!("{brand}{n}"),
+        // Realtek mette nel numero il nome del chip così com'è.
+        None if id >> 16 == 0x10EC => format!("{brand}ALC{:x}", id & 0xFFFF),
+        None => format!("{brand}HDA {:04x}:{:04x}", id >> 16, id & 0xFFFF),
+    }
+}
+
+/// Parola di formato della specifica (3.7.1): base, moltiplicatore, divisore, bit, canali.
+fn format_word(c: Config, bits: u32) -> Option<u32> {
+    let base = if c.rate.is_multiple_of(11_025) { 44_100 } else { 48_000 };
+    let (mul, div) = (1..=8).flat_map(|m| (1..=8).map(move |d| (m, d))).find(|(m, d)| base * m == c.rate * d)?;
+    let size = match (c.fmt, bits) {
+        (Fmt::S16, _) => 1,
+        (_, 32) => 4,
+        (_, 24) => 3,
+        _ => 2,
+    };
+    Some(((base == 44_100) as u32) << 14 | (mul - 1) << 11 | (div - 1) << 8 | size << 4 | (c.ch as u32 - 1))
+}
+
+impl Card for Hda {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn ports(&self) -> &[Port] {
+        &self.ports
+    }
+
+    fn open(&mut self, port: usize, c: Config) -> Result<(), Error> {
+        let input = self.ports.get(port).ok_or(Error::Unsupported)?.input;
+        let (first, n) = if input { (0, self.streams.0) } else { (self.streams.0, self.streams.1) };
+        let sd = (first..first + n).map(|i| SD + 0x20 * i).find(|sd| !self.runs.iter().flatten().any(|r| r.sd == *sd)).ok_or(Error::NoSpace)?;
+        let index = (sd - SD) / 0x20;
+        // Il convertitore dichiara 20, 24 o 32 bit veri: si dà il massimo che ha.
+        let (codec, conv) = (self.ways[port].codec, self.ways[port].pins[0].1.iter().map(|h| h.0).collect::<Vec<_>>());
+        let pcm = self.param(codec, if input { conv[0] } else { conv[conv.len() - 1] }, 0xA);
+        let bits = if pcm >> 20 & 1 != 0 { 32 } else if pcm >> 19 & 1 != 0 || pcm == 0 { 24 } else { 20 };
+        let word = format_word(c, bits).ok_or(Error::Unsupported)?;
+
+        // Reset del flusso: il bit va messo, visto, tolto e visto togliere.
+        self.stop(sd);
+        for v in [1, 0] {
+            self.bus.write(sd + SD_CTL, 1, v);
+            wait(&*self.bus, 10_000, |b| b.read(sd + SD_CTL, 1) & 1 == v);
+        }
+        // Due metà allineate a 128 byte, con un numero intero di fotogrammi.
+        let unit = 128 * c.frame() / gcd(128, c.frame());
+        let half = RING / 2 / unit * unit;
+        let mut buf = self.bus.dma(RING).ok_or(Error::NoSpace)?;
+        buf.bytes().fill(0);
+        let at = 128 * index;
+        for k in 0..2 {
+            let a = buf.bus + (k * half) as u64;
+            for (i, v) in [a as u32, (a >> 32) as u32, half as u32, 0].into_iter().enumerate() {
+                self.bdl.put(at + 16 * k + 4 * i, v);
+            }
+        }
+        let list = self.bdl.bus + at as u64;
+        self.bus.write(sd + SD_BDL, 4, list as u32);
+        self.bus.write(sd + SD_BDL + 4, 4, (list >> 32) as u32);
+        self.bus.write(sd + SD_CBL, 4, 2 * half as u32);
+        self.bus.write(sd + SD_LVI, 2, 1);
+        self.bus.write(sd + SD_FMT, 2, word);
+        // I numeri di flusso di ingressi e uscite sono separati, da 1 a 15.
+        let tag = (index - first + 1) as u32;
+        self.bus.write(sd + SD_CTL + 2, 1, tag << 4);
+        for k in 0..self.ways[port].pins.len() {
+            self.light(port, k);
+        }
+        self.bind(port, tag, word, c.ch);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.bus.write(sd + SD_CTL, 1, 2);
+        self.ports[port].fifo = if input { 0 } else { ((self.bus.read(sd + SD_FIFOS, 2) as usize + 1) / c.frame()) as u16 };
+        self.runs[port] = Some(Run { sd, buf, size: 2 * half, frame: c.frame(), lap: Lap::default() });
+        Ok(())
+    }
+
+    fn close(&mut self, port: usize) {
+        if let Some(r) = self.runs[port].take() {
+            self.bind(port, 0, 0, 0);
+            self.stop(r.sd);
+            self.bus.free(r.buf);
+        }
+    }
+
+    fn ring(&mut self, port: usize) -> &mut [u8] {
+        self.runs[port].as_mut().map_or(&mut [], |r| {
+            let n = r.size;
+            &mut r.buf.bytes()[..n]
+        })
+    }
+
+    fn pos(&mut self, port: usize) -> Result<u64, Error> {
+        let r = self.runs[port].as_mut().ok_or(Error::Unsupported)?;
+        let now = self.bus.read(r.sd + SD_LPIB, 4) as usize;
+        if now > r.size {
+            return Err(Error::Lost);
+        }
+        Ok(r.lap.go(now, r.size) / r.frame as u64)
+    }
+
+    fn wake(&mut self) {
+        (self.wp, self.rp) = (0, 0);
+        self.start();
+    }
+
+    fn poll(&mut self) -> bool {
+        // Una porta per volta: il giro del motore aspetta chi interroga il codec.
+        let now = self.bus.now_us();
+        if self.ports.is_empty() || now < self.polled.0 {
+            return false;
+        }
+        let i = self.polled.1 % self.ports.len();
+        self.polled = (now + 60_000, i + 1);
+        let s = self.sense(i);
+        core::mem::replace(&mut self.ports[i].plugged, s) != s
+    }
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}

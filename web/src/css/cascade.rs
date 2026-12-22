@@ -13,7 +13,7 @@ use super::props::{apply, compile, expand, global, Decl, P};
 use super::selector::{bloom, parse_nested, parse_selector_list, sibling_index, token_hash, MatchState, Matcher, Selector, Simple};
 use super::syntax::{parse_block, parse_declarations, parse_rule_list, parse_stylesheet, parse_values, Cv, Rule, Tok};
 use super::values::{keyword, UnitCtx};
-use crate::dom::{Document, Element, NodeData, NodeId};
+use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -217,8 +217,18 @@ fn layer_name(v: &[Cv]) -> String {
     v.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(n)) => Some(n.as_str()), Cv::Tok(Tok::Delim('.')) => Some("."), _ => None }).collect()
 }
 
+macro_rules! svg_css {
+    () => {
+        "svg, symbol, marker, pattern { overflow: hidden; }
+g, path, circle, ellipse, rect, line, polyline, polygon, text, tspan, use, image { transform-origin: 0 0; }"
+    };
+}
+
+/// Foglio di sistema per gli elementi SVG, nella pagina e nei file.
+pub const SVG_CSS: &str = svg_css!();
+
 /// Foglio dello user agent, dal capitolo "Rendering" dello standard HTML (§15), ridotto.
-pub const UA_CSS: &str = r#"
+pub const UA_CSS: &str = concat!(r#"
 html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr,
 legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup,
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
@@ -275,22 +285,25 @@ fieldset { border: 2px groove #c0c0c0; margin: 0 2px; padding: .35em .75em .625e
 legend { padding: 0 2px; }
 img, input, button, select, textarea, video, canvas, iframe, object, embed, svg { display: inline-block; }
 iframe { border: 2px inset #c0c0c0; }
-svg:not(:root) { overflow: hidden; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; margin: auto; border: 2px solid black; padding: 1em; background-color: white; color: black; }
 dialog:modal { position: fixed; top: 0; bottom: 0; height: fit-content; max-width: calc(100% - 38px); max-height: calc(100% - 38px); overflow: auto; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: .25em; overflow: auto; color: black; background-color: white; }
 input, button, select, textarea { font: 13.333px sans-serif; letter-spacing: normal; word-spacing: normal; text-transform: none; text-indent: 0; text-shadow: none; text-align: start; cursor: default; }
 input, textarea { cursor: text; }
+button, select, input:is([type=submit], [type=button], [type=reset], [type=checkbox], [type=radio], [type=search], [type=color]) { box-sizing: border-box; }
 input, button, select, textarea { border: 2px -hk-control #767676; padding: 1px 2px; border-radius: 3px; background-color: white; color: black; }
 button, input[type=submit], input[type=button], input[type=reset] { background-color: #efefef; padding: 1px 6px; text-align: center; }
-select { border-width: 1px; padding: 1px 4px; }
+select { border-width: 1px; padding: 0; }
+select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; }
 textarea { border-width: 1px; padding: 2px; font-family: monospace; }
 input[type=checkbox], input[type=radio] { border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
+input[type=radio] { margin: 3px 3px 0 5px; }
 input[type=file], input[type=image], input[type=range] { border: 0; padding: 0; background: none; cursor: default; }
 input[type=range] { margin: 2px; }
+progress, meter { vertical-align: -.2em; }
 nobr { white-space: nowrap; }
-"#;
+"#, svg_css!());
 
 // --- Cascata --------------------------------------------------------------------------------------
 
@@ -298,6 +311,10 @@ nobr { white-space: nowrap; }
 /// elementi dentro un `display: none`.
 pub struct Styles {
     pub styles: Vec<Option<Rc<ComputedStyle>>>,
+    /// Elementi SVG con un nome, anche quelli che non si vedono.
+    pub ids: BTreeMap<String, NodeId>,
+    /// Per ogni `<use>`, gli stili di quello a cui rimanda.
+    pub uses: BTreeMap<NodeId, Shadow>,
     /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca.
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
@@ -306,8 +323,27 @@ pub struct Styles {
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial() }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial() }
     }
+}
+
+/// Copia di una parte di SVG messa da un `<use>`: gli elementi sono gli stessi, gli stili ereditano
+/// da lui.
+#[derive(Default)]
+pub struct Shadow {
+    pub styles: BTreeMap<NodeId, Rc<ComputedStyle>>,
+    pub uses: BTreeMap<NodeId, Shadow>,
+}
+
+/// Elemento a cui rimanda un `<use>` (o una sfumatura che ne copia un'altra).
+pub fn href_id(e: &Element) -> Option<&str> {
+    e.attr("href").or_else(|| e.attr("xlink:href"))?.trim().strip_prefix('#')
+}
+
+/// Quello che il `<use>` `n` copia; chi rimanda a un proprio antenato non si disegna.
+fn aim(m: &Matcher, st: &Styles, n: NodeId) -> Option<NodeId> {
+    let t = *st.ids.get(href_id(m.doc.element(n)?)?)?;
+    (!core::iter::successors(Some(n), |&p| m.doc.parent(p)).any(|p| p == t)).then_some(t)
 }
 
 impl Styles {
@@ -318,7 +354,7 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all("style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(&doc.text_content(n), Origin::Author, doc.element(n).and_then(|e| e.attr("media"))))).collect()
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(&doc.text_content(n), Origin::Author, doc.element(n).and_then(|e| e.attr("media"))))).collect()
 }
 
 const PSEUDO: [&str; 5] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar"];
@@ -754,40 +790,41 @@ impl StyleEngine {
         }
         let quirks = doc.quirks == crate::dom::QuirksMode::Quirks;
         let mut root_font = 16.0;
-        let mut hits: Vec<Hit> = Vec::new();
+        let mut uses = Vec::new();
         // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
         for n in doc.descendants(Document::ROOT) {
             let NodeData::Element(e) = &doc.node(n).data else { continue };
             let up = doc.parent(n).unwrap_or(0);
             let is_root = up == Document::ROOT;
+            let svg = e.ns == Namespace::Svg;
+            anc[n] = anc[up] | own_tokens(e);
+            if let Some(id) = e.id().filter(|_| svg) {
+                st.ids.entry(id.into()).or_insert(n);
+            }
             let parent = match st.styles[up].clone() {
-                Some(p) if p.display != Display::None => p,
+                // Sfumature e ritagli servono anche dentro un SVG nascosto.
+                Some(p) if p.display != Display::None || (svg && e.name != "svg") => p,
                 None if is_root => self.init.clone(),
                 _ => continue,
             };
-            anc[n] = anc[up] | own_tokens(e);
-            hits.clear();
-            self.find(&m, &st, e, n, anc[up], None, &mut hits);
-            let mut hints = hints(doc, n, e);
-            if quirks && e.name == "table" {
-                hints.insert_str(0, QUIRKS_TABLE);
-            }
-            let inline = e.attr("style").unwrap_or("");
-            // Attributi di presentazione HTML (§15.3): prima di ogni regola d'autore.
-            if !hints.is_empty() {
-                hits.push((1, 0, 0, 0, HINTS));
-            }
-            if !inline.is_empty() {
-                hits.extend([(3, 0, 0, 0, INLINE), (6, 0, 0, 0, INLINE | 1)]);
-            }
-            hits.sort_unstable();
-            let order = hits.iter().map(|h| h.4).collect();
-            let (style, new) = self.style(&mut cache, order, hints, inline, &parent, root_font, is_root);
+            let quirk = if quirks && e.name == "table" { QUIRKS_TABLE } else { "" };
+            let (style, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
             self.cached += new as usize;
             if is_root {
                 root_font = style.font_size;
             }
+            if svg && e.name == "use" && style.display != Display::None {
+                uses.push((n, style.clone()));
+            }
             st.styles[n] = Some(style);
+        }
+        // Le copie dei `<use>` hanno un tetto: possono contenersi a catena.
+        let mut left = 50_000;
+        for (n, style) in uses {
+            if let Some(t) = aim(&m, &st, n) {
+                let copy = self.copy(&m, &st, &mut cache, &anc, t, &style, root_font, &mut left, 0);
+                st.uses.insert(n, copy);
+            }
         }
         self.cache = cache;
         // `overflow` della radice (o, se lì è visibile, di `<body>`) vale per la finestra.
@@ -797,6 +834,60 @@ impl StyleEngine {
             st.styles[n].as_mut().map(Rc::make_mut).unwrap().overflow = [0, 0];
         }
         st
+    }
+
+    /// Stile di un elemento: regole, attributi di presentazione, `style`. Dice anche se è nuovo.
+    #[allow(clippy::too_many_arguments)]
+    fn element(&self, m: &Matcher, st: &Styles, cache: &mut BTreeMap<u64, Vec<Shared>>, n: NodeId, e: &Element, anc: u128, quirk: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<ComputedStyle>, bool) {
+        let mut hits: Vec<Hit> = Vec::new();
+        self.find(m, st, e, n, anc, None, &mut hits);
+        let mut hints = hints(m.doc, n, e);
+        hints.insert_str(0, quirk);
+        let inline = e.attr("style").unwrap_or("");
+        // Attributi di presentazione HTML (§15.3): prima di ogni regola d'autore.
+        if !hints.is_empty() {
+            hits.push((1, 0, 0, 0, HINTS));
+        }
+        if !inline.is_empty() {
+            hits.extend([(3, 0, 0, 0, INLINE), (6, 0, 0, 0, INLINE | 1)]);
+        }
+        hits.sort_unstable();
+        self.style(cache, hits.iter().map(|h| h.4).collect(), hints, inline, parent, root_font, is_root)
+    }
+
+    /// Stili dell'elemento `t` di un altro documento, figli di uno stile di questo.
+    pub fn graft(&self, doc: &Document, st: &Styles, t: NodeId, parent: &Rc<ComputedStyle>) -> Shadow {
+        let (state, sib) = (MatchState::default(), sibling_index(doc));
+        // Impronte piene: il filtro degli antenati lascia passare tutto.
+        let anc = alloc::vec![u128::MAX; doc.nodes.len()];
+        self.copy(&Matcher { doc, state: &state, sib: &sib }, st, &mut BTreeMap::new(), &anc, t, parent, 16.0, &mut 5_000, 0)
+    }
+
+    /// Stili di `t`, a cui rimanda un `<use>`, e di ciò che contiene: figli dello stile del `<use>`.
+    #[allow(clippy::too_many_arguments)]
+    fn copy(&self, m: &Matcher, st: &Styles, cache: &mut BTreeMap<u64, Vec<Shared>>, anc: &[u128], t: NodeId, style: &Rc<ComputedStyle>, root_font: f32, left: &mut u32, depth: u32) -> Shadow {
+        let mut out = Shadow::default();
+        for k in m.doc.descendants(t) {
+            let NodeData::Element(e) = &m.doc.node(k).data else { continue };
+            let up = m.doc.parent(k).unwrap_or(0);
+            let parent = if k == t { style.clone() } else {
+                match out.styles.get(&up) {
+                    Some(p) if p.display != Display::None => p.clone(),
+                    _ => continue,
+                }
+            };
+            if *left == 0 {
+                break;
+            }
+            *left -= 1;
+            let s = self.element(m, st, cache, k, e, anc[up], "", &parent, root_font, false).0;
+            if let Some(t) = aim(m, st, k).filter(|_| e.name == "use" && s.display != Display::None && depth < 8) {
+                let inner = self.copy(m, st, cache, anc, t, &s, root_font, left, depth + 1);
+                out.uses.insert(k, inner);
+            }
+            out.styles.insert(k, s);
+        }
+        out
     }
 
     /// Genera i pseudo-elementi: `::before`/`::after` con `content` diventano uno `<span
@@ -822,7 +913,7 @@ impl StyleEngine {
                 let (Some(e), Some(parent)) = (doc.element(n), st.styles[n].clone()) else { continue };
                 let up = anc[doc.parent(n).unwrap_or(0)];
                 anc[n] = up | own_tokens(e);
-                if parent.display == Display::None {
+                if parent.display == Display::None || e.ns == Namespace::Svg {
                     continue;
                 }
                 hits.clear();
@@ -1058,6 +1149,7 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
         return out;
     }
     let name = e.name.as_str();
+    let svg = e.ns == Namespace::Svg;
     let mut push = |p: &str, v: &str| {
         // Il valore resta dentro la sua dichiarazione.
         if !v.contains([';', '{', '}']) {
@@ -1067,6 +1159,25 @@ fn hints(doc: &Document, n: NodeId, e: &Element) -> String {
             out.push(';');
         }
     };
+    if svg {
+        for a in &e.attrs {
+            match a.name.as_str() {
+                // Qui i numeri sono unità del disegno.
+                k @ ("font-size" | "letter-spacing" | "word-spacing") if a.value.trim().ends_with(|c: char| c.is_ascii_digit() || c == '.') => push(k, &alloc::format!("{}px", a.value.trim())),
+                k @ ("fill" | "fill-opacity" | "fill-rule" | "stroke" | "stroke-width" | "stroke-opacity" | "stroke-linecap" | "stroke-linejoin" | "stroke-miterlimit"
+                | "stroke-dasharray" | "stroke-dashoffset" | "stop-color" | "stop-opacity" | "flood-color" | "flood-opacity" | "color" | "opacity" | "display" | "visibility"
+                | "overflow" | "clip-path" | "clip-rule" | "mask" | "mask-type" | "filter" | "font-family" | "font-size" | "font-weight" | "font-style" | "letter-spacing"
+                | "word-spacing" | "text-anchor" | "text-decoration" | "dominant-baseline" | "vector-effect" | "paint-order" | "marker-start" | "marker-mid" | "marker-end"
+                | "transform-origin" | "pointer-events" | "cursor") => push(k, &a.value),
+                "alignment-baseline" => push("dominant-baseline", &a.value),
+                _ => {}
+            }
+        }
+        // Le misure degli elementi interni le legge chi costruisce il disegno.
+        if name != "svg" {
+            return out;
+        }
+    }
     // `ff6600` senza cancelletto vale come colore.
     let color = |v: &str| if matches!(v.len(), 3 | 6) && v.bytes().all(|b| b.is_ascii_hexdigit()) { alloc::format!("#{v}") } else { v.trim().to_string() };
     let dim = |v: &str| {
@@ -1335,7 +1446,7 @@ mod tests {
         assert_eq!(a.border_style[2], BorderStyle::Dashed);
         assert_eq!(a.border_color[3], Color::rgb(255, 0, 0));
         let b = style_of(&doc, &st, "b");
-        assert!(b.italic && b.bold() && b.monospace);
+        assert!(b.italic && b.bold() && b.font_family[1] == "monospace");
         assert_eq!(b.font_size, 12.0);
         assert_eq!(b.line_height_px(), 24.0);
         let c = style_of(&doc, &st, "c");

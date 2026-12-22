@@ -220,7 +220,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
-    } else if matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || ext.eq_ignore_ascii_case("deb")) {
+    } else if matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || ext.eq_ignore_ascii_case("deb") || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
@@ -622,6 +622,15 @@ impl Stato {
     }
 }
 
+/// Un lavoro lungo: «Installo htop», a che punto è e, se serve, dove è arrivato («4 di 31»). Il tempo che
+/// resta lo calcola il sistema.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lavoro {
+    pub nome: String,
+    pub testo: String,
+    pub percento: u8,
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -633,6 +642,12 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// I lavori lunghi in corso: il sistema li mostra nella barra in alto, mai in una finestra che blocca.
+    fn lavori(&self) -> Vec<Lavoro> {
+        Vec::new()
+    }
+    /// La × del lavoro `n` di `lavori`.
+    fn ferma(&mut self, _n: usize) {}
     /// Stato del documento per il pallino del titolo.
     fn stato(&self) -> Stato {
         Stato::Nessuno
@@ -789,9 +804,10 @@ pub trait App {
     /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
     /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
     /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
-    /// prima del nome.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [None, None]
+    /// prima del nome, e prima dell'ispettore il posto sotto (il terzo: tempo, risultato). F9 e
+    /// Ctrl+Alt+I li fa il sistema.
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [None; 3]
     }
     /// Ricerca nell'intestazione (Ivan 21/12/2026): `Some((campo, stato))` se l'app cerca; lo stato è
     /// corto («2 di 7») e sta in fondo alla casella. La casella è al centro del titolo; se non c'è posto,

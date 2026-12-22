@@ -34,8 +34,11 @@ impl Tinta {
 }
 
 /// La luce media sotto `r` (un pixel ogni 4), se lì si sta ridisegnando.
-pub(super) fn luce_sotto(p: &Painter, r: Rect) -> Option<u32> {
+pub(super) fn luce_sotto(p: &mut Painter, r: Rect) -> Option<u32> {
     let d = p.dev(r).intersect(&p.clip_dev());
+    if !p.guarda(d) {
+        return None;
+    }
     let (mut s, mut n) = (0u32, 0u32);
     for y in (d.y..d.b()).step_by(4) {
         for x in (d.x..d.r()).step_by(4) {
@@ -61,7 +64,7 @@ pub(super) struct Velo {
 
 impl Desk {
     /// Le tinte delle tre isole `r`; `su` è quanto ognuna sta già sulla pagina dell'Indice (0..=255).
-    pub(super) fn tinte(&mut self, p: &Painter, r: [Rect; 3], su: [i32; 3], basso: bool) -> [Tinta; 3] {
+    pub(super) fn tinte(&mut self, p: &mut Painter, r: [Rect; 3], su: [i32; 3], basso: bool) -> [Tinta; 3] {
         let carta = Tinta::carta(&self.th);
         if self.cfg.isole != 2 {
             return [carta; 3];
@@ -92,11 +95,8 @@ impl Desk {
         Some(v.ora)
     }
 
-    /// Finché il velo scorre si ridisegna solo l'isola al centro.
-    pub(super) fn velo_passo(&mut self) {
-        if self.velo.id.is_some() && self.now.wrapping_sub(self.velo.t0) < SCORRE + 40 {
-            self.damage(self.horizon_isole().1[1]);
-        }
+    pub(super) fn velo_scorre(&self) -> bool {
+        self.velo.id.is_some() && self.now.wrapping_sub(self.velo.t0) < SCORRE + 40
     }
 
     /// Una pillola di velo in `r`, visibile `k` su 255; col Contrasto alto anche il filo di luce.

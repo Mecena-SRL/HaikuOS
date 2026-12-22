@@ -125,7 +125,7 @@ fn anchors_for_ids_and_named_links() {
 
 #[test]
 fn modern_backgrounds_shadows_opacity_transform() {
-    use web::layout::Paint;
+    use web::{layout::Paint, raster::Kind};
     let p = page(
         "<div style='width:100px;height:40px;background:#f00;border-radius:8px;border:2px solid #00f;box-shadow:0 4px 10px rgba(0,0,0,.5)'></div>\
          <div style='height:20px;background:linear-gradient(to right,#f00,#00f)'></div>\
@@ -136,7 +136,7 @@ fn modern_backgrounds_shadows_opacity_transform() {
     assert_eq!((shadow.0.y, shadow.0.w, shadow.1), (8.0 + 4.0, 104.0, 10.0));
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { radius, paint: Paint::Color(c), .. } if *radius == [(8.0, 8.0); 4] && *c == RED)));
     assert!(p.items.iter().any(|i| matches!(i, Item::Border { width, color, .. } if *width == [2.0; 4] && *color == [BLUE; 4])));
-    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Gradient(g), .. } if g.kind == 0 && g.b.0 > g.a.0 && (g.b.1 - g.a.1).abs() < 0.01 && g.stops.len() == 2)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Gradient(g, None), .. } if g.kind == Kind::Line && g.m[0] > 0.0 && g.m[1].abs() < 0.01 && g.stops.len() == 2)));
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Image { src, repeat: (false, false), .. }, .. } if src == "a.png")));
     let g = p.items.iter().find_map(|i| match i { Item::Rect { rect, color } if color.g == 255 && color.r == 0 => Some((*rect, color.a)), _ => None }).unwrap();
     assert_eq!((g.0.x, g.1), (18.0, 128));
@@ -189,6 +189,27 @@ fn absolute_children_of_flex_and_grid_leave_the_flow() {
         assert_eq!(text_pos(&p, "dopo").1, 44.0, "{d}");
         assert_eq!(rect_of(&p, RED).h, 500.0);
     }
+    // Senza lati dati sta dove starebbe da solo, anche se l'altezza del contenitore viene dal contenuto.
+    let p = page("<style>body{margin:0} .f{display:flex;align-items:center;justify-content:flex-end;width:200px;position:relative} b{height:60px;width:9px} i{position:absolute;width:20px;height:20px;background:#f00}</style><div class=f><b></b><i></i></div>");
+    let r = rect_of(&p, RED);
+    assert_eq!((r.x, r.y), (180.0, 20.0));
+}
+
+/// Righe di `text` in una colonna in cui non entra niente, unite da `|`.
+fn split(text: &str) -> String {
+    let p = page(&format!("<!DOCTYPE html><div style='width:1px'>{text}</div>"));
+    p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.replace('\u{ad}', "")) } else { None }).collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn lines_break_where_chromium_breaks_them() {
+    for s in ["AB-|1234", "ab-|cd", "a|-5|b", "e/o", "http://a.it/b?|c=d", "sì|—|no", "sì…|no", "(a)|[b]", "f(x)", "x!|(y)", "«ciao»!", "中|文，|字", "50%", "uno&due", "👩\u{200d}💻|🇮🇹"] {
+        assert_eq!(split(&s.replace(['|'], if s == "a|-5|b" { " " } else { "" })), s);
+    }
+    assert_eq!(split("tra\u{ad}dire"), "tra|-|dire");
+    assert_eq!(split("lun\u{200b}go"), "lun|go");
+    let p = page("<!DOCTYPE html><div>tra&shy;dire</div>");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { w, .. } if *w == 56.0)), "il trattino non si vede");
 }
 
 #[test]
@@ -209,11 +230,27 @@ fn absolute_background_paints_under_later_positioned_sibling() {
 }
 
 #[test]
+fn balanced_lines_share_the_words() {
+    // 30 caratteri per riga: senza bilanciare, sulla seconda resta una parola sola.
+    let p = page("<p style='margin:0;width:240px;text-wrap:balance'>uno due tre quattro cinque sei sette</p>");
+    assert!(text_pos(&p, "cinque").1 > text_pos(&p, "quattro").1 && text_pos(&p, "cinque").0 == 8.0);
+    let p = page("<p style='margin:0;width:240px'>uno due tre quattro cinque sei sette</p>");
+    assert_eq!((text_pos(&p, "sette").0, text_pos(&p, "sei").1), (8.0, text_pos(&p, "uno").1));
+}
+
+#[test]
+fn absolutes_after_text_survive_measuring() {
+    // Il riquadro stretto attorno al testo si misura prima di impaginarlo.
+    let p = page("<div style='float:left;position:relative'>Menu<i style='position:absolute;right:0;top:0;width:4px;height:4px;background:#f00'></i></div>");
+    assert_eq!(rect_of(&p, RED).x, 8.0 + 4.0 * 8.0 - 4.0);
+}
+
+#[test]
 fn background_clip_text_colors_the_text() {
     let p = page("<h1 style='background:linear-gradient(90deg,#f00,#00f,#0f0);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>Titolo</h1>");
     assert!(p.items.iter().all(|i| !matches!(i, Item::Fill { .. })));
     let fill = p.items.iter().find_map(|i| match i { Item::Text { fill, .. } => fill.clone(), _ => None }).expect("sfondo nel testo");
-    assert!(matches!(&fill.1, web::layout::Paint::Gradient(g) if g.stops[1].1 == BLUE), "{fill:?}");
+    assert!(matches!(&fill.1, web::layout::Paint::Gradient(g, _) if g.stops[1].1 == BLUE), "{fill:?}");
 }
 
 #[test]
@@ -276,7 +313,7 @@ fn background_position_in_px_for_sprites() {
     let mut images = web::image::ImageCache::default();
     images.insert(String::from("s.png"), web::image::Image { width: 20, height: 300, pixels: vec![0; 20 * 300] });
     let html = "<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>";
-    let p = web::render_html_with_images(html, None, &[], Some(&images), (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
+    let p = web::render_html_with_images(html, None, &[], &images, (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { tile, .. }, .. } if (tile.x, tile.y) == (8.0, 8.0 - 261.0))));
 }
 

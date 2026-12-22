@@ -14,10 +14,11 @@ use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
 use haiku_cushion::{Cpu, Machine, Session, Trap, World};
 
+use crate::unimem::{phys, virt};
 use crate::{idt, paging, user};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
-const WIN: u64 = 0xFFFF_FF00_0000_0000;
+pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
 const HEAD: u64 = WIN + 0x1000;
 const TABLE: u64 = WIN + 0x2000;
 const DATA: u64 = WIN + 0x3000;
@@ -59,6 +60,9 @@ global_asm!(
     "ret",
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
     "win_go:",
+    // Buffer interni della CPU svuotati (MDS), come `to_user`.
+    "movabs rbx, {data}",
+    "verw word ptr [rbx + 16]",
     "mov cr3, r8",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
@@ -96,7 +100,7 @@ extern "C" {
 #[repr(C, align(4096))]
 struct Table([[u64; 2]; 256]);
 static mut IDT: Table = Table([[0; 2]; 256]);
-/// `[0]` CR3 del kernel, `[1]` RSP del kernel; dalla fine in giù lo stack delle trappole.
+/// `[0]` CR3 del kernel, `[1]` RSP del kernel, `[2]` selettore per `verw`; dalla fine in giù lo stack delle trappole.
 #[repr(C, align(4096))]
 struct Data([u64; 512]);
 static mut SHARED: Data = Data([0; 512]);
@@ -112,6 +116,7 @@ pub fn init() -> bool {
         let pages = [(code, false), (idt::head(), true), (addr_of!(IDT) as u64, false), (addr_of!(SHARED) as u64, true)];
         let Some(e) = paging::window(&pages) else { return false };
         (*addr_of_mut!(SHARED)).0[0] = paging::kernel_cr3();
+        (*addr_of_mut!(SHARED)).0[2] = idt::KERNEL_DS as u64;
         idt::alias(HEAD);
         *addr_of_mut!(SLOT) = e;
         true
@@ -133,7 +138,7 @@ impl Space {
     fn entry(&mut self, va: u64, make: bool) -> Option<*mut u64> {
         let mut t = entries(&self.top);
         for shift in [39, 30, 21] {
-            // SAFETY: tabelle di questo spazio (identità fisico = virtuale), indice sotto 512.
+            // SAFETY: tabelle di questo spazio, indice sotto 512.
             unsafe {
                 let e = t.add((va >> shift & 511) as usize);
                 if *e & P == 0 {
@@ -141,10 +146,10 @@ impl Space {
                         return None;
                     }
                     let f = Box::new(Frame([0; 4096]));
-                    *e = entries(&f) as u64 | P | RW | U;
+                    *e = phys(entries(&f) as u64) | P | RW | U;
                     self.tables.push(f);
                 }
-                t = (*e & ADDR) as *mut u64;
+                t = virt(*e & ADDR) as *mut u64;
             }
         }
         // SAFETY: come sopra.
@@ -156,7 +161,7 @@ impl Space {
         // SAFETY: voce presente = pagina viva del processo.
         unsafe {
             let e = *self.entry(va, false)?;
-            (e & P != 0).then(|| *(((e & ADDR) + (va & 4095)) as *const u8))
+            (e & P != 0).then(|| *((virt(e & ADDR) + (va & 4095)) as *const u8))
         }
     }
 }
@@ -225,7 +230,7 @@ impl Machine for Cpu3 {
             return false;
         }
         let Some(e) = sp.entry(va, p.is_some()) else { return true };
-        let v = p.map_or(0, |(p, prot)| entries(&p.0) as u64 | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
+        let v = p.map_or(0, |(p, prot)| phys(entries(&p.0) as u64) | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
         // SAFETY: voce di questo spazio; il CR3 si ricarica a ogni ingresso, quindi niente `invlpg`.
         unsafe { *e = v };
         true
@@ -241,15 +246,19 @@ impl Machine for Cpu3 {
             let flags: u64;
             asm!("pushfq", "pop {}", "cli", out(reg) flags);
             asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
+            // GS è di Windows (`TEB`); il kernel non lo usa.
+            asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
+            crate::unimem::away();
             idt::load_table(TABLE);
             user::fpu_load(&cpu.fpu);
-            linux_enter(cpu.regs.as_ptr(), entries(&sp.top) as u64);
+            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64));
             let cr2: u64;
             asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
             user::fpu_save(&mut cpu.fpu);
             user::fpu_load(&user::CLEAN);
             idt::load_idt();
+            crate::unimem::back();
             // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
             let f: [u64; 22] = addr_of!(SHARED).cast::<u64>().add(512 - 22).cast::<[u64; 22]>().read_volatile();
             cpu.regs[..15].copy_from_slice(&f[..15]);
@@ -277,47 +286,49 @@ impl Machine for Cpu3 {
     }
 }
 
-/// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux.
-static PROVE: [(&[u8], &[u8]); 2] = [
-    (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n"),
+/// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
+static PROVE: [(&[u8], &[u8], i32); 3] = [
+    (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
-    (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n"),
+    (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
+    // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
+    (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
+
+/// Esegue `args[0]` fra i file dati, dalla cartella `/x`, al massimo per 30 secondi: uscita, errori, stato.
+fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
+    let cwd = files.dirs("/x")?;
+    let mono = || crate::timer::now_us() * 1000;
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
+    let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
+    let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
+    s.limit(max);
+    // `step` falso: tutti aspettano, magari solo un orologio.
+    let end = mono() + 30_000_000_000;
+    while s.code.is_none() && mono() < end {
+        s.step(m, &mut w, 100_000_000);
+    }
+    let r = (core::mem::take(&mut s.out), core::mem::take(&mut s.err), s.code.unwrap_or(999));
+    s.close(m);
+    Ok(r)
+}
 
 /// Li esegue e controlla uscita, stato e che la memoria torni tutta.
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
     let before = crate::mem::frames_free();
-    let ok = PROVE.iter().all(|(elf, want)| {
+    let ok = PROVE.iter().all(|(elf, want, code)| {
         let mut files = Tree::default();
-        if files.put("/prova", What::File, elf.to_vec(), true).is_err() {
+        if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
-        let root = files.root();
-        let mono = || crate::timer::now_us() * 1000;
-        let mut w = World { files: &mut files, mono: &mono, real: 0, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
-        let mut s = match Session::start(m, &mut w, "/prova", alloc::vec![b"prova".to_vec()], Vec::new(), root, None) {
-            Ok(s) => s,
-            Err(e) => {
-                crate::console::puts("[linux] non parte, errore ");
-                crate::console::put_dec(e as u32);
-                crate::console::puts("\n");
-                return false;
+        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), before / 4 * 3) {
+            Ok((out, _, c)) if out == *want && c == *code => true,
+            r => {
+                crate::console::puts(&alloc::format!("[linux] {r:?}\n"));
+                false
             }
-        };
-        s.limit(before / 4 * 3);
-        while s.step(m, &mut w, 100_000_000) {}
-        let ok = s.out == *want && s.code == Some(0);
-        if !ok {
-            for t in [&s.out, &s.err] {
-                crate::console::puts(core::str::from_utf8(t).unwrap_or("?"));
-            }
-            crate::console::puts("[linux] stato ");
-            crate::console::put_dec(s.code.unwrap_or(999) as u32);
-            crate::console::puts("\n");
         }
-        s.close(m);
-        ok
     });
     let after = crate::mem::frames_free();
     if after != before {
@@ -326,4 +337,27 @@ pub fn selftest() -> bool {
         crate::console::puts("\n");
     }
     ok && after == before
+}
+
+/// Prova in QEMU con programmi Windows veri, che non stanno nel repo (`scripts/test-win.sh`): la cartella `WIN_PROVA`
+/// ha `a.exe.gz`, `b.exe.gz`, `c.exe.gz`, un file `dati` e `righe`, un comando per riga.
+#[cfg(feature = "win-test")]
+pub fn prova_win() {
+    macro_rules! file { ($n:literal) => { include_bytes!(concat!(env!("WIN_PROVA"), "/", $n)).as_slice() }; }
+    let Some(m) = machine() else { return };
+    let mut files = Tree::default();
+    let _ = (files.dirs("/tmp"), files.put("/x/dati", What::File, file!("dati").to_vec(), false));
+    for (n, b) in [("a", file!("a.exe.gz")), ("b", file!("b.exe.gz")), ("c", file!("c.exe.gz"))] {
+        let _ = files.put(&alloc::format!("/x/{n}.exe"), What::File, web::inflate::gzip_decompress(b, 32 << 20).unwrap_or_default(), true);
+    }
+    let before = crate::mem::frames_free();
+    for l in core::str::from_utf8(file!("righe")).unwrap_or("").lines() {
+        let t = crate::timer::now_us();
+        let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
+        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], before / 4 * 3);
+        let ms = (crate::timer::now_us() - t) / 1000;
+        let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
+        crate::console::puts(&alloc::format!("### {l}\n{o}{e}--- stato {c}, {ms} ms\n"));
+    }
+    crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_free())));
 }

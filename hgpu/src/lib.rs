@@ -14,6 +14,7 @@ pub mod commands;
 pub mod composite;
 pub mod conform;
 pub mod cpu;
+pub mod eu;
 pub mod hal;
 pub mod host;
 #[cfg(target_arch = "x86_64")]
@@ -25,7 +26,6 @@ pub mod opt;
 pub mod render;
 pub mod resize;
 pub mod rgba32;
-pub mod rgba32_hybrid;
 pub mod shape;
 pub mod sm50;
 pub mod soft;

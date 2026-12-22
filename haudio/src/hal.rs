@@ -108,6 +108,75 @@ impl Port {
     }
 }
 
+/// RAM contigua, azzerata e allineata alla pagina, che la scheda vede a `bus`. La prende e la rende
+/// solo `Bus`.
+#[derive(Debug)]
+pub struct Mem {
+    pub at: usize,
+    pub bus: u64,
+    pub len: usize,
+}
+
+impl Mem {
+    pub fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: `Bus::dma` dà memoria valida di chi tiene questo valore.
+        unsafe { core::slice::from_raw_parts_mut(self.at as *mut u8, self.len) }
+    }
+    /// Parola da 32 bit scritta o letta anche dalla scheda.
+    pub fn put(&mut self, off: usize, v: u32) {
+        assert!(off + 4 <= self.len);
+        // SAFETY: dentro la memoria, allineata come chiede chi la usa.
+        unsafe { ((self.at + off) as *mut u32).write_volatile(v) }
+    }
+    pub fn get(&self, off: usize) -> u32 {
+        assert!(off + 4 <= self.len);
+        // SAFETY: come `put`.
+        unsafe { ((self.at + off) as *const u32).read_volatile() }
+    }
+}
+
+/// Ciò che un driver chiede al kernel: registri (`size` 1, 2 o 4 byte), memoria e orologio.
+pub trait Bus: Send {
+    fn read(&self, off: usize, size: u8) -> u32;
+    fn write(&self, off: usize, size: u8, v: u32);
+    fn dma(&mut self, bytes: usize) -> Option<Mem>;
+    fn free(&mut self, m: Mem);
+    fn now_us(&self) -> u64;
+}
+
+/// Conta i byte di un anello che gira, dal punto in cui si trova la scheda.
+#[derive(Default)]
+pub struct Lap {
+    last: usize,
+    total: u64,
+}
+
+impl Lap {
+    /// La scheda è a `now` su `size`: byte passati in tutto. Un passo indietro (letto mentre girava)
+    /// non conta.
+    pub fn go(&mut self, now: usize, size: usize) -> u64 {
+        let step = (now % size + size - self.last) % size;
+        if step < size / 4 * 3 {
+            (self.last, self.total) = (now % size, self.total + step as u64);
+        }
+        self.total
+    }
+}
+
+/// Aspetta che `ok` sia vero, al massimo `us` microsecondi. Mai dal giro del motore.
+pub fn wait(b: &dyn Bus, us: u64, ok: impl Fn(&dyn Bus) -> bool) -> bool {
+    let end = b.now_us() + us;
+    loop {
+        if ok(b) {
+            return true;
+        }
+        if b.now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// Una scheda. `pos`, `ring` e `commit` si chiamano dal giro del motore, dentro l'interrupt: poche
 /// letture di registri, niente attese, niente memoria. Il resto dal ciclo principale.
 pub trait Card: Send {
@@ -115,7 +184,12 @@ pub trait Card: Send {
 
     fn ports(&self) -> &[Port];
 
-    /// Apre la porta con una configurazione uscita da `Port::fit` e parte: l'uscita suona silenzio.
+    /// La configurazione più vicina a `want`. Da rifare per chi non ha tutte le combinazioni.
+    fn fit(&self, port: usize, want: Config) -> Option<Config> {
+        self.ports().get(port)?.fit(want)
+    }
+
+    /// Apre la porta con una configurazione uscita da `fit` e parte: l'uscita suona silenzio.
     fn open(&mut self, port: usize, c: Config) -> Result<(), Error>;
 
     fn close(&mut self, port: usize);
@@ -128,6 +202,9 @@ pub trait Card: Send {
 
     /// Uscita: l'anello è pronto fino al fotogramma `upto` escluso. Ingresso: letto fino a `upto`.
     fn commit(&mut self, _port: usize, _upto: u64) {}
+
+    /// La macchina si è svegliata: la scheda va riaccesa. Le porte aperte le riapre il motore.
+    fn wake(&mut self) {}
 
     /// Lavoro lento (prese collegate, dispositivi tolti). Vero se le porte sono cambiate.
     fn poll(&mut self) -> bool {

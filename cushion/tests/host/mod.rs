@@ -217,6 +217,7 @@ impl Machine for Host {
             let (cs, ss) = (r[17], r[20]);
             HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
             (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
+            r[22] = cpu.gs;
             libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
             if s.filo != cpu.fs {
                 let nuovo = s.fili.remove(&cpu.fs).unwrap_or_else(|| s.fpu.clone());

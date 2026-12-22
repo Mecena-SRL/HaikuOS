@@ -268,7 +268,8 @@ fn del_manifest(m: &Manifest, dev: [u8; 32]) -> App {
 /// Com'è un'app dal suo capo; l'icona, se c'è, si legge con `leggi`.
 pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Option<App> {
     let m = Manifest::parse(&c.manifest).ok()?;
-    let dev = haiku_pkg::public_key(&(il_disco()?.seme)()?);
+    // Senza un disco non si installa, ma un `.exe` si apre lo stesso.
+    let dev = il_disco().and_then(|d| (d.seme)()).map_or([0; 32], |s| haiku_pkg::public_key(&s));
     let icon = m.icon.and_then(|i| c.files.iter().find(|f| f.path == i && f.size <= 1 << 20)).and_then(|f| leggi(f.at, f.size as usize)).and_then(|b| icona(&b));
     Some(App { files: c.files.len(), size: c.files.iter().map(|f| f.size).sum(), icon, a_pezzi: true, ..del_manifest(&m, dev) })
 }
@@ -467,11 +468,18 @@ pub fn installata(fs: &Fs, id: &str) -> Option<(Id, App)> {
     fs.installate.iter().filter(|a| !a.cestino).find_map(|a| app(a.n).filter(|p| p.id == id).map(|p| (a.file, p)))
 }
 
+/// Come si chiama nel Terminale il programma `p` di un'app: senza cartelle, e senza `.exe`.
+pub fn nome_comando(p: &str) -> &str {
+    let n = p.rsplit('/').next().unwrap_or(p);
+    n.strip_suffix(".exe").unwrap_or(n)
+}
+
 /// L'app installata che porta il comando `c`, e dove sta il programma dentro di lei. Vince chi si chiama
 /// come il comando.
 pub fn comando(fs: &Fs, c: &str) -> Option<(u8, String)> {
     let v = elenco(fs).into_iter().filter_map(|n| Some((n, app(n)?))).filter(|(_, a)| a.a_pezzi);
-    v.filter_map(|(n, a)| a.commands.iter().find(|x| x.rsplit('/').next() == Some(c)).map(|x| (n, if x.contains('/') { x.clone() } else { alloc::format!("usr/bin/{x}") }, a.entry.rsplit('/').next() == Some(c))))
+    let c = nome_comando(c);
+    v.filter_map(|(n, a)| a.commands.iter().find(|x| nome_comando(x) == c).map(|x| (n, if x.contains('/') { x.clone() } else { alloc::format!("usr/bin/{x}") }, nome_comando(&a.entry) == c)))
         .max_by_key(|x| x.2)
         .map(|x| (x.0, x.1))
 }

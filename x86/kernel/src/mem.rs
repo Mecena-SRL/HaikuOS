@@ -22,6 +22,26 @@ pub fn usable() -> u64 {
     usable
 }
 
+/// Ogni pezzo di RAM utilizzabile della mappa BIOS: (inizio, byte).
+pub fn each_ram(mut f: impl FnMut(u64, u64)) {
+    // SAFETY: mappa lasciata dal loader, in identità.
+    unsafe {
+        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
+        for e in (0..n.min(MAX_ENTRIES)).map(|i| ENTRIES + i * 24) {
+            if core::ptr::read_volatile((e + 16) as *const u32) == 1 {
+                f(core::ptr::read_volatile(e as *const u64), core::ptr::read_volatile((e + 8) as *const u64));
+            }
+        }
+    }
+}
+
+/// Prima RAM che nessun altro usa: sopra l'heap grande e la riserva dei programmi Linux. Tutta alla
+/// memoria unificata (`unimem.rs`). Dopo `init_heap`.
+pub fn high_start() -> usize {
+    // SAFETY: `end` si scrive una volta, in `init_heap`.
+    unsafe { (*core::ptr::addr_of!(FRAMES)).end }
+}
+
 /// Allocatore di pagine fisiche: 64K pagine (256 MB), blocchi fino a 2^16 pagine.
 type Phys = haiku_memcore::Buddy<1024, 17>;
 static mut PHYS: Phys = Phys::new();
@@ -180,25 +200,15 @@ pub fn init_heap() {
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
         HEAP_TOTAL = size;
         // Quanto è lunga la RAM dopo il heap grande, a passi di 1 MB.
-        let end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
-        (*core::ptr::addr_of_mut!(FRAMES)).add(FRAMES_BASE, end);
-    }
-}
-
-/// Aggiunge alla riserva dei programmi Linux la RAM sopra 1 GB. Dopo `paging::harden` e `init_heap`. Dà i MB in tutto.
-pub fn more_frames() -> usize {
-    const MB2: usize = 2 << 20;
-    // SAFETY: core 0 all'avvio, nessun programma in corso; le voci della mappa BIOS non cambiano più.
-    unsafe {
-        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
-        for i in 0..n.min(MAX_ENTRIES) {
-            let rd = |o: usize| core::ptr::read_volatile((ENTRIES + i * 24 + o) as *const u64) as usize;
-            let (a, b) = (rd(0).max(1 << 30).next_multiple_of(MB2), rd(0).saturating_add(rd(8)).min(1 << 39) & !(MB2 - 1));
-            if big_heap() && rd(16) as u32 == 1 && b > a && crate::paging::map_ram(a as u64, (b - a) as u64) {
-                (*core::ptr::addr_of_mut!(FRAMES)).add(a, b);
-            }
+        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
+        // La RAM dopo questa riserva è della memoria unificata (`unimem.rs`): se è poca, le si lascia
+        // l'ultimo quarto. Le due zone non si toccano mai.
+        let mut above = 0;
+        each_ram(|b, n| above += (b + n).saturating_sub(b.max(end as u64)));
+        if above < 64 << 20 {
+            end -= ((end - FRAMES_BASE) / 4).next_multiple_of(2 << 20).min(end - FRAMES_BASE);
         }
-        (*core::ptr::addr_of!(FRAMES)).all / 256
+        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: FRAMES_BASE, end, free: 0, count: (end - FRAMES_BASE) / 4096 };
     }
 }
 
@@ -219,55 +229,41 @@ pub fn heap_free() -> usize {
     unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
 }
 
-/// Riserva di pagine da 4 KB per i programmi Linux e i loro file: tutta la RAM sopra il heap grande. Lista delle
-/// libere dentro le pagine stesse, sotto il lock del heap.
+/// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le
+/// tabelle del kernel hanno solo registri). Lista delle libere dentro le pagine stesse, sotto il lock del heap.
 struct Frames {
-    /// Tratti di RAM mai dati (inizio, fine): si parte dall'ultimo aggiunto. Vuoti in fondo.
-    new: [(usize, usize); 8],
+    /// Prima pagina mai data e fine della riserva.
+    next: usize,
+    end: usize,
     free: usize,
-    /// Pagine libere, e in tutto.
     count: usize,
-    all: usize,
 }
-static mut FRAMES: Frames = Frames { new: [(0, 0); 8], free: 0, count: 0, all: 0 };
+static mut FRAMES: Frames = Frames { next: 0, end: 0, free: 0, count: 0 };
 const FRAMES_BASE: usize = BIG_HEAP + BIG_HEAP_SIZE;
 
 impl Frames {
-    fn add(&mut self, a: usize, b: usize) {
-        if b > a && self.new[7].1 == 0 {
-            self.new.rotate_right(1);
-            self.new[0] = (a, b);
-            (self.count, self.all) = (self.count + (b - a) / 4096, self.all + (b - a) / 4096);
-        }
-    }
-
     unsafe fn alloc(&mut self) -> Option<usize> {
         let a = if self.free != 0 {
             let a = self.free;
             // SAFETY: pagina libera, scritta da `dealloc`.
             self.free = unsafe { *(a as *const usize) };
             a
+        } else if self.next < self.end {
+            self.next += 4096;
+            self.next - 4096
         } else {
-            let (a, b) = self.new[0];
-            if b == 0 {
-                return None;
-            }
-            self.new[0].0 += 4096;
-            if a + 4096 == b {
-                self.new[0] = (0, 0);
-                self.new.rotate_left(1);
-            }
-            a
+            return None;
         };
         self.count -= 1;
         Some(a)
     }
 }
 
-/// Pagine che i programmi Linux possono ancora prendere: la riserva o, con poca RAM, metà del heap libero.
+/// Pagine che i programmi Linux possono ancora prendere: la riserva e quelle che la memoria unificata può
+/// prestare o, con poca RAM, metà del heap libero.
 pub fn frames_free() -> usize {
     let f = unsafe { &*core::ptr::addr_of!(FRAMES) };
-    if f.all != 0 { f.count } else { heap_free() / 8192 }
+    if f.end != 0 && f.end != FRAMES_BASE { f.count + crate::unimem::spare() } else { heap_free() / 8192 }
 }
 
 struct KHeap;
@@ -296,18 +292,27 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-        let frame = if l.size() == 4096 && l.align() == 4096 { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        let page = l.size() == 4096 && l.align() == 4096;
+        let mut frame = if page { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        if page && frame.is_none() {
+            // La memoria unificata ha il suo lucchetto: mai con questo in mano.
+            heap_unlock();
+            frame = crate::unimem::lend().map(|p| p as usize);
+            heap_lock();
+        }
         let p = frame.or_else(|| heap.alloc(l.size(), l.align())).map_or(core::ptr::null_mut(), |a| a as *mut u8);
         heap_unlock();
         p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        if crate::unimem::unlend(p) {
+            return;
+        }
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
         let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAMES) };
-        // Sopra il heap grande ci sono solo queste.
-        if p as usize >= FRAMES_BASE {
+        if (FRAMES_BASE..f.end).contains(&(p as usize)) {
             unsafe { *(p as *mut usize) = f.free };
             (f.free, f.count) = (p as usize, f.count + 1);
         } else {

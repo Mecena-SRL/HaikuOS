@@ -5,6 +5,7 @@
 use crate::app::{Ctx, Media};
 use crate::geom::*;
 use crate::icons::{draw_sym, Icons, Sym};
+use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -191,7 +192,7 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
     let v = zone(k, r, s, th);
     for &(q, t) in &v {
         let foc = fuoco == Some(t);
-        let hot = q.contains(m.0, m.1);
+        let hot = p.tocco(q) > 0 || q.contains(m.0, m.1);
         let (sy, acceso) = match t {
             Tasto::Brano if matches!(k, Misura::Scheda | Misura::Intero) => {
                 p.shadow(q, 10, 20, 4, rgba(0, 90));
@@ -382,6 +383,85 @@ impl Velo {
     }
     pub fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         self.cart.clone().filter(|c| c.0.contains(x, y))
+    }
+}
+
+/// Un video che si guarda: riempie il foglio, al buio, coi tasti sopra e quelli della tastiera. È quello
+/// di `cx.media`; lo usano la Musica della scrivania e le app isolate che lo dichiarano (record 13).
+#[derive(Default)]
+pub struct Visione {
+    velo: Velo,
+    pieno: bool,
+}
+
+impl Visione {
+    pub fn mostra(&mut self, now: u32) {
+        self.velo.mostra(now);
+    }
+    /// A schermo intero: Esc torna prima al foglio.
+    pub fn pieno(&self) -> bool {
+        self.pieno
+    }
+    pub fn muove(&self, suona: bool, now: u32) -> bool {
+        self.velo.muove(suona, now)
+    }
+    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        self.pieno = r.h >= cx.screen.1;
+        p.fill(r, if self.pieno { rgb(0) } else { cx.th.window });
+        let k = (r.w * 1024 / 16).min(r.h * 1024 / 9);
+        let vr = r.centered(16 * k / 1024, 9 * k / 1024);
+        if let Some(f) = cx.media.track.filter(|&f| cx.fs.exists(f)) {
+            let d = p.dev(vr);
+            let b = cx.thumbs.frame(cx.fs, f, d.w.min(960), d.h.min(540), crate::apps::music::fotogramma(&cx.fs.node(f).kind, cx.media.pos)).clone();
+            p.image(&b, vr, 0);
+        }
+        self.velo.draw(p, cx.icons, Misura::Sopra(0), (r, 0), cx.media, &mut |_, _, _| {}, cx.mouse, cx.now_ms, &sul_buio(cx.th));
+    }
+    pub fn schermo(&mut self, cx: &mut Ctx) {
+        self.pieno = !self.pieno;
+        cx.reqs.push(crate::app::Req::Full(self.pieno));
+    }
+    /// Un clic sul video lo ferma o lo fa andare, due lo mettono a schermo intero.
+    pub fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8) {
+        let t = self.velo.down(cx.media, x, y);
+        if t.is_none() {
+            cx.media.cmd = 1;
+        }
+        if t == Some(Tasto::Pieno) || t.is_none() && clicks == 2 {
+            self.schermo(cx);
+        }
+    }
+    pub fn drag(&mut self, m: &mut Media, x: i32) -> bool {
+        self.velo.drag(m, x)
+    }
+    pub fn up(&mut self) {
+        self.velo.up();
+    }
+    pub fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.velo.cartellino(x, y)
+    }
+    /// I tasti di ogni player (bibbia §7): falso se il tasto è dell'app (Esc fuori dallo schermo intero).
+    pub fn tasto(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        self.velo.mostra(cx.now_ms);
+        let ctrl = m.ctrl && !m.sup;
+        let md = &mut *cx.media;
+        match k {
+            Key::Char(' ') => md.cmd = 1,
+            Key::Right if ctrl => md.cmd = 2,
+            Key::Left if ctrl => md.cmd = 3,
+            Key::Left | Key::Right if !m.alt => {
+                let da = md.vai.unwrap_or(md.pos);
+                md.pos = if k == Key::Left { da.saturating_sub(5000) } else { (da + 5000).min(md.dur) };
+                md.vai = Some(md.pos);
+            }
+            Key::Up => md.volume = (md.volume + 100).min(1000),
+            Key::Down => md.volume = (md.volume - 100).max(0),
+            Key::Char('m' | 'M') if !m.cmd() => md.muta(),
+            Key::Char('f' | 'F') if !m.cmd() => self.schermo(cx),
+            Key::Esc if self.pieno => self.schermo(cx),
+            _ => return false,
+        }
+        true
     }
 }
 

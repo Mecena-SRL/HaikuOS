@@ -184,9 +184,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
-    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
-    let mut voce: Option<crate::ac97::MkAudio> = None;
-    let (mut voce_provata, mut voce_coda) = (false, false);
+    // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve (senza scheda, muto).
+    let mut voce: Option<crate::snd::Out> = None;
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
@@ -194,8 +193,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
+        for (t, b) in crate::kfs::alerts() {
+            d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
+        }
         crate::nic::poll_all();
         crate::nasd::poll();
+        crate::snd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -212,16 +215,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         if d.voce_attiva() {
-            if !voce_provata {
-                voce_provata = true;
-                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
-            }
+            voce = voce.or_else(crate::snd::Out::new);
             if let Some(c) = voce.as_mut() {
                 c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
-                voce_coda = true;
             }
-        } else if voce_coda {
-            voce_coda = voce.as_mut().is_some_and(|c| c.drain());
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
         }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -275,7 +274,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
-                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }
@@ -293,6 +291,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         let now = timer::now_us();
         if now < next {
+            crate::unimem::idle();
             // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
             crate::apic::idle();
             continue;
@@ -474,7 +473,7 @@ fn apps_load(d: &mut Desk) {
     hpk_test(d);
 }
 
-/// In Download due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
+/// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
 #[cfg(feature = "hpk-test")]
 fn hpk_test(d: &mut Desk) {
     use haiku_pkg::{pack, public_key, sign_dev_key, EXEC};
@@ -491,6 +490,9 @@ fn hpk_test(d: &mut Desk) {
             d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
         }
     }
+    // E un programma Windows com'è, da installare in un file solo.
+    let (exe, dl) = (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), d.fs.downloads);
+    d.fs.add(dl, "ciao.exe", haiku_desk::fs::Kind::Office(exe.to_vec()), exe.len() as u64, 0);
 }
 
 fn accounts_load(d: &mut Desk) {

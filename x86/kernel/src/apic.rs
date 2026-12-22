@@ -72,6 +72,7 @@ global_asm!(
     "iretq",
     ".global apic_spurious_isr",
     "apic_spurious_isr:",
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 
@@ -79,8 +80,18 @@ global_asm!(
 /// toccare stato del ciclo principale senza le sue guardie.
 #[no_mangle]
 extern "C" fn apic_tick_rust() {
-    crate::nic::background_tick();
-    crate::nic::kick_core();
+    // Il suono per primo, e mai dietro la rete: mentre quella lavora (può durare) gli interrupt sono
+    // accesi, e il giro annidato fa solo il suono.
+    static INNER: AtomicBool = AtomicBool::new(false);
+    crate::snd::tick();
+    if !INNER.swap(true, Ordering::Relaxed) {
+        // SAFETY: EOI già dato; il gestore annidato trova `INNER` e non rientra nella rete.
+        unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::nic::background_tick();
+        crate::nic::kick_core();
+        unsafe { asm!("cli", options(nomem, nostack)) };
+        INNER.store(false, Ordering::Relaxed);
+    }
 }
 
 extern "C" {

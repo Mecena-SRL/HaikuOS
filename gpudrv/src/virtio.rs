@@ -18,7 +18,6 @@ use haiku_gpu::{kernels, tgsi, Code, Program, BUFS};
 use haiku_virtio::gpu::{self, Cmd as V, Rect};
 use haiku_virtio::{virgl::Stream, Mem as Ram, Queue, Seg};
 
-
 /// Voci della coda, al massimo.
 pub const QN: usize = 128;
 const SLOTS: usize = 8;
@@ -117,6 +116,8 @@ struct Prog {
     block: u32,
     bufs: usize,
     uses: [Uso; BUFS],
+    /// Buffer riscritti per intero: ciò che c'era non va portato all'host.
+    fills: u8,
 }
 
 /// Ciò che sta su uno schermo: una risorsa 2D appoggiata alla memoria di chi la mostra.
@@ -189,7 +190,7 @@ pub struct VirtioGpu<'a, H: Host, L: Link> {
     lost: bool,
 }
 
-const NONE: Prog = Prog { handle: 0, block: 1, bufs: 0, uses: [Uso::Nessuno; BUFS] };
+const NONE: Prog = Prog { handle: 0, block: 1, bufs: 0, uses: [Uso::Nessuno; BUFS], fills: 0 };
 
 /// Scrive un lancio nel flusso: buffer come (risorsa, inizio, byte).
 fn launch(s: &mut Stream, p: &Prog, params: &[u32], bufs: impl Iterator<Item = (u32, u32, u32)>, first: u32, threads: u32) -> Option<()> {
@@ -417,7 +418,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
                         }
                     }
                     self.id();
-                    return Ok(Prog { handle, block: code.block(), bufs: code.bufs(), uses: shape::uses(code) });
+                    return Ok(Prog { handle, block: code.block(), bufs: code.bufs(), uses: shape::uses(code), fills: shape::fills(code) });
                 }
                 Err(e) => {
                     self.host.free(m);
@@ -502,10 +503,13 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
             }
             Cmd::Dispatch { pipe, params, bufs, first, threads } => {
                 let p = self.pipes.get(pipe.0)?;
-                for (b, u) in bufs.iter().zip(p.uses) {
-                    let (from, to) = u.range(first, (threads as u64).next_multiple_of(p.block as u64), b.len);
+                for (i, (b, u)) in bufs.iter().zip(p.uses).enumerate() {
+                    let n = (threads as u64).next_multiple_of(p.block as u64);
+                    let (from, to) = u.range(first, n, b.len);
                     let s = Span { mem: b.mem, off: b.off + from, len: to - from };
-                    self.wants(s, up)?;
+                    if p.fills >> i & 1 == 0 || !u.apart(first, n) {
+                        self.wants(s, up)?;
+                    }
                     if u != Uso::Legge {
                         self.writes(s, down)?;
                     }

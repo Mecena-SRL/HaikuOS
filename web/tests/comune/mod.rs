@@ -1,13 +1,14 @@
-//! Aiuti per le prove di impaginazione.
+//! Aiuti per le prove di impaginazione e di disegno.
+#![allow(dead_code)]
 
-use web::layout::{ApproxMeasure, Item, Page, TextMeasure};
+use web::layout::{Item, Page};
 
 /// Parole della pagina e loro posizione: i comandi di testo sono righe intere.
 pub fn words(p: &Page) -> Vec<(String, f32, f32)> {
     let mut out: Vec<(String, f32, f32)> = Vec::new();
     for i in &p.items {
         let Item::Text { text, x, y, size, face, gap, .. } = i else { continue };
-        let step = ApproxMeasure.advance(' ', *face, None) * size + gap.0;
+        let step = face.width(" ", *size, (gap.0, 0.0));
         let (mut at, mut new) = (*x, true);
         for c in text.chars() {
             if c == ' ' {

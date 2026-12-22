@@ -8,14 +8,15 @@ use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, Grid
 use super::style::*;
 use super::syntax::{Cv, Declaration, Tok};
 use super::values::{keyword, parse_color, parse_lp, parse_num, single, split_commas, Color, Lp, UnitCtx};
-use crate::image::svg::{cos, sin};
+use crate::font::Tag;
+use crate::math::{cos, sin};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 macro_rules! props {
-    ($($id:ident $name:literal $inh:literal {$($f:ident $([$i:literal])? $(. $t:tt)?),*})*) => {
+    ($($id:ident $name:literal $inh:literal {$($f:ident $([$i:literal])? $(. $t:tt $([$j:literal])?)?),*})*) => {
         /// Identificatore di proprietà, nell'ordine in cui i valori si applicano.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         #[repr(u8)]
@@ -49,7 +50,7 @@ macro_rules! props {
             /// Copia in `s` il valore che la proprietà ha in `p`.
             pub fn copy(self, s: &mut ComputedStyle, p: &ComputedStyle) {
                 match self {
-                    $(P::$id => { $(s.$f $([$i])? $(. $t)? = p.$f $([$i])? $(. $t)?.clone();)* })*
+                    $(P::$id => { $(s.$f $([$i])? $(. $t $([$j])?)? = p.$f $([$i])? $(. $t $([$j])?)?.clone();)* })*
                     _ => {}
                 }
             }
@@ -59,7 +60,7 @@ macro_rules! props {
             /// Stile di partenza di un figlio: le proprietà ereditate passano, le altre tornano iniziali.
             pub fn inherit_from(init: &ComputedStyle, p: &ComputedStyle) -> Self {
                 let mut s = init.clone();
-                $(if $inh { $(s.$f $([$i])? $(. $t)? = p.$f $([$i])? $(. $t)?.clone();)* })*
+                $(if $inh { $(s.$f $([$i])? $(. $t $([$j])?)? = p.$f $([$i])? $(. $t $([$j])?)?.clone();)* })*
                 s.custom = p.custom.clone();
                 s
             }
@@ -72,9 +73,18 @@ props! {
     FontSize "font-size" true {font_size, size_kw, mono13}
     Color "color" true {color}
     TextFill "text-fill-color" true {color}
-    FontFamily "font-family" true {font_family, monospace, serif}
+    FontFamily "font-family" true {font_family}
     FontWeight "font-weight" true {font_weight}
     FontStyle "font-style" true {italic}
+    FontStretch "font-stretch" true {font_stretch}
+    FontVariationSettings "font-variation-settings" true {font_axes}
+    FontVariantLigatures "font-variant-ligatures" true {font_features}
+    FontVariantNumeric "font-variant-numeric" true {font_features}
+    FontVariantCaps "font-variant-caps" true {font_features}
+    FontVariantPosition "font-variant-position" true {font_features}
+    FontKerning "font-kerning" true {font_features}
+    TextRendering "text-rendering" true {font_features}
+    FontFeatureSettings "font-feature-settings" true {font_features}
     LineHeight "line-height" true {line_height}
     Display "display" false {display, is_grid, flow_root}
     Position "position" false {position}
@@ -101,7 +111,7 @@ props! {
     TextDecorationColor "text-decoration-color" false {deco_color}
     TextShadow "text-shadow" true {text_shadow}
     WhiteSpace "white-space" true {white_space}
-    TextWrap "text-wrap" true {white_space}
+    TextWrap "text-wrap" true {white_space, balance}
     TextTransform "text-transform" true {text_transform}
     TextIndent "text-indent" true {text_indent}
     LetterSpacing "letter-spacing" true {letter_spacing}
@@ -192,8 +202,9 @@ props! {
     Scale "scale" false {xform, sc}
     Transform "transform" false {translate, xform, rot, sc}
     TransformOrigin "transform-origin" false {origin}
+    TransformBox "transform-box" false {svg.fill_box}
     BackfaceVisibility "backface-visibility" false {backface}
-    Filter "filter" false {filter}
+    Filter "filter" false {filter, filter_url}
     BoxShadow "box-shadow" false {shadows}
     ObjectFit "object-fit" false {object_fit}
     ObjectPosition "object-position" false {object_pos}
@@ -210,19 +221,42 @@ props! {
     TransitionDuration "transition-duration" false {trans}
     TransitionDelay "transition-delay" false {trans}
     TransitionTiming "transition-timing-function" false {trans}
-    Fill "fill" true {fill}
+    Fill "fill" true {ink.fill}
+    FillOpacity "fill-opacity" true {ink.fill_op}
+    FillRule "fill-rule" true {ink.even}
+    ClipRule "clip-rule" true {ink.clip_even}
+    Stroke "stroke" true {ink.stroke}
+    StrokeOpacity "stroke-opacity" true {ink.stroke_op}
+    StrokeWidth "stroke-width" true {ink.width}
+    StrokeLinecap "stroke-linecap" true {ink.cap}
+    StrokeLinejoin "stroke-linejoin" true {ink.join}
+    StrokeMiterlimit "stroke-miterlimit" true {ink.miter}
+    StrokeDasharray "stroke-dasharray" true {ink.dash}
+    StrokeDashoffset "stroke-dashoffset" true {ink.dash_at}
+    TextAnchor "text-anchor" true {ink.anchor}
+    PaintOrder "paint-order" true {ink.stroke_first}
+    MarkerStart "marker-start" true {ink.markers[0]}
+    MarkerMid "marker-mid" true {ink.markers[1]}
+    MarkerEnd "marker-end" true {ink.markers[2]}
+    MaskType "mask-type" false {svg.mask_alpha}
+    StopColor "stop-color" false {svg.stop}
+    StopOpacity "stop-opacity" false {svg.stop_op}
+    FloodColor "flood-color" false {svg.flood}
+    FloodOpacity "flood-opacity" false {svg.flood_op}
+    VectorEffect "vector-effect" false {svg.fixed_stroke}
+    DominantBaseline "dominant-baseline" true {svg.baseline}
     PointerEvents "pointer-events" true {pointer_none}
     ScrollbarWidth "scrollbar-width" false {bar_none}
     Cursor "cursor" true {cursor}
     Appearance "appearance" false {no_appearance}
     Isolation "isolation" false {isolate}
     WillChange "will-change" false {isolate}
-    MixBlend "mix-blend-mode" false {isolate}
+    MixBlend "mix-blend-mode" false {isolate, blend}
     Contain "contain" false {isolate, flow_root}
     ContainerType "container-type" false {container}
     ContainerName "container-name" false {container_name}
     Clip "clip" false {clip_all}
-    ClipPath "clip-path" false {clip_all}
+    ClipPath "clip-path" false {clip_all, clip_path}
     Content "content" false {content}
     CounterReset "counter-reset" false {counters[0]}
     CounterIncrement "counter-increment" false {counters[1]}
@@ -313,6 +347,7 @@ fn canonical(name: &str) -> String {
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
         "text-wrap-mode" => "text-wrap",
+        "font-width" => "font-stretch",
         "white-space-collapse" => "white-space",
         "inline-size" => "width",
         "block-size" => "height",
@@ -377,7 +412,8 @@ fn longhands(n: &str) -> &'static [P] {
         "place-content" => &[AlignContent, JustifyContent],
         "place-self" => &[AlignSelf, JustifySelf],
         "background" => &[BackgroundColor, BackgroundImage, BackgroundPosition, BackgroundSize, BackgroundRepeat, BackgroundClip],
-        "font" => &[FontStyle, FontWeight, FontSize, LineHeight, FontFamily],
+        "font" => &[FontStyle, FontWeight, FontSize, LineHeight, FontFamily, FontStretch, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontKerning, FontFeatureSettings, FontVariationSettings],
+        "font-variant" => &[FontVariantLigatures, FontVariantNumeric, FontVariantCaps, FontVariantPosition],
         "flex" => &[FlexGrow, FlexShrink, FlexBasis],
         "flex-flow" => &[FlexDirection, FlexWrap],
         "grid-column" => &[GridColumnStart, GridColumnEnd],
@@ -510,7 +546,7 @@ pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
             if is_word(v, &["caption", "icon", "menu", "message-box", "small-caption", "status-bar"]) {
                 return expand(name, &super::syntax::parse_values("13.333px sans-serif"));
             }
-            let mut t = [id("normal"), id("normal"), Vec::new(), id("normal"), Vec::new()];
+            let mut t = alloc::vec![id("normal"); ids.len()];
             let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Percentage(_)) | Cv::Func(..)) || is_word(core::slice::from_ref(c), &sizes);
             let at = v.iter().position(is_size)?;
             for p in words(&v[..at]) {
@@ -518,6 +554,10 @@ pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
                     t[0] = p.to_vec();
                 } else if is_word(p, &["bold", "bolder", "lighter"]) || matches!(p, [Cv::Tok(Tok::Number(..))]) {
                     t[1] = p.to_vec();
+                } else if is_word(p, &["small-caps"]) {
+                    t[6] = p.to_vec();
+                } else if single(p).and_then(crate::font::stretch).is_some() {
+                    t[5] = p.to_vec();
                 }
             }
             // `12px/1.5`, `12px / 1.5`.
@@ -537,7 +577,15 @@ pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
             if t[4].is_empty() {
                 return None;
             }
-            t.into()
+            t
+        }
+        "font-variant" => {
+            let mut t = alloc::vec![Vec::new(); 4];
+            for p in w.iter().filter(|p| !is_word(p, &["normal"])) {
+                let [Cv::Tok(Tok::Ident(i))] = p else { return None };
+                t[variant(&i.to_ascii_lowercase())?.0].extend([p[0].clone(), Cv::Tok(Tok::Ws)]);
+            }
+            t.into_iter().map(|v| if v.is_empty() { id("normal") } else { v }).collect()
         }
         "flex" => match keyword(v, &mut [0; 40]) {
             "none" => alloc::vec![num(0.0), num(0.0), id("auto")],
@@ -699,19 +747,57 @@ fn layers<T>(v: &[Cv], f: impl Fn(&[Cv]) -> Option<T>) -> Option<Vec<T>> {
     split_commas(v).into_iter().map(f).collect()
 }
 
-/// Famiglia di caratteri conosciuta: 0 senza grazie, 1 con grazie, 2 a larghezza fissa.
-fn family_kind(f: &str) -> Option<u8> {
-    let l = f.to_ascii_lowercase();
-    let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
-    if has(&["mono", "courier", "consolas", "menlo", "monaco", " code"]) {
-        Some(2)
-    } else if l == "serif" || l == "ui-serif" || has(&["times", "georgia", "garamond", "palatino", "cambria", "merriweather", "playfair", "baskerville", "libertin", "bodoni", " serif", "didot", "lora", "charter", "constantia"]) {
-        Some(1)
-    } else if has(&["sans", "arial", "helvetica", "verdana", "tahoma", "trebuchet", "segoe", "roboto", "system-ui", "inter", "ubuntu", "cantarell", "lucida grande", "blinkmacsystemfont", "-apple-system", "ui-rounded", "fantasy", "cursive"]) {
-        Some(0)
-    } else {
-        None
-    }
+/// Parole di `font-variant`: proprietà (0 legature, 1 cifre, 2 maiuscole, 3 posizione) e funzioni
+/// OpenType che accendono o spengono.
+fn variant(word: &str) -> Option<(usize, &'static [(&'static Tag, u16)])> {
+    Some(match word {
+        "none" => (0, &[(b"liga", 0), (b"clig", 0), (b"calt", 0)]),
+        "common-ligatures" => (0, &[(b"liga", 1), (b"clig", 1)]),
+        "no-common-ligatures" => (0, &[(b"liga", 0), (b"clig", 0)]),
+        "discretionary-ligatures" => (0, &[(b"dlig", 1)]),
+        "historical-ligatures" => (0, &[(b"hlig", 1)]),
+        "no-discretionary-ligatures" | "no-historical-ligatures" => (0, &[]),
+        "contextual" => (0, &[(b"calt", 1)]),
+        "no-contextual" => (0, &[(b"calt", 0)]),
+        "lining-nums" => (1, &[(b"lnum", 1)]),
+        "oldstyle-nums" => (1, &[(b"onum", 1)]),
+        "proportional-nums" => (1, &[(b"pnum", 1)]),
+        "tabular-nums" => (1, &[(b"tnum", 1)]),
+        "diagonal-fractions" => (1, &[(b"frac", 1)]),
+        "stacked-fractions" => (1, &[(b"afrc", 1)]),
+        "ordinal" => (1, &[(b"ordn", 1)]),
+        "slashed-zero" => (1, &[(b"zero", 1)]),
+        "small-caps" | "petite-caps" | "all-petite-caps" => (2, &[(b"smcp", 1)]),
+        "all-small-caps" => (2, &[(b"smcp", 1), (b"c2sc", 1)]),
+        "titling-caps" => (2, &[(b"titl", 1)]),
+        "unicase" => (2, &[(b"unic", 1)]),
+        "sub" => (3, &[(b"subs", 1)]),
+        "super" => (3, &[(b"sups", 1)]),
+        _ => return None,
+    })
+}
+
+/// Coppie `"nome" valore` separate da virgole; senza valore vale 1.
+fn tagged(v: &[Cv]) -> Option<Vec<(Tag, f32)>> {
+    split_commas(v).into_iter().map(|c| {
+        let mut c = c.iter().filter(|c| **c != Cv::Tok(Tok::Ws));
+        let Some(Cv::Tok(Tok::Str(t))) = c.next() else { return None };
+        let n = match c.next() {
+            None => 1.0,
+            Some(Cv::Tok(Tok::Number(n, _))) => *n,
+            Some(Cv::Tok(Tok::Ident(i))) => !i.eq_ignore_ascii_case("off") as u8 as f32,
+            _ => return None,
+        };
+        Some((t.as_bytes().try_into().ok()?, n))
+    }).collect()
+}
+
+/// Mette al posto delle funzioni di una proprietà quelle nuove. Le ultime vincono.
+fn features(s: &mut ComputedStyle, from: u8, new: impl Iterator<Item = (Tag, u16)>) {
+    let l = Rc::make_mut(&mut s.font_features);
+    l.retain(|f| f.2 != from);
+    l.extend(new.map(|(t, v)| (t, v, from)));
+    l.sort_by_key(|f| f.2);
 }
 
 /// Applica un valore (già senza `var()` né parole globali). `None` = non valido: lo stile non cambia.
@@ -804,8 +890,6 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             if fams.is_empty() {
                 return None;
             }
-            let kind = fams.iter().find_map(|f| family_kind(f)).unwrap_or(0);
-            (s.monospace, s.serif) = (kind == 2, kind == 1);
             // Il solo `monospace` riduce la misura predefinita da 16 a 13 px, come tutti i browser.
             let only = fams.len() == 1 && fams[0].eq_ignore_ascii_case("monospace");
             if s.size_kw && only != s.mono13 {
@@ -824,6 +908,25 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             }
         }
         FontStyle => s.italic = match toks().next()? { Cv::Tok(Tok::Ident(i)) => match i.to_ascii_lowercase().as_str() { "normal" => false, "italic" | "oblique" => true, _ => return None }, _ => return None },
+        FontStretch => s.font_stretch = crate::font::stretch(single(v)?)?,
+        FontVariationSettings => s.font_axes = Rc::new(if k == "normal" { Vec::new() } else { tagged(v)? }),
+        FontVariantLigatures | FontVariantNumeric | FontVariantCaps | FontVariantPosition => {
+            let mut new = Vec::new();
+            for c in toks().filter(|_| k != "normal") {
+                let Cv::Tok(Tok::Ident(i)) = c else { return None };
+                new.extend(variant(&i.to_ascii_lowercase())?.1);
+            }
+            features(s, prop as u8, new.into_iter().map(|(t, v)| (*t, v)));
+        }
+        FontKerning | TextRendering => {
+            let off = if prop == FontKerning { k == "none" } else { k.eq_ignore_ascii_case("optimizespeed") };
+            let plain: &[Tag] = if prop == FontKerning { &[*b"kern"] } else { &[*b"kern", *b"liga", *b"clig", *b"calt"] };
+            features(s, prop as u8, plain.iter().filter(|_| off).map(|t| (*t, 0)));
+        }
+        FontFeatureSettings => {
+            let new = if k == "normal" { Vec::new() } else { tagged(v)? };
+            features(s, prop as u8, new.into_iter().map(|(t, v)| (t, v as u16)));
+        }
         LineHeight => {
             s.line_height = if k == "normal" {
                 super::style::LineHeight::Normal
@@ -1038,6 +1141,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         }
         TextWrap => {
             use super::style::WhiteSpace as W;
+            s.balance = k == "balance";
             s.white_space = match (k, s.white_space) {
                 ("nowrap", W::PreWrap) => W::Pre,
                 ("nowrap", W::Normal) => W::Nowrap,
@@ -1331,12 +1435,18 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 s.xform = mul(s.xform, m);
             }
         }
+        TransformBox => s.svg.fill_box = matches!(k, "fill-box" | "content-box"),
         TransformOrigin => s.origin = parse_pos(&toks().take(2).collect::<Vec<_>>(), ctx),
         BackfaceVisibility => s.backface.0 = match k { "hidden" => true, "visible" => false, _ => return None },
         Filter => {
-            let id = super::style::Filter { blur: 0.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0 };
+            let id = super::style::Filter::NONE;
             let mut f = id;
+            s.filter_url = None;
             for c in toks().filter(|_| k != "none") {
+                if let Some(u) = url_of(c) {
+                    s.filter_url = Some(u);
+                    continue;
+                }
                 let Cv::Func(name, a) = c else { return None };
                 let x = a.iter().find_map(|c| frac(c).or_else(|| parse_lp(c, ctx).map(|l| l.px)));
                 match name.as_str() {
@@ -1348,7 +1458,8 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                     "contrast" => f.contrast = x.unwrap_or(1.0).max(0.0),
                     "saturate" => f.saturate = x.unwrap_or(1.0).max(0.0),
                     "opacity" => s.opacity *= x.unwrap_or(1.0).clamp(0.0, 1.0),
-                    "drop-shadow" | "hue-rotate" | "url" => {}
+                    "hue-rotate" => f.hue = a.iter().find_map(angle).unwrap_or(0.0),
+                    "drop-shadow" => f.shadow = parse_shadows(a, ctx, s.color)?.first().map(|h| (h.dx, h.dy, h.blur, h.color)),
                     _ => return None,
                 }
             }
@@ -1431,7 +1542,53 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 _ => (t.dur, t.delay, t.moves) = (dur, delay, any),
             }
         }
-        Fill => s.fill = Some(if k == "none" { super::values::Color::TRANSPARENT } else { parse_color(v, s.color)? }),
+        Fill | Stroke => {
+            let c = match toks().next().and_then(url_of) {
+                _ if k == "none" => SvgPaint::None,
+                _ if k == "currentcolor" => SvgPaint::Current,
+                _ if matches!(k, "context-fill" | "context-stroke") => SvgPaint::Context(k == "context-stroke"),
+                Some(u) => SvgPaint::Url(u, words(v).get(1).and_then(|w| parse_color(w, s.color))),
+                None => SvgPaint::Color(parse_color(v, s.color)?),
+            };
+            if prop == Fill { s.ink.fill = c } else { s.ink.stroke = c }
+        }
+        FillOpacity | StrokeOpacity | StopOpacity | FloodOpacity => {
+            let o = frac(single(v)?)?.clamp(0.0, 1.0);
+            match prop { FillOpacity => s.ink.fill_op = o, StrokeOpacity => s.ink.stroke_op = o, StopOpacity => s.svg.stop_op = o, _ => s.svg.flood_op = o }
+        }
+        FillRule | ClipRule => {
+            let even = match k { "evenodd" => true, "nonzero" => false, _ => return None };
+            if prop == FillRule { s.ink.even = even } else { s.ink.clip_even = even }
+        }
+        StrokeWidth => s.ink.width = nr().map(Lp::px).or_else(lp).filter(|l| l.px >= 0.0 && l.pct >= 0.0)?,
+        StrokeLinecap => s.ink.cap = match k { "butt" => 0, "round" => 1, "square" => 2, _ => return None },
+        StrokeLinejoin => s.ink.join = match k { "miter" | "miter-clip" | "arcs" => 0, "round" => 1, "bevel" => 2, _ => return None },
+        StrokeMiterlimit => s.ink.miter = nr().filter(|n| *n >= 1.0)?,
+        StrokeDasharray => {
+            let l = v.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ws | Tok::Comma)));
+            s.ink.dash = if k == "none" { Vec::new() } else { l.map(|c| parse_num(c, ctx).map(Lp::px).or_else(|| parse_lp(c, ctx))).collect::<Option<_>>()? };
+        }
+        StrokeDashoffset => s.ink.dash_at = nr().map(Lp::px).or_else(lp)?,
+        TextAnchor => s.ink.anchor = match k { "start" => 0, "middle" => 1, "end" => 2, _ => return None },
+        PaintOrder => s.ink.stroke_first = matches!(toks().next()?, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("stroke")),
+        MarkerStart | MarkerMid | MarkerEnd => {
+            let i = match prop { MarkerStart => 0, MarkerMid => 1, _ => 2 };
+            s.ink.markers[i] = toks().next().and_then(url_of).map(Rc::from);
+        }
+        MaskType => s.svg.mask_alpha = k == "alpha",
+        StopColor => s.svg.stop = parse_color(v, s.color)?,
+        FloodColor => s.svg.flood = parse_color(v, s.color)?,
+        VectorEffect => s.svg.fixed_stroke = k == "non-scaling-stroke",
+        DominantBaseline => {
+            s.svg.baseline = match k {
+                "middle" => 1,
+                "central" => 2,
+                "hanging" => 3,
+                "text-before-edge" | "text-top" => 4,
+                "text-after-edge" | "text-bottom" | "ideographic" => 5,
+                _ => 0,
+            }
+        }
         PointerEvents => s.pointer_none = k == "none",
         ScrollbarWidth => s.bar_none = k == "none",
         Cursor => {
@@ -1447,7 +1604,10 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         Appearance => s.no_appearance = k == "none",
         Isolation => s.isolate |= k == "isolate",
         WillChange => s.isolate |= ["transform", "opacity", "filter", "scale", "rotate", "translate"].iter().any(|w| has(w)),
-        MixBlend => s.isolate |= k != "normal",
+        MixBlend => {
+            s.blend = BLENDS.iter().position(|b| *b == k)? as u8;
+            s.isolate |= s.blend != 0;
+        }
         Contain => {
             let strong = has("strict") || has("content");
             s.isolate |= strong || has("paint") || has("layout");
@@ -1466,10 +1626,9 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
             });
         }
         ClipPath => {
-            s.clip_all |= matches!(toks().next()?, Cv::Func(f, a) if f == "inset" && {
-                let n: Vec<Lp> = a.iter().filter_map(|c| parse_lp(c, ctx)).collect();
-                n.first().is_some_and(|l| l.pct >= 50.0) && n.len() <= 2
-            });
+            s.clip_path = if k == "none" { None } else { Some(Rc::new(toks().find_map(|c| clip_shape(c, ctx))?)) };
+            // `inset(50%)`: testo per i soli lettori di schermo.
+            s.clip_all |= matches!(s.clip_path.as_deref(), Some(ClipShape::Inset(e, _)) if e[0].pct + e[2].pct >= 100.0 || e[1].pct + e[3].pct >= 100.0);
         }
         Content => s.content = if matches!(k, "none" | "normal") { None } else { Some(Rc::new(v.to_vec())) },
         CounterReset | CounterIncrement | CounterSet => {
@@ -1486,6 +1645,53 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         Custom | Short | All => return None,
     }
     Some(())
+}
+
+/// Forma di `clip-path`.
+fn clip_shape(c: &Cv, ctx: &UnitCtx) -> Option<ClipShape> {
+    if let Some(u) = url_of(c) {
+        return Some(ClipShape::Url(u));
+    }
+    let Cv::Func(f, a) = c else { return None };
+    let half = Lp::pct(50.0);
+    let args: Vec<&Cv> = a.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+    let word = |c: &Cv, w: &str| matches!(c, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case(w));
+    let parts = split_commas(a);
+    let even = parts.first().is_some_and(|p| is_word(p, &["evenodd"]));
+    let skip = (even || parts.first().is_some_and(|p| is_word(p, &["nonzero"]))) as usize;
+    Some(match f.as_str() {
+        "inset" | "rect" | "xywh" => {
+            let cut = args.iter().position(|c| word(c, "round")).unwrap_or(args.len());
+            let four = |l: &[Lp]| Some([*l.first()?, *l.get(1).unwrap_or(&l[0]), *l.get(2).unwrap_or(&l[0]), *l.get(3).unwrap_or(l.get(1).unwrap_or(&l[0]))]);
+            let lens = |l: &[&Cv]| l.iter().map(|c| if word(c, "auto") { Some(Lp::ZERO) } else { parse_lp(c, ctx) }).collect::<Option<Vec<_>>>();
+            let e = four(&lens(&args[..cut])?)?;
+            let r = lens(args.get(cut + 1..).unwrap_or(&[])).and_then(|l| four(&l)).unwrap_or([Lp::ZERO; 4]);
+            let far = |a: Lp, b: Lp| Lp::new(-a.px - b.px, 100.0 - a.pct - b.pct);
+            let e = match f.as_str() {
+                "inset" => e,
+                // Distanze dall'angolo in alto a sinistra, oppure posizione e misura.
+                "rect" => [e[0], far(e[1], Lp::ZERO), far(e[2], Lp::ZERO), e[3]],
+                _ => [e[1], far(e[0], e[2]), far(e[1], e[3]), e[0]],
+            };
+            ClipShape::Inset(e, r.map(|r| (r, r)))
+        }
+        "circle" | "ellipse" => {
+            let at = args.iter().position(|c| word(c, "at"));
+            let r: Vec<Result<Lp, u8>> = args[..at.unwrap_or(args.len())].iter().map(|c| parse_lp(c, ctx).ok_or(word(c, "farthest-side") as u8)).collect();
+            let a = r.first().copied().unwrap_or(Err(0));
+            let pos = at.map_or((half, half), |i| parse_pos(&args[i + 1..], ctx));
+            ClipShape::Ellipse([a, r.get(1).copied().unwrap_or(a)], f == "circle", pos)
+        }
+        "polygon" => {
+            let point = |p: &&[Cv]| {
+                let l: Vec<Lp> = p.iter().filter_map(|c| parse_lp(c, ctx)).collect();
+                Some((*l.first()?, *l.get(1)?))
+            };
+            ClipShape::Polygon(even, parts[skip..].iter().map(point).collect::<Option<_>>()?)
+        }
+        "path" => ClipShape::Path(even, args.iter().find_map(|c| if let Cv::Tok(Tok::Str(s)) = c { Some(s.clone()) } else { None })?),
+        _ => return None,
+    })
 }
 
 /// Durata in millisecondi.

@@ -293,6 +293,15 @@ fn porta_solo_cio_che_serve() {
     let rows = Cmd::CopyRect { src: span(l, 0, 1024), sp: 16, dst: span(m, 0, 1024), dp: 256, line: 16, rows: 4 };
     assert_eq!(go(&mut g, &[Cmd::Fill { dst: span(l, 0, 4096), value: 8 }, Cmd::Barrier { after: Work::COPY, before: Work::COPY }, rows]), 64);
     assert_eq!((ram[0], ram[3], ram[4], ram[63], ram[64], ram[195], ram[196]), (8, 8, 3, 3, 8, 8, 3));
+    // Un lancio che riscrive tutto il suo tratto: avanti non va niente, torna solo quello.
+    let mut p = Program::<128>::new();
+    p.block = 32;
+    kernels::splitmix_sum(&mut p);
+    let pipe = g.pipeline(p.code().unwrap()).unwrap();
+    let bufs = [span(m, 0, 1024)];
+    let run = Cmd::Dispatch { pipe, params: &[1, 2, 0, 1, !0], bufs: &bufs, first: 32, threads: 32 };
+    assert_eq!(go(&mut g, &[run]), 256);
+    assert!((ram[63], ram[128], ram[132]) == (3, 8, 3) && ram[64] != 8);
     g.free(m).unwrap();
 }
 

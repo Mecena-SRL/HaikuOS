@@ -5,7 +5,7 @@
 mod host;
 use haiku_cushion::Machine;
 use haiku_desk::app::AppKind;
-use haiku_desk::apps::{sh, terminal::Terminal};
+use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
 use haiku_desk::fs::Kind;
 use haiku_desk::input::{Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
@@ -168,6 +168,73 @@ fn programmi_dal_terminale() {
     t.0.key(Key::Char('w'), Mods { ctrl: true, shift: true, ..Mods::NONE });
     t.wait(500);
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre dice perché non parte.
+#[test]
+fn programma_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let exe = include_bytes!("../../apps/bin/win-ciao-x86_64.exe");
+    let mut finestre = exe.to_vec();
+    let pe = u32::from_le_bytes(exe[0x3C..0x40].try_into().unwrap()) as usize;
+    finestre[pe + 24 + 68] = 2;
+    for (n, b) in [("ciao.exe", exe.to_vec()), ("finestre.exe", finestre)] {
+        let len = b.len() as u64;
+        d.fs.add(docs, n, Kind::Office(b), len, 0);
+    }
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./ciao.exe; echo $?"), "ciao da Windows\n3");
+    assert_eq!(t.run("./ciao.exe | tr a-z A-Z"), "CIAO DA WINDOWS");
+    let r = t.run("./finestre.exe");
+    assert!(r.contains("con le finestre"), "{r}");
+}
+
+/// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.
+#[test]
+fn exe_in_un_file_solo() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let metti = |d: &mut Desk, n: &str, b: &[u8]| d.fs.add(docs, n, Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let exe = metti(&mut d, "win-dll-1.2.3-x86_64.exe", include_bytes!("../../apps/bin/win-dll-x86_64.exe"));
+    // Nome, versione e icona sono quelli scritti dentro.
+    let ciao = metti(&mut d, "ciao.exe", include_bytes!("../../apps/bin/win-ciao-x86_64.exe"));
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, ciao).unwrap()).unwrap().1;
+    assert_eq!((&a.id[..], &a.name[..], a.version, a.icon.map(|i| i.w)), ("windows.ciao", "Ciao Windows", [2, 5, 1], Some(32)));
+    // Quello che gli manca lo dice col nome.
+    let e = haiku_desk::exe::pacco(&d.fs, exe).unwrap_err();
+    assert!(e.contains("«win-dll-x86_64.dll»"), "{e}");
+    let dll = metti(&mut d, "win-dll-x86_64.dll", include_bytes!("../../apps/bin/win-dll-x86_64.dll"));
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
+    assert_eq!((&a.id[..], &a.name[..], a.version, a.files), ("windows.win-dll", "win-dll", [1, 2, 3], 2));
+    // «Apri» senza installare: gira, e non resta niente.
+    let n = pacchetti::prova(&mut d.fs, exe, a.clone()).unwrap();
+    let id = d.open(AppKind::Pkg(n), None);
+    let mut t = T(d, id, 1000);
+    t.disegna();
+    t.wait(200);
+    let righe = format!("{:?}", t.term().views[0].lines);
+    assert!(righe.contains("4000 4000"), "{righe}");
+    assert!(pacchetti::elenco(&t.0.fs).is_empty());
+    // Installata: il file di partenza e la `.dll` non servono più.
+    let mut i = Installer::new(&t.0.fs, Some(exe));
+    i.run(&mut t.0.fs, 1);
+    let n = pacchetti::elenco(&t.0.fs)[0];
+    assert_eq!((pacchetti::nome(n), t.0.fs.node(pacchetti::file_di(&t.0.fs, n).unwrap()).name.as_str()), ("win-dll", "win-dll.hwin"));
+    [exe, dll].into_iter().for_each(|f| t.0.fs.trash_it(f).unwrap());
+    t.1 = t.0.open(AppKind::Terminal, None);
+    assert_eq!(t.run("which win-dll"), "win-dll: comando dell'app win-dll");
+    let r = t.run("win-dll; echo $?");
+    assert!(r.starts_with("dalla dll") && r.ends_with("4000 4000\n0"), "{r}");
+    assert_eq!(t.run("apt remove win-dll"), "win-dll: nel Cestino");
 }
 
 /// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.

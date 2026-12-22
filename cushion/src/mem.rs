@@ -207,19 +207,34 @@ impl Mem {
         Ok(p)
     }
 
+    /// Scrive in una pagina che il programma può solo leggere: la tiene aggiornata il sistema.
+    pub fn poke(&mut self, a: u64, b: &[u8]) {
+        let (at, o) = (a & !(PAGE - 1), (a % PAGE) as usize);
+        if self.page(at, R).is_err() {
+            return;
+        }
+        if let Some(d) = self.pages.get_mut(&at).and_then(Rc::get_mut).and_then(|p| p.0 .0.get_mut(o..o + b.len())) {
+            d.copy_from_slice(b);
+        }
+    }
+
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.
     pub fn fault(&mut self, a: u64, need: u8) -> bool {
         let a = a & !(PAGE - 1);
         // La pagina c'era, ma la CPU non lo sapeva ancora: le si dicono anche le vicine.
         let had = self.pages.get(&a).is_some_and(|p| need & W == 0 || Rc::strong_count(p) == 1);
         let ok = self.page(a, need).is_ok();
+        // Un indirizzo che non è di nessuno (anche fuori dallo spazio dei programmi) non tocca le tabelle.
+        if !ok {
+            return false;
+        }
         self.dirty.push(a);
-        if let (true, true, Some(x)) = (ok, had, self.area(a)) {
+        if let (true, Some(x)) = (had, self.area(a)) {
             let from = a & !(16 * PAGE - 1);
             self.dirty.extend(self.pages.range(from..x.end.min(from + 16 * PAGE)).map(|x| *x.0));
         }
         // Chi riempie la memoria in fila avrà bisogno anche delle prossime: un guasto solo per tutte.
-        if ok && need & W != 0 && self.pages.contains_key(&a.wrapping_sub(PAGE)) {
+        if need & W != 0 && self.pages.contains_key(&a.wrapping_sub(PAGE)) {
             let end = self.area(a).filter(|x| x.file.is_none()).map_or(a, |x| x.end.min(a + 16 * PAGE));
             for b in (a + PAGE..end).step_by(PAGE as usize) {
                 if self.pages.contains_key(&b) || self.put(b, Page::zero()).is_err() {
@@ -409,5 +424,17 @@ impl Mem {
     /// Pagine vere in uso.
     pub fn used(&self) -> usize {
         self.pages.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un indirizzo che il kernel non può mettere nelle tabelle non ci deve arrivare: è un errore del programma.
+    #[test]
+    fn fuori_dallo_spazio() {
+        let mut m = Mem::default();
+        assert!(!m.fault(1 << 63, R) && !m.fault(0x10, R) && m.dirty.is_empty());
     }
 }

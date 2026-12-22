@@ -24,14 +24,14 @@ impl Prog {
         Some(Prog { native, at, block: code.block() })
     }
 
-    /// Tutti i fili `0..threads`, a tratti di almeno 4096: sotto conta di più svegliare i core.
-    pub fn run(&self, params: &[u32], bufs: &[&[AtomicU32]], threads: u32) -> Result<(), Error> {
+    /// I fili da `first`, a tratti di almeno 4096: sotto conta di più svegliare i core.
+    pub fn run(&self, params: &[u32], bufs: &[&[AtomicU32]], first: u32, threads: u32) -> Result<(), Error> {
         let step = (threads / 64).max(4096).next_multiple_of(self.block);
         let bad = AtomicU32::new(0);
         crate::smp::each(threads.div_ceil(step) as usize, &|i| {
-            let first = i as u32 * step;
-            // SAFETY: codice di `new`, in pagine che restano; il livello lo ha scelto `profile::simd`.
-            match unsafe { self.native.range(self.at as *const u8, params, bufs, first, step.min(threads - first)) } {
+            let at = i as u32 * step;
+            // SAFETY: codice di `new`, in pagine nostre fino a `drop`; il livello è di `profile::simd`.
+            match unsafe { self.native.range(self.at as *const u8, params, bufs, first.wrapping_add(at), step.min(threads - at)) } {
                 Ok(()) => {}
                 Err(Error::Budget) => bad.store(2, Relaxed),
                 Err(_) => _ = bad.fetch_max(1, Relaxed),
@@ -42,5 +42,11 @@ impl Prog {
             1 => Err(Error::OutOfBounds),
             _ => Err(Error::Budget),
         }
+    }
+}
+
+impl Drop for Prog {
+    fn drop(&mut self) {
+        crate::paging::uncode(self.at as *const u8);
     }
 }
