@@ -1,6 +1,6 @@
 //! Rete dei programmi Linux: TCP verso fuori, e i nomi. Le domande DNS (UDP, porta 53, verso chiunque) non
 //! escono: risponde il risolutore di HaikuOS, che le cifra e le ricorda. Chi non ha il permesso di rete
-//! (`World::net` assente) riceve `EACCES`. Non ci sono: porte in ascolto, UDP verso fuori, socket Unix con un nome.
+//! (`World::net` assente) riceve `EACCES`. Non ci sono: porte in ascolto, UDP verso fuori, datagrammi Unix.
 use super::sys::{le, pack};
 use super::*;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -212,7 +212,7 @@ impl Session {
     }
 
     /// Scrive un indirizzo in `a`, con la sua lunghezza in `len`.
-    fn addr_out(&mut self, t: usize, b: &[u8], a: u64, len: u64) -> Out {
+    pub(crate) fn addr_out(&mut self, t: usize, b: &[u8], a: u64, len: u64) -> Out {
         if a != 0 && len != 0 {
             let n = self.m(t)?.u32(len)? as usize;
             self.m(t)?.write(a, &b[..n.min(b.len())])?;
@@ -297,13 +297,38 @@ impl Session {
         Ok(Halt::E(EAGAIN))
     }
 
-    /// `sendmsg` e `recvmsg`: dati e indirizzo, senza descrittori allegati.
+    /// `MSG_DONTWAIT` e `MSG_NOSIGNAL` su una `socketpair`: chi dovrebbe aspettare o prendersi un segnale riceve un errore.
+    fn eager(&mut self, w: &World, t: usize, fd: u64, flags: u64, send: bool) -> Result<(), Halt> {
+        let o = self.open_of(t, fd)?;
+        let (r, want) = (self.ready(w, &o.borrow()), if send { 4 } else { 1 });
+        match self.pair(t, fd)? {
+            true if send && r & 8 != 0 && flags & 0x4000 != 0 => Err(Halt::E(EPIPE)),
+            true if r & want == 0 && flags & 0x40 != 0 => {
+                o.borrow_mut().dry();
+                Err(Halt::E(EAGAIN))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `sendmsg` e `recvmsg`: dati e indirizzo; i descrittori allegati solo fra socket Unix (`unix.rs`).
     fn message(&mut self, w: &mut World, t: usize, fd: u64, a: u64, flags: u64, send: bool) -> Out {
         let h = self.m(t)?.get(a, 56)?;
         let v = self.iov(t, le(&h, 16, 8), le(&h, 24, 8))?;
+        self.eager(w, t, fd, flags, send)?;
         let n = match (self.pair(t, fd)?, send) {
-            (true, true) => return self.writev(w, t, fd, &v, None),
-            (true, false) => self.readv(w, t, fd, &v, None)?,
+            (true, true) => {
+                let fds = self.attached(t, le(&h, 32, 8), le(&h, 40, 8))?;
+                let n = self.writev(w, t, fd, &v, None)?;
+                self.attach(t, fd, fds)?;
+                return Ok(n);
+            }
+            (true, false) => {
+                let n = self.readv(w, t, fd, &v, None)?;
+                let k = self.detach(t, fd, le(&h, 32, 8), le(&h, 40, 8), flags & 0x4000_0000 != 0)?;
+                self.m(t)?.write(a + 40, &pack(&[(k, 8), (0, 4)]))?;
+                return Ok(n);
+            }
             (_, true) => {
                 let to = self.addr_at(t, le(&h, 0, 8), le(&h, 8, 4))?;
                 return self.give(w, t, fd, &v, flags, to);
@@ -320,6 +345,9 @@ impl Session {
 
     pub(crate) fn net(&mut self, w: &mut World, t: usize, nr: u64, a: [u64; 6]) -> Out {
         let sock = |s: &mut Session| s.sock(t, a[0]);
+        if if nr == 41 { a[0] == 1 } else { matches!(nr, 42 | 43 | 49 | 50 | 288) && matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) } {
+            return self.unix(w, t, nr, a);
+        }
         match nr {
             41 => {
                 let (kind, v6) = (a[1] & 0xf, a[0] == 10);
@@ -341,9 +369,10 @@ impl Session {
             }
             42 => self.connect(w, t, a),
             // Una `socketpair`: niente indirizzi.
-            51 | 52 if self.pair(t, a[0])? => self.addr_out(t, &[1, 0], a[1], a[2]),
+            51 | 52 if self.pair(t, a[0])? || matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) => self.addr_out(t, &[1, 0], a[1], a[2]),
             44 | 45 if self.pair(t, a[0])? => {
                 let v = [(a[1], a[2])];
+                self.eager(w, t, a[0], a[3], nr == 44)?;
                 if nr == 44 { self.writev(w, t, a[0], &v, None) } else { self.readv(w, t, a[0], &v, None) }
             }
             44 => {
@@ -375,6 +404,14 @@ impl Session {
                     if let (Some(c), Some(n), true) = (s.conn, w.net, a[1] != 0) {
                         s.shut = true;
                         n.shut(c);
+                    }
+                } else if let Obj::Pipe(Some(r), Some(x)) = &mut self.open_of(t, a[0])?.borrow_mut().obj {
+                    // Il verso che chiude diventa quello di un tubo senza nessuno dall'altra parte.
+                    if a[1] != 1 {
+                        *r = sys::tube().0;
+                    }
+                    if a[1] != 0 {
+                        *x = sys::tube().1;
                     }
                 }
                 Ok(0)

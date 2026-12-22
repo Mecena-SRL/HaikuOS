@@ -87,6 +87,29 @@ fn processi() {
     assert!(d.err.contains("99999"));
 }
 
+/// Socket con un nome nel file system, e descrittori che passano da un processo all'altro.
+#[test]
+fn canali() {
+    same(&["/usr/bin/python3", "-c", r#"
+import os, socket, stat
+def prova(f, *a):
+    try: return f(*a)
+    except OSError as e: return e.errno
+s = socket.socket(socket.AF_UNIX); s.bind("porta"); print(stat.S_ISSOCK(os.stat("porta").st_mode), prova(socket.socket(socket.AF_UNIX).bind, "porta"))
+print(prova(socket.socket(socket.AF_UNIX).connect, "a.txt"), prova(socket.socket(socket.AF_UNIX).connect, "nonce"), prova(socket.socket(socket.AF_UNIX).connect, "porta"))
+s.listen(4)
+if os.fork() == 0:
+    c = socket.socket(socket.AF_UNIX); c.connect("porta")
+    m = os.memfd_create("m"); os.write(m, b"dal figlio"); r, w = os.pipe()
+    socket.send_fds(c, [b"due"], [m, w]); c.shutdown(socket.SHUT_WR); os.close(w)
+    print(os.read(r, 9), c.recv(9), c.recv(9), flush=True); os._exit(0)
+c, _ = s.accept(); d, f, _, _ = socket.recv_fds(c, 99, 9)
+print(d, len(f), os.pread(f[0], 99, 0), c.recv(9), flush=True)
+os.write(f[1], b"alla pipe"); os.close(f[1]); c.sendall(b"ciao"); c.close(); os.wait()
+os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
+"#], "");
+}
+
 #[test]
 fn timer() {
     same(&[SH, "-c", r#"
