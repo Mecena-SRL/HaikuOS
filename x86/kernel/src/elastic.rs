@@ -23,11 +23,12 @@ fn start(cores: &Cores, only: u32) {
     wake();
 }
 
-/// Ferma i thread sui core di `mask`: vero se tutti tornano `PREEMPTED`.
+/// Ferma i thread sui core di `mask`: vero se tutti tornano `PREEMPTED`. Si fermano tutti anche dopo
+/// un errore: un risultato non ritirato terrebbe il core occupato per sempre.
 fn stop(mask: u32) -> bool {
-    (0..32).filter(|c| mask & (1 << c) != 0).all(|c| {
+    (0..32).filter(|c| mask & (1 << c) != 0).fold(true, |ok, c| {
         preempt(c);
-        loop {
+        ok & loop {
             if let Some(v) = POOL.take(c) {
                 break v as u64 == PREEMPTED;
             }
@@ -97,7 +98,7 @@ pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
     start(&given, mask);
     let mut ok = true;
     let mut shrunk_at = 0;
-    for ms in 1..=50u32 {
+    for ms in 1..=500u32 {
         wait_ms(1);
         // Thread finiti: core di nuovo liberi.
         let cur = mask;
@@ -109,12 +110,10 @@ pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
             }
         }
         let _ = l.report(APP, Res { cpu_threads: mask.count_ones() as u16, ..Res::default() });
-        l.tick(|_, r| {
-            if shrunk_at == 0 && (r.cpu_threads as u32) < first {
-                shrunk_at = ms;
-            }
-        });
-        if shrunk_at != 0 {
+        l.tick(|_, _| shrunk_at = ms);
+        // Fino all'ultimo restringimento: se un thread finisce tardi (macchina lenta) la quota cala
+        // in due volte.
+        if shrunk_at != 0 && mask.count_ones() == 1 && l.held(APP).is_some_and(|h| h.cpu_threads == 1) {
             break;
         }
     }
