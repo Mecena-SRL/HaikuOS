@@ -5484,3 +5484,46 @@ fn le_schede_hanno_la_loro_riga_e_si_fissano() {
     assert_eq!((nomi(&d).len(), d.window_ids().len()), (0, n));
     assert_ne!(d.frame_of(casa), Some(Rect::new(100, 80, 1000, 600)));
 }
+
+#[test]
+fn luce_app_per_app() {
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut chiaro = |d: &mut Desk, id: u32| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+        let f = d.frame_of(id).unwrap();
+        haiku_desk::geom::luma(buf[((f.b() - 8) * 1280 + f.cx()) as usize]) > 140
+    };
+    // La Fotocamera nasce al buio, File segue l'ora.
+    let foto = d.open(AppKind::Camera, None);
+    assert!(!chiaro(&mut d, foto));
+    let file = d.open(AppKind::Files, None);
+    assert!(chiaro(&mut d, file));
+    // Dal menu del titolo: sempre scura; un'altra volta e torna a seguire l'ora.
+    let scura = |d: &mut Desk| d.menu_action(haiku_desk::desk::LUCE + 1);
+    scura(&mut d);
+    assert!(!chiaro(&mut d, file));
+    // Resta con le scelte della persona, anche quando toglie la luce di base della Fotocamera.
+    d.luci.retain(|l| l.0 != AppKind::Camera);
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!(e.luci, [(AppKind::Files, true)]);
+    e.load_tables("");
+    assert_eq!(e.luci, [(AppKind::Camera, true)]);
+    scura(&mut d);
+    assert!(chiaro(&mut d, file));
+    // In Impostazioni la × la riporta con le altre.
+    let id = d.open(AppKind::Settings, None);
+    d.app_of(id).unwrap().goto("aspetto");
+    d.luci = vec![(AppKind::Files, true)];
+    chiaro(&mut d, id);
+    let f = d.frame_of(id).unwrap();
+    let preso = (f.y + 200..f.b() - 40).step_by(8).any(|y| {
+        d.click(f.r() - 44, y);
+        d.tick(d.now + 20);
+        d.luci.is_empty()
+    });
+    assert!(preso, "la × toglie la luce propria");
+}

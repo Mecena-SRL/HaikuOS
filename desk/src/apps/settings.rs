@@ -9,7 +9,7 @@ use crate::app::*;
 use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
-use crate::icons::{draw_sym, Sym};
+use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
@@ -195,7 +195,9 @@ const DEFAULTS: u16 = 1101;
 const SEARCH: u16 = 1102;
 const SIDE: u16 = 1104;
 const MARK: u16 = 1103;
-const FOUND: u16 = 3000;
+const FOUND: u16 = 4000;
+/// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
+const LUCI: u16 = 2200;
 
 pub struct Settings {
     pub pane: Pane,
@@ -244,6 +246,8 @@ pub struct Settings {
     pub wizard: usize,
     /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
     prune: bool,
+    /// «Luce delle app» mostra tutte le app, per sceglierne un'altra.
+    luci: bool,
     /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
     reti: Vec<crate::net::Rete>,
     rete: Option<usize>,
@@ -282,6 +286,12 @@ fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
 }
 
 impl Settings {
+    /// Le app con una luce loro e, scegliendone un'altra, tutte.
+    fn luci_righe(&self, luci: &[(AppKind, bool)]) -> Vec<(AppKind, Option<bool>)> {
+        let altre = ALL_APPS.iter().filter(|&&a| self.luci && a != AppKind::Isolata && !luci.iter().any(|l| l.0 == a));
+        luci.iter().map(|&(a, s)| (a, Some(s))).chain(altre.map(|&a| (a, None))).collect()
+    }
+
     /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
     fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
         let v = sfondi(cfg);
@@ -346,7 +356,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, luci: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -438,6 +448,14 @@ impl Settings {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
                     cx.reqs.push(Req::Cerca(false));
+                }
+            }
+            LUCI => self.luci = !self.luci,
+            LUCI..=2399 => {
+                let k = (id - LUCI - 1) as usize;
+                if let Some(&(a, _)) = self.luci_righe(cx.luci).get(k / 3) {
+                    cx.reqs.push(Req::Luce(a, [Some(false), Some(true), None][k % 3]));
+                    self.luci = false;
                 }
             }
             700..=799 => {
@@ -925,6 +943,25 @@ impl Settings {
                     self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, cfg.accent_rgb()), i == 2, cfg.mode == m, label, id);
                 }
                 y += h + th.fs + 24;
+                // Le app che non seguono la luce del sistema: chiara, scura, o × e tornano con le altre.
+                // «Un'altra app» apre l'elenco di tutte.
+                let v = self.luci_righe(cx.luci);
+                let g = group!(v.len() as i32 + 1);
+                for (k, &(a, luce)) in v.iter().enumerate() {
+                    let r = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                    self.rows.push(r);
+                    draw_app(p, cx.icons, a.icon(), Rect::new(r.x + 14, r.y + (rh - 24) / 2, 24, 24));
+                    let cw = 150.min(r.w / 2);
+                    p.text_fit(r.x + 48, r.y + (rh - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text, r.w - cw - 100, Weight::Regular);
+                    let id = LUCI + 1 + k as u16 * 3;
+                    self.choice(p, cx, Rect::new(r.r() - cw - 44, r.y, cw, r.h), &[("Chiara", id, luce == Some(false)), ("Scura", id + 1, luce == Some(true))]);
+                    if luce.is_some() {
+                        let x = ui::chiudi(p, cx.icons, Rect::new(r.r() - 36, r.y + (rh - 22) / 2 - 10, 34, 40), &th);
+                        self.hit(x, id + 2, false);
+                    }
+                }
+                let c = line!(g, v.len() as i32, "Luce delle app", "Sempre chiara o sempre scura");
+                self.choice(p, cx, Rect::new(c.r() - 120.min(c.w), c.y, 120.min(c.w), c.h), &[(if self.luci { "Meno" } else { "Un'altra app" }, LUCI, self.luci)]);
                 let g = group!(4);
                 let c = line!(g, 0, "Colore d'accento", "");
                 self.accents(p, c, &cfg);

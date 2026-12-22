@@ -276,6 +276,10 @@ const FISSE: [AppKind; 4] = [AppKind::Files, AppKind::Browser, AppKind::Document
 pub const FISSA: u16 = 3020;
 /// «Riga delle schede» sempre, nel menu del titolo: sta in `nascosti` come i verbi tolti.
 pub const RIGA_SCHEDE: u16 = 3021;
+/// «Sempre chiara» e «Sempre scura» nel menu del titolo.
+pub const LUCE: u16 = 3022;
+/// Le app che nascono al buio, dove si guardano immagini (Ivan 22/12/2026; Moviola e Lumen quando ci saranno).
+const AL_BUIO: [(AppKind, bool); 1] = [(AppKind::Camera, true)];
 const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 pub const PROPRIETA: u16 = 917;
@@ -670,6 +674,8 @@ pub struct Desk {
     pub predefinite: Vec<(String, AppKind)>,
     /// Verbi (app, id) tolti dalla barra del titolo dalla persona, righe `barra` dei tavoli.
     pub nascosti: Vec<(AppKind, u16)>,
+    /// Le app che non seguono l'ora: sempre scure (vero) o sempre chiare; righe `luce` dei tavoli.
+    pub luci: Vec<(AppKind, bool)>,
     /// Righe sotto il foglio scelte per app (0, 1, 2), righe `sotto` dei tavoli; senza scelta `Config::sotto`.
     pub sotto_app: Vec<(AppKind, u8)>,
     /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
@@ -706,6 +712,7 @@ macro_rules! ctx {
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
             predefinite: &$s.predefinite,
+            luci: &$s.luci,
             silence: $s.focus_mode,
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
@@ -915,6 +922,7 @@ impl Desk {
             alarms: Vec::new(),
             predefinite: Vec::new(),
             nascosti: Vec::new(),
+            luci: AL_BUIO.into(),
             sotto_app: Vec::new(),
             sfondo: None,
             del_menu: None,
@@ -938,18 +946,24 @@ impl Desk {
         self.scene_ok &= !min_changed && !matches!(self.cfg.clock, Clock::Seconds);
     }
 
-    pub fn restyle(&mut self) {
-        let dock = self.cfg.dock_size;
-        self.th = Theme::new(&self.cfg, self.time.hour as u8, self.h);
-        self.icons.set_dark(self.th.dark);
+    /// Il tema con la luce `mode` all'ora `ora`, con le misure di chi lo usa (dita, celle, tasti).
+    fn tema(&self, mode: crate::config::Mode, ora: u8) -> Theme {
+        let mut th = Theme::new(&Config { mode, ..self.cfg }, ora, self.h);
         if self.ingressi.tocco {
-            self.th.tocco();
+            th.tocco();
         }
         if self.ingressi.celle {
-            self.th.celle();
+            th.celle();
         } else if self.ingressi.tasti {
-            self.th.tasti();
+            th.tasti();
         }
+        th
+    }
+
+    pub fn restyle(&mut self) {
+        let dock = self.cfg.dock_size;
+        self.th = self.tema(self.cfg.mode, self.time.hour as u8);
+        self.icons.set_dark(self.th.dark);
         self.cfg.dock_size = dock;
         let f = if self.cfg.forma == Forma::Auto || self.ingressi.celle || self.ingressi.tasti { Forma::scegli(self.w, self.ingressi) } else { self.cfg.forma };
         if f != self.forma {
@@ -2009,7 +2023,8 @@ impl Desk {
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
         let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
         let posti: String = self.posti.iter().map(|(a, v)| format!("posti {} {} {} {}\n", indice::segno(*a), v[0], v[1], v[2])).collect();
-        t + &barra + &posti + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
+        let luci = if self.luci == AL_BUIO { String::new() } else { format!("luce{}\n", self.luci.iter().map(|&(a, s)| format!(" {}{}", if s { '-' } else { '+' }, indice::segno(a))).collect::<String>()) };
+        t + &luci + &barra + &posti + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -2028,6 +2043,7 @@ impl Desk {
         self.alarms.clear();
         self.predefinite.clear();
         self.nascosti.clear();
+        self.luci = AL_BUIO.into();
         self.sotto_app.clear();
         self.posti.clear();
         self.ia_leggi(text);
@@ -2052,6 +2068,9 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("fisse") {
                 let v = self.ia_app();
                 self.pinned = r.split(' ').filter_map(|n| v.iter().copied().find(|&a| indice::segno(a) == n)).collect();
+            } else if let Some(r) = l.strip_prefix("luce") {
+                let v = self.ia_app();
+                self.luci = r.split(' ').filter_map(|n| v.iter().copied().find(|&a| n.get(1..) == Some(&*indice::segno(a))).map(|a| (a, n.starts_with('-')))).collect();
             } else if let Some(r) = l.strip_prefix("usato ") {
                 self.load_used(Some(r));
             } else if let Some(r) = l.strip_prefix("memo ") {
@@ -2724,6 +2743,11 @@ impl Desk {
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
+                Req::Luce(a, s) => {
+                    self.luci.retain(|l| l.0 != a);
+                    self.luci.extend(s.map(|s| (a, s)));
+                    self.scene_ok = false;
+                }
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
                     if let Some(Ok(a)) = users.map(Accounts::decode) {
@@ -3919,6 +3943,9 @@ impl Desk {
         let verbi: Vec<MenuItem> = w.app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
         for (k, m) in verbi.iter().enumerate() {
             v.push(MenuItem::new(&alloc::format!("{} «{}»", crate::lang::tr("Barra"), m.label), "", BARRA_VERBO + k as u16).on(!self.nascosti.contains(&(kind, m.id))));
+        }
+        for (n, l) in ["Sempre chiara", "Sempre scura"].into_iter().enumerate() {
+            v.push(MenuItem::new(l, "", LUCE + n as u16).sym([Sym::Sun, Sym::Moon][n]).on(self.luci.contains(&(kind, n == 1))));
         }
         for (n, l) in ["Barra sotto: nessuna", "Barra sotto: una riga", "Barra sotto: due righe"].into_iter().enumerate() {
             v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.sotto_di(kind) == n as u32));
@@ -5867,6 +5894,16 @@ impl Desk {
                     }
                 }
             }
+            LUCE | 3023 => {
+                if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| self.wins[i].app.kind()) {
+                    let v = (k, id != LUCE);
+                    let on = self.luci.contains(&v);
+                    self.luci.retain(|l| l.0 != k);
+                    if !on {
+                        self.luci.push(v);
+                    }
+                }
+            }
             FISSA => {
                 if let Some(i) = tgt.and_then(|t| self.index(t)) {
                     self.wins[i].fissa ^= true;
@@ -6955,10 +6992,8 @@ impl Desk {
             Drag::Bordo { id, k, .. } if id == p.strato => Some(k),
             _ => None,
         };
-        let th = self.th;
-        if self.wins[i].app.buio() {
-            self.th = self.sera();
-        }
+        let suo = self.tema_di(i);
+        let th = core::mem::replace(&mut self.th, suo);
         self.paint_foglio(p, i, focus, mano);
         self.th = th;
         (p.strato, p.mano, p.dietro, p.posti, p.tira) = (0, None, false, [0; 3], None);
