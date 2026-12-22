@@ -12,6 +12,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_cushion::files::{Files, Source, Stat, Tree, What};
+use haiku_cushion::mem::Page;
 use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
 use haiku_pkg::capo::{capo_len, Capo, Voce};
@@ -291,6 +292,9 @@ impl Files for View<'_> {
         buf[..n].copy_from_slice(&b[..n]);
         n
     }
+    fn page(&self, id: u64, n: u64) -> Option<Rc<Page>> {
+        if id < FS { self.r.tree.page(id, n) } else { None }
+    }
     fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
         if id < FS {
             return self.r.tree.write(id, off, data);
@@ -421,8 +425,7 @@ impl Run {
     pub fn start(fs: &mut Fs, mut root: Root, chi: &str, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
         let h = hooks().ok_or(MANCA)?;
         let m = (h.machine)().ok_or(MANCA)?;
-        let (pages, heap) = (h.free)();
-        root.tree.max = heap / 2;
+        let (pages, _) = (h.free)();
         let bytes = |v: &str| v.as_bytes().to_vec();
         let args = args.iter().map(|a| bytes(a)).collect();
         let env = env.iter().map(|(k, v)| bytes(&format!("{k}={v}"))).collect();
@@ -438,7 +441,7 @@ impl Run {
             EACCES => "non è un programma".into(),
             e => format!("non parte (errore {e})"),
         })?;
-        s.max_pages = pages / 4 * 3;
+        s.limit(pages / 4 * 3);
         if let Some(b) = input {
             s.feed(b);
         }
@@ -494,6 +497,8 @@ impl Run {
             self.net.get_or_insert_with(h.net);
         }
         let end = mono() + ns;
+        // I file che scrive stanno in memoria: al massimo tre quarti di quella libera adesso.
+        self.root.tree.max = self.root.tree.used() + (h.free)().0 * 3072;
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();

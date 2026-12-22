@@ -431,6 +431,37 @@ pub fn alloc(key: u64, pages: usize) -> Option<*mut u8> {
     with(|s| s.e.alloc(key, pages).ok()).flatten().map(|vp| (ZONE + vp as u64 * PAGE as u64) as *mut u8)
 }
 
+/// Pagine che restano sempre alle app native: 64 MB, quattro app grandi.
+const KEEP: usize = (64 << 20) / PAGE;
+
+/// Pagine che i programmi Linux possono ancora avere in prestito.
+pub fn spare() -> usize {
+    with(|s| s.e.spare(KEEP)).unwrap_or(0)
+}
+
+/// Una pagina di RAM in prestito a un programma Linux o Windows: sta ferma finché non torna.
+pub fn lend() -> Option<*mut u8> {
+    with(|s| s.e.lend(KEEP).map(|f| s.m.at(f).1 as *mut u8)).flatten()
+}
+
+/// Riprende la pagina `p`; falso se non era un prestito.
+pub fn unlend(p: *mut u8) -> bool {
+    let Some(a) = (p as u64).checked_sub(DIRECT) else { return false };
+    with(|s| {
+        let r = s.m.runs[..s.m.nruns].iter().find(|r| a >= r.phys && a - r.phys < r.n as u64 * PAGE as u64).expect("frame");
+        s.e.unlend(r.first + ((a - r.phys) / PAGE as u64) as u32);
+    });
+    true
+}
+
+/// Indirizzo fisico di una pagina data dall'heap o in prestito, e viceversa.
+pub fn phys(v: u64) -> u64 {
+    if v >= DIRECT { v - DIRECT } else { v }
+}
+pub fn virt(p: u64) -> u64 {
+    if p >= mem::high_start() as u64 { p + DIRECT } else { p }
+}
+
 fn page_of(p: *mut u8) -> u32 {
     ((p as u64 - ZONE) / PAGE as u64) as u32
 }

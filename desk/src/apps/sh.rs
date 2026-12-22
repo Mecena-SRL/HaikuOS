@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb | apt remove programma..."),
+    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .sh) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -114,7 +114,7 @@ pub const CMDS: &[(&str, &str)] = &[
 
 /// Comandi noti che qui non ci sono: si dice perché.
 const NO: &[(&str, &str)] = &[
-    ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb"),
+    ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb, .rpm o .sh"),
     ("chmod chown chgrp umask ln", "i file della scrivania non hanno permessi Unix né collegamenti"),
     ("sudo su", "qui sei già tu: le cartelle di sistema le cambia solo un amministratore, dalle Impostazioni"),
     ("ps top htop kill killall jobs bg fg nohup", "le app aperte si vedono e si chiudono con Ctrl+Alt+Canc"),
@@ -1038,8 +1038,8 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let deb = if n.ends_with(".deb") && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
-        self.officina = Some(Officina::nuova(cx.fs, &n, deb)?);
+        let file = if crate::officina::pacchetto(&n) && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        self.officina = Some(Officina::nuova(cx.fs, &n, file)?);
         Ok(true)
     }
 

@@ -1,5 +1,6 @@
 //! I file visti da un programma Linux: il tratto `Files` e un albero in memoria (`Tree`), che fa da radice
 //! dell'app con dentro le sue librerie. Un'app non vede altro che questo.
+use crate::mem::{Page, PAGE};
 use crate::{EEXIST, EISDIR, ENOENT, ENOSPC, ENOTEMPTY};
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -44,6 +45,10 @@ pub trait Files {
     }
     /// Ora di modifica, in nanosecondi dal 1970.
     fn touch(&mut self, _id: u64, _ns: u64) {}
+    /// La pagina `n` del file, se è già in memoria: chi lo mappa la divide invece di copiarla.
+    fn page(&self, _id: u64, _n: u64) -> Option<Rc<Page>> {
+        None
+    }
     /// File tolto (`remove`) che ora nessuno tiene più aperto: il contenuto si può buttare.
     fn forget(&mut self, _id: u64) {}
 }
@@ -67,24 +72,97 @@ impl<T: AsRef<[u8]>> Source for T {
 #[derive(Clone)]
 enum Data {
     Own(Vec<u8>),
+    /// Suo e lungo: pagine, con zeri dopo la fine. Quelle mai scritte sono tutte la stessa.
+    Pages(Vec<Rc<Page>>, usize),
     Part(Rc<dyn Source>, u64, u64),
+}
+
+/// Fino a qui un file sta in un pezzo solo.
+const SMALL: usize = 1024;
+const P: usize = PAGE as usize;
+
+/// La pagina, da scrivere: se la vede anche un altro prima si copia.
+fn alone(p: &mut Rc<Page>) -> Option<&mut [u8; P]> {
+    if Rc::get_mut(p).is_none() {
+        *p = Page::prova(p)?;
+    }
+    Rc::get_mut(p).map(|p| &mut p.0 .0)
 }
 
 impl Data {
     fn len(&self) -> usize {
         match self {
             Data::Own(v) => v.len(),
+            Data::Pages(_, n) => *n,
             Data::Part(_, _, n) => *n as usize,
         }
     }
     fn read(&self, off: u64, buf: &mut [u8]) -> usize {
         match self {
             Data::Own(v) => v.read(off, buf),
+            Data::Pages(p, len) => {
+                let (at, n) = (off.min(*len as u64) as usize, buf.len().min((*len as u64).saturating_sub(off) as usize));
+                let mut k = 0;
+                while k < n {
+                    let (i, o) = ((at + k) / P, (at + k) % P);
+                    let m = (n - k).min(P - o);
+                    buf[k..k + m].copy_from_slice(&p[i].0 .0[o..o + m]);
+                    k += m;
+                }
+                n
+            }
             Data::Part(p, at, len) => {
                 let n = buf.len().min(len.saturating_sub(off) as usize);
                 p.read(at + off.min(*len), &mut buf[..n])
             }
         }
+    }
+
+    /// Suo, e lungo `len`. `None`: la memoria non basta.
+    fn own(&mut self, len: usize) -> Option<()> {
+        if let Data::Pages(p, l) = self {
+            let n = len.div_ceil(P);
+            if n > p.len() {
+                p.try_reserve(n - p.len()).ok()?;
+                p.resize(n, Page::zero());
+            }
+            p.truncate(n);
+            if len < *l && len % P != 0 {
+                alone(p.last_mut()?)?[len % P..].fill(0);
+            }
+            *l = len;
+            return Some(());
+        }
+        let n = self.len().min(len);
+        if len > SMALL {
+            let mut new = Data::Pages(Vec::new(), 0);
+            new.own(len)?;
+            let Data::Pages(p, _) = &mut new else { return None };
+            for (i, x) in p[..n.div_ceil(P)].iter_mut().enumerate() {
+                self.read((i * P) as u64, &mut alone(x)?[..(n - i * P).min(P)]);
+            }
+            *self = new;
+        } else {
+            let mut v = alloc::vec![0; len];
+            self.read(0, &mut v[..n]);
+            *self = Data::Own(v);
+        }
+        Some(())
+    }
+
+    fn write(&mut self, off: usize, data: &[u8]) -> Option<()> {
+        let mut k = 0;
+        match self {
+            Data::Own(v) => v[off..off + data.len()].copy_from_slice(data),
+            Data::Pages(p, _) => while k < data.len() {
+                let o = (off + k) % P;
+                let m = (data.len() - k).min(P - o);
+                alone(&mut p[(off + k) / P])?[o..o + m].copy_from_slice(&data[k..k + m]);
+                k += m;
+            },
+            Data::Part(..) => return None,
+        }
+        Some(())
     }
 }
 
@@ -153,8 +231,7 @@ impl Tree {
     /// File intero a `path`, con le cartelle che servono; sostituisce quello che c'era.
     pub fn put(&mut self, path: &str, what: What, data: Vec<u8>, exec: bool) -> Result<u64, i64> {
         let i = self.place(path, what, exec)?;
-        self.used += data.len();
-        self.nodes[i as usize].data = Data::Own(data);
+        self.write(i, 0, &data)?;
         Ok(i)
     }
 
@@ -181,26 +258,22 @@ impl Tree {
     }
 
     /// Porta il contenuto di `id` a `len` byte, tutti suoi. Senza posto è un errore, non un guasto.
-    fn own(&mut self, id: u64, len: usize) -> Result<&mut Vec<u8>, i64> {
+    fn own(&mut self, id: u64, len: usize) -> Result<&mut Data, i64> {
         let d = &mut self.nodes[id as usize].data;
-        let had = if let Data::Own(v) = d { v.len() } else { 0 };
-        if (self.used - had).checked_add(len).is_none_or(|t| t > self.max) {
+        let had = if let Data::Part(..) = d { 0 } else { d.len() };
+        if len > had && (self.used - had).checked_add(len).is_none_or(|t| t > self.max) {
             return Err(ENOSPC);
         }
-        if let Data::Part(..) = d {
-            let mut v = Vec::new();
-            v.try_reserve_exact(len).map_err(|_| ENOSPC)?;
-            v.resize(d.len().min(len), 0);
-            d.read(0, &mut v);
-            *d = Data::Own(v);
+        if had != len || matches!(d, Data::Part(..)) {
+            d.own(len).ok_or(ENOSPC)?;
         }
-        let Data::Own(v) = d else { return Err(ENOSPC) };
-        if len > v.capacity() {
-            v.try_reserve(len - v.len()).map_err(|_| ENOSPC)?;
-        }
-        v.resize(len, 0);
         self.used = self.used - had + len;
-        Ok(v)
+        Ok(d)
+    }
+
+    /// Byte che il programma ha scritto.
+    pub fn used(&self) -> usize {
+        self.used
     }
 
     fn remove_name(&mut self, id: u64) {
@@ -246,8 +319,10 @@ impl Files for Tree {
     fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
         let e = (off as usize).checked_add(data.len()).ok_or(ENOSPC)?;
         let len = self.nodes[id as usize].data.len().max(e);
-        self.own(id, len)?[off as usize..e].copy_from_slice(data);
-        Ok(())
+        self.own(id, len)?.write(off as usize, data).ok_or(ENOSPC)
+    }
+    fn page(&self, id: u64, n: u64) -> Option<Rc<Page>> {
+        if let Data::Pages(p, _) = &self.nodes[id as usize].data { p.get(n as usize).cloned() } else { None }
     }
     fn resize(&mut self, id: u64, len: u64) -> Result<(), i64> {
         self.own(id, len as usize).map(|_| ())
@@ -283,9 +358,8 @@ impl Files for Tree {
         self.nodes[id as usize].mtime = ns;
     }
     fn forget(&mut self, id: u64) {
-        if let Data::Own(v) = core::mem::replace(&mut self.nodes[id as usize].data, Data::Own(Vec::new())) {
-            self.used -= v.len();
-        }
+        let d = core::mem::replace(&mut self.nodes[id as usize].data, Data::Own(Vec::new()));
+        self.used -= if let Data::Part(..) = d { 0 } else { d.len() };
     }
 }
 
@@ -315,5 +389,39 @@ mod tests {
         assert_eq!(t.data(f).len(), 6); // chi l'ha aperto lo legge ancora
         t.forget(f);
         assert_eq!(t.used, 4);
+    }
+
+    /// Un file lungo sta in pagine: scritture a pezzi, buchi, accorciare e allungare come in un `Vec`; chi ha preso
+    /// una pagina la vede com'era.
+    #[test]
+    fn a_pagine() {
+        let mut t = Tree::default();
+        let f = t.create(0, "f", What::File).unwrap();
+        let mut v: Vec<u8> = Vec::new();
+        let mut r = 7u64;
+        let mut caso = |n: u64| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (r >> 33) % n };
+        for k in 0..3000u64 {
+            let (off, n) = (caso(40_000) as usize, caso(9000) as usize);
+            if k % 5 == 0 {
+                t.resize(f, off as u64).unwrap();
+                v.resize(off, 0);
+            } else {
+                let d: Vec<u8> = (0..n).map(|i| (i as u64 * 31 + k) as u8).collect();
+                t.write(f, off as u64, &d).unwrap();
+                v.resize(v.len().max(off + n), 0);
+                v[off..off + n].copy_from_slice(&d);
+            }
+            let mut b = [0; 5000];
+            let at = caso(50_000);
+            let n = t.read(f, at, &mut b);
+            assert_eq!(b[..n], v[(at as usize).min(v.len())..(at as usize + 5000).min(v.len())]);
+        }
+        assert_eq!((t.data(f) == v, t.used), (true, v.len()));
+        t.resize(f, 5000).unwrap();
+        t.write(f, 0, b"prima").unwrap();
+        let p = t.page(f, 0).unwrap();
+        t.write(f, 0, b"dopo!").unwrap();
+        assert_eq!((&p.0 .0[..5], &t.data(f)[..5]), (&b"prima"[..], &b"dopo!"[..]));
+        assert_eq!(t.page(f, 1).unwrap().0 .0[5000 - 4096..], [0; 8192 - 5000]);
     }
 }

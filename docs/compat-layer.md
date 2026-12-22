@@ -5,7 +5,8 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
 
 ## 0. Installare un'app Linux (22/12/2026)
 
-`apt install htop` nel Terminale, il nome scritto nella finestra Installa, o un file `.deb` aperto. In ogni caso:
+`apt install htop` nel Terminale, il nome (o un link GitHub) scritto nella finestra Installa, o un file `.deb`, `.rpm` o `.sh` aperto
+(doppio clic, o `apt install ./file`). In ogni caso:
 
 1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
    l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
@@ -13,11 +14,40 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
    **Da un link GitHub** (`apps/officina/src/progetto.rs`): chiede a GitHub l'ultima versione (o quella del link `…/releases/tag/v1`),
    sceglie dal nome il file per Linux a 64 bit (archivio, programma da solo o `.deb`), lo scarica in TLS, ne controlla l'impronta,
    lo mette in `opt/nome`, trova i programmi e da `DT_NEEDED` i pacchetti Ubuntu con le librerie che mancano. La scheda dice
-   da chi viene, perché qui una firma non c'è. Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
+   da chi viene, perché qui una firma non c'è. Se l'autore non ha pubblicato niente di pronto, si compila (sotto). Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
 2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
    tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
    cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.
 3. **In Applicazioni** l'app è un file `.hlw`. Nel Cestino è disinstallata, e con lei se ne vanno le sue librerie.
+
+**Compilare da GitHub** (`apps/officina/src/cantiere.rs`). Riconosce il progetto dai file che ha in cima e lo dice nella scheda,
+con linguaggio e peso, prima di cominciare. Il cantiere sta tutto nella memoria dell'officina e sparisce con lei: in Applicazioni
+arriva solo il programma con le sue librerie.
+
+| Linguaggio | Lo riconosce da | Attrezzi | RAM |
+|---|---|---|---|
+| C e C++ | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB |
+| Go | `go.mod` | Go da proxy.golang.org | 2 GB |
+| Rust | `Cargo.toml` | Rust stabile da static.rust-lang.org | 3 GB |
+
+La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte controllate da loro); **il codice del progetto si
+compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
+
+**Non si compila (e lo dice):** librerie, programmi con le finestre, siti e servizi, app per telefono, moduli del kernel, Docker,
+progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: usa socket Unix con nome.
+
+**Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
+Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
+pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, jq, sqlite, cowsay diventano app. Si rifiuta, dicendo
+perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
+programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
+
+**Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
+amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
+quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
+dall'archivio firmato. La scheda dice che siti nomina. Provati: uno che scarica, uno che si apre da solo (makeself), uno che
+chiede pacchetti. **Non va** chi fa domande senza un'opzione per saltarle, chi installa servizi, chi vuole poi scrivere nella sua
+stessa cartella (rustup, conda): l'app è in sola lettura.
 
 **Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
