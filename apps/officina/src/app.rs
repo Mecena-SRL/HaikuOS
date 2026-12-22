@@ -30,7 +30,7 @@ const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("
 /// Chi sa solo parlare X11.
 const X11: &[&str] = &["libx11-6", "libxcb1"];
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
-const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium libgbm1 dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
+const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
 /// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
 /// alle librerie come disegnare.
 const AVVIA: &str = r#"#!/bin/sh
@@ -127,7 +127,7 @@ fn icona(p: &str) -> bool {
 
 /// Un file che dice com'è l'app: scheda o icona.
 fn da_scheda(n: &str, d: &[u8]) -> bool {
-    n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20
+    n.starts_with("usr/share/applications/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
 }
 
 #[derive(Default)]
@@ -554,10 +554,13 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let primo = desk.as_ref().map(|d| d.1.clone()).filter(|e| cmd.contains(e)).or_else(|| cmd.get(&nome).cloned()).or_else(|| cmd.iter().min_by_key(|c| (c.contains('/'), c.len())).cloned());
     let primo = primo.ok_or_else(|| format!("«{nome}» non è un programma: è una libreria o una raccolta di dati."))?;
 
-    let mut icona = "";
-    if let Some((_, b)) = fuori.iter().filter_map(|(n, b)| Some((lato(b).filter(|_| n.contains("/apps/") || n.contains("/pixmaps/"))?, b))).min_by_key(|x| x.0.abs_diff(256)) {
-        fab.file.insert("icona.png".into(), pronto(b.clone(), 0));
-        icona = "icon = \"icona.png\"\n";
+    let mut icona = String::new();
+    let png = fuori.iter().filter_map(|(n, b)| Some((lato(b).filter(|_| n.contains("/apps/") || n.contains("/pixmaps/"))?, b))).min_by_key(|x| x.0.abs_diff(256));
+    // Una PNG piccola è peggio del disegno.
+    let svg = || fuori.iter().find(|(n, _)| n.ends_with(".svg") && !n.contains("symbolic")).map(|f| ("svg", &f.1));
+    if let Some((e, b)) = png.filter(|p| p.0 >= 128).map(|p| ("png", p.1)).or_else(svg).or(png.map(|p| ("png", p.1))) {
+        fab.file.insert(format!("icona.{e}"), pronto(b.clone(), 0));
+        icona = format!("icon = \"icona.{e}\"\n");
     }
     // Il nome della scheda, se si può scrivere; quello di un'app del sistema (`HAIKU_NOMI`) no.
     let sistema = std::env::var("HAIKU_NOMI").unwrap_or_default();
