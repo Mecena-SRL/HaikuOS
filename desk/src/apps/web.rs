@@ -1451,6 +1451,10 @@ impl App for Web {
         }
     }
 
+    fn go(&mut self, to: &str) {
+        self.restore(to);
+    }
+
     fn keep(&self) -> Option<String> {
         let u = match &self.pending {
             Some((t, _)) if !t.is_empty() => t.as_str(),

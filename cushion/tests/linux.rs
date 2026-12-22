@@ -189,7 +189,9 @@ make && ./prog && make
 #[ignore]
 fn prova() {
     let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
-    let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), |_| {});
+    // Con `RETE=1` in rete davvero; 192.0.2.1 è questo computer, alla porta `GITHUB_FINTO`.
+    let net = std::env::var_os("RETE").map(|_| Wire::new(0));
+    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
 

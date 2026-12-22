@@ -48,6 +48,8 @@ pub struct Installer {
     officina: Option<Officina>,
     /// Un `.exe`: il pacchetto fatto qui, senza firma, è in `bytes`.
     exe: bool,
+    /// Dentro c'è tutta questa cartella, che è del programma: il nome e quanti file.
+    cartella: Option<String>,
     pub nome: ui::TextField,
     /// Il pacchetto scaricato è già nel Cestino.
     buttato: bool,
@@ -100,7 +102,7 @@ impl Installer {
         let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
         let step = if pacco { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, nome: Default::default(),
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, cartella: None, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
         if step != Step::Scheda {
@@ -115,6 +117,8 @@ impl Installer {
                         if a.version != [0; 3] && a.version <= old.version { s.gia = pacchetti::di(fs, f) } else { s.prima = Some(old.versione()) }
                     }
                     s.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
+                    let altri = a.files.saturating_sub(1 + a.icon.is_some() as usize);
+                    s.cartella = crate::exe::sua(fs, f).filter(|_| altri > 0).map(|d| format!("«{}» · {} {altri}", fs.node(d).name, crate::lang::tr("altri file:")));
                     (s.bytes, s.app) = (b, Some(a));
                 }
                 Err(e) => (s.step, s.msg) = (Step::Errore, e),
@@ -244,6 +248,7 @@ impl Installer {
             }
             (Step::Fatto, BUTTA) => {
                 if let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) {
+                    let f = self.cartella.as_ref().and_then(|_| crate::exe::sua(cx.fs, f)).unwrap_or(f);
                     self.buttato = cx.fs.trash_it(f).is_ok();
                 }
             }
@@ -401,8 +406,8 @@ impl App for Installer {
         }
     }
     fn size(&self) -> (i32, i32) {
-        // Alta quanto serve: una riga per permesso.
-        (480, (400 + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
+        // Alta quanto serve: una riga per permesso, e quella della cartella.
+        (480, (400 + self.cartella.as_ref().map_or(0, |_| 48) + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
     }
     fn min_size(&self) -> (i32, i32) {
         (320, 380)
@@ -480,7 +485,12 @@ impl App for Installer {
             y += 10;
             // Il pacchetto scaricato non serve più.
             if self.file.is_some_and(|f| cx.fs.exists(f)) {
-                let t = tr(if self.buttato { "Il pacchetto scaricato è nel Cestino" } else { "Butta il pacchetto scaricato" });
+                let t = tr(match (self.cartella.is_some(), self.buttato) {
+                    (false, true) => "Il pacchetto scaricato è nel Cestino",
+                    (false, false) => "Butta il pacchetto scaricato",
+                    (true, true) => "La cartella scaricata è nel Cestino",
+                    (true, false) => "Butta la cartella scaricata",
+                });
                 let w = p.text_w(th.fs_small, t) + 36;
                 let b = Rect::new(r.cx() - w / 2, y, w, th.fs_small + 14);
                 let c = if self.buttato { th.text3 } else { th.accent };
@@ -515,6 +525,9 @@ impl App for Installer {
             rows.push((Sym::User, th.seal, tr("Sviluppatore nuovo per te"), tr("Installa solo se ti fidi di chi te l'ha dato")));
         }
         if self.exe {
+            if let Some(c) = &self.cartella {
+                rows.push((Sym::Folder, th.accent, tr("Dentro c'è tutta la sua cartella"), c.as_str()));
+            }
             rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
         } else {
             rows.push((Sym::Shield, ok, tr("Firmata, intera, nella sua sandbox"), dev.as_str()));
