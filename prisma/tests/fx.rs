@@ -1,0 +1,377 @@
+//! Gli effetti di sistema, misurati da fuori: quello che promettono è quello che fanno.
+use prisma::audio::fx::{gate_learn, Fx, Hear, Time, EFFECTS};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct Count;
+thread_local!(static ALLOCS: Cell<usize> = const { Cell::new(0) });
+unsafe impl GlobalAlloc for Count {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        System.dealloc(p, l)
+    }
+}
+#[global_allocator]
+static A: Count = Count;
+
+const RATE: f32 = 48_000.0;
+
+fn fx(id: &str, set: &[(&str, f32)]) -> Fx {
+    let info = prisma::audio::fx::find(id).unwrap();
+    let mut f = Fx::new(info, RATE);
+    f.even = false;
+    let all: Vec<_> = set.iter().map(|(k, v)| (info.index(k).unwrap_or_else(|| panic!("{id}: manca {k}")), *v)).collect();
+    f.load(&all);
+    f
+}
+
+fn sine(hz: f32, amp: f32, n: usize) -> Vec<f32> {
+    (0..n).map(|i| amp * (std::f64::consts::TAU * hz as f64 * i as f64 / RATE as f64).sin() as f32).collect()
+}
+
+fn noise(amp: f32, n: usize, seed: u32) -> Vec<f32> {
+    let mut s = seed | 1;
+    (0..n)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            amp * (s as f32 / u32::MAX as f32 * 2.0 - 1.0)
+        })
+        .collect()
+}
+
+fn run2(f: &mut Fx, l: &[f32], r: &[f32], side: Option<&[f32]>) -> (Vec<f32>, Vec<f32>) {
+    let (mut l, mut r) = (l.to_vec(), r.to_vec());
+    for (i, (l, r)) in l.chunks_mut(480).zip(r.chunks_mut(480)).enumerate() {
+        let s = side.map(|s| &s[i * 480..i * 480 + l.len()]);
+        f.process(l, r, s.map(|s| [s, s]), Time::default());
+    }
+    (l, r)
+}
+
+fn run(f: &mut Fx, x: &[f32]) -> Vec<f32> {
+    run2(f, x, x, None).0
+}
+
+fn rms_db(x: &[f32]) -> f32 {
+    10.0 * (x.iter().map(|x| x * x).sum::<f32>() / x.len() as f32).max(1e-20).log10()
+}
+
+/// Ampiezza in dB di una sola frequenza (finestra di Hann).
+fn tone_db(x: &[f32], hz: f32) -> f32 {
+    let (mut c, mut s, tau) = (0f64, 0f64, std::f64::consts::TAU);
+    for (i, v) in x.iter().enumerate() {
+        let h = 1.0 - (tau * i as f64 / x.len() as f64).cos();
+        let a = tau * hz as f64 * i as f64 / RATE as f64;
+        (c, s) = (c + *v as f64 * a.cos() * h, s + *v as f64 * a.sin() * h);
+    }
+    (20.0 * (2.0 * c.hypot(s) / x.len() as f64).max(1e-10).log10()) as f32
+}
+
+fn near(what: &str, x: f32, want: f32, by: f32) {
+    assert!((x - want).abs() <= by, "{what}: {x} invece di {want}");
+}
+
+/// Un modo vivace per ogni effetto, più uno per ogni variante che cambia il giro del suono.
+fn lively() -> Vec<Fx> {
+    vec![
+        fx("equalizzatore", &[("0.acceso", 1.0), ("0.quanto", 9.0), ("1.acceso", 1.0), ("1.forma", 3.0), ("1.dove", 90.0), ("1.pende", 2.0)]),
+        fx("equalizzatore", &[("0.acceso", 1.0), ("0.quanto", 12.0), ("0.quando", 2.0), ("2.acceso", 1.0), ("2.quanto", -6.0), ("2.quando", 1.0), ("2.parte", 2.0)]),
+        fx("compressore", &[("soglia", -30.0), ("rapporto", 4.0), ("prima", 3.0), ("bassi", 90.0), ("insieme", 50.0)]),
+        fx("compressore", &[("bande", 1.0), ("0.soglia", -40.0), ("2.soglia", -40.0), ("2.rapporto", 6.0), ("prima", 1.0)]),
+        fx("limitatore", &[("spinta", 12.0)]),
+        fx("limitatore", &[("spinta", 12.0), ("insieme", 0.0), ("bit", 2.0), ("precisione", 1.0)]),
+        fx("porta", &[("apre", -12.0), ("chiude", -18.0), ("prima", 2.0)]),
+        fx("porta", &[("modo", 2.0), ("apre", -12.0)]),
+    ]
+}
+
+#[test]
+fn spento_e_differenza() {
+    let x = noise(0.5, 24_000, 7);
+    for mut f in lively() {
+        let (id, d) = (f.info.id, f.delay());
+        let bands = id == "compressore" && f.values()[1] > 0.5;
+        f.on = false;
+        run(&mut f, &x[..4800]);
+        let y = run(&mut f, &x[4800..]);
+        if !bands {
+            // A bande il suono spento passa dagli stessi incroci: cambia la fase, non il volume.
+            let e = (d..y.len()).map(|i| (y[i] - x[4800 + i - d]).abs()).fold(0.0, f32::max);
+            assert!(e < 1e-6, "{id}: spento cambia il suono di {e}");
+        }
+        near(id, rms_db(&y[d..]), rms_db(&x[4800..x.len() - d]), 0.1);
+        // Prima più la Differenza fa Dopo.
+        let mut all = [Hear::After, Hear::Before, Hear::Delta].map(|h| {
+            let mut f = lively().into_iter().find(|g| g.info.id == id && g.values() == f.values()).unwrap();
+            f.hear = h;
+            run(&mut f, &x)[4800..].to_vec()
+        });
+        let after = std::mem::take(&mut all[0]);
+        let e = after.iter().zip(&all[1]).zip(&all[2]).map(|((a, b), c)| (a - b - c).abs()).fold(0.0, f32::max);
+        assert!(e < 1e-5, "{id}: la differenza sbaglia di {e}");
+    }
+}
+
+#[test]
+fn eq_curva_vera_come_quella_analogica() {
+    // La campana digitale di sempre a 16 kHz si stringe; qui deve restare quella analogica fino a 20 kHz.
+    for (hz, gain, wide) in [(100.0f32, 12.0f32, 1.0f32), (1000.0, -9.0, 2.0), (16_000.0, 12.0, 1.0)] {
+        let mut f = fx("equalizzatore", &[("0.acceso", 1.0), ("0.dove", hz), ("0.quanto", gain), ("0.largo", wide)]);
+        let q = 1.0 / ((wide / 2.0).exp2() - (-wide / 2.0).exp2());
+        let a = 10f32.powf(gain / 40.0);
+        for p in [20.0f32, 60.0, 100.0, 300.0, 1000.0, 2500.0, 6000.0, 12_000.0, 16_000.0, 19_000.0] {
+            let w = p / hz;
+            let (m, n) = ((1.0 - w * w).powi(2), (w / q).powi(2));
+            let want = 10.0 * ((m + n * a * a) / (m + n / (a * a))).log10();
+            near(&format!("campana {hz} a {p}"), f.curve(None, p), want, 0.8);
+            f.reset();
+            let y = run(&mut f, &sine(p, 0.1, 48_000));
+            near(&format!("misura {hz} a {p}"), tone_db(&y[24_000..], p) + 20.0, f.curve(None, p), 0.05);
+        }
+    }
+    let f = fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 3.0), ("0.dove", 200.0), ("0.pende", 2.0), ("1.acceso", 1.0), ("1.forma", 4.0), ("1.dove", 5000.0), ("1.pende", 1.0)]);
+    near("taglia sotto, al taglio", f.curve(None, 200.0), -3.0, 0.1);
+    near("taglia sotto, un'ottava giù", f.curve(None, 100.0), -48.2, 0.5);
+    near("taglia sopra, un'ottava su", f.curve(None, 10_000.0), -24.1, 0.7);
+    for (shape, low, high) in [(1.0, 6.0, 0.0), (2.0, 0.0, 6.0)] {
+        let f = fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", shape), ("0.quanto", 6.0), ("0.largo", 2.0)]);
+        near("mensola in basso", f.curve(None, 20.0), low, 0.1);
+        near("mensola a metà", f.curve(None, 1000.0), 3.0, 0.1);
+        near("mensola in alto", f.curve(None, 18_000.0), high, 0.1);
+    }
+}
+
+#[test]
+fn eq_solo_se_forte_e_dove() {
+    let at = |amp: f32| {
+        let mut f = fx("equalizzatore", &[("0.acceso", 1.0), ("0.dove", 3000.0), ("0.quanto", -9.0), ("0.quando", 1.0), ("0.soglia", -30.0)]);
+        tone_db(&run(&mut f, &sine(3000.0, amp, 48_000))[24_000..], 3000.0) - 20.0 * amp.log10()
+    };
+    near("piano", at(0.01), 0.0, 0.05);
+    near("forte", at(0.3), -9.0, 0.1);
+    let (l, r) = (sine(1000.0, 0.2, 48_000), sine(1000.0, -0.2, 48_000));
+    for (place, mid, side) in [(1.0, 6.0, 0.0), (2.0, 0.0, 6.0)] {
+        let set = [("0.acceso", 1.0), ("0.quanto", 6.0), ("0.parte", place)];
+        let y = run2(&mut fx("equalizzatore", &set), &l, &l, None).0;
+        near("centro", tone_db(&y[24_000..], 1000.0) + 13.98, mid, 0.05);
+        let y = run2(&mut fx("equalizzatore", &set), &l, &r, None).0;
+        near("lati", tone_db(&y[24_000..], 1000.0) + 13.98, side, 0.05);
+    }
+}
+
+#[test]
+fn eq_solo_dove_fischia() {
+    // Una riga acuta sopra il rumore scende; il rumore resta com'era.
+    let n = noise(0.05, 96_000, 3);
+    let x: Vec<f32> = n.iter().zip(sine(3150.0, 0.2, 96_000)).map(|(a, b)| a + b).collect();
+    let set = [("0.acceso", 1.0), ("0.dove", 3000.0), ("0.quanto", 18.0), ("0.largo", 2.0), ("0.quando", 2.0)];
+    let mut f = fx("equalizzatore", &set);
+    let d = f.delay();
+    let y = run(&mut f, &x);
+    let cut = tone_db(&y[48_000..], 3150.0) - tone_db(&x[48_000..], 3150.0);
+    assert!(cut < -12.0 && cut > -20.0, "il fischio cambia di {cut} dB");
+    let y = run(&mut fx("equalizzatore", &set), &n);
+    let e: Vec<f32> = (48_000..90_000).map(|i| y[i] - n[i - d]).collect();
+    let left = rms_db(&e) - rms_db(&n);
+    assert!(left < -20.0, "il rumore cambia di {left} dB");
+}
+
+#[test]
+fn compressore_curva_e_tempi() {
+    // Dodici dB sopra la soglia, quattro a uno: ne restano tre.
+    let level = |set: &[(&str, f32)], amp: f32| {
+        let mut f = fx("compressore", set);
+        let y = run(&mut f, &sine(1000.0, amp, 96_000));
+        near("la curva disegnata", tone_db(&y[72_000..], 1000.0), f.curve(None, 20.0 * amp.log10()), 0.3);
+        tone_db(&y[72_000..], 1000.0)
+    };
+    let base = [("soglia", -18.0), ("rapporto", 4.0), ("piega", 0.0), ("attacco", 1.0), ("ritorno", 400.0)];
+    near("sopra", level(&base, 0.501), -15.0, 0.2);
+    near("sotto", level(&base, 0.0501), -26.0, 0.05);
+    near("mai più di", level(&[&base[..], &[("mai", 5.0)]].concat(), 0.501), -11.0, 0.2);
+    near("recupera", level(&[&base[..], &[("recupera", 4.0)]].concat(), 0.501), -11.0, 0.2);
+    near("anche il piano", level(&[&base[..], &[("piano", 1.0)]].concat(), 0.0501), -20.0, 0.3);
+    for kind in 1..6 {
+        near("ogni carattere, stessa soglia", level(&[&base[..], &[("carattere", kind as f32)]].concat(), 0.501), -15.0, 1.6);
+    }
+    // I tempi: due terzi della strada nel tempo chiesto.
+    let mut f = fx("compressore", &[("soglia", -40.0), ("rapporto", 20.0), ("piega", 0.0), ("attacco", 20.0), ("ritorno", 200.0)]);
+    let mut g = Vec::new();
+    for i in 0..1000 {
+        let amp = if i < 500 { 1.0 } else { 0.0 };
+        let mut b = [[amp; 48]; 2];
+        let [l, r] = &mut b;
+        f.process(l, r, None, Time::default());
+        g.push(-f.gain(0));
+    }
+    let full = g[499];
+    near("tutto", full, 38.0, 0.2);
+    near("attacco, ms", g.iter().position(|x| *x > full * 0.632).unwrap() as f32, 20.0, 1.5);
+    near("ritorno, ms", (g[500..].iter().position(|x| *x < full * 0.368).unwrap()) as f32, 200.0, 22.0);
+}
+
+#[test]
+fn compressore_bande_e_altra_traccia() {
+    // Quattro bande che non fanno niente ridanno ogni altezza col suo volume.
+    let mut f = fx("compressore", &[("bande", 1.0), ("0.rapporto", 1.0), ("1.rapporto", 1.0), ("2.rapporto", 1.0), ("3.rapporto", 1.0)]);
+    for hz in [40.0, 120.0, 300.0, 700.0, 2000.0, 5000.0, 15_000.0] {
+        let y = run(&mut f, &sine(hz, 0.5, 48_000));
+        near(&format!("somma delle bande a {hz}"), tone_db(&y[24_000..], hz), -6.02, 0.05);
+    }
+    // Solo la banda dei bassi stringe, gli acuti non se ne accorgono.
+    let x: Vec<f32> = sine(30.0, 0.5, 96_000).iter().zip(sine(3000.0, 0.05, 96_000)).map(|(a, b)| a + b).collect();
+    let y = run(&mut fx("compressore", &[("bande", 1.0), ("0.soglia", -30.0), ("0.rapporto", 10.0), ("0.ritorno", 500.0)]), &x);
+    near("acuti", tone_db(&y[48_000..], 3000.0), -26.0, 0.3);
+    near("bassi", tone_db(&y[48_000..], 30.0), -27.6, 1.0);
+    let y = run(&mut fx("compressore", &[("bande", 1.0), ("2.sola", 1.0)]), &x);
+    assert!(tone_db(&y[48_000..], 30.0) < -80.0);
+    // La cassa di un'altra traccia abbassa un suono che da solo non passerebbe la soglia.
+    let (pad, kick) = (sine(400.0, 0.05, 48_000), sine(60.0, 0.9, 48_000));
+    let y = run2(&mut fx("compressore", &[("soglia", -20.0), ("rapporto", 20.0)]), &pad, &pad, Some(&kick)).0;
+    assert!(tone_db(&y[24_000..], 400.0) < -40.0);
+}
+
+/// Picco fra i campioni con un filtro lungo, sedici punti per campione: non è quello dell'effetto.
+fn true_peak(x: &[f32]) -> f32 {
+    let mut top = 0f64;
+    for i in 64..x.len() - 64 {
+        if x[i].abs() < 0.3 {
+            continue;
+        }
+        for p in 0..16 {
+            let f = p as f64 / 16.0;
+            let y: f64 = (-48i32..=48)
+                .map(|k| {
+                    let t = f - k as f64;
+                    let w = 0.5 + 0.5 * (std::f64::consts::PI * t / 49.0).cos();
+                    let s = if t.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+                    x[(i as i32 + k) as usize] as f64 * s * w
+                })
+                .sum();
+            top = top.max(y.abs());
+        }
+    }
+    20.0 * top.log10() as f32
+}
+
+#[test]
+fn limitatore_tiene_il_tetto() {
+    let n = 48_000;
+    // Rumore fino a 20 kHz, il caso peggiore: fra i campioni sfugge meno di un decimo di dB.
+    let wide = noise(1.0, n + 128, 11);
+    let fir: Vec<f32> = (-64i32..=64).map(|k| { let (t, c) = (k as f32, 20_000.0 / 24_000.0); let s = if k == 0 { c } else { (std::f32::consts::PI * c * t).sin() / (std::f32::consts::PI * t) }; s * (0.5 + 0.5 * (std::f32::consts::PI * t / 65.0).cos()) }).collect();
+    let wide: Vec<f32> = (0..n).map(|i| fir.iter().zip(&wide[i..]).map(|(a, b)| a * b).sum()).collect();
+    let burst: Vec<f32> = wide.iter().enumerate().map(|(i, x)| if i / 1200 % 3 == 0 { *x } else { x * 0.1 }).collect();
+    // Un quarto della frequenza con la fase a metà: i campioni dicono 3 dB meno del vero.
+    let sly: Vec<f32> = (0..n).map(|i| 0.9 * (std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin() as f32).collect();
+    let mix: Vec<f32> = sine(55.0, 0.6, n).iter().zip(sine(997.0, 0.4, n)).zip(&burst).map(|((a, b), c)| a + b + c * 0.3).collect();
+    for (name, x) in [("scoppi", &burst), ("furbo", &sly), ("misto", &mix)] {
+        for kind in 0..3 {
+            let mut f = fx("limitatore", &[("spinta", 9.0), ("tetto", -1.0), ("carattere", kind as f32)]);
+            let y = run(&mut f, x);
+            let p = true_peak(&y);
+            assert!(p < if name == "scoppi" { -0.9 } else { -1.0 }, "{name}, carattere {kind}: picco vero {p}");
+            assert!(p > -1.6, "{name}, carattere {kind}: toglie troppo, {p}");
+        }
+    }
+    // Sotto il tetto non tocca niente.
+    let quiet = noise(0.3, n, 5);
+    let mut f = fx("limitatore", &[]);
+    let d = f.delay();
+    let y = run(&mut f, &quiet);
+    assert!((d..n).all(|i| (y[i] - quiet[i - d]).abs() < 1e-6));
+    // I bit finali: tutto cade sulla griglia, e un suono più piccolo di un gradino resta udibile.
+    let y = run(&mut fx("limitatore", &[("bit", 2.0)]), &sine(1000.0, 0.4 / 32_768.0, 96_000));
+    assert!(y.iter().all(|x| (x * 32_768.0).fract() == 0.0));
+    near("sotto il gradino", tone_db(&y, 1000.0), -98.3, 1.0);
+}
+
+#[test]
+fn porta_apre_chiude_e_fa_posto() {
+    // Colpi ogni mezzo secondo con un fondo piano in mezzo.
+    let x: Vec<f32> = noise(1.0, 96_000, 9).iter().enumerate().map(|(i, x)| x * if i % 24_000 < 2400 { 0.5 } else { 0.01 }).collect();
+    let mut f = fx("porta", &[("apre", -20.0), ("chiude", -30.0), ("resta", 20.0), ("chiude_in", 50.0), ("lascia", -40.0)]);
+    let (mut y, mut hits) = (x.clone(), Vec::new());
+    for (i, y) in y.chunks_mut(1000).enumerate() {
+        let mut r = y.to_vec();
+        f.process(y, &mut r, None, Time::default());
+        hits.extend(f.hits.iter().map(|h| i * 1000 + h.0));
+    }
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert!(hits.iter().all(|h| h % 24_000 < 40), "{hits:?}");
+    near("aperta", rms_db(&y[48_200..50_000]) - rms_db(&x[48_200..50_000]), 0.0, 0.05);
+    near("chiusa", rms_db(&y[60_000..70_000]) - rms_db(&x[60_000..70_000]), -40.0, 0.2);
+    // Fa posto: il contrario, ascoltando un'altra traccia.
+    let bass = sine(80.0, 0.3, 96_000);
+    let y = run2(&mut fx("porta", &[("modo", 2.0), ("apre", -20.0), ("chiude", -30.0), ("resta", 0.0), ("lascia", -12.0), ("apre_in", 5.0), ("chiude_in", 80.0)]), &bass, &bass, Some(&x)).0;
+    near("si fa da parte", rms_db(&y[48_600..50_400]) - rms_db(&bass), -12.0, 0.3);
+    near("torna", rms_db(&y[66_000..71_400]) - rms_db(&bass), 0.0, 0.1);
+    // Piano piano: due a uno, dieci dB sotto la soglia ne perde altri dieci.
+    let y = run(&mut fx("porta", &[("modo", 1.0), ("apre", -20.0), ("chiude", -20.0), ("resta", 0.0), ("lascia", -60.0)]), &sine(2000.0, 0.0316, 96_000));
+    near("piano piano", tone_db(&y[48_000..], 2000.0), -40.0, 0.6);
+    // Le soglie imparate separano i colpi dal fondo.
+    let got = gate_learn(&x, &x, RATE).unwrap();
+    assert!(got[0].1 < -7.0 && got[0].1 > -38.0 && got[1].1 > -39.0, "{got:?}");
+    assert!(gate_learn(&bass, &bass, RATE).is_none_or(|g| g[0].1 < -10.0));
+}
+
+#[test]
+fn volume_pari() {
+    // Dieci dB in più ingannano: con «a volume pari» il Prima si sente forte quanto il Dopo.
+    let x = noise(0.1, 480_000, 21);
+    let mut f = fx("compressore", &[("soglia", 0.0), ("recupera", 10.0)]);
+    f.even = true;
+    let after = run(&mut f, &x);
+    f.hear = Hear::Before;
+    let before = run(&mut f, &x);
+    near("pari", rms_db(&before[96_000..]), rms_db(&after[96_000..]), 0.5);
+}
+
+#[test]
+fn robusti_e_senza_memoria_nuova() {
+    let mut s = 0x1234_5678u32;
+    let mut dice = || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s as f32 / u32::MAX as f32
+    };
+    for info in EFFECTS {
+        for rate in [44_100.0, 48_000.0, 192_000.0] {
+            let mut f = Fx::new(info, rate);
+            for round in 0..40 {
+                let all: Vec<_> = (0..info.len()).map(|i| (i, info.param(i).min + (info.param(i).max - info.param(i).min) * if round % 4 == 0 { dice().round() } else { dice() })).map(|(i, v)| (i, if info.param(i).pick.is_empty() { v } else { v.round() })).collect();
+                f.load(&all);
+                f.mix = dice();
+                let amp = [0.0, 1e-6, 0.5, 8.0][round % 4];
+                let (mut l, mut r) = (noise(amp, 1500, round as u32 + 1), noise(amp, 1500, round as u32 + 99));
+                let before = ALLOCS.with(|c| c.get());
+                f.process(&mut l, &mut r, None, Time::default());
+                assert_eq!(ALLOCS.with(|c| c.get()), before, "{}: alloca mentre suona", info.id);
+                let top = l.iter().chain(&r).fold(0f32, |m, x| if x.is_finite() { m.max(x.abs()) } else { f32::INFINITY });
+                assert!(top < 1e6, "{} a {rate}, giro {round}: {top}", info.id);
+            }
+        }
+        // Dopo il suono, il silenzio torna silenzio.
+        let mut f = Fx::new(info, RATE);
+        run(&mut f, &noise(1.0, 9600, 3));
+        assert!(rms_db(&run(&mut f, &vec![0.0; 96_000])[48_000..]) < -100.0, "{}", info.id);
+    }
+}
+
+/// `cargo test --release --test fx -- --ignored --nocapture`: quanto tempo prende ogni effetto.
+#[test]
+#[ignore]
+fn quanto_costa() {
+    let x = noise(0.5, 480_000, 7);
+    for mut f in lively() {
+        let t = std::time::Instant::now();
+        run(&mut f, &x);
+        println!("{:14} {:.2}% di un processore, ritardo {:.2} ms", f.info.id, t.elapsed().as_secs_f32() * 10.0, f.delay() as f32 / RATE * 1000.0);
+    }
+}

@@ -79,6 +79,50 @@ impl Coefs {
         Coefs { b: [b[0] / d[0], b[1] / d[0], b[2] / d[0]], a: [d[1] / d[0], d[2] / d[0]] }
     }
 
+    /// Come `new`, ma la curva resta quella analogica fino in cima, dove `new` la schiaccia: i poli sono
+    /// quelli analogici e l'ampiezza è giusta in tre punti, la continua, il centro e metà frequenza di
+    /// campionamento (M. Vicanek, «Matched Second Order Digital Filters», 2016).
+    pub fn matched(kind: Filter, rate: f32, freq: f32, q: f32, gain_db: f32) -> Coefs {
+        use Filter::*;
+        const PI: f64 = core::f64::consts::PI;
+        let w = 2.0 * PI * (freq.clamp(1.0, rate * 0.49) / rate) as f64;
+        let (q, a) = (q.max(0.05) as f64, exp64(gain_db as f64 * core::f64::consts::LN_10 / 40.0));
+        let r = sqrt64(a) / q;
+        // (n2·s² + n1·s + n0) / (s² + p1·s + p0), con s in unità del centro.
+        let ([n2, n1, n0], [p1, p0]) = match kind {
+            AllPass => return Coefs::new(kind, rate, freq, q as f32, gain_db),
+            LowPass => ([0.0, 0.0, 1.0], [1.0 / q, 1.0]),
+            HighPass => ([1.0, 0.0, 0.0], [1.0 / q, 1.0]),
+            BandPass => ([0.0, 1.0 / q, 0.0], [1.0 / q, 1.0]),
+            Notch => ([1.0, 0.0, 1.0], [1.0 / q, 1.0]),
+            Peak => ([1.0, a / q, 1.0], [1.0 / (a * q), 1.0]),
+            LowShelf => ([1.0, r, a], [r / a, 1.0 / a]),
+            HighShelf => ([a * a, a * r, a], [r, a]),
+        };
+        let sq = |x: f64| x * x;
+        let power = |x: f64| (sq(n0 - n2 * x * x) + sq(n1 * x)) / (sq(p0 - x * x) + sq(p1 * x));
+        let z = p1 * w / 2.0;
+        let d = p0 * w * w - z * z;
+        let y = sqrt64(d.abs());
+        let a1 = if d >= 0.0 { -2.0 * exp64(-z) * cos64(y.min(PI)) } else { -exp64(y - z) - exp64(-y - z) };
+        let a2 = exp64(-2.0 * z);
+        let f1 = (1.0 - cos64(w)) / 2.0;
+        let (f0, f2) = (1.0 - f1, 4.0 * f1 * (1.0 - f1));
+        let (a00, a11) = (sq(1.0 + a1 + a2), sq(1.0 - a1 + a2));
+        let mid = power(1.0) * (a00 * f0 + a11 * f1 - 4.0 * a2 * f2);
+        if kind == HighPass {
+            // Due zeri alla continua: 12 dB per ottava fino in fondo.
+            let b = sqrt64(mid) / (4.0 * f1);
+            return Coefs { b: [b, -2.0 * b, b], a: [a1, a2] };
+        }
+        let (b00, b11) = (a00 * power(0.0), a11 * power(PI / w));
+        let b22 = (mid - b00 * f0 - b11 * f1) / f2;
+        let (s, t) = (sqrt64(b00), sqrt64(b11));
+        let v = (s + t) / 2.0;
+        let b0 = (v + sqrt64((v * v + b22).max(0.0))) / 2.0;
+        Coefs { b: [b0, (s - t) / 2.0, -b22 / (4.0 * b0)], a: [a1, a2] }
+    }
+
     /// Risposta in ampiezza (dB) alla frequenza `f`.
     pub fn response(&self, rate: f32, f: f32) -> f32 {
         let w = TAU * f / rate;
@@ -1260,26 +1304,29 @@ fn lufs(z: f64) -> f32 {
     if z <= 0.0 { -200.0 } else { -0.691 + 10.0 * log10(z as f32) }
 }
 
+/// I due filtri della BS.1770, per qualsiasi frequenza: mensola acuta e passa-alto.
+pub(super) fn kweight(fs: f32) -> [Biquad; 2] {
+    let (f0, g, q) = (1_681.974_5f32, 3.999_843_9f32, 0.707_175_25f32);
+    let k = tan(PI * f0 / fs) as f64;
+    let vh = db(g) as f64;
+    let vb = pow(vh as f32, 0.499_666_77) as f64;
+    let a0 = 1.0 + k / q as f64 + k * k;
+    let pre = Coefs {
+        b: [(vh + vb * k / q as f64 + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q as f64 + k * k) / a0],
+        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q as f64 + k * k) / a0],
+    };
+    let (f0, q) = (38.135_47f32, 0.500_327f64);
+    let k = tan(PI * f0 / fs) as f64;
+    let d = 1.0 + k / q + k * k;
+    let rlb = Coefs { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / d, (1.0 - k / q + k * k) / d] };
+    [Biquad::new(pre), Biquad::new(rlb)]
+}
+
 impl Loudness {
     pub fn new(rate: u32, channels: usize) -> Self {
-        let fs = rate as f32;
-        // Pre-filtro (shelf acuto) e RLB (passa-alto), formule per qualsiasi frequenza.
-        let (f0, g, q) = (1_681.974_5f32, 3.999_843_9f32, 0.707_175_25f32);
-        let k = tan(PI * f0 / fs) as f64;
-        let vh = db(g) as f64;
-        let vb = pow(vh as f32, 0.499_666_77) as f64;
-        let a0 = 1.0 + k / q as f64 + k * k;
-        let pre = Coefs {
-            b: [(vh + vb * k / q as f64 + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q as f64 + k * k) / a0],
-            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q as f64 + k * k) / a0],
-        };
-        let (f0, q) = (38.135_47f32, 0.500_327f64);
-        let k = tan(PI * f0 / fs) as f64;
-        let d = 1.0 + k / q + k * k;
-        let rlb = Coefs { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / d, (1.0 - k / q + k * k) / d] };
         Loudness {
             ch: channels.clamp(1, 2),
-            k: [Biquad::new(pre), Biquad::new(rlb)],
+            k: kweight(rate as f32),
             sub: (rate as usize / 10).max(1),
             cnt: 0,
             acc: 0.0,
