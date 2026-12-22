@@ -9,7 +9,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 immagini() {
-  (cd ../apps/disks && cargo run -q --release --example specchio -- ../../x86/build) 2>/dev/null || { echo "FALLITO immagini"; exit 1; }
+  (cd ../apps/disks && cargo run -q --release --example specchio -- ../../x86/build "$@") 2>/dev/null || { echo "FALLITO immagini"; exit 1; }
 }
 immagini
 fail=0
@@ -161,4 +161,21 @@ kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost12.log "Kintsugi: pool di sistema su ahci0p1 (60 MB) montato, avvio n. 3"
 absent build/sost12.log "blocchi persi"
 absent build/sost12.log "[PANIC]"
+echo "--- avvio 13: un disco che non scrive più ma si legge ancora, senza copie altrove ---"
+immagini 1
+printf '[inject-error]\nevent = "none"\niotype = "write"\nerrno = "5"\n[inject-error]\nevent = "none"\niotype = "flush"\nerrno = "5"\n' > build/guasto.conf
+boot build/sost13.log "${tre[@]/build\/spec-b.img/blkdebug:build/guasto.conf:build/spec-b.img}"
+passi click=285,373 shot=20 click=588,197 click=738,441 sleep=1 shot=21 sleep=5 shot=22
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost13.log "[ok] Kintsugi: disco 2 del pool sostituito con ahci1"
+check build/sost13.log " 0 persi"
+check build/sost13.log "recuperati dal disco vecchio"
+absent build/sost13.log "[PANIC]"
+echo "--- avvio 14: senza il disco vecchio non manca niente ---"
+boot build/sost14.log "${tre[@]:0:2}" "${tre[@]:6}"
+passi click=285,325 click=905,197 sleep=5 shot=23
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost14.log "(150 MB) montato, avvio n. 2"
+check build/sost14.log " 0 riparati, 0 persi"
+absent build/sost14.log "manca il disco"
 exit $fail

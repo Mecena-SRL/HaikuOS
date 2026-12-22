@@ -157,6 +157,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Sostituzione di un disco che manca: ricostruzione, copie finite sullo stesso disco separate di nuovo, spazio in più del disco nuovo usato subito | Fatto | `replacing_a_missing_disk_restores_full_redundancy`, `x86/scripts/test-kfs-sostituisci.sh` |
 | Cambio di protezione di un volume esistente (copie o parità), file e snapshot già scritti compresi | Fatto | `protection_of_an_existing_volume_can_change`, `changing_protection_without_space_keeps_the_data` |
 | Cambio di protezione a passi (`start_protection`), ripresa dopo un riavvio, con ripensamento; il volume dichiara sempre e solo ciò che regge davvero | Fatto | `protection_changes_in_steps_and_never_lies`, `protection_can_change_its_mind`, `power_loss_while_protection_changes` |
+| Recupero da un disco che cede: dopo la sostituzione il vecchio si legge ancora, solo per i blocchi che non stanno altrove, anche dopo un riavvio | Fatto | `a_replaced_disk_still_gives_what_it_can`, `a_dead_replaced_disk_is_dropped` |
 | Disco che si rompe a sistema acceso: il pool continua a leggere e salvare senza di lui | Fatto | `a_disk_that_dies_while_running_does_not_stop_the_pool`, `a_disk_can_die_at_any_write` (il disco muore a ogni scrittura possibile) |
 | Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
@@ -282,6 +283,7 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: verifica e ricostruzione vanno avanti in sottofondo, dal ciclo della scrivania: circa 4 ms per volta mentre si lavora, 40 ms a sistema fermo. All'avvio si controllano solo gli alberi dei metadati, non più tutti i dati;
    - fatto: un vecchio disco del pool che ricompare si riconosce dal GUID e non si scambia più per un membro;
    - fatto: un disco che manca si toglie anche senza metterne uno nuovo (`kfs::remove_disk`): i dati si ricostruiscono sui dischi rimasti. Se qualche file era solo lì si rifiuta (stesso script, avvii 6 e 7);
+   - fatto: un disco sostituito resta riservato e si legge finché la ricostruzione non finisce, poi torna libero (`Pool::retired`; stesso script, avvii 13 e 14: volume senza copie, disco che non scrive più, nessun blocco perso);
    - fatto: la protezione di un volume cambia in sottofondo, riprende dopo un riavvio e finché dura se ne può scegliere un'altra (`kfs::protect`; stesso script, avvii 10-12);
    - fatto: un disco, sano o mancante, esce dal pool in sottofondo e l'uscita riprende dopo un riavvio; finché dura si può tenere (`kfs::keep_disk`). Stesso script, avvii 8 e 9;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
@@ -309,7 +311,8 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
 - **Verifica e ricostruzione:** la coda dei record da controllare sta in memoria (circa 100 byte per record). Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. La raccolta dei metadati all'inizio del giro non è a passi.
 - **Togliere un disco (sano o mancante):** va avanti in sottofondo; restano bloccanti la raccolta dei metadati all'inizio e il controllo finale, proporzionali ai metadati. Uno per volta. Con meno dischi delle copie, le copie in più finiscono sullo stesso disco: tornano separate aggiungendone uno.
-- **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità i dati del disco rotto restano persi.
+- **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità si salva solo ciò che il disco rotto fa ancora leggere.
+- **Recupero da un disco che cede:** il disco vecchio va lasciato collegato fino alla fine della ricostruzione. Dopo 8 letture fallite di fila si considera morto. I blocchi nelle zone illeggibili, senza altre copie, restano persi.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
 - **Prestazioni su hardware reale:** non misurate.
