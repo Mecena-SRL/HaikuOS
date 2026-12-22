@@ -21,6 +21,8 @@ struct Sim {
     /// Lavoro dopo il quale il thread finisce.
     limit: HashMap<Id, u64>,
     stuck: Option<usize>,
+    /// CPU che, come il core 0 del kernel, ferma da sé il thread a ogni ms.
+    slices: Option<usize>,
 }
 
 impl Hw for Sim {
@@ -50,7 +52,7 @@ impl Sim {
             *w += 1;
             let end = if self.limit.get(&id).is_some_and(|l| *w >= *l) {
                 End::Done(7)
-            } else if stop && self.stuck != Some(c) {
+            } else if (stop && self.stuck != Some(c)) || self.slices == Some(c) {
                 End::Paused
             } else {
                 continue;
@@ -294,4 +296,17 @@ fn esiti_chiusura_e_pausa() {
     assert_eq!(pc.org.collect(1).unwrap()[..3], [Some(7), Some(99), None]);
     assert_eq!(pc.fed.summary().tasks, 0);
     assert_eq!(pc.org.collect(1), None);
+}
+
+#[test]
+fn un_core_solo_a_turni_brevi() {
+    // Il core 0 lascia il thread a ogni tick: il turno conta da quando ha avuto il core.
+    let mut pc = Pc::new(&machine(1, 1, 1));
+    pc.hw.slices = Some(0);
+    pc.launch(1, 3);
+    pc.launch(2, 1);
+    pc.run(2000);
+    let w: Vec<u64> = (0..3).map(|t| pc.work(1, t)).chain([pc.work(2, 0)]).collect();
+    assert!(w.iter().all(|x| *x > 250), "{w:?}");
+    assert_eq!(pc.org.stats.moves, 0);
 }

@@ -216,8 +216,8 @@ pub trait Flow {
     /// Un battito: `Organizer::step`.
     fn beat(&mut self);
     fn count(&self, t: usize) -> u64;
-    /// CPU su cui il thread gira davvero, e pacchetto dove la federazione lo vuole.
-    fn on(&self, t: usize) -> (Option<u16>, Option<u8>);
+    /// CPU su cui il thread gira davvero, e (pacchetto, CPU) dove la federazione lo vuole.
+    fn on(&self, t: usize) -> (Option<u16>, Option<(u8, u16)>);
     fn alive(&self) -> u8;
     fn kill(&mut self, pkg: u8);
     fn stats(&self) -> crate::run::Stats;
@@ -267,11 +267,12 @@ pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
     if all >= 2 {
         // Il processore con più thread smette di rispondere.
         let mut n = [0u8; crate::fed::MAX_PKG];
-        for p in (0..threads).filter_map(|t| k.on(t).1) {
+        for p in (0..threads).filter_map(|t| k.on(t).1.map(|x| x.0)) {
             n[p as usize % n.len()] += 1;
         }
         let v = (0..n.len()).max_by_key(|&p| n[p]).unwrap_or(0) as u8;
-        let cores = (0..threads).map(|t| k.on(t)).filter(|x| x.1 == Some(v)).filter_map(|x| x.0).fold(0u128, |a, c| a | 1 << (c & 127));
+        // Chi è a metà di uno spostamento gira ancora altrove: quel core non è del processore `v`.
+        let cores = (0..threads).map(|t| k.on(t)).filter(|x| x.0.is_some_and(|c| x.1 == Some((v, c)))).filter_map(|x| x.0).fold(0u128, |a, c| a | 1 << (c & 127));
         let t0 = k.now_ms();
         k.kill(v);
         m.victim = Some(v);
@@ -279,7 +280,7 @@ pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
         m.ms = (k.now_ms() - t0) as u32;
         let from = counts(k);
         ok &= until(k, &mut |k| ahead(k, &from));
-        m.back = until(k, &mut |k| k.alive() == all && (0..threads).any(|t| k.on(t).1 == Some(v) && k.on(t).0.is_some()));
+        m.back = until(k, &mut |k| k.alive() == all && (0..threads).any(|t| k.on(t).1.is_some_and(|x| x.0 == v) && k.on(t).0.is_some()));
         ok &= m.back;
     }
     let from = counts(k);

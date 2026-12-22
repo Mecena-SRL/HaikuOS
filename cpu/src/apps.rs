@@ -118,9 +118,9 @@ impl AppCores {
         *self.apps.get(app as usize)?.cpu.get(t)?
     }
 
-    /// Pacchetto del thread `t` secondo la federazione.
-    pub fn package_of(&self, fed: &Federation, app: u8, t: usize) -> Option<u8> {
-        self.core_of(app, t).and_then(|_| fed.where_is(Self::id(app, t))).map(|(p, _)| p)
+    /// (pacchetto, CPU) del thread `t` secondo la federazione.
+    pub fn place_of(&self, fed: &Federation, app: u8, t: usize) -> Option<(u8, u16)> {
+        self.core_of(app, t).and_then(|_| fed.where_is(Self::id(app, t)))
     }
 
     /// Rilegge dalla federazione dove stanno i thread, dopo bilanciamenti e guasti. Chi è rimasto

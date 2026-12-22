@@ -325,8 +325,8 @@ impl haiku_cpu::boot::Flow for FlowApp {
     fn count(&self, t: usize) -> u64 {
         crate::user::count_of(self.0, t)
     }
-    fn on(&self, t: usize) -> (Option<u16>, Option<u8>) {
-        with(|s| (s.org.cpu(self.0, t), s.apps.package_of(&s.fed, self.0, t))).unwrap_or_default()
+    fn on(&self, t: usize) -> (Option<u16>, Option<(u8, u16)>) {
+        with(|s| (s.org.cpu(self.0, t), s.apps.place_of(&s.fed, self.0, t))).unwrap_or_default()
     }
     fn alive(&self) -> u8 {
         with(|s| s.fed.summary().alive).unwrap_or(0)

@@ -62,15 +62,20 @@ enum St {
 #[derive(Clone, Copy)]
 struct Th {
     st: St,
-    /// Da quando gira, o da quando aspetta un core.
+    /// Da quando ha il core (anche se nel frattempo si è fermato da sé e riprende lì, come i turni
+    /// brevi del core 0), o da quando ne aspetta uno.
     since: u64,
+    /// Ripreso l'ultima volta.
+    began: u64,
+    /// Fermo solo per un momento: il core è ancora suo.
+    keep: bool,
     /// Ultimo core usato.
     last: Option<u16>,
     /// Tempo totale sui core (ms): a parità di attesa passa chi ne ha avuto meno.
     ran: u64,
 }
 
-const OFF: Th = Th { st: St::Off, since: 0, last: None, ran: 0 };
+const OFF: Th = Th { st: St::Off, since: 0, began: 0, keep: false, last: None, ran: 0 };
 
 impl Th {
     fn live(&self) -> bool {
@@ -203,14 +208,18 @@ impl Organizer {
     fn gather<L: Link>(&mut self, fed: &mut Federation, links: &mut [L], apps: &mut AppCores, hw: &mut dyn Hw, now: u64) {
         for app in 0..APPS {
             for t in 0..THREADS {
-                let St::On { cpu, lost, .. } = self.th[app][t].st else { continue };
+                let St::On { cpu, asked, lost } = self.th[app][t].st else { continue };
                 let Some(e) = hw.ended(cpu as usize) else { continue };
                 if lost {
                     fed.core_on(links, cpu); // si è fatto vivo
                 }
-                self.th[app][t].ran += now.saturating_sub(self.th[app][t].since);
-                self.th[app][t].since = now;
-                self.th[app][t].st = match e {
+                let th = &mut self.th[app][t];
+                th.ran += now.saturating_sub(th.began);
+                th.keep = asked.is_none();
+                if !th.keep {
+                    th.since = now;
+                }
+                th.st = match e {
                     End::Paused => St::Ready,
                     End::Done(v) => {
                         apps.leave(fed, links, app as u8, t);
@@ -274,7 +283,7 @@ impl Organizer {
             let same = room[a] == 0;
             let Some((va, vt)) = self
                 .all()
-                .filter(|&(v, x, th)| (!same || v == app) && matches!(th.st, St::On { asked: None, .. }) && now.saturating_sub(th.since) >= QUANTUM && apps.core_of(v, x).is_some() && held(v) >= held(app))
+                .filter(|&(v, x, th)| (!same || v == app) && (matches!(th.st, St::On { asked: None, .. }) || (th.st == St::Ready && th.keep)) && now.saturating_sub(th.since) >= QUANTUM && apps.core_of(v, x).is_some() && held(v) >= held(app))
                 .max_by_key(|&(v, _, th)| (held(v), core::cmp::Reverse(th.since)))
                 .map(|(v, x, _)| (v, x))
             else {
@@ -282,6 +291,10 @@ impl Organizer {
             };
             seen[va as usize] |= 1 << vt; // in questo passo non riprende il posto che lascia
             apps.leave(fed, links, va, vt);
+            let v = &mut self.th[va as usize][vt];
+            if v.st == St::Ready {
+                (v.since, v.keep) = (now, false);
+            }
             room[va as usize] += 1;
             if apps.place(fed, links, app, t).is_some() {
                 room[a] -= 1;
@@ -314,7 +327,8 @@ impl Organizer {
                         let Some(c) = want else { continue };
                         if hw.start(app as u8, t, c as usize) {
                             self.stats.moves += th.last.is_some_and(|l| l != c) as u32;
-                            *th = Th { st: St::On { cpu: c, asked: None, lost: false }, since: now, last: Some(c), ran: th.ran };
+                            let since = if th.keep && th.last == want { th.since } else { now };
+                            *th = Th { st: St::On { cpu: c, asked: None, lost: false }, since, began: now, keep: false, last: want, ran: th.ran };
                         }
                     }
                     _ => {}
