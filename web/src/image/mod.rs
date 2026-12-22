@@ -3,23 +3,14 @@
 pub mod gif;
 pub mod jpeg;
 pub mod png;
-pub mod webp;
 
 use crate::svg::{Sprite, Svg};
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
-
-/// Errori di decodifica comuni (WebP, VP8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageError {
-    Signature,
-    Truncated,
-    Corrupt,
-    Unsupported,
-    TooLarge,
-}
+use prisma::video::Shot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
@@ -39,7 +30,7 @@ impl Image {
 pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
 /// Decodifica in base alla firma dei byte: PNG, JPEG (anche progressivo), GIF (primo fotogramma),
-/// WebP (lossless, lossy keyframe, alfa; animazioni rifiutate).
+/// WebP (quello di `prisma`; primo fotogramma).
 pub fn decode(data: &[u8]) -> Option<Image> {
     if data.starts_with(&png::SIGNATURE) {
         return png::decode(data).ok();
@@ -51,16 +42,17 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         return gif::decode(data).ok();
     }
     if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        return webp::decode(data).ok();
+        return prisma::image::webp::decode(data).ok().map(|i| Image { width: i.w, height: i.h, pixels: i.px });
     }
     None
 }
 
-/// Immagine di una pagina: pixel, o un disegno che vale a ogni misura.
+/// Immagine di una pagina: pixel, un disegno che vale a ogni misura, o il fotogramma di un video.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pic {
     Pixels(Rc<Image>),
     Vector(Rc<Svg>),
+    Film(Arc<Shot>),
 }
 
 impl Pic {
@@ -71,11 +63,10 @@ impl Pic {
 
     /// Larghezza, altezza e proporzioni, per quel che l'immagine dichiara.
     pub fn size(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
+        let px = |w: u32, h: u32| (Some(w as f32), Some(h as f32), (w > 0 && h > 0).then(|| w as f32 / h as f32));
         match self {
-            Pic::Pixels(i) => {
-                let (w, h) = (i.width as f32, i.height as f32);
-                (Some(w), Some(h), (w > 0.0 && h > 0.0).then(|| w / h))
-            }
+            Pic::Pixels(i) => px(i.width, i.height),
+            Pic::Film(f) => px(f.size().0, f.size().1),
             Pic::Vector(v) => (v.size.0, v.size.1, Some(match v.size {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => v.view.b[2] / v.view.b[3],
@@ -101,6 +92,12 @@ impl From<Image> for Pic {
     }
 }
 
+impl From<Arc<Shot>> for Pic {
+    fn from(f: Arc<Shot>) -> Pic {
+        Pic::Film(f)
+    }
+}
+
 /// Immagini di un documento, per URL risolto.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageCache {
@@ -116,7 +113,7 @@ impl ImageCache {
     pub fn get(&self, url: &str) -> Option<&Image> {
         match self.find(url)?.1 {
             Pic::Pixels(i) => Some(i),
-            Pic::Vector(_) => None,
+            _ => None,
         }
     }
 
