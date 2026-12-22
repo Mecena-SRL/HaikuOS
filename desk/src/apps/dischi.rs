@@ -463,7 +463,7 @@ impl Dischi {
     /// Barra laterale (isola): i dischi e il pool.
     fn side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
-        let l = self.barra.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.barra.isola(p, r, &th);
         let rows = Self::devices(m);
         let last = rows.len() - 1;
         let mut els = alloc::vec![El::Occhiello(say("Dispositivi", "Devices").into())];
@@ -1172,9 +1172,9 @@ impl App for Dischi {
             return self.nothing(p, r, &th, say("Questa macchina non ha dischi che Dischi possa gestire.", "This machine has no disks that Disks can manage."));
         }
         let m = self.m.take().unwrap();
-        let sb = if self.wide && self.lato { ui::LATO } else { 0 };
+        let sb = ui::larghi(p, r.w, [self.wide && self.lato, false])[0];
         if sb > 0 {
-            self.side(cx, p, r, &m);
+            self.side(cx, p, Rect { w: sb, ..r }, &m);
         }
         let area0 = Rect::new(r.x + sb, r.y, r.w - sb, r.h);
         let area = area0.inset_xy(if self.wide { 20 } else { 12 }, 12);

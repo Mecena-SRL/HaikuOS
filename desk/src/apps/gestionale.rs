@@ -10,13 +10,13 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU, K_SYS};
+use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU};
 
 pub struct Gestionale {
     pub c: Core,
     file: Option<Id>,
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -28,7 +28,7 @@ impl Gestionale {
             Some(Kind::Text(t)) => Base::parse(t),
             _ => Base::default(),
         };
-        let mut g = Gestionale { c: Core::new(base), file, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut g = Gestionale { c: Core::new(base), file, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         g.sync();
         g
     }
@@ -218,10 +218,7 @@ impl App for Gestionale {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);

@@ -16,7 +16,7 @@ pub struct Mail {
     pub p: Posta,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -29,7 +29,7 @@ impl Default for Mail {
 
 impl Mail {
     pub fn new() -> Mail {
-        let mut m = Mail { p: Posta::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Mail { p: Posta::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         m.p.key(K_SYS | SYS_CERCA);
         m.sync();
         m
@@ -71,10 +71,7 @@ impl App for Mail {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.p.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.p.key(k));
         let t = cx.time;
         self.p.now = stamp(t.year, t.month, t.day, t.hour, t.min);
         self.at = (r.x, r.y);
