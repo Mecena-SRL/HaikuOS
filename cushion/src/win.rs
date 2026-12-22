@@ -633,7 +633,15 @@ impl Session {
                     }
                     return Ok(v.len() as u64 / 2);
                 }
-                let title = if a[1] == 2 { utf16(&self.m(t)?.get(a[2], a[3].min(1024) * 2)?) } else { String::new() };
+                // I file che la persona ha scelto, uno per riga.
+                if a[1] == 12 {
+                    let v = wide(&self.screen.picked.iter().map(|p| to_win(p)).collect::<Vec<_>>().join("\n"));
+                    let n = v.len().min(a[3].min(1 << 20) as usize * 2);
+                    self.m(t)?.write(a[2], &v[..n])?;
+                    return Ok(v.len() as u64 / 2);
+                }
+                // Un titolo, le voci di un menu, o che file vuole.
+                let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
                 match a[1] {
@@ -650,6 +658,20 @@ impl Session {
                     }
                     4 => self.screen.front = id,
                     5 => x.cursor = a[2] as u16,
+                    8 => (x.menu, x.shown) = (screen::Item::all(&title), x.shown.wrapping_add(1)),
+                    10 => {
+                        let (at, v) = title.split_once('\n').unwrap_or_default();
+                        let (x, y) = at.split_once(' ').unwrap_or_default();
+                        self.screen.ask = Some((id, x.parse().unwrap_or(0), y.parse().unwrap_or(0), screen::Item::all(v)));
+                    }
+                    11 => {
+                        let mut p = screen::Pick::new(&title);
+                        let cwd = self.p(t)?.cwd;
+                        // Il nome può avere davanti la cartella.
+                        let (dir, name) = p.name.rsplit_once(['\\', '/']).unwrap_or((&p.dir, &p.name));
+                        (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
+                        self.screen.pick = Some((id, p));
+                    }
                     _ => {}
                 }
                 1
@@ -1333,6 +1355,7 @@ impl Session {
                     self.orphans.push(old);
                 }
                 or!(w.files.rename(id, d, &n), 0);
+                self.moved(w, id, d, &n);
                 1
             }
 

@@ -1237,13 +1237,16 @@ fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Col
 }
 
 /// Parole fisse delle dichiarazioni (titoli e tasti dei menu sono `&'static str`): ogni testo
-/// diverso si tiene una volta sola. Solo dal ciclo della scrivania.
-fn intern(t: &str) -> &'static str {
+/// diverso si tiene una volta sola, e non più di qualche migliaio. Solo dal ciclo della scrivania.
+pub(crate) fn intern(t: &str) -> &'static str {
     static mut SEEN: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
     // SAFETY: un solo thread (scrivania).
     let seen = unsafe { &mut *core::ptr::addr_of_mut!(SEEN) };
     if let Some(&s) = seen.iter().find(|&&s| s == t) {
         return s;
+    }
+    if seen.len() >= 4096 {
+        return "…";
     }
     let s: &'static str = alloc::boxed::Box::leak(t.into());
     seen.push(s);
