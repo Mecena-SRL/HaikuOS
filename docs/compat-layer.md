@@ -115,7 +115,9 @@ funzioni richiamate alla fine, né accesso con l'utente di un dominio.
 
 **Altri programmi.** `CreateProcess`, `system`, `_popen` e `_spawn…` (`hcrt/src/spawn.rs`) avviano un altro `.exe` nella stessa sandbox, con gli
 stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i soli tre canali, non le altre
-maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Un'app con le finestre finisce con l'ultimo dei
+maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
+possono avere un nome (`known`, `Named`), e due programmi vedono davvero le stesse pagine (`mem::Zone`); un evento dice quando una cartella
+cambia (`eyes`). Valgono fra i programmi di una stessa app: due app non si vedono. Un'app con le finestre finisce con l'ultimo dei
 suoi programmi. Un indirizzo del web (`ShellExecute`) si apre nel Browser dopo che la persona ha detto Apri, ogni volta, anche senza il permesso
 della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno (`_getch`, `_kbhit`): `hcrt/src/conio.rs`.
 
@@ -155,7 +157,8 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
-   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`).
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`),
+   fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`).
    Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
@@ -182,20 +185,21 @@ giorno a ogni ora, perché molti programmi li danno per fissi; un punto del prog
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Programmi veri**, compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle e PuTTY anche nel kernel in
+**Programmi veri**, i puzzle e PuTTY compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle e PuTTY anche nel kernel in
 QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
 | Programma | Che cosa si è provato |
 |---|---|
 | Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
+| 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
 (`PropertySheet` a passi) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows` e `schede_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows` e `fasce_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 

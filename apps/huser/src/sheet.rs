@@ -21,13 +21,11 @@ struct Page {
     /// `PROPSHEETPAGE`, una copia.
     p: usize,
     h: Hwnd,
-    title: Vec<u16>,
 }
 struct Sheet {
     v: Vec<Page>,
     cur: usize,
     tabs: Hwnd,
-    wide: bool,
     flags: u32,
     call: usize,
     saved: bool,
@@ -126,7 +124,7 @@ unsafe fn insert(h: Hwnd, p: usize) {
     let title = if title.is_empty() && !t.is_null() { dlg::about(t, h).0 } else { title };
     let mut z = title.clone();
     z.push(0);
-    s.v.push(Page { p, h: 0, title });
+    s.v.push(Page { p, h: 0 });
     let (tabs, n) = (s.tabs, s.v.len() - 1);
     send(tabs, 0x133E, n, [1usize, 0, z.as_ptr() as usize, 0, 0].as_ptr() as isize);
 }
@@ -217,12 +215,12 @@ unsafe fn open(p: usize, wide: bool) -> isize {
     let mut from = at::<usize>(p, 56);
     let v: Vec<Page> = (0..n).map(|i| {
         let q = if flags & 8 != 0 { let q = copied(from, wide); from += at::<u32>(from, 0) as usize; q } else { at(from, 8 * i) };
-        Page { p: q, h: 0, title: Vec::new() }
+        Page { p: q, h: 0 }
     }).collect();
     let title = words(inst, at(p, 32), wide);
     let title = if flags & 1 != 0 { let (a, b): (&[u8], &[u8]) = if dlg::italian() { (b"Propriet\xC3\xA0 - ", b"") } else { (b"", b" Properties") }; [&units(crate::wide(a).as_ptr())[..], &title, units(crate::wide(b).as_ptr())].concat() } else { title };
     let start = if flags & 0x40 != 0 { 0 } else { at::<u32>(p, 48) as usize }.min(n - 1);
-    let s = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Sheet { v, cur: start, tabs: 0, wide, flags, call: at(p, 64), saved: false })) as isize;
+    let s = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Sheet { v, cur: start, tabs: 0, flags, call: at(p, 64), saved: false })) as isize;
     let (t, owner) = (dlg::empty(&title), at::<usize>(p, 8));
     let f = proc as *const () as usize;
     if flags & 0x400 == 0 { return dlg::run(inst, t.as_ptr() as _, owner, f, s, wide); }
