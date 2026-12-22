@@ -280,7 +280,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         4 => {
             // Un carattere senza tasto suo arriva come `VK_PACKET`.
             let vk = if a & 255 == 0 && b != 0 { 0xE7 } else { (a & 255) as usize };
-            let (focus, alt) = st(|s| {
+            let (focus, alt, was) = st(|s| {
                 for (k, bit) in [(0x10, 1), (0x11, 2), (0x12, 4)] {
                     if k != vk {
                         s.keys[k] = if d & bit != 0 { 0x80 } else { 0 };
@@ -291,14 +291,16 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 if c != 0 {
                     mine(s).char = b as u32;
                 }
-                (s.focus, d & 4 != 0 && d & 2 == 0)
+                (s.focus, d & 4 != 0 && d & 2 == 0, was != 0)
             });
             let h = if focus != 0 { focus } else { t };
             let sys = alt || vk == 0x79 || focus == 0;
             let m = match (c != 0, sys) { (true, false) => 0x100, (false, false) => 0x101, (true, true) => 0x104, _ => 0x105 };
-            let l = 1 | (scan(vk) as isize) << 16 | (alt as isize) << 29 | if c == 0 { 3 << 30 } else { 0 };
+            let l = 1 | (scan(vk) as isize) << 16 | (alt as isize) << 29 | if c == 0 { 3 << 30 } else { (was as isize) << 30 };
             Some(Msg { hwnd: h, msg: m, w: vk, l, ..Msg::default() })
         }
+        // Detto prima che la finestra prendesse tutto lo schermo.
+        5 | 9 if st(|s| s.wnds.get(t).is_some_and(|w| w.full)) => None,
         5 => {
             SetWindowPos(t, 0, 0, 0, a, b, 0x16);
             None

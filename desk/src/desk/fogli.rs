@@ -395,7 +395,7 @@ impl Desk {
             spazio -= 40;
         }
         let (riga, sale) = if tabs.len() == 1 { (riga, sale) } else { (None, None) };
-        let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
+        let (sub, sw) = if tabs.len() == 1 && title != name && !self.wins[i].app.solo_titolo() && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
         let fixed = base + sw;
         let mut hits = Vec::new();
         // Le schede che un programma avrebbe nel suo titolo: le stesse capsule. Tutte finché hanno un posto decente, sempre

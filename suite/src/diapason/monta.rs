@@ -1,7 +1,7 @@
 //! Montare il brano: tagliare, spostare, accorciare, copiare i pezzi. Chi arriva copre: due pezzi
 //! della stessa traccia non stanno mai uno sull'altro, e ciò che resta sotto si accorcia.
 //! Accorciare non butta via niente: il contenuto resta, cambia da dove comincia (`Region::skip`).
-use super::{gen, Body, Region, Song, MAX_BARS};
+use super::{gen, Body, Region, Song, BATTUTA, G, MAX_BARS};
 use alloc::vec::Vec;
 
 /// Un pezzo: traccia e posto nella traccia.
@@ -22,8 +22,8 @@ impl Song {
     fn giro(&self, r: &Region) -> Option<u32> {
         match &r.body {
             Body::Drums(_) | Body::Session(_) => Some(self.bar()),
-            Body::Loop(id) => Some(gen::loop_at(*id).bars * 96),
-            Body::Steps(s) => Some((s.grid as u32 * s.len as u32).max(1)),
+            Body::Loop(id) => Some(gen::loop_at(*id).bars * BATTUTA),
+            Body::Steps(s) => Some((s.grid as u32 * s.len as u32 * G).max(1)),
             Body::Midi(_) | Body::Audio(_) => None,
         }
     }
@@ -156,16 +156,17 @@ mod tests {
     use super::super::{Groove, Kind, Note, Player};
     use alloc::vec;
     use super::*;
+    use crate::diapason::TPQ;
 
     fn brano() -> Song {
         let mut s = Song::default();
         s.add_track(Kind::Inst, None);
         s.add_track(Kind::Inst, None);
         s.add_track(Kind::Drummer, None);
-        let n = (0..16).map(|i| Note::new(i * 24, 24, 60 + i, 90)).collect();
-        s.tracks[0].regions.push(Region::new(0, 384, "a", Body::Midi(n)));
-        s.tracks[1].regions.push(Region::new(96, 192, "b", Body::Session(Player::new(0))));
-        s.tracks[2].regions.push(Region::new(0, 384, "c", Body::Drums(Groove::default())));
+        let n = (0..16).map(|i| Note::new(i * TPQ as i64, TPQ as i64, 60 + i, 90)).collect();
+        s.tracks[0].regions.push(Region::new(0, 4 * BATTUTA, "a", Body::Midi(n)));
+        s.tracks[1].regions.push(Region::new(BATTUTA, 2 * BATTUTA, "b", Body::Session(Player::new(0))));
+        s.tracks[2].regions.push(Region::new(0, 4 * BATTUTA, "c", Body::Drums(Groove::default())));
         s
     }
     /// Tutto ciò che suona, col tempo del brano.
@@ -178,14 +179,14 @@ mod tests {
         for t in 0..3 {
             let mut s = brano();
             let prima = suona(&s, t);
-            for at in [120, 204, 240] {
+            for at in [5 * TPQ, 204 * G, 10 * TPQ] {
                 let i = s.tracks[t].regions.iter().position(|r| r.at < at && at < r.end()).unwrap();
                 assert_eq!(s.taglia((t, i), at), Some((t, i + 1)));
             }
             assert_eq!(suona(&s, t), prima, "traccia {t}");
             assert_eq!(Song::from_text(&s.to_text()).unwrap(), s, "anche salvato e riaperto");
         }
-        assert_eq!(brano().taglia((0, 0), 384), None);
+        assert_eq!(brano().taglia((0, 0), 4 * BATTUTA), None);
     }
 
     #[test]
@@ -194,8 +195,8 @@ mod tests {
             let mut s = brano();
             let (a, b) = (s.tracks[t].regions[0].at, s.tracks[t].regions[0].end());
             let prima = suona(&s, t);
-            s.rifila((t, 0), true, a + 108);
-            s.rifila((t, 0), false, b - 60);
+            s.rifila((t, 0), true, a + 108 * G);
+            s.rifila((t, 0), false, b - 60 * G);
             assert!(suona(&s, t).len() < prima.len());
             s.rifila((t, 0), true, a);
             s.rifila((t, 0), false, b);
@@ -207,17 +208,17 @@ mod tests {
     fn chi_arriva_copre() {
         let mut s = brano();
         let v = s.doppia(&[(0, 0)]);
-        assert_eq!((v.clone(), s.tracks[0].regions[1].at), (vec![(0, 1)], 384));
+        assert_eq!((v.clone(), s.tracks[0].regions[1].at), (vec![(0, 1)], 4 * BATTUTA));
         // Il secondo torna indietro di due battute: il primo si accorcia, niente si sovrappone.
-        let v = s.sposta(&v, -192, 0, false);
-        assert_eq!((s.tracks[0].regions[0].len, s.tracks[0].regions[1].at), (192, 192));
+        let v = s.sposta(&v, -2 * BATTUTA as i64, 0, false);
+        assert_eq!((s.tracks[0].regions[0].len, s.tracks[0].regions[1].at), (2 * BATTUTA, 2 * BATTUTA));
         // Messo in mezzo a un altro pezzo, quello si divide.
-        s.sposta(&[(1, 0)], 120, 0, true);
+        s.sposta(&[(1, 0)], 5 * TPQ as i64, 0, true);
         s.sposta(&v, 0, 1, false);
         assert_eq!((s.tracks[0].regions.len(), s.tracks[1].regions.len()), (1, 2));
         assert!(s.tracks[1].regions.windows(2).all(|w| w[0].end() <= w[1].at));
         // Sulla batteria uno strumento non ci va, prima dell'inizio nemmeno.
-        let v = s.sposta(&[(0, 0)], -500, 2, false);
+        let v = s.sposta(&[(0, 0)], -500 * G as i64, 2, false);
         assert_eq!((v, s.tracks[0].regions[0].at), (vec![(0, 0)], 0));
         s.togli(&[(1, 0), (1, 1), (9, 9)]);
         assert!(s.tracks[1].regions.is_empty());

@@ -356,7 +356,7 @@ fn chordify(v: &[f32], c: &Ctx, notes: Vec<Note>) -> Vec<Note> {
 fn humanize(v: &[f32], _: &Ctx, mut notes: Vec<Note>) -> Vec<Note> {
     for (i, n) in notes.iter_mut().enumerate() {
         let h = super::gen::hash(i as u32 * 31 + n.at + n.key as u32);
-        let dt = (h % 7) as i32 - 3;
+        let dt = (h % 71) as i32 - 35;
         let dv = ((h >> 8) % 21) as i32 - 10;
         n.at = (n.at as i32 + dt * v[0] as i32 / 100).max(0) as u32;
         n.vel = (n.vel as i32 + dv * v[1] as i32 / 50).clamp(1, 127) as u8;
@@ -607,16 +607,16 @@ mod tests {
 
     #[test]
     fn midi_plugins() {
-        let c = Ctx { bar: 96, key: 0, minor: false };
-        let chord = vec![Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100), Note::new(0, 96, 67, 100)];
+        let c = Ctx { bar: 4 * TPQ, key: 0, minor: false };
+        let chord = vec![Note::new(0, 3840, 60, 100), Note::new(0, 3840, 64, 100), Note::new(0, 3840, 67, 100)];
         let up = arp(&[0.0, 2.0, 1.0, 80.0], &c, chord.clone());
         assert_eq!(up.len(), 16);
         assert_eq!(up.iter().take(4).map(|n| n.key).collect::<Vec<_>>(), [60, 64, 67, 60]);
         let two = arp(&[2.0, 1.0, 2.0, 50.0], &c, chord.clone());
         assert_eq!(two.iter().map(|n| n.key).max(), Some(79));
-        let q = scale(&[0.0], &c, vec![Note::new(0, 6, 61, 90), Note::new(6, 6, 66, 90)]);
+        let q = scale(&[0.0], &c, vec![Note::new(0, 240, 61, 90), Note::new(240, 240, 66, 90)]);
         assert_eq!(q.iter().map(|n| n.key).collect::<Vec<_>>(), [60, 65]);
-        let ch = chordify(&[2.0, 0.0], &c, vec![Note::new(0, 24, 62, 90)]);
+        let ch = chordify(&[2.0, 0.0], &c, vec![Note::new(0, 960, 62, 90)]);
         assert_eq!(ch.iter().map(|n| n.key).collect::<Vec<_>>(), [62, 65, 69], "Re minore in Do");
         let h = humanize(&[100.0, 100.0], &c, chord.clone());
         assert!(h.iter().zip(&chord).any(|(a, b)| a.at != b.at || a.vel != b.vel));

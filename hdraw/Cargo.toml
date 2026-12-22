@@ -9,6 +9,8 @@ description = "Motore 2D di HaikuOS: un elenco di disegni, dipinto da tutti i pr
 [workspace]
 
 [dependencies]
+# La lingua dei programmi e il contratto delle schede video.
+haiku-gpu = { path = "../hgpu" }
 # `Team`: i processori fra cui dividere il lavoro.
 hvideo = { path = "../hvideo" }
 

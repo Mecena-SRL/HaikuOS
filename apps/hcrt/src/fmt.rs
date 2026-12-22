@@ -205,6 +205,12 @@ c! {
     fn vsnprintf(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(2, b, n, &text(t, va)) }
     fn _vsnprintf(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(1, b, n, &text(t, va)) }
     fn _vsnwprintf(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { put(1, b, n, &utf16(&text_w(t, va))) }
+    fn _vsnwprintf_s(b: *mut u16, n: usize, max: usize, t: *const u16, va: Va) -> i32 {
+        let v = utf16(&text_w(t, va));
+        let k = v.len().min(max).min(n.saturating_sub(1));
+        put(0, b, n, &v[..k]);
+        if k < v.len() { -1 } else { k as i32 }
+    }
     fn vswprintf(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { put(0, b, n, &utf16(&text_w(t, va))) }
     fn vsprintf_s(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(0, b, n, &text(t, va)) }
     fn _vscprintf(t: *const u8, va: Va) -> i32 { text(t, va).len() as i32 }
@@ -220,6 +226,7 @@ variadic! {
     snprintf 3 vsnprintf;
     _snprintf 3 _vsnprintf;
     _snwprintf 3 _vsnwprintf;
+    _snwprintf_s 4 _vsnwprintf_s;
     swprintf 3 vswprintf;
     swprintf_s 3 vswprintf;
     sprintf_s 3 vsprintf_s;
