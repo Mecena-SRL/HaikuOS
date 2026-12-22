@@ -595,10 +595,9 @@ impl TextField {
         }
         let (prima, scelta) = ((self.text.clone(), self.cur), self.scelta().is_some());
         let r = self.tasto(k, m);
-        let s = &mut *self.storia.borrow_mut();
-        // Una password non lascia copie in giro.
-        if self.text == prima.0 || s.ferma || self.vista.borrow().segreto {
-            s.fila = 0;
+        let (f, ferma) = { let s = self.storia.borrow(); (s.fila, s.ferma) };
+        if self.text == prima.0 || ferma {
+            self.storia.borrow_mut().fila = 0;
             return r;
         }
         let fila = match k {
@@ -606,15 +605,26 @@ impl TextField {
             Key::Backspace | Key::Delete if !m.cmd() && !m.alt => 2,
             _ => 0,
         };
-        if fila == 0 || fila != s.fila || scelta {
-            if s.prima.len() >= 100 {
-                s.prima.remove(0);
-            }
-            s.prima.push(prima);
+        if fila == 0 || fila != f || scelta {
+            self.segna(prima);
         }
+        let s = &mut *self.storia.borrow_mut();
         s.dopo.clear();
         s.fila = fila;
         r
+    }
+    /// Un passo di Annulla: il campo com'era prima. Una password non lascia copie in giro.
+    pub fn segna(&self, prima: (String, usize)) {
+        if self.text == prima.0 || self.fisso || self.vista.borrow().segreto {
+            return;
+        }
+        let s = &mut *self.storia.borrow_mut();
+        if s.prima.len() >= 100 {
+            s.prima.remove(0);
+        }
+        s.prima.push(prima);
+        s.dopo.clear();
+        s.fila = 0;
     }
     fn tasto(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();

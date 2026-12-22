@@ -723,7 +723,15 @@ impl Session {
             self.orphans.push(o);
         }
         w.files.rename(id, d, &n)?;
+        self.moved(w, id, d, &n);
         Ok(0)
+    }
+
+    /// Spostato in un altro mondo un file cambia numero: quello di prima resta solo per chi l'ha aperto.
+    pub(crate) fn moved(&mut self, w: &World, id: u64, d: u64, n: &str) {
+        if w.files.child(d, n) != Some(id) {
+            self.orphans.push(id);
+        }
     }
 
     fn unlink(&mut self, w: &mut World, t: usize, dir: u64, path: u64, rmdir: bool) -> Out {

@@ -10,6 +10,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use haiku_cushion::files::{Files, Source, Stat, Tree, What};
 use haiku_cushion::mem::Page;
@@ -80,6 +81,9 @@ pub struct Root {
     pub tree: Tree,
     /// Cartella finta, nome lì dentro, cartella o file vero.
     mounts: Vec<(u64, String, Id)>,
+    /// I nomi che può creare per davvero: cartella finta, nome, cartella vera. Quelli dei file che vede, e quelli
+    /// scelti dalla persona per salvare.
+    posti: Vec<(u64, String, Id)>,
     /// File cambiati e non ancora riportati nella scrivania, o cancellati ma ancora aperti.
     open: BTreeMap<Id, Vec<u8>>,
     /// Ora precisa e permesso di esecuzione, che la scrivania non tiene.
@@ -107,7 +111,7 @@ impl Root {
         ] {
             let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
         }
-        Root { tree, mounts: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
+        Root { tree, mounts: Vec::new(), posti: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
     }
 
     /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi.
@@ -176,6 +180,20 @@ impl Root {
             self.mounts.retain(|m| !fs.is_within(m.2, id));
             self.mounts.push((d, name.into(), id));
         }
+        if !fs.node(id).is_dir() {
+            self.posto(fs, fs.node(id).parent, name);
+        }
+    }
+
+    /// Il programma può creare `name` nella cartella vera `dir`, e nient'altro lì.
+    pub fn posto(&mut self, fs: &Fs, dir: Id, name: &str) {
+        if self.mounts.iter().any(|m| fs.is_within(dir, m.2)) {
+            return;
+        }
+        if let Ok(d) = self.tree.dirs(&fs.path(dir)) {
+            self.posti.retain(|p| (p.0, p.1.as_str()) != (d, name));
+            self.posti.push((d, name.into(), dir));
+        }
     }
 
     /// Riporta nella scrivania i file cambiati.
@@ -204,6 +222,17 @@ fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
     }
 }
 
+/// Un programma ospitato cambia solo le cose della persona: mai le cartelle di sistema né le app.
+pub fn puo(fs: &Fs, i: Id) -> bool {
+    let c = fs.chain(i);
+    c.iter().any(|&x| x == fs.home) || !c.get(1).is_some_and(|&t| ["System", "Library", "Applications", "Users"].contains(&fs.node(t).name.as_str()))
+}
+
+/// Il file `i` è vero: un programma ospitato lo può leggere.
+pub fn reale(fs: &Fs, i: Id) -> bool {
+    body(fs, i).is_some()
+}
+
 /// `Root` e la scrivania insieme, per la durata di un turno.
 struct View<'a> {
     r: &'a mut Root,
@@ -217,10 +246,12 @@ impl View<'_> {
     fn mount(&self, id: u64) -> Option<&(u64, String, Id)> {
         self.r.mounts.iter().find(|m| id == FS + m.2 as u64)
     }
-    /// Un programma Linux cambia solo le cose della persona: mai le cartelle di sistema né le app.
     fn may(&self, i: Id) -> bool {
-        let c = self.fs.chain(i);
-        c.iter().any(|&x| x == self.fs.home) || !c.get(1).is_some_and(|&t| ["System", "Library", "Applications", "Users"].contains(&self.fs.node(t).name.as_str()))
+        puo(self.fs, i)
+    }
+    /// La cartella vera in cui può creare `name`, se `dir` è finta e qualcuno gliel'ha concesso.
+    fn posto(&self, dir: u64, name: &str) -> Option<Id> {
+        self.r.posti.iter().find(|p| p.0 == dir && p.1 == name && self.fs.exists(p.2)).map(|p| p.2)
     }
     /// Il contenuto da cambiare di `i`.
     fn edit(&mut self, i: Id) -> Result<&mut Vec<u8>, i64> {
@@ -329,7 +360,11 @@ impl Files for View<'_> {
     }
     fn create(&mut self, dir: u64, name: &str, what: What) -> Result<u64, i64> {
         if dir < FS {
-            return self.r.tree.create(dir, name, what);
+            let Some(d) = self.posto(dir, name).filter(|_| what == What::File) else { return self.r.tree.create(dir, name, what) };
+            let id = self.create(FS + d as u64, name, what)?;
+            self.r.mounts.retain(|m| (m.0, m.1.as_str()) != (dir, name));
+            self.r.mounts.push((dir, name.into(), (id - FS) as Id));
+            return Ok(id);
         }
         let d = (dir - FS) as Id;
         if self.fs.lookup(d, name).is_some() {
@@ -367,11 +402,17 @@ impl Files for View<'_> {
         Ok(())
     }
     fn rename(&mut self, id: u64, dir: u64, name: &str) -> Result<(), i64> {
-        if id < FS && dir < FS {
+        if id < FS && dir < FS && self.posto(dir, name).is_none() {
             return self.r.tree.rename(id, dir, name);
         }
+        // Fra il suo mondo e la scrivania un file si copia (così salva chi scrive prima da un'altra parte); con una
+        // cartella `mv` fa da sé.
         if id < FS || dir < FS {
-            return Err(EXDEV); // `mv` allora copia e cancella
+            let s = self.stat(id).filter(|s| s.what == What::File && s.size <= FILE_MAX as u64).ok_or(EXDEV)?;
+            let mut b = vec![0; s.size as usize];
+            self.read(id, 0, &mut b);
+            let new = self.create(dir, name, What::File)?;
+            return self.write(new, 0, &b).inspect_err(|_| _ = self.remove(new)).and_then(|_| self.remove(id));
         }
         let (i, d) = ((id - FS) as Id, (dir - FS) as Id);
         if !self.may(i) || !self.may(d) || self.fs.bloccato(i).is_some() {
@@ -492,6 +533,18 @@ impl Run {
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
         r.casa = Some(casa).filter(|_| !prova);
         Ok(r)
+    }
+
+    /// Da adesso vede il file `id`; ridà il percorso con cui lo trova.
+    pub fn mostra(&mut self, fs: &Fs, id: Id) -> String {
+        self.root.mount(fs, id);
+        fs.path(id)
+    }
+
+    /// Da adesso può creare `name` nella cartella `dir`.
+    pub fn concede(&mut self, fs: &Fs, dir: Id, name: &str) -> String {
+        self.root.posto(fs, dir, name);
+        format!("{}/{name}", fs.path(dir).trim_end_matches('/'))
     }
 
     /// Salva i file dell'app, se sono cambiati.

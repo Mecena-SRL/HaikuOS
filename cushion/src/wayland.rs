@@ -1094,7 +1094,7 @@ impl Client {
                     }
                     self.refocus();
                 }
-                Event::Menu(_) => {}
+                Event::Menu(_) | Event::Picked { .. } => {}
             }
         }
     }

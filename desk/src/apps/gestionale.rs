@@ -222,7 +222,7 @@ impl App for Gestionale {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         p.restore(old);
         self.sync();
     }
@@ -253,8 +253,11 @@ impl App for Gestionale {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
+    }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        let used = iso::code(k, m).is_some_and(|c| self.send(c));
+        let used = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.save(cx);
         used
     }

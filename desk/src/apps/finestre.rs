@@ -1,8 +1,9 @@
 //! Le finestre di un programma ospitato (`linux::Run`, Windows e Linux): il programma è uno, e ogni sua finestra
 //! è un foglio della scrivania. Il contenuto lo disegna lui (`haiku_cushion::screen`); titolo, posto, misura e
 //! chiusura sono quelli di sempre. I menu e gli elenchi che si aprono stanno sopra la finestra che li ha aperti.
+use super::files::{Files, Filo, Scelto};
 use crate::app::*;
-use crate::fs::{Fs, Id};
+use crate::fs::{Fs, Id, ROOT};
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::linux::Run;
@@ -14,7 +15,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use haiku_cushion::screen::{Event, Window};
+use haiku_cushion::screen::{Event, Item, Window, MENU_NONE};
 
 /// Misura di un foglio finché il programma non dice la sua.
 const PRIMA: (i32, i32) = (640, 480);
@@ -24,6 +25,30 @@ const TASTI: [(&str, u8); 22] = [
     ("1!", 0x31), ("2\"", 0x32), ("3£", 0x33), ("4$", 0x34), ("5%€", 0x35), ("6&", 0x36), ("7/", 0x37), ("8(", 0x38), ("9)", 0x39), ("0=", 0x30), (" ", 0x20),
     ("èé[{", 0xBA), ("+*]}", 0xBB), (",;", 0xBC), ("-_", 0xBD), (".:", 0xBE), ("ù§", 0xBF), ("òç@", 0xC0), ("'?", 0xDB), ("\\|", 0xDC), ("ì^", 0xDD), ("à°#", 0xDE),
 ];
+
+/// Il numero della prima voce di menu di un programma: sotto ci sono quelle del sistema.
+const VOCI: u16 = 4096;
+
+/// Le voci da `da` in poi, più dentro del livello `sopra`, come le vuole il sistema: i menu dentro ai menu sono in fila
+/// («Esporta › PNG»).
+fn voci(v: &[Item], da: usize, sopra: i32) -> Vec<MenuItem> {
+    let mut rami: Vec<(&str, bool)> = Vec::new();
+    let mut r = Vec::new();
+    for (i, x) in v.iter().enumerate().skip(da).take_while(|x| x.1.level as i32 > sopra) {
+        rami.truncate((x.level as i32 - sopra - 1) as usize);
+        let on = x.enabled && rami.iter().all(|r| r.1);
+        if x.sub {
+            rami.push((&x.label, on));
+        } else if !x.line {
+            let label = rami.iter().map(|r| r.0).chain([x.label.as_str()]).collect::<Vec<_>>().join(" › ");
+            let key = x.key.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ");
+            r.push(MenuItem { label, key: super::iso::intern(&key), id: VOCI + i as u16 + 1, enabled: on, checked: x.checked, ..MenuItem::sep() });
+        } else if rami.is_empty() {
+            r.push(MenuItem::sep());
+        }
+    }
+    r
+}
 
 struct Programma {
     n: u8,
@@ -37,6 +62,8 @@ struct Programma {
     senza: u32,
     /// La sua finestra col fuoco (0: nessuna).
     davanti: u32,
+    /// Dove la persona ha scelto l'ultimo file per lui.
+    cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
 }
@@ -102,6 +129,25 @@ impl Programma {
         }
     }
 
+    /// La persona ha scelto (o no) i file per la finestra `id`: adesso il programma li vede.
+    fn risponde(&mut self, fs: &Fs, id: u32, f: &Filo) {
+        let Some(r) = &mut self.run else { return };
+        let v: Vec<String> = match &f.scelto {
+            Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
+                self.cartella = Some(fs.node(i).parent);
+                r.mostra(fs, i)
+            }).collect(),
+            Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {
+                self.cartella = Some(*d);
+                [r.concede(fs, *d, n)].into()
+            }
+            _ => Vec::new(),
+        };
+        let e = Event::Picked { n: v.len() as u16, kind: f.tipo as u16 };
+        r.screen().picked = v;
+        self.manda(id, e);
+    }
+
     /// Un evento come `e` che il programma non ha ancora preso.
     fn aspetta(&mut self, id: u32, e: Event) -> bool {
         self.run.as_mut().is_some_and(|r| r.screen().waiting(id, e))
@@ -137,16 +183,20 @@ pub struct Finestra {
     /// Quante volte ha disegnato, all'ultimo giro.
     visto: u32,
     chiede: Vec<Chiede>,
+    /// Il programma ha aperto un menu e aspetta la scelta; vero da quando si vede.
+    menu: Option<bool>,
+    /// La finestra di File in cui la persona sceglie quello che il programma ha chiesto.
+    scelta: Option<Rc<RefCell<Filo>>>,
 }
 
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, fine: None })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new() }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None }
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -169,6 +219,10 @@ impl Finestra {
         if core::mem::replace(&mut self.fuoco, on) != on {
             let mut g = self.g.borrow_mut();
             g.manda(self.id, Event::Focus(on));
+            if on {
+                g.manda(self.id, Event::Menu(0));
+                self.scelta.iter().for_each(|f| f.borrow_mut().davanti = true);
+            }
             g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
         }
     }
@@ -300,6 +354,7 @@ impl App for Finestra {
         g.prese.extend(nuove.iter().map(|n| n.0));
         if self.id != 0 && g.finestra(self.id).is_none() {
             (self.id, g.senza) = (0, cx.now_ms);
+            self.scelta = None;
         }
         drop(g);
         for n in nuove {
@@ -330,6 +385,28 @@ impl App for Finestra {
         if let Some(f) = g.run.as_mut().map(|r| &mut r.screen().front).filter(|f| **f == self.id) {
             *f = 0;
             self.chiede.push(Chiede::Davanti);
+        }
+        if let Some((_, x, y, v)) = g.run.as_mut().and_then(|r| r.screen().ask.take_if(|a| a.0 == self.id)) {
+            let (x0, y0) = g.finestra(self.id).map_or((0, 0), |w| (w.x, w.y));
+            self.chiede.push(Chiede::Menu(voci(&v, 0, -1), self.r.x + x - x0, self.r.y + y - y0));
+            self.menu = Some(false);
+        } else if self.menu.is_some_and(|visto| !visto || !cx.menu) {
+            // Aperto, o chiuso senza scegliere.
+            self.menu = (cx.menu && self.menu == Some(false)).then_some(true);
+            if self.menu.is_none() {
+                g.manda(self.id, Event::Menu(MENU_NONE));
+            }
+        }
+        if let Some((_, q)) = g.run.as_mut().and_then(|r| r.screen().pick.take_if(|p| p.0 == self.id)) {
+            // La cartella che dice lui vale solo se è una di quelle della persona.
+            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
+            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
+            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
+            self.scelta = Some(filo);
+            self.chiede.push(Chiede::Apri(Box::new(f)));
+        }
+        if let Some(f) = self.scelta.take_if(|f| Rc::strong_count(f) == 1 || f.borrow().scelto.is_some()) {
+            g.risponde(cx.fs, self.id, &f.borrow());
         }
         drop(g);
         // Il puntatore se n'è andato.
@@ -374,6 +451,22 @@ impl App for Finestra {
             }
         }
         self.dipingi(p, self.id, r, 0);
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        let mut g = self.g.borrow_mut();
+        let v = g.finestra(self.id).map_or(&[][..], |w| &w.menu);
+        v.iter().enumerate().filter(|x| x.1.level == 0 && !x.1.line).map(|(i, x)| {
+            (super::iso::intern(&x.label), if x.sub { voci(v, i + 1, 0) } else { voci(&v[..=i], i, -1) })
+        }).collect()
+    }
+    fn menu_apre(&mut self) {
+        self.g.borrow_mut().manda(self.id, Event::Menu(0));
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if id > VOCI {
+            self.menu = None;
+            self.g.borrow_mut().manda(self.id, Event::Menu(id - VOCI));
+        }
     }
     fn sopra(&self) -> Vec<Rect> {
         self.aperti().into_iter().map(|s| s.1).collect()
