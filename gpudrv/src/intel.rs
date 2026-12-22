@@ -21,8 +21,7 @@ use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Work};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{eu, Code, BUFS};
 
-pub use crate::board::Frame;
-use crate::board::{dma, Board, Engine, Pen, Sheet, View, MAX, PAGE, SLOTS};
+use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, PAGE, SLOTS};
 use chip::{Hw, Model, Units};
 use pages::{Pages, CACHED, PLAIN};
 

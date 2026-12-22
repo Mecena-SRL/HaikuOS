@@ -107,6 +107,7 @@ pub trait Engine {
     }
     fn free(&mut self, _va: u64) {}
 
+    /// Traduce un programma. Ne tiene `PIPES`, più i tre del driver; poi `NoSpace`.
     fn build(&mut self, code: Code<'_>) -> Result<Self::Prog, Error>;
     fn discard(&mut self, p: Self::Prog);
 
@@ -410,9 +411,6 @@ impl<E: Engine> Gpu for Board<'_, E> {
     }
 
     fn pipeline(&mut self, code: Code<'_>) -> Result<Pipe, Error> {
-        if self.stock.pipes.iter().count() == PIPES {
-            return Err(Error::NoSpace);
-        }
         let p = ready(&mut self.engine, code)?;
         self.stock.pipes.add(p).map(Pipe)
     }

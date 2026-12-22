@@ -4,8 +4,6 @@
 //! ricordano finché non si dice di dimenticare; i programmi, eseguiti dal simulatore delle onde. Ciò che
 //! una scheda vera non perdonerebbe ferma la prova. I valori attesi dei registri vengono dai nomi e dai
 //! campi di Linux, non dal driver.
-//!
-//! `FIRMWARE=cartella` usa i firmware veri al posto di quelli inventati.
 
 mod banco;
 #[path = "../../hgpu/tests/wave/mod.rs"]
@@ -14,14 +12,17 @@ mod wave;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::process::Command;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
+use blake2::{Blake2s256, Digest};
 use haiku_gpu::hal::{Error, Gpu, Lines};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpudrv::amd::{Amd, Card, Frame, Regs};
+use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
+use haiku_gpudrv::{catalog, Frame};
 use wave::{Ins, Kind, Ram, Wave};
 
 banco!(Fake);
@@ -34,11 +35,15 @@ const WINDOW: u64 = 48 * MB;
 /// Lo schermo del firmware.
 const FRAME: Frame = Frame { at: 2 * MB - 0x1f00, pitch: PITCH, w: WIDE, h: HIGH };
 
+type Files = fn(&str) -> Option<&'static [u8]>;
+
 /// Una scheda da imitare.
+#[derive(Clone, Copy)]
 struct Model {
     name: &'static str,
     device: u16,
     revision: u8,
+    files: Files,
     /// Firmware di calcolo delle schede da lavoro.
     work: bool,
     /// Coppie di unità in ogni fila, e per ogni fila quelle spente.
@@ -53,7 +58,7 @@ struct Model {
     own: u64,
 }
 
-const NAVI: Model = Model { name: "Navi 14", device: 0x7340, revision: 0x43, work: false, pairs: 6, off: &[1 << 5, 1 << 2], gold: (38, 0x78b6_45e1), base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2 };
+const NAVI: Model = Model { name: "Navi 14", device: 0x7340, revision: 0x43, files: invented, work: false, pairs: 6, off: &[1 << 5, 1 << 2], gold: (38, 0x78b6_45e1), base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2 };
 const MODELS: [Model; 5] = [
     NAVI,
     Model { device: 0x7341, revision: 0, work: true, off: &[0, 0], real: 0, own: 4 * MB, ..NAVI },
@@ -102,13 +107,24 @@ fn core(at: u32) -> bool {
     (0x1260..0x7000).contains(&at) || (0xa000..0x10400).contains(&at)
 }
 
-/// Un firmware inventato, nella forma di quelli veri (`amdgpu_ucode.h`), o quello vero.
-fn firmware(name: &str) -> Option<&'static [u8]> {
+/// Gli archivi che vanno nel sistema.
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/amdgpu/");
+
+/// Un firmware vero.
+fn shipped(name: &str) -> Option<&'static [u8]> {
+    static ALL: Mutex<BTreeMap<String, &'static [u8]>> = Mutex::new(BTreeMap::new());
+    let tar = format!("{SHIPPED}{}.tar.gz", name.split('_').next().unwrap());
+    let read = || &*Command::new("tar").args(["-xzOf", &tar, name]).output().unwrap().stdout.leak();
+    Some(*ALL.lock().unwrap().entry(name.into()).or_insert_with(read)).filter(|b| !b.is_empty())
+}
+
+/// Un firmware inventato, nella forma di quelli veri (`amdgpu_ucode.h`).
+fn invented(name: &str) -> Option<&'static [u8]> {
     static ALL: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
     let all = ALL.get_or_init(|| {
-        let names = ["sos", "smc", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "mec2", "ce_wks", "pfp_wks", "me_wks", "mec_wks", "mec2_wks"];
+        let names = ["sos", "smc", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "ce_wks", "pfp_wks", "me_wks", "mec_wks"];
         let files = ["navi10", "navi12", "navi14"].into_iter().flat_map(|f| names.map(|n| format!("{f}_{n}.bin")));
-        files.enumerate().filter_map(|(i, name)| Some((name.clone(), std::env::var("FIRMWARE").map_or_else(|_| Some(invent(i as u64, &name)), |d| std::fs::read(format!("{d}/{name}")).ok())?))).collect()
+        files.enumerate().map(|(i, name)| (name.clone(), invent(i as u64, &name))).collect()
     });
     all.get(name).map(|v| &v[..])
 }
@@ -135,15 +151,15 @@ fn invent(seed: u64, name: &str) -> Vec<u8> {
 
 /// I pezzi di un firmware che il processore di sicurezza si aspetta, col numero che dà loro.
 fn piece(m: &Model, name: &str, part: usize) -> &'static [u8] {
-    let own = m.work && ["ce", "pfp", "me", "mec", "mec2"].contains(&name);
-    let f = firmware(&format!("{}_{name}{}.bin", m.name.to_lowercase().replace(' ', ""), if own { "_wks" } else { "" })).unwrap();
+    let own = m.work && ["ce", "pfp", "me", "mec"].contains(&name);
+    let f = (m.files)(&format!("{}_{name}{}.bin", m.name.to_lowercase().replace(' ', ""), if own { "_wks" } else { "" })).unwrap();
     let w = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
     let (from, len) = (w(24), w(20));
     let (at, len) = match (name, part) {
         ("sos", 0) => (from, w(36)),
         ("sos", k) => (from + w(24 + 12 * k), w(28 + 12 * k)),
         ("rlc", k) if k > 0 => (w(104 + 16 * k), w(100 + 16 * k)),
-        ("mec" | "mec2", _) => (from, len - 4 * w(40)),
+        ("mec", _) => (from, len - 4 * w(40)),
         _ => (from, len),
     };
     &f[at..at + len]
@@ -214,6 +230,9 @@ struct Dev {
     step: usize,
     quiet: u64,
     reading: Option<(u64, u64)>,
+    /// Fin dove la CPU può arrivare, e la parte che il driver ha chiesto.
+    window: u64,
+    open: (u64, u64),
     frames: u32,
     got: Vec<u32>,
     keep: (u64, u64),
@@ -284,6 +303,8 @@ impl Dev {
             step: 0,
             quiet: 0,
             reading: None,
+            window: WINDOW,
+            open: (0, 0),
             frames: 0,
             got: vec![],
             keep: (0, 0),
@@ -339,7 +360,7 @@ impl Dev {
 
     /// La CPU tocca 8 byte della memoria della scheda.
     fn touch(&self, at: u64) -> usize {
-        assert!(at % 8 == 0 && at + 8 <= WINDOW && !self.secret(at, 8), "la CPU tocca {at:#x} nella memoria della scheda");
+        assert!(at % 8 == 0 && at >= self.open.0 && at + 8 <= self.open.1 && !self.secret(at, 8), "la CPU tocca {at:#x} nella memoria della scheda");
         at as usize / 4
     }
 
@@ -696,7 +717,7 @@ impl Dev {
                 6
             }
             6 => {
-                const ORDER: [(u32, &str, usize); 11] = [(9, "sdma", 0), (10, "sdma1", 0), (3, "ce", 0), (2, "pfp", 0), (1, "me", 0), (4, "mec", 0), (4, "mec2", 0), (22, "rlc", 1), (20, "rlc", 2), (21, "rlc", 3), (8, "rlc", 0)];
+                const ORDER: [(u32, &str, usize); 11] = [(9, "sdma", 0), (10, "sdma1", 0), (3, "ce", 0), (2, "pfp", 0), (1, "me", 0), (4, "mec", 0), (4, "mec", 0), (22, "rlc", 1), (20, "rlc", 2), (21, "rlc", 3), (8, "rlc", 0)];
                 let (n, name, part) = match self.got.len() {
                     1 => (18, "smc", 0),
                     k => ORDER[k - 3],
@@ -1098,6 +1119,11 @@ impl Regs for Fake {
     fn w32(&mut self, at: u32, v: u32) {
         self.0.borrow_mut().set(at, v)
     }
+    fn reach(&mut self, at: u64, len: u64) -> bool {
+        let mut d = self.0.borrow_mut();
+        d.open = (at, at + len);
+        at + len <= d.window
+    }
     fn r64(&self, at: u64) -> u64 {
         self.0.borrow_mut().look(at)
     }
@@ -1115,7 +1141,7 @@ impl Regs for Fake {
 impl Fake {
     fn card(&self) -> Card<'static> {
         let m = self.0.borrow().m;
-        Card { name: m.name, device: m.device, revision: m.revision, window: WINDOW, screen: Some(FRAME), firmware: &firmware }
+        Card { name: m.name, device: m.device, revision: m.revision, screen: Some(FRAME), firmware: &m.files }
     }
 
     fn start(&self, card: Card<'static>, lines: &'static Lines) -> Result<Amd<'static, Fake, Fake>, Error> {
@@ -1210,11 +1236,12 @@ fn non_si_accende() {
     let lost = |what: &str| (Some(Error::Lost), true, what.to_string());
     let f = new();
     assert_eq!(start(&f, Card { name: "Navi 21", ..f.card() }), no(""));
-    assert_eq!(start(&f, Card { firmware: &|n| firmware(n).filter(|_| !n.contains("mec2")), ..f.card() }), no("il firmware navi14_mec2.bin manca o è rovinato"));
+    assert_eq!(start(&f, Card { firmware: &|n| invented(n).filter(|_| !n.contains("mec")), ..f.card() }), no("il firmware navi14_mec.bin manca o è rovinato"));
     let f = new();
-    assert_eq!(start(&f, Card { firmware: &|n| firmware(n).map(|b| if n.contains("rlc") { &b[..0x900] } else { b }), ..f.card() }), no("il firmware navi14_rlc.bin manca o è rovinato"));
+    assert_eq!(start(&f, Card { firmware: &|n| invented(n).map(|b| if n.contains("rlc") { &b[..0x900] } else { b }), ..f.card() }), no("il firmware navi14_rlc.bin manca o è rovinato"));
     let f = new();
-    assert_eq!(start(&f, Card { window: 16 * MB, ..f.card() }), no("memoria in un posto inatteso"));
+    f.0.borrow_mut().window = 16 * MB;
+    assert_eq!(start(&f, f.card()), no("memoria in un posto inatteso"));
     // Spenta, o già accesa da un altro sistema.
     let f = new();
     f.0.borrow_mut().regs.insert(0xde3, !0);
@@ -1232,4 +1259,22 @@ fn non_si_accende() {
     let f = new();
     let g = f.start(Card { screen: None, ..f.card() }, banco::lines()).unwrap();
     assert!(g.screens().is_empty());
+}
+
+/// I firmware veri, quelli che vanno nel sistema: il driver ci trova ogni pezzo, e il kernel ne aspetta
+/// misura e impronta giuste. E il catalogo chiama ogni scheda col nome che il driver conosce.
+#[test]
+fn firmware_veri() {
+    let list = include_str!("../../x86/kernel/src/fwbox.rs");
+    for f in ["navi10", "navi12", "navi14"] {
+        let b = std::fs::read(format!("{SHIPPED}{f}.tar.gz")).unwrap();
+        let line = format!("\"{f}.tar.gz\", {}, \"{:x}\"", b.len(), Blake2s256::digest(&b));
+        assert!(list.contains(&line), "{line}");
+    }
+    for m in &MODELS {
+        assert!(knows(m.name) && catalog::pci(0x1002, m.device).unwrap().chip == Some(m.name));
+        let m = Box::leak(Box::new(Model { files: shipped, ..*m }));
+        let f = Fake(Rc::new(RefCell::new(Dev::new(m))));
+        banco::Fake::power(&f, banco::lines()).unwrap_or_else(|e| panic!("{}: {e:?} {:?}", m.name, f.0.borrow().notes));
+    }
 }

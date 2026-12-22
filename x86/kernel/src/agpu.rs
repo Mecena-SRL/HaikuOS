@@ -1,0 +1,91 @@
+//! Le schede AMD Navi 10, 12 e 14, compresa quella del MacBook Pro 16" (docs/gpu-amd.md): microkernel di
+//! risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è `haiku_gpudrv::amd`, e da lì in poi
+//! è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
+
+use alloc::{boxed::Box, format, vec::Vec};
+use core::cell::OnceCell;
+use core::fmt::Arguments;
+use core::ptr::{read_volatile, write_volatile};
+
+use haiku_gpu::hal::Error;
+use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
+use haiku_mk::{Arch, Kind, Manifest};
+
+use crate::gpus::{self, Kern};
+use crate::{blkdev, fwbox, pci};
+
+/// Otto invii in volo (32 KB l'uno), la coda e la sua descrizione, presi all'avvio.
+pub const MANIFEST: Manifest = Manifest {
+    name: fwbox::AMD,
+    kind: Kind::Gpu,
+    archs: &[Arch::X86_64],
+    required: false,
+    bytes: 512 << 10,
+    queue_depth: 8,
+    deps: &[Kind::Memory],
+};
+
+/// Le finestre della scheda: registri (BAR 5), campanelli (BAR 2) e la sua memoria (BAR 0, coi byte).
+struct Mmio {
+    regs: u64,
+    bells: u64,
+    ram: (u64, u64),
+}
+
+impl Regs for Mmio {
+    fn r32(&self, at: u32) -> u32 {
+        // SAFETY: il driver resta dentro i registri, che sono mappati.
+        unsafe { read_volatile((self.regs + 4 * at as u64) as *const u32) }
+    }
+    fn w32(&mut self, at: u32, v: u32) {
+        // SAFETY: come sopra.
+        unsafe { write_volatile((self.regs + 4 * at as u64) as *mut u32, v) }
+    }
+    fn reach(&mut self, at: u64, len: u64) -> bool {
+        at + len <= self.ram.1 && blkdev::reach(self.ram.0 + at, len)
+    }
+    fn r64(&self, at: u64) -> u64 {
+        // SAFETY: il driver resta dove `reach` ha detto di sì.
+        unsafe { read_volatile((self.ram.0 + at) as *const u64) }
+    }
+    fn w64(&mut self, at: u64, v: u64) {
+        // SAFETY: come sopra.
+        unsafe { write_volatile((self.ram.0 + at) as *mut u64, v) }
+    }
+    fn ring(&mut self, at: u32, v: u64) {
+        // SAFETY: nella prima pagina dei campanelli, mappata.
+        unsafe { write_volatile((self.bells + at as u64) as *mut u64, v) }
+    }
+    fn note(&self, line: Arguments) {
+        kprintln!(&format!("[amd] {line}"));
+    }
+}
+
+/// L'archivio coi firmware di una famiglia: `navi14_sos.bin` sta in `navi14.tar.gz`.
+fn unpack(file: &str) -> Vec<u8> {
+    let name = format!("{}.tar.gz", file.split('_').next().unwrap_or(file));
+    let tar = fwbox::get(fwbox::AMD, &name).and_then(|b| web::inflate::gzip_decompress(b, 8 << 20).map_err(|e| format!("{name}: {e:?}")));
+    tar.unwrap_or_else(|e| {
+        kprintln!(&format!("[amd] firmware {e}"));
+        Vec::new()
+    })
+}
+
+/// Accende le schede che il driver conosce e le consegna a `gpus`. Vero = almeno una lavora.
+pub fn init() -> bool {
+    gpus::each(0x1002, "amd", |d, name| {
+        if !knows(name) {
+            return Err(Error::Unsupported);
+        }
+        let cfg = |reg| pci::read(d.bus, d.dev, d.func, reg);
+        let (ram, (bells, _), (regs, bytes)) = (pci::bar(d, 0), pci::bar(d, 2), pci::bar(d, 5));
+        if [ram.0, bells, regs].contains(&0) || !blkdev::reach(regs, bytes) || !blkdev::reach(bells, 4096) {
+            return Err(Error::Unsupported);
+        }
+        pci::wake(d);
+        let tar = OnceCell::new();
+        let firmware = |file: &str| fwbox::find(tar.get_or_init(|| unpack(file)), file);
+        let card = Card { name, device: (cfg(0) >> 16) as u16, revision: cfg(8) as u8, screen: gpus::screen(ram), firmware: &firmware };
+        Ok(Box::new(Amd::new(Kern, Mmio { regs, bells, ram }, &gpus::LINES, card)?))
+    })
+}

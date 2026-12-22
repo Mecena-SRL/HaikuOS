@@ -21,6 +21,7 @@ mod fs;
 mod mem;
 mod io;
 mod pci;
+mod agpu;
 mod ahci;
 mod timer;
 mod storage;

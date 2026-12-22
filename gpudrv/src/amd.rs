@@ -22,8 +22,7 @@ use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{rdna, Code};
 
-pub use crate::board::Frame;
-use crate::board::{dma, Board, Engine, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
+use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
 use chip::{Hw, Model, Queue, Roots};
 use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK, TOP};
 use psp::{Desk, MB};
@@ -67,7 +66,9 @@ pub trait Regs {
     /// I registri (BAR 5), contati a parole.
     fn r32(&self, at: u32) -> u32;
     fn w32(&mut self, at: u32, v: u32);
-    /// La memoria della scheda (BAR 0), a byte, sempre a multipli di 8.
+    /// Apre alla CPU `len` byte della memoria della scheda (BAR 0), da `at`. Falso = non ci arriva.
+    fn reach(&mut self, at: u64, len: u64) -> bool;
+    /// Quella parte di memoria, a byte dal suo inizio, sempre a multipli di 8.
     fn r64(&self, at: u64) -> u64;
     fn w64(&mut self, at: u64, v: u64);
     /// Il campanello a questo byte del BAR 2.
@@ -84,8 +85,6 @@ pub struct Card<'f> {
     /// Dalla configurazione PCI.
     pub device: u16,
     pub revision: u8,
-    /// Byte del BAR 0.
-    pub window: u64,
     /// Lo schermo acceso dal firmware, se passa da questa scheda.
     pub screen: Option<Frame>,
     /// I firmware di AMD, per nome («navi14_sos.bin»).
@@ -133,6 +132,11 @@ impl Pen<Prog> for Sheet<'_> {
     }
 }
 
+/// È una scheda di questo driver? Col nome nel catalogo.
+pub fn knows(name: &str) -> bool {
+    Model::find(name).is_some()
+}
+
 pub type Amd<'a, H, R> = Board<'a, Compute<H, R>>;
 
 /// Il motore di calcolo.
@@ -163,8 +167,8 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let at = card.screen.map_or(0, |f| f.at + f.pitch as u64 * f.h as u64).next_multiple_of(BIG);
         // In cima alla memoria ci sono cose del suo firmware.
         let top = hw.size - BIG;
-        if at + BLOCK > card.window.min(top / 2) || hw.base < END || hw.size > END - OWN {
-            hw.io.note(format_args!("memoria in un posto inatteso ({} MB, da {:#x}, finestra {} MB)", hw.size / MB, hw.base, card.window / MB));
+        if at + BLOCK > top / 2 || hw.base < END || hw.size > END - OWN || !hw.io.reach(at, BLOCK) {
+            hw.io.note(format_args!("memoria in un posto inatteso ({} MB, da {:#x}, blocco a {} MB)", hw.size / MB, hw.base, at / MB));
             return Err(Error::Unsupported);
         }
         let files = hw.files(card.firmware, model.work(card.device, card.revision))?;

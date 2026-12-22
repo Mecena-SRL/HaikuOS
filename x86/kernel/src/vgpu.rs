@@ -80,7 +80,7 @@ fn start(d: pci::Dev) -> Result<(Wire, Queue<QN>, Dma, bool), Error> {
     let r = Regs(at(caps.common, 0x38)?);
     let notify = at(caps.notify, caps.notify.length as u64)?;
     // Memoria e bus master accesi.
-    pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
+    pci::wake(d);
     r.w8(cc::STATUS, 0);
     if !wait_until(200_000, || r.r8(cc::STATUS) == 0) {
         return Err(Error::Timeout);

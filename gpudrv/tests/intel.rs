@@ -19,7 +19,8 @@ use banco::caso::Rng;
 use banco::{lines, until, HIGH, PITCH, WIDE};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpudrv::intel::{Card, Frame, Intel, Regs};
+use haiku_gpudrv::intel::{Card, Intel, Regs};
+use haiku_gpudrv::Frame;
 use sim::{read, Ins, Ram, Thread};
 
 banco!(Fake);

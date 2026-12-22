@@ -41,6 +41,7 @@ const STEPS: [(u32, Piece); 3] = [(8 << 16, In(60)), (1 << 16, Before(36)), (SYS
 const INDEX: Piece = In(48);
 
 /// Chi governa la corrente, e i firmware del calcolo, in ordine: come li chiama lui, il file, il pezzo.
+/// I due processori dei comandi di calcolo hanno lo stesso.
 const POWER: (u32, &str, Piece) = (18, "smc", Body);
 const PARTS: [(u32, &str, Piece); 11] = [
     (9, "sdma", Body),
@@ -49,7 +50,7 @@ const PARTS: [(u32, &str, Piece); 11] = [
     (2, "pfp", Body),
     (1, "me", Body),
     (4, "mec", Front),
-    (4, "mec2", Front),
+    (4, "mec", Front),
     (22, "rlc", At(116)),
     (20, "rlc", At(132)),
     (21, "rlc", At(148)),

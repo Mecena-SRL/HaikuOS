@@ -1,7 +1,7 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
-//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati con la
-//! loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
+//! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli AMD
+//! compressi, con la loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
 //! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.
 
@@ -11,11 +11,16 @@ use alloc::string::String;
 use blake2::{Blake2s256, Digest};
 
 const NV: &str = "gpu-nvidia";
+pub const AMD: &str = "gpu-amd";
 const AR: &str = crate::ar9271::DRIVER;
 
-/// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
-/// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 21] = [
+/// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
+/// veri dietro i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
+const LIST: [(&str, &str, usize, &str); 24] = [
+    // Una famiglia di schede per archivio (firmware/amdgpu/SOURCE.md).
+    (AMD, "navi10.tar.gz", 307140, "7e4faa21694f950bda53b97acff193e7cdcf606bb0f131098eb231d9bf93ac01"),
+    (AMD, "navi12.tar.gz", 323724, "5160534354396e5633788c606b9225e1e892d2ff06dba82f2dd4c6976108b357"),
+    (AMD, "navi14.tar.gz", 373534, "cc7378eb4c151ea111047000192f38ccc8ae31e84bd9bf7ae1f49d912c2ec21a"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NV, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
@@ -47,7 +52,7 @@ fn archive() -> Option<&'static [u8]> {
 }
 
 /// Contenuto del file `name` nel tar (ustar, solo il campo nome da 100 byte, file regolari).
-fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
+pub fn find<'a>(tar: &'a [u8], name: &str) -> Option<&'a [u8]> {
     let mut o = 0;
     while o + 512 <= tar.len() && tar[o] != 0 {
         let h = &tar[o..o + 512];
@@ -64,7 +69,11 @@ fn find(tar: &'static [u8], name: &str) -> Option<&'static [u8]> {
 
 /// Cartella del driver nel modulo e licenza che deve viaggiare con i suoi file.
 fn dir(driver: &str) -> (&'static str, &'static str) {
-    if driver == NV { ("nvidia", "LICENCE.nvidia") } else { ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware") }
+    match driver {
+        NV => ("nvidia", "LICENCE.nvidia"),
+        AMD => ("amdgpu", "LICENSE.amdgpu"),
+        _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
+    }
 }
 
 /// Blob `path` (sotto la cartella del driver) per `driver`: in elenco, suo, con misura e impronta giuste.
