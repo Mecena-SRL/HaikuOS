@@ -420,6 +420,11 @@ impl Fs {
         self.nodes.iter().enumerate().filter(|(_, n)| n.as_ref().map_or(false, |n| n.parent == self.trash && self.trash != 0)).map(|(i, _)| i).collect()
     }
 
+    /// Buttato: si può rimettere dov'era.
+    pub fn nel_cestino(&self, id: Id) -> bool {
+        self.trash != 0 && self.node(id).parent == self.trash
+    }
+
     /// Dimensione (somma per le cartelle).
     pub fn size(&self, id: Id) -> u64 {
         let n = self.node(id);

@@ -5034,7 +5034,7 @@ fn i_pulsanti_si_accendono_da_soli() {
         buf[(y * 1280 + x) as usize] & 0xFF_FFFF
     };
     colore(&mut d, 0, 0);
-    let b = d.zona_calda(id, 128).expect("Svuota…");
+    let b = d.fascia_di(id).expect("Svuota…").1[0];
     let (x, y) = (b.x + 14, b.cy());
     let riposo = colore(&mut d, x, y);
     d.pointer(x + 30, y);
@@ -5309,4 +5309,52 @@ fn il_posto_sotto_si_alza_e_si_chiude() {
     d.key(Key::F(9), Mods::NONE);
     render(&mut d);
     assert!(d.bordo_di(id, 0).is_none());
+}
+
+/// La fascia sotto il titolo: un documento buttato lo dice in ogni app, il verbo lo rimette dov'era, la × la
+/// toglie; quella del Cestino pieno è di File. Il contenuto scende, non resta coperto.
+#[test]
+fn fascia_sotto_il_titolo() {
+    let mut d = desk(1280, 800);
+    let f = d.fs.children(d.fs.desktop)[0];
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    assert!(d.fascia_di(id).is_none());
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    render(&mut d);
+    let (t, [b, x]) = d.fascia_di(id).unwrap();
+    let w = d.frame_of(id).unwrap();
+    assert!(t.contains("Cestino") && b.w > 40 && x.x >= b.r() && b.y > w.y + 36 && w.contains(x.r(), x.b()));
+    d.click(x.cx(), x.cy());
+    assert!(d.fascia_di(id).is_none(), "la × la toglie");
+    assert!(d.fs.nel_cestino(f));
+    d.close(id);
+    d.settle();
+    // Nel Cestino pieno la fascia svuota; vuoto, non c'è niente da dire.
+    let c = d.fs.trash;
+    let id = d.open(AppKind::Files, Some(c));
+    d.settle();
+    render(&mut d);
+    let (_, [b, x]) = d.fascia_di(id).unwrap();
+    assert_eq!(x.w, 0);
+    d.click(b.cx(), b.cy());
+    d.settle();
+    assert!(d.fs.trash_items().is_empty() && d.fascia_di(id).is_none());
+}
+
+#[test]
+fn documento_buttato_si_rimette_a_posto_dalla_fascia() {
+    let mut d = desk(480, 272);
+    let f = d.fs.children(d.fs.desktop)[0];
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    render(&mut d);
+    let b = d.fascia_di(id).unwrap().1[0];
+    d.click(b.cx(), b.cy());
+    d.settle();
+    assert!(!d.fs.nel_cestino(f) && d.fs.node(f).parent == d.fs.desktop && d.fascia_di(id).is_none());
 }
