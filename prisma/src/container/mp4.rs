@@ -103,13 +103,13 @@ pub(crate) fn open(len: u64, read: &mut ReadAt) -> Result<(Vec<Track>, Meta, Cur
         for (ty, d) in boxes(u) {
             match ty {
                 [0xA9, ..] => set(&mut meta, &ty, d.get(4..4 + be(d, 0, 2) as usize).unwrap_or(&[])),
-                _ if &ty == b"meta" => ilst(d, &mut meta),
+                _ if &ty == b"meta" => ilst(d).for_each(|(ty, x)| set(&mut meta, &ty, x)),
                 _ => {}
             }
         }
     }
     if let Some(m) = child(&moov, b"meta") {
-        ilst(m, &mut meta);
+        ilst(m).for_each(|(ty, x)| set(&mut meta, &ty, x));
     }
     let (mut tracks, mut traks) = (Vec::new(), Vec::new());
     for (_, b) in boxes(&moov).filter(|x| &x.0 == b"trak") {
@@ -129,14 +129,25 @@ fn set(m: &mut Meta, ty: &[u8; 4], s: &[u8]) {
     }
 }
 
-/// `meta` con `ilst` (iTunes); quella di QuickTime non ha versione e flag.
-fn ilst(d: &[u8], m: &mut Meta) {
+/// Le voci di `meta` con `ilst` (iTunes); quella di QuickTime non ha versione e flag.
+fn ilst(d: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     let d = if &tag4(d, 4) == b"hdlr" { d } else { d.get(4..).unwrap_or(&[]) };
-    for (ty, item) in child(d, b"ilst").into_iter().flat_map(boxes) {
-        if let Some(x) = child(item, b"data") {
-            set(m, &ty, x.get(8..).unwrap_or(&[]));
+    child(d, b"ilst").into_iter().flat_map(boxes).filter_map(|(ty, item)| Some((ty, child(item, b"data")?.get(8..)?)))
+}
+
+/// Numero del brano, del disco e copertina, dalle voci di iTunes.
+pub(crate) fn album(b: &[u8]) -> (u32, u32, Option<Vec<u8>>) {
+    let mut r = (0, 0, None);
+    let moov = child(b, b"moov").unwrap_or(&[]);
+    for (ty, d) in path(moov, &[b"udta", b"meta"]).into_iter().chain(child(moov, b"meta")).flat_map(ilst) {
+        match &ty {
+            b"trkn" => r.0 = be(d, 2, 2) as u32,
+            b"disk" => r.1 = be(d, 2, 2) as u32,
+            b"covr" if r.2.is_none() => r.2 = Some(d.to_vec()),
+            _ => {}
         }
     }
+    r
 }
 
 fn trak(b: &[u8], movie_ts: u32) -> Option<(Track, Trak)> {
@@ -251,6 +262,7 @@ fn entry(ty: [u8; 4], b: &[u8], t: &mut Track) -> u32 {
         b"hkv1" => Hkv,
         b"raw " if t.video => Raw,
         b"mp4a" => Aac,
+        b"alac" => Alac,
         b".mp3" => Mp3,
         b"Opus" => Opus,
         b"fLaC" => Flac,
@@ -289,6 +301,7 @@ fn entry(ty: [u8; 4], b: &[u8], t: &mut Track) -> u32 {
                 t.codec_private = h;
                 t.rate = 48000;
             }
+            b"alac" if t.codec == Alac => t.codec_private = d.get(4..).unwrap_or(&[]).to_vec(),
             b"dfLa" => t.codec_private = [b"fLaC", d.get(4..).unwrap_or(&[])].concat(),
             b"pcmC" => little = be(d, 4, 1) & 1 == 1,
             b"enda" => little = be(d, 0, 2) == 1,

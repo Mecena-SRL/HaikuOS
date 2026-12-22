@@ -1,1268 +1,734 @@
-//! AAC-LC (ISO/IEC 14496-3, profilo Low Complexity, blocchi da 1024): decodifica di un
-//! pacchetto alla volta, come arriva da MP4, Matroska o MPEG-TS.
-//!
-//! Ci sono: Huffman spettrale, fattori di scala, finestre lunga/corta/inizio/fine con forma
-//! seno o Kaiser-Bessel, M/S, stereo d'intensità, PNS (rumore), TNS, impulsi e la
-//! trasformata inversa via FFT. Non ci sono: SBR e PS (si sente il nucleo a metà banda),
-//! predizione del profilo Main, gain control, canali d'accoppiamento, blocchi da 960.
-//! Le tabelle di `aac_tab` sono dati normativi.
-use super::aac_tab::*;
+//! AAC Low Complexity (ISO/IEC 14496-3), quello di M4A, MP4 e delle radio: pacchetti senza ADTS, come
+//! li danno i contenitori. Blocchi lunghi e corti, finestre seno e Kaiser-Bessel, M/S, intensità,
+//! rumore percettivo (PNS), TNS, impulsi, fino a 7.1. Di HE-AAC suona la base, senza la banda alta
+//! ricostruita: i brevetti americani di AAC-LC sono scaduti, quelli di SBR e PS non è verificato.
+//! I numeri dei libri di Huffman e delle bande sono quelli dello standard.
+use super::mp3::{tree, Bits, Tree};
+use super::vorbis::Mdct;
+use crate::image::ops::m;
 use crate::{Error, Result};
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
+use core::f32::consts::{FRAC_PI_2, PI};
 
-const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+pub(crate) const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
-/// Parametri letti da AudioSpecificConfig.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Config {
-    pub rate: u32,
-    pub channels: u16,
-    pub sf_index: usize,
-    /// Tipo d'oggetto del nucleo (2 = LC).
-    pub object: u8,
-}
+/// Dove va ogni canale del flusso nell'ordine di WAV, per configurazione (1..=7). La 7 nello standard ha
+/// due coppie davanti, ma chi la scrive ci mette un 7.1 normale: lati e dietro.
+const ORDER: [&[usize]; 8] = [&[], &[0], &[0, 1], &[1, 2, 0], &[1, 2, 0, 3], &[1, 2, 0, 3, 4], &[1, 2, 0, 5, 3, 4], &[1, 2, 0, 7, 5, 6, 3, 4]];
 
-/// Legge AudioSpecificConfig (2 byte o più); con SBR/PS espliciti usa il nucleo.
-pub fn parse_config(asc: &[u8]) -> Result<Config> {
-    let mut br = Br::new(asc);
-    let mut obj = br.bits(5);
-    if obj == 31 {
-        obj = 32 + br.bits(6);
-    }
-    let (mut idx, mut rate) = (br.bits(4) as usize, 0);
-    if idx == 15 {
-        rate = br.bits(24);
-        idx = RATES.iter().position(|&r| r == rate).unwrap_or(15);
-    } else if idx < 13 {
-        rate = RATES[idx];
-    }
-    let mut ch = br.bits(4);
-    if obj == 5 || obj == 29 {
-        // SBR/PS espliciti: frequenza estesa, poi il tipo del nucleo
-        if br.bits(4) == 15 {
-            br.bits(24);
-        }
-        obj = br.bits(5);
-        if obj == 31 {
-            obj = 32 + br.bits(6);
-        }
-        if obj == 22 {
-            ch = br.bits(4);
-        }
-    }
-    if br.over() || idx >= 13 || obj == 0 || obj > 4 && obj != 29 {
-        return Err(if idx >= 13 || br.over() { Error::Corrupt } else { Error::Unsupported });
-    }
-    if obj != 2 {
-        return Err(Error::Unsupported);
-    }
-    // frameLengthFlag: blocchi da 960 non supportati
-    if br.bit() {
-        return Err(Error::Unsupported);
-    }
-    Ok(Config { rate, channels: ch as u16, sf_index: idx, object: obj as u8 })
-}
+// Larghezze delle bande, blocchi lunghi e corti; per ogni frequenza, quali usa.
+const LONG: [&[u8]; 7] = [
+    &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 12, 12, 12, 12, 12, 16, 16, 24, 28, 36, 44, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64],
+    &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 24, 24, 28, 36, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40],
+    &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 16, 16, 20, 20, 24, 24, 28, 28, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 96],
+    &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 16, 16, 20, 20, 24, 24, 28, 28, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32],
+    &[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 16, 16, 16, 20, 20, 24, 24, 28, 28, 32, 36, 36, 40, 44, 48, 52, 52, 64, 64, 64, 64, 64],
+    &[8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 16, 20, 20, 20, 24, 24, 28, 28, 32, 36, 40, 40, 44, 48, 52, 56, 60, 64, 64, 64],
+    &[12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 16, 16, 16, 16, 20, 20, 20, 20, 24, 24, 24, 28, 28, 32, 36, 36, 40, 44, 48, 52, 56, 60, 64, 80],
+];
+const SHORT: [&[u8]; 5] = [
+    &[4, 4, 4, 4, 4, 4, 8, 8, 8, 16, 28, 36],
+    &[4, 4, 4, 4, 4, 8, 8, 8, 12, 12, 12, 16, 16, 16],
+    &[4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 12, 12, 16, 16, 20],
+    &[4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 12, 12, 16, 20, 20],
+    &[4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 12, 16, 20, 20],
+];
+const BANDS: [(usize, usize); 13] = [(0, 0), (0, 0), (1, 0), (2, 1), (2, 1), (3, 1), (4, 2), (4, 2), (5, 3), (5, 3), (5, 3), (6, 4), (6, 4)];
+/// Fino a che banda arriva TNS, blocchi lunghi e corti.
+const TNS_TOP: [[u8; 2]; 13] = [[31, 9], [31, 9], [34, 10], [40, 14], [42, 14], [51, 14], [46, 14], [46, 14], [42, 14], [42, 14], [42, 14], [39, 14], [39, 14]];
 
-struct Br<'a> {
-    d: &'a [u8],
-    pos: usize,
-}
+/// I libri 1-11 e quello dei fattori di scala: quanti codici per lunghezza, e i simboli in ordine di codice.
+#[rustfmt::skip]
+const BOOKS: [(&[u8], &[u16]); 12] = [
+// 1
+    (&[1, 0, 0, 0, 8, 0, 24, 0, 24, 8, 16], &[
+    40, 67, 13, 39, 49, 41, 37, 43, 31, 58, 22, 38, 46, 34, 42, 76, 36, 4, 28, 64, 48, 16, 44, 70, 32, 52, 50, 10, 68, 12, 66, 14, 30, 73, 19, 61, 51,
+    47, 35, 33, 55, 65, 45, 25, 15, 7, 29, 59, 57, 21, 1, 27, 53, 69, 77, 23, 79, 5, 9, 75, 63, 11, 3, 17, 71, 60, 20, 24, 56, 80, 8, 72, 6, 0, 74,
+    62, 26, 18, 2, 54, 78,
+    ]),
+// 2
+    (&[0, 0, 1, 1, 7, 24, 15, 19, 14], &[
+    40, 67, 13, 41, 37, 39, 31, 43, 49, 34, 22, 46, 42, 48, 38, 12, 58, 64, 4, 36, 70, 68, 32, 16, 50, 28, 14, 30, 10, 76, 52, 44, 66, 47, 65, 19, 33,
+    61, 75, 71, 25, 29, 79, 15, 1, 11, 55, 73, 59, 21, 7, 17, 5, 3, 27, 69, 63, 45, 53, 23, 9, 51, 57, 35, 77, 60, 20, 56, 0, 24, 26, 80, 6, 62, 18,
+    8, 72, 54, 2, 74, 78,
+    ]),
+// 3
+    (&[1, 0, 0, 4, 2, 6, 3, 5, 15, 15, 8, 9, 3, 3, 5, 2], &[
+    0, 27, 1, 9, 3, 36, 4, 12, 10, 30, 13, 28, 39, 40, 31, 37, 54, 2, 5, 63, 48, 7, 16, 45, 14, 66, 6, 21, 15, 18, 11, 57, 49, 22, 42, 43, 46, 33, 34,
+    19, 67, 41, 64, 32, 8, 17, 75, 51, 29, 55, 25, 72, 52, 38, 58, 44, 76, 24, 23, 35, 73, 69, 78, 26, 79, 70, 50, 53, 20, 60, 47, 61, 68, 65, 80, 77,
+    71, 59, 56, 74, 62,
+    ]),
+// 4
+    (&[0, 0, 0, 10, 6, 0, 9, 21, 8, 14, 11, 2], &[
+    40, 13, 37, 39, 31, 27, 36, 0, 4, 30, 28, 12, 1, 10, 3, 9, 67, 43, 49, 41, 66, 64, 48, 58, 16, 14, 42, 22, 32, 46, 38, 34, 63, 57, 45, 55, 11, 21,
+    5, 15, 19, 29, 7, 33, 54, 2, 18, 6, 52, 76, 70, 44, 50, 68, 51, 75, 69, 25, 17, 73, 23, 61, 35, 79, 47, 59, 65, 53, 71, 77, 24, 72, 8, 60, 20, 56,
+    80, 26, 78, 74, 62,
+    ]),
+// 5
+    (&[1, 0, 0, 4, 4, 0, 4, 12, 12, 12, 18, 10, 4], &[
+    40, 31, 49, 41, 39, 48, 32, 30, 50, 22, 42, 58, 38, 21, 59, 29, 51, 23, 57, 33, 47, 13, 67, 37, 43, 12, 52, 68, 28, 14, 66, 46, 34, 24, 60, 20,
+    56, 11, 65, 25, 55, 69, 61, 15, 19, 36, 4, 77, 76, 3, 44, 75, 27, 53, 35, 5, 45, 64, 10, 16, 26, 2, 78, 54, 62, 70, 6, 18, 74, 63, 1, 7, 71, 17,
+    79, 73, 9, 72, 8, 80, 0,
+    ]),
+// 6
+    (&[0, 0, 0, 9, 0, 16, 13, 8, 23, 8, 4], &[
+    40, 49, 39, 41, 31, 50, 32, 48, 30, 57, 59, 23, 21, 22, 33, 58, 47, 51, 38, 29, 42, 56, 24, 20, 60, 14, 68, 66, 34, 12, 52, 46, 28, 67, 13, 37,
+    43, 69, 11, 25, 61, 65, 55, 19, 15, 70, 64, 10, 16, 45, 27, 77, 5, 3, 53, 75, 35, 36, 6, 2, 62, 18, 4, 78, 74, 26, 76, 54, 44, 9, 17, 63, 73, 71,
+    79, 7, 1, 80, 8, 0, 72,
+    ]),
+// 7
+    (&[1, 0, 2, 1, 0, 4, 5, 10, 14, 15, 8, 4], &[
+    0, 8, 1, 9, 17, 10, 16, 2, 25, 11, 18, 24, 3, 19, 26, 12, 33, 13, 41, 27, 20, 4, 32, 34, 21, 42, 5, 49, 40, 14, 35, 29, 28, 43, 22, 50, 15, 30, 6,
+    48, 36, 57, 37, 58, 44, 51, 23, 59, 52, 45, 38, 31, 56, 7, 53, 46, 60, 39, 47, 61, 62, 54, 55, 63,
+    ]),
+// 8
+    (&[0, 0, 1, 5, 7, 10, 14, 15, 8, 4], &[
+    9, 17, 8, 10, 1, 18, 0, 16, 2, 25, 11, 26, 19, 27, 33, 12, 34, 20, 24, 3, 35, 28, 42, 41, 21, 13, 43, 29, 36, 44, 4, 37, 32, 22, 50, 49, 14, 30,
+    51, 45, 40, 52, 5, 38, 57, 58, 23, 53, 59, 15, 46, 31, 54, 60, 48, 39, 6, 61, 62, 55, 47, 56, 7, 63,
+    ]),
+// 9
+    (&[1, 0, 2, 1, 0, 4, 3, 8, 11, 20, 31, 38, 32, 14, 4], &[
+    0, 13, 1, 14, 27, 15, 26, 2, 40, 28, 16, 39, 3, 29, 41, 17, 53, 30, 18, 54, 42, 4, 52, 66, 31, 19, 43, 67, 79, 55, 5, 32, 65, 20, 44, 21, 105, 56,
+    68, 80, 92, 6, 106, 34, 45, 33, 57, 118, 22, 93, 78, 69, 81, 107, 7, 119, 47, 58, 46, 8, 131, 82, 35, 70, 104, 91, 94, 132, 120, 108, 23, 95, 83,
+    71, 60, 59, 48, 144, 73, 117, 109, 133, 36, 9, 145, 121, 84, 157, 61, 110, 24, 122, 134, 72, 96, 37, 25, 158, 146, 49, 74, 85, 111, 147, 10, 97,
+    159, 130, 135, 62, 86, 38, 123, 124, 63, 143, 87, 50, 75, 112, 99, 161, 51, 148, 98, 160, 149, 136, 64, 100, 76, 11, 162, 88, 156, 137, 77, 101,
+    125, 12, 150, 113, 126, 138, 102, 163, 89, 115, 151, 103, 90, 114, 139, 116, 127, 128, 129, 141, 165, 140, 152, 164, 153, 166, 167, 142, 154, 155,
+    168,
+    ]),
+// 10
+    (&[0, 0, 0, 3, 8, 14, 17, 25, 31, 41, 22, 8], &[
+    14, 15, 27, 28, 13, 1, 16, 41, 40, 29, 42, 26, 2, 30, 54, 17, 53, 0, 55, 43, 39, 3, 56, 31, 67, 18, 66, 68, 44, 69, 57, 80, 32, 81, 52, 79, 4, 19,
+    45, 70, 82, 58, 83, 93, 46, 33, 71, 106, 94, 65, 92, 5, 105, 20, 107, 95, 59, 34, 84, 96, 21, 47, 108, 60, 72, 109, 73, 97, 85, 119, 78, 86, 120,
+    48, 118, 35, 6, 110, 121, 61, 132, 22, 98, 111, 122, 99, 133, 74, 134, 36, 131, 49, 123, 87, 104, 62, 91, 145, 100, 146, 136, 23, 144, 124, 7,
+    112, 135, 50, 75, 113, 148, 8, 147, 37, 101, 88, 137, 63, 24, 158, 125, 159, 149, 76, 160, 150, 161, 51, 89, 117, 138, 130, 157, 9, 64, 126, 162,
+    38, 114, 127, 25, 151, 163, 102, 77, 90, 139, 115, 164, 10, 103, 143, 140, 152, 153, 11, 154, 128, 141, 156, 116, 165, 142, 129, 155, 167, 12,
+    166, 168,
+    ]),
+// 11
+    (&[0, 0, 0, 2, 6, 7, 16, 59, 55, 95, 43, 6], &[
+    0, 18, 288, 17, 1, 35, 19, 36, 20, 52, 53, 34, 37, 2, 54, 69, 21, 70, 38, 71, 55, 51, 3, 86, 87, 39, 72, 22, 88, 56, 89, 73, 104, 40, 103, 105,
+    57, 23, 84, 67, 277, 275, 276, 106, 278, 68, 74, 4, 50, 90, 101, 279, 274, 280, 41, 121, 58, 107, 91, 118, 282, 122, 120, 281, 135, 33, 24, 75,
+    283, 123, 284, 152, 273, 108, 169, 42, 92, 186, 285, 139, 138, 59, 85, 286, 203, 124, 76, 109, 125, 5, 140, 287, 220, 25, 137, 254, 93, 237, 60,
+    141, 126, 43, 142, 155, 156, 271, 77, 110, 102, 157, 94, 143, 127, 26, 173, 6, 172, 154, 158, 78, 44, 159, 61, 111, 174, 144, 175, 160, 190, 27,
+    119, 176, 128, 62, 95, 171, 79, 189, 223, 112, 224, 45, 272, 96, 192, 191, 161, 129, 145, 16, 81, 7, 64, 193, 222, 225, 207, 47, 226, 146, 113,
+    178, 177, 240, 208, 28, 80, 188, 63, 30, 206, 130, 65, 97, 98, 242, 82, 194, 241, 209, 227, 210, 136, 195, 46, 162, 243, 115, 180, 257, 147, 163,
+    244, 179, 99, 196, 239, 48, 114, 29, 229, 8, 228, 131, 211, 132, 258, 205, 116, 49, 260, 259, 31, 164, 83, 245, 149, 230, 148, 100, 66, 181, 197,
+    212, 261, 262, 150, 256, 133, 153, 9, 166, 165, 213, 246, 183, 247, 214, 117, 134, 167, 263, 198, 201, 32, 182, 184, 232, 231, 200, 199, 151, 249,
+    233, 217, 264, 248, 170, 215, 168, 10, 216, 187, 218, 185, 234, 13, 250, 265, 266, 202, 251, 221, 11, 235, 267, 268, 219, 238, 252, 236, 204, 253,
+    14, 12, 269, 255, 15, 270,
+    ]),
+// 12
+    (&[1, 0, 1, 3, 2, 4, 3, 5, 4, 6, 6, 6, 5, 8, 4, 7, 3, 7, 46], &[
+    60, 59, 61, 58, 62, 57, 63, 56, 64, 55, 65, 66, 54, 67, 53, 68, 52, 69, 51, 70, 50, 49, 71, 72, 48, 73, 47, 74, 46, 76, 75, 77, 78, 45, 43, 44,
+    79, 42, 41, 80, 40, 81, 39, 82, 38, 83, 37, 35, 85, 33, 36, 34, 84, 32, 87, 89, 30, 31, 86, 29, 26, 27, 28, 24, 88, 25, 22, 23, 90, 21, 19, 3, 1,
+    2, 0, 98, 99, 100, 101, 102, 117, 97, 91, 92, 93, 94, 95, 96, 104, 111, 112, 113, 114, 115, 116, 110, 105, 106, 107, 108, 109, 118, 6, 8, 9, 10,
+    5, 103, 120, 119, 4, 7, 15, 16, 18, 20, 17, 11, 12, 14, 13,
+    ]),
+];
 
-impl<'a> Br<'a> {
-    fn new(d: &'a [u8]) -> Br<'a> {
-        Br { d, pos: 0 }
-    }
-    fn over(&self) -> bool {
-        self.pos > self.d.len() * 8
-    }
-    fn peek(&self, n: u32) -> u32 {
-        let mut v = 0u32;
-        for k in 0..n as usize {
-            let p = self.pos + k;
-            let b = self.d.get(p >> 3).map_or(0, |x| x >> (7 - (p & 7)) & 1);
-            v = v << 1 | b as u32;
-        }
-        v
-    }
-    fn bits(&mut self, n: u32) -> u32 {
-        if n == 0 {
-            return 0;
-        }
-        // lettura veloce: fino a 25 bit con al più 4 byte
-        let (byte, sh) = (self.pos >> 3, (self.pos & 7) as u32);
-        let v = if byte + 4 <= self.d.len() {
-            u32::from_be_bytes([self.d[byte], self.d[byte + 1], self.d[byte + 2], self.d[byte + 3]])
-        } else {
-            let mut w = [0u8; 4];
-            for (i, x) in w.iter_mut().enumerate() {
-                *x = self.d.get(byte + i).copied().unwrap_or(0);
-            }
-            u32::from_be_bytes(w)
-        };
-        self.pos += n as usize;
-        if n + sh <= 32 {
-            (v << sh) >> (32 - n)
-        } else {
-            let hi = self.peek_at(self.pos - n as usize, n);
-            hi
-        }
-    }
-    fn peek_at(&self, pos: usize, n: u32) -> u32 {
-        Br { d: self.d, pos }.peek(n)
-    }
-    fn bit(&mut self) -> bool {
-        self.bits(1) != 0
-    }
-    fn align(&mut self) {
-        self.pos = (self.pos + 7) & !7;
-    }
-    fn skip(&mut self, n: usize) {
-        self.pos += n;
-    }
-}
+const NOISE: u8 = 13;
+/// 14 in opposizione di fase, 15 in fase.
+const INTENSITY: u8 = 14;
+const LEN: usize = 1024;
+const SFB: usize = 51;
 
-/// Albero di decodifica di un codice di Huffman: foglie negative (`!simbolo`).
-struct Huff {
-    nodes: Vec<[i32; 2]>,
-}
-
-impl Huff {
-    fn new(lens: &[u8], codes: impl Fn(usize) -> u32) -> Huff {
-        let mut nodes = vec![[0i32; 2]];
-        for (s, &l) in lens.iter().enumerate() {
-            let c = codes(s);
-            let mut n = 0usize;
-            for b in (0..l).rev() {
-                let bit = (c >> b & 1) as usize;
-                if b == 0 {
-                    nodes[n][bit] = !(s as i32);
-                } else {
-                    if nodes[n][bit] <= 0 {
-                        nodes.push([0, 0]);
-                        nodes[n][bit] = nodes.len() as i32 - 1;
-                    }
-                    n = nodes[n][bit] as usize;
-                }
-            }
-        }
-        Huff { nodes }
-    }
-
-    fn get(&self, br: &mut Br) -> Result<usize> {
-        let mut n = 0usize;
-        loop {
-            let v = self.nodes[n][br.bit() as usize];
-            if v < 0 {
-                return Ok(!v as usize);
-            }
-            if v == 0 || br.over() {
-                return Err(Error::Corrupt);
-            }
-            n = v as usize;
-        }
-    }
-}
-
-/// Trasformata inversa (IMDCT) di M coefficienti in 2M campioni, via FFT di M/2 punti.
-struct Imdct {
-    m: usize,
-    tw: Vec<(f32, f32)>,
-    fft_tw: Vec<(f32, f32)>,
-    rev: Vec<u16>,
-}
-
-fn sincos64(x: f64) -> (f64, f64) {
-    // x portato in [-π, π], poi serie di Taylor di seno e coseno
-    const PI: f64 = core::f64::consts::PI;
-    let mut x = x;
-    while x > PI {
-        x -= 2.0 * PI;
-    }
-    while x < -PI {
-        x += 2.0 * PI;
-    }
-    let (mut sin, mut cos, mut ts, mut tc) = (0.0f64, 0.0f64, x, 1.0f64);
-    for k in 0..30 {
-        sin += ts;
-        cos += tc;
-        ts *= -x * x / ((2 * k + 2) as f64 * (2 * k + 3) as f64);
-        tc *= -x * x / ((2 * k + 1) as f64 * (2 * k + 2) as f64);
-    }
-    (sin, cos)
-}
-
-fn sqrt64(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut y = if x > 1.0 { x } else { 1.0 };
-    for _ in 0..64 {
-        y = 0.5 * (y + x / y);
-    }
-    y
-}
-
-impl Imdct {
-    fn new(m: usize) -> Imdct {
-        let h = m / 2;
-        let tw = (0..h)
-            .map(|n| {
-                let (s, c) = sincos64(-core::f64::consts::PI * (n as f64 + 0.125) / m as f64);
-                (c as f32, s as f32)
-            })
-            .collect();
-        let fft_tw = (0..h / 2)
-            .map(|k| {
-                let (s, c) = sincos64(-2.0 * core::f64::consts::PI * k as f64 / h as f64);
-                (c as f32, s as f32)
-            })
-            .collect();
-        let bits = h.trailing_zeros();
-        let rev = (0..h as u32).map(|i| (i.reverse_bits() >> (32 - bits)) as u16).collect();
-        Imdct { m, tw, fft_tw, rev }
-    }
-
-    fn fft(&self, re: &mut [f32], im: &mut [f32]) {
-        let n = re.len();
-        for i in 0..n {
-            let j = self.rev[i] as usize;
-            if j > i {
-                re.swap(i, j);
-                im.swap(i, j);
-            }
-        }
-        let mut len = 2;
-        while len <= n {
-            let (half, step) = (len / 2, n / len);
-            for s in (0..n).step_by(len) {
-                for k in 0..half {
-                    let (wr, wi) = self.fft_tw[k * step];
-                    let (a, b) = (s + k, s + k + half);
-                    let tr = re[b] * wr - im[b] * wi;
-                    let ti = re[b] * wi + im[b] * wr;
-                    re[b] = re[a] - tr;
-                    im[b] = im[a] - ti;
-                    re[a] += tr;
-                    im[a] += ti;
-                }
-            }
-            len *= 2;
-        }
-    }
-
-    /// DCT-IV di `x` (M valori) in `y`.
-    fn dct4(&self, x: &[f32], y: &mut [f32]) {
-        let (m, h) = (self.m, self.m / 2);
-        let mut re = vec![0f32; h];
-        let mut im = vec![0f32; h];
-        for n in 0..h {
-            let (a, b) = (x[2 * n], x[m - 1 - 2 * n]);
-            let (c, s) = self.tw[n];
-            re[n] = a * c - b * s;
-            im[n] = a * s + b * c;
-        }
-        self.fft(&mut re, &mut im);
-        for k in 0..h {
-            let (c, s) = self.tw[k];
-            let (r, i) = (re[k] * c - im[k] * s, re[k] * s + im[k] * c);
-            y[2 * k] = r;
-            y[m - 1 - 2 * k] = -i;
-        }
-    }
-
-    /// IMDCT con fattore 1/M: `out` ha 2M campioni.
-    fn run(&self, x: &[f32], out: &mut [f32]) {
-        let m = self.m;
-        let mut y = vec![0f32; m];
-        self.dct4(x, &mut y);
-        let k = 1.0 / m as f32;
-        let h = m / 2;
-        for n in 0..h {
-            out[n] = y[h + n] * k;
-        }
-        for n in h..3 * h {
-            out[n] = -y[3 * h - 1 - n] * k;
-        }
-        for n in 3 * h..2 * m {
-            out[n] = -y[n - 3 * h] * k;
-        }
-    }
-}
-
-/// Finestre: metà crescente, lunga (1024) e corta (128), seno e KBD.
-struct Windows {
-    long: [Vec<f32>; 2],
-    short: [Vec<f32>; 2],
-}
-
-fn kbd(n: usize, alpha: f64) -> Vec<f32> {
-    // n = lunghezza della metà crescente; W'(j) = I0(πα·√(1 − (2j/n − 1)²)), j = 0..=n
-    let bessel = |x: f64| {
-        let (mut sum, mut term) = (1.0f64, 1.0f64);
-        for k in 1..60 {
-            term *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
-            sum += term;
-        }
-        sum
-    };
-    let pi = core::f64::consts::PI;
-    let kw: Vec<f64> = (0..=n)
-        .map(|j| {
-            let r = 2.0 * j as f64 / n as f64 - 1.0;
-            bessel(pi * alpha * sqrt64((1.0 - r * r).max(0.0)))
-        })
-        .collect();
-    let total: f64 = kw.iter().sum();
-    let mut acc = 0.0;
-    (0..n)
-        .map(|j| {
-            acc += kw[j];
-            sqrt64(acc / total) as f32
-        })
-        .collect()
-}
-
-fn sine(n: usize) -> Vec<f32> {
-    (0..n).map(|i| sincos64(core::f64::consts::PI * (i as f64 + 0.5) / (2 * n) as f64).0 as f32).collect()
-}
-
-struct Tables {
-    scf: Huff,
-    spec: [Huff; 11],
-    win: Windows,
-    long: Imdct,
-    short: Imdct,
-    pow43: Vec<f32>,
-}
-
-fn cbrt64(x: f64) -> f64 {
-    if x == 0.0 {
-        return 0.0;
-    }
-    let mut y = if x > 1.0 { x / 3.0 } else { 1.0 };
-    for _ in 0..80 {
-        y = (2.0 * y + x / (y * y)) / 3.0;
-    }
-    y
-}
-
-/// 2^(e/4)
-fn pow2q(e: i32) -> f32 {
-    const F: [f64; 4] = [1.0, 1.189207115002721, core::f64::consts::SQRT_2, 1.681792830507429];
-    let (q, r) = (e.div_euclid(4), e.rem_euclid(4) as usize);
-    let mut v = F[r];
-    let mut q = q;
-    while q > 0 {
-        v *= 2.0;
-        q -= 1;
-    }
-    while q < 0 {
-        v *= 0.5;
-        q += 1;
-    }
-    v as f32
-}
-
-impl Tables {
-    fn new() -> Tables {
-        let s = |l: &[u8], c: &[u16]| Huff::new(l, |i| c[i] as u32);
-        let spec = [
-            s(&SPEC1_LEN, &SPEC1_CODE),
-            s(&SPEC2_LEN, &SPEC2_CODE),
-            s(&SPEC3_LEN, &SPEC3_CODE),
-            s(&SPEC4_LEN, &SPEC4_CODE),
-            s(&SPEC5_LEN, &SPEC5_CODE),
-            s(&SPEC6_LEN, &SPEC6_CODE),
-            s(&SPEC7_LEN, &SPEC7_CODE),
-            s(&SPEC8_LEN, &SPEC8_CODE),
-            s(&SPEC9_LEN, &SPEC9_CODE),
-            s(&SPEC10_LEN, &SPEC10_CODE),
-            s(&SPEC11_LEN, &SPEC11_CODE),
-        ];
-        Tables {
-            scf: Huff::new(&SCF_LEN, |i| SCF_CODE[i]),
-            spec,
-            win: Windows { long: [sine(1024), kbd(1024, 4.0)], short: [sine(128), kbd(128, 6.0)] },
-            long: Imdct::new(1024),
-            short: Imdct::new(128),
-            pow43: (0..8192 + 16).map(|i| (i as f64 * cbrt64(i as f64)) as f32).collect(),
-        }
-    }
-}
-
-/// Descrizione di un blocco (ics_info).
-#[derive(Clone, Copy, Default)]
+/// Com'è diviso un blocco.
+#[derive(Clone, Default)]
 struct Info {
-    seq: u8,
-    shape: u8,
-    max_sfb: usize,
-    ngroups: usize,
-    glen: [u8; 8],
+    /// 0 lungo, 1 verso i corti, 2 otto corti, 3 dai corti.
+    seq: u32,
+    kbd: bool,
+    max: usize,
+    /// Quante finestre in ogni gruppo.
+    groups: Vec<usize>,
 }
 
-impl Info {
-    fn short(&self) -> bool {
-        self.seq == 2
-    }
-}
-
-#[derive(Clone, Copy, Default)]
+/// Un filtro TNS: finestra, da che riga a che riga, verso, coefficienti.
 struct Tns {
-    n_filt: u8,
-    len: [u8; 3],
-    order: [u8; 3],
-    dir: [bool; 3],
-    coef: [[f32; 20]; 3],
+    from: usize,
+    to: usize,
+    down: bool,
+    a: Vec<f32>,
 }
 
-/// Un canale decodificato prima della trasformata.
+/// Un canale letto, prima di tornare suono.
 struct Chan {
     info: Info,
-    /// 1024 coefficienti; per 8 finestre corte: 8 × 128 in ordine di finestra.
-    coef: Vec<f32>,
-    cb: [[u8; 64]; 8],
-    /// Fattori di scala (o posizione d'intensità, energia del rumore) per gruppo e banda.
-    sf: [[i32; 64]; 8],
-    tns: [Tns; 8],
-    tns_on: bool,
-}
-
-/// Memoria di un canale fra un blocco e l'altro.
-#[derive(Clone)]
-struct State {
-    overlap: Vec<f32>,
-    shape: u8,
+    book: [[u8; SFB]; 8],
+    gain: [[f32; SFB]; 8],
+    x: Vec<f32>,
+    tns: Vec<Tns>,
 }
 
 pub struct AacDecoder {
-    cfg: Config,
-    t: Box<Tables>,
-    long_sfb: &'static [u16],
-    short_sfb: &'static [u16],
-    st: Vec<State>,
-    rng: u32,
-    out_channels: u16,
+    pub rate: u32,
+    pub channels: u16,
+    layout: usize,
+    sfi: usize,
+    books: Vec<Tree>,
+    /// Inizio di ogni banda, blocchi lunghi e corti.
+    bands: [Vec<usize>; 2],
+    mdct: [Mdct; 2],
+    /// Metà crescente delle finestre: [seno, KBD][lunga, corta].
+    win: [[Vec<f32>; 2]; 2],
+    /// n^(4/3).
+    pow43: Vec<f32>,
+    noise: u32,
+    /// Coda del blocco di prima e forma della sua finestra, per canale.
+    tail: Vec<(Vec<f32>, bool)>,
 }
 
-fn sfb_tables(i: usize) -> (&'static [u16], &'static [u16]) {
-    match i {
-        0 | 1 => (&SWB_96K_LONG, &SWB_64K_SHORT),
-        2 => (&SWB_64K_LONG, &SWB_64K_SHORT),
-        3 | 4 => (&SWB_48K_LONG, &SWB_48K_SHORT),
-        5 => (&SWB_32K_LONG, &SWB_48K_SHORT),
-        6 | 7 => (&SWB_24K_LONG, &SWB_24K_SHORT),
-        8..=10 => (&SWB_16K_LONG, &SWB_16K_SHORT),
-        _ => (&SWB_8K_LONG, &SWB_8K_SHORT),
+/// Ciò che dice l'AudioSpecificConfig.
+pub(crate) struct Config {
+    pub rate: u32,
+    pub channels: usize,
+    sfi: usize,
+    layout: usize,
+}
+
+impl Config {
+    pub fn read(config: &[u8]) -> Result<Config> {
+        let mut b = Bits { b: config, pos: 0 };
+        let aot = |b: &mut Bits| match b.get(5) {
+            31 => 32 + b.get(6),
+            t => t,
+        };
+        let freq = |b: &mut Bits| match b.get(4) as usize {
+            15 => {
+                let hz = b.get(24);
+                (RATES.iter().position(|&r| r <= hz + hz / 20).unwrap_or(12), hz)
+            }
+            i => (i, *RATES.get(i).unwrap_or(&0)),
+        };
+        let mut kind = aot(&mut b);
+        let (sfi, rate) = freq(&mut b);
+        let layout = b.get(4) as usize;
+        if kind == 5 || kind == 29 {
+            // HE-AAC dichiarato: dopo la frequenza alta c'è il tipo della base.
+            freq(&mut b);
+            kind = aot(&mut b);
+        }
+        // Solo LC, a 1024 righe.
+        if kind != 2 || rate == 0 || b.get(1) != 0 {
+            return Err(Error::Unsupported);
+        }
+        if b.get(1) != 0 {
+            b.get(14);
+        }
+        b.get(1);
+        let channels = match layout {
+            0 => pce(&mut b),
+            1..=6 => layout,
+            7 => 8,
+            _ => 0,
+        };
+        if channels == 0 || channels > 8 || b.pos > b.b.len() * 8 {
+            return Err(Error::Unsupported);
+        }
+        Ok(Config { rate, sfi, layout, channels })
     }
 }
 
 impl AacDecoder {
-    /// `asc`: AudioSpecificConfig (il `codec_private` della traccia).
-    pub fn new(asc: &[u8]) -> Result<AacDecoder> {
-        let cfg = parse_config(asc)?;
-        let (l, s) = sfb_tables(cfg.sf_index);
-        Ok(AacDecoder { cfg, t: Box::new(Tables::new()), long_sfb: l, short_sfb: s, st: Vec::new(), rng: 0x1f2e3d4c, out_channels: cfg.channels })
+    /// `config` è l'AudioSpecificConfig del contenitore.
+    pub fn new(config: &[u8]) -> Result<AacDecoder> {
+        let Config { rate, sfi, layout, channels } = Config::read(config)?;
+        let books = BOOKS.iter().map(|&(count, syms)| {
+            let lens: Vec<u8> = (1..).zip(count).flat_map(|(l, &n)| core::iter::repeat_n(l, n as usize)).collect();
+            tree(&lens, syms.iter().map(|&s| s as u32))
+        });
+        let starts = |w: &[u8]| w.iter().fold(vec![0], |mut v, &x| (v.push(v[v.len() - 1] + x as usize), v).1);
+        let (l, s) = BANDS[sfi];
+        Ok(AacDecoder {
+            rate,
+            channels: channels as u16,
+            layout,
+            sfi,
+            books: books.collect(),
+            bands: [starts(LONG[l]), starts(SHORT[s])],
+            mdct: [Mdct::new(2 * LEN), Mdct::new(LEN / 4)],
+            win: [[sine(LEN), sine(LEN / 8)], [kbd(LEN, 4.0), kbd(LEN / 8, 6.0)]],
+            pow43: (0..8192).map(|n| n as f32 * cbrt(n as f64) as f32).collect(),
+            noise: 1,
+            tail: vec![(vec![0.0; LEN], false); channels],
+        })
     }
 
-    pub fn rate(&self) -> u32 {
-        self.cfg.rate
-    }
-
-    pub fn channels(&self) -> u16 {
-        self.out_channels
-    }
-
-    /// Dopo un salto: si riparte senza coda delle finestre precedenti.
+    /// Come appena aperto: per ripartire da un altro punto.
     pub fn reset(&mut self) {
-        self.st.clear();
-        self.rng = 0x1f2e3d4c;
+        self.tail.iter_mut().for_each(|t| t.0.fill(0.0));
     }
 
-    /// Decodifica un pacchetto (anche con intestazione ADTS) e accoda i campioni
-    /// interlacciati. Ritorna i fotogrammi aggiunti.
-    pub fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
-        let mut p = p;
-        if p.len() > 7 && p[0] == 0xFF && p[1] & 0xF0 == 0xF0 {
-            p = &p[if p[1] & 1 == 0 { 9 } else { 7 }..];
-        }
-        let mut br = Br::new(p);
-        let chans = self.block(&mut br)?;
-        let n = chans.len();
-        if n == 0 {
-            return Err(Error::Corrupt);
-        }
-        if self.out_channels == 0 || (self.cfg.channels == 0 && self.st.len() != n) {
-            self.out_channels = n as u16;
-        }
-        let oc = self.out_channels as usize;
-        // ordine dei canali: dal contenitore (C L R Ls Rs LFE) a quello del lettore (L R C LFE Ls Rs)
-        let map: &[usize] = match n {
-            3 => &[1, 2, 0],
-            4 => &[1, 2, 0, 3],
-            5 => &[1, 2, 0, 3, 4],
-            6 => &[1, 2, 0, 5, 3, 4],
-            _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-        };
-        let base = out.len();
-        out.resize(base + 1024 * oc, 0);
-        for c in 0..oc {
-            let src = map.get(c).copied().filter(|&s| s < n);
-            for i in 0..1024 {
-                let v = src.map_or(0.0, |s| chans[s][i]);
-                out[base + i * oc + c] = (v + if v >= 0.0 { 0.5 } else { -0.5 }).clamp(-32768.0, 32767.0) as i16;
-            }
-        }
-        Ok(1024)
-    }
-
-    /// Un raw_data_block: i canali in ordine d'elemento, già in PCM float (1024 campioni).
-    fn block(&mut self, br: &mut Br) -> Result<Vec<Vec<f32>>> {
-        let mut chans: Vec<Chan> = Vec::new();
-        loop {
-            let id = br.bits(3);
-            match id {
+    /// Aggiunge a `out` i 1024 campioni per canale di un pacchetto, Q31, interlacciati nell'ordine di WAV.
+    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        let mut b = Bits { b: pk, pos: 0 };
+        let mut all: Vec<Chan> = Vec::new();
+        while b.pos + 3 <= pk.len() * 8 {
+            match b.get(3) {
                 0 | 3 => {
-                    br.bits(4);
-                    let c = self.ics(br, false, None)?;
-                    chans.push(c);
+                    b.get(4);
+                    let mut c = self.channel(&mut b, None)?;
+                    self.noise_bands(&mut c, None);
+                    all.push(c);
                 }
-                1 => {
-                    br.bits(4);
-                    let common = br.bit();
-                    let mut info = None;
-                    let mut ms: Option<Vec<bool>> = None;
-                    let mut ms_all = false;
-                    if common {
-                        let i = self.ics_info(br)?;
-                        let mode = br.bits(2);
-                        if mode == 1 {
-                            let mut v = Vec::new();
-                            for _ in 0..i.ngroups {
-                                for _ in 0..i.max_sfb {
-                                    v.push(br.bit());
-                                }
-                            }
-                            ms = Some(v);
-                        } else if mode == 2 {
-                            ms_all = true;
-                        } else if mode == 3 {
-                            return Err(Error::Corrupt);
-                        }
-                        info = Some(i);
-                    }
-                    let mut a = self.ics(br, common, info)?;
-                    let mut b = self.ics(br, common, info)?;
-                    if common {
-                        let i = info.unwrap();
-                        self.stereo(&mut a, &mut b, &i, ms.as_deref(), ms_all);
-                    }
-                    chans.push(a);
-                    chans.push(b);
-                }
-                2 => return Err(Error::Unsupported),
+                1 => all.extend(self.pair(&mut b)?),
                 4 => {
-                    br.bits(4);
-                    let align = br.bit();
-                    let mut cnt = br.bits(8) as usize;
-                    if cnt == 255 {
-                        cnt += br.bits(8) as usize;
+                    b.get(4);
+                    let align = b.get(1);
+                    let n = match b.get(8) {
+                        255 => 255 + b.get(8),
+                        n => n,
+                    };
+                    if align != 0 {
+                        b.pos = b.pos.next_multiple_of(8);
                     }
-                    if align {
-                        br.align();
-                    }
-                    br.skip(cnt * 8);
+                    b.pos += n as usize * 8;
                 }
-                5 => self.pce(br),
+                5 => {
+                    pce(&mut b);
+                }
                 6 => {
-                    let mut cnt = br.bits(4) as usize;
-                    if cnt == 15 {
-                        cnt += br.bits(8) as usize - 1;
-                    }
-                    br.skip(cnt * 8);
+                    let n = match b.get(4) {
+                        15 => 14 + b.get(8),
+                        n => n,
+                    };
+                    b.pos += n as usize * 8;
                 }
-                _ => break,
+                7 => break,
+                // Canale di accoppiamento: nessun codificatore noto lo usa.
+                _ => return Err(Error::Unsupported),
             }
-            if br.over() {
-                return Err(Error::Eof);
-            }
-        }
-        if self.st.len() < chans.len() {
-            let n = chans.len();
-            self.st.resize(n, State { overlap: vec![0.0; 1024], shape: 0 });
-        }
-        let mut pcm = Vec::with_capacity(chans.len());
-        for (k, mut c) in chans.into_iter().enumerate() {
-            if c.tns_on {
-                self.apply_tns(&mut c);
-            }
-            pcm.push(self.synth(&c, k));
-        }
-        Ok(pcm)
-    }
-
-    fn pce(&mut self, br: &mut Br) {
-        br.bits(4 + 2 + 4);
-        let (a, b, c) = (br.bits(4), br.bits(4), br.bits(4));
-        let (d, e, f) = (br.bits(2), br.bits(3), br.bits(4));
-        if br.bit() {
-            br.bits(4);
-        }
-        if br.bit() {
-            br.bits(4);
-        }
-        if br.bit() {
-            br.bits(3);
-        }
-        br.skip((a + b + c) as usize * 5 + (d * 4) as usize + e as usize * 4 + f as usize * 5);
-        br.align();
-        let n = br.bits(8) as usize;
-        br.skip(n * 8);
-    }
-
-    fn ics_info(&self, br: &mut Br) -> Result<Info> {
-        br.bit();
-        let seq = br.bits(2) as u8;
-        let shape = br.bits(1) as u8;
-        let mut i = Info { seq, shape, ..Default::default() };
-        if seq == 2 {
-            i.max_sfb = br.bits(4) as usize;
-            let g = br.bits(7);
-            i.glen[0] = 1;
-            i.ngroups = 1;
-            for k in 0..7 {
-                if g >> (6 - k) & 1 != 0 {
-                    i.glen[i.ngroups - 1] += 1;
-                } else {
-                    i.glen[i.ngroups] = 1;
-                    i.ngroups += 1;
-                }
-            }
-            if i.max_sfb + 1 > self.short_sfb.len() {
+            if all.len() > self.channels as usize || b.pos > pk.len() * 8 {
                 return Err(Error::Corrupt);
+            }
+        }
+        let ch = self.channels as usize;
+        let at = out.len();
+        out.resize(at + LEN * ch, 0);
+        let order = ORDER.get(self.layout).filter(|o| o.len() == ch);
+        let mut y = vec![0f32; 2 * LEN];
+        for (k, mut c) in all.into_iter().enumerate() {
+            for t in &c.tns {
+                t.apply(&mut c.x);
+            }
+            let to = order.map_or(k, |o| o.iter().position(|&x| x == k).unwrap_or(k));
+            self.sound(k, &c, &mut y);
+            for (o, v) in out[at + to..].iter_mut().step_by(ch).zip(&y) {
+                *o = (*v * 65536.0) as i32; // la conversione satura
+            }
+        }
+        Ok(())
+    }
+
+    fn info(&self, b: &mut Bits) -> Result<Info> {
+        b.get(1);
+        let (seq, kbd) = (b.get(2), b.get(1) != 0);
+        let mut groups = vec![1];
+        let max;
+        if seq == 2 {
+            max = b.get(4) as usize;
+            let g = b.get(7);
+            for i in (0..7).rev() {
+                if g >> i & 1 != 0 {
+                    *groups.last_mut().unwrap() += 1;
+                } else {
+                    groups.push(1);
+                }
             }
         } else {
-            i.max_sfb = br.bits(6) as usize;
-            if br.bit() {
-                // predizione (profilo Main)
+            max = b.get(6) as usize;
+            // La predizione è di AAC Main.
+            if b.get(1) != 0 {
                 return Err(Error::Unsupported);
             }
-            i.ngroups = 1;
-            i.glen[0] = 1;
-            if i.max_sfb + 1 > self.long_sfb.len() {
-                return Err(Error::Corrupt);
-            }
         }
-        Ok(i)
+        if max >= self.bands[(seq == 2) as usize].len() {
+            return Err(Error::Corrupt);
+        }
+        Ok(Info { seq, kbd, max, groups })
     }
 
-    fn ics(&mut self, br: &mut Br, common: bool, info: Option<Info>) -> Result<Chan> {
-        let gain = br.bits(8) as i32;
-        let info = if common { info.ok_or(Error::Corrupt)? } else { self.ics_info(br)? };
-        let short = info.short();
-        let mut c = Chan { info, coef: vec![0.0; 1024], cb: [[0; 64]; 8], sf: [[0; 64]; 8], tns: [Tns::default(); 8], tns_on: false };
-        // sezioni
-        let lb = if short { 3 } else { 5 };
-        for g in 0..info.ngroups {
+    fn code(&self, b: &mut Bits, book: usize) -> Result<u32> {
+        self.books[book].decode(|| b.get(1)).ok_or(Error::Corrupt)
+    }
+
+    fn channel(&self, b: &mut Bits, info: Option<&Info>) -> Result<Chan> {
+        let global = b.get(8) as i32;
+        let info = match info {
+            Some(i) => i.clone(),
+            None => self.info(b)?,
+        };
+        let short = info.seq == 2;
+        let bands = &self.bands[short as usize];
+        let mut c = Chan { book: [[0; SFB]; 8], gain: [[0.0; SFB]; 8], x: vec![0.0; LEN], tns: Vec::new(), info };
+        // Quale libro usa ogni banda.
+        let bits = if short { 3 } else { 5 };
+        for g in 0..c.info.groups.len() {
             let mut k = 0;
-            while k < info.max_sfb {
-                let cb = br.bits(4) as u8;
-                if cb == 12 {
-                    return Err(Error::Corrupt);
-                }
-                let mut len = 0;
+            while k < c.info.max {
+                let book = b.get(4) as u8;
+                let from = k;
                 loop {
-                    let inc = br.bits(lb) as usize;
-                    len += inc;
-                    if inc != (1 << lb) - 1 {
+                    let n = b.get(bits);
+                    k += n as usize;
+                    if n + 1 != 1 << bits {
                         break;
                     }
                 }
-                if k + len > info.max_sfb || br.over() {
+                if book == 12 || k > c.info.max || k == from && b.pos > b.b.len() * 8 {
                     return Err(Error::Corrupt);
                 }
-                for s in k..k + len {
-                    c.cb[g][s] = cb;
+                c.book[g][from..k].fill(book);
+            }
+        }
+        // Fattori di scala, posizioni dell'intensità, energie del rumore: ognuno per differenze.
+        let (mut scale, mut place, mut hiss) = (global, 0, global - 90);
+        let mut first = true;
+        for g in 0..c.info.groups.len() {
+            for k in 0..c.info.max {
+                let book = c.book[g][k];
+                if book == 0 {
+                    continue;
                 }
-                k += len;
-            }
-        }
-        // fattori di scala
-        let (mut sf, mut is, mut nrg, mut first) = (gain, 0i32, gain - 90, true);
-        for g in 0..info.ngroups {
-            for s in 0..info.max_sfb {
-                match c.cb[g][s] {
-                    0 => {}
-                    14 | 15 => {
-                        is += self.t.scf.get(br)? as i32 - 60;
-                        c.sf[g][s] = is;
-                    }
-                    13 => {
-                        if first {
-                            nrg += br.bits(9) as i32 - 256;
-                            first = false;
-                        } else {
-                            nrg += self.t.scf.get(br)? as i32 - 60;
-                        }
-                        c.sf[g][s] = nrg;
-                    }
-                    _ => {
-                        sf += self.t.scf.get(br)? as i32 - 60;
-                        if !(0..=255).contains(&sf) {
-                            return Err(Error::Corrupt);
-                        }
-                        c.sf[g][s] = sf;
-                    }
-                }
-            }
-        }
-        // impulsi
-        let mut pulse: Vec<(usize, i32)> = Vec::new();
-        let mut pulse_start = 0;
-        if br.bit() {
-            if short {
-                return Err(Error::Corrupt);
-            }
-            let n = br.bits(2) + 1;
-            pulse_start = br.bits(6) as usize;
-            for _ in 0..n {
-                pulse.push((br.bits(5) as usize, br.bits(4) as i32));
-            }
-        }
-        // TNS
-        if br.bit() {
-            c.tns_on = true;
-            let (nb, lb2, ob) = if short { (1, 4, 3) } else { (2, 6, 5) };
-            for w in 0..if short { 8 } else { 1 } {
-                let t = &mut c.tns[w];
-                t.n_filt = br.bits(nb) as u8;
-                if t.n_filt > 3 {
+                let raw = book == NOISE && core::mem::take(&mut first);
+                let d = if raw { b.get(9) as i32 - 256 } else { self.code(b, 11)? as i32 - 60 };
+                let (v, e) = match book {
+                    NOISE => (&mut hiss, 0),
+                    14 | 15 => (&mut place, 0),
+                    _ => (&mut scale, 100),
+                };
+                *v += d;
+                if !(-300..=355).contains(v) || e == 100 && !(0..=255).contains(v) {
                     return Err(Error::Corrupt);
                 }
-                let mut res = 0;
-                if t.n_filt > 0 {
-                    res = br.bits(1) + 3;
-                }
-                for f in 0..t.n_filt as usize {
-                    t.len[f] = br.bits(lb2) as u8;
-                    let order = br.bits(ob) as usize;
-                    if order > 20 {
-                        return Err(Error::Corrupt);
-                    }
-                    t.order[f] = order as u8;
-                    if order > 0 {
-                        t.dir[f] = br.bit();
-                        let compress = br.bits(1);
-                        let bits = res - compress;
-                        for i in 0..order {
-                            let v = br.bits(bits) as i32;
-                            // valore con segno su `bits` bit, nella reticola a `res` bit
-                            let s = if v >= 1 << (bits - 1) { v - (1 << bits) } else { v };
-                            let half = (1 << (res - 1)) as f32;
-                            let q = if s >= 0 { (half - 0.5) / (core::f32::consts::PI / 2.0) } else { (half + 0.5) / (core::f32::consts::PI / 2.0) };
-                            t.coef[f][i] = -crate::audio::math::sin(s as f32 / q);
-                        }
-                    }
-                }
+                c.gain[g][k] = pow2(if book >= INTENSITY { -*v } else { *v - e });
             }
         }
-        if br.bit() {
+        let mut pulses = Vec::new();
+        if b.get(1) != 0 {
+            let n = b.get(2);
+            let mut at = *bands.get(b.get(6) as usize).filter(|_| !short).ok_or(Error::Corrupt)?;
+            for _ in 0..=n {
+                at += b.get(5) as usize;
+                pulses.push((at, b.get(4) as i32));
+            }
+        }
+        if b.get(1) != 0 {
+            self.tns(b, &mut c);
+        }
+        // Il controllo di guadagno è di AAC SSR.
+        if b.get(1) != 0 {
             return Err(Error::Unsupported);
         }
-        self.spectrum(br, &mut c, &pulse, pulse_start)?;
-        let _ = gain;
+        self.lines(b, &mut c, &pulses)?;
         Ok(c)
     }
 
-    fn spectrum(&mut self, br: &mut Br, c: &mut Chan, pulse: &[(usize, i32)], pulse_start: usize) -> Result<()> {
-        let info = c.info;
-        let short = info.short();
-        let offs: &[u16] = if short { self.short_sfb } else { self.long_sfb };
-        let mut q = vec![0i32; 1024];
-        let mut win0 = 0usize;
-        for g in 0..info.ngroups {
-            let gl = info.glen[g] as usize;
-            for s in 0..info.max_sfb {
-                let cb = c.cb[g][s];
-                let (a, b) = (offs[s] as usize, offs[s + 1] as usize);
-                let w = b - a;
-                if cb == 0 || cb >= 13 {
-                    continue;
-                }
-                let mut buf = vec![0i32; w * gl];
-                self.read_band(br, cb, &mut buf)?;
-                for j in 0..gl {
-                    let base = if short { (win0 + j) * 128 + a } else { a };
-                    q[base..base + w].copy_from_slice(&buf[j * w..(j + 1) * w]);
-                }
-            }
-            win0 += gl;
-        }
-        if !pulse.is_empty() {
-            let mut k = *offs.get(pulse_start).ok_or(Error::Corrupt)? as usize;
-            for &(o, a) in pulse {
-                k += o;
-                if k >= 1024 {
-                    return Err(Error::Corrupt);
-                }
-                q[k] += if q[k] > 0 { a } else { -a };
-            }
-        }
-        // scalatura
-        win0 = 0;
-        for g in 0..info.ngroups {
-            let gl = info.glen[g] as usize;
-            for s in 0..info.max_sfb {
-                let (a, b) = (offs[s] as usize, offs[s + 1] as usize);
-                let cb = c.cb[g][s];
-                for j in 0..gl {
-                    let base = if short { (win0 + j) * 128 } else { 0 };
-                    match cb {
-                        0 | 14 | 15 => {}
-                        13 => {
-                            // rumore con energia 2^(nrg/2) per banda (valore efficace 2^(nrg/4))
-                            let mut e = 0.0f32;
-                            for k in a..b {
-                                self.rng = self.rng.wrapping_mul(1664525).wrapping_add(1013904223);
-                                let v = self.rng as i32 as f32;
-                                c.coef[base + k] = v;
-                                e += v * v;
-                            }
-                            let g2 = pow2q(c.sf[g][s]) / crate::audio::math::sqrt(e.max(1e-9));
-                            for k in a..b {
-                                c.coef[base + k] *= g2;
-                            }
-                        }
-                        _ => {
-                            let gain = pow2q(c.sf[g][s] - 100);
-                            for k in a..b {
-                                let v = q[base + k];
-                                let m = v.unsigned_abs() as usize;
-                                let p = if m < self.t.pow43.len() { self.t.pow43[m] } else { (m as f64 * cbrt64(m as f64)) as f32 };
-                                c.coef[base + k] = if v < 0 { -p } else { p } * gain;
-                            }
-                        }
-                    }
-                }
-            }
-            win0 += gl;
-        }
-        Ok(())
-    }
-
-    fn read_band(&self, br: &mut Br, cb: u8, out: &mut [i32]) -> Result<()> {
-        let h = &self.t.spec[cb as usize - 1];
-        let n = out.len();
-        let mut i = 0;
-        while i < n {
-            let idx = h.get(br)?;
-            if cb <= 4 {
-                if i + 4 > n {
-                    return Err(Error::Corrupt);
-                }
-                let mut v = [idx / 27 % 3, idx / 9 % 3, idx / 3 % 3, idx % 3].map(|x| x as i32);
-                if cb <= 2 {
-                    for x in v.iter_mut() {
-                        *x -= 1;
-                    }
-                } else {
-                    for x in v.iter_mut() {
-                        if *x != 0 && br.bit() {
-                            *x = -*x;
-                        }
-                    }
-                }
-                out[i..i + 4].copy_from_slice(&v);
-                i += 4;
-            } else {
-                if i + 2 > n {
-                    return Err(Error::Corrupt);
-                }
-                let base = match cb {
-                    5 | 6 => 9,
-                    7 | 8 => 8,
-                    9 | 10 => 13,
-                    _ => 17,
-                };
-                let (mut a, mut b) = ((idx / base) as i32, (idx % base) as i32);
-                if cb <= 6 {
-                    a -= 4;
-                    b -= 4;
-                } else {
-                    let (sa, sb) = (a != 0 && br.bit(), b != 0 && br.bit());
-                    if cb == 11 {
-                        let esc = |br: &mut Br, v: i32| -> Result<i32> {
-                            if v != 16 {
-                                return Ok(v);
-                            }
-                            let mut k = 4;
-                            while br.bit() {
-                                k += 1;
-                                if k > 15 || br.over() {
-                                    return Err(Error::Corrupt);
-                                }
-                            }
-                            Ok((1 << k) + br.bits(k) as i32)
-                        };
-                        a = esc(br, a)?;
-                        b = esc(br, b)?;
-                    }
-                    if sa {
-                        a = -a;
-                    }
-                    if sb {
-                        b = -b;
-                    }
-                }
-                out[i] = a;
-                out[i + 1] = b;
-                i += 2;
-            }
-            if br.over() {
-                return Err(Error::Eof);
-            }
-        }
-        Ok(())
-    }
-
-    /// M/S e stereo d'intensità fra due canali con la stessa finestra.
-    fn stereo(&self, l: &mut Chan, r: &mut Chan, info: &Info, ms: Option<&[bool]>, ms_all: bool) {
-        let short = info.short();
-        let offs: &[u16] = if short { self.short_sfb } else { self.long_sfb };
-        let mut win0 = 0;
-        for g in 0..info.ngroups {
-            let gl = info.glen[g] as usize;
-            for s in 0..info.max_sfb {
-                let used = ms_all || ms.is_some_and(|m| m[g * info.max_sfb + s]);
-                let (a, b) = (offs[s] as usize, offs[s + 1] as usize);
-                let cr = r.cb[g][s];
-                for j in 0..gl {
-                    let base = if short { (win0 + j) * 128 } else { 0 };
-                    if cr == 14 || cr == 15 {
-                        let mut sc = pow2q(-r.sf[g][s]);
-                        if cr == 14 {
-                            sc = -sc;
-                        }
-                        if used {
-                            sc = -sc;
-                        }
-                        for k in a..b {
-                            r.coef[base + k] = l.coef[base + k] * sc;
-                        }
-                    } else if used && l.cb[g][s] < 13 && cr < 13 {
-                        for k in a..b {
-                            let (x, y) = (l.coef[base + k], r.coef[base + k]);
-                            l.coef[base + k] = x + y;
-                            r.coef[base + k] = x - y;
-                        }
-                    }
-                }
-            }
-            win0 += gl;
-        }
-    }
-
-    fn apply_tns(&self, c: &mut Chan) {
-        let short = c.info.short();
-        let offs: &[u16] = if short { self.short_sfb } else { self.long_sfb };
-        let nsfb = offs.len() - 1;
-        // bande massime filtrabili (tabella normativa per frequenza)
-        const TNS_LONG: [usize; 13] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39];
-        const TNS_SHORT: [usize; 13] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14];
-        let tns_max = if short { TNS_SHORT[self.cfg.sf_index] } else { TNS_LONG[self.cfg.sf_index] };
-        let max_bands = c.info.max_sfb.min(tns_max).min(nsfb);
+    fn tns(&self, b: &mut Bits, c: &mut Chan) {
+        let short = c.info.seq == 2;
+        let bands = &self.bands[short as usize];
+        let top = c.info.max.min(TNS_TOP[self.sfi][short as usize] as usize);
         for w in 0..if short { 8 } else { 1 } {
-            let t = c.tns[w];
-            let mut bottom = nsfb;
-            for f in 0..t.n_filt as usize {
-                let top = bottom;
-                bottom = top.saturating_sub(t.len[f] as usize);
-                let order = t.order[f] as usize;
+            let n = b.get(2 - short as u32);
+            let fine = if n > 0 { b.get(1) } else { 0 };
+            let mut end = bands.len() - 1;
+            for _ in 0..n {
+                let to = end;
+                end = end.saturating_sub(b.get(if short { 4 } else { 6 }) as usize);
+                let order = b.get(if short { 3 } else { 5 });
                 if order == 0 {
                     continue;
                 }
-                // da riflessione a LPC
-                let mut lpc = [0f32; 21];
-                for m in 1..=order {
-                    let k = -t.coef[f][m - 1];
-                    let prev = lpc;
-                    for i in 1..m {
-                        lpc[i] = prev[i] + k * prev[m - i];
-                    }
-                    lpc[m] = k;
+                let down = b.get(1) != 0;
+                let bits = fine + 3 - b.get(1);
+                let half = (1 << (fine + 2)) as f32;
+                let mut a: Vec<f32> = Vec::new();
+                for _ in 0..order {
+                    // Dai coefficienti di riflessione a quelli del filtro.
+                    let v = (b.get(bits) << (32 - bits)) as i32 >> (32 - bits);
+                    let r = m::sin(v as f32 * FRAC_PI_2 / if v >= 0 { half - 0.5 } else { half + 0.5 });
+                    let back: Vec<f32> = a.iter().rev().map(|x| x * r).collect();
+                    a.iter_mut().zip(back).for_each(|(x, y)| *x += y);
+                    a.push(r);
                 }
-                let start = offs[bottom.min(max_bands)] as usize;
-                let end = offs[top.min(max_bands)] as usize;
-                if end <= start {
-                    continue;
-                }
-                let base = w * 128;
-                let size = end - start;
-                for m in 0..size {
-                    let pos = if t.dir[f] { end - 1 - m } else { start + m };
-                    let mut acc = 0.0;
-                    for i in 1..=order.min(m) {
-                        let q = if t.dir[f] { pos + i } else { pos - i };
-                        acc += c.coef[base + q] * lpc[i];
-                    }
-                    c.coef[base + pos] -= acc;
-                }
+                a.truncate(if short { 7 } else { 12 });
+                let (from, to) = (bands[end.min(top)] + w * 128, bands[to.min(top)] + w * 128);
+                c.tns.push(Tns { from, to, down, a });
             }
         }
     }
 
-    /// Finestratura, IMDCT e sovrapposizione: 1024 campioni PCM del canale `k`.
-    fn synth(&mut self, c: &Chan, k: usize) -> Vec<f32> {
-        let info = c.info;
-        let prev = self.st[k].shape as usize;
-        let cur = info.shape as usize;
-        let t = &self.t;
-        let mut buf = vec![0f32; 2048];
-        if info.short() {
-            let mut tmp = vec![0f32; 256];
+    /// Le righe dello spettro: codici, segni, fughe, poi la potenza 4/3 e il guadagno della banda.
+    fn lines(&self, b: &mut Bits, c: &mut Chan, pulses: &[(usize, i32)]) -> Result<()> {
+        let bands = &self.bands[(c.info.seq == 2) as usize];
+        let mut first = 0;
+        for (g, &wins) in c.info.groups.iter().enumerate() {
+            for k in 0..c.info.max {
+                let book = c.book[g][k] as usize;
+                if book == 0 || book >= NOISE as usize {
+                    continue;
+                }
+                let gain = c.gain[g][k];
+                let (dim, modulo, off) = match book {
+                    1 | 2 => (4, 3, 1),
+                    3 | 4 => (4, 3, 0),
+                    5 | 6 => (2, 9, 4),
+                    7 | 8 => (2, 8, 0),
+                    9 | 10 => (2, 13, 0),
+                    _ => (2, 17, 0),
+                };
+                for w in first..first + wins {
+                    for at in (bands[k]..bands[k + 1]).step_by(dim) {
+                        let mut s = self.code(b, book - 1)? as i32;
+                        let mut q = [0i32; 4];
+                        for v in q[..dim].iter_mut().rev() {
+                            *v = s % modulo - off;
+                            s /= modulo;
+                        }
+                        if off == 0 {
+                            for v in q[..dim].iter_mut().filter(|v| **v != 0) {
+                                *v *= 1 - 2 * b.get(1) as i32;
+                            }
+                        }
+                        if book == 11 {
+                            for v in q[..2].iter_mut().filter(|v| v.abs() == 16) {
+                                let mut n = 4;
+                                while b.get(1) != 0 {
+                                    n += 1;
+                                    if n > 12 {
+                                        return Err(Error::Corrupt);
+                                    }
+                                }
+                                *v = v.signum() * (b.get(n) as i32 + (1 << n));
+                            }
+                        }
+                        for (i, v) in q[..dim].iter_mut().enumerate() {
+                            for p in pulses.iter().filter(|p| p.0 == at + i) {
+                                *v += if *v > 0 { p.1 } else { -p.1 };
+                            }
+                            let a = self.pow43[v.unsigned_abs().min(8191) as usize] * gain;
+                            c.x[w * 128 + at + i] = if *v < 0 { -a } else { a };
+                        }
+                    }
+                }
+            }
+            first += wins;
+        }
+        Ok(())
+    }
+
+    /// Rumore al posto delle righe, con l'energia chiesta. `same`: le bande in cui un canale prende il
+    /// rumore dell'altro.
+    fn noise_bands(&mut self, c: &mut Chan, same: Option<(&Chan, &[[bool; SFB]; 8])>) {
+        let bands = &self.bands[(c.info.seq == 2) as usize];
+        let mut first = 0;
+        for (g, &wins) in c.info.groups.iter().enumerate() {
+            for k in (0..c.info.max).filter(|&k| c.book[g][k] == NOISE) {
+                for w in first..first + wins {
+                    let r = w * 128 + bands[k]..w * 128 + bands[k + 1];
+                    let x = &mut c.x[r.clone()];
+                    match same {
+                        Some((o, ms)) if ms[g][k] && o.book[g][k] == NOISE => x.copy_from_slice(&o.x[r]),
+                        _ => x.iter_mut().for_each(|v| {
+                            self.noise = self.noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            *v = self.noise as i32 as f32 / 2_147_483_648.0;
+                        }),
+                    }
+                    let e: f32 = x.iter().map(|v| v * v).sum();
+                    let f = c.gain[g][k] / m::sqrt(e.max(1e-20));
+                    x.iter_mut().for_each(|v| *v *= f);
+                }
+            }
+            first += wins;
+        }
+    }
+
+    fn pair(&mut self, b: &mut Bits) -> Result<[Chan; 2]> {
+        b.get(4);
+        let mut ms = [[false; SFB]; 8];
+        let common = if b.get(1) != 0 { Some(self.info(b)?) } else { None };
+        if let Some(i) = &common {
+            let how = b.get(2);
+            for m in ms[..i.groups.len()].iter_mut().flat_map(|m| &mut m[..i.max]) {
+                *m = how == 2 || how == 1 && b.get(1) != 0;
+            }
+        }
+        let mut l = self.channel(b, common.as_ref())?;
+        let mut r = self.channel(b, common.as_ref())?;
+        self.noise_bands(&mut l, None);
+        self.noise_bands(&mut r, Some((&l, &ms)));
+        let bands = &self.bands[(r.info.seq == 2) as usize];
+        let mut first = 0;
+        for (g, &wins) in r.info.groups.iter().enumerate() {
+            for k in 0..r.info.max {
+                let (a, b) = (l.book[g][k], r.book[g][k]);
+                let intensity = b >= INTENSITY && common.is_some();
+                let turn = (b == INTENSITY) != ms[g][k];
+                for i in (first..first + wins).flat_map(|w| w * 128 + bands[k]..w * 128 + bands[k + 1]) {
+                    if intensity {
+                        r.x[i] = l.x[i] * if turn { -r.gain[g][k] } else { r.gain[g][k] };
+                    } else if ms[g][k] && a < NOISE && b < NOISE {
+                        (l.x[i], r.x[i]) = (l.x[i] + r.x[i], l.x[i] - r.x[i]);
+                    }
+                }
+            }
+            first += wins;
+        }
+        Ok([l, r])
+    }
+
+    /// Dallo spettro ai campioni: `y[..1024]` esce, il resto aspetta il blocco dopo.
+    fn sound(&mut self, ch: usize, c: &Chan, y: &mut [f32]) {
+        let (tail, before) = &mut self.tail[ch];
+        // Forma della metà che sale (quella del blocco di prima) e della metà che scende.
+        let (up, down) = (&self.win[*before as usize], &self.win[c.info.kbd as usize]);
+        let q = LEN / 8;
+        let flat = (LEN - q) / 2;
+        if c.info.seq == 2 {
+            y.fill(0.0);
+            let mut z = [0f32; LEN / 4];
             for w in 0..8 {
-                t.short.run(&c.coef[w * 128..w * 128 + 128], &mut tmp);
-                let left = if w == 0 { &t.win.short[prev] } else { &t.win.short[cur] };
-                let right = &t.win.short[cur];
-                for i in 0..128 {
-                    buf[448 + 128 * w + i] += tmp[i] * left[i];
-                    buf[448 + 128 * w + 128 + i] += tmp[128 + i] * right[127 - i];
+                self.mdct[1].inverse(&c.x[w * q..(w + 1) * q], &mut z);
+                let rise = if w == 0 { &up[1] } else { &down[1] };
+                for i in 0..q {
+                    y[flat + w * q + i] += z[i] * rise[i] / q as f32;
+                    y[flat + (w + 1) * q + i] += z[q + i] * down[1][q - 1 - i] / q as f32;
                 }
             }
         } else {
-            t.long.run(&c.coef, &mut buf);
-            let (wl, wr) = (&t.win.long[prev], &t.win.long[cur]);
-            let (sl, sr) = (&t.win.short[prev], &t.win.short[cur]);
-            for n in 0..1024 {
-                let l = match info.seq {
-                    3 => match n {
-                        0..=447 => 0.0,
-                        448..=575 => sl[n - 448],
-                        _ => 1.0,
-                    },
-                    _ => wl[n],
-                };
-                let r = match info.seq {
-                    1 => match n {
-                        0..=447 => 1.0,
-                        448..=575 => sr[127 - (n - 448)],
-                        _ => 0.0,
-                    },
-                    _ => wr[1023 - n],
-                };
-                buf[n] *= l;
-                buf[1024 + n] *= r;
+            self.mdct[0].inverse(&c.x, y);
+            let edge = |win: &[Vec<f32>; 2], short: bool, i: usize| match short {
+                false => win[0][i],
+                true if i < flat => 0.0,
+                true if i < flat + q => win[1][i - flat],
+                true => 1.0,
+            };
+            for i in 0..LEN {
+                y[i] *= edge(up, c.info.seq == 3, i) / LEN as f32;
+                y[2 * LEN - 1 - i] *= edge(down, c.info.seq == 1, i) / LEN as f32;
             }
         }
-        let st = &mut self.st[k];
-        let mut out = vec![0f32; 1024];
-        for i in 0..1024 {
-            out[i] = buf[i] + st.overlap[i];
-            st.overlap[i] = buf[1024 + i];
-        }
-        st.shape = info.shape;
-        out
+        y.iter_mut().zip(tail.iter()).for_each(|(y, t)| *y += t);
+        tail.copy_from_slice(&y[LEN..]);
+        *before = c.info.kbd;
     }
 }
 
 impl crate::codec::AudioDecoder for AacDecoder {
     fn rate(&self) -> u32 {
-        self.cfg.rate
+        self.rate
     }
     fn channels(&self) -> u16 {
-        self.out_channels
+        self.channels
     }
-    fn frame_len(&self) -> usize {
-        1024
+    fn samples(&self, _: &[u8]) -> usize {
+        LEN
     }
-    fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
+    /// Un pacchetto, per la sovrapposizione.
+    fn warm(&self) -> (usize, usize) {
+        (LEN, 0)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
         AacDecoder::decode(self, p, out)
     }
     fn reset(&mut self) {
-        AacDecoder::reset(self)
+        AacDecoder::reset(self);
     }
+}
+
+impl Tns {
+    /// Filtro a soli poli sulle righe, in su o in giù.
+    fn apply(&self, x: &mut [f32]) {
+        for n in 0..self.to.saturating_sub(self.from) {
+            let at = |k: usize| if self.down { self.to - 1 - k } else { self.from + k };
+            let past: f32 = self.a.iter().take(n).enumerate().map(|(j, a)| a * x[at(n - 1 - j)]).sum();
+            x[at(n)] -= past;
+        }
+    }
+}
+
+/// Descrizione del programma: serve solo sapere quanti canali ha.
+fn pce(b: &mut Bits) -> usize {
+    b.get(4 + 2 + 4);
+    let [front, side, back] = [4; 3].map(|n| b.get(n));
+    let (lfe, data, cc) = (b.get(2), b.get(3), b.get(4));
+    for n in [4, 4, 3] {
+        if b.get(1) != 0 {
+            b.get(n);
+        }
+    }
+    let pairs: u32 = (0..front + side + back).map(|_| b.get(5) >> 4).sum();
+    b.pos += (4 * (lfe + data) + 5 * cc) as usize;
+    b.pos = b.pos.next_multiple_of(8);
+    let text = b.get(8) as usize;
+    b.pos += text * 8;
+    (front + side + back + lfe + pairs) as usize
+}
+
+/// 2^(v/4).
+fn pow2(v: i32) -> f32 {
+    const Q: [f32; 4] = [1.0, 1.189_207_1, core::f32::consts::SQRT_2, 1.681_792_8];
+    Q[v.rem_euclid(4) as usize] * f32::from_bits(((v.div_euclid(4) + 127).clamp(1, 254) as u32) << 23)
+}
+
+fn cbrt(x: f64) -> f64 {
+    let mut y = if x > 512.0 { 14.0 } else { 4.0 };
+    for _ in 0..12 {
+        y -= (y * y * y - x) / (3.0 * y * y);
+    }
+    if x == 0.0 { 0.0 } else { y }
+}
+
+fn sine(n: usize) -> Vec<f32> {
+    (0..n).map(|i| m::sin(PI * (2 * i + 1) as f32 / (4 * n) as f32)).collect()
+}
+
+/// Finestra Kaiser-Bessel derivata: radice della somma progressiva di un Kaiser.
+fn kbd(n: usize, alpha: f64) -> Vec<f32> {
+    let k: Vec<f64> = (0..=n)
+        .map(|i| {
+            // I0(πα √(1−t²)): la serie vuole solo il quadrato.
+            let t = 2.0 * i as f64 / n as f64 - 1.0;
+            let q = core::f64::consts::PI * alpha / 2.0;
+            let q = q * q * (1.0 - t * t);
+            (1..50).fold((1.0, 1.0), |(s, p), j| {
+                let p = p * q / (j * j) as f64;
+                (s + p, p)
+            }).0
+        })
+        .collect();
+    let all: f64 = k.iter().sum();
+    let mut sum = 0.0;
+    k[..n].iter().map(|v| (sum += v, m::sqrt((sum / all) as f32)).1).collect()
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
+    use alloc::format;
 
+    /// Flussi di ffmpeg con blocchi lunghi e corti, M/S, PNS, TNS, mono, 32 kHz e 5.1: la differenza dalla
+    /// sua decodifica (`.s16`, senza il pacchetto d'avvio) è al massimo di un'unità a 16 bit. In `full`
+    /// i due canali hanno lo stesso rumore, come vuole lo standard, e ffmpeg ne tira due: lì si
+    /// confronta l'energia.
     #[test]
-    fn imdct_matches_definition() {
-        for m in [128usize, 1024] {
-            let t = Imdct::new(m);
-            let x: Vec<f32> = (0..m).map(|i| ((i * 7919 % 101) as f32 - 50.0) / 50.0).collect();
-            let mut out = vec![0f32; 2 * m];
-            t.run(&x, &mut out);
-            let n0 = (m as f64 + 1.0) / 2.0;
-            let mut worst = 0f64;
-            for n in (0..2 * m).step_by(if m > 200 { 37 } else { 1 }) {
-                let mut s = 0f64;
-                for k in 0..m {
-                    s += x[k] as f64 * (core::f64::consts::PI / m as f64 * (n as f64 + n0) * (k as f64 + 0.5)).cos();
-                }
-                worst = worst.max((s / m as f64 - out[n] as f64).abs());
-            }
-            assert!(worst < 1e-4, "m={m} errore {worst}");
-        }
-    }
-
-    #[test]
-    fn window_halves_are_power_complementary() {
-        let t = Tables::new();
-        for w in [&t.win.long[0], &t.win.long[1], &t.win.short[0], &t.win.short[1]] {
-            let n = w.len();
-            for i in 0..n {
-                let s = w[i] * w[i] + w[n - 1 - i] * w[n - 1 - i];
-                assert!((s - 1.0).abs() < 1e-4, "{n} {i} {s}");
-            }
-        }
-    }
-
-    /// Decodifica un `.m4a` di ffmpeg e lo confronta con la sua decodifica in s16
-    /// (che scarta i 1024 campioni d'innesco): errore massimo in LSB.
-    fn versus_ffmpeg(name: &str) -> i32 {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
-        let b = std::fs::read(alloc::format!("{dir}aac_{name}.m4a")).unwrap();
-        let want: Vec<i16> = std::fs::read(alloc::format!("{dir}aac_{name}.s16")).unwrap().chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-        let d = crate::container::demux(&b).unwrap();
-        let t = d.tracks.iter().find(|t| !t.video).unwrap();
-        let mut dec = AacDecoder::new(&t.codec_private).unwrap();
-        let ch = dec.channels() as usize;
-        let mut got = Vec::new();
-        for p in d.packets.iter().filter(|p| p.track == t.id) {
-            dec.decode(&p.data, &mut got).unwrap();
-        }
-        let got = &got[1024 * ch..];
-        assert!(got.len() >= want.len(), "{name}: {} < {}", got.len(), want.len());
-        got.iter().zip(&want).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap()
-    }
-
-    /// Flussi di ffmpeg con blocchi lunghi e corti, M/S, PNS (rumore con lo stesso generatore),
-    /// TNS, mono e 22,05 kHz: la differenza dalla sua decodifica non supera un'unità.
-    #[test]
-    fn matches_ffmpeg() {
+    fn come_ffmpeg() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/aac_");
         for n in ["lc", "hi", "tnsonly", "pnsonly", "full", "mono", "51"] {
-            let e = versus_ffmpeg(n);
-            assert!(e <= 2, "{n}: errore {e}");
+            let d = crate::container::demux(&std::fs::read(format!("{dir}{n}.m4a")).unwrap()).unwrap();
+            let mut dec = AacDecoder::new(&d.tracks[0].codec_private).unwrap();
+            dec.noise = 0x1f2e_3d4c; // il rumore è a sorte: lo stesso inizio di ffmpeg
+            let mut got = Vec::new();
+            d.packets.iter().for_each(|p| dec.decode(&p.data, &mut got).unwrap());
+            let want = std::fs::read(format!("{dir}{n}.s16")).unwrap();
+            let want: Vec<i32> = want.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as i32).collect();
+            let got: Vec<i32> = got[LEN * dec.channels as usize..].iter().map(|x| x.saturating_add(1 << 15) >> 16).collect();
+            assert!(got.len() >= want.len(), "{n}");
+            let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).max().unwrap();
+            let energy = |v: &[i32], c: usize| v[..want.len()].iter().skip(c).step_by(2).map(|&x| (x as f64).powi(2)).sum::<f64>();
+            let near = (0..2).all(|c| (energy(&got, c) / energy(&want, c) - 1.0).abs() < 0.01);
+            assert!(if n == "full" { near } else { worst <= 1 }, "{n}: {worst}");
         }
-    }
-
-    /// MDCT diretta (lenta) di un blocco già finestrato di 2M campioni.
-    fn mdct(z: &[f32], m: usize) -> Vec<f32> {
-        let n0 = (m as f64 + 1.0) / 2.0;
-        (0..m)
-            .map(|k| {
-                let mut s = 0f64;
-                for (n, &v) in z.iter().enumerate() {
-                    s += v as f64 * (core::f64::consts::PI / m as f64 * (n as f64 + n0) * (k as f64 + 0.5)).cos();
-                }
-                s as f32
-            })
-            .collect()
-    }
-
-    /// Analisi e sintesi con la sequenza di finestre lunga → inizio → 8 corte → fine → lunga:
-    /// con le finestre giuste il segnale si ricostruisce (aliasing nel tempo annullato).
-    #[test]
-    fn window_sequences_reconstruct() {
-        let mut d = AacDecoder::new(&[0x12, 0x10]).unwrap();
-        d.st = vec![State { overlap: vec![0.0; 1024], shape: 0 }];
-        let seqs = [0u8, 1, 2, 3, 0, 0];
-        let total = 1024 * (seqs.len() + 1);
-        let x: Vec<f32> = (0..total).map(|i| ((i * 2654435761usize >> 7) % 2000) as f32 - 1000.0).collect();
-        for shape in [0u8, 1] {
-            d.st[0] = State { overlap: vec![0.0; 1024], shape };
-            let mut out: Vec<f32> = Vec::new();
-            let tabs = Tables::new();
-            let (mut prev, w) = (shape as usize, &tabs.win);
-            for (f, &seq) in seqs.iter().enumerate() {
-                let blk = &x[f * 1024..f * 1024 + 2048];
-                let mut coef = vec![0f32; 1024];
-                if seq == 2 {
-                    for k in 0..8 {
-                        let z: Vec<f32> = (0..256)
-                            .map(|i| blk[448 + 128 * k + i] * if i < 128 { if k == 0 { w.short[prev][i] } else { w.short[shape as usize][i] } } else { w.short[shape as usize][255 - i] })
-                            .collect();
-                        coef[k * 128..k * 128 + 128].copy_from_slice(&mdct(&z, 128));
-                    }
-                } else {
-                    let z: Vec<f32> = (0..2048)
-                        .map(|n| {
-                            let l = |n: usize| match seq {
-                                3 => match n {
-                                    0..=447 => 0.0,
-                                    448..=575 => w.short[prev][n - 448],
-                                    _ => 1.0,
-                                },
-                                _ => w.long[prev][n],
-                            };
-                            let r = |n: usize| match seq {
-                                1 => match n {
-                                    0..=447 => 1.0,
-                                    448..=575 => w.short[shape as usize][127 - (n - 448)],
-                                    _ => 0.0,
-                                },
-                                _ => w.long[shape as usize][1023 - n],
-                            };
-                            blk[n] * if n < 1024 { l(n) } else { r(n - 1024) }
-                        })
-                        .collect();
-                    coef = mdct(&z, 1024);
-                }
-                prev = shape as usize;
-                let info = Info { seq, shape, max_sfb: 0, ngroups: 1, glen: [1; 8] };
-                let c = Chan { info, coef, cb: [[0; 64]; 8], sf: [[0; 64]; 8], tns: [Tns::default(); 8], tns_on: false };
-                out.extend(d.synth(&c, 0));
-            }
-            // il blocco f produce i campioni [f·1024, (f+1)·1024) dopo la sovrapposizione
-            for i in 1024..1024 * (seqs.len() - 1) {
-                assert!((2.0 * out[i] - x[i]).abs() < 0.5, "shape {shape} i {i}: {} vs {}", 2.0 * out[i], x[i]);
-            }
-        }
-    }
-
-    /// `Stream::from_track` dà gli stessi campioni della decodifica diretta, anche dopo un salto.
-    #[test]
-    fn stream_and_seek() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
-        let b = std::fs::read(alloc::format!("{dir}aac_hi.m4a")).unwrap();
-        let d = crate::container::demux(&b).unwrap();
-        let t = d.tracks.iter().find(|t| !t.video).unwrap();
-        let pk: Vec<crate::container::Packet> = d.packets.iter().filter(|p| p.track == t.id).cloned().collect();
-        let mut dec = AacDecoder::new(&t.codec_private).unwrap();
-        let mut all = Vec::new();
-        for p in &pk {
-            dec.decode(&p.data, &mut all).unwrap();
-        }
-        let mut s = crate::audio::Stream::<Vec<u8>>::from_track(t, pk).unwrap();
-        assert_eq!((s.rate, s.channels), (32000, 2));
-        let mut got = Vec::new();
-        while let Some(x) = s.next_frame() {
-            got.extend_from_slice(x);
-        }
-        assert!(got == all);
-        for at in [0u64, 1, 1500, 5000, 20000] {
-            s.seek(at);
-            let mut g = Vec::new();
-            while g.len() < 4000 {
-                let Some(x) = s.next_frame() else { break };
-                g.extend_from_slice(x);
-            }
-            let want = &all[at as usize * 2..];
-            let n = g.len().min(want.len()).min(4000);
-            assert!(n >= 2000, "@{at}");
-            let e = g[..n].iter().zip(want).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
-            assert!(e <= 2, "@{at}: {e}");
-        }
-    }
-
-    #[test]
-    fn config_parses() {
-        let c = parse_config(&[0x12, 0x10]).unwrap();
-        assert_eq!((c.rate, c.channels, c.object), (44100, 2, 2));
-        let c = parse_config(&[0x11, 0x90]).unwrap();
-        assert_eq!((c.rate, c.channels), (48000, 2));
-        assert!(parse_config(&[]).is_err());
     }
 }

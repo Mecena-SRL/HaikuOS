@@ -532,7 +532,7 @@ fn sq(x: f32) -> f32 {
 // ---------------------------------------------------------------- IMDCT
 
 /// IMDCT di n punti (n/2 coefficienti) via DCT-IV con FFT complessa di n/4 punti.
-struct Mdct {
+pub(super) struct Mdct {
     /// Rotazioni prima e dopo la FFT e fattori della FFT.
     pre: Vec<(f32, f32)>,
     post: Vec<(f32, f32)>,
@@ -540,7 +540,7 @@ struct Mdct {
 }
 
 impl Mdct {
-    fn new(n: usize) -> Mdct {
+    pub fn new(n: usize) -> Mdct {
         let (h, mm) = (n / 4, (n / 2) as f32);
         let cs = |a: f32| (m::cos(a), m::sin(a));
         Mdct {
@@ -551,7 +551,7 @@ impl Mdct {
     }
 
     /// y[i] = Σ x[k] cos(2π/n (i + 1/2 + n/4)(k + 1/2)), senza normalizzazione.
-    fn inverse(&self, x: &[f32], y: &mut [f32]) {
+    pub fn inverse(&self, x: &[f32], y: &mut [f32]) {
         let mm = x.len();
         let h = mm / 2;
         // DCT-IV: c[2j] = Re W[j], c[M−1−2j] = −Im W[j], W = rotazioni ∘ FFT ∘ rotazioni
@@ -856,6 +856,12 @@ struct Dsp {
     pcm: Vec<Vec<f32>>,
 }
 
+impl Dsp {
+    fn new(ch: usize) -> Dsp {
+        Dsp { prev: vec![Vec::new(); ch], pn: 0, pcm: vec![Vec::new(); ch] }
+    }
+}
+
 impl Setup {
     /// Dimensione del blocco di un pacchetto audio, senza decodificarlo.
     fn blocksize(&self, pk: &[u8]) -> Option<usize> {
@@ -1032,7 +1038,7 @@ impl<B: AsRef<[u8]>> VorbisDecoder<B> {
         }
         let total = (ogg.last_granule(b) - pos.max(0)).max(0) as u64;
         let ch = s.ch;
-        let d = Dsp { prev: vec![Vec::new(); ch], pn: 0, pcm: vec![Vec::new(); ch] };
+        let d = Dsp::new(ch);
         Ok(VorbisDecoder { start: (ogg.clone(), pos), ogg, rate, channels: ch as u16, tags, s, d, pos, from: 0, total, out: Vec::new(), b: data })
     }
 
@@ -1234,7 +1240,6 @@ pub struct VorbisPackets {
     d: Dsp,
     pub rate: u32,
     pub channels: u16,
-    out: Vec<i16>,
 }
 
 impl VorbisPackets {
@@ -1246,21 +1251,35 @@ impl VorbisPackets {
         }
         let s = Box::new(setup(id, h[2]).ok_or(Error::Corrupt)?);
         let ch = s.ch;
-        let d = Dsp { prev: vec![Vec::new(); ch], pn: 0, pcm: vec![Vec::new(); ch] };
-        Ok(VorbisPackets { rate: u32::from_le_bytes([id[12], id[13], id[14], id[15]]), channels: ch as u16, s, d, out: Vec::new() })
+        Ok(VorbisPackets { rate: u32::from_le_bytes([id[12], id[13], id[14], id[15]]), channels: ch as u16, s, d: Dsp::new(ch) })
     }
+}
 
-    /// Campioni del pacchetto (vuoti per il primo, che serve solo alla sovrapposizione).
-    pub fn decode(&mut self, pk: &[u8]) -> &[i16] {
-        self.out.clear();
+impl crate::codec::AudioDecoder for VorbisPackets {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    /// Lo dicono i tempi dei pacchetti.
+    fn samples(&self, _: &[u8]) -> usize {
+        0
+    }
+    /// Il primo pacchetto serve solo alla sovrapposizione.
+    fn warm(&self) -> (usize, usize) {
+        (0, 1)
+    }
+    fn decode(&mut self, pk: &[u8], out: &mut Vec<i32>) -> Result<()> {
         let n = self.s.audio(pk, &mut self.d).unwrap_or(0);
         let ch = self.s.ch;
         let order = if ch <= 8 { &ORDER[ch - 1][..ch] } else { &[] };
         for t in 0..n {
-            for c in 0..ch {
-                self.out.push(super::mp3::pcm16(self.d.pcm[*order.get(c).unwrap_or(&c)][t]));
-            }
+            out.extend((0..ch).map(|c| (self.d.pcm[*order.get(c).unwrap_or(&c)][t] * 2_147_483_648.0) as i32)); // la conversione satura
         }
-        &self.out
+        Ok(())
+    }
+    fn reset(&mut self) {
+        self.d = Dsp::new(self.s.ch);
     }
 }

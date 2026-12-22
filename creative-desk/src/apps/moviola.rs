@@ -278,7 +278,7 @@ impl render::Media for Src<'_> {
             Kind::Audio { seed, .. } => gen::music(gen::MUSIC[*seed as usize % gen::MUSIC.len()].0),
             Kind::Video { seed, secs, .. } => Some(gen::ambient(*seed, (*secs).min(240))),
             Kind::Blob(b) if src.ends_with(".diapason") => suite::diapason::Song::from_text(core::str::from_utf8(b).ok()?).ok().map(|s| suite::diapason::render_at(&s, gen::RATE)),
-            Kind::Blob(b) => prisma::audio::decode(b).ok().or_else(|| render::track_audio(b)),
+            Kind::Blob(b) => prisma::audio::decode(b).ok(),
             _ => None,
         }
     }
