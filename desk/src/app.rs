@@ -346,6 +346,10 @@ pub enum Req {
     Cerca(bool),
     /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
     Luce(AppKind, Option<bool>),
+    /// Due parole sul foglio di chi lo chiede, come l'eco di un comando.
+    Eco(String),
+    /// Il confronto fra due documenti: com'era il primo, com'è il secondo.
+    Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }

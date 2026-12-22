@@ -153,3 +153,18 @@ fn su_e_giu_tengono_la_colonna_e_lo_stretto_scorre() {
 fn draw_cap() -> usize {
     haiku_testo::draw::MAX_PAINT
 }
+
+#[test]
+fn righe_che_bastano_a_se_stesse() {
+    use crate::rich::{da_righe, decode, righe};
+    let a = "A\u{E101}2B6FD8\u{E008}Blu\n@liscia\n@\u{E102}C03030\u{E010}rossa\u{E000} e \u{E008}blu";
+    let b = "@\u{E101}C03030\u{E008}rossa\u{E000} e \u{E102}2B6FD8\u{E010}blu";
+    let (ra, rb) = (righe(a), righe(b));
+    assert_eq!(ra[2], rb[0], "stessi colori in un altro ordine: riga uguale");
+    // Una riga dell'altro documento non porta via i colori.
+    let u = da_righe(&[ra[1].clone(), rb[0].clone(), ra[0].clone()]);
+    let (l, t, r, c) = decode(&u);
+    assert_eq!((l.join("|").as_str(), t[2]), ("liscia|rossa e blu|Blu", 1));
+    assert_eq!((c[(r[1][0] >> 3) as usize - 1], c[(r[2][0] >> 3) as usize - 1]), (0xC03030, 0x2B6FD8));
+    assert_eq!(decode(&da_righe(&ra)), decode(a));
+}

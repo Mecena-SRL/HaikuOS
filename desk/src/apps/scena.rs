@@ -114,6 +114,11 @@ fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     Some((v, pptx_color(pptx, &mut scratch).unwrap_or(SIGILLO)))
 }
 
+/// Le diapositive a parole, una riga per punto, per il confronto fra versioni.
+pub fn testo(pptx: &[u8]) -> Option<String> {
+    Some(unpack(pptx)?.0.iter().map(Slide::joined).collect::<Vec<_>>().join("\n\n"))
+}
+
 fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
     let texts: Vec<String> = slides.iter().map(Slide::joined).collect();
     if texts.iter().any(|t| t.len() > SLIDE_BYTES) {
