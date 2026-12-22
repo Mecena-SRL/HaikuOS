@@ -1,11 +1,13 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
 //! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP1/MP2/MP3 e Ogg Vorbis in lettura,
-//! con i tag (`tags`); pacchetti Opus (da WebM/Ogg) con `opus::OpusDecoder`. `Stream` li suona tutti
+//! con i tag (`tags`); pacchetti Opus, AAC e ALAC da qualsiasi contenitore. `Stream` li suona tutti
 //! a pezzi, a 16 bit o alla profondità del file.
 //! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
+pub mod aac;
 pub mod aiff;
+pub mod alac;
 pub mod dsp;
 pub mod flac;
 pub mod math;
@@ -36,6 +38,8 @@ pub enum Format {
     Mp3,
     /// Ogg (Vorbis, Opus o FLAC dentro).
     Ogg,
+    /// Solo suono in un altro contenitore: M4A (AAC, Apple Lossless), MKA, AAC con ADTS.
+    Track,
 }
 
 /// Caratteristiche lette dall'intestazione, senza decodificare.
@@ -65,6 +69,7 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         [b'O', b'g', b'g', b'S', ..] => Format::Ogg,
         [b'I', b'D', b'3', ..] => Format::Mp3,
         [0xFF, x, ..] if x & 0xE0 == 0xE0 && x & 0x06 != 0 => Format::Mp3,
+        _ if stream::only_sound(b) => Format::Track,
         _ => return None,
     })
 }
@@ -76,8 +81,8 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
         Format::Aiff => aiff::decode(b),
         Format::Flac => flac::decode(b),
         Format::Mp3 => mp3::decode(b),
-        Format::Ogg if stream::not_vorbis(b) => stream::decode(b),
-        Format::Ogg => vorbis::decode(b),
+        Format::Ogg if !stream::not_vorbis(b) => vorbis::decode(b),
+        Format::Ogg | Format::Track => stream::decode(b),
     }
 }
 
@@ -90,6 +95,7 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         Format::Mp3 => mp3::meta(b),
         Format::Ogg if stream::not_vorbis(b) => stream::ogg_meta(b),
         Format::Ogg => vorbis::meta(b),
+        Format::Track => stream::track_meta(b),
     }
 }
 
@@ -115,6 +121,7 @@ pub fn tags(b: &[u8]) -> Tags {
         Some(Format::Ogg) if stream::not_vorbis(b) => stream::ogg_tags(b),
         Some(Format::Ogg) => vorbis::tags(b),
         Some(Format::Flac) => flac::tags(b),
+        Some(Format::Track) => stream::track_tags(b),
         _ => Tags::default(),
     }
 }
@@ -128,7 +135,7 @@ pub fn encode(p: &Pcm, f: Format) -> Result<Vec<u8>> {
         Format::Wav => Ok(wav::encode(p)),
         Format::Aiff => Ok(aiff::encode(p)),
         Format::Flac => flac::encode(p),
-        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
+        Format::Mp3 | Format::Ogg | Format::Track => Err(Error::Unsupported),
     }
 }
 

@@ -161,7 +161,7 @@ Manuale: [manuali/musica.md](manuali/musica.md).
   - `cd suite && cargo test musica` (logica, motore, strumenti);
   - `cd desk && cargo test music` (un MP3 vero suona, il video avanza, la FLAC viene
     creata).
-- **Manca**: audio Opus e AAC (i file .m4a sono contati e segnalati in Brani), video H.264, modifica delle
+- **Manca**: video H.264, modifica delle
   copertine. Suono reale in QEMU **da verificare**.
 
 ## Diapason (studio musicale)

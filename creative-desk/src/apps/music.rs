@@ -220,8 +220,6 @@ pub struct Music {
     now: u32,
     sel: Option<usize>,
     page: Vec<usize>,
-    /// File .m4a (AAC) trovati e non ancora riproducibili.
-    aac: usize,
     covers: BTreeMap<(u32, i32), Bitmap>,
     tag_cover: BTreeMap<Id, Option<Bitmap>>,
     sheet_scroll: i32,
@@ -282,7 +280,6 @@ impl Music {
             now: 0,
             sel: None,
             page: Vec::new(),
-            aac: 0,
             covers: BTreeMap::new(),
             tag_cover: BTreeMap::new(),
             sheet_scroll: 0,
@@ -335,8 +332,6 @@ impl Music {
     }
 
     fn rescan(&mut self, fs: &Fs) {
-        // AAC (.m4a) non si sa ancora decodificare: si dice quanti sono, invece di tacere
-        self.aac = fs.all_of(fs.home, |k| matches!(k, Kind::Blob(_))).iter().filter(|&&i| fs.node(i).name.to_ascii_lowercase().ends_with(".m4a")).count();
         let ids = fs.all_of(fs.home, |k| matches!(k, Kind::Audio { .. } | Kind::Video { .. }) || real_audio(k) || k.is_real_video());
         let mut keep = Vec::new();
         for &id in &ids {
@@ -1115,10 +1110,7 @@ impl Music {
             }
             Nav::Songs => {
                 let v = l.music();
-                let mut sub = summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum());
-                if self.aac > 0 {
-                    sub += &format!(" · {} file AAC (.m4a) non ancora supportati", self.aac);
-                }
+                let sub = summary(v.len(), v.iter().map(|&i| l.songs[i].ms as u64).sum());
                 y = Self::heading(p, &th, r.x, y, "Brani", &sub, r.w);
                 if v.is_empty() {
                     Self::empty(p, cx, body, Sym::Music, "Nessun brano", "I file audio della cartella Inizio compaiono qui.");

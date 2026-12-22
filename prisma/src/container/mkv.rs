@@ -14,7 +14,7 @@ const TAGS: u32 = 0x1254_C367;
 const SEEKHEAD: u32 = 0x114D_9B74;
 const CUES: u32 = 0x1C53_BB6B;
 
-const IDS: [(&str, Codec); 19] = [
+const IDS: [(&str, Codec); 20] = [
     ("V_MPEG4/ISO/AVC", Codec::H264),
     ("V_MPEGH/ISO/HEVC", Codec::H265),
     ("V_VP8", Codec::Vp8),
@@ -25,6 +25,7 @@ const IDS: [(&str, Codec); 19] = [
     ("V_MJPEG", Codec::Mjpeg),
     ("V_THEORA", Codec::Theora),
     ("A_AAC", Codec::Aac),
+    ("A_ALAC", Codec::Alac),
     ("A_MPEG/L3", Codec::Mp3),
     ("A_MPEG/L2", Codec::Mp2),
     ("A_VORBIS", Codec::Vorbis),

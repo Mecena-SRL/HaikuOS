@@ -532,7 +532,7 @@ fn sq(x: f32) -> f32 {
 // ---------------------------------------------------------------- IMDCT
 
 /// IMDCT di n punti (n/2 coefficienti) via DCT-IV con FFT complessa di n/4 punti.
-struct Mdct {
+pub(super) struct Mdct {
     /// Rotazioni prima e dopo la FFT e fattori della FFT.
     pre: Vec<(f32, f32)>,
     post: Vec<(f32, f32)>,
@@ -540,7 +540,7 @@ struct Mdct {
 }
 
 impl Mdct {
-    fn new(n: usize) -> Mdct {
+    pub fn new(n: usize) -> Mdct {
         let (h, mm) = (n / 4, (n / 2) as f32);
         let cs = |a: f32| (m::cos(a), m::sin(a));
         Mdct {
@@ -551,7 +551,7 @@ impl Mdct {
     }
 
     /// y[i] = Σ x[k] cos(2π/n (i + 1/2 + n/4)(k + 1/2)), senza normalizzazione.
-    fn inverse(&self, x: &[f32], y: &mut [f32]) {
+    pub fn inverse(&self, x: &[f32], y: &mut [f32]) {
         let mm = x.len();
         let h = mm / 2;
         // DCT-IV: c[2j] = Re W[j], c[M−1−2j] = −Im W[j], W = rotazioni ∘ FFT ∘ rotazioni
