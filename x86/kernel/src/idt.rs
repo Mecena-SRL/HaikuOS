@@ -217,6 +217,17 @@ fn field(name: &str, v: u64) {
 #[no_mangle]
 extern "C" fn exception_entry(f: &mut Frame) {
     let v = f.vector;
+    if v == 2 && crate::unimem::on_nmi() {
+        return;
+    }
+    // Pagina assente: può essere memoria unificata, da portare in RAM (di un'app o del kernel).
+    if v == 14 && f.error & 1 == 0 {
+        let va: u64;
+        unsafe { asm!("mov {}, cr2", out(reg) va, options(nomem, nostack)) };
+        if if f.cs & 3 == 3 { crate::user::page_in(va) } else { crate::unimem::kernel_fault(va) } {
+            return;
+        }
+    }
     if f.cs & 3 == 3 {
         // Guasto di un'app in ring 3: si ferma solo l'app, il sistema continua.
         let cr2: u64;
