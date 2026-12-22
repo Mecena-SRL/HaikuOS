@@ -1329,7 +1329,7 @@ impl Source for Part {
 mod tests {
     extern crate std;
     use super::*;
-    use crate::audio::dsp::{Compressor, Delay, Effect, Limiter, Reverb};
+    use crate::audio::{dsp::Effect, fx::ready};
     use crate::audio::mix::{tests::allocs, Clip, Mixer};
     use std::time::Instant;
 
@@ -1582,15 +1582,15 @@ mod tests {
         let bars = secs * 2 / 4;
         let mut m = Mixer::new(rate, 256);
         let rv = m.add_bus().unwrap();
-        m.buses[rv].fx.push(Box::new(Reverb::new(fs)));
+        m.buses[rv].fx.push(Box::new(ready("riverbero", fs, 120.0, 1.0, &[])));
         let dl = m.add_bus().unwrap();
-        m.buses[dl].fx.push(Box::new(Delay::new(fs, 1.0, 0.375, 0.4, 1.0)));
+        m.buses[dl].fx.push(Box::new(ready("eco", fs, 120.0, 1.0, &[])));
         let add = |m: &mut Mixer, inst: Box<dyn Instrument>, notes: Vec<Note>, send: f32| {
             let t = m.add_track();
             m.tracks[t].source = Some(Box::new(Part::new(inst, notes)));
             m.tracks[t].sends[rv] = send;
             m.tracks[t].sends[dl] = send * 0.5;
-            m.tracks[t].strip.fx.push(Box::new(Compressor::new(fs)));
+            m.tracks[t].strip.fx.push(Box::new(ready("compressore", fs, 120.0, 1.0, &[])));
             t
         };
         let q = |p: u8, b: u64, len: u64| Note { pitch: p, vel: 90 + (b % 4) as u8 * 10, start: b * beat / 2, len: len * beat / 2 };
@@ -1634,7 +1634,7 @@ mod tests {
             t.strip.gain = 0.5;
             t.pan = (i as f32 * 0.37) % 1.4 - 0.7;
         }
-        m.master.fx.push(Box::new(Limiter::new(fs, -1.0, 1.5, 80.0)));
+        m.master.fx.push(Box::new(ready("limitatore", fs, 120.0, 1.0, &[])));
         m
     }
 
