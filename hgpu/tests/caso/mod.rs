@@ -1,7 +1,7 @@
 //! Programmi a caso, sempre validi: tutte le operazioni, rami e cicli annidati, memoria del blocco,
 //! barriere e atomiche. Servono a confrontare due esecutori sullo stesso lavoro.
 #![allow(dead_code)]
-use haiku_gpu::{cpu, AtomOp, BinOp, Mem, Program, TriOp, UnOp, R};
+use haiku_gpu::{cpu, AtomOp, BinOp, Mem, Op, Program, TriOp, UnOp, R};
 
 pub const OPS: usize = 2048;
 /// Parole del buffer d'ingresso (0), d'uscita per filo (1) e comuni a tutti (2).
@@ -56,6 +56,13 @@ pub struct Taste {
     /// Un'immagine: riga e colonna del filo, letture in fila, un piano per ogni uscita.
     pub rows: bool,
 }
+
+/// Per i traduttori: di tutto, poi con la memoria del blocco, poi un'immagine.
+pub const TASTES: [Taste; 3] = [
+    Taste { wild: true, loose: true, group: false, rows: false },
+    Taste { wild: true, loose: true, group: true, rows: false },
+    Taste { wild: true, loose: true, group: false, rows: true },
+];
 
 pub struct Caso {
     pub p: Box<Program<OPS>>,
@@ -419,4 +426,176 @@ impl Caso {
         }
         (a[1] != b[1]).then(|| format!("comuni: {:x?} contro {:x?}", a[1], b[1]))
     }
+}
+
+/// Valori scomodi: limiti degli interi, float speciali, piccolissimi, a metà strada tra due.
+const HARD: [u32; 32] = [
+    0, 1, 2, 31, 32, 33, 0xffff, 0x1_0000, 0xff_ffff, 0x100_0000, 0x7fff_ffff, 1 << 31, 0x8000_0001, !0 - 1, !0, 0x3f80_0000, 0xbf80_0000, 0x3f00_0000, 0x4020_0000, 0xc020_0000,
+    0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 0xffc0_1234, 0x0040_0000, 0x4f00_0000, 0xcf00_0000, 0x4f80_0000, 0x3380_0000, 0x477f_f000, 0x4b00_0001, 0x3e22_f983,
+];
+
+/// Gli angoli che il caso trova di rado: ogni operazione coi valori scomodi, in registri, parametri e
+/// costanti; condizioni usate lontano da dove nascono; il valore che torna dalle atomiche. `run`
+/// esegue un programma col traduttore in prova.
+pub fn angoli(mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
+    use {BinOp::*, UnOp::*};
+    let n = HARD.len();
+    let threads = (n * n) as u32;
+    let pairs = |f: fn(usize, usize) -> usize| (0..n * n).map(|i| HARD[f(i / n, i % n) % n]).collect::<Vec<u32>>();
+    let mut check = |name: &str, float: bool, p: &Program<OPS>, params: &[u32]| {
+        let mut want = [pairs(|a, _| a), pairs(|_, b| b), pairs(|a, b| 7 * a + 3 * b + 1), vec![0; 64 * n * n]];
+        let mut got = want.clone();
+        let [a, b, c, d] = &mut want;
+        cpu::run(p, params, &mut [a, b, c, d], threads).unwrap();
+        run(p, params, &mut got, threads);
+        for (i, (x, y)) in want.iter().flatten().zip(got.iter().flatten()).enumerate() {
+            let nan = float && f32::from_bits(*x).is_nan() && f32::from_bits(*y).is_nan();
+            assert!(x == y || nan, "{name}, parola {i}: {x:#x}, non {y:#x}");
+        }
+    };
+    type P = Program<OPS>;
+    // Un programma: legge i tre valori del filo, scrive ciò che `f` ne ricava.
+    let build = |f: &dyn Fn(&mut P, [R; 3]) -> Vec<R>| {
+        let mut p = Box::new(P::new());
+        let (g, two) = (p.gid(), p.konst(2));
+        let at = p.shl(g, two);
+        let v = [0, 1, 2].map(|b| p.load(b, at));
+        let out = f(&mut p, v);
+        assert!(out.len() <= 64);
+        let row = p.konst(256);
+        let row = p.mul(g, row);
+        for (k, r) in out.into_iter().enumerate() {
+            let k = p.konst(4 * k as u32);
+            let at = p.add(row, k);
+            p.store(3, at, r);
+        }
+        p
+    };
+    let un = [Mov, Not, Ones, Msb, Lsb, Rev, FToI, FToU, FToH, FNeg, FAbs, FFloor, FCeil, FTrunc, FRound, FSqrt, FRcp, FRsq, FExp2, FLog2, FSin, FCos, IToF, UToF, HToF];
+    let bin = [
+        Add, Sub, Mul, MulHi, IMulHi, Div, IDiv, Rem, IRem, And, Or, Xor, Shl, Shr, Sar, Eq, Ne, Lt, Ge, ILt, IGe, Min, Max, IMin, IMax, FEq, FNe, FLt, FGe, FAdd, FSub, FMul, FDiv, FMin, FMax,
+    ];
+    let z = R(0);
+    let ops = un.iter().enumerate().map(|(i, o)| (Op::Un(*o, z, z), i > 8)).chain(bin.iter().enumerate().map(|(i, o)| (Op::Bin(*o, z, z, z), i > 28)));
+    for (o, float) in ops.chain([TriOp::Mad, TriOp::Sel, TriOp::FMad].map(|o| (Op::Tri(o, z, z, z, z), o == TriOp::FMad))) {
+        let put = |p: &mut P, a: R, b: R, c: R| match o {
+            Op::Un(o, ..) => p.un(o, a),
+            Op::Bin(o, ..) => p.bin(o, a, b),
+            Op::Tri(o, ..) => p.tri(o, a, b, c),
+            _ => unreachable!(),
+        };
+        let name = format!("{o:?}");
+        // Registri e parametri in ogni posto, e una condizione che nasce prima e serve dopo.
+        for k in (0..n).step_by(8) {
+            let p = build(&|p, [a, b, c]| {
+                let (s, t) = (p.param(0), p.param(1));
+                let mut out: Vec<R> = [[a, b, c], [a, s, t], [s, b, t], [s, t, c], [a, a, a]].map(|[a, b, c]| put(p, a, b, c)).into();
+                let less = p.lt(b, c);
+                let r = put(p, c, a, b);
+                out.push(p.sel(less, r, a));
+                out
+            });
+            check(&name, float, &p, &[HARD[k], HARD[(k + 13) % n]]);
+        }
+        let p = build(&|p, [a, b, _]| {
+            HARD.iter()
+                .flat_map(|k| {
+                    let k = p.konst(*k);
+                    [put(p, a, k, b), put(p, k, a, b)]
+                })
+                .collect()
+        });
+        check(&name, float, &p, &[]);
+    }
+    let (one, six) = (|p: &mut P| p.konst(1), |p: &mut P| p.konst(6));
+    let p = build(&|p, [b, a, c]| {
+        // Chi è già uscito dal ciclo non rientra, e la condizione dell'ultimo giro serve fuori.
+        let (one, six) = (one(p), six(p));
+        let (i, sum, last) = (p.reg(), p.reg(), p.reg());
+        [i, sum, last].iter().for_each(|r| p.set(*r, one));
+        p.begin_loop();
+        let j = p.add(i, one);
+        p.set(i, j);
+        let stop = p.ge(i, six);
+        p.break_if(stop);
+        let less = p.lt(a, i);
+        p.break_if(less);
+        p.next_if(less);
+        let s = p.add(sum, i);
+        p.set(sum, s);
+        let odd = p.lt(b, i);
+        p.next_if(odd);
+        let l = p.lt(c, i);
+        p.set(last, l);
+        p.end_loop();
+        let l = p.sel(last, a, b);
+        // Una condizione dopo un ramo che ne guarda un'altra.
+        let less = p.lt(a, b);
+        p.begin_if(c);
+        p.set(sum, a);
+        p.end_if();
+        let x = p.sel(less, sum, i);
+        let less = p.ilt(b, c);
+        let y = p.sel(a, b, c);
+        p.begin_if(less);
+        p.set(i, y);
+        p.begin_else();
+        let y = p.sel(less, a, x);
+        p.set(sum, y);
+        p.end_if();
+        vec![i, sum, l, x, y].into_iter().take(4).collect()
+    });
+    check("condizioni", false, &p, &[]);
+    let atoms = [AtomOp::Add, AtomOp::And, AtomOp::Or, AtomOp::Xor, AtomOp::Min, AtomOp::Max, AtomOp::IMin, AtomOp::IMax, AtomOp::Swap];
+    for (o, shared, used) in atoms.into_iter().map(Some).chain([None]).flat_map(|o| [(o, true, true), (o, false, true), (o, false, false)]) {
+        // Ogni filo la sua parola, dall'ultima: l'indirizzo non serve più e lascia il registro al valore che torna.
+        let mut p = Box::new(P::new());
+        p.group = if shared { p.block } else { 0 };
+        let (g, l, two) = (p.gid(), p.lid(), p.konst(2));
+        let at = p.shl(g, two);
+        let [a, b] = [0, 1].map(|b| p.load(b, at));
+        let end = p.konst(if shared { p.block } else { threads } - 1);
+        let own = p.sub(end, if shared { l } else { g });
+        let own = p.shl(own, two);
+        let m = if shared { Mem::Group } else { Mem::Buf(2) };
+        if shared {
+            p.gstore(own, b);
+        }
+        let old = match o {
+            Some(o) => p.atom(o, m, own, a),
+            None => {
+                let was = if shared { b } else { p.load(2, own) };
+                let (one, not) = (p.konst(1), p.and(g, two));
+                let not = p.shr(not, one);
+                let was = p.xor(was, not); // uno su due non è quello che c'è
+                p.cas(m, own, was, a)
+            }
+        };
+        if used {
+            p.store(3, at, old);
+        }
+        if shared {
+            let own = p.sub(end, l);
+            let own = p.shl(own, two);
+            let v = p.gload(own);
+            p.store(0, at, v);
+        }
+        check(&format!("{o:?} {m:?}"), false, &p, &[]);
+    }
+}
+
+/// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app.
+pub fn pulita(run: impl FnOnce(&Program<OPS>, &mut [Vec<u32>])) {
+    let mut p = Box::new(Program::new());
+    p.group = 10;
+    let (l, two, five) = (p.lid(), p.konst(2), p.konst(5));
+    let at = p.shl(l, two);
+    let far = p.shl(at, five);
+    for (k, a) in [at, far].into_iter().enumerate() {
+        let v = p.gload(a);
+        p.store(k as u8, at, v);
+    }
+    let mut bufs = [vec![1; 64], vec![1; 64]];
+    run(&p, &mut bufs);
+    assert_eq!(bufs, [vec![0; 64], vec![0; 64]]);
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Il suono nel kernel, in QEMU: Intel HDA, AC97, nessuna scheda, la cuffia USB di QEMU (USB Audio 1) e
-# un'interfaccia da studio finta (USB Audio 2 col suo orologio, `usb-finta.py`). All'avvio ogni
+# un'interfaccia da studio finta (USB Audio 2 col suo orologio, e MIDI: `usb-finta.py`), che si collega a
+# scrivania aperta e poi si stacca. Quando arriva una scheda, ogni
 # porta passa la prova dei driver, poi due secondi di nota a 1 kHz che finisce in un file WAV: qui si
 # controlla che sia intera, senza buchi. Richiede: KERNEL_FEATURES=audio-test scripts/build.sh
 # È un emulatore: gli anticipi misurati dicono che il motore funziona, non la latenza di una scheda vera.
@@ -13,7 +14,7 @@ one() { # nome, dispositivi
   timeout 240 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
     -m 512M -display none -no-reboot -serial file:"$log" -audiodev wav,id=snd0,path="$wav",timer-period=1000 -audiodev none,id=muta,timer-period=1000 "$@" >/dev/null 2>&1 &
   local pid=$!
-  for _ in $(seq 1 400); do grep -qF -e "[ok] core attivi" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
+  for _ in $(seq 1 400); do grep -qF -e "${fine:-[ok] core attivi}" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 }
 one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micro,audiodev=muta &
@@ -23,13 +24,15 @@ one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
 wait
 # Da sola: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
 rm -f build/finta.sock
-python3 scripts/usb-finta.py build/finta.sock build/audio-studio-usb.wav >build/audio-finta.log 2>&1 &
+python3 scripts/usb-finta.py build/finta.sock build/audio-studio-usb.wav --attacca 25 --stacca 42 >build/audio-finta.log 2>&1 &
 finta=$!
 for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
-one studio -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f
+fine="[usb] staccato" one studio -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f
 wait $finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
+grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-finta.log || { echo "[ERRORE] MIDI"; bad=1; }
+grep -qaF "[usb] staccato" build/audio-studio.log || { echo "[ERRORE] staccata a macchina accesa"; bad=1; }
 for n in hda ac97 usb studio; do
   echo "== $n"; grep -a "audio" build/audio-$n.log | tr -d '\r'
   # La prima AC97 ha un ingresso che in QEMU non parte mai (file WAV): lì i due errori sono giusti.

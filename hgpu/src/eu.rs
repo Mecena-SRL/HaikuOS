@@ -722,6 +722,9 @@ fn param(i: u8) -> Arg {
 
 pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
     let barrier = p.ops().contains(&Op::Barrier) || p.group() > 0;
+    // La memoria del blocco ha per misura una potenza di due: si azzera tutta.
+    let p = Code { group: if p.group() > 0 { p.group().next_power_of_two().max(256) } else { 0 }, ..p };
+    let slm = 4 * p.group();
     let clean = tgsi::clear(p);
     let p = clean.as_ref().map_or(p, |(ops, regs)| Code { ops, regs: *regs, ..p });
     let ops = opt::simplify(p, Target { flat: !barrier, ..TARGET })?;
@@ -748,7 +751,6 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
         lanes <= chip.lanes && regs <= 128 && (!barrier || p.block().div_ceil(lanes) <= chip.threads)
     };
     let lanes = [16, 8].into_iter().find(|l| fits(*l)).ok_or(Error::TooBig)?;
-    let slm = if p.group() > 0 { (4 * p.group()).next_power_of_two().max(1024) } else { 0 };
     let shapes = (slm > 0).then(|| shape::of(Code { ops: &ops, regs: given.real.len() as u16, ..p }, Near::Block).regs);
     let width = if barrier { p.block() } else { lanes };
     let value = 4 * lanes;
@@ -782,7 +784,7 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
     for op in &ops {
         // Un indirizzo della memoria del blocco che potrebbe uscirne.
         let wild = match (op.mem(), &shapes) {
-            (Some(Mem::Group), Some(s)) => op.src().next().filter(|a| s[a.0 as usize].top >= 4 * p.group()).map(|_| slm - 4),
+            (Some(Mem::Group), Some(s)) => op.src().next().filter(|a| s[a.0 as usize].top >= slm).map(|_| slm - 4),
             _ => None,
         };
         w.op(op, wild)?;
