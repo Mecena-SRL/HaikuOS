@@ -160,6 +160,8 @@ pub enum Dialog {
     Protect { name: String, prot: usize },
     /// Limite e spazio garantito di un volume, in byte (0: nessuno).
     Limits { name: String, quota: u64, reserve: u64 },
+    /// Il volume smette (`on`) o ricomincia di distinguere le maiuscole nei nomi dei file.
+    Names { name: String, on: bool },
     /// Conferma della rimozione del disco `n` dal pool.
     RemoveDev(usize),
     ConfirmApply,
@@ -228,6 +230,8 @@ pub enum Action {
     Protect,
     /// Apre la finestra del limite e dello spazio garantito del volume scelto.
     Limits,
+    /// Apre la finestra per ignorare o distinguere le maiuscole nel volume scelto.
+    Names,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -346,6 +350,10 @@ impl App {
             Action::Protect => self.protect(),
             Action::Limits => match self.pool.vols.get(self.vol) {
                 Some(v) => self.dialog = Dialog::Limits { name: v.name.clone(), quota: v.quota, reserve: v.reserve },
+                None => self.err("Scegli un volume del pool"),
+            },
+            Action::Names => match self.pool.vols.get(self.vol) {
+                Some(v) => self.dialog = Dialog::Names { name: v.name.clone(), on: !v.nocase },
                 None => self.err("Scegli un volume del pool"),
             },
             Action::Tool(t) => self.tool(t),
@@ -693,6 +701,10 @@ impl App {
                     }
                     keep = false;
                 }
+            }
+            (Dialog::Names { name, on }, Action::Ok) => {
+                self.pool_reqs.push(PoolReq::Names { name: name.clone(), nocase: *on });
+                keep = false;
             }
             (Dialog::RemoveDev(n), Action::Ok) => {
                 self.pool_reqs.push(PoolReq::RemoveDisk(*n));

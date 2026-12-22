@@ -2544,7 +2544,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -2599,13 +2599,22 @@ fn main() {
             let id = d.open(AppKind::Disks, None);
             warm(&mut d);
             dclick(&mut d, id, POOL);
-            for _ in 0..2 {
-                d.key(Key::Down, Mods::NONE);
+            for k in [Key::Down, Key::Down, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
             }
-            d.key(Key::End, Mods::NONE);
             shot(&mut d, &dir, "dischi_spazio_volume");
             dclick(&mut d, id, haiku_desk::apps::dischi::LIMS);
             shot(&mut d, &dir, "dischi_spazio");
+            dclick(&mut d, id, haiku_desk::apps::dischi::D_NO);
+            // «Documenti» distingue ancora.
+            warm(&mut d);
+            for k in [Key::Up, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
+            }
+            dclick(&mut d, id, haiku_desk::apps::dischi::NAMES);
+            shot(&mut d, &dir, "dischi_nomi");
         }
         if want("dischi_protezione") {
             // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.

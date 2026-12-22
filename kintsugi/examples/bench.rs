@@ -37,7 +37,7 @@ fn main() {
             let devs: Vec<Box<dyn BlockDevice>> = (0..6).map(|_| Box::new(MemDev::new(512 * 256)) as Box<dyn BlockDevice>).collect();
             let mut p = Pool::format(devs, b"b").unwrap();
             p.set_executor(Box::new(par::Threads::new(threads)));
-            let fs = p.create_fs("b", FsOpts { props, passphrase: pass, kdf: Some(argon2::Params { t: 1, m: 64, p: 1 }) }).unwrap();
+            let fs = p.create_fs("b", FsOpts { props, passphrase: pass, kdf: Some(argon2::Params { t: 1, m: 64, p: 1 }), ..Default::default() }).unwrap();
             let mut x = 7u64;
             let big: Vec<u8> = (0..256 << 20).map(|i: usize| if i % 4096 < 2048 { (i / 64) as u8 } else { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
             let t = Instant::now();
