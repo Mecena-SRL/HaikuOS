@@ -203,6 +203,8 @@ pub struct PoolVol {
     /// Byte oltre i quali il volume non cresce, e byte che nessun altro volume può prendere. 0: nessuno.
     pub quota: u64,
     pub reserve: u64,
+    /// I nomi dei file non distinguono maiuscole e minuscole.
+    pub nocase: bool,
 }
 
 /// Nome mostrato del volume di sistema: non ha un limite, perché senza spazio il sistema non lavora.
@@ -224,6 +226,8 @@ pub enum PoolReq {
     Protect { name: String, protection: Protection },
     /// Limite e spazio garantito di un volume, in byte (0: nessuno).
     Limits { name: String, quota: u64, reserve: u64 },
+    /// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
+    Names { name: String, nocase: bool },
     /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
     /// Ripensamento: il disco che sta uscendo resta nel pool.

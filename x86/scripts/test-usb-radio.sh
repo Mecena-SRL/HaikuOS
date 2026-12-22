@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
-# stacco durante una scansione, riattacco: la rete torna da sola. Vuole il pacchetto Python `cryptography`.
+# stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 KERNEL_FEATURES=radio-test,usb-test bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 L=build/usb-radio.log; W=build/usb-wifi.log; B=build/usb-bt.log
-rm -f $L $W $B build/uw-*.sock
+D=build/usb-radio-disk.img
+rm -f $L $W $B $D build/uw-*.sock
+truncate -s 64M $D
 python3 - <<'EOF2' &
 import http.server
 B = (bytes(range(251)) * 8400)[:2 << 20]
@@ -18,19 +20,23 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", 8098), H).serve_forever()
 EOF2
 web=$!
-python3 scripts/usb-radio-finta.py build/uw-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw 7301 7302 >$W 2>&1 & wifi=$!
-python3 scripts/usb-radio-finta.py build/uw-b.sock bt >$B 2>&1 & bt=$!
-vm=""
+vm=""; wifi=""; bt=""
 trap 'kill $web $wifi $bt $vm 2>/dev/null' EXIT
+accendi() { # registri di seriale, Wi-Fi e Bluetooth
+rm -f build/uw-*.sock
+python3 scripts/usb-radio-finta.py build/uw-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw 7301 7302 >$2 2>&1 & wifi=$!
+python3 scripts/usb-radio-finta.py build/uw-b.sock bt >$3 2>&1 & bt=$!
 for _ in $(seq 50); do [ -S build/uw-w.sock ] && [ -S build/uw-b.sock ] && break; sleep 0.1; done
 timeout 280 qemu-system-x86_64 -smp ${SMP:-2} -m 512M -display none -device VGA,vgamem_mb=16 -no-reboot -snapshot \
-  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -serial file:$L \
+  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=$D,format=raw,if=ide,index=1,media=disk,snapshot=off -serial file:$1 \
   -device qemu-xhci,id=x,p2=4,p3=4 -device usb-kbd,bus=x.0,port=1 -device usb-hub,bus=x.0,port=2 \
   -chardev socket,id=cw,path=build/uw-w.sock -device usb-redir,chardev=cw,bus=x.0,port=3 \
   -netdev user,id=u1 -netdev hubport,id=a1,hubid=1,netdev=u1 -netdev socket,id=s1,udp=127.0.0.1:7301,localaddr=127.0.0.1:7302 -netdev hubport,id=b1,hubid=1,netdev=s1 \
   -chardev socket,id=cb,path=build/uw-b.sock -device usb-redir,chardev=cb,bus=x.0,port=2.4 \
   -qmp unix:build/uw-qmp.sock,server,nowait >/dev/null 2>build/usb-radio-qemu.log &
 vm=$!
+}
+accendi $L $W $B
 aspetta() { # $1 testo, $2 volte, $3 secondi
   local c; for _ in $(seq $(($3 * 5))); do c=$(grep -caE "$1" $L 2>/dev/null); [ "${c:-0}" -ge "$2" ] && return 0; sleep 0.2; done; return 1
 }
@@ -49,9 +55,9 @@ aspetta "prova wifi Studio:.*byte" 1 170
 c "bluetooth: a0:02:03:04:05:06, HCI 12, produttore 10" "Bluetooth dietro un hub: acceso"
 c "firmware intero, 51008 byte" "Wi-Fi: firmware caricato" $W
 c "chip 140 rev 1, MAC 00:22:33:44:55:66" "Wi-Fi: chip ed EEPROM"
-c "scansione dei canali 1-13, .* 3 reti" "Wi-Fi: scansione all'avvio"
+c "scansione dei canali 1-13, .* 3 reti" "Wi-Fi: scansione"
 c "prova wifi: Officina canale 11" "Wi-Fi: reti per le Impostazioni"
-c 'password sbagliata Err\("password sbagliata"\)' "Wi-Fi: password sbagliata riconosciuta"
+c 'password sbagliata Some\("password sbagliata"\)' "Wi-Fi: password sbagliata riconosciuta"
 c "prova wifi Casa: $MB" "Wi-Fi: rete aperta, 2 MB"
 c "prova wifi Officina: $MB" "Wi-Fi: WPA2, 2 MB"
 c "prova wifi Studio: $MB" "Wi-Fi: WPA3, 2 MB"
@@ -62,16 +68,24 @@ aspetta "dopo una caduta: $MB" 1 40; esito $? "Wi-Fi: staccati dall'AP, di nuovo
 c "SA Query: siamo ancora noi" "Wi-Fi: un addio falso non stacca WPA3" $W
 aspetta "nella rete unica Wifi sana true" 1 5; esito $? "Wi-Fi: nella rete unica"
 sleep 1; kill -USR1 $wifi
-aspetta "chiavetta ferma, 0 reti in [0-9]{1,2} ms" 1 15; esito $? "Wi-Fi staccato durante una scansione: la scrivania non aspetta"
+aspetta "staccata durante una scansione" 1 15; esito $? "Wi-Fi staccato durante una scansione"
 aspetta "staccato un dispositivo" 1 5; esito $? "Wi-Fi staccato"
 tasto a; aspetta "tastiera: rapporto 00 00 04" 1 5; esito $? "la tastiera sullo stesso controller funziona"
 kill -USR1 $wifi
 aspetta "dopo lo stacco: $MB" 1 40; esito $? "Wi-Fi riattaccato: la rete torna da sola"
+aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
+aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
 kill -USR1 $bt; sleep 0.3
 aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"
 kill -USR1 $bt
 aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: acceso"
+kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
+L2=build/usb-radio-2.log; rm -f $L2; accendi $L2 build/usb-wifi-2.log build/usb-bt-2.log
+P=$L; L=$L2
+aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio la rete torna da sola"
 kill $vm; wait $vm 2>/dev/null
+grep -aE "wifi" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
+L=$P
 grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 3 $B; grep -v terminating build/usb-radio-qemu.log | head -5
 if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
 if grep -qE "SBAGLIATO|Traceback" $W $B; then echo "FALLITO radio finta"; fail=1; fi

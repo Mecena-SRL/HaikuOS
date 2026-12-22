@@ -199,6 +199,8 @@ pub enum Sym {
     Tinta,
     /// Musica (Diapason): gli strumenti, i passi, il metronomo, la freccia per scegliere.
     Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
+    /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
+    Scavalca, Entra, Esci, Ferma,
 }
 
 pub struct Icons {
@@ -350,7 +352,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫↗◂▸⊏⊐⊡◷⇓▹◉⊓≡⊞∞⌨●◍⌐╫∕▥⊲♀⚇▚△↖●";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -891,6 +893,10 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Metronomo => "metronomo",
         Sym::Scegli => "scegli",
         Sym::Registra => "registra",
+        Sym::Scavalca => "scavalca",
+        Sym::Entra => "entra",
+        Sym::Esci => "esci",
+        Sym::Ferma => "ferma",
         Sym::Vassoio => "vassoio",
         Sym::Invia => "invia",
         Sym::Allega => "allega",
@@ -1017,6 +1023,11 @@ fn render_sym(s: Sym, n: i32) -> Mask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_glifo_per_segno() {
+        assert_eq!(GLIFI.chars().count(), Sym::Ferma as usize + 1);
+    }
 
     #[test]
     fn icone_telefono_messaggi_rubrica_disegnate() {

@@ -127,6 +127,7 @@ fn card(d: pci::Dev) -> Option<Box<dyn Card>> {
     let (lo, hi) = (bar(0x10), bar(0x14));
     pci::write(d.bus, d.dev, d.func, 4, bar(4) & 0xFFFF | 0b111);
     match d.sub {
+        0x01 if d.vendor == 0x106B => crate::bce::sound(d),
         // I portatili Intel dal 2018 si dichiarano 01 (hanno anche un DSP), ma il controller è lo stesso.
         0x03 | 0x01 if lo & 1 == 0 && (d.sub == 3 || d.vendor == 0x8086) => {
             let at = (lo & !15) as u64 | if lo & 6 == 4 { (hi as u64) << 32 } else { 0 };

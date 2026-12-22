@@ -1134,8 +1134,17 @@ pub trait App {
     }
     /// Nel foglio diviso (`desk/divisa.rs`) si scrive nell'altra metà (`si`), o di nuovo qui: il cursore non si vede.
     fn dorme(&mut self, _si: bool) {}
-    /// Il documento è stato sigillato: ciò che è cambiato si conta da qui.
-    fn sigillato(&mut self) {}
+    /// Una notizia sul suo codice (`haiku_testo::SYS_CODICE`): il documento è stato sigillato, e ciò che è cambiato si
+    /// conta da qui; il programma si è fermato, o ha sbagliato, a una riga.
+    fn codice(&mut self, _k: u32) {}
+    /// La persona ha fatto partire il programma del documento: vero una volta sola. Lo esegue il sistema
+    /// (`desk/prova.rs`), e si ferma alle righe `soste` (da 1).
+    fn esegue(&mut self) -> bool {
+        false
+    }
+    fn soste(&self) -> Vec<u32> {
+        Vec::new()
+    }
     /// Il documento `f` è cambiato nell'altra metà: entra come una modifica, senza spostarsi da dove si era.
     fn riprendi(&mut self, _fs: &Fs, _f: Id) {}
     /// Una seconda app uguale, per l'altra metà, se non basta rifarla (quelle fuori dal kernel sono contate).

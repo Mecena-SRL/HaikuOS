@@ -35,10 +35,12 @@ struct KStream(usize, Handle);
 impl Stream for KStream {
     fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
         let (n, h) = (self.0, self.1);
+        crate::ar9271::settle(n);
         nic::with(n, |i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
         let (n, h) = (self.0, self.1);
+        crate::ar9271::settle(n);
         nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS)).ok_or_else(no_net)?.map_err(err)
     }
 }
@@ -140,6 +142,7 @@ impl KConnector {
             Prefer::Only(_) => HttpError::Transport(String::from("Wi-Fi non collegato, e questa app usa solo il Wi-Fi (Impostazioni › Rete)")),
             _ => no_net(),
         })?;
+        crate::ar9271::settle(n);
         let lit6 = host.parse::<Ipv6Addr>().ok().map(|a| a.octets());
         let v4 = if lit6.is_some() { None } else { resolve(host) };
         if self.prefer == Prefer::Only(Medium::Tunnel) && v4.is_some_and(|a| !crate::vpn::porta(a)) {

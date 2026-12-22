@@ -28,7 +28,7 @@ pub const FILTER_STA: u32 = 0x1 | 0x2 | 0x4 | 0x200;
 /// Registri della ricezione (`ath9k_hw_rxena`, `ath9k_htc_opmode_init`,
 /// `ath9k_hw_startpcureceive` senza ANI): ricezione accesa, filtro, nessun errore PHY, ogni
 /// multicast, contatori MIB, via il blocco della ricezione messo dal reset.
-pub fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
+pub async fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
     r.write(&[
         (0x0008, 0x4),       // AR_CR: RXE
         (0x803c, filter),    // AR_RX_FILTER
@@ -40,10 +40,10 @@ pub fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
         (0x0040, 0),         // AR_MIBC: contatori liberi
         (0x8130, 0x2_0000),  // AR_PHY_ERR_MASK_1: OFDM timing
         (0x8138, 0x200_0000), // AR_PHY_ERR_MASK_2: CCK timing
-    ])
+    ]).await
     .ok_or(HwError::Io)?;
-    rmw(r, 0x0034, 0, 0x10)?; // AR_RXCFG: niente DMA di lunghezza zero
-    rmw(r, 0x8048, 0, 0x0200_0020) // AR_DIAG_SW: via RX_DIS e RX_ABORT
+    rmw(r, 0x0034, 0, 0x10).await?; // AR_RXCFG: niente DMA di lunghezza zero
+    rmw(r, 0x8048, 0, 0x0200_0020).await // AR_DIAG_SW: via RX_DIS e RX_ABORT
 }
 
 /// Rumore di riferimento di ath9k per il segnale in dBm (`ATH_DEFAULT_NOISE_FLOOR`).

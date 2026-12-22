@@ -508,11 +508,15 @@ pub extern "C" fn kmain() -> ! {
             kprintln!("[ok] framebuffer VBE con desktop");
             #[cfg(feature = "prova-s3")]
             {
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();

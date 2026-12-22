@@ -1815,6 +1815,10 @@ impl Session {
                 _ => Err(Halt::E(EINVAL)),
             },
             158 => match a[0] {
+                0x1001 if a[1] < USER => {
+                    self.tasks[t].cpu.gs = a[1];
+                    Ok(0)
+                }
                 0x1002 if a[1] < USER => {
                     self.tasks[t].cpu.fs = a[1];
                     Ok(0)

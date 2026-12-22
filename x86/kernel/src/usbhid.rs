@@ -483,11 +483,11 @@ pub fn sounds() -> bool {
     any
 }
 
-/// Avvia Wi-Fi e Bluetooth trovati. `boot`: all'avvio del sistema.
-pub fn radios(boot: bool) {
+/// Avvia Wi-Fi e Bluetooth trovati.
+pub fn radios() {
     for (h, d, c, wifi) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
         if wifi {
-            crate::ar9271::start(h, d, &c, boot);
+            crate::ar9271::start(h, d, &c);
         } else {
             crate::btusb::start(h, d, &c);
         }
@@ -522,7 +522,7 @@ pub fn wake() {
     }
     init();
     sounds();
-    radios(false);
+    radios();
 }
 
 /// Il controller numero `i`, per chi ha un dispositivo suo sopra (audio).
@@ -560,7 +560,7 @@ pub fn byte() -> Option<(u8, bool)> {
         if let Some(s) = state() {
             poll(s);
         }
-        radios(false);
+        radios();
         crate::ar9271::tick();
     }
     state()?.q.pop_front()

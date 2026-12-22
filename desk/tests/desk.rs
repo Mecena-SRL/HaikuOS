@@ -1117,7 +1117,7 @@ fn files_like_dolphin_and_gnome() {
     d.key(Key::Backspace, Mods::CMD); // cancella il nome, l'estensione resta
     d.type_text("primo");
     d.key(Key::Enter, Mods::NONE);
-    assert!(d.fs.lookup(progetti, "primo.rs").is_some());
+    assert!(d.fs.lookup(progetti, "primo.js").is_some());
     // F4: terminale integrato nella cartella.
     d.key(Key::F(4), Mods::NONE);
     d.type_text("ls");
@@ -2256,7 +2256,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2410,7 +2410,7 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dframe(&mut d);
     assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
     // Limite e spazio garantito, in fondo alla pagina: il garantito non passa il limite.
-    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS};
+    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS, NAMES};
     d.key(Key::End, Mods::NONE);
     dframe(&mut d);
     dclick(&mut d, id, LIMS);
@@ -2424,6 +2424,16 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1), "{:?}", m.status);
+    // Ignorare le maiuscole chiede conferma (qui su «Documenti»: «Film» lo fa già, «Cache» è bloccato).
+    for k in [Key::Up, Key::Up, Key::End] {
+        d.key(k, Mods::NONE);
+        dframe(&mut d);
+    }
+    dclick(&mut d, id, NAMES);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Names { on: true, .. }));
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ignora")), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
@@ -7170,4 +7180,64 @@ fn il_codice_dice_che_cosa_e_cambiato() {
     let r = d.frame_of(id).unwrap();
     d.click(r.x + 32, r.y + 40 + 12);
     assert!(t(&mut d).1.is_empty());
+}
+
+#[test]
+fn un_programma_si_ferma_e_si_guarda_dentro() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let testo = "let tot = 0;\nfor (const x of [1, 2, 3]) {\n    const q = { v: x * x };\n    tot += q.v;\n    console.log(tot);\n}\n";
+    let f = d.fs.add(docs, "a.js", Kind::Code(testo.into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let stato = |d: &Desk| d.prova_di(id).map(|p| p.0).unwrap_or_default();
+    // Senza punti di sosta va in fondo.
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert_eq!(d.prova_di(id), Some(("finito".into(), vec!["1/tot=14".into()], "1\n5\n14".into())));
+    // Alla quarta riga; F5 continua, F10 un passo: il valore cambiato è segnato.
+    (0..3).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+    d.key(Key::Char('b'), ctrl);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert_eq!(stato(&d), "fermo 4");
+    d.key(Key::F(5), Mods::NONE);
+    d.key(Key::F(10), Mods::NONE);
+    let (s, v, log) = d.prova_di(id).unwrap();
+    assert_eq!((s.as_str(), log.as_str()), ("fermo 5", "1"));
+    assert_eq!(v, ["0/x=2", "0/q=Object, 1", "0/q/v=4", "*1/tot=5"]);
+    assert_eq!(app::<haiku_desk::apps::editor::Editor>(&mut d, id).t.fermo, Some((4, false)));
+    // Un'espressione provata lì non cambia niente; la freccia in su la ripropone.
+    render(&mut d);
+    let c = d.prova_campo(id).unwrap();
+    d.click(c.cx(), c.cy());
+    d.type_text("tot * 10");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.prova_di(id).unwrap().2, "1\ntot * 10\n50");
+    d.key(Key::Up, Mods::NONE);
+    d.type_text("0");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(d.prova_di(id).unwrap().2.ends_with("tot * 100\n500"));
+    // Un clic apre il ramo e i tasti tornano al foglio; scrivendo il programma non è più quello.
+    render(&mut d);
+    let q = d.prova_zona(id, "0/q").unwrap();
+    d.click(q.x + 10, q.cy());
+    d.key(Key::Esc, Mods::NONE);
+    d.type_text("manca();");
+    calma(&mut d);
+    assert_eq!(stato(&d), "cambiato");
+    assert_eq!(app::<haiku_desk::apps::editor::Editor>(&mut d, id).t.fermo, None);
+    // Di nuovo, senza punti: lo sbaglio ha la sua riga.
+    d.menu_action(haiku_desk::apps::iso::APP_IDS + 42);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    let (s, _, log) = d.prova_di(id).unwrap();
+    assert!(s == "errore 5" && log.contains("manca is not defined"), "{s} {log}");
+    // Un testo qualunque non ha il pannello.
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(d.prova_di(id).is_none());
 }

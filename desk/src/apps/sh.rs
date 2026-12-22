@@ -106,7 +106,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
-    ("wifi", "wifi [collega NOME [password]]"),
+    ("wifi", "wifi [collega NOME [password] | scollega]"),
     ("xargs", "... | xargs [-n 1] [-I {}] comando"),
     ("xxd", "xxd [file]"),
     ("yes", "yes [testo] (10000 righe)"),
@@ -182,12 +182,29 @@ pub struct Wait {
     pub told: bool,
     /// Ha preso tutto lo schermo, come un editor.
     pub pieno: bool,
+    resto: Resto,
+}
+
+/// Quel che resta della riga ferma.
+struct Resto {
     io: Io,
     red: Red,
     tty: bool,
     stages: Vec<Vec<Tok>>,
     rest: Vec<Tok>,
     end: &'static str,
+}
+
+/// `wifi` in corso: la radio lavora in secondo piano e la riga aspetta.
+pub struct Radio {
+    id: u32,
+    /// Dopo la ricerca, la rete a cui collegarsi e la password scritta.
+    poi: Option<(String, String)>,
+    /// Cosa sta facendo, per la riga del Terminale.
+    pub testo: String,
+    /// Collegamento: il nome della rete.
+    nome: Option<String>,
+    resto: Option<Resto>,
 }
 
 /// Testo scritto e vero se è un errore.
@@ -206,6 +223,8 @@ pub struct Sh {
     pub wipe: bool,
     /// Programma Linux in corso, e quello appena partito che `pipeline` deve ancora mettere lì.
     pub wait: Option<Wait>,
+    /// `wifi` in corso.
+    pub radio: Option<Radio>,
     /// `apt install` in corso, e gli altri nomi da installare dopo.
     pub officina: Option<Officina>,
     pub in_fila: Vec<String>,
@@ -540,7 +559,7 @@ pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, radio: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
     }
 
     /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
@@ -556,29 +575,102 @@ impl Sh {
         let Some(mut w) = self.wait.take() else { return v };
         self.status = w.run.code().unwrap_or(1);
         let out = core::mem::take(&mut w.run.out);
-        w.io.out.extend(out);
-        w.io.err.extend(lines(&w.run.err));
+        w.resto.io.out.extend(out);
+        w.resto.io.err.extend(lines(&w.run.err));
         drop(w.run);
         // Ctrl+C ferma tutta la riga, non solo il programma.
         let stop = self.status == 130;
-        let r = self.finish(cx, w.io, w.red, &mut v).and_then(|input| if stop || w.stages.is_empty() { Ok(false) } else { self.pipeline(cx, w.stages, input, w.tty, true, &mut v) });
+        self.riprendi(cx, w.resto, stop, &mut v);
+        v
+    }
+
+    /// Il resto della riga; `stop`: solo quello che si è già scritto.
+    fn riprendi(&mut self, cx: &mut Ctx, w: Resto, stop: bool, v: &mut Shown) {
+        let r = self.finish(cx, w.io, w.red, v).and_then(|input| if stop || w.stages.is_empty() { Ok(false) } else { self.pipeline(cx, w.stages, input, w.tty, true, v) });
         match r {
             Ok(true) => {
-                if let Some(x) = &mut self.wait {
-                    (x.rest, x.end) = (w.rest, w.end);
-                }
+                self.ferma(w.rest, w.end);
             }
             Ok(false) if stop => {}
             Ok(false) => {
                 let go = self.go(w.end);
-                self.toks(cx, &w.rest, go, w.tty, true, &mut v);
+                self.toks(cx, &w.rest, go, w.tty, true, v);
             }
             Err(e) => {
                 self.status = 2;
                 v.push((e, true));
             }
         }
-        v
+    }
+
+    /// La riga si è fermata: `rest` viene dopo.
+    fn ferma(&mut self, rest: Vec<Tok>, end: &'static str) {
+        if let Some(r) = self.wait.as_mut().map(|w| &mut w.resto).or_else(|| self.radio.as_mut()?.resto.as_mut()) {
+            (r.rest, r.end) = (rest, end);
+        }
+    }
+
+    /// La radio ha finito? Allora riprende la riga.
+    pub fn radio_tick(&mut self, cx: &mut Ctx) -> Option<Shown> {
+        let e = crate::wifi::esito(self.radio.as_ref()?.id)?;
+        let mut w = self.radio.take()?;
+        let mut r = w.resto.take()?;
+        let fine = (|| {
+            let v = e?;
+            if let Some((nome, pw)) = w.poi.take() {
+                let rete = v.iter().find(|x| x.nome == nome).ok_or("rete non trovata")?;
+                let id = crate::wifi::collega(rete, &pw, crate::apps::passwords::unix(cx.time) * 1000)?;
+                return Ok(Some(Radio { id, poi: None, testo: format!("Mi collego a {nome}…"), nome: Some(nome), resto: None }));
+            }
+            match w.nome {
+                Some(n) => r.io.say(&format!("collegata a {n}")),
+                None if v.is_empty() => r.io.say("nessuna rete trovata"),
+                None => {
+                    let ora = crate::wifi::stato().filter(|s| s.collegata).map(|s| s.rete);
+                    for x in &v {
+                        let come = if !x.ok { "non supportata" } else if x.protetta { "con password" } else { "aperta" };
+                        r.io.say(&format!("{} {}  canale {}  {} dBm  {come}", if ora.as_ref() == Some(&x.nome) { "*" } else { " " }, x.nome, x.canale, x.segnale));
+                    }
+                }
+            }
+            Ok::<_, &str>(None)
+        })();
+        let mut v = Vec::new();
+        self.status = match fine {
+            Ok(Some(n)) => {
+                self.radio = Some(Radio { resto: Some(r), ..n });
+                return self.radio_tick(cx);
+            }
+            Ok(None) => 0,
+            Err(e) => {
+                r.io.name = "wifi".into();
+                r.io.fail(e);
+                1
+            }
+        };
+        self.riprendi(cx, r, false, &mut v);
+        Some(v)
+    }
+
+    /// `wifi`: la riga aspetta la radio senza fermare la scrivania.
+    fn wifi(&mut self, a: &[String], fore: bool) -> Result<i32, String> {
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let (poi, testo) = match a[..] {
+            ["scollega"] => {
+                crate::wifi::scollega();
+                return Ok(0);
+            }
+            [] => (None, "Cerco le reti vicine…"),
+            ["collega"] => return Err("manca il nome della rete".into()),
+            ["collega", nome] => (Some((nome.into(), String::new())), "Cerco la rete…"),
+            ["collega", nome, pw] => (Some((nome.into(), pw.into())), "Cerco la rete…"),
+            _ => return Err(format!("uso: {}", usage("wifi"))),
+        };
+        if !fore {
+            return Err("si usa solo dalla riga di comando: la radio ci mette qualche secondo".into());
+        }
+        self.radio = Some(Radio { id: crate::wifi::cerca(), poi, testo: crate::lang::tr(testo).into(), nome: None, resto: None });
+        Ok(0)
     }
 
     fn go(&self, end: &str) -> bool {
@@ -615,10 +707,7 @@ impl Sh {
                 match self.pipeline(cx, stages, None, tty, fore, sink) {
                     Ok(false) => {}
                     Ok(true) => {
-                        if let Some(w) = &mut self.wait {
-                            (w.rest, w.end) = (rest.to_vec(), end);
-                        }
-                        return;
+                        return self.ferma(rest.to_vec(), end);
                     }
                     Err(e) => {
                         self.status = 2;
@@ -664,8 +753,14 @@ impl Sh {
             }
             let mut io = Io { input: input.take(), out: Vec::new(), err: Vec::new(), tty: tty && red.last && red.to.is_none(), name: String::new(), fore };
             self.command(cx, &words, &mut io)?;
-            if let Some(run) = self.started.take() {
-                self.wait = Some(Wait { run, told: false, pieno: false, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
+            let run = self.started.take();
+            if run.is_some() || self.radio.as_ref().is_some_and(|r| r.resto.is_none()) {
+                let resto = Resto { io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" };
+                match (run, &mut self.radio) {
+                    (Some(run), _) => self.wait = Some(Wait { run, told: false, pieno: false, resto }),
+                    (None, Some(r)) => r.resto = Some(resto),
+                    (None, None) => {}
+                }
                 return Ok(true);
             }
             input = self.finish(cx, io, red, sink)?;
@@ -680,7 +775,7 @@ impl Sh {
         let args: Vec<String> = core::iter::once(nome.clone()).chain(dati.iter().map(|&i| cx.fs.path(i))).collect();
         let run = Run::app(cx.fs, n, &a.entry, dati, &args, &self.env(cx, crate::linux::CASA, crate::linux::CASA), crate::linux::CASA, Some(self.size), None)?;
         let io = Io { input: None, out: Vec::new(), err: Vec::new(), tty: true, name: nome, fore: true };
-        self.wait = Some(Wait { run, told: false, pieno: false, io, red: Red { to: None, to_err: None, merge: false, last: true }, tty: true, stages: Vec::new(), rest: Vec::new(), end: ";" });
+        self.wait = Some(Wait { run, told: false, pieno: false, resto: Resto { io, red: Red { to: None, to_err: None, merge: false, last: true }, tty: true, stages: Vec::new(), rest: Vec::new(), end: ";" } });
         Ok(())
     }
 
@@ -749,6 +844,7 @@ impl Sh {
         let fore = core::mem::take(&mut io.fore);
         let r = match self.program(cx, &a[0]) {
             Some(p) => self.launch(cx, p, a, io, fore),
+            None if a[0] == "wifi" => self.wifi(&a[1..], fore),
             None => self.cmd(cx, &a[0], &a[1..], io),
         };
         self.status = r.unwrap_or_else(|e| {
@@ -763,7 +859,7 @@ impl Sh {
     fn program(&self, cx: &Ctx, name: &str) -> Option<Prog> {
         if name.contains('/') {
             let i = cx.fs.resolve(self.cwd, name)?;
-            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ")).then_some(Prog::File(i));
+            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ") || haiku_cushion::is_mac(b)).then_some(Prog::File(i));
         }
         let (n, p) = crate::pacchetti::comando(cx.fs, name)?;
         let suo = || crate::pacchetti::app(n).is_some_and(|a| a.entry == p);
@@ -1200,25 +1296,6 @@ impl Sh {
                 }
                 for c in s {
                     io.say(&format!("{}  {}  router {}", c.nome, crate::net::ip(c.ip), c.router.map_or("-".into(), crate::net::ip)));
-                }
-            }
-            "wifi" => {
-                let reti = crate::net::cerca();
-                match a.first().map(String::as_str) {
-                    None if reti.is_empty() => io.say("nessuna rete: serve una chiavetta Wi-Fi"),
-                    None => {
-                        for r in &reti {
-                            let come = if !r.ok { "non supportata" } else if r.protetta { "con password" } else { "aperta" };
-                            io.say(&format!("{} {}  canale {}  {} dBm  {come}", if r.collegata { "*" } else { " " }, r.nome, r.canale, r.segnale));
-                        }
-                    }
-                    Some("collega") => {
-                        let nome = a.get(1).ok_or("manca il nome della rete")?;
-                        let r = reti.iter().find(|r| r.nome == *nome).ok_or("rete non trovata")?;
-                        crate::password_dati::wifi_collega(r, a.get(2).map_or("", String::as_str), crate::apps::passwords::unix(cx.time) * 1000)?;
-                        io.say(&format!("collegata a {nome}"));
-                    }
-                    Some(x) => return Err(format!("non conosco «{x}»: collega")),
                 }
             }
             "vpn" => {
@@ -2574,9 +2651,10 @@ fn gunzip(b: &[u8]) -> Result<Vec<u8>, String> {
 fn magic(fs: &Fs, i: Id) -> String {
     let n = fs.node(i);
     let Some(b) = bytes(fs, i) else { return n.type_name().into() };
-    let known: [(&[u8], &str); 9] = [
+    let known: [(&[u8], &str); 10] = [
         (b"\x7fELF", "programma Linux (ELF)"),
         (b"MZ", "programma Windows (PE)"),
+        (b"\xCF\xFA\xED\xFE", "programma del Mac (Mach-O)"),
         (b"HPK1", "app HaikuOS (.hpk, .hlw, .hwin, .hmac)"),
         (b"!<arch>\n", "pacchetto Debian o archivio ar"),
         (b"\x1f\x8b", "dati gzip"),

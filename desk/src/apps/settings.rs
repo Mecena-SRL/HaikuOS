@@ -253,9 +253,13 @@ pub struct Settings {
     /// «Luce delle app» mostra tutte le app, per sceglierne un'altra.
     luci: bool,
     /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
-    reti: Vec<crate::net::Rete>,
+    reti: Vec<crate::wifi::Rete>,
     rete: Option<usize>,
     esito: String,
+    /// Lavoro della radio in corso; se è un collegamento, se la rete ha una password.
+    radio: Option<(u32, Option<bool>)>,
+    /// La rete collegata com'è disegnata.
+    wifi: Option<crate::wifi::Stato>,
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -398,11 +402,32 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
     /// cambio, così verbi e ☰ sono già giusti prima del disegno.
+    /// La radio ha finito, o la rete è cambiata da sola? Vero se c'è da ridisegnare.
+    fn radio_tick(&mut self) -> bool {
+        let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && crate::wifi::stato() != self.wifi };
+        let Some(r) = crate::wifi::esito(id) else { return false };
+        self.radio = None;
+        if r.is_ok() {
+            self.rete = None;
+        }
+        self.esito = match (r, protetta) {
+            (Err(e), None) => format!("Non cerco: {e}"),
+            (Err(e), Some(_)) => format!("Non collegata: {e}"),
+            (Ok(v), None) => {
+                self.reti = v;
+                if self.reti.is_empty() { "Nessuna rete trovata".into() } else { String::new() }
+            }
+            (Ok(_), Some(true)) => "Collegata · password in Password".into(),
+            (Ok(_), Some(false)) => "Collegata".into(),
+        };
+        true
+    }
+
     fn sync(&mut self, cfg: &Config, def: &Config) {
         let d = diverse(cfg, def);
         self.busy = d.iter().map(|&i| VOCI[i].0).collect();
@@ -579,28 +604,30 @@ impl Settings {
                 cx.reqs.push(Req::Restyle);
                 return;
             }
-            600 => {
-                self.reti = crate::net::cerca();
-                self.rete = None;
-                self.esito = if self.reti.is_empty() { "Nessuna rete trovata: serve una chiavetta Wi-Fi".into() } else { String::new() };
+            600 if self.radio.is_none() => {
+                (self.rete, self.esito) = (None, "Cerco le reti vicine…".into());
+                self.radio = Some((crate::wifi::cerca(), None));
                 return;
             }
-            601 => {
-                if let Some(k) = self.rete.filter(|&k| k < self.reti.len()) {
-                    let r = crate::password_dati::wifi_collega(&self.reti[k], &self.pw.text, crate::apps::passwords::unix(cx.time) * 1000);
-                    self.esito = match r {
-                        Ok(true) => "Collegata con la password salvata in Password".into(),
-                        Ok(false) if self.reti[k].protetta => "Collegata · password salvata in Password".into(),
-                        Ok(false) => "Collegata".into(),
-                        Err(e) => format!("Non collegata: {e}"),
-                    };
-                    for (i, x) in self.reti.iter_mut().enumerate() {
-                        x.collegata = r.is_ok() && i == k;
+            601 if self.radio.is_none() => {
+                if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
+                    match crate::wifi::collega(r, &self.pw.text, crate::apps::passwords::unix(cx.time) * 1000) {
+                        Ok(id) => {
+                            self.esito = format!("Mi collego a {}…", r.nome);
+                            self.radio = Some((id, Some(r.protetta)));
+                            self.pw.set("");
+                        }
+                        Err(e) => self.esito = format!("Non collegata: {e}"),
                     }
-                    self.pw.set("");
                 }
                 return;
             }
+            602 => {
+                crate::wifi::scollega();
+                self.esito.clear();
+                return;
+            }
+            600 | 601 => return,
             n if (2000..2100).contains(&n) => {
                 self.rete = Some((n - 2000) as usize);
                 self.pw.set("");
@@ -1255,8 +1282,59 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), 0, "Via", &crate::net::descrivi(v));
                     }
                 }
-                y = gruppo::titolo(p, area.x, y, area.w, "VPN", &th);
                 let bottone = |c: Rect| Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                if crate::wifi::c_e() {
+                    y = gruppo::titolo(p, area.x, y, area.w, "Wi-Fi", &th);
+                    let reti = core::mem::take(&mut self.reti);
+                    self.wifi = crate::wifi::stato();
+                    if let Some(s) = &self.wifi {
+                        let testo = format!("{} · {}", s.rete, crate::lang::tr(s.testo()));
+                        let g = group!(1);
+                        let c = line!(g, 0, "Rete scelta", &testo, 96);
+                        let b = bottone(c);
+                        ui::button(p, b, "Scollega", false, &th);
+                        self.hit(b, 602, false);
+                    }
+                    let ora = self.wifi.as_ref().filter(|s| s.collegata).map(|s| s.rete.clone());
+                    let esito = self.esito.clone();
+                    let g = group!(1);
+                    let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() }, 96);
+                    if self.radio.is_none() {
+                        let b = bottone(c);
+                        ui::button(p, b, "Cerca", reti.is_empty(), &th);
+                        self.hit(b, 600, false);
+                    }
+                    if !reti.is_empty() {
+                        let n = reti.len().min(8) as i32;
+                        let g = group!(n);
+                        for k in 0..n as usize {
+                            let r = &reti[k];
+                            let sub = format!("{}canale {} · {} dBm{}{}", if ora.as_ref() == Some(&r.nome) { "collegata · " } else { "" }, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
+                            let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                            self.rows.push(row);
+                            let v = Riga::new(&r.nome, sub).vera().segno(Segno::Sym(Sym::Wifi));
+                            gruppo::riga(p, cx.icons, row, &if r.ok { v.scelta(self.rete == Some(k)) } else { v }, &th);
+                            if r.ok {
+                                self.hit(row, 2000 + k as u16, self.rete == Some(k));
+                            }
+                        }
+                        if let Some(r) = self.rete.filter(|_| self.radio.is_none()).and_then(|k| reti.get(k)) {
+                            let g = group!(1);
+                            let row = Rect::new(area.x, g, area.w, rh);
+                            if r.protetta {
+                                let nota = if crate::password_dati::wifi_password(&r.nome).is_some() { "Password salvata: premi Invio" } else { "Scrivi la password e premi Invio" };
+                                self.segreto(p, cx, row, "Password della rete", nota, "Collega", 601);
+                            } else {
+                                let c = self.row(p, cx, row, 96, "Collegati a questa rete", "Rete aperta");
+                                let b = bottone(c);
+                                ui::button(p, b, "Collega", true, &th);
+                                self.hit(b, 601, false);
+                            }
+                        }
+                    }
+                    self.reti = reti;
+                }
+                y = gruppo::titolo(p, area.x, y, area.w, "VPN", &th);
                 if let Some(v) = crate::vpn::get() {
                     let g = group!(3);
                     let c = line!(g, 0, "VPN WireGuard", &format!("{} · {}", v.nome, crate::vpn::descrivi()), 40);
@@ -1313,44 +1391,6 @@ impl Settings {
                     for (k, t) in senza.iter().take(n as usize).enumerate() {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Senza driver", t);
                     }
-                }
-                if crate::net::ha_wifi() {
-                    let reti = core::mem::take(&mut self.reti);
-                    let esito = self.esito.clone();
-                    let g = group!(1);
-                    let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() }, 96);
-                    let b = bottone(c);
-                    ui::button(p, b, "Cerca", reti.is_empty(), &th);
-                    self.hit(b, 600, false);
-                    if !reti.is_empty() {
-                        let n = reti.len().min(8) as i32;
-                        let g = group!(n);
-                        for k in 0..n as usize {
-                            let r = &reti[k];
-                            let sub = format!("{}canale {} · {} dBm{}{}", if r.collegata { "collegata · " } else { "" }, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
-                            let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
-                            self.rows.push(row);
-                            let v = Riga::new(&r.nome, sub).vera().segno(Segno::Sym(Sym::Wifi));
-                            gruppo::riga(p, cx.icons, row, &if r.ok { v.scelta(self.rete == Some(k)) } else { v }, &th);
-                            if r.ok {
-                                self.hit(row, 2000 + k as u16, self.rete == Some(k));
-                            }
-                        }
-                        if let Some(r) = self.rete.and_then(|k| reti.get(k)) {
-                            let g = group!(1);
-                            let row = Rect::new(area.x, g, area.w, rh);
-                            if r.protetta {
-                                let nota = if crate::password_dati::wifi_password(&r.nome).is_some() { "Password salvata: premi Invio" } else { "Scrivi la password e premi Invio" };
-                                self.segreto(p, cx, row, "Password della rete", nota, "Collega", 601);
-                            } else {
-                                let c = self.row(p, cx, row, 96, "Collegati a questa rete", "Rete aperta");
-                                let b = bottone(c);
-                                ui::button(p, b, "Collega", true, &th);
-                                self.hit(b, 601, false);
-                            }
-                        }
-                    }
-                    self.reti = reti;
                 }
             }
             Pane::Messages => {
@@ -1717,12 +1757,13 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let radio = self.radio_tick();
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {
                 self.updates.install(cx.cfg.upd_anteprima);
             }
-            _ => return false,
+            _ => return radio,
         }
         true
     }
@@ -1762,6 +1803,11 @@ impl App for Settings {
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.act(cx, id);
     }
+}
+
+/// Dove si preme il comando `id`, dopo un disegno (anteprime e prove).
+pub fn dove(s: &Settings, id: u16) -> Option<(i32, i32)> {
+    s.hits.iter().find(|h| h.1 == id).map(|h| (h.0.cx(), h.0.cy()))
 }
 
 /// Per i test: apre un pannello.

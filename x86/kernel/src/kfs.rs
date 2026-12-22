@@ -524,7 +524,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -705,6 +705,21 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
     let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
     p.set_limits(ds, quota, reserve).map_err(why)?;
     kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
+    Ok(())
+}
+
+/// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
+pub fn names(name: &str, nocase: bool) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = p.find(if name == haiku_disks::pool::SYSTEM { "root" } else { name }).ok_or("volume non trovato")?;
+    let r = p.set_nocase(ds, nocase).map_err(|e| match e {
+        Error::Locked => "prima apri il volume e le sue cartelle protette".into(),
+        e => why(e),
+    })?;
+    if let Some(c) = r {
+        return Err(format!("in {} ci sono «{}» e «{}»: rinominane uno", c.dir, c.a, c.b));
+    }
+    kprintln!(&format!("[ok] Kintsugi: volume {}: i nomi {} le maiuscole", name, if nocase { "ignorano" } else { "distinguono" }));
     Ok(())
 }
 
@@ -1257,11 +1272,14 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
     let s = st();
     let fs = s.fs;
     let Some(p) = s.pool.as_mut() else { return };
-    let want: Vec<(String, &'static str)> = v
+    let mut want: Vec<(String, &'static str)> = v
         .children(d)
         .filter(|&id| !v.is_dir(id))
         .map(|id| (String::from(v.name(id)), v.body(id)))
         .collect();
+    if p.info(fs).is_ok_and(|i| i.nocase) {
+        kintsugi::fold::distinct(want.iter_mut().map(|w| &mut w.0));
+    }
     let _ = p.mkdir_all(fs, DOCS);
     let Ok(list) = p.readdir(fs, DOCS) else { return };
     for e in list.iter().filter(|e| e.ftype == kintsugi::FileType::File) {

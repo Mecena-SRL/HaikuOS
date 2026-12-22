@@ -1,6 +1,7 @@
 //! Calibrazione iniziale: scritture confrontate con l'originale C di ath9k partendo dalle
 //! tabelle iniziali. Chip finto: calibrazione e rumore finiti subito, comparatore del PA che
 //! risponde 1,0,1,1,0,1.
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::{cal, ini_writes, reset::Chan, Regs};
 use std::collections::BTreeMap;
 
@@ -11,14 +12,14 @@ struct Mem {
     n9: u32,
 }
 impl Regs for Mem {
-    fn read(&mut self, r: u32) -> Option<u32> {
+    async fn read(&mut self, r: u32) -> Option<u32> {
         if r == 0x7840 {
             self.n9 += 1;
             return Some(!1 | 0x2d >> ((self.n9 - 1) % 6) & 1);
         }
         Some(*self.regs.get(&r).unwrap_or(&0))
     }
-    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
         for &(r, v) in w {
             let v = if r == 0x9860 { v & !3 } else { v };
             self.regs.insert(r, v);
@@ -26,7 +27,7 @@ impl Regs for Mem {
         }
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
+    async fn delay_us(&mut self, _: u32) {}
 }
 
 /// Uscita dell'originale C: registri scritti e valore finale, a 20 e a 40 MHz.
@@ -55,7 +56,7 @@ fn come_ath9k() {
         let mut m = Mem::default();
         m.regs.extend(ini_writes(ht40.is_some(), false));
         let led = 0x1234_5678 & 0xff8;
-        cal::init(&mut m, Chan { mhz: 2437, ht40 }, led).unwrap();
+        attendi(cal::init(&mut m, Chan { mhz: 2437, ht40 }, led)).unwrap();
         assert_eq!(m.written.into_iter().collect::<Vec<_>>(), want, "{ht40:?}");
     }
 }

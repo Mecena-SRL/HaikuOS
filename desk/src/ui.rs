@@ -413,7 +413,11 @@ pub fn sopra(p: &mut Painter, r: Rect, k: usize, th: &Theme) -> (Rect, Rect) {
 /// Altezza del posto sotto in un'area alta `h`: di partenza un terzo, poi quella voluta dalla persona,
 /// anche tutta (due clic sulla sua testa).
 pub fn alto(p: &Painter, h: i32) -> i32 {
-    let v = match p.posti[2] {
+    alto_di(p.posti[2], h)
+}
+
+pub fn alto_di(voluto: i32, h: i32) -> i32 {
+    let v = match voluto {
         0 => (h / 3).min(260),
         INTERO => h,
         v => v.min(h - SOTTO_MIN),

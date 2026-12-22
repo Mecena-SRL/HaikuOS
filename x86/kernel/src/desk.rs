@@ -118,7 +118,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
-    haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
+    haiku_desk::wifi::set(&crate::ar9271::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();
@@ -150,7 +150,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
     haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::library_write("Tables", t.as_bytes());
@@ -466,6 +466,7 @@ const SERVER: &str = "/sistema/server";
 const PERMS: &str = "/Library/Permissions";
 /// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
 const VPN: &str = "/Library/Vpn";
+const WIFI: &str = "/Library/Wifi";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
@@ -565,6 +566,9 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(VPN) {
         haiku_desk::vpn::load(&t);
         console::puts("[ok] vpn: configurazione caricata\n");
+    }
+    if let Some(t) = read_text(WIFI) {
+        haiku_desk::wifi::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -667,47 +671,58 @@ fn setup_save() {
     }
 }
 
-/// Di chi è la VPN caricata (vuoto = del sistema).
-static mut VPN_USER: String = String::new();
-
-/// Il file della VPN dell'utente entrato: ha dentro la chiave privata, quindi sta nella sua casa cifrata.
-fn vpn_file(u: &str) -> String {
-    if u.is_empty() { VPN.into() } else { alloc::format!("/Users/{u}/Library/Vpn") }
+/// Un file dell'utente entrato, nella sua casa cifrata (`/Users/<nome>/Library`); prima degli utenti con
+/// password in `/Library`.
+struct Suo {
+    nome: &'static str,
+    /// Per i messaggi sulla seriale.
+    cosa: &'static str,
+    /// Di chi è quello caricato (vuoto = del sistema).
+    di: String,
+    load: fn(&str),
+    take: fn() -> Option<String>,
+    file: fn() -> String,
 }
 
+/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati.
+static mut SUOI: [Suo; 2] = [
+    Suo { nome: "Vpn", cosa: "vpn: configurazione", di: String::new(), load: haiku_desk::vpn::load, take: haiku_desk::vpn::take_change, file: haiku_desk::vpn::file },
+    Suo { nome: "Wifi", cosa: "wifi: rete", di: String::new(), load: haiku_desk::wifi::load, take: haiku_desk::wifi::take_change, file: haiku_desk::wifi::file },
+];
+
 /// Segue l'utente che entra e salva i cambi.
-fn vpn_save() {
+fn suoi_save() {
     // SAFETY: la scrivania gira su un solo thread.
-    let mio = unsafe { &mut *core::ptr::addr_of_mut!(VPN_USER) };
-    let u = haiku_desk::password_dati::user();
-    let mut migrata = false;
-    if mio != u {
-        let nuovo = read_text(&vpn_file(u));
-        // Primo utente con password e nessuna VPN sua: quella del sistema diventa la sua.
-        migrata = mio.is_empty() && nuovo.is_none() && haiku_desk::vpn::get().is_some();
-        *mio = u.into();
-        if !migrata {
-            let _ = haiku_desk::vpn::take_change();
-            haiku_desk::vpn::load(nuovo.as_deref().unwrap_or(""));
+    for s in unsafe { &mut *core::ptr::addr_of_mut!(SUOI) } {
+        let u = haiku_desk::password_dati::user();
+        let path = |u: &str| if u.is_empty() { alloc::format!("/Library/{}", s.nome) } else { alloc::format!("/Users/{u}/Library/{}", s.nome) };
+        let mut migrata = false;
+        if s.di != u {
+            let nuovo = read_text(&path(u));
+            // Primo utente con password e niente di suo: quello del sistema diventa il suo.
+            migrata = s.di.is_empty() && nuovo.is_none() && !(s.file)().is_empty();
+            s.di = u.into();
+            if !migrata {
+                let _ = (s.take)();
+                (s.load)(nuovo.as_deref().unwrap_or(""));
+            }
         }
+        let Some(t) = (s.take)().or_else(|| migrata.then(s.file)) else { continue };
+        let ok = crate::kfs::ready()
+            && match (t.is_empty(), u.is_empty()) {
+                (true, _) => crate::kfs::unlink(&path(u)),
+                (_, true) => crate::kfs::write(&path(u), t.as_bytes()),
+                _ => crate::kfs::write_in(&alloc::format!("/Users/{u}/Library"), &path(u), t.as_bytes()),
+            };
+        if ok && migrata {
+            crate::kfs::unlink(&path(""));
+        }
+        console::puts(&if ok { alloc::format!("[ok] {} salvata\n", s.cosa) } else { alloc::format!("[avviso] {} non salvata\n", s.cosa) });
     }
-    let t = haiku_desk::vpn::take_change().or_else(|| migrata.then(haiku_desk::vpn::file));
-    let Some(t) = t else { return };
-    let path = vpn_file(u);
-    let ok = crate::kfs::ready()
-        && match (t.is_empty(), u.is_empty()) {
-            (true, _) => crate::kfs::unlink(&path),
-            (_, true) => crate::kfs::write(&path, t.as_bytes()),
-            _ => crate::kfs::write_in(&alloc::format!("/Users/{u}/Library"), &path, t.as_bytes()),
-        };
-    if ok && migrata {
-        crate::kfs::unlink(VPN);
-    }
-    console::puts(if ok { "[ok] vpn: configurazione salvata\n" } else { "[avviso] vpn: configurazione non salvata\n" });
 }
 
 fn server_save(d: &mut Desk) {
-    vpn_save();
+    suoi_save();
     if let Some(t) = haiku_desk::lang::take_change() {
         if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
             console::puts("[avviso] lingua non salvata: disco non pronto\n");

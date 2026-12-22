@@ -246,6 +246,8 @@ pub struct Iso {
     mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Quante volte è partito il programma, da quel che si è già eseguito (`App::esegue`).
+    partenze: u8,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
     /// Il player di sistema sotto l'app che lo dichiara (record 12).
@@ -266,7 +268,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, partenze: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -747,10 +749,16 @@ impl App for Iso {
             self.send(KEY_SYS | haiku_testo::SYS_DORME | si as u32);
         }
     }
-    fn sigillato(&mut self) {
+    fn codice(&mut self, k: u32) {
         if self.info().kind == AppKind::Editor {
-            self.send(KEY_SYS | haiku_testo::SYS_CODICE | haiku_testo::SIGILLATO);
+            self.send(KEY_SYS | haiku_testo::SYS_CODICE | k);
         }
+    }
+    fn esegue(&mut self) -> bool {
+        self.d.esegue(&mut self.partenze)
+    }
+    fn soste(&self) -> alloc::vec::Vec<u32> {
+        self.d.soste.clone()
     }
     /// Lo rilegge l'app, se non l'ha scritto lei: sa già che è lo stesso.
     fn riprendi(&mut self, fs: &Fs, f: Id) {
@@ -1523,12 +1531,19 @@ pub struct Decl {
     suggeriti: alloc::vec::Vec<Suggerito>,
     /// Lo sbaglio sotto il cursore (record 20, `App::sbaglio`).
     sbaglio: Option<([i32; 4], String, Option<String>)>,
+    /// Un programma che si esegue (record 21, `App::esegue`): quante volte è partito e le righe dove si ferma.
+    partenze: u8,
+    pub soste: alloc::vec::Vec<u32>,
 }
 
 impl Decl {
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// Il programma è partito un'altra volta da quando si è guardato (`viste`).
+    pub fn esegue(&self, viste: &mut u8) -> bool {
+        core::mem::replace(viste, self.partenze) != self.partenze
     }
     /// La scelta multipla, con l'area dell'app che comincia in `at`.
     pub fn scelti(&self, at: (i32, i32)) -> Option<Scelti> {
@@ -1710,6 +1725,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let Some((g, r)) = r.split_first().and_then(|(&n, r)| r.split_at_checked(n as usize)) else { break };
                 d.sbaglio = Some(([1, 3, 5, 7].map(u), text(f).into(), (c[9] != 0).then(|| text(g).into())));
                 c = r;
+            }
+            21 if c.len() >= 3 && c.len() >= 3 + 2 * c[2] as usize => {
+                let n = 3 + 2 * c[2] as usize;
+                (d.partenze, d.soste) = (c[1], c[3..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect());
+                c = &c[n..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
