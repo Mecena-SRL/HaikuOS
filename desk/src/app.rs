@@ -364,7 +364,7 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
     let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
-        Kind::Audio { seed, .. } => (3, 0, *seed),
+        Kind::Audio { seed, dati, .. } if dati.is_empty() => (3, 0, *seed),
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -392,7 +392,7 @@ impl Thumbs {
             }
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }
@@ -507,6 +507,8 @@ pub struct Ctx<'a> {
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// È aperto un menu a lista.
+    pub menu: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -659,6 +661,8 @@ pub enum Chiede {
     Apri(alloc::boxed::Box<dyn App>),
     /// Davanti agli altri.
     Davanti,
+    /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
+    Menu(Vec<MenuItem>, i32, i32),
     Chiudi,
 }
 
@@ -774,6 +778,8 @@ pub trait App {
         Vec::new()
     }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
+    /// I menu del foglio si stanno aprendo: chi ospita un programma glieli fa rimettere a posto.
+    fn menu_apre(&mut self) {}
     /// Punto dell'oggetto scelto, per il menu da tastiera (tasto Menu, Maiusc+F10).
     fn anchor(&self) -> Option<(i32, i32)> {
         None
@@ -862,6 +868,17 @@ pub trait App {
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// I pezzi della riga degli strumenti (`toolbar`) che la persona può togliere dal titolo («Personalizza
+    /// la barra…»): nome e segno. Il loro posto lo sa l'app.
+    fn pezzi(&self) -> Vec<MenuItem> {
+        Vec::new()
+    }
+    /// Quelli tolti: la riga si misura e si disegna senza.
+    fn senza(&mut self, _tolti: &[u16]) {}
+    /// Il pezzo sotto (x, y), per portarlo via.
+    fn pezzo_in(&self, _x: i32, _y: i32) -> Option<u16> {
+        None
+    }
     /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
     /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
     /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
@@ -878,7 +895,7 @@ pub trait App {
         None
     }
     /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
-    /// cursore col clic, sceglie, copia. Le app a cuore scrivono sempre in fondo e dicono `None`.
+    /// cursore col clic, sceglie, copia. Per le app a cuore lo tiene `apps/caselle.rs`.
     fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
         None
     }

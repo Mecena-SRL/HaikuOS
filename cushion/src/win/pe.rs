@@ -66,7 +66,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    ["user32", "gdi32", "msimg32"].iter().any(|p| dll.starts_with(p))
+    ["user32", "gdi32", "msimg32", "comctl32", "comdlg32"].iter().any(|p| dll.starts_with(p))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.

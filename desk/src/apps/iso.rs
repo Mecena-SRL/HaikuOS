@@ -125,9 +125,9 @@ fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
     [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | dito | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
 }
 
-/// Le misure già dette a un'app a comandi: area, corpo e larghezze dei lati.
+/// Le misure già dette a un'app a comandi: area, corpo e larghezze dei lati; e le sue caselle di testo.
 #[derive(Default)]
-pub struct Misure(pub Rect, pub i32, [i32; 2]);
+pub struct Misure(pub Rect, pub i32, [i32; 2], pub super::caselle::Caselle);
 
 impl Misure {
     /// Dice all'app quel che è cambiato dall'ultimo disegno; falso se niente.
@@ -140,8 +140,13 @@ impl Misure {
         if tirati {
             tasto(KEY_SYS | SYS_LATI | (lati[0] as u32) << 12 | lati[1] as u32);
         }
-        *self = Misure(r, th.fs, lati);
+        (self.0, self.1, self.2) = (r, th.fs, lati);
         area || tirati
+    }
+
+    /// Come `paint_icons`, con le caselle di testo dell'app.
+    pub fn disegna(&mut self, p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
+        paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {}, Some(&mut self.3));
     }
 }
 
@@ -237,6 +242,8 @@ pub struct Iso {
     vis: crate::player::Visione,
     /// L'ora dell'ultimo giro: fra un avviso e l'altro dell'app il tempo del brano lo porta avanti il sistema.
     ora: u32,
+    /// Tasti per l'app, in ordine: la coda del monolite ne tiene 16, qui aspettano gli altri (`tick`).
+    coda: core::cell::RefCell<alloc::vec::Vec<u32>>,
 }
 
 impl Iso {
@@ -245,7 +252,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0 }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default() }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -298,13 +305,19 @@ impl Iso {
             2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
             _ => return None,
         };
-        if self.permessi().0 & bit.bits() == 0 {
-            return None;
-        }
-        let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        let ok = self.permessi().0 & bit.bits() != 0;
+        let mut ids = if ok { cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. })) } else { alloc::vec::Vec::new() };
         if which == 2 {
             // Musica comprende i filmati (Movies): si guardano nella stessa app.
-            ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            if ok {
+                ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            }
+            // E ciò che la persona le ha aperto, dovunque stia (Download).
+            let dati = self.files.iter().filter(|&&f| cx.fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Audio { .. } | Kind::Video { .. })) && !ids.contains(&f)).copied();
+            ids.extend(dati.collect::<alloc::vec::Vec<_>>());
+        }
+        if !ok && ids.is_empty() {
+            return None;
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
@@ -512,9 +525,7 @@ impl Iso {
         self.ospite.as_ref().map_or_else(|| PROGS[self.prog as usize], |o| o.info)
     }
     fn send(&self, k: u32) {
-        if let Some(h) = hooks() {
-            (h.key)(self.prog, k);
-        }
+        self.coda.borrow_mut().push(k);
     }
 }
 
@@ -602,11 +613,12 @@ impl App for Iso {
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
             let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
             let mut icons = core::mem::take(cx.icons);
-            paint_media(p, th, r, cmds, Some(&mut icons), &mut |p, h, rc, rad, fit, ed| {
+            let mut img = |p: &mut Painter, h: u16, rc, rad, fit, ed| {
                 if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
                     draw_file(p, cx, id, rc, rad, fit, ed, cache);
                 }
-            });
+            };
+            paint_media(p, th, r, cmds, Some(&mut icons), &mut img, Some(&mut self.sent.3));
             *cx.icons = icons;
             p.restore(old);
             return;
@@ -662,7 +674,13 @@ impl App for Iso {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> alloc::vec::Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
@@ -709,8 +727,8 @@ impl App for Iso {
             }
             return true;
         }
-        let Some(c) = code(k, m) else { return false };
-        self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT });
+        let Some(v) = self.sent.3.tasto(&self.d, k, m) else { return false };
+        v.into_iter().for_each(|c| self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT }));
         true
     }
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
@@ -794,6 +812,12 @@ impl App for Iso {
                 }
             }
         }
+        if let Some(h) = hooks() {
+            let q = self.coda.get_mut();
+            let n = q.len().min(14);
+            q.drain(..n).for_each(|k| (h.key)(self.prog, k));
+            (self.sent.3.ora, self.sent.3.coda) = (cx.now_ms.max(1), !q.is_empty());
+        }
         let old = self.px.clone();
         let allow = self.permessi().0;
         if self.ospite.as_ref().is_some_and(|o| !o.err.is_empty()) {
@@ -838,7 +862,7 @@ impl App for Iso {
             cx.media.pos = (cx.media.pos + dt).min(cx.media.dur);
         }
         let muove = self.player.muove(cx.now_ms) || self.d.guarda && (cx.media.playing || self.vis.muove(false, cx.now_ms));
-        old != self.px || muove || self.d.player && prima != suona(cx.media)
+        old != self.px || muove || self.sent.3.scaduta() || self.d.player && prima != suona(cx.media)
     }
 }
 
@@ -907,7 +931,7 @@ pub fn rotella(x: i32, d: i32) -> u32 {
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
-    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {})
+    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {}, None)
 }
 
 /// Primi `n` byte di `t` senza spezzare una lettera.
@@ -963,13 +987,19 @@ pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: 
 
 /// Come `paint_icons`; il comando 9 (immagine del file `h`) lo disegna `img(p, h, rettangolo,
 /// raggio, adatta)`.
-pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6])) {
+pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6]), mut caselle: Option<&mut super::caselle::Caselle>) {
     let fuori = p.clip_dev();
-    comandi(p, th, r, c, icons, img);
+    if let Some(k) = &mut caselle {
+        k.inizio();
+    }
+    comandi(p, th, r, c, icons, img, caselle.as_deref_mut());
+    if let Some(k) = caselle {
+        k.fine();
+    }
     p.restore(fuori);
 }
 
-fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6])) {
+fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6]), mut caselle: Option<&mut super::caselle::Caselle>) {
     // Zona che scorre aperta: dove, di quanto, il ritaglio di prima.
     let mut zona: Option<(Rect, i32, Rect)> = None;
     let col = |i: u8| match i {
@@ -1118,13 +1148,10 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 // Campo di testo del sistema: st bit 0 col fuoco, bit 1 tutto scelto, bit 2 a passo fisso;
                 // poi il segnaposto.
                 let n = 11 + c[10] as usize;
-                let mut t = crate::ui::TextField::new(text(&c[11..n]));
-                t.fisso = c[9] & 4 != 0;
-                if c[9] & 2 != 0 {
-                    t.tutto();
-                }
                 let e = n + 1 + c[n] as usize;
-                t.campo(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), crate::lang::tr(text(&c[n + 1..e])), false, c[9] & 1 != 0, th);
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                let mut sola = Default::default();
+                caselle.as_deref_mut().unwrap_or(&mut sola).disegna(p, rc, c[9], text(&c[11..n]), text(&c[n + 1..e]), th);
                 c = &c[e..];
             }
             (16, 13..) if c.len() >= 13 + c[11] as usize + c[12] as usize => {
@@ -1237,13 +1264,16 @@ fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Col
 }
 
 /// Parole fisse delle dichiarazioni (titoli e tasti dei menu sono `&'static str`): ogni testo
-/// diverso si tiene una volta sola. Solo dal ciclo della scrivania.
-fn intern(t: &str) -> &'static str {
+/// diverso si tiene una volta sola, e non più di qualche migliaio. Solo dal ciclo della scrivania.
+pub(crate) fn intern(t: &str) -> &'static str {
     static mut SEEN: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
     // SAFETY: un solo thread (scrivania).
     let seen = unsafe { &mut *core::ptr::addr_of_mut!(SEEN) };
     if let Some(&s) = seen.iter().find(|&&s| s == t) {
         return s;
+    }
+    if seen.len() >= 4096 {
+        return "…";
     }
     let s: &'static str = alloc::boxed::Box::leak(t.into());
     seen.push(s);
@@ -1281,10 +1311,6 @@ pub struct Decl {
 }
 
 impl Decl {
-    /// Casella di Cerca del titolo per `App::cerca`.
-    pub fn casella(&self) -> Option<(crate::ui::TextField, String)> {
-        self.cerca.as_ref().map(|c| (crate::ui::TextField::new(&c.1), c.2.clone()))
-    }
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)

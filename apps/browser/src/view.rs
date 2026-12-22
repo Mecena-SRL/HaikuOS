@@ -36,6 +36,8 @@ pub struct Painter {
     images: Vec<((u32, i32, i32), Rc<Vec<u32>>)>,
     /// Disegni SVG già in pixel: misura del disegno intero, parte disegnata.
     vectors: Vec<(Rc<Svg>, (i32, i32), Rect, Rc<Vec<u32>>)>,
+    /// Dove si vede un video nell'ultima pagina disegnata.
+    films: Vec<Rect>,
 }
 
 /// Dalla pagina al dispositivo.
@@ -70,6 +72,8 @@ struct Run<'p> {
     images: Option<&'p ImageCache>,
     view: &'p View<'p>,
     t: f32,
+    /// Quel che si sta disegnando.
+    all: Rect,
 }
 
 fn empty(r: Rect) -> bool {
@@ -85,12 +89,26 @@ impl Painter {
     /// px CSS e le animazioni al tempo `t` (ms dal caricamento).
     #[allow(clippy::too_many_arguments)]
     pub fn page(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32) {
-        let r = Rect::new(0, 0, s.w, s.h);
-        let cut = Cut { r: meet(area, r), round: None };
-        let mut sheet = Sheet { px: s.buf, stride: s.w, r };
-        sheet.rect(&cut, cut.r, over(0xffff_ffff, premul(page.background)));
+        self.films.clear();
+        self.part(s, page, images, area, view, zoom, t, meet(area, Rect::new(0, 0, s.w, s.h)));
+    }
+
+    /// Come `page`, quando dall'ultima volta è cambiato solo il fotogramma dei video: ridipinge solo loro.
+    #[allow(clippy::too_many_arguments)]
+    pub fn films(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32) {
+        let films = core::mem::take(&mut self.films);
+        films.iter().for_each(|r| self.part(s, page, images, area, view, zoom, t, *r));
+        self.films = films;
+    }
+
+    /// Il pezzo `all` della pagina.
+    #[allow(clippy::too_many_arguments)]
+    fn part(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32, all: Rect) {
+        let cut = Cut { r: all, round: None };
+        let mut sheet = Sheet { px: s.buf, stride: s.w, r: Rect::new(0, 0, s.w, s.h) };
+        sheet.rect(&cut, all, over(0xffff_ffff, premul(page.background)));
         let map = Map { z: zoom, x: area.x as f32, y: area.y as f32 }.shift(0, -rnd(view.scroll * zoom));
-        Run { p: self, page, images, view, t }.group(&mut sheet, 0, St { map, cut });
+        Run { p: self, page, images, view, t, all }.group(&mut sheet, 0, St { map, cut });
         if self.glyph_bytes > MAX_GLYPHS {
             self.glyphs.clear();
             self.glyph_bytes = 0;
@@ -275,7 +293,13 @@ impl<'p> Run<'p> {
             return self.skip(k);
         }
         let mut px = alloc::vec![0u32; (r.w * r.h) as usize];
+        let films = self.p.films.len();
         let k = self.group(&mut Sheet { px: &mut px, stride: r.w, r }, k, St { map, cut: Cut { r, round: None } });
+        if self.p.films.len() > films {
+            // Girato o sfocato, non si sa dove finisce: si rifà tutto.
+            self.p.films.truncate(films);
+            self.p.films.push(self.all);
+        }
         // Dalla pagina a questo foglio.
         let to = [map.z, 0.0, 0.0, map.z, map.x - r.x as f32, map.y - r.y as f32];
         if let Some(f) = &l.fx {
@@ -473,6 +497,15 @@ impl<'p> Run<'p> {
             }
             // Una mattonella che si ripete serve intera.
             Pic::Vector(v) => Tiled { repeat, ..self.p.vector(v, tile, if repeat == (false, false) { seen } else { tile }, self.t)? },
+            Pic::Film(f) => {
+                let p = meet(tile, seen);
+                if empty(p) {
+                    return None;
+                }
+                self.p.films.push(p);
+                let px = f.part((tile.w as u32, tile.h as u32), [p.x - tile.x, p.y - tile.y, p.w, p.h].map(|v| v as u32)).px;
+                Tiled { px: Rc::new(px), w: p.w, h: p.h, tile: p, repeat: (false, false) }
+            }
         }))
     }
 

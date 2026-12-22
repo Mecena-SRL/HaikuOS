@@ -4549,7 +4549,7 @@ fn comprimi_estrai_e_sfondo() {
     let md = "# Ciao\n".repeat(50);
     d.fs.add(dir, "Leggimi.md", Kind::Text(md.clone()), md.len() as u64, 60);
     d.fs.add(src, "main.rs", Kind::Code("fn main() {}\n".into()), 13, 60);
-    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4 };
+    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4, dati: Default::default() };
     d.fs.add(dir, "Brano.mp3", brano.clone(), 4_000_000, 60);
     let z = comprimi(&mut d.fs, &[dir], 99).unwrap();
     assert_eq!(d.fs.node(z).name, "Progetto.zip");
@@ -4627,19 +4627,118 @@ fn comprimi_estrai_e_sfondo() {
 #[test]
 fn la_barra_si_personalizza_e_si_ricorda() {
     let mut d = desk(1280, 800);
-    d.open(AppKind::Editor, None);
-    d.settle();
-    render(&mut d);
-    d.menu_action(3000); // toglie il primo verbo del titolo
-    d.menu_action(3012); // due righe sotto
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let nomi = |d: &Desk| d.head_view(id).into_iter().map(|h| h.1).filter(|n| !["glifo", "Cerca", "lente"].contains(&&**n)).collect::<Vec<_>>();
+    let nel_titolo = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|h| h.1 == n).unwrap().0;
+    let nel_cassetto = |d: &Desk, n: &str| d.cassetto_view().into_iter().find(|h| h.1 == n).unwrap().0;
+    // Col tasto destro sul titolo si apre il cassetto.
+    let t = d.frame_of(id).unwrap();
+    d.right(t.cx() + 160, t.y + 18);
+    let v = d.menu_view().into_iter().find(|v| v.1 == "Personalizza la barra…").unwrap().0;
+    d.click(v.cx(), v.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    // Un clic mette, un altro toglie.
+    for (v, dopo) in [("Copia", &["Annulla", "Ripeti", "Copia"][..]), ("Ripeti", &["Annulla", "Copia"]), ("Filo", &["Annulla", "", "Copia"])] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+        assert_eq!(nomi(&d), dopo);
+    }
+    // Trascinando: dal cassetto in testa, nel titolo di posto, fuori si toglie.
+    let (r, a) = (nel_cassetto(&d, "Incolla"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Annulla", "", "Copia"]);
+    let (r, a) = (nel_titolo(&d, "Copia"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Copia", "Annulla"], "il filo in coda non serve");
+    let r = nel_titolo(&d, "Incolla");
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 400);
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Copia", "Annulla"]);
+    // Con le parole i verbi si allargano; due righe in fondo.
+    let stretto = nel_titolo(&d, "Copia").w;
+    for v in ["Segni e parole", "Due righe"] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+    }
+    assert!(nel_titolo(&d, "Copia").w > stretto + 20);
+    // I tavoli lo ricordano.
     let t = d.tables_text();
-    assert!(t.lines().any(|l| l.starts_with("barra ")), "il verbo tolto si salva");
-    assert!(t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "le righe sotto si salvano per app");
-    render(&mut d);
-    d.menu_action(3000); // lo rimette
-    assert!(!d.tables_text().lines().any(|l| l.starts_with("barra ")));
-    d.load_tables(&t);
-    assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
+    assert!(t.lines().any(|l| l.starts_with("titolo ")) && t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "{t}");
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    let id2 = *e.window_ids().last().unwrap();
+    e.apri_cassetto(id2);
+    calma(&mut e);
+    assert_eq!(e.head_view(id2), d.head_view(id));
+    // Col tasto destro su un verbo si toglie subito; sulla barra in fondo si riapre il cassetto.
+    e.key(Key::Esc, Mods::NONE);
+    e.key(Key::Char('a'), Mods::NONE);
+    calma(&mut e);
+    let r = e.head_view(id2).into_iter().find(|h| h.1 == "Annulla").unwrap().0;
+    e.right(r.cx(), r.cy());
+    let v = e.menu_view().into_iter().find(|v| v.1 == "Togli dal titolo").unwrap().0;
+    e.click(v.cx(), v.cy());
+    let f = e.frame_of(id2).unwrap();
+    e.right(f.cx(), f.b() - 8);
+    let v = e.menu_view()[0].0;
+    e.click(v.cx(), v.cy());
+    calma(&mut e);
+    assert!(!e.head_view(id2).iter().any(|h| h.1 == "Annulla") && !e.cassetto_view().is_empty());
+    // «Come all'inizio», poi un clic fuori chiude.
+    let r = nel_cassetto(&d, "Come all'inizio");
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    assert!(!d.tables_text().lines().any(|l| ["barra ", "titolo ", "sotto "].iter().any(|p| l.starts_with(p))));
+    let f = d.frame_of(id).unwrap();
+    d.click(f.cx(), f.b() - 60);
+    assert!(d.cassetto_view().is_empty());
+}
+
+#[test]
+fn la_barra_di_file_perde_pezzi_e_si_sceglie_coi_tasti() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    calma(&mut d);
+    let riga = |d: &mut Desk, x: i32| d.riga_salita(id).filter(|r| x < r.w).map(|r| (r.x + x, r.cy()));
+    d.apri_cassetto(id);
+    calma(&mut d);
+    // Le viste si portano fuori dal titolo: il percorso prende il loro posto.
+    let vista = |d: &mut Desk| d.cassetto_view().into_iter().find(|h| h.1 == "Vista").unwrap().0;
+    let (r, (x, y)) = (vista(&mut d), riga(&mut d, 90).unwrap());
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    d.drag_mouse(x, y, x, y + 420);
+    calma(&mut d);
+    assert_ne!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // E si rimettono con un clic.
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // Coi tasti: Tab sulla prima voce, Invio la toglie, il lettore lo dice; Esc chiude.
+    d.key(Key::Tab, Mods::NONE);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Nel titolo");
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Non nel titolo");
+    for v in ["Copia", "Incolla"] {
+        while !d.focus_text().starts_with(v) {
+            d.key(Key::Tab, Mods::NONE);
+        }
+        d.key(Key::Char(' '), Mods::NONE);
+        calma(&mut d);
+    }
+    d.key(Key::Left, Mods { shift: true, ..Mods::NONE });
+    calma(&mut d);
+    let v: Vec<String> = d.head_view(id).into_iter().map(|h| h.1).filter(|n| n == "Copia" || n == "Incolla").collect();
+    assert_eq!(v, ["Incolla", "Copia"]);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.cassetto_view().is_empty());
 }
 
 #[test]
@@ -4776,6 +4875,62 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!((d.query.text.as_str(), d.overlay), ("", Overlay::Launcher));
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
+}
+
+/// Anche nelle app a comandi (qui Contatti e Posta) la casella è del sistema (`apps/caselle.rs`): cursore in
+/// mezzo, scelta, Copia e Incolla, Annulla. Il cuore, che scrive solo in fondo, arriva allo stesso testo.
+#[test]
+fn nelle_app_a_comandi_si_scrive_anche_in_mezzo() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    calma(&mut d);
+    // Posta: un messaggio nuovo, il primo campo è il destinatario.
+    d.key(Key::Char('n'), ctrl);
+    d.type_text("anna rossi");
+    render(&mut d);
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::mail::Mail>(d, id).p.compose.as_ref().unwrap().f[0].clone();
+    d.key(Key::Home, Mods::NONE);
+    d.type_text("Gi");
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    // Doppio clic sulla seconda parola, tagliata e incollata davanti.
+    render(&mut d);
+    let (r, x) = {
+        let a = d.app_of(id).unwrap();
+        let c = a.campi().remove(0);
+        let v = c.vista.borrow();
+        (v.r, v.r.x + v.r.h * 2 / 5 + 70)
+    };
+    d.tick(5000);
+    d.pointer(x, r.cy());
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    d.key(Key::Char('x'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna ");
+    d.key(Key::Home, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "rossiGianna ");
+    // Annulla a passi, poi Tab: il campo dopo comincia vuoto.
+    for t in ["Gianna ", "Gianna rossi", "anna rossi"] {
+        d.key(Key::Char('z'), ctrl);
+        assert_eq!(testo(&mut d), t);
+    }
+    d.key(Key::Char('z'), Mods { shift: true, ..ctrl });
+    // Più parole incollate vanno via con un solo Annulla.
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossiGianna rossi");
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    d.key(Key::Tab, Mods::NONE);
+    render(&mut d);
+    d.type_text("ciao");
+    assert_eq!((testo(&mut d).as_str(), app::<haiku_desk::apps::mail::Mail>(&mut d, id).p.compose.as_ref().unwrap().f[1].as_str()), ("Gianna rossi", "ciao"));
 }
 
 /// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore
@@ -5539,4 +5694,62 @@ fn luce_app_per_app() {
         }
     }
     panic!("con le frecce non si cambia: {:?}", d.luci);
+}
+
+/// La casella di Cerca trova anche i comandi: se l'app non ha trovato niente il primo è già scelto e
+/// Invio lo esegue; se ha trovato, Invio resta suo e ai comandi si scende con la freccia.
+#[test]
+fn la_cerca_trova_i_comandi() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let vedi = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut vec![0u32; 1280 * 800], 1280);
+    };
+    let cerca = |d: &mut Desk, q: &str| {
+        vedi(d);
+        d.key(Key::Char('f'), ctrl);
+        d.settle();
+        q.chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+        vedi(d);
+        d.comandi_view().into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>()
+    };
+    // File ha trovato «Sito nuovo.md»: nessun comando è scelto finché non si scende.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    assert!(cerca(&mut d, "nu").is_empty(), "due lettere sono poche");
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuova ca");
+    assert_eq!(v.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["Nuova cartella…"]);
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuo");
+    assert!(v.len() == 4 && v.iter().all(|c| !c.1), "{v:?}");
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), Some(1));
+    d.key(Key::Up, Mods::NONE);
+    d.key(Key::Up, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), None, "si torna nella casella");
+    // Oltre l'ultimo il foglietto si chiude, e cambiando parole torna.
+    (0..5).for_each(|_| d.key(Key::Down, Mods::NONE));
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.key(Key::Backspace, Mods::NONE);
+    d.key(Key::Char('o'), Mods::NONE);
+    // Un clic esegue: «Nuova finestra» ne apre un'altra, e la casella si è chiusa.
+    vedi(&mut d);
+    let r = d.comandi_view()[0].0;
+    let n = d.window_ids().len();
+    d.click(r.cx(), r.cy());
+    d.settle();
+    assert_eq!(d.window_ids().len(), n + 1);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.close(id);
+    // Testo vuoto: «vai» non c'è, quindi Invio apre «Vai alla riga…».
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    assert_eq!(cerca(&mut d, "vai"), [("Vai alla riga…".to_string(), true)]);
+    d.key(Key::Enter, Mods::NONE);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
 }

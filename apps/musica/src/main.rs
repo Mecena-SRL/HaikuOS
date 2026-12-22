@@ -100,6 +100,8 @@ struct App {
     watching: bool,
     /// Le frecce hanno scelto: la voce si vede.
     kbd: bool,
+    /// Un file appena dato, da cercare nella raccolta riletta (0 = nessuno).
+    open: u16,
 }
 
 static mut APP: App = App {
@@ -123,6 +125,7 @@ static mut APP: App = App {
     tell: false,
     watching: false,
     kbd: false,
+    open: 0,
 };
 
 /// Legge la raccolta a pezzi da 4 KB finché il sistema ne dà.
@@ -281,6 +284,17 @@ impl App {
         }
         (self.playing, self.tell) = (!self.playing && self.nq > 0, true);
     }
+    /// Ascolta (o guarda) il file dato dal sistema.
+    fn listen(&mut self, h: u16) {
+        if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
+            (self.view, self.album) = (if tracks()[i].video { 3 } else { 2 }, None);
+            self.filter();
+            if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
+                self.sel = p;
+                self.play(p);
+            }
+        }
+    }
     /// Un tasto o un comando del sistema.
     fn key(&mut self, k: u32) {
         if k & K_SYS != 0 {
@@ -293,16 +307,7 @@ impl App {
             return;
         }
         if k & 0xF800_0000 == K_OPEN {
-            // File dato dal sistema: si ascolta, se è nella raccolta.
-            let h = (k & 0xFFFF) as u16;
-            if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
-                (self.view, self.album) = (if tracks()[i].video { 3 } else { 2 }, None);
-                self.filter();
-                if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
-                    (self.sel, self.top) = (p, p);
-                    self.play(p);
-                }
-            }
+            self.open = (k & 0xFFFF) as u16;
             return;
         }
         let k = match k {
@@ -558,6 +563,13 @@ extern "C" fn _start() -> ! {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
+        }
+        if a.open != 0 {
+            // Può stare fuori dalla cartella Musica: la raccolta si rilegge con lui dentro.
+            a.n = 0;
+            load(a, out);
+            let h = core::mem::take(&mut a.open);
+            a.listen(h);
         }
         dirty = true;
     }

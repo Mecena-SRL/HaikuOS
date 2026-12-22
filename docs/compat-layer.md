@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1), le finestre, i controlli e i dialoghi dei programmi Windows ci sono, i menu ancora no (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -33,8 +33,8 @@ arriva solo il programma con le sue librerie.
 La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte controllate da loro); **il codice del progetto si
 compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
 
-**Non si compila (e lo dice):** librerie, programmi con le finestre, siti e servizi, app per telefono, moduli del kernel, Docker,
-progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: usa socket Unix con nome.
+**Non si compila (e lo dice):** librerie, siti e servizi, app per telefono, moduli del kernel, Docker,
+progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: gli serve uno pseudo-terminale (`/dev/ptmx`).
 
 **Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
 Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
@@ -62,7 +62,7 @@ doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi 
 | python3 | 45 MB | 19 s |
 | vim | 92 MB | 37 s |
 
-**Non si può (e lo dice):** app con le finestre (manca Wayland), servizi di sistema, chi genera codice mentre gira (Node
+**Non si può (e lo dice):** app che sanno parlare solo X11 (§0.3), servizi di sistema, chi genera codice mentre gira (Node
 normale, Java), pacchetti solo per altri processori.
 
 Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
@@ -121,22 +121,60 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    **I controlli** sono scritti da noi con l'aspetto di HaikuOS: pulsanti, spunte e scritte (`ctl.rs`), caselle di testo (`edit.rs`),
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
-   non ha ancora preso. Non sa niente di Windows: servirà anche alle app Linux con le finestre.
+   non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
    HaikuOS. La × chiede al programma, che può voler salvare; se non risponde la seconda la ferma. I menu e gli elenchi aperti stanno sopra
    a tutto, possono uscire dalla finestra (`App::sopra`) e un clic altrove li chiude. Un avviso ferma la finestra sotto: toccarla riporta
    davanti l'avviso. Chi ospita finestre parla al sistema con `App::chiede`.
+
+**I menu** (`apps/huser/src/menu.rs`) li mostra la scrivania: la barra del programma sta nella barra in alto, il tasto destro apre il
+nostro menu. Quelli dentro ad altri menu sono in fila («Esporta › PNG»); quello che il programma aggiunge al menu di sistema sta sotto
+«Altro». Il programma manda solo le voci (`screen::Item`) e riceve il numero di quella scelta.
+
+**Apri e Salva** (`apps/huser/src/comdlg.rs`): il file lo sceglie la persona in una finestra di File (`desk/src/apps/files/scelta.rs`),
+che dice chi lo chiede. Il programma dalla sua sandbox vede solo i file scelti, al loro percorso, e per salvare può creare solo quel nome
+(`Root::{mount, posto}` in `desk/src/linux.rs`); il resto della cartella per lui non c'è. Chi salva passando da un file provvisorio
+funziona: rinominato, il contenuto arriva nella cartella vera. Un file che il programma scrive lì accanto con un altro nome, invece,
+resta nella sandbox e si perde quando finisce. La richiesta (`screen::Pick`) non sa niente di Windows: può servire anche alle app Linux.
 
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto; i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Fin qui girano** due programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
-`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso). Nessun programma con le finestre fatto da altri è ancora stato
-provato. **Mancano** i menu, `LoadLibrary` a programma avviato, il registro, `comctl32` (barre di strumenti e di stato, alberi, schede) e
-`comdlg32` (Apri e Salva). Elenchi a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre` e `dialogo_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
+**Fin qui girano** quattro programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
+`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso), `apps/win/menu.c`, `apps/win/apri.c`. Nessun programma con le
+finestre fatto da altri è ancora stato provato fino in fondo. **Mancano** `LoadLibrary` a programma avviato, il registro, `comctl32`
+(barre di strumenti e di stato, alberi, schede), la stampa, la scelta di una cartella e Apri e Salva nella forma nuova (`IFileDialog`).
+Elenchi a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows` e `apri_e_salva_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
+
+## 0.3 App Linux con le finestre (22/12/2026)
+
+`apt install mousepad`, o il nome nella finestra Installa: l'app va in Applicazioni come le altre e si apre in fogli di HaikuOS,
+in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Windows (`screen.rs`, `finestre.rs`); sopra c'è una parte per lato:
+
+1. **Nel cuscinetto**, `cushion/src/wayland.rs`: il nostro lato di Wayland, scritto dalle specifiche. Il programma si collega a
+   `/run/user/1000/wayland-0` (`unix.rs`: socket con un nome, descrittori che passano fra processi, `memfd`) e disegna in una memoria
+   che leggiamo direttamente; copiamo solo il riquadro che dice di aver cambiato. Finestre, menu e sottomenu (girati o spostati se escono dallo schermo),
+   dialoghi, misura, tastiera italiana (`keymap`), rotella, forma del puntatore, appunti di testo.
+2. **Nell'officina**: chi usa GTK 3 e 4, Qt 5 e 6 o SDL porta con sé anche le icone, le impostazioni e il pezzo che parla Wayland.
+   Restano fuori scheda video, D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
+   elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
+3. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
+   (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
+
+**Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
+Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU: Galculator, installata e riaperta dopo un riavvio.
+Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+
+**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Apri e Salva
+vedono solo la casa dell'app e i file che le si danno («Apri con», trascinati sull'icona): quelli di sistema sono il prossimo passo.
+**Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
+
+Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
+`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad SCRIVI=ciao FOTO=cartella`),
+`POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
 ## 1. Proposta raccomandata
 
@@ -150,7 +188,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 2 | Decompressione | gz (deflate), poi xz/zstd: servono a quasi tutti i pacchetti reali | Alto, lavoro puro (`no_std`) |
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
-| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli e dialoghi fatti (§0.2), menu no. DirectX: molto dopo |
+| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
@@ -195,7 +233,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Finestre, controlli e dialoghi fatti (§0.2), poi menu, registro e `comctl32`.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2), poi registro e `comctl32`.
 
 ## 6. Da verificare
 

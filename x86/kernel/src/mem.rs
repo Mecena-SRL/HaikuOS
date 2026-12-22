@@ -266,6 +266,12 @@ pub fn frames_free() -> usize {
     if f.end != 0 && f.end != FRAMES_BASE { f.count + crate::unimem::spare() } else { heap_free() / 8192 }
 }
 
+/// Pagine fuori dalla riserva e in prestito, a meno di una costante: conta solo chi le prende e le rende. `frames_free`
+/// no, si muove anche quando la memoria unificata comprime o sposta le sue.
+pub fn frames_out() -> usize {
+    crate::unimem::lent().wrapping_sub(unsafe { (*core::ptr::addr_of!(FRAMES)).count })
+}
+
 struct KHeap;
 
 /// Lock del heap, condiviso tra i core (spin). Vero anche mentre il heap è a metà di

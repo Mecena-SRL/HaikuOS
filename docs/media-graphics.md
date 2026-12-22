@@ -32,7 +32,7 @@ validati per il suo motore video dedicato quando esisterà quel backend.
 |---|---|---|
 | Immagini | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO e profili WebP supportati | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO; non WebP |
 | Audio | WAV, AIFF, FLAC, MPEG audio, Ogg Vorbis / Ogg FLAC | WAV, AIFF, FLAC; non encoder MP3/Opus/Vorbis |
-| Video | VP8, Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, VP9, AV1 o ProRes |
+| Video | VP8 e VP9 ([video.md](video.md)), Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, AV1 o ProRes |
 | Contenitori | Ogg, AVI, MP4/MOV, Matroska/WebM, IVF, Y4M, MPEG-TS nei profili implementati | Remux supportato per più formati, con limiti per codec/contenitore. Remux non è transcodifica. |
 
 Un file MP4 con H.264/AAC può essere riconosciuto o rimultiplexato senza che

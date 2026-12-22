@@ -10,6 +10,7 @@ const POINTS: usize = 12 << 20;
 const WINDOWS: usize = 256;
 const EVENTS: usize = 512;
 const TITLE: usize = 256;
+const ITEMS: usize = 2000;
 
 /// Un evento per una finestra. I punti sono suoi, da in alto a sinistra.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,7 +27,11 @@ pub enum Event {
     Place { x: i32, y: i32 },
     Close,
     Focus(bool),
+    /// Un menu: 0 quelli della finestra stanno per aprirsi, `MENU_NONE` quello chiesto dal programma si è chiuso senza
+    /// scegliere, o la voce scelta (da 1).
     Menu(u16),
+    /// La risposta a `Screen::pick`: quanti file (0: ci ha ripensato) e quale tipo aveva davanti. I nomi sono in `picked`.
+    Picked { n: u16, kind: u16 },
 }
 
 impl Event {
@@ -42,8 +47,72 @@ impl Event {
             Event::Focus(on) => (7, [on as i32, 0, 0, 0]),
             Event::Menu(id) => (8, [id as i32, 0, 0, 0]),
             Event::Place { x, y } => (9, [x, y, 0, 0]),
+            Event::Picked { n, kind } => (10, [n as i32, kind as i32, 0, 0]),
         };
         [k, id as i32, v[0], v[1], v[2], v[3]]
+    }
+}
+
+/// Un menu chiuso senza scegliere (`Event::Menu`).
+pub const MENU_NONE: u16 = 0xFFFF;
+
+/// Una voce di menu, nell'ordine in cui si vedono: quelle di un menu dentro vengono dopo la sua, un livello più in là.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Item {
+    pub label: String,
+    /// La scorciatoia, come la scrive il programma.
+    pub key: String,
+    pub level: u8,
+    pub enabled: bool,
+    pub checked: bool,
+    /// Solo un filo.
+    pub line: bool,
+    /// Ha un menu dentro.
+    pub sub: bool,
+}
+
+impl Item {
+    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro), il testo.
+    pub(crate) fn all(s: &str) -> Vec<Item> {
+        s.lines().take(ITEMS).filter_map(|l| {
+            let mut c = l.chars();
+            let (level, how) = (c.next()?.to_digit(10)? as u8, c.next()? as u32);
+            let (label, key) = c.as_str().split_once('\t').unwrap_or((c.as_str(), ""));
+            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0 })
+        }).collect()
+    }
+}
+
+/// Un file che il programma vuole: lo sceglie la persona, in una finestra del sistema, e lui vede solo quello.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Pick {
+    /// Un nome per salvare, invece di un file da aprire.
+    pub save: bool,
+    pub many: bool,
+    pub title: String,
+    /// Da dove cominciare e il nome proposto, come li sa il programma. Possono non voler dire niente.
+    pub dir: String,
+    pub name: String,
+    /// La finale da dare a un nome che non ne ha.
+    pub ext: String,
+    /// I tipi fra cui scegliere, ognuno con le sue finali («.txt»; nessuna: tutti i file), e quello davanti.
+    pub kinds: Vec<(String, Vec<String>)>,
+    pub kind: usize,
+}
+
+impl Pick {
+    /// `salva`, `molti` e il numero del tipo; poi una riga per titolo, cartella, nome, finale e per ogni tipo.
+    pub(crate) fn new(s: &str) -> Pick {
+        let mut l = s.lines();
+        let mut n = l.next().unwrap_or("").split(' ').map(|n| n.parse().unwrap_or(0));
+        let mut n = || n.next().unwrap_or(0);
+        let (save, many, kind) = (n() != 0, n() != 0, n());
+        let mut t = || Screen::title(l.next().unwrap_or(""));
+        let (title, dir, name, ext) = (t(), t(), t(), t());
+        // Di un modello conta come finisce: «*.txt». Qualunque altra cosa vale tutto.
+        let end = |p: &str| p.trim().strip_prefix('*').filter(|e| e.starts_with('.') && !e.contains(['*', '?'])).map(|e| e.to_lowercase());
+        let kinds: Vec<_> = l.take(64).filter_map(|l| l.split_once('\t')).map(|(n, p)| (Screen::title(n), p.split(';').map(end).collect::<Option<_>>().unwrap_or_default())).collect();
+        Pick { save, many, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
     }
 }
 
@@ -69,6 +138,8 @@ pub struct Window {
     pub px: Vec<u32>,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
+    /// La sua barra dei menu.
+    pub menu: Vec<Item>,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,
@@ -99,6 +170,11 @@ pub struct Screen {
     pub copied: bool,
     /// La finestra che vuole stare davanti (0: nessuna).
     pub front: u32,
+    /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
+    pub ask: Option<(u32, i32, i32, Vec<Item>)>,
+    /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
+    pub pick: Option<(u32, Pick)>,
+    pub picked: Vec<String>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
 }
@@ -139,6 +215,19 @@ impl Screen {
         self.events.retain(|e| v.iter().any(|w| w.id == e.0));
         let i = self.events.iter().position(|e| v.iter().any(|w| w.id == e.0 && w.tid == tid))?;
         self.events.remove(i).map(|(id, e)| e.pack(id))
+    }
+    /// Gli eventi delle finestre di `pid`, tolti dalla coda; restano le misure che `later` non può ancora dare.
+    pub(crate) fn drain(&mut self, pid: i32, later: impl Fn(u32) -> bool) -> Vec<(u32, Event)> {
+        let mut v = Vec::new();
+        let w = &self.windows;
+        self.events.retain(|e| {
+            let mio = w.iter().any(|x| x.id == e.0 && x.pid == pid) && !(matches!(e.1, Event::Size { .. }) && later(e.0));
+            if mio {
+                v.push(*e);
+            }
+            !mio
+        });
+        v
     }
     pub(crate) fn title(s: &str) -> String {
         s.chars().filter(|c| !c.is_control()).take(TITLE).collect()
