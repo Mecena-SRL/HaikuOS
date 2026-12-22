@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Il suono nel kernel, in QEMU: Intel HDA, AC97 e nessuna scheda, tre macchine insieme. All'avvio ogni
+# Il suono nel kernel, in QEMU: Intel HDA, AC97, nessuna scheda, la cuffia USB di QEMU (USB Audio 1) e
+# un'interfaccia da studio finta (USB Audio 2 col suo orologio, `usb-finta.py`). All'avvio ogni
 # porta passa la prova dei driver, poi due secondi di nota a 1 kHz che finisce in un file WAV: qui si
 # controlla che sia intera, senza buchi. Richiede: KERNEL_FEATURES=audio-test scripts/build.sh
 # È un emulatore: gli anticipi misurati dicono che il motore funziona, non la latenza di una scheda vera.
@@ -19,17 +20,27 @@ one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micr
 one ac97 -device AC97,audiodev=snd0 -device AC97,audiodev=muta &
 one niente -device ES1370,audiodev=muta & # senza driver: il motore non parte, il registro ne dice il nome
 wait
+one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
+usb=$!
+rm -f build/finta.sock
+python3 scripts/usb-finta.py build/finta.sock build/audio-studio-usb.wav >build/audio-finta.log 2>&1 &
+finta=$!
+for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
+one studio -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f
+wait $usb $finta
+cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
-for n in hda ac97; do
+for n in hda ac97 usb studio; do
   echo "== $n"; grep -a "audio" build/audio-$n.log | tr -d '\r'
   # La prima AC97 ha un ingresso che in QEMU non parte mai (file WAV): lì i due errori sono giusti.
   grep -a "\[ERRORE\] audio\|PANIC" build/audio-$n.log | grep -qv "porta 1: .*scheda ferma\|registrati 0 " && bad=1
-  grep -qa "\[ok\] audio .*registrati" build/audio-$n.log || bad=1
+  [ $n = usb ] || grep -qa "\[ok\] audio .*registrati" build/audio-$n.log || bad=1
+  grep -qa "\[ok\] audio .*suonati" build/audio-$n.log || bad=1
   python3 - build/audio-$n.wav <<'P' || bad=1
 import array, sys
-b = open(sys.argv[1], "rb").read()[44:]
-x = array.array("h", b[: len(b) // 4 * 4])[::2]
-hz = 44100 if len(sys.argv) < 3 else int(sys.argv[2])
+b = open(sys.argv[1], "rb").read()
+ch, hz = b[22], int.from_bytes(b[24:28], "little")
+x = array.array("h", b[44 : 44 + (len(b) - 44) // 4 * 4])[::ch]
 on = [i for i, v in enumerate(x) if abs(v) > 500]
 if not on: sys.exit("silenzio")
 # La nota è il pezzo più lungo senza silenzi oltre mezzo periodo; i passaggi per lo zero danno i Hz.

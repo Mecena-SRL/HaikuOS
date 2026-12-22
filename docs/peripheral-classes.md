@@ -28,7 +28,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | Etichette | ZPL II, EPL | Riconoscimento dal Device ID; stato `~HS`, identificazione `~HI`, etichetta di solo testo | Font, grafica, codici a barre, calibrazione: manuale di programmazione del produttore. **Da verificare** con stampanti vere |
 | Webcam | UVC 1.1 e 1.5 | YUY2 e MJPEG, scelta di formato e frame, Probe/Commit, controlli standard | Unità di estensione (XU) vendor, flussi H.264, camere a infrarossi |
 | Fotocamere e telefoni | PTP (ISO 15740), MTP | DeviceInfo, elenco memorie e oggetti, info oggetto | Scatto remoto e live view (quasi tutti vendor), estensioni MTP; limiti dei telefoni **da verificare** |
-| Audio USB | UAC 1.0 e 2.0 | Terminali, flussi PCM, frequenze (descrittori in UAC1, RANGE in UAC2) | UAC3, DSD, feedback degli endpoint asincroni, mixer e feature unit complesse (non lette) |
+| Audio USB | UAC 1.0 e 2.0 | Suonare e registrare ([audio.md](audio.md)): terminali, unità, clock, flussi PCM, frequenze, ritorno degli endpoint asincroni, muto e volume | UAC3, DSD, mixer interni |
 | Touch | HID pagina 0x0D | Touchscreen e touchpad HID: dita, id, X, Y, palmo, modo ibrido | Touch su I2C-HID (serve ACPI), penne Wacom e simili con report vendor |
 | Android | ADB (classe 0xFF, sottoclasse 0x42, protocollo 1) | Connessione, flussi, shell | Chiave RSA (§5) e consenso dell'utente sul telefono; protocollo `sync:` per i file (non scritto) |
 | Link cable Game Boy | Nessuno: seriale sincrona a 8 bit | Scambio di byte con un adattatore che parla HLINK | Un adattatore con firmware dedicato: non esiste uno standard **da verificare** |
@@ -39,7 +39,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 |---|---|---|
 | `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 22 |
 | `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB | 5 |
-| `uac/` | `Device::parse` (UAC1 e 2), terminali, clock, flussi, RANGE, impostazione frequenza | 4 |
+| `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
 | `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
@@ -51,7 +51,7 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 
 - **Stampa.** Le posizioni dei campi dell'intestazione PWG (1796 byte) vengono dalla struttura `cups_page_header2_t` e dalla PWG 5102.4: non provate su una stampante. URF non ha una specifica pubblica ufficiale: l'intestazione di 32 byte e le parole chiave (`W8`, `SRGB24`, `RS300-600`) sono da codice noto. Il PackBits è provato solo contro il nostro decodificatore. IPP-over-USB: due interfacce (richieste e stati) e l'URI `ipp://localhost/ipp/print` sono convenzioni, da verificare.
 - **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, thumbnail.
-- **UAC.** Lette solo le parti essenziali. Un flusso asincrono vero ha un endpoint di feedback: non gestito. In UAC2 le frequenze si chiedono al clock, e la richiesta RANGE è generata ma mai provata.
+- **UAC.** Il driver è `haudio/src/usb.rs`; provato con schede finte e in QEMU, mai con una vera.
 - **Touch.** `haiku-hid` tiene solo il primo usage di un campo: il caso "Usage X, Usage Y, Count 2" è gestito in `touch`, altri casi no. `haiku-hid` non distingue Output da Feature, quindi il campo "modo del dispositivo" non si trova dai descrittori. Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535.
 - **ADB.** La firma del token (RSASSA-PKCS1-v1_5 con prefisso SHA-1 sul token già "digerito") e il formato della chiave pubblica (524 byte, `n0inv` e `rr` calcolati dal chiamante) sono scritti dalla documentazione AOSP, non provati. La crittografia non è nel crate: `Signer` è un'interfaccia. Nel repo alcuni crate (per esempio `servertls`) hanno già una dipendenza `rsa`: collegarla è lavoro da fare e da provare.
 - **Game Boy.** Il cavo ha un clock di 8192 Hz (un byte ogni 976 µs): un PC su USB non può rispondere in tempo. La parte in tempo reale deve stare nel firmware dell'adattatore. HLINK è una nostra proposta: non abbiamo verificato un protocollo comune tra gli adattatori aperti esistenti. Il comportamento a vuoto (il master legge 0xFF) è da Pan Docs, non misurato.
