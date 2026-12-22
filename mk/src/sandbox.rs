@@ -484,6 +484,11 @@ impl<const N: usize> Sandboxes<N> {
         self.slots.get(app as usize)?.map(|s| s.caps)
     }
 
+    /// Tetto dell'app, dal suo manifest.
+    pub fn max(&self, app: u8) -> Option<Res> {
+        self.slots.get(app as usize)?.map(|s| s.max)
+    }
+
     /// Esegue una chiamata. Ogni richiesta è tagliata a permessi e tetto prima del registro.
     pub fn handle<Q: Quota>(&mut self, q: &mut Q, app: u8, call: Call) -> Reply {
         let Some(Some(s)) = self.slots.get_mut(app as usize) else {

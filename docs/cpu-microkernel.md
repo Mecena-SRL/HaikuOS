@@ -78,9 +78,20 @@ Calcolatrice, Orologio, Foto, Musica, Posta, le app dei pacchetti `.hpk` e le al
 
 La prova d'avvio `user::iso_selftest` apre un'app vera (`apps/punto`) dalla stessa strada della scrivania: disegna, lascia il core, risponde a un tasto, si guasta il processore dove girava, risponde da un altro, si chiude. Riga: `[cpu] ok: app isolata della scrivania sul core 5, ferma lascia il core; processore 0 guasto, riprende sul core 2`. All'apertura di ogni app: `[iso] Foto: core 3, processore 1`.
 
+### Più thread per app
+
+Un'app isolata può chiedere altri thread (`SYS_THREAD_START`, `int 0x80` con `rax` = 2 e l'indirizzo in `rdi`): fino a 4 in tutto, meno se lo dice il suo pacchetto (`quota.threads`). L'organizzatore li mette sui core come gli altri; se il sistema è occupato ne girano meno e fanno a turno.
+
+- L'indirizzo deve stare nel codice dell'app; un thread di troppo è rifiutato e l'app va avanti con quelli che ha. Chi finisce libera il suo numero.
+- Chiusura, guasto e permessi valgono per l'app intera: nessun thread le sopravvive.
+- Nelle app si usa `apps/thread.rs`: `thread::insieme(n, &|i| …)` divide `n` parti fra i thread che arrivano e torna quando sono finite tutte. Se non ne arrivano (ARM64, un core, quota da 1) fa tutto il thread che chiama. Chi usa `alloc` accende la funzione `heap-thread`.
+- Serve solo per calcoli da qualche millisecondo in su. Le app di oggi non ne hanno: Foto e Anteprima mandano comandi, i pixel li fa il sistema.
+
+Prova d'avvio `user::fili_selftest` con `apps/fili`: stesso risultato da sola e insieme, thread che finiscono e ripartono, richieste sbagliate rifiutate, tre thread senza fine che avanzano tutti e si fermano alla chiusura. Riga: `[cpu] ok: thread chiesti da un'app: 4 hanno lavorato, 6 ms invece di 11, chiusi con lei` (tempi in QEMU: non dicono quanto si guadagna su un PC).
+
 ## Prove
 
-- Host: `cargo test -p haiku-cpu` (41 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
+- Host: `cargo test -p haiku-cpu` (42 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
 - QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket.
 - Scrivania: `x86/scripts/test-app-core.sh`, tre app isolate aperte insieme su due processori (nessuna sul core 0) e su un core solo; rispondono ai tasti e si chiudono.
 - Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano (pc e q35, 2 core).
@@ -90,7 +101,7 @@ La prova d'avvio `user::iso_selftest` apre un'app vera (`apps/punto`) dalla stes
 
 - **Massimo 8 CPU logiche** nei kernel (`idt::CPUS`, `smp::MAX_AP`): il crate arriva a 128 CPU e 8 pacchetti; i kernel vanno allargati (pile, IDT e TSS per core) per i server veri.
 - QEMU non emula CPU ibride (P+E) né pacchetti con istruzioni diverse: quei casi sono provati solo sull'host. Capacità dei core piccoli: stima 512 finché il device tree o una misura non la danno (**da verificare** per ogni CPU).
-- Le app isolate hanno **un thread solo**: usano un core ciascuna, non più di uno. Più thread per app: serve una chiamata per crearli (`run` e la sandbox li reggono già, fino a 4). Le app interne girano ancora nel kernel, sul core di avvio.
+- Al massimo 4 thread per app isolata, e solo su x86-64; nessuna app di sistema li usa ancora. Le app interne girano ancora nel kernel, sul core di avvio.
 - La finestra di un'app si aggiorna al fotogramma della scrivania (16 ms) e l'ora che l'app legge (`Time`) avanza con quello, non più spesso.
 - Su ARM64 l'organizzatore c'è ma le app isolate della scrivania no: si provano solo i thread di prova.
 - Il guasto trattato è quello del **microkernel** di un processore, con i core che ancora rispondono. Se un core si blocca davvero, il contesto del thread che ci stava sopra è perso: il core viene escluso, quel thread non viene recuperato.

@@ -65,6 +65,8 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 | `0x83` | `Ok` | chiamata di contenuto accettata, senza dati |
 | `0x84` | `Data` | lettura riuscita: `n` u16 byte copiati dal monolite nella pagina dati dell'app, dall'inizio (4096 byte) |
 
+Oltre ai messaggi (numero di chiamata 0) ci sono la fine di un thread (1) e, su x86-64 per le app dell'organizzatore, un thread nuovo (2): argomento l'indirizzo nel codice dell'app, esito il numero del thread (da 1) o errore; il thread lo riceve come primo argomento. Vedi `docs/cpu-microkernel.md`, «Più thread per app», e `apps/thread.rs`.
+
 `Want` è la quota totale desiderata, non un incremento: chiedere meno restringe.
 
 ## 5. Passi
