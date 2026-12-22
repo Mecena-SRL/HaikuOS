@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
+# scansione, collegamento a una rete aperta, stacco durante una scansione, riattacco.
+# Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+KERNEL_FEATURES=radio-test,usb-test bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
+L=build/usb-radio.log; W=build/usb-wifi.log; B=build/usb-bt.log
+rm -f $L $W $B build/uw-*.sock
+python3 scripts/usb-radio-finta.py build/uw-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw >$W 2>&1 & wifi=$!
+python3 scripts/usb-radio-finta.py build/uw-b.sock bt >$B 2>&1 & bt=$!
+vm=""
+trap 'kill $wifi $bt $vm 2>/dev/null' EXIT
+for _ in $(seq 50); do [ -S build/uw-w.sock ] && [ -S build/uw-b.sock ] && break; sleep 0.1; done
+timeout 200 qemu-system-x86_64 -smp 2 -m 512M -display none -device VGA,vgamem_mb=16 -no-reboot -snapshot \
+  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -serial file:$L \
+  -device qemu-xhci,id=x,p2=4,p3=4 -device usb-kbd,bus=x.0,port=1 -device usb-hub,bus=x.0,port=2 \
+  -chardev socket,id=cw,path=build/uw-w.sock -device usb-redir,chardev=cw,bus=x.0,port=3 \
+  -chardev socket,id=cb,path=build/uw-b.sock -device usb-redir,chardev=cb,bus=x.0,port=2.4 \
+  -qmp unix:build/uw-qmp.sock,server,nowait >/dev/null 2>build/usb-radio-qemu.log &
+vm=$!
+aspetta() { # $1 testo, $2 volte, $3 secondi
+  local c; for _ in $(seq $(($3 * 5))); do c=$(grep -caE "$1" $L 2>/dev/null); [ "${c:-0}" -ge "$2" ] && return 0; sleep 0.2; done; return 1
+}
+fail=0
+esito() { if [ "$1" = 0 ]; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi; }
+c() { grep -qaE "$1" "${3:-$L}"; esito $? "$2"; }
+tasto() { python3 - "$1" <<'EOF2'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect("build/uw-qmp.sock"); f = s.makefile("rw"); f.readline()
+for c in [{"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": sys.argv[1]}]}}]:
+    f.write(json.dumps(c) + "\n"); f.flush(); f.readline()
+EOF2
+}
+aspetta "prova wifi: collegamento" 1 120
+c "bluetooth: a0:02:03:04:05:06, HCI 12, produttore 10" "Bluetooth dietro un hub: acceso"
+c "firmware intero, 51008 byte" "Wi-Fi: firmware caricato" $W
+c "chip 140 rev 1, MAC 00:22:33:44:55:66" "Wi-Fi: chip ed EEPROM"
+c "scansione dei canali 1-13, .* 2 reti" "Wi-Fi: scansione all'avvio"
+c "prova wifi: Officina canale 11" "Wi-Fi: reti per le Impostazioni"
+c "prova wifi: collegamento Ok" "Wi-Fi: collegato alla rete aperta"
+kill -USR1 $wifi
+aspetta "chiavetta ferma, 0 reti in [0-9]{1,2} ms" 1 15; esito $? "Wi-Fi staccato durante una scansione: la scrivania non aspetta"
+aspetta "staccato un dispositivo" 1 5; esito $? "Wi-Fi staccato"
+tasto a; aspetta "tastiera: rapporto 00 00 04" 1 5; esito $? "la tastiera sullo stesso controller funziona"
+kill -USR1 $wifi
+aspetta "prova wifi: collegamento Ok" 2 25; esito $? "Wi-Fi riattaccato: di nuovo collegato"
+kill -USR1 $bt; sleep 0.3
+aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"
+kill -USR1 $bt
+aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: acceso"
+kill $vm; wait $vm 2>/dev/null
+grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 3 $W $B; grep -v terminating build/usb-radio-qemu.log | head -5
+if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
+if grep -qE "SBAGLIATO|Traceback" $W $B; then echo "FALLITO radio finta"; fail=1; fi
+exit $fail

@@ -52,6 +52,7 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usbradio;
 mod usbhid;
 mod usbsnd;
 mod usbatom;
