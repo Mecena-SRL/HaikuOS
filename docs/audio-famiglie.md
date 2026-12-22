@@ -7,8 +7,8 @@
 
 - **58 famiglie, 469 chip Intel HDA e 290 schede PCI**, dal 1981 a oggi, più USB, FireWire, telefoni e schede ARM. HaikuOS ne dice il nome all'avvio e in Informazioni; se manca il driver lo scrive nel registro.
 - **Il suono è molto più regolare delle GPU.** Tre standard coprono quasi tutto ciò che si compra: Intel HDA dentro i PC, USB Audio fuori, USB MIDI per gli strumenti. Un driver ciascuno, non uno per modello.
-- **Fatto:** Intel HDA e AC97. Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
-- **Adesso:** USB Audio, USB MIDI, virtio-sound, MacBook 2019, Nexus 7.
+- **Fatto:** Intel HDA, AC97, USB Audio 1 e 2. Con lo stesso driver HDA vanno i codec Realtek, Conexant, Analog Devices, IDT, VIA e C-Media, perché ogni codec descrive da sé le sue prese.
+- **Adesso:** USB MIDI, virtio-sound, MacBook 2019, Nexus 7.
 - **La parte difficile è nei portatili nuovi:** dal 2020 i microfoni e a volte gli altoparlanti passano da un processore audio (Intel, AMD) col firmware firmato, o da amplificatori che vogliono la taratura di fabbrica.
 - **Decompilare non serve.** Ogni famiglia con un pubblico vero ha un driver aperto da cui prendere i fatti.
 
@@ -41,7 +41,7 @@ Le stesse delle GPU ([gpu-famiglie.md](gpu-famiglie.md) §3): BSD e MIT si porta
 | Dentro il PC | Cirrus dei Mac fino al 2017, Creative Core3D | no; Creative sì | Linux, fatti | tutto; Creative stereo | 2 |
 | Portatili dal 2020 | DSP Intel e AMD, SoundWire, amplificatori intelligenti | firmato o di fabbrica | SOF (doppia licenza), FreeBSD per AMD | altoparlanti e microfoni | 2 |
 | Macchine virtuali | virtio-sound; AudioPCI di VMware | no | specifica pubblica; FreeBSD | tutto | 1; 2 |
-| Fuori, USB | USB Audio 1, 2 e 3 | no | specifiche pubbliche, FreeBSD, OpenBSD | tutto, multicanale | **1** |
+| Fuori, USB | USB Audio 1 e 2 (il 3 dopo) | no | specifiche pubbliche, FreeBSD, OpenBSD | tutto, multicanale | fatto |
 | Fuori, USB | USB MIDI 1 e 2 | no | specifiche pubbliche, OpenBSD | tutto | **1** |
 | Fuori, USB | Mixer interni di Focusrite Scarlett, RME, Audient, Tascam | no | Linux, fatti | il suono va già con USB Audio; manca il mixer | 3 |
 | Fuori, USB | Native Instruments, Line 6, Tascam, Edirol di prima dello standard | a volte | Linux, fatti | suono e MIDI | 3 |

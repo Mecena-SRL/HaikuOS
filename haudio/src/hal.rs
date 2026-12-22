@@ -184,7 +184,12 @@ pub trait Card: Send {
 
     fn ports(&self) -> &[Port];
 
-    /// Apre la porta con una configurazione uscita da `Port::fit` e parte: l'uscita suona silenzio.
+    /// La configurazione più vicina a `want`. Da rifare per chi non ha tutte le combinazioni.
+    fn fit(&self, port: usize, want: Config) -> Option<Config> {
+        self.ports().get(port)?.fit(want)
+    }
+
+    /// Apre la porta con una configurazione uscita da `fit` e parte: l'uscita suona silenzio.
     fn open(&mut self, port: usize, c: Config) -> Result<(), Error>;
 
     fn close(&mut self, port: usize);
