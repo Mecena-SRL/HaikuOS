@@ -171,13 +171,14 @@ impl Carta {
         true
     }
 
-    /// Un tocco sul testo in `p`: apre il commento che c'è lì, o chiude quello aperto. Vero se era su un commento.
+    /// Un tocco sul testo in `p`: apre il commento che c'è lì, o chiude quello aperto. Sotto la riga non è più lei.
     pub(crate) fn tocca_nota(&mut self, x: i32, y: i32) {
         let p = self.hit(x, y);
         // `hit` torna la fessura più vicina: la lettera toccata può essere quella prima.
         let vi = self.lay[self.vis_of(p)];
         let c = if p.col > vi.a && self.text_x() + self.x_in(&vi, p.col) > x { p.col - 1 } else { p.col };
-        let n = if x < self.text_x() + self.x_in(&vi, vi.b) { self.nota_a(at(p.row, c)) } else { 0 };
+        let sulla = (0..vi.h).contains(&(y - self.view()[1] - vi.y + self.scroll)) && x < self.text_x() + self.x_in(&vi, vi.b);
+        let n = if sulla { self.nota_a(at(p.row, c)) } else { 0 };
         match self.aperta.as_ref().filter(|q| !q.via).map(|q| q.n) {
             Some(q) if q == n || n == 0 => self.lascia_nota(),
             _ if n > 0 => self.apri_nota(n),

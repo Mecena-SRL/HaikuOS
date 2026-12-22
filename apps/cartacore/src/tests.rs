@@ -213,6 +213,10 @@ fn commenti_a_margine() {
     assert!(c.aperta.is_none());
     tocca(&mut c, 0, 8);
     assert!(c.aperta.is_some());
+    let sotto = c.lay[0];
+    c.key(K_CLICK | (c.text_x() as u32 + 90) << 12 | (c.view()[1] + sotto.y + sotto.h * 9) as u32);
+    assert!(c.anima(0, 0) && c.aperta.is_none(), "sotto la riga non è la parola");
+    tocca(&mut c, 0, 8);
     // La risposta di un altro, poi il documento salvato e riaperto.
     (c.chi, c.ora) = ("Ivan".into(), 160);
     premi(&mut c, 57);

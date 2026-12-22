@@ -6401,7 +6401,7 @@ fn strumenti_accanto_alla_scelta() {
     d.click(v[0].0.cx(), v[0].0.cy());
     calma(&mut d);
     assert_eq!(app::<Documents>(&mut d, id).c.attr() & 1, 1);
-    assert_eq!(d.scelti_di(id).len(), 7);
+    assert_eq!(d.scelti_di(id).len(), 8);
     // Scrivendo spariscono.
     d.type_text("p");
     calma(&mut d);
