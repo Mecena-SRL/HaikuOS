@@ -53,6 +53,12 @@ static void files(void) {
     T(rmdir("mac-prova") == -1 && errno == 66 && !unlink("mac-prova/è.txt") && !rmdir("mac-prova"));
 }
 
+void *sem_open(const char *, int, ...); int sem_wait(void *), sem_trywait(void *), sem_post(void *), sem_unlink(const char *), lockf(int, int, long long);
+static void named(void) {
+    void *s = sem_open("/prova", O_CREAT | O_EXCL, 0600, 1), *t = sem_open("/prova", 0); int f;
+    T(s != (void *)-1 && t == s && sem_open("/prova", O_CREAT | O_EXCL, 0600, 1) == (void *)-1 && errno == 17 && !sem_wait(s) && sem_trywait(s) == -1 && errno == EAGAIN && !sem_post(t) && !sem_trywait(s) && !sem_unlink("/prova") && sem_unlink("/prova") == -1);
+    T((f = open("mac-blocco", O_RDWR | O_CREAT, 0600)) >= 0 && !lockf(f, 2, 0) && !lockf(f, 0, 0) && !close(f) && !unlink("mac-blocco"));
+}
 static void waits(void) {
     int v[2], q = kqueue(); char b[9]; struct kevent e[4]; struct timespec no = {0, 0}, some = {2, 0};
     T(q >= 0 && !socketpair(1, 1, 0, v));
@@ -65,6 +71,21 @@ static void waits(void) {
     close(v[1]); T(kevent(q, 0, 0, e, 4, &some) == 1 && e[0].flags & 0x8000); close(v[0]); T(kevent(q, 0, 0, e, 4, &no) == 0); close(q);
 }
 
+// Un figlio atteso con `kqueue` (Node), un descrittore passato in un socket, uno stack che finisce dove dice (V8).
+struct iov { void *p; size_t n; }; struct msg { void *name; unsigned nlen; struct iov *v; int n; void *ctl; unsigned clen; int flags; };
+long sendmsg(int, const struct msg *, int), recvmsg(int, struct msg *, int); int socketpair(int, int, int, int *); void *pthread_get_stackaddr_np(void *);
+static void *top(void *a) { return (void *)((char *)pthread_get_stackaddr_np(pthread_self()) > (char *)__builtin_frame_address(0)); }
+static void kids(void) {
+    int q = kqueue(), g[2], s[2], p[2], w = 0; pid_t k; struct kevent e[2]; char b[8] = ""; pthread_t t; void *r = 0; struct timespec some = {5, 0};
+    T(!pipe(g)); if (!(k = fork())) { read(g[0], b, 1); _exit(3); }
+    struct kevent c = {k, -5, 1 | 0x10, 0x80000000u, 0, "figlio"}; T(!kevent(q, &c, 1, 0, 0, 0)); write(g[1], "x", 1);
+    T(kevent(q, 0, 0, e, 2, &some) == 1 && e[0].ident == k && e[0].filter == -5 && e[0].fflags & 0x80000000u && !strcmp(e[0].udata, "figlio") && waitpid(k, &w, 0) == k && w == 3 << 8);
+    c.ident = 1 << 22; T(kevent(q, &c, 1, 0, 0, 0) == -1 && errno == 3); close(q); close(g[0]); close(g[1]);
+    unsigned h[4] = {16, 0xFFFF, 1, 0}, i[4] = {0}; struct iov v = {"c", 1}, u = {b, 8}; T(!socketpair(1, 1, 0, s) && !pipe(p)); h[3] = p[0];
+    struct msg o = {0, 0, &v, 1, h, 16, 0}, n = {0, 0, &u, 1, i, 16, 0}; T(sendmsg(s[0], &o, 0) == 1 && recvmsg(s[1], &n, 0) == 1 && n.clen == 16 && i[0] == 16 && i[1] == 0xFFFF && i[2] == 1 && i[3] != p[0]);
+    write(p[1], "vivo", 4); T(read(i[3], b, 8) == 4 && !memcmp(b, "vivo", 4)); close(i[3]); close(p[0]); close(p[1]); close(s[0]); close(s[1]);
+    T(!pthread_create(&t, 0, top, 0) && !pthread_join(t, &r) && r && top(0));
+}
 static void processes(char *self) {
     int p[2], s = 0; char b[64] = ""; pid_t k; extern char ***_NSGetEnviron(void);
     T(!pipe(p)); if (!(k = fork())) { dup2(p[1], 1); close(p[0]); execvp(self, (char *[]){self, "figlio", 0}); _exit(9); }
@@ -108,7 +129,7 @@ static void direct(void) {
 int main(int n, char **v) {
     if (n > 1) { if (v[1][0] == 'f') puts("sono"); return v[1][0] == 'f' ? 7 : 5; }
     T(born == 42);
-    threads(); signals(); files(); waits(); processes(v[0]); machine(); patterns(); direct();
+    threads(); signals(); files(); named(); waits(); kids(); processes(v[0]); machine(); patterns(); direct();
     printf("%d errori\n", bad);
     return bad > 99 ? 99 : bad;
 }

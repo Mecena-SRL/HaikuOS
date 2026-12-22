@@ -163,7 +163,8 @@ unsafe fn resolve(who: usize, lib: isize, name: &str, weak: bool) -> usize {
         -3 | -2 => anywhere(name),
         n => {
             let l = images()[who].libs.get(n as usize - 1).copied().unwrap_or(Lib::Missing);
-            look(l, name, 0).or_else(|| if l == Lib::Missing { ours(name) } else { None })
+            // Una libreria libera può non avere più nomi che quella di Apple tiene per i programmi vecchi.
+            look(l, name, 0).or_else(|| ours(name))
         }
     };
     if let Some(a) = found { return a; }
@@ -302,20 +303,25 @@ unsafe fn find(name: &str, from: &str, rpaths: &[(String, String)]) -> Result<Li
         if exists(p) { return load(p, rpaths); }
     }
     let base = name.rsplit('/').next().unwrap_or(name);
-    if matches!(base, "libc++.1.dylib" | "libc++.dylib") { return load(CXX, rpaths); }
+    if let Some(l) = FREE.iter().find(|l| l.0 == base) { return load(l.1, rpaths); }
     if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") || matches!(base, "libSystem.B.dylib" | "libc++abi.1.dylib" | "libc++abi.dylib") { return Ok(Lib::Ours); }
     Err(alloc::format!("manca la libreria «{name}»"))
 }
 
-/// La libreria del C++ è quella di LLVM, portata dentro di noi così com'è (`libc++/LEGGIMI.md`): si apre come un file.
-const CXX: &str = "/usr/lib/libc++.1.dylib";
-static CXX_FILE: &[u8] = include_bytes!("../libc++/libc++.1.dylib");
+/// Le librerie libere che il Mac ha in `/usr/lib`, portate dentro di noi così come sono (`libere/LEGGIMI.md`): si aprono come un file.
+type Free = (&'static str, &'static str, &'static [u8]);
+static CXX: &[u8] = include_bytes!("../libere/libc++.1.dylib");
+static FREE: [Free; 4] = [
+    ("libc++.1.dylib", "/usr/lib/libc++.1.dylib", CXX), ("libc++.dylib", "/usr/lib/libc++.1.dylib", CXX),
+    ("libz.1.dylib", "/usr/lib/libz.1.dylib", ZLIB), ("libz.dylib", "/usr/lib/libz.1.dylib", ZLIB),
+];
+static ZLIB: &[u8] = include_bytes!("../libere/libz.1.dylib");
 /// Mette in memoria il file `path` con tutte le sue librerie, e collega tutto.
 unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
     let bad = |w: &str| Err(alloc::format!("«{path}» {w}"));
     let real = file::canon(path).unwrap_or(path.to_string());
     if let Some(i) = images().iter().position(|i| i.path == real) { return Ok(Lib::Image(i)); }
-    let fd = if path == CXX { let f = raw!(319, c"libc++".as_ptr(), 1); raw!(1, f, CXX_FILE.as_ptr(), CXX_FILE.len()); f } else { raw!(2, [path, "\0"].concat().as_ptr(), 0x80000, 0) };
+    let fd = if let Some(l) = FREE.iter().find(|l| l.1 == path) { let f = raw!(319, c"libera".as_ptr(), 1); raw!(1, f, l.2.as_ptr(), l.2.len()); f } else { raw!(2, [path, "\0"].concat().as_ptr(), 0x80000, 0) };
     if fd < 0 { return bad("non si apre"); }
     let done = |r| { raw!(3, fd); r };
     let mut h = [0u8; 4096];
@@ -526,6 +532,7 @@ c! {
         let a = match h { -5 | -6 => ours(&name), 1..=0xFFFF => images().get(h as usize - 1).and_then(|i| i.export(&name, 0)), _ => anywhere(&name) };
         a.unwrap_or_else(|| note(alloc::format!("dlsym: manca {}", &name[1..])))
     }
+    fn _dyld_shared_cache_contains_path(_p: usize) -> bool { false }
     fn dlclose(_h: usize) -> i32 { 0 }
     fn dlerror() -> *const u8 { match (*&raw mut ERROR).take() { Some(e) => { let t = me(); put(t.text.as_mut_ptr(), 256, e.trim_end_matches('\0').as_bytes()); t.text.as_ptr() } None => null() } }
     fn dladdr(a: usize, o: *mut Info) -> i32 {

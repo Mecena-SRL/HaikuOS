@@ -3,6 +3,7 @@
 use crate::thread::me;
 use crate::unwind::*;
 use crate::*;
+use core::sync::atomic::{AtomicIsize, Ordering::*};
 use core::ptr::{null, null_mut};
 
 /// Quello che descrive un tipo: la tabella di funzioni dice di che genere è, poi il nome, poi le cose di quel genere.
@@ -411,3 +412,32 @@ classes! {
 macro_rules! makers { ($($f:ident $n:literal $v:ident;)*) => { $( unsafe extern "C" fn $f(p: *mut *const usize) { *p = at(&raw const $v); } export!(concat!("_ZNSt", $n, "C1Ev") => $f); export!(concat!("_ZNSt", $n, "C2Ev") => $f); )* } }
 makers! { m_alloc "9bad_alloc" VT_bad_alloc; m_len "20bad_array_new_length" VT_bad_length; m_cast "8bad_cast" VT_bad_cast; m_type "10bad_typeid" VT_bad_typeid; }
 data! { _ZSt7nothrow: u64 = 0; __cxa_new_handler: usize = 0; __cxa_terminate_handler: usize = 0; __cxa_unexpected_handler: usize = 0; }
+
+/// Nomi che la libreria di Apple tiene ancora per i programmi vecchi, e quella di LLVM non più: i conti di `shared_ptr` e due errori.
+#[repr(C)]
+pub struct Shared { table: *const [usize; 5], owners: AtomicIsize, weak: AtomicIsize }
+unsafe fn slot(s: *mut Shared, i: usize) { core::mem::transmute::<usize, unsafe extern "C" fn(*mut Shared)>((*(*s).table)[i])(s) }
+unsafe extern "C" fn shared_add(s: *mut Shared) { (*s).owners.fetch_add(1, Relaxed); }
+unsafe extern "C" fn weak_add(s: *mut Shared) { (*s).weak.fetch_add(1, Relaxed); }
+/// Si conta da zero: chi trova zero era l'ultimo.
+unsafe extern "C" fn shared_drop(s: *mut Shared) -> bool { let last = (*s).owners.fetch_sub(1, AcqRel) == 0; if last { slot(s, 2); } last }
+unsafe extern "C" fn both_drop(s: *mut Shared) { if shared_drop(s) && (*s).weak.fetch_sub(1, AcqRel) == 0 { slot(s, 4); } }
+unsafe fn worded(t: *const Type, table: *const Table, say: &str, r: *const Regs) -> ! {
+    // Il testo in comune: 24 byte di conti e poi le lettere, come lo libera `unshare`.
+    let p = malloc::calloc(1, 25 + say.len());
+    core::ptr::copy_nonoverlapping(say.as_ptr(), p.add(24), say.len());
+    let o = __cxa_allocate_exception(16) as *mut [usize; 2];
+    *o = [at(table) as usize, p as usize + 24];
+    throw(o.cast(), t, Some(unshare), r)
+}
+unsafe extern "C" fn long_vector(r: *const Regs) -> ! { worded(&raw const TI_length, &raw const VT_length, "vector", r) }
+unsafe extern "C" fn long_string(r: *const Regs) -> ! { worded(&raw const TI_length, &raw const VT_length, "basic_string", r) }
+unsafe extern "C" fn out_vector(r: *const Regs) -> ! { worded(&raw const TI_out, &raw const VT_out, "vector", r) }
+unsafe extern "C" fn out_string(r: *const Regs) -> ! { worded(&raw const TI_out, &raw const VT_out, "basic_string", r) }
+climb! { vector_long "rdi" long_vector; string_long "rdi" long_string; vector_out "rdi" out_vector; string_out "rdi" out_string; }
+also! {
+    "_ZNSt3__114__shared_count12__add_sharedEv" shared_add; "_ZNSt3__114__shared_count16__release_sharedEv" shared_drop; "_ZNSt3__119__shared_weak_count12__add_sharedEv" shared_add;
+    "_ZNSt3__119__shared_weak_count10__add_weakEv" weak_add; "_ZNSt3__119__shared_weak_count16__release_sharedEv" both_drop;
+    "_ZNKSt3__120__vector_base_commonILb1EE20__throw_length_errorEv" vector_long; "_ZNKSt3__121__basic_string_commonILb1EE20__throw_length_errorEv" string_long;
+    "_ZNKSt3__120__vector_base_commonILb1EE20__throw_out_of_rangeEv" vector_out; "_ZNKSt3__121__basic_string_commonILb1EE20__throw_out_of_rangeEv" string_out;
+}

@@ -11,6 +11,8 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 3. **I pixel** (`Lista::dipingi`). Le tessere diverse si dipingono a fasce di 64 righe, che i processori si dividono (`hvideo::Team`); ognuna
    comincia dall'ultima voce che la copre.
 4. **Il vetro** guarda ciò che ha sotto. Se è uguale a prima si riusa la sfocatura; se no si dipinge fin lì, si sfoca e si va avanti.
+5. **Lo schermo** (`Desk::frame`). Si dipinge subito nel buffer da mostrare, senza una copia in mezzo: il puntatore si posa per ultimo, e i pixel che
+   aveva sotto si rimettono al fotogramma dopo. Tornano le zone cambiate, e solo quelle vanno allo schermo.
 
 | Pezzo | Cosa fa |
 |---|---|
@@ -21,6 +23,7 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 | `px.rs` | `Bitmap` e `Px`, pixel condivisi con una versione: un'immagine che nessuno cambia non si copia e non si rilegge. |
 | `geom.rs`, `raster.rs` | Rettangoli, colori, maschere, curve. |
 | `scheda.rs`, `programmi.rs` | Lo stesso elenco dipinto da una scheda video, e i programmi con cui lo fa. |
+| `gara.rs` | La gara fra processore e scheda: stessi pixel? chi ci mette meno? |
 
 Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`), dove copre (`copre`), che cosa decide i suoi pixel
 (`impronta`), e come si dipinge (`Tela::disegna`). Per la scheda video: il suo comando (`Scheda::comando`) e i suoi pixel (`programmi::dipingi`).
@@ -50,7 +53,13 @@ scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un
   vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
 - **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
   ogni scheda: niente divisioni, radici o `fmad`.
+- **Si danno il cambio** a ogni fotogramma. La scheda copia nel buffer del processore le zone cambiate; le tessere che dipinge lui le mancano, e la
+  volta dopo le rifà insieme alle cambiate. Nessuno dei due ricomincia da capo.
 - **Se non va** (memoria finita, scheda persa) `dipingi_su` dà un errore e l'elenco resta: lo dipinge il processore, tutto da capo.
+
+Nel kernel (`x86/kernel/src/pittore.rs`) all'avvio ogni scheda fa una **gara** col processore: lo stesso foglio di prova, con un po' di tutto, prima
+quattro tessere e poi tutte. Se sbaglia anche un pixel solo non dipinge mai; se no resta la più svelta, e si sa da quante tessere in su conviene lei.
+Poi a ogni fotogramma dipinge chi ci mette meno: di solito il processore per una lettera, la scheda per una finestra che si muove.
 
 ## Regole per chi disegna
 
@@ -59,7 +68,8 @@ scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un
 - Prima di un ciclo sui pixel di una `Bitmap`: `let px = &mut b.px[..];`. Scrivere `b.px[i]` nel ciclo controlla a ogni pixel se qualcun altro li tiene.
 - Due impronte non si combinano mai con uno XOR: due voci uguali si annullano, e la tessera resta vecchia. Si usa `trita`, che conta l'ordine.
 - Il pittore disegna un foglio dopo l'altro: un'app può cambiare il proprio stato mentre si disegna, e la scrivania la riguarda al giro dopo.
-- `Desk::frame` vuole lo stesso buffer dell'altra volta: per un altro, o se ci ha disegnato qualcun altro, prima `Desk::invalidate`.
+- `Desk::frame` vuole lo stesso buffer dell'altra volta, che non si veda mentre si dipinge, o uno nuovo a zero. Per un altro ancora, o se ci ha
+  disegnato qualcun altro, prima `Desk::invalidate`.
 - Per mostrare un pezzo di un'immagine non si copia: `Painter::finestra` la posa dove si vuole e ne fa vedere la parte che cade nel rettangolo.
 - Le immagini dei file si chiedono a `Thumbs` (`cx.thumbs`), nella misura in cui si vedono. Il file si legge una volta: le misure piccole, e tutte
   quelle per cui passa un foglio che si apre, si ricavano da una già letta.
@@ -89,19 +99,19 @@ Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz, con 1 processore e c
 
 | | 1280×800, prima | adesso | con 4 | 2560×1600, prima | adesso | con 4 |
 |---|---|---|---|---|---|---|
-| Finestra trascinata | 1,2 | 0,7 | 0,7 | 2,8 | 1,7 | 1,5 |
-| Una lettera nell'Editor | 0,2 | 0,1 | 0,1 | 0,4 | 0,2 | 0,2 |
-| Aprire una finestra | 2,4 | 1,4 | 1,0 | 7,2 | 3,4 | 2,0 |
-| Indice che si apre | 2,8 | 1,4 | 1,0 | 8,5 | 4,9 | 2,5 |
+| Finestra trascinata | 1,2 | 0,5 | 0,5 | 2,8 | 1,1 | 1,0 |
+| Una lettera nell'Editor | 0,2 | 0,2 | 0,2 | 0,4 | 0,3 | 0,3 |
+| Aprire una finestra | 2,4 | 1,2 | 0,8 | 7,2 | 3,0 | 1,4 |
+| Indice che si apre | 2,8 | 1,0 | 1,0 | 8,5 | 4,0 | 2,5 |
 | Il fotogramma più lento dei Tavoli | 22 | 5 | 3 | 72 | 16 | 9 |
 
 Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP), in millisecondi:
 
 | | 1280×800, prima | adesso | 480×272, prima | adesso |
 |---|---|---|---|---|
-| Finestra trascinata | 36 | 19 | a schermo intero | |
+| Finestra trascinata | 36 | 18 | a schermo intero | |
 | Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
-| Una lettera in Cerca | 12 | 6 | 7 | 4 |
+| Una lettera in Cerca | 12 | 7 | 7 | 4 |
 
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
@@ -116,5 +126,7 @@ cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la s
 
 ## Prossimi passi
 
-- La scrivania del kernel dipinta dalla scheda video. Il pittore c'è ed è provato sulla scheda di riferimento (`hgpu::soft`) e sul renderer vero
-  delle macchine virtuali (virglrenderer con llvmpipe): 1.200 e 700 storie a caso, tutti i pixel uguali al processore.
+- **Un programma più leggero per le schede.** Oggi ogni pixel di sola scrivania costa 260 operazioni, 300 con una finestra, e quattro su cinque
+  sono uguali per tutti i pixel vicini: si possono fare una volta per blocco. È ciò che decide se una scheda piccola conviene.
+- **La gara su una scheda vera.** Il pittore è provato sulla scheda di riferimento (`hgpu::soft`), sul renderer vero delle macchine virtuali
+  (virglrenderer con llvmpipe) e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.

@@ -7,6 +7,7 @@ description = "Fa un'app .hlw da un pacchetto Debian con tutte le sue dipendenze
 
 [dependencies]
 haiku-debpkg = { path = "../../debpkg" }
+haiku-scarta = { path = "../../scarta" }
 haiku-pkg = { path = "../../pkg", features = ["alloc"] }
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"] }
 ruzstd = "0.8"

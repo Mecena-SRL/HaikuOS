@@ -80,8 +80,10 @@ const ORDER: [u8; 18] = [13, 11, 14, 12, 8, 9, 10, 15, 0, 1, 2, 3, 4, 5, 6, 7, 1
 /// Riceve ogni segnale e lo racconta al programma come fa il Mac; i registri che lui cambia valgono (così fa Go).
 unsafe extern "C" fn on_signal(s: i32, info: *const i32, uc: *mut u64) {
     let sig = to_mac(s);
+    if s == 17 { net::kid_died(); }
     let a = ACTIONS[sig as usize & 31];
     if a.f < 2 { return; }
+    me().called = true;
     let errno = me().errno;
     if a.flags & 0x40 == 0 {
         let f: extern "C" fn(i32) = core::mem::transmute(a.f);
@@ -119,6 +121,9 @@ pub unsafe fn first() {
     }
 }
 
+/// Rimette lo stesso gestore di prima.
+pub unsafe fn again(s: i32) { let a = ACTIONS[s as usize]; sigaction(s, &a, null_mut()); }
+
 c! {
     fn __error() -> *mut i32 { &mut me().errno }
     fn sigaction(s: i32, new: *const Action, old: *mut Action) -> i32 {
@@ -131,7 +136,9 @@ c! {
             if l == 0 { return 0; }
             let f = n.flags;
             let flags = 0x0400_0004 | (f & 1) << 27 | (f & 2) << 27 | (f & 4) << 29 | (f & 8) >> 3 | (f & 0x10) << 26 | (f & 0x20) >> 4;
-            let k: [usize; 4] = [if n.f < 2 { n.f } else { on_signal as *const () as usize }, flags as u32 as usize, restorer as *const () as usize, mask_linux(n.mask) as usize];
+            // Qualcuno aspetta un figlio con `kqueue`: il segnale ci serve comunque.
+            let ours = n.f < 2 && s == 20 && net::KIDS.load(core::sync::atomic::Ordering::Relaxed) >= 0;
+            let k: [usize; 4] = [if n.f < 2 && !ours { n.f } else { on_signal as *const () as usize }, flags as u32 as usize | (ours as usize) << 28, restorer as *const () as usize, mask_linux(n.mask) as usize];
             return call!(13, l, k.as_ptr(), 0, 8) as i32;
         }
         0

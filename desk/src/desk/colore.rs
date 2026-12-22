@@ -25,8 +25,9 @@ pub(super) struct Scelta {
     /// Il pezzo col fuoco, e la casella dove sono le frecce.
     qui: u8,
     casella: usize,
-    /// Il contagocce: i 9×9 punti sotto il puntatore, presi dall'ultimo disegno.
-    goccia: bool,
+    /// Il contagocce in mano; vero dopo il clic, che prende il colore al prossimo disegno.
+    goccia: Option<bool>,
+    /// I 9×9 punti sotto il puntatore, presi dall'ultimo disegno.
     pub(super) punti: Vec<u32>,
 }
 
@@ -95,7 +96,7 @@ impl Desk {
             }
         }
         let casella = v.iter().position(|x| *x == c.ora).unwrap_or(0);
-        let mut s = Scelta { id, v, hsv: [900, 0, 0], numero: ui::TextField::new(""), qui: CASELLE, casella, goccia: false, punti: Vec::new(), c };
+        let mut s = Scelta { id, v, hsv: [900, 0, 0], numero: ui::TextField::new(""), qui: CASELLE, casella, goccia: None, punti: Vec::new(), c };
         s.segna(s.c.ora.unwrap_or(PIGMENTI[1].0));
         self.show_overlay(Overlay::Colore);
         self.colore = Some(s);
@@ -143,18 +144,14 @@ impl Desk {
 
     /// Un clic col foglietto aperto. Falso: era fuori.
     pub(super) fn colore_press(&mut self, x: i32, y: i32, clicks: u8) -> bool {
-        let Some(s) = &self.colore else { return false };
-        if s.goccia {
-            // Il punto com'è sullo schermo, puntatore escluso.
-            let (k, w) = (self.scale, self.dw);
-            let c = self.scene.get(((y * k / 256) * w + x * k / 256) as usize).map(|c| c & 0xFF_FFFF);
-            self.colore.as_mut().unwrap().goccia = false;
-            self.colore_dai(c);
+        self.scene_ok = false;
+        if let Some(s) = self.colore.as_mut().filter(|s| s.goccia.is_some()) {
+            s.goccia = Some(true);
             return true;
         }
+        let Some(s) = &self.colore else { return false };
         let q = self.colore_posti(s);
         let largo = q.tinta.inset(-10);
-        self.scene_ok = false;
         if let Some(k) = q.caselle.iter().position(|r| r.inset(-3).contains(x, y)) {
             let c = s.v[k];
             let s = self.colore.as_mut().unwrap();
@@ -178,14 +175,14 @@ impl Desk {
 
     fn colore_goccia(&mut self) {
         if let Some(s) = &mut self.colore {
-            (s.goccia, s.qui) = (true, GOCCIA);
+            (s.goccia, s.qui) = (Some(false), GOCCIA);
             self.scene_ok = false;
         }
     }
 
     /// Il contagocce è in mano.
     pub(super) fn goccia(&self) -> bool {
-        self.overlay == Overlay::Colore && self.colore.as_ref().is_some_and(|s| s.goccia)
+        self.overlay == Overlay::Colore && self.colore.as_ref().is_some_and(|s| s.goccia.is_some())
     }
 
     /// Trascinando nel campo o sulla tinta: l'app lo riceve quando si lascia (`colore_lascia`).
@@ -220,9 +217,8 @@ impl Desk {
     pub(super) fn colore_key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
         let Some(s) = &mut self.colore else { return self.overlay = Overlay::None };
-        if s.goccia {
-            // Con le frecce non si mira: Esc rimette giù il contagocce.
-            s.goccia = false;
+        // Con le frecce non si mira: Esc rimette giù il contagocce.
+        if s.goccia.take().is_some() {
             return;
         }
         let n = s.v.len();
@@ -274,16 +270,20 @@ impl Desk {
         }
     }
 
-    /// Dopo il disegno: i punti sotto il puntatore per la lente del contagocce, che si disegna al giro dopo.
-    pub(super) fn goccia_guarda(&mut self) {
+    /// Dopo il disegno in `px`, prima del puntatore: i punti che ha sotto, per la lente del contagocce che si disegna al giro
+    /// dopo; se si è fatto clic, quello giusto va all'app.
+    pub(super) fn goccia_guarda(&mut self, px: &[u32], passo: usize) {
         if !self.goccia() {
             return;
         }
         let (k, w, h) = (self.scale, self.dw, self.dh);
         let (x, y) = (self.mx * k / 256, self.my * k / 256);
-        let v: Vec<u32> = (0..81).map(|i| self.scene[((y + i / 9 - 4).clamp(0, h - 1) * w + (x + i % 9 - 4).clamp(0, w - 1)) as usize]).collect();
+        let v: Vec<u32> = (0..81).map(|i| px[(y + i / 9 - 4).clamp(0, h - 1) as usize * passo + (x + i % 9 - 4).clamp(0, w - 1) as usize]).collect();
         let s = self.colore.as_mut().unwrap();
-        if s.punti != v {
+        if s.goccia == Some(true) {
+            s.goccia = None;
+            self.colore_dai(Some(v[40] & 0xFF_FFFF));
+        } else if s.punti != v {
             s.punti = v;
             self.scene_ok = false;
         }
