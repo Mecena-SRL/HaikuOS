@@ -306,7 +306,7 @@ static PROVE: [(&[u8], &[u8], i32); 4] = [
 fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
     let cwd = files.dirs("/x")?;
     let mono = || crate::timer::now_us() * 1000;
-    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None, audio: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
     s.limit(max);

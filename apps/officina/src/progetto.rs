@@ -130,12 +130,12 @@ fn punti(nome: &str) -> Option<i32> {
     let ha = |v: &[&str]| v.iter().any(|x| n.contains(x));
     let altro = ha(&["darwin", "macos", "apple", "windows", "win32", "win64", ".exe", ".msi", ".dmg", "freebsd", "openbsd", "netbsd", "android", "illumos", "solaris", "wasm"])
         || ha(&["arm", "aarch64", "i386", "i686", "386", "x86_32", "x32", "32bit", "riscv", "ppc", "powerpc", "s390", "mips", "sparc", "loong"])
-        || ha(&[".sha", ".md5", ".sig", ".asc", ".pem", ".sbom", ".json", ".txt", ".rpm", ".apk", ".appimage", ".flatpak", ".snap", ".zsync", ".b3", ".minisig", ".crt", ".bz2", ".pkg.tar", ".vsix", "source", "-src", "debug", "dbgsym"]);
+        || ha(&[".sha", ".md5", ".sig", ".asc", ".pem", ".sbom", ".json", ".txt", ".rpm", ".apk", ".flatpak", ".snap", ".zsync", ".b3", ".minisig", ".crt", ".bz2", ".pkg.tar", ".vsix", "source", "-src", "debug", "dbgsym"]);
     let nostro = ha(&["x86_64", "x86-64", "amd64", "x64", "64bit", "linux64", "linux-64"]);
-    if altro || !(ha(&["linux"]) || n.ends_with(".deb")) || !nostro && ha(&["_all.deb"]) {
+    if altro || !(ha(&["linux"]) || n.ends_with(".deb") || n.ends_with(".appimage")) || !nostro && ha(&["_all.deb"]) {
         return None;
     }
-    let forma = if ha(&[".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst"]) { 30 } else if n.ends_with(".zip") { 25 } else if n.ends_with(".deb") { 10 } else if n.ends_with(".gz") || n.ends_with(".xz") || n.ends_with(".zst") || !n.rsplit('/').next()?.split(['-', '_']).next_back()?.contains('.') { 20 } else { return None };
+    let forma = if ha(&[".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst"]) { 30 } else if n.ends_with(".zip") { 25 } else if n.ends_with(".deb") { 10 } else if n.ends_with(".appimage") { 5 } else if n.ends_with(".gz") || n.ends_with(".xz") || n.ends_with(".zst") || !n.rsplit('/').next()?.split(['-', '_']).next_back()?.contains('.') { 20 } else { return None };
     Some(forma + if nostro { 40 } else { 0 } + if ha(&["musl", "static"]) { 10 } else { 0 } - if ha(&["-server", "nightly", "-lib", "-dev", "plugin"]) { 30 } else { 0 } - n.len() as i32 / 8)
 }
 
@@ -190,6 +190,15 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
         "libhistory" => return v(&["libreadline8t64"]),
         "libpanelw" | "libmenuw" | "libformw" => return v(&["libncursesw6"]),
         "libpanel" | "libmenu" | "libform" => return v(&["libncurses6"]),
+        "libharfbuzz" => return v(&["libharfbuzz0b"]),
+        "libjpeg" => return v(&["libjpeg-turbo8"]),
+        "libjack" => return v(&["libjack-jackd2-0"]),
+        "libpulse-simple" => return v(&["libpulse0"]),
+        "libatspi" => return v(&["libatspi2.0-0t64"]),
+        "libgdk-3" => return v(&["libgtk-3-0t64"]),
+        "libnss3" | "libnssutil3" | "libsmime3" | "libssl3" => return v(&["libnss3"]),
+        "libnspr4" | "libplc4" | "libplds4" => return v(&["libnspr4"]),
+        "libicudata" | "libicuuc" | "libicui18n" => return v(&["libicu74"]),
         _ => {}
     }
     let Some((n, ver)) = so.split_once(".so.") else { return Vec::new() };
@@ -197,7 +206,9 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
     // `libfoo2.so.1`: fra due cifre ci va un trattino.
     let (a, b) = (format!("{n}{ver}"), format!("{n}-{ver}"));
     let (a, b) = if n.ends_with(|c: char| c.is_ascii_digit()) { (b, a) } else { (a, b) };
-    [a, b].iter().flat_map(|x| [format!("{x}t64"), x.clone()]).collect()
+    // `libgstreamer-1.0.so.0`: davanti alla versione il trattino a volte c'è, a volte no.
+    let c = n.rsplit_once('-').filter(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit())).map(|(n, v)| format!("{n}{v}-{ver}"));
+    [Some(a), Some(b), c].iter().flatten().flat_map(|x| [format!("{x}t64"), x.clone()]).collect()
 }
 
 /// `fd-v10.2.0-x86_64-unknown-linux-musl` è `fd`.
@@ -392,6 +403,10 @@ pub fn prendi(rete: &mut Rete, (chi, cosa, tag): (String, String, Option<String>
         p.deb = Some(b);
         return Ok(Trovato::Pronto(p));
     }
+    if f.to_ascii_lowercase().ends_with(".appimage") {
+        let a = crate::appimage::apri(f, &b)?;
+        return Ok(Trovato::Pronto(Progetto { nome: a.nome, versione: if p.versione.is_empty() { a.versione } else { p.versione }, cosa: if p.cosa.is_empty() { a.cosa } else { p.cosa }, ..a }));
+    }
     sistema(p, apri(f, b, &cosa)?).map(Trovato::Pronto)
 }
 
@@ -450,7 +465,8 @@ mod tests {
         assert_eq!(meglio(&["yq_linux_amd64", "yq_linux_amd64.tar.gz", "yq_linux_arm64", "checksums", "yq_windows_amd64.exe"]).unwrap(), "yq_linux_amd64.tar.gz");
         assert_eq!(meglio(&["jq-linux-amd64", "jq-linux-arm64", "jq-linux64", "jq-macos-amd64", "sha256sum.txt"]).unwrap(), "jq-linux64");
         assert_eq!(meglio(&["lazygit_0.44_Linux_x86_64.tar.gz", "lazygit_0.44_Linux_32-bit.tar.gz", "lazygit_0.44_Linux_armv6.tar.gz"]).unwrap(), "lazygit_0.44_Linux_x86_64.tar.gz");
-        assert_eq!(meglio(&["app-1.0-x86_64.AppImage", "app-1.0.x86_64.rpm", "app-1.0-src.tar.gz", "app.tar.gz"]), None);
+        assert_eq!(meglio(&["app-1.0-aarch64.AppImage", "app-1.0.x86_64.rpm", "app-1.0-src.tar.gz", "app.tar.gz"]), None);
+        assert_eq!(meglio(&["app-1.0-aarch64.AppImage", "app-1.0-x86_64.AppImage", "app-1.0-src.tar.gz"]).unwrap(), "app-1.0-x86_64.AppImage");
         assert_eq!(meglio(&["app_1.0_amd64.deb", "app-1.0-x86_64.AppImage"]).unwrap(), "app_1.0_amd64.deb");
         for (a, b) in [("fd-v10.2.0-x86_64-unknown-linux-musl", "fd"), ("jq-linux64", "jq"), ("yq_linux_amd64", "yq"), ("cloudflared-linux-amd64", "cloudflared"), ("git-lfs", "git-lfs"), ("k9s", "k9s"), ("tool.sh", "tool.sh")] {
             assert_eq!(pulito(a), b);
@@ -458,6 +474,7 @@ mod tests {
         assert_eq!(di_ubuntu("libncursesw.so.6")[1], "libncursesw6");
         assert_eq!(di_ubuntu("libgit2.so.1.7")[1], "libgit2-1.7");
         assert_eq!(di_ubuntu("libssl.so.3")[0], "libssl3t64");
+        assert!(di_ubuntu("libgstreamer-1.0.so.0").contains(&"libgstreamer1.0-0".into()));
     }
 
     #[test]

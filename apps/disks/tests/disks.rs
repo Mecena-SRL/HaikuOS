@@ -550,7 +550,7 @@ impl Host {
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![{
             let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
-            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase }
+            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase, ..Default::default() }
         }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {

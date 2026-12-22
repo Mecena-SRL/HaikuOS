@@ -39,6 +39,16 @@ fn now(d: &Dev) -> Option<(u8, u8)> {
     Some((s, slots::other(s)))
 }
 
+/// Slot avviato: disco e partizione con i file di questa build (per il volume sigillato).
+pub fn slot() -> Option<(Dev, haiku_disks::gpt::Part)> {
+    let d = disk()?;
+    let (s, _) = now(&d)?;
+    // `haiku_boot` può mentire se GRUB non ha potuto scriverlo: conta la build.
+    (slots::build(&d, s)? == updates::build()).then_some(())?;
+    let p = slots::parts(&d)?[if s == b'b' { 2 } else { 1 }].clone();
+    Some((d, p))
+}
+
 /// Diario: una riga con data e ora, anche sulla seriale.
 pub fn log(msg: &str) {
     let (y, mo, d, h, mi, _) = crate::rtc::datetime();
@@ -57,7 +67,7 @@ fn info() -> Option<(u8, Option<u32>)> {
     Some((s, slots::build(&d, o)))
 }
 
-fn key() -> Result<[u8; 32], String> {
+pub fn key() -> Result<[u8; 32], String> {
     if cfg!(any(feature = "net-test", feature = "update-test")) {
         return Ok(haiku_updfetch::test_key());
     }

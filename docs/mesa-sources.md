@@ -52,6 +52,10 @@ Per le GPU Qualcomm ([gpu-adreno.md](gpu-adreno.md)) si legge Mesa al commit `e6
 - `isa/ir3*.xml` (Copyright © 2020 Google, Inc.): codifiche delle istruzioni.
 - `ir3/`, soprattutto `ir3.h`, `ir3_delay.c`, `ir3_legalize.c`, `ir3_reconvergence.c`, `ir3_compiler_nir.c`, `ir3_nir*.c` (Copyright © 2013-2015 Rob Clark, 2019-2020 Google, Inc., 2019 Igalia S.L., 2023 Valve Corporation): attese, segni, rami, che cosa danno le istruzioni nei casi strani.
 - `computerator/a3xx.cc` (Copyright © Qualcomm Technologies, Inc. and/or its subsidiaries): come si lancia un calcolo, provato da loro su una Adreno 306.
+- `registers/adreno/{a3xx,adreno_common,adreno_pm4}.xml` (Copyright © 2013-2017 Rob Clark): nomi e campi dei registri e dei comandi.
+- `src/gallium/drivers/freedreno/a3xx/fd3_*.c` (Copyright © 2013 Rob Clark): come si danno alla GPU programmi e costanti.
+
+E da `freedreno/freedreno`, commit `aa1e03a4f0881b9c3d02f23f080352419eccc9c9`, `fdre-a3xx/{freedreno,program}.c` (MIT, Copyright © 2012 Rob Clark): il primo lancio di un calcolo su una Adreno 320 vera.
 
 ## Licenza MIT (testo di Mesa, i915, amdgpu e tinygrad)
 
