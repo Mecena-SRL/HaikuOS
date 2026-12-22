@@ -51,6 +51,8 @@ pub struct Taste {
     pub wild: bool,
     /// Funzioni arrotondate a modo della scheda.
     pub loose: bool,
+    /// Divisioni tra float: non tutte le schede danno l'ultimo bit giusto.
+    pub div: bool,
     /// Memoria del blocco e atomiche.
     pub group: bool,
     /// Un'immagine: riga e colonna del filo, letture in fila, un piano per ogni uscita.
@@ -59,9 +61,9 @@ pub struct Taste {
 
 /// Per i traduttori: di tutto, poi con la memoria del blocco, poi un'immagine.
 pub const TASTES: [Taste; 3] = [
-    Taste { wild: true, loose: true, group: false, rows: false },
-    Taste { wild: true, loose: true, group: true, rows: false },
-    Taste { wild: true, loose: true, group: false, rows: true },
+    Taste { wild: true, loose: true, div: true, group: false, rows: false },
+    Taste { wild: true, loose: true, div: true, group: true, rows: false },
+    Taste { wild: true, loose: true, div: true, group: false, rows: true },
 ];
 
 pub struct Caso {
@@ -137,7 +139,7 @@ impl Build<'_> {
             9..=12 => {
                 let o = self.rng.of(&[FAdd, FSub, FMul, FMin, FMax, FAdd, FMul, FDiv]);
                 let (a, b) = (self.f(), self.f());
-                if matches!(o, FDiv) && !self.taste.loose {
+                if matches!(o, FDiv) && !(self.taste.loose && self.taste.div) {
                     return;
                 }
                 let r = self.p.bin(o, a, b);
@@ -446,9 +448,10 @@ const HARD: [u32; 32] = [
 ];
 
 /// Gli angoli che il caso trova di rado: ogni operazione coi valori scomodi, in registri, parametri e
-/// costanti; condizioni usate lontano da dove nascono; il valore che torna dalle atomiche. `run`
-/// esegue un programma col traduttore in prova.
-pub fn angoli(mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
+/// costanti; i numeri sul limite di ciò che regge un'istruzione corta; condizioni usate lontano da dove
+/// nascono, o come valori; il valore che torna dalle atomiche. `run` esegue un programma col traduttore
+/// in prova; `div`: anche le divisioni tra float.
+pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) {
     use {BinOp::*, UnOp::*};
     let n = HARD.len();
     let threads = (n * n) as u32;
@@ -488,6 +491,7 @@ pub fn angoli(mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) 
     ];
     let z = R(0);
     let ops = un.iter().enumerate().map(|(i, o)| (Op::Un(*o, z, z), i > 8)).chain(bin.iter().enumerate().map(|(i, o)| (Op::Bin(*o, z, z, z), i > 28)));
+    let ops = ops.filter(|o| div || !matches!(o.0, Op::Bin(FDiv, ..)));
     for (o, float) in ops.chain([TriOp::Mad, TriOp::Sel, TriOp::FMad].map(|o| (Op::Tri(o, z, z, z, z), o == TriOp::FMad))) {
         let put = |p: &mut P, a: R, b: R, c: R| match o {
             Op::Un(o, ..) => p.un(o, a),
@@ -518,6 +522,144 @@ pub fn angoli(mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u32>], u32)) 
         });
         check(&name, float, &p, &[]);
     }
+    for top in [0xffff, 0x1_0000, 0x1_ffff, 0xff_ffff, 0x100_0000, 0x1ff_ffff, 0x3ff_ffff] {
+        let p = build(&|p, [a, b, c]| {
+            let t = p.konst(top);
+            let (x, y) = (p.min(a, t), p.min(b, t));
+            let m = p.mad(x, y, c);
+            let two = [(Mul, x, b), (Mul, x, y), (MulHi, x, b), (MulHi, b, x), (MulHi, x, y), (Div, x, b), (Div, b, x), (Div, x, y)].map(|(o, a, b)| p.bin(o, a, b));
+            two.into_iter().chain([m, p.un(IToF, x), p.un(UToF, x)]).collect()
+        });
+        check(&format!("fino a {top:#x}"), true, &p, &[]);
+    }
+    let p = build(&|p, [a, b, _]| {
+        // Interi e float che stanno o non stanno dentro un'istruzione, su una scheda o sull'altra.
+        let int = [16, 64, 65, 127, 128, 511, 512, 513, 1024, 0x7_ffff, 0x8_0000].into_iter().flat_map(|k: i32| [k, -k]);
+        let float = [0.5f32, 1.0, 2.0, 4.0, 3.0].into_iter().flat_map(|k| [k, -k]);
+        let int = int.map(|k| (k as u32, [Add, Sub][(k & 1) as usize]));
+        int.chain(float.map(|k| (k.to_bits(), FMul))).map(|(k, o)| { let k = p.konst(k); p.bin(o, a, k) }).chain([b]).collect()
+    });
+    check("costanti", true, &p, &[]);
+    let p = build(&|p, [a, b, c]| {
+        // Tra quali numeri sta un float: chi lo sa risparmia un controllo, chi sbaglia si vede.
+        let mut f = |k: f32| p.konst(k.to_bits());
+        let [zero, one, three, five, seven, ten, big, inf] = [0.0, 1.0, 3.0, 5.0, -7.0, 10.0, 1e12, f32::INFINITY].map(&mut f);
+        let less = f(f32::NEG_INFINITY);
+        let few = |p: &mut P, mask: u32, less: R| { let m = p.konst(mask); let v = p.and(a, m); let v = p.un(UToF, v); p.fsub(v, less) };
+        let [bit, near, some] = [(1, one), (3, one), (7, five)].map(|(m, l)| few(p, m, l));
+        let most = p.konst(0xc000_0000);
+        let most = p.min(a, most);
+        let [u, i, m] = [(UToF, a), (IToF, a), (UToF, most)].map(|(o, a)| p.un(o, a));
+        let low = p.fmin(some, ten);
+        let (up, down) = (p.sel(a, three, seven), p.sel(a, seven, three));
+        // Un numero qualsiasi, infiniti compresi, più un altro: può non essere un numero.
+        let (x, y) = (p.fmin(a, inf), p.fmax(b, less));
+        let sum = p.fadd(x, y);
+        // Più scritture: vale l'ultima che è passata, non quella che si vede.
+        let (v, w, n, k) = (p.reg(), p.reg(), p.reg(), p.konst(1));
+        [(v, one), (w, three), (n, k)].iter().for_each(|(r, a)| p.set(*r, *a));
+        p.begin_loop();
+        let next = p.fmul(v, big);
+        p.set(v, next);
+        let (next, end) = (p.add(n, k), p.ge(n, b));
+        p.set(n, next);
+        p.break_if(end);
+        let six = p.konst(6);
+        let end = p.ge(n, six);
+        p.break_if(end);
+        p.end_loop();
+        p.begin_if(a);
+        p.set(w, seven);
+        p.begin_else();
+        p.set(w, zero);
+        p.end_if();
+        let tiny = p.konst(1e-5f32.to_bits());
+        let part = p.fmul(i, tiny);
+        let mut out: Vec<R> = [(FToU, part), (FToI, u), (FToU, u), (FToI, i), (FToU, i), (FToI, m), (FToI, bit), (FToU, bit), (FToU, some), (FToU, low), (FToU, up), (FToU, down), (FToI, v), (FToU, v), (FToU, w)].map(|(o, a)| p.un(o, a)).into();
+        out.extend([(FMin, sum, c), (FMin, c, sum), (FMax, sum, c), (FMax, c, sum), (FMin, x, c), (FMax, c, y)].map(|(o, a, b)| p.bin(o, a, b)));
+        let q = [p.fdiv(one, near), p.fdiv(bit, bit)]; // da meno uno a due: ogni scheda le dà giuste
+        out.extend(q.map(|q| p.un(FToI, q)));
+        out
+    });
+    check("intervalli", true, &p, &[]);
+    let p = build(&|p, [a, b, c]| {
+        // Un confronto vale tutti uno anche da numero; ognuno serve una volta sola, in un posto suo.
+        let [l, m, n, o, q, r, s] = [(Lt, a, b), (ILt, b, c), (Ge, a, c), (IGe, b, a), (Eq, c, b), (FLt, a, c), (Ne, a, b)].map(|(o, a, b)| p.bin(o, a, b));
+        let both = p.and(l, m);
+        let mut out = vec![both, p.sel(n, n, c), p.sel(o, c, o)];
+        let both = p.or(r, s);
+        let not = p.un(Not, both);
+        let last = p.lt(b, a);
+        let not = p.and(not, last);
+        let bit = p.un(Msb, q);
+        out.extend([p.sel(not, a, b), p.sel(bit, a, b)]);
+        let less = p.ilt(a, c);
+        let both = p.or(less, last);
+        let not = p.un(Not, both);
+        out.push(p.sel(not, b, c));
+        let (r, s, t, v) = (p.reg(), p.reg(), p.reg(), p.konst(0));
+        [r, s, t].iter().for_each(|r| p.set(*r, v));
+        // Nasce in un ramo e serve dopo; nasce in fondo a un giro e serve quando il ciclo è finito.
+        p.begin_if(c);
+        let x = p.lt(a, c);
+        p.set(r, x);
+        p.end_if();
+        p.begin_if(r);
+        p.set(t, a);
+        p.end_if();
+        let (n, one, five) = (p.reg(), p.konst(1), p.konst(5));
+        p.set(n, v);
+        p.begin_loop();
+        let next = p.add(n, one);
+        p.set(n, next);
+        let end = p.ge(next, five);
+        p.break_if(end);
+        let x = p.lt(b, next);
+        p.set(s, x);
+        p.end_loop();
+        p.begin_if(s);
+        let x = p.add(t, b);
+        p.set(t, x);
+        p.end_if();
+        out.push(t);
+        out
+    });
+    check("confronti come numeri", false, &p, &[]);
+    let p = build(&|p, [a, b, c]| {
+        // Una funzione legge subito dopo un ramo o un ciclo ciò che è stato scritto appena prima.
+        let (v, w, n, one, four) = (p.reg(), p.reg(), p.reg(), p.konst(1), p.konst(4));
+        [(v, a), (w, b), (n, one)].iter().for_each(|(r, a)| p.set(*r, *a));
+        p.begin_if(c);
+        let x = p.add(a, b);
+        p.set(v, x);
+        p.end_if();
+        let x = p.un(FSqrt, v);
+        p.begin_if(a);
+        p.set(v, b);
+        p.begin_else();
+        p.set(v, c);
+        p.end_if();
+        let y = p.un(FSqrt, v);
+        let s = p.reg();
+        p.set(s, x);
+        p.begin_loop();
+        let z = p.un(FSqrt, w);
+        let z = p.fadd(s, z);
+        p.set(s, z);
+        let (next, end) = (p.add(n, one), p.ge(n, four));
+        p.set(n, next);
+        p.break_if(end);
+        let odd = p.lt(a, n);
+        let z = p.add(w, b);
+        p.set(w, z);
+        p.next_if(odd);
+        let z = p.add(w, a);
+        p.set(w, z);
+        p.end_loop();
+        let z = p.un(FSqrt, w);
+        vec![x, y, s, z]
+    });
+    check("funzioni dopo i salti", true, &p, &[]);
     let (one, six) = (|p: &mut P| p.konst(1), |p: &mut P| p.konst(6));
     let p = build(&|p, [b, a, c]| {
         // Chi è già uscito dal ciclo non rientra, e la condizione dell'ultimo giro serve fuori.
