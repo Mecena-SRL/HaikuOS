@@ -17,6 +17,8 @@ pub trait Effect: Send {
     fn delay(&self) -> usize {
         0
     }
+    /// Dal vivo: rinuncia a guardare avanti e al calcolo più fine, se così arriva prima. Va detto appena fatto.
+    fn hurry(&mut self) {}
     /// A che campione del brano comincia il prossimo blocco: serve a chi va a tempo.
     fn at(&mut self, _frame: u64) {}
     /// Chi è e coi suoi valori: serve a chi li cambia mentre suona. `None`: va cambiato tutto l'effetto.

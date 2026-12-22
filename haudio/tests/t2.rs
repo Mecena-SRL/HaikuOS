@@ -493,7 +493,7 @@ fn le_cuffie_suonano_pulite_anche_con_un_orologio_storto() {
         let f = Fake::new(|m| (m.ppm, m.alien, m.lose) = (ppm, alien, 4));
         let mut e = Engine::new();
         let card = e.add_card(Box::new(f.card()));
-        e.attach(0, To::Port(Seat { card, port: 2 }), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(997.0, 3001.0, 0))), false).unwrap();
+        e.attach(0, To::Port(Seat { card, port: 2 }), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(997.0, 3001.0, 0)))).unwrap();
         f.turns(&mut e, 3000);
         f.fine();
         let ear = f.ear(2);
@@ -520,7 +520,7 @@ fn i_sei_altoparlanti_si_dividono_il_suono() {
     let mut e = Engine::new();
     let card = e.add_card(Box::new(f.card()));
     // A sinistra un basso, a destra un acuto.
-    e.attach(0, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(120.0, 8000.0, 0))), false).unwrap();
+    e.attach(0, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(120.0, 8000.0, 0)))).unwrap();
     assert!(e.health(Seat { card, port: 0 }).is_some());
     f.turns(&mut e, 2500);
     f.fine();
@@ -539,7 +539,7 @@ fn il_microfono_non_perde_e_non_legge_troppo_presto() {
     let mut e = Engine::new();
     let card = e.add_card(Box::new(f.card()));
     let p = Pipe::new(1 << 20);
-    e.attach(0, To::Port(Seat { card, port: 1 }), Config::new(48_000, 3, Fmt::F32), Source::Pipe(p.clone()), false).unwrap();
+    e.attach(0, To::Port(Seat { card, port: 1 }), Config::new(48_000, 3, Fmt::F32), Source::Pipe(p.clone())).unwrap();
     f.turns(&mut e, 1600);
     f.fine();
     let mut b = vec![0; p.len()];
@@ -557,7 +557,7 @@ fn attaccando_le_cuffie_il_suono_ci_va() {
     let f = Fake::new(|_| {});
     let mut e = Engine::new();
     let card = e.add_card(Box::new(f.card()));
-    e.attach(0, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(440.0, 440.0, 0))), false).unwrap();
+    e.attach(0, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(440.0, 440.0, 0)))).unwrap();
     f.turns(&mut e, 300);
     for (on, port) in [(true, 2), (false, 0), (true, 2)] {
         {
@@ -589,7 +589,7 @@ fn chi_non_risponde_o_dice_sciocchezze_non_blocca() {
     let f = Fake::new(|_| {});
     let mut e = Engine::new();
     let card = e.add_card(Box::new(f.card()));
-    e.attach(0, To::Port(Seat { card, port: 2 }), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(440.0, 440.0, 0))), false).unwrap();
+    e.attach(0, To::Port(Seat { card, port: 2 }), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Tone(440.0, 440.0, 0)))).unwrap();
     let mut x = 9u64;
     let mut rnd = || {
         x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);

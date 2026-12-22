@@ -65,6 +65,7 @@ Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati 
 ## 6. Che cosa manca, detto chiaro
 
 - Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
+- Una traccia si può suonare o cantare dal vivo con la latenza più bassa che c'è ([audio.md](audio.md) §2 bis): `Motore::vivo(&brano, Some(traccia))` la accende, `None` la spegne; `segui` va chiamata a ogni passo, anche da fermi; `nota` suona un tasto della finestra (le tastiere MIDI arrivano da sole); `ritardo` dà la latenza misurata, `dal_vivo` il livello e gli effetti saltati. Funziona anche col brano fermo. Mancano i comandi nella finestra.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
 - I campioni aperti restano in memoria interi finché la finestra è aperta: per una macchina con poca memoria vanno letti dal disco mentre suonano.
 - Provato in QEMU, mai su un PC vero.
