@@ -5,12 +5,15 @@
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
 use super::iso;
 use crate::app::*;
-use crate::fs::{Fs, Id, Kind};
+use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
+use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
+use crate::theme::Theme;
+use crate::ui;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -62,6 +65,26 @@ pub struct Documents {
     /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
     su: u32,
     area: Rect,
+    /// Come si chiama finché non ha un file.
+    nome: &'static str,
+}
+
+/// I modelli (`.hdoc`: il primo carattere di ogni riga è lo stile), nell'ordine di `MODELLI`; «{}» è la data di oggi.
+fn modelli() -> [&'static str; 3] {
+    [
+        say(
+            "@Nome Cognome\n@Via e numero, CAP Città\n@\nHSpettabile Destinatario\nHVia e numero, CAP Città\n@\n@Città, {}\n@\nPOggetto: di che cosa si tratta\n@\n@Gentile Destinatario,\n@le scrivo per dirle in poche righe di che cosa si tratta e che cosa le chiedo.\n@Qui i particolari che servono per rispondere: date, numeri, nomi.\n@Resto a disposizione per qualunque chiarimento.\n@\n@Cordiali saluti,\n@\n@Nome Cognome",
+            "@Full Name\n@Street and number, City, Postcode\n@\nHRecipient\nHStreet and number, City, Postcode\n@\n@City, {}\n@\nPSubject: what this is about\n@\n@Dear Recipient,\n@I am writing to say in a few lines what this is about and what I am asking.\n@Here the details needed to reply: dates, numbers, names.\n@Please get in touch with any questions.\n@\n@Kind regards,\n@\n@Full Name",
+        ),
+        say(
+            "ATitolo della relazione\n`Nome Cognome, {}\n@\nB\u{E101}2B6FD8\u{E008}In breve\n@Tre righe per chi ha poco tempo: che cosa si è fatto, che cosa si è trovato, che cosa si propone.\n@\nB\u{E008}Che cosa si è fatto\n@Da dove si è partiti, in quanto tempo, con chi.\n@\nB\u{E008}Che cosa si è trovato\n@• Il primo risultato, con il suo numero.\n@• Il secondo risultato.\n@• Quel che ancora non si sa.\n@\nB\u{E008}Che cosa si propone\n@1. Il primo passo, chi lo fa, entro quando.\n@2. Il secondo passo.",
+            "AReport title\n`Full Name, {}\n@\nB\u{E101}2B6FD8\u{E008}In short\n@Three lines for busy readers: what was done, what was found, what is proposed.\n@\nB\u{E008}What was done\n@Where it started, how long it took, who took part.\n@\nB\u{E008}What was found\n@• The first result, with its number.\n@• The second result.\n@• What is still unknown.\n@\nB\u{E008}What is proposed\n@1. The first step, who does it, by when.\n@2. The second step.",
+        ),
+        say(
+            "AVerbale della riunione\n`{}, ora e luogo\n@\n@\u{E001}Presenti:\u{E000} i nomi di chi c'era\n@\u{E001}Assenti:\u{E000} i nomi di chi mancava\n@\nB\u{E101}208F5A\u{E008}Di che cosa si è parlato\n@1. Il primo punto, in una riga.\n@2. Il secondo punto.\n@3. Il terzo punto.\n@\nB\u{E008}Che cosa si è deciso\n@• La prima decisione.\n@• La seconda decisione.\n@\nB\u{E008}Chi fa che cosa\n@• Nome: che cosa, entro quando.\n@• Nome: che cosa, entro quando.\n@\n`La prossima riunione: giorno e ora.",
+            "AMeeting minutes\n`{}, time and place\n@\n@\u{E001}Present:\u{E000} who was there\n@\u{E001}Absent:\u{E000} who was missing\n@\nB\u{E101}208F5A\u{E008}What was discussed\n@1. The first item, in one line.\n@2. The second item.\n@3. The third item.\n@\nB\u{E008}What was decided\n@• The first decision.\n@• The second decision.\n@\nB\u{E008}Who does what\n@• Name: what, by when.\n@• Name: what, by when.\n@\n`Next meeting: day and time.",
+        ),
+    ]
 }
 
 impl Documents {
@@ -73,7 +96,7 @@ impl Documents {
         };
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default() };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), nome: "Senza titolo" };
         d.sync();
         d
     }
@@ -90,7 +113,7 @@ impl Documents {
 
     /// Nome del file senza estensione.
     fn base(&self, fs: &Fs) -> String {
-        let n = self.file.filter(|&f| fs.exists(f)).map_or("Senza titolo", |f| fs.node(f).name.as_str());
+        let n = self.file.filter(|&f| fs.exists(f)).map_or(crate::lang::tr(self.nome), |f| fs.node(f).name.as_str());
         String::from(n.rsplit_once('.').map_or(n, |(s, _)| s))
     }
 
@@ -165,10 +188,47 @@ impl App for Documents {
         AppKind::Documents
     }
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| self.nome.into())
     }
     fn size(&self) -> (i32, i32) {
         (920, 600)
+    }
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&["Vuoto", "Lettera", "Relazione", "Verbale"], (104, 136))
+    }
+    fn modello(&mut self, k: usize, ora: u32) {
+        let (d, m, y, ..) = date_of(ora);
+        let oggi = format!("{d} {} {y}", crate::fs::lower(crate::lang::tr(MONTHS_LONG[m as usize % 12])));
+        self.c = Carta::from_hdoc(&modelli()[k - 1].replace("{}", &oggi));
+        self.c.key(K_SYS | SYS_CERCA);
+        self.nome = self.modelli().0[k];
+        self.sync();
+    }
+    /// Ogni riga di testo è un tratto lungo quanto le sue parole, col colore delle sue lettere.
+    fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &Theme) {
+        let (s, q) = (&self.c.t.side, r.inset(12));
+        let mut y = q.y;
+        for ((l, &t), k) in self.c.t.lines.iter().zip(&s.tags).zip(&s.runs) {
+            let titolo = (t & rich::HEAD) as i32;
+            // Punti per lettera, spessore e passo.
+            let (a, h, passo) = match titolo { 1 => (9, 4, 9), 2 => (6, 3, 7), 3 => (5, 3, 6), _ => (4, 2, 5) };
+            let c = k.first().and_then(|&k| s.tinta(k)).map(|c| ui::leggibile(0xFF << 24 | c, th));
+            let c = c.unwrap_or(if titolo > 0 { th.text } else { mix(th.window, th.text, 110) });
+            let mut n = l.chars().count() as i32 * a / 3;
+            loop {
+                if y + h > q.b() {
+                    return;
+                }
+                let w = n.min(q.w);
+                let x = match t >> 2 & 3 { 1 => q.cx() - w / 2, 2 => q.r() - w, _ => q.x };
+                p.fill(Rect::new(x, y, w, h), c);
+                y += passo;
+                n -= q.w;
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
     }
     fn typing(&self) -> bool {
         true
@@ -192,7 +252,7 @@ impl App for Documents {
             self.sync();
         }
     }
-    fn riga(&self, _p: &mut Painter, _th: &crate::theme::Theme) -> Option<[i32; 5]> {
+    fn riga(&self, _p: &mut Painter, _th: &Theme) -> Option<[i32; 5]> {
         self.d.riga
     }
     fn draw_riga(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
@@ -218,6 +278,9 @@ impl App for Documents {
         self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
     }
     fn chiede(&mut self) -> Option<Chiede> {
+        if let Some((x, y)) = self.c.puntini.take() {
+            return Some(Chiede::Menu(self.c.altri.iter().map(|&id| self.d.voce(id, None)).collect(), self.at.0 + x, self.at.1 + y));
+        }
         let [x, y, w, h] = self.c.colora.take()?;
         Some(Chiede::Colore(Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora: self.c.colore(), usati: self.c.colori(), niente: Some("Colore del testo"), id: 0 }))
     }

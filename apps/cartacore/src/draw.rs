@@ -153,8 +153,8 @@ impl Carta {
     /// Pulsante piatto della barra, acceso col fondo tenue; `f` disegna il segno.
     fn tool(&mut self, o: &mut Vec<u8>, x: &mut i32, w: i32, on: bool, id: u16, f: impl Fn(&mut Vec<u8>, [i32; 4])) {
         let b = self.tb_h() - 8;
-        if *x + w > self.t.m.w - 4 {
-            return;
+        if *x + w > self.fine {
+            return self.altri.push(id);
         }
         let r = [*x, 4, w, b];
         if on {
@@ -166,7 +166,7 @@ impl Carta {
     }
 
     /// Barra degli strumenti come Writer: stile, grassetto, corsivo, sottolineato, allineamento,
-    /// elenchi. Se non c'è posto, quelli in fondo restano solo nel ☰.
+    /// elenchi. Quelli che non ci stanno passano sotto i tre puntini, coi loro nomi.
     fn paint_tools(&mut self, o: &mut Vec<u8>) {
         let (m, h) = (self.t.m, self.tb_h());
         rect(o, [0, 0, m.w, h], 0, WINDOW);
@@ -179,6 +179,9 @@ impl Carta {
         line(o, 6 + sw - fs, 4 + (b - fs * 5 / 4) / 2, fs as u8, TEXT2, 0, u16::MAX, "▾");
         self.btns.push(([6, 4, sw, b], 80));
         let mut x = 6 + sw + 10;
+        // Tutti: dieci strumenti e due stacchi; se no un posto è dei puntini.
+        self.fine = m.w - 4 - if m.cells || x + 10 * (b + 2) + 14 <= m.w - 4 { 0 } else { b + 2 };
+        self.altri.clear();
         let (k, cy) = (self.attr(), 4 + (b - fs * 5 / 4) / 2);
         for (i, s) in ["G", "C", "S"].iter().enumerate() {
             let st = [4u8, 8, 16][i];
@@ -225,6 +228,11 @@ impl Carta {
                     rect(o, [r[0] + 12, y - 1, r[2] - 18, 2], 0, TEXT2);
                 }
             });
+        }
+        if !self.altri.is_empty() {
+            let r = [x, 4, b, b];
+            (-1..2).for_each(|i| circle(o, r[0] + b / 2 + i * 5, r[1] + b / 2, 1, TEXT));
+            self.btns.push((r, ALTRI));
         }
         self.paint_popup(o, sw, tag);
     }
