@@ -20,9 +20,10 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 | `dove.rs` | `Dove`: lo stesso disegno in un elenco o subito nei pixel (icone, copertine, anteprime, terminale). |
 | `px.rs` | `Bitmap` e `Px`, pixel condivisi con una versione: un'immagine che nessuno cambia non si copia e non si rilegge. |
 | `geom.rs`, `raster.rs` | Rettangoli, colori, maschere, curve. |
+| `scheda.rs`, `programmi.rs` | Lo stesso elenco dipinto da una scheda video, e i programmi con cui lo fa. |
 
 Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`), dove copre (`copre`), che cosa decide i suoi pixel
-(`impronta`), e come si dipinge (`Tela::disegna`).
+(`impronta`), e come si dipinge (`Tela::disegna`). Per la scheda video: il suo comando (`Scheda::comando`) e i suoi pixel (`programmi::dipingi`).
 
 ## Le righe
 
@@ -33,6 +34,23 @@ Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`),
   in un riempimento.
 - **Le forme si calcolano una volta** (`Angoli`): un angolo tondo o un'ombra dipendono solo da raggio e spessore. Le righe fra un angolo e
   l'altro sono tutte uguali, e si danno in un colpo solo.
+
+## L'elenco su una scheda video
+
+`Lista::dipingi_su` al posto di `Lista::dipingi`: le stesse tessere e gli stessi pixel, ma li fa e li tiene la scheda (`Scheda`), con programmi
+scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un driver dietro `hgpu::hal`, e anche sul processore.
+
+- **A ogni fotogramma** alla scheda vanno solo i comandi che servono alle tessere cambiate, sedici parole una forma e quattro una lettera, e per
+  ogni tessera l'elenco di chi la tocca.
+- **Una volta sola** le maschere delle lettere, gli angoli (ognuno si ricorda dov'è sulla scheda: `Casella`) e le immagini, che si riconoscono dalla
+  versione di `Px`. Quando la memoria delle immagini è piena esce quella che non serve da più tempo.
+- **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco e l'ultima che lo
+  copre; poi ogni filo le passa in ordine sul suo pixel.
+- **Il vetro** si sfoca lì, da ciò che ha appena dipinto. `Scheda::consegna`, da chiamare prima del prossimo elenco, ne riporta le celle in RAM: un
+  vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
+- **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
+  ogni scheda: niente divisioni, radici o `fmad`.
+- **Se non va** (memoria finita, scheda persa) `dipingi_su` dà un errore e l'elenco resta: lo dipinge il processore, tutto da capo.
 
 ## Regole per chi disegna
 
@@ -92,10 +110,11 @@ in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta q
 
 ```sh
 cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
-SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs
+SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (due minuti)
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
 ## Prossimi passi
 
-- L'elenco dipinto dalla scheda video: un programma `hgpu` che per ogni tessera esegue le stesse voci, con gli stessi pixel.
+- La scrivania del kernel dipinta dalla scheda video. Il pittore c'è ed è provato sulla scheda di riferimento (`hgpu::soft`) e sul renderer vero
+  delle macchine virtuali (virglrenderer con llvmpipe): 1.200 e 700 storie a caso, tutti i pixel uguali al processore.

@@ -4,8 +4,8 @@ mod caso;
 mod exec;
 use caso::{caso, Taste};
 use exec::{levels, Exec};
-use haiku_gpu::jit::{Level, Native};
-use haiku_gpu::{cpu, AtomOp, Code, Error, Mem, Program};
+use haiku_gpu::jit::Level;
+use haiku_gpu::{cpu, AtomOp, Error, Mem, Program};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 #[test]

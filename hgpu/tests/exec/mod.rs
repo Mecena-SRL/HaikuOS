@@ -5,7 +5,7 @@ use haiku_gpu::{cpu, Code, Error};
 use std::sync::atomic::AtomicU32;
 
 /// Codice in memoria eseguibile.
-pub struct Exec(Native, *mut u8);
+pub struct Exec(pub Native, pub *mut u8);
 
 unsafe extern "C" {
     fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
