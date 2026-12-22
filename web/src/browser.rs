@@ -80,7 +80,7 @@ pub struct Entry {
     /// Colore chiesto dal sito per la cornice (`<meta name="theme-color">`).
     pub theme: Option<u32>,
     /// La pagina com'è arrivata, per riaprirla senza rete; `None` = un'immagine o un filmato, da richiedere.
-    source: Option<String>,
+    pub source: Option<String>,
     pub live: Option<Box<Interp>>,
     /// Scorrimento da rimettere, e l'ultimo stato del documento che si è guardato.
     scroll: f32,
@@ -1135,7 +1135,6 @@ impl Browser {
     }
 }
 
-/// Una risposta che non viene dalla rete.
 /// Cosa si accetta, se chi chiede non lo dice.
 fn accept(f: &mut Fetch) {
     if !f.headers.iter().any(|h| h.0.eq_ignore_ascii_case("accept")) {
@@ -1146,6 +1145,7 @@ fn accept(f: &mut Fetch) {
         }.into()));
     }
 }
+/// Una risposta che non viene dalla rete.
 fn ready(a: Answer, url: Url) -> Response {
     Response { status: a.status, reason: a.reason, version: (1, 1), headers: Headers(a.headers), body: a.body, secure: url.scheme() != "http", url, downgraded: false, redirects: 0 }
 }

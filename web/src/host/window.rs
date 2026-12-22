@@ -184,7 +184,7 @@ fn page(u: &str) -> &str {
 
 impl Host {
     /// Il testo del foglio di un `<style>` o `<link>`; `None` = non è ancora arrivato.
-    fn sheet_text(&self, n: NodeId) -> Option<String> {
+    pub fn sheet_text(&self, n: NodeId) -> Option<String> {
         match self.doc.sheets.get(&n) {
             Some(s) => Some(s.clone()),
             None if self.is_html(n, "link") => self.show.linked.get(&n)?.iter().find(|p| p.main)?.text.as_deref().map(|t| t.into()),

@@ -9,13 +9,8 @@ use web::raster::{Mask, Raster};
 #[derive(Clone, Copy)]
 pub struct Faces(pub &'static [Family]);
 
-impl Default for Faces {
-    /// Il solo carattere di `gui`.
-    fn default() -> Faces {
-        static ONE: [Family; 1] = [Family { names: &["serif"], files: &[(400, 400, false, haiku_gui::fonts::UI)] }];
-        Faces(&ONE)
-    }
-}
+/// Il solo carattere di `gui`.
+pub static UI: Faces = Faces(&[Family { names: &["serif"], files: &[(400, 400, false, haiku_gui::fonts::UI)] }]);
 
 // Anche l'interfaccia della scrivania scrive con questi: qui una volta sola.
 pub static MONO: &[u8] = include_bytes!("../../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
