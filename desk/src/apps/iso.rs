@@ -868,6 +868,8 @@ impl App for Iso {
 /// - `15` zona che scorre: x, y, w, h (u16), scorrimento u16; fino al prossimo `15` tutto si disegna
 ///   lì dentro, spostato in su. Con w = 0 finisce, e l'ultimo u16 è l'altezza intera: se non ci sta il
 ///   sistema mostra dove si è.
+/// - `16` niente da mostrare (`ui::vuoto`): x, y, w, h (u16), segno u8 (`SEGNI`, 255 niente), stato u8
+///   (bit 0 in fondo alla zona, sopra un pulsante dell'app), n u8, m u8, titolo, frase.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
 ///   file u16, raggio u8, modo u8 (bit 0 adatta, se no riempie ritagliando), 0. La disegna il
 ///   sistema: l'app non riceve pixel.
@@ -1123,6 +1125,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 }
                 let e = n + 1 + c[n] as usize;
                 t.campo(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), crate::lang::tr(text(&c[n + 1..e])), false, c[9] & 1 != 0, th);
+                c = &c[e..];
+            }
+            (16, 13..) if c.len() >= 13 + c[11] as usize + c[12] as usize => {
+                let (n, e) = (13 + c[11] as usize, 13 + c[11] as usize + c[12] as usize);
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                crate::ui::vuoto_in(p, icons.as_deref_mut(), rc, SEGNI.get(c[9] as usize).copied(), text(&c[13..n]), text(&c[n..e]), c[10] & 1 != 0, th);
                 c = &c[e..];
             }
             (4, 7..) => {

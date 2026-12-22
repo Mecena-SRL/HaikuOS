@@ -462,6 +462,15 @@ fn main() {
         d.open(AppKind::Preview, None);
         shot(&mut d, &dir, "fascia_anteprima");
     }
+    if want("vuoti") {
+        // Il vuoto nelle app a cuore: lo stesso `ui::vuoto`, detto a comandi (record 16).
+        for k in [AppKind::Notes, AppKind::Contacts, AppKind::Clock, AppKind::Base, AppKind::Officina, AppKind::Phone, AppKind::Messages, AppKind::Passwords, AppKind::Mail, AppKind::Calendar] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            shot(&mut d, &dir, &format!("vuoti_{}", k.name()));
+        }
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);
