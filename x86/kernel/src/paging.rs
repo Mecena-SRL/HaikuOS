@@ -13,8 +13,9 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 32 MB: copre l'immagine del kernel con bss (oggi ~16 MB).
-const NPT: usize = 16;
+/// Pagine da 4 KB per i primi 44 MB: coprono l'immagine del kernel con bss e stack. Più in su nella ISO c'è il loader, e
+/// `linker.ld` non lascia arrivare il kernel fin lì.
+const NPT: usize = 22;
 
 #[repr(C, align(4096))]
 struct Table([u64; 512]);
@@ -81,7 +82,7 @@ pub fn harden() -> Result<bool, &'static str> {
     let (text_end, ro_end, img_end) =
         unsafe { (&__text_end as *const u8 as u64, &__rodata_end as *const u8 as u64, &__stack_top as *const u8 as u64) };
     if img_end > NPT as u64 * MB2 {
-        return Err("immagine del kernel oltre 32 MB");
+        return Err("immagine del kernel troppo grande");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
     let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;

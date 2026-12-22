@@ -99,19 +99,19 @@ Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz, con 1 processore e c
 
 | | 1280×800, prima | adesso | con 4 | 2560×1600, prima | adesso | con 4 |
 |---|---|---|---|---|---|---|
-| Finestra trascinata | 1,2 | 0,7 | 0,7 | 2,8 | 1,7 | 1,5 |
-| Una lettera nell'Editor | 0,2 | 0,1 | 0,1 | 0,4 | 0,2 | 0,2 |
-| Aprire una finestra | 2,4 | 1,4 | 1,0 | 7,2 | 3,4 | 2,0 |
-| Indice che si apre | 2,8 | 1,4 | 1,0 | 8,5 | 4,9 | 2,5 |
+| Finestra trascinata | 1,2 | 0,5 | 0,5 | 2,8 | 1,1 | 1,0 |
+| Una lettera nell'Editor | 0,2 | 0,2 | 0,2 | 0,4 | 0,3 | 0,3 |
+| Aprire una finestra | 2,4 | 1,2 | 0,8 | 7,2 | 3,0 | 1,4 |
+| Indice che si apre | 2,8 | 1,0 | 1,0 | 8,5 | 4,0 | 2,5 |
 | Il fotogramma più lento dei Tavoli | 22 | 5 | 3 | 72 | 16 | 9 |
 
 Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP), in millisecondi:
 
 | | 1280×800, prima | adesso | 480×272, prima | adesso |
 |---|---|---|---|---|
-| Finestra trascinata | 36 | 19 | a schermo intero | |
+| Finestra trascinata | 36 | 18 | a schermo intero | |
 | Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
-| Una lettera in Cerca | 12 | 6 | 7 | 4 |
+| Una lettera in Cerca | 12 | 7 | 7 | 4 |
 
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
@@ -126,5 +126,7 @@ cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la s
 
 ## Prossimi passi
 
-- La scrivania del kernel dipinta dalla scheda video. Il pittore c'è ed è provato sulla scheda di riferimento (`hgpu::soft`) e sul renderer vero
-  delle macchine virtuali (virglrenderer con llvmpipe): 1.200 e 700 storie a caso, tutti i pixel uguali al processore.
+- **Un programma più leggero per le schede.** Oggi ogni pixel di sola scrivania costa 260 operazioni, 300 con una finestra, e quattro su cinque
+  sono uguali per tutti i pixel vicini: si possono fare una volta per blocco. È ciò che decide se una scheda piccola conviene.
+- **La gara su una scheda vera.** Il pittore è provato sulla scheda di riferimento (`hgpu::soft`), sul renderer vero delle macchine virtuali
+  (virglrenderer con llvmpipe) e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.
