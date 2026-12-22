@@ -428,7 +428,7 @@ impl Settings {
                     crate::setup::finish();
                 }
             }
-            170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
+            172 => cx.reqs.push(Req::Launch(AppKind::Disks)),
             180 => cx.reqs.push(Req::Silence(!cx.silence)),
             181 => {
                 if self.prune {
@@ -1258,7 +1258,7 @@ impl Settings {
                 line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
                 line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
                 line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
-                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 170, false);
+                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 172, false);
                 let (l, sub) = if self.prune {
                     ("Premi ancora per togliere", format!("{vecchie} versioni: resta l'ultima di ogni foglio"))
                 } else {
@@ -1336,16 +1336,16 @@ impl Settings {
             (_, Some(i)) => h[(i as i32 + d).clamp(0, h.len() as i32 - 1) as usize].0,
             _ => h[if d < 0 { 0 } else { h.len() - 1 }].0,
         };
-        self.apply(cx, id);
+        self.act(cx, id);
     }
 
     /// Invio o Spazio sulla riga col fuoco: interruttore e pulsante, o la scelta dopo (col giro).
     fn press(&mut self, cx: &mut Ctx, f: usize) {
         let h: Vec<(u16, bool)> = self.hits.iter().filter(|h| h.3 == f).map(|h| (h.1, h.2)).collect();
         if let Some(i) = h.iter().position(|h| h.1).filter(|_| h.len() > 1) {
-            self.apply(cx, h[(i + 1) % h.len()].0);
+            self.act(cx, h[(i + 1) % h.len()].0);
         } else if let Some(&(id, _)) = h.last() {
-            self.apply(cx, id);
+            self.act(cx, id);
         }
     }
     /// Tasti: nell'apertura Cerca, frecce tra le caselle o i risultati, Invio apre; nel pannello

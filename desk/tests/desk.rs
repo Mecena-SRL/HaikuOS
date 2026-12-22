@@ -5526,4 +5526,17 @@ fn luce_app_per_app() {
         d.luci.is_empty()
     });
     assert!(preso, "la × toglie la luce propria");
+    // E dalla tastiera: ← sulla riga dell'app la mette chiara.
+    d.luci = vec![(AppKind::Files, true)];
+    chiaro(&mut d, id);
+    for _ in 0..12 {
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Left, Mods::NONE);
+        d.tick(d.now + 20);
+        chiaro(&mut d, id);
+        if d.luci == [(AppKind::Files, false)] {
+            return;
+        }
+    }
+    panic!("con le frecce non si cambia: {:?}", d.luci);
 }
