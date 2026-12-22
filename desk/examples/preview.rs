@@ -179,7 +179,7 @@ fn type_in(d: &mut Desk, text: &str) {
 fn hdoc(rows: &[(&str, u8)]) -> String {
     let (mut lines, mut tags, mut runs) = (Vec::new(), Vec::new(), Vec::new());
     for &(s, t) in rows {
-        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u8);
+        let (mut l, mut r, mut k) = (String::new(), Vec::new(), 0u16);
         for c in s.chars() {
             match c {
                 '*' => k ^= 1,
@@ -195,7 +195,7 @@ fn hdoc(rows: &[(&str, u8)]) -> String {
         tags.push(t);
         runs.push(r);
     }
-    haiku_carta::rich::encode(&lines, &tags, &runs, &[])
+    haiku_carta::rich::encode(&lines, &haiku_carta::rich::Rich { tags, runs, ..Default::default() })
 }
 
 fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
@@ -3092,6 +3092,44 @@ fn main() {
         d.confronta(g, f);
         d.settle();
         shot(&mut d, &dir, "versioni_due_file");
+    }
+    if want("commenti") {
+        // I commenti di Carta: a riposo, uno aperto, uno che si scrive, la pagina del lato.
+        use haiku_desk::fs::Kind;
+        let mut d = new(12);
+        let (docs, ora) = (d.fs.docs, d.now_min());
+        let voce = |chi: &str, fa: u32, t: &str| format!("{chi}\u{E401}{}\u{E401}{t}", ora - fa);
+        let t = format!(
+            "ANapoli a passo ridotto\n`Appunti per il documentario\n@\n@Dai \u{E301}{}\u{E403}{}\u{E400}\u{E201}materiali girati in casa\u{E200} nasce tutto il racconto: compleanni, gite, la prima neve sul Vesuvio. Sono bobine da otto millimetri, senza suono, quasi sempre senza una data.\n@\nBChi parla\n@Tre voci: chi ha girato, chi è stato ripreso e chi ha ritrovato le bobine. \u{E302}{}\u{E400}\u{E202}Le interviste\u{E200} si fanno nelle case, davanti al proiettore acceso.\n@\nBI luoghi\n@Il porto, la funicolare, il cortile di via Foria.",
+            voce("Anna", 190, "Aggiungerei l'anno dei primi rulli."), voce("Marco", 2, "Sulla scatola c'è scritto 1961."), voce("Marco", 1500, "Quante? Io ne farei cinque, non di più.")
+        );
+        let f = d.fs.add(docs, "Napoli a passo ridotto.hdoc", Kind::Rich(t), 900, ora);
+        d.open(AppKind::Documents, Some(f));
+        d.settle();
+        shot(&mut d, &dir, "commenti");
+        let nota = Mods { ctrl: true, alt: true, ..Mods::NONE };
+        let calma = |d: &mut Desk| { let t = d.now; (1..12).for_each(|i| _ = d.tick(t + i * 40)) };
+        (0..3).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        (0..8).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+        d.key(Key::Char('m'), nota);
+        calma(&mut d);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "commenti_aperto");
+        d.key(Key::Esc, Mods::NONE);
+        calma(&mut d);
+        (0..4).for_each(|_| _ = d.key(Key::Right, Mods { ctrl: true, shift: true, ..Mods::NONE }));
+        shot(&mut d, &dir, "commenti_scelta");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Char('m'), nota);
+        calma(&mut d);
+        d.type_text("Manca chi le ha donate: la famiglia Russo, credo. Lo chiedo a mia zia.");
+        shot(&mut d, &dir, "commenti_scrivi");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::F(9), Mods::NONE);
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 994);
+        calma(&mut d);
+        shot(&mut d, &dir, "commenti_lato");
     }
     if want("inizio") {
         // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
