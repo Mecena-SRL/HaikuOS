@@ -470,4 +470,14 @@ fn finestra_installa() {
         t.wait(ms);
     }
     assert!(t.0.app_of(t.1).is_none());
+    // Con `SCRIVI=testo` lo batte nell'app appena aperta.
+    if let Ok(s) = std::env::var("SCRIVI") {
+        t.wait(1500);
+        t.text(&s);
+        t.0.pointer(700, 400);
+        t.wait(200);
+        t.0.pointer(710, 410);
+        t.wait(1500);
+        foto(&mut t);
+    }
 }

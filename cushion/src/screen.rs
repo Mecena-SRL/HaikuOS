@@ -132,6 +132,19 @@ impl Screen {
         let i = self.events.iter().position(|e| v.iter().any(|w| w.id == e.0 && w.tid == tid))?;
         self.events.remove(i).map(|(id, e)| e.pack(id))
     }
+    /// Gli eventi delle finestre di `pid`, tolti dalla coda; restano le misure che `later` non può ancora dare.
+    pub(crate) fn drain(&mut self, pid: i32, later: impl Fn(u32) -> bool) -> Vec<(u32, Event)> {
+        let mut v = Vec::new();
+        let w = &self.windows;
+        self.events.retain(|e| {
+            let mio = w.iter().any(|x| x.id == e.0 && x.pid == pid) && !(matches!(e.1, Event::Size { .. }) && later(e.0));
+            if mio {
+                v.push(*e);
+            }
+            !mio
+        });
+        v
+    }
     pub(crate) fn title(s: &str) -> String {
         s.chars().filter(|c| !c.is_control()).take(TITLE).collect()
     }

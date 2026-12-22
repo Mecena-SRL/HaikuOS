@@ -13,8 +13,11 @@ pub mod files;
 pub mod mem;
 pub mod net;
 pub mod screen;
+mod unix;
+mod wayland;
 mod sys;
 mod win;
+pub use wayland::pointers;
 pub use win::known_dll;
 
 use alloc::boxed::Box;
@@ -136,6 +139,8 @@ pub(crate) struct Pipe {
     /// Capi aperti: si contano i riferimenti.
     readers: alloc::rc::Weak<()>,
     writers: alloc::rc::Weak<()>,
+    /// Descrittori in viaggio, se è metà di un socket.
+    fds: VecDeque<Rc<RefCell<Open>>>,
 }
 
 #[derive(Clone)]
@@ -164,6 +169,8 @@ pub(crate) enum Obj {
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
+    /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
+    Unix(Rc<RefCell<unix::Name>>),
 }
 
 pub(crate) struct Watch {
@@ -319,6 +326,9 @@ pub struct Session {
     pub asks_net: bool,
     /// Le finestre aperte dai programmi.
     pub screen: screen::Screen,
+    way: wayland::Way,
+    /// Socket Unix con un nome: il numero del file, o il nome astratto.
+    names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -326,7 +336,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -368,10 +378,14 @@ impl Session {
         self.sweep(w);
         self.hang_up(w);
         self.clock(m, w);
+        self.wayland_turn(w);
         while self.code.is_none() && idle < self.tasks.len() {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
+            if self.wayland(w) {
+                idle = 0;
+            }
             if let Some(p) = self.procs.get_mut(&pid) {
                 p.ran += (w.mono)() - a;
             }
@@ -392,8 +406,9 @@ impl Session {
     fn sweep(&mut self, w: &mut World) {
         let mut v = core::mem::take(&mut self.orphans);
         v.retain(|&id| {
-            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| matches!(f.open.borrow().obj, Obj::File(i) if i == id));
-            let held = self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
+            let is = |o: &Rc<RefCell<Open>>| matches!(o.borrow().obj, Obj::File(i) if i == id);
+            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(is)));
+            let held = self.way.holds(id) || self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
             if !held {
                 w.files.forget(id);
             }
@@ -654,7 +669,7 @@ impl Session {
     /// L'ingresso non è la tastiera ma `b`, già tutto scritto (`cat file | programma`).
     pub fn feed(&mut self, b: Vec<u8>) {
         let (r, w) = (Rc::new(()), Rc::new(()));
-        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w) };
+        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w), fds: VecDeque::new() };
         let open = Open { obj: Obj::Pipe(Some(End(Rc::new(RefCell::new(pipe)), r)), None), pos: 0, flags: 0, list: Vec::new(), tries: 0 };
         if let Some(p) = self.procs.get_mut(&self.root) {
             p.fds[0] = Some(Fd { open: Rc::new(RefCell::new(open)), cloexec: false });

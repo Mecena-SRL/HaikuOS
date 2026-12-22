@@ -65,6 +65,13 @@ const OUT_MAX: usize = 16 << 20;
 const Y2026: u64 = 1_767_225_600;
 /// Dove un'app installata tiene i suoi file: solo lei li vede, e restano fra una volta e l'altra.
 pub const CASA: &str = "/home/user";
+/// Dove un'app Linux con le finestre trova la presa dello schermo.
+pub const CORSA: &str = "/run/user/1000";
+/// Le app Linux con le finestre scrivono coi caratteri del sistema; gli altri che hanno servono per i segni che mancano.
+const CARATTERI: &str = "<fontconfig><dir>/usr/share/fonts</dir>\
+<alias binding=\"same\"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>\
+<alias binding=\"same\"><family>serif</family><prefer><family>Source Serif 4</family></prefer></alias>\
+<alias binding=\"same\"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias></fontconfig>";
 /// Quanto può tenerci.
 const CASA_MAX: u64 = 64 << 20;
 
@@ -465,10 +472,22 @@ impl Run {
         let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
-        if pacchetti::origine(n) == Origin::Windows {
+        let linux = pacchetti::origine(n) == Origin::Linux;
+        if !linux || pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
+            let dir = if linux { "/usr/share/fonts/haiku" } else { "/Windows/Fonts" };
             for (nome, b) in crate::text::per_windows() {
-                let _ = root.tree.put_part(&format!("/Windows/Fonts/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
+                let _ = root.tree.put_part(&format!("{dir}/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
             }
+        }
+        if linux {
+            // Con `C.UTF-8` le traduzioni non si cercano nemmeno: le lingue ci sono, coi numeri scritti come in quella.
+            for l in ["it_IT", "en_US"] {
+                let _ = root.tree.put(&format!("/usr/lib/locale/{l}.utf8"), What::Link, "C.utf8".into(), false);
+            }
+            for (p, b) in haiku_cushion::pointers() {
+                let _ = root.tree.put(&format!("/usr/share/icons/haiku/cursors/{p}"), What::File, b, false);
+            }
+            let _ = (root.tree.dirs(CORSA), root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false));
         }
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
         r.casa = Some(casa).filter(|_| !prova);

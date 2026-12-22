@@ -346,7 +346,7 @@ impl Session {
         Self::node(w, Self::walk(w, from, path, follow, 0)?)
     }
 
-    fn id(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool) -> Result<u64, i64> {
+    pub(crate) fn id(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool) -> Result<u64, i64> {
         match self.find(w, t, dir, path, follow, false)? {
             Obj::File(i) | Obj::Dir(i) => Ok(i),
             _ => Err(EACCES),
@@ -362,6 +362,7 @@ impl Session {
                     // Le cartelle della persona sono solo sue: chi ci tiene chiavi o canali privati (ssh, tmux) lo controlla.
                     What::Dir => if w.files.writable(*i) { 0o40700 } else { 0o40755 },
                     What::Link => 0o120777,
+                    What::File if self.is_name(*i) => 0o140755,
                     What::File => 0o100644 | if s.exec { 0o111 } else { 0 },
                 };
                 Meta { mode: if w.files.writable(*i) { mode } else { mode & !0o222 }, size: if s.what == What::Dir { PAGE } else { s.size }, ino: i + 1, dev: 0, time: s.mtime }
@@ -375,6 +376,7 @@ impl Session {
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
             Obj::Proc(_) => dev(0o40555, 0),
+            Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
@@ -522,7 +524,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -771,7 +773,7 @@ impl Session {
     }
 
     /// Eventi pronti: 1 si legge, 4 si scrive, 8 errore, 16 l'altro capo ha chiuso.
-    fn ready(&self, w: &World, o: &Open) -> u64 {
+    pub(crate) fn ready(&self, w: &World, o: &Open) -> u64 {
         match &o.obj {
             Obj::Tty(_) => 4 | self.typed() as u64,
             Obj::Pipe(i, o) => {
@@ -781,6 +783,7 @@ impl Session {
             Obj::Event(c, _) => 4 | (c.get() > 0) as u64,
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
+            Obj::Unix(n) => n.borrow().ready(),
             Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(w, &o) & (x.events | 0x18) != 0))) as u64,
             _ => 5,
         }
@@ -1275,6 +1278,8 @@ impl Session {
             5 => Ok(self.m(t)?.write(a, &2u16.to_le_bytes()).map(|_| 0)?),
             6 | 7 | 8 | 9 => Ok(0),
             1031 | 1032 => Ok(65536),
+            // Sigilli di un `memfd`: chi li mette si fida, qui non servono.
+            1033 | 1034 => Ok(0),
             _ => Err(Halt::E(EINVAL)),
         }
     }
@@ -1819,6 +1824,10 @@ impl Session {
                 }
                 Ok(0)
             }
+            319 => {
+                let o = self.memfd(w)?;
+                self.put_fd(t, o, a[1] & 1 != 0, 0)
+            }
             285 => {
                 let Obj::File(i) = self.open_of(t, a[0])?.borrow().obj else { return Err(Halt::E(ESPIPE)) };
                 if a[1] != 0 {
@@ -1858,9 +1867,9 @@ impl Session {
 }
 
 /// Una pipe nuova: capo che legge e capo che scrive.
-fn tube() -> (End, End) {
+pub(crate) fn tube() -> (End, End) {
     let (r, x) = (Rc::new(()), Rc::new(()));
-    let p = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&x) }));
+    let p = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&x), fds: VecDeque::new() }));
     (End(p.clone(), r), End(p, x))
 }
 

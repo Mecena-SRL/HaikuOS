@@ -126,7 +126,7 @@ impl Catalogo {
 }
 
 /// Il nome di una dipendenza, senza versione né architettura: `libc6 (>= 2.38)`, `python3:any`.
-fn nome(d: &str) -> &str {
+pub fn nome(d: &str) -> &str {
     d.trim().split([' ', '(', ':']).next().unwrap_or("")
 }
 

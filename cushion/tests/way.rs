@@ -1,0 +1,79 @@
+//! Le finestre dei programmi Linux (`src/wayland.rs`).
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod host;
+use haiku_cushion::{screen::Event, Session};
+use host::{run, Real};
+
+const ENV: [&str; 3] = ["/usr/bin/env", "XDG_RUNTIME_DIR=/run/user/1000", "WAYLAND_DISPLAY=wayland-0"];
+
+/// Salva in `$FOTO` tutte le finestre, una sotto l'altra.
+fn foto(s: &Session, n: usize) {
+    let Ok(d) = std::env::var("FOTO") else { return };
+    for (i, w) in s.screen.windows.iter().enumerate() {
+        let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+        std::fs::write(format!("{d}/{n:02}-{i}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
+        println!("{n:02}-{i}: «{}» {}x{} a {},{} di {} {}{}", w.title, w.w, w.h, w.x, w.y, w.owner, if w.popup { "menu " } else { "" }, w.cursor);
+    }
+}
+
+/// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
+/// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
+/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `p` aspetta, `x` chiude. Uno ogni volta che è tutto fermo.
+#[test]
+#[ignore]
+fn prova() {
+    let passi = std::env::var("PASSI").unwrap_or_default();
+    let mut passi = passi.split(';').filter(|p| !p.is_empty());
+    let calma: u32 = std::env::var("CALMA").map_or(200, |c| c.parse().unwrap());
+    let (mut n, mut calmo, mut visto, mut fuoco, mut giri) = (0, 0, 0, 0, 0);
+    // I nostri puntatori: `XCURSOR_PATH=$TEMA XCURSOR_THEME=haiku`.
+    if let Ok(d) = std::env::var("TEMA") {
+        std::fs::create_dir_all(format!("{d}/haiku/cursors")).unwrap();
+        haiku_cushion::pointers().for_each(|(n, b)| std::fs::write(format!("{d}/haiku/cursors/{n}"), b).unwrap());
+    }
+    let mut args = ENV.to_vec();
+    let cmd = std::env::var("PROVA").unwrap();
+    args.extend(["/bin/sh", "-c", &cmd]);
+    let r = run(&mut Real::new(), "/tmp", &args, "", None, |s| {
+        let ora = s.screen.windows.iter().fold(0u32, |a, w| a.wrapping_mul(31).wrapping_add(w.shown ^ w.id << 20));
+        calmo = if ora == visto { calmo + 1 } else { 0 };
+        visto = ora;
+        let Some(prima) = s.screen.windows.iter().rev().find(|w| !w.popup).map(|w| w.id) else { return };
+        if fuoco != prima {
+            s.screen.send(fuoco, Event::Focus(false));
+            s.screen.send(prima, Event::Focus(true));
+            fuoco = prima;
+            calmo = 0;
+        }
+        giri += 1;
+        if calmo < calma && giri < 10 * calma {
+            return;
+        }
+        (calmo, giri) = (0, 0);
+        foto(s, n);
+        n += 1;
+        let mut v: Vec<&str> = passi.next().unwrap_or("x").split(' ').collect();
+        let i = v[0].strip_prefix('@').map(|i| i.parse::<usize>().unwrap());
+        if i.is_some() {
+            v.remove(0);
+        }
+        let id = s.screen.windows.get(i.unwrap_or(usize::MAX)).or(s.screen.windows.last()).unwrap().id;
+        let k = |i: usize| v.get(i).map_or(0, |v| v.parse::<i32>().unwrap());
+        let (x, y) = if v[0] == "t" { (0, 0) } else { (k(1), k(2)) };
+        let mut b = |which, down| s.screen.send(id, Event::Button { x, y, which, down });
+        match v[0] {
+            "m" => s.screen.send(id, Event::Move { x, y }),
+            "d" => b(0, true),
+            "u" => b(0, false),
+            "c" => [true, false].into_iter().for_each(|d| b(0, d)),
+            "r" => [true, false].into_iter().for_each(|d| b(1, d)),
+            "w" => s.screen.send(id, Event::Wheel { x, y, by: k(3), side: false }),
+            "s" => s.screen.send(id, Event::Size { w: x, h: y }),
+            "k" => [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: x as u8, char: 0, down, mods: y as u8 })),
+            "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
+            "p" => {}
+            _ => s.screen.send(id, Event::Close),
+        }
+    });
+    println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
+}

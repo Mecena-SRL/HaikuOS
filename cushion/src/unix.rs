@@ -1,0 +1,170 @@
+//! Socket Unix con un nome (un file, o un nome astratto) e descrittori che passano da un processo all'altro
+//! (`SCM_RIGHTS`). Collegati, sono come una `socketpair`: due pipe. Un nome vale dentro la sessione.
+//! Chi si collega a `wayland::PATH` parla con noi. Non ci sono: datagrammi, `SCM_CREDENTIALS`.
+use super::sys::{le, pack, tube};
+use super::*;
+
+const EADDRINUSE: i64 = 98;
+const ECONNREFUSED: i64 = 111;
+const EISCONN: i64 = 106;
+/// Descrittori che aspettano in un socket.
+const FLYING: usize = 256;
+
+/// Un socket non ancora collegato: il nome che ha preso, e chi l'ha chiamato se ascolta.
+#[derive(Default)]
+pub(crate) struct Name {
+    calls: Option<VecDeque<(End, End)>>,
+}
+
+impl Name {
+    pub(crate) fn ready(&self) -> u64 {
+        self.calls.as_ref().map_or(4 | 16, |c| !c.is_empty() as u64)
+    }
+}
+
+impl Session {
+    fn name(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Name>>, i64> {
+        match &self.open_of(t, fd)?.borrow().obj {
+            Obj::Unix(n) => Ok(n.clone()),
+            Obj::Pipe(Some(_), Some(_)) => Err(EISCONN),
+            _ => Err(EINVAL),
+        }
+    }
+
+    /// Il nome in `sockaddr_un`, senza lo zero in fondo; quelli astratti cominciano con uno zero.
+    fn sun(&mut self, t: usize, a: u64, n: u64) -> Result<String, i64> {
+        let b = self.m(t)?.get(a, n.min(110))?;
+        if b.len() < 3 || le(&b, 0, 2) != 1 {
+            return Err(EINVAL);
+        }
+        let b = &b[2..];
+        let end = if b[0] == 0 { b.len() } else { b.iter().position(|&c| c == 0).unwrap_or(b.len()) };
+        String::from_utf8(b[..end].to_vec()).map_err(|_| EINVAL)
+    }
+
+    /// Il file `id` è un socket.
+    pub(crate) fn is_name(&self, id: u64) -> bool {
+        self.names.iter().any(|n| n.0 == format!("{id}"))
+    }
+
+    pub(crate) fn unix(&mut self, w: &mut World, t: usize, nr: u64, a: [u64; 6]) -> Out {
+        match nr {
+            41 => match a[1] & 0xf {
+                1 | 5 => self.add(t, Obj::Unix(Default::default()), a[1] & 0x80800 | 2),
+                _ => Err(Halt::E(EAFNOSUPPORT)),
+            },
+            49 => {
+                let (n, s) = (self.name(t, a[0])?, self.sun(t, a[1], a[2])?);
+                self.names.retain(|n| n.1.strong_count() > 0);
+                let key = if s.starts_with('\0') {
+                    if self.names.iter().any(|n| n.0 == s) {
+                        return Err(Halt::E(EADDRINUSE));
+                    }
+                    s
+                } else {
+                    let from = self.p(t)?.cwd;
+                    let (d, f) = Self::place(w, from, &s)?;
+                    if w.files.child(d, &f).is_some() {
+                        return Err(Halt::E(EADDRINUSE));
+                    }
+                    format!("{}", w.files.create(d, &f, What::File)?)
+                };
+                self.names.push((key, Rc::downgrade(&n)));
+                Ok(0)
+            }
+            50 => {
+                self.name(t, a[0])?.borrow_mut().calls.get_or_insert_with(VecDeque::new);
+                Ok(0)
+            }
+            42 => {
+                self.name(t, a[0])?;
+                let s = self.sun(t, a[1], a[2])?;
+                let ((r, x), (s2, y)) = (tube(), tube());
+                if s == wayland::PATH && self.screen.size.0 > 0 {
+                    let pid = self.tasks[t].pid;
+                    self.way.enter(pid, s2, x);
+                } else {
+                    let key = if s.starts_with('\0') { s } else { format!("{}", self.id(w, t, -100i64 as u64, &s, true)?) };
+                    let n = self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade()).ok_or(ECONNREFUSED)?;
+                    n.borrow_mut().calls.as_mut().ok_or(ECONNREFUSED)?.push_back((s2, x));
+                }
+                self.open_of(t, a[0])?.borrow_mut().obj = Obj::Pipe(Some(r), Some(y));
+                Ok(0)
+            }
+            _ => {
+                let n = self.name(t, a[0])?;
+                let c = n.borrow_mut().calls.as_mut().ok_or(EINVAL)?.pop_front();
+                let Some((r, x)) = c else { return Err(self.open_of(t, a[0])?.borrow_mut().dry()) };
+                let fd = self.add(t, Obj::Pipe(Some(r), Some(x)), if nr == 288 { a[3] & 0x80800 } else { 0 } | 2)?;
+                self.addr_out(t, &[1, 0], a[1], a[2])?;
+                Ok(fd)
+            }
+        }
+    }
+
+    /// I descrittori allegati a un messaggio in partenza (`msg_control` ad `a`, lungo `n`).
+    pub(crate) fn attached(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<Rc<RefCell<Open>>>, i64> {
+        let b = if a == 0 { Vec::new() } else { self.m(t)?.get(a, n.min(4096))? };
+        let (mut v, mut i) = (Vec::new(), 0);
+        while i + 16 <= b.len() {
+            let n = le(&b, i, 8) as usize;
+            if n < 16 || n > b.len() - i {
+                return Err(EINVAL);
+            }
+            if le(&b, i + 8, 8) == 1 << 32 | 1 {
+                for fd in b[i + 16..i + n].chunks_exact(4) {
+                    let o = self.open_of(t, le(fd, 0, 4))?;
+                    // Un socket dentro a un socket può tenersi vivo da solo: non si manda.
+                    if matches!(o.borrow().obj, Obj::Pipe(Some(_), Some(_)) | Obj::Unix(_)) {
+                        return Err(EINVAL);
+                    }
+                    v.push(o);
+                }
+            }
+            i += n.next_multiple_of(8);
+        }
+        Ok(v)
+    }
+
+    pub(crate) fn attach(&mut self, t: usize, fd: u64, v: Vec<Rc<RefCell<Open>>>) -> Result<(), i64> {
+        if let Obj::Pipe(_, Some(End(p, _))) = &self.open_of(t, fd)?.borrow().obj {
+            let mut p = p.borrow_mut();
+            if p.fds.len() + v.len() > FLYING {
+                return Err(109); // ETOOMANYREFS
+            }
+            p.fds.extend(v);
+        }
+        Ok(())
+    }
+
+    /// Quelli arrivati, scritti in `msg_control`: quanto ne è pieno.
+    pub(crate) fn detach(&mut self, t: usize, fd: u64, a: u64, n: u64, cloexec: bool) -> Result<u64, Halt> {
+        let room = if a == 0 { 0 } else { n.saturating_sub(16) as usize / 4 };
+        let v: Vec<_> = match &self.open_of(t, fd)?.borrow().obj {
+            Obj::Pipe(Some(End(p, _)), _) => {
+                let mut p = p.borrow_mut();
+                let k = p.fds.len().min(room);
+                p.fds.drain(..k).collect()
+            }
+            _ => Vec::new(),
+        };
+        if v.is_empty() {
+            return Ok(0);
+        }
+        let mut b = pack(&[(16 + 4 * v.len() as u64, 8), (1, 4), (1, 4)]);
+        for o in v {
+            b.extend((self.put_fd(t, o, cloexec, 0)? as u32).to_le_bytes());
+        }
+        self.m(t)?.write(a, &b)?;
+        Ok(b.len() as u64)
+    }
+
+    /// Un file senza nome, in memoria (`memfd_create`).
+    pub(crate) fn memfd(&mut self, w: &mut World) -> Result<Rc<RefCell<Open>>, i64> {
+        let tmp = w.files.child(w.files.root(), "tmp").ok_or(ENOENT)?;
+        let id = w.files.create(tmp, &format!(".memfd-{:x}", (w.random)()), What::File)?;
+        w.files.remove(id)?;
+        self.orphans.push(id);
+        Ok(Rc::new(RefCell::new(Open { obj: Obj::File(id), pos: 0, flags: 2, list: Vec::new(), tries: 0 })))
+    }
+}
