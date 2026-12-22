@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
@@ -428,15 +428,29 @@ impl App for Messages {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
         }
     }
 }
