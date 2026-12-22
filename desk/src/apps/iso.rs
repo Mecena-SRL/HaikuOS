@@ -738,9 +738,9 @@ impl App for Iso {
         }
     }
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
-    /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
+    /// Ctrl+S (chiudi, esci, sigilla), Ctrl+Maiusc+S (versioni) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='5')) || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's' | 'S')) || m.alt && matches!(k, Key::Char('1'..='5')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
         (!self.d.status.is_empty() && !self.d.guarda).then_some(self.d.status.as_str())
@@ -1059,6 +1059,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
     let tinta = core::cell::Cell::new(th.text);
     let col = |i: u8| match i {
         38 => tinta.get(),
+        39 => mix(th.window, th.yellow, 70),
         0 => th.window,
         1 => th.text,
         2 => th.text2,

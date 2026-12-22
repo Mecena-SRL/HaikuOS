@@ -502,6 +502,10 @@ w! {
     fn SetBkColor(h: usize, c: u32) -> u32 { st(|s| s.dcs.get_mut(h).map_or(!0, |d| swap(core::mem::replace(&mut d.a.bg, swap(c))))) }
     fn GetTextColor(h: usize) -> u32 { st(|s| s.dcs.get(h).map_or(!0, |d| swap(d.a.fg))) }
     fn GetBkColor(h: usize) -> u32 { st(|s| s.dcs.get(h).map_or(!0, |d| swap(d.a.bg))) }
+    // Il pennello e la penna «del contesto» sono uno per tutti: chi li usa ci mette il colore ogni volta.
+    fn SetDCBrushColor(_h: usize, c: u32) -> u32 { st(|s| { let i = stock(s, 18); if let Some(Gdi::Brush(Ink::Solid(o))) = s.gdi.get_mut(i) { swap(core::mem::replace(o, swap(c))) } else { !0 } }) }
+    fn GetDCBrushColor(_h: usize) -> u32 { st(|s| { let i = stock(s, 18); if let Ink::Solid(c) = s.ink(i) { swap(c) } else { !0 } }) }
+    fn SetDCPenColor(_h: usize, c: u32) -> u32 { st(|s| { let i = stock(s, 19); if let Some(Gdi::Pen(.., o)) = s.gdi.get_mut(i) { swap(core::mem::replace(o, swap(c))) } else { !0 } }) }
     fn SetBkMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.opaque, m == 2) as i32 + 1)) }
     fn GetBkMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.opaque as i32 + 1)) }
     fn SetTextAlign(h: usize, m: u32) -> u32 { st(|s| s.dcs.get_mut(h).map_or(!0, |d| core::mem::replace(&mut d.a.align, m))) }

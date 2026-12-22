@@ -1,7 +1,7 @@
 //! Limitatore: nessun picco oltre il tetto, nemmeno fra un campione e l'altro (BS.1770, quattro volte la
 //! frequenza). Guarda avanti e abbassa prima, con una curva morbida, così non gracchia.
 use super::super::math::*;
-use super::{follow, num, pick, Core, Family, Info, Late, Time};
+use super::{dot, follow, num, pick, Core, Family, Info, Late, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::f32::consts::PI;
 
@@ -36,12 +36,16 @@ const TAPS: usize = 24;
 /// Il picco vero di due canali: anche fra un campione e l'altro.
 pub(super) struct Peak {
     sinc: [[f32; TAPS]; 3],
-    past: [[f32; TAPS]; 2],
+    /// Ogni campione due volte, così gli ultimi `TAPS` sono sempre in fila.
+    past: [[f32; 2 * TAPS]; 2],
     /// L'ultimo punto fra i due campioni di prima.
     last: [f32; 2],
     at: usize,
     /// Se no guarda solo i campioni.
     exact: bool,
+    /// Sotto questa ampiezza bastano i campioni; `near`: per quanto ancora un campione più forte è nel filtro.
+    care: f32,
+    near: [usize; 2],
 }
 
 impl Peak {
@@ -58,7 +62,7 @@ impl Peak {
             h.iter_mut().for_each(|h| *h /= sum);
             h
         });
-        Peak { sinc, past: [[0.0; TAPS]; 2], last: [0.0; 2], at: 0, exact: true }
+        Peak { sinc, past: [[0.0; 2 * TAPS]; 2], last: [0.0; 2], at: 0, exact: true, care: 0.0, near: [0; 2] }
     }
 
     /// Il punto più alto attorno a mezzo filtro fa.
@@ -66,14 +70,19 @@ impl Peak {
         self.at = (self.at + TAPS - 1) % TAPS;
         core::array::from_fn(|c| {
             let p = &mut self.past[c];
-            p[self.at] = x[c];
-            let get = |i: usize| p[(self.at + i) % TAPS];
-            let (now, next) = (get(TAPS / 2), get(TAPS / 2 - 1));
+            (p[self.at], p[self.at + TAPS]) = (x[c], x[c]);
+            self.near[c] = if x[c].abs() > self.care { TAPS } else { self.near[c].saturating_sub(1) };
+            let line = &p[self.at..self.at + TAPS];
+            let (now, next) = (line[TAPS / 2], line[TAPS / 2 - 1]);
             if !self.exact {
                 return now.abs().max(next.abs());
             }
-            let line: [f32; TAPS] = core::array::from_fn(get);
-            let [c3, c2, c1] = self.sinc.map(|h| h.iter().zip(&line).map(|(h, x)| h * x).sum::<f32>());
+            // Lontano dal tetto non serve sapere quanto salga l'onda fra un campione e l'altro.
+            if self.near[c] == 0 {
+                self.last[c] = 0.0;
+                return now.abs().max(next.abs());
+            }
+            let [c3, c2, c1] = self.sinc.each_ref().map(|h| dot(h, line));
             let y = [core::mem::replace(&mut self.last[c], c3), now, c1, c2, c3, next].map(f32::abs);
             // La punta della parabola che passa per tre punti vicini.
             y.windows(3).fold(y[5], |top, w| {
@@ -172,6 +181,7 @@ impl Core for Limit {
         self.grain = [0.0, 1.0 / 8_388_608.0, 1.0 / 32_768.0][v[9] as usize];
         // Il tetto lascia posto alla sfumatura finale e a quel poco che il filtro non vede.
         self.roof = db(v[1] - if self.peak.exact { 0.05 } else { 0.0 }) - self.grain * 1.5;
+        self.peak.care = self.roof * 0.5;
         self.link = v[7] / 100.0;
         let ahead = if v[3] > 0.5 { v[4] } else { [3.0, 6.0, 1.0][kind] };
         self.rel = follow(self.rate, if v[5] > 0.5 { v[6] } else { [60.0, 150.0, 25.0][kind] });
@@ -200,7 +210,8 @@ impl Core for Limit {
                     let n = need[c] + (top - need[c]) * self.link;
                     self.side[c].tick(self.t, self.w, n, self.rel, self.slow);
                 }
-                y[c] = x[c] * db(-self.side[c].now);
+                let cut = self.side[c].now;
+                y[c] = if cut < 1e-5 { x[c] } else { x[c] * db(-cut) };
                 if self.grain > 0.0 {
                     let noise = (self.rng.f() + self.rng.f()) * 0.5;
                     y[c] = round(y[c] / self.grain + noise) * self.grain;
@@ -223,7 +234,7 @@ impl Core for Limit {
     }
 
     fn reset(&mut self) {
-        self.peak = Peak { exact: self.peak.exact, ..Peak::new() };
+        self.peak = Peak { exact: self.peak.exact, care: self.peak.care, ..Peak::new() };
         self.side = [Side::new(self.w), Side::new(self.w)];
         self.hold.reset();
     }

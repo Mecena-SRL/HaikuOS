@@ -3,7 +3,7 @@
 // archi e curve semplici, così il disegnatore della scrivania (desk/src/icons.rs) li rifà uguali.
 // class="p" = pieno; class="pf" = pieno col tratto; class="v" = tratto 2 (i versi del logo).
 // Regole e prove: docs/manuale-design.md §7.
-const GRUPPI = ['Muoversi', 'Verbi', 'Vedere', 'Media', 'Parlare', 'Tempo e luce', 'Stato', 'Sistema', 'Luoghi e file', 'Dispositivi'];
+const GRUPPI = ['Muoversi', 'Verbi', 'Vedere', 'Media', 'Parlare', 'Tempo e luce', 'Stato', 'Sistema', 'Luoghi e file', 'Dispositivi', 'Musica'];
 const RUOTA = 'M6.78 3.46L7.03 1.88 8.97 1.88 9.22 3.46A4.7 4.7 0 0 1 10.35 3.93L11.64 2.98 13.02 4.36 12.07 5.65A4.7 4.7 0 0 1 12.54 6.78L14.12 7.03 14.12 8.97 12.54 9.22A4.7 4.7 0 0 1 12.07 10.35L13.02 11.64 11.64 13.02 10.35 12.07A4.7 4.7 0 0 1 9.22 12.54L8.97 14.12 7.03 14.12 6.78 12.54A4.7 4.7 0 0 1 5.65 12.07L4.36 13.02 2.98 11.64 3.93 10.35A4.7 4.7 0 0 1 3.46 9.22L1.88 8.97 1.88 7.03 3.46 6.78A4.7 4.7 0 0 1 3.93 5.65L2.98 4.36 4.36 2.98 5.65 3.93A4.7 4.7 0 0 1 6.78 3.46z';
 const CORNETTA = 'M4.6 2.5 6.6 5.6 5.4 6.9a6.3 6.3 0 0 0 3.7 3.7l1.3-1.2 3.1 2v1.3a1.3 1.3 0 0 1-1.4 1.3A11.7 11.7 0 0 1 1.9 3.9 1.3 1.3 0 0 1 3.2 2.5z';
 const FOGLIO = 'M9 1.5H4.5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V5z';
@@ -209,6 +209,17 @@ const SEGNI = [
   ['tablet', 'Tablet', 9, '<rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M7 12.5h2"/>'],
   ['tastierino', 'Telefono a tasti', 9, '<rect x="4" y="1.5" width="8" height="13" rx="1.5"/><rect x="5.5" y="3" width="5" height="4" rx=".5"/><circle class="p" cx="6" cy="9.3" r=".6"/><circle class="p" cx="8" cy="9.3" r=".6"/><circle class="p" cx="10" cy="9.3" r=".6"/><circle class="p" cx="6" cy="11.8" r=".6"/><circle class="p" cx="8" cy="11.8" r=".6"/><circle class="p" cx="10" cy="11.8" r=".6"/>'],
   ['cuffie', 'Cuffie', 9, '<path d="M2.5 10.5V8a5.5 5.5 0 0 1 11 0v2.5"/><path d="M2.5 10h2v4h-1a1 1 0 0 1-1-1zm11 0h-2v4h1a1 1 0 0 0 1-1z"/>'],
+  // Musica (Diapason)
+  ['tamburo', 'Batteria che si suona', 10, '<ellipse cx="8" cy="7" rx="5.5" ry="2"/><path d="M2.5 7v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V7M3.5 2l3 3.2M12.5 2l-3 3.2"/>'],
+  ['chitarra', 'Chitarra', 10, '<path d="M13.5 2.5 8.9 7.1M9.3 6.7C8 5.6 6.4 5.9 5.8 7c-.6 1-1.4.9-2.2 1.7-1.3 1.2-1.1 3-.1 4 1 1 2.8 1.2 4-.1.8-.8.7-1.6 1.7-2.2 1.1-.6 1.4-2.3.1-3.7z"/><circle cx="6.3" cy="9.7" r=".9"/>'],
+  ['basso', 'Basso', 10, '<path d="M10.5 2.5v11M5.5 2.5v11M5.5 5h5M5.5 8h5M5.5 11h5"/>'],
+  ['arco', 'Archi', 10, '<path d="m2.5 13.5 11-11M4 14c3.5-.5 9.5-6 10-10"/>'],
+  ['tasti', 'Pianoforte e tastiere', 10, '<rect x="1.5" y="3.5" width="13" height="9" rx="1"/><path d="M5.8 7.5v5M10.2 7.5v5"/><path class="v" d="M5.8 4.5v2.5M10.2 4.5v2.5"/>'],
+  ['fiato', 'Fiati', 10, '<path d="M2.5 6.5v3M2.5 8h7M9.5 6v4l4.5 2.5v-9zM5 8v2.5a1 1 0 0 0 1 1h1.5a1 1 0 0 0 1-1V8"/>'],
+  ['passi', 'Percussioni e passi', 10, '<rect class="p" x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect class="p" x="9" y="9" width="4.5" height="4.5" rx="1"/>'],
+  ['metronomo', 'Metronomo', 10, '<path d="M6 2.5h4l2.5 11h-9zM8 10.5l3.5-6"/>'],
+  ['scegli', 'Freccia per scegliere', 10, '<path d="M4.5 2.5v10.3l2.6-2.4 1.8 3.9 1.7-.8-1.8-3.8h3.6z"/>'],
+  ['onda', 'Suono registrato', 10, '<path d="M2.5 7v2M5 5v6M7.5 2.5v11M10 5.5v5M12.5 7v2"/>'],
 ];
 
 // Tessere delle app: tessera piena nel pigmento della famiglia, segno bianco (quasi nero di sera) e sotto il tratto

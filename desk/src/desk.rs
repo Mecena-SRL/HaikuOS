@@ -429,6 +429,8 @@ pub struct Desk {
     pub icons: Icons,
     pub fs: Fs,
     pub office_store: Option<crate::app::OfficeStore>,
+    /// Dove restano le versioni dei documenti dopo lo spegnimento (`sigilli.rs`).
+    pub seals_store: Option<crate::sigilli::Scrive>,
     pub thumbs: Thumbs,
     pub media: Media,
     suono: crate::suono::Suono,
@@ -787,6 +789,7 @@ impl Desk {
             icons: Icons::new(),
             fs: Fs::new(),
             office_store: None,
+            seals_store: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             suono: Default::default(),
@@ -1236,6 +1239,7 @@ impl Desk {
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
+            AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
@@ -2810,6 +2814,12 @@ impl Desk {
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Proprieta(f) => self.proprieta(f, false),
+                Req::Eco(s) => {
+                    if let Some(id) = self.top_index().map(|i| self.wins[i].id) {
+                        self.eco(id, s);
+                    }
+                }
+                Req::Confronta(a, b) => self.confronta(a, b),
                 Req::Cerca(su) => {
                     if let Some(i) = self.top_index().filter(|&i| !su || self.wins[i].app.cerca().is_some()) {
                         self.cerca_su(i, su);
@@ -2887,6 +2897,9 @@ impl Desk {
             busy = true;
         }
         busy |= self.porta_tick();
+        if !self.locked() {
+            self.sigilli_tick(false);
+        }
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
@@ -4087,6 +4100,7 @@ impl Desk {
         v.push(MenuItem::new("Cerca un comando…", "", 43).sym(Sym::Search));
         if self.wins[i].doc.is_some() {
             v.push(MenuItem::new("Sigilla una versione", "Ctrl S", 44).sym(Sym::Check));
+            v.extend(self.wins[i].doc.map(|f| self.voce_versioni(f)));
         }
         for (title, items) in menus {
             v.push(MenuItem::sep());
@@ -4768,6 +4782,12 @@ impl Desk {
             }
             let id = self.wins[i].id;
             if y < self.wins[i].frame.y + self.top_h(i) {
+                if let Some(fogli::Head::Sua(k)) = self.head_at(i, x, y) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.scheda(&mut cx, k, true);
+                    self.process_reqs();
+                    return None;
+                }
                 if let Some(fogli::Head::Tab(t)) = self.head_at(i, x, y) {
                     return Some((self.menu_scheda(t), x, y, Some(t), false));
                 }
@@ -5322,6 +5342,10 @@ impl Desk {
             }
             // Ctrl+S: il lavoro è già salvato; il sistema sigilla una versione del documento.
             if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
+                return;
+            }
+            // Ctrl+Maiusc+S: le sue versioni sul filo del tempo.
+            if cmd && m.shift && !m.alt && matches!(k, Key::Char('s' | 'S')) && self.versioni(id, None) {
                 return;
             }
             // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
@@ -5991,9 +6015,9 @@ impl Desk {
                     self.seal_win(t);
                 }
             }
-            fogli::UNSEAL..=52 => {
+            fogli::VERSIONI => {
                 if let Some(t) = tgt {
-                    self.unseal_win(t, (id - fogli::UNSEAL) as usize);
+                    self.versioni(t, None);
                 }
             }
             29 => {
@@ -8726,6 +8750,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
+        AppKind::Diapason => "Scrivere, registrare e mixare musica",
         AppKind::Installer => "Installa e apre le app scaricate",
         AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Proprieta => "Tipo, app, posizione e dettagli di un file",
@@ -9235,7 +9260,7 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    fn now_min(&self) -> u32 {
+    pub fn now_min(&self) -> u32 {
         crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min)
     }
 

@@ -16,6 +16,7 @@ use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::acl;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
@@ -410,13 +411,14 @@ pub fn boot() {
             let live: Vec<&str> = used.iter().filter(|u| p.device_guid(u.1 .0) == Some(u.1 .1)).map(|u| u.2.as_str()).collect();
             let where_ = if live.len() > 1 { format!("{} ({} dispositivi)", live.join(", "), live.len()) } else { live.join(", ") };
             kprintln!(&format!(
-                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} ms)",
+                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} ms, {})",
                 where_,
                 total >> 20,
                 if fresh { "creato" } else { "montato" },
                 boots,
                 p.txg(),
-                ms
+                ms,
+                if kintsugi::simd::avx2() { "AVX2" } else { "SSE2" }
             ));
             #[cfg(feature = "prova-kfs-par")]
             par_bench(&mut p, fs);
@@ -521,7 +523,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: None, locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)) }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -632,6 +634,7 @@ fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
 fn why(e: Error) -> String {
     match e {
         Error::NoSpace => "lo spazio non basta".into(),
+        Error::Quota => "il volume ha raggiunto il suo limite".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
         e => format!("{:?}", e),
     }
@@ -688,6 +691,19 @@ pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     })?;
     s.work = Some(Work::Protect { check });
     kprintln!(&format!("[ok] Kintsugi: volume {}: cambio protezione in sottofondo ({})", name, protection(copies, parity).name()));
+    Ok(())
+}
+
+/// Limite e spazio garantito di un volume, in byte (0: nessuno).
+pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let system = name == haiku_disks::pool::SYSTEM;
+    if system && quota > 0 {
+        return Err("il volume di sistema non può avere un limite".into());
+    }
+    let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
+    p.set_limits(ds, quota, reserve).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
     Ok(())
 }
 
@@ -1116,17 +1132,18 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     p.sync().is_ok()
 }
 
-/// Tavoli dell'utente della sessione (`~/Library/Tables`): nomi e fogli aperti, nella casa cifrata.
-pub fn tables_read() -> Option<Vec<u8>> {
+/// Un file di `~/Library` dell'utente della sessione, nella casa cifrata: `Tables` (i tavoli: nomi e fogli aperti),
+/// `Seals` (le versioni dei documenti).
+pub fn library_read(nome: &str) -> Option<Vec<u8>> {
     let s = st();
     let h = s.home.clone()?;
-    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/Tables", h)).ok()
+    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/{}", h, nome)).ok()
 }
 
-pub fn tables_write(data: &[u8]) -> bool {
+pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
-    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/Tables", h), data).and_then(|_| p.sync()).is_ok()
+    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
 }
 
 /// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.
@@ -1292,6 +1309,74 @@ impl haiku_server::vfs::Store for PoolStore {
         }
         let Some(p) = st().pool.as_mut() else { return false };
         p.rename(a, &from, &to).and_then(|_| p.sync()).is_ok()
+    }
+    fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
+        use haiku_server::vfs::Op;
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        let groups: Vec<u32> = who.and_then(|u| acc.user(u)).map_or(Vec::new(), |u| acc.groups().iter().map(|g| g.gid).filter(|g| u.in_group(*g)).collect());
+        let s = kintsugi::acl::Subject { uid: who, groups: &groups };
+        let r = match p.rights(ds, &path, &s) {
+            Ok(r) => r,
+            // Ciò che non c'è lo dice chi lo apre; ogni altro errore vuol dire no.
+            Err(e) => return e == Error::NotFound,
+        };
+        match op {
+            Op::Read => r.deny & acl::READ == 0,
+            Op::Write => r.deny & acl::WRITE == 0,
+            Op::AddFile => r.deny & acl::WRITE == 0,
+            Op::AddDir => r.deny & acl::APPEND == 0,
+            Op::Delete => {
+                let dir = path.trim_end_matches('/').rsplit_once('/').map_or("/", |x| x.0);
+                let up = p.rights(ds, dir, &s).unwrap_or(acl::Rights { allow: 0, deny: acl::ALL });
+                r.deny & acl::DELETE == 0 && (r.allow & acl::DELETE != 0 || up.deny & acl::DELETE_CHILD == 0)
+            }
+        }
+    }
+}
+
+/// Le cartelle dentro `path` (di una condivisione) e chi può usarle: `None` = come la condivisione.
+pub fn folder_rules(path: &str) -> Vec<(String, haiku_desk::apps::server::Riservata)> {
+    use haiku_server::Access;
+    let Some((ds, path)) = PoolStore::route(path) else { return Vec::new() };
+    let Some(p) = st().pool.as_mut() else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in p.readdir(ds, &path).unwrap_or_default().into_iter().filter(|e| e.ftype == kintsugi::FileType::Dir) {
+        let Ok(l) = p.acl(ds, &format!("{}/{}", path.trim_end_matches('/'), e.name)) else { continue };
+        let own: Vec<_> = l.iter().filter(|a| !a.inherited).collect();
+        let who = own.iter().filter(|a| a.allow).filter_map(|a| match a.who {
+            acl::Who::User(u) => Some((u, if a.mask & acl::WRITE != 0 { Access::ReadWrite } else { Access::Read })),
+            _ => None,
+        });
+        out.push((e.name, (!own.is_empty()).then(|| who.collect())));
+    }
+    out
+}
+
+/// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
+pub fn set_folder_rules(path: &str, who: haiku_desk::apps::server::Riservata) -> bool {
+    use haiku_server::Access;
+    let Some((ds, inner)) = PoolStore::route(path) else { return false };
+    let Some(p) = st().pool.as_mut() else { return false };
+    let mut l = Vec::new();
+    if let Some(who) = &who {
+        for (u, a) in who.iter().filter(|x| x.1 != Access::None) {
+            l.push(acl::Ace::new(true, acl::Who::User(*u), if *a == Access::ReadWrite { acl::ALL_READ | acl::ALL_WRITE } else { acl::ALL_READ }));
+        }
+        l.push(acl::Ace::new(false, acl::Who::Everyone, acl::ALL));
+    }
+    match p.set_acl(ds, &inner, &l).and_then(|_| p.sync()) {
+        Ok(()) => {
+            crate::console::puts(&match who {
+                Some(_) => format!("[ok] Kintsugi: {} riservata a {} utenti\n", path, l.len() - 1),
+                None => format!("[ok] Kintsugi: {} non è più riservata\n", path),
+            });
+            true
+        }
+        Err(e) => {
+            crate::console::puts(&format!("[errore] Kintsugi: regole di {}: {}\n", path, why(e)));
+            false
+        }
     }
 }
 

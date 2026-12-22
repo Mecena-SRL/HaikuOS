@@ -163,6 +163,53 @@ fn under(s: &State, t: Hwnd, x: i32, y: i32, skip: &[Hwnd]) -> Hwnd {
     hit.map_or(t, |&k| under(s, k, x + o.0, y + o.1, skip))
 }
 
+/// Di chi è il punto (x, y) della superficie di `t` e che parte della finestra è, chiesto al programma: chi risponde
+/// `HTTRANSPARENT` (-1) lo dà a quello che c'è sotto.
+unsafe fn part(t: Hwnd, x: i32, y: i32) -> (Hwnd, isize) {
+    let mut skip = Vec::new();
+    loop {
+        let (h, at) = st(|s| (under(s, t, x, y, &skip), s.wnds.get(t).map_or((0, 0), |w| (w.r.l + x, w.r.t + y))));
+        let p = send(h, 0x84, 0, xy(at.0, at.1));
+        if p != -1 || h == t {
+            return (h, p);
+        }
+        skip.push(h);
+    }
+}
+
+/// Chi si disegna il titolo da sé risponde a `WM_NCHITTEST` coi suoi tasti in alto a destra: la scrivania viene a sapere
+/// da dove a dove ha qualcosa da premere, dove cominciano i tasti, quanto è alta la riga, e come si chiamano le sue schede
+/// (`screen::Head`); così la barra resta una, la nostra. Si guarda quando la riga cambia; vero se ha chiesto qualcosa al
+/// programma.
+unsafe fn heads() -> bool {
+    let me = GetCurrentThreadId();
+    let v: Vec<(Hwnd, i32)> = st(|s| {
+        let new = |w: &&mut wnd::Wnd| w.tid == me && w.open && (w.look || !w.asked && !w.dirty.empty() && w.dirty.t < 16) && w.style & 0xC0_0000 == 0xC0_0000;
+        s.tops.clone().into_iter().filter_map(|t| s.wnds.get_mut(t).filter(new).map(|w| ((w.asked, w.look) = (true, false), (t, w.r.w())).1)).collect()
+    });
+    for &(t, w) in &v {
+        let own = |x, y| matches!(part(t, x, y).1, 8 | 9 | 20 | 21);
+        let high = if w > 100 && own(w - 16, 12) { (13..64).find(|&y| !own(w - 16, y)).unwrap_or(0) } else { 0 };
+        let mut row = Vec::new();
+        if high > 0 {
+            let keys = (1..w - 16).rev().find(|&x| !own(x, 12)).map_or(0, |x| x + 1);
+            let live: Vec<(i32, Hwnd)> = (0..keys).step_by(4).map(|x| (x, part(t, x, high / 2))).filter(|p| p.1 .1 == 1).map(|p| (p.0, p.1 .0)).collect();
+            let (from, to) = (live.first().map_or(0, |p| p.0), live.last().map_or(0, |p| (p.0 + 4).min(keys)));
+            // Tutto quello che si preme è un elenco di schede nostro: la scrivania le disegna coi loro nomi.
+            let tabs = live.first().filter(|f| live.iter().all(|p| p.1 == f.1)).and_then(|f| Some((tabs::names(f.1)?, st(|s| paint::origin(s, f.1).0))));
+            row.extend(alloc::format!("{from} {to} {keys} {high} {}", tabs.as_ref().map_or(0, |t| t.0 .1)).encode_utf16());
+            for (name, x) in tabs.iter().flat_map(|t| t.0 .0.iter().map(|n| (&n.0, n.1 + t.1))) {
+                row.extend(alloc::format!("\n{x} ").encode_utf16());
+                row.extend(name.iter().map(|&c| if c < 32 { 32 } else { c }));
+            }
+        }
+        if st(|s| s.wnds.get_mut(t).is_some_and(|w| w.row != row && { w.row.clone_from(&row); true })) {
+            HaikuWindow(t as u32, 15, row.as_ptr() as usize, row.len());
+        }
+    }
+    !v.is_empty()
+}
+
 /// Un evento del sistema diventa un messaggio, se ne esce uno.
 unsafe fn event(e: [i32; 6]) -> Option<Msg> {
     let [kind, id, a, b, c, d] = e;
@@ -194,16 +241,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             if !cap && ctl::style(t) & WS_DISABLED != 0 {
                 return None;
             }
-            // Che parte della finestra è; `HTTRANSPARENT` (-1) la dà a quello che c'è sotto.
-            let (mut h, mut part, mut skip) = (h, 1, Vec::new());
-            while !cap {
-                part = send(h, 0x84, 0, xy(at.0, at.1));
-                if part != -1 || h == t {
-                    break;
-                }
-                skip.push(h);
-                h = st(|s| under(s, t, a, b, &skip));
-            }
+            let (h, part) = if cap { (h, 1) } else { part(t, a, b) };
             let down = kind == 2 && d != 0;
             let m = match (kind, c) { (1, _) => 0x200, (_, 0) => 0x202 - down as u32, (_, 1) => 0x205 - down as u32, _ => 0x208 - down as u32 };
             if down && !cap {
@@ -376,6 +414,9 @@ unsafe fn next(h: Hwnd, lo: u32, hi: u32, take: bool) -> Result<Msg, u32> {
         });
         if let Some(m) = due {
             return Ok(m);
+        }
+        if heads() {
+            continue;
         }
         // Il cursore di testo lampeggia da solo.
         let wait = st(|s| {

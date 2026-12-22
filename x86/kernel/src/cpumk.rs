@@ -16,7 +16,7 @@ use haiku_cpu::pkg::CpuMk;
 use haiku_cpu::run::{End, Hw, Organizer};
 use haiku_cpu::topo::{self, Cpu, Topology};
 use haiku_mk::chan::Chan;
-use haiku_mk::userland::MAX_APPS;
+use haiku_mk::userland::{MAX_APPS, MAX_THREADS};
 
 use crate::console::{put_dec, puts};
 
@@ -200,8 +200,10 @@ struct Sched {
     zero: Option<usize>,
 }
 
-/// Ingresso di ogni app affidata all'organizzatore.
-static ENTRY: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
+/// Ingresso di ogni thread delle app affidate all'organizzatore.
+static ENTRY: [[AtomicU64; MAX_THREADS]; MAX_APPS] = [const { [const { AtomicU64::new(0) }; MAX_THREADS] }; MAX_APPS];
+/// Thread chiesti dalle app e non ancora presi in carico (bit = numero del thread).
+static ASKED: [AtomicU32; MAX_APPS] = [const { AtomicU32::new(0) }; MAX_APPS];
 /// App chiuse (bit) di cui l'organizzatore deve ancora dimenticare i thread fermi.
 static CLOSED: AtomicU32 = AtomicU32::new(0);
 /// App (bit) che hanno di nuovo qualcosa da fare.
@@ -213,7 +215,7 @@ static BEAT: AtomicU64 = AtomicU64::new(0);
 
 fn thread_job(arg: usize) -> usize {
     let (app, t) = (arg >> 8, arg & 0xFF);
-    crate::user::run_turn(app as u8, t, ENTRY[app].load(Ordering::Relaxed)) as usize
+    crate::user::run_turn(app as u8, t, ENTRY[app][t.min(MAX_THREADS - 1)].load(Ordering::Relaxed)) as usize
 }
 
 struct Cpus<'a>(&'a mut Option<usize>);
@@ -268,6 +270,14 @@ impl Sched {
         for app in (0..MAX_APPS as u8).filter(|a| mask & 1 << a != 0) {
             self.org.wake(app, now_ms());
         }
+        for app in 0..MAX_APPS {
+            let asked = ASKED[app].load(Ordering::Acquire);
+            for t in (1..MAX_THREADS).filter(|t| asked & 1 << t != 0) {
+                if self.org.add(app as u8, t, now_ms()) {
+                    ASKED[app].fetch_and(!(1 << t), Ordering::AcqRel);
+                }
+            }
+        }
         let any = self.org.step(&mut self.fed, &mut self.links, &mut self.apps, &mut Cpus(&mut self.zero), now_ms(), &mut crate::user::cpu_threads);
         for app in 0..MAX_APPS as u8 {
             if let (Some(_), Some((p, c))) = (self.org.cpu(app, 0), self.apps.place_of(&self.fed, app, 0)) {
@@ -285,7 +295,8 @@ pub fn launch(app: u8, n: usize, entry: u64) -> bool {
         s.forget_closed();
         let _ = s.org.collect(app); // esiti vecchi mai letti
         s.org.launch(app, n, now_ms()) && {
-            ENTRY[app as usize].store(entry, Ordering::Relaxed);
+            ENTRY[app as usize].iter().for_each(|e| e.store(entry, Ordering::Relaxed));
+            ASKED[app as usize].store(0, Ordering::Relaxed);
             PLACE[app as usize].store(0, Ordering::Relaxed);
             true
         }
@@ -313,9 +324,15 @@ pub fn wake(app: u8) {
     WAKE.fetch_or(1 << app, Ordering::AcqRel);
 }
 
-/// Tutti i thread dell'app sono finiti: vero una volta sola.
+/// L'app `app` chiede il thread `t`, da `entry`: parte al prossimo battito. Da una trappola, niente lock.
+pub fn spawn(app: u8, t: usize, entry: u64) {
+    ENTRY[app as usize][t].store(entry, Ordering::Relaxed);
+    ASKED[app as usize].fetch_or(1 << t, Ordering::AcqRel);
+}
+
+/// Tutti i thread dell'app sono finiti, e non ne ha chiesti altri: vero una volta sola.
 pub fn ended(app: u8) -> bool {
-    with(|s| s.org.collect(app)).flatten().is_some()
+    with(|s| if ASKED[app as usize].load(Ordering::Acquire) == 0 { s.org.collect(app) } else { None }).flatten().is_some()
 }
 
 /// L'app ha ancora thread (il suo posto non si può riusare).
@@ -338,6 +355,7 @@ pub fn drain(app: u8) -> bool {
             s.org.live(app)
         });
         if left.unwrap_or(0) == 0 {
+            ASKED[app as usize].store(0, Ordering::Relaxed);
             ended(app);
             return true;
         }

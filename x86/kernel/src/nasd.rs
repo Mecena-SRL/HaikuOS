@@ -114,7 +114,6 @@ pub fn load() {
     let anna = acc.add_user("anna", "uno", &[7; 16], true).unwrap();
     let mut shares = Shares::default();
     let _ = shares.add(&acc, anna, "Prova", "/volumi/Prova", false);
-    let _ = Access::Read;
     let mut reg = Registry::default();
     let _ = reg.set_enabled(&acc, anna, "webdav", true);
     let _ = reg.set_enabled(&acc, anna, "sftp", true);
@@ -125,7 +124,17 @@ pub fn load() {
     let _ = kfs::write("/sistema/haikunet.key", &[5u8; 32]);
     // Bruno ha password ma non può usare WebDAV e SFTP: prova di «chi può usare».
     let _ = acc.add_user("bruno", "due", &[8; 16], false);
-    let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna)]);
+    // Carla può scrivere nella condivisione, ma una cartella è solo di anna e una lei la legge e basta.
+    let carla = acc.add_user("carla", "tre", &[9; 16], false).unwrap();
+    let _ = shares.set_access(&acc, anna, "Prova", haiku_server::services::Who::User(carla), Access::ReadWrite);
+    let mut st = kfs::PoolStore;
+    for (d, who) in [("Solo-anna", alloc::vec![(anna, Access::ReadWrite)]), ("Lettura", alloc::vec![(anna, Access::ReadWrite), (carla, Access::Read)])] {
+        let d = alloc::format!("/volumi/Prova/{d}");
+        haiku_server::vfs::Store::mkdir(&mut st, &d);
+        haiku_server::vfs::Store::write(&mut st, &alloc::format!("{d}/f.txt"), b"dentro");
+        kfs::set_folder_rules(&d, Some(who));
+    }
+    let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna), haiku_server::services::Who::User(carla)]);
     let _ = reg.set_only(&acc, anna, "sftp", alloc::vec![haiku_server::services::Who::User(anna)]);
     // Un NAS già abbinato (chiave segreta [1; 32]); chi ha [3; 32] no.
     crate::hnet::trust_test("Prova", haiku_hnet::public_of(&[1u8; 32]));

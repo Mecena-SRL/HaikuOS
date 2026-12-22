@@ -229,6 +229,14 @@ pub fn heap_free() -> usize {
     unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
 }
 
+/// Come `heap_free`, contando mentre nessun altro processore alloca.
+pub fn heap_room() -> usize {
+    heap_lock();
+    let n = heap_free();
+    heap_unlock();
+    n
+}
+
 /// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le
 /// tabelle del kernel hanno solo registri). Lista delle libere dentro le pagine stesse, sotto il lock del heap.
 struct Frames {

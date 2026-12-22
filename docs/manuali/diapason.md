@@ -148,10 +148,11 @@ Seleziona una regione e premi **E**.
 
 ### Il gestore dei plugin
 
-Diapason ha 23 plugin propri:
+Diapason ha 27 plugin propri:
 
 - **Effetti**: EQ di canale, Compressore, Limitatore, Noise gate, Riverbero, Eco stereo,
-  Bitcrusher, Amp Designer, AutoFilter, Pitch shifter, Stereo e guadagno.
+  Transitori, Intonazione, Sibilanti, Pulizia, Bitcrusher, Amp Designer, AutoFilter,
+  Pitch shifter, Stereo e guadagno.
 - **Pedali**: Chorus, Flanger, Phaser, Tremolo, Auto-wah, Overdrive, Fuzz.
 - **MIDI** (cambiano le note prima dello strumento): **Arpeggiatore** (su, giù, su e giù,
   casuale, accordo; 1/4…1/16, ottave), **Quantizza scala**, **Accordi da una nota**,

@@ -5,6 +5,26 @@ use std::time::Instant;
 
 fn main() {
     let cores = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(1);
+    // Le primitive da sole, senza e con le vie veloci (`simd`).
+    let mut buf = vec![7u8; 1 << 16];
+    for fast in [false, true] {
+        simd::set_fast(fast);
+        let mut speed = |f: &mut dyn FnMut(&mut [u8])| {
+            let t = Instant::now();
+            for _ in 0..4000 {
+                f(&mut buf);
+            }
+            4000.0 / 16.0 / 1024.0 / t.elapsed().as_secs_f64()
+        };
+        let b = speed(&mut |b| { std::hint::black_box(blake3::hash(b)); });
+        let n = speed(&mut |b| { b.chunks(4096).for_each(|c| { std::hint::black_box(blake3::hash(c)); }) });
+        let x = speed(&mut |b| chacha::xchacha20_xor(&[1; 32], &[2; 24], b));
+        let r = speed(&mut |b| {
+            let c: Vec<&[u8]> = b.chunks(1 << 14).collect();
+            std::hint::black_box(rs::encode(&c, 2));
+        });
+        println!("{:10} BLAKE3 {b:.2} GB/s (a 4 KB {n:.2})  XChaCha20 {x:.2} GB/s  parità doppia (4+2) {r:.2} GB/s", if simd::avx2() { "AVX2" } else { "base" });
+    }
     for threads in [1, cores] {
         println!("--- {threads} thread ---");
         for (label, props, pass) in [

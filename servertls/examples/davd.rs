@@ -2,7 +2,7 @@
 //! su un socket vero, per provarlo con curl:  cargo run --example davd -- 8443
 //! Stampa il certificato in /tmp/nas-cert.pem. Utente "anna", password "uno"; cartella /Foto.
 use haiku_server::http::{self, Parser};
-use haiku_server::vfs::{Entry, Store};
+use haiku_server::vfs::{Entry, Op, Store};
 use haiku_server::{webdav, Accounts, Shares};
 use haiku_servertls::{Identity, Session};
 use std::collections::BTreeMap;
@@ -57,6 +57,9 @@ impl Store for Mem {
             }
             None => false,
         }
+    }
+    fn may(&mut self, _: &str, _: &Accounts, _: Option<u32>, _: Op) -> bool {
+        true
     }
 }
 
