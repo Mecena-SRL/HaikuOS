@@ -50,6 +50,7 @@ fn tr_in(l: Lang, s: &str) -> &str {
 /// Italiano → inglese, in ordine alfabetico (lo controlla il test).
 const EN: &[(&str, &str)] = &[
     (" (Tab: altro amministratore)", " (Tab: other administrator)"),
+    ("1 conversazione", "1 conversation"),
     ("1 ora", "1 hour"),
     ("2 decimali", "2 decimals"),
     ("4 decimali", "4 decimals"),
@@ -102,6 +103,7 @@ const EN: &[(&str, &str)] = &[
     ("Al passaggio del puntatore", "On pointer hover"),
     ("Alfabeto", "Alphabet"),
     ("Alle", "Until"),
+    ("Allega una foto", "Attach a photo"),
     ("Allinea all'inizio", "Align to start"),
     ("Allineamento", "Alignment"),
     ("Alt Invio", "Alt Return"),
@@ -1281,6 +1283,7 @@ const EN: &[(&str, &str)] = &[
     ("Scegli un messaggio", "Choose a message"),
     ("Scegli un servizio per vedere i dettagli.", "Choose a service to see its details."),
     ("Scegli una conversazione", "Pick a conversation"),
+    ("Scegli una foto e poi «Manda a…»: parte in questa conversazione", "Pick a photo, then “Send to…”: it goes to this conversation"),
     ("Scegli una voce", "Pick an item"),
     ("Scegline una dall'elenco, o comincia da un foglio bianco.", "Pick one from the list, or start from a blank page."),
     ("Scelte del configuratore incorporate (design/configurator/defaults.json)", "Built-in configurator choices (design/configurator/defaults.json)"),

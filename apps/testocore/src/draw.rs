@@ -138,11 +138,20 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
 /// Un testo a più righe (comando 17): lo tiene il sistema, il cuore passa i tasti a `scrivi`. Falso se
 /// non ci sta nel disegno: allora lo mostra il cuore.
 pub fn riquadro(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, s: &str, cosa: &str) -> bool {
+    riquadro_con(o, r, fuoco as u8, s, cosa)
+}
+
+/// `riquadro` senza il suo filo, dentro un fondo dell'app (`T_NUDO`): margini `NUDO`, righe alte una volta e
+/// mezza il corpo. Con `T_MANDA` Invio è dell'app e va a capo Maiusc+Invio.
+pub const T_NUDO: u8 = 8;
+pub const T_MANDA: u8 = 16;
+pub const NUDO: [i32; 2] = [8, 4];
+pub fn riquadro_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) -> bool {
     let ci_sta = s.len() < 15_000 && o.len() + 13 + s.len() + cosa.len() <= MAX_PAINT;
     if ci_sta {
         o.push(17);
         nums(o, &r);
-        o.push(fuoco as u8);
+        o.push(st);
         o.extend_from_slice(&(s.len() as u16).to_le_bytes());
         o.extend_from_slice(s.as_bytes());
         put_str(o, cosa);
@@ -168,6 +177,7 @@ pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
 pub const S_ARCHIVIO: u8 = 49;
+pub const S_ALLEGA: u8 = 50;
 pub const S_CHIAMA: u8 = 0;
 pub const S_SCUDO: u8 = 4;
 pub const S_BLOCCA: u8 = 8;
@@ -362,6 +372,22 @@ pub fn ritratto(o: &mut Vec<u8>, x: i32, y: i32, d: i32, nome: &str, volto: u8) 
         o.extend([d.clamp(8, 255) as u8, volto]);
         put_str(o, nome);
     }
+}
+
+/// Un comando tondo a solo segno (comando 22) in `[x, y, d]`; `nome` va nel cartellino. Torna dove si preme.
+pub const TONDO_NUDO: u8 = 0;
+pub const TONDO_ACCESO: u8 = 1;
+pub const TONDO_PIENO: u8 = 2;
+pub const TONDO_SPENTO: u8 = 3;
+pub const TONDO: u8 = 4;
+pub fn tondo(o: &mut Vec<u8>, [x, y, d]: [i32; 3], segno: u8, st: u8, nome: &str) -> [i32; 4] {
+    if o.len() + 10 + nome.len() <= MAX_PAINT {
+        o.push(22);
+        nums(o, &[x, y, d]);
+        o.extend([segno, st]);
+        put_str(o, nome);
+    }
+    [x, y, d, d]
 }
 
 /// Dove stanno le parti della testata di una persona o di una cosa: ritratto, nome, nota, tondi dei comandi (con
