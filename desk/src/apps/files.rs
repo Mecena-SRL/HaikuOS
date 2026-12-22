@@ -192,7 +192,7 @@ pub struct Files {
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
     /// Colonne della vista Dettagli; gruppi piegati, e dove si toccano i loro titoli.
-    colonne: Colonne,
+    pub colonne: Colonne,
     chiusi: Vec<String>,
     gruppi_r: Vec<(Rect, String)>,
     /// Briciole: (rettangolo, cartella, freccia, riquadro).
