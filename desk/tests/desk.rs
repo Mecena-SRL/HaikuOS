@@ -574,6 +574,30 @@ fn dock_icons_reorder_and_drag_out() {
 }
 
 #[test]
+fn le_tessere_fanno_posto_mentre_si_trascina() {
+    // L'ordine cambia già trascinando, fuori dalla barra il posto si chiude, Esc rimette tutto com'era.
+    let mut d = desk(1280, 800);
+    let premuto = |left| Event::Button { left, right: false, middle: false };
+    let prima = d.pinned.clone();
+    let r = |d: &Desk, k: usize| d.dock_icon(prima[k]).unwrap();
+    let (a, c) = (r(&d, 0), r(&d, 2));
+    d.pointer(a.cx(), a.cy());
+    d.event(premuto(true));
+    d.pointer(a.cx() + 12, a.cy());
+    assert_eq!(d.pinned, prima, "vicino al suo posto non cambia niente");
+    d.pointer(c.cx(), c.cy());
+    assert_eq!(d.pinned, [prima[1], prima[2], prima[0], prima[3]]);
+    d.pointer(c.cx() + 3, c.cy());
+    assert_eq!(d.pinned, [prima[1], prima[2], prima[0], prima[3]], "fermo lì non balla");
+    d.pointer(c.cx(), 300);
+    assert_eq!(d.pinned, prima[1..], "fuori il vuoto si chiude");
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.pinned, prima);
+    d.event(premuto(false));
+    assert_eq!(d.pinned, prima, "dopo Esc lasciare non fa niente");
+}
+
+#[test]
 fn fullscreen_gets_its_own_space_and_dynamic_spaces_tidy_up() {
     let mut d = desk(1280, 800);
     // Le scrivanie dinamiche (GNOME) restano una scelta; di base i tavoli sono fissi e con nome.
@@ -1169,6 +1193,32 @@ fn files_dolphin_split_undo_rename_drop() {
     d.drag_mouse(a.cx(), a.cy(), b.cx(), b.cy());
     d.event(Event::ModsUp(Mods::NONE));
     assert!(here(&d, viaggi, "Bosco 12.jpg") && here(&d, pics, "Bosco 12.jpg"));
+    // Portato col tasto destro: lasciandolo si sceglie, e finché non si sceglie non succede niente.
+    let porta = |d: &mut Desk, voce: &str| {
+        let n = "Bosco 12.jpg";
+        let destro = |right| Event::Button { left: false, right, middle: false };
+        let bosco = d.fs.lookup(pics, n).unwrap();
+        let (a, b) = (app::<Files>(d, id).cell(bosco).unwrap(), app::<Files>(d, id).cell(viaggi).unwrap());
+        d.pointer(a.cx(), a.cy());
+        d.event(destro(true));
+        d.pointer(a.cx() + 9, a.cy());
+        d.event(destro(true));
+        d.pointer(b.cx(), b.cy());
+        d.event(destro(false));
+        assert!(d.overlay == Overlay::Context && here(d, pics, n));
+        let r = d.menu_view().into_iter().find(|r| r.1 == voce).unwrap().0;
+        d.click(r.cx(), r.cy());
+        d.settle();
+        render(d);
+    };
+    let copie = |d: &Desk| d.fs.children(viaggi).len();
+    let prima = copie(&d);
+    porta(&mut d, "Copia qui");
+    assert!(here(&d, pics, "Bosco 12.jpg") && copie(&d) == prima + 1);
+    porta(&mut d, "Sposta qui");
+    assert!(!here(&d, pics, "Bosco 12.jpg") && copie(&d) == prima + 2);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(d.fs.node(bosco).parent, pics, "si annulla come sempre");
     // Raggruppa per tipo: prima le cartelle, poi i tipi in ordine.
     f!().go(docs);
     f!().group = Group::Kind;
@@ -2692,17 +2742,23 @@ fn menu_contestuale_verbi_al_loro_posto() {
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
-    // Tasto destro tenuto e trascinato: la lista e basta, nessun verbo parte da solo.
+    // Tasto destro tenuto fermo (la mano può tremare): lasciandolo c'è la lista, nessun verbo parte da solo.
     let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
     d.pointer(x, y);
     d.event(Event::Button { left: false, right: true, middle: false });
     let t = d.now + 350;
     d.tick(t);
-    d.pointer(x, y + 70);
+    d.pointer(x + 6, y + 6);
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::Context, pics));
+    d.key(Key::Esc, Mods::NONE);
+    // Tenuto e lasciato su una voce: è scelta, in un gesto solo.
+    d.pointer(x, y);
+    d.event(Event::Button { left: false, right: true, middle: false });
+    d.tick(d.now + 350);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Sposta nel Cestino").unwrap().0;
-    d.click(r.cx(), r.cy());
+    d.pointer(r.cx(), r.cy());
+    d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::None, d.fs.trash));
     // Menu della finestra dal sigillo tenuto: forma in cima, Termina per ultimo; Chiudi si annulla.
     d.settle();
@@ -5752,4 +5808,32 @@ fn la_cerca_trova_i_comandi() {
     d.key(Key::Enter, Mods::NONE);
     vedi(&mut d);
     assert!(d.comandi_view().is_empty());
+}
+
+/// Portando un file, fermarsi 0,8 s sopra una linguetta la porta davanti (bibbia §7).
+#[test]
+fn fermi_su_una_linguetta_con_un_file_si_apre() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let (pics, docs) = (d.fs.pictures, d.fs.docs);
+    let a = d.open(AppKind::Files, Some(docs));
+    calma(&mut d);
+    d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    let b = *d.window_ids().iter().max().unwrap();
+    app::<Files>(&mut d, b).go(pics);
+    calma(&mut d);
+    let davanti = |d: &Desk| *d.window_ids().last().unwrap();
+    assert!(a != b && davanti(&d) == b);
+    let f = d.fs.lookup(pics, "Bosco 12.jpg").unwrap();
+    let da = app::<Files>(&mut d, b).cell(f).unwrap();
+    let su = d.head_view(b).into_iter().find(|h| h.1 == "Documenti").unwrap().0;
+    d.pointer(da.cx(), da.cy());
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.pointer(da.cx() + 9, da.cy());
+    d.pointer(su.cx() - 10, su.cy());
+    d.tick(d.now + 20);
+    assert_eq!(davanti(&d), b, "passarci non basta");
+    d.tick(d.now + 850);
+    assert_eq!(davanti(&d), a);
 }
