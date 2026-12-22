@@ -405,6 +405,14 @@ impl Session {
                         s.shut = true;
                         n.shut(c);
                     }
+                } else if let Obj::Pipe(Some(r), Some(x)) = &mut self.open_of(t, a[0])?.borrow_mut().obj {
+                    // Il verso che chiude diventa quello di un tubo senza nessuno dall'altra parte.
+                    if a[1] != 1 {
+                        *r = sys::tube().0;
+                    }
+                    if a[1] != 0 {
+                        *x = sys::tube().1;
+                    }
                 }
                 Ok(0)
             }

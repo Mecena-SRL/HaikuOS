@@ -16,9 +16,40 @@ fn foto(s: &Session, n: usize) {
     }
 }
 
+/// Tutto il giro senza librerie: finestra, puntatore, tastiera e appunti (`finestra.py`).
+#[test]
+fn finestra() {
+    let py = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/finestra.py");
+    let (mut n, mut punti) = (0, Vec::new());
+    let r = run(&mut Real::new(), "/tmp", &[&ENV[..], &["/usr/bin/python3", py]].concat(), "", None, |s| {
+        let Some(w) = s.screen.windows.first() else { return };
+        let (id, copiato) = (w.id, s.screen.copied);
+        match n {
+            0 => {
+                assert_eq!((w.title.as_str(), w.w, w.h, w.popup, w.sizable), ("Prova è", 40, 30, false, true));
+                punti = vec![w.px[0], w.px[39]];
+                s.screen.clip = "dal sistema è".into();
+                s.screen.send(id, Event::Focus(true));
+                s.screen.send(id, Event::Button { x: 7, y: 9, which: 0, down: true });
+                s.screen.send(id, Event::Key { code: 0xC0, char: '@' as u32, down: true, mods: 0 });
+            }
+            _ if copiato => {
+                assert_eq!(s.screen.clip, "copiato è");
+                s.screen.copied = false;
+                s.screen.send(id, Event::Close);
+            }
+            _ => return,
+        }
+        n += 1;
+    });
+    assert_eq!((r.out.as_str(), r.code, n), ("tastiera 1 b'xkb_keymap' True\nmisura (0, 0)\nincolla dal sistema è\nentra [7.0, 9.0] preme (272, 1)\ntasto (16, 1) copia text/plain\nchiude\n", 0, 2), "{}", r.err);
+    // Quello che lascia trasparente mostra la carta.
+    assert_eq!(punti, [0xFF10_2030, 0xFFF9_7877]);
+}
+
 /// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
 /// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
-/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `p` aspetta, `x` chiude. Uno ogni volta che è tutto fermo.
+/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `p` aspetta, `x` chiude. Uno ogni volta che è tutto fermo.
 #[test]
 #[ignore]
 fn prova() {
@@ -50,6 +81,9 @@ fn prova() {
             return;
         }
         (calmo, giri) = (0, 0);
+        if std::mem::take(&mut s.screen.copied) {
+            println!("copiato: «{}»", s.screen.clip);
+        }
         foto(s, n);
         n += 1;
         let mut v: Vec<&str> = passi.next().unwrap_or("x").split(' ').collect();
@@ -59,7 +93,7 @@ fn prova() {
         }
         let id = s.screen.windows.get(i.unwrap_or(usize::MAX)).or(s.screen.windows.last()).unwrap().id;
         let k = |i: usize| v.get(i).map_or(0, |v| v.parse::<i32>().unwrap());
-        let (x, y) = if v[0] == "t" { (0, 0) } else { (k(1), k(2)) };
+        let (x, y) = if matches!(v[0], "t" | "a") { (0, 0) } else { (k(1), k(2)) };
         let mut b = |which, down| s.screen.send(id, Event::Button { x, y, which, down });
         match v[0] {
             "m" => s.screen.send(id, Event::Move { x, y }),
@@ -72,6 +106,8 @@ fn prova() {
             "k" => [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: x as u8, char: 0, down, mods: y as u8 })),
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
+            "l" => s.screen.send(id, Event::Place { x, y }),
+            "a" => s.screen.clip = v[1..].join(" "),
             _ => s.screen.send(id, Event::Close),
         }
     });

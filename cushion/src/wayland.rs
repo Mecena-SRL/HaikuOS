@@ -13,6 +13,11 @@ const POINTS: usize = 16 << 20;
 /// Oggetti al massimo, e byte che un programma può lasciare lì senza leggerli.
 const OBJECTS: usize = 1 << 16;
 const UNREAD: usize = 4 << 20;
+/// Come i programmi chiamano il testo negli appunti, dal nome che preferiamo; e quanto ne può passare.
+const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const CLIP: usize = 4 << 20;
+/// Da qui i numeri degli oggetti li diamo noi.
+const OURS: u32 = 0xFF00_0000;
 /// Sotto a quello che il programma lascia trasparente.
 const PAPER: u32 = 0xFFF3_F1EE;
 
@@ -142,9 +147,13 @@ enum Ob {
     Kde,
     Data,
     Device,
+    /// Quello che il programma ha copiato: il suo nome per il testo, vuoto se testo non è.
+    Source(&'static str),
+    /// Quello che c'è negli appunti, da incollare.
+    Offer,
     Shapes,
     Shape,
-    /// Ha solo richieste che non cambiano niente (`wl_region`, `wl_data_source`…): il numero è quella che lo distrugge.
+    /// Ha solo richieste che non cambiano niente (`wl_region`…): il numero è quella che lo distrugge.
     Mute(u16),
 }
 
@@ -158,7 +167,7 @@ struct Buffer {
     alpha: bool,
 }
 
-/// Dove va un menu: misura, riquadro a cui si attacca, lato, verso, spostamento.
+/// Dove va un menu: misura, riquadro a cui si attacca, lato, verso, spostamento, e che cosa può fare se esce dallo schermo.
 #[derive(Clone, Copy, Default)]
 struct Placer {
     size: [i32; 2],
@@ -166,14 +175,27 @@ struct Placer {
     anchor: u32,
     gravity: u32,
     by: [i32; 2],
+    fit: u32,
 }
 
 impl Placer {
-    /// L'angolo in alto a sinistra, visto dalla finestra che lo apre.
-    fn at(&self) -> [i32; 2] {
+    /// L'angolo in alto a sinistra, visto dalla finestra che lo apre: lei è in `from` su uno schermo grande `size`.
+    fn fit(&self, from: [i32; 2], size: (u16, u16)) -> [i32; 2] {
+        let (p, q) = (self.at(1), self.at(-1));
+        core::array::from_fn(|i| {
+            let max = ([size.0, size.1][i] as i32 - self.size[i]).max(0);
+            let into = |p: i32| from[i].saturating_add(p).clamp(0, max).saturating_sub(from[i]);
+            // Dall'altra parte, se lì ci sta; se no scivola.
+            let p = if self.fit >> (2 + i) & 1 != 0 && into(p[i]) != p[i] && into(q[i]) == q[i] { q[i] } else { p[i] };
+            if self.fit >> i & 1 != 0 { into(p) } else { p }
+        })
+    }
+
+    /// Come lo chiede (`to` 1), o girato dall'altra parte (-1).
+    fn at(&self, to: i32) -> [i32; 2] {
         // Per ogni lato: 0 al centro, -1 prima, 1 dopo.
         let side = |v: u32| [matches!(v, 4 | 7 | 8) as i32 - matches!(v, 3 | 5 | 6) as i32, matches!(v, 2 | 6 | 8) as i32 - matches!(v, 1 | 5 | 7) as i32];
-        let (a, g) = (side(self.anchor), side(self.gravity));
+        let (a, g) = (side(self.anchor).map(|v| v * to), side(self.gravity).map(|v| v * to));
         core::array::from_fn(|i| {
             let p = self.rect[i].saturating_add(self.rect[i + 2] / 2 * (1 + a[i]) + if a[i] > 0 { self.rect[i + 2] % 2 } else { 0 });
             p.saturating_add(self.by[i]).saturating_add(self.size[i] / 2 * (g[i] - 1))
@@ -204,6 +226,8 @@ struct Surface {
     /// Chi gli sta sopra: la finestra che l'ha aperto, o la superficie di cui è un pezzo.
     parent: u32,
     at: [i32; 2],
+    /// Dove sta la finestra sullo schermo, se la scrivania l'ha detto.
+    place: Option<[i32; 2]>,
     /// I suoi pezzi, dal basso; il suo numero segna dove sta lui.
     pile: Vec<u32>,
     /// I suoi oggetti `xdg_surface` e `xdg_toplevel` o `xdg_popup`.
@@ -230,6 +254,9 @@ pub(crate) struct Way {
     last: u32,
     /// La tastiera, scritta una volta sola.
     keymap: Option<(File, u32)>,
+    /// Gli appunti offerti ai programmi, e quante volte sono cambiati.
+    clip: String,
+    clips: u32,
 }
 
 struct Client {
@@ -247,6 +274,12 @@ struct Client {
     mods: u32,
     /// L'ultimo tasto giù: codice di Windows e di Linux.
     down: Option<(u8, u32)>,
+    /// Gli appunti che gli abbiamo offerto, e l'ultimo numero dato da noi.
+    clip: u32,
+    offer: u32,
+    /// Quello che ha copiato lui, e da dove lo stiamo leggendo.
+    source: u32,
+    copy: Option<(End, Vec<u8>)>,
     dead: bool,
 }
 
@@ -318,7 +351,7 @@ fn over(d: &mut u32, s: u32) {
 impl Way {
     /// Un programma si è collegato: i capi che restano a noi.
     pub(crate) fn enter(&mut self, pid: i32, read: End, write: End) {
-        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: None, dead: false });
+        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: None, clip: 0, offer: OURS, source: 0, copy: None, dead: false });
     }
     /// Teniamo ancora il file `id`.
     pub(crate) fn holds(&self, id: u64) -> bool {
@@ -345,6 +378,16 @@ impl Session {
         let mut v = core::mem::take(&mut self.way.clients);
         for c in &mut v {
             c.events(&mut self.screen, ms);
+            c.copied(&mut self.screen, &mut self.way);
+        }
+        // Copiato altrove: quello dei programmi non vale più.
+        if self.screen.clip != self.way.clip {
+            self.way.clip.clone_from(&self.screen.clip);
+            self.way.clips += 1;
+            v.iter_mut().for_each(|c| c.lose());
+        }
+        for c in &mut v {
+            c.offer(self.way.clips);
             for f in core::mem::take(&mut c.frames) {
                 c.ev(f, 0, &[ms]);
                 c.ev(1, 1, &[f]);
@@ -368,7 +411,7 @@ impl Client {
         self.serial
     }
     fn add(&mut self, id: u32, o: Ob) -> Option<()> {
-        if id < 2 || id >= 0xFF00_0000 || self.ob.len() >= OBJECTS || self.ob.contains_key(&id) {
+        if id < 2 || id >= OURS || self.ob.len() >= OBJECTS || self.ob.contains_key(&id) {
             return None;
         }
         self.ob.insert(id, o);
@@ -443,13 +486,16 @@ impl Client {
             Ob::Registry | Ob::Compositor | Ob::Shm | Ob::Data | Ob::Kde => false,
             Ob::Pool(_) | Ob::Pointer(_) => op == 1,
             Ob::Seat(_) => op == 3,
-            Ob::Device => op == 2,
+            Ob::Device | Ob::Offer => op == 2,
+            Ob::Source(_) => op == 1,
             Ob::Mute(n) => op == *n,
             _ => op == 0,
         };
         if gone {
             self.drop_ob(s, id);
-            self.ev(1, 1, &[id]);
+            if id < OURS {
+                self.ev(1, 1, &[id]);
+            }
             return Some(());
         }
         match (self.ob.get_mut(&id)?, op) {
@@ -562,6 +608,7 @@ impl Client {
                 2 => p.rect = a.is()?.map(|v: i32| v.clamp(-1 << 16, 1 << 16)),
                 3 => p.anchor = a.u()?,
                 4 => p.gravity = a.u()?,
+                5 => p.fit = a.u()?,
                 6 => p.by = a.is()?,
                 _ => {}
             },
@@ -576,8 +623,9 @@ impl Client {
                 let Some(&Ob::Place(p)) = self.ob.get(&p) else { return None };
                 let up = match self.ob.get(&up) { Some(&Ob::Xdg(u)) if u != f => u, _ => return None };
                 self.add(new, Ob::Popup(f))?;
+                let at = self.put(p, up, s.screen.size);
                 let x = self.sf(f).filter(|x| x.role == Role::None)?;
-                (x.role, x.top, x.parent, x.at, x.size) = (Role::Popup, new, up, p.at(), p.size);
+                (x.role, x.top, x.parent, x.at, x.size) = (Role::Popup, new, up, at, p.size);
             }
             (&mut Ob::Xdg(f), 3) => {
                 let g: [i32; 4] = a.is()?;
@@ -608,8 +656,10 @@ impl Client {
             (&mut Ob::Popup(f), 2) => {
                 let (p, token) = (a.u()?, a.u()?);
                 let Some(&Ob::Place(p)) = self.ob.get(&p) else { return None };
+                let up = self.sf(f)?.parent;
+                let at = self.put(p, up, s.screen.size);
                 let x = self.sf(f)?;
-                (x.at, x.size) = (p.at(), p.size);
+                (x.at, x.size) = (at, p.size);
                 self.ev(id, 2, &[token]);
                 self.configure(f);
                 self.paint(s, f);
@@ -626,15 +676,47 @@ impl Client {
                 self.add(new, Ob::Mute(0))?;
                 self.ev(new, 0, &[2]);
             }
-            (Ob::Data, 0) => self.add(a.u()?, Ob::Mute(1))?,
-            (Ob::Data, 1) => self.add(a.u()?, Ob::Device)?,
+            (Ob::Data, 0) => self.add(a.u()?, Ob::Source(""))?,
+            (Ob::Data, 1) => {
+                self.add(a.u()?, Ob::Device)?;
+                self.clip = 0;
+            }
+            (Ob::Source(m), 0) => {
+                let (n, has) = (a.s()?, TEXT.iter().position(|t| t == m).unwrap_or(TEXT.len()));
+                *m = TEXT.iter().take(has).find(|t| **t == n).unwrap_or(m);
+            }
+            (Ob::Device, 1) => {
+                let new = a.u()?;
+                // GTK lo dice due volte di fila.
+                if new == self.source && self.copy.is_some() {
+                    return Some(());
+                }
+                self.lose();
+                if let Some(&Ob::Source(m)) = self.ob.get(&new).filter(|_| new != 0) {
+                    self.source = new;
+                    if !m.is_empty() {
+                        let (r, x) = crate::sys::tube();
+                        self.write.0.borrow_mut().fds.push_back(Rc::new(RefCell::new(Open { obj: Obj::Pipe(None, Some(x)), pos: 0, flags: 1, list: Vec::new(), tries: 0 })));
+                        self.send(Msg::new(new, 1).s(m));
+                        self.copy = Some((r, Vec::new()));
+                    }
+                }
+            }
+            (Ob::Offer, 1) => {
+                a.s()?;
+                let f = self.read.0.borrow_mut().fds.pop_front()?;
+                let o = f.borrow();
+                if let Obj::Pipe(_, Some(p)) = &o.obj {
+                    p.0.borrow_mut().buf.extend(s.way.clip.as_bytes());
+                }
+            }
             // Trascinare fuori non si può: la sorgente lo sa subito.
             (Ob::Device, 0) => match a.u()? {
                 0 => {}
                 from => self.ev(from, 2, &[]),
             },
             (Ob::Shapes, 1 | 2) => self.add(a.u()?, Ob::Shape)?,
-            (Ob::Mute(_), _) | (Ob::Device, _) => {}
+            (Ob::Mute(_) | Ob::Device | Ob::Source(_) | Ob::Offer, _) => {}
             _ => return None,
         }
         Some(())
@@ -706,6 +788,68 @@ impl Client {
             self.ev(id, 4, &[n, self.mods, 0, 0, 0]);
         }
         Some(())
+    }
+
+    // ---- Appunti ----
+
+    /// Quello che il programma ha copiato non è più negli appunti.
+    fn lose(&mut self) {
+        let s = core::mem::take(&mut self.source);
+        self.copy = None;
+        if self.ob.contains_key(&s) {
+            self.ev(s, 2, &[]);
+        }
+    }
+
+    /// Porta negli appunti di tutti quello che il programma ha copiato, quando ha finito di scriverlo.
+    fn copied(&mut self, sc: &mut Screen, way: &mut Way) {
+        let Some((End(p, _), b)) = &mut self.copy else { return };
+        b.extend(p.borrow_mut().buf.drain(..));
+        if b.len() > CLIP {
+            self.copy = None;
+        } else if p.borrow().writers.strong_count() == 0 {
+            if !b.is_empty() {
+                sc.clip = String::from_utf8_lossy(b).into_owned();
+                sc.copied = true;
+                way.clip.clone_from(&sc.clip);
+                way.clips += 1;
+                // Il suo ce l'ha già.
+                self.clip = way.clips;
+            }
+            self.copy = None;
+        }
+    }
+
+    /// Offre gli appunti, la volta `n` che cambiano, a chi ha la tastiera.
+    fn offer(&mut self, n: u32) {
+        if self.focus == 0 || self.clip == n || self.ob.len() >= OBJECTS {
+            return;
+        }
+        self.clip = n;
+        for d in self.every(|o| matches!(o, Ob::Device)) {
+            let id = self.offer;
+            self.offer += 1;
+            self.ob.insert(id, Ob::Offer);
+            self.ev(d, 0, &[id]);
+            TEXT.iter().for_each(|m| self.send(Msg::new(id, 0).s(m)));
+            self.ev(d, 5, &[id]);
+        }
+    }
+
+    /// Dove si apre il menu `p` di `up`, su uno schermo grande `size`.
+    fn put(&self, p: Placer, up: u32, size: (u16, u16)) -> [i32; 2] {
+        let (mut at, mut f) = ([0i32; 2], up);
+        for _ in 0..16 {
+            let Some(Ob::Surface(x)) = self.ob.get(&f) else { break };
+            let menu = x.role == Role::Popup;
+            let Some(by) = x.place.or(menu.then_some(x.at)) else { break };
+            at = [at[0].saturating_add(by[0]), at[1].saturating_add(by[1])];
+            if !menu {
+                return p.fit(at, size);
+            }
+            f = x.parent;
+        }
+        p.at(1)
     }
 
     /// `id` non c'è più, e quello che reggeva nemmeno.
@@ -926,6 +1070,7 @@ impl Client {
                     }
                     self.configure(f);
                 }
+                Event::Place { x, y } => self.sf(f).into_iter().for_each(|s| s.place = Some([x, y])),
                 Event::Close => {
                     let (role, top) = self.sf(f).map_or((Role::None, 0), |x| (x.role, x.top));
                     if role == Role::Top {
@@ -1077,9 +1222,14 @@ mod tests {
 
     #[test]
     fn menu() {
-        let p = Placer { size: [100, 60], rect: [10, 20, 30, 10], anchor: 6, gravity: 8, by: [1, 2] };
-        assert_eq!(p.at(), [11, 32]);
-        assert_eq!(Placer { anchor: 8, gravity: 6, ..p }.at(), [-59, 32]);
-        assert_eq!(Placer { anchor: 0, gravity: 0, ..p }.at(), [-24, -3]);
+        let p = Placer { size: [100, 60], rect: [10, 20, 30, 10], anchor: 6, gravity: 8, by: [1, 2], fit: 0 };
+        assert_eq!(p.at(1), [11, 32]);
+        assert_eq!(Placer { anchor: 8, gravity: 6, ..p }.at(1), [-59, 32]);
+        assert_eq!(Placer { anchor: 0, gravity: 0, ..p }.at(1), [-24, -3]);
+        // In fondo a destra: si gira in su e scivola a sinistra; se nessuno dei due è permesso, resta dov'è.
+        let q = Placer { fit: 1 | 8, ..p };
+        assert_eq!(q.fit([0, 0], (800, 600)), [11, 32]);
+        assert_eq!(q.fit([700, 540], (800, 600)), [0, -38]);
+        assert_eq!(p.fit([700, 540], (800, 600)), [11, 32]);
     }
 }
