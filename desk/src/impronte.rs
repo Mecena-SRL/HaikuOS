@@ -2,8 +2,7 @@
 //! ogni primitiva lascia un numero nelle tessere da 64 pixel che coprirebbe (`Painter::nota`). Una
 //! tessera col numero di prima ha i pixel di prima; si dipingono davvero solo le altre.
 //!
-//! Così le app e la scrivania disegnano sempre tutto, da capo, e si paga solo la differenza. Il
-//! foglio di ogni finestra ha le sue tessere (`Strato`): spostarlo non lo ridipinge.
+//! Così le app e la scrivania disegnano sempre tutto, da capo, e si paga solo la differenza.
 use crate::geom::Rect;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -72,13 +71,6 @@ impl Impronte {
         self.vetri.push(r);
     }
 
-    /// Le altre impronte, spostate di (`x`, `y`): un foglio posato sulla scena.
-    pub fn posa(&mut self, o: &Impronte, x: i32, y: i32, dentro: Rect) {
-        for (i, q) in o.tessere(Rect::new(0, 0, o.w << LATO, o.h << LATO)) {
-            self.nota(q.offset(x, y).intersect(&dentro), trita(o.t[i], &[q.x + x, q.y + y]));
-        }
-    }
-
     /// I rettangoli da ridipingere perché i pixel di `prima` diventino questi, al massimo quattro.
     pub fn diverse(&self, prima: &Impronte) -> Vec<Rect> {
         let mut v: Vec<Rect> = Vec::new();
@@ -109,17 +101,6 @@ impl Impronte {
         }
         v
     }
-}
-
-/// Il foglio di una finestra, dipinto a parte: contenuto rettangolare, gli angoli si tagliano posandolo.
-pub struct Strato {
-    pub id: u32,
-    pub w: i32,
-    pub h: i32,
-    pub px: Vec<u32>,
-    pub impronte: Impronte,
-    /// Posato in questo fotogramma: gli altri si buttano.
-    pub usato: bool,
 }
 
 #[cfg(test)]
@@ -157,18 +138,5 @@ mod tests {
         assert_eq!(r[0].intersect(&v), v);
         // Fuori dal vetro non lo tocca.
         assert!(con(500).diverse(&con(510)).iter().all(|r| r.intersect(&v).is_empty()));
-    }
-
-    #[test]
-    fn un_foglio_posato_altrove_cambia_solo_la_scena() {
-        let mut f = Impronte::new(200, 200);
-        f.nota(Rect::new(10, 10, 50, 50), 3);
-        let su = |x: i32| {
-            let mut g = Impronte::new(640, 400);
-            g.posa(&f, x, 0, Rect::new(x, 0, 200, 200));
-            g
-        };
-        assert_eq!(su(5).diverse(&su(5)), []);
-        assert!(!su(5).diverse(&su(6)).is_empty());
     }
 }

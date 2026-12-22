@@ -757,14 +757,12 @@ impl Desk {
         }
     }
 
-    /// Il puntatore passa: ritorna vero se cambia la cosa sotto (e la pagina si ridisegna).
-    pub(super) fn ia_passa(&mut self, prima: (i32, i32), x: i32, y: i32) -> bool {
+    /// Il puntatore passa: su un'altra cosa la sosta riparte.
+    pub(super) fn ia_passa(&mut self, prima: (i32, i32), x: i32, y: i32) {
         let (a, b) = (self.ia_sotto(prima.0, prima.1).map(|e| e.1), self.ia_sotto(x, y));
-        let r = b.as_ref().map(|e| e.1);
-        if a != r {
+        if a != b.as_ref().map(|e| e.1) {
             self.ia.sosta = b.and_then(|e| match e.2 { El::Cella(p) => Some((p, self.now, false)), _ => None });
         }
-        a != r || y < self.th.bar_h + 2 || prima.1 < self.th.bar_h + 2 || y > self.h - 72 || prima.1 > self.h - 72 || self.ia_cerca().inset(-4).contains(x, y) || self.ia_cartella().is_some()
     }
 
     /// La pagina si volta, il cartellino dell'app esce dopo 0,8 s di sosta, «Annulla» sta 8 s. Vero se si

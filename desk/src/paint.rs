@@ -160,7 +160,7 @@ impl<'a> Painter<'a> {
 
     /// Chi sceglie guardando i pixel già disegnati in `r` lo dice prima. Falso = adesso non ci sono.
     pub fn guarda(&mut self, r: Rect) -> bool {
-        self.impronte.as_mut().map(|g| g.guarda(r.intersect(&self.clip))).is_none()
+        self.impronte.as_mut().map(|g| g.guarda(r)).is_none()
     }
 
     /// Un controllo in `r`: 0 a riposo, 1 sotto il puntatore, 2 premuto. L'app non sa e non dice nulla.
@@ -466,7 +466,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let f = (8 * self.s / 256).clamp(3, 16);
-        if !self.guarda(Rect::new(d.x - f, d.y - f, d.w + 4 * f, d.h + 4 * f)) {
+        if !self.guarda(Rect::new(cl.x - f, cl.y - f, cl.w + 4 * f, cl.h + 4 * f)) {
             self.nota(d, &[5, d.x, d.y, d.w, d.h, rad, tint as i32, passate as i32]);
             return;
         }

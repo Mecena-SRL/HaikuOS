@@ -594,8 +594,11 @@ pub struct Desk {
     walls_made: u32,
     scene: Vec<u32>,
     scene_ok: bool,
+    /// Qualcosa si muoveva o è appena cambiato: allo scatto di tempo dopo si guarda ancora.
+    vivo: bool,
     /// Che cosa mostra `scene`, tessera per tessera (`ridisegna`).
     impronte: Impronte,
+    /// Dove lo schermo non ha i pixel della scena: sotto il puntatore, o dappertutto.
     cursor_drawn: Rect,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
@@ -845,6 +848,7 @@ impl Desk {
             walls_made: 0,
             scene: Vec::new(),
             scene_ok: false,
+            vivo: false,
             impronte: Impronte::default(),
             cursor_drawn: Rect::default(),
             ptr_hide: false,
@@ -915,8 +919,9 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Sullo schermo ha disegnato qualcun altro: il prossimo fotogramma lo rimanda tutto.
     pub fn invalidate(&mut self) {
-        self.scene_ok = false;
+        (self.cursor_drawn, self.scene_ok) = (Rect::new(0, 0, self.dw, self.dh), false);
     }
 
     /// Ingressi collegati (li dice il kernel): possono cambiare forma e misure.
@@ -1162,7 +1167,7 @@ impl Desk {
     pub fn take_external(&mut self) -> Option<AppKind> {
         let k = self.external.take();
         if k.is_some() {
-            self.scene_ok = false;
+            self.invalidate();
         }
         k
     }
@@ -2774,7 +2779,10 @@ impl Desk {
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
         any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());
         any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
-        if busy || any {
+        // Il segno del salvataggio è verde per un secondo.
+        any |= self.wins.iter().any(|w| w.stato.1 != 0 && now.wrapping_sub(w.stato.1) < 1000);
+        // Ancora un fotogramma dopo l'ultimo cambiamento: quello in cui tutto è arrivato.
+        if core::mem::replace(&mut self.vivo, busy || any) || self.vivo {
             self.scene_ok = false;
         }
         !self.scene_ok || self.rec.is_some()
@@ -3131,6 +3139,7 @@ impl Desk {
     // ---------------------------------------------------------------- input
 
     pub fn event(&mut self, ev: Event) {
+        self.vivo |= !matches!(ev, Event::Motion(..)); // può far partire un'animazione
         match ev {
             Event::Key(k, m) => {
                 self.mods = m;
@@ -3209,14 +3218,14 @@ impl Desk {
 
     /// Il puntatore si sposta in (x, y) logici.
     pub fn pointer(&mut self, x: i32, y: i32) {
-        let (ox, oy, testa) = (self.mx, self.my, self.testa_sotto());
+        let (ox, oy) = (self.mx, self.my);
         self.mx = x;
         self.my = y;
         if (x, y) != (ox, oy) {
             (self.ptr_hide, self.ptr_mosso) = (false, self.now);
         }
-        // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
-        self.scene_ok &= self.testa_sotto() == testa && self.caldo(ox, oy) == self.caldo(x, y);
+        // Che cosa si accende al passaggio lo trova `ridisegna`; sulla schermata di blocco niente.
+        self.scene_ok &= (x, y) == (ox, oy) || self.overlay == Overlay::Lock;
         // Barra nascosta (come Mac e GNOME): esce col puntatore sul bordo, rientra quando lo lascia.
         if y <= 2 {
             self.bar_out = true;
@@ -3225,13 +3234,11 @@ impl Desk {
         }
         // Isole in basso: a tutto schermo salgono dal bordo e restano finché il puntatore ci sta sopra.
         if self.menu_alto() && self.cfg.dock == DockPos::Horizon {
-            let fuori = self.basso_out;
             if y >= self.h - 2 {
                 self.basso_out = true;
             } else if y < self.h - self.horizon_h() - 4 && !self.anteprime().is_some_and(|(c, _)| c.contains(x, y)) {
                 self.basso_out = false;
             }
-            self.scene_ok &= fuori == self.basso_out;
             self.segui_anteprima(x, y);
         }
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
@@ -3244,7 +3251,6 @@ impl Desk {
                     if o == Overlay::Mission {
                         self.show_overlay(o);
                     }
-                    self.scene_ok = false;
                 }
             } else if x > 10 || y > 10 {
                 self.corner_armed = false;
@@ -3254,19 +3260,8 @@ impl Desk {
             self.drag_to(x, y);
             return;
         }
-        // Schermata di blocco: il puntatore non cambia nulla, si ridisegna solo il cursore.
         if self.overlay == Overlay::Indice {
-            self.scene_ok &= !self.ia_passa((ox, oy), x, y);
-        } else if self.overlay != Overlay::None && self.overlay != Overlay::Lock {
-            self.scene_ok = false;
-        } else if self.overlay == Overlay::None {
-            // Il passaggio cambia qualcosa su dock, barra e titoli, e quando cambia il tasto sotto.
-            let near_dock = self.near_dock_edge() || self.dock_layout().1.inset(-40).contains(ox, oy);
-            let hh = self.head_h();
-            let testa = |w: &Win| Rect::new(w.frame.x, w.frame.y, w.frame.w, hh).inset(-4);
-            let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && (testa(w).contains(x, y) || testa(w).contains(ox, oy)));
-            let tasto = self.cartellino_at(ox, oy).map(|c| c.0) != self.cartellino_at(x, y).map(|c| c.0);
-            self.scene_ok &= !(near_dock || y.min(oy) < self.th.bar_h + 4 || over_lights || tasto);
+            self.ia_passa((ox, oy), x, y);
         }
         if self.overlay == Overlay::Context {
             self.segui_accanto();
@@ -6439,7 +6434,7 @@ impl Desk {
 
     /// I pixel che il foglio davanti copre di sicuro.
     fn coperto(&self) -> Rect {
-        let fermi = self.space_anim.is_none() && !matches!(self.overlay, Overlay::Lock | Overlay::Mission) && !self.ia_vista();
+        let fermi = self.space_anim.is_none() && !matches!(self.overlay, Overlay::Lock | Overlay::Mission) && !self.ia_vista() && !self.ingressi.celle;
         let i = self.top_index().filter(|&i| fermi && self.wins[i].anim.is_none() && !self.bare(i));
         let (r, d) = (i.map_or(Rect::default(), |i| self.wins[i].frame.inset(self.win_rad() + 1)), |v: i32| (v * self.scale) >> 8);
         Rect::new(d(r.x), d(r.y), d(r.r()) - d(r.x), d(r.b()) - d(r.y))
@@ -8127,21 +8122,25 @@ impl Desk {
         let ridisegnata = !self.scene_ok;
         let mut zone = if ridisegnata { self.ridisegna() } else { Vec::new() };
         self.scene_ok = true;
+        self.vivo |= !zone.is_empty(); // anche disegnando può partire un'animazione
         // Anche il puntatore vecchio torna com'era.
         zone.push(self.cursor_drawn);
-        for (r, y) in zone.iter().flat_map(|r| (r.y as usize..r.b() as usize).map(move |y| (r, y))) {
-            let (a, o, w) = (y * dw + r.x as usize, y * stride + r.x as usize, r.w as usize);
-            out[o..o + w].copy_from_slice(&self.scene[a..a + w]);
-        }
-        let damage = zone.iter().fold(Rect::default(), |a, r| a.union(r));
         self.capture_from_scene();
-        let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
+        let damage = if self.lente > 4 {
+            self.magnify(out, stride)
+        } else {
+            for (r, y) in zone.iter().flat_map(|r| (r.y as usize..r.b() as usize).map(move |y| (r, y))) {
+                let (a, o, w) = (y * dw + r.x as usize, y * stride + r.x as usize, r.w as usize);
+                out[o..o + w].copy_from_slice(&self.scene[a..a + w]);
+            }
+            zone.iter().fold(Rect::default(), |a, r| a.union(r))
+        };
         // La scena può essere cambiata sotto il puntatore fermo (pagina arrivata, rotella).
         if ridisegnata && !self.left && self.ingressi.puntatore {
             self.cursor = self.cursor_at(self.mx, self.my);
         }
         let pr = self.draw_pointer(out, stride);
-        self.cursor_drawn = pr;
+        self.cursor_drawn = if self.lente > 4 { damage } else { pr };
         damage.union(&pr)
     }
 
@@ -8161,9 +8160,6 @@ impl Desk {
         Rect::new(0, 0, self.dw, self.dh)
     }
 
-    pub fn scene_valid(&self) -> bool {
-        self.scene_ok
-    }
 }
 
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).

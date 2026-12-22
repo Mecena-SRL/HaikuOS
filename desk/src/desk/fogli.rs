@@ -72,9 +72,9 @@ impl Desk {
             let mut cx = ctx!(self);
             self.wins[i].app.autosave(&mut cx)
         };
+        self.scene_ok &= f.is_none(); // il segno del salvataggio nel titolo
         if f.is_some() && self.wins[i].doc != f {
             self.wins[i].file = f;
-            self.scene_ok = false;
         }
         self.wins[i].doc = f;
         self.process_reqs();
