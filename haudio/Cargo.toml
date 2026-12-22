@@ -11,7 +11,16 @@ description = "Motore audio di HaikuOS: formati, ricampionamento, mixer, orologi
 [dependencies]
 haiku-uac = { path = "../uac" }
 haiku-usb = { path = "../usb" }
+prisma = { path = "../prisma", optional = true }
+
+[features]
+# I 128 suoni General MIDI (`gm`), con gli strumenti di `prisma`.
+gm = ["prisma"]
 
 # Le prove misurano decibel su migliaia di campioni: ottimizzate, durano un attimo.
 [profile.test]
 opt-level = 2
+
+[[example]]
+name = "ascolta"
+required-features = ["gm"]
