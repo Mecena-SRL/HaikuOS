@@ -39,7 +39,10 @@ impl<B: AsRef<[u8]>> Stream<B> {
     pub fn open(b: B) -> Result<Stream<B>> {
         let d = b.as_ref();
         if sniff(d) == Some(Format::Track) {
-            let s = Stream::track(&mut demux(d)?).ok_or(Error::Unsupported)?;
+            let mut s = Stream::track(&mut demux(d)?).ok_or(Error::Unsupported)?;
+            // Senza immagini da aspettare un brano comincia subito.
+            s.frames -= s.lead;
+            (s.lead, s.pad) = (0, 0);
             return Ok(Stream::of(s.rate, s.channels, s.frames, Src::Inner(Box::new(s))));
         }
         let m = super::meta(d)?;
