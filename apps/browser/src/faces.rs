@@ -3,8 +3,12 @@
 use crate::sheet::ceil;
 use alloc::vec::Vec;
 use haiku_gui::ttf::{Font, Glyph};
+use web::font::WebFont;
+use web::image::ImageCache;
 use web::layout::{Face, TextMeasure};
 use web::raster::{Mask, Raster};
+use web::svg::path::{Path, Seg};
+use web::svg::Glyphs;
 
 /// Caratteri TrueType di sistema per le pagine, dati da chi usa il Browser. Quelli vuoti cadono sul
 /// carattere di `gui`.
@@ -85,14 +89,28 @@ impl TextMeasure for Faces {
 }
 
 impl Sign<'_> {
+    /// Contorno in em, con la penna nell'origine e y verso il basso.
+    pub fn path(&self) -> Path {
+        let k = 1.0 / self.font.upem as f32;
+        let skew = if self.skew { 0.2 } else { 0.0 };
+        self.font.glyph(self.gid).map_or_else(Path::default, |g| outline(&g, k, skew))
+    }
+
     /// Maschera a `px` pixel per em con la penna spostata di `dx` px; `(0, 0)` è la penna sulla
     /// linea di base.
     pub fn mask(&self, px: f32, dx: f32) -> Mask {
-        let Some(g) = self.font.glyph(self.gid) else { return Mask::default() };
-        let sc = px / self.font.upem as f32;
-        let skew = if self.skew { 0.2 } else { 0.0 };
+        let path = self.path();
+        let m = [px, 0.0, 0.0, px, dx, 0.0];
+        let Some(b) = path.bounds(&m) else { return Mask::default() };
         let by = px * self.heavy;
-        let mut m = outline(&g, sc, skew, dx, by);
+        let (ox, oy) = (-ceil(-b[0]) - 1, -ceil(-b[1]) - 1);
+        let (w, h) = (ceil(b[2] + by) - ox + 1, ceil(b[3]) - oy + 1);
+        if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+            return Mask::default();
+        }
+        let mut r = Raster::new(w as usize, h as usize);
+        path.pour(&mut r, &[px, 0.0, 0.0, px, dx - ox as f32, -oy as f32]);
+        let mut m = r.mask(ox, oy);
         if by > 0.0 {
             thicken(&mut m, by);
         }
@@ -100,24 +118,14 @@ impl Sign<'_> {
     }
 }
 
-/// Riempie i contorni quadratici di un glifo; `room` px liberi a destra.
-fn outline(g: &Glyph, sc: f32, skew: f32, dx: f32, room: f32) -> Mask {
-    let pts: Vec<(f32, f32, bool)> = g.pts[..g.n].iter().map(|p| {
-        let y = p.y as f32 * sc;
-        (p.x as f32 * sc + y * skew + dx, -y, p.on)
+/// Contorni quadratici di un glifo, `k` per unità del carattere.
+fn outline(g: &Glyph, k: f32, skew: f32) -> Path {
+    let pts: Vec<((f32, f32), bool)> = g.pts[..g.n].iter().map(|p| {
+        let y = p.y as f32 * k;
+        ((p.x as f32 * k + y * skew, -y), p.on)
     }).collect();
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for p in &pts {
-        (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
-    }
-    let (ox, oy) = (-ceil(-x0) - 1, -ceil(-y0) - 1);
-    let (w, h) = (ceil(x1 + room) - ox + 1, ceil(y1) - oy + 1);
-    if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
-        return Mask::default();
-    }
-    let mut r = Raster::new(w as usize, h as usize);
-    let at = |p: (f32, f32)| (p.0 - ox as f32, p.1 - oy as f32);
     let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let mut out = Path::default();
     let mut s = 0;
     for &e in &g.ends[..g.nc] {
         let c = &pts[s..=e];
@@ -126,36 +134,47 @@ fn outline(g: &Glyph, sc: f32, skew: f32, dx: f32, room: f32) -> Mask {
         if n < 2 {
             continue;
         }
-        let p = |i: usize| at((c[i % n].0, c[i % n].1));
         // Si parte da un punto sulla curva o, se non ce n'è, a metà fra due fuori curva.
-        let on = c.iter().position(|p| p.2);
-        let (start, i0) = on.map_or_else(|| (mid(p(n - 1), p(0)), 0), |i| (p(i), i + 1));
-        let (mut from, mut ctl): ((f32, f32), Option<(f32, f32)>) = (start, None);
+        let on = c.iter().position(|p| p.1);
+        let (start, i0) = on.map_or_else(|| (mid(c[n - 1].0, c[0].0), 0), |i| (c[i].0, i + 1));
+        out.0.push(Seg::Move(start));
+        let mut ctl = None;
         for i in i0..i0 + n {
-            let q = p(i);
-            let to = match (c[i % n].2, ctl) {
-                (true, _) => q,
-                (false, Some(c)) => mid(c, q),
-                (false, None) => {
-                    ctl = Some(q);
-                    continue;
-                }
-            };
-            match ctl.take() {
-                Some(c) => r.quad(from.0, from.1, c.0, c.1, to.0, to.1),
-                None => r.line(from.0, from.1, to.0, to.1),
+            let (q, on) = c[i % n];
+            match (on, ctl) {
+                (true, Some(a)) => out.0.push(Seg::Quad(a, q)),
+                (true, None) => out.0.push(Seg::Line(q)),
+                (false, Some(a)) => out.0.push(Seg::Quad(a, mid(a, q))),
+                (false, None) => {}
             }
-            from = to;
-            if !c[i % n].2 {
-                ctl = Some(q);
-            }
+            ctl = (!on).then_some(q);
         }
-        match ctl {
-            Some(c) => r.quad(from.0, from.1, c.0, c.1, start.0, start.1),
-            None => r.line(from.0, from.1, start.0, start.1),
-        }
+        out.0.push(ctl.map_or(Seg::Close, |a| Seg::Quad(a, start)));
     }
-    r.mask(ox, oy)
+    out
+}
+
+/// Carattere web di `face`, se la pagina ne ha uno.
+pub fn web_font(images: Option<&ImageCache>, face: Face) -> Option<&WebFont> {
+    images?.fonts.get((face.web as usize).wrapping_sub(1))
+}
+
+/// Caratteri di una pagina, per il testo dei disegni SVG.
+pub struct Signs<'a> {
+    pub faces: &'a Faces,
+    pub images: Option<&'a ImageCache>,
+}
+
+impl Glyphs for Signs<'_> {
+    fn glyph(&self, c: char, face: Face) -> Option<(Path, f32)> {
+        let web = web_font(self.images, face);
+        self.faces.sign(c, face, web.map(|f| f.data.as_slice()), web.map_or((400, false), |f| (f.drawn(), f.italic))).map(|s| (s.path(), s.adv))
+    }
+
+    fn metrics(&self, face: Face) -> (f32, f32) {
+        let m = TextMeasure::metrics(self.faces, face, web_font(self.images, face).map(|f| f.data.as_slice()));
+        (m.0, m.1)
+    }
 }
 
 /// Grassetto finto: ogni pixel prende il più scuro dei `by` px alla sua sinistra.
