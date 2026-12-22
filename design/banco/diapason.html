@@ -4,7 +4,7 @@
      PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css"><link rel="stylesheet" href="diapason-banco.css">
 </head><body>
-<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script><script src="diapason-master.js"></script>
 <script>
 document.body.insertAdjacentHTML('beforeend', [
   ['momenti', 'Tre momenti, un brano solo', 'Creare, registrare, mixare: tre parole nel titolo, sempre lo stesso brano. A sinistra in Semplice, a destra in Pro.', '<div class="due-l">' + [['Crea', diapason('giorno', 'linea', 'semplice', 0), diapason('giorno', 'insieme', 'avanzata', 0)], ['Registra', registraSemplice('giorno'), registraPro('giorno')], ['Mixa', mixaSemplice('giorno'), mixaPro('giorno')]].map(([n, a, b]) => '<b>' + n + ', Semplice</b><b>' + n + ', Pro</b><div>' + a + '</div><div>' + b + '</div>').join('') + '</div>'],
@@ -52,6 +52,10 @@ document.body.insertAdjacentHTML('beforeend', [
   ['video-opzioni', 'Il video, tutte le opzioni', 'Con quello che c\'è dentro ogni menu.', videoOpzioni('notte'), 1],
   ['video-schermo', 'Il video, sull\'altro schermo', 'Solo l\'immagine e quello che serve a chi suona, leggibile da lontano.', videoSchermo('notte'), 1],
   ['video-semplice', 'Il video, in Semplice', 'Trascini un filmato e compare nell\'angolo.', videoS('notte'), 1],
+  ['master', 'Rifinire il brano', 'Il tono contro un brano di riferimento, la larghezza dal basso all\'acuto, il volume, e come arriverà a chi ascolta.', masterB('notte'), 1],
+  ['disco', 'Il disco', 'I brani in fila, i silenzi, il volume pari a orecchio. Il passaggio fra due brani si vede da vicino.', discoB('giorno'), 1],
+  ['consegna', 'La consegna', 'Le parti in riga, i mix in colonna: il conto dei file si vede prima.', consegnaB('notte'), 1],
+  ['condividi', 'Condividi, in Semplice', 'Prima e dopo a volume pari, quattro modi di mandare la canzone.', condividiS('giorno'), 1],
   ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di sera: è quella che si stampa.', bancoPagine('giorno'), 1],
 ].map(([id, t, d, h, l]) => '<section class="tavola' + (l ? ' larga' : '') + '" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';

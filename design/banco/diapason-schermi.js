@@ -12,6 +12,7 @@ const BLOCCHI = {
   'Gli strumenti, Semplice': Object.keys(STRU).flatMap(k => [[STRU[k], `creaS(t, '${k}')`], [STRU[k] + ', da vicino', `sottoS(t, ['${k}'])`]]).slice(1),
   'Il pannello sotto, Pro': SOTTO.slice(1).flatMap((n, i) => [[n, `bancoPro(t, ${i + 1})`], [n + ', da vicino', `vistaSotto(t, ${i + 1})`]]),
   'Il video': [['Flottante', "videoF(t)"], ['Agganciato, disposizione Immagini', "videoFisso(t)"], ['Dove può stare', "videoPosti(t)"], ['Tutte le opzioni', "videoOpzioni(t)"], ["Sull'altro schermo, per chi suona", "videoSchermo(t)"], ['Semplice', "videoS(t)"]],
+  'Il master e il disco': [['Rifinire il brano', "masterB(t)"], ['Il disco', "discoB(t)"], ['La consegna', "consegnaB(t)"], ['Condividi, Semplice', "condividiS(t)"]],
   'Lo spartito': [['A pagine', "bancoPagine(t)"]],
   'Comporre il banco': [['Componi', "bancoComponi(t)"], ['Pannelli di lato', "fogliLato(t)"], ['A riposo e quando ci passi', "riposo(t)"]],
 };
