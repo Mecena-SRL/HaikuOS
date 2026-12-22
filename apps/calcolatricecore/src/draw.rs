@@ -1,10 +1,7 @@
 //! Disegno a comandi e dichiarazione, nel formato di `desk/src/apps/iso.rs` (`paint_cmds`,
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{item, label, line, menu, put_str, rect, verb, ACCENT, FIELD, RED, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3};
-
-/// Scritta su fondo d'accento (`paint_cmds`, colore 34).
-const ON_ACCENT: u8 = 34;
+use haiku_testo::draw::{item, label, line, menu, put_str, rect, tasto, verb, CIFRA, FIELD, INCAVATO, RED, TEXT, TEXT2, TEXT3};
 
 /// Che cosa fa un tasto.
 #[derive(Clone, Copy, PartialEq)]
@@ -178,15 +175,7 @@ impl Calcolatrice {
         }
         // I tasti.
         for k in &l.keys {
-            let (fill, ink) = match k.tone {
-                0 => (FIELD, TEXT),
-                1 => (SOFT, TEXT),
-                2 => (ACCENT, ON_ACCENT),
-                _ => (SIDEBAR, TEXT),
-            };
-            rect(o, k.r, 8, fill);
-            let size = if k.tone == 0 { fs as i32 * 5 / 4 } else { fs as i32 };
-            label(o, k.r[0], k.r[1] + (k.r[3] - size * 5 / 4) / 2, k.r[2], size as u8, ink, if k.text == "Gradi" { 0 } else { 4 } | (k.tone == 2) as u8, k.text);
+            tasto(o, k.r, [CIFRA, INCAVATO, 1, INCAVATO][k.tone as usize & 3], k.text);
         }
     }
 

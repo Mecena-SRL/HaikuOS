@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")/../.."
 v=design/banco/vere
 out=${1:-/tmp/banco}
-mkdir -p $v/giorno $v/sera $v/telefono $v/moviola "$out"
+mkdir -p $v/giorno $v/sera $v/telefono $v/moviola $v/creative "$out"
 (cd desk && cargo build --release --example preview -q 2>/dev/null)
 p=desk/target/release/examples/preview
 # Ora, cartella e scena, quattro alla volta. Foglio, fascicolo, menu e apricon servono anche alle tavole 15 e 16 del manuale.
@@ -16,9 +16,10 @@ p=desk/target/release/examples/preview
   for s in banco apertura; do echo "22 sera $s"; done
 } | xargs -P4 -L1 sh -c 'HAIKU_HOUR=$0 '$p' 2560 1600 '$v'/$1 $2 2>/dev/null'
 HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/null
-# Moviola c'è solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).
+# Moviola e Diapason ci sono solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).
 (cd creative-desk && cargo build --release --example preview -q 2>/dev/null)
 creative-desk/target/release/examples/preview 2560 1600 $v/moviola moviola 2>/dev/null
-# Le tavole: le app del banco, i testi, i controlli, scrivere, il puntatore, i player, il sistema, l'Indice aperto.
-printf '%s\n' banco testi controlli editor puntatore player sistema indice-grande |
+creative-desk/target/release/examples/preview 2560 1600 $v/creative diapason-editor 2>/dev/null
+# Le tavole: le app oggi e domani, il linguaggio delle app, le app del banco, i testi, i controlli, scrivere, il puntatore, i player, il sistema, l'Indice aperto.
+printf '%s\n' app-oggi app-domani linguaggio banco testi controlli editor puntatore player sistema indice-grande |
   OUT="$out" xargs -P4 -I% env PAGINA=design/banco/%.html node design/manuale/foto.js 2

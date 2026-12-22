@@ -1,7 +1,7 @@
 //! Programmi veri di questa macchina Linux dentro il cuscinetto, confrontati con Linux stesso.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod host;
-use host::{env, run, Done, Real};
+use host::{env, run, run_net, Done, Real, Wire};
 use std::process::{Command, Stdio};
 
 /// Lo stesso comando nel cuscinetto e su Linux: devono dare le stesse righe e lo stesso stato.
@@ -76,6 +76,61 @@ fn python() {
 }
 
 /// Compilare: C e C++ con gcc, poi `make`, poi il programma appena fatto.
+/// `/proc`: i processi della sessione, e solo quelli.
+#[test]
+fn processi() {
+    let d = run(&mut Real::new(), "/tmp", &["/bin/sh", "-c", "sleep 5 & ls /proc | tr '\\n' ' '; ls /proc/self/task | wc -l; cd /; cat proc/$$/comm /proc/$!/comm; ls /proc/$$/fd | head -3 | tr '\\n' ' '; ls /proc/99999; cut -d' ' -f1-4 /proc/$!/stat; head -c 4 /proc/stat"], "", None, |_| {});
+    let righe: Vec<&str> = d.out.lines().collect();
+    assert!(righe[0].starts_with("100 101 ") && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
+    assert_eq!(righe[1..], ["sh", "sleep", "0 1 2 101 (sleep) S 100", "cpu "], "{}", d.err);
+    assert!(d.err.contains("99999"));
+}
+
+#[test]
+fn timer() {
+    same(&[SH, "-c", r#"
+cat > t.c <<'F'
+#include <signal.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+static volatile int n;
+static void su(union sigval v) { n = v.sival_int; }
+static void scatta(int s) { n++; }
+int main(void) {
+    struct itimerspec i = {{0, 5000000}, {0, 5000000}}, una = {{0, 0}, {0, 5000000}};
+    timer_t a, b, c;
+    signal(SIGUSR1, scatta);
+    struct sigevent e = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR1};
+    printf("%d ", timer_create(CLOCK_MONOTONIC, &e, &a) + timer_settime(a, 0, &i, 0));
+    while (n < 3) pause();
+    printf("%d %d\n", timer_delete(a), timer_delete((timer_t)77));
+    struct sigevent f = {.sigev_notify = SIGEV_THREAD, .sigev_notify_function = su, .sigev_value.sival_int = 42};
+    timer_create(CLOCK_REALTIME, &f, &b);
+    timer_settime(b, 0, &una, 0);
+    while (n != 42) usleep(1000);
+    puts("thread");
+    sigset_t s; siginfo_t x; struct timespec poco = {0, 1000000};
+    sigemptyset(&s); sigaddset(&s, SIGUSR2); sigprocmask(SIG_BLOCK, &s, 0);
+    printf("%d ", sigtimedwait(&s, &x, &poco));
+    e.sigev_signo = SIGUSR2; e.sigev_value.sival_int = 7;
+    timer_create(CLOCK_MONOTONIC, &e, &c); timer_settime(c, 0, &una, 0);
+    printf("%d %d %d\n", sigwaitinfo(&s, &x) == SIGUSR2, x.si_code == SI_TIMER, x.si_value.sival_int);
+    uint64_t k = 0; int d = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    printf("%zd ", read(d, &k, 8));
+    timerfd_settime(d, 0, &i, 0); usleep(22000);
+    printf("%zd %d ", read(d, &k, 8), k >= 4);
+    timerfd_gettime(d, &una);
+    printf("%ld %d\n", una.it_interval.tv_nsec, una.it_value.tv_nsec > 0);
+    return 0;
+}
+F
+gcc -o t t.c && ./t
+"#], "");
+}
+
 #[test]
 fn compila() {
     same(&[SH, "-c", r#"
@@ -142,4 +197,60 @@ fn terminale() {
         }
     });
     assert!(r.out.contains("\r42\r\n") && r.out.contains("\r48\r\n") && r.code == 5, "{:?}", r.out);
+}
+
+/// Rete: nomi, HTTP, connessioni in parallelo, rifiuti e attese. Senza permesso, niente.
+#[test]
+fn rete() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || for c in l.incoming() {
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read, Write};
+            let mut r = std::io::BufReader::new(c.unwrap());
+            let lines: Vec<String> = r.by_ref().lines().map(|l| l.unwrap_or_default()).take_while(|l| !l.is_empty()).collect();
+            let n = lines.iter().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; n];
+            r.read_exact(&mut body).unwrap();
+            let Some(first) = lines.first() else { return };
+            match first.split(' ').nth(1).unwrap() {
+                "/lento" => std::thread::sleep(std::time::Duration::from_secs(5)),
+                "/tanto" => body = vec![b'x'; 3_000_000],
+                p => body.extend(p.as_bytes()),
+            }
+            let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| r.get_mut().write_all(&body));
+        });
+    });
+    let net = Wire::new(port);
+    let go = |net: Option<&Wire>, args: &[&str]| {
+        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_| {});
+        println!("{:>5} ms {args:?} -> {} {}", r.ms, r.code, r.missing);
+        if r.code != 0 {
+            println!("{}", r.err);
+        }
+        r.out
+    };
+    let py = |c: &str| go(Some(&net), &["/usr/bin/python3", "-c", c]);
+    assert_eq!(py("import urllib.request as u; print(u.urlopen('http://prova.test/ciao').read(), len(u.urlopen('http://prova.test/tanto').read()), u.urlopen('http://prova.test/x', b'y' * 200000).read()[-3:])"), "b'/ciao' 3000000 b'y/x'\n");
+    assert_eq!(py("import socket as s; print(s.gethostbyname('prova.test'), s.create_connection(('prova.test', 80)).getpeername())\ntry: s.gethostbyname('altro.test')\nexcept OSError as e: print(e)\nfor a in ('10.9.9.9', 99), ('127.0.0.1', 80):\n try: s.create_connection(a)\n except OSError as e: print(e)"), "10.1.2.3 ('10.1.2.3', 80)\n[Errno -5] No address associated with hostname\n[Errno 111] Connection refused\n[Errno 111] Connection refused\n");
+    assert_eq!(py("import urllib.request as u\ntry: u.urlopen('http://prova.test/lento', timeout=0.2)\nexcept OSError as e: print(e)"), "timed out\n");
+    assert_eq!(py(r#"
+import asyncio
+async def f(i):
+    r, w = await asyncio.open_connection('prova.test', 80)
+    w.write(b'GET /%d HTTP/1.0\r\n\r\n' % i); await w.drain()
+    d = await r.read(); w.close(); return d[-1:]
+async def m(): print(b''.join(await asyncio.gather(*(f(i) for i in range(10)))))
+asyncio.run(m())"#), "b'0123456789'\n");
+    if std::path::Path::new("/usr/bin/curl").exists() {
+        assert_eq!(go(Some(&net), &["curl", "-s", "http://prova.test/{a,b}", "-d", "z"]), "z/az/b");
+    }
+    assert_eq!(go(None, &["/usr/bin/python3", "-c", "import socket as s\ntry: s.create_connection(('10.1.2.3', 80))\nexcept OSError as e: print(e)"]), "[Errno 13] Permission denied\n");
+    // Prima chiede, e intanto aspetta: qui la persona dice di no.
+    let mut asked = 0;
+    let r = run(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", "import socket as s\ntry: s.socket()\nexcept OSError as e: print(e)"], "", None, |s| {
+        asked += s.asks_net as u32;
+        (s.may_ask, s.asks_net) = (asked == 0, false);
+    });
+    assert_eq!((r.out.as_str(), asked), ("[Errno 13] Permission denied\n", 1));
 }

@@ -1,6 +1,8 @@
 //! Browser senza interfaccia: navigazione, sicurezza, schede, segnalibri, scorrimento e clic,
 //! con un connettore finto che serve pagine da una tabella.
 
+mod comune;
+
 use web::browser::{Browser, Security};
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::ApproxMeasure;
@@ -39,6 +41,9 @@ impl Stream for Canned {
             ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
             ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
             ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
+            ("fogli.test", "/") => (200, "text/html", "<title>F</title><p style='color:#f00'><svg width=20 height=20 fill=currentColor><use href='/icone.svg#a'/></svg><svg width=20 height=20><use href='http://altri.test/x.svg#a'/></svg></p>".into()),
+            ("fogli.test", "/icone.svg") => (200, "image/svg+xml", "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg'><style>.b{fill:lime}</style><symbol id='a' viewBox='0 0 2 1'><path d='M0 0h1v1H0z'/><path class='b' d='M1 0h1v1H1z'/></symbol></svg>".into()),
+            ("altri.test", _) => panic!("i disegni di un'altra origine non si scaricano"),
             ("tinta.test", "/") => (200, "text/html", "<title>T</title><style>p{color:#f00}.l{fill:#00f}</style><p><svg width=2 height=2><rect width=2 height=2 fill=currentColor /></svg><svg class=l fill=none width=2 height=2><rect width=2 height=2 /></svg></p>".into()),
             ("video.test", "/") => (200, "text/html", "<title>V</title><video src=/v.webm loop></video><video><source src=/x.mp4 type=video/mp4><source src=/v.webm type=video/webm></video>".into()),
             ("video.test", "/v.webm") => (200, "video/webm", String::new()),
@@ -367,12 +372,12 @@ fn un_file_parte_col_modulo_multipart() {
 }
 
 #[test]
-fn svg_in_linea_disegnato_come_immagine() {
+fn svg_in_linea_disegnato_nella_pagina() {
     let mut b = Browser::new((480.0, 272.0));
     let mut c = Client::new(Site);
     go(&mut b, &mut c, "icona.test");
     let page = b.tab().page.as_ref().unwrap();
-    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.starts_with("svg:") => Some(*rect), _ => None }).expect("icona");
+    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Vector { rect, .. } => Some(*rect), _ => None }).expect("icona");
     assert_eq!((r.w, r.h), (20.0, 10.0));
 }
 
@@ -381,9 +386,21 @@ fn svg_prende_colore_e_fill_dal_foglio() {
     let mut b = Browser::new((480.0, 272.0));
     let mut c = Client::new(Site);
     go(&mut b, &mut c, "tinta.test");
-    let e = b.tab().current().unwrap();
-    let px: Vec<u32> = e.images.iter().filter(|(k, _)| k.starts_with("svg:")).map(|(_, i)| i.get(1, 1) & 0xff_ffff).collect();
-    assert_eq!(px, [0xff0000, 0x0000ff]);
+    let page = b.tab().page.as_ref().unwrap();
+    let px: Vec<u32> = page.items.iter().filter_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2, &comune::Squares, 0.0)[3]), _ => None }).collect();
+    assert_eq!(px, [0xffff0000, 0xff0000ff]);
+}
+
+#[test]
+fn icone_prese_da_un_altro_file() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "fogli.test");
+    let page = b.tab().page.as_ref().unwrap();
+    let svg = page.items.iter().find_map(|i| match i { web::layout::Item::Vector { svg, .. } => Some(svg.clone()), _ => None }).expect("icona");
+    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20, &comune::Squares, 0.0);
+    // Il colore viene da dove sta il `<use>`, la classe dal suo foglio.
+    assert_eq!((px[10 * 20 + 5], px[10 * 20 + 15], px[5]), (0xffff0000, 0xff00ff00, 0));
 }
 
 #[test]

@@ -21,15 +21,18 @@ pub mod image;
 pub mod inflate;
 pub mod js;
 pub mod layout;
+pub mod math;
 pub mod net;
 pub mod raster;
 pub mod reader;
 pub mod storage;
+pub mod svg;
 pub mod sw;
 pub mod url;
 pub mod video;
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use css::cascade::{document_stylesheets, Origin, StyleEngine, Stylesheet, Viewport, UA_CSS};
 use css::selector::MatchState;
@@ -110,14 +113,28 @@ pub fn img_src(e: &dom::Element) -> Option<&str> {
     lazy.or(set).or(src).or_else(|| e.attr("src"))
 }
 
-/// URL delle immagini `<img src>` del documento, risolti rispetto a `base`, senza duplicati.
-pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<url::Url> {
+/// File da cui la pagina prende dei disegni (`<use href="icone.svg#nome">`), solo della sua origine.
+pub fn sprite_links(doc: &dom::Document, base: &url::Url) -> Vec<url::Url> {
     let mut out: Vec<url::Url> = Vec::new();
-    for n in doc.find_all("img") {
-        if let Some(u) = doc.element(n).and_then(img_src).and_then(|s| base.join(s.trim()).ok()) {
-            if !out.contains(&u) {
-                out.push(u);
-            }
+    for e in doc.find_all_in(dom::Document::ROOT, "use").into_iter().filter_map(|n| doc.element(n)) {
+        let file = e.attr("href").or_else(|| e.attr("xlink:href")).and_then(|h| h.split_once('#')).map(|h| h.0.trim()).filter(|h| !h.is_empty());
+        out.extend(file.and_then(|f| base.join(f).ok()).filter(|u| u.origin() == base.origin() && !out.contains(u)));
+    }
+    out
+}
+
+/// Indirizzi delle immagini del documento (`<img>`, bottoni, `<image>` degli SVG), risolti rispetto a
+/// `base`, senza duplicati: sono le chiavi di `ImageCache`.
+pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in doc.descendants(dom::Document::ROOT).into_iter().filter_map(|n| doc.element(n)) {
+        let src = match e.name.as_str() {
+            "img" | "input" => img_src(e),
+            "image" => e.attr("href").or_else(|| e.attr("xlink:href")),
+            _ => None,
+        };
+        if let Some(u) = src.map(|s| layout::resolve(Some(base), s)).filter(|u| !out.contains(u)) {
+            out.push(u);
         }
     }
     out
@@ -134,7 +151,7 @@ pub fn video_src(doc: &dom::Document, n: dom::NodeId) -> Option<&str> {
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.
 /// Fogli collegati con il loro attributo `media` (se c'è e non è `all`).
-pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> Vec<(url::Url, Option<alloc::string::String>)> {
+pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> Vec<(url::Url, Option<String>)> {
     doc.find_all("link")
         .into_iter()
         .filter_map(|n| {
@@ -143,7 +160,7 @@ pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> Vec<(url::Url, 
             if !rel.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("stylesheet")) {
                 return None;
             }
-            let media = e.attr("media").map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("all")).map(alloc::string::String::from);
+            let media = e.attr("media").map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("all")).map(String::from);
             Some((base.join(e.attr("href")?).ok()?, media))
         })
         .collect()

@@ -294,6 +294,7 @@ impl App for Messages {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if !self.pronto {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
         }
         let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);

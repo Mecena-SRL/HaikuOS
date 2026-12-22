@@ -538,6 +538,11 @@ impl Desk {
         tip
     }
 
+    /// I colori della sera, a ogni ora: per i fogli al buio (`App::buio`) e l'anteprima di un video.
+    pub(super) fn sera(&self) -> Theme {
+        Theme::new(&Config { mode: crate::config::Mode::Auto, ..self.cfg }, 20, self.h)
+    }
+
     /// Tema dell'intestazione del foglio `i`: quello di sistema, o sopra il colore chiesto dall'app.
     pub(super) fn head_theme(&self, i: usize) -> Theme {
         self.wins[i].app.head_color().map_or(self.th, |c| self.th.over(c))

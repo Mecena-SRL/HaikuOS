@@ -2,10 +2,14 @@
 //! davvero sul processore, ma ogni sua `syscall` si ferma da noi (`PTRACE_SYSEMU`) e non arriva mai a Linux.
 use haiku_cushion::files::{Files, Stat, Tree, What};
 use haiku_cushion::mem::{Page, R, W, X};
+use haiku_cushion::net::Net;
 use haiku_cushion::{Cpu, Machine, Session, Trap, World, ENOENT, RAX, RIP};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -313,6 +317,76 @@ impl Files for Real {
     }
 }
 
+/// Rete di prova: ogni indirizzo porta al server `port` di questa macchina; il solo nome che esiste è `prova.test`.
+/// Con `port` 0 è la rete vera, per le prove che si lanciano a mano; lì `github.prova` è il GitHub finto
+/// (`x86/scripts/github-finto.py`), alla porta $GITHUB_FINTO di questa macchina.
+#[derive(Default)]
+pub struct Wire {
+    port: u16,
+    c: RefCell<BTreeMap<u32, TcpStream>>,
+    next: Cell<u32>,
+}
+
+/// Un indirizzo che in rete non c'è (RFC 5737).
+const PROVA: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
+
+impl Wire {
+    pub fn new(port: u16) -> Wire {
+        Wire { port, ..Wire::default() }
+    }
+}
+
+impl Net for Wire {
+    fn connect(&self, to: SocketAddr) -> Result<u32, i64> {
+        let (port, ip) = match to {
+            SocketAddr::V4(a) if self.port == 0 && *a.ip() == PROVA => (std::env::var("GITHUB_FINTO").map_or(1, |p| p.parse().unwrap()), [127, 0, 0, 1]),
+            SocketAddr::V4(a) if self.port == 0 => (a.port(), a.ip().octets()),
+            _ => (if to.port() == 80 { self.port } else { 1 }, [127, 0, 0, 1]),
+        };
+        // SAFETY: socket nuovo, dato subito a `TcpStream`; indirizzo valido per la durata della chiamata.
+        let s = unsafe {
+            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0);
+            let a = libc::sockaddr_in { sin_family: 2, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(ip) }, sin_zero: [0; 8] };
+            libc::connect(fd, (&a as *const libc::sockaddr_in).cast(), 16);
+            TcpStream::from_raw_fd(fd)
+        };
+        self.next.set(self.next.get() + 1);
+        self.c.borrow_mut().insert(self.next.get(), s);
+        Ok(self.next.get())
+    }
+    fn ready(&self, c: u32) -> u64 {
+        let mut p = libc::pollfd { fd: self.c.borrow()[&c].as_raw_fd(), events: 0x2005, revents: 0 };
+        // SAFETY: una sola voce, viva.
+        unsafe { libc::poll(&mut p, 1, 0) };
+        p.revents as u64
+    }
+    fn recv(&self, c: u32, b: &mut [u8]) -> Option<usize> {
+        match (&self.c.borrow()[&c]).read(b) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+            r => Some(r.unwrap_or(0)),
+        }
+    }
+    fn send(&self, c: u32, b: &[u8]) -> Option<usize> {
+        (&self.c.borrow()[&c]).write(b).ok()
+    }
+    fn shut(&self, c: u32) {
+        let _ = self.c.borrow()[&c].shutdown(std::net::Shutdown::Write);
+    }
+    fn close(&self, c: u32) {
+        self.c.borrow_mut().remove(&c).expect("chiusa due volte");
+    }
+    fn resolve(&self, name: &str, v6: bool) -> Option<Vec<IpAddr>> {
+        if self.port == 0 {
+            if name == "github.prova" {
+                return Some(if v6 { vec![] } else { vec![PROVA.into()] });
+            }
+            use std::net::ToSocketAddrs;
+            return Some((name, 80).to_socket_addrs().ok()?.map(|a| a.ip()).filter(|a| a.is_ipv6() == v6).collect());
+        }
+        Some(if name == "prova.test" && !v6 { vec![[10, 1, 2, 3].into()] } else { vec![] })
+    }
+}
+
 pub struct Done {
     pub out: String,
     pub err: String,
@@ -322,7 +396,11 @@ pub struct Done {
 }
 
 /// Avvia e segue un programma fino alla fine; `input` è quello che legge.
-pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, mut each: impl FnMut(&mut Session)) -> Done {
+pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, each: impl FnMut(&mut Session)) -> Done {
+    run_net(files, cwd, args, input, tty, None, each)
+}
+
+pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, net: Option<&dyn Net>, mut each: impl FnMut(&mut Session)) -> Done {
     let t0 = Instant::now();
     let limit = std::env::var("LIMITE").map_or(60, |l| l.parse().unwrap());
     let mono = || t0.elapsed().as_nanos() as u64;
@@ -335,7 +413,7 @@ pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Op
         x
     };
     let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).expect("cartella di partenza");
-    let mut w = World { files, mono: &mono, real, random: &mut random, cores: 2, ram_mb: 1024 };
+    let mut w = World { files, mono: &mono, real, random: &mut random, cores: 2, ram_mb: 1024, net };
     let mut m = Host::default();
     let env = env().iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
     let path = if args[0].contains('/') { args[0].to_string() } else { format!("/usr/bin/{}", args[0]) };

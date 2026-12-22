@@ -12,7 +12,7 @@ mettere quel file in Applicazioni; toglierla è portarlo nel Cestino. Niente scr
 | File | App nata per | Oggi |
 |---|---|---|
 | `.hpk` | HaikuOS | parte |
-| `.hlw` | Linux | il pacchetto c'è; parte quando il kernel dichiara lo strato Linux |
+| `.hlw` | Linux | parte: la prepara questo computer dai pacchetti di Ubuntu ([compat-layer.md](compat-layer.md) §0) |
 | `.hwin` | Windows | come sopra, strato da fare |
 | `.hmac` | Mac | come sopra, per ultimo |
 
@@ -40,6 +40,11 @@ catena certificato        chiave dello sviluppatore + firma della chiave radice 
 Regole di lettura (come `debpkg`): percorso assoluto, `..`, componenti vuote o tipo sconosciuto
 rifiutano **l'intero pacchetto**. Nessun link simbolico. Limiti: 64 MB per file, 256 file, manifest 16 KB; la scrivania apre pacchetti fino a 32 MB.
 
+**Versione 2 (`pkg/src/capo.rs`), per le app grandi.** In testa sta il *capo*: manifest e indice, con percorso, posto,
+misura e SHA-256 di ogni file. La firma copre il capo, quindi per aprire un'app da 100 MB se ne leggono pochi KB e il resto
+arriva dal disco quando serve. I file da 64 KB in su cominciano a multipli di 64 KB, così due app con la stessa libreria
+ne tengono una copia sola. Oggi la usano solo le app Linux, firmate con la chiave di questo computer.
+
 ## 3. Manifest (`haiku-package.toml`)
 
 ```toml
@@ -53,6 +58,7 @@ quota = { threads = 1, ram_kb = 4096, vram_kb = 0 }   # chiesta al monolite, non
 icon = "icona.png"             # quadrata, 16-512 punti; senza, una tessera con l'iniziale
 origin = "linux"               # haiku (se manca), linux, windows, android, mac
 window = "760x560"             # finestra all'apertura
+commands = "htop"              # app Linux: programmi che il Terminale trova per nome
 ```
 
 Ogni permesso fuori da `FREE` (schermo, tastiera) si chiede alla persona e sta in `/Library/Permissions`
@@ -137,5 +143,5 @@ Su GBA (288 KB) niente pacchetti: le app sono cartucce.
 
 - App di altri da scaricare: oggi non ce ne sono, e ogni sviluppatore va autorizzato con `hdev hpk sign-root`.
 - Avvio su ARM64: la scrivania installa e mostra, il gancio che fa partire i pacchetti c'è solo su x86-64.
-- Compressione e pacchetti oltre 32 MB.
+- Compressione, e la versione 2 per le app di HaikuOS (oggi fino a 32 MB).
 - Prova su un PC vero e misura del tempo di verifica sui computer lenti di Ivan (Nexus 7, MacBook 2019).

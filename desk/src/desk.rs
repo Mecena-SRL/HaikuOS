@@ -485,7 +485,7 @@ pub struct Desk {
     full_hint: Option<u32>,
     cap_flash: Option<u32>,
     /// File mostrato dall'anteprima rapida.
-    pub ql: Option<Id>,
+    ql: rapida::Rapida,
     pub notifs: Vec<Notif>,
     toasts: Vec<(Notif, u32)>,
     /// Ultimo foglio chiuso, da riaprire per 8 s («Foglio chiuso · Annulla»).
@@ -597,8 +597,9 @@ pub struct Desk {
     cursor_drawn: Rect,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
+    ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
-    caldi: Vec<(u32, Rect)>,
+    caldi: Vec<(u32, Rect, bool)>,
     pub cursor: Cursor,
     reqs: Vec<Req>,
     /// Appunti di testo del sistema (`Ctx::clip`).
@@ -689,10 +690,11 @@ macro_rules! ctx {
 // Dopo `ctx!`, che usa.
 mod fogli;
 mod porta;
+mod rapida;
 pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
-fn ease(t: i32, spring: bool) -> i32 {
+pub(crate) fn ease(t: i32, spring: bool) -> i32 {
     let t = t.clamp(0, 1024);
     let u = 1024 - t;
     let out = 1024 - u * u / 1024 * u / 1024;
@@ -773,7 +775,7 @@ impl Desk {
             cap_thumb: None,
             full_hint: None,
             cap_flash: None,
-            ql: None,
+            ql: rapida::Rapida::default(),
             notifs: Vec::new(),
             toasts: Vec::new(),
             closed: None,
@@ -844,6 +846,7 @@ impl Desk {
             dirty: Rect::new(0, 0, 0, 0),
             cursor_drawn: Rect::default(),
             ptr_hide: false,
+            ptr_mosso: 0,
             caldi: Vec::new(),
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
@@ -1151,6 +1154,7 @@ impl Desk {
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
+            AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
             AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
         }
     }
@@ -1652,8 +1656,8 @@ impl Desk {
     }
 
     /// All'avvio, dal kernel: un'app trovata su disco (nome del file, byte, nel Cestino).
-    pub fn carica_app(&mut self, id: &str, b: &[u8], cestino: bool) -> bool {
-        let ok = crate::pacchetti::carica(&mut self.fs, id, b, cestino);
+    pub fn carica_app(&mut self, id: &str, len: u64, cestino: bool) -> bool {
+        let ok = crate::pacchetti::carica(&mut self.fs, id, len, cestino);
         if ok && !cestino {
             self.ia_completa();
         }
@@ -2392,7 +2396,7 @@ impl Desk {
     /// `Req::Unlock` vuole la password di chi è entrato; per installare un'app, se non è un
     /// amministratore, quella di un amministratore.
     fn unlock_mia(&self) -> bool {
-        self.unlock_for.is_some_and(|k| k != AppKind::Installer || self.acc.user(self.uid).is_some_and(|u| u.admin))
+        self.unlock_for.is_some_and(|k| !matches!(k, AppKind::Installer | AppKind::Terminal) || self.acc.user(self.uid).is_some_and(|u| u.admin))
     }
 
     /// Password giusta: chi l'aveva chiesta va avanti.
@@ -2462,7 +2466,7 @@ impl Desk {
     /// Titolo, perché e di chi è la password: per il riquadro e per il lettore di schermo.
     fn admin_testi(&self) -> [String; 3] {
         let admins = self.admins();
-        let (mine, inst) = (self.unlock_mia(), self.unlock_for == Some(AppKind::Installer));
+        let (mine, inst) = (self.unlock_mia(), matches!(self.unlock_for, Some(AppKind::Installer | AppKind::Terminal)));
         let uid = if mine { Some(self.uid) } else { admins.get(self.admin_sel).copied() };
         let name = uid.and_then(|u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
         let what = if inst { "Un'app nuova entra in Applicazioni, per tutti." } else if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
@@ -2678,6 +2682,10 @@ impl Desk {
             busy = true;
         }
         busy |= self.porta_tick();
+        // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
+        if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
+            (self.ptr_hide, busy) = (true, true);
+        }
         if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
             self.aiuto.echo = None;
             self.scene_ok = false;
@@ -2777,9 +2785,7 @@ impl Desk {
                 busy = true;
             }
         }
-        if self.overlay == Overlay::QuickLook && self.ql.map_or(false, |f| matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Video { .. }))) {
-            busy = true;
-        }
+        busy |= self.ql_tick(dt);
         // I tre cerchi si muovono per 150 ms al passaggio: solo il foglio (o la barra) che li ha.
         for (id, k, t0) in self.ctl {
             if k > 0 && now.wrapping_sub(t0) <= 170 {
@@ -3244,11 +3250,13 @@ impl Desk {
                 self.damage(r.inset(-8));
             }
         }
-        self.ptr_hide &= (x, y) == (ox, oy);
+        if (x, y) != (ox, oy) {
+            (self.ptr_hide, self.ptr_mosso) = (false, self.now);
+        }
         // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
         let (prima, dopo) = (self.caldo(ox, oy), self.caldo(x, y));
         if prima != dopo {
-            for (id, _) in [prima, dopo].into_iter().flatten() {
+            for (id, ..) in [prima, dopo].into_iter().flatten() {
                 self.index(id).map(|i| self.damage(self.wins[i].frame));
             }
         }
@@ -3349,7 +3357,7 @@ impl Desk {
     }
 
     /// Il controllo di un foglio in (x, y).
-    fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect)> {
+    fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect, bool)> {
         let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None)?].id;
         let (x, y) = (x * self.scale >> 8, y * self.scale >> 8);
         self.caldi.iter().rev().find(|c| c.0 == id && c.1.contains(x, y)).copied()
@@ -3397,9 +3405,9 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive.
-            if self.caldo(x, y).is_some() {
-                return Cursor::Arrow;
+            // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive; sopra un campo la I.
+            if let Some((.., scrive)) = self.caldo(x, y) {
+                return if scrive { Cursor::Text } else { Cursor::Arrow };
             }
             if let Some(c) = self.wins[i].campo_in(x, y) {
                 return if c.vista.borrow().canc.contains(x, y) { Cursor::Arrow } else { Cursor::Text };
@@ -4240,6 +4248,7 @@ impl Desk {
                 player::premi(&mut self.media, t, q, x);
                 self.scene_ok = false;
             }
+            Drag::None if self.overlay == Overlay::QuickLook => self.ql_drag(x),
             Drag::None if self.overlay == Overlay::Capture => {
                 if let Some((sx, sy)) = self.cap_drag {
                     self.cap_sel = Some(Rect::new(sx.min(x), sy.min(y), (x - sx).abs(), (y - sy).abs()));
@@ -4273,6 +4282,7 @@ impl Desk {
     fn release(&mut self, x: i32, y: i32) {
         self.left = false;
         self.scene_ok = false;
+        self.ql_up();
         if self.overlay == Overlay::Capture && self.cap_drag.take().is_some() {
             // Senza barra (Cmd+Maiusc+4): al rilascio si cattura subito la selezione.
             if !self.cap_bar {
@@ -6721,7 +6731,12 @@ impl Desk {
             ((p.dx(x), p.dy(y)), self.left.then(|| (p.dx(gx), p.dy(gy))))
         });
         p.strato = self.wins[i].id;
+        let th = self.th;
+        if self.wins[i].app.buio() {
+            self.th = self.sera();
+        }
         self.paint_foglio(p, i, focus, mano);
+        self.th = th;
         (p.strato, p.mano, p.dietro) = (0, None, false);
     }
 
@@ -6931,8 +6946,8 @@ impl Desk {
             p.circle(cx, cy, d / 2, c);
             ctl_sign(p, k, cx, cy, d, t, false, s);
         }
-        if !self.wins[i].full {
-            // Presa: sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
+        if !self.wins[i].full && !self.wins[i].app.buio() {
+            // Presa (sopra un video no: lì ci sono i tasti): sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
             let (o, c) = (self.presa_o(), mix(th.window, th.text, 40));
             for a in 0..3 {
                 for b in 0..3 - a {
@@ -8694,142 +8709,6 @@ impl Desk {
     /// Per le prove: le righe della scheda (0 Generale, 1 Dettagli) delle Proprietà di `f`.
     pub fn prop_righe(&self, f: Id, scheda: usize) -> Vec<(&'static str, String, u16)> {
         apps::proprieta::righe(&self.fs, &self.predefinite, self.now_min(), f, scheda)
-    }
-
-    /// Anteprima rapida (Spazio): pannello sopra le finestre; None la chiude.
-    pub fn quick_look(&mut self, f: Option<Id>) {
-        match f.filter(|&f| self.fs.exists(f)) {
-            Some(f) if !(self.overlay == Overlay::QuickLook && self.ql == Some(f)) => {
-                self.ql = Some(f);
-                self.overlay = Overlay::QuickLook;
-                self.overlay_t0 = self.now;
-            }
-            _ => {
-                self.ql = None;
-                if self.overlay == Overlay::QuickLook {
-                    self.overlay = Overlay::None;
-                }
-            }
-        }
-        self.scene_ok = false;
-    }
-
-    fn ql_rect(&self) -> Rect {
-        let w = (self.w * 62 / 100).max(260);
-        let h = (self.h * 70 / 100).max(180);
-        Rect::new((self.w - w) / 2, (self.h - h) / 2 + self.th.bar_h / 2, w, h)
-    }
-
-    fn ql_key(&mut self, k: Key, m: Mods) {
-        match k {
-            Key::Char(' ') | Key::Esc => self.quick_look(None),
-            Key::Enter => {
-                if let Some(f) = self.ql {
-                    self.quick_look(None);
-                    self.open(AppKind::Preview, Some(f));
-                }
-            }
-            Key::Char('y') if m.cmd() => self.quick_look(None),
-            _ => {
-                // Le frecce scorrono la selezione dell'app sotto (File) e l'anteprima la segue.
-                if let Some(i) = self.top_index() {
-                    let used = {
-                        let mut cx = ctx!(self);
-                        self.wins[i].app.key(&mut cx, k, m)
-                    };
-                    self.reqs.retain(|r| !matches!(r, Req::QuickLook(_)));
-                    if used {
-                        if let Some(f) = self.wins[i].app.selected() {
-                            self.ql = Some(f);
-                        }
-                    }
-                }
-            }
-        }
-        self.scene_ok = false;
-    }
-
-    /// Clic nell'anteprima rapida. False se il clic è fuori (prosegue sotto e la chiude).
-    fn ql_press(&mut self, x: i32, y: i32) -> bool {
-        let r = self.ql_rect();
-        if !r.contains(x, y) {
-            self.quick_look(None);
-            return false;
-        }
-        if Rect::new(r.x + 10, r.y + 8, 16, 16).inset(-4).contains(x, y) {
-            self.quick_look(None);
-        } else if Rect::new(r.r() - 170, r.y + 6, 160, 24).contains(x, y) {
-            if let Some(f) = self.ql {
-                self.quick_look(None);
-                self.open(AppKind::Preview, Some(f));
-            }
-        }
-        true
-    }
-
-    fn paint_quicklook(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let Some(f) = self.ql.filter(|&f| self.fs.exists(f)) else { return };
-        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
-        let r0 = self.ql_rect();
-        let k = 900 + t * 100 / 1024;
-        let r = Rect::new(r0.cx() - r0.w * k / 2000, r0.cy() - r0.h * k / 2000, r0.w * k / 1000, r0.h * k / 1000);
-        let old = p.opacity;
-        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        p.shadow(r, 12, 40, 14, rgba(0, 140));
-        p.frost(r, 12, if th.dark { rgba(0x222225, 225) } else { rgba(0xF4F4F6, 225) });
-        p.stroke(r, 12, 1, th.glass_border);
-        let n = self.fs.node(f).clone();
-        // Barra: chiudi, nome, «Apri con Anteprima».
-        p.circle(r.x + 18, r.y + 16, 6, th.red);
-        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(r.x + 14, r.y + 12, 8, 8), rgba(0, 150));
-        p.text_center(Rect::new(r.x + 40, r.y + 4, r.w - 220, 24), th.fs, &n.name, th.text, Weight::Bold);
-        let br = Rect::new(r.r() - 170, r.y + 6, 160, 22);
-        p.rrect(br, 6, th.sel_soft);
-        p.text_center(br, th.fs_small, "Apri con Anteprima", th.text, Weight::Regular);
-        let body = Rect::new(r.x + 14, r.y + 36, r.w - 28, r.h - 50);
-        match &n.kind {
-            Kind::Image { .. } | Kind::Video { .. } => {
-                let (aw, ah) = aspect(&self.fs, f);
-                let s = (body.w * 1024 / aw.max(1)).min(body.h * 1024 / ah.max(1));
-                let ir = body.centered(aw * s / 1024, ah * s / 1024);
-                let d = p.dev(ir);
-                // I video si muovono nell'anteprima.
-                let frame = if matches!(n.kind, Kind::Video { .. }) { (self.now / 200) as i32 * 16 } else { 0 };
-                let b = self.thumbs.frame(&self.fs, f, d.w.clamp(1, 1600), d.h.clamp(1, 1000), frame).clone();
-                p.image(&b, ir, 4);
-            }
-            Kind::Text(t) | Kind::Code(t) => {
-                let page = Rect::new(body.cx() - body.w.min(640) / 2, body.y, body.w.min(640), body.h);
-                p.fill(page, rgb(0xFFFFFF));
-                let oc = p.clip_to(page.inset(20));
-                let face = if matches!(n.kind, Kind::Code(_)) { crate::text::Face::Mono } else { crate::text::Face::Ui };
-                for (i, l) in t.lines().enumerate() {
-                    p.text_ex(page.x + 24, page.y + 22 + i as i32 * (th.fs + 6), th.fs, l, rgb(0x102139), face, Weight::Regular);
-                }
-                p.restore(oc);
-            }
-            Kind::Audio { title, artist, album, secs, .. } => {
-                let s = body.h.min(body.w / 2) * 7 / 10;
-                let ar = Rect::new(body.x + body.w / 6, body.cy() - s / 2, s, s);
-                let d = p.dev(ar);
-                let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
-                p.shadow(ar, 8, 16, 6, rgba(0, 90));
-                p.image(&b, ar, 8);
-                let tx = ar.r() + 30;
-                p.text_b(tx, ar.y + 10, th.fs_title * 3 / 2, title, th.text);
-                p.text(tx, ar.y + 20 + th.fs_title * 2, th.fs, artist, th.text2);
-                p.text(tx, ar.y + 30 + th.fs_title * 2 + th.fs, th.fs, album, th.text2);
-                p.text(tx, ar.y + 40 + th.fs_title * 2 + th.fs * 2, th.fs_small, &format!("{}:{:02}", secs / 60, secs % 60), th.text3);
-            }
-            _ => {
-                let s = body.h.min(160);
-                draw_app(p, &mut self.icons, icona_di(&self.fs, f), Rect::new(body.cx() - s / 2, body.cy() - s * 3 / 4, s, s));
-                let info = if n.is_dir() { format!("Cartella — {} elementi", self.fs.count(f)) } else { format!("{} — {}", n.type_name(), crate::fs::human_size(n.size)) };
-                p.text_center(Rect::new(body.x, body.cy() + s / 3, body.w, th.fs + 8), th.fs, &info, th.text2, Weight::Regular);
-            }
-        }
-        p.opacity = old;
     }
 
     // ------------------------------------------------------------------ istantanee

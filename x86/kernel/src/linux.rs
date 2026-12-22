@@ -291,7 +291,7 @@ pub fn selftest() -> bool {
         }
         let root = files.root();
         let mono = || crate::timer::now_us() * 1000;
-        let mut w = World { files: &mut files, mono: &mono, real: 0, random: &mut crate::rng::u64, cores: 1, ram_mb: 256 };
+        let mut w = World { files: &mut files, mono: &mono, real: 0, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
         let mut s = match Session::start(m, &mut w, "/prova", alloc::vec![b"prova".to_vec()], Vec::new(), root, None) {
             Ok(s) => s,
             Err(e) => {

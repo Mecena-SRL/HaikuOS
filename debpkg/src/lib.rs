@@ -30,8 +30,10 @@ pub enum Entry<'a> {
     Dir(&'a [u8]),
     /// File regolare: percorso e contenuto.
     File(&'a [u8], &'a [u8]),
-    /// Collegamento simbolico o fisico: percorso e bersaglio. Non viene seguito.
+    /// Collegamento simbolico: percorso e bersaglio, com'è scritto. Non viene seguito.
     Link(&'a [u8], &'a [u8]),
+    /// Collegamento fisico: percorso e file già visto, validato come i percorsi.
+    Hard(&'a [u8], &'a [u8]),
 }
 
 const AR_MAGIC: &[u8] = b"!<arch>\n";
@@ -117,7 +119,7 @@ pub fn ar_find(buf: &[u8], want: impl Fn(&[u8]) -> bool) -> Result<(&[u8], &[u8]
 /// Un errore interrompe tutto: un pacchetto malformato non viene estratto a metà.
 pub fn tar_walk<'a>(buf: &'a [u8], mut f: impl FnMut(Entry<'a>)) -> Result<(), Error> {
     let mut pos = 0;
-    let mut long: Option<&'a [u8]> = None; // nome GNU `L` per la voce successiva
+    let (mut long, mut to): (Option<&'a [u8]>, _) = (None, None); // nome e bersaglio lunghi (GNU `L` e `K`) per la voce successiva
     while pos < buf.len() {
         let h = buf.get(pos..pos + BLK).ok_or(Error::Tar)?;
         if h.iter().all(|&b| b == 0) {
@@ -134,15 +136,21 @@ pub fn tar_walk<'a>(buf: &'a [u8], mut f: impl FnMut(Entry<'a>)) -> Result<(), E
             long = Some(cstr(data));
             continue;
         }
+        if kind == b'K' {
+            to = Some(cstr(data));
+            continue;
+        }
         if &h[257..262] == b"ustar" && h[345] != 0 {
             return Err(Error::Unsupported); // prefisso ustar: non ricostruibile senza allocazione
         }
         let raw = long.take().unwrap_or_else(|| cstr(&h[..100]));
         let name = safe(raw)?;
+        let target = to.take().unwrap_or_else(|| cstr(&h[157..257]));
         match kind {
             b'0' | 0 if !name.is_empty() => f(Entry::File(name, data)),
             b'5' if !name.is_empty() => f(Entry::Dir(name)),
-            b'1' | b'2' => f(Entry::Link(name, cstr(&h[157..257]))),
+            b'1' => f(Entry::Hard(name, safe(target)?)),
+            b'2' => f(Entry::Link(name, target)),
             b'0' | b'5' | 0 => {}
             _ => return Err(Error::Unsupported),
         }

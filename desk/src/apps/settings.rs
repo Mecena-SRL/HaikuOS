@@ -215,7 +215,7 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
-    /// Pagina d'apertura: Cerca e le caselle (Esc dal pannello la riapre).
+    /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
     /// Casella o risultato scelto nell'apertura; riga col fuoco nel pannello.
     sel: usize,
@@ -226,6 +226,8 @@ pub struct Settings {
     /// Cerca: testo e risultati (pannello, voce; voce vuota = il pannello).
     pub q: ui::TextField,
     found: Vec<(Pane, &'static str)>,
+    /// Pannello da cui si è cominciato a cercare: Esc ci torna.
+    da: Option<Pane>,
     /// Voce scelta in Cerca: la riga prende il fuoco al disegno.
     mark: &'static str,
     /// Evidenzia le modifiche (KDE): le righe diverse dai predefiniti hanno il segno del sigillo.
@@ -262,8 +264,15 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
 fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
     use crate::{apps::iso, pacchetti};
     let mie = iso::PROGS.iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
-    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| Some((pacchetti::nome(n), pacchetti::chiave(n), pacchetti::app(n)?.caps)));
-    mie.chain(altre)
+    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| {
+        // Un'app Linux non dichiara niente: c'è da quando ha chiesto qualcosa.
+        let k = pacchetti::chiave(n);
+        Some((pacchetti::nome(n), k.clone(), pacchetti::app(n)?.caps | crate::perms::get(&k).0))
+    });
+    // I programmi Linux del Terminale, da quando uno ha chiesto qualcosa.
+    let t = crate::linux::TERMINALE;
+    let linux = Some((t, t.into(), crate::perms::get(t).0)).filter(|x| x.2 != 0);
+    mie.chain(altre).chain(linux)
         .flat_map(|(n, k, c): (_, String, u32)| (0..32).map(|b| 1u32 << b).filter(move |b| c & b & !haiku_caps::Caps::FREE.bits() != 0).map(move |b| (n, k.clone(), b)))
         .collect()
 }
@@ -333,7 +342,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -360,6 +369,9 @@ impl Settings {
         self.prune = false;
         self.rete = None;
         self.kbd |= !mark.is_empty();
+        self.da = None;
+        self.q.set("");
+        self.refind();
     }
 
     /// Risultati di Cerca: pannelli per nome o sinonimo, poi le voci per nome.
@@ -388,7 +400,8 @@ impl Settings {
     fn act(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL | SEARCH => (self.home, self.scroll) = (true, 0),
+            ALL => (self.home, self.scroll) = (true, 0),
+            SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
                 cx.reqs.push(Req::Restyle);
@@ -419,6 +432,7 @@ impl Settings {
             FOUND.. => {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
+                    cx.reqs.push(Req::Cerca(false));
                 }
             }
             700..=799 => {
@@ -781,16 +795,12 @@ impl Settings {
 }
 
 impl Settings {
-    /// Apertura: Cerca in alto, poi le caselle delle categorie (1a) o i risultati.
+    /// Apertura: le caselle delle categorie (1a), o i risultati della Cerca nel titolo.
     fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect) {
         let th = *cx.th;
         let small = area.h < 400;
-        let fh = th.row_h + 6;
         let mut y = area.y + 6 - self.scroll;
-        let q = self.q.text.clone();
-        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &self.q, true, tr("Cerca un'impostazione"), "", cx.mouse, &th);
-        y += fh + 14;
-        if !q.is_empty() {
+        if !self.q.text.is_empty() {
             if self.found.is_empty() {
                 p.text(area.x + 4, y, th.fs, "Nessuna impostazione trovata", th.text2);
             }
@@ -1325,16 +1335,13 @@ impl Settings {
                 Key::Up => self.sel = self.sel.saturating_sub(cols),
                 Key::Enter if typed => self.act(cx, FOUND + self.sel as u16),
                 Key::Enter => self.act(cx, 1000 + self.sel as u16),
-                Key::Esc if typed => {
-                    self.q.set("");
-                    self.refind();
+                Key::Esc if typed => self.cerca_key(cx, k, m),
+                // Scrivere accende la Cerca del titolo.
+                Key::Char(c) if !m.cmd() && !m.alt && c != ' ' => {
+                    cx.reqs.push(Req::Cerca(true));
+                    self.cerca_key(cx, k, m);
                 }
-                _ => {
-                    if !self.q.key(k, m) {
-                        return false;
-                    }
-                    self.refind();
-                }
+                _ => return false,
             }
             return true;
         }
@@ -1472,11 +1479,44 @@ impl App for Settings {
         vec![
             MenuItem::new("Indietro", "Esc", ALL).sym(Sym::Back),
             MenuItem::new("Predefiniti", "", DEFAULTS).sym(Sym::Undo).enabled(!self.changed.is_empty()),
-            MenuItem::new("Cerca", "Ctrl F", SEARCH).sym(Sym::Search),
         ]
     }
     fn campi(&mut self) -> Vec<&mut ui::TextField> {
-        alloc::vec![&mut self.q, &mut self.pw]
+        alloc::vec![&mut self.pw]
+    }
+    fn cerca(&self) -> Option<(ui::TextField, String)> {
+        let stato = match self.found.len() {
+            _ if self.q.text.is_empty() => String::new(),
+            0 => crate::lang::say("Nessun risultato", "No results").into(),
+            n => format!("{n} {}", crate::lang::say(if n == 1 { "trovata" } else { "trovate" }, "found")),
+        };
+        (!self.home || self.wizard == 5).then(|| (self.q.clone(), stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut ui::TextField> {
+        Some(&mut self.q)
+    }
+    /// I risultati prendono il posto del pannello; Esc rimette quello di prima.
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        match k {
+            Key::Esc => {
+                self.q.set("");
+                self.refind();
+                if let Some(pn) = self.da.take() {
+                    self.open(pn, "");
+                }
+            }
+            Key::Down | Key::Up | Key::Enter => {
+                self.keys(cx, k, m);
+            }
+            _ if self.q.key(k, m) => {
+                if !self.home {
+                    (self.da, self.home) = (Some(self.pane), true);
+                }
+                self.scroll = 0;
+                self.refind();
+            }
+            _ => {}
+        }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.kbd = false;
@@ -1550,7 +1590,8 @@ impl App for Settings {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let panes = PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
         let tail = [MenuItem::sep(), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
-        vec![("Vista", core::iter::once(MenuItem::new("Tutte le impostazioni", "Esc", ALL)).chain(panes).chain(tail).collect())]
+        let su = [MenuItem::new("Cerca", "Ctrl F", SEARCH), MenuItem::new("Tutte le impostazioni", "Esc", ALL)];
+        vec![("Vista", su.into_iter().chain(panes).chain(tail).collect())]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.act(cx, id);

@@ -74,6 +74,42 @@ pub(super) struct Run<'a> {
 
 const DOTS: u32 = 3;
 
+impl Run<'_> {
+    /// `text-wrap: balance`: la larghezza più stretta che non aggiunge righe (fino a sei).
+    fn balanced(&self, w: f32, indent: f32) -> f32 {
+        if self.toks.iter().any(|t| matches!(t.k, Tk::Atom(_) | Tk::Float(_) | Tk::Block(_))) {
+            return f32::MAX;
+        }
+        // Quante righe servono; `None` se una parola non entra.
+        let lines = |w: f32| {
+            let (mut n, mut used, mut content, mut cut, mut j) = (1, indent, false, None, 0);
+            while let Some(t) = self.toks.get(j) {
+                let space = matches!(t.k, Tk::Space(..));
+                if matches!(t.k, Tk::Br(_)) {
+                    (n, used, content, cut) = (n + 1, 0.0, false, None);
+                } else if used + t.w > w + 0.02 && t.w > 0.0 && !space {
+                    j = cut?;
+                    (n, used, content, cut) = (n + 1, 0.0, false, None);
+                    continue;
+                } else if content || !matches!(t.k, Tk::Space(_, _, true)) {
+                    used += t.w;
+                    content |= matches!(t.k, Tk::Word(..));
+                    cut = if t.brk { Some(j + 1) } else { cut };
+                }
+                j += 1;
+            }
+            Some(n)
+        };
+        let Some(n) = lines(w).filter(|n| (2..=6).contains(n)) else { return f32::MAX };
+        let (mut lo, mut hi) = (0.0, w);
+        while hi - lo > 0.5 {
+            let mid = (lo + hi) / 2.0;
+            if lines(mid) == Some(n) { hi = mid } else { lo = mid }
+        }
+        hi
+    }
+}
+
 /// Pezzo messo su una riga.
 struct Piece {
     t: usize,
@@ -137,8 +173,7 @@ impl<'a> Layout<'a> {
 
     fn face(&mut self, s: &ComputedStyle) -> usize {
         let fonts = self.i.images.map_or(&[][..], |c| &c.fonts);
-        let web = if fonts.is_empty() { 0 } else { crate::font::choose(fonts, &s.font_family, s.font_weight as u16, s.italic) };
-        let face = Face { web, kind: if s.monospace { 2 } else { s.serif as u8 }, weight: (s.font_weight / 100).clamp(1, 9) as u8, italic: s.italic };
+        let face = super::face(s, fonts);
         if let Some(i) = self.faces.iter().position(|f| f.face == face) {
             return i;
         }
@@ -223,7 +258,7 @@ impl<'a> Layout<'a> {
         let (asc, desc) = self.metrics(s);
         // Lo spazio sopra è intero: la linea di base non cade a metà di un pixel.
         let lh = self.line_h(s);
-        let above = asc + super::floor((lh - asc - desc) / 2.0);
+        let above = asc + crate::math::floor((lh - asc - desc) / 2.0);
         let own = s.underline || s.line_through;
         let deco = Deco { under: up.under || s.underline, strike: up.strike || s.line_through, color: if own { Some(s.deco_color.unwrap_or(s.color)) } else { up.color } };
         Ink { node, s, face, asc, desc, above, below: lh - above, deco }
@@ -471,6 +506,7 @@ impl<'a> Layout<'a> {
         // Float già posizionati (indice del pezzo dopo l'ultimo) e margine dell'ultimo blocco.
         let mut done = 0usize;
         let mut below = 0.0f32;
+        let fair = if s.balance { r.balanced(w, if first { s.text_indent.resolve(w) } else { 0.0 }) } else { f32::MAX };
         while i < toks.len() {
             if let Tk::Block(k) = toks[i].k {
                 let ks = self.style(k);
@@ -555,7 +591,7 @@ impl<'a> Layout<'a> {
                     }
                     _ => {}
                 }
-                if used + p.w > lw + 0.02 && p.w > 0.0 && !matches!(t.k, Tk::Space(..)) {
+                if used + p.w > lw.min(fair) + 0.02 && p.w > 0.0 && !matches!(t.k, Tk::Space(..)) {
                     let word = matches!(t.k, Tk::Word(..)) && !matches!(ink.s.white_space, WhiteSpace::Pre | WhiteSpace::Nowrap);
                     if let Some((np, nt)) = cut.filter(|_| !(word && ink.s.break_all)) {
                         line.truncate(np);

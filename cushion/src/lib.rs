@@ -3,14 +3,15 @@
 //! questo codice è safe Rust, vede solo la memoria del programma (`Mem`) e i file che gli si danno (`Files`).
 //! La CPU la muove chi chiama (`Machine`): il kernel, o `ptrace` nelle prove sull'host.
 //!
-//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale. Non ci sono: rete,
-//! `ptrace`, mount, memoria condivisa fra processi. Una syscall sconosciuta risponde `-ENOSYS`.
+//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`).
+//! Non ci sono: `ptrace`, mount, memoria condivisa fra processi. Una syscall sconosciuta risponde `-ENOSYS`.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 pub mod files;
 pub mod mem;
+pub mod net;
 mod sys;
 
 use alloc::boxed::Box;
@@ -26,7 +27,7 @@ use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
 macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
 errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
 ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40
-ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ETIMEDOUT 110 }
+ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
 
 /// Registri nell'ordine in cui il kernel li salva: r15..r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs,
 /// rflags, rsp, ss.
@@ -101,6 +102,8 @@ pub(crate) const CHUNK: u64 = 4 << 20;
 /// Sotto queste pagine libere (una chiamata ne può prendere `CHUNK`) il programma si ferma, non il sistema.
 /// Con poca memoria, un sedicesimo di quella che la sessione può usare.
 const RESERVE: usize = 2048;
+/// Uscita che un turno può accumulare, circa.
+const OUT_STEP: usize = 4 << 20;
 
 /// Quello che il programma sa di fuori.
 pub struct World<'a> {
@@ -111,6 +114,8 @@ pub struct World<'a> {
     pub random: &'a mut dyn FnMut() -> u64,
     pub cores: u32,
     pub ram_mb: u32,
+    /// La rete, se il programma ha il permesso.
+    pub net: Option<&'a dyn net::Net>,
 }
 
 /// Capo di una pipe, con il segno che lo tiene aperto.
@@ -128,6 +133,8 @@ pub(crate) struct Pipe {
 pub(crate) enum Obj {
     File(u64),
     Dir(u64),
+    /// Cartella di `/proc`: il suo percorso lì dentro, vuoto per `/proc` stessa.
+    Proc(String),
     /// Il terminale della sessione; vero per gli errori (`stderr`).
     Tty(bool),
     Null,
@@ -139,8 +146,11 @@ pub(crate) enum Obj {
     Pipe(Option<End>, Option<End>),
     /// `eventfd`: un contatore; vero se si scala di uno alla volta.
     Event(Rc<Cell<u64>>, bool),
+    /// `timerfd`: quando scatta (0: fermo), ogni quanto, e se conta l'ora vera.
+    Timer(Rc<Cell<(u64, u64, bool)>>),
     /// `epoll`: i descrittori tenuti d'occhio.
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
+    Sock(net::SockRef),
 }
 
 pub(crate) struct Watch {
@@ -183,12 +193,19 @@ pub(crate) struct Proc {
     pending: u64,
     /// Sveglia (`alarm`): quando, e ogni quanto si ripete.
     alarm: Option<(u64, u64)>,
+    /// `timer_create`: segnale, thread che lo riceve (0: uno qualsiasi), valore, quando scatta (0: fermo) e ogni quanto,
+    /// se conta l'ora vera. E i segnali scattati col loro valore, per chi li aspetta (`rt_sigtimedwait`).
+    timers: BTreeMap<u64, ([u64; 5], bool)>,
+    fired: Vec<(u64, u64)>,
     /// Gestori dei segnali: funzione, opzioni, ritorno, segnali bloccati.
     actions: BTreeMap<u64, [u64; 4]>,
     /// Finito, col suo stato: resta finché il padre non lo raccoglie.
     zombie: Option<i32>,
     /// `vfork`: il padre aspetta che faccia `exec` o finisca.
     vfork: Option<i32>,
+    /// Quando è nato e quanto ha girato, in nanosecondi.
+    born: u64,
+    ran: u64,
 }
 
 #[derive(Clone)]
@@ -260,8 +277,13 @@ pub struct Session {
     gone: Vec<u32>,
     /// File cancellati, da buttare quando nessuno li tiene più aperti.
     orphans: Vec<u64>,
+    /// Socket aperti: si chiudono quando resta solo questo riferimento.
+    socks: Vec<net::SockRef>,
     /// Stato d'uscita del primo processo, quando ha finito.
     pub code: Option<i32>,
+    /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
+    pub may_ask: bool,
+    pub asks_net: bool,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -269,14 +291,14 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), code: None, unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, unknown: BTreeMap::new() };
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
         let term = |err| Rc::new(RefCell::new(Open { obj: Obj::Tty(err), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
         let pid = s.pid();
-        s.procs.insert(pid, Proc { pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, actions: BTreeMap::new(), zombie: None, vfork: None });
+        s.procs.insert(pid, Proc { pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
         s.tasks.push(Task { tid: pid, pid, cpu: img.cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() });
         Ok(s)
     }
@@ -291,11 +313,17 @@ impl Session {
         let end = (w.mono)().saturating_add(ns);
         let mut idle = 0;
         self.sweep(w);
+        self.hang_up(w);
         while self.code.is_none() && idle < self.tasks.len() {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
+            let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
+            if let Some(p) = self.procs.get_mut(&pid) {
+                p.ran += (w.mono)() - a;
+            }
             self.gone.drain(..).for_each(|s| m.drop_space(s));
-            if (w.mono)() >= end {
+            // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
+            if (w.mono)() >= end || self.out.len() > OUT_STEP {
                 break;
             }
         }
@@ -338,6 +366,9 @@ impl Session {
         }
         let mut did = false;
         for k in 0..2000 {
+            if self.out.len() > OUT_STEP {
+                return true;
+            }
             if self.signals(w, t) {
                 return true;
             }

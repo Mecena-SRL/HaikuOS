@@ -297,9 +297,9 @@ fn space_bar_quick_look_follows_the_selection() {
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::QuickLook);
-    let first = d.ql;
+    let first = d.ql_file();
     d.key(Key::Right, Mods::NONE);
-    assert!(d.ql.is_some() && d.ql != first, "le frecce cambiano il file in anteprima");
+    assert!(d.ql_file().is_some() && d.ql_file() != first, "le frecce cambiano il file in anteprima");
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
 }
@@ -970,6 +970,13 @@ fn settings_like_kde() {
     let hot = d.cfg.hot_corner;
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.cfg.hot_corner, !hot);
+    // La Cerca è quella del titolo anche da un pannello: Esc rimette il pannello di prima.
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("accento");
+    draw(&mut d);
+    assert!(st(&mut d).home && !st(&mut d).cerca().unwrap().1.is_empty());
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!st(&mut d).home && st(&mut d).pane == Pane::Spaces && st(&mut d).q.text.is_empty());
 }
 
 #[test]
@@ -1411,7 +1418,7 @@ fn orologio_come_gnome() {
     d.key(Key::Char('2'), alt);
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.head().iter().any(|v| v.label == "Salva"));
     (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
     d.type_text("730");
     d.key(Key::Enter, Mods::NONE);
@@ -1591,7 +1598,7 @@ fn contatti_come_gnome() {
     // Ctrl+N, nome, Invio: nuova persona scelta; Ctrl+D preferita.
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Salva"));
     d.type_text("Zoe Galli");
     d.key(Key::Enter, Mods::NONE);
     d.key(Key::Char('d'), ctrl);
@@ -4746,6 +4753,43 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(d.overlay, Overlay::None);
 }
 
+/// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore
+/// intero, che ha anche Casuale e Ripeti; Indietro, o il dito che tira giù, lo abbassa.
+#[test]
+fn sul_telefono_sale_il_riproduttore_intero() {
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::geom::Rect;
+    use haiku_desk::player::{zone, Misura, Tasto};
+    let mut d = desk(360, 780);
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
+    let id = d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    let r = Rect::new(12, 0, 336, 64);
+    for (q, t) in zone(Misura::Dito, r, &d.media, &d.th) {
+        assert!(matches!(t, Tasto::Brano | Tasto::Tempo) || q.w == 44, "{t:?} {q:?}");
+    }
+    let f = d.frame_of(id).unwrap();
+    let titolo = d.wins.last().unwrap().app.title(&d.fs);
+    d.click(f.x + 60, f.b() - 32);
+    d.tick(d.now + 400);
+    render(&mut d);
+    let album = d.wins.last().unwrap().app.title(&d.fs);
+    assert_ne!(titolo, album, "il titolo del brano sta sotto la copertina");
+    // Casuale: in fondo a sinistra, sotto la copertina.
+    let c = f.w - 48;
+    let y = (f.y..f.b()).step_by(20).find(|&y| {
+        d.click(f.x + 24 + 22, y);
+        d.tick(d.now + 600);
+        d.media.casuale
+    });
+    assert!(y.is_some_and(|y| y > f.y + c), "Casuale sotto la copertina");
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 400);
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), titolo);
+}
+
 /// Il player di sistema è uno: dalle Regolazioni si ferma Musica, si sposta il brano, si mescola; il
 /// segno del volume è muto e poi com'era.
 #[test]
@@ -4970,6 +5014,8 @@ fn i_pulsanti_si_accendono_da_soli() {
     // L'app disegna `ui::button` e basta: passaggio e pressione li mette il sistema.
     let mut d = desk(1280, 800);
     let (cestino, casa) = (d.fs.trash, d.fs.home);
+    let f = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+    d.fs.trash_it(f).unwrap(); // «Svuota…» c'è solo se c'è qualcosa.
     let id = d.open(AppKind::Files, Some(casa));
     d.set_frame(id, haiku_desk::geom::Rect::new(100, 60, 900, 560));
     d.settle();
@@ -4998,4 +5044,86 @@ fn i_pulsanti_si_accendono_da_soli() {
     let ombra = colore(&mut d, x, y);
     d.pointer(x + 30, y);
     assert_eq!(colore(&mut d, x, y), ombra, "coperto non sente il puntatore");
+}
+
+#[test]
+fn l_anteprima_rapida_suona_e_si_ferma_chiudendo() {
+    let mut d = desk(1280, 800);
+    let brani = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }));
+    d.quick_look(Some(brani[0]));
+    d.tick(d.now + 400);
+    render(&mut d);
+    assert!(d.ql_media().playing && d.ql_media().pos == 400, "un brano parte da solo");
+    // Il tondo in fondo mette in pausa, il segno accanto passa al brano dopo della cartella.
+    let r = d.ql_rect();
+    d.click(r.cx(), r.b() - 46);
+    d.tick(d.now + 100);
+    assert!(!d.ql_media().playing);
+    d.click(r.cx() + 48, r.b() - 46);
+    d.tick(d.now + 100);
+    assert!(d.ql_media().playing && d.ql_media().track != Some(brani[0]));
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert!(!d.ql_media().playing, "chiudendo si ferma");
+    // Il cerchio corallo chiude, il segno accanto apre con l'app giusta.
+    d.quick_look(Some(brani[0]));
+    let r = d.ql_rect();
+    d.click(r.x + 60, r.y + 20);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Music));
+}
+
+#[test]
+fn il_video_di_musica_riempie_il_foglio_al_buio() {
+    let mut d = desk(1280, 800);
+    let v = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[0];
+    let id = d.open(AppKind::Music, Some(v));
+    for _ in 0..3 {
+        d.tick(d.now + 400);
+        render(&mut d);
+    }
+    let f = d.frame_of(id).unwrap();
+    // I tasti: dopo due secondi se ne vanno, e tornano muovendo il puntatore.
+    let tondo = |d: &mut Desk| {
+        d.tick(d.now + 50);
+        render(d);
+        d.app_of(id).unwrap().cartellino(f.x + 28, f.b() - 28).is_some()
+    };
+    d.pointer(f.x + 26, f.b() - 28);
+    assert!(tondo(&mut d));
+    for _ in 0..6 {
+        d.tick(d.now + 450);
+        render(&mut d);
+    }
+    assert!(!tondo(&mut d), "i tasti restano sopra il video");
+    d.pointer(f.x + 30, f.b() - 28);
+    assert!(tondo(&mut d));
+    // F a schermo intero: niente intestazione; Esc torna al foglio, poi all'elenco dei video.
+    d.key(Key::Char('f'), Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), Rect::new(0, 0, 1280, 800));
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), f);
+    assert!(d.media.playing);
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 100);
+    assert!(!d.media.playing, "tornando all'elenco il video si ferma");
+}
+
+#[test]
+fn i_campi_delle_app_a_comandi_sono_quelli_del_sistema() {
+    // Password disegna `campo`: la barra a I e l'altezza vera le mette il sistema.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Passwords, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let y = (f.y..f.b()).find(|&y| {
+        d.pointer(f.r() - 200, y);
+        d.cursor == haiku_desk::app::Cursor::Text
+    });
+    assert!(y.is_some(), "sui campi c'è la barra a I");
 }

@@ -137,6 +137,8 @@ pub struct Fs {
     /// App installate, aperte senza installarle, e pacchetti in Applicazioni che la verifica ha
     /// rifiutato (`pacchetti`).
     pub installate: Vec<crate::pacchetti::Installata>,
+    /// App appena messe da `pacchetti::metti`, da dire alla scrivania.
+    pub messe: Vec<u8>,
     pub prove: Vec<(u8, Id)>,
     pub rifiutate: Vec<(Id, u32)>,
     /// Chi usa il computer non è un amministratore: Applicazioni si guarda e basta.
@@ -230,7 +232,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -697,8 +699,10 @@ impl Fs {
             return Err("Serve un amministratore");
         }
         let mut src = self.node(id).clone();
-        if let Some(b) = crate::pacchetti::byte(self, id) {
-            src.kind = Kind::Office(b.into_owned()); // un'app installata sta solo su disco
+        match crate::pacchetti::byte(self, id) {
+            Some(b) => src.kind = Kind::Office(b.into_owned()), // un'app installata sta solo su disco
+            None if crate::pacchetti::di(self, id).is_some() => return Err("Quest'app è fatta per questo computer: su un altro si installa da lì"),
+            None => {}
         }
         let n = self.free_name(dir, &src.name);
         let new = self.add(dir, &n, src.kind, src.size, now);

@@ -85,6 +85,7 @@ impl App for Contacts {
         if !self.pronto {
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.sync();
         }
         if let Some((k, to)) = self.c.go.take() {

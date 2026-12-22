@@ -1,0 +1,15 @@
+[package]
+name = "haudio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore audio di HaikuOS: formati, ricampionamento, mixer, orologi e contratto dei driver. Solo interi, no_std + alloc."
+
+# Crate puro, come `hgpu/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+
+# Le prove misurano decibel su migliaia di campioni: ottimizzate, durano un attimo.
+[profile.test]
+opt-level = 2
