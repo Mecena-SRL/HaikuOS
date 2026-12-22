@@ -12,7 +12,7 @@ use web::http::{Client, Connector, HttpError, Stream};
 
 use crate::console::{put_dec, puts};
 use crate::nic;
-use haiku_router::fuse::Class;
+use haiku_router::fuse::{Class, Medium, Prefer};
 
 const TIMEOUT_MS: i64 = 15_000;
 
@@ -55,19 +55,29 @@ impl Drop for KStream {
 static mut DESK_PORT: u16 = 40000;
 
 /// Rete per il browser della scrivania (`haiku_desk::apps::web::set_net`): stesse regole di
-/// `KConnector`, porte locali 40000..48999 per non incrociare gli aggiornamenti.
-pub fn desk_connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+/// `KConnector`, porte locali 40000..48999 per non incrociare gli aggiornamenti; `chi` è l'app.
+pub fn desk_connect(chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
     // SAFETY: un solo core, chiamata solo dal ciclo della scrivania.
     let p = unsafe {
         DESK_PORT = if DESK_PORT >= 48999 { 40000 } else { DESK_PORT + 1 };
         DESK_PORT
     };
-    KConnector { next_port: p - 1, class: Class::Normal }.connect(host, port, tls)
+    KConnector { next_port: p - 1, class: Class::Normal, prefer: prefer(chi) }.connect(host, port, tls)
+}
+
+/// Preferenza di rete dell'app `chi` (Impostazioni › Rete › Rete per app).
+pub fn prefer(chi: &str) -> Prefer {
+    use haiku_desk::vie::{self, Via};
+    match vie::get(chi) {
+        Via::Tutte => Prefer::Any,
+        Via::Cavo => Prefer::Only(Medium::Cable),
+        Via::Wifi => Prefer::Only(Medium::Wifi),
+        Via::NoModem => Prefer::NoModem,
+    }
 }
 
 /// Rete unica per Impostazioni › Rete (`haiku_desk::net::set_fusione`).
 pub fn desk_fusione() -> alloc::vec::Vec<haiku_desk::net::Via> {
-    use haiku_router::fuse::Medium;
     crate::nic::fusion()
         .into_iter()
         .map(|f| haiku_desk::net::Via {
@@ -106,6 +116,8 @@ struct KConnector {
     next_port: u16,
     /// Classe delle connessioni: decide su quale scheda della rete unica escono.
     class: Class,
+    /// Preferenza dell'app.
+    prefer: Prefer,
 }
 
 /// Vantaggio di IPv6 prima di provare anche IPv4 (RFC 8305 consiglia 250 ms).
@@ -113,7 +125,17 @@ const HEAD_START_MS: i64 = 300;
 
 impl Connector for KConnector {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
-        let n = nic::uplink_for(self.class).ok_or_else(no_net)?;
+        nic::con(self.prefer, || self.apri(host, port, tls))
+    }
+}
+
+impl KConnector {
+    fn apri(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
+        let n = nic::uplink_for(self.class).ok_or_else(|| match self.prefer {
+            Prefer::Only(Medium::Cable) => HttpError::Transport(String::from("cavo non collegato, e questa app usa solo il cavo (Impostazioni › Rete)")),
+            Prefer::Only(_) => HttpError::Transport(String::from("Wi-Fi non collegato, e questa app usa solo il Wi-Fi (Impostazioni › Rete)")),
+            _ => no_net(),
+        })?;
         let lit6 = host.parse::<Ipv6Addr>().ok().map(|a| a.octets());
         let v4 = if lit6.is_some() { None } else { resolve(host) };
         // AAAA solo se questa rete ha IPv6: senza, tutto come prima.
@@ -183,7 +205,7 @@ pub fn client() -> Client<impl Connector> {
 }
 
 pub fn connector() -> impl Connector {
-    KConnector { next_port: 50152, class: Class::Bulk }
+    KConnector { next_port: 50152, class: Class::Bulk, prefer: prefer(haiku_desk::vie::AGGIORNAMENTI) }
 }
 
 /// Nomi già risolti, tutte e due le famiglie: (nome, AAAA?, indirizzo, scadenza in ms). Con il
@@ -243,6 +265,26 @@ pub enum DnsPath {
 const DOT_CONNECT_MS: i64 = 3000;
 static mut DOT_PORT: u16 = 39000;
 static mut PLAIN_WARNED: bool = false;
+
+/// Prova in QEMU (`test-rete-app.sh`): per ogni scelta di Impostazioni › Rete per app apre 4
+/// connessioni come il Browser verso l'host e stampa da quali schede sono uscite davvero.
+pub fn vie_test() {
+    use haiku_desk::vie::{self, SCELTE};
+    for (v, _, nome) in SCELTE {
+        vie::set(vie::BROWSER, v);
+        let prima: alloc::vec::Vec<u32> = nic::fusion().iter().map(|f| f.flows).collect();
+        let r: alloc::vec::Vec<_> = (0..4).map(|_| desk_connect(vie::BROWSER, "10.0.2.2", 8099, false)).collect();
+        puts(&format!("[ok] vie {nome}: "));
+        for (f, p) in nic::fusion().iter().zip(prima) {
+            puts(&format!("{} {} ", f.name, f.flows - p));
+        }
+        if let Some(Err(e)) = r.iter().find(|x| x.is_err()) {
+            puts(&format!("errore {e:?}"));
+        }
+        puts("\n");
+    }
+    vie::set(vie::BROWSER, vie::Via::Tutte);
+}
 
 /// Da nome (o IPv4 letterale) a indirizzo: prima la cache, poi il DNS cifrato, poi (se ammesso)
 /// il DNS della rete in uscita.
@@ -441,7 +483,7 @@ pub fn update_test(base: &str) {
         puts("[avviso] aggiornamento: nessuna chiave di rilascio, aggiornamenti disattivati\n");
         return;
     };
-    let mut client = Client::new(KConnector { next_port: 49152, class: Class::Bulk });
+    let mut client = Client::new(KConnector { next_port: 49152, class: Class::Bulk, prefer: Prefer::Any });
     let m = format!("{base}/manifest.txt");
     let i = format!("{base}/haiku.img");
     match fetch(&mut client, &m, &i, &key, 0) {
@@ -458,7 +500,7 @@ pub fn update_test(base: &str) {
 
 /// Prova: un server con certificato di una CA non fidata deve essere rifiutato.
 pub fn tls_reject_test(url: &str) {
-    let mut client = Client::new(KConnector { next_port: 60000, class: Class::Normal });
+    let mut client = Client::new(KConnector { next_port: 60000, class: Class::Normal, prefer: Prefer::Any });
     let Ok(u) = web::url::Url::parse(url) else { return };
     match client.get(&u) {
         Err(HttpError::Certificate(_)) => puts("[ok] tls: certificato non fidato rifiutato\n"),

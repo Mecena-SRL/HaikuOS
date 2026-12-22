@@ -113,7 +113,7 @@ fn ganci(officina: &'static [u8]) {
         real: || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
         free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
-        net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
+        net: |_| Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
 }

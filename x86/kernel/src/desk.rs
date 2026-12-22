@@ -445,6 +445,8 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+/// Preferenze di rete per app (`haiku_desk::vie`).
+const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
@@ -530,6 +532,10 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(PERMS) {
         haiku_desk::perms::load(&t);
+    }
+    if let Some(t) = read_text(VIE) {
+        haiku_desk::vie::load(&t);
+        console::puts("[ok] preferenze di rete per app caricate\n");
     }
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
@@ -635,6 +641,10 @@ fn server_save(d: &mut Desk) {
         } else {
             console::puts("[ok] lingua salvata\n");
         }
+    }
+    if let Some(t) = haiku_desk::vie::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
+        console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());

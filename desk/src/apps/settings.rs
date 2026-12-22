@@ -75,7 +75,7 @@ pub const PANE_WORDS: [&str; 16] = [
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
-    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione",
+    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -264,6 +264,27 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
     let mut v = alloc::vec![("Dinamico", 37, w == Wallpaper::Dynamic), ("Tramonto", 38, w == Wallpaper::Single), ("Tinta", 39, w == Wallpaper::Solid)];
     if w == Wallpaper::Photo {
         v.push(("Immagine", 35, true));
+    }
+    v
+}
+
+/// Prima scelta di «Rete per app»: quattro id per riga, nell'ordine di `reti_app`.
+const VIE: u16 = 2400;
+
+/// Chi esce in rete e si può legare a un tipo di scheda: nome, chiave di `crate::vie`, cosa fa.
+/// Le app isolate di HaikuOS non ci sono: per ora non aprono connessioni.
+fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'static str)> {
+    use crate::{pacchetti, vie};
+    let net = haiku_caps::Caps::NET.bits();
+    let mut v = vec![(vie::BROWSER, vie::BROWSER.into(), "Pagine e file scaricati"), (vie::AGGIORNAMENTI, vie::AGGIORNAMENTI.into(), "Scarica le versioni nuove")];
+    if cfg.pw_online {
+        v.push((vie::PASSWORD, vie::PASSWORD.into(), "Controllo in rete"));
+    }
+    // I programmi Linux e Windows, da quando chiedono la rete.
+    let chiede = |k: &str| crate::perms::get(k).0 & net != 0;
+    v.extend(pacchetti::elenco(fs).into_iter().filter(|&n| pacchetti::origine(n) != haiku_pkg::Origin::Haiku).map(|n| (pacchetti::nome(n), pacchetti::chiave(n), "App installata")).filter(|a| chiede(&a.1)));
+    if chiede(crate::linux::TERMINALE) {
+        v.push((crate::linux::TERMINALE, crate::linux::TERMINALE.into(), "Comandi lanciati dal Terminale"));
     }
     v
 }
@@ -492,6 +513,14 @@ impl Settings {
             3000..=3999 => {
                 if let Some((_, k, bit)) = permessi(cx.fs).get(id as usize - 3000) {
                     crate::perms::set(k, *bit, crate::perms::get(k).1 & bit == 0);
+                }
+                return;
+            }
+            // Rete per app: `VIE` + 4 per riga + scelta.
+            VIE..=2999 => {
+                let k = (id - VIE) as usize;
+                if let Some((_, chi, _)) = reti_app(cx.fs, cx.cfg).get(k / 4) {
+                    crate::vie::set(chi, crate::vie::SCELTE[k % 4].0);
                 }
                 return;
             }
@@ -1187,6 +1216,21 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), "Via", &crate::net::descrivi(v));
                     }
                 }
+                // Rete per app: su quali schede può uscire ognuna.
+                let app = reti_app(cx.fs, &cfg);
+                p.text_b(area.x, y, th.fs, "Rete per app", th.text);
+                y += th.fs + 10;
+                let g = group!(app.len() as i32);
+                for (k, (nome, chi, cosa)) in app.iter().enumerate() {
+                    let c = line!(g, k as i32, nome, cosa);
+                    let ora = crate::vie::get(chi);
+                    let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * 4 + i) as u16, s.0 == ora)).collect();
+                    // Quattro scelte: la zona si allarga verso l'etichetta, se c'è posto.
+                    let largo = (area.w - c.w - 200).clamp(0, 134);
+                    self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
+                }
+                p.text_fit(area.x, y, th.fs_small, "Vale per le connessioni nuove. Con «Solo», se quella scheda manca l'app resta senza rete.", th.text2, area.w, Weight::Regular);
+                y += th.fs + 22;
                 let senza = crate::net::senza_driver();
                 if !senza.is_empty() {
                     let n = senza.len().min(6) as i32;

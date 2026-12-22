@@ -88,7 +88,7 @@ fn files_of(d: &mut Desk, id: u32) -> &mut Files {
 }
 
 /// Rete finta per il Browser: `carta.haikuos.org` risponde con una pagina, gli altri siti no.
-fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn fake_net(_chi: &str, host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, _: &[u8]) -> Result<(), web::http::HttpError> {
@@ -123,7 +123,7 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
 
 /// Rete vera per le prove sui siti: la richiesta HTTP/1.1 scritta dal motore la manda `curl`
 /// (TLS e proxy dell'ambiente), la risposta grezza (`--raw`: niente decodifica) torna al motore.
-fn curl_net(host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn curl_net(_chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Curl(String, Vec<u8>, usize);
     impl web::http::Stream for Curl {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
