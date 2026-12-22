@@ -534,7 +534,7 @@ fn lines(b: &[u8]) -> Vec<String> {
 /// Le variabili che ogni programma trova.
 pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
     let user = &fs.node(fs.home).name;
-    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into()
+    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
 }
 
 impl Sh {

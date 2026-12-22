@@ -5,6 +5,7 @@
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
 use crate::pacchetti;
+use crate::suono;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -497,7 +498,7 @@ impl Run {
         root.tree.born = real;
         let mut files = View { r: &mut root, fs };
         let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
-        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None, audio: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
             ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
@@ -591,7 +592,7 @@ impl Run {
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();
-            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net };
+            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net, audio: Some(&voce) };
             // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
             if self.s.step(m, &mut w, ns) || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {
                 break;
@@ -677,5 +678,30 @@ impl Drop for Run {
         if let Some(m) = hooks().and_then(|h| (h.machine)()) {
             self.s.close(m);
         }
+    }
+}
+
+/// Un suono di un'app nel motore del sistema.
+struct Suona(Box<dyn suono::Voce>);
+
+fn voce(hz: u32, canali: u8) -> Option<Box<dyn haiku_cushion::Voice>> {
+    Some(Box::new(Suona(suono::apri(suono::Cosa::Campioni(hz, canali))?)))
+}
+
+impl haiku_cushion::Voice for Suona {
+    fn room(&self) -> usize {
+        self.0.posto()
+    }
+    fn write(&mut self, q31: &[i32]) {
+        self.0.scrivi(q31);
+    }
+    fn ms(&mut self) -> u32 {
+        self.0.ms()
+    }
+    fn flush(&mut self) {
+        self.0.vai(0);
+    }
+    fn play(&mut self, on: bool) {
+        self.0.suona(on);
     }
 }

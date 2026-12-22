@@ -110,6 +110,8 @@ pub struct Mem {
     pub top: u64,
     /// Pagine vere al massimo.
     pub max: usize,
+    /// Risposte per pagine ancora da leggere da un file: ci vanno appena arrivano.
+    pub late: Vec<(u64, Vec<u8>)>,
     /// Indirizzo che una chiamata ha toccato e che va letto da un file (vedi `LATER`).
     pub want: u64,
 }
@@ -362,7 +364,11 @@ impl Mem {
             let o = (a % PAGE) as usize;
             let n = b.len().min(PAGE as usize - o);
             // `page` con W dà una pagina con un solo padrone, o in comune apposta.
-            self.page(a, W)?.write(o, &b[..n]);
+            match self.page(a, W) {
+                // Chi scrive una risposta ha già fatto il suo lavoro (ha letto dal file, dal socket): non lo rifà da capo.
+                Err(LATER) => self.late.push((a, b[..n].to_vec())),
+                p => p?.write(o, &b[..n]),
+            }
             (a, b) = (a.checked_add(n as u64).ok_or(EFAULT)?, &b[n..]);
         }
         Ok(())
@@ -568,5 +574,15 @@ mod tests {
         m.unmap(a, PAGE).unwrap();
         m.read(a + PAGE + 5, &mut b).unwrap();
         assert_eq!((&b, m.zone(a + 2 * PAGE).unwrap().1), (b"ciao", 2 * PAGE));
+    }
+    /// La risposta a una chiamata, per una pagina ancora nel file: si tiene da parte, e la chiamata non si rifà.
+    #[test]
+    fn risposta_in_ritardo() {
+        let (mut m, a) = (Mem { max: 9, ..Default::default() }, 1 << 20);
+        m.map(a, 2 * PAGE, R | W).unwrap();
+        m.back(a, 7, 0);
+        m.write(a + PAGE - 2, b"ciao").unwrap();
+        assert_eq!(m.late, [(a + PAGE - 2, b"ci".to_vec()), (a + PAGE, b"ao".to_vec())]);
+        assert_eq!(m.read(a, &mut [0]), Err(LATER));
     }
 }

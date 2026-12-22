@@ -475,7 +475,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
         x
     };
     let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).expect("cartella di partenza");
-    let mut w = World { files, mono: &mono, real, random: &mut random, cores: 2, ram_mb: 1024, net };
+    let mut w = World { files, mono: &mono, real, random: &mut random, cores: 2, ram_mb: 1024, net, audio: std::env::var_os("SUONO").is_some().then_some(&nastro) };
     let mut m = Host::default();
     let env = env().iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
     let path = if args[0].contains('/') { args[0].to_string() } else { format!("/usr/bin/{}", args[0]) };
@@ -510,4 +510,47 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
 pub fn env() -> [(&'static str, &'static str); 5] {
     // Niente AVX-512: il sistema salva solo fino ad AVX.
     [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8"), ("TERM", "xterm"), ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW")]
+}
+
+/// Una scheda audio finta: suona al passo dell'orologio e scrive quello che sente nel file `SUONO` (32 bit, canali uniti).
+fn nastro(hz: u32, ch: u8) -> Option<Box<dyn haiku_cushion::Voice>> {
+    struct Nastro(u32, u8, std::fs::File, std::collections::VecDeque<i32>, u64, Option<std::time::Instant>);
+    impl Nastro {
+        fn go(&mut self) {
+            let Some(t) = self.5 else { return };
+            let n = (t.elapsed().as_micros() as u64 * self.0 as u64 / 1_000_000) as usize;
+            let n = n.min(self.3.len() / self.1 as usize);
+            if n > 0 {
+                let b: Vec<u8> = self.3.drain(..n * self.1 as usize).flat_map(|x| x.to_le_bytes()).collect();
+                std::io::Write::write_all(&mut self.2, &b).unwrap();
+                self.4 += n as u64;
+                self.5 = Some(std::time::Instant::now());
+            } else if self.3.is_empty() {
+                self.5 = Some(std::time::Instant::now());
+            }
+        }
+    }
+    impl haiku_cushion::Voice for Nastro {
+        fn room(&self) -> usize {
+            (self.0 as usize).saturating_sub(self.3.len() / self.1 as usize)
+        }
+        fn write(&mut self, q: &[i32]) {
+            self.3.extend(q);
+        }
+        fn ms(&mut self) -> u32 {
+            self.go();
+            (self.4 * 1000 / self.0 as u64) as u32
+        }
+        fn flush(&mut self) {
+            self.3.clear();
+            self.4 = 0;
+        }
+        fn play(&mut self, on: bool) {
+            self.go();
+            self.5 = on.then(std::time::Instant::now);
+        }
+    }
+    let f = std::fs::File::options().create(true).append(true).open(std::env::var("SUONO").ok()?).ok()?;
+    eprintln!("suono: {hz} Hz, {ch} canali");
+    Some(Box::new(Nastro(hz, ch, f, Default::default(), 0, None)))
 }

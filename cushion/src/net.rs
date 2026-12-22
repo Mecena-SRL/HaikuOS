@@ -36,6 +36,8 @@ pub trait Net {
 }
 
 pub(crate) struct Sock {
+    /// È un netlink (`link.rs`): di quale processo.
+    link: Option<u32>,
     v6: bool,
     udp: bool,
     to: Option<SocketAddr>,
@@ -95,9 +97,7 @@ impl Sock {
     /// Fino a `n` byte e chi li manda; `None` se bisogna aspettare.
     pub(crate) fn recv(&mut self, w: &World, n: usize, peek: bool) -> Result<Option<(Vec<u8>, Option<SocketAddr>)>, i64> {
         if self.udp {
-            let Some((mut b, from)) = (if peek { self.mail.front().cloned() } else { self.mail.pop_front() }) else { return Ok(None) };
-            b.truncate(n);
-            return Ok(Some((b, Some(from))));
+            return Ok(if peek { self.mail.front().cloned() } else { self.mail.pop_front() }.map(|(b, from)| (b, Some(from))));
         }
         if self.buf.is_empty() && !self.fill(w)? {
             return Ok(None);
@@ -109,6 +109,13 @@ impl Sock {
 
     /// Quanti byte sono partiti; `None` se bisogna aspettare.
     pub(crate) fn send(&mut self, w: &World, b: &[u8], to: Option<SocketAddr>) -> Result<Option<usize>, i64> {
+        if let Some(pid) = self.link {
+            let a = link::answer(b, pid, w.net.is_some());
+            if !a.is_empty() && self.mail.len() < 64 {
+                self.mail.push_back((a, SocketAddr::new(IpAddr::from([0; 4]), 0)));
+            }
+            return Ok(Some(b.len()));
+        }
         let net = w.net.ok_or(EACCES)?;
         if self.udp {
             let to = to.or(self.to).ok_or(ENOTCONN)?;
@@ -130,6 +137,9 @@ impl Sock {
     }
 
     fn addr(&self, a: SocketAddr) -> Vec<u8> {
+        if self.link.is_some() {
+            return pack(&[(16, 4), (0, 4), (0, 4)]);
+        }
         let port = a.port().to_be() as u64;
         match a.ip() {
             IpAddr::V4(i) if !self.v6 => [pack(&[(2, 2), (port, 2)]), i.octets().to_vec(), alloc::vec![0; 8]].concat(),
@@ -143,13 +153,14 @@ impl Sock {
 
 /// `struct sockaddr`: indirizzo e porta; gli IPv4 travestiti da IPv6 tornano IPv4.
 fn parse(b: &[u8]) -> Result<SocketAddr, i64> {
-    if b.len() < 16 {
+    if b.len() < 12 || b.len() < 16 && b[0] != 16 {
         return Err(EINVAL);
     }
     let port = u16::from_be_bytes([b[2], b[3]]);
     let ip = match le(b, 0, 2) {
         2 => IpAddr::from([b[4], b[5], b[6], b[7]]),
         10 => IpAddr::from(<[u8; 16]>::try_from(b.get(8..24).ok_or(EINVAL)?).map_err(|_| EINVAL)?).to_canonical(),
+        16 => IpAddr::from([0; 4]),
         _ => return Err(EAFNOSUPPORT),
     };
     Ok(SocketAddr::new(ip, port))
@@ -236,6 +247,9 @@ impl Session {
     fn connect(&mut self, w: &World, t: usize, a: [u64; 6]) -> Out {
         let s = self.sock(t, a[0])?;
         let mut s = s.borrow_mut();
+        if s.link.is_some() {
+            return Ok(0);
+        }
         let net = w.net.ok_or(EACCES)?;
         if s.udp {
             s.to = self.addr_at(t, a[1], a[2]).unwrap_or(None);
@@ -276,9 +290,12 @@ impl Session {
         let n = v.iter().fold(0u64, |a, x| a.saturating_add(x.1)).min(crate::CHUNK) as usize;
         let got = s.borrow_mut().recv(w, n, flags & 2 != 0)?;
         let Some((b, from)) = got else { return Err(self.later(w, t, fd, 0, flags)?) };
-        self.scatter(t, v, &b)?;
+        let k = b.len().min(n);
+        self.scatter(t, v, &b[..k])?;
+        // MSG_TRUNC: quanto era lungo davvero.
+        let n = if flags & 0x20 != 0 { b.len() } else { k };
         let from = from.map_or(Vec::new(), |f| s.borrow().addr(f));
-        Ok((b.len() as u64, from))
+        Ok((n as u64, from))
     }
 
     fn give(&mut self, w: &World, t: usize, fd: u64, v: &[(u64, u64)], flags: u64, to: Option<SocketAddr>) -> Out {
@@ -382,11 +399,14 @@ impl Session {
         match nr {
             41 => {
                 let (kind, v6) = (a[1] & 0xf, a[0] == 10);
-                if !matches!(a[0], 2 | 10) || !matches!(kind, 1 | 2) {
+                let link = (a[0] == 16 && matches!((kind, a[2]), (2 | 3, 0 | 15))).then_some(self.tasks[t].pid as u32);
+                if link.is_none() && !(matches!(a[0], 2 | 10) && matches!(kind, 1 | 2)) {
                     return Err(Halt::E(EAFNOSUPPORT));
                 }
-                self.may_net(w, t)?;
-                let s = Sock { v6, udp: kind == 2, to: None, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
+                if link.is_none() {
+                    self.may_net(w, t)?;
+                }
+                let s = Sock { link, v6, udp: kind == 2 || link.is_some(), to: None, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
                 let s = Rc::new(RefCell::new(s));
                 self.socks.push(s.clone());
                 self.add(t, Obj::Sock(s), a[1] & 0x80800 | 2)
@@ -453,9 +473,10 @@ impl Session {
                 let s = sock(self)?;
                 let s = s.borrow();
                 let b = match (nr, s.to) {
+                    (51, _) if s.link.is_some() => pack(&[(16, 4), (s.link.unwrap_or(0) as u64, 4), (0, 4)]),
                     (52, None) => return Err(Halt::E(ENOTCONN)),
                     (52, Some(to)) => s.addr(to),
-                    (_, Some(to)) => s.addr(SocketAddr::new(if to.is_ipv4() { IpAddr::from([10, 0, 0, 1]) } else { IpAddr::from([0xfd00, 0, 0, 0, 0, 0, 0, 1]) }, 40000)),
+                    (_, Some(to)) => s.addr(SocketAddr::new(if to.is_ipv4() { IpAddr::from(link::ME) } else { IpAddr::from([0xfd00, 0, 0, 0, 0, 0, 0, 1]) }, 40000)),
                     _ => s.addr(SocketAddr::new(if s.v6 { IpAddr::from([0u16; 8]) } else { IpAddr::from([0u8; 4]) }, 0)),
                 };
                 self.addr_out(t, &b, a[1], a[2])
@@ -487,6 +508,7 @@ impl Session {
                 let v = match (a[1], a[2], &s) {
                     (1, 3, _) if packet => 5,
                     (1, 3, Ok(s)) if s.borrow().udp => 2,
+                    (1, 39, Ok(s)) if s.borrow().link.is_some() => 16,
                     (1, 3, _) => 1,
                     (1, 4, Ok(s)) => s.borrow().error(w),
                     (1, 7 | 8, _) => 65536,

@@ -92,6 +92,8 @@ impl Session {
                     self.way.enter(pid, s2, x);
                 } else if s == dbus::PATH && self.screen.size.0 > 0 {
                     self.bus.enter(self.tasks[t].pid, s2, x);
+                } else if s == pulse::PATH {
+                    self.pulse.enter(s2, x);
                 } else {
                     let key = if s.starts_with('\0') { s } else { format!("{}", self.id(w, t, -100i64 as u64, &s, true)?) };
                     let n = self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade()).ok_or(ECONNREFUSED)?;

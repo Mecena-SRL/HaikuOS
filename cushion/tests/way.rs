@@ -56,7 +56,7 @@ fn prova() {
     let passi = std::env::var("PASSI").unwrap_or_default();
     let mut passi = passi.split(';').filter(|p| !p.is_empty());
     let calma: u32 = std::env::var("CALMA").map_or(200, |c| c.parse().unwrap());
-    let (mut n, mut calmo, mut visto, mut fuoco, mut giri) = (0, 0, 0, 0, 0);
+    let (mut n, mut calmo, mut visto, mut fuoco, mut da) = (0, 0, 0, 0, std::time::Instant::now());
     // I nostri puntatori: `XCURSOR_PATH=$TEMA XCURSOR_THEME=haiku`.
     if let Ok(d) = std::env::var("TEMA") {
         std::fs::create_dir_all(format!("{d}/haiku/cursors")).unwrap();
@@ -79,13 +79,13 @@ fn prova() {
             s.screen.send(fuoco, Event::Focus(false));
             s.screen.send(prima, Event::Focus(true));
             fuoco = prima;
-            calmo = 0;
+            (calmo, da) = (0, std::time::Instant::now());
         }
-        giri += 1;
-        if calmo < calma && giri < 10 * calma {
+        // Un gioco non sta mai fermo: dopo un po' si va avanti lo stesso.
+        if calmo < calma && da.elapsed().as_secs() < 5 {
             return;
         }
-        (calmo, giri) = (0, 0);
+        (calmo, da) = (0, std::time::Instant::now());
         if let Some((id, p)) = &s.screen.pick {
             println!("chiede un file per {id}: {p:?}");
         }
