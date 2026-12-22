@@ -21,6 +21,7 @@ use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
+use haiku_desk::apps::diapason::suoni;
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -977,6 +978,51 @@ pub fn app_read(id: &str, cestino: bool, at: u64, n: usize) -> Option<Vec<u8>> {
     let p = s.pool.as_mut()?;
     let ino = p.lookup(s.fs, &app_file(id, cestino)).ok()?;
     p.read(s.fs, ino, at, n).ok()
+}
+
+/// Gli strumenti registrati di Diapason: un file solo, lo stesso per tutti.
+pub static SUONI: suoni::Disco = suoni::Disco { lungo: suoni_lungo, leggi: suoni_leggi, scrivi: suoni_scrivi };
+
+fn suoni_file() -> String {
+    format!("/Library/Audio/{}", suoni::NOME)
+}
+
+fn suoni_lungo() -> Option<u64> {
+    let s = st();
+    let p = s.pool.as_mut()?;
+    Some(p.lookup(s.fs, &suoni_file()).and_then(|i| p.stat(s.fs, i)).map_or(0, |x| x.size))
+}
+
+/// Con poca memoria non si legge: lo strumento resta quello calcolato.
+fn suoni_leggi(at: u64, n: usize) -> Option<Vec<u8>> {
+    if crate::mem::heap_room() < 48 << 20 {
+        return None;
+    }
+    let s = st();
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, &suoni_file()).ok()?;
+    p.read(s.fs, ino, at, n).ok()
+}
+
+fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let mut fai = || {
+        p.mkdir_all(s.fs, "/Library/Audio")?;
+        let ino = match p.lookup(s.fs, &suoni_file()) {
+            Err(Error::NotFound) => p.create(s.fs, &suoni_file())?,
+            i => i?,
+        };
+        if at == 0 {
+            p.truncate(s.fs, ino, 0)?;
+        }
+        if p.stat(s.fs, ino)?.size != at {
+            return Err(Error::Invalid);
+        }
+        p.write(s.fs, ino, at, data)?;
+        p.sync()
+    };
+    fai().is_ok()
 }
 
 fn app_casa(id: &str) -> String {
