@@ -671,8 +671,8 @@ pub fn choir(rate: f32, vowel: u8) -> Poly<ChoirVoice> {
 
 // ------------------------------------------------------------ campioni generati
 
-/// Somma in `o` (Q24) un'oscillazione smorzata, per rotazione e a interi: il kernel, che prepara i suoni
-/// di sistema, non ha la virgola mobile e così ci mette un decimo. Smette a -100 dB.
+/// Somma in `o` (Q24) un'oscillazione smorzata, per rotazione e a interi: veloce anche su un
+/// processore senza virgola mobile. Smette a -100 dB.
 fn ring(o: &mut [i32], f: f32, t60: f32, phase: f32, a: f32, rate: f32) {
     let t60 = t60.max(0.001) * rate;
     let k = exp(-6.9 / t60) * (1u32 << 30) as f32;
