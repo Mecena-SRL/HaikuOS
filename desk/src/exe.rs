@@ -1,9 +1,10 @@
-//! Da un `.exe` a un'app in un file solo (`.hwin`, docs/compat-layer.md §0.1): il programma, le `.dll` sue che gli
-//! stanno accanto, il nome e l'icona scritti dentro. È lo stesso pacchetto delle app Linux (`officina::Banco` lo
+//! Da un `.exe` a un'app in un file solo (`.hwin`, docs/compat-layer.md §0.1): il programma con la sua cartella (o, se sta
+//! fra le cose della persona, con le sole `.dll` che gli servono), il nome e l'icona scritti dentro. È lo stesso pacchetto delle app Linux (`officina::Banco` lo
 //! mette in Applicazioni), fatto qui perché non c'è niente da scaricare.
 use crate::app::estensione;
-use crate::fs::{Fs, Id, Kind};
+use crate::fs::{Fs, Id, Kind, ROOT};
 use crate::lang::tr;
+use crate::linux::{body, APP};
 use crate::pacchetti::{self, App};
 use alloc::format;
 use alloc::string::String;
@@ -13,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 /// Librerie accanto al programma che si portano dentro.
 const DLL_MAX: usize = 64;
+/// Quanto può pesare la cartella di un programma: il pacchetto si fa in memoria.
+const TUTTI_MAX: usize = 512 << 20;
 
 /// Un `.exe` o una `.dll`, letti per quello che serve qui. Il file lo scrive chiunque: ogni posto si controlla.
 struct Pe<'a> {
@@ -176,6 +179,28 @@ fn byte(fs: &Fs, f: Id) -> Option<&[u8]> {
     }
 }
 
+/// La cartella di `f`, se è tutta del programma: non una di quelle della persona (Download, Documenti…). Per chi sta in
+/// `bin`, quella sopra.
+pub fn sua(fs: &Fs, f: Id) -> Option<Id> {
+    let libera = |d: Id| fs.is_within(d, fs.home) && ![ROOT, fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash].contains(&d);
+    let d = fs.node(f).parent;
+    let su = fs.node(d).parent;
+    Some(if fs.node(d).name.eq_ignore_ascii_case("bin") && libera(su) { su } else { d }).filter(|&d| libera(d))
+}
+
+/// I file sotto `d`, con il loro percorso da lì.
+fn tutti(fs: &Fs, d: Id) -> Vec<(String, Id)> {
+    let (mut v, mut da) = (Vec::new(), Vec::from([(d, String::new())]));
+    while let Some((d, pre)) = da.pop() {
+        for i in fs.children(d) {
+            let p = format!("{pre}{}", fs.node(i).name);
+            if fs.node(i).is_dir() { da.push((i, p + "/")) } else { v.push((p, i)) }
+        }
+    }
+    v.sort();
+    v
+}
+
 /// Il pacchetto fatto da `f`, non ancora firmato, o perché non si può.
 pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     if crate::linux::hooks().is_none() {
@@ -217,12 +242,29 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     let ver = scritta(v, "ProductVersion").or_else(|| scritta(v, "FileVersion")).map(|t| tre(&t)).filter(|v| *v != [0; 3]).unwrap_or(dal_file);
     let id: String = corto.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let icona = icona(&pe);
-    let prog = format!("app/{corto}.exe");
-    let mut dati: Vec<(String, &[u8])> = Vec::from([(prog.clone(), b)]);
-    dati.extend(dll.iter().filter_map(|d| Some((format!("app/{}", fs.node(d.1).name), byte(fs, d.1)?))));
+    let mut prog = format!("{APP}/{corto}.exe");
+    let mut dati: Vec<(String, &[u8])> = Vec::new();
+    if let Some(d) = sua(fs, f) {
+        let v = tutti(fs, d);
+        // Chi ha le finestre può cercare i suoi file col proprio nome, e lo tiene; nel Terminale si scrive quello corto.
+        if let Some((p, _)) = v.iter().find(|x| x.1 == f) {
+            let c = format!("{}{corto}.exe", p.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0)));
+            let corto_va = v.iter().all(|x| x.1 == f || !x.0.eq_ignore_ascii_case(&c));
+            prog = format!("{APP}/{}", if corto_va && (finestre.is_empty() || p.contains(['"', ',', '#'])) { &c } else { p });
+        }
+        dati.extend(v.into_iter().filter_map(|(p, i)| Some((if i == f { prog.clone() } else { format!("{APP}/{p}") }, body(fs, i)?))));
+        if dati.iter().map(|d| d.1.len()).sum::<usize>() > TUTTI_MAX {
+            return Err("Nella cartella del programma c'è troppa roba: mettilo in una sua, da solo.".into());
+        }
+    } else {
+        dati.push((prog.clone(), b));
+        dati.extend(dll.iter().filter_map(|d| Some((format!("{APP}/{}", fs.node(d.1).name), byte(fs, d.1)?))));
+    }
     dati.extend(icona.as_ref().map(|p| ("icona.png".into(), &p[..])));
+    // Un nome con uno spazio nel Terminale non si scrive: quell'app si apre dalla sua icona.
+    let comando = if prog.contains(' ') { String::new() } else { format!("commands = \"{prog}\"\n") };
     let m = format!(
-        "id = \"windows.{id}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"windows\"\ncommands = \"{prog}\"\n{finestre}{}",
+        "id = \"windows.{id}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"windows\"\n{comando}{finestre}{}",
         ver[0], ver[1], ver[2], if icona.is_some() { "icon = \"icona.png\"\n" } else { "" }
     );
     let mut voci: Vec<Voce> = dati.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(d.1).into(), flags: if d.0 == prog { haiku_pkg::EXEC } else { 0 } }).collect();

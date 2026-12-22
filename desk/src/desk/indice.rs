@@ -1158,7 +1158,7 @@ impl Desk {
             let pad = if *k == 1 { 24 } else { 12 };
             match e {
                 El::Titolo(t) => _ = p.text_b(r.x + pad, r.y + 10, 15, t, th.text),
-                El::Gruppo(t) => ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, crate::lang::tr(t), &tv),
+                El::Gruppo(t) => _ = ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, t, &tv),
                 El::Nome(s) => match &self.ia.nome {
                     Some((Some(i), t)) if i == s => t.campo(p, Rect::new(r.x + 12, r.y - 2, 240, 28), "", false, true, &th),
                     _ => {

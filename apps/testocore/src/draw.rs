@@ -164,6 +164,7 @@ pub const S_COMANDI: u8 = 45;
 pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
+pub const S_ARCHIVIO: u8 = 49;
 pub const S_CHIAMA: u8 = 0;
 pub const S_CAMPANA: u8 = 14;
 pub const S_PERSONA: u8 = 15;
@@ -242,6 +243,78 @@ impl Lato {
 /// passaggio del puntatore. Sopra l'app scrive coi colori di sempre.
 pub fn scelta(o: &mut Vec<u8>, r: [i32; 4], on: bool) {
     pezzo(o, 3, r, [S_NIENTE, 0, on as u8], "", "");
+}
+
+/// Una riga con anteprima (comando 18): chi, quando, che cosa (può mancare), un assaggio. La disegna il
+/// sistema (`desk/src/anteprima.rs`), alta `Metrics::anteprima`.
+pub struct Anteprima<'a> {
+    pub chi: &'a str,
+    pub quando: &'a str,
+    pub oggetto: &'a str,
+    pub assaggio: &'a str,
+    /// Gli `R_…` insieme.
+    pub st: u8,
+    /// Quante cose nuove, col numero (0 = nessuno).
+    pub conto: usize,
+    /// Segni (`S_…`): al posto delle iniziali, e davanti all'assaggio.
+    pub volto: u8,
+    pub segno: u8,
+}
+
+impl Default for Anteprima<'_> {
+    fn default() -> Self {
+        Anteprima { chi: "", quando: "", oggetto: "", assaggio: "", st: 0, conto: 0, volto: S_NIENTE, segno: S_NIENTE }
+    }
+}
+
+pub const R_SCELTA: u8 = 1;
+/// Da leggere: il punto e il grassetto.
+pub const R_NUOVA: u8 = 2;
+pub const R_STELLA: u8 = 4;
+/// Col dito scorre di lato (`azioni`): arriva come clic con `K_ALT`, verso sinistra anche `K_CTRL`.
+pub const R_LATO: u8 = 8;
+/// Il ritratto è anche la casella della scelta multipla; `R_PRESA` è dentro la scelta.
+pub const R_RITRATTO: u8 = 16;
+pub const R_PRESA: u8 = 32;
+/// Chi e segno nel colore dell'allarme (una chiamata persa).
+pub const R_ALLARME: u8 = 64;
+
+pub fn anteprima(o: &mut Vec<u8>, r: [i32; 4], a: &Anteprima) {
+    // Un assaggio lungo non serve: si vede una riga.
+    let t = [a.chi, a.quando, a.oggetto, a.assaggio].map(|s| cut(s, 120));
+    if o.len() + 17 + t.iter().map(|s| s.len()).sum::<usize>() <= MAX_PAINT {
+        o.push(18);
+        nums(o, &r);
+        o.extend([a.st, a.conto.min(255) as u8, a.volto, a.segno]);
+        t.iter().for_each(|s| put_str(o, s));
+    }
+}
+
+/// Che cosa fanno le righe tirate di lato (comando 19): verso destra riordina, verso sinistra toglie.
+/// Prima delle righe; una parola vuota: da quella parte niente.
+pub fn azioni(o: &mut Vec<u8>, destra: (u8, &str), sinistra: (u8, &str)) {
+    o.extend([19, destra.0, sinistra.0]);
+    put_str(o, destra.1);
+    put_str(o, sinistra.1);
+}
+
+/// Il ritratto di una persona (comando 20) nel tondo di diametro `d`: le iniziali, o il segno `volto`.
+pub fn ritratto(o: &mut Vec<u8>, x: i32, y: i32, d: i32, nome: &str, volto: u8) {
+    if o.len() + 8 + nome.len() <= MAX_PAINT {
+        o.push(20);
+        nums(o, &[x, y]);
+        o.extend([d.clamp(8, 255) as u8, volto]);
+        put_str(o, nome);
+    }
+}
+
+/// Primi `n` byte di `s` senza spezzare una lettera.
+pub fn cut(s: &str, n: usize) -> &str {
+    let mut n = n.min(s.len());
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
 }
 
 /// Titolo di un gruppo, anche dentro il contenuto: maiuscolo e del colore della luce.
@@ -332,12 +405,9 @@ fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u
 
 /// Record della dichiarazione: n u8 e testo (al più 255 byte, senza spezzare una lettera).
 pub fn put_str(o: &mut Vec<u8>, s: &str) {
-    let mut n = s.len().min(255);
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    o.push(n as u8);
-    o.extend_from_slice(&s.as_bytes()[..n]);
+    let s = cut(s, 255);
+    o.push(s.len() as u8);
+    o.extend_from_slice(s.as_bytes());
 }
 
 pub fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
@@ -361,6 +431,29 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     o.extend_from_slice(&[st, sym]);
     put_str(o, key);
     put_str(o, l);
+}
+
+/// Più cose scelte (record 15): quante, la voce che lascia la scelta e la zona dove il sistema mette la capsula
+/// coi comandi; quelli seguono con `della_scelta`.
+pub fn scelti(o: &mut Vec<u8>, n: usize, lascia: u16, r: [i32; 4]) {
+    o.push(15);
+    nums(o, &[n as i32, lascia as i32, r[0], r[1], r[2], r[3]]);
+}
+
+/// Un comando per tutte le cose scelte (record 16), come `verb`.
+pub fn della_scelta(o: &mut Vec<u8>, id: u16, sym: u8, key: &str, l: &str) {
+    let n = o.len();
+    verb(o, id, 0, sym, key, l);
+    o[n] = 16;
+}
+
+/// Una cosa appena fatta che si può annullare (record 17): per 8 secondi il sistema la dice in un biglietto
+/// con «Annulla» (la voce `id`). `n` cambia a ogni cosa fatta, anche se la frase è la stessa.
+pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
+    o.push(17);
+    nums(o, &[id as i32]);
+    o.push(n);
+    put_str(o, frase);
 }
 
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al

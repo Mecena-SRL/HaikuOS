@@ -170,6 +170,9 @@ pub struct Messaggi {
     /// Messaggi da spedire: (canale, a chi, testo).
     pub out: Vec<(Chan, String, String)>,
     pub note: String,
+    /// L'ultima conversazione eliminata e il suo posto, finché si può annullare; e quante finora.
+    tolta: Option<(usize, Chat)>,
+    fatti: u8,
     /// Chiavi di Trama (None finché il kernel non dà il seme): senza, le chat Trama non spediscono.
     pub vault: Option<cifra::Cassaforte>,
     /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
@@ -272,6 +275,8 @@ impl Messaggi {
             folder: 0,
             out: Vec::new(),
             note: String::new(),
+            tolta: None,
+            fatti: 0,
             vault: None,
             requests: Vec::new(),
             inbox: Vec::new(),
@@ -288,7 +293,7 @@ impl Messaggi {
     }
 
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
     }
 
     pub fn chat(&self, id: u32) -> Option<&Chat> {
@@ -741,18 +746,28 @@ impl Messaggi {
         }
     }
 
-    pub fn wheel(&mut self, d: i32) {
-        if self.sel.is_some() && (self.page || !self.narrow()) {
+    /// La rotella sulla colonna `x`: scorre la conversazione o l'elenco.
+    pub fn wheel(&mut self, d: i32, x: i32) {
+        if self.sel.is_some() && if self.narrow() { self.page } else { x > Metrics::elenco(self.m.w) } {
             self.back_n = (self.back_n as i32 + d).clamp(0, self.cur().map_or(0, |c| c.msgs.len()) as i32) as usize;
         } else {
             self.top = (self.top as i32 - d).clamp(0, self.rows.len().saturating_sub(1) as i32) as usize;
         }
     }
 
-    fn click(&mut self, x: i32, y: i32) {
+    /// Un clic; con `K_ALT` è una riga tirata di lato: a destra si fissa in cima, a sinistra (`K_CTRL`) se ne va.
+    fn click(&mut self, x: i32, y: i32, k: u32) {
         let h = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map_or(Hit::Nothing, |h| h.1);
         self.finding = false;
         match h {
+            Hit::Row(i) if k & K_ALT != 0 => {
+                let Some(id) = self.rows.get(i).map(|&r| self.chats[r].id) else { return };
+                if k & K_CTRL != 0 {
+                    self.togli(id);
+                } else if let Some(c) = self.chat_mut(id) {
+                    c.pinned = !c.pinned;
+                }
+            }
             Hit::Row(i) => {
                 if let Some(&r) = self.rows.get(i) {
                     self.open(self.chats[r].id)
@@ -790,7 +805,7 @@ impl Messaggi {
                 self.finding = k & 1 != 0;
                 self.page &= !self.finding;
             } else if k & SYS_WHEEL != 0 {
-                self.wheel(k as u8 as i8 as i32);
+                self.wheel(k as u8 as i8 as i32, (k >> 12 & 0xFFF) as i32);
             } else {
                 self.m.misura(k);
             }
@@ -800,7 +815,7 @@ impl Messaggi {
         let used = if k & K_MENU != 0 {
             return self.menu(k as u16);
         } else if k & K_CLICK != 0 {
-            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k);
             true
         } else {
             self.press(k)
@@ -819,6 +834,7 @@ impl Messaggi {
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (_, Some('n')) if ctrl => self.new_chat(),
             (_, Some('f')) if ctrl => (self.finding, self.page) = (true, false),
+            (_, Some('z')) if ctrl => self.rimetti(),
             (_, Some('i')) if ctrl => self.head_open = !self.head_open,
             _ if ctrl || alt => return false,
             (_, Some(c)) if self.typing() => {
@@ -848,8 +864,8 @@ impl Messaggi {
             (9, _) => self.folder = (self.folder + 1) % (self.folders.len() + 1),
             (K_UP, _) if self.typing() && !self.narrow() => self.step(-1),
             (K_DOWN, _) if self.typing() && !self.narrow() => self.step(1),
-            (K_PGUP, _) if self.typing() => self.wheel(5),
-            (K_PGDN, _) if self.typing() => self.wheel(-5),
+            (K_PGUP, _) if self.typing() => self.wheel(5, self.m.w),
+            (K_PGDN, _) if self.typing() => self.wheel(-5, self.m.w),
             (K_UP, _) => self.step(-1),
             (K_DOWN, _) => self.step(1),
             (13, _) if self.sel.is_some() => self.page = true,
@@ -861,9 +877,24 @@ impl Messaggi {
     }
 
     fn delete(&mut self) {
-        if let Some(id) = self.sel.take() {
-            self.chats.retain(|c| c.id != id);
-            self.page = false;
+        if let Some(id) = self.sel {
+            self.togli(id);
+        }
+    }
+
+    /// Elimina la conversazione `id`; Annulla la rimette.
+    fn togli(&mut self, id: u32) {
+        let Some(i) = self.chats.iter().position(|c| c.id == id) else { return };
+        self.tolta = Some((i, self.chats.remove(i)));
+        self.fatti = self.fatti.wrapping_add(1);
+        if self.sel == Some(id) {
+            (self.sel, self.page) = (None, false);
+        }
+    }
+
+    fn rimetti(&mut self) {
+        if let Some((i, c)) = self.tolta.take() {
+            self.chats.insert(i.min(self.chats.len()), c);
         }
     }
 
@@ -875,6 +906,7 @@ impl Messaggi {
             2 => (self.finding, self.page) = (true, false),
             3 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.pinned = !c.pinned),
             4 => self.delete(),
+            9 => self.rimetti(),
             5 => self.head_open = !self.head_open,
             6 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.verified = !c.verified),
             7 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.folder = (c.folder + 1) % (nf + 1)),

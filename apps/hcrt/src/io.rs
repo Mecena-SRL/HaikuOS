@@ -334,7 +334,4 @@ c! {
     }
     fn tmpfile() -> *mut File { fopen(tmpnam(core::ptr::null_mut()), c"w+b".as_ptr().cast()) }
     fn tmpfile_s(f: *mut *mut File) -> i32 { *f = tmpfile(); (*f).is_null() as i32 }
-    // Un programma non ne avvia altri, per ora.
-    fn _popen(_c: *const u8, _m: *const u8) -> *mut File { fail(2); core::ptr::null_mut() }
-    fn _pclose(f: *mut File) -> i32 { fclose(f) }
 }

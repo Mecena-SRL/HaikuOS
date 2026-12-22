@@ -2769,6 +2769,67 @@ fn main() {
             shot(&mut d, &dir, &format!("{n}_3"));
         }
     }
+    if want("anteprime") {
+        // Elenco con anteprima e tre colonne: Posta, poi la scelta, la riga tirata di lato, il biglietto.
+        let mut d = new(12);
+        let id = d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_posta");
+        let r = d.righe_di_lato(id);
+        if r.len() > 2 {
+            if d.ingressi.tocco {
+                let (x, y) = (r[2].cx(), r[2].cy());
+                let dito = |left| haiku_desk::input::Event::Button { left, right: false, middle: false };
+                d.pointer(x, y);
+                d.event(dito(true));
+                for k in 1..=4 {
+                    d.pointer(x - 40 * k, y);
+                    d.tick(d.now + 16);
+                    if k != 3 {
+                        shot(&mut d, &dir, &format!("anteprime_posta_tira{k}"));
+                    }
+                }
+                d.event(dito(false));
+                d.settle();
+            } else {
+                d.mods = Mods { ctrl: true, ..Mods::NONE };
+                d.click(r[2].cx(), r[2].cy());
+                d.mods = Mods::NONE;
+                shot(&mut d, &dir, "anteprime_posta_scelta");
+                d.key(Key::Char('e'), Mods::NONE);
+                d.settle();
+            }
+            shot(&mut d, &dir, "anteprime_posta_fatto");
+        }
+        messaggi_di_prova();
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "anteprime_messaggi");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_messaggi_1");
+        let mut d = new(12);
+        d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "anteprime_telefono");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_contatti");
+        // Più stretta: due colonne, le cartelle si aprono sopra.
+        if !d.ingressi.tocco && d.w > 1000 {
+            let mut d = new(12);
+            let id = d.open(AppKind::Mail, None);
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 700, 560));
+            d.settle();
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "anteprime_posta_due");
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 480, 560));
+            shot(&mut d, &dir, "anteprime_posta_una");
+        }
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

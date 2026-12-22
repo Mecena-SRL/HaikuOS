@@ -287,7 +287,7 @@ impl Rubrica {
     }
 
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
     }
 
     /// La rubrica salvata (vCard).

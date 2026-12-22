@@ -7,7 +7,7 @@ use core::sync::atomic::AtomicU32;
 static WHY: AtomicU32 = AtomicU32::new(0);
 
 /// Un testo del programma, largo o stretto: le lettere, e dove comincia quello dopo.
-unsafe fn text(p: usize, wide: bool) -> (Vec<u16>, usize) {
+pub unsafe fn text(p: usize, wide: bool) -> (Vec<u16>, usize) {
     if wide {
         let u = units(p as *const u16);
         (u.to_vec(), p + 2 * u.len() + 2)
