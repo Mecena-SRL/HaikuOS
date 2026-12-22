@@ -401,6 +401,7 @@ struct Active {
 }
 
 /// Stile già calcolato per un genitore e un elenco di regole, con quello che serve a rifarlo.
+#[derive(Clone)]
 pub struct Shared {
     parent: Rc<ComputedStyle>,
     order: Vec<u32>,
@@ -440,8 +441,10 @@ pub struct StyleEngine {
     typed: Vec<String>,
     cache: Cache,
     cached: usize,
-    /// Misure dei contenitori di `@container`, dall'ultimo layout.
+    /// Interno dei contenitori (`container-type`), dall'ultima impaginazione.
     pub containers: BTreeMap<NodeId, (f32, f32)>,
+    /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
+    rooms: BTreeMap<NodeId, (Rc<Shared>, Rc<Shared>)>,
 }
 
 impl StyleEngine {
@@ -460,17 +463,13 @@ impl StyleEngine {
             }
         }
         init.custom = Rc::new(custom);
+        init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
             sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5], live: Default::default(),
-            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(),
+            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
         };
         e.index();
         e
-    }
-
-    /// Ci sono regole che dipendono dalla misura di un contenitore?
-    pub fn uses_containers(&self) -> bool {
-        self.rules.iter().any(|r| r.container != 0)
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -796,7 +795,7 @@ impl StyleEngine {
                 }
             }
             if let Some(v) = &win[i] {
-                let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height };
+                let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height, room: parent.room };
                 let current = matches!(id, P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor | P::OutlineColor);
                 match keyword(v, &mut [0; 40]) {
                     "inherit" => id.copy(&mut s, parent),
@@ -854,8 +853,11 @@ impl StyleEngine {
             };
             let parent = base[up].as_ref().map_or(&self.init, |b| &b.style).clone();
             let quirk = if quirks && e.name == "table" { QUIRKS_TABLE } else { "" };
-            let (own, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
+            let (mut own, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
             self.cached += new as usize;
+            if own.style.container > 0 {
+                own = self.room(n, own);
+            }
             let mut style = own.style.clone();
             if let Some(mv) = moves.as_deref_mut() {
                 let old = mv.base.get_mut(n).and_then(Option::take);
@@ -867,6 +869,9 @@ impl StyleEngine {
                     let k = (Rc::as_ptr(&own) as usize, Rc::as_ptr(&shown) as usize);
                     style = again.entry(k).or_insert_with(|| Rc::new(self.again(&own, &shown, &[], None))).clone();
                     flows[n] = true;
+                }
+                if style.room != own.style.room {
+                    Rc::make_mut(&mut style).room = own.style.room;
                 }
             }
             base[n] = Some(own);
@@ -898,6 +903,25 @@ impl StyleEngine {
             st.styles[n].as_mut().map(Rc::make_mut).unwrap().overflow = [0, 0];
         }
         st
+    }
+
+    /// Lo stile di un contenitore con le sue misure, per le unità `cq*` di chi ci sta dentro.
+    fn room(&mut self, n: NodeId, own: Rc<Shared>) -> Rc<Shared> {
+        let (mut room, size) = (own.style.room, self.containers.get(&n).copied().unwrap_or((self.vp.width, self.vp.height)));
+        room.0 = size.0;
+        if own.style.container == 2 {
+            room.1 = size.1;
+        }
+        match self.rooms.get(&n) {
+            Some((o, s)) if Rc::ptr_eq(o, &own) && s.style.room == room => s.clone(),
+            _ => {
+                let mut s = (*own).clone();
+                Rc::make_mut(&mut s.style).room = room;
+                let s = Rc::new(s);
+                self.rooms.insert(n, (own, s.clone()));
+                s
+            }
+        }
     }
 
     /// Lo stile di un elemento che `compute` ha saltato perché sta dentro un `display: none`.

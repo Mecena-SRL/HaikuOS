@@ -384,9 +384,6 @@ impl<'a> Painter<'_, 'a> {
             _ => {}
         }
         let s = self.l.style(n);
-        if s.clip_all {
-            return;
-        }
         let turn = s.matrix(f.w, f.h);
         if s.moving & 2 == 0 {
             // Uno spostamento fermo si applica subito alle coordinate.
@@ -411,6 +408,16 @@ impl<'a> Painter<'_, 'a> {
         let mut c = Ctx::default();
         self.body(f, s, r, env, &mut c, Slot::Own);
         let mut v = if stack { c.flat() } else { c.whole(&mut cx.z) };
+        if s.clip_all {
+            // Non se ne vede niente, ma un posto ce l'ha.
+            v.retain_mut(|i| match i {
+                Item::Hit { node, live, .. } => {
+                    *live = false;
+                    *node != NodeId::MAX
+                }
+                _ => false,
+            });
+        }
         let apart = stack && self.blends && blended(&v);
         if layer || apart {
             let plain = flat && !apart && s.moving == 0;
@@ -1032,13 +1039,19 @@ impl<'a> Painter<'_, 'a> {
             }
             page.items.push(i);
         }
-        // Un elemento su più righe ha un riquadro solo, quello che le contiene tutte.
+        // Un elemento su più righe ha un riquadro solo, quello che contiene tutti i pezzi non vuoti.
         page.boxes.sort_by_key(|b| b.0);
         page.boxes.dedup_by(|b, a| {
-            if a.0 == b.0 && a.2 == b.2 {
+            if a.0 != b.0 {
+                return false;
+            }
+            let empty = |r: &Rect| r.w <= 0.0 || r.h <= 0.0;
+            if empty(&a.1) {
+                *a = *b;
+            } else if a.2 == b.2 && !empty(&b.1) {
                 a.1 = a.1.union(&b.1);
             }
-            a.0 == b.0
+            true
         });
         page
     }

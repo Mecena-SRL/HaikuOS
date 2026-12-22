@@ -170,14 +170,14 @@ impl Host {
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
-        let mut again = engine.uses_containers();
+        let mut again = true;
         loop {
             let mut styles = engine.compute(doc, &state, Some(moves));
             engine.pseudos(doc, &state, &mut styles, Some(moves));
             let mut sizes = BTreeMap::new();
             let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
-            // un `@container` guarda la misura del suo contenitore: nota quella, si rifà una volta
+            // chi sta in un contenitore può guardarne la misura: nota quella, si rifà una volta
             if again && sizes != engine.containers {
                 (engine.containers, again) = (sizes, false);
                 continue;

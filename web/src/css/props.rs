@@ -91,6 +91,7 @@ macro_rules! props {
                 let mut s = init.clone();
                 $(if $inh { $(s.$f $([$i])? $(. $t $([$j])?)? = p.$f $([$i])? $(. $t $([$j])?)?.clone();)* })*
                 s.custom = p.custom.clone();
+                s.room = p.room;
                 s
             }
         }
@@ -308,7 +309,7 @@ pub struct Decl {
 }
 
 /// Contesto fittizio per controllare la validità di un valore.
-pub(super) const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0 };
+pub(super) const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0, room: (1000.0, 1000.0) };
 
 /// Dichiarazioni del foglio → longhand validi.
 pub fn compile(decls: Vec<Declaration>) -> Vec<Decl> {
@@ -388,6 +389,14 @@ fn canonical(name: &str) -> String {
     let n = name.strip_prefix("-webkit-").unwrap_or(name);
     let n = match n {
         "word-wrap" => "overflow-wrap",
+        "margin-start" => "margin-inline-start",
+        "margin-end" => "margin-inline-end",
+        "margin-before" => "margin-block-start",
+        "margin-after" => "margin-block-end",
+        "padding-start" => "padding-inline-start",
+        "padding-end" => "padding-inline-end",
+        "padding-before" => "padding-block-start",
+        "padding-after" => "padding-block-end",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",

@@ -2,7 +2,7 @@
 //! assoluti, elementi sostituiti e contorni degli elenchi.
 
 use super::{BulletKind, Face, Input, Rect};
-use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, VAlign, WhiteSpace};
+use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, TextAlign, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::image::Pic;
@@ -294,9 +294,18 @@ impl<'a> Layout<'a> {
         if self.i.doc.element(n).map_or(true, |e| e.template_contents.is_none()) {
             self.gather(n, &mut out);
         }
+        if self.shut(n) {
+            let first = out.iter().copied().find(|k| self.name(*k) == "summary");
+            out.retain(|k| Some(*k) == first || self.i.doc.element(*k).is_some_and(|e| e.attr("data-hk-pseudo").is_some()));
+        }
         let k = Rc::new(out);
         self.kids[n] = Some(k.clone());
         k
+    }
+
+    /// `<details>` chiuso: se ne vede solo il titolo, e il resto (vuoto) gli sta comunque sotto.
+    fn shut(&self, n: NodeId) -> bool {
+        self.name(n) == "details" && self.i.doc.element(n).is_some_and(|e| e.attr("open").is_none())
     }
 
     fn gather(&self, n: NodeId, out: &mut Vec<NodeId>) {
@@ -443,7 +452,11 @@ impl<'a> Layout<'a> {
         let inner = |v: f32, edge: f32| (v - if s.border_box { edge } else { 0.0 }).max(0.0);
         let avail = (c.cbw - mar(s.margin[1], c.cbw) - mar(s.margin[3], c.cbw) - ex).max(0.0);
         let (min_w, max_w) = if c.w == FREE { self.width_limits(n, s, c.cbw, ex) } else { (0.0, f32::MAX) };
-        let (min_h, max_h) = if c.h == FREE { self.height_limits(s, c.cbh, ey) } else { (0.0, f32::MAX) };
+        let (mut min_h, max_h) = if c.h == FREE { self.height_limits(s, c.cbh, ey) } else { (0.0, f32::MAX) };
+        if self.i.doc.quirks == QuirksMode::Quirks && c.cbh != FREE && matches!(s.height, Size::Auto) && self.name(n) == "body" {
+            // Nelle pagine senza doctype `<body>` riempie la finestra.
+            min_h = min_h.max(c.cbh - ey - mar(s.margin[0], 0.0) - mar(s.margin[2], 0.0));
+        }
         let mut h = if c.h != FREE { (c.h - ey).max(0.0) } else { len(s.height, c.cbh).map_or(FREE, |v| inner(v, ey)) };
         let nat = self.natural(n, s);
         // Altezza data dalle proporzioni: il contenuto può allungarla.
@@ -573,6 +586,9 @@ impl<'a> Layout<'a> {
                 out.shift(dy);
             }
         }
+        if out.base.is_none() && self.name(n) == "button" {
+            out.base = Some((e[0] + ch, e[0] + ch));
+        }
         let (bw, bh) = (w + ex, ch + ey);
         if s.clips() && nat.is_none() {
             // Lo spazio interno fa parte dell'area che scorre.
@@ -642,7 +658,8 @@ impl<'a> Layout<'a> {
         let s = self.style(n);
         let mut g = Mg { top: Mar::of(mar(s.margin[0], cbw)), bottom: Mar::of(mar(s.margin[2], cbw)), through: false };
         if !self.new_context(n, s) && self.natural(n, s).is_none() {
-            let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO;
+            let shut = self.shut(n);
+            let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && !(i == 2 && shut);
             let zero = |v: Size| match v {
                 Size::Auto => true,
                 Size::Lp(l) => l.relative() || l.px == 0.0,
@@ -715,12 +732,13 @@ impl<'a> Layout<'a> {
                         continue;
                     }
                     let at = y + if fresh { 0.0 } else { pend.sum() };
-                    if !text && is_abs(ks) {
-                        out.oof.push(Oof { node: k, x, y: at, ax: 0.0, ay: 0.0 });
+                    if !text && ks.float && !is_abs(ks) {
+                        self.float(k, x, w, at, sp.h, out);
                         continue;
                     }
-                    if !text {
-                        self.float(k, x, w, at, sp.h, out);
+                    // Un assoluto in linea in un testo centrato o a destra segue l'allineamento della riga.
+                    if !text && !(ks.was_inline && matches!(s.text_align, TextAlign::Center | TextAlign::Right)) {
+                        out.oof.push(Oof { node: k, x, y: at, ax: 0.0, ay: 0.0 });
                         continue;
                     }
                 }
@@ -844,7 +862,7 @@ impl<'a> Layout<'a> {
             y = top + h;
             (pend, fresh, first) = (g.bottom, false, false);
         }
-        let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto;
+        let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto && !self.shut(n);
         if !open && !fresh {
             y += pend.sum();
         }

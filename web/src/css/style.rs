@@ -648,6 +648,8 @@ pub struct ComputedStyle {
     /// `container-type`: 0 nessuno, 1 larghezza, 2 entrambe; e i suoi nomi.
     pub container: u8,
     pub container_name: Vec<String>,
+    /// Interno del contenitore più vicino, per larghezza e per altezza: lo sentono i figli.
+    pub room: (f32, f32),
     /// `clip`/`clip-path` che non lascia vedere nulla (testo per i soli lettori di schermo).
     pub clip_all: bool,
     pub clip_path: Option<Rc<ClipShape>>,
@@ -797,6 +799,7 @@ impl ComputedStyle {
             blockify: false,
             container: 0,
             container_name: Vec::new(),
+            room: (0.0, 0.0),
             clip_all: false,
             clip_path: None,
             content: None,

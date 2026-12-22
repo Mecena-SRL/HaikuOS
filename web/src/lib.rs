@@ -72,8 +72,8 @@ pub fn render_html_with_images(
     (doc, page)
 }
 
-/// Stili e impaginazione di un documento. Se un `@container` guarda la misura del suo contenitore,
-/// si rifà una volta quando la misura è nota.
+/// Stili e impaginazione di un documento. Se ci sono contenitori (`container-type`), si rifà una volta
+/// quando la loro misura è nota.
 pub fn render(
     doc: &mut dom::Document,
     engine: &mut StyleEngine,
@@ -83,7 +83,7 @@ pub fn render(
     images: &image::ImageCache,
     viewport: (f32, f32),
 ) -> layout::Page {
-    let mut again = engine.uses_containers();
+    let mut again = true;
     loop {
         let mut styles = engine.compute(doc, state, None);
         engine.pseudos(doc, state, &mut styles, None);

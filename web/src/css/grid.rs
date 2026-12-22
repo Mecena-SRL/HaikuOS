@@ -157,7 +157,7 @@ pub fn parse_line(v: &[Cv]) -> Option<GridLine> {
         [Cv::Tok(Tok::Number(n, _)), Cv::Tok(Tok::Ident(i))] if i.eq_ignore_ascii_case("span") && *n >= 1.0 => Some(GridLine::Span(*n as u32)),
         [Cv::Tok(Tok::Number(n, _))] if *n != 0.0 => Some(GridLine::Line(*n as i32)),
         // `calc(var(--n) + 1)`, già sostituito.
-        [c @ Cv::Func(..)] => parse_num(c, &UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0 }).filter(|n| *n != 0.0).map(|n| GridLine::Line(n as i32)),
+        [c @ Cv::Func(..)] => parse_num(c, &UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0, room: (0.0, 0.0) }).filter(|n| *n != 0.0).map(|n| GridLine::Line(n as i32)),
         [Cv::Tok(Tok::Ident(i))] => Some(GridLine::Name(i.clone())),
         [Cv::Tok(Tok::Ident(i)), Cv::Tok(Tok::Number(n, _))] | [Cv::Tok(Tok::Number(n, _)), Cv::Tok(Tok::Ident(i))] if *n != 0.0 => Some(GridLine::Nth(i.clone(), *n as i32)),
         _ => None,

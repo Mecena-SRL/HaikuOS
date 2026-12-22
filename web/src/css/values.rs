@@ -107,6 +107,8 @@ pub struct UnitCtx {
     pub root_font_size: f32,
     pub vw: f32,
     pub vh: f32,
+    /// Interno dei contenitori più vicini (`container-type`), per larghezza e per altezza; o la finestra.
+    pub room: (f32, f32),
 }
 
 pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
@@ -127,11 +129,14 @@ pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
         "mm" => v * 96.0 / 25.4,
         "q" | "Q" => v * 96.0 / 101.6,
         // Finestra senza barre che compaiono: piccola, grande e dinamica coincidono.
-        // `cq*`: senza misura del contenitore vale la finestra.
-        "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => v * ctx.vw / 100.0,
-        "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => v * ctx.vh / 100.0,
-        "vmin" | "svmin" | "dvmin" | "cqmin" => v * ctx.vw.min(ctx.vh) / 100.0,
-        "vmax" | "svmax" | "dvmax" | "cqmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        "vw" | "svw" | "lvw" | "dvw" | "vi" => v * ctx.vw / 100.0,
+        "vh" | "svh" | "lvh" | "dvh" | "vb" => v * ctx.vh / 100.0,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => v * ctx.vw.min(ctx.vh) / 100.0,
+        "vmax" | "svmax" | "lvmax" | "dvmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        "cqw" | "cqi" => v * ctx.room.0 / 100.0,
+        "cqh" | "cqb" => v * ctx.room.1 / 100.0,
+        "cqmin" => v * ctx.room.0.min(ctx.room.1) / 100.0,
+        "cqmax" => v * ctx.room.0.max(ctx.room.1) / 100.0,
         u if u.bytes().any(|b| b.is_ascii_uppercase()) => return unit_to_px(v, &u.to_ascii_lowercase(), ctx),
         _ => return None,
     };
@@ -540,7 +545,7 @@ fn parse_hex(h: &str) -> Option<Color> {
 /// `calc()` dentro un colore: numero o percentuale.
 fn num_arg(c: &Cv) -> Option<Cv> {
     let Cv::Func(f, args) = c else { return Some(c.clone()) };
-    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0 };
+    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0, room: (0.0, 0.0) };
     Some(Cv::Tok(match math(f, args, &ctx)? {
         CalcVal::Num(n) => Tok::Number(n, false),
         CalcVal::Len(l) if l.px == 0.0 => Tok::Percentage(l.pct),
@@ -801,7 +806,7 @@ mod tests {
         parse_declarations(&alloc::format!("x: {s}")).remove(0).value
     }
 
-    const CTX: UnitCtx = UnitCtx { font_size: 20.0, root_font_size: 16.0, vw: 800.0, vh: 600.0 };
+    const CTX: UnitCtx = UnitCtx { font_size: 20.0, root_font_size: 16.0, vw: 800.0, vh: 600.0, room: (800.0, 600.0) };
 
     #[test]
     fn colors() {

@@ -77,6 +77,7 @@ fn main() {
         let mut b = Browser::new((w, h), &SYSTEM);
         let mut net = Client::new(Net);
         let t = Instant::now();
+        b.now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as f64;
         b.tabs[0].address = url.clone();
         b.submit_address(&mut net);
         b.settle(&mut net, var("T", 1000.0) as f64);
