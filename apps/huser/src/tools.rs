@@ -57,6 +57,29 @@ const STOCK: [&[&[(i32, i32)]]; 15] = [
     &[&[(4, 6), (4, 2), (12, 2), (12, 6)], &[(4, 11), (2, 11), (2, 6), (14, 6), (14, 11), (12, 11)], &[(4, 9), (12, 9), (12, 14), (4, 14), (4, 9)]],
 ];
 
+/// Quelle per guardare le cartelle: icone grandi, piccole, elenco, dettagli, per nome, misura, data, tipo, cartella sopra,
+/// collega e scollega dalla rete, cartella nuova.
+const VIEW: [&[&[(i32, i32)]]; 12] = [
+    &[&[(3, 3), (7, 3), (7, 7), (3, 7), (3, 3)], &[(9, 3), (13, 3), (13, 7), (9, 7), (9, 3)], &[(3, 9), (7, 9), (7, 13), (3, 13), (3, 9)], &[(9, 9), (13, 9), (13, 13), (9, 13), (9, 9)]],
+    &[&[(3, 4), (4, 4)], &[(6, 4), (8, 4)], &[(10, 4), (13, 4)], &[(3, 8), (4, 8)], &[(6, 8), (8, 8)], &[(10, 8), (13, 8)], &[(3, 12), (4, 12)], &[(6, 12), (8, 12)], &[(10, 12), (13, 12)]],
+    &[&[(3, 4), (4, 4)], &[(6, 4), (13, 4)], &[(3, 8), (4, 8)], &[(6, 8), (13, 8)], &[(3, 12), (4, 12)], &[(6, 12), (13, 12)]],
+    &[&[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)], &[(2, 6), (14, 6)], &[(7, 6), (7, 13)]],
+    ORDER, ORDER, ORDER, ORDER,
+    &[&[(2, 13), (2, 3), (6, 3), (8, 5), (14, 5), (14, 13), (2, 13)], &[(8, 11), (8, 7)], &[(6, 9), (8, 7), (10, 9)]],
+    &[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]],
+    &[&[(3, 8), (13, 8)]],
+    &[&[(2, 13), (2, 3), (6, 3), (8, 5), (14, 5), (14, 13), (2, 13)], &[(6, 9), (10, 9)], &[(8, 7), (8, 11)]],
+];
+const ORDER: &[&[(i32, i32)]] = &[&[(5, 3), (5, 13)], &[(3, 11), (5, 13), (7, 11)], &[(9, 4), (14, 4)], &[(9, 8), (13, 8)], &[(9, 12), (11, 12)]];
+/// Quelle per andare avanti e indietro: indietro, avanti, preferiti, aggiungi ai preferiti, albero.
+const HISTORY: [&[&[(i32, i32)]]; 5] = [
+    &[&[(7, 3), (3, 8), (7, 13)], &[(3, 8), (13, 8)]],
+    &[&[(9, 3), (13, 8), (9, 13)], &[(3, 8), (13, 8)]],
+    STAR, STAR,
+    &[&[(3, 3), (3, 12), (8, 12)], &[(3, 7), (8, 7)], &[(10, 7), (13, 7)], &[(10, 12), (13, 12)], &[(5, 3), (9, 3)]],
+];
+const STAR: &[&[(i32, i32)]] = &[&[(8, 2), (10, 6), (14, 6), (11, 9), (12, 14), (8, 11), (4, 14), (5, 9), (2, 6), (6, 6), (8, 2)]];
+
 impl Bar {
     /// Il testo di un pulsante, se si vede: a volte il programma lo vuole solo nel cartellino.
     fn label(&self, i: usize, style: u32) -> Vec<u16> {
@@ -102,17 +125,12 @@ unsafe fn lay(h: Hwnd) {
 unsafe fn fit(h: Hwnd) {
     lay(h);
     let f = style(h);
-    if f & 4 != 0 {
+    // Dentro una fascia il posto lo dà lei.
+    if f & 4 != 0 || is(GetParent(h), "rebarwindow32") {
         return;
     }
     let t = with(h, |_, x: &mut Bar| x.v.iter().map(|t| t.r.b).max().unwrap_or(x.icon.1 + 12)).unwrap_or(0) + 3;
-    let p = area(GetParent(h));
-    if f & 8 != 0 {
-        let r = area(h);
-        SetWindowPos(h, 0, 0, 0, r.r, t, 0x16);
-    } else {
-        SetWindowPos(h, 0, 0, if f & 3 == 3 { p.b - t } else { 0 }, p.r, t, if f & 3 == 2 { 0x16 } else { 0x14 });
-    }
+    stretch(h, t);
 }
 
 /// Il pulsante `i` è stato premuto fino in fondo.
@@ -299,8 +317,9 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                 if b.kind & 0x88 == 8 && ex & 1 != 0 { q.r -= 14; look(d, Rect { l: q.r - 2, ..r }, |j, o| arrow(j, o, 1, if off { GREY } else { INK })); }
                 if b.image != -2 {
                     let (x, y) = if side && !t.is_empty() { (q.l + 6, q.t + (q.h() - icon.1) / 2) } else { (q.l + (q.w() - icon.0) / 2, if t.is_empty() { q.t + (q.h() - icon.1) / 2 } else { q.t + 4 }) };
-                    if let (0, Some(_)) = (images, stock) {
-                        if let Some(p) = STOCK.get(b.image as usize) {
+                    if let (0, Some((_, id))) = (images, stock) {
+                        let all: &[_] = match id { 4 | 5 | 12 => &VIEW, 8 | 9 | 13 => &HISTORY, _ => &STOCK };
+                        if let Some(p) = all.get(b.image as usize) {
                             look(d, Rect::size(icon.0, icon.1).at(x, y), |j, o| {
                                 let at = |p: &(i32, i32)| (o.l + p.0 * icon.0 / 16, o.t + p.1 * icon.1 / 16);
                                 p.iter().for_each(|l| j.pen().thick(&l.iter().map(at).collect::<Vec<_>>(), false, 1, &draw::Ink::Solid(if off { LINE } else { INK })));

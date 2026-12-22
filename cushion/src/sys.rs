@@ -409,6 +409,7 @@ impl Session {
         let old: Vec<_> = self.cache.range((id, 0)..=(id, u64::MAX)).map(|x| *x.0).collect();
         old.iter().for_each(|k| drop(self.cache.remove(k)));
         w.files.touch(id, w.real + (w.mono)());
+        self.stirred(w, w.files.parent(id), 0x1C);
     }
 
     pub(crate) fn open(&mut self, w: &mut World, t: usize, dir: u64, path: u64, flags: u64, mode: u64) -> Out {
@@ -1010,7 +1011,7 @@ impl Session {
             let left = w.files.stat(f).map_or(0, |s| s.size).saturating_sub(o).min(PAGE) as usize;
             let same = |q: &Rc<Page>| Rc::ptr_eq(q, &g);
             if left > 0 && !w.files.page(f, o / PAGE).is_some_and(|q| same(&q)) && !self.cache.get(&(f, o / PAGE)).is_some_and(same) {
-                w.files.write(f, o, &g.0 .0[..left])?;
+                w.files.write(f, o, &g.0 .0.get()[..left])?;
                 self.changed(w, f);
             }
         }

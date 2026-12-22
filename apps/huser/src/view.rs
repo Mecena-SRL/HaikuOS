@@ -160,9 +160,9 @@ unsafe fn info(h: Hwnd, codes: (i32, i32), mask: u32, i: i32, sub: i32, text: Op
     (r, given((*at).text, big), (*at).image)
 }
 
-/// Testo e figura di una casella, chiesti al programma se li sa solo lui.
+/// Testo e figura di una casella, chiesti al programma se li sa solo lui, o se non li ha mai detti.
 unsafe fn cell(h: Hwnd, i: i32, sub: i32) -> Cell {
-    let own = with(h, |_, x: &mut View| x.rows.get(i as usize).map(|r| r.v.get(sub as usize).cloned().unwrap_or(EMPTY))).flatten();
+    let own = with(h, |_, x: &mut View| x.rows.get(i as usize).and_then(|r| r.v.get(sub as usize).cloned())).flatten();
     let c = own.unwrap_or(Cell { text: None, image: if sub == 0 { ASK } else { -2 } });
     let mask = c.text.is_none() as u32 | (c.image == ASK) as u32 * 2;
     if mask == 0 {
@@ -318,7 +318,7 @@ unsafe fn item(h: Hwnd, p: &Item, i: i32, big: bool) -> bool {
     let ok = with(h, |_, x: &mut View| {
         let r = x.rows.get_mut(i as usize)?;
         if p.mask & 3 != 0 {
-            while r.v.len() <= p.sub.clamp(0, 255) as usize { r.v.push(EMPTY); }
+            while r.v.len() <= p.sub.clamp(0, 255) as usize { r.v.push(Cell { text: None, image: -2 }); }
             let c = &mut r.v[p.sub.clamp(0, 255) as usize];
             if let Some(t) = t { c.text = t; }
             if p.mask & 2 != 0 { c.image = p.image; }

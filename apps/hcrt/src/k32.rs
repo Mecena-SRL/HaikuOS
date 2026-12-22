@@ -11,6 +11,10 @@ extern "system" {
     fn GetModuleHandleExW(f: u32, p: *const u16, o: *mut usize) -> i32;
     fn SetDllDirectoryW(p: *const u16) -> i32;
     fn CreateFileMappingW(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u16) -> Handle;
+    fn CreateMutexW(s: usize, mine: i32, n: *const u16) -> Handle;
+    fn CreateSemaphoreW(s: usize, n: i32, max: i32, name: *const u16) -> Handle;
+    #[allow(clashing_extern_declarations)]
+    fn CreateEventW(s: usize, manual: i32, on: i32, n: *const u16) -> Handle;
     fn GetModuleFileNameW(m: usize, o: *mut u16, n: u32) -> u32;
     fn GetEnvironmentVariableW(k: *const u16, o: *mut u16, n: u32) -> u32;
     fn GetTempPathW(n: u32, o: *mut u16) -> u32;
@@ -34,6 +38,9 @@ extern "system" {
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
+    /// Evento, mutex o semaforo (0), memoria (1) con questo nome.
+    fn HaikuOpen(kind: u32, n: *const u16) -> Handle;
+    fn HaikuEye(p: *const u16, sub: i32, f: u32) -> Handle;
     // In realtà sono di `kernelbase`.
     fn SystemFunction036(o: *mut u8, n: u32) -> u8;
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
@@ -287,15 +294,16 @@ k! {
     fn SetFileApisToOEM() {}
     fn SetFileApisToANSI() {}
     fn AreFileApisANSI() -> i32 { 1 }
-    // Un file ha un contenuto solo e un nome solo, e non avvisa chi lo guarda quando cambia.
+    // Un file ha un contenuto solo e un nome solo.
     fn FindFirstStreamW(_p: usize, _l: i32, _d: usize, _f: u32) -> Handle { err(38); BAD }
     fn FindNextStreamW(_h: Handle, _d: usize) -> i32 { err(38) as i32 }
     fn CreateHardLinkW(_a: usize, _b: usize, _s: usize) -> i32 { err(1) as i32 }
     fn CreateSymbolicLinkW(_a: usize, _b: usize, _f: u32) -> u8 { err(1314) as u8 }
-    fn FindFirstChangeNotificationW(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
-    fn FindFirstChangeNotificationA(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
-    fn FindNextChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
-    fn FindCloseChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
+    fn FindFirstChangeNotificationW(p: *const u16, sub: i32, f: u32) -> Handle { HaikuEye(p, sub, f) }
+    fn FindFirstChangeNotificationA(p: *const u8, sub: i32, f: u32) -> Handle { HaikuEye(w(p).p(), sub, f) }
+    // L'evento si spegne da solo quando chi aspettava lo vede.
+    fn FindNextChangeNotification(_h: Handle) -> i32 { 1 }
+    fn FindCloseChangeNotification(h: Handle) -> i32 { CloseHandle(h) }
     fn ReadDirectoryChangesW(_h: Handle, _b: usize, _n: u32, _sub: i32, _f: u32, _k: usize, _o: usize, _c: usize) -> i32 { err(50) as i32 }
     fn DeviceIoControl(_h: Handle, _c: u32, _a: usize, _n: u32, _b: usize, _m: u32, _k: usize, _o: usize) -> i32 { err(1) as i32 }
     fn LockFile(_h: Handle, _a: u32, _b: u32, _c: u32, _d: u32) -> i32 { 1 }
@@ -658,10 +666,6 @@ k! {
     fn LsaClose(_h: usize) -> u32 { 0 }
     fn LsaNtStatusToWinError(_s: u32) -> u32 { 5 }
     fn GetLargePageMinimum() -> usize { 0 }
-    fn OpenEventW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenEventA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenFileMappingW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenFileMappingA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
     fn Process32FirstW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn Process32NextW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn GetVersion() -> u32 { 10 | 19045 << 16 }
@@ -733,6 +737,23 @@ k! {
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
     fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
+    fn OpenFileMappingW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(1, n) }
+    fn OpenFileMappingA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(1, w(n).p()) }
+    fn OpenEventW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenEventA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn OpenMutexW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenMutexA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn OpenSemaphoreW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenSemaphoreA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn CreateEventA(s: usize, manual: i32, on: i32, n: *const u8) -> Handle { CreateEventW(s, manual, on, w(n).p()) }
+    fn CreateEventExW(s: usize, n: *const u16, f: u32, _a: u32) -> Handle { CreateEventW(s, (f & 1) as i32, (f >> 1 & 1) as i32, n) }
+    fn CreateEventExA(s: usize, n: *const u8, f: u32, _a: u32) -> Handle { CreateEventW(s, (f & 1) as i32, (f >> 1 & 1) as i32, w(n).p()) }
+    fn CreateMutexA(s: usize, mine: i32, n: *const u8) -> Handle { CreateMutexW(s, mine, w(n).p()) }
+    fn CreateMutexExW(s: usize, n: *const u16, f: u32, _a: u32) -> Handle { CreateMutexW(s, (f & 1) as i32, n) }
+    fn CreateMutexExA(s: usize, n: *const u8, f: u32, _a: u32) -> Handle { CreateMutexW(s, (f & 1) as i32, w(n).p()) }
+    fn CreateSemaphoreA(s: usize, n: i32, max: i32, name: *const u8) -> Handle { CreateSemaphoreW(s, n, max, w(name).p()) }
+    fn CreateSemaphoreExW(s: usize, n: i32, max: i32, name: *const u16, _f: u32, _a: u32) -> Handle { CreateSemaphoreW(s, n, max, name) }
+    fn CreateSemaphoreExA(s: usize, n: i32, max: i32, name: *const u8, _f: u32, _a: u32) -> Handle { CreateSemaphoreW(s, n, max, w(name).p()) }
     fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
     /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
     fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {

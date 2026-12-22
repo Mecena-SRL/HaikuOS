@@ -86,7 +86,7 @@ fn alone(p: &mut Rc<Page>) -> Option<&mut [u8; P]> {
     if Rc::get_mut(p).is_none() {
         *p = Page::prova(p)?;
     }
-    Rc::get_mut(p).map(|p| &mut p.0 .0)
+    Rc::get_mut(p).map(|p| p.0 .0.get_mut())
 }
 
 impl Data {
@@ -106,7 +106,7 @@ impl Data {
                 while k < n {
                     let (i, o) = ((at + k) / P, (at + k) % P);
                     let m = (n - k).min(P - o);
-                    buf[k..k + m].copy_from_slice(&p[i].0 .0[o..o + m]);
+                    p[i].read(o, &mut buf[k..k + m]);
                     k += m;
                 }
                 n
@@ -425,7 +425,7 @@ mod tests {
         t.write(f, 0, b"prima").unwrap();
         let p = t.page(f, 0).unwrap();
         t.write(f, 0, b"dopo!").unwrap();
-        assert_eq!((&p.0 .0[..5], &t.data(f)[..5]), (&b"prima"[..], &b"dopo!"[..]));
-        assert_eq!(t.page(f, 1).unwrap().0 .0[5000 - 4096..], [0; 8192 - 5000]);
+        assert_eq!((&p.0 .0.get()[..5], &t.data(f)[..5]), (&b"prima"[..], &b"dopo!"[..]));
+        assert_eq!(t.page(f, 1).unwrap().0 .0.get()[5000 - 4096..], [0; 8192 - 5000]);
     }
 }

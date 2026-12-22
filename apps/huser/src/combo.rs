@@ -24,6 +24,8 @@ struct Combo {
     /// La voce scelta quando si è aperto.
     before: isize,
     bar: u32,
+    /// Il posto di una figura prima della casella di testo (`ComboBoxEx32`).
+    left: i32,
     /// Il testo del campo lo sta cambiando il controllo, non la persona.
     quiet: bool,
 }
@@ -46,6 +48,11 @@ unsafe fn text_of(list: Hwnd, i: isize) -> Vec<u16> {
     let mut v = alloc::vec![0u16; n as usize + 1];
     send(list, 0x189, i as usize, v.as_mut_ptr() as isize);
     v
+}
+
+pub unsafe fn inset(h: Hwnd, n: i32) {
+    get(h, |c| c.left = n);
+    place(h);
 }
 
 /// Il campo mostra la voce scelta.
@@ -131,9 +138,9 @@ pub unsafe fn key(h: Hwnd, k: usize, l: isize) -> bool {
 
 unsafe fn place(h: Hwnd) {
     let c = area(h);
-    let (edit, list, tall) = get(h, |c| (c.edit, c.list, c.tall));
+    let (edit, list, tall, left) = get(h, |c| (c.edit, c.list, c.tall, c.left));
     let line = with(h, |s, _: &mut Combo| { let f = face(s, h); f.asc + f.desc }).unwrap_or(16);
-    if edit != 0 { MoveWindow(edit, 3, (tall - line) / 2, c.w() - 5 - if kind(h) == 1 { 0 } else { ARROW }, line, 1); }
+    if edit != 0 { MoveWindow(edit, 3 + left, (tall - line) / 2, c.w() - 5 - left - if kind(h) == 1 { 0 } else { ARROW }, line, 1); }
     if kind(h) < 2 { MoveWindow(list, 0, tall, c.w(), (c.h() - tall).max(0), 1); }
     repaint(h);
 }
@@ -148,13 +155,14 @@ unsafe fn draw(h: Hwnd, d: usize, all: Rect) {
     let how = How { off, focus: focus || open, ..How::default() };
     let ink = if off { look::GREY } else { look::INK };
     look(d, c, |j, o| { look::field(j, o, how); if st_ & 3 > 1 { look::arrow(j, Rect { l: o.r - ARROW, ..o }, 1, ink); } });
-    if edit != 0 {
+    let left = get(h, |c| c.left);
+    if edit != 0 && left == 0 {
         return;
     }
-    let r = Rect { r: c.r - ARROW, ..c }.grow(-2, -2);
+    let r = Rect { r: if edit != 0 { left } else { c.r - ARROW }, ..c }.grow(-2, -2);
     let i = current(h);
     if st_ & DRAWN != 0 {
-        if i >= 0 {
+        if i >= 0 || edit != 0 {
             let id = GetDlgCtrlID(h);
             let data = send(list, 0x199, i as usize, 0) as usize;
             dc::SetTextColor(d, dc::GetSysColor(8));
