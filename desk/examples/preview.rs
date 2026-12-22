@@ -1824,6 +1824,7 @@ fn main() {
             let (x, y) = (f.x + 47 + (f.w - 237 - 44) / 2, f.b() - 252);
             d.drag_mouse(x, y, x + 110, y + 60);
             shot(&mut d, &dir, n);
+            d.key(Key::Char('n'), Mods::NONE);
         }
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
