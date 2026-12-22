@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 pub use haiku_password::vault::{Field, Item, Kind};
 use haiku_password::{check, csv, gen, totp::Totp, Drbg};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Minuti senza tasti prima di chiudersi.
 pub const LOCK_S: u64 = 5 * 60;
@@ -139,6 +139,7 @@ enum Hit {
 pub struct Portachiavi {
     pub items: Vec<Item>,
     pub m: Metrics,
+    posti: Posti,
     /// Ora Unix in secondi (codici) e ultimo tasto (blocco).
     pub now: u64,
     last: u64,
@@ -178,6 +179,7 @@ impl Portachiavi {
         Portachiavi {
             items: Vec::new(),
             m: Metrics::default(),
+            posti: Posti::lato(600),
             now: 0,
             last: 0,
             locked: false,
@@ -207,6 +209,11 @@ impl Portachiavi {
 
     pub fn narrow(&self) -> bool {
         self.m.w < 600
+    }
+
+    /// I cassetti: a fianco, o sopra la lista sul foglio stretto; non sopra una voce a tutta pagina.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(!self.locked && !(self.narrow() && (self.ed.is_some() || self.page)))
     }
 
     /// Voci aperte dalla cassaforte.
@@ -512,7 +519,10 @@ impl Portachiavi {
         let h = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map_or(Hit::Nothing, |h| h.1);
         self.finding = h == Hit::Find;
         match h {
-            Hit::Drawer(i) => self.set_drawer(DRAWERS[i].0),
+            Hit::Drawer(i) => {
+                self.set_drawer(DRAWERS[i].0);
+                self.posti.scelto();
+            }
             Hit::Row(i) => {
                 if let Some(n) = self.view.get(i) {
                     (self.sel, self.page, self.shown) = (Some(self.items[*n].id), true, false);
@@ -551,6 +561,10 @@ impl Portachiavi {
 
     /// Un messaggio dalla scrivania: `None` se non lo usa, `Some(true)` se le voci sono cambiate.
     pub fn key(&mut self, k: u32) -> Option<bool> {
+        self.posti = self.posti();
+        if self.ask.is_none() && self.posti.key(k, &self.m) {
+            return Some(false);
+        }
         let used = if k & K_SYS != 0 {
             if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.

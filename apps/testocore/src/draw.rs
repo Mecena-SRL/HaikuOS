@@ -121,6 +121,7 @@ pub const S_FINESTRA: u8 = 44;
 pub const S_COMANDI: u8 = 45;
 pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
+pub const S_RISPONDI: u8 = 48;
 pub const S_CERCA: u8 = 17;
 pub const S_OROLOGIO: u8 = 20;
 pub const S_PIU: u8 = 21;
@@ -133,8 +134,8 @@ pub const S_PUNTO: u8 = 254;
 pub const S_NIENTE: u8 = 255;
 
 /// Barra laterale del sistema (comando 14): isola, occhielli e righe li disegna la scrivania
-/// (`desk/src/lato.rs`), uguali in tutte le app; qui solo dove cadono. Le righe che non ci stanno
-/// non si disegnano e tornano vuote.
+/// (`desk/src/lato.rs`), uguali in tutte le app; qui solo dove cadono. La apre `Posti::barra` e la
+/// chiude `Posti::fine`: se è più lunga dell'isola scorre.
 pub struct Lato {
     /// L'isola dentro la colonna.
     pub r: [i32; 4],
@@ -143,6 +144,8 @@ pub struct Lato {
     pub dx: i32,
     alta: i32,
     nota: i32,
+    /// Quanto è scorsa.
+    pub(crate) giu: i32,
 }
 
 impl Lato {
@@ -151,15 +154,21 @@ impl Lato {
         (w * 22 / 100).clamp(180, 220)
     }
 
-    pub fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics) -> Lato {
+    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32) -> Lato {
         let r = isola(o, col);
-        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100 }
+        scorre(o, [r[0], r[1] + 2, r[2], r[3] - 4], giu);
+        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100, giu }
+    }
+
+    /// Una riga alta `h` che comincia a `y` si vede almeno in parte.
+    fn vede(&self, h: i32) -> bool {
+        self.y + h > self.r[1] + self.giu && self.y < self.r[1] + self.r[3] + self.giu
     }
 
     /// Titolo di un gruppo.
     pub fn occhiello(&mut self, o: &mut Vec<u8>, t: &str) {
         self.y += if self.y > self.r[1] + 6 { 10 } else { 4 };
-        if self.y + 2 * self.nota <= self.r[1] + self.r[3] {
+        if self.vede(2 * self.nota) {
             occhiello(o, [self.r[0] + 14, self.y, self.r[2] - 28, self.nota * 2], t);
         }
         self.y += self.nota * 2;
@@ -174,10 +183,9 @@ impl Lato {
     /// stato (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme). Torna dove si clicca.
     pub fn voce(&mut self, o: &mut Vec<u8>, segno: (u8, u8), t: &str, coda: &str, st: u8) -> [i32; 4] {
         let r = [self.r[0] + 6 + self.dx, self.y, self.r[2] - 12 - self.dx, self.alta];
-        if r[1] + r[3] > self.r[1] + self.r[3] {
-            return [0; 4];
+        if self.vede(self.alta) {
+            pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
         }
-        pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
         self.y += self.alta + 2;
         r
     }
@@ -213,6 +221,30 @@ pub fn domanda(o: &mut Vec<u8>, m: &super::Metrics, cw: i32, ch: i32) -> [i32; 4
     rect(o, [r[0] - 1, r[1] - 1, cw + 2, ch + 2], 15, SEP);
     rect(o, r, 14, WINDOW);
     r
+}
+
+/// Apre la zona `r` che scorre di `giu` (comando 15); con `r` vuoto la chiude, e `giu` è quanto è alta intera.
+pub fn scorre(o: &mut Vec<u8>, r: [i32; 4], giu: i32) {
+    o.push(15);
+    nums(o, &[r[0], r[1], r[2], r[3], giu]);
+}
+
+/// Chiude la zona `r` aperta con `scorre`: intera è alta `alta`, e le zone di clic messe lì dentro
+/// prendono il loro posto sul foglio.
+pub fn scorsa<H>(o: &mut Vec<u8>, r: [i32; 4], giu: i32, alta: i32, hits: &mut [([i32; 4], H)]) {
+    scorre(o, [0; 4], alta);
+    for (h, _) in hits {
+        let (a, b) = ((h[1] - giu).max(r[1]), (h[1] + h[3] - giu).min(r[1] + r[3]));
+        (h[1], h[3]) = (a, (b - a).max(0));
+    }
+}
+
+/// Una pagina sopra l'elenco, sul foglio stretto: ‹ Indietro nel titolo (voce `id`) e il nome della
+/// pagina (record 8, vuoto = lo dice già il contenuto).
+pub fn pagina(o: &mut Vec<u8>, id: u16, nome: &str) {
+    verb(o, id, 0, 4, "Esc", "Indietro");
+    o.push(8);
+    put_str(o, nome);
 }
 
 fn pezzo(o: &mut Vec<u8>, tipo: u8, r: [i32; 4], b: [u8; 3], t: &str, coda: &str) {

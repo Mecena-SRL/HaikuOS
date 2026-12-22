@@ -80,13 +80,18 @@ fn stretto_un_foglio_alla_volta() {
     let mut p = ready();
     p.key(K_SYS | 470 << 12 | 200);
     p.paint(&mut Vec::new());
+    p.key(13);
+    assert!(p.open.is_some() && !p.page);
+    p.key(13);
+    assert!(p.page, "il messaggio a tutta pagina");
     p.key(27);
-    assert_eq!(p.level, 0);
-    p.key(13);
-    p.key(13);
-    assert_eq!((p.level, p.open.is_some()), (1, true));
-    p.key(13);
-    assert_eq!(p.level, 2);
+    assert!(!p.page);
+    // Le cartelle si aprono sopra l'elenco; sceglierne una le chiude.
+    p.key(haiku_testo::K_F1 + 8);
+    p.paint(&mut Vec::new());
+    let r = p.hits.iter().find(|h| h.1 == Hit::Folder(BOZZE)).unwrap().0;
+    p.key(K_CLICK | (r[0] as u32 + 9) << 12 | (r[1] as u32 + 9));
+    assert!(p.folder == BOZZE && p.posti().sopra(&p.m).is_none());
     let mut o = Vec::new();
     p.paint(&mut o);
     p.declare(&mut o);
