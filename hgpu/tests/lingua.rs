@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[test]
 fn programmi_a_caso_divisi_in_pezzi() {
     for seed in 0..300 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: seed % 2 == 0 });
+        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: seed % 2 == 0 });
         let code = c.p.code().unwrap_or_else(|e| panic!("seme {seed}: {e:?}"));
         let at = |v: &[u32]| v.iter().map(|&x| AtomicU32::new(x)).collect::<Vec<_>>();
         let [out, all] = c.start(128);
@@ -35,7 +35,7 @@ fn base(o: &Op) -> bool {
 fn ottimizzato_da_gli_stessi_bit() {
     let mut size = [0usize; 6];
     for seed in 0..600 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: seed % 2 == 0 });
+        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: seed % 2 == 0 });
         let want = c.want(64);
         for (k, t) in [Target { native: |_| true, imm: |_| false, flat: false }, Target { native: base, imm: consts, flat: true }].into_iter().enumerate() {
             let code = c.p.code().unwrap();

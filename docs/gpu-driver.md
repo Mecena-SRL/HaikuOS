@@ -9,7 +9,7 @@
 | Contratto | `hgpu/src/hal.rs` | Il tratto `Gpu`: memoria, programmi, comandi, linee del tempo. Uguale per tutte le schede. |
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
-| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs`, `rdna.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel, AMD. |
+| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs`, `rdna.rs`, `ir3.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel, AMD, Qualcomm. |
 | Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. Ciò che le schede vere fanno tutte allo stesso modo sta in `gpudrv/src/board.rs`: una famiglia nuova scrive solo il suo `Engine`. |
 | Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |
@@ -51,5 +51,6 @@ Regole:
 | Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware; per RDNA 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri aperti in QEMU, mai su scheda vera |
 | NVIDIA GTX 1060 ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware; per Maxwell 2 e le altre Pascal solo il traduttore | scheda finta che controlla ogni passo (3 modelli), firmware veri, mai su scheda vera |
+| Adreno 3xx ([gpu-adreno.md](gpu-adreno.md)) | solo il traduttore | simulatore, mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.
