@@ -43,6 +43,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 - **Memoria della scheda.** Il driver sta nel pezzo libero più grande: lascia stare lo schermo, i primi 256 KB, l'ultimo MB e ciò che le uscite video dicono di usare. Per sé tiene 38 MB.
 - **Confini fra programmi.** Tabelle, firmware e coda non li vede nessun programma. Lo stato del motore lo tocca solo il motore. I programmi si possono solo leggere ed eseguire.
 - **Un programma che non finisce** entro 5 secondi si butta via e il motore riparte: gli altri lavori si rifanno. Dopo tre volte di fila il driver spegne motore e tabelle: la scheda non arriva più alla RAM.
+- **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[nvidia]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 
 Da fare, dopo la prima prova su una scheda vera: le altre Pascal, copie col motore a parte, modi video, cambio di pagina senza strappi.

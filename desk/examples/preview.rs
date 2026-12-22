@@ -2149,7 +2149,7 @@ fn main() {
                 cpu_detail: "x86-64-v3 · AVX2 · cache 12 MB".into(),
                 cores: 8,
                 ram_mb: 15900,
-                gpus: vec!["Intel 8086:9a49".into()],
+                gpus: vec![("Intel 8086:9a49".into(), 412)],
                 audio: vec!["Realtek ALC256".into()],
                 arch: "x86-64",
             }
