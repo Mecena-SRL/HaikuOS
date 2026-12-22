@@ -4,30 +4,30 @@ use crate::dyld::module;
 use crate::*;
 
 /// Registri coi numeri di DWARF: 3 rbx, 6 rbp, 7 rsp, 12-15, 16 l'indirizzo dove si torna.
-type Regs = [usize; 17];
+pub type Regs = [usize; 17];
 /// Quello che le funzioni di C++ e Rust chiamano `_Unwind_Context`: una chiamata nella pila.
 pub struct Frame { r: Regs, start: usize, lsda: usize, personality: usize, how: How, sharp: bool }
 #[derive(Clone, Copy)]
 enum How { Short(u32), Long(usize) }
 /// La testa di un'eccezione; quello che segue è di chi l'ha lanciata.
 #[repr(C)]
-pub struct Thrown { class: u64, clean: Option<unsafe extern "C" fn(i32, *mut Thrown)>, stop: usize, mark: usize }
+pub struct Thrown { pub class: u64, pub clean: Option<unsafe extern "C" fn(i32, *mut Thrown)>, stop: usize, mark: usize }
 type Judge = unsafe extern "C" fn(i32, i32, u64, *mut Thrown, *mut Frame) -> i32;
 type Stop = unsafe extern "C" fn(i32, i32, u64, *mut Thrown, *mut Frame, usize) -> i32;
 
-unsafe fn rd<T: Copy>(p: usize) -> T { (p as *const T).read_unaligned() }
-unsafe fn uleb(p: &mut usize) -> usize {
+pub unsafe fn rd<T: Copy>(p: usize) -> T { (p as *const T).read_unaligned() }
+pub unsafe fn uleb(p: &mut usize) -> usize {
     let (mut v, mut s) = (0, 0);
     loop { let b: u8 = rd(*p); *p += 1; if s < 64 { v |= (b as usize & 127) << s; } s += 7; if b < 128 { return v; } }
 }
-unsafe fn sleb(p: &mut usize) -> isize {
+pub unsafe fn sleb(p: &mut usize) -> isize {
     let a = *p;
     let v = uleb(p);
     let s = (*p - a) * 7;
     if s < 64 && rd::<u8>(*p - 1) & 64 != 0 { (v | usize::MAX << s) as isize } else { v as isize }
 }
 /// Un indirizzo scritto in uno dei modi di DWARF.
-unsafe fn pointer(p: &mut usize, how: u8) -> usize {
+pub unsafe fn pointer(p: &mut usize, how: u8) -> usize {
     if how == 0xFF { return 0; }
     let at = *p;
     let v = match how & 15 { 1 => uleb(p), 9 => sleb(p) as usize, 2 => { *p += 2; rd::<u16>(at) as usize } 10 => { *p += 2; rd::<i16>(at) as usize } 3 => { *p += 4; rd::<u32>(at) as usize } 11 => { *p += 4; rd::<i32>(at) as usize } _ => { *p += 8; rd(at) } };
@@ -244,7 +244,7 @@ macro_rules! climb { ($($n:ident $k:literal $to:path;)*) => { $(
 )* } }
 climb! { _Unwind_RaiseException "rsi" raise; _Unwind_Resume_or_Rethrow "rsi" again; _Unwind_Resume "rsi" resume; _Unwind_ForcedUnwind "rcx" forced; _Unwind_Backtrace "rdx" trace; }
 
-unsafe extern "C" fn raise(e: *mut Thrown, r: *const Regs) -> i32 {
+pub unsafe extern "C" fn raise(e: *mut Thrown, r: *const Regs) -> i32 {
     // Primo giro: chi la vuole? La pila resta com'è, così se nessuno la vuole si ferma dove è nata.
     let mut f = Frame::new(*r);
     loop {
@@ -285,7 +285,7 @@ unsafe extern "C" fn resume(e: *mut Thrown, r: *const Regs) -> ! {
     say!("un'eccezione non ha trovato la strada\n");
     sys::abort()
 }
-unsafe extern "C" fn again(e: *mut Thrown, r: *const Regs) -> i32 {
+pub unsafe extern "C" fn again(e: *mut Thrown, r: *const Regs) -> i32 {
     if (*e).stop == 0 { raise(e, r) } else { resume(e, r) }
 }
 unsafe extern "C" fn trace(f: unsafe extern "C" fn(*mut Frame, usize) -> i32, arg: usize, r: *const Regs) -> i32 {

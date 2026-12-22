@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SIGILLATO, SYS_CERCA, SYS_CODICE, SYS_DORME};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_CODICE, SYS_DORME};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -178,8 +178,14 @@ impl App for Editor {
     fn dorme(&mut self, si: bool) {
         self.send(K_SYS | SYS_DORME | si as u32);
     }
-    fn sigillato(&mut self) {
-        self.send(K_SYS | SYS_CODICE | SIGILLATO);
+    fn codice(&mut self, k: u32) {
+        self.send(K_SYS | SYS_CODICE | k);
+    }
+    fn esegue(&mut self) -> bool {
+        core::mem::take(&mut self.t.esegui) > 0
+    }
+    fn soste(&self) -> Vec<u32> {
+        self.d.soste.clone()
     }
     fn riprendi(&mut self, fs: &Fs, f: Id) {
         self.file = Some(f);

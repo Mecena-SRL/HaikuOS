@@ -86,6 +86,15 @@ macro_rules! long {
     )* };
 }
 long! { ldexpl 0 ldexp; frexpl 0 frexp; fabsl 0 fabs; floorl 0 floor; ceill 0 ceil; roundl 0 round; truncl 0 trunc; sqrtl 0 sqrt; expl 0 exp; logl 0 log; log10l 0 log10; log2l 0 log2; sinl 0 sin; cosl 0 cos; powl 1 pow; fmodl 1 fmod; fmaxl 1 fmax; fminl 1 fmin; copysignl 1 copysign; }
+/// Il più vicino intero di un numero da 80 bit; e il numero subito dopo `x` andando verso un numero da 80 bit.
+#[unsafe(naked)]
+unsafe extern "C" fn whole() { naked_asm!("sub rsp, 24", "fld tbyte ptr [rsp+32]", "fstp qword ptr [rsp]", "movsd xmm0, [rsp]", "call {}", "add rsp, 24", "ret", sym lround) }
+#[unsafe(naked)]
+unsafe extern "C" fn even() { naked_asm!("fld tbyte ptr [rsp+8]", "fistp qword ptr [rsp-8]", "mov rax, [rsp-8]", "ret") }
+#[unsafe(naked)]
+unsafe extern "C" fn nexttoward() { naked_asm!("movsd [rsp-8], xmm0", "fld tbyte ptr [rsp+8]", "fsub qword ptr [rsp-8]", "fstp qword ptr [rsp-16]", "movsd xmm1, [rsp-16]", "jmp {}", sym towards) }
+unsafe extern "C" fn towards(x: f64, way: f64) -> f64 { if way == 0.0 { x } else if way > 0.0 { nextafter(x, f64::INFINITY) } else if way < 0.0 { nextafter(x, f64::NEG_INFINITY) } else { way } }
+also! { "lroundl" whole; "llroundl" whole; "lrintl" even; "llrintl" even; "nexttoward" nexttoward; }
 /// Da 80 a 64 bit.
 pub unsafe fn short(p: *const u8) -> f64 {
     let mut v = 0f64;

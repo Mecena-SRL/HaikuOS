@@ -17,7 +17,7 @@ pub fn font(s: &mut State, l: &[u8; 92]) -> Gdi {
 }
 
 /// Il carattere scelto in un contesto, alla misura dei suoi punti.
-fn face(s: &mut State, h: usize) -> Option<(Face, i32)> {
+pub fn face(s: &mut State, h: usize) -> Option<(Face, i32)> {
     let d = s.dcs.get(h)?;
     let (k, extra) = (d.len(1024), d.a.extra);
     let f = match s.gdi.get(d.a.font) {
@@ -37,9 +37,9 @@ pub fn width(s: &mut State, f: &Face, t: &[u16], extra: i32) -> i32 {
 }
 
 /// Scrive `t` con la linea di base in (x, y), punti della superficie; `dx`: quanto avanza ogni pezzo di UTF-16.
-fn run(s: &mut State, j: &Job, f: &Face, c: u32, mut x: i32, y: i32, t: &[u16], extra: i32, dx: Option<&[i32]>) -> i32 {
+fn run(s: &mut State, j: &Job, f: &Face, c: u32, mut x: i32, y: i32, t: &[u32], extra: i32, dx: Option<&[i32]>) -> i32 {
     let (ink, from, mut i) = (Ink::Solid(c), x, 0);
-    for c in chars(t) {
+    for &c in t {
         let g = s.fonts.glyph(f, c);
         if g.mask.w > 0 {
             j.pen().mask(&g.mask, x, y, &ink);
@@ -169,7 +169,7 @@ pub unsafe fn draw(h: usize, text: &[u16], r: &mut Rect, how: u32, tab: i32) -> 
                 if k > 0 {
                     x += tab - (x - from) % tab;
                 }
-                x += run(s, &j, &f, fg, x, y + f.asc, part, 0, None);
+                x += run(s, &j, &f, fg, x, y + f.asc, &chars(part).collect::<Vec<u32>>(), 0, None);
             }
             if let Some(m) = mark.filter(|&m| m >= a && m < b && how & 0x10_0000 == 0) {
                 let at = from + width(s, &f, &t[a..m], 0);
@@ -203,7 +203,8 @@ unsafe fn outline(h: usize, n: u32, to: *mut u8, wide: bool) -> u32 {
     // Pendenza, quadrato, salita, discesa, maiuscole, minuscole, riquadro, di nuovo salita e discesa, il più piccolo; barrato e
     // sottolineato: spessore e posto.
     let thin = (tall / 16).max(1);
-    for (i, v) in [(5, 1), (8, tall), (9, up), (10, -down), (12, up * 7 / 10), (13, up / 2), (15, up), (16, m(6)), (17, -down), (18, up), (19, -down), (21, 8), (30, thin), (31, up / 3), (32, thin), (33, -(down / 2).max(1))] { put(i, v); }
+    let em = st(|s| face(s, h).map_or(tall, |(f, _)| s.fonts.upem(&f)));
+    for (i, v) in [(5, 1), (8, em), (9, up), (10, -down), (12, up * 7 / 10), (13, up / 2), (15, up), (16, m(6)), (17, -down), (18, up), (19, -down), (21, 8), (30, thin), (31, up / 3), (32, thin), (33, -(down / 2).max(1))] { put(i, v); }
     size
 }
 
@@ -380,7 +381,6 @@ w! {
     }
     fn GetFontUnicodeRanges(_h: usize, _p: *mut u8) -> u32 { 0 }
     fn GetTextCharset(_h: usize) -> i32 { 0 }
-    fn GetFontData(_h: usize, _t: u32, _o: u32, _b: *mut u8, _n: u32) -> u32 { !0 }
     fn GetKerningPairsW(_h: usize, _n: u32, _p: *mut u8) -> u32 { 0 }
     fn AddFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
     fn RemoveFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
@@ -398,7 +398,9 @@ w! {
             let p = d.p(p.0, p.1);
             let q = r.as_ref().map(|r| d.r(r.l, r.t, r.r, r.b));
             let dx: Option<Vec<i32>> = dx.map(|v| v.into_iter().map(|v| v * k.abs() / 1024).collect());
-            let w = dx.as_ref().map_or_else(|| width(s, &f, t, e), |d| d.iter().sum());
+            // `ETO_GLYPH_INDEX`: non lettere, ma i numeri dei loro disegni.
+            let t: Vec<u32> = if how & 0x10 != 0 { t.iter().map(|&g| glyph::GID | g as u32).collect() } else { chars(t).collect() };
+            let w: i32 = dx.as_ref().map_or_else(|| t.iter().map(|&c| s.fonts.adv(&f, c) + e).sum(), |d| d.iter().sum());
             let x = match a.align & 6 { 2 => p.0 - w, 6 => p.0 - w / 2, _ => p.0 };
             let base = match a.align & 0x18 { 0x18 => p.1, 8 => p.1 - f.desc, _ => p.1 + f.asc };
             let line = Rect::new(x, base - f.asc, x + w, base + f.desc);
@@ -413,7 +415,7 @@ w! {
             if a.opaque && how & 2 == 0 {
                 j.pen().fill(line.at(j.org.0, j.org.1), &Ink::Solid(a.bg));
             }
-            run(s, &j, &f, a.fg, x + j.org.0, base + j.org.1, t, e, dx.as_deref());
+            run(s, &j, &f, a.fg, x + j.org.0, base + j.org.1, &t, e, dx.as_deref());
             if a.align & 1 != 0 {
                 if let Some(d) = s.dcs.get_mut(h) {
                     d.a.pos.0 += if k == 0 { w } else { w * 1024 / k.abs() };
@@ -470,6 +472,10 @@ w! {
             let mut m = [0u8; 104];
             for (k, v) in [16, 13, 3, 3, 0, 7, 14, 400, 0, 96, 96].into_iter().enumerate() {
                 m[4 * k..4 * k + 4].copy_from_slice(&i32::to_le_bytes(v));
+            }
+            // Com'è fatto (dritto, il suo quadrato), e che scritture sa: latino, greco, cirillico.
+            for (o, v) in [(60, 0x40), (64, 2048), (68, 2478), (72, 1000), (76, 0x2000_028F), (92, 0x1F)] {
+                m[o..o + 4].copy_from_slice(&i32::to_le_bytes(v));
             }
             m[55] = pitch & 0xF0 | 6 | (pitch & 3 == 2) as u8;
             r = f(e.as_ptr(), m.as_ptr(), 4, arg);

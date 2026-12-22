@@ -76,7 +76,8 @@ Per lo stesso dispositivo (virtio-gpu 2D) il confronto giusto è il driver `virt
 | Rettangoli cambiati, senza copia della CPU | sì | sì |
 | Flush asincrono con fence | sì | sì |
 | Interrupt (MSI-X) | sì | no: polling (manca l'APIC) |
-| Più schermi, EDID, cursore hardware | sì | no |
+| Più schermi | sì | due: la scrivania sul primo, sul secondo ciò che un'app mostra agli altri (`gpus::show_other`) |
+| EDID, cursore hardware | sì | no |
 | Calcolo 3D virgl (shader di calcolo) | sì | sì: ogni programma della nostra lingua |
 | Disegno 3D virgl, venus, blob resources | sì | no (piano sotto) |
 
@@ -91,7 +92,7 @@ Per le GPU vere (Intel, AMD, NVIDIA) "pari al driver installato" vuol dire 3D, s
 - Ordine dei comandi: QEMU li esegue in ordine. Altri host virtio (crosvm, cloud-hypervisor) **da verificare**.
 - `Present` legge solo memoria vista anche dalla CPU (`Heap::Shared` o importata). Niente orologio della scheda (`Timestamp`).
 - Niente MSI-X finché il kernel non ha APIC. Il polling consuma CPU solo se si ridisegna prima che l'host abbia finito.
-- Niente EDID, niente ridimensionamento a caldo. Più schede virtio insieme sì, ma la scrivania usa il primo schermo.
+- Niente EDID, niente ridimensionamento a caldo. Il secondo schermo si vede solo se c'è all'avvio: una seconda scheda (`-device virtio-gpu-pci` due volte; in UTM un secondo schermo) o la seconda uscita già accesa. Provato in QEMU con due schede, 1280×800 e 1920×1080: diapositiva, nero e ritorno a riposo.
 
 ## 7. Prossimi passi (**da verificare**)
 

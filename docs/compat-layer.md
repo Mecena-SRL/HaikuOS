@@ -203,6 +203,20 @@ disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il
 Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
 lì gli emulatori tengono i salvataggi.
 
+**I programmi fatti con Qt** si disegnano tutto da soli: li avviamo con lo stile Fusion (`QT_STYLE_OVERRIDE`), che prende da noi colori
+(`GetSysColor`), carattere (`SystemParametersInfo`) e forme delle lettere (`glyph.rs`), così restano di casa senza toccarli. I loro menu sono finestre
+senza titolo né padrone, messe sopra a tutto: `screen()` in `wnd.rs` le mostra come menu della finestra davanti.
+
+**Come si presenta ogni famiglia di programmi.** La barra del titolo è sempre la nostra; quello che sta sotto dipende da chi lo disegna:
+
+| Famiglia | Esempi | Chi disegna | Che cosa facciamo |
+|---|---|---|---|
+| Controlli di Windows | 7-Zip, WinMerge, PuTTY, WinRAR | noi (`huser`) | tutto col nostro aspetto; le funzioni restano dove le mette il programma |
+| Qt, GTK | mGBA, VLC | la libreria del programma | le diamo colori, carattere e uno stile semplice; menu nostri dove li chiede al sistema |
+| Schede nel titolo | Chrome, Edge, WinMerge | il programma | i suoi tasti spariscono; le schede salgono nella barra nostra (`Head`) |
+| Identità propria | DaVinci Resolve, Office | il programma | sotto la barra non si tocca niente |
+| Schermo intero | giochi, emulatori | il programma | tutto lo schermo; F11 li riporta in un foglio |
+
 **Programmi veri**, i puzzle e PuTTY compilati da noi dai sorgenti con MinGW, 7-Zip e WinMerge come li danno i loro autori, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle, PuTTY, 7-Zip e WinMerge anche nel kernel in
 QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
@@ -212,15 +226,16 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
+| mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Solo nel banco di prova: nel kernel il suo setup (49 MB) non sta nella memoria del sistema |
 | mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
 (`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows` e `suono_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, e `SUONO=file.wav` salva quello che si sente), `x86/scripts/test-hpk.sh` nel kernel.
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, e `SUONO=file.wav` salva quello che si sente), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 
@@ -285,7 +300,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 ## 0.4 Programmi del Mac (22/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB): il cuscinetto lo avvia al suo posto
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB più la libreria del C++): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -295,6 +310,8 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   ferma il programma quando la chiama, e dice il suo nome.
 - **Libreria di sistema:** testo, numeri, memoria, file, processi, thread, segnali, orologi, rete (`kqueue`), espressioni regolari,
   `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
+- **C++** (`cxx.rs`): eccezioni, tipi a programma avviato e `new` sono nostri, dalla specifica «Itanium C++ ABI». `libc++` è quella di LLVM,
+  libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche: `apps/hmac/libc++/LEGGIMI.md`.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -302,20 +319,22 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | ripgrep 16, fd, bat, hexyl (Rust) | funziona | funziona |
 | yq 4.55, esbuild 0.28 (Go) | funziona | funziona |
 | jq 1.8.2, tree, Lua, SQLite 3.55, xz (C) | funziona | funziona |
+| ninja, flatc, astyle, uncrustify (C++) | funziona | funziona (ninja: si apre; compilare vuole una shell, che nella prova non c'è) |
+| DuckDB 2 (C++, 71 MB di libreria), doxygen, cppcheck, Cap'n Proto | funziona | non provati |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
-| programmi di prova nostri in C, Rust e Go (thread, panic, segnali; rete solo sul banco) | funziona | funziona |
+| programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
 
-**Non c'è ancora:** programmi in C++ (manca `libc++`), porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
+**Non c'è ancora:** porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
 Apple, le finestre (AppKit), aprire `.app`, `.dmg` e `.pkg`, il file unico `.hmac`, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Non ci sarà:** codice generato al volo (Node, Electron, Safari: vietato da W^X), estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/sistema.c`, e `apps/win/libc.c`, la stessa per Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`.
 
 ## 1. Proposta raccomandata

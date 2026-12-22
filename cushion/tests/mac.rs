@@ -30,6 +30,24 @@ fn sistema() {
     assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
 }
 
+/// Il C++ (`apps/win/cpp.cpp` e `apps/mac/cpp.cpp`): eccezioni, tipi, `libc++`; e un'eccezione che nessuno prende.
+#[test]
+fn cpp() {
+    let d = cartella("cpp");
+    for (n, a, out, err, code) in [
+        ("eccezioni", "", "eccezioni: 0 errori\n", "", 0),
+        ("cpp", "", "420.5 0 errori\n", "", 0),
+        ("cpp", "x", "420.5 0 errori\nfine\n", "", 3),
+        ("cpp", "x y", "420.5 0 errori\n", "libc++abi: terminating due to uncaught exception of type Q\n", 134),
+    ] {
+        let p = bin(n);
+        let v: Vec<&str> = [p.as_str()].into_iter().chain(a.split_whitespace()).collect();
+        let r = run(&mut Real::new(), &d, &v, "", None, |_| {});
+        assert_eq!((r.out.as_str(), r.err.as_str(), r.code), (out, err, code), "{n} {a}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Insieme a una shell Linux, nella stessa sessione; e un Mach-O rotto non fa danni.
 #[test]
 fn con_linux() {

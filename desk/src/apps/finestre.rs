@@ -154,6 +154,8 @@ impl Programma {
         if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
+            // Quelli con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+            env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
         let qui = if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
@@ -275,8 +277,9 @@ impl Finestra {
         // Con le sue linguette nella nostra barra, il documento lo dicono loro.
         let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
         // «Programma - [documento]» o «documento - Programma».
-        let Some(t) = t.strip_prefix(nome).and_then(|t| t.strip_prefix(" - ")).or_else(|| t.strip_suffix(nome).and_then(|t| t.strip_suffix(" - "))) else { return (t.into(), false) };
-        (t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(t).into(), true)
+        let doc = |t: &str| t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).map(String::from);
+        if let Some(t) = t.strip_prefix(nome).and_then(|t| doc(t.strip_prefix(" - ")?)) { return (t, true) }
+        t.strip_suffix(nome).and_then(|t| t.strip_suffix(" - ")).map_or((t.into(), false), |t| (doc(t).unwrap_or_else(|| t.into()), true))
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {

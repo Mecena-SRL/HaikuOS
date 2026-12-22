@@ -236,6 +236,8 @@ c! {
     fn vsnprintf_l(b: *mut u8, n: usize, _l: usize, t: *const u8, va: Va) -> i32 { vsnprintf(b, n, t, va) }
     fn vasprintf_l(b: *mut *mut u8, _l: usize, t: *const u8, va: Va) -> i32 { vasprintf(b, t, va) }
     fn vsscanf_l(b: *const u8, _l: usize, t: *const u8, va: Va) -> i32 { vsscanf(b, t, va) }
+    fn openlog(_n: *const u8, _o: i32, _f: i32) {}
+    fn closelog() {}
     fn vsyslog(_p: i32, _t: *const u8, _va: Va) {}
 }
 variadic! {
