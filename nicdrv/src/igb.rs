@@ -6,6 +6,12 @@
 //! descrittore (stato a +8, lunghezza a +12) e il driver lo rimette nella forma di lettura.
 //! Trasmissione: descrittori avanzati di dati (DTYP = 3, DEXT); DD nello stato dice che è finito.
 //! I210/I211/I350: stessi registri della coda 0, **da verificare** su hardware vero.
+//!
+//! Igc (I225/I226, 2,5 GbE, schede madri dal 2019): stesse code e stessi descrittori, quindi lo
+//! stesso codice con un altro avvio (`init_igc`) e un'altra corazza (`POLICY_IGC`): si ferma il
+//! bus master prima del reset, si aspetta la rilettura della NVM, il MAC è sempre in RAL/RAH e la
+//! PHY non si tocca (la condivide il firmware della scheda, dietro un semaforo). QEMU non emula
+//! igc: le code sono provate come igb, l'avvio solo contro il modello. **Da verificare**.
 
 use crate::cage::{reg, Acc, Policy, Reg};
 use crate::{mac_ok, Error, Hw, Nic, FRAME_MAX};
@@ -34,11 +40,32 @@ pub const IDS: &[(u16, u16)] = &[
     (0x8086, 0x1539),
 ];
 
+/// I225, I226, I220-V, I221-V. Fuori le due con la NVM vuota (125F, 15FD): non hanno un MAC.
+pub const IDS_IGC: &[(u16, u16)] = &[
+    (0x8086, 0x15F2),
+    (0x8086, 0x15F3),
+    (0x8086, 0x15F8),
+    (0x8086, 0x15F7),
+    (0x8086, 0x3100),
+    (0x8086, 0x3101),
+    (0x8086, 0x3102),
+    (0x8086, 0x5502),
+    (0x8086, 0x5503),
+    (0x8086, 0x0D9F),
+    (0x8086, 0x125B),
+    (0x8086, 0x125C),
+    (0x8086, 0x125D),
+    (0x8086, 0x125E),
+];
+
 /// Schede verificate (QEMU). Le altre di `IDS` partono con l'avviso «da verificare».
 pub const VERIFIED: &[(u16, u16)] = &[(0x8086, 0x10C9)];
 
 const CTRL: u32 = 0x0000;
 const STATUS: u32 = 0x0008;
+/// Solo letto (igc): bit 9, NVM riletta dopo il reset.
+const EECD: u32 = 0x0010;
+const EECD_AUTO_RD: u32 = 1 << 9;
 const EERD: u32 = 0x0014;
 const CTRL_EXT: u32 = 0x0018;
 const MDIC: u32 = 0x0020;
@@ -63,6 +90,11 @@ const TDH: u32 = 0xE010;
 const TDT: u32 = 0xE018;
 const TXDCTL: u32 = 0xE028;
 
+/// Ferma il bus master della scheda; STATUS dice quando è fermo.
+const CTRL_MASTER_DISABLE: u32 = 1 << 2;
+const STATUS_MASTER_ENABLE: u32 = 1 << 19;
+/// Velocità e duplex forzati: si tolgono, decide l'autonegoziazione.
+const CTRL_FORCE: u32 = 1 << 11 | 1 << 12;
 const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
 /// Reset della PHY: vietato (la PHY la lascia com'è il firmware della scheda).
@@ -131,8 +163,38 @@ const REGS: &[Reg] = &[
     reg(TXDCTL, 4, Acc::Rw),
 ];
 
+/// Come `POLICY`, per igc: niente EEPROM e niente PHY.
+pub const POLICY_IGC: Policy = Policy { name: "igc", regs: REGS_IGC, max_faults: 0 };
+const REGS_IGC: &[Reg] = &[
+    reg(CTRL, 4, Acc::Bits(!CTRL_PHY_RST)),
+    reg(STATUS, 4, Acc::Ro),
+    reg(EECD, 4, Acc::Ro),
+    reg(CTRL_EXT, 4, Acc::Rw),
+    reg(IMC, 4, Acc::Rw),
+    reg(EIMC, 4, Acc::Rw),
+    reg(RCTL, 4, Acc::Values(&[0, RCTL_VAL])),
+    reg(TCTL, 4, Acc::Values(&[0, TCTL_VAL])),
+    reg(MTA, 0x200, Acc::Rw),
+    reg(RAL, 4, Acc::Ro),
+    reg(RAH, 4, Acc::Ro),
+    reg(RDBAL, 4, Acc::Dma32 { span: (RX_N * 16) as u32 }),
+    reg(RDBAH, 4, Acc::DmaHi),
+    reg(RDLEN, 4, Acc::Values(&[(RX_N * 16) as u32])),
+    reg(SRRCTL, 4, Acc::Values(&[SRRCTL_VAL])),
+    reg(RDH, 4, Acc::Rw),
+    reg(RDT, 4, Acc::Rw),
+    reg(RXDCTL, 4, Acc::Rw),
+    reg(TDBAL, 4, Acc::Dma32 { span: (TX_N * 16) as u32 }),
+    reg(TDBAH, 4, Acc::DmaHi),
+    reg(TDLEN, 4, Acc::Values(&[(TX_N * 16) as u32])),
+    reg(TDH, 4, Acc::Rw),
+    reg(TDT, 4, Acc::Rw),
+    reg(TXDCTL, 4, Acc::Rw),
+];
+
 pub struct Igb<H: Hw> {
     hw: H,
+    name: &'static str,
     mac: [u8; 6],
     rx: usize,
     tx: usize,
@@ -151,7 +213,16 @@ impl<H: Hw> Igb<H> {
         .then_some((v >> 16) as u16)
     }
 
-    pub fn init(mut hw: H) -> Result<Self, Error> {
+    /// I225/I226: come `init`, con l'avvio di igc.
+    pub fn init_igc(hw: H) -> Result<Self, Error> {
+        Self::start(hw, true)
+    }
+
+    pub fn init(hw: H) -> Result<Self, Error> {
+        Self::start(hw, false)
+    }
+
+    fn start(mut hw: H, igc: bool) -> Result<Self, Error> {
         let base = hw.dma_base();
         if hw.dma_len() < DMA_LEN {
             return Err(Error::Dma);
@@ -160,6 +231,12 @@ impl<H: Hw> Igb<H> {
         hw.w32(EIMC, u32::MAX);
         hw.w32(RCTL, 0);
         hw.w32(TCTL, 0);
+        if igc {
+            // Il firmware del PC può aver usato la scheda (avvio da rete): prima si ferma il DMA.
+            let c = hw.r32(CTRL);
+            hw.w32(CTRL, c & !CTRL_PHY_RST | CTRL_MASTER_DISABLE);
+            hw.wait(80_000, |h| h.r32(STATUS) & STATUS_MASTER_ENABLE == 0);
+        }
         let c = hw.r32(CTRL);
         hw.w32(CTRL, c & !CTRL_PHY_RST | CTRL_RST);
         // Durante il reset la scheda non risponde: si aspetta 1 ms prima di rileggere.
@@ -168,14 +245,21 @@ impl<H: Hw> Igb<H> {
         if !hw.wait(100_000, |h| h.r32(CTRL) & CTRL_RST == 0) {
             return Err(Error::Reset);
         }
+        if igc {
+            // Senza conferma si prosegue: il MAC si controlla sotto.
+            hw.wait(20_000, |h| h.r32(EECD) & EECD_AUTO_RD != 0);
+        }
         hw.w32(IMC, u32::MAX);
         hw.w32(EIMC, u32::MAX);
         let ext = hw.r32(CTRL_EXT);
         hw.w32(CTRL_EXT, ext | CTRL_EXT_DRV_LOAD);
         let c = hw.r32(CTRL);
-        hw.w32(CTRL, c & !CTRL_PHY_RST | CTRL_SLU);
-        hw.w32(MDIC, MDIC_AN_RESTART);
-        if !hw.wait(10_000, |h| h.r32(MDIC) & MDIC_READY != 0) {
+        let off = CTRL_PHY_RST | if igc { CTRL_FORCE | CTRL_MASTER_DISABLE } else { 0 };
+        hw.w32(CTRL, c & !off | CTRL_SLU);
+        if !igc {
+            hw.w32(MDIC, MDIC_AN_RESTART);
+        }
+        if !igc && !hw.wait(10_000, |h| h.r32(MDIC) & MDIC_READY != 0) {
             return Err(Error::Init);
         }
         // MAC: dai registri di indirizzo (caricati dalla NVM al reset), se no dalla EEPROM.
@@ -184,6 +268,8 @@ impl<H: Hw> Igb<H> {
         if hi & 1 << 31 != 0 {
             mac[..4].copy_from_slice(&lo.to_le_bytes());
             mac[4..].copy_from_slice(&hi.to_le_bytes()[..2]);
+        } else if igc {
+            return Err(Error::Mac);
         } else {
             for i in 0..3 {
                 let w = Self::eeprom(&mut hw, i).ok_or(Error::Mac)?.to_le_bytes();
@@ -231,7 +317,7 @@ impl<H: Hw> Igb<H> {
             return Err(Error::Init);
         }
         hw.w32(TCTL, TCTL_VAL);
-        Ok(Igb { hw, mac, rx: 0, tx: 0, tx_busy: [false; TX_N] })
+        Ok(Igb { hw, name: if igc { "igc" } else { "igb" }, mac, rx: 0, tx: 0, tx_busy: [false; TX_N] })
     }
 
     pub fn hw(&mut self) -> &mut H {
@@ -241,7 +327,7 @@ impl<H: Hw> Igb<H> {
 
 impl<H: Hw> Nic for Igb<H> {
     fn name(&self) -> &'static str {
-        "igb"
+        self.name
     }
     fn mac(&self) -> [u8; 6] {
         self.mac

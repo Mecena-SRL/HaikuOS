@@ -280,6 +280,9 @@ pub fn init() -> usize {
     while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
         for i in ifaces().iter_mut() {
             i.link.poll(now_ms());
+            // Il gateway si controlla già qui: una scheda pronta non deve sembrare guasta solo
+            // perché l'avvio è lento o un'altra scheda fa aspettare.
+            probe(i, now_ms());
         }
     }
     let mut up = 0;
@@ -440,6 +443,7 @@ core::arch::global_asm!(
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
     "pop rax",
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 
