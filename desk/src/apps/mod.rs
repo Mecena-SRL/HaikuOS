@@ -3,6 +3,7 @@ pub mod about;
 pub mod appunti;
 pub mod gestionale;
 pub mod calendar;
+mod caselle;
 pub mod camera;
 pub mod passwords;
 pub mod clock;

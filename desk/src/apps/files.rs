@@ -22,6 +22,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+mod scelta;
+pub use scelta::{Filo, Scelto};
+
 /// Cartelle virtuali (Dolphin): File recenti, Posizioni recenti, Cerca per tipo, Etichette.
 const VIRT: Id = usize::MAX - 64;
 const RECENTS: Id = VIRT;
@@ -98,6 +101,8 @@ enum Act {
     Go(Id),
     /// «Invia a…»: una copia della scelta in questa cartella.
     Send(Id),
+    /// Il tipo di file, scegliendone uno per un programma.
+    Tipo(usize),
 }
 
 struct Popup {
@@ -233,6 +238,8 @@ pub struct Files {
     ctx_id: Option<Id>,
     /// Minuti dal 2026 (gruppi per data).
     now: u32,
+    /// Aperta da un programma che vuole un file.
+    scelta: Option<scelta::Scelta>,
 }
 
 impl Files {
@@ -307,6 +314,7 @@ impl Files {
             user_places: Vec::new(),
             ctx_id: None,
             now: 0,
+            scelta: None,
         }
     }
 
@@ -485,6 +493,9 @@ impl Files {
         if !self.hidden {
             v.retain(|&i| !fs.hidden(i));
         }
+        if let Some(s) = &self.scelta {
+            v.retain(|&i| fs.node(i).is_dir() || s.va(fs, i));
+        }
         // Barra del filtro (Dolphin): solo i nomi che contengono il testo.
         if let Some(f) = self.filter.as_ref().filter(|f| !f.text.is_empty()) {
             let q = crate::fs::lower(&f.text);
@@ -578,10 +589,13 @@ impl Files {
             return;
         }
         // Un archivio si apre estraendolo qui (GNOME File); se ne esce un altro archivio, resta scelto.
-        let zip = crate::archivi::zip(cx.fs, id);
+        let zip = self.scelta.is_none() && crate::archivi::zip(cx.fs, id);
         let Some(id) = (if zip { self.estrai(cx, id) } else { Some(id) }) else { return };
         if cx.fs.node(id).is_dir() {
             self.go(id);
+        } else if self.scelta.is_some() {
+            self.select_only(id);
+            self.conferma(cx);
         } else if !zip || !crate::archivi::zip(cx.fs, id) {
             cx.reqs.push(Req::Open(id));
         }
@@ -905,6 +919,7 @@ impl Files {
                 let ids = self.pane().sel.clone();
                 self.transfer(cx, &ids, d, true);
             }
+            Act::Tipo(i) => _ = self.scelta.as_mut().map(|s| s.q.kind = i),
         }
     }
 
@@ -1578,12 +1593,28 @@ impl App for Files {
     }
 
     fn kind(&self) -> AppKind {
-        AppKind::Files
+        self.scelta.as_ref().map_or(AppKind::Files, |s| s.app)
+    }
+    fn chiede(&mut self) -> Option<Chiede> {
+        let mut f = self.scelta.as_ref()?.filo.borrow_mut();
+        // Scelto, o il programma non c'è più.
+        if f.scelto.is_some() || alloc::rc::Rc::strong_count(&self.scelta.as_ref()?.filo) == 1 {
+            return Some(Chiede::Chiudi);
+        }
+        core::mem::take(&mut f.davanti).then_some(Chiede::Davanti)
+    }
+    fn chiudi(&mut self) -> bool {
+        self.rispondi(Scelto::Niente);
+        true
     }
     /// La cartella anche mentre si cerca: il testo è nella casella (e il titolo non si allunga
     /// facendo scendere gli strumenti saliti).
     fn title(&self, fs: &Fs) -> String {
-        Self::dir_name(fs, self.pane().dir)
+        match &self.scelta {
+            Some(s) if !s.q.title.is_empty() => s.q.title.clone(),
+            Some(s) => if s.q.save { say("Salva", "Save") } else { say("Apri", "Open") }.into(),
+            None => Self::dir_name(fs, self.pane().dir),
+        }
     }
     fn qui(&self) -> Option<Id> {
         Some(self.pane().dir)
@@ -1605,13 +1636,13 @@ impl App for Files {
         }
     }
     fn size(&self) -> (i32, i32) {
-        (920, 560)
+        if self.scelta.is_some() { (760, 500) } else { (920, 560) }
     }
     fn min_size(&self) -> (i32, i32) {
         (360, 240)
     }
     fn typing(&self) -> bool {
-        self.pane().rename.is_some() || self.loc_edit.is_some() || self.filter.is_some() || self.term_focus || self.note.is_some() || self.brename.is_some()
+        self.campo_aperto() || self.scelta.as_ref().is_some_and(|s| s.q.save)
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'avviso con «Annulla» se ne va da solo dopo 8 s; Ctrl+Z resta valido.
@@ -1644,7 +1675,8 @@ impl App for Files {
         }
         let t = &mut self.tab;
         let r = t.panes[t.active].rename.as_mut().map(|r| &mut r.1);
-        r.into_iter().chain(&mut self.loc_edit).chain(&mut self.filter).chain(&mut self.brename).chain(&mut self.note).collect()
+        let nome = self.scelta.as_mut().filter(|s| s.q.save).map(|s| &mut s.nome);
+        r.into_iter().chain(&mut self.loc_edit).chain(&mut self.filter).chain(&mut self.brename).chain(&mut self.note).chain(nome).collect()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         if k == Key::Esc {
@@ -1741,6 +1773,9 @@ impl App for Files {
     }
 
     fn fascia(&self, fs: &Fs) -> Option<Fascia> {
+        if self.scelta.is_some() {
+            return self.fascia_scelta(fs);
+        }
         (self.pane().dir == fs.trash && !fs.trash_items().is_empty()).then(|| Fascia {
             sym: Sym::Trash,
             testo: "Quello che butti resta qui finché non lo svuoti.".into(),
@@ -1846,7 +1881,7 @@ impl App for Files {
         }
         // Filtro, rinomina multipla e terminale integrato in basso (Dolphin); lo stato va nella riga
         // in fondo che disegna il sistema.
-        let mut main = body;
+        let mut main = self.riga_scelta(cx, p, body);
         for k in 0..2 {
             let (tf, label) = match k {
                 0 => (self.filter.as_ref(), String::from("Filtro:")),
@@ -1983,6 +2018,9 @@ impl App for Files {
         }
         if self.toast_r.contains(x, y) {
             self.undo(cx);
+            return;
+        }
+        if self.tipo_giu(x, y) {
             return;
         }
         if self.info_x.contains(x, y) || (self.info_sopra && !self.info_rect.contains(x, y)) {
@@ -2220,7 +2258,7 @@ impl App for Files {
             self.hot = hot;
             self.dirty = true;
         }
-        if self.typing() {
+        if self.term_focus || self.campi().iter().any(|c| c.sotto(x, y)) {
             Cursor::Text
         } else {
             Cursor::Arrow
@@ -2251,6 +2289,9 @@ impl App for Files {
                     }
                 _ => {}
             }
+            return true;
+        }
+        if self.tasto_scelta(cx, k, m) {
             return true;
         }
         // Terminale integrato: riceve i tasti finché ha il fuoco (Esc lo lascia).
@@ -2627,6 +2668,8 @@ impl App for Files {
         let first = sel.first().copied();
         let dir = self.pane().dir;
         match id {
+            scelta::FATTO => self.conferma(cx),
+            scelta::NIENTE => self.rispondi(Scelto::Niente),
             100 => cx.reqs.push(Req::Launch(AppKind::Files)),
             101 => self.open_tab(cx, self.pane().dir),
             102 | 200 => self.create(cx, true),

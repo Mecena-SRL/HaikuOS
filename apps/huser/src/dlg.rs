@@ -103,7 +103,7 @@ unsafe fn make(inst: usize, t: *const u8, owner: Hwnd, f: usize, param: isize, w
     let mut at = (q[0], q[1]);
     if !child && owner != 0 { ClientToScreen(owner, &mut at); }
     let std = crate::wide(b"#32770");
-    let h = CreateWindowExW(ex | if child { INSIDE } else { 0 }, if class == 0 { std.as_ptr() } else { class as *const u16 }, title as *const u16, style & !WS_VISIBLE, at.0, at.1, r.w(), r.h(), owner, if child { 0 } else { menu }, inst, 0);
+    let h = CreateWindowExW(ex | if child { INSIDE } else { 0 }, if class == 0 { std.as_ptr() } else { class as *const u16 }, title as *const u16, style & !WS_VISIBLE, at.0, at.1, r.w(), r.h(), owner, if child || menu == 0 { 0 } else { menu::LoadMenuW(inst, menu) }, inst, 0);
     if h == 0 {
         return 0;
     }
@@ -234,7 +234,7 @@ struct Ask {
     kind: u32,
     icon: usize,
 }
-fn italian() -> bool {
+pub fn italian() -> bool {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetUserDefaultLangID() -> u16;

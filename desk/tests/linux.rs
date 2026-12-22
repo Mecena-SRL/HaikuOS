@@ -343,6 +343,102 @@ fn dialogo_windows() {
     assert_eq!(schermo(&mut t)[su], prima[su]);
 }
 
+/// I menu di un programma (`apps/win/menu.c`) stanno coi nostri: nella barra in alto, e quelli del tasto destro.
+/// Apri e Salva: il file lo sceglie la persona in una finestra di File, e il programma vede solo quello.
+#[test]
+fn apri_e_salva_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-apri-x86_64.exe"));
+    let docs = t.0.fs.docs;
+    let prima: Vec<_> = [("zeta.txt", "riga"), ("zeta-2.txt", "un'altra"), ("zeta.md", "# no")].map(|(n, b)| t.0.fs.add(docs, n, Kind::Text(b.into()), b.len() as u64, 0)).into();
+    // Quello che scrive arriva nella scrivania entro mezzo secondo.
+    let testo = |t: &mut T, n: &str| {
+        t.wait(3000);
+        match t.0.fs.lookup(docs, n).map(|i| &t.0.fs.node(i).kind) {
+            Some(Kind::Text(s)) => s.clone(),
+            _ => String::from("?"),
+        }
+    };
+    // Il titolo del programma dopo i tasti, dati alla finestra che si apre.
+    let fa = |t: &mut T, lettera: char, tasti: &[(Key, bool)]| {
+        t.0.key(Key::Char(lettera), Mods::NONE);
+        schermo(t);
+        let v = t.0.window_ids();
+        assert_eq!(v.len(), 2, "{:?}", titoli(t));
+        for &(k, ctrl) in tasti {
+            t.0.key(k, Mods { ctrl, ..Mods::NONE });
+            schermo(t);
+        }
+        assert_eq!(t.0.window_ids(), [id]);
+        titoli(t).remove(0)
+    };
+    schermo(&mut t);
+    // Un file di testo: vede quello, e nessun altro della cartella.
+    assert_eq!(fa(&mut t, 'a', &[(Key::Char('z'), false), (Key::Char('e'), false), (Key::Enter, false)]), "zeta-2.txt|zeta-2.txt|txt|1|1|8");
+    assert_eq!(fa(&mut t, 'a', &[(Key::Esc, false)]), "niente");
+    // Con «Tutti i file» si vedono anche gli altri, tutti insieme; le cartelle no.
+    let n = t.0.fs.children(docs).into_iter().filter(|&i| !t.0.fs.node(i).is_dir() && haiku_desk::linux::reale(&t.0.fs, i)).count();
+    assert_eq!(fa(&mut t, 'm', &[(Key::Char('a'), true), (Key::Enter, false)]), format!("{n} file, ne vede {n}"));
+    // Salva: il nome proposto con la finale, poi lo stesso di nuovo, che chiede; poi passando da un file provvisorio.
+    assert_eq!(fa(&mut t, 's', &[(Key::Enter, false)]), "prova.txt 1");
+    assert_eq!(testo(&mut t, "prova.txt"), "ciao");
+    assert_eq!(fa(&mut t, 'p', &[(Key::Enter, false), (Key::Enter, false)]), "prova.txt 1");
+    assert_eq!(testo(&mut t, "prova.txt"), "ciao di nuovo");
+    assert!(t.0.fs.lookup(docs, "prova.txt.tmp").is_none());
+    assert_eq!(prima.iter().filter(|&&i| t.0.fs.exists(i)).count(), 3);
+}
+
+#[test]
+fn menu_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-menu-x86_64.exe"));
+    schermo(&mut t);
+    let nulla = haiku_desk::fs::Fs::default();
+    let menu = |t: &mut T| {
+        let v = t.0.app_of(id).unwrap().menus(&nulla);
+        v.into_iter().map(|(n, v)| format!("{n}: {}", v.iter().map(|x| format!("{}{}{}{}", if x.checked { "✓" } else { "" }, if x.enabled || x.label.is_empty() { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|"))).collect::<Vec<_>>()
+    };
+    assert_eq!(menu(&mut t), ["File: NuovoCtrl N|-Uno & due||Esporta › PNG|Esporta › PDFCtrl Maiusc P|Esci", "Vista: Griglia|-Così", "Subito: Subito", "Altro: Informazioni..."]);
+    // Scelti dalla barra: il comando arriva, e alla prossima apertura la spunta c'è.
+    let scegli = |t: &mut T, m: usize, v: usize| {
+        let x = t.0.app_of(id).unwrap().menus(&nulla)[m].1[v].id;
+        t.0.menu_action(x);
+        schermo(t);
+        titoli(t)
+    };
+    assert_eq!(scegli(&mut t, 1, 0), ["comando 400 da 0"]);
+    let r = t.0.freccia_isola();
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    let r = t.0.isola_view().into_iter().find(|v| v.1 == "Vista").unwrap().0;
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    assert_eq!(menu(&mut t)[1], "Vista: ✓Griglia|Così");
+    let r = t.0.menu_rect_of(1);
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["comando 401 da 0"]);
+    assert_eq!(scegli(&mut t, 0, 4), ["comando 111 da 0"]);
+    assert_eq!(scegli(&mut t, 3, 0), ["sistema"]);
+    t.0.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["comando 100 da 1"]);
+    // Il tasto destro: si sceglie con la tastiera, o si chiude e basta.
+    let f = t.0.frame_of(id).unwrap();
+    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
+        clic(&mut t, (f.cx(), f.cy()), true);
+        schermo(&mut t);
+        tasti.iter().for_each(|&k| t.0.key(k, Mods::NONE));
+        schermo(&mut t);
+        assert_eq!(titoli(&mut t), [detto]);
+    }
+    // Esci: il programma finisce, e con lui la finestra.
+    let x = t.0.app_of(id).unwrap().menus(&nulla)[0].1[5].id;
+    t.0.menu_action(x);
+    t.wait(300);
+    assert!(t.0.window_ids().is_empty());
+}
+
 /// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.
 #[test]
 fn exe_in_un_file_solo() {
@@ -536,4 +632,38 @@ fn finestra_installa() {
         t.wait(ms);
     }
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un programma a scelta, per guardarlo: `EXE=file FOTO=cartella PASSI='x,y x,y,d ctrl+n testo:ciao'` (clic, tasto destro,
+/// scorciatoia, testo), coi punti della finestra davanti.
+#[test]
+#[ignore = "serve EXE"]
+fn prova_exe() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, _) = apri(&std::fs::read(std::env::var("EXE").unwrap()).unwrap());
+    schermo(&mut t);
+    for p in std::env::var("PASSI").unwrap_or_default().split_whitespace() {
+        let v: Vec<&str> = p.split(',').collect();
+        if let Some(x) = p.strip_prefix("testo:") {
+            t.text(x);
+        } else if let Some(x) = p.strip_prefix("ctrl+") {
+            t.0.key(Key::Char(x.chars().next().unwrap()), Mods { ctrl: true, ..Mods::NONE });
+        } else if let Some(x) = p.strip_prefix("menu:") {
+            let id = *t.0.window_ids().last().unwrap();
+            let v = t.0.app_of(id).unwrap().menus(&haiku_desk::fs::Fs::default());
+            let v = v.into_iter().flat_map(|m| m.1).find(|m| m.label.replace(' ', "_").starts_with(x)).unwrap();
+            t.0.menu_action(v.id);
+        } else {
+            let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
+            clic(&mut t, (f.x + v[0].parse::<i32>().unwrap(), f.y + v[1].parse::<i32>().unwrap()), v.len() > 2);
+        }
+        schermo(&mut t);
+        println!("{p}: {:?}", titoli(&mut t));
+    }
+    let nulla = haiku_desk::fs::Fs::default();
+    for id in t.0.window_ids() {
+        for (n, v) in t.0.app_of(id).unwrap().menus(&nulla) {
+            println!("{n}: {}", v.iter().map(|x| x.label.as_str()).collect::<Vec<_>>().join(" | "));
+        }
+    }
 }
