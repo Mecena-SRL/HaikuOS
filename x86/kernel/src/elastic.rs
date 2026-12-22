@@ -8,6 +8,7 @@ use haiku_cpu::apps::Cores;
 use crate::cpumk::{app_cores, finished, release};
 use crate::smp::{preempt, wake, POOL};
 use crate::user::{self, PREEMPTED};
+use haiku_sched::cores::each;
 
 const APP: u8 = 1;
 
@@ -16,7 +17,7 @@ fn thread_job(t: usize) -> usize {
 }
 
 /// Ogni thread sul suo core; partono solo quelli sui core di `only`.
-fn start(cores: &Cores, only: u32) {
+fn start(cores: &Cores, only: u64) {
     for (t, c) in cores.iter().filter(|(_, c)| only & (1 << c) != 0) {
         while !POOL.submit(c, thread_job, t) {}
     }
@@ -25,8 +26,8 @@ fn start(cores: &Cores, only: u32) {
 
 /// Ferma i thread sui core di `mask`: vero se tutti tornano `PREEMPTED`. Si fermano tutti anche dopo
 /// un errore: un risultato non ritirato terrebbe il core occupato per sempre.
-fn stop(mask: u32) -> bool {
-    (0..32).filter(|c| mask & (1 << c) != 0).fold(true, |ok, c| {
+fn stop(mask: u64) -> bool {
+    each(mask).fold(true, |ok, c| {
         preempt(c);
         ok & loop {
             if let Some(v) = POOL.take(c) {
@@ -75,7 +76,7 @@ pub fn selftest(cores: u32) -> Option<(u32, u32, u32)> {
     let narrow = grant(l.idle(APP));
     let (wide, narrow) = (wide.mask(), narrow.mask());
     ok &= stop(wide & !narrow);
-    ok &= (0..32).filter(|c| (wide & !narrow) & (1 << c) != 0).all(|c| !POOL.busy(c));
+    ok &= each(wide & !narrow).all(|c| !POOL.busy(c));
     // `inc` senza lock: un thread in ritardo può riportare indietro il conto. Da qui lo muove solo
     // quello rimasto.
     let c0 = user::spin_count(APP);
@@ -122,7 +123,7 @@ pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
         wait_ms(1);
         // Thread finiti: core di nuovo liberi.
         let cur = mask;
-        for c in (0..32).filter(|c| cur & (1 << c) != 0) {
+        for c in each(cur) {
             if let Some(v) = POOL.take(c) {
                 ok &= v as u64 == haiku_mk::userland::EXITED;
                 mask &= !(1 << c);

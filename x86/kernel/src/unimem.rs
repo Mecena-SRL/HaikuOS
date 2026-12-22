@@ -186,7 +186,7 @@ fn with<R>(f: impl FnOnce(&mut Mem) -> R) -> Option<R> {
 // ---- più core ----
 
 /// Core che devono ancora svuotare il TLB (un bit a testa).
-static PENDING: AtomicU32 = AtomicU32::new(0);
+static PENDING: AtomicU64 = AtomicU64::new(0);
 /// Avvisi mandati dall'avvio.
 static SHOTS: AtomicU32 = AtomicU32::new(0);
 
@@ -198,7 +198,7 @@ struct Late(Option<u64>);
 
 impl Late {
     /// `bit`: questo core in `PENDING`.
-    fn check(&mut self, bit: u32) {
+    fn check(&mut self, bit: u64) {
         if PENDING.load(Ordering::Relaxed) & bit == 0 {
             self.0 = None;
             return;
@@ -243,7 +243,7 @@ fn shootdown() {
     fence(Ordering::SeqCst);
     flush_local();
     let me = idt::cpu();
-    let mask = (0..idt::CPUS).filter(|&c| c != me && smp::online(c)).fold(0u32, |m, c| m | 1 << c);
+    let mask = (0..idt::CPUS).filter(|&c| c != me && smp::online(c)).fold(0u64, |m, c| m | 1 << c);
     if mask == 0 {
         return;
     }
@@ -268,7 +268,7 @@ fn shootdown() {
 
 /// NMI ricevuto (`idt::exception_entry`). Vero se era per svuotare il TLB.
 pub fn on_nmi() -> bool {
-    let bit = 1u32 << idt::cpu();
+    let bit = 1u64 << idt::cpu();
     if PENDING.load(Ordering::SeqCst) & bit == 0 {
         return false;
     }
@@ -714,7 +714,7 @@ pub fn storm(cores: u32, each: usize) -> (u32, u64) {
         0
     }
     let (before, t) = (SHOTS.load(Ordering::Relaxed), timer::now_us());
-    let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u32, |m, c| m | 1 << c);
+    let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u64, |m, c| m | 1 << c);
     smp::run(mask, job, each * mask.count_ones() as usize);
     (SHOTS.load(Ordering::Relaxed) - before, (timer::now_us() - t) / 1000)
 }
@@ -745,7 +745,7 @@ pub fn selftest(cores: u32) -> Option<bool> {
             }
         }
         // Un core per volta, non `smp::run`: quelli con un lavoro fisso (la rete) si saltano.
-        let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u32, |m, c| m | 1 << c);
+        let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u64, |m, c| m | 1 << c);
         let t0 = timer::now_us();
         let bad = smp::run(mask, test_job, TEST_PAGES - 16);
         let us = timer::now_us() - t0;
