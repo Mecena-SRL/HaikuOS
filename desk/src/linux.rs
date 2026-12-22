@@ -259,7 +259,7 @@ impl Files for View<'_> {
             return None;
         }
         // Chi non ha mai detto niente: si esegue quello che è un programma o uno script.
-        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!")));
+        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!") || b.starts_with(b"MZ")));
         let mtime = self.r.times.get(&i).copied().unwrap_or((Y2026 + min as u64 * 60) * 1_000_000_000);
         Some(Stat { what: if dir { What::Dir } else { What::File }, size: b.map_or(0, |b| b.len() as u64), mtime, exec })
     }
@@ -428,7 +428,8 @@ impl Run {
         let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
-            ENOEXEC => "non è un programma Linux per questo computer (x86-64)".into(),
+            ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
+            haiku_cushion::ENOSYS => "programma Windows con le finestre: per ora partono solo quelli da terminale".into(),
             ENOMEM => "memoria finita".into(),
             EACCES => "non è un programma".into(),
             e => format!("non parte (errore {e})"),

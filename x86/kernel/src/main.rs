@@ -267,9 +267,9 @@ pub extern "C" fn kmain() -> ! {
         "[ERRORE] superficie di pixel\n"
     });
     console::puts(if linux::selftest() {
-        "[ok] programma Linux in ring 3: processi, memoria copiata alla scrittura, kernel fuori dalle sue tabelle\n"
+        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
     } else {
-        "[ERRORE] programma Linux nel cuscinetto\n"
+        "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
     if cores >= 3 {
         // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).

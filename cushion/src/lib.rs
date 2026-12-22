@@ -13,6 +13,7 @@ pub mod files;
 pub mod mem;
 pub mod net;
 mod sys;
+mod win;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -55,6 +56,8 @@ pub struct Cpu {
     pub regs: Regs,
     /// Base di FS (dati del thread).
     pub fs: u64,
+    /// Base di GS (il `TEB` dei thread di Windows).
+    pub gs: u64,
     pub fpu: Fpu,
 }
 
@@ -64,7 +67,7 @@ impl Cpu {
         (regs[RIP], regs[RSP], regs[RFLAGS]) = (rip, rsp, 0x202);
         // Valori di partenza: controllo x87 0x37F, MXCSR 0x1F80.
         (f[0], f[1], f[24], f[25]) = (0x7F, 0x03, 0x80, 0x1F);
-        Cpu { regs, fs: 0, fpu: Fpu(f) }
+        Cpu { regs, fs: 0, gs: 0, fpu: Fpu(f) }
     }
 }
 
@@ -150,6 +153,10 @@ pub(crate) enum Obj {
     Timer(Rc<Cell<(u64, u64, bool)>>),
     /// `epoll`: i descrittori tenuti d'occhio.
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
+    /// Un thread di un programma Windows, per chi ne aspetta la fine.
+    Thread(i32),
+    /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
+    Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
 }
 
@@ -178,6 +185,8 @@ pub(crate) struct Fd {
 }
 
 pub(crate) struct Proc {
+    /// Programma Windows (`win.rs`); `None`: Linux.
+    win: Option<Box<win::Win>>,
     pid: i32,
     parent: i32,
     group: i32,
@@ -227,6 +236,12 @@ pub(crate) struct Task {
     alt: [u64; 3],
     /// FPU da rimettere quando un gestore ritorna, con l'indirizzo della sua cornice.
     saved: Vec<(u64, Box<Fpu>)>,
+}
+
+impl Task {
+    fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
+        Task { tid, pid, cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+    }
 }
 
 /// Perché una syscall non dà un risultato subito.
@@ -298,8 +313,8 @@ impl Session {
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
         let pid = s.pid();
-        s.procs.insert(pid, Proc { pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
-        s.tasks.push(Task { tid: pid, pid, cpu: img.cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() });
+        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
+        s.tasks.push(Task::new(pid, pid, img.cpu));
         Ok(s)
     }
 
@@ -378,6 +393,9 @@ impl Session {
                 if p.space == u32::MAX {
                     p.space = m.space().unwrap_or(u32::MAX);
                 }
+                if p.win.is_some() {
+                    win::Win::tick(&mut p.mem, w);
+                }
                 let mut d = core::mem::take(&mut p.mem.dirty);
                 d.sort_unstable();
                 d.dedup();
@@ -411,7 +429,8 @@ impl Session {
                 }
             }
             let r = self.tasks[t].cpu.regs;
-            let out = self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]]);
+            let win = self.procs.get(&pid).is_some_and(|p| p.win.is_some());
+            let out = if win { self.win_call(w, t) } else { self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]]) };
             #[cfg(feature = "trace")]
             if !matches!(out, Err(Halt::Wait)) {
                 let o = match &out { Ok(v) => format!("{v:#x}"), Err(Halt::E(e)) => format!("-{e}"), _ => "via".into() };
@@ -742,6 +761,9 @@ impl Session {
             v.extend(args.into_iter().skip(1));
             return self.load(w, cwd, i, v, env, depth + 1);
         }
+        if h.starts_with(b"MZ") {
+            return self.load_pe(w, exe, path, args, env);
+        }
         let mut mem = Mem::default();
         // Posti a caso (ASLR): lo stack in alto, sotto le librerie, il programma più in basso con l'heap dopo.
         let mut gap = |bits: u32| ((w.random)() & ((1 << bits) - 1)) * PAGE;
@@ -786,7 +808,7 @@ impl Session {
         let sp = (sp - v.len() as u64 * 8) & !15;
         mem.write(sp, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>())?;
         let name = path.rsplit('/').next().unwrap_or(path).into();
-        Ok(Loaded { mem, cpu: Cpu::new(entry, sp), exe, name, args })
+        Ok(Loaded { mem, cpu: Cpu::new(entry, sp), exe, name, args, win: None })
     }
 }
 
@@ -808,6 +830,7 @@ pub(crate) struct Loaded {
     exe: u64,
     name: String,
     args: Vec<Vec<u8>>,
+    win: Option<Box<win::Win>>,
 }
 
 /// Terminale di fabbrica: a righe, con l'eco, Ctrl+C attivo.

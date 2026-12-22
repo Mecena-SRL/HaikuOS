@@ -237,6 +237,8 @@ impl Machine for Cpu3 {
             let flags: u64;
             asm!("pushfq", "pop {}", "cli", out(reg) flags);
             asm!("wrmsr", in("ecx") 0xC000_0100u32, in("eax") cpu.fs as u32, in("edx") (cpu.fs >> 32) as u32, options(nostack));
+            // GS è di Windows (`TEB`); il kernel non lo usa.
+            asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
             idt::load_table(TABLE);
             user::fpu_load(&cpu.fpu);
@@ -273,20 +275,22 @@ impl Machine for Cpu3 {
     }
 }
 
-/// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux.
-static PROVE: [(&[u8], &[u8]); 2] = [
-    (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n"),
+/// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
+static PROVE: [(&[u8], &[u8], i32); 3] = [
+    (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
-    (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n"),
+    (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
+    // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
+    (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
 
 /// Li esegue e controlla uscita, stato e che la memoria torni tutta.
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
     let before = crate::mem::frames_free();
-    let ok = PROVE.iter().all(|(elf, want)| {
+    let ok = PROVE.iter().all(|(elf, want, code)| {
         let mut files = Tree::default();
-        if files.put("/prova", What::File, elf.to_vec(), true).is_err() {
+        if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
         let root = files.root();
@@ -303,7 +307,7 @@ pub fn selftest() -> bool {
         };
         s.max_pages = before / 4 * 3;
         while s.step(m, &mut w, 100_000_000) {}
-        let ok = s.out == *want && s.code == Some(0);
+        let ok = s.out == *want && s.code == Some(*code);
         if !ok {
             for t in [&s.out, &s.err] {
                 crate::console::puts(core::str::from_utf8(t).unwrap_or("?"));
