@@ -1146,7 +1146,7 @@ impl App for Server {
         if !self.note.is_empty() {
             let t = *self.said.get_or_insert(cx.now_ms);
             if cx.now_ms.wrapping_sub(t) < SAID {
-                ui::notice(p, r, &self.note, &th);
+                ui::biglietto(p, r, &self.note, false, &th);
             } else {
                 self.note.clear();
                 self.said = None;

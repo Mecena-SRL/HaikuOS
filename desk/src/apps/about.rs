@@ -223,7 +223,7 @@ impl App for About {
         self.scroll = self.scroll.clamp(0, (self.total - r.h).max(0));
         ui::scrollbar(p, r, self.total, r.h, self.scroll, &th);
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::notice(p, r, tr("Dettagli copiati"), &th);
+            ui::biglietto(p, r, tr("Dettagli copiati"), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
