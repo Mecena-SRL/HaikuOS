@@ -528,6 +528,17 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
             for (i, &c) in t.iter().enumerate() { if c == 10 && (i == 0 || t[i - 1] != 13) { v.push(13); } v.push(c); }
             send(h, 0xC2, 1, { v.push(0); v.as_ptr() } as isize);
         } },
+        // Tasto destro.
+        0x7B => {
+            let mut at = ctl::point(l);
+            if l == -1 { at = (8, 8); ClientToScreen(h, &mut at); }
+            SetFocus(h);
+            let (sel, undo, any, secret) = with(h, |_, e: &mut Edit| { let s = e.sel(); (s.0 != s.1, e.undo.is_some(), !e.t.is_empty(), e.pass != 0) }).unwrap_or_default();
+            let t = if dlg::italian() { ["Annulla", "Taglia", "Copia", "Incolla", "Elimina", "Seleziona tutto"] } else { ["Undo", "Cut", "Copy", "Paste", "Delete", "Select all"] };
+            let v = [(0x304, t[0], write && undo), (0, "", false), (0x300, t[1], write && sel && !secret), (0x301, t[2], sel && !secret), (0x302, t[3], write && clip::text(h).is_some()), (0x303, t[4], write && sel), (0, "", false), (0xB1, t[5], any)];
+            let id = menu::ask(h, at, &v);
+            if id != 0 && IsWindow(h) != 0 { send(h, id, 0, if id == 0xB1 { -1 } else { 0 }); }
+        }
         0x304 | 0xC7 => {
             let Some((at, n, old)) = with(h, |_, e: &mut Edit| e.undo.take()).flatten() else { return 0 };
             let now = with(h, |_, e: &mut Edit| e.t[at..at + n].to_vec()).unwrap_or_default();
