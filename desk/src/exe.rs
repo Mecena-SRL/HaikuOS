@@ -288,18 +288,18 @@ fn presenta(pe: &Pe) -> (Option<String>, Option<[u16; 3]>) {
 /// Un'app da un programma di installazione, che non si esegue: si apre quello che metterebbe nel menu Start.
 fn da_installare(d: haiku_scarta::Dentro) -> Result<Vec<u8>, String> {
     let dati: Vec<(String, &[u8])> = d.file.iter().map(|f| (f.0.clone(), &f.1[..])).collect();
-    let (mut buoni, mut perche) = (Vec::new(), "Non contiene nessun programma da aprire.");
+    // Se non parte niente, il perché che conta è quello di un programma del menu Start.
+    let (mut buoni, mut perche) = (Vec::new(), (false, "Non contiene nessun programma da aprire."));
     for (i, (p, b)) in dati.iter().enumerate().filter(|x| estensione(&x.1 .0) == "exe") {
+        let menu = d.menu.iter().position(|m| m.eq_ignore_ascii_case(p));
         match Pe::apri(b).map(|pe| parte(&pe)) {
-            Some(Ok(finestre)) => {
-                let menu = d.menu.iter().position(|m| m.eq_ignore_ascii_case(p));
-                // Prima quelli del menu Start, poi quelli con le finestre, poi il più grosso.
-                buoni.push((menu.unwrap_or(usize::MAX), !finestre, usize::MAX - b.len(), i));
-            }
-            Some(Err(e)) => perche = e,
-            None => {}
+            // Prima quelli del menu Start, poi quelli con le finestre, poi il più grosso.
+            Some(Ok(finestre)) => buoni.push((menu.unwrap_or(usize::MAX), !finestre, usize::MAX - b.len(), i)),
+            Some(Err(e)) if menu.is_some() || !perche.0 => perche = (menu.is_some(), e),
+            _ => {}
         }
     }
+    let perche = perche.1;
     buoni.sort();
     let (prog, b) = &dati[buoni.first().ok_or(perche)?.3];
     let pe = Pe::apri(b).ok_or(perche)?;
