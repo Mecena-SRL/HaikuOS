@@ -16,6 +16,26 @@ pub fn round(x: f32) -> f32 {
     floor(x + 0.5)
 }
 
+/// e^x, coseno (fra 0 e π) e radice a 64 bit, per i coefficienti dei filtri bassi.
+pub(crate) fn exp64(x: f64) -> f64 {
+    let k = floor((x * core::f64::consts::LOG2_E) as f32 + 0.5);
+    let r = x - k as f64 * core::f64::consts::LN_2;
+    let p = (1..18).rev().fold(1.0, |p, n| 1.0 + p * r / n as f64);
+    p * f64::from_bits(((k as i64 + 1023).clamp(0, 2046) as u64) << 52)
+}
+
+pub(crate) fn cos64(x: f64) -> f64 {
+    let h = x * x / 16.0;
+    let c = (1..11).rev().fold(1.0, |p, n| 1.0 - p * h / ((2 * n - 1) * (2 * n)) as f64);
+    let c = 2.0 * c * c - 1.0;
+    2.0 * c * c - 1.0
+}
+
+pub(crate) fn sqrt64(x: f64) -> f64 {
+    let y = sqrt(x as f32) as f64;
+    if y > 0.0 { (0..2).fold(y, |y, _| 0.5 * (y + x / y)) } else { 0.0 }
+}
+
 /// Parte frazionaria in [0, 1).
 pub fn fract(x: f32) -> f32 {
     x - floor(x)
