@@ -870,6 +870,9 @@ pub enum Chiede {
     Chiudi,
 }
 
+/// Una scheda dell'app scelta dal «+N» del titolo: `App::menu` la riceve come `SUE` più il suo numero (`App::schede`).
+pub const SUE: u16 = 60_000;
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -980,6 +983,13 @@ pub trait App {
     /// Le voci della riga ridisegnate in `r` (app a comandi; con `has_toolbar` il sistema chiama
     /// `toolbar`).
     fn draw_riga(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// Le schede che l'app avrebbe in un titolo suo (i programmi Windows): i nomi, e quale è davanti. Il sistema le mostra
+    /// nel titolo come le sue, a destra.
+    fn schede(&self) -> Option<(Vec<String>, usize)> {
+        None
+    }
+    /// La persona ha premuto la scheda `k`, o ci ha fatto un clic `destro`.
+    fn scheda(&mut self, _cx: &mut Ctx, _k: usize, _destro: bool) {}
     /// La riga è salita nell'intestazione (`su`) o è al suo posto; salita, le voci stanno `dx` punti
     /// più a destra: i menu che ne scendono le seguono.
     fn riga_su(&mut self, _su: bool, _dx: i32) {}

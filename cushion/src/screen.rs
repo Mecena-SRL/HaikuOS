@@ -121,6 +121,31 @@ impl Pick {
     }
 }
 
+/// La riga che un programma si disegna in cima al posto del titolo. La mostra la scrivania, nel suo.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Head {
+    /// Da dove a dove ha qualcosa da premere.
+    pub from: i32,
+    pub to: i32,
+    /// Dove cominciano i suoi tasti per chiudere e ingrandire, e quanto è alta la riga.
+    pub keys: i32,
+    pub high: i32,
+    /// Le schede, se se ne sanno i nomi, e dove premerle; `front` è quella davanti.
+    pub tabs: Vec<(String, i32)>,
+    pub front: usize,
+}
+
+impl Head {
+    /// I cinque numeri nella prima riga, poi una riga per scheda: dove, e il nome.
+    pub(crate) fn new(s: &str) -> Option<Head> {
+        let mut l = s.lines();
+        let mut n = l.next()?.split(' ').map(|n| n.parse::<u16>().map_or(-1, i32::from));
+        let [from, to, keys, high, front] = core::array::from_fn(|_| n.next().unwrap_or(-1));
+        let tabs = l.take(ITEMS).filter_map(|l| l.split_once(' ')).filter_map(|(x, t)| Some((Screen::title(t), x.parse().ok()?))).collect();
+        (high > 0 && 0 <= from && from <= to && to <= keys).then_some(Head { from, to, keys, high, tabs, front: front.max(0) as usize })
+    }
+}
+
 /// Una finestra principale, un menu o un avviso di un programma.
 #[derive(Default)]
 pub struct Window {
@@ -147,6 +172,7 @@ pub struct Window {
     pub cursor: u16,
     /// La sua barra dei menu.
     pub menu: Vec<Item>,
+    pub head: Option<Head>,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,

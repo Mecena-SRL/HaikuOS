@@ -4781,6 +4781,12 @@ impl Desk {
             }
             let id = self.wins[i].id;
             if y < self.wins[i].frame.y + self.top_h(i) {
+                if let Some(fogli::Head::Sua(k)) = self.head_at(i, x, y) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.scheda(&mut cx, k, true);
+                    self.process_reqs();
+                    return None;
+                }
                 if let Some(fogli::Head::Tab(t)) = self.head_at(i, x, y) {
                     return Some((self.menu_scheda(t), x, y, Some(t), false));
                 }

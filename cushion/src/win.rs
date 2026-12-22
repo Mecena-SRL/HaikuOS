@@ -744,7 +744,7 @@ impl Session {
                     return Ok(1);
                 }
                 // Un titolo, le voci di un menu, o che file vuole.
-                let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
+                let title = if matches!(a[1], 2 | 8 | 10 | 11 | 15) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
                 match a[1] {
@@ -776,6 +776,7 @@ impl Session {
                         self.screen.pick = Some((id, p));
                     }
                     14 => self.screen.zoom = Some((id, a[2] != 0)),
+                    15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
                     _ => {}
                 }
                 1
