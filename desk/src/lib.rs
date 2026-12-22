@@ -10,6 +10,7 @@ pub mod segni;
 pub mod config;
 pub mod geom;
 pub mod icons;
+pub mod impronte;
 pub mod input;
 pub mod keyboard;
 pub mod lang;

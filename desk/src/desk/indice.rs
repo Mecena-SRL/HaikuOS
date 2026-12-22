@@ -433,7 +433,7 @@ impl Desk {
 
     /// Va alla pagina `n`.
     fn ia_volta(&mut self, n: i32) {
-        let n = n.clamp(0, self.ia_pagine().len() as i32 - 1).max(0) as usize;
+        let n = n.min(self.ia_pagine().len() as i32 - 1).max(0) as usize;
         let da = self.ia_pos();
         self.ia.tira = None;
         if n != self.ia.pag || da != n as i32 * 1024 {
