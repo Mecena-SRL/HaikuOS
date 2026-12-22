@@ -250,7 +250,7 @@ unsafe fn button_paint(h: Hwnd, d: usize, c: Rect) {
     if kind == 7 {
         around(h, d);
         let n = measure(d, &t, 0, 0x20);
-        let r = Rect { t: if t.is_empty() { 0 } else { n.h() / 2 }, ..c };
+        let r = Rect { t: measure(d, &[65], 0, 0x20).h() / 2, ..c };
         let ink = st(|s| s.ink(b));
         dc::FillRect(d, &c, b);
         look(d, r, |j, o| ring(&j.pen(), o, 6.0, &ink, LINE));
@@ -339,7 +339,7 @@ unsafe extern "system" fn button(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             let near = st(|s| s.wnds.get(h).and_then(|w| s.wnds.get(w.parent)).map_or(Vec::new(), |p| p.kids.clone()));
             near.into_iter().filter(|&k| style(k) & 13 == 1 && is(k, "button")).for_each(repaint);
             if m == 8 { with(h, |_, b: &mut Btn| b.held = false); press(false); }
-            if style(h) & 0x4000 != 0 { tell(h, 13 - m); }
+            if style(h) & 0x4000 != 0 { tell(h, m - 1); }
             return 0;
         }
         0xF0 => return with(h, |_, b: &mut Btn| b.on as isize).unwrap_or(0),

@@ -175,7 +175,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
     let st_ = style(h);
     match m {
         // La barra è dell'elenco, non sua.
-        0x81 => { born(h, Combo { bar: st_ & WS_VSCROLL, ..Combo::default() }); st(|s| if let Some(w) = s.wnds.get_mut(h) { w.style &= !WS_VSCROLL }); return base(h, m, w, l) }
+        0x81 => { born(h, Combo { bar: st_ & WS_VSCROLL, ..Combo::default() }); st(|s| if let Some(w) = s.wnds.get_mut(h) { (w.style, w.ex) = (w.style & !(WS_VSCROLL | WS_BORDER), w.ex & !0x200) }); return base(h, m, w, l) }
         1 => {
             let c = &*(l as *const Create);
             let of = |b: u32, to: u32| if st_ & b != 0 { to } else { 0 };
@@ -230,7 +230,8 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0xC | 0xD | 0xE | 0x300..=0x304 if edit != 0 => return send(edit, m, w, l),
         0xD | 0xE => { let mut t = text_of(list, current(h)); t.pop(); return if m == 0xD { copy(&t, l as *mut u16, w) } else { t.len() } as isize }
         0xC => return -1,
-        7 => if edit != 0 { SetFocus(edit); } else { repaint(h); tell(h, 3); },
+        // Arrivando qui tutto il testo è scelto: scrivere lo sostituisce.
+        7 => if edit != 0 { SetFocus(edit); send(edit, 0xB1, 0, -1); } else { repaint(h); tell(h, 3); },
         8 => if edit == 0 || w != edit { close(h, false); repaint(h); if edit == 0 { tell(h, 4); } },
         0x111 if l as usize == edit && edit != 0 => {
             match w >> 16 {
@@ -247,7 +248,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         // L'elenco chiede i colori e i disegni a chi contiene il menu.
         0x133 | 0x134 | 0x138 if l != h as isize => return send(GetParent(h), m, w, l),
         0x201 | 0x203 if st_ & 3 > 1 => {
-            if edit == 0 { SetFocus(h); } else if GetFocus() != edit { SetFocus(edit); }
+            if edit == 0 { SetFocus(h); } else if GetFocus() != edit { SetFocus(h); }
             if get(h, |c| c.open) { close(h, false) } else { open(h) }
         }
         0x100 | 0x104 => if !key(h, w, l) { return DefWindowProcW(h, m, w, l) },
