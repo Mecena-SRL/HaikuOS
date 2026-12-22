@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sospensione ACPI (S3): il kernel con prova-s3 dorme, lo script lo sveglia via QMP, il kernel
-# scrive "risveglio da S3", fa lavorare il secondo core, suona e registra di nuovo (Intel HDA, AC97 e USB), riaccende la rete USB
-# e prova a spegnersi (pc, q35).
+# scrive "risveglio da S3", fa lavorare il secondo core, suona e registra di nuovo (Intel HDA, AC97 e USB), riaccende
+# la rete USB (audio e rete USB stanno dietro un hub) e prova a spegnersi (pc, q35).
 # q35: SeaBIOS al risveglio non riaccende PMBASE dell'ICH9, quindi lo spegnimento dopo S3 non
 # arriva e lo script chiude QEMU da sé. Le schede audio di QEMU dopo S3 vanno a scatti di decine di
 # millisecondi: qui conta che ripartano, non i vuoti.
@@ -16,7 +16,8 @@ for m in pc q35; do
   timeout 120 qemu-system-x86_64 -M $m -smp 2 -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
     -drive file=build/haikuos.img,format=raw,index=0,media=disk -serial file:build/s3.log \
     -audiodev none,id=a,timer-period=1000 -device ich9-intel-hda -device hda-micro,audiodev=a -device AC97,audiodev=a \
-    -device qemu-xhci -device usb-audio,audiodev=a -netdev user,id=n -device usb-net,netdev=n \
+    -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1 -device usb-audio,audiodev=a,bus=x.0,port=1.1 \
+    -netdev user,id=n -device usb-net,netdev=n,bus=x.0,port=1.2 \
     -qmp unix:build/s3.sock,server=on,wait=off &
   q=$!
   # Aspetta lo stato "suspended", poi system_wakeup.
