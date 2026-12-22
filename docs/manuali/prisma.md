@@ -47,7 +47,7 @@ amplificatori, misura del volume (LUFS) e strumenti virtuali per Diapason.
 Le immagini dei filmati si decodificano se sono **VP8**, **Motion-JPEG**, **PNG**, **I420**
 grezzo, **H.264**, **H.265** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), **AV1** (profili 0, 1 e 2:
 8, 10 e 12 bit, 4:2:0/4:2:2/4:4:4 e monocromo, con la grana di pellicola) o **HKV**, il codec di HaikuOS.
-Oltre gli 8 bit e il 4:2:0 l'immagine si riduce a 8 bit 4:2:0 alla fine. L'audio **AAC-LC** e **Opus** (mono/stereo) si decodificano.
+Oltre gli 8 bit e il 4:2:0 l'immagine si riduce a 8 bit 4:2:0 alla fine. L'audio **AAC-LC** (fino a 7.1), **Apple Lossless** e **Opus** (mono/stereo) si decodifica a 32 bit.
 
 I decoder stanno nel **registro dei codec di sistema** (`prisma::codec`): `video::Movie` e
 `audio::Stream` scelgono da lì, quindi ogni app che apre un filmato ottiene i nuovi codec senza

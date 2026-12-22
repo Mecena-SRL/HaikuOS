@@ -13,7 +13,7 @@ fn track(f: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     (t.codec_private.clone(), ps)
 }
 
-/// Decodifica tutto e toglie il pre-skip.
+/// Decodifica tutto, a 16 bit, e toglie il pre-skip.
 fn decode(head: &[u8], ps: &[Vec<u8>]) -> (u16, Vec<i16>) {
     let mut d = OpusDecoder::new(head).unwrap();
     let mut o = Vec::new();
@@ -23,7 +23,7 @@ fn decode(head: &[u8], ps: &[Vec<u8>]) -> (u16, Vec<i16>) {
         assert_eq!(o.len() - n0, n * d.channels as usize);
     }
     o.drain(..(d.pre_skip as usize * d.channels as usize).min(o.len()));
-    (d.channels, o)
+    (d.channels, o.iter().map(|x: &i32| (x.saturating_add(1 << 15) >> 16) as i16).collect())
 }
 
 fn rms(x: impl Iterator<Item = i16>) -> f64 {

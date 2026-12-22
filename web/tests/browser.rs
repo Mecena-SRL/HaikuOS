@@ -472,3 +472,29 @@ fn video_webm_parte_col_clic_e_avanza() {
     b.settle(&mut c, 300.0);
     assert!(pos(&b) >= 200, "{}", pos(&b));
 }
+
+/// Lasciando la pagina i suoi filmati si chiudono; tornando si riaprono, scaricati di nuovo, al punto in cui erano.
+#[test]
+fn i_video_della_pagina_lasciata_si_chiudono() {
+    let (mut b, mut c) = nuovo();
+    go(&mut b, &mut c, "video.test");
+    let first = |b: &Browser, e: usize| b.tabs[0].entries[e].live.as_ref().unwrap().host.media.values().next().unwrap().player.as_ref().map(|p| (p.pos, p.resting()));
+    assert_eq!(first(&b, 0), Some((0, true)), "aperto ma fermo: il decoder riposa");
+    b.page_mut().unwrap().eval_source("const v = document.querySelector('video'); v.muted = true; v.play()").unwrap();
+    b.settle(&mut c, 300.0);
+    let at = first(&b, 0).unwrap();
+    assert!(at.0 >= 200 && !at.1, "{at:?}");
+    go(&mut b, &mut c, "sicuro.test");
+    assert_eq!(first(&b, 0), None);
+    b.back(&mut c);
+    b.settle(&mut c, 100.0);
+    let new = first(&b, 0).unwrap();
+    assert!((at.0..at.0 + 300).contains(&new.0) && !new.1, "{at:?} {new:?}");
+    // dietro a un'altra scheda il decoder si spegne, e riparte da dov'era
+    b.new_tab();
+    b.settle(&mut c, 1100.0);
+    assert!(first(&b, 0).unwrap().1);
+    b.select_tab(0);
+    b.settle(&mut c, 100.0);
+    assert!(!first(&b, 0).unwrap().1);
+}

@@ -7,22 +7,30 @@
 //! Tempo in tick: `TPQ` per semiminima (un sedicesimo = 6, si possono fare le terzine).
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
+mod deck;
 pub mod gen;
+pub mod monta;
 pub mod plugin;
 pub mod sound;
 pub mod studio;
 pub mod tools;
+pub mod vento;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
-pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Voice, CATS, PATCHES};
+pub use deck::{Mark, Stage};
+pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
 pub use tools::tools;
 
 use alloc::{format, string::String, vec, vec::Vec};
 
-/// Tick per semiminima.
-pub const TPQ: u32 = 24;
+/// Tick per semiminima: a 100 al minuto uno dura 0,6 ms, meno di quanto si senta.
+pub const TPQ: u32 = 960;
+/// Un ventiquattresimo di movimento: la grana con cui sono scritti ritmi, loop e modelli.
+pub const G: u32 = TPQ / 24;
+/// Una battuta di 4/4.
+pub const BATTUTA: u32 = 4 * TPQ;
 /// Brano più lungo: 256 battute di 4/4 (tiene sotto controllo file e agenti).
 pub const MAX_BARS: u32 = 256;
 
@@ -111,11 +119,13 @@ pub struct Region {
     pub fade_in: u32,
     pub fade_out: u32,
     pub shift: i8,
+    /// Da che punto del suo contenuto comincia: tagliare o accorciare non butta via niente.
+    pub skip: u32,
 }
 
 impl Region {
     pub fn new(at: u32, len: u32, name: &str, body: Body) -> Region {
-        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0 }
+        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0, skip: 0 }
     }
     pub fn end(&self) -> u32 {
         self.at + self.len
@@ -471,7 +481,7 @@ impl Song {
     /// l'automazione, le regioni e le loro note (`n inizio durata altezza intensità`).
     pub fn to_text(&self) -> String {
         let mut s = format!(
-            "diapason 2\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\neco {} {}\n",
+            "diapason 3\ntempo {}\ntonalita {} {}\nmetrica {} {}\nciclo {} {} {}\nmetronomo {}\nconteggio {}\neco {} {}\n",
             self.bpm, self.key, if self.minor { "min" } else { "magg" }, self.sig.0, self.sig.1, self.cycle.0, self.cycle.1, self.cycle_on as u8, self.click as u8, self.count_in as u8, self.echo_time, self.echo_fb
         );
         for m in &self.markers {
@@ -695,7 +705,7 @@ impl Song {
                     let mut v = Vec::new();
                     for p in pts.split_whitespace() {
                         let (a, b) = p.split_once(':').ok_or_else(|| bad(l))?;
-                        v.push((a.parse::<u32>().map_err(|_| bad(l))?.min(MAX_BARS * 96), b.parse::<i32>().map_err(|_| bad(l))?));
+                        v.push((a.parse::<u32>().map_err(|_| bad(l))?.min(MAX_BARS * BATTUTA), b.parse::<i32>().map_err(|_| bad(l))?));
                     }
                     v.sort_by_key(|p| p.0);
                     v.truncate(1024);
@@ -742,6 +752,13 @@ impl Song {
                         _ => {}
                     }
                 }
+                "da" => {
+                    let k = nums().ok().and_then(|v| v.first().copied()).ok_or_else(|| bad(l))?;
+                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    if let Some(r) = last {
+                        r.skip = k.clamp(0, (MAX_BARS * 4 * TPQ) as i64) as u32;
+                    }
+                }
                 "n" => {
                     let v = nums().map_err(|_| bad(l))?;
                     if v.len() != 4 {
@@ -757,7 +774,26 @@ impl Song {
                 _ => return Err(bad(l)),
             }
         }
+        // Fino alla versione 2 un movimento era diviso in 24.
+        if s.trim_start().split_whitespace().nth(1) != Some("3") {
+            song.infittisci();
+        }
         Ok(song)
+    }
+
+    /// Porta un brano dalla griglia a 24 tick per movimento a quella di oggi.
+    fn infittisci(&mut self) {
+        self.chords.iter_mut().for_each(|c| c.at *= G);
+        for t in core::iter::once(&mut self.master).chain(&mut self.tracks) {
+            t.auto_vol.iter_mut().for_each(|p| p.0 *= G);
+            t.auto_pan.iter_mut().for_each(|p| p.0 *= G);
+        }
+        for r in self.tracks.iter_mut().flat_map(|t| &mut t.regions).chain(self.live.cells.iter_mut().map(|c| &mut c.region)) {
+            [&mut r.at, &mut r.len, &mut r.skip, &mut r.fade_in, &mut r.fade_out].into_iter().for_each(|x| *x *= G);
+            if let Body::Midi(n) = &mut r.body {
+                n.iter_mut().for_each(|n| (n.at, n.len) = (n.at * G, n.len * G));
+            }
+        }
     }
 }
 
@@ -772,6 +808,9 @@ fn region_text(r: &Region) -> String {
         Body::Audio(a) => format!("audio {} {} {}", a.bpm, a.tune, a.flex as u8),
     };
     let mut s = format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
+    if r.skip > 0 {
+        s += &format!("da {}\n", r.skip);
+    }
     match &r.body {
         Body::Steps(st) => {
             for (k, v) in &st.rows {
@@ -795,7 +834,7 @@ fn old(s: &str) -> Result<Song, String> {
         let v: Vec<u32> = l.trim_start_matches("bpm").split_whitespace().map(|x| x.parse().map_err(|_| format!("riga rotta / bad line: {l}"))).collect::<Result<_, _>>()?;
         match v[..] {
             [b] if l.starts_with("bpm") => song.bpm = b.clamp(30, 300),
-            [at, len, key, vel] => notes.push(Note::new(at as i64 * 6, len as i64 * 6, key as i64, vel as i64)),
+            [at, len, key, vel] => notes.push(Note::new((at * 6 * G) as i64, (len * 6 * G) as i64, key as i64, vel as i64)),
             _ => return Err(format!("riga rotta / bad line: {l}")),
         }
     }
@@ -826,15 +865,21 @@ mod tests {
         let s = Song::from_text("bpm 108\n0 2 60 96\n24 8 72 110\n").unwrap();
         assert_eq!(s.bpm, 108);
         let r = &s.tracks[0].regions[0];
-        assert_eq!(r.notes()[1], Note { at: 144, len: 48, key: 72, vel: 110 });
-        assert_eq!(r.len, 2 * 96);
+        assert_eq!(r.notes()[1], Note { at: 6 * TPQ, len: 2 * TPQ, key: 72, vel: 110 });
+        assert_eq!(r.len, 2 * BATTUTA);
         assert!(Song::from_text("1 2").is_err());
         assert!(Song::from_text("diapason 2\nboh 3").is_err());
+        // I brani salvati con 24 tick per movimento suonano come prima.
+        let v = "traccia strumento x 80 0 ---- A\nregione 96 48 0 12 0 0 midi | R\nn 24 12 60 90\n";
+        let (due, tre) = (Song::from_text(&format!("diapason 2\n{v}")).unwrap(), Song::from_text(&format!("diapason 3\n{v}")).unwrap());
+        let (r, q) = (&due.tracks[0].regions[0], &tre.tracks[0].regions[0]);
+        assert_eq!((r.at, r.len, r.fade_in, r.notes()[0].at), (BATTUTA, 2 * TPQ, TPQ / 2, TPQ));
+        assert_eq!((q.at, q.notes()[0].len), (96, 12));
         // limiti: numeri enormi restano nel brano
         let s = Song::from_text("diapason 2\ntraccia strumento x 999 -999 msra A\nregione 99999999 99999999 0 0 0 0 midi | R\nn 4294967290 16 300 0\n").unwrap();
         let t = &s.tracks[0];
         assert_eq!((t.vol, t.pan, t.mute, t.solo), (100, -50, true, true));
-        assert!(t.regions[0].end() <= MAX_BARS * 96);
+        assert!(t.regions[0].end() <= MAX_BARS * BATTUTA * G);
         assert_eq!(t.regions[0].notes()[0].key, 127);
     }
 
@@ -842,20 +887,20 @@ mod tests {
     fn positions_quantize_markers() {
         let mut s = Song { bpm: 120, ..Song::default() };
         assert_eq!(s.bbt(0), (1, 1, 1));
-        assert_eq!(s.bbt(96 + 24 + 6), (2, 2, 2));
-        assert_eq!(s.ms(96), 2000);
+        assert_eq!(s.bbt(BATTUTA + TPQ + TPQ / 4), (2, 2, 2));
+        assert_eq!(s.ms(BATTUTA), 2000);
         s.sig = (6, 8);
-        assert_eq!(s.bar(), 72);
+        assert_eq!(s.bar(), 3 * TPQ);
         s.sig = (4, 4);
         let i = s.add_track(Kind::Inst, None);
-        s.tracks[i].regions.push(Region::new(0, 96, "A", Body::Midi(vec![Note::new(7, 6, 60, 90), Note::new(20, 6, 62, 90)])));
+        s.tracks[i].regions.push(Region::new(0, BATTUTA, "A", Body::Midi(vec![Note::new(7, 6, 60, 90), Note::new(20, 6, 62, 90)])));
         s.quantize(i, 0, 6, 100);
         assert_eq!(s.tracks[i].regions[0].notes().iter().map(|n| n.at).collect::<Vec<_>>(), [6, 18]);
         s.transpose(i, 0, 12);
         assert_eq!(s.tracks[i].regions[0].notes()[0].key, 72);
         s.markers = vec![Marker { at: 0, len: 1, name: "Intro".into() }, Marker { at: 1, len: 1, name: "Strofa".into() }];
         s.move_marker(0, 4);
-        assert_eq!((s.markers[1].at, s.tracks[i].regions[0].at), (4, 4 * 96));
+        assert_eq!((s.markers[1].at, s.tracks[i].regions[0].at), (4, 4 * BATTUTA));
         assert_eq!(key_name(9, true), "La min.");
         assert_eq!(parse_key("fa#"), Some(6));
         let mut t = Track::new(Kind::Inst, 0);

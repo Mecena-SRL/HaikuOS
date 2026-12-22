@@ -38,9 +38,10 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
     assert!(regs * width.next_multiple_of(128) <= 65536, "i fili di un gruppo non ci stanno");
     let mut count = 0;
     for group in 0..groups {
+        let mut far: Vec<_> = bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect();
         let mut m = Ram {
             args: args.clone(),
-            bufs: bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect(),
+            far: &mut far,
             shared: vec![0xbad0_bad0; shared as usize / 4],
             ulp,
             fresh: Default::default(),
@@ -87,7 +88,7 @@ fn programmi_a_caso() {
 
 #[test]
 fn angoli() {
-    caso::angoli(|p, params, bufs, threads| {
+    caso::angoli(true, |p, params, bufs, threads| {
         launch(&emit(p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
     });
 }

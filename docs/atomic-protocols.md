@@ -68,7 +68,7 @@ Gli atomi di classe parlano solo con il trait `Pipes` (`usb/src/pipe.rs`): contr
 - HID: tastiere e mouse (boot, e report con il report descriptor, crate `hid`).
 - Mass storage: SCSI su Bulk-Only.
 - CDC-ACM: adattatori seriali "standard", molte schede di sviluppo.
-- Hub USB 2 (descrittore, stato delle porte).
+- Hub USB 2 e SuperSpeed: descrittore, accensione, stato e reset delle porte, percorso e traduttore (TT) per xHCI.
 - Audio e video: si riconoscono e si descrivono. Il video lo attiva `uvc.rs`, l'audio `usbsnd.rs`.
 
 **Non si riconosce da solo:**
@@ -137,9 +137,9 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 - `uart.rs` (nuovo): scoperta di COM1-4. COM1 è la console: la prova avviene con il lucchetto della console. Con la feature `usb-test` scrive una riga di prova su COM2-4. Senza la feature non scrive mai su porte sconosciute.
 - `main.rs`: due righe `mod`. `drivers.rs`: una riga (`uart::boot()`). `console.rs`: `exclusive`.
 
-Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, isocrono-out, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, audio, grezzo.
+Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, isocrono-out, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, audio, hub, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, hub, interrupt-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report, cdc-acm e hub è nel crate, provato solo sull'host.
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, interrupt-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host.
 
 ## 9. Prova
 
@@ -173,15 +173,15 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 - Il disco USB si legge una volta all'avvio (settore 0), poi si spegne. Non è ancora un disco a blocchi del sistema (`blkdev`).
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Un tasto premuto mentre si configura il dispositivo successivo può fermare la tastiera. Il limite c'era già prima; il piano aggiunge qualche richiesta in più. **Da verificare** su hardware.
-- Niente hub: solo dispositivi sulle porte del controller.
-- CDC-ACM e hub: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
+- Hub: fino a cinque in fila, anche a macchina accesa (`test-usb-hub.sh`). In QEMU l'hub è USB 1.1: high speed, SuperSpeed e TT sono provati solo contro hub finti (`usb/tests/hub.rs`). Un traduttore solo per hub, e dopo un errore bulk di un dispositivo full speed non si azzera (CLEAR_TT_BUFFER). Wi-Fi AR9271 e Bluetooth USB stanno sugli stessi controller, anche dietro un hub e a macchina accesa (`usbradio.rs`, `test-usb-radio.sh` con radio finte).
+- CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).
 
 ## 11. Prossimi passi
 
 1. Disco USB come dispositivo a blocchi (`blkdev`), con scrittura dietro un'attivazione esplicita.
-2. Atomo hub nel kernel (route string, reset di porta a valle).
+2. ~~Atomo hub nel kernel~~ (fatto); resta un traduttore per porta (Multi-TT).
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.
 5. Prove su un PC vero (xHCI Intel o AMD), con chiavetta, tastiera e una UART su scheda madre.

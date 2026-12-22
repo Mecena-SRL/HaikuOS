@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SIGILLATO, SYS_CERCA, SYS_CODICE, SYS_DORME};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -39,6 +39,8 @@ impl Editor {
         };
         let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
         t.key(K_SYS | SYS_CERCA);
+        t.segna(text.into());
+        (t.suggerisce, t.rivede) = (true, true);
         let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
@@ -115,6 +117,9 @@ impl App for Editor {
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
         self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
+        if self.d.propone() {
+            self.sync();
+        }
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)
@@ -169,6 +174,26 @@ impl App for Editor {
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn dorme(&mut self, si: bool) {
+        self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn sigillato(&mut self) {
+        self.send(K_SYS | SYS_CODICE | SIGILLATO);
+    }
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.file = Some(f);
+        if let Some(Kind::Text(t) | Kind::Code(t)) = fs.get(f).map(|n| &n.kind) {
+            self.t.riprendi(&Testo::new(t, ""), None);
+            self.sync();
+        }
+    }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        self.d.suggeriti(self.at)
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];

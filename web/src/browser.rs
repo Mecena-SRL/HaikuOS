@@ -1115,7 +1115,10 @@ impl Browser {
     }
     /// Il filmato che si sente nella pagina davanti: il primo col suono, gli altri restano muti.
     pub fn suona(&mut self) -> Option<&mut Player> {
-        self.page_mut()?.host.media.values_mut().filter_map(|m| m.player.as_mut()).find(|p| p.playing && p.sound && p.audio.is_some())
+        let h = &mut self.page_mut()?.host;
+        // chi aspetta le immagini aspetta anche col suono
+        let late = |p: &Player| !h.hidden && (p.resting() || p.seeking());
+        h.media.values_mut().filter_map(|m| m.player.as_mut()).find(|p| p.playing && p.sound && p.audio.is_some() && !late(p))
     }
 
     fn about_page(&self, which: &str) -> String {

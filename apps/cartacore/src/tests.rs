@@ -22,14 +22,15 @@ fn keys(c: &mut Carta, s: &str) {
 
 #[test]
 fn formato_nativo_coi_segni_e_file_vecchi() {
-    let (l, t, r) = rich::decode("A\u{E001}Ciao\u{E000} mondo\n\u{52}vecchio");
+    let (l, q) = rich::decode("A\u{E001}Ciao\u{E000} mondo\n\u{52}vecchio");
     assert_eq!(l, ["Ciao mondo", "vecchio"]);
-    assert_eq!(t, [1, 2]); // grassetto di riga (0x10) passato alle lettere
+    let (t, r) = (&q.tags, &q.runs);
+    assert_eq!(*t, [1, 2]); // grassetto di riga (0x10) passato alle lettere
     assert_eq!(r[0], [1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
     assert_eq!(r[1], [1; 7]);
-    assert_eq!(rich::encode(&l, &t, &r), "A\u{E001}Ciao\u{E000} mondo\nB\u{E001}vecchio");
-    let (s, b) = rich::flat(&l, &r);
-    assert_eq!(rich::unflat(&s, &b), (l, r));
+    assert_eq!(rich::encode(&l, &q), "A\u{E001}Ciao\u{E000} mondo\nB\u{E001}vecchio");
+    let (s, b) = rich::flat(&l, r);
+    assert_eq!(rich::unflat(&s, &b), (l, r.clone()));
 }
 
 #[test]
@@ -152,4 +153,141 @@ fn su_e_giu_tengono_la_colonna_e_lo_stretto_scorre() {
 
 fn draw_cap() -> usize {
     haiku_testo::draw::MAX_PAINT
+}
+
+#[test]
+fn righe_che_bastano_a_se_stesse() {
+    use crate::rich::{da_righe, decode, righe};
+    let a = "A\u{E101}2B6FD8\u{E008}Blu\n@liscia\n@\u{E102}C03030\u{E010}rossa\u{E000} e \u{E008}blu";
+    let b = "@\u{E101}C03030\u{E008}rossa\u{E000} e \u{E102}2B6FD8\u{E010}blu";
+    let (ra, rb) = (righe(a), righe(b));
+    assert_eq!(ra[2], rb[0], "stessi colori in un altro ordine: riga uguale");
+    // Una riga dell'altro documento non porta via i colori.
+    let u = da_righe(&[ra[1].clone(), rb[0].clone(), ra[0].clone()]);
+    let (l, q) = decode(&u);
+    let (t, r, c) = (q.tags, q.runs, q.colori);
+    assert_eq!((l.join("|").as_str(), t[2]), ("liscia|rossa e blu|Blu", 1));
+    assert_eq!((c[(r[1][0] >> 3) as usize - 1], c[(r[2][0] >> 3) as usize - 1]), (0xC03030, 0x2B6FD8));
+    assert_eq!(decode(&da_righe(&ra)), decode(a));
+}
+
+/// Un clic sulla colonna `col` della riga `row`, a metà della lettera.
+fn tocca(c: &mut Carta, row: usize, col: usize) {
+    c.paint(&mut Vec::new());
+    let vi = c.lay[c.vis_of(at(row, col))];
+    let (v, x) = (c.view(), c.text_x() + (c.x_in(&vi, col) + c.x_in(&vi, col + 1)) / 2);
+    c.key(K_CLICK | (x as u32) << 12 | (v[1] + vi.y - c.scroll + vi.h / 2) as u32);
+    c.anima(1000, 200);
+    c.paint(&mut Vec::new());
+}
+
+/// Un comando della nota, dove si vede.
+fn premi(c: &mut Carta, id: u16) {
+    c.paint(&mut Vec::new());
+    let r = c.btns.iter().rev().find(|b| b.1 == id).unwrap_or_else(|| panic!("{id} non si vede: {:?}", c.btns)).0;
+    c.key(K_CLICK | ((r[0] + r[2] / 2) as u32) << 12 | (r[1] + r[3] / 2) as u32);
+    c.anima(1000, 200);
+    c.paint(&mut Vec::new());
+}
+
+#[test]
+fn commenti_a_margine() {
+    use note::{Voce, COMMENTA};
+    let mut c = carta("Dai materiali girati in casa\nnasce tutto.");
+    (c.chi, c.ora) = ("Anna".into(), 100);
+    c.t.anchor = Some(at(0, 4));
+    c.t.cur = at(0, 20);
+    c.key(K_CTRL | K_ALT | 'm' as u32);
+    c.paint(&mut Vec::new());
+    assert!(c.scrive_nota() && c.t.side.runs[0][4] == 0, "finché non si manda, il testo è com'era");
+    keys(&mut c, "Manca l'anno");
+    c.key(K_SHIFT | 13);
+    keys(&mut c, "dei rulli.\n");
+    let nota = |c: &Carta, col: usize| rich::nota(c.t.side.runs[0][col]);
+    assert_eq!((nota(&c, 3), nota(&c, 4), nota(&c, 19), nota(&c, 20)), (0, 1, 1, 0));
+    let prima = Voce { chi: "Anna".into(), quando: 100, testo: "Manca l'anno\ndei rulli.".into() };
+    assert_eq!(c.t.side.note, [vec![prima.clone()]]);
+    assert_eq!(c.t.lines[0], "Dai materiali girati in casa", "i tasti erano della nota");
+    // Un tocco la chiude, un altro la riapre, uno altrove la chiude.
+    tocca(&mut c, 0, 8);
+    assert!(c.aperta.is_none());
+    tocca(&mut c, 0, 8);
+    assert!(c.aperta.is_some());
+    let sotto = c.lay[0];
+    c.key(K_CLICK | (c.text_x() as u32 + 90) << 12 | (c.view()[1] + sotto.y + sotto.h * 9) as u32);
+    assert!(c.anima(0, 0) && c.aperta.is_none(), "sotto la riga non è la parola");
+    tocca(&mut c, 0, 8);
+    // La risposta di un altro, poi il documento salvato e riaperto.
+    (c.chi, c.ora) = ("Ivan".into(), 160);
+    premi(&mut c, 57);
+    keys(&mut c, "Sì, 1961.");
+    premi(&mut c, 57);
+    let s = c.hdoc();
+    let d = Carta::from_hdoc(&s);
+    assert_eq!(d.t.side.note, [vec![prima, Voce { chi: "Ivan".into(), quando: 160, testo: "Sì, 1961.".into() }]]);
+    assert_eq!((d.t.side.runs == c.t.side.runs, d.t.lines == c.t.lines, d.hdoc() == s), (true, true, true));
+    assert_eq!(rich::decode(&rich::da_righe(&rich::righe(&s))).1.note, d.t.side.note);
+    // In mezzo si scrive dentro il commento, in fondo fuori; senza formato il commento resta.
+    c.t.go(at(0, 8), false);
+    keys(&mut c, "x");
+    c.t.go(at(0, 21), false);
+    keys(&mut c, "y");
+    assert_eq!((nota(&c, 8), nota(&c, 20), nota(&c, 21), nota(&c, 22)), (1, 1, 0, 0));
+    c.act(6);
+    c.act(53);
+    assert_eq!(c.commenti(), [(1, at(0, 4))]);
+    // Spostate le parole il commento le segue; copiate no.
+    c.t.anchor = Some(at(0, 4));
+    c.t.cur = at(0, 21);
+    c.act(3);
+    c.paint(&mut Vec::new());
+    assert!(c.commenti().is_empty() && c.aperta.is_none());
+    c.t.go(at(1, 0), false);
+    c.act(5);
+    c.act(5);
+    assert_eq!((c.commenti(), c.dove(1)), (vec![(1, at(1, 0))], Some((at(1, 0), at(1, 17)))));
+    // Risolto sparisce, e Annulla lo rimette.
+    tocca(&mut c, 1, 3);
+    premi(&mut c, 58);
+    assert!(c.aperta.is_none() && c.commenti().is_empty());
+    c.act(1);
+    assert_eq!(c.commenti().len(), 1);
+    // Dove un commento c'è già si risponde; vuoto non lascia niente.
+    c.t.go(at(1, 3), false);
+    c.act(COMMENTA);
+    c.key(27);
+    c.anima(1000, 200);
+    assert_eq!(c.t.side.note[0].len(), 2);
+    c.t.go(at(0, 1), false);
+    c.act(COMMENTA);
+    c.key(27);
+    c.anima(1000, 200);
+    assert!(c.aperta.is_none() && c.commenti().len() == 1);
+    // Dalla barra laterale si va alla parola, e la nota è già fuori.
+    c.key(K_MENU | 994);
+    c.paint(&mut Vec::new());
+    c.key(K_CLICK | 60 << 12 | 110);
+    assert_eq!((c.t.cur, c.aperta.is_some()), (at(1, 0), true));
+}
+
+/// Le due metà di un foglio diviso dicono i colori e i commenti con numeri loro: si riprende quel che è cambiato e
+/// basta, e si annulla.
+#[test]
+fn riprende_stili_e_commenti() {
+    let mut a = Carta::from_hdoc("@uno\n@due\n@tre");
+    let mut b = Carta::from_hdoc(&a.hdoc());
+    let rosso = a.t.side.colore(Some(0xC00000));
+    b.t.side.colore(Some(0x0000C0));
+    a.t.side.note.push(alloc::vec![note::Voce { chi: "Ada".into(), quando: 7, testo: "qui".into() }]);
+    a.t.side.runs[1] = alloc::vec![rosso | 1 << 8; 3];
+    b.t.cur = at(2, 3);
+    let prima = b.hdoc();
+    b.riprendi(Carta::from_hdoc(&a.hdoc()));
+    assert_eq!((rich::righe(&b.hdoc()), b.t.cur, b.commenti().len()), (rich::righe(&a.hdoc()), at(2, 3), 1));
+    assert_eq!(b.t.side.tinta(b.t.side.runs[1][0]), Some(0xC00000));
+    let v = b.t.ver;
+    b.riprendi(Carta::from_hdoc(&a.hdoc()));
+    assert_eq!(b.t.ver, v, "uguale: niente da annullare in più");
+    b.key(K_CTRL | 'z' as u32);
+    assert_eq!(b.hdoc(), prima);
 }

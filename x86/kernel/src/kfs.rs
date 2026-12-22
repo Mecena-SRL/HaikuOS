@@ -16,6 +16,7 @@ use alloc::string::String;
 use sysapps::vfs::{Vfs, ROOT};
 use alloc::vec::Vec;
 use kintsugi::dev::DevError;
+use kintsugi::acl;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
@@ -80,6 +81,8 @@ enum Work {
     Replace(usize),
     /// Il disco `n` esce dal pool.
     Remove(usize),
+    /// Controllo dei soli alberi dopo l'avvio: si dice solo se manca qualcosa.
+    Trees,
     /// Un volume cambia protezione. `check`: la verifica che ha interrotto (`asked`), da rifare dopo.
     Protect { check: Option<bool> },
     /// Un disco è tornato, o la ricostruzione era a metà allo spegnimento.
@@ -373,13 +376,6 @@ pub fn boot() {
         } + 1;
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
         p.sync()?;
-        // Solo gli alberi: i dati si controllano a sistema avviato, quando serve (`housekeeping`).
-        let rep = p.check_trees()?;
-        // Il volume di sistema si legge: con blocchi persi altrove si parte lo stesso, se no non si
-        // potrebbe nemmeno sostituire il disco da Dischi. I file rotti danno errore, mai dati falsi.
-        if rep.lost > 0 {
-            kprintln!(&format!("[errore] Kintsugi: {} blocchi persi, i file toccati non si leggono", rep.lost));
-        }
         if let Some(n) = p.leaving() {
             // Spento mentre un disco usciva dal pool: si riprende.
             match p.start_pass() {
@@ -397,29 +393,32 @@ pub fn boot() {
             // Un disco era sparito per un po' (cavo, alimentazione) o si stava ricostruendo.
             p.start_pass()?;
             kprintln!("[ok] Kintsugi: un disco del pool è da rimettere in pari: lo faccio in sottofondo");
+        } else {
+            // Solo gli alberi, a sistema avviato: i dati si controllano quando serve (`housekeeping`).
+            p.start_trees()?;
         }
         let gone = p.missing();
         if !gone.is_empty() {
             let l: Vec<String> = gone.iter().map(|i| format!("{}", i + 1)).collect();
             kprintln!(&format!("[avviso] Kintsugi: manca il disco {} del pool: sostituiscilo dall'app Dischi", l.join(", ")));
         }
-        Ok((p, fs, fresh, boots, rep.blocks))
+        Ok((p, fs, fresh, boots))
     }) {
-        Ok((mut p, fs, fresh, boots, blocks)) => {
+        Ok((mut p, fs, fresh, boots)) => {
             let ms = (timer::now_us() - t0) / 1000;
             let (_, total) = p.space();
             // Nel registro solo i dischi ancora nel pool: uno tolto conserva la vecchia etichetta.
             let live: Vec<&str> = used.iter().filter(|u| p.device_guid(u.1 .0) == Some(u.1 .1)).map(|u| u.2.as_str()).collect();
             let where_ = if live.len() > 1 { format!("{} ({} dispositivi)", live.join(", "), live.len()) } else { live.join(", ") };
             kprintln!(&format!(
-                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
+                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} ms, {})",
                 where_,
                 total >> 20,
                 if fresh { "creato" } else { "montato" },
                 boots,
                 p.txg(),
-                blocks,
-                ms
+                ms,
+                if kintsugi::simd::avx2() { "AVX2" } else { "SSE2" }
             ));
             #[cfg(feature = "prova-kfs-par")]
             par_bench(&mut p, fs);
@@ -430,6 +429,7 @@ pub fn boot() {
             s.work = p.progress().map(|g| match g.leaving {
                 Some(n) => Work::Remove(n),
                 None if g.protecting.is_some() && !g.rebuild => Work::Protect { check: None },
+                None if g.trees => Work::Trees,
                 None => Work::CatchUp,
             });
             s.pool = Some(p);
@@ -523,11 +523,11 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: None, locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)) }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
-    let work = p.progress().map(|g| haiku_disks::pool::Work { kind: match g {
+    let work = p.progress().filter(|g| !g.trees).map(|g| haiku_disks::pool::Work { kind: match g {
         _ if g.leaving.is_some() => WorkKind::Leave,
         _ if g.rebuild => WorkKind::Rebuild,
         _ if g.protecting.is_some() => WorkKind::Protect,
@@ -634,6 +634,7 @@ fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
 fn why(e: Error) -> String {
     match e {
         Error::NoSpace => "lo spazio non basta".into(),
+        Error::Quota => "il volume ha raggiunto il suo limite".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
         e => format!("{:?}", e),
     }
@@ -690,6 +691,19 @@ pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     })?;
     s.work = Some(Work::Protect { check });
     kprintln!(&format!("[ok] Kintsugi: volume {}: cambio protezione in sottofondo ({})", name, protection(copies, parity).name()));
+    Ok(())
+}
+
+/// Limite e spazio garantito di un volume, in byte (0: nessuno).
+pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let system = name == haiku_disks::pool::SYSTEM;
+    if system && quota > 0 {
+        return Err("il volume di sistema non può avere un limite".into());
+    }
+    let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
+    p.set_limits(ds, quota, reserve).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
     Ok(())
 }
 
@@ -776,7 +790,7 @@ pub fn check() -> Result<String, String> {
 fn start_check(asked: bool) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    if let Some(g) = pool.progress() {
+    if let Some(g) = pool.progress().filter(|g| !g.trees) {
         // La ricostruzione verifica già ogni blocco.
         return Err(if g.protecting.is_some() { "un volume sta cambiando protezione, aspetta che finisca".into() } else if g.leaving.is_some() { "un disco sta uscendo dal pool, aspetta che finisca".into() } else if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
     }
@@ -829,6 +843,13 @@ fn work(idle_us: u64) {
             return;
         }
     };
+    if w == Work::Trees {
+        kprintln!(&format!("[ok] Kintsugi: metadati controllati in sottofondo: {} blocchi, {} riparati, {} persi", r.blocks, r.repaired, r.lost));
+        if r.lost > 0 {
+            s.alerts.push(("Alcuni dati sono persi".into(), format!("{} blocchi non si leggono più: i file toccati danno errore", r.lost)));
+        }
+        return;
+    }
     let trim = p.trim().unwrap_or(0) * BS as u64;
     // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
     if r.lost == 0 {
@@ -1111,17 +1132,18 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     p.sync().is_ok()
 }
 
-/// Tavoli dell'utente della sessione (`~/Library/Tables`): nomi e fogli aperti, nella casa cifrata.
-pub fn tables_read() -> Option<Vec<u8>> {
+/// Un file di `~/Library` dell'utente della sessione, nella casa cifrata: `Tables` (i tavoli: nomi e fogli aperti),
+/// `Seals` (le versioni dei documenti).
+pub fn library_read(nome: &str) -> Option<Vec<u8>> {
     let s = st();
     let h = s.home.clone()?;
-    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/Tables", h)).ok()
+    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/{}", h, nome)).ok()
 }
 
-pub fn tables_write(data: &[u8]) -> bool {
+pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
-    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/Tables", h), data).and_then(|_| p.sync()).is_ok()
+    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
 }
 
 /// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.
@@ -1287,6 +1309,74 @@ impl haiku_server::vfs::Store for PoolStore {
         }
         let Some(p) = st().pool.as_mut() else { return false };
         p.rename(a, &from, &to).and_then(|_| p.sync()).is_ok()
+    }
+    fn may(&mut self, path: &str, acc: &haiku_server::Accounts, who: Option<haiku_server::Uid>, op: haiku_server::vfs::Op) -> bool {
+        use haiku_server::vfs::Op;
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        let groups: Vec<u32> = who.and_then(|u| acc.user(u)).map_or(Vec::new(), |u| acc.groups().iter().map(|g| g.gid).filter(|g| u.in_group(*g)).collect());
+        let s = kintsugi::acl::Subject { uid: who, groups: &groups };
+        let r = match p.rights(ds, &path, &s) {
+            Ok(r) => r,
+            // Ciò che non c'è lo dice chi lo apre; ogni altro errore vuol dire no.
+            Err(e) => return e == Error::NotFound,
+        };
+        match op {
+            Op::Read => r.deny & acl::READ == 0,
+            Op::Write => r.deny & acl::WRITE == 0,
+            Op::AddFile => r.deny & acl::WRITE == 0,
+            Op::AddDir => r.deny & acl::APPEND == 0,
+            Op::Delete => {
+                let dir = path.trim_end_matches('/').rsplit_once('/').map_or("/", |x| x.0);
+                let up = p.rights(ds, dir, &s).unwrap_or(acl::Rights { allow: 0, deny: acl::ALL });
+                r.deny & acl::DELETE == 0 && (r.allow & acl::DELETE != 0 || up.deny & acl::DELETE_CHILD == 0)
+            }
+        }
+    }
+}
+
+/// Le cartelle dentro `path` (di una condivisione) e chi può usarle: `None` = come la condivisione.
+pub fn folder_rules(path: &str) -> Vec<(String, haiku_desk::apps::server::Riservata)> {
+    use haiku_server::Access;
+    let Some((ds, path)) = PoolStore::route(path) else { return Vec::new() };
+    let Some(p) = st().pool.as_mut() else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in p.readdir(ds, &path).unwrap_or_default().into_iter().filter(|e| e.ftype == kintsugi::FileType::Dir) {
+        let Ok(l) = p.acl(ds, &format!("{}/{}", path.trim_end_matches('/'), e.name)) else { continue };
+        let own: Vec<_> = l.iter().filter(|a| !a.inherited).collect();
+        let who = own.iter().filter(|a| a.allow).filter_map(|a| match a.who {
+            acl::Who::User(u) => Some((u, if a.mask & acl::WRITE != 0 { Access::ReadWrite } else { Access::Read })),
+            _ => None,
+        });
+        out.push((e.name, (!own.is_empty()).then(|| who.collect())));
+    }
+    out
+}
+
+/// Riserva una cartella a questi utenti, con tutto ciò che c'è dentro; `None` = come la condivisione.
+pub fn set_folder_rules(path: &str, who: haiku_desk::apps::server::Riservata) -> bool {
+    use haiku_server::Access;
+    let Some((ds, inner)) = PoolStore::route(path) else { return false };
+    let Some(p) = st().pool.as_mut() else { return false };
+    let mut l = Vec::new();
+    if let Some(who) = &who {
+        for (u, a) in who.iter().filter(|x| x.1 != Access::None) {
+            l.push(acl::Ace::new(true, acl::Who::User(*u), if *a == Access::ReadWrite { acl::ALL_READ | acl::ALL_WRITE } else { acl::ALL_READ }));
+        }
+        l.push(acl::Ace::new(false, acl::Who::Everyone, acl::ALL));
+    }
+    match p.set_acl(ds, &inner, &l).and_then(|_| p.sync()) {
+        Ok(()) => {
+            crate::console::puts(&match who {
+                Some(_) => format!("[ok] Kintsugi: {} riservata a {} utenti\n", path, l.len() - 1),
+                None => format!("[ok] Kintsugi: {} non è più riservata\n", path),
+            });
+            true
+        }
+        Err(e) => {
+            crate::console::puts(&format!("[errore] Kintsugi: regole di {}: {}\n", path, why(e)));
+            false
+        }
     }
 }
 

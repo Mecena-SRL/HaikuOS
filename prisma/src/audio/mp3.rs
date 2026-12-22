@@ -99,18 +99,18 @@ fn key(b: &[u8]) -> u32 {
 // ---------------------------------------------------------------- bit e Huffman
 
 /// Lettore MSB-first; oltre la fine legge zeri (e `pos` continua a contare).
-struct Bits<'a> {
-    b: &'a [u8],
-    pos: usize,
+pub(crate) struct Bits<'a> {
+    pub b: &'a [u8],
+    pub pos: usize,
 }
 
 impl Bits<'_> {
-    fn peek(&self) -> u32 {
+    pub fn peek(&self) -> u32 {
         let i = self.pos >> 3;
         let w = (0..5).fold(0u64, |w, k| w << 8 | *self.b.get(i + k).unwrap_or(&0) as u64);
         (w << (24 + (self.pos & 7)) >> 32) as u32
     }
-    fn get(&mut self, n: u32) -> u32 {
+    pub fn get(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
@@ -164,7 +164,7 @@ impl Tree {
 }
 
 /// Codici assegnati in ordine crescente a lunghezze date nell'ordine dei codici.
-fn tree(lens: &[u8], syms: impl Iterator<Item = u32>) -> Tree {
+pub(super) fn tree(lens: &[u8], syms: impl Iterator<Item = u32>) -> Tree {
     let mut code = 0u64;
     let codes = lens.iter().zip(syms).map(|(&l, s)| {
         let c = (code >> (32 - l)) as u32;

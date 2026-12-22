@@ -1,8 +1,8 @@
 //! Motore di ascolto di Musica: due «piatti» (il brano e il successivo già aperto) per
 //! dissolvenza incrociata e passaggi senza pause, velocità senza cambio d'intonazione
 //! (WSOLA), equalizzatore a 10 bande, guadagno Sound Check, oscilloscopio per il
-//! visualizzatore. Le sorgenti sono i flussi di prisma (MP3 e Vorbis a pezzi), l'audio
-//! dentro i video (PCM, MP3, FLAC, Vorbis) o un brano di esempio sintetizzato.
+//! visualizzatore. Le sorgenti sono i flussi di prisma, un pezzo alla volta (brani e il suono
+//! dei filmati), o un brano di esempio sintetizzato.
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,8 +11,6 @@ use prisma::audio::math::{cos, db, sin, sqrt};
 use prisma::audio::mix::Mixer;
 use prisma::audio::resample::{Quality, Resampler};
 use prisma::audio::Stream;
-use prisma::container::{self as c, Codec};
-use prisma::Pcm;
 
 /// Sorgente di un brano.
 pub enum Src {
@@ -24,13 +22,7 @@ pub enum Src {
 impl Src {
     /// File audio, o la traccia audio di un video.
     pub fn open(b: Vec<u8>) -> Option<Src> {
-        if prisma::audio::sniff(&b).is_some() {
-            return Stream::open(b).ok().map(Src::Stream);
-        }
-        video_audio(&b).and_then(|b| Stream::open(b).ok()).or_else(|| video_pcm(&b).map(Stream::pcm))
-            // AAC e gli altri codec a pacchetti del registro di sistema (prisma::codec)
-            .or_else(|| Stream::from_container(&b).ok())
-            .map(Src::Stream)
+        Stream::open(b).ok().map(Src::Stream)
     }
 
     pub fn rate(&self) -> u32 {
@@ -45,37 +37,6 @@ impl Src {
             Src::Synth(_, n) => *n,
         }
     }
-}
-
-/// Traccia audio di un contenitore riscritta come file che `Stream` sa leggere
-/// (MP3/MP2 così com'è, FLAC con l'intestazione, Vorbis in Ogg).
-fn video_audio(b: &[u8]) -> Option<Vec<u8>> {
-    let d = c::demux(b).ok()?;
-    let t = d.tracks.iter().find(|t| !t.video)?;
-    let pk: Vec<c::Packet> = d.packets.iter().filter(|p| p.track == t.id).cloned().collect();
-    let cat = |head: &[u8]| pk.iter().fold(head.to_vec(), |mut v, p| (v.extend_from_slice(&p.data), v).1);
-    match t.codec {
-        Codec::Mp3 | Codec::Mp2 => Some(cat(&[])),
-        Codec::Flac if t.codec_private.starts_with(b"fLaC") => Some(cat(&t.codec_private)),
-        Codec::Flac => Some(cat(&[b"fLaC".as_slice(), &t.codec_private].concat())),
-        Codec::Vorbis => c::mux_ogg(core::slice::from_ref(t), &pk, &Default::default()).ok(),
-        _ => None,
-    }
-}
-
-/// PCM grezzo di un contenitore (WAV dentro AVI/MOV/MKV): 8, 16, 24 bit o float.
-pub fn video_pcm(b: &[u8]) -> Option<Pcm> {
-    let d = c::demux(b).ok()?;
-    let t = d.tracks.iter().find(|t| !t.video && matches!(t.codec, Codec::Pcm | Codec::PcmBe | Codec::PcmF32))?;
-    let raw: Vec<u8> = d.packets.iter().filter(|p| p.track == t.id).flat_map(|p| p.data.iter().copied()).collect();
-    let n = (t.bits.max(8) / 8) as usize;
-    let data = match t.codec {
-        Codec::PcmF32 => raw.chunks_exact(4).map(|s| (f32::from_le_bytes([s[0], s[1], s[2], s[3]]).clamp(-1.0, 1.0) * 32767.0) as i16).collect(),
-        _ if n == 1 => raw.iter().map(|&x| (x as i16 - 128) << 8).collect(),
-        Codec::PcmBe => raw.chunks_exact(n).map(|s| i16::from_be_bytes([s[0], s[1]])).collect(),
-        _ => raw.chunks_exact(n).map(|s| i16::from_le_bytes([s[n - 2], s[n - 1]])).collect(),
-    };
-    Some(Pcm { rate: t.rate, channels: t.channels.max(1), data })
 }
 
 /// Un brano aperto, reso stereo f32 alla frequenza dell'uscita.
@@ -475,7 +436,7 @@ impl<K: Clone> Engine<K> {
 /// Brano di esempio sintetizzato (per la libreria dimostrativa): tonalità, tempo, accordi e
 /// strumenti dipendono dal seme; `style` 0 calmo (piano e archi), 1 pop, 2 elettronico.
 pub fn demo(seed: u32, secs: u32, style: u8, rate: u32) -> Src {
-    use prisma::audio::dsp::Limiter;
+    use prisma::audio::fx;
     use prisma::audio::synth::*;
     let mut rng = prisma::audio::math::Rng(seed.wrapping_mul(2654435761) | 1);
     let bpm = [72u64, 104, 122][style as usize % 3] + (rng.bits() % 12) as u64;
@@ -538,13 +499,14 @@ pub fn demo(seed: u32, secs: u32, style: u8, rate: u32) -> Src {
             add(Box::new(Kit::new(fs)), drums, 0.55, 0.0);
         }
     }
-    m.master.fx.push(Box::new(Limiter::new(fs, -1.0, 1.5, 80.0)));
+    m.master.fx.push(Box::new(fx::ready("limitatore", fs, bpm as f32, 1.0, &[])));
     Src::Synth(Box::new(m), secs as u64 * rate as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prisma::Pcm;
 
     fn tone(rate: u32, secs: u32, amp: f32) -> Src {
         let n = (rate * secs) as usize;

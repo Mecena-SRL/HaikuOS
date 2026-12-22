@@ -1,0 +1,484 @@
+//! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
+//! dice anche dove si preme (`Zona`).
+use super::{Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, SUONA};
+use crate::app::Ctx;
+use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
+use crate::geom::{fade, rgb, Color, Rect};
+use crate::icons::{draw_sym, Icons, Sym};
+use crate::paint::Painter;
+use crate::raster::Mask;
+use crate::text::{Face, Weight};
+use crate::theme::Theme;
+use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
+use suite::diapason::{gen, monta::Pezzo, name, Body, Kind, Region, Song, Track, BATTUTA, PERC};
+
+/// Quanto è alta una traccia.
+pub const ALTA: i32 = 66;
+
+/// Il segno di una famiglia di suoni (`CATS`).
+pub fn segno(cat: u8) -> Sym {
+    [Sym::Tasti, Sym::Tasti, Sym::Tasti, Sym::Chitarra, Sym::Basso, Sym::Arco, Sym::Fiato, Sym::Tamburo, Sym::Voce, Sym::Chitarra][cat.min(9) as usize]
+}
+/// Il segno e il colore di una traccia.
+fn aspetto(t: &Track) -> (Sym, Color) {
+    let cat = t.patch().cat;
+    let sole_perc = !t.regions.is_empty() && t.regions.iter().all(|r| matches!(&r.body, Body::Drums(g) if g.parts == PERC));
+    let s = if sole_perc { Sym::Passi } else if t.patch().name.starts_with("Coro aah") { Sym::Coro } else { segno(cat) };
+    (s, FAMIGLIE[[3, 3, 3, 2, 1, 4, 4, 0, 5, 2][cat.min(9) as usize]])
+}
+/// Il volume del modello (80 = 0 dB, tre decimi per passo) in decibel.
+fn db(v: u8) -> f32 {
+    if v == 0 { -120.0 } else { (v as f32 - 80.0) * 0.3 }
+}
+
+/// Le note di un pezzo come maschera, `w` per `h` pixel; `k` è quanto vale un punto.
+fn forma(song: &Song, r: &Region, w: i32, h: i32, k: i32) -> Mask {
+    let (w, h) = (w.clamp(1, 16000), h.max(1));
+    let mut a = vec![0u8; (w * h) as usize];
+    let x = |t: u32| (t as i64 * w as i64 / r.len.max(1) as i64) as i32;
+    let mut riga = |x0: i32, x1: i32, y: i32, alto: i32, f: u8| {
+        for y in y.max(0)..(y + alto).min(h) {
+            let (x0, x1) = (x0.clamp(0, w - 1), x1.clamp(1, w));
+            if x0 < x1 {
+                a[(y * w + x0) as usize..(y * w + x1) as usize].iter_mut().for_each(|p| *p = (*p).max(f));
+            }
+        }
+    };
+    if let (Body::Loop(id), true) = (&r.body, gen::is_audio(r)) {
+        // Un giro registrato: la sua onda, ripetuta.
+        let giro = gen::loop_at(*id).bars * BATTUTA;
+        let n = (x(giro).max(1) / k.max(1)) as usize;
+        let v = gen::loop_peaks(song, *id, r.shift, n);
+        for c in 0..w {
+            let t = c as i64 * r.len as i64 / w as i64 + r.skip as i64;
+            let f = v[((t % giro as i64) * n as i64 / giro as i64) as usize % v.len().max(1)] as i32;
+            let m = (f * (h - 4 * k) / 510).max(1);
+            riga(c, c + 1, h / 2 - m, 2 * m, 255);
+        }
+        return Mask::new(0, 0, w, h, a);
+    }
+    let note = gen::notes(song, r);
+    let ritmo = matches!(r.body, Body::Drums(_));
+    if ritmo {
+        // Piatti, charleston, rullante e tom, cassa: quattro righe, il più acuto in alto. Le
+        // percussioni sono poche e vanno ognuna sulla sua.
+        let perc = matches!(&r.body, Body::Drums(g) if g.parts == PERC);
+        let fila = |k: u8| match k {
+            _ if perc => 127 - k as i32,
+            35 | 36 => 3,
+            42 | 44 | 46 | 54 | 69 | 70 | 82 => 1,
+            49 | 51 | 52 | 53 | 55 | 57 | 59 => 0,
+            _ => 2,
+        };
+        let mut usate: Vec<i32> = note.iter().map(|n| fila(n.key)).collect();
+        usate.sort_unstable();
+        usate.dedup();
+        for n in &note {
+            let f = usate.iter().position(|&u| u == fila(n.key)).unwrap_or(0) as i32;
+            let y = h * (2 * f + 1) / (2 * usate.len() as i32);
+            let x = x(n.at) + 2 * k;
+            riga(x, x + 2 * k, y - 2 * k, 4 * k, 110 + n.vel);
+        }
+    } else if let (Some(lo), Some(hi)) = (note.iter().map(|n| n.key).min(), note.iter().map(|n| n.key).max()) {
+        // Poche altezze non si allargano a tutta la corsia: almeno un'ottava e mezza.
+        let larga = (hi - lo).max(18) as i32;
+        let (bordo, alto) = (6 * k, 2 * k);
+        let su = (larga - (hi - lo) as i32) / 2;
+        for n in &note {
+            let y = bordo + (hi as i32 - n.key as i32 + su) * (h - 2 * bordo - alto) / larga;
+            riga(x(n.at) + k, (x(n.end().min(r.len)) - k / 2).max(x(n.at) + 2 * k), y, alto, 130 + n.vel.min(125));
+        }
+    }
+    Mask::new(0, 0, w, h, a)
+}
+
+/// Il brano in un francobollo, per «Comincia da».
+pub fn piccolo(song: &Song, p: &mut Painter, r: Rect, th: &Theme) {
+    let b = Banco::di(th);
+    p.rrect(r, 5, b.incavo);
+    let (n, len) = (song.tracks.len().max(5) as i32, song.end().max(8 * song.bar()) as i64);
+    let q = r.inset(8);
+    let h = q.h / n;
+    for (i, t) in song.tracks.iter().enumerate() {
+        let c = aspetto(t).1;
+        for g in &t.regions {
+            let x = |t: u32| q.x + (t as i64 * q.w as i64 / len) as i32;
+            let z = Rect::new(x(g.at), q.y + i as i32 * h, x(g.end()) - x(g.at) - 1, h - 2);
+            p.rrect(z, 2, b.pezzo(c).0);
+            let d = p.dev(z);
+            p.mask_dev(&Arc::new(forma(song, g, d.w, d.h, 1)), d.x, d.y, b.pezzo(c).1);
+        }
+    }
+}
+
+impl Diapason {
+    /// Titolo: il momento, il trasporto al centro della finestra, il visore, il metronomo.
+    pub(super) fn titolo(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let b = Banco::di(cx.th);
+        let mut z = Vec::new();
+        let y = r.y + (r.h - 30) / 2;
+        let s = &self.song;
+        let (bpm, tono) = (format!("{}", s.bpm), suite::diapason::name(s.key));
+        let tono = tono.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+        let modo = if s.minor { "minore" } else { "maggiore" };
+        let sig = format!("{}/{}", s.sig.0, s.sig.1);
+        let (t1, t2) = (b.t[1], b.t[2]);
+        let celle = [92, p.text_w(t2, &bpm) + p.text_w(t1, &sig) + 34, p.text_w(t2, tono) + p.text_w(t1, modo) + 34];
+        let lcd: i32 = celle.iter().sum();
+        let tutto = 34 + 8 + 38 + 8 + 34 + 14 + lcd + 14 + 30;
+        let mut x = (self.area.cx() - tutto / 2).min(r.r() - tutto).max(r.x);
+        let mut tasto = |p: &mut Painter, ic: &mut Icons, x: i32, s: Sym, nome: &str, id: u16, su: bool| {
+            let q = Rect::new(x, y, 30, 30);
+            b.tasto(p, ic, q, s, nome, if su { b.accento } else { b.ink2 });
+            z.push((q, Zona::Voce(id)));
+        };
+        tasto(p, cx.icons, x, Sym::Prev, "Torna all'inizio · Invio", INIZIO, false);
+        x += 38;
+        let q = Rect::new(x, y, 38, 30);
+        p.rrect(q, 8, b.accento);
+        draw_sym(p, cx.icons, if self.motore.suona() { Sym::Pause } else { Sym::Play }, q.centered(16, 16), b.su_accento);
+        p.nome(q, if self.motore.suona() { "Ferma · Spazio" } else { "Riproduci · Spazio" });
+        x += 46;
+        tasto(p, cx.icons, x, Sym::Repeat, "Ripeti il ciclo · C", CICLO, s.cycle_on);
+        x += 44;
+        // Il visore: dove siamo, quanto va, in che tono.
+        p.rrect(Rect::new(x, y - 1, lcd, 32), 8, b.incavo);
+        let (bt, mv, sd) = s.bbt(self.testina);
+        p.center_ex(Rect::new(x, y - 1, celle[0], 32), b.t[2] * 20 / 13, &format!("{bt}.{mv}.{sd}"), b.ink, Face::Ui, Weight::Regular);
+        x += celle[0];
+        for (k, (grande, piccolo)) in [(bpm.as_str(), sig.as_str()), (tono, modo)].into_iter().enumerate() {
+            let w = celle[k + 1];
+            p.fill(Rect::new(x, y + 7, 1, 16), b.linea);
+            let fine = b.testo(p, Rect::new(x + 14, y, w, 30), 2, grande, b.ink, false);
+            b.testo(p, Rect::new(fine + 6, y, w, 30), 1, piccolo, b.ink3, false);
+            z.push((Rect::new(x, y, w, 30), if k == 0 { Zona::Tempo } else { Zona::Tono }));
+            x += w;
+        }
+        let mut tasto = |p: &mut Painter, ic: &mut Icons, x: i32, s: Sym, nome: &str, id: u16, su: bool| {
+            let q = Rect::new(x, y, 30, 30);
+            b.tasto(p, ic, q, s, nome, if su { b.accento } else { b.ink2 });
+            z.push((q, Zona::Voce(id)));
+        };
+        tasto(p, cx.icons, x + 14, Sym::Metronomo, "Metronomo · K", METRONOMO, s.click);
+        z.push((q, Zona::Voce(SUONA)));
+        self.titolo = z;
+    }
+
+    pub(super) fn disegna(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let b = Banco::di(cx.th);
+        self.zone.clear();
+        p.fill(r, b.giunto);
+        let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
+        let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h);
+        if lato > 0 {
+            self.di_lato(cx, p, &b, Rect::new(br.r() + 1, r.y, lato, r.h));
+        }
+        let testa = if br.w < 620 { 150 } else { TESTA };
+        self.corsie = Rect::new(br.x + testa, br.y + CAPO + RIGHELLO, br.w - testa, br.h - CAPO - RIGHELLO);
+        if !core::mem::replace(&mut self.adattato, true) {
+            self.adatta();
+        }
+        self.scorri_a(self.x0 as i64);
+        let tutte = self.song.tracks.len() as i32 * ALTA + 44;
+        self.y0 = self.y0.clamp(0, (tutte - self.corsie.h).max(0));
+        let c = self.corsie;
+        // Testata: che cosa si guarda, e i comandi di chi monta.
+        p.fill(Rect::new(br.x, br.y, br.w, CAPO + RIGHELLO - 1), b.carta);
+        b.testo(p, Rect::new(br.x + 16, br.y, 100, CAPO), 2, "Brano", b.ink, true);
+        let q = Rect::new(br.r() - 14 - 56, br.y + 4, 56, 24);
+        let zone = b.gruppo(p, cx.icons, q, &[(Some(Sym::Scegli), "Scegli e sposta"), (Some(Sym::Cut), "Taglia con un clic")], self.forbici as usize);
+        self.zone.extend(zone.into_iter().zip([Zona::Attrezzo(false), Zona::Attrezzo(true)]));
+        let q = b.tendina(p, cx.icons, Rect::new(q.x - 140, br.y, 124, CAPO), AGGANCI[self.aggancio].0);
+        b.destra(p, Rect::new(q.x - 80, br.y, 76, CAPO), 1, "Aggancio", b.ink2);
+        self.zone.push((q, Zona::Agganci));
+
+        let old = p.clip_to(Rect::new(c.x, br.y, c.w, br.h));
+        self.righello(p, &b, Rect::new(c.x, br.y + CAPO, c.w, RIGHELLO));
+        p.restore(old);
+        self.tracce(cx, p, &b, Rect::new(br.x, c.y, testa, c.h));
+        // Ingrandito, una barra in fondo dice dove si è e ci porta altrove.
+        let (vista, tutto) = (c.w as i64 * 64 * self.song.bar() as i64 / self.zoom.max(1) as i64, self.lungo() as i64 * self.song.bar() as i64);
+        if vista < self.song.end() as i64 {
+            // Il filo in fondo alla finestra è di chi la allarga: la barra sta un poco sopra.
+            let q = Rect::new(c.x, c.b() - 18, c.w, 12);
+            let w = ((c.w as i64 * vista / tutto) as i32).max(24);
+            let x = c.x + ((c.w - w) as i64 * self.x0 as i64 / (tutto - vista)) as i32;
+            let col = if p.tocco(q) > 0 { b.ink3 } else { b.forte };
+            p.rrect(Rect::new(x, q.y + 4, w, 5), 2, col);
+            self.zone.push((q, Zona::Scorri));
+        }
+        // La testina, sopra a tutto.
+        let x = self.x_di(self.testina);
+        if (c.x..c.r()).contains(&x) {
+            let old = p.clip_to(Rect::new(c.x - 5, br.y, c.w + 5, br.h));
+            p.fill(Rect::new(x, c.y - 12, 1, c.h + 12), b.ink);
+            p.rrect(Rect::new(x - 4, c.y - 17, 9, 9), 3, b.ink);
+            p.restore(old);
+        }
+    }
+
+    fn righello(&mut self, p: &mut Painter, b: &Banco, r: Rect) {
+        let s = &self.song;
+        let bar = s.bar();
+        let (su, giu) = (Rect::new(r.x, r.y, r.w, 19), Rect::new(r.x, r.y + 19, r.w, r.h - 20));
+        for m in &s.markers {
+            let (x, fine) = (self.x_di(m.at * bar), self.x_di((m.at + m.len) * bar));
+            p.fill(Rect::new(x, su.y + 1, 1, 18), b.forte);
+            b.vero(p, Rect::new(x + 7, su.y, fine - x - 10, 19), 1, &m.name, b.ink, true);
+        }
+        let (a, z) = (self.x_di(s.cycle.0 * bar), self.x_di(s.cycle.1 * bar));
+        if s.cycle_on {
+            p.fill(Rect::new(a, giu.y, z - a, giu.h), fade(b.accento, 50));
+            p.fill(Rect::new(a, giu.b() - 2, z - a, 2), b.accento);
+        }
+        let ogni = [1, 2, 4, 8, 16, 32].into_iter().find(|n| n * self.zoom / 64 >= 38).unwrap_or(64);
+        for n in (0..self.lungo()).step_by(ogni as usize) {
+            let x = self.x_di(n * bar);
+            if x > r.x - 40 && x < r.r() {
+                b.testo(p, Rect::new(x + 7, giu.y, 40, giu.h), 1, &format!("{}", n + 1), b.ink3, false);
+            }
+        }
+        self.zone.push((su, Zona::Sezioni));
+        self.zone.push((giu, Zona::Numeri));
+    }
+
+    fn tracce(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, teste: Rect) {
+        let c = self.corsie;
+        let bar = self.song.bar();
+        let old = p.clip_to(Rect::new(teste.x, c.y, teste.w + c.w, c.h));
+        p.fill(Rect::new(teste.x, c.y, teste.w + c.w, c.h), b.incavo);
+        let y0 = c.y - self.y0;
+        let y = |t: usize| y0 + t as i32 * ALTA;
+        let fine = y(self.song.tracks.len());
+        // La griglia: le battute quando sono larghe, se no ogni quattro.
+        let dentro = p.clip_to(c);
+        let ogni = if self.zoom >= 48 * 64 { 1 } else { 4 };
+        for n in (0..self.lungo()).step_by(ogni) {
+            p.fill(Rect::new(self.x_di(n * bar), c.y, 1, fine.min(c.b()) - c.y), if n % 4 == 0 { b.linea } else { b.riga });
+        }
+        p.restore(dentro);
+        let (mut zone, mut mano) = (Vec::new(), Vec::new());
+        for t in 0..self.song.tracks.len() {
+            let q = Rect::new(c.x, y(t), c.w, ALTA - 1);
+            if q.b() < c.y || q.y > c.b() {
+                continue;
+            }
+            p.fill(Rect::new(teste.x, q.b(), teste.w + c.w, 1), b.giunto);
+            zone.push((q, Zona::Corsia(t)));
+            let dentro = p.clip_to(c);
+            self.pezzi(p, b, t, q, &mut zone, &mut mano);
+            p.restore(dentro);
+            self.testa(cx, p, b, t, Rect::new(teste.x, q.y, teste.w, q.h), &mut zone);
+        }
+        // Quelli che la mano sta portando, sopra a tutte le corsie.
+        let dentro = p.clip_to(c);
+        for ((t, i), z, col) in mano {
+            self.pezzo(p, b, t, i, z, col, true, false, None);
+        }
+        p.restore(dentro);
+        let q = Rect::new(teste.x, fine, teste.w, 40);
+        p.fill(q, b.carta);
+        let col = if p.tocco(q) > 0 { b.ink } else { b.ink3 };
+        draw_sym(p, cx.icons, Sym::Plus, Rect::new(q.x + 12, q.y + 13, 14, 14), col);
+        b.testo(p, Rect::new(q.x + 37, q.y, 120, 40), 2, "Traccia", col, false);
+        p.fill(Rect::new(teste.x, q.b(), teste.w, 1), b.giunto);
+        zone.push((q, Zona::Nuova));
+        zone.push((Rect::new(c.x, fine, c.w, (c.b() - fine).max(0)), Zona::Corsia(usize::MAX)));
+        // Chi sta sotto il righello non si preme dal righello.
+        zone.iter_mut().for_each(|z| z.0 = z.0.intersect(&Rect::new(teste.x, c.y, teste.w + c.w, c.h)));
+        self.zone.extend(zone);
+        if let Gesto::Lazo { x, y, x1, y1 } = self.gesto {
+            let q = Rect::new(x.min(x1), y.min(y1), (x1 - x).abs() + 1, (y1 - y).abs() + 1);
+            p.fill(q, fade(b.accento, 36));
+            p.stroke(q, 0, 1, b.accento);
+        }
+        p.restore(old);
+    }
+
+    /// I pezzi della traccia `t` nella corsia `q`; quelli in mano si vedono dove andranno.
+    fn pezzi(&self, p: &mut Painter, b: &Banco, t: usize, q: Rect, zone: &mut Vec<(Rect, Zona)>, mano: &mut Vec<(Pezzo, Rect, Color)>) {
+        let tr = &self.song.tracks[t];
+        let zitta = tr.mute || self.song.solo_any() && !tr.solo;
+        let colore = if zitta { FAMIGLIE[6] } else { aspetto(tr).1 };
+        for (i, g) in tr.regions.iter().enumerate() {
+            let scelto = self.scelti.contains(&(t, i));
+            let posto = |a: u32, z: u32| Rect::new(self.x_di(a), q.y + 2, self.x_di(z) - self.x_di(a) - 1, q.h - 4);
+            let mut z = posto(g.at, g.end());
+            if z.r() < q.x || z.x > q.r() {
+                continue;
+            }
+            zone.push((z.intersect(&q), Zona::Pezzo((t, i))));
+            let mut prova = None;
+            match self.gesto {
+                Gesto::Bordo { p: k, da, at } if k == (t, i) => {
+                    let r = self.song.rifilato(g, da, at);
+                    z = posto(r.at, r.end());
+                    prova = Some(r);
+                }
+                Gesto::Sposta { dt, copia, vivo: true, di, .. } if scelto => {
+                    if copia {
+                        self.pezzo(p, b, t, i, z, colore, false, zitta, None);
+                    }
+                    let a = (g.at as i64 + dt).max(0) as u32;
+                    z = posto(a, a + g.len).offset(0, di * ALTA);
+                    mano.push(((t, i), z, colore));
+                    continue;
+                }
+                _ => {}
+            }
+            self.pezzo(p, b, t, i, z, colore, scelto, zitta, prova.as_ref());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pezzo(&self, p: &mut Painter, b: &Banco, t: usize, i: usize, z: Rect, c: Color, scelto: bool, zitto: bool, prova: Option<&Region>) {
+        let g = prova.unwrap_or(&self.song.tracks[t].regions[i]);
+        let (fondo, segno) = if scelto { (c, rgb(0x0E141C)) } else if zitto { (b.riga, b.ink3) } else { b.pezzo(c) };
+        p.rrect(z, 4, fondo);
+        let d = p.dev(z);
+        let k = p.d(1).max(1);
+        let m = if prova.is_some() {
+            Arc::new(forma(&self.song, g, d.w, d.h, k))
+        } else {
+            self.forme.borrow_mut().entry((t, i, d.w, d.h)).or_insert_with(|| Arc::new(forma(&self.song, g, d.w, d.h, k))).clone()
+        };
+        p.mask_dev(&m, d.x, d.y, segno);
+        if scelto {
+            p.stroke(z, 4, 1, b.ink);
+        }
+        // Il nome solo se dice qualcosa che il righello non dice già.
+        let sez = self.song.markers.iter().find(|m| (m.at..m.at + m.len).contains(&(g.at / self.song.bar())));
+        if !g.name.is_empty() && sez.is_none_or(|m| m.name != g.name) && z.w > 40 {
+            p.fit_raw(z.x + 6, z.y + 3, b.t[0], &g.name, segno, z.w - 10, Face::Ui, Weight::Regular);
+        }
+    }
+
+    fn testa(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, t: usize, r: Rect, zone: &mut Vec<(Rect, Zona)>) {
+        let tr = &self.song.tracks[t];
+        let (seg, col) = aspetto(tr);
+        let su = t == self.traccia;
+        p.fill(r, if su { b.viva } else { b.carta });
+        p.fill(Rect::new(r.x, r.y, 3, r.h), col);
+        zone.push((r, Zona::Testa(t)));
+        let y = r.y + r.h / 2 - 20;
+        draw_sym(p, cx.icons, seg, Rect::new(r.x + 12, y + 2, 16, 16), col);
+        let mut x = r.r() - 14;
+        for (s, acceso, z, c) in [("S", tr.solo, Zona::Solo(t), b.ambra), ("M", tr.mute, Zona::Muto(t), b.accento)] {
+            let q = Rect::new(x - 20, y + 1, 20, 18);
+            b.lettera(p, q, s, acceso.then_some(c), su);
+            zone.push((q, z));
+            x -= 23;
+        }
+        let nome = Rect::new(r.x + 37, y, x - r.x - 41, 20);
+        b.vero(p, nome, 2, &tr.name, b.ink, su);
+        let v = db(tr.vol);
+        let liv = self.motore.livelli.0.get(t).map_or(-120.0, |l| l[0].max(l[1]));
+        let largo = su && r.w >= 200;
+        let corsa = Rect::new(r.x + 12, y + 22, r.w - 26 - if largo { 72 } else { 0 }, 18);
+        b.corsa(p, corsa, v, liv, su);
+        zone.push((corsa, Zona::Corsa(t)));
+        if largo {
+            b.destra(p, Rect::new(corsa.r(), corsa.y, 44, 18), 1, &in_db(v), b.ink2);
+            let q = Rect::new(r.r() - 14 - 20, corsa.y - 1, 20, 20);
+            b.pomello(p, q.cx(), q.cy(), 7, tr.pan as f32 / 50.0);
+            zone.push((q, Zona::Pan(t)));
+        }
+    }
+
+    /// Il pannello di lato: il pezzo scelto, la traccia, il suo volume in grande.
+    fn di_lato(&mut self, cx: &mut Ctx, p: &mut Painter, b: &Banco, r: Rect) {
+        p.fill(r, b.carta);
+        let (x, w) = (r.x + 16, r.w - 32);
+        b.testo(p, Rect::new(x, r.y, w, CAPO), 2, "Aspetto", b.ink, true);
+        let mut y = r.y + CAPO;
+        let voce = |p: &mut Painter, y: i32, nome: &str, val: &str| {
+            b.testo(p, Rect::new(x, y, w, 26), 1, nome, b.ink2, false);
+            b.destra(p, Rect::new(x + 70, y, w - 70, 26), 1, val, b.ink);
+        };
+        let s = &self.song;
+        if let Some(g) = self.scelti.first().and_then(|&q| s.pezzo(q)) {
+            let tanti = self.scelti.len();
+            b.testo(p, Rect::new(x, y, w, 30), 1, if tanti > 1 { "Pezzi" } else { "Pezzo" }, b.ink, true);
+            let nome = if tanti > 1 { format!("{tanti}") } else { g.name.clone() };
+            b.destra(p, Rect::new(x + 60, y, w - 60, 30), 1, &nome, b.ink3);
+            y += 30;
+            let quanto = |t: u32| {
+                let (bt, resto) = (t / s.bar(), t % s.bar() / s.beat());
+                match (bt, resto) {
+                    (1, 0) => "1 battuta".into(),
+                    (n, 0) => format!("{n} battute"),
+                    (0, m) => format!("{m} mov."),
+                    (n, m) => format!("{n} batt. e {m}"),
+                }
+            };
+            let inizio = s.bbt(g.at);
+            voce(p, y, "Comincia", &format!("battuta {}{}", inizio.0, if inizio.1 > 1 || inizio.2 > 1 { format!(".{}", inizio.1) } else { String::new() }));
+            voce(p, y + 26, "Dura", &quanto(g.len));
+            y += 52;
+            if let Some(st) = Diapason::stile(g) {
+                voce(p, y, if matches!(g.body, Body::Drums(_)) { "Ritmo" } else { "Suona" }, &st);
+                y += 26;
+            } else {
+                let note = gen::notes(s, g);
+                if let (Some(a), Some(z)) = (note.iter().map(|n| n.key).min(), note.iter().map(|n| n.key).max()) {
+                    voce(p, y, "Note", &format!("{}, da {} a {}", note.len(), name(a), name(z)));
+                    y += 26;
+                }
+            }
+            if gen::is_audio(g) {
+                voce(p, y, "Guadagno", &format!("{} dB", in_db(g.gain as f32)));
+                self.zone.push((Rect::new(x, y, w, 26), Zona::Guadagno));
+                y += 26;
+            }
+            y += 8;
+            p.fill(Rect::new(r.x, y, r.w, 1), b.giunto);
+        }
+        let Some(tr) = s.tracks.get(self.traccia) else { return };
+        let t = self.traccia;
+        let (seg, col) = aspetto(tr);
+        y += 10;
+        draw_sym(p, cx.icons, seg, Rect::new(x, y + 4, 16, 16), col);
+        b.vero(p, Rect::new(x + 25, y, w - 80, 24), 2, &tr.name, b.ink, true);
+        let mut zone = Vec::new();
+        for (k, (s, acceso, z, c)) in [("M", tr.mute, Zona::Muto(t), b.accento), ("S", tr.solo, Zona::Solo(t), b.ambra)].into_iter().enumerate() {
+            let q = Rect::new(r.r() - 16 - 43 + 23 * k as i32, y + 3, 20, 18);
+            b.lettera(p, q, s, acceso.then_some(c), true);
+            zone.push((q, z));
+        }
+        y += 28;
+        b.testo(p, Rect::new(x, y, w, 26), 1, if tr.kind == Kind::Drummer { "Batteria" } else { "Suono" }, b.ink2, false);
+        zone.push((b.tendina(p, cx.icons, Rect::new(x + 60, y, w - 60, 26), tr.patch().name), Zona::Suono));
+        y += 26;
+        voce(p, y, "Va a", "Uscita");
+        y += 26;
+        // Il volume in grande, in fondo.
+        let alto = (r.b() - 20 - y - 24).min(300);
+        if alto > 110 {
+            let f = Rect::new(x, r.b() - 18 - alto, 72, alto);
+            p.fill(Rect::new(r.x, f.y - 18, r.w, 1), b.giunto);
+            let liv = self.motore.livelli.0.get(t).copied().unwrap_or([-120.0; 2]);
+            zone.push((b.fader(p, f, db(tr.vol), liv), Zona::Cursore));
+            let cx_ = f.r() + 28;
+            let grande = b.t[2] * 20 / 13;
+            p.text_ex(cx_, f.y - 2, grande, &in_db(db(tr.vol)), b.ink, Face::Ui, Weight::Regular);
+            b.testo(p, Rect::new(cx_, f.y + grande + 2, 60, 18), 0, "dB", b.ink3, false);
+            let q = Rect::new(cx_, f.y + grande + 30, 30, 30);
+            b.pomello(p, q.cx(), q.cy(), 13, tr.pan as f32 / 50.0);
+            zone.push((q, Zona::Pan(t)));
+            let dove = match tr.pan {
+                0 => "al centro".into(),
+                v if v < 0 => format!("{} a sinistra", -v),
+                v => format!("{v} a destra"),
+            };
+            b.testo(p, Rect::new(cx_, q.b() + 2, r.r() - cx_ - 6, 20), 0, &dove, b.ink2, false);
+            // L'uscita del brano: quanto è forte tutto insieme.
+            let u = self.motore.livelli.1;
+            let y = f.b() - 34;
+            b.testo(p, Rect::new(cx_, y, 90, 16), 0, "Uscita", b.ink3, false);
+            for (k, l) in u.into_iter().enumerate() {
+                b.misura(p, Rect::new(cx_, y + 18 + 5 * k as i32, r.r() - cx_ - 16, 4), l, b.linea);
+            }
+        }
+        self.zone.extend(zone);
+    }
+}

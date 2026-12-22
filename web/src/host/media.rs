@@ -22,10 +22,12 @@ pub struct Media {
     told: u32,
     /// Le promesse di `play()`.
     waits: Vec<O>,
+    /// Il lettore è stato chiuso perché la pagina non si vedeva: a che punto era.
+    left: Option<u32>,
 }
 impl Default for Media {
     fn default() -> Media {
-        Media { url: String::new(), at: 0, player: None, asked: false, going: false, ended: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new() }
+        Media { url: String::new(), at: 0, player: None, asked: false, going: false, ended: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new(), left: None }
     }
 }
 impl Media {
@@ -97,14 +99,33 @@ impl Interp {
             self.ask_media(n);
         }
     }
+    /// Senza memoria per un altro filmato resta la locandina: meglio che fermare il sistema.
     fn ask_media(&mut self, n: NodeId) {
         let m = self.media(n);
-        if !m.asked && !m.url.is_empty() {
+        if !m.asked && !m.url.is_empty() && crate::video::roomy() {
             m.asked = true;
-            let url = m.url.clone();
-            self.later(n, "loadstart");
+            let (url, new) = (m.url.clone(), m.left.is_none());
+            if new {
+                self.later(n, "loadstart");
+            }
             self.host.ask_media(n, &url);
         }
+    }
+    /// La pagina non si vede più: i decoder si spengono, e se la si è lasciata (`gone`) o la memoria è poca si chiudono
+    /// anche i file.
+    pub fn rest_media(&mut self, gone: bool) {
+        for m in self.host.media.values_mut() {
+            let Some(p) = &mut m.player else { continue };
+            p.rest();
+            if gone || crate::video::crowded() {
+                (m.left, m.asked, m.player) = (Some(p.pos), false, None);
+            }
+        }
+    }
+    /// La pagina è tornata davanti: si riapre quello che si era chiuso, al punto in cui era.
+    pub fn wake_media(&mut self) {
+        let all: Vec<NodeId> = self.host.media.iter().filter(|m| m.1.left.is_some()).map(|m| *m.0).collect();
+        all.into_iter().for_each(|n| self.ask_media(n));
     }
     /// Risponde a chi aspetta `play()`.
     fn answer(&mut self, waits: Vec<O>, why: Option<(&str, &str)>) {
@@ -138,6 +159,10 @@ impl Interp {
             return;
         }
         m.player = player;
+        if let Some((at, p)) = m.left.take().zip(m.player.as_mut()) {
+            p.seek(at);
+            return if m.going { self.roll(n) };
+        }
         // con una locandina il primo fotogramma si vede solo quando parte
         if !poster {
             self.film(n);
@@ -245,23 +270,34 @@ impl Interp {
         let ms = (secs * 1000.0).max(0.0).min(p.ms() as f64) as u32;
         m.ended = false;
         p.seek(ms);
-        self.film(n);
-        for ty in ["seeking", "timeupdate", "seeked"] {
+        // il fotogramma arriva nei prossimi giri: `seeked` lo dice `run_media`
+        let all: &[&str] = if p.seeking() { &["seeking"] } else { &["seeking", "timeupdate", "seeked"] };
+        for ty in all {
             self.later(n, ty);
         }
     }
     /// Passano `dt` millisecondi; vero se c'è un fotogramma nuovo.
     pub fn run_media(&mut self, dt: u32) -> bool {
-        let on: Vec<NodeId> = self.host.media.iter().filter(|m| m.1.player.as_ref().is_some_and(|p| p.playing)).map(|m| *m.0).collect();
+        let busy = |p: &Player| p.playing || p.seeking();
+        // se uno che deve andare aspetta la memoria, la cedono quelli in pausa
+        let (all, shown) = (&mut self.host.media, !self.host.hidden);
+        if shown && all.values().filter_map(|m| m.player.as_ref()).any(|p| busy(p) && p.resting()) {
+            all.values_mut().filter_map(|m| m.player.as_mut()).filter(|p| !busy(p)).for_each(Player::rest);
+        }
+        let on: Vec<NodeId> = all.iter().filter(|m| m.1.player.as_ref().map_or(m.1.going && !m.1.asked, busy)).map(|m| *m.0).collect();
         let mut new = false;
         for n in on {
             let looped = self.host.attr(n, "loop").is_some();
             let m = self.media(n);
-            let Some(p) = &mut m.player else { continue };
+            let Some(p) = &mut m.player else {
+                self.ask_media(n);
+                continue;
+            };
             p.looped = looped;
-            let shot = p.advance((dt as f64 * m.rate) as u32);
-            let (pos, over) = (p.pos, !p.playing);
-            let tell = over || pos.abs_diff(m.told) >= 250;
+            let (was, seek) = (p.playing, p.seeking());
+            let shot = p.advance((dt as f64 * m.rate) as u32, shown);
+            let (pos, over, found) = (p.pos, was && !p.playing, seek && !p.seeking());
+            let tell = over || found || pos.abs_diff(m.told) >= 250;
             if tell {
                 m.told = pos;
             }
@@ -272,7 +308,7 @@ impl Interp {
                 self.film(n);
                 new = true;
             }
-            for (ty, _) in [("timeupdate", tell), ("pause", over), ("ended", over)].iter().filter(|x| x.1) {
+            for (ty, _) in [("timeupdate", tell), ("seeked", found), ("pause", over), ("ended", over)].iter().filter(|x| x.1) {
                 self.tell(n, ty, 0);
             }
         }
@@ -300,7 +336,7 @@ pub static MEDIA: &[Def] = &[
     def!(get el "duration" |it, n| Value::num(it.media(n).player.as_ref().map_or(f64::NAN, |p| p.ms() as f64 / 1000.0))),
     def!(get el "paused" |it, n| !it.media(n).going),
     def!(get el "ended" |it, n| it.media(n).ended),
-    def!(get el "seeking" |_it, _n| false),
+    def!(get el "seeking" |it, n| it.media(n).player.as_ref().is_some_and(Player::seeking)),
     def!(get el "volume" |it, n| Value::num(it.media(n).volume)),
     def!(set el "volume" |it, n, v| {
         let x = it.to_num(v)?;

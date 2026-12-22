@@ -110,6 +110,7 @@ impl Interp {
     /// La scheda è andata dietro (o è tornata davanti).
     pub fn set_hidden(&mut self, on: bool) {
         if core::mem::replace(&mut self.host.hidden, on) != on {
+            if on { self.rest_media(false) } else { self.wake_media() }
             self.outside(|it| it.tell(Document::ROOT, "visibilitychange", BUBBLES));
         }
     }
@@ -121,9 +122,12 @@ impl Interp {
     /// La pagina esce di scena (e intanto può salvare), o ci torna com'era.
     pub fn pass(&mut self, back: bool) {
         self.outside(|it| {
-            if !back {
+            if back {
+                it.wake_media();
+            } else {
                 it.leaving();
                 it.tell_page("PageTransitionEvent", "pagehide", 0);
+                it.rest_media(true);
             }
             it.host.hidden = !back;
             it.tell(Document::ROOT, "visibilitychange", BUBBLES);

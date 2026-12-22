@@ -2,7 +2,7 @@
 use super::*;
 use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{vuoto, cerca, item, menu, nums, put_str, verb, Lato, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
+use haiku_testo::draw::{vuoto, cerca, item, menu, nums, put_str, suggeriti, suggerito, unisci, verb, Lato, P_LETTERE, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
 pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
@@ -33,7 +33,6 @@ pub(crate) const TEXT2: u8 = 2;
 pub(crate) const SEP: u8 = 3;
 pub(crate) const ACCENT: u8 = 5;
 pub(crate) const FIELD: u8 = 8;
-pub(crate) const SOFT: u8 = 10;
 pub(crate) const SIDEBAR: u8 = 11;
 pub(crate) const TEXT3: u8 = 12;
 pub(crate) const YELLOW: u8 = 13;
@@ -211,13 +210,18 @@ impl Appunti {
                     if from < to {
                         let x0 = self.tw(0, size, false, &l[a..from].iter().collect::<String>());
                         let x1 = self.tw(0, size, false, &l[a..to].iter().collect::<String>());
-                        rect(o, [x + x0, y, (x1 - x0).max(3), lh], 0, SOFT);
+                        let r = [x + x0, y, (x1 - x0).max(3), lh];
+                        rect(o, r, 0, PICK);
+                        self.scelta = Some(unisci(self.scelta, r));
                     }
                 }
                 let here = self.t.cur.row == r && (self.t.cur.col >= a && self.t.cur.col < b || self.t.cur.col == b && k + 1 == cuts.len());
                 let caret = if here { (self.t.cur.col - a) as u16 } else { u16::MAX };
                 if here {
                     self.caret_y = Some((y, lh));
+                    if let Some(p) = self.slash.filter(|p| p.row == r && p.col >= a) {
+                        self.slash_r = [x + self.tw(0, size, false, &l[a..p.col.min(l.len())].iter().collect::<String>()), y, 1, lh];
+                    }
                 }
                 if y + lh > 0 && y < self.t.m.h {
                     line(o, x, ty, size as u8, TEXT, 0, caret, &s);
@@ -251,7 +255,7 @@ impl Appunti {
         o.clear();
         self.hits.clear();
         self.images.clear();
-        self.caret_y = None;
+        (self.caret_y, self.scelta) = (None, None);
         let m = self.t.m;
         let (w, h, fs) = (m.w, m.h, m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
@@ -686,7 +690,6 @@ impl Appunti {
                 y += card[3] + 6;
             }
         }
-        self.slash_menu(o, x, colw, fs);
         self.pick_card(o, r, fs);
         self.doc_h = y + self.scroll[1] - y0 + fs * 4;
         let max = (self.doc_h - r[3] + y0).max(0);
@@ -1018,33 +1021,6 @@ impl Appunti {
         }
     }
 
-    /// Menu `/` sotto il cursore.
-    fn slash_menu(&mut self, o: &mut Vec<u8>, x: i32, w: i32, fs: i32) {
-        let Some((_, sel)) = self.slash else { return };
-        let Some((cy, lh)) = self.caret_y else { return };
-        let items = self.slash_items();
-        let rh = fs * 2 + 4;
-        let show = items.len().min(8) as i32;
-        let mw = (fs * 18).min(w);
-        let h = show * rh + 12;
-        let vh = self.t.m.h;
-        let y = if cy + lh + h + 4 > vh && cy - h - 4 > 0 { cy - h - 4 } else { cy + lh + 4 };
-        let first = sel.saturating_sub(7);
-        rect(o, [x - 1, y - 1, mw + 2, h + 2], 12, SEP);
-        rect(o, [x, y, mw, h], 11, WINDOW);
-        for (k, &i) in items.iter().skip(first).take(8).enumerate() {
-            let ry = y + 6 + k as i32 * rh;
-            if first + k == sel {
-                rect(o, [x + 6, ry, mw - 12, rh], 8, PICK);
-            }
-            const SYM: [&str; 15] = ["#", "##", "[ ]", "-", "1.", ">", "[!]", "[[", "|", "|=|", "|||", "```", "$$", "---", "31"];
-            let ty = ry + (rh - fs * 5 / 4) / 2;
-            line(o, x + 16, ty + 1, (fs - 2) as u8, ACCENT, 1 | 4, u16::MAX, SYM[i]);
-            label(o, x + 16 + fs * 3, ty, 0, fs as u8, TEXT, (first + k == sel) as u8, SLASH[i].0);
-            self.hits.push(([x + 6, ry, mw - 12, rh], Hit::Slash(i)));
-        }
-    }
-
     /// Dichiarazione: misure, ☰, verbi, riga in fondo.
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
@@ -1080,6 +1056,14 @@ impl Appunti {
         item(o, 10, note | !self.t.can_undo() as u8, "Ctrl Z", "Annulla");
         item(o, 11, note | !self.t.can_redo() as u8, "Ctrl Maiusc Z", "Ripeti");
         item(o, 12, note, "Ctrl A", "Seleziona tutto");
+        menu(o, "Formato");
+        let sel = self.t.sel().is_none() as u8;
+        for (i, s, key, nome) in [(30, "**", "Ctrl B", "Grassetto"), (31, "*", "Ctrl I", "Corsivo"), (32, "==", "", "Evidenzia"), (33, "[[", "", "Collegamento")] {
+            item(o, i, sel | (self.segnato(s) as u8) << 1, key, nome);
+        }
+        if self.is_board() {
+            item(o, 29, self.scheda().is_none() as u8, "", "Colore della scheda…");
+        }
         if self.narrow() && self.page_note {
             verb(o, 6, 0, 4, "Esc", "Note");
         }
@@ -1091,6 +1075,11 @@ impl Appunti {
             _ => (String::new(), 0),
         };
         cerca(o, self.searching, &q, 0, n);
+        let voci = self.slash_items();
+        if !voci.is_empty() {
+            suggeriti(o, self.slash_r, true);
+            voci.iter().for_each(|v| suggerito(o, if v.0 == "[[" && v.2.ends_with('\u{1}') { S_TESTO } else { P_LETTERE }, v.0, v.1, ""));
+        }
         o.push(4);
         put_str(o, &self.status());
     }

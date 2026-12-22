@@ -409,6 +409,7 @@ impl Session {
         let old: Vec<_> = self.cache.range((id, 0)..=(id, u64::MAX)).map(|x| *x.0).collect();
         old.iter().for_each(|k| drop(self.cache.remove(k)));
         w.files.touch(id, w.real + (w.mono)());
+        self.stirred(w, w.files.parent(id), 0x1C);
     }
 
     pub(crate) fn open(&mut self, w: &mut World, t: usize, dir: u64, path: u64, flags: u64, mode: u64) -> Out {
@@ -992,7 +993,7 @@ impl Session {
     }
 
     /// Le pagine cambiate delle zone condivise in `[a, e)` tornano nei loro file; con `end` la zona finisce lì.
-    fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
+    pub(crate) fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
         let p = self.p(t)?;
         let mut out = Vec::new();
         for z @ [s, x, f, off] in core::mem::take(&mut p.shared) {
@@ -1010,7 +1011,7 @@ impl Session {
             let left = w.files.stat(f).map_or(0, |s| s.size).saturating_sub(o).min(PAGE) as usize;
             let same = |q: &Rc<Page>| Rc::ptr_eq(q, &g);
             if left > 0 && !w.files.page(f, o / PAGE).is_some_and(|q| same(&q)) && !self.cache.get(&(f, o / PAGE)).is_some_and(same) {
-                w.files.write(f, o, &g.0 .0[..left])?;
+                w.files.write(f, o, &g.0 .0.get()[..left])?;
                 self.changed(w, f);
             }
         }
@@ -1102,18 +1103,18 @@ impl Session {
         Err(Halt::Gone)
     }
 
-    fn wait(&mut self, t: usize, who: i32, status: u64, opts: u64) -> Out {
+    /// Un figlio finito e il suo stato; `None` se con `WNOHANG` non ce n'è. Con `WNOWAIT` resta lì.
+    fn wait(&mut self, t: usize, who: i32, opts: u64) -> Result<Option<(i32, i32)>, Halt> {
         let (me, group) = { let p = self.p(t)?; (p.pid, p.group) };
         let mut kids = self.procs.values().filter(|c| c.parent == me && match who { -1 => true, 0 => c.group == group, p if p > 0 => c.pid == p, g => c.group == -g }).peekable();
         if kids.peek().is_none() {
             return Err(Halt::E(ECHILD));
         }
-        let Some((pid, z)) = kids.find_map(|c| Some((c.pid, c.zombie?))) else { return if opts & 1 != 0 { Ok(0) } else { Err(Halt::Wait) } };
-        if status != 0 {
-            self.m(t)?.write(status, &z.to_le_bytes())?;
+        let Some((pid, z)) = kids.find_map(|c| Some((c.pid, c.zombie?))) else { return if opts & 1 != 0 { Ok(None) } else { Err(Halt::Wait) } };
+        if opts & 0x1000000 == 0 {
+            self.procs.remove(&pid);
         }
-        self.procs.remove(&pid);
-        Ok(pid as u64)
+        Ok(Some((pid, z)))
     }
 
     /// Sveglia fino a `n` thread fermi su `a`.
@@ -1412,9 +1413,9 @@ impl Session {
             10 => {
                 let p = Mem::prot(a[2])?;
                 if p & W != 0 && a[0] % PAGE == 0 {
-                    let m = &mut self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?.mem;
-                    for x in m.missing(a[0], a[1]) {
-                        Self::fetch(&mut self.cache, w, m, x);
+                    let q = self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?;
+                    for x in q.mem.missing(a[0], a[1]) {
+                        Self::fetch(&mut self.cache, w, &q.shared, &mut q.mem, x);
                     }
                 }
                 zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.protect(a[0], a[1], p) })
@@ -1644,7 +1645,24 @@ impl Session {
                 self.end(p, (a[0] as i32 & 0xff) << 8);
                 Err(Halt::Gone)
             }
-            61 => self.wait(t, a[0] as i32, a[1], a[2]),
+            61 => {
+                let Some((pid, z)) = self.wait(t, a[0] as i32, a[2])? else { return Ok(0) };
+                if a[1] != 0 {
+                    self.m(t)?.write(a[1], &z.to_le_bytes())?;
+                }
+                Ok(pid as u64)
+            }
+            247 => {
+                let who = match a[0] { 0 => -1, 1 if a[1] != 0 => a[1] as i32, 2 => -(a[1] as i32), _ => return Err(Halt::E(EINVAL)) };
+                // `siginfo_t`: SIGCHLD, come è finito (uscito o ucciso), chi, e con che codice.
+                let (pid, z) = self.wait(t, who, a[3])?.unwrap_or_default();
+                let (how, code) = if z & 127 == 0 { (1, z >> 8 & 255) } else { (2, z & 127) };
+                let i = if pid == 0 { [0; 7] } else { [17, 0, how, 0, pid, UID as i32, code] };
+                if a[2] != 0 {
+                    self.m(t)?.write(a[2], &i.map(i32::to_le_bytes).concat())?;
+                }
+                Ok(0)
+            }
             62 => self.send(t, a[0] as i32, a[1]),
             200 => self.send_task(a[0] as i32, a[1]),
             234 => self.send_task(a[1] as i32, a[2]),

@@ -16,6 +16,8 @@
 //!    thread dell'app che occupa più core.
 //! 5. **Core che non risponde**: se un thread non lascia il core entro `LOST_MS`, quel core non riceve
 //!    più lavori finché non si fa vivo.
+//! 6. **Attese**: un thread che non ha nulla da fare (`End::Idle`) lascia il core agli altri e non fa turni
+//!    finché chi gli dà lavoro non lo sveglia (`wake`).
 
 use crate::apps::{AppCores, APPS, THREADS};
 use crate::fed::{Federation, Link, MAX_PKG};
@@ -35,6 +37,8 @@ pub const LOST_MS: u64 = 2000;
 pub enum End {
     /// Fermato: riprende dal punto in cui era.
     Paused,
+    /// Non ha nulla da fare: aspetta `Organizer::wake`.
+    Idle,
     /// Finito, con il suo esito.
     Done(u64),
 }
@@ -54,6 +58,8 @@ enum St {
     Off,
     /// Pronto a partire o a riprendere.
     Ready,
+    /// Senza nulla da fare, in attesa di `wake`.
+    Wait,
     /// Su un core. `asked` = quando gli è stato chiesto il core indietro.
     On { cpu: u16, asked: Option<u64>, lost: bool },
     Done(u64),
@@ -79,6 +85,10 @@ const OFF: Th = Th { st: St::Off, since: 0, began: 0, keep: false, last: None, r
 
 impl Th {
     fn live(&self) -> bool {
+        matches!(self.st, St::Ready | St::Wait | St::On { .. })
+    }
+    /// Vivo e con qualcosa da fare.
+    fn busy(&self) -> bool {
         matches!(self.st, St::Ready | St::On { .. })
     }
 }
@@ -102,6 +112,8 @@ pub struct Organizer {
     /// Da quando il pacchetto è guasto, e quante volte è ripartito.
     down: [(Option<u64>, u8); MAX_PKG],
     paused: bool,
+    /// Sveglie arrivate mentre nessun thread dell'app aspettava: valgono per la prossima attesa.
+    woken: [bool; APPS],
     pub stats: Stats,
 }
 
@@ -113,7 +125,7 @@ impl Default for Organizer {
 
 impl Organizer {
     pub const fn new() -> Organizer {
-        Organizer { th: [[OFF; THREADS]; APPS], balanced: 0, down: [(None, 0); MAX_PKG], paused: false, stats: Stats { moves: 0, turns: 0, restarts: 0, lost: 0 } }
+        Organizer { th: [[OFF; THREADS]; APPS], balanced: 0, down: [(None, 0); MAX_PKG], paused: false, woken: [false; APPS], stats: Stats { moves: 0, turns: 0, restarts: 0, lost: 0 } }
     }
 
     /// Prende in carico `n` thread di `app` (partono al prossimo passo). Falso se l'app ne ha già.
@@ -123,6 +135,18 @@ impl Organizer {
             return false;
         }
         a[..n].fill(Th { st: St::Ready, since: now, ..OFF });
+        self.woken[app as usize] = false;
+        true
+    }
+
+    /// Un thread in più per un'app già in carico (lo ha chiesto lei): parte come gli altri. Falso se il
+    /// posto `t` ha ancora un thread che sta uscendo: si riprova. Vero anche se l'app non c'è più.
+    pub fn add(&mut self, app: u8, t: usize, now: u64) -> bool {
+        let Some(a) = self.th.get_mut(app as usize).filter(|a| t < THREADS && a[0].st != St::Off) else { return true };
+        if a[t].live() {
+            return false;
+        }
+        a[t] = Th { st: St::Ready, since: now, ..OFF };
         true
     }
 
@@ -140,11 +164,28 @@ impl Organizer {
     /// L'app si chiude: i thread fermi non ripartono (esito `code`); quelli sui core li ferma chi chiama.
     pub fn cancel<L: Link>(&mut self, fed: &mut Federation, links: &mut [L], apps: &mut AppCores, app: u8, code: u64) {
         for t in 0..THREADS {
-            if self.th.get(app as usize).is_some_and(|a| a[t].st == St::Ready) {
+            if self.th.get(app as usize).is_some_and(|a| matches!(a[t].st, St::Ready | St::Wait)) {
                 self.th[app as usize][t].st = St::Done(code);
                 apps.leave(fed, links, app, t);
             }
         }
+    }
+
+    /// C'è lavoro per l'app: i suoi thread in attesa tornano pronti. Se nessuno aspetta ancora, la sveglia
+    /// resta per il primo che si ferma: un evento arrivato mentre si fermava non va perso.
+    pub fn wake(&mut self, app: u8, now: u64) {
+        let Some(a) = self.th.get_mut(app as usize) else { return };
+        let mut any = false;
+        for t in a.iter_mut().filter(|t| t.st == St::Wait) {
+            (t.st, t.since, any) = (St::Ready, now, true);
+        }
+        self.woken[app as usize] = !any && a.iter().any(Th::live);
+    }
+
+    /// Dimentica guasti e conti (dopo le prove d'avvio): i tentativi di ripartenza tornano interi.
+    pub fn fresh(&mut self) {
+        self.down = [(None, 0); MAX_PKG];
+        self.stats = Stats::default();
     }
 
     /// `true`: tutti i thread lasciano i core e restano fermi (sospensione del computer).
@@ -178,7 +219,7 @@ impl Organizer {
     /// non finiti. Falso se non c'è nulla da organizzare.
     pub fn step<L: Link>(&mut self, fed: &mut Federation, links: &mut [L], apps: &mut AppCores, hw: &mut dyn Hw, now: u64, quota: &mut dyn FnMut(u8, usize) -> usize) -> bool {
         self.gather(fed, links, apps, hw, now);
-        if !self.all().any(|(_, _, t)| t.live()) {
+        if !self.all().any(|(_, _, t)| t.busy()) {
             return false;
         }
         fed.check(links);
@@ -221,6 +262,11 @@ impl Organizer {
                 }
                 th.st = match e {
                     End::Paused => St::Ready,
+                    End::Idle => {
+                        apps.leave(fed, links, app as u8, t);
+                        (th.since, th.keep) = (now, false);
+                        if core::mem::take(&mut self.woken[app]) { St::Ready } else { St::Wait }
+                    }
                     End::Done(v) => {
                         apps.leave(fed, links, app as u8, t);
                         St::Done(v)
@@ -264,7 +310,7 @@ impl Organizer {
         let mut seen = [0u32; APPS];
         while let Some((app, t, since, ready)) = self
             .all()
-            .filter(|&(a, t, th)| th.live() && seen[a as usize] & 1 << t == 0 && apps.core_of(a, t).is_none())
+            .filter(|&(a, t, th)| th.busy() && seen[a as usize] & 1 << t == 0 && apps.core_of(a, t).is_none())
             .min_by_key(|&(a, t, th)| (th.st != St::Ready, th.since, th.ran, t, a))
             .map(|(a, t, th)| (a, t, th.since, th.st == St::Ready))
         {

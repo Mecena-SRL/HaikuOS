@@ -75,8 +75,19 @@ fn registro() {
 #[test]
 fn sistema() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-sistema-x86_64.exe")], "", None, |_| {});
-    let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
+    let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nfile 8192: salvato, ancora 111\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
         {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D} 1 0, 5\nsid 1 12 1\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// COM, GDI+, versioni e impronte (`apps/win/oggetti.c`).
+#[test]
+fn oggetti() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-oggetti-x86_64.exe")], "", None, |_| {});
+    let attesa = "immagine 0: 2x2, 00000000 ff112233, 1\nchiusa 0 0 0, resta 0\ntabella 0 2 fino a 3: qui, fuori 8002000b, via 0\n\
+        numero 0 3 42, testo 0 -7, no 1\nversione 1 30002.10000 Oggetti di prova, manca 0\n\
+        sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nmd5 900150983cd24fb0d6963f7d28e17f72\n\
+        base64 Y2lhbyE=\npuntatore 1 0 3,5 4x4\n";
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
@@ -129,6 +140,16 @@ fn percorsi() {
         "Due Tre|/c|=b|0 0 -1 -1\n", "ciao|31 -12|900 bytes|1.46 KB|94.1 MB|5.00 GB\n", "copia\n", "1 1 38 1 0\n", "12 1 01\n", "due uno\n"
     );
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// Due programmi con una memoria in comune, che si avvisano con eventi che hanno un nome (`apps/win/insieme.c`).
+#[test]
+fn insieme() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-insieme-x86_64.exe")], "", None, |_| {});
+    let mut v: Vec<&str> = r.out.lines().collect();
+    // Quello che dice il figlio arriva quando finisce.
+    v.sort();
+    assert_eq!(v, ["cartella 1 1 1 1 1", "figlio: ancora dal padre", "figlio: dal padre", "finito con 7, viva 1, persa 0 2, secondo mutex 183 1", "nuova 0, già c'era 183, viste diverse 1", "padre: dal figlio, dal figlio, ciao"], "{}", r.err);
 }
 
 /// Un programma che ne avvia altri (`apps/win/figli.c`), e un tasto preso senza Invio.

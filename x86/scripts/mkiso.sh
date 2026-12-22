@@ -14,7 +14,7 @@ cd "$ROOT"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x2c00000 -e _start -o build/loader.elf build/loader.o
 rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/
@@ -64,13 +64,8 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
     pgp gcry_rsa gcry_sha256 gcry_sha512
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): chiavetta Wi-Fi
-# AR9271 e schede AMD (docs/gpu-amd.md), circa 1 MB; NVIDIA solo nell'immagine di prova nv-ce
-# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
-FEATURES="${KERNEL_FEATURES:-}"
-FW_DIRS=(ath9k_htc amdgpu)
-if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
-    FW_DIRS+=(nvidia)
-fi
+# AR9271, schede AMD (docs/gpu-amd.md) e NVIDIA (docs/gpu-nvidia.md), circa 1,3 MB. Il disco BIOS non cambia.
+FW_DIRS=(ath9k_htc amdgpu nvidia)
 for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; done
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"

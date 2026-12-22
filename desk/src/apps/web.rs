@@ -6,7 +6,7 @@
 //! comuni a tutte le finestre; la pagina di ogni foglio torna dopo il riavvio (`App::keep`).
 //! Il motore è `web` (lo disegna `haiku-browser`); la rete arriva dal kernel con `set_net` e
 //! ferma la scrivania: prima si disegna l'attesa, poi si carica.
-use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Req};
+use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Prima, Req, Suggeriti, Suggerito};
 use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
 use crate::gruppo::{self, Fine, Riga};
@@ -123,6 +123,8 @@ const PRIV: &str = "privata:";
 const MARK0: u16 = 1440;
 /// Le voci di un campo della pagina: tante quante ne ha.
 const PICK: u16 = 4096;
+/// Suggerimenti della barra degli indirizzi.
+const SUGG: u16 = 4080;
 const RECENT0: u16 = 1460;
 
 /// Riga del promemoria: `web* minuto visite indirizzo titolo` (segnalibro) o `web~ …` (visita).
@@ -212,10 +214,8 @@ struct Bar {
     text: TextField,
     on: bool,
     sugg: Vec<(String, String, bool)>,
-    pick: Option<usize>,
     r: Rect,
     star: Rect,
-    rows: Vec<Rect>,
     /// Zona dell'intestazione avuta dal sistema in questo fotogramma, ‹ › ↻ e ultimo fuoco.
     head: Rect,
     nav: [Rect; 3],
@@ -524,7 +524,7 @@ impl Web {
         let u = if self.view() == View::Page { String::from(self.url()) } else { String::new() };
         self.bar.text.set(&u);
         self.bar.text.tutto();
-        (self.bar.on, self.bar.pick) = (true, None);
+        self.bar.on = true;
         self.bar.sugg.clear();
     }
 
@@ -543,7 +543,6 @@ impl Web {
 
     fn suggest(&mut self) {
         let q = self.bar.text.text.trim().to_lowercase();
-        self.bar.pick = None;
         self.bar.sugg = match q.is_empty() {
             true => Vec::new(),
             false => self.sites().into_iter().filter(|s| s.0.to_lowercase().contains(&q) || s.1.to_lowercase().contains(&q)).take(6).collect(),
@@ -949,31 +948,6 @@ impl Web {
         }
     }
 
-    /// Suggerimenti sotto la barra: segnalibri con la stella, visite con l'orologio.
-    fn draw_sugg(&mut self, cx: &mut Ctx, p: &mut Painter) {
-        let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
-        self.bar.rows.clear();
-        let n = self.bar.sugg.len().min(if f.h < 30 { 4 } else { 6 });
-        if !on || n == 0 {
-            return;
-        }
-        let (rh, m) = (if f.h < 30 { 30 } else { crate::stile::riga(th).max(f.h) }, crate::stile::MARGINE_MENU);
-        let bx = Rect::new(f.x, f.b() + 6, f.w, rh * n as i32 + 2 * m);
-        ui::foglietto(p, bx, 14, th);
-        for (i, (u, t, mark)) in self.bar.sugg.iter().take(n).enumerate() {
-            let r = Rect::new(bx.x + m, bx.y + m + i as i32 * rh, bx.w - 2 * m, rh);
-            let su = self.bar.pick == Some(i);
-            let fg = ui::riga(p, r, su, false, th);
-            let fk = if su { fg } else { th.text3 };
-            let k = rh * 2 / 5;
-            draw_sym(p, cx.icons, if *mark { Sym::Star } else { Sym::Clock }, Rect::new(r.x + 10, r.y + (rh - k) / 2, k, k), fk);
-            let (x, ty) = (r.x + 20 + k, r.y + (rh - th.fs * 5 / 4) / 2);
-            let w = p.fit_raw(x, ty, th.fs, t, fg, r.w / 2, Face::Ui, Weight::Regular);
-            p.fit_raw(x + w + 12, ty, th.fs, display_url(u), fk, r.r() - x - w - 20, Face::Ui, Weight::Regular);
-            self.bar.rows.push(r);
-        }
-    }
-
     /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti visibili (come le pagine
     /// WAP numerate); il tasto con quel numero li apre.
     fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
@@ -1153,11 +1127,10 @@ impl Web {
     }
 
     fn bar_key(&mut self, k: Key, m: Mods) -> bool {
-        let n = self.bar.sugg.len();
         let b = &mut self.bar;
         match k {
             Key::Enter => {
-                let t = b.pick.and_then(|i| b.sugg.get(i)).map_or_else(|| String::from(b.text.text.trim()), |s| s.0.clone());
+                let t = String::from(b.text.text.trim());
                 if !t.is_empty() {
                     self.ask(&t);
                 }
@@ -1166,8 +1139,6 @@ impl Web {
                 b.on = false;
                 b.sugg.clear();
             }
-            Key::Down if n > 0 => b.pick = Some(b.pick.map_or(0, |i| (i + 1) % n)),
-            Key::Up if n > 0 => b.pick = b.pick.and_then(|i| i.checked_sub(1)),
             _ => {
                 let prima = b.text.text.len();
                 if !b.text.key(k, m) {
@@ -1468,7 +1439,6 @@ impl App for Web {
             p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
             self.draw_row(cx, p, row.inset_xy(8, 0), focus);
         }
-        self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
         if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
@@ -1535,10 +1505,6 @@ impl App for Web {
             return;
         }
         let open = |w: &mut Web, cx: &mut Ctx, u: String| if m.ctrl { cx.reqs.push(Req::Tab(AppKind::Browser, u)) } else { w.ask(&u) };
-        if let Some(i) = self.bar.rows.iter().position(|r| r.contains(x, y)).filter(|_| self.bar.on) {
-            let u = self.bar.sugg[i].0.clone();
-            return open(self, cx, u);
-        }
         if let Some(i) = self.find.as_ref().and_then(|f| f.r.iter().position(|r| r.contains(x, y))) {
             self.bar.on = false;
             match i {
@@ -1611,6 +1577,9 @@ impl App for Web {
 
     fn background(&mut self, bg: bool) {
         self.bg.0 = bg;
+        if bg {
+            self.b.rest_videos();
+        }
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
@@ -1640,6 +1609,11 @@ impl App for Web {
         // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
+        // Tornando a una pagina coi filmati, che lasciandola si erano chiusi.
+        if !self.bg.0 && self.pending.is_none() && self.b.videos_left() {
+            self.b.wake_videos(&mut self.client, &SYSTEM);
+            redraw = true;
+        }
         if !self.bg.0 && dt > 0 && self.b.play(dt) {
             self.vid.1 = true;
             redraw = true;
@@ -1810,6 +1784,11 @@ impl App for Web {
         Some(v)
     }
 
+    /// Sotto la barra: segnalibri con la stella, visite con l'orologio.
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        let voci = self.bar.sugg.iter().map(|(u, t, stella)| Suggerito { prima: Prima::Segno(if *stella { Sym::Star } else { Sym::Clock }), testo: t.clone(), coda: display_url(u).into() }).collect();
+        self.bar.on.then_some(Suggeriti { sotto: self.bar.r, id: SUGG, primo: false, voci })
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut marks = vec![self.mark_item(), MenuItem::new("Mostra i segnalibri", "Ctrl Alt D", SHOW_MARKS)];
         let mut hist: Vec<MenuItem> = self.nav().into_iter().take(2).collect();
@@ -1867,6 +1846,11 @@ impl App for Web {
             BACK if self.b.back(m) => self.moved(false),
             FWD if self.b.forward(m) => self.moved(false),
             PICK.. => self.pick_done(cx, (id - PICK) as usize),
+            SUGG.. => {
+                if let Some(s) = self.bar.sugg.get((id - SUGG) as usize).map(|s| s.0.clone()) {
+                    self.ask(&s);
+                }
+            }
             RELOAD if page => self.pending = Some((String::new(), 0)),
             GO_HOME => self.go(HOME),
             TAB => cx.reqs.push(Req::Tab(AppKind::Browser, String::new())),

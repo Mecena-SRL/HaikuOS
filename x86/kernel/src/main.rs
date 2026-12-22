@@ -52,6 +52,7 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usbradio;
 mod usbhid;
 mod usbsnd;
 mod usbatom;
@@ -111,7 +112,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
+/// Righe del T2 ed errori delle schede video sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};
@@ -244,8 +245,12 @@ pub extern "C" fn kmain() -> ! {
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
-    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
-    let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+    }
+    // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
+    let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
             console::puts("[ok] VRAM misurata: ");
             console::put_dec(k >> 10);
@@ -395,6 +400,20 @@ pub extern "C" fn kmain() -> ! {
     }
     // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
     cpumk::flow_selftest();
+    // Un'app della scrivania, dalla stessa strada: gira dove dice l'organizzatore, non più qui.
+    match user::ready().then(user::iso_selftest) {
+        Some(Ok(((p, c), to))) => {
+            console::puts(&alloc::format!("[cpu] ok: app isolata della scrivania sul core {c}, ferma lascia il core"));
+            console::puts(&to.map_or(alloc::string::String::from("\n"), |(_, n)| alloc::format!("; processore {p} guasto, riprende sul core {n}\n")));
+        }
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
+        None => {}
+    }
+    match user::ready().then(user::fili_selftest) {
+        Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
+        None => {}
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

@@ -18,11 +18,11 @@ use haiku_gpu::conform::Failure;
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
-use haiku_gpu::{surface::Rect, Code, Program};
+use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, pci, simd, timer};
+use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -166,9 +166,7 @@ impl Gpus {
     /// Traduce il programma dello sfondo e lo prova su ogni scheda da sola, giorno e notte, contro la
     /// versione in Rust: chi sbaglia non calcola più. Poi due schede insieme sulla stessa immagine.
     fn learn_wall(&mut self) -> Result<(), Error> {
-        let mut prog = Box::new(Program::<{ art_gpu::OPS }>::new());
-        art_gpu::program(&mut prog);
-        self.wall = Some(self.team.pipeline(prog.code().map_err(Error::Program)?)?);
+        self.wall = Some(self.team.pipeline(art_gpu::program().code().map_err(Error::Program)?)?);
         let (w, h, times) = (160, 100, [12 * 16, 2 * 16]);
         let t0 = timer::now_us();
         let want = times.map(|t| art::wallpaper(w, h, t).px);
@@ -252,7 +250,14 @@ pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Re
     });
     let mut up = false;
     for d in found {
-        let Some(name) = catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16).and_then(|f| f.chip) else { continue };
+        let known = if vendor == 0x10de {
+            // Dice da sé che chip è, ma il firmware può averla lasciata muta: chi ha lo schermo altrove.
+            pci::wake(d);
+            catalog::nvidia(nvgpu::boot0(d))
+        } else {
+            catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16)
+        };
+        let Some(name) = known.and_then(|f| f.chip) else { continue };
         match start(d, name) {
             Ok(g) => match add(g) {
                 Ok(()) => up = true,
@@ -286,6 +291,16 @@ pub fn start(cores: u32) {
     if let Err(e) = gpus().learn_wall() {
         kprintln!(&format!("[ERRORE] sfondo delle schede: {e:?}"));
     }
+}
+
+/// La memoria delle schede che ne hanno di propria, in KB: la più grande.
+pub fn vram_kb() -> Option<u32> {
+    Some((gpus().team.info().local >> 10) as u32).filter(|kb| *kb > 0)
+}
+
+/// Quanto calcola la scheda con questo nome nel catalogo, in miliardi di operazioni al secondo: 0 se non lo fa.
+pub fn speed(name: &str) -> u64 {
+    gpus().team.cards().find(|c| c.0.name.starts_with(name) && c.1.ops_us > 0 && c.2).map_or(0, |c| (c.1.ops_us / 1000).max(1))
 }
 
 /// C'è almeno una scheda dietro il contratto.

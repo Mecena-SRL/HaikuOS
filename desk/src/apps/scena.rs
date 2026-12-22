@@ -2,7 +2,7 @@
 //! che si scrive sul posto (la prima è la copertina col titolo al centro, le altre titolo e punti),
 //! Ordine diapositive, presentazione a tutto schermo (F5, Maiusc+F5), Annulla e salvataggio
 //! continuo in `.pptx` nei Documenti; Esporta come PDF.
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req, Stato};
+use crate::app::{App, AppKind, Chiede, Colore, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::Rect;
@@ -13,14 +13,13 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui;
 use alloc::{format, string::String, vec, vec::Vec};
-use haiku_office::slides::{read_pptx_slides, write_pptx_slides, MAX_SLIDES};
+use haiku_office::slides::{pptx_color, read_pptx_slides, write_pptx_color, MAX_SLIDES, SIGILLO};
 
 /// Testo di una diapositiva, titolo compreso.
 const SLIDE_BYTES: usize = 4096;
 /// Colori della diapositiva, fissi come la carta stampata e uguali nel `.pptx` (Carta e luce).
 const PAPER: u32 = 0xFFF7EFE7;
 const INK: u32 = 0xFF102139;
-const SEAL: u32 = 0xFFDE7B63;
 const SAND: u32 = 0xFFF0DDB4;
 const MUTED: u32 = 0xFF8F9299;
 // Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
@@ -43,6 +42,25 @@ const PASTE: u16 = 1315;
 const ALL: u16 = 1316;
 const PDF: u16 = 1317;
 const SHEET: u16 = 1318;
+const COLORE: u16 = 1319;
+
+/// I modelli, nell'ordine di `App::modelli`: il colore e le diapositive, una per riga, coi punti dopo «|».
+fn modelli() -> [(u32, &'static str); 3] {
+    [
+        (0x2B6FD8, say(
+            "Nome del progetto|In una riga, che cosa è\nIl problema|Chi ce l'ha|Quanto gli costa oggi|Perché adesso\nLa nostra idea|Che cosa facciamo|Che cosa cambia per chi la usa\nCome funziona|Primo passo|Secondo passo|Terzo passo\nTempi e costi|Quando si comincia|Quando è pronto|Quanto serve\nChe cosa vi chiediamo|Una cosa sola, chiara",
+            "Project name|What it is, in one line\nThe problem|Who has it|What it costs them today|Why now\nOur idea|What we do|What changes for the people who use it\nHow it works|First step|Second step|Third step\nTime and cost|When it starts|When it is ready|What it takes\nWhat we are asking|One thing only, clear",
+        )),
+        (0x208F5A, say(
+            "L'argomento della lezione|Materia, classe\nChe cosa impariamo oggi|La prima cosa|La seconda cosa\nLe parole da sapere|Parola: che cosa vuol dire|Parola: che cosa vuol dire\nUn esempio|Da dove si parte|Che cosa si fa|Che cosa ne esce\nProviamo insieme|La domanda|Cinque minuti, a coppie\nPer casa|Pagine da leggere|Esercizi da fare",
+            "The topic of the lesson|Subject, class\nWhat we learn today|The first thing|The second thing\nWords to know|Word: what it means|Word: what it means\nAn example|Where it starts|What we do|What comes out\nLet's try together|The question|Five minutes, in pairs\nHomework|Pages to read|Exercises to do",
+        )),
+        (0x7653D6, say(
+            "Il titolo del racconto|Un luogo, un anno\nDove siamo|Il posto|Chi c'è\nChe cosa succede|Quel che rompe la quiete\nChe cosa si rischia|Se va bene|Se va male\nCome finisce|L'ultima immagine\nGrazie|Nome Cognome",
+            "The title of the story|A place, a year\nWhere we are|The place|Who is there\nWhat happens|What breaks the quiet\nWhat is at stake|If it goes well|If it goes badly\nHow it ends|The last image\nThank you|Full Name",
+        )),
+    ]
+}
 
 fn import_error() -> &'static str {
     say(
@@ -77,7 +95,8 @@ impl Slide {
     }
 }
 
-fn unpack(pptx: &[u8]) -> Option<Vec<Slide>> {
+/// Le diapositive e il colore della presentazione.
+fn unpack(pptx: &[u8]) -> Option<(Vec<Slide>, u32)> {
     let mut scratch = vec![0; 256 * 1024];
     let mut text = vec![0; SLIDE_BYTES * MAX_SLIDES];
     let mut ends = [0; MAX_SLIDES];
@@ -92,10 +111,15 @@ fn unpack(pptx: &[u8]) -> Option<Vec<Slide>> {
         v.push(Slide::from(s));
         start = end;
     }
-    Some(v)
+    Some((v, pptx_color(pptx, &mut scratch).unwrap_or(SIGILLO)))
 }
 
-fn package(slides: &[Slide]) -> Option<Vec<u8>> {
+/// Le diapositive a parole, una riga per punto, per il confronto fra versioni.
+pub fn testo(pptx: &[u8]) -> Option<String> {
+    Some(unpack(pptx)?.0.iter().map(Slide::joined).collect::<Vec<_>>().join("\n\n"))
+}
+
+fn package(slides: &[Slide], tinta: u32) -> Option<Vec<u8>> {
     let texts: Vec<String> = slides.iter().map(Slide::joined).collect();
     if texts.iter().any(|t| t.len() > SLIDE_BYTES) {
         return None;
@@ -103,7 +127,7 @@ fn package(slides: &[Slide]) -> Option<Vec<u8>> {
     let refs: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
     // Stesso limite dell'archivio della scrivania.
     let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
-    let n = write_pptx_slides(&refs, &mut xml, &mut out).ok()?;
+    let n = write_pptx_color(&refs, tinta, &mut xml, &mut out).ok()?;
     out.truncate(n);
     Some(out)
 }
@@ -222,11 +246,11 @@ fn x_at(l: &Line, t: &str, c: usize) -> i32 {
     l.x + l.stops.get(k).or(l.stops.last()).copied().unwrap_or(0)
 }
 
-/// La diapositiva come in presentazione; `sel`: pezzo scelto del campo in modifica, sotto il testo.
-fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, lines: &[Line], sel: Option<(Field, usize, usize)>) {
+/// La diapositiva come in presentazione, col colore `c`; `sel`: pezzo scelto del campo in modifica, sotto il testo.
+fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32, lines: &[Line], sel: Option<(Field, usize, usize)>) {
     let old = p.clip_to(r);
     p.fill(r, PAPER);
-    p.fill(rule(r, cover), SEAL);
+    p.fill(rule(r, cover), 0xFF << 24 | c);
     for l in lines {
         let t = s.text(l.f);
         if let Some((_, a, b)) = sel.filter(|q| q.0 == l.f && q.1 <= l.b && q.2 > l.a) {
@@ -235,7 +259,7 @@ fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, lines: &[Line],
             p.fill(Rect::new(x0, l.y, x1 - x0, l.size * 5 / 4), SAND);
         }
         if l.bullet {
-            p.text_raw(l.x - l.size, l.y, l.size, "•", SEAL, Face::Ui, Weight::Regular);
+            p.text_raw(l.x - l.size, l.y, l.size, "•", 0xFF << 24 | c, Face::Ui, Weight::Regular);
         }
         p.text_raw(l.x, l.y, l.size, t.get(l.a..l.b).unwrap_or(""), INK, face(l.f), Weight::Regular);
     }
@@ -243,10 +267,10 @@ fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, lines: &[Line],
 }
 
 /// Miniatura: il titolo se si legge, i punti in righe grigie.
-fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool) {
+fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool, c: u32) {
     let old = p.clip_to(r);
     p.fill(r, PAPER);
-    p.fill(rule(r, cover), SEAL);
+    p.fill(rule(r, cover), 0xFF << 24 | c);
     let [tb, bb] = boxes(r, cover);
     let (ts, bs) = sizes(r.w, cover);
     let w = if ts >= 7 { p.width_raw(ts, &s.title, Face::Title, Weight::Regular) } else { s.title.chars().count() as i32 * ts / 2 }.min(tb.w);
@@ -265,7 +289,7 @@ fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool) {
         let w = (l.chars().count() as i32 * bs / 2).clamp(2, bb.w - bs * 2);
         p.fill(Rect::new(if cover { bb.cx() - w / 2 } else { bb.x + bs * 2 }, y, w, d), MUTED);
         if !cover {
-            p.fill(Rect::new(bb.x + bs / 2, y, d, d), SEAL);
+            p.fill(Rect::new(bb.x + bs / 2, y, d, d), 0xFF << 24 | c);
         }
     }
     p.restore(old);
@@ -277,6 +301,12 @@ pub struct Scena {
     /// Il `.pptx` è come lo scrive Scena: si salva al suo posto; gli altri restano com'erano.
     own: bool,
     slides: Vec<Slide>,
+    /// Il colore di fili e pallini, uno per tutta la presentazione.
+    pub tinta: u32,
+    /// Come si chiama finché non ha un file.
+    nome: &'static str,
+    /// Il foglietto del colore è chiesto.
+    colora: bool,
     cur: usize,
     /// Campo in modifica; `None`: il fuoco è sulle diapositive (pannello o Ordine).
     edit: Option<Field>,
@@ -292,8 +322,8 @@ pub struct Scena {
     notified: bool,
     note: String,
     stat: String,
-    undo: Vec<(Vec<Slide>, usize)>,
-    redo: Vec<(Vec<Slide>, usize)>,
+    undo: Vec<(Vec<Slide>, usize, u32)>,
+    redo: Vec<(Vec<Slide>, usize, u32)>,
     /// Le battute di fila sono un passo solo di Annulla.
     typing: bool,
     copied: Option<Slide>,
@@ -315,17 +345,21 @@ impl Scena {
             _ => None,
         });
         let read = data.and_then(unpack);
-        let own = matches!((data, &read), (Some(d), Some(s)) if package(s).as_deref() == Some(d));
+        let own = matches!((data, &read), (Some(d), Some((s, c))) if package(s, *c).as_deref() == Some(d));
         let read_failed = file.is_some() && read.is_none();
         let note = if file.is_some() && !read_failed && !own {
             say("Aperto il testo: la grafica dell'originale qui non c'è, l'originale resta com'era.", "Text opened: the original's graphics aren't here; the original stays as it was.").into()
         } else {
             String::new()
         };
+        let (slides, tinta) = read.unwrap_or_else(|| (vec![Slide::default()], SIGILLO));
         Self {
             file,
             own,
-            slides: read.unwrap_or_else(|| vec![Slide::default()]),
+            slides,
+            tinta,
+            nome: "Senza titolo",
+            colora: false,
             cur: 0,
             edit: file.is_none().then_some(Field::Title),
             caret: 0,
@@ -381,7 +415,7 @@ impl Scena {
     /// Fotografia per Annulla prima di cambiare le diapositive (le battute di fila fanno un passo).
     fn snap(&mut self, typing: bool) {
         if !(typing && self.typing) {
-            self.undo.push((self.slides.clone(), self.cur));
+            self.undo.push((self.slides.clone(), self.cur, self.tinta));
             if self.undo.len() > 50 {
                 self.undo.remove(0);
             }
@@ -393,8 +427,8 @@ impl Scena {
 
     fn undo_redo(&mut self, back: bool) {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some((s, c)) = from.pop() else { return };
-        to.push((core::mem::replace(&mut self.slides, s), self.cur));
+        let Some((s, c, t)) = from.pop() else { return };
+        to.push((core::mem::replace(&mut self.slides, s), self.cur, core::mem::replace(&mut self.tinta, t)));
         self.go(c);
         self.dirty = true;
         self.toast = None;
@@ -714,7 +748,7 @@ impl Scena {
     }
 
     fn save(&mut self, cx: &mut Ctx) {
-        let Some(data) = package(&self.slides) else {
+        let Some(data) = package(&self.slides, self.tinta) else {
             self.note = say("Salvataggio non riuscito: troppo testo.", "Save failed: too much text.").into();
             return;
         };
@@ -723,7 +757,7 @@ impl Scena {
         let name = match own {
             Some(f) => cx.fs.node(f).name.clone(),
             None => {
-                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo", |f| cx.fs.node(f).name.as_str());
+                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or(crate::lang::tr(self.nome), |f| cx.fs.node(f).name.as_str());
                 cx.fs.free_name(docs, &format!("{}.pptx", n.rsplit_once('.').map_or(n, |(s, _)| s)))
             }
         };
@@ -791,7 +825,7 @@ impl Scena {
         (self.slide_r, self.boxes) = (s, boxes(s, cover));
         let edit = self.edit.filter(|_| focus);
         let sel = edit.zip(self.sel()).map(|(f, (a, b))| (f, a, b));
-        paint_slide(p, &self.slides[self.cur], s, cover, &self.lines, sel);
+        paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &self.lines, sel);
         p.stroke(s, 0, 1, th.sep);
         // Segnaposto come in Impress; il campo in modifica ha il suo riquadro.
         let (ts, bs) = sizes(s.w, cover);
@@ -816,7 +850,7 @@ impl Scena {
 
     /// Miniatura `i` con la cornice (spessa e d'accento per quella scelta).
     fn thumb(&mut self, cx: &Ctx, p: &mut Painter, tr: Rect, i: usize) {
-        paint_thumb(p, &self.slides[i], tr, i == 0);
+        paint_thumb(p, &self.slides[i], tr, i == 0, self.tinta);
         let on = i == self.cur;
         p.stroke(if on { tr.inset(-3) } else { tr }, 0, if on { 2 } else { 1 }, if on { cx.th.accent } else { cx.th.sep });
         self.thumbs.push((tr, i));
@@ -859,7 +893,7 @@ impl App for Scena {
     }
 
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| self.nome.into())
     }
 
     fn size(&self) -> (i32, i32) {
@@ -868,6 +902,21 @@ impl App for Scena {
 
     fn min_size(&self) -> (i32, i32) {
         (320, 220)
+    }
+
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&["Vuoto", "Progetto", "Lezione", "Racconto"], (160, 90))
+    }
+
+    fn modello(&mut self, k: usize, _ora: u32) {
+        let (c, t) = modelli()[k - 1];
+        (self.tinta, self.nome) = (c, self.modelli().0[k]);
+        self.slides = t.split('\n').map(|l| Slide::from(&l.replace('|', "\n"))).collect();
+        self.edit = None;
+    }
+
+    fn in_piccolo(&self, p: &mut Painter, r: Rect, _th: &crate::theme::Theme) {
+        paint_thumb(p, &self.slides[0], r, true, self.tinta);
     }
 
     fn typing(&self) -> bool {
@@ -892,7 +941,7 @@ impl App for Scena {
             } else if sh.screen == 0 {
                 let (s, cover) = (fit(r, 0), self.cur == 0);
                 let lines = lay(p, &self.slides[self.cur], s, cover);
-                paint_slide(p, &self.slides[self.cur], s, cover, &lines, None);
+                paint_slide(p, &self.slides[self.cur], s, cover, self.tinta, &lines, None);
             }
             return;
         }
@@ -1046,6 +1095,29 @@ impl App for Scena {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn) || matches!(k, Key::F(2 | 5))
     }
 
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        // Il testo scelto a video, riga per riga.
+        let (f, (a, b)) = self.edit.filter(|_| self.show.is_none() && !self.sorter).zip(self.sel())?;
+        let t = self.text(f);
+        let righe = self.lines.iter().filter(|l| l.f == f && a <= l.b && b > l.a);
+        let r = righe.map(|l| (l, x_at(l, t, a.max(l.a)))).map(|(l, x)| Rect::new(x, l.y, x_at(l, t, b.min(l.b)) - x, l.size * 5 / 4)).reduce(|x, y| x.union(&y))?;
+        let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
+        Some(crate::app::Scelti::accanto(self.slide_r, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)]))
+    }
+
+    fn chiede(&mut self) -> Option<Chiede> {
+        // Sotto il filo, che è quel che si colora; in Ordine sotto la diapositiva scelta.
+        let r = self.thumbs.iter().find(|t| self.sorter && t.1 == self.cur).map_or(rule(self.slide_r, self.cur == 0), |t| t.0);
+        core::mem::take(&mut self.colora).then(|| Chiede::Colore(Colore { sotto: r, ora: Some(self.tinta), usati: vec![self.tinta, SIGILLO], niente: None, id: 0 }))
+    }
+
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, c: Option<u32>) {
+        if let Some(c) = c.filter(|&c| c != self.tinta) {
+            self.snap(true);
+            self.tinta = c;
+        }
+    }
+
     fn status(&self) -> Option<&str> {
         self.show.is_none().then_some(self.stat.as_str())
     }
@@ -1166,6 +1238,8 @@ impl App for Scena {
                 vec![
                     MenuItem::new("Presenta dall'inizio", "F5", PLAY).sym(Sym::Slideshow).enabled(ok),
                     MenuItem::new("Presenta da qui", "Maiusc F5", HERE).enabled(ok),
+                    MenuItem::sep(),
+                    MenuItem::new("Colore della presentazione…", "", COLORE).sym(Sym::Tinta).enabled(ok),
                 ],
             ),
         ]
@@ -1208,6 +1282,8 @@ impl App for Scena {
                 }
             }
             PDF => self.export(cx),
+            // I passi del foglietto sono uno solo di Annulla.
+            COLORE => (self.colora, self.typing) = (true, false),
             SHEET => cx.reqs.push(Req::Launch(AppKind::Scena)),
             _ => {}
         }
@@ -1225,8 +1301,8 @@ mod tests {
             Slide::default(),
             Slide { title: " fine ".into(), body: " Corpo  ".into() },
         ];
-        let bytes = package(&slides).unwrap();
-        assert!(unpack(&bytes).unwrap() == slides);
+        let bytes = package(&slides, 0x208F5A).unwrap();
+        assert!(unpack(&bytes).unwrap() == (slides, 0x208F5A));
         assert!(unpack(&bytes[..100]).is_none());
         // Come lo scrive Scena: si salva al suo posto.
         let mut fs = Fs::new();

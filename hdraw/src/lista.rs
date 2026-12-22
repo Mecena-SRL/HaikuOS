@@ -10,14 +10,15 @@
 use crate::geom::{alpha, luma, trita, Color, Rect};
 use crate::px::Bitmap;
 use crate::raster::{estremi, path_mask, Mask, Seg};
-use crate::tela::{Come, Cosa, Disegno, Griglia, Scorte, Tela};
+use crate::tela::{Angoli, Come, Cosa, Disegno, Griglia, Scorte, Tela};
 use alloc::collections::BTreeMap;
 use alloc::{sync::Arc, vec, vec::Vec};
+use core::ops::Range;
 use core::sync::atomic::AtomicU32;
 use hvideo::{Solo, Team};
 
 /// Lato di una tessera, in potenza di due.
-const LATO: i32 = 6;
+pub(crate) const LATO: i32 = 6;
 
 /// Una tessera: l'impronta di ciò che si vede lì, e il primo disegno che serve.
 #[derive(Clone, Copy)]
@@ -36,49 +37,51 @@ struct Foto {
 
 /// Un vetro: l'impronta di sé e di ciò che ha sotto, il suo disegno, dove si vede, che cosa guarda, e per ogni tessera che
 /// guarda il primo disegno che serve.
-struct Vetro {
-    h: u64,
+pub(crate) struct Vetro {
+    pub h: u64,
     i: u32,
-    vede: Rect,
+    pub vede: Rect,
     guarda: Rect,
-    f: i32,
-    passate: u32,
+    pub f: i32,
+    pub passate: u32,
     da: Vec<u32>,
 }
 
 #[derive(Default)]
 pub struct Lista {
-    w: i32,
-    h: i32,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
     /// Tessere per riga.
-    tw: i32,
-    d: Vec<Disegno>,
-    s: Scorte,
+    pub(crate) tw: i32,
+    pub(crate) d: Vec<Disegno>,
+    pub(crate) s: Scorte,
     /// Le lettere già in una scritta.
     scritte: usize,
     tessere: Vec<Tessera>,
-    /// Le impronte di ciò che c'è sullo schermo.
-    prima: Vec<u64>,
-    vetri: Vec<Vetro>,
-    vetri_prima: Vec<(u64, Arc<Griglia>)>,
+    /// Le impronte di ciò che c'è sullo schermo, e chi lo ha dipinto: una scheda, o 0 se il processore.
+    pub(crate) prima: Vec<u64>,
+    pub(crate) chi: u32,
+    pub(crate) vetri: Vec<Vetro>,
+    pub(crate) vetri_prima: Vec<(u64, Arc<Griglia>)>,
     luci: Vec<(u64, u32)>,
     luci_prima: Vec<(u64, u32)>,
     /// I fogli con gli angoli messi via, dal più vecchio.
     aperti: Vec<(Rect, i32, u32)>,
     tracciati: BTreeMap<u64, (Arc<Mask>, u32)>,
+    forme: Angoli,
     foto: BTreeMap<u64, Foto>,
     giro: u32,
 }
 
 /// Le tessere che `r` tocca, `tw` per riga: posto e rettangolo.
-fn tessere(tw: i32, r: Rect) -> impl Iterator<Item = (usize, Rect)> {
+pub(crate) fn tessere(tw: i32, r: Rect) -> impl Iterator<Item = (usize, Rect)> {
     let lato = (1 << LATO) - 1;
     let (x, y) = (r.x >> LATO..(r.r() + lato) >> LATO, r.y >> LATO..(r.b() + lato) >> LATO);
     y.flat_map(move |j| x.clone().map(move |i| ((j * tw + i) as usize, Rect::new(i << LATO, j << LATO, 1 << LATO, 1 << LATO))))
 }
 
 /// `c` tocca uno dei quattro angoli di lato `k` di `r`?
-fn angolo(c: &Rect, r: &Rect, k: i32) -> bool {
+pub(crate) fn angolo(c: &Rect, r: &Rect, k: i32) -> bool {
     k > 0 && (c.x < r.x + k || c.r() > r.r() - k) && (c.y < r.y + k || c.b() > r.b() - k)
 }
 
@@ -138,7 +141,7 @@ impl Cosa {
     }
 
     /// Dove copre del tutto ciò che c'è sotto: il rettangolo e il raggio degli angoli.
-    fn copre(&self) -> Option<(Rect, i32)> {
+    pub(crate) fn copre(&self) -> Option<(Rect, i32)> {
         match *self {
             Cosa::Piena { r, rad, c } if alpha(c[0] & c[1]) == 255 => Some((r, rad)),
             Cosa::Immagine { r, rad, opaca: true, .. } | Cosa::Vetro { r, rad, .. } => Some((r, rad)),
@@ -147,7 +150,7 @@ impl Cosa {
     }
 
     /// Può cambiare qualche pixel di `c`, che sta nella sua area?
-    fn tocca(&self, c: &Rect) -> bool {
+    pub(crate) fn tocca(&self, c: &Rect) -> bool {
         let dentro = |r: &Rect| c.x >= r.x && c.y >= r.y && c.r() <= r.r() && c.b() <= r.b();
         match *self {
             Cosa::Filo { r, rad, w, .. } => {
@@ -174,8 +177,8 @@ impl Cosa {
             Cosa::Segmento { a, d, rag, c } => una(trita(5, &[a.0, a.1, d.0, d.1, rag, c as i32])),
             Cosa::Maschera { ref m, x, y, c } => una(trita_64(trita(6, &[x, y, c as i32]), m.id)),
             // Una finestra su un'immagine ferma: aprendosi non cambia ciò che già si vedeva.
-            Cosa::Immagine { r, rad, come: Come::Finestra, velo, .. } => (q(7, &r, &[rad, velo as i32]), trita(7, &[velo as i32])),
-            Cosa::Immagine { ref b, r, rad, come, velo, .. } => una(q(8, &r, &[rad, b.w, b.h, come as i32, velo as i32])),
+            Cosa::Immagine { r, rad, come: Come::Da(x, y), .. } => (q(7, &r, &[rad, x, y]), trita(7, &[x, y])),
+            Cosa::Immagine { ref b, r, rad, .. } => una(q(8, &r, &[rad, b.w, b.h])),
             Cosa::Vetro { r, rad, tinta, f, passate, .. } => una(q(9, &r, &[rad, tinta as i32, f, passate as i32])),
             Cosa::Rendi { r, rad, .. } => una(q(10, &r, &[rad])),
             Cosa::Prendi { .. } | Cosa::Scritta { .. } => una(0),
@@ -210,6 +213,11 @@ impl Lista {
 
     /// Un disegno, la parte che cade in `clip` (dentro lo schermo), con opacità `op`.
     pub fn metti(&mut self, clip: Rect, op: u32, mut cosa: Cosa) {
+        if let Cosa::Immagine { ref b, r, ref mut come, .. } = cosa {
+            if *come == Come::Stira && (b.w, b.h) == (r.w, r.h) {
+                *come = Come::Da(r.x, r.y);
+            }
+        }
         let area = cosa.area().intersect(&clip);
         if area.is_empty() || op == 0 || cosa.invisibile() {
             return;
@@ -219,13 +227,12 @@ impl Lista {
         // Pixel per pixel, in ogni tessera contano solo i suoi: così un video in una pagina non fa ridipingere la pagina.
         let mut pezzi = None;
         match cosa {
-            Cosa::Immagine { ref b, r, come, ref mut opaca, .. } => {
+            Cosa::Immagine { ref b, come, ref mut opaca, .. } => {
                 let f = self.foto.entry(b.px.ver()).or_insert_with(|| Foto::di(b));
                 (f.giro, *opaca) = (self.giro, f.opaca);
                 match come {
-                    Come::Finestra => pezzi = Some((&*f, 0, 0)),
-                    Come::Stira if (b.w, b.h) == (r.w, r.h) => pezzi = Some((&*f, r.x, r.y)),
-                    _ => (agli, altrove) = [agli; 2].map(|h| trita_64(h, f.parte(Rect::new(0, 0, b.w, b.h)))).into(),
+                    Come::Da(x, y) => pezzi = Some((&*f, x, y)),
+                    Come::Stira => (agli, altrove) = [agli; 2].map(|h| trita_64(h, f.parte(Rect::new(0, 0, b.w, b.h)))).into(),
                 }
             }
             Cosa::Vetro { f, passate, ref mut n, .. } => {
@@ -234,7 +241,7 @@ impl Lista {
                 let sotto = || tessere(self.tw, guarda).map(|(k, _)| self.tessere[k]);
                 let h = sotto().fold(trita(agli, &[area.x, area.y, area.w, area.h]), |h, t| trita_64(h, t.h));
                 (agli, altrove) = (h, h);
-                let g = self.vetri_prima.iter().find(|v| v.0 == h).map(|v| v.1.clone());
+                let g = self.vetri_prima.iter().find(|v| v.0 == h && !v.1.px.is_empty()).map(|v| v.1.clone());
                 self.vetri.push(Vetro { h, i, vede: area, guarda, f, passate, da: if g.is_none() { sotto().map(|t| t.da).collect() } else { Vec::new() } });
                 self.s.vetri.push(g);
             }
@@ -262,7 +269,8 @@ impl Lista {
                 t.h = trita_64(trita(t.h, &[parte(&c, &q)]), h);
             }
         }
-        self.d.push(Disegno { area, op, cosa });
+        let q = self.forme.di(&cosa);
+        self.d.push(Disegno { area, op, cosa, q });
     }
 
     /// In `r` c'è qualcosa che si dipinge altrove, con impronta `h`.
@@ -286,7 +294,7 @@ impl Lista {
         // In ogni colonna di tessere contano solo le sue lettere.
         let seme = trita(op as u64, &[12, y, base, obliquo, c as i32]);
         let (mut area, mut col, mut h, mut alto) = (Rect::default(), 0..0, seme, Rect::default());
-        let chiudi = |t: &mut [Tessera], tw: i32, col: &core::ops::Range<i32>, alto: Rect, h: u64| {
+        let chiudi = |t: &mut [Tessera], tw: i32, col: &Range<i32>, alto: Rect, h: u64| {
             for j in alto.y >> LATO..(alto.b() + 63) >> LATO {
                 t[(j * tw) as usize..][col.start as usize..col.end as usize].iter_mut().for_each(|t| t.h = trita_64(t.h, h));
             }
@@ -313,7 +321,7 @@ impl Lista {
         }
         chiudi(&mut self.tessere, self.tw, &col, alto, h);
         let n = (self.s.lettere.len() - da) as u32;
-        self.d.push(Disegno { area, op, cosa: Cosa::Scritta { da: da as u32, n, y, base, obliquo, c } });
+        self.d.push(Disegno { area, op, cosa: Cosa::Scritta { da: da as u32, n, y, base, obliquo, c }, q: None });
     }
 
     /// Un tracciato, trasformato in `x·sx + tx`, `y·sy + ty`. Le curve si fanno una volta e si tengono.
@@ -364,7 +372,7 @@ impl Lista {
             let suoi: Vec<&Disegno> = self.d[da as usize..].iter().filter(|d| !d.area.intersect(&r).is_empty()).collect();
             let (mut riga, mut somma) = (vec![0; r.w as usize], 0);
             for y in (r.y..r.b()).step_by(4) {
-                let mut t = Tela { buf: &mut riga, passo: 0, x: r.x, y, alfa: false };
+                let mut t = Tela { buf: &mut riga, passo: r.w as usize, x: r.x, y, alfa: false };
                 for d in &suoi {
                     let cl = d.area.intersect(&Rect::new(r.x, y, r.w, 1));
                     if !cl.is_empty() {
@@ -380,7 +388,7 @@ impl Lista {
     }
 
     /// Le tessere diverse da ciò che c'è sullo schermo, e per ognuna il primo disegno che serve.
-    fn sporche(&self) -> Vec<bool> {
+    pub(crate) fn sporche(&self) -> Vec<bool> {
         let tutte = self.prima.len() != self.tessere.len();
         let mut v: Vec<bool> = self.tessere.iter().enumerate().map(|(k, t)| tutte || self.prima[k] != t.h).collect();
         // Per sfocare serve tutto ciò che un vetro guarda, dipinto da capo.
@@ -401,7 +409,7 @@ impl Lista {
         z
     }
 
-    fn unisci(&self, sporche: &[bool]) -> Vec<Rect> {
+    pub(crate) fn unisci(&self, sporche: &[bool]) -> Vec<Rect> {
         let mut v: Vec<Rect> = Vec::new();
         // Chi si tocca diventa un rettangolo solo.
         let unisci = |v: &mut Vec<Rect>, mut r: Rect| {
@@ -423,16 +431,13 @@ impl Lista {
         v
     }
 
-    /// Porta `buf` (righe di `passo` pixel) dal fotogramma di prima a questo: ritorna le zone cambiate, al massimo quattro.
-    pub fn dipingi(&mut self, buf: &mut [u32], passo: usize, team: &dyn Team) -> Vec<Rect> {
-        let sporche = self.sporche();
-        let mut serve: Vec<u32> = self.tessere.iter().zip(&sporche).map(|(t, s)| if *s { t.da } else { u32::MAX }).collect();
-        // Per poche tessere chiamare gli altri processori costa più che dipingerle.
-        let team = if sporche.iter().filter(|s| **s).count() < 8 { &Solo } else { team };
-        // Dall'ultimo pezzo al primo: ogni vetro da fare vuole pronte le sue tessere com'erano prima di lui.
+    /// I pezzi in cui si dipinge, in ordine: il vetro da sfocare prima (tranne che nel primo pezzo), quali disegni, e per ogni
+    /// tessera il primo che le serve.
+    pub(crate) fn pezzi(&self, sporche: &[bool]) -> Vec<(Option<usize>, Range<usize>, Vec<u32>)> {
+        let mut serve: Vec<u32> = self.tessere.iter().zip(sporche).map(|(t, s)| if *s { t.da } else { u32::MAX }).collect();
+        // Dall'ultimo al primo: ogni vetro da fare vuole pronte le sue tessere com'erano prima di lui.
         let (mut pezzi, mut fine) = (Vec::new(), self.d.len());
-        for n in (0..self.vetri.len()).rev() {
-            let v = &self.vetri[n];
+        for (n, v) in self.vetri.iter().enumerate().rev() {
             if self.s.vetri[n].is_none() && tessere(self.tw, v.vede).any(|(k, _)| sporche[k]) {
                 pezzi.push((Some(n), v.i as usize..fine, serve.clone()));
                 tessere(self.tw, v.guarda).zip(&v.da).for_each(|((k, _), da)| serve[k] = serve[k].min(*da));
@@ -440,7 +445,19 @@ impl Lista {
             }
         }
         pezzi.push((None, 0..fine, serve));
-        for (vetro, quali, serve) in pezzi.into_iter().rev() {
+        pezzi.reverse();
+        pezzi
+    }
+
+    /// Porta `buf` (righe di `passo` pixel) dal fotogramma di prima a questo: ritorna le zone cambiate, al massimo quattro.
+    pub fn dipingi(&mut self, buf: &mut [u32], passo: usize, team: &dyn Team) -> Vec<Rect> {
+        if core::mem::take(&mut self.chi) != 0 {
+            self.prima.clear();
+        }
+        let sporche = self.sporche();
+        // Per poche tessere chiamare gli altri processori costa più che dipingerle.
+        let team = if sporche.iter().filter(|s| **s).count() < 8 { &Solo } else { team };
+        for (vetro, quali, serve) in self.pezzi(&sporche) {
             if let Some(n) = vetro {
                 let v = &self.vetri[n];
                 self.s.vetri[n] = Some(Arc::new(Griglia::di(v.vede, v.f, v.passate, buf, passo, (self.w, self.h))));
@@ -453,7 +470,7 @@ impl Lista {
     }
 
     /// I disegni `quali`, ognuno nelle tessere a cui serve.
-    fn fasce(&self, quali: core::ops::Range<usize>, serve: &[u32], buf: &mut [u32], passo: usize, team: &dyn Team) {
+    fn fasce(&self, quali: Range<usize>, serve: &[u32], buf: &mut [u32], passo: usize, team: &dyn Team) {
         struct Fette(*mut u32, usize);
         // SAFETY: ogni fascia ha righe sue.
         unsafe impl Sync for Fette {}
@@ -490,7 +507,7 @@ impl Lista {
     }
 
     /// Il fotogramma è sullo schermo: resta quel che serve al prossimo.
-    fn fine(&mut self) {
+    pub(crate) fn fine(&mut self) {
         self.prima.clear();
         self.prima.extend(self.tessere.iter().map(|t| t.h));
         self.vetri_prima.clear();
@@ -502,6 +519,7 @@ impl Lista {
             self.tracciati.retain(|_, t| t.1 == giro);
         }
         self.giro = giro.wrapping_add(1);
+        self.forme.fine();
         self.vuota();
     }
 }

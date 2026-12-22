@@ -66,12 +66,14 @@ pub enum AppKind {
     Setup,
     /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
     Proprieta,
+    /// Diapason (docs/diapason.md): scrivere, registrare e mixare musica; in fondo, i numeri salvati non cambiano.
+    Diapason,
     /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
     Pkg(u8),
 }
 
-pub const ALL_APPS: [AppKind; 29] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina];
+pub const ALL_APPS: [AppKind; 30] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina, AppKind::Diapason];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -110,6 +112,7 @@ impl AppKind {
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
+            AppKind::Diapason => "Diapason",
             // Il nome lo dà il pacchetto: non si traduce.
             AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
@@ -130,6 +133,7 @@ impl AppKind {
             AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
+            AppKind::Diapason => AppIcon::Diapason,
             AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -192,6 +196,7 @@ impl AppKind {
             AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
+            AppKind::Diapason => "diapason musica registra comporre mixer brano canzone daw garageband logic pro tools ableton midi",
             AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
@@ -232,6 +237,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Notes
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
         AppKind::Base
+    } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("diapason") {
+        AppKind::Diapason
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("ics") {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
@@ -281,6 +288,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Video { .. } => AppIcon::Movie,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Griglia => AppIcon::Sheet,
         Kind::Text(_) if app_for_file(k, name) == AppKind::Contacts => AppIcon::Contacts,
+        Kind::Text(_) if app_for_file(k, name) == AppKind::Diapason => AppIcon::Diapason,
         Kind::Text(_) => AppIcon::Text,
         Kind::Code(_) => AppIcon::Code,
         Kind::Office(_) => match app_for_file(k, name) {
@@ -346,17 +354,46 @@ pub enum Req {
     Cerca(bool),
     /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
     Luce(AppKind, Option<bool>),
+    /// Due parole sul foglio di chi lo chiede, come l'eco di un comando.
+    Eco(String),
+    /// Il confronto fra due documenti: com'era il primo, com'è il secondo.
+    Confronta(Id, Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
 
-/// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
-#[derive(Default)]
+/// Una miniatura: se è ridotta da un'altra (si rifà in un attimo, e non si salva), e l'ultimo disegno in cui è servita.
+struct Mini {
+    b: Bitmap,
+    ridotta: bool,
+    giro: u32,
+}
+
+impl Mini {
+    fn serve(&self, giro: u32) -> bool {
+        giro.wrapping_sub(self.giro) <= 1
+    }
+}
+
+/// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza, istante).
 pub struct Thumbs {
-    map: BTreeMap<(Id, i32, i32, i32), Bitmap>,
+    map: BTreeMap<(Id, i32, i32, i32), Mini>,
     /// Miniature generate (non lette dalla cache): serve a sapere quando salvare la cache.
     pub made: u32,
+    /// Quanto è grande il foglio che si disegna rispetto al vero, in 1024esimi: meno se si sta aprendo o se è nei Tavoli.
+    pub(crate) scala: i32,
+    /// Conta i disegni della scena.
+    pub(crate) giro: u32,
 }
+
+impl Default for Thumbs {
+    fn default() -> Thumbs {
+        Thumbs { map: BTreeMap::new(), made: 0, scala: 1024, giro: 0 }
+    }
+}
+
+/// Oltre questi pixel (32 MB) le miniature che non servono più se ne vanno, dalla più vecchia.
+const MINIATURE: usize = 8 << 20;
 
 /// Impronta dei parametri che generano la miniatura di `id` (foto, video, copertina generati);
 /// `None` per le istantanee e gli altri file (non vanno nella cache su disco).
@@ -377,24 +414,69 @@ impl Thumbs {
 
     /// Fotogramma `t` (video) o immagine fissa.
     pub fn frame(&mut self, fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> &Bitmap {
-        if self.map.len() > 260 {
-            self.map.clear();
-        }
         let (w, h) = (w.clamp(1, 2400), h.clamp(1, 1600));
-        if !self.map.contains_key(&(id, w, h, t)) {
-            self.made = self.made.wrapping_add(1);
+        let k = (id, w, h, t);
+        if !self.map.contains_key(&k) {
+            self.sfoltisci();
+            let b = self.riduci(k).or_else(|| {
+                let (w, h) = self.madre(fs, k)?;
+                let s = core::mem::replace(&mut self.scala, 1024);
+                self.frame(fs, id, w, h, t);
+                self.scala = s;
+                self.riduci(k)
+            });
+            let ridotta = b.is_some();
+            let b = b.unwrap_or_else(|| {
+                self.made = self.made.wrapping_add(1);
+                // Il foglio si è fermato: quella letta mentre si muoveva era grande quasi uguale, e non serve più.
+                self.map.retain(|k, m| k.0 != id || k.3 != t || (k.1 - w).abs() > w / 16 || m.serve(self.giro));
+                genera(fs, id, w, h, t)
+            });
+            self.map.insert(k, Mini { b, ridotta, giro: 0 });
         }
-        self.map.entry((id, w, h, t)).or_insert_with(|| match fs.get(id).map(|n| &n.kind) {
-            Some(Kind::Image { cap, .. }) if *cap > 0 => fs.captures.get(*cap as usize - 1).map(|b| b.downscale(w, h)).unwrap_or_default(),
-            Some(Kind::Video { cap, frames, .. }) if *cap > 0 => {
-                let k = (*cap as usize - 1) + (t / 16).max(0) as usize % (*frames).max(1) as usize;
-                fs.captures.get(k).map(|b| b.downscale(w, h)).unwrap_or_default()
-            }
-            Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
-            Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
-            _ => Bitmap::new(w, h, 0xFF808080),
-        })
+        let m = self.map.get_mut(&k).unwrap();
+        m.giro = self.giro;
+        &m.b
+    }
+
+    /// La miniatura `k` da una già letta dal file con le stesse proporzioni e grande almeno il doppio. Finché il foglio è in
+    /// piccolo basta quasi: quella è una stima del vero, e la molla che apre il foglio passa un filo oltre.
+    fn riduci(&self, (id, w, h, t): (Id, i32, i32, i32)) -> Option<Bitmap> {
+        let ferma = self.scala == 1024;
+        let da = if ferma { 2 * w } else { w * 15 / 16 };
+        let uguali = |k: &(Id, i32, i32, i32)| (k.1 * h - k.2 * w).abs() <= if ferma { k.1.max(k.2) } else { k.1 * h / 16 };
+        let (_, m) = self.map.range((id, da, 0, 0)..(id + 1, 0, 0, 0)).find(|(k, m)| !m.ridotta && k.3 == t && uguali(k))?;
+        Some(if m.b.w >= 2 * w { m.b.downscale(w, h) } else { m.b.resample(w, h) })
+    }
+
+    /// La misura da leggere dal file per ridurre poi da lì: 512 pixel per tutte le piccole di una foto vera, e per un foglio in
+    /// piccolo quella che ha da grande. Un filmato che va avanti no: ogni fotogramma serve una volta.
+    fn madre(&self, fs: &Fs, (id, w, h, t): (Id, i32, i32, i32)) -> Option<(i32, i32)> {
+        let vera = match &fs.get(id)?.kind {
+            Kind::Image { cap, .. } | Kind::Video { cap, .. } => *cap > 0,
+            Kind::Audio { dati, .. } => !dati.is_empty(),
+            _ => false,
+        };
+        let (a, b) = aspect(fs, id);
+        let m = a.max(b);
+        if t != 0 {
+            None
+        } else if vera && w.max(h) <= 256 && (m > 512 || m == 1) {
+            Some((512 * a / m, 512 * b / m))
+        } else {
+            (self.scala != 1024).then(|| (w * 1024 / self.scala.max(1), h * 1024 / self.scala.max(1)))
+        }
+    }
+
+    /// Via le ridotte che non servono più, e se le altre sono tante anche quelle, dalla più vecchia.
+    fn sfoltisci(&mut self) {
+        let giro = self.giro;
+        self.map.retain(|_, m| !m.ridotta || m.serve(giro));
+        let mut n: usize = self.map.values().map(|m| m.b.px.len()).sum();
+        while n > MINIATURE {
+            let Some((&k, _)) = self.map.iter().filter(|(_, m)| !m.serve(giro)).max_by_key(|(_, m)| giro.wrapping_sub(m.giro)) else { return };
+            n -= self.map.remove(&k).map_or(0, |m| m.b.px.len());
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -405,7 +487,8 @@ impl Thumbs {
     pub fn export(&self, fs: &Fs) -> Vec<([u32; 6], &Bitmap)> {
         self.map
             .iter()
-            .filter_map(|(&(id, w, h, t), b)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], b)))
+            .filter(|(_, m)| !m.ridotta)
+            .filter_map(|(&(id, w, h, t), m)| Some(([1, id as u32, w as u32, h as u32, t as u32, gen_tag(fs, id)?], &m.b)))
             .collect()
     }
 
@@ -414,12 +497,25 @@ impl Thumbs {
         let id = key[1] as Id;
         let ok = key[0] == 1 && gen_tag(fs, id) == Some(key[5]) && b.w == key[2] as i32 && b.h == key[3] as i32;
         if ok && self.map.len() < 260 {
-            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), b);
+            self.map.insert((id, key[2] as i32, key[3] as i32, key[4] as i32), Mini { b, ridotta: false, giro: self.giro });
         }
         ok
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+}
+
+/// La miniatura dal file: per le foto vere legge tutti i pixel, per le copertine apre il brano.
+fn genera(fs: &Fs, id: Id, w: i32, h: i32, t: i32) -> Bitmap {
+    let scatto = |n: usize| fs.captures.get(n).map(|b| b.downscale(w, h)).unwrap_or_default();
+    match fs.get(id).map(|n| &n.kind) {
+        Some(Kind::Image { cap, .. }) if *cap > 0 => scatto(*cap as usize - 1),
+        Some(Kind::Video { cap, frames, .. }) if *cap > 0 => scatto(*cap as usize - 1 + (t / 16).max(0) as usize % (*frames).max(1) as usize),
+        Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
+        Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
+        Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
+        _ => Bitmap::new(w, h, 0xFF808080),
     }
 }
 
@@ -517,6 +613,8 @@ pub struct Ctx<'a> {
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,
+    /// La tastiera dice anche quando un tasto torna su (`App::su`).
+    pub tiene: bool,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
     /// L'utente della sessione ha una password.
@@ -690,6 +788,54 @@ pub struct Scelti {
     /// I primi due con la parola, se ci sta; gli altri solo il segno. Ognuno ha il suo segno.
     pub verbi: Vec<MenuItem>,
     pub lascia: u16,
+    /// Strumenti accanto alla scelta: i comandi stanno appena sopra questo pezzo di testo (o oggetto), senza conto e
+    /// senza ×. Un `MenuItem::sep` è un filo; Grassetto, Corsivo e Sottolineato si scrivono con la loro lettera.
+    pub accanto: Option<Rect>,
+}
+
+impl Scelti {
+    /// Pochi comandi accanto a `r`, dentro `area`.
+    pub fn accanto(area: Rect, r: Rect, verbi: Vec<MenuItem>) -> Scelti {
+        Scelti { area, conto: String::new(), verbi, lascia: 0, accanto: Some(r) }
+    }
+}
+
+/// Che cosa si può scrivere adesso (`App::suggeriti`): il sistema lo mostra sotto `sotto` mentre si scrive. Si sceglie
+/// con le frecce e Invio o col mouse; la scelta `k` arriva a `App::menu` come voce `id + k`.
+pub struct Suggeriti {
+    pub sotto: Rect,
+    pub id: u16,
+    /// Il primo è già scelto: solo quando l'elenco è stato chiesto (la «/» di Appunti), mai mentre si scrive.
+    pub primo: bool,
+    pub voci: Vec<Suggerito>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Suggerito {
+    pub prima: Prima,
+    pub testo: String,
+    /// In fondo a destra: l'indirizzo, che cosa vuole la funzione.
+    pub coda: String,
+}
+
+/// Che cosa sta prima del testo di un suggerimento.
+#[derive(Clone, PartialEq)]
+pub enum Prima {
+    Niente,
+    Segno(crate::icons::Sym),
+    /// Il ritratto di chi si chiama così.
+    Volto,
+    Lettere(String),
+}
+
+/// Lo sbaglio dove sta il cursore (`App::sbaglio`): l'app lo segna con un'onda (`ui::onda`), il sistema lo dice accanto
+/// a `dove`, col rimedio da premere (la voce `id`, che è anche Alt+Invio).
+pub struct Sbaglio {
+    pub dove: Rect,
+    pub frase: String,
+    /// Come si scrive; vuoto si toglie, `None` se un rimedio non c'è.
+    pub giusto: Option<String>,
+    pub id: u16,
 }
 
 /// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
@@ -702,6 +848,19 @@ pub struct Fatto {
     pub annulla: u16,
 }
 
+/// La scelta di un colore (`Chiede::Colore`); i colori sono `0xRRGGBB`.
+pub struct Colore {
+    /// Quel che si sta colorando: il foglietto sta sotto, o sopra se non c'è posto.
+    pub sotto: Rect,
+    pub ora: Option<u32>,
+    /// Quelli che il documento ha già, dal primo che si incontra.
+    pub usati: Vec<u32>,
+    /// Come si chiama «senza colore», se si può.
+    pub niente: Option<&'static str>,
+    /// Torna uguale in `App::colore`.
+    pub id: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -710,10 +869,21 @@ pub enum Chiede {
     Apri(alloc::boxed::Box<dyn App>),
     /// Davanti agli altri.
     Davanti,
+    /// Come il verde del titolo (vero) o il giallo.
+    Zoom(bool),
+    /// Tutto lo schermo, senza niente di nostro intorno, o di nuovo una finestra.
+    Intero(bool),
     /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
     Menu(Vec<MenuItem>, i32, i32),
+    /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.
+    Colore(Colore),
+    /// Il foglio diventa di quest'altra app, col suo file: stesso posto, stessa finestra.
+    Diventa(alloc::boxed::Box<dyn App>, Option<Id>),
     Chiudi,
 }
+
+/// Una scheda dell'app scelta dal «+N» del titolo: `App::menu` la riceve come `SUE` più il suo numero (`App::schede`).
+pub const SUE: u16 = 60_000;
 
 pub trait App {
     fn kind(&self) -> AppKind;
@@ -737,6 +907,23 @@ pub trait App {
     fn fatto(&self) -> Option<Fatto> {
         None
     }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        None
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        None
+    }
+    /// Il colore scelto (`Chiede::Colore`); `None` è «senza colore».
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, _c: Option<u32>) {}
+    /// L'inizio (`apps/inizio.rs`): i nomi dei modelli da cui partire, il primo è il foglio vuoto, e quanto è grande
+    /// la loro pagina in piccolo.
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&[], (0, 0))
+    }
+    /// Il foglio, ancora vuoto, prende il modello `k`; `ora` è adesso (minuti dal 1/1/2026).
+    fn modello(&mut self, _k: usize, _ora: u32) {}
+    /// Il foglio in piccolo, nella pagina `r`.
+    fn in_piccolo(&self, _p: &mut Painter, _r: Rect, _th: &Theme) {}
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
     fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
         None
@@ -808,6 +995,13 @@ pub trait App {
     /// Le voci della riga ridisegnate in `r` (app a comandi; con `has_toolbar` il sistema chiama
     /// `toolbar`).
     fn draw_riga(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// Le schede che l'app avrebbe in un titolo suo (i programmi Windows): i nomi, e quale è davanti. Il sistema le mostra
+    /// nel titolo come le sue, a destra.
+    fn schede(&self) -> Option<(Vec<String>, usize)> {
+        None
+    }
+    /// La persona ha premuto la scheda `k`, o ci ha fatto un clic `destro`.
+    fn scheda(&mut self, _cx: &mut Ctx, _k: usize, _destro: bool) {}
     /// La riga è salita nell'intestazione (`su`) o è al suo posto; salita, le voci stanno `dx` punti
     /// più a destra: i menu che ne scendono le seguono.
     fn riga_su(&mut self, _su: bool, _dx: i32) {}
@@ -913,6 +1107,12 @@ pub trait App {
     fn claims(&self, _k: Key, _m: Mods) -> bool {
         false
     }
+    /// Nel titolo non serve il nome dell'app: quello che c'è è già tutto (un programma ospitato che non ce lo mette da sé).
+    fn solo_titolo(&self) -> bool {
+        false
+    }
+    /// Il tasto `k` è tornato su, o (`None`) è cambiato solo un modificatore: per i giochi, che guardano quanto resta giù.
+    fn su(&mut self, _cx: &mut Ctx, _k: Option<Key>, _m: Mods) {}
     /// Il tasto rosso del telefono a tasti (Super da solo): vero se l'app lo usa (in chiamata il
     /// Telefono termina), se no apre l'Indice.
     fn rosso(&mut self, _cx: &mut Ctx) -> bool {
@@ -930,6 +1130,16 @@ pub trait App {
     /// Salva il lavoro, se è cambiato, e dice il documento del foglio. Lo chiama il sistema dopo
     /// una pausa, alla chiusura e con Ctrl+S, che poi lo sigilla. `None`: l'app non ha documenti.
     fn autosave(&mut self, _cx: &mut Ctx) -> Option<Id> {
+        None
+    }
+    /// Nel foglio diviso (`desk/divisa.rs`) si scrive nell'altra metà (`si`), o di nuovo qui: il cursore non si vede.
+    fn dorme(&mut self, _si: bool) {}
+    /// Il documento è stato sigillato: ciò che è cambiato si conta da qui.
+    fn sigillato(&mut self) {}
+    /// Il documento `f` è cambiato nell'altra metà: entra come una modifica, senza spostarsi da dove si era.
+    fn riprendi(&mut self, _fs: &Fs, _f: Id) {}
+    /// Una seconda app uguale, per l'altra metà, se non basta rifarla (quelle fuori dal kernel sono contate).
+    fn gemella(&self, _fs: &Fs, _f: Option<Id>) -> Option<alloc::boxed::Box<dyn App>> {
         None
     }
     /// Zona libera dell'intestazione: al massimo 3 verbi dell'app, che il sistema disegna al centro
@@ -999,5 +1209,62 @@ pub trait App {
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
     fn pagina(&self) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Di una foto vera si leggono i pixel una volta per tutte le misure piccole, e ogni misura è la sua media.
+    #[test]
+    fn una_foto_si_legge_una_volta() {
+        let mut fs = Fs::empty();
+        let id = fs.add(0, "mare.jpg", Kind::Image { scene: art::Scene::Sunset, seed: 1, w: 1280, h: 800, cap: 1 }, 1, 0);
+        fs.captures.push(art::photo(art::Scene::Sunset, 1, 1280, 800, 0));
+        let mut t = Thumbs::default();
+        for (w, h) in [(64, 40), (128, 80), (200, 125), (64, 40)] {
+            let vera = fs.captures[0].downscale(w, h);
+            let b = t.get(&fs, id, w, h);
+            assert_eq!((b.w, b.h), (w, h));
+            let diff: u32 = b.px.iter().zip(&vera.px[..]).map(|(a, b)| (a >> 8 & 255).abs_diff(b >> 8 & 255)).sum();
+            assert!(diff <= 2 * (w * h) as u32, "{w}x{h}: {diff}");
+        }
+        assert_eq!((t.made, t.len()), (1, 4));
+        // Ferma, una grande si rilegge: si vede tutta, e deve essere esatta.
+        assert!(t.get(&fs, id, 600, 375).px == fs.captures[0].downscale(600, 375).px);
+        // In piccolo si tira quella che c'è, anche se il foglio passa un filo oltre il vero.
+        for s in [300, 700, 1000, 1030] {
+            t.scala = s;
+            t.giro += 1;
+            assert_eq!(t.get(&fs, id, 600 * s / 1024, 375 * s / 1024).w, 600 * s / 1024);
+        }
+        assert_eq!(t.made, 2);
+        // Le ridotte che non servono più se ne sono andate.
+        assert_eq!(t.len(), 4);
+    }
+
+    /// Le miniature viste tempo fa non restano in memoria per sempre, quelle sullo schermo sì.
+    #[test]
+    fn le_miniature_vecchie_se_ne_vanno() {
+        let mut fs = Fs::empty();
+        let ids: Vec<Id> = (0..60).map(|i| fs.add(0, &alloc::format!("{i}.jpg"), Kind::Image { scene: art::Scene::Sunset, seed: 1, w: 1000, h: 1000, cap: 1 }, 1, 0)).collect();
+        fs.captures.push(Bitmap::new(1000, 1000, 0xFF10_2030));
+        let mut t = Thumbs::default();
+        for &id in &ids {
+            t.giro += 1;
+            t.get(&fs, ids[0], 600, 600);
+            t.get(&fs, id, 600, 600);
+        }
+        assert!(t.map.values().map(|m| m.b.px.len()).sum::<usize>() <= MINIATURE + 360_000 && t.len() > 20);
+        assert!(t.map.contains_key(&(ids[0], 600, 600, 0)) && !t.map.contains_key(&(ids[1], 600, 600, 0)));
+        assert_eq!(t.made, 60);
+        // Tutte sullo schermo insieme: restano, se no si rifarebbero a ogni disegno.
+        t.giro += 2;
+        ids.iter().for_each(|&id| drop(t.get(&fs, id, 600, 600).w));
+        let made = t.made;
+        t.giro += 1;
+        ids.iter().for_each(|&id| drop(t.get(&fs, id, 600, 600).w));
+        assert_eq!((t.made, t.len()), (made, 60));
     }
 }

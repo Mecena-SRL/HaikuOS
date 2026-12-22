@@ -26,7 +26,8 @@ int main(void) {
     HANDLE f = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 100000, "nome");
     int *a = MapViewOfFile(f, FILE_MAP_WRITE, 0, 0, 0), *c = MapViewOfFile(f, FILE_MAP_WRITE, 0, 65536, 0);
     a[65536 / 4] = 42;
-    printf("vista: %d, chiuse %d %d %d\n", *c, UnmapViewOfFile(a), UnmapViewOfFile(c), CloseHandle(f));
+    printf("vista: %d", *c);
+    printf(", chiuse %d %d %d\n", UnmapViewOfFile(a), UnmapViewOfFile(c), CloseHandle(f));
     int ok = 0;
     for (int i = 0; i < 200; i++) {
         f = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 64 << 20, 0);
@@ -35,6 +36,26 @@ int main(void) {
         CloseHandle(f);
     }
     printf("riusata: %d\n", ok);
+
+    // Un file scritto dalla memoria: si allunga quanto serve e tiene quello che ci si mette; da una copia non torna niente.
+    WCHAR dove[MAX_PATH + 16];
+    GetTempPathW(MAX_PATH, dove);
+    HANDLE h = CreateFileW(wcscat(dove, L"vista.sav"), GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    f = CreateFileMappingW(h, 0, PAGE_READWRITE, 0, 8192, 0);
+    char *q = MapViewOfFile(f, FILE_MAP_WRITE, 0, 0, 0);
+    strcpy(q + 5000, "salvato");
+    FlushViewOfFile(q, 0);
+    SetFilePointer(h, 5000, 0, FILE_BEGIN);
+    ReadFile(h, b, 8, &n, 0);
+    printf("file %lu: %s", GetFileSize(h, 0), b);
+    strcpy(q + 5000, "ancora");
+    UnmapViewOfFile(q);
+    q = MapViewOfFile(f, FILE_MAP_COPY, 0, 0, 0);
+    q[5000] = 'X';
+    UnmapViewOfFile(q);
+    SetFilePointer(h, 5000, 0, FILE_BEGIN);
+    ReadFile(h, b, 8, &n, 0);
+    printf(", %s %d%d%d\n", b, CloseHandle(f), CloseHandle(h), DeleteFileW(dove));
 
     WCHAR *p, g[40];
     SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, 0, &p);

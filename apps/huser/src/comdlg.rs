@@ -27,6 +27,8 @@ pub struct Ask {
     pub save: bool,
     pub many: bool,
     pub folder: bool,
+    /// Un file, o una cartella.
+    pub any: bool,
     pub title: Vec<u16>,
     pub dir: Vec<u16>,
     pub name: Vec<u16>,
@@ -46,7 +48,7 @@ pub unsafe fn ask(owner: Hwnd, q: &Ask) -> Result<Option<(Vec<Vec<u16>>, u32)>, 
         t.filter(|_| s.file.is_none()).inspect(|_| s.file = Some(None))
     });
     let t = t.ok_or(())?;
-    let mut v: Vec<u16> = alloc::format!("{} {} {} {}\n", q.save as u8, q.many as u8, q.kind, q.folder as u8).encode_utf16().collect();
+    let mut v: Vec<u16> = alloc::format!("{} {} {} {}\n", q.save as u8, q.many as u8, q.kind, q.folder as u8 | (q.any as u8) << 1).encode_utf16().collect();
     let dot = if q.ext.is_empty() { &[][..] } else { &[46] };
     let line = |v: &mut Vec<u16>, s: &[u16]| v.extend(s.iter().filter(|&&c| c >= 32));
     for s in [&q.title[..], &q.dir, &q.name, &[dot, &q.ext].concat()] {
@@ -85,6 +87,9 @@ unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
     let flags = num(96);
     let t = |o: usize| lines(word(o), wide);
     let mut q = Ask { save, many: flags & 0x200 != 0, title: t(88), dir: t(80), name: t(48), ext: t(104), kind: num(44).saturating_sub(1), ..Ask::default() };
+    // Un nome proposto che può non esserci (`OFN_NOVALIDATE`, `OFN_NOTESTFILECREATE`): così i programmi si fanno dare un file o
+    // una cartella.
+    q.any = !save && flags & 0x1000 == 0 && flags & 0x10100 != 0 && !q.name.is_empty();
     let mut f = word(24);
     while f != 0 {
         let (name, next) = text(f, wide);
@@ -94,7 +99,13 @@ unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
         f = next;
     }
     let Ok(r) = ask(word(8), &q) else { WHY.store(0xFFFF, Ordering::Relaxed); return 0 };
-    let Some((all, kind)) = r else { return 0 };
+    let Some((mut all, kind)) = r else { return 0 };
+    // Di una cartella si aspettano anche il nome proposto, che poi tolgono.
+    let dir: Vec<u16> = all[0].iter().copied().chain([0]).collect();
+    if q.any && GetFileAttributesW(dir.as_ptr()) & 0x8000_0010 == 0x10 {
+        all[0].push(92);
+        all[0].extend(&q.name);
+    }
     let first = &all[0][..];
     let cut = first.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
     let (dir, name) = first.split_at(cut);

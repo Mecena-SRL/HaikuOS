@@ -2,10 +2,28 @@
 //! tutto da capo, una cosa dopo l'altra.
 use hdraw::geom::Rect;
 use hdraw::raster::{Mask, Seg};
-use hdraw::{Bitmap, Come, Cosa, Dove, Lista};
+use haiku_gpu::hal::{Gpu, Heap, Lines, Point};
+use haiku_gpu::soft::{Run, Soft};
+use haiku_gpu::{Code, Op};
+use hdraw::{Bitmap, Come, Cosa, Dove, Lista, Scheda};
 use hvideo::Team;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "../../hgpu/tests/exec/mod.rs"]
+mod exec;
+
+/// I programmi della scheda finta: compilati dove si può, se no interpretati.
+fn compila(_c: Code<'_>) -> Option<Box<Run>> {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let e = exec::Exec::new(_c, exec::levels().last()?);
+        Some(Box::new(move |p, b, da, n| e.range(p, b, da, n)))
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    None
+}
 
 struct Quattro;
 
@@ -95,11 +113,14 @@ fn voce(c: &mut Caso, w: i32, h: i32, dentro: Rect) -> Voce {
             Voce::Scritta(clip, op, v, r.y, [0, 0, 200][c.n(3) as usize], c.colore())
         }
         9 => {
-            let come = [Come::Stira, Come::Stira, Come::Foto, Come::Vicina, Come::Finestra][c.n(5) as usize];
-            let (bw, bh) = if come == Come::Finestra { (w - c.n(9), h) } else if c.n(2) == 0 { (r.w, r.h) } else { (c.n(40) + 1, c.n(40) + 1) };
-            let b = c.immagine(bw, bh);
-            let velo = if c.n(3) == 0 { c.colore() } else { 0 };
-            una(Cosa::Immagine { b, r, rad, come, velo, opaca: false })
+            let (come, (bw, bh)) = match c.n(7) {
+                0 => (Come::Da(0, 0), (w - c.n(9), h)),
+                1 => (Come::Da(r.x - c.n(40) + 8, r.y - c.n(40) + 8), (c.n(200) + 1, c.n(200) + 1)),
+                2 | 3 => (Come::Stira, (r.w, r.h)),
+                4 => (Come::Stira, (c.n(2) + 1, c.n(3) + 1)),
+                _ => (Come::Stira, (c.n(40) + 1, c.n(40) + 1)),
+            };
+            una(Cosa::Immagine { b: c.immagine(bw, bh), r, rad, come, opaca: false })
         }
         10 | 14 => una(Cosa::Vetro { r, rad, tinta: c.colore(), f: c.n(12) + 3, passate: c.n(4) as u32, n: 0 }),
         11 => {
@@ -179,7 +200,8 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
             Cosa::Ombra { buco, c: v, .. } => if quale == 2 { *v = col } else { *buco = buco.offset(0, k) },
             Cosa::Segmento { a, c: v, .. } => if quale == 2 { *v = col } else { a.0 += k },
             Cosa::Maschera { m, c: v, .. } => if quale == 2 { *v = col } else { *m = c.maschera() },
-            Cosa::Immagine { b, velo, .. } => if quale == 2 { *velo = col } else { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF },
+            Cosa::Immagine { come: Come::Da(x, _), .. } if quale == 2 => *x += k,
+            Cosa::Immagine { b, .. } => { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF }
             Cosa::Vetro { tinta, passate, .. } => if quale == 2 { *tinta = col } else { *passate ^= 1 },
             _ => {}
         },
@@ -202,7 +224,7 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
 
 /// Disegna tutto: ritorna le luci chieste.
 fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[Foglio]) -> Vec<Option<u32>> {
-    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, velo: 0, opaca: false });
+    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, opaca: false });
     let mut luci = Vec::new();
     for f in fogli {
         if f.rad > 0 {
@@ -223,7 +245,9 @@ fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[
     luci
 }
 
-fn prova(seme: u64, vetri: bool) -> usize {
+/// Con una scheda video (e le sue linee), la stessa storia anche lì: ha il suo schermo e il suo elenco. Ritorna quanta parte dello
+/// schermo si è dipinta in media, su cento.
+pub fn prova(seme: u64, vetri: bool, mut scheda: Option<(&mut dyn Gpu, &Lines)>) -> usize {
     let mut c = Caso(seme.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (w, h) = (100 + c.n(500), 60 + c.n(400));
     let (tutto, passo) = (Rect::new(0, 0, w, h), (w + c.n(9)) as usize);
@@ -231,6 +255,11 @@ fn prova(seme: u64, vetri: bool) -> usize {
     sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
     let mut fogli: Vec<Foglio> = Vec::new();
     let (mut l, mut a, mut dipinte) = (Lista::default(), vec![0u32; passo * h as usize], 0);
+    let aspetta = |linee: &Lines, p: Point| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
+    let mut card = scheda.as_mut().map(|(gpu, linee)| {
+        let uscita = gpu.alloc((w * h * 4) as u64, Heap::Shared).unwrap();
+        (Scheda::nuova(*gpu, Point { line: 0, value: linee.next(0).value - 1 }).unwrap(), Lista::default(), uscita)
+    });
     for giro in 0..80 {
         for _ in 0..=c.n(3) {
             // Di solito cambia il foglio davanti.
@@ -278,7 +307,7 @@ fn prova(seme: u64, vetri: bool) -> usize {
             fogli.retain(|f| !f.voci.is_empty());
         }
         let mut b = vec![0u32; passo * h as usize];
-        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Finestra });
+        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Da(0, 0) });
         let vere = disegna(&mut Dove::pixel(&mut b, w, h, passo), tutto, fondo, &fogli);
         l.comincia(w, h);
         let luci = disegna(&mut Dove::Elenco(&mut l), tutto, fondo, &fogli);
@@ -289,18 +318,54 @@ fn prova(seme: u64, vetri: bool) -> usize {
             let q = (k % passo, k / passo);
             assert!(prima[k] == *x || zone.iter().any(|z| z.contains(q.0 as i32, q.1 as i32)), "seme {seme} giro {giro}: cambiato fuori dalle zone");
         }
+        if let (Some((s, l, uscita)), Some((gpu, linee))) = (&mut card, &mut scheda) {
+            let aspetta = |_: &mut dyn Gpu, p: Point| aspetta(linee, p);
+            s.consegna(*gpu, &aspetta, l).unwrap();
+            l.comincia(w, h);
+            assert_eq!(luci, disegna(&mut Dove::Elenco(l), tutto, fondo, &fogli), "seme {seme} giro {giro}: luci della scheda");
+            if c.n(20) == 0 {
+                // Ogni tanto tocca al processore: poi la scheda rifà tutto.
+                l.dipingi(&mut vec![0; passo * h as usize], passo, &hvideo::Solo);
+                continue;
+            }
+            let sue = l.dipingi_su(s, *gpu, &aspetta, Some(*uscita)).unwrap();
+            gpu.poll().unwrap();
+            let pixel = gpu.map(*uscita).unwrap().as_chunks().0;
+            for (k, p) in pixel.iter().map(|p| u32::from_le_bytes(*p)).enumerate() {
+                let (x, y) = (k % w as usize, k / w as usize);
+                assert_eq!(p, a[y * passo + x], "seme {seme} giro {giro}: ({x}, {y}) di {w}×{h} sulla scheda");
+                assert!(prima[y * passo + x] == p || sue.iter().any(|z| z.contains(x as i32, y as i32)), "seme {seme} giro {giro}: fuori dalle zone della scheda");
+            }
+        }
         // Un vetro che non si è ancora dipinto conta per la sua tinta e basta.
         assert!(vetri || luci == vere, "seme {seme} giro {giro}: luci {luci:?}, vere {vere:?}");
         dipinte += zone.iter().map(|z| (z.w * z.h) as usize).sum::<usize>() * 100 / (w * h) as usize;
     }
+    if let (Some((s, _, uscita)), Some((gpu, _))) = (card, scheda) {
+        s.libera(gpu);
+        gpu.free(uscita).unwrap();
+    }
     dipinte / 80
+}
+
+/// Semi a caso, su quattro processori. `SEMI` dice quanti, `DA` il primo.
+fn semi(quanti: u64, prova: impl Fn(u64) -> usize + Sync) {
+    let numero = |nome: &str| std::env::var(nome).ok().and_then(|v| v.parse::<u64>().ok());
+    let (n, da, somma) = (numero("SEMI").unwrap_or(quanti), numero("DA").unwrap_or(1), AtomicUsize::new(0));
+    Quattro.each(n as usize, &|k| _ = somma.fetch_add(prova(da + k as u64), Ordering::Relaxed));
+    println!("dipinto in media il {}% dello schermo", somma.into_inner() / n as usize);
 }
 
 #[test]
 fn gli_stessi_pixel_di_chi_ridisegna_tutto() {
-    let n: u64 = std::env::var("SEMI").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
-    let da: u64 = std::env::var("DA").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let somma = AtomicUsize::new(0);
-    Quattro.each(n as usize, &|k| _ = somma.fetch_add(prova(da + k as u64, k % 2 == 0), Ordering::Relaxed));
-    println!("dipinto in media il {}% dello schermo", somma.into_inner() / n as usize);
+    semi(150, |seme| prova(seme, seme % 2 == 0, None));
+}
+
+#[test]
+fn gli_stessi_pixel_su_una_scheda_video() {
+    semi(40, |seme| {
+        let (linee, mut ram, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
+        let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
+        prova(seme, seme % 2 == 0, Some((&mut gpu, &linee)))
+    });
 }

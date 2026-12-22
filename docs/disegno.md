@@ -15,13 +15,42 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 | Pezzo | Cosa fa |
 |---|---|
 | `lista.rs` | L'elenco, le impronte, che cosa ridipingere e chi lo fa. |
-| `tela.rs` | Le voci (`Cosa`) e i loro pixel dentro un ritaglio (`Tela::disegna`). |
+| `tela.rs` | Le voci (`Cosa`) e i loro pixel dentro un ritaglio (`Tela::disegna`); gli angoli e le ombre già calcolati (`Angoli`). |
+| `riga.rs` | I conti di una riga di pixel: riempire, tingere, posare, stirare. |
 | `dove.rs` | `Dove`: lo stesso disegno in un elenco o subito nei pixel (icone, copertine, anteprime, terminale). |
 | `px.rs` | `Bitmap` e `Px`, pixel condivisi con una versione: un'immagine che nessuno cambia non si copia e non si rilegge. |
 | `geom.rs`, `raster.rs` | Rettangoli, colori, maschere, curve. |
+| `scheda.rs`, `programmi.rs` | Lo stesso elenco dipinto da una scheda video, e i programmi con cui lo fa. |
 
 Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`), dove copre (`copre`), che cosa decide i suoi pixel
-(`impronta`), e come si dipinge (`Tela::disegna`).
+(`impronta`), e come si dipinge (`Tela::disegna`). Per la scheda video: il suo comando (`Scheda::comando`) e i suoi pixel (`programmi::dipingi`).
+
+## Le righe
+
+- **Una formula sola** per ogni mescolanza: `(sotto·(256 − a) + sopra·a + 128) / 256`, con l'opacità da 0 a 256 (`geom::{parti, verso, over}`). Il
+  niente non tocca e il tutto copre senza casi a parte, e il resto si arrotonda al più vicino.
+- **I vettori** (`hvideo::V`, SSE2 e NEON) fanno quattro pixel per giro; senza, si va un pixel per volta. I bit sono gli stessi: lo prova
+  `riga::tests`. Sono scritti a mano perché il kernel si compila per lo spazio (`opt-level = "s"`), e lì il compilatore non ne mette nemmeno
+  in un riempimento.
+- **Le forme si calcolano una volta** (`Angoli`): un angolo tondo o un'ombra dipendono solo da raggio e spessore. Le righe fra un angolo e
+  l'altro sono tutte uguali, e si danno in un colpo solo.
+
+## L'elenco su una scheda video
+
+`Lista::dipingi_su` al posto di `Lista::dipingi`: le stesse tessere e gli stessi pixel, ma li fa e li tiene la scheda (`Scheda`), con programmi
+scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un driver dietro `hgpu::hal`, e anche sul processore.
+
+- **A ogni fotogramma** alla scheda vanno solo i comandi che servono alle tessere cambiate, sedici parole una forma e quattro una lettera, e per
+  ogni tessera l'elenco di chi la tocca.
+- **Una volta sola** le maschere delle lettere, gli angoli (ognuno si ricorda dov'è sulla scheda: `Casella`) e le immagini, che si riconoscono dalla
+  versione di `Px`. Quando la memoria delle immagini è piena esce quella che non serve da più tempo.
+- **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco e l'ultima che lo
+  copre; poi ogni filo le passa in ordine sul suo pixel.
+- **Il vetro** si sfoca lì, da ciò che ha appena dipinto. `Scheda::consegna`, da chiamare prima del prossimo elenco, ne riporta le celle in RAM: un
+  vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
+- **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
+  ogni scheda: niente divisioni, radici o `fmad`.
+- **Se non va** (memoria finita, scheda persa) `dipingi_su` dà un errore e l'elenco resta: lo dipinge il processore, tutto da capo.
 
 ## Regole per chi disegna
 
@@ -31,39 +60,61 @@ Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`),
 - Due impronte non si combinano mai con uno XOR: due voci uguali si annullano, e la tessera resta vecchia. Si usa `trita`, che conta l'ordine.
 - Il pittore disegna un foglio dopo l'altro: un'app può cambiare il proprio stato mentre si disegna, e la scrivania la riguarda al giro dopo.
 - `Desk::frame` vuole lo stesso buffer dell'altra volta: per un altro, o se ci ha disegnato qualcun altro, prima `Desk::invalidate`.
+- Per mostrare un pezzo di un'immagine non si copia: `Painter::finestra` la posa dove si vuole e ne fa vedere la parte che cade nel rettangolo.
+- Le immagini dei file si chiedono a `Thumbs` (`cx.thumbs`), nella misura in cui si vedono. Il file si legge una volta: le misure piccole, e tutte
+  quelle per cui passa un foglio che si apre, si ricavano da una già letta.
+
+## Un foglio che si muove si ridisegna, non si fotografa
+
+Aprendo, chiudendo, nell'Indice e nei Tavoli un foglio si ridisegna intero a ogni misura. Provata anche la strada solita, fotografarlo una volta
+e stirare la foto, il 22/12/2026: costa di più, perché stirare tocca ogni pixel mentre l'elenco riempie d'un colpo le parti a tinta unita, e le
+parole vengono sfocate. Milioni di istruzioni per fotogramma a 1280×800, dal vivo e con la foto: Calendario 9,9 e 12,2; Posta 9,6 e 10,4;
+Griglia 7,3 e 10,2. Una scheda video stira gratis: quando l'elenco lo dipingerà lei si potrà rifare il conto.
 
 ## Quanto costa
 
-Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz. «Prima» è il disegno in due passate della #1160.
+Milioni di istruzioni per fotogramma a 1280×800, sfondo escluso (`valgrind --tool=callgrind`), prima e dopo le righe a vettori (Foto e Musica:
+prima e dopo che le miniature si leggono una volta sola):
 
-| | 1280×800 prima | 1 processore | 4 | 2560×1600 prima | 1 processore | 4 |
+| | Prima | Adesso |
+|---|---|---|
+| Finestra trascinata | 10,4 | 4,9 |
+| Aprire una finestra | 17,1 | 10,0 |
+| Aprire Foto, undici foto in vista | 84,1 | 22,7 |
+| Aprire Musica | 29,9 | 11,6 |
+| Indice che si apre | 44,4 | 13,4 |
+| Tavoli, il primo | 116,5 | 30,8 |
+
+Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz, con 1 processore e con 4:
+
+| | 1280×800, prima | adesso | con 4 | 2560×1600, prima | adesso | con 4 |
 |---|---|---|---|---|---|---|
-| Finestra trascinata | 2,5 | 1,6 | | | | |
-| Una lettera in Cerca | 0,7 | 0,4 | 0,4 | 1,4 | 0,7 | 0,8 |
-| Aprire una finestra | 5,4 | 4,3 | 2,9 | 16,6 | 13,2 | 7,1 |
-| Indice che si apre | 8,6 | 5,3 | 3,7 | 31,1 | 18,6 | 10,3 |
-| Passare ai Tavoli | 3,0 | 0,7 | 0,8 | 11,6 | 1,4 | 1,2 |
+| Finestra trascinata | 1,2 | 0,7 | 0,7 | 2,8 | 1,7 | 1,5 |
+| Una lettera nell'Editor | 0,2 | 0,1 | 0,1 | 0,4 | 0,2 | 0,2 |
+| Aprire una finestra | 2,4 | 1,4 | 1,0 | 7,2 | 3,4 | 2,0 |
+| Indice che si apre | 2,8 | 1,4 | 1,0 | 8,5 | 4,9 | 2,5 |
+| Il fotogramma più lento dei Tavoli | 22 | 5 | 3 | 72 | 16 | 9 |
 
-Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP):
+Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP), in millisecondi:
 
-| | 1280×800 prima | adesso | 480×272 prima | adesso |
+| | 1280×800, prima | adesso | 480×272, prima | adesso |
 |---|---|---|---|---|
-| Finestra trascinata | 38 | 36 | a schermo intero | |
-| Puntatore che accende un controllo | 6 | 5 | 2 | 2 |
-| Una lettera in Cerca | 18 | 11 | 12 | 5 |
+| Finestra trascinata | 36 | 19 | a schermo intero | |
+| Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
+| Una lettera in Cerca | 12 | 6 | 7 | 4 |
 
-Con quattro processori emulati, trascinare passa da circa 29 a 11 ms. Tutto provato in QEMU, **mai ancora su un PC vero**.
+Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
+in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
 
 ## Come si prova
 
 ```sh
-cd hdraw && cargo test                      # fotogrammi a caso: dall'elenco e da capo, gli stessi pixel
-SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs
+cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
+SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (due minuti)
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
 ## Prossimi passi
 
-- Meno conti per pixel nelle righe (ombre e lettere sono la metà di un trascinamento).
-- Aprire e chiudere una finestra spostando la sua fotografia, senza ridisegnarla a ogni passo.
-- L'elenco dipinto dalla scheda video: un programma `hgpu` che per ogni tessera esegue le stesse voci, con gli stessi pixel.
+- La scrivania del kernel dipinta dalla scheda video. Il pittore c'è ed è provato sulla scheda di riferimento (`hgpu::soft`) e sul renderer vero
+  delle macchine virtuali (virglrenderer con llvmpipe): 1.200 e 700 storie a caso, tutti i pixel uguali al processore.

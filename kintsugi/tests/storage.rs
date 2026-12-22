@@ -429,6 +429,8 @@ fn random_ops_raid_tiering_resize() {
             }
             25 => {
                 p.trim().unwrap();
+                // Larghi abbastanza da non fermare le scritture: qui conta che il conto resti giusto.
+                let _ = p.set_limits(fs, [0, 60 << 20][rnd(2) as usize], rnd(3) << 20);
             }
             26 => {
                 p.sync().unwrap();
@@ -1288,7 +1290,10 @@ fn a_snapshot_can_go_away_while_a_disk_is_rebuilt() {
     p.sync().unwrap();
     let new = Shared::new(24 * 256);
     p.start_replace(1, boxed(&new)).unwrap();
-    p.pass_step(4).unwrap();
+    // Fino ai dati: gli alberi sono visitati, la mappa del disco nuovo è pronta.
+    while p.progress().unwrap().done == 0 {
+        p.pass_step(4).unwrap();
+    }
     p.destroy(snap).unwrap();
     // Abbastanza da riusare gli indirizzi appena liberati.
     for r in 0..4 {
@@ -1812,4 +1817,343 @@ fn a_dead_replaced_disk_is_dropped() {
     }
     let r = rep.unwrap();
     assert!(r.lost > 0 && r.salvaged == 0, "{r:?}");
+}
+
+/// Anche gli alberi si leggono a passi: nessun passo costa quanto tutti i metadati, nemmeno se nel
+/// frattempo i file si riscrivono, e alla fine non è sfuggito niente.
+#[test]
+fn trees_are_read_in_steps_while_files_change() {
+    for job in ["disco nuovo", "disco che esce", "protezione", "alberi"] {
+        let disks: Vec<Shared> = (0..3).map(|_| Shared::new(64 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let (from, to) = if job == "protezione" { ((1, 0), (1, 1)) } else { ((2, 0), (2, 0)) };
+        let fs = p.create_fs("dati", props(from.0, from.1)).unwrap();
+        for d in 0..40 {
+            p.mkdir_all(fs, &format!("/d{d}")).unwrap();
+        }
+        let name = |i: u64| format!("/d{}/un nome lungo per riempire i nodi {i}", i % 40);
+        let mut m = std::collections::BTreeMap::new();
+        for i in 0..4000 {
+            p.write_file(fs, &name(i), &pat(500, i)).unwrap();
+            m.insert(i, i);
+        }
+        // Un clone tiene in vita i nodi vecchi e li fa vedere da due volumi.
+        let snap = p.snapshot(fs, "prima").unwrap();
+        let clone = p.clone_snapshot(snap, "clone").unwrap();
+        p.sync().unwrap();
+        let nodes = p.check_trees().unwrap().blocks;
+        assert!(nodes > 200, "{nodes} nodi");
+        let new = Shared::new(64 * 256);
+        match job {
+            "disco nuovo" => {
+                let before = p.stats().reads;
+                p.start_replace(1, boxed(&new)).unwrap();
+                let n = p.stats().reads - before;
+                assert!(n < 20, "{n} letture per far entrare un disco");
+            }
+            "disco che esce" => p.start_remove(1).unwrap(),
+            "protezione" => p.start_protection(fs, to.0, to.1).unwrap(),
+            _ => p.start_trees().unwrap(),
+        }
+        let (mut n, mut most, mut steps) = (4000u64, 0, 0u64);
+        while p.progress().is_some() {
+            let before = p.stats().reads;
+            assert!(p.pass_step(2).unwrap().map_or(true, |r| r.lost == 0), "{job}");
+            most = most.max(p.stats().reads - before);
+            steps += 1;
+            if steps % 5 == 0 && steps < 4000 {
+                let i = steps * 7919 % n;
+                if steps % 3 == 0 && m.remove(&i).is_some() {
+                    p.unlink(fs, &name(i)).unwrap();
+                } else {
+                    p.write_file(fs, &name(i), &pat(500, steps + 9000)).unwrap();
+                    m.insert(i, steps + 9000);
+                    n += 1;
+                }
+                if steps % 50 == 0 {
+                    p.sync().unwrap();
+                }
+            }
+        }
+        assert!(steps > nodes / 4 && most < nodes / 2, "{job}: {steps} passi, al massimo {most} letture su {nodes} nodi");
+        p.sync().unwrap();
+        clean(&mut p);
+        drop(p);
+        // Ogni disco si può togliere: niente è rimasto indietro.
+        for gone in 0..3 {
+            let mut view: Vec<Option<&Shared>> = disks.iter().map(Some).collect();
+            match job {
+                "disco nuovo" => view[1] = Some(&new),
+                "disco che esce" => view[1] = None,
+                _ => {}
+            }
+            view[gone] = None;
+            let mut q = mount(&view);
+            for (i, s) in &m {
+                assert_eq!(q.read_file(fs, &name(*i)).unwrap(), pat(500, *s), "{job}: {i} senza {gone}");
+            }
+            assert_eq!(q.read_file(snap, &name(3)).unwrap(), pat(500, 3));
+            if job != "protezione" {
+                assert_eq!(q.read_file(clone, &name(5)).unwrap(), pat(500, 5));
+            }
+        }
+    }
+}
+
+/// Un disco tornato dopo un guasto si rimonta senza leggere tutti i metadati, e finché la sua mappa
+/// non è completa non si riusa niente di ciò che ha. Ci si può spegnere in ogni momento.
+#[test]
+fn a_map_is_rebuilt_in_steps() {
+    let disks: Vec<Shared> = (0..3).map(|_| Shared::new(32 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("dati", props(2, 0)).unwrap();
+    let lone = p.create_fs("una copia", props(1, 0)).unwrap();
+    for i in 0..1500 {
+        p.write_file(fs, &format!("/un nome piuttosto lungo {i}"), &pat(3_000, i)).unwrap();
+    }
+    for i in 0..60 {
+        p.write_file(lone, &format!("/{i}"), &pat(60_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    disks[1].0.borrow_mut().failed = true;
+    p.write_file(fs, "/dopo", &pat(60_000, 9)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.missing(), [1]);
+    drop(p);
+    disks[1].0.borrow_mut().failed = false;
+    let view: Vec<Option<&Shared>> = disks.iter().map(Some).collect();
+    for round in 0..6u64 {
+        let mut p = mount(&view);
+        assert!(p.behind());
+        p.start_pass().unwrap();
+        // I file con una copia sola, anche sul disco tornato, non si toccano mai.
+        for k in 0..10 * round {
+            assert_eq!(p.pass_step(2).unwrap(), None);
+            p.write_file(fs, &format!("/r{round}-{k}"), &pat(9_000, k)).unwrap();
+        }
+        p.sync().unwrap();
+        drop(p);
+    }
+    let mut p = mount(&view);
+    p.start_pass().unwrap();
+    while p.progress().is_some() {
+        assert!(p.pass_step(8).unwrap().map_or(true, |r| r.lost == 0));
+    }
+    assert!(!p.behind());
+    clean(&mut p);
+    for i in 0..60 {
+        assert_eq!(p.read_file(lone, &format!("/{i}")).unwrap(), pat(60_000, i));
+    }
+    drop(p);
+    for gone in 0..3 {
+        let mut v = view.clone();
+        v[gone] = None;
+        let mut p = mount(&v);
+        for i in (0..1500).step_by(7) {
+            assert_eq!(p.read_file(fs, &format!("/un nome piuttosto lungo {i}")).unwrap(), pat(3_000, i));
+        }
+        for round in 0..6u64 {
+            for k in 0..10 * round {
+                assert_eq!(p.read_file(fs, &format!("/r{round}-{k}")).unwrap(), pat(9_000, k), "senza {gone}");
+            }
+        }
+    }
+}
+
+/// Un pool pieno rifiuta le scritture prima di accettarle: ciò che c'è resta, e cancellare funziona.
+#[test]
+fn a_full_pool_still_deletes() {
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 2), (1, 1, 4)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(24 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("v", props(copies, parity)).unwrap();
+        for round in 0..3u64 {
+            let mut kept = 0;
+            let e = loop {
+                match p.write_file(fs, &format!("/{kept}"), &pat(150_000, round * 1000 + kept)) {
+                    Ok(_) => kept += 1,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(e, Error::NoSpace);
+            let (free, total) = p.space();
+            assert!(free < total / 10, "{free} liberi su {total}");
+            // Il file rifiutato non resta a metà, e nemmeno quello da sostituire si perde.
+            assert_eq!(p.lookup(fs, &format!("/{kept}")), Err(Error::NotFound));
+            assert_eq!(p.write_file(fs, "/0", &pat(3_000_000, 1)), Err(Error::NoSpace));
+            while p.create(fs, &format!("/vuoto {}", p.stats().writes)).is_ok() {
+                p.sync().unwrap();
+            }
+            p.sync().unwrap();
+            clean(&mut p);
+            for i in 0..kept {
+                assert_eq!(p.read_file(fs, &format!("/{i}")).unwrap(), pat(150_000, round * 1000 + i));
+            }
+            for e in p.readdir(fs, "/").unwrap() {
+                p.unlink(fs, &format!("/{}", e.name)).unwrap();
+            }
+            p.sync().unwrap();
+            clean(&mut p);
+        }
+    }
+}
+
+#[test]
+fn a_volume_stops_at_its_limit() {
+    let disks: Vec<Shared> = (0..2).map(|_| Shared::new(64 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("v", FsOpts { props: Props { compress: true, dedup: true, copies: 2, parity: 0 }, ..Default::default() }).unwrap();
+    let other = p.create_fs("altro", props(1, 0)).unwrap();
+    const MAX: u64 = 4 << 20;
+    assert_eq!(p.set_limits(fs, MAX, MAX + 1), Err(Error::Invalid));
+    p.set_limits(fs, MAX, 0).unwrap();
+    // Zeri e testo ripetuto occupano poco: contano per ciò che occupano davvero.
+    for i in 0..10u8 {
+        p.write_file(fs, &format!("/comprimibile {i}"), &vec![b'a' + i; 1 << 20]).unwrap();
+    }
+    let mut n = 0;
+    while p.write_file(fs, &format!("/{n}"), &pat(100_000, n)).is_ok() {
+        n += 1;
+    }
+    assert_eq!(p.write_file(fs, "/troppo", &pat(100_000, 5000)), Err(Error::Quota));
+    p.sync().unwrap();
+    let used = p.info(fs).unwrap().used().unwrap();
+    assert!(used <= MAX && used > MAX - 200_000, "{used}");
+    assert!(p.available(fs).unwrap() < 200_000);
+    // Al limite un file si può ancora riscrivere, e gli altri volumi non se ne accorgono.
+    for r in 0..5 {
+        p.write_file(fs, "/0", &pat(100_000, 7000 + r)).unwrap();
+        p.sync().unwrap();
+    }
+    p.write_file(other, "/grande", &pat(6_000_000, 1)).unwrap();
+    // Una copia istantanea non occupa altro; riscriverla sì.
+    p.clone_file(fs, "/1", "/copia").unwrap();
+    let c = p.lookup(fs, "/copia").unwrap();
+    let mut r = Ok(0);
+    for k in 0..40 {
+        r = r.and_then(|_| p.write(fs, c, 0, &pat(100_000, 8000 + k)));
+        p.sync().unwrap();
+    }
+    assert!(p.info(fs).unwrap().used().unwrap() <= MAX);
+    clean(&mut p);
+    // Cancellare fa posto anche se uno snapshot tiene i dati; il limite resta dopo il riavvio.
+    let snap = p.snapshot(fs, "s").unwrap();
+    for i in 1..20 {
+        p.unlink(fs, &format!("/{i}")).unwrap();
+    }
+    p.write_file(fs, "/nuovo", &pat(1_000_000, 3)).unwrap();
+    p.sync().unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), Some(&disks[1])]);
+    assert_eq!((p.info(fs).unwrap().quota, p.info(snap).unwrap().quota), (MAX, 0));
+    clean(&mut p);
+    p.rollback(fs, snap).unwrap();
+    clean(&mut p);
+    assert_eq!(p.write_file(fs, "/troppo", &pat(300_000, 5000)), Err(Error::Quota));
+    // Un limite più basso di ciò che c'è: si può solo cancellare. Senza limite si riparte.
+    p.set_limits(fs, 1 << 20, 0).unwrap();
+    assert_eq!(p.create(fs, "/x"), Err(Error::Quota));
+    p.unlink(fs, "/2").unwrap();
+    p.set_limits(fs, 0, 0).unwrap();
+    p.write_file(fs, "/troppo", &pat(300_000, 5000)).unwrap();
+    clean(&mut p);
+}
+
+#[test]
+fn a_volume_keeps_its_guaranteed_space() {
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 3), (1, 1, 4), (1, 2, 5)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(32 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("importante", props(copies, parity)).unwrap();
+        let other = p.create_fs("altro", props(1, 0)).unwrap();
+        const KEEP: u64 = 10 << 20;
+        assert_eq!(p.set_limits(fs, 0, 1 << 30), Err(Error::NoSpace));
+        assert_eq!(p.info(fs).unwrap().reserve, 0);
+        p.set_limits(fs, 0, KEEP).unwrap();
+        let mut k = 0;
+        while p.write_file(other, &format!("/{k}"), &pat(200_000, k)).is_ok() {
+            k += 1;
+        }
+        assert!(k > 10);
+        assert_eq!(p.create(other, "/vuoto").and_then(|i| p.write(other, i, 0, &pat(200_000, 1))), Err(Error::NoSpace));
+        assert!(p.available(fs).unwrap() > KEEP * 9 / 10);
+        for i in 0..KEEP / 200_000 - 3 {
+            p.write_file(fs, &format!("/{i}"), &pat(200_000, i)).unwrap_or_else(|e| panic!("{copies}+{parity}: {i} {e:?}"));
+        }
+        p.sync().unwrap();
+        clean(&mut p);
+    }
+}
+
+/// Si lavora a caso su un pool quasi sempre pieno: una modifica accettata si riesce sempre a
+/// scrivere, e lo spazio garantito c'è.
+#[test]
+fn random_ops_on_a_full_pool() {
+    let mut x: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let mut rnd = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 2), (3, 0, 3), (1, 1, 3), (1, 1, 5), (1, 2, 4)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(16 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let mut one = |name: &str, dedup| p.create_fs(name, FsOpts { props: Props { compress: rnd(2) == 0, dedup, copies, parity }, ..Default::default() }).unwrap();
+        let vols = [one("a", false), one("b", true)];
+        p.set_limits(vols[0], 0, 2 << 20).unwrap();
+        p.set_limits(vols[1], 6 << 20, 0).unwrap();
+        let mut m = std::collections::BTreeMap::new();
+        let mut refused = 0;
+        for step in 0..1200u64 {
+            let fs = vols[rnd(2) as usize];
+            let name = format!("/un nome abbastanza lungo da occupare un po' di spazio {}", rnd(400));
+            match rnd(20) {
+                0..=13 => {
+                    let max = [200, 5_000, 70_000, 400_000][rnd(4) as usize];
+                    let d = pat(rnd(max) as usize, step);
+                    match p.write_file(fs, &name, &d) {
+                        Ok(_) => {
+                            m.insert((fs, name), d);
+                        }
+                        Err(Error::NoSpace | Error::Quota) => refused += 1,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                14..=15 => assert_eq!(p.unlink(fs, &name).is_ok(), m.remove(&(fs, name)).is_some()),
+                16 => {
+                    let to = format!("{name} copia");
+                    if let Some(d) = m.get(&(fs, name.clone())).cloned() {
+                        match p.clone_file(fs, &name, &to) {
+                            Ok(_) => {
+                                m.insert((fs, to), d);
+                            }
+                            // Resta un file vuoto: la destinazione era già da sostituire.
+                            Err(Error::NoSpace | Error::Quota) => {
+                                let _ = p.unlink(fs, &to);
+                                m.remove(&(fs, to));
+                            }
+                            Err(e) => panic!("{e:?}"),
+                        }
+                    }
+                }
+                _ => p.sync().unwrap_or_else(|e| panic!("{copies}+{parity} passo {step}: {e:?} {:?}", p.space())),
+            }
+            if step % 400 == 399 {
+                clean(&mut p);
+            }
+        }
+        // La prova vale solo se il pool si è riempito davvero.
+        assert!(refused > 20, "{refused}");
+        drop(p);
+        let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+        for ((fs, name), d) in &m {
+            assert!(&p.read_file(*fs, name).unwrap() == d, "{name}: contenuto diverso");
+        }
+        for (fs, name) in m.keys() {
+            p.unlink(*fs, name).unwrap();
+        }
+        p.sync().unwrap();
+        clean(&mut p);
+    }
 }

@@ -92,6 +92,8 @@ pub struct Pick {
     pub many: bool,
     /// Una cartella, con tutto quello che c'è dentro.
     pub folder: bool,
+    /// Un file, o la cartella in cui ci si trova.
+    pub any: bool,
     pub title: String,
     /// Da dove cominciare e il nome proposto, come li sa il programma. Possono non voler dire niente.
     pub dir: String,
@@ -104,18 +106,60 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// `salva`, `molti`, il numero del tipo e `cartella`; poi una riga per titolo, cartella, nome, finale e per ogni tipo.
+    /// `salva`, `molti`, il numero del tipo e `cartella` (2: un file o una cartella); poi una riga per titolo, cartella, nome, finale e per ogni tipo.
     pub(crate) fn new(s: &str) -> Pick {
         let mut l = s.lines();
         let mut n = l.next().unwrap_or("").split(' ').map(|n| n.parse().unwrap_or(0));
         let mut n = || n.next().unwrap_or(0);
-        let (save, many, kind, folder) = (n() != 0, n() != 0, n(), n() != 0);
+        let (save, many, kind, folder) = (n() != 0, n() != 0, n(), n());
         let mut t = || Screen::title(l.next().unwrap_or(""));
         let (title, dir, name, ext) = (t(), t(), t(), t());
         // Di un modello conta come finisce: «*.txt». Qualunque altra cosa vale tutto.
         let end = |p: &str| p.trim().strip_prefix('*').filter(|e| e.starts_with('.') && !e.contains(['*', '?'])).map(|e| e.to_lowercase());
         let kinds: Vec<_> = l.take(64).filter_map(|l| l.split_once('\t')).map(|(n, p)| (Screen::title(n), p.split(';').map(end).collect::<Option<_>>().unwrap_or_default())).collect();
-        Pick { save, many, folder, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
+        Pick { save, many, folder: folder == 1, any: folder == 2, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
+    }
+}
+
+/// I campioni di un programma in attesa di essere sentiti: stereo, a 32 bit.
+#[derive(Default)]
+pub struct Sound {
+    pub rate: u32,
+    pub q: Vec<i32>,
+    /// Fotogrammi già presi da `q` e non ancora usciti dalla scheda.
+    pub late: u64,
+    /// Ricomincia da capo: quello che la scheda ha ancora in mano non serve più.
+    pub fresh: bool,
+}
+
+impl Sound {
+    pub(crate) fn left(&self) -> u64 {
+        self.q.len() as u64 / 2 + self.late
+    }
+}
+
+/// La riga che un programma si disegna in cima al posto del titolo. La mostra la scrivania, nel suo.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Head {
+    /// Da dove a dove ha qualcosa da premere.
+    pub from: i32,
+    pub to: i32,
+    /// Dove cominciano i suoi tasti per chiudere e ingrandire, e quanto è alta la riga.
+    pub keys: i32,
+    pub high: i32,
+    /// Le schede, se se ne sanno i nomi, e dove premerle; `front` è quella davanti.
+    pub tabs: Vec<(String, i32)>,
+    pub front: usize,
+}
+
+impl Head {
+    /// I cinque numeri nella prima riga, poi una riga per scheda: dove, e il nome.
+    pub(crate) fn new(s: &str) -> Option<Head> {
+        let mut l = s.lines();
+        let mut n = l.next()?.split(' ').map(|n| n.parse::<u16>().map_or(-1, i32::from));
+        let [from, to, keys, high, front] = core::array::from_fn(|_| n.next().unwrap_or(-1));
+        let tabs = l.take(ITEMS).filter_map(|l| l.split_once(' ')).filter_map(|(x, t)| Some((Screen::title(t), x.parse().ok()?))).collect();
+        (high > 0 && 0 <= from && from <= to && to <= keys).then_some(Head { from, to, keys, high, tabs, front: front.max(0) as usize })
     }
 }
 
@@ -133,6 +177,8 @@ pub struct Window {
     pub sizable: bool,
     /// Un menu o simile: senza titolo, sopra a chi la possiede.
     pub popup: bool,
+    /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
+    pub full: bool,
     pub title: String,
     /// Posto che il programma pensa di avere sullo schermo: per i menu conta la differenza con `owner`.
     pub x: i32,
@@ -145,6 +191,7 @@ pub struct Window {
     pub cursor: u16,
     /// La sua barra dei menu.
     pub menu: Vec<Item>,
+    pub head: Option<Head>,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,
@@ -177,11 +224,15 @@ pub struct Screen {
     pub front: u32,
     /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
     pub ask: Option<(u32, i32, i32, Vec<Item>)>,
+    /// La finestra che ha chiesto coi suoi tasti di ingrandirsi (o tornare com'era), oppure di ridursi (falso).
+    pub zoom: Option<(u32, bool)>,
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
     pub picked: Vec<String>,
     /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
     pub link: Option<String>,
+    /// Quello che il programma fa sentire. Lo dà al motore del suono la scrivania.
+    pub sound: Option<Sound>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
     /// L'ultimo `Window::id` dato a un programma Windows.

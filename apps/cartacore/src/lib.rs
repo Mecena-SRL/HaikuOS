@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod draw;
+pub mod note;
 pub mod rich;
 #[cfg(test)]
 mod tests;
@@ -88,6 +89,8 @@ pub struct Carta {
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
     dx: i32,
+    /// Da qui i comandi della riga: nell'intestazione si ridisegna solo lei, non il testo che le scorre sotto.
+    pub strumenti: usize,
     scroll: i32,
     want: Option<i32>,
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
@@ -99,11 +102,31 @@ pub struct Carta {
     doc_h: i32,
     npages: usize,
     btns: Vec<([i32; 4], u16)>,
+    /// Il testo scelto com'è a video.
+    scelta: Option<[i32; 4]>,
+    /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`). `colora_qui`: il
+    /// pulsante della barra o il cursore.
+    pub colora: Option<[i32; 4]>,
+    /// Le voci che nella barra non ci stanno, dove finisce il posto, e dove si apre il loro menu (lo toglie l'app).
+    pub altri: Vec<u16>,
+    fine: i32,
+    pub puntini: Option<(i32, i32)>,
+    colora_qui: [i32; 4],
+    /// Il commento aperto; chi scrive, adesso (minuti) e come si dice da quanto tempo.
+    aperta: Option<note::Aperta>,
+    pub chi: String,
+    pub ora: u32,
+    pub quando: fn(u32, u32) -> String,
 }
 
+/// La voce «Colore del testo…».
+pub const COLORE: u16 = 54;
+/// I tre puntini della barra.
+const ALTRI: u16 = 55;
+
 impl Carta {
-    pub fn new(lines: Vec<String>, tags: Vec<u8>, runs: Vec<Vec<u8>>) -> Carta {
-        let mut side = rich::Rich { tags, runs, typing: None };
+    pub fn new(lines: Vec<String>, tags: Vec<u8>, runs: Vec<Vec<Segno>>) -> Carta {
+        let mut side = rich::Rich { tags, runs, ..Default::default() };
         let lines = if lines.is_empty() { alloc::vec![String::new()] } else { lines };
         side.tags.resize(lines.len(), 0);
         side.runs.resize(lines.len(), Vec::new());
@@ -111,17 +134,41 @@ impl Carta {
             r.resize(chars(l), 0);
         }
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
-        t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        t.rivede = true;
+        t.posti = haiku_testo::Posti::lato(560).con(note::PAGINE_CARTA);
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, strumenti: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, altri: Vec::new(), fine: 0, puntini: None, colora_qui: [0; 4], aperta: None, chi: String::new(), ora: 0, quando: |_, _| String::new() }
+    }
+
+    /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
+    pub fn accanto(&self) -> Option<[i32; 4]> {
+        self.scelta.filter(|_| self.aperta.is_none() && self.t.focus.is_none() && !self.popup && !self.t.m.cells)
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
-        let (l, t, r) = decode(s);
-        Carta::new(l, t, r)
+        let (l, q) = decode(s);
+        let mut c = Carta::new(l, q.tags, q.runs);
+        (c.t.side.colori, c.t.side.note) = (q.colori, q.note);
+        c
     }
 
     pub fn hdoc(&self) -> String {
-        encode(&self.t.lines, &self.t.side.tags, &self.t.side.runs)
+        encode(&self.t.lines, &self.t.side)
+    }
+
+    /// Il documento è cambiato nell'altra metà del foglio diviso e adesso è `n` (`Testo::riprendi`).
+    pub fn riprendi(&mut self, mut n: Carta) {
+        let (s, q) = (&mut self.t.side, &mut n.t.side);
+        let nuovi = q.colori.iter().filter(|c| !s.colori.contains(c)).count();
+        if s.colori.len() + nuovi > 31 || s.note.len() + q.note.len() > 255 {
+            // Non c'è più posto per i numeri dei due: si riparte dal documento com'è, senza la sua storia.
+            self.aperta = None;
+            (self.t.lines, self.t.side) = (n.t.lines, n.t.side);
+            return self.t.dimentica();
+        }
+        let mut runs = core::mem::take(&mut q.runs);
+        runs.iter_mut().for_each(|r| s.prendi(q, r));
+        q.runs = runs;
+        self.t.riprendi(&n.t, None);
     }
 
     /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
@@ -177,10 +224,16 @@ impl Carta {
         if self.paged() { GAP + i as i32 * (self.page().1 + GAP) } else { 0 }
     }
 
+    /// Bordo sinistro della pagina sullo schermo: al centro, o un po' in là se accanto esce un commento.
+    fn page_x(&self) -> i32 {
+        let (v, pw) = (self.view(), self.page().0);
+        let lato = ((v[2] - pw) / 2).max(0);
+        v[0] + lato - self.fa_posto(lato)
+    }
+
     /// Bordo sinistro del testo sullo schermo.
     fn text_x(&self) -> i32 {
-        let (v, (pw, _, mg)) = (self.view(), self.page());
-        v[0] + ((v[2] - pw) / 2).max(0) + mg
+        self.page_x() + self.page().2
     }
 
     fn body(&self) -> i32 {
@@ -428,7 +481,7 @@ impl Carta {
     }
 
     /// Segni dove si scrive: quelli della selezione o del cursore.
-    pub fn attr(&self) -> u8 {
+    pub fn attr(&self) -> Segno {
         match (self.t.side.typing, self.t.sel()) {
             (Some((k, p)), None) if p == self.t.cur => k,
             (_, Some((a, _))) => self.t.side.runs[a.row].get(a.col).copied().unwrap_or(0),
@@ -437,12 +490,33 @@ impl Carta {
     }
 
     /// Grassetto, corsivo o sottolineato: sulla selezione, sulla parola, o su quel che si scrive.
-    fn toggle(&mut self, bit: u8) {
+    fn toggle(&mut self, bit: Segno) {
         let on = self.attr() & bit == 0;
         self.restyle_chars(|k| if on { k | bit } else { k & !bit }, Some(bit));
     }
 
-    fn restyle_chars(&mut self, f: impl Fn(u8) -> u8, typing: Option<u8>) {
+    /// I colori del testo, dal primo che si incontra.
+    pub fn colori(&self) -> Vec<u32> {
+        let mut v = Vec::new();
+        for &k in self.t.side.runs.iter().flatten().filter(|&&k| k & RUN_C > 0) {
+            if let Some(c) = self.t.side.tinta(k).filter(|c| !v.contains(c)) {
+                v.push(c);
+            }
+        }
+        v
+    }
+
+    /// Il colore dove si scrive (o della scelta), e come cambiarlo: sulla scelta, sulla parola o su quel che si scrive.
+    pub fn colore(&self) -> Option<u32> {
+        self.t.side.tinta(self.attr())
+    }
+
+    pub fn dai_colore(&mut self, c: Option<u32>) {
+        let n = self.t.side.colore(c);
+        self.restyle_chars(|k| k & !RUN_C | n, Some(0));
+    }
+
+    fn restyle_chars(&mut self, f: impl Fn(Segno) -> Segno, typing: Option<Segno>) {
         match self.t.sel().or_else(|| self.word()) {
             Some((a, b)) => {
                 let s = self.t.get(a, b);
@@ -535,7 +609,7 @@ impl Carta {
     }
 
     /// Voce del ☰, verbo, pulsante della barra o voce della struttura: se il testo è cambiato.
-    fn act(&mut self, id: u16) -> Option<bool> {
+    pub fn act(&mut self, id: u16) -> Option<bool> {
         let c = |ch: char| K_CTRL | ch as u32;
         let key = match id {
             1 => c('z'),
@@ -548,20 +622,30 @@ impl Carta {
             11 => c('h'),
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
-            15 => return self.t.menu(15),
+            15 | 32 | haiku_testo::draw::CORREGGI => {
+                let r = self.t.menu(id);
+                self.follow();
+                return r;
+            }
             _ => 0,
         };
         if key != 0 {
             return self.t.key(key);
         }
         let (v, was) = (self.t.ver, core::mem::take(&mut self.popup));
+        if self.act_nota(id) {
+            return Some(self.t.ver != v);
+        }
         match id {
             40..=43 => self.para(|t| t & !HEAD | (id - 40) as u8),
             44..=46 => self.toggle(1 << (id - 44)),
             47..=50 => self.para(|t| t & !(3 << 2) | ((id - 47) as u8) << 2),
             51 => self.list(false),
             52 => self.list(true),
-            53 => self.restyle_chars(|_| 0, None),
+            53 => self.restyle_chars(|k| k & RUN_N, None),
+            ALTRI => self.puntini = self.btns.iter().find(|b| b.1 == ALTRI).map(|(r, _)| (r[0], self.tb_h())),
+            COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
+            note::COMMENTA => self.commenta(),
             60 => self.split(PAGE),
             61 => self.split(SECT_NEXT),
             62 => self.split(SECT_CONT),
@@ -593,6 +677,8 @@ impl Carta {
             if core::mem::take(&mut self.popup) {
                 return;
             }
+        } else if self.scrive_nota() {
+            return;
         }
         let v = self.view();
         if self.t.in_barra(y) && !self.press_doc {
@@ -606,6 +692,9 @@ impl Carta {
         }
         self.press_doc = true;
         self.t.focus = None;
+        if !extend {
+            self.tocca_nota(x, y);
+        }
         let p = self.hit(x, y);
         self.t.go(p, extend);
     }
@@ -624,11 +713,13 @@ impl Carta {
                 } else {
                     self.follow();
                 }
+                self.dal_lato();
             }
-            return Some(false);
+            return Some(self.t.ver != v);
         }
         if k & K_SYS != 0 {
-            if k & SYS_RIGA != 0 {
+            if k & SYS_TESTO == SYS_TESTO && self.tasto_nota(k) {
+            } else if k & SYS_RIGA != 0 {
                 self.dx = (k & 0xFFF) as i32;
             } else if k & SYS_WHEEL != 0 {
                 self.scroll -= (k as u8 as i8 as i32) * 3 * self.body() * 7 / 5;
@@ -662,6 +753,9 @@ impl Carta {
     }
 
     fn press(&mut self, k: u32) -> bool {
+        if self.tasto_nota(k) {
+            return true;
+        }
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
         let doc = self.t.focus.is_none();
@@ -680,6 +774,7 @@ impl Carta {
             _ if b == K_F1 + 4 => return act(self, 70),
             _ if b == K_F1 + 11 => return act(self, if shift { 51 } else { 52 }),
             _ if b == K_F1 + 10 => return true,
+            13 if k & K_ALT != 0 => return self.t.correggi(),
             13 if ctrl && doc => return act(self, if shift { 61 } else { 60 }),
             _ if ctrl && doc => match ch {
                 'b' => return act(self, 44),
@@ -689,6 +784,7 @@ impl Carta {
                 'e' => return act(self, 48),
                 'r' => return act(self, 49),
                 'j' => return act(self, 50),
+                'm' if k & K_ALT != 0 => return act(self, note::COMMENTA),
                 'm' => return act(self, 53),
                 '0'..='3' => return act(self, 40 + ch as u16 - '0' as u16),
                 '+' | '=' => return act(self, 72),

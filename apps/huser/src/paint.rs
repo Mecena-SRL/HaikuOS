@@ -189,7 +189,8 @@ pub unsafe fn present() {
             let Some(w) = s.wnds.get_mut(t).filter(|w| w.tid == me && w.open && !w.dirty.empty()) else { continue };
             let Some(f) = &mut w.surf else { continue };
             let r = w.dirty.and(&Rect::size(f.w, f.h));
-            w.dirty = Rect::default();
+            w.look |= !w.asked && r.t < 16;
+            (w.dirty, w.asked) = (Rect::default(), false);
             let flip = |f: &mut Surface| {
                 if let Some((_, c)) = caret.filter(|c| c.0 == t) {
                     let c = c.and(&Rect::size(f.w, f.h));

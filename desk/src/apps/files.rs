@@ -175,6 +175,8 @@ pub struct Files {
     incolla: bool,
     /// Si guarda il Cestino.
     cestino: bool,
+    /// I due documenti scelti, se si possono confrontare: il più vecchio e il più recente.
+    paragonabili: Option<(Id, Id)>,
     /// Quanto è alta la riga del totale.
     tot_h: i32,
     drag: FDrag,
@@ -274,6 +276,7 @@ impl Files {
             s_body: false,
             incolla: false,
             cestino: false,
+            paragonabili: None,
             tot_h: 0,
             drag: FDrag::None,
             band: None,
@@ -479,13 +482,13 @@ impl Files {
         if d < VIRT && fs.exists(d) && !self.s_all { d } else { fs.home }
     }
 
-    /// L'elemento risponde al filtro della ricerca?
-    fn passa(&self, fs: &Fs, id: Id, f: &str) -> bool {
+    /// L'elemento risponde al filtro della ricerca (già letto da [`haiku_testo::filtro`])?
+    fn passa(&self, fs: &Fs, id: Id, (chiave, t): &(&str, String)) -> bool {
         let n = fs.node(id);
         let giorni = |g: u32| self.now.saturating_sub(n.mtime) < g * 1440;
-        match haiku_testo::filtro(f) {
+        match (*chiave, t.as_str()) {
             ("tipo", t) if t == "cartelle" => n.is_dir(),
-            ("tipo", t) => KINDS.iter().position(|k| crate::fs::lower(k.0) == t).is_some_and(|k| of_kind(&n.kind, k)),
+            ("tipo", t) => KINDS.iter().position(|k| k.0.eq_ignore_ascii_case(t)).is_some_and(|k| of_kind(&n.kind, k)),
             ("di", t) if t == "oggi" => giorni(1),
             ("ultima", t) if t == "settimana" => giorni(7),
             ("oltre", t) if t == "10 mb" => !n.is_dir() && fs.size(id) > 10_000_000,
@@ -509,6 +512,7 @@ impl Files {
             if self.s_body && !q.is_empty() {
                 v.extend(fs.search_content(q, 300).into_iter().map(|h| h.0).filter(|&i| fs.is_within(i, base)));
             }
+            let filtri: Vec<_> = filtri.iter().map(|f| haiku_testo::filtro(f)).collect();
             v.retain(|&i| filtri.iter().all(|f| self.passa(fs, i, f)));
             v
         } else if p.dir == RECENTS {
@@ -1717,8 +1721,9 @@ impl App for Files {
     }
     fn filtri(&self, fs: &Fs) -> Vec<Filtro> {
         let gia = haiku_testo::filtri(&self.search.text).0;
+        let gia: Vec<_> = gia.iter().map(|f| haiku_testo::filtro(f)).collect();
         let v = fs.all_of(self.da(fs), |_| true).into_iter().filter(|&i| (self.hidden || !fs.hidden(i)) && gia.iter().all(|f| self.passa(fs, i, f))).collect::<Vec<_>>();
-        FILTRI.iter().map(|&(f, s)| Filtro::new(f, s, v.iter().filter(|&&i| self.passa(fs, i, f)).count())).collect()
+        FILTRI.iter().map(|&(f, s)| (f, s, haiku_testo::filtro(f))).map(|(f, s, letto)| Filtro::new(f, s, v.iter().filter(|&&i| self.passa(fs, i, &letto)).count())).collect()
     }
     /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, e dove; il tipo è un filtro.
     fn cerca(&self) -> Option<(TextField, String)> {
@@ -1774,13 +1779,16 @@ impl App for Files {
             return None;
         }
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
-        let verbi = if self.cestino {
+        let mut verbi = if self.cestino {
             vec![v("Ripristina", "", 208, Sym::Back)]
         } else {
             vec![v("Sposta in…", "", 215, Sym::Folder), v("Invia a…", "", 210, Sym::Share), v("Copia", "Ctrl C", 206, Sym::Copy), v("Comprimi", "", 211, Sym::Archivio), v("Rinomina…", "F2", 203, Sym::Rename), v("Sposta nel Cestino", "Canc", 205, Sym::Trash)]
         };
+        if self.paragonabili.is_some() {
+            verbi.insert(4, v("Confronta", "", 216, Sym::Split));
+        }
         let sotto = if p.view == View::List { self.tot_h } else { 0 };
-        Some(Scelti { area: p.rect.split_bottom(sotto).1, conto: format!("{} {}", p.sel.len(), say("scelti", "selected")), verbi, lascia: 214 })
+        Some(Scelti { area: p.rect.split_bottom(sotto).1, conto: format!("{} {}", p.sel.len(), say("scelti", "selected")), verbi, lascia: 214, accanto: None })
     }
 
     fn has_toolbar(&self) -> bool {
@@ -1930,6 +1938,13 @@ impl App for Files {
         let th = *cx.th;
         self.now = cx.now_min;
         self.cestino = self.pane().dir == cx.fs.trash;
+        self.paragonabili = match self.pane().sel[..] {
+            [a, b] if !self.cestino => {
+                let t = |f: Id| cx.fs.get(f).and_then(|n| super::confronto::tipo(&n.kind, &n.name).map(|t| (t, n.mtime)));
+                t(a).zip(t(b)).filter(|(x, y)| x.0 == y.0).map(|(x, y)| if x.1 <= y.1 { (a, b) } else { (b, a) })
+            }
+            _ => None,
+        };
         self.incolla = !cx.file_clip.0.is_empty();
         self.tag_r.clear();
         self.star_r.clear();
@@ -2818,6 +2833,11 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
+            216 => {
+                if let Some((a, b)) = self.paragonabili {
+                    cx.reqs.push(Req::Confronta(a, b));
+                }
+            }
             211 => {
                 if let Some(n) = crate::archivi::comprimi(cx.fs, &sel, self.now) {
                     self.record(Op::Made(vec![n]));
@@ -2905,6 +2925,9 @@ impl App for Files {
                 if !in_trash {
                     if matches!(cx.fs.node(id).kind, Kind::Image { .. }) {
                         v.push(MenuItem::new("Imposta come sfondo", "", crate::desk::SFONDO).sym(Sym::Desktop));
+                    }
+                    if self.paragonabili.is_some() {
+                        v.push(MenuItem::new("Confronta", "", 216).sym(Sym::Split));
                     }
                     v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
                 }

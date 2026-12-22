@@ -45,8 +45,6 @@ pub(crate) struct Win {
     sizes: BTreeSet<(u64, u64)>,
     /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
     areas: BTreeMap<u64, u64>,
-    /// Le memorie condivise (`Obj::Area`): dove, quanta, viste. Vanno via quando nessuno le tiene più.
-    shared: Vec<(u64, u64, Rc<Cell<u32>>)>,
     slots: u64,
     /// Dove il programma riceve gli errori della CPU (`haiku_fault` in `apps/hcrt`); 0: non è pronto.
     fault: u64,
@@ -399,7 +397,46 @@ impl Win {
     }
 }
 
+/// Un nome senza la parte che dice per chi vale: qui i programmi sono tutti della stessa persona.
+fn bare(n: &str) -> &str {
+    n.strip_prefix("Global\\").or(n.strip_prefix("Local\\")).unwrap_or(n)
+}
+
 impl Session {
+    /// Quello che ha questo nome, se qualcuno lo tiene ancora.
+    fn named(&self, n: &str) -> Option<Obj> {
+        match self.known.get(bare(n))? {
+            Named::Event(c, auto) => Some(Obj::Event(c.upgrade()?, *auto)),
+            Named::Area(z, n) => Some(Obj::Area(z.upgrade()?, *n)),
+        }
+    }
+    /// Nella cartella `dir` sono cambiati i nomi (3) o il contenuto (0x1C) dei file.
+    pub(crate) fn stirred(&mut self, w: &World, dir: u64, what: u32) {
+        self.eyes.retain(|e| {
+            let Some(c) = e.3.upgrade() else { return false };
+            let mut d = dir;
+            while e.1 && d != e.0 && d != w.files.root() {
+                d = w.files.parent(d);
+            }
+            if d == e.0 && e.2 & what != 0 {
+                c.set(1);
+            }
+            true
+        });
+    }
+    fn label(&mut self, n: &str, o: &Obj) {
+        self.known.retain(|_, x| match x {
+            Named::Event(c, _) => c.strong_count() > 0,
+            Named::Area(z, _) => z.strong_count() > 0,
+        });
+        let x = match o {
+            Obj::Event(c, auto) => Named::Event(Rc::downgrade(c), *auto),
+            Obj::Area(z, n) => Named::Area(Rc::downgrade(z), *n),
+            _ => return,
+        };
+        self.known.insert(bare(n).into(), x);
+    }
+
     /// Un errore della CPU in un programma Windows: lo riceve la sua libreria C (`haiku_fault`), coi registri di adesso
     /// e l'eccezione sullo stack. Vero se il programma finisce qui; `None` se non è pronto a riceverlo.
     pub(crate) fn win_fault(&mut self, t: usize, sig: u64, at: u64, need: u8) -> Option<bool> {
@@ -486,6 +523,7 @@ impl Session {
                         let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
                         let i = w.files.create(d, &n, What::File).map_err(code)?;
                         self.changed(w, i);
+                        self.stirred(w, d, 3);
                         i
                     }
                     r => r.map_err(code)?,
@@ -570,6 +608,21 @@ impl Session {
                 utf16(&b)
             }};
         }
+        // Una cosa che può avere un nome: se c'è già si dà quella, e `GetLastError` lo dice.
+        macro_rules! made {
+            ($o:expr, $name:expr) => {{
+                let n = wstr!($name);
+                let (code, o) = match self.named(&n) {
+                    Some(o) => (183, o),
+                    None => (0, $o),
+                };
+                if code == 0 && !n.is_empty() {
+                    self.label(&n, &o);
+                }
+                let h = handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0));
+                fail!(code, h)
+            }};
+        }
         // Byte del programma con un tetto: finiscono nella memoria del sistema.
         macro_rules! bytes {
             ($at:expr, $n:expr) => {{
@@ -636,6 +689,7 @@ impl Session {
             }
             "ExitProcess" | "TerminateProcess" | "FatalExit" => {
                 let c = if name == "TerminateProcess" { a[1] } else { a[0] };
+                let _ = self.flush(w, t, 0, u64::MAX, false);
                 self.p(t)?.done.set(1 << 32 | c & 0xFFFF_FFFF);
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
@@ -691,7 +745,7 @@ impl Session {
                     return Ok(1);
                 }
                 // Un titolo, le voci di un menu, o che file vuole.
-                let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
+                let title = if matches!(a[1], 2 | 8 | 10 | 11 | 15) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
                 match a[1] {
@@ -722,9 +776,26 @@ impl Session {
                         (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
                         self.screen.pick = Some((id, p));
                     }
+                    14 => self.screen.zoom = Some((id, a[2] != 0)),
+                    15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
+                    16 => x.full = a[2] != 0,
                     _ => {}
                 }
                 1
+            }
+            // Il suono: `a[1]` fotogrammi stereo da mettere in fila, e quanti ne mancano da sentire (`mix.rs` di `apps/huser`).
+            "HaikuSound" => {
+                let rate = a[2] as u32;
+                let s = self.screen.sound.get_or_insert_default();
+                if a[3] != 0 || s.rate != rate {
+                    *s = screen::Sound { rate, fresh: true, ..Default::default() };
+                }
+                // Mai più di un secondo in fila.
+                let n = a[1].min((rate as u64).saturating_sub(s.left()));
+                let b = if (4000..=192_000).contains(&rate) { bytes!(a[0], n * 8) } else { Vec::new() };
+                let Some(s) = &mut self.screen.sound else { return Ok(0) };
+                s.q.extend(b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+                s.left()
             }
             "HaikuShow" => {
                 let b = self.m(t)?.get(a[3], 16)?;
@@ -822,20 +893,28 @@ impl Session {
                 }
             }
             "VirtualFree" | "UnmapViewOfFile" => {
-                let mem = self.m(t)?;
                 if name == "VirtualFree" && a[2] & 0x4000 != 0 {
-                    or!(mem.discard(a[0], a[1]), 0);
-                } else if let Some(s) = win.shared.iter().find(|s| name != "VirtualFree" && (s.0..s.0 + s.1).contains(&a[0])) {
-                    s.2.set(s.2.get().saturating_sub(1));
+                    or!(self.m(t)?.discard(a[0], a[1]), 0);
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
-                    or!(mem.unmap(a[0], n), 0);
+                    let _ = self.flush(w, t, a[0], a[0] + n, true);
+                    or!(self.m(t)?.unmap(a[0], n), 0);
+                }
+                1
+            }
+            "FlushViewOfFile" => {
+                let n = if a[1] == 0 { win.areas.range(..=a[0]).next_back().map_or(0, |x| (x.0 + x.1).saturating_sub(a[0])) } else { a[1] };
+                if self.flush(w, t, a[0], a[0].saturating_add(n), false).is_err() {
+                    fail!(5, 0);
                 }
                 1
             }
             "VirtualProtect" => {
-                let Some(p) = prot(a[2]) else { fail!(87, 0) };
                 let at = a[0] & !(PAGE - 1);
+                // I programmi di MinGW aprono così i loro dati, per aggiustarli all'avvio: scrivibili sì, eseguibili no.
+                let data = a[2] & 0xFF == 0x40 && win.areas.range(..=at).next_back().is_none_or(|x| at >= x.0 + x.1)
+                    && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
+                let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
                 put32!(a[3], 4);
                 1
@@ -850,46 +929,57 @@ impl Session {
                 put!(a[1], &b);
                 48
             }
-            // Senza un file: memoria del programma, uguale per tutte le sue viste.
+            // Senza un file: memoria che possono vedere anche gli altri programmi, se ne sanno il nome.
             "CreateFileMappingW" if a[0] as i32 == -1 => {
-                let mut k = 0;
-                while let Some((at, n, c)) = win.shared.get(k) {
-                    if c.get() == 0 && Rc::strong_count(c) == 1 {
-                        let _ = self.m(t)?.unmap(*at, *n);
-                        win.shared.swap_remove(k);
-                    } else {
-                        k += 1;
-                    }
-                }
                 let n = or!(mem::up((a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                let mem = self.m(t)?;
-                let at = or!(mem.free(n, mem.top), 0);
-                or!(mem.map(at, n, R | W), 0);
-                let c = Rc::new(Cell::new(0));
-                win.shared.push((at, n, c.clone()));
-                handle(self.add(t, Obj::Area(at, n, c), 0).map_err(|_| Halt::E(EMFILE))?)
+                made!(Obj::Area(Rc::default(), n), a[5])
             }
             "CreateFileMappingW" => {
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
-                handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
+                // Per scriverci (`PAGE_READWRITE`) il file dev'essere aperto così, e diventa lungo quanto si chiede.
+                let (rw, n) = (a[2] & 0xFF == 4, (a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF);
+                if rw && self.open_of(t, fd(a[0]))?.borrow().flags & 3 == 0 {
+                    fail!(5, 0);
+                }
+                if rw && n > w.files.stat(i).map_or(0, |s| s.size) {
+                    or!(w.files.resize(i, n), 0);
+                }
+                handle(self.add(t, Obj::File(i), 2 * rw as u64).map_err(|_| Halt::E(EMFILE))?)
             }
             "MapViewOfFile" => {
-                if let Some(Obj::Area(at, n, c)) = obj!(a[0]) {
+                if let Some(Obj::Area(z, n)) = obj!(a[0]) {
                     let off = a[2] << 32 | a[3] & 0xFFFF_FFFF;
-                    if off >= n || a[4] > n - off {
+                    if off % PAGE != 0 || off >= n || a[4] > n - off {
                         fail!(5, 0);
                     }
-                    c.set(c.get() + 1);
-                    return Ok(at + off);
+                    let n = or!(mem::up(if a[4] == 0 { n - off } else { a[4] }).ok_or(EINVAL), 0);
+                    let mem = self.m(t)?;
+                    let at = or!(mem.free(n, mem.top), 0);
+                    or!(mem.map(at, n, if a[1] & 2 != 0 { R | W } else { R }), 0);
+                    mem.share(at, z, off);
+                    win.areas.insert(at, n);
+                    return Ok(at);
                 }
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
                 let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
                 let n = or!(mem::up(len).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                let mem = self.m(t)?;
-                let at = or!(mem.free(n, mem.top), 0);
-                or!(mem.map(at, n, R), 0);
-                mem.back(at, i, off);
+                // Una vista in cui si scrive torna nel file (`flush`); se è una copia (1) no.
+                let (into, copy) = (a[1] & 2 != 0, a[1] & 7 == 1);
+                if into && self.open_of(t, fd(a[0]))?.borrow().flags & 3 != 2 {
+                    fail!(5, 0);
+                }
+                let p = self.procs.get_mut(&pid).ok_or(ESRCH)?;
+                let at = or!(p.mem.free(n, p.mem.top), 0);
+                or!(p.mem.map(at, n, if into || copy { R | W } else { R }), 0);
+                if into || copy {
+                    Self::map_file(&mut self.cache, w, &mut p.mem, at, n, i, off)?;
+                } else {
+                    p.mem.back(at, i, off);
+                }
+                if into {
+                    p.shared.push([at, at + n, i, off]);
+                }
                 win.areas.insert(at, n);
                 at
             }
@@ -924,9 +1014,7 @@ impl Session {
                 1
             }
             "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
-            "CreateSemaphoreA" | "CreateSemaphoreW" | "CreateSemaphoreExW" => {
-                handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), 2).map_err(|_| EMFILE), 0))
-            }
+            "CreateSemaphoreW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), a[3]),
             "ReleaseSemaphore" => {
                 let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
                 let n = c.get() + a[1] as u32 as u64;
@@ -937,7 +1025,25 @@ impl Session {
                 c.set(n);
                 1
             }
-            "CreateEventW" | "CreateEventA" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), 2).map_err(|_| EMFILE), 0)),
+            "CreateEventW" => made!(Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), a[3]),
+            // `OpenEvent`, `OpenMutex`, `OpenSemaphore` (0) e `OpenFileMapping` (1).
+            // `FindFirstChangeNotification`: un evento che scatta quando la cartella cambia.
+            "HaikuEye" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let d = or!(Self::walk(w, cwd, &p, true, 0), BAD);
+                let c = Rc::new(Cell::new(0));
+                self.eyes.push((d, a[1] as u32 != 0, a[2] as u32, Rc::downgrade(&c)));
+                handle(or!(self.add(t, Obj::Event(c, true), 2).map_err(|_| EMFILE), BAD))
+            }
+            "HaikuOpen" => {
+                let n = wstr!(a[1]);
+                match self.named(&n) {
+                    Some(o) if matches!(o, Obj::Area(..)) == (a[0] != 0) => handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0)),
+                    Some(_) => fail!(6, 0),
+                    None => fail!(2, 0),
+                }
+            }
             "GetHandleInformation" => {
                 put32!(a[1], 0);
                 obj!(a[0]).is_some() as u64
@@ -1098,7 +1204,7 @@ impl Session {
                 1
             }
             // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
-            "CreateMutexA" | "CreateMutexW" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), 2).map_err(|_| EMFILE), 0)),
+            "CreateMutexW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), a[2]),
             "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
                 let many = name.starts_with("WaitForM");
                 let (list, all, ms) = if many {
@@ -1128,8 +1234,11 @@ impl Session {
                 }
                 ready[0] as u64
             }
-            "Sleep" | "SleepEx" => wait!(a[0]).map(|_| 0)?,
-            "SwitchToThread" => 1,
+            "Sleep" | "SleepEx" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
+            "Sleep" | "SleepEx" | "SwitchToThread" => {
+                self.pass = true;
+                (name == "SwitchToThread") as u64
+            }
             "WaitOnAddress" => {
                 let n = a[2].min(8);
                 if !self.tasks[t].waiting {
@@ -1244,6 +1353,18 @@ impl Session {
                 let b = self.m(t)?.get(a[0], 8)?;
                 put64!(a[0], handle(le(&b, 0, 4)));
                 put64!(a[1], handle(le(&b, 4, 4)));
+                1
+            }
+            "PeekNamedPipe" => {
+                let Some(Obj::Pipe(Some(End(p, _)), _)) = obj!(a[0]) else { fail!(6, 0) };
+                let (v, open) = { let p = p.borrow(); (p.buf.iter().copied().take(a[2] as u32 as usize).collect::<Vec<u8>>(), (p.buf.len() as u32, p.writers.strong_count())) };
+                if open.0 == 0 && open.1 == 0 {
+                    fail!(109, 0);
+                }
+                if a[1] != 0 { self.m(t)?.write(a[1], &v)?; }
+                for (to, n) in [(a[3], if a[1] != 0 { v.len() as u32 } else { 0 }), (a[4], open.0), (a[5], 0)] {
+                    if to != 0 { self.m(t)?.write(to, &n.to_le_bytes())?; }
+                }
                 1
             }
             "GetFileType" => match obj!(a[0]) {
@@ -1484,8 +1605,10 @@ impl Session {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 match a[1] & 0xFFFF_FFFF {
                     4 | 21 if self.m(t)?.get(a[2], 1)?[0] & 1 != 0 => {
+                        let d = w.files.parent(id);
                         or!(w.files.remove(id), 0);
                         self.orphans.push(id);
+                        self.stirred(w, d, 3);
                     }
                     6 => {
                         let n = self.m(t)?.u64(a[2])?;
@@ -1507,7 +1630,10 @@ impl Session {
                     let (dir, pat) = p.rsplit_once('/').unwrap_or(("", &p));
                     let d = or!(Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0), BAD);
                     let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0)).map(|e| (e.0, e.1, 0)).collect();
-                    if pat == "*" && d != w.files.root() {
+                    if d == w.files.root() {
+                        // Le cartelle che servono solo alle app Linux.
+                        list.retain(|e| !["bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr", "var"].contains(&&*e.0));
+                    } else if pat == "*" {
                         list.splice(0..0, [(".".into(), d, 0), ("..".into(), w.files.parent(d), 0)]);
                     }
                     if list.is_empty() {
@@ -1540,8 +1666,10 @@ impl Session {
                 if dir != (name == "RemoveDirectoryW") {
                     fail!(5, 0);
                 }
+                let d = w.files.parent(id);
                 or!(w.files.remove(id), 0);
                 self.orphans.push(id);
+                self.stirred(w, d, 3);
                 1
             }
             "CreateDirectoryW" => {
@@ -1552,6 +1680,7 @@ impl Session {
                 }
                 let (d, n) = or!(Self::place(w, cwd, &p), 0);
                 or!(w.files.create(d, &n, What::Dir), 0);
+                self.stirred(w, d, 3);
                 1
             }
             "MoveFileExW" | "MoveFileW" => {
@@ -1566,8 +1695,11 @@ impl Session {
                     or!(w.files.remove(old), 0);
                     self.orphans.push(old);
                 }
+                let from = w.files.parent(id);
                 or!(w.files.rename(id, d, &n), 0);
                 self.moved(w, id, d, &n);
+                self.stirred(w, from, 3);
+                self.stirred(w, d, 3);
                 1
             }
 

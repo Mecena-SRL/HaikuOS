@@ -156,9 +156,10 @@ fn mjpeg_resize_hkv_encode_e_rilettura_video() {
 }
 
 #[test]
-fn h264_mp4_riconosciuto_non_finge_supporto_decoder() {
+fn h264_a_colori_pieni_riconosciuto_senza_immagini() {
     let file = include_bytes!("../../prisma/tests/data/ct_h264_aac.mp4");
     let parsed = haiku_media::container::demux(file).unwrap();
     assert!(parsed.tracks.iter().any(|t| t.codec == haiku_media::container::Codec::H264));
-    assert!(matches!(video::Movie::open(file), Err(prisma::Error::Unsupported)));
+    // Profilo 4:4:4: il decoder di sistema legge solo il 4:2:0, e non mostra un'immagine sbagliata.
+    assert!(video::Movie::open(file).unwrap().frame(0).is_none());
 }

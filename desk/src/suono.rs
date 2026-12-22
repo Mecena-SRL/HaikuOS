@@ -28,9 +28,17 @@ pub trait Voce {
     fn vuota(&self) -> bool;
 }
 
-/// Cosa si vuole suonare: campioni (frequenza e canali), o note per il sintetizzatore.
+/// Chi calcola il suono da sé, un pezzo alla volta: gira su un processore libero, svegliato dalla scheda
+/// quando ne resta poco. Non chiede memoria e non aspetta nessuno.
+pub trait Fonte: Send {
+    fn riempi(&mut self, q31: &mut [i32]);
+}
+
+/// Cosa si vuole suonare: campioni (frequenza e canali), chi li calcola, o note per il sintetizzatore.
+/// Con una `Fonte` a `Voce` non si scrive niente; dopo `suona(false)` nessuno la sta usando.
 pub enum Cosa {
     Campioni(u32, u8),
+    Fonte(u32, u8, Box<dyn Fonte>),
     Note(Song),
 }
 
@@ -43,7 +51,7 @@ pub fn set_apri(f: Apri) {
     APRI.store(f as *mut (), Ordering::Release);
 }
 
-fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
+pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
     let p = APRI.load(Ordering::Acquire);
     // SAFETY: ci scrive solo `set_apri`, una funzione di quel tipo.
     (!p.is_null()).then(|| unsafe { core::mem::transmute::<*mut (), Apri>(p) }).and_then(|f| f(c))
@@ -52,7 +60,7 @@ fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
 /// Un file che dal nome e dai byte è un brano diventa `Kind::Audio`, coi suoi titoli.
 pub fn riconosci(nome: &str, b: Vec<u8>) -> Kind {
     let e = crate::app::estensione(nome);
-    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
+    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
         return Kind::Office(b);
     }
     let (ms, t) = if b.starts_with(b"MThd") {
@@ -124,6 +132,8 @@ impl Nastro {
         let Some(v) = &mut self.voce else { return Stato::Muto };
         let atteso = if suona { self.pos + dt.min(500) } else { v.ms() };
         if nuova || pos.abs_diff(atteso) > SALTO {
+            // Ferma finché la scorta non è piena: se parte prima, il primo pezzo può non bastare.
+            v.suona(false);
             v.vai(pos);
             self.resto.clear();
             self.finito = false;
@@ -266,6 +276,10 @@ mod tests {
         assert!(matches!(&fs.node(f).kind, Kind::Audio { title, secs: 3, dati, .. } if title == "Prova" && dati.len() == b.len()));
         assert_eq!(crate::pacchetti::byte(&fs, f).unwrap(), b);
         assert!(matches!(riconosci("finto.mp3", b"ciao".to_vec()), Kind::Office(_)));
+        // Un M4A porta titoli e copertina.
+        let m4a = include_bytes!("../../prisma/tests/data/aac51.m4a");
+        assert!(matches!(riconosci("x.m4a", m4a.to_vec()), Kind::Audio { title, artist, album, secs: 1, .. } if (&*title, &*artist, &*album) == ("Titolo", "Uno", "Due")));
+        assert!(copertina(m4a, 8, 8).is_some());
         let (mut s, mut m) = (Suono::default(), Media { track: Some(f), playing: true, dur: 3000, ..Media::default() });
         let v = |i: usize| ((i / 8) as i32) << 16;
         // Un quarto di secondo per passo.

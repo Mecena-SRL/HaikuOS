@@ -134,8 +134,11 @@ pub struct Fs {
     visti: BTreeMap<Id, u32>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
     pub gen: u32,
-    /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
+    /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 16 per file; come restano dopo lo
+    /// spegnimento lo sa `sigilli.rs`.
     pub seals: Vec<(Id, u32, Kind)>,
+    /// L'impronta dei sigilli com'erano quando si sono scritti sul disco.
+    pub(crate) seals_scritti: u64,
     /// App installate, aperte senza installarle, e pacchetti in Applicazioni che la verifica ha
     /// rifiutato (`pacchetti`).
     pub installate: Vec<crate::pacchetti::Installata>,
@@ -234,7 +237,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -371,6 +374,14 @@ impl Fs {
 
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(id).and_then(|n| n.as_ref())
+    }
+    /// I byte di un documento; niente per le altre cose.
+    pub fn testo(&self, id: Id) -> &[u8] {
+        match self.get(id).map(|n| &n.kind) {
+            Some(Kind::Text(t) | Kind::Code(t) | Kind::Rich(t)) => t.as_bytes(),
+            Some(Kind::Office(b)) => b,
+            _ => &[],
+        }
     }
     pub fn node(&self, id: Id) -> &Node {
         self.get(id).expect("nodo")
@@ -731,9 +742,11 @@ impl Fs {
         }
         let k = n.kind.clone();
         self.seals.push((f, now, k));
-        if self.seals.iter().filter(|s| s.0 == f).count() > 8 {
-            let i = self.seals.iter().position(|s| s.0 == f).unwrap_or(0);
-            self.seals.remove(i);
+        let suoi: Vec<usize> = (0..self.seals.len()).filter(|&i| self.seals[i].0 == f).collect();
+        if suoi.len() > 16 {
+            // Ne va via una di mezzo, la più vicina nel tempo a quella dopo: restano la prima e le ultime quattro.
+            let i = (1..suoi.len() - 4).min_by_key(|&i| self.seals[suoi[i + 1]].1.saturating_sub(self.seals[suoi[i - 1]].1)).unwrap_or(0);
+            self.seals.remove(suoi[i]);
         }
         true
     }
@@ -760,10 +773,18 @@ impl Fs {
         self.seals.iter().enumerate().rev().filter(|(_, s)| s.0 == f).map(|(i, s)| (i, s.1)).collect()
     }
 
-    /// Riporta il file al sigillo `i`, dopo aver sigillato com'era: si può tornare indietro.
-    pub fn unseal(&mut self, i: usize, now: u32) -> Option<Id> {
-        let (f, _, k) = self.seals.get(i)?.clone();
-        self.seal(f, now);
+    /// Guarda `f` com'era al sigillo `i`: per il tempo di `g` il contenuto è quello.
+    pub fn com_era<R>(&mut self, i: usize, g: impl FnOnce(&Fs) -> R) -> Option<R> {
+        let f = self.seals.get(i)?.0;
+        let scambia = |s: &mut Fs| s.nodes.get_mut(f).and_then(|n| n.as_mut()).map(|n| core::mem::swap(&mut n.kind, &mut s.seals[i].2));
+        scambia(self)?;
+        let r = g(self);
+        scambia(self);
+        Some(r)
+    }
+
+    /// Mette in `f` un altro contenuto.
+    pub fn metti(&mut self, f: Id, k: Kind, now: u32) {
         let n = self.node_mut(f);
         n.size = match &k {
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.len() as u64,
@@ -771,6 +792,13 @@ impl Fs {
             _ => n.size,
         };
         (n.kind, n.mtime) = (k, now);
+    }
+
+    /// Riporta il file al sigillo `i`, dopo aver sigillato com'era: si può tornare indietro.
+    pub fn unseal(&mut self, i: usize, now: u32) -> Option<Id> {
+        let (f, _, k) = self.seals.get(i)?.clone();
+        self.seal(f, now);
+        self.metti(f, k, now);
         Some(f)
     }
 
@@ -858,6 +886,10 @@ impl Fs {
 }
 
 pub fn lower(s: &str) -> String {
+    // Quasi sempre basta: chi cerca passa di qui per ogni nome a ogni lettera.
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars().flat_map(|c| c.to_lowercase()).collect()
 }
 
@@ -940,10 +972,10 @@ const APPUNTI_SITO: &str = "---\nstato: fatto\nscadenza: 2026-12-10\nbudget: 350
 const APPUNTI_MOSTRA: &str = "---\nstato: da fare\nscadenza: 2027-03-21\nbudget: 8200\nspeso: 1200\ntags: [arte]\n---\n# Mostra di primavera\n\nTrenta stampe, la sala è quella grande. Dopo il [[Sito nuovo]].\n\n- [ ] Scegliere le foto\n- [ ] Cornici\n- [ ] Inviti\n";
 const APPUNTI_BACHECA: &str = "# Lavagna dei progetti\n\nLe viste leggono i campi in cima alle note: cambi lo stato di una nota e la carta si sposta da sola. Scrivi / per aggiungerne una. Si comincia da [[Benvenuto in Appunti]].\n\n```view\nfrom: Progetti/\ngroup: stato: da fare, in corso, fatto\nshow: scadenza\nas: board\n```\n\n## Conti, in ordine di scadenza\n\n```view\nfrom: Progetti/\nwhere: budget > 0\nsort: scadenza\nformula: resta = budget - speso\nshow: scadenza, budget, speso, resta\ncalc: sum(budget), sum(speso), sum(resta), count\nas: table\n```\n";
 const APPUNTI_IDEE: &str = r###"{"nodes":[
-{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":420},
-{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":0,"width":260,"height":120,"color":"5"},
+{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":470},
+{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":-10,"width":260,"height":170,"color":"5"},
 {"id":"f1","type":"file","file":"Progetti/Progetto Alba.md","x":340,"y":0,"width":280,"height":150},
-{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":0,"width":220,"height":130,"color":"3"},
+{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":-10,"width":220,"height":170,"color":"3"},
 {"id":"f2","type":"file","file":"Progetti/Mostra di primavera.md","x":340,"y":200,"width":280,"height":140},
 {"id":"t3","type":"text","text":"Il ==prezzo== decide tutto.","x":0,"y":200,"width":260,"height":80,"color":"1"}
 ],"edges":[

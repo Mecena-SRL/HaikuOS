@@ -129,6 +129,9 @@ impl App for Mail {
     fn scelti(&self) -> Option<Scelti> {
         self.d.scelti(self.at)
     }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        self.d.suggeriti(self.at)
+    }
     fn fatto(&self) -> Option<Fatto> {
         self.d.fatto.clone()
     }

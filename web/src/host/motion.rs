@@ -23,7 +23,9 @@ impl Interp {
         }
         self.fresh();
         // chi può sparire mentre la pagina ascolta resta qui
-        notes.iter().for_each(|n| drop(self.wrap(n.who.0)));
+        for n in &notes {
+            self.wrap(n.who.0);
+        }
         for n in notes.iter().filter(|n| n.ty == "finish") {
             self.said(window::JS_DOM, "motion", &[Value::num(n.id as f64), "".into()]);
         }

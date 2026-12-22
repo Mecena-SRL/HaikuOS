@@ -10,6 +10,7 @@ pub const TEXT2: u8 = 2;
 pub const SEP: u8 = 3;
 pub const ACCENT: u8 = 5;
 pub const RED: u8 = 6;
+pub const VERDE: u8 = 7;
 pub const FIELD: u8 = 8;
 pub const SOFT: u8 = 10;
 pub const SIDEBAR: u8 = 11;
@@ -83,6 +84,31 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
     }
 }
 
+/// Un colore qualunque (`0xRRGGBB`, comando 24): da qui in poi `TINTA` è quello. Di sera il sistema lo schiarisce
+/// quanto basta per leggerlo.
+pub fn tinta(o: &mut Vec<u8>, c: u32) {
+    if o.len() + 4 <= MAX_PAINT {
+        o.push(24);
+        o.extend_from_slice(&c.to_be_bytes()[1..]);
+    }
+}
+pub const TINTA: u8 = 38;
+/// Il fondo delle parole commentate.
+pub const EVIDENZA: u8 = 39;
+
+/// Una parte del codice (comando 25): `r` è il margine della sua prima riga, dove il segno per piegarla compare al
+/// passaggio. Piegata il segno resta, e una capsula dice quante righe (`n`) nasconde. Con `MARGINE` è il margine
+/// intero: lì non si scrive.
+pub const MARGINE: usize = 0xFFFF;
+pub fn parte(o: &mut Vec<u8>, r: [i32; 4], capsula: Option<[i32; 4]>, n: usize) {
+    if o.len() + 19 <= MAX_PAINT {
+        o.push(25);
+        nums(o, &r);
+        nums(o, &capsula.unwrap_or([0; 4]));
+        nums(o, &[n as i32]);
+    }
+}
+
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
     if o.len() + 8 <= MAX_PAINT {
@@ -124,7 +150,10 @@ pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, c
     campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
 }
 
-/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password).
+/// Nel campo ci sono persone (`persone`): quelle già messe si vedono come gettoni.
+pub const T_PERSONE: u8 = 8;
+
+/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password), `T_PERSONE`.
 pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     if o.len() + 12 + s.len() + cosa.len() <= MAX_PAINT {
         o.push(12);
@@ -572,6 +601,13 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Il rettangolo che tiene `a` e `b`: il testo scelto su più righe.
+pub fn unisci(a: Option<[i32; 4]>, b: [i32; 4]) -> [i32; 4] {
+    let Some(a) = a else { return b };
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
+}
+
 /// Più cose scelte (record 15): quante, la voce che lascia la scelta e la zona dove il sistema mette la capsula
 /// coi comandi; quelli seguono con `della_scelta`.
 pub fn scelti(o: &mut Vec<u8>, n: usize, lascia: u16, r: [i32; 4]) {
@@ -593,6 +629,48 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
     nums(o, &[id as i32]);
     o.push(n);
     put_str(o, frase);
+}
+
+/// La voce del primo suggerimento: il `k` è `SUGG + k`.
+pub const SUGG: u16 = 900;
+/// La voce «Correggi» (Alt+Invio): anche il tasto accanto a uno sbaglio la dà.
+pub const CORREGGI: u16 = 899;
+
+/// Uno sbaglio (comando 23): un'onda di corallo lunga `w` col centro a `y`.
+pub fn onda(o: &mut Vec<u8>, x: i32, y: i32, w: i32) {
+    if w > 0 && o.len() + 7 <= MAX_PAINT {
+        o.push(23);
+        nums(o, &[x, y, w]);
+    }
+}
+
+/// Lo sbaglio sotto il cursore (record 20): dove, che cos'è, come si scrive (vuoto = si toglie; `None` = nessun
+/// rimedio). Lo dice il sistema lì accanto, col rimedio da premere (`CORREGGI`).
+pub fn sbaglio(o: &mut Vec<u8>, r: [i32; 4], n: &super::rivedi::Nota) {
+    o.push(20);
+    nums(o, &r);
+    o.push(n.giusto.is_some() as u8);
+    put_str(o, n.frase);
+    put_str(o, n.giusto.as_deref().unwrap_or(""));
+}
+
+/// Prima di un suggerimento: niente, il ritratto di chi si chiama così, delle lettere; se no un segno `S_…`.
+pub const P_NIENTE: u8 = 255;
+pub const P_VOLTO: u8 = 254;
+pub const P_LETTERE: u8 = 253;
+
+/// Si può finire quel che si scrive in `r` (record 18): seguono i `suggerito`. `primo`: il primo è già scelto, solo
+/// se l'elenco è stato chiesto. Lo mostra il sistema, che prende frecce e Invio e torna `K_MENU | SUGG + k`.
+pub fn suggeriti(o: &mut Vec<u8>, r: [i32; 4], primo: bool) {
+    o.push(18);
+    nums(o, &[SUGG as i32, r[0], r[1], r[2], r[3]]);
+    o.push(primo as u8);
+}
+
+/// Un suggerimento (record 19): che cosa ha davanti (con le sue lettere, se `P_LETTERE`), il testo, la coda.
+pub fn suggerito(o: &mut Vec<u8>, prima: u8, lettere: &str, testo: &str, coda: &str) {
+    o.extend([19, prima]);
+    [lettere, testo, coda].iter().for_each(|s| put_str(o, s));
 }
 
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
@@ -639,6 +717,9 @@ impl<S: Side> Testo<S> {
         let (g, x0, h, su, sx) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h(), self.sx());
         let ty = (lh - m.fs * 5 / 4) / 2;
         rect(o, [sx, su, g, h - su], 0, SIDEBAR);
+        if g > 0 {
+            parte(o, [sx, su, g, h - su], None, MARGINE);
+        }
         let sel = self.sel();
         let k = chars(&self.fields[0]);
         let find = self.finding() && k > 0;
@@ -646,6 +727,8 @@ impl<S: Side> Testo<S> {
         let qui = if find && self.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
+        self.sbaglio = None;
+        self.capsule.clear();
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
@@ -661,7 +744,7 @@ impl<S: Side> Testo<S> {
             }
             if s == 0 && g > 0 {
                 let c = if r == self.cur.row { TEXT2 } else { TEXT3 };
-                label(o, sx, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
+                label(o, sx, y + ty, g - (1 + self.ha_parti() as i32) * adv / 64, fs, c, 6, &format!("{}", r + 1));
             }
             if find {
                 for c in self.hits(r) {
@@ -688,6 +771,17 @@ impl<S: Side> Testo<S> {
                 }
             }
             run(o, l, (c, e.max(c)), cx(c), y + ty, fs, Tint::Plain);
+            for n in self.sbagli(r) {
+                let (c0, c1) = (n.da.max(a), n.a.min(e));
+                if c0 < c1 {
+                    onda(o, cx(c0), y + lh - 2, cx(c1) - cx(c0));
+                    if self.tocca(r, &n) {
+                        self.sbaglio = Some(([cx(c0), y, cx(c1) - cx(c0), lh], n));
+                    }
+                }
+            }
+            self.paint_margine(o, r, y, s == 0, (e == len).then(|| cx(e)));
+            let l = &self.lines[r];
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
                 if c0 < c1 {
@@ -695,8 +789,9 @@ impl<S: Side> Testo<S> {
                     run(o, l, (c0, c1), cx(c0), y + ty, fs, Tint::Qui);
                 }
             }
-            if self.focus.is_none() && (r, s) == cv {
+            if self.focus.is_none() && !self.dorme && (r, s) == cv {
                 let x = cx(self.cur.col).max(x0);
+                self.punto = [x, y];
                 if m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     rect(o, [x, y, adv / 64, lh], 0, ACCENT);
@@ -714,17 +809,8 @@ impl<S: Side> Testo<S> {
     /// La barra laterale di chi scrive, nella colonna `col` o sopra il foglio: l'indice (i titoli rientrati, o le
     /// funzioni e i tipi del codice) e i punti trovati. Il clic porta lì (`voce_premi`).
     pub fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        self.voci.clear();
         let m = self.m;
-        let col = match self.posti.sopra(&m) {
-            Some((_, c)) => {
-                self.posti.velo(o, &m);
-                c
-            }
-            None if col[2] > 0 => col,
-            None => return,
-        };
-        let mut l = self.posti.barra(o, col, &m);
+        let Some(mut l) = self.apri_lato(o, col) else { return };
         let mut hits = Vec::new();
         if self.posti.pagina == 0 {
             let v = self.indice();
@@ -754,6 +840,26 @@ impl<S: Side> Testo<S> {
                 vuoto(o, &m, l.r, S_CERCA, t, f, "");
             }
         }
+        self.chiudi_lato(o, l, hits);
+    }
+
+    /// La barra laterale in `col`, o sopra il foglio, se è aperta: ci si mettono le righe, poi `chiudi_lato`.
+    pub fn apri_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) -> Option<Lato> {
+        self.voci.clear();
+        let m = self.m;
+        let col = match self.posti.sopra(&m) {
+            Some((_, c)) => {
+                self.posti.velo(o, &m);
+                c
+            }
+            None if col[2] > 0 => col,
+            None => return None,
+        };
+        Some(self.posti.barra(o, col, &m))
+    }
+
+    /// Le righe messe: dove si preme, dove va il cursore e quante lettere sceglie.
+    pub fn chiudi_lato(&mut self, o: &mut Vec<u8>, l: Lato, mut hits: Vec<([i32; 4], (Pos, usize))>) {
         self.posti.fine(o, l, &mut hits);
         self.voci = hits;
     }
@@ -864,6 +970,9 @@ impl<S: Side> Testo<S> {
         menu(o, "Modifica");
         item(o, 1, undo, "Ctrl Z", "Annulla");
         item(o, 2, redo, "Ctrl Maiusc Z", "Ripeti");
+        if self.numbers {
+            item(o, 7, self.cambio_qui().is_none() as u8, "", "Riporta com'era");
+        }
         o.push(3);
         item(o, 3, sel, "Ctrl X", "Taglia");
         item(o, 4, sel, "Ctrl C", "Copia");
@@ -880,10 +989,19 @@ impl<S: Side> Testo<S> {
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        if self.ha_parti() {
+            let (qui, tutto) = (self.parte_qui(), self.pieghe.is_empty());
+            item(o, 22, qui.is_none() as u8, "Ctrl Maiusc P", if self.pieghe.iter().any(|p| Some(p.0) == qui) { "Riapri questa parte" } else { "Piega questa parte" });
+            item(o, 23, 0, "", if tutto { "Piega tutto" } else { "Riapri tutto" });
+        }
         o.push(3);
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
+        o.push(3);
+        item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
+        item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
         if !self.cerca {
@@ -892,6 +1010,13 @@ impl<S: Side> Testo<S> {
         self.declare_cerca(o);
         o.push(4);
         put_str(o, &self.status());
+        if !self.sugg.is_empty() {
+            let w = self.parola_a_meta().map_or(0, |p| chars(p) as i32 * self.m.adv64 / 64);
+            suggeriti(o, [self.punto[0] - w, self.punto[1], w, self.m.lh], false);
+            self.sugg.iter().for_each(|s| suggerito(o, P_NIENTE, "", s, ""));
+        } else if let Some((r, n)) = &self.sbaglio {
+            sbaglio(o, *r, n);
+        }
     }
 
     /// Casella di Cerca del titolo (record 10): se ha i tasti, il testo che si cerca mentre si cerca

@@ -12,7 +12,7 @@ pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
 pub const APP: u8 = 1;
 /// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
-pub const MAX_APPS: usize = 6;
+pub const MAX_APPS: usize = 12;
 /// Thread per app: uno stack a testa.
 pub const MAX_THREADS: usize = 4;
 /// Pagine di codice (sola lettura, eseguibili): 16 KB.
@@ -29,6 +29,9 @@ pub const EFAULT: u64 = u64::MAX;
 pub const SYS_MSG: u64 = 0;
 /// Fine del thread: l'app resta viva con le sue quote, il core torna al kernel.
 pub const SYS_THREAD_END: u64 = 1;
+/// Nuovo thread dell'app dall'indirizzo nel primo argomento (nel suo codice), che riceve il suo numero.
+/// Esito: il numero (da 1), o `EFAULT` se l'indirizzo è sbagliato o l'app ne ha già quanti ne può avere.
+pub const SYS_THREAD_START: u64 = 2;
 
 #[repr(C, align(4096))]
 pub struct Page(pub [u8; PAGE]);
@@ -349,11 +352,13 @@ pub struct Monolith {
     pub front: [Front; MAX_APPS],
     /// Per `cpu_threads`: thread concessi l'ultima volta, e se la quota è stata abbassata apposta.
     cpu: [(u16, bool); MAX_APPS],
+    /// Thread chiesti dall'app (`SYS_THREAD_START`) e non ancora finiti, un bit a testa.
+    extra: [u32; MAX_APPS],
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS] }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS] }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -372,6 +377,7 @@ impl Monolith {
         addr_of_mut!((*p).files).write_bytes(0, 1);
         addr_of_mut!((*p).front).write_bytes(0, 1);
         addr_of_mut!((*p).cpu).write_bytes(0, 1);
+        addr_of_mut!((*p).extra).write_bytes(0, 1);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -385,6 +391,9 @@ impl Monolith {
         }
         if let Some(c) = self.cpu.get_mut(app as usize) {
             *c = (0, false);
+        }
+        if let Some(x) = self.extra.get_mut(app as usize) {
+            *x = 0;
         }
         // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
         if let Some(w) = self.win.0.get_mut(app as usize) {
@@ -420,6 +429,26 @@ impl Monolith {
         }
         *seen = have;
         (have as usize).clamp(1, live.max(1))
+    }
+
+    /// `SYS_THREAD_START`: un thread in più dell'app da `entry`. Il numero, se l'indirizzo è nel suo codice
+    /// e il manifest ne permette ancora uno. Il core glielo dà poi `cpu_threads`, come agli altri.
+    pub fn thread_start(&mut self, app: u8, sp: &Space, entry: u64) -> Option<usize> {
+        let max = (self.sb.max(app)?.cpu_threads as usize).min(MAX_THREADS);
+        entry.checked_sub(sp.base).filter(|&o| o < (sp.code * PAGE) as u64)?;
+        let x = self.extra.get_mut(app as usize)?;
+        let t = (1..max).find(|t| *x & 1 << t == 0)?;
+        *x |= 1 << t;
+        // Una quota abbassata da `Idle` non vale più: c'è di nuovo da fare.
+        self.cpu[app as usize] = (0, false);
+        Some(t)
+    }
+
+    /// Il thread `t` chiesto dall'app è finito: il suo numero si può riusare.
+    pub fn thread_end(&mut self, app: u8, t: usize) {
+        if let Some(x) = self.extra.get_mut(app as usize) {
+            *x &= !(1 << t);
+        }
     }
 
     /// Chiamata di sistema: `msg` e `reply` sono indirizzi dell'app. Restituisce l'esito per l'app
@@ -468,6 +497,8 @@ impl Monolith {
                 }
             }
             Some(Call::Time) if self.sb.caps(app).is_some() => Reply::Time { ms: self.clock.0, day_s: self.clock.1, date: self.clock.2 },
+            // Aspetta un thread solo: la quota dell'app serve ancora agli altri.
+            Some(Call::Idle) if self.extra[app as usize] != 0 => self.sb.grant(app).map_or(Reply::Denied(Deny::UnknownApp), Reply::Granted),
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };
@@ -590,6 +621,9 @@ pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
 /// App di prova `apps/grande`: pagine di dati scritte, e dove lascia la somma nella pagina dati.
 pub const GRANDE_PAGES: usize = 256;
 pub const GRANDE_SUM_AT: u64 = 32;
+/// Pagina dati di `apps/fili`, a parole da 8 byte: fase, somma da sola, somma insieme, thread visti (bit),
+/// rifiuti giusti, conti dei tre thread senza fine.
+pub const FILI: [u64; 8] = [0, 8, 16, 24, 32, 40, 48, 56];
 
 /// Somma attesa di `apps/grande`: per ogni pagina `k`, byte 7 per `k + 1` più byte 4095.
 pub fn grande_sum() -> u64 {
@@ -639,6 +673,7 @@ pub fn work(t: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     #[test]
@@ -835,6 +870,44 @@ mod tests {
         assert_eq!(m.cpu_threads(1, 2), 0);
         m.fault(2);
         assert_eq!(m.cpu_threads(2, 4), 4);
+    }
+
+    #[test]
+    fn thread_chiesti_dall_app() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(1, &TEST_APP));
+        assert!(m.launch(2, &AppManifest { max: Res { cpu_threads: 2, ..TEST_APP.max }, ..TEST_APP }));
+        let mut pages: std::vec::Vec<Page> = (0..PAGES).map(|_| Page::ZERO).collect();
+        let mut sp = Space::new(0x8000_0000, &mut pages);
+        let (msg, reply) = (sp.data_va(), sp.data_va() + 16);
+        let mut idle = |m: &mut Monolith| {
+            sp.bytes(msg, CALL_BYTES, true).unwrap().copy_from_slice(&Call::Idle.encode());
+            m.call(1, &mut sp, msg, reply);
+        };
+        // L'app ferma ha la quota minima; un thread nuovo gliela ridà, e non la perde se un altro aspetta.
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        let mut p2: std::vec::Vec<Page> = (0..PAGES).map(|_| Page::ZERO).collect();
+        let s2 = Space::new(0x8000_0000, &mut p2);
+        let (code, end) = (s2.base, s2.data_va());
+        assert_eq!((1..=4).map(|_| m.thread_start(1, &s2, end - 1)).collect::<std::vec::Vec<_>>(), [Some(1), Some(2), Some(3), None]);
+        assert_eq!(m.cpu_threads(1, 4), 4);
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 4), 4);
+        m.thread_end(1, 2);
+        assert_eq!((m.thread_start(1, &s2, code), m.thread_start(1, &s2, code)), (Some(2), None));
+        (1..4).for_each(|t| m.thread_end(1, t));
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        // Fuori dal codice, manifest da due thread, app che non c'è.
+        assert_eq!([0, code - 1, end, u64::MAX].map(|e| m.thread_start(1, &s2, e)), [None; 4]);
+        assert_eq!((m.thread_start(2, &s2, code), m.thread_start(2, &s2, code)), (Some(1), None));
+        assert_eq!((m.thread_start(3, &s2, code), m.thread_start(200, &s2, code)), (None, None));
+        // Lo slot riusato non eredita i thread.
+        m.fault(1);
+        assert!(m.launch(1, &TEST_APP));
+        assert_eq!(m.thread_start(1, &s2, code), Some(1));
     }
 
     /// Un pacchetto firmato può comunque portare un programma rovinato: il kernel lo rifiuta o lo

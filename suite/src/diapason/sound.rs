@@ -3,12 +3,12 @@
 //! tempo reale (desk, a blocchi, con ciclo, metronomo, conteggio e tastiera dal vivo) e
 //! offline (`render_song`). Riverbero ed eco sono due bus comuni con mandate per traccia;
 //! sul master un limitatore a -1 dBFS: niente distorsione digitale.
+use super::deck::{Change, Deck, Fader, Keys, Lane, Mark, Order, Place, Stage, Wire, BLOCK, MARKS};
 use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
-use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use prisma::audio::dsp::{self, Band, Effect, Filter};
+use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
+use prisma::audio::dsp::{self, Effect};
 use prisma::audio::math::db;
-use prisma::audio::mix::{Clip, Mixer, Source};
+use prisma::audio::mix::{Clip, Source, Track as Channel};
 use prisma::audio::phys;
 use prisma::audio::synth::{self, Analog, Instrument, Note as SNote, Part, Pluck, Sample};
 use prisma::Pcm;
@@ -249,6 +249,8 @@ pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instr
 pub struct Bank {
     gen: Vec<(u8, u32, Arc<[Sample]>)>,
     user: Vec<(String, Arc<[Sample]>)>,
+    /// Strumenti SFZ: il percorso del campione di ogni zona.
+    maps: Vec<(String, Vec<String>)>,
     files: Vec<(String, Arc<Pcm>)>,
     audio: Vec<(String, Arc<Pcm>)>,
     /// File che non si sono trovati o letti (per avvisare chi usa l'app).
@@ -299,6 +301,12 @@ impl Bank {
     /// percorso (sull'host il disco, nella scrivania il file system).
     pub fn prepare(&mut self, song: &Song, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) {
         for s in &song.samplers {
+            if s.path.to_lowercase().ends_with(".sfz") {
+                if !self.fill(song, s, read) {
+                    self.missing.push(s.path.clone());
+                }
+                continue;
+            }
             if self.sampler(&s.name).is_some() {
                 continue;
             }
@@ -316,6 +324,50 @@ impl Bank {
                 }
             }
         }
+    }
+
+    /// Uno strumento SFZ: la prima volta si legge la mappa, poi si aprono solo i campioni delle note
+    /// che il brano suona e che ancora mancano. Falso se qualcosa non si legge.
+    fn fill(&mut self, song: &Song, s: &super::Sampler, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> bool {
+        let dir = s.path.rsplit_once('/').map_or("", |d| &s.path[..=d.0.len()]);
+        if self.sampler(&s.name).is_none() {
+            let Some(z) = read(&s.path).and_then(|b| String::from_utf8(b).ok()).and_then(|t| prisma::audio::sfz::zones(&t).ok()) else { return false };
+            let (z, p): (Vec<Sample>, Vec<String>) = z.into_iter().unzip();
+            self.maps.retain(|m| m.0 != s.name);
+            self.maps.push((s.name.clone(), p));
+            self.add_sampler(&s.name, z);
+        }
+        let (Some(u), Some(m)) = (self.user.iter_mut().find(|u| u.0 == s.name), self.maps.iter().find(|m| m.0 == s.name)) else { return true };
+        let mut on = [[false; 128]; 128];
+        for t in song.tracks.iter().filter(|t| t.sampler.as_deref() == Some(&s.name)) {
+            for n in t.regions.iter().flat_map(|r| plugin::midi(&t.fxs, song, gen::notes(song, r))) {
+                on[n.key as usize & 127][n.vel as usize & 127] = true;
+            }
+        }
+        let mut need = vec![false; u.1.len()];
+        for (k, v) in (0..128u8).flat_map(|k| (0..128u8).map(move |v| (k, v))).filter(|&(k, v)| on[k as usize][v as usize]) {
+            let mut any = false;
+            u.1.iter().zip(&mut need).filter(|(z, _)| z.covers(k, v)).for_each(|(z, n)| (any, *n) = (true, *n || z.empty()));
+            if let Some(i) = (!any).then(|| synth::nearest(&u.1, k, v, |_| true)).flatten() {
+                need[i] |= u.1[i].empty();
+            }
+        }
+        if !need.contains(&true) {
+            return true;
+        }
+        let (mut z, mut ok) = (u.1.to_vec(), true);
+        for i in 0..z.len() {
+            if need[i] {
+                // Più tasti possono usare lo stesso campione.
+                let twin = (0..z.len()).find(|&j| m.1[j] == m.1[i] && !z[j].empty()).map(|j| z[j].pcm.clone());
+                match twin.or_else(|| prisma::audio::decode(&read(&alloc::format!("{dir}{}", m.1[i].trim_start_matches("./")))?).ok().map(Arc::new)) {
+                    Some(p) => z[i].fill(p),
+                    None => ok = false,
+                }
+            }
+        }
+        u.1 = z.into();
+        ok
     }
 
     /// Il file di una regione audio pronto per il motore: alla frequenza `rate`, adattato
@@ -421,55 +473,36 @@ pub fn effects(t: &Track, rate: f32, bpm: f32) -> Vec<Box<dyn Effect>> {
             let x = t.knobs[i];
             let on = x > 0;
             match kn {
-                Tone if x != 50 => v.push(Box::new(dsp::Eq::new(rate, &[Band::new(Filter::HighShelf, 3000.0, 0.7, k(x) * 9.0), Band::new(Filter::LowShelf, 200.0, 0.7, -k(x) * 3.0)]))),
-                Tremolo if on => v.push(Box::new(dsp::Tremolo::new(rate, 4.5, x as f32 / 130.0))),
-                Chorus if on => {
-                    let mut c = dsp::Chorus::new(rate);
-                    c.mix = x as f32 / 200.0;
-                    v.push(Box::new(c));
-                }
-                Drive if on => v.push(Box::new(dsp::Drive::new(rate, dsp::Shape::Soft, x as f32 * 0.25, 7000.0, -(x as f32) * 0.12))),
+                Tone if x != 50 => v.push(Box::new(plugin::points(rate, &[(2.0, 3000.0, k(x) * 9.0, 1.0), (1.0, 200.0, -k(x) * 3.0, 1.0)]))),
+                Tremolo if on => v.push(Box::new(plugin::sway(rate, 3.0, 4.5, x as f32 / 1.3, 1.0, &[("largo", 0.0)]))),
+                Chorus if on => v.push(Box::new(plugin::sway(rate, 0.0, 0.8, 50.0, x as f32 / 200.0, &[]))),
+                // Spinge poco: basta il calcolo diretto, che pesa un terzo.
+                Drive if on => v.push(Box::new(prisma::audio::fx::ready("saturazione", rate, bpm, 1.0, &[("tipo", 1.0), ("spinta", x as f32 * 0.25), ("precisione", 1.0)]))),
                 Crush if x > 50 => v.push(Box::new(dsp::Crusher::new(16.0 - (x - 50) as f32 / 5.0, 1.0 + (x - 50) as f32 / 12.0))),
-                Comp if on => {
-                    let mut c = dsp::Compressor::new(rate);
-                    (c.threshold, c.ratio, c.makeup) = (-(x as f32) * 0.3, 1.5 + x as f32 / 25.0, x as f32 * 0.08);
-                    v.push(Box::new(c));
-                }
+                Comp if on => v.push(Box::new(plugin::squeeze(rate, [-(x as f32) * 0.3, 1.5 + x as f32 / 25.0, 10.0, 120.0, x as f32 * 0.08]))),
                 _ => {}
             }
         }
     }
     let f = &t.fx;
     if let Some(a) = f.amp {
-        let mut m = match a.model {
-            0 => dsp::Amp::clean(rate),
-            1 => dsp::Amp::crunch(rate),
-            2 => dsp::Amp::lead(rate),
-            _ => dsp::Amp::bass(rate),
-        };
-        m.drive.gain = db(a.gain as f32 * 0.4);
-        m.drive.level = db(-(a.gain as f32) * 0.18);
-        m.tone(k(a.bass) * 12.0, k(a.mid) * 12.0, k(a.treble) * 12.0, k(a.presence) * 12.0);
-        m.master = db((a.master as f32 - 60.0) * 0.3);
-        v.push(Box::new(m));
+        v.push(plugin::head(rate, a.model, [a.gain, a.bass, a.mid, a.treble, a.presence, a.master].map(|x| x as f32)));
     }
     if f.eq_on {
         v.push(Box::new(eq(f, rate)));
     }
     if f.comp > 0 {
-        let mut c = dsp::Compressor::new(rate);
-        (c.threshold, c.ratio, c.makeup) = (-(f.comp as f32) * 0.3, 1.5 + f.comp as f32 / 20.0, f.comp as f32 * 0.1);
-        v.push(Box::new(c));
+        v.push(Box::new(plugin::squeeze(rate, [-(f.comp as f32) * 0.3, 1.5 + f.comp as f32 / 20.0, 10.0, 120.0, f.comp as f32 * 0.1])));
     }
     v.extend(plugin::effects(&t.fxs, rate, bpm));
     v
 }
 
 /// EQ a quattro bande della traccia (anche per disegnare la curva).
-pub fn eq(f: &Fx, rate: f32) -> dsp::Eq {
-    let kinds = [Filter::LowShelf, Filter::Peak, Filter::Peak, Filter::HighShelf];
-    let bands: Vec<Band> = (0..4).map(|i| Band::new(kinds[i], EQ_HZ[i], if i % 3 == 0 { 0.7 } else { 1.0 }, f.eq[i] as f32)).collect();
-    dsp::Eq::new(rate, &bands)
+pub fn eq(f: &Fx, rate: f32) -> prisma::audio::fx::Fx {
+    let shape = [1.0, 0.0, 0.0, 2.0];
+    let bands: [_; 4] = core::array::from_fn(|i| (shape[i], EQ_HZ[i], f.eq[i] as f32, if i % 3 == 0 { 1.0 } else { 1.4 }));
+    plugin::points(rate, &bands)
 }
 
 /// Volume del fader (0..=100, 80 = 0 dB, 100 = +6 dB) in guadagno.
@@ -477,94 +510,24 @@ pub fn gain(v: u8) -> f32 {
     if v == 0 { 0.0 } else { db((v as f32 - 80.0) * 0.3) }
 }
 
-// ---------------------------------------------------------- tastiera dal vivo
-
-/// Coda di note dal vivo (tastiera musicale) verso la traccia selezionata: un produttore
-/// (l'app) e un consumatore (la sorgente nel mixer), senza blocchi.
-struct Keys {
-    q: [AtomicU32; 64],
-    w: AtomicUsize,
-    r: AtomicUsize,
-}
-
-impl Keys {
-    fn new() -> Keys {
-        Keys { q: core::array::from_fn(|_| AtomicU32::new(0)), w: AtomicUsize::new(0), r: AtomicUsize::new(0) }
-    }
-    fn push(&self, ev: u32) {
-        let w = self.w.load(Ordering::Relaxed);
-        if w.wrapping_sub(self.r.load(Ordering::Acquire)) < 64 {
-            self.q[w % 64].store(ev, Ordering::Relaxed);
-            self.w.store(w.wrapping_add(1), Ordering::Release);
-        }
-    }
-    fn pop(&self) -> Option<u32> {
-        let r = self.r.load(Ordering::Relaxed);
-        (r != self.w.load(Ordering::Acquire)).then(|| {
-            let v = self.q[r % 64].load(Ordering::Relaxed);
-            self.r.store(r.wrapping_add(1), Ordering::Release);
-            v
-        })
-    }
-}
-
-/// Sorgente di una traccia: la sua parte e, per la traccia selezionata, uno strumento
-/// gemello per le note suonate dal vivo.
-struct Lane {
-    part: Option<Part>,
-    live: Option<(Box<dyn Instrument>, Arc<Keys>)>,
-}
-
-impl Source for Lane {
-    fn render(&mut self, pos: u64, l: &mut [f32], r: &mut [f32]) {
-        if let Some(p) = self.part.as_mut() {
-            p.render(pos, l, r);
-        }
-        if let Some((inst, q)) = self.live.as_mut() {
-            while let Some(e) = q.pop() {
-                let (key, vel) = ((e >> 8) as u8, e as u8);
-                if vel > 0 { inst.note_on(key, vel) } else { inst.note_off(key) }
-            }
-            inst.render(l, r);
-        }
-    }
-    fn stop(&mut self) {
-        if let Some(p) = self.part.as_mut() {
-            p.stop();
-        }
-    }
-}
-
 // ---------------------------------------------------------------- motore
 
-/// Automazione di una traccia del mixer: (fotogramma, volume, pan).
-type Auto = (usize, Vec<(u64, f32, f32)>);
-
-pub struct Engine {
-    pub rate: u32,
-    mix: Mixer,
-    bpm: u32,
-    /// Tick per battuta e per battito.
-    bar: u32,
-    beat: u32,
-    /// Traccia del brano → traccia del mixer.
-    map: Vec<usize>,
-    auto: Vec<Auto>,
-    master_auto: Vec<(u64, f32)>,
-    master_gain: f32,
-    /// Ciclo in fotogrammi.
-    pub cycle: Option<(u64, u64)>,
-    pub click: bool,
-    /// Fotogrammi di conteggio che restano prima di partire.
-    count: u64,
-    keys: Option<Arc<Keys>>,
-    l: Vec<f32>,
-    r: Vec<f32>,
-    /// Fotogramma dell'ultimo battito suonato dal metronomo e fase del clic.
-    tick_ph: (u64, u32, f32),
+/// Chi prepara: il brano com'era all'ultima modifica, e ciò che serve per capire la prossima.
+struct Prep {
+    rate: u32,
+    song: Song,
+    live: Option<usize>,
+    /// Per traccia: la coda della tastiera, e se le note sono montate (chi tace si monta quando torna).
+    keys: Vec<Arc<Keys>>,
+    ready: Vec<bool>,
 }
 
-const BLOCK: usize = 256;
+/// Il brano montato: prepara i suoni e li dà al `Deck`, che li suona. Ogni modifica si passa a `update`, anche
+/// mentre suona: si rifà solo ciò che è cambiato, e il resto non se ne accorge.
+pub struct Engine {
+    prep: Prep,
+    deck: Box<Deck>,
+}
 
 impl Engine {
     /// Monta il brano: `live` è la traccia che riceve le note dalla tastiera. I suoni a
@@ -574,215 +537,275 @@ impl Engine {
     }
 
     pub fn with(song: &Song, rate: u32, live: Option<usize>, bank: &mut Bank) -> Engine {
-        let fr = rate as f32;
-        let bpm = song.bpm as f32;
-        let mut mix = Mixer::new(rate, BLOCK);
-        let to_f = |t: u32| t as u64 * rate as u64 * 60 / (song.bpm.max(1) as u64 * TPQ as u64);
-        // bus 0: riverbero, bus 1: eco
-        let _ = mix.add_bus();
-        let _ = mix.add_bus();
-        let mut rev = dsp::Reverb::new(fr);
-        (rev.wet, rev.dry, rev.room, rev.damp) = (0.9, 0.0, 0.78, 0.45);
-        mix.buses[0].fx.push(Box::new(rev));
-        let echo_s = song.echo_time.max(1) as f32 * 15.0 / song.bpm.max(1) as f32;
-        let mut d = dsp::Delay::new(fr, 2.0, echo_s.min(2.0), song.echo_fb.min(90) as f32 / 100.0, 1.0);
-        d.set_damp(4500.0);
-        mix.buses[1].fx.push(Box::new(d));
-        let mut map = Vec::new();
-        let mut auto = Vec::new();
-        let mut keys = None;
-        for (ti, t) in song.tracks.iter().enumerate() {
-            let i = mix.add_track();
-            map.push(i);
-            let inst = instrument(t, fr, bank);
-            let mut notes = Vec::new();
-            // tracce mute (o escluse dal solo): niente da suonare
-            let audible = !t.mute && (!song.solo_any() || t.solo);
-            for r in t.regions.iter().filter(|_| audible) {
-                if let Body::Audio(a) = &r.body {
-                    // file audio (blu): adattato al brano e messo come clip
-                    let Some(pcm) = bank.region_audio(song, a, r.shift, rate) else { continue };
-                    let mut c = Clip::new(pcm, to_f(r.at));
-                    c.len = c.len.min(to_f(r.end()) - to_f(r.at));
-                    c.gain = db(r.gain as f32);
-                    (c.fade_in, c.fade_out) = (to_f(r.fade_in), to_f(r.fade_out).min(c.len));
-                    let _ = mix.add_clip(i, c);
-                    continue;
-                }
-                if gen::is_audio(r) {
-                    // loop audio (blu): suonato una volta in PCM e ripetuto come clip
-                    let Body::Loop(id) = r.body else { continue };
-                    let pcm = Arc::new(gen::loop_pcm(song, id, r.shift, rate));
-                    let step = (pcm.data.len() / 2) as u64;
-                    let (a, b) = (to_f(r.at), to_f(r.end()));
-                    let mut s = a;
-                    while s < b && step > 0 {
-                        let mut c = Clip::new(pcm.clone(), s);
-                        c.len = c.len.min(b - s);
-                        c.gain = db(r.gain as f32);
-                        c.fade_in = if s == a { to_f(r.fade_in) } else { 0 };
-                        c.fade_out = if s + step >= b { to_f(r.fade_out).min(c.len) } else { 0 };
-                        let _ = mix.add_clip(i, c);
-                        s += step;
-                    }
-                    continue;
-                }
-                for n in plugin::midi(&t.fxs, song, gen::notes(song, r)) {
-                    if n.at < r.len {
-                        let end = n.end().min(r.len);
-                        notes.push(SNote { pitch: n.key, vel: n.vel, start: to_f(r.at + n.at), len: (to_f(r.at + end) - to_f(r.at + n.at)).max(1) });
-                    }
-                }
-            }
-            let part = inst.map(|inst| Part::new(inst, notes));
-            let live_inst = (live == Some(ti)).then(|| instrument(t, fr, bank)).flatten().map(|inst| {
-                let q = Arc::new(Keys::new());
-                keys = Some(q.clone());
-                (inst, q)
-            });
-            let tr = &mut mix.tracks[i];
-            tr.source = Some(Box::new(Lane { part, live: live_inst }));
-            tr.strip.fx = effects(t, fr, bpm);
-            let sg = super::studio::stack_gain(song, t);
-            tr.strip.gain = gain(t.vol) * sg;
-            tr.pan = t.pan as f32 / 50.0;
-            tr.strip.mute = t.mute;
-            tr.solo = t.solo;
-            tr.sends[0] = t.fx.reverb as f32 / 100.0 * 0.7;
-            tr.sends[1] = t.fx.echo as f32 / 100.0 * 0.6;
-            if !t.auto_vol.is_empty() || !t.auto_pan.is_empty() {
-                let mut pts: Vec<u32> = t.auto_vol.iter().map(|p| p.0).chain(t.auto_pan.iter().map(|p| p.0)).collect();
-                pts.sort_unstable();
-                pts.dedup();
-                auto.push((i, pts.iter().map(|&p| (to_f(p), gain(t.vol_at(p)) * sg, t.pan_at(p) as f32 / 50.0)).collect()));
-            }
-        }
-        let m = &song.master;
-        mix.master.fx = effects(m, fr, bpm);
-        mix.master.fx.push(Box::new(dsp::Limiter::new(fr, -1.0, 1.5, 80.0)));
-        mix.master.gain = gain(m.vol);
-        let master_auto = m.auto_vol.iter().map(|p| (to_f(p.0), gain(p.1))).collect();
-        let cycle = song.cycle_on.then(|| (to_f(song.cycle.0 * song.bar()), to_f(song.cycle.1 * song.bar()))).filter(|c| c.1 > c.0);
-        Engine { rate, mix, bpm: song.bpm.max(1), bar: song.bar(), beat: song.beat(), map, auto, master_auto, master_gain: gain(m.vol), cycle, click: song.click, count: 0, keys, l: vec![0.0; BLOCK], r: vec![0.0; BLOCK], tick_ph: (u64::MAX, 0, 0.0) }
+        let mut deck = Box::new(Deck::new(song, rate, Box::new(plugin::hall(rate as f32, 0.78, 0.45, 1.0))));
+        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new() };
+        deck.take(Box::new(prep.change(song, true, bank)));
+        deck.spent.clear();
+        Engine { prep, deck }
     }
 
-    fn frames(&self, t: u32) -> u64 {
-        t as u64 * self.rate as u64 * 60 / (self.bpm as u64 * TPQ as u64)
+    /// Il brano com'è adesso. La testina, le code e le note delle tracce rimaste uguali non si interrompono; solo
+    /// un altro tempo o un'altra metrica rimontano tutto, dallo stesso punto.
+    pub fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) {
+        self.deck.spent.clear();
+        match self.prep.update(song, live, bank) {
+            Some(Order::Change(c)) => self.deck.take(c),
+            Some(Order::Deck(mut d)) => {
+                d.seek(self.tick());
+                self.deck = d;
+            }
+            _ => {}
+        }
+    }
+
+    /// Divide il motore: `Remote` resta a chi disegna, `Stage` va al processore che suona.
+    pub fn split(self) -> (Remote, Stage) {
+        let wire = Wire::new();
+        let mark = || Box::new(Mark { tracks: Vec::with_capacity(self.prep.song.tracks.len() + 8), ..Mark::default() });
+        let blank = (0..MARKS).map(|_| mark()).collect();
+        (Remote { prep: self.prep, wire: wire.clone(), marks: VecDeque::new() }, Stage { deck: self.deck, wire, at: 0, blank })
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.prep.rate
     }
     /// Posizione attuale in tick.
     pub fn tick(&self) -> u32 {
-        (self.mix.pos() * self.bpm as u64 * TPQ as u64 / (self.rate as u64 * 60)) as u32
+        self.deck.tick()
     }
     pub fn seek(&mut self, t: u32) {
-        self.mix.seek(self.frames(t));
+        self.deck.seek(t);
     }
     /// Una battuta di conteggio prima di partire.
     pub fn count_in(&mut self) {
-        self.count = self.frames(self.bar);
+        self.deck.count_in();
     }
     pub fn counting(&self) -> bool {
-        self.count > 0
+        self.deck.counting()
     }
     /// Nota dal vivo sulla traccia `live` (intensità 0 = rilascio).
     pub fn play(&mut self, key: u8, vel: u8) {
-        if let Some(q) = &self.keys {
-            q.push((key as u32) << 8 | vel as u32);
-        }
+        self.prep.play(key, vel);
     }
     /// Picchi (dB, sinistro e destro) delle tracce del brano e del master, per gli strumenti.
     pub fn meters(&self) -> (Vec<[f32; 2]>, [f32; 2]) {
-        (self.map.iter().map(|&i| self.mix.tracks[i].strip.meter.peak_db()).collect(), self.mix.master.meter.peak_db())
+        let (tracks, master) = self.deck.meters();
+        (tracks.collect(), master)
     }
-
     /// Riempie `out` (L,R interlacciati, i16) e avanza la testina.
-    /// Fine ciclo e fine conteggio accorciano il blocco e si riparte da lì, senza buchi.
-    pub fn render(&mut self, mut o: &mut [i16]) {
-        while o.len() >= 2 {
-            let mut n = (o.len() / 2).min(BLOCK);
-            let pos = self.mix.pos();
-            if self.count > 0 {
-                // conteggio: solo il metronomo, la testina sta ferma
-                n = n.min(self.count as usize);
-                self.l[..n].fill(0.0);
-                self.r[..n].fill(0.0);
-                self.clicks(self.frames(self.bar) - self.count, n, true);
-                self.count -= n as u64;
-            } else {
-                if let Some((a, b)) = self.cycle {
-                    if pos >= b {
-                        self.mix.seek(a);
-                    }
-                    let pos = self.mix.pos();
-                    if pos < b {
-                        n = n.min((b - pos) as usize);
-                    }
-                }
-                self.automate(self.mix.pos());
-                let p = self.mix.pos();
-                self.mix.render(&mut self.l[..n], &mut self.r[..n]);
-                if self.click {
-                    self.clicks(p, n, false);
-                }
+    pub fn render(&mut self, out: &mut [i16]) {
+        self.deck.render(out, |x| (x * 32767.0).clamp(-32767.0, 32767.0) as i16);
+    }
+}
+
+/// Il motore dalla parte di chi disegna, quando suona un altro processore (`Engine::split`): manda le modifiche
+/// e sa che cosa si sente adesso.
+pub struct Remote {
+    prep: Prep,
+    wire: Arc<Wire>,
+    marks: VecDeque<Box<Mark>>,
+}
+
+impl Remote {
+    /// Come `Engine::update`. Falso se chi suona non ha ancora preso le modifiche di prima: si riprova.
+    pub fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) -> bool {
+        self.collect();
+        // Il posto dei fogli in bianco che tornano resta libero.
+        let ok = self.wire.to.room() > MARKS;
+        if let Some(o) = ok.then(|| self.prep.update(song, live, bank)).flatten() {
+            self.wire.to.push(o);
+        }
+        ok
+    }
+
+    /// Riparte da `t`, e i fotogrammi di `heard` da zero. Solo mentre chi suona è fermo.
+    pub fn seek(&mut self, t: u32) {
+        self.collect();
+        while let Some(m) = self.marks.pop_front() {
+            self.recycle(m);
+        }
+        self.wire.to.push(Order::Seek(t));
+    }
+
+    pub fn play(&mut self, key: u8, vel: u8) {
+        self.prep.play(key, vel);
+    }
+
+    /// Che cosa si sente al fotogramma `now` da quando si è partiti.
+    pub fn heard(&mut self, now: u64) -> Option<&Mark> {
+        self.collect();
+        while self.marks.get(1).is_some_and(|m| m.at <= now) {
+            if let Some(m) = self.marks.pop_front() {
+                self.recycle(m);
             }
-            for i in 0..n {
-                o[2 * i] = (self.l[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
-                o[2 * i + 1] = (self.r[i] * 32767.0).clamp(-32767.0, 32767.0) as i16;
+        }
+        self.marks.front().map(|m| &**m)
+    }
+
+    fn recycle(&self, mut m: Box<Mark>) {
+        m.tracks.clear();
+        m.tracks.reserve(self.prep.song.tracks.len());
+        self.wire.to.push(Order::Mark(m));
+    }
+
+    /// Prende ciò che torna: i fogli scritti si tengono, il resto si butta qui.
+    fn collect(&mut self) {
+        while let Some(o) = self.wire.back.pop() {
+            if let Order::Mark(m) = o {
+                self.marks.push_back(m);
             }
-            o = &mut o[2 * n..];
+        }
+    }
+}
+
+impl Prep {
+    fn play(&self, key: u8, vel: u8) {
+        if let Some(q) = self.live.and_then(|i| self.keys.get(i)) {
+            q.push((key as u32) << 8 | vel as u32);
         }
     }
 
-    /// Volume e pan delle tracce automatizzate all'inizio del blocco (il mixer fa le rampe).
-    fn automate(&mut self, pos: u64) {
-        let at = |pts: &[(u64, f32, f32)]| {
-            let i = pts.partition_point(|p| p.0 <= pos);
-            match (pts.get(i.wrapping_sub(1)), pts.get(i)) {
-                (Some(a), Some(b)) => {
-                    let t = (pos - a.0) as f32 / (b.0 - a.0).max(1) as f32;
-                    (a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
-                }
-                (Some(p), None) | (None, Some(p)) => (p.1, p.2),
-                _ => (1.0, 0.0),
-            }
+    /// Che cosa mandare a chi suona perché il brano diventi `song`: niente, una modifica, o un motore nuovo.
+    fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) -> Option<Order> {
+        if (song.bpm, song.sig) != (self.song.bpm, self.song.sig) {
+            let e = Engine::with(song, self.rate, live, bank);
+            *self = e.prep;
+            return Some(Order::Deck(e.deck));
+        }
+        self.live = live;
+        (*song != self.song).then(|| Order::Change(Box::new(self.change(song, false, bank))))
+    }
+
+    /// Che cosa cambia dal brano di adesso a `new`, già pronto da suonare. `all`: è la prima volta.
+    fn change(&mut self, new: &Song, all: bool, bank: &mut Bank) -> Change {
+        let (rate, old) = (self.rate as f32, &self.song);
+        let to_f = |t: u32| frames(new.bpm, self.rate, t);
+        let bpm = new.bpm as f32;
+        let from = places(&old.tracks, &new.tracks);
+        let moved = from.len() != old.tracks.len() || from.iter().enumerate().any(|(i, f)| *f != Some(i));
+        let mut c = Change {
+            moves: moved.then(|| (from.clone(), from.iter().map(|_| Channel::new(rate, BLOCK)).collect())),
+            cycle: new.cycle_on.then(|| (to_f(new.cycle.0 * new.bar()), to_f(new.cycle.1 * new.bar()))).filter(|c| c.1 > c.0),
+            click: new.click,
+            master: (gain(new.master.vol), new.master.auto_vol.iter().map(|p| (to_f(p.0), gain(p.1))).collect()),
+            ..Change::default()
         };
-        for (i, pts) in &self.auto {
-            let (g, p) = at(pts);
-            let t = &mut self.mix.tracks[*i];
-            t.strip.gain = g;
-            t.pan = p;
+        let (mut keys, mut ready) = (Vec::new(), Vec::new());
+        for (i, t) in new.tracks.iter().enumerate() {
+            let was = from[i].map(|k| &old.tracks[k]);
+            let sg = super::studio::stack_gain(new, t);
+            c.faders.push(Fader { gain: gain(t.vol) * sg, pan: t.pan as f32 / 50.0, mute: t.mute, solo: t.solo, sends: [t.fx.reverb as f32 / 100.0 * 0.7, t.fx.echo as f32 / 100.0 * 0.6] });
+            let mut pts: Vec<u32> = t.auto_vol.iter().map(|p| p.0).chain(t.auto_pan.iter().map(|p| p.0)).collect();
+            pts.sort_unstable();
+            pts.dedup();
+            c.auto.push(pts.iter().map(|&p| (to_f(p), gain(t.vol_at(p)) * sg, t.pan_at(p) as f32 / 50.0)).collect());
+            if was.is_none_or(|w| !same_effects(w, t)) {
+                c.chains.push((Place::Track(i), effects(t, rate, bpm)));
+            }
+            // tracce mute (o escluse dal solo): niente da suonare
+            let audible = !t.mute && (!new.solo_any() || t.solo);
+            let had = from[i].is_some_and(|k| self.ready[k]);
+            let same = was.is_some_and(|w| same_sound(w, t)) && (old.key, old.minor) == (new.key, new.minor) && (t.sampler.is_none() || old.samplers == new.samplers);
+            ready.push(had && same || audible);
+            let fresh = || Arc::new(Keys::new(64));
+            let mut q = from[i].map_or_else(fresh, |k| self.keys[k].clone());
+            if audible && !(had && same) {
+                q = fresh();
+                let (part, clips) = sounds(new, t, self.rate, bank);
+                let source = part.map(|part| Box::new(Lane { part, keys: q.clone() }) as Box<dyn Source>);
+                c.parts.push((i, source, clips));
+            } else if had && !same {
+                c.parts.push((i, None, Vec::new()));
+            }
+            keys.push(q);
         }
-        if !self.master_auto.is_empty() {
-            let m = &self.master_auto;
-            let i = m.partition_point(|p| p.0 <= pos);
-            self.mix.master.gain = match (m.get(i.wrapping_sub(1)), m.get(i)) {
-                (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (pos - a.0) as f32 / (b.0 - a.0).max(1) as f32,
-                (Some(p), None) | (None, Some(p)) => p.1,
-                _ => self.master_gain,
-            };
+        if all || (old.echo_time, old.echo_fb) != (new.echo_time, new.echo_fb) {
+            c.chains.push((Place::Echo, vec![Box::new(plugin::echo(rate, bpm, new.echo_time.max(1) as f32, new.echo_fb.min(90) as f32, 4500.0, 1.0))]));
         }
+        if all || !same_effects(&old.master, &new.master) {
+            let mut v = effects(&new.master, rate, bpm);
+            v.push(Box::new(plugin::ceiling(rate, 0.0, -1.0, 80.0)));
+            c.chains.push((Place::Master, v));
+        }
+        (self.keys, self.ready, self.song) = (keys, ready, new.clone());
+        c
     }
+}
 
-    /// Metronomo: un "tic" breve sui battiti, più acuto sul primo della battuta.
-    fn clicks(&mut self, from: u64, n: usize, counting: bool) {
-        let beat = self.frames(self.beat).max(1);
-        let len = self.rate as u64 / 40;
-        for i in 0..n {
-            let f = from + i as u64;
-            let (b, k) = (f / beat, f % beat);
-            if k >= len {
-                continue;
+/// Tick in fotogrammi, per eccesso: tornando indietro (`Deck::tick`) si ritrova lo stesso tick.
+pub(super) fn frames(bpm: u32, rate: u32, t: u32) -> u64 {
+    (t as u64 * rate as u64 * 60).div_ceil(bpm.max(1) as u64 * TPQ as u64)
+}
+
+/// Da dove viene ogni traccia: chi è rimasto com'era e dov'era, chi si è solo spostato, chi è cambiato sul posto.
+fn places(old: &[Track], new: &[Track]) -> Vec<Option<usize>> {
+    let mut from: Vec<Option<usize>> = new.iter().enumerate().map(|(i, t)| Some(i).filter(|&i| old.get(i) == Some(t))).collect();
+    let mut left: Vec<usize> = (0..old.len()).filter(|k| from.get(*k).is_none_or(Option::is_none)).collect();
+    for equal in [true, false] {
+        for i in 0..new.len() {
+            if from[i].is_none() {
+                let at = left.iter().position(|&k| if equal { old[k] == new[i] } else { k == i });
+                from[i] = at.map(|at| left.remove(at));
             }
-            if self.tick_ph.0 != b {
-                let first = (b * self.beat as u64) % self.bar as u64 == 0;
-                self.tick_ph = (b, if first { 1760 } else { 1320 }, 0.0);
-            }
-            let env = 1.0 - k as f32 / len as f32;
-            self.tick_ph.2 = prisma::audio::math::fract(self.tick_ph.2 + self.tick_ph.1 as f32 / self.rate as f32);
-            let s = if self.tick_ph.2 < 0.5 { 0.25 } else { -0.25 } * env * env * if counting { 1.2 } else { 1.0 };
-            self.l[i] += s;
-            self.r[i] += s;
         }
     }
+    from
+}
+
+/// Le due tracce hanno gli stessi effetti (le mandate sono del mixer).
+fn same_effects(a: &Track, b: &Track) -> bool {
+    let dry = |t: &Track| Fx { reverb: 0, echo: 0, ..t.fx.clone() };
+    (a.patch, a.knobs, &a.fxs) == (b.patch, b.knobs, &b.fxs) && dry(a) == dry(b)
+}
+
+/// Le due tracce suonano le stesse cose con lo stesso strumento.
+fn same_sound(a: &Track, b: &Track) -> bool {
+    let knobs = |t: &Track| t.patch().knobs.iter().zip(t.knobs).map(|(k, v)| if matches!(k, Cutoff | Reso | Attack | Release | Bright | Sustain) { v } else { 0 }).collect::<Vec<u8>>();
+    let midi = |t: &Track| t.fxs.iter().filter(|s| s.info().is_some_and(|i| i.kind == plugin::Kind::Midi)).cloned().collect::<Vec<_>>();
+    (a.kind, a.patch, &a.sampler, &a.regions) == (b.kind, b.patch, &b.sampler, &b.regions) && knobs(a) == knobs(b) && midi(a) == midi(b)
+}
+
+/// Lo strumento con le sue note e i pezzi audio di una traccia.
+fn sounds(song: &Song, t: &Track, rate: u32, bank: &mut Bank) -> (Option<Part>, Vec<Clip>) {
+    let to_f = |t: u32| frames(song.bpm, rate, t);
+    let (mut notes, mut clips) = (Vec::new(), Vec::new());
+    for r in &t.regions {
+        if let Body::Audio(a) = &r.body {
+            // file audio (blu): adattato al brano e messo come clip
+            let Some(pcm) = bank.region_audio(song, a, r.shift, rate) else { continue };
+            let mut c = Clip::new(pcm, to_f(r.at));
+            c.len = c.len.min(to_f(r.end()) - to_f(r.at));
+            c.gain = db(r.gain as f32);
+            (c.fade_in, c.fade_out) = (to_f(r.fade_in), to_f(r.fade_out).min(c.len));
+            clips.push(c);
+            continue;
+        }
+        if gen::is_audio(r) {
+            // loop audio (blu): suonato una volta in PCM e ripetuto come clip
+            let Body::Loop(id) = r.body else { continue };
+            let pcm = Arc::new(gen::loop_pcm(song, id, r.shift, rate));
+            let step = (pcm.data.len() / 2) as u64;
+            let (a, b) = (to_f(r.at), to_f(r.end()));
+            let mut s = a;
+            while s < b && step > 0 {
+                let mut c = Clip::new(pcm.clone(), s);
+                c.len = c.len.min(b - s);
+                c.gain = db(r.gain as f32);
+                c.fade_in = if s == a { to_f(r.fade_in) } else { 0 };
+                c.fade_out = if s + step >= b { to_f(r.fade_out).min(c.len) } else { 0 };
+                clips.push(c);
+                s += step;
+            }
+            continue;
+        }
+        for n in plugin::midi(&t.fxs, song, gen::notes(song, r)) {
+            if n.at < r.len {
+                let end = n.end().min(r.len);
+                notes.push(SNote { pitch: n.key, vel: n.vel, start: to_f(r.at + n.at), len: (to_f(r.at + end) - to_f(r.at + n.at)).max(1) });
+            }
+        }
+    }
+    (instrument(t, rate as f32, bank).map(|inst| Part::new(inst, notes)), clips)
 }
 
 /// Fine del brano più la coda del riverbero, in fotogrammi a `rate`.
@@ -803,8 +826,9 @@ pub fn render_at(song: &Song, rate: u32) -> Pcm {
 pub fn render_with(song: &Song, rate: u32, bank: &mut Bank) -> Pcm {
     let s = Song { cycle_on: false, click: false, ..song.clone() };
     let mut e = Engine::with(&s, rate, None, bank);
-    let mut data = vec![0i16; length(&s, rate) as usize * 2];
+    let mut data = vec![0i16; (length(&s, rate) + e.deck.late) as usize * 2];
     e.render(&mut data);
+    data.drain(..e.deck.late as usize * 2);
     Pcm { rate, channels: 2, data }
 }
 
@@ -813,12 +837,15 @@ mod tests {
     use super::super::*;
     use super::*;
 
+    /// Metà della pila di un processore nel kernel (`x86/kernel/src/smp.rs`).
+    const STACK: usize = 16 << 10;
+
     fn small() -> Song {
         let mut s = (TEMPLATES[1].make)();
         // prime due battute: basta per sentire tutto in un test veloce anche in debug
         for t in s.tracks.iter_mut() {
-            t.regions.retain(|r| r.at < 2 * 96);
-            t.regions.iter_mut().for_each(|r| r.len = r.len.min(2 * 96 - r.at));
+            t.regions.retain(|r| r.at < 2 * BATTUTA);
+            t.regions.iter_mut().for_each(|r| r.len = r.len.min(2 * BATTUTA - r.at));
         }
         s
     }
@@ -847,8 +874,8 @@ mod tests {
             let kind = if p.voice == Voice::Kit { Kind::Drummer } else { Kind::Inst };
             let t = s.add_track(kind, Some(i as u16));
             s.tracks[t].knobs = [90; 4];
-            let body = if p.voice == Voice::Audio { Body::Loop(gen::loops().iter().position(|l| l.audio).unwrap() as u16) } else if kind == Kind::Drummer { Body::Drums(Default::default()) } else { Body::Midi(vec![super::super::Note::new(0, 48, 48, 100), super::super::Note::new(0, 48, 55, 100)]) };
-            s.tracks[t].regions.push(Region::new(0, 96, "r", body));
+            let body = if p.voice == Voice::Audio { Body::Loop(gen::loops().iter().position(|l| l.audio).unwrap() as u16) } else if kind == Kind::Drummer { Body::Drums(Default::default()) } else { Body::Midi(vec![super::super::Note::new(0, 1920, 48, 100), super::super::Note::new(0, 1920, 55, 100)]) };
+            s.tracks[t].regions.push(Region::new(0, BATTUTA, "r", body));
             let pcm = render_at(&s, 16_000);
             let peak = pcm.data.iter().map(|x| x.unsigned_abs()).max().unwrap();
             assert!(peak > 300 && peak < 32000, "{}: {peak}", p.name);
@@ -862,7 +889,7 @@ mod tests {
         let mut e = Engine::new(&s, 8000, Some(1));
         let mut buf = vec![0i16; 8000 * 2 * 3];
         e.render(&mut buf);
-        assert!(e.tick() < 96, "il ciclo torna all'inizio: {}", e.tick());
+        assert!(e.tick() < BATTUTA, "il ciclo torna all'inizio: {}", e.tick());
         e.count_in();
         assert!(e.counting());
         let t = e.tick();
@@ -877,6 +904,174 @@ mod tests {
         assert!(b.iter().any(|x| x.abs() > 300), "la tastiera suona");
     }
 
+    /// Ogni modifica rifà solo ciò che tocca.
+    #[test]
+    fn si_rifa_solo_cio_che_cambia() {
+        let s = small();
+        let n = s.tracks.len();
+        assert!(n >= 3);
+        // (tracce spostate, strumenti rifatti, catene rifatte)
+        let told = |live: &dyn Fn(&mut Song)| {
+            let mut e = Engine::new(&s, 8000, None);
+            let mut new = s.clone();
+            live(&mut new);
+            let c = e.prep.change(&new, false, &mut Bank::new());
+            (c.moves.map(|m| m.0), c.parts.iter().map(|p| p.0).collect::<Vec<_>>(), c.chains.len())
+        };
+        assert_eq!(told(&|s| s.tracks[1].vol = 20), (None, vec![], 0));
+        assert_eq!(told(&|s| (s.tracks[1].pan, s.tracks[0].fx.reverb, s.master.vol) = (9, 77, 60)), (None, vec![], 0));
+        assert_eq!(told(&|s| s.tracks[1].fx.comp = 44), (None, vec![], 1));
+        assert_eq!(told(&|s| s.echo_fb = 60), (None, vec![], 1));
+        assert_eq!(told(&|s| s.tracks[2].regions[0].at += TPQ), (None, vec![2], 0));
+        assert_eq!(told(&|s| s.key = 5).1.len(), n, "un'altra tonalità: tutte le note");
+        assert_eq!(told(&|s| s.tracks[1].mute = true), (None, vec![], 0));
+        assert_eq!(told(&|s| drop(s.tracks.remove(0))), (Some((1..n).map(Some).collect()), vec![], 0));
+        assert_eq!(told(&|s| s.tracks.swap(0, 2)), (Some([2, 1, 0].into_iter().chain(3..n).map(Some).collect()), vec![], 0));
+        let twice = told(&|s| s.tracks.insert(1, Track { vol: 33, ..s.tracks[0].clone() }));
+        assert_eq!((twice.0.map(|f| f.iter().flatten().count()), twice.1.len(), twice.2), (Some(n), 1, 1), "una traccia in più");
+    }
+
+    /// Le modifiche mentre suona non scrocchiano, la testina non si ferma e alla fine suona come montato da capo.
+    #[test]
+    fn modifiche_mentre_suona() {
+        let organ = PATCHES.iter().position(|p| matches!(p.voice, Voice::Organ(_))).unwrap() as u16;
+        let mut s = Song::default();
+        for key in [48, 54] {
+            let t = s.add_track(Kind::Inst, Some(organ));
+            s.tracks[t].fx = Fx::default();
+            s.tracks[t].regions.push(Region::new(0, BATTUTA * 8, "r", Body::Midi(vec![super::super::Note::new(0, BATTUTA as i64 * 8, key, 90)])));
+        }
+        type Edit = (&'static str, fn(&mut Song), bool);
+        let edits: [Edit; 10] = [
+            ("volume", |s| s.tracks[0].vol = 55, true),
+            ("panorama", |s| s.tracks[0].pan = 40, true),
+            ("muto", |s| s.tracks[1].mute = true, true),
+            ("di nuovo", |s| s.tracks[1].mute = false, false),
+            ("effetto in più", |s| s.tracks[0].fxs.push(plugin::Slot::new("comp").unwrap()), true),
+            ("un altro, che arriva tardi", |s| s.tracks[0].fxs.push(plugin::Slot::new("limiter").unwrap()), true),
+            ("manopola", |s| s.tracks[0].fxs[0].set(0, -40.0), true),
+            ("spento", |s| s.tracks[0].fxs[0].on = false, true),
+            ("traccia via", |s| drop(s.tracks.remove(1)), true),
+            ("manopola del master", |s| s.master.fx.comp = 30, true),
+        ];
+        let rate = 44_100;
+        let mut bank = Bank::new();
+        let mut e = Engine::with(&s, rate, None, &mut bank);
+        let play = |e: &mut Engine| {
+            let mut o = vec![0i16; rate as usize / 2 * 2];
+            for b in o.chunks_mut(1470 * 2) {
+                e.render(b);
+            }
+            let mut l: Vec<f32> = o.iter().step_by(2).map(|x| *x as f32 / 32768.0).collect();
+            let mut r: Vec<f32> = o.iter().skip(1).step_by(2).map(|x| *x as f32 / 32768.0).collect();
+            let level = prisma::audio::math::to_db(prisma::audio::math::sqrt(l.iter().chain(&r).skip(l.len() / 2).map(|x| x * x).sum::<f32>() / l.len() as f32));
+            let mut high = plugin::points(rate as f32, &[(3.0, 9000.0, 0.0, 1.0), (3.0, 9000.0, 0.0, 1.0)]);
+            dsp::Effect::process(&mut high, &mut l, &mut r);
+            (prisma::audio::math::to_db(l.iter().chain(&r).skip(400).fold(0f32, |m, x| m.max(x.abs()))), level)
+        };
+        play(&mut e);
+        let (still, _) = play(&mut e);
+        for (name, edit, whole) in edits {
+            edit(&mut s);
+            let at = e.tick();
+            e.update(&s, None, &mut bank);
+            assert_eq!(e.tick(), at, "{name}: la testina resta dov'è");
+            let (click, _) = play(&mut e);
+            let (_, level) = play(&mut e);
+            let mut f = Engine::with(&s, rate, None, &mut bank);
+            (play(&mut f), play(&mut f), play(&mut f));
+            let (_, fresh) = play(&mut f);
+            std::println!("{name}: scrocchio {click:.0} dB (fermo {still:.0}), volume {level:.1} contro {fresh:.1} da capo");
+            assert!(click < still.max(-60.0) + 6.0, "{name}: {click} contro {still}");
+            assert!(!whole || (level - fresh).abs() < 1.5, "{name}: {level} contro {fresh}");
+        }
+    }
+
+    /// Diviso in due fa gli stessi campioni che intero, anche con le modifiche, e dice che cosa si sente e quando.
+    #[test]
+    fn diviso_suona_uguale() {
+        let mut s = small();
+        (s.cycle, s.cycle_on) = ((0, 1), true);
+        let mut bank = Bank::new();
+        let mut one = Engine::with(&s, 48_000, None, &mut bank);
+        let (mut far, mut stage) = Engine::with(&s, 48_000, None, &mut bank).split();
+        let (mut a, mut b) = (vec![0i32; 512], vec![0i32; 512]);
+        let mut ticks = Vec::new();
+        for i in 0..1200usize {
+            match i {
+                100 => s.tracks[0].vol = 40,
+                200 => s.tracks[1].fx.comp = 60,
+                300 => s.tracks[2].mute = true,
+                400 => drop(s.tracks.remove(1)),
+                500 => s.bpm += 13,
+                _ => {}
+            }
+            if i % 100 == 0 {
+                one.update(&s, None, &mut bank);
+                assert!(far.update(&s, None, &mut bank));
+            }
+            ticks.push(one.tick());
+            one.deck.render(&mut a, |x| (x.clamp(-1.0, 1.0) * 2147483520.0) as i32);
+            stage.fill(&mut b);
+            assert!(a == b, "blocco {i}");
+            // Si sente ciò che è stato calcolato trenta blocchi fa.
+            if let Some(k) = i.checked_sub(30) {
+                let m = far.heard(k as u64 * 256 + 100).unwrap();
+                assert_eq!((m.at, m.tick), (k as u64 * 256, ticks[k]), "blocco {i}");
+            }
+        }
+        assert_eq!(far.heard(u64::MAX).unwrap().tracks.len(), s.tracks.len());
+        far.seek(96);
+        stage.fill(&mut b);
+        assert_eq!(far.heard(0).map(|m| (m.at, m.tick)), Some((0, 96)));
+    }
+
+    /// Su un processore con una pila piccola come nel kernel, mentre di qua si cambia di tutto.
+    #[test]
+    fn su_un_altro_processore() {
+        use core::sync::atomic::{AtomicBool, Ordering::*};
+        for tpl in [1, 2] {
+            let mut s = (TEMPLATES[tpl].make)();
+            (s.cycle, s.cycle_on) = ((0, 4), true);
+            let mut bank = Bank::new();
+            let (mut far, mut stage) = Engine::with(&s, 48_000, None, &mut bank).split();
+            let go = Arc::new(AtomicBool::new(true));
+            let there = go.clone();
+            let cook = std::thread::Builder::new().stack_size(STACK).spawn(move || {
+                let (mut q, mut n, mut loud) = ([0i32; 512], 0u64, false);
+                while there.load(Acquire) {
+                    stage.fill(&mut q);
+                    loud |= q.iter().any(|x| *x > 1 << 24);
+                    n += 1;
+                }
+                (n, loud)
+            });
+            let n = s.tracks.len();
+            let mut sent = 0;
+            for i in 0..400usize {
+                let k = i % s.tracks.len();
+                match i % 9 {
+                    0 => s.tracks[k].vol = (i % 100) as u8,
+                    1 => s.tracks[k].fx.comp = (i % 90) as u8,
+                    2 => s.tracks[k].mute ^= true,
+                    3 => s.tracks.swap(0, k),
+                    4 if s.tracks.len() < n + 3 => s.tracks.insert(k, s.tracks[k].clone()),
+                    5 if s.tracks.len() > n => drop(s.tracks.remove(k)),
+                    6 => s.tracks[k].fxs.push(plugin::Slot::new(["comp", "limiter", "reverb"][i % 3]).unwrap()),
+                    7 => s.tracks[k].fxs.clear(),
+                    8 if i % 90 == 8 => s.bpm = 80 + i as u32 % 60,
+                    _ => {}
+                }
+                sent += far.update(&s, None, &mut bank) as usize;
+                far.heard(i as u64 * 64);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            go.store(false, Release);
+            let (n, loud) = cook.unwrap().join().unwrap();
+            assert!(sent > 200 && n > 400 && loud, "{sent} modifiche, {n} blocchi");
+        }
+    }
+
     /// Misura: `cargo test --release --features host cpu_four_tracks -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -889,8 +1084,8 @@ mod tests {
                 continue;
             }
             for t in s.tracks.iter_mut() {
-                t.regions.retain(|r| r.at < 8 * 96);
-                t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * 96 - r.at));
+                t.regions.retain(|r| r.at < 8 * BATTUTA);
+                t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * BATTUTA - r.at));
             }
             let mut bank = Bank::new();
             let _ = render_with(&s, 44_100, &mut bank); // campioni generati la prima volta
@@ -899,6 +1094,24 @@ mod tests {
             let dt = t0.elapsed().as_secs_f64();
             let secs = p.frames() as f64 / 44_100.0;
             std::println!("{}: {} — {:.2} s di audio in {:.3} s = {:.1}% di un core ({:.0}× tempo reale)", TEMPLATES[tpl].name, s.tracks.iter().map(|t| t.patch().name).collect::<Vec<_>>().join(", "), secs, dt, dt / secs * 100.0, secs / dt);
+        }
+    }
+
+    /// Di uno strumento registrato si aprono solo i campioni che il brano suona, una volta sola.
+    #[test]
+    fn a_big_sampler_loads_what_the_song_plays() {
+        let (mut s, mut bank, mut read) = (Song::default(), Bank::new(), Vec::new());
+        s.samplers.push(Sampler { name: "Tiny".into(), path: "sfz/tiny.sfz".into(), preset: 0, root: 0, looped: false });
+        let t = s.add_track(Kind::Inst, None);
+        s.tracks[t].sampler = Some("Tiny".into());
+        for (vel, want) in [(50, vec!["tiny.sfz", "low.wav"]), (100, vec!["tiny.sfz", "low.wav", "high.wav"]), (50, vec!["tiny.sfz", "low.wav", "high.wav"])] {
+            s.tracks[t].regions = vec![Region::new(0, BATTUTA, "r", Body::Midi(vec![super::super::Note::new(0, 960, 45, vel)]))];
+            bank.prepare(&s, &mut |p| {
+                read.push(String::from(p.rsplit('/').next().unwrap()));
+                std::fs::read(std::format!("../prisma/tests/{p}")).ok()
+            });
+            assert_eq!(read, want);
+            assert!(bank.missing.is_empty() && render_with(&s, 16_000, &mut bank).data.iter().any(|x| x.abs() > 300));
         }
     }
 }

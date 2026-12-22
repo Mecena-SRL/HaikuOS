@@ -26,7 +26,7 @@ arriva solo il programma con le sue librerie.
 
 | Linguaggio | Lo riconosce da | Attrezzi | RAM |
 |---|---|---|---|
-| C e C++ | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB |
+| C, C++, Vala | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `*.pro`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB, 2 con le finestre |
 | Go | `go.mod` | Go da proxy.golang.org | 2 GB |
 | Rust | `Cargo.toml` | Rust stabile da static.rust-lang.org | 3 GB |
 
@@ -75,7 +75,7 @@ istruzioni che si fermano nel nostro codice: la funzione è scritta lì, in Rust
 file e terminale del cuscinetto. Stessa sandbox: il programma vede solo la cartella in cui si è (`C:\` è la sua radice finta).
 
 **Le librerie** (`cushion/src/win/pe.rs`): una `.dll` accanto al programma si carica come su Windows. La libreria C di Microsoft
-(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da 230 KB e 720 funzioni che gira
+(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da mezzo MB e 1500 funzioni che gira
 **dentro il programma**, quindi un suo difetto non tocca il sistema. Le funzioni di sistema più chiamate (ultimo errore, dati
 per thread, serrature libere) si fermano nel passaggio stesso, senza disturbare il kernel (`fast` in `win.rs`): jq su 200 000
 numeri è sceso da 20 s a 0,4 s sul banco di prova.
@@ -115,7 +115,9 @@ funzioni richiamate alla fine, né accesso con l'utente di un dominio.
 
 **Altri programmi.** `CreateProcess`, `system`, `_popen` e `_spawn…` (`hcrt/src/spawn.rs`) avviano un altro `.exe` nella stessa sandbox, con gli
 stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i soli tre canali, non le altre
-maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Un'app con le finestre finisce con l'ultimo dei
+maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
+possono avere un nome (`known`, `Named`), e due programmi vedono davvero le stesse pagine (`mem::Zone`); un evento dice quando una cartella
+cambia (`eyes`). Valgono fra i programmi di una stessa app: due app non si vedono. Un'app con le finestre finisce con l'ultimo dei
 suoi programmi. Un indirizzo del web (`ShellExecute`) si apre nel Browser dopo che la persona ha detto Apri, ogni volta, anche senza il permesso
 della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno (`_getch`, `_kbhit`): `hcrt/src/conio.rs`.
 
@@ -155,7 +157,11 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
-   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`).
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`),
+   fasce e menu a tendina con le figure (`ReBar`, `ComboBoxEx`: `band.rs`). Finestre dentro la finestra (`mdi.rs`), una alla volta e
+   sempre grandi quanto il posto che c'è; chi vuole sapere le cose prima degli altri (`SetWindowsHookEx`, `hook.rs`), solo dentro il suo programma.
+   Di `gdiplus` immagini e figure coi bordi sfumati (`plus.rs`; i file li legge Prisma). COM, tabelle e valori, versioni e impronte stanno in
+   `apps/hcrt/src/{ole,ver,hash}.rs`.
    Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
@@ -175,27 +181,41 @@ funziona: rinominato, il contenuto arriva nella cartella vera. Un file che il pr
 resta nella sandbox e si perde quando finisce. La richiesta (`screen::Pick`) non sa niente di Windows: può servire anche alle app Linux.
 
 **Una cartella** (`SHBrowseForFolder`, `IFileDialog`; `apps/huser/src/shell.rs`) si sceglie nello stesso posto, e la finestra dice che il programma
-vedrà e potrà cambiare tutto quello che c'è dentro. **Il carattere e il colore** (`pick.rs`) sono finestre nostre dentro il programma.
+vedrà e potrà cambiare tutto quello che c'è dentro. Se il programma vuole un file o una cartella (un «Apri» con un nome finto, come WinMerge), si
+può scegliere l'uno o l'altra, e la fascia dice quale dei due (`Pick::any`). **Il carattere e il colore** (`pick.rs`) sono finestre nostre dentro il programma.
 
-**Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto; i colori sono quelli di
+**Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto (chi si disegna un titolo suo lo dice rispondendo a `WM_NCHITTEST`: `heads` in `msg.rs` ne misura la riga, `screen::Head`, che sparisce coi suoi tasti; le schede che ha lì le mostra il sistema a destra, `App::schede`, e quello che non è un elenco di schede sale com'è con la barra unica. Regola di Ivan, 22/12/2026: le funzioni restano dove le mette il programma, l'aspetto è il nostro); i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+Nel titolo c'è solo quello che scrive il programma: il nome dell'app non si aggiunge (`App::solo_titolo`).
 
-**Programmi veri**, compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle e PuTTY anche nel kernel in
+**I giochi.** Il suono (`waveOut*` in `wave.rs`, DirectSound in `dsound.rs`) passa da un mescolatore solo per programma (`mix.rs`), che lo
+manda al motore audio con `HaikuSound`; ne tiene pronti 60 millesimi. Senza una scheda scorre muto, al suo tempo. Un tasto tenuto resta
+giù finché non lo si lascia (`Event::KeyUp`, `App::su`). Una finestra senza titolo grande come lo schermo lo prende tutto; **F11 la riporta
+sempre in un foglio**, rimpicciolita se non ci sta (`Window::full`). A chi chiede OpenGL la finestra si apre e il contesto no: chi ha un
+disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il 3D vero aspetta il Vulkan del motore grafico.
+Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
+lì gli emulatori tengono i salvataggi.
+
+**Programmi veri**, i puzzle e PuTTY compilati da noi dai sorgenti con MinGW, 7-Zip e WinMerge come li danno i loro autori, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle, PuTTY, 7-Zip e WinMerge anche nel kernel in
 QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
 | Programma | Che cosa si è provato |
 |---|---|
 | Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
+| 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
+| WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
+| LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
+| mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
-(`PropertySheet` a passi) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows` e `schede_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
+(`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows` e `suono_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, e `SUONO=file.wav` salva quello che si sente), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 
@@ -211,19 +231,38 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
    elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
 3. **Apri e Salva** (`cushion/src/dbus.rs`): l'app trova un D-Bus con un servizio solo, quello con cui le app Linux chiedono un file
    (`org.freedesktop.portal.FileChooser`). Diventa un `screen::Pick`, come per Windows: si apre la finestra File, e l'app vede solo il file
-   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (9 KB, `LD_PRELOAD`).
+   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (18 KB, `LD_PRELOAD`).
 4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
-**Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
-Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU, installate e riaperte dopo un riavvio: Galculator, e
-Mousepad, che salva nei Documenti.
-Aprono e salvano nei Documenti, installate allo stesso modo: Mousepad (GTK 3), editor di testo di GNOME (GTK 4), FeatherPad (Qt 5); solo
-aprendole sul banco anche gedit e Geany. Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+**Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 
-**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Scegliere una
-cartella intera resta alla finestra dell'app, che vede solo la sua casa; un tipo di file detto a parole (`image/*`) mostra tutti i file.
-**Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
+| Tipo | Partono |
+|---|---|
+| Ufficio e testo | LibreOffice Writer (in italiano: scritto e salvato nei Documenti), AbiWord, Gnumeric, Mousepad, editor di testo di GNOME, FeatherPad, TeXstudio |
+| PDF e appunti | Evince, Okular (senza le icone della barra), Xournal++ |
+| Immagini e disegno | Inkscape, darktable, gThumb, Drawing |
+| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE |
+| Strumenti | Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
+
+Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
+Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
+
+**Cosa non parte:** chi sa solo X11, per esempio GIMP 2.10 (si rifiuta, dicendolo); chi vuole OpenGL o Vulkan (giochi 3D, Blender); Audacity (memoria condivisa di System V, e comunque manca l'audio); Firefox e Chromium, che in Ubuntu sono solo `snap`; le app Electron
+(Visual Studio Code, Discord, Slack), perché il loro JavaScript scrive codice mentre gira. Provati davvero solo GIMP e Audacity: per gli altri il motivo basta. **Mancano a tutte:** audio, accelerazione video,
+trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+
+Pezzi scritti per loro, che servono a tante altre:
+- **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
+  finestre (libffi) e LibreOffice. Una pagina resta o scrivibile o eseguibile, mai tutte e due insieme.
+- **SDL 2 senza scheda video** (`apps/hgtk/src/sdl.rs`): SDL su Wayland mostra le immagini solo con OpenGL; qui passano dalla nostra memoria.
+- **Consigliati col nome dell'app** (`openttd-opengfx`) e **impostazioni copiate da `ucf`**: senza, OpenTTD è senza grafica e LibreOffice non parte.
+- Un'app può chiedere **una cartella intera** (portale versione 3): si apre la finestra File, e vede solo quella.
+
+**Da un link GitHub:** un progetto in C, C++ o Vala con GTK o Qt si compila con la finestra Installa (`configure`, CMake, Meson, qmake). Fatto con i
+sorgenti veri di Galculator (GTK, 5 minuti) e FeatherPad (Qt, 10 minuti), aperti e usati, e di Mine di GNOME (Vala, compilato). Chi c'è già in Ubuntu
+si installa molto prima col suo nome.
+**Peso:** 114 MB Galculator, 161 KCalc, 467 LibreOffice Writer, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
 
 Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),

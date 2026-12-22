@@ -13,6 +13,7 @@ senza un "root" sempre acceso.
 | Blocco schermo, scelta utente, attesa crescente, sessione (`Desk::uid`) | `desk/src/desk.rs` | ✅ Impostazioni cambia la password di chi è entrato |
 | Casa cifrata `/Users/<nome>` con chiave di recupero | `x86/kernel/src/kfs.rs` (`home`), `kintsugi` (cassaforti), `accounts/src/recovery.rs` | ✅ documenti di Carta in `Documents` |
 | Conferma dell'amministratore per Server e Dischi (5 minuti) | `accounts` (`confirm_admin`), `desk/src/desk.rs` (`Overlay::Admin`) | ✅ |
+| Cartelle riservate dentro una condivisione (ACL di Kintsugi) | `kintsugi/src/acl.rs`, `server/src/vfs.rs`, pannello Server | ✅ valgono in rete (WebDAV, SFTP) |
 | Permessi per app (pledge) | `caps/` | ⏳ non applicati finché manca ring 3 |
 
 ## Design

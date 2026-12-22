@@ -27,7 +27,7 @@ Cosa è vecchio:
 
 Unità: CPU in thread hardware, GPU in percento dei core, RAM e VRAM in KB.
 
-1. **Riserva fissa 5-10%** di ogni risorsa. Non viene mai concessa a nessuna app. OS e altre app restano reattivi anche se un'app chiede tutto.
+1. **Riserva fissa 5-10%** di ogni risorsa. Non viene mai concessa a nessuna app. Eccezione: con un solo thread di CPU non se ne tiene da parte nessuno, il timer lo divide fra sistema e app. OS e altre app restano reattivi anche se un'app chiede tutto.
 2. **Quota OS** fissa, separata dalla riserva.
 3. **Avvio (`admit`)**: l'app riceve solo il minimo. Tutto o niente.
 4. **Crescita (`request`)**: l'app chiede la quota totale che vuole. Il monolite concede quanto entra, anche in parte. Esempio: da 1 thread a 4 thread, 30% GPU, 200 MB RAM, 40 MB VRAM.

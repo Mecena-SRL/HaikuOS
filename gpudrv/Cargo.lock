@@ -61,8 +61,13 @@ version = "0.1.0"
 dependencies = [
  "blake2",
  "haiku-gpu",
+ "haiku-nvgr",
  "haiku-virtio",
 ]
+
+[[package]]
+name = "haiku-nvgr"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-virtio"

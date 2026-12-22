@@ -59,61 +59,11 @@ fn pixels(w: i32, h: i32, px: &[u32], hot: (i32, i32), cursor: bool) -> Option<I
     }
     Some(Icon { b, hot, cursor })
 }
-/// PNG a 8 bit senza intreccio, come quelli delle icone grandi.
-fn png(d: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
-    let be = |o: usize| d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let (w, h, kind) = (be(16)? as usize, be(20)? as usize, (d[24], d[25], d[28]));
-    let n = match kind { (8, 6, 0) => 4, (8, 2, 0) => 3, (8, 3 | 0, 0) => 1, _ => return None };
-    if w == 0 || h == 0 || w > 1024 || h > 1024 {
-        return None;
-    }
-    let (mut z, mut pal, mut o) = (Vec::new(), (0..256u32).map(|i| 0xFF00_0000 | i * 0x01_0101).collect::<Vec<_>>(), 8);
-    while let Some(len) = be(o) {
-        let b = d.get(o + 8..o + 8 + len as usize)?;
-        match &d[o + 4..o + 8] {
-            b"IDAT" => z.extend_from_slice(b),
-            b"PLTE" => b.chunks_exact(3).zip(&mut pal).for_each(|(c, p)| *p = 0xFF00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32),
-            b"tRNS" if n == 1 => b.iter().zip(&mut pal).for_each(|(a, p)| *p = *p & 0xFF_FFFF | (*a as u32) << 24),
-            b"IEND" => break,
-            _ => {}
-        }
-        o += 12 + len as usize;
-    }
-    let row = w * n;
-    let mut r = vec![0; (row + 1) * h];
-    inflate::inflate(z.get(2..)?, &mut r)?;
-    let mut prev = vec![0u8; row];
-    let mut px = Vec::with_capacity(w * h);
-    for l in r.chunks_exact_mut(row + 1) {
-        let (f, l) = l.split_first_mut()?;
-        for i in 0..row {
-            let (a, b, c) = (if i >= n { l[i - n] } else { 0 }, prev[i], if i >= n { prev[i - n] } else { 0 });
-            let add = match f {
-                1 => a,
-                2 => b,
-                3 => ((a as u32 + b as u32) / 2) as u8,
-                4 => {
-                    let p = a as i32 + b as i32 - c as i32;
-                    let [x, y, z] = [a, b, c].map(|v| (p - v as i32).abs());
-                    if x <= y && x <= z { a } else if y <= z { b } else { c }
-                }
-                _ => 0,
-            };
-            l[i] = l[i].wrapping_add(add);
-        }
-        prev.copy_from_slice(l);
-        px.extend(l.chunks_exact(n).map(|c| match n {
-            1 => pal[c[0] as usize],
-            _ => (if n == 4 { c[3] as u32 } else { 255 }) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32,
-        }));
-    }
-    Some((w as i32, h as i32, px))
-}
 /// Un'immagine di icona: PNG, o `BITMAPINFO` alto il doppio con la maschera in fondo.
 fn icon(d: &[u8], cursor: bool) -> Option<Icon> {
     let (hot, d) = if cursor { ((u16_at(d, 0) as i32, u16_at(d, 2) as i32), d.get(4..)?) } else { ((0, 0), d) };
     if d.starts_with(b"\x89PNG") {
-        let (w, h, px) = png(d)?;
+        let (w, h, px) = plus::read(d)?;
         return pixels(w, h, &px, if cursor { hot } else { (w / 2, h / 2) }, cursor);
     }
     let (w, h, bpp) = (u32_at(d, 4) as usize, u32_at(d, 8) as usize / 2, u16_at(d, 14) as usize);
@@ -285,9 +235,9 @@ w! {
         best(g, 14, if w == 0 { 32 } else { w }, is_icon == 0).map_or(0, |o| u16_at(g, o + 12) as i32)
     }
     fn LookupIconIdFromDirectory(d: *const u8, is_icon: i32) -> i32 { LookupIconIdFromDirectoryEx(d, is_icon, 32, 32, 0) }
-    fn CreateIconIndirect(p: *const (i32, i32, i32, usize, usize)) -> usize {
+    fn CreateIconIndirect(p: *const C5<i32, i32, i32, usize, usize>) -> usize {
         // `ICONINFO`: icona, punto che tocca, maschera, colori.
-        let (is_icon, x, y, m, c) = *p;
+        let C5(is_icon, x, y, m, c) = *p;
         let made = st(|s| {
             let mask = s.bitmap(m)?.surf();
             let color = s.bitmap(c).map(|b| b.surf());
@@ -305,7 +255,7 @@ w! {
     }
     fn CreateIcon(_i: usize, w: i32, h: i32, planes: u8, bpp: u8, and: *const u8, xor: *const u8) -> usize {
         let (m, c) = (dc::CreateBitmap(w, h, 1, 1, and), dc::CreateBitmap(w, h, 1, planes as u32 * bpp as u32, xor));
-        let r = CreateIconIndirect(&(1, w / 2, h / 2, m, c));
+        let r = CreateIconIndirect(&C5(1, w / 2, h / 2, m, c));
         dc::DeleteObject(m);
         dc::DeleteObject(c);
         r
@@ -333,14 +283,14 @@ w! {
         if f & 8 != 0 { dc::DeleteObject(h); }
         n
     }
-    fn GetIconInfo(h: usize, o: *mut (i32, i32, i32, usize, usize)) -> i32 {
+    fn GetIconInfo(h: usize, o: *mut C5<i32, i32, i32, usize, usize>) -> i32 {
         let made = st(|s| {
             let i = s.icons.get(h)?;
             let (is_icon, hot, (c, m)) = (!i.cursor as i32, i.hot, split(i));
-            Some((is_icon, hot.0, hot.1, s.gdi.add(Gdi::Bitmap(m)), s.gdi.add(Gdi::Bitmap(c))))
+            Some(C5(is_icon, hot.0, hot.1, s.gdi.add(Gdi::Bitmap(m)), s.gdi.add(Gdi::Bitmap(c))))
         });
         // Quelle del sistema non hanno punti: vuote, della misura solita.
-        *o = made.unwrap_or_else(|| { let m = dc::CreateBitmap(32, 32, 1, 1, core::ptr::null()); (((h & !0xFFFF) == STOCK) as i32, 16, 16, m, dc::CreateCompatibleBitmap(0, 32, 32)) });
+        *o = made.unwrap_or_else(|| { let m = dc::CreateBitmap(32, 32, 1, 1, core::ptr::null()); C5(((h & !0xFFFF) == STOCK) as i32, 16, 16, m, dc::CreateCompatibleBitmap(0, 32, 32)) });
         1
     }
     fn DrawIconEx(h: usize, x: i32, y: i32, i: usize, w: i32, t: i32, _step: u32, brush: usize, f: u32) -> i32 {

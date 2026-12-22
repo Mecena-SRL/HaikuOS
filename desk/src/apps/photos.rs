@@ -142,18 +142,7 @@ pub(crate) fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect, rad: i32) 
     let d = p.dev(cell);
     let (bw, bh) = if aw * d.h > ah * d.w { ((d.h * aw / ah).max(d.w), d.h) } else { (d.w, (d.w * ah / aw).max(d.h)) };
     let b = cx.thumbs.get(cx.fs, id, bw.max(1), bh.max(1));
-    let (b0, b1) = (b.w, b.h);
-    if (b0, b1) == (d.w, d.h) {
-        return p.image(&b.clone(), cell, rad);
-    }
-    let (ox, oy) = ((b0 - d.w).max(0) / 2, (b1 - d.h).max(0) / 2);
-    let mut o = Bitmap::new(d.w.max(1), d.h.max(1), 0);
-    for y in 0..o.h.min(b1) {
-        let (s0, d0) = (((y + oy) * b0 + ox) as usize, (y * o.w) as usize);
-        let n = (o.w.min(b0 - ox)) as usize;
-        o.px[d0..d0 + n].copy_from_slice(&b.px[s0..s0 + n]);
-    }
-    p.image(&o, cell, rad);
+    p.finestra(b, (d.x - (b.w - d.w).max(0) / 2, d.y - (b.h - d.h).max(0) / 2), cell, rad);
 }
 
 impl Photos {
@@ -925,7 +914,7 @@ impl App for Photos {
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
         let nasc = if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" };
         let conto = format!("{} {}", self.sel.len(), if self.sel.len() == 1 { say("scelta", "selected") } else { say("scelte", "selected") });
-        Some(Scelti { area: self.view, conto, verbi: vec![v("Preferito", ".", 401, Sym::Heart), v(nasc, "", 407, Sym::Eye), v("Sposta nel Cestino", "Canc", 405, Sym::Trash)], lascia: 442 })
+        Some(Scelti { area: self.view, conto, verbi: vec![v("Preferito", ".", 401, Sym::Heart), v(nasc, "", 407, Sym::Eye), v("Sposta nel Cestino", "Canc", 405, Sym::Trash)], lascia: 442, accanto: None })
     }
     fn cerca(&self) -> Option<(ui::TextField, String)> {
         let stato = match self.trovate {

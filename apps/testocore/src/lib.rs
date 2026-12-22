@@ -6,10 +6,13 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+mod codice;
+pub mod diff;
 pub mod draw;
 mod larghi;
 pub mod posti;
 pub use posti::Posti;
+pub mod rivedi;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -47,6 +50,8 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale);
 /// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
+/// `K_SYS | SYS_DORME | si` si scrive nell'altra metà del foglio diviso (`si` 1), o di nuovo qui: senza cursore;
+/// `K_SYS | SYS_CODICE | SIGILLATO` il documento è stato sigillato: i cambiamenti si contano da qui;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
 /// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
@@ -58,7 +63,10 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+pub const SYS_DORME: u32 = SYS_CERCA | 2;
 pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
+pub const SYS_CODICE: u32 = 1 << 29 | SYS_RIGA;
+pub const SIGILLATO: u32 = 1 << 20;
 pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 
@@ -89,6 +97,14 @@ pub fn filtri(q: &str) -> (Vec<&str>, &str) {
         v.push(w);
         r = dopo;
     }
+    (v, r)
+}
+
+/// Le persone già messe in un «A:» («Giulia Rossi <giulia@esempio.it>, »), ognuna chiusa da una virgola, e quel che si
+/// sta scrivendo. Il sistema le mostra come gettoni (`draw::T_PERSONE`).
+pub fn persone(q: &str) -> (Vec<&str>, &str) {
+    let mut v: Vec<&str> = q.split(", ").collect();
+    let r = v.pop().unwrap_or("");
     (v, r)
 }
 
@@ -268,6 +284,8 @@ pub struct Testo<S: Side = ()> {
     /// Campi della barra: cerca, sostituisci con, riga; quale ha i tasti (`None` = il testo).
     pub fields: [String; 3],
     pub focus: Option<usize>,
+    /// Si scrive altrove (`SYS_DORME`): il cursore non si vede.
+    pub dorme: bool,
     /// Il campo appena aperto è tutto scelto: il primo tasto lo sostituisce (come Kate).
     pick: bool,
     pub case: bool,
@@ -290,6 +308,24 @@ pub struct Testo<S: Side = ()> {
     indice: (u32, Vec<(usize, u8, String)>),
     /// Il clic è cominciato sulla barra laterale: trascinando non si sceglie testo.
     sul_lato: bool,
+    /// Le parole che possono finire quella che si sta scrivendo (`finisci`), se l'app le vuole.
+    sugg: Vec<String>,
+    pub suggerisce: bool,
+    /// Gli sbagli si segnano sulla riga (`rivedi`), se l'app lo vuole; l'ultimo tasto era una lettera (la parola che
+    /// si sta scrivendo non è ancora sbagliata); la parentesi che non torna in una versione del testo.
+    pub rivede: bool,
+    batte: bool,
+    parentesi: (u32, Option<(usize, rivedi::Nota)>),
+    /// Lo sbaglio sotto il cursore nell'ultimo disegno: dove, che cos'è, come si scrive.
+    pub sbaglio: Option<([i32; 4], rivedi::Nota)>,
+    /// Dove sta il cursore nell'ultimo disegno.
+    punto: [i32; 2],
+    /// Le parti piegate (`codice`): la prima riga, che resta, e quante ne nasconde.
+    pub pieghe: Vec<(usize, usize)>,
+    capsule: Vec<([i32; 4], usize)>,
+    /// Com'era il testo aperto o sigillato, e i pezzi cambiati in una versione del testo.
+    base: Option<String>,
+    cambi: (u32, Vec<diff::Pezzo>),
 }
 
 /// Le pagine della barra laterale di chi scrive.
@@ -352,6 +388,7 @@ impl<S: Side> Testo<S> {
             bar: Bar::None,
             fields: Default::default(),
             focus: None,
+            dorme: false,
             pick: false,
             case: false,
             cerca: false,
@@ -364,6 +401,17 @@ impl<S: Side> Testo<S> {
             voci: Vec::new(),
             indice: (u32::MAX, Vec::new()),
             sul_lato: false,
+            sugg: Vec::new(),
+            suggerisce: false,
+            rivede: false,
+            batte: false,
+            parentesi: (u32::MAX, None),
+            sbaglio: None,
+            punto: [0; 2],
+            pieghe: Vec::new(),
+            capsule: Vec::new(),
+            base: None,
+            cambi: (u32::MAX, Vec::new()),
         }
     }
 
@@ -422,6 +470,7 @@ impl<S: Side> Testo<S> {
         self.lines[a.row].push_str(parts.next().unwrap_or(""));
         let new: Vec<String> = parts.map(String::from).collect();
         let r = a.row + new.len();
+        self.sposta_pieghe(a, b, new.len() + 1);
         self.lines.splice(a.row + 1..a.row + 1, new);
         self.lines[r].push_str(&tail);
         self.ver = self.ver.wrapping_add(1);
@@ -498,6 +547,61 @@ impl<S: Side> Testo<S> {
     /// Scrive `s` come un tasto (Documenti: elenchi, a capo).
     pub fn type_str(&mut self, s: &str) {
         self.put(s, false);
+    }
+
+    /// Quante righe sono uguali in testa e quante in fondo; `None` se lo sono tutte.
+    fn diverse(&self, n: &Testo<S>) -> Option<(usize, usize)>
+    where
+        S::Cut: PartialEq,
+    {
+        let riga = |t: &Testo<S>, r: usize| t.side.cut(at(r, 0), at(r, t.len(r)));
+        let uguale = |i: usize, j: usize| self.lines[i] == n.lines[j] && riga(self, i) == riga(n, j);
+        let (l, m) = (self.lines.len(), n.lines.len());
+        let su = (0..l.min(m)).take_while(|&i| uguale(i, i)).count();
+        (su < l.max(m)).then(|| (su, (1..=l.min(m) - su).take_while(|&i| uguale(l - i, m - i)).count()))
+    }
+
+    /// Il documento è cambiato altrove (l'altra metà di un foglio diviso) e adesso è `n`; `base` è com'era l'ultima
+    /// volta che erano uguali, se intanto si è scritto anche qui. Il cambiamento entra come una modifica da annullare,
+    /// cursore e vista restano dov'erano; se le due mani hanno toccato le stesse righe resta quel che c'è qui.
+    pub fn riprendi(&mut self, n: &Testo<S>, base: Option<&Testo<S>>)
+    where
+        S::Cut: PartialEq,
+    {
+        let (l, m) = (base.map_or(self.lines.len(), |b| b.lines.len()), n.lines.len());
+        let Some((su, giu)) = base.map_or_else(|| self.diverse(n), |b| b.diverse(n)) else { return };
+        let qui = match base.and_then(|b| b.diverse(self)) {
+            Some((_, d)) if su >= l - d => su + self.lines.len() - l,
+            Some((c, _)) if l - giu > c => return,
+            _ => su,
+        };
+        // Righe intere, col loro a capo: quello dopo, o quello prima se arrivano in fondo.
+        let (fine, dopo) = (qui + l - giu - su, m - giu);
+        let capo = |t: &Testo<S>, r: usize| if giu > 0 { at(r, 0) } else if r == t.lines.len() { t.end() } else { r.checked_sub(1).map_or(at(0, 0), |r| at(r, t.len(r))) };
+        if giu == 0 && (qui == 0) != (su == 0) {
+            return;
+        }
+        let (a, b, c, d) = (capo(self, qui), capo(self, fine), capo(n, su), capo(n, dopo));
+        let (cur, anchor, top) = (self.cur, self.anchor, self.top);
+        self.edit_with(a, b, &n.get(c, d), false, Some(n.side.cut(c, d)));
+        let nuove = dopo - su;
+        let resta = |p: Pos, t: &Testo<S>| {
+            let r = if p.row < qui { p.row } else if p.row >= fine { p.row + nuove - (fine - qui) } else { p.row.min((qui + nuove).saturating_sub(1)) };
+            let r = r.min(t.lines.len() - 1);
+            at(r, p.col.min(t.len(r)))
+        };
+        (self.cur, self.anchor) = (resta(cur, self), anchor.map(|p| resta(p, self)));
+        self.top = (resta(at(top.0, 0), self).row, top.1);
+        self.clamp_top();
+    }
+
+    /// Butta la storia: quel che c'è adesso è l'inizio.
+    pub fn dimentica(&mut self) {
+        (self.undo, self.redo) = (Vec::new(), Vec::new());
+        self.ver = self.ver.wrapping_add(1);
+        (self.cur, self.anchor) = (self.cur.min(self.end()), None);
+        self.cur.col = self.cur.col.min(self.len(self.cur.row));
+        self.clamp_top();
     }
 
     /// L'ultimo passo si annulla insieme a quello prima.
@@ -637,7 +741,8 @@ impl<S: Side> Testo<S> {
         if s + 1 < self.breaks(r).len() {
             Some((r, s + 1))
         } else {
-            (r + 1 < self.lines.len()).then_some((r + 1, 0))
+            let g = self.giu(r + 1);
+            (g < self.lines.len()).then_some((g, 0))
         }
     }
 
@@ -645,7 +750,7 @@ impl<S: Side> Testo<S> {
         if s > 0 {
             Some((r, s - 1))
         } else {
-            (r > 0).then(|| (r - 1, self.breaks(r - 1).len() - 1))
+            r.checked_sub(1).map(|p| self.su(p)).map(|p| (p, self.breaks(p).len() - 1))
         }
     }
 
@@ -686,7 +791,7 @@ impl<S: Side> Testo<S> {
             return 0;
         }
         let d = (self.lines.len().ilog10() as i32 + 1).max(2);
-        (d + 2) * self.m.adv64 / 64
+        (d + 2 + self.ha_parti() as i32) * self.m.adv64 / 64
     }
 
     /// Dove comincia il foglio, dopo la barra laterale.
@@ -773,12 +878,13 @@ impl<S: Side> Testo<S> {
 
     /// Prima riga visibile valida dopo modifiche e cambi di misura.
     fn clamp_top(&mut self) {
-        self.top.0 = self.top.0.min(self.lines.len() - 1);
+        self.top.0 = self.su(self.top.0.min(self.lines.len() - 1));
         self.top.1 = self.top.1.min(self.breaks(self.top.0).len() - 1);
     }
 
     /// Lo scorrimento segue il cursore.
     fn follow(&mut self) {
+        self.mostra(self.cur.row);
         self.clamp_top();
         let c = (self.cur.row, self.vpos(self.cur).0);
         let mut lim = c;
@@ -827,12 +933,18 @@ impl<S: Side> Testo<S> {
         }
         self.focus = None;
         self.clamp_top();
-        let mut v = self.top;
+        let (mut v, mut oltre) = (self.top, false);
         for _ in 0..(y - 4 - self.riga_h()).max(0) / self.m.lh.max(1) {
             match self.next_v(v) {
                 Some(w) => v = w,
-                None => break,
+                None => {
+                    oltre = true;
+                    break;
+                }
             }
+        }
+        if !extend && !oltre && self.margine(v.0, x, y) {
+            return;
         }
         let x = ((x - self.x0()).max(0) * 64 + self.m.adv64 / 2) / self.m.adv64.max(1);
         let p = self.at_v(v, x as usize + if self.wrap { 0 } else { self.left });
@@ -1082,8 +1194,23 @@ impl<S: Side> Testo<S> {
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.ver;
+        if k & K_SYS == 0 {
+            let s = core::mem::take(&mut self.sugg);
+            if let Some(s) = (k & K_MENU != 0).then(|| s.get((k as u16).wrapping_sub(draw::SUGG) as usize)).flatten() {
+                let da = self.parola_a_meta().map_or(s.len(), str::len);
+                self.put(&s[da..], false);
+                self.follow();
+                return Some(true);
+            }
+        }
         let used = if self.lato_key(k) {
             self.follow();
+            true
+        } else if k & K_SYS != 0 && k & SYS_DORME == SYS_DORME {
+            self.dorme = k & 1 != 0;
+            true
+        } else if k & (K_SYS | SYS_CODICE | SYS_CELLS) == K_SYS | SYS_CODICE {
+            self.segna(self.text());
             true
         } else if k & K_SYS != 0 && k & SYS_CERCA != 0 {
             self.cerca_su(k & 1 != 0);
@@ -1108,8 +1235,81 @@ impl<S: Side> Testo<S> {
         used.then_some(self.ver != v)
     }
 
+    /// Quel che è già scritto della parola prima del cursore, se la parola finisce lì.
+    fn parola_a_meta(&self) -> Option<&str> {
+        let w = |c: char| c.is_alphanumeric() || c == '_';
+        let (l, r) = self.lines.get(self.cur.row)?.split_at(byte(&self.lines[self.cur.row], self.cur.col));
+        let p = &l[l.trim_end_matches(w).len()..];
+        (chars(p) > 2 && !r.starts_with(w) && !p.starts_with(|c: char| c.is_ascii_digit())).then_some(p)
+    }
+
+    /// Le parole del testo che cominciano così, dalle righe più vicine; almeno due lettere più lunghe.
+    fn finisci(&self) -> Vec<String> {
+        let (mut v, r) = (Vec::<String>::new(), self.cur.row);
+        let Some(p) = self.parola_a_meta() else { return v };
+        for d in 0..1000 {
+            for l in [r.checked_sub(d), (d > 0).then_some(r + d)].into_iter().flatten().filter_map(|r| self.lines.get(r)) {
+                for t in l.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                    if t.starts_with(p) && chars(&t[p.len()..]) > 1 && t.len() < 80 && !v.iter().any(|x| x == t) {
+                        v.push(t.into());
+                    }
+                }
+            }
+            if v.len() > 5 {
+                break;
+            }
+        }
+        v.truncate(6);
+        v
+    }
+
+    /// Gli sbagli della riga `r`, tranne la parola che si sta ancora scrivendo.
+    pub fn sbagli(&mut self, r: usize) -> Vec<rivedi::Nota> {
+        if !self.rivede || r >= self.lines.len() {
+            return Vec::new();
+        }
+        if !self.lang.code() {
+            let mut v = rivedi::prosa(&self.lines[r]);
+            v.retain(|n| !self.batte || r != self.cur.row || n.a != self.cur.col);
+            return v;
+        }
+        if self.parentesi.0 != self.ver {
+            self.parentesi = (self.ver, rivedi::parentesi(&self.lines, self.lang));
+        }
+        // Quella appena aperta si chiuderà.
+        self.parentesi.1.iter().filter(|p| p.0 == r && (p.1.giusto.is_some() || r != self.cur.row)).map(|p| p.1.clone()).collect()
+    }
+
+    /// Lo sbaglio `n` della riga `r` tocca il cursore, e non si sta scegliendo altro.
+    pub fn tocca(&self, r: usize, n: &rivedi::Nota) -> bool {
+        self.focus.is_none() && self.sel().is_none() && r == self.cur.row && (n.da..=n.a).contains(&self.cur.col)
+    }
+
+    /// Alt+Invio: corregge lo sbaglio sotto il cursore, se no l'ultimo prima, se no il primo dopo. Il cursore resta
+    /// dov'era nel testo.
+    pub fn correggi(&mut self) -> bool {
+        let (q, n) = (self.cur, self.lines.len());
+        self.batte = false;
+        for d in 0..n {
+            // La riga del cursore, su fino in cima, poi dal fondo.
+            let r = (q.row + n - d) % n;
+            let Some(s) = self.sbagli(r).into_iter().filter(|s| s.giusto.is_some()).min_by_key(|s| if self.tocca(r, s) { 0 } else if r == q.row { 1 + s.da.abs_diff(q.col) } else { usize::MAX - s.da }) else { continue };
+            let g = s.giusto.unwrap_or_default();
+            self.edit(at(r, s.da), at(r, s.a), &g, false);
+            let c = if r != q.row || q.col < s.da { q.col } else { (q.col.max(s.a) + chars(&g)).saturating_sub(s.a - s.da) };
+            self.go(at(q.row, c), false);
+            self.follow();
+            return true;
+        }
+        false
+    }
+
     fn press(&mut self, k: u32) -> bool {
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
+        self.batte = false;
+        if k == K_ALT | 13 && self.rivede {
+            return self.correggi();
+        }
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
         if !matches!(b, K_UP | K_DOWN | K_PGUP | K_PGDN) {
             self.want = None;
@@ -1140,10 +1340,11 @@ impl<S: Side> Testo<S> {
             _ if ctrl && (ch == 'r' || ch == 'h') => self.open(Bar::Replace),
             _ if ctrl && ch == 'g' => self.open(Bar::Line),
             _ if ctrl && ch == 'd' => self.comment(),
+            _ if ctrl && shift && ch == 'p' => self.piega_qui(),
             K_HOME if ctrl => self.go(at(0, 0), shift),
             K_END if ctrl => self.go(self.end(), shift),
-            K_LEFT if ctrl => self.go(self.word(self.cur, false), shift),
-            K_RIGHT if ctrl => self.go(self.word(self.cur, true), shift),
+            K_LEFT if ctrl => self.go(self.in_vista(self.word(self.cur, false), false), shift),
+            K_RIGHT if ctrl => self.go(self.in_vista(self.word(self.cur, true), true), shift),
             K_PAROLA => self.erase(true, true),
             // Fino all'inizio della riga.
             K_TUTTO => match self.sel() {
@@ -1157,8 +1358,8 @@ impl<S: Side> Testo<S> {
             // Con una selezione le frecce la chiudono al suo capo.
             K_LEFT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().0, false),
             K_RIGHT if !shift && self.sel().is_some() => self.go(self.sel().unwrap().1, false),
-            K_LEFT => self.go(self.left_of(self.cur), shift),
-            K_RIGHT => self.go(self.right_of(self.cur), shift),
+            K_LEFT => self.go(self.in_vista(self.left_of(self.cur), false), shift),
+            K_RIGHT => self.go(self.in_vista(self.right_of(self.cur), true), shift),
             K_UP => self.vmove(1, true, shift),
             K_DOWN => self.vmove(1, false, shift),
             K_PGUP => self.vmove(page, true, shift),
@@ -1189,6 +1390,10 @@ impl<S: Side> Testo<S> {
                 Some(c) => {
                     let mut s = [0u8; 4];
                     self.put(c.encode_utf8(&mut s), true);
+                    self.batte = true;
+                    if self.suggerisce {
+                        self.sugg = self.finisci();
+                    }
                 }
                 None => return false,
             },
@@ -1227,8 +1432,28 @@ impl<S: Side> Testo<S> {
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
             14 => c('g'),
+            7 => {
+                let si = self.com_era();
+                self.follow();
+                return si.then_some(true);
+            }
             20 => K_F1 + 10,
+            22 => c('p') | K_SHIFT,
+            23 => {
+                self.piega_tutto();
+                self.follow();
+                return Some(false);
+            }
             30 => c('d'),
+            31 => {
+                self.suggerisce = !self.suggerisce;
+                return Some(false);
+            }
+            32 => {
+                self.rivede = !self.rivede;
+                return Some(false);
+            }
+            draw::CORREGGI => return self.correggi().then_some(true),
             15 => {
                 self.case = !self.case;
                 return Some(false);

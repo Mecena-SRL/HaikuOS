@@ -51,8 +51,9 @@ pub trait Pen<P> {
     fn launch(&mut self, p: &P, args: &[u32], bufs: &[View], threads: u64) -> Result<(), Error>;
     /// Ciò che i lanci prima hanno scritto è pronto per quelli dopo.
     fn barrier(&mut self) -> Result<(), Error>;
-    /// Scrive l'orologio quando i lanci prima sono finiti.
-    fn clock(&mut self, va: u64) -> Result<(), Error>;
+    /// Scrive l'orologio quando i lanci prima sono finiti. `copy` copia 16 byte per filo: serve a chi può
+    /// scriverlo solo altrove.
+    fn clock(&mut self, va: u64, copy: &P) -> Result<(), Error>;
 }
 
 /// Uno slot: i comandi dall'inizio, i dati dei lanci dalla fine.
@@ -226,7 +227,7 @@ impl<P> Stock<P> {
             Cmd::Barrier { .. } => pen.barrier(),
             Cmd::Timestamp { dst } => {
                 let v = self.view(pen, n, dst, false)?;
-                pen.clock(v.va)
+                pen.clock(v.va, &self.copy.prog)
             }
             Cmd::Present { screen, src, pitch, rect: r } => {
                 let (at, f) = self.screen.filter(|_| screen == 0).ok_or(Error::Range)?;

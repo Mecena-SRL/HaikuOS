@@ -11,6 +11,10 @@ extern "system" {
     fn GetModuleHandleExW(f: u32, p: *const u16, o: *mut usize) -> i32;
     fn SetDllDirectoryW(p: *const u16) -> i32;
     fn CreateFileMappingW(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u16) -> Handle;
+    fn CreateMutexW(s: usize, mine: i32, n: *const u16) -> Handle;
+    fn CreateSemaphoreW(s: usize, n: i32, max: i32, name: *const u16) -> Handle;
+    #[allow(clashing_extern_declarations)]
+    fn CreateEventW(s: usize, manual: i32, on: i32, n: *const u16) -> Handle;
     fn GetModuleFileNameW(m: usize, o: *mut u16, n: u32) -> u32;
     fn GetEnvironmentVariableW(k: *const u16, o: *mut u16, n: u32) -> u32;
     fn GetTempPathW(n: u32, o: *mut u16) -> u32;
@@ -19,6 +23,7 @@ extern "system" {
     fn GetFileAttributesExW(p: *const u16, l: i32, o: *mut u8) -> i32;
     fn SetFileAttributesW(p: *const u16, a: u32) -> i32;
     fn GetComputerNameExW(k: i32, o: *mut u16, n: *mut u32) -> i32;
+    fn GetStringTypeW(k: u32, s: *const u16, n: i32, o: *mut u16) -> i32;
     fn CompareStringW(l: u32, f: u32, a: *const u16, n: i32, b: *const u16, m: i32) -> i32;
     fn LCMapStringW(l: u32, f: u32, a: *const u16, n: i32, o: *mut u16, m: i32) -> i32;
     fn GlobalMemoryStatusEx(o: *mut u8) -> i32;
@@ -34,6 +39,9 @@ extern "system" {
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
+    /// Evento, mutex o semaforo (0), memoria (1) con questo nome.
+    fn HaikuOpen(kind: u32, n: *const u16) -> Handle;
+    fn HaikuEye(p: *const u16, sub: i32, f: u32) -> Handle;
     // In realtà sono di `kernelbase`.
     fn SystemFunction036(o: *mut u8, n: u32) -> u8;
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
@@ -206,6 +214,7 @@ k! {
     fn SetCurrentDirectoryA(p: *const u8) -> i32 { SetCurrentDirectoryW(w(p).p()) }
     fn MoveFileA(a: *const u8, b: *const u8) -> i32 { MoveFileExW(w(a).p(), w(b).p(), 2) }
     fn MoveFileExA(a: *const u8, b: *const u8, f: u32) -> i32 { MoveFileExW(w(a).p(), w(b).p(), f) }
+    fn FindFirstFileExA(p: *const u8, _k: u32, o: *mut u8, _s: u32, _f: usize, _x: u32) -> Handle { FindFirstFileA(p, o) }
     fn FindFirstFileA(p: *const u8, o: *mut u8) -> Handle { let mut d = Find([0; 592]); let h = FindFirstFileW(w(p).p(), d.0.as_mut_ptr()); if h != BAD { found(&d.0, o); } h }
     fn FindNextFileA(h: Handle, o: *mut u8) -> i32 { let mut d = Find([0; 592]); let r = FindNextFileW(h, d.0.as_mut_ptr()); if r != 0 { found(&d.0, o); } r }
     fn GetCurrentDirectoryA(n: u32, o: *mut u8) -> u32 { via(o, n, |b, n| GetCurrentDirectoryW(n, b)) }
@@ -249,6 +258,12 @@ k! {
         if o != BAD { CloseHandle(o); }
         ok as i32
     }
+    /// `b` prende il posto di `a`, che se serve resta come `keep`.
+    fn ReplaceFileW(a: *const u16, b: *const u16, keep: *const u16, _f: u32, _x: usize, _y: usize) -> i32 {
+        if GetFileAttributesW(a) == !0 || GetFileAttributesW(b) == !0 { return err(2) as i32; }
+        if !keep.is_null() && MoveFileExW(a, keep, 3) == 0 { return 0; }
+        MoveFileExW(b, a, 3)
+    }
     fn CopyFileA(a: *const u8, b: *const u8, once: i32) -> i32 { CopyFileW(w(a).p(), w(b).p(), once) }
     fn CopyFileExW(a: *const u16, b: *const u16, _f: usize, _d: usize, _c: usize, fl: u32) -> i32 { CopyFileW(a, b, fl as i32 & 1) }
     fn SearchPathW(dir: *const u16, name: *const u16, ext: *const u16, n: u32, o: *mut u16, part: *mut *mut u16) -> u32 {
@@ -287,15 +302,16 @@ k! {
     fn SetFileApisToOEM() {}
     fn SetFileApisToANSI() {}
     fn AreFileApisANSI() -> i32 { 1 }
-    // Un file ha un contenuto solo e un nome solo, e non avvisa chi lo guarda quando cambia.
+    // Un file ha un contenuto solo e un nome solo.
     fn FindFirstStreamW(_p: usize, _l: i32, _d: usize, _f: u32) -> Handle { err(38); BAD }
     fn FindNextStreamW(_h: Handle, _d: usize) -> i32 { err(38) as i32 }
     fn CreateHardLinkW(_a: usize, _b: usize, _s: usize) -> i32 { err(1) as i32 }
     fn CreateSymbolicLinkW(_a: usize, _b: usize, _f: u32) -> u8 { err(1314) as u8 }
-    fn FindFirstChangeNotificationW(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
-    fn FindFirstChangeNotificationA(_p: usize, _sub: i32, _f: u32) -> Handle { err(50); BAD }
-    fn FindNextChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
-    fn FindCloseChangeNotification(_h: Handle) -> i32 { err(6) as i32 }
+    fn FindFirstChangeNotificationW(p: *const u16, sub: i32, f: u32) -> Handle { HaikuEye(p, sub, f) }
+    fn FindFirstChangeNotificationA(p: *const u8, sub: i32, f: u32) -> Handle { HaikuEye(w(p).p(), sub, f) }
+    // L'evento si spegne da solo quando chi aspettava lo vede.
+    fn FindNextChangeNotification(_h: Handle) -> i32 { 1 }
+    fn FindCloseChangeNotification(h: Handle) -> i32 { CloseHandle(h) }
     fn ReadDirectoryChangesW(_h: Handle, _b: usize, _n: u32, _sub: i32, _f: u32, _k: usize, _o: usize, _c: usize) -> i32 { err(50) as i32 }
     fn DeviceIoControl(_h: Handle, _c: u32, _a: usize, _n: u32, _b: usize, _m: u32, _k: usize, _o: usize) -> i32 { err(1) as i32 }
     fn LockFile(_h: Handle, _a: u32, _b: u32, _c: u32, _d: u32) -> i32 { 1 }
@@ -611,6 +627,33 @@ k! {
     fn LCIDToLocaleName(l: u32, o: *mut u16, n: i32, _f: u32) -> i32 { give_to(info(italian(l), 0x5C), o, n) }
     fn GetUserDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
     fn GetSystemDefaultLocaleName(o: *mut u16, n: i32) -> i32 { give_to(info(italian(0), 0x5C), o, n) }
+    fn EnumSystemLocalesW(f: unsafe extern "C" fn(*const u16) -> i32, _k: u32) -> i32 { for l in [&b"00000410"[..], b"00000409"] { if f(wide(l).as_ptr()) == 0 { break; } } 1 }
+    /// Con i punti delle migliaia; quante cifre dopo la virgola lo dice il programma, o due.
+    fn GetNumberFormatW(l: u32, _f: u32, v: *const u16, fmt: *const u32, o: *mut u16, n: i32) -> i32 {
+        let s = String::from_utf16_lossy(units(v));
+        let (minus, s) = s.strip_prefix('-').map_or(("", &*s), |s| ("-", s));
+        let (whole, part) = s.split_once('.').unwrap_or((s, ""));
+        let digits = if fmt.is_null() { 2 } else { *fmt as usize };
+        let (dot, comma) = if italian(l) { ('.', ',') } else { (',', '.') };
+        let mut t = String::from(minus);
+        for (i, c) in whole.chars().enumerate() { if i > 0 && (whole.len() - i) % 3 == 0 { t.push(dot); } t.push(c); }
+        if digits > 0 { t.push(comma); t.extend(part.chars().chain(core::iter::repeat('0')).take(digits)); }
+        give_to(t, o, n)
+    }
+    fn GetStringTypeExW(_l: u32, k: u32, s: *const u16, n: i32, o: *mut u16) -> i32 { GetStringTypeW(k, s, n, o) }
+    // Quale versione di una libreria di sistema (i «manifest»): ce n'è una sola.
+    fn GetSystemTimeAdjustment(a: *mut u32, b: *mut u32, off: *mut i32) -> i32 { (*a, *b, *off) = (156_250, 156_250, 1); 1 }
+    fn DebugBreak() { core::arch::asm!("int3") }
+    fn FatalAppExitA(_a: u32, _m: usize) { ExitProcess(3) }
+    fn FatalAppExitW(_a: u32, _m: usize) { ExitProcess(3) }
+    fn GetModuleFileNameExW(_p: Handle, m: usize, o: *mut u16, n: u32) -> u32 { GetModuleFileNameW(m, o, n) }
+    fn K32GetModuleFileNameExW(_p: Handle, m: usize, o: *mut u16, n: u32) -> u32 { GetModuleFileNameW(m, o, n) }
+    fn CreateActCtxW(_p: usize) -> usize { 1 }
+    fn ActivateActCtx(_h: usize, k: *mut usize) -> i32 { *k = 1; 1 }
+    fn DeactivateActCtx(_f: u32, _k: usize) -> i32 { 1 }
+    fn FindActCtxSectionStringW(_f: u32, _g: usize, _k: u32, _s: usize, _o: usize) -> i32 { err(14007) as i32 }
+    /// Solo la prima domanda, «qual è il contesto?»: uno, sempre lo stesso (le librerie nuove dei controlli ci sono sempre).
+    fn QueryActCtxW(_f: u32, _h: usize, _i: usize, k: u32, o: *mut usize, n: usize, _w: usize) -> i32 { if k == 1 && n >= 16 { (*o, *o.add(1)) = (1, 0); 1 } else { err(14000) as i32 } }
     fn GetUserDefaultLCID() -> u32 { if italian(0) { 0x410 } else { 0x409 } }
     fn GetSystemDefaultLCID() -> u32 { GetUserDefaultLCID() }
     fn GetThreadLocale() -> u32 { GetUserDefaultLCID() }
@@ -658,10 +701,6 @@ k! {
     fn LsaClose(_h: usize) -> u32 { 0 }
     fn LsaNtStatusToWinError(_s: u32) -> u32 { 5 }
     fn GetLargePageMinimum() -> usize { 0 }
-    fn OpenEventW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenEventA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenFileMappingW(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
-    fn OpenFileMappingA(_a: u32, _i: i32, _n: usize) -> Handle { err(2) as Handle }
     fn Process32FirstW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn Process32NextW(_s: Handle, _e: usize) -> i32 { err(18) as i32 }
     fn GetVersion() -> u32 { 10 | 19045 << 16 }
@@ -733,6 +772,23 @@ k! {
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
     fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
+    fn OpenFileMappingW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(1, n) }
+    fn OpenFileMappingA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(1, w(n).p()) }
+    fn OpenEventW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenEventA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn OpenMutexW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenMutexA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn OpenSemaphoreW(_a: u32, _i: i32, n: *const u16) -> Handle { HaikuOpen(0, n) }
+    fn OpenSemaphoreA(_a: u32, _i: i32, n: *const u8) -> Handle { HaikuOpen(0, w(n).p()) }
+    fn CreateEventA(s: usize, manual: i32, on: i32, n: *const u8) -> Handle { CreateEventW(s, manual, on, w(n).p()) }
+    fn CreateEventExW(s: usize, n: *const u16, f: u32, _a: u32) -> Handle { CreateEventW(s, (f & 1) as i32, (f >> 1 & 1) as i32, n) }
+    fn CreateEventExA(s: usize, n: *const u8, f: u32, _a: u32) -> Handle { CreateEventW(s, (f & 1) as i32, (f >> 1 & 1) as i32, w(n).p()) }
+    fn CreateMutexA(s: usize, mine: i32, n: *const u8) -> Handle { CreateMutexW(s, mine, w(n).p()) }
+    fn CreateMutexExW(s: usize, n: *const u16, f: u32, _a: u32) -> Handle { CreateMutexW(s, (f & 1) as i32, n) }
+    fn CreateMutexExA(s: usize, n: *const u8, f: u32, _a: u32) -> Handle { CreateMutexW(s, (f & 1) as i32, w(n).p()) }
+    fn CreateSemaphoreA(s: usize, n: i32, max: i32, name: *const u8) -> Handle { CreateSemaphoreW(s, n, max, w(name).p()) }
+    fn CreateSemaphoreExW(s: usize, n: i32, max: i32, name: *const u16, _f: u32, _a: u32) -> Handle { CreateSemaphoreW(s, n, max, name) }
+    fn CreateSemaphoreExA(s: usize, n: i32, max: i32, name: *const u8, _f: u32, _a: u32) -> Handle { CreateSemaphoreW(s, n, max, w(name).p()) }
     fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
     /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
     fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {

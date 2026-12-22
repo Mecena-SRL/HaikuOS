@@ -24,7 +24,7 @@ impl Carta {
         let paged = self.paged();
         rect(o, v, 0, if paged { SIDEBAR } else { WINDOW });
         if paged {
-            let px = v[0] + ((v[2] - pw) / 2).max(0);
+            let px = self.page_x();
             for i in 0..self.npages {
                 let y = v[1] + self.page_top(i) - self.scroll;
                 if y < v[1] + v[3] && y + ph > v[1] {
@@ -33,10 +33,18 @@ impl Carta {
                 }
             }
         }
+        self.prima_delle_note();
         self.paint_text(o, v);
+        self.paint_nota(o, v);
         self.t.paint_bar(o, self.tb_h());
+        self.strumenti = o.len();
         self.paint_tools(o);
-        self.t.paint_lato(o, [0, v[1], v[0], v[3]]);
+        let col = [0, v[1], v[0], v[3]];
+        if self.t.posti.pagina == note::PAGINA {
+            self.paint_commenti(o, col);
+        } else {
+            self.t.paint_lato(o, col);
+        }
     }
 
     fn paint_text(&mut self, o: &mut Vec<u8>, v: [i32; 4]) {
@@ -45,9 +53,10 @@ impl Carta {
         let k = chars(&self.t.fields[0]);
         let find = self.t.finding() && k > 0;
         let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
-        let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
+        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
+        (self.scelta, self.t.sbaglio) = (None, None);
         for i in first..self.lay.len() {
             let vi = self.lay[i];
             let y = v[1] + vi.y - self.scroll;
@@ -58,6 +67,7 @@ impl Carta {
                 continue;
             }
             let len = chars(&self.t.lines[vi.row]);
+            self.evidenzia(o, &vi, tx, y);
             let band = |s: &Self, o: &mut Vec<u8>, c0: usize, c1: usize, col: u8| {
                 if c0 < c1 {
                     let x0 = tx + s.x_in(&vi, c0);
@@ -76,12 +86,27 @@ impl Carta {
             if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= vi.row && vi.row <= sb.row) {
                 let c0 = if vi.row == sa.row { sa.col } else { 0 };
                 let c1 = if vi.row == sb.row { sb.col } else { len + 1 };
-                band(self, o, c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }), PICK);
+                let (c0, c1) = (c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }));
+                band(self, o, c0, c1, PICK);
+                if c0 < c1 {
+                    let (x0, x1) = (tx + self.x_in(&vi, c0), tx + self.x_in(&vi, c1.min(vi.b)));
+                    self.scelta = Some(unisci(self.scelta, [x0, y, x1 - x0, vi.h]));
+                }
+            }
+            for n in self.t.sbagli(vi.row) {
+                let (x0, x1) = (tx + self.x_in(&vi, n.da.max(vi.a)), tx + self.x_in(&vi, n.a.min(vi.b)));
+                if n.da.max(vi.a) < n.a.min(vi.b) {
+                    onda(o, x0, y + (vi.h + vi.size * 5 / 4) / 2, x1 - x0);
+                    if self.t.tocca(vi.row, &n) {
+                        self.t.sbaglio = Some(([x0, y, x1 - x0, vi.h], n));
+                    }
+                }
             }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
             if cv == Some(i) {
                 let x = tx + self.x_in(&vi, self.t.cur.col);
                 let th = vi.size * 5 / 4;
+                self.colora_qui = [x, y, 1, vi.h];
                 if self.t.m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     let c = self.t.cur.col;
@@ -104,15 +129,25 @@ impl Carta {
         let size = vi.size.min(255) as u8;
         let mut a = vi.a;
         while a < vi.b {
-            let k = if vi.head { RUN_B } else { runs.get(a).copied().unwrap_or(0) };
+            // Un titolo è già in grassetto: delle lettere conta solo il colore.
+            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k & !RUN_N });
+            let k = segno(a);
             let mut b = a + 1;
-            while b < vi.b && qui.contains(&b) == qui.contains(&a) && (vi.head || runs.get(b).copied().unwrap_or(0) == k) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
             if !s.trim().is_empty() || k & RUN_U != 0 {
-                let st = (k & 7) << 2 | (vi.head as u8) << 5;
-                line(o, tx + self.x_in(vi, a), ty, size, if qui.contains(&a) { INCHIOSTRO } else { TEXT }, st, u16::MAX, &s);
+                let st = (k as u8 & 7) << 2 | (vi.head as u8) << 5;
+                let c = match self.t.side.tinta(k) {
+                    _ if qui.contains(&a) => INCHIOSTRO,
+                    Some(c) => {
+                        tinta(o, c);
+                        TINTA
+                    }
+                    None => TEXT,
+                };
+                line(o, tx + self.x_in(vi, a), ty, size, c, st, u16::MAX, &s);
             }
             a = b;
         }
@@ -127,8 +162,8 @@ impl Carta {
     /// Pulsante piatto della barra, acceso col fondo tenue; `f` disegna il segno.
     fn tool(&mut self, o: &mut Vec<u8>, x: &mut i32, w: i32, on: bool, id: u16, f: impl Fn(&mut Vec<u8>, [i32; 4])) {
         let b = self.tb_h() - 8;
-        if *x + w > self.t.m.w - 4 {
-            return;
+        if *x + w > self.fine {
+            return self.altri.push(id);
         }
         let r = [*x, 4, w, b];
         if on {
@@ -140,7 +175,7 @@ impl Carta {
     }
 
     /// Barra degli strumenti come Writer: stile, grassetto, corsivo, sottolineato, allineamento,
-    /// elenchi. Se non c'è posto, quelli in fondo restano solo nel ☰.
+    /// elenchi. Quelli che non ci stanno passano sotto i tre puntini, coi loro nomi.
     fn paint_tools(&mut self, o: &mut Vec<u8>) {
         let (m, h) = (self.t.m, self.tb_h());
         rect(o, [0, 0, m.w, h], 0, WINDOW);
@@ -153,8 +188,11 @@ impl Carta {
         line(o, 6 + sw - fs, 4 + (b - fs * 5 / 4) / 2, fs as u8, TEXT2, 0, u16::MAX, "▾");
         self.btns.push(([6, 4, sw, b], 80));
         let mut x = 6 + sw + 10;
+        // Tutti: dieci strumenti e due stacchi; se no un posto è dei puntini.
+        self.fine = m.w - 4 - if m.cells || x + 10 * (b + 2) + 14 <= m.w - 4 { 0 } else { b + 2 };
+        self.altri.clear();
         let (k, cy) = (self.attr(), 4 + (b - fs * 5 / 4) / 2);
-        for (i, s) in ["B", "I", "U"].iter().enumerate() {
+        for (i, s) in ["G", "C", "S"].iter().enumerate() {
             let st = [4u8, 8, 16][i];
             self.tool(o, &mut x, b, k & (1 << i) != 0, 44 + i as u16, |o, r| line(o, r[0] + r[2] / 2 - fs * 3 / 10, cy, fs as u8, TEXT, st, u16::MAX, s));
         }
@@ -162,6 +200,12 @@ impl Carta {
             // Nel terminale i segni disegnati non si leggono: allineamento ed elenchi restano nel ☰.
             return self.paint_popup(o, sw, tag);
         }
+        let colore = self.colore();
+        self.tool(o, &mut x, b, false, COLORE, |o, r| {
+            line(o, r[0] + r[2] / 2 - fs * 3 / 10, cy - 2, fs as u8, TEXT, 0, u16::MAX, "A");
+            colore.into_iter().for_each(|c| tinta(o, c));
+            rect(o, [r[0] + 6, r[1] + r[3] - 6, r[2] - 12, 3], 0, colore.map_or(TEXT, |_| TINTA));
+        });
         x += 8;
         let al = (tag >> 2) & 3;
         for i in 0..4u8 {
@@ -193,6 +237,11 @@ impl Carta {
                     rect(o, [r[0] + 12, y - 1, r[2] - 18, 2], 0, TEXT2);
                 }
             });
+        }
+        if !self.altri.is_empty() {
+            let r = [x, 4, b, b];
+            (-1..2).for_each(|i| circle(o, r[0] + b / 2 + i * 5, r[1] + b / 2, 1, TEXT));
+            self.btns.push((r, ALTRI));
         }
         self.paint_popup(o, sw, tag);
     }
@@ -239,6 +288,9 @@ impl Carta {
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
         item(o, 15, (self.t.case as u8) << 1, "", "Distingui maiuscole");
+        o.push(3);
+        item(o, CORREGGI, !self.t.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.t.rivede as u8) << 1, "", "Segna gli sbagli");
         menu(o, "Formato");
         for (i, s) in STYLES.iter().enumerate() {
             item(o, 40 + i as u16, on(tag & HEAD == i as u8), &format!("Ctrl {i}"), s);
@@ -254,8 +306,11 @@ impl Carta {
         o.push(3);
         item(o, 51, on(p > 0 && n.is_none()), "Maiusc F12", "Elenco puntato");
         item(o, 52, on(n.is_some()), "F12", "Elenco numerato");
+        item(o, COLORE, self.t.m.cells as u8, "", "Colore del testo…");
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
+        item(o, note::COMMENTA, (self.t.m.cells || self.t.lines[self.t.cur.row].trim().is_empty()) as u8, "Ctrl Alt M", "Commento");
+        o.push(3);
         item(o, 60, 0, "Ctrl Invio", "Interruzione di pagina");
         item(o, 61, 0, "Ctrl Maiusc Invio", "Sezione · pagina successiva");
         item(o, 62, 0, "", "Sezione · continua");
@@ -276,9 +331,9 @@ impl Carta {
         }
         self.t.declare_cerca(o);
         if !self.t.m.cells {
-            // Stile, B I U, quattro allineamenti, due elenchi: come `paint_tools`.
+            // Stile, B I U, colore, quattro allineamenti, due elenchi: come `paint_tools`.
             let (h, fs) = (self.tb_h(), self.t.m.fs);
-            riga(o, 6, 4, fs * 9 + 24 + 9 * (h - 6), h - 8, h);
+            riga(o, 6, 4, fs * 9 + 24 + 10 * (h - 6), h - 8, h);
         }
         o.push(4);
         put_str(o, &self.status());

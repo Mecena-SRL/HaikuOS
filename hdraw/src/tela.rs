@@ -1,8 +1,9 @@
 //! Il pennello: i pixel di un disegno alla volta, dentro un ritaglio.
-use crate::geom::{alpha, isqrt, mix, over, Color, Rect};
-use crate::px::{vicini, Bitmap};
-use crate::raster::Mask;
-use alloc::{sync::Arc, vec, vec::Vec};
+use crate::geom::{isqrt, mix, parti, su255, verso, Color, Rect};
+use crate::px::Bitmap;
+use crate::raster::{Casella, Mask};
+use crate::riga::{fondi, posa, stendi, tingi, tingi_tutte, vela, vicini, Passi};
+use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Che cosa si disegna. Misure in pixel.
@@ -21,8 +22,8 @@ pub enum Cosa {
     /// Le lettere `da`..`da + n`, col bordo alto della riga in `y`. Corsivo: ogni riga si sposta di `obliquo` / 1000
     /// della sua distanza da `base`.
     Scritta { da: u32, n: u32, y: i32, base: i32, obliquo: i32, c: Color },
-    /// Immagine dentro `r`, col velo `velo` sopra.
-    Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, velo: Color, opaca: bool },
+    /// Immagine dentro `r`.
+    Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, opaca: bool },
     /// Ciò che c'è già sotto `r`, sfocato (celle di `f` pixel, `passate` volte) e tinto. `n` è il suo numero.
     Vetro { r: Rect, rad: i32, tinta: Color, f: i32, passate: u32, n: u32 },
     /// Mette via i pixel sotto i quattro angoli di lato `rad` di `r`…
@@ -35,7 +36,7 @@ impl Cosa {
     /// I pixel che può toccare (di una scritta lo sa chi mette le lettere).
     pub(crate) fn area(&self) -> Rect {
         match *self {
-            Cosa::Immagine { ref b, r, come: Come::Finestra, .. } => r.intersect(&Rect::new(0, 0, b.w, b.h)),
+            Cosa::Immagine { ref b, r, come: Come::Da(x, y), .. } => r.intersect(&Rect::new(x, y, b.w, b.h)),
             Cosa::Immagine { ref b, .. } if b.w <= 0 || b.h <= 0 => Rect::default(),
             Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => r,
             Cosa::Ombra { r, b, .. } => Rect::new(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b),
@@ -51,19 +52,16 @@ impl Cosa {
 pub enum Come {
     /// Stirata, bilineare.
     Stira,
-    /// È grande come lo schermo: si vede la parte che cade nel rettangolo.
-    Finestra,
-    /// Larga quanto il rettangolo, dall'alto; quel che avanza sotto non si vede.
-    Foto,
-    /// Lo stesso, col pixel più vicino.
-    Vicina,
+    /// Com'è, col primo pixel in questo punto: si vede la parte che cade nel rettangolo.
+    Da(i32, i32),
 }
 
-/// Un disegno: dove può toccare i pixel (già ritagliato) e con quanta opacità (0..=255).
+/// Un disegno: dove può toccare i pixel (già ritagliato), con quanta opacità (0..=255), e quanto copre la sua forma.
 pub(crate) struct Disegno {
     pub area: Rect,
     pub op: u32,
     pub cosa: Cosa,
+    pub q: Option<Arc<Angolo>>,
 }
 
 /// Quel che i disegni tengono fuori da sé.
@@ -77,59 +75,127 @@ pub struct Scorte {
     pub(crate) vetri: Vec<Option<Arc<Griglia>>>,
 }
 
-/// Copertura (0..=255) del pixel (`x`, `y`) per il rettangolo `r` con gli angoli di raggio `rad`.
-#[inline]
-pub(crate) fn copre(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
-    if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
-        return 0;
+/// Quanto copre una forma dagli angoli tondi: un angolo di `n`×`n` pixel, che si gira negli altri tre, e i lati dritti. Una riga
+/// di `a` è il lato sinistro, il tratto dritto (un numero solo) e il lato destro; l'ultima vale per tutte quelle fra gli angoli.
+pub(crate) struct Angolo {
+    pub n: i32,
+    pub a: Vec<u8>,
+    pub casella: Casella,
+    /// Fra gli angoli copre dappertutto lo stesso.
+    piatto: bool,
+}
+
+impl Angolo {
+    /// `f`: la copertura a `i` pixel dal lato e `j` dall'alto; `n` vuol dire oltre l'angolo.
+    fn di(n: i32, f: impl Fn(i32, i32) -> u32) -> Angolo {
+        let a: Vec<u8> = (0..=n).flat_map(|j| (0..=n).chain((0..n).rev()).map(move |i| (i, j))).map(|(i, j)| f(i, j) as u8).collect();
+        let piatto = a.iter().rev().take(2 * n as usize + 1).all(|k| *k == a[a.len() - 1]);
+        Angolo { n, a, casella: Casella::default(), piatto }
     }
-    if rad <= 0 {
-        return 255;
-    }
-    let cx = if x < r.x + rad {
-        r.x + rad
-    } else if x >= r.r() - rad {
-        r.r() - rad
-    } else {
-        return 255;
-    };
-    let cy = if y < r.y + rad {
-        r.y + rad
-    } else if y >= r.b() - rad {
-        r.b() - rad
-    } else {
-        return 255;
-    };
-    let dx = cx * 16 - (x * 16 + 8);
-    let dy = cy * 16 - (y * 16 + 8);
-    let (q, r) = ((dx * dx + dy * dy) as u32, rad as u32 * 16);
-    // La radice serve solo sul filo del bordo.
-    if q >= (r + 8) * (r + 8) {
-        0
-    } else if q < (r - 7) * (r - 7) {
-        255
-    } else {
-        (r + 8 - q.isqrt()).min(16) * 255 / 16
+
+    /// Le righe a `j` pixel dall'alto o dal basso.
+    fn riga(&self, j: i32) -> &[u8] {
+        &self.a[(j.min(self.n) * (2 * self.n + 1)) as usize..][..2 * self.n as usize + 1]
     }
 }
 
-/// `c` con alfa `a` (1..=255) su una riga: i conti di `over`, due pixel per moltiplicazione.
-fn stendi(riga: &mut [u32], c: Color, a: u32) {
-    if a >= 255 {
-        let (otto, resto) = riga.as_chunks_mut::<8>();
-        otto.fill([c | 0xFF00_0000; 8]);
-        return resto.fill(c | 0xFF00_0000);
+/// Le forme già calcolate, per genere, raggio e spessore: dipendono solo da questi.
+#[derive(Default)]
+pub struct Angoli {
+    v: BTreeMap<(u8, i32, i32), (Arc<Angolo>, u32)>,
+    giro: u32,
+}
+
+impl Angoli {
+    pub(crate) fn di(&mut self, cosa: &Cosa) -> Option<Arc<Angolo>> {
+        const GRANDE: Rect = Rect::new(0, 0, 1 << 15, 1 << 15);
+        let k = match *cosa {
+            Cosa::Piena { rad, .. } | Cosa::Immagine { rad, .. } | Cosa::Vetro { rad, .. } | Cosa::Rendi { rad, .. } => (0, rad.max(0), 0),
+            Cosa::Filo { rad, w, .. } => (1, rad.max(0), w),
+            Cosa::Ombra { rad, b, .. } => (2, rad.max(0), b),
+            _ => return None,
+        };
+        let v = self.v.entry(k).or_insert_with(|| {
+            let (genere, rad, w) = k;
+            let tondo = move |i, j| copre(i, j, &GRANDE, rad);
+            let q = match genere {
+                0 => Angolo::di(rad, tondo),
+                1 => Angolo::di(rad.max(w), |i, j| tondo(i, j) - copre(i, j, &GRANDE.inset(w), (rad - w).max(0))),
+                _ => {
+                    // In sedicesimi di pixel dal centro dell'angolo: tutta dentro, niente a `w` fuori, metà sul bordo.
+                    let n = rad + w;
+                    let d = |i: i32| if i < n { (n - i) * 16 - 8 } else { 0 };
+                    Angolo::di(n, |i, j| {
+                        let dist = ((d(i) * d(i) + d(j) * d(j)) as u32).isqrt() as i32 - rad * 16;
+                        let k = (w * 16 - (dist + w * 8).clamp(0, w * 16)) as u32 * 255 / (w * 16) as u32;
+                        su255(k * k)
+                    })
+                }
+            };
+            (Arc::new(q), 0)
+        });
+        v.1 = self.giro;
+        Some(v.0.clone())
     }
-    const M: u64 = 0x00FF_00FF_00FF_00FF;
-    let (u, due) = ((255 - a) as u64, |v: u32| v as u64 * 0x1_0000_0001);
-    let (rb, g) = (due((c & 0xFF00FF) * a + 0x80_0080), due((c >> 8 & 0xFF) * a + 0x80));
-    let sopra = |v: u64| 0xFF00_0000_FF00_0000 | ((v & M) * u + rb) >> 8 & M | ((v >> 8 & M) * u + g) & 0xFF00_0000_FF00;
-    let (coppie, resto) = riga.as_chunks_mut::<2>();
-    for p in coppie {
-        let v = sopra(p[0] as u64 | (p[1] as u64) << 32);
-        *p = [v as u32, (v >> 32) as u32];
+
+    /// Finito un fotogramma, se sono tante restano solo quelle che gli servivano.
+    pub(crate) fn fine(&mut self) {
+        if self.v.values().map(|q| q.0.a.len()).sum::<usize>() > 1 << 20 {
+            self.v.retain(|_, q| q.1 == self.giro);
+        }
+        self.giro = self.giro.wrapping_add(1);
     }
-    resto.iter_mut().for_each(|p| *p = sopra(*p as u64) as u32);
+}
+
+/// Copertura (0..=255) del pixel (`x`, `y`) per il rettangolo `r` con gli angoli di raggio `rad`.
+fn copre(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
+    if !r.contains(x, y) {
+        return 0;
+    }
+    // Quanto manca al centro dell'angolo, in sedicesimi di pixel.
+    let (dx, dy) = ((r.x + rad - x) * 16 - 8, (r.y + rad - y) * 16 - 8);
+    if dx < 0 || dy < 0 {
+        return 255;
+    }
+    (rad as u32 * 16 + 8).saturating_sub(((dx * dx + dy * dy) as u32).isqrt()).min(16) * 255 / 16
+}
+
+/// Un segmento con gli estremi tondi, dal suo inizio, in sedicesimi di pixel. Solo somme e prodotti: gli stessi bit anche su una
+/// scheda video.
+pub(crate) struct Asta {
+    pub dx: f32,
+    pub dy: f32,
+    /// L'inverso del quadrato della lunghezza.
+    pub inv: f32,
+    /// Oltre questa distanza non copre niente.
+    pub e: u32,
+}
+
+impl Asta {
+    pub fn di((dx, dy): (i32, i32), rag: i32) -> Asta {
+        let (dx, dy) = (dx as f32, dy as f32);
+        Asta { dx, dy, inv: 1.0 / (dx * dx + dy * dy).max(1.0), e: (rag + 8) as u32 }
+    }
+
+    /// Copertura (0..=255) in un punto.
+    fn copre(&self, x: i32, y: i32) -> u32 {
+        let (x, y) = (x as f32, y as f32);
+        let t = ((x * self.dx + y * self.dy) * self.inv).clamp(0.0, 1.0);
+        let (x, y) = (x - self.dx * t, y - self.dy * t);
+        self.e.saturating_sub(isqrt((x * x + y * y) as u32)).min(16) * 255 / 16
+    }
+}
+
+/// Quanto è coperto un pezzo di riga: tutto uguale, o ogni pixel per sé.
+#[derive(Clone, Copy)]
+enum Copre<'a> {
+    Tutto(u32),
+    Uno(&'a [u8]),
+}
+
+/// `c` con l'alfa per `k` / 255.
+pub(crate) fn velata(c: Color, k: u32) -> Color {
+    c & 0xFF_FFFF | su255((c >> 24) * k) << 24
 }
 
 /// `c` (alfa per `cov` / 255) sopra il pixel `d`, che ha la sua alfa.
@@ -142,6 +208,11 @@ fn composto(d: u32, c: Color, cov: u32) -> u32 {
     let (sotto, oa) = ((d >> 24) * (255 - sa), sa * 255 + (d >> 24) * (255 - sa));
     let ch = |k: u32| ((c >> k & 255) * sa * 255 + (d >> k & 255) * sotto) / oa << k;
     (oa + 127) / 255 << 24 | ch(16) | ch(8) | ch(0)
+}
+
+/// `c` su ogni pixel della riga per quanto dice `k`, con [`composto`].
+fn componi(riga: &mut [u32], c: Color, k: &[u8]) {
+    riga.iter_mut().zip(k).for_each(|(p, &k)| *p = composto(*p, c, k as u32));
 }
 
 /// Pixel da dipingere: il primo di `buf` è (`x`, `y`), ogni riga ne occupa `passo`.
@@ -161,113 +232,160 @@ impl Tela<'_> {
         &mut self.buf[o..o + (x1 - x0).max(0) as usize]
     }
 
-    /// Pixel in fila da `x0` a `x1`: di ognuno il colore e la copertura.
-    #[inline(always)]
-    fn fila(&mut self, x0: i32, x1: i32, y: i32, op: u32, v: impl Iterator<Item = (Color, u32)>) {
-        let alfa = self.alfa;
-        let r = self.riga(x0, x1, y).iter_mut().zip(v);
-        if alfa {
-            r.for_each(|(p, (c, k))| *p = composto(*p, c, k * op / 255));
-        } else {
-            r.for_each(|(p, (c, k))| *p = over(*p, c, k * op / 255));
+    /// `c` su un rettangolo dalle righe coperte tutte allo stesso modo.
+    #[inline]
+    fn tinta(&mut self, z: Rect, c: Color, k: Copre) {
+        let (alfa, w) = (self.alfa, z.w as usize);
+        let o = (z.y - self.y) as usize * self.passo + (z.x - self.x) as usize;
+        let mut righe = self.buf[o..].chunks_mut(self.passo).take(z.h as usize).map(|r| &mut r[..w]);
+        match k {
+            Copre::Tutto(k) if alfa => righe.flatten().for_each(|p| *p = composto(*p, c, k)),
+            Copre::Uno(k) if alfa => righe.for_each(|r| componi(r, c, k)),
+            Copre::Tutto(k) => {
+                let c = velata(c, k);
+                righe.for_each(|r| stendi(r, c));
+            }
+            Copre::Uno(k) if z.h > 1 => tingi_tutte(righe, c, k),
+            Copre::Uno(k) => righe.next().into_iter().for_each(|r| tingi(r, c, k)),
         }
     }
 
-    /// Lo stesso colore da `x0` a `x1`.
-    #[inline]
-    fn tratto(&mut self, x0: i32, x1: i32, y: i32, op: u32, c: Color) {
-        if x0 >= x1 {
-            return;
+    /// I pixel `s` su un pezzo di riga, con opacità `k`.
+    fn pixel(&mut self, (x, y): (i32, i32), s: &[u32], opaca: bool, k: u32) {
+        let alfa = self.alfa;
+        let riga = self.riga(x, x + s.len() as i32, y);
+        if alfa {
+            riga.iter_mut().zip(s).for_each(|(p, &s)| *p = composto(*p, s, k));
+        } else if opaca {
+            fondi(riga, s, parti(k));
+        } else {
+            posa(riga, s, k);
         }
-        if self.alfa {
-            return self.fila(x0, x1, y, op, core::iter::repeat((c, 255)));
+    }
+
+    /// Lo stesso con pixel da fare: `f` riempie 64 posti al massimo, dal numero `i` di questo pezzo.
+    fn fatti(&mut self, (x, y): (i32, i32), n: i32, opaca: bool, op: u32, k: Copre, mut f: impl FnMut(&mut [u32], usize)) {
+        for i in (0..n as usize).step_by(64) {
+            let mut t = [0; 64];
+            let t = &mut t[..(n as usize - i).min(64)];
+            f(t, i);
+            let at = (x + i as i32, y);
+            match k {
+                Copre::Tutto(k) => self.pixel(at, t, opaca, su255(k * op)),
+                Copre::Uno(k) => {
+                    vela(t, &k[i..]);
+                    self.pixel(at, t, false, op);
+                }
+            }
         }
-        let a = (alpha(c) * op + 127) / 255;
-        if a > 0 {
-            stendi(self.riga(x0, x1, y), c, a);
+    }
+
+    /// La forma `q` posata in `r`, la parte `cl`: `f` riceve ogni pezzo (una riga, o tutte quelle fra gli angoli) e quanto è coperto.
+    #[inline(always)]
+    fn forma(&mut self, q: &Angolo, r: &Rect, cl: &Rect, mut f: impl FnMut(&mut Self, Rect, Copre)) {
+        // I due lati di una forma stretta si incontrano a metà.
+        let n = q.n;
+        let m = r.x + n.min((r.w + 1) / 2);
+        let d = m.max(r.r() - n);
+        // Da dove a dove, e da che numero della riga di `q`.
+        let pezzi = [(r.x, m, -r.x), (m, d, 0), (d, r.r(), 2 * n + 1 - r.r())].map(|(a, b, dx)| (a.max(cl.x), b.min(cl.r()), dx));
+        let mut y = cl.y;
+        while y < cl.b() {
+            let j = (y - r.y).min(r.b() - 1 - y);
+            let h = if j < n { 1 } else { cl.b().min(r.b() - n) - y };
+            let v = q.riga(j);
+            if j >= n && q.piatto {
+                f(self, Rect { y, h, ..*cl }, Copre::Tutto(v[0] as u32));
+            } else {
+                for (i, &(a, b, dx)) in pezzi.iter().enumerate() {
+                    if a < b {
+                        let k = if i == 1 { Copre::Tutto(v[n as usize] as u32) } else { Copre::Uno(&v[(a + dx) as usize..(b + dx) as usize]) };
+                        f(self, Rect::new(a, y, b - a, h), k);
+                    }
+                }
+            }
+            y += h;
         }
     }
 
     /// La parte di `d` che cade in `cl` (dentro la sua area e dentro la tela).
     pub(crate) fn disegna(&mut self, d: &Disegno, cl: Rect, s: &Scorte) {
         let op = d.op;
-        match d.cosa {
-            Cosa::Piena { r, rad, c } => {
+        match (&d.cosa, d.q.as_deref()) {
+            (&Cosa::Piena { r, c, .. }, Some(q)) if c[0] != c[1] => self.forma(q, &r, &cl, |t, z, k| {
+                (z.y..z.b()).for_each(|y| t.tinta(Rect { y, h: 1, ..z }, velata(mix(c[0], c[1], ((y - r.y) * 255 / r.h) as u32), op), k));
+            }),
+            (&Cosa::Piena { r, c: [c, _], .. } | &Cosa::Filo { r, c, .. }, Some(q)) => {
+                let c = velata(c, op);
+                self.forma(q, &r, &cl, |t, z, k| t.tinta(z, c, k));
+            }
+            (&Cosa::Ombra { r, b, buco, c, .. }, Some(q)) => {
+                let c = velata(c, op);
+                for cl in cl.meno(&buco) {
+                    self.forma(q, &r.inset(-b), &cl, |t, z, k| t.tinta(z, c, k));
+                }
+            }
+            (&Cosa::Segmento { a: (ax, ay), d, rag, c }, _) => {
+                let (c, asta, dx, dy, e) = (velata(c, op), Asta::di(d, rag), d.0 as i64, d.1 as i64, (rag + 8) as i64);
                 for y in cl.y..cl.b() {
-                    let c = if c[0] == c[1] { c[0] } else { mix(c[0], c[1], ((y - r.y) * 255 / r.h.max(1)) as u32) };
-                    if rad == 0 || y >= r.y + rad && y < r.b() - rad {
-                        self.tratto(cl.x, cl.r(), y, op, c);
-                        continue;
+                    let py = y * 16 + 8 - ay;
+                    // In questa riga si vede solo il tratto che le passa a meno di `e`.
+                    let at = |v: i64| (dx * v).checked_div(dy).unwrap_or(if v < py as i64 { 0 } else { dx }).clamp(dx.min(0), dx.max(0));
+                    let (a, b) = (at(py as i64 - e), at(py as i64 + e));
+                    let x0 = ((ax as i64 + a.min(b) - e - 9) >> 4) as i32;
+                    let x1 = ((ax as i64 + a.max(b) + e + 9) >> 4) as i32;
+                    let (x0, x1) = (x0.max(cl.x), x1.min(cl.r()));
+                    for x in (x0..x1).step_by(64) {
+                        let (mut k, n) = ([0; 64], (x1 - x).min(64));
+                        k[..n as usize].iter_mut().zip(x..).for_each(|(k, x)| *k = asta.copre(x * 16 + 8 - ax, py) as u8);
+                        self.tinta(Rect::new(x, y, n, 1), c, Copre::Uno(&k[..n as usize]));
                     }
-                    let (i, f) = ((r.x + rad).clamp(cl.x, cl.r()), (r.r() - rad).clamp(cl.x, cl.r()));
-                    self.fila(cl.x, i, y, op, (cl.x..).map(|x| (c, copre(x, y, &r, rad))));
-                    self.tratto(i, f, y, op, c);
-                    self.fila(f, cl.r(), y, op, (f..).map(|x| (c, copre(x, y, &r, rad))));
                 }
             }
-            Cosa::Filo { r, rad, w, c } => {
-                let (dentro, irad, banda) = (r.inset(w), (rad - w).max(0), rad.max(w) + 1);
-                for y in cl.y..cl.b() {
-                    // Si guarda pixel per pixel solo negli angoli; tra l'uno e l'altro il filo è dritto.
-                    let lato = if y < r.y + banda || y >= r.b() - banda { banda } else { w };
-                    let s = r.x + lato;
-                    let (i, f) = (s.clamp(cl.x, cl.r()), (r.r() - lato).max(s).clamp(cl.x, cl.r()));
-                    let k = |x: i32| (c, copre(x, y, &r, rad).saturating_sub(copre(x, y, &dentro, irad)));
-                    self.fila(cl.x, i, y, op, (cl.x..).map(k));
-                    self.fila(f, cl.r(), y, op, (f..).map(k));
-                    if y < dentro.y || y >= dentro.b() {
-                        self.tratto(i, f, y, op, c);
-                    }
-                }
-            }
-            Cosa::Ombra { r, rad, b, buco, c } => self.ombra(r, rad, b, buco, c, op, cl),
-            Cosa::Segmento { a: (ax, ay), d: (dx, dy), rag, c } => {
-                let (ll, e) = ((dx as i64 * dx as i64 + dy as i64 * dy as i64).max(1), (rag + 8) as i64);
-                for y in cl.y..cl.b() {
-                    let k = |x: i32| {
-                        let (px, py) = ((x * 16 + 8 - ax) as i64, (y * 16 + 8 - ay) as i64);
-                        let t = (px * dx as i64 + py * dy as i64).clamp(0, ll);
-                        let (qx, qy) = (px - dx as i64 * t / ll, py - dy as i64 * t / ll);
-                        let q2 = qx * qx + qy * qy;
-                        (c, if q2 < e * e { ((e - isqrt(q2 as u32) as i64).min(16) * 255 / 16) as u32 } else { 0 })
-                    };
-                    self.fila(cl.x, cl.r(), y, op, (cl.x..).map(k));
-                }
-            }
-            Cosa::Maschera { ref m, x, y, c } => self.maschera(m, x, y, c, op, cl, |_| 0),
-            Cosa::Scritta { da, n, y, base, obliquo, c } => {
+            (&Cosa::Maschera { ref m, x, y, c }, _) => self.maschera(m, x, y, velata(c, op), &cl, |_| 0),
+            (&Cosa::Scritta { da, n, y, base, obliquo, c }, _) => {
+                let c = velata(c, op);
                 for (m, x) in &s.lettere[da as usize..(da + n) as usize] {
                     let cl = cl.intersect(&m.area(*x, y));
                     // Corsivo: la riga più alta si sposta a destra, quella di base resta ferma.
-                    self.maschera(m, *x, y, c, op, cl, |r| (base - r) * obliquo / 1000);
+                    self.maschera(m, *x, y, c, &cl, |r| (base - r) * obliquo / 1000);
                 }
             }
-            Cosa::Immagine { ref b, r, rad, come, velo, opaca } => self.immagine(b, r, rad, come, velo, opaca, op, cl),
-            Cosa::Vetro { r, rad, tinta, n, .. } => {
-                let Some(g) = &s.vetri[n as usize] else {
+            (&Cosa::Immagine { ref b, r, come, opaca, .. }, Some(q)) => self.immagine(q, b, r, come, opaca, op, &cl),
+            (&Cosa::Vetro { r, rad, tinta, n, .. }, Some(q)) => {
+                let Some(g) = s.vetri[n as usize].as_ref().filter(|g| !g.px.is_empty()) else {
                     // Non si sa ancora che cosa c'è sotto: la tinta e basta.
-                    return self.disegna(&Disegno { cosa: Cosa::Piena { r, rad, c: [tinta; 2] }, ..*d }, cl, s);
+                    return self.disegna(&Disegno { cosa: Cosa::Piena { r, rad, c: [tinta; 2] }, q: d.q.clone(), ..*d }, cl, s);
                 };
-                let (ta, piena) = (alpha(tinta), tinta | 0xFF00_0000);
-                let colonne: Vec<_> = (cl.x..cl.r()).map(|x| vicini(((x - g.x) * 256 - 128 * g.f) / g.f, g.w)).collect();
-                for y in cl.y..cl.b() {
-                    let (y0, y1, ty) = vicini(((y - g.y) * 256 - 128 * g.f) / g.f, g.h);
-                    let (a, b) = (&g.px[y0 * g.w as usize..], &g.px[y1 * g.w as usize..]);
-                    let v = (cl.x..).zip(&colonne).map(|(x, &(x0, x1, tx))| (mix(mix(mix(a[x0], a[x1], tx), mix(b[x0], b[x1], tx), ty), piena, ta), copre(x, y, &r, rad)));
-                    self.fila(cl.x, cl.r(), y, op, v);
-                }
+                let passi = Passi::di(g.w, (cl.x..cl.r()).map(|x| ((x - g.x) * 256 - 128 * g.f) / g.f));
+                // La tinta si dà alle celle, che sono meno dei pixel.
+                let (celle, mut fila, mut di) = (passi.tratto(), vec![0; g.w as usize], cl.y - 1);
+                self.forma(q, &r, &cl, |t, z, k| for y in z.y..z.b() {
+                    if di != y {
+                        di = y;
+                        let (j, ty) = vicini(((y - g.y) * 256 - 128 * g.f) / g.f, g.h);
+                        let sue = |j: usize| &g.px[j * g.w as usize..][celle.clone()];
+                        let fila = &mut fila[celle.clone()];
+                        fila.copy_from_slice(sue(j));
+                        fondi(fila, sue(j + 1), ty);
+                        stendi(fila, tinta);
+                    }
+                    t.fatti((z.x, y), z.w, true, op, k, |o, i| passi.tira(o, (z.x - cl.x) as usize + i, &fila, &fila, 0));
+                });
             }
-            Cosa::Prendi { r, rad, da } => self.angoli(r, rad, cl, |_, i, riga| {
+            (&Cosa::Prendi { r, rad, da }, _) => self.angoli(r, rad, cl, |_, i, riga| {
                 riga.iter().zip(&s.angoli[da as usize + i..]).for_each(|(p, a)| a.store(*p, Relaxed));
             }),
-            Cosa::Rendi { r, rad, da } => self.angoli(r, rad, cl, |(x, y), i, riga| {
+            (&Cosa::Rendi { r, rad, da }, Some(q)) => self.angoli(r, rad, cl, |(x, y), i, riga| {
+                let v = q.riga((y - r.y).min(r.b() - 1 - y));
                 for ((p, a), x) in riga.iter_mut().zip(&s.angoli[da as usize + i..]).zip(x..) {
-                    let k = 255 - copre(x, y, &r, rad);
+                    let k = 255 - v[(x - r.x).min(r.r() - 1 - x) as usize] as u32;
                     if k > 0 {
-                        *p = mix(*p, a.load(Relaxed), k);
+                        *p = verso(*p, a.load(Relaxed), parti(k));
                     }
                 }
             }),
+            _ => {}
         }
     }
 
@@ -283,101 +401,58 @@ impl Tela<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn ombra(&mut self, d: Rect, rad: i32, b: i32, buco: Rect, c: Color, op: u32, cl: Rect) {
-        // Alfa a (`qx`, `qy`) sedicesimi di pixel dal centro dell'angolo: 255 dentro, 0 fuori, il centro
-        // dell'ombra sul bordo.
-        let alfa = |qx: i32, qy: i32| {
-            let dist = ((qx * qx + qy * qy) as u32).isqrt() as i32 - rad * 16;
-            let k = (b * 16 - (dist + b * 8).clamp(0, b * 16)) as u32 * 255 / (b * 16) as u32;
-            alpha(c) * k * k / (255 * 255)
-        };
-        let (l, r, col) = (d.x + rad, d.r() - rad, c & 0xFF_FFFF);
-        let mut lato = vec![0u32; (rad + b) as usize];
-        // Le righe tra gli angoli sono tutte uguali; le altre sopra e sotto a coppie, e la destra è la
-        // sinistra girata: si calcola un angolo solo.
-        for j in -1..rad + b {
-            let (qy, passo) = if j < 0 { (0, 1) } else { (j * 16 + 8, (d.h - 2 * rad + 2 * j + 1).max(1)) };
-            let mut righe = (d.y + rad - 1 - j..d.b() - rad + j + 1).step_by(passo as usize).filter(|y| (cl.y..cl.b()).contains(y)).peekable();
-            let pieno = alfa(0, qy);
-            if pieno == 0 || righe.peek().is_none() {
-                continue;
-            }
-            lato.iter_mut().enumerate().for_each(|(i, a)| *a = col | (alfa(i as i32 * 16 + 8, qy) * op + 127) / 255 << 24);
-            for y in righe {
-                for (x0, x1) in buco.fuori(cl.x, cl.r(), y) {
-                    let (a, b) = (x1.min(l), x0.max(r));
-                    if x0 < a {
-                        self.fila(x0, a, y, 255, lato[(l - a) as usize..(l - x0) as usize].iter().rev().map(|&c| (c, 255)));
-                    }
-                    if b < x1 {
-                        self.fila(b, x1, y, 255, lato[(b - r) as usize..(x1 - r) as usize].iter().map(|&c| (c, 255)));
-                    }
-                    self.tratto(x0.max(l), x1.min(r), y, op, col | pieno << 24);
-                }
-            }
-        }
-    }
-
     /// Maschera con l'origine in (`x`, `y`); `sposta` dice di quanto va a destra ogni riga.
-    #[allow(clippy::too_many_arguments)]
-    fn maschera(&mut self, m: &Mask, x: i32, y: i32, c: Color, op: u32, cl: Rect, sposta: impl Fn(i32) -> i32) {
+    #[inline(always)]
+    fn maschera(&mut self, m: &Mask, x: i32, y: i32, c: Color, cl: &Rect, sposta: impl Fn(i32) -> i32) {
         for v in cl.y..cl.b() {
             let x = x + m.ox + sposta(v);
             let (a, b) = (cl.x.max(x), cl.r().min(x + m.w));
             if a < b {
                 let k = ((v - y - m.oy) * m.w + a - x) as usize;
-                self.fila(a, b, v, op, m.a[k..k + (b - a) as usize].iter().map(|&k| (c, k as u32)));
+                let (k, alfa) = (&m.a[k..k + (b - a) as usize], self.alfa);
+                let riga = self.riga(a, b, v);
+                if alfa { componi(riga, c, k) } else { tingi(riga, c, k) }
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn immagine(&mut self, b: &Bitmap, r: Rect, rad: i32, come: Come, velo: Color, opaca: bool, op: u32, cl: Rect) {
-        let (w, uno) = (b.w as usize, come == Come::Finestra || come == Come::Stira && (b.w, b.h) == (r.w, r.h));
-        // Dove si legge il primo pixel, se si copia senza stirare.
-        let da = if come == Come::Finestra { (0, 0) } else { (r.x, r.y) };
-        let passo = b.w * 256 / r.w.max(1);
-        let dove = |i: i32, n: i32, d: i32| match come {
-            Come::Stira => ((i * 2 + 1) as i64 * n as i64 * 128 / d.max(1) as i64) as i32 - 128,
-            Come::Vicina => i * passo + passo / 2 & !255,
-            _ => i * passo + passo / 2 - 128,
-        };
-        let colonne: Vec<_> = if uno { Vec::new() } else { (cl.x..cl.r()).map(|x| vicini(dove(x - r.x, b.w, r.w), b.w)).collect() };
-        for y in cl.y..cl.b() {
-            let dritta = rad == 0 || y >= r.y + rad && y < r.b() - rad;
-            let k = |x: i32| if dritta { 255 } else { copre(x, y, &r, rad) };
-            if uno {
-                let i = (y - da.1) as usize * w + (cl.x - da.0) as usize;
-                let s = &b.px[i..i + cl.w as usize];
-                if opaca && dritta && op == 255 && velo >> 24 == 0 && !self.alfa {
-                    self.riga(cl.x, cl.r(), y).copy_from_slice(s);
-                } else if dritta && velo >> 24 == 0 {
-                    self.fila(cl.x, cl.r(), y, op, s.iter().map(|&p| (p, 255)));
-                } else {
-                    self.fila(cl.x, cl.r(), y, op, (cl.x..).zip(s).map(|(x, &p)| (over(p, velo, 255), k(x))));
+    fn immagine(&mut self, q: &Angolo, b: &Bitmap, r: Rect, come: Come, opaca: bool, op: u32, cl: &Rect) {
+        let fila = |b: &Bitmap, y: i32| (y * b.w) as usize..((y + 1) * b.w) as usize;
+        if let Come::Da(x0, y0) = come {
+            return self.forma(q, &r, cl, |t, z, k| for y in z.y..z.b() {
+                let s = &b.px[fila(b, y - y0)][(z.x - x0) as usize..][..z.w as usize];
+                match k {
+                    Copre::Tutto(k) => t.pixel((z.x, y), s, opaca, su255(k * op)),
+                    _ => t.fatti((z.x, y), z.w, opaca, op, k, |o, i| o.copy_from_slice(&s[i..i + o.len()])),
                 }
-                continue;
-            }
-            let (y0, y1, ty) = vicini(dove(y - r.y, b.h, r.h), b.h);
-            let (s, t) = (&b.px[y0 * w..][..w], &b.px[y1 * w..][..w]);
-            let v = (cl.x..).zip(&colonne).map(|(x, &(x0, x1, tx))| {
-                let p = if come == Come::Vicina { s[x0] } else { mix(mix(s[x0], s[x1], tx), mix(t[x0], t[x1], tx), ty) };
-                (if velo >> 24 == 0 { p } else { over(p, velo, 255) }, k(x))
             });
-            self.fila(cl.x, cl.r(), y, op, v);
         }
+        if b.w == 1 {
+            // Per stirare servono due pixel vicini.
+            let b = Bitmap { w: 2, h: b.h, px: b.px.iter().flat_map(|p| [*p; 2]).collect::<Vec<_>>().into() };
+            return self.immagine(q, &b, r, come, opaca, op, cl);
+        }
+        let dove = |i: i32, n: i32, d: i32| ((i * 2 + 1) as i64 * n as i64 * 128 / d.max(1) as i64) as i32 - 128;
+        let passi = Passi::di(b.w, (cl.x..cl.r()).map(|x| dove(x - r.x, b.w, r.w)));
+        self.forma(q, &r, cl, |t, z, k| for y in z.y..z.b() {
+            let (j, ty) = vicini(dove(y - r.y, b.h, r.h), b.h.max(2));
+            let (s, u) = (&b.px[fila(b, j as i32)], &b.px[fila(b, (j as i32 + 1).min(b.h - 1))]);
+            t.fatti((z.x, y), z.w, opaca, op, k, |o, i| passi.tira(o, (z.x - cl.x) as usize + i, s, u, ty));
+        });
     }
 }
 
 /// Ciò che sta sotto un vetro, ridotto a celle di `f` pixel e sfocato: la prima inizia in (`x`, `y`).
+#[derive(Clone, Default)]
 pub(crate) struct Griglia {
-    x: i32,
-    y: i32,
-    f: i32,
-    w: i32,
-    h: i32,
-    px: Vec<u32>,
+    pub x: i32,
+    pub y: i32,
+    pub f: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Vuoto finché non li ridà la scheda video che le ha fatte.
+    pub px: Vec<u32>,
 }
 
 impl Griglia {
@@ -386,10 +461,15 @@ impl Griglia {
         Rect::new(cl.x - f, cl.y - f, cl.w + 4 * f, cl.h + 4 * f)
     }
 
+    /// Le celle per il vetro che si vede in `cl`, con un margine di una; i pixel dopo.
+    pub fn vuota(cl: Rect, f: i32) -> Griglia {
+        Griglia { x: cl.x - f, y: cl.y - f, f, w: (cl.w + 2 * f) / f + 2, h: (cl.h + 2 * f) / f + 2, ..Griglia::default() }
+    }
+
     /// Per il vetro che si vede in `cl`, dai pixel `buf` di uno schermo `lw`×`lh`.
     pub fn di(cl: Rect, f: i32, passate: u32, buf: &[u32], passo: usize, (lw, lh): (i32, i32)) -> Griglia {
-        // Un margine di una cella.
-        let (x, y, w, h) = (cl.x - f, cl.y - f, (cl.w + 2 * f) / f + 2, (cl.h + 2 * f) / f + 2);
+        let g = Griglia::vuota(cl, f);
+        let Griglia { x, y, w, h, .. } = g;
         let mut px = Vec::with_capacity((w * h) as usize);
         for j in 0..h {
             for i in 0..w {
@@ -426,6 +506,6 @@ impl Griglia {
                 }
             }
         }
-        Griglia { x, y, f, w, h, px }
+        Griglia { px, ..g }
     }
 }

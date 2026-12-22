@@ -52,6 +52,34 @@ fn coef(k: usize, i: usize, j: usize) -> u8 {
     inv(((k + i) as u8) ^ (j as u8))
 }
 
+/// `dst ^= c * src` a blocchi di 32 byte; dà i byte fatti. Il prodotto è lineare: quello di un byte è la
+/// somma di quelli delle sue due metà, che stanno in due tabelle da 16.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn mul_acc_avx2(dst: &mut [u8], src: &[u8], c: u8) -> usize {
+    use core::arch::x86_64::*;
+    let mut t = [[0u8; 32]; 2];
+    for i in 0..32 {
+        (t[0][i], t[1][i]) = (mul(i as u8 & 15, c), mul((i as u8 & 15) << 4, c));
+    }
+    // SAFETY: stessa taglia, ogni valore di bit è valido.
+    let [lo, hi]: [__m256i; 2] = unsafe { core::mem::transmute(t) };
+    let low = _mm256_set1_epi8(15);
+    let ((d, _), (s, _)) = (dst.as_chunks_mut::<32>(), src.as_chunks::<32>());
+    let n = d.len().min(s.len());
+    for (d, s) in d.iter_mut().zip(s) {
+        // SAFETY: 32 byte leggibili e scrivibili, accesso non allineato.
+        unsafe {
+            let x = _mm256_loadu_si256(s.as_ptr().cast());
+            let a = _mm256_shuffle_epi8(lo, _mm256_and_si256(x, low));
+            let b = _mm256_shuffle_epi8(hi, _mm256_and_si256(_mm256_srli_epi64(x, 4), low));
+            let old = _mm256_loadu_si256(d.as_ptr().cast());
+            _mm256_storeu_si256(d.as_mut_ptr().cast(), _mm256_xor_si256(old, _mm256_xor_si256(a, b)));
+        }
+    }
+    n * 32
+}
+
 /// `dst ^= c * src` byte per byte (tabella di moltiplicazione per il coefficiente).
 fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
     if c == 0 {
@@ -61,6 +89,17 @@ fn mul_acc(dst: &mut [u8], src: &[u8], c: u8) {
         for (d, s) in dst.iter_mut().zip(src) {
             *d ^= *s;
         }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    let (dst, src) = if crate::simd::avx2() {
+        // SAFETY: `simd::avx2` ha controllato la CPU e il sistema.
+        let n = unsafe { mul_acc_avx2(dst, src, c) };
+        (&mut dst[n..], &src[n..])
+    } else {
+        (dst, src)
+    };
+    if dst.is_empty() {
         return;
     }
     let mut t = [0u8; 256];

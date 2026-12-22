@@ -366,6 +366,7 @@ two! {
     SHSetValueW SHSetValueA(h: usize, sub: usize, n: usize, kind: u32, d: *const u8, size: u32) { store::<T>(h, sub, n, kind, d, size) }
     SHDeleteValueW SHDeleteValueA(h: usize, sub: usize, n: usize) { erase::<T>(h, sub, n) }
     SHDeleteKeyW SHDeleteKeyA(h: usize, sub: usize) { delete::<T>(h, sub, true) }
+    SHDeleteEmptyKeyW SHDeleteEmptyKeyA(h: usize, sub: usize) { delete::<T>(h, sub, false) }
 }
 k! {
     fn RegCloseKey(h: usize) -> i32 { with(h, "", |r, _| { if let Some(k) = h.checked_sub(TAG).and_then(|i| r.open.get_mut(i / 4)) { *k = None; } 0 }) }

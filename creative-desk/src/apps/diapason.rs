@@ -59,7 +59,7 @@ const RED: Color = rgb(0xFF453A);
 const CAT_COL: [(u32, u32); 11] = [(0x7D7AFF, 0x4B48D6), (0x64D2FF, 0x0A84FF), (0xFF6482, 0xD62E56), (0xFFB340, 0xE0780A), (0xC77DFF, 0x8E44C9), (0xC9A27A, 0x8C6A45), (0x63E06A, 0x248A3D), (0xFFD84D, 0xD9A400), (0x5AC8FA, 0x0A7AE0), (0xA0A0A8, 0x5E5E66), (0x9FA6B2, 0x5B6272)];
 const CAT_SYM: [Sym; 11] = [Sym::Piano, Sym::Piano, Sym::Synth, Sym::Guitar, Sym::Guitar, Sym::Strings, Sym::Music, Sym::Drum, Sym::Mic, Sym::Amp, Sym::Mixer];
 /// Griglie del rullo: tick e nomi.
-const GRIDS: [(u32, &str); 5] = [(24, "1/4"), (12, "1/8"), (6, "1/16"), (3, "1/32"), (8, "1/8T")];
+const GRIDS: [(u32, &str); 5] = [(960, "1/4"), (480, "1/8"), (240, "1/16"), (120, "1/32"), (320, "1/8T")];
 /// Tastiera musicale: tasto → semitono dal Do dell'ottava scelta.
 const TYPING: [(char, u8); 13] = [('a', 0), ('w', 1), ('s', 2), ('e', 3), ('d', 4), ('f', 5), ('t', 6), ('g', 7), ('y', 8), ('h', 9), ('u', 10), ('j', 11), ('k', 12)];
 
@@ -338,7 +338,7 @@ impl Diapason {
         }
         self.redo.clear();
     }
-    /// Fine di una modifica: salva e rimonta il suono.
+    /// Fine di una modifica: salva, e chi suona la prende.
     fn done(&mut self, cx: &mut Ctx) {
         self.fix();
         self.save(cx.fs);
@@ -379,7 +379,7 @@ impl Diapason {
     fn pos(&self) -> u32 {
         match &self.snd {
             Some(s) if matches!(s.mode, Mode::Play | Mode::Rec) => {
-                let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate as u64 * 60)) as u32;
+                let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate() as u64 * 60)) as u32;
                 s.eng.tick().saturating_sub(lag)
             }
             _ => self.head,
@@ -396,28 +396,28 @@ impl Diapason {
         (self.sel != MASTER && self.doc.tracks.get(self.sel).is_some_and(|t| t.kind != Kind::Audio)).then_some(self.sel)
     }
 
-    fn start(&mut self, cx: &mut Ctx, mode: Mode) {
-        let rate = Self::rate(cx);
-        let song = match mode {
+    /// Che cosa si sente in quel modo, e su quale traccia vanno le note suonate a mano.
+    fn heard(&self, mode: Mode) -> (Song, Option<usize>) {
+        match mode {
             Mode::Preview(id) => {
                 let l = loop_at(id);
                 let mut s = Song { bpm: self.doc.bpm, key: self.doc.key, minor: self.doc.minor, ..Song::default() };
                 let t = s.add_track(gen::loop_track(&l), Some(l.patch));
-                s.tracks[t].regions.push(Region::new(0, l.bars * 96 * 8, &l.name, Body::Loop(id)));
-                s
+                s.tracks[t].regions.push(Region::new(0, l.bars * suite::diapason::BATTUTA * 8, &l.name, Body::Loop(id)));
+                (s, None)
             }
             Mode::Monitor => {
                 let mut s = Song { tracks: self.track().filter(|_| self.sel != MASTER).cloned().into_iter().collect(), ..self.doc.clone() };
                 s.tracks.iter_mut().for_each(|t| t.regions.clear());
-                s
+                (s, Some(0))
             }
-            _ => self.playing_song(),
-        };
-        let live = match mode {
-            Mode::Monitor => Some(0),
-            Mode::Preview(_) => None,
-            _ => self.live_track(),
-        };
+            _ => (self.playing_song(), self.live_track()),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Ctx, mode: Mode) {
+        let rate = Self::rate(cx);
+        let (song, live) = self.heard(mode);
         let mut eng = self.engine(cx, &song, rate, live);
         if matches!(mode, Mode::Play | Mode::Rec) {
             eng.seek(self.head);
@@ -443,7 +443,7 @@ impl Diapason {
         }
     }
     fn pos_of(&self, s: &Snd) -> u32 {
-        let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate as u64 * 60)) as u32;
+        let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate() as u64 * 60)) as u32;
         s.eng.tick().saturating_sub(lag)
     }
 
@@ -513,7 +513,7 @@ impl Diapason {
             s.eng.play(key, if on { self.vel } else { 0 });
             if s.mode == Mode::Rec && on && !s.eng.counting() {
                 let grid = GRIDS[self.grid as usize].0;
-                self.rec.push(Note { at: pos, len: grid.max(6), key, vel: self.vel });
+                self.rec.push(Note { at: pos, len: grid.max(240), key, vel: self.vel });
             }
         }
         if on {
@@ -1491,7 +1491,7 @@ impl Diapason {
         let mut prev = None;
         for x in (g.x..g.r()).step_by(2) {
             let f = 20.0 * prisma::audio::math::pow(10.0, (x - g.x) as f32 / g.w as f32 * 3.0);
-            let y = yd(e.response(f));
+            let y = yd(e.curve(None, f));
             p.fill(Rect::new(x, y.min(g.cy()), 2, (y - g.cy()).abs().max(1)), fade(col, 50));
             if let Some((px, py)) = prev {
                 p.line(px, py, x, y, 28, col);
@@ -3041,23 +3041,20 @@ impl App for Diapason {
             }
         }
         self.live_tick();
-        // modifiche durante l'ascolto: si rimonta il motore (al massimo ogni 120 ms)
-        if self.stale && self.playing() && cx.now_ms.wrapping_sub(self.rebuilt) > 120 {
-            let (mode, pos) = (self.snd.as_ref().map_or(Mode::Play, |s| s.mode), self.pos());
-            let rec = core::mem::take(&mut self.rec);
-            self.snd = None;
-            self.head = pos;
-            self.start(cx, if mode == Mode::Rec { Mode::Play } else { mode });
-            if mode == Mode::Rec {
+        // Modifiche durante l'ascolto: il motore le prende mentre suona, a passi per chi trascina.
+        if self.stale && cx.now_ms.wrapping_sub(self.rebuilt) > 50 {
+            if let Some(mode) = self.snd.as_ref().map(|s| s.mode) {
+                let (song, live) = self.heard(mode);
+                self.prepare_bank(cx, &song);
                 if let Some(s) = self.snd.as_mut() {
-                    s.mode = Mode::Rec;
+                    s.eng.update(&song, live, &mut self.st.bank);
                 }
             }
-            self.rec = rec;
+            (self.stale, self.rebuilt) = (false, cx.now_ms);
         }
         let Some(s) = self.snd.as_mut() else { return false };
         let live = cx.media.out.live();
-        let rate = s.eng.rate;
+        let rate = s.eng.rate();
         let frames = if live {
             let Some(out) = cx.media.out.sink(AppKind::Diapason) else {
                 // un'altra app ha preso l'uscita
