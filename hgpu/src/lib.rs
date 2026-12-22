@@ -5,7 +5,8 @@
 //! forma che gli altri accettano:
 //! - `cpu`: interprete, sempre disponibile, è il riferimento;
 //! - `tgsi`: traduzione in testo TGSI per virgl (virtio-gpu 3D);
-//! - `eu` (Intel), `rdna` (AMD), `sm50` (NVIDIA): istruzioni della scheda, ognuna col suo traduttore.
+//! - `eu` (Intel), `rdna` (AMD), `sm50` (NVIDIA), `ir3` (Qualcomm): istruzioni della scheda, ognuna col
+//!   suo traduttore.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -17,6 +18,7 @@ pub mod cpu;
 pub mod eu;
 pub mod hal;
 pub mod host;
+pub mod ir3;
 #[cfg(target_arch = "x86_64")]
 pub mod jit;
 pub mod kernels;

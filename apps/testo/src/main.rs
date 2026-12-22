@@ -141,6 +141,7 @@ extern "C" fn _start() -> ! {
             let m = t.m;
             let (suggerisce, rivede, dorme) = (t.suggerisce, t.rivede, t.dorme);
             t = Testo::new(&text, &name);
+            t.segna(text);
             (t.suggerisce, t.rivede, t.dorme) = (suggerisce, rivede, dorme);
             t.resize(m);
         } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {

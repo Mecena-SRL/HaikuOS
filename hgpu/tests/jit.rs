@@ -13,7 +13,7 @@ fn programmi_a_caso_come_l_interprete() {
     let one = std::env::var("SEME").ok().map(|s| s.parse::<u64>().unwrap());
     let mut bad = 0;
     for seed in one.map_or(0..900, |s| s..s + 1) {
-        let c = caso(seed, Taste { wild: true, loose: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
+        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: seed % 3 == 0, rows: seed % 4 != 0 });
         for threads in [64, 192] {
             let want = c.want(threads);
             for level in levels() {
