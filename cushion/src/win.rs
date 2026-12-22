@@ -775,6 +775,7 @@ impl Session {
                         (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
                         self.screen.pick = Some((id, p));
                     }
+                    14 => self.screen.zoom = Some((id, a[2] != 0)),
                     _ => {}
                 }
                 1
@@ -1302,6 +1303,18 @@ impl Session {
                 let b = self.m(t)?.get(a[0], 8)?;
                 put64!(a[0], handle(le(&b, 0, 4)));
                 put64!(a[1], handle(le(&b, 4, 4)));
+                1
+            }
+            "PeekNamedPipe" => {
+                let Some(Obj::Pipe(Some(End(p, _)), _)) = obj!(a[0]) else { fail!(6, 0) };
+                let (v, open) = { let p = p.borrow(); (p.buf.iter().copied().take(a[2] as u32 as usize).collect::<Vec<u8>>(), (p.buf.len() as u32, p.writers.strong_count())) };
+                if open.0 == 0 && open.1 == 0 {
+                    fail!(109, 0);
+                }
+                if a[1] != 0 { self.m(t)?.write(a[1], &v)?; }
+                for (to, n) in [(a[3], if a[1] != 0 { v.len() as u32 } else { 0 }), (a[4], open.0), (a[5], 0)] {
+                    if to != 0 { self.m(t)?.write(to, &n.to_le_bytes())?; }
+                }
                 1
             }
             "GetFileType" => match obj!(a[0]) {

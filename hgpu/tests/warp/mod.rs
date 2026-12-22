@@ -367,6 +367,23 @@ pub fn decode(code: &[u32]) -> Vec<Ins> {
     out
 }
 
+/// Un programma dalla memoria, un gruppo di istruzioni per volta: finisce dove una fine senza condizioni
+/// sta dopo ogni salto.
+pub fn fetch(mut next: impl FnMut() -> [u32; 8]) -> Vec<u32> {
+    let two = |w: &[u32]| w[0] as u64 | (w[1] as u64) << 32;
+    let (mut code, mut far, mut end) = (vec![], 0, None);
+    while end.is_none_or(|e| e < far) {
+        let (g, n) = (next(), code.len() / 8 * 3);
+        for k in 0..3 {
+            let i = read(two(&g[2 + 2 * k..]), two(&g) >> (21 * k) & f(0, 21), n + k);
+            far = far.max(i.to);
+            end = if i.name == "exit" && i.guard == PT { Some(n + k) } else { end };
+        }
+        code.extend(g);
+    }
+    code
+}
+
 impl fmt::Display for Ins {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let pred = |p: usize| format!("{}p{}", if p & 8 > 0 { "!" } else { "" }, p & 7);
@@ -390,12 +407,38 @@ impl fmt::Display for Ins {
     }
 }
 
+/// La memoria della scheda, una parola per volta.
+pub trait Far {
+    /// Una lettura, che può dare ciò che una cache ricorda.
+    fn load(&mut self, at: u64) -> u32;
+    /// Ciò che c'è davvero, per un'atomica.
+    fn atom(&mut self, at: u64) -> u32;
+    /// `atom`: è il risultato di un'atomica.
+    fn store(&mut self, at: u64, v: u32, atom: bool);
+    /// La cache dimentica.
+    fn forget(&mut self) {}
+}
+
+/// Indirizzo e parole di ogni buffer.
+impl Far for Vec<(u64, &mut [u32])> {
+    fn load(&mut self, at: u64) -> u32 {
+        let (b, w) = self.iter().find(|(b, w)| (*b..*b + 4 * w.len() as u64).contains(&at)).expect("fuori dai buffer");
+        w[(at - b) as usize / 4]
+    }
+    fn atom(&mut self, at: u64) -> u32 {
+        self.load(at)
+    }
+    fn store(&mut self, at: u64, v: u32, _: bool) {
+        let (b, w) = self.iter_mut().find(|(b, w)| (*b..*b + 4 * w.len() as u64).contains(&at)).expect("fuori dai buffer");
+        w[(at - *b) as usize / 4] = v;
+    }
+}
+
 /// La memoria che vede un gruppo.
 pub struct Ram<'a> {
     /// Il buffer costante 0: gli argomenti.
     pub args: Vec<u32>,
-    /// Indirizzo e parole di ogni buffer.
-    pub bufs: Vec<(u64, &'a mut [u32])>,
+    pub far: &'a mut dyn Far,
     pub shared: Vec<u32>,
     /// Il reciproco dato dalla scheda: 0 il più vicino, 1 e -1 sempre quello sopra o quello sotto.
     pub ulp: i32,
@@ -590,16 +633,23 @@ impl Warp {
             if let Some((who, atom)) = m.fresh.get(&at) {
                 assert!(*who == me || *atom && !load && !store, "{at:#x} non è ancora arrivata agli altri");
             }
-            let word = if near {
-                m.shared.get_mut(at as usize / 4).expect("fuori dalla memoria del blocco")
+            let v = if near {
+                *m.shared.get(at as usize / 4).expect("fuori dalla memoria del blocco")
+            } else if load {
+                *self.near.entry(at).or_insert_with(|| m.far.load(at))
+            } else if store {
+                0
             } else {
-                let (b, w) = m.bufs.iter_mut().find(|(b, w)| (*b..*b + 4 * w.len() as u64).contains(&at)).expect("fuori dai buffer");
-                &mut w[(at - *b) as usize / 4]
+                m.far.atom(at)
             };
-            let v = if near || !load { *word } else { *self.near.entry(at).or_insert(*word) };
             if !load {
-                if !cas || *word == old {
-                    *word = how.eval(*word, new);
+                if !cas || v == old {
+                    let v = how.eval(v, new);
+                    if near {
+                        m.shared[at as usize / 4] = v;
+                    } else {
+                        m.far.store(at, v, !store);
+                    }
                 }
                 self.near.remove(&at);
                 m.fresh.insert(at, (me, !store));
@@ -658,7 +708,10 @@ impl Warp {
                     let far = i.mods >> 8 == 1;
                     m.fresh.retain(|at, (who, _)| *who != self.id[0] as usize || !far && *at >= 1 << 32);
                 }
-                "cctl" => self.near.clear(),
+                "cctl" => {
+                    self.near.clear();
+                    m.far.forget();
+                }
                 "bar" => {
                     assert_eq!(self.on, self.alive, "una barriera senza tutti");
                     return true;

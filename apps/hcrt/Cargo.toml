@@ -11,6 +11,10 @@ crate-type = ["cdylib"]
 [dependencies]
 # Funzioni matematiche (MIT, del progetto Rust).
 libm = "0.2"
+# Impronte (MIT o Apache, RustCrypto).
+md-5 = { version = "0.10", default-features = false }
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [profile.release]
 opt-level = "s"

@@ -580,7 +580,7 @@ impl Mdct {
 }
 
 /// FFT complessa in loco (radice 2); `tw[k]` = e^(−2πik/n).
-fn fft(z: &mut [(f32, f32)], tw: &[(f32, f32)]) {
+pub(super) fn fft(z: &mut [(f32, f32)], tw: &[(f32, f32)]) {
     let n = z.len();
     let mut j = 0;
     for i in 1..n {

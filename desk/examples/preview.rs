@@ -195,7 +195,7 @@ fn hdoc(rows: &[(&str, u8)]) -> String {
         tags.push(t);
         runs.push(r);
     }
-    haiku_carta::rich::encode(&lines, &tags, &runs)
+    haiku_carta::rich::encode(&lines, &tags, &runs, &[])
 }
 
 fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
@@ -2936,6 +2936,259 @@ fn main() {
             d.type_text(r);
         }
         shot(&mut d, &dir, "conversazione_4");
+    }
+    if want("accanto") {
+        // Strumenti accanto alla scelta: Carta, Appunti, Scena.
+        let su = Mods { shift: true, ..Mods::NONE };
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.type_text("Sono ottanta bobine girate tra il 1961 e il 1979, quasi tutte senza sonoro. Le scatole portano solo una data e un nome, e per questo il primo lavoro è stato mettere in ordine i volti.");
+        d.settle();
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        (0..5).for_each(|_| d.key(Key::Right, Mods::NONE));
+        (0..43).for_each(|_| d.key(Key::Right, su));
+        d.key(Key::Char('i'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "accanto_carta");
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("La prima bobina è di mio nonno");
+        (0..9).for_each(|_| d.key(Key::Left, su));
+        d.key(Key::Char('b'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "accanto_appunti");
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Le bobine di famiglia");
+        (0..11).for_each(|_| d.key(Key::Left, su));
+        shot(&mut d, &dir, "accanto_scena");
+    }
+    if want("stretta") {
+        // La barra di Carta quando non ci sta: gli altri strumenti sotto i tre puntini.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        if d.w > 1000 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 4, 60, 400, 460));
+        }
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove.");
+        d.settle();
+        shot(&mut d, &dir, "stretta");
+        // SAFETY: il foglio davanti è Carta.
+        let c = unsafe { &mut *(&mut *d.wins.last_mut().unwrap().app as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::documents::Documents) };
+        c.c.act(55);
+        d.settle();
+        shot(&mut d, &dir, "stretta_aperta");
+    }
+    if want("inizio") {
+        // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
+        for (k, n) in [(AppKind::Documents, "carta"), (AppKind::Griglia, "griglia"), (AppKind::Scena, "scena")] {
+            let mut d = new(12);
+            for j in [2, 3] {
+                d.avvia(k);
+                d.settle();
+                shot(&mut d, &dir, &format!("inizio_{n}{j}"));
+                (0..j).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                d.type_text("1");
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                let id = d.wins.last().unwrap().id;
+                d.close(id);
+                d.settle();
+            }
+            d.avvia(k);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}"));
+            d.key(Key::Right, Mods::NONE);
+            shot(&mut d, &dir, &format!("inizio_{n}_scelto"));
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}_modello"));
+            if k == AppKind::Documents {
+                // Tutto scelto: gli strumenti restano sotto l'intestazione, col testo che le scorre dietro.
+                d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+                d.settle();
+                shot(&mut d, &dir, "inizio_carta_tutto");
+            }
+        }
+    }
+    if want("colore") {
+        // La scelta del colore in Carta e sulla lavagna, il contagocce, le guide.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove. Le bobine rosse si preparano prima.");
+        (0..20).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        (0..5).for_each(|_| _ = d.key(Key::Left, Mods { shift: true, ..Mods::NONE }));
+        d.settle();
+        shot(&mut d, &dir, "colore_accanto");
+        let id = d.wins.last().unwrap().id;
+        let r = d.scelti_di(id)[3].0;
+        d.click(r.cx(), r.cy());
+        d.settle();
+        shot(&mut d, &dir, "colore_carta");
+        let (v, [campo, goccia, ..]) = d.colore_di().unwrap();
+        d.click(v[5].cx(), v[5].cy());
+        d.settle();
+        d.click(campo.x + campo.w * 3 / 4, campo.y + campo.h / 3);
+        d.settle();
+        shot(&mut d, &dir, "colore_scelto");
+        d.click(goccia.cx(), goccia.cy());
+        d.pointer(d.w / 2 + 40, d.h / 3);
+        d.settle();
+        d.settle();
+        shot(&mut d, &dir, "colore_goccia");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        // SAFETY: come nella scena «appunti»: il foglio davanti è Appunti.
+        let c = unsafe { &mut *(&mut *d.wins.last_mut().unwrap().app as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::appunti::Appunti) };
+        let k = c.c.notes.iter().position(|n| n.0.ends_with(".canvas")).unwrap();
+        c.c.open(k);
+        d.settle();
+        shot(&mut d, &dir, "colore_lavagna0");
+        let tasto = |d: &mut Desk, left: bool| d.event(Event::Button { left, right: false, middle: false });
+        let (x, y) = if d.w > 1000 { (660, 365) } else { (d.w / 2, d.h / 2) };
+        d.pointer(x, y);
+        tasto(&mut d, true);
+        tasto(&mut d, false);
+        d.settle();
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 29);
+        d.settle();
+        shot(&mut d, &dir, "colore_lavagna");
+        if let Some((v, _)) = d.colore_di() {
+            d.click(v[4].cx(), v[4].cy());
+            d.key(Key::Esc, Mods::NONE);
+        }
+        d.settle();
+        // La scheda a destra scende accanto all'ultima nota: stessa altezza, e quanti punti in mezzo.
+        let (x, y) = if d.w > 1000 { (1000, 365) } else { (x, y) };
+        d.pointer(x, y);
+        tasto(&mut d, true);
+        for k in 0..=17 {
+            d.pointer(x + k / 8, y + k * 105 / 17);
+        }
+        shot(&mut d, &dir, "colore_guide");
+        tasto(&mut d, false);
+        // E la presentazione: fili e pallini di tutte le diapositive.
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Stampe di primavera");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Sala piccola, dal 21 marzo");
+        d.key(Key::Char('m'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("Che cosa si vede");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Trenta stampe a due colori");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Le matrici e il torchio");
+        d.settle();
+        shot(&mut d, &dir, "colore_scena0");
+        d.menu_action(1319);
+        d.settle();
+        if let Some((v, _)) = d.colore_di() {
+            d.click(v[3].cx(), v[3].cy());
+        }
+        d.settle();
+        shot(&mut d, &dir, "colore_scena");
+    }
+    if want("sbagli") {
+        // Segnalazioni sulla riga: Testo (prosa e codice), Carta, Griglia.
+        let mut d = new(12);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        for t in ["E' la prima versione del programma, qual'è il titolo giusto?", "Le le prove cominciano lunedì ,poi si vedrà.", "Non so perchè il montaggio sta  in fondo"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.type_text("Un pò di pioggia");
+        (0..11).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        d.settle();
+        shot(&mut d, &dir, "sbagli_testo");
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove. Le bobine si preparano prima, perchè la macchina ha bisogno di scaldarsi e nessuno vuole aspettare. Un'altro giorno si vedrà il resto, daccordo con la produzione.");
+        (0..126).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        d.settle();
+        shot(&mut d, &dir, "sbagli_carta");
+        let mut d = new(12);
+        d.open(AppKind::Griglia, None);
+        d.settle();
+        for t in ["120", "340", "85", "=SOMA(A1:A3", "=A1/A9", "=A3*2"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+        }
+        (0..3).for_each(|_| _ = d.key(Key::Up, Mods::NONE));
+        shot(&mut d, &dir, "sbagli_griglia");
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "sbagli_griglia2");
+    }
+    if want("suggeriti") {
+        // Suggerimenti sotto il cursore e formule a colori: Posta, Griglia, Testo, Appunti, Browser.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let mut d = new(12);
+        d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Char('n'), ctrl);
+        d.settle();
+        d.type_text("giu");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.type_text("esem");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_posta");
+        let mut d = new(12);
+        d.open(AppKind::Griglia, None);
+        d.settle();
+        for t in ["Rossi", "Bianchi", "Verdi", "Ro"] {
+            d.type_text(t);
+            d.settle();
+            if t != "Ro" {
+                d.key(Key::Enter, Mods::NONE);
+            }
+        }
+        shot(&mut d, &dir, "suggeriti_testi");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("=SOMMA(B1:B3)+C2*B5+s");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_formula");
+        let mut d = new(12);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove. Le laboranti preparano le bobine e labellano le scatole.");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Nel lab");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_testo");
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        d.key(Key::Char('n'), ctrl);
+        d.settle();
+        d.key(Key::End, ctrl);
+        d.type_text("Vedi [[pro");
+        shot(&mut d, &dir, "suggeriti_note");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("/");
+        shot(&mut d, &dir, "suggeriti_blocchi");
     }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.

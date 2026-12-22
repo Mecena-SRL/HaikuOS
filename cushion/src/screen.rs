@@ -92,6 +92,8 @@ pub struct Pick {
     pub many: bool,
     /// Una cartella, con tutto quello che c'è dentro.
     pub folder: bool,
+    /// Un file, o la cartella in cui ci si trova.
+    pub any: bool,
     pub title: String,
     /// Da dove cominciare e il nome proposto, come li sa il programma. Possono non voler dire niente.
     pub dir: String,
@@ -104,18 +106,18 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// `salva`, `molti`, il numero del tipo e `cartella`; poi una riga per titolo, cartella, nome, finale e per ogni tipo.
+    /// `salva`, `molti`, il numero del tipo e `cartella` (2: un file o una cartella); poi una riga per titolo, cartella, nome, finale e per ogni tipo.
     pub(crate) fn new(s: &str) -> Pick {
         let mut l = s.lines();
         let mut n = l.next().unwrap_or("").split(' ').map(|n| n.parse().unwrap_or(0));
         let mut n = || n.next().unwrap_or(0);
-        let (save, many, kind, folder) = (n() != 0, n() != 0, n(), n() != 0);
+        let (save, many, kind, folder) = (n() != 0, n() != 0, n(), n());
         let mut t = || Screen::title(l.next().unwrap_or(""));
         let (title, dir, name, ext) = (t(), t(), t(), t());
         // Di un modello conta come finisce: «*.txt». Qualunque altra cosa vale tutto.
         let end = |p: &str| p.trim().strip_prefix('*').filter(|e| e.starts_with('.') && !e.contains(['*', '?'])).map(|e| e.to_lowercase());
         let kinds: Vec<_> = l.take(64).filter_map(|l| l.split_once('\t')).map(|(n, p)| (Screen::title(n), p.split(';').map(end).collect::<Option<_>>().unwrap_or_default())).collect();
-        Pick { save, many, folder, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
+        Pick { save, many, folder: folder == 1, any: folder == 2, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
     }
 }
 
@@ -177,6 +179,8 @@ pub struct Screen {
     pub front: u32,
     /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
     pub ask: Option<(u32, i32, i32, Vec<Item>)>,
+    /// La finestra che ha chiesto coi suoi tasti di ingrandirsi (o tornare com'era), oppure di ridursi (falso).
+    pub zoom: Option<(u32, bool)>,
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
     pub picked: Vec<String>,

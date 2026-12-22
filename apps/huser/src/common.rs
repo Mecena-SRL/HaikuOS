@@ -239,6 +239,22 @@ w! {
         l
     }
     fn ImageList_LoadImageA(inst: usize, n: *const u8, w: i32, grow: i32, c: u32, kind: u32, f: u32) -> usize { let k = res::wname(n); ImageList_LoadImageW(inst, k.0, w, grow, c, kind, f) }
+    /// Solo la misura: le immagini non stanno in un disegno solo.
+    fn ImageList_GetImageInfo(l: usize, i: i32, o: *mut C4<usize, usize, [i32; 2], Rect>) -> i32 {
+        let Some((w, h)) = st(|s| s.lists.get(l).filter(|l| (i as usize) < l.v.len()).map(|l| (l.w, l.h))) else { return 0 };
+        *o = C4(0, 0, [0; 2], Rect::size(w, h));
+        1
+    }
+    fn ImageList_Copy(l: usize, to: i32, from: usize, i: i32, swap: u32) -> i32 {
+        let Some((a, b)) = st(|s| s.lists.get(l).filter(|_| l == from).and_then(|l| Some((*l.v.get(to as usize)?, *l.v.get(i as usize)?)))) else { return 0 };
+        let (a, b) = if swap & 1 != 0 { (b, a) } else { let c = res::CopyIcon(b); res::DestroyIcon(a); (c, b) };
+        st(|s| if let Some(l) = s.lists.get_mut(l) { (l.v[to as usize], l.v[i as usize]) = (a, b) });
+        1
+    }
+    fn ImageList_DrawIndirect(p: *const u8) -> i32 {
+        let (g, q) = (|o: usize| (p.add(o) as *const i32).read_unaligned(), |o: usize| (p.add(o) as *const usize).read_unaligned());
+        ImageList_DrawEx(q(8), g(16), q(24), g(32), g(36), g(40), g(44), g(56) as u32, g(60) as u32, g(64) as u32)
+    }
     fn ImageList_BeginDrag(_l: usize, _i: i32, _x: i32, _y: i32) -> i32 { 0 }
     fn ImageList_EndDrag() {}
     fn ImageList_DragEnter(_h: Hwnd, _x: i32, _y: i32) -> i32 { 0 }

@@ -30,6 +30,13 @@ pub unsafe fn to_wide(f: Proc, h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             }
             f(h, m, w, &c as *const Create as isize)
         }
+        // `WM_MDICREATE`: classe e titolo sono i primi due.
+        0x220 => {
+            let mut c = *(l as *const [usize; 7]);
+            let t = [0, 1].map(|i| if is_num(c[i]) { Vec::new() } else { wide_ptr(c[i] as *const u8) });
+            (0..2).filter(|&i| !is_num(c[i])).collect::<Vec<_>>().into_iter().for_each(|i| c[i] = t[i].as_ptr() as usize);
+            f(h, m, w, c.as_ptr() as isize)
+        }
         // `WM_GETTEXT`
         0xD => {
             let mut b = alloc::vec![0u16; w.min(1 << 20) + 1];

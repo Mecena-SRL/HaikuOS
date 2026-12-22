@@ -16,12 +16,13 @@ pub fn init() {
         return;
     }
     // 0xB: si ridisegnano quando cambiano misura e sentono il doppio clic.
-    let all: [(&str, Proc, u32, usize); 20] = [
+    let all: [(&str, Proc, u32, usize); 21] = [
         ("button", button, 0xB, 0), ("static", fixed, 0xB, 0), ("scrollbar", scroll::proc, 0xB, 0), ("edit", edit::proc, 0xB, 0),
         ("listbox", list::proc, 0xB, 0), ("combolbox", list::proc, 0xB, 0), ("combobox", combo::proc, 0xB, 0), ("#32770", dlg::DefDlgProcW, 8, 64),
         ("msctls_statusbar32", bars::status, 0xB, 0), ("msctls_progress32", bars::progress, 0xB, 0), ("msctls_updown32", bars::updown, 0xB, 0), ("msctls_trackbar32", bars::track, 0xB, 0),
         ("systabcontrol32", tabs::proc, 0xB, 0), ("toolbarwindow32", tools::proc, 0xB, 0), ("tooltips_class32", tips::proc, 0xB, 0),
         ("sysheader32", header::proc, 0xB, 0), ("syslistview32", view::proc, 0xB, 0), ("systreeview32", tree::proc, 0xB, 0), ("rebarwindow32", band::rebar, 0xB, 0), ("comboboxex32", band::comboex, 0xB, 0),
+        ("mdiclient", mdi::proc, 8, 16),
     ];
     for (name, proc, style, extra) in all {
         // SAFETY: solo numeri: la freccia, o la barretta del testo.
@@ -179,7 +180,7 @@ unsafe fn extent(i: (u32, usize)) -> (i32, i32) {
     if i.0 == 0 {
         return bmp(i.1).unwrap_or((0, 0));
     }
-    let mut v = (0, 0, 0, 0, 0);
+    let mut v = C5(0, 0, 0, 0, 0);
     if res::GetIconInfo(i.1, &mut v) == 0 {
         return (32, 32);
     }

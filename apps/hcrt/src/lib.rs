@@ -38,10 +38,12 @@ macro_rules! variadic {
 mod conio;
 mod cxx;
 mod fmt;
+mod hash;
 mod io;
 mod k32;
 mod low;
 mod math;
+mod ole;
 mod path;
 mod reg;
 mod seh;
@@ -51,6 +53,7 @@ mod start;
 mod stdlib;
 mod string;
 mod time;
+mod ver;
 mod ws;
 
 use alloc::string::String;

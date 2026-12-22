@@ -52,6 +52,7 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usbradio;
 mod usbhid;
 mod usbsnd;
 mod usbatom;
@@ -244,8 +245,8 @@ pub extern "C" fn kmain() -> ! {
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
-    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
-    let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
+    // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
+    let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
             console::puts("[ok] VRAM misurata: ");
             console::put_dec(k >> 10);
@@ -395,6 +396,15 @@ pub extern "C" fn kmain() -> ! {
     }
     // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
     cpumk::flow_selftest();
+    // Un'app della scrivania, dalla stessa strada: gira dove dice l'organizzatore, non più qui.
+    match user::ready().then(user::iso_selftest) {
+        Some(Ok(((p, c), to))) => {
+            console::puts(&alloc::format!("[cpu] ok: app isolata della scrivania sul core {c}, ferma lascia il core"));
+            console::puts(&to.map_or(alloc::string::String::from("\n"), |(_, n)| alloc::format!("; processore {p} guasto, riprende sul core {n}\n")));
+        }
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
+        None => {}
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);

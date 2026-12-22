@@ -156,6 +156,9 @@ pub struct DevSlot {
     /// Mappa rifatta con dataset illeggibili per dischi che possono tornare: i loro blocchi
     /// risultano liberi per sbaglio, quindi qui non si alloca.
     pub partial: bool,
+    /// La mappa non c'è ancora: la fa la visita degli alberi (`Pool::pass_step`). Fino ad allora ci si
+    /// scrivono solo i blocchi che ci stavano già, e nel superblocco la mappa non c'è.
+    pub mapping: bool,
     /// Fine dell'area allocabile (riduzione in corso).
     pub limit: u64,
     /// Bitmap persistita (stato dell'ultimo commit più le modifiche della txg aperta).
@@ -189,6 +192,7 @@ impl DevSlot {
             spare: false,
             rebuilding: false,
             partial: false,
+            mapping: false,
             limit: blocks - LABEL,
             persist: Bitmap::new(blocks),
             avail: Bitmap::new(blocks),
@@ -215,8 +219,9 @@ impl DevSlot {
             }
         }
     }
-    fn usable(&self) -> bool {
-        self.active() && !self.leaving && !self.partial
+    /// Ci si può allocare.
+    pub fn usable(&self) -> bool {
+        self.active() && !self.leaving && !self.partial && !self.mapping
     }
     /// Vivo e con dati (non di scorta).
     pub fn active(&self) -> bool {
@@ -533,7 +538,7 @@ impl Io {
         if self.devs[d].failed {
             return true;
         }
-        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.active()) {
+        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.active() && !s.mapping) {
             return false;
         }
         let s = &mut self.devs[d];
@@ -1157,7 +1162,7 @@ impl Io {
     /// Riscrive in copy-on-write le parti della space map cambiate. Le nuove posizioni allocate
     /// cambiano a loro volta la bitmap: si itera fino al punto fisso, poi si scrive.
     fn commit_spacemap(&mut self, d: usize) -> Result<(), Error> {
-        if !self.devs[d].alive() {
+        if !self.devs[d].alive() || self.devs[d].mapping {
             return Ok(());
         }
         let mut moved_c: BTreeSet<usize> = BTreeSet::new();
@@ -1412,8 +1417,9 @@ impl Io {
         for d in 0..self.devs.len() {
             if self.devs[d].alive() {
                 if self.devs[d].dev.as_mut().map_or(false, |dv| dv.flush().is_ok()) {
-                    // La scorta non ha dati: da sola non rende sicuro niente.
-                    ok += self.devs[d].active() as u32;
+                    // La scorta non ha dati, un disco senza mappa non ne ha di nuovi: da soli non
+                    // rendono sicuro niente.
+                    ok += (self.devs[d].active() && !self.devs[d].mapping) as u32;
                 } else {
                     // Ciò che era nella sua cache può essere perso: non si ritenta (la seconda
                     // barriera può riuscire a vuoto), il disco va fuori.
@@ -1448,7 +1454,7 @@ impl Io {
                     }
                 }
                 if w > 0 && dev.flush().is_ok() {
-                    durable += !s.spare as u32;
+                    durable += (!s.spare && !s.mapping) as u32;
                 } else {
                     dead.push(d);
                 }
@@ -1485,7 +1491,7 @@ impl Io {
 
     /// Spazio (liberi, totali) in blocchi su tutti i dispositivi presenti.
     pub fn space(&self) -> (u64, u64) {
-        self.devs.iter().filter(|s| s.active() && !s.leaving).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+        self.devs.iter().filter(|s| s.active() && !s.leaving && !s.mapping).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
     }
 
     /// Dischi su cui si scrive.
@@ -1516,6 +1522,49 @@ impl Io {
             m.entry(*d).or_default().push((*a, *n));
         }
         m
+    }
+
+    /// Comincia (o ricomincia) a rifare la mappa del disco `d` dalla visita degli alberi.
+    pub fn start_map(&mut self, d: usize) {
+        self.mark_all_spacemap_dirty(d);
+        let s = &mut self.devs[d];
+        (s.persist, s.avail) = (Bitmap::new(s.blocks), Bitmap::new(s.blocks));
+        (s.free, s.cursor, s.partial, s.mapping) = (s.blocks, LABEL, false, true);
+        s.mark_used(0, LABEL);
+        s.mark_used(s.blocks - LABEL, LABEL);
+    }
+
+    /// Il blocco `p` è raggiungibile: i suoi posti entrano nelle mappe da rifare.
+    pub fn map(&mut self, p: &BlockPtr) {
+        if self.devs.iter().any(|s| s.mapping) {
+            let e = self.eff(p);
+            for l in e.dvas() {
+                if let Some(s) = self.devs.get_mut(l.dev as usize).filter(|s| s.mapping) {
+                    s.mark_used(l.addr, e.dva_blocks());
+                }
+            }
+        }
+    }
+
+    /// La visita ha visto tutto: le mappe sono complete e sui loro dischi si può scrivere.
+    pub fn finish_maps(&mut self) {
+        // I blocchi liberati da poco servono ancora alle transazioni precedenti.
+        let held: Vec<(u8, u64, u64)> = self.quarantine.iter().flat_map(|q| q.1.iter()).chain(&self.pending_free).copied().collect();
+        for (d, a, n) in held {
+            if let Some(s) = self.devs.get_mut(d as usize).filter(|s| s.mapping) {
+                for i in a..(a + n).min(s.blocks) {
+                    if !s.avail.get(i) {
+                        s.avail.set(i, true);
+                        s.free -= 1;
+                    }
+                }
+            }
+        }
+        for d in 0..self.devs.len() {
+            if core::mem::take(&mut self.devs[d].mapping) {
+                self.mark_all_spacemap_dirty(d);
+            }
+        }
     }
 
     pub fn mark_all_spacemap_dirty(&mut self, d: usize) {

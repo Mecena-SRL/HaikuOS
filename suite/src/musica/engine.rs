@@ -506,6 +506,7 @@ pub fn demo(seed: u32, secs: u32, style: u8, rate: u32) -> Src {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prisma::Pcm;
 
     fn tone(rate: u32, secs: u32, amp: f32) -> Src {
         let n = (rate * secs) as usize;

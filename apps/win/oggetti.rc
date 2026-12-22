@@ -1,0 +1,5 @@
+1 VERSIONINFO FILEVERSION 3,2,1,0 PRODUCTVERSION 3,2,1,0
+{
+  BLOCK "StringFileInfo" { BLOCK "041004B0" { VALUE "ProductName", "Oggetti di prova" } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x410, 1200 }
+}

@@ -10,6 +10,7 @@ pub mod aiff;
 pub mod alac;
 pub mod dsp;
 pub mod flac;
+pub mod fx;
 pub mod math;
 pub mod mix;
 pub mod mp3;

@@ -32,6 +32,11 @@ common() { # $1 = nome: righe che ogni avvio deve avere
   check "$1" "\[ok\] app a piu' thread in "
   check "$1" "\[ok\] scheduler: "
   check "$1" "\[cpu\] ok: organizzatore, 4 thread in corso"
+  if [ "$(grep -cE "^\[cpu\] pacchetto [0-9]" "build/cpu-$1.log")" -ge 2 ]; then
+    check "$1" "ok: app isolata della scrivania sul core [1-9], ferma lascia il core; processore [0-3] guasto, riprende sul core [1-9]"
+  else
+    check "$1" "ok: app isolata della scrivania sul core [0-9], ferma lascia il core"
+  fi
   if grep -qF "[cpu] ERRORE" "build/cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
 }
 

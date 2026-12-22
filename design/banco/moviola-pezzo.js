@@ -4,7 +4,7 @@
 const PELLE = () => ({ alto: 1, tinta: 'ruolo', pelle: 'Tutto', scritto: 'nome' }), come1 = k => V.m === 'Semplice' ? PELLE()[k] : V[k]; Object.assign(V, PELLE());
 // Una curva sola, nel disegno e nel conto: un arco con un punto, da -100 (tardi) a 100 (subito); 0 è dritta.
 const arco = q => .5 - q / 100 * .42, sale = (x, q) => { const c = arco(q), k = 1 - 2 * c, u = Math.abs(k) < .01 ? x : (Math.sqrt(c * c + k * x) - c) / k; return 2 * u * (1 - u) * (1 - c) + u * u; }, salita = q => q > 25 ? 'subito' : q < -25 ? 'tardi' : 'dritta';
-const appare = (c, s = 'v') => { if (!c) return 1; const f = Math.min(V.t - c.a, c.d - 1), u = (x, p) => { const n = leggi(c, p) + 1; return x < n ? sale(Math.max(0, x / n), leggi(c, p + 'q')) : 1; }; return u(f + 1, s + 'i') * u(c.d - f, s + 'o'); };
+const appare = (c, s = 'v', t = V.t) => { if (!c) return 1; const f = Math.min(t - c.a, c.d - 1), u = (x, p) => { const n = leggi(c, p) + 1; return x < n ? sale(Math.max(0, x / n), leggi(c, p + 'q')) : 1; }; return u(f + 1, s + 'i') * u(c.d - f, s + 'o'); };
 const ombra = (c, s, w, h) => [['i', 0, 1], ['o', w, -1]].map(([k, x, v]) => { const n = px(leggi(c, s + k)), a = arco(leggi(c, s + k + 'q')); return n ? 'M' + x + ' ' + h + 'Q' + (x + v * n * a) + ' ' + h * a + ' ' + (x + v * n) + ' 0H' + x + 'z' : ''; }).join('');
 
 // ---- Che cosa c'è scritto: il nome, la scena, o tutti e due; poi i segni. Un pezzo stretto tiene il nome.

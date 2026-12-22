@@ -3,6 +3,7 @@ use crate::common::{given, notify};
 use crate::ctl::*;
 use crate::look::*;
 use crate::msg::{modal, send};
+use crate::raster::Mask;
 use crate::wnd::*;
 use crate::*;
 
@@ -267,7 +268,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0x200 => {
             let i = hit(point(l)).map_or(-1, |i| i as i32);
             if with(h, |_, x: &mut Bar| core::mem::replace(&mut x.hot, i)) != Some(i) { repaint(h); }
-            wnd::TrackMouseEvent(&(24, 2, h, 0));
+            wnd::TrackMouseEvent(&C4(24, 2, h, 0));
         }
         0x2A3 => { with(h, |_, x: &mut Bar| x.hot = -1); repaint(h) }
         0x201 | 0x203 => {
@@ -328,7 +329,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                     } else {
                         common::ImageList_Draw(images, b.image & 0xFFFF, d, x, y, 1);
                         // Spento: la figura resta, sbiadita dal fondo.
-                        if off { let k = Rect::size(icon.0, icon.1).at(x, y); look(d, k, |j, o| (o.t..o.b).for_each(|y| (o.l..o.r).filter(|x| (x + y) % 2 == 0).for_each(|x| j.pen().fill(Rect::size(1, 1).at(x, y), &draw::Ink::Solid(FACE))))); }
+                        if off { look(d, Rect::size(icon.0, icon.1).at(x, y), |j, o| j.pen().mask(&Mask { ox: 0, oy: 0, w: o.w(), h: o.h(), a: alloc::vec![170; (o.w() * o.h()) as usize], id: 0 }, o.l, o.t, &draw::Ink::Solid(FACE))); }
                     }
                     if side { q.l = x + icon.0 } else { q.t = y + icon.1 }
                 }
