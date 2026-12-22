@@ -91,10 +91,24 @@ static void patterns(void) {
     }
 }
 
+// `putc` com'è negli header del Mac, la scrittura diretta della libreria `fmt`, i semafori di Mach, le pile di `ucontext.h`.
+static int sputc(int c, FILE *f) { return --f->_w >= 0 || (f->_w >= f->_lbfsize && c != 10) ? (*f->_p++ = c) : __swbuf(c, f); }
+static ucontext_t home, away, end; static int steps; static void hop(int a, int b) { steps = a * 10 + b; swapcontext(&away, &home); steps++; } static void after(void) { steps += 100; setcontext(&home); }
+static void *lift(void *s) { usleep(2000); semaphore_signal(*(unsigned *)s); return 0; }
+static void direct(void) {
+    char b[9000], *n = "/tmp/hmac-direct"; FILE *f = fopen(n, "w+"); int k = 0;
+    for (int i = 0; i < 6000; i++) k += sputc('a' + i % 26, f) != 'a' + i % 26;
+    fputs("-mezzo-", f); sputc(0, f); --f->_p; ++f->_w; memcpy(f->_p, "fmt", 3); f->_p += 3; f->_w -= 3; T(!k && ftell(f) == 6010); fprintf(f, "%d", 7); sputc('\n', f);
+    rewind(f); T(fread(b, 1, 9000, f) == 6012 && !memcmp(b + 6000, "-mezzo-fmt7\n", 12) && b[27] == 'b'); fclose(f); remove(n);
+    unsigned s; pthread_t t; T(!semaphore_create(mach_task_self_, &s, 0, 0)); T(semaphore_timedwait(s, (attesa){0, 1000000}) == 49); pthread_create(&t, 0, lift, &s); T(!semaphore_wait(s)); pthread_join(t, 0); semaphore_destroy(mach_task_self_, s);
+    static char one[65536], two[65536]; getcontext(&away); getcontext(&end); away.uc_stack.ss_sp = one; end.uc_stack.ss_sp = two; away.uc_stack.ss_size = end.uc_stack.ss_size = 65536; away.uc_link = &end; end.uc_link = 0;
+    makecontext(&away, (void (*)())hop, 2, 4, 2); makecontext(&end, after, 0); swapcontext(&home, &away); T(steps == 42); swapcontext(&home, &away); T(steps == 143);
+}
+
 int main(int n, char **v) {
     if (n > 1) { if (v[1][0] == 'f') puts("sono"); return v[1][0] == 'f' ? 7 : 5; }
     T(born == 42);
-    threads(); signals(); files(); waits(); processes(v[0]); machine(); patterns();
+    threads(); signals(); files(); waits(); processes(v[0]); machine(); patterns(); direct();
     printf("%d errori\n", bad);
     return bad > 99 ? 99 : bad;
 }
