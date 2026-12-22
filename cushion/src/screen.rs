@@ -3,6 +3,7 @@
 //! Non sa niente di Windows: le stesse finestre servono a ogni sistema.
 use crate::*;
 use core::mem::discriminant;
+use hdraw::Px;
 
 /// Punti in tutto per le finestre di una sessione: 4 byte l'uno, nella memoria del sistema.
 const POINTS: usize = 12 << 20;
@@ -135,7 +136,7 @@ pub struct Window {
     pub w: i32,
     pub h: i32,
     /// `w` per `h` colori 0xFFRRGGBB, dall'alto.
-    pub px: Vec<u32>,
+    pub px: Px,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
     /// La sua barra dei menu.
@@ -149,12 +150,12 @@ impl Window {
     /// Alla misura nuova; falso se non c'è posto.
     pub(crate) fn resize(&mut self, w: i32, h: i32, room: usize) -> bool {
         let n = w.clamp(1, 1 << 14) as usize * h.clamp(1, 1 << 14) as usize;
-        if n > room || n > self.px.len() && self.px.try_reserve_exact(n - self.px.len()).is_err() {
+        let mut px = Vec::new();
+        if n > room || px.try_reserve_exact(n).is_err() {
             return false;
         }
-        self.px.clear();
-        self.px.resize(n, 0xFFF3_F1EE);
-        (self.w, self.h) = (w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
+        px.resize(n, 0xFFF3_F1EE);
+        (self.px, self.w, self.h) = (px.into(), w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
         true
     }
 }

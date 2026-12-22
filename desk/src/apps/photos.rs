@@ -790,6 +790,7 @@ pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = Bitmap::new(nw, nh, 0);
+    let px = &mut o.px[..];
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = match q % 4 {
@@ -798,7 +799,7 @@ pub fn rotate(b: &Bitmap, q: u8) -> Bitmap {
                 3 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            o.px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
+            px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
         }
     }
     o
