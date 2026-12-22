@@ -303,7 +303,7 @@ const EN: &[(&str, &str)] = &[
     ("Colore d'accento", "Accent colour"),
     ("Comandi", "Commands"),
     ("Comandi e impostazioni", "Commands and settings"),
-    ("Comandi lanciati dal Terminale", "Commands run from the Terminal"),
+    ("Comandi scritti a mano", "Typed commands"),
     ("Come all'inizio", "Reset to default"),
     ("Come i predefiniti", "Same as the defaults"),
     ("Comincia un messaggio nuovo", "Start a new message"),

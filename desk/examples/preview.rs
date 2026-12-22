@@ -2771,6 +2771,22 @@ fn main() {
         d.key(Key::Char('4'), alt);
         shot(&mut d, &dir, "desk_merkuro_agenda");
     }
+    // Impostazioni › Rete › Rete per app: con le scelte in fila o, a 480×272, col pulsante.
+    if want("rete_app") {
+        haiku_desk::perms::set(haiku_desk::linux::TERMINALE, haiku_caps::Caps::NET.bits(), true);
+        haiku_desk::vie::set(haiku_desk::vie::BROWSER, haiku_desk::vie::Via::Cavo);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        let a = d.app_of(id).unwrap();
+        haiku_desk::apps::settings::open_pane(unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) }, haiku_desk::apps::settings::Pane::Network);
+        shot(&mut d, &dir, "rete_app");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "rete_app_tasti");
+        println!("aggiornamenti: {:?}", haiku_desk::vie::get(haiku_desk::vie::AGGIORNAMENTI));
+    }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
         // porta alla voce, frecce, Evidenzia le modifiche.

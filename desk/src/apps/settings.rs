@@ -284,7 +284,7 @@ fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'st
     let chiede = |k: &str| crate::perms::get(k).0 & net != 0;
     v.extend(pacchetti::elenco(fs).into_iter().filter(|&n| pacchetti::origine(n) != haiku_pkg::Origin::Haiku).map(|n| (pacchetti::nome(n), pacchetti::chiave(n), "App installata")).filter(|a| chiede(&a.1)));
     if chiede(crate::linux::TERMINALE) {
-        v.push((crate::linux::TERMINALE, crate::linux::TERMINALE.into(), "Comandi lanciati dal Terminale"));
+        v.push((crate::linux::TERMINALE, crate::linux::TERMINALE.into(), "Comandi scritti a mano"));
     }
     v
 }
@@ -1227,10 +1227,21 @@ impl Settings {
                     let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * 4 + i) as u16, s.0 == ora)).collect();
                     // Quattro scelte: la zona si allarga verso l'etichetta, se c'è posto.
                     let largo = (area.w - c.w - 200).clamp(0, 134);
+                    // Finestra stretta (480×272, telefono): un pulsante con la scelta di adesso, che passa alla dopo.
+                    if c.w + largo < 300 {
+                        let i = ora as usize;
+                        let b = Rect::new(c.r() - 110.min(c.w), c.cy() - 13, 110.min(c.w), 26);
+                        ui::button(p, b, crate::vie::SCELTE[i].1, false, &th);
+                        self.hit(b, VIE + (k * 4 + (i + 1) % 4) as u16, false);
+                        continue;
+                    }
                     self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
                 }
-                p.text_fit(area.x, y, th.fs_small, "Vale per le connessioni nuove. Con «Solo», se quella scheda manca l'app resta senza rete.", th.text2, area.w, Weight::Regular);
-                y += th.fs + 22;
+                for r in ui::a_capo(p, th.fs_small, tr("Vale per le connessioni nuove. Con «Solo», se quella scheda manca l'app resta senza rete."), area.w) {
+                    p.text_fit(area.x, y, th.fs_small, &r, th.text2, area.w, Weight::Regular);
+                    y += th.fs_small + 5;
+                }
+                y += 18;
                 let senza = crate::net::senza_driver();
                 if !senza.is_empty() {
                     let n = senza.len().min(6) as i32;
