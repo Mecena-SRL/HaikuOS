@@ -70,7 +70,7 @@ fn is_crt(dll: &str) -> bool {
 
 /// Vero se `dll` è una di quelle delle finestre e del disegno.
 fn is_gui(dll: &str) -> bool {
-    matches!(dll.split('.').next(), Some("user32" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32"))
+    matches!(dll.split('.').next(), Some("user32" | "gdi32" | "msimg32" | "comctl32" | "comdlg32" | "imm32" | "uxtheme"))
 }
 
 /// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
@@ -103,6 +103,7 @@ pub(crate) fn by_number(dll: &str, ord: u64) -> Option<&'static str> {
             _ => return None,
         },
         ("oleaut32", 2..=9) => AUT[ord as usize - 2],
+        ("oleaut32", 10) => "VariantCopy",
         ("oleaut32", 149) => "SysStringByteLen",
         ("oleaut32", 150) => "SysAllocStringByteLen",
         ("comctl32", 6) => "CreateStatusWindowA",

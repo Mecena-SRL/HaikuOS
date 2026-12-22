@@ -103,7 +103,8 @@ da `by_number` in `pe.rs`.
 
 **Il registro** (`hcrt/src/reg.rs`) è uno per app: un file nella sua casa finta (`C:\home\user\.registro`) a cui si aggiunge in coda, quindi un
 programma installato ritrova le sue impostazioni e non vede quelle degli altri. Parte vuoto: non racconta niente del computer.
-Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`.
+Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`. Percorsi e testi di `shlwapi`: `hcrt/src/path.rs`. Privilegi di Windows,
+flussi e collegamenti nei file e avvisi quando una cartella cambia non ci sono, e la risposta è quella che darebbe Windows.
 
 **La rete** (`hcrt/src/ws.rs`) è Winsock intero dentro il programma, sopra gli stessi collegamenti di Linux (`cushion/src/net.rs`, da
 `HaikuSock` in `win.rs`): nomi, TCP, IPv6, attese con `select`, `WSAPoll`, eventi e messaggi alle finestre. La prima volta il programma
@@ -154,7 +155,8 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
    Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
    (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
-   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`).
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`), impostazioni a schede (`PropertySheet`, `sheet.rs`).
+   Di `shell32` le icone e i tipi dei file, e copiare, spostare o cancellare cartelle intere (`files.rs`): cancellare è per sempre, e lo dice.
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -189,11 +191,11 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
-Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
-(`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows` e `scegli_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
+(`PropertySheet` a passi) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows` e `schede_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 

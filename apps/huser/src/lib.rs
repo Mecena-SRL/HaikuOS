@@ -25,6 +25,7 @@ mod common;
 mod ctl;
 mod dc;
 mod dlg;
+mod files;
 mod draw;
 mod edit;
 mod font;
@@ -37,6 +38,7 @@ mod paint;
 mod region;
 mod res;
 mod scroll;
+mod sheet;
 mod pick;
 mod shell;
 mod tabs;
@@ -204,6 +206,8 @@ pub struct State {
     /// Elenchi di immagini, e a che punto sono i messaggi che passano fra più procedure (`common.rs`).
     pub lists: Table<common::Images>,
     pub deep: Vec<(Hwnd, usize)>,
+    /// Gli elenchi con le icone dei file, piccole e grandi (`files.rs`).
+    pub kinds: [usize; 2],
     /// I cartellini (`tips.rs`).
     pub tips: Vec<Hwnd>,
 }
@@ -235,6 +239,7 @@ static mut STATE: State = State {
     file: None,
     lists: Table::new(1),
     deep: Vec::new(),
+    kinds: [0; 2],
     tips: Vec::new(),
 };
 
