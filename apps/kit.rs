@@ -222,6 +222,20 @@ impl Cmds<'_> {
     pub fn player(&mut self) {
         self.put(&[12]);
     }
+    /// Si guarda il video che suona (record 13): lo mostra il sistema, al buio; l'app non disegna.
+    #[allow(dead_code)]
+    pub fn watch(&mut self) {
+        self.put(&[13]);
+    }
+    /// Verbo o vista nel titolo (record 5): `st` come `item`, `seg` il segno (12 + k = segno k di `SEGNI`).
+    #[allow(dead_code)]
+    pub fn verb(&mut self, id: u16, st: u8, seg: u8, key: &[u8], label: &[u8]) {
+        let i = id.to_le_bytes();
+        self.put(&[5, i[0], i[1], st, seg, key.len() as u8]);
+        self.put(key);
+        self.put(&[label.len() as u8]);
+        self.put(label);
+    }
     pub fn sep(&mut self) {
         self.put(&[3]);
     }
