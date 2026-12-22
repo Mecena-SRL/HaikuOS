@@ -268,9 +268,9 @@ pub extern "C" fn kmain() -> ! {
         "[ERRORE] superficie di pixel\n"
     });
     console::puts(if linux::selftest() {
-        "[ok] programma Linux in ring 3: processi, memoria copiata alla scrittura, kernel fuori dalle sue tabelle\n"
+        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
     } else {
-        "[ERRORE] programma Linux nel cuscinetto\n"
+        "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
     if cores >= 3 {
         // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
@@ -336,6 +336,10 @@ pub extern "C" fn kmain() -> ! {
             Some(false) => "[ERRORE] sicurezza app in ring 3\n",
             None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
         });
+    }
+    // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
+    if mem::big_heap() {
+        gpus::start(cores);
     }
     // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {

@@ -1,12 +1,13 @@
-//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome) fa un'app HaikuOS in un file solo (`.hlw`), con
+//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome) o dal link di un progetto GitHub fa un'app HaikuOS in un file solo (`.hlw`), con
 //! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. È un programma Linux e gira nel layer
 //! `cushion`, isolato: i pacchetti arrivano da fuori, e se uno è fatto male si ferma lui, non il sistema.
 //!
-//! `officina [--chiedi] nome|file.deb`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
-//! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥descrizione`
+//! `officina [--chiedi] nome|file.deb|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
+//! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥descrizione`
 //! cosa installerebbe, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
 mod app;
 mod catalogo;
+mod progetto;
 mod rete;
 
 use std::io::Write;
@@ -30,7 +31,7 @@ fn main() {
     }
     let r = match &a[..] {
         [cosa] => app::fai(cosa, chiedi),
-        _ => Err("si usa così: officina nome, oppure officina file.deb".into()),
+        _ => Err("si usa così: officina nome, officina file.deb, oppure officina link".into()),
     };
     if let Err(e) = r {
         let _ = writeln!(std::io::stderr(), "!{e}");

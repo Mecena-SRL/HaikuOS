@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, item, label, menu, nums, put_str, rect, riga, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, item, label, menu, nums, put_str, rect, riga, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -122,17 +122,12 @@ impl Orologio {
         }
     }
 
-    /// Le quattro viste in alto, come in GNOME Orologi: la scelta su fondo tenue.
+    /// Le quattro viste in alto, col selettore del sistema.
     fn tabs(&mut self, o: &mut Vec<u8>) -> i32 {
         let (pad, bh) = self.tab_hw();
         let vw = (self.m.fs * 7).min((self.m.w - 16) / 4);
         let x0 = (self.m.w - 4 * vw) / 2;
-        for (v, l) in VIEWS.iter().enumerate() {
-            let (r, on) = ([x0 + v as i32 * vw, pad, vw, bh], v == self.view);
-            if on {
-                rect(o, r, 6, SOFT);
-            }
-            label(o, r[0], self.ty(r[1], r[3]), r[2], 0, if on { TEXT } else { TEXT2 }, on as u8, l);
+        for (v, r) in segmenti(o, [x0, pad, 4 * vw, bh], self.view, &VIEWS).into_iter().enumerate() {
             self.hits.push((r, Hit::View(v)));
         }
         rect(o, [0, 2 * pad + bh, self.m.w, 1], 0, SEP);

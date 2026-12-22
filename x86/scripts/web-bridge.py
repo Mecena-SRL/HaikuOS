@@ -58,13 +58,13 @@ def serve443(c):
         c.close()
 
 def serve80(c):
-    """In chiaro (l'archivio di Ubuntu, per le app Linux): il nome sta nella riga Host."""
+    """In chiaro (l'archivio di Ubuntu, per le app Linux, e `github.prova`, porta $GITHUB_FINTO): il nome sta nella riga Host."""
     try:
         h = b""
         while b"\r\n\r\n" not in h and (d := c.recv(4096)): h += d
         host = next(l.split(b":")[1].strip().decode() for l in h.split(b"\r\n") if l.lower().startswith(b"host:"))
         print("ponte:", host, flush=True)
-        up = socket.create_connection((host, 80), 15); up.sendall(h)
+        up = socket.create_connection(("127.0.0.1", int(os.environ["GITHUB_FINTO"])) if host == "github.prova" else (host, 80), 15); up.sendall(h)
         threading.Thread(target=pipe, args=(c, up), daemon=True).start()
         pipe(up, c)
     except Exception as e:

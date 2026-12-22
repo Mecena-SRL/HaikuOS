@@ -108,7 +108,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Scheda madre e chipset | PCI con bridge, APIC e fino a 8 core, IOMMU VT-d (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit fino a 512 GB | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 8 core |
 | Rete cablata | Intel 8254x e 82574 (`e1000.rs`), virtio-net, USB CDC-ECM | Realtek RTL8111/8168, Intel I219 (e1000e), Intel I210/I225/I226 |
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
-| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
+| GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia); più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
 | Audio | Intel HDA (quasi tutti i PC dal 2004) e AC97, provati solo in emulatore ([audio.md](audio.md)) | audio USB, Mac col T2, telefoni |
 | USB | xHCI, tastiera e mouse HID | hub, EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |

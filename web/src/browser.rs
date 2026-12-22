@@ -8,7 +8,7 @@
 
 use crate::css::selector::MatchState;
 use crate::http::{Client, Connector, HttpError, Response};
-use crate::image::ImageCache;
+use crate::image::{ImageCache, Pic};
 use crate::layout::{Item, Page, Paint, TextMeasure, View};
 use crate::url::Url;
 use alloc::rc::Rc;
@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 pub const MAX_HISTORY: usize = 500;
 /// Immagini scaricate al massimo per pagina.
 pub const MAX_IMAGES: usize = 64;
+/// File di disegni (`<use href="icone.svg#nome">`) per pagina.
+const MAX_SPRITES: usize = 8;
 /// Caratteri web per pagina e dimensione massima di ciascuno.
 pub const MAX_FONTS: usize = 6;
 pub const MAX_FONT_BYTES: usize = 2 << 20;
@@ -710,32 +712,6 @@ impl Browser {
         }
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
-        // SVG in linea (icone, loghi): si disegnano come immagini, al massimo 64 da 64 KB.
-        let mut svgs = 0;
-        let all = doc.find_all_in(crate::dom::Document::ROOT, "svg");
-        // Colore del testo e `fill` dal foglio di stile: si calcolano solo se servono.
-        let inks = (!all.is_empty()).then(|| svg_inks(&doc, &css, self.viewport));
-        for n in all {
-            if svgs >= MAX_IMAGES {
-                continue;
-            }
-            let mut src = String::new();
-            crate::js::dom::serialize(&doc, n, &mut src);
-            if let Some(i) = &inks {
-                if let Some(s) = i.get(n) {
-                    // `fill` ereditato non batte l'attributo dell'elemento; dichiarato sì.
-                    let up = doc.parent(n).and_then(|p| i.get(p)).and_then(|p| p.fill);
-                    let own = doc.element(n).and_then(|e| e.attr("fill")).is_some();
-                    src = ink_svg(&src, s.color, s.fill.filter(|f| !own || Some(*f) != up));
-                }
-            }
-            if src.len() <= 64 << 10 {
-                svgs += 1;
-                if let Ok(img) = crate::image::svg::decode(src.as_bytes()) {
-                    images.insert(alloc::format!("svg:{n}"), img);
-                }
-            }
-        }
         let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
         // Di una famiglia divisa in pezzi (`unicode-range`) serve quello che copre più testo.
         let text = doc.text_content(0);
@@ -748,18 +724,17 @@ impl Browser {
             if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.weight == f.weight && w.italic == f.italic) {
                 continue;
             }
-            if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
-                continue;
-            }
-            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Font), crate::adblock::Verdict::Block(_))) {
-                continue;
-            }
             tried += 1;
-            if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
-                let data = (200..300).contains(&r.status).then(|| crate::font::sfnt(&r.body, MAX_FONT_BYTES)).flatten();
-                if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
-                    images.fonts.push(crate::font::WebFont { family: f.family, weight: f.weight, italic: f.italic, data });
-                }
+            let r = self.resource(client, sw.as_ref(), security, &page_host, &link, crate::adblock::Kind::Font);
+            let data = r.and_then(|r| crate::font::sfnt(&r.body, MAX_FONT_BYTES));
+            if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
+                images.fonts.push(crate::font::WebFont { family: f.family, weight: f.weight, italic: f.italic, data });
+            }
+        }
+        for link in crate::sprite_links(&doc, &resp.url).into_iter().take(MAX_SPRITES) {
+            let r = self.resource(client, sw.as_ref(), security, &page_host, &link, crate::adblock::Kind::Image);
+            if let Some(s) = r.and_then(|r| crate::svg::Sprite::load(&r.body)) {
+                images.sprites.push((link.to_string(), Rc::new(s)));
             }
         }
         self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
@@ -767,20 +742,32 @@ impl Browser {
         Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
 
-    /// Scarica e decodifica `links` in `images`: niente http in pagine https, blocco come
-    /// immagine, al massimo `MAX_IMAGES` per pagina.
-    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<Url>, images: &mut ImageCache) {
-        for link in links.into_iter().take(MAX_IMAGES) {
-            if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
-                continue;
-            }
-            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
-                continue;
-            }
-            if let Ok(r) = get_sw(client, sw, &link) {
-                if let Some(img) = (200..300).contains(&r.status).then(|| crate::image::decode(&r.body)).flatten() {
-                    images.insert(link.to_string(), img);
+    /// Scarica una risorsa della pagina: niente http in pagine https, niente che il blocco rifiuta.
+    fn resource<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, link: &Url, kind: crate::adblock::Kind) -> Option<Response> {
+        if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
+            return None;
+        }
+        if self.blocker.as_mut().is_some_and(|b| matches!(b.check(link, page_host, kind), crate::adblock::Verdict::Block(_))) {
+            return None;
+        }
+        get_sw(client, sw, link).ok().filter(|r| (200..300).contains(&r.status))
+    }
+
+    /// Decodifica `links` in `images`: quelle scritte nell'indirizzo (`data:`) subito, le altre
+    /// scaricate; niente http in pagine https, blocco come immagine, al massimo `MAX_IMAGES`.
+    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<String>, images: &mut ImageCache) {
+        let mut left = MAX_IMAGES;
+        for key in links {
+            if key.starts_with("data:") {
+                if let Some(p) = crate::url::data(&key).and_then(|d| Pic::load(&d.1)) {
+                    images.insert(key, p);
                 }
+                continue;
+            }
+            let Some(link) = Url::parse(&key).ok().filter(|_| left > 0) else { continue };
+            left -= 1;
+            if let Some(p) = self.resource(client, sw, security, page_host, &link, crate::adblock::Kind::Image).and_then(|r| Pic::load(&r.body)) {
+                images.insert(key, p);
             }
         }
     }
@@ -868,11 +855,11 @@ impl Browser {
         let tab = self.tab();
         let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
         let Ok(base) = Url::parse(&e.url) else { return };
-        let mut links: Vec<Url> = Vec::new();
+        let mut links: Vec<String> = Vec::new();
         let mut want = |p: &Paint| {
             if let Paint::Image { src, .. } = p {
-                if let Some(u) = Url::parse(src).ok().filter(|u| e.images.get(src).is_none() && !links.contains(u)) {
-                    links.push(u);
+                if e.images.find(src).is_none() && !links.contains(src) {
+                    links.push(src.clone());
                 }
             }
         };
@@ -1494,32 +1481,4 @@ mod tests {
         assert_eq!(sniff_meta_charset(b"<meta charset=\"ISO-8859-1\">").as_deref(), Some("iso-8859-1"));
         assert_eq!(sniff_meta_charset(b"<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>").as_deref(), Some("windows-1252"));
     }
-}
-
-/// Stili calcolati del documento (per gli SVG in linea: colore e `fill`).
-fn svg_inks(doc: &crate::dom::Document, css: &[String], vp: (f32, f32)) -> crate::css::cascade::Styles {
-    use crate::css::cascade::{document_stylesheets, Origin, StyleEngine, Stylesheet, Viewport, UA_CSS};
-    let mut sheets = alloc::vec![Rc::new(Stylesheet::parse(UA_CSS, Origin::UserAgent))];
-    sheets.extend(css.iter().map(|c| Rc::new(Stylesheet::parse(c, Origin::Author))));
-    sheets.extend(document_stylesheets(doc));
-    StyleEngine::new(sheets, Viewport { width: vp.0, height: vp.1 }).compute(doc, &Default::default())
-}
-
-/// `currentColor` diventa il colore del testo; un `fill` del foglio sostituisce quello dell'elemento
-/// radice (nei browser il CSS vince sugli attributi di presentazione).
-fn ink_svg(src: &str, color: crate::css::values::Color, fill: Option<crate::css::values::Color>) -> String {
-    let hex = |c: crate::css::values::Color| alloc::format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
-    let mut out = src.replace("currentColor", &hex(color)).replace("currentcolor", &hex(color));
-    if let Some(f) = fill {
-        let end = out.find('>').unwrap_or(0);
-        let mut head = String::from(&out[..end]);
-        if let Some(i) = head.find(" fill=\"") {
-            let j = head[i + 7..].find('"').map_or(head.len(), |j| i + 8 + j);
-            head.replace_range(i..j, "");
-        }
-        let v = if f.a == 0 { String::from("none") } else { hex(f) };
-        head.push_str(&alloc::format!(" fill=\"{v}\""));
-        out.replace_range(..end, &head);
-    }
-    out
 }

@@ -109,6 +109,7 @@ static TURNO: Mutex<()> = Mutex::new(());
 fn ganci(officina: &'static [u8]) {
     set_hooks(Hooks {
         officina,
+        github: std::env::var("HAIKU_GITHUB").unwrap_or_default().leak(),
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
@@ -172,6 +173,31 @@ fn programmi_dal_terminale() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
+/// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre dice perché non parte.
+#[test]
+fn programma_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let exe = include_bytes!("../../apps/bin/win-ciao-x86_64.exe");
+    let mut finestre = exe.to_vec();
+    let pe = u32::from_le_bytes(exe[0x3C..0x40].try_into().unwrap()) as usize;
+    finestre[pe + 24 + 68] = 2;
+    for (n, b) in [("ciao.exe", exe.to_vec()), ("finestre.exe", finestre)] {
+        let len = b.len() as u64;
+        d.fs.add(docs, n, Kind::Office(b), len, 0);
+    }
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./ciao.exe; echo $?"), "ciao da Windows\n3");
+    assert_eq!(t.run("./ciao.exe | tr a-z A-Z"), "CIAO DA WINDOWS");
+    let r = t.run("./finestre.exe");
+    assert!(r.contains("con le finestre"), "{r}");
+}
+
 /// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.
 #[test]
 fn app_installata() {
@@ -220,7 +246,7 @@ fn app_installata() {
 }
 
 /// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
-/// `cargo test --release --test linux -- --ignored`.
+/// `cargo test --release --test linux -- --ignored`. `NOME` può essere un link, con `HAIKU_GITHUB` un GitHub finto.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn apt_install() {
@@ -248,7 +274,7 @@ fn apt_install() {
         t.wait(10);
     }
     println!("{} ms\n{}", t0.elapsed().as_millis(), t.term().views[0].lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"));
-    let n = pacchetti::comando(&t.0.fs, &nome).expect("non è installata").0;
+    let n = pacchetti::comando(&t.0.fs, nome.rsplit('/').next().unwrap()).expect("non è installata").0;
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();
     t.wait(1500);

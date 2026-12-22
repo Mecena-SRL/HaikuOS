@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -26,7 +26,6 @@ const S_OUT: u8 = 11;
 const S_PAUSE: u8 = 13;
 const S_BELL: u8 = 14;
 const S_USER: u8 = 15;
-const S_SEARCH: u8 = 17;
 const S_CLOCK: u8 = 20;
 const S_CHEV: u8 = 23;
 const S_LOCK: u8 = 25;
@@ -134,21 +133,11 @@ impl Telefono {
         }
     }
 
-    /// Chiamate: Cerca o componi, i preferiti, i filtri e le righe per giorno; sul telefono il
+    /// Chiamate: i preferiti, i filtri e le righe per giorno; sul telefono il
     /// pulsante «Tastiera» sotto il pollice (lo scudo di Protezione sta nella riga del titolo).
     fn elenco(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
         let (fs, sm, f) = (self.m.fs, self.sm(), self.forma());
         let mut y = y0 + 10;
-        let sw = w - 24;
-        let fr = [x + 12, y, sw, 40];
-        rect(o, fr, 20, SIDEBAR);
-        segno(o, x + 26, y + 11, 18, S_SEARCH, TEXT2);
-        match self.find.is_empty() && !self.finding {
-            true => label(o, x + 52, ty(y, 40, fs), 0, 0, TEXT3, 0, "Cerca o componi"),
-            false => fit(o, [x + 52, ty(y, 40, fs), sw - 64], fs as u8, TEXT, false, &format!("{}{}", self.find, if self.finding { "|" } else { "" })),
-        }
-        self.hits.push((fr, Hit::Cerca));
-        y += 50;
         if f <= 2 {
             let pref: Vec<String> = self.preferiti().iter().map(|c| c.name.clone()).collect();
             let cw = (w - 24) / 5;
@@ -887,6 +876,11 @@ impl Telefono {
         }
     }
 
+    /// Cerca del titolo: quante chiamate restano.
+    fn casella(&self, o: &mut Vec<u8>) {
+        cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.rows.len() });
+    }
+
     /// Dichiarazione: le misure (record 6), il ☰ (Telefono, Visualizza, Chiamata, Protezione), i
     /// verbi (sul telefono quelli della riga del titolo, con la pagina nel record 8; il pulsante
     /// «Tastiera» lo disegna l'app), i promemoria (record 7) e la riga in fondo.
@@ -933,6 +927,9 @@ impl Telefono {
             o.push(3);
             item(o, 40, 0, "", "Promemoria");
         }
+        if self.forma() >= 2 {
+            self.casella(o);
+        }
         if self.forma() >= 2 && !call {
             // Segni 12 + k: i segni del comando 7 (tastierino, scudo).
             verb(o, 1, 0, 12 + S_PAD, "Ctrl T", "Tastiera");
@@ -958,7 +955,10 @@ impl Telefono {
                     o.push(8);
                     put_str(o, &t);
                 }
-                None => verb(o, 4, 0, 12 + S_SHIELD, "", "Protezione"),
+                None => {
+                    verb(o, 4, 0, 12 + S_SHIELD, "", "Protezione");
+                    self.casella(o);
+                }
             }
         }
         for (t, s) in &self.avvisi {

@@ -6,6 +6,8 @@
 use core::arch::asm;
 use core::ptr::addr_of_mut;
 
+use haiku_gpu::hal::Space;
+
 const P: u64 = 1;
 const W: u64 = 2;
 const PS: u64 = 0x80;
@@ -43,7 +45,8 @@ pub const PTS: usize = (haiku_mk::userland::MAX_SPACE + 511).div_ceil(512);
 static mut AUPT: [[Table; PTS]; MAX_APPS] = [const { [EMPTY; PTS] }; MAX_APPS];
 /// Codice scritto dal kernel (`code`): PDPT, PD e una tabella da 2 MB. Voce 509 della PML4.
 static mut CODE: [Table; 3] = [EMPTY; 3];
-static mut CODE_USED: usize = 0;
+/// Pagine di `CODE` prese.
+static mut CODE_USED: Space<64> = Space::new(512);
 const CODE_BASE: u64 = 0xFFFF_FE80_0000_0000;
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
@@ -202,24 +205,35 @@ pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
 }
 
 /// Copia istruzioni scritte dal kernel (`simd`) in pagine che si possono eseguire e non scrivere, e
-/// dà il loro indirizzo. Restano per sempre: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
+/// dà il loro indirizzo: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
 pub fn code(bytes: &[u8]) -> Option<*const u8> {
     if !low4g() {
         return None;
     }
-    // SAFETY: tabelle solo di questa funzione; voci prima vuote, quindi nessun core le ha in cache.
+    // SAFETY: tabelle solo di questa funzione. Una pagina nata qui resta al suo posto, quindi nessun
+    // core ne ha in cache un'altra; si riscrive solo dopo `uncode`, dalla mappa in identità.
     unsafe {
         let (pt, used) = (&mut (*addr_of_mut!(CODE))[2].0, &mut *addr_of_mut!(CODE_USED));
-        let at = *used;
-        let free = pt.get_mut(at..at + bytes.len().div_ceil(4096))?;
-        for (e, part) in free.iter_mut().zip(bytes.chunks(4096)) {
-            let page = crate::mem::alloc_pages(0)?;
-            core::ptr::copy_nonoverlapping(part.as_ptr(), page as *mut u8, part.len());
-            *e = page | P;
-            *used += 1;
+        let at = used.alloc(bytes.len().div_ceil(4096) as u64, 1)?;
+        for (e, part) in pt[at as usize..].iter_mut().zip(bytes.chunks(4096)) {
+            if *e == 0 {
+                let Some(page) = crate::mem::alloc_pages(0) else {
+                    used.free(at);
+                    return None;
+                };
+                *e = page | P;
+            }
+            // Senza i bit bassi: la CPU ci segna le pagine già usate.
+            core::ptr::copy_nonoverlapping(part.as_ptr(), (*e & !0xFFF) as *mut u8, part.len());
         }
-        Some((CODE_BASE + at as u64 * 4096) as *const u8)
+        Some((CODE_BASE + at * 4096) as *const u8)
     }
+}
+
+/// Restituisce le pagine date da `code`: nessun core le sta eseguendo. Solo dal core di avvio.
+pub fn uncode(at: *const u8) {
+    // SAFETY: come `code`.
+    unsafe { (*addr_of_mut!(CODE_USED)).free((at as u64 - CODE_BASE) / 4096) }
 }
 
 /// PAT con la voce 1 = write-combining (PWT=1 sulle pagine la sceglie). Le altre restano come

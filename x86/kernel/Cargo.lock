@@ -662,8 +662,7 @@ dependencies = [
 name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
- "haiku-mk",
- "haiku-profile",
+ "haiku-gpu",
 ]
 
 [[package]]

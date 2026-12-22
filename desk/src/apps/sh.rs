@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt remove programma... | apt install ./file.deb"),
+    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -751,12 +751,12 @@ impl Sh {
         io.name = outer;
     }
 
-    /// `./programma`, se è un programma Linux, o il comando di un'app installata. I comandi del Terminale
+    /// `./programma`, se è un programma Linux o Windows, o il comando di un'app installata. I comandi del Terminale
     /// vengono prima, a meno che l'app si chiami proprio così.
     fn program(&self, cx: &Ctx, name: &str) -> Option<Prog> {
         if name.contains('/') {
             let i = cx.fs.resolve(self.cwd, name)?;
-            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF")).then_some(Prog::File(i));
+            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ")).then_some(Prog::File(i));
         }
         let (n, p) = crate::pacchetti::comando(cx.fs, name)?;
         let suo = || crate::pacchetti::app(n).is_some_and(|a| a.entry == p);
@@ -1021,7 +1021,7 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let deb = if n.ends_with(".deb") { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        let deb = if n.ends_with(".deb") && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
         self.officina = Some(Officina::nuova(cx.fs, &n, deb)?);
         Ok(true)
     }
