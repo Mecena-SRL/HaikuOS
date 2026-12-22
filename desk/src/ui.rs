@@ -49,6 +49,19 @@ pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th:
     p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
 }
 
+/// Carta che sta sopra al resto (menu, foglietti, domande): ombra, fondo e filo.
+pub fn foglietto(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.shadow(r, rad, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
+    p.rrect(r, rad, th.window);
+    p.stroke(r, rad, 1, th.sep);
+}
+
+/// A che punto è un lavoro, o quanto è pieno: `mille` di 1000 nel colore `c`.
+pub fn avanza(p: &mut Painter, r: Rect, mille: i32, c: Color, th: &Theme) {
+    p.rrect(r, r.h / 2, th.sep);
+    p.rrect(Rect::new(r.x, r.y, (r.w * mille.clamp(0, 1000) / 1000).max(r.h), r.h), r.h / 2, c);
+}
+
 /// Il velo sul foglio mentre c'è una domanda.
 pub fn velo(th: &Theme) -> Color {
     rgba(0, if th.dark { 120 } else { 70 })
@@ -463,6 +476,11 @@ pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot
         p.rrect(r, rad, fade(th.accent, 20));
         p.stroke(r, rad, 1, fade(th.accent, 80));
     }
+}
+
+/// L'anello attorno a una figura scelta (foto, album) di raggio `rad`: 2 di luce, staccato di 2.
+pub fn anello(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.stroke(r.inset(-4), rad + 4, 2, th.accent);
 }
 
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.

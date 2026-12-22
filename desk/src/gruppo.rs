@@ -6,7 +6,7 @@ use crate::icons::{draw_sym, Icons, Sym};
 use crate::lang::tr;
 use crate::lato::Segno;
 use crate::paint::Painter;
-use crate::text::Weight;
+use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui;
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
@@ -18,7 +18,7 @@ const TESSERA: i32 = 30;
 /// Che cosa c'è in fondo alla riga.
 pub enum Fine<'a> {
     No,
-    /// Il valore; dove non sta accanto al nome passa sotto.
+    /// Il valore; dove non sta accanto al nome passa sotto, o con una nota è il nome che si accorcia.
     Dato(Cow<'a, str>),
     /// Parole nel loro colore su una capsula tenue; dove non c'è posto passano nella nota.
     Pillole(Vec<(Cow<'a, str>, Color)>),
@@ -37,13 +37,15 @@ pub struct Riga<'a> {
     punto: Option<Color>,
     /// Inchiostro di nome e dato: un allarme.
     tinta: Option<Color>,
+    /// Il nome l'ha scritto qualcuno (una persona, un sito, un disco): non si traduce.
+    vera: bool,
     /// `Some`: la riga si preme; vero se è quella scelta.
     scelta: Option<bool>,
 }
 
 impl<'a> Riga<'a> {
     pub fn new(nome: impl Into<Cow<'a, str>>, nota: impl Into<Cow<'a, str>>) -> Riga<'a> {
-        Riga { segno: Segno::No, nome: nome.into(), nota: nota.into(), fine: Fine::No, punto: None, tinta: None, scelta: None }
+        Riga { segno: Segno::No, nome: nome.into(), nota: nota.into(), fine: Fine::No, punto: None, tinta: None, vera: false, scelta: None }
     }
     pub fn dato(nome: impl Into<Cow<'a, str>>, v: impl Into<Cow<'a, str>>) -> Riga<'a> {
         Riga::new(nome, "").fine(Fine::Dato(v.into()))
@@ -59,6 +61,9 @@ impl<'a> Riga<'a> {
     }
     pub fn tinta(self, c: Option<Color>) -> Self {
         Riga { tinta: c, ..self }
+    }
+    pub fn vera(self) -> Self {
+        Riga { vera: true, ..self }
     }
     pub fn scelta(self, si: bool) -> Self {
         Riga { scelta: Some(si), ..self }
@@ -148,7 +153,7 @@ fn disegna(p: &mut Painter, ic: &mut Icons, r: Rect, v: &Riga, stretta: bool, th
         }
         Segno::Sigla(c, tinta) => {
             p.circle(s.cx(), s.cy(), s.w / 2, *tinta);
-            p.text_center(s, th.fs, c.encode_utf8(&mut [0; 4]), 0xFFFF_FFFF, Weight::Bold);
+            p.text_center(s, th.fs, c.encode_utf8(&mut [0; 4]), th.on(*tinta), Weight::Bold);
         }
     }
     let (tx, mut fine) = (r.x + testo_x(&v.segno), r.r() - M);
@@ -158,9 +163,9 @@ fn disegna(p: &mut Painter, ic: &mut Icons, r: Rect, v: &Riga, stretta: bool, th
     let sotto = |a: &str, b: &str| if b.is_empty() { a.into() } else { format!("{a} · {b}") };
     match &v.fine {
         Fine::No => {}
-        Fine::Dato(d) if r.h >= alta(th) && !v.ci_sta(p, r.w, th) => nota = sotto(tr(d), &nota),
+        Fine::Dato(d) if r.h >= alta(th) && nota.is_empty() && !v.ci_sta(p, r.w, th) => nota = tr(d).into(),
         Fine::Dato(d) => {
-            let posto = (fine - tx - p.text_w(th.fs, &v.nome) - 20).max((fine - tx) / 3);
+            let posto = (fine - tx - p.text_w(th.fs, &v.nome) - 20).max((fine - tx) / 2);
             let w = p.text_w(th.fs, d).min(posto);
             // La nota lunga passa sotto il dato, che sale accanto al nome.
             let sale = !nota.is_empty() && tx + p.text_w(th.fs_small, &nota) > fine - w - 12;
@@ -192,15 +197,16 @@ fn disegna(p: &mut Painter, ic: &mut Icons, r: Rect, v: &Riga, stretta: bool, th
     }
     let posto = Rect::new(fine + 12, r.y, r.r() - M - fine - 12, r.h);
     let c = v.tinta.unwrap_or(th.text);
+    let nome = |p: &mut Painter, y: i32, w: i32| if v.vera { p.fit_raw(tx, y, th.fs, &v.nome, c, w, Face::Ui, Weight::Regular) } else { p.text_fit(tx, y, th.fs, &v.nome, c, w, Weight::Regular) };
     if nota.is_empty() {
         if let Some(c) = v.punto {
             p.circle(fine - 4, r.cy(), 4, c);
             fine -= 16;
         }
-        p.text_fit(tx, r.cy() - a / 2, th.fs, &v.nome, c, fine - tx, Weight::Regular);
+        nome(p, r.cy() - a / 2, fine - tx);
         return posto;
     }
-    p.text_fit(tx, alto, th.fs, &v.nome, c, fine - tx, Weight::Regular);
+    nome(p, alto, fine - tx);
     let dx = v.punto.map_or(0, |c| {
         p.circle(tx + 4, alto + a + 3 + b / 2, 4, c);
         14
