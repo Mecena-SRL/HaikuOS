@@ -50,7 +50,7 @@ unsafe fn csidl(id: u32) -> Option<Vec<u16>> {
     folder(|f| f.0 == id & 0xFF)
 }
 /// Un testo in memoria che il programma libera.
-unsafe fn hand<T: Copy>(v: &[T]) -> *mut T {
+pub unsafe fn hand<T: Copy>(v: &[T]) -> *mut T {
     let p = CoTaskMemAlloc(core::mem::size_of_val(v)) as *mut T;
     if !p.is_null() { copy(v.as_ptr(), p, v.len()); }
     p
@@ -206,6 +206,18 @@ k! {
     fn SysStringByteLen(b: *const u16) -> u32 { if b.is_null() { 0 } else { *(b as *const u32).sub(1) } }
     fn SysStringLen(b: *const u16) -> u32 { SysStringByteLen(b) / 2 }
     fn VariantInit(v: *mut [u64; 3]) { *v = [0; 3]; }
+    /// Un testo si copia, un oggetto ha uno in più che lo tiene.
+    fn VariantCopy(to: *mut [u64; 3], v: *const [u64; 3]) -> i32 {
+        let (mut n, p) = (*v, (*v)[1] as usize);
+        match n[0] as u16 {
+            8 if p != 0 => n[1] = SysAllocStringByteLen(p as _, SysStringByteLen(p as _)) as u64,
+            9 | 13 if p != 0 => { core::mem::transmute::<usize, unsafe extern "C" fn(usize) -> u32>(*(*(p as *const *const usize)).add(1))(p); }
+            _ => {}
+        }
+        VariantClear(to);
+        *to = n;
+        0
+    }
     /// Testi e oggetti si lasciano, il resto è solo un numero.
     fn VariantClear(v: *mut [u64; 3]) -> i32 {
         let p = (*v)[1] as usize;

@@ -1392,6 +1392,7 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
             let body: &[u8] = match req.split(|&b| b == b' ').nth(1) {
                 Some(b"/due") => b"<title>Seconda</title><p>Seconda pagina.</p>",
+                Some(b"/modulo") => b"<title>Modulo</title><body style=\"margin:0\"><select><option>Italiano<option selected>Apri<option>Deutsch</select>",
                 Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
                 Some(b"/barra.webm") => include_bytes!("../../web/testdata/video/barra.webm"),
                 _ => b"<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
@@ -1438,6 +1439,49 @@ fn un_clic_fa_partire_il_filmato() {
     draw(&mut d);
     assert!(web(&mut d).b.suona().is_none());
     assert_eq!(web(&mut d).url(), "https://carta.test/film");
+}
+
+/// Il campo a scelta di una pagina e le sottocartelle di File aprono il menu del sistema, con le parole com'erano
+/// scritte; la voce scelta torna all'app.
+#[test]
+fn le_app_aprono_il_menu_del_sistema() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::{files::Files, web::{set_net, Web}};
+    set_net(carta_net);
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let a = d.open(AppKind::Browser, None);
+    let web = |d: &mut Desk| unsafe { &mut *(d.app_of(a).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    let mut draw = |d: &mut Desk| (0..2).for_each(|_| (d.settle(), d.frame(&mut buf, 1280)).0);
+    draw(&mut d);
+    d.type_text("carta.test/modulo");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let r = d.wins.iter().find(|w| w.id == a).unwrap().frame;
+    let campo = (r.x + 20, r.y + 50);
+    d.click(campo.0, campo.1);
+    draw(&mut d);
+    let v: Vec<(String, bool, &str)> = d.menu_items.iter().map(|m| (m.label.clone(), m.checked, m.key)).collect();
+    assert_eq!(v, [("Italiano".into(), false, ""), ("Apri".into(), true, ""), ("Deutsch".into(), false, "")]);
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let id = web(&mut d).b.tab().page.as_ref().unwrap().links.iter().find_map(|l| l.href.strip_prefix("hk:")?.parse().ok()).unwrap();
+    assert_eq!(web(&mut d).b.options(id).unwrap().1, 0, "la prima voce");
+    // File: le sottocartelle di Casa, e quella scelta si apre.
+    let f = d.open(AppKind::Files, None);
+    let file = |d: &mut Desk| unsafe { &mut *(d.app_of(f).unwrap().as_mut() as *mut dyn App as *mut Files) };
+    draw(&mut d);
+    let casa = file(&mut d).pane().dir;
+    let fs: *const haiku_desk::fs::Fs = &d.fs;
+    file(&mut d).show_subdirs(unsafe { &*fs });
+    draw(&mut d);
+    assert!(d.menu_items.len() > 3 && d.menu_items.iter().all(|m| m.enabled));
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let dentro = file(&mut d).pane().dir;
+    assert_eq!(d.fs.node(dentro).parent, casa);
 }
 
 #[test]
@@ -6225,6 +6269,78 @@ fn lato_a_pagine_e_sezioni() {
 
 /// Elenco con anteprima (Posta): tre colonne che diventano due e una, la scelta di molti col ritratto e con Ctrl,
 /// la capsula, il biglietto «Annulla».
+/// Testata di una persona o di una cosa: i tondi fanno quello che dicono, e lo stato resta acceso.
+#[test]
+fn testata_di_persona_o_cosa() {
+    use haiku_desk::apps::{contacts::Contacts, music::Music};
+    use haiku_testo::draw::posa;
+    // Le misure: tondi della stessa larghezza, uno accanto all'altro, in mezzo al foglio.
+    let p = posa(13, false, false, [10, 20, 400], 64, true, 3);
+    assert_eq!((p.volto[0] + 32, p.comandi[1][0] + p.comandi[1][2] / 2), (210, 210));
+    assert_eq!(p.comandi[2][1] + p.comandi[2][3], 20 + p.alta);
+    let b = posa(13, true, true, [0, 0, 460], 64, true, 4);
+    assert!(b.alta < 60 && b.nome[0] + b.nome[2] <= b.comandi[0][0] && b.comandi[3][0] + b.comandi[3][2] == 460, "su una riga sola");
+    // Contatti: la stella sta nella testata, non più anche nel titolo (il tocco lo prova il cuore).
+    let mut d = desk(1280, 800);
+    let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+    let id = d.open(AppKind::Contacts, f);
+    calma(&mut d);
+    assert!(!haiku_desk::app::App::head(app::<Contacts>(&mut d, id)).iter().any(|v| v.label == "Preferito"));
+    // Musica: Casuale fa partire l'album mescolato, Riproduci dal primo e in ordine.
+    let id = d.open(AppKind::Music, None);
+    calma(&mut d);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    let t = app::<Music>(&mut d, id).tondi;
+    d.click(t[1].cx(), t[1].cy());
+    calma(&mut d);
+    let m = app::<Music>(&mut d, id);
+    assert!(m.playing && m.shuffle);
+    d.click(t[0].cx(), t[0].cy());
+    calma(&mut d);
+    let m = app::<Music>(&mut d, id);
+    assert!(m.playing && !m.shuffle && m.idx == 0);
+}
+
+/// Conversazione: il campo lo tiene il sistema, Invio manda, Maiusc+Invio va a capo, la graffetta apre Foto.
+#[test]
+fn conversazione_col_campo_che_cresce() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::apps::messages::Messages;
+    haiku_desk::messaggi_dati::put("S\t1\t16\t1\t0\t0\t5\t0\t1\nC\t1\t1\t0\t0\t0\t0\t0\tMamma\t+393331112233\t-\t-\t-\t-\t\t0\t0\t\nM\t0\t5\t1\tHai mangiato?\nC\t2\t0\t0\t0\t0\t1\t0\tGiulia\taa11\t-\t-\t-\t-\t\t0\t0\t\nM\t0\t4\t1\tciao\n".into());
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Messages, None);
+    calma(&mut d);
+    let m = |d: &mut Desk| &mut unsafe { &mut *(app::<Messages>(d, id) as *mut Messages) }.c;
+    m(&mut d).go("+393331112233");
+    calma(&mut d);
+    d.type_text("Si, tranquilla");
+    calma(&mut d);
+    d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+    d.type_text("e tu?");
+    // Il cursore torna in mezzo: la lettera va lì.
+    d.key(Key::Up, Mods::NONE);
+    d.key(Key::Home, Mods::NONE);
+    d.type_text(">");
+    calma(&mut d);
+    assert_eq!(m(&mut d).compose, ">Si, tranquilla\ne tu?");
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    let c = m(&mut d);
+    assert_eq!((c.cur().unwrap().msgs.last().unwrap().text.as_str(), c.compose.as_str()), (">Si, tranquilla\ne tu?", ""));
+    // Incollato intero, con gli a capo.
+    d.type_text("uno");
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    assert_eq!(m(&mut d).compose, "uno\nuno");
+    haiku_desk::messaggi_dati::load("");
+}
+
 #[test]
 fn posta_a_tre_colonne_con_anteprima() {
     use haiku_desk::apps::mail::Mail;

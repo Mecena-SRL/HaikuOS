@@ -175,12 +175,13 @@ impl Files {
     pub(super) fn tipo_giu(&mut self, x: i32, y: i32) -> bool {
         let Some(s) = self.scelta.as_ref().filter(|s| s.tipo_r.contains(x, y)) else { return false };
         let items = s.q.kinds.iter().enumerate().map(|(i, k)| (k.0.clone(), Act::Tipo(i))).collect();
-        self.popup = Some(Popup { at: (s.tipo_r.x, s.tipo_r.b()), items, sel: s.q.kind, r: Rect::default() });
+        let (sel, at) = (s.q.kind, (s.tipo_r.x, s.tipo_r.b()));
+        self.apri_menu(items, None, Some(sel), at);
         true
     }
 
     pub(super) fn tasto_scelta(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if self.campo_aperto() || self.popup.is_some() {
+        if self.campo_aperto() {
             return false;
         }
         let Some(s) = &mut self.scelta else { return false };

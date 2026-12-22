@@ -946,7 +946,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 50] = [
+const SEGNI: [Sym; 51] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -954,7 +954,7 @@ const SEGNI: [Sym; 50] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega,
 ];
 
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
@@ -1076,6 +1076,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
         34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
         35 => th.yellow,
         36 => crate::ui::velo(th),
+        37 => crate::ui::incavo(th),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -1165,6 +1166,8 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                         let (sopra, davanti) = (p.tocco(rc) > 0, !p.dietro);
                         crate::ui::scelta(p, rc, th, st & 1 != 0, davanti, sopra);
                     }
+                    6 => crate::ui::slider_foc(p, rc, u(c, 10), st & 1 != 0, th),
+                    7 => crate::ui::anello(p, rc, u(c, 10), th),
                     _ => {
                         let segno = match c[10] {
                             255 => Segno::No,
@@ -1194,7 +1197,9 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 if segni.len() == n {
                     crate::ui::segmenti_segni(p, icons.as_deref_mut(), rc, &segni, sel, th);
                 } else {
-                    crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                    // Se una parola non ci sta comoda, tutte in piccolo.
+                let fs = if parole.iter().zip(&zone).all(|(t, z)| p.text_w(th.fs, t) + 12 <= z.w) { th.fs } else { th.fs_small };
+                crate::ui::segmenti_in(p, &zone, &parole, sel, fs, (-1, -1), th);
                 }
                 c = &c[at..];
             }
@@ -1252,6 +1257,41 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let q = Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32);
                 crate::anteprima::ritratto(p, icons.as_deref_mut(), q, text(&c[8..e]), SEGNI.get(c[6] as usize).copied(), th);
                 c = &c[e..];
+            }
+            (22, 10..) if c.len() >= 10 + c[9] as usize => {
+                // Un comando tondo a solo segno: dove, segno, stato, nome.
+                let (rc, e) = (Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 5)), 10 + c[9] as usize);
+                let caldo = c[8] != haiku_testo::draw::TONDO_SPENTO && p.tocco(rc) > 0;
+                crate::ui::tondo(p, icons.as_deref_mut(), rc, SEGNI.get(c[7] as usize).copied().unwrap_or(Sym::Info), c[8], caldo, th);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
+                c = &c[e..];
+            }
+            (21, 12..) => {
+                // Testata di una persona o di una cosa: dove, foglio basso, volto, nome, nota, comandi.
+                let mut at = 9;
+                let mut parola = || {
+                    let n = *c.get(at)? as usize;
+                    at += 1 + n;
+                    c.get(at - n..at)
+                };
+                let (Some(nome), Some(nota)) = (parola(), parola()) else { break };
+                let Some(&n) = c.get(at) else { break };
+                at += 1;
+                let mut v = alloc::vec::Vec::new();
+                while let Some(b) = c.get(at..at + 3).filter(|_| v.len() < n as usize) {
+                    let e = at + 3 + b[2] as usize;
+                    let Some(t) = c.get(at + 3..e) else { break };
+                    v.push((SEGNI.get(b[0] as usize).copied().unwrap_or(Sym::Info), crate::lang::tr(text(t)), b[1] != 0));
+                    at = e;
+                }
+                if v.len() < n as usize {
+                    break;
+                }
+                let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, c[7] != 0, [r.x + i(c, 1), r.y + i(c, 3), u(c, 5)], 64, !nota.is_empty(), v.len());
+                let [x, y, w, h] = posa.volto;
+                crate::anteprima::ritratto(p, icons.as_deref_mut(), Rect::new(x, y, w, h), text(nome), SEGNI.get(c[8] as usize).copied(), th);
+                crate::anteprima::testata(p, icons.as_deref_mut(), &posa, c[7] != 0, text(nome), text(nota), &v, th);
+                c = &c[at..];
             }
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));

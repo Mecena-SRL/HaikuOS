@@ -189,7 +189,7 @@ pub enum Sym {
     ExitFull,
     Alarm,
     /// Barre laterali.
-    Vassoio, Invia, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
+    Vassoio, Invia, Allega, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
 }
 
 pub struct Icons {
@@ -860,6 +860,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Archivio => "archivio",
         Sym::Vassoio => "vassoio",
         Sym::Invia => "invia",
+        Sym::Allega => "allega",
         Sym::Globo => "globo",
         Sym::Chiave => "chiave",
         Sym::Testo => "testo",

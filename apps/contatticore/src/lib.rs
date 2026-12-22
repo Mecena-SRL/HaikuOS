@@ -144,6 +144,7 @@ enum Hit {
     Merge,
     Skip,
     Go(u8),
+    Fav,
     Nothing,
 }
 
@@ -599,6 +600,7 @@ impl Rubrica {
             Hit::Merge => self.merge(),
             Hit::Skip => self.skip(),
             Hit::Go(k) => self.goto(k),
+            Hit::Fav => self.fav(),
             Hit::Find | Hit::Nothing => {}
         }
     }

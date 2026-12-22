@@ -413,9 +413,12 @@ impl App for Messages {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
+        if core::mem::take(&mut self.c.foto) {
+            cx.reqs.push(Req::Launch(AppKind::Photos));
+        }
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
         self.send(iso::rotella(x - self.at.0, d));

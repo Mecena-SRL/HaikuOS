@@ -120,7 +120,35 @@ unsafe extern "system" fn relay(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     r
 }
 
+const NO_THEME: i32 = 0x8007_0490u32 as i32;
 w! {
+    // I temi di Windows (`uxtheme`): spenti. I controlli hanno il nostro aspetto, e chi disegna i suoi usa i colori di sistema.
+    fn IsThemeActive() -> i32 { 0 }
+    fn IsAppThemed() -> i32 { 0 }
+    fn IsCompositionActive() -> i32 { 0 }
+    fn OpenThemeData(_h: Hwnd, _c: usize) -> usize { 0 }
+    fn CloseThemeData(_t: usize) -> i32 { 0 }
+    fn SetWindowTheme(_h: Hwnd, _a: usize, _b: usize) -> i32 { 0 }
+    fn EnableThemeDialogTexture(_h: Hwnd, _f: u32) -> i32 { 0 }
+    fn SetThemeAppProperties(_f: u32) {}
+    fn GetThemeAppProperties() -> u32 { 0 }
+    fn IsThemeBackgroundPartiallyTransparent(_t: usize, _p: i32, _s: i32) -> i32 { 0 }
+    fn IsThemePartDefined(_t: usize, _p: i32, _s: i32) -> i32 { 0 }
+    fn DrawThemeBackground() -> i32 { NO_THEME }
+    fn DrawThemeParentBackground() -> i32 { 0 }
+    fn DrawThemeText() -> i32 { NO_THEME }
+    fn DrawThemeTextEx() -> i32 { NO_THEME }
+    fn GetThemeBackgroundContentRect() -> i32 { NO_THEME }
+    fn GetThemeColor() -> i32 { NO_THEME }
+    fn GetThemeFont() -> i32 { NO_THEME }
+    fn GetThemeSysFont() -> i32 { NO_THEME }
+    fn GetThemeInt() -> i32 { NO_THEME }
+    fn GetThemeMargins() -> i32 { NO_THEME }
+    fn GetThemeMetric() -> i32 { NO_THEME }
+    fn GetThemePartSize() -> i32 { NO_THEME }
+    fn GetThemeTextExtent() -> i32 { NO_THEME }
+    fn GetCurrentThemeName() -> i32 { NO_THEME }
+
     fn InitCommonControls() {}
     fn InitCommonControlsEx(_p: *const u8) -> i32 { 1 }
 

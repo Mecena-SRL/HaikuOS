@@ -28,7 +28,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
-use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+use haiku_testo::{canc, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
@@ -76,7 +76,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Style {
-        Style { kind: Kind::Intreccio, radius: 18, tail: true, time: TimePos::Inside }
+        Style { kind: Kind::Classica, radius: 16, tail: true, time: TimePos::Inside }
     }
 }
 
@@ -131,6 +131,9 @@ enum Hit {
     Requests,
     Accept,
     Refuse,
+    /// Un comando della testata: la voce di menu.
+    Voce(u16),
+    Allega,
     Nothing,
 }
 
@@ -163,6 +166,10 @@ pub struct Messaggi {
     /// Intestazione allargata.
     pub head_open: bool,
     pub compose: String,
+    /// Dove si scrive in `compose` (`haiku_testo::scrivi`).
+    punto: usize,
+    /// Si vuole allegare una foto: la scrivania apre Foto.
+    pub foto: bool,
     pub find: String,
     pub finding: bool,
     /// Cartella mostrata (0 = Tutti).
@@ -270,6 +277,8 @@ impl Messaggi {
             page: false,
             head_open: false,
             compose: String::new(),
+            punto: 0,
+            foto: false,
             find: String::new(),
             finding: false,
             folder: 0,
@@ -780,6 +789,11 @@ impl Messaggi {
             Hit::Requests => self.req_open = !self.req_open,
             Hit::Accept => self.accept(),
             Hit::Refuse => self.refuse(),
+            Hit::Voce(id) => _ = self.menu(id),
+            Hit::Allega => {
+                self.foto = true;
+                self.note = "Scegli una foto e poi «Manda a…»: parte in questa conversazione".into();
+            }
             Hit::Nothing => {}
         }
         self.refresh();
@@ -800,7 +814,9 @@ impl Messaggi {
     /// `Some(true)` se i dati sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         if k & K_SYS != 0 {
-            if k & SYS_CERCA != 0 {
+            if k & SYS_TESTO == SYS_TESTO {
+                scrivi(&mut self.compose, &mut self.punto, k);
+            } else if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.finding = k & 1 != 0;
                 self.page &= !self.finding;
@@ -839,7 +855,7 @@ impl Messaggi {
             _ if ctrl || alt => return false,
             (_, Some(c)) if self.typing() => {
                 if self.compose.len() < 1000 {
-                    self.compose.push(ch.unwrap_or(c));
+                    scrivi(&mut self.compose, &mut self.punto, ch.unwrap_or(c) as u32);
                 }
             }
             (_, Some(_)) => {
@@ -847,7 +863,9 @@ impl Messaggi {
                 self.find.extend(ch);
                 self.refresh();
             }
-            (8 | K_PAROLA | K_TUTTO, _) if self.typing() => canc(&mut self.compose, b),
+            (8 | K_PAROLA | K_TUTTO, _) if self.typing() => _ = scrivi(&mut self.compose, &mut self.punto, b),
+            // A capo con Maiusc, se no parte.
+            (13, _) if self.typing() && k & K_SHIFT != 0 => _ = scrivi(&mut self.compose, &mut self.punto, 13),
             (8 | K_PAROLA | K_TUTTO, _) if self.finding && !self.find.is_empty() => {
                 canc(&mut self.find, b);
                 self.refresh();
@@ -928,7 +946,7 @@ impl Messaggi {
                 // Una carta dal menu: il campo si prepara con il tipo, si scrive «titolo | dettaglio».
                 self.compose = format!("/{} ", CARDS[id as usize - 80]);
                 self.note = "Scrivi: titolo | dettaglio, poi Invio".into();
-                self.finding = false;
+                (self.finding, self.punto) = (false, usize::MAX);
             }
             84..=91 if self.sel.is_some() => {
                 self.compose = format!("/adesivo {}", STICKERS[id as usize - 84]);
@@ -955,8 +973,10 @@ impl Messaggi {
         }
         match (self.chats.len(), self.unread()) {
             (0, _) => "Nessuna conversazione".into(),
-            (n, 0) => format!("{n} conversazioni"),
-            (n, u) => format!("{n} conversazioni · {u} non lette"),
+            (n, u) => {
+                let quante = if n == 1 { "1 conversazione".into() } else { format!("{n} conversazioni") };
+                quante + &if u > 0 { format!(" · {u} non lette") } else { String::new() }
+            }
         }
     }
 
@@ -972,7 +992,8 @@ impl Messaggi {
     fn save_chats(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
-        let mut o = format!("S\t{}\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
+        // L'ultimo campo dice che lo stile è scelto: prima del 22/12/2026 quello di partenza era «Intreccio».
+        let mut o = format!("S\t{}\t{}\t{}\t{}\t1\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
         for d in &self.devices {
             o += &format!("D\t{d}\n");
         }
@@ -1029,7 +1050,7 @@ impl Messaggi {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
                 ["S", ..] => {
-                    self.style = style(&f[1..]).unwrap_or_default();
+                    self.style = style(&f[1..]).filter(|_| f.len() > 8 || f[1..5] != ["0", "18", "1", "0"]).unwrap_or_default();
                     self.sfondo = f.get(5) != Some(&"0");
                     self.sync_min = f.get(6).and_then(|s| s.parse().ok()).map_or(10, haiku_trama::finestre::clamp);
                     self.ghost = f.get(7) == Some(&"1");
