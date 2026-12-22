@@ -1288,7 +1288,10 @@ fn a_snapshot_can_go_away_while_a_disk_is_rebuilt() {
     p.sync().unwrap();
     let new = Shared::new(24 * 256);
     p.start_replace(1, boxed(&new)).unwrap();
-    p.pass_step(4).unwrap();
+    // Fino ai dati: gli alberi sono visitati, la mappa del disco nuovo è pronta.
+    while p.progress().unwrap().done == 0 {
+        p.pass_step(4).unwrap();
+    }
     p.destroy(snap).unwrap();
     // Abbastanza da riusare gli indirizzi appena liberati.
     for r in 0..4 {
@@ -1840,7 +1843,12 @@ fn trees_are_read_in_steps_while_files_change() {
         assert!(nodes > 200, "{nodes} nodi");
         let new = Shared::new(64 * 256);
         match job {
-            "disco nuovo" => p.start_replace(1, boxed(&new)).unwrap(),
+            "disco nuovo" => {
+                let before = p.stats().reads;
+                p.start_replace(1, boxed(&new)).unwrap();
+                let n = p.stats().reads - before;
+                assert!(n < 20, "{n} letture per far entrare un disco");
+            }
             "disco che esce" => p.start_remove(1).unwrap(),
             "protezione" => p.start_protection(fs, to.0, to.1).unwrap(),
             _ => p.start_trees().unwrap(),
@@ -1885,6 +1893,66 @@ fn trees_are_read_in_steps_while_files_change() {
             assert_eq!(q.read_file(snap, &name(3)).unwrap(), pat(500, 3));
             if job != "protezione" {
                 assert_eq!(q.read_file(clone, &name(5)).unwrap(), pat(500, 5));
+            }
+        }
+    }
+}
+
+/// Un disco tornato dopo un guasto si rimonta senza leggere tutti i metadati, e finché la sua mappa
+/// non è completa non si riusa niente di ciò che ha. Ci si può spegnere in ogni momento.
+#[test]
+fn a_map_is_rebuilt_in_steps() {
+    let disks: Vec<Shared> = (0..3).map(|_| Shared::new(32 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("dati", props(2, 0)).unwrap();
+    let lone = p.create_fs("una copia", props(1, 0)).unwrap();
+    for i in 0..1500 {
+        p.write_file(fs, &format!("/un nome piuttosto lungo {i}"), &pat(3_000, i)).unwrap();
+    }
+    for i in 0..60 {
+        p.write_file(lone, &format!("/{i}"), &pat(60_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    disks[1].0.borrow_mut().failed = true;
+    p.write_file(fs, "/dopo", &pat(60_000, 9)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.missing(), [1]);
+    drop(p);
+    disks[1].0.borrow_mut().failed = false;
+    let view: Vec<Option<&Shared>> = disks.iter().map(Some).collect();
+    for round in 0..6u64 {
+        let mut p = mount(&view);
+        assert!(p.behind());
+        p.start_pass().unwrap();
+        // I file con una copia sola, anche sul disco tornato, non si toccano mai.
+        for k in 0..10 * round {
+            assert_eq!(p.pass_step(2).unwrap(), None);
+            p.write_file(fs, &format!("/r{round}-{k}"), &pat(9_000, k)).unwrap();
+        }
+        p.sync().unwrap();
+        drop(p);
+    }
+    let mut p = mount(&view);
+    p.start_pass().unwrap();
+    while p.progress().is_some() {
+        assert!(p.pass_step(8).unwrap().map_or(true, |r| r.lost == 0));
+    }
+    assert!(!p.behind());
+    clean(&mut p);
+    for i in 0..60 {
+        assert_eq!(p.read_file(lone, &format!("/{i}")).unwrap(), pat(60_000, i));
+    }
+    drop(p);
+    for gone in 0..3 {
+        let mut v = view.clone();
+        v[gone] = None;
+        let mut p = mount(&v);
+        for i in (0..1500).step_by(7) {
+            assert_eq!(p.read_file(fs, &format!("/un nome piuttosto lungo {i}")).unwrap(), pat(3_000, i));
+        }
+        for round in 0..6u64 {
+            for k in 0..10 * round {
+                assert_eq!(p.read_file(fs, &format!("/r{round}-{k}")).unwrap(), pat(9_000, k), "senza {gone}");
             }
         }
     }
