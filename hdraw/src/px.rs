@@ -163,7 +163,8 @@ mod tests {
         let p = a.px.as_ptr();
         a.px[4] = 1;
         assert_eq!(a.px.as_ptr(), p);
-        assert_eq!(a.px.into_vec().as_ptr(), p);
+        let v = a.px.into_vec();
+        assert_eq!(v.as_ptr(), p);
     }
 
     /// Ridurre fa la media dei pixel, ingrandire va da un pixel all'altro: contro i conti fatti in virgola mobile.

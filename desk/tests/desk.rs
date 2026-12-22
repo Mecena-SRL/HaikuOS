@@ -183,16 +183,15 @@ fn renders_every_overlay_at_every_size() {
         for o in [Overlay::None, Overlay::Mission, Overlay::Control, Overlay::Notifications, Overlay::Indice, Overlay::Launcher, Overlay::Switcher, Overlay::Lock] {
             d.show(o);
             d.settle();
-            let r = d.frame(&mut buf, w as usize);
-            assert_eq!(r, Rect::new(0, 0, w, h).union(&r));
+            assert!(d.frame(&mut buf, w as usize).iter().all(|r| *r == r.intersect(&Rect::new(0, 0, w, h))));
         }
         // Solo il puntatore: la zona da ricopiare è piccola.
         d.show(Overlay::None);
         d.settle();
         d.frame(&mut buf, w as usize);
         d.pointer(w * 256 / s / 2 + 3, h * 256 / s / 2);
-        let r = d.frame(&mut buf, w as usize);
-        assert!(r.w < 200 && r.h < 200, "solo il puntatore: {:?}", r);
+        let v = d.frame(&mut buf, w as usize);
+        assert!(v.iter().all(|r| r.w < 200 && r.h < 200), "solo il puntatore: {v:?}");
     }
 }
 
@@ -1875,8 +1874,8 @@ fn partial_redraw_matches_full_redraw() {
         d.event(Event::Button { left: true, right: false, middle: false });
         for k in 1..=4 {
             d.pointer(x - 40 * k, y + 25 * k);
-            let r = d.frame(&mut out, w as usize);
-            assert!(k == 1 || r.w < w || r.h < h, "ridisegno parziale atteso al passo {k}: {r:?}");
+            let v = d.frame(&mut out, w as usize);
+            assert!(k == 1 || v.iter().all(|r| r.w < w || r.h < h), "ridisegno parziale atteso al passo {k}: {v:?}");
         }
         let mut full = vec![0u32; (w * h) as usize];
         d.draw_scene(&mut full, w as usize);
@@ -3385,13 +3384,14 @@ fn l_indice_entra_fino_in_fondo() {
         d.event(e);
     }
     assert_eq!(d.overlay, Overlay::Launcher);
-    render(&mut d);
+    let mut px = vec![0; 640 * 384];
+    d.frame(&mut px, 640);
     assert!(d.tick(1100));
-    render(&mut d);
+    d.frame(&mut px, 640);
     // Arrivato si ferma: ancora un paio di fotogrammi per l'ultimo cambiamento, poi niente.
     for t in 1500..1503 {
         d.tick(t);
-        render(&mut d);
+        d.frame(&mut px, 640);
     }
     assert!(!d.tick(1503));
 }
@@ -6636,6 +6636,7 @@ fn scelta_del_colore() {
     d.pointer(640, 500);
     calma(&mut d);
     d.click(640, 500);
+    calma(&mut d);
     let c = ora(&mut d).unwrap();
     assert!([c >> 16, c >> 8 & 255, c & 255].iter().all(|&k| k > 0xF0), "la carta: {c:x}");
     // Esc chiude, e con «Senza colore» torna com'era.

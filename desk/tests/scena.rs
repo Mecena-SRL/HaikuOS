@@ -49,11 +49,24 @@ fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingr
                     d.event(Event::Key(k, Mods { shift: m == 1, alt: m == 2, ctrl: m == 3, sup: m == 4 }));
                 }
                 75..=90 => ora += [33, 400, 1500][c.n(3) as usize],
-                91..=97 => {
+                91..=95 => {
                     let k = ALL_APPS[c.n(ALL_APPS.len() as i32) as usize];
                     if k != AppKind::Camera {
                         d.open(k, None);
                     }
+                }
+                96 if c.n(2) == 0 => {
+                    // Sullo schermo ha disegnato qualcun altro.
+                    a.fill(passo | 0xFF00_0000);
+                    d.invalidate();
+                }
+                // Una memoria nuova.
+                96 => a.fill(0),
+                97 => {
+                    // La lente si accende e si spegne.
+                    d.lente = 8;
+                    d.frame(&mut a, w as usize);
+                    d.lente = 4;
                 }
                 _ => d.show(VISTE[c.n(7) as usize]),
             }
@@ -67,6 +80,7 @@ fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingr
             d.draw_pointer(&mut b, w as usize);
             let n = a.iter().zip(&b).filter(|(a, b)| a != b).count();
             assert_eq!(n, 0, "seme {seme} passo {passo} evento {e}: pixel rimasti indietro");
+            assert!(a.iter().all(|p| p >> 24 == 255), "seme {seme} passo {passo} evento {e}: pixel non opachi");
         }
     }
 }
