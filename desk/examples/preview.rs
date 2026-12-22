@@ -3588,6 +3588,49 @@ fn main() {
         haiku_desk::vpn::set_tutto(true);
         shot(&mut d, &dir, "rete_vpn");
     }
+    // Impostazioni › Rete › Wi-Fi con una radio finta: cerca, sceglie, collega.
+    if want("wifi") {
+        use haiku_desk::wifi::{Lavoro, Radio, Rete, Stato};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        /// Lavori chiesti e finiti; quello chiesto per ultimo è una ricerca (0) o un collegamento (1).
+        static FATTI: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+        static RADIO: Radio = Radio {
+            chiedi: |l| {
+                FATTI[2].store(matches!(l, Lavoro::Collega { .. }) as u32, Relaxed);
+                FATTI[0].fetch_add(1, Relaxed) + 1
+            },
+            esito: |id| {
+                let r = |nome: &str, segnale, protetta| Rete { nome: nome.into(), canale: 6, segnale, protetta, ok: true };
+                (id <= FATTI[1].load(Relaxed)).then(|| Ok(if FATTI[2].load(Relaxed) == 0 { vec![r("Casa", -41, true), r("Bar Centrale", -63, false), r("Officina", -78, true)] } else { vec![] }))
+            },
+            ricorda: |_, _| {},
+            stato: || (FATTI[2].load(Relaxed) == 1).then(|| Stato { rete: "Bar Centrale".into(), collegata: FATTI[1].load(Relaxed) == FATTI[0].load(Relaxed), smesso: false }),
+        };
+        haiku_desk::wifi::set(&RADIO);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        let st = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st(&mut d), haiku_desk::apps::settings::Pane::Network);
+        for (n, fatto, k) in [("wifi_ferma", 0, 0), ("wifi_cerca", 0, 600), ("wifi_reti", 1, 0), ("wifi_scelta", 1, 2001), ("wifi_collega", 1, 601), ("wifi_collegata", 2, 0)] {
+            FATTI[1].store(fatto, Relaxed);
+            if k > 0 {
+                d.settle();
+                d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                let r = d.frame_of(id).unwrap().inset(24);
+                let (x, y) = loop {
+                    let (x, y) = haiku_desk::apps::settings::dove(st(&mut d), k).expect(n);
+                    if r.contains(x, y) {
+                        break (x, y);
+                    }
+                    d.key(Key::Down, Mods::NONE);
+                    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                };
+                d.click(x, y);
+            }
+            shot(&mut d, &dir, n);
+        }
+    }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
         // porta alla voce, frecce, Evidenzia le modifiche.
