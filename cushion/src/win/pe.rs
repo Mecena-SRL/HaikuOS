@@ -80,7 +80,7 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 20] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
+    const S: [&str; 29] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 

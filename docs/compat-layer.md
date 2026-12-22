@@ -108,8 +108,9 @@ Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`.
 **La rete** (`hcrt/src/ws.rs`) è Winsock intero dentro il programma, sopra gli stessi collegamenti di Linux (`cushion/src/net.rs`, da
 `HaikuSock` in `win.rs`): nomi, TCP, IPv6, attese con `select`, `WSAPoll`, eventi e messaggi alle finestre. La prima volta il programma
 resta fermo e lo decide la persona: nel Terminale con s o n, in una finestra con la fascia «vuole usare la rete» (`Finestra::fascia`). Se è
-no, il programma riceve l'errore di Windows per «vietato». Niente porte in ascolto, UDP oltre ai nomi, operazioni sovrapposte
-(`WSARecv` con `OVERLAPPED`: le usano i programmi Go), né accesso con l'utente di un dominio.
+no, il programma riceve l'errore di Windows per «vietato». Le operazioni sovrapposte (`OVERLAPPED`, code di risposte, `ConnectEx`: la rete dei
+programmi Go) partono subito se possono, se no le finisce il thread `watch` (`WAITS`, `advance`). Niente porte in ascolto, UDP oltre ai nomi,
+funzioni richiamate alla fine, né accesso con l'utente di un dominio.
 
 **Altri programmi.** `CreateProcess`, `system`, `_popen` e `_spawn…` (`hcrt/src/spawn.rs`) avviano un altro `.exe` nella stessa sandbox, con gli
 stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i soli tre canali, non le altre

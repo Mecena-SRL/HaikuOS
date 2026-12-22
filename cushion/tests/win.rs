@@ -80,9 +80,8 @@ fn sistema() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
-/// La rete (`apps/win/rete.c`), e la stessa cosa senza permesso.
-#[test]
-fn rete() {
+/// Un server che ripete quello che riceve, e saluta quando l'altro ha finito: la sua porta.
+fn eco() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || for c in l.incoming() {
@@ -95,6 +94,13 @@ fn rete() {
             let _ = c.write_all(b"addio");
         });
     });
+    port
+}
+
+/// La rete (`apps/win/rete.c`), e la stessa cosa senza permesso.
+#[test]
+fn rete() {
+    let port = eco();
     let go = |net: Option<&dyn haiku_cushion::net::Net>| {
         let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_| {});
         (r.out, r.code, r.err)
@@ -103,6 +109,14 @@ fn rete() {
     let attesa = "0 202\n10.1.2.3:http, 11001, 10.1.2.3\n80 2, 70000 70005, o\n1 1 1 3, eco 0\ncollegato 0, scrive 4, ciaoaddio, chiuso\nrifiutato 10061 10061\n";
     assert_eq!((out.as_str(), code), (attesa, 0), "{err}");
     assert_eq!(go(None).0, "0 202\nsenza rete: 11002, socket 10013\n");
+}
+
+/// Le operazioni sovrapposte (`apps/win/coda.c`).
+#[test]
+fn coda() {
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_| {});
+    let attesa = "1 1\n0\ncollega 0 997\ncollegato 1 5 7 0\n0\nletto 1 5 7 0\nprima\nlegge -1 997, 0 996\nmandato 1 4 7 0\nletto 1 4 7 0\ntanti 150000 150000\nevento 258 0 1 3\nannulla 1 0\nannullato 0 0 7 995\nfine 1 5 7 0\nfine 1 0 7 0\nrifiutato 0 0 9 1225\ndoppia 1 1 0 109\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
 /// Un programma che ne avvia altri (`apps/win/figli.c`), e un tasto preso senza Invio.

@@ -117,7 +117,7 @@ const BUILD: u64 = 19045;
 const EPOCH: u64 = 116_444_736_000_000_000;
 
 /// Gli errori che `code` può dare, a parole.
-const MESSAGES: [(u32, &str); 16] = [
+const MESSAGES: [(u32, &str); 23] = [
     (2, "The system cannot find the file specified."),
     (3, "The system cannot find the path specified."),
     (4, "The system cannot open the file."),
@@ -134,6 +134,13 @@ const MESSAGES: [(u32, &str); 16] = [
     (10050, "A socket operation encountered a dead network."),
     (126, "The specified module could not be found."),
     (127, "The specified procedure could not be found."),
+    (995, "The operation was cancelled."),
+    (1225, "The remote computer refused the connection."),
+    (10013, "Network access is not allowed."),
+    (10054, "The connection was closed by the remote computer."),
+    (10060, "The connection timed out."),
+    (10061, "The remote computer refused the connection."),
+    (11001, "The host was not found."),
 ];
 
 fn filetime(ns: u64) -> u64 {
@@ -1063,12 +1070,7 @@ impl Session {
             }
             // Serve solo a interrompere un altro thread a metà: chi lo chiede (Go) sa farne a meno.
             "SuspendThread" => fail!(5, 0xFFFF_FFFF),
-            "CreateIoCompletionPort" => {
-                if a[1] != 0 {
-                    return Ok(a[1]); // un file che finisce le sue operazioni subito
-                }
-                handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0))
-            }
+            "HaikuPort" => handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0)),
             "PostQueuedCompletionStatus" => {
                 let Some(Obj::Port(q)) = obj!(a[0]) else { fail!(6, 0) };
                 if q.borrow().len() >= 4096 {
@@ -1221,6 +1223,8 @@ impl Session {
             }
             "DuplicateHandle" => {
                 let h = match a[1] {
+                    // Senza un posto per quella nuova si vuole solo chiudere la vecchia.
+                    _ if a[3] == 0 => 0,
                     BAD => BAD,
                     THIS => handle(or!(self.add(t, Obj::Thread(tid), 0).map_err(|_| EMFILE), 0)),
                     h => {
@@ -1230,6 +1234,9 @@ impl Session {
                     }
                 };
                 put64!(a[3], h);
+                if a[6] & 1 != 0 && a[1] < THIS {
+                    self.p(t)?.fds.get_mut(fd(a[1]) as usize).map(Option::take);
+                }
                 1
             }
             "CreatePipe" => {
@@ -1262,7 +1269,7 @@ impl Session {
                 }
                 1
             }
-            "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
+            "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };

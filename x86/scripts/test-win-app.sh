@@ -8,7 +8,7 @@ set -uo pipefail
 exe=$(realpath "$1"); shift
 cd "$(dirname "$0")/.."
 if [ -z "${PRONTO:-}" ]; then
-  gzip -9c "$exe" > build/win-app.gz
+  mkdir -p build; gzip -9c "$exe" > build/win-app.gz
   WIN_APP=$PWD/build/win-app.gz KERNEL_FEATURES=win-app bash scripts/build.sh > build/win-app-build.log 2>&1 || { tail -20 build/win-app-build.log; echo "FALLITO build"; exit 1; }
   cp build/haikuos.img build/win-app.img
 fi

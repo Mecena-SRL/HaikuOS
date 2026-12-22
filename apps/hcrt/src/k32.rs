@@ -694,8 +694,6 @@ k! {
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
     fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
-    /// `OVERLAPPED`: da noi leggere e scrivere finisce subito, l'esito è già lì.
-    fn GetOverlappedResult(_h: Handle, o: *const usize, n: *mut u32, _wait: i32) -> i32 { *n = *o.add(1) as u32; (*o as i32 == 0) as i32 }
     fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
     /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
     fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {

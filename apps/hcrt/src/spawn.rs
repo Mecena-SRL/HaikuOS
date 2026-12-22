@@ -122,6 +122,14 @@ k! {
         *o = x;
         1
     }
+    /// Le aggiunte a `STARTUPINFO` (quali maniglie passare): al figlio vanno comunque solo i tre canali.
+    fn InitializeProcThreadAttributeList(p: usize, n: u32, _f: u32, size: *mut usize) -> i32 {
+        let need = 48 + 24 * n as usize;
+        let had = core::mem::replace(&mut *size, need);
+        if p == 0 || had < need { err(122) as i32 } else { 1 }
+    }
+    fn UpdateProcThreadAttribute(_p: usize, _f: u32, _k: usize, _v: usize, _n: usize, _o: usize, _r: usize) -> i32 { 1 }
+    fn DeleteProcThreadAttributeList(_p: usize) {}
     fn CreateProcessA(app: *const u8, cmd: *const u8, p: usize, t: usize, i: i32, how: u32, env: *const u16, dir: *const u8, si: *const u8, o: *mut [usize; 3]) -> i32 {
         CreateProcessW(w(app).p(), w(cmd).p(), p, t, i, how, env, w(dir).p(), si, o)
     }
