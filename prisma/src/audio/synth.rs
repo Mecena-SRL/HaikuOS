@@ -1278,10 +1278,20 @@ impl Part {
         &self.notes
     }
 
+    /// Lascia le note della partitura; quelle tenute a mano sullo stesso strumento restano.
+    fn release(&mut self) {
+        let Part { inst, offs, .. } = self;
+        offs.drain(..).for_each(|o| inst.note_off(o.1));
+    }
+
     fn locate(&mut self, pos: u64) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.next = self.notes.partition_point(|n| n.start < pos);
+        // Chi arriva a metà di una nota tenuta la sente, invece di aspettare la prossima.
+        for n in self.notes[..self.next].iter().filter(|n| n.start + n.len > pos) {
+            self.inst.note_on(n.pitch, n.vel);
+            self.offs.push((n.start + n.len, n.pitch));
+        }
     }
 }
 
@@ -1319,8 +1329,7 @@ impl Source for Part {
     }
 
     fn stop(&mut self) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.pos = u64::MAX;
     }
 }
@@ -1565,12 +1574,13 @@ mod tests {
         }
         let at = |a: usize, b: usize, v: f32| l[a..b].iter().all(|x| *x == v);
         assert!(at(0, 1000, 0.0) && at(1000, 1200, 1.0) && l[1200] == 2.0 && at(1201, 1500, 1.0) && at(1500, 1510, 1.0) && at(1510, 6000, 0.0));
-        // Salto indietro: si riparte puliti dalla nuova posizione.
+        // Salto indietro: si riparte dalla nuova posizione, con le note che lì sono tenute.
         let mut l2 = vec![0.0; 100];
         let mut r2 = vec![0.0; 100];
         part.render(1100, &mut l2, &mut r2);
-        assert!(l2.iter().all(|x| *x == 0.0)); // la nota iniziata prima del salto non riparte
+        assert!(l2.iter().all(|x| *x == 1.0)); // la nota iniziata prima del salto è ancora tenuta
         part.stop();
+        l2.fill(0.0);
         part.render(950, &mut l2, &mut r2);
         assert!(l2[..50].iter().all(|x| *x == 0.0) && l2[50..].iter().all(|x| *x == 1.0));
     }

@@ -2,7 +2,7 @@
 //! ascolta fra sei muri), la coda da sedici ritardi intrecciati che non perdono niente se non quello che
 //! perdono i muri, una durata per altezza. In più la piastra, la molla e il suono di un luogo vero.
 use super::super::{dsp::*, math::*};
-use super::{conv::Conv, follow, num, pick, Core, Duck, Family, Info, Time};
+use super::{conv::Conv, follow, gear, num, pick, Core, Duck, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::f32::consts::TAU;
 
@@ -11,7 +11,7 @@ pub(super) static INFO: Info = Info {
     name: "Riverbero",
     family: Family::Space,
     params: &[
-        pick("tipo", "Tipo", &["Stanza", "Sala", "Piastra", "Molla", "Luogo vero"]),
+        gear("tipo", "Tipo", &["Stanza", "Sala", "Piastra", "Molla", "Luogo vero"]),
         num("grande", "Grandezza", "m³", 10.0, 20_000.0, 640.0),
         num("dura", "Dura", "s", 0.1, 20.0, 2.2),
         num("bassi", "Bassi", "%", 30.0, 300.0, 120.0),
@@ -45,6 +45,8 @@ struct Reverb {
     /// Sinistra, destra e la loro media, da cui nascono le riflessioni.
     pre: [Line; 3],
     taps: Vec<Tap>,
+    /// «Parte dopo» in campioni: ci scivola.
+    after: f32,
     early: f32,
     soft: [f32; 2],
     dull: f32,
@@ -79,6 +81,7 @@ impl Reverb {
             v: [0.0; 12],
             pre: [250.0, 250.0, 600.0].map(|d| Line::new(ms(d) + 2)),
             taps: Vec::with_capacity(24),
+            after: -1.0,
             early: 0.0,
             soft: [0.0; 2],
             dull: 0.0,
@@ -182,12 +185,19 @@ impl Core for Reverb {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], key: [&[f32]; 2], _: &Time) {
         let v = self.v;
         let (kind, freeze, wide) = (v[0] as usize, v[11] > 0.5, v[8] / 100.0);
-        let after = v[5] * self.rate / 1000.0;
+        let want = v[5] * self.rate / 1000.0;
+        if self.after < 0.0 {
+            self.after = want;
+        }
+        let near = 1.0 - follow(self.rate, 5.0);
         let melt = [0.5, 0.62, 0.7, 0.0, 0.0][kind];
         let step = 1.0 / (0.012 * self.rate);
         let fall = follow(self.rate, 60.0);
         for (i, (l, r)) in l.iter_mut().zip(r).enumerate() {
             let heard = [key[0][i], key[1][i]];
+            let off = want - self.after;
+            self.after = if off.abs() < 0.01 { want } else { self.after + off * near };
+            let after = self.after;
             self.open = (self.open + if freeze { -step } else { step }).clamp(0.0, 1.0);
             self.pre[0].push(*l);
             self.pre[1].push(*r);
@@ -219,7 +229,7 @@ impl Core for Reverb {
         self.pre.iter_mut().chain(&mut self.lines).chain(self.blur.iter_mut().flatten().map(|b| &mut b.0)).for_each(Line::clear);
         self.springs.iter_mut().for_each(Spring::reset);
         self.place.iter_mut().for_each(Conv::reset);
-        (self.lp, self.soft, self.len, self.veil) = ([[0.0; 2]; LINES], [0.0; 2], self.next, 1.0);
+        (self.lp, self.soft, self.len, self.veil, self.after) = ([[0.0; 2]; LINES], [0.0; 2], self.next, 1.0, -1.0);
     }
 }
 
@@ -238,7 +248,7 @@ impl Reverb {
         let mut early = [0.0; 2];
         if self.early > 0.0 {
             for (d, g) in &self.taps {
-                let x = self.pre[2].at(after as usize + d);
+                let x = if fract(after) == 0.0 { self.pre[2].at(after as usize + d) } else { self.pre[2].read(after + *d as f32) };
                 early = [early[0] + x * g[0], early[1] + x * g[1]];
             }
             for (s, e) in self.soft.iter_mut().zip(&mut early) {

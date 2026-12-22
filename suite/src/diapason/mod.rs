@@ -7,6 +7,7 @@
 //! Tempo in tick: `TPQ` per semiminima (un sedicesimo = 6, si possono fare le terzine).
 //! Formato `.diapason`: righe di testo, vedi `Song::to_text`; si legge anche il vecchio
 //! formato a una traccia (`bpm N` e una nota per riga in sedicesimi).
+mod deck;
 pub mod gen;
 pub mod monta;
 pub mod plugin;

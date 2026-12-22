@@ -1,7 +1,7 @@
 //! Porta: apre su una soglia e chiude su una più bassa. La stessa sa abbassare piano piano, o fare posto a
 //! un'altra traccia, che è la porta al contrario.
 use super::super::math::*;
-use super::{follow, num, pick, Core, Ear, Family, Info, Late, Time};
+use super::{follow, gear, num, Core, Ear, Family, Info, Late, Time};
 use alloc::{boxed::Box, vec::Vec};
 
 pub(super) static INFO: Info = Info {
@@ -9,7 +9,7 @@ pub(super) static INFO: Info = Info {
     name: "Porta",
     family: Family::Order,
     params: &[
-        pick("modo", "Modo", &["Porta", "Abbassa piano piano", "Fa posto"]),
+        gear("modo", "Modo", &["Porta", "Abbassa piano piano", "Fa posto"]),
         num("da", "Solo sopra", "Hz", 20.0, 5000.0, 20.0),
         num("fino", "Solo sotto", "Hz", 100.0, 20_000.0, 20_000.0),
         num("apre", "Apre a", "dB", -80.0, 0.0, -32.0),

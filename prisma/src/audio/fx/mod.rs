@@ -4,7 +4,7 @@
 //! misure, e il suono diretto tenuto in pari col ritardo del cuore. Mentre suona non si alloca: succede
 //! solo alla costruzione e quando un valore nuovo chiede un ritardo più lungo.
 //! Disegno e comandi: docs/studio/diapason-censimento.md, «Gli effetti di sistema».
-use super::dsp::{kweight, Biquad, Coefs, Effect, Filter};
+use super::dsp::{kweight, Biquad, Coefs, Effect, Filter, Knobs};
 use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
@@ -41,14 +41,21 @@ pub struct Param {
     pub max: f32,
     pub def: f32,
     pub pick: &'static [&'static str],
+    /// Cambia il giro del suono: mentre suona non basta girarlo, l'effetto si sostituisce con uno nuovo.
+    pub gear: bool,
 }
 
 const fn num(id: &'static str, name: &'static str, unit: &'static str, min: f32, max: f32, def: f32) -> Param {
-    Param { id, name, unit, min, max, def, pick: &[] }
+    Param { id, name, unit, min, max, def, pick: &[], gear: false }
 }
 
 const fn pick(id: &'static str, name: &'static str, words: &'static [&'static str]) -> Param {
-    Param { id, name, unit: "", min: 0.0, max: (words.len() - 1) as f32, def: 0.0, pick: words }
+    Param { id, name, unit: "", min: 0.0, max: (words.len() - 1) as f32, def: 0.0, pick: words, gear: false }
+}
+
+/// Una scelta che cambia il giro del suono: vedi `Param::gear`.
+const fn gear(id: &'static str, name: &'static str, words: &'static [&'static str]) -> Param {
+    Param { gear: true, ..pick(id, name, words) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +155,10 @@ trait Core: Send {
     fn delay(&self) -> usize {
         0
     }
+    /// Vedi `Knobs::shape`.
+    fn shape(&self) -> usize {
+        self.delay()
+    }
     /// Quanto sta cambiando il volume adesso, in dB; `k` è la banda o il punto.
     fn gain(&self, _k: usize) -> f32 {
         0.0
@@ -171,6 +182,8 @@ trait Core: Send {
 }
 
 const BLOCK: usize = 256;
+/// Una manopola girata mentre suona arriva in venti millesimi di secondo, a passi di tanti campioni.
+const GLIDE: usize = 32;
 
 /// Che cosa si sente.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -195,6 +208,8 @@ pub struct Fx {
     pub on: bool,
     /// Quanto effetto, da 0 a 1.
     pub mix: f32,
+    /// Volume d'uscita, da moltiplicare.
+    pub out: f32,
     pub hear: Hear,
     /// «A volume pari»: Prima si sente forte quanto Dopo, se no vince il più forte.
     pub even: bool,
@@ -204,6 +219,9 @@ pub struct Fx {
     /// I colpi sentiti nell'ultima chiamata (istante, forza), per farne note.
     pub hits: Vec<(usize, f32)>,
     values: Vec<f32>,
+    /// Dove sono arrivati i valori mentre girano, e quanti passi mancano.
+    now_at: Vec<f32>,
+    left: u32,
     core: Box<dyn Core>,
     dry: Late,
     /// Peso dell'effetto e del suono diretto, che si muovono in un centesimo di secondo.
@@ -218,7 +236,14 @@ impl Fx {
         let mut core = (info.make)(rate);
         core.set(&values);
         let dry = Late::new(core.delay());
-        Fx { info, on: true, mix: info.mix, hear: Hear::After, even: true, meter: Meter::default(), now: Time::default(), hits: Vec::with_capacity(16), values, core, dry, w: weights(info, info.mix), step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
+        Fx { info, on: true, mix: info.mix, out: 1.0, hear: Hear::After, even: true, meter: Meter::default(), now: Time::default(), hits: Vec::with_capacity(16), now_at: values.clone(), values, left: 0, core, dry, w: weights(info, info.mix), step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
+    }
+
+    /// Lo stesso, col volume d'uscita moltiplicato da subito per `gain`.
+    pub fn louder(mut self, gain: f32) -> Fx {
+        self.out = gain;
+        self.w = weights(self.info, self.mix).map(|w| w * gain);
+        self
     }
 
     pub fn values(&self) -> &[f32] {
@@ -238,6 +263,8 @@ impl Fx {
                 *x = v.clamp(p.min, p.max);
             }
         }
+        self.now_at.copy_from_slice(&self.values);
+        self.left = 0;
         self.core.set(&self.values);
         if self.core.delay() != self.dry.len() {
             self.dry = Late::new(self.core.delay());
@@ -276,8 +303,11 @@ impl Fx {
         let rate = self.loud[0].rate;
         self.meter = Meter::default();
         self.hits.clear();
-        for (i, (l, r)) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)).enumerate() {
-            let (n, at) = (l.len(), i * BLOCK);
+        let (len, mut at) = (l.len().min(r.len()), 0);
+        while at < len {
+            let n = (len - at).min(if self.left > 0 { GLIDE } else { BLOCK });
+            self.glide();
+            let (l, r) = (&mut l[at..at + n], &mut r[at..at + n]);
             let mut dry = [[0f32; BLOCK]; 2];
             dry[0][..n].copy_from_slice(l);
             dry[1][..n].copy_from_slice(r);
@@ -288,7 +318,7 @@ impl Fx {
                 self.hits.push((at + i, v));
             }
             let even = if self.even { self.loud[0].gain_to(&self.loud[1]) } else { 1.0 };
-            let [wet, dir] = weights(self.info, self.mix);
+            let [wet, dir] = weights(self.info, self.mix).map(|w| w * self.out);
             let to = match self.hear {
                 _ if !self.on => [0.0, 1.0],
                 Hear::After => [wet, dir],
@@ -314,6 +344,18 @@ impl Fx {
                 self.meter.input[c] = top(&dry[c][..n], self.meter.input[c]);
                 self.meter.output[c] = top(if c == 0 { l } else { r }, self.meter.output[c]);
             }
+            at += n;
+        }
+    }
+
+    /// Un passo dei valori verso dove li vuole la mano; le scelte scattano subito.
+    fn glide(&mut self) {
+        if self.left > 0 {
+            for (i, (x, to)) in self.now_at.iter_mut().zip(&self.values).enumerate() {
+                *x = if self.left == 1 || !self.info.param(i).pick.is_empty() { *to } else { *x + (to - *x) / self.left as f32 };
+            }
+            self.left -= 1;
+            self.core.set(&self.now_at);
         }
     }
 }
@@ -344,6 +386,17 @@ impl Effect for Fx {
         self.now.beat = frame as f64 / self.loud[0].rate as f64 * self.now.bpm as f64 / 60.0;
         self.now.rolling = true;
     }
+    fn knobs(&self) -> Option<Knobs<'_>> {
+        let gears = self.values.iter().enumerate().filter(|(i, _)| self.info.param(*i).gear);
+        Some(Knobs { id: self.info.id, shape: gears.fold(self.core.shape(), |s, (_, v)| s.wrapping_mul(31).wrapping_add(*v as usize)), values: &self.values, mix: [self.mix, self.out] })
+    }
+    fn turn(&mut self, to: &Knobs) {
+        [self.mix, self.out] = to.mix;
+        if to.values != self.values {
+            self.values.copy_from_slice(to.values);
+            self.left = (0.02 * self.loud[0].rate) as u32 / GLIDE as u32;
+        }
+    }
 }
 
 /// Quanto effetto e quanto suono diretto per una manopola sola.
@@ -363,7 +416,7 @@ impl Late {
     pub fn new(n: usize) -> Late {
         Late { b: vec![[0.0; 2]; n], i: 0 }
     }
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.b.len()
     }
     pub fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
@@ -380,7 +433,7 @@ impl Late {
         self.i = (self.i + 1) % self.b.len();
         y
     }
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.b.fill([0.0; 2]);
     }
 }
@@ -450,7 +503,7 @@ impl Duck {
     }
     #[inline]
     fn tick(&mut self, key: [f32; 2]) -> f32 {
-        if self.depth <= 0.0 {
+        if self.depth <= 0.0 && self.g < 0.01 {
             return 1.0;
         }
         self.env = key[0].abs().max(key[1].abs()).max(self.env * self.down);
