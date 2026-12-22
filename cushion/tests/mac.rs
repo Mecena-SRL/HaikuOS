@@ -1,0 +1,57 @@
+//! Programmi del Mac nel layer: li mette in memoria il nostro `apps/hmac`, che dà loro anche la libreria di sistema.
+mod host;
+use haiku_cushion::files::{Files, Tree, What};
+use host::{run, Real};
+
+fn bin(n: &str) -> String {
+    format!("{}/../apps/bin/mac-{n}-x86_64", env!("CARGO_MANIFEST_DIR"))
+}
+fn cartella(n: &str) -> String {
+    let d = std::env::temp_dir().join(format!("hmac-{n}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d.to_str().unwrap().into()
+}
+
+/// La libreria C, con le stesse prove di quella per Windows (`apps/win/libc.c`).
+#[test]
+fn libreria_c() {
+    let d = cartella("libc");
+    let r = run(&mut Real::new(), &d, &[&bin("libc"), "a b", ""], "", None, |_| {});
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!((r.out.as_str(), r.code), ("[a b][]\n0 errori\nfine\n", 0), "{}", r.err);
+}
+
+/// Quello che il Mac ha di suo (`apps/mac/sistema.c`): thread, segnali, `kqueue`, processi, `sysctl`, librerie.
+#[test]
+fn sistema() {
+    let d = cartella("sistema");
+    let r = run(&mut Real::new(), &d, &[&bin("sistema")], "", None, |_| {});
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
+/// Insieme a una shell Linux, nella stessa sessione; e un Mach-O rotto non fa danni.
+#[test]
+fn con_linux() {
+    let d = cartella("linux");
+    let sh = |c: &str| run(&mut Real::new(), &d, &["/bin/sh", "-c", c], "", None, |_| {});
+    let r = sh(&format!("{0} figlio | tr a-z A-Z; {0} muto; echo $?", bin("sistema")));
+    assert_eq!(r.out, "SONO\n5\n", "{}", r.err);
+    let b = std::fs::read(bin("sistema")).unwrap();
+    for n in [16, 40, 900, 5000] {
+        std::fs::write(format!("{d}/rotto{n}"), &b[..n]).unwrap();
+    }
+    let r = sh("chmod +x rotto*; for i in rotto*; do ./$i 2>/dev/null; echo $?; done");
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(r.out.lines().count() == 4 && r.out.lines().all(|l| l != "0"), "{}", r.out);
+}
+
+/// Nel mondo tutto finto, come nel kernel: niente file di sistema, e alla fine non resta niente.
+#[test]
+fn da_solo() {
+    let mut f = Tree::default();
+    f.put("/x/libc", What::File, std::fs::read(bin("libc")).unwrap(), true).unwrap();
+    let prima = f.used();
+    let r = run(&mut f, "/x", &["/x/libc"], "", None, |_| {});
+    assert_eq!((r.code, f.used()), (0, prima), "{}{}", r.out, r.err);
+}

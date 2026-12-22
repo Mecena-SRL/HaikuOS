@@ -68,7 +68,8 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 
 **macOS:** la licenza Apple permette VM di macOS solo su un Mac che esegue già macOS
 ([analisi](https://eclecticlight.co/2022/08/04/virtualisation-on-apple-silicon-macs-8-how-apple-limits-vms/)). Con HaikuOS
-come sistema principale non c'è una strada lecita: per le app Mac resta il doppio avvio.
+come sistema principale non c'è una strada lecita per macOS intero: resta il doppio avvio. I singoli programmi del Mac girano invece nel
+layer, con una libreria di sistema scritta da noi ([compat-layer.md](compat-layer.md) §0.4).
 
 ## 5. Android: cosa è realistico
 
