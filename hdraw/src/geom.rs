@@ -57,10 +57,14 @@ impl Rect {
         let y0 = self.y.min(o.y);
         Rect::new(x0, y0, self.r().max(o.r()) - x0, self.b().max(o.b()) - y0)
     }
-    /// I pezzi della riga `y`, da `x0` a `x1`, fuori da qui.
-    pub fn fuori(&self, x0: i32, x1: i32, y: i32) -> impl Iterator<Item = (i32, i32)> {
-        let (a, b) = if y >= self.y && y < self.b() && self.w > 0 { (self.x, self.r()) } else { (x1, x1) };
-        [(x0, x1.min(a)), (x0.max(b), x1)].into_iter().filter(|(x0, x1)| x0 < x1)
+    /// Quel che resta togliendo `o`: sopra, sotto, a sinistra e a destra (anche vuoti).
+    pub fn meno(&self, o: &Rect) -> [Rect; 4] {
+        let o = self.intersect(o);
+        if o.is_empty() {
+            return [*self, o, o, o];
+        }
+        let da = |x, y, r, b| Rect::new(x, y, r - x, b - y);
+        [da(self.x, self.y, self.r(), o.y), da(self.x, o.b(), self.r(), self.b()), da(self.x, o.y, o.x, o.b()), da(o.r(), o.y, self.r(), o.b())]
     }
     /// Taglia `n` punti dal lato sinistro: (parte tagliata, resto).
     pub fn split_left(&self, n: i32) -> (Rect, Rect) {
@@ -114,20 +118,31 @@ pub const fn mix(a: Color, b: Color, t: u32) -> Color {
     (al << 24) | (r << 16) | (g << 8) | bl
 }
 
-/// Compone `src` (con la sua alfa moltiplicata per `cov` / 255) sopra il pixel opaco `dst`.
-#[inline]
-pub fn over(dst: u32, src: Color, cov: u32) -> u32 {
-    let a = ((src >> 24) * cov + 127) / 255;
-    if a == 0 {
-        return dst;
-    }
-    if a >= 255 {
-        return src | 0xFF00_0000;
-    }
-    let u = 255 - a;
-    let rb = ((src & 0xFF00FF) * a + (dst & 0xFF00FF) * u + 0x800080) >> 8 & 0xFF00FF;
-    let g = ((src & 0x00FF00) * a + (dst & 0x00FF00) * u + 0x008000) >> 8 & 0x00FF00;
-    0xFF00_0000 | rb | g
+/// Un'alfa (0..=255) in parti su 256: il niente è 0 e il tutto è 256.
+#[inline(always)]
+pub const fn parti(a: u32) -> u32 {
+    a + (a >> 7)
+}
+
+/// `v` / 255 al più vicino, fino a 255·255.
+#[inline(always)]
+pub const fn su255(v: u32) -> u32 {
+    (v + 128 + (v + 128 >> 8)) >> 8
+}
+
+/// Da `a` verso `b` di `t` parti su 256, un canale per volta.
+#[inline(always)]
+pub const fn verso(a: u32, b: u32, t: u32) -> u32 {
+    let u = 256 - t;
+    let rb = ((a & 0xFF_00FF) * u + (b & 0xFF_00FF) * t + 0x80_0080) >> 8 & 0xFF_00FF;
+    let ag = ((a >> 8 & 0xFF_00FF) * u + (b >> 8 & 0xFF_00FF) * t + 0x80_0080) & 0xFF00_FF00;
+    rb | ag
+}
+
+/// `src`, con la sua alfa per `cov` / 255, sopra il pixel opaco `dst`.
+#[inline(always)]
+pub const fn over(dst: u32, src: Color, cov: u32) -> u32 {
+    verso(dst, src | 0xFF00_0000, parti(su255((src >> 24) * cov)))
 }
 
 /// Aggiunge numeri a un'impronta a 64 bit.

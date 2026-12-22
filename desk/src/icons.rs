@@ -190,6 +190,8 @@ pub enum Sym {
     Alarm,
     /// Barre laterali.
     Vassoio, Invia, Allega, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
+    /// Attenzione: il triangolo col punto esclamativo.
+    Avviso,
 }
 
 pub struct Icons {
@@ -868,6 +870,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Legami => "collegamento",
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
+        Sym::Avviso => "avviso",
         Sym::Rispondi => "rispondi",
         _ => return None,
     })

@@ -154,7 +154,12 @@ impl Posta {
             let y = r[1] + 12 + k as i32 * (fh + 8);
             label(o, x, self.ty(y, fh), 0, 0, TEXT2, 0, n);
             let fr = [x + lw, y, w - lw, fh];
-            self.field(o, fr, &f[k], if k == 0 { "nome@esempio.it" } else { "" }, at == k);
+            if k == 0 {
+                campo_con(o, fr, (at == 0) as u8 | T_PERSONE, &f[0], "nome@esempio.it");
+                self.campo_a = [fr[0], fr[1], fr[2].min(fs * 30), fh];
+            } else {
+                self.field(o, fr, &f[k], "", at == k);
+            }
             self.hits.push((fr, Hit::Field(k)));
         }
         let y = r[1] + 12 + 2 * (fh + 8);
@@ -228,6 +233,13 @@ impl Posta {
             verb(o, 30, 0, 12 + S_INVIA, "Ctrl Invio", "Metti in uscita");
             if !self.narrow() {
                 verb(o, 31, 0, 8, "Esc", "Bozze");
+            }
+            let chi = self.chi();
+            if !chi.is_empty() {
+                suggeriti(o, self.campo_a, false);
+                for c in chi {
+                    suggerito(o, P_VOLTO, "", name(c), c.split_once('<').map_or("", |a| a.1.trim_end_matches('>')));
+                }
             }
         } else {
             menu(o, "Messaggio");

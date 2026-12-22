@@ -10,6 +10,7 @@ pub mod draw;
 mod larghi;
 pub mod posti;
 pub use posti::Posti;
+pub mod rivedi;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,14 @@ pub fn filtri(q: &str) -> (Vec<&str>, &str) {
         v.push(w);
         r = dopo;
     }
+    (v, r)
+}
+
+/// Le persone già messe in un «A:» («Giulia Rossi <giulia@esempio.it>, »), ognuna chiusa da una virgola, e quel che si
+/// sta scrivendo. Il sistema le mostra come gettoni (`draw::T_PERSONE`).
+pub fn persone(q: &str) -> (Vec<&str>, &str) {
+    let mut v: Vec<&str> = q.split(", ").collect();
+    let r = v.pop().unwrap_or("");
     (v, r)
 }
 
@@ -290,6 +299,18 @@ pub struct Testo<S: Side = ()> {
     indice: (u32, Vec<(usize, u8, String)>),
     /// Il clic è cominciato sulla barra laterale: trascinando non si sceglie testo.
     sul_lato: bool,
+    /// Le parole che possono finire quella che si sta scrivendo (`finisci`), se l'app le vuole.
+    sugg: Vec<String>,
+    pub suggerisce: bool,
+    /// Gli sbagli si segnano sulla riga (`rivedi`), se l'app lo vuole; l'ultimo tasto era una lettera (la parola che
+    /// si sta scrivendo non è ancora sbagliata); la parentesi che non torna in una versione del testo.
+    pub rivede: bool,
+    batte: bool,
+    parentesi: (u32, Option<(usize, rivedi::Nota)>),
+    /// Lo sbaglio sotto il cursore nell'ultimo disegno: dove, che cos'è, come si scrive.
+    pub sbaglio: Option<([i32; 4], rivedi::Nota)>,
+    /// Dove sta il cursore nell'ultimo disegno.
+    punto: [i32; 2],
 }
 
 /// Le pagine della barra laterale di chi scrive.
@@ -364,6 +385,13 @@ impl<S: Side> Testo<S> {
             voci: Vec::new(),
             indice: (u32::MAX, Vec::new()),
             sul_lato: false,
+            sugg: Vec::new(),
+            suggerisce: false,
+            rivede: false,
+            batte: false,
+            parentesi: (u32::MAX, None),
+            sbaglio: None,
+            punto: [0; 2],
         }
     }
 
@@ -1082,6 +1110,15 @@ impl<S: Side> Testo<S> {
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.ver;
+        if k & K_SYS == 0 {
+            let s = core::mem::take(&mut self.sugg);
+            if let Some(s) = (k & K_MENU != 0).then(|| s.get((k as u16).wrapping_sub(draw::SUGG) as usize)).flatten() {
+                let da = self.parola_a_meta().map_or(s.len(), str::len);
+                self.put(&s[da..], false);
+                self.follow();
+                return Some(true);
+            }
+        }
         let used = if self.lato_key(k) {
             self.follow();
             true
@@ -1108,8 +1145,81 @@ impl<S: Side> Testo<S> {
         used.then_some(self.ver != v)
     }
 
+    /// Quel che è già scritto della parola prima del cursore, se la parola finisce lì.
+    fn parola_a_meta(&self) -> Option<&str> {
+        let w = |c: char| c.is_alphanumeric() || c == '_';
+        let (l, r) = self.lines.get(self.cur.row)?.split_at(byte(&self.lines[self.cur.row], self.cur.col));
+        let p = &l[l.trim_end_matches(w).len()..];
+        (chars(p) > 2 && !r.starts_with(w) && !p.starts_with(|c: char| c.is_ascii_digit())).then_some(p)
+    }
+
+    /// Le parole del testo che cominciano così, dalle righe più vicine; almeno due lettere più lunghe.
+    fn finisci(&self) -> Vec<String> {
+        let (mut v, r) = (Vec::<String>::new(), self.cur.row);
+        let Some(p) = self.parola_a_meta() else { return v };
+        for d in 0..1000 {
+            for l in [r.checked_sub(d), (d > 0).then_some(r + d)].into_iter().flatten().filter_map(|r| self.lines.get(r)) {
+                for t in l.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                    if t.starts_with(p) && chars(&t[p.len()..]) > 1 && t.len() < 80 && !v.iter().any(|x| x == t) {
+                        v.push(t.into());
+                    }
+                }
+            }
+            if v.len() > 5 {
+                break;
+            }
+        }
+        v.truncate(6);
+        v
+    }
+
+    /// Gli sbagli della riga `r`, tranne la parola che si sta ancora scrivendo.
+    pub fn sbagli(&mut self, r: usize) -> Vec<rivedi::Nota> {
+        if !self.rivede || r >= self.lines.len() {
+            return Vec::new();
+        }
+        if !self.lang.code() {
+            let mut v = rivedi::prosa(&self.lines[r]);
+            v.retain(|n| !self.batte || r != self.cur.row || n.a != self.cur.col);
+            return v;
+        }
+        if self.parentesi.0 != self.ver {
+            self.parentesi = (self.ver, rivedi::parentesi(&self.lines, self.lang));
+        }
+        // Quella appena aperta si chiuderà.
+        self.parentesi.1.iter().filter(|p| p.0 == r && (p.1.giusto.is_some() || r != self.cur.row)).map(|p| p.1.clone()).collect()
+    }
+
+    /// Lo sbaglio `n` della riga `r` tocca il cursore, e non si sta scegliendo altro.
+    pub fn tocca(&self, r: usize, n: &rivedi::Nota) -> bool {
+        self.focus.is_none() && self.sel().is_none() && r == self.cur.row && (n.da..=n.a).contains(&self.cur.col)
+    }
+
+    /// Alt+Invio: corregge lo sbaglio sotto il cursore, se no l'ultimo prima, se no il primo dopo. Il cursore resta
+    /// dov'era nel testo.
+    pub fn correggi(&mut self) -> bool {
+        let (q, n) = (self.cur, self.lines.len());
+        self.batte = false;
+        for d in 0..n {
+            // La riga del cursore, su fino in cima, poi dal fondo.
+            let r = (q.row + n - d) % n;
+            let Some(s) = self.sbagli(r).into_iter().filter(|s| s.giusto.is_some()).min_by_key(|s| if self.tocca(r, s) { 0 } else if r == q.row { 1 + s.da.abs_diff(q.col) } else { usize::MAX - s.da }) else { continue };
+            let g = s.giusto.unwrap_or_default();
+            self.edit(at(r, s.da), at(r, s.a), &g, false);
+            let c = if r != q.row || q.col < s.da { q.col } else { (q.col.max(s.a) + chars(&g)).saturating_sub(s.a - s.da) };
+            self.go(at(q.row, c), false);
+            self.follow();
+            return true;
+        }
+        false
+    }
+
     fn press(&mut self, k: u32) -> bool {
         let (ctrl, shift) = (k & K_CTRL != 0, k & K_SHIFT != 0);
+        self.batte = false;
+        if k == K_ALT | 13 && self.rivede {
+            return self.correggi();
+        }
         let b = k & !(K_CTRL | K_SHIFT | K_ALT);
         if !matches!(b, K_UP | K_DOWN | K_PGUP | K_PGDN) {
             self.want = None;
@@ -1189,6 +1299,10 @@ impl<S: Side> Testo<S> {
                 Some(c) => {
                     let mut s = [0u8; 4];
                     self.put(c.encode_utf8(&mut s), true);
+                    self.batte = true;
+                    if self.suggerisce {
+                        self.sugg = self.finisci();
+                    }
                 }
                 None => return false,
             },
@@ -1229,6 +1343,15 @@ impl<S: Side> Testo<S> {
             14 => c('g'),
             20 => K_F1 + 10,
             30 => c('d'),
+            31 => {
+                self.suggerisce = !self.suggerisce;
+                return Some(false);
+            }
+            32 => {
+                self.rivede = !self.rivede;
+                return Some(false);
+            }
+            draw::CORREGGI => return self.correggi().then_some(true),
             15 => {
                 self.case = !self.case;
                 return Some(false);

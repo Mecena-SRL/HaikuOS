@@ -18,6 +18,8 @@ pub mod vp8;
 mod vp8tab;
 pub mod vp9;
 
+pub use simd::V;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Truncated,

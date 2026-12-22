@@ -2,27 +2,27 @@
 use crate::geom::{alpha, luma, Color, Rect};
 use crate::lista::Lista;
 use crate::raster::{path_mask, Mask, Seg};
-use crate::tela::{Cosa, Disegno, Griglia, Scorte, Tela};
+use crate::tela::{Angoli, Cosa, Disegno, Griglia, Scorte, Tela};
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::sync::atomic::AtomicU32;
 
 pub enum Dove<'a> {
     Elenco(&'a mut Lista),
-    /// Pixel larghi e alti così; gli angoli messi via, con rettangolo e raggio.
-    Pixel(Tela<'a>, (i32, i32), Vec<(Rect, i32, Vec<AtomicU32>)>),
+    /// Pixel larghi e alti così; gli angoli messi via, con rettangolo e raggio; le forme già calcolate.
+    Pixel(Tela<'a>, (i32, i32), Vec<(Rect, i32, Vec<AtomicU32>)>, Angoli),
 }
 
 impl<'a> Dove<'a> {
     /// Subito in `buf`, `w`×`h` pixel a righe di `passo`.
     pub fn pixel(buf: &'a mut [u32], w: i32, h: i32, passo: usize) -> Dove<'a> {
-        Dove::Pixel(Tela { buf, passo, x: 0, y: 0, alfa: false }, (w, h), Vec::new())
+        Dove::Pixel(Tela { buf, passo, x: 0, y: 0, alfa: false }, (w, h), Vec::new(), Angoli::default())
     }
 
     /// Un disegno, la parte che cade in `clip` (dentro i pixel che ci sono), con opacità `op`.
     pub fn metti(&mut self, clip: Rect, op: u32, cosa: Cosa) {
         match self {
             Dove::Elenco(l) => l.metti(clip, op, cosa),
-            Dove::Pixel(t, misura, _) => {
+            Dove::Pixel(t, misura, _, forme) => {
                 let (area, mut s) = (cosa.area().intersect(&clip), Scorte::default());
                 if area.is_empty() {
                     return;
@@ -30,7 +30,8 @@ impl<'a> Dove<'a> {
                 if let Cosa::Vetro { f, passate, .. } = cosa {
                     s.vetri = vec![Some(Arc::new(Griglia::di(area, f, passate, t.buf, t.passo, *misura)))];
                 }
-                t.disegna(&Disegno { area, op, cosa }, area, &s);
+                let q = forme.di(&cosa);
+                t.disegna(&Disegno { area, op, cosa, q }, area, &s);
             }
         }
     }
@@ -47,7 +48,7 @@ impl<'a> Dove<'a> {
             Dove::Pixel(t, ..) => {
                 let s = Scorte { lettere: v.collect(), ..Scorte::default() };
                 let n = s.lettere.len() as u32;
-                t.disegna(&Disegno { area: clip, op, cosa: Cosa::Scritta { da: 0, n, y, base, obliquo, c } }, clip, &s);
+                t.disegna(&Disegno { area: clip, op, cosa: Cosa::Scritta { da: 0, n, y, base, obliquo, c }, q: None }, clip, &s);
             }
         }
     }
@@ -66,11 +67,11 @@ impl<'a> Dove<'a> {
     pub fn prendi(&mut self, clip: Rect, r: Rect, rad: i32) {
         match self {
             Dove::Elenco(l) => l.prendi(clip, r, rad),
-            Dove::Pixel(t, _, v) => {
+            Dove::Pixel(t, _, v, _) => {
                 let mut s = Scorte::default();
                 s.angoli.resize_with((4 * rad * rad) as usize, AtomicU32::default);
                 let area = r.intersect(&clip);
-                t.disegna(&Disegno { area, op: 255, cosa: Cosa::Prendi { r, rad, da: 0 } }, area, &s);
+                t.disegna(&Disegno { area, op: 255, cosa: Cosa::Prendi { r, rad, da: 0 }, q: None }, area, &s);
                 v.push((r, rad, s.angoli));
             }
         }
@@ -79,10 +80,11 @@ impl<'a> Dove<'a> {
     pub fn rendi(&mut self, clip: Rect) {
         match self {
             Dove::Elenco(l) => l.rendi(clip),
-            Dove::Pixel(t, _, v) => {
+            Dove::Pixel(t, _, v, forme) => {
                 if let Some((r, rad, angoli)) = v.pop() {
                     let area = r.intersect(&clip);
-                    t.disegna(&Disegno { area, op: 255, cosa: Cosa::Rendi { r, rad, da: 0 } }, area, &Scorte { angoli, ..Scorte::default() });
+                    let cosa = Cosa::Rendi { r, rad, da: 0 };
+                    t.disegna(&Disegno { area, op: 255, q: forme.di(&cosa), cosa }, area, &Scorte { angoli, ..Scorte::default() });
                 }
             }
         }
@@ -92,7 +94,7 @@ impl<'a> Dove<'a> {
     pub fn luce(&mut self, r: Rect) -> Option<u32> {
         match self {
             Dove::Elenco(l) => l.luce(r),
-            Dove::Pixel(t, (w, h), _) => {
+            Dove::Pixel(t, (w, h), ..) => {
                 let r = r.intersect(&Rect::new(0, 0, *w, *h));
                 let (mut s, mut n) = (0, 0);
                 for y in (r.y..r.b()).step_by(4) {
