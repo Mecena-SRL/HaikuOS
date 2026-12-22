@@ -732,9 +732,9 @@ impl<'a> Build<'a> {
             b = [b[0].min(x - w * anchor), b[1].min(y - r.size * 0.95), b[2].max(far - w * anchor), b[3].max(y + r.size * 0.25)];
         }
         let length = e.attr("textLength").and_then(|v| length(v, cx.vp.0, s.font_size)).map(|l| (l, e.attr("lengthAdjust") == Some("spacingAndGlyphs")));
-        if runs.iter().any(|r| r.0.along.is_some()) {
-            b = [f32::MIN / 4.0, f32::MIN / 4.0, f32::MAX / 4.0, f32::MAX / 4.0];
-        }
+        // Lungo una linea il testo non si allontana più della sua altezza.
+        let along = |r: &(Run, _)| r.0.along.as_ref()?.0.extent(&ID).map(|a| [a[0] - r.0.size, a[1] - r.0.size, a[2] + r.0.size, a[3] + r.0.size]);
+        b = runs.iter().fold(None, |a, r| super::join(a, along(r))).unwrap_or(b);
         // Ora che si sa dove sta il testo, i colori che ne seguono il riquadro.
         let runs = runs.into_iter().map(|(r, s)| Run { ink: if cx.clip { white(false) } else { self.ink(s, Some(b), cx) }, ..r }).collect();
         out.push(Node::Text(Box::new(Text { m: cx.m, runs, length, area: b })));

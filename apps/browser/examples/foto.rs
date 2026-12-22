@@ -119,14 +119,18 @@ fn main() {
             let doc = &it.host.doc;
             let sheets = doc.descendants(0).into_iter().filter(|n| doc.element(*n).is_some_and(|e| matches!(&*e.name, "style" | "link"))).filter_map(|n| it.host.sheet_text(n));
             save("css", sheets.collect::<Vec<_>>().join("\n").into_bytes());
-            let mut boxes = String::new();
-            for n in doc.descendants(0) {
-                let (Some(e), r) = (doc.element(n), page.box_of(n, &view).unwrap_or_default()) else { continue };
-                boxes += &format!("{}#{}.{} {} {} {} {}\n", e.name, e.id().unwrap_or(""), e.attr("class").unwrap_or("").replace(char::is_whitespace, "."), r.x, r.y, r.w, r.h);
-            }
-            save("box", boxes.into_bytes());
             save("txt", page.items.iter().map(|i| format!("{:.600}\n", format!("{i:?}"))).collect::<String>().into_bytes());
         }
         println!("{url}: caricata {load:.0} ms, disposta {again:.1} ms, disegnata {:.1} e poi {:.1} ms, {} comandi, {}x{}", shots[0], shots[1], page.items.len(), page.width, page.height);
+        if std::env::var("SALVA").is_ok() {
+            let it = b.page_mut().unwrap();
+            let mut boxes = String::new();
+            for n in it.host.doc.descendants(0) {
+                let r = it.rect(n);
+                let Some(e) = it.host.doc.element(n) else { continue };
+                boxes += &format!("{}#{}.{} {} {} {} {}\n", e.name, e.id().unwrap_or(""), e.attr("class").unwrap_or("").replace(char::is_whitespace, "."), r[0], r[1], r[2], r[3]);
+            }
+            save("box", boxes.into_bytes());
+        }
     }
 }

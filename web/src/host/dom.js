@@ -1360,14 +1360,68 @@ const attachShadow = (host, o) => {
 
 // ── SVG ─────────────────────────────────────────────────────────────────────────────────────────
 
+const UNITS = ["", "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc"], PX = { cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 4 / 3, pc: 16 };
+const box = (el) => {
+  const [x = 0, y = 0, width = 0, height = 0] = (el.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  return { x, y, width, height };
+};
+const liveBox = (el) => {
+  const o = {};
+  for (const k of keys(box(el))) defineProperty(o, k, { get: () => box(el)[k], set: (v) => el.setAttribute("viewBox", Object.values({ ...box(el), [k]: +v }).join(" ")), enumerable: true });
+  return o;
+};
 class SVGLength {
+  #el;
+  #k;
+  #text = "0";
   constructor(el, k) {
-    read(this, { value: () => parseFloat(el.getAttribute(k)) || 0, valueInSpecifiedUnits: () => parseFloat(el.getAttribute(k)) || 0, valueAsString: () => el.getAttribute(k) ?? "0", unitType: 1 });
+    this.#el = el;
+    this.#k = k;
+  }
+  /** Quanti px vale l'unità in cui è scritta. */
+  get #px() {
+    const u = UNITS[this.unitType], el = this.#el, k = this.#k ?? "";
+    if (u === "em" || u === "ex") return (el ? parseFloat(getComputedStyle(el).fontSize) : 16) / (u === "ex" ? 2 : 1);
+    if (u !== "%") return PX[u] ?? 1;
+    const o = el?.ownerSVGElement, v = o ? box(o) : {}, { width: w = 0, height: h = 0 } = v.width && v.height ? v : (o ?? el)?.getBoundingClientRect() ?? {};
+    return (/x|^width|Width$/.test(k) ? w : /y|^height|Height$/.test(k) ? h : Math.hypot(w, h) / Math.SQRT2) / 100;
+  }
+  get valueAsString() {
+    const el = this.#el, k = this.#k;
+    return el ? el.getAttribute(k) ?? (el.localName === "svg" && (k === "width" || k === "height") ? "100%" : "0") : this.#text;
+  }
+  set valueAsString(v) {
+    if (this.#el) this.#el.setAttribute(this.#k, v);
+    else this.#text = String(v);
+  }
+  get unitType() {
+    return UNITS.lastIndexOf(this.valueAsString.match(/[a-z%]*$/i)[0].toLowerCase());
+  }
+  get valueInSpecifiedUnits() {
+    return parseFloat(this.valueAsString) || 0;
+  }
+  set valueInSpecifiedUnits(v) {
+    this.valueAsString = v + UNITS[this.unitType];
+  }
+  get value() {
+    return this.valueInSpecifiedUnits * this.#px;
+  }
+  set value(v) {
+    this.valueInSpecifiedUnits = v / this.#px;
+  }
+  newValueSpecifiedUnits(type, v) {
+    this.valueAsString = v + UNITS[type];
+  }
+  convertToSpecifiedUnits(type) {
+    const v = this.value;
+    this.newValueSpecifiedUnits(type, 1);
+    this.value = v;
   }
 }
 class SVGAnimatedLength {
   constructor(el, k) {
-    read(this, { baseVal: () => new SVGLength(el, k), animVal: () => new SVGLength(el, k) });
+    const v = new SVGLength(el, k);
+    read(this, { baseVal: v, animVal: v });
   }
 }
 class SVGAnimatedString {
@@ -1377,15 +1431,134 @@ class SVGAnimatedString {
     defineProperty(this, "animVal", { get: d.get, enumerable: true });
   }
 }
-const box = (el) => {
-  const [x, y, width, height] = (el.getAttribute("viewBox") ?? "0 0 0 0").split(/[\s,]+/).map(Number);
-  return { x, y, width, height };
-};
+let owned, written;
+class SVGTransform {
+  #at = "";
+  #own;
+  constructor() {
+    assign(this, { type: 1, matrix: new DOMMatrix(), angle: 0 });
+  }
+  static {
+    ["UNKNOWN", "MATRIX", "TRANSLATE", "SCALE", "ROTATE", "SKEWX", "SKEWY"].forEach((k, value) => [this, this.prototype].forEach((o) => defineProperty(o, `SVG_TRANSFORM_${k}`, { value, enumerable: true })));
+    owned = (t, f) => void (t.#own = f);
+    written = (t) => t.#text();
+  }
+  #to(type, matrix, angle = 0, at = "") {
+    assign(this, { type, matrix, angle });
+    this.#at = at;
+    this.#own?.();
+  }
+  setMatrix(m) {
+    this.#to(1, new DOMMatrix(m));
+  }
+  setTranslate(x, y = 0) {
+    this.#to(2, new DOMMatrix().translate(x, y));
+  }
+  setScale(x, y = x) {
+    this.#to(3, new DOMMatrix().scale(x, y));
+  }
+  setRotate(a, x = 0, y = 0) {
+    this.#to(4, new DOMMatrix().translate(x, y).rotate(a).translate(-x, -y), a, x || y ? ` ${x} ${y}` : "");
+  }
+  setSkewX(a) {
+    this.#to(5, new DOMMatrix().skewX(a), a);
+  }
+  setSkewY(a) {
+    this.#to(6, new DOMMatrix().skewY(a), a);
+  }
+  #text() {
+    const { a, b, c, d, e, f } = this.matrix, g = this.angle;
+    return ["", `matrix(${a} ${b} ${c} ${d} ${e} ${f})`, `translate(${e} ${f})`, `scale(${a} ${d})`, `rotate(${g}${this.#at})`, `skewX(${g})`, `skewY(${g})`][this.type];
+  }
+}
+/** L'attributo `transform` come elenco: cambiarne un pezzo riscrive l'attributo. */
+class SVGTransformList {
+  #el;
+  #text = "";
+  #all = [];
+  constructor(el) {
+    this.#el = el;
+  }
+  see() {
+    const text = this.#el.getAttribute("transform") ?? "";
+    if (text !== this.#text) {
+      this.#all = [];
+      for (const [, k, v] of text.matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
+        const t = new SVGTransform(), n = v.trim().split(/[\s,]+/).map(Number);
+        t[`set${k[0].toUpperCase()}${k.slice(1)}`]?.(...(k === "matrix" ? [n] : n));
+        this.#all.push(t);
+      }
+      this.#own(text);
+    }
+    return this;
+  }
+  #own(text) {
+    this.#text = text;
+    this.#all.forEach((t) => owned(t, () => this.#put()));
+    keys(this).forEach((k) => delete this[k]);
+    assign(this, this.#all);
+  }
+  #put(back) {
+    this.#own(this.#all.map(written).join(" "));
+    if (this.#text) this.#el.setAttribute("transform", this.#text);
+    else this.#el.removeAttribute("transform");
+    return back;
+  }
+  #cut(i, n, ...t) {
+    if (i >= this.see().#all.length + (n ? 0 : 1)) throw new DOMException(`The index provided (${i}) is greater than or equal to the maximum bound (${this.#all.length}).`, "IndexSizeError");
+    const out = this.#all.splice(i, n, ...t);
+    return this.#put(t[0] ?? out[0]);
+  }
+  get numberOfItems() {
+    return this.see().#all.length;
+  }
+  get length() {
+    return this.numberOfItems;
+  }
+  getItem(i) {
+    if (i >= this.numberOfItems) throw new DOMException(`The index provided (${i}) is greater than or equal to the maximum bound (${this.#all.length}).`, "IndexSizeError");
+    return this.#all[i];
+  }
+  clear() {
+    this.#all = [];
+    this.#put();
+  }
+  initialize(t) {
+    this.#all = [];
+    return this.#cut(0, 0, t);
+  }
+  appendItem(t) {
+    return this.#cut(this.numberOfItems, 0, t);
+  }
+  insertItemBefore(t, i) {
+    return this.#cut(Math.min(i, this.numberOfItems), 0, t);
+  }
+  replaceItem(t, i) {
+    return this.#cut(i, 1, t);
+  }
+  removeItem(i) {
+    return this.#cut(i, 1);
+  }
+  createSVGTransformFromMatrix(m) {
+    const t = new SVGTransform();
+    t.setMatrix(m);
+    return t;
+  }
+  consolidate() {
+    if (!this.numberOfItems) return null;
+    const t = this.createSVGTransformFromMatrix(this.#all.reduce((m, t) => m.multiply(t.matrix), new DOMMatrix()));
+    this.#all = [t];
+    return this.#put(t);
+  }
+  [iter]() {
+    return this.see().#all[iter]();
+  }
+}
 const flat = (el) => ($.flatPath(el) ?? []);
 
 give({
   DOMRectReadOnly, DOMRect, DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, WebKitCSSMatrix: DOMMatrix, AbstractRange, StaticRange, Range, Selection, NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, DOMImplementation, XPathResult,
-  AnimationEffect, KeyframeEffect, Animation, CSSTransition, CSSAnimation, AnimationTimeline, DocumentTimeline, ShadowRoot, SVGLength, SVGAnimatedLength, SVGAnimatedString,
+  AnimationEffect, KeyframeEffect, Animation, CSSTransition, CSSAnimation, AnimationTimeline, DocumentTimeline, ShadowRoot, SVGLength, SVGAnimatedLength, SVGAnimatedString, SVGTransform, SVGTransformList,
 });
 
 /** Chiama con l'elemento come primo argomento. */
@@ -1465,15 +1638,22 @@ return {
   animated: on((el, k) => {
     const o = ($.lengths ??= new WeakMap()), m = o.get(el) ?? {};
     o.set(el, m);
-    return (m[k] ??= k === "class" || k === "href" ? new SVGAnimatedString(el, k) : k === "viewBox" ? read({}, { baseVal: () => box(el), animVal: () => box(el) }) : new SVGAnimatedLength(el, k));
+    if (k === "transform") {
+      const v = (m[k] ??= new SVGTransformList(el));
+      return read({}, { baseVal: () => v.see(), animVal: () => v.see() });
+    }
+    return (m[k] ??= k === "class" || k === "href" ? new SVGAnimatedString(el, k) : k === "viewBox" ? read({}, { baseVal: liveBox(el), animVal: liveBox(el) }) : new SVGAnimatedLength(el, k));
   }),
   bbox: on((el) => {
     const m = $.svgBox(el);
     return new DOMRect(...m);
   }),
   ctm: on((el, page) => new DOMMatrix($.svgMatrix(el, page))),
-  point: () => new DOMPoint(),
-  matrix: () => new DOMMatrix(),
+  /** `createSVG…` */
+  shape: (k, m) => {
+    if (k === "Transform") return new SVGTransformList().createSVGTransformFromMatrix(m);
+    return k === "Point" ? new DOMPoint() : k === "Matrix" ? new DOMMatrix() : k === "Rect" ? new DOMRect() : k === "Length" ? new SVGLength() : { value: 0 };
+  },
   pathLength: on((el) => {
     const v = flat(el);
     let n = 0;

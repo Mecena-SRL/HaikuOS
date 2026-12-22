@@ -381,7 +381,7 @@ static JS: &[(&str, &str)] = &[
       ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
       Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
     ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
-      KeyframeEffect Animation CSSTransition CSSAnimation AnimationTimeline DocumentTimeline ShadowRoot SVGLength SVGAnimatedLength SVGAnimatedString", include_str!("dom.js")),
+      KeyframeEffect Animation CSSTransition CSSAnimation AnimationTimeline DocumentTimeline ShadowRoot SVGLength SVGAnimatedLength SVGAnimatedString SVGTransform SVGTransformList", include_str!("dom.js")),
     ("Cache CacheStorage ServiceWorker ServiceWorkerRegistration ServiceWorkerContainer caches", include_str!("storage.js")),
     ("ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextEncoderStream TextDecoderStream \
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),

@@ -1542,6 +1542,12 @@ impl Interp {
     }
 }
 
+/// Un attributo di SVG come `SVGAnimated…`: `el.width.baseVal`.
+macro_rules! animated {
+    ($k:literal) => {
+        Def(concat!("get ", $k), 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &[$k.into()]))
+    };
+}
 pub static SVG: &[Def] = &[
     Def("get style", 0, |it, t, _| style_attr(it, t)),
     Def("get dataset", 0, |it, t, _| dataset(it, t)),
@@ -1562,19 +1568,37 @@ pub static SVG: &[Def] = &[
     Def("getTotalLength", 0, |it, t, a| it.js(window::JS_DOM, "pathLength", t, a)),
     Def("getPointAtLength", 1, |it, t, a| it.js(window::JS_DOM, "pathPoint", t, a)),
     Def("getComputedTextLength", 0, |it, t, a| it.js(window::JS_DOM, "textLength", t, a)),
-    Def("get href", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["href".into()])),
-    Def("get width", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["width".into()])),
-    Def("get height", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["height".into()])),
-    Def("get x", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["x".into()])),
-    Def("get y", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["y".into()])),
-    Def("get r", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["r".into()])),
-    Def("get cx", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["cx".into()])),
-    Def("get cy", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["cy".into()])),
-    Def("get viewBox", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["viewBox".into()])),
+    animated!("href"),
+    animated!("width"),
+    animated!("height"),
+    animated!("x"),
+    animated!("y"),
+    animated!("x1"),
+    animated!("y1"),
+    animated!("x2"),
+    animated!("y2"),
+    animated!("r"),
+    animated!("rx"),
+    animated!("ry"),
+    animated!("cx"),
+    animated!("cy"),
+    animated!("viewBox"),
+    animated!("transform"),
 ];
 pub static SVG_ROOT: &[Def] = &[
-    Def("createSVGPoint", 0, |it, t, a| it.js(window::JS_DOM, "point", t, a)),
-    Def("createSVGMatrix", 0, |it, t, a| it.js(window::JS_DOM, "matrix", t, a)),
+    Def("createSVGPoint", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Point".into()])),
+    Def("createSVGMatrix", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Matrix".into()])),
+    Def("createSVGRect", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Rect".into()])),
+    Def("createSVGLength", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Length".into()])),
+    Def("createSVGNumber", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Number".into()])),
+    Def("createSVGTransform", 0, |it, _, _| it.js(window::JS_DOM, "shape", &Value::Undef, &["Transform".into()])),
+    Def("createSVGTransformFromMatrix", 1, |it, _, a| it.js(window::JS_DOM, "shape", &Value::Undef, &["Transform".into(), arg(a, 0).clone()])),
+    def!(fun el "getElementById" 1 |it, n, a| {
+        let id = it.arg_str(a, 0)?;
+        let d = &it.host.doc;
+        let k = d.descendants(n).into_iter().find(|k| *k != n && d.element(*k).is_some_and(|e| e.id() == Some(id.as_str())));
+        it.node_val(k)
+    }),
 ];
 
 pub static SCRIPT: &[Def] = &[

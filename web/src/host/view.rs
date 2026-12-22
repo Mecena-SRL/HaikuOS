@@ -265,16 +265,8 @@ impl Interp {
         if h.doc.element(n).is_none_or(|e| e.ns != Namespace::Svg) {
             return [0.0; 4];
         }
-        let Some((m, b, path)) = self.drawn(n, true) else { return [0.0; 4] };
-        let r = match path {
-            Some(p) => p.extent(&m).unwrap_or([m[4], m[5], m[4], m[5]]),
-            None => {
-                let v = [(b[0], b[1]), (b[0] + b[2], b[1]), (b[0], b[1] + b[3]), (b[0] + b[2], b[1] + b[3])].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
-                let ends = |f: fn(&(f32, f32)) -> f32| v.iter().map(f).fold((f32::MAX, f32::MIN), |a, x| (a.0.min(x), a.1.max(x)));
-                let (x, y) = (ends(|p| p.0), ends(|p| p.1));
-                [x.0, y.0, x.1, y.1]
-            }
-        };
+        let Some((m, b, _)) = self.drawn(n, true) else { return [0.0; 4] };
+        let r = crate::svg::turned([b[0], b[1], b[0] + b[2], b[1] + b[3]], &m);
         [r[0], r[1], r[2] - r[0], r[3] - r[1]].map(f64::from)
     }
     /// Misura di un elemento, bordi compresi, senza trasformazioni (`offsetWidth`, `offsetHeight`).
@@ -324,7 +316,12 @@ impl Interp {
         self.host.layout();
         let h = &self.host;
         let mut top = n;
+        // sulla pagina, quello che serve solo ad altri non sta da nessuna parte
+        let spare = |n: NodeId| h.doc.element(n).is_some_and(|e| matches!(&*e.name, "defs" | "clipPath" | "mask" | "marker" | "symbol" | "pattern" | "filter" | "linearGradient" | "radialGradient"));
         while let Some(p) = h.doc.parent(top).filter(|p| h.doc.element(*p).is_some_and(|e| e.ns == Namespace::Svg)) {
+            if page && spare(top) {
+                return None;
+            }
             top = p;
         }
         let (r, s, base) = (h.bare(top)?, h.show.styles.get(top)?, h.base());
