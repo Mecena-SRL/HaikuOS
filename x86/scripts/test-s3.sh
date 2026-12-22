@@ -33,7 +33,7 @@ for _ in range(900):
         time.sleep(1); cmd("system_wakeup"); break
     time.sleep(0.1)
 for _ in range(300):
-    if b"core secondari" in open("build/s3.log", "rb").read(): break
+    if b"dopo S3" in open("build/s3.log", "rb").read(): break
     time.sleep(0.1)
 time.sleep(2)
 try: cmd("quit")
@@ -41,7 +41,7 @@ except Exception: pass
 os._exit(0)
 PY
   wait $q; rc=$?
-  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && ! grep -qaF "[ERRORE]" build/s3.log
+  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && grep -qaF "[acpi] thread di app in corso ripresi dopo S3" build/s3.log && ! grep -qaF "[ERRORE]" build/s3.log
   then echo "OK    sospensione S3 ($m)"; else echo "FALLITO sospensione S3 ($m, uscita $rc)"; tail -5 build/s3.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale

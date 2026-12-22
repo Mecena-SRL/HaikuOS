@@ -8,8 +8,7 @@ use crate::pkg::{Task, Work, ANY_NODE};
 pub const APPS: usize = 16;
 pub const THREADS: usize = 8;
 
-/// Un thread che gira senza sosta vuole un core intero (sotto il tetto `pkg::CEIL`, quindi mai due
-/// sullo stesso). Se i core grandi sono finiti si provano i piccoli, che per lo stesso tempo di CPU
+/// Un thread che gira senza sosta vuole un core intero (`Work::Whole`: mai due sullo stesso). Se i core grandi sono finiti si provano i piccoli, che per lo stesso tempo di CPU
 /// fanno meno lavoro: 400 e 200 riempiono un core da 512 e uno da 256.
 const LOADS: [u16; 3] = [800, 400, 200];
 
@@ -90,18 +89,61 @@ impl AppCores {
             if self.apps[app as usize].cpu[t].is_some() {
                 continue;
             }
-            let Some(cpu) = self.one(fed, links, app, t) else { break };
-            self.apps[app as usize].cpu[t] = Some(cpu);
+            if self.place(fed, links, app, t).is_none() {
+                break;
+            }
             have += 1;
         }
         Some(self.apps[app as usize])
+    }
+
+    /// Un core per il thread `t` dell'app (quello che ha già, se ce l'ha). `None`: nessuno libero.
+    pub fn place<L: Link>(&mut self, fed: &mut Federation, links: &mut [L], app: u8, t: usize) -> Option<u16> {
+        let have = *self.apps.get(app as usize)?.cpu.get(t)?;
+        if have.is_none() {
+            self.apps[app as usize].cpu[t] = self.one(fed, links, app, t);
+        }
+        self.apps[app as usize].cpu[t]
+    }
+
+    /// Il thread `t` lascia il suo core.
+    pub fn leave<L: Link>(&mut self, fed: &mut Federation, links: &mut [L], app: u8, t: usize) {
+        if (app as usize) < APPS && t < THREADS {
+            self.free(fed, links, app, t);
+        }
+    }
+
+    /// Core del thread `t` secondo la federazione, all'ultimo `sync`.
+    pub fn core_of(&self, app: u8, t: usize) -> Option<u16> {
+        *self.apps.get(app as usize)?.cpu.get(t)?
+    }
+
+    /// Pacchetto del thread `t` secondo la federazione.
+    pub fn package_of(&self, fed: &Federation, app: u8, t: usize) -> Option<u8> {
+        self.core_of(app, t).and_then(|_| fed.where_is(Self::id(app, t))).map(|(p, _)| p)
+    }
+
+    /// Rilegge dalla federazione dove stanno i thread, dopo bilanciamenti e guasti. Chi è rimasto
+    /// senza core smette di aspettare là: lo ricolloca chi chiama, con `place`, anche su un core piccolo.
+    pub fn sync<L: Link>(&mut self, fed: &mut Federation, links: &mut [L]) {
+        for app in 0..APPS {
+            for t in 0..THREADS {
+                if self.apps[app].cpu[t].is_some() {
+                    let id = Self::id(app as u8, t);
+                    self.apps[app].cpu[t] = fed.where_is(id).map(|(_, c)| c);
+                    if self.apps[app].cpu[t].is_none() {
+                        let _ = fed.end(links, id);
+                    }
+                }
+            }
+        }
     }
 
     /// Un core che nessun'altra app sta usando per il thread `t`.
     fn one<L: Link>(&self, fed: &mut Federation, links: &mut [L], app: u8, t: usize) -> Option<u16> {
         let id = Self::id(app, t);
         for load in LOADS {
-            let task = Task { id, work: Work::Heavy, group: app as u16 + 1, load, need: 0, node: ANY_NODE };
+            let task = Task { id, work: Work::Whole, group: app as u16 + 1, load, need: 0, node: ANY_NODE };
             if let Ok((_, cpu)) = fed.place(links, task) {
                 if !self.apps.iter().any(|a| a.cpu.contains(&Some(cpu))) {
                     return Some(cpu);

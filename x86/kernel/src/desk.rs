@@ -174,6 +174,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         crate::nic::poll_all();
         crate::nasd::poll();
+        crate::cpumk::organize();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -711,6 +712,7 @@ fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
 
 /// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
 fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
+    crate::cpumk::organize();
     for _ in 0..64 {
         let Some((b, mouse)) = crate::input::byte() else { break };
         let mut evs: [Option<Event>; 3] = [None; 3];

@@ -13,8 +13,10 @@ use haiku_cpu::fed::Federation;
 use haiku_cpu::feat::{self, Arm64};
 use haiku_cpu::ident::{self, Class};
 use haiku_cpu::pkg::CpuMk;
+use haiku_cpu::run::{End, Hw, Organizer};
 use haiku_cpu::topo::{self, Cpu, Topology};
 use haiku_mk::chan::Chan;
+use haiku_mk::userland::MAX_APPS;
 
 use crate::puts;
 
@@ -170,7 +172,7 @@ pub fn init(cores: u32) {
     let (fed, links) = federate(&t, &reserved);
     let _g = Guard::enter();
     // SAFETY: sotto il lock.
-    unsafe { *core::ptr::addr_of_mut!(SCHED) = Some(Sched { fed, links, apps: AppCores::new() }) };
+    unsafe { *core::ptr::addr_of_mut!(SCHED) = Some(Sched { fed, links, apps: AppCores::new(), org: Box::new(Organizer::new()), zero: None }) };
     puts("[cpu] scheduler delle app: ");
     dec((0..cores).filter(|&c| !reserved(c)).count() as u32);
     puts(" core per le app, scelti dalla federazione\n");
@@ -193,6 +195,98 @@ struct Sched {
     fed: Box<Federation>,
     links: Vec<Link>,
     apps: AppCores,
+    org: Box<Organizer>,
+    /// Esito del turno fatto sul core 0 (lo esegue `organize`, qui dentro).
+    zero: Option<usize>,
+}
+
+/// Ingresso di ogni app affidata all'organizzatore.
+static ENTRY: [AtomicU64; MAX_APPS] = [const { AtomicU64::new(0) }; MAX_APPS];
+/// App chiuse (bit) di cui l'organizzatore deve ancora dimenticare i thread fermi.
+static CLOSED: AtomicU32 = AtomicU32::new(0);
+/// Millisecondo dell'ultimo passo.
+static BEAT: AtomicU64 = AtomicU64::new(0);
+
+fn thread_job(arg: usize) -> usize {
+    let (app, t) = (arg >> 8, arg & 0xFF);
+    crate::user::run_until_asked(app as u8, t, ENTRY[app].load(Ordering::Relaxed)) as usize
+}
+
+struct Cpus<'a>(&'a mut Option<usize>);
+
+impl Hw for Cpus<'_> {
+    fn start(&mut self, app: u8, t: usize, cpu: usize) -> bool {
+        let arg = (app as usize) << 8 | t;
+        if cpu == 0 {
+            // Il core che organizza: un turno adesso (fino al tick), poi si torna al kernel.
+            return self.0.is_none() && {
+                *self.0 = Some(thread_job(arg));
+                true
+            };
+        }
+        let ok = crate::smp::POOL.submit(cpu, thread_job, arg);
+        if ok {
+            // SAFETY: barriera, poi evento a tutti i core in `wfe`.
+            unsafe { asm!("dsb ish", "sev", options(nostack)) };
+        }
+        ok
+    }
+    fn stop(&mut self, cpu: usize) {
+        if cpu != 0 {
+            crate::smp::preempt(cpu);
+        }
+    }
+    fn ended(&mut self, cpu: usize) -> Option<End> {
+        let v = if cpu == 0 { self.0.take() } else { crate::smp::POOL.take(cpu) }? as u64;
+        Some(if v == crate::user::PREEMPTED { End::Paused } else { End::Done(v) })
+    }
+}
+
+fn now_ms() -> u64 {
+    crate::timer::count() / (crate::timer::freq() / 1000).max(1)
+}
+
+impl Sched {
+    /// I thread fermi delle app chiuse non devono ripartire: l'app dopo può avere lo stesso numero.
+    fn forget_closed(&mut self) {
+        let mask = CLOSED.swap(0, Ordering::AcqRel);
+        for app in (0..MAX_APPS as u8).filter(|a| mask & 1 << a != 0) {
+            self.org.cancel(&mut self.fed, &mut self.links, &mut self.apps, app, haiku_mk::userland::KILLED);
+        }
+    }
+
+    fn step(&mut self) -> bool {
+        self.forget_closed();
+        self.org.step(&mut self.fed, &mut self.links, &mut self.apps, &mut Cpus(&mut self.zero), now_ms(), &mut crate::user::cpu_threads)
+    }
+}
+
+/// Affida all'organizzatore `n` thread dell'app `app` (già caricata), da `entry`: partono al prossimo
+/// battito e da lì cambiano core da soli quando serve.
+pub fn launch(app: u8, n: usize, entry: u64) -> bool {
+    with(|s| {
+        s.forget_closed();
+        let _ = s.org.collect(app); // esiti vecchi mai letti
+        s.org.launch(app, n, now_ms()) && {
+            ENTRY[app as usize].store(entry, Ordering::Relaxed);
+            true
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Il battito del monolite (al massimo uno per ms): thread, core, quote, carichi e guasti
+/// (`haiku_cpu::run`). Solo dal core 0, dai cicli del kernel.
+pub fn organize() {
+    let now = now_ms();
+    if BEAT.swap(now, Ordering::Relaxed) != now {
+        with(Sched::step);
+    }
+}
+
+/// L'app si è chiusa. Si chiama anche da una trappola su un altro core: niente lock.
+pub fn closed(app: u8) {
+    CLOSED.fetch_or(1 << app, Ordering::AcqRel);
 }
 
 static LOCK: AtomicBool = AtomicBool::new(false);
@@ -260,4 +354,56 @@ fn compute(placed: &[(u32, u8, u16)]) -> bool {
         }
         core::hint::spin_loop();
     })
+}
+
+struct FlowApp(u8);
+
+impl haiku_cpu::boot::Flow for FlowApp {
+    fn now_ms(&self) -> u64 {
+        now_ms()
+    }
+    fn beat(&mut self) {
+        organize();
+    }
+    fn count(&self, t: usize) -> u64 {
+        crate::user::count_of(self.0, t)
+    }
+    fn on(&self, t: usize) -> (Option<u16>, Option<u8>) {
+        with(|s| (s.org.cpu(self.0, t), s.apps.package_of(&s.fed, self.0, t))).unwrap_or_default()
+    }
+    fn alive(&self) -> u8 {
+        with(|s| s.fed.summary().alive).unwrap_or(0)
+    }
+    fn kill(&mut self, pkg: u8) {
+        with(|s| haiku_cpu::fed::Link::kill(&mut s.links[pkg as usize]));
+    }
+    fn stats(&self) -> haiku_cpu::run::Stats {
+        with(|s| s.org.stats).unwrap_or_default()
+    }
+}
+
+/// Prova d'avvio dell'organizzatore: un'app vera a quattro thread, un processore che si guasta mentre
+/// gira, i thread che riprendono sugli altri e poi si dividono di nuovo. Con meno core che thread, a turni.
+pub fn flow_selftest() {
+    const APP: u8 = 2;
+    const N: usize = haiku_mk::userland::MAX_THREADS;
+    if !crate::user::load(APP, &haiku_mk::userland::TEST_APP, crate::user::count_code()) || !launch(APP, N, crate::mmu::USER_BASE) {
+        puts("[cpu] ERRORE: organizzatore, app non partita\n");
+        return;
+    }
+    let mut m = haiku_cpu::boot::flow(&mut FlowApp(APP), N);
+    crate::user::kill(APP);
+    // I thread si fermano, i core e le quote tornano al sistema.
+    let t0 = now_ms();
+    let done = loop {
+        organize();
+        if let Some(r) = with(|s| s.org.collect(APP)).flatten() {
+            break r[..N].iter().all(|c| *c == Some(haiku_mk::userland::KILLED));
+        }
+        if now_ms() > t0 + 2000 {
+            break false;
+        }
+    };
+    m.ok &= done && with(|s| s.fed.summary().tasks == 0).unwrap_or(false) && crate::user::idle();
+    haiku_cpu::boot::flow_report(&m, &mut puts);
 }

@@ -135,6 +135,11 @@ pub fn suspend() -> bool {
     if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
         return false;
     }
+    // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
+    if !crate::cpumk::hold() {
+        crate::cpumk::resume();
+        return false;
+    }
     crate::smp::arm();
     let osxsave = unsafe {
         let cr4: u64;
@@ -158,6 +163,7 @@ pub fn suspend() -> bool {
     let t = crate::timer::cycles();
     if unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::cpumk::resume();
         return false;
     }
     if osxsave {
@@ -168,7 +174,9 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
-    crate::smp::restart();
+    let cores = crate::smp::restart();
+    crate::smp::sync_simd(cores); // i thread delle app riprendono con SSE/AVX accesi
+    crate::cpumk::resume();
     true
 }
 

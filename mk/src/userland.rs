@@ -324,11 +324,13 @@ pub struct Monolith {
     pub files: [FileBox; MAX_APPS],
     /// Ultima bitmap finita di ogni app a pixel (`Call::Pixels`).
     pub front: [Front; MAX_APPS],
+    /// Per `cpu_threads`: thread concessi l'ultima volta, e se la quota è stata abbassata apposta.
+    cpu: [(u16, bool); MAX_APPS],
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS] }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS] }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -346,6 +348,7 @@ impl Monolith {
         addr_of_mut!((*p).clock).write((0, 0, [0; 3]));
         addr_of_mut!((*p).files).write_bytes(0, 1);
         addr_of_mut!((*p).front).write_bytes(0, 1);
+        addr_of_mut!((*p).cpu).write_bytes(0, 1);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -357,12 +360,39 @@ impl Monolith {
         if let Some(f) = self.front.get_mut(app as usize) {
             *f = Front::default();
         }
+        if let Some(c) = self.cpu.get_mut(app as usize) {
+            *c = (0, false);
+        }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
     /// Quota in vigore dell'app.
     pub fn grant(&self, app: u8) -> Option<Res> {
         self.sb.grant(app)
+    }
+
+    /// Thread che l'app può far girare adesso, avendone `live` non finiti (lo chiede l'organizzatore
+    /// della CPU a ogni passo). La quota segue l'uso, dalla stessa strada delle richieste dell'app
+    /// (permessi e tetto del manifest): quella dei thread finiti torna subito alle altre app, quella
+    /// che manca arriva appena si libera. Se l'app o il monolite l'hanno abbassata apposta, resta così
+    /// finché non la rialzano. Almeno uno, zero solo se l'app non può girare in sottofondo.
+    pub fn cpu_threads(&mut self, app: u8, live: usize) -> usize {
+        let Some(g) = self.sb.grant(app) else { return live }; // app chiusa: i thread si fermano da soli
+        if !self.sb.may_run(app) {
+            return 0;
+        }
+        let (seen, held) = &mut self.cpu[app as usize];
+        if g.cpu_threads != *seen {
+            *held = g.cpu_threads < *seen;
+        }
+        let want = live.min(u16::MAX as usize) as u16;
+        let mut have = g.cpu_threads;
+        if want < have || (want > have && !*held) {
+            self.sb.handle(&mut self.q, app, Call::Want(Res { cpu_threads: want, ..g }));
+            have = self.sb.grant(app).map_or(0, |g| g.cpu_threads);
+        }
+        *seen = have;
+        (have as usize).clamp(1, live.max(1))
     }
 
     /// Chiamata di sistema: `msg` e `reply` sono indirizzi dell'app. Restituisce l'esito per l'app
@@ -551,7 +581,16 @@ pub fn pixel_pattern(b: u32, x: u32, y: u32) -> u32 {
 }
 
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
-    sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
+    sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| {
+        let p = b.as_ptr() as *const u64;
+        if p as usize % 8 == 0 {
+            // SAFETY: 8 byte validi e allineati. Una lettura sola: l'app può scriverli intanto da un
+            // altro core, e byte per byte (ARM64) si leggerebbe metà valore vecchio e metà nuovo.
+            u64::from_le(unsafe { p.read_volatile() })
+        } else {
+            u64::from_le_bytes(b.try_into().unwrap())
+        }
+    })
 }
 
 /// Lavoro dei thread di prova: somma di splitmix64 su `WORK_LEN` numeri da `t * WORK_LEN`.
@@ -740,5 +779,26 @@ mod tests {
         let data = (0..8).map(|i| ph + 56 * i).find(|&o| bad[o] == 1 && bad[o + 4] & 2 != 0).unwrap(); // PT_LOAD RW
         bad[data + 16..data + 24].copy_from_slice(&0x100u64.to_le_bytes());
         assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
+    }
+
+    #[test]
+    fn quota_dei_thread_segue_l_uso() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(1, &TEST_APP) && m.launch(2, &TEST_APP));
+        // 8 thread meno la riserva: la prima app ne prende 4, la seconda i 3 rimasti.
+        assert_eq!((m.cpu_threads(1, 4), m.cpu_threads(2, 4)), (4, 3));
+        // Due thread della prima finiscono: la loro quota passa alla seconda (tetto 4).
+        assert_eq!((m.cpu_threads(1, 2), m.cpu_threads(2, 4)), (2, 4));
+        assert_eq!(m.grant(1).unwrap().cpu_threads, 2);
+        // L'app si dice ferma: la quota non risale da sola, solo se la richiede.
+        m.sb.handle(&mut m.q, 2, Call::Idle);
+        assert_eq!((m.cpu_threads(2, 4), m.cpu_threads(2, 4)), (1, 1));
+        m.sb.handle(&mut m.q, 2, Call::Want(Res { cpu_threads: 3, ram_kb: 64, ..Res::default() }));
+        assert_eq!(m.cpu_threads(2, 4), 4);
+        // In sottofondo senza permesso: ferma. Chiusa: i thread devono poter uscire.
+        m.sb.set_background(&mut m.q, 1, true);
+        assert_eq!(m.cpu_threads(1, 2), 0);
+        m.fault(2);
+        assert_eq!(m.cpu_threads(2, 4), 4);
     }
 }
