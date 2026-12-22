@@ -1,6 +1,6 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{button, campo, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
@@ -96,10 +96,7 @@ impl Messaggi {
 
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
-        let fr = [x + 10, y + 10, w - 20, lh + 8];
-        campo(o, fr, self.finding, false, &self.find, "Cerca o scrivi a…");
-        self.hits.push((fr, Hit::Find));
-        let mut y0 = fr[1] + fr[3] + 8;
+        let mut y0 = y + 10;
         if !self.folders.is_empty() {
             let mut px = x + 10;
             for i in 0..=self.folders.len() {
@@ -209,7 +206,7 @@ impl Messaggi {
         let tx = x + 24 + lh + 4;
         fit(o, tx, y + 4, w - (tx - x) - 12, 0, TEXT, true, &c.name);
         let sub = if trama { if c.verified { "Trama · verificata" } else { "Trama · cifrata" } } else { "SMS · non cifrata" };
-        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { SAND }, false, sub);
+        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
         hits.push(([x, y, w, hh], Hit::Head));
         let mut top = y + hh;
         if self.head_open {
@@ -396,6 +393,7 @@ impl Messaggi {
             put_str(o, "");
         } else {
             verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
+            cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.rows.len() });
         }
         o.push(4);
         put_str(o, &self.status());
