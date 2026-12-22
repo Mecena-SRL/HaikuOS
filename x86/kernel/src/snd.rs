@@ -352,6 +352,7 @@ pub fn wake() {
     }
     LAST.store(0, Relaxed);
     with(|e| e.wake());
+    BUSY.store(false, Relaxed); // da `sleep`
 }
 
 /// Un'uscita per chi disegna e suona nello stesso ciclo (voce del lettore, Studio): stereo a 16 bit.
@@ -734,6 +735,26 @@ pub fn cook_selftest() {
     let ok = free && ms > 1_700 && s.is_some_and(|s| s.starved == 0);
     let tag = if ok { "[ok]" } else { "[ERRORE]" };
     kprintln!(&format!("{tag} audio calcolato da un altro core ({core:?}): {ms} ms sentiti in 2 s col ciclo principale fermo, {s:?}"));
+}
+
+/// Chi suonava dal vivo prima di S3 suona ancora dopo, e il suo core è tornato.
+#[cfg(all(feature = "audio-test", feature = "prova-s3"))]
+pub fn across_s3(sleep: impl FnOnce()) {
+    let mut v = open(Cosa::Viva(RATE, Box::new(Note(0)), false));
+    v.iter_mut().for_each(|v| v.suona(true));
+    let core = HAND.load(Relaxed);
+    sleep();
+    let turns = |us| {
+        let (t, n) = (timer::now_us(), TURNS.load(Relaxed));
+        while timer::now_us() < t + us {
+            hands();
+        }
+        TURNS.load(Relaxed) - n
+    };
+    turns(200_000);
+    let n = turns(1_000_000);
+    let tag = if n > 500 && core != 0 && HAND.load(Relaxed) != 0 { "[ok]" } else { "[ERRORE]" };
+    kprintln!(&format!("{tag} audio dal vivo dopo S3: {n} giri in 1 s, core {core} prima e {} dopo", HAND.load(Relaxed)));
 }
 
 /// Dal vivo: i giri passano a un core solo loro, e tornano all'interrupt. Una nota, e ciò che entra, per due secondi.

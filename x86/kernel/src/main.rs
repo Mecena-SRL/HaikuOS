@@ -35,6 +35,7 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod gpus;
+mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;
@@ -516,7 +517,11 @@ pub extern "C" fn kmain() -> ! {
                 ar9271::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
-                console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::across_s3(sleep);
+                #[cfg(not(feature = "audio-test"))]
+                sleep();
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });

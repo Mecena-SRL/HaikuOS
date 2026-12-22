@@ -771,6 +771,7 @@ dependencies = [
  "haiku-wg",
  "haiku-wifi",
  "haudio",
+ "hdraw",
  "hvideo",
  "kintsugi",
  "napoletane",

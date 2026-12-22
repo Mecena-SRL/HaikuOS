@@ -58,9 +58,11 @@ pub struct Lista {
     /// Le lettere già in una scritta.
     scritte: usize,
     tessere: Vec<Tessera>,
-    /// Le impronte di ciò che c'è sullo schermo, e chi lo ha dipinto: una scheda, o 0 se il processore.
+    /// Le impronte di ciò che c'è sullo schermo.
     pub(crate) prima: Vec<u64>,
-    pub(crate) chi: u32,
+    /// La scheda video che ha anche lei questo schermo, e le tessere che le mancano: le ha dipinte il processore.
+    pub(crate) scheda: u32,
+    pub(crate) mancano: Vec<bool>,
     pub(crate) vetri: Vec<Vetro>,
     pub(crate) vetri_prima: Vec<(u64, Arc<Griglia>)>,
     luci: Vec<(u64, u32)>,
@@ -83,6 +85,16 @@ pub(crate) fn tessere(tw: i32, r: Rect) -> impl Iterator<Item = (usize, Rect)> {
 /// `c` tocca uno dei quattro angoli di lato `k` di `r`?
 pub(crate) fn angolo(c: &Rect, r: &Rect, k: i32) -> bool {
     k > 0 && (c.x < r.x + k || c.r() > r.r() - k) && (c.y < r.y + k || c.b() > r.b() - k)
+}
+
+/// Aggiunge `r` alle zone `v`: chi si tocca diventa un rettangolo solo.
+pub fn unisci(v: &mut Vec<Rect>, mut r: Rect) {
+    while let Some(k) = v.iter().position(|q| !q.inset(-1).intersect(&r).is_empty()) {
+        r = r.union(&v.swap_remove(k));
+    }
+    if !r.is_empty() {
+        v.push(r);
+    }
 }
 
 /// Quale parte della tessera `q` è `c`.
@@ -198,6 +210,11 @@ impl Lista {
         self.tessere.resize((self.tw * ((h + 63) >> LATO)) as usize, Tessera { h: 0, da: 0 });
         // Sotto a tutto c'è il nero: chi copre lo toglie.
         self.metti(Rect::new(0, 0, w, h), 255, Cosa::Piena { r: Rect::new(0, 0, w, h), rad: 0, c: [0xFF00_0000; 2] });
+    }
+
+    /// Larghezza e altezza del fotogramma.
+    pub fn misure(&self) -> (i32, i32) {
+        (self.w, self.h)
     }
 
     /// Chi tiene le immagini dell'elenco se le ritrova sue.
@@ -387,10 +404,15 @@ impl Lista {
         Some(l)
     }
 
-    /// Le tessere diverse da ciò che c'è sullo schermo, e per ognuna il primo disegno che serve.
-    pub(crate) fn sporche(&self) -> Vec<bool> {
+    /// Sullo schermo ha disegnato qualcun altro: la prossima volta si dipinge tutto.
+    pub fn dimentica(&mut self) {
+        self.prima.clear();
+    }
+
+    /// Le tessere diverse da ciò che c'è sullo schermo, e quelle che dice `anche`.
+    pub(crate) fn sporche(&self, anche: impl Fn(usize) -> bool) -> Vec<bool> {
         let tutte = self.prima.len() != self.tessere.len();
-        let mut v: Vec<bool> = self.tessere.iter().enumerate().map(|(k, t)| tutte || self.prima[k] != t.h).collect();
+        let mut v: Vec<bool> = self.tessere.iter().enumerate().map(|(k, t)| tutte || self.prima[k] != t.h || anche(k)).collect();
         // Per sfocare serve tutto ciò che un vetro guarda, dipinto da capo.
         while let Some(z) = self.vetri.iter().zip(&self.s.vetri).find(|(z, g)| {
             let mut guarda = tessere(self.tw, z.guarda);
@@ -403,21 +425,13 @@ impl Lista {
 
     /// I rettangoli da ridipingere, al massimo quattro, per chi dipinge da sé.
     pub fn zone(&mut self) -> Vec<Rect> {
-        let v = self.sporche();
-        let z = self.unisci(&v);
+        let z = self.unisci(&self.sporche(|_| false));
         self.fine();
         z
     }
 
     pub(crate) fn unisci(&self, sporche: &[bool]) -> Vec<Rect> {
         let mut v: Vec<Rect> = Vec::new();
-        // Chi si tocca diventa un rettangolo solo.
-        let unisci = |v: &mut Vec<Rect>, mut r: Rect| {
-            while let Some(k) = v.iter().position(|q| !q.inset(-1).intersect(&r).is_empty()) {
-                r = r.union(&v.swap_remove(k));
-            }
-            v.push(r);
-        };
         let tutto = Rect::new(0, 0, self.w, self.h);
         tessere(self.tw, tutto).filter(|(k, _)| sporche[*k]).for_each(|(_, q)| unisci(&mut v, q.intersect(&tutto)));
         while v.len() > 4 {
@@ -451,10 +465,8 @@ impl Lista {
 
     /// Porta `buf` (righe di `passo` pixel) dal fotogramma di prima a questo: ritorna le zone cambiate, al massimo quattro.
     pub fn dipingi(&mut self, buf: &mut [u32], passo: usize, team: &dyn Team) -> Vec<Rect> {
-        if core::mem::take(&mut self.chi) != 0 {
-            self.prima.clear();
-        }
-        let sporche = self.sporche();
+        let sporche = self.sporche(|_| false);
+        self.mancano.iter_mut().zip(&sporche).for_each(|(m, s)| *m |= s);
         // Per poche tessere chiamare gli altri processori costa più che dipingerle.
         let team = if sporche.iter().filter(|s| **s).count() < 8 { &Solo } else { team };
         for (vetro, quali, serve) in self.pezzi(&sporche) {

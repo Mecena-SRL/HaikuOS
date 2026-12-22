@@ -162,6 +162,7 @@ pub fn suspend() -> bool {
     let t = crate::timer::cycles();
     if unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::snd::wake();
         crate::unimem::wake();
         crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
