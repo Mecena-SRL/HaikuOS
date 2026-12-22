@@ -52,6 +52,7 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 - **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato. Sul MacBook lo schermo è attaccato proprio a questa scheda. Il driver tiene per sé 18 MB subito dopo lo schermo; in cima alla memoria lascia stare ciò che ci ha messo il firmware.
 - **Confini.** Ogni buffer ha i suoi limiti, controllati dalla scheda. Un indirizzo sbagliato trova una pagina a perdere e resta scritto nei registri.
 - **Un programma che non finisce** entro 5 secondi si butta via e la coda riparte: gli altri lavori si rifanno. Dopo tre volte di fila il driver spegne motore e tabelle: la scheda non arriva più alla RAM.
+- **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[amd]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 
 Da fare, dopo la prima prova su una scheda vera:

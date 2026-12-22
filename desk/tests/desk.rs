@@ -1668,7 +1668,7 @@ fn informazioni_come_gnome() {
     use haiku_desk::apps::settings::{Pane, Settings};
     use haiku_desk::sysinfo::{self, Hw};
     fn macchina() -> Hw {
-        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
+        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec![("Intel 8086:9a49".into(), 412)], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
     }
     // Il nome del processore perde marchi, frequenza e parole inutili.
     assert_eq!(sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), "Intel Core i7-1165G7");
@@ -1687,7 +1687,7 @@ fn informazioni_come_gnome() {
     d.settle();
     let t = d.tray()[0].clone();
     assert!(t.starts_with("HaikuOS "), "{t}");
-    for s in ["Processore: Intel Core i7-1165G7 · 8 core", "x86-64-v3 · avx2", "Memoria: 15,5 GB", "Grafica: Intel 8086:9a49", "Schermo: 1280 × 800 punti", "Kernel: x86-64"] {
+    for s in ["Processore: Intel Core i7-1165G7 · 8 core", "x86-64-v3 · avx2", "Memoria: 15,5 GB", "Grafica: Intel 8086:9a49\n  calcola: 412 miliardi di operazioni al secondo\n", "Schermo: 1280 × 800 punti", "Kernel: x86-64"] {
         assert!(t.contains(s), "{s}: {t}");
     }
     // Le voci del ☰ stanno fuori dagli id del sistema: «Copia» non apre un'altra finestra.

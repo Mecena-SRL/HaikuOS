@@ -105,7 +105,13 @@ fn groups(cx: &Ctx, hw: &Option<Hw>, slot: Option<char>) -> Vec<(&'static str, V
         }
     }
     match hw.as_ref().filter(|h| !h.gpus.is_empty()) {
-        Some(h) => pc.extend(h.gpus.iter().map(|g| Row::new("Grafica", g.clone()))),
+        Some(h) => pc.extend(h.gpus.iter().map(|(name, speed)| {
+            let mut r = Row::new("Grafica", name.clone());
+            if *speed > 0 {
+                r.detail = format!("{} {speed} {}", say("calcola:", "computes:"), say("miliardi di operazioni al secondo", "billion operations per second"));
+            }
+            r
+        })),
         None => pc.push(Row::new("Grafica", tr("Compositore software").into())),
     }
     pc.extend(hw.iter().flat_map(|h| &h.audio).map(|a| Row::new("Audio", a.clone())));
