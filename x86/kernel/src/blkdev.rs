@@ -107,6 +107,13 @@ pub fn mem_r32(addr: u64) -> u32 {
     unsafe { core::ptr::read_volatile(addr as *const u32) }
 }
 
+/// Toglie il bus master: da qui il dispositivo non può più toccare la memoria. Ultima difesa quando
+/// un controller non si ferma da sé.
+pub fn no_dma(d: &crate::pci::Dev) {
+    let cmd = crate::pci::read(d.bus, d.dev, d.func, 0x04);
+    crate::pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF & !0b100);
+}
+
 /// Aspetta che `ok()` diventi vero entro `us` microsecondi.
 pub fn wait_until(us: u64, mut ok: impl FnMut() -> bool) -> bool {
     let end = timer::now_us() + us;
@@ -122,17 +129,32 @@ pub fn wait_until(us: u64, mut ok: impl FnMut() -> bool) -> bool {
 }
 
 /// Segna l'ultimo progresso di un motore: `poll` vuoto dopo IO_TIMEOUT_US = scaduto.
-pub struct Watch(u64);
+pub struct Watch {
+    last: u64,
+    look: u64,
+}
+
+/// Ogni quanto, senza novità, si guarda se il controller è ancora vivo (lettura MMIO, lenta).
+const LOOK_US: u64 = 10_000;
 
 impl Watch {
     pub fn new() -> Watch {
-        Watch(timer::now_us())
+        let t = timer::now_us();
+        Watch { last: t, look: t + LOOK_US }
     }
     pub fn progress(&mut self) {
-        self.0 = timer::now_us();
+        *self = Watch::new();
     }
-    pub fn expired(&self) -> bool {
-        timer::now_us() > self.0 + IO_TIMEOUT_US
+    /// Nessuna novità: errore se il tempo è scaduto o se `alive` dice che il controller è guasto.
+    pub fn idle(&mut self, alive: impl FnOnce() -> bool) -> Result<(), Error> {
+        let t = timer::now_us();
+        if t >= self.look {
+            self.look = t + LOOK_US;
+            if !alive() {
+                return Err(Error::Controller);
+            }
+        }
+        if t > self.last + IO_TIMEOUT_US { Err(Error::Timeout) } else { Ok(()) }
     }
 }
 
@@ -699,6 +721,11 @@ pub fn selftest() {
         }
     }
     log(&format!("[blk] prova: {} dischi su {} ok", ok, tot));
+}
+
+/// Avviso nel log: un disco azzerato o fuori servizio.
+pub fn warn(what: &str) {
+    log(&format!("[avviso] {}", what));
 }
 
 /// Testo per i log quando un controller non parte.
