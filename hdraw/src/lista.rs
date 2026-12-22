@@ -184,10 +184,10 @@ impl Cosa {
 }
 
 impl Lista {
-    /// Comincia un fotogramma di `w`×`h` pixel.
+    /// Comincia un fotogramma di `w`×`h` pixel, che si dipingerà sopra quello di prima (con altre misure, da capo).
     pub fn comincia(&mut self, w: i32, h: i32) {
         if (w, h) != (self.w, self.h) {
-            self.dimentica();
+            self.prima.clear();
         }
         (self.w, self.h, self.tw) = (w, h, (w + 63) >> LATO);
         self.vuota();
@@ -195,11 +195,6 @@ impl Lista {
         self.tessere.resize((self.tw * ((h + 63) >> LATO)) as usize, Tessera { h: 0, da: 0 });
         // Sotto a tutto c'è il nero: chi copre lo toglie.
         self.metti(Rect::new(0, 0, w, h), 255, Cosa::Piena { r: Rect::new(0, 0, w, h), rad: 0, c: [0xFF00_0000; 2] });
-    }
-
-    /// Lo schermo non è più quello che si è dipinto: la prossima volta tutto.
-    pub fn dimentica(&mut self) {
-        self.prima.clear();
     }
 
     /// Chi tiene le immagini dell'elenco se le ritrova sue.
@@ -278,8 +273,8 @@ impl Lista {
         }
     }
 
-    pub(crate) fn lettera(&mut self, m: &Arc<Mask>, x: i32) {
-        self.s.lettere.push((m.clone(), x));
+    pub(crate) fn lettera(&mut self, m: Arc<Mask>, x: i32) {
+        self.s.lettere.push((m, x));
     }
 
     /// Le lettere messe dopo l'ultima scritta, in una riga sola.

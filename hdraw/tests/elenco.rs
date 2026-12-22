@@ -207,7 +207,6 @@ fn prova(seme: u64, vetri: bool) -> usize {
                     sfondo.px.iter_mut().for_each(|p| *p |= 255 << 24);
                 }
                 5 => sfondo.px[c.n(w * h) as usize] ^= 0xFF_FFFF,
-                6 if c.n(5) == 0 => l.dimentica(),
                 _ if !fogli.is_empty() => {
                     let f = &mut fogli[k];
                     let i = c.n(f.voci.len() as i32) as usize;

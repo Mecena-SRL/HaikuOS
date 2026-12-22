@@ -41,7 +41,7 @@ impl<'a> Dove<'a> {
     pub fn scritta(&mut self, clip: Rect, op: u32, v: impl Iterator<Item = (Arc<Mask>, i32)>, y: i32, base: i32, obliquo: i32, c: Color) {
         match self {
             Dove::Elenco(l) => {
-                v.for_each(|(m, x)| l.lettera(&m, x));
+                v.for_each(|(m, x)| l.lettera(m, x));
                 l.scritta(clip, op, y, base, obliquo, c);
             }
             Dove::Pixel(t, ..) => {
