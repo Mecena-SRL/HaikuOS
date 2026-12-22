@@ -118,6 +118,54 @@ impl Desk {
         Rect::new(f.x + hh * 3 / 4, f.y + hh / 4, hh / 2, hh / 2)
     }
 
+    /// La fascia di ogni foglio: quella dell'app, o quella del sistema se il documento è nel Cestino.
+    pub(super) fn fasce_tick(&mut self) {
+        for i in 0..self.wins.len() {
+            let w = &self.wins[i];
+            let via = w.doc.or(w.file).filter(|&f| w.app.kind() != AppKind::Files && self.fs.exists(f) && self.fs.nel_cestino(f));
+            let f = w.app.fascia(&self.fs).or_else(|| {
+                via.map(|_| crate::app::Fascia { sym: Sym::Trash, testo: "Questo documento è nel Cestino.".into(), avviso: true, verbo: Some(("Rimettilo a posto".into(), 0, ui::Peso::Normale)), chiudi: Some(0) })
+            });
+            if f != self.wins[i].fascia {
+                (self.wins[i].fascia, self.wins[i].fascia_via, self.scene_ok) = (f, false, false);
+            }
+        }
+    }
+
+    /// Quanto prende la fascia del foglio `i` sotto il titolo.
+    pub(super) fn fascia_h(&self, i: usize) -> i32 {
+        let w = &self.wins[i];
+        if w.fascia.is_some() && !w.fascia_via && !self.slim(i) && !self.bare(i) { ui::fascia_h(&self.th) } else { 0 }
+    }
+
+    /// Un clic sulla fascia: il verbo, o la × che la toglie finché non cambia.
+    pub(super) fn fascia_press(&mut self, i: usize, x: i32, y: i32) {
+        let ([b, c], Some(f)) = (self.wins[i].fascia_r, self.wins[i].fascia.clone()) else { return };
+        let id = match (b.contains(x, y), c.contains(x, y)) {
+            (true, _) => f.verbo.map(|v| v.1),
+            (_, true) => f.chiudi,
+            _ => None,
+        };
+        let Some(id) = id else { return };
+        self.scene_ok = false;
+        if id == 0 {
+            self.wins[i].fascia_via = true;
+            if let Some(f) = self.wins[i].doc.or(self.wins[i].file).filter(|_| b.contains(x, y)) {
+                self.fs.restore(f);
+            }
+            return;
+        }
+        let mut cx = ctx!(self);
+        self.wins[i].app.menu(&mut cx, id);
+        self.process_reqs();
+    }
+
+    /// La fascia in vista del foglio `id`: frase, pulsante e ×, per le prove.
+    pub fn fascia_di(&self, id: u32) -> Option<(String, [Rect; 2])> {
+        let i = self.index(id).filter(|&i| self.fascia_h(i) > 0)?;
+        self.wins[i].fascia.as_ref().map(|f| (f.testo.clone(), self.wins[i].fascia_r))
+    }
+
     /// Foglietto del foglio (clic sul glifo, «Informazioni»): nome e posto del documento, i sigilli
     /// per tornare a una versione di prima, i permessi dell'app. Un menu come gli altri, a parole.
     pub(super) fn sheet_card(&mut self, id: u32) {
