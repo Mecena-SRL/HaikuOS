@@ -110,11 +110,15 @@ impl Meter {
 pub struct Strip {
     pub gain: f32,
     pub mute: bool,
+    /// Scende a zero in `RAMP` campioni e ci resta: così si cambiano effetti e strumento senza scrocchi.
+    pub hush: bool,
     pub fx: Vec<Box<dyn Effect>>,
     pub meter: Meter,
     late: Late,
     /// Da quanti campioni non entra né esce niente: gli effetti di chi tace si saltano.
     quiet: u32,
+    /// Traccia esclusa e già scesa a zero: non si calcola.
+    idle: bool,
     l: Vec<f32>,
     r: Vec<f32>,
     g: [Ramp; 2],
@@ -122,7 +126,12 @@ pub struct Strip {
 
 impl Strip {
     fn new(rate: f32, block: usize) -> Self {
-        Strip { gain: 1.0, mute: false, fx: Vec::new(), meter: Meter::new(rate), late: Late::default(), quiet: u32::MAX, l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(1.0); 2] }
+        Strip { gain: 1.0, mute: false, hush: false, fx: Vec::new(), meter: Meter::new(rate), late: Late::default(), quiet: u32::MAX, idle: false, l: vec![0.0; block], r: vec![0.0; block], g: [Ramp::new(f32::NAN); 2] }
+    }
+
+    /// Non esce niente: è a zero, o non ha ancora suonato.
+    pub fn silent(&self) -> bool {
+        self.g.iter().all(Ramp::zero)
     }
 
     fn effects(&mut self, pos: u64, n: usize) {
@@ -141,7 +150,7 @@ impl Strip {
         self.quiet = if still { self.quiet.saturating_add(n as u32) } else { 0 };
     }
 
-    fn delay(&self) -> usize {
+    pub fn delay(&self) -> usize {
         self.fx.iter().map(|e| e.delay()).sum()
     }
 
@@ -176,8 +185,15 @@ impl Ramp {
         Ramp { g, to: g, d: 0.0, left: 0 }
     }
 
+    fn zero(&self) -> bool {
+        self.left == 0 && (self.g == 0.0 || self.g.is_nan())
+    }
+
+    /// La prima volta parte già al suo posto.
     fn set(&mut self, to: f32) {
-        if to != self.to {
+        if self.g.is_nan() {
+            *self = Ramp::new(to);
+        } else if to != self.to {
             (self.to, self.d, self.left) = (to, (to - self.g) / RAMP as f32, RAMP);
         }
     }
@@ -226,6 +242,13 @@ pub struct Track {
     sg: [Ramp; BUSES],
 }
 
+impl Track {
+    /// `block`: quello del mixer in cui andrà.
+    pub fn new(rate: f32, block: usize) -> Track {
+        Track { strip: Strip::new(rate, block), pan: 0.0, solo: false, clips: Vec::new(), source: None, sends: [0.0; BUSES], pre: [false; BUSES], sg: [Ramp::new(f32::NAN); BUSES] }
+    }
+}
+
 pub struct Mixer {
     rate: u32,
     block: usize,
@@ -248,8 +271,7 @@ impl Mixer {
     }
 
     pub fn add_track(&mut self) -> usize {
-        let strip = Strip::new(self.rate as f32, self.block);
-        self.tracks.push(Track { strip, pan: 0.0, solo: false, clips: Vec::new(), source: None, sends: [0.0; BUSES], pre: [false; BUSES], sg: [Ramp::new(0.0); BUSES] });
+        self.tracks.push(Track::new(self.rate as f32, self.block));
         self.tracks.len() - 1
     }
 
@@ -289,7 +311,10 @@ impl Mixer {
     pub fn align(&mut self) -> usize {
         let top = self.tracks.iter().map(|t| t.strip.delay()).max().unwrap_or(0);
         for s in self.tracks.iter_mut().map(|t| &mut t.strip) {
-            s.late = Late::new(top - s.delay());
+            let n = top - s.delay();
+            if s.late.len() != n {
+                s.late = Late::new(n);
+            }
         }
         top + self.master.delay()
     }
@@ -304,9 +329,23 @@ impl Mixer {
         }
         for t in tracks.iter_mut() {
             let s = &mut t.strip;
+            let on = !s.mute && (!solo || t.solo);
+            let out = !on && s.silent() && t.sg.iter().all(Ramp::zero);
             let (l, r) = (&mut s.l[..n], &mut s.r[..n]);
             l.fill(0.0);
             r.fill(0.0);
+            if out {
+                if !s.idle {
+                    // Al ritorno non deve uscire la coda di allora.
+                    s.fx.iter_mut().for_each(|e| e.reset());
+                    s.late.reset();
+                    t.source.iter_mut().for_each(|s| s.stop());
+                    s.idle = true;
+                }
+                s.meter.update(l, r);
+                continue;
+            }
+            s.idle = false;
             for c in &t.clips {
                 c.mix(*pos, l, r);
             }
@@ -314,7 +353,7 @@ impl Mixer {
                 src.render(*pos, l, r);
             }
             s.effects(*pos, n);
-            let on = !s.mute && (!solo || t.solo);
+            let on = on && !s.hush;
             let to = if on { t.sends } else { [0.0; BUSES] };
             let fader = if on { pan(t.pan).map(|p| p * s.gain) } else { [0.0; 2] };
             for post in [false, true] {
@@ -332,13 +371,13 @@ impl Mixer {
         }
         for b in buses.iter_mut() {
             b.effects(*pos, n);
-            let g = if b.mute { 0.0 } else { b.gain };
+            let g = if b.mute || b.hush { 0.0 } else { b.gain };
             b.fader([g; 2], n);
             add(&mut master.l[..n], &b.l[..n]);
             add(&mut master.r[..n], &b.r[..n]);
         }
         master.effects(*pos, n);
-        let g = if master.mute { 0.0 } else { master.gain };
+        let g = if master.mute || master.hush { 0.0 } else { master.gain };
         master.fader([g; 2], n);
         *pos += n as u64;
     }

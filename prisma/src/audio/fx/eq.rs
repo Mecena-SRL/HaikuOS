@@ -1,7 +1,7 @@
 //! Equalizzatore: sedici punti liberi. Ogni punto lavora sempre, solo quando il suono è forte, o solo dove
 //! fischia, cioè sulle righe che escono dal resto; e su tutto, sul centro, sui lati o su un canale.
 use super::super::{dsp::*, math::*};
-use super::{num, pick, stft::Stft, Core, Family, Info, Time};
+use super::{gear, num, pick, stft::Stft, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 
 pub(super) static INFO: Info = Info {
@@ -11,12 +11,12 @@ pub(super) static INFO: Info = Info {
     params: &[],
     each: &[
         pick("acceso", "Punto", &["No", "Sì"]),
-        pick("forma", "Forma", &["Campana", "Mensola bassa", "Mensola alta", "Taglia sotto", "Taglia sopra", "Buca"]),
+        gear("forma", "Forma", &["Campana", "Mensola bassa", "Mensola alta", "Taglia sotto", "Taglia sopra", "Buca"]),
         num("dove", "Intorno a", "Hz", 20.0, 20_000.0, 1000.0),
         num("quanto", "Quanto", "dB", -24.0, 24.0, 0.0),
         num("largo", "Largo", "ottave", 0.05, 6.0, 1.0),
-        pick("pende", "Pendenza", &["12 dB", "24 dB", "48 dB"]),
-        pick("quando", "Quando", &["Sempre", "Solo se forte", "Solo dove fischia"]),
+        gear("pende", "Pendenza", &["12 dB", "24 dB", "48 dB"]),
+        gear("quando", "Quando", &["Sempre", "Solo se forte", "Solo dove fischia"]),
         num("soglia", "Soglia", "dB", -60.0, 0.0, -24.0),
         num("fitto", "Quanto fitto", "%", 0.0, 100.0, 50.0),
         pick("parte", "Dove", &["Tutto", "Centro", "Lati", "Sinistra", "Destra"]),

@@ -1278,9 +1278,14 @@ impl Part {
         &self.notes
     }
 
+    /// Lascia le note della partitura; quelle tenute a mano sullo stesso strumento restano.
+    fn release(&mut self) {
+        let Part { inst, offs, .. } = self;
+        offs.drain(..).for_each(|o| inst.note_off(o.1));
+    }
+
     fn locate(&mut self, pos: u64) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.next = self.notes.partition_point(|n| n.start < pos);
     }
 }
@@ -1319,8 +1324,7 @@ impl Source for Part {
     }
 
     fn stop(&mut self) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.pos = u64::MAX;
     }
 }
