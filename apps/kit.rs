@@ -205,6 +205,17 @@ impl Cmds<'_> {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
     }
+    /// Niente da mostrare (record 16, `ui::vuoto`): segno, che cosa manca, una frase; in mezzo alla zona.
+    #[allow(dead_code)]
+    pub fn vuoto(&mut self, r: [u16; 4], seg: u8, titolo: &str, frase: &str) {
+        self.put(&[16]);
+        for v in r {
+            self.put(&v.to_le_bytes());
+        }
+        self.put(&[seg, 0, titolo.len() as u8, frase.len() as u8]);
+        self.put(titolo.as_bytes());
+        self.put(frase.as_bytes());
+    }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[4, x[0], x[1], y[0], y[1], r, c]);

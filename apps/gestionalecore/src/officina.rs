@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{label, rect, user};
 use haiku_archivio::deduci::{deduci, rispondi};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
-use haiku_testo::draw::{button, campo, occhiello, scelta, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, occhiello, scelta, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, vuoto, WINDOW};
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
 pub const ELEMENTI: [&str; 8] = ["Casella", "Numero", "Data", "Sì o no", "Scelta", "Testo lungo", "Totale", "Riga ripetuta"];
@@ -348,15 +348,10 @@ impl Gestionale {
             }
             _ => ("Nessuna schermata", "Creane una e posa gli elementi: il dietro si fa da sé."),
         };
-        // Larghezze a stima, per centrare: grassetto e corpo.
-        let cw = |s: &str, f: i32, k: i32| (s.chars().count() as i32 * f * k / 100).min(w - 32);
-        let (a, b) = (cw(vuota.0, fs + 3, 56), cw(vuota.1, fs, 46));
-        label(o, x + (w - a) / 2, y + h / 2 - fs * 2, w - 32, fs + 3, TEXT, 1, vuota.0);
-        label(o, x + (w - b) / 2, y + h / 2 + 4, w - 32, fs, TEXT2, 0, vuota.1);
-        if self.screen.is_none() {
-            let bt = [x + (w - fs * 12) / 2, y + h / 2 + fs * 2 + 10, fs * 12, self.m.riga()];
-            button(o, bt, true, "Nuova schermata");
-            self.hits.push((bt, Hit::NewScreen));
+        let sola = self.screen.is_none();
+        let b = vuoto(o, &self.m, [x, y, w, h], S_FINESTRA, vuota.0, vuota.1, if sola { "Nuova schermata" } else { "" });
+        if sola {
+            self.hits.push((b, Hit::NewScreen));
         }
     }
 

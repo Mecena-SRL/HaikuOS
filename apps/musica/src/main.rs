@@ -421,10 +421,9 @@ fn paint(d: &mut Cmds, a: &App) {
         d.button_h(152, 104, 120, 32, b"Riproduci", true);
     }
     if a.denied {
-        d.text(0, 200, ww(), 1, T_TEXT, true, b"Musica non vede la tua musica");
-        d.text(0, 240, ww(), 0, T_TEXT2, false, "Concedi «Musica» in Impostazioni › Privacy e permessi.".as_bytes());
+        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 25, "Musica non vede la tua musica", "Concedi «Musica» in Impostazioni › Privacy e permessi.");
     } else if a.items() == 0 {
-        d.text(0, 200, ww(), 1, T_TEXT2, false, b"Niente qui");
+        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 31, "Niente qui", "");
     } else if a.cards() {
         let (c, cols) = (a.cell(), a.cols());
         for i in a.top..(a.top + a.fit()).min(a.items()) {

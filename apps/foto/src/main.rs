@@ -640,20 +640,21 @@ fn paint(d: &mut Cmds, a: &App) {
         d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2 | 4, &b[..7 + a.qn]);
     }
     if a.view == HIDDEN && !a.unlocked {
-        d.text(0, 200, ww(), 1, T_TEXT, true, b"Nascoste");
-        d.text(0, 240, ww(), 0, T_TEXT2, false, "Scrivi la tua password per vederle.".as_bytes());
+        d.vuoto([0, 0, ww(), wh()], 25, "Nascoste", "Scrivi la tua password per vederle.");
         return;
     }
     if a.denied {
-        d.text(0, 200, ww(), 1, T_TEXT, true, b"Foto non vede le tue immagini");
-        d.text(0, 240, ww(), 0, T_TEXT2, false, "Concedi «Immagini» in Impostazioni › Privacy e permessi.".as_bytes());
+        d.vuoto([0, 0, ww(), wh()], 25, "Foto non vede le tue immagini", "Concedi «Immagini» in Impostazioni › Privacy e permessi.");
         return;
     }
     if a.shown == 0 {
-        d.text(0, 220, ww(), 1, T_TEXT2, false, if a.qn > 0 { b"Nessuna foto trovata" } else if a.view == 0 { b"Nessuna foto" } else { b"Niente qui" });
-        if a.view == CATS0 + 7 {
-            d.text(0, 260, ww(), 0, T_TEXT2, false, "☰ › Trova volti le cerca sul dispositivo.".as_bytes());
-        }
+        let (k, t, f) = match a.view {
+            _ if a.qn > 0 => (17, "Nessuna foto trovata", "Prova con un'altra parola."),
+            0 => (30, "Nessuna foto", "Quelle che metti in Immagini stanno qui."),
+            v if v == CATS0 + 7 => (15, "Niente qui", "☰ › Trova volti le cerca sul dispositivo."),
+            _ => (30, "Niente qui", ""),
+        };
+        d.vuoto([0, 0, ww(), wh()], k, t, f);
         return;
     }
     if a.open {

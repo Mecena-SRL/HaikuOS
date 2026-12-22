@@ -1,6 +1,6 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, isola, item, label, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, button, campo, cerca, isola, item, label, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
@@ -122,7 +122,7 @@ impl Messaggi {
         let rh = lh * 2 + 16;
         if self.rows.is_empty() {
             if self.find.trim().is_empty() {
-                label(o, x + 16, y0 + 8, w - 32, 0, TEXT3, 8, "Nessuna conversazione");
+                vuoto(o, &self.m, [x, y0, w, y + h - y0], 9, "Nessuna conversazione", "Cerca un nome o un numero per cominciarne una.", "");
             } else {
                 let b = [x + 10, y0 + 4, w - 20, lh + 10];
                 button(o, b, true, &format!("Scrivi a {}", cut(self.find.trim(), 40)));
@@ -180,7 +180,10 @@ impl Messaggi {
             return;
         }
         let Some(c) = self.cur() else {
-            return label(o, x, y + h / 2, w, self.m.fs as u8, TEXT3, 4, "Scegli una conversazione");
+            if !self.rows.is_empty() {
+                vuoto(o, &self.m, [x, y, w, h], 9, "Scegli una conversazione", "", "");
+            }
+            return;
         };
         let (lh, sm, fs) = (self.m.lh, self.small(), self.m.fs);
         let st = self.style_of(c);

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -121,7 +121,12 @@ impl Rubrica {
         }
         self.top = self.top.min(self.rows.len().saturating_sub(1));
         if self.rows.is_empty() {
-            label(o, x + 16, y0 + 8, 0, 0, TEXT3, 0, if self.find.trim().is_empty() { "Nessun contatto" } else { "Nessun risultato" });
+            let z = [x, y0, w, y + h - y0];
+            if !self.find.trim().is_empty() {
+                vuoto(o, &self.m, z, S_CERCA, "Nessun risultato", "Prova con un'altra parola.", "");
+            } else if self.narrow() {
+                self.empty(o, z); // Dove c'è posto lo dice già la scheda accanto.
+            }
         }
         let (mut yy, mut vis) = (y0, 0);
         for (i, row) in self.rows.iter().enumerate().skip(self.top) {
@@ -158,18 +163,11 @@ impl Rubrica {
 
     /// Niente da mostrare: rubrica vuota (con «Nuovo contatto») o nessuna scelta.
     fn empty(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
-        let (fs, lh) = (self.m.fs, self.m.lh);
-        let r = lh * 2;
-        let cy = y + h / 2 - r - lh;
-        dot(o, x + w / 2, cy, r, SOFT);
-        label(o, x + w / 2 - r, cy - fs * 2 * 5 / 8, 2 * r, (fs * 2) as u8, TEXT3, 4, "+");
-        let none = self.book.is_empty();
-        label(o, x, cy + r + 12, w, (fs * 6 / 5) as u8, TEXT, 1, if none { "Nessun contatto" } else { "Scegli un contatto" });
-        if none {
-            label(o, x + 12, cy + r + 14 + lh * 3 / 2, w - 24, self.small(), TEXT2, 0, "Aggiungi una persona, o apri un file .vcf con Contatti");
-            let b = [x + w / 2 - fs * 5, cy + r + 18 + lh * 3, fs * 10, lh + 8];
-            button(o, b, true, "Nuovo contatto");
+        if self.book.is_empty() {
+            let b = vuoto(o, &self.m, [x, y, w, h], 15, "Nessun contatto", "Aggiungi una persona, o apri un file .vcf con Contatti", "Nuovo contatto");
             self.hits.push((b, Hit::New));
+        } else {
+            vuoto(o, &self.m, [x, y, w, h], 15, "Scegli un contatto", "", "");
         }
     }
 

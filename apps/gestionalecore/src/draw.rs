@@ -1,7 +1,7 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione del ☰.
 use super::*;
 use officina::quanti;
-use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, aspetto, button, campo, domanda, scelta, scorre, scorsa, segno, verb, S_SPUNTA, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, item, label as lab, line as lin, menu, put_str, rect as rct, aspetto, button, campo, domanda, scelta, scorre, scorsa, segno, verb, S_SPUNTA, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const SEAL: u8 = 20;
 
@@ -218,7 +218,13 @@ impl Gestionale {
             x += ws[k];
         }
         if rows.is_empty() {
-            label(o, x0 + 10, top + rh * 3 + 20, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
+            let z = [x0, top + rh * 2, gw, r[1] + r[3] - top - rh * 2];
+            if self.find.is_empty() {
+                let b = vuoto(o, &self.m, z, S_TABELLA, "Nessuna riga", "Ogni riga è una cosa sola: un cliente, un libro, una spesa.", "Nuova riga");
+                self.hits.push((b, Hit::NewRow));
+            } else {
+                vuoto(o, &self.m, z, S_CERCA, "Nessun risultato", "Prova con un'altra parola.", "");
+            }
         }
     }
 
@@ -321,7 +327,7 @@ impl Gestionale {
             y += rh + 4;
         }
         if bars.is_empty() {
-            label(o, r[0], y, r[2], fs, TEXT3, 0, "Nessuna riga in questa vista");
+            vuoto(o, &self.m, r, S_TABELLA, "Nessuna riga in questa vista", "", "");
         }
     }
 

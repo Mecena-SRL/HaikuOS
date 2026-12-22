@@ -781,14 +781,30 @@ pub fn fascia(p: &mut Painter, ic: &mut Icons, r: Rect, f: &crate::app::Fascia, 
 /// Quando non c'è niente (bibbia, «Vuoto»): il segno in un tondo, che cosa manca, una frase che dice che cosa
 /// succede qui e, se c'è, un tasto solo per cominciare. Dove è basso resta senza segno. Ritorna il tasto.
 pub fn vuoto(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, titolo: &str, frase: &str, azione: Option<&str>, th: &Theme) -> Rect {
+    let Some(a) = azione.map(crate::lang::tr) else {
+        vuoto_in(p, Some(ic), r, Some(s), titolo, frase, false, th);
+        return Rect::default();
+    };
+    let bh = th.fs * 32 / 13;
+    let y = vuoto_in(p, Some(ic), Rect::new(r.x, r.y, r.w, r.h - bh - 12), Some(s), titolo, frase, false, th);
+    let w = p.text_w_ex(th.fs, a, crate::text::Face::Ui, Weight::Bold) + 36;
+    let b = Rect::new(r.cx() - w / 2, y + 12, w, bh);
+    tasto(p, b, a, Peso::Principale, false, th);
+    b
+}
+
+/// Segno, titolo e frase del vuoto, in mezzo a `r` o in fondo (`giu`). Torna dove finiscono.
+pub(crate) fn vuoto_in(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, s: Option<Sym>, titolo: &str, frase: &str, giu: bool, th: &Theme) -> i32 {
     let (fs, fp) = (th.fs, th.fs_small);
     let righe = if frase.is_empty() { alloc::vec::Vec::new() } else { a_capo(p, fp, crate::lang::tr(frase), (r.w - 32).min(fp * 26)) };
-    let (lh, bh) = (fp * 3 / 2, fs * 32 / 13);
-    let testo = fs * 3 / 2 + righe.len() as i32 * lh + azione.map_or(0, |_| bh + 12);
-    let d = if r.h >= testo + 90 { fs * 4 } else { 0 };
-    let mut y = r.cy() - (testo + if d > 0 { d + 10 } else { 0 }) / 2;
-    if d > 0 {
-        p.circle(r.cx(), y + d / 2, d / 2, incavo(th));
+    let lh = fp * 3 / 2;
+    let testo = fs * 3 / 2 + righe.len() as i32 * lh;
+    let segno = s.zip(ic).filter(|_| r.h >= testo + 90);
+    let alto = testo + if segno.is_some() { fs * 4 + 10 } else { 0 };
+    let mut y = if giu { r.b() - alto } else { r.cy() - alto / 2 };
+    if let Some((s, ic)) = segno {
+        let d = fs * 4;
+        p.circle(r.cx(), y + d / 2, d / 2, 0x1200_0000 | th.text & 0xFF_FFFF); // Un velo: si vede anche su un'isola.
         draw_sym(p, ic, s, Rect::new(r.cx() - d / 4, y + d / 4, d / 2, d / 2), th.text3);
         y += d + 10;
     }
@@ -798,11 +814,7 @@ pub fn vuoto(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, titolo: &str, fra
         p.text_center(Rect::new(r.x, y, r.w, lh), fp, l, th.text2, Weight::Regular);
         y += lh;
     }
-    let Some(a) = azione else { return Rect::default() };
-    let w = p.text_w_ex(fs, crate::lang::tr(a), crate::text::Face::Ui, Weight::Bold) + 36;
-    let b = Rect::new(r.cx() - w / 2, y + 12, w, bh);
-    tasto(p, b, crate::lang::tr(a), Peso::Principale, false, th);
-    b
+    y
 }
 
 /// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
