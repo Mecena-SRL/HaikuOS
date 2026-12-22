@@ -492,6 +492,7 @@ impl Run {
         let args = args.iter().map(|a| bytes(a)).collect();
         let env = env.iter().map(|(k, v)| bytes(&format!("{k}={v}"))).collect();
         let (mono, real) = (h.mono, (h.real)());
+        root.tree.born = real;
         let mut files = View { r: &mut root, fs };
         let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
         let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };

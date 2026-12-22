@@ -55,6 +55,10 @@ impl Scelta {
         let n = crate::fs::lower(&fs.node(i).name);
         reale(fs, i) && (e.is_empty() || e.iter().any(|e| n.ends_with(e.as_str())))
     }
+    /// Con questi segnati si sceglie una cartella, non un file.
+    fn cartella(&self, fs: &Fs, sel: &[Id]) -> bool {
+        self.q.folder || self.q.any && match sel { [] => true, [d] => fs.exists(*d) && fs.node(*d).is_dir(), _ => false }
+    }
 }
 
 impl Files {
@@ -94,7 +98,7 @@ impl Files {
                     None => Ok(Scelto::Nuovo(dir, n)),
                 }
             }
-        } else if s.q.folder {
+        } else if s.cartella(cx.fs, &sel) {
             // Quella segnata, o quella in cui si è. Le app e le cartelle del sistema no.
             let d = match sel[..] { [] => dir, [d] if cx.fs.node(d).is_dir() => d, _ => VIRT };
             if d < VIRT && puo(cx.fs, d) { Ok(Scelto::File(vec![d])) } else { Err(say("Scegli una tua cartella.", "Choose a folder of yours.")) }
@@ -120,19 +124,20 @@ impl Files {
     pub(super) fn fascia_scelta(&self, fs: &Fs) -> Option<Fascia> {
         let s = self.scelta.as_ref()?;
         let (n, chi) = (s.intero(), s.app.name());
+        let cartella = s.cartella(fs, &self.pane().sel);
         let sopra = s.sopra.is_some_and(|i| fs.lookup(self.pane().dir, &n) == Some(i));
         let (testo, verbo, peso) = if sopra {
             (format!("«{n}» {}", say("c'è già. Se salvi, lo sostituisci.", "is already here. If you save, you replace it.")), say("Sostituisci", "Replace"), ui::Peso::Grave)
         } else if s.q.save {
             (format!("{chi} {}", say("scriverà solo questo file.", "will write only this file.")), say("Salva", "Save"), ui::Peso::Principale)
-        } else if s.q.folder {
+        } else if cartella {
             (format!("{chi} {}", say("vedrà e potrà cambiare tutto quello che c'è nella cartella.", "will see and can change everything in the folder.")), say("Scegli", "Choose"), ui::Peso::Principale)
         } else if s.q.many {
             (format!("{chi} {}", say("vedrà solo i file che scegli.", "will see only the files you choose.")), say("Apri", "Open"), ui::Peso::Principale)
         } else {
             (format!("{chi} {}", say("vedrà solo il file che scegli.", "will see only the file you choose.")), say("Apri", "Open"), ui::Peso::Principale)
         };
-        Some(Fascia { sym: if s.q.save { Sym::Download } else if s.q.folder { Sym::Folder } else { Sym::Doc }, testo, avviso: sopra, verbo: Some((verbo.into(), FATTO, peso)), chiudi: Some(NIENTE) })
+        Some(Fascia { sym: if s.q.save { Sym::Download } else if cartella { Sym::Folder } else { Sym::Doc }, testo, avviso: sopra, verbo: Some((verbo.into(), FATTO, peso)), chiudi: Some(NIENTE) })
     }
 
     /// La riga in fondo: il nome, se si salva, e il tipo, se ce n'è più di uno. Ridà quello che resta.

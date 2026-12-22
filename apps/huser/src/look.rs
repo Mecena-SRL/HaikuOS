@@ -139,6 +139,13 @@ w! {
                 (2 | 5, 0) => arrow(j, o, 3, c),
                 (2 | 5, 1) => { plain(j).fill(o, &Ink::Solid(PAPER)); let n = o.w().min(o.h()) / 4; plain(j).thick(&[(o.l + n, o.t + o.h() / 2), (o.l + o.w() / 2 - 1, o.b - n - 1), (o.r - n, o.t + n)], false, 2, &Ink::Solid(c)); }
                 (2 | 5, _) => plain(j).path(&rr(o, 99.0, o.w().min(o.h()) as f32 / 3.0), &Ink::Solid(c)),
+                // I tasti del titolo: chiudi, riduci, tutto schermo, com'era.
+                (1, k @ 0..=3) => {
+                    if st_ & 0x4000 == 0 { button(j, o, how); }
+                    let (x, y, n) = ((o.l + o.r) / 2, (o.t + o.b) / 2, (o.w().min(o.h()) / 4).clamp(2, 5));
+                    let lines: &[&[(i32, i32)]] = &match k { 0 => [&[(x - n, y - n), (x + n, y + n)][..], &[(x - n, y + n), (x + n, y - n)]], 1 => [&[(x - n, y), (x + n, y)][..], &[]], _ => [&[(x - n, y - n), (x + n, y - n), (x + n, y + n), (x - n, y + n), (x - n, y - n)][..], &[]] };
+                    lines.iter().filter(|l| !l.is_empty()).for_each(|l| plain(j).thick(l, false, 1, &Ink::Solid(c)));
+                }
                 _ => { button(j, o, how); }
             }
             q

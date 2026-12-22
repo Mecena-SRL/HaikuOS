@@ -1628,6 +1628,8 @@ impl Desk {
             match c {
                 Chiede::Misura(w, h, centra) => self.dai_misura(id, w, h, centra),
                 Chiede::Davanti => self.focus_id(id),
+                Chiede::Zoom(true) => self.zoom(id),
+                Chiede::Zoom(false) => self.minimize(id),
                 Chiede::Menu(v, x, y) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.open_context(v, x, y, Some(id)),
                 Chiede::Colore(c) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.colore_apri(id, c),
                 Chiede::Menu(..) | Chiede::Colore(_) => {}
