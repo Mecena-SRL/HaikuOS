@@ -6366,6 +6366,13 @@ fn strumenti_accanto_alla_scelta() {
     d.type_text("p");
     calma(&mut d);
     assert!(d.scelti_di(id).is_empty());
+    // Scelta più alta del foglio: stanno sotto l'intestazione, dove la riga è salita, non a metà.
+    (0..60).for_each(|_| _ = d.key(Key::Enter, Mods::NONE));
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    let y = d.wins.iter().find(|w| w.id == id).unwrap().frame.y;
+    assert!(d.scelti_di(id).last().unwrap().0.y > y + 40);
+    d.key(Key::Home, Mods { ctrl: true, ..Mods::NONE });
     // Stringendo la finestra, quelli della barra che non ci stanno passano sotto i tre puntini.
     assert!(app::<Documents>(&mut d, id).c.altri.is_empty());
     d.set_frame(id, Rect::new(300, 60, 380, 460));
