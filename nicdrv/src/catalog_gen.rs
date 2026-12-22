@@ -57,7 +57,7 @@ pub static FAMILIES: [Family; 194] = [
     Family { linux: "ethernet/intel/idpf", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 23 },
     Family { linux: "ethernet/intel/igb", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: Some("igb"), src: 31 },
     Family { linux: "ethernet/intel/igbvf", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 31 },
-    Family { linux: "ethernet/intel/igc", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 31 },
+    Family { linux: "ethernet/intel/igc", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: Some("igc"), src: 31 },
     Family { linux: "ethernet/intel/ixd", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 21 },
     Family { linux: "ethernet/intel/ixgbe", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 31 },
     Family { linux: "ethernet/intel/ixgbevf", kind: Kind::Ethernet, lic: Lic::Gpl, fw: Fw::None, ours: None, src: 31 },

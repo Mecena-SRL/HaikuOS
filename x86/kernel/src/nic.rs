@@ -280,6 +280,9 @@ pub fn init() -> usize {
     while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
         for i in ifaces().iter_mut() {
             i.link.poll(now_ms());
+            // Il gateway si controlla già qui: una scheda pronta non deve sembrare guasta solo
+            // perché l'avvio è lento o un'altra scheda fa aspettare.
+            probe(i, now_ms());
         }
     }
     let mut up = 0;

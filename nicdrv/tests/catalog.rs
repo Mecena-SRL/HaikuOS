@@ -66,9 +66,9 @@ fn sconosciute_e_classi_pci() {
     assert_eq!(catalog::pci_class(0x02, 0x80), Some(Kind::Wifi));
     assert_eq!(catalog::pci_class(0x07, 0x03), Some(Kind::Modem));
     assert_eq!(catalog::pci_class(0x01, 0x06), None);
-    let r = catalog::pci(0x10EC, 0x8125).unwrap();
+    let r = catalog::pci(0x10EC, 0x8127).unwrap();
     assert!(catalog::advice(r).contains("non ancora per questo modello"));
-    let i = catalog::pci(0x8086, 0x15F3).unwrap();
+    let i = catalog::pci(0x1011, 0x0019).unwrap(); // tulip
     assert!(catalog::advice(i).contains("datasheet"));
 }
 
