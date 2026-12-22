@@ -1727,6 +1727,21 @@ fn main() {
             }
         }
         haiku_desk::suono::set_apri(|_| Some(Box::new(Scheda(0))));
+        // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
+        use haiku_desk::apps::diapason::suoni::{set_disco, Disco};
+        fn tar() -> Option<std::fs::File> {
+            std::fs::File::open(std::env::var("STRUMENTI").ok()?).ok()
+        }
+        static DISCO: Disco = Disco {
+            lungo: || Some(tar().map_or(0, |f| f.metadata().unwrap().len())),
+            leggi: |at, n| {
+                let mut b = vec![0; n];
+                std::os::unix::fs::FileExt::read_exact_at(&tar()?, &mut b, at).ok()?;
+                Some(b)
+            },
+            scrivi: |_, _| false,
+        };
+        set_disco(&DISCO);
         let mut d = new(21);
         let id = d.open(AppKind::Diapason, None);
         d.settle();
