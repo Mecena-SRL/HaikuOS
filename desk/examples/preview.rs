@@ -2937,6 +2937,92 @@ fn main() {
         }
         shot(&mut d, &dir, "conversazione_4");
     }
+    if want("accanto") {
+        // Strumenti accanto alla scelta: Carta, Appunti, Scena.
+        let su = Mods { shift: true, ..Mods::NONE };
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.type_text("Sono ottanta bobine girate tra il 1961 e il 1979, quasi tutte senza sonoro. Le scatole portano solo una data e un nome, e per questo il primo lavoro è stato mettere in ordine i volti.");
+        d.settle();
+        d.key(Key::Home, Mods::NONE);
+        d.key(Key::Up, Mods::NONE);
+        (0..5).for_each(|_| d.key(Key::Right, Mods::NONE));
+        (0..43).for_each(|_| d.key(Key::Right, su));
+        d.key(Key::Char('i'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "accanto_carta");
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        d.key(Key::End, Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("La prima bobina è di mio nonno");
+        (0..9).for_each(|_| d.key(Key::Left, su));
+        d.key(Key::Char('b'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "accanto_appunti");
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Le bobine di famiglia");
+        (0..11).for_each(|_| d.key(Key::Left, su));
+        shot(&mut d, &dir, "accanto_scena");
+    }
+    if want("suggeriti") {
+        // Suggerimenti sotto il cursore e formule a colori: Posta, Griglia, Testo, Appunti, Browser.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let mut d = new(12);
+        d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Char('n'), ctrl);
+        d.settle();
+        d.type_text("giu");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.type_text("esem");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_posta");
+        let mut d = new(12);
+        d.open(AppKind::Griglia, None);
+        d.settle();
+        for t in ["Rossi", "Bianchi", "Verdi", "Ro"] {
+            d.type_text(t);
+            d.settle();
+            if t != "Ro" {
+                d.key(Key::Enter, Mods::NONE);
+            }
+        }
+        shot(&mut d, &dir, "suggeriti_testi");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("=SOMMA(B1:B3)+C2*B5+s");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_formula");
+        let mut d = new(12);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove. Le laboranti preparano le bobine e labellano le scatole.");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Nel lab");
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "suggeriti_testo");
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        d.key(Key::Char('n'), ctrl);
+        d.settle();
+        d.key(Key::End, ctrl);
+        d.type_text("Vedi [[pro");
+        shot(&mut d, &dir, "suggeriti_note");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("/");
+        shot(&mut d, &dir, "suggeriti_blocchi");
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

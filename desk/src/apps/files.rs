@@ -1780,7 +1780,7 @@ impl App for Files {
             vec![v("Sposta in…", "", 215, Sym::Folder), v("Invia a…", "", 210, Sym::Share), v("Copia", "Ctrl C", 206, Sym::Copy), v("Comprimi", "", 211, Sym::Archivio), v("Rinomina…", "F2", 203, Sym::Rename), v("Sposta nel Cestino", "Canc", 205, Sym::Trash)]
         };
         let sotto = if p.view == View::List { self.tot_h } else { 0 };
-        Some(Scelti { area: p.rect.split_bottom(sotto).1, conto: format!("{} {}", p.sel.len(), say("scelti", "selected")), verbi, lascia: 214 })
+        Some(Scelti { area: p.rect.split_bottom(sotto).1, conto: format!("{} {}", p.sel.len(), say("scelti", "selected")), verbi, lascia: 214, accanto: None })
     }
 
     fn has_toolbar(&self) -> bool {

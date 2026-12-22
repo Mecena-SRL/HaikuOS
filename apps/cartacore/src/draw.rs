@@ -48,6 +48,7 @@ impl Carta {
         let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
+        self.scelta = None;
         for i in first..self.lay.len() {
             let vi = self.lay[i];
             let y = v[1] + vi.y - self.scroll;
@@ -76,7 +77,12 @@ impl Carta {
             if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= vi.row && vi.row <= sb.row) {
                 let c0 = if vi.row == sa.row { sa.col } else { 0 };
                 let c1 = if vi.row == sb.row { sb.col } else { len + 1 };
-                band(self, o, c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }), PICK);
+                let (c0, c1) = (c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }));
+                band(self, o, c0, c1, PICK);
+                if c0 < c1 {
+                    let (x0, x1) = (tx + self.x_in(&vi, c0), tx + self.x_in(&vi, c1.min(vi.b)));
+                    self.scelta = Some(unisci(self.scelta, [x0, y, x1 - x0, vi.h]));
+                }
             }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
             if cv == Some(i) {
@@ -154,7 +160,7 @@ impl Carta {
         self.btns.push(([6, 4, sw, b], 80));
         let mut x = 6 + sw + 10;
         let (k, cy) = (self.attr(), 4 + (b - fs * 5 / 4) / 2);
-        for (i, s) in ["B", "I", "U"].iter().enumerate() {
+        for (i, s) in ["G", "C", "S"].iter().enumerate() {
             let st = [4u8, 8, 16][i];
             self.tool(o, &mut x, b, k & (1 << i) != 0, 44 + i as u16, |o, r| line(o, r[0] + r[2] / 2 - fs * 3 / 10, cy, fs as u8, TEXT, st, u16::MAX, s));
         }

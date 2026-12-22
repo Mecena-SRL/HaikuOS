@@ -92,6 +92,14 @@ pub fn filtri(q: &str) -> (Vec<&str>, &str) {
     (v, r)
 }
 
+/// Le persone già messe in un «A:» («Giulia Rossi <giulia@esempio.it>, »), ognuna chiusa da una virgola, e quel che si
+/// sta scrivendo. Il sistema le mostra come gettoni (`draw::T_PERSONE`).
+pub fn persone(q: &str) -> (Vec<&str>, &str) {
+    let mut v: Vec<&str> = q.split(", ").collect();
+    let r = v.pop().unwrap_or("");
+    (v, r)
+}
+
 /// Un filtro letto: «da:Giulia Rossi» è («da», «giulia rossi»).
 pub fn filtro(w: &str) -> (&str, String) {
     let (k, v) = w.split_once(':').unwrap_or(("", w));
@@ -290,6 +298,11 @@ pub struct Testo<S: Side = ()> {
     indice: (u32, Vec<(usize, u8, String)>),
     /// Il clic è cominciato sulla barra laterale: trascinando non si sceglie testo.
     sul_lato: bool,
+    /// Le parole che possono finire quella che si sta scrivendo (`finisci`), se l'app le vuole.
+    sugg: Vec<String>,
+    pub suggerisce: bool,
+    /// Dove sta il cursore nell'ultimo disegno.
+    punto: [i32; 2],
 }
 
 /// Le pagine della barra laterale di chi scrive.
@@ -364,6 +377,9 @@ impl<S: Side> Testo<S> {
             voci: Vec::new(),
             indice: (u32::MAX, Vec::new()),
             sul_lato: false,
+            sugg: Vec::new(),
+            suggerisce: false,
+            punto: [0; 2],
         }
     }
 
@@ -1082,6 +1098,15 @@ impl<S: Side> Testo<S> {
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.ver;
+        if k & K_SYS == 0 {
+            let s = core::mem::take(&mut self.sugg);
+            if let Some(s) = (k & K_MENU != 0).then(|| s.get((k as u16).wrapping_sub(draw::SUGG) as usize)).flatten() {
+                let da = self.parola_a_meta().map_or(s.len(), str::len);
+                self.put(&s[da..], false);
+                self.follow();
+                return Some(true);
+            }
+        }
         let used = if self.lato_key(k) {
             self.follow();
             true
@@ -1106,6 +1131,34 @@ impl<S: Side> Testo<S> {
             self.press(k)
         };
         used.then_some(self.ver != v)
+    }
+
+    /// Quel che è già scritto della parola prima del cursore, se la parola finisce lì.
+    fn parola_a_meta(&self) -> Option<&str> {
+        let w = |c: char| c.is_alphanumeric() || c == '_';
+        let (l, r) = self.lines.get(self.cur.row)?.split_at(byte(&self.lines[self.cur.row], self.cur.col));
+        let p = &l[l.trim_end_matches(w).len()..];
+        (chars(p) > 2 && !r.starts_with(w) && !p.starts_with(|c: char| c.is_ascii_digit())).then_some(p)
+    }
+
+    /// Le parole del testo che cominciano così, dalle righe più vicine; almeno due lettere più lunghe.
+    fn finisci(&self) -> Vec<String> {
+        let (mut v, r) = (Vec::<String>::new(), self.cur.row);
+        let Some(p) = self.parola_a_meta() else { return v };
+        for d in 0..1000 {
+            for l in [r.checked_sub(d), (d > 0).then_some(r + d)].into_iter().flatten().filter_map(|r| self.lines.get(r)) {
+                for t in l.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                    if t.starts_with(p) && chars(&t[p.len()..]) > 1 && t.len() < 80 && !v.iter().any(|x| x == t) {
+                        v.push(t.into());
+                    }
+                }
+            }
+            if v.len() > 5 {
+                break;
+            }
+        }
+        v.truncate(6);
+        v
     }
 
     fn press(&mut self, k: u32) -> bool {
@@ -1189,6 +1242,9 @@ impl<S: Side> Testo<S> {
                 Some(c) => {
                     let mut s = [0u8; 4];
                     self.put(c.encode_utf8(&mut s), true);
+                    if self.suggerisce {
+                        self.sugg = self.finisci();
+                    }
                 }
                 None => return false,
             },
@@ -1229,6 +1285,10 @@ impl<S: Side> Testo<S> {
             14 => c('g'),
             20 => K_F1 + 10,
             30 => c('d'),
+            31 => {
+                self.suggerisce = !self.suggerisce;
+                return Some(false);
+            }
             15 => {
                 self.case = !self.case;
                 return Some(false);

@@ -124,7 +124,10 @@ pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, c
     campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
 }
 
-/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password).
+/// Nel campo ci sono persone (`persone`): quelle già messe si vedono come gettoni.
+pub const T_PERSONE: u8 = 8;
+
+/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password), `T_PERSONE`.
 pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     if o.len() + 12 + s.len() + cosa.len() <= MAX_PAINT {
         o.push(12);
@@ -572,6 +575,13 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Il rettangolo che tiene `a` e `b`: il testo scelto su più righe.
+pub fn unisci(a: Option<[i32; 4]>, b: [i32; 4]) -> [i32; 4] {
+    let Some(a) = a else { return b };
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
+}
+
 /// Più cose scelte (record 15): quante, la voce che lascia la scelta e la zona dove il sistema mette la capsula
 /// coi comandi; quelli seguono con `della_scelta`.
 pub fn scelti(o: &mut Vec<u8>, n: usize, lascia: u16, r: [i32; 4]) {
@@ -593,6 +603,27 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
     nums(o, &[id as i32]);
     o.push(n);
     put_str(o, frase);
+}
+
+/// La voce del primo suggerimento: il `k` è `SUGG + k`.
+pub const SUGG: u16 = 900;
+/// Prima di un suggerimento: niente, il ritratto di chi si chiama così, delle lettere; se no un segno `S_…`.
+pub const P_NIENTE: u8 = 255;
+pub const P_VOLTO: u8 = 254;
+pub const P_LETTERE: u8 = 253;
+
+/// Si può finire quel che si scrive in `r` (record 18): seguono i `suggerito`. `primo`: il primo è già scelto, solo
+/// se l'elenco è stato chiesto. Lo mostra il sistema, che prende frecce e Invio e torna `K_MENU | SUGG + k`.
+pub fn suggeriti(o: &mut Vec<u8>, r: [i32; 4], primo: bool) {
+    o.push(18);
+    nums(o, &[SUGG as i32, r[0], r[1], r[2], r[3]]);
+    o.push(primo as u8);
+}
+
+/// Un suggerimento (record 19): che cosa ha davanti (con le sue lettere, se `P_LETTERE`), il testo, la coda.
+pub fn suggerito(o: &mut Vec<u8>, prima: u8, lettere: &str, testo: &str, coda: &str) {
+    o.extend([19, prima]);
+    [lettere, testo, coda].iter().for_each(|s| put_str(o, s));
 }
 
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
@@ -697,6 +728,7 @@ impl<S: Side> Testo<S> {
             }
             if self.focus.is_none() && (r, s) == cv {
                 let x = cx(self.cur.col).max(x0);
+                self.punto = [x, y];
                 if m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     rect(o, [x, y, adv / 64, lh], 0, ACCENT);
@@ -884,6 +916,7 @@ impl<S: Side> Testo<S> {
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
+        item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
         if !self.cerca {
@@ -892,6 +925,11 @@ impl<S: Side> Testo<S> {
         self.declare_cerca(o);
         o.push(4);
         put_str(o, &self.status());
+        if !self.sugg.is_empty() {
+            let w = self.parola_a_meta().map_or(0, |p| chars(p) as i32 * self.m.adv64 / 64);
+            suggeriti(o, [self.punto[0] - w, self.punto[1], w, self.m.lh], false);
+            self.sugg.iter().for_each(|s| suggerito(o, P_NIENTE, "", s, ""));
+        }
     }
 
     /// Casella di Cerca del titolo (record 10): se ha i tasti, il testo che si cerca mentre si cerca

@@ -690,6 +690,44 @@ pub struct Scelti {
     /// I primi due con la parola, se ci sta; gli altri solo il segno. Ognuno ha il suo segno.
     pub verbi: Vec<MenuItem>,
     pub lascia: u16,
+    /// Strumenti accanto alla scelta: i comandi stanno appena sopra questo pezzo di testo (o oggetto), senza conto e
+    /// senza ×. Un `MenuItem::sep` è un filo; Grassetto, Corsivo e Sottolineato si scrivono con la loro lettera.
+    pub accanto: Option<Rect>,
+}
+
+impl Scelti {
+    /// Pochi comandi accanto a `r`, dentro `area`.
+    pub fn accanto(area: Rect, r: Rect, verbi: Vec<MenuItem>) -> Scelti {
+        Scelti { area, conto: String::new(), verbi, lascia: 0, accanto: Some(r) }
+    }
+}
+
+/// Che cosa si può scrivere adesso (`App::suggeriti`): il sistema lo mostra sotto `sotto` mentre si scrive. Si sceglie
+/// con le frecce e Invio o col mouse; la scelta `k` arriva a `App::menu` come voce `id + k`.
+pub struct Suggeriti {
+    pub sotto: Rect,
+    pub id: u16,
+    /// Il primo è già scelto: solo quando l'elenco è stato chiesto (la «/» di Appunti), mai mentre si scrive.
+    pub primo: bool,
+    pub voci: Vec<Suggerito>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Suggerito {
+    pub prima: Prima,
+    pub testo: String,
+    /// In fondo a destra: l'indirizzo, che cosa vuole la funzione.
+    pub coda: String,
+}
+
+/// Che cosa sta prima del testo di un suggerimento.
+#[derive(Clone, PartialEq)]
+pub enum Prima {
+    Niente,
+    Segno(crate::icons::Sym),
+    /// Il ritratto di chi si chiama così.
+    Volto,
+    Lettere(String),
 }
 
 /// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
@@ -735,6 +773,9 @@ pub trait App {
         None
     }
     fn fatto(&self) -> Option<Fatto> {
+        None
+    }
+    fn suggeriti(&self) -> Option<Suggeriti> {
         None
     }
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.

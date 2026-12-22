@@ -624,6 +624,10 @@ pub struct TextField {
     pub fisso: bool,
     /// Le parole in testa coi due punti sono filtri (`App::filtri`): si vedono come gettoni, pezzi interi.
     pub filtri: bool,
+    /// Le persone chiuse da una virgola sono gettoni col ritratto (`haiku_testo::persone`).
+    pub persone: bool,
+    /// Pezzi del testo col loro colore, in caratteri: i riferimenti di una formula.
+    pub tinte: alloc::vec::Vec<(usize, usize, Color)>,
     /// A più righe: Invio va a capo, ↑ e ↓ passano di riga (`riquadro`).
     pub righe: bool,
     /// Come sta il riquadro: `haiku_testo::draw::{T_NUDO, T_MANDA}`.
@@ -639,7 +643,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, righe: self.righe, modo: self.modo, ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, persone: self.persone, righe: self.righe, modo: self.modo, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -647,7 +651,16 @@ impl TextField {
     }
     /// Quante lettere prendono i gettoni in testa.
     fn testa(&self) -> usize {
-        if self.filtri { self.text.chars().count() - haiku_testo::filtri(&self.text).1.chars().count() } else { 0 }
+        self.pezzi().iter().map(|g| g.1).sum()
+    }
+    /// I gettoni in testa: che cosa dicono e quante lettere prendono.
+    fn pezzi(&self) -> alloc::vec::Vec<(&str, usize)> {
+        let (v, n) = match (self.filtri, self.persone) {
+            (true, _) => (haiku_testo::filtri(&self.text).0, 1),
+            (_, true) => (haiku_testo::persone(&self.text).0, 2),
+            _ => Default::default(),
+        };
+        v.into_iter().map(|g| (g, g.chars().count() + n)).collect()
     }
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
@@ -784,7 +797,7 @@ impl TextField {
         let testa = self.testa();
         // Dopo i gettoni Backspace toglie l'ultimo intero.
         let r = if testa > 0 && k == Key::Backspace && self.cur <= testa && !scelta && !m.cmd() {
-            let ultimo = haiku_testo::filtri(&self.text).0.last().map_or(0, |w| w.chars().count() + 1);
+            let ultimo = self.pezzi().last().map_or(0, |g| g.1);
             (self.anc, self.cur) = (Some(testa - ultimo), testa);
             self.taglia()
         } else {
@@ -982,9 +995,10 @@ impl TextField {
         let testa = self.testa();
         let t = &t[self.byte(testa).min(t.len())..];
         let (mut bordi, mut gettoni, mut gx) = (alloc::vec::Vec::new(), alloc::vec::Vec::new(), 0);
-        for g in if testa > 0 { haiku_testo::filtri(&self.text).0 } else { Default::default() } {
-            let (nome, n) = (crate::app::Filtro::nome(g), g.chars().count() + 1);
-            let w = p.text_w(th.fs, &nome) + 30;
+        let volto = if self.persone { r.h - 14 } else { 0 };
+        for (g, n) in self.pezzi() {
+            let nome = if self.persone { g.split(" <").next().unwrap_or(g).into() } else { crate::app::Filtro::nome(g) };
+            let w = p.text_w(th.fs, &nome) + if self.persone { volto + 18 } else { 30 };
             gettoni.push((Rect::new(gx, r.y + 5, w, r.h - 10), bordi.len(), bordi.len() + n, nome));
             bordi.extend(core::iter::repeat_n(gx, n));
             gx += w + 5;
@@ -1006,9 +1020,23 @@ impl TextField {
             g.x += x0;
             let su = p.tocco(*g) > 0;
             p.rrect(*g, g.h / 2, fade(th.accent, if su { 64 } else { 40 }));
-            p.text(g.x + 9, ty, th.fs, nome, th.text);
+            if self.persone {
+                crate::anteprima::ritratto(p, None, Rect::new(g.x + 2, g.y + 2, volto, volto), nome, None, th);
+                p.text_raw(g.x + volto + 8, ty, th.fs, nome, th.text, Face::Ui, Weight::Regular);
+            } else {
+                p.text(g.x + 9, ty, th.fs, nome, th.text);
+            }
         }
-        p.text_raw(x0 + gx, ty, th.fs, t, th.text, face, Weight::Regular);
+        // Ogni pezzo nel suo colore; il resto in inchiostro.
+        let (mut da, fine) = (testa, bordi.len() - 1);
+        for &(a, b, c) in self.tinte.iter().chain([&(fine, fine, th.text)]) {
+            for (a, b, c) in [(da, a, th.text), (a, b, c)] {
+                if a < b && b <= fine {
+                    p.text_raw(x0 + di(a), ty, th.fs, &t[self.byte(a) - self.byte(testa)..self.byte(b) - self.byte(testa)], c, face, Weight::Regular);
+                }
+            }
+            da = b;
+        }
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
@@ -1050,6 +1078,9 @@ fn alta_scelti(th: &Theme) -> i32 {
 /// La capsula della scelta multipla (bibbia, «Scelta multipla»): il conto, i comandi, la ×. Ritorna dove si
 /// preme ognuno; per ultima la capsula intera, col comando 0.
 pub fn scelti(p: &mut Painter, ic: &mut Icons, s: &crate::app::Scelti, th: &Theme) -> alloc::vec::Vec<(Rect, u16)> {
+    if let Some(r) = s.accanto {
+        return accanto(p, ic, s, r, th);
+    }
     let (fs, h) = (th.fs, alta_scelti(th));
     let (b, seg, tr) = (h - 12, fs * 16 / 13, crate::lang::tr);
     let conto = p.text_w_ex(fs, &s.conto, crate::text::Face::Ui, Weight::Bold);
@@ -1095,6 +1126,54 @@ pub fn scelti(p: &mut Painter, ic: &mut Icons, s: &crate::app::Scelti, th: &Them
     p.rrect(q, b / 2, [0, th.hover, th.sel_soft][su]);
     draw_sym(p, ic, Sym::Close, q.centered(10, 10), if su > 0 { th.text } else { th.text2 });
     v.push((q, s.lascia));
+    v.push((r, 0));
+    v
+}
+
+/// Gli strumenti accanto alla scelta (bibbia, «Strumenti accanto alla scelta»): sopra `sel`, sotto se sopra non
+/// c'è posto, e mai fuori dal foglio.
+fn accanto(p: &mut Painter, ic: &mut Icons, s: &crate::app::Scelti, sel: Rect, th: &Theme) -> alloc::vec::Vec<(Rect, u16)> {
+    let h = if th.row_h >= 44 { 48 } else { th.fs * 34 / 13 };
+    let (fs, b, seg, filo) = (th.fs, h - 8, th.fs * 16 / 13, 11);
+    let w = 6 + s.verbi.iter().map(|m| if m.label.is_empty() { filo } else { b + 2 }).sum::<i32>();
+    let a = s.area.inset(8);
+    let y = [sel.y - h - 8, sel.b() + 8].into_iter().find(|&y| y >= a.y && y + h <= a.b()).unwrap_or(a.y);
+    let r = Rect::new((sel.cx() - w / 2).min(a.r() - w).max(a.x), y, w, h);
+    p.shadow(r, 10, 14, 3, rgba(th.shadow, if th.dark { 150 } else { 90 }));
+    p.rrect(r, 10, th.window);
+    p.stroke(r, 10, 1, th.sep);
+    _ = p.tocco(r);
+    let (mut x, mut v) = (r.x + 4, alloc::vec::Vec::new());
+    for m in &s.verbi {
+        if m.label.is_empty() {
+            p.fill(Rect::new(x + filo / 2 - 1, r.cy() - 8, 1, 16), th.sep);
+            x += filo;
+            continue;
+        }
+        let q = Rect::new(x, r.y + 4, b, b);
+        let su = if m.enabled { p.tocco(q) as usize } else { 0 };
+        p.rrect(q, 7, if m.checked { th.sel_soft } else { [0, th.hover, th.sel_soft][su] });
+        let ink = if !m.enabled { th.spento } else if m.checked { th.accent } else { th.text };
+        match m.sym {
+            Some(sy) => draw_sym(p, ic, sy, q.centered(seg, seg), ink),
+            None => {
+                // La lettera come verrà il testo: grassa, inclinata, col filo sotto.
+                let (l, k) = (m.label.chars().take(1).collect::<String>(), m.key.chars().last());
+                let (peso, dim) = (if k == Some('B') { Weight::Bold } else { Weight::Regular }, fs * 15 / 13);
+                let lw = p.text_w_ex(dim, &l, crate::text::Face::Ui, peso);
+                p.slant = if k == Some('I') { 200 } else { 0 };
+                p.text_raw(q.cx() - lw / 2, q.cy() - dim * 5 / 8, dim, &l, ink, crate::text::Face::Ui, peso);
+                p.slant = 0;
+                if k == Some('U') {
+                    p.fill(Rect::new(q.cx() - lw / 2, q.cy() + dim / 2 + 1, lw, 1), ink);
+                }
+            }
+        }
+        if m.enabled {
+            v.push((q, m.id));
+        }
+        x += b + 2;
+    }
     v.push((r, 0));
     v
 }

@@ -99,6 +99,8 @@ pub struct Carta {
     doc_h: i32,
     npages: usize,
     btns: Vec<([i32; 4], u16)>,
+    /// Il testo scelto com'è a video.
+    scelta: Option<[i32; 4]>,
 }
 
 impl Carta {
@@ -112,7 +114,12 @@ impl Carta {
         }
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
         t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None }
+    }
+
+    /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
+    pub fn accanto(&self) -> Option<[i32; 4]> {
+        self.scelta.filter(|_| self.t.focus.is_none() && !self.popup && !self.t.m.cells)
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
