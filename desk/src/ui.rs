@@ -56,6 +56,12 @@ pub fn foglietto(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
     p.stroke(r, rad, 1, th.sep);
 }
 
+/// Un colore scelto dalla persona, spinto verso l'inchiostro quanto basta per leggerlo sulla carta di quest'ora.
+pub fn leggibile(c: Color, th: &Theme) -> Color {
+    let lontano = |c: Color| crate::geom::luma(c).abs_diff(crate::geom::luma(th.window)) >= 70;
+    (0..8).map(|k| mix(c, th.text, k * 32)).find(|&c| lontano(c)).unwrap_or(th.text)
+}
+
 /// Uno sbaglio nel testo: un'onda lunga `w` col centro a `y`, alta 3 punti.
 pub fn onda(p: &mut Painter, x: i32, y: i32, w: i32, c: Color) {
     // In sedicesimi: mezzo passo 2 punti, su e giù di 1.

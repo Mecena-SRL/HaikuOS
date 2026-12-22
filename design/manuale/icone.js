@@ -79,6 +79,8 @@ const SEGNI = [
   ['posizione', 'Posizione', 1, '<path d="M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8z"/><circle cx="8" cy="6.5" r="1.5"/>'],
   ['etichetta', 'Etichetta', 1, '<path d="M2.5 3.5v4.1a1 1 0 0 0 .3.7l5.4 5.4a1 1 0 0 0 1.4 0l3.6-3.6a1 1 0 0 0 0-1.4L7.8 3.3a1 1 0 0 0-.7-.3H3a.5.5 0 0 0-.5.5z"/><circle class="p" cx="5.3" cy="5.8" r="1"/>'],
   ['nuova-cartella', 'Nuova cartella', 1, '<path d="M8 13H2.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3.6l1.4 1.5h6a1 1 0 0 1 1 1V8"/><path d="M12 9.5v4m-2-2h4"/>'],
+  ['contagocce', 'Prendi un colore dallo schermo', 1, '<path d="M9.8 4.800l1.700-1.800a1.500 1.500 0 0 1 2.200 2.200L12 6.900M8.500 3.500l4.200 4.200M10.200 5.200L4 11.400l-1.500 2.600 2.600-1.500 6.200-6.200"/>'],
+  ['tinta', 'Colore del testo', 1, '<path d="M4.5 9.500L8 2l3.500 7.500M5.700 7h4.600"/><path class="p" d="M3 12h10v2H3z"/>'],
   ['penna', 'Penna (assistente o script al lavoro)', 1, '<path d="M8 14 4 7.5l2-5h4l2 5z"/><path d="M8 14V9.5"/><circle cx="8" cy="8.3" r="1.2"/>'],
   // Vedere
   ['vista-griglia', 'Vista a icone', 2, '<rect x="2.5" y="2.5" width="4" height="4" rx=".5"/><rect x="9.5" y="2.5" width="4" height="4" rx=".5"/><rect x="2.5" y="9.5" width="4" height="4" rx=".5"/><rect x="9.5" y="9.5" width="4" height="4" rx=".5"/>'],

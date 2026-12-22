@@ -5,9 +5,44 @@
 use super::*;
 use crate::draw::*;
 use haiku_md::canvas::{Canvas, NodeKind};
+use haiku_testo::draw::{tinta, RED, TINTA};
 
-/// Pigmenti dei colori `"1"`..`"6"` di JSON Canvas: sigillo, sabbia, giallo, bene, luce, viola (accento).
-const TINT: [u8; 6] = [20, 17, 13, 19, 5, 14];
+/// I colori `"1"`..`"6"` di JSON Canvas (rosso, arancio, giallo, verde, azzurro, viola) coi pigmenti del manuale.
+const TINT: [u32; 6] = [0xC03A20, 0xC97C14, 0xD9A441, 0x208F5A, 0x2B6FD8, 0x7653D6];
+
+/// Una guida: la linea che allinea (verticale o no, dove, da, a) e il vuoto fra le due cose (da, a), sul piano.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Guida {
+    pub ritta: bool,
+    pub dove: i32,
+    pub tratto: (i32, i32),
+    pub vuoto: Option<(i32, i32)>,
+}
+
+/// Le guide di `r` (x, y, w, h) con gli altri: bordi e mezzi a meno di `s` si allineano. Quanto spostarla, e che cosa
+/// disegnare: per ogni verso una linea sola, con la cosa più vicina.
+pub(crate) fn guide(r: [i32; 4], altri: &[[i32; 4]], s: i32) -> ((i32, i32), Vec<Guida>) {
+    let (mut d, mut v) = ([0; 2], Vec::new());
+    for k in 0..2 {
+        let j = 1 - k;
+        let punti = |r: &[i32; 4]| [r[k], r[k] + r[k + 2] / 2, r[k] + r[k + 2]];
+        // Quanto manca, poi quanto è lontana per l'altro verso.
+        let lontana = |a: &[i32; 4]| (a[j] - r[j] - r[j + 2]).max(r[j] - a[j] - a[j + 2]);
+        let Some((m, dove, a)) = altri.iter().flat_map(|a| punti(a).into_iter().flat_map(move |p| punti(&r).map(|q| (p - q, p, a)))).filter(|t| t.0.abs() <= s).min_by_key(|t| (t.0.abs(), lontana(t.2))) else { continue };
+        d[k] = m;
+        let (a0, a1, r0, r1) = (a[j], a[j] + a[j + 2], r[j], r[j] + r[j + 2]);
+        let vuoto = if a1 < r0 { Some((a1, r0)) } else if r1 < a0 { Some((r1, a0)) } else { None };
+        v.push(Guida { ritta: k == 0, dove, tratto: (a0.min(r0), a1.max(r1)), vuoto });
+    }
+    // Allineata in un verso si è spostata anche nell'altro: le misure seguono.
+    for g in &mut v {
+        let m = d[g.ritta as usize];
+        let (r0, r1) = if g.ritta { (r[1], r[1] + r[3]) } else { (r[0], r[0] + r[2]) };
+        let segui = |x: i32| if x == r0 || x == r1 { x + m } else { x };
+        (g.tratto, g.vuoto) = ((segui(g.tratto.0), segui(g.tratto.1)), g.vuoto.map(|(a, b)| (segui(a), segui(b))));
+    }
+    ((d[0], d[1]), v)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Drag {
@@ -30,6 +65,8 @@ pub(crate) struct Board {
     pub pick: bool,
     /// Area della lavagna sullo schermo.
     pub r: [i32; 4],
+    /// Le guide della scheda che si sposta.
+    pub guide: Vec<Guida>,
     /// Al primo disegno lo zoom si adatta perché si veda tutto.
     fit: bool,
 }
@@ -38,7 +75,7 @@ impl Board {
     pub fn new(src: &str) -> Board {
         let c = Canvas::parse(src);
         let pan = (c.nodes.iter().map(|n| n.x).min().unwrap_or(0) - 40, c.nodes.iter().map(|n| n.y).min().unwrap_or(0) - 40);
-        Board { c, pan, z: 100, sel: None, edit: None, drag: None, pick: false, r: [0; 4], fit: true }
+        Board { c, pan, z: 100, sel: None, edit: None, drag: None, pick: false, r: [0; 4], guide: Vec::new(), fit: true }
     }
     /// Piano → schermo.
     fn sx(&self, x: i32) -> i32 {
@@ -50,6 +87,16 @@ impl Board {
     fn screen(&self, i: usize) -> [i32; 4] {
         let n = &self.c.nodes[i];
         [self.sx(n.x), self.sy(n.y), n.w * self.z / 100, n.h * self.z / 100]
+    }
+    /// La scheda `i` si allinea alle altre in vista a meno di `s` punti del piano (0: solo le guide).
+    fn allinea(&mut self, i: usize, s: i32) {
+        let r = |n: &haiku_md::canvas::Node| [n.x, n.y, n.w, n.h];
+        let (z, q) = (self.z, self.r);
+        let in_vista = |j: usize| { let c = self.screen(j); c[0] < q[0] + q[2] && c[1] < q[1] + q[3] && c[0] + c[2] > q[0] && c[1] + c[3] > q[1] };
+        let altri: Vec<[i32; 4]> = (0..self.c.nodes.len()).filter(|&j| j != i && self.c.nodes[j].kind != NodeKind::Group && in_vista(j)).map(|j| r(&self.c.nodes[j])).collect();
+        let (d, g) = guide(r(&self.c.nodes[i]), &altri, s * 100 / z);
+        let n = &mut self.c.nodes[i];
+        (n.x, n.y, self.guide) = (n.x + d.0, n.y + d.1, g);
     }
 }
 
@@ -135,8 +182,9 @@ impl Appunti {
     }
 
     /// Tasti sulla lavagna quando non si scrive in una scheda.
-    pub(crate) fn board_key(&mut self, b0: u32, ctrl: bool) -> Option<bool> {
+    pub(crate) fn board_key(&mut self, b0: u32, ctrl: bool, shift: bool) -> Option<bool> {
         let b = self.board.as_mut()?;
+        b.guide.clear();
         if b.edit.is_some() {
             if b0 == 27 {
                 self.board_edit(None);
@@ -166,11 +214,13 @@ impl Appunti {
             }
             K_UP | K_DOWN | haiku_testo::K_LEFT | haiku_testo::K_RIGHT => {
                 let d = [(0, -1), (0, 1), (-1, 0), (1, 0)][(b0 - K_UP) as usize];
-                let s = if ctrl { 4 } else { 20 };
+                // Un punto alla volta, con Maiusc venti.
+                let s = if shift { 20 } else { 1 };
                 match b.sel {
                     Some(i) => {
                         b.c.nodes[i].x += d.0 * s;
                         b.c.nodes[i].y += d.1 * s;
+                        b.allinea(i, 0);
                         self.board_save();
                     }
                     None => b.pan = (b.pan.0 + d.0 * 60, b.pan.1 + d.1 * 60),
@@ -197,6 +247,7 @@ impl Appunti {
                         if moved {
                             let n = &mut b.c.nodes[node];
                             (n.x, n.y) = (orig.0 + (x - from.0) * 100 / z, orig.1 + (y - from.1) * 100 / z);
+                            b.allinea(node, 6);
                             b.drag = Some(Drag::Move { node, from, orig, moved: true, again });
                         }
                     }
@@ -206,6 +257,7 @@ impl Appunti {
                 return Some(true);
             }
             b.drag = None;
+            b.guide.clear();
             match d {
                 Drag::Move { node, moved: false, again: true, .. } => match b.c.nodes[node].kind {
                     NodeKind::File => {
@@ -255,6 +307,10 @@ impl Appunti {
                 b.drag = Some(Drag::Move { node: i, from: (x, y), orig: (n.x, n.y), moved: false, again: b.sel == Some(i) });
                 b.sel = Some(i);
                 b.pick = false;
+            }
+            Hit::BColore(i) => {
+                let Some(b) = &self.board else { return false };
+                self.colora = Some(b.screen(i));
             }
             Hit::BHandle(i) => {
                 if let Some(b) = &mut self.board {
@@ -329,7 +385,8 @@ impl Appunti {
                 continue;
             }
             let s = b.screen(i);
-            rect(o, s, 14, tint(&nd.color).unwrap_or(SIDEBAR));
+            let c = colora(o, &nd.color).unwrap_or(SIDEBAR);
+            rect(o, s, 14, c);
             rect(o, [s[0] + 2, s[1] + 2, s[2] - 4, s[3] - 4], 12, WINDOW);
             user(o, s[0] + 12, s[1] - fsz - 8, s[2], fsz, TEXT2, true, &nd.text);
         }
@@ -341,7 +398,8 @@ impl Appunti {
         let sel = b.sel;
         let edit = b.edit;
         let drag = b.drag;
-        for i in 0..n {
+        // La scelta sta sopra alle altre: spostandola non ci finisce sotto.
+        for i in (0..n).filter(|&i| sel != Some(i)).chain(sel) {
             let b = self.board.as_ref().unwrap();
             let nd = b.c.nodes[i].clone();
             if nd.kind == NodeKind::Group {
@@ -356,8 +414,12 @@ impl Appunti {
             rect(o, s, 12, if on { ACCENT } else { SEP });
             let th = if on { 2 } else { 1 };
             rect(o, [s[0] + th, s[1] + th, s[2] - th * 2, s[3] - th * 2], (12 - th) as u8, WINDOW);
-            if let Some(c) = tint(&nd.color) {
-                rect(o, [s[0] + th, s[1] + th, s[2] - th * 2, 5], 4, c);
+            if let Some(c) = colora(o, &nd.color) {
+                // Il bordo in alto segue l'angolo della scheda.
+                let r = [s[0] + th, s[1] + th, s[2] - th * 2, s[3] - th * 2];
+                rect(o, r, (12 - th) as u8, c);
+                rect(o, [r[0], r[1] + 6, r[2], r[3] / 2], 0, WINDOW);
+                rect(o, [r[0], r[1] + 12, r[2], r[3] - 12], (12 - th) as u8, WINDOW);
             }
             let (x, w) = (s[0] + 14, s[2] - 28);
             let mut y = s[1] + 12;
@@ -438,7 +500,28 @@ impl Appunti {
                 circle(o, hx, hy, 8, ACCENT);
                 circle(o, hx, hy, 3, WINDOW);
                 self.hits.push(([hx - 12, hy - 12, 24, 24], Hit::BHandle(i)));
+                // E quello del suo colore, nell'angolo.
+                let (hx, hy) = (s[0] + s[2] - 14, s[1]);
+                circle(o, hx, hy, 9, ACCENT);
+                circle(o, hx, hy, 7, WINDOW);
+                let c = colora(o, &nd.color).unwrap_or(SEP);
+                circle(o, hx, hy, 5, c);
+                self.hits.push(([hx - 12, hy - 12, 24, 24], Hit::BColore(i)));
             }
+        }
+        // Le guide: la linea che allinea, e nel vuoto quanti punti ci sono.
+        let b = self.board.as_ref().unwrap();
+        for g in &b.guide {
+            let (a, e) = if g.ritta { (b.sy(g.tratto.0), b.sy(g.tratto.1)) } else { (b.sx(g.tratto.0), b.sx(g.tratto.1)) };
+            let p = if g.ritta { b.sx(g.dove) } else { b.sy(g.dove) };
+            rect(o, if g.ritta { [p, a - 8, 1, e - a + 16] } else { [a - 8, p, e - a + 16, 1] }, 0, RED);
+            let Some((v0, v1)) = g.vuoto else { continue };
+            let t = format!("{}", v1 - v0);
+            let m = (v0 + v1) / 2;
+            let (cx, cy) = if g.ritta { (p, b.sy(m)) } else { (b.sx(m), p) };
+            let w = t.len() as i32 * fs * 6 / 10 + 12;
+            rect(o, [cx - w / 2, cy - fs * 3 / 4, w, fs * 3 / 2], (fs * 3 / 4) as u8, RED);
+            label(o, cx - w / 2, cy - fs * 5 / 8, w, (fs - 1) as u8, 34, 1 | 2, &t);
         }
         // Freccia che si sta tirando.
         if let Some(Drag::Link { node, at }) = drag {
@@ -487,9 +570,45 @@ impl Appunti {
     }
 }
 
-fn tint(c: &str) -> Option<u8> {
-    let k = c.parse::<usize>().ok()?;
-    TINT.get(k.checked_sub(1)?).copied()
+/// Il colore di una scheda: `"1"`..`"6"` o `"#RRGGBB"`.
+fn tint(c: &str) -> Option<u32> {
+    match c.strip_prefix('#') {
+        Some(h) => u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6),
+        None => TINT.get(c.parse::<usize>().ok()?.checked_sub(1)?).copied(),
+    }
+}
+
+/// Lo prepara per il disegno.
+fn colora(o: &mut Vec<u8>, c: &str) -> Option<u8> {
+    tinta(o, tint(c)?);
+    Some(TINTA)
+}
+
+impl Appunti {
+    /// Il colore della scheda scelta, e quelli che la lavagna usa già.
+    pub fn colore(&self) -> (Option<u32>, Vec<u32>) {
+        let Some(b) = &self.board else { return (None, Vec::new()) };
+        let mut v = Vec::new();
+        for c in b.c.nodes.iter().filter_map(|n| tint(&n.color)) {
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
+        (b.sel.and_then(|i| tint(&b.c.nodes.get(i)?.color)), v)
+    }
+
+    pub fn dai_colore(&mut self, c: Option<u32>) {
+        let Some((b, i)) = self.board.as_mut().and_then(|b| b.sel.map(|i| (b, i))) else { return };
+        // I sei che hanno un numero restano con quello: li capiscono anche le altre app.
+        b.c.nodes[i].color = c.map_or(String::new(), |c| TINT.iter().position(|&t| t == c).map_or_else(|| format!("#{c:06X}"), |k| format!("{}", k + 1)));
+        self.board_save();
+    }
+
+    /// Voce «Colore della scheda…»: c'è una scheda scelta che non si sta scrivendo.
+    pub(crate) fn scheda(&self) -> Option<[i32; 4]> {
+        let b = self.board.as_ref().filter(|b| b.edit.is_none())?;
+        Some(b.screen(b.sel?))
+    }
 }
 
 /// Freccia a gomito da `a` a `b` (rettangoli sullo schermo), con la punta tonda e l'etichetta.

@@ -195,7 +195,7 @@ fn hdoc(rows: &[(&str, u8)]) -> String {
         tags.push(t);
         runs.push(r);
     }
-    haiku_carta::rich::encode(&lines, &tags, &runs)
+    haiku_carta::rich::encode(&lines, &tags, &runs, &[])
 }
 
 fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
@@ -2967,6 +2967,87 @@ fn main() {
         d.type_text("Le bobine di famiglia");
         (0..11).for_each(|_| d.key(Key::Left, su));
         shot(&mut d, &dir, "accanto_scena");
+    }
+    if want("colore") {
+        // La scelta del colore in Carta e sulla lavagna, il contagocce, le guide.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove. Le bobine rosse si preparano prima.");
+        (0..23).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        (0..5).for_each(|_| _ = d.key(Key::Left, Mods { shift: true, ..Mods::NONE }));
+        d.settle();
+        shot(&mut d, &dir, "colore_accanto");
+        let id = d.wins.last().unwrap().id;
+        let r = d.scelti_di(id)[3].0;
+        d.click(r.cx(), r.cy());
+        d.settle();
+        shot(&mut d, &dir, "colore_carta");
+        let (v, [campo, goccia, ..]) = d.colore_di().unwrap();
+        d.click(v[5].cx(), v[5].cy());
+        d.settle();
+        d.click(campo.x + campo.w * 3 / 4, campo.y + campo.h / 3);
+        d.settle();
+        shot(&mut d, &dir, "colore_scelto");
+        d.click(goccia.cx(), goccia.cy());
+        d.pointer(d.w / 2 + 40, d.h / 3);
+        d.settle();
+        d.settle();
+        shot(&mut d, &dir, "colore_goccia");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        let mut d = new(12);
+        d.open(AppKind::Notes, None);
+        d.settle();
+        // SAFETY: come nella scena «appunti»: il foglio davanti è Appunti.
+        let c = unsafe { &mut *(&mut *d.wins.last_mut().unwrap().app as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::appunti::Appunti) };
+        let k = c.c.notes.iter().position(|n| n.0.ends_with(".canvas")).unwrap();
+        c.c.open(k);
+        d.settle();
+        shot(&mut d, &dir, "colore_lavagna0");
+        let tasto = |d: &mut Desk, left: bool| d.event(Event::Button { left, right: false, middle: false });
+        let (x, y) = if d.w > 1000 { (660, 365) } else { (d.w / 2, d.h / 2) };
+        d.pointer(x, y);
+        tasto(&mut d, true);
+        tasto(&mut d, false);
+        d.settle();
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 29);
+        d.settle();
+        shot(&mut d, &dir, "colore_lavagna");
+        if let Some((v, _)) = d.colore_di() {
+            d.click(v[4].cx(), v[4].cy());
+            d.key(Key::Esc, Mods::NONE);
+        }
+        d.settle();
+        d.pointer(x, y);
+        tasto(&mut d, true);
+        for k in 0..=17 {
+            d.pointer(x + k * 2, y + k * 5);
+        }
+        shot(&mut d, &dir, "colore_guide");
+        tasto(&mut d, false);
+        // E la presentazione: fili e pallini di tutte le diapositive.
+        let mut d = new(12);
+        d.open(AppKind::Scena, None);
+        d.settle();
+        d.type_text("Stampe di primavera");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Sala piccola, dal 21 marzo");
+        d.key(Key::Char('m'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("Che cosa si vede");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Trenta stampe a due colori");
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("Le matrici e il torchio");
+        d.settle();
+        shot(&mut d, &dir, "colore_scena0");
+        d.menu_action(1319);
+        d.settle();
+        if let Some((v, _)) = d.colore_di() {
+            d.click(v[3].cx(), v[3].cy());
+        }
+        d.settle();
+        shot(&mut d, &dir, "colore_scena");
     }
     if want("sbagli") {
         // Segnalazioni sulla riga: Testo (prosa e codice), Carta, Griglia.

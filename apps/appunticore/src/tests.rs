@@ -309,3 +309,32 @@ fn tante_note() {
     a.paint(&mut Vec::new());
     std::println!("cerca+disegna {:?} {}", t.elapsed(), a.list().len());
 }
+
+#[test]
+fn guide_e_colore_della_lavagna() {
+    use crate::board::guide;
+    // Quasi in fila a sinistra, 60 sotto: si allinea e dice quanto spazio c'è.
+    let (d, g) = guide([103, 260, 200, 80], &[[100, 100, 200, 100], [900, 700, 50, 50]], 6);
+    assert_eq!(d, (-3, 0));
+    assert_eq!((g.len(), g[0].ritta, g[0].dove, g[0].tratto, g[0].vuoto), (1, true, 100, (100, 340), Some((200, 260))));
+    // In tutti e due i versi le misure seguono lo spostamento.
+    let (d, g) = guide([403, 102, 200, 100], &[[0, 100, 200, 100], [400, 500, 200, 100]], 6);
+    assert_eq!((d, g.len()), ((-3, -2), 2));
+    assert_eq!((g[1].dove, g[1].tratto, g[1].vuoto), (100, (0, 600), Some((200, 400))));
+    assert_eq!(guide([50, 50, 10, 10], &[[500, 500, 10, 10]], 6), ((0, 0), Vec::new()));
+
+    let mut a = app(1000);
+    a.new_board();
+    a.board.as_mut().unwrap().sel = Some(0);
+    a.dai_colore(Some(0x2B6FD8));
+    assert!(a.notes[a.cur.unwrap()].1.contains("\"color\":\"5\""));
+    a.dai_colore(Some(0x123456));
+    assert!(a.notes[a.cur.unwrap()].1.contains("\"color\":\"#123456\""));
+    assert_eq!(a.colore(), (Some(0x123456), vec![0x123456]));
+    // Con le frecce un punto alla volta, con Maiusc venti.
+    a.key(haiku_testo::K_LEFT + 1);
+    a.key(K_SHIFT | haiku_testo::K_LEFT + 1);
+    assert_eq!(a.board.as_ref().unwrap().c.nodes[0].x, 21);
+    a.dai_colore(None);
+    assert!(!a.notes[a.cur.unwrap()].1.contains("color"));
+}

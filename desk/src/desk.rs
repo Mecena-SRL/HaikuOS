@@ -110,6 +110,8 @@ pub enum Overlay {
     Lavori,
     /// Il cassetto «Personalizza la barra» (`desk/barra.rs`).
     Barra,
+    /// La scelta di un colore (`desk/colore.rs`).
+    Colore,
     Mission,
     Switcher,
     Menu(usize),
@@ -163,6 +165,8 @@ enum Drag {
     Riga(scorri::Dito),
     /// Cursore delle Regolazioni (10 luce, 11 volume).
     Slider(u8),
+    /// Il campo (1) o la tinta (3) nella scelta del colore.
+    Colore(u8),
     /// Pezzo del player di sistema che si trascina, con la sua zona.
     Player(Tasto, Rect),
     Mission { id: u32, x: i32, y: i32 },
@@ -471,6 +475,7 @@ pub struct Desk {
     pub scaffali: Vec<Scaffale>,
     ia: indice::Aperto,
     sugg: suggeriti::Mostra,
+    colore: Option<colore::Scelta>,
     /// Dove finisce la parola «Indice» nella barra (dopo c'è il segno che lo rimpicciolisce).
     nomi_indice: i32,
     pub cap_mode: CapMode,
@@ -740,6 +745,7 @@ mod posto;
 mod schede;
 mod scorri;
 mod suggeriti;
+mod colore;
 pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
@@ -816,6 +822,7 @@ impl Desk {
             scaffali: indice::famiglie(),
             ia: indice::Aperto::default(),
             sugg: suggeriti::Mostra::default(),
+            colore: None,
             nomi_indice: 40,
             cap_mode: CapMode::Area,
             cap_bar: false,
@@ -1622,7 +1629,8 @@ impl Desk {
                 Chiede::Misura(w, h, centra) => self.dai_misura(id, w, h, centra),
                 Chiede::Davanti => self.focus_id(id),
                 Chiede::Menu(v, x, y) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.open_context(v, x, y, Some(id)),
-                Chiede::Menu(..) => {}
+                Chiede::Colore(c) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.colore_apri(id, c),
+                Chiede::Menu(..) | Chiede::Colore(_) => {}
                 Chiede::Chiudi => self.leva(id),
                 Chiede::Apri(a) => {
                     let id = self.foglio(a, None);
@@ -2320,6 +2328,7 @@ impl Desk {
             },
             Overlay::Lavori => self.lavori_parla(),
             Overlay::Barra => self.cassetto_parla(),
+            Overlay::Colore => self.colore_parla(),
             Overlay::Mission => match self.mission_layout().get(self.ksel.wrapping_sub(1)).and_then(|e| self.index(e.0)) {
                 Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
                 None => format!("{}. {}", tr("Tavoli"), self.space_name(self.space)),
@@ -3571,7 +3580,7 @@ impl Desk {
         if self.sorda_qui(x, y) {
             return Cursor::Attesa((self.now / 80 % 12) as u8);
         }
-        if self.overlay == Overlay::Capture && matches!(self.cap_mode, CapMode::Area | CapMode::RecArea) && !(self.cap_bar && self.capture_bar_rect().contains(x, y)) {
+        if self.goccia() || self.overlay == Overlay::Capture && matches!(self.cap_mode, CapMode::Area | CapMode::RecArea) && !(self.cap_bar && self.capture_bar_rect().contains(x, y)) {
             return Cursor::Cross;
         }
         if self.overlay != Overlay::None {
@@ -3622,6 +3631,7 @@ impl Desk {
             Overlay::Indice => Some(&mut self.query),
             Overlay::Launcher if self.forma != Forma::Tastierino => Some(&mut self.query),
             Overlay::Mission => self.space_edit.as_mut().map(|e| &mut e.1),
+            Overlay::Colore => self.colore_numero(),
             _ => None,
         }
     }
@@ -4231,6 +4241,13 @@ impl Desk {
                     return;
                 }
             }
+            Overlay::Colore => {
+                if self.colore_press(x, y, clicks) {
+                    return;
+                }
+                self.overlay = Overlay::None;
+                return;
+            }
             Overlay::Barra => {
                 if self.cassetto_press(x, y) {
                     return;
@@ -4565,6 +4582,7 @@ impl Desk {
                 }
             }
             Drag::Slider(k) => self.control_slider(k, x),
+            Drag::Colore(k) => self.colore_muovi(k, x, y),
             Drag::Player(t, q) => {
                 player::premi(&mut self.media, t, q, x);
                 self.scene_ok = false;
@@ -4653,6 +4671,7 @@ impl Desk {
                 }
             }
             Drag::Voce(q) => self.posa_voce(q, x, y),
+            Drag::Colore(_) => self.colore_lascia(),
             Drag::Riga(q) => self.dito_lascia(q, x),
             Drag::Indice { che, moving, .. } => {
                 self.drag = Drag::None;
@@ -5223,6 +5242,9 @@ impl Desk {
                 }
                 if self.overlay == Overlay::Barra {
                     return self.cassetto_key(k, m);
+                }
+                if self.overlay == Overlay::Colore {
+                    return self.colore_key(k, m);
                 }
                 // Il Foglio del giorno sfoglia i mesi.
                 if self.overlay == Overlay::Notifications && matches!(k, Key::PgUp | Key::PgDn) {
@@ -7007,6 +7029,7 @@ impl Desk {
             Overlay::Notifications => self.paint_notifications(p),
             Overlay::Lavori => self.paint_lavori(p),
             Overlay::Barra => self.paint_cassetto(p),
+            Overlay::Colore => self.paint_colore(p),
             Overlay::Switcher => self.paint_switcher(p),
             Overlay::Launcher => self.paint_launcher(p),
             Overlay::Capture => self.paint_capture(p),
@@ -7725,7 +7748,7 @@ impl Desk {
         let tel = self.pollice();
         // Carta e luce: la barra del sistema è di carta, come le finestre; sul telefono a tocco è
         // della pagina che ha sotto, senza riga.
-        if tel && matches!(self.overlay, Overlay::None | Overlay::Context) && self.top_index().is_some() {
+        if tel && matches!(self.overlay, Overlay::None | Overlay::Context | Overlay::Colore) && self.top_index().is_some() {
             p.fill(bar, th.window);
         } else {
             if self.cfg.blur {
@@ -8607,6 +8630,7 @@ impl Desk {
         // Anche il puntatore vecchio torna com'era.
         zone.push(self.cursor_drawn);
         self.capture_from_scene();
+        self.goccia_guarda();
         let damage = if self.lente > 4 {
             self.magnify(out, stride)
         } else {
