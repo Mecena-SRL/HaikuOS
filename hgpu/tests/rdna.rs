@@ -133,7 +133,7 @@ fn programmi_a_caso() {
 
 #[test]
 fn angoli() {
-    caso::angoli(|p, params, bufs, threads| {
+    caso::angoli(true, |p, params, bufs, threads| {
         launch(&emit(p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
     });
 }

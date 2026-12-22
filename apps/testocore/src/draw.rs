@@ -10,6 +10,7 @@ pub const TEXT2: u8 = 2;
 pub const SEP: u8 = 3;
 pub const ACCENT: u8 = 5;
 pub const RED: u8 = 6;
+pub const VERDE: u8 = 7;
 pub const FIELD: u8 = 8;
 pub const SOFT: u8 = 10;
 pub const SIDEBAR: u8 = 11;
@@ -94,6 +95,19 @@ pub fn tinta(o: &mut Vec<u8>, c: u32) {
 pub const TINTA: u8 = 38;
 /// Il fondo delle parole commentate.
 pub const EVIDENZA: u8 = 39;
+
+/// Una parte del codice (comando 25): `r` è il margine della sua prima riga, dove il segno per piegarla compare al
+/// passaggio. Piegata il segno resta, e una capsula dice quante righe (`n`) nasconde. Con `MARGINE` è il margine
+/// intero: lì non si scrive.
+pub const MARGINE: usize = 0xFFFF;
+pub fn parte(o: &mut Vec<u8>, r: [i32; 4], capsula: Option<[i32; 4]>, n: usize) {
+    if o.len() + 19 <= MAX_PAINT {
+        o.push(25);
+        nums(o, &r);
+        nums(o, &capsula.unwrap_or([0; 4]));
+        nums(o, &[n as i32]);
+    }
+}
 
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
@@ -703,6 +717,9 @@ impl<S: Side> Testo<S> {
         let (g, x0, h, su, sx) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h(), self.sx());
         let ty = (lh - m.fs * 5 / 4) / 2;
         rect(o, [sx, su, g, h - su], 0, SIDEBAR);
+        if g > 0 {
+            parte(o, [sx, su, g, h - su], None, MARGINE);
+        }
         let sel = self.sel();
         let k = chars(&self.fields[0]);
         let find = self.finding() && k > 0;
@@ -711,6 +728,7 @@ impl<S: Side> Testo<S> {
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
         self.sbaglio = None;
+        self.capsule.clear();
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
@@ -726,7 +744,7 @@ impl<S: Side> Testo<S> {
             }
             if s == 0 && g > 0 {
                 let c = if r == self.cur.row { TEXT2 } else { TEXT3 };
-                label(o, sx, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
+                label(o, sx, y + ty, g - (1 + self.ha_parti() as i32) * adv / 64, fs, c, 6, &format!("{}", r + 1));
             }
             if find {
                 for c in self.hits(r) {
@@ -762,6 +780,7 @@ impl<S: Side> Testo<S> {
                     }
                 }
             }
+            self.paint_margine(o, r, y, s == 0, (e == len).then(|| cx(e)));
             let l = &self.lines[r];
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
@@ -951,6 +970,9 @@ impl<S: Side> Testo<S> {
         menu(o, "Modifica");
         item(o, 1, undo, "Ctrl Z", "Annulla");
         item(o, 2, redo, "Ctrl Maiusc Z", "Ripeti");
+        if self.numbers {
+            item(o, 7, self.cambio_qui().is_none() as u8, "", "Riporta com'era");
+        }
         o.push(3);
         item(o, 3, sel, "Ctrl X", "Taglia");
         item(o, 4, sel, "Ctrl C", "Copia");
@@ -967,6 +989,11 @@ impl<S: Side> Testo<S> {
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        if self.ha_parti() {
+            let (qui, tutto) = (self.parte_qui(), self.pieghe.is_empty());
+            item(o, 22, qui.is_none() as u8, "Ctrl Maiusc P", if self.pieghe.iter().any(|p| Some(p.0) == qui) { "Riapri questa parte" } else { "Piega questa parte" });
+            item(o, 23, 0, "", if tutto { "Piega tutto" } else { "Riapri tutto" });
+        }
         o.push(3);
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");

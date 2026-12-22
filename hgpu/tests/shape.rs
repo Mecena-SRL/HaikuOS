@@ -40,7 +40,7 @@ fn chi_scrive_dove() {
 fn le_forme_non_mentono() {
     let (mut uniform, mut steps, mut seen) = (0, 0, 0);
     for seed in 0..400 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: false });
+        let c = caso(seed, Taste { wild: true, loose: true, div: true, group: true, rows: false });
         let code = c.p.code().unwrap();
         let s = shape::of(code, Near::Block);
         // Registri scritti una volta al primo livello: alla fine valgono ancora ciò che valevano.

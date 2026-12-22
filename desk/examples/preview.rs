@@ -2544,7 +2544,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_spazio", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -2599,13 +2599,22 @@ fn main() {
             let id = d.open(AppKind::Disks, None);
             warm(&mut d);
             dclick(&mut d, id, POOL);
-            for _ in 0..2 {
-                d.key(Key::Down, Mods::NONE);
+            for k in [Key::Down, Key::Down, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
             }
-            d.key(Key::End, Mods::NONE);
             shot(&mut d, &dir, "dischi_spazio_volume");
             dclick(&mut d, id, haiku_desk::apps::dischi::LIMS);
             shot(&mut d, &dir, "dischi_spazio");
+            dclick(&mut d, id, haiku_desk::apps::dischi::D_NO);
+            // «Documenti» distingue ancora.
+            warm(&mut d);
+            for k in [Key::Up, Key::End] {
+                d.key(k, Mods::NONE);
+                warm(&mut d);
+            }
+            dclick(&mut d, id, haiku_desk::apps::dischi::NAMES);
+            shot(&mut d, &dir, "dischi_nomi");
         }
         if want("dischi_protezione") {
             // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.
@@ -3124,6 +3133,27 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "versioni_due_file");
     }
+    if want("codice") {
+        // Il margine del codice: che cosa è cambiato, le parti che si piegano, prima e dopo il passaggio.
+        use haiku_desk::fs::Kind;
+        let mut d = new(12);
+        let (docs, ora) = (d.fs.docs, d.now_min());
+        let f = d.fs.add(docs, "haiku.js", Kind::Code(HAIKU_JS.into()), HAIKU_JS.len() as u64, ora);
+        d.open(AppKind::Editor, Some(f));
+        d.settle();
+        (0..7).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        d.key(Key::End, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.type_text("    console.log(parola);");
+        d.settle();
+        let a = d.wins.last().map(|w| w.frame).unwrap();
+        d.pointer(a.x + 20, a.y + 40 + 4 + 20 * 13 + 9);
+        d.settle();
+        shot(&mut d, &dir, "codice1");
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 23);
+        d.settle();
+        shot(&mut d, &dir, "codice2");
+    }
     if want("divisa") {
         // L'opera divisa: due punti dello stesso codice, due documenti di Carta, i conti accanto e uno sotto l'altro.
         use haiku_desk::fs::Kind;
@@ -3587,6 +3617,49 @@ fn main() {
         haiku_desk::vpn::importa("casa.conf", conf).unwrap();
         haiku_desk::vpn::set_tutto(true);
         shot(&mut d, &dir, "rete_vpn");
+    }
+    // Impostazioni › Rete › Wi-Fi con una radio finta: cerca, sceglie, collega.
+    if want("wifi") {
+        use haiku_desk::wifi::{Lavoro, Radio, Rete, Stato};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        /// Lavori chiesti e finiti; quello chiesto per ultimo è una ricerca (0) o un collegamento (1).
+        static FATTI: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+        static RADIO: Radio = Radio {
+            chiedi: |l| {
+                FATTI[2].store(matches!(l, Lavoro::Collega { .. }) as u32, Relaxed);
+                FATTI[0].fetch_add(1, Relaxed) + 1
+            },
+            esito: |id| {
+                let r = |nome: &str, segnale, protetta| Rete { nome: nome.into(), canale: 6, segnale, protetta, ok: true };
+                (id <= FATTI[1].load(Relaxed)).then(|| Ok(if FATTI[2].load(Relaxed) == 0 { vec![r("Casa", -41, true), r("Bar Centrale", -63, false), r("Officina", -78, true)] } else { vec![] }))
+            },
+            ricorda: |_, _| {},
+            stato: || (FATTI[2].load(Relaxed) == 1).then(|| Stato { rete: "Bar Centrale".into(), collegata: FATTI[1].load(Relaxed) == FATTI[0].load(Relaxed), smesso: false }),
+        };
+        haiku_desk::wifi::set(&RADIO);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        let st = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st(&mut d), haiku_desk::apps::settings::Pane::Network);
+        for (n, fatto, k) in [("wifi_ferma", 0, 0), ("wifi_cerca", 0, 600), ("wifi_reti", 1, 0), ("wifi_scelta", 1, 2001), ("wifi_collega", 1, 601), ("wifi_collegata", 2, 0)] {
+            FATTI[1].store(fatto, Relaxed);
+            if k > 0 {
+                d.settle();
+                d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                let r = d.frame_of(id).unwrap().inset(24);
+                let (x, y) = loop {
+                    let (x, y) = haiku_desk::apps::settings::dove(st(&mut d), k).expect(n);
+                    if r.contains(x, y) {
+                        break (x, y);
+                    }
+                    d.key(Key::Down, Mods::NONE);
+                    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+                };
+                d.click(x, y);
+            }
+            shot(&mut d, &dir, n);
+        }
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
@@ -4524,3 +4597,30 @@ impl haiku_desk::app::App for Lavora {
         self.0.borrow_mut().remove(n);
     }
 }
+
+/// Un programma d'esempio per il codice e la console.
+const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
+const versi = [
+    \"Vecchio stagno\",
+    \"una rana si tuffa\",
+    \"rumore d'acqua\",
+];
+
+function nuclei(parola) {
+    const gruppi = parola.match(/[aeiou]+/gi) || [];
+    return gruppi.length;
+}
+
+function sillabe(verso) {
+    let conta = 0;
+    for (const parola of verso.split(\" \")) {
+        const n = nuclei(parola);
+        conta += n;
+    }
+    return conta;
+}
+
+const metro = versi.map(sillabe);
+console.log(\"Sillabe:\", metro);
+console.log(metro.join(\"-\") === \"5-7-5\" ? \"È un haiku\" : \"Non torna\");
+";

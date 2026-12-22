@@ -329,7 +329,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                     } else {
                         common::ImageList_Draw(images, b.image & 0xFFFF, d, x, y, 1);
                         // Spento: la figura resta, sbiadita dal fondo.
-                        if off { look(d, Rect::size(icon.0, icon.1).at(x, y), |j, o| j.pen().mask(&Mask { ox: 0, oy: 0, w: o.w(), h: o.h(), a: alloc::vec![170; (o.w() * o.h()) as usize], id: 0 }, o.l, o.t, &draw::Ink::Solid(FACE))); }
+                        if off { look(d, Rect::size(icon.0, icon.1).at(x, y), |j, o| j.pen().mask(&Mask { ox: 0, oy: 0, w: o.w(), h: o.h(), a: alloc::vec![170; (o.w() * o.h()) as usize], ..Mask::default() }, o.l, o.t, &draw::Ink::Solid(FACE))); }
                     }
                     if side { q.l = x + icon.0 } else { q.t = y + icon.1 }
                 }

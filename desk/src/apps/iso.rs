@@ -747,6 +747,11 @@ impl App for Iso {
             self.send(KEY_SYS | haiku_testo::SYS_DORME | si as u32);
         }
     }
+    fn sigillato(&mut self) {
+        if self.info().kind == AppKind::Editor {
+            self.send(KEY_SYS | haiku_testo::SYS_CODICE | haiku_testo::SIGILLATO);
+        }
+    }
     /// Lo rilegge l'app, se non l'ha scritto lei: sa già che è lo stesso.
     fn riprendi(&mut self, fs: &Fs, f: Id) {
         let ora = crate::desk::impronta(fs.testo(f));
@@ -967,6 +972,8 @@ impl App for Iso {
 /// - `19` che cosa fanno le righe `18` tirate di lato: segno u8 verso destra e verso sinistra, poi le due
 ///   parole (n u8 e testo; vuota = niente). Arrivano all'app come clic con `KEY_ALT` (sinistra: e `KEY_CTRL`).
 /// - `20` ritratto di una persona: x, y (u16), diametro u8, segno u8 (255 = iniziali), n u8, nome.
+/// - `25` una parte del codice (`ui::parte`): il margine e la capsula delle righe piegate (x, y, w, h u16 ognuno,
+///   largo 0 = niente), quante righe nasconde u16 (0xFFFF: è il margine intero, dove non si scrive).
 /// - `16` niente da mostrare (`ui::vuoto`): x, y, w, h (u16), segno u8 (`SEGNI`, 255 niente), stato u8
 ///   (bit 0 in fondo alla zona, sopra un pulsante dell'app), n u8, m u8, titolo, frase.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
@@ -1311,6 +1318,12 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::ui::tondo(p, icons.as_deref_mut(), rc, SEGNI.get(c[7] as usize).copied().unwrap_or(Sym::Info), c[8], caldo, th);
                 p.nome(rc, crate::lang::tr(text(&c[10..e])));
                 c = &c[e..];
+            }
+            (25, 19..) => {
+                // Una parte del codice: il margine, la capsula, quante righe nasconde.
+                let (rc, q, n) = (Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), Rect::new(r.x + u(c, 9), r.y + u(c, 11), u(c, 13), u(c, 15)), u(c, 17));
+                crate::ui::parte(p, icons.as_deref_mut(), rc, q, n, th);
+                c = &c[19..];
             }
             (24, 4..) => {
                 tinta.set(crate::ui::leggibile(u32::from_be_bytes([255, c[1], c[2], c[3]]), th));

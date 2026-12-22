@@ -245,6 +245,10 @@ pub extern "C" fn kmain() -> ! {
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+    }
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
     let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
@@ -504,11 +508,15 @@ pub extern "C" fn kmain() -> ! {
             kprintln!("[ok] framebuffer VBE con desktop");
             #[cfg(feature = "prova-s3")]
             {
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
                 let before = cpumk::s3_begin();
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();

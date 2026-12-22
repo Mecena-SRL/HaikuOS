@@ -219,10 +219,12 @@ impl Machine for Host {
             (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
             r[22] = cpu.gs;
             libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
-            if s.filo != cpu.fs {
-                let nuovo = s.fili.remove(&cpu.fs).unwrap_or_else(|| s.fpu.clone());
+            // I programmi Linux tengono i dati del thread in `fs`, quelli di Windows e del Mac in `gs`.
+            let chi = cpu.fs ^ cpu.gs;
+            if s.filo != chi {
+                let nuovo = s.fili.remove(&chi).unwrap_or_else(|| s.fpu.clone());
                 s.fili.insert(s.filo, std::mem::replace(&mut s.fpu, nuovo));
-                s.filo = cpu.fs;
+                s.filo = chi;
             }
             let high = s.fpu[512] & !7;
             s.fpu[..832].copy_from_slice(&cpu.fpu.0);

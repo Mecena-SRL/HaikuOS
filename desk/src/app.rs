@@ -613,6 +613,8 @@ pub struct Ctx<'a> {
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,
+    /// La tastiera dice anche quando un tasto torna su (`App::su`).
+    pub tiene: bool,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
     /// L'utente della sessione ha una password.
@@ -869,6 +871,8 @@ pub enum Chiede {
     Davanti,
     /// Come il verde del titolo (vero) o il giallo.
     Zoom(bool),
+    /// Tutto lo schermo, senza niente di nostro intorno, o di nuovo una finestra.
+    Intero(bool),
     /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
     Menu(Vec<MenuItem>, i32, i32),
     /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.
@@ -1103,6 +1107,12 @@ pub trait App {
     fn claims(&self, _k: Key, _m: Mods) -> bool {
         false
     }
+    /// Nel titolo non serve il nome dell'app: quello che c'è è già tutto (un programma ospitato che non ce lo mette da sé).
+    fn solo_titolo(&self) -> bool {
+        false
+    }
+    /// Il tasto `k` è tornato su, o (`None`) è cambiato solo un modificatore: per i giochi, che guardano quanto resta giù.
+    fn su(&mut self, _cx: &mut Ctx, _k: Option<Key>, _m: Mods) {}
     /// Il tasto rosso del telefono a tasti (Super da solo): vero se l'app lo usa (in chiamata il
     /// Telefono termina), se no apre l'Indice.
     fn rosso(&mut self, _cx: &mut Ctx) -> bool {
@@ -1124,6 +1134,8 @@ pub trait App {
     }
     /// Nel foglio diviso (`desk/divisa.rs`) si scrive nell'altra metà (`si`), o di nuovo qui: il cursore non si vede.
     fn dorme(&mut self, _si: bool) {}
+    /// Il documento è stato sigillato: ciò che è cambiato si conta da qui.
+    fn sigillato(&mut self) {}
     /// Il documento `f` è cambiato nell'altra metà: entra come una modifica, senza spostarsi da dove si era.
     fn riprendi(&mut self, _fs: &Fs, _f: Id) {}
     /// Una seconda app uguale, per l'altra metà, se non basta rifarla (quelle fuori dal kernel sono contate).

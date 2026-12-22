@@ -496,6 +496,15 @@ impl Session {
         }
     }
 
+    /// Il file che si vede ad `a` si scrive adesso.
+    pub(crate) fn flush(&mut self, w: &mut World, t: usize, a: u64) -> Result<(), i64> {
+        let z = self.m(t)?.zone(a).map(|z| z.0.clone());
+        if let Some(f) = z.and_then(|z| self.maps.iter().find(|x| Rc::ptr_eq(x.1, &z)).map(|x| *x.0)) {
+            self.store(w, f);
+        }
+        Ok(())
+    }
+
     /// I file che nessuno tiene più in memoria tornano file e basta.
     pub(crate) fn settle(&mut self, w: &mut World) {
         let idle: Vec<u64> = self.maps.iter().filter(|z| Rc::strong_count(z.1) == 1).map(|z| *z.0).collect();
@@ -1530,9 +1539,8 @@ impl Session {
             25 => Ok(self.m(t)?.remap(a[0], a[1], a[2], a[3], a[4])?),
             26 => {
                 // Solo chi vuole i dati al sicuro adesso (`MS_SYNC`).
-                let z = self.m(t)?.zone(a[0]).map(|z| z.0.clone()).filter(|_| a[2] & 4 != 0);
-                if let Some(f) = z.and_then(|z| self.maps.iter().find(|x| Rc::ptr_eq(x.1, &z)).map(|x| *x.0)) {
-                    self.store(w, f);
+                if a[2] & 4 != 0 {
+                    self.flush(w, t, a[0])?;
                 }
                 Ok(0)
             }
@@ -1949,6 +1957,10 @@ impl Session {
                 _ => Err(Halt::E(EINVAL)),
             },
             158 => match a[0] {
+                0x1001 if a[1] < USER => {
+                    self.tasks[t].cpu.gs = a[1];
+                    Ok(0)
+                }
                 0x1002 if a[1] < USER => {
                     self.tasks[t].cpu.fs = a[1];
                     Ok(0)

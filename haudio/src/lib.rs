@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod ac97;
+pub mod bce;
 pub mod catalog;
 mod catalog_gen;
 pub mod conform;
@@ -25,5 +26,7 @@ pub mod rate;
 pub mod smf;
 #[cfg(target_has_atomic = "64")]
 pub mod soft;
+pub mod speaker;
 pub mod synth;
+pub mod t2;
 pub mod usb;

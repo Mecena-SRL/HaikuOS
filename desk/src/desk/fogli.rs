@@ -113,6 +113,7 @@ impl Desk {
     pub(super) fn seal_win(&mut self, id: u32) -> bool {
         let Some(f) = self.autosave(id) else { return false };
         let new = self.fs.seal(f, self.now_min());
+        self.index(id).into_iter().for_each(|i| self.wins[i].app.sigillato());
         let at = self.fs.seals_of(f).first().map_or(0, |s| s.1);
         let (.., h, m) = crate::fs::date_of(at);
         let what = crate::lang::tr(if new { "Sigillato alle" } else { "Già sigillato alle" });
@@ -394,7 +395,7 @@ impl Desk {
             spazio -= 40;
         }
         let (riga, sale) = if tabs.len() == 1 { (riga, sale) } else { (None, None) };
-        let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
+        let (sub, sw) = if tabs.len() == 1 && title != name && !self.wins[i].app.solo_titolo() && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
         let fixed = base + sw;
         let mut hits = Vec::new();
         // Le schede che un programma avrebbe nel suo titolo: le stesse capsule. Tutte finché hanno un posto decente, sempre

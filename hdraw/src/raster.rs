@@ -3,6 +3,27 @@
 use crate::geom::{ceilf, floorf, trita, Rect};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// Dove una scheda video tiene già questi byte: in quale raccolta (nessuna ha il numero di un'altra) e da quale byte.
+#[derive(Debug, Default)]
+pub(crate) struct Casella([AtomicU32; 2]);
+
+impl Casella {
+    pub fn guarda(&self, raccolta: u32) -> Option<u32> {
+        (self.0[0].load(Relaxed) == raccolta).then(|| self.0[1].load(Relaxed))
+    }
+    pub fn segna(&self, raccolta: u32, da: u32) {
+        self.0[1].store(da, Relaxed);
+        self.0[0].store(raccolta, Relaxed);
+    }
+}
+
+impl Clone for Casella {
+    fn clone(&self) -> Casella {
+        Casella::default()
+    }
+}
 
 /// Maschera alfa con origine (ox, oy) in pixel del dispositivo.
 #[derive(Clone, Debug, Default)]
@@ -14,6 +35,7 @@ pub struct Mask {
     pub a: Vec<u8>,
     /// L'impronta di tutto il resto: due maschere col numero uguale sono uguali.
     pub id: u64,
+    pub(crate) casella: Casella,
 }
 
 impl Mask {
@@ -22,7 +44,7 @@ impl Mask {
         let n = |b: &[u8]| i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         let id = otto.iter().fold(trita(1, &[ox, oy, w, h]), |h, b| trita(h, &[n(b), n(&b[4..])]));
         let id = resto.iter().fold(id, |h, &b| trita(h, &[b as i32]));
-        Mask { ox, oy, w, h, a, id }
+        Mask { ox, oy, w, h, a, id, casella: Casella::default() }
     }
 
     /// I pixel che copre posata in (`x`, `y`).

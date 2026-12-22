@@ -777,9 +777,24 @@ impl Session {
                     }
                     14 => self.screen.zoom = Some((id, a[2] != 0)),
                     15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
+                    16 => x.full = a[2] != 0,
                     _ => {}
                 }
                 1
+            }
+            // Il suono: `a[1]` fotogrammi stereo da mettere in fila, e quanti ne mancano da sentire (`mix.rs` di `apps/huser`).
+            "HaikuSound" => {
+                let rate = a[2] as u32;
+                let s = self.screen.sound.get_or_insert_default();
+                if a[3] != 0 || s.rate != rate {
+                    *s = screen::Sound { rate, fresh: true, ..Default::default() };
+                }
+                // Mai più di un secondo in fila.
+                let n = a[1].min((rate as u64).saturating_sub(s.left()));
+                let b = if (4000..=192_000).contains(&rate) { bytes!(a[0], n * 8) } else { Vec::new() };
+                let Some(s) = &mut self.screen.sound else { return Ok(0) };
+                s.q.extend(b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+                s.left()
             }
             "HaikuShow" => {
                 let b = self.m(t)?.get(a[3], 16)?;
@@ -877,18 +892,24 @@ impl Session {
                 }
             }
             "VirtualFree" | "UnmapViewOfFile" => {
-                let mem = self.m(t)?;
                 if name == "VirtualFree" && a[2] & 0x4000 != 0 {
-                    or!(mem.discard(a[0], a[1]), 0);
+                    or!(self.m(t)?.discard(a[0], a[1]), 0);
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
-                    or!(mem.unmap(a[0], n), 0);
+                    or!(self.m(t)?.unmap(a[0], n), 0);
                 }
                 1
             }
+            "FlushViewOfFile" => {
+                let _ = self.flush(w, t, a[0]);
+                1
+            }
             "VirtualProtect" => {
-                let Some(p) = prot(a[2]) else { fail!(87, 0) };
                 let at = a[0] & !(PAGE - 1);
+                // I programmi di MinGW aprono così i loro dati, per aggiustarli all'avvio: scrivibili sì, eseguibili no.
+                let data = a[2] & 0xFF == 0x40 && win.areas.range(..=at).next_back().is_none_or(|x| at >= x.0 + x.1)
+                    && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
+                let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
                 put32!(a[3], 4);
                 1
@@ -910,7 +931,15 @@ impl Session {
             }
             "CreateFileMappingW" => {
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
-                handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
+                // Per scriverci (`PAGE_READWRITE`) il file dev'essere aperto così, e diventa lungo quanto si chiede.
+                let (rw, n) = (a[2] & 0xFF == 4, (a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF);
+                if rw && self.open_of(t, fd(a[0]))?.borrow().flags & 3 == 0 {
+                    fail!(5, 0);
+                }
+                if rw && n > w.files.stat(i).map_or(0, |s| s.size) {
+                    or!(w.files.resize(i, n), 0);
+                }
+                handle(self.add(t, Obj::File(i), 2 * rw as u64).map_err(|_| Halt::E(EMFILE))?)
             }
             "MapViewOfFile" => {
                 if let Some(Obj::Area(z, n)) = obj!(a[0]) {
@@ -930,10 +959,22 @@ impl Session {
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
                 let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
                 let n = or!(mem::up(len).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                let mem = self.m(t)?;
-                let at = or!(mem.free(n, mem.top), 0);
-                or!(mem.map(at, n, R), 0);
-                mem.back(at, i, off);
+                // Una vista in cui si scrive è il file (`Session::maps`); se è una copia (1) no.
+                let (into, copy) = (a[1] & 2 != 0, a[1] & 7 == 1);
+                if into && self.open_of(t, fd(a[0]))?.borrow().flags & 3 != 2 {
+                    fail!(5, 0);
+                }
+                let p = self.procs.get_mut(&pid).ok_or(ESRCH)?;
+                let at = or!(p.mem.free(n, p.mem.top), 0);
+                or!(p.mem.map(at, n, if into || copy { R | W } else { R }), 0);
+                if copy {
+                    Self::map_file(&mut self.cache, &self.maps, w, &mut p.mem, at, n, i, off)?;
+                } else {
+                    p.mem.back(at, i, off);
+                }
+                if into {
+                    p.mem.share(at, self.maps.entry(i).or_default().clone(), off);
+                }
                 win.areas.insert(at, n);
                 at
             }
@@ -1188,8 +1229,11 @@ impl Session {
                 }
                 ready[0] as u64
             }
-            "Sleep" | "SleepEx" => wait!(a[0]).map(|_| 0)?,
-            "SwitchToThread" => 1,
+            "Sleep" | "SleepEx" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
+            "Sleep" | "SleepEx" | "SwitchToThread" => {
+                self.pass = true;
+                (name == "SwitchToThread") as u64
+            }
             "WaitOnAddress" => {
                 let n = a[2].min(8);
                 if !self.tasks[t].waiting {

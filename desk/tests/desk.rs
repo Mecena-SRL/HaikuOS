@@ -2256,7 +2256,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), limits: |_, _, _| Ok(()), names: |_, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -2410,7 +2410,7 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dframe(&mut d);
     assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
     // Limite e spazio garantito, in fondo alla pagina: il garantito non passa il limite.
-    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS};
+    use haiku_desk::apps::dischi::{D_FMT, D_PROT, LIMS, NAMES};
     d.key(Key::End, Mods::NONE);
     dframe(&mut d);
     dclick(&mut d, id, LIMS);
@@ -2424,6 +2424,16 @@ fn dischi_pool_nuovo_volume_e_sblocco() {
     dclick(&mut d, id, D_OK);
     let m = dischi(&mut d, id).m.as_ref().unwrap();
     assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1), "{:?}", m.status);
+    // Ignorare le maiuscole chiede conferma (qui su «Documenti»: «Film» lo fa già, «Cache» è bloccato).
+    for k in [Key::Up, Key::Up, Key::End] {
+        d.key(k, Mods::NONE);
+        dframe(&mut d);
+    }
+    dclick(&mut d, id, NAMES);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Names { on: true, .. }));
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.dialog == Dialog::None && m.status.as_ref().is_some_and(|s| !s.1 && s.0.contains("ignora")), "{:?}", m.status);
 }
 
 /// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
@@ -6332,7 +6342,7 @@ fn lato_a_pagine_e_sezioni() {
     let id = d.open(AppKind::Editor, Some(f));
     d.set_frame(id, Rect::new(200, 80, 800, 500));
     calma(&mut d);
-    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<Editor>(d, id).t as *mut haiku_testo::Testo) };
+    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<haiku_desk::apps::editor::Editor>(d, id).t as *mut haiku_testo::Testo) };
     assert_eq!(testo(&mut d).sx(), 0);
     d.key(Key::F(9), Mods::NONE);
     calma(&mut d);
@@ -6667,7 +6677,7 @@ fn sbagli_sulla_riga() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    let riga = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines[0].clone();
     d.type_text("Non so perchè");
     calma(&mut d);
     assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
@@ -6729,7 +6739,7 @@ fn suggerimenti_sotto_il_cursore() {
     // Testo: le parole già scritte. Invio va a capo finché nessuna è scelta.
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let righe = |d: &mut Desk| app::<Editor>(d, id).t.lines.clone();
+    let righe = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines.clone();
     assert_eq!(scrivi(&mut d, "laboratorio la").len(), 0, "da tre lettere in su");
     assert_eq!(scrivi(&mut d, "b").len(), 1);
     d.key(Key::Enter, via);
@@ -7064,7 +7074,7 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     let f = d.fs.add(docs, "lungo.txt", Kind::Text(righe.clone()), 0, ora);
     let id = d.open(AppKind::Editor, Some(f));
     calma(&mut d);
-    let testo = |d: &mut Desk| app::<Editor>(d, id).t.text();
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.text();
     let pausa = |d: &mut Desk| { let t = d.now; [200, 350, 400].iter().for_each(|&k| _ = d.tick(t + k)) };
     d.key(Key::Char('d'), mezzo);
     calma(&mut d);
@@ -7148,4 +7158,26 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     d.key(Key::Enter, Mods::NONE);
     d.close(id);
     assert!(d.fs.testo(g).starts_with(b"7,"));
+}
+
+#[test]
+fn il_codice_dice_che_cosa_e_cambiato() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let f = d.fs.add(docs, "a.js", Kind::Code("function a() {\n    uno();\n    due();\n}\n".into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    d.type_text("// ");
+    let t = |d: &mut Desk| (app::<haiku_desk::apps::editor::Editor>(d, id).t.cambi().to_vec(), app::<haiku_desk::apps::editor::Editor>(d, id).t.pieghe.clone());
+    assert_eq!(t(&mut d).0, [[0, 1, 0, 1]]);
+    // Sigillato, si conta da qui. Il comando per piegare si trova in Cerca.
+    d.key(Key::Char('s'), Mods { ctrl: true, ..Mods::NONE });
+    assert!(t(&mut d).0.is_empty());
+    d.key(Key::Char('P'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(t(&mut d).1, [(0, 3)]);
+    // Un clic sul segno nel margine la riapre.
+    calma(&mut d);
+    let r = d.frame_of(id).unwrap();
+    d.click(r.x + 32, r.y + 40 + 12);
+    assert!(t(&mut d).1.is_empty());
 }
