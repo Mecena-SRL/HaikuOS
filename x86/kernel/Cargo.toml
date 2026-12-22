@@ -102,6 +102,8 @@ hotspot = []
 # Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
 # Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
 vpn-test = []
+# Schede di rete USB: 2 MB da ognuna, RNDIS prima di ECM (scripts/test-usb-rete.sh).
+usbnet-test = []
 # Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
 trama-test = []
 relay-test = []
