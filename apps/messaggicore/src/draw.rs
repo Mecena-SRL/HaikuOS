@@ -1,6 +1,6 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{vuoto, button, campo, cerca, isola, item, label, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::*;
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
@@ -9,14 +9,6 @@ const PAPER: u8 = 18;
 const GREEN: u8 = 7;
 /// Colore di ogni persona: sempre lo stesso per lo stesso nome.
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
-
-fn cut(s: &str, n: usize) -> &str {
-    let mut n = n.min(s.len());
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    &s[..n]
-}
 
 fn fit(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
@@ -31,12 +23,7 @@ fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
 }
 
 fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
-    let h = name.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
-    let (bg, fg) = TINT[(h >> 16) as usize % 4];
-    dot(o, x, y, r, bg);
-    let ini: String = name.split_whitespace().take(2).filter_map(|w| w.chars().next()).flat_map(char::to_uppercase).collect();
-    let s = (r * 4 / 5).clamp(6, 200);
-    label(o, x - r, y - s * 5 / 8, 2 * r, s as u8, fg, 1 | 4, &ini);
+    ritratto(o, x - r, y - r, 2 * r, name, S_NIENTE);
 }
 
 /// Righe di `s` larghe al massimo `n` lettere, a capo fra le parole (e dentro le parole lunghe).
@@ -86,10 +73,10 @@ impl Messaggi {
             self.page = false;
             return self.list(o, [0, 0, w, h]);
         }
-        let lw = (w * 34 / 100).clamp(220, 320);
-        let r = isola(o, [0, 0, lw, h]);
-        self.list(o, r);
-        self.chat_view(o, [lw, 0, w - lw, h]);
+        let lw = Metrics::elenco(w);
+        self.list(o, [0, 0, lw, h]);
+        rect(o, [lw, 0, 1, h], 0, SEP);
+        self.chat_view(o, [lw + 1, 0, w - lw - 1, h]);
     }
 
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -119,7 +106,7 @@ impl Messaggi {
             self.hits.push((r, Hit::Requests));
             y0 += lh + 18;
         }
-        let rh = lh * 2 + 16;
+        let rh = self.m.anteprima(false);
         if self.rows.is_empty() {
             if self.find.trim().is_empty() {
                 vuoto(o, &self.m, [x, y0, w, y + h - y0], 9, "Nessuna conversazione", "Cerca un nome o un numero per cominciarne una.", "");
@@ -130,36 +117,27 @@ impl Messaggi {
             }
         }
         self.top = self.top.min(self.rows.len().saturating_sub(1));
-        let mut yy = y0;
-        let mut vis = 0;
+        azioni(o, (S_STELLA, "Fissa"), (S_CESTINO, "Elimina"));
         for (i, &ci) in self.rows.iter().enumerate().skip(self.top) {
-            if yy + rh > y + h {
+            let c = &self.chats[ci];
+            let r = [x + 6, y0 + (i - self.top) as i32 * rh, w - 12, rh - 2];
+            if r[1] + rh > y + h {
                 break;
             }
-            let c = &self.chats[ci];
-            scelta(o, [x + 6, yy + 1, w - 12, rh - 2], self.sel == Some(c.id) && (self.page || !self.narrow()));
-            let ar = lh;
-            avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
-            let (tx, tw) = (x + 24 + 2 * ar, w - 34 - 2 * ar);
-            let last = c.msgs.last();
-            let sms = c.chan == Chan::Sms;
-            let when_w = (if sms { 12 } else { 6 }) * self.m.adv64 / 64;
-            fit(o, tx, yy + 6, tw - when_w, 0, TEXT, c.unread > 0, &c.name);
-            if let Some(m) = last {
-                label(o, x + w - when_w - 12, yy + 6 + 2, when_w, sm, TEXT3, 2 | 4, &if sms { format!("SMS · {}", when(self.now, m.t)) } else { when(self.now, m.t) });
-            }
-            let prev = last.map_or(String::new(), |m| format!("{}{}", if m.mine { "Tu: " } else { "" }, crate::plain(&m.text).replace('\n', " ")));
-            let badge = if c.unread > 0 { 2 * lh } else { 0 };
-            fit(o, tx, yy + 6 + lh, tw - badge, sm, TEXT2, false, &prev);
-            if c.unread > 0 {
-                dot(o, x + w - 24, yy + 6 + lh * 3 / 2 + 2, lh / 2 + 2, ACCENT);
-                label(o, x + w - 24 - lh, yy + 6 + lh + 3, 2 * lh, sm, PAPER, 1 | 4, &format!("{}", c.unread.min(99)));
-            }
-            self.hits.push(([x, yy, w, rh], Hit::Row(i)));
-            vis += 1;
-            yy += rh;
+            let st = |c: bool, b: u8| if c { b } else { 0 };
+            let ultimo = c.msgs.last();
+            let quando = ultimo.map_or(String::new(), |m| format!("{}{}", if c.chan == Chan::Sms { "SMS · " } else { "" }, when(self.now, m.t)));
+            let testo = ultimo.map_or(String::new(), |m| format!("{}{}", if m.mine { "Tu: " } else { "" }, crate::plain(&m.text).replace('\n', " ")));
+            anteprima(o, r, &Anteprima {
+                chi: &c.name,
+                quando: &quando,
+                assaggio: &testo,
+                conto: c.unread as usize,
+                st: R_LATO | st(self.sel == Some(c.id) && (self.page || !self.narrow()), R_SCELTA) | st(c.unread > 0, R_NUOVA) | st(c.pinned, R_STELLA),
+                ..Anteprima::default()
+            });
+            self.hits.push((r, Hit::Row(i)));
         }
-        let _ = vis;
     }
 
     fn chat_view(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -362,6 +340,10 @@ impl Messaggi {
         item(o, 8, none, "", "Messaggi che spariscono");
         o.push(3);
         item(o, 4, none, "Canc", "Elimina");
+        item(o, 9, self.tolta.is_none() as u8, "Ctrl Z", "Annulla");
+        if self.tolta.is_some() {
+            fatto(o, 9, self.fatti, "Conversazione eliminata");
+        }
         menu(o, "Carte e adesivi");
         for (i, k) in CARDS[..3].iter().enumerate() {
             item(o, 80 + i as u16, none, "", &format!("Carta: {k}"));

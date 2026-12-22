@@ -154,6 +154,15 @@ impl App for PhoneApp {
         self.sync();
         true
     }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(iso::di_lato((x - self.at.0, y - self.at.1), destra));
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
