@@ -365,6 +365,20 @@ impl Movie {
         true
     }
 
+    /// Libera la memoria del decoder e tiene file e `shot`: il prossimo `seek` riparte dal fotogramma chiave.
+    pub fn rest(&mut self) {
+        if let Ok(d) = Decoder::new(&self.track) {
+            (self.dec, self.next, self.met, self.at, self.img) = (d, 0, None, None, None);
+            self.held.clear();
+        }
+    }
+
+    /// L'ultimo `seek` è arrivato fino all'istante `ms`, senza lasciare pacchetti per dopo.
+    pub fn ready(&self, ms: u64) -> bool {
+        let want = self.index_at(ms);
+        if self.dpos.is_empty() { self.next > want } else { self.met == Some(want) }
+    }
+
     /// Non ci sono altri fotogrammi da decodificare o da mostrare.
     pub fn done(&self) -> bool {
         if self.dpos.is_empty() {

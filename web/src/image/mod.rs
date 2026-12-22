@@ -129,6 +129,10 @@ impl ImageCache {
         }
     }
 
+    pub fn remove(&mut self, url: &str) {
+        self.entries.retain(|e| e.0 != url);
+    }
+
     /// Mette `pic` al posto di quella con la stessa chiave (fotogrammi dei video).
     pub fn replace(&mut self, url: &str, pic: impl Into<Pic>) {
         match self.entries.iter_mut().find(|e| e.0 == url) {
