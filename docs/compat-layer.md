@@ -60,12 +60,19 @@ Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compil
 
 **Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, eccezioni (C++, SEH, `catch_unwind`), libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
-rete, avviare altri programmi, codice generato al volo. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
-scrive, l'ora è UTC. Prossimi passi: eccezioni, `.hwin` (un file solo in Applicazioni), poi le finestre.
+rete, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+scrive, l'ora è UTC. Prossimi passi: eccezioni, poi le finestre.
+
+**App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
+(gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma, le sue `.dll` prese dalla
+stessa cartella, nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
+casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Se manca una `.dll`, o è a 32 bit,
+.NET o con le finestre, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
-(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`.
+(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`; un `.exe`
+installato, ritrovato dopo il riavvio e lanciato: `x86/scripts/test-hpk.sh`.
 
 ## 1. Proposta raccomandata
 
@@ -124,7 +131,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). Poi `.hwin`, eccezioni, finestre.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` fatto. Poi eccezioni, finestre.
 
 ## 6. Da verificare
 

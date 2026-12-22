@@ -192,7 +192,7 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
     let v = zone(k, r, s, th);
     for &(q, t) in &v {
         let foc = fuoco == Some(t);
-        let hot = q.contains(m.0, m.1);
+        let hot = p.tocco(q) > 0 || q.contains(m.0, m.1);
         let (sy, acceso) = match t {
             Tasto::Brano if matches!(k, Misura::Scheda | Misura::Intero) => {
                 p.shadow(q, 10, 20, 4, rgba(0, 90));
