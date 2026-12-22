@@ -1060,6 +1060,7 @@ return {
     const done = P.resolve().then(() => (typeof f === "function" ? f : f?.update)?.());
     return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {}, types: new Set() };
   },
+  transfer: () => new DataTransfer(),
   /** La finestra ha cambiato misura. */
   resized() {
     for (const q of [...queries]) q._look();

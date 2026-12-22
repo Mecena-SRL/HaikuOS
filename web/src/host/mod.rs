@@ -34,6 +34,7 @@ mod computed;
 pub mod event;
 pub mod faces;
 pub mod form;
+pub mod input;
 pub mod lists;
 pub mod media;
 pub mod net;
@@ -156,7 +157,12 @@ pub struct Host {
     pub focus: Option<NodeId>,
     /// Sotto il puntatore, e premuto: dall'elemento agli antenati.
     pub hover: Vec<NodeId>,
-    pub active: Option<NodeId>,
+    pub active: Vec<NodeId>,
+    /// Il fuoco si è mosso con la tastiera (o da solo, prima di un clic).
+    pub ring: bool,
+    pub hand: input::Hand,
+    /// Quello che la pagina chiede a chi la ospita.
+    pub ask: Option<input::Ask>,
     /// L'elemento indicato dal frammento dell'indirizzo.
     target: Option<NodeId>,
     /// 0 la pagina si sta leggendo, 1 letta, 2 dopo `DOMContentLoaded`, 3 finita.
@@ -279,6 +285,7 @@ impl Host {
         self.media.values().for_each(|m| m.mark(st));
         self.custom.values().for_each(|c| c.mark(st));
         self.load.mark(st);
+        self.hand.mark(st);
     }
     /// Un nodo raggiungibile tiene vivo tutto il suo albero.
     pub fn mark_tree(&mut self, mut n: NodeId, st: &mut Vec<O>) {
@@ -337,7 +344,7 @@ impl Host {
         !self.hidden
     }
     pub fn state(&self) -> MatchState {
-        MatchState { hover: self.hover.clone(), focus: self.focus, active: self.active, target: self.target, scope: None }
+        MatchState { hover: self.hover.clone(), focus: self.focus, ring: self.ring, active: self.active.clone(), target: self.target, scope: None }
     }
 }
 
@@ -651,7 +658,7 @@ impl Interp {
         self.host.doc = doc;
         self.host.url = url.into();
         self.host.past = alloc::vec![window::Spot { url: url.into(), state: Value::Null, scroll: 0.0 }];
-        self.host.online = true;
+        (self.host.online, self.host.ring) = (true, true);
         self.loader.resolve = window::resolve_module;
         self.origin = self.now_ms;
         let mut lazy: Vec<(&'static str, Lazy)> = faces::FACES.iter().enumerate().map(|(i, f)| (f.0 .0, Lazy::Face(i))).collect();

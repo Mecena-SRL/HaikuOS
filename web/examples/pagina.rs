@@ -27,7 +27,7 @@ fn main() {
     let (mut page, images) = Default::default();
     for _ in 0..2 {
         let t = Instant::now();
-        page = layout_document(Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: &images, viewport: vp }, None);
+        page = layout_document(Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: &images, viewport: vp, focus: None }, None);
         eprint!(", layout {:.1}", ms(t));
     }
     eprintln!(": {} disegni, {} riquadri, {}x{}", page.items.len(), page.boxes.len(), page.width, page.height);

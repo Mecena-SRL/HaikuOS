@@ -33,6 +33,62 @@ fn clean<'a>(kind: &str, v: Cow<'a, str>) -> Cow<'a, str> {
     }
 }
 
+/// Campi di data e di ora: come si mostrano vuoti, dove vanno le cifre che si battono (le maiuscole), e il valore.
+const DATES: &[(&str, &str, &str, &str)] = &[
+    ("date", "gg/mm/aaaa", "GG/MM/AAAA", "AAAA-MM-GG"),
+    ("datetime-local", "gg/mm/aaaa, --:--", "GG/MM/AAAA, HH:NN", "AAAA-MM-GGTHH:NN"),
+    ("time", "--:--", "HH:NN", "HH:NN"),
+    ("month", "mm/aaaa", "MM/AAAA", "AAAA-MM"),
+    ("week", "settimana --, ----", "settimana SS, AAAA", "AAAA-WSS"),
+];
+/// Scrive `to` mettendo al posto di ogni lettera che c'è anche in `from` il carattere che lì `v` ha a quel posto.
+fn carry(from: &str, v: &str, to: &str) -> Option<String> {
+    to.bytes().enumerate().map(|(i, c)| {
+        let nth = to.as_bytes()[..i].iter().filter(|x| **x == c).count();
+        let at = c.is_ascii_uppercase().then(|| from.bytes().enumerate().filter(|x| x.1 == c).nth(nth)).flatten();
+        at.map_or(Some(c as char), |(j, _)| v.as_bytes().get(j).map(|b| *b as char))
+    }).collect()
+}
+/// Una data come la legge una persona (`2026-12-21` diventa `21/12/2026`), o quella che si sta battendo: `part` sono le
+/// prime cifre. `None` = non è un campo di data.
+pub fn date(kind: &str, v: &str, part: &str) -> Option<String> {
+    let (_, blank, mask, iso) = DATES.iter().find(|d| d.0 == kind)?;
+    if v.is_empty() || !part.is_empty() {
+        let mut d = part.chars();
+        return Some(blank.chars().zip(mask.chars()).map(|(b, m)| if m.is_ascii_uppercase() { d.next().unwrap_or(b) } else { b }).collect());
+    }
+    carry(iso, v, mask)
+}
+/// Aggiunge una cifra a una data che si sta battendo; quando è completa torna il valore.
+pub fn date_digit(kind: &str, part: &mut String, d: char) -> Option<String> {
+    let (_, _, mask, iso) = DATES.iter().find(|x| x.0 == kind)?;
+    let at: Vec<u8> = mask.bytes().filter(u8::is_ascii_uppercase).collect();
+    if part.len() >= at.len() {
+        part.clear();
+    }
+    let i = part.len();
+    let half = i > 0 && at[i - 1] == at[i] && (i < 2 || at[i - 2] != at[i]) && at[i] != b'A';
+    if !d.is_ascii_digit() {
+        // un separatore chiude un pezzo di una cifra sola: 5/ è 05
+        if half {
+            part.insert(i - 1, '0');
+        }
+    } else {
+        // una prima cifra troppo alta è già il pezzo intero: 4 è il giorno 04
+        let most = match at[i] { b'G' => '3', b'M' => '1', b'H' => '2', b'N' | b'S' => '5', _ => '9' };
+        if !half && d > most {
+            part.push('0');
+        }
+        part.push(d);
+    }
+    if part.len() < at.len() {
+        return None;
+    }
+    let mut d = part.chars();
+    let full: String = mask.chars().map(|m| if m.is_ascii_uppercase() { d.next().unwrap_or('0') } else { m }).collect();
+    carry(mask, &full, iso)
+}
+
 /// Le ragioni di [`Document::problem`], nell'ordine di `ValidityState`.
 pub const MISSING: u16 = 1;
 pub const TYPE: u16 = 2;
@@ -109,12 +165,17 @@ impl Document {
             _ => e.attr("value").unwrap_or("").into(),
         }
     }
+    /// Quello che si legge in un campo di testo: il valore, o le lettere che ancora non ne fanno uno.
+    pub fn written(&self, n: NodeId) -> Cow<'_, str> {
+        self.fields.get(&n).map(|f| f.part.as_str()).filter(|p| !p.is_empty()).map_or_else(|| self.value(n), |p| p.into())
+    }
     /// Scrive un valore in un campo.
     pub fn set_value(&mut self, n: NodeId, v: &str) {
         let k = self.element(n).map_or("", |e| if e.is_html("input") { kind(e) } else { "" });
         let v = String::from(clean(k, v.into()));
         let end = v.encode_utf16().count() as u32;
         let f = self.field_mut(n);
+        f.part.clear();
         if f.value.as_deref() != Some(&v) {
             f.sel = (end, end, false);
         }

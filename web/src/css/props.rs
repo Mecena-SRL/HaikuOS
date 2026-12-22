@@ -255,6 +255,9 @@ props! {
     PointerEvents "pointer-events" true {pointer_none}
     ScrollbarWidth "scrollbar-width" false {bar_none}
     Cursor "cursor" true {cursor}
+    CaretColor "caret-color" true {caret}
+    AccentColor "accent-color" true {accent}
+    UserSelect "user-select" true {no_select}
     Appearance "appearance" false {no_appearance}
     Isolation "isolation" false {isolate}
     WillChange "will-change" false {isolate}
@@ -351,7 +354,7 @@ pub fn known(name: &str) -> Option<P> {
 }
 /// Un nome che `style` conosce, anche se il disegno non lo usa.
 pub fn exists(name: &str) -> bool {
-    const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "user-select", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize", "caret-color", "accent-color",
+    const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize",
         "quotes", "orphans", "widows", "page-break-after", "page-break-before", "page-break-inside", "break-after", "break-before", "break-inside", "font-smoothing", "text-size-adjust", "color-scheme", "perspective", "transform-style",
         "backface-visibility", "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "animation", "transition", "zoom", "border-image", "outline-offset", "caption-side",
         "direction", "unicode-bidi", "writing-mode", "text-decoration-style", "text-decoration-thickness", "text-underline-offset"];
@@ -1621,6 +1624,9 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
                 _ => 0,
             }
         }
+        CaretColor => s.caret = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
+        AccentColor => s.accent = if k == "auto" { None } else { Some(parse_color(v, s.color)?) },
+        UserSelect => s.no_select = k == "none",
         Appearance => s.no_appearance = k == "none",
         Isolation => s.isolate |= k == "isolate",
         WillChange => s.isolate |= ["transform", "opacity", "filter", "scale", "rotate", "translate"].iter().any(|w| has(w)),

@@ -152,7 +152,8 @@ impl Interp {
             return ok;
         }
         if let (true, Some(d)) = (ok, doer) {
-            self.act(d, n);
+            let user = self.ev(e).trusted();
+            self.act(d, n, user);
         }
         ok
     }
@@ -175,14 +176,15 @@ impl Interp {
         }
         None
     }
-    /// Quello che un elemento fa quando ci si clicca: `n` è il punto esatto.
-    fn act(&mut self, d: NodeId, n: NodeId) {
+    /// Quello che un elemento fa quando ci si clicca: `n` è il punto esatto; `user` = l'ha fatto chi guarda.
+    fn act(&mut self, d: NodeId, n: NodeId, user: bool) {
         let Some(e) = self.host.doc.element(d) else { return };
         let ty = e.attr("type").unwrap_or("").to_ascii_lowercase();
         match &*e.name {
             "a" | "area" => {
                 let href: String = e.attr("href").or(e.attr("xlink:href")).unwrap_or("").trim().into();
-                let new = e.attr("target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                let m = self.host.hand.mods;
+                let new = m.ctrl || m.meta || e.attr("target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
                 let file = e.attr("download").map(|d| d.to_string());
                 self.open_link(&href, new, file);
             }
@@ -193,7 +195,7 @@ impl Interp {
                 if self.focusable(t) {
                     self.set_focus(Some(t));
                 }
-                self.click(t);
+                if user { self.tap(t, self.clicks()) } else { self.click(t) }
             }
             "summary" => {
                 let Some(p) = self.host.doc.parent(d) else { return };
@@ -213,6 +215,10 @@ impl Interp {
                     return self.popover(p, want);
                 }
                 let input = self.host.is_html(d, "input");
+                if input && ty == "file" {
+                    self.host.ask = Some(input::Ask::File(d));
+                    return;
+                }
                 let Some(form) = self.host.doc.form_of(d) else { return };
                 match &*ty {
                     "reset" => self.reset_form(form),
@@ -223,6 +229,15 @@ impl Interp {
                 }
             }
             _ => {}
+        }
+    }
+    /// `showPicker()`
+    fn show_picker(&mut self, n: NodeId) {
+        let Some(e) = self.host.doc.element(n).filter(|_| self.host.acted && !self.disabled(n)) else { return };
+        if e.name == "select" {
+            self.host.ask = Some(input::Ask::Menu(n));
+        } else if field::kind(e) == "file" {
+            self.host.ask = Some(input::Ask::File(n));
         }
     }
     fn popover_of(&self, n: NodeId) -> Option<NodeId> {
@@ -459,12 +474,19 @@ impl Interp {
             self.tell(n, "change", event::BUBBLES);
         }
     }
-    /// Chi guarda ha scritto in un campo.
-    pub fn type_in(&mut self, n: NodeId, v: &str, data: Option<&str>, kind: &str) {
+    /// Chi guarda ha scritto in un campo: il testo nuovo, e la scelta che resta.
+    pub fn type_in(&mut self, n: NodeId, v: &str, sel: (u32, u32), data: Option<&str>, kind: &str) {
         if self.host.typed.is_none() {
             self.host.typed = Some(self.host.doc.value(n).into_owned());
         }
-        self.host.doc.set_value(n, v);
+        if self.host.doc.element(n).is_some_and(|e| e.is_html("input") && field::kind(e) == "number") {
+            // un numero a metà (`-`, `1e`) si vede, ma non è ancora un valore
+            self.host.doc.set_value(n, &v.replace(',', "."));
+            self.host.doc.field_mut(n).part = v.into();
+        } else {
+            self.host.doc.set_value(n, v);
+        }
+        self.host.doc.field_mut(n).sel = (sel.0, sel.1, false);
         self.host.rev += 1;
         self.send(n, "InputEvent", "input", event::BUBBLES, &[("data", data.map_or(Value::Null, Value::from)), ("inputType", kind.into())]);
     }
@@ -483,8 +505,9 @@ const VALIDITY: Def = Def("get validity", 0, |it, t, _| {
     let o = it.new_obj();
     let names = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "customError"];
     names.iter().enumerate().for_each(|(i, k)| it.set_raw(o, k, (p >> i & 1 != 0).into(), WEC));
-    it.set_raw(o, "badInput", false.into(), WEC);
-    it.set_raw(o, "valid", (p == 0).into(), WEC);
+    let bad = it.host.doc.fields.get(&n).is_some_and(|f| !f.part.is_empty()) && it.host.doc.value(n).is_empty();
+    it.set_raw(o, "badInput", bad.into(), WEC);
+    it.set_raw(o, "valid", (p == 0 && !bad).into(), WEC);
     Ok(o.into())
 });
 const WHY: Def = def!(get el "validationMessage" |it, n| it.problem_text(n));
@@ -502,8 +525,8 @@ const POP_SET: Def = def!(set el "popoverTargetElement" |it, n, v| { let id = it
 
 // ── Testo scelto ──────────────────────────────────────────────────────────────────────────────
 
-fn selection(it: &mut Interp, n: NodeId) -> (u32, u32, bool) {
-    let len = it.host.doc.value(n).encode_utf16().count() as u32;
+pub fn selection(it: &Interp, n: NodeId) -> (u32, u32, bool) {
+    let len = it.host.doc.written(n).encode_utf16().count() as u32;
     let s = it.host.doc.fields.get(&n).map_or((0, 0, false), |f| f.sel);
     (s.0.min(len), s.1.min(len), s.2)
 }
@@ -601,7 +624,7 @@ pub static INPUT: &[Def] = &[
     def!(fun el "stepDown" 0 |it, n, a| step(it, n, a, -1.0)?),
     def!(get el "list" |it, n| { let l = it.host.attr(n, "list").and_then(|i| it.host.by_id(i)).filter(|l| it.host.is_html(*l, "datalist")); it.node_val(l) }),
     def!(get el "width" |it, n| it.host.attr(n, "width").and_then(faces::int).unwrap_or(0)),
-    def!(fun el "showPicker" 0 |_it, _n, _a| ()),
+    def!(fun el "showPicker" 0 |it, n, _a| it.show_picker(n)),
     FORM_OF, LABELS_OF, VALIDITY, WHY, WILL, CHECK, REPORT, SET_WHY, SEL_START, SEL_END, SEL_DIR, SET_START, SET_END, SET_DIR, SELECT_ALL, SELECT_RANGE, RANGE_TEXT, POP_GET, POP_SET,
 ];
 /// Un numero come lo scrive un campo di quel tipo.
@@ -625,7 +648,7 @@ fn as_text(kind: &str, x: f64) -> String {
         _ => num_str(x).as_str().into(),
     }
 }
-fn step(it: &mut Interp, n: NodeId, a: &[Value], dir: f64) -> Result<(), Value> {
+pub fn step(it: &mut Interp, n: NodeId, a: &[Value], dir: f64) -> Result<(), Value> {
     let by = if arg(a, 0).is_undef() { 1.0 } else { it.to_num(&a[0])? };
     let k = it.host.doc.element(n).map_or("", field::kind);
     let Some(s) = it.host.doc.step(n) else { return it.dom_error("InvalidStateError", "This form element does not have an allowed value step.") };
@@ -719,7 +742,7 @@ pub static SELECT: &[Def] = &[
     def!(fun el "namedItem" 1 |it, n, a| { let k = it.arg_str(a, 0)?; let o = it.host.doc.options(n).into_iter().find(|o| it.host.attr(*o, "id") == Some(k.as_str()) || it.host.attr(*o, "name") == Some(k.as_str())); it.node_val(o) }),
     def!(fun el "add" 1 |it, n, a| add_option(it, n, a)?),
     def!(fun el "remove" 0 |it, n, a| if a.is_empty() { it.detach(n) } else { remove_option(it, n, a)? }),
-    def!(fun el "showPicker" 0 |_it, _n, _a| ()),
+    def!(fun el "showPicker" 0 |it, n, _a| it.show_picker(n)),
     FORM_OF, LABELS_OF, VALIDITY, WHY, WILL, CHECK, REPORT, SET_WHY,
 ];
 /// Il menu di un elenco `options`.

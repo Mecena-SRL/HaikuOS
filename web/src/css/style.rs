@@ -641,6 +641,10 @@ pub struct ComputedStyle {
     pub bar_none: bool,
     pub pointer_none: bool,
     pub cursor: u8,
+    /// Colore del cursore di scrittura e dei controlli scelti (`None` = quello di sempre).
+    pub caret: Option<Color>,
+    pub accent: Option<Color>,
+    pub no_select: bool,
     /// Contesto di impilamento proprio (`isolation`, `will-change`, `contain`…).
     pub isolate: bool,
     /// `columns`: numero (0 = auto) e larghezza (0 = auto).
@@ -789,6 +793,9 @@ impl ComputedStyle {
             bar_none: false,
             pointer_none: false,
             cursor: 0,
+            caret: None,
+            accent: None,
+            no_select: false,
             isolate: false,
             columns: (0, 0.0),
             was_inline: false,

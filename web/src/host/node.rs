@@ -161,7 +161,7 @@ pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>) -> Vec<No
         },
         None => ("<body>", "body"),
     };
-    let mut tmp = crate::html::parse(&format!("{pre}{html}"));
+    let mut tmp = crate::html::parse_live(&format!("{pre}{html}"));
     let Some(at) = tmp.walk(Document::ROOT).find(|n| tmp.element(*n).is_some_and(|e| e.name == name)) else { return Vec::new() };
     let at = tmp.element(at).and_then(|e| e.template_contents).unwrap_or(at);
     adopt(&mut tmp, at, doc)
@@ -437,12 +437,13 @@ impl Interp {
             if h.doc.element(n).is_some_and(|e| matches!(&*e.name, "link" | "style")) {
                 h.show.linked.remove(&n);
             }
-            for x in [&mut h.focus, &mut h.active, &mut h.target] {
+            for x in [&mut h.focus, &mut h.target] {
                 if *x == Some(n) {
                     *x = None;
                 }
             }
             h.hover.retain(|x| *x != n);
+            h.active.retain(|x| *x != n);
             h.doc.top.retain(|t| t.0 != n);
         }
     }
@@ -1386,9 +1387,9 @@ pub static ELEMENT: &[Def] = &[
         it.scroll_into_view(n, how.as_str())
     }),
     def!(fun el "checkVisibility" 0 |it, n, _a| it.shown(n)),
-    def!(fun el "setPointerCapture" 1 |_it, _n, _a| ()),
-    def!(fun el "releasePointerCapture" 1 |_it, _n, _a| ()),
-    def!(fun el "hasPointerCapture" 1 |_it, _n, _a| false),
+    def!(fun el "setPointerCapture" 1 |it, n, _a| it.capture(n, true)),
+    def!(fun el "releasePointerCapture" 1 |it, n, _a| it.capture(n, false)),
+    def!(fun el "hasPointerCapture" 1 |it, n, _a| it.host.hand.caught == Some(n)),
     Def("requestFullscreen", 0, |it, t, a| it.js(window::JS_DOM, "fullscreen", t, a)),
     Def("animate", 1, |it, t, a| it.js(window::JS_DOM, "animate", t, a)),
     Def("getAnimations", 0, |it, t, a| it.js(window::JS_DOM, "animations", t, a)),
@@ -1478,7 +1479,7 @@ pub static HTML: &[Def] = &[
     def!(get el "offsetLeft" |it, n| it.offset(n).0),
     def!(get el "offsetParent" |it, n| { let p = it.offset_parent(n); it.node_val(p) }),
     def!(fun el "click" 0 |it, n, _a| it.click(n)),
-    def!(fun el "focus" 0 |it, n, _a| if it.focusable(n) { it.set_focus(Some(n)) }),
+    def!(fun el "focus" 0 |it, n, a| it.focus(n, arg(a, 0))?),
     def!(fun el "blur" 0 |it, n, _a| if it.host.focus == Some(n) { it.set_focus(None) }),
     def!(get el "popover" |it, n| it.host.attr(n, "popover").map_or(Value::Null, |v| if v == "manual" || v == "hint" { v } else { "auto" }.into())),
     def!(set el "popover" |it, n, v| { let s = if v.is_nil() { None } else { Some(it.to_str(v)?) }; it.set_attr(n, "popover", s.as_ref().map(|s| s.as_str())) }),
@@ -1517,7 +1518,18 @@ impl Interp {
         self.replace_all(n, &kids);
         Ok(())
     }
-    fn tab_index(&self, n: NodeId) -> i32 {
+    /// `elemento.focus()`: porta l'elemento in vista, se non si chiede il contrario.
+    fn focus(&mut self, n: NodeId, o: &Value) -> Result<(), Value> {
+        if self.focusable(n) {
+            let stay = o.obj().is_some() && truthy(&self.get(o, "preventScroll")?);
+            self.set_focus(Some(n));
+            if !stay && self.host.focus == Some(n) {
+                self.scroll_into_view(n, "nearest");
+            }
+        }
+        Ok(())
+    }
+    pub fn tab_index(&self, n: NodeId) -> i32 {
         let Some(e) = self.host.doc.element(n) else { return -1 };
         let own = matches!(&*e.name, "a" | "area" | "button" | "input" | "select" | "textarea" | "iframe" | "frame" | "summary") || e.attr("contenteditable").is_some_and(|v| v != "false");
         e.attr("tabindex").and_then(faces::int).unwrap_or(if own { 0 } else { -1 })
@@ -1534,7 +1546,7 @@ pub static SVG: &[Def] = &[
     Def("get style", 0, |it, t, _| style_attr(it, t)),
     Def("get dataset", 0, |it, t, _| dataset(it, t)),
     def!(get el "tabIndex" |it, n| it.tab_index(n)),
-    def!(fun el "focus" 0 |it, n, _a| if it.focusable(n) { it.set_focus(Some(n)) }),
+    def!(fun el "focus" 0 |it, n, a| it.focus(n, arg(a, 0))?),
     def!(fun el "blur" 0 |it, n, _a| if it.host.focus == Some(n) { it.set_focus(None) }),
     def!(get el "ownerSVGElement" |it, n| {
         let mut at = it.host.doc.parent(n);

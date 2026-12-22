@@ -10,7 +10,7 @@ pub use super::props::{mul, rotation};
 pub use super::style::*;
 use super::media::{container_matches, container_name, supports};
 use super::props::{apply, compile, expand, global, Decl, P};
-use super::selector::{bloom, parse_nested, parse_selector_list, sibling_index, token_hash, MatchState, Matcher, Selector, Simple};
+use super::selector::{bloom, parse_nested, parse_selector_list, sibling_index, token_hash, MatchState, Matcher, Selector, Simple, State};
 use super::syntax::{parse_block, parse_declarations, parse_rule_list, parse_stylesheet, parse_values, Cv, Rule, Tok};
 use super::values::{keyword, UnitCtx};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
@@ -273,6 +273,8 @@ details[open] > summary { list-style-type: disclosure-open; }
 pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
 textarea { white-space: pre-wrap; }
+textarea[wrap=off] { white-space: pre; }
+:focus-visible { outline: 2px solid #0b57d0; }
 small { font-size: smaller; }
 big { font-size: larger; }
 sub, sup { font-size: smaller; }
@@ -413,6 +415,8 @@ pub struct StyleEngine {
     pseudo: Index,
     /// Pseudo-elementi per cui esiste almeno una regola.
     kinds: [bool; 5],
+    /// Composti con `:hover` e con `:active`.
+    live: [Vec<Vec<Simple>>; 2],
     init: Rc<ComputedStyle>,
     /// Proprietà registrate che non si ereditano, con il valore iniziale.
     fixed: Vec<(String, Option<Rc<Vec<Cv>>>)>,
@@ -437,7 +441,7 @@ impl StyleEngine {
         }
         init.custom = Rc::new(custom);
         let mut e = StyleEngine {
-            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
+            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5], live: Default::default(),
             init: Rc::new(init), fixed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(),
         };
         e.index();
@@ -496,6 +500,8 @@ impl StyleEngine {
                 let rule = self.rules.len() as u32;
                 self.rules.push(Active { sheet: si as u32, rule: ri as u32, level, imp: r.decls.iter().any(|d| d.imp), container });
                 for (i, sel) in r.selectors.iter().enumerate() {
+                    sel.stirred(State::Hover, &mut self.live[0]);
+                    sel.stirred(State::Active, &mut self.live[1]);
                     let ix = match &sel.pseudo_element {
                         None => &mut self.normal,
                         Some(p) => match PSEUDO.iter().position(|k| k == p) {
@@ -519,6 +525,18 @@ impl StyleEngine {
                 }
             }
         }
+    }
+
+    /// Il puntatore che arriva su questi elementi o li lascia (con `press`: il tasto) può cambiare qualche stile?
+    pub fn reacts(&self, doc: &Document, state: &MatchState, nodes: &[NodeId], press: bool) -> bool {
+        let with = |v: &[NodeId]| {
+            let mut s = state.clone();
+            *(if press { &mut s.active } else { &mut s.hover }) = v.to_vec();
+            s
+        };
+        let (on, off) = (with(nodes), with(&[]));
+        let (on, off) = (Matcher::new(doc, &on), Matcher::new(doc, &off));
+        self.live[press as usize].iter().any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
     }
 
     /// Le condizioni di `@container` valgono per l'elemento? Si guarda il contenitore più vicino.

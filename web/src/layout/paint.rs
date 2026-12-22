@@ -3,8 +3,8 @@
 
 use crate::svg;
 use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
-use super::{direction, AnimSpec, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
-use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign};
+use super::{byte, direction, units, AnimSpec, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
+use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
@@ -22,6 +22,8 @@ const STILL: u32 = u32::MAX - 1;
 const BLUE: Color = Color::rgb(0x0b, 0x57, 0xd0);
 const GREY: Color = Color::rgb(0x76, 0x76, 0x76);
 const PALE: Color = Color::rgb(0xe3, 0xe3, 0xe3);
+/// Dietro il testo scelto.
+pub const CHOSEN: Color = Color { r: 0x0b, g: 0x57, b: 0xd0, a: 0x4d };
 
 /// Strato con `z-index`: valore, posto nel documento, disegno.
 type Z = (i32, u32, Vec<Item>);
@@ -566,7 +568,7 @@ impl<'a> Painter<'_, 'a> {
         let m = cx.marks();
         if matches!(f.kind, Kind::Box) && self.l.natural(n, s).is_some() {
             if shown {
-                self.control(n, s, pb.inset(f.pad), inner(rad, [0, 1, 2, 3].map(|i| bw[i] + f.pad[i])), &mut cx.fg);
+                self.control(n, s, pb.inset(f.pad), pb, inner(rad, [0, 1, 2, 3].map(|i| bw[i] + f.pad[i])), &mut cx.fg);
             }
         } else {
             let clip = s.clips() && matches!(f.kind, Kind::Box);
@@ -753,9 +755,10 @@ impl<'a> Painter<'_, 'a> {
 
     // --- Immagini e controlli ------------------------------------------------------------------------
 
-    /// Contenuto di un elemento sostituito o di un controllo nel riquadro `c`.
-    fn control(&mut self, n: NodeId, s: &'a ComputedStyle, c: Rect, radius: Radii, out: &mut Vec<Item>) {
+    /// Contenuto di un elemento sostituito o di un controllo nel riquadro `c`; `pb`: tutto quello dentro il bordo.
+    fn control(&mut self, n: NodeId, s: &'a ComputedStyle, c: Rect, pb: Rect, radius: Radii, out: &mut Vec<Item>) {
         let Some(e) = self.l.i.doc.element(n) else { return };
+        let blue = s.accent.unwrap_or(BLUE);
         let kind = e.attr("type").unwrap_or("").to_ascii_lowercase();
         let num = |k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(d);
         let mid = c.y + self.l.mid(c.h, s);
@@ -795,7 +798,7 @@ impl<'a> Painter<'_, 'a> {
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
-                    tick(c, kind == "radio", self.l.i.doc.checked(n), out);
+                    tick(c, kind == "radio", self.l.i.doc.checked(n), blue, out);
                 }
             }
             ("input", "range") if !s.no_appearance => {
@@ -804,8 +807,8 @@ impl<'a> Painter<'_, 'a> {
                 let k = ((v - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
                 let (y, x) = (c.y + c.h / 2.0, c.x + 8.0 + (c.w - 16.0).max(0.0) * k);
                 out.push(fill(Rect::new(c.x, y - 2.0, c.w, 4.0), even(2.0), PALE));
-                out.push(fill(Rect::new(c.x, y - 2.0, x - c.x, 4.0), even(2.0), BLUE));
-                out.push(fill(Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), even(8.0), BLUE));
+                out.push(fill(Rect::new(c.x, y - 2.0, x - c.x, 4.0), even(2.0), blue));
+                out.push(fill(Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), even(8.0), blue));
             }
             ("input", "color") => out.push(fill(c, even(2.0), parse_color(&parse_values(&self.l.i.doc.value(n)), Color::BLACK).unwrap_or(Color::BLACK))),
             ("input", "submit" | "button" | "reset") => {
@@ -821,7 +824,7 @@ impl<'a> Painter<'_, 'a> {
                 let t = e.attr("value").filter(|v| !v.is_empty()).unwrap_or(super::flow::NO_FILE);
                 self.label(n, s, t.into(), r.right() + 5.0, mid, s.color, out);
             }
-            ("input" | "textarea", _) if kind != "range" => self.field(n, s, e, &kind, c, out),
+            ("input" | "textarea", _) if kind != "range" => self.field(n, s, e, &kind, c, if e.name == "textarea" { pb } else { c }, out),
             ("select", _) => self.select(n, s, e, c, out),
             ("progress" | "meter", _) => {
                 let (lo, hi) = (if e.name == "meter" { num("min", 0.0) } else { 0.0 }, num("max", 1.0));
@@ -835,60 +838,118 @@ impl<'a> Painter<'_, 'a> {
                 }
                 if k > 0.0 {
                     let c = Rect { w: c.w * k, ..c };
-                    out.push(fill(c, even(rad.min(c.w / 2.0)), if e.name == "meter" { Color::rgb(0x1e, 0x8e, 0x3e) } else { BLUE }));
+                    out.push(fill(c, even(rad.min(c.w / 2.0)), if e.name == "meter" { Color::rgb(0x1e, 0x8e, 0x3e) } else { blue }));
                 }
             }
             _ => {}
         }
     }
 
-    /// Campo di testo: valore, o indicazione se è vuoto.
-    fn field(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, kind: &str, c: Rect, out: &mut Vec<Item>) {
-        let area = e.name == "textarea";
-        let value = if area { self.l.i.doc.value(n).into_owned() } else { date(kind, &self.l.i.doc.value(n)) };
-        let (text, st, color) = if !value.is_empty() {
-            (if kind == "password" { "•".repeat(value.chars().count()) } else { value }, s, s.color)
-        } else {
-            let st: &'a ComputedStyle = self.l.i.styles.extra.get(&(n, 3)).map_or(s, |p| p);
-            let faint = Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color };
-            let hint = super::flow::date_hint(kind).or(e.attr("placeholder")).unwrap_or("");
-            (hint.into(), st, if core::ptr::eq(st, s) { faint } else { st.color })
-        };
-        if text.is_empty() {
-            return;
-        }
-        let (a, d) = self.l.metrics(st);
-        let lh = self.l.line_h(st);
-        let lines = if area { self.wrap(&text, st, c.w) } else { alloc::vec![text.replace('\n', " ")] };
-        let mut y = c.y + if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, st) };
+    /// Campo di testo: valore, o indicazione se è vuoto, con la scelta e il cursore se ci si scrive. Quello che non ci sta
+    /// scorre dentro `view`.
+    #[allow(clippy::too_many_arguments)]
+    fn field(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, kind: &str, c: Rect, view: Rect, out: &mut Vec<Item>) {
+        let doc = self.l.i.doc;
+        let (area, own) = (e.name == "textarea", doc.fields.get(&n));
+        let date = crate::field::date(kind, &doc.value(n), own.map_or("", |f| &f.part));
+        let value = doc.written(n);
+        let empty = value.is_empty();
+        // ogni carattere di una password è un punto, uno per unità: così i posti restano gli stessi
+        let value = date.clone().unwrap_or_else(|| if kind == "password" { "•".repeat(units(&value) as usize) } else { value.into_owned() });
+        let (a, d) = self.l.metrics(s);
+        let lh = self.l.line_h(s);
+        let top = if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, s) };
+        let wide = if s.white_space == WhiteSpace::Pre || !area { f32::MAX } else { c.w };
+        let rows = if area { self.wrap(&value, s, wide) } else { alloc::vec![(0, value.replace('\n', " "))] };
+        let mut w = 0.0f32;
+        let lines: Vec<(u32, String, f32, f32)> = rows.into_iter().enumerate().map(|(i, (from, t))| {
+            let full = self.l.measure_in(&t, s);
+            w = w.max(full + 1.0);
+            let free = (c.w - full).max(0.0);
+            (from, t, c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 }, c.y + top + lh * i as f32)
+        }).collect();
+        let tall = if area { c.y - view.y + lh * lines.len() as f32 + view.bottom() - c.bottom() } else { 0.0 };
         let at = out.len();
-        for t in lines {
-            if y > c.bottom() {
-                break;
+        let color = if date.is_some() && empty { Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color } } else { s.color };
+        let hint = e.attr("placeholder").filter(|h| empty && date.is_none() && !h.is_empty());
+        if let Some(h) = hint {
+            let st: &'a ComputedStyle = self.l.i.styles.extra.get(&(n, 3)).map_or(s, |p| p);
+            let faint = if core::ptr::eq(st, s) { Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color } } else { st.color };
+            let (a, d) = self.l.metrics(st);
+            let lh = self.l.line_h(st);
+            let mut y = c.y + if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, st) };
+            for (_, t) in if area { self.wrap(h, st, wide) } else { alloc::vec![(0, h.replace('\n', " "))] } {
+                let free = (c.w - self.l.measure_in(&t, st)).max(0.0);
+                self.label(n, st, t, c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 }, y, faint, out);
+                y += lh;
             }
-            let free = (c.w - self.l.measure_in(&t, st)).max(0.0);
-            let x = c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 };
-            self.label(n, st, t, x, y, color, out);
-            y += lh;
         }
-        group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
+        let face = self.l.i.face(s);
+        let edit = Edit { node: n, lines, lh, h: a + d, face, size: s.font_size, gap: (s.letter_spacing, s.word_spacing) };
+        let on = self.l.i.focus == Some(n) && !doc.disabled(n);
+        let end = units(&value);
+        let sel = own.filter(|_| on && date.is_none()).map_or((0, 0), |f| (f.sel.0.min(end), f.sel.1.min(end)));
+        for (i, (from, t, x, y)) in edit.lines.iter().enumerate() {
+            let len = units(t);
+            if sel.0 < sel.1 && sel.0 <= from + len && sel.1 > *from {
+                let to = |k: u32| edit.to(&t[..byte(t, k.clamp(*from, from + len) - from)]);
+                // un a capo scelto si vede come un pezzetto in più
+                let (l, r) = (to(sel.0), to(sel.1) + if sel.1 > from + len && edit.lines.get(i + 1).is_some_and(|l| l.0 > from + len) { a / 3.0 } else { 0.0 });
+                out.push(Item::Rect { rect: Rect::new(x + l, *y, r - l, a + d), color: CHOSEN });
+            }
+            self.label(n, s, t.clone(), *x, *y, color, out);
+        }
+        if on && date.is_none() && sel.0 == sel.1 && e.attr("readonly").is_none() {
+            let (x, y) = edit.place(sel.0);
+            out.push(Item::Caret { rect: Rect::new(x, y, 1.0, a + d), color: s.caret.unwrap_or(s.color) });
+            self.page.caret = true;
+        }
+        if date.is_none() {
+            self.page.edits.push(edit);
+        }
+        if (!area && w > c.w) || w > c.w + 1.0 || tall > view.h + 0.5 {
+            self.page.scrollers.push(Scroller {
+                node: n, rect: view, bars: area && !s.bar_none, axes: (area && s.overflow[0] != 1, area && s.overflow[1] != 1), place: 0,
+                content: (if area { (view.w + w - c.w).max(view.w) } else { w }, tall.max(view.h)),
+            });
+            let id = self.page.scrollers.len() as u32 - 1;
+            group(out, at, &Item::Scroll { id: Some(id) }, &Item::Scroll { id: None });
+        } else {
+            group(out, at, &Item::Clip { rect: Some((view, SHARP)) }, &Item::Clip { rect: None });
+        }
     }
 
-    /// Righe di un'area di testo larga `w`.
-    fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<String> {
-        let mut out = Vec::new();
-        for l in text.trim_end_matches('\n').split('\n') {
-            let (mut line, mut used) = (String::new(), 0.0);
-            for word in l.trim_end_matches('\r').split_inclusive(' ') {
-                let ww = self.l.measure_in(word, s);
-                if used + self.l.measure_in(word.trim_end(), s) > w && !line.is_empty() {
-                    out.push(core::mem::take(&mut line));
-                    used = 0.0;
+    /// Righe di un'area di testo larga `w`: il primo carattere di ognuna (UTF-16) e il suo testo.
+    fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<(u32, String)> {
+        let (mut out, mut at) = (Vec::new(), 0);
+        for l in text.split('\n') {
+            let (mut line, mut from, mut used) = (String::new(), at, 0.0);
+            for word in l.split_inclusive(' ') {
+                let bare = self.l.measure_in(word.trim_end_matches(' '), s);
+                if used + bare > w && !line.is_empty() {
+                    out.push((from, core::mem::take(&mut line)));
+                    (from, used) = (at, 0.0);
                 }
-                line.push_str(word);
-                used += ww;
+                if bare > w {
+                    // più lunga della riga: si spezza dove arriva
+                    for c in word.chars() {
+                        let cw = self.l.measure_in(c.encode_utf8(&mut [0; 4]), s);
+                        if used + cw > w && c != ' ' && !line.is_empty() {
+                            out.push((from, core::mem::take(&mut line)));
+                            (from, used) = (at, 0.0);
+                        }
+                        line.push(c);
+                        used += cw;
+                        at += c.len_utf16() as u32;
+                    }
+                } else {
+                    line.push_str(word);
+                    used += self.l.measure_in(word, s);
+                    at += units(word);
+                }
             }
-            out.push(line);
+            out.push((from, line));
+            at += 1;
         }
         out
     }
@@ -911,6 +972,7 @@ impl<'a> Painter<'_, 'a> {
                 if chosen.contains(&o) {
                     out.push(Item::Rect { rect: Rect::new(c.x, y, c.w, lh), color: Color::rgb(0xcf, 0xe0, 0xfc) });
                 }
+                out.push(Item::Hit { rect: Rect::new(c.x, y, c.w, lh), node: o, link: 0, live: true });
                 self.label(n, s, doc.text_content(o).trim().into(), c.x + 2.0, y + (lh - 1.0 - a - d) / 2.0, s.color, out);
             }
             group(out, at, &clip, &Item::Clip { rect: None });
@@ -991,29 +1053,19 @@ impl<'a> Painter<'_, 'a> {
     }
 }
 
-/// Valore di un campo come lo legge una persona: `2026-12-21` diventa `21/12/2026`.
-fn date(kind: &str, v: &str) -> String {
-    let (day, hour) = v.split_once('T').unwrap_or((v, ""));
-    let mut p = day.split('-');
-    match (kind, p.next(), p.next(), p.next()) {
-        ("date" | "datetime-local", Some(y), Some(m), Some(d)) => alloc::format!("{d}/{m}/{y}{}{hour}", if hour.is_empty() { "" } else { ", " }),
-        _ => v.into(),
-    }
-}
-
 /// Casella o pallino di sistema: bordo grigio, pieno di blu quando è scelto.
-fn tick(r: Rect, round: bool, on: bool, out: &mut Vec<Item>) {
+fn tick(r: Rect, round: bool, on: bool, blue: Color, out: &mut Vec<Item>) {
     let radius = even(if round { r.w / 2.0 } else { 2.5 });
     if !on || round {
         out.push(fill(r, radius, Color::WHITE));
-        out.push(Item::Border { rect: r, radius, width: [1.0; 4], color: [if on { BLUE } else { GREY }; 4], dash: [0; 4] });
+        out.push(Item::Border { rect: r, radius, width: [1.0; 4], color: [if on { blue } else { GREY }; 4], dash: [0; 4] });
         if on {
             let k = r.w * 0.24;
-            out.push(fill(r.inset([k; 4]), even(r.w / 2.0 - k), BLUE));
+            out.push(fill(r.inset([k; 4]), even(r.w / 2.0 - k), blue));
         }
         return;
     }
-    out.push(fill(r, radius, BLUE));
+    out.push(fill(r, radius, blue));
     // Spunta: due tratti a gradini, un pixel per volta.
     let u = r.w / 13.0;
     for (x, y) in [(3.0, 6.0), (4.0, 7.0), (5.0, 8.0), (6.0, 7.0), (7.0, 6.0), (8.0, 5.0), (9.0, 4.0)] {

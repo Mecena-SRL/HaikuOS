@@ -162,7 +162,7 @@ impl Svg {
         let s = styles.get(root)?;
         let side = |v: Size| match v { Size::Lp(l) if l.pct == 0.0 && l.px > 0.0 => Some(l.px), _ => None };
         let size = (side(s.width), side(s.height));
-        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0) };
+        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0), focus: None };
         let mut out = inline(i, root, size.0.unwrap_or(300.0), size.1.unwrap_or(150.0));
         if doc.element(root).and_then(View::of).is_none() {
             // Senza `viewBox` il disegno si stira col suo riquadro.

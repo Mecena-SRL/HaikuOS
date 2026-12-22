@@ -128,6 +128,10 @@ impl Interp {
         }
         Some(o)
     }
+    /// Un nodo che può ascoltare qualcosa: ha un ascoltatore o un attributo `on…`.
+    pub fn listens(&mut self, n: NodeId) -> bool {
+        self.host.wraps.get(n).copied().flatten().is_some_and(|o| self.slot(o, "ears").is_some()) || self.host.doc.element(n).is_some_and(|e| e.attrs.iter().any(|a| a.name.starts_with("on")))
+    }
     fn ear_list(&mut self, o: O) -> &mut Vec<Ear> {
         if let Kind::Host(x) = &mut self.heap[o].kind {
             if let Ex::Ears(v) = &mut **x {

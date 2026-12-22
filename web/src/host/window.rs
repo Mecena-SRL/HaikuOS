@@ -466,6 +466,20 @@ pub static TOOLS: &[Def] = &[
     Def("random", 1, |it, _, a| { let n = it.to_num(arg(a, 0))?; let b = random(it, n as usize); Ok(it.new_view(typed::U8, b)) }),
     Def("uuid", 0, |it, _, _| Ok(uuid(it).into())),
     Def("digest", 2, |it, _, a| { let (s, b) = (it.arg_str(a, 0)?, bytes(it, a, 1)); Ok(sha::digest(s.as_str(), &b).map_or(Value::Undef, |b| it.new_view(typed::U8, b))) }),
+    // il testo scelto in un campo (`null` = non è un campo), e come cambiarlo
+    Def("marked", 1, |it, _, a| Ok(match it.node_of(arg(a, 0)).filter(|n| it.host.doc.element(*n).is_some_and(crate::field::typed)) {
+        Some(n) if it.host.doc.element(n).is_some_and(|e| crate::field::kind(e) == "password") => "".into(),
+        Some(n) => {
+            let (s, t) = (form::selection(it, n), it.host.doc.written(n));
+            t[crate::layout::byte(&t, s.0)..crate::layout::byte(&t, s.1)].into()
+        }
+        None => Value::Null,
+    })),
+    Def("write", 3, |it, _, a| {
+        let (n, s, ty) = (it.arg_node(a, 0)?, it.arg_str(a, 1)?, it.arg_str(a, 2)?);
+        it.put_chosen(n, s.as_str(), ty.as_str());
+        Ok(Value::Undef)
+    }),
     Def("copy", 1, |it, _, a| { it.host.clip = Some(outside(it.arg_str(a, 0)?.as_str().into())); Ok(Value::Undef) }),
     // il testo scelto: nodo e posto da cui comincia, nodo e posto in cui finisce
     Def("selected", 1, |it, _, a| {

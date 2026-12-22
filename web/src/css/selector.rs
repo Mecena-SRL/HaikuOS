@@ -519,7 +519,10 @@ fn parse_attr(inner: &[Cv]) -> Option<Simple> {
 pub struct MatchState {
     pub hover: Vec<NodeId>,
     pub focus: Option<NodeId>,
-    pub active: Option<NodeId>,
+    /// Il fuoco si è mosso con la tastiera: si vede dov'è.
+    pub ring: bool,
+    /// Sotto il tasto premuto.
+    pub active: Vec<NodeId>,
     /// Elemento indicato dal frammento dell'indirizzo (`:target`).
     pub target: Option<NodeId>,
     /// Da dove parte la ricerca di uno script (`:scope`); nei fogli è la radice.
@@ -555,7 +558,34 @@ pub fn bloom(h: u32) -> u128 {
     1 << ((h ^ h >> 15) & 127)
 }
 
+/// Un composto che guarda lo stato `st`, anche dentro `:not()`, `:is()` e `:has()`.
+fn looks(c: &[Simple], st: State) -> bool {
+    let any = |s: &Selector| s.parts.iter().any(|p| looks(&p.0, st));
+    c.iter().any(|s| match s {
+        Simple::State(x) => *x == st,
+        Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => l.iter().any(any),
+        Simple::Has(l) => l.iter().any(|x| any(&x.1)),
+        _ => false,
+    })
+}
+
 impl Selector {
+    /// I composti che un elemento smuove entrando nello stato `st` o uscendone.
+    pub fn stirred(&self, st: State, out: &mut Vec<Vec<Simple>>) {
+        for (c, _) in &self.parts {
+            if looks(c, st) {
+                out.push(c.clone());
+            }
+            for s in c {
+                // quelli annidati possono riguardare un altro elemento
+                match s {
+                    Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => l.iter().filter(|x| x.parts.len() > 1).for_each(|x| x.stirred(st, out)),
+                    Simple::Has(l) => l.iter().for_each(|x| x.1.stirred(st, out)),
+                    _ => {}
+                }
+            }
+        }
+    }
     /// Tipi, classi e id che devono trovarsi fra gli antenati del soggetto.
     pub fn ancestors(&self) -> u128 {
         let mut m = 0;
@@ -710,7 +740,7 @@ impl<'a> Matcher<'a> {
         self.doc.parent(n).filter(|&p| self.doc.element(p).is_some())
     }
 
-    fn compound(&self, c: &[Simple], node: NodeId) -> bool {
+    pub fn compound(&self, c: &[Simple], node: NodeId) -> bool {
         let Some(e) = self.doc.element(node) else { return false };
         c.iter().all(|s| self.simple(s, e, node))
     }
@@ -795,8 +825,8 @@ impl<'a> Matcher<'a> {
             Simple::State(st) => match st {
                 State::Hover => self.state.hover.contains(&node),
                 State::Focus => self.state.focus == Some(node),
-                // Anello di messa a fuoco: con il puntatore solo sui campi di testo.
-                State::FocusVisible => self.state.focus == Some(node) && matches!(e.name.as_str(), "input" | "textarea" | "select"),
+                // Con il puntatore solo sui campi in cui si scrive.
+                State::FocusVisible => self.state.focus == Some(node) && (self.state.ring || crate::field::typed(e) || e.attr("contenteditable").is_some()),
                 State::FocusWithin => {
                     let mut cur = self.state.focus;
                     while let Some(n) = cur.filter(|&n| n != node) {
@@ -804,7 +834,7 @@ impl<'a> Matcher<'a> {
                     }
                     cur.is_some()
                 }
-                State::Active => self.state.active == Some(node),
+                State::Active => self.state.active.contains(&node),
                 State::Visited => false,
                 State::Target => self.state.target == Some(node),
                 State::Checked => match e.name.as_str() {

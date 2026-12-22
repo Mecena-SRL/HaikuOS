@@ -1192,29 +1192,34 @@ return {
   },
   /** `document.execCommand`: le sole richieste che i siti fanno ancora. */
   exec(name, _, value = "") {
-    const el = document.activeElement, field = el?.selectionStart !== undefined && el.selectionStart !== null;
-    switch (`${name}`.toLowerCase()) {
+    const el = document.activeElement, own = el && $.marked(el);
+    switch ((name = `${name}`.toLowerCase())) {
       case "copy":
       case "cut": {
-        const d = new DataTransfer(), text = field ? el.value.slice(el.selectionStart, el.selectionEnd) : `${selection()}`;
-        const go = $.emit(el ?? document.body, "ClipboardEvent", `${name}`.toLowerCase(), { clipboardData: d }, 3);
+        const d = new DataTransfer(), text = own ?? `${selection()}`;
+        const go = $.emit(el ?? document.body, "ClipboardEvent", name, { clipboardData: d }, 3);
         const s = go ? text : d.getData("text/plain");
         if (s) $.copy(s);
-        if (go && field && /cut/i.test(name)) el.setRangeText("");
+        if (go && own && name === "cut") $.write(el, "", "deleteByCut");
         return !go || s !== "";
       }
       case "selectall":
-        field ? el.select() : selection().selectAllChildren(document.body);
+        own !== null ? el.select() : selection().selectAllChildren(document.body);
         return true;
       case "inserttext":
       case "delete":
-        if (!field) return false;
-        el.setRangeText(/delete/i.test(name) ? "" : `${value}`, el.selectionStart, el.selectionEnd, "end");
-        $.emit(el, "InputEvent", "input", { data: value, inputType: "insertText" }, 1);
+        if (own === null) return false;
+        name === "delete" ? $.write(el, "", "deleteContentBackward") : $.write(el, `${value}`, "insertText");
         return true;
     }
     return false;
   },
+  /** Incollare: vero se la pagina ci ha pensato da sé. */
+  paste: on((el, text) => {
+    const d = new DataTransfer();
+    d.setData("text/plain", text);
+    return !$.emit(el, "ClipboardEvent", "paste", { clipboardData: d }, 3);
+  }),
   fullscreen: () => P.reject(new T("fullscreen error")),
   animate: on((el, frames, o) => {
     const a = new Animation(new KeyframeEffect(el, frames, o));

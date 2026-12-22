@@ -429,6 +429,9 @@ impl Host {
             PointerEvents => yes(s.pointer_none, "none", "auto"),
             ScrollbarWidth => yes(s.bar_none, "none", "auto"),
             Cursor => word("auto pointer text default move not-allowed", s.cursor as usize),
+            CaretColor => color(s.caret.unwrap_or(s.color)),
+            AccentColor => s.accent.map_or("auto".into(), color),
+            UserSelect => yes(s.no_select, "none", "auto"),
             Appearance => yes(s.no_appearance, "none", "auto"),
             Isolation => yes(s.isolate, "isolate", "auto"),
             MixBlend => crate::css::style::BLENDS[s.blend as usize].into(),
@@ -476,7 +479,7 @@ impl Interp {
         let join = |k: &str| parts.join(k);
         match (name, &parts[..]) {
             (_, []) => match name.strip_prefix("-webkit-").unwrap_or(name) {
-                "user-select" | "touch-action" | "scroll-behavior" | "will-change" | "caret-color" | "accent-color" | "resize" => "auto",
+                "touch-action" | "scroll-behavior" | "will-change" | "resize" => "auto",
                 "perspective" => "none",
                 "transform-style" => "flat",
                 "text-decoration-style" => "solid",

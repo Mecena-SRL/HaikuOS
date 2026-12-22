@@ -43,13 +43,15 @@ pub struct Show {
     pub size: (f32, f32),
     pub scroll: f32,
     pub inner: Vec<(NodeId, f32, f32)>,
+    /// Il cursore di scrittura è nella metà del tempo in cui non si vede.
+    pub off: bool,
 }
 
 impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, drawn: None, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(),
+            seen: None, drawn: None, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false,
         }
     }
 }
@@ -93,7 +95,7 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(Nod
 
 impl Host {
     pub fn view(&self) -> View<'_> {
-        View { scroll: self.show.scroll, inner: &self.show.inner, height: self.viewport.1 }
+        View { scroll: self.show.scroll, inner: &self.show.inner, height: self.viewport.1, off: self.show.off }
     }
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
@@ -155,7 +157,7 @@ impl Host {
         }
         self.show.seen = Some(self.rev);
         self.sheets();
-        let (state, base, viewport) = (self.state(), self.base(), self.viewport);
+        let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
         let Host { doc, show, .. } = self;
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
         let mut again = engine.uses_containers();
@@ -163,7 +165,7 @@ impl Host {
             let mut styles = engine.compute(doc, &state);
             engine.pseudos(doc, &state, &mut styles);
             let mut sizes = BTreeMap::new();
-            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport }, again.then_some(&mut sizes));
+            let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
             // un `@container` guarda la misura del suo contenitore: nota quella, si rifà una volta
             if again && sizes != engine.containers {
@@ -282,7 +284,7 @@ impl Interp {
         let room = h.room(top, s)[2];
         let edge = [0, 1, 2, 3].map(|i| s.border(i) + s.padding[i].resolve(room));
         let c = r.inset(edge);
-        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport };
+        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport, focus: None };
         let (m, b, path) = crate::svg::measure(i, top, n, c.w, c.h)?;
         let at = h.show.page.box_of(top, &h.view()).filter(|_| page).map_or((0.0, 0.0), |r| (r.x + edge[3], r.y + edge[0] - h.show.scroll));
         Some((mul(&[1.0, 0.0, 0.0, 1.0, at.0, at.1], &m), [b[0], b[1], b[2] - b[0], b[3] - b[1]], path))

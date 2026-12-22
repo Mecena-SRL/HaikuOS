@@ -140,6 +140,8 @@ pub enum Item {
     Pin { pin: Option<u32> },
     /// Contenuto di un riquadro che scorre (indice in `Page::scrollers`), già ritagliato.
     Scroll { id: Option<u32> },
+    /// Il cursore di scrittura.
+    Caret { rect: Rect, color: Color },
     /// Zona di un elemento, solo mentre si costruisce la pagina: finisce in `hits` e `boxes`.
     #[doc(hidden)]
     Hit { rect: Rect, node: NodeId, link: u32, live: bool },
@@ -273,7 +275,7 @@ impl Item {
     /// Riquadro occupato dal disegno (`None` per i gruppi).
     pub fn bounds(&self) -> Option<Rect> {
         Some(match self {
-            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Border { rect, .. } => *rect,
+            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Border { rect, .. } | Item::Caret { rect, .. } => *rect,
             Item::Vector { rect, svg, .. } if svg.open => {
                 let b = svg.extent((rect.w, rect.h));
                 Rect { x: rect.x + b[0], y: rect.y + b[1], w: b[2] - b[0], h: b[3] - b[1] }
@@ -305,7 +307,7 @@ impl Item {
             }
         };
         match self {
-            Item::Rect { rect, .. } | Item::Border { rect, .. } | Item::Clip { rect: Some((rect, _)) } | Item::Hit { rect, .. } | Item::Vector { rect, .. } => m(rect),
+            Item::Rect { rect, .. } | Item::Border { rect, .. } | Item::Clip { rect: Some((rect, _)) } | Item::Hit { rect, .. } | Item::Vector { rect, .. } | Item::Caret { rect, .. } => m(rect),
             Item::Image { rect, at, .. } => {
                 m(rect);
                 m(at);
@@ -423,6 +425,67 @@ pub struct View<'a> {
     pub scroll: f32,
     pub inner: &'a [(NodeId, f32, f32)],
     pub height: f32,
+    /// Il cursore di scrittura lampeggia: adesso è spento.
+    pub off: bool,
+}
+
+/// Il testo di un campo in cui si scrive: dove cade ogni carattere.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub node: NodeId,
+    /// Righe: primo carattere (UTF-16), testo, angolo in alto a sinistra.
+    pub lines: Vec<(u32, String, f32, f32)>,
+    /// Altezza di una riga e delle lettere.
+    pub lh: f32,
+    pub h: f32,
+    face: Rc<Face>,
+    size: f32,
+    gap: (f32, f32),
+}
+
+/// Byte a cui comincia il carattere UTF-16 `k` di un testo.
+pub fn byte(t: &str, mut k: u32) -> usize {
+    for (i, c) in t.char_indices() {
+        if k == 0 {
+            return i;
+        }
+        k = k.saturating_sub(c.len_utf16() as u32);
+    }
+    t.len()
+}
+
+impl Edit {
+    fn to(&self, t: &str) -> f32 {
+        self.face.width(t, self.size, self.gap)
+    }
+    /// Riga in cui sta il carattere `k`.
+    pub fn line(&self, k: u32) -> usize {
+        self.lines.iter().rposition(|l| l.0 <= k).unwrap_or(0)
+    }
+    /// Posto del cursore prima del carattere `k` (angolo in alto a sinistra).
+    pub fn place(&self, k: u32) -> (f32, f32) {
+        let l = &self.lines[self.line(k)];
+        (l.2 + self.to(&l.1[..byte(&l.1, k - l.0)]), l.3)
+    }
+    /// Il posto fra due caratteri più vicino a un punto.
+    pub fn at(&self, x: f32, y: f32) -> u32 {
+        let i = self.lines.iter().rposition(|l| l.3 <= y).unwrap_or(0);
+        let (from, t, left, _) = &self.lines[i];
+        let mut ends: Vec<usize> = t.char_indices().map(|c| c.0).chain([t.len()]).collect();
+        // in fondo a una riga spezzata il cursore sta prima dell'ultimo spazio: dopo, sarebbe sulla riga sotto
+        if self.lines.get(i + 1).is_some_and(|l| l.0 == from + units(t)) && ends.len() > 1 {
+            ends.pop();
+        }
+        let k = ends.partition_point(|e| self.to(&t[..*e]) <= x - left);
+        let (a, b) = (ends[k.saturating_sub(1)], ends[k.min(ends.len() - 1)]);
+        let near = if x - left - self.to(&t[..a]) > self.to(&t[..b]) - (x - left) { b } else { a };
+        from + units(&t[..near])
+    }
+}
+
+/// Lunghezza di un testo in caratteri UTF-16.
+pub fn units(t: &str) -> u32 {
+    t.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
 impl View<'_> {
@@ -450,6 +513,9 @@ pub struct Page {
     pub background: Color,
     /// Ancore della pagina: id (o `name` dei link) e posizione verticale.
     pub anchors: Vec<(String, f32)>,
+    /// I campi in cui si scrive; `caret`: uno ha il cursore.
+    pub edits: Vec<Edit>,
+    pub caret: bool,
     /// Misure di colonne e righe di ogni griglia.
     pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
 }
@@ -556,6 +622,15 @@ impl Page {
             place = p.up;
         }
         d
+    }
+
+    /// Il testo di un campo, e di quanto è spostato sulla pagina.
+    pub fn edit(&self, n: NodeId, v: &View) -> Option<(&Edit, (f32, f32))> {
+        let e = self.edits.iter().find(|e| e.node == n)?;
+        let i = self.boxes.binary_search_by_key(&n, |b| b.0).ok()?;
+        let d = self.shift(self.boxes[i].2, v);
+        let own = self.scrollers.iter().find(|s| s.node == n).map_or((0.0, 0.0), |s| v.of(s));
+        Some((e, (d.0 - own.0, d.1 - own.1)))
     }
 
     /// Zona più in alto sotto il punto (coordinate della pagina, scorrimento già sommato).
@@ -686,6 +761,8 @@ pub struct Input<'a> {
     pub base: Option<&'a Url>,
     pub images: &'a ImageCache,
     pub viewport: (f32, f32),
+    /// Il campo in cui si sta scrivendo.
+    pub focus: Option<NodeId>,
 }
 
 impl Input<'_> {

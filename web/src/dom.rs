@@ -72,6 +72,8 @@ pub struct Field {
     pub value: Option<String>,
     pub checked: Option<bool>,
     pub mixed: bool,
+    /// Le cifre battute fin qui in una data non ancora finita.
+    pub part: String,
     /// Testo scelto: inizio, fine (in caratteri UTF-16) e se è all'indietro.
     pub sel: (u32, u32, bool),
     /// Perché il campo non va bene, detto dalla pagina (`setCustomValidity`).

@@ -1340,8 +1340,8 @@ impl<'a> Layout<'a> {
                         let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s);
                         ctl(ceil(text.max(self.measure_in("0", s) * 34.0)), lh + 6.0)
                     }
-                    k => match date_hint(k) {
-                        Some(t) => ctl(self.measure_in(t, s) + 45.0, self.field_h(s) + 3.0),
+                    k => match crate::field::date(k, "", "") {
+                        Some(t) => ctl(self.measure_in(&t, s) + 45.0, self.field_h(s) + 3.0),
                         None => ctl(self.field_w(num("size").filter(|v| *v > 0.0).unwrap_or(20.0), s, true), self.field_h(s)),
                     },
                 }
@@ -1383,18 +1383,6 @@ pub(super) fn list_h(lh: f32, s: &ComputedStyle) -> f32 {
 
 /// Quello che un menu a tendina aggiunge alla scritta: 4 px prima, poi la freccia.
 const ARROW: f32 = 20.0;
-
-/// Come si scrive un campo di data o di ora vuoto.
-pub(super) fn date_hint(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "date" => "gg/mm/aaaa",
-        "datetime-local" => "gg/mm/aaaa, --:--",
-        "time" => "--:--",
-        "month" => "mm/aaaa",
-        "week" => "settimana --, ----",
-        _ => return None,
-    })
-}
 
 /// Scritte di un campo per scegliere un file.
 pub(super) const PICK: &str = "Scegli file";
