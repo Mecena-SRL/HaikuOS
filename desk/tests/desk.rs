@@ -5132,3 +5132,45 @@ fn i_campi_delle_app_a_comandi_sono_quelli_del_sistema() {
     });
     assert!(y.is_some(), "sui campi c'è la barra a I");
 }
+
+/// Il bordo di barra laterale e ispettore si trascina in ogni app allo stesso modo: ognuna ricorda la
+/// sua misura, due clic rimettono quella di partenza, e al contenuto restano sempre 320 punti.
+#[test]
+fn il_bordo_dei_posti_si_trascina() {
+    let mut d = desk(1280, 800);
+    for (k, base) in [(AppKind::Files, 220), (AppKind::Fonts, 220), (AppKind::Notes, 220), (AppKind::Mail, 220)] {
+        let id = d.open(k, None);
+        d.settle();
+        d.set_frame(id, Rect::new(100, 60, 1000, 640));
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!(w, base, "{k:?}");
+        // Premere e basta non cambia niente; tirare sì, fino ai suoi estremi.
+        let t = d.tables_text();
+        d.click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!(t, d.tables_text(), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), b.cx() + 80, b.cy());
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!((w, t == d.tables_text()), (300, false), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), 1050, b.cy());
+        render(&mut d);
+        assert_eq!(d.bordo_di(id, 0).unwrap().1, 400);
+        // Resta scelta per quell'app, anche dopo un nuovo avvio.
+        let mut e = desk(1280, 800);
+        e.load_tables(&d.tables_text());
+        let i2 = e.open(k, None);
+        e.settle();
+        e.set_frame(i2, Rect::new(100, 60, 1000, 640));
+        render(&mut e);
+        render(&mut e);
+        assert_eq!(e.bordo_di(i2, 0).unwrap().1, 400, "{k:?} dopo il riavvio");
+        let b = d.bordo_di(id, 0).unwrap().0;
+        d.double_click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!((d.bordo_di(id, 0).unwrap().1, d.tables_text().contains("posti ")), (base, false));
+        d.close(id);
+        d.settle();
+    }
+}

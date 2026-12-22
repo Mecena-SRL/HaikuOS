@@ -20,7 +20,7 @@ pub struct Appunti {
     want: Option<Id>,
     dated: bool,
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Note cifrate aperte: (nota, chiave, sale). Si salvano cifrate con questa chiave.
@@ -301,7 +301,7 @@ impl Appunti {
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
         let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
-        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
+        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
         a
@@ -488,12 +488,7 @@ impl App for Appunti {
                 self.c.open(i);
             }
         }
-        let mut fresh = false;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-            fresh = true;
-        }
+        let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
             let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_ref().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();

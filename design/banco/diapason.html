@@ -28,12 +28,15 @@ document.body.insertAdjacentHTML('beforeend', [
   ['accordi-pro', 'Gli accordi del brano, Pro', 'Una riga sopra le tracce. Si cambia un accordo, si sente e si vede che cosa cambia, poi si applica.', diapason('giorno', 'linea', ACCORDI_PRO, 0)],
   ['accordi-semplice', 'Gli accordi del brano, Semplice', 'Sei accordi della tonalità e due a sorpresa: un tocco e il ritornello cambia.', diapason('giorno', 'linea', ACCORDI_SEMPLICE, 0)],
   ['spartito', 'Lo spartito', 'Le stesse note del rullo, scritte. Quello che cambi qui è come si legge, non come suona.', spartito('giorno')],
-  ['banco', 'Il banco professionale', 'Tracce, canale, suoni, note: tutto a vista, tutto leggibile. Grafite neutra, giunti sottili, onde vere. Dalla scelta di Ivan del 22 dicembre 2026: professionale ed elegante.', bancoPro('notte'), 1],
+  ['banco', 'Il banco professionale', 'Ogni cosa detta una volta sola. Le tracce sono nome e livello, i numeri stanno tutti a destra, i comandi compaiono dove passi. Scelto da Ivan il 22 dicembre 2026, poi rifinito pannello per pannello.', bancoPro('notte'), 1],
   ['banco-giorno', 'Lo stesso banco, di giorno', 'Segue l\'ora, oppure resta come lo fissi tu.', bancoPro('giorno'), 1],
-  ['banco-spartito', 'Lo spartito che scorre', 'Al posto delle note, con le stesse note: la testina è la stessa.', bancoPro('notte', 1), 1],
-  ['banco-montato', 'Lo stesso banco, montato da te', 'Colonne nelle tracce, elenchi ai lati, mixer sotto. Ogni riquadro si prende dalla presa e si posa altrove; la disposizione si salva e torna col suo numero.', bancoMontato('notte'), 1],
-  ['banco-mixer', 'Il mixer staccato', 'Una finestra a sé, sul secondo schermo. Le righe di ogni canale le accendi tu.', mixerPro('notte'), 1],
-  ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di notte: è quella che si stampa.', bancoPagine('giorno'), 1],
+  ['banco-montato', 'La disposizione Montaggio', 'Effetti e mandate dentro le tracce, la voce da vicino con le prove incrociate, il mixer sotto.', bancoMontato('notte'), 1],
+  ['banco-componi', 'Comporre il banco', 'Un modo a parte: il lavoro si vela, i pannelli si trascinano, si allargano, si tolgono; dalla scatola se ne aggiungono. Fatto, e la disposizione è salvata.', bancoComponi('notte'), 1],
+  ['banco-mixer', 'Il mixer', 'Etichette e scala una volta sola a sinistra: sono anche gli interruttori delle righe. I livelli sono neutri, il colore arriva solo quando si sta per esagerare.', mixerPro('notte'), 1],
+  ['banco-viste', 'Il pannello sotto, vista per vista', 'Spartito, passi, suono, prove, mixer: stesso posto, stessa testata, un comando o due.', [1, 2, 3, 4, 5].map(v => vistaSotto('notte', v)).join('<div style="height:18px"></div>'), 1],
+  ['banco-lati', 'I pannelli di lato', 'Un livello per volta, una riga di testata, sotto quello che hai scelto.', fogliLato('notte'), 1],
+  ['banco-riposo', 'A riposo e quando ci passi', 'Fermo si vede lo stato, sotto il puntatore arrivano i comandi.', riposo('notte'), 1],
+  ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di sera: è quella che si stampa.', bancoPagine('giorno'), 1],
 ].map(([id, t, d, h, l]) => '<section class="tavola' + (l ? ' larga' : '') + '" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';
 </script></body></html>
