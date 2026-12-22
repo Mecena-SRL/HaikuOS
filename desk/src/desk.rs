@@ -637,6 +637,8 @@ pub struct Desk {
     caldi: Vec<(u32, Rect, bool)>,
     /// Il comando sotto il puntatore, per il cartellino grande.
     spiega: Option<spiega::Spiega>,
+    /// I comandi proposti sotto la casella di Cerca del titolo.
+    comandi: comandi::Comandi,
     /// I bordi dei posti che si trascinano (`ui::bordo`), e le misure scelte app per app.
     bordi: Vec<(u32, u8, Rect, i32)>,
     posti: Vec<(AppKind, [i32; 3])>,
@@ -735,6 +737,7 @@ mod fogli;
 mod porta;
 mod rapida;
 mod spiega;
+mod comandi;
 mod schede;
 pub use porta::spostati;
 
@@ -901,6 +904,7 @@ impl Desk {
             ptr_mosso: 0,
             caldi: Vec::new(),
             spiega: None,
+            comandi: Default::default(),
             bordi: Vec::new(),
             posti: Vec::new(),
             cursor: Cursor::Arrow,
@@ -2295,7 +2299,10 @@ impl Desk {
                 None => tr("Orizzonte").into(),
             },
             _ => match self.top_index() {
-                Some(i) if self.wins[i].cerca => format!("{}: {}", tr("Cerca"), self.wins[i].app.cerca().map(|c| c.0.text).unwrap_or_default()),
+                Some(i) if self.wins[i].cerca => match self.comando_detto() {
+                    Some(c) => c,
+                    None => format!("{}: {}", tr("Cerca"), self.wins[i].app.cerca().map(|c| c.0.text).unwrap_or_default()),
+                },
                 Some(i) => match self.wins[i].app.stato().parole() {
                     "" => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
                     s => format!("{}, {}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name(), tr(s)),
@@ -3417,6 +3424,7 @@ impl Desk {
                 }
             }
         }
+        self.comandi_passa(x, y);
         // Comando della finestra sotto il puntatore: il suo cerchio si muove (e quello lasciato torna).
         let on = self.ctl_at(x, y);
         if on != (self.ctl[0].0, self.ctl[0].1) {
@@ -3427,7 +3435,7 @@ impl Desk {
 
     /// Il controllo di un foglio in (x, y).
     fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect, bool)> {
-        let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None)?].id;
+        let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None && !self.comandi_in(x, y))?].id;
         let (x, y) = (x * self.scale >> 8, y * self.scale >> 8);
         self.caldi.iter().rev().find(|c| c.0 == id && c.1.contains(x, y)).copied()
     }
@@ -3494,6 +3502,9 @@ impl Desk {
         if self.overlay != Overlay::None {
             let scrive = self.campo_di_sistema().is_some_and(|c| { let v = c.vista.borrow(); v.r.contains(x, y) && !v.canc.contains(x, y) });
             return if scrive { Cursor::Text } else { Cursor::Arrow };
+        }
+        if self.comandi_in(x, y) {
+            return Cursor::Arrow;
         }
         if let Some(i) = self.sopra_at(x, y) {
             return self.wins[i].app.hover(x, y);
@@ -3984,6 +3995,9 @@ impl Desk {
             }
             c.premi(x, shift, clicks);
             self.drag = Drag::Campo { id: 0, x, y };
+            return;
+        }
+        if self.comandi_premi(x, y) {
             return;
         }
         match self.overlay {
@@ -5101,6 +5115,9 @@ impl Desk {
             }
             // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
             if self.wins[i].cerca && self.wins[i].app.cerca().is_some() {
+                if self.comandi_key(k, m) {
+                    return;
+                }
                 if k != Key::Tab {
                     let mut cx = ctx!(self);
                     self.wins[i].app.cerca_key(&mut cx, k, m);
@@ -6841,6 +6858,7 @@ impl Desk {
             self.paint_bar(p);
         }
         self.paint_spiega(p);
+        self.paint_comandi(p);
         self.paint_sopra(p);
         self.paint_preso(p);
         self.paint_closed(p);
