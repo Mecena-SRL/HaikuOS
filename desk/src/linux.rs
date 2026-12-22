@@ -101,7 +101,7 @@ impl Root {
     /// Le cartelle che ogni programma si aspetta.
     pub fn new(user: &str, home: &str) -> Root {
         let mut tree = Tree::default();
-        for d in ["/tmp", "/etc", "/usr/bin", "/usr/lib", "/var/tmp", "/run", home] {
+        for d in ["/tmp", "/dev/shm", "/etc", "/usr/bin", "/usr/lib", "/var/tmp", "/run", home] {
             let _ = tree.dirs(d);
         }
         for d in ["bin", "sbin", "lib", "lib64"] {
@@ -111,6 +111,8 @@ impl Root {
             ("passwd", format!("root:x:0:0::/:/bin/sh\n{user}:x:1000:1000::{home}:/bin/sh\n")),
             ("group", format!("root:x:0:\n{user}:x:1000:\n")),
             ("hosts", "127.0.0.1 localhost\n".into()),
+            // Molti programmi chiedono un numero del computer: è lo stesso per tutti, e non dice chi sei.
+            ("machine-id", "6861696b756f736861696b756f736861\n".into()),
             ("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n".into()),
             ("os-release", "NAME=\"HaikuOS\"\nID=haikuos\nID_LIKE=debian\nPRETTY_NAME=\"HaikuOS\"\n".into()),
         ] {

@@ -21,6 +21,8 @@ pub struct Pacchetto {
     pub serve: String,
     /// I pezzi suoi che non sono obbligatori (la grafica di `openttd` sta in `openttd-opengfx`), se ci sono.
     pub suoi: Vec<String>,
+    /// Suona o mostra filmati.
+    pub media: bool,
     pub offre: String,
     pub file: String,
     pub byte: u64,
@@ -138,8 +140,10 @@ pub fn scheda(l: &[String]) -> Option<(String, Pacchetto)> {
     let serve = format!("{},{}", c("Pre-Depends"), c("Depends"));
     let n = c("Package");
     let suo = |d: &&str| nome(d).strip_prefix(n).is_some_and(|r| r.starts_with('-') && !r.starts_with("-doc") && !r.starts_with("-help"));
+    // I pezzi di GStreamer che il programma nomina, anche solo come consiglio: senza, un lettore non suona.
+    let media = ["Depends", "Recommends", "Suggests"].iter().any(|k| ["gstreamer1.0-", "gir1.2-gst"].iter().any(|g| c(k).contains(g)));
     let suoi = c("Recommends").split(',').filter(suo).map(|d| nome(d).into()).collect();
-    (!n.is_empty()).then(|| (n.into(), Pacchetto { versione: c("Version").into(), serve, suoi, offre: c("Provides").into(), file: c("Filename").into(), byte: c("Size").parse().unwrap_or(0), sha: c("SHA256").into(), cosa: c("Description").into() }))
+    (!n.is_empty()).then(|| (n.into(), Pacchetto { versione: c("Version").into(), serve, suoi, media, offre: c("Provides").into(), file: c("Filename").into(), byte: c("Size").parse().unwrap_or(0), sha: c("SHA256").into(), cosa: c("Description").into() }))
 }
 
 pub fn controlla(b: &[u8], sha: &str) -> Res<()> {

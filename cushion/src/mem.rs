@@ -227,6 +227,11 @@ impl Mem {
         self.dirty.extend(all);
     }
 
+    /// Ad `a` c'è qualcosa.
+    pub fn has(&self, a: u64) -> bool {
+        self.area(a).is_some()
+    }
+
     /// File e punto da cui leggere la pagina `a`, se manca ancora.
     pub fn file(&self, a: u64) -> Option<(u64, u64)> {
         let (f, d) = self.area(a)?.file?;

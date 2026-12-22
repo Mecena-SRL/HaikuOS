@@ -535,7 +535,7 @@ impl Client {
             (Ob::Subsurface(_), _) => {}
             (Ob::Shm, 0) => {
                 let new = a.u()?;
-                let f = self.read.0.borrow_mut().fds.pop_front()?;
+                let f = self.read.0.borrow_mut().fds.pop_front()?.1;
                 self.add(new, Ob::Pool(f))?;
             }
             (Ob::Pool(f), 0) => {
@@ -696,7 +696,7 @@ impl Client {
                     self.source = new;
                     if !m.is_empty() {
                         let (r, x) = crate::sys::tube();
-                        self.write.0.borrow_mut().fds.push_back(Rc::new(RefCell::new(Open { obj: Obj::Pipe(None, Some(x)), pos: 0, flags: 1, list: Vec::new(), tries: 0 })));
+                        self.write.0.borrow_mut().attach(0, [Rc::new(RefCell::new(Open { obj: Obj::Pipe(None, Some(x)), pos: 0, flags: 1, list: Vec::new(), tries: 0 }))]);
                         self.send(Msg::new(new, 1).s(m));
                         self.copy = Some((r, Vec::new()));
                     }
@@ -704,7 +704,7 @@ impl Client {
             }
             (Ob::Offer, 1) => {
                 a.s()?;
-                let f = self.read.0.borrow_mut().fds.pop_front()?;
+                let f = self.read.0.borrow_mut().fds.pop_front()?.1;
                 let o = f.borrow();
                 if let Obj::Pipe(_, Some(p)) = &o.obj {
                     p.0.borrow_mut().buf.extend(s.way.clip.as_bytes());
@@ -776,7 +776,7 @@ impl Client {
             s.way.keymap = Some((o, t.len() as u32));
         }
         let (o, n) = s.way.keymap.clone()?;
-        self.write.0.borrow_mut().fds.push_back(o);
+        self.write.0.borrow_mut().attach(0, [o]);
         self.ev(id, 0, &[1, n]);
         if v > 3 {
             self.ev(id, 5, &[0, 600]);

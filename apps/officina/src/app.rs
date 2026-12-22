@@ -24,9 +24,15 @@ const LINGUA: &str = "usr/lib/locale/C.utf8/";
 /// Lo stesso, ma solo per chi ha degli script che li vogliono.
 const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), ("python3", "python3")];
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
+/// I formati che un lettore di musica o filmati si aspetta.
+const MEDIA: &str = "gstreamer1.0-plugins-base,gstreamer1.0-plugins-good,gstreamer1.0-libav";
 const GTK: &str = "librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base";
 /// Chi disegna finestre e sa parlare Wayland, col pacchetto che gli serve per farlo.
 const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5,qt5-xdgdesktopportal-platformtheme"), ("libqt6gui6", "qt6-wayland,qt6-xdgdesktopportal-platformtheme"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", ""), ("libreoffice-core", "libreoffice-gtk3,libreoffice-l10n-it,librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base")];
+/// Chi disegna in 3D: OpenGL e Vulkan, finché non c'è il nostro motore, li fa Mesa col processore. Chi lo sostituirà mette
+/// la sua scheda accanto a quella di Mesa (`usr/share/vulkan/icd.d`, `usr/share/glvnd/egl_vendor.d`).
+const TRE_D: &[&str] = &["libgl1", "libopengl0", "libglx0", "libegl1", "libgles2", "libgl1-mesa-glx", "libglu1-mesa", "libglew2.2", "libglfw3", "libglut3.12", "libclutter-1.0-0", "libclutter-gtk-1.0-0", "libcogl20", "libvulkan1"];
+const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,libgles2,mesa-libgallium,mesa-vulkan-drivers";
 /// Chi sa solo parlare X11.
 const X11: &[&str] = &["libx11-6", "libxcb1"];
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
@@ -45,10 +51,11 @@ fi
 [ ! -e "$d/gschemas.compiled" ] || export GSETTINGS_SCHEMA_DIR="$d"
 [ ! -s "$d/loaders.cache" ] || export GDK_PIXBUF_MODULE_FILE="$d/loaders.cache"
 export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none
-export GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software SAL_USE_VCLPLUGIN=gtk3
+export LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software SAL_USE_VCLPLUGIN=gtk3
 # Per aprire e salvare si chiede al sistema (cushion/src/dbus.rs).
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GTK_USE_PORTAL=1 GDK_DEBUG=portals QT_QPA_PLATFORMTHEME=xdgdesktopportal
-export LD_PRELOAD=/usr/lib/haiku/hgtk.so
+# L'app intera è già chiusa: WebKit non deve farsi una sandbox sua.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 LD_PRELOAD=/usr/lib/haiku/hgtk.so
 exec "PROGRAMMA" "$@"
 "#;
 
@@ -311,6 +318,9 @@ impl Fabbrica {
                 if let Some(File { da: Da::Byte(b), flags: LINK, .. }) = self.file.get(&to) {
                     let b = String::from_utf8_lossy(b);
                     to = b.strip_prefix('/').map_or_else(|| format!("{}/{b}", to.rsplit_once('/').map_or("", |x| x.0)), String::from);
+                    while let Some(i) = to.find("/../") {
+                        to.replace_range(to[..i].rfind('/').map_or(0, |k| k + 1)..i + 4, "");
+                    }
                 }
             }
             let ok = ["usr/bin", "usr/sbin", "usr/games"].contains(&d) && f.flags != 0 && suo(&to) && !c.contains(['"', ',', ' ', '#']);
@@ -440,7 +450,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             p.anche.iter().filter(|n| cat.p.contains_key(*n)).for_each(|n| serve += &format!("{n},"));
             let (nome, versione, cosa) = (p.nome.clone(), p.versione.clone(), p.cosa.clone());
             fuori = fab.progetto(p);
-            (nome, Pacchetto { versione, serve, suoi: Vec::new(), offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa })
+            (nome, Pacchetto { versione, serve, suoi: Vec::new(), media: false, offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa })
         }
         (Some(b), _) => {
             let t = membro(b, b"control.tar")?;
@@ -475,7 +485,12 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let x11 = X11.iter().any(|f| ha(&resto, f));
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
     let sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
-    let senza: Vec<String> = if sue.is_empty() { Vec::new() } else { SENZA.split(' ').filter(|s| !p.serve.split([',', '|']).any(|d| catalogo::nome(d) == *s)).map(String::from).collect() };
+    let serve = |s: &str| p.serve.split([',', '|']).any(|d| catalogo::nome(d).trim_end_matches("t64") == s);
+    // Le usa lui o una libreria fatta per quello (`cheese`), non chi le nomina e basta (GTK).
+    let tre_d = !sue.is_empty() && TRE_D.iter().any(|g| serve(g) || g.contains("clutter") && ha(&resto, g));
+    let vulkan = tre_d && serve("libvulkan1");
+    let mesa = |s: &str| tre_d && (s != "mesa-vulkan-drivers" || vulkan) && MESA.split(',').any(|m| m == s);
+    let senza: Vec<String> = if sue.is_empty() { Vec::new() } else { SENZA.split(' ').filter(|s| !serve(s) && !mesa(s)).map(String::from).collect() };
     let gia = |r: &[String]| [r, &[nome.clone()], &senza].concat();
     if !sue.is_empty() {
         fab.finestre = true;
@@ -484,6 +499,18 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let suoi: Vec<&str> = p.suoi.iter().filter(|n| cat.p.contains_key(*n)).map(|n| &n[..]).collect();
     resto.extend(cat.dipendenze(&[], &suoi.join(","), &gia(&resto))?);
     resto.extend(cat.dipendenze(&[], SEMPRE, &gia(&resto))?);
+    if tre_d {
+        let m: Vec<&str> = MESA.split(',').filter(|m| mesa(m)).collect();
+        resto.extend(cat.dipendenze(&[], &m.join(","), &gia(&resto))?);
+    }
+    if p.media {
+        resto.extend(cat.dipendenze(&[], MEDIA, &gia(&resto))?);
+    }
+    // Pezzi che molti programmi in Python usano senza dirlo.
+    if ha(&resto, "python3") && !sue.is_empty() {
+        let gi = if p.serve.contains("gir1.2-") { ",python3-gi,python3-gi-cairo" } else { "" };
+        resto.extend(cat.dipendenze(&[], &format!("python3-pkg-resources,python3-chardet{gi}"), &gia(&resto))?);
+    }
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
     }

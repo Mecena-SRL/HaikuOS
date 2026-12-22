@@ -131,7 +131,7 @@ impl Session {
         Ok(v)
     }
 
-    pub(crate) fn attach(&mut self, t: usize, fd: u64, v: Vec<Rc<RefCell<Open>>>) -> Result<(), i64> {
+    pub(crate) fn attach(&mut self, t: usize, fd: u64, v: Vec<Rc<RefCell<Open>>>, n: u64) -> Result<(), i64> {
         if let Obj::Pipe(_, Some(End(p, _))) = &self.open_of(t, fd)?.borrow().obj {
             if v.iter().any(|o| matches!(o.borrow().obj, Obj::Pipe(Some(_), Some(_)) | Obj::Unix(_))) {
                 self.flying.retain(|f| f.strong_count() > 0 && !f.ptr_eq(&Rc::downgrade(p)));
@@ -141,7 +141,7 @@ impl Session {
             if p.fds.len() + v.len() > FLYING {
                 return Err(109); // ETOOMANYREFS
             }
-            p.fds.extend(v);
+            p.attach(n as usize, v);
         }
         Ok(())
     }
@@ -154,8 +154,8 @@ impl Session {
             if p.pass && n >= 32 {
                 b = pack(&[(28, 8), (1, 4), (2, 4), (p.who as u64, 4), (UID, 4), (UID, 4), (0, 4)]);
             }
-            let k = p.fds.len().min(n.saturating_sub(16 + b.len() as u64) as usize / 4);
-            v.extend(p.fds.drain(..if a == 0 { 0 } else { k }));
+            let k = p.fds.iter().take_while(|f| f.0[0] < p.got).count().min(n.saturating_sub(16 + b.len() as u64) as usize / 4);
+            v.extend(p.fds.drain(..if a == 0 { 0 } else { k }).map(|f| f.1));
         }
         if !v.is_empty() {
             b.extend(pack(&[(16 + 4 * v.len() as u64, 8), (1, 4), (1, 4)]));

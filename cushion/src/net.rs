@@ -350,7 +350,7 @@ impl Session {
             (true, true) => {
                 let fds = self.attached(t, le(&h, 32, 8), le(&h, 40, 8))?;
                 let n = self.writev(w, t, fd, &v, None)?;
-                self.attach(t, fd, fds)?;
+                self.attach(t, fd, fds, n)?;
                 return Ok(n);
             }
             (true, false) if flags & 2 != 0 => self.peek(w, t, fd, &v)?,

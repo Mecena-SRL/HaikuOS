@@ -142,12 +142,22 @@ pub(crate) struct Pipe {
     readers: alloc::rc::Weak<()>,
     writers: alloc::rc::Weak<()>,
     /// Descrittori in viaggio, se è metà di un socket.
-    fds: VecDeque<Rc<RefCell<Open>>>,
+    fds: VecDeque<([u64; 2], Rc<RefCell<Open>>)>,
+    /// Byte letti da quando c'è: i descrittori dicono con quali byte viaggiano.
+    got: u64,
     /// Socket a messaggi interi: quanto è lungo ognuno e chi l'ha mandato.
     cuts: Option<VecDeque<(usize, i32)>>,
     /// L'ultimo che ci ha scritto, e se chi legge vuole saperlo (`SO_PASSCRED`).
     who: i32,
     pass: bool,
+}
+
+impl Pipe {
+    /// Descrittori che partono con gli ultimi `n` byte scritti, o coi prossimi.
+    fn attach(&mut self, n: usize, v: impl IntoIterator<Item = Rc<RefCell<Open>>>) {
+        let end = self.got + self.buf.len() as u64;
+        self.fds.extend(v.into_iter().map(|o| ([end - n as u64, end], o)));
+    }
 }
 
 #[derive(Clone)]
@@ -192,8 +202,8 @@ pub(crate) struct Watch {
     open: alloc::rc::Weak<RefCell<Open>>,
     events: u64,
     data: u64,
-    /// Ultimo avviso dato (eventi e `Open::tries`): con `EPOLLET` non si ripete uguale.
-    seen: (u64, u32),
+    /// Ultimo avviso dato (`Session::news`): con `EPOLLET` non si ripete uguale.
+    seen: (u64, u32, u64),
 }
 
 pub(crate) struct Open {
@@ -352,6 +362,8 @@ pub struct Session {
     pub screen: screen::Screen,
     way: wayland::Way,
     bus: dbus::Bus,
+    /// L'ambiente del primo programma, per i servizi che partono dopo.
+    env: Vec<Vec<u8>>,
     /// Socket Unix con un nome: il numero del file, o il nome astratto.
     names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Syscall mai viste, per dire cosa manca.
@@ -361,7 +373,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), env: env.clone(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -416,7 +428,7 @@ impl Session {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
-            if self.wayland(w) | self.dbus() {
+            if self.wayland(w) | self.dbus(w) {
                 idle = 0;
             }
             if let Some(p) = self.procs.get_mut(&pid) {
@@ -443,7 +455,7 @@ impl Session {
         let mut v = core::mem::take(&mut self.orphans);
         v.retain(|&id| {
             let is = |o: &Rc<RefCell<Open>>| matches!(o.borrow().obj, Obj::File(i) if i == id);
-            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(is)));
+            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| is(&f.open) || matches!(&f.open.borrow().obj, Obj::Pipe(Some(End(p, _)), _) if p.borrow().fds.iter().any(|f| is(&f.1))));
             let held = self.way.holds(id) || self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
             if !held {
                 self.maps.remove(&id);
@@ -586,6 +598,17 @@ impl Session {
         let (pid, rip, blocked) = (x.pid, x.cpu.regs[RIP], x.mask >> (sig - 1) & 1 != 0);
         if !blocked && self.procs.get(&pid).is_some_and(|p| p.actions.get(&sig).is_some_and(|a| a[0] > 1)) {
             return self.deliver(t, sig, 1, at);
+        }
+        #[cfg(feature = "trace")]
+        if let Some(p) = self.procs.get_mut(&pid) {
+            let (r, mut v) = (self.tasks[t].cpu.regs, Vec::new());
+            for k in 0..400 {
+                let Ok(x) = p.mem.u64(r[RSP] + k * 8) else { break };
+                if p.mem.list().any(|(s, e, q)| (s..e).contains(&x) && q & X != 0) {
+                    v.push(format!("{x:#x}"));
+                }
+            }
+            self.err.extend(format!("PILA {}\n", v.join(" ")).into_bytes());
         }
         // Se c'è un padre, lo saprà da `wait`.
         if pid == self.root {

@@ -247,7 +247,7 @@ impl Session {
             "meminfo" => {
                 let (all, used) = (w.ram_mb as usize * 1024, self.ram_kb());
                 let free = all.saturating_sub(used);
-                return txt(format!("MemTotal: {all:>15} kB\nMemFree: {free:>16} kB\nMemAvailable: {free:>11} kB\nBuffers: {0:>16} kB\nCached: {0:>17} kB\nSwapTotal: {0:>14} kB\nSwapFree: {0:>15} kB\n", 0));
+                return txt(format!("MemTotal: {all:>15} kB\nMemFree: {free:>16} kB\nMemAvailable: {free:>11} kB\nBuffers: {0:>16} kB\nCached: {0:>17} kB\nSwapTotal: {0:>14} kB\nSwapFree: {0:>15} kB\nShmem: {0:>18} kB\nSlab: {0:>19} kB\nSReclaimable: {0:>11} kB\n", 0));
             }
             "cpuinfo" => return txt((0..w.cores).map(|c| format!("processor\t: {c}\nvendor_id\t: HaikuOS\nmodel name\t: HaikuOS\ncpu cores\t: {}\nflags\t\t: fpu sse sse2\n\n", w.cores)).collect()),
             "" => return Ok(Some(Obj::Proc(String::new()))),
@@ -259,6 +259,7 @@ impl Session {
             "filesystems" => return txt("nodev\tproc\n\thaiku\n".into()),
             "uptime" => return txt(format!("{up}.00 0.00\n")),
             "loadavg" => return txt(format!("0.00 0.00 0.00 1/{} {}\n", self.tasks.len(), self.next)),
+            "vmstat" => return txt("pgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n".into()),
             "version" => return txt("Linux version 6.1.0 (HaikuOS)\n".into()),
             _ => {}
         }
@@ -597,8 +598,15 @@ impl Session {
                 if p.buf.is_empty() && p.writers.strong_count() > 0 && n > 0 {
                     return Err(wait);
                 }
-                let k = n.min(p.buf.len());
-                let Some((all, who)) = p.cuts.as_mut().and_then(|c| c.pop_front()) else { return Ok(p.buf.drain(..k).collect()) };
+                // Una lettura si ferma dove comincia o finisce un messaggio con descrittori: ognuno arriva coi suoi byte. Quelli
+                // già passati, che nessuno ha voluto, si chiudono.
+                let got = p.got;
+                p.fds.retain(|f| f.0[0] >= got || f.0[1] > got);
+                let end = p.fds.iter().flat_map(|f| f.0).filter(|&x| x > got).min().unwrap_or(u64::MAX);
+                let k = n.min(p.buf.len()).min((end - got) as usize);
+                let cut = p.cuts.as_mut().and_then(|c| c.pop_front());
+                p.got += cut.map_or(k, |c| c.0) as u64;
+                let Some((all, who)) = cut else { return Ok(p.buf.drain(..k).collect()) };
                 p.who = who;
                 // Quello che non ci sta di un messaggio si perde.
                 let mut v: Vec<u8> = p.buf.drain(..all).collect();
@@ -898,9 +906,20 @@ impl Session {
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
             Obj::Unix(n) => n.borrow().ready(),
-            Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(w, &o) & (x.events | 0x18) != 0))) as u64,
+            Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.news(w, x, &o).1))) as u64,
             _ => 5,
         }
+    }
+
+    /// Che cosa c'è di pronto per chi guarda (gli eventi, quante volte ci si è provato, quanto è arrivato), e se va detto.
+    fn news(&self, w: &World, x: &Watch, o: &Open) -> ((u64, u32, u64), bool) {
+        let come = match &o.obj {
+            Obj::Pipe(Some(End(p, _)), _) => p.borrow().got + p.borrow().buf.len() as u64,
+            Obj::Event(c, _) => c.get(),
+            _ => 0,
+        };
+        let now = (self.ready(w, o) & (x.events | 0x18), o.tries, come);
+        (now, now.0 != 0 && !(x.events >> 31 & 1 != 0 && x.seen == now))
     }
 
     fn epoll_ctl(&mut self, t: usize, a: [u64; 6]) -> Out {
@@ -923,7 +942,7 @@ impl Session {
             }
             1 | 3 => {
                 let b = self.m(t)?.get(a[3], 12)?;
-                v.insert(fd, Watch { open: Rc::downgrade(&o), events: le(&b, 0, 4), data: le(&b, 4, 8), seen: (0, 0) });
+                v.insert(fd, Watch { open: Rc::downgrade(&o), events: le(&b, 0, 4), data: le(&b, 4, 8), seen: (0, 0, 0) });
                 Ok(0)
             }
             _ => Err(Halt::E(EINVAL)),
@@ -938,14 +957,13 @@ impl Session {
         for x in v.borrow_mut().values_mut() {
             let Some(o) = x.open.upgrade() else { continue };
             let Ok(o) = o.try_borrow() else { continue };
-            let now = (self.ready(w, &o) & (x.events | 0x18), o.tries);
-            let edge = x.events >> 31 & 1 != 0;
-            if now.0 != 0 && !(edge && x.seen == now) && b.len() < max as usize * 12 {
+            let (now, tell) = self.news(w, x, &o);
+            if tell && b.len() < max as usize * 12 {
                 b.extend(pack(&[(now.0, 4), (x.data, 8)]));
                 x.seen = now;
                 if x.events >> 30 & 1 != 0 {
                     // EPOLLONESHOT: muto finché non lo si riarma.
-                    (x.events, x.seen) = (1 << 31, (0x18, now.1));
+                    (x.events, x.seen) = (1 << 31, (0x18, now.1, now.2));
                 }
             } else if now.0 == 0 {
                 x.seen = now;
@@ -1159,6 +1177,10 @@ impl Session {
             None => path,
         };
         let cwd = self.p(t)?.cwd;
+        // I servizi che partono dopo (`dbus`) hanno l'ambiente dell'app, com'è dopo i suoi script.
+        if self.tasks[t].pid == self.root {
+            self.env = env.clone();
+        }
         let img = self.load(w, cwd, &path, args, env, 0)?;
         let mut x = self.tasks.remove(t);
         self.tasks.retain(|y| y.pid != x.pid);
@@ -1515,6 +1537,17 @@ impl Session {
                 Ok(0)
             }
             149..=152 => Ok(0),
+            27 => {
+                // `mincore`: chi la chiama vuole sapere se un puntatore è buono.
+                let (m, n) = (self.m(t)?, a[1].div_ceil(PAGE));
+                if a[0] % PAGE != 0 || n > 1 << 20 {
+                    return Err(Halt::E(EINVAL));
+                }
+                if (0..n).any(|k| !m.has(a[0].wrapping_add(k * PAGE))) {
+                    return Err(Halt::E(ENOMEM));
+                }
+                zero(m.write(a[2], &alloc::vec![1; n as usize]))
+            }
             28 => {
                 if a[2] == 4 && a[1] > 0 {
                     self.m(t)?.discard(a[0], a[1])?;
@@ -1797,8 +1830,24 @@ impl Session {
             84 => self.unlink(w, t, HERE, a[0], true),
             87 => self.unlink(w, t, HERE, a[0], false),
             263 => self.unlink(w, t, a[0], a[1], a[2] & 0x200 != 0),
-            // Niente collegamenti fisici.
-            86 | 265 => Err(Halt::E(EPERM)),
+            // Niente collegamenti fisici, ma chi scrive un file accanto e poi gli dà il nome vero (`link`, poi `unlink`) ci
+            // riesce: il file prende il nome nuovo, e in quello vecchio resta un collegamento.
+            86 | 265 => {
+                let a = if nr == 86 { [HERE, a[0], HERE, a[1]] } else { [a[0], a[1], a[2], a[3]] };
+                let (old, new) = (self.text(t, a[1])?, self.text(t, a[3])?);
+                let id = self.id(w, t, a[0], &old, false)?;
+                if w.files.stat(id).is_none_or(|s| s.what != What::File) {
+                    return Err(Halt::E(EPERM));
+                }
+                self.rename(w, t, [a[0], a[1], a[2], a[3], 1])?;
+                let (f, g) = (self.base(t, a[0], &old)?, self.base(t, a[2], &new)?);
+                let to = Self::full(w, Self::walk(w, g, &new, false, 0)?);
+                let (d, n) = Self::place(w, f, &old)?;
+                let l = w.files.create(d, &n, What::Link)?;
+                w.files.write(l, 0, to.as_bytes())?;
+                self.changed(w, l);
+                Ok(0)
+            }
             89 => self.readlink(w, t, HERE, a[0], a[1], a[2]),
             267 => self.readlink(w, t, a[0], a[1], a[2], a[3]),
             90 | 268 | 452 => {
