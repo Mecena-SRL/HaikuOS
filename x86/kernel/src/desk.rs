@@ -202,6 +202,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         crate::nic::poll_all();
         crate::vpn::poll();
+        if cfg!(feature = "usbnet-test") {
+            crate::usbnet::test();
+        }
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();

@@ -166,7 +166,7 @@ pub fn boot() -> Boot {
     if !gpus::active() {
         puts("[mk] nessuna scheda prende lo schermo: resta VBE\n");
     }
-    // Tastiere e mouse USB: dopo la memoria, prima della rete USB (un controller ha un solo padrone).
+    // Tastiere, mouse, audio e rete USB: dopo la memoria. La rete entra nel registro con `nic::init`.
     let n = crate::usbhid::init();
     if n > 0 {
         puts("[ok] USB HID: ");
@@ -175,7 +175,7 @@ pub fn boot() -> Boot {
     }
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
-    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: sui controller che nessuno ha preso.
     crate::ar9271::init();
     crate::btusb::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).

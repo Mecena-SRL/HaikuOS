@@ -297,6 +297,28 @@ pub fn vie_test() {
     vie::set(vie::BROWSER, vie::Via::Tutte);
 }
 
+/// Prova delle schede USB: `GET /` a `ip:port` dalla scheda `n`. Quanti byte del corpo sono giusti (i % 251).
+pub fn fetch_test(n: usize, ip: [u8; 4], port: u16) -> usize {
+    nic::with(n, |i| {
+        let Ok(h) = i.link.tcp_connect(ip, port, 50_000 + (crate::rng::u64() % 10_000) as u16) else { return 0 };
+        let (mut good, mut head, mut b) = (0usize, 0usize, alloc::vec![0u8; 16384]);
+        if block::established(&mut i.link, h, &clock, 5000).is_ok() && block::write_all(&mut i.link, h, b"GET / HTTP/1.0\r\n\r\n", &clock, 5000).is_ok() {
+            while let Ok(k @ 1..) = block::read(&mut i.link, h, &mut b, &clock, 5000) {
+                for &x in &b[..k] {
+                    if head < 4 {
+                        head = if x == b"\r\n\r\n"[head] { head + 1 } else { (x == b'\r') as usize };
+                    } else if x as usize == good % 251 {
+                        good += 1;
+                    }
+                }
+            }
+        }
+        i.link.tcp_remove(h);
+        good
+    })
+    .unwrap_or(0)
+}
+
 /// Da nome (o IPv4 letterale) a indirizzo: prima la cache, poi il DNS cifrato, poi (se ammesso)
 /// il DNS della rete in uscita.
 pub fn resolve(host: &str) -> Option<[u8; 4]> {

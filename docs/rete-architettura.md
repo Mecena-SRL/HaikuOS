@@ -19,7 +19,7 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Livello | Pezzo | Stato |
 |---|---|---|
 | Schede | virtio-net (QEMU, cloud), e1000/82574L (VirtualBox, QEMU) | provati in QEMU |
-| Schede | USB CDC-ECM (chiavette, tethering) su xHCI: `usbnet.rs` | provato in QEMU (`qemu-xhci` + `usb-net`); NCM/RNDIS e chip ASIX/Realtek: da fare |
+| Schede | USB: CDC-ECM, CDC-NCM e RNDIS (adattatori, tethering) su xHCI, anche a macchina accesa: `usb/src/eth.rs`, `usbnet.rs` | provati in QEMU (`test-usb-rete.sh`); protocolli privati Realtek/ASIX e iPhone: da fare |
 | Schede | RTL8139, PCnet (VirtualBox), Intel igb (82576/I210/I211/I350): driver sans-io nella corazza dei registri (`nicdrv/`, `nicpci.rs`); catalogo di 1.483 ID PCI e 2.836 USB da Linux v7.4 che riconosce ogni scheda senza driver. Inventario e priorità: `docs/rete-driver-linux.md` | provati in QEMU (`test-nic-compat.sh`); I210/I211/I350 e VirtualBox: **da verificare** |
 | Schede | Realtek RTL8111/8125, Intel I219/I225/I226 (schede madri) | da fare, solo hardware vero (priorità 1-3 in `rete-driver-linux.md`) |
 | Schede | Wi-Fi: sicurezza WPA2 e WPA3-Personal (SAE con H2E e hunting-and-pecking, 4-way AKM 8, IGTK) e CCMP pronta (`wifi/`, vettori IEEE 802.11-2020 J.10); driver Atheros AR9271 (firmware aperto) per primo | driver: serve una chiavetta vera per provarlo; verifica BIP dei frame di gestione e uniformità dei tempi di P-256: **da verificare** |
