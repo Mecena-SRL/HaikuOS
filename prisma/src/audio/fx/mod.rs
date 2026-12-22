@@ -382,6 +382,13 @@ impl Effect for Fx {
     fn delay(&self) -> usize {
         Fx::delay(self)
     }
+    fn hurry(&mut self) {
+        for (id, v) in [("prima", 0.0), ("precisione", 1.0)] {
+            if let Some(i) = self.info.index(id) {
+                self.set(i, v);
+            }
+        }
+    }
     fn at(&mut self, frame: u64) {
         self.now.beat = frame as f64 / self.loud[0].rate as f64 * self.now.bpm as f64 / 60.0;
         self.now.rolling = true;

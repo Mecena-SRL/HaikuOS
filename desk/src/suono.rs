@@ -11,6 +11,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering};
+use haudio::engine::Play;
+use haudio::midi::Msg;
 use haudio::smf::Song;
 use prisma::audio::{self, Stream};
 
@@ -26,6 +28,13 @@ pub trait Voce {
     fn suona(&mut self, si: bool);
     /// Non ha più niente da far sentire.
     fn vuota(&self) -> bool;
+    /// Una nota per chi suona dal vivo (`Cosa::Viva`).
+    fn nota(&mut self, _: Msg) {}
+    /// Dal vivo: i milionesimi di secondo da ciò che entra, o dal tasto, a ciò che esce. `None`: non si sente, perché la
+    /// scheda è ferma o perché il microfono sentirebbe gli altoparlanti e fischierebbe (servono le cuffie).
+    fn ritardo(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 /// Chi calcola il suono da sé, un pezzo alla volta: gira su un processore libero, svegliato dalla scheda
@@ -36,10 +45,14 @@ pub trait Fonte: Send {
 
 /// Cosa si vuole suonare: campioni (frequenza e canali), chi li calcola, o note per il sintetizzatore.
 /// Con una `Fonte` a `Voce` non si scrive niente; dopo `suona(false)` nessuno la sta usando.
+/// `Viva` è chi suona o canta adesso, in stereo: calcola dentro il giro della scheda, pochi fotogrammi per volta, con
+/// la latenza più bassa che c'è. Vero: gli arriva ciò che entra (il microfono); falso: le tastiere MIDI. Come una
+/// `Fonte`, non chiede memoria e non aspetta nessuno.
 pub enum Cosa {
     Campioni(u32, u8),
     Fonte(u32, u8, Box<dyn Fonte>),
     Note(Song),
+    Viva(u32, Box<dyn Play>, bool),
 }
 
 pub type Apri = fn(Cosa) -> Option<Box<dyn Voce>>;

@@ -1,5 +1,4 @@
-//! Ricampionamento a rapporto qualsiasi, anche variabile mentre suona (due schede non hanno mai lo
-//! stesso orologio). Un solo filtro in tabella vale per tutti i rapporti (sinc con finestra di
+//! Ricampionamento a rapporto qualsiasi. Un solo filtro in tabella vale per tutti i rapporti (sinc con finestra di
 //! Kaiser, metodo di Julius O. Smith): scendendo di frequenza si allarga e taglia ciò che non ci sta.
 #![allow(long_running_const_eval)]
 
@@ -72,9 +71,8 @@ pub const MAX_DOWN: u64 = 16;
 
 pub struct Rate {
     ch: usize,
-    /// Ingresso consumato per ogni uscita, e quello nominale.
+    /// Ingresso consumato per ogni uscita.
     step: u64,
-    base: u64,
     /// Punto della prossima uscita dopo l'ultimo fotogramma entrato meno `half`: da `ONE` in su ne serve un altro.
     pos: u64,
     /// Passo nella tabella tra due prese (Q16) e prese per lato.
@@ -86,29 +84,22 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// Da `from` a `to` Hz. Se sono uguali e non serve inseguire un orologio (`live`), copia.
-    pub fn new(ch: usize, from: u32, to: u32, live: bool) -> Option<Rate> {
+    /// Da `from` a `to` Hz. Se sono uguali copia.
+    pub fn new(ch: usize, from: u32, to: u32) -> Option<Rate> {
         if ch == 0 || from == 0 || to == 0 || from as u64 > to as u64 * MAX_DOWN {
             return None;
         }
-        let base = ((from as u64) << FRAC) / to as u64;
-        // In discesa il filtro si allarga quanto il rapporto; un filo in più copre le correzioni.
-        let down = base.max(ONE);
+        let step = ((from as u64) << FRAC) / to as u64;
+        // In discesa il filtro si allarga quanto il rapporto.
+        let down = step.max(ONE);
         let dx = (((STEPS as u64) << (16 + 20)) / (down >> 20)) as u32;
-        let half = if base == ONE && !live { 0 } else { (((ZEROS * STEPS) << 16) as u64).div_ceil(dx as u64) as usize };
-        Some(Rate { ch, step: base, base, pos: ONE, dx, half, hist: vec![0; 4 * half * ch].into(), w: 0 })
+        let half = if step == ONE { 0 } else { (((ZEROS * STEPS) << 16) as u64).div_ceil(dx as u64) as usize };
+        Some(Rate { ch, step, pos: ONE, dx, half, hist: vec![0; 4 * half * ch].into(), w: 0 })
     }
 
     /// Ritardo del filtro, in fotogrammi d'ingresso.
     pub fn delay(&self) -> usize {
         self.half
-    }
-
-    /// Corregge il passo di `ppm` milionesimi (positivo: consuma più in fretta).
-    pub fn trim(&mut self, ppm: i32) {
-        if self.half > 0 {
-            self.step = (self.base as i64 + (self.base as i64 >> 20) * ppm as i64 * 1_048_576 / 1_000_000) as u64;
-        }
     }
 
     /// Fotogrammi d'ingresso che servono per farne `out`.
@@ -244,7 +235,7 @@ mod tests {
     }
 
     fn convert(x: &[i32], from: u32, to: u32) -> Vec<i32> {
-        let mut r = Rate::new(1, from, to, true).unwrap();
+        let mut r = Rate::new(1, from, to).unwrap();
         let (mut out, mut i) = (Vec::new(), 0);
         let mut b = [0; 48];
         while i + r.need(48) <= x.len() {
@@ -256,7 +247,7 @@ mod tests {
 
     #[test]
     fn qualita_su_tutti_i_rapporti() {
-        for (from, to) in [(44100, 48000), (48000, 44100), (96000, 48000), (192000, 44100), (8000, 48000), (11025, 96000), (48000, 48000), (44100, 192000)] {
+        for (from, to) in [(44100, 48000), (48000, 44100), (96000, 48000), (192000, 44100), (8000, 48000), (11025, 96000), (44100, 192000)] {
             let hz = 0.4 * from.min(to) as f64 / 2.0;
             let y = convert(&tone(hz, from, from as usize / 4), from, to);
             let (db, amp) = snr(&y, hz, to);
@@ -277,7 +268,7 @@ mod tests {
     fn stessa_frequenza_stessi_campioni() {
         let x: Vec<i32> = (0..480i32).map(|i| i.wrapping_mul(7_654_321)).collect();
         let mut y = vec![0; 480];
-        assert_eq!(Rate::new(2, 48_000, 48_000, false).unwrap().run(&x, &mut y), 240);
+        assert_eq!(Rate::new(2, 48_000, 48_000).unwrap().run(&x, &mut y), 240);
         assert_eq!(x, y);
     }
 
@@ -285,7 +276,7 @@ mod tests {
     fn nei_due_versi_esce_lo_stesso() {
         let x = tone(3000.0, 44_100, 9000);
         for (from, to) in [(44_100, 48_000), (96_000, 48_000)] {
-            let (mut a, mut b) = (Rate::new(1, from, to, false).unwrap(), Rate::new(1, from, to, false).unwrap());
+            let (mut a, mut b) = (Rate::new(1, from, to).unwrap(), Rate::new(1, from, to).unwrap());
             let mut fed = Vec::new();
             x.chunks(37).for_each(|c| a.feed(c, |f| fed.extend_from_slice(f)));
             let mut run = vec![0; fed.len()];
@@ -293,17 +284,5 @@ mod tests {
             b.run(&x, &mut run);
             assert_eq!(fed, run);
         }
-    }
-
-    #[test]
-    fn la_correzione_cambia_il_consumo() {
-        let used = |ppm| {
-            let mut r = Rate::new(1, 48_000, 48_000, true).unwrap();
-            r.trim(ppm);
-            let (x, mut y) = ([0; 64], [0; 48]);
-            (0..20_000).map(|_| r.run(&x, &mut y)).sum::<usize>() as i64
-        };
-        assert_eq!(used(0), 960_000);
-        assert!((used(500) - 960_480).abs() <= 2 && (used(-500) - 959_520).abs() <= 2);
     }
 }
