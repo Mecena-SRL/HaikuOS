@@ -53,6 +53,9 @@ fn usb_wifi_modem_e_classi() {
     assert!(q.kind == Kind::Wwan || q.kind == Kind::Modem, "{}", q.linux);
     let e = catalog::usb_class(2, 6, 0).unwrap();
     assert_eq!((e.linux, e.ours), ("usb/cdc_ether", Some("usb-net")));
+    // Un chip Realtek sta anche in `cdc_ether`, che lo nomina solo per lasciarlo a `r8152`.
+    assert!(catalog::usb_all(0x0BDA, 0x8153).any(|f| f.linux == "usb/r8152"));
+    assert!(catalog::usb_all(0x18D1, 0xFFFF).next().is_none());
     assert_eq!(catalog::usb_class(2, 13, 0).unwrap().linux, "usb/cdc_ncm");
     let acm = catalog::usb_class(2, 2, 1).unwrap(); // modem AT (V.250)
     assert_eq!((acm.linux, acm.kind), ("modem/cdc-acm", Kind::Modem));

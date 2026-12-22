@@ -3,7 +3,7 @@
 //! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
 //! sulle porte del controller, anche collegati a macchina accesa. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
-//! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`): un
+//! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`) e di rete (`usbnet.rs`): un
 //! controller ha un solo padrone.
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -28,6 +28,8 @@ struct Host {
     cams: Vec<crate::uvc::Cam>,
     /// Schede audio: porta, e il segno che dice al driver se è ancora attaccata.
     sounds: Vec<(usize, Arc<AtomicBool>)>,
+    /// Schede di rete: porta, posto in `usbnet.rs`, segno di guasto.
+    nets: Vec<(usize, usize, Arc<AtomicBool>)>,
     /// Porte (un bit l'una) con un dispositivo già guardato, e porte cambiate da guardare a `at`.
     seen: u64,
     moved: u64,
@@ -128,7 +130,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), sounds: Vec::new(), seen: 0, moved: 0, at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), sounds: Vec::new(), nets: Vec::new(), seen: 0, moved: 0, at: 0 }
     }
 }
 
@@ -141,6 +143,8 @@ impl State {
         }
         let (on, moved) = host.hc.port(p);
         let seen = host.seen >> p & 1 != 0;
+        // Una scheda di rete ferma si spegne e si riaccende.
+        let moved = moved || host.nets.iter().any(|n| n.0 == p && n.2.load(Relaxed));
         if seen && (!on || moved) {
             host.seen &= !(1 << p);
             while let Some(k) = host.devs.iter().position(|d| d.0.port == p) {
@@ -150,6 +154,10 @@ impl State {
             while let Some(k) = host.cams.iter().position(|c| c.d.port == p) {
                 let c = host.cams.remove(k);
                 host.hc.free_slot(c.d.slot);
+            }
+            while let Some(k) = host.nets.iter().position(|n| n.0 == p) {
+                let n = host.nets.remove(k);
+                crate::usbnet::stop(&mut host.hc, n.1);
             }
             // La scheda la toglie il motore, che poi libera lo slot.
             host.sounds.retain(|x| x.0 != p || {
@@ -175,6 +183,7 @@ impl State {
                 return host.devs.last().map_or(0, |d| d.1.len());
             }
             Some(Found::Cam(c)) => host.cams.push(c),
+            Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Sound(d, c)) => {
                 let here = Arc::new(AtomicBool::new(true));
                 host.sounds.push((p, here.clone()));
@@ -215,6 +224,8 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
 enum Found {
     Hid(Dev, Vec<Ep>),
     Cam(crate::uvc::Cam),
+    /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
+    Net(usize, Arc<AtomicBool>),
     /// Scheda audio, con la sua configurazione: parte quando il controller è al suo posto.
     Sound(Dev, Vec<u8>),
 }
@@ -234,6 +245,13 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
     };
+    // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
+    if let Some((f, pl)) = plan.as_ref().filter(|(_, pl)| ifs.is_empty() && !crate::usbatom::has_video(pl)) {
+        if let Some(e) = crate::usbnet::find(hc, &mut d, f.dev.configs) {
+            crate::usbatom::record(f, pl, &[]);
+            return crate::usbnet::start(hc, d, e, (f.dev.vendor, f.dev.product)).map(|(k, b)| Found::Net(k, b));
+        }
+    }
     if let Some((f, pl)) = &plan {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
@@ -309,7 +327,7 @@ fn find(plug: bool, keep: bool) -> usize {
             }
         }
         let x = &s.hosts[h];
-        if !keep && x.devs.is_empty() && x.cams.is_empty() && x.sounds.is_empty() {
+        if !keep && x.devs.is_empty() && x.cams.is_empty() && x.sounds.is_empty() && x.nets.is_empty() {
             s.hosts.pop();
         }
         false
@@ -334,6 +352,11 @@ pub fn sleep() {
     // Le schede audio si chiudono finché il controller risponde.
     crate::snd::with(|e| e.rest());
     s.sounds.clear();
+    for h in &mut s.hosts {
+        for n in core::mem::take(&mut h.nets) {
+            crate::usbnet::stop(&mut h.hc, n.1);
+        }
+    }
     s.hosts.clear();
     s.keyboard([0; 8]);
     pci::scan(|d| if (d.class, d.sub, d.prog_if) == (0x0C, 3, 0x30) { s.kept.push((d, pci::save(d))) });
@@ -423,6 +446,14 @@ fn poll(s: &mut State) {
         }
     }
     let now = crate::timer::now_us();
+    for h in &mut s.hosts {
+        let stuck = h.nets.iter().filter(|n| n.2.load(Relaxed)).fold(0, |m, n| m | 1u64 << n.0);
+        // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
+        if stuck & !h.moved != 0 {
+            h.moved |= stuck;
+            h.at = now + 1_000_000;
+        }
+    }
     for h in 0..s.hosts.len() {
         while s.hosts[h].moved != 0 && now >= s.hosts[h].at {
             let p = s.hosts[h].moved.trailing_zeros() as usize;

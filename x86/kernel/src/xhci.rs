@@ -1,6 +1,6 @@
 //! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
-//! dispositivo. Polling senza interrupt. Lo usano la rete USB (`usbnet.rs`) e tastiera e mouse
-//! (`usbhid.rs`): un controller ha un solo padrone, gli altri lo saltano (`claim`).
+//! dispositivo. Polling senza interrupt. Lo usa `usbhid.rs` (tastiere, mouse, webcam, audio, rete),
+//! poi Wi-Fi e Bluetooth: un controller ha un solo padrone, gli altri lo saltano (`claim`).
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 

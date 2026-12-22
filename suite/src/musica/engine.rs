@@ -27,7 +27,10 @@ impl Src {
         if prisma::audio::sniff(&b).is_some() {
             return Stream::open(b).ok().map(Src::Stream);
         }
-        video_audio(&b).and_then(|b| Stream::open(b).ok()).or_else(|| video_pcm(&b).map(Stream::pcm)).map(Src::Stream)
+        video_audio(&b).and_then(|b| Stream::open(b).ok()).or_else(|| video_pcm(&b).map(Stream::pcm))
+            // AAC e gli altri codec a pacchetti del registro di sistema (prisma::codec)
+            .or_else(|| Stream::from_container(&b).ok())
+            .map(Src::Stream)
     }
 
     pub fn rate(&self) -> u32 {

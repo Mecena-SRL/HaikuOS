@@ -233,6 +233,11 @@ pub extern "C" fn kmain() -> ! {
             Some(false) => "[ok] memoria unificata: 3 MB in RAM, niente VRAM libera ne' disco di scambio dove mandarne\n",
             None => "[ERRORE] memoria unificata\n",
         });
+        #[cfg(feature = "prova-nmi")]
+        for _ in 0..10 {
+            let (n, ms) = unimem::storm(cores, 10_000);
+            console::puts(&alloc::format!("[ok] avvisi tra core: {n} in {ms} ms\n"));
+        }
     } else {
         kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
     }

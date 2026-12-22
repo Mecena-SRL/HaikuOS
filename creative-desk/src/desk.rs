@@ -80,13 +80,25 @@ pub enum CapMode {
     RecArea,
 }
 
-/// Registrazione dello schermo in corso: fotogrammi ridotti a 5 al secondo.
+/// Registrazione dello schermo in corso: 10 fotogrammi al secondo, larghi al massimo 1280 px,
+/// codificati subito in HKV da `suite::proiettore::Recorder` (niente pila di bitmap in memoria).
 pub struct Recording {
     pub area: Rect,
-    pub frames: Vec<Bitmap>,
+    pub rec: suite::proiettore::Recorder,
     pub last: u32,
     pub t0: u32,
 }
+
+impl Recording {
+    /// Fotogrammi tenuti finora.
+    pub fn frames(&self) -> usize {
+        self.rec.frames as usize
+    }
+}
+
+/// Larghezza massima dei fotogrammi registrati e intervallo tra due fotogrammi.
+const REC_MAXW: i32 = 1280;
+const REC_GAP: u32 = 100;
 
 #[derive(Clone, Copy, Debug)]
 enum Drag {
@@ -535,6 +547,7 @@ impl Desk {
             AppKind::Moviola => Box::new(apps::moviola::Moviola::new(fs, file)),
             AppKind::Biblioteca => Box::new(apps::biblioteca::Biblioteca::new(fs, file)),
             AppKind::Lumen => Box::new(apps::lumen::Lumen::new(fs, file)),
+            AppKind::Proiettore => Box::new(apps::proiettore::Proiettore::new(fs, file)),
         }
     }
 
@@ -872,6 +885,7 @@ impl Desk {
                     let body = if self.guard.has_password() { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if self.guard.has_password() { "Password impostata" } else { "Password rimossa" }, body);
                 }
+                Req::ScreenRecord => self.start_capture(CapMode::RecFull, true),
                 Req::NowPlaying => {
                     if !self.media.title.is_empty() && self.media.playing {
                         let (t, a) = (self.media.title.clone(), self.media.artist.clone());
@@ -1231,7 +1245,7 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            if y > f.y + self.th.title_h {
+            if y > f.y + self.th.title_h || self.wins[i].app.immersive() {
                 return self.wins[i].app.hover(x, y);
             }
         }
@@ -1301,6 +1315,12 @@ impl Desk {
         let d = l[0].w;
         let edge = l.iter().map(|r| r.x).min().unwrap();
         Some(if self.cfg.buttons_left { Rect::new(l.iter().map(|r| r.r()).max().unwrap() + 8, l[0].y, d, d) } else { Rect::new(edge - d - 12, l[0].y, d, d) })
+    }
+
+    /// La barra del titolo è presente: sempre, tranne nelle finestre a tutto contenuto
+    /// quando l'app l'ha nascosta.
+    fn chrome_on(&self, i: usize) -> bool {
+        !self.wins[i].app.immersive() || self.wins[i].app.chrome_visible()
     }
 
     /// Larghezza occupata dai pulsanti (e dal ☰) sul lato della barra del titolo.
@@ -1510,7 +1530,7 @@ impl Desk {
                 return;
             }
             let th = self.th.title_h;
-            if y < f.y + th {
+            if y < f.y + th && self.chrome_on(i) {
                 let l = self.lights(&f);
                 if l[0].inset(-2).contains(x, y) {
                     self.close(id);
@@ -1803,7 +1823,7 @@ impl Desk {
             }
             let i = self.wins.len() - 1;
             let id = self.wins[i].id;
-            if y < self.wins[i].frame.y + self.th.title_h {
+            if y < self.wins[i].frame.y + self.th.title_h && self.chrome_on(i) {
                 let v = self.window_menu(i);
                 self.open_context(v, x, y, Some(id));
                 return;
@@ -2708,7 +2728,7 @@ impl Desk {
     /// Nome proposto per una nuova cartella, dalla categoria delle due app.
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
-            AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola => "Multimedia",
+            AppKind::Lumen | AppKind::Music | AppKind::Preview | AppKind::Diapason | AppKind::Moviola | AppKind::Proiettore => "Multimedia",
             AppKind::Biblioteca => "Produttività",
             AppKind::Editor | AppKind::Documents | AppKind::Calculator => "Produttività",
             _ => "Utility",
@@ -3495,10 +3515,12 @@ impl Desk {
         }
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
         let tbh = th.title_h;
-        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
+        let imm = self.wins[i].app.immersive();
+        let content = if imm { f } else { Rect::new(f.x, f.y + tbh, f.w, f.h - tbh) };
         let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
+        let chrome = self.chrome_on(i);
         {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
@@ -3509,12 +3531,24 @@ impl Desk {
             let oc = p.clip_to(content);
             self.wins[i].app.draw(&mut cx, p, content, focus);
             p.restore(oc);
-            if let Some(c) = self.wins[i].app.bar() {
+            if imm {
+                if chrome {
+                    // Barra sospesa sull'immagine: vetro scuro, titolo bianco, nessuna linea.
+                    let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                    p.frost(Rect::new(f.x, f.y, f.w, tbh + rad * 2), rad, rgba(0x1C1C1E, 170));
+                    p.restore(ob);
+                    let t = self.wins[i].app.title(cx.fs);
+                    let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
+                    let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + 12, f.r() - lights_w) };
+                    let x = (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0));
+                    p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, rgba(0xFFFFFF, if focus { 235 } else { 140 }));
+                }
+            } else if let Some(c) = self.wins[i].app.bar() {
                 let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
                 p.rrect(f, rad, c);
                 p.restore(ob);
             }
-            match cfg.title {
+            match if imm { TitleAlign::Hidden } else { cfg.title } {
                 TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
                     let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
                     self.wins[i].app.toolbar(&mut cx, p, tr);
@@ -3529,7 +3563,7 @@ impl Desk {
                 }
                 TitleAlign::Hidden => {}
             }
-            if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
+            if !imm && (!(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center) {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
             if self.wins[i].app.modal() {
@@ -3548,6 +3582,9 @@ impl Desk {
             p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
         }
         // Pulsanti della finestra (q005-q007, q019, q020).
+        if !self.chrome_on(i) {
+            return;
+        }
         let l = self.lights(&f);
         if matches!(self.cfg.buttons, ButtonStyle::Flat | ButtonStyle::Boxed) {
             let syms = [Sym::Close, Sym::Minus, Sym::Fullscreen];
@@ -4839,6 +4876,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Server => "Servizi, utenti, condivisioni",
         AppKind::Diapason => "Componi e registra musica",
         AppKind::Moviola => "Montaggio video",
+        AppKind::Proiettore => "Guarda, registra e taglia filmati",
         AppKind::Biblioteca => "Libri e manuali",
         AppKind::Lumen => "Sviluppo fotografico",
     }
@@ -5419,8 +5457,10 @@ impl Desk {
                 return;
             }
             if record {
-                self.rec = Some(Recording { area: d, frames: Vec::new(), last: 0, t0: self.now });
-                self.notify(AppKind::Music, "Registrazione dello schermo", "Fai clic sul pulsante rosso nella barra per fermarla");
+                let (rw, rh) = if d.w > REC_MAXW { (REC_MAXW, d.h * REC_MAXW / d.w) } else { (d.w, d.h) };
+                let rec = suite::proiettore::Recorder::new(suite::proiettore::Source::Screen, rw as u32, rh as u32, (1000 / REC_GAP) as u32, 0, 0);
+                self.rec = Some(Recording { area: d, rec, last: self.now.wrapping_sub(REC_GAP), t0: self.now });
+                self.notify(AppKind::Proiettore, "Registrazione dello schermo", "Fai clic sul pulsante rosso nella barra per fermarla");
             } else {
                 let b = self.crop(d, 0);
                 self.fs.captures.push(b);
@@ -5435,15 +5475,29 @@ impl Desk {
                 self.scene_ok = false;
             }
         }
-        // Registrazione: un fotogramma ogni 200 ms, largo al massimo 640 px.
-        let due = self.rec.as_ref().map_or(false, |r| self.now.wrapping_sub(r.last) >= 200 && r.frames.len() < 600);
+        // Registrazione: un fotogramma ogni 100 ms, largo al massimo 1280 px, codificato al volo.
+        let due = self.rec.as_ref().is_some_and(|r| self.now.wrapping_sub(r.last) >= REC_GAP);
         if due {
             let area = self.rec.as_ref().unwrap().area;
-            let maxw = 640;
-            let b = self.crop(area, maxw);
+            let b = self.crop(area, REC_MAXW);
+            let mut img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px };
+            // «Mostra i clic del mouse»: un anello arancio dove si è premuto da poco
+            let (t, cx, cy, _) = self.last_click;
+            if self.now.wrapping_sub(t) < 400 {
+                let s = self.scale;
+                let (px, py) = (cx * s / 256 - area.x, cy * s / 256 - area.y);
+                let k = img.w as i32 * 256 / area.w.max(1);
+                suite::proiettore::Recorder::mark_click(&mut img, px * k / 256, py * k / 256, (14 * k / 256).max(6));
+            }
+            let now = self.now;
             let r = self.rec.as_mut().unwrap();
-            r.frames.push(b);
-            r.last = self.now;
+            r.rec.advance(now.wrapping_sub(r.last).min(REC_GAP * 4));
+            r.rec.push_frame(&img);
+            r.last = now;
+            // memoria piena: si ferma e si salva quel che c'è
+            if r.rec.full() {
+                self.stop_recording();
+            }
         }
     }
 
@@ -5462,23 +5516,22 @@ impl Desk {
         }
     }
 
+    /// Ferma la registrazione: un vero file MKV (HKV) sulla scrivania, che si apre in Proiettore.
     pub fn stop_recording(&mut self) {
         let Some(rec) = self.rec.take() else { return };
-        if rec.frames.is_empty() {
+        if rec.frames() == 0 {
             return;
         }
-        let first = self.fs.captures.len() as u32 + 1;
-        let n = rec.frames.len() as u32;
-        let (w, h) = (rec.frames[0].w, rec.frames[0].h);
-        self.fs.captures.extend(rec.frames);
-        let name = format!("Registrazione schermo {}.mov", self.stamp());
+        let Ok((ext, bytes)) = rec.rec.finish() else { return };
+        let name = format!("Registrazione schermo {}.{ext}", self.stamp());
         let name = self.fs.free_name(self.fs.desktop, &name);
         let desk = self.fs.desktop;
         let now = self.now_min();
-        let secs = (n / 5).max(1);
-        let f = self.fs.add(desk, &name, Kind::Video { scene: crate::art::Scene::City, seed: 0, secs, cap: first, frames: n }, (w * h) as u64 * n as u64 / 10, now);
+        let n = bytes.len() as u64;
+        let f = self.fs.add(desk, &name, Kind::Blob(bytes), n, now);
         self.cap_thumb = Some((f, self.now));
         self.scene_ok = false;
+        self.open(AppKind::Proiettore, Some(f));
     }
 
     /// Pulsante rosso di stop nella barra durante la registrazione.
@@ -5631,6 +5684,7 @@ fn manual(k: Option<AppKind>) -> (&'static str, &'static str) {
         Some(AppKind::Music) => ("musica.md", "Musica"),
         Some(AppKind::Diapason) => ("diapason.md", "Diapason"),
         Some(AppKind::Moviola) => ("moviola.md", "Moviola"),
+        Some(AppKind::Proiettore) => ("proiettore.md", "Proiettore"),
         Some(AppKind::Biblioteca) => ("biblioteca.md", "Biblioteca"),
         _ => ("haikuos.md", "HaikuOS"),
     }

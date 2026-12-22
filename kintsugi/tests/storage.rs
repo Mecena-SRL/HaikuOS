@@ -1692,3 +1692,124 @@ fn power_loss_while_protection_changes() {
     }
     assert!(before > 0 && half > 3 && after > 0, "prima {before}, a metà {half}, dopo {after}");
 }
+
+/// Disco che cede: non scrive più, e una zona ogni tanto non si legge.
+struct Dying {
+    disk: Shared,
+    /// Un blocco ogni `bad` non si legge (0: si leggono tutti).
+    bad: u64,
+    on: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl BlockDevice for Dying {
+    fn blocks(&self) -> u64 {
+        self.disk.blocks()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), dev::DevError> {
+        let n = (buf.len() / BS) as u64;
+        if self.on.get() && self.bad > 0 && (lba..lba + n).any(|a| a % self.bad == 0) {
+            return Err(dev::DevError);
+        }
+        self.disk.read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), dev::DevError> {
+        if self.on.get() { Err(dev::DevError) } else { self.disk.write(lba, buf) }
+    }
+    fn flush(&mut self) -> Result<(), dev::DevError> {
+        if self.on.get() { Err(dev::DevError) } else { self.disk.flush() }
+    }
+}
+
+/// Un disco che cede si sostituisce, e ciò che stava solo lì si recupera da lui: anche con più dischi
+/// persi di quanti la protezione ne regga, e anche se a metà ci si spegne.
+#[test]
+fn a_replaced_disk_still_gives_what_it_can() {
+    // (copie, parità, dischi, un blocco illeggibile ogni, riavvio a metà)
+    for (copies, parity, n, bad, reboot) in [(1u8, 0u8, 2usize, 0u64, false), (1, 0, 2, 0, true), (2, 0, 3, 0, true), (1, 1, 4, 0, false), (1, 1, 4, 0, true), (1, 0, 2, 97, false)] {
+        let what = format!("copie {copies}, parità {parity}, bad {bad}, riavvio {reboot}");
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(24 * 256)).collect();
+        let on = std::rc::Rc::new(std::cell::Cell::new(false));
+        let view = disks.iter().enumerate().map(|(i, d)| if i == 1 { Box::new(Dying { disk: d.clone(), bad, on: std::rc::Rc::clone(&on) }) as Box<dyn BlockDevice> } else { boxed(d) }).collect();
+        let mut p = Pool::format(view, b"s").unwrap();
+        let fs = p.create_fs("dati", props(copies, parity)).unwrap();
+        for i in 0..30 {
+            p.write_file(fs, &format!("/f{i}"), &pat(60_000, i)).unwrap();
+        }
+        p.sync().unwrap();
+        on.set(true);
+        // Il guasto si vede scrivendo; ciò che era in volo si può perdere, i file di prima no.
+        let _ = p.write_file(fs, "/dopo", &pat(60_000, 99));
+        let _ = p.sync();
+        assert_eq!(p.missing(), [1], "{what}");
+        let new = Shared::new(32 * 256);
+        p.start_replace(1, boxed(&new)).unwrap();
+        assert_eq!(p.retired().len(), 1, "{what}");
+        if copies > 1 || parity > 0 {
+            // Un altro disco perde tutto: da soli gli altri non bastano più.
+            let mut other = disks[2].clone();
+            for a in 40..other.blocks() - 40 {
+                other.write(a, &[0xEE; BS]).unwrap();
+            }
+            other.flush().unwrap();
+        }
+        for _ in 0..3 {
+            p.pass_step(4).unwrap();
+        }
+        if reboot {
+            p.sync().unwrap();
+            drop(p);
+            let view = (0..n).map(|i| Some(if i == 1 { boxed(&new) } else { boxed(&disks[i]) }));
+            // Il disco vecchio è ancora collegato, in un posto qualunque.
+            let old = Box::new(Dying { disk: disks[1].clone(), bad, on: std::rc::Rc::clone(&on) }) as Box<dyn BlockDevice>;
+            p = Pool::mount(std::iter::once(Some(old)).chain(view).collect(), b"t").unwrap();
+            assert_eq!(p.retired().len(), 1, "{what}");
+            p.start_pass().unwrap();
+        }
+        let mut rep = None;
+        while p.progress().is_some() {
+            rep = p.pass_step(4).unwrap();
+        }
+        let r = rep.unwrap();
+        assert!(r.salvaged > 0, "{what}: {r:?}");
+        assert!(p.retired().is_empty() && !p.behind());
+        let mut ok = 0;
+        for i in 0..30 {
+            match p.read_file(fs, &format!("/f{i}")) {
+                Ok(d) => {
+                    assert_eq!(d, pat(60_000, i), "{what}");
+                    ok += 1;
+                }
+                Err(e) => assert!(bad > 0 && e == Error::Corrupt, "{what}: {e:?}"),
+            }
+        }
+        // Con zone illeggibili si perdono solo i blocchi che ci stavano.
+        assert!(if bad == 0 { r.lost == 0 && ok == 30 } else { r.lost > 0 && ok > 15 }, "{what}: {ok} file, {r:?}");
+        if bad == 0 {
+            clean(&mut p);
+        }
+    }
+}
+
+/// Un disco del tutto morto non si aspetta all'infinito, e un disco estraneo del vecchio pool non
+/// inganna nessuno.
+#[test]
+fn a_dead_replaced_disk_is_dropped() {
+    let disks: Vec<Shared> = (0..2).map(|_| Shared::new(24 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("dati", props(1, 0)).unwrap();
+    for i in 0..30 {
+        p.write_file(fs, &format!("/f{i}"), &pat(60_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    disks[1].0.borrow_mut().failed = true;
+    let _ = p.write_file(fs, "/dopo", &pat(60_000, 99));
+    let _ = p.sync();
+    p.start_replace(1, boxed(&Shared::new(24 * 256))).unwrap();
+    let mut rep = None;
+    while p.progress().is_some() {
+        rep = p.pass_step(1).unwrap();
+        assert!(p.progress().is_none() || p.retired().len() <= 1);
+    }
+    let r = rep.unwrap();
+    assert!(r.lost > 0 && r.salvaged == 0, "{r:?}");
+}
