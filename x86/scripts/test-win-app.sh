@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 # Un programma Windows vero con le finestre, nel kernel vero in QEMU, con la rete (docs/compat-layer.md §0.2). Non sta nel
-# repo: lo dà chi prova. Il kernel lo porta in Download col nome «prova.exe»; i passi lo installano, lo aprono e lo usano.
-# Uso: test-win-app.sh PROGRAMMA.exe PASSI…   → build/win-app-NOME.png. Senza ricompilare: PRONTO=1.
+# repo: lo dà chi prova. Sta in Download col nome «prova.exe» (o «prova.msi»…); i passi lo installano, lo aprono e lo usano.
+# Uso: test-win-app.sh PROGRAMMA.exe PASSI…   → build/win-app-NOME.png. Col kernel di prova già fatto: PRONTO=1.
 # Passi: `t:testo`, `k:tasto+tasto`, `c:x,y` clic in quel punto dello schermo, `f:NOME` foto, o secondi da aspettare.
 # Il computer che prova si vede da dentro all'indirizzo 10.0.2.2.
 set -uo pipefail
 exe=$(realpath "$1"); shift
 cd "$(dirname "$0")/.."
-if [ -z "${PRONTO:-}" ]; then
-  mkdir -p build; gzip -9c "$exe" > build/win-app.gz
-  WIN_APP=$PWD/build/win-app.gz KERNEL_FEATURES=win-app bash scripts/build.sh > build/win-app-build.log 2>&1 || { tail -20 build/win-app-build.log; echo "FALLITO build"; exit 1; }
-  cp build/haikuos.img build/win-app.img
-fi
+. scripts/win-img.sh
 log=build/win-app.log; rm -f $log build/win-app*.ppm build/win-app*.png build/win-app-disco.img build/win-app.sock; truncate -s 64M build/win-app-disco.img
-timeout 400 qemu-system-x86_64 -snapshot -drive file=build/win-app.img,format=raw,if=ide,index=0,media=disk \
+timeout 400 qemu-system-x86_64 -snapshot -drive file=build/win.img,format=raw,if=ide,index=0,media=disk \
   -drive file=build/win-app-disco.img,format=raw,if=ide,index=1,media=disk -m 1024M -display none -no-reboot \
-  -serial file:$log -qmp unix:build/win-app.sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
+  -fw_cfg "name=opt/prova/scaricati/prova.${exe##*.},file=$exe" -serial file:$log -qmp unix:build/win-app.sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 400); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" $log 2>/dev/null && break; sleep 0.5; done
