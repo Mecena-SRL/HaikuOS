@@ -68,7 +68,7 @@ Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 K
 
 ## Fino a 64 CPU logiche (x86-64)
 
-Il limite è uno solo, `haiku_sched::cores::MASK_BITS`: gli insiemi di core sono maschere a 64 bit (`Mask`) nello scheduler, nella federazione e nei kernel, e `idt::CPUS` lo segue. Ogni core ha pila, IDT, GDT, TSS, pila dei guasti e pagine della finestra (Meltdown) sue: circa 45 KB, 2,5 MB in più in tutto rispetto a 8 core.
+Il limite è uno solo, `haiku_sched::cores::MASK_BITS`: gli insiemi di core sono maschere a 64 bit (`Mask`) nello scheduler, nella federazione e nei kernel, e `idt::CPUS` lo segue. Ogni core ha pila, IDT, GDT, TSS, pila dei guasti e pagine della finestra (Meltdown) sue: circa 61 KB, 3,5 MB in più in tutto rispetto a 8 core. L'immagine del kernel arriva a 33 MB su 44 possibili (`paging::NPT`).
 
 - **Quanti sono**: `smp::start` conta le CPU accese nella MADT (`numa::madt_cpus`) e smette di aspettare appena ci sono tutte. Poi chiude la porta: chi arriva in ritardo, o è di troppo (oltre 64), resta spento e il sistema va avanti con gli altri.
 - **Core di sistema**: un quarto fino a 16 core, poi sempre 4 (`governor::SYSTEM_MAX`). Con 64 CPU le app ne hanno 60.
