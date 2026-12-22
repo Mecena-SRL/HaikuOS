@@ -10,6 +10,7 @@ const POINTS: usize = 12 << 20;
 const WINDOWS: usize = 256;
 const EVENTS: usize = 512;
 const TITLE: usize = 256;
+const ITEMS: usize = 2000;
 
 /// Un evento per una finestra. I punti sono suoi, da in alto a sinistra.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +27,8 @@ pub enum Event {
     Place { x: i32, y: i32 },
     Close,
     Focus(bool),
+    /// Un menu: 0 quelli della finestra stanno per aprirsi, `MENU_NONE` quello chiesto dal programma si è chiuso senza
+    /// scegliere, o la voce scelta (da 1).
     Menu(u16),
 }
 
@@ -44,6 +47,36 @@ impl Event {
             Event::Place { x, y } => (9, [x, y, 0, 0]),
         };
         [k, id as i32, v[0], v[1], v[2], v[3]]
+    }
+}
+
+/// Un menu chiuso senza scegliere (`Event::Menu`).
+pub const MENU_NONE: u16 = 0xFFFF;
+
+/// Una voce di menu, nell'ordine in cui si vedono: quelle di un menu dentro vengono dopo la sua, un livello più in là.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Item {
+    pub label: String,
+    /// La scorciatoia, come la scrive il programma.
+    pub key: String,
+    pub level: u8,
+    pub enabled: bool,
+    pub checked: bool,
+    /// Solo un filo.
+    pub line: bool,
+    /// Ha un menu dentro.
+    pub sub: bool,
+}
+
+impl Item {
+    /// Una riga per voce: il livello, com'è (1 spenta, 2 con la spunta, 4 un filo, 8 ha un menu dentro), il testo.
+    pub(crate) fn all(s: &str) -> Vec<Item> {
+        s.lines().take(ITEMS).filter_map(|l| {
+            let mut c = l.chars();
+            let (level, how) = (c.next()?.to_digit(10)? as u8, c.next()? as u32);
+            let (label, key) = c.as_str().split_once('\t').unwrap_or((c.as_str(), ""));
+            Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0 })
+        }).collect()
     }
 }
 
@@ -69,6 +102,8 @@ pub struct Window {
     pub px: Vec<u32>,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
+    /// La sua barra dei menu.
+    pub menu: Vec<Item>,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,
@@ -99,6 +134,8 @@ pub struct Screen {
     pub copied: bool,
     /// La finestra che vuole stare davanti (0: nessuna).
     pub front: u32,
+    /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
+    pub ask: Option<(u32, i32, i32, Vec<Item>)>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
 }

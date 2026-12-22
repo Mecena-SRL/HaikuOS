@@ -507,6 +507,8 @@ pub struct Ctx<'a> {
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// È aperto un menu a lista.
+    pub menu: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -659,6 +661,8 @@ pub enum Chiede {
     Apri(alloc::boxed::Box<dyn App>),
     /// Davanti agli altri.
     Davanti,
+    /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
+    Menu(Vec<MenuItem>, i32, i32),
     Chiudi,
 }
 
@@ -774,6 +778,8 @@ pub trait App {
         Vec::new()
     }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
+    /// I menu del foglio si stanno aprendo: chi ospita un programma glieli fa rimettere a posto.
+    fn menu_apre(&mut self) {}
     /// Punto dell'oggetto scelto, per il menu da tastiera (tasto Menu, Maiusc+F10).
     fn anchor(&self) -> Option<(i32, i32)> {
         None

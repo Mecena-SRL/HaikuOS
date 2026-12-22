@@ -633,7 +633,8 @@ impl Session {
                     }
                     return Ok(v.len() as u64 / 2);
                 }
-                let title = if a[1] == 2 { utf16(&self.m(t)?.get(a[2], a[3].min(1024) * 2)?) } else { String::new() };
+                // Un titolo, o le voci di un menu.
+                let title = if matches!(a[1], 2 | 8 | 10) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
                 match a[1] {
@@ -650,6 +651,12 @@ impl Session {
                     }
                     4 => self.screen.front = id,
                     5 => x.cursor = a[2] as u16,
+                    8 => (x.menu, x.shown) = (screen::Item::all(&title), x.shown.wrapping_add(1)),
+                    10 => {
+                        let (at, v) = title.split_once('\n').unwrap_or_default();
+                        let (x, y) = at.split_once(' ').unwrap_or_default();
+                        self.screen.ask = Some((id, x.parse().unwrap_or(0), y.parse().unwrap_or(0), screen::Item::all(v)));
+                    }
                     _ => {}
                 }
                 1

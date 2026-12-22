@@ -271,8 +271,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             if a != 0 { activate(t, 1) } else if st(|s| s.active == t) { activate(0, 0) }
             None
         }
-        // Una voce del menu, scelta dalla scrivania.
-        8 => Some(Msg { hwnd: t, msg: 0x111, w: a as usize & 0xFFFF, ..Msg::default() }),
+        // I menu, che mostra la scrivania.
+        8 => menu::event(t, a as usize & 0xFFFF),
         9 => {
             SetWindowPos(t, 0, a, b, 0, 0, 0x15);
             None

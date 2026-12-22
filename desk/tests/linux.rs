@@ -343,6 +343,58 @@ fn dialogo_windows() {
     assert_eq!(schermo(&mut t)[su], prima[su]);
 }
 
+/// I menu di un programma (`apps/win/menu.c`) stanno coi nostri: nella barra in alto, e quelli del tasto destro.
+#[test]
+fn menu_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-menu-x86_64.exe"));
+    schermo(&mut t);
+    let nulla = haiku_desk::fs::Fs::default();
+    let menu = |t: &mut T| {
+        let v = t.0.app_of(id).unwrap().menus(&nulla);
+        v.into_iter().map(|(n, v)| format!("{n}: {}", v.iter().map(|x| format!("{}{}{}{}", if x.checked { "✓" } else { "" }, if x.enabled || x.label.is_empty() { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|"))).collect::<Vec<_>>()
+    };
+    assert_eq!(menu(&mut t), ["File: NuovoCtrl N|-Uno & due||Esporta › PNG|Esporta › PDFCtrl Maiusc P|Esci", "Vista: Griglia|-Così", "Subito: Subito", "Altro: Informazioni..."]);
+    // Scelti dalla barra: il comando arriva, e alla prossima apertura la spunta c'è.
+    let scegli = |t: &mut T, m: usize, v: usize| {
+        let x = t.0.app_of(id).unwrap().menus(&nulla)[m].1[v].id;
+        t.0.menu_action(x);
+        schermo(t);
+        titoli(t)
+    };
+    assert_eq!(scegli(&mut t, 1, 0), ["comando 400 da 0"]);
+    let r = t.0.freccia_isola();
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    let r = t.0.isola_view().into_iter().find(|v| v.1 == "Vista").unwrap().0;
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    assert_eq!(menu(&mut t)[1], "Vista: ✓Griglia|Così");
+    let r = t.0.menu_rect_of(1);
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["comando 401 da 0"]);
+    assert_eq!(scegli(&mut t, 0, 4), ["comando 111 da 0"]);
+    assert_eq!(scegli(&mut t, 3, 0), ["sistema"]);
+    t.0.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["comando 100 da 1"]);
+    // Il tasto destro: si sceglie con la tastiera, o si chiude e basta.
+    let f = t.0.frame_of(id).unwrap();
+    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
+        clic(&mut t, (f.cx(), f.cy()), true);
+        schermo(&mut t);
+        tasti.iter().for_each(|&k| t.0.key(k, Mods::NONE));
+        schermo(&mut t);
+        assert_eq!(titoli(&mut t), [detto]);
+    }
+    // Esci: il programma finisce, e con lui la finestra.
+    let x = t.0.app_of(id).unwrap().menus(&nulla)[0].1[5].id;
+    t.0.menu_action(x);
+    t.wait(300);
+    assert!(t.0.window_ids().is_empty());
+}
+
 /// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.
 #[test]
 fn exe_in_un_file_solo() {

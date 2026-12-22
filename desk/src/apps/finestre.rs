@@ -14,7 +14,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use haiku_cushion::screen::{Event, Window};
+use haiku_cushion::screen::{Event, Item, Window, MENU_NONE};
 
 /// Misura di un foglio finché il programma non dice la sua.
 const PRIMA: (i32, i32) = (640, 480);
@@ -24,6 +24,30 @@ const TASTI: [(&str, u8); 22] = [
     ("1!", 0x31), ("2\"", 0x32), ("3£", 0x33), ("4$", 0x34), ("5%€", 0x35), ("6&", 0x36), ("7/", 0x37), ("8(", 0x38), ("9)", 0x39), ("0=", 0x30), (" ", 0x20),
     ("èé[{", 0xBA), ("+*]}", 0xBB), (",;", 0xBC), ("-_", 0xBD), (".:", 0xBE), ("ù§", 0xBF), ("òç@", 0xC0), ("'?", 0xDB), ("\\|", 0xDC), ("ì^", 0xDD), ("à°#", 0xDE),
 ];
+
+/// Il numero della prima voce di menu di un programma: sotto ci sono quelle del sistema.
+const VOCI: u16 = 4096;
+
+/// Le voci da `da` in poi, più dentro del livello `sopra`, come le vuole il sistema: i menu dentro ai menu sono in fila
+/// («Esporta › PNG»).
+fn voci(v: &[Item], da: usize, sopra: i32) -> Vec<MenuItem> {
+    let mut rami: Vec<(&str, bool)> = Vec::new();
+    let mut r = Vec::new();
+    for (i, x) in v.iter().enumerate().skip(da).take_while(|x| x.1.level as i32 > sopra) {
+        rami.truncate((x.level as i32 - sopra - 1) as usize);
+        let on = x.enabled && rami.iter().all(|r| r.1);
+        if x.sub {
+            rami.push((&x.label, on));
+        } else if !x.line {
+            let label = rami.iter().map(|r| r.0).chain([x.label.as_str()]).collect::<Vec<_>>().join(" › ");
+            let key = x.key.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ");
+            r.push(MenuItem { label, key: super::iso::intern(&key), id: VOCI + i as u16 + 1, enabled: on, checked: x.checked, ..MenuItem::sep() });
+        } else if rami.is_empty() {
+            r.push(MenuItem::sep());
+        }
+    }
+    r
+}
 
 struct Programma {
     n: u8,
@@ -134,6 +158,8 @@ pub struct Finestra {
     /// Quante volte ha disegnato, all'ultimo giro.
     visto: u32,
     chiede: Vec<Chiede>,
+    /// Il programma ha aperto un menu e aspetta la scelta; vero da quando si vede.
+    menu: Option<bool>,
 }
 
 impl Finestra {
@@ -143,7 +169,7 @@ impl Finestra {
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new() }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None }
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -166,6 +192,9 @@ impl Finestra {
         if core::mem::replace(&mut self.fuoco, on) != on {
             let mut g = self.g.borrow_mut();
             g.manda(self.id, Event::Focus(on));
+            if on {
+                g.manda(self.id, Event::Menu(0));
+            }
             g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
         }
     }
@@ -328,6 +357,17 @@ impl App for Finestra {
             *f = 0;
             self.chiede.push(Chiede::Davanti);
         }
+        if let Some((_, x, y, v)) = g.run.as_mut().and_then(|r| r.screen().ask.take_if(|a| a.0 == self.id)) {
+            let (x0, y0) = g.finestra(self.id).map_or((0, 0), |w| (w.x, w.y));
+            self.chiede.push(Chiede::Menu(voci(&v, 0, -1), self.r.x + x - x0, self.r.y + y - y0));
+            self.menu = Some(false);
+        } else if self.menu.is_some_and(|visto| !visto || !cx.menu) {
+            // Aperto, o chiuso senza scegliere.
+            self.menu = (cx.menu && self.menu == Some(false)).then_some(true);
+            if self.menu.is_none() {
+                g.manda(self.id, Event::Menu(MENU_NONE));
+            }
+        }
         drop(g);
         // Il puntatore se n'è andato.
         let (x, y) = cx.mouse;
@@ -371,6 +411,22 @@ impl App for Finestra {
             }
         }
         self.dipingi(p, self.id, r, 0);
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        let mut g = self.g.borrow_mut();
+        let v = g.finestra(self.id).map_or(&[][..], |w| &w.menu);
+        v.iter().enumerate().filter(|x| x.1.level == 0 && !x.1.line).map(|(i, x)| {
+            (super::iso::intern(&x.label), if x.sub { voci(v, i + 1, 0) } else { voci(&v[..=i], i, -1) })
+        }).collect()
+    }
+    fn menu_apre(&mut self) {
+        self.g.borrow_mut().manda(self.id, Event::Menu(0));
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if id > VOCI {
+            self.menu = None;
+            self.g.borrow_mut().manda(self.id, Event::Menu(id - VOCI));
+        }
     }
     fn sopra(&self) -> Vec<Rect> {
         self.aperti().into_iter().map(|s| s.1).collect()

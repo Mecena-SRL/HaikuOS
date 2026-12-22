@@ -65,6 +65,9 @@ pub struct Wnd {
     pub font: usize,
     pub bars: [scroll::Bar; 3],
     pub data: Option<alloc::boxed::Box<dyn core::any::Any>>,
+    /// Il menu di sistema, se il programma l'ha chiesto, e le voci che la scrivania conosce (`menu.rs`).
+    pub system: usize,
+    pub spots: Vec<menu::Spot>,
     /// La zona interna detta con l'ultimo `WM_SIZE`.
     told: (i32, i32),
     /// `WM_SIZE` e `WM_MOVE` partono la prima volta che si mostra.
@@ -160,7 +163,9 @@ unsafe fn register(c: &ClassArgs, name: &[u16], small: usize, wide: bool) -> u16
         SetLastError(1410);
         return 0;
     }
-    let k = Class { name: n, proc: c.proc, wide, style: c.style, extra: c.extra.clamp(0, 4096) as usize, inst: c.inst, icon: c.icon, small, cursor: c.cursor, brush: c.brush, menu: c.menu, data: alloc::vec![0; c.cls.clamp(0, 4096) as usize] };
+    // Il nome del menu resta com'è adesso.
+    let menu = if is_num(c.menu) { c.menu } else { let t = if wide { let mut t = units(c.menu as *const u16).to_vec(); t.push(0); t } else { wide_ptr(c.menu as *const u8) }; t.leak().as_ptr() as usize };
+    let k = Class { name: n, proc: c.proc, wide, style: c.style, extra: c.extra.clamp(0, 4096) as usize, inst: c.inst, icon: c.icon, small, cursor: c.cursor, brush: c.brush, menu, data: alloc::vec![0; c.cls.clamp(0, 4096) as usize] };
     st(|s| s.classes.push(k));
     0xC000 + atom(name) as u16
 }
@@ -196,6 +201,7 @@ unsafe fn screen(h: Hwnd) {
         HaikuWindow(h as u32, 0, wake, owner | (flags as usize) << 32);
         HaikuWindow(h as u32, 2, text.as_ptr() as usize, text.len());
         st(|s| { if let Some(w) = s.wnds.get_mut(h) { w.open = true; } moved(s, h) });
+        menu::bar(h);
     } else {
         HaikuWindow(h as u32, 1, 0, 0);
         st(|s| if let Some(w) = s.wnds.get_mut(h) { w.open = false; });
@@ -268,10 +274,14 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
             (c.w, c.h) = if child { (0, 0) } else { (sw * 5 / 8, sh * 5 / 8) };
         }
     }
+    if !child && c.menu == 0 {
+        let (inst, menu) = st(|s| (s.classes[k].inst, s.classes[k].menu));
+        c.menu = if menu != 0 { menu::LoadMenuW(inst, menu) } else { 0 };
+    }
     let r = Rect::size(c.w.clamp(0, 1 << 14), c.h.clamp(0, 1 << 14)).at(c.x, c.y);
     let h = st(|s| {
         let (parent, owner) = if child || c.parent == ONLY_MESSAGES { (c.parent, 0) } else { (0, paint::top(s, c.parent)) };
-        let w = Wnd { class: k, proc, wide: cw, parent, owner, r, style: c.style & !WS_VISIBLE | if child { 0 } else { WS_CLIPSIBLINGS }, ex, id: if child { c.menu } else { 0 }, inst: c.inst, extra: alloc::vec![0; extra], tid: GetCurrentThreadId(), fresh: true, ..Wnd::default() };
+        let w = Wnd { class: k, proc, wide: cw, parent, owner, r, style: c.style & !WS_VISIBLE | if child { 0 } else { WS_CLIPSIBLINGS }, ex, id: c.menu, inst: c.inst, extra: alloc::vec![0; extra], tid: GetCurrentThreadId(), fresh: true, ..Wnd::default() };
         let h = s.wnds.add(w);
         if h != 0 && parent == 0 {
             s.tops.insert(0, h);
@@ -290,9 +300,6 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
     if !ok || st(|s| s.wnds.get(h).is_none()) {
         kill(h);
         return 0;
-    }
-    if !child && menu != 0 {
-        st(|s| if let Some(w) = s.wnds.get_mut(h) { w.id = menu; });
     }
     if child {
         sized(h);
@@ -331,6 +338,9 @@ unsafe fn kill(h: Hwnd) {
             HaikuWindow(h as u32, 1, 0, 0);
         }
         s.dcs.remove(w.own_dc);
+        if w.parent == 0 {
+            menu::gone(s, &w);
+        }
         s.tops.retain(|&t| t != h);
         if let Some(p) = s.wnds.get_mut(w.parent) {
             p.kids.retain(|&k| k != h);

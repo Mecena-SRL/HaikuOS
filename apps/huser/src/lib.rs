@@ -27,6 +27,7 @@ mod edit;
 mod font;
 mod list;
 mod look;
+mod menu;
 mod msg;
 mod paint;
 mod region;
@@ -182,6 +183,9 @@ pub struct State {
     pub keys: [u8; 256],
     pub atoms: Vec<Vec<u16>>,
     pub clip: clip::Clip,
+    pub menus: Table<menu::Menu>,
+    /// Un menu aperto dal programma: 0 finché non si sceglie (`menu::track`).
+    pub pick: Option<usize>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -206,6 +210,8 @@ static mut STATE: State = State {
     keys: [0; 256],
     atoms: Vec::new(),
     clip: clip::Clip::new(),
+    menus: Table::new(1),
+    pick: None,
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.
