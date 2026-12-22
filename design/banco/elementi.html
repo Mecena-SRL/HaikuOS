@@ -87,14 +87,14 @@ const GIRI = [
     ['Tela con le guide', 'sulla lavagna di Appunti. Le frecce spostano di un punto, con Maiusc di venti.', 'fatto'],
     ['Foglio di celle', 'in Griglia ogni riferimento della formula ha il colore delle sue celle.', 'fatto'],
     ['Inizio con modelli', 'in Carta, Griglia e Scena: il foglio vuoto, tre modelli per ciascuna e gli ultimi cinque. Se cominci a scrivere, sei già nel foglio vuoto.', 'fatto']]],
-  ['Documenti', 'Quarto giro: documenti e codice', 'I più lunghi da fare: cambiano anche come si salvano i documenti.', [
-    ['Opera divisa', 'File e Terminale si dividono già. Mancano Testo, Carta e Griglia.'],
-    ['Versioni', 'ogni file ricorda le ultime otto e si torna indietro. Mancano il filo e il confronto.'],
-    ['Confronto', 'c\'è solo come comando del Terminale.'],
-    ['Commenti a margine', 'non ci sono.'],
-    ['Codice', 'numeri e colori ci sono. Mancano la barra dei cambiamenti, le parti che si piegano e i punti di sosta.'],
-    ['Console e variabili', 'non c\'è. Prima serve un modo per fermare un programma a metà, per questo è fra gli ultimi.'],
-    ['Chi presenta', 'c\'è la presentazione a tutto schermo. Il sistema usa ancora uno schermo solo: prima viene quello.']]]];
+  ['Documenti', 'Quarto giro: documenti e codice', 'Fatto. Se provandoli qualcosa non ti convince, scrivilo sotto il disegno.', [
+    ['Opera divisa', 'in Testo, Carta e Griglia: «Dividi in due» dal menu del titolo o Ctrl Alt D. Non c\'è sul telefono e nella console, e spegnendo si riunisce.', 'fatto'],
+    ['Versioni', 'il filo sta sotto il documento, in ogni app che ne salva uno: Ctrl Maiusc S. Guardare non cambia niente, «Riporta qui» torna a com\'era.', 'fatto'],
+    ['Confronto', 'fra due versioni, o fra due documenti scelti in File. Ogni pezzo si riporta da solo.', 'fatto'],
+    ['Commenti a margine', 'in Carta, come hai scritto: la parola resta evidenziata, toccandola esce la linea fino alla nota. Restano anche in Word. Mancano Griglia, Scena e Moviola.', 'fatto'],
+    ['Codice', 'in Testo: la barra di ciò che è cambiato, le parti che si piegano, i punti di sosta con un clic sul numero.', 'fatto'],
+    ['Console e variabili', 'in Testo, coi programmi JavaScript. Per provare apri haiku.js, in Documenti, Progetti, e premi F5.', 'fatto'],
+    ['Chi presenta', 'in Scena. Con uno schermo solo si prova con Alt F5. Il secondo schermo oggi funziona nelle macchine virtuali, non ancora sulle schede video vere.', 'fatto']]]];
 const PICCOLE = ['Il cartellino d\'aiuto è una capsula.', 'Un solo «Annulla», uguale ovunque.', 'Le tessere in basso si fanno da parte mentre ne trascini una.', 'Il menu si sceglie anche tenendo premuto il tasto destro e lasciandolo sulla voce.', 'Un file trascinato col tasto destro chiede se spostarlo o copiarlo.', 'Messaggi si apre dentro i bordi.', 'Quando un\'app non risponde, accanto al puntatore gira un anello.', 'I tasti dei posti stanno nel titolo: a sinistra, sotto e a destra.'];
 const TUTTI = [...STANDARD, ...SPECIALI.flatMap(x => x[1])], NOMI = ['File', 'Posta', 'Messaggi', 'Telefono', 'Contatti', 'Testo', 'Carta', 'Griglia', 'Scena', 'Officina'];
 const id = n => n.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), DOC = {}, SCELTE = [['si', 'Sì'], ['poi', 'Più avanti'], ['no', 'No']];
