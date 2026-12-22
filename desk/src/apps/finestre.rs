@@ -508,7 +508,10 @@ impl App for Finestra {
         let visto = visto.wrapping_add(w.shown);
         if let Some(f) = g.run.as_mut().map(|r| &mut r.screen().front).filter(|f| **f == self.id) {
             *f = 0;
-            self.chiede.push(Chiede::Davanti);
+            // Solo al posto di un'altra sua: mentre la persona usa altro, un programma non si mette davanti.
+            if g.davanti != 0 {
+                self.chiede.push(Chiede::Davanti);
+            }
         }
         if let Some((_, su)) = g.run.as_mut().and_then(|r| r.screen().zoom.take_if(|z| z.0 == self.id)) {
             self.chiede.push(Chiede::Zoom(su));

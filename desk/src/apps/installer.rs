@@ -126,7 +126,9 @@ impl Installer {
                     s.cartella = if s.aperto { Some(format!("{} {}", crate::lang::tr("Se ne prendono solo i file:"), altri + 1)) } else { crate::exe::sua(fs, f).filter(|_| altri > 0).map(|d| format!("«{}» · {} {altri}", fs.node(d).name, crate::lang::tr("altri file:"))) };
                     (s.bytes, s.app) = (b, Some(a));
                 }
-                Err(e) => (s.step, s.msg) = (Step::Errore, e),
+                // Qui la memoria può non bastare: l'officina ne ha di più.
+                Err(e) if crate::exe::da_aprire(fs, f) && [haiku_scarta::TROPPO, haiku_scarta::ROTTO, crate::exe::PIENA].contains(&&*e) && crate::officina::pronta() => (s.exe, s.step, s.parti) = (false, Step::Lavora, true),
+                Err(e) => (s.step, s.msg) = (Step::Errore, crate::exe::dice(e)),
             }
             return s;
         }
@@ -220,7 +222,7 @@ impl Installer {
     /// Non si può: un nome si può riscrivere, un file no.
     fn fermo(&mut self, e: String) {
         self.officina = None;
-        (self.step, self.msg) = (if self.file.is_some() { Step::Errore } else { Step::Cerca }, e);
+        (self.step, self.msg) = (if self.file.is_some() { Step::Errore } else { Step::Cerca }, crate::exe::dice(e));
     }
 
     fn press(&mut self, cx: &mut Ctx, id: u16) {
@@ -279,7 +281,7 @@ impl Installer {
         let mut y = r.y + 32 + k;
         let titolo = match &scheda {
             Some(s) => s.nome.clone(),
-            None if self.step == Step::Cerca => tr("Un programma Linux").into(),
+            None if self.step == Step::Cerca => tr("Un programma per Linux o Windows").into(),
             None => self.file.filter(|&f| cx.fs.exists(f)).map_or(self.nome.text.trim(), |f| &cx.fs.node(f).name).into(),
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
@@ -291,7 +293,7 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub. Diventa un'app in un file solo."), th.text2) + 12;
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub o di un programma per Windows. Diventa un'app in un file solo."), th.text2) + 12;
                 self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);

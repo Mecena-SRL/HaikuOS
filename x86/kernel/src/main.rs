@@ -35,6 +35,7 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod gpus;
+mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;

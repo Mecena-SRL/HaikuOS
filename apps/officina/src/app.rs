@@ -402,7 +402,7 @@ fn lato(b: &[u8]) -> Option<u32> {
 }
 
 /// Dice cosa installerebbe; falso se la persona non vuole.
-fn presenta(chiedi: bool, riga: String) -> Res<bool> {
+pub fn presenta(chiedi: bool, riga: String) -> Res<bool> {
     let _ = writeln!(std::io::stderr(), "#{riga}");
     let mut r = String::new();
     if chiedi {
