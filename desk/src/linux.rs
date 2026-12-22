@@ -77,7 +77,7 @@ const CARATTERI: &str = "<fontconfig><dir>/usr/share/fonts</dir>\
 <alias binding=\"same\"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias></fontconfig>";
 /// La cartella di un programma Windows, nel suo pacchetto; quello che ci scrive (molti tengono lì le impostazioni) resta
 /// con i suoi file, sotto questo nome, e la volta dopo torna al suo posto.
-pub const APP: &str = "app";
+pub use haiku_scarta::app::APP;
 const SCRITTI: &str = ".programma/";
 /// Quanto può tenerci.
 const CASA_MAX: u64 = 64 << 20;

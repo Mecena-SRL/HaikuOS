@@ -1405,7 +1405,8 @@ fn main() {
         files_of(&mut d, id).go(trash);
         d.settle();
         shot(&mut d, &dir, "passaggio_riposo");
-        let b = d.zona_calda(id, 128).unwrap();
+        // «Svuota il Cestino»: largo quanto la sua scritta.
+        let b = (100..200).find_map(|w| d.zona_calda(id, w)).unwrap();
         d.pointer(b.cx(), b.cy());
         shot(&mut d, &dir, "passaggio_sopra");
         d.event(Event::Button { left: true, right: false, middle: false });

@@ -352,7 +352,19 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-cushion"
+version = "0.2.0"
+dependencies = [
+ "haiku-caps",
+ "hdraw",
+]
+
+[[package]]
 name = "haiku-debpkg"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-gpu"
 version = "0.1.0"
 
 [[package]]
@@ -362,6 +374,24 @@ dependencies = [
  "ed25519-compact",
  "haiku-caps",
  "sha2",
+]
+
+[[package]]
+name = "haiku-scarta"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "sha2",
+ "web",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
 ]
 
 [[package]]
@@ -381,6 +411,10 @@ checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "inout"
@@ -481,6 +515,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-debpkg",
  "haiku-pkg",
+ "haiku-scarta",
  "lzma-rust2",
  "miniz_oxide",
  "rsa",
@@ -613,6 +648,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
+]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
+dependencies = [
+ "hvideo",
 ]
 
 [[package]]
@@ -970,6 +1012,13 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[[package]]
+name = "web"
+version = "0.1.0"
+dependencies = [
+ "prisma",
+]
 
 [[package]]
 name = "webpki-roots"

@@ -309,9 +309,9 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         }
         6 => Some(Msg { hwnd: t, msg: 0x112, w: 0xF060, ..Msg::default() }),
         7 => {
-            // Ferma perché ha un dialogo aperto: va davanti quello.
+            // Ferma perché ha un dialogo aperto: va davanti quello. Qt non dice di chi è, ma l'ha già attivato.
             if a != 0 && ctl::style(t) & WS_DISABLED != 0 {
-                let up = st(|s| s.tops.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.owner == t && w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)));
+                let up = st(|s| s.tops.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.owner == t && w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)).or(Some(s.active).filter(|&k| k != 0 && k != t)));
                 if let Some(up) = up { HaikuWindow(up as u32, 4, 0, 0); }
                 return None;
             }

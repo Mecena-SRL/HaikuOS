@@ -8,6 +8,11 @@ use alloc::vec::Vec;
 const VERSION: &str = "26.0";
 const DARWIN: &str = "25.0.0";
 
+/// Chi prenota molto stack prima tocca le pagine in fila: qui ci sono già tutte. Non deve cambiare nessun registro.
+#[unsafe(naked)]
+unsafe extern "C" fn stack_ok() { core::arch::naked_asm!("ret") }
+export!("___chkstk_darwin" => stack_ok);
+
 unsafe fn cores() -> i32 {
     let mut m = [0u64; 16];
     let n = raw!(204, 0, 128, m.as_mut_ptr());
@@ -161,6 +166,9 @@ c! {
         0
     }
     // I semafori sono quelli di Grand Central Dispatch, con un numero al posto del puntatore.
+    fn mach_vm_read_overwrite(_t: u32, from: usize, n: usize, to: usize, got: *mut usize) -> i32 { core::ptr::copy(from as *const u8, to as *mut u8, n); *got = n; 0 }
+    fn mach_vm_write(_t: u32, to: usize, from: usize, n: u32) -> i32 { core::ptr::copy(from as *const u8, to as *mut u8, n as usize); 0 }
+    fn sethostname(_n: usize, _k: i32) -> i32 { fail(1) }
     fn semaphore_create(_t: u32, o: *mut u32, _p: i32, n: i32) -> i32 {
         SEMS_LOCK.take();
         let l = &mut *&raw mut SEMS;
@@ -202,6 +210,8 @@ c! {
     fn notify_is_valid_token(_t: i32) -> bool { false }
     fn notify_register_check(_n: usize, o: *mut i32) -> u32 { *o = -1; 1 }
     fn notify_check(_t: i32, o: *mut i32) -> u32 { *o = 0; 1 }
+    fn notify_register_file_descriptor(_n: usize, fd: *mut i32, _f: i32, o: *mut i32) -> u32 { (*fd, *o) = (-1, -1); 1_000_000 }
+    fn notify_cancel(_t: i32) -> u32 { 0 }
     fn notify_post(_n: usize) -> u32 { 0 }
     fn xpc_date_create_from_current() -> usize { 0 }
     fn os_log_type_enabled(_l: usize, _t: u8) -> bool { false }

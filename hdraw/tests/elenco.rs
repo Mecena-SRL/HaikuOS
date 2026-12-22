@@ -2,10 +2,10 @@
 //! tutto da capo, una cosa dopo l'altra.
 use hdraw::geom::Rect;
 use hdraw::raster::{Mask, Seg};
-use haiku_gpu::hal::{Gpu, Heap, Lines, Point};
+use haiku_gpu::hal::{Gpu, Lines, Part, Point};
 use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{Code, Op};
-use hdraw::{Bitmap, Come, Cosa, Dove, Lista, Scheda};
+use hdraw::{Bitmap, Come, Cosa, Costo, Dove, Lista, Scheda};
 use hvideo::Team;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -245,8 +245,8 @@ fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[
     luci
 }
 
-/// Con una scheda video (e le sue linee), la stessa storia anche lì: ha il suo schermo e il suo elenco. Ritorna quanta parte dello
-/// schermo si è dipinta in media, su cento.
+/// Con una scheda video (e le sue linee), la stessa storia anche lì: un altro elenco e un altro schermo, che lei e il processore
+/// dipingono dandosi il cambio. Ritorna quanta parte dello schermo si è dipinta in media, su cento.
 pub fn prova(seme: u64, vetri: bool, mut scheda: Option<(&mut dyn Gpu, &Lines)>) -> usize {
     let mut c = Caso(seme.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (w, h) = (100 + c.n(500), 60 + c.n(400));
@@ -257,8 +257,10 @@ pub fn prova(seme: u64, vetri: bool, mut scheda: Option<(&mut dyn Gpu, &Lines)>)
     let (mut l, mut a, mut dipinte) = (Lista::default(), vec![0u32; passo * h as usize], 0);
     let aspetta = |linee: &Lines, p: Point| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
     let mut card = scheda.as_mut().map(|(gpu, linee)| {
-        let uscita = gpu.alloc((w * h * 4) as u64, Heap::Shared).unwrap();
-        (Scheda::nuova(*gpu, Point { line: 0, value: linee.next(0).value - 1 }).unwrap(), Lista::default(), uscita)
+        let mut ram = vec![0u32; (w * h) as usize];
+        // SAFETY: `ram` vive più della memoria che la mostra.
+        let uscita = unsafe { gpu.import(&[Part { addr: ram.as_mut_ptr() as usize, len: 4 * ram.len() }]) }.unwrap();
+        (Scheda::nuova(*gpu, Point { line: 0, value: linee.next(0).value - 1 }).unwrap(), Lista::default(), uscita, ram)
     });
     for giro in 0..80 {
         for _ in 0..=c.n(3) {
@@ -318,30 +320,31 @@ pub fn prova(seme: u64, vetri: bool, mut scheda: Option<(&mut dyn Gpu, &Lines)>)
             let q = (k % passo, k / passo);
             assert!(prima[k] == *x || zone.iter().any(|z| z.contains(q.0 as i32, q.1 as i32)), "seme {seme} giro {giro}: cambiato fuori dalle zone");
         }
-        if let (Some((s, l, uscita)), Some((gpu, linee))) = (&mut card, &mut scheda) {
+        if let (Some((s, l, uscita, ram)), Some((gpu, linee))) = (&mut card, &mut scheda) {
             let aspetta = |_: &mut dyn Gpu, p: Point| aspetta(linee, p);
             s.consegna(*gpu, &aspetta, l).unwrap();
+            if c.n(15) == 0 {
+                // Sullo schermo ha disegnato qualcun altro.
+                ram.fill(c.colore());
+                l.dimentica();
+            }
             l.comincia(w, h);
             assert_eq!(luci, disegna(&mut Dove::Elenco(l), tutto, fondo, &fogli), "seme {seme} giro {giro}: luci della scheda");
-            if c.n(20) == 0 {
-                // Ogni tanto tocca al processore: poi la scheda rifà tutto.
-                l.dipingi(&mut vec![0; passo * h as usize], passo, &hvideo::Solo);
-                continue;
-            }
-            let sue = l.dipingi_su(s, *gpu, &aspetta, Some(*uscita)).unwrap();
+            let (tocca_a_lei, quante) = (c.n(3) > 0, l.quante(s));
+            assert!(quante[0] <= quante[1], "alla scheda non manca mai meno che al processore");
+            let sue = if tocca_a_lei { l.dipingi_su(s, *gpu, &aspetta, Some(*uscita)).unwrap() } else { l.dipingi(ram, w as usize, &hvideo::Solo) };
             gpu.poll().unwrap();
-            let pixel = gpu.map(*uscita).unwrap().as_chunks().0;
-            for (k, p) in pixel.iter().map(|p| u32::from_le_bytes(*p)).enumerate() {
+            for (k, &p) in ram.iter().enumerate() {
                 let (x, y) = (k % w as usize, k / w as usize);
-                assert_eq!(p, a[y * passo + x], "seme {seme} giro {giro}: ({x}, {y}) di {w}×{h} sulla scheda");
-                assert!(prima[y * passo + x] == p || sue.iter().any(|z| z.contains(x as i32, y as i32)), "seme {seme} giro {giro}: fuori dalle zone della scheda");
+                assert_eq!(p, a[y * passo + x], "seme {seme} giro {giro}: ({x}, {y}) di {w}×{h}, scheda {tocca_a_lei}");
+                assert!(prima[y * passo + x] == p || sue.iter().any(|z| z.contains(x as i32, y as i32)), "seme {seme} giro {giro}: fuori dalle zone, scheda {tocca_a_lei}");
             }
         }
         // Un vetro che non si è ancora dipinto conta per la sua tinta e basta.
         assert!(vetri || luci == vere, "seme {seme} giro {giro}: luci {luci:?}, vere {vere:?}");
         dipinte += zone.iter().map(|z| (z.w * z.h) as usize).sum::<usize>() * 100 / (w * h) as usize;
     }
-    if let (Some((s, _, uscita)), Some((gpu, _))) = (card, scheda) {
+    if let (Some((s, _, uscita, _ram)), Some((gpu, _))) = (card, scheda) {
         s.libera(gpu);
         gpu.free(uscita).unwrap();
     }
@@ -368,4 +371,53 @@ fn gli_stessi_pixel_su_una_scheda_video() {
         let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
         prova(seme, seme % 2 == 0, Some((&mut gpu, &linee)))
     });
+}
+
+/// Un vetro già sfocato dal processore va sulla scheda mentre lei ne sfoca un altro: non si pestano.
+#[test]
+fn due_vetri_e_due_pittori() {
+    let (linee, mut mem, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
+    let mut gpu = Soft::<16, 4>::new("finta", &mut mem, &mut ops, &linee, || 0).with(1, compila);
+    let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
+    let (tutto, n) = (Rect::new(0, 0, 320, 192), 320 * 192);
+    let (mut a, mut b, mut mie, mut sue) = (vec![0u32; n], vec![0u32; n], Lista::default(), Lista::default());
+    // SAFETY: `b` vive più della memoria che la mostra.
+    let uscita = unsafe { gpu.import(&[Part { addr: b.as_mut_ptr() as usize, len: 4 * n }]) }.unwrap();
+    for giro in 0..6 {
+        for l in [&mut mie, &mut sue] {
+            // Cambia solo ciò che sta sotto il primo vetro. Sono sulle stesse righe, e la scheda copia righe intere.
+            let r = Rect::new(20 + 8 * giro, 10, 40, 30);
+            l.comincia(320, 192);
+            l.metti(tutto, 255, Cosa::Piena { r: tutto, rad: 0, c: [0xFF10_2030, 0xFFE0_A040] });
+            l.metti(tutto, 255, Cosa::Piena { r, rad: 0, c: [0xFFFF_0000; 2] });
+            for x in [10, 214] {
+                l.metti(tutto, 255, Cosa::Vetro { r: Rect::new(x, 8, 90, 40), rad: 12, tinta: 0x60FF_FFFF, f: 6, passate: 2, n: 0 });
+            }
+        }
+        mie.dipingi(&mut a, 320, &hvideo::Solo);
+        if giro % 2 == 0 {
+            sue.dipingi(&mut b, 320, &hvideo::Solo);
+        } else {
+            let aspetta = |_: &mut dyn Gpu, p| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
+            sue.dipingi_su(&mut s, &mut gpu, &aspetta, Some(uscita)).unwrap();
+            s.consegna(&mut gpu, &aspetta, &mut sue).unwrap();
+        }
+        assert!(a == b, "giro {giro}");
+    }
+}
+
+/// Una scheda che sbaglia non dipinge, per veloce che sia.
+#[test]
+fn la_gara_guarda_anche_i_pixel() {
+    let gara = |compila: fn(Code<'_>) -> Option<Box<Run>>| {
+        let (linee, mut ram, mut ops, ora) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096], AtomicUsize::new(0));
+        let mut gpu = Soft::<16, 4>::new("finta", &mut ram, &mut ops, &linee, || 0).with(1, compila);
+        let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
+        let r = s.gara(&mut gpu, &|_, p| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) }, &Quattro, &|| ora.fetch_add(500, Ordering::Relaxed) as u64);
+        s.libera(&mut gpu);
+        r.unwrap()
+    };
+    // L'orologio finto fa durare tutto uguale.
+    assert_eq!(gara(compila), Some([Costo { fisso: 500, tessera: 0 }; 2]));
+    assert_eq!(gara(|_| Some(Box::new(|_, _, _, _| Ok(())))), None);
 }

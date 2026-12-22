@@ -53,8 +53,10 @@ macro_rules! variadic {
     )* };
 }
 
+mod cf;
 mod dyld;
 mod file;
+mod ffi;
 mod fmt;
 mod mach;
 mod malloc;
@@ -71,6 +73,7 @@ mod time;
 #[macro_use]
 mod unwind;
 mod cxx;
+mod digest;
 mod wide;
 
 use core::arch::{asm, naked_asm};

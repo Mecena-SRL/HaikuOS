@@ -1,11 +1,10 @@
 //! I programmi di installazione fatti con NSIS (nsis.sourceforge.io). Sono una lista di istruzioni: si scorrono una volta
 //! dall'alto senza fare quello che dicono, tenendo la cartella dove metterebbero i file.
-use crate::{bz, giunta, lzma, n16, n32, testo, Esito, Voce, TROPPO};
+use crate::{ROTTO, bz, giunta, lzma, n16, n32, testo, Esito, Voce, TROPPO};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-const ROTTO: &str = "Il programma di installazione è rovinato.";
 /// Le istruzioni che servono: cartella, file, valore a una variabile, voce del menu Start, valore nel registro.
 const CARTELLA: usize = 11;
 const FILE: usize = 20;

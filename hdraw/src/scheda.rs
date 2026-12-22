@@ -349,6 +349,8 @@ impl Scheda {
         (b.comandi.clear(), b.lettere.clear(), b.tessere.clear(), b.voci.clear(), b.coppie.clear(), b.lanci.clear(), b.quante.clear());
         b.quante.resize(sporche.len(), 0);
         self.fatti.clear();
+        // I posti di passaggio dell'altra volta. Durante un fotogramma non si liberano: ciò che si carica arriva prima di ogni lancio.
+        self.vetri.v.retain(|p| p.nome != 0);
         for (vetro, quali, serve) in l.pezzi(sporche) {
             if let Some(n) = vetro {
                 self.vetro(gpu, l, n)?;
@@ -439,9 +441,8 @@ impl Scheda {
             Some(da) => da,
             None => self.celle(gpu, z.h, celle)?,
         };
-        // Fra una passata e l'altra le celle stanno altrove; il posto poi è libero per il prossimo vetro.
+        // Fra una passata e l'altra le celle stanno altrove.
         let altro = if z.passate > 0 { self.celle(gpu, 0, celle)? } else { suo };
-        self.vetri.v.retain(|p| p.nome != 0);
         let fili = celle.next_multiple_of(64);
         let posto = |k: u32| if (z.passate - k) % 2 == 0 { suo } else { altro };
         let ([lw, lh], [x, y, f]) = ([l.w, l.h].map(|v| v as u32), [g.x, g.y, g.f].map(|v| v as u32));
@@ -586,41 +587,49 @@ impl Bozza {
 }
 
 impl Lista {
+    /// Le tessere che dipingerebbe `s`: le cambiate, e quelle che le mancano.
+    fn sue(&self, s: &Scheda) -> Vec<bool> {
+        let tutte = (self.scheda, s.misura) != (s.id, (self.w, self.h));
+        self.sporche(|k| tutte || self.mancano[k])
+    }
+
+    /// Quante tessere dipingerebbe il processore, e quante la scheda `s`.
+    pub fn quante(&self, s: &Scheda) -> [usize; 2] {
+        [self.sporche(|_| false), self.sue(s)].map(|v| v.iter().filter(|s| **s).count())
+    }
+
     /// Come [`Lista::dipingi`], ma i pixel li fa e li tiene la scheda `s`; le righe delle zone cambiate le copia anche in `uscita`,
-    /// una memoria a righe larghe quanto lo schermo. Parte e non aspetta: sono pronti quando lo è [`Scheda::consegna`].
+    /// la RAM dove dipinge il processore, a righe larghe quanto lo schermo: si può cambiare pittore a ogni fotogramma. Parte e
+    /// non aspetta: i pixel sono pronti quando lo è [`Scheda::consegna`].
     ///
     /// Un errore vuol dire che lo schermo è da rifare, col processore o di nuovo da qui: l'elenco resta.
     pub fn dipingi_su(&mut self, s: &mut Scheda, gpu: &mut dyn Gpu, aspetta: Aspetta, uscita: Option<Mem>) -> Result<Vec<Rect>, Error> {
         let mut prova = || {
             aspetta(gpu, s.ultimo)?;
-            if (self.chi, s.misura) != (s.id, (self.w, self.h)) {
-                self.prima.clear();
+            let zone = self.unisci(&self.sporche(|_| false));
+            if !zone.is_empty() {
+                let sporche = self.sue(s);
                 s.schermo.almeno(gpu, (self.w * self.h) as u32)?;
                 s.misura = (self.w, self.h);
-            }
-            let sporche = self.sporche();
-            let zone = self.unisci(&sporche);
-            if !zone.is_empty() {
                 s.giro = s.giro.wrapping_add(1);
                 while let Err(e) = s.scrivi(gpu, self, &sporche) {
                     e.map_or(Ok(()), Err)?;
                 }
                 s.manda(gpu, aspetta, self, &zone, uscita)?;
+                (self.scheda, self.mancano) = (s.id, vec![false; sporche.len()]);
+                for &(_, n, ..) in &s.fatti {
+                    self.s.vetri[n] = Some(Arc::new(Griglia::vuota(self.vetri[n].vede, self.vetri[n].f)));
+                }
             }
             Ok(zone)
         };
         let r = prova();
         if r.is_ok() {
-            self.chi = s.id;
-            for &(h, n, ..) in &s.fatti {
-                let v = &self.vetri[n];
-                debug_assert_eq!(v.h, h);
-                self.s.vetri[n] = Some(Arc::new(Griglia::vuota(v.vede, v.f)));
-            }
             self.fine();
         } else {
             // Ciò che doveva partire non c'è: la prossima volta si riporta tutto.
-            self.chi = 0;
+            self.scheda = 0;
+            self.dimentica();
             s.forme.vuota(s.giro);
             s.foto.v.clear();
             s.vetri.v.clear();
