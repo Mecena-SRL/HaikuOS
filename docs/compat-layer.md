@@ -147,6 +147,11 @@ riconoscono dalla forma). Confrontati file per file con `msiextract`, 7-Zip e `i
 Node 22.12 (LZX), NSIS 3.10, WinMerge 2.16.44, WinSCP 6.3.6, KeePass 2.58 e 2.60. **Non ancora:** setup chiusi con una password, divisi in più
 file o che scaricano il programma, e i valori del registro che il programma si aspetta già scritti.
 
+**Programmi grandi e link.** Spacchettare in memoria va bene finché il programma è piccolo (il kernel ha 160 MB suoi). Oltre, lo prepara
+l'**officina** (§0), che gira nel layer con la memoria delle app e scrive il pacchetto a pezzi sul disco: stesso lettore (`scarta/`), stesso
+risultato (`scarta/src/app.rs`). È lei anche quando in Installa si incolla l'indirizzo `https` di un `.exe`, di un `.msi` o di uno `.zip`:
+lo scarica, mostra nome e misura, e aspetta il sì. Provati: mGBA dal suo setup (51 MB) e Chrome dal suo link (717 MB).
+
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
 (`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`, con le finestre e la rete `test-win-app.sh PROGRAMMA PASSI…`; un `.exe`
@@ -226,7 +231,7 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
 | LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
-| mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Solo nel banco di prova: nel kernel il suo setup (49 MB) non sta nella memoria del sistema |
+| mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Installato e aperto anche nel kernel in QEMU |
 | mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
@@ -311,7 +316,10 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 - **Libreria di sistema:** testo, numeri, memoria, file, processi, thread, segnali, orologi, rete (`kqueue`), espressioni regolari,
   `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
 - **C++** (`cxx.rs`): eccezioni, tipi a programma avviato e `new` sono nostri, dalla specifica «Itanium C++ ABI». `libc++` è quella di LLVM,
-  libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche: `apps/hmac/libc++/LEGGIMI.md`.
+  libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche, e così zlib: `apps/hmac/libere/LEGGIMI.md`.
+- **Librerie di Apple, scritte da noi:** CoreFoundation (`cf.rs`: testi, numeri, elenchi, dizionari, date, indirizzi, lingua; preferenze e
+  giri di eventi ancora no), impronte di CommonCrypto (`digest.rs`), `libffi` (`ffi.rs`: chiamare funzioni coi tipi decisi a programma avviato,
+  senza generare codice).
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -321,6 +329,10 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | jq 1.8.2, tree, Lua, SQLite 3.55, xz (C) | funziona | funziona |
 | ninja, flatc, astyle, uncrustify (C++) | funziona | funziona (ninja: si apre; compilare vuole una shell, che nella prova non c'è) |
 | DuckDB 2 (C++, 71 MB di libreria), doxygen, cppcheck, Cap'n Proto | funziona | non provati |
+| riga di comando di AWS 2.44 (dal suo `.pkg`: Python 3.14, 60 librerie, HTTPS) | funziona | non provata |
+| aria2 1.19 (dal suo `.dmg`, solo HTTP: il TLS di Apple non c'è) | funziona | parte (la rete non è provata) |
+| Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
+| LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
 | programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
@@ -335,14 +347,15 @@ che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.*
   scritto, tre confrontate file per file con 7-Zip, e sul `.pkg` di AWS (7795 file, 189 MB, 2 secondi). ADC, LZVN e i file compressi di APFS
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
-**Non c'è ancora:** porte in ascolto (come per gli altri layer), CoreFoundation e il resto delle librerie di
-Apple, le finestre (AppKit), il file unico `.hmac` fatto da Installa, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
-**Non ci sarà:** codice generato al volo (Node, Electron, Safari: vietato da W^X), estensioni del kernel, app protette da DRM o legate all'App
+**Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
+Apple (Security, IOKit, Foundation…), le finestre (AppKit), il file unico `.hmac` fatto da Installa, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+**Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
+**Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`); un comando a
 scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 1. Proposta raccomandata

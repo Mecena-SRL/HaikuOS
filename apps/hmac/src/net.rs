@@ -4,6 +4,8 @@ use crate::thread::Lock;
 use crate::*;
 use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
+use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use unwind::rd;
 
 // Un indirizzo del Mac comincia con la sua lunghezza e la famiglia, un byte l'una; IPv6 è la 30, su Linux la 10.
 unsafe fn addr_in(a: *const u8, n: u32) -> [u8; 128] {
@@ -26,7 +28,7 @@ fn family(f: i32) -> i32 {
 /// Opzioni: (livello, nome) del Mac → di Linux. Livello -1: si accetta e non si fa niente.
 fn option(l: i32, o: i32) -> Option<(i32, i32)> {
     Some(match (l, o) {
-        (0xFFFF, 4) => (1, 2), (0xFFFF, 8) => (1, 9), (0xFFFF, 0x20) => (1, 6), (0xFFFF, 0x80 | 0x1080) => (1, 13), (0xFFFF, 0x200) => (1, 15), (0xFFFF, 0x1001) => (1, 7), (0xFFFF, 0x1002) => (1, 8), (0xFFFF, 0x1005) => (1, 21), (0xFFFF, 0x1006) => (1, 20),
+        (0xFFFF, 4) => (1, 2), (0xFFFF, 8) => (1, 9), (0xFFFF, 0x20) => (1, 6), (0xFFFF, 0x100) => (1, 10), (0xFFFF, 0x1004) => (1, 18), (0xFFFF, 0x80 | 0x1080) => (1, 13), (0xFFFF, 0x200) => (1, 15), (0xFFFF, 0x1001) => (1, 7), (0xFFFF, 0x1002) => (1, 8), (0xFFFF, 0x1005) => (1, 21), (0xFFFF, 0x1006) => (1, 20),
         (0xFFFF, 0x1007) => (1, 4), (0xFFFF, 0x1008) => (1, 3), (0xFFFF, 0x1022 | 0x400) => (-1, 0),
         (6, 1 | 2) => (6, o), (6, 0x10) => (6, 4), (6, 0x101) => (6, 5), (6, 0x102) => (6, 6), (6, _) => (-1, 0),
         (41, 27) => (41, 26), (41, 4) => (41, 16), (41, 36) => (41, 67), (0, 3) => (0, 1), (0, 4) => (0, 2), (0, _) => (-1, 0),
@@ -36,9 +38,29 @@ fn option(l: i32, o: i32) -> Option<(i32, i32)> {
 fn flags(f: i32) -> i32 {
     f & 7 | (f & 0x40) << 2 | (f & 0x80) >> 1 | (f & 0x8_0000) >> 5
 }
-/// `msghdr`: gli stessi campi, alcuni più stretti. I dati di contorno (descrittori) qui non passano.
-unsafe fn message(m: *const u64, a: *mut u8) -> [u64; 7] {
-    [if *m == 0 { 0 } else { a as u64 }, *m.add(1) & 0xFFFF_FFFF, *m.add(2), *m.add(3) & 0xFFFF_FFFF, 0, 0, 0]
+/// `msghdr`: gli stessi campi, alcuni più stretti. `c`: i dati di contorno, già come li vuole Linux.
+unsafe fn message(m: *const u64, a: *mut u8, c: *mut u64, room: usize) -> [u64; 7] {
+    [if *m == 0 { 0 } else { a as u64 }, *m.add(1) & 0xFFFF_FFFF, *m.add(2), *m.add(3) & 0xFFFF_FFFF, if room == 0 { 0 } else { c as u64 }, room as u64, 0]
+}
+/// Descrittori passati a un altro programma (`SCM_RIGHTS`), i soli dati di contorno che portiamo: la testata è di 12 byte sul
+/// Mac, di 16 su Linux. Quanti byte ne escono.
+unsafe fn rights(m: *const u64, out: &mut [u64; 34]) -> usize {
+    let (mut c, mut n) = (*m.add(4) as usize, 0);
+    let end = c + if c == 0 { 0 } else { *m.add(5) as u32 as usize };
+    while c + 12 <= end {
+        let len = rd::<u32>(c) as usize;
+        if len < 12 || c + len > end { break; }
+        if rd::<[i32; 2]>(c + 4) == [0xFFFF, 1] { for k in (12..len).step_by(4).take(64 - n.min(64)) { *(out.as_mut_ptr() as *mut i32).add(4 + n) = rd(c + k); n += 1; } }
+        c += len + 3 & !3;
+    }
+    (out[0], out[1]) = (16 + 4 * n as u64, 1 | 1 << 32);
+    if n == 0 { 0 } else { 16 + 4 * n }
+}
+unsafe fn take(m: *mut u64, from: &[u64; 34], len: usize) {
+    let (c, room) = (*m.add(4) as *mut u32, *m.add(5) as u32 as usize);
+    let n = if len < 20 || from[1] != 1 | 1 << 32 || room < 16 { 0 } else { ((from[0] as usize - 16) / 4).min((room - 12) / 4) };
+    if n > 0 { (*c, *c.add(1), *c.add(2)) = (12 + 4 * n as u32, 0xFFFF, 1); core::ptr::copy_nonoverlapping(from.as_ptr().add(2) as *const u32, c.add(3), n); }
+    *(m.add(5) as *mut u32) = if n == 0 { 0 } else { 12 + 4 * n as u32 };
 }
 
 /// Una cosa che un `kqueue` tiene d'occhio. `aux`: il descrittore nostro che la rappresenta (evento, sveglia).
@@ -46,12 +68,35 @@ unsafe fn message(m: *const u64, a: *mut u8) -> [u64; 7] {
 struct Watch { q: i32, id: usize, kind: i16, flags: u16, data: usize, aux: i32 }
 static mut WATCH: Vec<Watch> = Vec::new();
 static LOCK: Lock = Lock::new();
+/// `EVFILT_PROC`: avvisa quando finisce un figlio. Il segnale SIGCHLD scrive qui (un evento solo per tutto il programma), e chi
+/// aspetta guarda da sé quale è finito. -1: nessuno l'ha mai chiesto.
+pub static KIDS: AtomicI32 = AtomicI32::new(-1);
+/// Al posto di un descrittore nostro, per chi aspetta un figlio.
+const KID: i32 = i32::MAX;
+pub unsafe fn kid_died() {
+    let one = 1u64;
+    if KIDS.load(Relaxed) >= 0 { raw!(1, KIDS.load(Relaxed), &one as *const u64, 8); }
+}
+/// Il figlio è finito? L'esito come lo dà `wait`, senza portarlo via; errore se non è nostro.
+unsafe fn over(pid: usize) -> Result<Option<i32>, isize> {
+    let mut s = [0i32; 32];
+    let r = raw!(247, 1, pid, s.as_mut_ptr(), 0x100_0005, 0);
+    if r < 0 { return Err(r); }
+    Ok((s[4] != 0).then(|| if s[2] == 1 { s[6] << 8 } else { s[6] }))
+}
+unsafe fn watch_kids(q: i32, pid: usize) -> isize {
+    if over(pid).is_err() { return -3; }
+    if KIDS.load(Relaxed) < 0 { KIDS.store(raw!(290, 0, 0x80800) as i32, Relaxed); sys::again(20); }
+    let ev = [1 | 1 << 31, KID as u32, 0];
+    match raw!(233, q, 1, KIDS.load(Relaxed), ev.as_ptr()) { -17 | 0 => KID as isize, e => e }
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Event { id: usize, kind: i16, flags: u16, more: u32, n: i64, data: usize }
 
 /// Dice a `epoll` cosa vogliamo adesso da `fd`.
 unsafe fn renew(q: i32, fd: i32, was: bool) -> isize {
+    if fd == KID { return 0; }
     let of = (*&raw const WATCH).iter().filter(|w| w.q == q && (w.aux == fd || w.aux < 0 && w.id == fd as usize) && w.flags & 8 == 0);
     let mut e = 0u32;
     for w in of { e |= if w.kind == -2 { 4 } else { 0x2001 } | if w.flags & 0x20 != 0 { 1 << 31 } else { 0 }; }
@@ -73,7 +118,7 @@ unsafe fn change(q: i32, e: &Event) -> isize {
         Some(i) => i,
         None if e.flags & 1 == 0 => return -2,
         None => {
-            let aux = match e.kind { -1 | -2 => -1, -10 => raw!(290, 0, 0x80800) as i32, -7 => raw!(283, 1, 0x80800) as i32, _ => return -95 };
+            let aux = match e.kind { -1 | -2 => -1, -10 => raw!(290, 0, 0x80800) as i32, -7 => raw!(283, 1, 0x80800) as i32, -5 => match watch_kids(q, e.id) { r if r < 0 => return r, r => r as i32 }, _ => return -95 };
             let fd = if aux < 0 { e.id as i32 } else { aux };
             let was = aux < 0 && l.iter().any(|w| w.q == q && w.aux < 0 && w.id == e.id);
             l.push(Watch { q, id: e.id, kind: e.kind, flags: e.flags | if e.kind == -10 { 0x20 } else { 0 }, data: e.data, aux });
@@ -99,11 +144,14 @@ unsafe fn change(q: i32, e: &Event) -> isize {
 }
 /// Un descrittore si chiude: con lui le sue attese, e se è un `kqueue` le cose che teneva.
 pub unsafe fn forget(fd: i32) {
+    if fd >= 0 && fd == KIDS.load(Relaxed) { KIDS.store(-1, Relaxed); }
     if (*&raw const WATCH).is_empty() { return; }
     LOCK.take();
     (*&raw mut WATCH).retain(|w| { let gone = w.q == fd || w.aux < 0 && w.id == fd as usize; if gone && w.aux >= 0 { raw!(3, w.aux); } !gone });
     LOCK.leave();
 }
+
+unsafe fn now() -> i64 { let mut t = [0i64; 2]; raw!(228, 1, t.as_mut_ptr()); t[0] * 1000 + t[1] / 1_000_000 }
 
 /// `addrinfo`, nell'ordine del Mac.
 #[repr(C)]
@@ -179,13 +227,31 @@ c! {
     fn send(s: i32, b: *const u8, n: usize, f: i32) -> isize { sendto(s, b, n, f, null(), 0) }
     fn recvfrom(s: i32, b: *mut u8, n: usize, f: i32, a: *mut u8, k: *mut u32) -> isize { let (mut t, mut m) = ([0; 128], 128u32); let r = call!(45, s, b, n, flags(f), t.as_mut_ptr(), &mut m as *mut u32); if r >= 0 { addr_out(&t, m, a, k); } r }
     fn recv(s: i32, b: *mut u8, n: usize, f: i32) -> isize { recvfrom(s, b, n, f, null_mut(), null_mut()) }
-    fn sendmsg(s: i32, m: *const u64, f: i32) -> isize { let mut a = if *m == 0 { [0; 128] } else { addr_in(*m as *const u8, *m.add(1) as u32) }; let k = message(m, a.as_mut_ptr()); call!(46, s, k.as_ptr(), flags(f)) }
+    fn sendmsg(s: i32, m: *const u64, f: i32) -> isize {
+        let (mut a, mut c) = (if *m == 0 { [0; 128] } else { addr_in(*m as *const u8, *m.add(1) as u32) }, [0; 34]);
+        let n = rights(m, &mut c);
+        let k = message(m, a.as_mut_ptr(), c.as_mut_ptr(), n);
+        call!(46, s, k.as_ptr(), flags(f))
+    }
     fn recvmsg(s: i32, m: *mut u64, f: i32) -> isize {
-        let mut a = [0; 128];
-        let mut k = message(m, a.as_mut_ptr());
+        let (mut a, mut c) = ([0; 128], [0; 34]);
+        let mut k = message(m, a.as_mut_ptr(), c.as_mut_ptr(), if *m.add(4) == 0 { 0 } else { 272 });
         k[1] = k[1].min(128);
         let r = call!(47, s, k.as_mut_ptr(), flags(f));
-        if r >= 0 { if *m != 0 { addr_out(&a, k[1] as u32, *m as *mut u8, m.add(1).cast()); } *(m.add(5) as *mut u32) = 0; *(m as *mut u32).add(11) = k[6] as i32 as u32 & 0x23; }
+        if r >= 0 { if *m != 0 { addr_out(&a, k[1] as u32, *m as *mut u8, m.add(1).cast()); } take(m, &c, k[5] as usize); let f = k[6] as u32; *(m as *mut u32).add(11) = f & 1 | (f & 0x20) >> 1 | (f & 8) << 2 | (f & 0x80) >> 4; }
+        r
+    }
+    // Molti messaggi in una volta: gli stessi campi e in fondo quanti byte sono arrivati.
+    fn sendmsg_x(s: i32, m: *const u64, n: u32, f: i32) -> isize { for i in 0..n as usize { if sendmsg(s, m.add(i * 7), f) < 0 { return if i == 0 { -1 } else { i as isize }; } } n as isize }
+    fn recvmsg_x(s: i32, m: *mut u64, n: u32, f: i32) -> isize {
+        for i in 0..n as usize { let r = recvmsg(s, m.add(i * 7), if i == 0 { f } else { f | 0x80 }); if r < 0 { return if i == 0 { -1 } else { i as isize }; } *m.add(i * 7 + 6) = r as u64; }
+        n as isize
+    }
+    /// `ends`: scheda, da dove, verso dove (indirizzo e lunghezza).
+    fn connectx(s: i32, ends: *const usize, _a: u32, _f: u32, v: usize, n: u32, len: *mut isize, _id: usize) -> i32 {
+        if *ends.add(1) != 0 && bind(s, *ends.add(1) as *const u8, *ends.add(2) as u32) < 0 { return -1; }
+        let r = connect(s, *ends.add(3) as *const u8, *ends.add(4) as u32);
+        if r == 0 && v != 0 { let k = call!(20, s, v, n); if !len.is_null() { *len = k.max(0); } }
         r
     }
     fn setsockopt(s: i32, l: i32, o: i32, v: *const u8, n: u32) -> i32 {
@@ -225,8 +291,24 @@ c! {
         if k > 0 || max == 0 { return k as i32; }
         let ms = if t.is_null() { -1 } else { ((*t)[0].min(1 << 20) * 1000 + ((*t)[1] + 999_999) / 1_000_000) as i32 };
         let mut ev = [[0u32; 3]; 64];
-        let got = call!(232, q, ev.as_mut_ptr(), max.min(64), ms);
-        if got < 0 { return -1; }
+        let until = now() + ms as i64;
+        loop {
+        LOCK.take();
+        (*&raw mut WATCH).retain(|w| {
+            if w.q != q || w.kind != -5 || w.flags & 8 != 0 || k >= max as usize { return true; }
+            let n = match over(w.id) { Ok(None) => return true, Ok(Some(n)) => n, Err(_) => 0 };
+            *out.add(k) = Event { id: w.id, kind: -5, flags: w.flags & 0x30 | 0x8000, more: 1 << 31, n: n as i64, data: w.data };
+            k += 1;
+            false
+        });
+        LOCK.leave();
+        if k == max as usize { return k as i32; }
+        let left = if k > 0 { 0 } else if ms < 0 { -1 } else { (until - now()).max(0) as i32 };
+        thread::me().called = false;
+        let got = call!(232, q, ev.as_mut_ptr(), (max - k as i32).min(64), left);
+        // Il segnale era solo nostro: si continua ad aspettare.
+        if got == -1 && thread::me().errno == 4 && !thread::me().called { continue; }
+        if got < 0 { return if k > 0 { k as i32 } else { -1 }; }
         LOCK.take();
         for e in &ev[..got as usize] {
             let (bits, fd) = (e[0], e[1] as i32);
@@ -245,7 +327,8 @@ c! {
             }
         }
         LOCK.leave();
-        k as i32
+        if k > 0 || left == 0 { return k as i32; }
+        }
     }
 
     fn getaddrinfo(host: *const u8, serv: *const u8, hint: *const Info, out: *mut *mut Info) -> i32 {
@@ -301,18 +384,24 @@ c! {
         let list: Vec<*const u8> = v.iter().map(|a| give(a) as *const u8).chain([null()]).collect();
         give(&[core::mem::transmute::<Host, [usize; 4]>(Host { name: string::strdup(n), alias: give(&[0usize]), kind: 2, len: 4, list: give(&list) })]).cast()
     }
+    fn gethostbyaddr(_a: usize, _n: u32, _f: i32) -> usize { h_errno = 1; 0 }
     fn hstrerror(_e: i32) -> *const u8 { c"Unknown host".as_ptr().cast() }
     fn getservbyname(_n: usize, _p: usize) -> usize { 0 }
     fn getservbyport(_n: i32, _p: usize) -> usize { 0 }
     fn getprotobyname(_n: usize) -> usize { 0 }
     fn inet_pton(f: i32, t: *const u8, o: *mut u8) -> i32 { match ip(&text(t)).filter(|a| (a.len() == 16) == (f == 30)) { Some(a) => { core::ptr::copy_nonoverlapping(a.as_ptr(), o, a.len()); 1 } None => 0 } }
     fn inet_ntop(f: i32, a: *const u8, o: *mut u8, n: u32) -> *const u8 { let t = show(core::slice::from_raw_parts(a, if f == 30 { 16 } else { 4 })); if t.len() >= n as usize { fail(28); return null(); } put(o, n as usize, t.as_bytes()); o }
+    fn inet_net_pton(f: i32, t: *const u8, o: *mut u8, n: usize) -> i32 { let t = text(t); let (a, bits) = t.split_once('/').map_or((&*t, None), |(a, b)| (a, b.parse::<i32>().ok())); match ip(a).filter(|a| (a.len() == 16) == (f == 30) && a.len() <= n) { Some(a) => { core::ptr::copy_nonoverlapping(a.as_ptr(), o, a.len()); bits.unwrap_or(a.len() as i32 * 8) } None => fail(2) } }
     fn inet_aton(t: *const u8, o: *mut u8) -> i32 { inet_pton(2, t, o) }
     fn inet_addr(t: *const u8) -> u32 { let mut v = u32::MAX; inet_pton(2, t, (&raw mut v).cast()); v }
     fn inet_ntoa(a: u32) -> *const u8 { let t = &mut thread::me().text; put(t.as_mut_ptr(), 256, show(&a.to_le_bytes()).as_bytes()); t.as_ptr() }
     fn htons(v: u16) -> u16 { v.to_be() }
     fn htonl(v: u32) -> u32 { v.to_be() }
+    // Le schede di rete non si vedono da dentro la sandbox.
     fn if_nametoindex(_n: usize) -> u32 { fail(6); 0 }
+    fn if_indextoname(_i: u32, _b: usize) -> usize { fail(6); 0 }
+    fn if_nameindex() -> *mut [usize; 2] { malloc::calloc(1, 16).cast() }
+    fn if_freenameindex(p: *mut u8) { malloc::free(p) }
     fn getifaddrs(o: *mut usize) -> i32 { *o = 0; 0 }
     fn freeifaddrs(_o: usize) {}
     fn res_9_ninit(_s: usize) -> i32 { -1 }

@@ -1,4 +1,5 @@
-//! `apt install nome`, il link di un progetto GitHub, i `.deb`, i `.rpm`, gli AppImage e gli installer `.sh` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
+//! `apt install nome`, il link di un progetto GitHub o di un programma per Windows, i `.deb`, i `.rpm`, gli AppImage e gli installer `.sh`
+//! diventano app: le prepara l'officina (`apps/officina`), un programma Linux
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::app::estensione;
@@ -17,7 +18,7 @@ use haiku_pkg::Origin;
 pub struct Scheda {
     pub nome: String,
     pub versione: String,
-    /// Pacchetti, compreso lui, e byte da scaricare.
+    /// Pacchetti, compreso lui, e byte da scaricare. Zero: è già tutto qui, e i byte sono quanto è grande.
     pub pezzi: u32,
     pub byte: u64,
     /// Il progetto, `github.com/chi/cosa`; vuoto se viene da Ubuntu.
@@ -157,15 +158,28 @@ pub fn id(nome: &str) -> String {
     nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
-/// Il link di un progetto GitHub? Il resto lo guarda l'officina.
+/// Il link di un progetto GitHub, o di un programma per Windows? Il resto lo guarda l'officina.
 pub fn link(t: &str) -> bool {
+    if t.starts_with("https://") && windows(t) {
+        return t.len() < 1000 && t.bytes().all(|c| c.is_ascii_graphic());
+    }
     let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
     t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+}
+
+/// Un programma per Windows, dal nome: qui lo prepara la scrivania, se basta la memoria (`exe`).
+fn windows(nome: &str) -> bool {
+    matches!(estensione(nome.split(['?', '#']).next().unwrap_or("")).as_str(), "exe" | "msi" | "zip")
 }
 
 /// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer, un AppImage.
 pub fn pacchetto(nome: &str) -> bool {
     matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh" | "appimage")
+}
+
+/// L'officina c'è, e un disco per le app anche.
+pub fn pronta() -> bool {
+    hooks().is_some_and(|h| !h.officina.is_empty()) && pacchetti::coda(&[]).is_some()
 }
 
 /// Un'installazione in corso. Buttarla la ferma.
@@ -256,6 +270,9 @@ impl Scheda {
     pub fn pesa(&self) -> String {
         let tr = crate::lang::tr;
         let v = if self.versione.is_empty() { String::new() } else { format!("{} {} · ", tr("Versione"), self.versione) };
+        if self.pezzi == 0 {
+            return format!("{v}{}", crate::fs::human_size(self.byte));
+        }
         format!("{v}{} {} · {} {}", self.pezzi, tr(if self.pezzi == 1 { "pezzo" } else { "pezzi" }), crate::fs::human_size(self.byte), tr("da scaricare"))
     }
 }

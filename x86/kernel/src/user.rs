@@ -535,7 +535,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
     if ap {
         // La richiesta del monolite (`smp::preempt`) non si azzera qui: può arrivare prima che il
         // core prenda il lavoro, e perderla lascerebbe il thread sul core per sempre.
-        crate::smp::slice_timer(true);
+        crate::smp::slice_timer(1);
     }
     // SAFETY: thread non in esecuzione altrove; stack e tabelle dell'app.
     let r = unsafe {
@@ -563,7 +563,7 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         r
     };
     if ap {
-        crate::smp::slice_timer(false);
+        crate::smp::slice_timer(0);
         if r != PREEMPTED {
             crate::smp::PREEMPT[idt::cpu()].store(false, Ordering::SeqCst); // finito prima: richiesta vecchia
         }
