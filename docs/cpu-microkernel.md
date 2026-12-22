@@ -92,7 +92,7 @@ Prova d'avvio `user::fili_selftest` con `apps/fili`: stesso risultato da sola e 
 ## Prove
 
 - Host: `cargo test -p haiku-cpu` (42 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
-- QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket.
+- QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket, e la stessa con un core solo (nessun `ERRORE` all'avvio).
 - Scrivania: `x86/scripts/test-app-core.sh`, tre app isolate aperte insieme su due processori (nessuna sul core 0) e su un core solo; rispondono ai tasti e si chiudono.
 - Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano (pc e q35, 2 core).
 - QEMU ARM64: `arm64/scripts/test-cpu.sh`: Cortex-A72 2 socket con thread e 2 nodi NUMA, Neoverse N2 (Armv9) 4 socket, Fujitsu A64FX 2 socket, Cortex-A55 da solo.
