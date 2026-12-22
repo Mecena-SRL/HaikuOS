@@ -142,6 +142,8 @@ pub struct Gestionale {
     /// Pezzi proposti dal Costruttore, in attesa del sì.
     pub plan: Vec<haiku_archivio::piano::Pezzo>,
     pub(crate) scroll: i32,
+    /// La riga scelta coi tasti va tenuta in vista.
+    pub(crate) segui: bool,
     pub(crate) hits: Vec<([i32; 4], Hit)>,
 }
 
@@ -184,7 +186,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -287,6 +289,7 @@ impl Gestionale {
         (self.sel, self.col) = (Some(r), 0);
         self.edit = Some(String::new());
         self.page = self.narrow();
+        self.segui = true;
     }
 
     /// Scrive la cella aperta. Falso se il valore non va (l'avviso dice perché).
@@ -358,6 +361,7 @@ impl Gestionale {
         let c = cols.iter().position(|&x| x == self.col).unwrap_or(0) as i32;
         self.sel = Some(rows[(at + dr).clamp(0, rows.len() as i32 - 1) as usize]);
         self.col = cols[(c + dc).clamp(0, cols.len() as i32 - 1) as usize];
+        self.segui = true;
     }
 
     fn remove_row(&mut self) {

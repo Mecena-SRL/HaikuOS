@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, segmenti, verb, Lato, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, segmenti, verb, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -57,18 +57,6 @@ impl Cal {
         label(o, x, y, r[0] + r[2] - s - x, 0, if dim { TEXT3 } else { TEXT }, 8, v);
     }
 
-    /// Indietro sugli schermi stretti: «← dove si torna» e il titolo del foglio.
-    fn bar(&mut self, o: &mut Vec<u8>, back: &str, title: &str) -> i32 {
-        let (w, h) = (self.m.w, self.m.lh + 16);
-        rect(o, [0, h - 1, w, 1], 0, SEP);
-        label(o, 12, self.ty(0, h), 0, 0, ACCENT, 0, &format!("← {back}"));
-        label(o, w / 3, self.ty(0, h), w / 3, 0, TEXT, 1 | 8, title);
-        label(o, w - 12, self.ty(0, h), 0, 0, ACCENT, 1 | 2, "Salva");
-        self.hits.push(([0, 0, w / 3, h], Hit::Back));
-        self.hits.push(([w - w / 4, 0, w / 4, h], Hit::Done));
-        h
-    }
-
     /// Barra del periodo: ‹ Oggi ›, il titolo, le viste (sullo stretto il nome della vista, che
     /// al clic passa alla dopo).
     fn head(&mut self, o: &mut Vec<u8>, x: i32, w: i32) -> i32 {
@@ -104,7 +92,8 @@ impl Cal {
 
     /// Mese a lato (giorni con eventi in grassetto) e calendari da accendere e spegnere.
     fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        let mut l = Lato::new(o, col, &self.m);
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         let r = l.r;
         let sm = self.small();
         let (x, w) = (r[0] + 10, r[2] - 20);
@@ -135,6 +124,7 @@ impl Cal {
             let r = l.voce(o, (S_CASELLA + on as u8, COL[k]), n, "", 0);
             self.hits.push((r, Hit::Cal(k as u8)));
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Mese: caselle con gli eventi (pieni quelli di tutto il giorno, col pallino quelli a
@@ -462,11 +452,9 @@ impl Cal {
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.narrow() && self.ed.is_some() {
             // Un foglio alla volta: l'evento prende tutto.
-            let new = self.ed.as_ref().is_some_and(|e| e.i.is_none());
-            let y = self.bar(o, "Annulla", if new { "Nuovo evento" } else { "Evento" });
-            return self.editor(o, [0, y, w, h - y]);
+            return self.editor(o, [0, 0, w, h]);
         }
-        let sw = if w >= 760 { Lato::largo(w) } else { 0 };
+        let sw = self.posti().larghi(&self.m)[0];
         if sw > 0 {
             self.side(o, [0, 0, sw, h]);
         }
@@ -485,6 +473,11 @@ impl Cal {
             rect(o, [w - ew, 0, 1, h], 0, SEP);
             self.editor(o, [w - ew, 0, ew, h]);
         }
+        if let Some((_, col)) = self.posti().sopra(&self.m) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            self.side(o, col);
+        }
     }
 
     /// Dichiarazione: misure (record 6), il ☰ (Evento, Vista, Calendari), i verbi, Cerca del titolo
@@ -499,7 +492,11 @@ impl Cal {
             item(o, 31, 0, "Esc", "Annulla");
             o.push(3);
             item(o, 3, old, "Ctrl Canc", "Elimina");
-            verb(o, 30, 0, 10, "Invio", "Salva");
+            let stretto = self.narrow();
+            if stretto {
+                pagina(o, 31, if old != 0 { "Nuovo evento" } else { "Evento" });
+            }
+            verb(o, 30, 0, if stretto { 255 } else { 10 }, "Invio", "Salva");
             verb(o, 3, old, 5, "Ctrl Canc", "Elimina");
         } else {
             let none = (self.pick.is_none() && self.view != AGENDA) as u8;
@@ -517,6 +514,8 @@ impl Cal {
             item(o, 16, 0, "PagGiù", "Periodo successivo");
             o.push(3);
             item(o, 17, 0, "Ctrl F", "Cerca negli eventi");
+            o.push(3);
+            self.posti().declare(o, &self.m);
             menu(o, "Calendari");
             for (k, c) in CALS.iter().enumerate() {
                 item(o, 20 + k as u16, (self.hide >> k & 1 == 0) as u8 * 2, "", c);
