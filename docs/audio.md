@@ -104,9 +104,10 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 
 Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né sistema attorno: Diapason e Moviola danno blocchi di suono e una fila di valori. Comandi e disegno: [diapason-censimento.md](studio/diapason-censimento.md), «Gli effetti di sistema».
 
-- **Come si usa:** `Fx::new(find("compressore").unwrap(), 48_000.0)`, `set(info.index("soglia").unwrap(), -20.0)`, `process(l, r, altra_traccia, tempo)`. I punti e le bande si chiamano `2.soglia` (la terza).
-- **Che cosa dice di sé:** comandi con nome, unità e limiti (`Info::params`, `each`), ritardo (`delay`, uguale acceso o spento), quanto stringe adesso (`gain`), la curva da disegnare (`curve`), livelli (`meter`), colpi sentiti (`hits`).
+- **Come si usa:** `Fx::new(find("compressore").unwrap(), 48_000.0)`, `set(info.index("soglia").unwrap(), -20.0)`, `process(l, r, altra_traccia, tempo)`. La coda di un luogo vero (Riverbero) e la risposta di una cassa vera (Ampli) si danno con `sound(l, r)`. I punti e le bande si chiamano `2.soglia` (la terza).
+- **Che cosa dice di sé:** comandi con nome, unità e limiti (`Info::params`, `each`), ritardo (`delay`, uguale acceso o spento), quanto stringe adesso (`gain`; il Movimento dice a che punto del giro è), la curva da disegnare (`curve`), livelli (`meter`), colpi sentiti (`hits`).
 - **La cornice è una per tutti:** quanto effetto, Prima e Dopo (`hear`), Differenza, volume pari a orecchio. Il suono diretto è sempre in pari con quello lavorato.
+- **Per ascoltarli senza avviare niente:** `cargo run --release --example effetti -- entra.wav esce.wav "compressore soglia=-30" "riverbero tipo=1 mix=0.3"` dentro `prisma/`; senza argomenti elenca effetti e comandi.
 - **Un effetto nuovo** è un file con la sua `Info` e il tratto `Core`, più una riga in `EFFECTS`; le prove comuni (`prisma/tests/fx.rs`) lo prendono da sole.
 
 | Effetto | Come lavora | Misurato |
@@ -115,5 +116,16 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Compressore | sei caratteri, quattro bande che sommate ridanno il suono, ascolta da un'altra traccia, guarda avanti | soglia e rapporto entro 0,3 dB, attacco e ritorno entro il 10% circa |
 | Limitatore | picco vero a quattro punti per campione, guarda avanti 1-6 ms, bit finali sfumati | tetto rispettato; col rumore fino a 20 kHz sfugge meno di 0,1 dB |
 | Porta | due soglie, abbassa piano piano, fa posto a un'altra traccia, impara i colpi | apre entro 1 ms dal colpo, un colpo dà una nota sola |
+| Eco | due ritardi in anello: dondolo e passaggio da una parte all'altra sono lo stesso giro; nastro, pedale, pulito, al contrario | cade sulla griglia del brano; tenuto non cala in dieci secondi |
+| Riverbero | riflessioni dalla geometria della stanza, coda a sedici ritardi intrecciati con una durata per altezza; piastra; molla; luogo vero per convoluzione senza ritardo | dura quanto dice entro il 16%, da 40 a 10.000 m³; congelato resta com'è per venti secondi; la convoluzione è quella fatta a mano |
+| Movimento | otto moti, liberi o agganciati alla battuta | la fase è quella del brano; il vibrato arriva a un semitono |
+| Larghezza | centro e lati, ventaglio che gira, due lati da una traccia sola | in una cassa sola non cambia niente |
+| Saturazione | cinque tipi a quattro volte la frequenza | le armoniche fuori posto stanno sotto i -72 dB; spingere non cambia quanto è forte (entro 1,5 dB; il trasformatore 4,5) |
+| Transitori | guarda di quanto il suono sale, non quanto è forte | un colpo piano e uno forte cambiano uguale entro 1 dB |
+| Sibilanti | quanto pesano gli acuti sul resto della voce | una vocale non cambia, una esse scende di quanto si chiede |
+| Ampli | valvole in fila, circuito dei toni calcolato dai componenti, cinque casse, tre microfoni, stanza | i toni sono quelli del circuito risolto nodo per nodo, entro 0,05 dB |
+| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
 
-Costo su un core a 2,1 GHz a 48 kHz: da 0,1% (Porta) a 1,7% (Compressore a quattro bande). Mentre suonano non chiedono memoria.
+Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%. Mentre suonano non chiedono memoria.
+
+**Che cosa manca:** Intonazione e Pulizia; «Somiglia a…» dell'Equalizzatore; nessuno li ha ancora giudicati a orecchio. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

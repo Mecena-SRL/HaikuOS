@@ -1,19 +1,32 @@
 //! Gli effetti di sistema: un cuore di calcolo per ognuno, senza finestra né sistema attorno. Diapason e
 //! Moviola li prendono da `EFFECTS`, li tengono in una cornice (`Fx`) e danno blocchi di suono e valori.
 //! La cornice fa per tutti ciò che è uguale: acceso, quanto effetto, prima e dopo, differenza, volume pari,
-//! misure, e il suono diretto tenuto in pari col ritardo del cuore. Dopo la costruzione si alloca solo
-//! quando un valore cambia il ritardo.
+//! misure, e il suono diretto tenuto in pari col ritardo del cuore. Mentre suona non si alloca: succede
+//! solo alla costruzione e quando un valore nuovo chiede un ritardo più lungo.
 //! Disegno e comandi: docs/studio/diapason-censimento.md, «Gli effetti di sistema».
 use super::dsp::{kweight, Biquad, Coefs, Filter};
 use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
+mod amp;
 mod comp;
+mod conv;
+mod deess;
+mod echo;
 mod eq;
 mod gate;
+mod heat;
 mod limit;
+mod measure;
+mod movement;
+mod over;
+mod pitch;
+mod reverb;
 mod stft;
+mod transient;
+mod width;
 pub use gate::learn as gate_learn;
+pub use measure::Measures;
 
 /// Un comando: `pick` sono le parole fra cui si sceglie, se il valore è una scelta (0, 1, 2…).
 #[derive(Debug)]
@@ -53,10 +66,27 @@ pub struct Info {
     pub params: &'static [Param],
     pub each: &'static [Param],
     pub n: usize,
+    /// Quanto effetto all'inizio.
+    pub mix: f32,
+    /// Aggiunge al suono invece di cambiarlo: fino a metà il diretto resta intero.
+    pub adds: bool,
     make: fn(f32) -> Box<dyn Core>,
 }
 
-pub static EFFECTS: &[&Info] = &[&eq::INFO, &comp::INFO, &limit::INFO, &gate::INFO];
+pub static EFFECTS: &[&Info] = &[
+    &eq::INFO,
+    &heat::INFO,
+    &amp::INFO,
+    &comp::INFO,
+    &transient::INFO,
+    &limit::INFO,
+    &deess::INFO,
+    &reverb::INFO,
+    &echo::INFO,
+    &movement::INFO,
+    &gate::INFO,
+    &width::INFO,
+];
 
 pub fn find(id: &str) -> Option<&'static Info> {
     EFFECTS.iter().copied().find(|e| e.id == id)
@@ -93,11 +123,13 @@ pub struct Time {
     pub bpm: f32,
     /// Quarti dall'inizio.
     pub beat: f64,
+    /// Il brano sta andando: da fermo i movimenti a tempo continuano da soli.
+    pub rolling: bool,
 }
 
 impl Default for Time {
     fn default() -> Time {
-        Time { bpm: 120.0, beat: 0.0 }
+        Time { bpm: 120.0, beat: 0.0, rolling: false }
     }
 }
 
@@ -124,6 +156,8 @@ trait Core: Send {
     fn pass(&mut self, x: [f32; 2]) -> [f32; 2] {
         x
     }
+    /// Un suono da cui partire, come la coda di un luogo vero.
+    fn sound(&mut self, _l: &[f32], _r: &[f32]) {}
     /// Un colpo cominciato nell'ultimo blocco: quando e quanto forte.
     fn hit(&self) -> Option<(usize, f32)> {
         None
@@ -177,7 +211,7 @@ impl Fx {
         let mut core = (info.make)(rate);
         core.set(&values);
         let dry = Late::new(core.delay());
-        Fx { info, on: true, mix: 1.0, hear: Hear::After, even: true, meter: Meter::default(), hits: Vec::with_capacity(16), values, core, dry, w: [1.0, 0.0], step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
+        Fx { info, on: true, mix: info.mix, hear: Hear::After, even: true, meter: Meter::default(), hits: Vec::with_capacity(16), values, core, dry, w: weights(info, info.mix), step: 100.0 / rate, loud: [Loud::new(rate), Loud::new(rate)] }
     }
 
     pub fn values(&self) -> &[f32] {
@@ -201,6 +235,11 @@ impl Fx {
         if self.core.delay() != self.dry.len() {
             self.dry = Late::new(self.core.delay());
         }
+    }
+
+    /// Dà all'effetto un suono da cui partire, alla sua frequenza: la coda di un luogo vero al Riverbero.
+    pub fn sound(&mut self, l: &[f32], r: &[f32]) {
+        self.core.sound(l, r);
     }
 
     /// Ritardo in campioni: lo stesso acceso o spento, così le altre tracce restano a tempo.
@@ -242,11 +281,12 @@ impl Fx {
                 self.hits.push((at + i, v));
             }
             let even = if self.even { self.loud[0].gain_to(&self.loud[1]) } else { 1.0 };
+            let [wet, dir] = weights(self.info, self.mix);
             let to = match self.hear {
                 _ if !self.on => [0.0, 1.0],
-                Hear::After => [self.mix, 1.0 - self.mix],
+                Hear::After => [wet, dir],
                 Hear::Before => [0.0, even],
-                Hear::Delta => [1.0, -1.0],
+                Hear::Delta => [wet, dir - 1.0],
             };
             for i in 0..n {
                 let d = self.core.pass(self.dry.tick([dry[0][i], dry[1][i]]));
@@ -255,7 +295,7 @@ impl Fx {
                 }
                 let ([x, y], [w, v]) = ([&mut l[i], &mut r[i]], self.w);
                 if self.even {
-                    let after = |c: f32, d: f32| c * self.mix + d * (1.0 - self.mix);
+                    let after = |c: f32, d: f32| c * wet + d * dir;
                     let a = [after(*x, d[0]), after(*y, d[1])];
                     self.loud[0].push(d);
                     self.loud[1].push(a);
@@ -269,6 +309,12 @@ impl Fx {
             }
         }
     }
+}
+
+/// Quanto effetto e quanto suono diretto per una manopola sola.
+fn weights(info: &Info, mix: f32) -> [f32; 2] {
+    let m = mix.clamp(0.0, 1.0);
+    if info.adds { [(2.0 * m).min(1.0), (2.0 - 2.0 * m).min(1.0)] } else { [m, 1.0 - m] }
 }
 
 /// Un ritardo stereo di lunghezza fissa.
@@ -328,9 +374,50 @@ impl Loud {
     }
 }
 
+/// Somma dei prodotti, otto per volta.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = [0f32; 8];
+    let (a8, b8) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f32 = a8.remainder().iter().zip(b8.remainder()).map(|(a, b)| a * b).sum();
+    for (a, b) in a8.zip(b8) {
+        for i in 0..8 {
+            s[i] += a[i] * b[i];
+        }
+    }
+    s.iter().sum::<f32>() + rest
+}
+
 /// Coefficiente di un inseguitore che copre i due terzi della strada in `ms`.
 fn follow(rate: f32, ms: f32) -> f32 {
     if ms <= 0.0 { 0.0 } else { exp(-1000.0 / (ms * rate)) }
+}
+
+/// «Si fa da parte»: abbassa l'effetto mentre si suona e lo lascia tornare nelle pause.
+#[derive(Default)]
+struct Duck {
+    depth: f32,
+    up: f32,
+    down: f32,
+    env: f32,
+    g: f32,
+}
+
+impl Duck {
+    fn set(&mut self, rate: f32, depth: f32) {
+        (self.depth, self.up, self.down) = (depth, follow(rate, 15.0), follow(rate, 250.0));
+    }
+    #[inline]
+    fn tick(&mut self, key: [f32; 2]) -> f32 {
+        if self.depth <= 0.0 {
+            return 1.0;
+        }
+        self.env = key[0].abs().max(key[1].abs()).max(self.env * self.down);
+        // Sotto i -40 dB è una pausa, sopra i -20 si sta suonando.
+        let to = self.depth * ((to_db(self.env) + 40.0) / 20.0).clamp(0.0, 1.0);
+        self.g = to + (self.g - to) * if to > self.g { self.up } else { self.down };
+        db(-self.g)
+    }
 }
 
 /// Toglie bassi e acuti al suono da cui un effetto ascolta.
