@@ -11,6 +11,10 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"] }
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"] }
 ruzstd = "0.8"
 miniz_oxide = "0.8"
+# TLS come nel kernel: tutto Rust, niente C.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
 rsa = { version = "0.9", default-features = false }
 sha2 = { version = "0.10", features = ["oid"] }
 

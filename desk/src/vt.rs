@@ -540,8 +540,8 @@ pub fn colors(p: Pen, th: &Theme) -> (Color, Option<Color>) {
     }
     // Nero su verde (la barra di htop): coi colori del tema si perderebbe.
     use crate::geom::luma;
-    if let Some(b) = bg.filter(|&b| luma(b).abs_diff(luma(fg)) < 90) {
-        fg = if luma(b) > 110 { rgb(0x14181D) } else { rgb(0xFFFFFF) };
+    if let Some(b) = bg.filter(|&b| luma(b).abs_diff(luma(fg)) < 120) {
+        fg = if luma(b) > 139 { rgb(0x14181D) } else { rgb(0xFFFFFF) };
     }
     (fg, bg)
 }
@@ -559,7 +559,7 @@ mod tests {
         for th in [12, 23].map(|h| Theme::new(&crate::config::Config::from_configurator(), h, 800)) {
             for (fg, bg, how) in (0..=256).flat_map(|f| (1..=256).map(move |b| (f, b))).flat_map(|(f, b)| [(f, b, 0), (f, b, INVERSE)]) {
                 let (f, b) = colors(Pen { fg, bg, how }, &th);
-                assert!(crate::geom::luma(f).abs_diff(crate::geom::luma(b.unwrap())) >= 80, "{fg} su {bg}");
+                assert!(crate::geom::luma(f).abs_diff(crate::geom::luma(b.unwrap())) >= 100, "{fg} su {bg}");
             }
         }
     }
