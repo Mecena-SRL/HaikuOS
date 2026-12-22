@@ -28,9 +28,17 @@ pub trait Voce {
     fn vuota(&self) -> bool;
 }
 
-/// Cosa si vuole suonare: campioni (frequenza e canali), o note per il sintetizzatore.
+/// Chi calcola il suono da sé, un pezzo alla volta: gira su un processore libero, svegliato dalla scheda
+/// quando ne resta poco. Non chiede memoria e non aspetta nessuno.
+pub trait Fonte: Send {
+    fn riempi(&mut self, q31: &mut [i32]);
+}
+
+/// Cosa si vuole suonare: campioni (frequenza e canali), chi li calcola, o note per il sintetizzatore.
+/// Con una `Fonte` a `Voce` non si scrive niente; dopo `suona(false)` nessuno la sta usando.
 pub enum Cosa {
     Campioni(u32, u8),
+    Fonte(u32, u8, Box<dyn Fonte>),
     Note(Song),
 }
 

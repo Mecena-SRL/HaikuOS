@@ -245,6 +245,10 @@ pub extern "C" fn kmain() -> ! {
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+    }
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
     let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {

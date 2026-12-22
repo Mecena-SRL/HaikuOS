@@ -3,9 +3,9 @@
 //! tempo reale (desk, a blocchi, con ciclo, metronomo, conteggio e tastiera dal vivo) e
 //! offline (`render_song`). Riverbero ed eco sono due bus comuni con mandate per traccia;
 //! sul master un limitatore a -1 dBFS: niente distorsione digitale.
-use super::deck::{Change, Deck, Fader, Keys, Lane, Place, BLOCK};
+use super::deck::{Change, Deck, Fader, Keys, Lane, Mark, Order, Place, Stage, Wire, BLOCK, MARKS};
 use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
-use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
 use prisma::audio::dsp::{self, Effect};
 use prisma::audio::math::db;
 use prisma::audio::mix::{Clip, Source, Track as Channel};
@@ -512,16 +512,21 @@ pub fn gain(v: u8) -> f32 {
 
 // ---------------------------------------------------------------- motore
 
-/// Il brano montato: prepara i suoni e li dà al `Deck`, che li suona. Ogni modifica si passa a `update`, anche
-/// mentre suona: si rifà solo ciò che è cambiato, e il resto non se ne accorge.
-pub struct Engine {
-    pub rate: u32,
+/// Chi prepara: il brano com'era all'ultima modifica, e ciò che serve per capire la prossima.
+struct Prep {
+    rate: u32,
     song: Song,
     live: Option<usize>,
     /// Per traccia: la coda della tastiera, e se le note sono montate (chi tace si monta quando torna).
     keys: Vec<Arc<Keys>>,
     ready: Vec<bool>,
-    deck: Deck,
+}
+
+/// Il brano montato: prepara i suoni e li dà al `Deck`, che li suona. Ogni modifica si passa a `update`, anche
+/// mentre suona: si rifà solo ciò che è cambiato, e il resto non se ne accorge.
+pub struct Engine {
+    prep: Prep,
+    deck: Box<Deck>,
 }
 
 impl Engine {
@@ -532,28 +537,143 @@ impl Engine {
     }
 
     pub fn with(song: &Song, rate: u32, live: Option<usize>, bank: &mut Bank) -> Engine {
-        let deck = Deck::new(song, rate, Box::new(plugin::hall(rate as f32, 0.78, 0.45, 1.0)));
-        let mut e = Engine { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), deck };
-        let c = e.change(song, true, bank);
-        e.deck.take(c);
-        e.song = song.clone();
-        e
+        let mut deck = Box::new(Deck::new(song, rate, Box::new(plugin::hall(rate as f32, 0.78, 0.45, 1.0))));
+        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new() };
+        deck.take(Box::new(prep.change(song, true, bank)));
+        deck.spent.clear();
+        Engine { prep, deck }
     }
 
     /// Il brano com'è adesso. La testina, le code e le note delle tracce rimaste uguali non si interrompono; solo
     /// un altro tempo o un'altra metrica rimontano tutto, dallo stesso punto.
     pub fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) {
+        self.deck.spent.clear();
+        match self.prep.update(song, live, bank) {
+            Some(Order::Change(c)) => self.deck.take(c),
+            Some(Order::Deck(mut d)) => {
+                d.seek(self.tick());
+                self.deck = d;
+            }
+            _ => {}
+        }
+    }
+
+    /// Divide il motore: `Remote` resta a chi disegna, `Stage` va al processore che suona.
+    pub fn split(self) -> (Remote, Stage) {
+        let wire = Wire::new();
+        let mark = || Box::new(Mark { tracks: Vec::with_capacity(self.prep.song.tracks.len() + 8), ..Mark::default() });
+        let blank = (0..MARKS).map(|_| mark()).collect();
+        (Remote { prep: self.prep, wire: wire.clone(), marks: VecDeque::new() }, Stage { deck: self.deck, wire, at: 0, blank })
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.prep.rate
+    }
+    /// Posizione attuale in tick.
+    pub fn tick(&self) -> u32 {
+        self.deck.tick()
+    }
+    pub fn seek(&mut self, t: u32) {
+        self.deck.seek(t);
+    }
+    /// Una battuta di conteggio prima di partire.
+    pub fn count_in(&mut self) {
+        self.deck.count_in();
+    }
+    pub fn counting(&self) -> bool {
+        self.deck.counting()
+    }
+    /// Nota dal vivo sulla traccia `live` (intensità 0 = rilascio).
+    pub fn play(&mut self, key: u8, vel: u8) {
+        self.prep.play(key, vel);
+    }
+    /// Picchi (dB, sinistro e destro) delle tracce del brano e del master, per gli strumenti.
+    pub fn meters(&self) -> (Vec<[f32; 2]>, [f32; 2]) {
+        let (tracks, master) = self.deck.meters();
+        (tracks.collect(), master)
+    }
+    /// Riempie `out` (L,R interlacciati, i16) e avanza la testina.
+    pub fn render(&mut self, out: &mut [i16]) {
+        self.deck.render(out, |x| (x * 32767.0).clamp(-32767.0, 32767.0) as i16);
+    }
+}
+
+/// Il motore dalla parte di chi disegna, quando suona un altro processore (`Engine::split`): manda le modifiche
+/// e sa che cosa si sente adesso.
+pub struct Remote {
+    prep: Prep,
+    wire: Arc<Wire>,
+    marks: VecDeque<Box<Mark>>,
+}
+
+impl Remote {
+    /// Come `Engine::update`. Falso se chi suona non ha ancora preso le modifiche di prima: si riprova.
+    pub fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) -> bool {
+        self.collect();
+        // Il posto dei fogli in bianco che tornano resta libero.
+        let ok = self.wire.to.room() > MARKS;
+        if let Some(o) = ok.then(|| self.prep.update(song, live, bank)).flatten() {
+            self.wire.to.push(o);
+        }
+        ok
+    }
+
+    /// Riparte da `t`, e i fotogrammi di `heard` da zero. Solo mentre chi suona è fermo.
+    pub fn seek(&mut self, t: u32) {
+        self.collect();
+        while let Some(m) = self.marks.pop_front() {
+            self.recycle(m);
+        }
+        self.wire.to.push(Order::Seek(t));
+    }
+
+    pub fn play(&mut self, key: u8, vel: u8) {
+        self.prep.play(key, vel);
+    }
+
+    /// Che cosa si sente al fotogramma `now` da quando si è partiti.
+    pub fn heard(&mut self, now: u64) -> Option<&Mark> {
+        self.collect();
+        while self.marks.get(1).is_some_and(|m| m.at <= now) {
+            if let Some(m) = self.marks.pop_front() {
+                self.recycle(m);
+            }
+        }
+        self.marks.front().map(|m| &**m)
+    }
+
+    fn recycle(&self, mut m: Box<Mark>) {
+        m.tracks.clear();
+        m.tracks.reserve(self.prep.song.tracks.len());
+        self.wire.to.push(Order::Mark(m));
+    }
+
+    /// Prende ciò che torna: i fogli scritti si tengono, il resto si butta qui.
+    fn collect(&mut self) {
+        while let Some(o) = self.wire.back.pop() {
+            if let Order::Mark(m) = o {
+                self.marks.push_back(m);
+            }
+        }
+    }
+}
+
+impl Prep {
+    fn play(&self, key: u8, vel: u8) {
+        if let Some(q) = self.live.and_then(|i| self.keys.get(i)) {
+            q.push((key as u32) << 8 | vel as u32);
+        }
+    }
+
+    /// Che cosa mandare a chi suona perché il brano diventi `song`: niente, una modifica, o un motore nuovo.
+    fn update(&mut self, song: &Song, live: Option<usize>, bank: &mut Bank) -> Option<Order> {
         if (song.bpm, song.sig) != (self.song.bpm, self.song.sig) {
-            let at = self.tick();
-            *self = Engine::with(song, self.rate, live, bank);
-            return self.seek(at);
+            let e = Engine::with(song, self.rate, live, bank);
+            *self = e.prep;
+            return Some(Order::Deck(e.deck));
         }
         self.live = live;
-        if *song != self.song {
-            let c = self.change(song, false, bank);
-            self.deck.take(c);
-            self.song = song.clone();
-        }
+        (*song != self.song).then(|| Order::Change(Box::new(self.change(song, false, bank))))
     }
 
     /// Che cosa cambia dal brano di adesso a `new`, già pronto da suonare. `all`: è la prima volta.
@@ -587,9 +707,10 @@ impl Engine {
             let had = from[i].is_some_and(|k| self.ready[k]);
             let same = was.is_some_and(|w| same_sound(w, t)) && (old.key, old.minor) == (new.key, new.minor) && (t.sampler.is_none() || old.samplers == new.samplers);
             ready.push(had && same || audible);
-            let mut q = from[i].map_or_else(Arc::default, |k| self.keys[k].clone());
+            let fresh = || Arc::new(Keys::new(64));
+            let mut q = from[i].map_or_else(fresh, |k| self.keys[k].clone());
             if audible && !(had && same) {
-                q = Arc::default();
+                q = fresh();
                 let (part, clips) = sounds(new, t, self.rate, bank);
                 let source = part.map(|part| Box::new(Lane { part, keys: q.clone() }) as Box<dyn Source>);
                 c.parts.push((i, source, clips));
@@ -606,43 +727,14 @@ impl Engine {
             v.push(Box::new(plugin::ceiling(rate, 0.0, -1.0, 80.0)));
             c.chains.push((Place::Master, v));
         }
-        (self.keys, self.ready) = (keys, ready);
+        (self.keys, self.ready, self.song) = (keys, ready, new.clone());
         c
-    }
-
-    /// Posizione attuale in tick.
-    pub fn tick(&self) -> u32 {
-        (self.deck.pos() * self.song.bpm.max(1) as u64 * TPQ as u64 / (self.rate as u64 * 60)) as u32
-    }
-    pub fn seek(&mut self, t: u32) {
-        self.deck.seek(frames(self.song.bpm, self.rate, t));
-    }
-    /// Una battuta di conteggio prima di partire.
-    pub fn count_in(&mut self) {
-        self.deck.count_in();
-    }
-    pub fn counting(&self) -> bool {
-        self.deck.counting()
-    }
-    /// Nota dal vivo sulla traccia `live` (intensità 0 = rilascio).
-    pub fn play(&mut self, key: u8, vel: u8) {
-        if let Some(q) = self.live.and_then(|i| self.keys.get(i)) {
-            q.push((key as u32) << 8 | vel as u32);
-        }
-    }
-    /// Picchi (dB, sinistro e destro) delle tracce del brano e del master, per gli strumenti.
-    pub fn meters(&self) -> (Vec<[f32; 2]>, [f32; 2]) {
-        self.deck.meters()
-    }
-    /// Riempie `out` (L,R interlacciati, i16) e avanza la testina.
-    pub fn render(&mut self, out: &mut [i16]) {
-        self.deck.render(out);
     }
 }
 
-/// Tick in fotogrammi.
-fn frames(bpm: u32, rate: u32, t: u32) -> u64 {
-    t as u64 * rate as u64 * 60 / (bpm.max(1) as u64 * TPQ as u64)
+/// Tick in fotogrammi, per eccesso: tornando indietro (`Deck::tick`) si ritrova lo stesso tick.
+pub(super) fn frames(bpm: u32, rate: u32, t: u32) -> u64 {
+    (t as u64 * rate as u64 * 60).div_ceil(bpm.max(1) as u64 * TPQ as u64)
 }
 
 /// Da dove viene ogni traccia: chi è rimasto com'era e dov'era, chi si è solo spostato, chi è cambiato sul posto.
@@ -745,6 +837,9 @@ mod tests {
     use super::super::*;
     use super::*;
 
+    /// Metà della pila di un processore nel kernel (`x86/kernel/src/smp.rs`).
+    const STACK: usize = 16 << 10;
+
     fn small() -> Song {
         let mut s = (TEMPLATES[1].make)();
         // prime due battute: basta per sentire tutto in un test veloce anche in debug
@@ -820,7 +915,7 @@ mod tests {
             let mut e = Engine::new(&s, 8000, None);
             let mut new = s.clone();
             live(&mut new);
-            let c = e.change(&new, false, &mut Bank::new());
+            let c = e.prep.change(&new, false, &mut Bank::new());
             (c.moves.map(|m| m.0), c.parts.iter().map(|p| p.0).collect::<Vec<_>>(), c.chains.len())
         };
         assert_eq!(told(&|s| s.tracks[1].vol = 20), (None, vec![], 0));
@@ -862,7 +957,7 @@ mod tests {
         let rate = 44_100;
         let mut bank = Bank::new();
         let mut e = Engine::with(&s, rate, None, &mut bank);
-        let mut play = |e: &mut Engine| {
+        let play = |e: &mut Engine| {
             let mut o = vec![0i16; rate as usize / 2 * 2];
             for b in o.chunks_mut(1470 * 2) {
                 e.render(b);
@@ -889,6 +984,91 @@ mod tests {
             std::println!("{name}: scrocchio {click:.0} dB (fermo {still:.0}), volume {level:.1} contro {fresh:.1} da capo");
             assert!(click < still.max(-60.0) + 6.0, "{name}: {click} contro {still}");
             assert!(!whole || (level - fresh).abs() < 1.5, "{name}: {level} contro {fresh}");
+        }
+    }
+
+    /// Diviso in due fa gli stessi campioni che intero, anche con le modifiche, e dice che cosa si sente e quando.
+    #[test]
+    fn diviso_suona_uguale() {
+        let mut s = small();
+        (s.cycle, s.cycle_on) = ((0, 1), true);
+        let mut bank = Bank::new();
+        let mut one = Engine::with(&s, 48_000, None, &mut bank);
+        let (mut far, mut stage) = Engine::with(&s, 48_000, None, &mut bank).split();
+        let (mut a, mut b) = (vec![0i32; 512], vec![0i32; 512]);
+        let mut ticks = Vec::new();
+        for i in 0..1200usize {
+            match i {
+                100 => s.tracks[0].vol = 40,
+                200 => s.tracks[1].fx.comp = 60,
+                300 => s.tracks[2].mute = true,
+                400 => drop(s.tracks.remove(1)),
+                500 => s.bpm += 13,
+                _ => {}
+            }
+            if i % 100 == 0 {
+                one.update(&s, None, &mut bank);
+                assert!(far.update(&s, None, &mut bank));
+            }
+            ticks.push(one.tick());
+            one.deck.render(&mut a, |x| (x.clamp(-1.0, 1.0) * 2147483520.0) as i32);
+            stage.fill(&mut b);
+            assert!(a == b, "blocco {i}");
+            // Si sente ciò che è stato calcolato trenta blocchi fa.
+            if let Some(k) = i.checked_sub(30) {
+                let m = far.heard(k as u64 * 256 + 100).unwrap();
+                assert_eq!((m.at, m.tick), (k as u64 * 256, ticks[k]), "blocco {i}");
+            }
+        }
+        assert_eq!(far.heard(u64::MAX).unwrap().tracks.len(), s.tracks.len());
+        far.seek(96);
+        stage.fill(&mut b);
+        assert_eq!(far.heard(0).map(|m| (m.at, m.tick)), Some((0, 96)));
+    }
+
+    /// Su un processore con una pila piccola come nel kernel, mentre di qua si cambia di tutto.
+    #[test]
+    fn su_un_altro_processore() {
+        use core::sync::atomic::{AtomicBool, Ordering::*};
+        for tpl in [1, 2] {
+            let mut s = (TEMPLATES[tpl].make)();
+            (s.cycle, s.cycle_on) = ((0, 4), true);
+            let mut bank = Bank::new();
+            let (mut far, mut stage) = Engine::with(&s, 48_000, None, &mut bank).split();
+            let go = Arc::new(AtomicBool::new(true));
+            let there = go.clone();
+            let cook = std::thread::Builder::new().stack_size(STACK).spawn(move || {
+                let (mut q, mut n, mut loud) = ([0i32; 512], 0u64, false);
+                while there.load(Acquire) {
+                    stage.fill(&mut q);
+                    loud |= q.iter().any(|x| *x > 1 << 24);
+                    n += 1;
+                }
+                (n, loud)
+            });
+            let n = s.tracks.len();
+            let mut sent = 0;
+            for i in 0..400usize {
+                let k = i % s.tracks.len();
+                match i % 9 {
+                    0 => s.tracks[k].vol = (i % 100) as u8,
+                    1 => s.tracks[k].fx.comp = (i % 90) as u8,
+                    2 => s.tracks[k].mute ^= true,
+                    3 => s.tracks.swap(0, k),
+                    4 if s.tracks.len() < n + 3 => s.tracks.insert(k, s.tracks[k].clone()),
+                    5 if s.tracks.len() > n => drop(s.tracks.remove(k)),
+                    6 => s.tracks[k].fxs.push(plugin::Slot::new(["comp", "limiter", "reverb"][i % 3]).unwrap()),
+                    7 => s.tracks[k].fxs.clear(),
+                    8 if i % 90 == 8 => s.bpm = 80 + i as u32 % 60,
+                    _ => {}
+                }
+                sent += far.update(&s, None, &mut bank) as usize;
+                far.heard(i as u64 * 64);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            go.store(false, Release);
+            let (n, loud) = cook.unwrap().join().unwrap();
+            assert!(sent > 200 && n > 400 && loud, "{sent} modifiche, {n} blocchi");
         }
     }
 
