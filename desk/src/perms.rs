@@ -52,6 +52,7 @@ pub fn set(app: &str, bits: u32, allow: bool) {
 
 /// App cancellata, o aperta senza installarla e poi chiusa: le sue scelte non restano.
 pub fn forget(app: &str) {
+    crate::vie::set(app, crate::vie::Via::Tutte);
     let s = store();
     let n = s.apps.len();
     s.apps.retain(|a| a.0 != app);

@@ -62,6 +62,14 @@ impl Disks {
                         Err(e) => (format!("Non aggiunto al pool: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::AddSpare { disk, guid } => {
+                    let r = kfs::add_spare(disk, guid);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(()) => ("Disco di scorta pronto".into(), false),
+                        Err(e) => (format!("Non aggiunto al pool: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
                     let r = kfs::replace_disk(n, disk, guid);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
@@ -83,7 +91,7 @@ impl Disks {
                     let r = kfs::remove_disk(n);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
-                        Ok(()) => (format!("Disco tolto dal pool: ora {} dischi", self.app.pool.working()), false),
+                        Ok(()) => (format!("Disco tolto dal pool: ora {}", if self.app.pool.working() == 1 { "1 disco".into() } else { format!("{} dischi", self.app.pool.working()) }), false),
                         Err(e) => (format!("Non tolto dal pool: {e}"), true),
                     });
                 }
