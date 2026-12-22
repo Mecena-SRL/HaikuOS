@@ -2554,6 +2554,59 @@ fn server_panel_shares() {
     assert!(s.shares.add(&s.acc, s.actor, "Nuova", "/dischi/y", false).is_err());
 }
 
+/// Una cartella della condivisione si riserva ad alcuni: le regole stanno nel file system (qui finto).
+#[test]
+fn server_cartella_riservata() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::server::{set_regole, Regole, Riservata, Server, DACC, DIR, RIS};
+    use haiku_server::Access;
+    static FATTE: std::sync::Mutex<Vec<(String, Riservata)>> = std::sync::Mutex::new(Vec::new());
+    static R: Regole = Regole {
+        cartelle: |p| {
+            let f = FATTE.lock().unwrap();
+            ["Conti", "Vacanze"].iter().map(|n| (n.to_string(), f.iter().rev().find(|x| x.0 == format!("{p}/{n}")).and_then(|x| x.1.clone()))).collect()
+        },
+        cambia: |p, w| {
+            FATTE.lock().unwrap().push((p.into(), w));
+            true
+        },
+    };
+    set_regole(&R);
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let mut d = desk(w, h);
+        let mut buf = vec![0u32; (w * h) as usize];
+        let id = d.open(AppKind::Server, None);
+        d.settle();
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) }.show(1, false);
+        FATTE.lock().unwrap().clear();
+        let mut click = |d: &mut Desk, z: u16| {
+            // La zona può stare più giù: si scorre finché si vede tutta.
+            for step in 0..60 {
+                d.frame(&mut buf, w as usize);
+                let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+                if let Some(r) = s.hit(z) {
+                    d.click(r.cx(), r.cy());
+                    d.frame(&mut buf, w as usize);
+                    return;
+                }
+                d.pointer(w / 2 + 60, h / 2);
+                d.event(Event::Wheel(if step < 20 { 5 } else { -1 }));
+            }
+            panic!("zona {z} non trovata a {w}x{h}");
+        };
+        let last = || FATTE.lock().unwrap().last().cloned().unwrap();
+        click(&mut d, DIR);
+        click(&mut d, RIS);
+        let (p, who) = last();
+        assert_eq!((p.as_str(), who.as_ref().map(|v| v.len())), ("/dischi/dati/foto/Conti", Some(1)), "nasce solo di chi la crea");
+        // Mamma (il secondo utente) legge.
+        click(&mut d, DACC + 4);
+        assert!(last().1.unwrap().iter().any(|x| x.1 == Access::Read));
+        click(&mut d, RIS);
+        assert_eq!(last().1, None);
+    }
+}
+
 #[test]
 fn server_state_survives_save_and_load() {
     use haiku_desk::apps::server::Server;

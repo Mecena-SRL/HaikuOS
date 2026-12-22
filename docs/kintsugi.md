@@ -162,6 +162,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
 | Limite e spazio garantito per volume (`set_limits`), uso contato blocco per blocco | Fatto | `a_volume_stops_at_its_limit`, `a_volume_keeps_its_guaranteed_space` |
 | Pool pieno: ciò che non ci sta si rifiuta prima di accettarlo, e cancellare funziona sempre | Fatto | `a_full_pool_still_deletes`, `random_ops_on_a_full_pool` |
+| Regole di accesso (ACL, diritti di NFSv4) su file e cartelle, ereditate da ciò che c'è, che nasce e che arriva | Fatto | `access_rules_inherit_and_persist`, `random_access_rules_follow_the_folders`, in rete `x86/scripts/test-nas.sh` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
 | Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
@@ -295,13 +296,18 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
    - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
-4. fatto: quote e spazio garantito per volume. Da fare: **ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+4. fatto: quote e spazio garantito per volume; regole di accesso (ACL). Da fare: **nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
 7. **Deframmentazione in background** per HDD.
 
 ## 9. Limiti attuali, dichiarati
 
+- **Regole di accesso (`src/acl.rs`):** una lista ordinata di «consenti» e «nega» per utente, gruppo o tutti; per ogni diritto vale la prima regola che corrisponde, e le proprie vengono prima delle ereditate. Stanno in una voce a parte dell'albero, e un bit nell'inode dice se ci sono: chi non le usa non paga letture in più.
+  - Oggi le applica solo l'accesso in rete (`Gate`: WebDAV e SFTP), dove possono solo restringere ciò che la condivisione concede. Sulla scrivania le app girano senza un utente finché manca ring 3 (docs/users.md).
+  - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.
+  - Non ci sono le voci «proprietario» e «gruppo del file» di NFSv4, né i segni «solo file» o «un livello solo». Un file con più nomi (hard link) in cartelle diverse tiene le regole dell'ultima che le ha cambiate.
+  - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati.
 - **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
 - **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
