@@ -10,6 +10,7 @@ use haudio::conform;
 use haudio::engine::{Dev, Ear, Engine, Play, Quota, Source, To};
 use haudio::fmt::{Dither, Fmt};
 use haudio::hal::{Card, Config, Kind, Mem};
+use haudio::synth::Synth;
 use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe as Tube;
 use haudio::usb::{Done, Host, Pipe, Usb};
@@ -433,6 +434,33 @@ fn tastiera_midi() {
     k.0.lock().unwrap().gone = true;
     e.rest();
     assert_eq!((down.load(Relaxed), e.cards().count(), e.keys().count()), (0, 1, 0));
+}
+
+/// Le tastiere suonano lo strumento di casa; quando un'app le ascolta, solo lei.
+#[test]
+fn strumento_di_casa() {
+    let (k, keys) = plug(keyboard(), false, 0);
+    let (_, card) = plug(headset(), false, 0);
+    let mut e = Engine::new();
+    e.add_card(Box::new(card));
+    e.add_card(Box::new(keys));
+    let down = Arc::new(AtomicU64::new(0));
+    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone()))), false).unwrap();
+    e.house(Some(id));
+    assert!(e.live::<Step>(id).is_some() && e.live::<Synth>(id).is_none());
+    let press = |e: &mut Engine| {
+        k.0.lock().unwrap().typed.push_back(vec![0x09, 0x90, 60, 100]);
+        (0..2).for_each(|_| { k.1.fetch_add(1000, Relaxed); e.tick(1000) });
+        down.load(Relaxed)
+    };
+    assert_eq!(press(&mut e), 1);
+    let ear = Tube::new(1024);
+    let app = e.listen(7, None, Ear::Pipe(ear.clone())).unwrap();
+    // Il tasto rimasto giù si spegne, il prossimo va all'app.
+    assert_eq!(press(&mut e), 0);
+    assert!(Heard::take(&ear).is_some());
+    e.detach(app);
+    assert_eq!(press(&mut e), 1);
 }
 
 /// Staccata e riattaccata: il suono va sulla scheda che resta, poi torna alla sua.

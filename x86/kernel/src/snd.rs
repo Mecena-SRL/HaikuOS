@@ -23,7 +23,7 @@ use crate::{blkdev, io, pci, timer};
 /// Frequenza di chi suona nel sistema (voce, Studio): il motore la porta a quella della scheda.
 pub const RATE: u32 = 48_000;
 /// Il sistema come app, nelle quote.
-const SYSTEM: u16 = 0;
+pub const SYSTEM: u16 = 0;
 
 static mut ENGINE: Option<Engine> = None;
 /// Schede e loro configurazione PCI (comando, prime due BAR): dopo S3 va riscritta.
@@ -252,6 +252,7 @@ pub fn poll() {
     if now >= NEXT.load(Relaxed) {
         NEXT.store(now + 50_000, Relaxed);
         with(|e| e.rest());
+        crate::synth::poll();
         if crate::usbhid::sounds() && cfg!(feature = "audio-test") {
             selftest();
         }
@@ -261,6 +262,7 @@ pub fn poll() {
 /// Prima di S3: schede ferme, e il giro aspetta `wake`.
 #[cfg_attr(not(feature = "prova-s3"), allow(dead_code))]
 pub fn sleep() {
+    crate::synth::settle();
     with(|e| e.sleep());
     BUSY.store(true, Relaxed);
 }
