@@ -8113,7 +8113,8 @@ impl Desk {
     }
 
     /// Fotogramma completo in `out`: ridisegna della scena solo ciò che è cambiato, poi il puntatore.
-    /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo.
+    /// Ritorna la zona modificata (pixel del dispositivo) da copiare sullo schermo. `out` è quello
+    /// dell'altra volta: per un altro, prima `invalidate`.
     pub fn frame(&mut self, out: &mut [u32], stride: usize) -> Rect {
         let (n, dw) = ((self.dw * self.dh) as usize, self.dw as usize);
         if self.scene.len() != n {
@@ -8499,7 +8500,7 @@ impl Desk {
         }
         self.toasts.clear();
         self.bounce.clear();
-        self.scene_ok = false;
+        self.invalidate();
     }
 
     pub fn window_ids(&self) -> Vec<u32> {
