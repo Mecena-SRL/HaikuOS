@@ -1074,6 +1074,15 @@ impl Session {
                     Err(e) => 0xC007_0000 | e,
                 }
             }
+            // 16, come si usa la maniglia: sempre aspettando che finisca.
+            "NtQueryInformationFile" => match a[4] as u32 {
+                16 if a[3] as u32 >= 4 => {
+                    put32!(a[2], 0x20);
+                    put!(a[1], &pack(&[(0, 8), (4, 8)]));
+                    0
+                }
+                _ => 0xC000_0003,
+            },
             "GetFileAttributesW" => {
                 let p = unix!(a[0]);
                 let cwd = self.p(t)?.cwd;

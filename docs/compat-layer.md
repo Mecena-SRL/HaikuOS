@@ -57,7 +57,7 @@ numeri è sceso da 20 s a 0,4 s sul banco di prova.
 | jq 1.7.1 (C, UCRT) | funziona | funziona | filtri, date, espressioni regolari, matematica |
 
 **Eccezioni** (`apps/hcrt/src/seh.rs`, `cxx.rs`), anche loro dentro il programma: C++ di MinGW e di Visual C++ (tabelle di prima
-del 2019 e di oggi), panic di Rust ripresi con `catch_unwind`, `__try`/`__except`/`__finally`, gestori `AddVectoredExceptionHandler`,
+del 2019 e di oggi), panic di Rust ripresi con `catch_unwind`, errori ripresi con `recover` in Go, `__try`/`__except`/`__finally`, gestori `AddVectoredExceptionHandler`,
 `dynamic_cast` e `typeid`. Un errore della CPU (indirizzo sbagliato, divisione per zero, `int3`) arriva al programma come su
 Windows: il sistema mette registri ed eccezione sul suo stack e salta a `haiku_fault` (`win_fault` in `win.rs`). Se nessuno la
 prende il programma si chiude e il Terminale dice perché. Le tabelle di oggi non le scrive nessun compilatore libero: la lettura è
