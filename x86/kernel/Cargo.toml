@@ -81,6 +81,8 @@ nv-ce = []
 iommu = []
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
+# Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).
+prova-nmi = []
 # Prova delle difese da Spectre: finge una CPU che le ha tutte (scripts/test-spectre.sh).
 prova-spectre = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
