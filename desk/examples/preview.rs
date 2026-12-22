@@ -2968,6 +2968,51 @@ fn main() {
         (0..11).for_each(|_| d.key(Key::Left, su));
         shot(&mut d, &dir, "accanto_scena");
     }
+    if want("stretta") {
+        // La barra di Carta quando non ci sta: gli altri strumenti sotto i tre puntini.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        if d.w > 1000 {
+            d.set_frame(id, haiku_desk::geom::Rect::new(d.w / 4, 60, 400, 460));
+        }
+        d.settle();
+        d.type_text("Il laboratorio apre alle nove.");
+        d.settle();
+        shot(&mut d, &dir, "stretta");
+        // SAFETY: il foglio davanti è Carta.
+        let c = unsafe { &mut *(&mut *d.wins.last_mut().unwrap().app as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::documents::Documents) };
+        c.c.act(55);
+        d.settle();
+        shot(&mut d, &dir, "stretta_aperta");
+    }
+    if want("inizio") {
+        // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
+        for (k, n) in [(AppKind::Documents, "carta"), (AppKind::Griglia, "griglia"), (AppKind::Scena, "scena")] {
+            let mut d = new(12);
+            for j in [2, 3] {
+                d.avvia(k);
+                d.settle();
+                shot(&mut d, &dir, &format!("inizio_{n}{j}"));
+                (0..j).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                d.type_text("1");
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                let id = d.wins.last().unwrap().id;
+                d.close(id);
+                d.settle();
+            }
+            d.avvia(k);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}"));
+            d.key(Key::Right, Mods::NONE);
+            shot(&mut d, &dir, &format!("inizio_{n}_scelto"));
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}_modello"));
+        }
+    }
     if want("colore") {
         // La scelta del colore in Carta e sulla lavagna, il contagocce, le guide.
         let mut d = new(12);

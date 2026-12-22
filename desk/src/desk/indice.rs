@@ -155,7 +155,7 @@ fn pulisci(v: &mut Vec<Scaffale>) {
 }
 
 /// «10 min fa», «alle 9:40», «ieri», «lunedì», «3 dicembre».
-fn quando(t: u32, ora: u32) -> String {
+pub(crate) fn quando(t: u32, ora: u32) -> String {
     let tr = crate::lang::tr;
     let (g, og) = (t / 1440, ora / 1440);
     match ora.saturating_sub(t) {

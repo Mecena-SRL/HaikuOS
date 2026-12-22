@@ -30,6 +30,7 @@ mod barra;
 mod blocco;
 mod giorno;
 mod indice;
+pub(crate) use indice::quando;
 mod isole;
 mod lavori;
 use isole::Tinta;
@@ -379,7 +380,7 @@ fn ctl_sign(p: &mut Painter, k: usize, cx: i32, cy: i32, d: i32, t: i32, dentro:
 
 /// Il rettangolo accanto a `rs[from]` nella direzione della freccia: ←→ sulla stessa riga, ↑↓ più in
 /// basso o più in alto; a pari, il più vicino (Pannello rapido, scrivania, Tavoli, Avvisi).
-fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
+pub(crate) fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
     let (dx, dy) = match k {
         Key::Left => (-1, 0),
         Key::Right => (1, 0),
@@ -1316,6 +1317,14 @@ impl Desk {
         self.foglio(app, file.filter(|_| !prop))
     }
 
+    /// L'app avviata da una persona, senza un documento: chi ha dei modelli parte da lì.
+    pub fn avvia(&mut self, k: AppKind) -> u32 {
+        match apps::inizio::Inizio::di(k, &self.fs, self.now_min()) {
+            Some(a) => self.foglio(Box::new(a), None),
+            None => self.open(k, None),
+        }
+    }
+
     /// Un foglio nuovo con dentro `app`, davanti a tutti. Ritorna l'id.
     fn foglio(&mut self, app: Box<dyn App>, file: Option<Id>) -> u32 {
         let k = app.kind();
@@ -1633,6 +1642,22 @@ impl Desk {
                 Chiede::Menu(v, x, y) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.open_context(v, x, y, Some(id)),
                 Chiede::Colore(c) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.colore_apri(id, c),
                 Chiede::Menu(..) | Chiede::Colore(_) => {}
+                Chiede::Diventa(a, f) => {
+                    let gia = f.and_then(|f| self.wins.iter().find(|w| w.id != id && (w.file == Some(f) || w.doc == Some(f)))).map(|w| w.id);
+                    if let Some(altro) = gia {
+                        self.leva(id);
+                        return self.focus_id(altro);
+                    }
+                    if let Some(f) = f {
+                        let ora = self.now_min();
+                        self.fs.touch_recent(f, ora);
+                    }
+                    if let Some(i) = self.index(id) {
+                        (self.wins[i].app, self.wins[i].file) = (a, f);
+                        self.autosave(id);
+                        self.scene_ok = false;
+                    }
+                }
                 Chiede::Chiudi => self.leva(id),
                 Chiede::Apri(a) => {
                     let id = self.foglio(a, None);
@@ -2736,7 +2761,7 @@ impl Desk {
                     self.open(k, Some(f));
                 }
                 Req::Launch(k) => {
-                    self.open(k, None);
+                    self.avvia(k);
                 }
                 Req::Unlock(k) => {
                     self.unlock_for = Some(k);
@@ -5909,7 +5934,7 @@ impl Desk {
             }
             11 | 30 => {
                 let k = self.active_app().unwrap_or(AppKind::Files);
-                self.open(k, None);
+                self.avvia(k);
             }
             12 => {
                 if let Some(t) = top {
@@ -5999,7 +6024,7 @@ impl Desk {
             }
             900 => {
                 if let Some(k) = self.ctx_target {
-                    self.open(k, None);
+                    self.avvia(k);
                 }
             }
             902 => {
@@ -6203,7 +6228,7 @@ impl Desk {
                 match last {
                     Some(id) => self.focus_id(id),
                     None => {
-                        self.open(k, None);
+                        self.avvia(k);
                     }
                 }
             }
@@ -6289,7 +6314,7 @@ impl Desk {
         self.overlay = Overlay::None;
         match hit {
             SearchHit::App(a) => {
-                self.open(a, None);
+                self.avvia(a);
             }
             SearchHit::File(f) => self.open_file(f),
             SearchHit::Place(d) => {

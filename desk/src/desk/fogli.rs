@@ -82,7 +82,12 @@ impl Desk {
             self.wins[i].app.autosave(&mut cx)
         };
         self.scene_ok &= f.is_none(); // il segno del salvataggio nel titolo
-        if f.is_some() && self.wins[i].doc != f {
+        if let Some(n) = f.filter(|_| self.wins[i].doc != f) {
+            // Un documento nato qui è fra gli ultimi come uno aperto.
+            if self.wins[i].file != f {
+                let ora = self.now_min();
+                self.fs.touch_recent(n, ora);
+            }
             self.wins[i].file = f;
         }
         self.wins[i].doc = f;

@@ -44,6 +44,24 @@ const PDF: u16 = 1317;
 const SHEET: u16 = 1318;
 const COLORE: u16 = 1319;
 
+/// I modelli, nell'ordine di `App::modelli`: il colore e le diapositive, una per riga, coi punti dopo «|».
+fn modelli() -> [(u32, &'static str); 3] {
+    [
+        (0x2B6FD8, say(
+            "Nome del progetto|In una riga, che cosa è\nIl problema|Chi ce l'ha|Quanto gli costa oggi|Perché adesso\nLa nostra idea|Che cosa facciamo|Che cosa cambia per chi la usa\nCome funziona|Primo passo|Secondo passo|Terzo passo\nTempi e costi|Quando si comincia|Quando è pronto|Quanto serve\nChe cosa vi chiediamo|Una cosa sola, chiara",
+            "Project name|What it is, in one line\nThe problem|Who has it|What it costs them today|Why now\nOur idea|What we do|What changes for the people who use it\nHow it works|First step|Second step|Third step\nTime and cost|When it starts|When it is ready|What it takes\nWhat we are asking|One thing only, clear",
+        )),
+        (0x208F5A, say(
+            "L'argomento della lezione|Materia, classe\nChe cosa impariamo oggi|La prima cosa|La seconda cosa\nLe parole da sapere|Parola: che cosa vuol dire|Parola: che cosa vuol dire\nUn esempio|Da dove si parte|Che cosa si fa|Che cosa ne esce\nProviamo insieme|La domanda|Cinque minuti, a coppie\nPer casa|Pagine da leggere|Esercizi da fare",
+            "The topic of the lesson|Subject, class\nWhat we learn today|The first thing|The second thing\nWords to know|Word: what it means|Word: what it means\nAn example|Where it starts|What we do|What comes out\nLet's try together|The question|Five minutes, in pairs\nHomework|Pages to read|Exercises to do",
+        )),
+        (0x7653D6, say(
+            "Il titolo del racconto|Un luogo, un anno\nDove siamo|Il posto|Chi c'è\nChe cosa succede|Quel che rompe la quiete\nChe cosa si rischia|Se va bene|Se va male\nCome finisce|L'ultima immagine\nGrazie|Nome Cognome",
+            "The title of the story|A place, a year\nWhere we are|The place|Who is there\nWhat happens|What breaks the quiet\nWhat is at stake|If it goes well|If it goes badly\nHow it ends|The last image\nThank you|Full Name",
+        )),
+    ]
+}
+
 fn import_error() -> &'static str {
     say(
         "PPTX illeggibile, non supportato o oltre i limiti (40 diapositive, 4 KB di testo ciascuna).",
@@ -280,6 +298,8 @@ pub struct Scena {
     slides: Vec<Slide>,
     /// Il colore di fili e pallini, uno per tutta la presentazione.
     pub tinta: u32,
+    /// Come si chiama finché non ha un file.
+    nome: &'static str,
     /// Il foglietto del colore è chiesto.
     colora: bool,
     cur: usize,
@@ -333,6 +353,7 @@ impl Scena {
             own,
             slides,
             tinta,
+            nome: "Senza titolo",
             colora: false,
             cur: 0,
             edit: file.is_none().then_some(Field::Title),
@@ -731,7 +752,7 @@ impl Scena {
         let name = match own {
             Some(f) => cx.fs.node(f).name.clone(),
             None => {
-                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo", |f| cx.fs.node(f).name.as_str());
+                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or(crate::lang::tr(self.nome), |f| cx.fs.node(f).name.as_str());
                 cx.fs.free_name(docs, &format!("{}.pptx", n.rsplit_once('.').map_or(n, |(s, _)| s)))
             }
         };
@@ -867,7 +888,7 @@ impl App for Scena {
     }
 
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| self.nome.into())
     }
 
     fn size(&self) -> (i32, i32) {
@@ -876,6 +897,21 @@ impl App for Scena {
 
     fn min_size(&self) -> (i32, i32) {
         (320, 220)
+    }
+
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&["Vuoto", "Progetto", "Lezione", "Racconto"], (160, 90))
+    }
+
+    fn modello(&mut self, k: usize, _ora: u32) {
+        let (c, t) = modelli()[k - 1];
+        (self.tinta, self.nome) = (c, self.modelli().0[k]);
+        self.slides = t.split('\n').map(|l| Slide::from(&l.replace('|', "\n"))).collect();
+        self.edit = None;
+    }
+
+    fn in_piccolo(&self, p: &mut Painter, r: Rect, _th: &crate::theme::Theme) {
+        paint_thumb(p, &self.slides[0], r, true, self.tinta);
     }
 
     fn typing(&self) -> bool {
