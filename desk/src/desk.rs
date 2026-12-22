@@ -1576,6 +1576,7 @@ impl Desk {
         while let Some(c) = self.index(id).filter(|&i| self.wins[i].anim.is_none_or(|a| a.kind != AnimKind::Close)).and_then(|i| self.wins[i].app.chiede()) {
             match c {
                 Chiede::Misura(w, h, centra) => self.dai_misura(id, w, h, centra),
+                Chiede::Davanti => self.focus_id(id),
                 Chiede::Chiudi => self.leva(id),
                 Chiede::Apri(a) => {
                     let id = self.foglio(a, None);
@@ -3452,6 +3453,9 @@ impl Desk {
             let scrive = self.campo_di_sistema().is_some_and(|c| { let v = c.vista.borrow(); v.r.contains(x, y) && !v.canc.contains(x, y) });
             return if scrive { Cursor::Text } else { Cursor::Arrow };
         }
+        if let Some(i) = self.sopra_at(x, y) {
+            return self.wins[i].app.hover(x, y);
+        }
         if let Some(i) = self.win_at(x, y) {
             let f = self.wins[i].frame;
             let e = self.edge_at(&f, x, y);
@@ -3605,9 +3609,14 @@ impl Desk {
         self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s))
     }
 
+    /// Il foglio davanti, se in (x, y) ha un menu suo che gli sta sopra (`App::sopra`).
+    fn sopra_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.top_index().filter(|&i| self.overlay == Overlay::None && self.wins[i].app.sopra().iter().any(|r| r.contains(x, y)))
+    }
+
     fn win_at(&self, x: i32, y: i32) -> Option<usize> {
         let g = self.th.u;
-        self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y))
+        self.sopra_at(x, y).or_else(|| self.wins.iter().rposition(|w| w.space == self.space && !w.min && w.anim.map_or(true, |a| a.kind != AnimKind::Close) && w.frame.inset(-g).contains(x, y)))
     }
 
     /// Menu dell'app nella barra in alto (come il Mac, Ivan 20/12/2026): solo sulla scrivania; tablet,
@@ -4074,6 +4083,20 @@ impl Desk {
             if self.cap_thumb_rect().contains(x, y) {
                 self.cap_thumb = None;
                 self.open_file(f);
+                return;
+            }
+        }
+        // Un menu aperto da un programma ospitato: il clic è suo, e altrove lo chiude.
+        if let Some(i) = self.top_index().filter(|&i| !self.wins[i].app.sopra().is_empty()) {
+            let (suo, id) = (self.sopra_at(x, y).is_some(), self.wins[i].id);
+            let mut cx = ctx!(self);
+            self.wins[i].app.down(&mut cx, x, y, clicks, mods);
+            if suo {
+                self.drag = Drag::App { id };
+                return self.process_reqs();
+            }
+            self.wins[i].app.up(&mut cx, x, y);
+            if self.wins[i].frame.contains(x, y) && y >= self.wins[i].frame.y + self.top_h(i) {
                 return;
             }
         }
@@ -6744,6 +6767,7 @@ impl Desk {
         if self.bar_visible() {
             self.paint_bar(p);
         }
+        self.paint_sopra(p);
         self.paint_preso(p);
         self.paint_closed(p);
         self.paint_cartellini(p);
@@ -7862,6 +7886,16 @@ impl Desk {
         p.shadow(r, rad, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
         p.rrect(r, rad, th.window);
         p.stroke(r, rad, 1, th.sep);
+    }
+
+    /// I menu e gli elenchi del programma ospitato che è davanti (`App::sopra`).
+    fn paint_sopra(&mut self, p: &mut Painter) {
+        let fermo = self.space_anim.is_none() && self.overlay != Overlay::Mission && !self.ia_vista();
+        let Some(i) = self.top_index().filter(|&i| fermo && self.wins[i].anim.is_none()) else { return };
+        for (n, r) in self.wins[i].app.sopra().into_iter().enumerate() {
+            self.paper(p, r, 8);
+            self.wins[i].app.draw_sopra(p, n, 8);
+        }
     }
 
     fn paint_menu(&mut self, p: &mut Painter) {

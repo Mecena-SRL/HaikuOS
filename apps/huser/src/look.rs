@@ -34,6 +34,11 @@ pub fn slab(p: &Pen, r: Rect, k: f32, fill: u32, edge: u32, w: f32) {
     p.path(&rr(r, k, 0.0), &Ink::Solid(edge));
     p.path(&rr(r, k, w), &Ink::Solid(fill));
 }
+/// Lo stesso, con dentro un colore del programma.
+pub fn ring(p: &Pen, r: Rect, k: f32, fill: &Ink, edge: u32) {
+    p.path(&rr(r, k, 0.0), &Ink::Solid(edge));
+    p.path(&rr(r, k, 1.0), fill);
+}
 fn plain<'a>(j: &'a Job) -> Pen<'a> {
     Pen { rop: 13, ..j.pen() }
 }
@@ -66,7 +71,7 @@ pub fn check(j: &Job, r: Rect, round: bool, h: How) {
     let c = Ink::Solid(if h.off { GREY } else { PAPER });
     match (h.on, round) {
         (0, _) => {}
-        (_, true) => p.path(&rr(q, 16.0, n as f32 / 3.2), &c),
+        (_, true) => p.path(&rr(q, n as f32 / 2.0, n as f32 / 3.2), &c),
         (2, _) => p.fill(Rect::new(q.l + 4, q.t + n / 2 - 1, q.r - 4, q.t + n / 2 + 1), &c),
         _ => p.thick(&[(q.l + n / 4, q.t + n / 2), (q.l + n * 7 / 16, q.b - n * 5 / 16 - 1), (q.r - n / 4 - 1, q.t + n * 5 / 16)], false, 2, &c),
     }
