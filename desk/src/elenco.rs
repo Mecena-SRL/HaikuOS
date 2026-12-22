@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 pub const RAMO: i32 = 16;
 /// Aria fra il bordo di una colonna e le sue parole.
 const ARIA: i32 = 8;
-/// Una colonna più stretta di così sparisce, partendo dall'ultima; tirando il bordo ci si ferma prima.
+/// Tirando il bordo una colonna non diventa più stretta di così.
 const MINIMA: i32 = 56;
 
 /// Una riga d'albero profonda `dep`: un filo per ogni livello sopra di lei (non sulla riga scelta) e, se ha
@@ -53,6 +53,8 @@ pub enum Testa {
 pub struct Colonne {
     base: &'static [i32],
     parti: Vec<i32>,
+    /// Una colonna che di partenza sarebbe più stretta di così non si mostra.
+    comoda: i32,
     /// I titoli come sono disegnati: la riga e la larghezza d'aiuto dei bordi. Due se la vista è divisa.
     teste: Vec<(Rect, i32)>,
     /// Il bordo che si tira: colonna alla sua destra, x di partenza, larghezza della tabella, parti di partenza.
@@ -62,17 +64,17 @@ pub struct Colonne {
 impl Colonne {
     /// `base`: le parti di partenza, in millesimi della larghezza.
     pub fn new(base: &'static [i32]) -> Colonne {
-        Colonne { base, parti: base.iter().map(|b| b * 16).collect(), teste: Vec::new(), presa: None }
+        Colonne { base, parti: base.iter().map(|b| b * 16).collect(), comoda: MINIMA, teste: Vec::new(), presa: None }
     }
 
     /// Le celle di una riga larga come `r`; vuote quelle che non ci stanno.
     pub fn celle(&self, r: Rect) -> Vec<Rect> {
         let mut n = self.parti.len();
-        let tot = |n: usize| self.parti[..n].iter().sum::<i32>().max(1);
-        while n > 2 && (1..n).any(|k| r.w * self.parti[k] / tot(n) < MINIMA) {
+        let tot = |v: &[i32], n: usize| v[..n].iter().sum::<i32>().max(1);
+        while n > 2 && (1..n).any(|k| r.w * self.base[k] / tot(self.base, n) < self.comoda) {
             n -= 1;
         }
-        let (t, mut s, mut x) = (tot(n), 0, r.x);
+        let (t, mut s, mut x) = (tot(&self.parti, n), 0, r.x);
         (0..self.parti.len())
             .map(|k| {
                 s += self.parti[k];
@@ -92,6 +94,7 @@ impl Colonne {
     /// I titoli in `r`: parola e, vero, colonna di numeri (a destra); `ordine` è la colonna che ordina e se va
     /// all'indietro. Ritorna le celle, per le righe sotto.
     pub fn testa(&mut self, p: &mut Painter, ic: &mut Icons, r: Rect, nomi: &[(&str, bool)], ordine: Option<(usize, bool)>, th: &Theme) -> Vec<Rect> {
+        self.comoda = th.fs_small * 7;
         let (celle, fs, lato) = (self.celle(r), th.fs_small, if th.row_h >= 44 { 12 } else { 5 });
         for (k, (c, &(nome, destra))) in celle.iter().zip(nomi).enumerate().filter(|x| x.1 .0.w > 0) {
             let freccia = ordine.filter(|o| o.0 == k).map(|o| if o.1 { Sym::Down } else { Sym::Up });
@@ -151,7 +154,7 @@ impl Colonne {
         let (r, t, k) = self.sotto(x, y)?;
         if t == Testa::Bordo {
             if clicks >= 2 {
-                *self = Colonne { teste: core::mem::take(&mut self.teste), ..Colonne::new(self.base) };
+                *self = Colonne { comoda: self.comoda, teste: core::mem::take(&mut self.teste), ..Colonne::new(self.base) };
             } else {
                 self.presa = Some((k, x, r.w, self.parti.clone()));
             }
@@ -165,7 +168,7 @@ impl Colonne {
         // Parti per punto, contando solo le colonne in vista.
         let n = self.celle(Rect::new(0, 0, *w, 1)).iter().filter(|c| c.w > 0).count();
         let tot: i32 = p0[..n].iter().sum();
-        let min = (MINIMA + 4) * tot / w.max(&1);
+        let min = MINIMA * tot / w.max(&1);
         let (a, b) = (p0[k - 1], p0[*k]);
         let d = ((x - da) * tot / w.max(&1)).clamp((min - a).min(0), (b - min).max(0));
         (self.parti[k - 1], self.parti[*k]) = (a + d, b - d);

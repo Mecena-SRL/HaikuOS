@@ -101,6 +101,8 @@ enum Act {
     Go(Id),
     /// «Invia a…»: una copia della scelta in questa cartella.
     Send(Id),
+    /// «Sposta in…»: la scelta va in questa cartella.
+    Move(Id),
     /// Il tipo di file, scegliendone uno per un programma.
     Tipo(usize),
 }
@@ -174,6 +176,10 @@ pub struct Files {
     s_kind: Option<usize>,
     /// Ci sono file da incollare (`Ctx::file_clip`, comune con la scrivania): per il ☰, che non ha `cx`.
     incolla: bool,
+    /// Si guarda il Cestino.
+    cestino: bool,
+    /// Quanto è alta la riga del totale.
+    tot_h: i32,
     drag: FDrag,
     band: Option<Rect>,
     /// Portati col puntatore: i file, prima quello preso, e il riquadro da cui viene.
@@ -270,6 +276,8 @@ impl Files {
             s_body: false,
             s_kind: None,
             incolla: false,
+            cestino: false,
+            tot_h: 0,
             drag: FDrag::None,
             band: None,
             preso: (Vec::new(), Rect::default()),
@@ -474,8 +482,9 @@ impl Files {
         self.elenca(fs, p).0
     }
 
-    /// Gli elementi in vista e i gruppi: (posto del titolo fra gli elementi, nome, quanti ne ha dentro).
-    fn elenca(&self, fs: &Fs, p: &Pane) -> (Vec<Id>, Vec<(usize, String, usize)>) {
+    /// Gli elementi in vista, i gruppi (posto del titolo fra gli elementi, nome, quanti ne ha dentro) e gli
+    /// elementi nei gruppi piegati.
+    fn elenca(&self, fs: &Fs, p: &Pane) -> (Vec<Id>, Vec<(usize, String, usize)>, Vec<Id>) {
         let q = self.search.text.trim();
         let mut v = if self.searching && (!q.is_empty() || self.s_kind.is_some()) {
             let base = if p.dir < VIRT && fs.exists(p.dir) && !self.s_all { p.dir } else { fs.home };
@@ -515,12 +524,12 @@ impl Files {
         let rami = p.view == View::List && !p.expanded.is_empty();
         let grouped = self.group != Group::None && matches!(p.view, View::Icons | View::List);
         if !rami && !grouped {
-            return (v, Vec::new());
+            return (v, Vec::new(), Vec::new());
         }
         // Gruppi vicini; dentro il gruppo resta l'ordine scelto (sort_by è stabile). Piegato, resta il titolo.
         let mut k: Vec<((u32, String), Id)> = v.into_iter().map(|i| (if grouped { self.group_key(fs, i) } else { (0, String::new()) }, i)).collect();
         k.sort_by(|a, b| a.0.cmp(&b.0));
-        let (mut out, mut gruppi) = (Vec::new(), Vec::<(usize, String, usize)>::new());
+        let (mut out, mut gruppi, mut fuori) = (Vec::new(), Vec::<(usize, String, usize)>::new(), Vec::new());
         for ((_, g), id) in k {
             if grouped {
                 match gruppi.last_mut() {
@@ -528,12 +537,13 @@ impl Files {
                     _ => gruppi.push((out.len(), g.clone(), 1)),
                 }
                 if self.chiusi.contains(&g) {
+                    fuori.push(id);
                     continue;
                 }
             }
             if rami { self.rami(fs, id, &p.expanded, &mut out) } else { out.push(id) }
         }
-        (out, gruppi)
+        (out, gruppi, fuori)
     }
 
     /// `id` e, se è una cartella aperta, quello che ha dentro.
@@ -960,9 +970,9 @@ impl Files {
         self.popup = None;
         match a {
             Act::Go(d) => self.go(d),
-            Act::Send(d) => {
+            Act::Send(d) | Act::Move(d) => {
                 let ids = self.pane().sel.clone();
-                self.transfer(cx, &ids, d, true);
+                self.transfer(cx, &ids, d, matches!(a, Act::Send(_)));
             }
             Act::Tipo(i) => _ = self.scelta.as_mut().map(|s| s.q.kind = i),
         }
@@ -1163,13 +1173,13 @@ impl Files {
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, pi: usize, active: bool) {
         let th = *cx.th;
         let pane = self.tab.panes[pi].clone();
-        let (items, gruppi) = self.elenca(cx.fs, &pane);
+        let (items, gruppi, fuori) = self.elenca(cx.fs, &pane);
         let mut teste = gruppi.iter().peekable();
         let mut cells = Vec::new();
         let old = p.clip_to(r);
         let area = r;
         let scroll = pane.scroll;
-        let content_h;
+        let mut content_h;
         let sopra = self.hot;
         let hot = |id: Id| sopra == Some((pi, id));
         // Dove stava ciò che si porta resta l'incavo.
@@ -1269,9 +1279,10 @@ impl Files {
                 let rh = th.row_h;
                 let (hdr, body) = area.split_top(rh);
                 let (tot, body) = body.split_bottom(rh);
+                self.tot_h = rh;
                 let ordine = SORTS.iter().position(|s| *s == self.sort).map(|k| (k, self.desc));
                 let celle = self.colonne.testa(p, cx.icons, hdr, &[("Nome", false), ("Data di modifica", false), ("Dimensione", true), ("Tipo", false)], ordine, &th);
-                let (a, b) = self.totale(cx.fs, &pane, &items);
+                let (a, b) = self.totale(cx.fs, &pane, &[&items[..], &fuori].concat());
                 self.colonne.totale(p, tot, &[(0, &a, false), (2, &b, true)], &th);
                 let oc = p.clip_to(body);
                 let mut y = body.y - scroll;
@@ -1364,7 +1375,10 @@ impl Files {
                 content_h = area.h;
             }
         }
-        if items.is_empty() && pane.view != View::Columns {
+        if pane.sel.len() > 1 {
+            content_h += ui::scelti_h(&th);
+        }
+        if items.is_empty() && gruppi.is_empty() && pane.view != View::Columns {
             let (s, t, f) = match () {
                 _ if self.searching => (Sym::Search, "Nessun risultato", "Prova con meno parole, o cerca in un'altra cartella."),
                 _ if pane.dir == cx.fs.trash => (Sym::Trash, "Il Cestino è vuoto", "Quello che butti resta qui finché non lo svuoti."),
@@ -1733,6 +1747,21 @@ impl App for Files {
         Some(self.status.as_str()).filter(|_| self.pane().view != View::List)
     }
 
+    fn scelti(&self) -> Option<Scelti> {
+        let p = self.pane();
+        if p.sel.len() < 2 || self.scelta.is_some() || self.popup.is_some() {
+            return None;
+        }
+        let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
+        let verbi = if self.cestino {
+            vec![v("Ripristina", "", 208, Sym::Back)]
+        } else {
+            vec![v("Sposta in…", "", 215, Sym::Folder), v("Invia a…", "", 210, Sym::Share), v("Copia", "Ctrl C", 206, Sym::Copy), v("Comprimi", "", 211, Sym::Archivio), v("Rinomina…", "F2", 203, Sym::Rename), v("Sposta nel Cestino", "Canc", 205, Sym::Trash)]
+        };
+        let sotto = if p.view == View::List { self.tot_h } else { 0 };
+        Some(Scelti { area: p.rect.split_bottom(sotto).1, conto: format!("{} {}", p.sel.len(), say("scelti", "selected")), verbi, lascia: 214 })
+    }
+
     fn has_toolbar(&self) -> bool {
         true
     }
@@ -1880,6 +1909,7 @@ impl App for Files {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
         self.now = cx.now_min;
+        self.cestino = self.pane().dir == cx.fs.trash;
         self.incolla = !cx.file_clip.0.is_empty();
         self.tag_r.clear();
         self.star_r.clear();
@@ -1958,7 +1988,7 @@ impl App for Files {
             }
         }
         // Selezione: solo ciò che si vede (ricerca, filtro, nascosti cambiano l'elenco).
-        let items = self.items(cx.fs);
+        let (mut items, _, fuori) = self.elenca(cx.fs, self.pane());
         self.pane_mut().sel.retain(|s| items.contains(s));
         // Ispettore di sistema (isola a destra, con la ×).
         self.info_x = Rect::default();
@@ -1972,6 +2002,7 @@ impl App for Files {
             self.info_x = ui::chiudi(p, cx.icons, ir, &th);
         }
         // Stato: conteggio e dimensione (Dolphin).
+        items.extend(fuori);
         self.trovati = items.len();
         let (conto, peso) = self.totale(cx.fs, self.pane(), &items);
         self.status = if self.pane().sel.is_empty() { conto } else { format!("{conto} ({peso})") };
@@ -2272,6 +2303,7 @@ impl App for Files {
 
     /// Passaggio del puntatore (Dolphin): luogo o file sotto il puntatore, voce del menu interno.
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        self.mouse = (x, y);
         let mut hot = None;
         if let Some(pp) = self.popup.as_mut() {
             if pp.r.contains(x, y) {
@@ -2559,6 +2591,7 @@ impl App for Files {
                     self.open_item(cx, s);
                 }
             }
+            Key::Esc if sel.len() > 1 => self.pane_mut().sel.clear(),
             Key::Esc if self.searching => self.close_search(),
             Key::F(2) => self.start_rename(cx.fs),
             Key::Char(' ') if !cmd => {
@@ -2819,14 +2852,16 @@ impl App for Files {
                     self.estrai(cx, s);
                 }
             }
-            // «Invia a…» (destra nella rosa): l'altra vista e i luoghi di casa.
-            210 => {
+            214 => self.pane_mut().sel.clear(),
+            // «Invia a…» e «Sposta in…»: l'altra vista e i luoghi di casa.
+            210 | 215 => {
+                let atto = if id == 210 { Act::Send } else { Act::Move };
                 let here = self.pane().dir;
                 let t = self.tab();
                 let other = (t.panes.len() > 1).then(|| t.panes[1 - t.active].dir).filter(|&d| d < VIRT && d != here);
-                let mut items: Vec<(String, Act)> = other.map(|d| ("Altra vista".into(), Act::Send(d))).into_iter().collect();
+                let mut items: Vec<(String, Act)> = other.map(|d| ("Altra vista".into(), atto(d))).into_iter().collect();
                 let fs = &*cx.fs;
-                items.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().filter(|&d| d != here).map(|d| (Self::dir_name(fs, d), Act::Send(d))));
+                items.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().filter(|&d| d != here).map(|d| (Self::dir_name(fs, d), atto(d))));
                 self.popup = Some(Popup { at: self.mouse, items, sel: 0, r: Rect::default() });
             }
             _ => {}

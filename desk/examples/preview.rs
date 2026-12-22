@@ -2702,6 +2702,32 @@ fn main() {
         d.key(Key::Delete, Mods::NONE);
         shot(&mut d, &dir, "desk_foto_cestino");
     }
+    if want("scelta") {
+        // Scelta multipla: in File (icone ed elenco) e in Foto, coi comandi in basso.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for (v, n) in [(View::Icons, "scelta_icone"), (View::List, "scelta_elenco")] {
+            let mut d = new(12);
+            let id = d.open(AppKind::Files, None);
+            d.settle();
+            let docs = d.fs.docs;
+            let f = files_of(&mut d, id);
+            f.go(docs);
+            f.set_view(v);
+            shot(&mut d, &dir, n);
+            let w: Vec<_> = d.fs.sorted(docs, haiku_desk::fs::Sort::Name, false)[1..4].iter().map(|&i| files_of(&mut d, id).cell(i).unwrap()).collect();
+            for (k, r) in w.iter().enumerate() {
+                d.mods = if k > 0 { ctrl } else { Mods::NONE };
+                d.click(r.cx(), r.y + 10);
+                d.mods = Mods::NONE;
+            }
+            shot(&mut d, &dir, n);
+        }
+        let mut d = new(12);
+        d.open(AppKind::Photos, None);
+        shot(&mut d, &dir, "scelta_foto");
+        d.key(Key::Char('a'), ctrl);
+        shot(&mut d, &dir, "scelta_foto_tutte");
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

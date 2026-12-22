@@ -655,6 +655,17 @@ pub struct Fascia {
     pub chiudi: Option<u16>,
 }
 
+/// Più cose scelte insieme (`App::scelti`): il sistema mostra i comandi che valgono per tutte in una capsula in
+/// basso al centro di `area`, dopo il conto; la × lascia la scelta.
+pub struct Scelti {
+    pub area: Rect,
+    /// «3 scelti».
+    pub conto: String,
+    /// I primi due con la parola, se ci sta; gli altri solo il segno. Ognuno ha il suo segno.
+    pub verbi: Vec<MenuItem>,
+    pub lascia: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -683,6 +694,10 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// Da due cose scelte in su: quante sono e che cosa se ne può fare.
+    fn scelti(&self) -> Option<Scelti> {
+        None
+    }
     /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
     fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
         None
