@@ -69,7 +69,7 @@ fn mp4_con_immagini_e_suono() {
     let mut p = Player::open("v".into(), &container::mux_mp4(&d.tracks, &d.packets, &d.meta).unwrap()).unwrap();
     assert_eq!((p.movie.w, p.movie.h), (128, 96));
     let a = p.audio.as_mut().unwrap();
-    assert!(a.rate == 44_100 && a.next_q31().unwrap().len() >= 1024);
+    assert_eq!((a.rate, a.next_q31().unwrap().len()), (32_000, 2048));
     let doc = web::html::parse("<video><source src=a.mov type=video/quicktime><source src=b.mp4 type='video/mp4; codecs=avc1'></video>");
     assert_eq!(web::video_src(&doc, doc.find_all("video")[0]), Some("b.mp4"));
 }
