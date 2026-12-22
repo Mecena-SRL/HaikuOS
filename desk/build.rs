@@ -27,7 +27,7 @@ fn main() {
 /// i file vecchi non valgono più (`rcache::ART_HASH`).
 fn art_hash() {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for f in ["src/art.rs", "src/geom.rs", "src/paint.rs"] {
+    for f in ["src/art.rs", "../hdraw/src/geom.rs", "../hdraw/src/px.rs", "../hdraw/src/tela.rs"] {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(f);
         println!("cargo:rerun-if-changed={}", p.display());
         for b in fs::read(&p).expect("sorgente del disegno") {

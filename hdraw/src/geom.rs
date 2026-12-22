@@ -130,6 +130,12 @@ pub fn over(dst: u32, src: Color, cov: u32) -> u32 {
     0xFF00_0000 | rb | g
 }
 
+/// Aggiunge numeri a un'impronta a 64 bit.
+#[inline]
+pub fn trita(h: u64, v: &[i32]) -> u64 {
+    v.iter().fold(h, |h, &x| (h.rotate_left(23) ^ x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
 /// Luminanza approssimata 0..=255.
 pub const fn luma(c: Color) -> u32 {
     (((c >> 16) & 255) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) >> 8

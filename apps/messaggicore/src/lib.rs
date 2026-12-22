@@ -131,6 +131,8 @@ enum Hit {
     Requests,
     Accept,
     Refuse,
+    /// Un comando della testata: la voce di menu.
+    Voce(u16),
     Nothing,
 }
 
@@ -780,6 +782,7 @@ impl Messaggi {
             Hit::Requests => self.req_open = !self.req_open,
             Hit::Accept => self.accept(),
             Hit::Refuse => self.refuse(),
+            Hit::Voce(id) => _ = self.menu(id),
             Hit::Nothing => {}
         }
         self.refresh();

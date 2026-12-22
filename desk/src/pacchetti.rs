@@ -288,7 +288,7 @@ pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> 
 fn icona(png: &[u8]) -> Option<Bitmap> {
     let i = prisma::probe::probe(png).filter(|i| png.len() <= 1 << 20 && i.w == i.h && (16..=512).contains(&i.w))?;
     let img = prisma::image::decode(png).ok()?;
-    let b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+    let b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
     Some(if i.w > 256 { b.downscale(256, 256) } else { b })
 }
 

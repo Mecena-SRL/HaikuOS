@@ -5691,7 +5691,11 @@ fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
         for w in [f.w, f.w * 3 / 4, 440, 360].map(|w| w.max(stretto)) {
             d.set_frame(id, Rect::new(f.x, f.y, w, f.h));
             d.settle();
-            d.frame(&mut px, 1280);
+            // Le misure prese disegnando valgono dal giro dopo.
+            for _ in 0..2 {
+                d.frame(&mut px, 1280);
+                d.tick(d.now + 16);
+            }
             // Ogni verbo si vede o sta sotto i puntini, e niente si copre.
             let mut v: Vec<(Rect, String)> = d.head_view(id).into_iter().filter(|h| h.1 != "glifo" && h.0.y < f.y + 40).collect();
             v.sort_by_key(|h| h.0.x);
@@ -6221,6 +6225,40 @@ fn lato_a_pagine_e_sezioni() {
 
 /// Elenco con anteprima (Posta): tre colonne che diventano due e una, la scelta di molti col ritratto e con Ctrl,
 /// la capsula, il biglietto «Annulla».
+/// Testata di una persona o di una cosa: i tondi fanno quello che dicono, e lo stato resta acceso.
+#[test]
+fn testata_di_persona_o_cosa() {
+    use haiku_desk::apps::{contacts::Contacts, music::Music};
+    use haiku_testo::draw::posa;
+    // Le misure: tondi della stessa larghezza, uno accanto all'altro, in mezzo al foglio.
+    let p = posa(13, false, false, [10, 20, 400], 64, true, 3);
+    assert_eq!((p.volto[0] + 32, p.comandi[1][0] + p.comandi[1][2] / 2), (210, 210));
+    assert_eq!(p.comandi[2][1] + p.comandi[2][3], 20 + p.alta);
+    let b = posa(13, true, true, [0, 0, 460], 64, true, 4);
+    assert!(b.alta < 60 && b.nome[0] + b.nome[2] <= b.comandi[0][0] && b.comandi[3][0] + b.comandi[3][2] == 460, "su una riga sola");
+    // Contatti: la stella sta nella testata, non più anche nel titolo (il tocco lo prova il cuore).
+    let mut d = desk(1280, 800);
+    let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+    let id = d.open(AppKind::Contacts, f);
+    calma(&mut d);
+    assert!(!haiku_desk::app::App::head(app::<Contacts>(&mut d, id)).iter().any(|v| v.label == "Preferito"));
+    // Musica: Casuale fa partire l'album mescolato, Riproduci dal primo e in ordine.
+    let id = d.open(AppKind::Music, None);
+    calma(&mut d);
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    let t = app::<Music>(&mut d, id).tondi;
+    d.click(t[1].cx(), t[1].cy());
+    calma(&mut d);
+    let m = app::<Music>(&mut d, id);
+    assert!(m.playing && m.shuffle);
+    d.click(t[0].cx(), t[0].cy());
+    calma(&mut d);
+    let m = app::<Music>(&mut d, id);
+    assert!(m.playing && !m.shuffle && m.idx == 0);
+}
+
 #[test]
 fn posta_a_tre_colonne_con_anteprima() {
     use haiku_desk::apps::mail::Mail;

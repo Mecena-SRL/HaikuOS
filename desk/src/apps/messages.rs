@@ -96,7 +96,7 @@ impl Messages {
     /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
     pub fn thumb(&mut self, name: &str, data: &[u8]) {
         let Ok(img) = prisma::image::decode(data) else { return };
-        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
         let k = 340 * 1000 / b.w.max(b.h).max(1);
         if k < 1000 {
             b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
@@ -109,7 +109,7 @@ impl Messages {
             let row = ((oy + y) * b.w + ox) as usize;
             px.extend_from_slice(&b.px[row..row + cw as usize]);
         }
-        b = crate::paint::Bitmap { w: cw, h: ch, px };
+        b = crate::paint::Bitmap { w: cw, h: ch, px: px.into() };
         let key = haiku_messaggi::att_key(name, data.len());
         self.thumbs.retain(|t| t.0 != key);
         if self.thumbs.len() >= 24 {
@@ -125,7 +125,7 @@ impl Messages {
         for (k, b) in self.thumbs.iter().rev().take(12) {
             let (w, h) = (170.min(b.w), 170.min(b.w) * b.h / b.w.max(1));
             let b = b.downscale(w.max(1), h.max(1));
-            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() };
             if let Ok(j) = prisma::image::jpeg::encode(&img, 70) {
                 o += &alloc::format!("T\t{k}\t{}\n", haiku_messaggi::cifra::hex(&j));
             }
@@ -139,7 +139,7 @@ impl Messages {
             let (Some(k), Some(h)) = (f.next().and_then(|k| k.parse::<u32>().ok()), f.next()) else { continue };
             let Some(j) = haiku_messaggi::cifra::unhex(h) else { continue };
             if let Ok(img) = prisma::image::decode(&j) {
-                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px }));
+                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() }));
             }
         }
         self.c.have = self.thumbs.iter().map(|t| t.0).collect();
