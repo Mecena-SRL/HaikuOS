@@ -109,3 +109,27 @@ mod tests {
         }
     }
 }
+
+/// `i` se è minore di `n`, altrimenti 0, senza salti: vale anche per ciò che la CPU esegue in anticipo, quando
+/// il controllo dei limiti non è ancora arrivato (Spectre v1). Si usa **dopo** il controllo vero, sugli indici
+/// scelti da un'app.
+#[inline(always)]
+pub fn nospec(i: usize, n: usize) -> usize {
+    // `black_box`: il compilatore sa già che `i < n` e toglierebbe la maschera.
+    let (i, n) = (core::hint::black_box(i), core::hint::black_box(n));
+    // Bit alto acceso se `i` o `n - 1 - i` sono negativi, cioè fuori limite (`n` fino a metà dello spazio).
+    let out = (i | n.wrapping_sub(1).wrapping_sub(i)) as isize >> (usize::BITS - 1);
+    i & !(out as usize)
+}
+
+#[cfg(test)]
+mod nospec_tests {
+    use super::nospec;
+
+    #[test]
+    fn maschera_solo_fuori_limite() {
+        for (i, n, r) in [(0, 1, 0), (3, 4, 3), (4, 4, 0), (5, 4, 0), (0, 0, 0), (7, 0, 0), (usize::MAX, 4, 0), (1 << 40, 1 << 39, 0), (9, 1 << 40, 9)] {
+            assert_eq!(nospec(i, n), r, "{i} < {n}");
+        }
+    }
+}

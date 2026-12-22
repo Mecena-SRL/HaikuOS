@@ -21,9 +21,11 @@ pub enum Via {
     Wifi,
     /// Evita modem e telefono via USB finché c'è un'altra scheda che funziona.
     NoModem,
+    /// Solo VPN (`crate::vpn`): se è spenta o cade, l'app resta senza rete.
+    Vpn,
 }
 
-pub const SCELTE: [(Via, &str, &str); 4] = [(Via::Tutte, "Tutte", "tutte"), (Via::Cavo, "Solo cavo", "cavo"), (Via::Wifi, "Solo Wi-Fi", "wifi"), (Via::NoModem, "No modem", "no-modem")];
+pub const SCELTE: [(Via, &str, &str); 5] = [(Via::Tutte, "Tutte", "tutte"), (Via::Cavo, "Cavo", "cavo"), (Via::Wifi, "Wi-Fi", "wifi"), (Via::NoModem, "No modem", "no-modem"), (Via::Vpn, "VPN", "vpn")];
 
 struct Store {
     apps: Vec<(String, Via)>,

@@ -165,14 +165,27 @@ pub struct PoolDev {
     pub spare: bool,
     /// Appena entrato (o tornato): i suoi blocchi si stanno ricostruendo.
     pub rebuilding: bool,
+    /// Sta uscendo dal pool: i suoi dati passano sugli altri.
+    pub leaving: bool,
 }
 
 /// Lavoro sul pool in corso in sottofondo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Work {
-    /// Ricostruzione di un disco (altrimenti verifica).
-    pub rebuild: bool,
+    pub kind: WorkKind,
     pub percent: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkKind {
+    /// Verifica.
+    Check,
+    /// Ricostruzione di un disco.
+    Rebuild,
+    /// Un disco sta uscendo dal pool.
+    Leave,
+    /// Un volume cambia protezione (`PoolVol::to`).
+    Protect,
 }
 
 /// Un volume del pool con la sua protezione.
@@ -184,6 +197,8 @@ pub struct PoolVol {
     pub used: Option<u64>,
     /// Volume cifrato la cui chiave non è caricata: si apre con la passphrase.
     pub locked: bool,
+    /// Protezione d'arrivo, se sta cambiando in sottofondo.
+    pub to: Option<Protection>,
 }
 
 /// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
@@ -198,10 +213,12 @@ pub enum PoolReq {
     AddSpare { disk: usize, guid: Guid },
     /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
     ReplaceDisk { n: usize, disk: usize, guid: Guid },
-    /// Cambia la protezione di un volume esistente, dati già scritti compresi.
+    /// Cambia la protezione di un volume esistente, dati già scritti compresi, in sottofondo.
     Protect { name: String, protection: Protection },
-    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
+    /// Ripensamento: il disco che sta uscendo resta nel pool.
+    KeepDisk,
     /// Verifica (scrub) e TRIM del pool. Va avanti in sottofondo (`PoolInfo::work`).
     Check,
 }
@@ -233,9 +250,13 @@ impl PoolInfo {
     pub fn spares(&self) -> usize {
         self.devs.iter().filter(|d| d.spare && !d.failed).count()
     }
-    /// Spazio grezzo dei dischi sani.
+    /// Un disco sta uscendo dal pool.
+    pub fn leaving(&self) -> bool {
+        self.members().any(|d| d.leaving)
+    }
+    /// Spazio grezzo dei dischi sani, senza quello che sta uscendo.
     pub fn raw(&self) -> u64 {
-        self.members().filter(|d| !d.failed).map(|d| d.bytes).sum()
+        self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).sum()
     }
     pub fn health(&self) -> Health {
         let p: Vec<Protection> = self.vols.iter().map(|v| v.protection).collect();
@@ -243,7 +264,7 @@ impl PoolInfo {
     }
     /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
     pub fn usable(&self, p: Protection) -> u64 {
-        let v: Vec<u64> = self.members().filter(|d| !d.failed).map(|d| d.bytes).collect();
+        let v: Vec<u64> = self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).collect();
         p.usable(&v)
     }
     pub fn at_risk(&self) -> Vec<&str> {
@@ -361,7 +382,7 @@ mod tests {
     #[test]
     fn pool_info_e_nuovo_volume() {
         let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed, ..Default::default() };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false }], work: None };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None }], work: None };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
@@ -369,7 +390,7 @@ mod tests {
         assert!(p.check_new("  ", Protection::None).is_err());
         assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
         assert!(p.check_new("Film", Protection::Parity(3)).is_err());
-        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false });
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false, to: None });
         assert_eq!(p.health(), Health::Faulted);
         assert_eq!(p.at_risk(), ["cache"]);
     }

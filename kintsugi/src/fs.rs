@@ -140,6 +140,13 @@ pub struct Props {
     pub parity: u8,
 }
 
+impl Props {
+    /// Dischi che possono rompersi senza perdere dati.
+    fn tolerates(&self) -> usize {
+        if self.parity > 0 { self.parity as usize } else { self.copies as usize - 1 }
+    }
+}
+
 impl Default for Props {
     fn default() -> Self {
         Props { compress: true, dedup: false, copies: 1, parity: 0 }
@@ -177,6 +184,8 @@ pub struct DsInfo {
     pub props: Props,
     crypt: Option<CryptInfo>,
     dedup_gen: u64,
+    /// Cambio di protezione in corso: (copie, parità) d'arrivo. `props` dice solo ciò che è già vero.
+    target: Option<(u8, u8)>,
 }
 
 impl DsInfo {
@@ -203,6 +212,10 @@ impl DsInfo {
             }
         }
         w.u64(self.dedup_gen);
+        // In coda e solo se serve: chi non lo conosce lo ignora.
+        if let Some((c, p)) = self.target {
+            w.u8(c).u8(p);
+        }
         w.0
     }
     fn dec(v: &[u8]) -> Result<DsInfo, Error> {
@@ -223,7 +236,13 @@ impl DsInfo {
             None
         };
         let dedup_gen = r.u64()?;
-        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen })
+        let target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
+        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target })
+    }
+    /// Come si scrivono i blocchi nuovi: con la protezione d'arrivo, se sta cambiando.
+    fn goal(&self) -> Props {
+        let (copies, parity) = self.target.unwrap_or((self.props.copies, self.props.parity));
+        Props { copies, parity, ..self.props }
     }
     pub fn encrypted(&self) -> bool {
         self.crypt.is_some()
@@ -294,6 +313,8 @@ pub struct ScrubReport {
     /// Copie o colonne che mancano e non si possono rifare ora (il loro disco non c'è).
     pub weak: u64,
     pub lost: u64,
+    /// Blocchi passati alla nuova protezione del loro volume.
+    pub converted: u64,
 }
 
 impl ScrubReport {
@@ -349,6 +370,14 @@ struct Pass {
     rep: ScrubReport,
     /// C'è un disco da rimettere in pari: si separano anche le copie nate sullo stesso disco.
     rebuild: bool,
+    /// Disco che esce dal pool: i suoi blocchi passano sugli altri.
+    drain: Option<usize>,
+    /// Si controlla ogni blocco (altrimenti solo quelli da spostare).
+    verify: bool,
+    /// Fin qui la coda ha i blocchi del volume che cambia protezione.
+    convert_end: usize,
+    /// Blocchi spostati dall'ultima transazione chiusa.
+    moved: u64,
 }
 
 /// A che punto è il giro in corso.
@@ -358,6 +387,10 @@ pub struct Progress {
     pub total: u64,
     /// Ricostruzione di un disco (altrimenti solo verifica).
     pub rebuild: bool,
+    /// Disco che esce dal pool.
+    pub leaving: Option<usize>,
+    /// Volume che cambia protezione.
+    pub protecting: Option<DsId>,
 }
 
 /// Da dove viene il disco che ne sostituisce uno rotto.
@@ -373,6 +406,16 @@ fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
 
 fn data_red(props: &Props, lsize: usize) -> Red {
     Red { copies: props.copies, parity: props.parity, hot: lsize <= SMALL_HOT }
+}
+
+/// Ridondanza del blocco `p` in un volume con protezione `props`, su un pool di `disks` dischi.
+fn red_for(props: &Props, p: &BlockPtr, disks: usize) -> Red {
+    let mut red = if p.kind == KIND_DATA { data_red(props, p.lsize as usize) } else { ds_cfg(props, None, disks).red };
+    // Meno dischi della copia in più dei metadati: bastano copie su dischi diversi.
+    if red.parity == 0 {
+        red.copies = red.copies.min(disks as u8).max(props.copies);
+    }
+    red
 }
 
 /// L'albero meta: tre copie (ditto se i dischi sono meno), sempre sul livello veloce.
@@ -598,6 +641,7 @@ impl Pool {
                 io.devs[d].spare = sd.spare;
                 io.devs[d].rebuilding = sd.rebuilding;
                 io.devs[d].partial = sd.partial;
+                io.devs[d].leaving = sd.leaving;
                 if sd.removed {
                     // Disco tolto dal pool: anche se è collegato non si usa più.
                     if let (Some(dv), Some(i)) = (io.devs[d].dev.take(), from[d]) {
@@ -781,7 +825,7 @@ impl Pool {
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
-        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen };
+        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None };
         let mut keys = None;
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
@@ -823,7 +867,7 @@ impl Pool {
         if !self.heads.contains_key(&ds) {
             let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
             let enc = info.crypt.is_some();
-            let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.props, None, self.io.ndevs()))) };
+            let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.goal(), None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
             self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default(), share: None });
@@ -849,7 +893,7 @@ impl Pool {
         let salt = Self::seal_salt(&master, &h.info.salt);
         h.name_key = name_key(&salt);
         h.salt = Some(salt);
-        h.tree = Some(Tree::open(h.info.root.ok_or(Error::Corrupt)?, ds_cfg(&h.info.props, Some(keys.clone()), ndevs)));
+        h.tree = Some(Tree::open(h.info.root.ok_or(Error::Corrupt)?, ds_cfg(&h.info.goal(), Some(keys.clone()), ndevs)));
         h.keys = Some(keys);
         // Tabella di deduplica scritta prima dell'ultimo GC: forse punta a blocchi riusati.
         if h.info.dedup_gen != gen && h.info.kind == DsKind::Fs {
@@ -1754,13 +1798,13 @@ impl Pool {
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = Key::new(ino, K_EXTENT, rec);
-        let props = h.info.props;
+        let props = h.info.goal();
         if props.dedup || h.share == Some(ino) {
             let dk = Key::new(0, K_DEDUP, u64::from_le_bytes(pr.ptr.sum[..8].try_into().unwrap()));
             if let Some(v) = h.t()?.get(io, &dk)? {
                 let q = dec_raw_ptr(&v)?;
                 // Verifica byte per byte: niente fiducia cieca nell'impronta.
-                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && q.tolerance() >= data_red(&props, len).tolerance() {
+                if q.sum == pr.ptr.sum && q.lsize == pr.ptr.lsize && io.eff(&q).tolerance() >= data_red(&props, len).tolerance() {
                     if let Ok(stored) = io.read_stored(&q) {
                         if stored[..q.csize as usize] == pr.stored[..] {
                             let t = h.t()?;
@@ -1982,7 +2026,7 @@ impl Pool {
         let committed = self.io.txg - 1;
         let src = self.infos[&ds].clone();
         let id = self.new_ds_id();
-        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), ..src };
+        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, ..src };
         self.infos.insert(id, snap.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), snap.enc())?;
         let h = self.head(ds)?;
@@ -2005,7 +2049,7 @@ impl Pool {
             return Err(Error::Exists);
         }
         let id = self.new_ds_id();
-        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, ..s };
+        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, ..s };
         self.infos.insert(id, c.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), c.enc())?;
         // La chiave caricata dello snapshot vale anche per il clone.
@@ -2038,7 +2082,7 @@ impl Pool {
         let nk = self.heads.get(&ds).map(|h| h.name_key).unwrap_or(name_key(&info.salt));
         let salt = self.heads.get(&ds).and_then(|h| h.salt);
         let locked = info.crypt.is_some() && keys.is_none();
-        let cfg = ds_cfg(&info.props, keys.clone(), self.io.ndevs());
+        let cfg = ds_cfg(&info.goal(), keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
         self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default(), share: None });
         self.infos.insert(ds, info);
@@ -2152,11 +2196,15 @@ impl Pool {
         // I blocchi appena raccolti non passano da `Io::free`: fuori anche dal giro in corso.
         if let Some(ps) = self.pass.as_mut() {
             let io = &self.io;
-            let rest = ps.queue.split_off(ps.pos);
-            ps.queue.extend(rest.into_iter().filter(|p| {
-                let l = io.eff(p).dvas[0];
-                marks.get(l.dev as usize).is_some_and(|m| m.get(l.addr))
-            }));
+            let (rest, pos, end) = (ps.queue.split_off(ps.pos), ps.pos, ps.convert_end);
+            for (i, p) in rest.into_iter().enumerate() {
+                let l = io.eff(&p).dvas[0];
+                if marks.get(l.dev as usize).is_some_and(|m| m.get(l.addr)) {
+                    ps.queue.push(p);
+                } else if pos + i < end {
+                    ps.convert_end -= 1;
+                }
+            }
         }
         self.gc_gen += 1;
         let gen = self.gc_gen;
@@ -2204,19 +2252,39 @@ impl Pool {
     /// da quelle sane. Funziona anche sui dataset cifrati senza chiave. Tutto in una volta: per
     /// farlo a passi vedi [`Pool::start_pass`].
     pub fn scrub(&mut self) -> Result<ScrubReport, Error> {
-        self.start_pass()?;
+        self.begin(true)?;
+        self.finish_pass()
+    }
+
+    /// Il giro in corso, fino in fondo.
+    fn finish_pass(&mut self) -> Result<ScrubReport, Error> {
         loop {
-            if let Some(r) = self.pass_step(usize::MAX)? {
-                return Ok(r);
+            let ds = self.protecting();
+            match self.pass_step(usize::MAX) {
+                Ok(Some(r)) => return Ok(r),
+                Ok(None) => {}
+                // Il volume tiene la protezione di prima; il resto del giro si fa lo stesso.
+                Err(_) if ds.is_some() && self.protecting().is_none() => self.begin(true)?,
+                Err(e) => return Err(e),
             }
         }
     }
 
     /// Comincia un giro di verifica e riparazione (o ricomincia da capo quello in corso). Se un disco
-    /// è da ricostruire ([`Pool::behind`]) lo rimette in pari. Qui si controllano solo gli alberi; i
-    /// dati, che sono il grosso, si fanno con [`Pool::pass_step`] mentre il pool si usa.
+    /// è da ricostruire ([`Pool::behind`]) lo rimette in pari; se uno sta uscendo
+    /// ([`Pool::leaving`]) lo svuota, se un volume cambia protezione ([`Pool::protecting`]) lo converte,
+    /// e se non c'è altro da fare guarda solo quei blocchi. Qui si controllano solo gli alberi; i dati,
+    /// che sono il grosso, si fanno con [`Pool::pass_step`] mentre il pool si usa.
     pub fn start_pass(&mut self) -> Result<(), Error> {
-        let ps = self.walk(true)?;
+        self.begin(self.behind() || (self.leaving().is_none() && self.protecting().is_none()))
+    }
+
+    fn begin(&mut self, verify: bool) -> Result<(), Error> {
+        let Some(ps) = self.walk(true, verify)? else {
+            // Il volume da convertire non si legge tutto: tiene la protezione che ha.
+            self.stop_protection()?;
+            return Err(Error::Corrupt);
+        };
         self.io.dropped = Some(BTreeSet::new());
         self.pass = Some(ps);
         Ok(())
@@ -2224,56 +2292,74 @@ impl Pool {
 
     /// Verifica e ripara i soli alberi (metadati), senza leggere i dati: veloce anche su dischi grandi.
     pub fn check_trees(&mut self) -> Result<ScrubReport, Error> {
-        Ok(self.walk(false)?.rep)
+        Ok(self.walk(false, true)?.ok_or(Error::Corrupt)?.rep)
     }
 
-    fn walk(&mut self, data: bool) -> Result<Pass, Error> {
+    /// `None`: il volume che cambia protezione ha nodi persi.
+    fn walk(&mut self, data: bool, verify: bool) -> Result<Option<Pass>, Error> {
         self.pass = None;
         self.io.dropped = None;
         self.sync()?;
-        let mut ps = Pass { queue: Vec::new(), pos: 0, rep: ScrubReport::default(), rebuild: self.behind() };
+        let mut ps = Pass { queue: Vec::new(), pos: 0, rep: ScrubReport::default(), rebuild: self.behind(), drain: self.leaving(), verify, convert_end: 0, moved: 0 };
+        let goal = self.protecting().filter(|_| data).map(|d| (d, self.infos[&d].goal()));
+        let disks = self.io.targets();
         let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
-            roots.push((p, true));
+            roots.push((p, true, None));
         }
-        roots.extend(self.infos.values().filter_map(|i| i.root).map(|p| (p, false)));
-        for (r, meta) in roots {
+        // Per primo il volume da convertire, con i suoi snapshot: ciò che condivide passa con lui.
+        if let Some((d, g)) = goal {
+            roots.extend(self.family(d).into_iter().map(|p| (p, false, Some(g))));
+        }
+        roots.extend(self.infos.values().filter_map(|i| i.root).map(|p| (p, false, None)));
+        for (r, meta, goal) in roots {
             // Prima si verifica e ripara il blocco, poi si scende: così si segue la copia sana.
             let mut stack = alloc::vec![r];
             while let Some(p) = stack.pop() {
                 if !seen.insert(p.key()) {
                     continue;
                 }
+                let out = ps.drain.is_some_and(|d| self.io.eff(&p).dvas().iter().any(|v| v.dev as usize == d));
+                let conv = goal.is_some_and(|g| !self.io.has_red(&p, red_for(&g, &p, disks)));
                 if p.kind != crate::ptr::KIND_NODE {
-                    if data {
+                    if data && (verify || out || conv) {
                         ps.queue.push(p);
                     }
                     continue;
                 }
                 if !ps.rep.check(&mut self.io, &p) {
+                    if goal.is_some() {
+                        return Ok(None);
+                    }
                     continue;
                 }
                 stack.extend(btree::children(&mut self.io, &p)?);
                 // I nodi dell'albero meta si riscrivono alla fine, gli altri si separano a passi.
-                if ps.rebuild && !meta {
+                if (ps.rebuild || out || conv) && !meta {
                     ps.queue.push(p);
                 }
             }
+            if goal.is_some() {
+                ps.convert_end = ps.queue.len();
+            }
         }
-        Ok(ps)
+        Ok(Some(ps))
     }
 
     /// Il giro in corso, se c'è.
     pub fn progress(&self) -> Option<Progress> {
-        self.pass.as_ref().map(|p| Progress { done: p.pos as u64, total: p.queue.len() as u64, rebuild: p.rebuild })
+        self.pass.as_ref().map(|p| Progress { done: p.pos as u64, total: p.queue.len() as u64, rebuild: p.rebuild, leaving: p.drain, protecting: self.protecting() })
     }
 
     /// Un passo del giro: al massimo `max` blocchi. Alla fine ritorna il rapporto; `None` se resta
-    /// da fare o se non c'è nessun giro. Tra un passo e l'altro il pool si usa normalmente.
+    /// da fare o se non c'è nessun giro. Se un disco non può uscire o un volume non può cambiare
+    /// protezione (spazio che manca, dati persi) ritorna l'errore e il giro si ferma: il disco resta
+    /// nel pool, il volume tiene la protezione di prima. Tra un passo e l'altro il pool si usa
+    /// normalmente.
     pub fn pass_step(&mut self, max: usize) -> Result<Option<ScrubReport>, Error> {
         let Some(mut ps) = self.pass.take() else { return Ok(None) };
-        let mut moved = 0;
+        let goal = self.protecting().map(|d| self.infos[&d].goal());
         let end = ps.pos.saturating_add(max).min(ps.queue.len());
         while ps.pos < end {
             let p = ps.queue[ps.pos];
@@ -2281,19 +2367,39 @@ impl Pool {
             if self.io.dropped.as_ref().is_some_and(|l| l.contains(&p.key())) {
                 continue;
             }
-            let ok = p.kind == crate::ptr::KIND_NODE || ps.rep.check(&mut self.io, &p);
+            let ok = !ps.verify || p.kind == crate::ptr::KIND_NODE || ps.rep.check(&mut self.io, &p);
+            if let Some(d) = ps.drain {
+                match self.patient(|s| s.evacuate(&p, d)) {
+                    Ok(n) => ps.moved += n,
+                    Err(e) => return self.stay(d).and(Err(e)),
+                }
+            }
+            if let Some(g) = goal.filter(|_| ps.pos <= ps.convert_end) {
+                match self.patient(|s| s.convert(&p, &g)) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        ps.moved += n;
+                        ps.rep.converted += 1;
+                    }
+                    Err(e) => return self.stop_protection().and(Err(e)),
+                }
+            }
             if ok && ps.rebuild {
                 // Senza spazio (o se il disco muore ora) il blocco resta com'è: meno separato, non perso.
-                moved += self.spread(&p).unwrap_or(0);
+                ps.moved += self.spread(&p).unwrap_or(0);
             }
-            if moved >= 1024 {
+            if ps.moved >= 1024 {
                 break;
             }
         }
         if ps.pos < ps.queue.len() {
+            // Gli indirizzi lasciati tornano liberi solo dopo la quarantena.
+            let full = ps.moved >= 1024;
+            if full {
+                ps.moved = 0;
+            }
             self.pass = Some(ps);
-            if moved > 0 {
-                // Gli indirizzi lasciati tornano liberi solo dopo la quarantena.
+            if full {
                 self.sync()?;
             }
             return Ok(None);
@@ -2321,6 +2427,16 @@ impl Pool {
             for s in self.io.devs.iter_mut().filter(|s| s.alive()) {
                 s.rebuilding = false;
             }
+        }
+        if let Some(d) = ps.drain {
+            if let Err(e) = self.leave(d) {
+                return self.stay(d).and(Err(e));
+            }
+        }
+        if let Some(d) = self.protecting() {
+            // Solo ora il volume dichiara la nuova protezione: prima non sarebbe vera.
+            let goal = self.infos[&d].goal();
+            self.set_props(d, goal, None)?;
         }
         self.sync()?;
         Ok(Some(ps.rep))
@@ -2418,11 +2534,7 @@ impl Pool {
     /// è perso (`lost` nel rapporto). Un rifiuto lascia il pool com'era.
     pub fn replace_device(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<ScrubReport, Error> {
         self.start_replace(idx, dev)?;
-        loop {
-            if let Some(r) = self.pass_step(usize::MAX)? {
-                return Ok(r);
-            }
-        }
+        self.finish_pass()
     }
 
     /// Come [`Pool::replace_device`], ma ritorna appena il disco nuovo è nel pool: i blocchi si
@@ -2434,7 +2546,7 @@ impl Pool {
     /// La scorta migliore per il disco `idx`: abbastanza grande, della stessa classe se c'è, la più
     /// piccola che basta.
     pub fn spare_for(&self, idx: usize) -> Option<usize> {
-        let old = self.io.devs.get(idx).filter(|s| !s.removed && !s.spare)?;
+        let old = self.io.devs.get(idx).filter(|s| !s.removed && !s.spare && !s.leaving)?;
         let fit = self.io.devs.iter().enumerate().filter(|(_, s)| s.alive() && s.spare && s.blocks >= old.blocks);
         fit.min_by_key(|(_, s)| (s.tier != old.tier, s.blocks)).map(|(i, _)| i)
     }
@@ -2482,6 +2594,7 @@ impl Pool {
         s.failed = false;
         s.guid = guid;
         s.rebuilding = true;
+        s.leaving = false;
         self.io.mark_all_spacemap_dirty(idx);
         self.io.devs[idx].blocks = size;
         self.rebuild_spacemaps(&[idx])?;
@@ -2493,67 +2606,104 @@ impl Pool {
     /// spazio non basta si ferma con `NoSpace`: i blocchi già convertiti restano validi, il
     /// volume tiene la protezione di prima e si può riprovare. Ritorna i blocchi convertiti.
     pub fn set_protection(&mut self, ds: DsId, copies: u8, parity: u8) -> Result<u64, Error> {
-        let mut props = {
-            let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
-            if i.kind != DsKind::Fs {
-                return Err(Error::Invalid);
+        self.start_protection(ds, copies, parity)?;
+        loop {
+            if let Some(r) = self.pass_step(usize::MAX)? {
+                return Ok(r.converted);
             }
-            i.props
-        };
-        props.copies = copies.clamp(1, MAX_COPIES as u8);
-        props.parity = parity.min(MAX_PARITY as u8);
-        let tolerate = if props.parity > 0 { props.parity as usize } else { props.copies as usize - 1 };
-        let disks = self.io.devs.iter().filter(|d| d.active()).count();
-        if disks <= tolerate {
+        }
+    }
+
+    /// Come [`Pool::set_protection`], ma ritorna subito: i blocchi si convertono con
+    /// [`Pool::pass_step`], e dopo un riavvio con [`Pool::start_pass`]. I blocchi nuovi nascono già con
+    /// la protezione d'arrivo; il volume la dichiara alla fine (subito, se è più bassa di quella che
+    /// ha). Mentre cambia se ne può scegliere un'altra, anche quella di partenza.
+    pub fn start_protection(&mut self, ds: DsId, copies: u8, parity: u8) -> Result<(), Error> {
+        let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
+        if i.kind != DsKind::Fs {
+            return Err(Error::Invalid);
+        }
+        let old = i.props;
+        let goal = Props { copies: copies.clamp(1, MAX_COPIES as u8), parity: parity.min(MAX_PARITY as u8), ..old };
+        if self.leaving().is_some() || self.protecting().is_some_and(|d| d != ds) {
+            return Err(Error::Busy);
+        }
+        if self.io.targets() <= goal.tolerates() {
             return Err(Error::NoSpace);
         }
         self.sync()?;
-        let node_red = ds_cfg(&props, None, disks).red;
-        let mut seen = BTreeSet::new();
-        let mut ptrs = Vec::new();
-        let family: Vec<BlockPtr> = core::iter::once(ds).chain(self.snapshots_of(ds)).filter_map(|d| self.infos.get(&d)?.root).collect();
-        for r in family {
-            btree::walk(&mut self.io, &r, &mut |p: &BlockPtr| {
-                let new = seen.insert(p.key());
-                if new {
-                    ptrs.push(*p);
-                }
-                new
-            })?;
-        }
-        let (mut done, mut since) = (0, 0);
-        for p in ptrs {
-            let mut red = if p.kind == KIND_DATA { data_red(&props, p.lsize as usize) } else { node_red };
-            // Meno dischi della copia in più dei metadati: bastano copie su dischi diversi.
-            if red.parity == 0 {
-                red.copies = red.copies.min(disks as u8).max(props.copies);
-            }
-            if self.io.has_red(&p, red) {
-                continue;
-            }
-            self.io.reshape_to(&p, red)?;
-            done += 1;
-            since += p.psize as u64;
-            // I blocchi vecchi tornano liberi dopo la quarantena: si chiude spesso la transazione.
-            if since >= 1024 {
-                since = 0;
-                self.sync()?;
-            }
-        }
+        self.set_props(ds, if goal.tolerates() < old.tolerates() { goal } else { old }, Some((goal.copies, goal.parity)))?;
+        self.start_pass()
+    }
+
+    /// Il volume che sta cambiando protezione.
+    pub fn protecting(&self) -> Option<DsId> {
+        self.infos.values().find(|i| i.target.is_some()).map(|i| i.id)
+    }
+
+    /// Protezione d'arrivo (copie, parità) di un volume che la sta cambiando.
+    pub fn protection_goal(&self, ds: DsId) -> Option<(u8, u8)> {
+        self.infos.get(&ds)?.target
+    }
+
+    /// Il cambio di protezione si ferma: resta quella dichiarata.
+    fn stop_protection(&mut self) -> Result<(), Error> {
+        self.pass = None;
+        self.io.dropped = None;
         self.sync()?;
-        // Solo ora il volume dichiara la nuova protezione: prima non sarebbe vera.
-        if let Some(h) = self.heads.get_mut(&ds) {
-            h.info.props = props;
-            if let Some(t) = h.tree.as_mut() {
-                t.cfg.red = node_red;
-            }
+        if let Some(d) = self.protecting() {
+            self.set_props(d, self.infos[&d].props, None)?;
         }
+        self.sync()
+    }
+
+    /// Scrive protezione dichiarata e d'arrivo di un volume. Vuole `infos` aggiornato (dopo un `sync`).
+    fn set_props(&mut self, ds: DsId, props: Props, target: Option<(u8, u8)>) -> Result<(), Error> {
         let i = self.infos.get_mut(&ds).ok_or(Error::NotFound)?;
-        i.props = props;
-        let v = i.enc();
+        (i.props, i.target) = (props, target);
+        let (v, red) = (i.enc(), ds_cfg(&i.goal(), None, 0).red);
+        if let Some(h) = self.heads.get_mut(&ds) {
+            (h.info.props, h.info.target) = (props, target);
+            if let Some(t) = h.tree.as_mut() {
+                t.cfg.red = red;
+            }
+        }
         self.meta.insert(&mut self.io, Key::new(ds, M_DS, 0), v)?;
-        self.sync()?;
-        Ok(done)
+        Ok(())
+    }
+
+    /// Radici di un volume e dei suoi snapshot.
+    fn family(&self, ds: DsId) -> Vec<BlockPtr> {
+        core::iter::once(ds).chain(self.snapshots_of(ds)).filter_map(|d| self.infos.get(&d)?.root).collect()
+    }
+
+    /// Porta il blocco `p` alla protezione `goal`. Ritorna i blocchi fisici scritti (0: l'aveva già).
+    fn convert(&mut self, p: &BlockPtr, goal: &Props) -> Result<u64, Error> {
+        let red = red_for(goal, p, self.io.targets());
+        if self.io.has_red(p, red) {
+            return Ok(0);
+        }
+        self.room(p.psize as u64 * red.copies.max(red.parity + 1) as u64)?;
+        self.io.reshape_to(p, red)?;
+        Ok(p.psize as u64)
+    }
+
+    /// Spazio per un altro blocco di `n`, tenendo da parte quello per chiudere le transazioni: un pool
+    /// riempito fino in fondo non riuscirebbe più nemmeno a cancellare.
+    fn room(&self, n: u64) -> Result<(), Error> {
+        let (free, total) = self.io.space();
+        if free < n + (total / 64).clamp(64, 16_384) { Err(Error::NoSpace) } else { Ok(()) }
+    }
+
+    /// Riprova `f` se manca lo spazio: quello appena lasciato torna libero dopo la quarantena.
+    fn patient(&mut self, f: impl Fn(&mut Pool) -> Result<u64, Error>) -> Result<u64, Error> {
+        for _ in 0..3 {
+            match f(self) {
+                Err(Error::NoSpace) => self.sync()?,
+                r => return r,
+            }
+        }
+        f(self)
     }
 
     /// Separa le copie dello stesso blocco finite sullo stesso disco (scritte quando i dischi
@@ -2735,12 +2885,12 @@ impl Pool {
     /// Toglie un disco dal pool a caldo: ogni blocco viene spostato sugli altri dischi (anche le
     /// colonne delle stripe, mantenendo i dischi distinti). Ritorna il disco liberato.
     pub fn remove_device(&mut self, idx: usize) -> Result<Box<dyn BlockDevice>, Error> {
-        let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
-        if !s.alive() {
+        if !self.io.devs.get(idx).ok_or(Error::NotFound)?.alive() {
             return Err(Error::Invalid);
         }
-        self.drain(idx)?;
-        self.io.devs[idx].dev.take().ok_or(Error::Invalid)
+        self.start_remove(idx)?;
+        self.finish_pass()?;
+        self.take_removed(idx).ok_or(Error::Invalid)
     }
 
     /// Toglie dal pool un disco che manca, senza metterne uno nuovo: ciò che aveva si ricostruisce
@@ -2751,40 +2901,96 @@ impl Pool {
         if !self.missing().contains(&idx) {
             return Err(Error::Invalid);
         }
-        if !self.damaged.is_empty() {
-            return Err(Error::Corrupt); // interi volumi non leggibili senza quel disco
-        }
-        self.drain(idx)?;
-        self.io.devs[idx].dev = None;
+        self.start_remove(idx)?;
+        self.finish_pass()?;
+        self.take_removed(idx);
         Ok(())
     }
 
-    /// Sposta (o ricostruisce) altrove tutto ciò che sta sul disco `idx` e lo segna come tolto.
-    fn drain(&mut self, idx: usize) -> Result<(), Error> {
-        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.active()).count() == 0 {
+    /// Come [`Pool::remove_device`] o [`Pool::remove_missing`], ma ritorna subito: il disco si svuota
+    /// con [`Pool::pass_step`], e dopo un riavvio con [`Pool::start_pass`]. Alla fine è tolto e lo si
+    /// riprende con [`Pool::take_removed`].
+    pub fn start_remove(&mut self, idx: usize) -> Result<(), Error> {
+        let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
+        if s.removed || s.spare {
+            return Err(Error::Invalid);
+        }
+        if !s.alive() && !self.damaged.is_empty() {
+            return Err(Error::Corrupt); // interi volumi non leggibili senza quel disco
+        }
+        let others = self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.active()).count();
+        if others == 0 || self.leaving().is_some_and(|d| d != idx) || self.protecting().is_some() {
             return Err(Error::Busy);
         }
-        self.io.devs[idx].noalloc = true;
-        let res = (|| -> Result<(), Error> {
-            self.meta.rewrite_all(&mut self.io)?;
-            self.sync()?;
-            let d = idx as u8;
-            self.relocate(&|_, e, i| if e.dvas[i].dev == d { Some(None) } else { None }, idx, u64::MAX)?;
-            // Niente di raggiungibile deve restare sul disco (a parte la sua space map).
-            let marks = self.mark()?;
-            let sm: BTreeSet<u64> = self.io.spacemap_blocks(idx).into_iter().collect();
-            if (LABEL..self.io.devs[idx].blocks - LABEL).any(|a| marks[idx].get(a) && !sm.contains(&a)) {
-                return Err(Error::Busy);
-            }
-            Ok(())
-        })();
+        self.io.devs[idx].leaving = true;
+        let res = self.meta.rewrite_all(&mut self.io).and_then(|_| self.start_pass());
         if let Err(e) = res {
-            self.io.devs[idx].noalloc = false;
-            return Err(e);
+            return self.stay(idx).and(Err(e));
         }
-        // Il disco esce dal pool solo se il superblocco che lo dice è scritto.
+        Ok(())
+    }
+
+    /// Il disco che sta uscendo dal pool.
+    pub fn leaving(&self) -> Option<usize> {
+        self.io.devs.iter().position(|s| s.leaving && !s.removed)
+    }
+
+    /// Ripensamento: il disco che stava uscendo resta. Le copie già spostate tornano separate con un
+    /// giro ([`Pool::behind`]).
+    pub fn cancel_remove(&mut self) -> Result<(), Error> {
+        let d = self.leaving().ok_or(Error::Invalid)?;
+        self.stay(d)
+    }
+
+    /// Il disco vero dietro un posto ormai tolto dal pool.
+    pub fn take_removed(&mut self, idx: usize) -> Option<Box<dyn BlockDevice>> {
+        self.io.devs.get_mut(idx).filter(|s| s.removed)?.dev.take()
+    }
+
+    /// Il disco `d` non esce più.
+    fn stay(&mut self, d: usize) -> Result<(), Error> {
+        self.pass = None;
+        self.io.dropped = None;
+        let s = &mut self.io.devs[d];
+        s.leaving = false;
+        s.rebuilding |= s.alive();
+        self.sync()
+    }
+
+    /// Sposta (o ricostruisce) altrove ciò che il blocco `p` ha sul disco `d`.
+    fn evacuate(&mut self, p: &BlockPtr, d: usize) -> Result<u64, Error> {
+        let e = self.io.eff(p);
+        let on: Vec<usize> = (0..e.copies as usize).filter(|&i| e.dvas[i].dev as usize == d).collect();
+        if on.is_empty() {
+            return Ok(0);
+        }
+        self.room(e.dva_blocks() * on.len() as u64)?;
+        let cols = self.io.read_columns(p)?;
+        for &i in &on {
+            let Some(to) = self.io.pick_target(p, i, None, d) else {
+                // Nessun disco libero per la colonna (stripe larga quanto il pool): il blocco si
+                // riscrive più stretto, con la stessa tolleranza ai guasti.
+                self.io.reshape_block(p)?;
+                return Ok(self.io.eff(p).dva_blocks());
+            };
+            self.io.move_dva(p, i, &cols[i], to)?;
+        }
+        Ok(e.dva_blocks() * on.len() as u64)
+    }
+
+    /// Il disco `idx`, svuotato, esce dal pool.
+    fn leave(&mut self, idx: usize) -> Result<(), Error> {
+        self.meta.rewrite_all(&mut self.io)?;
+        self.sync()?;
+        // Niente di raggiungibile deve restare sul disco (a parte la sua space map).
+        let marks = self.mark()?;
+        let sm: BTreeSet<u64> = self.io.spacemap_blocks(idx).into_iter().collect();
+        if (LABEL..self.io.devs[idx].blocks - LABEL).any(|a| marks[idx].get(a) && !sm.contains(&a)) {
+            return Err(Error::Busy);
+        }
+        // Esce solo se il superblocco che lo dice è scritto.
         let s = &mut self.io.devs[idx];
-        (s.removed, s.noalloc, s.rebuilding) = (true, false, false);
+        (s.removed, s.leaving, s.rebuilding) = (true, false, false);
         self.sync()
     }
 

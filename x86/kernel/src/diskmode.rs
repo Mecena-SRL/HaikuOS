@@ -83,14 +83,23 @@ impl Disks {
                     let r = kfs::protect(&name, copies, parity);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
-                        Ok(()) => (format!("«{name}»: {}", protection.name()), false),
+                        Ok(()) => (format!("«{name}» cambia in sottofondo: {}", protection.name()), false),
                         Err(e) => (format!("Protezione non cambiata: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::KeepDisk => {
+                    let r = kfs::keep_disk();
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => ("Il disco resta nel pool".into(), false),
+                        Err(e) => (e, true),
                     });
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(n) => {
                     let r = kfs::remove_disk(n);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
+                        Ok(()) if self.app.pool.leaving() => ("Il disco sta uscendo dal pool, puoi continuare a lavorare".into(), false),
                         Ok(()) => (format!("Disco tolto dal pool: ora {}", if self.app.pool.working() == 1 { "1 disco".into() } else { format!("{} dischi", self.app.pool.working()) }), false),
                         Err(e) => (format!("Non tolto dal pool: {e}"), true),
                     });

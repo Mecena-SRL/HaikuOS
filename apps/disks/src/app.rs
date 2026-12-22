@@ -394,7 +394,7 @@ impl App {
         if self.pool.failed() > 0 {
             return self.err("Manca un disco: sostituiscilo prima di cambiare protezione");
         }
-        let prot = Protection::ALL.iter().position(|p| *p == v.protection).unwrap_or(0);
+        let prot = Protection::ALL.iter().position(|p| *p == v.to.unwrap_or(v.protection)).unwrap_or(0);
         self.dialog = Dialog::Protect { name: v.name.clone(), prot };
     }
 
@@ -431,6 +431,8 @@ impl App {
             (Tool::Delete, Mode::Pool) => {
                 match self.pool.devs.get(self.dev) {
                     None => self.err("Scegli un disco del pool"),
+                    Some(d) if d.leaving => self.pool_reqs.push(PoolReq::KeepDisk),
+                    Some(_) if self.pool.leaving() => self.err("Un altro disco sta uscendo dal pool: aspetta che finisca"),
                     Some(d) if d.spare => self.dialog = Dialog::RemoveDev(self.dev),
                     Some(d) if !d.failed && self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
                     Some(_) => self.dialog = Dialog::RemoveDev(self.dev),
@@ -610,7 +612,7 @@ impl App {
                 match self.pool.check_new(&n, p) {
                     _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
-                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false });
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false, to: None });
                         self.vol = self.pool.vols.len() - 1;
                         let locked = if passphrase.is_some() { ", cifrato" } else { "" };
                         self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
@@ -662,7 +664,7 @@ impl App {
                 if p.fit(disks) == Fit::Impossible {
                     self.err(p.explain(disks));
                 } else {
-                    if self.pool.vols.iter().any(|v| v.name == *name && v.protection != p) {
+                    if self.pool.vols.iter().any(|v| v.name == *name && v.to.unwrap_or(v.protection) != p) {
                         self.pool_reqs.push(PoolReq::Protect { name: name.clone(), protection: p });
                     }
                     keep = false;

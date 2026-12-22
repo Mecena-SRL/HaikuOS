@@ -9,6 +9,7 @@ use core::net::{IpAddr, SocketAddr};
 use haiku_cushion::net::{Net, FIN};
 use haiku_cushion::{EMFILE, ENETUNREACH};
 use haiku_net::{Handle, TcpState};
+use haiku_router::fuse::{Medium, Prefer};
 
 use crate::{netio, nic};
 
@@ -74,7 +75,15 @@ impl Net for KNet {
         if self.c.borrow().len() >= MAX {
             return Err(EMFILE);
         }
-        let n = nic::uplink_prefer(haiku_router::fuse::Class::Normal, netio::prefer(&self.chi)).ok_or(ENETUNREACH)?;
+        let p = netio::prefer(&self.chi);
+        let n = nic::uplink_prefer(haiku_router::fuse::Class::Normal, p).ok_or(ENETUNREACH)?;
+        // Come per il Browser: le reti precise della VPN passano dal tunnel, e «solo VPN» non va altrove.
+        let n = match to.ip() {
+            IpAddr::V4(a) if p == Prefer::Only(Medium::Tunnel) && !crate::vpn::porta(a.octets()) => return Err(ENETUNREACH),
+            IpAddr::V4(a) => crate::vpn::via(p, a.octets()).unwrap_or(n),
+            IpAddr::V6(_) if p == Prefer::Only(Medium::Tunnel) => return Err(ENETUNREACH),
+            IpAddr::V6(_) => n,
+        };
         // SAFETY: core 0, dal ciclo della scrivania.
         let id = unsafe {
             NEXT = NEXT.wrapping_add(1);

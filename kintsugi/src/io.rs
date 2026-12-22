@@ -123,8 +123,9 @@ pub struct DevSlot {
     pub tier: Tier,
     /// Dispositivo tolto dal pool: l'indice resta (i DVA vecchi passano dalla rilocazione).
     pub removed: bool,
-    /// Nessuna nuova allocazione (svuotamento in corso).
-    pub noalloc: bool,
+    /// Sta uscendo dal pool: si svuota, e niente di nuovo ci va sopra. Scritto nel superblocco: dopo un
+    /// riavvio lo svuotamento riprende.
+    pub leaving: bool,
     /// Guasto a sistema acceso: non si scrive più (né dati né superblocchi). Le letture si tentano
     /// ancora, per ciò che sta solo lì, finché non ne falliscono `READ_TRIES`.
     pub failed: bool,
@@ -165,7 +166,7 @@ impl DevSlot {
             guid,
             tier: Tier::Fast,
             removed: false,
-            noalloc: false,
+            leaving: false,
             failed: false,
             read_errs: 0,
             sole: false,
@@ -200,7 +201,7 @@ impl DevSlot {
         }
     }
     fn usable(&self) -> bool {
-        self.active() && !self.noalloc && !self.partial
+        self.active() && !self.leaving && !self.partial
     }
     /// Vivo e con dati (non di scorta).
     pub fn active(&self) -> bool {
@@ -307,6 +308,7 @@ pub struct SbDev {
     pub spare: bool,
     pub rebuilding: bool,
     pub partial: bool,
+    pub leaving: bool,
 }
 
 pub struct SuperBlock {
@@ -1264,14 +1266,14 @@ impl Io {
         let s = &mut self.devs[d];
         let guid = s.guid;
         let (tier, failed, sole, just) = (s.tier, s.failed, s.sole, s.just_failed);
-        let (noalloc, spare, rebuilding, partial) = (s.noalloc, s.spare, s.rebuilding, s.partial);
+        let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
         let dev = s.dev.take();
         *s = DevSlot::new(dev, blocks, guid);
         s.tier = tier;
         s.failed = failed;
         s.sole = sole;
         s.just_failed = just;
-        s.noalloc = noalloc;
+        s.leaving = leaving;
         s.spare = spare;
         s.rebuilding = rebuilding;
         s.partial = partial;
@@ -1299,7 +1301,7 @@ impl Io {
         for s in &self.devs {
             w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8);
             // Un disco tolto vale sempre 1: così lo leggono anche le versioni senza gli altri segni.
-            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 });
+            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
         }
         w.0.resize(BS - 32, 0);
         let h = blake3::hash(&w.0);
@@ -1325,7 +1327,7 @@ impl Io {
             let (blocks, guid, top) = (r.u64().ok()?, r.arr::<16>().ok()?, (r.u64().ok()?, r.arr::<32>().ok()?));
             let tier = if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast };
             let f = r.u8().ok()?;
-            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0 });
+            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
         }
         Some((SuperBlock { txg, guid, meta, devs }, me))
     }
@@ -1439,7 +1441,12 @@ impl Io {
 
     /// Spazio (liberi, totali) in blocchi su tutti i dispositivi presenti.
     pub fn space(&self) -> (u64, u64) {
-        self.devs.iter().filter(|s| s.active()).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+        self.devs.iter().filter(|s| s.active() && !s.leaving).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+    }
+
+    /// Dischi su cui si scrive.
+    pub fn targets(&self) -> usize {
+        self.devs.iter().filter(|d| d.active() && !d.leaving).count()
     }
 
     /// Blocchi occupati dalla space map (per la marcatura nel GC e nella verifica).
