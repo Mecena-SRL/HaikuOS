@@ -235,6 +235,7 @@ OURS = {
     "ethernet/realtek/8139cp": "rtl8139",
     "ethernet/amd/pcnet32": "pcnet",
     "ethernet/intel/igb": "igb",
+    "ethernet/intel/igc": "igc",
     "usb/cdc_ether": "usb-net",
     "wireless/ath/ath9k": "ar9271",
     "bluetooth/btusb": "btusb",
