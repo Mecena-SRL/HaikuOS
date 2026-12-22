@@ -102,6 +102,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
+    hvideo::set_team(&CORES);
     if cfg!(feature = "web-test") {
         // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
         web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{s}")));

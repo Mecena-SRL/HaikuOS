@@ -249,6 +249,18 @@ pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
     }
 }
 
+/// I processori per il motore video (`hvideo::set_team`): pezzi di fotogramma decodificati e dipinti insieme.
+pub struct Squadra;
+
+impl hvideo::Team for Squadra {
+    fn cores(&self) -> usize {
+        READY.load(Ordering::Relaxed) as usize + 1
+    }
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        each(n, f)
+    }
+}
+
 /// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
 /// ID APIC di ogni core logico (dal core stesso all'avvio).
 static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP + 1];

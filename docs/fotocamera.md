@@ -12,7 +12,7 @@ Quasi niente, e lo dico chiaro.
 | App | Solo `gba/src/apps/camera.rs`: macchina a stati (Spenta, Anteprima, Scatto, Salvata, Errore), nessun hardware. Nessuna app Fotocamera nella scrivania, nel telefono, nei tasti. |
 | USB | `xhci/` ha solo gli anelli di comando (TRB). Il kernel x86 ha tastiera/mouse (`usbhid`), rete (`usbnet`), Bluetooth (`btusb`): **nessun driver di webcam (UVC)**, né trasferimenti isocroni. |
 | Sensori mobili | Nessun driver MIPI/CSI. Il Raspberry Pi del telefono (`rpi/`) non ha ancora una camera scelta. |
-| Dati e codec già pronti | `prisma` codifica JPEG (`jpeg::encode`) e legge EXIF (`jpeg::exif`), decodifica VP8, codifica `hkv` (nostro formato video). `media-gpu/src/bayer.rs` sviluppa RAW (demosaic). Manca: scrivere EXIF, scrivere DNG, codificare un formato video comune. |
+| Dati e codec già pronti | `prisma` codifica JPEG (`jpeg::encode`) e legge EXIF (`jpeg::exif`), decodifica VP8 e VP9, codifica `hkv` (nostro formato video). `media-gpu/src/bayer.rs` sviluppa RAW (demosaic). Manca: scrivere EXIF, scrivere DNG, codificare un formato video comune. |
 | Permessi | Il sistema dei permessi c'è (`docs/app-sandbox.md`, `Caps`): manca il bit **CAMERA**. Impostazioni › Permessi nomina già «fotocamera». |
 
 ## 2. Come sono le altre
