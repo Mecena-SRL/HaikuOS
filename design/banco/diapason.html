@@ -4,7 +4,7 @@
      PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css">
 </head><body>
-<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-caratteri.js"></script>
 <script>
 document.body.insertAdjacentHTML('beforeend', [
   ['momenti', 'Tre momenti, un brano solo', 'Creare, registrare, mixare: tre parole nel titolo, sempre lo stesso brano. A sinistra in Semplice, a destra in Pro.', '<div class="due-l">' + [['Crea', diapason('giorno', 'linea', 'semplice', 0), diapason('giorno', 'insieme', 'avanzata', 0)], ['Registra', registraSemplice('giorno'), registraPro('giorno')], ['Mixa', mixaSemplice('giorno'), mixaPro('giorno')]].map(([n, a, b]) => '<b>' + n + ', Semplice</b><b>' + n + ', Pro</b><div>' + a + '</div><div>' + b + '</div>').join('') + '</div>'],
@@ -22,8 +22,15 @@ document.body.insertAdjacentHTML('beforeend', [
   ['ritmo-pro', 'Il ritmo, Pro', 'Ogni riga un suono, lunga quanto vuole: oltre la sua fine torna da capo, in trasparenza. L\'altezza è la forza, le tacche sono ripetizioni, il tratteggio vuol dire forse. Una riga può muovere una manopola.', ritmoPro('giorno')],
   ['ritmo-semplice', 'Il ritmo, Semplice', 'Il batterista suona da solo: sposti il pallino e i passi cambiano. Se ne tocchi uno diventa tuo, col punto, e lui lo lascia lì.', diapason('giorno', 'linea', RITMO_SEMPLICE, 0)],
   ['suono-pro', 'Il suono, Pro', 'Sorgente, filtro, volume; sotto chi li muove, col suo colore attorno alla manopola; in fondo gli strati sulla tastiera.', suonoPro('giorno')],
-  ['suono-disegnato', 'Il suono, Semplice: ogni strumento col suo disegno', 'La batteria vista dall\'alto: tocchi il pezzo e suona.', diapason('giorno', 'linea', suonoSemplice(1), 0)],
-  ['suono-uguale', 'Il suono, Semplice: tutti gli strumenti uguali', 'Gli stessi riquadri per ogni strumento, cambiano i nomi.', diapason('giorno', 'linea', suonoSemplice(0), 0)],
+  ['suono-disegnato', 'Il suono, Semplice: ogni strumento col suo disegno', 'La batteria vista dall\'alto: tocchi il pezzo e suona. Scelto da Ivan il 22 dicembre 2026.', diapason('giorno', 'linea', suonoSemplice(1), 0)],
+  ['suono-uguale', 'Il suono, Semplice: gli strumenti fatti da altri', 'Finché non hanno un disegno restano coi riquadri.', diapason('giorno', 'linea', suonoSemplice(0), 0)],
+  ['strumenti', 'Tasti, chitarra, basso, archi', 'Ognuno come lo vede chi lo suona. Le note della scala portano il nome, così non se ne sbaglia una.', strumenti('giorno')],
+  ['accordi-pro', 'Gli accordi del brano, Pro', 'Una riga sopra le tracce. Si cambia un accordo, si sente e si vede che cosa cambia, poi si applica.', diapason('giorno', 'linea', ACCORDI_PRO, 0)],
+  ['accordi-semplice', 'Gli accordi del brano, Semplice', 'Sei accordi della tonalità e due a sorpresa: un tocco e il ritornello cambia.', diapason('giorno', 'linea', ACCORDI_SEMPLICE, 0)],
+  ['spartito', 'Lo spartito', 'Le stesse note del rullo, scritte. Quello che cambi qui è come si legge, non come suona.', spartito('giorno')],
+  ['carattere-1', 'Primo carattere: carta e inchiostro', 'Il brano è una partitura. La luce accende quello che suona e quello che scegli; quello che fai tu è un segno a matita.', carattere1('giorno')],
+  ['carattere-2', 'Secondo carattere: colore pieno', 'Ogni traccia una fascia intera; la traccia scelta colora tutto il banco.', carattere2('giorno')],
+  ['carattere-3', 'Terzo carattere: tracce come corde', 'Dove suona la corda vibra, dove tace è un filo.', carattere3('giorno')],
 ].map(([id, t, d, h]) => '<section class="tavola" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';
 </script></body></html>
