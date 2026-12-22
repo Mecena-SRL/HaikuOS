@@ -29,7 +29,7 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection, WorkKind};
+use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
 
@@ -944,6 +944,13 @@ impl Dischi {
             if !l3.is_empty() {
                 ls.extend(ui::a_capo(p, th.fs, &l3, area.w - 28));
             }
+            if let Some(t) = match v.seal {
+                Seal::Good(b) if crate::lang::get() == crate::lang::Lang::En => Some(format!("Sealed: build {b}, valid signature. Read only")),
+                Seal::Bad => Some(say("Il sigillo non torna: il volume resta chiuso", "The seal does not match: the volume stays closed").into()),
+                s => s.text(),
+            } {
+                ls.extend(ui::a_capo(p, th.fs, &t, area.w - 28));
+            }
             if v.nocase {
                 ls.extend(ui::a_capo(p, th.fs, say("I nomi dei file non distinguono le maiuscole", "File names ignore case"), area.w - 28));
             }
@@ -956,7 +963,7 @@ impl Dischi {
                 raw(p, g.x + 14, ly, th.fs, l, th.text2, g.w - 28, Weight::Regular);
                 ly += th.fs * 3 / 2;
             }
-            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked, false, NAMES)]);
+            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked && v.seal == Seal::No, false, NAMES)]);
         }
         let risk = pl.at_risk();
         if !risk.is_empty() {

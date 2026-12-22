@@ -71,6 +71,7 @@ mod simd;
 mod smp;
 mod snd;
 mod synth;
+mod system;
 mod cpumk;
 mod elastic;
 mod user;
@@ -454,6 +455,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];

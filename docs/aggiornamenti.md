@@ -60,6 +60,9 @@ riuscito: la build N non è partita, sei sulla build M».
    file: `slot.tar` porta anche i `.sig`, firmati con la chiave ricavata dalla frase segreta (secure-boot.md). Coerente con [secure-boot.md](secure-boot.md) e con
    [firmware-sandbox.md](firmware-sandbox.md): il firmware chiuso resta nel suo modulo, firmato come il resto.
 
+5. `slot.tar` porta anche `boot/system.sig`: la firma, con la stessa chiave, del volume sigillato che il kernel fa
+   su Kintsugi con quei file (docs/kintsugi.md, «Volumi sigillati»). La build è dentro ciò che si firma.
+
 Trasporto: HTTPS del kernel (`tlsio.rs`, radici Mozilla). Il TLS protegge il canale, la firma
 protegge il contenuto: un mirror o una cache non fidata non può cambiare nulla.
 
