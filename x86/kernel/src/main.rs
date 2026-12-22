@@ -243,6 +243,10 @@ pub extern "C" fn kmain() -> ! {
         kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
     }
     nic::start_core(cores);
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+    }
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.

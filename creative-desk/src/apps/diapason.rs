@@ -379,7 +379,7 @@ impl Diapason {
     fn pos(&self) -> u32 {
         match &self.snd {
             Some(s) if matches!(s.mode, Mode::Play | Mode::Rec) => {
-                let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate as u64 * 60)) as u32;
+                let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate() as u64 * 60)) as u32;
                 s.eng.tick().saturating_sub(lag)
             }
             _ => self.head,
@@ -443,7 +443,7 @@ impl Diapason {
         }
     }
     fn pos_of(&self, s: &Snd) -> u32 {
-        let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate as u64 * 60)) as u32;
+        let lag = (s.lag * self.doc.bpm as u64 * TPQ as u64 / (s.eng.rate() as u64 * 60)) as u32;
         s.eng.tick().saturating_sub(lag)
     }
 
@@ -3054,7 +3054,7 @@ impl App for Diapason {
         }
         let Some(s) = self.snd.as_mut() else { return false };
         let live = cx.media.out.live();
-        let rate = s.eng.rate;
+        let rate = s.eng.rate();
         let frames = if live {
             let Some(out) = cx.media.out.sink(AppKind::Diapason) else {
                 // un'altra app ha preso l'uscita

@@ -8,7 +8,7 @@ use haiku_sched::cores::{Cores, Job};
 
 const BASE: usize = 0x6000; // vettore SIPI 0x06; pagina libera (mem.rs: tabelle 0x1000..0x5000)
 const MAX_AP: usize = crate::idt::CPUS - 1;
-const STACK: usize = 16 * 1024;
+const STACK: usize = 32 * 1024;
 
 #[no_mangle]
 static mut AP_CR0: u32 = 0;
