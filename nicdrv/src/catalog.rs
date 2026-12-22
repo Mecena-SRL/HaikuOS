@@ -77,6 +77,12 @@ pub fn usb(vendor: u16, product: u16) -> Option<&'static Family> {
     find(&USB, vendor, product)
 }
 
+/// Tutte le famiglie che dichiarano un ID USB: certe solo per lasciarlo a un'altra (`cdc_ether`).
+pub fn usb_all(vendor: u16, product: u16) -> impl Iterator<Item = &'static Family> {
+    let i = USB.partition_point(|e| (e.0, e.1) < (vendor, product));
+    USB[i..].iter().take_while(move |e| (e.0, e.1) == (vendor, product)).map(|e| &FAMILIES[e.2 as usize])
+}
+
 /// Famiglia per classe d'interfaccia USB (CDC-ECM, NCM, MBIM, RNDIS, ACM...).
 pub fn usb_class(class: u8, sub: u8, proto: u8) -> Option<&'static Family> {
     USB_CLASS

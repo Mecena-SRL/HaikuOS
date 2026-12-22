@@ -1,252 +1,312 @@
-//! Adattatori di rete USB (classe CDC-ECM: chiavette Ethernet, tethering) su controller xHCI
-//! (`xhci.rs`). Un controller, un dispositivo, polling senza interrupt. Memoria presa all'avvio,
-//! niente allocazioni nel percorso dei pacchetti. Provato in QEMU (qemu-xhci + usb-net);
-//! adattatori veri: **da verificare** (molti usano protocolli propri: ASIX, Realtek RTL8152).
+//! Schede di rete USB (CDC-ECM, CDC-NCM, RNDIS: adattatori, dock, telefoni in tethering) sui controller
+//! di `usbhid.rs`, che le trova e le stacca anche a macchina accesa. I protocolli stanno in
+//! `haiku_usb::eth`; qui i trasferimenti. Ogni scheda ha un anello di eventi suo, come l'audio: la rete la
+//! fa girare da qualunque core o dal timer senza toccare il controller, che resta del ciclo principale.
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
+use haiku_usb::eth::{self, Cursor, Eth, Session, RX_MAX, TX_MAX};
 
 use crate::blkdev::Dma;
-use crate::xhci::{Dev, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
+use crate::nic::{self, Port};
+use crate::xhci::{Dev, Events, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
 
-/// Buffer (32 KB): invio in testa, poi 15 di ricezione (255 TRB = 17 × 15).
-const N_RX: usize = 15;
-const BUF: usize = 2048;
+/// Buffer di ricezione (`RX_MAX`) e d'invio (`TX_MAX`).
+const N_RX: usize = 8;
+const N_TX: usize = 16;
 
 pub struct UsbNet {
-    // `hc` per primo: si ferma il controller prima di liberare la memoria del dispositivo.
-    hc: Hc,
-    dev: Dev,
-    bufs: Dma,
-    tx: Ring,
+    s: Session,
+    d: Dev,
+    door: usize,
+    ir: u32,
+    events: Events,
+    _ev: Dma,
+    rx_mem: Dma,
+    tx_mem: Dma,
     rx: Ring,
-    dci_out: u32,
+    tx: Ring,
     dci_in: u32,
-    mps_out: usize,
-    /// Ricezioni completate: (buffer, lunghezza).
+    dci_out: u32,
+    /// Di ogni TRB di ricezione, il suo buffer.
+    tags: [u8; RING],
+    /// Il trasferimento che si sta leggendo: buffer, byte, posizione.
+    cur: Option<(usize, usize, Cursor)>,
+    /// Ricezioni finite e non ancora lette (buffer, byte): al più una per buffer.
     ready: VecDeque<(usize, usize)>,
-    tx_done: bool,
-    pub mac: [u8; 6],
+    /// Invii in volo (finiscono in ordine) e il prossimo buffer.
+    flying: usize,
+    next_tx: usize,
+    /// Un endpoint si è fermato: `usbhid` fa ripartire la scheda da capo.
+    broken: Arc<AtomicBool>,
+}
+
+/// Un posto nel registro della rete. La scheda va e viene, il posto resta: chi ricollega la stessa la
+/// ritrova dov'era.
+struct Slot {
+    name: &'static str,
+    mac: [u8; 6],
+    /// Posizione nel registro (`nic.rs`), dopo l'avvio della rete.
+    iface: Option<usize>,
+    net: Option<UsbNet>,
+}
+
+/// Solo sotto il lock della rete (`nic::locked` e il giro delle schede).
+static mut SLOTS: Vec<Slot> = Vec::new();
+
+fn slots() -> &'static mut Vec<Slot> {
+    // SAFETY: vedi `SLOTS`.
+    unsafe { &mut *core::ptr::addr_of_mut!(SLOTS) }
+}
+
+/// La funzione di rete di un dispositivo, se ne ha una: si guardano tutte le sue configurazioni.
+pub fn find(hc: &mut Hc, d: &mut Dev, configs: u8) -> Option<Eth> {
+    (0..configs.min(8)).fold(None, |best, c| {
+        let e = hc.config_desc(d, c).and_then(|n| eth::parse(hc.ctrl_buf(n)));
+        // La prova vuole l'RNDIS di QEMU, che offre anche ECM.
+        let rndis = |e: &Option<Eth>| e.is_some_and(|e| e.proto == eth::Proto::Rndis);
+        if cfg!(feature = "usbnet-test") && (rndis(&best) || rndis(&e)) {
+            return if rndis(&best) { best } else { e };
+        }
+        eth::better(best, e)
+    })
+}
+
+/// Un adattatore col suo chip (per il sistema è un cavo), non un telefono o un dispositivo generico.
+fn adapter(vendor: u16, product: u16) -> bool {
+    use haiku_nicdrv::catalog::{usb_all, Kind};
+    const GENERIC: [&str; 6] = ["usb/cdc_ether", "usb/cdc_ncm", "usb/cdc_eem", "usb/cdc_subset", "usb/rndis_host", "usb/zaurus"];
+    usb_all(vendor, product).any(|f| f.kind == Kind::UsbEthernet && !GENERIC.contains(&f.linux))
+}
+
+/// Accende la scheda `e` del dispositivo `d` e le dà un posto. `None`, detto sulla seriale, se non va.
+pub fn start(hc: &mut Hc, mut d: Dev, e: Eth, id: (u16, u16)) -> Option<(usize, Arc<AtomicBool>)> {
+    let (tx, rx) = (Ring::new(d.at(EP_RING[0])), Ring::new(d.at(EP_RING[1])));
+    // Tutto ciò che può mancare si prende prima di accendere.
+    let r = (|| {
+        let mem = Dma::new(0).zip(Dma::new(5)).zip(Dma::new(3)).map(|((a, b), c)| (a, b, c)).ok_or("memoria")?;
+        // Un trasferimento non attraversa 64 KB: i buffer stanno su multipli della loro misura.
+        if mem.1.phys as usize % RX_MAX != 0 {
+            return Err("memoria");
+        }
+        let eps = [(e.ep_out, 2, e.mps_out as u32, 0, tx.base() as u64), (e.ep_in, 6, e.mps_in as u32, 0, rx.base() as u64)];
+        if !hc.configure(&mut d, e.config, &eps) {
+            return Err("configurazione");
+        }
+        let s = eth::open(&mut crate::usbatom::Port::control(hc, &mut d), &e, &mut || {
+            crate::blkdev::wait_until(20_000, || false);
+        })
+        .map_err(|_| "apertura")?;
+        let lane = hc.lane(&mem.0).ok_or("anello di eventi")?;
+        Ok((mem, s, lane))
+    })();
+    let ((ev, rx_mem, tx_mem), s, (ir, events)) = match r {
+        Ok(r) => r,
+        Err(why) => {
+            let (v, p, how) = (id.0, id.1, e.proto.name());
+            crate::kprintln!(&alloc::format!("[avviso] rete USB {v:04x}:{p:04x} ({how}): non si accende ({why})"));
+            hc.disable(d);
+            return None;
+        }
+    };
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut n = UsbNet {
+        s,
+        door: hc.doorbell(d.slot),
+        d,
+        ir,
+        events,
+        _ev: ev,
+        rx_mem,
+        tx_mem,
+        rx,
+        tx,
+        dci_in: 2 * (e.ep_in & 0xF) as u32 + 1,
+        dci_out: 2 * (e.ep_out & 0xF) as u32,
+        tags: [0; RING],
+        cur: None,
+        ready: VecDeque::with_capacity(N_RX),
+        flying: 0,
+        next_tx: 0,
+        broken: broken.clone(),
+    };
+    (0..N_RX).for_each(|k| n.give(k));
+    let (name, mac) = (if adapter(id.0, id.1) { "usb-lan" } else { "usb-net" }, s.mac);
+    let (v, p, how) = (id.0, id.1, e.proto.name());
+    crate::kprintln!(&alloc::format!("[ok] rete USB {v:04x}:{p:04x}: {how}, {name}"));
+    let k = nic::locked(|| {
+        let v = slots();
+        let free = |x: &Slot| x.net.is_none() && x.name == name;
+        let k = v.iter().position(|x| free(x) && x.mac == mac).or_else(|| v.iter().position(free)).unwrap_or_else(|| {
+            v.push(Slot { name, mac, iface: None, net: None });
+            v.len() - 1
+        });
+        (v[k].mac, v[k].net) = (mac, Some(n));
+        k
+    });
+    // Prima di `nic::init` il posto aspetta: lo prende lei.
+    if nic::ready() {
+        plug(k);
+    }
+    Some((k, broken))
+}
+
+/// Mette nel registro la scheda del posto `k`, o la rimette dov'era.
+fn plug(k: usize) {
+    let (old, p) = nic::locked(|| (slots()[k].iface, Box::new(UsbPort { k, name: slots()[k].name, mac: slots()[k].mac })));
+    let i = match old {
+        Some(i) => {
+            nic::replace(i, p);
+            i
+        }
+        None => nic::add(p),
+    };
+    nic::locked(|| slots()[k].iface = Some(i));
+}
+
+/// Avvio della rete: le schede già collegate entrano nel registro.
+pub fn plug_all() {
+    (0..nic::locked(|| slots().len())).filter(|&k| nic::locked(|| slots()[k].net.is_some())).for_each(plug);
+}
+
+/// La scheda del posto `k` non c'è più: il controller smette di usare la sua memoria, le connessioni cadono.
+pub fn stop(hc: &mut Hc, k: usize) {
+    let (n, i) = nic::locked(|| (slots()[k].net.take(), slots()[k].iface));
+    if let Some(n) = n {
+        hc.free_slot(n.d.slot);
+        hc.end_lane(n.ir);
+    }
+    if let Some(i) = i {
+        nic::gone(i);
+    }
 }
 
 impl UsbNet {
-    fn buf(&self, k: usize) -> usize {
-        self.bufs.phys as usize + (k + 1) * BUF
+    fn ring(&self, target: u32) {
+        fence(Ordering::SeqCst);
+        // SAFETY: registro del campanello dello slot di questa scheda.
+        unsafe { (self.door as *mut u32).write_volatile(target) };
     }
 
-    /// Smista un evento del controller; `false` se non ce n'erano.
-    fn pump(&mut self) -> bool {
-        let Some(e) = self.hc.event() else { return false };
-        if e.kind() == EVT_TRANSFER && e.slot() == self.dev.slot {
-            if e.ep() == self.dci_in {
-                let idx = (e.param as usize).wrapping_sub(self.rx.base()) / 16;
-                let len = if matches!(e.code(), 1 | 13) { BUF.saturating_sub((e.status & 0xFF_FFFF) as usize) } else { 0 };
-                self.ready.push_back((idx % N_RX, len));
-            } else if e.ep() == self.dci_out {
-                self.tx_done = true;
-            }
+    /// Il buffer `k` torna al controller.
+    fn give(&mut self, k: usize) {
+        let trb = self.rx.push(self.rx_mem.phys + (k * RX_MAX) as u64, RX_MAX as u32 | self.ir << 22, TRB_NORMAL << 10 | ISP | IOC);
+        if let Some(i) = self.rx.index(trb) {
+            self.tags[i] = k as u8;
         }
-        true
+        self.ring(self.dci_in);
     }
 
-    /// Prova la porta `p`: se c'è un adattatore CDC-ECM lo configura.
-    fn attach(hc: Hc, p: usize) -> Result<UsbNet, Hc> {
-        let mut hc = hc;
-        let Some(mut d) = hc.address(p) else { return Err(hc) };
-        let f = (|| {
-            if hc.control(&mut d, 0x80, 6, 0x0100, 0, 18).is_none_or(|n| n < 18) {
-                return None;
-            }
-            (0..hc.ctrl_buf(18)[17]).find_map(|c| {
-                let n = hc.config_desc(&mut d, c)?;
-                Ecm::parse(hc.ctrl_buf(n))
-            })
-        })();
-        let Some(f) = f else {
-            hc.disable(d);
-            return Err(hc);
-        };
-        let Some(bufs) = Dma::new(3) else {
-            hc.disable(d);
-            return Err(hc);
-        };
-        let tx = Ring::new(d.at(EP_RING[0]));
-        let rx = Ring::new(d.at(EP_RING[1]));
-        let mut u = UsbNet {
-            hc,
-            dev: d,
-            bufs,
-            tx,
-            rx,
-            dci_out: 2 * (f.ep_out & 0xF) as u32,
-            dci_in: 2 * (f.ep_in & 0xF) as u32 + 1,
-            mps_out: f.mps_out as usize,
-            ready: VecDeque::with_capacity(N_RX),
-            tx_done: false,
-            mac: [0; 6],
-        };
-        if u.configure(f) {
-            Ok(u)
-        } else {
-            let UsbNet { mut hc, dev, .. } = u;
-            hc.disable(dev);
-            Err(hc)
-        }
-    }
-
-    fn configure(&mut self, f: Ecm) -> bool {
-        let (hc, d) = (&mut self.hc, &mut self.dev);
-        // MAC dalla stringa del descrittore (12 cifre esadecimali in UTF-16).
-        if hc.control(d, 0x80, 6, 0x0300 | f.mac_index as u16, 0x0409, 26).is_none_or(|n| n < 26) {
-            return false;
-        }
-        let s = hc.ctrl_buf(26);
-        for i in 0..6 {
-            let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-            let (Some(h), Some(l)) = (hex(s[2 + 4 * i]), hex(s[4 + 4 * i])) else { return false };
-            self.mac[i] = h << 4 | l;
-        }
-        let eps = [
-            (f.ep_out, 2, f.mps_out as u32, 0, self.tx.base() as u64),
-            (f.ep_in, 6, f.mps_in as u32, 0, self.rx.base() as u64),
-        ];
-        if !hc.configure(d, f.config, &eps) {
-            return false;
-        }
-        if f.data_alt != 0 && hc.control(d, 0x01, 11, f.data_alt as u16, f.data_if as u16, 0).is_none() {
-            return false;
-        }
-        // Ricezione: tutti i buffer in coda.
-        for k in 0..N_RX {
-            let b = self.buf(k) as u64;
-            self.rx.push(b, BUF as u32, TRB_NORMAL << 10 | ISP | IOC);
-        }
-        self.hc.ring_db(self.dev.slot, self.dci_in);
-        // Filtro: diretti, broadcast, multicast. Facoltativo: alcuni adattatori lo rifiutano.
-        let _ = self.hc.control(&mut self.dev, 0x21, 0x43, 0x0E, f.comm_if as u16, 0);
-        true
-    }
-
-    pub fn send(&mut self, frame: &[u8]) -> bool {
-        if frame.is_empty() || frame.len() > FRAME_MAX {
-            return false;
-        }
-        let buf = self.bufs.phys as usize;
-        unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len()) };
-        self.tx_done = false;
-        // Un frame lungo un multiplo del pacchetto USB va chiuso da un pacchetto vuoto.
-        let zlp = frame.len() % self.mps_out == 0;
-        self.tx.push(buf as u64, frame.len() as u32, TRB_NORMAL << 10 | if zlp { 0 } else { IOC });
-        if zlp {
-            self.tx.push(0, 0, TRB_NORMAL << 10 | IOC);
-        }
-        self.hc.ring_db(self.dev.slot, self.dci_out);
-        let end = crate::timer::now_us() + 100_000;
-        while !self.tx_done {
-            if !self.pump() {
-                if crate::timer::now_us() > end {
-                    return false;
-                }
-                core::hint::spin_loop();
-            }
-        }
-        true
-    }
-
-    pub fn recv(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        let end = crate::timer::now_us() + us;
-        loop {
-            while self.pump() {}
-            if let Some((k, len)) = self.ready.pop_front() {
-                let b = self.buf(k);
-                let n = len.min(FRAME_MAX);
-                if n > 0 {
-                    unsafe { core::ptr::copy_nonoverlapping(b as *const u8, out.as_mut_ptr(), n) };
-                }
-                // Il buffer torna in coda (lo stesso posto nel giro).
-                self.rx.push(b as u64, BUF as u32, TRB_NORMAL << 10 | ISP | IOC);
-                self.hc.ring_db(self.dev.slot, self.dci_in);
-                if n >= 14 {
-                    return Some(n);
-                }
+    /// Smista gli eventi arrivati.
+    fn pump(&mut self) {
+        while let Some(e) = self.events.next() {
+            // 14, 15 coda svuotata e 26-28 endpoint fermato: di nessun trasferimento.
+            if e.kind() != EVT_TRANSFER || matches!(e.code(), 14 | 15 | 26..=28) {
                 continue;
             }
+            if !matches!(e.code(), 1 | 13) {
+                self.broken.store(true, Ordering::Relaxed);
+                continue;
+            }
+            if e.ep() == self.dci_out {
+                self.flying = self.flying.saturating_sub(1);
+            } else if let (true, Some(i)) = (e.ep() == self.dci_in, self.rx.index(e.param)) {
+                self.ready.push_back((self.tags[i] as usize % N_RX, RX_MAX.saturating_sub((e.status & 0xFF_FFFF) as usize)));
+            }
+        }
+    }
+
+    fn send(&mut self, frame: &[u8]) -> bool {
+        self.pump();
+        // Tutti i buffer in volo: si aspetta il primo che torna.
+        let end = crate::timer::now_us() + 5000;
+        while self.flying == N_TX {
             if crate::timer::now_us() > end {
-                return None;
+                return false;
             }
             core::hint::spin_loop();
+            self.pump();
+        }
+        let at = self.tx_mem.phys as usize + self.next_tx * TX_MAX;
+        // SAFETY: buffer d'invio libero: i suoi trasferimenti sono finiti.
+        let Some((len, zlp)) = self.s.encode(frame, unsafe { &mut *(at as *mut [u8; TX_MAX]) }) else { return false };
+        self.next_tx = (self.next_tx + 1) % N_TX;
+        self.flying += 1;
+        let ir = self.ir << 22;
+        self.tx.push(at as u64, len as u32 | ir, TRB_NORMAL << 10 | if zlp { 0 } else { IOC });
+        if zlp {
+            // Un trasferimento lungo un multiplo del pacchetto USB va chiuso da un pacchetto vuoto.
+            self.tx.push(0, ir, TRB_NORMAL << 10 | IOC);
+        }
+        self.ring(self.dci_out);
+        true
+    }
+
+    fn recv(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
+        loop {
+            if self.cur.is_none() {
+                self.pump();
+                self.cur = self.ready.pop_front().map(|(k, n)| (k, n, Cursor::default()));
+            }
+            let (k, n, mut c) = self.cur?;
+            // SAFETY: buffer `k`, finito di scrivere dal controller e non ancora ridato.
+            let b = unsafe { core::slice::from_raw_parts((self.rx_mem.phys as usize + k * RX_MAX) as *const u8, n) };
+            if let Some((at, len)) = self.s.next(b, &mut c) {
+                out[..len].copy_from_slice(&b[at..at + len]);
+                self.cur = Some((k, n, c));
+                return Some(len);
+            }
+            self.cur = None;
+            self.give(k);
         }
     }
 }
-/// Le parti di una configurazione CDC-ECM che servono.
-#[derive(Clone, Copy, Default)]
-struct Ecm {
-    config: u8,
-    comm_if: u8,
-    data_if: u8,
-    data_alt: u8,
-    mac_index: u8,
-    ep_in: u8,
-    ep_out: u8,
-    mps_in: u16,
-    mps_out: u16,
+
+/// La scheda come la vede il registro: passa dal posto, che può essere vuoto.
+struct UsbPort {
+    k: usize,
+    name: &'static str,
+    mac: [u8; 6],
 }
 
-impl Ecm {
-    fn parse(d: &[u8]) -> Option<Ecm> {
-        // Descrittore dal dispositivo: lunghezze e campi non fidati.
-        if d.len() < 9 {
-            return None;
-        }
-        let mut f = Ecm { config: d[5], ..Default::default() };
-        let (mut is_comm, mut is_data, mut ecm) = (false, false, false);
-        let mut i = 0;
-        while i + 2 <= d.len() {
-            let len = d[i] as usize;
-            if len < 2 || i + len > d.len() {
-                break;
-            }
-            let x = &d[i..i + len];
-            match x[1] {
-                4 if len >= 9 => {
-                    // Interfaccia: classe 2/6 = comunicazione ECM, classe 0x0A = dati.
-                    is_comm = x[5] == 2 && x[6] == 6;
-                    is_data = x[5] == 0x0A;
-                    if is_comm {
-                        f.comm_if = x[2];
-                        ecm = true;
-                    }
-                    if is_data {
-                        f.data_if = x[2];
-                        f.data_alt = x[3];
-                        f.ep_in = 0;
-                        f.ep_out = 0;
-                    }
-                }
-                0x24 if is_comm && len >= 4 && x[2] == 0x0F => f.mac_index = x[3],
-                5 if is_data && len >= 7 && x[3] & 3 == 2 && x[2] & 0xF != 0 && u16::from_le_bytes([x[4], x[5]]) & 0x7FF != 0 => {
-                    let mps = u16::from_le_bytes([x[4], x[5]]) & 0x7FF;
-                    if x[2] & 0x80 != 0 {
-                        f.ep_in = x[2];
-                        f.mps_in = mps;
-                    } else {
-                        f.ep_out = x[2];
-                        f.mps_out = mps;
-                    }
-                }
-                _ => {}
-            }
-            if ecm && f.ep_in != 0 && f.ep_out != 0 && f.mac_index != 0 {
-                return Some(f);
-            }
-            i += len;
-        }
-        None
+impl Port for UsbPort {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn tx(&mut self, frame: &[u8]) -> bool {
+        slots()[self.k].net.as_mut().is_some_and(|n| n.send(frame))
+    }
+    fn rx(&mut self, out: &mut [u8; FRAME_MAX], _: u64) -> Option<usize> {
+        slots()[self.k].net.as_mut()?.recv(out)
     }
 }
 
-/// Cerca su ogni controller xHCI libero un adattatore CDC-ECM collegato.
-pub fn probe() -> Option<UsbNet> {
-    const _: () = assert!((RING - 1) % N_RX == 0);
-    Hc::find(UsbNet::attach)
+/// Prova in QEMU (`usbnet-test`, scripts/test-usb-rete.sh): ogni volta che una scheda USB prende un
+/// indirizzo scarica 2 MB dall'host e dice in quanto.
+pub fn test() {
+    static mut DONE: Vec<(usize, bool)> = Vec::new();
+    // SAFETY: solo dal ciclo della scrivania.
+    let done = unsafe { &mut *core::ptr::addr_of_mut!(DONE) };
+    let now: Vec<(usize, bool, &'static str)> = nic::locked(|| slots().iter().filter_map(|s| s.iface.map(|i| (i, s.name))).collect::<Vec<_>>())
+        .into_iter()
+        .map(|(i, name)| (i, nic::with(i, |x| x.link.lease.is_some()).unwrap_or(false), name))
+        .collect();
+    for (i, up, name) in now {
+        let was = done.iter().find(|x| x.0 == i).is_some_and(|x| x.1);
+        done.retain(|x| x.0 != i);
+        done.push((i, up));
+        if up && !was {
+            let t = crate::timer::now_us();
+            let r = crate::netio::fetch_test(i, [10, 0, 2, 2], 8098);
+            let ms = (crate::timer::now_us() - t) / 1000;
+            crate::kprintln!(&alloc::format!("[ok] prova {name} posto {i}: {r} byte giusti in {ms} ms"));
+        }
+    }
 }
