@@ -197,6 +197,52 @@ pub fn share<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
     });
 }
 
+/// Una consegna fra processori: uno la dà, una volta sola, e chi la aspetta poi la legge.
+pub struct Hand<T> {
+    /// 0 vuota, 1 qualcuno la sta scrivendo, 2 consegnata.
+    state: core::sync::atomic::AtomicU8,
+    x: core::cell::UnsafeCell<Option<T>>,
+}
+
+// SAFETY: scrive solo chi porta lo stato da 0 a 1; si legge solo dopo il 2, quando nessuno scrive più.
+unsafe impl<T: Send + Sync> Sync for Hand<T> {}
+
+impl<T> Default for Hand<T> {
+    fn default() -> Self {
+        Hand { state: Default::default(), x: core::cell::UnsafeCell::new(None) }
+    }
+}
+
+impl<T> Hand<T> {
+    /// Consegna `x`; se c'è già una consegna non fa niente.
+    pub fn give(&self, x: T) {
+        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            // SAFETY: vedi `Sync`.
+            unsafe { *self.x.get() = Some(x) };
+            self.state.store(2, Ordering::Release);
+        }
+    }
+
+    pub fn get(&self) -> Option<&T> {
+        // SAFETY: vedi `Sync`.
+        if self.state.load(Ordering::Acquire) == 2 { unsafe { (*self.x.get()).as_ref() } } else { None }
+    }
+
+    /// Aspetta la consegna. Chi la dà deve essere già partito: in una squadra, un lavoro con un numero più basso.
+    pub fn wait(&self) -> &T {
+        loop {
+            if let Some(x) = self.get() {
+                return x;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub fn into_inner(self) -> Option<T> {
+        self.x.into_inner()
+    }
+}
+
 /// Un processore solo.
 pub struct Solo;
 
@@ -262,6 +308,20 @@ pub(crate) fn avx2() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn una_consegna_sola() {
+        let h = super::Hand::default();
+        assert!(h.get().is_none());
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(*h.wait() < 2));
+            s.spawn(|| h.give(0));
+            s.spawn(|| h.give(1));
+        });
+        let x = *h.wait();
+        h.give(7);
+        assert_eq!(h.into_inner(), Some(x));
+    }
+
     #[test]
     fn ognuno_una_volta_sola() {
         let mut v = [0u32; 100];

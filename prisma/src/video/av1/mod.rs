@@ -721,25 +721,7 @@ mod tests {
         assert_eq!((i.w, i.h), (162, 98));
     }
 
-    /// Una squadra di thread con la pila dei processori secondari del kernel (più quel che serve a `std`).
-    struct Threads(usize);
-    impl hvideo::Team for Threads {
-        fn cores(&self) -> usize {
-            self.0
-        }
-        fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-            let next = AtomicUsize::new(0);
-            let work = || while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|&i| i < n) {
-                f(i)
-            };
-            std::thread::scope(|s| {
-                (1..self.0.min(n)).for_each(|_| _ = s.spawn(work));
-                work();
-            });
-        }
-    }
-
-    static TEAMS: [&dyn hvideo::Team; 3] = [&Threads(2), &Threads(3), &Threads(7)];
+    use crate::video::tests::TEAMS;
 
     #[test]
     fn same_bits_on_many_cores() {
