@@ -5,6 +5,8 @@
 //! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
+pub mod aac;
+mod aac_tab;
 pub mod aiff;
 pub mod dsp;
 pub mod flac;

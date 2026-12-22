@@ -1,0 +1,6 @@
+Decoder Opus (prisma/src/audio/opus/): tabelle numeriche (bande, allocazione dei bit, energia,
+codebook SILK, ricampionatore) e struttura dei passaggi seguono RFC 6716 / RFC 8251 e libopus,
+distribuito con licenza BSD a 3 clausole:
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry,
+CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.
+Verificato contro l'uscita di libopus su flussi prodotti con libopus.
