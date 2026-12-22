@@ -73,6 +73,32 @@ fn cerca_sostituisci_e_vai_alla_riga() {
 }
 
 #[test]
+fn sostituisci_sta_sotto_il_titolo() {
+    let mut t = Testo::new("uno due\ndue", "n.txt");
+    t.resize(Metrics { w: 600, h: 400, lh: 20, fs: 13, adv64: 512, cells: false, dito: false });
+    t.key(K_SYS | SYS_CERCA | 1);
+    typed(&mut t, "due");
+    t.key(ctrl('r'));
+    // La parola da cercare c'è già: i tasti vanno a quella nuova, il testo scende sotto la riga.
+    assert_eq!((t.focus, t.riga_h(), t.bar_h()), (Some(1), 40, 0));
+    typed(&mut t, "2");
+    let mut o = Vec::new();
+    t.paint(&mut o);
+    assert!(t.in_barra(39) && !t.in_barra(40));
+    o.clear();
+    t.declare_cerca(&mut o);
+    assert_eq!(o[1], 2, "senza tasti, ma aperta");
+    let r = t.btns.iter().find(|b| b.1 == 5).unwrap().0;
+    t.click(r[0] + 2, r[1] + 2, false);
+    assert_eq!((t.text().as_str(), t.count()), ("uno 2\ndue", (1, 1)));
+    // Un clic nel testo conta dalla riga in giù; Esc chiude tutto.
+    t.click(1, 40 + 4 + 20 + 5, false);
+    assert_eq!((t.cur.row, t.focus, t.bar), (1, None, Bar::Replace));
+    t.key(27);
+    assert_eq!((t.riga_h(), t.bar), (0, Bar::None));
+}
+
+#[test]
 fn commenti_e_colori_del_codice() {
     let mut t = Testo::new("let s = \"a\"; // ok\nfn f() {}", "m.rs");
     assert_eq!(t.lang, Lang::Rust);

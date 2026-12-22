@@ -146,7 +146,7 @@ impl App for FontsView {
         self.view = r.h;
         self.wide = crate::stile::lato_a_fianco(r.w);
         let det = if self.wide {
-            let (l, d) = r.split_left(ui::LATO);
+            let (l, d) = r.split_left(ui::larghi(p, r.w, [true, false])[0]);
             // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
             let l = self.barra.isola(p, l, &th);
             self.list = l;
@@ -260,7 +260,7 @@ impl App for FontsView {
                 let b = Rect::new(if i == 0 { bar.x + 4 } else { bar.r() - 44 }, bar.y, 40, BAR_H);
                 let on = if i == 0 { self.sel > 0 } else { self.sel + 1 < FAMS.len() };
                 let (cx0, cy, d) = (b.cx(), b.cy(), if i == 0 { -1 } else { 1 });
-                let c = if on { th.text } else { th.text3 };
+                let c = if on { th.text } else { th.spento };
                 p.line(cx0 - 3 * d, cy - 7, cx0 + 3 * d, cy, 36, c);
                 p.line(cx0 + 3 * d, cy, cx0 - 3 * d, cy + 7, 36, c);
                 self.hits.area(b, id);

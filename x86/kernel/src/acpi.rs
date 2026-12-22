@@ -140,6 +140,7 @@ pub fn suspend() -> bool {
         crate::cpumk::resume();
         return false;
     }
+    crate::snd::sleep();
     crate::smp::arm();
     let osxsave = unsafe {
         let cr4: u64;
@@ -170,10 +171,12 @@ pub fn suspend() -> bool {
         unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0.0, in("edx") xcr0.1, options(nostack)) };
     }
     crate::idt::init();
+    crate::linux::init();
     crate::paging::pat_wc();
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    crate::snd::wake();
     let cores = crate::smp::restart();
     crate::smp::sync_simd(cores); // i thread delle app riprendono con SSE/AVX accesi
     crate::cpumk::resume();

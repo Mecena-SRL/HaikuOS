@@ -23,9 +23,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisma"
+version = "0.1.0"
+
+[[package]]
 name = "sysapps"
 version = "0.1.0"
 
 [[package]]
 name = "web"
 version = "0.1.0"
+dependencies = [
+ "prisma",
+]

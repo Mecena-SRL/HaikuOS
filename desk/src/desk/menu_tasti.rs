@@ -158,7 +158,7 @@ impl Desk {
                 let k = (r.w * 40 / 100).min(r.h - th.fs_small - 12);
                 draw_app(p, &mut self.icons, Self::voce_icona(v), Rect::new(r.cx() - k / 2, r.y + 6, k, k));
                 let lw = p.text_w(th.fs_small, nome).min(r.w - 6);
-                p.text_fit(r.cx() - lw / 2, r.b() - th.fs_small - 6, th.fs_small, nome, ink, r.w - 6, Weight::Medium);
+                p.text_fit(r.cx() - lw / 2, r.b() - th.fs_small - 6, th.fs_small, nome, ink, r.w - 6, Weight::Regular);
             }
         }
         // Tasti funzione: a sinistra la vista che si avrebbe premendo, OK al centro, Indietro a destra.

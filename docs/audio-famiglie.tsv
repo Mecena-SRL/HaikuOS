@@ -1,0 +1,59 @@
+famiglia	tipo	nome	anni	driver aperti	righe	licenza (righe)	codice	firmware	traguardo	passo	modelli
+HdaPc	PC	Intel HDA, il controller	2004-	linux, freebsd, openbsd, haiku	53159	linux GPL 24031+GPL o BSD/MIT 204; freebsd BSD/MIT 15634; openbsd BSD/MIT 7829; haiku GPL 5461	da copiare con la citazione	no	pieno	0	154
+HdaRealtek	codec HDA	Realtek ALC	2004-	linux	16086	linux GPL 16086	solo i fatti	no	pieno	0	72
+HdaConexant	codec HDA	Conexant, Synaptics, Senary	2005-	linux	1781	linux GPL 1781	solo i fatti	no	pieno	0	34
+HdaCirrus	codec HDA	Cirrus Logic CS420x, CS421x, CS8409 (Mac fino al 2017)	2009-	linux	4147	linux GPL 4147	solo i fatti	no	pieno	2	6
+HdaAnalog	codec HDA	Analog Devices AD198x	2005-2010	linux	1176	linux GPL 1176	solo i fatti	no	pieno	0	15
+HdaIdt	codec HDA	SigmaTel e IDT	2004-2014	linux	5161	linux GPL 5161	solo i fatti	no	pieno	0	100
+HdaVia	codec HDA	VIA VT17xx e VT2002	2006-2014	linux	1175	linux GPL 1175	solo i fatti	no	pieno	0	51
+HdaCmedia	codec HDA	C-Media CM9825 e altri	2005-	linux	823	linux GPL 823	solo i fatti	no	pieno	0	4
+HdaCreative	codec HDA	Creative Sound Core3D (CA0132), CA0110	2009-	linux	11072	linux GPL 11072	solo i fatti	chiuso	base	2	4
+HdaHdmi	codec HDA	HDMI e DisplayPort: Intel, AMD, NVIDIA	2008-	linux	5698	linux GPL 5698	solo i fatti	no	pieno	2	171
+SmartAmp	PC	Amplificatori dei portatili: CS35L41/56, TAS2781, AW88399	2021-	linux, freebsd	9324	linux GPL 8007; freebsd BSD/MIT 1317	in parte	chiuso	base	2	-
+IntelDsp	PC	DSP Intel (SOF, AVS) con SoundWire e I2S	2013-	linux	80172	linux GPL 60335+GPL o BSD/MIT 19837	in parte	firmato	base	2	-
+AmdAcp	PC	AMD ACP: microfoni dei portatili Ryzen, I2S, SoundWire	2016-	linux	35889	linux GPL 18006+GPL o BSD/MIT 12934+BSD/MIT 4949	da copiare con la citazione	firmato	base	2	-
+Ac97Intel	PC	AC97 Intel ICH, SiS, NVIDIA nForce, AMD	1999-2006	linux, freebsd, openbsd, haiku	9417	linux GPL 3261; freebsd BSD/MIT 1242; openbsd BSD/MIT 1483; haiku BSD/MIT 3431	da copiare con la citazione	no	pieno	0	23
+Ac97Altri	PC	AC97 VIA, ATI, ALi, SiS 7018, Geode	1999-2007	linux, freebsd, openbsd, haiku	31612	linux GPL 13810; freebsd BSD/MIT 4549; openbsd BSD/MIT 5613; haiku GPL 4316+BSD/MIT 3324	da copiare con la citazione	no	pieno	4	14
+Modem	PC	Modem software sullo stesso bus	1999-2008	linux	3977	linux GPL 3977	solo i fatti	chiuso	nome	4	19
+Speaker	PC	Altoparlantino interno	1981-	linux	932	linux GPL 932	solo i fatti	no	base	4	-
+Es137x	scheda PCI	Ensoniq e Creative AudioPCI (ES1370, ES1371)	1997-2002	linux, freebsd, openbsd, haiku	8612	linux GPL 2345; freebsd BSD/MIT 1942; openbsd BSD/MIT 1542; haiku GPL 2027+BSD/MIT 756	da copiare con la citazione	no	pieno	2	4
+Emu10k	scheda PCI	Sound Blaster Live! e Audigy, E-MU	1998-2010	linux, freebsd, openbsd, haiku	31210	linux GPL 15374; freebsd BSD/MIT 6060; openbsd BSD/MIT 2346; haiku BSD/MIT 7335+GPL 95	da copiare con la citazione	no	pieno	3	4
+Xfi	scheda PCI	Sound Blaster X-Fi	2005-2013	linux	13353	linux GPL 13353	solo i fatti	no	base	3	2
+Ca0106	scheda PCI	Sound Blaster 24 bit, Audigy SE	2004-2010	linux	4221	linux GPL 4221	solo i fatti	no	pieno	3	1
+Oxygen	scheda PCI	C-Media CMI8788: Asus Xonar, HT Omega, Auzentech	2006-2018	linux	10006	linux GPL 10006	solo i fatti	no	pieno	3	4
+Cmi8738	scheda PCI	C-Media CMI8738	1998-2015	linux, freebsd, openbsd, haiku	10193	linux GPL 3290; freebsd BSD/MIT 1110; openbsd BSD/MIT 1865; haiku GPL 3928	da copiare con la citazione	no	pieno	3	6
+Envy24	scheda PCI	ICE1712 e ICE1724 (M-Audio, Terratec, Onkyo, Juli@)	1998-2012	linux, freebsd, openbsd, haiku	33522	linux GPL 21850; freebsd BSD/MIT 5634; openbsd BSD/MIT 2525; haiku GPL 3513	in parte	no	pieno	3	2
+Hdsp	scheda PCI	RME Digi96, Hammerfall, HDSP, HDSPe	1998-	linux, freebsd	23823	linux GPL 19053; freebsd BSD/MIT 4770	in parte	chiuso	pieno	3	9
+Echo	scheda PCI	Echo Gina, Layla, Mia, Indigo, 3G	1999-2010	linux, haiku	113457	linux GPL 9773; haiku GPL 100457+BSD/MIT 3227	in parte	chiuso	pieno	3	-
+Studio	scheda PCI	Da studio: Digigram, Lynx, Korg 1212, AudioScience, Marian	1998-	linux	43841	linux GPL 43841	solo i fatti	chiuso	base	3	10
+Aureal	scheda PCI	Aureal Vortex 1 e 2	1997-1999	linux	8618	linux GPL 8618	solo i fatti	no	base	4	3
+Vecchie	scheda PCI	Yamaha, ESS, Crystal, NeoMagic, S3, Avance, Aztech, Forte e altre	1996-2004	linux, freebsd, openbsd	57778	linux GPL 39173; freebsd BSD/MIT 9353; openbsd BSD/MIT 9252	da copiare con la citazione	no	base	4	34
+Isa	scheda ISA	Sound Blaster, Gravis UltraSound, AdLib, WSS e compatibili	1987-1999	linux, haiku	44742	linux GPL 41618+GPL o BSD/MIT 2017; haiku GPL 1107	in parte	no	base	4	-
+Uac	USB	USB Audio 1, 2 e 3: cuffie, DAC, microfoni, interfacce	1998-	linux, freebsd, openbsd, haiku	38162	linux GPL 20805; freebsd BSD/MIT 7511; openbsd BSD/MIT 4662; haiku GPL 5184	da copiare con la citazione	no	pieno	1	165
+UsbMidi	USB	USB MIDI 1 e 2: tastiere, controller, sintetizzatori	1999-	linux, openbsd	5803	linux GPL o BSD/MIT 2667+GPL 1250; openbsd BSD/MIT 1886	da copiare con la citazione	no	pieno	1	-
+UsbMixer	USB	Mixer interni di Focusrite Scarlett, RME, Audient, Tascam, PreSonus	2011-	linux	20055	linux GPL 20055	solo i fatti	no	base	3	-
+UsbPropri	USB	USB con linguaggio proprio: Native Instruments, Line 6, Tascam, Edirol, M2Tech, TerraTec, Behringer	2001-	linux	22289	linux GPL 22289	solo i fatti	chiuso	base	3	21
+Bluetooth	senza fili	Cuffie e casse Bluetooth: A2DP, HFP, LE Audio	2003-		0		niente	no	base	2	-
+FireWire	FireWire	Interfacce IEC 61883: BridgeCo, DICE, Oxford, MOTU, RME Fireface, Tascam, Digidesign, Echo	2000-2014	linux	29521	linux GPL 29521	solo i fatti	chiuso	pieno	4	137
+Mpu401	MIDI	Porte MIDI MPU-401 e seriali	1984-2008	linux, freebsd	5795	linux GPL 4837; freebsd BSD/MIT 958	in parte	no	pieno	4	-
+AppleSoc	Apple	Mac M1, M2: MCA con codec Cirrus e amplificatori TI	2020-2023	linux, openbsd	5672	linux GPL 4557; openbsd BSD/MIT 1112+GPL 3	in parte	no	base	3	6
+AppleT2	Apple	Mac Intel col T2: audio attraverso il chip T2	2018-2020		0		niente	no	pieno	1	-
+AppleNuovi	Apple	Mac da M3 in poi	2023-		0		niente	no	nome	4	-
+ApplePpc	Apple	Power Mac e PowerBook	1994-2006	linux, freebsd	19142	linux GPL 15773; freebsd BSD/MIT 3369	in parte	no	base	4	-
+Qcom	telefoni e ARM	Qualcomm da Snapdragon 410 in poi, codec WCD e WSA	2015-	linux	67692	linux GPL 67692	solo i fatti	firmato	base	3	91
+QcomVecchi	telefoni e ARM	Qualcomm fino al 2014 (Nexus 4, 5 e 7): Q6 e codec WCD93xx	2010-2014		0		niente	firmato	base	1	-
+Mediatek	telefoni e ARM	MediaTek AFE	2014-	linux	133178	linux GPL 131348+GPL o BSD/MIT 1830	in parte	chiuso	base	3	65
+Samsung	telefoni e ARM	Samsung Exynos e S3C	2008-	linux	8699	linux GPL 8699	solo i fatti	no	base	3	17
+Rpi	telefoni e ARM	Raspberry Pi: I2S, PWM, HDMI	2012-	linux	4043	linux GPL 4043	solo i fatti	no	pieno	3	3
+Rockchip	telefoni e ARM	Rockchip I2S, SPDIF, PDM	2013-	linux, openbsd	8410	linux GPL 7792; openbsd BSD/MIT 618	in parte	no	pieno	3	46
+Allwinner	telefoni e ARM	Allwinner	2012-	linux	8635	linux GPL 8635	solo i fatti	no	pieno	3	28
+Tegra	telefoni e ARM	NVIDIA Tegra (Nexus 7 2012, Switch, Jetson)	2010-	linux	24270	linux GPL 24270	solo i fatti	no	base	3	59
+Nxp	telefoni e ARM	NXP i.MX: SAI, SSI, ESAI	2008-	linux	35340	linux GPL 32119+GPL o BSD/MIT 3221	in parte	no	base	3	102
+Ti	telefoni e ARM	TI OMAP, DaVinci, Sitara	2006-	linux	12339	linux GPL 12339	solo i fatti	no	base	3	19
+Meson	telefoni e ARM	Amlogic Meson (TV box, Odroid)	2016-	linux	9332	linux GPL o BSD/MIT 5618+GPL 3714	da copiare con la citazione	no	base	3	26
+AltriSoc	telefoni e ARM	STM, Renesas, Xilinx, Atmel, Loongson, StarFive, SpacemiT, HiSilicon e altri	2005-	linux	67352	linux GPL 67352	solo i fatti	no	nome	4	93
+CodecI2c	telefoni e ARM	Codec e amplificatori su I2C, SPI e SoundWire (Wolfson, Realtek, TI, Maxim, Nuvoton, Everest…)	2004-	linux	612672	linux GPL 610745+GPL o BSD/MIT 1927	in parte	no	base	3	394
+VirtioSnd	macchina virtuale	virtio-sound	2020-	linux, haiku	3685	linux GPL 3551; haiku GPL 134	solo i fatti	no	pieno	1	1
+Xen	macchina virtuale	Xen	2018-	linux	2423	linux GPL o BSD/MIT 2423	da copiare con la citazione	no	base	4	-
+Console	altro	Game Boy Advance, Nintendo 64, Dreamcast	1996-2008	linux	997	linux GPL 997	solo i fatti	no	base	3	-
+Stazioni	altro	Stazioni SGI, Sun, HP	1990-2006	linux	9799	linux GPL 9799	solo i fatti	no	nome	4	-

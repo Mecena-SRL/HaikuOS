@@ -1,0 +1,15 @@
+/* Le schede dei 54 elementi: le usano linguaggio.html (tavole) ed elementi.html (la pagina con le scelte). */
+.atl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 34px 20px; margin-bottom: 52px; }
+.dis { height: 196px; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--linea); display: grid; place-items: center; position: relative; overflow: hidden; background: var(--carta); --riga: 30px; }
+.dis.inc { background: var(--carta-incavo); box-shadow: none; } .dis.buio { background: #1B1B1B; box-shadow: none; color: #E8E8E8; }
+.tit { display: flex; align-items: center; justify-content: space-between; margin: 12px 2px 2px; } .tit b { font: 600 17px/24px var(--font-titoli); }
+.atl p { margin: 0 2px; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); } .atl .chi-usa { display: block; margin: 4px 2px 0; font-size: 12px; line-height: 17px; color: var(--inchiostro-3); }
+.st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--inchiostro-2); } .st::before { content: ''; width: 9px; height: 9px; border-radius: 5px; box-sizing: border-box; border: 1.5px solid var(--sigillo); }
+.st.s1::before { border-color: var(--avviso); background: linear-gradient(90deg, var(--avviso) 50%, transparent 50%); } .st.s2::before { border: 0; background: var(--bene); }
+.mini { display: grid; gap: 5px; padding: 5px; border-radius: 12px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea), var(--alone-tessera); position: relative; font-size: 11px; color: var(--inchiostro-2); }
+.mini > * { border-radius: 8px; background: var(--carta-incavo); display: grid; place-items: center; min-width: 0; text-align: center; } .mini > .mt { background: radial-gradient(circle at 5px 50%, var(--comando-chiudi) 3px, transparent 3.5px), radial-gradient(circle at 14px 50%, var(--comando-riduci) 3px, transparent 3.5px), radial-gradient(circle at 23px 50%, var(--comando-ingrandisci) 3px, transparent 3.5px); grid-column: 1 / -1; height: 10px; border-radius: 0; }
+.mini > .op { background: none; box-shadow: inset 0 0 0 1px var(--linea); color: var(--inchiostro); font-weight: 600; } .mini > .righe { background: repeating-linear-gradient(var(--carta-incavo) 0 6px, transparent 6px 12px); border-radius: 2px; }
+.tre-oss { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 40px; } .tre-oss b { display: block; font: 600 17px/24px var(--font-titoli); margin-top: 14px; } .tre-oss p, .cinque li { font-size: 14px; line-height: 21px; color: var(--inchiostro-2); margin: 2px 0 0; }
+.cinque { columns: 2; column-gap: 40px; padding-left: 20px; margin: 14px 0 0; } .cinque li { margin-bottom: 8px; break-inside: avoid; }
+.codice.senza::before { display: none; }
+table.posti td { font-size: 14px; padding: 9px 8px; } table.posti td:first-child { font-weight: 600; } table.posti em { font-style: normal; color: var(--accento-testo); } table.posti .noi td { background: var(--accento-velo); font-weight: 600; color: var(--accento-testo); }

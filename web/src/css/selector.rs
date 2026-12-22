@@ -8,7 +8,7 @@
 //! Pseudo-elementi (`::before`, `::after`, `::first-line`...): riconosciuti ma non generano
 //! contenuto, quindi la regola viene scartata. `:has()` supporta selettori relativi (`> a`, `+ p`, `~ p`, `a b`).
 
-use super::syntax::{tokenize, Cv, Tok};
+use super::syntax::{Cv, Tok};
 use crate::dom::{Document, Element, NodeData, NodeId};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -43,6 +43,10 @@ pub enum Simple {
     NthLastChild(i32, i32),
     NthOfType(i32, i32),
     NthLastOfType(i32, i32),
+    /// `:nth-child(An+B of S)`; vero = contando dal fondo.
+    NthOf(i32, i32, bool, Vec<Selector>),
+    /// `&`: il genitore di una regola annidata (sostituito in `parse_nested`).
+    Nest,
     Not(Vec<Selector>),
     Is(Vec<Selector>),
     /// Come `:is()` ma con specificità zero.
@@ -64,6 +68,19 @@ pub enum State {
     Checked,
     Disabled,
     Enabled,
+    FocusVisible,
+    FocusWithin,
+    Target,
+    PlaceholderShown,
+    Required,
+    Optional,
+    Valid,
+    Invalid,
+    ReadOnly,
+    ReadWrite,
+    Open,
+    PopoverOpen,
+    Modal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,26 +146,66 @@ fn add_spec(s: &mut Specificity, simple: &Simple) {
 
 /// Lista di selettori separati da virgole. `None` se uno qualsiasi non è valido (regola scartata).
 pub fn parse_selector_list(prelude: &[Cv]) -> Option<Vec<Selector>> {
+    let out: Option<Vec<Selector>> = prelude.split(|c| *c == Cv::Tok(Tok::Comma)).map(parse_complex).collect();
+    out.filter(|o| !o.is_empty())
+}
+
+/// Come `parse_selector_list`, per una regola annidata: `&` vale i selettori `parents`; dove manca,
+/// la regola riguarda i discendenti.
+pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector>> {
+    fn has_nest(v: &[Cv]) -> bool {
+        v.iter().any(|c| match c {
+            Cv::Tok(t) => *t == Tok::Delim('&'),
+            Cv::Func(_, i) | Cv::Block(_, i) => has_nest(i),
+        })
+    }
     let mut out = Vec::new();
     for part in prelude.split(|c| *c == Cv::Tok(Tok::Comma)) {
-        out.push(parse_complex(part)?);
+        let mut v = Vec::new();
+        if !has_nest(part) {
+            v.extend([Cv::Tok(Tok::Delim('&')), Cv::Tok(Tok::Ws)]);
+        }
+        v.extend_from_slice(part);
+        let mut sel = parse_complex(&v)?;
+        let left = sel.parts.len() - 1;
+        // `&` nel composto più a sinistra: si attacca direttamente il genitore (così l'indice delle
+        // regole vede le sue classi).
+        if parents.len() <= 8 && sel.parts[left].0.contains(&Simple::Nest) {
+            sel.parts[left].0.retain(|x| *x != Simple::Nest);
+            sel.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents));
+            for par in parents.iter().filter(|p| p.pseudo_element.is_none()) {
+                let mut one = sel.clone();
+                one.parts[left].0.extend(par.parts[0].0.iter().cloned());
+                one.parts[left].1 = par.parts[0].1;
+                one.parts.extend(par.parts[1..].iter().cloned());
+                out.push(one);
+            }
+        } else {
+            sel.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents));
+            out.push(sel);
+        }
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
+    (!out.is_empty()).then_some(out)
+}
+
+fn fill_nest(c: &mut [Simple], parents: &[Selector]) {
+    for x in c {
+        match x {
+            Simple::Nest => *x = Simple::Is(parents.to_vec()),
+            Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => l.iter_mut().for_each(|s| s.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents))),
+            Simple::Has(l) => l.iter_mut().for_each(|(_, s)| s.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents))),
+            _ => {}
+        }
     }
 }
 
 pub fn parse_selectors(text: &str) -> Option<Vec<Selector>> {
-    let toks = tokenize(text);
-    let cvs: Vec<Cv> = toks.into_iter().map(Cv::Tok).collect();
-    // Le funzioni (`:not(`) vanno raggruppate: si passa dal parser di sintassi.
-    let sheet = super::syntax::parse_stylesheet(&alloc::format!("{} {{}}", text));
-    match sheet.first() {
-        Some(super::syntax::Rule::Style { prelude, .. }) => parse_selector_list(prelude),
-        _ => parse_selector_list(&cvs),
-    }
+    parse_selector_list(&super::syntax::parse_values(text))
+}
+
+/// Selettori di `:is()` e `:where()`: quelli non validi si ignorano.
+fn forgiving(args: &[Cv]) -> Vec<Selector> {
+    args.split(|c| *c == Cv::Tok(Tok::Comma)).filter_map(parse_complex).collect()
 }
 
 fn parse_complex(input: &[Cv]) -> Option<Selector> {
@@ -227,6 +284,10 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
                 out.push(Simple::Universal);
                 *i += 1;
             }
+            Some(Cv::Tok(Tok::Delim('&'))) => {
+                out.push(Simple::Nest);
+                *i += 1;
+            }
             Some(Cv::Tok(Tok::Hash(h, true))) => {
                 out.push(Simple::Id(h.clone()));
                 *i += 1;
@@ -244,9 +305,15 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
             }
             Some(Cv::Tok(Tok::Colon)) => {
                 if input.get(*i + 1) == Some(&Cv::Tok(Tok::Colon)) {
-                    let Some(Cv::Tok(Tok::Ident(pe))) = input.get(*i + 2) else { return None };
+                    let (Some(Cv::Tok(Tok::Ident(pe))) | Some(Cv::Func(pe, _))) = input.get(*i + 2) else { return None };
+                    let pe = pe.to_ascii_lowercase();
+                    let known = matches!(pe.as_str(), "before" | "after" | "first-line" | "first-letter" | "selection" | "placeholder" | "marker" | "backdrop"
+                        | "file-selector-button" | "part" | "slotted" | "cue" | "highlight" | "details-content" | "target-text");
+                    if !known && !pe.starts_with("-webkit-") && !pe.starts_with("view-transition") {
+                        return None;
+                    }
                     *i += 3;
-                    return Some((out, Some(pe.to_ascii_lowercase())));
+                    return Some((out, Some(pe)));
                 }
                 match input.get(*i + 1) {
                     Some(Cv::Tok(Tok::Ident(p))) => {
@@ -256,7 +323,7 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
                             *i += 2;
                             return Some((out, Some(p)));
                         }
-                        out.push(pseudo_class(&p));
+                        out.push(pseudo_class(&p)?);
                         *i += 2;
                     }
                     Some(Cv::Func(f, args)) => {
@@ -272,9 +339,10 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
     }
 }
 
-fn pseudo_class(p: &str) -> Simple {
-    match p {
-        "root" => Simple::Root,
+/// `None` = sconosciuta: la regola intera non vale (come vuole la specifica).
+fn pseudo_class(p: &str) -> Option<Simple> {
+    Some(match p {
+        "root" | "scope" => Simple::Root,
         "empty" => Simple::Empty,
         "first-child" => Simple::FirstChild,
         "last-child" => Simple::LastChild,
@@ -282,23 +350,42 @@ fn pseudo_class(p: &str) -> Simple {
         "first-of-type" => Simple::FirstOfType,
         "last-of-type" => Simple::LastOfType,
         "only-of-type" => Simple::OnlyOfType,
-        "link" | "any-link" => Simple::Link,
+        "link" | "any-link" | "-webkit-any-link" => Simple::Link,
         "hover" => Simple::State(State::Hover),
-        "focus" | "focus-visible" | "focus-within" => Simple::State(State::Focus),
+        "focus" => Simple::State(State::Focus),
+        "focus-visible" => Simple::State(State::FocusVisible),
+        "focus-within" => Simple::State(State::FocusWithin),
         "active" => Simple::State(State::Active),
         "visited" => Simple::State(State::Visited),
         "checked" => Simple::State(State::Checked),
         "disabled" => Simple::State(State::Disabled),
         "enabled" => Simple::State(State::Enabled),
-        _ => Simple::Never,
-    }
+        "target" => Simple::State(State::Target),
+        "placeholder-shown" => Simple::State(State::PlaceholderShown),
+        "required" => Simple::State(State::Required),
+        "optional" => Simple::State(State::Optional),
+        "valid" => Simple::State(State::Valid),
+        "invalid" => Simple::State(State::Invalid),
+        "read-only" => Simple::State(State::ReadOnly),
+        "read-write" => Simple::State(State::ReadWrite),
+        "open" => Simple::State(State::Open),
+        "popover-open" => Simple::State(State::PopoverOpen),
+        "modal" => Simple::State(State::Modal),
+        "defined" => Simple::Universal,
+        "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "host" | "indeterminate" | "default" | "blank" | "user-valid" | "user-invalid"
+        | "in-range" | "out-of-range" | "target-within" | "picture-in-picture" | "playing" | "paused" | "muted" | "seeking" | "buffering" | "stalled"
+        | "volume-locked" | "current" | "past" | "future" | "local-link" | "left" | "right" | "first" => Simple::Never,
+        _ => return None,
+    })
 }
 
 fn pseudo_func(f: &str, args: &[Cv]) -> Option<Simple> {
     match f {
         "not" => Some(Simple::Not(parse_selector_list(args)?)),
-        "is" | "matches" | "-webkit-any" => Some(Simple::Is(parse_selector_list(args).unwrap_or_default())),
-        "where" => Some(Simple::Where(parse_selector_list(args).unwrap_or_default())),
+        "is" | "matches" | "-webkit-any" => Some(Simple::Is(forgiving(args))),
+        "where" => Some(Simple::Where(forgiving(args))),
+        // Pagine solo da sinistra a destra.
+        "dir" => Some(if matches!(super::values::single(args), Some(Cv::Tok(Tok::Ident(d))) if d == "ltr") { Simple::Universal } else { Simple::Never }),
         "has" => {
             let mut out = Vec::new();
             for part in args.split(|c| *c == Cv::Tok(Tok::Comma)) {
@@ -320,6 +407,10 @@ fn pseudo_func(f: &str, args: &[Cv]) -> Option<Simple> {
             Some(Simple::Has(out))
         }
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            if let Some(of) = args.iter().position(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i == "of")) {
+                let (a, b) = parse_anb(&args[..of])?;
+                return Some(Simple::NthOf(a, b, f == "nth-last-child", parse_selector_list(&args[of + 1..])?));
+            }
             let (a, b) = parse_anb(args)?;
             Some(match f {
                 "nth-child" => Simple::NthChild(a, b),
@@ -328,7 +419,8 @@ fn pseudo_func(f: &str, args: &[Cv]) -> Option<Simple> {
                 _ => Simple::NthLastOfType(a, b),
             })
         }
-        _ => Some(Simple::Never),
+        "lang" | "host" | "host-context" | "state" | "active-view-transition-type" => Some(Simple::Never),
+        _ => None,
     }
 }
 
@@ -424,14 +516,87 @@ pub struct MatchState {
     pub hover: Vec<NodeId>,
     pub focus: Option<NodeId>,
     pub active: Option<NodeId>,
+    /// Elemento indicato dal frammento dell'indirizzo (`:target`).
+    pub target: Option<NodeId>,
+}
+
+/// Posizione fra i fratelli elemento: indice da 1, quanti sono, fratello precedente (0 = nessuno).
+pub type Sib = (u32, u32, u32);
+
+/// Posizioni di tutto il documento, in una passata sola.
+pub fn sibling_index(doc: &Document) -> Vec<Sib> {
+    let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
+    for nd in &doc.nodes {
+        let (mut i, mut prev) = (0, 0);
+        let els = nd.children.iter().copied().filter(|&k| doc.element(k).is_some());
+        for k in els.clone() {
+            i += 1;
+            out[k] = (i, 0, prev as u32);
+            prev = k;
+        }
+        els.for_each(|k| out[k].1 = i);
+    }
+    out
+}
+
+/// Impronta di un tipo (0), una classe (1) o un id (2), per l'indice e il filtro degli antenati.
+pub fn token_hash(kind: u8, name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5 ^ kind as u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+/// Bit dell'impronta nel filtro degli antenati.
+pub fn bloom(h: u32) -> u128 {
+    1 << ((h ^ h >> 15) & 127)
+}
+
+impl Selector {
+    /// Tipi, classi e id che devono trovarsi fra gli antenati del soggetto.
+    pub fn ancestors(&self) -> u128 {
+        let mut m = 0;
+        for k in 1..self.parts.len() {
+            if matches!(self.parts[k - 1].1, Some(Combinator::Descendant | Combinator::Child)) {
+                for s in &self.parts[k].0 {
+                    m |= match s {
+                        Simple::Type(t) => bloom(token_hash(0, t)),
+                        Simple::Class(c) => bloom(token_hash(1, c)),
+                        Simple::Id(i) => bloom(token_hash(2, i)),
+                        _ => 0,
+                    };
+                }
+            }
+        }
+        m
+    }
 }
 
 pub struct Matcher<'a> {
     pub doc: &'a Document,
     pub state: &'a MatchState,
+    /// Posizioni da `sibling_index`; vuoto = calcolate al momento.
+    pub sib: &'a [Sib],
 }
 
 impl<'a> Matcher<'a> {
+    pub fn new(doc: &'a Document, state: &'a MatchState) -> Self {
+        Matcher { doc, state, sib: &[] }
+    }
+
+    /// Indice da 1 e numero dei fratelli elemento.
+    fn pos(&self, n: NodeId) -> (i32, i32) {
+        if let Some(s) = self.sib.get(n) {
+            return (s.0 as i32, s.1 as i32);
+        }
+        let sib = self.siblings(n);
+        (sib.iter().position(|&x| x == n).unwrap_or(0) as i32 + 1, sib.len() as i32)
+    }
+
+    fn prev(&self, n: NodeId) -> Option<NodeId> {
+        match self.sib.get(n) {
+            Some(s) => (s.2 != 0).then_some(s.2 as usize),
+            None => self.doc.prev_element_sibling(n),
+        }
+    }
+
     pub fn matches(&self, sel: &Selector, node: NodeId) -> bool {
         if sel.pseudo_element.is_some() {
             return false;
@@ -521,16 +686,14 @@ impl<'a> Matcher<'a> {
                 }
                 false
             }
-            Combinator::NextSibling => {
-                self.doc.prev_element_sibling(node).map_or(false, |s| self.match_from(sel, k + 1, s, rel))
-            }
+            Combinator::NextSibling => self.prev(node).map_or(false, |s| self.match_from(sel, k + 1, s, rel)),
             Combinator::SubsequentSibling => {
-                let mut cur = self.doc.prev_element_sibling(node);
+                let mut cur = self.prev(node);
                 while let Some(s) = cur {
                     if self.match_from(sel, k + 1, s, rel) {
                         return true;
                     }
-                    cur = self.doc.prev_element_sibling(s);
+                    cur = self.prev(s);
                 }
                 false
             }
@@ -561,19 +724,21 @@ impl<'a> Matcher<'a> {
             Simple::Class(c) => e.has_class(c),
             Simple::Attr { name, op, value, ci } => {
                 let Some(v) = e.attr(name) else { return false };
-                let (v, value): (String, String) = if *ci {
-                    (v.to_ascii_lowercase(), value.to_ascii_lowercase())
+                let low;
+                let (v, value) = if *ci {
+                    low = (v.to_ascii_lowercase(), value.to_ascii_lowercase());
+                    (low.0.as_str(), low.1.as_str())
                 } else {
-                    (v.to_string(), value.clone())
+                    (v, value.as_str())
                 };
                 match op {
                     AttrOp::Exists => true,
                     AttrOp::Equals => v == value,
                     AttrOp::Includes => !value.is_empty() && v.split_ascii_whitespace().any(|w| w == value),
-                    AttrOp::DashMatch => v == value || v.starts_with(&alloc::format!("{value}-")),
-                    AttrOp::Prefix => !value.is_empty() && v.starts_with(&value),
-                    AttrOp::Suffix => !value.is_empty() && v.ends_with(&value),
-                    AttrOp::Substring => !value.is_empty() && v.contains(&value),
+                    AttrOp::DashMatch => v.strip_prefix(value).is_some_and(|r| r.is_empty() || r.starts_with('-')),
+                    AttrOp::Prefix => !value.is_empty() && v.starts_with(value),
+                    AttrOp::Suffix => !value.is_empty() && v.ends_with(value),
+                    AttrOp::Substring => !value.is_empty() && v.contains(value),
                 }
             }
             Simple::Root => self.doc.parent(node).map_or(false, |p| matches!(self.doc.node(p).data, NodeData::Document)),
@@ -582,17 +747,23 @@ impl<'a> Matcher<'a> {
                 NodeData::Text(t) => t.is_empty(),
                 _ => false,
             }),
-            Simple::FirstChild => self.doc.prev_element_sibling(node).is_none(),
-            Simple::LastChild => self.doc.next_element_sibling(node).is_none(),
-            Simple::OnlyChild => {
-                self.doc.prev_element_sibling(node).is_none() && self.doc.next_element_sibling(node).is_none()
+            Simple::FirstChild => self.pos(node).0 == 1,
+            Simple::LastChild => {
+                let (i, n) = self.pos(node);
+                i == n
             }
-            Simple::NthChild(a, b) | Simple::NthLastChild(a, b) => {
-                let sib = self.siblings(node);
-                let i = sib.iter().position(|&x| x == node).unwrap_or(0) as i32;
-                let idx = if matches!(s, Simple::NthChild(..)) { i + 1 } else { sib.len() as i32 - i };
-                nth(*a, *b, idx)
+            Simple::OnlyChild => self.pos(node).1 == 1,
+            Simple::NthChild(a, b) => nth(*a, *b, self.pos(node).0),
+            Simple::NthLastChild(a, b) => {
+                let (i, n) = self.pos(node);
+                nth(*a, *b, n - i + 1)
             }
+            Simple::NthOf(a, b, last, list) => {
+                let ok = |x: NodeId| list.iter().any(|s| self.matches(s, x));
+                let sib: Vec<NodeId> = self.siblings(node).into_iter().filter(|&x| ok(x)).collect();
+                sib.iter().position(|&x| x == node).is_some_and(|i| nth(*a, *b, if *last { sib.len() - i } else { i + 1 } as i32))
+            }
+            Simple::Nest => false,
             Simple::FirstOfType | Simple::LastOfType | Simple::OnlyOfType | Simple::NthOfType(..) | Simple::NthLastOfType(..) => {
                 let sib: Vec<NodeId> = self
                     .siblings(node)
@@ -617,16 +788,55 @@ impl<'a> Matcher<'a> {
             Simple::State(st) => match st {
                 State::Hover => self.state.hover.contains(&node),
                 State::Focus => self.state.focus == Some(node),
+                // Anello di messa a fuoco: con il puntatore solo sui campi di testo.
+                State::FocusVisible => self.state.focus == Some(node) && matches!(e.name.as_str(), "input" | "textarea" | "select"),
+                State::FocusWithin => {
+                    let mut cur = self.state.focus;
+                    while let Some(n) = cur.filter(|&n| n != node) {
+                        cur = self.doc.parent(n);
+                    }
+                    cur.is_some()
+                }
                 State::Active => self.state.active == Some(node),
                 State::Visited => false,
+                State::Target => self.state.target == Some(node),
                 State::Checked => e.attr("checked").is_some() || e.attr("selected").is_some(),
-                State::Disabled => e.attr("disabled").is_some(),
-                State::Enabled => {
-                    matches!(e.name.as_str(), "input" | "button" | "select" | "textarea") && e.attr("disabled").is_none()
+                State::Disabled | State::Enabled => {
+                    let form = matches!(e.name.as_str(), "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
+                    form && self.disabled(node) == (*st == State::Disabled)
                 }
+                State::PlaceholderShown => e.attr("placeholder").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty(),
+                State::Required => e.attr("required").is_some(),
+                State::Optional => matches!(e.name.as_str(), "input" | "select" | "textarea") && e.attr("required").is_none(),
+                State::Valid | State::Invalid => {
+                    let field = matches!(e.name.as_str(), "input" | "select" | "textarea");
+                    let bad = e.attr("required").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty();
+                    field && bad == (*st == State::Invalid)
+                }
+                State::ReadOnly | State::ReadWrite => {
+                    let rw = matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none() && e.attr("disabled").is_none();
+                    (rw || e.attr("contenteditable").is_some()) == (*st == State::ReadWrite)
+                }
+                State::Open => e.attr("open").is_some(),
+                State::PopoverOpen => e.attr("data-hk-open").is_some(),
+                State::Modal => e.attr("data-hk-modal").is_some(),
             },
             Simple::Never => false,
         }
+    }
+}
+
+impl Matcher<'_> {
+    /// Disattivato, anche da un `<fieldset disabled>` che lo contiene.
+    fn disabled(&self, node: NodeId) -> bool {
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if self.doc.element(n).is_some_and(|e| e.attr("disabled").is_some() && (n == node || e.name == "fieldset")) {
+                return true;
+            }
+            cur = self.doc.parent(n);
+        }
+        false
     }
 }
 
@@ -692,7 +902,7 @@ mod tests {
             "<ul><li id=a><b>1</b></li><li id=b><i><b>2</b></i></li><li id=c>3</li></ul><p id=p><img>x</p><p id=q>y</p><h2 id=h>t</h2><p id=r>z</p>",
         );
         let st = MatchState::default();
-        let m = Matcher { doc: &doc, state: &st };
+        let m = Matcher::new(&doc, &st);
         let ids = |s: &str| -> Vec<String> {
             let sl = parse_selectors(s).unwrap();
             doc.descendants(Document::ROOT)
@@ -718,7 +928,7 @@ mod tests {
             "<div id=main class='a b'><p lang=en-US>1</p><p class=x>2</p><span>3</span><p>4</p></div><a href=/x>l</a><a>n</a>",
         );
         let st = MatchState::default();
-        let m = Matcher { doc: &doc, state: &st };
+        let m = Matcher::new(&doc, &st);
         let all = |s: &str| -> Vec<String> {
             let sl = parse_selectors(s).unwrap();
             doc.descendants(Document::ROOT)
@@ -748,6 +958,20 @@ mod tests {
         assert_eq!(all("html:root").len(), 1);
         assert_eq!(all("p:hover"), Vec::<String>::new());
         assert_eq!(all("p::before"), Vec::<String>::new());
+        assert_eq!(all("p:nth-child(2 of p)"), ["2"]);
+        assert_eq!(all("p:nth-last-child(1 of .x)"), ["2"]);
+        assert_eq!(all(":is(span, ::boh, .x)"), ["2", "3"], "in :is() l'errore non rovina gli altri");
+        assert!(parse_selectors("p, a:-moz-boh").is_none(), "pseudo-classe sconosciuta: regola intera scartata");
+        // Regole annidate: `&` esplicito, discendente sottinteso, combinatore iniziale.
+        let par = parse_selectors("div.a, body").unwrap();
+        let nested = |s: &str| -> Vec<String> {
+            let sl = parse_nested(&crate::css::syntax::parse_values(s), &par).unwrap();
+            doc.descendants(Document::ROOT).into_iter().filter(|&n| sl.iter().any(|x| m.matches(x, n))).map(|n| doc.text_content(n)).collect()
+        };
+        assert_eq!(nested("span"), ["3"]);
+        assert_eq!(nested("> .x"), ["2"]);
+        assert_eq!(nested("&.b > p + p"), ["2"]);
+        assert_eq!(nested("p:not(& .x)"), ["1", "4"]);
     }
 
     #[test]
@@ -755,7 +979,7 @@ mod tests {
         let doc = parse("<p>a</p>");
         let p = doc.find("p").unwrap();
         let st = MatchState { hover: alloc::vec![p], ..Default::default() };
-        let m = Matcher { doc: &doc, state: &st };
+        let m = Matcher::new(&doc, &st);
         assert!(m.matches(&sel("p:hover"), p));
     }
 }

@@ -1,6 +1,7 @@
 //! Valori CSS: colori (CSS Color 4: nomi, esadecimali, rgb/hsl), lunghezze con `calc()` lineare.
 
 use super::syntax::{Cv, Tok};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,23 +26,76 @@ impl Color {
     }
 }
 
-/// Lunghezza calcolata come combinazione lineare: `px + pct% · base`.
-/// Copre i casi tipici di `calc()` (`calc(100% - 2em)`).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// Lunghezza calcolata: `px + pct% · base`, tenuta fra `lo` e `hi` (in px).
+/// Copre `calc()` lineare e i casi comuni di `min()`, `max()`, `clamp()` con una percentuale.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lp {
     pub px: f32,
     pub pct: f32,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Default for Lp {
+    fn default() -> Self {
+        Lp::ZERO
+    }
 }
 
 impl Lp {
-    pub const ZERO: Lp = Lp { px: 0.0, pct: 0.0 };
+    pub const ZERO: Lp = Lp::px(0.0);
 
     pub const fn px(v: f32) -> Lp {
-        Lp { px: v, pct: 0.0 }
+        Lp::new(v, 0.0)
+    }
+
+    pub const fn pct(p: f32) -> Lp {
+        Lp::new(0.0, p)
+    }
+
+    pub const fn new(px: f32, pct: f32) -> Lp {
+        Lp { px, pct, lo: f32::NEG_INFINITY, hi: f32::INFINITY }
     }
 
     pub fn resolve(&self, base: f32) -> f32 {
-        self.px + self.pct * base / 100.0
+        (self.px + self.pct * base / 100.0).min(self.hi).max(self.lo)
+    }
+
+    /// Dipende dalla base?
+    pub fn relative(&self) -> bool {
+        self.pct != 0.0
+    }
+
+    fn sum(self, o: Lp, k: f32) -> Lp {
+        let mut r = Lp::new(self.px + k * o.px, self.pct + k * o.pct);
+        // I limiti seguono solo uno spostamento fisso.
+        if o.pct == 0.0 {
+            (r.lo, r.hi) = (self.lo + k * o.px, self.hi + k * o.px);
+        } else if self.pct == 0.0 {
+            let (a, b) = (self.px + k * o.lo, self.px + k * o.hi);
+            (r.lo, r.hi) = (a.min(b), a.max(b));
+        }
+        r
+    }
+
+    pub fn scale(self, k: f32) -> Lp {
+        if k == 0.0 {
+            return Lp::ZERO;
+        }
+        let (a, b) = (self.lo * k, self.hi * k);
+        Lp { px: self.px * k, pct: self.pct * k, lo: a.min(b), hi: a.max(b) }
+    }
+
+    /// `min` (o `max`) fra due lunghezze, se almeno una è fissa; altrimenti vale la prima.
+    fn pick(self, o: Lp, max: bool) -> Lp {
+        let f = if max { f32::max } else { f32::min };
+        match (self.pct == 0.0, o.pct == 0.0) {
+            (true, true) => Lp::px(f(self.px, o.px)),
+            (false, true) => Lp { lo: f(self.lo, o.px), hi: f(self.hi, o.px), ..self },
+            (true, false) => o.pick(self, max),
+            _ if self.pct == o.pct => Lp { px: f(self.px, o.px), ..self },
+            _ => self,
+        }
     }
 }
 
@@ -55,65 +109,58 @@ pub struct UnitCtx {
 }
 
 pub fn unit_to_px(v: f32, unit: &str, ctx: &UnitCtx) -> Option<f32> {
-    Some(match unit.to_ascii_lowercase().as_str() {
+    let r = match unit {
         "px" => v,
         "em" => v * ctx.font_size,
         "rem" => v * ctx.root_font_size,
         // ex e ch: approssimati come mezza em (font senza metriche dedicate).
         "ex" | "ch" => v * ctx.font_size * 0.5,
+        "cap" => v * ctx.font_size * 0.7,
+        "ic" => v * ctx.font_size,
+        "lh" => v * ctx.font_size * 1.2,
+        "rlh" => v * ctx.root_font_size * 1.2,
         "pt" => v * 96.0 / 72.0,
         "pc" => v * 16.0,
         "in" => v * 96.0,
         "cm" => v * 96.0 / 2.54,
         "mm" => v * 96.0 / 25.4,
-        "q" => v * 96.0 / 101.6,
-        "vw" => v * ctx.vw / 100.0,
-        "vh" => v * ctx.vh / 100.0,
-        "vmin" => v * ctx.vw.min(ctx.vh) / 100.0,
-        "vmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        "q" | "Q" => v * 96.0 / 101.6,
+        // Finestra senza barre che compaiono: piccola, grande e dinamica coincidono.
+        // `cq*`: senza misura del contenitore vale la finestra.
+        "vw" | "svw" | "lvw" | "dvw" | "vi" | "cqw" | "cqi" => v * ctx.vw / 100.0,
+        "vh" | "svh" | "lvh" | "dvh" | "vb" | "cqh" | "cqb" => v * ctx.vh / 100.0,
+        "vmin" | "svmin" | "dvmin" | "cqmin" => v * ctx.vw.min(ctx.vh) / 100.0,
+        "vmax" | "svmax" | "dvmax" | "cqmax" => v * ctx.vw.max(ctx.vh) / 100.0,
+        u if u.bytes().any(|b| b.is_ascii_uppercase()) => return unit_to_px(v, &u.to_ascii_lowercase(), ctx),
         _ => return None,
-    })
+    };
+    Some(r.clamp(-1e7, 1e7))
 }
 
 /// Lunghezza o percentuale singola (`0` senza unità ammesso), anche `calc()`.
 pub fn parse_lp(cv: &Cv, ctx: &UnitCtx) -> Option<Lp> {
     match cv {
         Cv::Tok(Tok::Dimension(v, u)) => unit_to_px(*v, u, ctx).map(Lp::px),
-        Cv::Tok(Tok::Percentage(p)) => Some(Lp { px: 0.0, pct: *p }),
+        Cv::Tok(Tok::Percentage(p)) => Some(Lp::pct(*p)),
         Cv::Tok(Tok::Number(v, _)) if *v == 0.0 => Some(Lp::ZERO),
-        Cv::Func(f, args) if matches!(f.as_str(), "calc" | "-webkit-calc") => match calc(args, ctx)? {
+        Cv::Func(f, args) => match math(f, args, ctx)? {
             CalcVal::Len(l) => Some(l),
             CalcVal::Num(n) if n == 0.0 => Some(Lp::ZERO),
             _ => None,
         },
-        Cv::Func(f, args) if matches!(f.as_str(), "min" | "max" | "clamp") => {
-            // Senza base percentuale nota si confrontano solo valori in px.
-            let vals: Vec<Lp> = split_commas(args).iter().filter_map(|a| parse_lp_list(a, ctx)).collect();
-            if vals.iter().any(|v| v.pct != 0.0) || vals.is_empty() {
-                return vals.first().copied();
-            }
-            let px: Vec<f32> = vals.iter().map(|v| v.px).collect();
-            let r = match f.as_str() {
-                "min" => px.iter().cloned().fold(f32::INFINITY, f32::min),
-                "max" => px.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
-                _ if px.len() == 3 => px[1].max(px[0]).min(px[2]),
-                _ => return None,
-            };
-            Some(Lp::px(r))
-        }
         _ => None,
     }
 }
 
-fn parse_lp_list(v: &[Cv], ctx: &UnitCtx) -> Option<Lp> {
-    let items: Vec<&Cv> = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
-    if items.len() == 1 {
-        parse_lp(items[0], ctx)
-    } else {
-        match calc(v, ctx)? {
-            CalcVal::Len(l) => Some(l),
+/// Numero puro, anche da `calc()`.
+pub fn parse_num(cv: &Cv, ctx: &UnitCtx) -> Option<f32> {
+    match cv {
+        Cv::Tok(Tok::Number(n, _)) => Some(*n),
+        Cv::Func(f, args) => match math(f, args, ctx)? {
+            CalcVal::Num(n) => Some(n),
             _ => None,
-        }
+        },
+        _ => None,
     }
 }
 
@@ -125,6 +172,85 @@ pub fn split_commas(v: &[Cv]) -> Vec<&[Cv]> {
 enum CalcVal {
     Num(f32),
     Len(Lp),
+}
+
+/// Funzioni matematiche di CSS Values 4.
+fn math(f: &str, args: &[Cv], ctx: &UnitCtx) -> Option<CalcVal> {
+    use crate::js::math as m;
+    use CalcVal::*;
+    if matches!(f, "calc" | "-webkit-calc" | "-moz-calc") {
+        return calc(args, ctx);
+    }
+    if !matches!(f, "min" | "max" | "clamp" | "abs" | "sign" | "round" | "mod" | "rem" | "sqrt" | "pow" | "sin" | "cos" | "tan") {
+        return None;
+    }
+    let mut parts = split_commas(args);
+    // `round(strategia, a, b)`.
+    let mut how = String::from("nearest");
+    if let Some(Cv::Tok(Tok::Ident(i))) = parts.first().and_then(|p| p.iter().find(|c| **c != Cv::Tok(Tok::Ws))).filter(|_| f == "round") {
+        how = i.to_ascii_lowercase();
+        parts.remove(0);
+    }
+    // `none` in `clamp()`: nessun limite.
+    let none = |p: &[Cv]| matches!(p.iter().find(|c| **c != Cv::Tok(Tok::Ws)), Some(Cv::Tok(Tok::Ident(i))) if i == "none");
+    let v: Vec<Option<CalcVal>> = parts.iter().map(|p| calc(p, ctx)).collect();
+    if v.iter().zip(&parts).any(|(x, p)| x.is_none() && !(f == "clamp" && none(p))) {
+        return None;
+    }
+    let pick = |a: CalcVal, b: CalcVal, max: bool| match (a, b) {
+        (Num(a), Num(b)) => Some(Num(if max { a.max(b) } else { a.min(b) })),
+        (Len(a), Len(b)) => Some(Len(a.pick(b, max))),
+        (Len(a), Num(b)) | (Num(b), Len(a)) if b == 0.0 => Some(Len(a.pick(Lp::ZERO, max))),
+        _ => None,
+    };
+    let flat = |x: CalcVal| match x { Num(n) => n, Len(l) => l.px };
+    let like = |x: CalcVal, n: f32| match x { Num(_) => Num(n), Len(_) => Len(Lp::px(n)) };
+    let a = v.first().copied().flatten();
+    let b = v.get(1).copied().flatten();
+    match f {
+        "min" | "max" => {
+            let mut acc = a?;
+            for x in &v[1..] {
+                acc = pick(acc, (*x)?, f == "max")?;
+            }
+            Some(acc)
+        }
+        "clamp" if v.len() == 3 => {
+            let mut x = b?;
+            if let Some(hi) = v[2] {
+                x = pick(x, hi, false)?;
+            }
+            match a {
+                Some(lo) => pick(x, lo, true),
+                None => Some(x),
+            }
+        }
+        "abs" => a.map(|x| like(x, flat(x).abs())),
+        "sign" => a.map(|x| Num(if flat(x) > 0.0 { 1.0 } else if flat(x) < 0.0 { -1.0 } else { 0.0 })),
+        "round" | "mod" | "rem" => {
+            let (x, y) = (flat(a?), b.map_or(1.0, flat));
+            if y == 0.0 {
+                return None;
+            }
+            let q = (x / y) as f64;
+            let r = match (f, how.as_str()) {
+                ("rem", _) => return Some(like(a?, x % y)),
+                ("mod", _) => return Some(like(a?, x - y * m::floor(q) as f32)),
+                (_, "up") => -m::floor(-q),
+                (_, "down") => m::floor(q),
+                (_, "to-zero") => q as i64 as f64,
+                _ => m::floor(q + 0.5),
+            };
+            Some(like(a?, r as f32 * y))
+        }
+        "sqrt" => Some(Num(m::sqrt(flat(a?) as f64) as f32)),
+        "pow" => Some(Num(m::pow(flat(a?) as f64, flat(b?) as f64) as f32)),
+        _ => {
+            // Angoli in gradi già convertiti in radianti da `calc_atom`.
+            let x = flat(a?) as f64;
+            Some(Num(match f { "sin" => m::sin(x), "cos" => m::cos(x), _ => m::sin(x) / m::cos(x) } as f32))
+        }
+    }
 }
 
 /// `calc()` con + - * / e parentesi. Il risultato deve restare lineare nelle lunghezze.
@@ -148,8 +274,9 @@ fn calc_sum(it: &[&Cv], p: &mut usize, ctx: &UnitCtx) -> Option<CalcVal> {
         let rhs = calc_product(it, p, ctx)?;
         acc = match (acc, rhs) {
             (CalcVal::Num(a), CalcVal::Num(b)) => CalcVal::Num(a + sign * b),
-            (CalcVal::Len(a), CalcVal::Len(b)) => CalcVal::Len(Lp { px: a.px + sign * b.px, pct: a.pct + sign * b.pct }),
-            (CalcVal::Len(a), CalcVal::Num(b)) | (CalcVal::Num(b), CalcVal::Len(a)) if b == 0.0 => CalcVal::Len(a),
+            (CalcVal::Len(a), CalcVal::Len(b)) => CalcVal::Len(a.sum(b, sign)),
+            (CalcVal::Len(a), CalcVal::Num(b)) if b == 0.0 => CalcVal::Len(a),
+            (CalcVal::Num(b), CalcVal::Len(a)) if b == 0.0 => CalcVal::Len(a.scale(sign)),
             _ => return None,
         };
     }
@@ -167,11 +294,9 @@ fn calc_product(it: &[&Cv], p: &mut usize, ctx: &UnitCtx) -> Option<CalcVal> {
         let rhs = calc_atom(it, p, ctx)?;
         acc = match (op, acc, rhs) {
             ('*', CalcVal::Num(a), CalcVal::Num(b)) => CalcVal::Num(a * b),
-            ('*', CalcVal::Len(l), CalcVal::Num(n)) | ('*', CalcVal::Num(n), CalcVal::Len(l)) => {
-                CalcVal::Len(Lp { px: l.px * n, pct: l.pct * n })
-            }
+            ('*', CalcVal::Len(l), CalcVal::Num(n)) | ('*', CalcVal::Num(n), CalcVal::Len(l)) => CalcVal::Len(l.scale(n)),
             ('/', CalcVal::Num(a), CalcVal::Num(b)) if b != 0.0 => CalcVal::Num(a / b),
-            ('/', CalcVal::Len(l), CalcVal::Num(n)) if n != 0.0 => CalcVal::Len(Lp { px: l.px / n, pct: l.pct / n }),
+            ('/', CalcVal::Len(l), CalcVal::Num(n)) if n != 0.0 => CalcVal::Len(l.scale(1.0 / n)),
             _ => return None,
         };
     }
@@ -182,39 +307,128 @@ fn calc_atom(it: &[&Cv], p: &mut usize, ctx: &UnitCtx) -> Option<CalcVal> {
     *p += 1;
     match cv {
         Cv::Tok(Tok::Number(n, _)) => Some(CalcVal::Num(*n)),
-        Cv::Block('(', inner) | Cv::Func(_, inner) => calc(inner, ctx),
+        Cv::Tok(Tok::Ident(i)) => Some(CalcVal::Num(match i.to_ascii_lowercase().as_str() {
+            "infinity" => 1e7,
+            "-infinity" => -1e7,
+            "pi" => core::f32::consts::PI,
+            "e" => core::f32::consts::E,
+            _ => return None,
+        })),
+        Cv::Block('(', inner) => calc(inner, ctx),
+        Cv::Func(f, inner) => math(f, inner, ctx),
+        Cv::Tok(Tok::Dimension(n, u)) if matches!(u.as_str(), "deg" | "rad" | "turn" | "grad") => {
+            Some(CalcVal::Num(n * match u.as_str() { "deg" => 0.017453293, "turn" => 6.2831855, "grad" => 0.015707964, _ => 1.0 }))
+        }
         other => parse_lp(other, ctx).map(CalcVal::Len),
     }
+}
+
+/// Il solo valore della lista, senza gli spazi.
+pub fn single(v: &[Cv]) -> Option<&Cv> {
+    let mut it = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws));
+    let x = it.next()?;
+    it.next().is_none().then_some(x)
+}
+
+/// Parola chiave unica, in minuscolo (vuota se il valore non è una sola parola).
+pub fn keyword<'a>(v: &[Cv], buf: &'a mut [u8; 40]) -> &'a str {
+    let Some(Cv::Tok(Tok::Ident(i))) = single(v) else { return "" };
+    if i.len() > buf.len() || !i.is_ascii() {
+        return "";
+    }
+    let b = &mut buf[..i.len()];
+    b.copy_from_slice(i.as_bytes());
+    b.make_ascii_lowercase();
+    core::str::from_utf8(b).unwrap_or("")
 }
 
 // --- Colori --------------------------------------------------------------------------------------
 
 pub fn parse_color(v: &[Cv], current: Color) -> Option<Color> {
-    let items: Vec<&Cv> = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
-    if items.len() != 1 {
-        return None;
-    }
-    match items[0] {
-        Cv::Tok(Tok::Ident(n)) => {
-            let n = n.to_ascii_lowercase();
-            if n == "currentcolor" {
-                return Some(current);
+    match single(v)? {
+        Cv::Tok(Tok::Ident(_)) => {
+            let mut buf = [0; 40];
+            match keyword(v, &mut buf) {
+                "currentcolor" => Some(current),
+                "transparent" => Some(Color::TRANSPARENT),
+                n => named_color(n).or_else(|| system_color(n)),
             }
-            if n == "transparent" {
-                return Some(Color::TRANSPARENT);
-            }
-            named_color(&n)
         }
         Cv::Tok(Tok::Hash(h, _)) => parse_hex(h),
         Cv::Func(f, args) => match f.as_str() {
+            "light-dark" => parse_color(split_commas(args).first()?, current),
+            "color-mix" => color_mix(args, current),
+            f if matches!(args.iter().find(|c| **c != Cv::Tok(Tok::Ws)), Some(Cv::Tok(Tok::Ident(i))) if i == "from") => relative_color(f, args, current),
             "rgb" | "rgba" => parse_rgb(args),
             "hsl" | "hsla" => parse_hsl(args),
+            "hwb" => parse_hwb(args),
             "oklch" | "oklab" => parse_oklab(args, f == "oklch"),
-            "color-mix" => color_mix(args, current),
+            "lab" | "lch" => parse_lab(args, f == "lch"),
+            "color" => {
+                // `color(display-p3 r g b / a)`: ogni spazio RGB letto come sRGB.
+                let i = args.iter().position(|c| matches!(c, Cv::Tok(Tok::Ident(_))))?;
+                let a = color_args(&args[i + 1..])?;
+                let ch = |c: &Cv| match c {
+                    Cv::Tok(Tok::Number(n, _)) => Some(clamp_u8(n * 255.0)),
+                    Cv::Tok(Tok::Percentage(p)) => Some(clamp_u8(p * 2.55)),
+                    _ => None,
+                };
+                Some(Color { r: ch(&a[0])?, g: ch(&a[1])?, b: ch(&a[2])?, a: alpha(a.get(3))? })
+            }
             _ => None,
         },
         _ => None,
     }
+}
+
+/// Colori di sistema (CSS Color 4 §6.2), tema chiaro.
+fn system_color(n: &str) -> Option<Color> {
+    Some(match n {
+        "canvas" | "field" | "highlighttext" | "accentcolortext" | "selecteditemtext" | "window" => Color::WHITE,
+        "canvastext" | "fieldtext" | "buttontext" | "marktext" | "windowtext" => Color::BLACK,
+        "buttonface" | "threedface" => Color::rgb(0xef, 0xef, 0xef),
+        "buttonborder" => Color::rgb(0x76, 0x76, 0x76),
+        "linktext" => Color::rgb(0, 0, 0xee),
+        "visitedtext" => Color::rgb(0x55, 0x1a, 0x8b),
+        "activetext" => Color::rgb(255, 0, 0),
+        "graytext" => Color::rgb(0x80, 0x80, 0x80),
+        "mark" => Color::rgb(255, 255, 0),
+        "highlight" | "accentcolor" | "selecteditem" => Color::rgb(0x1b, 0x5c, 0xd6),
+        _ => return None,
+    })
+}
+
+/// Colore relativo (`rgb(from c r g b / 50%)`): canali presi dal colore, con i numeri dati al loro posto.
+fn relative_color(f: &str, args: &[Cv], current: Color) -> Option<Color> {
+    let v: Vec<&Cv> = args.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+    let base = parse_color(core::slice::from_ref(*v.get(1)?), current)?;
+    let slash = v.iter().position(|c| **c == Cv::Tok(Tok::Delim('/')));
+    let mut c = base;
+    if matches!(f, "rgb" | "rgba") {
+        let src = [base.r, base.g, base.b];
+        let mut out = src;
+        for (i, x) in v[2..slash.unwrap_or(v.len())].iter().enumerate().take(3) {
+            out[i] = match x {
+                Cv::Tok(Tok::Number(n, _)) => clamp_u8(*n),
+                Cv::Tok(Tok::Percentage(p)) => clamp_u8(p * 2.55),
+                Cv::Tok(Tok::Ident(k)) => match k.as_str() { "r" => src[0], "g" => src[1], "b" => src[2], _ => return None },
+                _ => src[i],
+            };
+        }
+        (c.r, c.g, c.b) = (out[0], out[1], out[2]);
+    }
+    if let Some(a) = slash.and_then(|i| v.get(i + 1)) {
+        c.a = match a {
+            Cv::Tok(Tok::Ident(_)) => base.a,
+            // `calc(alpha * .5)`: la parola vale l'alfa di partenza.
+            Cv::Func(n, inner) if n == "calc" => {
+                let inner: Vec<Cv> = inner.iter().map(|x| if matches!(x, Cv::Tok(Tok::Ident(k)) if k == "alpha") { Cv::Tok(Tok::Number(base.a as f32 / 255.0, false)) } else { x.clone() }).collect();
+                alpha(Some(&num_arg(&Cv::Func("calc".into(), inner))?))?
+            }
+            a => alpha(Some(a))?,
+        };
+    }
+    Some(c)
 }
 
 fn parse_hex(h: &str) -> Option<Color> {
@@ -229,6 +443,17 @@ fn parse_hex(h: &str) -> Option<Color> {
     })
 }
 
+/// `calc()` dentro un colore: numero o percentuale.
+fn num_arg(c: &Cv) -> Option<Cv> {
+    let Cv::Func(f, args) = c else { return Some(c.clone()) };
+    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0 };
+    Some(Cv::Tok(match math(f, args, &ctx)? {
+        CalcVal::Num(n) => Tok::Number(n, false),
+        CalcVal::Len(l) if l.px == 0.0 => Tok::Percentage(l.pct),
+        _ => return None,
+    }))
+}
+
 /// Argomenti numerici di rgb()/hsl(), con o senza virgole e con `/ alfa`.
 fn color_args(args: &[Cv]) -> Option<Vec<Cv>> {
     let mut out = Vec::new();
@@ -237,6 +462,7 @@ fn color_args(args: &[Cv]) -> Option<Vec<Cv>> {
             Cv::Tok(Tok::Ws | Tok::Comma) | Cv::Tok(Tok::Delim('/')) => {}
             Cv::Tok(Tok::Number(..) | Tok::Percentage(_) | Tok::Dimension(..)) => out.push(a.clone()),
             Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => out.push(Cv::Tok(Tok::Number(0.0, true))),
+            Cv::Func(..) => out.push(num_arg(a)?),
             _ => return None,
         }
     }
@@ -329,6 +555,53 @@ fn color_mix(args: &[Cv], current: Color) -> Option<Color> {
     let al = aa + ab;
     let ch = |x: u8, y: u8| if al > 0.0 { clamp_u8((x as f32 * aa + y as f32 * ab) / al) } else { 0 };
     Some(Color { r: ch(ca.r, cb.r), g: ch(ca.g, cb.g), b: ch(ca.b, cb.b), a: clamp_u8(al) })
+}
+
+/// `hwb(H W B)`.
+fn parse_hwb(args: &[Cv]) -> Option<Color> {
+    let a = color_args(args)?;
+    let pct = |c: &Cv| match c {
+        Cv::Tok(Tok::Percentage(p)) | Cv::Tok(Tok::Number(p, _)) => Some((p / 100.0).clamp(0.0, 1.0)),
+        _ => None,
+    };
+    let (w, b) = (pct(&a[1])?, pct(&a[2])?);
+    let one = |p: f32| Cv::Tok(Tok::Percentage(p));
+    let h = parse_hsl(&[a[0].clone(), one(100.0), one(50.0)])?;
+    let k = if w + b > 1.0 { 1.0 / (w + b) } else { 1.0 };
+    let (w, b) = (w * k, b * k);
+    let ch = |x: u8| clamp_u8(x as f32 * (1.0 - w - b) + w * 255.0);
+    Some(Color { r: ch(h.r), g: ch(h.g), b: ch(h.b), a: alpha(a.get(3))? })
+}
+
+/// `lab(L a b)` / `lch(L C H)` (D50) → sRGB.
+fn parse_lab(args: &[Cv], polar: bool) -> Option<Color> {
+    use crate::js::math::{cos, pow, sin};
+    let a = color_args(args)?;
+    let num = |c: &Cv, full: f32| match c {
+        Cv::Tok(Tok::Number(n, _)) | Cv::Tok(Tok::Dimension(n, _)) => Some(*n as f64),
+        Cv::Tok(Tok::Percentage(p)) => Some((p / 100.0 * full) as f64),
+        _ => None,
+    };
+    let l = num(&a[0], 100.0)?;
+    let (x, y) = if polar {
+        let (c, h) = (num(&a[1], 150.0)?, num(&a[2], 360.0)? * core::f64::consts::PI / 180.0);
+        (c * cos(h), c * sin(h))
+    } else {
+        (num(&a[1], 125.0)?, num(&a[2], 125.0)?)
+    };
+    let fy = (l + 16.0) / 116.0;
+    let inv = |t: f64| if t * t * t > 0.008856 { t * t * t } else { (116.0 * t - 16.0) / 903.3 };
+    let (xx, yy, zz) = (inv(fy + x / 500.0) * 0.96422, if l > 8.0 { fy * fy * fy } else { l / 903.3 }, inv(fy - y / 200.0) * 0.82521);
+    let enc = |v: f64| {
+        let v = v.clamp(0.0, 1.0);
+        clamp_u8(if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * pow(v, 1.0 / 2.4) - 0.055 } as f32 * 255.0)
+    };
+    Some(Color {
+        r: enc(3.1338561 * xx - 1.6168667 * yy - 0.4906146 * zz),
+        g: enc(-0.9787684 * xx + 1.9161415 * yy + 0.033454 * zz),
+        b: enc(0.0719453 * xx - 0.2289914 * yy + 1.4052427 * zz),
+        a: alpha(a.get(3))?,
+    })
 }
 
 fn parse_hsl(args: &[Cv]) -> Option<Color> {
@@ -457,6 +730,12 @@ mod tests {
         assert_eq!(c("color-mix(in oklab, #000 50%, transparent)"), Some(Color { r: 0, g: 0, b: 0, a: 128 }));
         assert_eq!(c("currentColor"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(c("transparent"), Some(Color::TRANSPARENT));
+        assert_eq!(c("hwb(120 0% 0%)"), Some(Color::rgb(0, 255, 0)));
+        assert_eq!(c("lab(100 0 0)"), Some(Color::rgb(255, 255, 255)));
+        assert_eq!(c("rgb(from red r g b / 50%)"), Some(Color { r: 255, g: 0, b: 0, a: 128 }));
+        assert_eq!(c("light-dark(#fff, #000)"), Some(Color::WHITE));
+        assert_eq!(c("rgb(0 0 0 / calc(1 / 2))"), Some(Color { r: 0, g: 0, b: 0, a: 128 }));
+        assert_eq!(c("CanvasText"), Some(Color::BLACK));
         assert_eq!(c("#12"), None);
         assert_eq!(c("notacolor"), None);
         // Tabella ordinata (ricerca binaria).
@@ -472,15 +751,24 @@ mod tests {
         assert_eq!(l("1.5rem"), Some(Lp::px(24.0)));
         assert_eq!(l("12pt"), Some(Lp::px(16.0)));
         assert_eq!(l("50vw"), Some(Lp::px(400.0)));
-        assert_eq!(l("25%"), Some(Lp { px: 0.0, pct: 25.0 }));
+        assert_eq!(l("25%"), Some(Lp::pct(25.0)));
         assert_eq!(l("0"), Some(Lp::ZERO));
         assert_eq!(l("5"), None);
-        assert_eq!(l("calc(100% - 20px)"), Some(Lp { px: -20.0, pct: 100.0 }));
-        assert_eq!(l("calc((100% - 2em) / 2)"), Some(Lp { px: -20.0, pct: 50.0 }));
+        assert_eq!(l("calc(100% - 20px)"), Some(Lp::new(-20.0, 100.0)));
+        assert_eq!(l("calc((100% - 2em) / 2)"), Some(Lp::new(-20.0, 50.0)));
         assert_eq!(l("calc(3 * 10px + 1em)"), Some(Lp::px(50.0)));
         assert_eq!(l("calc(10px * 10px)"), None);
         assert_eq!(l("min(10px, 2em)"), Some(Lp::px(10.0)));
         assert_eq!(l("clamp(10px, 50px, 30px)"), Some(Lp::px(30.0)));
-        assert_eq!(Lp { px: -20.0, pct: 100.0 }.resolve(500.0), 480.0);
+        assert_eq!(Lp::new(-20.0, 100.0).resolve(500.0), 480.0);
+        // `min`/`max`/`clamp` con una percentuale: limiti risolti sulla base.
+        let r = |s: &str, base: f32| l(s).unwrap().resolve(base);
+        assert_eq!((r("min(100%, 600px)", 500.0), r("min(100%, 600px)", 900.0)), (500.0, 600.0));
+        assert_eq!((r("max(20px, 5%)", 100.0), r("max(20px, 5%)", 1000.0)), (20.0, 50.0));
+        assert_eq!((r("clamp(10px, 50%, 30px)", 10.0), r("clamp(10px, 50%, 30px)", 40.0), r("clamp(10px, 50%, 30px)", 90.0)), (10.0, 20.0, 30.0));
+        assert_eq!((r("calc(min(100%, 600px) - 2em)", 900.0), r("min(100% - 2em, 600px)", 500.0)), (560.0, 460.0));
+        assert_eq!(l("calc(infinity * 1px)"), Some(Lp::px(1e7)));
+        assert_eq!(l("round(up, 11px, 5px)"), Some(Lp::px(15.0)));
+        assert_eq!(l("50dvh"), Some(Lp::px(300.0)));
     }
 }

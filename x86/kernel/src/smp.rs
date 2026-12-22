@@ -215,6 +215,42 @@ pub fn run(mask: u32, job: Job, len: usize) -> usize {
     })
 }
 
+/// `f(0)`, …, `f(n - 1)` tra il core di avvio e quelli liberi col SIMD acceso: ognuno prende la
+/// prossima. Solo dal core di avvio; da un altro core, una dopo l'altra.
+pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
+    struct Work<'a>(&'a (dyn Fn(usize) + Sync), AtomicU32, usize);
+    fn job(w: usize) -> usize {
+        // SAFETY: `each` aspetta che ogni core abbia finito prima di lasciare `Work`.
+        let w = unsafe { &*(w as *const Work) };
+        loop {
+            let i = w.1.fetch_add(1, Ordering::Relaxed) as usize;
+            if i >= w.2 {
+                return 0;
+            }
+            w.0(i);
+        }
+    }
+    let w = Work(f, AtomicU32::new(0), n);
+    let arg = &w as *const Work as usize;
+    let mut mask = if crate::corelock::core_id() == APIC_IDS[0].load(Ordering::Relaxed) { SIMD_ON.load(Ordering::SeqCst) & !1 } else { 0 };
+    while mask.count_ones() as usize >= n.max(1) {
+        mask &= mask - 1; // più core che lavori
+    }
+    let mask = (1..32).filter(|&c| mask & 1 << c != 0 && POOL.submit(c, job, arg)).fold(0u32, |m, c| m | 1 << c);
+    if mask != 0 {
+        wake();
+    }
+    job(arg);
+    for c in (1..32).filter(|&c| mask & 1 << c != 0) {
+        while POOL.take(c).is_none() {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Core col SIMD acceso come il core 0 (`sync_simd`).
+static SIMD_ON: AtomicU32 = AtomicU32::new(0);
+
 /// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
 /// ID APIC di ogni core logico (dal core stesso all'avvio).
 static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP + 1];
@@ -297,6 +333,7 @@ pub fn restart() -> u32 {
     }
     AP_TICKET.store(0, Ordering::SeqCst);
     READY.store(0, Ordering::SeqCst);
+    SIMD_ON.store(0, Ordering::SeqCst);
     sipi(apic)
 }
 
@@ -389,7 +426,10 @@ pub fn sync_simd(cores: u32) {
     }
     // I core con un lavoro fisso (rete, `nic::start_core`) non usano SIMD: si saltano.
     let mask = (1..cores.min(32)).filter(|&c| !POOL.busy(c as usize)).fold(0u32, |m, c| m | 1 << c);
-    run(mask, copy, 0);
+    if mask != 0 {
+        run(mask, copy, 0);
+    }
+    SIMD_ON.store(mask | 1, Ordering::SeqCst);
 }
 
 static mut SIMD: [u64; 3] = [0; 3];

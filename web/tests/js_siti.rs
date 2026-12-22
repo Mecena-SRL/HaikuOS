@@ -178,3 +178,45 @@ fn script_aggiunti_dalla_pagina_e_xhr() {
     let r = it.eval_source("out.join()").unwrap();
     assert_eq!(it.show(&r), "in linea,window load,errore,caricato:42,xhr:7", "{:?}", it.log);
 }
+
+// --- Quello che serve a Vue 3, jQuery, Leaflet (seconda batteria, 21/12/2026) ---
+
+#[test]
+fn proxy_e_reflect() {
+    assert_eq!(js("var l=[];var p=new Proxy({a:1},{get:function(t,k,r){l.push('g'+String(k));return Reflect.get(t,k,r)},set:function(t,k,v){t[k]=v*2;return true},has:function(t,k){return k=='z'||k in t},deleteProperty:function(t,k){l.push('d'+k);return delete t[k]}});p.b=5;[p.a,p.b,'z' in p,'q' in p,Object.keys(p).join('-'),delete p.a,p.hasOwnProperty('b'),l.join('')].join()"),
+        "1,10,true,false,a-b,true,true,gagbdaghasOwnProperty");
+    assert_eq!(js("var a=new Proxy([1,2,3],{});[Array.isArray(a),a.length,a[1],Reflect.ownKeys({x:1,y:2}).join(''),Reflect.has({x:1},'x'),Reflect.apply(Math.max,null,[1,5,3])].join()"), "true,3,2,xy,true,5");
+}
+
+#[test]
+fn with_e_ordine_delle_assegnazioni() {
+    assert_eq!(js("var o={a:1,b:2};with(o){a=a+b;var f=function(){return a}};[o.a,f()].join()"), "3,3");
+    assert_eq!(js("new Function('V','c','with(c){const {x:_x,y:_y}=V;return (_x(), _y)}')({x:function(){return 1},y:2},{})"), "2");
+    // Il bersaglio si valuta una volta sola e prima del valore (jQuery: `(b=…).pseudos.nth=b.pseudos.eq`).
+    assert_eq!(js("var b,n=0;(b={p:{eq:7}}).p.nth=b.p.eq;var o={v:1};function g(){n++;return o};g().v+=2;[b.p.nth,o.v,n].join()"), "7,3,1");
+    assert_eq!(js("Array.from(new Set([1,2,2,3])).length + ':' + Array.from(new Map([[1,2]])).length"), "3:1");
+}
+
+#[test]
+fn stringhe_modello_con_regex_dentro() {
+    assert_eq!(js(r#"var e='a"b'; `x${e.replace(/"/g,"&quot;")}y` + `${/* } */ 1 + 2}` + `${[4].map(a=>a/2)}`"#), "xa&quot;by32");
+}
+
+#[test]
+fn eventi_con_cattura_una_volta_e_gestori_in_linea() {
+    let h = "<div id=d><p id=p onclick=\"l.push('attr'+this.id+event.type)\"><b id=b>x</b></p></div><script>\
+        var l=[],$=function(i){return document.getElementById(i)};\
+        $('d').addEventListener('click',function(e){l.push('cattura'+e.eventPhase)},true);\
+        $('d').addEventListener('click',{handleEvent:function(e){l.push('oggetto'+(e.target===$('b')))}});\
+        $('b').addEventListener('click',function(){l.push('una')},{once:true});\
+        var c=new AbortController();$('b').addEventListener('click',function(){l.push('mai')},{signal:c.signal});c.abort();\
+        $('b').click();$('b').click();</script>";
+    assert_eq!(eval(h, "l.join()"), "cattura1,una,attrpclick,oggettotrue,cattura1,attrpclick,oggettotrue");
+}
+
+#[test]
+fn documenti_staccati_e_frammenti() {
+    assert_eq!(eval("<p id=a>x</p>", "var d=document.implementation.createHTMLDocument('t');d.body.innerHTML='<i id=a></i><form></form>';[d.body.childNodes.length,d.getElementById('a').tagName,document.getElementById('a').tagName].join()"), "2,I,P");
+    assert_eq!(eval("<table id=t></table>", "var t=document.getElementById('t');t.innerHTML='<tbody><tr><td>1</td></tr></tbody>';var r=document.createElement('tr');r.innerHTML='<td>a</td><td>b</td>';[t.querySelectorAll('td').length,r.children.length].join()"), "1,2");
+    assert_eq!(eval("", "var t=document.createElement('template');t.innerHTML='<li>1</li><li>2</li>';var c=t.content.cloneNode(true);var s=document.createElementNS('http://www.w3.org/2000/svg','linearGradient');[t.childNodes.length,c.childNodes.length,s.tagName].join()"), "0,2,linearGradient");
+}

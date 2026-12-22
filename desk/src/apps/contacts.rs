@@ -20,14 +20,14 @@ pub struct Contacts {
     pronto: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
 
 impl Contacts {
     pub fn new(file: Option<Id>) -> Contacts {
-        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), pronto: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), pronto: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -68,10 +68,7 @@ impl App for Contacts {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
@@ -85,6 +82,7 @@ impl App for Contacts {
         if !self.pronto {
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.sync();
         }
         if let Some((k, to)) = self.c.go.take() {

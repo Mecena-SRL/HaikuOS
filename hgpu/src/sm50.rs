@@ -11,7 +11,7 @@
 //! ABI del lancio (buffer costante 0): parametri a `c[0][4 × i]`, indirizzi a 64 bit dei buffer a
 //! `c[0][0x40 + 8 × b]`. Registri: R0..R7 di servizio (R3 = !0), quelli del programma da R8.
 
-use crate::{Error, Op, Program, R, BUFS, DEPTH, PARAMS};
+use crate::{BinOp, Code, Error, Mem, Op, Sys, TriOp, UnOp, BUFS, DEPTH, PARAMS, R};
 
 /// Primo registro del programma; quelli sotto servono al traduttore.
 const BASE: u8 = 8;
@@ -45,7 +45,7 @@ const fn r(x: u8) -> u64 {
 }
 
 fn reg(x: R) -> u8 {
-    BASE + x.0
+    BASE + x.0 as u8
 }
 
 /// Destinazione, primo e secondo registro.
@@ -265,10 +265,9 @@ fn addr(w: &mut W, b: u8, idx: u8) -> Result<(), Error> {
     Ok(())
 }
 
-/// Traduce `p` in `out` (parole a 32 bit); ritorna quante. Il blocco di fili è `p.block`.
-pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Error> {
-    p.check()?;
-    if p.regs() > (RZ - BASE) as usize || p.block > 1024 {
+/// Traduce `p` in `out` (parole a 32 bit); ritorna quante.
+pub fn emit(p: Code<'_>, out: &mut [u32]) -> Result<usize, Error> {
+    if p.regs() > (RZ - BASE) as usize {
         return Err(Error::TooBig);
     }
     let mut w = W { out, n: 0, slot: 0, ctl: 0 };
@@ -280,41 +279,43 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Er
         let i = match o {
             Op::Const(d, v) => mov32i(reg(d), v),
             Op::Param(d, k) => mov_c(reg(d), 4 * k as u32),
-            Op::Gid(d) => {
+            Op::Sys(d, Sys::Gid) => {
                 w.put(s2r(0, SR_TID_X))?;
                 w.put(s2r(2, SR_CTAID_X))?;
-                imad_i(reg(d), 2, p.block, 0)
+                imad_i(reg(d), 2, p.block(), 0)
             }
-            Op::Mov(d, a) => mov(reg(d), reg(a)),
-            Op::Add(d, a, b) => iadd(reg(d), reg(a), reg(b), false),
-            Op::Sub(d, a, b) => iadd(reg(d), reg(a), reg(b), true),
-            Op::FAdd(d, a, b) => fadd(reg(d), reg(a), reg(b)),
-            Op::FMul(d, a, b) => fmul(reg(d), reg(a), reg(b)),
-            Op::Mul(d, a, b) => imul(reg(d), reg(a), reg(b), false),
-            Op::MulHi(d, a, b) => imul(reg(d), reg(a), reg(b), true),
-            Op::Mad(d, a, b, c) => imad(reg(d), reg(a), reg(b), reg(c)),
-            Op::And(d, a, b) => lop(reg(d), reg(a), reg(b), 0),
-            Op::Or(d, a, b) => lop(reg(d), reg(a), reg(b), 1),
-            Op::Xor(d, a, b) => lop(reg(d), reg(a), reg(b), 2),
-            Op::Shl(d, a, b) => shl(reg(d), reg(a), reg(b)),
-            Op::Shr(d, a, b) => shr(reg(d), reg(a), reg(b)),
-            Op::Lt(d, a, b) | Op::Ge(d, a, b) | Op::ILt(d, a, b) | Op::IGe(d, a, b) => {
-                let (cmp, s) = match o {
-                    Op::Lt(..) => (LT, false),
-                    Op::Ge(..) => (GE, false),
-                    Op::ILt(..) => (LT, true),
+            Op::Sys(d, Sys::Lid) => s2r(reg(d), SR_TID_X),
+            Op::Sys(d, Sys::Group) => s2r(reg(d), SR_CTAID_X),
+            Op::Un(UnOp::Mov, d, a) => mov(reg(d), reg(a)),
+            Op::Bin(BinOp::Add, d, a, b) => iadd(reg(d), reg(a), reg(b), false),
+            Op::Bin(BinOp::Sub, d, a, b) => iadd(reg(d), reg(a), reg(b), true),
+            Op::Bin(BinOp::FAdd, d, a, b) => fadd(reg(d), reg(a), reg(b)),
+            Op::Bin(BinOp::FMul, d, a, b) => fmul(reg(d), reg(a), reg(b)),
+            Op::Bin(BinOp::Mul, d, a, b) => imul(reg(d), reg(a), reg(b), false),
+            Op::Bin(BinOp::MulHi, d, a, b) => imul(reg(d), reg(a), reg(b), true),
+            Op::Tri(TriOp::Mad, d, a, b, c) => imad(reg(d), reg(a), reg(b), reg(c)),
+            Op::Bin(BinOp::And, d, a, b) => lop(reg(d), reg(a), reg(b), 0),
+            Op::Bin(BinOp::Or, d, a, b) => lop(reg(d), reg(a), reg(b), 1),
+            Op::Bin(BinOp::Xor, d, a, b) => lop(reg(d), reg(a), reg(b), 2),
+            Op::Bin(BinOp::Shl, d, a, b) => shl(reg(d), reg(a), reg(b)),
+            Op::Bin(BinOp::Shr, d, a, b) => shr(reg(d), reg(a), reg(b)),
+            Op::Bin(c @ (BinOp::Lt | BinOp::Ge | BinOp::ILt | BinOp::IGe), d, a, b) => {
+                let (cmp, s) = match c {
+                    BinOp::Lt => (LT, false),
+                    BinOp::Ge => (GE, false),
+                    BinOp::ILt => (LT, true),
                     _ => (GE, true),
                 };
                 w.put(isetp(0, reg(a), reg(b), cmp, s))?;
                 sel(reg(d), 3, RZ, 0)
             }
-            Op::IMin(d, a, b) => imnmx(reg(d), reg(a), reg(b), true),
-            Op::IMax(d, a, b) => imnmx(reg(d), reg(a), reg(b), false),
-            Op::Div(d, a, b) => {
+            Op::Bin(BinOp::IMin, d, a, b) => imnmx(reg(d), reg(a), reg(b), true),
+            Op::Bin(BinOp::IMax, d, a, b) => imnmx(reg(d), reg(a), reg(b), false),
+            Op::Bin(BinOp::Div, d, a, b) => {
                 udiv(&mut w, 6, reg(a), reg(b))?;
                 mov(reg(d), 6)
             }
-            Op::IDiv(d, a, b) => {
+            Op::Bin(BinOp::IDiv, d, a, b) => {
                 // |a| / |b|, negato se i segni sono diversi (`emit_idiv`); per zero `!0`.
                 iabs(&mut w, 4, reg(a))?;
                 iabs(&mut w, 5, reg(b))?;
@@ -324,11 +325,11 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Er
                 }
                 sel(reg(d), 3, 6, 0)
             }
-            Op::Load(d, b, idx) => {
+            Op::Load(d, Mem::Buf(b), idx) => {
                 addr(&mut w, b, reg(idx))?;
                 ldg(reg(d), 0)
             }
-            Op::Store(b, idx, v) => {
+            Op::Store(Mem::Buf(b), idx, v) => {
                 addr(&mut w, b, reg(idx))?;
                 stg(0, reg(v))
             }
@@ -366,6 +367,7 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Er
                 w.patch(open[top], to);
                 continue;
             }
+            _ => return Err(Error::Unsupported),
         };
         w.put(i)?;
     }
@@ -375,7 +377,7 @@ pub fn emit<const N: usize>(p: &Program<N>, out: &mut [u32]) -> Result<usize, Er
 }
 
 /// Registri da dichiarare al lancio: quelli di servizio più quelli del programma.
-pub fn regs<const N: usize>(p: &Program<N>) -> u32 {
+pub fn regs(p: Code<'_>) -> u32 {
     BASE as u32 + p.regs() as u32
 }
 

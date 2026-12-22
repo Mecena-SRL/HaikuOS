@@ -13,7 +13,7 @@ use crate::password_dati as dati;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_password::Drbg;
-use haiku_portachiavi::{Portachiavi, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_portachiavi::{Portachiavi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 
 /// Secondi dal 1970 per il calendario civile (l'orologio del sistema è in UTC).
 pub fn unix(t: crate::desk::Time) -> u64 {
@@ -35,7 +35,7 @@ pub struct Passwords {
     /// Ultimo salvataggio visto della cassaforte: se un altro (Impostazioni › Wi-Fi) salva, si fonde.
     seen: u32,
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Controllo in rete già fatto in questa apertura.
@@ -55,7 +55,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
         p.sync();
         p
     }
@@ -102,10 +102,7 @@ impl App for Passwords {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
@@ -115,6 +112,7 @@ impl App for Passwords {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if !self.pronto {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1000) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.rng.mix(&cx.now_ms.to_le_bytes());
             self.sync();
         }
@@ -206,8 +204,8 @@ impl App for Passwords {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera e Alt+1…8 (cassetti) prima del sistema; Ctrl+W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -218,6 +216,9 @@ impl App for Passwords {
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         self.d.segui(f, cx.reqs);
         r
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()

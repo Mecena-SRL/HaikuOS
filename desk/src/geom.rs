@@ -57,6 +57,11 @@ impl Rect {
         let y0 = self.y.min(o.y);
         Rect::new(x0, y0, self.r().max(o.r()) - x0, self.b().max(o.b()) - y0)
     }
+    /// I pezzi della riga `y`, da `x0` a `x1`, fuori da qui.
+    pub fn fuori(&self, x0: i32, x1: i32, y: i32) -> impl Iterator<Item = (i32, i32)> {
+        let (a, b) = if y >= self.y && y < self.b() && self.w > 0 { (self.x, self.r()) } else { (x1, x1) };
+        [(x0, x1.min(a)), (x0.max(b), x1)].into_iter().filter(|(x0, x1)| x0 < x1)
+    }
     /// Taglia `n` punti dal lato sinistro: (parte tagliata, resto).
     pub fn split_left(&self, n: i32) -> (Rect, Rect) {
         let n = n.min(self.w);
@@ -130,23 +135,10 @@ pub const fn luma(c: Color) -> u32 {
     (((c >> 16) & 255) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) >> 8
 }
 
-/// Radice quadrata intera (per difetto), a bit: al massimo 16 giri, nessuna divisione.
-/// Gira per pixel nelle ombre e negli angoli arrotondati.
+/// Radice quadrata intera, per difetto.
+#[inline]
 pub fn isqrt(v: u32) -> u32 {
-    let (mut op, mut res, mut one) = (v, 0u32, 1u32 << 30);
-    while one > op {
-        one >>= 2;
-    }
-    while one != 0 {
-        if op >= res + one {
-            op -= res + one;
-            res = (res >> 1) + one;
-        } else {
-            res >>= 1;
-        }
-        one >>= 2;
-    }
-    res
+    v.isqrt()
 }
 
 /// Radice quadrata per f32 senza libm (Newton, sufficiente per la grafica).
@@ -196,15 +188,4 @@ pub fn cos1024(turn: i32) -> i32 {
 pub fn sinf(turn: f32) -> f32 {
     // turn in giri
     sin1024((turn * 1024.0) as i32) as f32 / 1024.0
-}
-
-#[cfg(test)]
-mod isqrt_test {
-    #[test]
-    fn floor_sqrt() {
-        for v in (0..200_000u32).chain([u32::MAX, u32::MAX - 1, 1 << 30, (1 << 30) - 1]) {
-            let r = super::isqrt(v) as u64;
-            assert!(r * r <= v as u64 && (r + 1) * (r + 1) > v as u64, "{v}");
-        }
-    }
 }

@@ -22,6 +22,7 @@ pub mod photos;
 pub mod pagine;
 pub mod preview;
 pub mod settings;
+pub mod sh;
 pub mod terminal;
 pub mod web;
 pub mod tools;

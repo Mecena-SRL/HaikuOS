@@ -1,9 +1,15 @@
 [package]
 name = "haiku-cushion"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
-description = "Cuscinetto del processo: traduce le syscall Linux (x86-64, AArch64) in azioni HaikuOS; no_std, senza allocazione"
+description = "Cuscinetto Linux: processi, memoria e syscall x86-64 di Linux sopra la sandbox di HaikuOS; no_std + alloc, senza unsafe"
+
+[features]
+# Scrive ogni chiamata di sistema in `err`, come `strace`.
+trace = []
 
 [dependencies]
-haiku-mk = { path = "../mk" }
+
+[dev-dependencies]
+libc = "0.2"

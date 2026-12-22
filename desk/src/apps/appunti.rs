@@ -11,7 +11,7 @@ use crate::text::{Face, Weight};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA, SYS_WHEEL};
+use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA};
 
 pub struct Appunti {
     pub c: Core,
@@ -20,7 +20,7 @@ pub struct Appunti {
     want: Option<Id>,
     dated: bool,
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Note cifrate aperte: (nota, chiave, sale). Si salvano cifrate con questa chiave.
@@ -301,7 +301,7 @@ impl Appunti {
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
         let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
-        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
+        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
         a
@@ -468,7 +468,8 @@ impl App for Appunti {
         AppKind::Notes
     }
     fn title(&self, _fs: &Fs) -> String {
-        self.c.cur.map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("").trim_end_matches(".canvas")))
+        // Sul foglio stretto l'elenco è dell'app, la nota ha il suo nome.
+        self.c.cur.filter(|_| self.c.page_note || !self.c.narrow()).map_or_else(|| "Appunti".into(), |i| String::from(self.c.notes[i].0.rsplit('/').next().unwrap_or("").trim_end_matches(".canvas")))
     }
     fn size(&self) -> (i32, i32) {
         (1100, 700)
@@ -487,12 +488,7 @@ impl App for Appunti {
                 self.c.open(i);
             }
         }
-        let mut fresh = false;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-            fresh = true;
-        }
+        let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
             let w: Vec<u16> = (0..SLOTS).map(|s| p.fonts.as_ref().map_or(2048, |f| f.adv64(face, slot_char(s), 64, Weight::Regular)) as u16).collect();
@@ -502,7 +498,7 @@ impl App for Appunti {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         // Le immagini nei riquadri lasciati dal cuore (miniature dalla cache del sistema).
         for (b, name) in core::mem::take(&mut self.c.images) {
             if let Some(f) = find(&cx.fs, &name) {
@@ -521,8 +517,8 @@ impl App for Appunti {
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
-        Cursor::Text
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        [Cursor::Arrow, Cursor::Text, Cursor::Hand][self.c.puntatore(x - self.at.0, y - self.at.1) as usize]
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
         self.click(x, y, m.shift);
@@ -536,8 +532,8 @@ impl App for Appunti {
         self.send(haiku_appunti::K_RELEASE | x << 12 | y);
         self.save(cx);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+tasto prima del sistema (Ctrl+N è «Nuova nota»); Ctrl+W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -549,6 +545,9 @@ impl App for Appunti {
         self.d.segui(f, cx.reqs);
         self.save(cx);
         used
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()

@@ -336,7 +336,7 @@ impl Doc {
         self.narrow = body.w < 560;
         let (side, v) = match self.side {
             Some(_) if self.narrow => (body, Rect::default()),
-            Some(_) => body.split_left(ui::LATO),
+            Some(_) => body.split_left(ui::larghi(p, body.w, [true, false])[0]),
             None => (Rect::default(), body),
         };
         let vw = if v.is_empty() { body.w } else { v.w };
@@ -384,7 +384,7 @@ impl Doc {
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, s: Rect) {
         let th = *cx.th;
         // Isola di sistema; le linguette sono una fila di pillole, quella scelta di carta.
-        let s = ui::isola(p, s, &th);
+        let s = if self.narrow { ui::isola(p, s, &th) } else { ui::posto(p, 0, s, &th) };
         let tab = self.side.unwrap_or(0);
         let w = (s.w - 12) / 3;
         for (i, n) in ["Miniature", say("Sommario", "Contents"), "Segnalibri"].iter().enumerate() {
@@ -392,7 +392,7 @@ impl Doc {
             if tab == i as u8 {
                 p.rrect(r, r.h / 2, th.window);
             }
-            p.text_center(r, th.fs_small, n, th.text, Weight::Medium);
+            p.text_center(r, th.fs_small, n, th.text, Weight::Regular);
             self.hits.push((r, Ok(i as u8)));
         }
         let l = Rect::new(s.x, s.y + th.row_h + 12, s.w, s.h - th.row_h - 12);
@@ -465,7 +465,7 @@ impl Doc {
                     let ind = (lv as i32 - 1) * 12;
                     let n = format!("{}", pg + 1);
                     let nw = p.text_w(th.fs_small, &n);
-                    p.text_fit(r.x + 12 + ind, ty(r), th.fs, &self.lines[line].0, fg, r.w - 32 - ind - nw, if lv == 1 { Weight::Medium } else { Weight::Regular });
+                    p.text_fit(r.x + 12 + ind, ty(r), th.fs, &self.lines[line].0, fg, r.w - 32 - ind - nw, if lv == 1 { Weight::Bold } else { Weight::Regular });
                     p.text(r.r() - 12 - nw, ty(r), th.fs_small, &n, if cur == Some(i) { fg } else { th.text3 });
                     self.hits.push((r.intersect(&l), Err(Go::At(line, 0))));
                 }
@@ -478,7 +478,7 @@ impl Doc {
                     let r = row(i as i32);
                     let first = self.rows.iter().find(|r| r.page == k && r.b > r.a).map_or("", |r| &self.lines[r.line].0[r.a..r.b]);
                     let t = format!("{} {}", say("Pagina", "Page"), k + 1);
-                    let x = r.x + 8 + p.text_ex(r.x + 8, ty(r), th.fs, &t, th.text, Face::Ui, Weight::Medium) + 8;
+                    let x = r.x + 8 + p.text_ex(r.x + 8, ty(r), th.fs, &t, th.text, Face::Ui, Weight::Regular) + 8;
                     p.text_fit(x, ty(r), th.fs_small, first, th.text3, r.r() - x - 8, Weight::Regular);
                     self.hits.push((r.intersect(&l), Err(Go::Page(k))));
                 }

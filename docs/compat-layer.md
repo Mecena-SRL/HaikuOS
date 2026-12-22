@@ -1,7 +1,86 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: proposta + fase 1 (`debpkg/`). Ipotesi non misurate: **da verificare**.
+Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
+
+## 0. Installare un'app Linux (22/12/2026)
+
+`apt install htop` nel Terminale, il nome scritto nella finestra Installa, o un file `.deb` aperto. In ogni caso:
+
+1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
+   l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
+   scarica, controlla gli SHA-256 e mette insieme **un file solo**, senza manuali, traduzioni e pezzi di sistema.
+   **Da un link GitHub** (`apps/officina/src/progetto.rs`): chiede a GitHub l'ultima versione (o quella del link `…/releases/tag/v1`),
+   sceglie dal nome il file per Linux a 64 bit (archivio, programma da solo o `.deb`), lo scarica in TLS, ne controlla l'impronta,
+   lo mette in `opt/nome`, trova i programmi e da `DT_NEEDED` i pacchetti Ubuntu con le librerie che mancano. La scheda dice
+   da chi viene, perché qui una firma non c'è. Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
+2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
+   tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
+   cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.
+3. **In Applicazioni** l'app è un file `.hlw`. Nel Cestino è disinstallata, e con lei se ne vanno le sue librerie.
+
+**Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
+doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
+(`Pool::share`).
+
+**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`, salvata in
+`/Library/Application Support/<id>/casa`), i file che le passa la persona. La rete la chiede la prima volta.
+
+| Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
+|---|---|---|
+| htop, nano | 9 MB | 7 s |
+| python3 | 45 MB | 19 s |
+| vim | 92 MB | 37 s |
+
+**Non si può (e lo dice):** app con le finestre (manca Wayland), servizi di sistema, chi genera codice mentre gira (Node
+normale, Java), pacchetti solo per altri processori.
+
+Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
+
+## 0.1 Programmi Windows (22/12/2026)
+
+`./programma.exe` nel Terminale, anche in catena con quelli Linux. **Layer nativo** (decisione di Ivan): niente Wine, niente
+passaggio da Linux. `cushion/src/win.rs` carica il PE a 64 bit e al posto di ogni funzione importata da una DLL mette quattro
+istruzioni che si fermano nel nostro codice: la funzione è scritta lì, in Rust sicuro, sopra gli stessi processi, memoria,
+file e terminale del cuscinetto. Stessa sandbox: il programma vede solo la cartella in cui si è (`C:\` è la sua radice finta).
+
+**Le librerie** (`cushion/src/win/pe.rs`): una `.dll` accanto al programma si carica come su Windows. La libreria C di Microsoft
+(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da 230 KB e 720 funzioni che gira
+**dentro il programma**, quindi un suo difetto non tocca il sistema. Le funzioni di sistema più chiamate (ultimo errore, dati
+per thread, serrature libere) si fermano nel passaggio stesso, senza disturbare il kernel (`fast` in `win.rs`): jq su 200 000
+numeri è sceso da 20 s a 0,4 s sul banco di prova.
+
+| Programma vero | Banco di prova | Nel kernel (QEMU) | Note |
+|---|---|---|---|
+| ripgrep 14.1.1 (Rust) | funziona | funziona | ricerca, cartelle, thread, pipe, JSON |
+| yq 4.44.6 (Go) | funziona | funziona | legge, converte e modifica file |
+| jq 1.7.1 (C, UCRT) | funziona | funziona | filtri, date, espressioni regolari, matematica |
+
+**Eccezioni** (`apps/hcrt/src/seh.rs`, `cxx.rs`), anche loro dentro il programma: C++ di MinGW e di Visual C++ (tabelle di prima
+del 2019 e di oggi), panic di Rust ripresi con `catch_unwind`, errori ripresi con `recover` in Go, `__try`/`__except`/`__finally`, gestori `AddVectoredExceptionHandler`,
+`dynamic_cast` e `typeid`. Un errore della CPU (indirizzo sbagliato, divisione per zero, `int3`) arriva al programma come su
+Windows: il sistema mette registri ed eccezione sul suo stack e salta a `haiku_fault` (`win_fault` in `win.rs`). Se nessuno la
+prende il programma si chiude e il Terminale dice perché. Le tabelle di oggi non le scrive nessun compilatore libero: la lettura è
+controllata su 450 funzioni di librerie vere (senza eseguirle), l'esecuzione su un nostro programma con le tabelle riscritte
+(`apps/win/cpp-ms4.py`). Un programma vero di Visual C++ con eccezioni non è ancora stato eseguito.
+
+Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
+
+**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, libreria
+C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
+rete, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+scrive, l'ora è UTC. Prossimo passo: le finestre.
+
+**App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
+(gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma, le sue `.dll` prese dalla
+stessa cartella, nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
+casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Se manca una `.dll`, o è a 32 bit,
+.NET o con le finestre, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
+
+Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
+Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
+(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`; un `.exe`
+installato, ritrovato dopo il riavvio e lanciato: `x86/scripts/test-hpk.sh`.
 
 ## 1. Proposta raccomandata
 
@@ -14,9 +93,11 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 1 | Pacchetti come contenitori | `.deb` (ar+tar) e `.rpm` (header + cpio) letti in sola lettura; i file vanno nella sandbox del pacchetto | Alto. **Fase 1 fatta** (`.deb` non compresso) |
 | 2 | Decompressione | gz (deflate), poi xz/zstd: servono a quasi tutti i pacchetti reali | Alto, lavoro puro (`no_std`) |
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
-| 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | Medio: solo binari **statici** (musl, Go). I dinamici (glibc, `ld.so`) restano fuori |
-| 5 | Windows `.exe` (PE) | Loader PE + sottoinsieme Win32 console | Basso. GUI/DirectX = Wine (milioni di righe): non realistico |
+| 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
+| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre semplici: medio. DirectX: molto dopo |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
+
+**Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 
 **Aggiornamento 09/12/2026:** lo strato 4 è la personalità "Linux leggera" del [cuscinetto del processo](process-cushion.md) (fase 1 fatta: `cushion/`). Per la compatibilità completa si aggiunge una VM con un kernel Linux vero dove la CPU ha la virtualizzazione (non è emulazione). Windows: VM con licenza dell'utente; Android: AOSP nella VM; macOS: nessuna strada lecita con HaikuOS come host.
 
@@ -49,19 +130,18 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 
 - Un pacchetto è dato non fidato: percorso assoluto, `..`, componenti vuote o tipo sconosciuto **rifiutano l'intero pacchetto** (`debpkg::Error`).
 - I collegamenti simbolici sono emessi come `Link`, mai seguiti dal lettore; chi scrive li crea solo dentro la radice del pacchetto.
-- Gli script `postinst`/`prerm` **non si eseguono** nel sistema: eventualmente solo dentro la sandbox del pacchetto (fase successiva, con quote proprie).
+- Gli script `postinst`/`prerm` **non si eseguono** mai: l'officina ne legge solo le alternative (`update-alternatives`) e fa lei i collegamenti.
 
 ## 5. Fasi
 
 1. **Fatta:** `debpkg` (ar + tar/ustar/GNU, nomi lunghi `L`, validazione dei percorsi, 6 test; verificato con un `.deb` vero creato con `dpkg-deb -Znone`).
-2. **Prossima:** decompressione deflate/xz/zstd `no_std` + `control.tar` (nome, versione, dipendenze) → `.deb` reali.
+2. **Fatta:** gz/xz/zstd e `control.tar` nell'officina, dipendenze da Ubuntu (§0).
 3. `.rpm` (header + cpio), sempre sola lettura.
-4. Traduttore di syscall minimo per un ELF64 statico (iniziato: [process-cushion.md](process-cushion.md)) (`hello`, `cat`) con output identico a Linux.
+4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. Windows PE console, solo se serve davvero: decisione di Ivan.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Poi finestre.
 
 ## 6. Da verificare
 
-- Quanti pacchetti Debian/Ubuntu reali si installano con soli file statici (molti hanno dipendenze dinamiche e `postinst`).
-- Syscall minime per i primi programmi (`strace`).
+- Quanti pacchetti reali da terminale partono: provati a mano una decina, serve un giro automatico.
 - Dimensione reale dello slot di un'app Linux sulla sandbox.

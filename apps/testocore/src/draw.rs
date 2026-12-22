@@ -16,6 +16,11 @@ pub const TEXT3: u8 = 12;
 /// Evidenziatore delle occorrenze e selezione del testo.
 pub const MARK: u8 = 13;
 pub const PICK: u8 = 14;
+/// Il velo su tutto il foglio mentre c'è una domanda.
+pub const VELO: u8 = 36;
+/// L'occorrenza dove sei (`avviso` pieno), con l'inchiostro sopra.
+pub const QUI: u8 = 35;
+pub const INCHIOSTRO: u8 = 15;
 /// Spazio dei comandi di disegno (`haiku_mk::userland`): oltre, il resto non si disegna.
 pub const MAX_PAINT: usize = 16384;
 
@@ -45,10 +50,18 @@ pub fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: 
 }
 
 pub fn button(o: &mut Vec<u8>, r: [i32; 4], main: bool, s: &str) {
+    tasto(o, r, main as u8, s);
+}
+
+/// Pulsanti col loro peso (`ui::Peso`): 0 normale, 1 principale, poi questi.
+pub const GRAVE: u8 = 2;
+pub const CIFRA: u8 = 5;
+pub const INCAVATO: u8 = 6;
+pub fn tasto(o: &mut Vec<u8>, r: [i32; 4], peso: u8, s: &str) {
     if o.len() + 11 + s.len() <= MAX_PAINT {
         o.push(3);
         nums(o, &r);
-        o.extend_from_slice(&[main as u8, s.len() as u8]);
+        o.extend_from_slice(&[peso, s.len() as u8]);
         o.extend_from_slice(s.as_bytes());
     }
 }
@@ -65,6 +78,200 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
         o.extend_from_slice(&(s.len() as u16).to_le_bytes());
         o.extend_from_slice(s.as_bytes());
     }
+}
+
+/// Un segno del sistema (`iso::SEGNI`), lato `s`.
+pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
+    if o.len() + 8 <= MAX_PAINT {
+        o.push(7);
+        nums(o, &[x, y]);
+        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
+    }
+}
+
+/// Campo di testo del sistema: `scelto` = tutto scelto, il primo tasto lo sostituisce; vuoto dice `cosa`.
+pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, cosa: &str) {
+    campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
+}
+
+/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password).
+pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
+    if o.len() + 12 + s.len() + cosa.len() <= MAX_PAINT {
+        o.push(12);
+        nums(o, &r);
+        o.push(st);
+        put_str(o, s);
+        put_str(o, cosa);
+    }
+}
+
+/// Segni della barra laterale (`SEGNI` in `iso.rs`).
+pub const S_CARTELLA: u8 = 33;
+pub const S_ETICHETTA: u8 = 34;
+pub const S_VASSOIO: u8 = 35;
+pub const S_INVIA: u8 = 36;
+pub const S_MATITA: u8 = 37;
+pub const S_GLOBO: u8 = 38;
+pub const S_CHIAVE: u8 = 39;
+pub const S_WIFI: u8 = 40;
+pub const S_TESTO: u8 = 41;
+pub const S_TABELLA: u8 = 42;
+pub const S_LEGAMI: u8 = 43;
+pub const S_FINESTRA: u8 = 44;
+pub const S_COMANDI: u8 = 45;
+pub const S_TESSERA: u8 = 46;
+pub const S_TUTTO: u8 = 47;
+pub const S_RISPONDI: u8 = 48;
+pub const S_CERCA: u8 = 17;
+pub const S_OROLOGIO: u8 = 20;
+pub const S_PIU: u8 = 21;
+pub const S_SPUNTA: u8 = 22;
+pub const S_ELENCO: u8 = 27;
+pub const S_CESTINO: u8 = 28;
+/// Casella vuota (`+ 1` piena), pallino, nessun segno.
+pub const S_CASELLA: u8 = 252;
+pub const S_PUNTO: u8 = 254;
+pub const S_NIENTE: u8 = 255;
+
+/// Barra laterale del sistema (comando 14): isola, occhielli e righe li disegna la scrivania
+/// (`desk/src/lato.rs`), uguali in tutte le app; qui solo dove cadono. La apre `Posti::barra` e la
+/// chiude `Posti::fine`: se è più lunga dell'isola scorre.
+pub struct Lato {
+    /// L'isola dentro la colonna.
+    pub r: [i32; 4],
+    /// La prossima riga e il suo rientro.
+    pub y: i32,
+    pub dx: i32,
+    alta: i32,
+    nota: i32,
+    /// Quanto è scorsa.
+    pub(crate) giu: i32,
+}
+
+impl Lato {
+    /// Colonna in un'area larga `w`.
+    pub fn largo(w: i32) -> i32 {
+        (w * 22 / 100).clamp(180, 220)
+    }
+
+    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32) -> Lato {
+        let r = isola(o, col);
+        scorre(o, [r[0], r[1] + 2, r[2], r[3] - 4], giu);
+        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100, giu }
+    }
+
+    /// Una riga alta `h` che comincia a `y` si vede almeno in parte.
+    fn vede(&self, h: i32) -> bool {
+        self.y + h > self.r[1] + self.giu && self.y < self.r[1] + self.r[3] + self.giu
+    }
+
+    /// Titolo di un gruppo.
+    pub fn occhiello(&mut self, o: &mut Vec<u8>, t: &str) {
+        self.y += if self.y > self.r[1] + 6 { 10 } else { 4 };
+        if self.vede(2 * self.nota) {
+            occhiello(o, [self.r[0] + 14, self.y, self.r[2] - 28, self.nota * 2], t);
+        }
+        self.y += self.nota * 2;
+    }
+
+    pub fn filo(&mut self, o: &mut Vec<u8>) {
+        rect(o, [self.r[0] + 14, self.y + 3, self.r[2] - 28, 1], 0, SEP);
+        self.y += 8;
+    }
+
+    /// Una riga: segno (`S_…`) e suo colore (per pallino e casella), nome, coda (quanti, o il tasto),
+    /// stato (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme). Torna dove si clicca.
+    pub fn voce(&mut self, o: &mut Vec<u8>, segno: (u8, u8), t: &str, coda: &str, st: u8) -> [i32; 4] {
+        let r = [self.r[0] + 6 + self.dx, self.y, self.r[2] - 12 - self.dx, self.alta];
+        if self.vede(self.alta) {
+            pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
+        }
+        self.y += self.alta + 2;
+        r
+    }
+}
+
+/// Fondo di una riga del contenuto (persone, messaggi, note): scelta o no, il sistema mette anche il
+/// passaggio del puntatore. Sopra l'app scrive coi colori di sempre.
+pub fn scelta(o: &mut Vec<u8>, r: [i32; 4], on: bool) {
+    pezzo(o, 3, r, [S_NIENTE, 0, on as u8], "", "");
+}
+
+/// Titolo di un gruppo, anche dentro il contenuto: maiuscolo e del colore della luce.
+pub fn occhiello(o: &mut Vec<u8>, r: [i32; 4], t: &str) {
+    pezzo(o, 1, r, [S_NIENTE, 0, 0], t, "");
+}
+
+/// L'isola sola (per chi dentro ha un elenco suo): torna il suo rettangolo.
+pub fn isola(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
+    pezzo(o, 0, col, [S_NIENTE, 0, 0], "", "");
+    [col[0] + 6, col[1] + 6, col[2] - 12, col[3] - 12]
+}
+
+/// L'isola dell'ispettore, con la × (la usa `Posti`): torna dove va il contenuto.
+pub fn aspetto(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
+    pezzo(o, 4, col, [S_NIENTE, 0, 0], "", "");
+    [col[0] + 22, col[1] + 22, col[2] - 44, col[3] - 44]
+}
+
+/// Il bordo del posto `k` (0 barra laterale, 1 ispettore) nella colonna `col`: il sistema lo fa trascinare.
+pub(crate) fn bordo(o: &mut Vec<u8>, k: u8, col: [i32; 4]) {
+    pezzo(o, 5, col, [k, 0, 0], "", "");
+}
+
+/// Il foglietto di una domanda, col velo su tutto il resto: largo `cw`, alto `ch`, un po' sopra la metà.
+pub fn domanda(o: &mut Vec<u8>, m: &super::Metrics, cw: i32, ch: i32) -> [i32; 4] {
+    rect(o, [0, 0, m.w, m.h], 0, VELO);
+    let r = [(m.w - cw) / 2, ((m.h - ch) * 2 / 5).max(8), cw, ch];
+    rect(o, [r[0] - 1, r[1] - 1, cw + 2, ch + 2], 15, SEP);
+    rect(o, r, 14, WINDOW);
+    r
+}
+
+/// Apre la zona `r` che scorre di `giu` (comando 15); con `r` vuoto la chiude, e `giu` è quanto è alta intera.
+pub fn scorre(o: &mut Vec<u8>, r: [i32; 4], giu: i32) {
+    o.push(15);
+    nums(o, &[r[0], r[1], r[2], r[3], giu]);
+}
+
+/// Chiude la zona `r` aperta con `scorre`: intera è alta `alta`, e le zone di clic messe lì dentro
+/// prendono il loro posto sul foglio.
+pub fn scorsa<H>(o: &mut Vec<u8>, r: [i32; 4], giu: i32, alta: i32, hits: &mut [([i32; 4], H)]) {
+    scorre(o, [0; 4], alta);
+    for (h, _) in hits {
+        let (a, b) = ((h[1] - giu).max(r[1]), (h[1] + h[3] - giu).min(r[1] + r[3]));
+        (h[1], h[3]) = (a, (b - a).max(0));
+    }
+}
+
+/// Una pagina sopra l'elenco, sul foglio stretto: ‹ Indietro nel titolo (voce `id`) e il nome della
+/// pagina (record 8, vuoto = lo dice già il contenuto).
+pub fn pagina(o: &mut Vec<u8>, id: u16, nome: &str) {
+    verb(o, id, 0, 4, "Esc", "Indietro");
+    o.push(8);
+    put_str(o, nome);
+}
+
+fn pezzo(o: &mut Vec<u8>, tipo: u8, r: [i32; 4], b: [u8; 3], t: &str, coda: &str) {
+    if o.len() + 15 + t.len().min(255) + coda.len() <= MAX_PAINT {
+        o.extend([14, tipo]);
+        nums(o, &r);
+        o.extend(b);
+        put_str(o, t);
+        put_str(o, coda);
+    }
+}
+
+/// Selettore a parole del sistema (le viste di un'app): `sel` è la scelta. Torna le zone, parti uguali.
+pub fn segmenti(o: &mut Vec<u8>, r: [i32; 4], sel: usize, parole: &[&str]) -> Vec<[i32; 4]> {
+    let n = parole.len() as i32;
+    if o.len() + 11 + parole.iter().map(|p| p.len() + 1).sum::<usize>() <= MAX_PAINT {
+        o.push(13);
+        nums(o, &r);
+        o.extend_from_slice(&[sel as u8, n as u8]);
+        parole.iter().for_each(|p| put_str(o, p));
+    }
+    (0..n).map(|i| [r[0] + r[2] * i / n, r[1], r[2] * (i + 1) / n - r[2] * i / n, r[3]]).collect()
 }
 
 /// Pezzo di riga fra due caratteri con la sua tinta; le tabulazioni come spazi.
@@ -142,18 +349,20 @@ impl<S: Side> Testo<S> {
         self.clamp_top();
         let m = self.m;
         let (adv, lh, fs) = (m.adv64, m.lh, m.fs as u8);
-        let (g, x0, h) = (self.gutter(), self.x0(), m.h - self.bar_h());
+        let (g, x0, h, su) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h());
         let ty = (lh - m.fs * 5 / 4) / 2;
-        rect(o, [0, 0, g, h], 0, SIDEBAR);
+        rect(o, [0, su, g, h - su], 0, SIDEBAR);
         let sel = self.sel();
         let k = chars(&self.fields[0]);
-        let find = matches!(self.bar, Bar::Find | Bar::Replace) && k > 0;
+        let find = self.finding() && k > 0;
+        // L'occorrenza dove sei: ambra piena al posto della selezione.
+        let qui = if find && self.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
-            let (y, (a, e), len) = (4 + i * lh, self.piece((r, s)), self.len(r));
+            let (y, (a, e), len) = (su + 4 + i * lh, self.piece((r, s)), self.len(r));
             let cx = |c: usize| x0 + ((c as i32 - a as i32) * adv + 32) / 64;
             let band = |o: &mut Vec<u8>, c0: usize, c1: usize, col: u8| {
                 if c0 < c1 {
@@ -169,10 +378,10 @@ impl<S: Side> Testo<S> {
             }
             if find {
                 for c in self.hits(r) {
-                    band(o, c.max(a), (c + k).min(e), MARK);
+                    band(o, c.max(a), (c + k).min(e), if qui == Some(at(r, c)) { QUI } else { MARK });
                 }
             }
-            if let Some((sa, sb)) = sel.filter(|(sa, sb)| sa.row <= r && r <= sb.row) {
+            if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= r && r <= sb.row) {
                 // Una cella in più per l'a capo scelto, alla fine della riga.
                 let c0 = if r == sa.row { sa.col } else { 0 };
                 let c1 = if r == sb.row { sb.col } else { len + 1 };
@@ -192,6 +401,13 @@ impl<S: Side> Testo<S> {
                 }
             }
             run(o, l, (c, e.max(c)), cx(c), y + ty, fs, Tint::Plain);
+            if let Some(q) = qui.filter(|q| q.row == r) {
+                let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
+                if c0 < c1 {
+                    band(o, c0, c1, QUI);
+                    run(o, l, (c0, c1), cx(c0), y + ty, fs, Tint::Qui);
+                }
+            }
             if self.focus.is_none() && (r, s) == cv {
                 let x = cx(self.cur.col).max(x0);
                 if m.cells {
@@ -204,29 +420,32 @@ impl<S: Side> Testo<S> {
                 }
             }
         }
-        self.paint_bar(o);
+        self.paint_bar(o, 0);
     }
 
-    /// Barra in fondo, come in Kate: cerca (↑ ↓ Aa ×), sostituisci con (Sostituisci, Tutti),
-    /// vai alla riga (Vai ×). Ricorda dove sono campi e pulsanti per i clic.
-    pub fn paint_bar(&mut self, o: &mut Vec<u8>) {
+    /// Cerca (↑ ↓ Aa ×), sostituisci con (Sostituisci, Tutti ×), vai alla riga (Vai ×): in fondo come in
+    /// Kate, o, con la casella nel titolo, una riga sola dal punto `top`. Ricorda dove sono campi e
+    /// pulsanti per i clic.
+    pub fn paint_bar(&mut self, o: &mut Vec<u8>, top: i32) {
         self.btns.clear();
-        let (m, bh) = (self.m, self.bar_h());
+        let (m, su) = (self.m, self.riga_h());
+        let (y0, bh) = if su > 0 { (top, su) } else { (m.h - self.bar_h(), self.bar_h()) };
+        self.barra = (y0, y0 + bh);
         if bh == 0 {
             return;
         }
-        let (row, y0, fs) = (m.lh + 12, m.h - bh, m.fs);
+        let (row, fs) = (if su > 0 { su } else { m.lh + 12 }, m.fs);
         rect(o, [0, y0, m.w, bh], 0, SIDEBAR);
-        rect(o, [0, y0, m.w, 1], 0, SEP);
-        let (b, gap) = (row - 8, 4);
-        let sq = b + 6;
-        // Quattro tasti a destra (↑ ↓ Aa ×; Sostituisci e Tutti ne prendono tre); con la casella nel
-        // titolo «Sostituisci con» è la prima riga e ha anche la ×.
-        let right = (4 + (self.cerca && self.bar == Bar::Replace) as i32) * (sq + gap);
-        let lw = fs * if self.bar == Bar::Find { 4 } else { 9 };
-        let fx = 8 + lw + 8;
-        let fw = (m.w - fx - right - 12).max(sq);
-        // Con la casella nel titolo (`cerca`) qui resta solo «Sostituisci con».
+        rect(o, [0, if su > 0 { y0 + bh - 1 } else { y0 }, m.w, 1], 0, SEP);
+        let b = m.lh + if m.cells { 4 } else { 8 };
+        let (mx, gap, sq) = if m.cells { (8, 4, b + 6) } else { (12, 8, b + 4) };
+        // «Sostituisci» e «Tutti» quanto le parole; ↑ ↓ Aa e × quadrati.
+        let (ws, wt) = (fs * 29 / 4, fs * 9 / 2);
+        let destra = |f: usize| match f { 0 => 3 * (sq + gap), 1 => ws + wt + 2 * gap, _ => 0 } + sq;
+        let lw = match self.bar == Bar::Find {
+            c if m.cells => (if c { 7 } else { 17 }) * m.adv64 / 64,
+            c => fs * if c { 4 } else { 8 },
+        };
         let rows: &[(&str, usize)] = match self.bar {
             Bar::Line => &[("Vai alla riga", 2)],
             Bar::Find => &[("Cerca", 0)],
@@ -234,11 +453,16 @@ impl<S: Side> Testo<S> {
             _ => &[("Cerca", 0), ("Sostituisci con", 1)],
         };
         for (i, &(name, f)) in rows.iter().enumerate() {
-            let y = y0 + 4 + i as i32 * row;
-            label(o, 8, y + (b - fs * 5 / 4) / 2, 0, fs as u8, TEXT2, 0, name);
-            let w = if f == 2 { fs * 8 } else { fw };
-            self.field(o, f, [fx, y, w, b]);
-            let mut x = fx + w + 8;
+            let y = y0 + (row - b) / 2 + i as i32 * row;
+            // Sul telefono la parola va dentro il campo.
+            let stretta = su > 0 && m.w - lw - gap - destra(f) - 2 * mx < fs * 9;
+            if !stretta {
+                label(o, mx, y + (b - fs * 5 / 4) / 2, 0, fs as u8, TEXT2, 0, name);
+            }
+            let fx = mx + if stretta { 0 } else { lw };
+            let w = if f == 2 { fs * 8 } else { m.w - fx - gap - destra(f) - mx }.max(sq);
+            self.field(o, f, [fx, y, w, b], name);
+            let mut x = fx + w + gap;
             let mut add = |o: &mut Vec<u8>, w: i32, main: bool, s: &str, a: u8| {
                 button(o, [x, y, w, b], main, s);
                 self.btns.push(([x, y, w, b], a));
@@ -251,15 +475,13 @@ impl<S: Side> Testo<S> {
                     add(o, sq, self.case, "Aa", 3);
                 }
                 1 => {
-                    // Prima riga: lascia il posto alla ×.
-                    let rw = right - gap - if i == 0 { sq + gap } else { 0 };
-                    add(o, rw * 6 / 10, false, "Sostituisci", 5);
-                    add(o, rw * 4 / 10 - gap, false, "Tutti", 6);
+                    add(o, ws, false, "Sostituisci", 5);
+                    add(o, wt, false, "Tutti", 6);
                 }
                 _ => add(o, fs * 5, true, "Vai", 7),
             }
             if i == 0 {
-                let x = m.w - 8 - sq;
+                let x = m.w - mx - sq;
                 button(o, [x, y, sq, b], false, "×");
                 self.btns.push(([x, y, sq, b], 4));
             }
@@ -268,8 +490,12 @@ impl<S: Side> Testo<S> {
 
     /// Campo `k` della barra: il testo che entra (la coda, se è lungo); in quello di ricerca
     /// anche «n/tot», rosso se non c'è niente.
-    fn field(&mut self, o: &mut Vec<u8>, k: usize, r: [i32; 4]) {
+    fn field(&mut self, o: &mut Vec<u8>, k: usize, r: [i32; 4], name: &str) {
         let (on, fs, cells) = (self.focus == Some(k), self.m.fs, self.m.cells);
+        if self.cerca && !cells {
+            campo(o, r, on, on && self.pick, &self.fields[k], name);
+            return self.btns.push((r, 8 + k as u8));
+        }
         if on && !cells {
             rect(o, [r[0] - 2, r[1] - 2, r[2] + 4, r[3] + 4], 6, ACCENT);
         }
@@ -333,9 +559,11 @@ impl<S: Side> Testo<S> {
 
     /// Casella di Cerca del titolo (record 10): se ha i tasti, il testo che si cerca mentre si cerca
     /// e «2 di 7». Il sistema la disegna e lo dice col primo `SYS_CERCA`: da lì la barra in fondo
-    /// tiene solo «Sostituisci con».
+    /// tiene solo «Sostituisci con», sotto il titolo.
     pub fn declare_cerca(&self, o: &mut Vec<u8>) {
-        let (i, n) = self.count();
+        let ((i, n), da) = (self.count(), o.len());
         cerca(o, self.focus == Some(0), if self.finding() { &self.fields[0] } else { "" }, i, n);
+        // Finché si sostituisce la casella resta aperta, anche coi tasti all'altro campo.
+        o[da + 1] |= ((self.bar == Bar::Replace) as u8) << 1;
     }
 }

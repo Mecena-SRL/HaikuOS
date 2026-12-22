@@ -40,6 +40,14 @@ pub fn set(app: &str, bits: u32, allow: bool) {
     s.dirty = true;
 }
 
+/// App cancellata, o aperta senza installarla e poi chiusa: le sue scelte non restano.
+pub fn forget(app: &str) {
+    let s = store();
+    let n = s.apps.len();
+    s.apps.retain(|a| a.0 != app);
+    s.dirty |= s.apps.len() != n;
+}
+
 /// Testo di `/Library/Permissions`; le righe rovinate si saltano.
 pub fn load(text: &str) {
     let hex = |s: Option<&str>| s.and_then(|v| u32::from_str_radix(v, 16).ok());
