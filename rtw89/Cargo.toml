@@ -1,0 +1,11 @@
+[package]
+name = "haiku-rtw89"
+version = "0.1.0"
+edition = "2021"
+description = "Driver sans-io della Wi-Fi Realtek RTL8852BE (firmware rtw8852b_fw-2)"
+
+[dependencies]
+haiku-nicdrv = { path = "../nicdrv" }
+haiku-wifi = { path = "../wifi" }
+
+[workspace]

@@ -91,7 +91,8 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | **r8125** | RTL8125, RTL8126, Killer E3000/E5000; non RTL8127 | `nicdrv/src/r8169.rs` (`multi`) | solo test host contro il modello: hardware **da verificare** |
 | **r8169** | RTL8169/8110, RTL8168/8111 (b-h), RTL810x | `nicdrv/src/r8169.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare** |
 | ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | serve la chiavetta vera |
-| **iwlwifi** | Intel AX200 e AX201 (firmware chiuso nella sandbox) | `iwl/`, `x86/kernel/src/iwlwifi.rs` | solo 12 test host contro il modello (QEMU non la emula): hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
+| **iwlwifi** | Intel AX200 e AX201 (firmware chiuso nella sandbox) | `iwl/`, `x86/kernel/src/iwlwifi.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
+| **rtw89** | Realtek RTL8852BE (firmware chiuso nella sandbox) | `rtw89/`, `x86/kernel/src/rtw89.rs` | stesse scritture di Linux 7.4 su una scheda finta, 13 test host: hardware **da verificare**. Dettagli in [driver-sources.md](driver-sources.md) |
 
 ## 5. Priorità (dalla diffusione, non dal numero di ID)
 
@@ -106,7 +107,7 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 | 5 | `usb/cdc_ncm`, `usb/rndis_host` | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
 | 6 | `wireless/intel/iwlwifi` (AX200, AX201 e AX210 scritte; restano AX211, BE200 e 7000-9000) | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
 | 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
-| 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
+| 8 | `wireless/realtek/rtw88`, `rtw89` (RTL8852BE scritta; restano le altre) | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
 | 9 | `ethernet/stmicro/stmmac` (DesignWare GMAC) | quasi tutti i SoC ARM e RISC-V (Allwinner, Rockchip, Amlogic, StarFive) | GPL → manuale Synopsys/SoC | no | QEMU no; schede |
 | 10 | `ethernet/broadcom/genet`, `ethernet/cadence/macb` | Raspberry Pi 4 e 5 (RP1) | GPL → datasheet Broadcom/RP1 | no | Raspberry Pi |
 | 11 | `wireless/broadcom/brcm80211` (brcmfmac) | Wi-Fi di Raspberry Pi, Mac Intel, molti ARM | **ISC** → si porta | chiuso (FullMAC), nella corazza | Raspberry Pi |

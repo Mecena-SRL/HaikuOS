@@ -179,8 +179,8 @@ pub fn boot() -> Boot {
     crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
-    // Wi-Fi Intel AX200/AX201/AX210 su PCI: la sua porta entra nel registro delle schede qui sotto.
-    crate::iwlwifi::init();
+    // Wi-Fi Intel o Realtek su PCI: la sua porta entra nel registro delle schede qui sotto.
+    crate::wifi::init();
     crate::btusb::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();

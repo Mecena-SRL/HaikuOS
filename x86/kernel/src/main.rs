@@ -38,6 +38,7 @@ mod nvgpu;
 mod fwbox;
 mod ar9271;
 mod iwlwifi;
+mod rtw89;
 mod wifi;
 mod btusb;
 mod vnet;

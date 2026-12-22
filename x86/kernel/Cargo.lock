@@ -763,6 +763,7 @@ dependencies = [
  "haiku-ps2",
  "haiku-router",
  "haiku-rtl8169",
+ "haiku-rtw89",
  "haiku-sched",
  "haiku-serial",
  "haiku-server",
@@ -902,6 +903,14 @@ dependencies = [
 [[package]]
 name = "haiku-rtl8169"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-rtw89"
+version = "0.1.0"
+dependencies = [
+ "haiku-nicdrv",
+ "haiku-wifi",
+]
 
 [[package]]
 name = "haiku-sched"

@@ -20,14 +20,17 @@ pub enum CcmpError {
     Replay,
 }
 
-/// Lunghezza dell'intestazione MAC di un frame dati (con indirizzo 4 e QoS se presenti).
+/// Lunghezza dell'intestazione MAC di un frame dati (con indirizzo 4 e QoS se presenti) o di
+/// gestione (protetto con WPA3).
 pub fn mac_header_len(f: &[u8]) -> Option<usize> {
     if f.len() < 24 {
         return None;
     }
     let (fc0, fc1) = (f[0], f[1]);
-    if (fc0 >> 2) & 3 != 2 {
-        return None; // non è un frame dati
+    match fc0 >> 2 & 3 {
+        0 => return Some(24),
+        2 => {}
+        _ => return None, // frame di controllo: mai cifrato
     }
     let mut n = 24;
     if fc1 & 3 == 3 {
@@ -43,20 +46,21 @@ pub fn mac_header_len(f: &[u8]) -> Option<usize> {
 fn aad_nonce(h: &[u8], pn: u64) -> ([u8; 32], usize, [u8; 13]) {
     let mut a = [0u8; 32];
     // Campi che cambiano in transito azzerati: sottotipo, ritrasmissione, risparmio energetico, altri dati.
-    a[0] = h[0] & 0x8f;
+    let mgmt = h[0] & 0x0c == 0;
+    a[0] = if mgmt { h[0] } else { h[0] & 0x8f };
     a[1] = (h[1] & 0xc7) | 0x40;
     a[2..20].copy_from_slice(&h[4..22]);
     // Controllo di sequenza: solo il numero di frammento.
     a[20] = h[22] & 0x0f;
     a[21] = 0;
     let mut n = 22;
-    let four = h[1] & 3 == 3;
+    let four = !mgmt && h[1] & 3 == 3;
     if four {
         a[n..n + 6].copy_from_slice(&h[24..30]);
         n += 6;
     }
-    let mut prio = 0;
-    if h[0] & 0x80 != 0 {
+    let mut prio = if mgmt { 0x10 } else { 0 };
+    if !mgmt && h[0] & 0x80 != 0 {
         let q = if four { 30 } else { 24 };
         prio = h[q] & 0x0f;
         a[n] = prio;

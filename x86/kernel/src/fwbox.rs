@@ -13,10 +13,13 @@ use blake2::{Blake2s256, Digest};
 const NV: &str = "gpu-nvidia";
 const AR: &str = crate::ar9271::DRIVER;
 const IW: &str = crate::iwlwifi::DRIVER;
+const RT: &str = crate::rtw89::DRIVER;
 
 /// (driver, percorso sotto `nvidia/`, byte, BLAKE2s-256). Fonte: linux-firmware, file veri dietro
 /// i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 25] = [
+const LIST: [(&str, &str, usize, &str); 26] = [
+    // Firmware chiuso di Realtek per RTL8852BE, da linux-firmware (firmware/rtw89/SOURCE.md).
+    (RT, "rtw8852b_fw-2.bin", 1594394, "f4cf98f5207926f7e300928dcbbf222dcae3070b735768d488b2c658d7351fee"),
     // Firmware chiuso di Intel per AX200, AX201 e AX210, da linux-firmware (firmware/iwlwifi/SOURCE.md).
     (IW, "iwlwifi-cc-a0-77.ucode", 1368100, "adecf9ded0175a8a91ac3172db167059f8cac0e483fe1df150cfd4bdeac7cfdc"),
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
@@ -73,6 +76,7 @@ fn dir(driver: &str) -> (&'static str, &'static str) {
     match driver {
         NV => ("nvidia", "LICENCE.nvidia"),
         IW => ("iwlwifi", "LICENCE.iwlwifi-firmware"),
+        RT => ("rtw89", "LICENCE.rtlwifi-firmware.txt"),
         _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
     }
 }

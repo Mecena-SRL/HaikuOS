@@ -277,7 +277,7 @@ pub fn init() -> usize {
     if let Some(u) = usbnet::probe() {
         ports.push(Box::new(u));
     }
-    ports.extend(crate::iwlwifi::port());
+    ports.extend(crate::wifi::port());
     for p in ports {
         puts("[ok] ");
         puts(p.name());
@@ -293,14 +293,14 @@ pub fn init() -> usize {
         let idx = ifaces().len();
         let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
         // Il Wi-Fi chiede l'indirizzo quando si collega (`renew`).
-        if name != crate::iwlwifi::PORT {
+        if name != crate::wifi::PORT {
             link.start_dhcp();
         }
         ifaces().push(Iface { name, link });
         fuse().add(idx, medium(name));
     }
     let end = now_ms() + 5000;
-    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none() && i.name != crate::iwlwifi::PORT) {
+    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none() && i.name != crate::wifi::PORT) {
         for i in ifaces().iter_mut() {
             i.link.poll(now_ms());
             // Il gateway si controlla già qui: una scheda pronta non deve sembrare guasta solo
@@ -326,7 +326,7 @@ pub fn init() -> usize {
                     puts(&alloc::format!("[ok] IPv6: {} ({})\n", core::net::Ipv6Addr::from(v6), i.name));
                 }
             }
-            None if i.name == crate::iwlwifi::PORT => {}
+            None if i.name == crate::wifi::PORT => {}
             None => {
                 puts("[rete] ");
                 puts(i.name);

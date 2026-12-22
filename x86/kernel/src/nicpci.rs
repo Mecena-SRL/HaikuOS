@@ -162,6 +162,11 @@ pub fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
     machine_bar(d, 0, io, len, dma)
 }
 
+/// Come `machine`, con la prima BAR di memoria.
+pub fn machine_mem(d: pci::Dev, len: u64, dma: usize) -> Option<KHw> {
+    machine_bar(d, mem_bar(d)?, false, len, dma)
+}
+
 fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw> {
     let (is_io, base) = bar(d, n);
     if is_io != io || base == 0 {
@@ -265,7 +270,7 @@ pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
             start(machine(d, false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
         } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
             unverified("r8169", r8169::VERIFIED, key);
-            let mem = |len| machine_bar(d, mem_bar(d)?, false, len, r8169::DMA_LEN);
+            let mem = |len| machine_mem(d, len, r8169::DMA_LEN);
             if r8169::MULTI.contains(&key) {
                 start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
             } else {
@@ -273,7 +278,7 @@ pub fn probe(mut rtl8168: bool) -> Vec<Box<dyn Port>> {
                 start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
             }
         } else {
-            if !ELSEWHERE.contains(&key) && !crate::iwlwifi::present(key) {
+            if !ELSEWHERE.contains(&key) && !crate::wifi::present(key) {
                 tell(v, id, d.class, d.sub);
             }
             continue;
