@@ -16,6 +16,8 @@ pub enum Segno {
     No,
     Sym(Sym),
     Tessera(Sym, Color),
+    /// La prima lettera di un nome su un tondo pieno: una persona, un servizio.
+    Sigla(char, Color),
     /// Pallino del colore di un'etichetta.
     Punto(Color),
     /// Casella del suo colore, piena con la spunta o vuota (i calendari da mostrare).
@@ -92,6 +94,10 @@ impl<T> Voce<T> {
                 q = Rect::new(ir.x + (ir.h - k) / 2, ir.y + (ir.h - k) / 2, k, k);
                 p.rrect(q, k / 2, c);
                 segno = Some((s, q.inset(k / 5), 0xFFFF_FFFF));
+            }
+            Segno::Sigla(s, c) => {
+                p.circle(q.cx(), q.cy(), k / 2, c);
+                p.text_center(q, th.fs_small, s.encode_utf8(&mut [0; 4]), 0xFFFF_FFFF, Weight::Bold);
             }
             Segno::Punto(c) => p.circle(q.cx(), q.cy(), 5, if v.on { fg } else { c }),
             Segno::Casella(c, si) => {
