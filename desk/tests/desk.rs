@@ -5174,3 +5174,61 @@ fn il_bordo_dei_posti_si_trascina() {
         d.settle();
     }
 }
+
+/// Un'app con due lavori lunghi, che vanno avanti da fuori.
+struct Lavora(std::rc::Rc<std::cell::RefCell<Vec<haiku_desk::app::Lavoro>>>);
+impl haiku_desk::app::App for Lavora {
+    fn kind(&self) -> AppKind {
+        AppKind::Photos
+    }
+    fn title(&self, _: &Fs) -> String {
+        "Lavora".into()
+    }
+    fn size(&self) -> (i32, i32) {
+        (400, 300)
+    }
+    fn draw(&mut self, _: &mut haiku_desk::app::Ctx, _: &mut haiku_desk::paint::Painter, _: Rect, _: bool) {}
+    fn lavori(&self) -> Vec<haiku_desk::app::Lavoro> {
+        self.0.borrow().clone()
+    }
+    fn ferma(&mut self, n: usize) {
+        self.0.borrow_mut().remove(n);
+    }
+}
+
+#[test]
+fn attivita_lunghe_nella_barra_in_alto() {
+    use haiku_desk::app::Lavoro;
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let v = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut d = desk(w, h);
+        let id = d.open(AppKind::Photos, None);
+        *d.app_of(id).unwrap() = Box::new(Lavora(v.clone()));
+        d.settle();
+        assert_eq!((d.attivita().0.len(), d.attivita().1.w), (0, 0), "niente da fare, niente isola");
+        let l = |n: &str, t: &str, p| Lavoro { nome: n.into(), testo: t.into(), percento: p };
+        *v.borrow_mut() = vec![l("Esporta", "", 10), l("Copia", "4 di 31", 10)];
+        d.tick(d.now + 300);
+        assert_eq!(d.attivita().0[0].1, "10%");
+        // 20 punti in 40 secondi: per gli altri 70 ne servono 140.
+        v.borrow_mut()[0].percento = 30;
+        d.tick(d.now + 40_000);
+        let (a, r) = d.attivita();
+        assert_eq!((a[0].1.as_str(), a[1].1.as_str()), ("restano 3 min", "4 di 31"));
+        assert!(r.w > 0 && r.x > w / 2 && d.isole().iter().all(|i| w == 480 || i.intersect(&r).w <= 0), "un'isola sua {r:?}");
+        d.open(AppKind::Files, None);
+        d.settle();
+        d.click(r.cx(), r.cy());
+        assert_eq!(d.overlay, Overlay::Lavori);
+        // Giù, Canc: si ferma la prima; giù, Invio: davanti il foglio che fa la seconda.
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        assert_eq!((v.borrow().len(), d.attivita().0.len()), (1, 1));
+        d.key(Key::Enter, Mods::NONE);
+        assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Photos)));
+        d.show(Overlay::Lavori);
+        v.borrow_mut().clear();
+        d.tick(d.now + 300);
+        assert_eq!((d.overlay, d.attivita().1.w), (Overlay::None, 0), "finito tutto, il foglietto se ne va");
+    }
+}

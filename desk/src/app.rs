@@ -622,6 +622,15 @@ impl Stato {
     }
 }
 
+/// Un lavoro lungo: «Installo htop», a che punto è e, se serve, dove è arrivato («4 di 31»). Il tempo che
+/// resta lo calcola il sistema.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lavoro {
+    pub nome: String,
+    pub testo: String,
+    pub percento: u8,
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -633,6 +642,12 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// I lavori lunghi in corso: il sistema li mostra nella barra in alto, mai in una finestra che blocca.
+    fn lavori(&self) -> Vec<Lavoro> {
+        Vec::new()
+    }
+    /// La × del lavoro `n` di `lavori`.
+    fn ferma(&mut self, _n: usize) {}
     /// Stato del documento per il pallino del titolo.
     fn stato(&self) -> Stato {
         Stato::Nessuno

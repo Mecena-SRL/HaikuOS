@@ -402,6 +402,30 @@ fn main() {
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
     }
+    if want("attivita") {
+        // Attività lunghe: l'isola con l'anello accanto allo stato, il foglietto, la × al passaggio.
+        let mut d = new(10);
+        let v = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let id = d.open(AppKind::Photos, None);
+        *d.app_of(id).unwrap() = Box::new(Lavora(v.clone()));
+        d.open(AppKind::Files, None);
+        d.settle();
+        let l = |n: &str, t: &str, percento| haiku_desk::app::Lavoro { nome: n.into(), testo: t.into(), percento };
+        *v.borrow_mut() = vec![l("Esporta «Vacanze»", "", 12), l("Copia in Archivio", "4 di 31", 14)];
+        d.tick(d.now + 300);
+        v.borrow_mut()[0].percento = 62;
+        d.tick(d.now + 100_000);
+        d.tick(d.now + 10_000);
+        snap(&mut d, &dir, "attivita");
+        let r = d.attivita().1;
+        d.click(r.cx(), r.cy());
+        d.tick(d.now + 500);
+        snap(&mut d, &dir, "attivita_aperta");
+        let q = r.r() - 22;
+        d.pointer(q, r.b() + 24);
+        d.tick(d.now + 500);
+        snap(&mut d, &dir, "attivita_ferma");
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);
@@ -3370,5 +3394,26 @@ fn main() {
         d.cfg.mode = haiku_desk::config::Mode::Dark;
         d.restyle();
         shot(&mut d, &dir, "desk_notte");
+    }
+}
+
+/// Un'app con due lavori lunghi, che vanno avanti da fuori.
+struct Lavora(std::rc::Rc<std::cell::RefCell<Vec<haiku_desk::app::Lavoro>>>);
+impl haiku_desk::app::App for Lavora {
+    fn kind(&self) -> AppKind {
+        AppKind::Photos
+    }
+    fn title(&self, _: &haiku_desk::fs::Fs) -> String {
+        "Lavora".into()
+    }
+    fn size(&self) -> (i32, i32) {
+        (400, 300)
+    }
+    fn draw(&mut self, _: &mut haiku_desk::app::Ctx, _: &mut haiku_desk::paint::Painter, _: haiku_desk::geom::Rect, _: bool) {}
+    fn lavori(&self) -> Vec<haiku_desk::app::Lavoro> {
+        self.0.borrow().clone()
+    }
+    fn ferma(&mut self, n: usize) {
+        self.0.borrow_mut().remove(n);
     }
 }
