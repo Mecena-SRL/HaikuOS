@@ -280,8 +280,8 @@ pub fn brano() -> Song {
     ]);
     // Gli archi crescono e si posano: è l'arco, non il tasto, a fare la forza.
     s.tracks[archi].auto_vol = [(12, 48), (13, 64), (16, 66), (19, 71), (20, 50), (24, 46), (26, 60), (28, 69), (30, 71), (32, 69), (35, 77), (36, 66), (38, 60), (40, 46), (41, 8)].iter().map(|&(b, v)| (b * BATTUTA, v)).collect();
-    // Tutti nella stessa sala, e il nastro a tenerli insieme.
-    s.master.fxs.extend(["compressore on carattere=4 soglia=-15 rapporto=2 attacco=30 ritorno=200 recupera=1", "saturazione on tipo=0 spinta=4 tono=5"].iter().filter_map(|t| Slot::from_text(t)));
+    // Un filo di compressione su tutto: tiene insieme chi suona.
+    s.master.fxs.extend(Slot::from_text("comp on threshold=-14 ratio=2 attack=30 release=200 makeup=0.5"));
     s.master.vol = 80;
     // Chi missa alza un filo il ritornello.
     s.master.auto_vol = [(0, 82), (4, 80), (11, 80), (12, 84), (19, 84), (20, 80), (27, 81), (28, 86), (35, 86), (36, 81)].iter().map(|&(b, v)| (b * BATTUTA, v)).collect();
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn il_brano_e_intero() {
         let s = brano();
-        assert_eq!((s.tracks.len(), s.end() / s.bar(), s.chords.len(), s.master.fxs.len()), (7, 42, 42, 2));
+        assert_eq!((s.tracks.len(), s.end() / s.bar(), s.chords.len(), s.master.fxs[0].vals[1]), (7, 42, 42, 2.0));
         assert_eq!(Song::from_text(&s.to_text()).unwrap(), s);
         for r in s.tracks.iter().flat_map(|t| &t.regions) {
             let v = super::super::gen::notes(&s, r);

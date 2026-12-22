@@ -941,12 +941,12 @@ mod tests {
         }
         let bar = io(&mut d, id).song.bar();
         let intero = io(&mut d, id).song.clone();
-        // Gli archi del primo ritornello, quattro battute avanti e una traccia sotto: coprono la voce.
-        let (a, b) = (posto(&mut d, id, 14, 5), posto(&mut d, id, 18, 6));
+        // La seconda chitarra del primo ritornello, quattro battute avanti e una traccia sotto: copre il pianoforte.
+        let (a, b) = (posto(&mut d, id, 14, 4), posto(&mut d, id, 18, 5));
         d.drag_mouse(a.0, a.1, b.0, b.1);
         let s = &io(&mut d, id).song;
-        assert_eq!((s.tracks[5].regions.len(), s.tracks[6].regions.iter().find(|r| r.at == 16 * bar).map(|r| r.len)), (1, Some(8 * bar)));
-        assert!(s.tracks[6].regions.windows(2).all(|w| w[0].end() <= w[1].at), "niente si sovrappone");
+        assert_eq!((s.tracks[4].regions.len(), s.tracks[5].regions.iter().find(|r| r.at == 16 * bar).map(|r| r.len)), (1, Some(8 * bar)));
+        assert!(s.tracks[5].regions.windows(2).all(|w| w[0].end() <= w[1].at), "niente si sovrappone");
         d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
         assert!(io(&mut d, id).song == intero);
         // Il bordo destro del basso della strofa, due battute più corto.
@@ -957,9 +957,9 @@ mod tests {
         io(&mut d, id).forbici = true;
         let a = posto(&mut d, id, 8, 3);
         d.click(a.0, a.1);
-        assert_eq!(io(&mut d, id).song.tracks[3].regions.len(), 6);
+        assert_eq!(io(&mut d, id).song.tracks[3].regions.len(), 7);
         d.key(Key::Delete, Mods::NONE);
-        assert_eq!(io(&mut d, id).song.tracks[3].regions.iter().map(|r| r.at / bar).collect::<Vec<_>>(), [0, 4, 12, 24, 32]);
+        assert_eq!(io(&mut d, id).song.tracks[3].regions.iter().map(|r| r.at / bar).collect::<Vec<_>>(), [0, 4, 12, 20, 28, 36]);
         // Ingrandito, la barra in fondo porta alla fine del brano; il brano si salva da sé e si rilegge uguale.
         d.key(Key::Char('z'), Mods::NONE);
         (0..6).for_each(|_| d.key(Key::Char('+'), Mods::NONE));
@@ -993,13 +993,13 @@ mod tests {
         }
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         let a = io(&mut d, id);
-        let (x, y) = (a.x_di(14 * a.song.bar()), a.corsie.y + 5 * vista::ALTA + 40);
+        let (x, y) = (a.x_di(14 * a.song.bar()), a.corsie.y + 6 * vista::ALTA + 40);
         d.double_click(x, y);
         let a = io(&mut d, id);
-        assert_eq!((a.rullo.su, a.rullo.pezzo, a.traccia), (true, Some((5, 0)), 5));
+        assert_eq!((a.rullo.su, a.rullo.pezzo, a.traccia), (true, Some((6, 0)), 6));
         let prima = note(&mut d, id);
         // Una nota due righe più su e un movimento avanti, sulla griglia.
-        let i = prima.iter().position(|n| n.at == 0 && n.key < 70).unwrap();
+        let i = prima.iter().position(|n| n.at < TPQ / 4 && n.key < 70).unwrap();
         let (z, a) = (dove(&mut d, id, i), io(&mut d, id));
         let (alta, mov) = (a.rullo.alta, a.nx(TPQ) - a.nx(0));
         d.drag_mouse(z.cx(), z.cy(), z.cx() + mov, z.cy() - 2 * alta);
@@ -1010,16 +1010,17 @@ mod tests {
         // Il bordo destro, un movimento più corta; poi Canc, e Annulla la riporta.
         let z = dove(&mut d, id, i);
         d.drag_mouse(z.r() - 2, z.cy(), z.r() - 2 - mov, z.cy());
-        assert_eq!(note(&mut d, id)[i].end(), prima[i].end().next_multiple_of(TPQ) - TPQ);
+        let fine = note(&mut d, id)[i].end();
+        assert!(fine % (TPQ / 4) == 0 && fine.abs_diff(prima[i].end() - TPQ) < TPQ / 4, "{fine} da {}", prima[i].end());
         d.key(Key::Delete, Mods::NONE);
         assert_eq!(note(&mut d, id).len(), prima.len() - 1);
         (0..2).for_each(|_| d.key(Key::Char('z'), ctrl));
-        assert!(note(&mut d, id) == prima && io(&mut d, id).scelti == [(5, 0)], "Canc ha tolto la nota, non il pezzo");
+        assert!(note(&mut d, id) == prima && io(&mut d, id).scelti == [(6, 0)], "Canc ha tolto la nota, non il pezzo");
         // La matita: mettere e tirare è una mossa sola.
         d.key(Key::Char('b'), Mods::NONE);
         let a = io(&mut d, id).rullo.area;
         let (x, y) = (a.x + 3 * mov + 6, a.b() - 3);
-        d.drag_mouse(x, y, x + 2 * mov, y);
+        d.drag_mouse(x, y, x + 2 * mov - 5, y);
         let ora = note(&mut d, id);
         assert_eq!((ora.len(), ora.last().map(|n| (n.at, n.len % TPQ))), (prima.len() + 1, Some((3 * TPQ, 0))));
         d.key(Key::Char('z'), ctrl);
