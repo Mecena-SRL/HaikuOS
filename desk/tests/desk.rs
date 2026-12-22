@@ -3020,7 +3020,7 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     d.key(Key::Char('!'), Mods::NONE);
     d.key(Key::Char('w'), ctrl);
     assert_eq!((d.fs.node(f).kind.clone(), d.fs.seals_of(f).len()), (Kind::Text("Spesa!".into()), 2));
-    // Il glifo apre il foglietto: posto e sigilli; il più vecchio rimette «Spesa».
+    // Il glifo apre il foglietto: posto e versioni; sul filo la più vecchia rimette «Spesa».
     let id = d.open(AppKind::Editor, Some(f));
     assert_eq!(d.open(AppKind::Editor, Some(f)), id, "un documento già aperto torna davanti");
     d.settle();
@@ -3029,12 +3029,19 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     d.click(g.cx(), g.cy());
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "In Documenti"), "{rows:?}");
-    let seals: Vec<Rect> = rows.iter().filter(|r| r.1.starts_with("Oggi")).map(|r| r.0).collect();
-    assert_eq!(seals.len(), 2);
-    d.click(seals[1].cx(), seals[1].cy());
+    let v = rows.iter().find(|r| r.1 == "Versioni…").expect("la voce").0;
+    d.click(v.cx(), v.cy());
+    render(&mut d);
+    d.key(Key::Left, Mods::NONE);
+    d.key(Key::Enter, Mods::NONE);
+    d.settle();
     assert_eq!(d.fs.node(f).kind, Kind::Text("Spesa".into()));
-    // Com'era resta sigillato: si torna sempre indietro.
+    // Com'era resta sigillato: si torna sempre indietro. E si scrive di nuovo.
     assert!(d.fs.seals.iter().any(|s| s.0 == f && s.2 == Kind::Text("Spesa!".into())));
+    d.key(Key::Char('?'), Mods::NONE);
+    let t = d.now + 1600;
+    d.tick(t);
+    assert_eq!(d.fs.node(f).kind, Kind::Text("?Spesa".into()));
     // Un foglio nuovo chiuso vuoto non lascia file.
     let n = d.fs.children(d.fs.docs).len();
     let e = d.open(AppKind::Editor, None);
@@ -6872,4 +6879,106 @@ fn filtri_a_gettone_nella_cerca() {
     d.type_text("giu");
     scegli(&mut d, "da: Giulia Rossi");
     assert_eq!(testo(&mut d, id), "non:letti da:Giulia\u{a0}Rossi ");
+}
+
+#[test]
+fn le_versioni_sul_filo_e_il_confronto_pezzo_per_pezzo() {
+    use haiku_desk::apps::versioni::Versioni;
+    let mut d = desk(1280, 800);
+    let maiusc = Mods { ctrl: true, shift: true, ..Mods::NONE };
+    let (docs, ora) = (d.fs.docs, d.now_min().max(300));
+    let t = |s: &str| Kind::Rich(s.into());
+    let f = d.fs.add(docs, "Nota.hdoc", t("AUno\n@due nuovo\n@tre\n@quattro\n@cinque"), 0, ora);
+    let id = d.open(AppKind::Documents, Some(f));
+    d.settle();
+    let filo = |d: &mut Desk| unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Versioni) };
+    // Senza versioni il filo non si apre, e lo dice.
+    d.key(Key::Char('S'), maiusc);
+    assert!(d.aiuto_view().0.is_some_and(|e| e.starts_with("Ancora nessuna versione")));
+    assert_ne!(d.app_of(id).unwrap().menus(&Fs::new())[0].0, "Versioni");
+    for (fa, s) in [(200, "AUno"), (90, "AUno\n@due\n@tre\n@quattro"), (30, "AUno\n@due\n@tre\n@quattro\n@cinque")] {
+        d.fs.seals.push((f, ora - fa, t(s)));
+    }
+    d.key(Key::Char('S'), maiusc);
+    render(&mut d);
+    let (r, posti, tasti, _) = filo(&mut d).posti();
+    assert_eq!((posti.len(), tasti.len()), (4, 3), "tre versioni e adesso; ×, Riporta qui, Confronta");
+    assert!(posti.windows(2).all(|w| w[1] - w[0] >= r.w / 6), "nessun punto attaccato: {posti:?}");
+    // Tirando sul filo si passa da una all'altra; quello che si guarda non cambia il documento.
+    let (a, b, y) = (posti[3], posti[1], r.cy());
+    d.drag_mouse(a, y, b, y);
+    d.settle();
+    render(&mut d);
+    // Il confronto: due pezzi, «due» e la riga in fondo; si riporta il primo da solo.
+    d.key(Key::Char('c'), Mods::NONE);
+    render(&mut d);
+    let v = filo(&mut d).posti().3.to_vec();
+    assert_eq!(v.len(), 1, "sotto il puntatore non c'è niente: solo il pezzo scelto");
+    d.click(v[0].0.cx(), v[0].0.cy());
+    render(&mut d);
+    assert_eq!(d.fs.node(f).kind, t("AUno\n@due\n@tre\n@quattro\n@cinque"));
+    assert_eq!(d.fs.seals_of(f).len(), 4, "com'era prima resta fra le versioni");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(f).kind, t("AUno\n@due\n@tre\n@quattro"));
+    // Esc torna all'app, col documento di adesso.
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('x'), Mods::NONE);
+    let ora = d.now + 1600;
+    d.tick(ora);
+    assert_eq!(d.fs.node(f).kind, t("AxUno\n@due\n@tre\n@quattro"));
+}
+
+#[test]
+fn due_file_si_confrontano_da_file() {
+    let mut d = desk(1280, 800);
+    let docs = d.fs.mkdirs(d.fs.docs, "Due", 0);
+    let (n, v) = (d.fs.add(docs, "nuovo.txt", Kind::Text("a\nB\nc".into()), 0, 90), d.fs.add(docs, "vecchio.txt", Kind::Text("a\nb\nc".into()), 0, 40));
+    let id = d.open(AppKind::Files, Some(docs));
+    d.settle();
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    let c = d.scelti_di(id).into_iter().find(|v| v.1 == 216).expect("Confronta").0;
+    d.click(c.cx(), c.cy());
+    d.settle();
+    render(&mut d);
+    // Si apre il più recente, col più vecchio accanto; Invio riporta il pezzo.
+    let w = d.wins.last().unwrap();
+    assert_eq!((w.app.kind(), w.file), (AppKind::Editor, Some(n)));
+    let w = w.id;
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(n).kind, Kind::Text("a\nb\nc".into()));
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    assert_eq!(d.wins.last().unwrap().app.menus(&d.fs).iter().filter(|m| m.0 == "Confronto").count(), 0);
+    // Una cartella e un file no.
+    let e = d.fs.mkdir(docs, "Altro", 0);
+    d.close(w);
+    d.fs.remove(v);
+    render(&mut d);
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    assert!(d.fs.exists(e) && !d.scelti_di(id).is_empty() && d.scelti_di(id).iter().all(|v| v.1 != 216));
+}
+
+#[test]
+fn le_versioni_vanno_sul_disco_una_volta() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let mut d = desk(800, 600);
+    d.seals_store = Some(|v| {
+        assert!(v.starts_with(b"SIGILLI1"));
+        N.fetch_add(1, Relaxed);
+        true
+    });
+    d.tick(20_000);
+    assert_eq!(N.load(Relaxed), 0, "senza versioni non si scrive sopra a quelle sul disco");
+    let f = d.fs.add(d.fs.docs, "a.txt", Kind::Text("a".into()), 0, 0);
+    d.fs.seal(f, 1);
+    d.tick(21_000);
+    assert_eq!(N.load(Relaxed), 0, "al più ogni cinque secondi");
+    d.tick(26_000);
+    d.tick(40_000);
+    assert_eq!(N.load(Relaxed), 1);
 }

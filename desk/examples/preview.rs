@@ -2985,6 +2985,68 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "stretta_aperta");
     }
+    if want("versioni") {
+        use haiku_desk::fs::Kind;
+        // Il filo delle versioni in Carta, Testo e Griglia, il confronto, e quello fra due file.
+        let mut d = new(12);
+        let (docs, ora) = (d.fs.docs, d.now_min());
+        let sempre = [
+            "ARelazione sul laboratorio", "@", "@Il laboratorio di stampa apre tutte le mattine alle nove e chiude alle sei. Le bobine si preparano la sera prima, così la mattina si comincia subito.",
+            "BChe cosa serve", "@Tre bobine di carta, due di cartone e il colore nero per tutta la settimana.", "@Il magazzino risponde entro un giorno.",
+            "BChi viene", "@Lunedì e martedì la scuola media, venti ragazzi per volta.", "@Mercoledì chi si è iscritto dal sito.", "@Giovedì è chiuso per le pulizie.", "@Venerdì la biblioteca porta i libri da rilegare.",
+            "BDopo", "@Le prove restano appese una settimana, poi vanno in archivio.",
+        ];
+        let mut testi: Vec<Vec<String>> = vec![sempre[..3].iter().map(|s| s.to_string()).collect()];
+        testi.push(sempre[..6].iter().map(|s| s.to_string()).collect());
+        testi.push(sempre.iter().map(|s| s.to_string()).collect());
+        let mut v = testi[2].clone();
+        v[2] = v[2].replace("alle sei", "alle sette").replace("la sera prima", "il pomeriggio prima");
+        testi.push(v.clone());
+        v[4] = "@Quattro bobine di carta, due di cartone e il colore nero per tutta la settimana.".into();
+        v.insert(5, "@\u{E001}Da ordinare:\u{E000} il cartone, che è quasi finito.".into());
+        v.remove(9);
+        testi.push(v);
+        let f = d.fs.add(docs, "Relazione sul laboratorio.hdoc", Kind::Rich(testi[4].join("\n")), 900, ora);
+        for (t, fa) in testi.iter().zip([1500, 190, 150, 38]) {
+            d.fs.seals.push((f, ora - fa, Kind::Rich(t.join("\n"))));
+        }
+        let id = d.open(AppKind::Documents, Some(f));
+        d.settle();
+        let maiusc = Mods { ctrl: true, shift: true, ..Mods::NONE };
+        d.key(Key::Char('S'), maiusc);
+        shot(&mut d, &dir, "versioni");
+        d.key(Key::Left, Mods::NONE);
+        d.key(Key::Left, Mods::NONE);
+        shot(&mut d, &dir, "versioni_prima");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Char('c'), Mods::NONE);
+        shot(&mut d, &dir, "versioni_confronto");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "versioni_pezzo");
+        d.close(id);
+        let rs = |n: u32, x: &str| {
+            let mut s = String::from("//! Le bobine del laboratorio.\nuse std::collections::BTreeMap;\n\n");
+            for i in 0..n {
+                s += &format!("/// Passo {i}.\nfn passo_{i}(v: &mut Vec<u32>) {{\n    v.push({i});\n    v.sort();\n}}\n\n");
+            }
+            s + x
+        };
+        let vecchio = rs(6, "fn main() {\n    let mut v = Vec::new();\n    passo_0(&mut v);\n    println!(\"{}\", v.len());\n}\n");
+        let nuovo = vecchio.replace("    v.push(2);\n", "    v.push(2 * v.len() as u32);\n    v.dedup();\n").replace("println!(\"{}\", v.len())", "println!(\"{} bobine\", v.len())").replace("use std::collections::BTreeMap;\n", "");
+        let f = d.fs.add(docs, "bobine.rs", Kind::Code(nuovo.clone()), 900, ora);
+        let g = d.fs.add(docs, "bobine-vecchio.rs", Kind::Code(vecchio.clone()), 900, ora - 3000);
+        d.fs.seals.push((f, ora - 60, Kind::Code(vecchio)));
+        let id = d.open(AppKind::Editor, Some(f));
+        d.settle();
+        d.key(Key::Char('S'), maiusc);
+        shot(&mut d, &dir, "versioni_testo");
+        d.key(Key::Char('c'), Mods::NONE);
+        shot(&mut d, &dir, "versioni_testo_confronto");
+        d.close(id);
+        d.confronta(g, f);
+        d.settle();
+        shot(&mut d, &dir, "versioni_due_file");
+    }
     if want("inizio") {
         // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
         for (k, n) in [(AppKind::Documents, "carta"), (AppKind::Griglia, "griglia"), (AppKind::Scena, "scena")] {

@@ -429,6 +429,8 @@ pub struct Desk {
     pub icons: Icons,
     pub fs: Fs,
     pub office_store: Option<crate::app::OfficeStore>,
+    /// Dove restano le versioni dei documenti dopo lo spegnimento (`sigilli.rs`).
+    pub seals_store: Option<crate::sigilli::Scrive>,
     pub thumbs: Thumbs,
     pub media: Media,
     suono: crate::suono::Suono,
@@ -787,6 +789,7 @@ impl Desk {
             icons: Icons::new(),
             fs: Fs::new(),
             office_store: None,
+            seals_store: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
             suono: Default::default(),
@@ -2810,6 +2813,12 @@ impl Desk {
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Proprieta(f) => self.proprieta(f, false),
+                Req::Eco(s) => {
+                    if let Some(id) = self.top_index().map(|i| self.wins[i].id) {
+                        self.eco(id, s);
+                    }
+                }
+                Req::Confronta(a, b) => self.confronta(a, b),
                 Req::Cerca(su) => {
                     if let Some(i) = self.top_index().filter(|&i| !su || self.wins[i].app.cerca().is_some()) {
                         self.cerca_su(i, su);
@@ -2887,6 +2896,9 @@ impl Desk {
             busy = true;
         }
         busy |= self.porta_tick();
+        if !self.locked() {
+            self.sigilli_tick(false);
+        }
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
@@ -4087,6 +4099,7 @@ impl Desk {
         v.push(MenuItem::new("Cerca un comando…", "", 43).sym(Sym::Search));
         if self.wins[i].doc.is_some() {
             v.push(MenuItem::new("Sigilla una versione", "Ctrl S", 44).sym(Sym::Check));
+            v.extend(self.wins[i].doc.map(|f| self.voce_versioni(f)));
         }
         for (title, items) in menus {
             v.push(MenuItem::sep());
@@ -5324,6 +5337,10 @@ impl Desk {
             if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
                 return;
             }
+            // Ctrl+Maiusc+S: le sue versioni sul filo del tempo.
+            if cmd && m.shift && !m.alt && matches!(k, Key::Char('s' | 'S')) && self.versioni(id, None) {
+                return;
+            }
             // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
             if self.wins[i].cerca && self.wins[i].app.cerca().is_some() {
                 if self.comandi_key(k, m) {
@@ -5991,9 +6008,9 @@ impl Desk {
                     self.seal_win(t);
                 }
             }
-            fogli::UNSEAL..=52 => {
+            fogli::VERSIONI => {
                 if let Some(t) = tgt {
-                    self.unseal_win(t, (id - fogli::UNSEAL) as usize);
+                    self.versioni(t, None);
                 }
             }
             29 => {
@@ -9235,7 +9252,7 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    fn now_min(&self) -> u32 {
+    pub fn now_min(&self) -> u32 {
         crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min)
     }
 
