@@ -868,9 +868,9 @@ pub mod prove {
         let b = linux("finta", b"\x7fELF programma", &[("usr/lib/libgrande.so", &grande, haiku_pkg::EXEC), ("usr/lib/libg.so", b"libgrande.so", haiku_pkg::LINK)]);
         let prepara = |fs: &mut Fs, b: &[u8], quanto: usize| -> Result<u8, String> {
             let mut o = Banco::default();
-            o.dice("#finta\t1.0-2\t3\t1000\tgithub.com/chi/finta\tuna prova\n@40 Scar".as_bytes());
+            o.dice("#finta\t1.0-2\t3\t1000\tgithub.com/chi/finta\tRust\tuna prova\n@40 Scar".as_bytes());
             o.dice(b"ico\n");
-            assert_eq!((o.scheda.as_ref().map(|s| (s.pezzi, s.da.as_str(), s.cosa.as_str())), o.percento, o.testo.as_str()), (Some((3, "github.com/chi/finta", "una prova")), 40, "Scarico"));
+            assert_eq!((o.scheda.as_ref().map(|s| (s.pezzi, s.da.as_str(), s.fare.as_str(), s.cosa.as_str())), o.percento, o.testo.as_str()), (Some((3, "github.com/chi/finta", "Rust", "una prova")), 40, "Scarico"));
             for c in b[..quanto].chunks(7001) {
                 o.riceve(fs, c)?;
             }

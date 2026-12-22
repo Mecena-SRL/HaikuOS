@@ -344,3 +344,40 @@ fn pagine_fuori_da_ogni_regione() {
     assert_eq!(v.e.free(&mut v.m, a + 1), Err(Error::BadPage));
     assert!(!v.e.set_limit(8), "limite solo a motore vuoto");
 }
+
+#[test]
+fn frame_prestati_e_ripresi() {
+    let mut v = Vm::new(64, 0, 32);
+    let a = v.e.alloc(1, 40).unwrap();
+    let mut r = Rng(5);
+    let page = |r: &mut Rng, k| content(r, k);
+    let mut model: Vec<PageBuf> = (0..40).map(|k| page(&mut r, k)).collect();
+    for k in 0..40 {
+        *v.touch(a + k as u32).unwrap() = model[k];
+    }
+    // 64 frame, 40 in uso: se ne prestano al massimo i liberi, e mai quelli promessi (96 - 40 - 8 = 48).
+    assert_eq!(v.e.spare(8), 24);
+    let mut out: Vec<u32> = std::iter::from_fn(|| v.e.lend(8)).collect();
+    assert_eq!(out.len(), 24);
+    assert!(!v.e.set_limit(8), "con prestiti in giro il conto non si rifà");
+    v.audit();
+    for &f in &out {
+        v.m.ram[f as usize] = [0xAB; PAGE];
+    }
+    // Le regioni si stringono in quello che resta, senza toccare i prestati.
+    let b = v.e.alloc(2, 32).unwrap();
+    assert_eq!(v.e.alloc(3, 1), Err(Error::NoSpace));
+    for step in 0..2000 {
+        let k = r.next() as usize % 40;
+        assert!(*v.touch(a + k as u32).unwrap() == model[k]);
+        model[k] = page(&mut r, step);
+        *v.touch(a + k as u32).unwrap() = model[k];
+        v.touch(b + k as u32 % 32).unwrap()[0] = 1;
+        v.e.idle(&mut v.m, 8);
+    }
+    v.audit();
+    assert!(out.iter().all(|&f| v.m.ram[f as usize] == [0xAB; PAGE]));
+    out.drain(..).for_each(|f| v.e.unlend(f));
+    v.audit();
+    assert_eq!(v.e.capacity(), 96);
+}

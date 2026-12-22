@@ -31,7 +31,13 @@ for p in "ciao -T linux/linux.ld" muro eco; do
     as "linux/$1.s" -o linux/p.o
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
 done
+# La pagina dell'ora che ogni programma Linux trova in memoria (`Session::clock`): 4096 byte giusti.
+as linux/vdso.s -o linux/p.o
+ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
+objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
 rm linux/p.o
-# La libreria C dei programmi Windows (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
-(cd hcrt && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
-cp hcrt/target/x86_64-pc-windows-gnu/release/hcrt.dll bin/hcrt-x86_64.dll
+# La libreria C dei programmi Windows e quella delle finestre (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+for l in hcrt huser; do
+    (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
+    cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
+done

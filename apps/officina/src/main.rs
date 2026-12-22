@@ -1,22 +1,29 @@
-//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome) o dal link di un progetto GitHub fa un'app HaikuOS in un file solo (`.hlw`), con
+//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome), da uno Fedora (`.rpm`) dal link di un progetto GitHub o da un installer `.sh` fa un'app HaikuOS in un file solo (`.hlw`), con
 //! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. È un programma Linux e gira nel layer
 //! `cushion`, isolato: i pacchetti arrivano da fuori, e se uno è fatto male si ferma lui, non il sistema.
 //!
-//! `officina [--chiedi] nome|file.deb|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
-//! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥descrizione`
-//! cosa installerebbe, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
+//! `officina [--chiedi] nome|file.deb|file.rpm|file.sh|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
+//! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥compilato in⇥descrizione`
+//! cosa installerebbe, `|riga` quello che dice chi compila, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
 mod app;
+mod cantiere;
 mod catalogo;
 mod progetto;
 mod rete;
+mod rpm;
 
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub type Res<T> = Result<T, String>;
 
+/// Quanto era già fatto quando è cominciata questa parte: chi compila prima fa il cantiere, poi l'app.
+pub static GIA: AtomicU64 = AtomicU64::new(0);
+
 /// A che punto è, per chi guarda.
 pub fn passo(percento: u64, testo: &str) {
-    let _ = writeln!(std::io::stderr(), "@{} {testo}", percento.min(100));
+    let g = GIA.load(Relaxed);
+    let _ = writeln!(std::io::stderr(), "@{} {testo}", g + percento.min(100) * (100 - g) / 100);
 }
 
 pub fn no<E>(testo: &str) -> impl FnOnce(E) -> String + '_ {

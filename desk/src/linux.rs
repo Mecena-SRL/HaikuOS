@@ -12,9 +12,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_cushion::files::{Files, Source, Stat, Tree, What};
+use haiku_cushion::mem::Page;
 use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
 use haiku_pkg::capo::{capo_len, Capo, Voce};
+use haiku_pkg::manifest::Origin;
 
 #[derive(Clone, Copy)]
 pub struct Hooks {
@@ -290,6 +292,9 @@ impl Files for View<'_> {
         buf[..n].copy_from_slice(&b[..n]);
         n
     }
+    fn page(&self, id: u64, n: u64) -> Option<Rc<Page>> {
+        if id < FS { self.r.tree.page(id, n) } else { None }
+    }
     fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
         if id < FS {
             return self.r.tree.write(id, off, data);
@@ -420,8 +425,7 @@ impl Run {
     pub fn start(fs: &mut Fs, mut root: Root, chi: &str, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
         let h = hooks().ok_or(MANCA)?;
         let m = (h.machine)().ok_or(MANCA)?;
-        let (pages, heap) = (h.free)();
-        root.tree.max = heap / 2;
+        let (pages, _) = (h.free)();
         let bytes = |v: &str| v.as_bytes().to_vec();
         let args = args.iter().map(|a| bytes(a)).collect();
         let env = env.iter().map(|(k, v)| bytes(&format!("{k}={v}"))).collect();
@@ -432,12 +436,12 @@ impl Run {
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
             ENOEXEC => "non è un programma per questo computer (serve x86-64 a 64 bit)".into(),
-            haiku_cushion::ENOSYS => "programma Windows con le finestre: per ora partono solo quelli da terminale".into(),
+            haiku_cushion::ENOSYS => "non è un programma che si apre: è un pezzo di Windows".into(),
             ENOMEM => "memoria finita".into(),
             EACCES => "non è un programma".into(),
             e => format!("non parte (errore {e})"),
         })?;
-        s.max_pages = pages / 4 * 3;
+        s.limit(pages / 4 * 3);
         if let Some(b) = input {
             s.feed(b);
         }
@@ -461,6 +465,11 @@ impl Run {
         let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
+        if pacchetti::origine(n) == Origin::Windows {
+            for (nome, b) in crate::text::per_windows() {
+                let _ = root.tree.put_part(&format!("/Windows/Fonts/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
+            }
+        }
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
         r.casa = Some(casa).filter(|_| !prova);
         Ok(r)
@@ -488,6 +497,8 @@ impl Run {
             self.net.get_or_insert_with(h.net);
         }
         let end = mono() + ns;
+        // I file che scrive stanno in memoria: al massimo tre quarti di quella libera adesso.
+        self.root.tree.max = self.root.tree.used() + (h.free)().0 * 3072;
         let mut files = View { r: &mut self.root, fs };
         loop {
             let net = self.net.as_deref();
@@ -560,6 +571,10 @@ impl Run {
             v.resize(cols, rows);
             self.s.resize(v.cols as u16, v.rows as u16);
         }
+    }
+    /// Le finestre del programma.
+    pub fn screen(&mut self) -> &mut haiku_cushion::screen::Screen {
+        &mut self.s.screen
     }
     /// Chiamate che il programma ha fatto e il layer non ha.
     pub fn missing(&self) -> String {

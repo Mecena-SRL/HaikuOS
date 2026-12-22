@@ -220,7 +220,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
-    } else if matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || ext.eq_ignore_ascii_case("deb") || crate::exe::is_exe(k, name)) {
+    } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
+        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
@@ -631,6 +632,15 @@ pub struct Lavoro {
     pub percento: u8,
 }
 
+/// Che cosa un'app può volere per il suo foglio (`App::chiede`).
+pub enum Chiede {
+    /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
+    Misura(i32, i32, bool),
+    /// Un altro foglio.
+    Apri(alloc::boxed::Box<dyn App>),
+    Chiudi,
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -744,6 +754,18 @@ pub trait App {
     /// File selezionato (per l'anteprima rapida con Spazio).
     fn selected(&self) -> Option<Id> {
         None
+    }
+    /// Quello che l'app vuole per il suo foglio, una cosa alla volta (chi ospita un programma con le finestre sue).
+    fn chiede(&mut self) -> Option<Chiede> {
+        None
+    }
+    /// Il foglio si può chiudere; falso se ci pensa l'app (il programma ospitato chiede di salvare).
+    fn chiudi(&mut self) -> bool {
+        true
+    }
+    /// Il foglio non cambia misura.
+    fn rigida(&self) -> bool {
+        false
     }
     /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola; sul
     /// telefono a tasti le cifre diventano lettere a tocchi ripetuti, `tastierino.rs`).

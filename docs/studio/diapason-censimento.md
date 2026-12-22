@@ -307,6 +307,33 @@ Ivan, 22/12/2026: «come funzione audition di Final Cut o anche come se fosse un
 
 **Il testo.** Si scrive o si incolla e si mette a tempo sulla voce. Riconoscere le parole dalla voce chiede un modello della lingua che il sistema oggi non ha: viene dopo, col motore audio.
 
+## Il video, come si comporta
+
+Ivan, 22/12/2026: «integra anche il monitor flottante o come finestra che si mette da qualche parte per il video e mostrami anche tutte le opzioni». Disegni: `design/banco/diapason-video.js` (`videoF`, `videoFisso`, `videoPosti`, `videoOpzioni`, `videoSchermo`, `videoS`).
+
+- **È il visore di Moviola** legato alla testina del brano. Se il film cambia in Moviola si aggiorna da solo e tiene i punti. La sua traccia sta in cima, con le miniature e il volume del suono del filmato.
+- **Dove sta**: flottante, calamitato a un'altra finestra, vista di un pannello, tessera (disposizione «Immagini»), altro schermo, schermo intero. Ogni disposizione ricorda il posto; se lo schermo manca, rientra.
+- **Regole delle finestre, le stesse di Moviola**: vicino a un bordo si calamita, tenendo Alt no. Il gruppo ha una barra col nome che muove tutto; un nome tira fuori una finestra sola. Lasciata su un bordo divide, sopra i nomi si impila, in mezzo resta libera. Un banco ha fino a tre scrivanie, una per schermo. Vale per ogni pannello, non solo per il video.
+- **Punti**: i tagli si trovano da soli, un punto si aggiunge con P. Diventano linee su tutte le tracce, e l'aggancio li sente. L'elenco dice quanto ogni punto è lontano dal quarto, in ambra oltre due fotogrammi.
+- **Il tempo che ne prende di più**: una curva mostra, tempo per tempo, quanti punti cadono sul quarto; un tasto lo applica. Il filmato non si sposta quando cambia il tempo.
+- **Per chi suona**: una linea ambra attraversa l'immagine e arriva a destra proprio sul punto, poi un lampo; conto prima dell'attacco. Sull'altro schermo tempo, battuta e prossimo punto si leggono da lontano.
+- **Le opzioni** stanno nell'aspetto, come per ogni cosa scelta: quelle di tutti i giorni in vista, le altre in «Tutte le opzioni» (filmato, tempo, immagine, chi suona, punti, finestra, qualità, consegna).
+- **Semplice**: trascini un filmato e compare nell'angolo, col suo volume. Il resto resta scritto e si vede passando ad Avanzata.
+- **Se il computer fatica** cede prima l'immagine, mai il suono.
+
+## Il master, il disco e la consegna
+
+Disegni: `design/banco/diapason-master.js` (`masterB`, `discoB`, `consegnaB`, `condividiS`). Sono tre viste della disposizione «Rifinisci», in Mixa: il brano finito, il disco, la consegna.
+
+- **È l'Uscita guardata da vicino**: le piastre sono le stesse del mixer, non un programma a parte. Cambiarle qui o là è lo stesso.
+- **Tono**: la fascia è un brano di riferimento scelto da te, il pieno è il tuo, la curva è quello che cambi. L'ambra compare solo dove esci dalla fascia. Il punto scelto ha i suoi numeri nell'aspetto.
+- **Larghezza**: si legge come un albero, in fondo i bassi e in cima l'aria. Una linea dice sotto quale nota tutto resta al centro.
+- **Volume**: una manopola sola, la spinta; dall'alto scende quanto il limitatore trattiene. «Come arriverà» dice in parole che cosa succede dove lo ascoltano.
+- **Il confronto è sempre a volume pari** (com'era, adesso, riferimento), se no vince il più forte.
+- **Il disco**: ogni riga è un progetto. Se cambi il mix là, qui si rifà da solo e resta la versione di prima. Il volume è pari a orecchio: un brano si può lasciare piano apposta. I silenzi e le dissolvenze si trascinano nel passaggio, da vicino.
+- **La consegna**: parti in riga, mix in colonna, un punto dove le vuoi; conto, nomi e peso dei file si vedono prima. La fila lavora in sottofondo.
+- **Semplice**: «Condividi» fa sentire prima e dopo, poi chiede solo a che cosa serve: la canzone, alla massima qualità, la base, le tracce.
+
 ## I giri accanto al brano, come si comportano
 
 - La vista ha tre misure: Brano, Giri e brano, Giri. I giri stanno fra la testa della traccia e il suo pezzo, una colonna per scena: stesse tracce, stesse altezze.

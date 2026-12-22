@@ -18,6 +18,11 @@ fn rdtsc() -> u64 {
     (((hi as u64) << 32) | lo as u64).wrapping_add(unsafe { TSC_OFF })
 }
 
+/// Cicli da aggiungere al TSC, e cicli al secondo: per chi l'ora se la calcola da solo (`apps/linux/vdso.s`).
+pub fn tsc() -> (u64, u64) {
+    unsafe { (TSC_OFF, TSC_HZ) }
+}
+
 /// Dopo il risveglio: il tempo riprende da `before` (= `cycles()` prima di dormire) se il TSC è tornato indietro.
 pub fn resume(before: u64) {
     let now = rdtsc();

@@ -162,7 +162,8 @@ unsafe fn open_mode(mode: &[u8]) -> Option<(i32, i32)> {
     Some((how, if write { WRITE } else { READ } | text | if both { BOTH } else { 0 }))
 }
 unsafe fn add(fd: i32, flag: i32) -> *mut File {
-    let f = stdlib::malloc(48) as *mut File;
+    // Dopo il file `msvcrt` ha una `CRITICAL_SECTION`: MinGW la prende da sé, in `fprintf`.
+    let f = stdlib::calloc(1, 48 + 40) as *mut File;
     f.write(std_file(fd, flag));
     TABLE.take();
     (*&raw mut OPEN).push(f);

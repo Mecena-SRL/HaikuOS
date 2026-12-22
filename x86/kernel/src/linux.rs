@@ -14,6 +14,7 @@ use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
 use haiku_cushion::{Cpu, Machine, Session, Trap, World};
 
+use crate::unimem::{phys, virt};
 use crate::{idt, paging, user};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
@@ -137,7 +138,7 @@ impl Space {
     fn entry(&mut self, va: u64, make: bool) -> Option<*mut u64> {
         let mut t = entries(&self.top);
         for shift in [39, 30, 21] {
-            // SAFETY: tabelle di questo spazio (identità fisico = virtuale), indice sotto 512.
+            // SAFETY: tabelle di questo spazio, indice sotto 512.
             unsafe {
                 let e = t.add((va >> shift & 511) as usize);
                 if *e & P == 0 {
@@ -145,10 +146,10 @@ impl Space {
                         return None;
                     }
                     let f = Box::new(Frame([0; 4096]));
-                    *e = entries(&f) as u64 | P | RW | U;
+                    *e = phys(entries(&f) as u64) | P | RW | U;
                     self.tables.push(f);
                 }
-                t = (*e & ADDR) as *mut u64;
+                t = virt(*e & ADDR) as *mut u64;
             }
         }
         // SAFETY: come sopra.
@@ -160,7 +161,7 @@ impl Space {
         // SAFETY: voce presente = pagina viva del processo.
         unsafe {
             let e = *self.entry(va, false)?;
-            (e & P != 0).then(|| *(((e & ADDR) + (va & 4095)) as *const u8))
+            (e & P != 0).then(|| *((virt(e & ADDR) + (va & 4095)) as *const u8))
         }
     }
 }
@@ -212,6 +213,10 @@ impl Machine for Cpu3 {
         crate::mem::frames_free()
     }
 
+    fn tsc(&self) -> Option<(u64, u64)> {
+        Some(crate::timer::tsc())
+    }
+
     fn drop_space(&mut self, s: u32) {
         if let Some(x) = self.spaces.get_mut(s as usize) {
             *x = None;
@@ -225,7 +230,7 @@ impl Machine for Cpu3 {
             return false;
         }
         let Some(e) = sp.entry(va, p.is_some()) else { return true };
-        let v = p.map_or(0, |(p, prot)| entries(&p.0) as u64 | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
+        let v = p.map_or(0, |(p, prot)| phys(entries(&p.0) as u64) | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
         // SAFETY: voce di questo spazio; il CR3 si ricarica a ogni ingresso, quindi niente `invlpg`.
         unsafe { *e = v };
         true
@@ -247,7 +252,7 @@ impl Machine for Cpu3 {
             crate::unimem::away();
             idt::load_table(TABLE);
             user::fpu_load(&cpu.fpu);
-            linux_enter(cpu.regs.as_ptr(), entries(&sp.top) as u64);
+            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64));
             let cr2: u64;
             asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
             user::fpu_save(&mut cpu.fpu);
@@ -297,7 +302,7 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
     let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
-    s.max_pages = max;
+    s.limit(max);
     // `step` falso: tutti aspettano, magari solo un orologio.
     let end = mono() + 30_000_000_000;
     while s.code.is_none() && mono() < end {

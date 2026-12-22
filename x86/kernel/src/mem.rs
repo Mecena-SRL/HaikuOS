@@ -259,10 +259,11 @@ impl Frames {
     }
 }
 
-/// Pagine che i programmi Linux possono ancora prendere: la riserva o, con poca RAM, metà del heap libero.
+/// Pagine che i programmi Linux possono ancora prendere: la riserva e quelle che la memoria unificata può
+/// prestare o, con poca RAM, metà del heap libero.
 pub fn frames_free() -> usize {
     let f = unsafe { &*core::ptr::addr_of!(FRAMES) };
-    if f.end != 0 && f.end != FRAMES_BASE { f.count } else { heap_free() / 8192 }
+    if f.end != 0 && f.end != FRAMES_BASE { f.count + crate::unimem::spare() } else { heap_free() / 8192 }
 }
 
 struct KHeap;
@@ -291,13 +292,23 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-        let frame = if l.size() == 4096 && l.align() == 4096 { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        let page = l.size() == 4096 && l.align() == 4096;
+        let mut frame = if page { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        if page && frame.is_none() {
+            // La memoria unificata ha il suo lucchetto: mai con questo in mano.
+            heap_unlock();
+            frame = crate::unimem::lend().map(|p| p as usize);
+            heap_lock();
+        }
         let p = frame.or_else(|| heap.alloc(l.size(), l.align())).map_or(core::ptr::null_mut(), |a| a as *mut u8);
         heap_unlock();
         p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        if crate::unimem::unlend(p) {
+            return;
+        }
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
         let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAMES) };
