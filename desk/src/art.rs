@@ -105,6 +105,7 @@ pub fn wall_setup(w: i32, h: i32, hour16: i32) -> WallSetup {
 /// Lo stesso calcolo, nella lingua GPU, è in `art_gpu` (deve restare uguale pixel per pixel).
 pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
     let mut b = Bitmap::new(w, h, 0);
+    let px = &mut b.px[..];
     let WallSetup { top, horizon, hill, day, sx, sy, sr, sun_col } = wall_setup(w, h, hour16);
     let layers = 4;
     for y in 0..h {
@@ -141,7 +142,7 @@ pub fn wallpaper(w: i32, h: i32, hour16: i32) -> Bitmap {
                     c = lerpc(col, horizon, fog.max(0));
                 }
             }
-            b.px[(y * w + x) as usize] = c;
+            px[(y * w + x) as usize] = c;
         }
     }
     b
@@ -165,6 +166,7 @@ pub const SCENES: [Scene; 8] = [Scene::Mountains, Scene::Beach, Scene::Forest, S
 /// Foto generata di dimensione `w`×`h`. `seed` varia colori e forme; `t` anima (video, 0..1024).
 pub fn photo(scene: Scene, seed: u32, w: i32, h: i32, t: i32) -> Bitmap {
     let mut b = Bitmap::new(w, h, 0);
+    let px = &mut b.px[..];
     let w1 = w.max(1);
     let h1 = h.max(1);
     let sh = (seed % 7) as i32 * 20;
@@ -304,7 +306,7 @@ pub fn photo(scene: Scene, seed: u32, w: i32, h: i32, t: i32) -> Bitmap {
                     }
                 }
             };
-            b.px[(y * w + x) as usize] = c | 0xFF00_0000;
+            px[(y * w + x) as usize] = c | 0xFF00_0000;
         }
     }
     b
@@ -323,6 +325,7 @@ pub fn cover(seed: u32, w: i32, h: i32) -> Bitmap {
     ];
     let (a, c2) = pal[(seed % pal.len() as u32) as usize];
     let mut b = Bitmap::new(w, h, 0);
+    let px = &mut b.px[..];
     for y in 0..h {
         for x in 0..w {
             let u = x * 1024 / w.max(1);
@@ -337,7 +340,7 @@ pub fn cover(seed: u32, w: i32, h: i32) -> Bitmap {
                     c = lerpc(c, 0xFFFFFF, (r - d) * 90 / r);
                 }
             }
-            b.px[(y * w + x) as usize] = c;
+            px[(y * w + x) as usize] = c;
         }
     }
     b

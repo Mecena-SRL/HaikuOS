@@ -28,7 +28,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
-use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+use haiku_testo::{canc, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
@@ -76,7 +76,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Style {
-        Style { kind: Kind::Intreccio, radius: 18, tail: true, time: TimePos::Inside }
+        Style { kind: Kind::Classica, radius: 16, tail: true, time: TimePos::Inside }
     }
 }
 
@@ -131,6 +131,9 @@ enum Hit {
     Requests,
     Accept,
     Refuse,
+    /// Un comando della testata: la voce di menu.
+    Voce(u16),
+    Allega,
     Nothing,
 }
 
@@ -163,6 +166,10 @@ pub struct Messaggi {
     /// Intestazione allargata.
     pub head_open: bool,
     pub compose: String,
+    /// Dove si scrive in `compose` (`haiku_testo::scrivi`).
+    punto: usize,
+    /// Si vuole allegare una foto: la scrivania apre Foto.
+    pub foto: bool,
     pub find: String,
     pub finding: bool,
     /// Cartella mostrata (0 = Tutti).
@@ -170,6 +177,9 @@ pub struct Messaggi {
     /// Messaggi da spedire: (canale, a chi, testo).
     pub out: Vec<(Chan, String, String)>,
     pub note: String,
+    /// L'ultima conversazione eliminata e il suo posto, finché si può annullare; e quante finora.
+    tolta: Option<(usize, Chat)>,
+    fatti: u8,
     /// Chiavi di Trama (None finché il kernel non dà il seme): senza, le chat Trama non spediscono.
     pub vault: Option<cifra::Cassaforte>,
     /// Chi non conosci e ti scrive con Trama: (indirizzo, testo). Il testo si legge dopo «Accetta».
@@ -267,11 +277,15 @@ impl Messaggi {
             page: false,
             head_open: false,
             compose: String::new(),
+            punto: 0,
+            foto: false,
             find: String::new(),
             finding: false,
             folder: 0,
             out: Vec::new(),
             note: String::new(),
+            tolta: None,
+            fatti: 0,
             vault: None,
             requests: Vec::new(),
             inbox: Vec::new(),
@@ -288,7 +302,7 @@ impl Messaggi {
     }
 
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
     }
 
     pub fn chat(&self, id: u32) -> Option<&Chat> {
@@ -741,18 +755,28 @@ impl Messaggi {
         }
     }
 
-    pub fn wheel(&mut self, d: i32) {
-        if self.sel.is_some() && (self.page || !self.narrow()) {
+    /// La rotella sulla colonna `x`: scorre la conversazione o l'elenco.
+    pub fn wheel(&mut self, d: i32, x: i32) {
+        if self.sel.is_some() && if self.narrow() { self.page } else { x > Metrics::elenco(self.m.w) } {
             self.back_n = (self.back_n as i32 + d).clamp(0, self.cur().map_or(0, |c| c.msgs.len()) as i32) as usize;
         } else {
             self.top = (self.top as i32 - d).clamp(0, self.rows.len().saturating_sub(1) as i32) as usize;
         }
     }
 
-    fn click(&mut self, x: i32, y: i32) {
+    /// Un clic; con `K_ALT` è una riga tirata di lato: a destra si fissa in cima, a sinistra (`K_CTRL`) se ne va.
+    fn click(&mut self, x: i32, y: i32, k: u32) {
         let h = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map_or(Hit::Nothing, |h| h.1);
         self.finding = false;
         match h {
+            Hit::Row(i) if k & K_ALT != 0 => {
+                let Some(id) = self.rows.get(i).map(|&r| self.chats[r].id) else { return };
+                if k & K_CTRL != 0 {
+                    self.togli(id);
+                } else if let Some(c) = self.chat_mut(id) {
+                    c.pinned = !c.pinned;
+                }
+            }
             Hit::Row(i) => {
                 if let Some(&r) = self.rows.get(i) {
                     self.open(self.chats[r].id)
@@ -765,6 +789,11 @@ impl Messaggi {
             Hit::Requests => self.req_open = !self.req_open,
             Hit::Accept => self.accept(),
             Hit::Refuse => self.refuse(),
+            Hit::Voce(id) => _ = self.menu(id),
+            Hit::Allega => {
+                self.foto = true;
+                self.note = "Scegli una foto e poi «Manda a…»: parte in questa conversazione".into();
+            }
             Hit::Nothing => {}
         }
         self.refresh();
@@ -785,12 +814,14 @@ impl Messaggi {
     /// `Some(true)` se i dati sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         if k & K_SYS != 0 {
-            if k & SYS_CERCA != 0 {
+            if k & SYS_TESTO == SYS_TESTO {
+                scrivi(&mut self.compose, &mut self.punto, k);
+            } else if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.finding = k & 1 != 0;
                 self.page &= !self.finding;
             } else if k & SYS_WHEEL != 0 {
-                self.wheel(k as u8 as i8 as i32);
+                self.wheel(k as u8 as i8 as i32, (k >> 12 & 0xFFF) as i32);
             } else {
                 self.m.misura(k);
             }
@@ -800,7 +831,7 @@ impl Messaggi {
         let used = if k & K_MENU != 0 {
             return self.menu(k as u16);
         } else if k & K_CLICK != 0 {
-            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k);
             true
         } else {
             self.press(k)
@@ -819,11 +850,12 @@ impl Messaggi {
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (_, Some('n')) if ctrl => self.new_chat(),
             (_, Some('f')) if ctrl => (self.finding, self.page) = (true, false),
+            (_, Some('z')) if ctrl => self.rimetti(),
             (_, Some('i')) if ctrl => self.head_open = !self.head_open,
             _ if ctrl || alt => return false,
             (_, Some(c)) if self.typing() => {
                 if self.compose.len() < 1000 {
-                    self.compose.push(ch.unwrap_or(c));
+                    scrivi(&mut self.compose, &mut self.punto, ch.unwrap_or(c) as u32);
                 }
             }
             (_, Some(_)) => {
@@ -831,7 +863,9 @@ impl Messaggi {
                 self.find.extend(ch);
                 self.refresh();
             }
-            (8 | K_PAROLA | K_TUTTO, _) if self.typing() => canc(&mut self.compose, b),
+            (8 | K_PAROLA | K_TUTTO, _) if self.typing() => _ = scrivi(&mut self.compose, &mut self.punto, b),
+            // A capo con Maiusc, se no parte.
+            (13, _) if self.typing() && k & K_SHIFT != 0 => _ = scrivi(&mut self.compose, &mut self.punto, 13),
             (8 | K_PAROLA | K_TUTTO, _) if self.finding && !self.find.is_empty() => {
                 canc(&mut self.find, b);
                 self.refresh();
@@ -848,8 +882,8 @@ impl Messaggi {
             (9, _) => self.folder = (self.folder + 1) % (self.folders.len() + 1),
             (K_UP, _) if self.typing() && !self.narrow() => self.step(-1),
             (K_DOWN, _) if self.typing() && !self.narrow() => self.step(1),
-            (K_PGUP, _) if self.typing() => self.wheel(5),
-            (K_PGDN, _) if self.typing() => self.wheel(-5),
+            (K_PGUP, _) if self.typing() => self.wheel(5, self.m.w),
+            (K_PGDN, _) if self.typing() => self.wheel(-5, self.m.w),
             (K_UP, _) => self.step(-1),
             (K_DOWN, _) => self.step(1),
             (13, _) if self.sel.is_some() => self.page = true,
@@ -861,9 +895,24 @@ impl Messaggi {
     }
 
     fn delete(&mut self) {
-        if let Some(id) = self.sel.take() {
-            self.chats.retain(|c| c.id != id);
-            self.page = false;
+        if let Some(id) = self.sel {
+            self.togli(id);
+        }
+    }
+
+    /// Elimina la conversazione `id`; Annulla la rimette.
+    fn togli(&mut self, id: u32) {
+        let Some(i) = self.chats.iter().position(|c| c.id == id) else { return };
+        self.tolta = Some((i, self.chats.remove(i)));
+        self.fatti = self.fatti.wrapping_add(1);
+        if self.sel == Some(id) {
+            (self.sel, self.page) = (None, false);
+        }
+    }
+
+    fn rimetti(&mut self) {
+        if let Some((i, c)) = self.tolta.take() {
+            self.chats.insert(i.min(self.chats.len()), c);
         }
     }
 
@@ -875,6 +924,7 @@ impl Messaggi {
             2 => (self.finding, self.page) = (true, false),
             3 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.pinned = !c.pinned),
             4 => self.delete(),
+            9 => self.rimetti(),
             5 => self.head_open = !self.head_open,
             6 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.verified = !c.verified),
             7 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.folder = (c.folder + 1) % (nf + 1)),
@@ -896,7 +946,7 @@ impl Messaggi {
                 // Una carta dal menu: il campo si prepara con il tipo, si scrive «titolo | dettaglio».
                 self.compose = format!("/{} ", CARDS[id as usize - 80]);
                 self.note = "Scrivi: titolo | dettaglio, poi Invio".into();
-                self.finding = false;
+                (self.finding, self.punto) = (false, usize::MAX);
             }
             84..=91 if self.sel.is_some() => {
                 self.compose = format!("/adesivo {}", STICKERS[id as usize - 84]);
@@ -923,8 +973,10 @@ impl Messaggi {
         }
         match (self.chats.len(), self.unread()) {
             (0, _) => "Nessuna conversazione".into(),
-            (n, 0) => format!("{n} conversazioni"),
-            (n, u) => format!("{n} conversazioni · {u} non lette"),
+            (n, u) => {
+                let quante = if n == 1 { "1 conversazione".into() } else { format!("{n} conversazioni") };
+                quante + &if u > 0 { format!(" · {u} non lette") } else { String::new() }
+            }
         }
     }
 
@@ -940,7 +992,8 @@ impl Messaggi {
     fn save_chats(&self) -> String {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
         let st = |s: &Style| format!("{}\t{}\t{}\t{}", KINDS.iter().position(|k| k.0 == s.kind).unwrap_or(0), s.radius, s.tail as u8, s.time as u8);
-        let mut o = format!("S\t{}\t{}\t{}\t{}\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
+        // L'ultimo campo dice che lo stile è scelto: prima del 22/12/2026 quello di partenza era «Intreccio».
+        let mut o = format!("S\t{}\t{}\t{}\t{}\t1\n", st(&self.style), self.sfondo as u8, self.sync_min, self.ghost as u8);
         for d in &self.devices {
             o += &format!("D\t{d}\n");
         }
@@ -997,7 +1050,7 @@ impl Messaggi {
             let f: Vec<&str> = l.split('\t').collect();
             match f[..] {
                 ["S", ..] => {
-                    self.style = style(&f[1..]).unwrap_or_default();
+                    self.style = style(&f[1..]).filter(|_| f.len() > 8 || f[1..5] != ["0", "18", "1", "0"]).unwrap_or_default();
                     self.sfondo = f.get(5) != Some(&"0");
                     self.sync_min = f.get(6).and_then(|s| s.parse().ok()).map_or(10, haiku_trama::finestre::clamp);
                     self.ghost = f.get(7) == Some(&"1");

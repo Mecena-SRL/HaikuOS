@@ -179,7 +179,7 @@ impl Gpus {
             let Some((name, cpu)) = self.team.cards().nth(k).filter(|c| c.1.ops_us > 0).map(|c| (c.0.name, c.0.class == Class::Cpu)) else { continue };
             self.team.grant(only(k));
             let t0 = timer::now_us();
-            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px == want[i]);
+            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px[..] == want[i][..]);
             let us = timer::now_us() - t0;
             kprintln!(&format!("[gpu] sfondo {w}x{h}, {name}: {} in {us} us, in Rust {rust}", if same { "uguale" } else { "DIVERSO" }));
             if same {
@@ -197,7 +197,7 @@ impl Gpus {
                 let two = g.paint(WORK2, (w, h, times[0]), s, half, (w * h) as u32 - half)?;
                 g.team.wait(one).and_then(|_| g.team.wait(two))
             });
-            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px == want[0] { "uguale" } else { "DIVERSO" }));
+            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px[..] == want[0][..] { "uguale" } else { "DIVERSO" }));
         }
         self.team.grant(Grant { devices: good.iter().fold(0, |m, g| m | 1 << g.0), power_cap_mw: 0 });
         if !worth {

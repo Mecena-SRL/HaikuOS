@@ -2769,6 +2769,174 @@ fn main() {
             shot(&mut d, &dir, &format!("{n}_3"));
         }
     }
+    if want("sezioni") {
+        // Lato a pagine e sezioni: Testo (indice, trovati), Carta, File con sezioni piegate, Anteprima, Gestionale.
+        let mut d = new(12);
+        let f = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Code(_))).first().copied();
+        d.open(AppKind::Editor, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_testo");
+        d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("let");
+        d.settle();
+        shot(&mut d, &dir, "sezioni_testo_trovati");
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        for (n, t) in [('1', "Il viaggio"), ('0', "Si parte da casa la mattina presto."), ('2', "La strada"), ('0', "Tre ore di mare e una di bosco."), ('2', "L'arrivo"), ('1', "Il ritorno"), ('0', "Più lento.")] {
+            d.key(Key::Char(n), Mods { ctrl: true, ..Mods::NONE });
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_carta");
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        shot(&mut d, &dir, "sezioni_file");
+        for n in ["Recenti", "Cerca"] {
+            let r = unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const haiku_desk::apps::files::Files) }.lato.testa(n);
+            if let Some(r) = r {
+                d.click(r.cx(), r.cy());
+                d.settle();
+                shot(&mut d, &dir, &format!("sezioni_file_{n}"));
+            }
+        }
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.docs, "Negozio.hbase");
+        d.open(AppKind::Base, f);
+        shot(&mut d, &dir, "sezioni_gestionale");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "manuale.pdf");
+        d.open(AppKind::Preview, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_anteprima");
+    }
+    if want("anteprime") {
+        // Elenco con anteprima e tre colonne: Posta, poi la scelta, la riga tirata di lato, il biglietto.
+        let mut d = new(12);
+        let id = d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_posta");
+        let r = d.righe_di_lato(id);
+        if r.len() > 2 {
+            if d.ingressi.tocco {
+                let (x, y) = (r[2].cx(), r[2].cy());
+                let dito = |left| haiku_desk::input::Event::Button { left, right: false, middle: false };
+                d.pointer(x, y);
+                d.event(dito(true));
+                for k in 1..=4 {
+                    d.pointer(x - 40 * k, y);
+                    d.tick(d.now + 16);
+                    if k != 3 {
+                        shot(&mut d, &dir, &format!("anteprime_posta_tira{k}"));
+                    }
+                }
+                d.event(dito(false));
+                d.settle();
+            } else {
+                d.mods = Mods { ctrl: true, ..Mods::NONE };
+                d.click(r[2].cx(), r[2].cy());
+                d.mods = Mods::NONE;
+                shot(&mut d, &dir, "anteprime_posta_scelta");
+                d.key(Key::Char('e'), Mods::NONE);
+                d.settle();
+            }
+            shot(&mut d, &dir, "anteprime_posta_fatto");
+        }
+        messaggi_di_prova();
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "anteprime_messaggi");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_messaggi_1");
+        let mut d = new(12);
+        d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "anteprime_telefono");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_contatti");
+        // Più stretta: due colonne, le cartelle si aprono sopra.
+        if !d.ingressi.tocco && d.w > 1000 {
+            let mut d = new(12);
+            let id = d.open(AppKind::Mail, None);
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 700, 560));
+            d.settle();
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "anteprime_posta_due");
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 480, 560));
+            shot(&mut d, &dir, "anteprime_posta_una");
+        }
+    }
+    if want("testate") {
+        // Testata di una persona o di una cosa: Contatti, Telefono, Messaggi aperti in testa, l'album di Musica.
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        shot(&mut d, &dir, "testate_contatti");
+        if d.w < 500 {
+            // Foglio stretto: la prima riga apre la persona.
+            d.click(120, if d.h < 400 { 84 } else { 143 });
+        }
+        shot(&mut d, &dir, "testate_contatti");
+        let mut d = new(12);
+        let id = d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "testate_telefono1");
+        for k in [1, 0] {
+            if let Some(r) = d.righe_di_lato(id).get(k).copied() {
+                d.click(r.cx(), r.cy());
+            }
+            shot(&mut d, &dir, &format!("testate_telefono{k}"));
+        }
+        messaggi_di_prova();
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.key(Key::Char('i'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "testate_messaggi");
+        let mut d = new(12);
+        d.open(AppKind::Music, None);
+        shot(&mut d, &dir, "testate_musica");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "testate_musica");
+    }
+    if want("conversazione") {
+        // Bolle su misura e il campo che cresce: vuoto, una riga, tre righe, più di sei.
+        let c = "C\t1\t0\t1\t0\t0\t1\t0\tGiulia\taa11bb22\t-\t-\t-\t-\t\t0\t0\t\n";
+        let m = |mine: u8, t: &str| format!("M\t{mine}\t{}\t1\t{t}\n", 1_000_000);
+        haiku_desk::messaggi_dati::put(["S\t1\t16\t1\t0\t0\t5\t0\t1\n", c].concat() + &[
+            m(0, "Ci vediamo alle dieci?"), m(1, "Sì, porto io lo schermo"), m(0, "Perfetto"), m(0, "Allora prendo le sedie da mia sorella e qualcosa da bere, così non dobbiamo fermarci per strada"),
+            m(0, "\u{5}luogo\u{5}Cinema all'aperto\u{5}via Roma 12, ore 21"), m(1, "Ok"), m(1, "Ci sono"),
+        ].concat());
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "conversazione_1");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "conversazione_1");
+        d.type_text("E anche due sedie");
+        shot(&mut d, &dir, "conversazione_2");
+        d.type_text(", che l'ultima volta non bastavano e siamo rimasti in piedi per tutto il film, te lo ricordi? Io porto anche una coperta");
+        shot(&mut d, &dir, "conversazione_3");
+        for r in ["", "uno", "due", "tre", "quattro", "cinque", "sei"] {
+            d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+            d.type_text(r);
+        }
+        shot(&mut d, &dir, "conversazione_4");
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

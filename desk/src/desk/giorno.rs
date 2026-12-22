@@ -223,6 +223,43 @@ impl Desk {
         }
     }
 
+    /// Una riga degli avvisi: l'app, il più nuovo e quanti altri.
+    fn paint_avviso(&self, p: &mut Painter, ic: &mut Icons, app: AppKind, r: Rect, n: &Notif, quanti: usize) {
+        let (th, tr) = (self.th, crate::lang::tr);
+        let sotto = |r: &Rect, d: &Desk| r.contains(d.mx, d.my);
+        let hot = sotto(&r, self);
+        if hot {
+            p.rrect(r, 14, th.hover);
+        }
+        draw_app(p, ic, app.icon(), Rect::new(r.x + 8, r.y + 8, 36, 36));
+        let (tx, ty) = (r.x + 54, r.y + 9);
+        // L'ora a destra; sotto il puntatore al suo posto c'è la × che toglie l'avviso.
+        let min = self.now.wrapping_sub(n.at) / 60_000;
+        let ago = if min == 0 { tr("ora").to_string() } else if min < 60 { format!("{min} min") } else { format!("{} h", min / 60) };
+        let aw = p.text_w(th.fs_small, &ago);
+        if hot {
+            let q = Rect::new(r.r() - 32, r.y + 8, 24, 24);
+            p.circle(q.cx(), q.cy(), 11, if sotto(&q, self) { th.control } else { th.sel_soft });
+            draw_sym(p, ic, Sym::Close, q.centered(10, 10), th.text2);
+        } else {
+            p.text(r.r() - aw - 10, ty + 1, th.fs_small, &ago, th.text3);
+        }
+        p.text_fit(tx, ty, th.fs, &n.title, th.text, r.r() - tx - aw.max(24) - 16, Weight::Bold);
+        p.text_fit(tx, ty + th.fs * 5 / 4 + 1, th.fs, &n.body, th.text2, r.r() - tx - 12, Weight::Regular);
+        if quanti > 1 {
+            // Chi scrive ha un nome nel titolo: «e un altro da Luca».
+            let da = self.notifs.iter().filter(|m| m.app == app).nth(1).filter(|m| quanti == 2 && m.title != n.title && matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone));
+            let s = match da {
+                Some(m) => format!("{} {}", tr("e un altro da"), m.title),
+                None if quanti == 2 => tr("e un altro").into(),
+                None => format!("{} {}", tr("e altri"), quanti - 1),
+            };
+            let y = ty + th.fs * 5 / 2 + 6;
+            p.rrect(Rect::new(tx, y + th.fs_small / 2 - 1, 12, 5), 2, th.sel_soft);
+            p.text_fit(tx + 18, y, th.fs_small, &s, th.text2, r.r() - tx - 30, Weight::Regular);
+        }
+    }
+
     pub(super) fn paint_notifications(&mut self, p: &mut Painter) {
         let (th, tr) = (self.th, crate::lang::tr);
         let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 240).min(1024) as i32, self.cfg.spring);
@@ -242,39 +279,13 @@ impl Desk {
                 true => p.fill(Rect::new(a.r(), a.y + g.m, 1, a.h - 2 * g.m), th.sep),
                 false => p.fill(Rect::new(x, a.b(), a.w - 2 * g.m, 1), th.sep),
             }
+            self.avvisi_righe.inizio();
+            self.avvisi_righe.azioni[1] = Some((Sym::Trash, "Togli".into()));
             for ((app, r), (_, i, quanti)) in self.notif_rows().into_iter().zip(self.gruppi()) {
                 let n = self.notifs[i].clone();
-                let hot = sotto(&r, self);
-                if hot {
-                    p.rrect(r, 14, th.hover);
-                }
-                draw_app(p, &mut self.icons, app.icon(), Rect::new(r.x + 8, r.y + 8, 36, 36));
-                let (tx, ty) = (r.x + 54, r.y + 9);
-                // L'ora a destra; sotto il puntatore al suo posto c'è la × che toglie l'avviso.
-                let min = self.now.wrapping_sub(n.at) / 60_000;
-                let ago = if min == 0 { tr("ora").to_string() } else if min < 60 { format!("{min} min") } else { format!("{} h", min / 60) };
-                let aw = p.text_w(th.fs_small, &ago);
-                if hot {
-                    let q = Rect::new(r.r() - 32, r.y + 8, 24, 24);
-                    p.circle(q.cx(), q.cy(), 11, if sotto(&q, self) { th.control } else { th.sel_soft });
-                    draw_sym(p, &mut self.icons, Sym::Close, q.centered(10, 10), th.text2);
-                } else {
-                    p.text(r.r() - aw - 10, ty + 1, th.fs_small, &ago, th.text3);
-                }
-                p.text_fit(tx, ty, th.fs, &n.title, th.text, r.r() - tx - aw.max(24) - 16, Weight::Bold);
-                p.text_fit(tx, ty + th.fs * 5 / 4 + 1, th.fs, &n.body, th.text2, r.r() - tx - 12, Weight::Regular);
-                if quanti > 1 {
-                    // Chi scrive ha un nome nel titolo: «e un altro da Luca».
-                    let da = self.notifs.iter().filter(|m| m.app == app).nth(1).filter(|m| quanti == 2 && m.title != n.title && matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone));
-                    let s = match da {
-                        Some(m) => format!("{} {}", tr("e un altro da"), m.title),
-                        None if quanti == 2 => tr("e un altro").into(),
-                        None => format!("{} {}", tr("e altri"), quanti - 1),
-                    };
-                    let y = ty + th.fs * 5 / 2 + 6;
-                    p.rrect(Rect::new(tx, y + th.fs_small / 2 - 1, 12, 5), 2, th.sel_soft);
-                    p.text_fit(tx + 18, y, th.fs_small, &s, th.text2, r.r() - tx - 30, Weight::Regular);
-                }
+                let (mut righe, mut ic) = (core::mem::take(&mut self.avvisi_righe), core::mem::take(&mut self.icons));
+                righe.posa(p, Some(&mut ic), r, &th, |p, ic, r| ic.into_iter().for_each(|ic| self.paint_avviso(p, ic, app, r, &n, quanti)));
+                (self.avvisi_righe, self.icons) = (righe, ic);
             }
         }
         // Il giorno: di oggi, sempre; il mese si sfoglia sotto.

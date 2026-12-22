@@ -76,7 +76,7 @@ pub fn decode(b: &[u8]) -> Result<Pcm> {
         Format::Aiff => aiff::decode(b),
         Format::Flac => flac::decode(b),
         Format::Mp3 => mp3::decode(b),
-        Format::Ogg if stream::is_opus(b) => stream::decode(b),
+        Format::Ogg if stream::not_vorbis(b) => stream::decode(b),
         Format::Ogg => vorbis::decode(b),
     }
 }
@@ -88,7 +88,7 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         Format::Aiff => aiff::meta(b),
         Format::Flac => flac::meta(b),
         Format::Mp3 => mp3::meta(b),
-        Format::Ogg if stream::is_opus(b) => stream::Opus::open(b).map(|o| o.meta()),
+        Format::Ogg if stream::not_vorbis(b) => stream::ogg_meta(b),
         Format::Ogg => vorbis::meta(b),
     }
 }
@@ -112,7 +112,7 @@ pub struct Tags {
 pub fn tags(b: &[u8]) -> Tags {
     match sniff(b) {
         Some(Format::Mp3) => mp3::tags(b),
-        Some(Format::Ogg) if stream::is_opus(b) => stream::Opus::open(b).map(|o| o.tags).unwrap_or_default(),
+        Some(Format::Ogg) if stream::not_vorbis(b) => stream::ogg_tags(b),
         Some(Format::Ogg) => vorbis::tags(b),
         Some(Format::Flac) => flac::tags(b),
         _ => Tags::default(),

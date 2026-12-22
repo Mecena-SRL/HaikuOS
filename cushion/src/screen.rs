@@ -3,6 +3,7 @@
 //! Non sa niente di Windows: le stesse finestre servono a ogni sistema.
 use crate::*;
 use core::mem::discriminant;
+use hdraw::Px;
 
 /// Punti in tutto per le finestre di una sessione: 4 byte l'uno, nella memoria del sistema.
 const POINTS: usize = 12 << 20;
@@ -122,6 +123,8 @@ impl Pick {
 #[derive(Default)]
 pub struct Window {
     pub id: u32,
+    /// Il numero che le dà un programma Windows: due programmi insieme possono usare lo stesso.
+    pub(crate) own: u32,
     pub(crate) pid: i32,
     pub(crate) tid: i32,
     /// La finestra a cui appartiene (0: nessuna).
@@ -137,7 +140,7 @@ pub struct Window {
     pub w: i32,
     pub h: i32,
     /// `w` per `h` colori 0xFFRRGGBB, dall'alto.
-    pub px: Vec<u32>,
+    pub px: Px,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
     /// La sua barra dei menu.
@@ -151,12 +154,12 @@ impl Window {
     /// Alla misura nuova; falso se non c'è posto.
     pub(crate) fn resize(&mut self, w: i32, h: i32, room: usize) -> bool {
         let n = w.clamp(1, 1 << 14) as usize * h.clamp(1, 1 << 14) as usize;
-        if n > room || n > self.px.len() && self.px.try_reserve_exact(n - self.px.len()).is_err() {
+        let mut px = Vec::new();
+        if n > room || px.try_reserve_exact(n).is_err() {
             return false;
         }
-        self.px.clear();
-        self.px.resize(n, 0xFFF3_F1EE);
-        (self.w, self.h) = (w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
+        px.resize(n, 0xFFF3_F1EE);
+        (self.px, self.w, self.h) = (px.into(), w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
         true
     }
 }
@@ -177,11 +180,19 @@ pub struct Screen {
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
     pub picked: Vec<String>,
+    /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
+    pub link: Option<String>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
+    /// L'ultimo `Window::id` dato a un programma Windows.
+    pub(crate) last: u32,
 }
 
 impl Screen {
+    /// La finestra che il processo `pid` chiama `own`; 0: non c'è.
+    pub(crate) fn id_of(&self, pid: i32, own: u32) -> u32 {
+        self.windows.iter().find(|w| w.pid == pid && w.own == own).map_or(0, |w| w.id)
+    }
     pub fn get(&mut self, id: u32) -> Option<&mut Window> {
         self.windows.iter_mut().find(|w| w.id == id)
     }
@@ -216,7 +227,8 @@ impl Screen {
         let v = &self.windows;
         self.events.retain(|e| v.iter().any(|w| w.id == e.0));
         let i = self.events.iter().position(|e| v.iter().any(|w| w.id == e.0 && w.tid == tid))?;
-        self.events.remove(i).map(|(id, e)| e.pack(id))
+        let (id, e) = self.events.remove(i)?;
+        Some(e.pack(self.get(id)?.own))
     }
     /// Gli eventi delle finestre di `pid`, tolti dalla coda; restano le misure che `later` non può ancora dare.
     pub(crate) fn drain(&mut self, pid: i32, later: impl Fn(u32) -> bool) -> Vec<(u32, Event)> {

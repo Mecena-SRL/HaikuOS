@@ -1,11 +1,13 @@
 //! Winsock (`ws2_32`). I collegamenti sono quelli del cuscinetto (`cushion/src/net.rs`), chiesti coi numeri di Linux
 //! (`HaikuSock`): qui stanno nomi, strutture ed errori di Windows, e gli avvisi a eventi e a finestre. Chi li chiede ha un
-//! thread che guarda i suoi socket (`watch`). Niente porte in ascolto, UDP oltre ai nomi, operazioni sovrapposte.
+//! thread che guarda i suoi socket (`watch`), e lo stesso finisce le operazioni sovrapposte. Niente porte in ascolto, UDP
+//! oltre ai nomi.
 use crate::*;
 use alloc::boxed::Box;
 use alloc::format;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use core::ptr::{null, null_mut};
+use core::sync::atomic::AtomicUsize;
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
@@ -15,6 +17,8 @@ extern "system" {
     fn HaikuPoll(v: *mut Poll, n: usize, ms: u32) -> u32;
     /// Indirizzi di un nome in `out`: 8 al più, o -1 se nessuno risponde.
     fn HaikuName(name: *const u8, n: usize, v6: u32, out: *mut u8) -> i32;
+    /// Una coda di risposte nuova (`CreateIoCompletionPort`).
+    fn HaikuPort() -> Handle;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -23,6 +27,8 @@ extern "system" {
     fn CreateEventW(s: usize, manual: i32, on: i32, name: usize) -> Handle;
     fn SetEvent(h: Handle) -> i32;
     fn ResetEvent(h: Handle) -> i32;
+    fn PostQueuedCompletionStatus(port: Handle, n: u32, key: usize, over: *mut Over) -> i32;
+    fn GetQueuedCompletionStatusEx(port: Handle, v: *mut [usize; 4], n: u32, had: *mut u32, ms: u32, alert: i32) -> i32;
     fn WaitForMultipleObjectsEx(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32;
 }
 
@@ -60,7 +66,20 @@ struct Sock {
     event: Handle,
     wnd: usize,
     msg: u32,
+    /// La coda dove vanno le operazioni sovrapposte finite, col suo numero, e se saltarla per quelle riuscite subito.
+    port: Handle,
+    key: usize,
+    skip: bool,
 }
+/// `OVERLAPPED`: com'è andata (`PENDING`: ancora no), quanti byte, il posto nel file, un evento.
+#[repr(C)]
+pub struct Over { how: usize, n: usize, at: usize, event: Handle }
+const PENDING: usize = 0x103;
+/// Un'operazione che aspetta: cosa, i pezzi di memoria, quanto è già andato.
+struct Wait { h: Handle, over: *mut Over, what: Op, v: Vec<(u32, *mut u8)>, done: usize }
+#[derive(PartialEq, Clone, Copy)]
+enum Op { Join, Read, Write }
+static mut WAITS: Vec<Wait> = Vec::new();
 static mut SOCKS: Vec<Sock> = Vec::new();
 static mut LOCK: Lock = Lock::new();
 /// Sveglia il thread che guarda i socket.
@@ -149,7 +168,7 @@ unsafe fn open(af: i32, kind: i32) -> Handle {
             let lock = &mut *&raw mut LOCK;
             lock.take();
             (*&raw mut SOCKS).retain(|s| s.h != h);
-            (*&raw mut SOCKS).push(Sock { h, slow: true, at: At::New, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0 });
+            (*&raw mut SOCKS).push(Sock { h, slow: true, at: At::New, mask: 0, armed: 0, got: 0, errs: [0; 10], err: 0, event: 0, wnd: 0, msg: 0, port: 0, key: 0, skip: false });
             lock.leave();
             h
         }
@@ -191,6 +210,113 @@ unsafe fn push(h: Handle, b: *const u8, n: usize, to: *const u8, tl: i32) -> Res
     }
 }
 
+// ---- Operazioni sovrapposte ----
+
+/// Prova a fare `w` adesso, senza aspettare: quanti byte, o perché no.
+unsafe fn attempt(w: &mut Wait) -> Result<usize, i32> {
+    if w.what == Op::Join { return Err(LATER); }
+    let total: usize = w.v.iter().map(|b| b.0 as usize).sum();
+    if w.what == Op::Read && total == 0 {
+        // Chi legge niente vuole solo sapere quando c'è qualcosa.
+        let mut b = 0u8;
+        return call(45, w.h, &mut b as *mut u8 as usize, 1, 0x42, 0, 0).map(|_| 0);
+    }
+    while w.done < total {
+        let (mut i, mut at) = (0, w.done);
+        while at >= w.v[i].0 as usize { at -= w.v[i].0 as usize; i += 1; }
+        let (p, n) = (w.v[i].1 as usize + at, w.v[i].0 as usize - at);
+        // 0x40: subito. 0x4000: una caduta è un errore, non un segnale.
+        match call(if w.what == Op::Read { 45 } else { 44 }, w.h, p, n, if w.what == Op::Read { 0x40 } else { 0x4040 }, 0, 0) {
+            Ok(0) => break,
+            Ok(k) => { w.done += k; if w.what == Op::Read && k < n { break; } }
+            Err(LATER) if w.done > 0 && w.what == Op::Read => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(w.done)
+}
+/// Scrive com'è andata e lo dice a chi aspetta: evento, e coda se `post`.
+unsafe fn finish(h: Handle, o: *mut Over, r: Result<usize, i32>, post: bool) {
+    (*o).n = *r.as_ref().unwrap_or(&0);
+    let how = r.map_or_else(|e| 0xC007_0000 | e as u32 as usize, |_| 0);
+    (&*(&raw const (*o).how).cast::<AtomicUsize>()).store(how, Ordering::Release);
+    let e = (*o).event;
+    if e & !1 != 0 { SetEvent(e & !1); }
+    // Il primo bit dell'evento: niente coda.
+    if let (true, 0, Some((port @ 1.., key))) = (post, e & 1, with(h, |s| (s.port, s.key))) { PostQueuedCompletionStatus(port, (*o).n as u32, key, o); }
+}
+/// Comincia un'operazione: 0 se è già finita, se no l'errore (`PENDING` di Winsock: 997).
+unsafe fn begin(mut w: Wait, n: *mut u32) -> i32 {
+    let (h, o) = (w.h, w.over);
+    ((*o).how, (*o).n) = (PENDING, 0);
+    let lock = &mut *&raw mut LOCK;
+    lock.take();
+    // In fila dietro quelle dello stesso verso che aspettano già.
+    let r = if (*&raw const WAITS).iter().any(|x| x.h == h && x.what == w.what) { Err(LATER) } else { attempt(&mut w) };
+    if r == Err(LATER) { (*&raw mut WAITS).push(w); }
+    lock.leave();
+    match r {
+        Err(LATER) => { watcher(); SetEvent(WAKE); 997 }
+        Err(e) => { (*o).how = 0xC007_0000 | e as usize; e }
+        Ok(k) => {
+            if !n.is_null() { *n = k as u32; }
+            finish(h, o, r, with(h, |s| s.skip) == Some(false));
+            0
+        }
+    }
+}
+unsafe fn sent(e: i32) -> i32 { if e == 0 { 0 } else { bad(e) } }
+/// Toglie le operazioni di `h` che aspettano (`o`: solo quella), e le finisce come annullate: ce n'erano?
+unsafe fn cancel(h: Handle, o: *mut Over) -> bool {
+    let lock = &mut *&raw mut LOCK;
+    lock.take();
+    let v: Vec<Wait> = (*&raw mut WAITS).extract_if(.., |w| w.h == h && (o.is_null() || w.over == o)).collect();
+    for w in &v { finish(h, w.over, Err(995), true); }
+    lock.leave();
+    !v.is_empty()
+}
+/// `GetOverlappedResult` e il suo gemello di Winsock.
+unsafe fn result(o: *const Over, n: *mut u32, wait: bool) -> i32 {
+    let how = &*(&raw const (*o).how).cast::<AtomicUsize>();
+    while wait && how.load(Ordering::Acquire) == PENDING { Sleep(1); }
+    let how = how.load(Ordering::Acquire);
+    *n = (*o).n as u32;
+    if how == 0 { return 1; }
+    SetLastError(if how == PENDING { 996 } else { how as u32 & 0xFFFF });
+    0
+}
+/// `h` può finire qualcosa di quello che aspetta. `got`: cosa dice `HaikuPoll`.
+unsafe fn advance(h: Handle, got: u32) {
+    for (what, bits) in [(Op::Join, OUT | DOWN), (Op::Read, IN | FIN | DOWN), (Op::Write, OUT | DOWN)] {
+        while got & bits != 0 {
+            let v = &mut *&raw mut WAITS;
+            let Some(i) = v.iter().position(|w| w.h == h && w.what == what) else { break };
+            let r = if what == Op::Join {
+                let up = got & DOWN == 0;
+                with(h, |s| { s.at = if up { At::Up } else { At::Gone }; if s.slow { let _ = call(72, h, 1, 0, 0, 0, 0); } });
+                // Quello da mandare subito parte adesso.
+                v[i].what = Op::Write;
+                if up { attempt(&mut v[i]) } else { Err(1225) }
+            } else { attempt(&mut v[i]) };
+            if r == Err(LATER) { break; }
+            let w = v.remove(i);
+            finish(h, w.over, r, true);
+        }
+    }
+}
+/// `ConnectEx`: si collega senza aspettare, e può mandare subito qualcosa.
+unsafe extern "system" fn connect_ex(h: Handle, p: *const u8, n: i32, b: *mut u8, len: u32, _sent: *mut u32, o: *mut Over) -> i32 {
+    let (a, n) = addr(p, n);
+    let _ = call(72, h, 0, 0, 0, 0, 0);
+    match call(42, h, a.as_ptr() as usize, n, 0, 0, 0) {
+        // Anche se è già andata lo si dice dopo, come un collegamento vero.
+        Ok(_) | Err(LATER) => {}
+        Err(e) => { bad(if e == 10061 { 1225 } else { e }); return 0; }
+    }
+    with(h, |s| s.at = At::Going);
+    sent(begin(Wait { h, over: o, what: Op::Join, v: if len > 0 { alloc::vec![(len, b)] } else { Vec::new() }, done: 0 }, null_mut())) + 1
+}
+
 // ---- Avvisi ----
 
 /// Dice al programma che è successo `what`.
@@ -219,10 +345,15 @@ unsafe extern "system" fn watch(_: usize) -> u32 {
             };
             (want != 0).then_some(Poll { h: s.h, want, got: 0 })
         }).collect();
+        let waits = v.len();
+        v.extend((*&raw const WAITS).iter().map(|w| Poll { h: w.h, want: match w.what { Op::Join => OUT | DOWN, Op::Read => IN | FIN, Op::Write => OUT }, got: 0 }));
         lock.leave();
         v.push(Poll { h: WAKE, want: 1, got: 0 });
         HaikuPoll(v.as_mut_ptr(), v.len(), u32::MAX);
-        for p in v.iter().filter(|p| p.got != 0 && p.h != WAKE) {
+        lock.take();
+        for p in v[waits..].iter().filter(|p| p.got != 0 && p.h != WAKE) { advance(p.h, p.got); }
+        lock.leave();
+        for p in v[..waits].iter().filter(|p| p.got != 0) {
             with(p.h, |s| {
                 if s.at == At::Going && p.got & (OUT | DOWN) != 0 {
                     let up = p.got & DOWN == 0;
@@ -246,12 +377,19 @@ unsafe extern "system" fn watch(_: usize) -> u32 {
         }
     }
 }
-/// Da adesso gli avvisi di `h` vanno a un evento o a una finestra.
-unsafe fn select_on(h: Handle, mask: u32, event: Handle, wnd: usize, msg: u32) -> i32 {
+/// Il thread che guarda i socket parte la prima volta che serve.
+unsafe fn watcher() {
+    let lock = &mut *&raw mut LOCK;
+    lock.take();
     if WAKE == 0 {
         WAKE = CreateEventW(0, 1, 0, 0);
         CreateThread(0, 1 << 16, watch as *const () as usize, 0, 0, null_mut());
     }
+    lock.leave();
+}
+/// Da adesso gli avvisi di `h` vanno a un evento o a una finestra.
+unsafe fn select_on(h: Handle, mask: u32, event: Handle, wnd: usize, msg: u32) -> i32 {
+    watcher();
     let r = with(h, |s| {
         s.slow &= mask == 0;
         (s.mask, s.event, s.wnd, s.msg, s.got) = (mask, event, wnd, msg, 0);
@@ -378,6 +516,7 @@ k! {
     fn WSASocketW(af: i32, kind: i32, _p: i32, _i: usize, _g: u32, _f: u32) -> Handle { open(af, kind) }
     fn WSASocketA(af: i32, kind: i32, _p: i32, _i: usize, _g: u32, _f: u32) -> Handle { open(af, kind) }
     fn closesocket(h: Handle) -> i32 {
+        cancel(h, null_mut());
         let lock = &mut *&raw mut LOCK;
         lock.take();
         let had = (*&raw const SOCKS).len();
@@ -413,9 +552,11 @@ k! {
     fn sendto(h: Handle, b: *const u8, n: i32, _f: i32, to: *const u8, tl: i32) -> i32 { out(push(h, b, n.max(0) as usize, to, tl)) }
     fn recv(h: Handle, b: *mut u8, n: i32, f: i32) -> i32 { out(take(h, b, n.max(0) as usize, f, null_mut(), null_mut())) }
     fn recvfrom(h: Handle, b: *mut u8, n: i32, f: i32, from: *mut u8, fl: *mut i32) -> i32 { out(take(h, b, n.max(0) as usize, f, from, fl)) }
-    /// `WSABUF`: lunghezza e indirizzo. Sovrapposte no.
-    fn WSASend(h: Handle, v: *const (u32, *const u8), n: u32, done: *mut u32, _f: u32, over: usize, _cb: usize) -> i32 {
-        if over != 0 { return bad(10045); }
+    /// `WSABUF`: lunghezza e indirizzo. Chi vuole essere richiamato alla fine (`cb`) no: evento o coda.
+    fn WSASend(h: Handle, v: *const (u32, *const u8), n: u32, done: *mut u32, _f: u32, over: *mut Over, cb: usize) -> i32 {
+        if !over.is_null() {
+            return if cb != 0 { bad(10045) } else { sent(begin(Wait { h, over, what: Op::Write, v: core::slice::from_raw_parts(v as *const (u32, *mut u8), n as usize).to_vec(), done: 0 }, done)) };
+        }
         let mut k = 0;
         for i in 0..n as usize {
             let (len, p) = *v.add(i);
@@ -428,8 +569,10 @@ k! {
         if !done.is_null() { *done = k as u32; }
         0
     }
-    fn WSARecv(h: Handle, v: *const (u32, *mut u8), n: u32, done: *mut u32, f: *mut u32, over: usize, _cb: usize) -> i32 {
-        if over != 0 { return bad(10045); }
+    fn WSARecv(h: Handle, v: *const (u32, *mut u8), n: u32, done: *mut u32, f: *mut u32, over: *mut Over, cb: usize) -> i32 {
+        if !over.is_null() {
+            return if cb != 0 { bad(10045) } else { sent(begin(Wait { h, over, what: Op::Read, v: core::slice::from_raw_parts(v, n as usize).to_vec(), done: 0 }, done)) };
+        }
         let Some(i) = (0..n as usize).find(|&i| (*v.add(i)).0 > 0) else { if !done.is_null() { *done = 0; } return 0 };
         match take(h, (*v.add(i)).1, (*v.add(i)).0 as usize, if f.is_null() { 0 } else { *f as i32 }, null_mut(), null_mut()) {
             Ok(k) => { if !done.is_null() { *done = k as u32; } if !f.is_null() { *f = 0; } 0 }
@@ -457,8 +600,35 @@ k! {
             0x4004_667F => { if !done.is_null() { *done = 4; } ioctlsocket(h, c, o) }
             // Tenere vivo un collegamento lo fa già il sistema.
             0x9800_0004 => { if !done.is_null() { *done = 0; } 0 }
+            // Le funzioni che si chiedono per numero: di queste c'è `ConnectEx`.
+            0xC800_0006 if *(a as *const [u32; 4]) == [0x25A2_07B9, 0x4660_DDF3, 0xE576_E98E, 0x3E06_748C] => {
+                *(o as *mut usize) = connect_ex as *const () as usize;
+                if !done.is_null() { *done = 8; }
+                0
+            }
             _ => bad(10045),
         }
+    }
+    fn WSAGetOverlappedResult(_h: Handle, o: *const Over, n: *mut u32, wait: i32, f: *mut u32) -> i32 { if !f.is_null() { *f = 0; } let r = result(o, n, wait != 0); if r == 0 && GetLastError() == 1225 { SetLastError(10061); } r }
+    fn GetOverlappedResult(_h: Handle, o: *const Over, n: *mut u32, wait: i32) -> i32 { result(o, n, wait != 0) }
+    fn GetOverlappedResultEx(_h: Handle, o: *const Over, n: *mut u32, ms: u32, _al: i32) -> i32 { result(o, n, ms != 0) }
+    fn CancelIoEx(h: Handle, o: *mut Over) -> i32 { if cancel(h, o) { 1 } else { SetLastError(1168); 0 } }
+    fn CancelIo(h: Handle) -> i32 { cancel(h, null_mut()); 1 }
+    /// Un file finisce le sue operazioni subito: la coda serve ai socket.
+    fn CreateIoCompletionPort(h: Handle, port: Handle, key: usize, _n: u32) -> Handle {
+        let p = if port != 0 { port } else { HaikuPort() };
+        if h != BAD { with(h, |s| (s.port, s.key) = (p, key)); }
+        p
+    }
+    fn SetFileCompletionNotificationModes(h: Handle, m: u8) -> i32 { with(h, |s| s.skip = m & 1 != 0); 1 }
+    fn GetQueuedCompletionStatus(port: Handle, n: *mut u32, key: *mut usize, o: *mut *mut Over, ms: u32) -> i32 {
+        let (mut e, mut had) = ([0usize; 4], 0);
+        *o = null_mut();
+        if GetQueuedCompletionStatusEx(port, &mut e, 1, &mut had, ms, 0) == 0 { return 0; }
+        (*n, *key, *o) = (e[3] as u32, e[0], e[1] as *mut Over);
+        if (*o).is_null() || (**o).how == 0 { return 1; }
+        SetLastError((**o).how as u32 & 0xFFFF);
+        0
     }
     fn setsockopt(h: Handle, l: i32, o: i32, v: *const u32, n: i32) -> i32 {
         if let (0xFFFF, 0x1005 | 0x1006, 4..) = (l, o, n) {

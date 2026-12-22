@@ -80,9 +80,8 @@ fn sistema() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
-/// La rete (`apps/win/rete.c`), e la stessa cosa senza permesso.
-#[test]
-fn rete() {
+/// Un server che ripete quello che riceve, e saluta quando l'altro ha finito: la sua porta.
+fn eco() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || for c in l.incoming() {
@@ -95,6 +94,13 @@ fn rete() {
             let _ = c.write_all(b"addio");
         });
     });
+    port
+}
+
+/// La rete (`apps/win/rete.c`), e la stessa cosa senza permesso.
+#[test]
+fn rete() {
+    let port = eco();
     let go = |net: Option<&dyn haiku_cushion::net::Net>| {
         let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-rete-x86_64.exe")], "", None, net, |_| {});
         (r.out, r.code, r.err)
@@ -103,6 +109,41 @@ fn rete() {
     let attesa = "0 202\n10.1.2.3:http, 11001, 10.1.2.3\n80 2, 70000 70005, o\n1 1 1 3, eco 0\ncollegato 0, scrive 4, ciaoaddio, chiuso\nrifiutato 10061 10061\n";
     assert_eq!((out.as_str(), code), (attesa, 0), "{err}");
     assert_eq!(go(None).0, "0 202\nsenza rete: 11002, socket 10013\n");
+}
+
+/// Le operazioni sovrapposte (`apps/win/coda.c`).
+#[test]
+fn coda() {
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("win-coda-x86_64.exe")], "", None, Some(&Wire::new(eco())), |_| {});
+    let attesa = "1 1\n0\ncollega 0 997\ncollegato 1 5 7 0\n0\nletto 1 5 7 0\nprima\nlegge -1 997, 0 996\nmandato 1 4 7 0\nletto 1 4 7 0\ntanti 150000 150000\nevento 258 0 1 3\nannulla 1 0\nannullato 0 0 7 995\nfine 1 5 7 0\nfine 1 0 7 0\nrifiutato 0 0 9 1225\ndoppia 1 1 0 109\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// Percorsi e testi di `shlwapi`, e quello che da noi non c'è (`apps/win/percorsi.c`).
+#[test]
+fn percorsi() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-percorsi-x86_64.exe")], "", None, |_| {});
+    let attesa = concat!(
+        "due.txt|uno\\|.gz||\n", "C:\\uno|C:\\||C:\\uno|C:\\uno.bak|uno.exe|\n", "due|C:\\uno\\|C:\\uno|C:\\|\"due parole\"|due parole|\\\\pc\\dati|C:\\a|\n",
+        "C:\\uno\\tre.txt|C:\\tre|D:\\x|C:\\uno\\due\\tre|C:\\b|\n", "100 101 10 10 16\n", "1101\n", "C:\\una\\cart...\\nome.txt|C:\\due parole\\a.txt|10\n",
+        "Due Tre|/c|=b|0 0 -1 -1\n", "ciao|31 -12|900 bytes|1.46 KB|94.1 MB|5.00 GB\n", "copia\n", "1 1 38 1 0\n", "12 1 01\n", "due uno\n"
+    );
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// Un programma che ne avvia altri (`apps/win/figli.c`), e un tasto preso senza Invio.
+#[test]
+fn figli() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-figli-x86_64.exe")], "", None, |_| {});
+    let attesa = "avviato 1\ndice: figlio 'leggi' 'due parole' ciao\nsua\nuscito 300, numero 1\ndorme 1 259, fermato 0 7\nfiglio 'uno' '' mia\nsystem 300\npopen 300: figlio 'uno' '' mia\nfiglio 'tre' '' mia\nspawn 300\nmanca 0 2\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+    // Una lettera, una freccia (due numeri) e Invio, poi una riga come sempre, con l'eco.
+    let mut n = 0;
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-tasti-x86_64.exe")], "", Some((80, 24)), |s| {
+        n += 1;
+        match n { 20 => s.type_in(b"q\x1b[A\r"), 60 => s.type_in(b"ciao\r"), 100 => s.type_in(b"z"), _ => {} }
+    });
+    assert_eq!((r.out.replace('\r', "").as_str(), r.code), ("113 224 72 13\nciao\nriga ciao\nPress any key to continue . . . \n", 5), "{}", r.err);
 }
 
 /// Eccezioni (`apps/win/cpp.cpp`), nelle tre forme dei compilatori: MinGW, Visual C++ di prima del 2019 e di oggi.
