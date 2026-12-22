@@ -26,7 +26,7 @@ const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), (
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
 const GTK: &str = "librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base";
 /// Chi disegna finestre e sa parlare Wayland, col pacchetto che gli serve per farlo.
-const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5"), ("libqt6gui6", "qt6-wayland"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", "")];
+const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5,qt5-xdgdesktopportal-platformtheme"), ("libqt6gui6", "qt6-wayland,qt6-xdgdesktopportal-platformtheme"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", "")];
 /// Chi sa solo parlare X11.
 const X11: &[&str] = &["libx11-6", "libxcb1"];
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
@@ -44,10 +44,16 @@ if [ ! -e "$d/fatto" ]; then
 fi
 [ ! -e "$d/gschemas.compiled" ] || export GSETTINGS_SCHEMA_DIR="$d"
 [ ! -s "$d/loaders.cache" ] || export GDK_PIXBUF_MODULE_FILE="$d/loaders.cache"
-export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none GTK_USE_PORTAL=0
+export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none
 export GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software
+# Per aprire e salvare si chiede al sistema (cushion/src/dbus.rs).
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GTK_USE_PORTAL=1 GDK_DEBUG=portals QT_QPA_PLATFORMTHEME=xdgdesktopportal
+[ ! -e $L/libgtk-3.so.0 ] || export LD_PRELOAD=/usr/lib/haiku/hgtk.so
 exec "PROGRAMMA" "$@"
 "#;
+
+/// Le app GTK 3 con una finestra loro per i file (`apps/hgtk`).
+const HGTK: &[u8] = include_bytes!("../../bin/hgtk-x86_64.so");
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
 enum Da {
@@ -567,6 +573,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         let s = AVVIA.replace("VERSIONE", &versione(&p.versione)).replace("PROGRAMMA", &format!("/{entry}"));
         entry = "usr/lib/haiku/avvia".into();
         fab.file.insert(entry.clone(), pronto(s.into(), EXEC));
+        fab.file.insert("usr/lib/haiku/hgtk.so".into(), pronto(HGTK.into(), 0));
         // Chiudere e ridurre stanno già nel titolo del foglio.
         fab.file.insert("usr/share/glib-2.0/schemas/zz_haiku.gschema.override".into(), pronto("[org.gnome.desktop.wm.preferences]\nbutton-layout=':'\n[org.gnome.desktop.interface]\ncursor-theme='haiku'\n".into(), 0));
         schermo = "window = \"640x480\"\n";
