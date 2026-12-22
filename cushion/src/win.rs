@@ -31,6 +31,8 @@ pub(crate) struct Win {
     links: usize,
     /// Modelli dei dati per thread, uno per modulo che ne ha: indirizzo dei byte, quanti, zeri dopo.
     tls: Vec<(u64, u64, u64)>,
+    /// Dove si cercano le librerie: la cartella del programma, e quelle che ha aggiunto lui.
+    dirs: Vec<u64>,
     cmd: u64,
     /// La stessa in UTF-8, fatta alla prima richiesta.
     cmd_a: u64,
@@ -42,11 +44,15 @@ pub(crate) struct Win {
     sizes: BTreeSet<(u64, u64)>,
     /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
     areas: BTreeMap<u64, u64>,
+    /// Le memorie condivise (`Obj::Area`): dove, quanta, viste. Vanno via quando nessuno le tiene più.
+    shared: Vec<(u64, u64, Rc<Cell<u32>>)>,
     slots: u64,
     /// Dove il programma riceve gli errori della CPU (`haiku_fault` in `apps/hcrt`); 0: non è pronto.
     fault: u64,
     /// Thread nati fermi (`CREATE_SUSPENDED`), con ingresso e argomento: aspettano `ResumeThread`.
     frozen: BTreeMap<i32, (u64, u64)>,
+    /// Com'è finito ogni thread, finché si ricorda (`ENDED`).
+    ended: BTreeMap<i32, u32>,
 }
 
 /// Le funzioni che ci sono, in ordine (`build.rs`).
@@ -60,6 +66,7 @@ const HEAD: u64 = 16;
 const MARK: u64 = 0x6861_696B_7520_6865;
 /// Pezzi liberi che si ricordano al massimo: stanno nella memoria del sistema, non del programma.
 const HOLES: usize = 1 << 19;
+const ENDED: usize = 1 << 12;
 /// Byte di un passaggio, e di tutti.
 const STUB: u64 = 64;
 const STUBS: u64 = 4096 * STUB;
@@ -97,6 +104,8 @@ const BAD: u64 = u64::MAX;
 const THIS: u64 = u64::MAX - 1;
 /// `TEB`: ultimo errore.
 const LAST: u64 = 0x68;
+/// Oltre la fine del `TEB`: dove finisce la memoria del thread.
+const END: u64 = 2 * PAGE - 8;
 /// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
 const SHARED: u64 = 0x7FFE_0000;
 /// Versione che si dichiara: Windows 10 22H2.
@@ -346,6 +355,16 @@ impl Win {
         mem::up(self.tls.iter().map(|t| (t.1 + t.2 + 63) & !63).sum::<u64>().max(1)).unwrap_or(PAGE)
     }
 
+    /// I dati per thread del modulo numero `i`, in `to`, per il thread di `teb`.
+    fn tls_fill(&self, mem: &mut Mem, teb: u64, i: usize, to: u64) -> Result<(), i64> {
+        let (at, n, _) = self.tls[i];
+        for o in (0..n).step_by(CHUNK as usize) {
+            let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
+            mem.write(to + o, &bytes)?;
+        }
+        mem.write(teb + 2 * PAGE + 8 * i as u64, &to.to_le_bytes())
+    }
+
     /// Stack, `TEB` e dati per thread; dà la CPU pronta a chiamare `entry(arg)`.
     fn thread(&mut self, mem: &mut Mem, pid: i32, tid: i32, entry: u64, arg: u64, stack: u64) -> Result<Cpu, i64> {
         let stack = mem::up(stack.clamp(1 << 20, 64 << 20)).ok_or(ENOMEM)?;
@@ -353,16 +372,11 @@ impl Win {
         let low = mem.free(len + PAGE, mem.top)? + PAGE;
         mem.map(low, len, R | W)?;
         let (top, teb, mut data) = (low + stack, low + stack, low + stack + 3 * PAGE);
-        let slot0 = teb + 2 * PAGE;
-        for (i, &(at, n, zeros)) in self.tls.iter().enumerate() {
-            for o in (0..n).step_by(CHUNK as usize) {
-                let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
-                mem.write(data + o, &bytes)?;
-            }
-            mem.write(slot0 + 8 * i as u64, &data.to_le_bytes())?;
-            data += (n + zeros + 63) & !63;
+        for i in 0..self.tls.len() {
+            self.tls_fill(mem, teb, i, data)?;
+            data += (self.tls[i].1 + self.tls[i].2 + 63) & !63;
         }
-        for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, slot0), (0x60, self.peb)] {
+        for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, teb + 2 * PAGE), (0x60, self.peb), (END, low + len)] {
             mem.write(teb + o, &v.to_le_bytes())?;
         }
         // All'ingresso di una funzione rsp + 8 è multiplo di 16.
@@ -591,8 +605,14 @@ impl Session {
             "ExitThread" => {
                 // Stack, `TEB` e dati del thread tornano liberi (gli ultimi li libera la fine del processo).
                 let low = self.m(t)?.u64(teb + 0x10)?;
-                let end = teb + 3 * PAGE + win.tls_len();
+                let end = self.m(t)?.u64(teb + END)?;
                 let _ = self.m(t)?.unmap(low, end.saturating_sub(low));
+                if a[0] as u32 != 0 {
+                    win.ended.insert(tid, a[0] as u32);
+                }
+                if win.ended.len() > ENDED {
+                    win.ended.pop_first();
+                }
                 return self.leave(t, a[0]);
             }
             "ExitProcess" | "TerminateProcess" | "FatalExit" => {
@@ -774,6 +794,8 @@ impl Session {
                 let mem = self.m(t)?;
                 if name == "VirtualFree" && a[2] & 0x4000 != 0 {
                     or!(mem.discard(a[0], a[1]), 0);
+                } else if let Some(s) = win.shared.iter().find(|s| name != "VirtualFree" && (s.0..s.0 + s.1).contains(&a[0])) {
+                    s.2.set(s.2.get().saturating_sub(1));
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
                     or!(mem.unmap(a[0], n), 0);
@@ -797,11 +819,38 @@ impl Session {
                 put!(a[1], &b);
                 48
             }
+            // Senza un file: memoria del programma, uguale per tutte le sue viste.
+            "CreateFileMappingW" if a[0] as i32 == -1 => {
+                let mut k = 0;
+                while let Some((at, n, c)) = win.shared.get(k) {
+                    if c.get() == 0 && Rc::strong_count(c) == 1 {
+                        let _ = self.m(t)?.unmap(*at, *n);
+                        win.shared.swap_remove(k);
+                    } else {
+                        k += 1;
+                    }
+                }
+                let n = or!(mem::up((a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF).filter(|&n| n > 0).ok_or(EINVAL), 0);
+                let mem = self.m(t)?;
+                let at = or!(mem.free(n, mem.top), 0);
+                or!(mem.map(at, n, R | W), 0);
+                let c = Rc::new(Cell::new(0));
+                win.shared.push((at, n, c.clone()));
+                handle(self.add(t, Obj::Area(at, n, c), 0).map_err(|_| Halt::E(EMFILE))?)
+            }
             "CreateFileMappingW" => {
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
             }
             "MapViewOfFile" => {
+                if let Some(Obj::Area(at, n, c)) = obj!(a[0]) {
+                    let off = a[2] << 32 | a[3] & 0xFFFF_FFFF;
+                    if off >= n || a[4] > n - off {
+                        fail!(5, 0);
+                    }
+                    c.set(c.get() + 1);
+                    return Ok(at + off);
+                }
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
                 let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
@@ -831,6 +880,16 @@ impl Session {
                 let Some(Obj::Thread(id)) = obj!(a[0]) else { fail!(6, 0xFFFF_FFFF) };
                 let (Some((entry, arg)), Some(x)) = (win.frozen.remove(&id), self.tasks.iter_mut().find(|x| x.tid == id)) else { return Ok(0) };
                 (x.cpu.regs[RIP], x.cpu.regs[RCX], x.waiting) = (entry, arg, false);
+                1
+            }
+            "GetExitCodeThread" => {
+                let id = match (a[0], obj!(a[0])) {
+                    (THIS, _) => tid,
+                    (_, Some(Obj::Thread(id))) => id,
+                    _ => fail!(6, 0),
+                };
+                let code = if self.tasks.iter().any(|x| x.tid == id) { 259 } else { win.ended.get(&id).copied().unwrap_or(0) };
+                put32!(a[1], code);
                 1
             }
             "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
@@ -1050,6 +1109,13 @@ impl Session {
                 put64!(a[3], h);
                 1
             }
+            "CreatePipe" => {
+                self.pipe(t, a[0], 0)?;
+                let b = self.m(t)?.get(a[0], 8)?;
+                put64!(a[0], handle(le(&b, 0, 4)));
+                put64!(a[1], handle(le(&b, 4, 4)));
+                1
+            }
             "GetFileType" => match obj!(a[0]) {
                 Some(Obj::Tty(_)) if self.tty.is_none() => 3,
                 Some(Obj::Tty(_) | Obj::Null) => 2,
@@ -1062,7 +1128,7 @@ impl Session {
                 put32!(a[1], if fd(a[0]) == 0 { 0x1F7 } else { 7 });
                 1
             }
-            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "FreeLibrary" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
+            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };
@@ -1105,9 +1171,15 @@ impl Session {
             "ReadFile" | "WriteFile" => {
                 let v = [(a[1], a[2] & 0xFFFF_FFFF)];
                 // Con `OVERLAPPED` la posizione sta lì dentro (e l'operazione finisce subito).
-                let off = if a[4] != 0 { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
+                let pipe = matches!(obj!(a[0]), Some(Obj::Pipe(..) | Obj::Tty(_)));
+                let off = if a[4] != 0 && !pipe { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
                 let done = if name == "ReadFile" { self.readv(w, t, fd(a[0]), &v, off) } else { self.writev(w, t, fd(a[0]), &v, off) };
                 match done {
+                    // La fine: di una pipe (109), o oltre l'ultimo byte chiesto con la sua posizione (38).
+                    Ok(0) if name == "ReadFile" && v[0].1 > 0 && (matches!(obj!(a[0]), Some(Obj::Pipe(..))) || off.is_some()) => {
+                        put32!(a[3], 0);
+                        fail!(if off.is_some() { 38 } else { 109 }, 0)
+                    }
                     Ok(n) => {
                         put32!(a[3], n);
                         if a[4] != 0 {
@@ -1390,7 +1462,7 @@ impl Session {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 wput!(a[1], a[2], format!("\\\\?\\{}", to_win(&Self::full(w, id))))
             }
-            "GetModuleFileNameW" => wput!(a[1], a[2], win.exe.clone()),
+            "GetModuleFileNameW" => wput!(a[1], a[2], win.modules.iter().find(|m| m.base == a[0]).map_or(&win.exe, |m| &m.path).clone()),
             "GetTempPathW" => wput!(a[1], a[0], String::from("C:\\tmp\\")),
             "GetLongPathNameW" => wput!(a[1], a[2], to_win(&unix!(a[0]))),
             "GetWindowsDirectoryW" => wput!(a[0], a[1], String::from("C:\\Windows")),
@@ -1446,7 +1518,7 @@ impl Session {
                 }
                 1
             }
-            "GetModuleHandleW" | "GetModuleHandleA" | "LoadLibraryExW" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryA" => {
+            "GetModuleHandleW" | "GetModuleHandleA" => {
                 if a[0] == 0 {
                     return Ok(win.base);
                 }
@@ -1456,8 +1528,65 @@ impl Session {
                     None => fail!(126, 0),
                 }
             }
+            // Di chi è un indirizzo (4), o una libreria per nome.
             "GetModuleHandleExW" => {
-                put64!(a[2], win.base);
+                let h = match a[1] {
+                    0 => Some(win.base),
+                    p if a[0] & 4 != 0 => win.modules.iter().find(|m| (m.base..m.base + m.len).contains(&p)).map(|m| m.base),
+                    p => win.handle(&wstr!(p)),
+                };
+                put64!(a[2], h.unwrap_or(0));
+                if h.is_none() {
+                    fail!(126, 0);
+                }
+                1
+            }
+            // `LoadLibrary` (`apps/hcrt`): nome, modo, e dove scrivere quante librerie nuove ci sono, con base e avvio di ognuna.
+            // Senza nome: quella a `modo` non è partita, e chi la richiede non deve trovarla.
+            "HaikuLoad" => {
+                if a[0] == 0 {
+                    win.modules.iter_mut().filter(|m| m.base == a[1]).for_each(|m| (m.name, m.path) = Default::default());
+                    return Ok(0);
+                }
+                let (n, cwd, had, mut order) = (wstr!(a[0]), self.p(t)?.cwd, win.tls.len(), Vec::new());
+                let (mem, at) = (self.m(t)?, win.stubs);
+                mem.protect(at, STUBS, R | W)?;
+                let r = win.load(w, mem, cwd, &n, a[1] & 0x62 != 0, &mut order);
+                mem.protect(at, STUBS, R | X)?;
+                let h = match r {
+                    Ok(h) => h,
+                    Err(e) => fail!(e, 0),
+                };
+                // I thread che ci sono già non hanno ancora i dati per thread delle librerie nuove.
+                for i in had..win.tls.len() {
+                    for gs in self.tasks.iter().filter(|x| x.pid == pid).map(|x| x.cpu.gs).collect::<Vec<_>>() {
+                        let mem = self.m(t)?;
+                        let (_, n, zeros) = win.tls[i];
+                        let len = mem::up((n + zeros).max(1)).ok_or(ENOMEM)?;
+                        let to = mem.free(len, mem.top)?;
+                        mem.map(to, len, R | W)?;
+                        win.tls_fill(mem, gs, i, to)?;
+                    }
+                }
+                let mut b = pack(&[(order.len() as u64, 8)]);
+                b.extend(win.starts(&order));
+                put!(a[2], &b);
+                h
+            }
+            "FreeLibrary" => {
+                win.free_lib(self.m(t)?, a[0]);
+                1
+            }
+            // Cartelle in più dove cercare le librerie.
+            "SetDllDirectoryW" | "AddDllDirectory" => {
+                if a[0] != 0 {
+                    let path = unix!(a[0]);
+                    match Self::walk(w, self.p(t)?.cwd, &path, true, 0) {
+                        Ok(d) if win.dirs.contains(&d) => {}
+                        Ok(d) if win.dirs.len() < 64 => win.dirs.push(d),
+                        _ => fail!(2, 0),
+                    }
+                }
                 1
             }
             "GetProcAddress" => {
@@ -1466,9 +1595,17 @@ impl Session {
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
                 let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
+                    Some(m) if n.is_empty() && win.modules[m].name == "huser.dll" => pe::by_number("comctl32", a[1]).map_or(Ok(None), |n| win.export(mem, m, n, 0, 0)),
                     Some(m) => win.export(mem, m, &n, a[1], 0),
                     None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
-                    None => win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)),
+                    None => match win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)) {
+                        // Le finestre, se ci sono; e quello che offre il programma stesso.
+                        Ok(None) => match win.modules.iter().position(|m| m.name == "huser.dll").map_or(Ok(None), |m| win.export(mem, m, &n, 0, 0)) {
+                            Ok(None) => win.export(mem, 0, &n, a[1], 0),
+                            r => r,
+                        },
+                        r => r,
+                    },
                 };
                 mem.protect(at, STUBS, R | X)?;
                 match or!(r, 0) {

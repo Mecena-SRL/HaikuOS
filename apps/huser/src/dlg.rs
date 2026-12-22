@@ -291,15 +291,28 @@ unsafe extern "system" fn ask(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     }
 }
 
-unsafe fn message(owner: Hwnd, text: Vec<u16>, title: Vec<u16>, kind: u32, icon: usize) -> i32 {
-    let icon = match kind >> 4 & 15 { 0 => 0, 8 => icon, k => res::LoadIconW(0, 32512 + (k as usize).min(4)) };
-    // Un modello senza controlli: li mette `ask`, che sa quanto è lungo il testo.
+/// Un dialogo da un modello senza controlli: li mette `f` quando riceve `WM_INITDIALOG`.
+unsafe fn bare(owner: Hwnd, title: &[u16], f: usize, param: isize) -> isize {
     let mut t: Vec<u16> = Vec::from([0, 0x90C8, 0, 0, 0, 0, 0, 100, 40, 0, 0]);
-    let title = if title.is_empty() { (if italian() { "Errore" } else { "Error" }).encode_utf16().collect() } else { title };
     t.extend(title.iter().copied().take_while(|&c| c != 0));
     t.extend([0, 0]);
+    run(0, t.as_ptr() as *const u8, owner, f, param, true)
+}
+type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
+pub unsafe fn open(owner: Hwnd, title: &str, f: Proc, param: isize) -> isize {
+    bare(owner, &title.encode_utf16().collect::<Vec<_>>(), f as *const () as usize, param)
+}
+/// Un controllo in un dialogo, in punti, col carattere di sistema.
+pub unsafe fn add(h: Hwnd, class: &str, t: &str, style: u32, r: Rect, id: usize) -> Hwnd {
+    let c = CreateWindowExW(4, wide(class.as_bytes()).as_ptr(), wide(t.as_bytes()).as_ptr(), WS_CHILD | WS_VISIBLE | style, r.l, r.t, r.w(), r.h(), h, id, 0, 0);
+    send(c, 0x30, dc::GetStockObject(17), 0);
+    c
+}
+unsafe fn message(owner: Hwnd, text: Vec<u16>, title: Vec<u16>, kind: u32, icon: usize) -> i32 {
+    let icon = match kind >> 4 & 15 { 0 => 0, 8 => icon, k => res::LoadIconW(0, 32512 + (k as usize).min(4)) };
+    let title = if title.is_empty() { (if italian() { "Errore" } else { "Error" }).encode_utf16().collect() } else { title };
     let a = Ask { text, kind, icon };
-    run(0, t.as_ptr() as *const u8, owner, ask as *const () as usize, &a as *const Ask as isize, true).max(0) as i32
+    bare(owner, &title, ask as *const () as usize, &a as *const Ask as isize).max(0) as i32
 }
 
 w! {

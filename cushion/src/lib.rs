@@ -167,6 +167,8 @@ pub(crate) enum Obj {
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
     Thread(i32),
+    /// Memoria senza un file (`CreateFileMapping`): dove sta, quanta, e quante viste ne ha il programma.
+    Area(u64, u64, Rc<Cell<u32>>),
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),

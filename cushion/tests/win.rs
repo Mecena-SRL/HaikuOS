@@ -46,6 +46,40 @@ fn dll_e_thread() {
     assert_eq!((r.out.as_str(), r.code), ("dalla dll 40, 42 43\n4000 4000\n", 0), "{}", r.err);
 }
 
+/// Librerie caricate a programma avviato (`apps/win/carica.c`): una che manca, una che non vuole partire, un plugin con la
+/// sua libreria accanto e i dati per thread, le finestre, e una aperta solo per leggerla.
+#[test]
+fn plugin() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-carica-x86_64.exe")], "", None, |_| {});
+    let attesa = "manca: 0 126\nnon parte: 0 1114 0\n48 49, di nuovo la stessa: 1\nthread: 49 49, di chi: 1, plugin.dll\nschermo: 1\nda leggere: 600\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
+/// Il registro (`apps/win/registro.c`): un'app installata lo ritrova la volta dopo; senza la sua cartella dura finché gira.
+#[test]
+fn registro() {
+    // Il programma sta anche lui nella cartella finta: quella vera, se c'è, da qui non si vede.
+    let exe = "/home/user/registro.exe";
+    let mut f = Real::new();
+    f.tree.borrow_mut().put(exe, What::File, std::fs::read(bin("win-registro-x86_64.exe")).unwrap(), true).unwrap();
+    let r = run(&mut f, "/tmp", &[exe, "scrivi"], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("prima 2, creata 1, via 0 2\npiena 5, vuota 0\n", 0), "{}", r.err);
+    let letto = "4 800, corto 234 11, 20 1, Windows_NT\\qui 1\nchiavi 1 (7), valori 3: Nome Larghezza Dove, File 0, File 2\nversione 19045, tolta 0 2\n";
+    let r = run(&mut f, "/tmp", &[exe], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), (letto, 0), "{}", r.err);
+    let r = run(&mut f, "/tmp", &[exe], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("non c'e'\n", 1), "{}", r.err);
+}
+
+/// Le funzioni di sistema più rare (`apps/win/sistema.c`).
+#[test]
+fn sistema() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-sistema-x86_64.exe")], "", None, |_| {});
+    let attesa = "dalla pipe, poi 0 109\nvista: 42, chiuse 1 1 1\nriusata: 200\nAppData\\Roaming, c'e': 1, 4: C:\\un posto\\a.exe|due tre|qu\"attro\n\
+        {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D} 1 0, 5\nsid 1 12 1\n";
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
 /// Eccezioni (`apps/win/cpp.cpp`), nelle tre forme dei compilatori: MinGW, Visual C++ di prima del 2019 e di oggi.
 /// Poi una che nessuno prende: il programma si chiude e dice perché.
 #[test]

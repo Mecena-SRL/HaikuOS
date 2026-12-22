@@ -41,7 +41,9 @@ mod io;
 mod k32;
 mod low;
 mod math;
+mod reg;
 mod seh;
+mod shell;
 mod start;
 mod stdlib;
 mod string;
@@ -64,8 +66,10 @@ extern "system" {
     pub fn HeapSize(h: usize, flags: u32, p: *const u8) -> usize;
     pub fn GetProcessHeap() -> usize;
     pub fn GetLastError() -> u32;
+    pub fn SetLastError(e: u32);
     pub fn ExitProcess(code: u32) -> !;
     pub fn ExitThread(code: u32) -> !;
+    pub fn FreeLibrary(m: usize) -> i32;
     pub fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, id: *mut u32) -> Handle;
     pub fn GetStdHandle(n: i32) -> Handle;
     pub fn CloseHandle(h: Handle) -> i32;
@@ -98,10 +102,11 @@ extern "system" {
     pub fn TlsAlloc() -> u32;
     pub fn GetCurrentProcessId() -> u32;
 }
-// Nostre: chi riceve gli errori della CPU, e la fine per un'eccezione che nessuno ha preso.
+// Nostre: chi riceve gli errori della CPU, le librerie caricate a programma avviato, e la fine per un'eccezione che nessuno ha preso.
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     pub fn HaikuFault(to: usize);
+    pub fn HaikuLoad(name: *const u16, how: usize, list: *mut usize) -> usize;
     pub fn HaikuDie(code: u32, at: usize, a: usize, b: usize) -> !;
 }
 #[link(name = "bcryptprimitives", kind = "raw-dylib")]

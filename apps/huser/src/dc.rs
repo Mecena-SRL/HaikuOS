@@ -943,6 +943,9 @@ w! {
     }
     // Una tavolozza di sistema non c'è: i colori sono tutti.
     fn CreatePalette(_p: *const u8) -> usize { GetStockObject(0) }
+    fn SetPaletteEntries(_p: usize, _i: u32, n: u32, _e: *const u8) -> u32 { n }
+    fn UnrealizeObject(_p: usize) -> i32 { 1 }
+    fn UpdateColors(_h: usize) -> i32 { 1 }
     fn SelectPalette(_h: usize, p: usize, _b: i32) -> usize { p }
     fn RealizePalette(_h: usize) -> u32 { 0 }
     fn GetNearestColor(_h: usize, c: u32) -> u32 { c & 0xFF_FFFF }
