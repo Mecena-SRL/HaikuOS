@@ -747,6 +747,67 @@ pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme
     r
 }
 
+/// Quanto spazio lascia in fondo un elenco perché la capsula dei comandi non copra le ultime righe.
+pub fn scelti_h(th: &Theme) -> i32 {
+    alta_scelti(th) + 20
+}
+
+fn alta_scelti(th: &Theme) -> i32 {
+    if th.row_h >= 44 { 52 } else { th.fs * 40 / 13 }
+}
+
+/// La capsula della scelta multipla (bibbia, «Scelta multipla»): il conto, i comandi, la ×. Ritorna dove si
+/// preme ognuno; per ultima la capsula intera, col comando 0.
+pub fn scelti(p: &mut Painter, ic: &mut Icons, s: &crate::app::Scelti, th: &Theme) -> alloc::vec::Vec<(Rect, u16)> {
+    let (fs, h) = (th.fs, alta_scelti(th));
+    let (b, seg, tr) = (h - 12, fs * 16 / 13, crate::lang::tr);
+    let conto = p.text_w_ex(fs, &s.conto, crate::text::Face::Ui, Weight::Bold);
+    let nome = |v: &crate::app::MenuItem| String::from(tr(&v.label).trim_end_matches('…'));
+    // Con le parole se ci stanno, se no solo i segni; sempre col puntatore sopra il cartellino dice il nome.
+    let largo = |p: &mut Painter, parole: usize| s.verbi.iter().enumerate().map(|(k, v)| if k < parole { 24 + seg + p.text_w(fs, &nome(v)) } else { b + 2 }).sum::<i32>();
+    let fisso = 16 + conto + 19 + 11 + b + 6;
+    let posto = s.area.w - 24;
+    let parole = [2, 1, 0].into_iter().find(|&n| fisso + largo(p, n) <= posto).unwrap_or(0);
+    // Dove non ci stanno nemmeno i segni restano i primi e l'ultimo; gli altri sono nel menu.
+    let via = ((fisso + largo(p, parole) - posto).max(0) + b + 1) / (b + 2);
+    let (n, w) = (s.verbi.len() as i32, fisso + largo(p, parole) - via * (b + 2));
+    let r = Rect::new(s.area.cx() - w / 2, s.area.b() - h - 12, w, h);
+    p.shadow(r, h / 2, 16, 3, rgba(th.shadow, if th.dark { 150 } else { 90 }));
+    p.rrect(r, h / 2, th.window);
+    p.stroke(r, h / 2, 1, th.sep);
+    _ = p.tocco(r);
+    p.text_b(r.x + 16, r.cy() - fs * 5 / 8, fs, &s.conto, th.text);
+    let filo = |p: &mut Painter, x: i32| p.fill(Rect::new(x, r.cy() - 9, 1, 18), th.sep);
+    let mut x = r.x + 16 + conto + 12;
+    filo(p, x);
+    x += 7;
+    let mut v = alloc::vec::Vec::new();
+    for (k, m) in s.verbi.iter().enumerate().filter(|v| (v.0 as i32) < n - 1 - via || v.0 as i32 == n - 1) {
+        let n = if k < parole { nome(m) } else { String::new() };
+        let q = Rect::new(x, r.y + 6, if n.is_empty() { b } else { 22 + seg + p.text_w(fs, &n) }, b);
+        let su = if m.enabled { p.tocco(q) as usize } else { 0 };
+        p.rrect(q, b / 2, [0, th.hover, th.sel_soft][su]);
+        let ink = if !m.enabled { th.spento } else { th.text };
+        if let Some(sy) = m.sym {
+            draw_sym(p, ic, sy, Rect::new(if n.is_empty() { q.cx() - seg / 2 } else { q.x + 8 }, q.cy() - seg / 2, seg, seg), ink);
+        }
+        p.text(q.x + 14 + seg, q.cy() - fs * 5 / 8, fs, &n, ink);
+        if m.enabled {
+            v.push((q, m.id));
+        }
+        x += q.w + 2;
+    }
+    x += 4;
+    filo(p, x);
+    let q = Rect::new(x + 7, r.y + 6, b, b);
+    let su = p.tocco(q) as usize;
+    p.rrect(q, b / 2, [0, th.hover, th.sel_soft][su]);
+    draw_sym(p, ic, Sym::Close, q.centered(10, 10), if su > 0 { th.text } else { th.text2 });
+    v.push((q, s.lascia));
+    v.push((r, 0));
+    v
+}
+
 /// Alta quanto serve alla fascia, col suo margine.
 pub fn fascia_h(th: &Theme) -> i32 {
     th.fs * 40 / 13 + 12

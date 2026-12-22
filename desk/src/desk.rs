@@ -73,6 +73,8 @@ pub struct Win {
     fascia: Option<crate::app::Fascia>,
     fascia_via: bool,
     fascia_r: [Rect; 2],
+    /// I comandi della scelta multipla come sono disegnati (`ui::scelti`).
+    scelti_r: Vec<(Rect, u16)>,
     /// Fascicolo del foglio (0 = da solo): si vede solo quello davanti, gli altri sono posati.
     pub stack: u32,
     /// Il suo posto fra le schede, e le righe delle schede sotto l'intestazione.
@@ -1337,7 +1339,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -3751,6 +3753,9 @@ impl Desk {
     /// posto vero della riga e il tasto torna lassù.
     fn cartellino_at(&self, x: i32, y: i32) -> Option<(Rect, String)> {
         let i = self.win_at(x, y)?;
+        if let Some(t) = self.scelti_nome(i, x, y) {
+            return Some(t);
+        }
         let d = self.riga_alta(i).filter(|(r, _)| r.contains(x, y) && !self.wins[i].app.has_toolbar()).map_or((0, 0), |(_, d)| d);
         self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s))
     }
@@ -4304,7 +4309,7 @@ impl Desk {
                 }
                 return self.touched(id);
             }
-            if self.campo_premi(i, x, y, clicks) {
+            if self.campo_premi(i, x, y, clicks) || self.scelti_premi(i, x, y) {
                 return self.touched(id);
             }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
@@ -7228,6 +7233,7 @@ impl Desk {
             p.mano = mano.filter(|_| dentro);
             cx.th = vero;
             self.wins[i].app.draw(&mut cx, p, area, fa);
+            self.wins[i].scelti_r = self.wins[i].app.scelti().map_or(Vec::new(), |s| ui::scelti(p, cx.icons, &s, &th));
             p.mano = mano.filter(|_| !dentro);
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
