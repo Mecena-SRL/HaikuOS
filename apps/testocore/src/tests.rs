@@ -75,7 +75,7 @@ fn cerca_sostituisci_e_vai_alla_riga() {
 #[test]
 fn sostituisci_sta_sotto_il_titolo() {
     let mut t = Testo::new("uno due\ndue", "n.txt");
-    t.resize(Metrics { w: 600, h: 400, lh: 20, fs: 13, adv64: 512, cells: false });
+    t.resize(Metrics { w: 600, h: 400, lh: 20, fs: 13, adv64: 512, cells: false, dito: false });
     t.key(K_SYS | SYS_CERCA | 1);
     typed(&mut t, "due");
     t.key(ctrl('r'));

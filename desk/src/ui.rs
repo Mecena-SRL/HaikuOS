@@ -298,6 +298,21 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
     th.text
 }
 
+/// Scelta e passaggio dentro il contenuto (file, messaggi, persone): velo e filo di luce, grigia se
+/// il foglio non ha il fuoco. La capsula piena (`riga`) è solo della barra laterale e dei menu.
+pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot: bool) {
+    let rad = crate::stile::CURVA_RIQUADRO;
+    if sel {
+        p.rrect(r, rad, if active { fade(th.accent, 56) } else { th.sel_soft });
+        if active {
+            p.stroke(r, rad, 1, fade(th.accent, 150));
+        }
+    } else if hot {
+        p.rrect(r, rad, fade(th.accent, 20));
+        p.stroke(r, rad, 1, fade(th.accent, 80));
+    }
+}
+
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);

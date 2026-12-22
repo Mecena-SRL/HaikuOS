@@ -1140,7 +1140,7 @@ impl Files {
                     if row.b() < area.y || row.y > area.b() || via(p, id, row) {
                         continue;
                     }
-                    mark(p, row, 5, &th, pane.sel.contains(&id), active, hot(id));
+                    ui::scelta(p, row, &th, pane.sel.contains(&id), active, hot(id));
                     let k = rh - 6;
                     self.draw_icon(cx, p, id, Rect::new(row.x + 4, row.y + 3, k, k));
                     if let Some((rid, tf)) = &pane.rename {
@@ -1192,7 +1192,7 @@ impl Files {
                     if via(p, id, box_r) {
                         continue;
                     }
-                    mark(p, box_r, 6, &th, sel, active, hot(id));
+                    ui::scelta(p, box_r, &th, sel, active, hot(id));
                     self.draw_icon(cx, p, id, ir);
                     // Segno per selezionare senza Ctrl, sul file sotto il puntatore (Dolphin).
                     if self.hot == Some((pi, id)) && isz >= 48 {
@@ -1257,7 +1257,7 @@ impl Files {
                     if !sel && !hot(id) && i % 2 == 1 {
                         p.rrect(rr, 5, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
                     }
-                    mark(p, rr, 5, &th, sel, active, hot(id));
+                    ui::scelta(p, rr, &th, sel, active, hot(id));
                     let k = rh - 8;
                     // Albero (Dolphin): rientro per livello e triangolo per le cartelle.
                     let ind = dep * 16 + 14;
@@ -1314,7 +1314,7 @@ impl Files {
                             continue;
                         }
                         let sel = if last { pane.sel.contains(&id) } else { Some(id) == next };
-                        mark(p, row.inset_xy(5, 1), 5, &th, sel, last && active, last && hot(id));
+                        ui::scelta(p, row.inset_xy(5, 1), &th, sel, last && active, last && hot(id));
                         let k = rh - 8;
                         self.draw_icon(cx, p, id, Rect::new(row.x + 10, row.y + 4, k, k));
                         p.text_fit(row.x + k + 16, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, cx.fs.label(id), th.text, cr.w - k - 40, Weight::Regular);
@@ -1528,19 +1528,6 @@ impl Files {
     /// File sotto il puntatore in uno qualsiasi dei riquadri.
     fn hit_any(&self, x: i32, y: i32) -> Option<(usize, Id)> {
         self.tab().panes.iter().enumerate().filter(|(_, p)| p.rect.contains(x, y)).find_map(|(i, p)| p.cells.iter().find(|c| c.1.contains(x, y)).map(|c| (i, c.0)))
-    }
-}
-
-/// Selezione e passaggio del puntatore (Dolphin): velo e filo del sigillo; grigio se non a fuoco.
-fn mark(p: &mut Painter, r: Rect, rad: i32, th: &Theme, sel: bool, active: bool, hot: bool) {
-    if sel {
-        p.rrect(r, rad, if active { fade(th.accent, 56) } else { th.sel_soft });
-        if active {
-            p.stroke(r, rad, 1, fade(th.accent, 150));
-        }
-    } else if hot {
-        p.rrect(r, rad, fade(th.accent, 20));
-        p.stroke(r, rad, 1, fade(th.accent, 80));
     }
 }
 

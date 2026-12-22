@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -140,20 +140,19 @@ impl Rubrica {
                 break;
             }
             match *row {
-                Row::Fav => label(o, x + 16, yy + hh - lh, 0, sm, ACCENT, 1, "Preferiti"),
+                Row::Fav => occhiello(o, [x + 14, yy + hh - lh, w - 28, lh], "Preferiti"),
                 Row::Letter(c) => label(o, x + 16, yy + hh - lh, 0, sm, ACCENT, 1 | 4, c.encode_utf8(&mut [0; 4])),
                 Row::C(id) => {
                     let Some(c) = self.book.get(id) else { continue };
-                    if self.sel == Some(id) {
-                        rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, SOFT);
-                    }
+                    scelta(o, [x + 6, yy + 1, w - 12, rh - 2], self.sel == Some(id));
                     let ar = if two { lh - 2 } else { lh / 2 + 2 };
                     avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
                     let (tx, tw) = (x + 24 + 2 * ar, x + w - 34 - 2 * ar);
                     if two {
-                        fit(o, [tx, yy + 4, tw], 0, TEXT, false, &c.name);
+                        let ty = yy + (rh - lh - sm as i32 * 5 / 4) / 2;
+                        fit(o, [tx, ty, tw], 0, TEXT, false, &c.name);
                         let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
-                        fit(o, [tx, yy + 4 + lh, tw], sm, TEXT2, false, &sub);
+                        fit(o, [tx, ty + lh, tw], sm, TEXT2, false, &sub);
                     } else {
                         fit(o, [tx, self.ty(yy, rh), tw], 0, TEXT, false, &c.name);
                     }
@@ -392,10 +391,9 @@ impl Rubrica {
             return self.list(o, [0, 0, w, h]);
         }
         let lw = (w * 34 / 100).clamp(220, 300);
-        rect(o, [0, 0, lw, h], 0, SIDEBAR);
-        rect(o, [lw, 0, 1, h], 0, SEP);
-        self.list(o, [0, 0, lw, h]);
-        let r = [lw + 1, 0, w - lw - 1, h];
+        let r = isola(o, [0, 0, lw, h]);
+        self.list(o, r);
+        let r = [lw, 0, w - lw, h];
         if self.ed.is_some() {
             self.editor(o, r)
         } else if self.dup {

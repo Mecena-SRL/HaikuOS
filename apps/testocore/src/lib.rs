@@ -48,6 +48,7 @@ pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
 pub const SYS_CELLS: u32 = 1 << 26;
+pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
 
@@ -87,11 +88,30 @@ pub struct Metrics {
     pub lh: i32,
     pub fs: i32,
     pub cells: bool,
+    /// Si tocca col dito: righe da almeno 44 punti.
+    pub dito: bool,
+}
+
+impl Metrics {
+    /// Prende le misure della scrivania: il carattere (`SYS_FONT`) o l'area.
+    pub fn misura(&mut self, k: u32) {
+        let f = |s: u32, n: u32| (k >> s & n) as i32;
+        if k & SYS_FONT != 0 {
+            (self.adv64, self.lh, self.fs, self.cells, self.dito) = (f(12, 0xFFF), f(6, 63), f(0, 63), k & SYS_CELLS != 0, k & SYS_DITO != 0);
+        } else {
+            (self.w, self.h) = (f(12, 0xFFF), f(0, 0xFFF));
+        }
+    }
+
+    /// Riga d'elenco e di barra laterale, come `desk/src/stile.rs`.
+    pub fn riga(&self) -> i32 {
+        if self.dito { 46 } else { self.lh + 12 }
+    }
 }
 
 impl Default for Metrics {
     fn default() -> Self {
-        Metrics { w: 680, h: 440, adv64: 8 * 64, lh: 20, fs: 13, cells: false }
+        Metrics { w: 680, h: 440, adv64: 8 * 64, lh: 20, fs: 13, cells: false, dito: false }
     }
 }
 
@@ -921,14 +941,11 @@ impl<S: Side> Testo<S> {
             self.cerca_su(k & 1 != 0);
             true
         } else if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             let mut m = self.m;
             if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (m.adv64, m.lh, m.fs, m.cells) = (f(12, 0xFFF), f(6, 63), f(0, 63), k & SYS_CELLS != 0);
             } else {
-                (m.w, m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                m.misura(k);
             }
             self.resize(m);
             true

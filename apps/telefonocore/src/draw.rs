@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{cerca, item, label, menu, nums, put_str, rect, scelta, verb, Lato, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -115,7 +115,7 @@ impl Telefono {
             };
         }
         // Tablet: la colonna del telefono e a destra la scelta; scrivania: anche le viste a sinistra.
-        let lat = if f == 3 { 210 } else { 0 };
+        let lat = if f == 3 { Lato::largo(w) } else { 0 };
         if lat > 0 {
             self.laterale(o, [0, 0, lat, h]);
         }
@@ -220,9 +220,7 @@ impl Telefono {
     fn riga(&self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4], j: usize, n: u32) {
         let c = &self.log[j];
         let (fs, sm) = (self.m.fs, self.sm());
-        if self.sel == Some(j) && self.forma() >= 2 {
-            rect(o, [x + 6, y + 2, w - 12, h - 4], 10, SOFT);
-        }
+        scelta(o, [x + 6, y + 2, w - 12, h - 4], self.sel == Some(j) && self.forma() >= 2);
         let cy = y + h / 2;
         match self.chi(&c.num) {
             Some(p) => avatar(o, x + 32, cy, 20, &p.name),
@@ -281,35 +279,23 @@ impl Telefono {
     }
 
     /// Scrivania: le viste a sinistra (filtri, Protezione, numeri bloccati) coi conti.
-    fn laterale(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
-        rect(o, [x, y, w, h], 0, SIDEBAR);
-        rect(o, [x + w - 1, y, 1, h], 0, SEP);
-        let (fs, sm) = (self.m.fs, self.sm());
+    fn laterale(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let mut l = Lato::new(o, col, &self.m);
         let (fe, fi) = self.fermate();
         let altre = matches!(self.pagina, Pagina::Protezione | Pagina::Bloccati);
         let voci = [("Chiamate", S_CLOCK, 0), ("Perse", S_IN, self.perse()), ("Segreteria", S_VM, 0), ("Registrazioni", S_REC, 0), ("Spam", S_BLOCK, 0), ("Protezione", S_SHIELD, fe + fi), ("Numeri bloccati", S_LOCK, self.bloccati.len())];
-        let mut yy = y + 12;
-        for (i, (t, s, n)) in voci.iter().enumerate() {
+        for (i, (t, s, n)) in voci.into_iter().enumerate() {
             if i == 5 {
-                rect(o, [x + 16, yy + 4, w - 32, 1], 0, SEP);
-                yy += 14;
+                l.filo(o);
             }
-            let on = match i {
-                0..=4 => !altre && self.filtro == i as u8,
-                5 => self.pagina == Pagina::Protezione,
-                _ => self.pagina == Pagina::Bloccati,
+            let (on, h) = match i {
+                0..=4 => (!altre && self.filtro == i as u8, Hit::Filtro(i as u8)),
+                5 => (self.pagina == Pagina::Protezione, Hit::Prot),
+                _ => (self.pagina == Pagina::Bloccati, Hit::Bloccati),
             };
-            let r = [x + 8, yy, w - 16, 34];
-            if on {
-                rect(o, r, 8, SOFT);
-            }
-            segno(o, x + 18, yy + 8, 18, *s, if on { ACCENT } else { TEXT2 });
-            label(o, x + 46, ty(yy, 34, fs), 0, 0, if on { ACCENT } else { TEXT }, on as u8, t);
-            if *n > 0 {
-                label(o, x + w - 60, ty(yy, 34, sm), 40, sm as u8, if i == 1 { DIST } else { TEXT3 }, 2 | 4, &format!("{n}"));
-            }
-            self.hits.push((r, [Hit::Filtro(0), Hit::Filtro(1), Hit::Filtro(2), Hit::Filtro(3), Hit::Filtro(4), Hit::Prot, Hit::Bloccati][i]));
-            yy += 38;
+            let n = if n > 0 { format!("{n}") } else { String::new() };
+            let r = l.voce(o, (s, 0), t, &n, on as u8 | ((i == 1) as u8) << 2);
+            self.hits.push((r, h));
         }
     }
 
@@ -359,9 +345,7 @@ impl Telefono {
                 if y + 60 > t0 {
                     break;
                 }
-                if i == 0 {
-                    rect(o, [x + 8, y, w - 16, 58], 12, SOFT);
-                }
+                scelta(o, [x + 8, y, w - 16, 58], i == 0);
                 avatar(o, x + 36, y + 29, 20, n);
                 fit(o, [x + 68, y + 9, w - 90], fs as u8, if i == 0 { ACCENT } else { TEXT }, false, n);
                 fit(o, [x + 68, y + 31, w - 90], sm as u8, TEXT2, false, &tel(p));

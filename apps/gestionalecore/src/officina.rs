@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{label, rect, user};
 use haiku_archivio::deduci::{deduci, rispondi};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
-use haiku_testo::draw::{ACCENT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, Lato, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
 pub const ELEMENTI: [&str; 8] = ["Casella", "Numero", "Data", "Sì o no", "Scelta", "Testo lungo", "Totale", "Riga ripetuta"];
@@ -280,39 +280,23 @@ impl Gestionale {
     }
 
     pub(crate) fn paint_officina(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
-        let (lw, rw) = (fs * 13, fs * 21);
+        let (lw, rw) = (Lato::largo(w), fs * 21);
         // Sinistra: schermate ed elementi.
-        rect(o, [0, 0, lw, h], 0, SIDEBAR);
-        let (x, iw, rh) = (10, lw - 20, fs * 2 + 4);
-        let mut y = 14;
-        label(o, x + 6, y, iw, fs - 2, ACCENT, 1, "SCHERMATE");
-        y += fs * 2;
-        for k in 0..self.base.screens.len() {
-            let on = self.screen == Some(k) && !self.map;
-            if on {
-                rect(o, [x, y, iw, rh], 8, PICK);
-            }
-            user(o, x + 10, y + (rh - fs * 5 / 4) / 2, iw - 20, fs, TEXT, on as u8, &self.base.screens[k].0);
-            self.hits.push(([x, y, iw, rh], Hit::Screen(k)));
-            y += rh;
+        let mut l = Lato::new(o, [0, 0, lw, h], &self.m);
+        l.occhiello(o, "Schermate");
+        for (k, s) in self.base.screens.iter().enumerate() {
+            let r = l.voce(o, (S_FINESTRA, 0), &s.0, "", 2 | (self.screen == Some(k) && !self.map) as u8);
+            self.hits.push((r, Hit::Screen(k)));
         }
-        label(o, x + 10, y + (rh - fs * 5 / 4) / 2, iw, fs, ACCENT, 0, "+ Nuova schermata");
-        self.hits.push(([x, y, iw, rh], Hit::NewScreen));
-        y += rh;
-        if self.map {
-            rect(o, [x, y, iw, rh], 8, PICK);
-        }
-        label(o, x + 10, y + (rh - fs * 5 / 4) / 2, iw, fs, ACCENT, self.map as u8, "Mappa del programma");
-        self.hits.push(([x, y, iw, rh], Hit::Map));
-        y += rh + 14;
+        let r = l.voce(o, (S_PIU, 0), "Nuova schermata", "", 0);
+        self.hits.push((r, Hit::NewScreen));
+        let r = l.voce(o, (S_LEGAMI, 0), "Mappa del programma", "", self.map as u8);
+        self.hits.push((r, Hit::Map));
         let dash = self.dash();
-        label(o, x + 6, y, iw, fs - 2, ACCENT, 1, if dash { "PEZZI DEL CRUSCOTTO" } else { "ELEMENTI" });
-        y += fs * 2;
+        l.occhiello(o, if dash { "Pezzi del cruscotto" } else { "Elementi" });
         for (i, e) in (if dash { PEZZI } else { ELEMENTI }).iter().enumerate() {
-            rect(o, [x, y, iw, rh - 4], 8, WINDOW);
-            label(o, x + 10, y + (rh - 4 - fs * 5 / 4) / 2, iw - 20, fs - 1, TEXT, 0, e);
-            self.hits.push(([x, y, iw, rh - 4], Hit::Element(i)));
-            y += rh + 2;
+            let r = l.voce(o, (S_PIU, 0), e, "", 0);
+            self.hits.push((r, Hit::Element(i)));
         }
         // Centro: la schermata.
         let (cx, cw) = (lw, w - lw - rw);
@@ -372,8 +356,7 @@ impl Gestionale {
             for (c, s) in d.scelte.iter().enumerate().rev() {
                 let bx = x + 12 + (1 - c as i32) * (bw + 12);
                 let by = y + ch - fs * 2 - 12;
-                rect(o, [bx, by, bw, fs * 2], 10, if c == 1 { ACCENT } else { SOFT });
-                label(o, bx + 10, by + (fs * 2 - fs * 5 / 4) / 2, bw - 20, fs - 1, if c == 1 { WINDOW } else { TEXT }, 1, s);
+                button(o, [bx, by, bw, fs * 2], c == 1, s);
                 self.hits.push(([bx, by, bw, fs * 2], Hit::Answer(c)));
             }
             y += ch + 16;

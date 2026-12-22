@@ -412,11 +412,8 @@ impl Fotocamera {
     /// Un tasto (codici di `haiku-testo`): `Some(dati cambiati)` se usato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
-            } else if k & SYS_WHEEL == 0 {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+            if k & SYS_WHEEL == 0 {
+                self.m.misura(k);
             }
             true
         } else if k & K_MENU != 0 {
