@@ -1,4 +1,4 @@
-//! Le finestre di un programma ospitato (`linux::Run`, oggi solo Windows): il programma è uno, e ogni sua finestra
+//! Le finestre di un programma ospitato (`linux::Run`, Windows e Linux): il programma è uno, e ogni sua finestra
 //! è un foglio della scrivania. Il contenuto lo disegna lui (`haiku_cushion::screen`); titolo, posto, misura e
 //! chiusura sono quelli di sempre. I menu e gli elenchi che si aprono stanno sopra la finestra che li ha aperti.
 use super::files::{Files, Filo, Scelto};
@@ -111,6 +111,9 @@ impl Programma {
         let args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(self.dati.iter().map(|&i| cx.fs.path(i))).collect();
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
+        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
+            env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
+        }
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, casa, None, Some(Vec::new()))
