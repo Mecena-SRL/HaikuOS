@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Sostituzione di un disco guasto dall'app Dischi (docs/kintsugi.md), col kernel vero in QEMU:
 # un pool a specchio parte con un disco solo, dalla scrivania il disco nuovo prende il posto di
-# quello che manca, poi il sistema riparte col solo disco nuovo. Infine un disco muore a sistema
+# quello che manca, poi il sistema riparte col solo disco nuovo. Poi un disco muore a sistema
 # acceso: il pool va avanti, avvisa, e si sostituisce senza riavviare; con un disco di scorta non serve fare
-# niente, e un disco che manca si può togliere senza metterne uno nuovo. Richiede build/haikuos.img.
+# niente, e un disco che manca si può togliere senza metterne uno nuovo; un
+# volume cambia protezione in sottofondo, anche se a metà ci si spegne. Richiede build/haikuos.img.
 # Schermate: build/sost-*.png (servono Pillow per il PNG).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -138,4 +139,26 @@ kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost9.log "Kintsugi: pool di sistema su ahci0p1 (60 MB) montato, avvio n. 2"
 absent build/sost9.log "manca il disco"
 absent build/sost9.log "blocchi persi"
+echo "--- avvio 10: un volume cambia protezione, e si spegne a metà ---"
+immagini
+boot build/sost10.log "${tre[@]}"
+# Pool, un disco reso lento per fermarsi a metà, «Protezione», «Parità 1», «Cambia».
+passi click=285,373 "hmp=block_set_io_throttle s1 400000 0 0 0 0 0" click=832,197 click=700,358 click=700,358 shot=17 click=738,455 sleep=1 shot=18
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost10.log "[ok] Kintsugi: volume Sistema: cambio protezione in sottofondo (Parità 1)"
+absent build/sost10.log "protezione cambiata"
+absent build/sost10.log "[PANIC]"
+echo "--- avvio 11: il cambio riprende da solo ---"
+boot build/sost11.log "${tre[@]}"
+passi click=285,373 sleep=3 shot=19
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost11.log "[ok] Kintsugi: un volume stava cambiando protezione: riprendo in sottofondo"
+check build/sost11.log "[ok] Kintsugi: volume Sistema: protezione cambiata (Parità 1)"
+absent build/sost11.log "blocchi persi"
+echo "--- avvio 12: regge un disco rotto ---"
+boot build/sost12.log -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off -device ide-hd,drive=s1,bus=ahci0.0
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost12.log "Kintsugi: pool di sistema su ahci0p1 (60 MB) montato, avvio n. 3"
+absent build/sost12.log "blocchi persi"
+absent build/sost12.log "[PANIC]"
 exit $fail

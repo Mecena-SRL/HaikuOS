@@ -442,7 +442,7 @@ fn pool_view_new_volume_and_clicks() {
     let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed, ..Default::default() };
     for s in [PSP, LAPTOP, HD] {
         let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false }], work: None };
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false, to: None }], work: None };
         // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
         let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
         click(&mut app, s, |_, _| center(r));
@@ -521,7 +521,7 @@ fn locked_volume_asks_for_its_passphrase() {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
     let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false, ..Default::default() };
-    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true }], work: None };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true, to: None }], work: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::SelectVol(0));
     assert!(matches!(app.dialog, Dialog::Unlock { .. }));
@@ -548,7 +548,7 @@ impl Host {
         let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
-        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false }], work: None }
+        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false, to: None }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
         let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
@@ -851,4 +851,27 @@ fn a_leaving_disk_can_be_kept_from_the_app() {
     app.dev = 1;
     app.handle(Action::Tool(Tool::Delete));
     assert_eq!(app.pool_reqs, [PoolReq::KeepDisk]);
+}
+
+/// Mentre un volume cambia protezione il pannello parte da quella d'arrivo, e si può tornare indietro.
+#[test]
+fn a_changing_protection_can_be_changed_again() {
+    use haiku_disks::pool::{PoolReq, Protection};
+    let mut app = App::new(Vec::new(), b"p");
+    app.pool = haiku_disks::demo::pool();
+    app.pool.devs.iter_mut().for_each(|d| d.failed = false);
+    app.mode = haiku_disks::app::Mode::Pool;
+    app.vol = 1;
+    let (from, to) = (app.pool.vols[1].protection, Protection::Parity(2));
+    app.pool.vols[1].to = Some(to);
+    app.handle(Action::Protect);
+    assert!(matches!(app.dialog, Dialog::Protect { prot, .. } if Protection::ALL[prot] == to));
+    app.handle(Action::Ok);
+    assert!(app.pool_reqs.is_empty(), "sta già andando lì");
+    app.handle(Action::Protect);
+    while !matches!(app.dialog, Dialog::Protect { prot, .. } if Protection::ALL[prot] == from) {
+        app.handle(Action::NextProtection);
+    }
+    app.handle(Action::Ok);
+    assert_eq!(app.pool_reqs, [PoolReq::Protect { name: "Documenti".into(), protection: from }]);
 }
