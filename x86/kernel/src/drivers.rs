@@ -180,6 +180,7 @@ pub fn boot() -> Boot {
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
+    crate::usbhid::adopt();
     if up > 0 && cfg!(feature = "hotspot") {
         crate::hotspot::start();
     }

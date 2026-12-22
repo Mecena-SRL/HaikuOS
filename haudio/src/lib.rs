@@ -18,6 +18,7 @@ pub mod engine;
 pub mod fmt;
 pub mod hal;
 pub mod hda;
+pub mod midi;
 pub mod pipe;
 pub mod rate;
 #[cfg(target_has_atomic = "64")]

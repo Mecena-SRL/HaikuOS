@@ -4,11 +4,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+use haiku_usb::desc::Transfer;
 use haiku_usb::setup::Setup;
 use haudio::conform;
-use haudio::engine::{Engine, Quota, Source, To};
+use haudio::engine::{Dev, Ear, Engine, Play, Quota, Source, To};
 use haudio::fmt::{Dither, Fmt};
 use haudio::hal::{Card, Config, Kind, Mem};
+use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe as Tube;
 use haudio::usb::{Done, Host, Pipe, Usb};
 
@@ -19,6 +21,7 @@ type Packet = (Vec<(u64, u32)>, u32, bool);
 #[derive(Default)]
 struct Ep {
     interval: u8,
+    iso: bool,
     q: VecDeque<Packet>,
     /// Prossimo istante sul filo, in µs/8, e fotogrammi dell'orologio della scheda già contati.
     next: u64,
@@ -44,6 +47,10 @@ struct Model {
     mouth: u32,
     pages: Vec<Vec<u64>>,
     gone: bool,
+    /// MIDI: pacchetti che i tasti mandano, ciò che è arrivato, e il prossimo trasferimento da far fallire.
+    typed: VecDeque<Vec<u8>>,
+    told: Vec<u8>,
+    fail: bool,
 }
 
 impl Model {
@@ -64,6 +71,29 @@ impl Model {
         ids.sort();
         for id in ids {
             let mut ep = self.eps.remove(&id).unwrap();
+            while !ep.iso && !ep.q.is_empty() && (id & 0x80 == 0 || self.fail || !self.typed.is_empty()) {
+                let (parts, tag, _) = ep.q.pop_front().unwrap();
+                let (at, len) = parts[0];
+                let ok = !std::mem::take(&mut self.fail);
+                let len = if !ok {
+                    0
+                } else if id & 0x80 != 0 {
+                    let b = self.typed.pop_front().unwrap();
+                    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) };
+                    b.len()
+                } else {
+                    self.told.extend(unsafe { std::slice::from_raw_parts(at as *const u8, len as usize) });
+                    len as usize
+                };
+                self.done.push_back(Done { ep: id, tag, len, ok });
+                if !ok {
+                    ep.q.clear();
+                }
+            }
+            if !ep.iso {
+                self.eps.insert(id, ep);
+                continue;
+            }
             let step = if self.high { 1000 } else { 8000 } << (ep.interval - 1);
             // Coda vuota: il controller aspetta il prossimo campanello.
             while ep.next + step <= now && !ep.q.is_empty() {
@@ -153,7 +183,7 @@ impl Host for Fake {
             assert!(m.eps.remove(d).is_some(), "spento due volte");
         }
         for p in add {
-            assert!(m.eps.insert(p.ep, Ep { interval: p.interval, ..Default::default() }).is_none(), "acceso due volte");
+            assert!(m.eps.insert(p.ep, Ep { interval: p.interval, iso: p.kind == Transfer::Isochronous, ..Default::default() }).is_none(), "acceso due volte");
         }
         true
     }
@@ -234,10 +264,10 @@ fn plug(cfg: Vec<u8>, high: bool, ppm: i64) -> (Fake, Usb) {
     let m = Model {
         high, ppm, hz: HashMap::new(), frame: frame.into_iter().collect(),
         range: vec![[44_100, 44_100, 0], [48_000, 48_000, 0], [96_000, 192_000, 96_000]],
-        eps: HashMap::new(), done: VecDeque::new(), asked: vec![], ask_at: None, heard: vec![], level: (0, 0), mouth: 1, pages: vec![], gone: false,
+        eps: HashMap::new(), done: VecDeque::new(), asked: vec![], ask_at: None, heard: vec![], level: (0, 0), mouth: 1, pages: vec![], gone: false, typed: VecDeque::new(), told: vec![], fail: false,
     };
     let f = Fake(Arc::new(Mutex::new(m)), Arc::new(AtomicU64::new(1000)));
-    let u = Usb::new(Box::new(f.clone()), &cfg, "Prova".into()).map_err(|_| "non è audio").unwrap();
+    let u = Usb::new(Box::new(f.clone()), &cfg, format!("Prova {}", cfg.len())).map_err(|_| "non è audio").unwrap();
     (f, u)
 }
 
@@ -336,4 +366,90 @@ fn staccata_lo_dice() {
     f.0.lock().unwrap().gone = true;
     assert!(u.pos(0).is_err() && u.open(1, Config::new(48_000, 4, Fmt::S32)).is_err());
     u.close(0);
+}
+
+/// Una tastiera MIDI e basta: due cavi in ingresso, uno in uscita.
+fn keyboard() -> Vec<u8> {
+    let mut c = vec![9, 2, 0, 0, 2, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 1, 1, 0, 0, 9, 0x24, 1, 0, 1, 9, 0, 1, 1];
+    c.extend([9, 4, 1, 0, 2, 1, 3, 0, 0, 7, 0x24, 1, 0, 1, 7, 0]);
+    c.extend([9, 5, 0x03, 2, 64, 0, 0, 0, 0, 5, 0x25, 1, 1, 1, 9, 5, 0x83, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 3, 4]);
+    total(c)
+}
+
+/// Uno strumento che suona un gradino alto quanto le note giù.
+struct Step(Arc<AtomicU64>);
+
+impl Play for Step {
+    fn play(&mut self, out: &mut [i32], _: usize) -> bool {
+        out.fill((self.0.load(Relaxed) as i32) << 24);
+        true
+    }
+    fn midi(&mut self, m: Msg) {
+        match m.bytes() {
+            [0x90, _, 1..=127] => _ = self.0.fetch_add(1, Relaxed),
+            [0x80 | 0x90, ..] => _ = self.0.fetch_sub(1, Relaxed),
+            [0xB0, 123, _] => self.0.store(0, Relaxed),
+            _ => {}
+        }
+    }
+}
+
+/// Un tasto suona nel giro in cui arriva; le app lo leggono con la sua ora; ciò che si manda parte. Un
+/// trasferimento fallito si rifà, e se la tastiera si stacca nessuna nota resta giù.
+#[test]
+fn tastiera_midi() {
+    let (k, keys) = plug(keyboard(), false, 0);
+    let (_, card) = plug(headset(), false, 0);
+    assert_eq!(keys.keys(), [false, true, true]);
+    let mut e = Engine::new();
+    e.add_card(Box::new(card));
+    let c = e.add_card(Box::new(keys));
+    let down = Arc::new(AtomicU64::new(0));
+    let id = e.attach(SYSTEM, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Step(down.clone()))), false).unwrap();
+    e.listen(SYSTEM, None, Ear::Live(id)).unwrap();
+    let ear = Tube::new(1024);
+    e.listen(SYSTEM, Some(Dev { card: c, port: 2 }), Ear::Pipe(ear.clone())).unwrap();
+    let tick = |e: &mut Engine, n| (0..n).for_each(|_| { k.1.fetch_add(1000, Relaxed); e.tick(1000) });
+    tick(&mut e, 5);
+    // Cavo 0 e cavo 1 nello stesso pacchetto, più riempitivo.
+    let chord = vec![0x09, 0x90, 60, 100, 0x19, 0x90, 64, 90, 0, 0, 0, 0];
+    k.0.lock().unwrap().typed.push_back(chord.clone());
+    tick(&mut e, 1);
+    assert_eq!(down.load(Relaxed), 2);
+    assert_eq!(Heard::take(&ear), Some(Heard { at_us: 6000, from: Dev { card: c, port: 2 }, msg: Msg::new(&[0x90, 64, 90]) }));
+    assert_eq!(Heard::take(&ear), None);
+    // In uscita: tutto in un pacchetto, nel giro dopo.
+    assert!((0..5).all(|n| e.say(Dev { card: c, port: 0 }, Msg::new(&[0x90, n, 1]))));
+    assert!(!e.say(Dev { card: c, port: 1 }, Msg::new(&[0xF8])), "da un ingresso non si manda");
+    tick(&mut e, 1);
+    assert_eq!(k.0.lock().unwrap().told.chunks(4).map(|p| p[2]).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    // Un errore ferma l'endpoint finché `rest` non lo rifà.
+    k.0.lock().unwrap().fail = true;
+    tick(&mut e, 2);
+    e.rest();
+    k.0.lock().unwrap().typed.push_back(chord);
+    tick(&mut e, 3);
+    assert_eq!(down.load(Relaxed), 4);
+    k.0.lock().unwrap().gone = true;
+    e.rest();
+    assert_eq!((down.load(Relaxed), e.cards().count(), e.keys().count()), (0, 1, 0));
+}
+
+/// Staccata e riattaccata: il suono va sulla scheda che resta, poi torna alla sua.
+#[test]
+fn torna_al_suo_posto() {
+    let (_, other) = plug(headset(), false, 0);
+    let (f, u) = plug(studio(true), true, 0);
+    let mut e = Engine::new();
+    e.add_card(Box::new(other));
+    let c = e.add_card(Box::new(u));
+    let port = Dev { card: c, port: 0 };
+    let id = e.attach(SYSTEM, To::Port(port), Config::new(48_000, 2, Fmt::S16), Source::Live(Box::new(Step(Arc::default()))), false).unwrap();
+    assert!(e.health(port).is_some());
+    f.0.lock().unwrap().gone = true;
+    assert!(e.rest());
+    assert!(e.health(port).is_none() && e.health(Dev { card: 0, port: 0 }).is_some() && e.status(id).is_some());
+    let (_, again) = plug(studio(true), true, 0);
+    assert_eq!(e.add_card(Box::new(again)), c);
+    assert!(e.health(port).is_some(), "di nuovo sulla sua porta");
 }
