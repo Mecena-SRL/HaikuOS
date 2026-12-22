@@ -88,12 +88,12 @@ fn art(cx: &mut Ctx, p: &mut Painter, id: Id, r: Rect, rad: i32) {
     p.image(&b, r, rad);
 }
 
-/// Barrette che ballano sul brano che suona.
-fn bars(p: &mut Painter, r: Rect, pos: u32) {
-    p.rrect(r, 3, rgba(0, 120));
+/// Tre barrette che ballano sul brano che suona, larghe 16 in mezzo a `r`.
+fn bars(p: &mut Painter, r: Rect, pos: u32, c: Color) {
+    let r = r.centered(16, 14);
     for k in 0..3 {
-        let h = 3 + (sin1024((pos / 4) as i32 + k * 300).abs() * (r.h - 8)) / 1024;
-        p.fill(Rect::new(r.x + 4 + k * (r.w - 8) / 3, r.b() - 4 - h, (r.w - 8) / 3 - 2, h), rgb(0xFFFFFF));
+        let h = 4 + (sin1024((pos / 4) as i32 + k * 300).abs() * (r.h - 4)) / 1024;
+        p.rrect(Rect::new(r.x + k * 6, r.b() - h, 4, h), 2, c);
     }
 }
 
@@ -316,12 +316,17 @@ impl Music {
             let (on, w, lead) = (Some(id) == cur, row.w - 20, rh - 10);
             let ty = row.y + (rh - th.fs * 5 / 4) / 2;
             let ar = Rect::new(row.x + 8, row.y + 5, lead, lead);
-            if on && self.playing {
-                bars(p, ar, self.pos);
-            } else if detail {
-                p.text_center(ar, th.fs_small, &format!("{}", i + 1), th.text3, Weight::Regular);
-            } else {
+            let suona = on && self.playing;
+            if !detail {
                 art(cx, p, id, ar, 3);
+                if suona {
+                    p.rrect(ar, 3, rgba(0, 120));
+                    bars(p, ar, self.pos, rgb(0xFFFFFF));
+                }
+            } else if suona {
+                bars(p, ar, self.pos, th.accent);
+            } else {
+                p.text_center(ar, th.fs_small, &format!("{}", i + 1), th.text3, Weight::Regular);
             }
             let cols: [(&str, i32, i32); 3] = if detail {
                 [(&t, 0, 88), ("", 0, 0), ("", 0, 0)]
@@ -364,6 +369,8 @@ impl App for Music {
     }
     fn title(&self, fs: &Fs) -> String {
         match (self.current(), &self.album) {
+            // Il riproduttore intero ha già il titolo sotto la copertina: qui l'album.
+            (Some(c), _) if self.player.intero() => meta(fs, c).2,
             (Some(c), _) if self.playing || self.guarda => meta(fs, c).0,
             (_, Some(a)) => a.clone(),
             _ => "Musica".into(),
@@ -373,7 +380,7 @@ impl App for Music {
         (900, 580)
     }
     fn head(&self) -> Vec<MenuItem> {
-        if self.album.is_some() || self.guarda {
+        if self.album.is_some() || self.guarda || self.player.intero() {
             return vec![MenuItem::new("Indietro", "Esc", 540).sym(Sym::Back)];
         }
         self.views()
@@ -407,6 +414,7 @@ impl App for Music {
         p.restore(old);
         // Il player del sistema, in fondo.
         self.sync(cx);
+        self.player.sale = true;
         self.player.draw(cx, p, r, bar);
     }
 
@@ -449,6 +457,13 @@ impl App for Music {
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        if self.player.intero() {
+            // Il dito che tira giù lo abbassa.
+            if d > 0 {
+                self.player.chiudi();
+            }
+            return;
+        }
         let max = (self.content_h - self.view.h).max(0);
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
@@ -468,16 +483,13 @@ impl App for Music {
             Key::Char('f') | Key::Char('F') if self.guarda && !m.cmd() => 508,
             Key::Up if self.guarda => 505,
             Key::Down if self.guarda => 506,
-            Key::Esc | Key::Backspace if self.album.is_some() || self.guarda => 540,
+            Key::Esc | Key::Backspace if self.album.is_some() || self.guarda || self.player.intero() => 540,
             // Senza una cella scelta, le frecce vanno avanti e indietro di 5 s (bibbia §7, Player).
             Key::Left | Key::Right if (self.playing && self.kb.is_none() || self.guarda) && !m.alt => {
                 self.pos = if k == Key::Left { self.pos.saturating_sub(5000) } else { self.pos + 5000 };
                 return true;
             }
-            Key::Char('m') | Key::Char('M') if !m.cmd() => {
-                cx.media.muta();
-                return true;
-            }
+            Key::Char('m') | Key::Char('M') if !m.cmd() => 509,
             Key::Char(c @ '1'..='4') if m.alt => 510 + (c as u16 - '1' as u16),
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => {
                 let Some(hit) = ui::focus(&mut self.kb, &self.rows, k, &mut self.scroll, self.view, self.content_h) else { return false };
@@ -519,7 +531,7 @@ impl App for Music {
             if cmd != 0 {
                 self.sync(cx);
             }
-            return cmd != 0 || self.guarda && self.velo.muove(false, cx.now_ms);
+            return cmd != 0 || self.player.muove(cx.now_ms) || self.guarda && self.velo.muove(false, cx.now_ms);
         }
         self.pos += dt;
         let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
@@ -553,6 +565,7 @@ impl App for Music {
                     MenuItem::sep(),
                     MenuItem::new("Alza volume", "Ctrl ↑", 505),
                     MenuItem::new("Abbassa volume", "Ctrl ↓", 506),
+                    MenuItem::new("Muto", "M", 509),
                     MenuItem::new("Schermo intero", "F", 508).enabled(self.guarda),
                 ],
             ),
@@ -579,6 +592,7 @@ impl App for Music {
                 self.pieno = !self.pieno;
                 cx.reqs.push(Req::Full(self.pieno));
             }
+            509 => cx.media.muta(),
             510..=513 => {
                 self.section = [Section::Albums, Section::Artists, Section::Songs, Section::Videos][(id - 510) as usize];
                 (self.album, self.scroll) = (None, 0);
@@ -589,6 +603,7 @@ impl App for Music {
                 (self.guarda, self.playing) = (false, false);
                 self.sync(cx);
             }
+            540 if self.player.intero() => self.player.chiudi(),
             540 => {
                 (self.album, self.scroll) = (None, 0);
                 self.kb = self.kb.map(|_| 0);

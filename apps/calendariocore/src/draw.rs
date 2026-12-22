@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -40,17 +40,6 @@ impl Cal {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        match (t.is_empty() && !on, on) {
-            (true, _) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint),
-            (_, true) => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, &format!("{t}|")),
-            _ => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, t),
-        }
-    }
-
     /// Valore a scelta con ‹ e › ai lati (clic o frecce); `c` = quadratino del calendario.
     fn stepper(&self, o: &mut Vec<u8>, r: [i32; 4], v: &str, on: bool, dim: bool, c: Option<u8>) {
         rect(o, r, 6, if on { ACCENT } else { SEP });
@@ -72,7 +61,7 @@ impl Cal {
         rect(o, [0, h - 1, w, 1], 0, SEP);
         label(o, 12, self.ty(0, h), 0, 0, ACCENT, 0, &format!("← {back}"));
         label(o, w / 3, self.ty(0, h), w / 3, 0, TEXT, 1 | 8, title);
-        label(o, w - 12, self.ty(0, h), 0, 0, ACCENT, 1 | 2, "Fatto");
+        label(o, w - 12, self.ty(0, h), 0, 0, ACCENT, 1 | 2, "Salva");
         self.hits.push(([0, 0, w / 3, h], Hit::Back));
         self.hits.push(([w - w / 4, 0, w / 4, h], Hit::Done));
         h
@@ -379,7 +368,7 @@ impl Cal {
         let mut y = r[1] + 8;
         if let Some(f) = self.find.clone().filter(|_| !self.cerca) {
             let fr = [r[0] + 10, y, r[2] - 20, self.m.lh + 8];
-            self.field(o, fr, &f, "Cerca negli eventi", self.finding);
+            campo(o, fr, self.finding, false, &f, "Cerca negli eventi");
             self.hits.push((fr, Hit::Find));
             y += fr[3] + 8;
         }
@@ -444,8 +433,8 @@ impl Cal {
             let fr = [x + lw, ry, w - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
             match k {
-                0 => self.field(o, fr, &e.title, "Che cosa", at == k),
-                1 => self.field(o, fr, &e.place, "Dove (facoltativo)", at == k),
+                0 => campo(o, fr, at == k, false, &e.title, "Che cosa"),
+                1 => campo(o, fr, at == k, false, &e.place, "Dove (facoltativo)"),
                 _ => {
                     let year = ymd(self.today).0;
                     let v = match k {
@@ -467,11 +456,11 @@ impl Cal {
         }
         let (by, bw) = (r[1] + r[3] - fh - 12, fs * 6);
         let d = [x + w - bw, by, bw, fh];
-        button(o, d, true, "Fatto");
+        button(o, d, true, "Salva");
         self.hits.push((d, Hit::Done));
         if !new {
-            let d = [x + w - 2 * bw - 8, by, bw, fh];
-            button(o, d, false, "Elimina");
+            let d = [x, by, bw, fh];
+            tasto(o, d, GRAVE, "Elimina");
             self.hits.push((d, Hit::Delete));
         }
     }
@@ -517,11 +506,11 @@ impl Cal {
         menu(o, "Evento");
         if let Some(ed) = &self.ed {
             let old = ed.i.is_none() as u8;
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             o.push(3);
             item(o, 3, old, "Ctrl Canc", "Elimina");
-            verb(o, 30, 0, 10, "Invio", "Fatto");
+            verb(o, 30, 0, 10, "Invio", "Salva");
             verb(o, 3, old, 5, "Ctrl Canc", "Elimina");
         } else {
             let none = (self.pick.is_none() && self.view != AGENDA) as u8;
