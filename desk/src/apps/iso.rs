@@ -946,7 +946,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 51] = [
+const SEGNI: [Sym; 54] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -954,7 +954,7 @@ const SEGNI: [Sym; 51] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio, Sym::Allega,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
 ];
 
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
@@ -1267,7 +1267,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 c = &c[e..];
             }
             (21, 12..) => {
-                // Testata di una persona o di una cosa: dove, foglio basso, volto, nome, nota, comandi.
+                // Testata di una persona o di una cosa: dove, stato (1 foglio basso, 2 la figura la fa l'app), volto, nome, nota, comandi.
                 let mut at = 9;
                 let mut parola = || {
                     let n = *c.get(at)? as usize;
@@ -1287,10 +1287,13 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 if v.len() < n as usize {
                     break;
                 }
-                let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, c[7] != 0, [r.x + i(c, 1), r.y + i(c, 3), u(c, 5)], 64, !nota.is_empty(), v.len());
+                let (bassa, figura) = (c[7] & 1 != 0, c[7] & 2 != 0);
+                let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, bassa, [r.x + i(c, 1), r.y + i(c, 3), u(c, 5)], if figura { 120 } else { 64 }, !nota.is_empty(), v.len());
                 let [x, y, w, h] = posa.volto;
-                crate::anteprima::ritratto(p, icons.as_deref_mut(), Rect::new(x, y, w, h), text(nome), SEGNI.get(c[8] as usize).copied(), th);
-                crate::anteprima::testata(p, icons.as_deref_mut(), &posa, c[7] != 0, text(nome), text(nota), &v, th);
+                if !figura {
+                    crate::anteprima::ritratto(p, icons.as_deref_mut(), Rect::new(x, y, w, h), text(nome), SEGNI.get(c[8] as usize).copied(), th);
+                }
+                crate::anteprima::testata(p, icons.as_deref_mut(), &posa, bassa, text(nome), text(nota), &v, th);
                 c = &c[at..];
             }
             (4, 7..) => {

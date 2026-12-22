@@ -178,6 +178,7 @@ pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
 pub const S_ARCHIVIO: u8 = 49;
 pub const S_ALLEGA: u8 = 50;
+pub const S_CASUALE: u8 = 51;
 pub const S_CHIAMA: u8 = 0;
 pub const S_SCUDO: u8 = 4;
 pub const S_BLOCCA: u8 = 8;

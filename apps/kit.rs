@@ -175,6 +175,21 @@ impl Cmds<'_> {
     }
     /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
     #[allow(dead_code)]
+    /// Testata di una cosa (comando 21): la figura la disegna l'app (120 in mezzo, o 44 a sinistra se `bassa`), qui
+    /// nome, nota e i tondi (segno, parola); le misure sono di `haiku_testo::draw::posa`.
+    #[allow(dead_code)]
+    pub fn testata(&mut self, x: u16, y: u16, w: u16, bassa: bool, nome: &[u8], nota: &[u8], comandi: &[(u8, &[u8])]) {
+        self.xy(21, x, y, w);
+        self.put(&[2 | bassa as u8, 255, nome.len() as u8]);
+        self.put(nome);
+        self.put(&[nota.len() as u8]);
+        self.put(nota);
+        self.put(&[comandi.len() as u8]);
+        for (s, t) in comandi {
+            self.put(&[*s, 0, t.len() as u8]);
+            self.put(t);
+        }
+    }
     pub fn field(&mut self, x: u16, y: u16, w: u16, h: u16, s: &[u8], hint: &[u8]) {
         let [x, y, w, h] = [x, y, w, h].map(u16::to_le_bytes);
         self.put(&[12, x[0], x[1], y[0], y[1], w[0], w[1], h[0], h[1], 1, s.len() as u8]);
@@ -279,6 +294,36 @@ impl Cmds<'_> {
         self.put(key);
         self.put(&[label.len() as u8]);
         self.put(label);
+    }
+    /// Più cose scelte (record 15): quante, la voce che le lascia e la zona dove il sistema mette la capsula coi
+    /// comandi, che seguono con `della_scelta` (record 16, come `verb`).
+    #[allow(dead_code)]
+    pub fn scelti(&mut self, n: usize, lascia: u16, r: [u16; 4]) {
+        self.put(&[15]);
+        for v in [n as u16, lascia, r[0], r[1], r[2], r[3]] {
+            self.put(&v.to_le_bytes());
+        }
+    }
+    #[allow(dead_code)]
+    pub fn della_scelta(&mut self, id: u16, seg: u8, key: &[u8], label: &[u8]) {
+        let da = self.n;
+        self.verb(id, 0, seg, key, label);
+        self.b[da] = 16;
+    }
+    /// Cerca del titolo (record 10): se ha i tasti, la parola e quante ne trova; la disegna il sistema.
+    #[allow(dead_code)]
+    pub fn cerca(&mut self, fuoco: bool, q: &[u8], stato: &[u8]) {
+        self.put(&[10, fuoco as u8, q.len() as u8]);
+        self.put(q);
+        self.put(&[stato.len() as u8]);
+        self.put(stato);
+    }
+    /// Un filtro della ricerca (record 11): segno di `SEGNI`, quante cose lascia, parola («tipo:video»).
+    #[allow(dead_code)]
+    pub fn filtro(&mut self, seg: u8, n: usize, parola: &[u8]) {
+        let k = (n as u16).to_le_bytes();
+        self.put(&[11, seg, k[0], k[1], parola.len() as u8]);
+        self.put(parola);
     }
     pub fn sep(&mut self) {
         self.put(&[3]);
