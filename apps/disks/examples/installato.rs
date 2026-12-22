@@ -24,6 +24,7 @@ fn main() {
     }
     tar.resize(tar.len() + 1024, 0);
     let mut d = Shared::new(900 * 256);
+    d.0.borrow_mut().slow = true; // disco rigido: la classe si decide qui, alla formattazione
     install(&sector::share(Box::new(d.clone())), &tar, b"installato", Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
     let mut f = std::fs::File::create(&a[1]).unwrap();
     f.set_len(d.blocks() * BS as u64).unwrap();

@@ -21,7 +21,7 @@ pub fn zip(fs: &Fs, f: Id) -> bool {
 
 /// Comprime `items` (della stessa cartella) in «Nome.zip» accanto a loro, o «Archivio.zip» se sono più d'uno.
 pub fn comprimi(fs: &mut Fs, items: &[Id], now: u32) -> Option<Id> {
-    let first = *items.first().filter(|&&f| fs.exists(f))?;
+    let first = *items.first().filter(|&&f| fs.exists(f) && !fs.sigillata(f))?;
     let mut z = Zip::default();
     for &f in items.iter().filter(|&&f| fs.exists(f)) {
         z.metti(fs, f, "");
