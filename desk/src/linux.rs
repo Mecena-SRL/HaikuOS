@@ -74,6 +74,10 @@ const CARATTERI: &str = "<fontconfig><dir>/usr/share/fonts</dir>\
 <alias binding=\"same\"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>\
 <alias binding=\"same\"><family>serif</family><prefer><family>Source Serif 4</family></prefer></alias>\
 <alias binding=\"same\"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias></fontconfig>";
+/// La cartella di un programma Windows, nel suo pacchetto; quello che ci scrive (molti tengono lì le impostazioni) resta
+/// con i suoi file, sotto questo nome, e la volta dopo torna al suo posto.
+pub const APP: &str = "app";
+const SCRITTI: &str = ".programma/";
 /// Quanto può tenerci.
 const CASA_MAX: u64 = 64 << 20;
 
@@ -129,6 +133,13 @@ impl Root {
 
     fn metti(&mut self, base: &str, d: &Rc<dyn Source>, c: &Capo) {
         for v in &c.files {
+            if let Some(p) = v.path.strip_prefix(SCRITTI).filter(|_| base == CASA) {
+                let mut b = alloc::vec![0; v.size.min(CASA_MAX) as usize];
+                let n = d.read(v.at, &mut b);
+                b.truncate(n);
+                let _ = self.tree.put(&format!("/{APP}/{p}"), What::File, b, v.flags & haiku_pkg::EXEC != 0);
+                continue;
+            }
             let p = format!("{base}/{}", v.path);
             // Un file che non trova posto manca e basta: se serviva lo dirà il programma.
             let _ = if v.flags & haiku_pkg::LINK != 0 {
@@ -146,13 +157,14 @@ impl Root {
     fn casa(&self) -> Option<Vec<u8>> {
         let t = &self.tree;
         let mut dirs = alloc::vec![(CASA.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| t.child(d, p))?, String::new())];
+        dirs.extend(t.child(0, APP).map(|d| (d, SCRITTI.into())));
         let (mut voci, mut ids) = (Vec::new(), Vec::new());
         while let Some((d, pre)) = dirs.pop() {
             for (n, i) in t.list(d) {
                 let (path, Some(s)) = (format!("{pre}{n}"), t.stat(i)) else { continue };
                 if s.what == What::Dir {
                     dirs.push((i, path + "/"));
-                } else if haiku_pkg::safe_path(path.as_bytes()).is_ok() {
+                } else if haiku_pkg::safe_path(path.as_bytes()).is_ok() && (!pre.starts_with(SCRITTI) || t.changed(i)) {
                     voci.push(Voce { path, at: 0, size: s.size, sha256: [0; 32], flags: if s.what == What::Link { haiku_pkg::LINK } else { s.exec as u32 * haiku_pkg::EXEC } });
                     ids.push(i);
                 }
@@ -215,7 +227,7 @@ impl Root {
 }
 
 /// I byte di un file della scrivania, se li ha: foto, musica e app di sistema non sono file veri.
-fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
+pub fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
     match &fs.get(i)?.kind {
         Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes()),
         Kind::Office(b) if !b.is_empty() || fs.node(i).size == 0 => Some(b),
