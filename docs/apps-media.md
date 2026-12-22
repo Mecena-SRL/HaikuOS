@@ -196,7 +196,7 @@ Lettore video e registratore dello schermo alla maniera di QuickTime Player
 | Registra | `record.rs` | schermo/fotocamera/audio → MKV (HKV+FLAC) al volo, anelli dei click |
 | MCP | `tools.rs` | 10 strumenti `proiettore_*` |
 
-Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit), VP9 (profilo 0, 8 bit), AV1 (8, 10 e 12 bit) e AAC-LC si guardano/ascoltano; limiti: HDR senza mappatura dei toni; Opus mono/stereo, H.265 solo 8 bit 4:2:0 (tile non provate con un flusso reale); microfono e fotocamera non collegati nella scrivania.
+Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit), VP9 (profilo 0, 8 bit), AV1 (8, 10 e 12 bit) e AAC-LC si guardano/ascoltano; limiti: HDR senza mappatura dei toni; Opus mono/stereo, H.265 solo 8 bit 4:2:0 (tile provate solo con filmati fatti da un generatore nostro); microfono e fotocamera non collegati nella scrivania.
 
 ## Moviola
 

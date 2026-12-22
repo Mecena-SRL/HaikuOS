@@ -10,35 +10,38 @@ mod dsp;
 mod filter;
 mod frame;
 mod pic;
+mod recon;
 mod slice;
 mod syntax;
 mod tab;
 
-use self::frame::{Frame, SliceInfo};
+use self::dsp::Scratch;
+use self::frame::{Geo, RefEntry, Row, Segment, SliceInfo};
 use self::pic::Pic;
-use self::slice::{Ctu, RefEntry, Scans};
+use self::recon::{Band, View};
+use self::slice::{Ctu, Reader, Scans};
 use self::syntax::{Pps, SliceHeader, SliceType, Sps};
 use super::yuv::{Colors, Matrix};
 use crate::codec::VideoDecoder;
 use crate::container::Track;
+use crate::video::h264::recon::Wave;
 use crate::video::h264::syntax::unescape;
 use crate::{Error, Result};
-use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use hvideo::Hand;
 
-struct DpbEntry {
-    pic: Rc<Pic>,
-}
-
+/// Immagine in arrivo: i segmenti di fetta si leggono tutti insieme alla fine (`build`).
 struct Cur {
-    f: Frame,
-    sps: Sps,
+    pic: Pic,
+    geo: Geo,
+    slices: Vec<SliceInfo>,
+    segments: Vec<Segment>,
     output: bool,
     key: bool,
-    /// (immagine, poc, lungo termine): prima, dopo, lungo termine
-    before: Vec<(Rc<Pic>, i32)>,
-    after: Vec<(Rc<Pic>, i32)>,
-    lt: Vec<(Rc<Pic>, i32)>,
-    sidx: usize,
+    /// (immagine, POC): prima, dopo, lungo termine
+    before: Vec<(Arc<Pic>, i32)>,
+    after: Vec<(Arc<Pic>, i32)>,
+    lt: Vec<(Arc<Pic>, i32)>,
 }
 
 pub struct H265Decoder {
@@ -46,7 +49,15 @@ pub struct H265Decoder {
     pps: Vec<Option<Pps>>,
     nal_len: usize,
     length_prefixed: bool,
-    dpb: Vec<DpbEntry>,
+    dpb: Vec<Arc<Pic>>,
+    /// Immagini da riusare quando nessuno le tiene più.
+    pool: Vec<Arc<Pic>>,
+    /// Righe già usate, senza il moto.
+    spare: Vec<Row>,
+    scratch: Vec<Scratch>,
+    lines: Wave,
+    edges: Wave,
+    tops: Wave,
     cur: Option<Cur>,
     out: Option<super::Frame>,
     prev_lsb: i32,
@@ -55,6 +66,7 @@ pub struct H265Decoder {
     skip_rasl: bool,
     scans: Scans,
     prev_hdr: Option<SliceHeader>,
+    err: Option<Error>,
 }
 
 fn annexb_split(d: &[u8]) -> Vec<&[u8]> {
@@ -89,6 +101,12 @@ impl H265Decoder {
             nal_len: 4,
             length_prefixed: false,
             dpb: Vec::new(),
+            pool: Vec::new(),
+            spare: Vec::new(),
+            scratch: Vec::new(),
+            lines: Wave::new(),
+            edges: Wave::new(),
+            tops: Wave::new(),
             cur: None,
             out: None,
             prev_lsb: 0,
@@ -97,6 +115,7 @@ impl H265Decoder {
             skip_rasl: true,
             scans: Scans::new(),
             prev_hdr: None,
+            err: None,
         };
         if config.len() >= 23 && config[0] == 1 {
             d.nal_len = (config[21] & 3) as usize + 1;
@@ -156,6 +175,8 @@ impl H265Decoder {
         let tid = (nal[1] & 7) as i32 - 1;
         match t {
             33 | 34 => {
+                // I parametri cominciano sempre un'immagine nuova.
+                self.finish_picture();
                 self.param_nal(nal);
                 Ok(())
             }
@@ -178,64 +199,53 @@ impl H265Decoder {
             return Ok(());
         }
         let hdr = SliceHeader::parse(&rbsp, t, &self.sps, &self.pps, self.prev_hdr.as_ref())?;
-        let pps = self.pps[hdr.pps as usize].clone().ok_or(Error::Corrupt)?;
-        let sps = self.sps[pps.sps as usize].clone().ok_or(Error::Corrupt)?;
         if hdr.first {
+            let pps = self.pps[hdr.pps as usize].clone().ok_or(Error::Corrupt)?;
+            let sps = self.sps[pps.sps as usize].clone().ok_or(Error::Corrupt)?;
             if !self.start_picture(&hdr, &sps, &pps, t, tid)? {
                 return Ok(());
             }
         }
         let Some(cur) = self.cur.as_mut() else { return Ok(()) };
+        if hdr.pps != cur.geo.pps.id {
+            return Err(Error::Corrupt);
+        }
         if !hdr.dependent {
-            if hdr.kind != SliceType::I && hdr.num_pic_total_curr() == 0 {
-                return Err(Error::Corrupt);
-            }
-            cur.f.slices.push(SliceInfo {
-                addr: hdr.address,
-                deblock_disabled: hdr.deblock_disabled,
-                beta_off: hdr.beta_off,
-                tc_off: hdr.tc_off,
-                lf_across: hdr.lf_across_slices,
-                sao_luma: hdr.sao_luma,
-                sao_chroma: hdr.sao_chroma,
-            });
-            cur.sidx = cur.f.slices.len() - 1;
-        } else if cur.f.slices.is_empty() {
+            let refs = Self::refs(cur, &hdr)?;
+            let no_backward = refs.iter().flatten().all(|r| r.poc <= cur.pic.poc);
+            cur.slices.push(SliceInfo { hdr: hdr.clone(), refs, no_backward });
+        } else if cur.slices.is_empty() {
             return Ok(());
         }
         self.prev_hdr = Some(hdr.clone());
-        // liste di riferimento
-        let mut refs: [Vec<RefEntry>; 2] = [Vec::new(), Vec::new()];
-        if hdr.kind != SliceType::I {
-            let lists: [(&Vec<(Rc<Pic>, i32)>, &Vec<(Rc<Pic>, i32)>); 2] = [(&cur.before, &cur.after), (&cur.after, &cur.before)];
-            for l in 0..(if hdr.kind == SliceType::B { 2 } else { 1 }) {
-                let mut temp: Vec<(Rc<Pic>, i32, bool)> = Vec::new();
-                let total = hdr.num_pic_total_curr();
-                let want = hdr.num_ref[l].max(total);
-                while temp.len() < want {
-                    for e in lists[l].0.iter().chain(lists[l].1.iter()) {
-                        temp.push((e.0.clone(), e.1, false));
-                    }
-                    for e in cur.lt.iter() {
-                        temp.push((e.0.clone(), e.1, true));
-                    }
-                    if temp.is_empty() {
-                        return Err(Error::Corrupt);
-                    }
+        cur.segments.push(Segment { hdr, data: rbsp, slice: cur.slices.len() - 1 });
+        Ok(())
+    }
+
+    /// Le liste di riferimento di una fetta.
+    fn refs(cur: &Cur, hdr: &SliceHeader) -> Result<[Vec<RefEntry>; 2]> {
+        let mut refs = [Vec::new(), Vec::new()];
+        if hdr.kind == SliceType::I {
+            return Ok(refs);
+        }
+        for l in 0..(if hdr.kind == SliceType::B { 2 } else { 1 }) {
+            let (a, b) = if l == 0 { (&cur.before, &cur.after) } else { (&cur.after, &cur.before) };
+            let all: Vec<_> = a.iter().chain(b).map(|e| (e, false)).chain(cur.lt.iter().map(|e| (e, true))).collect();
+            if all.is_empty() {
+                return Err(Error::Corrupt);
+            }
+            // La lista di partenza ripete quelle immagini fino ad averne abbastanza.
+            let len = hdr.num_ref[l].max(hdr.num_pic_total_curr()).div_ceil(all.len()) * all.len();
+            for i in 0..hdr.num_ref[l] {
+                let k = hdr.list_mod[l].as_ref().map_or(i, |m| m[i] as usize);
+                if k >= len {
+                    return Err(Error::Corrupt);
                 }
-                for i in 0..hdr.num_ref[l] {
-                    let k = match &hdr.list_mod[l] {
-                        Some(m) => m[i] as usize,
-                        None => i,
-                    };
-                    let e = temp.get(k).ok_or(Error::Corrupt)?;
-                    refs[l].push(RefEntry { pic: e.0.clone(), poc: e.1, long: e.2 });
-                }
+                let ((pic, poc), long) = all[k % all.len()];
+                refs[l].push(RefEntry { pic: pic.clone(), poc: *poc, long });
             }
         }
-        let sidx = cur.sidx;
-        let mut ctu = Ctu::new(&mut cur.f, &hdr, &pps, &rbsp, refs, &self.scans, sidx);
-        ctu.decode(hdr.data_bit / 8)
+        Ok(refs)
     }
 
     /// Prepara l'immagine; `false` se va scartata (RASL).
@@ -269,41 +279,32 @@ impl H265Decoder {
         if irap && no_rasl {
             self.dpb.clear();
         }
-        let mut f = Frame::new(sps, pps, poc)?;
-        f.key = irap;
+        let geo = Geo::new(sps, pps)?;
         // RPS
         let (w, hh) = (sps.w as usize, sps.h as usize);
-        let mut keep: Vec<DpbEntry> = Vec::new();
+        let mut keep: Vec<Arc<Pic>> = Vec::new();
         let mut before = Vec::new();
         let mut after = Vec::new();
         let mut lt = Vec::new();
-        let find = |dpb: &Vec<DpbEntry>, keep: &mut Vec<DpbEntry>, p: i32, lsb_only: Option<i32>| -> Rc<Pic> {
-            let found = dpb.iter().find(|e| match lsb_only {
-                Some(m) => (e.pic.poc & m) == p,
-                None => e.pic.poc == p,
-            });
-            let pic = match found {
-                Some(e) => e.pic.clone(),
-                None => {
-                    Rc::new(Pic::new(w, hh, p, true))
-                }
-            };
-            if !keep.iter().any(|k| Rc::ptr_eq(&k.pic, &pic)) {
-                keep.push(DpbEntry { pic: pic.clone() });
+        let find = |dpb: &[Arc<Pic>], keep: &mut Vec<Arc<Pic>>, p: i32, mask: i32| -> Arc<Pic> {
+            // Un riferimento che manca si sostituisce con un'immagine grigia.
+            let pic = dpb.iter().find(|e| e.poc & mask == p).cloned().unwrap_or_else(|| Arc::new(Pic::new(w, hh, p)));
+            if !keep.iter().any(|k| Arc::ptr_eq(k, &pic)) {
+                keep.push(pic.clone());
             }
             pic
         };
         if !idr {
             for &(d, used) in &h.rps.s0 {
                 let p = poc + d;
-                let pic = find(&self.dpb, &mut keep, p, None);
+                let pic = find(&self.dpb, &mut keep, p, -1);
                 if used {
                     before.push((pic, p));
                 }
             }
             for &(d, used) in &h.rps.s1 {
                 let p = poc + d;
-                let pic = find(&self.dpb, &mut keep, p, None);
+                let pic = find(&self.dpb, &mut keep, p, -1);
                 if used {
                     after.push((pic, p));
                 }
@@ -311,9 +312,9 @@ impl H265Decoder {
             for &(l, used, present, cycle) in &h.lt {
                 let (p, pic) = if present {
                     let full = poc - (cycle as i32) * max_lsb - (poc & (max_lsb - 1)) + l as i32;
-                    (full, find(&self.dpb, &mut keep, full, None))
+                    (full, find(&self.dpb, &mut keep, full, -1))
                 } else {
-                    let pic = find(&self.dpb, &mut keep, l as i32, Some(max_lsb - 1));
+                    let pic = find(&self.dpb, &mut keep, l as i32, max_lsb - 1);
                     (pic.poc, pic)
                 };
                 if used {
@@ -322,20 +323,80 @@ impl H265Decoder {
             }
         }
         self.dpb = keep;
-        self.cur = Some(Cur { f, sps: sps.clone(), output: h.pic_output, key: irap, before, after, lt, sidx: 0 });
+        self.pool.retain(|p| p.w == w && p.h == hh);
+        let old = self.pool.iter().position(|p| Arc::strong_count(p) == 1).and_then(|i| Arc::try_unwrap(self.pool.swap_remove(i)).ok());
+        let mut pic = old.unwrap_or_else(|| Pic::new(w, hh, poc));
+        pic.poc = poc;
+        self.cur = Some(Cur { pic, geo, slices: Vec::new(), segments: Vec::new(), output: h.pic_output, key: irap, before, after, lt });
         Ok(true)
+    }
+
+    /// Legge, ricostruisce e filtra l'immagine dividendo il lavoro fra i processori; falso se non è arrivato niente.
+    fn build(&mut self, cur: &mut Cur) -> bool {
+        let Cur { pic, geo: g, slices, segments, .. } = cur;
+        let (w, ch, poc) = (g.w, g.ch, pic.poc);
+        self.lines.start(ch, w * 2);
+        self.edges.start(ch, w * 6);
+        self.tops.start(ch, w * 2);
+        let rows: Vec<Hand<Row>> = (0..ch).map(|_| Hand::default()).collect();
+        let mut free = core::mem::take(&mut self.spare);
+        for (f, mo) in free.iter_mut().zip(pic.mo.drain(..)) {
+            f.mvf = mo;
+        }
+        // Per i CTB mai arrivati: l'immagine più vicina nel tempo.
+        let last = self.dpb.iter().filter(|p| p.w == w && p.h == g.h && !p.mo.is_empty()).min_by_key(|p| p.poc.abs_diff(poc));
+        let mut read = Reader::new(g, slices, &self.scans, &rows, free);
+        let view = View { g, rows: &rows, slices, lines: &self.lines, edges: &self.edges, tops: &self.tops, last: last.map(|p| &**p) };
+        let filter = g.sps.sao || slices.iter().any(|s| !s.hdr.deblock_disabled);
+        let mut err = None;
+        {
+            enum Job<'a, 'b> {
+                Read(&'a mut Reader<'b>, &'a mut Option<Error>),
+                Row(Band<'a>),
+            }
+            let bands = recon::bands(g, pic, &mut self.scratch);
+            // La lettura è il primo lavoro: le righe che la aspettano la trovano già partita.
+            let mut jobs: Vec<Job> = core::iter::once(Job::Read(&mut read, &mut err)).chain(bands.into_iter().map(Job::Row)).collect();
+            hvideo::share(&mut jobs, |j| match j {
+                Job::Read(r, err) => {
+                    for s in segments.iter() {
+                        if let Err(e) = Ctu::new(r, s, poc).decode() {
+                            err.get_or_insert(e);
+                        }
+                    }
+                    r.go(usize::MAX);
+                }
+                Job::Row(b) => {
+                    view.recon(b);
+                    if filter {
+                        view.deblock(b);
+                    }
+                }
+            });
+        }
+        if filter {
+            hvideo::share(&mut recon::bands(g, pic, &mut self.scratch), |b| view.finish(b));
+        }
+        let (decoded, mut free) = (read.decoded, read.free);
+        pic.sh = g.sh;
+        for mut r in rows.into_iter().filter_map(Hand::into_inner) {
+            pic.mo.push(core::mem::take(&mut r.mvf));
+            free.push(r);
+        }
+        self.spare = free;
+        self.err = self.err.take().or(err);
+        decoded > 0
     }
 
     fn finish_picture(&mut self) {
         let Some(mut cur) = self.cur.take() else { return };
-        if cur.f.decoded == 0 {
+        if !self.build(&mut cur) {
+            self.pool.push(Arc::new(cur.pic));
             return;
         }
-        cur.f.deblock();
-        cur.f.apply_sao();
-        let sps = &cur.sps;
+        let sps = &cur.geo.sps;
         if cur.output {
-            let pic = &cur.f.pic;
+            let pic = &cur.pic;
             let (cl, cr, ct, cb) = (sps.crop[0] as usize, sps.crop[1] as usize, sps.crop[2] as usize, sps.crop[3] as usize);
             let (w, h) = (pic.w.saturating_sub(cl + cr), pic.h.saturating_sub(ct + cb));
             if w > 0 && h > 0 {
@@ -366,13 +427,16 @@ impl H265Decoder {
                 self.out = Some(super::Frame { w: w as u32, h: h as u32, y, u, v, colors: Colors { matrix, full: sps.full_range }, key: cur.key });
             }
         }
-        self.dpb.push(DpbEntry { pic: Rc::new(cur.f.pic) });
+        let pic = Arc::new(cur.pic);
+        self.pool.push(pic.clone());
+        self.dpb.push(pic);
     }
 }
 
 impl VideoDecoder for H265Decoder {
     fn decode(&mut self, p: &[u8]) -> Result<Option<super::Frame>> {
         self.out = None;
+        self.err = None;
         let annexb = !self.length_prefixed && p.len() >= 5 && (p[..3] == [0, 0, 1] || p[..4] == [0, 0, 0, 1]) && {
             let l = u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
             !(l > 1 && l <= p.len() - 4 && p[4] & 0x80 == 0)
@@ -402,7 +466,7 @@ impl VideoDecoder for H265Decoder {
             }
         }
         self.finish_picture();
-        match (self.out.take(), first) {
+        match (self.out.take(), first.or(self.err.take())) {
             (Some(f), _) => Ok(Some(f)),
             (None, Some(e)) => Err(e),
             (None, None) => Ok(None),
@@ -496,6 +560,22 @@ mod tests {
     case!(cqp);
     case!(lookahead);
     case!(big);
+    // Fatti con un generatore nostro: ffmpeg sbaglia qualche pixel del SAO, questi hash seguono la norma.
+    case!(tiles);
+    case!(tileslices);
+    case!(tilewpp);
+    case!(pcmslices);
+
+    #[test]
+    fn same_bits_on_many_cores() {
+        for team in &crate::video::tests::TEAMS {
+            hvideo::set_team(team);
+            for n in ["intra", "pb", "amp", "ctb16", "ctb64", "nosao", "nodb", "nosign", "tskip", "weightp", "cip", "refs", "scal", "dqp", "cuqp", "strong", "tmvp", "slices", "nowpp", "limit", "tu", "cbqp", "cqp", "lookahead", "big", "tiles", "tileslices", "tilewpp", "pcmslices"] {
+                let read = |e: &str| std::fs::read(std::format!("{}/tests/data/h265_{n}.{e}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+                check(n, &read("mp4"), core::str::from_utf8(&read("hash")).unwrap());
+            }
+        }
+    }
 
     #[test]
     fn movie_shows_frames_in_display_order_with_random_access() {
@@ -543,13 +623,16 @@ mod tests {
     /// Flussi rovinati: nessun panico e nessun ciclo infinito, qualunque cosa arrivi.
     #[test]
     fn corrupted_streams_do_not_panic() {
+        hvideo::set_team(&crate::video::tests::TEAMS[1]);
         let rounds: u32 = std::env::var("H265_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
-        let files: [&[u8]; 5] = [
+        let files: [&[u8]; 7] = [
             include_bytes!("../../../tests/data/h265_amp.mp4"),
             include_bytes!("../../../tests/data/h265_slices.mp4"),
             include_bytes!("../../../tests/data/h265_weightp.mp4"),
             include_bytes!("../../../tests/data/h265_scal.mp4"),
             include_bytes!("../../../tests/data/h265_cuqp.mp4"),
+            include_bytes!("../../../tests/data/h265_tileslices.mp4"),
+            include_bytes!("../../../tests/data/h265_tilewpp.mp4"),
         ];
         let mut seed = std::env::var("H265_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x1234_5678_9abc_def0u64);
         let mut rnd = move || {
