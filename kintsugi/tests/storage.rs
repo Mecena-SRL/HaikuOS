@@ -2148,7 +2148,7 @@ fn random_ops_on_a_full_pool() {
         drop(p);
         let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
         for ((fs, name), d) in &m {
-            assert_eq!(&p.read_file(*fs, name).unwrap(), d);
+            assert!(&p.read_file(*fs, name).unwrap() == d, "{name}: contenuto diverso");
         }
         for (fs, name) in m.keys() {
             p.unlink(*fs, name).unwrap();

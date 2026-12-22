@@ -515,6 +515,9 @@ fn blocks_of(size: u64) -> u64 {
     (size + REC as u64 - 1) / REC as u64
 }
 
+/// Oltre questa taglia un record vuole un posto suo; fino a qui sta dove sta un nodo, sigillo compreso.
+const BIG: usize = NODE_SIZE - BS;
+
 /// Byte di albero per un file o una cartella nuovi, circa.
 const INODE_COST: u64 = 256;
 
@@ -1094,9 +1097,10 @@ impl Pool {
     /// Chiude la transazione: tutto ciò che è stato fatto finora diventa persistente in modo
     /// atomico (o tutto o niente) con un solo superblocco.
     pub fn sync(&mut self) -> Result<(), Error> {
+        self.flush_data()?;
         let ids: Vec<DsId> = self.heads.keys().copied().collect();
         for id in ids {
-            self.flush_head(id)?;
+            self.flush_tree(id)?;
         }
         let rec = {
             let mut w = W::new();
@@ -1140,61 +1144,84 @@ impl Pool {
     }
 
     fn flush_head(&mut self, id: DsId) -> Result<(), Error> {
+        self.flush_data()?;
+        self.flush_tree(id)
+    }
+
+    /// Scrive i record in attesa di tutti i volumi, prima i più grandi e sempre prima degli alberi: chi ha
+    /// bisogno di posti contigui sceglie per primo, e trova quelli contati da [`Pool::fits`]. Ciò che non
+    /// si riesce a scrivere resta in attesa.
+    fn flush_data(&mut self) -> Result<(), Error> {
+        let mut jobs: Vec<(DsId, Ino, u64, Vec<u8>)> = Vec::new();
+        let ids: Vec<DsId> = self.heads.iter().filter(|(_, h)| h.tree.is_some() && !h.dirty.is_empty()).map(|(i, _)| *i).collect();
+        for &id in &ids {
+            let h = self.heads.get_mut(&id).unwrap();
+            let recs = core::mem::take(&mut h.dirty);
+            h.dirty_bytes = 0;
+            for ((ino, rec), buf) in recs {
+                if let Some(b) = self.plan_record(id, ino, rec, buf)? {
+                    jobs.push((id, ino, rec, b));
+                }
+            }
+        }
+        // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
+        let cfg: BTreeMap<DsId, (Option<Keys>, bool)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), h.info.props.compress) })).collect();
+        let txg = self.io.txg;
+        let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
+        {
+            let tasks: Vec<crate::par::Job> = jobs
+                .iter()
+                .zip(out.iter_mut())
+                .map(|((id, _, _, b), o)| {
+                    let (k, compress) = &cfg[id];
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
+                })
+                .collect();
+            self.exec.run(tasks);
+        }
+        let mut all: Vec<_> = jobs.into_iter().zip(out).map(|(j, o)| (j, o.unwrap())).collect();
+        all.sort_by_key(|(_, pr)| core::cmp::Reverse(pr.ptr.psize));
+        let mut res = Ok(());
+        for ((id, ino, rec, b), pr) in all {
+            if res.is_ok() {
+                res = self.place_record(id, ino, rec, b.len(), pr);
+                if res.is_ok() {
+                    continue;
+                }
+            }
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&id).unwrap();
+            let k = Self::fkeys(io, h, ino)?;
+            let b = vopen(k.as_ref(), rec, b)?;
+            h.dirty_bytes += b.len();
+            h.dirty.insert((ino, rec), b);
+        }
+        res
+    }
+
+    /// Scrive l'albero di un volume, quando i suoi record sono già al loro posto.
+    fn flush_tree(&mut self, id: DsId) -> Result<(), Error> {
         if self.heads.get(&id).ok_or(Error::NotFound)?.tree.is_none() {
             return Ok(());
         }
-        // Quello che nasce qui è tutto del volume, anche se ci si ferma a metà.
+        self.process_drops(id)?;
+        // I nodi che nascono qui sono del volume, anche se ci si ferma a metà.
         let before = self.io.placed;
-        let r = self.flush_tree(id);
-        let new = self.io.placed - before;
-        let h = self.heads.get_mut(&id).unwrap();
-        h.charge(new);
-        r?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&id).unwrap();
+        let t = h.tree.as_mut().unwrap();
+        let root = if t.is_dirty() || h.info.root.is_none() { Some(t.commit(io)) } else { None };
+        h.charge(self.io.placed - before);
+        if let Some(r) = root {
+            h.info.root = Some(r?);
+            h.info_dirty = true;
+        }
         (h.grow, h.names) = (0, 0);
         if h.info_dirty {
             h.info_dirty = false;
             let v = h.info.enc();
             self.infos.insert(id, h.info.clone());
             self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), v)?;
-        }
-        Ok(())
-    }
-
-    fn flush_tree(&mut self, id: DsId) -> Result<(), Error> {
-        let h = self.heads.get_mut(&id).unwrap();
-        let recs = core::mem::take(&mut h.dirty);
-        h.dirty_bytes = 0;
-        let mut jobs: Vec<(Ino, u64, Vec<u8>)> = Vec::new();
-        for ((ino, rec), buf) in recs {
-            if let Some(b) = self.plan_record(id, ino, rec, buf)? {
-                jobs.push((ino, rec, b));
-            }
-        }
-        // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
-        let h = self.heads.get(&id).unwrap();
-        let (keys, compress, txg) = (h.keys.clone(), h.info.props.compress, self.io.txg);
-        let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
-        {
-            let tasks: Vec<crate::par::Job> = jobs
-                .iter()
-                .zip(out.iter_mut())
-                .map(|((_, _, b), o)| {
-                    let k = keys.as_ref();
-                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k, compress))) as crate::par::Job
-                })
-                .collect();
-            self.exec.run(tasks);
-        }
-        for ((ino, rec, b), pr) in jobs.into_iter().zip(out) {
-            self.place_record(id, ino, rec, b.len(), pr.unwrap())?;
-        }
-        self.process_drops(id)?;
-        let h = self.heads.get_mut(&id).unwrap();
-        let t = h.tree.as_mut().unwrap();
-        if t.is_dirty() || h.info.root.is_none() {
-            let root = t.commit(&mut self.io)?;
-            h.info.root = Some(root);
-            h.info_dirty = true;
         }
         Ok(())
     }
@@ -1311,8 +1338,8 @@ impl Pool {
     /// I liberi bastano anche come forma: `big` record grandi in più (e quelli in attesa) vogliono posti
     /// contigui, uno per colonna, e gli alberi ne vogliono di piccoli. `need`: blocchi in più.
     fn fits(&self, goal: &Props, big: u64, need: u64) -> bool {
-        // Un record grande passa i 16 KB, quindi quelli in attesa non sono più di così.
-        let wait = |h: &Head| (h.dirty_bytes / NODE_SIZE).min(h.dirty.len()) as u64;
+        // Un record grande passa i `BIG` byte, quindi quelli in attesa non sono più di così.
+        let wait = |h: &Head| (h.dirty_bytes / BIG).min(h.dirty.len()) as u64;
         let mut all: Vec<(Props, u64)> = self.heads.values().map(|h| (h.info.goal(), wait(h))).filter(|x| x.1 > 0).collect();
         all.push((*goal, big));
         // In una cassaforte il record ha anche il sigillo: un blocco in più.
@@ -1334,7 +1361,8 @@ impl Pool {
             }
         }
         let node = (NODE_SIZE / BS) as u64;
-        let nodes = (margin(self.io.space().1) / 2 + self.waiting() + need) / node;
+        // Un record grande porta via un posto da nodo in più di quelli che riempie.
+        let nodes = (margin(self.io.space().1) / 2 + self.waiting() + need) / node + whole;
         self.io.runs(node, nodes, |r| r.iter().sum::<u64>()) >= nodes
     }
 
@@ -1387,7 +1415,7 @@ impl Pool {
             if let Some(b) = h.dirty.get(&(ino, rec)) {
                 let more = up(b.len().max(need)) - up(b.len());
                 (grow, raw) = (grow + more, raw + more);
-                big += (b.len() <= NODE_SIZE && need > NODE_SIZE) as u64;
+                big += (b.len() <= BIG && need > BIG) as u64;
                 continue;
             }
             let v = h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))?;
@@ -1395,7 +1423,7 @@ impl Pool {
             let had = old.map_or(v.map_or(0, |v| v.len() - 1), |p| p.lsize as usize);
             let new = up(had.max(need));
             raw += new;
-            big += (new > NODE_SIZE as u64) as u64;
+            big += (new > BIG as u64) as u64;
             // Il blocco di prima si libera, se non serve anche a un altro file.
             let back = match old {
                 Some(p) if h.info.quota > 0 && h.t()?.get(io, &Key::new(0, K_REFCNT, p.id()))?.is_none() => p.psize as u64 * BS as u64,
@@ -2145,12 +2173,14 @@ impl Pool {
                 }
             }
             let p = io.place(pr, data_red(&props, len))?;
+            h.charge(p.psize as u64);
             let t = h.t()?;
             t.insert(io, dk, raw_ptr(&p))?;
             t.insert(io, k, ptr_val(&p, &[]))?;
             return Ok(());
         }
         let p = io.place(pr, data_red(&props, len))?;
+        h.charge(p.psize as u64);
         h.t()?.insert(io, k, ptr_val(&p, &[]))?;
         Ok(())
     }
