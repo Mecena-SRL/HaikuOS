@@ -53,10 +53,12 @@ fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingr
                 }
                 _ => d.show(VISTE[c.n(7) as usize]),
             }
-            // Come fa il kernel: dopo gli eventi il tempo, poi il fotogramma.
-            ora += 16;
-            d.tick(ora);
-            d.frame(&mut a, w as usize);
+            // Come fa il kernel: dopo gli eventi il tempo, poi il fotogramma. Due giri, perché un'app può cambiare disegnandosi.
+            for _ in 0..2 {
+                ora += 16;
+                d.tick(ora);
+                d.frame(&mut a, w as usize);
+            }
             d.draw_scene(&mut b, w as usize);
             d.draw_pointer(&mut b, w as usize);
             let n = a.iter().zip(&b).filter(|(a, b)| a != b).count();
