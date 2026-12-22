@@ -329,7 +329,10 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | jq 1.8.2, tree, Lua, SQLite 3.55, xz (C) | funziona | funziona |
 | ninja, flatc, astyle, uncrustify (C++) | funziona | funziona (ninja: si apre; compilare vuole una shell, che nella prova non c'è) |
 | DuckDB 2 (C++, 71 MB di libreria), doxygen, cppcheck, Cap'n Proto | funziona | non provati |
-| riga di comando di AWS 2.44 (dal suo `.pkg`: Python 3.14, 60 librerie, HTTPS), aria2 1.19 (dal suo `.dmg`, solo HTTP: il TLS di Apple non c'è) | funziona | non provati |
+| riga di comando di AWS 2.44 (dal suo `.pkg`: Python 3.14, 60 librerie, HTTPS) | funziona | non provata |
+| aria2 1.19 (dal suo `.dmg`, solo HTTP: il TLS di Apple non c'è) | funziona | parte (la rete non è provata) |
+| Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
+| LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
 | programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
@@ -346,7 +349,8 @@ che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.*
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
 Apple (Security, IOKit, Foundation…), le finestre (AppKit), il file unico `.hmac` fatto da Installa, Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
-**Non ci sarà:** codice generato al volo (Node, Electron, Safari: vietato da W^X), estensioni del kernel, app protette da DRM o legate all'App
+**Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
+**Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 

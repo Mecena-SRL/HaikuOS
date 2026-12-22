@@ -99,7 +99,7 @@ c! {
         malloc::hold(true);
         let r = raw!(57);
         malloc::hold(false);
-        if r == 0 { thread::me().tid = raw!(186) as i32; }
+        if r == 0 { thread::me().tid = raw!(186) as i32; net::KIDS.store(-1, core::sync::atomic::Ordering::Relaxed); }
         for f in &*&raw const FORKS { let g = f[if r == 0 { 2 } else { 1 }]; if g != 0 { core::mem::transmute::<usize, extern "C" fn()>(g)(); } }
         done(r) as i32
     }

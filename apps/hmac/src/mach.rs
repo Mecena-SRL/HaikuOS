@@ -210,6 +210,8 @@ c! {
     fn notify_is_valid_token(_t: i32) -> bool { false }
     fn notify_register_check(_n: usize, o: *mut i32) -> u32 { *o = -1; 1 }
     fn notify_check(_t: i32, o: *mut i32) -> u32 { *o = 0; 1 }
+    fn notify_register_file_descriptor(_n: usize, fd: *mut i32, _f: i32, o: *mut i32) -> u32 { (*fd, *o) = (-1, -1); 1_000_000 }
+    fn notify_cancel(_t: i32) -> u32 { 0 }
     fn notify_post(_n: usize) -> u32 { 0 }
     fn xpc_date_create_from_current() -> usize { 0 }
     fn os_log_type_enabled(_l: usize, _t: u8) -> bool { false }

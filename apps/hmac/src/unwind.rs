@@ -1,6 +1,7 @@
 //! Risalire la pila: le eccezioni del C++, i `panic` di Rust, le tracce di un errore. Ogni funzione di un Mach-O dice come
 //! tornare a chi l'ha chiamata in `__unwind_info` (una parola per funzione) o, se il caso è complicato, in `__eh_frame` (DWARF).
 use crate::dyld::module;
+use alloc::vec::Vec;
 use crate::*;
 
 /// Registri coi numeri di DWARF: 3 rbx, 6 rbp, 7 rsp, 12-15, 16 l'indirizzo dove si torna.
@@ -127,8 +128,12 @@ impl Frame {
     /// Trova la funzione dove siamo. Nessuna: la pila del programma è finita (sopra ci siamo noi).
     unsafe fn find(&mut self) -> bool {
         let pc = self.r[16].wrapping_sub(!self.sharp as usize);
-        let Some((head, u, n)) = module(pc, "__TEXT,__unwind_info") else { return false };
         (self.start, self.lsda, self.personality) = (0, 0, 0);
+        let Some((head, u, n)) = module(pc, "__TEXT,__unwind_info") else {
+            let Some((at, e)) = made(pc).and_then(|a| Some((a, entry(a)?))) else { return false };
+            (self.how, self.start, self.lsda, self.personality) = (How::Long(at), e.start, e.lsda, e.personality);
+            return true;
+        };
         let mut enc = 0;
         if n > 0 {
             let off = (pc - head) as u32;
@@ -216,6 +221,16 @@ impl Frame {
         self.r[16] != 0
     }
 }
+/// Funzioni scritte dal programma mentre gira (LuaJIT): inizio, fine e la loro voce. Il Mac ne prende una alla volta.
+static mut MADE: Vec<[usize; 3]> = Vec::new();
+static LOCK: thread::Lock = thread::Lock::new();
+unsafe fn made(pc: usize) -> Option<usize> {
+    if (*&raw const MADE).is_empty() { return None; }
+    LOCK.take();
+    let r = (*&raw const MADE).iter().rfind(|m| (m[0]..m[1]).contains(&pc)).map(|m| m[2]);
+    LOCK.leave();
+    r
+}
 unsafe fn scan(eh: usize, len: usize, pc: usize) -> Option<usize> {
     let mut p = eh;
     while p + 8 < eh + len {
@@ -295,6 +310,8 @@ unsafe extern "C" fn trace(f: unsafe extern "C" fn(*mut Frame, usize) -> i32, ar
 }
 
 c! {
+    fn __register_frame(at: usize) { if let Some(e) = entry(at) { LOCK.take(); (*&raw mut MADE).push([e.start, e.start + e.len, at]); LOCK.leave(); } }
+    fn __deregister_frame(at: usize) { LOCK.take(); (*&raw mut MADE).retain(|m| m[2] != at); LOCK.leave(); }
     fn _Unwind_DeleteException(e: *mut Thrown) { if let Some(f) = (*e).clean { f(1, e); } }
     fn _Unwind_GetIP(f: *const Frame) -> usize { (*f).r[16] }
     fn _Unwind_GetIPInfo(f: *const Frame, before: *mut i32) -> usize { *before = (*f).sharp as i32; (*f).r[16] }

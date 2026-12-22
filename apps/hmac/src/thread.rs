@@ -15,6 +15,8 @@ pub struct Thread {
     /// Il posto 0 è l'indirizzo del blocco stesso; il 6 è di Go.
     pub slots: [usize; SLOTS],
     pub errno: i32,
+    /// Un segnale è arrivato a una funzione del programma: chi aspettava si deve fermare.
+    pub called: bool,
     pub tid: i32,
     detached: bool,
     main: bool,
@@ -171,10 +173,11 @@ c! {
         let map = malloc::map(len) as usize;
         if map == 0 { return 35; }
         raw!(10, map, 4096, 0);
-        let t = (map + len - core::mem::size_of::<Thread>()) & !63;
+        // Lo stack finisce dove comincia questo blocco, a inizio pagina: V8 controlla che i suoi dati stiano tutti sotto quel punto.
+        let t = (map + len - core::mem::size_of::<Thread>()) & !4095;
         let p = &mut *(t as *mut Thread);
         p.slots[0] = t;
-        (p.start, p.arg, p.map, p.len, p.stack) = (f, arg, map, len, t & !4095);
+        (p.start, p.arg, p.map, p.len, p.stack) = (f, arg, map, len, t);
         p.detached = !attr.is_null() && (*attr).detached == 2;
         p.tid = -1;
         core::ptr::write(&mut p.ends, Vec::new());

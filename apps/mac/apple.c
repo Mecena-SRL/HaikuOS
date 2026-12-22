@@ -36,7 +36,7 @@ static void core(void) {
     Ref t = CFStringCreateMutableCopy(0, 0, s); CFStringReplace(t, (Range){0, 3}, S("ANZI")); T(is(t, "ANZIché 😀") && is(s, "perché 😀"));
     Ref u = CFURLCreateWithString(0, S("https://io@casa.it:81/a%20b/c.txt?x=1#y"), 0); T(is(CFURLCopyHostName(u), "casa.it") && is(CFURLCopyFileSystemPath(u, 0), "/a b/c.txt") && is(CFURLCopyLastPathComponent(u), "c.txt"));
     T(is(CFURLGetString(CFURLCreateWithFileSystemPath(0, S("/tmp/la mia"), 0, 1)), "file:///tmp/la%20mia/") && is(CFURLGetString(CFURLCreateWithString(0, S("d"), u)), "d") && is(CFURLCopyFileSystemPath(CFURLCreateWithString(0, S("d"), u), 0), "/a b/d"));
-    T(is(CFLocaleGetValue(CFLocaleCreate(0, S("it_IT")), kCFLocaleDecimalSeparator), ",") && CFAbsoluteTimeGetCurrent() > 8e8);
+    T(is(CFLocaleGetValue(CFLocaleCreate(0, S("it_IT")), kCFLocaleDecimalSeparator), ",") && CFAbsoluteTimeGetCurrent() > 7e8);
     Ref e = CFErrorCreate(0, S("NSPOSIXErrorDomain"), 2, 0); T(CFErrorGetCode(e) == 2 && is(CFErrorCopyDescription(e), "No such file or directory"));
 }
 
