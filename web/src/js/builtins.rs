@@ -576,6 +576,10 @@ impl Interp {
             }
         }
     }
+    /// Fra quanti millisecondi scade il primo timer.
+    pub fn next_due(&self) -> Option<f64> {
+        self.timers.iter().map(|t| t.at - self.vclock).reduce(f64::min).map(|t| t.max(0.0))
+    }
     /// Esegue il timer che scade per primo, se scade entro `limit`; con `skip` l'orologio salta alla scadenza.
     pub fn fire(&mut self, limit: f64, skip: bool) -> bool {
         let Some(i) = (0..self.timers.len()).min_by(|a, b| {

@@ -10,6 +10,20 @@ use alloc::format;
 pub fn decls(h: &Host, n: NodeId) -> Vec<Declaration> {
     h.attr(n, "style").map_or(Vec::new(), parse_declarations)
 }
+/// I nomi delle proprietà scritte su un elemento, con le forme brevi aperte; di uno stile calcolato, tutte.
+fn names(h: &Host, n: NodeId, live: bool) -> Vec<String> {
+    if live && !h.live(n) {
+        return Vec::new();
+    }
+    if live {
+        return props::P::LONG.iter().map(|p| p.name().into()).collect();
+    }
+    let open = |d: Declaration| match props::longhands(&d.name) {
+        [] => alloc::vec![d.name],
+        v => v.iter().map(|p| p.name().into()).collect(),
+    };
+    decls(h, n).into_iter().flat_map(open).collect()
+}
 /// `backgroundColor` → `background-color`, `webkitMask` → `-webkit-mask`
 fn kebab(k: &str) -> String {
     if k == "cssFloat" {
@@ -112,7 +126,7 @@ impl Interp {
             _ => return Ok(None),
         };
         let k = match k {
-            Key::I(i) => return Ok(decls(&self.host, n).get(*i as usize).filter(|_| live.is_none()).map(|d| (d.name.as_str().into(), E | C))),
+            Key::I(i) => return Ok(names(&self.host, n, live.is_some()).get(*i as usize).map(|d| (d.as_str().into(), E | C))),
             Key::S(s) if s.is(SYM) => return Ok(None),
             Key::S(s) => s.clone(),
         };
@@ -130,7 +144,7 @@ impl Interp {
         };
         Ok(Some((v.into(), WEC)))
     }
-    pub fn style_set(&mut self, n: NodeId, k: &Key, v: &Value) -> Result<Option<bool>, Value> {
+    pub fn style_set(&mut self, n: Option<NodeId>, k: &Key, v: &Value) -> Result<Option<bool>, Value> {
         let Key::S(s) = k else { return Ok(None) };
         if s.is(SYM) || s.as_str() == "cssText" {
             return Ok(None);
@@ -139,6 +153,7 @@ impl Interp {
         if name.starts_with("--") || !props::exists(&name) {
             return Ok(None);
         }
+        let Some(n) = n else { return fixed(self, &format!("set a named property '{name}'"), &name) };
         let v = if let Value::Null = v { "".into() } else { self.to_str(v)? };
         self.set_prop(n, &name, v.as_str(), false);
         self.react()?;
@@ -159,8 +174,8 @@ fn prop(it: &mut Interp, a: &[Value]) -> Result<String, Value> {
     let s = it.arg_str(a, 0)?;
     Ok(if s.as_str().starts_with("--") { s.as_str().into() } else { s.as_str().to_ascii_lowercase() })
 }
-fn fixed<X>(it: &mut Interp) -> Result<X, Value> {
-    it.dom_error("NoModificationAllowedError", "These styles are computed, and therefore the properties are read-only.")
+fn fixed<X>(it: &mut Interp, how: &str, name: &str) -> Result<X, Value> {
+    it.dom_error("NoModificationAllowedError", &format!("Failed to {how} on 'CSSStyleDeclaration': These styles are computed, and therefore the '{name}' property is read-only."))
 }
 pub static STYLE: &[Def] = &[
     Def("get cssText", 0, |it, t, _| {
@@ -171,20 +186,20 @@ pub static STYLE: &[Def] = &[
     Def("set cssText", 1, |it, t, a| {
         let ((n, live), s) = (this(it, t)?, it.arg_str(a, 0)?);
         if live.is_some() {
-            return fixed(it);
+            return fixed(it, "set the 'cssText' property", "cssText");
         }
         let v: Vec<Declaration> = parse_declarations(s.as_str()).into_iter().filter(|d| props::supported(d.clone())).collect();
         it.write_style(n, &v);
         it.done()
     }),
-    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(if live.is_some() { 0 } else { decls(&it.host, n).len() }.into()) }),
-    Def("item", 1, |it, t, a| { let (n, _) = this(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(decls(&it.host, n).get(i as usize).map_or("", |d| &d.name).into()) }),
+    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(names(&it.host, n, live.is_some()).len().into()) }),
+    Def("item", 1, |it, t, a| { let (n, live) = this(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(names(&it.host, n, live.is_some()).get(i as usize).map_or("", |d| d).into()) }),
     Def("getPropertyValue", 1, |it, t, a| { let ((n, live), k) = (this(it, t)?, prop(it, a)?); Ok(match live { Some(w) => it.computed(n, w, &k), None => it.get_prop(n, &k) }.into()) }),
     Def("getPropertyPriority", 1, |it, t, a| { let ((n, _), k) = (this(it, t)?, prop(it, a)?); let v = decls(&it.host, n); Ok(if find(&v, &k).is_some_and(|x| x.1) { "important" } else { "" }.into()) }),
     Def("setProperty", 2, |it, t, a| {
         let ((n, live), k) = (this(it, t)?, prop(it, a)?);
         if live.is_some() {
-            return fixed(it);
+            return fixed(it, "execute 'setProperty'", &k);
         }
         let v = if arg(a, 1).is_nil() { "".into() } else { it.arg_str(a, 1)? };
         let p = if arg(a, 2).is_nil() { "".into() } else { it.arg_str(a, 2)? };
@@ -196,7 +211,7 @@ pub static STYLE: &[Def] = &[
     Def("removeProperty", 1, |it, t, a| {
         let ((n, live), k) = (this(it, t)?, prop(it, a)?);
         if live.is_some() {
-            return fixed(it);
+            return fixed(it, "execute 'removeProperty'", &k);
         }
         let old = it.get_prop(n, &k);
         let mut v = decls(&it.host, n);

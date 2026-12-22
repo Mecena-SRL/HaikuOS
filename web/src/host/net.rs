@@ -106,6 +106,10 @@ pub struct Load {
     asked: Vec<String>,
     /// Quelle che si chiedono solo quando stanno per vedersi.
     lazy: Vec<NodeId>,
+    /// `img.decode()` che aspettano la loro immagine.
+    pub decoding: Vec<(NodeId, O)>,
+    /// Immagini arrivate (o perse) di cui gli elementi non sanno ancora.
+    done: Vec<(NodeId, bool)>,
 }
 
 const MAX_SCRIPT: usize = 6 << 20;
@@ -154,6 +158,7 @@ impl Load {
     pub fn mark(&self, st: &mut Vec<O>) {
         st.extend(self.open.values().filter_map(|w| if let What::Js(o) = w { Some(*o) } else { None }));
         st.extend(self.scripts.iter().filter_map(|s| s.run));
+        st.extend(self.decoding.iter().map(|d| d.1));
     }
     /// I nodi che aspettano qualcosa: la pulizia li tiene.
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
@@ -318,7 +323,7 @@ impl Interp {
                 let done = v.iter().all(|p| p.text.is_some());
                 self.host.touch();
                 if (main && !ok) || done {
-                    self.tell(n, if main && !ok { "error" } else { "load" }, 0);
+                    self.later(n, if main && !ok { "error" } else { "load" });
                 }
             }
             What::Image(u) => {
@@ -473,20 +478,23 @@ impl Interp {
         }
     }
     /// Fa una cosa sola fra quelle che si possono fare: uno script, o un passo del caricamento. Falso = per ora basta.
-    pub fn load_step(&mut self) -> bool {
+    /// Senza `all` solo quello che la lettura della pagina farebbe di fila: il resto lascia passare i timer scaduti.
+    pub fn load_step(&mut self, all: bool) -> bool {
         if self.halt.is_some() {
             return false;
         }
         self.fresh();
+        self.tell_pictures();
         self.ask_modules();
         let (v, styling) = (&self.host.load.scripts, self.host.styling());
         let ready = |w: Way| v.iter().position(|s| s.way == w).map(|i| (i, self.settled(&v[i]) && !styling));
-        if let Some(i) = v.iter().position(|s| s.way == Way::Any && self.settled(s)) {
+        if let Some(i) = v.iter().position(|s| all && s.way == Way::Any && self.settled(s)) {
             self.play(i);
             return true;
         }
         let next = ready(Way::Now).or_else(|| if self.host.ready > 0 { ready(Way::Later) } else { None });
         if let Some((i, ok)) = next {
+            let ok = ok && (all || !v[i].src);
             if ok {
                 self.play(i);
             }
@@ -501,11 +509,11 @@ impl Interp {
                 self.host.ready = 2;
                 self.tell(Document::ROOT, "DOMContentLoaded", BUBBLES);
             }
-            2 if v.is_empty() && !styling && !self.host.load.open.values().any(|w| matches!(w, What::Script(_) | What::Module(_) | What::Image(_))) => {
+            2 if all && v.is_empty() && !styling && !self.host.load.open.values().any(|w| matches!(w, What::Script(_) | What::Module(_) | What::Image(_))) => {
                 self.host.ready = 3;
                 self.tell(Document::ROOT, "readystatechange", 0);
-                self.tell_window("Event", "load", &[]);
-                self.tell_window("PageTransitionEvent", "pageshow", &[]);
+                self.tell_page("Event", "load", 0);
+                self.tell_page("PageTransitionEvent", "pageshow", 0);
             }
             _ => return false,
         }
@@ -577,11 +585,33 @@ impl Interp {
             self.host.show.images.insert(url, p);
             self.host.touch();
         }
-        for n in v {
-            self.wrap(n);
-            self.host.load.pics.remove(&n);
-            self.tell(n, if ok { "load" } else { "error" }, 0);
+        self.host.load.done.extend(v.into_iter().map(|n| (n, ok)));
+    }
+    /// Gli avvisi delle immagini arrivate. Mentre la pagina aspetta uno script stanno fermi: nella lettura vera gli
+    /// elementi dopo di lui non ci sarebbero ancora.
+    fn tell_pictures(&mut self) {
+        if self.host.load.scripts.iter().any(|s| s.way == Way::Now) {
+            return;
         }
+        for (n, ok) in core::mem::take(&mut self.host.load.done) {
+            let n = self.wrap(n).into();
+            self.soon(|it, _, _| {
+                let (Some(n), ok) = (it.node_of(&it.bound(0)), truthy(&it.bound(1))) else { return Ok(Value::Undef) };
+                if it.host.load.pics.remove(&n).is_some() {
+                    it.tell(n, if ok { "load" } else { "error" }, 0);
+                    let (mine, rest) = core::mem::take(&mut it.host.load.decoding).into_iter().partition(|d| d.0 == n);
+                    it.host.load.decoding = rest;
+                    let mine: Vec<_> = mine;
+                    mine.into_iter().for_each(|d| it.decoded(d.1, ok));
+                }
+                Ok(Value::Undef)
+            }, alloc::vec![n, ok.into()]);
+        }
+    }
+    /// Risponde a `img.decode()`.
+    pub fn decoded(&mut self, p: O, ok: bool) {
+        let v = if ok { Value::Undef } else { self.dom_error::<()>("EncodingError", "The source image cannot be decoded.").err().unwrap_or(Value::Undef) };
+        self.settle(p, ok, v);
     }
     /// Dopo l'impaginazione: sfondi, caratteri, disegni e immagini di cui adesso c'è bisogno.
     pub fn need(&mut self) {
@@ -633,7 +663,6 @@ impl Interp {
     }
     /// Prima di lasciare la pagina: falso se la pagina chiede di restare.
     pub fn leaving(&mut self) -> bool {
-        let e = self.new_event("BeforeUnloadEvent", "beforeunload", CANCEL, &[]);
-        self.dispatch(e, self.global)
+        self.tell_page("BeforeUnloadEvent", "beforeunload", CANCEL)
     }
 }

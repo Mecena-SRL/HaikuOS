@@ -190,6 +190,11 @@ impl Interp {
     fn play_media(&mut self, n: NodeId) -> O {
         let p = self.new_promise();
         self.hold(&p.into());
+        let quiet = self.muted(n);
+        if !quiet && !self.host.acted {
+            self.answer(alloc::vec![p], Some(("NotAllowedError", "play() failed because the user didn't interact with the document first.")));
+            return p;
+        }
         let m = self.media(n);
         let was = core::mem::replace(&mut m.going, true);
         m.waits.push(p);

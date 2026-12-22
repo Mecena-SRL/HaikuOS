@@ -69,6 +69,7 @@ pub enum State {
     Checked,
     Disabled,
     Enabled,
+    Indeterminate,
     FocusVisible,
     FocusWithin,
     Target,
@@ -361,6 +362,7 @@ fn pseudo_class(p: &str) -> Option<Simple> {
         "visited" => Simple::State(State::Visited),
         "checked" => Simple::State(State::Checked),
         "disabled" => Simple::State(State::Disabled),
+        "indeterminate" => Simple::State(State::Indeterminate),
         "enabled" => Simple::State(State::Enabled),
         "target" => Simple::State(State::Target),
         "placeholder-shown" => Simple::State(State::PlaceholderShown),
@@ -374,7 +376,7 @@ fn pseudo_class(p: &str) -> Option<Simple> {
         "popover-open" => Simple::State(State::PopoverOpen),
         "modal" => Simple::State(State::Modal),
         "defined" => Simple::Universal,
-        "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "host" | "indeterminate" | "default" | "blank" | "user-valid" | "user-invalid"
+        "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "host" | "default" | "blank" | "user-valid" | "user-invalid"
         | "in-range" | "out-of-range" | "target-within" | "picture-in-picture" | "playing" | "paused" | "muted" | "seeking" | "buffering" | "stalled"
         | "volume-locked" | "current" | "past" | "future" | "local-link" | "left" | "right" | "first" => Simple::Never,
         _ => return None,
@@ -814,6 +816,12 @@ impl<'a> Matcher<'a> {
                     let form = matches!(e.name.as_str(), "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
                     form && self.doc.disabled(node) == (*st == State::Disabled)
                 }
+                State::Indeterminate => match e.name.as_str() {
+                    "progress" => e.attr("value").is_none(),
+                    "input" if crate::field::kind(e) == "radio" => !self.doc.checked(node) && self.doc.group(node).iter().all(|k| !self.doc.checked(*k)),
+                    "input" => self.doc.fields.get(&node).is_some_and(|f| f.mixed),
+                    _ => false,
+                },
                 State::PlaceholderShown => e.attr("placeholder").is_some() && self.doc.value(node).is_empty(),
                 State::Required => e.attr("required").is_some(),
                 State::Optional => matches!(e.name.as_str(), "input" | "select" | "textarea") && e.attr("required").is_none(),

@@ -41,6 +41,7 @@ pub mod node;
 mod sha;
 pub mod storage;
 pub mod style;
+mod turn;
 pub mod url;
 pub mod view;
 pub mod webauthn;
@@ -146,6 +147,8 @@ pub struct Host {
     /// File scelti in un campo: nome, tipo e byte.
     pub files: BTreeMap<NodeId, Vec<(String, String, Vec<u8>)>>,
     clicking: Vec<NodeId>,
+    /// Riquadri con un avviso `toggle` in arrivo, e se erano aperti.
+    toggling: Vec<(NodeId, bool)>,
     /// Perché un campo non va bene: lo mostra il Browser.
     pub notice: Option<(NodeId, String)>,
     /// Com'era il campo quando ha preso il fuoco.
@@ -605,8 +608,13 @@ impl Interp {
         let Kind::Host(x) = &self.heap[o].kind else { return self.node_set(o, k, v) };
         match &**x {
             Ex::Data(n) => self.data_set(*n, k, v),
-            Ex::Style(n) => self.style_set(*n, k, v),
+            Ex::Style(n) => self.style_set(Some(*n), k, v),
+            Ex::Computed(..) => self.style_set(None, k, v),
             Ex::Store(_) => self.store_set(o, k, v),
+            Ex::List(l) => match k {
+                Key::I(i) if self.host.is_html(l.of, "select") => self.set_option(l.of, *i, v).map(Some),
+                _ => Ok(None),
+            },
             _ => Ok(None),
         }
     }
@@ -645,6 +653,7 @@ impl Interp {
         self.host.past = alloc::vec![window::Spot { url: url.into(), state: Value::Null, scroll: 0.0 }];
         self.host.online = true;
         self.loader.resolve = window::resolve_module;
+        self.origin = self.now_ms;
         let mut lazy: Vec<(&'static str, Lazy)> = faces::FACES.iter().enumerate().map(|(i, f)| (f.0 .0, Lazy::Face(i))).collect();
         lazy.extend(event::EVENTS.iter().enumerate().map(|(i, e)| (e.0, Lazy::Event(i))));
         lazy.extend(JS.iter().enumerate().flat_map(|(i, j)| j.0.split_ascii_whitespace().map(move |n| (n, Lazy::Js(i)))));

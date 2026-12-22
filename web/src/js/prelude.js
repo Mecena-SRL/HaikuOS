@@ -914,7 +914,7 @@ const domError = (name, msg) => new DOMException(msg, name);
 const ERR = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }, hasOwn = O.prototype.hasOwnProperty, keysOf = O.keys, viewCopy = ArrayBuffer.prototype.slice, empty = ArrayBuffer.prototype.transfer;
 const timeOf = Date.prototype.getTime, valueOf = O.prototype.valueOf;
 const copyOf = (v, seen) => {
-  if (typeof v === "symbol" || typeof v === "function") throw domError("DataCloneError", show(v) + " could not be cloned.");
+  if (typeof v === "symbol" || typeof v === "function") throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v)} could not be cloned.`);
   if (!isObj(v)) return v;
   const old = $call(mapGet, seen, v);
   if (old) return old;
@@ -965,14 +965,14 @@ const copyOf = (v, seen) => {
       r = keep({});
       break;
     default:
-      throw domError("DataCloneError", show(v) + " could not be cloned.");
+      throw domError("DataCloneError", `Failed to execute 'structuredClone' on 'Window': ${show(v).replace(/^#<(.*)>$/, "$1 object")} could not be cloned.`);
   }
   const ks = keysOf(v);
   for (let i = 0; i < ks.length; i++) $put(r, ks[i], copyOf(v[ks[i]], seen));
   return r;
 };
 
-const origin = $.origin();
+const since = () => now() - $.origin();
 const marks = [];
 const entry = (name, entryType, startTime, duration, detail = null) => {
   const e = { name: `${name}`, entryType, startTime, duration, detail };
@@ -999,11 +999,13 @@ const shared = {
 };
 for (const k in shared) defineProperty(G, k, { value: shared[k], writable: true, enumerable: true, configurable: true });
 defineProperty(G, "performance", { writable: true, enumerable: true, configurable: true, value: def({}, {
-  timeOrigin: origin,
-  now: () => now() - origin,
-  mark: (name, o) => entry(name, "mark", o?.startTime ?? now() - origin, 0, o?.detail),
+  get timeOrigin() {
+    return $.origin();
+  },
+  now: since,
+  mark: (name, o) => entry(name, "mark", o?.startTime ?? since(), 0, o?.detail),
   measure(name, a, b) {
-    const o = isObj(a) ? a : { start: a, end: b }, from = at(o.start, 0), to = at(o.end, now() - origin);
+    const o = isObj(a) ? a : { start: a, end: b }, from = at(o.start, 0), to = at(o.end, since());
     return entry(name, "measure", from, o.duration ?? to - from, o.detail);
   },
   getEntries: () => [...marks],
@@ -1014,7 +1016,7 @@ defineProperty(G, "performance", { writable: true, enumerable: true, configurabl
   },
   clearMeasures() {},
   clearResourceTimings() {},
-  toJSON: () => ({ timeOrigin: origin }),
+  toJSON: () => ({ timeOrigin: $.origin() }),
 }) });
 
 // date e numeri nelle lingue del mondo: si caricano la prima volta che servono

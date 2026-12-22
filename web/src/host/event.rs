@@ -54,12 +54,12 @@ impl Ev {
 }
 
 /// Le classi: nome, da chi eredita, e le proprietà che aggiunge (`?` sì o no, `#` numero, `$` testo, `~` testo o
-/// `null`, senza segno = qualunque cosa).
+/// `null`, senza segno = qualunque cosa; dopo `:` il numero quando manca).
 pub static EVENTS: &[(&str, &str, &str)] = &[
     ("Event", "", ""),
     ("UIEvent", "Event", "view #detail"),
     ("MouseEvent", "UIEvent", "#screenX #screenY #clientX #clientY ?ctrlKey ?shiftKey ?altKey ?metaKey #button #buttons relatedTarget #movementX #movementY"),
-    ("PointerEvent", "MouseEvent", "#pointerId #width #height #pressure #tangentialPressure #tiltX #tiltY #twist $pointerType ?isPrimary"),
+    ("PointerEvent", "MouseEvent", "#pointerId #width:1 #height:1 #pressure #tangentialPressure #tiltX #tiltY #twist $pointerType ?isPrimary"),
     ("WheelEvent", "MouseEvent", "#deltaX #deltaY #deltaZ #deltaMode"),
     ("DragEvent", "MouseEvent", "dataTransfer"),
     ("KeyboardEvent", "UIEvent", "$key $code #location ?ctrlKey ?shiftKey ?altKey ?metaKey ?repeat ?isComposing #charCode #keyCode"),
@@ -95,7 +95,7 @@ pub static EVENTS: &[(&str, &str, &str)] = &[
 const ONS: &str = "abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforetoggle blur cancel canplay canplaythrough change click close contextmenu copy cuechange cut dblclick drag dragend \
     dragenter dragleave dragover dragstart drop durationchange emptied ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave \
     mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked \
-    seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart volumechange waiting wheel";
+    seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle transitioncancel transitionend transitionrun transitionstart volumechange waiting wheel";
 /// Solo della finestra; con `WINDOW_TOO` è l'elenco di quelli che `<body>` passa alla finestra.
 const WINDOW_ONS: &str = "afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload devicemotion deviceorientation";
 const WINDOW_TOO: &[&str] = &["blur", "error", "focus", "load", "resize", "scroll"];
@@ -255,6 +255,10 @@ impl Interp {
     }
     /// Manda un evento a un oggetto e a chi gli sta sopra. Torna falso se qualcuno lo ha fermato.
     pub fn dispatch(&mut self, ev: O, target: O) -> bool {
+        self.dispatch_as(ev, target, target)
+    }
+    /// `seen` = da chi dice di venire.
+    fn dispatch_as(&mut self, ev: O, target: O, seen: O) -> bool {
         self.hold(&ev.into());
         self.hold(&target.into());
         let mut path = Vec::new();
@@ -271,7 +275,7 @@ impl Interp {
             path.push(Step::Obj(target));
         }
         let e = self.ev(ev);
-        e.target = target.into();
+        e.target = seen.into();
         e.path = path.clone();
         e.fl |= RUNNING;
         let ty = e.ty.clone();
@@ -414,6 +418,11 @@ impl Interp {
         let e = self.new_event(class, ty, 0, init);
         self.dispatch(e, self.global)
     }
+    /// Un evento alla finestra che dice di venire dal documento (`load`, `pageshow`, `beforeunload`).
+    pub fn tell_page(&mut self, class: &str, ty: &str, fl: u16) -> bool {
+        let (e, doc) = (self.new_event(class, ty, fl, &[]), self.wrap(Document::ROOT));
+        self.dispatch_as(e, self.global, doc)
+    }
     /// Un errore che nessuno ha preso: la pagina può vederlo (`onerror`), se no va nella console.
     pub fn report(&mut self, e: &Value) {
         self.hold(e);
@@ -509,12 +518,12 @@ fn fields(i: usize) -> impl Iterator<Item = &'static str> {
     up.into_iter().rev().flat_map(|t| t.split_ascii_whitespace())
 }
 fn name_of(f: &'static str) -> &'static str {
-    f.trim_start_matches(['?', '#', '$', '~'])
+    f.trim_start_matches(['?', '#', '$', '~']).split(':').next().unwrap_or("")
 }
 fn blank(f: &str) -> Value {
     match f.as_bytes()[0] {
         b'?' => false.into(),
-        b'#' => Value::Int(0),
+        b'#' => Value::Int(f.split_once(':').map_or(0, |(_, n)| n.parse().unwrap_or(0))),
         b'$' => "".into(),
         _ => Value::Null,
     }

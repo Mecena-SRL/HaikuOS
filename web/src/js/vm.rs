@@ -567,7 +567,11 @@ impl Interp {
                                     Look::No => fail!("ReferenceError", format!("{key} is not defined")),
                                     Look::Odd => {
                                         let (g, k) = (self.global, Key::S(key.clone()));
-                                        r!(d) = slow!(self.get_k(g, &k, &Value::Obj(g)));
+                                        let v = slow!(self.get_k(g, &k, &Value::Obj(g)));
+                                        if v.is_undef() && matches!(op, Op::GetG { .. }) && !slow!(self.has_k(g, &k)) {
+                                            fail!("ReferenceError", format!("{key} is not defined"));
+                                        }
+                                        r!(d) = v;
                                     }
                                 }
                             }

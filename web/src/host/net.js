@@ -261,8 +261,8 @@ class FileReader extends EventTarget {
     this.readyState = 1;
     this.result = null;
     this.#job = setTimeout(() => {
-      const n = b.size, tell = (t) => $.emit(this, "ProgressEvent", t, { lengthComputable: true, loaded: n, total: n }, 0);
-      tell("loadstart");
+      const n = b.size, tell = (t, loaded = n) => $.emit(this, "ProgressEvent", t, { lengthComputable: true, loaded, total: n }, 0);
+      tell("loadstart", 0);
       tell("progress");
       this.readyState = 2;
       this.result = f(raw(b));

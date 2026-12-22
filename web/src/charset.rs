@@ -60,7 +60,7 @@ pub fn decode(b: &[u8], set: Option<&str>) -> String {
     };
     let mut table = ['\u{fffd}'; 128];
     let row = ONE.iter().find(|o| o.0 == one).map_or("", |o| o.1);
-    table.iter_mut().zip(row.chars()).zip(128u8..).for_each(|((t, c), b)| *t = if c == ' ' { b as char } else { c });
+    table.iter_mut().zip(row.chars()).zip(128u8..=255).for_each(|((t, c), b)| *t = if c == ' ' { b as char } else { c });
     b.iter().map(|b| if *b < 128 { *b as char } else { table[*b as usize - 128] }).collect()
 }
 

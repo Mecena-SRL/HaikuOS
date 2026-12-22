@@ -109,7 +109,9 @@ class DOMMatrixReadOnly {
     return this.rotateAxisAngle(0, 0, 1, z ?? 0).rotateAxisAngle(0, 1, 0, y ?? 0).rotateAxisAngle(1, 0, 0, x);
   }
   rotateAxisAngle(x = 0, y = 0, z = 0, deg = 0) {
-    const n = Math.hypot(x, y, z) || 1, r = (deg * Math.PI) / 180, s = Math.sin(r), c = Math.cos(r), t = 1 - c;
+    // gli angoli retti tornano esatti
+    const n = Math.hypot(x, y, z) || 1, r = (deg * Math.PI) / 180, k = (((deg / 90) % 4) + 4) % 4, right = Number.isInteger(k);
+    const s = right ? [0, 1, 0, -1][k] : Math.sin(r), c = right ? [1, 0, -1, 0][k] : Math.cos(r), t = 1 - c;
     x /= n;
     y /= n;
     z /= n;
@@ -673,8 +675,8 @@ class DOMParser {
 }
 class XMLSerializer {
   serializeToString(n) {
-    const s = $.html(n);
-    return n.namespaceURI === "http://www.w3.org/2000/svg" && !n.hasAttribute("xmlns") ? s.replace(/^<[^\s>]+/, `$& xmlns="http://www.w3.org/2000/svg"`) : s;
+    const s = $.html(n).replace(/<((?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b(?:"[^"]*"|[^">])*)>/g, "<$1 />");
+    return n.namespaceURI && !n.hasAttribute("xmlns") ? s.replace(/^<[^\s>]+/, `$& xmlns="${n.namespaceURI}"`) : s;
   }
 }
 class DOMImplementation {
@@ -710,10 +712,13 @@ class XPathResult {
   static ANY_UNORDERED_NODE_TYPE = 8;
   static FIRST_ORDERED_NODE_TYPE = 9;
   #v;
+  #x;
   #i = 0;
   constructor(v, type) {
-    this.#v = v;
-    this.resultType = type || 4;
+    // un risultato è un elenco di nodi, o un valore solo
+    if (Array.isArray(v)) this.#v = v;
+    else [this.#v, this.#x] = [[], v];
+    this.resultType = type || (Array.isArray(v) ? 4 : { number: 1, string: 2, boolean: 3 }[typeof v]);
   }
   iterateNext() {
     return this.#v[this.#i++] ?? null;
@@ -728,13 +733,13 @@ class XPathResult {
     return this.#v[0] ?? null;
   }
   get stringValue() {
-    return this.#v[0]?.textContent ?? "";
+    return `${this.#x ?? this.#v[0]?.textContent ?? this.#v[0]?.value ?? ""}`;
   }
   get numberValue() {
-    return this.#v.length;
+    return Number(this.stringValue);
   }
   get booleanValue() {
-    return this.#v.length > 0;
+    return this.#x === undefined ? this.#v.length > 0 : !!this.#x;
   }
 }
 /** Una prova (`@class`, `contains(., "x")`, `2`) su un nodo. */
@@ -834,6 +839,11 @@ const steps = (s) => {
   return out;
 };
 const xpath = (s, ctx = document) => {
+  const m = /^\s*(count|string|boolean|number|not|normalize-space)\((.*)\)\s*$/s.exec(s);
+  if (m) {
+    const v = xpath(m[2], ctx), t = v[0]?.textContent ?? "";
+    return { count: v.length, string: t, boolean: v.length > 0, number: Number(t), not: !v.length, "normalize-space": t.trim().replace(/\s+/g, " ") }[m[1]];
+  }
   let v = [s.startsWith("/") ? document : ctx];
   for (const p of steps(s.trim().replace(/^\(|\)$/g, "")) ?? []) {
     const next = new Set();
@@ -1179,6 +1189,31 @@ return {
   xpath(s, ctx, ns, type) {
     if (ctx === undefined) return { evaluate: (n, t) => new XPathResult(xpath(`${s}`, n), t) };
     return new XPathResult(xpath(`${s}`, ctx), type);
+  },
+  /** `document.execCommand`: le sole richieste che i siti fanno ancora. */
+  exec(name, _, value = "") {
+    const el = document.activeElement, field = el?.selectionStart !== undefined && el.selectionStart !== null;
+    switch (`${name}`.toLowerCase()) {
+      case "copy":
+      case "cut": {
+        const d = new DataTransfer(), text = field ? el.value.slice(el.selectionStart, el.selectionEnd) : `${selection()}`;
+        const go = $.emit(el ?? document.body, "ClipboardEvent", `${name}`.toLowerCase(), { clipboardData: d }, 3);
+        const s = go ? text : d.getData("text/plain");
+        if (s) $.copy(s);
+        if (go && field && /cut/i.test(name)) el.setRangeText("");
+        return !go || s !== "";
+      }
+      case "selectall":
+        field ? el.select() : selection().selectAllChildren(document.body);
+        return true;
+      case "inserttext":
+      case "delete":
+        if (!field) return false;
+        el.setRangeText(/delete/i.test(name) ? "" : `${value}`, el.selectionStart, el.selectionEnd, "end");
+        $.emit(el, "InputEvent", "input", { data: value, inputType: "insertText" }, 1);
+        return true;
+    }
+    return false;
   },
   fullscreen: () => P.reject(new T("fullscreen error")),
   animate: on((el, frames, o) => {

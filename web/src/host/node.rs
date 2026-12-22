@@ -46,6 +46,8 @@ impl React {
 }
 /// Una classe registrata con `customElements.define`.
 pub struct Custom {
+    /// L'elemento a cui si applica: il suo nome stesso, o uno di serie (`extends`).
+    pub base: String,
     pub ctor: O,
     /// `connectedCallback`, `disconnectedCallback`, `attributeChangedCallback`
     pub calls: [Value; 3],
@@ -399,7 +401,7 @@ impl Interp {
             let Some(e) = self.host.doc.element(n) else { continue };
             if self.host.mark_of(n) & CUSTOM != 0 {
                 self.host.todo.push(React::Join(n));
-            } else if e.name.contains('-') && self.host.custom.contains_key(&e.name) {
+            } else if self.host.own_name(e).is_some() {
                 self.host.todo.push(React::Make(n));
             }
             match &*e.name {
@@ -457,6 +459,14 @@ impl Interp {
             self.host.hint(*n, i + j);
         }
         self.host.reshaped();
+        // una voce già scelta che entra in un menu toglie la scelta alle altre
+        for n in v.iter().filter(|n| self.host.doc.element(**n).is_some_and(|e| e.is_html("option"))).copied().collect::<Vec<_>>() {
+            let doc = &mut self.host.doc;
+            let menu = doc.select_of(n).filter(|s| doc.element(*s).is_some_and(|e| e.attr("multiple").is_none()));
+            if let Some(s) = menu.filter(|_| doc.picked(n)) {
+                doc.choose(s, Some(n));
+            }
+        }
         self.record(p, Change::Kids { add: v, del: &[], prev, next: before });
         if self.host.live(p) {
             let run: Vec<NodeId> = v.iter().flat_map(|n| self.join(*n)).collect();
@@ -654,8 +664,7 @@ impl Interp {
                     }
                     continue;
                 }
-                let Some(name) = self.host.doc.element(n).map(|e| e.name.clone()) else { continue };
-                let Some(c) = self.host.custom.get(&name) else { continue };
+                let Some(c) = self.host.doc.element(n).and_then(|e| self.host.own_name(e)).and_then(|k| self.host.custom.get(k)) else { continue };
                 let (f, args) = match r {
                     React::Join(n) if self.host.live(n) => (c.calls[0].clone(), Vec::new()),
                     React::Leave(_) => (c.calls[1].clone(), Vec::new()),
@@ -679,8 +688,8 @@ impl Interp {
     /// Un elemento che c'era già riceve la sua classe.
     pub fn make_custom(&mut self, n: NodeId) {
         let Some(e) = self.host.doc.element(n).filter(|_| self.host.mark_of(n) & CUSTOM == 0) else { return };
-        let (name, attrs) = (e.name.clone(), e.attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect::<Vec<_>>());
-        let Some(c) = self.host.custom.get(&name).map(|c| c.ctor) else { return };
+        let attrs: Vec<_> = e.attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
+        let Some(c) = self.host.own_name(e).and_then(|k| self.host.custom.get(k)).map(|c| c.ctor) else { return };
         self.host.set_mark(n, CUSTOM, true);
         let o = self.wrap(n);
         self.host.making.push((c, Some(n)));
@@ -704,8 +713,8 @@ impl Interp {
         }
     }
     /// `document.createElement`
-    fn create_el(&mut self, name: &str) -> Res {
-        if let Some(c) = self.host.custom.get(name).map(|c| c.ctor) {
+    fn create_el(&mut self, name: &str, is: Option<&str>) -> Res {
+        if let Some(c) = self.host.custom.get(is.unwrap_or(name)).filter(|c| c.base == name).map(|c| c.ctor) {
             match self.construct(&c.into(), &[], None) {
                 Ok(v) if self.node_of(&v).is_some() => return Ok(v),
                 Ok(_) => {
@@ -716,6 +725,9 @@ impl Interp {
             }
         }
         let n = self.new_el(name, Namespace::Html);
+        if let Some(k) = is {
+            self.set_attr(n, "is", Some(k));
+        }
         if name == "script" {
             self.host.set_mark(n, FORCE, true);
         }
@@ -872,14 +884,17 @@ fn records(it: &mut Interp, o: O) -> Vec<Value> {
 
 /// `class X extends HTMLElement`: il costruttore di tutti gli elementi.
 pub fn html_ctor(it: &mut Interp, _: &Value, _: &[Value]) -> Res {
-    let found = it.nt.and_then(|nt| it.host.custom.iter().find(|c| c.1.ctor == nt).map(|c| (nt, c.0.clone())));
-    let Some((nt, name)) = found else { return it.fail("TypeError", "Illegal constructor") };
+    let found = it.nt.and_then(|nt| it.host.custom.iter().find(|c| c.1.ctor == nt).map(|c| (nt, c.0.clone(), c.1.base.clone())));
+    let Some((nt, name, base)) = found else { return faces::illegal(it, &Value::Undef, &[]) };
     let p = it.face("HTMLElement");
     let p = it.proto_or(nt, p)?;
     let n = match it.host.making.iter_mut().rev().find(|m| m.0 == nt && m.1.is_some()).and_then(|m| m.1.take()) {
         Some(n) => n,
         None => {
-            let n = it.new_el(&name, Namespace::Html);
+            let n = it.new_el(&base, Namespace::Html);
+            if base != name {
+                it.set_attr(n, "is", Some(&name));
+            }
             it.host.set_mark(n, CUSTOM, true);
             n
         }
@@ -975,7 +990,15 @@ pub static NODE: &[Def] = &[
     def!(get node "lastChild" |it, n| { let k = it.host.doc.children(n).last().copied(); it.node_val(k) }),
     def!(get node "previousSibling" |it, n| { let k = it.host.sibling(n, -1, false); it.node_val(k) }),
     def!(get node "nextSibling" |it, n| { let k = it.host.sibling(n, 1, false); it.node_val(k) }),
-    def!(get node "ownerDocument" |it, n| if n == Document::ROOT { Value::Null } else { it.wrap(Document::ROOT).into() }),
+    def!(get node "ownerDocument" |it, n| {
+        // un nodo di un documento letto a parte ha il suo
+        let doc = |k: usize| matches!(it.host.doc.nodes[k].data, NodeData::Document);
+        let mut at = n;
+        while let Some(p) = it.host.doc.parent(at).filter(|_| !it.host.live(n)) {
+            at = p;
+        }
+        if doc(n) { Value::Null } else { it.wrap(if doc(at) { at } else { Document::ROOT }).into() }
+    }),
     def!(get node "isConnected" |it, n| it.host.live(n)),
     def!(get node "baseURI" |it, _n| it.host.base().map_or("about:blank".into(), |u| u.as_string())),
     def!(get node "textContent" |it, n| match &it.host.doc.nodes[n].data {
@@ -1058,6 +1081,16 @@ pub static NODE: &[Def] = &[
     def!(fun node "isDefaultNamespace" 1 |it, _n, a| arg(a, 0).str().is_some_and(|s| s.as_str() == HTML_NS) | arg(a, 0).is_nil() & it.host.html().is_none()),
 ];
 
+impl Host {
+    /// Il nome con cui un elemento è registrato fra quelli della pagina: il suo, o quello scritto in `is`.
+    fn own_name(&self, e: &Element) -> Option<&str> {
+        if self.custom.is_empty() {
+            return None;
+        }
+        let k = if e.name.contains('-') { e.name.as_str() } else { e.attr("is")? };
+        self.custom.get_key_value(k).filter(|c| c.1.base == e.name).map(|c| c.0.as_str())
+    }
+}
 impl Interp {
     /// Le classi della pagina per un albero appena copiato o letto.
     pub fn make_all(&mut self, root: NodeId) {
@@ -1065,7 +1098,7 @@ impl Interp {
             return;
         }
         for n in self.host.doc.descendants(root) {
-            if self.host.doc.element(n).is_some_and(|e| e.name.contains('-') && self.host.custom.contains_key(&e.name)) {
+            if self.host.doc.element(n).is_some_and(|e| self.host.own_name(e).is_some()) {
                 self.host.todo.push(React::Make(n));
             }
         }
@@ -1330,7 +1363,7 @@ pub static ELEMENT: &[Def] = &[
     BEFORE, AFTER, REPLACE_WITH, REMOVE, KIDS, FIRST, LAST, COUNT, APPEND, PREPEND, REPLACE, QUERY, QUERY_ALL, BY_TAG, BY_TAG_NS, BY_CLASS,
     // geometria
     def!(fun el "getBoundingClientRect" 0 |it, n, _a| { let r = it.rect(n); it.new_rect(r)? }),
-    def!(fun el "getClientRects" 0 |it, n, _a| { let v = if it.host.live(n) { let r = it.rect(n); alloc::vec![it.new_rect(r)?] } else { Vec::new() }; it.new_array(v) }),
+    def!(fun el "getClientRects" 0 |it, n, _a| { let v = if it.shown(n) { let r = it.rect(n); alloc::vec![it.new_rect(r)?] } else { Vec::new() }; it.new_array(v) }),
     def!(get el "clientWidth" |it, n| it.client(n).0),
     def!(get el "clientHeight" |it, n| it.client(n).1),
     def!(get el "clientTop" |it, n| it.edge(n, 0)),
@@ -1439,8 +1472,8 @@ pub static HTML: &[Def] = &[
     def!(get el "contentEditable" |it, n| match it.host.attr(n, "contenteditable") { Some("" | "true") => "true", Some("plaintext-only") => "plaintext-only", Some("false") => "false", _ => "inherit" }),
     def!(set el "contentEditable" |it, n, v| { let s = it.to_str(v)?; it.set_attr(n, "contenteditable", Some(s.as_str()).filter(|s| *s != "inherit")) }),
     def!(get el "isContentEditable" |it, n| it.host.editable(n)),
-    def!(get el "offsetWidth" |it, n| math::floor(it.rect(n)[2] + 0.5)),
-    def!(get el "offsetHeight" |it, n| math::floor(it.rect(n)[3] + 0.5)),
+    def!(get el "offsetWidth" |it, n| it.size(n).0),
+    def!(get el "offsetHeight" |it, n| it.size(n).1),
     def!(get el "offsetTop" |it, n| it.offset(n).1),
     def!(get el "offsetLeft" |it, n| it.offset(n).0),
     def!(get el "offsetParent" |it, n| { let p = it.offset_parent(n); it.node_val(p) }),
@@ -1486,17 +1519,14 @@ impl Interp {
     }
     fn tab_index(&self, n: NodeId) -> i32 {
         let Some(e) = self.host.doc.element(n) else { return -1 };
-        let own = match &*e.name {
-            "a" | "area" => e.attr("href").is_some(),
-            "button" | "input" | "select" | "textarea" | "iframe" | "summary" => true,
-            _ => e.attr("contenteditable").is_some_and(|v| v != "false"),
-        };
+        let own = matches!(&*e.name, "a" | "area" | "button" | "input" | "select" | "textarea" | "iframe" | "frame" | "summary") || e.attr("contenteditable").is_some_and(|v| v != "false");
         e.attr("tabindex").and_then(faces::int).unwrap_or(if own { 0 } else { -1 })
     }
     /// Un elemento che può avere il fuoco.
     pub fn focusable(&self, n: NodeId) -> bool {
         let Some(e) = self.host.doc.element(n).filter(|_| self.host.live(n)) else { return false };
-        !self.disabled(n) && (e.attr("tabindex").and_then(faces::int).is_some() || self.tab_index(n) >= 0) && !(e.is_html("input") && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
+        let bare = matches!(&*e.name, "a" | "area") && e.attr("href").is_none();
+        !self.disabled(n) && (e.attr("tabindex").and_then(faces::int).is_some() || !bare && self.tab_index(n) >= 0) && !(e.is_html("input") && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
     }
 }
 
@@ -1611,7 +1641,9 @@ pub static DOCUMENT: &[Def] = &[
             return it.dom_error("InvalidCharacterError", &format!("Failed to execute 'createElement' on 'Document': The tag name provided ('{s}') is not a valid name."));
         }
         let s = s.as_str().to_ascii_lowercase();
-        it.create_el(&s)?
+        let is = if arg(a, 1).obj().is_some() { it.get(&a[1], "is")? } else { Value::Undef };
+        let is = if is.is_undef() { None } else { Some(it.to_str(&is)?) };
+        it.create_el(&s, is.as_deref().map(|s| s.as_str()))?
     }),
     def!(fun node "createElementNS" 2 |it, _n, a| {
         let ns = if arg(a, 0).is_nil() { "".into() } else { it.arg_str(a, 0)? };
@@ -1619,7 +1651,7 @@ pub static DOCUMENT: &[Def] = &[
         match ns.as_str() {
             SVG_NS => { let n = it.new_el(s.as_str(), Namespace::Svg); it.wrap(n).into() }
             "http://www.w3.org/1998/Math/MathML" => { let n = it.new_el(s.as_str(), Namespace::MathMl); it.wrap(n).into() }
-            _ => it.create_el(s.as_str())?,
+            _ => it.create_el(s.as_str(), None)?,
         }
     }),
     def!(fun node "createTextNode" 1 |it, _n, a| { let s = it.arg_str(a, 0)?; let k = it.new_text(s.as_str()); it.wrap(k) }),
@@ -1649,8 +1681,8 @@ pub static DOCUMENT: &[Def] = &[
     def!(fun node "open" 0 |it, n, _a| it.wrap(n)),
     def!(fun node "close" 0 |_it, _n, _a| ()),
     def!(fun node "hasFocus" 0 |_it, _n, _a| true),
-    def!(fun node "execCommand" 1 |_it, _n, _a| false),
-    def!(fun node "queryCommandSupported" 1 |_it, _n, _a| false),
+    def!(fun node "execCommand" 1 |it, _n, a| it.js(window::JS_DOM, "exec", &Value::Undef, a)?),
+    def!(fun node "queryCommandSupported" 1 |_it, _n, a| arg(a, 0).str().is_some_and(|s| matches!(s.as_str().to_ascii_lowercase().as_str(), "copy" | "cut" | "selectall" | "inserttext" | "delete"))),
     def!(fun node "elementFromPoint" 2 |it, _n, a| { let (x, y) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?); let k = it.hit(x, y).first().copied(); it.node_val(k) }),
     def!(fun node "elementsFromPoint" 2 |it, _n, a| { let (x, y) = (it.to_num(arg(a, 0))?, it.to_num(arg(a, 1))?); let v: Vec<Value> = it.hit(x, y).into_iter().map(|k| it.wrap(k).into()).collect(); it.new_array(v) }),
     def!(fun node "exitFullscreen" 0 |it, _n, _a| { let p = it.new_promise(); it.settle(p, true, Value::Undef); p }),

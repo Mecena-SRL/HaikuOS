@@ -353,7 +353,8 @@ pub fn known(name: &str) -> Option<P> {
 pub fn exists(name: &str) -> bool {
     const MORE: &[&str] = &["clip", "clear", "contain", "columns", "all", "will-change", "touch-action", "user-select", "appearance", "tap-highlight-color", "overflow-scrolling", "scroll-behavior", "resize", "caret-color", "accent-color",
         "quotes", "orphans", "widows", "page-break-after", "page-break-before", "page-break-inside", "break-after", "break-before", "break-inside", "font-smoothing", "text-size-adjust", "color-scheme", "perspective", "transform-style",
-        "backface-visibility", "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "animation", "transition", "zoom", "border-image", "outline-offset", "caption-side"];
+        "backface-visibility", "scroll-snap-type", "scroll-snap-align", "overscroll-behavior", "mix-blend-mode", "isolation", "hyphens", "image-rendering", "animation", "transition", "zoom", "border-image", "outline-offset", "caption-side",
+        "direction", "unicode-bidi", "writing-mode", "text-decoration-style", "text-decoration-thickness", "text-underline-offset"];
     known(name).is_some() || !longhands(name).is_empty() || MORE.contains(&name.strip_prefix("-webkit-").unwrap_or(name))
 }
 

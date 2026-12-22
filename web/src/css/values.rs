@@ -351,6 +351,12 @@ pub fn text(v: &[Cv], name: &str) -> String {
     put(v, long && !name.starts_with("--"), name.starts_with("--"), &mut out);
     out
 }
+fn trim(mut v: &[Cv]) -> &[Cv] {
+    while let [Cv::Tok(Tok::Ws), rest @ ..] | [rest @ .., Cv::Tok(Tok::Ws)] = v {
+        v = rest;
+    }
+    v
+}
 fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
     for (i, c) in v.iter().enumerate() {
         if let Cv::Tok(Tok::Hash(..)) | Cv::Func(..) = c {
@@ -378,6 +384,16 @@ fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
                 Tok::Ws => out.push(' '),
                 Tok::Colon => out.push(':'),
                 Tok::Semicolon => out.push(';'),
+                // `12px/2` → `12px / 2`
+                Tok::Delim('/') if !raw => {
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    out.push('/');
+                    if v.get(i + 1) != Some(&Cv::Tok(Tok::Ws)) {
+                        out.push(' ');
+                    }
+                }
                 Tok::Delim(c) => out.push(*c),
                 Tok::Cdo => *out += "<!--",
                 Tok::Cdc => *out += "-->",
@@ -393,6 +409,8 @@ fn put(v: &[Cv], len: bool, raw: bool, out: &mut String) {
                     _ => *out += f,
                 }
                 out.push('(');
+                // `url( "a" )`: gli spazi intorno non contano
+                let a = if f == "url" { trim(a) } else { a };
                 put(a, f.starts_with("translate"), raw, out);
                 out.push(')');
             }

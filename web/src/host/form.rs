@@ -62,8 +62,31 @@ impl Interp {
         }
         Ok(self.named_item(o, s.as_str()).map(|n| (self.wrap(n).into(), C)))
     }
-    pub fn node_set(&mut self, _: O, _: &Key, _: &Value) -> Result<Option<bool>, Value> {
-        Ok(None)
+    pub fn node_set(&mut self, o: O, k: &Key, v: &Value) -> Result<Option<bool>, Value> {
+        match (&self.heap[o].kind, k) {
+            (Kind::Node(n), Key::I(i)) if self.host.is_html(*n as usize, "select") => self.set_option(*n as usize, *i, v).map(Some),
+            _ => Ok(None),
+        }
+    }
+    /// `menu[i] = voce`: la cambia, la aggiunge in fondo, o con `null` la toglie.
+    pub fn set_option(&mut self, n: NodeId, i: u32, v: &Value) -> Result<bool, Value> {
+        if v.is_nil() {
+            remove_option(self, n, &[i.into()])?;
+            return Ok(true);
+        }
+        let len = self.host.doc.options(n).len();
+        if (i as usize) > len {
+            set_count(self, n, &i.into())?;
+        }
+        let k = self.node_of(v).filter(|k| self.host.is_html(*k, "option"));
+        let Some(k) = k else { return self.fail("TypeError", "Failed to set an indexed property on 'HTMLOptionsCollection': parameter 2 is not of type 'HTMLOptionElement'.") };
+        let old = self.host.doc.options(n).get(i as usize).copied();
+        let p = old.and_then(|b| self.host.doc.parent(b)).unwrap_or(n);
+        self.insert(p, k, old)?;
+        if let Some(old) = old.filter(|o| *o != k) {
+            self.detach(old);
+        }
+        Ok(true)
     }
     pub fn node_keys(&mut self, n: NodeId) -> Vec<Key> {
         let len = if self.host.is_html(n, "select") {
@@ -348,8 +371,15 @@ impl Interp {
     pub fn later(&mut self, n: NodeId, ty: &str) {
         let f = self.new_clos("", 0, |it, _, _| {
             let (n, ty) = (it.bound(0), it.bound(1));
-            if let (Some(n), Value::Str(ty)) = (it.node_of(&n), ty) {
-                it.tell(n, ty.as_str(), 0);
+            match (it.node_of(&n), ty.str().map_or("", |t| t.as_str())) {
+                (Some(n), "toggle") => {
+                    let was = it.host.toggling.iter().position(|t| t.0 == n).is_some_and(|i| it.host.toggling.swap_remove(i).1);
+                    let open = it.host.attr(n, "popover").map_or(it.host.attr(n, "open").is_some(), |_| it.host.doc.top.contains(&(n, false)));
+                    let name = |a: bool| if a { "open" } else { "closed" }.into();
+                    it.send(n, "ToggleEvent", "toggle", 0, &[("oldState", name(was)), ("newState", name(open))]);
+                }
+                (Some(n), ty) => drop(it.tell(n, ty, 0)),
+                _ => {}
             }
             Ok(Value::Undef)
         }, Vec::new());
@@ -383,7 +413,7 @@ impl Interp {
             self.host.doc.top.retain(|t| t.0 != n);
         }
         self.host.rev += 1;
-        self.send(n, "ToggleEvent", "toggle", 0, &init);
+        self.toggle_later(n, is);
     }
     /// `<details>` si è aperto o chiuso: uno solo aperto per ogni `name`.
     pub fn toggled(&mut self, n: NodeId) {
@@ -392,7 +422,14 @@ impl Interp {
             let v: Vec<NodeId> = self.host.doc.walk(Document::ROOT).filter(|k| *k != n && self.host.is_html(*k, "details") && self.host.attr(*k, "name") == Some(&name) && self.host.attr(*k, "open").is_some()).collect();
             v.into_iter().for_each(|k| self.set_attr(k, "open", None));
         }
-        self.later(n, "toggle");
+        self.toggle_later(n, !open);
+    }
+    /// L'avviso `toggle`: uno solo, anche se intanto si è aperto e chiuso più volte.
+    fn toggle_later(&mut self, n: NodeId, was: bool) {
+        if self.host.toggling.iter().all(|t| t.0 != n) {
+            self.host.toggling.push((n, was));
+            self.later(n, "toggle");
+        }
     }
 
     // ── Fuoco ─────────────────────────────────────────────────────────────────────────────
@@ -406,25 +443,27 @@ impl Interp {
         self.host.focus = None;
         self.host.rev += 1;
         if let Some(o) = old {
-            if let Some(was) = self.host.typed.take() {
-                if self.host.doc.value(o) != was {
-                    self.tell(o, "change", event::BUBBLES);
-                }
-            }
+            self.changed(o);
             self.send(o, "FocusEvent", "blur", 0, &[("relatedTarget", a.clone())]);
             self.send(o, "FocusEvent", "focusout", event::BUBBLES, &[("relatedTarget", a)]);
         }
         let Some(n) = n.filter(|n| self.host.live(*n) && self.host.focus.is_none()) else { return };
         self.host.focus = Some(n);
         self.host.rev += 1;
-        if self.host.doc.element(n).is_some_and(field::typed) {
-            self.host.typed = Some(self.host.doc.value(n).into_owned());
-        }
         self.send(n, "FocusEvent", "focus", 0, &[("relatedTarget", b.clone())]);
         self.send(n, "FocusEvent", "focusin", event::BUBBLES, &[("relatedTarget", b)]);
     }
+    /// Finito di scrivere in un campo (lo si lascia, o Invio): `change`, se il testo non è più quello di prima.
+    pub fn changed(&mut self, n: NodeId) {
+        if self.host.typed.take().is_some_and(|was| self.host.doc.value(n) != was) {
+            self.tell(n, "change", event::BUBBLES);
+        }
+    }
     /// Chi guarda ha scritto in un campo.
     pub fn type_in(&mut self, n: NodeId, v: &str, data: Option<&str>, kind: &str) {
+        if self.host.typed.is_none() {
+            self.host.typed = Some(self.host.doc.value(n).into_owned());
+        }
         self.host.doc.set_value(n, v);
         self.host.rev += 1;
         self.send(n, "InputEvent", "input", event::BUBBLES, &[("data", data.map_or(Value::Null, Value::from)), ("inputType", kind.into())]);
@@ -480,7 +519,7 @@ fn has_text(it: &Interp, n: NodeId) -> bool {
 }
 const SEL_START: Def = def!(get el "selectionStart" |it, n| if has_text(it, n) { Value::Int(selection(it, n).0 as i32) } else { Value::Null });
 const SEL_END: Def = def!(get el "selectionEnd" |it, n| if has_text(it, n) { Value::Int(selection(it, n).1 as i32) } else { Value::Null });
-const SEL_DIR: Def = def!(get el "selectionDirection" |it, n| if !has_text(it, n) { Value::Null } else if selection(it, n).2 { "backward".into() } else { "none".into() });
+const SEL_DIR: Def = def!(get el "selectionDirection" |it, n| if !has_text(it, n) { Value::Null } else if selection(it, n).2 { "backward".into() } else { "forward".into() });
 const SET_START: Def = def!(set el "selectionStart" |it, n, v| { let (a, s) = (it.to_num(v)?, selection(it, n)); select(it, n, a, a.max(s.1 as f64), s.2) });
 const SET_END: Def = def!(set el "selectionEnd" |it, n, v| { let (b, s) = (it.to_num(v)?, selection(it, n)); select(it, n, s.0 as f64, b, s.2) });
 const SET_DIR: Def = def!(set el "selectionDirection" |it, n, v| { let (d, s) = (it.to_str(v)?, selection(it, n)); select(it, n, s.0 as f64, s.1 as f64, d.as_str() == "backward") });
@@ -522,10 +561,7 @@ pub static INPUT: &[Def] = &[
             "file" => if s.units() == 0 { it.host.files.remove(&n); it.host.rev += 1 } else { return it.dom_error("InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") },
             _ => {
                 it.host.doc.set_value(n, s.as_str());
-                it.host.rev += 1;
-                if it.host.focus == Some(n) {
-                    it.host.typed = Some(it.host.doc.value(n).into_owned())
-                }
+                it.host.rev += 1
             }
         }
     }),
@@ -616,10 +652,7 @@ pub static TEXTAREA: &[Def] = &[
     def!(set el "value" |it, n, v| {
         let s = if let Value::Null = v { "".into() } else { it.to_str(v)? };
         it.host.doc.set_value(n, &s.as_str().replace("\r\n", "\n").replace('\r', "\n"));
-        it.host.rev += 1;
-        if it.host.focus == Some(n) {
-            it.host.typed = Some(it.host.doc.value(n).into_owned())
-        }
+        it.host.rev += 1
     }),
     def!(get el "defaultValue" |it, n| it.host.doc.text_content(n)),
     def!(set el "defaultValue" |it, n, v| { let s = it.to_str(v)?; it.set_text(n, s.as_str()) }),
@@ -697,6 +730,7 @@ fn of_list(it: &mut Interp, t: &Value) -> Result<NodeId, Value> {
     }
 }
 pub static OPTIONS: &[Def] = &[
+    Def("get length", 0, |it, t, _| { let n = of_list(it, t)?; Ok(it.host.doc.options(n).len().into()) }),
     Def("set length", 1, |it, t, a| { let n = of_list(it, t)?; set_count(it, n, arg(a, 0))?; it.done() }),
     Def("add", 1, |it, t, a| { let n = of_list(it, t)?; add_option(it, n, a)?; it.done() }),
     Def("remove", 1, |it, t, a| { let n = of_list(it, t)?; remove_option(it, n, a)?; it.done() }),
@@ -770,8 +804,21 @@ pub static LABEL: &[Def] = &[
 ];
 pub static OUTPUT: &[Def] = &[
     def!(get el "value" |it, n| it.host.doc.text_content(n)),
-    def!(set el "value" |it, n, v| { let s = it.to_str(v)?; it.set_text(n, s.as_str()) }),
-    def!(get el "defaultValue" |it, n| it.host.doc.text_content(n)),
+    // cambiato il testo, quello di prima resta per `reset()`
+    def!(set el "value" |it, n, v| {
+        let s = it.to_str(v)?;
+        let old = it.host.doc.text_content(n);
+        it.host.doc.field_mut(n).value.get_or_insert(old);
+        it.set_text(n, s.as_str())
+    }),
+    def!(get el "defaultValue" |it, n| it.host.doc.fields.get(&n).and_then(|f| f.value.clone()).unwrap_or_else(|| it.host.doc.text_content(n))),
+    def!(set el "defaultValue" |it, n, v| {
+        let s = it.to_str(v)?;
+        match it.host.doc.fields.get_mut(&n).and_then(|f| f.value.as_mut()) {
+            Some(old) => *old = s.as_str().into(),
+            None => it.set_text(n, s.as_str()),
+        }
+    }),
     def!(get el "type" |_it, _n| "output"),
     FORM_OF, LABELS_OF, VALIDITY, WHY, WILL, CHECK, REPORT, SET_WHY,
 ];
@@ -784,6 +831,35 @@ pub static PROGRESS: &[Def] = &[
     def!(get el "value" |it, n| Value::num(progress(it, n).0.unwrap_or(0.0))),
     def!(set el "value" |it, n, v| { let x = it.to_num(v)?; it.set_attr(n, "value", Some(num_str(x).as_str())) }),
     def!(get el "position" |it, n| match progress(it, n) { (Some(v), m) => Value::num(v / m), _ => Value::Int(-1) }),
+    LABELS_OF,
+];
+/// I numeri di `<meter>`: minimo, massimo, valore, soglia bassa, soglia alta, valore migliore.
+fn meter(it: &Interp, n: NodeId, i: usize) -> Value {
+    let num = |k: &str| it.host.attr(n, k).map(str_num).filter(|v| v.is_finite());
+    let lo = num("min").unwrap_or(0.0);
+    let hi = num("max").unwrap_or(1.0).max(lo);
+    let within = |v: f64, lo: f64| v.min(hi).max(lo);
+    let low = within(num("low").unwrap_or(lo), lo);
+    Value::num([lo, hi, within(num("value").unwrap_or(0.0), lo), low, within(num("high").unwrap_or(hi), low), within(num("optimum").unwrap_or((lo + hi) / 2.0), lo)][i])
+}
+fn set_meter(it: &mut Interp, n: NodeId, k: &str, v: &Value) -> Result<(), Value> {
+    let x = it.to_num(v)?;
+    it.set_attr(n, k, Some(num_str(x).as_str()));
+    Ok(())
+}
+pub static METER: &[Def] = &[
+    def!(get el "min" |it, n| meter(it, n, 0)),
+    def!(set el "min" |it, n, v| set_meter(it, n, "min", v)?),
+    def!(get el "max" |it, n| meter(it, n, 1)),
+    def!(set el "max" |it, n, v| set_meter(it, n, "max", v)?),
+    def!(get el "value" |it, n| meter(it, n, 2)),
+    def!(set el "value" |it, n, v| set_meter(it, n, "value", v)?),
+    def!(get el "low" |it, n| meter(it, n, 3)),
+    def!(set el "low" |it, n, v| set_meter(it, n, "low", v)?),
+    def!(get el "high" |it, n| meter(it, n, 4)),
+    def!(set el "high" |it, n, v| set_meter(it, n, "high", v)?),
+    def!(get el "optimum" |it, n| meter(it, n, 5)),
+    def!(set el "optimum" |it, n, v| set_meter(it, n, "optimum", v)?),
     LABELS_OF,
 ];
 pub static DIALOG: &[Def] = &[
@@ -804,11 +880,23 @@ pub static IMAGE: &[Def] = &[
     def!(set el "height" |it, n, v| { let x = it.to_num(v)?; it.set_attr(n, "height", Some(&to_i32(x).to_string())) }),
     def!(get el "naturalWidth" |it, n| it.natural(n).0),
     def!(get el "naturalHeight" |it, n| it.natural(n).1),
-    def!(get el "complete" |it, n| !it.host.load.coming(n)),
+    def!(get el "complete" |it, n| !it.host.load.coming(n) || it.natural(n).0 > 0),
     def!(get el "currentSrc" |it, n| it.host.doc.element(n).and_then(crate::img_src).map_or(String::new(), |s| it.host.resolve(s).map_or(s.into(), |u| u.as_string()))),
     def!(get el "x" |it, n| Value::num(it.rect(n)[0])),
     def!(get el "y" |it, n| Value::num(it.rect(n)[1])),
-    def!(fun el "decode" 0 |it, _n, _a| { let p = it.new_promise(); it.settle(p, true, Value::Undef); p }),
+    Def("decode", 0, |it, t, _| {
+        let n = it.el(t)?;
+        let p = it.new_promise();
+        it.hold(&p.into());
+        let url = it.host.doc.element(n).and_then(crate::img_src).and_then(|s| it.host.resolve(s)).map(|u| u.as_string());
+        if it.host.load.coming(n) {
+            it.host.load.decoding.push((n, p));
+        } else {
+            let ok = url.is_some_and(|u| it.host.show.images.find(&u).is_some());
+            it.decoded(p, ok);
+        }
+        Ok(p.into())
+    }),
 ];
 pub static CANVAS: &[Def] = &[
     def!(fun el "getContext" 1 |_it, _n, _a| Value::Null),

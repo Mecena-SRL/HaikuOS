@@ -4,6 +4,7 @@ use super::*;
 use crate::css::grid::{Bound, GridLine, Track, TrackSpec};
 use crate::css::props::{self, P};
 use crate::css::style::*;
+use crate::css::syntax::{Cv, Tok};
 use crate::css::values::{color_text as color, text, Lp};
 use alloc::format;
 use alloc::string::ToString;
@@ -69,11 +70,13 @@ fn image(i: &BgImage, base: Option<&crate::url::Url>) -> String {
     };
     let at = |x: Lp, y: Lp| format!("at {} {}", lp(x), lp(y));
     let mut v = alloc::vec![match g.kind {
+        0 if g.angle == 180.0 => String::new(),
         0 => format!("{}deg", num(g.angle)),
         1 => format!("{} {}", if g.circle { "circle" } else { "ellipse" }, at(g.at.0, g.at.1)),
         _ => format!("from {}deg {}", num(g.angle), at(g.at.0, g.at.1)),
     }];
     v.extend(g.stops.iter().map(|(p, c)| color(*c) + &p.map_or(String::new(), |p| format!(" {}", lp(p)))));
+    v.retain(|x| !x.is_empty());
     format!("{}{}-gradient({})", if g.repeat { "repeating-" } else { "" }, word("linear radial conic", g.kind as usize), v.join(", "))
 }
 fn paint(p: &SvgPaint, s: &ComputedStyle) -> String {
@@ -213,7 +216,7 @@ impl Host {
             BackgroundRepeat | MaskRepeat => all(&l.repeat, "repeat", |r| match r { (true, true) => "repeat", (true, false) => "repeat-x", (false, true) => "repeat-y", _ => "no-repeat" }.into()),
             BackgroundPositionX => all(&l.pos, "0%", |p| lp(p.0)),
             BackgroundPositionY => all(&l.pos, "0%", |p| lp(p.1)),
-            _ => all(&l.pos, "0% 0%", |p| format!("{} {}", lp(p.0), lp(p.1))),
+            _ => all(&l.pos, "0% 0%", |p| if *p == (Lp::ZERO, Lp::ZERO) { "0% 0%".into() } else { format!("{} {}", lp(p.0), lp(p.1)) }),
         };
         let anim = |f: &dyn Fn(&Anim) -> String, none: &str| s.anim.as_ref().filter(|a| !a.trans).map_or(none.into(), |a| f(a));
         let justify = |j: Justify| word("flex-start flex-end center space-between space-around space-evenly normal", j as usize);
@@ -287,7 +290,7 @@ impl Host {
             BorderTopStyle | BorderRightStyle | BorderBottomStyle | BorderLeftStyle => border(s.border_style[i4([BorderTopStyle, BorderRightStyle, BorderBottomStyle, BorderLeftStyle])]),
             BorderTopColor | BorderRightColor | BorderBottomColor | BorderLeftColor => color(s.border_color[i4([BorderTopColor, BorderRightColor, BorderBottomColor, BorderLeftColor])]),
             RadiusTl | RadiusTr | RadiusBr | RadiusBl => { let (a, b) = s.radius[i4([RadiusTl, RadiusTr, RadiusBr, RadiusBl])]; pair(lp(a), lp(b)) }
-            OutlineWidth => px(if s.outline_style == BorderStyle::None { 0.0 } else { s.outline.0 }),
+            OutlineWidth => px(s.outline.0),
             OutlineStyle => border(s.outline_style),
             OutlineOffset => px(s.outline.1),
             OutlineColor => color(s.outline.2),
@@ -307,7 +310,11 @@ impl Host {
             MinHeight => size(s.min_height, "0px"),
             MaxWidth => size(s.max_width, "none"),
             MaxHeight => size(s.max_height, "none"),
-            AspectRatio => s.aspect.map_or("auto".into(), |a| num(a) + " / 1"),
+            AspectRatio => s.aspect.map_or("auto".into(), |a| {
+                // la frazione più semplice con quel valore
+                let q = (1..100).map(|q| q as f32).find(|q| { let p = a * q; (p - crate::math::floor(p + 0.5)).abs() < 0.001 * q }).unwrap_or(1.0);
+                format!("{} / {}", num(if q > 1.0 { crate::math::floor(a * q + 0.5) } else { a }), num(q))
+            }),
             BoxSizing => yes(s.border_box, "border-box", "content-box"),
             FlexDirection => word("row row-reverse column column-reverse", s.flex_direction as usize),
             FlexWrap => if s.flex_wrap { yes(s.wrap_reverse, "wrap-reverse", "wrap") } else { "nowrap".into() },
@@ -448,7 +455,20 @@ impl Interp {
         }
         let h = &self.host;
         // le caselle di `::before` non hanno un riquadro loro: valgono i valori scritti
+        let own = n;
         let n = if which > 0 { NodeId::MAX } else { n };
+        if let (true, Some(c), Some(e)) = (name == "content" && which > 0, &s.content, h.doc.element(own)) {
+            // stringhe e `attr()` diventano un testo solo
+            let v: Option<String> = c.iter().map(|c| match c {
+                Cv::Tok(Tok::Str(s)) => Some(s.as_str()),
+                Cv::Tok(Tok::Ws) => Some(""),
+                Cv::Func(f, a) if f == "attr" => a.iter().find_map(|a| match a { Cv::Tok(Tok::Ident(k)) => Some(e.attr(k).unwrap_or("")), _ => None }),
+                _ => None,
+            }).collect();
+            if let Some(v) = v {
+                return text(&[Cv::Tok(Tok::Str(v))], name);
+            }
+        }
         if let Some(p) = props::known(name) {
             return h.long(n, &s, p);
         }
@@ -459,7 +479,10 @@ impl Interp {
                 "user-select" | "touch-action" | "scroll-behavior" | "will-change" | "caret-color" | "accent-color" | "resize" => "auto",
                 "perspective" => "none",
                 "transform-style" => "flat",
-                "color-scheme" | "zoom" | "hyphens" => "normal",
+                "text-decoration-style" => "solid",
+                "direction" => "ltr",
+                "writing-mode" => "horizontal-tb",
+                "color-scheme" | "zoom" | "hyphens" | "unicode-bidi" | "mix-blend-mode" => "normal",
                 _ => "",
             }
             .into(),
@@ -472,6 +495,7 @@ impl Interp {
                     join(" ")
                 }
             }
+            ("outline", [w, style, c]) => format!("{c} {style} {w}"),
             ("border", v) => if v.chunks(3).all(|x| x == &v[..3]) { v[..3].join(" ") } else { String::new() },
             ("background", [c, i, p, z, r, _]) => format!("{c} {i} {r} scroll {p} / {z} padding-box border-box"),
             ("font", [style, weight, size, line, family, ..]) => {

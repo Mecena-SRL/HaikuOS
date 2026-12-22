@@ -36,8 +36,11 @@ pub struct Show {
     /// alla prossima impaginazione.
     pub pseudo: BTreeMap<(NodeId, bool), Rc<ComputedStyle>>,
     pub unseen: BTreeMap<NodeId, Rc<ComputedStyle>>,
-    /// `Host::rev` dell'ultima impaginazione.
+    /// `Host::rev` dell'ultima impaginazione, e di quella mostrata.
     seen: Option<u32>,
+    pub drawn: Option<u32>,
+    /// La misura della finestra che la pagina conosce.
+    pub size: (f32, f32),
     pub scroll: f32,
     pub inner: Vec<(NodeId, f32, f32)>,
 }
@@ -46,8 +49,18 @@ impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, scroll: 0.0, inner: Vec::new(),
+            seen: None, drawn: None, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(),
         }
+    }
+}
+
+impl Show {
+    /// L'impaginazione è cambiata dall'ultimo fotogramma?
+    pub fn stale(&self) -> bool {
+        self.seen != self.drawn
+    }
+    pub fn shown(&mut self) {
+        self.drawn = self.seen;
     }
 }
 
@@ -196,7 +209,29 @@ impl Interp {
     pub fn rect(&mut self, n: NodeId) -> [f64; 4] {
         self.host.layout();
         let h = &self.host;
-        h.show.page.box_of(n, &h.view()).map_or([0.0; 4], |r| [r.x, r.y - h.show.scroll, r.w, r.h].map(f64::from))
+        if let Some(r) = h.show.page.box_of(n, &h.view()) {
+            return [r.x, r.y - h.show.scroll, r.w, r.h].map(f64::from);
+        }
+        // un pezzo di un disegno SVG
+        if h.doc.element(n).is_none_or(|e| e.ns != Namespace::Svg) {
+            return [0.0; 4];
+        }
+        let Some((m, b, path)) = self.drawn(n, true) else { return [0.0; 4] };
+        let r = match path {
+            Some(p) => p.extent(&m).unwrap_or([m[4], m[5], m[4], m[5]]),
+            None => {
+                let v = [(b[0], b[1]), (b[0] + b[2], b[1]), (b[0], b[1] + b[3]), (b[0] + b[2], b[1] + b[3])].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+                let ends = |f: fn(&(f32, f32)) -> f32| v.iter().map(f).fold((f32::MAX, f32::MIN), |a, x| (a.0.min(x), a.1.max(x)));
+                let (x, y) = (ends(|p| p.0), ends(|p| p.1));
+                [x.0, y.0, x.1, y.1]
+            }
+        };
+        [r[0], r[1], r[2] - r[0], r[3] - r[1]].map(f64::from)
+    }
+    /// Misura di un elemento, bordi compresi, senza trasformazioni (`offsetWidth`, `offsetHeight`).
+    pub fn size(&mut self, n: NodeId) -> (i32, i32) {
+        self.host.layout();
+        self.host.bare(n).map_or((0, 0), |r| ((r.w + 0.5) as i32, (r.h + 0.5) as i32))
     }
     /// Per `IntersectionObserver`: il riquadro di un elemento, la parte che se ne vede dentro `root` (niente = la
     /// finestra), e il riquadro di `root` allargato dai margini (px e percentuale per lato, dall'alto in senso orario).
@@ -276,7 +311,7 @@ impl Interp {
     /// Un elemento che occupa un posto nella pagina.
     pub fn shown(&mut self, n: NodeId) -> bool {
         self.host.layout();
-        self.host.bare(n).is_some()
+        self.host.show.styles.get(n).is_some_and(|s| !matches!(s.display, Display::None | Display::Contents))
     }
     /// Misura del contenuto (`scrollWidth`, `scrollHeight`).
     pub fn content(&mut self, n: NodeId) -> (i32, i32) {
@@ -361,7 +396,7 @@ impl Interp {
         self.host.layout();
         let h = &self.host;
         let s = h.show.styles.get(n)?;
-        if s.position == Position::Fixed || Some(n) == h.body() || Some(n) == h.html() {
+        if s.display == Display::None || s.position == Position::Fixed || Some(n) == h.body() || Some(n) == h.html() {
             return None;
         }
         let mut at = h.doc.parent(n);

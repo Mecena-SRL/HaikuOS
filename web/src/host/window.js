@@ -244,8 +244,8 @@ class Navigator {
   registerProtocolHandler() {}
 }
 read(Navigator.prototype, {
-  userAgent: "Mozilla/5.0 (X11; HaikuOS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", appName: "Netscape", appVersion: "5.0", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", vendor: "", platform: "Linux x86_64",
-  language: "en-US", languages: freeze(["en-US", "en"]), cookieEnabled: true, doNotTrack: "1", globalPrivacyControl: true, hardwareConcurrency: 2, maxTouchPoints: 0, deviceMemory: 4, webdriver: false, pdfViewerEnabled: false, plugins: freeze([]), mimeTypes: freeze([]),
+  userAgent: "Mozilla/5.0 (X11; HaikuOS) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", appName: "Netscape", appVersion: "5.0", appCodeName: "Mozilla", product: "Gecko", productSub: "20030107", vendor: "Google Inc.", platform: "Linux x86_64",
+  language: "it-IT", languages: freeze(["it-IT", "it", "en-US", "en"]), cookieEnabled: true, doNotTrack: "1", globalPrivacyControl: true, hardwareConcurrency: 2, maxTouchPoints: 0, deviceMemory: 4, webdriver: false, pdfViewerEnabled: false, plugins: freeze([]), mimeTypes: freeze([]),
   onLine: () => $.online(), clipboard: new Clipboard(), locks: new LockManager(), userActivation: { hasBeenActive: true, isActive: false }, connection: empty({ effectiveType: "4g", rtt: 50, downlink: 10, saveData: false }), credentials: new CredentialsContainer(),
   permissions: { query: async ({ name }) => assign(new PermissionStatus(), { name }) },
   storage: { estimate: async () => ({ usage: 0, quota: 21 << 20 }), persist: async () => false, persisted: async () => false },
@@ -460,8 +460,6 @@ class CustomElementRegistry {
     if (!/^[a-z][^A-Z\s/>\0]*-[^A-Z\s/>\0]*$/.test(name) || /^(annotation-xml|color-profile|font-face(-src|-uri|-format|-name)?|missing-glyph)$/.test(name)) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': "${name}" is not a valid custom element name`, "SyntaxError");
     if ($.defined(name)) throw new DOMException(`Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`, "NotSupportedError");
     if (names.has(C)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", "NotSupportedError");
-    // gli elementi di serie estesi (`is="…"`) mancano anche in Safari
-    if (o?.extends) return;
     const p = C.prototype;
     if (p === null || typeof p !== "object") throw new T("Failed to execute 'define' on 'CustomElementRegistry': The prototype is not an object");
     const calls = ["connectedCallback", "disconnectedCallback", "attributeChangedCallback"].map((k) => {
@@ -471,7 +469,7 @@ class CustomElementRegistry {
     });
     const seen = calls[2] ? C.observedAttributes : undefined;
     names.set(C, name);
-    $.define(name, C, calls, seen === undefined || seen === null ? [] : [...seen].map((k) => `${k}`));
+    $.define(name, C, calls, seen === undefined || seen === null ? [] : [...seen].map((k) => `${k}`), `${o?.extends ?? name}`);
     waiting.get(name)?.resolve(C);
     waiting.delete(name);
   }
@@ -742,6 +740,9 @@ class CSSFontFaceRule extends CSSDeclRule {
   }
 }
 class CSSKeyframeRule extends CSSDeclRule {
+  constructor(sheet, head, ...rest) {
+    super(sheet, head.replace(/\bfrom\b/g, "0%").replace(/\bto\b/g, "100%"), ...rest);
+  }
   get type() {
     return 8;
   }
@@ -1000,7 +1001,7 @@ function Option(text, value, def, on) {
   if (text !== undefined) o.textContent = text;
   if (value !== undefined) o.value = value;
   if (def) o.setAttribute("selected", "");
-  if (on) o.selected = true;
+  if (def || on) o.selected = !!on;
   return o;
 }
 function Audio(src) {
@@ -1009,7 +1010,7 @@ function Audio(src) {
   if (src !== undefined) a.src = src;
   return a;
 }
-for (const [F, C] of [[Image, "HTMLImageElement"], [Option, "HTMLOptionElement"], [Audio, "HTMLAudioElement"]]) F.prototype = $.face(C);
+for (const [F, C] of [[Image, "HTMLImageElement"], [Option, "HTMLOptionElement"], [Audio, "HTMLAudioElement"]]) $.ctor(F, $.face(C));
 
 const CSS = {
   supports: (...a) => $.supports(...a),
@@ -1033,6 +1034,9 @@ return {
   ranges: (...v) => new TimeRanges(...v),
   tracks: () => new TextTrackList(),
   post(data, to, transfer) {
+    const at = typeof to === "object" ? to?.targetOrigin ?? "/" : `${to ?? "/"}`;
+    if (at !== "*" && at !== "/" && !URL.canParse(at)) throw new DOMException(`Failed to execute 'postMessage' on 'Window': Invalid target origin '${at}' in a call to 'postMessage'.`, "SyntaxError");
+    if (at !== "*" && at !== "/" && new URL(at).origin !== location.origin) return;
     const m = send(data, transfer ?? (typeof to === "object" ? to : undefined));
     task(message, W, m.data, { origin: location.origin, source: W, ports: m.ports });
   },

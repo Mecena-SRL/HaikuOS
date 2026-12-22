@@ -455,7 +455,7 @@ pub static TOOLS: &[Def] = &[
         let u = if arg(a, 1).is_nil() { Url::parse(&it.host.url).ok() } else { let s = it.arg_str(a, 1)?; it.host.resolve(s.as_str()) };
         match u {
             Some(u) if u.origin() == it.host.origin() => it.new_spot(u.as_string(), state, replace),
-            _ => return it.dom_error("SecurityError", &format!("Failed to execute '{}' on 'History': A history state object with that URL cannot be created in a document with origin '{}'.", if replace { "replaceState" } else { "pushState" }, it.host.origin())),
+            u => return it.dom_error("SecurityError", &format!("Failed to execute '{}' on 'History': A history state object with URL '{}' cannot be created in a document with origin '{}' and URL '{}'.", if replace { "replaceState" } else { "pushState" }, u.map_or_else(|| arg(a, 1).str().map_or(String::new(), |s| s.as_str().into()), |u| u.as_string()), it.host.origin(), it.host.url)),
         }
         Ok(Value::Undef)
     }),
@@ -509,12 +509,12 @@ pub static TOOLS: &[Def] = &[
         Ok(it.new_array(v))
     }),
     // elementi della pagina con una classe loro
-    Def("define", 4, |it, _, a| {
-        let (name, attrs, v) = (it.arg_str(a, 0)?, strings(it, arg(a, 3))?, it.list(arg(a, 2))?);
+    Def("define", 5, |it, _, a| {
+        let (name, attrs, v, base) = (it.arg_str(a, 0)?, strings(it, arg(a, 3))?, it.list(arg(a, 2))?, it.arg_str(a, 4)?);
         let Value::Obj(ctor) = arg(a, 1) else { return Ok(Value::Undef) };
         let call = |i: usize| v.get(i).cloned().unwrap_or_default();
-        it.host.custom.insert(name.as_str().into(), node::Custom { ctor: *ctor, calls: [call(0), call(1), call(2)], attrs });
-        let v: Vec<NodeId> = it.host.doc.walk(Document::ROOT).filter(|n| it.host.doc.element(*n).is_some_and(|e| e.name == name.as_str())).collect();
+        it.host.custom.insert(name.as_str().into(), node::Custom { base: base.as_str().into(), ctor: *ctor, calls: [call(0), call(1), call(2)], attrs });
+        let v: Vec<NodeId> = it.host.doc.walk(Document::ROOT).filter(|n| it.host.doc.element(*n).is_some_and(|e| e.name == base.as_str())).collect();
         v.into_iter().for_each(|n| it.make_custom(n));
         it.done()
     }),
@@ -563,22 +563,22 @@ pub static TOOLS: &[Def] = &[
         let top = tmp.find("body").filter(|_| xml).unwrap_or(Document::ROOT);
         let v = node::adopt(&mut tmp, top, &mut it.host.doc);
         it.host.quiet(&v);
-        Ok(it.loose(v, if xml { "XMLDocument" } else { "HTMLDocument" }))
+        Ok(it.loose(v, NodeData::Document, if xml { "XMLDocument" } else { "HTMLDocument" }))
     }),
     Def("fragment", 2, |it, _, a| {
         let (s, ctx) = (it.arg_str(a, 0)?, it.node_of(arg(a, 1)));
         it.fits(s.units() * 8)?;
         let v = it.parse_html(ctx.unwrap_or(Document::ROOT), s.as_str());
-        Ok(it.loose(v, "DocumentFragment"))
+        Ok(it.loose(v, NodeData::DocumentFragment, "DocumentFragment"))
     }),
     Def("html", 1, |it, _, a| { let n = it.arg_node(a, 0)?; let mut s = String::new(); node::serialize(&it.host.doc, n, &mut s); Ok(s.into()) }),
     Def("credential", 2, |it, _, a| webauthn::ask(it, truthy(arg(a, 0)), arg(a, 1))),
 ];
 
 impl Interp {
-    /// Un frammento con questi figli, che si presenta come `face`.
-    fn loose(&mut self, v: Vec<NodeId>, face: &str) -> Value {
-        let f = self.host.doc.create(NodeData::DocumentFragment);
+    /// Un frammento o un documento con questi figli, che si presenta come `face`.
+    fn loose(&mut self, v: Vec<NodeId>, kind: NodeData, face: &str) -> Value {
+        let f = self.host.doc.create(kind);
         for n in v {
             self.host.doc.nodes[n].parent = Some(f);
             self.host.doc.nodes[f].children.push(n);

@@ -22,6 +22,7 @@ fn clean<'a>(kind: &str, v: Cow<'a, str>) -> Cow<'a, str> {
     let line = |v: Cow<'a, str>| if v.contains(['\n', '\r']) { v.replace(['\n', '\r'], "").into() } else { v };
     match kind {
         "number" => if crate::js::str_num(&v).is_finite() && !v.trim().is_empty() { v } else { "".into() },
+        "date" | "month" | "week" | "time" | "datetime-local" => if number(kind, &v).is_some() { v } else { "".into() },
         "color" => {
             let ok = v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit());
             if ok { v.to_ascii_lowercase().into() } else { "#000000".into() }
@@ -48,7 +49,14 @@ pub fn number(kind: &str, v: &str) -> Option<f64> {
     let parse_iso = |s: &str| crate::js::date::parse_iso(s).map(|x| x.0);
     match kind {
         "number" | "range" => Some(crate::js::str_num(v)).filter(|x| x.is_finite() && !v.trim().is_empty()),
-        "date" => (v.len() >= 10).then(|| parse_iso(v)).flatten(),
+        "date" => {
+            // il 30 febbraio non è una data
+            let mut p = v.split('-').map(|x| x.parse::<i64>().unwrap_or(0));
+            let (y, m, d) = (p.next()?, p.next()?, p.next()?);
+            let first = |y, m| crate::js::date::days_from_civil(y, m, 1);
+            let days = first(y + m / 12, m % 12 + 1) - first(y, m);
+            (v.len() >= 10 && d <= days).then(|| parse_iso(v)).flatten()
+        }
         "datetime-local" => parse_iso(&alloc::format!("{v}Z")),
         "time" => parse_iso(&alloc::format!("1970-01-01T{v}Z")),
         "month" => (v.len() >= 7).then(|| parse_iso(&alloc::format!("{v}-01"))).flatten(),
@@ -82,11 +90,18 @@ impl Document {
                     "range" => {
                         let num = |k, d| e.attr(k).map(crate::js::str_num).filter(|v| v.is_finite()).unwrap_or(d);
                         let (lo, hi) = (num("min", 0.0), num("max", 100.0));
-                        match v.filter(|v| !v.trim().is_empty()).map(crate::js::str_num).filter(|v| v.is_finite()) {
-                            Some(x) if (lo..=hi).contains(&x) => v.unwrap_or("").into(),
-                            Some(x) => String::from(crate::js::num_str(x.min(hi).max(lo)).as_str()).into(),
-                            None => String::from(crate::js::num_str(if hi < lo { lo } else { (lo + hi) / 2.0 }).as_str()).into(),
-                        }
+                        let given = v.filter(|v| !v.trim().is_empty()).map(crate::js::str_num).filter(|v| v.is_finite());
+                        // senza un valore sta a metà; poi il passo più vicino, che non superi il massimo
+                        let x = given.unwrap_or((lo + hi) / 2.0).min(hi).max(lo);
+                        let y = match e.attr("step") {
+                            Some(s) if s.trim().eq_ignore_ascii_case("any") => x,
+                            s => {
+                                let s = s.map(crate::js::str_num).filter(|s| *s > 0.0).unwrap_or(1.0);
+                                let y = lo + crate::js::math::floor((x - lo) / s + 0.5) * s;
+                                if y > hi { y - s } else { y }
+                            }
+                        };
+                        if given == Some(y) { v.unwrap_or("").into() } else { String::from(crate::js::num_str(y).as_str()).into() }
                     }
                     k => clean(k, v.unwrap_or("").into()),
                 }
@@ -124,11 +139,7 @@ impl Document {
         let radio = |e: &Element| e.is_html("input") && kind(e) == "radio";
         let Some(name) = self.element(n).filter(|e| radio(e)).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()) else { return Vec::new() };
         let form = self.form_of(n);
-        let mut root = n;
-        while let Some(p) = self.parent(root) {
-            root = p;
-        }
-        self.walk(root).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
+        self.walk(self.root(n)).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
     }
     /// Le voci di un menu a scelta.
     pub fn options(&self, select: NodeId) -> Vec<NodeId> {
@@ -146,7 +157,7 @@ impl Document {
     /// Le voci scelte: senza una scelta un menu semplice prende la prima buona.
     pub fn chosen(&self, select: NodeId) -> Vec<NodeId> {
         let v = self.options(select);
-        let on: Vec<NodeId> = v.iter().copied().filter(|o| self.fields.get(o).and_then(|f| f.checked).unwrap_or_else(|| self.element(*o).is_some_and(|e| e.attr("selected").is_some()))).collect();
+        let on: Vec<NodeId> = v.iter().copied().filter(|o| self.picked(*o)).collect();
         let Some(e) = self.element(select) else { return on };
         if e.attr("multiple").is_some() {
             return on;
@@ -161,8 +172,12 @@ impl Document {
     pub fn selected(&self, option: NodeId) -> bool {
         match self.select_of(option) {
             Some(s) => self.chosen(s).contains(&option),
-            None => self.fields.get(&option).and_then(|f| f.checked).unwrap_or_else(|| self.element(option).is_some_and(|e| e.attr("selected").is_some())),
+            None => self.picked(option),
         }
+    }
+    /// Una voce segnata come scelta, da chi guarda o dalla pagina.
+    pub fn picked(&self, option: NodeId) -> bool {
+        self.fields.get(&option).and_then(|f| f.checked).unwrap_or_else(|| self.element(option).is_some_and(|e| e.attr("selected").is_some()))
     }
     /// Sceglie una voce sola (`None` = nessuna).
     pub fn choose(&mut self, select: NodeId, option: Option<NodeId>) {
@@ -185,13 +200,16 @@ impl Document {
     }
     /// I campi di un modulo, in ordine.
     pub fn controls(&self, form: NodeId) -> Vec<NodeId> {
-        let mut root = form;
-        while let Some(p) = self.parent(root) {
-            root = p;
-        }
         let ours = |e: &Element| matches!(&*e.name, "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea");
         // quelli fuori dal modulo hanno `form="…"`
-        self.walk(root).filter(|k| self.element(*k).is_some_and(ours) && self.form_of(*k) == Some(form)).collect()
+        self.walk(self.root(form)).filter(|k| self.element(*k).is_some_and(ours) && self.form_of(*k) == Some(form)).collect()
+    }
+    /// La cima dell'albero in cui sta un nodo: il documento, o un pezzo ancora staccato.
+    fn root(&self, mut n: NodeId) -> NodeId {
+        while let Some(p) = self.parent(n) {
+            n = p;
+        }
+        n
     }
     /// Spento, da sé o perché lo è il gruppo che lo contiene.
     pub fn disabled(&self, n: NodeId) -> bool {
@@ -313,7 +331,7 @@ impl Document {
     pub fn label_target(&self, label: NodeId) -> Option<NodeId> {
         let ok = |k: &NodeId| self.element(*k).is_some_and(|e| matches!(&*e.name, "button" | "meter" | "output" | "progress" | "select" | "textarea") || e.is_html("input") && kind(e) != "hidden");
         match self.element(label).and_then(|e| e.attr("for")) {
-            Some(id) => self.walk(Document::ROOT).find(|k| self.element(*k).is_some_and(|e| e.id() == Some(id))).filter(ok),
+            Some(id) => self.walk(self.root(label)).find(|k| self.element(*k).is_some_and(|e| e.id() == Some(id))).filter(ok),
             None => self.walk(label).find(ok),
         }
     }
@@ -337,7 +355,7 @@ impl Document {
                 }
                 ("input", "checkbox" | "radio") if !self.checked(n) => {}
                 ("select", _) => out.extend(self.chosen(n).into_iter().filter(|o| !self.disabled(*o)).map(|o| (name.clone(), self.value(o).into(), n))),
-                ("textarea", _) => out.push((name, self.value(n).replace("\r\n", "\n").replace('\n', "\r\n"), n)),
+                ("textarea", _) => out.push((name, self.value(n).replace("\r\n", "\n"), n)),
                 ("input" | "button", _) => out.push((name, self.value(n).into(), n)),
                 _ => {}
             }
@@ -350,7 +368,13 @@ impl Document {
             for o in self.options(n) {
                 self.fields.remove(&o);
             }
-            self.fields.remove(&n);
+            let f = self.fields.remove(&n);
+            // il testo di `<output>` torna quello di prima
+            if let (true, Some(v)) = (self.element(n).is_some_and(|e| e.is_html("output")), f.and_then(|f| f.value)) {
+                let t = self.create(NodeData::Text(v));
+                self.nodes[n].children.clear();
+                self.append(n, t);
+            }
         }
     }
     pub fn is_empty_node(&self, n: NodeId) -> bool {
