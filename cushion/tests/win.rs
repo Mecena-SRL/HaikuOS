@@ -37,3 +37,15 @@ fn dll_e_thread() {
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-dll-x86_64.exe")], "", None, |_| {});
     assert_eq!((r.out.as_str(), r.code), ("dalla dll 40, 42 43\n4000 4000\n", 0), "{}", r.err);
 }
+
+/// Eccezioni (`apps/win/cpp.cpp`), nelle tre forme dei compilatori: MinGW, Visual C++ di prima del 2019 e di oggi.
+/// Poi una che nessuno prende: il programma si chiude e dice perché.
+#[test]
+fn eccezioni() {
+    for e in ["win-cpp-x86_64.exe", "win-cpp3-x86_64.exe", "win-cpp4-x86_64.exe"] {
+        let r = run(&mut Real::new(), "/tmp", &[&bin(e)], "", None, |_| {});
+        assert_eq!((r.out.as_str(), r.code), ("eccezioni: 0 errori\n", 0), "{e}: {}", r.err);
+    }
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-cpp-x86_64.exe"), "x"], "", None, |_| {});
+    assert!(r.code == 3 && r.err.contains("terminate called after throwing an instance of 'int'"), "{} {}", r.code, r.err);
+}

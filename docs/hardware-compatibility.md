@@ -106,7 +106,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Famiglia | C'è | Manca, dal più diffuso |
 |---|---|---|
 | Scheda madre e chipset | PCI con bridge, APIC e fino a 8 core, IOMMU VT-d (prova), MMIO in tutti i primi 4 GB e BAR a 64 bit fino a 512 GB | ACPI completo (spegnimento, batteria, ventole, coperchio), IOAPIC e MSI-X, x2APIC nativo, AMD-Vi, più di 8 core |
-| Rete cablata | Intel 8254x e 82574 (`e1000.rs`), virtio-net, USB CDC-ECM | Realtek RTL8111/8168, Intel I219 (e1000e), Intel I210/I225/I226 |
+| Rete cablata | Intel 8254x (`e1000.rs`), 82574 (`nicdrv/`, e1000e), 82576, RTL8139, PCnet, virtio-net, USB CDC-ECM; scritti ma da verificare su hardware: Realtek RTL8111/8168, Intel I217/I218/I219, I210/I211/I350 | Realtek RTL8125, Intel I225/I226 |
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
 | GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia); più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
 | Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore ([audio.md](audio.md)) | Mac col T2, telefoni |

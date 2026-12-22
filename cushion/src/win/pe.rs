@@ -54,6 +54,13 @@ impl Src {
     }
 }
 
+/// Funzioni di sistema per le eccezioni: le fa la libreria C, dentro il programma (`apps/hcrt/src/seh.rs`).
+pub(crate) const SEH: [&str; 19] = [
+    "RaiseException", "RtlRaiseException", "RtlCaptureContext", "RtlRestoreContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind", "RtlUnwind", "RtlUnwindEx",
+    "RtlPcToFileHeader", "RtlAddFunctionTable", "RtlDeleteFunctionTable", "RtlCaptureStackBackTrace", "AddVectoredExceptionHandler", "AddVectoredContinueHandler",
+    "RemoveVectoredExceptionHandler", "RemoveVectoredContinueHandler", "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "RaiseFailFastException",
+];
+
 /// Vero se `dll` è una delle tante forme della libreria C di Microsoft.
 fn is_crt(dll: &str) -> bool {
     ["api-ms-win-crt-", "msvcrt", "ucrtbase", "vcruntime"].iter().any(|p| dll.starts_with(p))
@@ -256,7 +263,9 @@ impl Win {
                     break;
                 }
                 let (name, ord) = if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
-                let hit = match from {
+                let ours = from.is_none() && SEH.contains(&&*name);
+                let hit = match if ours { self.need(w, mem, folder, "msvcrt.dll", order, depth + 1)? } else { from } {
+                    Some(m) if ours => self.export(mem, m, &format!("k_{name}"), 0, 0)?,
                     Some(m) => self.export(mem, m, &name, ord, 0)?,
                     None => None,
                 };

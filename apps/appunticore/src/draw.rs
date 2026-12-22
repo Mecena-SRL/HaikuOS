@@ -256,7 +256,7 @@ impl Appunti {
         let (w, h, fs) = (m.w, m.h, m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
         let narrow = self.narrow();
-        let side = if w >= 860 && !self.focus { Lato::largo(w) } else { 0 };
+        let side = self.posti().larghi(&m)[0];
         let list = if self.focus { 0 } else if narrow { if self.page_note && self.cur.is_some() { 0 } else { w } } else { fs * 19 };
         if side > 0 {
             self.side(o, [0, 0, side, h], fs);
@@ -271,10 +271,17 @@ impl Appunti {
             }
             self.note_pane(o, [x + (list > 0) as i32, 0, w - x - (list > 0) as i32, h], fs);
         }
+        if let Some((_, col)) = self.posti().sopra(&m) {
+            self.posti.velo(o, &m);
+            self.hits.clear();
+            self.images.clear();
+            self.side(o, col, fs);
+        }
     }
 
     fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4], fs: i32) {
-        let mut l = Lato::new(o, col, &self.t.m);
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.t.m);
         let (x, w) = (l.r[0] + 6, l.r[2] - 12);
         // Il Diario di oggi: la porta d'ingresso.
         let card = [x, l.y, w, fs * 4 + 6];
@@ -318,6 +325,7 @@ impl Appunti {
                 voce(o, &mut l, S_ETICHETTA, t, *n as usize, Filter::Tag(t.clone()));
             }
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     fn list_pane(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
@@ -331,9 +339,7 @@ impl Appunti {
         };
         let items = self.list();
         let mut y = 12;
-        user(o, x + 16, y, w - 80, fs + 5, TEXT, true, &title);
-        label(o, x + w - 40, y + 2, 28, (fs + 6) as u8, ACCENT, 2 | 4 | 1, "+");
-        self.hits.push(([x + w - 44, y - 4, 40, fs * 2 + 4], Hit::NewNote));
+        user(o, x + 16, y, w - 32, fs + 5, TEXT, true, &title);
         y += fs * 2 + 8;
         if let (Filter::Search(q), false) = (&self.filter, self.cerca) {
             let f = [x + 12, y, w - 24, fs * 2 + 4];
@@ -1050,11 +1056,13 @@ impl Appunti {
         item(o, 8, 0, "", "Nuova lavagna");
         item(o, 2, 0, "Ctrl D", "Diario di oggi");
         item(o, 3, 0, "Ctrl K", "Cerca tra le note");
-        item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
         item(o, 23, 0, "", "Importa da Scaricati");
         item(o, 27, note | self.is_board() as u8, "", "Allega un file…");
         o.push(3);
         item(o, 5, note | task as u8, "Ctrl Invio", "Spunta il task");
+        menu(o, "Vista");
+        self.posti().declare(o, &self.t.m);
+        item(o, 9, (self.show_graph as u8) << 1, "Ctrl G", "Grafo delle note");
         item(o, 4, note | (self.raw as u8) << 1, "Ctrl /", "Mostra i segni");
         item(o, 7, note | (self.focus as u8) << 1, "Ctrl .", "Modalità Focus");
         menu(o, "Cifratura");

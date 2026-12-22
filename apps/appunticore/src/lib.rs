@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_md::{vault::Vault, Kind as BK};
 pub use haiku_testo::{at, Pos, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
-use haiku_testo::{canc, Testo, K_ALT, K_DOWN, K_PAROLA, K_TUTTO, K_UP};
+use haiku_testo::{canc, Posti, Testo, K_ALT, K_DOWN, K_PAROLA, K_TUTTO, K_UP};
 
 /// Voci delle larghezze: lettere 32..=255 e qualche segno.
 const EXTRA: [char; 8] = ['•', '’', '“', '”', '—', '–', '…', '€'];
@@ -57,7 +57,6 @@ pub(crate) enum Hit {
     Row(usize, i32, i32),
     Task(usize),
     Link(String),
-    NewNote,
     Back,
     /// Voce del menu `/` (indice in `SLASH`).
     Slash(usize),
@@ -173,6 +172,7 @@ pub struct Appunti {
     pub unlocked: Vec<usize>,
     /// Riquadri dove la scrivania disegna le immagini (coordinate dell'area, nome del file).
     pub images: Vec<([i32; 4], String)>,
+    posti: Posti,
     /// Per la scrivania: apri questo file; dammi i file da allegare.
     pub want_open: Option<String>,
     pub want_files: bool,
@@ -245,6 +245,7 @@ impl Appunti {
             want_crypt: None,
             unlocked: Vec::new(),
             images: Vec::new(),
+            posti: Posti::lato(860),
             want_open: None,
             want_files: false,
             pick: None,
@@ -282,6 +283,11 @@ impl Appunti {
 
     pub fn narrow(&self) -> bool {
         self.t.m.w < 560
+    }
+
+    /// Cartelle ed etichette: a fianco, o sopra le note; non nel Focus né sopra una nota a tutta pagina.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(!self.focus && self.pick.is_none() && !(self.narrow() && self.page_note && self.cur.is_some()))
     }
 
     pub(crate) fn reindex(&mut self) {
@@ -647,6 +653,10 @@ impl Appunti {
     }
 
     fn press(&mut self, k: u32) -> bool {
+        self.posti = self.posti();
+        if self.posti.key(k, &self.t.m) {
+            return true;
+        }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
                 let d = k as u8 as i8 as i32;
@@ -901,6 +911,7 @@ impl Appunti {
         }
         let Some((rc, h)) = self.sotto(x, y).cloned() else { return false };
         self.searching = false;
+        self.posti.scelto();
         if let Hit::Slash(k) = h {
             self.slash_put(k);
             return true;
@@ -941,7 +952,6 @@ impl Appunti {
             }
             Hit::GNode(j) => self.open(j),
             Hit::Note(i) => self.open(i),
-            Hit::NewNote => self.new_note(),
             Hit::Back => self.page_note = false,
             Hit::Task(row) => return self.toggle_row(row),
             Hit::Link(t) => self.follow(&t),
