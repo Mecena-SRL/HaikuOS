@@ -243,7 +243,7 @@ impl Desk {
         let t = ease((now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
         let old = (p.s, p.ox, p.oy, p.opacity);
         let z = 900 + t * 100 / 1024;
-        xform(p, r, Rect::new(r.cx() - r.w * z / 2000, r.cy() - r.h * z / 2000, r.w * z / 1000, r.h * z / 1000));
+        self.thumbs.scala = xform(p, r, Rect::new(r.cx() - r.w * z / 2000, r.cy() - r.h * z / 2000, r.w * z / 1000, r.h * z / 1000));
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
         if rad > 0 {
             p.shadow(r, rad, 30, 4, rgba(self.th.shadow, if self.th.dark { 190 } else { 130 }));
@@ -319,6 +319,7 @@ impl Desk {
         let w = p.text_w_ex(th.fs, nome, crate::text::Face::Ui, Weight::Bold).min(max);
         p.fit_raw(fine - w, r.y + (hh - th.fs * 5 / 4) / 2, th.fs, nome, th.text, max, crate::text::Face::Ui, Weight::Bold);
         (p.s, p.ox, p.oy, p.opacity) = old;
+        self.thumbs.scala = 1024;
         let tip = if su(&chiudi) {
             Some((chiudi, format!("{} · {}", crate::lang::tr("Chiudi"), crate::lang::tr("Spazio"))))
         } else if su(&apri) {

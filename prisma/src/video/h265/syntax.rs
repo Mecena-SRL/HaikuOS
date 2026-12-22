@@ -360,6 +360,10 @@ impl Sps {
         s.pcm = b.flag();
         if s.pcm {
             s.pcm_bits = [b.bits(4) + 1, b.bits(4) + 1];
+            // Mai più della profondità dei campioni, che qui è 8.
+            if s.pcm_bits.iter().any(|&b| b > 8) {
+                return Err(Error::Corrupt);
+            }
             s.pcm_min_log2 = b.ue()? + 3;
             s.pcm_max_log2 = s.pcm_min_log2 + b.ue()?;
             s.pcm_loop_filter_disabled = b.flag();

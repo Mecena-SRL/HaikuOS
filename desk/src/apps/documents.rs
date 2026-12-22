@@ -258,7 +258,7 @@ impl App for Documents {
     fn draw_riga(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         if let Some(v) = self.d.riga {
             self.c.paint(&mut self.buf);
-            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf);
+            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf[self.c.strumenti..]);
         }
     }
     fn riga_su(&mut self, su: bool, dx: i32) {

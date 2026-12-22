@@ -272,6 +272,11 @@ pub fn memorie<F: Fake>() {
         // SAFETY: rifiutati, non li usa nessuno.
         let bad = [&[][..], &[part(&a[..5]), part(&b[..5])], &[part(&a[..0])]].map(|p| unsafe { g.import(p) });
         assert_eq!(bad, [Err(Error::Range); 3]);
+        // Una memoria grande, che la scheda vede fino in fondo.
+        let (m, end) = (g.alloc(5 << 20, Heap::Shared).unwrap(), (5 << 20) - 4096);
+        fill(g, Span { mem: m, off: end, len: 4096 }, 7);
+        assert!(g.map(m).unwrap()[end as usize..].chunks(4).all(|v| v == 7u32.to_le_bytes()));
+        g.free(m).unwrap();
         // Uno stesso posto che cambia RAM mentre la scheda lavora: la voce vecchia non deve servire.
         let other = g.alloc(100_000, Heap::Local).unwrap();
         for n in 1..50u32 {

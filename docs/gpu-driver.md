@@ -36,7 +36,7 @@ Regole:
 ## 3. Scrivere un driver
 
 1. Crate puro (`gpudrv/`): registri dietro un tratto, memoria e orologio da `hgpu::host::Host`, provato sull'host con una scheda finta.
-   - Scheda vera (PCI o nel telefono): un `Engine` di `board.rs` (tabelle, programmi, comandi di un invio, coda) e una scheda finta che superi le nove prove di `gpudrv/tests/banco` (`banco!`). Esempi: `amd.rs`, `intel.rs`. Nel kernel bastano poche righe (`x86/kernel/src/agpu.rs`): `gpus::each` trova le schede e le mette nella federazione.
+   - Scheda vera (PCI o nel telefono): un `Engine` di `board.rs` (tabelle, programmi, comandi di un invio, coda) e una scheda finta che superi le nove prove di `gpudrv/tests/banco` (`banco!`). Esempi: `amd.rs`, `intel.rs`, `nvidia.rs`. Nel kernel bastano poche righe (`x86/kernel/src/agpu.rs`): `gpus::each` trova le schede e le mette nella federazione.
    - Macchina virtuale, che parla in un altro modo: `virtio.rs` implementa `Gpu` da solo.
 2. Implementare il contratto, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
 3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima. La voce «HaikuOS (grafica di base)» del menu di avvio non accende nessuna scheda vera.
@@ -50,6 +50,6 @@ Regole:
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware; per RDNA 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri aperti in QEMU, mai su scheda vera |
-| NVIDIA Pascal (GTX 1060, [gpu-nvidia.md](gpu-nvidia.md)) | per ora solo il traduttore, completo | simulatore che esegue il codice macchina, mai su scheda vera |
+| NVIDIA GTX 1060 ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware; per Maxwell 2 e le altre Pascal solo il traduttore | scheda finta che controlla ogni passo (3 modelli), firmware veri, mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

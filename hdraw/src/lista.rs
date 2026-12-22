@@ -175,8 +175,8 @@ impl Cosa {
             Cosa::Segmento { a, d, rag, c } => una(trita(5, &[a.0, a.1, d.0, d.1, rag, c as i32])),
             Cosa::Maschera { ref m, x, y, c } => una(trita_64(trita(6, &[x, y, c as i32]), m.id)),
             // Una finestra su un'immagine ferma: aprendosi non cambia ciò che già si vedeva.
-            Cosa::Immagine { r, rad, come: Come::Finestra, velo, .. } => (q(7, &r, &[rad, velo as i32]), trita(7, &[velo as i32])),
-            Cosa::Immagine { ref b, r, rad, come, velo, .. } => una(q(8, &r, &[rad, b.w, b.h, come as i32, velo as i32])),
+            Cosa::Immagine { r, rad, come: Come::Da(x, y), .. } => (q(7, &r, &[rad, x, y]), trita(7, &[x, y])),
+            Cosa::Immagine { ref b, r, rad, .. } => una(q(8, &r, &[rad, b.w, b.h])),
             Cosa::Vetro { r, rad, tinta, f, passate, .. } => una(q(9, &r, &[rad, tinta as i32, f, passate as i32])),
             Cosa::Rendi { r, rad, .. } => una(q(10, &r, &[rad])),
             Cosa::Prendi { .. } | Cosa::Scritta { .. } => una(0),
@@ -211,6 +211,11 @@ impl Lista {
 
     /// Un disegno, la parte che cade in `clip` (dentro lo schermo), con opacità `op`.
     pub fn metti(&mut self, clip: Rect, op: u32, mut cosa: Cosa) {
+        if let Cosa::Immagine { ref b, r, ref mut come, .. } = cosa {
+            if *come == Come::Stira && (b.w, b.h) == (r.w, r.h) {
+                *come = Come::Da(r.x, r.y);
+            }
+        }
         let area = cosa.area().intersect(&clip);
         if area.is_empty() || op == 0 || cosa.invisibile() {
             return;
@@ -220,13 +225,12 @@ impl Lista {
         // Pixel per pixel, in ogni tessera contano solo i suoi: così un video in una pagina non fa ridipingere la pagina.
         let mut pezzi = None;
         match cosa {
-            Cosa::Immagine { ref b, r, come, ref mut opaca, .. } => {
+            Cosa::Immagine { ref b, come, ref mut opaca, .. } => {
                 let f = self.foto.entry(b.px.ver()).or_insert_with(|| Foto::di(b));
                 (f.giro, *opaca) = (self.giro, f.opaca);
                 match come {
-                    Come::Finestra => pezzi = Some((&*f, 0, 0)),
-                    Come::Stira if (b.w, b.h) == (r.w, r.h) => pezzi = Some((&*f, r.x, r.y)),
-                    _ => (agli, altrove) = [agli; 2].map(|h| trita_64(h, f.parte(Rect::new(0, 0, b.w, b.h)))).into(),
+                    Come::Da(x, y) => pezzi = Some((&*f, x, y)),
+                    Come::Stira => (agli, altrove) = [agli; 2].map(|h| trita_64(h, f.parte(Rect::new(0, 0, b.w, b.h)))).into(),
                 }
             }
             Cosa::Vetro { f, passate, ref mut n, .. } => {
