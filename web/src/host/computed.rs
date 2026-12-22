@@ -2,7 +2,8 @@
 //! margini e posizioni sono quelli misurati; il resto viene dallo stile calcolato.
 use super::*;
 use crate::css::grid::{Bound, GridLine, Track, TrackSpec};
-use crate::css::props::{self, P};
+use crate::css::motion::{compose, nth, Ease, Plan, Turn};
+use crate::css::props::{self, DIRECTIONS, FILLS, P};
 use crate::css::style::*;
 use crate::css::syntax::{Cv, Tok};
 use crate::css::values::{color_text as color, text, Lp};
@@ -133,10 +134,50 @@ fn filter(f: &Filter) -> String {
     if f.hue != 0.0 {
         v.push(format!("hue-rotate({}deg)", num(f.hue)));
     }
-    if let Some((x, y, b, c)) = f.shadow {
-        v.push(format!("drop-shadow({} {} {} {})", color(c), px(x), px(y), px(b)));
+    if f.fade != 1.0 {
+        v.push(format!("opacity({})", num(f.fade)));
+    }
+    if let Some(s) = &f.shadow {
+        v.push(format!("drop-shadow({})", shadow(s, true)));
     }
     if v.is_empty() { "none".into() } else { v.join(" ") }
+}
+fn times(v: &[f32]) -> String {
+    all(v, "0s", |t| secs(*t))
+}
+/// `transition` e `animation` scritte in breve: si dice solo quello che non è come di partenza.
+fn plan(p: &Plan, moves: bool) -> String {
+    let one = |i: usize| {
+        let name = nth(&p.names, i, if moves { "none" } else { "all" }.into());
+        let (t, wait) = (nth(&p.dur, i, 0.0), nth(&p.delay, i, 0.0));
+        let mut v = Vec::new();
+        if t != 0.0 || wait != 0.0 {
+            v.push(secs(t));
+        }
+        v.extend(p.ease.get(i % p.ease.len().max(1)).filter(|e| **e != Ease::EASE).map(Ease::text));
+        if wait != 0.0 {
+            v.push(secs(wait));
+        }
+        let (n, dir, fill) = (nth(&p.iter, i, 1.0), nth(&p.dir, i, 0), nth(&p.fill, i, 0));
+        if n != 1.0 {
+            v.push(count(n));
+        }
+        if dir > 0 {
+            v.push(DIRECTIONS[dir as usize].into());
+        }
+        if fill > 0 {
+            v.push(FILLS[fill as usize].into());
+        }
+        if nth(&p.flag, i, false) {
+            v.push(if moves { "paused" } else { "allow-discrete" }.into());
+        }
+        v.insert(if moves { v.len() } else { 0 }, name);
+        v.join(" ")
+    };
+    (0..p.names.len().max(1)).map(one).collect::<Vec<_>>().join(", ")
+}
+fn count(n: f32) -> String {
+    if n.is_finite() { num(n) } else { "infinite".into() }
 }
 fn display(s: &ComputedStyle) -> &'static str {
     match s.display {
@@ -198,7 +239,7 @@ impl Host {
         }
         [0.0, 0.0, self.viewport.0, self.viewport.1]
     }
-    fn long(&self, n: NodeId, s: &ComputedStyle, p: P) -> String {
+    pub(super) fn long(&self, n: NodeId, s: &ComputedStyle, p: P) -> String {
         use P::*;
         let r = self.bare(n).filter(|_| !matches!(s.display, crate::css::style::Display::Inline | crate::css::style::Display::Contents));
         let base = self.base();
@@ -218,7 +259,6 @@ impl Host {
             BackgroundPositionY => all(&l.pos, "0%", |p| lp(p.1)),
             _ => all(&l.pos, "0% 0%", |p| if *p == (Lp::ZERO, Lp::ZERO) { "0% 0%".into() } else { format!("{} {}", lp(p.0), lp(p.1)) }),
         };
-        let anim = |f: &dyn Fn(&Anim) -> String, none: &str| s.anim.as_ref().filter(|a| !a.trans).map_or(none.into(), |a| f(a));
         let justify = |j: Justify| word("flex-start flex-end center space-between space-around space-evenly normal", j as usize);
         let align = |a: Align| word("normal flex-start flex-end center baseline", a as usize);
         let own = |a: Option<Align>| a.map_or("auto".into(), |a| word("stretch flex-start flex-end center baseline", a as usize));
@@ -379,33 +419,37 @@ impl Host {
             ZIndex => s.z_index.map_or("auto".into(), |z| z.to_string()),
             OverflowX | OverflowY => word("visible hidden auto scroll", s.overflow[(p == OverflowY) as usize] as usize),
             Opacity => num(s.opacity),
-            Translate | Rotate | Scale => "none".into(),
+            Translate | Rotate | Scale => match if p == Translate { &s.moved } else if p == Rotate { &s.spun } else { &s.sized } {
+                Some(Turn::Move(x, y)) => if *y == Lp::ZERO { lp(*x) } else { format!("{} {}", lp(*x), lp(*y)) },
+                Some(Turn::Spin(axis, a)) => format!("{}{}deg", ["x ", "y ", ""][*axis as usize], num(*a)),
+                Some(Turn::Size(x, y)) => pair(num(*x), num(*y)),
+                _ => "none".into(),
+            },
             Transform => {
-                let (m, t) = (s.xform, s.translate);
                 let (w, h) = r.map_or((0.0, 0.0), |r| (r.w, r.h));
-                let (x, y) = (t.0.resolve(w), t.1.resolve(h));
-                if m == [1.0, 0.0, 0.0, 1.0] && t == (Lp::ZERO, Lp::ZERO) { "none".into() } else { format!("matrix({})", m.iter().chain(&[x, y]).map(|v| num(*v)).collect::<Vec<_>>().join(", ")) }
+                if s.turns.is_empty() { "none".into() } else { format!("matrix({})", compose(&*s.turns, w, h).map(num).join(", ")) }
             }
+            TransformStyle => yes(s.preserve, "preserve-3d", "flat"),
             TransformOrigin => { let (w, h) = r.map_or((0.0, 0.0), |r| (r.w, r.h)); format!("{} {}", px(s.origin.0.resolve(w)), px(s.origin.1.resolve(h))) }
             TransformBox => yes(s.svg.fill_box, "fill-box", "view-box"),
-            BackfaceVisibility => yes(s.backface.0, "hidden", "visible"),
+            BackfaceVisibility => yes(s.backface, "hidden", "visible"),
             Filter => match (&s.filter_url, &s.filter) { (Some(u), _) => format!("url(\"{u}\")"), (_, Some(f)) => filter(f), _ => "none".into() },
             BoxShadow => all(&s.shadows, "none", |x| shadow(x, false)),
             ObjectFit => word("fill contain cover none scale-down", s.object_fit as usize),
             ObjectPosition => format!("{} {}", lp(s.object_pos.0), lp(s.object_pos.1)),
-            Animation => anim(&|a| format!("{} {}", secs(a.dur), a.name), "none"),
-            AnimationName => anim(&|a| a.name.clone(), "none"),
-            AnimationDuration => anim(&|a| secs(a.dur), "0s"),
-            AnimationDelay => anim(&|a| secs(a.delay), "0s"),
-            AnimationCount => anim(&|a| if a.iter.is_finite() { num(a.iter) } else { "infinite".into() }, "1"),
-            AnimationDirection => anim(&|a| yes(a.alternate, "alternate", "normal"), "normal"),
-            AnimationTiming => anim(&|a| yes(a.ease, "ease", "linear"), "ease"),
-            AnimationFill => anim(&|a| word("none forwards backwards both", a.fill as usize), "none"),
-            Transition => s.trans.map_or("all".into(), |t| format!("all {}", secs(t.dur))),
-            TransitionProperty => "all".into(),
-            TransitionDuration => secs(s.trans.map_or(0.0, |t| t.dur)),
-            TransitionDelay => secs(s.trans.map_or(0.0, |t| t.delay)),
-            TransitionTiming => yes(s.trans.is_none_or(|t| t.ease), "ease", "linear"),
+            AnimationName => all(&s.anim.names, "none", String::clone),
+            AnimationDuration => times(&s.anim.dur),
+            AnimationDelay => times(&s.anim.delay),
+            AnimationCount => all(&s.anim.iter, "1", |n| count(*n)),
+            AnimationDirection => all(&s.anim.dir, "normal", |d| DIRECTIONS[*d as usize].into()),
+            AnimationTiming => all(&s.anim.ease, "ease", Ease::text),
+            AnimationFill => all(&s.anim.fill, "none", |f| FILLS[*f as usize].into()),
+            AnimationPlay => all(&s.anim.flag, "running", |p| yes(*p, "paused", "running")),
+            TransitionProperty => all(&s.trans.names, "all", String::clone),
+            TransitionDuration => times(&s.trans.dur),
+            TransitionDelay => times(&s.trans.delay),
+            TransitionTiming => all(&s.trans.ease, "ease", Ease::text),
+            TransitionBehavior => all(&s.trans.flag, "normal", |d| yes(*d, "allow-discrete", "normal")),
             Fill => paint(&s.ink.fill, s),
             Stroke => paint(&s.ink.stroke, s),
             FillOpacity => num(s.ink.fill_op),
@@ -481,7 +525,6 @@ impl Interp {
             (_, []) => match name.strip_prefix("-webkit-").unwrap_or(name) {
                 "touch-action" | "scroll-behavior" | "will-change" | "resize" => "auto",
                 "perspective" => "none",
-                "transform-style" => "flat",
                 "text-decoration-style" => "solid",
                 "direction" => "ltr",
                 "writing-mode" => "horizontal-tb",
@@ -498,6 +541,8 @@ impl Interp {
                     join(" ")
                 }
             }
+            ("transition", _) => plan(&s.trans, false),
+            ("animation", _) => plan(&s.anim, true),
             ("outline", [w, style, c]) => format!("{c} {style} {w}"),
             ("border", v) => if v.chunks(3).all(|x| x == &v[..3]) { v[..3].join(" ") } else { String::new() },
             ("background", [c, i, p, z, r, _]) => format!("{c} {i} {r} scroll {p} / {z} padding-box border-box"),

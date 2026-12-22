@@ -89,6 +89,8 @@ pub struct Document {
     pub top: Vec<(NodeId, bool)>,
     /// Fogli cambiati dagli script: il testo che vale al posto di quello dell'elemento (0 = della pagina intera).
     pub sheets: BTreeMap<NodeId, String>,
+    /// Chi ha lasciato il suo posto dall'ultimo calcolo degli stili.
+    pub cut: Vec<NodeId>,
     /// Posti liberi da riusare.
     free: Vec<NodeId>,
 }
@@ -109,6 +111,7 @@ impl Document {
             fields: BTreeMap::new(),
             top: Vec::new(),
             sheets: BTreeMap::new(),
+            cut: Vec::new(),
             free: Vec::new(),
         }
     }
@@ -138,6 +141,7 @@ impl Document {
         self.fields.remove(&id);
         self.sheets.remove(&id);
         self.top.retain(|t| t.0 != id);
+        self.cut.push(id);
         self.free.push(id);
     }
 
@@ -170,6 +174,7 @@ impl Document {
     pub fn detach(&mut self, id: NodeId) {
         if let Some(p) = self.nodes[id].parent.take() {
             self.nodes[p].children.retain(|&c| c != id);
+            self.cut.push(id);
         }
     }
 

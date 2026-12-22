@@ -2,6 +2,7 @@
 //! cambiato, anche in mezzo a uno script che misura: così le misure sono sempre quelle vere.
 use super::*;
 use crate::css::cascade::{Origin, StyleEngine, Styles, Stylesheet, Viewport, UA_CSS};
+use crate::css::play::Who;
 use crate::css::style::{ComputedStyle, Display, Position};
 use crate::image::ImageCache;
 use crate::dom::Namespace;
@@ -39,6 +40,8 @@ pub struct Show {
     /// `Host::rev` dell'ultima impaginazione, e di quella mostrata.
     seen: Option<u32>,
     pub drawn: Option<u32>,
+    /// Da allora qualcuno si è mosso, senza rifare l'impaginazione.
+    pub lit: bool,
     /// La misura della finestra che la pagina conosce.
     pub size: (f32, f32),
     pub scroll: f32,
@@ -51,7 +54,7 @@ impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, drawn: None, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false,
+            seen: None, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false,
         }
     }
 }
@@ -82,8 +85,8 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(Nod
     page.boxes.retain(|b| !own.contains_key(&b.0));
     for i in &mut page.items {
         let Item::Layer { spec: Some(l) } = i else { continue };
-        if let Some((a, o)) = l.anim.as_mut().and_then(|a| own.get(&a.node).map(|o| (a, o))) {
-            a.node = !(o.0 * 2 + o.1 as usize);
+        if let Some(o) = own.get(&l.who) {
+            l.who = layer((o.0, o.1 as u8 + 1));
         }
     }
     for k in own.into_keys() {
@@ -91,6 +94,11 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(Nod
         doc.recycle(k);
     }
     looks
+}
+
+/// Il nome di chi si muove fra i gruppi di una pagina.
+fn layer(w: Who) -> NodeId {
+    if w.1 == 0 { w.0 } else { !(w.0 * 2 + w.1 as usize - 1) }
 }
 
 impl Host {
@@ -158,12 +166,14 @@ impl Host {
         self.show.seen = Some(self.rev);
         self.sheets();
         let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
-        let Host { doc, show, .. } = self;
+        let Host { doc, show, moves, .. } = self;
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
+        let cut = core::mem::take(&mut doc.cut);
+        moves.forget(doc, cut);
         let mut again = engine.uses_containers();
         loop {
-            let mut styles = engine.compute(doc, &state);
-            engine.pseudos(doc, &state, &mut styles);
+            let mut styles = engine.compute(doc, &state, Some(moves));
+            engine.pseudos(doc, &state, &mut styles, Some(moves));
             let mut sizes = BTreeMap::new();
             let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport, focus }, again.then_some(&mut sizes));
             show.pseudo = unmake(doc, &mut styles, &mut page);
@@ -177,6 +187,43 @@ impl Host {
             self.show.scroll = self.show.scroll.min(self.max_scroll());
             return true;
         }
+    }
+    /// Chi si muove solo nel disegno cambia aspetto senza rifare l'impaginazione. Falso: non si può, o si rifà comunque.
+    pub fn glide(&mut self) -> bool {
+        if self.show.seen != Some(self.rev) {
+            return false;
+        }
+        let (base, viewport, focus) = (self.base(), self.viewport, self.focus);
+        let Host { doc, show, moves, .. } = self;
+        let Show { fonts, images, engine: Some(engine), styles, pseudo, page, .. } = show else { return false };
+        let now = |w: Who| if w.1 == 0 { styles.styles.get(w.0)?.clone() } else { pseudo.get(&(w.0, w.1 == 2)).cloned() };
+        let Some(looks) = moves.glide(engine, now) else { return false };
+        // i pezzi di un disegno SVG non hanno un gruppo loro: si rifà il disegno
+        let mut tops = Vec::new();
+        for n in page.pose(&looks.iter().map(|(w, s)| (layer(*w), s.clone())).collect()) {
+            let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.ns == Namespace::Svg);
+            let mut top = n;
+            while let Some(p) = doc.nodes.get(top).and_then(|t| t.parent).filter(|p| svg(top) && svg(*p)) {
+                top = p;
+            }
+            if top != n && !tops.contains(&top) {
+                tops.push(top);
+            }
+        }
+        for (w, s) in looks {
+            if w.1 == 0 { styles.styles[w.0] = Some(s) } else { drop(pseudo.insert((w.0, w.1 == 2), s)) }
+        }
+        let i = Input { doc, styles, measure: *fonts, base: base.as_ref(), images, viewport, focus };
+        for it in &mut page.items {
+            let Item::Vector { node, rect, svg, .. } = it else { continue };
+            if let Some(k) = tops.iter().position(|t| t == node) {
+                *svg = Rc::new(crate::svg::inline(i, *node, rect.w, rect.h));
+                tops.swap_remove(k);
+            }
+        }
+        show.lit = true;
+        // chi non si vedeva per niente non ha nemmeno un disegno
+        tops.is_empty()
     }
     /// La prossima richiesta rifà tutto (sono cambiati immagini, finestra, stato).
     pub fn touch(&mut self) {

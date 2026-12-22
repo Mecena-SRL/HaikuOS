@@ -320,6 +320,7 @@ fn calc_atom(it: &[&Cv], p: &mut usize, ctx: &UnitCtx) -> Option<CalcVal> {
         Cv::Tok(Tok::Dimension(n, u)) if matches!(u.as_str(), "deg" | "rad" | "turn" | "grad") => {
             Some(CalcVal::Num(n * match u.as_str() { "deg" => 0.017453293, "turn" => 6.2831855, "grad" => 0.015707964, _ => 1.0 }))
         }
+        Cv::Tok(Tok::Dimension(n, u)) if matches!(u.as_str(), "s" | "ms") => Some(CalcVal::Num(if u == "s" { n * 1000.0 } else { *n })),
         other => parse_lp(other, ctx).map(CalcVal::Len),
     }
 }

@@ -3,7 +3,7 @@
 
 use crate::svg;
 use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
-use super::{byte, direction, units, AnimSpec, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
+use super::{byte, direction, units, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
 use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
 use crate::css::values::{parse_color, Color, Lp};
@@ -387,56 +387,49 @@ impl<'a> Painter<'_, 'a> {
         if s.clip_all {
             return;
         }
-        let shift = (s.translate.0.resolve(f.w), s.translate.1.resolve(f.h));
-        if s.anim.is_none() {
+        let turn = s.matrix(f.w, f.h);
+        if s.moving & 2 == 0 {
             // Uno spostamento fermo si applica subito alle coordinate.
-            (x, y) = (x + shift.0, y + shift.1);
+            (x, y) = (x + turn[4], y + turn[5]);
         }
         let r = Rect::new(x, y, f.w, f.h);
         let placed = s.position != Position::Static;
         let fixed = s.position == Position::Fixed && env.top;
         let sticky = s.position == Position::Sticky && (s.top, s.bottom) != (Size::Auto, Size::Auto) && env.scroller != STILL;
         let zi = s.z_index.filter(|_| placed || env.item);
-        let flat = s.xform == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none() && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
-        let layer = !flat || s.opacity < 1.0 || s.anim.as_ref().is_some_and(|a| !a.trans);
-        let stack = layer || shift != (0.0, 0.0) || fixed || s.position == Position::Sticky || s.isolate || zi.is_some();
+        let flat = turn[..4] == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none_or(|f| f.clear()) && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
+        let opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
+        let layer = !flat || opacity < 1.0 || s.moving > 0;
+        let stack = layer || s.turned() || s.filter.is_some() || fixed || s.position == Position::Sticky || s.isolate || zi.is_some();
         let (cb, scroller) = (env.cb, env.scroller);
         if fixed {
             env.scroller = STILL;
         }
-        let close = Item::Layer { spec: None };
         if !(stack || placed || s.float || env.item || (matches!(f.kind, Kind::Box) && inline_level(s))) {
-            let m = cx.marks();
-            self.body(f, s, r, env, cx, if matches!(f.kind, Kind::Inline(..)) { Slot::Fg } else { Slot::Bg });
-            if s.anim.is_some() {
-                // Transizione ferma: il gruppo serve solo a chi confronta la pagina con la prossima.
-                let spec = self.spec(n, s, r, shift, r);
-                cx.wrap(m, Item::Layer { spec: Some(Box::new(spec)) }, close);
-            }
-            return;
+            return self.body(f, s, r, env, cx, if matches!(f.kind, Kind::Inline(..)) { Slot::Fg } else { Slot::Bg });
         }
         let mut c = Ctx::default();
         self.body(f, s, r, env, &mut c, Slot::Own);
         let mut v = if stack { c.flat() } else { c.whole(&mut cx.z) };
         let apart = stack && self.blends && blended(&v);
-        if layer || apart || s.anim.is_some() {
-            let plain = flat && !apart && s.anim.is_none();
+        if layer || apart {
+            let plain = flat && !apart && s.moving == 0;
             // Un disegno solo: l'opacità va nel suo colore, senza un gruppo.
-            let faded = plain && s.opacity > 0.0 && {
+            let faded = plain && opacity > 0.0 && {
                 let mut seen = v.iter_mut().filter(|i| !matches!(i, Item::Hit { .. }));
                 match (seen.next(), seen.next()) {
-                    (Some(i), None) => fade(i, s.opacity),
+                    (Some(i), None) => fade(i, opacity),
                     (first, _) => first.is_none(),
                 }
             };
-            if plain && s.opacity <= 0.0 {
+            if plain && opacity <= 0.0 {
                 // Invisibile, ma si può ancora toccare.
                 v.retain(|i| i.bounds().is_none());
             } else if !faded {
                 let b = self.extent(&v).unwrap_or(r);
-                let spec = LayerSpec { apart, ..self.spec(n, s, r, shift, b) };
+                let spec = LayerSpec { apart, ..self.spec(n, s, r, b) };
                 self.blends |= s.blend != 0;
-                group(&mut v, 0, &Item::Layer { spec: Some(Box::new(spec)) }, &close);
+                group(&mut v, 0, &Item::Layer { spec: Some(Box::new(spec)) }, &Item::Layer { spec: None });
             }
         }
         if fixed || sticky {
@@ -456,20 +449,21 @@ impl<'a> Painter<'_, 'a> {
         }
     }
 
-    /// Gruppo di un elemento trasformato, trasparente, filtrato o animato.
-    fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, shift: (f32, f32), b: Rect) -> LayerSpec {
-        let anim = s.anim.as_ref().map(|a| AnimSpec::new(a, s, shift, (r.w, r.h), n));
+    /// Gruppo di un elemento trasformato, trasparente, filtrato o in movimento, che disegna in `b`.
+    fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, b: Rect) -> LayerSpec {
         let i = self.l.i;
         let side = [r.x, r.y, r.w, r.h];
         let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side));
         let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side));
-        let blur = s.filter.as_ref().map_or(0.0, svg::fx::spread) + fx.as_ref().map_or(0.0, |f| f.spread());
+        let more = fx.as_ref().map_or(0.0, |f| f.spread());
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
         let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
-        let origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
-        LayerSpec { mask, clip, fx, m: s.xform, origin, opacity: if anim.is_some() { 1.0 } else { s.opacity }, blend: s.blend, apart: false, filter: s.filter, bounds: b.inset([-blur; 4]), anim }
+        let who = if s.moving > 0 { n } else { NodeId::MAX };
+        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([-more; 4]), ..LayerSpec::default() };
+        l.pose(s);
+        l
     }
 
     /// Riquadro che contiene tutto il disegno di `v`.
@@ -486,13 +480,8 @@ impl<'a> Painter<'_, 'a> {
                     r.and_then(|r| match g {
                         Some(Item::Clip { rect: Some((c, _)) }) => r.meet(c),
                         Some(Item::Scroll { id: Some(s) }) => Some(self.page.scrollers[*s as usize].rect),
-                        Some(Item::Layer { spec: Some(l) }) => {
-                            let b = turn(&l.bounds, &l.m, l.origin);
-                            let Some(a) = &l.anim else { return Some(b) };
-                            // Un gruppo animato arriva fin dove lo portano i fotogrammi.
-                            let more = if a.spin.is_empty() { 0.0 } else { b.w.max(b.h) / 2.0 };
-                            Some(a.frames.iter().map(|f| (f.2, f.3)).chain([(a.base.1, a.base.2)]).fold(b, |u, (x, y)| u.union(&Rect { x: b.x + x, y: b.y + y, ..b })).inset([-more; 4]))
-                        }
+                        // Dove arriva chi si sposta non si sa.
+                        Some(Item::Layer { spec: Some(l) }) => Some(if l.roams { Rect::new(-1e6, -1e6, 2e6, 2e6) } else { turn(&l.bounds, &l.m, l.origin) }),
                         _ => Some(r),
                     })
                 }
@@ -732,7 +721,7 @@ impl<'a> Painter<'_, 'a> {
             out.push(sh);
             if h.blur > 1.0 {
                 let filter = Filter { blur: h.blur / 2.0, ..Filter::NONE };
-                let spec = LayerSpec { m: [1.0, 0.0, 0.0, 1.0], origin: (b.x, b.y), opacity: 1.0, blend: 0, apart: false, filter: Some(filter), fx: None, clip: None, bounds: b, mask: Vec::new(), anim: None };
+                let spec = LayerSpec { filter: Some(filter), bounds: b, ..LayerSpec::default() };
                 group(out, at, &Item::Layer { spec: Some(Box::new(spec)) }, &Item::Layer { spec: None });
             }
         }
@@ -766,7 +755,7 @@ impl<'a> Painter<'_, 'a> {
             ("svg", _) => {
                 let svg = svg::inline(self.l.i, n, c.w, c.h);
                 if !svg.kids.is_empty() {
-                    out.push(Item::Vector { rect: c, radius, svg: Rc::new(svg) });
+                    out.push(Item::Vector { node: n, rect: c, radius, svg: Rc::new(svg) });
                 }
             }
             ("img" | "video" | "canvas" | "object", _) | ("input", "image") => {
@@ -996,7 +985,7 @@ impl<'a> Painter<'_, 'a> {
         page.places.push(Place { up: 0, how: How::Page });
         page.items = Vec::with_capacity(items.len());
         let (mut at, mut stack) = (0u32, Vec::new());
-        for i in items {
+        for mut i in items {
             let how = match &i {
                 Item::Hit { rect, node: NodeId::MAX, link, .. } => {
                     page.links.push(Link { rect: *rect, href: page.hrefs[*link as usize - 1].clone(), place: at });
@@ -1011,12 +1000,13 @@ impl<'a> Painter<'_, 'a> {
                 }
                 Item::Clip { rect: None } | Item::Pin { pin: None } | Item::Scroll { id: None } | Item::Layer { spec: None } => {
                     at = stack.pop().unwrap_or(0);
-                    // Un gruppo rimasto vuoto non serve.
-                    if matches!(page.items.last(), Some(Item::Clip { rect: Some(_) } | Item::Pin { pin: Some(_) } | Item::Scroll { id: Some(_) } | Item::Layer { spec: Some(_) })) {
-                        page.items.pop();
-                    } else {
-                        page.items.push(i);
-                    }
+                    // Un gruppo rimasto vuoto non serve, se sta fermo.
+                    let empty = match page.items.last() {
+                        Some(Item::Clip { rect: Some(_) } | Item::Pin { pin: Some(_) } | Item::Scroll { id: Some(_) }) => true,
+                        Some(Item::Layer { spec: Some(l) }) => l.who == NodeId::MAX,
+                        _ => false,
+                    };
+                    if empty { drop(page.items.pop()) } else { page.items.push(i) }
                     continue;
                 }
                 Item::Clip { rect: Some((r, _)) } => How::Clip(*r),
@@ -1025,19 +1015,20 @@ impl<'a> Painter<'_, 'a> {
                     page.scrollers[*s as usize].place = at;
                     How::Scroll(*s)
                 }
-                Item::Layer { spec: Some(l) } => {
-                    let shift = l.anim.as_ref().map_or((0.0, 0.0), |a| (a.base.1, a.base.2));
-                    How::Turn(l.m, l.origin, shift)
-                }
+                Item::Layer { spec: Some(l) } => How::Turn(l.m, l.origin, l.shift),
                 _ => {
                     page.items.push(i);
                     continue;
                 }
             };
             stack.push(at);
-            if !matches!(how, How::Turn([1.0, 0.0, 0.0, 1.0], _, (0.0, 0.0))) {
+            let moves = matches!(&i, Item::Layer { spec: Some(l) } if l.who != NodeId::MAX);
+            if moves || !matches!(how, How::Turn([1.0, 0.0, 0.0, 1.0], _, (0.0, 0.0))) {
                 page.places.push(Place { up: at, how });
                 at = page.places.len() as u32 - 1;
+            }
+            if let Item::Layer { spec: Some(l) } = &mut i {
+                l.place = at;
             }
             page.items.push(i);
         }

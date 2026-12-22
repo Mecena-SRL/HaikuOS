@@ -605,7 +605,7 @@ impl Interp {
         }
         if let Some(Value::Hole) = args.first() {
             // `requestAnimationFrame`: l'argomento è l'ora del fotogramma
-            args[0] = Value::Num(self.clock() - self.origin);
+            args[0] = Value::Num(self.host.moves.now);
         }
         let r = if let Value::Str(_) = f { self.indirect_eval(&f) } else { self.call(&f, &self.global.into(), &args) };
         if let Err(e) = r {

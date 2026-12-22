@@ -243,7 +243,7 @@ pub(super) fn collapses(ws: WhiteSpace) -> bool {
 
 /// `transform`, `filter` e simili: contengono anche i box fissi.
 pub(super) fn turned(s: &ComputedStyle) -> bool {
-    s.xform != [1.0, 0.0, 0.0, 1.0] || s.translate != (Lp::ZERO, Lp::ZERO) || s.filter.is_some() || s.anim.as_ref().is_some_and(|a| !a.trans)
+    s.turned() || s.filter.is_some() || s.moving & 2 != 0
 }
 
 /// Contenuto spostato in verticale quando il box è più alto: frazione dello spazio libero.

@@ -7,16 +7,17 @@
 //! al puntatore e i riquadri di ogni elemento, quelli che leggono gli script.
 //!
 //! Ciò che si muove senza rifare i conti sta in gruppi dentro la lista: `Pin` (fissi e
-//! appiccicosi), `Scroll` (riquadri che scorrono), `Layer` (trasformazioni, opacità, animazioni).
+//! appiccicosi), `Scroll` (riquadri che scorrono), `Layer` (trasformazioni, opacità, filtri); `Page::pose` cambia
+//! quelli di chi è in movimento.
 
-use crate::css::cascade::{Anim, ComputedStyle, Filter, Styles};
+use crate::css::cascade::{ComputedStyle, Filter, Styles};
 use crate::css::values::Color;
 use crate::dom::{Document, NodeId};
 use crate::font::Face;
 use crate::image::ImageCache;
 use crate::math::{cos, sin};
 use crate::raster::Gradient;
-use crate::svg::{fx::Fx, Node, Svg};
+use crate::svg::{fx::{self, Fx}, Node, Svg};
 use crate::url::Url;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -123,8 +124,8 @@ pub enum Item {
     /// Immagine: riquadro visibile, dove cade l'immagine intera (`object-fit`), sorgente risolta e
     /// testo alternativo.
     Image { rect: Rect, at: Rect, radius: Radii, src: Option<String>, alt: String },
-    /// Disegno SVG scritto nella pagina.
-    Vector { rect: Rect, radius: Radii, svg: Rc<Svg> },
+    /// Disegno SVG scritto nella pagina, dell'elemento `node`.
+    Vector { node: NodeId, rect: Rect, radius: Radii, svg: Rc<Svg> },
     /// Ritaglio (`overflow`): `Some` apre, `None` chiude l'ultimo aperto.
     Clip { rect: Option<(Rect, Radii)> },
     /// Riempimento con angoli arrotondati.
@@ -134,7 +135,7 @@ pub enum Item {
     /// Ombra (`box-shadow`): rettangolo già spostato e allargato, sfocata di `blur` px. Fuori dal
     /// riquadro `cut`, o dentro se `inset`.
     Shadow { rect: Rect, radius: Radii, blur: f32, color: Color, inset: bool, cut: (Rect, Radii) },
-    /// Gruppo trasformato, filtrato, trasparente o animato: `Some` apre, `None` chiude.
+    /// Gruppo trasformato, filtrato, trasparente o in movimento: `Some` apre, `None` chiude.
     Layer { spec: Option<Box<LayerSpec>> },
     /// Gruppo fisso o appiccicoso (indice in `Page::pins`).
     Pin { pin: Option<u32> },
@@ -147,34 +148,19 @@ pub enum Item {
     Hit { rect: Rect, node: NodeId, link: u32, live: bool },
 }
 
-/// Animazione di opacità e spostamento, calcolata nel disegno senza rifare il layout.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AnimSpec {
-    pub dur: f32,
-    pub delay: f32,
-    pub iter: f32,
-    pub alternate: bool,
-    pub ease: bool,
-    /// 1 forwards, 2 backwards (come `Anim::fill`).
-    pub fill: u8,
-    /// Fotogrammi: posizione 0..1, opacità, spostamento in px.
-    pub frames: Vec<(f32, f32, f32, f32)>,
-    /// Opacità e spostamento del box fuori dall'animazione (il layout non li applica).
-    pub base: (f32, f32, f32),
-    /// Rotazione (gradi) e scala per fotogramma, vuoto se l'animazione non gira né scala;
-    /// relative a `turn`, rotazione e scala proprie dell'elemento.
-    pub spin: Vec<(f32, f32)>,
-    pub turn: (f32, f32),
-    /// Elemento di una transizione (`usize::MAX` per `@keyframes`).
-    pub node: NodeId,
-}
-
 /// Gruppo disegnato a parte e poi composto sulla pagina.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerSpec {
-    /// Matrice 2×2 `[a, b, c, d]` attorno a `origin` (px della pagina).
+    /// Di chi è, se si muove (`NodeId::MAX`: sta fermo); `roams`: può finire dappertutto.
+    pub who: NodeId,
+    pub roams: bool,
+    /// Il suo riquadro senza trasformazioni, e il suo posto in `Page::places`.
+    pub rect: Rect,
+    pub place: u32,
+    /// Matrice 2×2 `[a, b, c, d]` attorno a `origin` (px della pagina), poi uno spostamento.
     pub m: [f32; 4],
     pub origin: (f32, f32),
+    pub shift: (f32, f32),
     pub opacity: f32,
     /// Fusione con ciò che sta sotto (indice in `css::style::BLENDS`).
     pub blend: u8,
@@ -190,74 +176,30 @@ pub struct LayerSpec {
     /// Maschera: strati dal più vicino (riquadro, disegno di cui conta l'alfa, unione con quelli
     /// sotto come in `Layers::op`).
     pub mask: Vec<(Rect, Paint, u8)>,
-    pub anim: Option<AnimSpec>,
 }
 
-impl AnimSpec {
-    /// Animazione `a` di un elemento con lo stile `s`, spostato da fermo di `shift` px; `size`: riquadro
-    /// su cui valgono le percentuali.
-    pub fn new(a: &Anim, s: &ComputedStyle, shift: (f32, f32), size: (f32, f32), node: NodeId) -> AnimSpec {
-        AnimSpec {
-            dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill,
-            frames: a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(size.0), f.translate.1.resolve(size.1))).collect(),
-            base: (s.opacity, shift.0, shift.1),
-            // La matrice ferma resta nel gruppo: rotazioni e scale dei fotogrammi si sommano a quella.
-            spin: if a.trans || a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0) { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() },
-            turn: (s.rot, s.sc),
-            node: if a.trans { node } else { usize::MAX },
+/// Un gruppo che non cambia niente di quello che contiene.
+impl Default for LayerSpec {
+    fn default() -> LayerSpec {
+        LayerSpec {
+            who: NodeId::MAX, roams: false, rect: Rect::default(), place: 0, m: [1.0, 0.0, 0.0, 1.0], origin: (0.0, 0.0), shift: (0.0, 0.0), opacity: 1.0,
+            blend: 0, apart: false, filter: None, fx: None, clip: None, bounds: Rect::default(), mask: Vec::new(),
         }
     }
+}
 
-    /// Ms dopo l'inizio in cui l'animazione finisce (`INFINITY` se non finisce).
-    pub fn end(&self) -> f32 {
-        self.delay + self.dur * self.iter
-    }
-
-    /// Fotogramma (indice del successivo) e avanzamento al tempo `t`; `None` fuori dall'animazione.
-    fn pos(&self, t: f32) -> Option<(usize, f32)> {
-        let mut n = (t - self.delay) / self.dur;
-        let mut p;
-        if n < 0.0 {
-            if self.fill & 2 == 0 {
-                return None;
-            }
-            (n, p) = (0.0, 0.0);
-        } else if n >= self.iter {
-            if self.fill & 1 == 0 || !self.iter.is_finite() {
-                return None;
-            }
-            // Resta sull'ultimo fotogramma: fine dell'ultima ripetizione.
-            let f = self.iter - (self.iter as u64) as f32;
-            (n, p) = if f == 0.0 { ((self.iter - 1.0).max(0.0), 1.0) } else { (self.iter, f) };
-        } else {
-            p = n - (n as u64) as f32;
-        }
-        if self.alternate && (n as u64) % 2 == 1 {
-            p = 1.0 - p;
-        }
-        let f = &self.frames;
-        let i = f.iter().position(|x| x.0 >= p).unwrap_or(f.len() - 1);
-        let (a, b) = (f[i.saturating_sub(1)], f[i]);
-        let mut k = if b.0 > a.0 { ((p - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
-        if self.ease {
-            k = k * k * (3.0 - 2.0 * k);
-        }
-        Some((i, k))
-    }
-
-    /// Opacità e spostamento al tempo `t` ms; `None` fuori dall'animazione (vale `base`).
-    pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
-        let (i, k) = self.pos(t)?;
-        let (a, b) = (self.frames[i.saturating_sub(1)], self.frames[i]);
-        let l = |x: f32, y: f32| x + (y - x) * k;
-        Some((l(a.1, b.1), l(a.2, b.2), l(a.3, b.3)))
-    }
-
-    /// Rotazione e scala al tempo `t` (`None` fuori dall'animazione o se non ce ne sono).
-    pub fn spin_at(&self, t: f32) -> Option<(f32, f32)> {
-        let (i, k) = self.pos(t).filter(|_| !self.spin.is_empty())?;
-        let (a, b) = (self.spin[i.saturating_sub(1)], self.spin[i]);
-        Some((a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))
+impl LayerSpec {
+    /// Prende dallo stile quello che cambia da un fotogramma all'altro.
+    fn pose(&mut self, s: &ComputedStyle) {
+        let (r, spread) = (self.rect, |f: &Option<Filter>| f.as_ref().map_or(0.0, fx::spread));
+        let m = s.matrix(r.w, r.h);
+        self.m = [m[0], m[1], m[2], m[3]];
+        self.origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
+        // di chi sta fermo lo spostamento è già nelle coordinate
+        self.shift = if s.moving & 2 != 0 { (m[4], m[5]) } else { (0.0, 0.0) };
+        self.opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
+        let was = core::mem::replace(&mut self.filter, s.filter.filter(|f| !f.clear()));
+        self.bounds = self.bounds.inset([spread(&was) - spread(&self.filter); 4]);
     }
 }
 
@@ -335,6 +277,7 @@ impl Item {
             }
             Item::Layer { spec: Some(l) } => {
                 m(&mut l.bounds);
+                m(&mut l.rect);
                 l.origin = (l.origin.0 + dx, l.origin.1 + dy);
                 if let Some(c) = &mut l.clip {
                     crate::svg::shift(Rc::<Vec<Node>>::make_mut(c), &[1.0, 0.0, 0.0, 1.0, dx, dy]);
@@ -521,42 +464,17 @@ pub struct Page {
 }
 
 impl Page {
-    fn anims(&self) -> impl Iterator<Item = &AnimSpec> {
-        self.items.iter().filter_map(|i| match i {
-            Item::Layer { spec: Some(l) } => l.anim.as_ref(),
-            _ => None,
-        })
-    }
-
-    /// Transizioni CSS: dove un elemento ha cambiato opacità o trasformazione rispetto a `old`
-    /// (com'era disegnato al tempo `now`), la sua transizione parte dal valore vecchio.
-    pub fn carry_transitions(&mut self, old: &Page, now: f32) {
-        let was: Vec<(NodeId, [f32; 5])> = old.anims().filter(|a| a.node != usize::MAX).map(|a| {
-            let (o, x, y) = a.at(now).unwrap_or(a.base);
-            let (r, k) = a.spin_at(now).unwrap_or((0.0, 1.0));
-            (a.node, [o, x, y, a.turn.0 + r, a.turn.1 * k])
-        }).collect();
-        if was.is_empty() {
-            return;
-        }
+    /// Chi si muove ha un altro aspetto: cambia i suoi gruppi. Torna quelli che non ne hanno, perché non hanno un riquadro.
+    pub fn pose(&mut self, looks: &BTreeMap<NodeId, Rc<ComputedStyle>>) -> Vec<NodeId> {
+        let mut left: Vec<NodeId> = looks.keys().copied().collect();
         for i in &mut self.items {
             let Item::Layer { spec: Some(l) } = i else { continue };
-            let Some(a) = l.anim.as_mut() else { continue };
-            let Some((_, v)) = was.iter().find(|w| w.0 == a.node) else { continue };
-            let now = [a.base.0, a.base.1, a.base.2, a.turn.0, a.turn.1];
-            if v.iter().zip(now).all(|(p, q)| (p - q).abs() < 0.01) {
-                continue;
-            }
-            a.frames[0] = (0.0, v[0], v[1], v[2]);
-            if let Some(f) = a.spin.first_mut() {
-                *f = (v[3] - a.turn.0, v[4] / a.turn.1.max(0.001));
-            }
+            let Some(s) = looks.get(&l.who) else { continue };
+            l.pose(s);
+            self.places[l.place as usize].how = How::Turn(l.m, l.origin, l.shift);
+            left.retain(|n| *n != l.who);
         }
-    }
-
-    /// Ms dopo il caricamento in cui finiscono le animazioni (`None` se non ce ne sono).
-    pub fn anim_end(&self) -> Option<f32> {
-        self.anims().map(|a| a.end()).reduce(f32::max)
+        left
     }
 
     /// Spostamento del gruppo `pin` con la pagina guardata da `v`.

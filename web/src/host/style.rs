@@ -59,6 +59,11 @@ fn short(v: &[Declaration], name: &str) -> Option<Vec<Cv>> {
     all.first().filter(|f| all.iter().all(|x| x == *f)).cloned()
 }
 
+/// Una dichiarazione da un nome e da un valore, se è giusta.
+pub fn one(name: &str, value: &str) -> Option<Declaration> {
+    parse_declarations(&format!("{name}:{value}")).pop().filter(|d| !d.important && d.name == name && props::supported(d.clone()))
+}
+
 impl Interp {
     fn write_style(&mut self, n: NodeId, v: &[Declaration]) {
         let s: Vec<String> = v.iter().map(|d| format!("{}: {}{};", d.name, text(&d.value, &d.name), if d.important { " !important" } else { "" })).collect();
@@ -99,11 +104,8 @@ impl Interp {
             return;
         }
         // `!important` si dà solo con `setProperty`
-        let Some(mut d) = parse_declarations(&format!("{name}:{value}")).pop().filter(|d| !d.important && d.name == name) else { return };
+        let Some(mut d) = one(name, value) else { return };
         d.important = important;
-        if !props::supported(d.clone()) {
-            return;
-        }
         match v.iter().position(|x| x.name == name) {
             // lo stesso nome resta al suo posto
             Some(i) if props::longhands(name).is_empty() => v[i] = d,

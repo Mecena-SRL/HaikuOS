@@ -1,6 +1,7 @@
 //! Valori calcolati di CSS: tipi, stile di un elemento, lettura di sfumature, posizioni e ombre.
 
 use super::grid::{GridLine, GridStyle};
+use super::motion::{Plan, Turn};
 use super::props::angle;
 use super::syntax::{Cv, Tok};
 use super::values::{parse_color, parse_lp, split_commas, Color, Lp, UnitCtx};
@@ -280,45 +281,27 @@ pub enum VAlign {
     Len(Lp),
 }
 
-/// `animation` con i fotogrammi di `@keyframes` già calcolati (solo opacità e spostamento:
-/// si animano nel disegno, senza rifare il layout, come fanno i compositori dei browser).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Anim {
-    pub name: String,
-    /// Millisecondi.
-    pub dur: f32,
-    pub delay: f32,
-    /// Ripetizioni (`f32::INFINITY` = infinite).
-    pub iter: f32,
-    pub alternate: bool,
-    /// `linear` (false) o curva morbida (`ease` e simili).
-    pub ease: bool,
-    /// `animation-fill-mode`: 1 forwards, 2 backwards, 3 both.
-    pub fill: u8,
-    pub frames: Vec<Frame>,
-    /// Transizione (`transition`), non `@keyframes`: il browser mette nel primo fotogramma
-    /// il valore che l'elemento aveva prima del nuovo layout.
-    pub trans: bool,
+/// Valore condiviso, che si copia solo quando uno lo cambia.
+#[derive(Debug, Clone, Default)]
+pub struct Own<T>(Rc<T>);
+
+impl<T> core::ops::Deref for Own<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
 }
 
-/// `transition` su opacità e trasformazioni: durata e ritardo in ms, curva morbida.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Trans {
-    pub dur: f32,
-    pub delay: f32,
-    pub ease: bool,
-    /// Almeno una proprietà animabile nel disegno (`all`, `opacity`, `transform`…).
-    pub moves: bool,
+impl<T: Clone> core::ops::DerefMut for Own<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Frame {
-    pub t: f32,
-    pub opacity: f32,
-    pub translate: (Lp, Lp),
-    /// Rotazione (gradi) e scala dei fotogrammi.
-    pub rot: f32,
-    pub sc: f32,
+impl<T: PartialEq> PartialEq for Own<T> {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &o.0) || self.0 == o.0
+    }
 }
 
 /// Nomi di `mix-blend-mode`, nell'ordine usato dal disegno.
@@ -327,7 +310,7 @@ pub const BLENDS: [&str; 17] = [
     "hue", "saturation", "color", "luminosity", "plus-lighter",
 ];
 
-/// `filter`: sfocatura in px e funzioni di colore (identità: 0 per blur/gray/sepia/invert, 1 per gli altri).
+/// `filter`: sfocatura in px, funzioni di colore e opacità (identità: 0 per blur/gray/sepia/invert, 1 per gli altri).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Filter {
     pub blur: f32,
@@ -339,12 +322,18 @@ pub struct Filter {
     pub saturate: f32,
     /// `hue-rotate`, gradi.
     pub hue: f32,
-    /// `drop-shadow`: spostamento, sfocatura (deviazione), colore.
-    pub shadow: Option<(f32, f32, f32, Color)>,
+    pub fade: f32,
+    /// `drop-shadow`: la sfocatura è la deviazione.
+    pub shadow: Option<Shadow>,
 }
 
 impl Filter {
-    pub const NONE: Filter = Filter { blur: 0.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0, hue: 0.0, shadow: None };
+    pub const NONE: Filter = Filter { blur: 0.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0, hue: 0.0, fade: 1.0, shadow: None };
+
+    /// Cambia al più la trasparenza.
+    pub fn clear(&self) -> bool {
+        Filter { fade: 1.0, ..*self } == Filter::NONE
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -601,7 +590,7 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     /// `display: grid` (il tipo di visualizzazione resta `Flex`: il layout sceglie con questo).
     pub is_grid: bool,
-    pub grid: Rc<GridStyle>,
+    pub grid: Own<GridStyle>,
     /// Posizione dell'elemento nella griglia: colonna inizio/fine, riga inizio/fine.
     pub grid_item: [GridLine; 4],
     pub order: i32,
@@ -609,22 +598,25 @@ pub struct ComputedStyle {
     pub list_inside: bool,
     pub opacity: f32,
     pub shadows: Vec<Shadow>,
-    pub anim: Option<alloc::boxed::Box<Anim>>,
-    /// `transform`: spostamento a parte, il resto come matrice 2×2 `[a, b, c, d]` attorno a
-    /// `origin`; `rot`/`sc` sono rotazione (gradi) e scala per le animazioni.
-    pub translate: (Lp, Lp),
-    pub xform: [f32; 4],
+    pub anim: Own<Plan>,
+    pub trans: Own<Plan>,
+    /// `translate`, `rotate`, `scale`, e le funzioni di `transform`, attorno a `origin`.
+    pub moved: Option<Turn>,
+    pub spun: Option<Turn>,
+    pub sized: Option<Turn>,
+    pub turns: Rc<[Turn]>,
     pub origin: (Lp, Lp),
-    pub rot: f32,
-    pub sc: f32,
-    /// `backface-visibility: hidden`, e se la faccia è girata (rotazioni oltre i 90°).
-    pub backface: (bool, bool),
+    /// `backface-visibility: hidden`; `transform-style: preserve-3d`; mostra il retro (contando chi la contiene).
+    pub backface: bool,
+    pub preserve: bool,
+    pub flip: bool,
+    /// Un movimento in corso vuole un gruppo suo (1), e muove anche la posizione (2).
+    pub moving: u8,
     pub filter: Option<Filter>,
     /// `filter: url(#id)`.
     pub filter_url: Option<String>,
     /// `mix-blend-mode`, come indice in `BLENDS`.
     pub blend: u8,
-    pub trans: Option<Trans>,
     pub ink: Ink,
     pub svg: SvgOwn,
     pub top: Size,
@@ -747,24 +739,27 @@ impl ComputedStyle {
             caption_bottom: false,
             z_index: None,
             is_grid: false,
-            grid: Rc::default(),
+            grid: Own::default(),
             grid_item: Default::default(),
             order: 0,
             list_style: ListStyle::Disc,
             list_inside: false,
             opacity: 1.0,
             shadows: Vec::new(),
-            anim: None,
-            translate: (Lp::ZERO, Lp::ZERO),
-            xform: [1.0, 0.0, 0.0, 1.0],
+            anim: Own::default(),
+            trans: Own::default(),
+            moved: None,
+            spun: None,
+            sized: None,
+            turns: Rc::from([]),
             origin: (Lp::pct(50.0), Lp::pct(50.0)),
-            rot: 0.0,
-            sc: 1.0,
-            backface: (false, false),
+            backface: false,
+            preserve: false,
+            flip: false,
+            moving: 0,
             filter: None,
             filter_url: None,
             blend: 0,
-            trans: None,
             ink: Ink {
                 fill: SvgPaint::Color(Color::BLACK),
                 stroke: SvgPaint::None,

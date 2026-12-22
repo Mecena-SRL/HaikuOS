@@ -37,6 +37,7 @@ pub mod form;
 pub mod input;
 pub mod lists;
 pub mod media;
+mod motion;
 pub mod net;
 pub mod node;
 mod sha;
@@ -185,6 +186,7 @@ pub struct Host {
     pub viewport: (f32, f32),
     pub load: net::Load,
     pub show: view::Show,
+    pub moves: crate::css::play::Moves,
     /// Chi è scorso dall'ultimo fotogramma.
     moved: Vec<NodeId>,
     /// `URL.createObjectURL`: tipo e byte.
@@ -340,7 +342,7 @@ impl Host {
     pub fn sweep(&mut self, heap: &Heap) {
         self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !heap[o].is(MARK))).for_each(|w| *w = None);
         let mut st: Vec<O> = Vec::new();
-        let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).chain(self.media.iter().filter(|m| m.1.busy()).map(|m| *m.0)).collect();
+        let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).chain(self.media.iter().filter(|m| m.1.busy()).map(|m| *m.0)).chain(self.moves.nodes()).collect();
         held.into_iter().for_each(|n| self.mark_tree(n, &mut st));
         for n in 0..self.doc.nodes.len() {
             if let (true, Some(c)) = (self.live(n), self.doc.element(n).and_then(|e| e.template_contents)) {
@@ -379,7 +381,7 @@ static JS: &[(&str, &str)] = &[
       ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
       Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
     ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
-      KeyframeEffect Animation DocumentTimeline ShadowRoot SVGLength SVGAnimatedLength SVGAnimatedString", include_str!("dom.js")),
+      KeyframeEffect Animation CSSTransition CSSAnimation AnimationTimeline DocumentTimeline ShadowRoot SVGLength SVGAnimatedLength SVGAnimatedString", include_str!("dom.js")),
     ("Cache CacheStorage ServiceWorker ServiceWorkerRegistration ServiceWorkerContainer caches", include_str!("storage.js")),
     ("ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextEncoderStream TextDecoderStream \
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
@@ -480,6 +482,7 @@ impl Interp {
         builtins::table(self, o, builtins::HELP);
         builtins::table(self, o, window::TOOLS);
         builtins::table(self, o, storage::TOOLS);
+        builtins::table(self, o, motion::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
             let a = self.atom(k);

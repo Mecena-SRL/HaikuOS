@@ -14,6 +14,7 @@ impl Interp {
         let base = self.temps.len();
         self.set_clock(now);
         let end = now + BUDGET;
+        self.motions();
         while self.halt.is_none_or(|h| h == LATE) && self.clock() < end {
             if self.load_step(false) {
                 continue;
@@ -24,6 +25,7 @@ impl Interp {
             }
         }
         let new = self.paint(dt as u32);
+        self.host.moves.launch();
         self.temps.truncate(base);
         new
     }
@@ -46,8 +48,12 @@ impl Interp {
                 self.tell(*n, ty, if *n == Document::ROOT { BUBBLES } else { 0 });
             }
         }
-        let new = self.run_media(dt) | !moved.is_empty();
+        let film = self.run_media(dt);
         self.host.layout();
+        // chi si muove senza rifare la pagina si guarda ogni tanto
+        let lit = core::mem::take(&mut self.host.show.lit);
+        let slow = lit && (self.now_ms / 16.0) as u64 % 8 == 0;
+        let new = !moved.is_empty() || slow;
         if new || self.host.show.stale() {
             // la pagina si è mossa sotto il puntatore
             self.begin_focus();
@@ -62,18 +68,19 @@ impl Interp {
                 break;
             }
         }
-        let new = self.host.show.stale() || new;
+        let fresh = self.host.show.stale() || !moved.is_empty();
         self.host.show.shown();
-        if new {
+        if fresh {
             self.need();
         }
+        let new = fresh || film || lit;
         // il cursore di scrittura: mezzo secondo si vede, mezzo no
         let h = &mut self.host;
         let off = h.show.page.caret && ((self.now_ms - h.hand.since) / 530.0) as u32 % 2 == 1;
         core::mem::replace(&mut h.show.off, off) != off || new
     }
     /// Chiama un aiuto di un pezzo in JavaScript, se la pagina lo usa; vero se ha avuto qualcosa da dire.
-    fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
+    pub(super) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {
         if self.host.loaded >> i & 1 == 0 {
             return false;
         }
