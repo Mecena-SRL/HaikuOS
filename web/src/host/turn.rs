@@ -33,9 +33,12 @@ impl Interp {
         self.fresh();
         let h = &mut self.host;
         let (size, eyes) = (h.viewport, h.loaded & 1 << window::JS_WINDOW != 0);
-        if core::mem::replace(&mut h.show.size, size) != size && h.show.drawn.is_some() {
-            self.tell_window("UIEvent", "resize", &[]);
-            self.said(window::JS_WINDOW, "resized", &[]);
+        if core::mem::replace(&mut h.show.size, size) != size {
+            h.touch();
+            if h.show.drawn.is_some() {
+                self.tell_window("UIEvent", "resize", &[]);
+                self.said(window::JS_WINDOW, "resized", &[]);
+            }
         }
         let moved = core::mem::take(&mut self.host.moved);
         for n in &moved {

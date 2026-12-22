@@ -9,8 +9,13 @@ impl Interp {
     pub fn disabled(&self, n: NodeId) -> bool {
         self.host.doc.disabled(n)
     }
-    /// Un file scelto da chi guarda: nome, tipo e byte.
+    /// I file di un campo: nome, tipo e byte. Il valore del campo è quello che si legge accanto al suo bottone.
     pub fn set_files(&mut self, n: NodeId, v: Vec<(String, String, Vec<u8>)>) {
+        self.host.doc.field_mut(n).value = match &v[..] {
+            [] => None,
+            [f] => Some(f.0.clone()),
+            v => Some(alloc::format!("{} file", v.len())),
+        };
         self.host.files.insert(n, v);
         self.host.rev += 1;
     }
@@ -586,13 +591,13 @@ const RANGE_TEXT: Def = def!(fun el "setRangeText" 1 |it, n, a| {
 
 pub static INPUT: &[Def] = &[
     def!(get el "value" |it, n| {
-        if let Some(f) = it.host.files.get(&n).and_then(|f| f.first()) { format!("C:\\fakepath\\{}", f.0) } else { it.host.doc.value(n).into_owned() }
+        if let Some(f) = it.host.files.get(&n) { f.first().map_or(String::new(), |f| format!("C:\\fakepath\\{}", f.0)) } else { it.host.doc.value(n).into_owned() }
     }),
     def!(set el "value" |it, n, v| {
         let s = if let Value::Null = v { "".into() } else { it.to_str(v)? };
         match it.host.doc.element(n).map_or("", field::kind) {
             "hidden" | "submit" | "image" | "reset" | "button" | "checkbox" | "radio" => it.set_attr(n, "value", Some(s.as_str())),
-            "file" => if s.units() == 0 { it.host.files.remove(&n); it.host.rev += 1 } else { return it.dom_error("InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") },
+            "file" => if s.units() == 0 { it.set_files(n, Vec::new()) } else { return it.dom_error("InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") },
             _ => {
                 it.host.doc.set_value(n, s.as_str());
                 it.host.rev += 1

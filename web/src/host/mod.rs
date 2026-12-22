@@ -399,6 +399,9 @@ impl Interp {
         if matches!(name, "HTMLElement" | "SVGElement" | "MathMLElement" | "Document") {
             self.put_ons(p, false);
         }
+        if name == "Document" {
+            ["readystatechange", "visibilitychange", "fullscreenchange", "fullscreenerror", "pointerlockchange", "pointerlockerror"].into_iter().for_each(|ty| self.put_on(p, ty));
+        }
         if name == "URL" {
             open_table(self, c, url::STATIC);
         }

@@ -821,8 +821,8 @@ impl<'a> Painter<'_, 'a> {
                 out.push(fill(r, even(3.0), Color::rgb(0xef, 0xef, 0xef)));
                 out.push(Item::Border { rect: r, radius: even(3.0), width: [1.0; 4], color: [GREY; 4], dash: [0; 4] });
                 self.label(n, s, super::flow::PICK.into(), c.x + 8.0, mid, Color::BLACK, out);
-                let t = e.attr("value").filter(|v| !v.is_empty()).unwrap_or(super::flow::NO_FILE);
-                self.label(n, s, t.into(), r.right() + 5.0, mid, s.color, out);
+                let t = self.l.i.doc.value(n);
+                self.label(n, s, if t.is_empty() { super::flow::NO_FILE.into() } else { t.into_owned() }, r.right() + 5.0, mid, s.color, out);
             }
             ("input" | "textarea", _) if kind != "range" => self.field(n, s, e, &kind, c, if e.name == "textarea" { pb } else { c }, out),
             ("select", _) => self.select(n, s, e, c, out),

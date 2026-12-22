@@ -807,6 +807,7 @@ impl Browser {
         t.reader = None;
         if let Some(it) = t.page_mut() {
             it.pass(false);
+            self.console.append(&mut it.log);
         }
     }
     /// Restano vive le pagine vicine nella cronologia; con poca memoria solo quelle che si vedono.

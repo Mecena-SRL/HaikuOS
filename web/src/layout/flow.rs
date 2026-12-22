@@ -1337,7 +1337,8 @@ impl<'a> Layout<'a> {
                         None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh),
                     },
                     "file" => {
-                        let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s);
+                        let v = self.i.doc.value(n);
+                        let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(if v.is_empty() { NO_FILE } else { &v }, s);
                         ctl(ceil(text.max(self.measure_in("0", s) * 34.0)), lh + 6.0)
                     }
                     k => match crate::field::date(k, "", "") {

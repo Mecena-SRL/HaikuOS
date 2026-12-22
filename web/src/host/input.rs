@@ -665,7 +665,7 @@ impl Interp {
         let one = c.next().filter(|_| c.next().is_none());
         let text = one.filter(|_| !m.ctrl && !m.meta);
         let ((code, num), view) = (code(k), Value::from(self.global));
-        let mut say = |it: &mut Self, ty: &str, num: i32, ch: i32| {
+        let say = |it: &mut Self, ty: &str, num: i32, ch: i32| {
             let Some(n) = it.host.focus.or(it.host.body()).or(it.host.html()) else { return true };
             let init = [
                 ("view", view.clone()), ("key", k.into()), ("code", code.as_str().into()), ("ctrlKey", m.ctrl.into()), ("shiftKey", m.shift.into()), ("altKey", m.alt.into()), ("metaKey", m.meta.into()),

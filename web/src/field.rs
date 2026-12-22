@@ -145,6 +145,7 @@ impl Document {
                 let v = own.or(e.attr("value"));
                 match k {
                     "checkbox" | "radio" => v.unwrap_or("on").into(),
+                    "file" => own.unwrap_or("").into(),
                     "range" => {
                         let num = |k, d| e.attr(k).map(crate::js::str_num).filter(|v| v.is_finite()).unwrap_or(d);
                         let (lo, hi) = (num("min", 0.0), num("max", 100.0));
