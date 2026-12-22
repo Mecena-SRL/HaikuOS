@@ -1253,6 +1253,33 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 crate::anteprima::ritratto(p, icons.as_deref_mut(), q, text(&c[8..e]), SEGNI.get(c[6] as usize).copied(), th);
                 c = &c[e..];
             }
+            (21, 12..) => {
+                // Testata di una persona o di una cosa: dove, foglio basso, volto, nome, nota, comandi.
+                let mut at = 9;
+                let mut parola = || {
+                    let n = *c.get(at)? as usize;
+                    at += 1 + n;
+                    c.get(at - n..at)
+                };
+                let (Some(nome), Some(nota)) = (parola(), parola()) else { break };
+                let Some(&n) = c.get(at) else { break };
+                at += 1;
+                let mut v = alloc::vec::Vec::new();
+                while let Some(b) = c.get(at..at + 3).filter(|_| v.len() < n as usize) {
+                    let e = at + 3 + b[2] as usize;
+                    let Some(t) = c.get(at + 3..e) else { break };
+                    v.push((SEGNI.get(b[0] as usize).copied().unwrap_or(Sym::Info), crate::lang::tr(text(t)), b[1] != 0));
+                    at = e;
+                }
+                if v.len() < n as usize {
+                    break;
+                }
+                let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, c[7] != 0, [r.x + i(c, 1), r.y + i(c, 3), u(c, 5)], 64, !nota.is_empty(), v.len());
+                let [x, y, w, h] = posa.volto;
+                crate::anteprima::ritratto(p, icons.as_deref_mut(), Rect::new(x, y, w, h), text(nome), SEGNI.get(c[8] as usize).copied(), th);
+                crate::anteprima::testata(p, icons.as_deref_mut(), &posa, c[7] != 0, text(nome), text(nota), &v, th);
+                c = &c[at..];
+            }
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
                 c = &c[7..];

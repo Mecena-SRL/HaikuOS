@@ -137,6 +137,11 @@ fn tocco_apre_e_allarga_l_intestazione() {
     let r = a.hits.iter().find(|h| h.1 == Hit::Head).unwrap().0;
     a.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
     assert!(a.head_open);
+    // Aperta: i comandi più usati in tondi (qui «Fissa»).
+    paint(&mut a);
+    let r = a.hits.iter().find(|h| h.1 == Hit::Voce(3)).unwrap().0;
+    a.key(K_CLICK | (r[0] as u32 + 5) << 12 | (r[1] as u32 + 5));
+    assert!(a.head_open && a.cur().unwrap().pinned);
     let mut d = Vec::new();
     a.declare(&mut d);
     assert!(!d.is_empty());
