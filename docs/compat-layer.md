@@ -26,7 +26,7 @@ arriva solo il programma con le sue librerie.
 
 | Linguaggio | Lo riconosce da | Attrezzi | RAM |
 |---|---|---|---|
-| C e C++ | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB |
+| C, C++, Vala | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `*.pro`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB, 2 con le finestre |
 | Go | `go.mod` | Go da proxy.golang.org | 2 GB |
 | Rust | `Cargo.toml` | Rust stabile da static.rust-lang.org | 3 GB |
 
@@ -215,19 +215,38 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
    elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
 3. **Apri e Salva** (`cushion/src/dbus.rs`): l'app trova un D-Bus con un servizio solo, quello con cui le app Linux chiedono un file
    (`org.freedesktop.portal.FileChooser`). Diventa un `screen::Pick`, come per Windows: si apre la finestra File, e l'app vede solo il file
-   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (9 KB, `LD_PRELOAD`).
+   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (18 KB, `LD_PRELOAD`).
 4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
-**Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
-Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU, installate e riaperte dopo un riavvio: Galculator, e
-Mousepad, che salva nei Documenti.
-Aprono e salvano nei Documenti, installate allo stesso modo: Mousepad (GTK 3), editor di testo di GNOME (GTK 4), FeatherPad (Qt 5); solo
-aprendole sul banco anche gedit e Geany. Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+**Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 
-**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Scegliere una
-cartella intera resta alla finestra dell'app, che vede solo la sua casa; un tipo di file detto a parole (`image/*`) mostra tutti i file.
-**Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
+| Tipo | Partono |
+|---|---|
+| Ufficio e testo | LibreOffice Writer (in italiano: scritto e salvato nei Documenti), AbiWord, Gnumeric, Mousepad, editor di testo di GNOME, FeatherPad, TeXstudio |
+| PDF e appunti | Evince, Okular (senza le icone della barra), Xournal++ |
+| Immagini e disegno | Inkscape, darktable, gThumb, Drawing |
+| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE |
+| Strumenti | Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
+
+Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
+Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
+
+**Cosa non parte:** chi sa solo X11, per esempio GIMP 2.10 (si rifiuta, dicendolo); chi vuole OpenGL o Vulkan (giochi 3D, Blender); Audacity (memoria condivisa di System V, e comunque manca l'audio); Firefox e Chromium, che in Ubuntu sono solo `snap`; le app Electron
+(Visual Studio Code, Discord, Slack), perché il loro JavaScript scrive codice mentre gira. Provati davvero solo GIMP e Audacity: per gli altri il motivo basta. **Mancano a tutte:** audio, accelerazione video,
+trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+
+Pezzi scritti per loro, che servono a tante altre:
+- **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
+  finestre (libffi) e LibreOffice. Una pagina resta o scrivibile o eseguibile, mai tutte e due insieme.
+- **SDL 2 senza scheda video** (`apps/hgtk/src/sdl.rs`): SDL su Wayland mostra le immagini solo con OpenGL; qui passano dalla nostra memoria.
+- **Consigliati col nome dell'app** (`openttd-opengfx`) e **impostazioni copiate da `ucf`**: senza, OpenTTD è senza grafica e LibreOffice non parte.
+- Un'app può chiedere **una cartella intera** (portale versione 3): si apre la finestra File, e vede solo quella.
+
+**Da un link GitHub:** un progetto in C, C++ o Vala con GTK o Qt si compila con la finestra Installa (`configure`, CMake, Meson, qmake). Fatto con i
+sorgenti veri di Galculator (GTK, 5 minuti) e FeatherPad (Qt, 10 minuti), aperti e usati, e di Mine di GNOME (Vala, compilato). Chi c'è già in Ubuntu
+si installa molto prima col suo nome.
+**Peso:** 114 MB Galculator, 161 KCalc, 467 LibreOffice Writer, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
 
 Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
