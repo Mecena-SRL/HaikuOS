@@ -18,14 +18,15 @@ use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::Item;
 
-/// Apre una connessione (host, porta, tls). Fornita dal kernel.
-pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
+/// Apre una connessione (chi la chiede, host, porta, tls). Fornita dal kernel, che per `chi`
+/// segue la preferenza di rete (`crate::vie`).
+pub type NetFn = fn(&str, &str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
 
 static NET: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -34,7 +35,8 @@ pub fn set_net(f: NetFn) {
     NET.store(f as *mut (), Ordering::Relaxed);
 }
 
-pub struct Net;
+/// La rete per un'app: il nome con cui `crate::vie` tiene la sua preferenza.
+pub struct Net(pub &'static str);
 
 impl Connector for Net {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
@@ -44,14 +46,14 @@ impl Connector for Net {
         }
         // SAFETY: `p` arriva solo da `set_net`, che vi scrive un `NetFn`.
         let f: NetFn = unsafe { core::mem::transmute::<*mut (), NetFn>(p) };
-        f(host, port, tls)
+        f(self.0, host, port, tls)
     }
 }
 
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
 pub fn fetch_text(url: &str) -> Option<String> {
     let u = web::url::Url::parse(url).ok()?;
-    let r = Client::new(Net).get(&u).ok()?;
+    let r = Client::new(Net(crate::vie::PASSWORD)).get(&u).ok()?;
     (r.status == 200).then(|| String::from_utf8_lossy(&r.body).into_owned())
 }
 
@@ -245,6 +247,8 @@ pub struct Web {
     nums: Vec<String>,
     side_r: [Rect; 4],
     client: Client<Net>,
+    /// Preferenza di rete con cui sono aperte le connessioni in attesa di `client`.
+    via: crate::vie::Via,
     bar: Bar,
     find: Option<Find>,
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
@@ -252,12 +256,12 @@ pub struct Web {
     shot: Bitmap,
     sig: (u32, u32, i32, i32, u32),
     /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
-    pages: haiku_browser::view::Painter,
+    pages: Pages,
     gen: u32,
     /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
     anim: (u32, u32, f32),
-    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
-    vid: (u32, u32),
+    /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
+    vid: (u32, bool),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -327,7 +331,8 @@ impl Web {
         b.search_template = Some(SEARCH.into());
         let mut w = Web {
             b,
-            client: Client::new(Net).with_policies(),
+            client: Client::new(Net(crate::vie::BROWSER)).with_policies(),
+            via: crate::vie::get(crate::vie::BROWSER),
             shield: Shield::default(),
             side: None,
             slim: false,
@@ -338,10 +343,10 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
-            pages: haiku_browser::view::Painter::default(),
+            pages: Pages::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
-            vid: (0, 0),
+            vid: (0, false),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -641,9 +646,14 @@ impl Web {
         }
     }
 
+    /// L'indirizzo sotto il puntatore: campi, pulsanti e filmati hanno solo un nome interno.
+    fn over(&self) -> Option<&str> {
+        self.hover.as_deref().filter(|u| !u.starts_with("hk:") && !u.starts_with("video:"))
+    }
+
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = self.hover.as_ref().filter(|u| !u.starts_with("hk:")) {
+        self.stat = if let Some(u) = self.over() {
             display_url(u).into()
         } else if let Some((t, _)) = &self.pending {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
@@ -775,7 +785,7 @@ impl Web {
                 let n = cx.fs.node(f);
                 let data = match &n.kind {
                     Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
-                    Kind::Office(_) => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
+                    Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
                 let name = n.name.clone();
@@ -1017,14 +1027,17 @@ impl Web {
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
         let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
-        let sig = (self.gen ^ self.vid.1.rotate_left(16) ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
-        if sig != self.sig {
+        let sig = (self.gen ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
+        let film = core::mem::take(&mut self.vid.1);
+        if sig != self.sig || film {
+            // Solo un fotogramma nuovo: il resto della pagina è già lì.
+            let draw = if sig == self.sig { Pages::films } else { Pages::page };
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            self.pages.page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
+            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1515,7 +1528,7 @@ impl App for Web {
         self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.hover.as_ref().is_some_and(|u| !u.starts_with("hk:")) || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
@@ -1661,6 +1674,12 @@ impl App for Web {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         self.sync_store(cx);
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
+        // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
+        let via = crate::vie::get(crate::vie::BROWSER);
+        if self.via != via {
+            self.via = via;
+            self.client.close_idle();
+        }
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
         // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
@@ -1680,7 +1699,7 @@ impl App for Web {
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
         if !self.bg.0 && dt > 0 && self.b.play(dt) {
-            self.vid.1 = self.vid.1.wrapping_add(1);
+            self.vid.1 = true;
             redraw = true;
         }
         // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).

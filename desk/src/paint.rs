@@ -633,7 +633,7 @@ impl<'a> Painter<'a> {
             return false;
         }
         if !d.intersect(&self.clip).is_empty() {
-            let h = trita_px(&b.px);
+            let h = trita_px(core::iter::once(&b.px[..]));
             self.nota(d, &[come, d.x, d.y, d.w, d.h, rad, b.w, b.h, h as i32, (h >> 32) as i32, c as i32]);
         }
         true
@@ -647,10 +647,13 @@ impl<'a> Painter<'a> {
         let d = self.dev(r);
         let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
         let cl = d.intersect(&self.clip);
+        let one_to_one = d.w == b.w && d.h == b.h;
+        if let (true, 0, Some(g)) = (one_to_one, rad, self.impronte.as_mut()) {
+            return g.nota_px(self.clip, d, &b.px, self.opacity as u64);
+        }
         if self.nota_px(9, d, rad, b, 0) || cl.is_empty() {
             return;
         }
-        let one_to_one = d.w == b.w && d.h == b.h;
         if one_to_one && rad == 0 && self.opacity == 255 {
             for y in cl.y..cl.b() {
                 let a = ((y - d.y) * b.w + cl.x - d.x) as usize;

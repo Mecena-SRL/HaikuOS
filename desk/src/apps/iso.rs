@@ -180,6 +180,8 @@ pub struct Hooks {
     /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
     pub req: fn(u8) -> Option<(u8, u16, u32, alloc::vec::Vec<u8>)>,
     pub answer: fn(u8, Option<&[u8]>),
+    /// Vero se l'app ha tasti che non ha ancora letto.
+    pub sorda: fn(u8) -> bool,
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -242,6 +244,9 @@ pub struct Iso {
     vis: crate::player::Visione,
     /// L'ora dell'ultimo giro: fra un avviso e l'altro dell'app il tempo del brano lo porta avanti il sistema.
     ora: u32,
+    /// L'ultima volta che l'app aveva letto tutti i suoi tasti, e se da allora sono passati 2 s.
+    letto: u32,
+    sorda: bool,
     /// Tasti per l'app, in ordine: la coda del monolite ne tiene 16, qui aspettano gli altri (`tick`).
     coda: core::cell::RefCell<alloc::vec::Vec<u32>>,
 }
@@ -252,7 +257,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default() }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -305,13 +310,19 @@ impl Iso {
             2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
             _ => return None,
         };
-        if self.permessi().0 & bit.bits() == 0 {
-            return None;
-        }
-        let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        let ok = self.permessi().0 & bit.bits() != 0;
+        let mut ids = if ok { cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. })) } else { alloc::vec::Vec::new() };
         if which == 2 {
             // Musica comprende i filmati (Movies): si guardano nella stessa app.
-            ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            if ok {
+                ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+            }
+            // E ciò che la persona le ha aperto, dovunque stia (Download).
+            let dati = self.files.iter().filter(|&&f| cx.fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Audio { .. } | Kind::Video { .. })) && !ids.contains(&f)).copied();
+            ids.extend(dati.collect::<alloc::vec::Vec<_>>());
+        }
+        if !ok && ids.is_empty() {
+            return None;
         }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
@@ -536,6 +547,9 @@ impl Drop for Iso {
 }
 
 impl App for Iso {
+    fn attesa(&self) -> bool {
+        self.sorda
+    }
     fn kind(&self) -> AppKind {
         self.info().kind
     }
@@ -827,6 +841,10 @@ impl App for Iso {
             }
             o.viva = self.alive;
         }
+        if self.bg || self.letto == 0 || !hooks().is_some_and(|h| (h.sorda)(self.prog)) {
+            self.letto = cx.now_ms.max(1);
+        }
+        self.sorda = cx.now_ms.wrapping_sub(self.letto) >= 2000;
         if let Some(h) = hooks().filter(|_| self.alive) {
             while self.told < self.files.len() {
                 self.told += 1;

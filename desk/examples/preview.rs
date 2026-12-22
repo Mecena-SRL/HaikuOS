@@ -88,7 +88,7 @@ fn files_of(d: &mut Desk, id: u32) -> &mut Files {
 }
 
 /// Rete finta per il Browser: `carta.haikuos.org` risponde con una pagina, gli altri siti no.
-fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn fake_net(_chi: &str, host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Reply(Vec<u8>, usize);
     impl web::http::Stream for Reply {
         fn write_all(&mut self, _: &[u8]) -> Result<(), web::http::HttpError> {
@@ -123,7 +123,7 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
 
 /// Rete vera per le prove sui siti: la richiesta HTTP/1.1 scritta dal motore la manda `curl`
 /// (TLS e proxy dell'ambiente), la risposta grezza (`--raw`: niente decodifica) torna al motore.
-fn curl_net(host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+fn curl_net(_chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
     struct Curl(String, Vec<u8>, usize);
     impl web::http::Stream for Curl {
         fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
@@ -481,6 +481,58 @@ fn main() {
                 }
             }
         }
+    }
+    if want("posto") {
+        // Una tessera in basso trascinata: le altre fanno posto, fuori dalla barra il vuoto si chiude.
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.settle();
+        let ks = d.pinned.clone();
+        let (a, b) = (d.dock_icon(ks[0]).unwrap_or_default(), d.dock_icon(ks[ks.len() - 2]).unwrap_or_default());
+        d.pointer(a.cx(), a.cy());
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        d.pointer(a.cx() + 12, a.cy() - 8);
+        d.pointer(b.cx(), b.cy());
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_scivola");
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fatto");
+        d.pointer(b.cx(), b.cy() - 160);
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fuori");
+        d.key(Key::Esc, Mods::NONE);
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_esc");
+        // L'anello d'attesa, quattro momenti del giro: la figura ingrandita otto volte.
+        for n in [0, 3, 6, 9] {
+            d.pointer(d.w / 2, d.h / 3);
+            let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+            d.frame(&mut buf, d.dw as usize);
+            d.cursor = haiku_desk::app::Cursor::Attesa(n);
+            d.frame(&mut buf, d.dw as usize);
+            std::fs::write(format!("{dir}/attesa_{n}_{}.raw", d.dw), buf.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).ok();
+        }
+        // Un file portato col tasto destro: il cartellino, poi il menu quando lo si lascia.
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut buf, d.dw as usize);
+        let cella = |d: &mut Desk, n: &str| {
+            let f = d.fs.lookup(pics, n).unwrap();
+            let a = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+            unsafe { &*a }.cell(f).unwrap_or_default()
+        };
+        let (a, b) = (cella(&mut d, "Bosco 12.jpg"), cella(&mut d, "Viaggi"));
+        let destro = |right| haiku_desk::input::Event::Button { left: false, right, middle: false };
+        d.pointer(a.cx(), a.cy());
+        d.event(destro(true));
+        d.pointer(a.cx() + 9, a.cy());
+        d.pointer(b.cx(), b.cy());
+        snap(&mut d, &dir, "posto_destro_porta");
+        d.event(destro(false));
+        snap(&mut d, &dir, "posto_destro_menu");
     }
     if want("comandi") {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -2407,9 +2459,9 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_pagina"].iter().any(|n| want(n)) {
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_scorta", "dischi_esce", "dischi_cambia", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) };
+        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), add_spare: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), keep_disk: || Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
@@ -2475,6 +2527,57 @@ fn main() {
             shot(&mut d, &dir, "dischi_protezione");
             set_host(host);
         }
+        if want("dischi_esce") {
+            // Un disco esce dal pool in sottofondo: il pulsante serve a tenerlo.
+            set_host(Host { pool: || {
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| d.failed = false);
+                p.devs[0].leaving = true;
+                p.work = Some(haiku_disks::pool::Work { kind: haiku_disks::pool::WorkKind::Leave, percent: 62 });
+                p
+            }, ..host });
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            shot(&mut d, &dir, "dischi_esce");
+            set_host(host);
+        }
+        if want("dischi_cambia") {
+            // Un volume passa a un'altra protezione in sottofondo.
+            set_host(Host { pool: || {
+                use haiku_disks::pool::{Protection, Work, WorkKind};
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| d.failed = false);
+                p.vols[1].to = Some(Protection::Parity(2));
+                p.work = Some(Work { kind: WorkKind::Protect, percent: 27 });
+                p
+            }, ..host });
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            shot(&mut d, &dir, "dischi_cambia");
+            set_host(host);
+        }
+        if want("dischi_scorta") {
+            // Un disco si è rotto, la scorta è entrata e si ricostruisce; una seconda scorta è pronta.
+            let host = Host { pool: || {
+                let mut p = haiku_disks::demo::pool();
+                p.devs[3].failed = false;
+                p.devs[3].rebuilding = true;
+                p.devs.push(haiku_disks::pool::PoolDev { name: "WD Red 4 TB (5)".into(), spare: true, ..p.devs[0].clone() });
+                p.work = Some(haiku_disks::pool::Work { kind: haiku_disks::pool::WorkKind::Rebuild, percent: 43 });
+                p
+            }, ..host };
+            set_host(host);
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            shot(&mut d, &dir, "dischi_scorta");
+        }
+        set_host(host);
         if want("dischi_salute") {
             // HDD con qualche errore: il riquadro della salute, in fondo alla pagina.
             let mut d = new(10);
@@ -2718,6 +2821,31 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.key(Key::Char('4'), alt);
         shot(&mut d, &dir, "desk_merkuro_agenda");
+    }
+    // Impostazioni › Rete › Rete per app: con le scelte in fila o, a 480×272, col pulsante.
+    if want("rete_app") {
+        haiku_desk::perms::set(haiku_desk::linux::TERMINALE, haiku_caps::Caps::NET.bits(), true);
+        haiku_desk::vie::set(haiku_desk::vie::BROWSER, haiku_desk::vie::Via::Cavo);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        let a = d.app_of(id).unwrap();
+        haiku_desk::apps::settings::open_pane(unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) }, haiku_desk::apps::settings::Pane::Network);
+        shot(&mut d, &dir, "rete_app");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        shot(&mut d, &dir, "rete_app_tasti");
+        println!("aggiornamenti: {:?}", haiku_desk::vie::get(haiku_desk::vie::AGGIORNAMENTI));
+        // La VPN: prima coi file trovati nei Documenti, poi accesa.
+        let conf = "[Interface]\nPrivateKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nAddress = 10.9.0.2/24\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.casa.it:51820\n";
+        let docs = d.fs.docs;
+        d.fs.add(docs, "casa.conf", haiku_desk::fs::Kind::Text(conf.into()), conf.len() as u64, 0);
+        shot(&mut d, &dir, "rete_vpn_file");
+        haiku_desk::vpn::set_stato(|| haiku_desk::vpn::Stato::Attiva(48_300_000, 2_100_000));
+        haiku_desk::vpn::importa("casa.conf", conf).unwrap();
+        haiku_desk::vpn::set_tutto(true);
+        shot(&mut d, &dir, "rete_vpn");
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

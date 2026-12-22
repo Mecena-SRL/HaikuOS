@@ -120,6 +120,9 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    testo (con i caratteri di HaikuOS, nella sua `C:\Windows\Fonts`), figure, immagini, cursori. Un suo difetto non tocca il sistema.
    **I controlli** sono scritti da noi con l'aspetto di HaikuOS: pulsanti, spunte e scritte (`ctl.rs`), caselle di testo (`edit.rs`),
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
+   Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
+   (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`).
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -142,12 +145,12 @@ giorno a ogni ora, perché molti programmi li danno per fissi; un punto del prog
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Fin qui girano** quattro programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
-`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso), `apps/win/menu.c`, `apps/win/apri.c`. Nessun programma con le
-finestre fatto da altri è ancora stato provato fino in fondo. **Mancano** `LoadLibrary` a programma avviato, il registro, `comctl32`
-(barre di strumenti e di stato, alberi, schede), la stampa, la scelta di una cartella e Apri e Salva nella forma nuova (`IFileDialog`).
-Elenchi a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows` e `apri_e_salva_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
+**Fin qui girano** sei programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
+`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso), `apps/win/{menu,apri,barre,elenchi}.c`. Nessun programma con le
+finestre fatto da altri è ancora stato provato fino in fondo. **Mancano** `LoadLibrary` a programma avviato, il registro, la stampa, la scelta di una cartella e Apri e Salva nella forma nuova (`IFileDialog`).
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
+(`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows` e `elenchi_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 

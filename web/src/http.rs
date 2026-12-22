@@ -529,6 +529,11 @@ pub struct Client<C: Connector> {
 }
 
 impl<C: Connector> Client<C> {
+    /// Chiude le connessioni tenute aperte: le prossime richieste ne aprono di nuove.
+    pub fn close_idle(&mut self) {
+        self.pool.clear();
+    }
+
     pub fn new(connector: C) -> Self {
         Self {
             connector,

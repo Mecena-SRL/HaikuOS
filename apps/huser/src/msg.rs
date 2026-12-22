@@ -182,6 +182,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             // Il puntatore è uscito.
             if kind == 1 && !cap && (a < 0 || b < 0) {
                 left(0);
+                tips::moved(0, (0, 0));
                 return None;
             }
             if kind == 3 {
@@ -218,6 +219,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             if !cap {
                 send(h, 0x20, h, part & 0xFFFF | (m as isize) << 16);
             }
+            let o = st(|s| paint::on_screen(s, h));
+            tips::moved(if kind == 1 { h } else { 0 }, (at.0 - o.0, at.1 - o.1));
             // Fuori dalla zona interna: gli stessi messaggi, con la parte e le coordinate dello schermo.
             if part != 1 {
                 return Some(Msg { hwnd: h, msg: m - 0x160, w: part as usize, l: xy(at.0, at.1), ..Msg::default() });

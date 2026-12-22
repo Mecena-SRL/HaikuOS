@@ -364,7 +364,7 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
     let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
-        Kind::Audio { seed, .. } => (3, 0, *seed),
+        Kind::Audio { seed, dati, .. } if dati.is_empty() => (3, 0, *seed),
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -392,7 +392,7 @@ impl Thumbs {
             }
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }
@@ -589,6 +589,8 @@ pub enum Cursor {
     Cross,
     /// La freccia col più: portando con Ctrl si copia.
     Copy,
+    /// La freccia con l'anello che gira (a che punto è, 0..12): il foglio non risponde da 2 s.
+    Attesa(u8),
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -822,6 +824,10 @@ pub trait App {
     fn carried(&self) -> Option<(Vec<Id>, Rect)> {
         None
     }
+    /// Vero se in (x, y) c'è un file che si può prendere.
+    fn si_porta(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
     /// Disegna in `r` la cosa presa, sollevata dentro il foglio: il sistema mette la carta sotto.
     fn paint_carried(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// La cartella in cui cadrebbe un file lasciato in (x, y), il riquadro da accendere, e vero se è
@@ -833,6 +839,10 @@ pub trait App {
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
+        false
+    }
+    /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
+    fn attesa(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).

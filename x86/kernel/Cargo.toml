@@ -63,6 +63,7 @@ haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
+hvideo = { path = "../../hvideo" }
 haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
@@ -80,6 +81,8 @@ nv-ce = []
 iommu = []
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
+# Prova delle difese da Spectre: finge una CPU che le ha tutte (scripts/test-spectre.sh).
+prova-spectre = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
@@ -104,6 +107,8 @@ trama-test = []
 relay-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
+# Preferenze di rete per app: connessioni vere per ogni scelta (scripts/test-rete-app.sh).
+vie-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
 dns-test = ["net-test"]
 # Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).
@@ -130,3 +135,7 @@ debug = false
 # Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
 [profile.release.package.haiku-studio]
 opt-level = "z"
+
+# I video: due o tre volte più veloci che a "s", per poche decine di KB.
+[profile.release.package.hvideo]
+opt-level = 3

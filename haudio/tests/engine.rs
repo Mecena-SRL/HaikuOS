@@ -287,3 +287,36 @@ fn segue_le_cuffie_e_il_risveglio() {
     run(&mut b, 100);
     assert_eq!(*heard.lock().unwrap(), 0);
 }
+
+/// In pausa il suono resta dov'è, la porta riposa, e poi riprende dal campione dopo. Il volume del
+/// computer vale anche per una porta aperta dopo.
+#[test]
+fn pausa_e_volume_del_computer() {
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let p = Pipe::new(1 << 20);
+    p.write(&bytes(Fmt::S32, &vec![1 << 30; 96_000 * 2]));
+    let id = b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Pipe(p), false).unwrap();
+    (0..100).for_each(|_| b.tick(1000));
+    b.e.hold(id, true);
+    b.tick(1000);
+    let at = b.e.status(id).unwrap().frames;
+    for _ in 0..4000 {
+        b.tick(1000);
+        b.e.rest();
+    }
+    assert!(b.e.health(OUT).is_none(), "la porta doveva chiudersi");
+    b.e.loud(UNITY / 2);
+    b.heard(Fmt::S32);
+    b.e.hold(id, false);
+    (0..100).for_each(|_| b.tick(1000));
+    let now = b.e.status(id).unwrap().frames;
+    assert!((at..at + 7000).contains(&now) && now > at + 4000, "{at} {now}");
+    let h = b.heard(Fmt::S32);
+    assert_eq!(h[h.len() - 2000], 1 << 29);
+    // Staccato mentre è in pausa: se ne va senza rumore.
+    b.e.hold(id, true);
+    (0..50).for_each(|_| b.tick(1000));
+    b.e.detach(id);
+    b.e.rest();
+    assert!(b.e.status(id).is_none());
+}

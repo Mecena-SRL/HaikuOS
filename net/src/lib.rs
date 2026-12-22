@@ -166,6 +166,20 @@ impl<N: Nic> Link<N> {
         self.apply(Some(l));
     }
 
+    /// Tunnel di un client VPN: indirizzo, DNS e tutto il traffico della scheda dentro il tunnel.
+    /// `None` lo spegne. Il gateway non c'è (`Lease::router` vuoto): la scheda non è una rete in
+    /// uscita come le altre.
+    pub fn set_tunnel(&mut self, t: Option<([u8; 4], Option<[u8; 4]>)>) {
+        self.apply(t.map(|(ip, dns)| Lease { ip, prefix: 32, router: None, dns }));
+        if let Some((ip, dns)) = t {
+            // Senza Ethernet il gateway della rotta non si usa: conta solo che la rotta ci sia.
+            let _ = self.iface.routes_mut().add_default_ipv4_route(v4(ip));
+            if dns.is_none() {
+                self.set_dns(&[]);
+            }
+        }
+    }
+
     fn apply(&mut self, l: Option<Lease>) {
         // Solo IPv4: gli indirizzi IPv6 (link-local, SLAAC) restano.
         self.iface.update_ip_addrs(|a| {
@@ -300,8 +314,13 @@ impl<N: Nic> Link<N> {
 
     /// Socket UDP sulla porta locale `port`.
     pub fn udp_bind(&mut self, port: u16) -> Result<SocketHandle, NetError> {
-        let meta = || vec![udp::PacketMetadata::EMPTY; 16];
-        let s = udp::Socket::new(udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]), udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]));
+        self.udp_bind_n(port, 16)
+    }
+
+    /// Come `udp_bind`, con posto per `n` datagrammi per verso.
+    pub fn udp_bind_n(&mut self, port: u16, n: usize) -> Result<SocketHandle, NetError> {
+        let meta = || vec![udp::PacketMetadata::EMPTY; n];
+        let s = udp::Socket::new(udp::PacketBuffer::new(meta(), vec![0; n * 1536]), udp::PacketBuffer::new(meta(), vec![0; n * 1536]));
         let h = self.sockets.add(s);
         self.sockets.get_mut::<udp::Socket>(h).bind(port).map_err(|_| NetError::Invalid)?;
         Ok(h)
