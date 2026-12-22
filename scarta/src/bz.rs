@@ -94,3 +94,18 @@ fn blocco(b: &mut Bit, o: &mut Vec<u8>, max: usize) -> Option<()> {
     }
     Some(())
 }
+
+/// Un `.bz2` normale: intestazione, un segno di sei byte e un controllo davanti a ogni blocco.
+pub fn intero(b: &[u8], max: usize) -> Option<Vec<u8>> {
+    let (mut b, mut o) = (Bit::new(b.strip_prefix(b"BZh")?.get(1..)?, false), Vec::new());
+    loop {
+        let segno = b.prendi(24)? << 24 | b.prendi(24)?;
+        b.prendi(16)?;
+        b.prendi(16)?;
+        match segno {
+            0x3141_5926_5359 if b.prendi(1)? == 0 => blocco(&mut b, &mut o, max)?,
+            0x1772_4538_5090 => return Some(o),
+            _ => return None,
+        }
+    }
+}
