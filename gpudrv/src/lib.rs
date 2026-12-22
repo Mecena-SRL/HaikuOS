@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod adreno;
 pub mod amd;
 mod board;
 pub mod catalog;

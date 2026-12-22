@@ -46,6 +46,22 @@ pub fn signed_message(build: u32, sha256: &str) -> String {
     alloc::format!("haiku-update v1\nbuild = {build}\nsha256 = {sha256}\n")
 }
 
+/// Messaggio firmato per il volume sigillato del sistema (`haiku_disks::system`): build e impronta BLAKE3.
+pub fn system_message(build: u32, digest: &[u8; 32]) -> String {
+    let mut s = alloc::format!("haiku-system v1\nbuild = {build}\nblake3 = ");
+    digest.iter().for_each(|b| s.push_str(&alloc::format!("{b:02x}")));
+    s.push('\n');
+    s
+}
+
+/// Build del volume sigillato, se la firma `sig` (build in 4 byte, poi Ed25519) vale per `key`.
+pub fn verify_system(digest: &[u8; 32], sig: &[u8], key: &[u8; 32]) -> Option<u32> {
+    let (b, s) = sig.split_first_chunk::<4>()?;
+    let build = u32::from_le_bytes(*b);
+    let s = Signature::new(s.try_into().ok()?);
+    PublicKey::new(*key).verify(system_message(build, digest).as_bytes(), &s).is_ok().then_some(build)
+}
+
 fn unhex(s: &str, out: &mut [u8]) -> bool {
     let b = s.trim().as_bytes();
     if b.len() != out.len() * 2 {
@@ -295,5 +311,20 @@ mod tests {
         assert_eq!(run(Vec::new(), Vec::new(), 0).err(), Some(FetchError::Manifest));
         let files = Files(vec![("/manifest.txt", 404, Vec::new())]);
         assert_eq!(fetch(&mut Client::new(files), URL_M, URL_I, &pubkey(), 0), Err(FetchError::Status(404)));
+    }
+
+    #[test]
+    fn volume_sigillato() {
+        let sum = [0xAB; 32];
+        let kp = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(TEST_SEED));
+        let mut sig = 9u32.to_le_bytes().to_vec();
+        sig.extend_from_slice(&kp.sk.sign(system_message(9, &sum), None)[..]);
+        assert_eq!(verify_system(&sum, &sig, &test_key()), Some(9));
+        assert_eq!(verify_system(&[0xAC; 32], &sig, &test_key()), None);
+        assert_eq!(verify_system(&sum, &sig, &[1; 32]), None);
+        assert_eq!(verify_system(&sum, &sig[..67], &test_key()), None);
+        // La build è firmata: non si può spacciare per più nuova.
+        sig[0] = 10;
+        assert_eq!(verify_system(&sum, &sig, &test_key()), None);
     }
 }

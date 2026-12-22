@@ -6,6 +6,7 @@
 //! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥compilato in⇥descrizione`
 //! cosa installerebbe, `|riga` quello che dice chi compila, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
 mod app;
+mod appimage;
 mod cantiere;
 mod catalogo;
 mod progetto;

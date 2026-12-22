@@ -524,7 +524,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve, nocase: d.nocase, seal: if d.sealed { crate::system::seal(p, d.id) } else { Default::default() } }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -548,7 +548,36 @@ fn protection(copies: u8, parity: u8) -> Protection {
 
 /// Nome di un volume come lo mostra Dischi.
 fn shown(name: &str) -> String {
-    if name == "root" { "Sistema" } else { name }.into()
+    match name {
+        "root" => haiku_disks::pool::SYSTEM,
+        haiku_disks::system::NAME => haiku_disks::system::SHOWN,
+        n => n,
+    }
+    .into()
+}
+
+/// Volume del pool dal nome mostrato in Dischi.
+fn named(p: &Pool, name: &str) -> Option<DsId> {
+    p.find(match name {
+        haiku_disks::pool::SYSTEM => "root",
+        haiku_disks::system::SHOWN => haiku_disks::system::NAME,
+        n => n,
+    })
+}
+
+/// Il pool, per il volume sigillato del sistema (`system.rs`).
+pub fn pool() -> Option<&'static mut Pool> {
+    st().pool.as_mut()
+}
+
+/// Copie e parità del volume principale.
+pub fn root_protection() -> (u8, u8) {
+    let s = st();
+    s.pool.as_ref().and_then(|p| p.info(s.fs).ok()).map_or((1, 0), |i| (i.props.copies, i.props.parity))
+}
+
+pub fn alert(title: &str, body: String) {
+    st().alerts.push((title.into(), body));
 }
 
 /// Indici in `Pool::devices` dei dispositivi ancora nel pool, nell'ordine mostrato da Dischi.
@@ -678,7 +707,7 @@ fn busy(p: &Pool) -> Result<(), String> {
 pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     let s = st();
     let p = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    let ds = p.find(if name == "Sistema" { "root" } else { name }).ok_or("volume non trovato")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
     busy(p)?;
     let check = match s.work {
         Some(Work::Check { asked }) => Some(asked),
@@ -702,7 +731,7 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
     if system && quota > 0 {
         return Err("il volume di sistema non può avere un limite".into());
     }
-    let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
     p.set_limits(ds, quota, reserve).map_err(why)?;
     kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
     Ok(())
@@ -711,7 +740,7 @@ pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
 /// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
 pub fn names(name: &str, nocase: bool) -> Result<(), String> {
     let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
-    let ds = p.find(if name == haiku_disks::pool::SYSTEM { "root" } else { name }).ok_or("volume non trovato")?;
+    let ds = named(p, name).ok_or("volume non trovato")?;
     let r = p.set_nocase(ds, nocase).map_err(|e| match e {
         Error::Locked => "prima apri il volume e le sue cartelle protette".into(),
         e => why(e),
@@ -914,6 +943,9 @@ fn converted(ds: DsId, e: Option<Error>) {
 
 /// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
 pub fn create_volume(name: &str, copies: u8, parity: u8, passphrase: Option<&str>) -> bool {
+    if [haiku_disks::pool::SYSTEM, haiku_disks::system::NAME, haiku_disks::system::NEW, haiku_disks::system::SHOWN].iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return false; // nomi del sistema
+    }
     let Some(p) = st().pool.as_mut() else { return false };
     let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, passphrase: passphrase.map(str::as_bytes), ..Default::default() };
     p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
@@ -1624,6 +1656,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
         // Un lavoro per volta: tiering e verifica aspettano.
         return work(idle_us);
     }
+    crate::system::step(now_us, idle_us);
     let Some(p) = st().pool.as_mut() else { return };
     // SAFETY: kernel a thread singolo, usate solo da qui.
     let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };

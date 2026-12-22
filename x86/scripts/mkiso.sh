@@ -71,6 +71,11 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/nvfw.tar build/esp/boot/
+# Firma del volume sigillato (docs/kintsugi.md), con la chiave degli aggiornamenti; senza la frase il disco
+# installato non ha il volume.
+if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
+    printf %s "$HAIKU_BOOT_SEED" | sha256sum | cut -c1-64 | bash scripts/mkseal.sh "${HAIKU_BUILD:-1}" build/esp
+fi
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
 # Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
