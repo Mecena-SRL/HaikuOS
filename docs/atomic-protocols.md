@@ -165,7 +165,7 @@ Righe attese, tutte viste in QEMU 8.2.2:
 
 Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed): anche il percorso BOS è stato eseguito.
 
-`test-virtio-net.sh` resta verde: la rete USB (RNDIS) risulta "CDC senza atomo", si spegne e il controller resta a `usbnet`.
+`test-virtio-net.sh` resta verde: la rete USB risulta "CDC senza atomo" nel piano e la accende `usbnet.rs` (`usb/src/eth.rs`), sullo stesso controller.
 
 ## 10. Limiti e da verificare
 

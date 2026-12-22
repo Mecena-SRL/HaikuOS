@@ -329,7 +329,7 @@ Disegni: `design/banco/diapason-master.js` (`masterB`, `discoB`, `consegnaB`, `c
 - **Tono**: la fascia è un brano di riferimento scelto da te, il pieno è il tuo, la curva è quello che cambi. L'ambra compare solo dove esci dalla fascia. Il punto scelto ha i suoi numeri nell'aspetto.
 - **Larghezza**: si legge come un albero, in fondo i bassi e in cima l'aria. Una linea dice sotto quale nota tutto resta al centro.
 - **Volume**: una manopola sola, la spinta; dall'alto scende quanto il limitatore trattiene. «Come arriverà» dice in parole che cosa succede dove lo ascoltano.
-- **Il confronto è sempre a volume pari** (com'era, adesso, riferimento), se no vince il più forte.
+- **Il confronto è sempre a volume pari** (prima e dopo, e col riferimento), se no vince il più forte.
 - **Il disco**: ogni riga è un progetto. Se cambi il mix là, qui si rifà da solo e resta la versione di prima. Il volume è pari a orecchio: un brano si può lasciare piano apposta. I silenzi e le dissolvenze si trascinano nel passaggio, da vicino.
 - **La consegna**: parti in riga, mix in colonna, un punto dove le vuoi; conto, nomi e peso dei file si vedono prima. La fila lavora in sottofondo.
 - **Semplice**: «Condividi» fa sentire prima e dopo, poi chiede solo a che cosa serve: la canzone, alla massima qualità, la base, le tracce.
@@ -350,7 +350,7 @@ Ivan, 22/12/2026: «non devono essere troppi ma dobbiamo poter portare il lavoro
 | | Limitatore | Quello che passa il tetto è ambra | Spinta, tetto sul picco vero, LUFS e obiettivo (rete, radio, cinema), caratteri, bit finali |
 | Voce | Intonazione | La nota cantata e quella che esce, sulla tastiera del brano | Tonalità dal brano, fretta, quanto, vibrato e timbro lasciati stare, effetto robot |
 | | Sibilanti | La voce col testo: si accendono solo le esse | Fascia cercata da sola, «mai più di», ascolto delle sole esse, solo la fascia o tutto |
-| | Pulizia | Il suono come una fotografia, lo sporco è ambra, una linea divide com'era da adesso | Fruscio, ronzio, stanza, colpetti, vento; impara lo sporco da un silenzio; voce sempre uguale; si ferma prima di rovinarla |
+| | Pulizia | Il suono come una fotografia; con Differenza lo sporco è ambra | Fruscio, ronzio, stanza, colpetti, vento; impara lo sporco da un silenzio; voce sempre uguale; si ferma prima di rovinarla |
 | Spazio | Riverbero | Il posto dall'alto, con chi suona e chi ascolta; la coda, una riga per altezza | Stanza, sala, piastra, molla, luogo vero (si aggiungono i propri); durata per altezza, distanza, muri, si fa da parte se canti, congela |
 | | Eco | Le ripetizioni sulla griglia del brano | Nastro, vecchio pedale, pulito, al contrario; stessi comandi in ogni carattere; filtro a ogni giro, dondolo, si fa da parte, tieni |
 | | Movimento | Il giro del suono nel tempo | Otto moti in uno (coro, flanger, phaser, tremolo, vibrato, rotante, giro, filtro); a tempo o libero |
@@ -366,7 +366,16 @@ Ivan, 22/12/2026: «non devono essere troppi ma dobbiamo poter portare il lavoro
 
 **Come si scelgono.** Dal «+» del mixer: le cinque famiglie col disegno in piccolo, cerca, e i plugin tuoi in una seconda linguetta. In fondo la catena consigliata per quel tipo di traccia, con quello che manca. Un effetto difficile (intonazione, pulizia) si calcola prima e poi si ascolta, senza ritardo.
 
-**Il selettore**, rifatto in tutto Diapason (Ivan: «lo potremmo fare un pochino meglio, magari con delle icone»). Dove si *confronta*: solo icone, i tasti non si spostano mai, il nome di quello acceso è scritto accanto (`gr(…, 'fermo')`). Dove si *sceglie* un modo: icona e parola, l'icona accesa prende il colore della traccia. Strumenti: solo icona (`'segni'`). Accordi: solo testo (`'testo'`).
+**Il selettore**, rifatto in tutto Diapason (Ivan: «lo potremmo fare un pochino meglio, magari con delle icone»). Dove si sceglie un modo: icona e parola, l'icona accesa prende il colore della traccia. Strumenti: solo icona (`'segni'`). Accordi: solo testo (`'testo'`).
+
+**Prima, Dopo e Differenza** (Ivan, 22/12/2026: «prima e dopo è un toggle e differenza è la sovrapposizione delle visuali dove domina ovviamente quella su cui è impostata la visualizzazione»). Prima di arrivarci sono state scartate tre icone senza parole («forse non è chiarissimo questo») e tre tasti separati.
+
+- **Prima e Dopo è un interruttore solo** (`conf`): si tocca ovunque e passa all'altro. Cambia insieme quello che senti e quello che vedi. Su Dopo prende il colore della traccia, su Prima resta neutro: si capisce da lontano se l'effetto sta lavorando.
+- **Differenza sovrappone le due visuali.** Davanti, piena, quella scelta; sotto, più tenue ma col bordo leggibile, l'altra. Spenta, se ne vede una sola. Accesa la prima volta, poi ogni effetto ricorda. Tenuta premuta, fa sentire solo quello che l'effetto cambia.
+- **Su Prima i comandi si spengono**, perché non stanno agendo; appena ne muovi uno si torna su Dopo.
+- L'ambra (quello che si toglie: sporco, picchi) compare con Differenza. Su Prima da sola il suono è tutto grigio, com'è entrato.
+- L'Ampli ha solo l'interruttore: non ha due visuali da sovrapporre. Misure non ha niente. In Semplice c'è solo l'interruttore.
+- Nel master, accanto, c'è Riferimento: stessa regola, mette sotto il brano di riferimento. Lo stato di tutto è in `VP`; chi disegna usa `dueP` (due aree), `stratiP` (due disegni qualsiasi) e `comP` (i comandi).
 
 **Fuori da Diapason.** Ogni effetto è un cuore solo, senza finestra né sistema attorno. Diapason e Moviola lo usano così com'è (Pulizia e Sibilanti servono al parlato di un film). Per gli altri programmi un involucro: VST3, la cui licenza è MIT dalla 3.8 (ottobre 2025), e Audio Unit, l'unico formato che Logic legge. Strada: CLAP come forma di base e la crate `clap-wrapper` (Apache-2.0 o MIT) che ne fa VST3 e AUv2. Pro Tools vuole AAX, con un contratto Avid: resta fuori. Le finestre sono le stesse, disegnate dal nostro motore. Il calcolo lo fa il thread del motore audio.
 

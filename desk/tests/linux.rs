@@ -315,7 +315,8 @@ fn apri(b: &[u8]) -> (T, u32) {
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
     let docs = d.fs.docs;
-    let exe = d.fs.add(docs, "programma.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let nome = if b.starts_with(&[0xD0, 0xCF]) { "programma.msi" } else { "programma.exe" };
+    let exe = d.fs.add(docs, nome, Kind::Office(b.to_vec()), b.len() as u64, 0);
     let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
     let n = pacchetti::prova(&mut d.fs, exe, a).unwrap();
     let id = d.open(AppKind::Pkg(n), None);
@@ -547,6 +548,34 @@ fn schede_windows() {
     t.0.key(Key::Enter, Mods::NONE);
     schermo(&mut t);
     assert_eq!(titoli(&mut t), ["01 01 0000"]);
+}
+
+/// Le fasce e il menu a tendina con le figure (`apps/win/fasce.c`).
+#[test]
+fn fasce_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-fasce-x86_64.exe"));
+    schermo(&mut t);
+    let f = t.0.frame_of(id).unwrap();
+    let fa = |t: &mut T, x: i32, y: i32| {
+        clic(t, (f.x + x, f.y + y), false);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    let tasto = |t: &mut T, k: Key| {
+        t.0.key(k, Mods::NONE);
+        schermo(t);
+        titoli(t).remove(0)
+    };
+    assert_eq!(fa(&mut t, 21, 56), "2 fasce 1 riga 1 barra100 ");
+    fa(&mut t, 300, 56);
+    t.text("ciao");
+    assert_eq!(tasto(&mut t, Key::Enter), "2 fasce 1 riga 1 barra100 scritto ciao 1 -1 ");
+    // Dall'elenco, e di nuovo a mano.
+    fa(&mut t, 422, 56);
+    assert_eq!(fa(&mut t, 300, 110), "2 fasce 1 riga 1 barra100 scritto ciao 1 -1 scelta uno.txt 71 ");
+    tasto(&mut t, Key::Esc);
+    assert_eq!(tasto(&mut t, Key::Enter), "2 fasce 1 riga 1 barra100 scritto ciao 1 -1 scelta uno.txt 71 esc scritto lasciato 0 -1 ");
 }
 
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
@@ -1002,6 +1031,7 @@ fn finestra_installa() {
     let t0 = Instant::now();
     for fine in [Step::Scheda, Step::Fatto] {
         while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
+            assert!(fine == Step::Scheda || passo(&mut t) != Step::Cerca, "{}", app(&mut t).msg);
             assert!(t0.elapsed().as_secs() < secondi());
             t.wait(20);
             if fine == Step::Fatto && n.get() == 2 {

@@ -284,8 +284,15 @@ pub fn app_del_capo(c: &Capo, leggi: impl Fn(u64, usize) -> Option<Vec<u8>>) -> 
     Some(App { files: c.files.len(), size: c.files.iter().map(|f| f.size).sum(), icon, a_pezzi: true, ..del_manifest(&m, dev) })
 }
 
-/// Icona del pacchetto: PNG fino a 512 punti, tenuta a 256.
+/// Icona del pacchetto: PNG fino a 512 punti, tenuta a 256, o un disegno SVG.
 fn icona(png: &[u8]) -> Option<Bitmap> {
+    if !png.starts_with(b"\x89PNG") {
+        const L: i32 = 256;
+        let mut px = web::svg::Svg::load(png, &web::layout::ApproxMeasure)?.paint((L as f32, L as f32), (0, 0), L, L, 0.0);
+        // Una `Bitmap` non ha i colori già moltiplicati per la trasparenza.
+        px.iter_mut().for_each(|p| *p = [16, 8, 0].iter().fold(*p & 0xFF00_0000, |o, s| o | ((*p >> s & 255) * 255 / (*p >> 24).max(1)).min(255) << s));
+        return px.iter().any(|p| *p != 0).then_some(Bitmap { w: L, h: L, px: px.into() });
+    }
     let i = prisma::probe::probe(png).filter(|i| png.len() <= 1 << 20 && i.w == i.h && (16..=512).contains(&i.w))?;
     let img = prisma::image::decode(png).ok()?;
     let b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };

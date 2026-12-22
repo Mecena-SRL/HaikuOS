@@ -45,8 +45,6 @@ pub(crate) struct Win {
     sizes: BTreeSet<(u64, u64)>,
     /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
     areas: BTreeMap<u64, u64>,
-    /// Le memorie condivise (`Obj::Area`): dove, quanta, viste. Vanno via quando nessuno le tiene più.
-    shared: Vec<(u64, u64, Rc<Cell<u32>>)>,
     slots: u64,
     /// Dove il programma riceve gli errori della CPU (`haiku_fault` in `apps/hcrt`); 0: non è pronto.
     fault: u64,
@@ -399,7 +397,46 @@ impl Win {
     }
 }
 
+/// Un nome senza la parte che dice per chi vale: qui i programmi sono tutti della stessa persona.
+fn bare(n: &str) -> &str {
+    n.strip_prefix("Global\\").or(n.strip_prefix("Local\\")).unwrap_or(n)
+}
+
 impl Session {
+    /// Quello che ha questo nome, se qualcuno lo tiene ancora.
+    fn named(&self, n: &str) -> Option<Obj> {
+        match self.known.get(bare(n))? {
+            Named::Event(c, auto) => Some(Obj::Event(c.upgrade()?, *auto)),
+            Named::Area(z, n) => Some(Obj::Area(z.upgrade()?, *n)),
+        }
+    }
+    /// Nella cartella `dir` sono cambiati i nomi (3) o il contenuto (0x1C) dei file.
+    pub(crate) fn stirred(&mut self, w: &World, dir: u64, what: u32) {
+        self.eyes.retain(|e| {
+            let Some(c) = e.3.upgrade() else { return false };
+            let mut d = dir;
+            while e.1 && d != e.0 && d != w.files.root() {
+                d = w.files.parent(d);
+            }
+            if d == e.0 && e.2 & what != 0 {
+                c.set(1);
+            }
+            true
+        });
+    }
+    fn label(&mut self, n: &str, o: &Obj) {
+        self.known.retain(|_, x| match x {
+            Named::Event(c, _) => c.strong_count() > 0,
+            Named::Area(z, _) => z.strong_count() > 0,
+        });
+        let x = match o {
+            Obj::Event(c, auto) => Named::Event(Rc::downgrade(c), *auto),
+            Obj::Area(z, n) => Named::Area(Rc::downgrade(z), *n),
+            _ => return,
+        };
+        self.known.insert(bare(n).into(), x);
+    }
+
     /// Un errore della CPU in un programma Windows: lo riceve la sua libreria C (`haiku_fault`), coi registri di adesso
     /// e l'eccezione sullo stack. Vero se il programma finisce qui; `None` se non è pronto a riceverlo.
     pub(crate) fn win_fault(&mut self, t: usize, sig: u64, at: u64, need: u8) -> Option<bool> {
@@ -486,6 +523,7 @@ impl Session {
                         let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
                         let i = w.files.create(d, &n, What::File).map_err(code)?;
                         self.changed(w, i);
+                        self.stirred(w, d, 3);
                         i
                     }
                     r => r.map_err(code)?,
@@ -568,6 +606,21 @@ impl Session {
                     at += 2;
                 }
                 utf16(&b)
+            }};
+        }
+        // Una cosa che può avere un nome: se c'è già si dà quella, e `GetLastError` lo dice.
+        macro_rules! made {
+            ($o:expr, $name:expr) => {{
+                let n = wstr!($name);
+                let (code, o) = match self.named(&n) {
+                    Some(o) => (183, o),
+                    None => (0, $o),
+                };
+                if code == 0 && !n.is_empty() {
+                    self.label(&n, &o);
+                }
+                let h = handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0));
+                fail!(code, h)
             }};
         }
         // Byte del programma con un tetto: finiscono nella memoria del sistema.
@@ -825,8 +878,6 @@ impl Session {
                 let mem = self.m(t)?;
                 if name == "VirtualFree" && a[2] & 0x4000 != 0 {
                     or!(mem.discard(a[0], a[1]), 0);
-                } else if let Some(s) = win.shared.iter().find(|s| name != "VirtualFree" && (s.0..s.0 + s.1).contains(&a[0])) {
-                    s.2.set(s.2.get().saturating_sub(1));
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
                     or!(mem.unmap(a[0], n), 0);
@@ -850,37 +901,28 @@ impl Session {
                 put!(a[1], &b);
                 48
             }
-            // Senza un file: memoria del programma, uguale per tutte le sue viste.
+            // Senza un file: memoria che possono vedere anche gli altri programmi, se ne sanno il nome.
             "CreateFileMappingW" if a[0] as i32 == -1 => {
-                let mut k = 0;
-                while let Some((at, n, c)) = win.shared.get(k) {
-                    if c.get() == 0 && Rc::strong_count(c) == 1 {
-                        let _ = self.m(t)?.unmap(*at, *n);
-                        win.shared.swap_remove(k);
-                    } else {
-                        k += 1;
-                    }
-                }
                 let n = or!(mem::up((a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                let mem = self.m(t)?;
-                let at = or!(mem.free(n, mem.top), 0);
-                or!(mem.map(at, n, R | W), 0);
-                let c = Rc::new(Cell::new(0));
-                win.shared.push((at, n, c.clone()));
-                handle(self.add(t, Obj::Area(at, n, c), 0).map_err(|_| Halt::E(EMFILE))?)
+                made!(Obj::Area(Rc::default(), n), a[5])
             }
             "CreateFileMappingW" => {
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
             }
             "MapViewOfFile" => {
-                if let Some(Obj::Area(at, n, c)) = obj!(a[0]) {
+                if let Some(Obj::Area(z, n)) = obj!(a[0]) {
                     let off = a[2] << 32 | a[3] & 0xFFFF_FFFF;
-                    if off >= n || a[4] > n - off {
+                    if off % PAGE != 0 || off >= n || a[4] > n - off {
                         fail!(5, 0);
                     }
-                    c.set(c.get() + 1);
-                    return Ok(at + off);
+                    let n = or!(mem::up(if a[4] == 0 { n - off } else { a[4] }).ok_or(EINVAL), 0);
+                    let mem = self.m(t)?;
+                    let at = or!(mem.free(n, mem.top), 0);
+                    or!(mem.map(at, n, if a[1] & 2 != 0 { R | W } else { R }), 0);
+                    mem.share(at, z, off);
+                    win.areas.insert(at, n);
+                    return Ok(at);
                 }
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
@@ -924,9 +966,7 @@ impl Session {
                 1
             }
             "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
-            "CreateSemaphoreA" | "CreateSemaphoreW" | "CreateSemaphoreExW" => {
-                handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), 2).map_err(|_| EMFILE), 0))
-            }
+            "CreateSemaphoreW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), a[3]),
             "ReleaseSemaphore" => {
                 let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
                 let n = c.get() + a[1] as u32 as u64;
@@ -937,7 +977,25 @@ impl Session {
                 c.set(n);
                 1
             }
-            "CreateEventW" | "CreateEventA" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), 2).map_err(|_| EMFILE), 0)),
+            "CreateEventW" => made!(Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), a[3]),
+            // `OpenEvent`, `OpenMutex`, `OpenSemaphore` (0) e `OpenFileMapping` (1).
+            // `FindFirstChangeNotification`: un evento che scatta quando la cartella cambia.
+            "HaikuEye" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let d = or!(Self::walk(w, cwd, &p, true, 0), BAD);
+                let c = Rc::new(Cell::new(0));
+                self.eyes.push((d, a[1] as u32 != 0, a[2] as u32, Rc::downgrade(&c)));
+                handle(or!(self.add(t, Obj::Event(c, true), 2).map_err(|_| EMFILE), BAD))
+            }
+            "HaikuOpen" => {
+                let n = wstr!(a[1]);
+                match self.named(&n) {
+                    Some(o) if matches!(o, Obj::Area(..)) == (a[0] != 0) => handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0)),
+                    Some(_) => fail!(6, 0),
+                    None => fail!(2, 0),
+                }
+            }
             "GetHandleInformation" => {
                 put32!(a[1], 0);
                 obj!(a[0]).is_some() as u64
@@ -1098,7 +1156,7 @@ impl Session {
                 1
             }
             // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
-            "CreateMutexA" | "CreateMutexW" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), 2).map_err(|_| EMFILE), 0)),
+            "CreateMutexW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), a[2]),
             "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
                 let many = name.starts_with("WaitForM");
                 let (list, all, ms) = if many {
@@ -1484,8 +1542,10 @@ impl Session {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 match a[1] & 0xFFFF_FFFF {
                     4 | 21 if self.m(t)?.get(a[2], 1)?[0] & 1 != 0 => {
+                        let d = w.files.parent(id);
                         or!(w.files.remove(id), 0);
                         self.orphans.push(id);
+                        self.stirred(w, d, 3);
                     }
                     6 => {
                         let n = self.m(t)?.u64(a[2])?;
@@ -1507,7 +1567,10 @@ impl Session {
                     let (dir, pat) = p.rsplit_once('/').unwrap_or(("", &p));
                     let d = or!(Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0), BAD);
                     let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0)).map(|e| (e.0, e.1, 0)).collect();
-                    if pat == "*" && d != w.files.root() {
+                    if d == w.files.root() {
+                        // Le cartelle che servono solo alle app Linux.
+                        list.retain(|e| !["bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr", "var"].contains(&&*e.0));
+                    } else if pat == "*" {
                         list.splice(0..0, [(".".into(), d, 0), ("..".into(), w.files.parent(d), 0)]);
                     }
                     if list.is_empty() {
@@ -1540,8 +1603,10 @@ impl Session {
                 if dir != (name == "RemoveDirectoryW") {
                     fail!(5, 0);
                 }
+                let d = w.files.parent(id);
                 or!(w.files.remove(id), 0);
                 self.orphans.push(id);
+                self.stirred(w, d, 3);
                 1
             }
             "CreateDirectoryW" => {
@@ -1552,6 +1617,7 @@ impl Session {
                 }
                 let (d, n) = or!(Self::place(w, cwd, &p), 0);
                 or!(w.files.create(d, &n, What::Dir), 0);
+                self.stirred(w, d, 3);
                 1
             }
             "MoveFileExW" | "MoveFileW" => {
@@ -1566,8 +1632,11 @@ impl Session {
                     or!(w.files.remove(old), 0);
                     self.orphans.push(old);
                 }
+                let from = w.files.parent(id);
                 or!(w.files.rename(id, d, &n), 0);
                 self.moved(w, id, d, &n);
+                self.stirred(w, from, 3);
+                self.stirred(w, d, 3);
                 1
             }
 

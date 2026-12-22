@@ -482,6 +482,15 @@ pub fn set_user_gate(v: usize, h: u64) {
     crate::kpti::sync();
 }
 
+/// `iretq` verso l'istruzione dopo: riaccende gli NMI su questo core. Mai dentro un gestore di NMI.
+pub fn unmask_nmi() {
+    // SAFETY: torna qui con gli stessi stack, selettori e flag.
+    unsafe {
+        asm!("mov {0}, rsp", "push {ds}", "push {0}", "pushfq", "push {cs}", "lea {0}, [rip + 2f]", "push {0}", "iretq", "2:",
+            out(reg) _, ds = const KERNEL_DS as u64, cs = const KERNEL_CS as u64);
+    }
+}
+
 /// Prova: un breakpoint deve passare dal gestore e tornare qui, coi registri vettoriali di prima.
 pub fn self_test() -> bool {
     let before = breakpoints();

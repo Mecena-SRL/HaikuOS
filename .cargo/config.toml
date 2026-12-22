@@ -9,3 +9,7 @@ rustflags = [
     "-C", "link-arg=-nostdlib",
     "-C", "link-arg=-static",
 ]
+
+# Prove di mk: il Monolith (12 app) sta sullo stack dei test.
+[env]
+RUST_MIN_STACK = "16777216"

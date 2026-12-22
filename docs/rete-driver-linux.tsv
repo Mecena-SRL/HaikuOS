@@ -127,7 +127,7 @@ usb/catc	UsbEthernet	GPL-2.0-or-later	None	0	3	0	1008		linux,android,steamos,ope
 usb/cdc_eem	UsbEthernet	GPL-2.0-or-later	None	0	0	1	366		linux,android,steamos,openharmony,asahi
 usb/cdc_ether	UsbEthernet	GPL-2.0-or-later	None	0	18	2	1000	usb-net	linux,android,steamos,openharmony,asahi
 usb/cdc_mbim	Wwan	GPL-2.0-only	None	0	6	2	705		linux,android,steamos,openharmony,asahi
-usb/cdc_ncm	UsbEthernet	BSD/ISC (testo nel file)	None	0	11	1	2158		linux,android,steamos,openharmony,asahi
+usb/cdc_ncm	UsbEthernet	BSD/ISC (testo nel file)	None	0	11	1	2158	usb-net	linux,android,steamos,openharmony,asahi
 usb/cdc_subset	UsbEthernet	GPL-2.0-or-later	None	0	14	0	357		linux,android,steamos,openharmony,asahi
 usb/ch9200	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	1	0	439		linux,android,steamos,openharmony,asahi
 usb/dm9601	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	15	0	632		linux,android,steamos,openharmony,asahi
@@ -143,8 +143,8 @@ usb/net1080	UsbEthernet	GPL-2.0-or-later	None	0	2	0	522		linux,android,steamos,o
 usb/plusb	UsbEthernet	GPL-2.0-or-later	None	0	6	0	153		linux,android,steamos,openharmony,asahi
 usb/qmi_wwan	Wwan	GPL-2.0-only	None	0	9	0	1628		linux,android,steamos,openharmony,asahi
 usb/r8152	UsbEthernet	GPL-2.0-only	Closed	0	34	0	10501		linux,android,steamos,asahi
-usb/r8153_ecm	UsbEthernet	GPL-2.0-or-later	None	0	3	0	180		linux,android,steamos,asahi
-usb/rndis_host	UsbEthernet	GPL-2.0-or-later	None	0	3	3	732		linux,android,steamos,openharmony,asahi
+usb/r8153_ecm	UsbEthernet	GPL-2.0-or-later	None	0	3	0	180	usb-lan	linux,android,steamos,asahi
+usb/rndis_host	UsbEthernet	GPL-2.0-or-later	None	0	3	3	732	usb-net	linux,android,steamos,openharmony,asahi
 usb/rtl8150	UsbEthernet	GPL-2.0-only	None	0	6	0	996		linux,android,steamos,openharmony,asahi
 usb/smsc75xx	UsbEthernet	GPL-2.0-or-later	None	0	2	0	2756		linux,android,steamos,openharmony,asahi
 usb/smsc95xx	UsbEthernet	GPL-2.0-or-later	None	0	20	0	2548		linux,android,steamos,openharmony,asahi

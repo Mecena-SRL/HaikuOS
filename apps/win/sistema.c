@@ -26,7 +26,8 @@ int main(void) {
     HANDLE f = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 100000, "nome");
     int *a = MapViewOfFile(f, FILE_MAP_WRITE, 0, 0, 0), *c = MapViewOfFile(f, FILE_MAP_WRITE, 0, 65536, 0);
     a[65536 / 4] = 42;
-    printf("vista: %d, chiuse %d %d %d\n", *c, UnmapViewOfFile(a), UnmapViewOfFile(c), CloseHandle(f));
+    printf("vista: %d", *c);
+    printf(", chiuse %d %d %d\n", UnmapViewOfFile(a), UnmapViewOfFile(c), CloseHandle(f));
     int ok = 0;
     for (int i = 0; i < 200; i++) {
         f = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 64 << 20, 0);

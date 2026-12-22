@@ -80,6 +80,8 @@ enum Work {
     Replace(usize),
     /// Il disco `n` esce dal pool.
     Remove(usize),
+    /// Controllo dei soli alberi dopo l'avvio: si dice solo se manca qualcosa.
+    Trees,
     /// Un volume cambia protezione. `check`: la verifica che ha interrotto (`asked`), da rifare dopo.
     Protect { check: Option<bool> },
     /// Un disco è tornato, o la ricostruzione era a metà allo spegnimento.
@@ -94,6 +96,8 @@ struct State {
     disks: Vec<Entry>,
     /// Per ogni dispositivo del pool (stesso indice di `Pool::devices`): disco e partizione.
     members: Vec<Option<Place>>,
+    /// Dischi sostituiti che il pool legge ancora (`Pool::retired`): restano suoi finché servono.
+    olds: Vec<Place>,
     /// Nome leggibile di ogni dispositivo del pool: si calcola una volta, un disco rotto non si legge.
     labels: Vec<String>,
     /// Dischi del pool già segnalati come mancanti.
@@ -108,7 +112,7 @@ struct State {
     home: Option<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), olds: Vec::new(), labels: Vec::new(), gone: Vec::new(), work: None, tried: Vec::new(), alerts: Vec::new(), home: None };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -371,13 +375,6 @@ pub fn boot() {
         } + 1;
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
         p.sync()?;
-        // Solo gli alberi: i dati si controllano a sistema avviato, quando serve (`housekeeping`).
-        let rep = p.check_trees()?;
-        // Il volume di sistema si legge: con blocchi persi altrove si parte lo stesso, se no non si
-        // potrebbe nemmeno sostituire il disco da Dischi. I file rotti danno errore, mai dati falsi.
-        if rep.lost > 0 {
-            kprintln!(&format!("[errore] Kintsugi: {} blocchi persi, i file toccati non si leggono", rep.lost));
-        }
         if let Some(n) = p.leaving() {
             // Spento mentre un disco usciva dal pool: si riprende.
             match p.start_pass() {
@@ -395,28 +392,30 @@ pub fn boot() {
             // Un disco era sparito per un po' (cavo, alimentazione) o si stava ricostruendo.
             p.start_pass()?;
             kprintln!("[ok] Kintsugi: un disco del pool è da rimettere in pari: lo faccio in sottofondo");
+        } else {
+            // Solo gli alberi, a sistema avviato: i dati si controllano quando serve (`housekeeping`).
+            p.start_trees()?;
         }
         let gone = p.missing();
         if !gone.is_empty() {
             let l: Vec<String> = gone.iter().map(|i| format!("{}", i + 1)).collect();
             kprintln!(&format!("[avviso] Kintsugi: manca il disco {} del pool: sostituiscilo dall'app Dischi", l.join(", ")));
         }
-        Ok((p, fs, fresh, boots, rep.blocks))
+        Ok((p, fs, fresh, boots))
     }) {
-        Ok((mut p, fs, fresh, boots, blocks)) => {
+        Ok((mut p, fs, fresh, boots)) => {
             let ms = (timer::now_us() - t0) / 1000;
             let (_, total) = p.space();
             // Nel registro solo i dischi ancora nel pool: uno tolto conserva la vecchia etichetta.
             let live: Vec<&str> = used.iter().filter(|u| p.device_guid(u.1 .0) == Some(u.1 .1)).map(|u| u.2.as_str()).collect();
             let where_ = if live.len() > 1 { format!("{} ({} dispositivi)", live.join(", "), live.len()) } else { live.join(", ") };
             kprintln!(&format!(
-                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
+                "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} ms)",
                 where_,
                 total >> 20,
                 if fresh { "creato" } else { "montato" },
                 boots,
                 p.txg(),
-                blocks,
                 ms
             ));
             #[cfg(feature = "prova-kfs-par")]
@@ -428,6 +427,7 @@ pub fn boot() {
             s.work = p.progress().map(|g| match g.leaving {
                 Some(n) => Work::Remove(n),
                 None if g.protecting.is_some() && !g.rebuild => Work::Protect { check: None },
+                None if g.trees => Work::Trees,
                 None => Work::CatchUp,
             });
             s.pool = Some(p);
@@ -439,12 +439,17 @@ pub fn boot() {
             s.members = alloc::vec![None; devs.len()];
             s.labels = (0..devs.len()).map(|i| format!("Disco {}", i + 1)).collect();
             for ((i, g), (slot, guid), name) in used {
-                // Tolto o sostituito: la sua etichetta è vecchia, il disco è libero.
-                if s.pool.as_ref().and_then(|p| p.device_guid(slot)) != Some(guid) {
+                if s.pool.as_ref().is_some_and(|p| p.retired().contains(&guid)) {
+                    // Sostituito, ma la ricostruzione può ancora averne bisogno.
+                    kprintln!(&format!("[ok] Kintsugi: {} è il disco sostituito: lo leggo ancora finché serve", name));
+                    s.olds.push((i, g));
+                } else if s.pool.as_ref().and_then(|p| p.device_guid(slot)) != Some(guid) {
+                    // Tolto o sostituito: la sua etichetta è vecchia, il disco è libero.
                     continue;
+                } else {
+                    s.members[slot] = Some((i, g));
+                    s.labels[slot] = format!("{} · {}", s.disks[i].model, name);
                 }
-                s.members[slot] = Some((i, g));
-                s.labels[slot] = format!("{} · {}", s.disks[i].model, name);
                 match g {
                     Some(g) => s.disks[i].protected.push(g),
                     None => s.disks[i].busy = true,
@@ -520,7 +525,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
-    let work = p.progress().map(|g| haiku_disks::pool::Work { kind: match g {
+    let work = p.progress().filter(|g| !g.trees).map(|g| haiku_disks::pool::Work { kind: match g {
         _ if g.leaving.is_some() => WorkKind::Leave,
         _ if g.rebuild => WorkKind::Rebuild,
         _ if g.protecting.is_some() => WorkKind::Protect,
@@ -594,16 +599,24 @@ fn release(disk: usize, guid: Option<[u8; 16]>) {
     }
 }
 
+/// I dischi sostituiti tornano liberi quando il pool non li legge più.
+fn let_go() {
+    let s = st();
+    if !s.olds.is_empty() && s.pool.as_ref().map_or(true, |p| p.retired().is_empty()) {
+        for (i, g) in core::mem::take(&mut s.olds) {
+            release(i, g);
+        }
+    }
+}
+
 /// Annota che il posto `idx` del pool è la partizione `guid` del disco `disk`, ora protetta.
 fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
     let s = st();
     if s.members.len() <= idx {
         s.members.resize(idx + 1, None);
     }
-    // Il disco che stava lì (rotto) non è più del pool.
-    if let Some((i, g)) = s.members[idx].take() {
-        release(i, g);
-    }
+    s.olds.extend(s.members[idx].take());
+    let_go();
     s.disks[disk].protected.push(guid);
     s.members[idx] = Some((disk, Some(guid)));
     let e = &s.disks[disk];
@@ -641,7 +654,11 @@ pub fn replace_disk(shown: usize, disk: usize, guid: haiku_disks::gpt::Guid) -> 
     r.map_err(why)?;
     s.work = Some(Work::Replace(n));
     kprintln!(&format!("[ok] Kintsugi: disco {} del pool sostituito con {} ({}): si ricostruisce", n + 1, s.disks[disk].name, s.disks[disk].model));
-    Ok("i dati si ricostruiscono in sottofondo, puoi continuare a lavorare".into())
+    Ok(if s.olds.is_empty() {
+        "i dati si ricostruiscono in sottofondo, puoi continuare a lavorare".into()
+    } else {
+        "i dati si ricostruiscono in sottofondo. Non staccare ancora il disco vecchio: leggo anche da lì".into()
+    })
 }
 
 /// Un disco esce o si ricostruisce: gli altri lavori sul pool aspettano.
@@ -757,7 +774,7 @@ pub fn check() -> Result<String, String> {
 fn start_check(asked: bool) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    if let Some(g) = pool.progress() {
+    if let Some(g) = pool.progress().filter(|g| !g.trees) {
         // La ricostruzione verifica già ogni blocco.
         return Err(if g.protecting.is_some() { "un volume sta cambiando protezione, aspetta che finisca".into() } else if g.leaving.is_some() { "un disco sta uscendo dal pool, aspetta che finisca".into() } else if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
     }
@@ -810,6 +827,13 @@ fn work(idle_us: u64) {
             return;
         }
     };
+    if w == Work::Trees {
+        kprintln!(&format!("[ok] Kintsugi: metadati controllati in sottofondo: {} blocchi, {} riparati, {} persi", r.blocks, r.repaired, r.lost));
+        if r.lost > 0 {
+            s.alerts.push(("Alcuni dati sono persi".into(), format!("{} blocchi non si leggono più: i file toccati danno errore", r.lost)));
+        }
+        return;
+    }
     let trim = p.trim().unwrap_or(0) * BS as u64;
     // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
     if r.lost == 0 {
@@ -817,6 +841,9 @@ fn work(idle_us: u64) {
         let _ = p.write_file(s.fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| p.sync());
     }
     let mut msg = format!("{} blocchi verificati, {} riparati, {} persi", r.blocks, r.repaired, r.lost);
+    if r.salvaged > 0 {
+        msg += &format!(", {} recuperati dal disco vecchio", r.salvaged);
+    }
     if r.weak > 0 {
         msg += &format!(", {} copie mancano finché non sostituisci il disco", r.weak);
     }
@@ -831,7 +858,7 @@ fn work(idle_us: u64) {
         match w {
             Work::Check { asked: false } => {}
             Work::Check { .. } => s.alerts.push(("Verifica del pool finita".into(), if r.weak > 0 { "Manca un disco: sostituiscilo da Dischi".into() } else if r.repaired > 0 { format!("{} blocchi riparati, nessuno perso", r.repaired) } else { "Tutto a posto".into() })),
-            _ => s.alerts.push(("Il pool è di nuovo protetto".into(), "Il disco è ricostruito, niente è andato perso".into())),
+            _ => s.alerts.push(("Il disco è ricostruito".into(), if r.salvaged > 0 { format!("Niente è perso: {} blocchi ripresi dal vecchio", r.salvaged) } else { "Niente è andato perso".into() })),
         }
     }
 }
@@ -1403,9 +1430,8 @@ fn use_spares() {
             s.alerts.push(("Manca un disco del pool".into(), "La scorta non è entrata: sostituisci il disco da Dischi".into()));
             continue;
         }
-        if let Some((i, g)) = s.members.get_mut(n).and_then(Option::take) {
-            release(i, g);
-        }
+        s.olds.extend(s.members[n].take());
+        let_go();
         s.members[n] = s.members[k].take();
         s.labels[n] = core::mem::take(&mut s.labels[k]);
         s.gone.retain(|x| *x != n);
@@ -1438,6 +1464,7 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
     watch_pool();
+    let_go();
     // SAFETY: kernel a thread singolo, usata solo da qui.
     let next_smart = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_SMART) };
     if now_us >= *next_smart {

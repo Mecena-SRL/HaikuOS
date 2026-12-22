@@ -159,7 +159,7 @@ fn file_types_open_in_the_right_app() {
     assert_eq!((pcm.rate, pcm.channels, pcm.frames()), (44100, 2, 88200));
     let peak = pcm.data.iter().map(|s| s.unsigned_abs()).max().unwrap();
     assert!((11000..=12500).contains(&peak), "{peak}");
-    for (name, want) in [("a.diapason", AppKind::Diapason), ("b.moviola", AppKind::Moviola), ("c.epub", AppKind::Biblioteca), ("d.md", AppKind::Biblioteca), ("e.mkv", AppKind::Music)] {
+    for (name, want) in [("a.diapason", AppKind::Diapason), ("b.moviola", AppKind::Moviola), ("c.epub", AppKind::Biblioteca), ("d.md", AppKind::Biblioteca), ("e.mkv", AppKind::Proiettore), ("f.mp4", AppKind::Proiettore), ("g.wav", AppKind::Music)] {
         assert_eq!(haiku_desk::app::app_for(&Kind::Blob(Vec::new()), name), want, "{name}");
     }
 }
@@ -265,10 +265,14 @@ fn screenshots_and_screen_recording_land_on_the_desktop() {
         d.tick(20_000 + k * 250);
         render(&mut d);
     }
-    assert!(d.rec.as_ref().map_or(0, |r| r.frames.len()) >= 5);
+    assert!(d.rec.as_ref().map_or(0, |r| r.frames()) >= 5);
     d.stop_recording();
-    let vids: Vec<_> = d.fs.children(d.fs.desktop).into_iter().filter(|&i| matches!(d.fs.node(i).kind, Kind::Video { cap, .. } if cap > 0)).collect();
+    // la registrazione è un vero filmato (HKV in MKV), non una pila di bitmap, e si apre in Proiettore
+    let vids: Vec<_> = d.fs.children(d.fs.desktop).into_iter().filter(|&i| d.fs.node(i).name.starts_with("Registrazione schermo") && d.fs.node(i).name.ends_with(".mkv")).collect();
     assert_eq!(vids.len(), 1);
+    let mut m = prisma::video::Movie::open(d.fs.bytes(vids[0]).unwrap()).unwrap();
+    assert!(m.frame(0).is_some() && m.ms >= 400 && m.w as i32 <= 1280, "{}", m.ms);
+    assert_eq!(d.active_app(), Some(AppKind::Proiettore));
     assert_eq!(d.fs.children(d.fs.desktop).len(), before + 3);
 }
 

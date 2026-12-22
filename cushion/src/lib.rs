@@ -167,13 +167,19 @@ pub(crate) enum Obj {
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
     Thread(i32),
-    /// Memoria senza un file (`CreateFileMapping`): dove sta, quanta, e quante viste ne ha il programma.
-    Area(u64, u64, Rc<Cell<u32>>),
+    /// Memoria senza un file (`CreateFileMapping`), che può essere di più programmi: quanta.
+    Area(Rc<mem::Zone>, u64),
     /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
     Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
     Sock(net::SockRef),
     /// Socket Unix non ancora collegato; dopo è una `Pipe` coi due capi.
     Unix(Rc<RefCell<unix::Name>>),
+}
+
+/// Una cosa a cui i programmi Windows hanno dato un nome, finché qualcuno la tiene.
+pub(crate) enum Named {
+    Event(alloc::rc::Weak<Cell<u64>>, bool),
+    Area(alloc::rc::Weak<mem::Zone>, u64),
 }
 
 pub(crate) struct Watch {
@@ -324,6 +330,10 @@ pub struct Session {
     orphans: Vec<u64>,
     /// Socket aperti: si chiudono quando resta solo questo riferimento.
     socks: Vec<net::SockRef>,
+    /// Eventi e memorie con un nome (`win.rs`).
+    known: BTreeMap<String, Named>,
+    /// Chi vuole sapere quando una cartella cambia: quale, anche dentro quelle sotto, che cosa, e l'evento.
+    eyes: Vec<(u64, bool, u32, alloc::rc::Weak<Cell<u64>>)>,
     /// Stato d'uscita del primo processo, quando ha finito.
     pub code: Option<i32>,
     /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
@@ -342,7 +352,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -485,7 +495,7 @@ impl Session {
                 // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
                 let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
                 if let Trap::Page(a, _) = trap {
-                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
                 }
                 let (sig, at, need) = match trap {
                     Trap::Syscall => (0, 0, 0),
@@ -518,7 +528,7 @@ impl Session {
                 Err(Halt::E(mem::LATER)) => {
                     let Some(p) = self.procs.get_mut(&pid) else { return true };
                     let a = p.mem.want;
-                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                    Self::fetch(&mut self.cache, w, &p.shared, &mut p.mem, a);
                     continue;
                 }
                 Err(Halt::E(e)) => -e as u64,
@@ -759,7 +769,7 @@ impl Session {
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
-                        w.files.read(file, o, &mut p.0 .0);
+                        w.files.read(file, o, p.0 .0.get_mut());
                     }
                     cache.insert((file, o / PAGE), p.clone());
                     p
@@ -771,13 +781,18 @@ impl Session {
     }
 
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
-    fn fetch(cache: &mut Cache, w: &World, mem: &mut Mem, a: u64) {
+    fn fetch(cache: &mut Cache, w: &World, shared: &[[u64; 4]], mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
         if mem.file(a).is_none() {
             return;
         }
         for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
             if let Some((f, off)) = mem.file(b) {
+                // Lo stesso file, che lo stesso programma scrive da un'altra parte: è la stessa pagina. Così libffi (Python,
+                // GTK) e LibreOffice preparano il codice per farsi richiamare; una pagina o si scrive o si esegue.
+                if shared.iter().any(|z| z[2] == f && off >= z[3] && off - z[3] < z[1] - z[0] && mem.twin(b, z[0] + (off - z[3]))) {
+                    continue;
+                }
                 // Dopo la fine del file ci sono zeri; se la memoria è finita, il guasto resta tale.
                 if Self::map_file(cache, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
                     let _ = mem.put(b, Page::zero());
