@@ -31,26 +31,26 @@ fn u24(d: &[u8], i: usize) -> Result<u32> {
     d.get(i..i + 3).map(|s| s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16).ok_or(Error::Eof)
 }
 
-/// L'immagine fra i sotto-chunk `d`, se c'è.
-fn still(d: &[u8]) -> Result<Option<Image>> {
+/// L'immagine fra i sotto-chunk `d`, se c'è, con al più `max` pixel.
+fn still(d: &[u8], max: u64) -> Result<Option<Image>> {
     let mut alph = None;
     for (id, c) in chunks(d) {
         match id {
             b"ALPH" => alph = Some(c),
-            b"VP8L" => return vp8l(c).map(Some),
-            b"VP8 " => return lossy(c, alph).map(Some),
+            b"VP8L" => return vp8l(c, max).map(Some),
+            b"VP8 " => return lossy(c, alph, max).map(Some),
             _ => {}
         }
     }
     Ok(None)
 }
 
-fn lossy(d: &[u8], alph: Option<&[u8]>) -> Result<Image> {
+fn lossy(d: &[u8], alph: Option<&[u8]>, max: u64) -> Result<Image> {
     // solo fotogrammi chiave
     if d.first().ok_or(Error::Eof)? & 1 != 0 {
         return Err(Error::Unsupported);
     }
-    let f = hvideo::vp8::Decoder::new(MAX_PX as usize).decode(d)?.ok_or(Error::Corrupt)?;
+    let f = hvideo::vp8::Decoder::new(max as usize).decode(d)?.ok_or(Error::Corrupt)?;
     let (w, h) = (f.w, f.h);
     let mut img = Shot::Film(f).image(w as u32, h as u32);
     if let Some(a) = alph {
@@ -92,7 +92,7 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
         return Err(Error::Format);
     }
     let body = &b[12..b.len().min(8 + u32le(b, 4)? as usize).max(12)];
-    if let Some(img) = still(body)? {
+    if let Some(img) = still(body, MAX_PX)? {
         return Ok(vec![Frame { img, delay_ms: 0 }]);
     }
     let (mut canvas, mut out) = (None::<Image>, Vec::new());
@@ -105,15 +105,14 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
             }
             b"ANMF" => {
                 let c = canvas.as_mut().ok_or(Error::Corrupt)?;
-                if !first_only {
-                    check_frames(out.len() + 1, c.w, c.h)?;
-                }
+                check_frames(out.len() + 1, c.w, c.h)?;
                 let (fx, fy, fw, fh) = (u24(d, 0)? * 2, u24(d, 3)? * 2, u24(d, 6)? + 1, u24(d, 9)? + 1);
                 let (dur, flags) = (u24(d, 12)?, *d.get(15).ok_or(Error::Eof)?);
-                let f = still(&d[16..])?.ok_or(Error::Corrupt)?;
-                if fx + fw > c.w || fy + fh > c.h || (f.w, f.h) != (fw, fh) {
+                // La misura si guarda prima di decodificare: un fotogramma che mente non prende altra memoria.
+                if fx + fw > c.w || fy + fh > c.h {
                     return Err(Error::Corrupt);
                 }
+                let f = still(&d[16..], fw as u64 * fh as u64)?.filter(|f| (f.w, f.h) == (fw, fh)).ok_or(Error::Corrupt)?;
                 for y in 0..fh {
                     for x in 0..fw {
                         let s = f.px[(y * fw + x) as usize];
@@ -148,7 +147,7 @@ enum Tr {
 }
 
 /// Decodifica un flusso VP8L.
-pub fn vp8l(d: &[u8]) -> Result<Image> {
+fn vp8l(d: &[u8], max: u64) -> Result<Image> {
     if d.first() != Some(&0x2F) {
         return Err(Error::Format);
     }
@@ -159,6 +158,9 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
         return Err(Error::Unsupported);
     }
     check_dims(w, h)?;
+    if w as u64 * h as u64 > max {
+        return Err(Error::Corrupt);
+    }
     Ok(Image { w, h, px: argb(&mut b, w as usize, h as usize)? })
 }
 

@@ -30,6 +30,11 @@ impl Stft {
         }
     }
 
+    /// Un posto vuoto, senza memoria, per prestare quello vero.
+    pub fn empty() -> Stft {
+        Stft { n: 0, win: Vec::new(), tw: Vec::new(), inp: Vec::new(), out: Vec::new(), z: Vec::new(), i: 0 }
+    }
+
     pub fn len(&self) -> usize {
         self.n
     }

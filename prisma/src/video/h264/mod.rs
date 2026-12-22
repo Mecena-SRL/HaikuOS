@@ -7,9 +7,9 @@
 //! e partizionate, SVC/MVC (si decodifica solo lo strato base), 4:2:2/4:4:4 e profondità oltre 8 bit.
 mod deblock;
 mod dsp;
-mod entropy;
+pub(crate) mod entropy;
 mod mb;
-mod recon;
+pub(crate) mod recon;
 pub(crate) mod syntax;
 pub(crate) mod tab;
 

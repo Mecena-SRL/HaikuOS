@@ -108,6 +108,8 @@ fn lively() -> Vec<Fx> {
         fx("sibilanti", &[]),
         fx("ampli", &[("testa", 3.0), ("secondo", 3.0), ("stanza", 20.0), ("fruscio", 1.0)]),
         fx("ampli", &[("testa", 0.0)]),
+        fx("intonazione", &[("sposta", 3.0)]),
+        fx("pulizia", &[("ronzio", 50.0), ("stanza", 50.0), ("colpetti", 50.0), ("vento", 50.0), ("pari", 1.0)]),
     ]
 }
 
@@ -665,6 +667,197 @@ fn misure_giuste() {
     let n = noise(0.3, 16_384, 1);
     m.push(&n, &n);
     assert!(m.note(440.0).is_none(), "il rumore non è una nota");
+}
+
+/// Una voce finta: armoniche sotto tre gobbe fisse (la bocca), alla nota data istante per istante.
+fn voice(n: usize, note: impl Fn(f32) -> f32) -> Vec<f32> {
+    let mut phase = 0f64;
+    (0..n)
+        .map(|i| {
+            let hz = 440.0 * ((note(i as f32 / RATE) - 69.0) / 12.0).exp2();
+            phase += hz as f64 / RATE as f64;
+            let mouth = |f: f32| [(700.0f32, 130.0f32, 1.0f32), (1220.0, 180.0, 0.6), (2600.0, 260.0, 0.3)].iter().map(|(c, w, g)| g / (1.0 + ((f - c) / w).powi(2))).sum::<f32>() + 0.02;
+            (1..40).take_while(|k| *k as f32 * hz < 8000.0).map(|k| mouth(k as f32 * hz) * (std::f64::consts::TAU * (phase * k as f64).fract()).sin() as f32).sum::<f32>() * 0.15
+        })
+        .collect()
+}
+
+/// La nota di un pezzo di suono, con l'accordatore.
+fn note_at(y: &[f32], at: usize) -> f32 {
+    let mut m = Measures::new(RATE);
+    m.push(&y[at - 8192..at], &y[at - 8192..at]);
+    m.note(440.0).map_or(0.0, |n| n.1 as f32 + n.2 / 100.0)
+}
+
+#[test]
+fn intonazione_al_suo_posto() {
+    // Una nota calante di 40 centesimi, poi una crescente: escono giuste.
+    let x = voice(144_000, |t| if t < 1.5 { 57.0 - 0.4 } else { 60.0 + 0.35 });
+    let mut f = fx("intonazione", &[]);
+    let d = f.delay();
+    let y = run(&mut f, &x);
+    println!("ritardo {:.1} ms; {:.2} {:.2}", d as f32 / 48.0, note_at(&y, 60_000), note_at(&y, 140_000));
+    near("la", note_at(&y, 60_000), 57.0, 0.03);
+    near("do", note_at(&y, 140_000), 60.0, 0.03);
+    near("la forza resta", rms_db(&y[20_000..]), rms_db(&x[20_000 - d..144_000 - d]), 0.7);
+    // Il timbro è della bocca, non della nota: spostando di cinque semitoni le gobbe restano dove sono.
+    let x = voice(96_000, |_| 50.0);
+    let bump = |x: &[f32], hz: f32| rms_db(&band(&x[30_000..], hz)) - rms_db(&x[30_000..]);
+    for (follow, still) in [(0.0, true), (1.0, false)] {
+        let y = run(&mut fx("intonazione", &[("sposta", 7.0), ("timbro", follow)]), &x);
+        near("spostata", note_at(&y, 90_000), 57.0, 0.05);
+        let moved = (bump(&y, 700.0) - bump(&x, 700.0)).abs().max((bump(&y, 2600.0) - bump(&x, 2600.0)).abs());
+        println!("timbro {follow}: {moved:.1} dB");
+        assert!((moved < 3.0) == still, "timbro {follow}: {moved}");
+    }
+    // Il vibrato resta, o si spegne; fuori scala va alla nota più vicina della scala.
+    let x = voice(144_000, |t| 61.2 + 0.4 * (std::f32::consts::TAU * 5.5 * t).sin());
+    let swing = |set: &[(&str, f32)]| {
+        let mut f = fx("intonazione", set);
+        let mut y = x.clone();
+        let mut r = y.clone();
+        let mut span = [f32::MAX, f32::MIN];
+        for (i, (l, r)) in y.chunks_mut(480).zip(r.chunks_mut(480)).enumerate() {
+            f.process(l, r, None, Time::default());
+            if i > 150 {
+                span = [span[0].min(f.gain(1)), span[1].max(f.gain(1))];
+            }
+        }
+        span
+    };
+    let natural = swing(&[("scala", 1.0)]);
+    println!("vibrato {natural:?}");
+    near("col vibrato", natural[1] - natural[0], 0.8, 0.12);
+    near("sulla scala di do", (natural[1] + natural[0]) * 0.5, 62.0, 0.12);
+    let robot = swing(&[("modo", 2.0), ("scala", 1.0)]);
+    assert!(robot[1] - robot[0] < 0.02 && (robot[0] - 62.0).abs() < 0.02, "{robot:?}");
+    // Senza una nota (consonanti, respiri) il suono passa identico.
+    let n = noise(0.2, 96_000, 12);
+    let mut f = fx("intonazione", &[]);
+    let d = f.delay();
+    let y = run(&mut f, &n);
+    let e = (48_000..96_000).map(|i| (y[i] - n[i - d]).abs()).fold(0.0, f32::max);
+    assert!(e < 1e-4, "il respiro cambia di {e}");
+}
+
+/// Una voce che parla e tace: mezzo secondo sì, mezzo no, con la nota che si muove.
+fn talk(n: usize) -> Vec<f32> {
+    let x = voice(n, |t| 48.0 + 2.0 * (3.0 * t).sin() + 0.3 * (31.0 * t).sin());
+    x.iter().enumerate().map(|(i, x)| x * (1.0 - ((i % 48_000) as f32 / 12_000.0 - 1.0).abs().powi(4)).max(0.0)).collect()
+}
+
+fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
+    a.iter().zip(b).map(|(a, b)| a + b).collect()
+}
+
+/// Quanto di `y` non è `x` ritardato di `d`, in dB sotto `x`.
+fn error_db(y: &[f32], x: &[f32], d: usize) -> f32 {
+    let e: Vec<f32> = (48_000..y.len()).map(|i| y[i] - x[i - d]).collect();
+    rms_db(&e) - rms_db(&x[48_000..])
+}
+
+#[test]
+fn pulizia_toglie_lo_sporco_e_non_la_voce() {
+    let n = 240_000;
+    let v = talk(n);
+    let only = |set: &[(&str, f32)]| fx("pulizia", &[&[("fruscio", 0.0)][..], set].concat());
+    // Le pause, dove si sente solo lo sporco.
+    let rest = |y: &[f32], d: usize| rms_db(&(1..5).flat_map(|s| y[s * 48_000 + 30_000 + d..s * 48_000 + 44_000 + d].to_vec()).collect::<Vec<f32>>());
+    // Fruscio, imparato da solo o da un pezzo scelto.
+    let hiss = noise(0.02, n, 77);
+    let x = add(&v, &hiss);
+    for taught in [false, true] {
+        let mut f = fx("pulizia", &[("fruscio", 70.0)]);
+        if taught {
+            let s = noise(0.02, 48_000, 5);
+            f.sound(&s, &s);
+        }
+        let d = f.delay();
+        let y = run(&mut f, &x);
+        let (gone, before, after) = (rest(&x, 0) - rest(&y, d.min(3000)), error_db(&x, &v, 0), error_db(&y, &v, d));
+        println!("fruscio, imparato {taught}: nelle pause -{gone:.1} dB, voce contro sporco da {:.1} a {:.1}", -before, -after);
+        assert!(gone > 14.0 && after < before - 4.0);
+    }
+    // Una voce già pulita resta com'è.
+    let mut f = fx("pulizia", &[]);
+    let d = f.delay();
+    let own = error_db(&run(&mut f, &v), &v, d);
+    println!("voce pulita: cambia di {own:.1} dB");
+    assert!(own < -20.0);
+    // Ronzio a 60 Hz con le armoniche, trovato da solo.
+    let hum = (1..8).fold(vec![0.0; n], |s, k| add(&s, &sine(60.0 * k as f32, 0.03 / k as f32, n)));
+    let mut f = only(&[("ronzio", 100.0)]);
+    let y = run(&mut f, &add(&v, &hum));
+    near("corrente", f.gain(1), 60.0, 0.0);
+    let gone = rest(&add(&v, &hum), 0) - rest(&y, 2048);
+    println!("ronzio: -{gone:.1} dB");
+    assert!(gone > 20.0);
+    // La stanza si asciuga.
+    let mut r = fx("riverbero", &[("tipo", 0.0), ("dura", 0.6), ("grande", 60.0)]);
+    r.mix = 0.4;
+    let wet = run(&mut r, &v);
+    let y = run(&mut only(&[("stanza", 100.0)]), &wet);
+    let gone = rest(&wet, 0) - rest(&y, 2048);
+    println!("stanza: -{gone:.1} dB");
+    assert!(gone > 8.0);
+    // Colpetti: il pezzo rifatto somiglia a quello che c'era.
+    let mut x = v.clone();
+    for k in 0..60 {
+        let at = 48_000 + k * 3100 + (k * 977) % 1500;
+        for i in 0..5 {
+            x[at + i] += [0.4, -0.5, 0.3, 0.2, -0.1][i];
+        }
+    }
+    let mut f = only(&[("colpetti", 60.0)]);
+    let d = f.delay();
+    let y = run(&mut f, &x);
+    let (before, after) = (error_db(&x, &v, 0), error_db(&y, &v, d));
+    println!("colpetti: errore da {before:.1} a {after:.1} dB");
+    assert!(after < before - 20.0);
+    // In qualunque punto dell'onda cada, anche appena prima di un colpo di voce, e senza toccare l'inizio di una parola.
+    let short = |x: &[f32]| {
+        let mut f = only(&[("colpetti", 60.0)]);
+        let d = f.delay();
+        (run(&mut f, x), d)
+    };
+    let worst = |y: &[f32], d: usize| (d..y.len()).map(|i| (y[i] - v[i - d]).abs()).fold(0f32, f32::max);
+    let (y, d) = short(&v[..18_000]);
+    let own = worst(&y, d);
+    let all: Vec<f32> = (0..350)
+        .step_by(5)
+        .map(|off| {
+            let mut x = v[..18_000].to_vec();
+            (0..5).for_each(|i| x[13_000 + off + i] += [0.4, -0.5, 0.3, 0.2, -0.1][i]);
+            let (y, d) = short(&x);
+            worst(&y, d)
+        })
+        .collect();
+    let bad = all.iter().filter(|e| **e > 0.05).count();
+    println!("colpetti in {} posti: {bad} riparati male, il peggiore {:.3}; voce sola {own:.3}", all.len(), all.iter().fold(0f32, |a, b| a.max(*b)));
+    // Restano solo quelli caduti proprio sopra il colpo di voce, che nessun vicino può raccontare.
+    assert!(own < 0.01 && bad <= 2);
+    // Vento: raffiche basse giù, voce intatta quando non soffia.
+    let wind: Vec<f32> = run(&mut fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 4.0), ("0.dove", 60.0), ("0.pende", 1.0)]), &noise(1.0, n, 9));
+    let x = add(&v, &wind);
+    let y = run(&mut only(&[("vento", 100.0)]), &x);
+    let gone = rest(&x, 0) - rest(&y, 2048);
+    let mut f = only(&[("vento", 100.0)]);
+    let d = f.delay();
+    let own = error_db(&run(&mut f, &v), &v, d);
+    println!("vento: -{gone:.1} dB, voce {own:.1}");
+    assert!(gone > 15.0 && own < -25.0);
+    // Voce sempre uguale: chi parla piano e chi parla forte escono pari.
+    let level = |amp: f32| {
+        let x: Vec<f32> = [&v[..], &v, &v].concat().iter().map(|x| x * amp).collect();
+        let y = run(&mut only(&[("pari", 1.0), ("lufs", -20.0)]), &x);
+        let mut m = Measures::new(RATE);
+        m.push(&y[480_000..], &y[480_000..]);
+        m.loud.integrated()
+    };
+    let (low, high) = (level(0.4), level(1.6));
+    println!("pari: {low:.1} e {high:.1} LUFS");
+    near("piano", low, -20.0, 2.0);
+    near("forte", high, low, 0.7);
 }
 
 /// Il circuito della testata «Crema» risolto nodo per nodo: Hz e dB, rispetto a 800 Hz con tutto a metà.

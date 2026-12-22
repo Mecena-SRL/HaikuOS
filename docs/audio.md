@@ -124,8 +124,10 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Transitori | guarda di quanto il suono sale, non quanto è forte | un colpo piano e uno forte cambiano uguale entro 1 dB |
 | Sibilanti | quanto pesano gli acuti sul resto della voce | una vocale non cambia, una esse scende di quanto si chiede |
 | Ampli | valvole in fila, circuito dei toni calcolato dai componenti, cinque casse, tre microfoni, stanza | i toni sono quelli del circuito risolto nodo per nodo, entro 0,05 dB |
+| Intonazione | trova la nota, taglia la voce onda per onda e la ricuce (PSOLA): cambia la nota, non chi canta; sette scale, vibrato, robot | con una voce finta: nota giusta entro 3 centesimi, timbro fermo entro 0,6 dB spostando di sette semitoni; consonanti e respiri passano identici; ritardo 42 ms (26 per la voce acuta) |
+| Pulizia | per ogni altezza stima quanto è sporco e quanto è voce; impara lo sporco da un silenzio (anche con `sound`); ronzio a 50 o 60 Hz trovato da solo; colpetti rifatti da ciò che hanno accanto | con una voce finta, nelle pause: fruscio -17 dB, ronzio -30, stanza -12, vento -32; un colpetto torna silenzioso in 68 posti su 70 dell'onda, nei 2 dove copre proprio il colpo di voce si dimezza soltanto; una voce già pulita non cambia (-57 dB di differenza); ritardo 43 ms, 63 con i colpetti |
 | Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
 
-Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%. Mentre suonano non chiedono memoria.
+Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria.
 
-**Che cosa manca:** Intonazione e Pulizia; «Somiglia a…» dell'Equalizzatore; nessuno li ha ancora giudicati a orecchio. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.
+**Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia vanno provate su voci vere; nessuno li ha ancora giudicati a orecchio. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

@@ -35,10 +35,19 @@ fn content(i: usize) -> Vec<u8> {
     (0..(300_000 + i * 123_457) as u32).map(|x| (x.wrapping_mul(31) ^ i as u32) as u8).collect()
 }
 
+/// Cartella di prova: sparisce comunque vada (sono anche 2 GB per volume).
+struct Temp(std::path::PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Crea un volume con `mke2fs`, ci mette dei file e lo riduce a `to` MiB; poi e2fsck e i file.
 /// `Ok(None)` se mancano gli strumenti.
 fn prova(name: &str, mib: u64, opts: &[&str], pre: &[&str], big_mb: usize, to: u64) -> Option<Result<u64, String>> {
     let dir = std::env::temp_dir().join(format!("haiku-ext4-{}-{name}", std::process::id()));
+    let _temp = Temp(dir.clone());
     std::fs::create_dir_all(dir.join("src")).unwrap();
     for i in 0..5 {
         std::fs::write(dir.join(format!("src/f{i}.bin")), content(i)).unwrap();
@@ -81,7 +90,6 @@ fn prova(name: &str, mib: u64, opts: &[&str], pre: &[&str], big_mb: usize, to: u
         let c = tool("debugfs", &["-R", &format!("cat /f{i}.bin"), img_s]).unwrap();
         assert!(c.1 == content(i), "{name}: file f{i} diverso");
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Some(Ok(ours))
 }
 
