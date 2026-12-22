@@ -277,6 +277,11 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             SetWindowPos(t, 0, a, b, 0, 0, 0x15);
             None
         }
+        10 => {
+            st(|s| if s.file == Some(None) { s.file = Some(Some((a as usize, b as u32))) });
+            // Un messaggio vuoto: chi aspetta si sveglia.
+            Some(Msg { hwnd: t, ..Msg::default() })
+        }
         _ => None,
     }
 }

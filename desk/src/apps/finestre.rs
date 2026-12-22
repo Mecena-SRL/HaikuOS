@@ -1,8 +1,9 @@
 //! Le finestre di un programma ospitato (`linux::Run`, oggi solo Windows): il programma è uno, e ogni sua finestra
 //! è un foglio della scrivania. Il contenuto lo disegna lui (`haiku_cushion::screen`); titolo, posto, misura e
 //! chiusura sono quelli di sempre. I menu e gli elenchi che si aprono stanno sopra la finestra che li ha aperti.
+use super::files::{Files, Filo, Scelto};
 use crate::app::*;
-use crate::fs::{Fs, Id};
+use crate::fs::{Fs, Id, ROOT};
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::linux::Run;
@@ -61,6 +62,8 @@ struct Programma {
     senza: u32,
     /// La sua finestra col fuoco (0: nessuna).
     davanti: u32,
+    /// Dove la persona ha scelto l'ultimo file per lui.
+    cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
 }
@@ -123,6 +126,25 @@ impl Programma {
         }
     }
 
+    /// La persona ha scelto (o no) i file per la finestra `id`: adesso il programma li vede.
+    fn risponde(&mut self, fs: &Fs, id: u32, f: &Filo) {
+        let Some(r) = &mut self.run else { return };
+        let v: Vec<String> = match &f.scelto {
+            Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
+                self.cartella = Some(fs.node(i).parent);
+                r.mostra(fs, i)
+            }).collect(),
+            Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {
+                self.cartella = Some(*d);
+                [r.concede(fs, *d, n)].into()
+            }
+            _ => Vec::new(),
+        };
+        let e = Event::Picked { n: v.len() as u16, kind: f.tipo as u16 };
+        r.screen().picked = v;
+        self.manda(id, e);
+    }
+
     /// Un evento come `e` che il programma non ha ancora preso.
     fn aspetta(&mut self, id: u32, e: Event) -> bool {
         self.run.as_mut().is_some_and(|r| r.screen().waiting(id, e))
@@ -160,16 +182,18 @@ pub struct Finestra {
     chiede: Vec<Chiede>,
     /// Il programma ha aperto un menu e aspetta la scelta; vero da quando si vede.
     menu: Option<bool>,
+    /// La finestra di File in cui la persona sceglie quello che il programma ha chiesto.
+    scelta: Option<Rc<RefCell<Filo>>>,
 }
 
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, fine: None })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None }
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -194,6 +218,7 @@ impl Finestra {
             g.manda(self.id, Event::Focus(on));
             if on {
                 g.manda(self.id, Event::Menu(0));
+                self.scelta.iter().for_each(|f| f.borrow_mut().davanti = true);
             }
             g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
         }
@@ -326,6 +351,7 @@ impl App for Finestra {
         g.prese.extend(nuove.iter().map(|n| n.0));
         if self.id != 0 && g.finestra(self.id).is_none() {
             (self.id, g.senza) = (0, cx.now_ms);
+            self.scelta = None;
         }
         drop(g);
         for n in nuove {
@@ -367,6 +393,17 @@ impl App for Finestra {
             if self.menu.is_none() {
                 g.manda(self.id, Event::Menu(MENU_NONE));
             }
+        }
+        if let Some((_, q)) = g.run.as_mut().and_then(|r| r.screen().pick.take_if(|p| p.0 == self.id)) {
+            // La cartella che dice lui vale solo se è una di quelle della persona.
+            let sua = cx.fs.resolve(ROOT, &q.dir).filter(|&d| !q.dir.is_empty() && cx.fs.node(d).is_dir() && cx.fs.is_within(d, cx.fs.home));
+            let dir = sua.or(g.cartella.filter(|&d| cx.fs.exists(d))).unwrap_or(cx.fs.docs);
+            let (f, filo) = Files::scegli(AppKind::Pkg(g.n), q, dir, cx.fs);
+            self.scelta = Some(filo);
+            self.chiede.push(Chiede::Apri(Box::new(f)));
+        }
+        if let Some(f) = self.scelta.take_if(|f| Rc::strong_count(f) == 1 || f.borrow().scelto.is_some()) {
+            g.risponde(cx.fs, self.id, &f.borrow());
         }
         drop(g);
         // Il puntatore se n'è andato.

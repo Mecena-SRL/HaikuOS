@@ -19,6 +19,8 @@ mod ansi;
 mod chars;
 mod clip;
 mod combo;
+mod comdlg;
+mod common;
 mod ctl;
 mod dc;
 mod dlg;
@@ -66,6 +68,7 @@ extern "system" {
     pub fn GetModuleHandleW(n: *const u16) -> usize;
     pub fn CreateEventW(sa: usize, manual: i32, on: i32, name: usize) -> usize;
     pub fn SetEvent(h: usize) -> i32;
+    pub fn SetCurrentDirectoryW(p: *const u16) -> i32;
     pub fn WaitForMultipleObjects(n: u32, h: *const usize, all: i32, ms: u32) -> u32;
     pub fn GetTickCount64() -> u64;
     pub fn SwitchToThread() -> i32;
@@ -186,6 +189,8 @@ pub struct State {
     pub menus: Table<menu::Menu>,
     /// Un menu aperto dal programma: 0 finché non si sceglie (`menu::track`).
     pub pick: Option<usize>,
+    /// Un file chiesto alla persona (`comdlg::choose`): quanti e di che tipo, quando ha scelto.
+    pub file: Option<Option<(usize, u32)>>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -212,6 +217,7 @@ static mut STATE: State = State {
     clip: clip::Clip::new(),
     menus: Table::new(1),
     pick: None,
+    file: None,
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.

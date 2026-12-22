@@ -30,6 +30,8 @@ pub enum Event {
     /// Un menu: 0 quelli della finestra stanno per aprirsi, `MENU_NONE` quello chiesto dal programma si è chiuso senza
     /// scegliere, o la voce scelta (da 1).
     Menu(u16),
+    /// La risposta a `Screen::pick`: quanti file (0: ci ha ripensato) e quale tipo aveva davanti. I nomi sono in `picked`.
+    Picked { n: u16, kind: u16 },
 }
 
 impl Event {
@@ -45,6 +47,7 @@ impl Event {
             Event::Focus(on) => (7, [on as i32, 0, 0, 0]),
             Event::Menu(id) => (8, [id as i32, 0, 0, 0]),
             Event::Place { x, y } => (9, [x, y, 0, 0]),
+            Event::Picked { n, kind } => (10, [n as i32, kind as i32, 0, 0]),
         };
         [k, id as i32, v[0], v[1], v[2], v[3]]
     }
@@ -77,6 +80,39 @@ impl Item {
             let (label, key) = c.as_str().split_once('\t').unwrap_or((c.as_str(), ""));
             Some(Item { label: Screen::title(label), key: Screen::title(key), level, enabled: how & 1 == 0, checked: how & 2 != 0, line: how & 4 != 0, sub: how & 8 != 0 })
         }).collect()
+    }
+}
+
+/// Un file che il programma vuole: lo sceglie la persona, in una finestra del sistema, e lui vede solo quello.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Pick {
+    /// Un nome per salvare, invece di un file da aprire.
+    pub save: bool,
+    pub many: bool,
+    pub title: String,
+    /// Da dove cominciare e il nome proposto, come li sa il programma. Possono non voler dire niente.
+    pub dir: String,
+    pub name: String,
+    /// La finale da dare a un nome che non ne ha.
+    pub ext: String,
+    /// I tipi fra cui scegliere, ognuno con le sue finali («.txt»; nessuna: tutti i file), e quello davanti.
+    pub kinds: Vec<(String, Vec<String>)>,
+    pub kind: usize,
+}
+
+impl Pick {
+    /// `salva`, `molti` e il numero del tipo; poi una riga per titolo, cartella, nome, finale e per ogni tipo.
+    pub(crate) fn new(s: &str) -> Pick {
+        let mut l = s.lines();
+        let mut n = l.next().unwrap_or("").split(' ').map(|n| n.parse().unwrap_or(0));
+        let mut n = || n.next().unwrap_or(0);
+        let (save, many, kind) = (n() != 0, n() != 0, n());
+        let mut t = || Screen::title(l.next().unwrap_or(""));
+        let (title, dir, name, ext) = (t(), t(), t(), t());
+        // Di un modello conta come finisce: «*.txt». Qualunque altra cosa vale tutto.
+        let end = |p: &str| p.trim().strip_prefix('*').filter(|e| e.starts_with('.') && !e.contains(['*', '?'])).map(|e| e.to_lowercase());
+        let kinds: Vec<_> = l.take(64).filter_map(|l| l.split_once('\t')).map(|(n, p)| (Screen::title(n), p.split(';').map(end).collect::<Option<_>>().unwrap_or_default())).collect();
+        Pick { save, many, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
     }
 }
 
@@ -136,6 +172,9 @@ pub struct Screen {
     pub front: u32,
     /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
     pub ask: Option<(u32, i32, i32, Vec<Item>)>,
+    /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
+    pub pick: Option<(u32, Pick)>,
+    pub picked: Vec<String>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
 }
