@@ -314,6 +314,8 @@ pub enum Req {
     /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
     /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
     Tab(AppKind, String),
+    /// Riapre l'ultima scheda chiusa, nel fascicolo di chi lo chiede (Ctrl+Maiusc+T).
+    Riapri,
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -666,6 +668,10 @@ pub trait App {
     fn keep(&self) -> Option<String> {
         None
     }
+    /// La cartella che si guarda (File): il foglio si ritrova lì dopo il riavvio.
+    fn qui(&self) -> Option<Id> {
+        None
+    }
     fn title(&self, fs: &Fs) -> String;
     /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
     fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
@@ -693,6 +699,10 @@ pub trait App {
     /// Segno della linguetta al posto dell'icona dell'app: iniziale, fondo e inchiostro (Browser:
     /// la tessera del sito).
     fn tile(&self) -> Option<(String, u32, u32)> {
+        None
+    }
+    /// Segno del foglio fra le schede fissate, al posto dell'icona dell'app (File: la cartella).
+    fn segno(&self, _fs: &Fs) -> Option<crate::icons::Sym> {
         None
     }
     /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
