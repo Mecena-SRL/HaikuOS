@@ -8505,7 +8505,8 @@ impl Desk {
         let mut zone = if ridisegnata { self.ridisegna() } else { Vec::new() };
         self.scene_ok = true;
         if !zone.is_empty() {
-            self.cambiato = Some(self.now);
+            // Disegnandosi un'app può essere cambiata: si guarda subito un'altra volta.
+            (self.cambiato, self.vivo) = (Some(self.now), true);
         }
         // Anche il puntatore vecchio torna com'era.
         zone.push(self.cursor_drawn);

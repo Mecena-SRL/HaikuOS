@@ -257,14 +257,14 @@ impl Lista {
             };
             let mut h = trita(if bordo { agli } else { altrove }, &[op as i32]);
             if let Some((f, x, y)) = pezzi {
-                h = trita(h ^ f.parte(c.offset(-x, -y)), &[x & 63, y & 63]);
+                h = trita_64(trita(h, &[x & 63, y & 63]), f.parte(c.offset(-x, -y)));
             }
             let t = &mut self.tessere[k];
             let sola = copre.is_some_and(|(r, rad)| c == q.intersect(&schermo) && !angolo(&c, &r, rad)) && !self.aperti.iter().any(|(r, rad, _)| angolo(&q, r, *rad));
             if sola {
                 *t = Tessera { h, da: i };
             } else {
-                t.h = trita(t.h ^ h, &[parte(&c, &q)]);
+                t.h = trita_64(trita(t.h, &[parte(&c, &q)]), h);
             }
         }
         self.d.push(Disegno { area, op, cosa });
@@ -274,7 +274,7 @@ impl Lista {
     pub fn segna(&mut self, r: Rect, h: u64) {
         let r = r.intersect(&Rect::new(0, 0, self.w, self.h));
         if !r.is_empty() {
-            tessere(self.tw, r).for_each(|(k, q)| self.tessere[k].h = trita(self.tessere[k].h ^ h, &[11, parte(&r.intersect(&q), &q)]));
+            tessere(self.tw, r).for_each(|(k, q)| self.tessere[k].h = trita_64(trita(self.tessere[k].h, &[parte(&r.intersect(&q), &q)]), h));
         }
     }
 
