@@ -453,8 +453,6 @@ pub struct Media {
     pub cmd: u8,
     /// Punto del brano scelto sul cursore del tempo (ms).
     pub vai: Option<u32>,
-    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
-    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file

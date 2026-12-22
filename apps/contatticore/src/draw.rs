@@ -123,10 +123,11 @@ impl Rubrica {
                     let ar = if two { lh - 2 } else { lh / 2 + 2 };
                     avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
                     let (tx, tw) = (x + 24 + 2 * ar, x + w - 34 - 2 * ar);
-                    if two {
+                    let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
+                    // Senza una seconda riga il nome sta in mezzo.
+                    if two && !sub.is_empty() {
                         let ty = yy + (rh - lh - sm as i32 * 5 / 4) / 2;
                         fit(o, [tx, ty, tw], 0, TEXT, false, &c.name);
-                        let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
                         fit(o, [tx, ty + lh, tw], sm, TEXT2, false, &sub);
                     } else {
                         fit(o, [tx, self.ty(yy, rh), tw], 0, TEXT, false, &c.name);
