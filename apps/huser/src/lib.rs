@@ -20,6 +20,7 @@ mod chars;
 mod clip;
 mod combo;
 mod comdlg;
+mod bars;
 mod common;
 mod ctl;
 mod dc;
@@ -27,6 +28,7 @@ mod dlg;
 mod draw;
 mod edit;
 mod font;
+mod header;
 mod list;
 mod look;
 mod menu;
@@ -35,7 +37,12 @@ mod paint;
 mod region;
 mod res;
 mod scroll;
+mod tabs;
 mod text;
+mod tips;
+mod tools;
+mod tree;
+mod view;
 mod wnd;
 #[path = "../../../desk/src/geom.rs"]
 #[allow(dead_code)]
@@ -191,6 +198,11 @@ pub struct State {
     pub pick: Option<usize>,
     /// Un file chiesto alla persona (`comdlg::choose`): quanti e di che tipo, quando ha scelto.
     pub file: Option<Option<(usize, u32)>>,
+    /// Elenchi di immagini, e a che punto sono i messaggi che passano fra più procedure (`common.rs`).
+    pub lists: Table<common::Images>,
+    pub deep: Vec<(Hwnd, usize)>,
+    /// I cartellini (`tips.rs`).
+    pub tips: Vec<Hwnd>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -218,6 +230,9 @@ static mut STATE: State = State {
     menus: Table::new(1),
     pick: None,
     file: None,
+    lists: Table::new(1),
+    deep: Vec::new(),
+    tips: Vec::new(),
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.
