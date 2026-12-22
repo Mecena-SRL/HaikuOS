@@ -333,7 +333,7 @@ fn do_format(d: &Dev, p: &Part, f: &Format, seed: &[u8]) -> Result<(), OpError> 
             let pd = probe::part_dev(d, p).ok_or(OpError::Misaligned)?;
             let mut pool = Pool::format(vec![Box::new(pd) as Box<dyn BlockDevice>], seed).map_err(|e| OpError::Fs(format!("{e:?}")))?;
             if let Some(pass) = passphrase {
-                let opts = FsOpts { props: kintsugi::Props { compress: *compress, ..Default::default() }, passphrase: Some(pass.as_bytes()), kdf: None };
+                let opts = FsOpts { props: kintsugi::Props { compress: *compress, ..Default::default() }, passphrase: Some(pass.as_bytes()), kdf: None, ..Default::default() };
                 pool.create_fs("privato", opts).map_err(|e| OpError::Fs(format!("{e:?}")))?;
             }
             pool.sync().map_err(|e| OpError::Fs(format!("{e:?}")))

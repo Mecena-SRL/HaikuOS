@@ -582,6 +582,12 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             }
             ("Spazio del volume", "Cambia")
         }
+        Dialog::Names { name, on } => {
+            text(c, dl.body.x, dl.body.y, m.font, &format!("Volume «{name}»"), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, if *on { "«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac." } else { "«Foto» e «foto» tornano a essere due nomi diversi." }, dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad + m.small * 3 / 2, m.small, "Vale anche per i file già scritti, che restano scritti come sono.", dl.body.w, MUTED);
+            if *on { ("Ignorare le maiuscole?", "Ignora") } else { ("Distinguere le maiuscole?", "Distingui") }
+        }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);

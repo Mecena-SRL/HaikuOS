@@ -222,6 +222,23 @@ fn programmi_dal_terminale() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
+/// Un programma del Mac nel Terminale, da solo e insieme ai nostri comandi.
+#[test]
+fn programma_mac() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let docs = d.fs.docs;
+    let b = include_bytes!("../../apps/bin/mac-sistema-x86_64");
+    d.fs.add(docs, "prova-mac", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("./prova-mac figlio | tr a-z A-Z; ./prova-mac muto; echo $?"), "SONO\n5");
+    assert_eq!(t.run("file prova-mac"), "prova-mac: programma del Mac (Mach-O)");
+}
+
 /// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
 #[test]
 fn programma_windows() {

@@ -111,7 +111,7 @@ impl Shell {
     /// Righe dopo `lines`: quelle del programma in corso, o il prompt.
     fn tail(&self) -> usize {
         match (self.vt(), &self.sh.wait) {
-            _ if self.sh.officina.is_some() => 1,
+            _ if self.sh.officina.is_some() || self.sh.radio.is_some() => 1,
             (Some(v), _) => if v.alone() { v.rows } else { v.used },
             // Scrive in un file: la vista aspetta e basta.
             (None, Some(_)) => 0,
@@ -179,6 +179,12 @@ impl Shell {
         if self.sh.officina.is_some() {
             return self.prepara(cx);
         }
+        if self.sh.radio.is_some() {
+            let v = self.sh.radio_tick(cx);
+            let new = v.is_some();
+            self.show(v.unwrap_or_default(), false);
+            return new;
+        }
         let Some(w) = &mut self.sh.wait else { return false };
         // Più di mezzo fotogramma: compilare va svelto e la scrivania risponde ancora.
         let new = w.run.step(cx.fs, 10_000_000);
@@ -216,6 +222,7 @@ impl Shell {
                 Stato::Chiede => crate::lang::tr("La installo? s = sì, n = no").into(),
                 _ => format!("{} · {}%", o.b.testo, o.b.percento),
             }),
+            None if self.sh.radio.is_some() => self.sh.radio.as_ref().map_or(String::new(), |r| r.testo.clone()),
             None if self.sh.wait.is_some() => self.vt().map_or(String::new(), |v| v.row(i - self.lines.len()).0),
             None => format!("{} {}", self.prompt(fs), self.input.text),
         }
@@ -352,7 +359,7 @@ impl Terminal {
                 w.run.resize(cols, rows);
             }
         }
-        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some() || v.sh.officina.is_some());
+        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some() || v.sh.officina.is_some() || v.sh.radio.is_some());
         let mut vr = Vec::new();
         for i in if v.vt().is_some_and(|v| v.alone()) { old } else { 0 }..old + v.tail() {
             let n = v.lines.get(i).map_or(if busy { 1 } else { pl + v.input.text.chars().count() + 1 }, |l| l.0.chars().count());
@@ -530,7 +537,7 @@ impl App for Terminal {
         if let Some((k, a, b)) = self.sel {
             let v = &mut self.views[k];
             let (n, pl) = (v.lines.len(), v.prompt(cx.fs).chars().count() + 1);
-            let libera = v.sh.wait.is_none() && v.sh.officina.is_none();
+            let libera = v.sh.wait.is_none() && v.sh.officina.is_none() && v.sh.radio.is_none();
             if libera && a.0 == n && b.0 == n && a.1.max(b.1) >= pl && y < v.area.y + v.vis.len() as i32 * self.cell.1 {
                 let di = |c: usize| c.saturating_sub(pl).min(v.input.text.chars().count());
                 (v.input.anc, v.input.cur) = (Some(di(a.1)), di(b.1));
@@ -720,6 +727,14 @@ impl Terminal {
         let v = &mut self.views[self.at];
         if v.sh.officina.is_some() && !m.shift {
             return Self::risposta(v, cx, self.panel, k, m);
+        }
+        // La radio lavora: Ctrl+C lascia perdere la riga (un collegamento già chiesto va avanti).
+        if v.sh.radio.is_some() && !m.shift {
+            if k == Key::Char('c') && m.ctrl {
+                v.sh.radio = None;
+                v.out("^C", TEXT);
+            }
+            return !m.sup;
         }
         if let Some(w) = v.sh.wait.as_mut().filter(|_| !(m.shift && matches!(k, Key::PgUp | Key::PgDn))) {
             if let (true, Key::Char(c @ ('s' | 'y' | 'n')), false) = (w.run.asks_net(), k, m.ctrl) {

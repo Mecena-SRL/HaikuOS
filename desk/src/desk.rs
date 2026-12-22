@@ -2998,6 +2998,7 @@ impl Desk {
         // Le sezioni dell'isola dell'app che escono o rientrano, e il velo che scorre.
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
+        crate::wifi::tick();
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
