@@ -2968,6 +2968,34 @@ fn main() {
         (0..11).for_each(|_| d.key(Key::Left, su));
         shot(&mut d, &dir, "accanto_scena");
     }
+    if want("inizio") {
+        // L'inizio di Carta, Griglia e Scena, coi loro ultimi; poi un modello aperto.
+        for (k, n) in [(AppKind::Documents, "carta"), (AppKind::Griglia, "griglia"), (AppKind::Scena, "scena")] {
+            let mut d = new(12);
+            for j in [2, 3] {
+                d.avvia(k);
+                d.settle();
+                shot(&mut d, &dir, &format!("inizio_{n}{j}"));
+                (0..j).for_each(|_| _ = d.key(Key::Right, Mods::NONE));
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                d.type_text("1");
+                d.key(Key::Enter, Mods::NONE);
+                d.settle();
+                let id = d.wins.last().unwrap().id;
+                d.close(id);
+                d.settle();
+            }
+            d.avvia(k);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}"));
+            d.key(Key::Right, Mods::NONE);
+            shot(&mut d, &dir, &format!("inizio_{n}_scelto"));
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("inizio_{n}_modello"));
+        }
+    }
     if want("colore") {
         // La scelta del colore in Carta e sulla lavagna, il contagocce, le guide.
         let mut d = new(12);

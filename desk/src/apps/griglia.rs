@@ -8,7 +8,7 @@ use crate::fs::{Fs, Id, Kind};
 use crate::geom::{rgb, Color, Rect};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
-use crate::lang::{say, Lang};
+use crate::lang::{say, tr, Lang};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::ui::{TextField, Vista};
@@ -101,11 +101,31 @@ pub struct Griglia {
     copied: Option<Copied>,
     pub dirty: bool,
     import_failed: bool,
+    /// Come si chiama finché non ha un file.
+    nome: &'static str,
     note: String,
     stat: String,
     /// Somma e media della selezione, ricalcolate solo se cambia la selezione o il foglio.
     ver: u32,
     sums: (Area, u32, String),
+}
+
+/// I modelli, nell'ordine di `App::modelli`: le celle di ogni riga divise da «|», coi conti già fatti.
+fn modelli() -> [&'static str; 3] {
+    [
+        say(
+            "Voce|Previsto|Speso|Resta\nCasa|700|700|=B2-C2\nSpesa|400|312.5|=B3-C3\nTrasporti|80|64|=B4-C4\nBollette|150|138.2|=B5-C5\nSalute|60|0|=B6-C6\nSvago|120|95|=B7-C7\nAltro|90|41|=B8-C8\n\nTotale|=SUM(B2:B8)|=SUM(C2:C8)|=B10-C10",
+            "Item|Planned|Spent|Left\nHome|700|700|=B2-C2\nGroceries|400|312.5|=B3-C3\nTransport|80|64|=B4-C4\nBills|150|138.2|=B5-C5\nHealth|60|0|=B6-C6\nLeisure|120|95|=B7-C7\nOther|90|41|=B8-C8\n\nTotal|=SUM(B2:B8)|=SUM(C2:C8)|=B10-C10",
+        ),
+        say(
+            "Voce|Quantità|Prezzo|Importo\nPrimo lavoro|1|500|=B2*C2\nOre in più|8|35|=B3*C3\nMateriale|2|60|=B4*C4\nTrasporto|1|45|=B5*C5\n\nImponibile|||=SUM(D2:D5)\nIVA al|22||=D7*B8/100\nTotale|||=D7+D8",
+            "Item|Quantity|Price|Amount\nMain job|1|500|=B2*C2\nExtra hours|8|35|=B3*C3\nMaterials|2|60|=B4*C4\nDelivery|1|45|=B5*C5\n\nSubtotal|||=SUM(D2:D5)\nVAT at|22||=D7*B8/100\nTotal|||=D7+D8",
+        ),
+        say(
+            "Giorno|Entrata|Uscita|Pausa|Ore\nLunedì|9|18|1|=C2-B2-D2\nMartedì|9|18|1|=C3-B3-D3\nMercoledì|9|18|1|=C4-B4-D4\nGiovedì|9|18|1|=C5-B5-D5\nVenerdì|9|17.5|0.5|=C6-B6-D6\n\nTotale||||=SUM(E2:E6)",
+            "Day|In|Out|Break|Hours\nMonday|9|18|1|=C2-B2-D2\nTuesday|9|18|1|=C3-B3-D3\nWednesday|9|18|1|=C4-B4-D4\nThursday|9|18|1|=C5-B5-D5\nFriday|9|17.5|0.5|=C6-B6-D6\n\nTotal||||=SUM(E2:E6)",
+        ),
+    ]
 }
 
 pub(crate) fn read(sheet: &mut Grid, name: &str, data: &[u8]) -> Result<(), Error> {
@@ -373,6 +393,7 @@ impl Griglia {
             copied: None,
             dirty: false,
             import_failed: err.is_some(),
+            nome: "Senza titolo",
             note: note.into(),
             stat: String::new(),
             ver: 0,
@@ -762,7 +783,7 @@ impl Griglia {
         let name = match own {
             Some(f) => cx.fs.node(f).name.clone(),
             None => {
-                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo", |f| cx.fs.node(f).name.as_str());
+                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or(tr(self.nome), |f| cx.fs.node(f).name.as_str());
                 cx.fs.free_name(docs, &format!("{}.csv", n.rsplit_once('.').map_or(n, |(s, _)| s)))
             }
         };
@@ -862,7 +883,7 @@ impl App for Griglia {
     }
 
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| self.nome.into())
     }
 
     fn size(&self) -> (i32, i32) {
@@ -871,6 +892,37 @@ impl App for Griglia {
 
     fn min_size(&self) -> (i32, i32) {
         (345, 245)
+    }
+
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&["Vuoto", "Spese del mese", "Preventivo", "Ore di lavoro"], (148, 96))
+    }
+
+    fn modello(&mut self, k: usize, _ora: u32) {
+        self.nome = self.modelli().0[k];
+        for (r, l) in modelli()[k - 1].split('\n').enumerate() {
+            for (c, t) in l.split('|').enumerate() {
+                let _ = self.sheet.set(r, c, t.as_bytes());
+            }
+        }
+    }
+
+    /// Le prime celle: le parole a sinistra, i numeri a destra, la prima riga in testa.
+    fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &crate::theme::Theme) {
+        let (cols, rh) = (self.used().1.clamp(3, 5) as i32 + 1, 10);
+        let (w, muto) = (r.w / cols, |k| crate::geom::mix(th.window, th.text, k));
+        p.fill(Rect::new(r.x + 1, r.y + 4, r.w - 2, rh), crate::geom::mix(th.window, th.accent, 40));
+        for i in 0..(r.h - 6) / rh {
+            let y = r.y + 4 + i * rh;
+            p.fill(Rect::new(r.x + 1, y + rh - 1, r.w - 2, 1), th.sep);
+            for c in 0..cols {
+                let (t, tipo) = self.shown(i as usize, c as usize);
+                let l = (t.chars().count() as i32 * 5 / 2).min(w - 8);
+                if l > 0 {
+                    p.fill(Rect::new(if tipo > 0 { r.x + (c + 1) * w - 4 - l } else { r.x + c * w + 6 }, y + 3, l, 3), muto(if i == 0 { 220 } else if c == 0 { 150 } else { 90 }));
+                }
+            }
+        }
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {

@@ -775,6 +775,8 @@ pub enum Chiede {
     Menu(Vec<MenuItem>, i32, i32),
     /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.
     Colore(Colore),
+    /// Il foglio diventa di quest'altra app, col suo file: stesso posto, stessa finestra.
+    Diventa(alloc::boxed::Box<dyn App>, Option<Id>),
     Chiudi,
 }
 
@@ -808,6 +810,15 @@ pub trait App {
     }
     /// Il colore scelto (`Chiede::Colore`); `None` è «senza colore».
     fn colore(&mut self, _cx: &mut Ctx, _id: u16, _c: Option<u32>) {}
+    /// L'inizio (`apps/inizio.rs`): i nomi dei modelli da cui partire, il primo è il foglio vuoto, e quanto è grande
+    /// la loro pagina in piccolo.
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&[], (0, 0))
+    }
+    /// Il foglio, ancora vuoto, prende il modello `k`; `ora` è adesso (minuti dal 1/1/2026).
+    fn modello(&mut self, _k: usize, _ora: u32) {}
+    /// Il foglio in piccolo, nella pagina `r`.
+    fn in_piccolo(&self, _p: &mut Painter, _r: Rect, _th: &Theme) {}
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
     fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
         None
