@@ -1,0 +1,19 @@
+[package]
+name = "hmac"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "I programmi del Mac su HaikuOS: caricatore Mach-O e libreria di sistema scritti da noi, in un programma solo che gira nella loro sandbox. Dalla documentazione pubblica e dai formati, nessun codice di Apple o di Darling."
+
+[dependencies]
+# Funzioni matematiche (MIT, del progetto Rust).
+libm = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
