@@ -416,7 +416,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
-    let suo = link.is_none() && [".deb", ".rpm", ".sh"].iter().any(|e| file(e));
+    let suo = link.is_none() && [".deb", ".rpm", ".sh", ".appimage"].iter().any(|e| file(e));
     let base = cosa.rsplit('/').next().unwrap_or(cosa);
     let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
@@ -424,6 +424,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let trovato = match link {
         Some(l) => Some(progetto::prendi(&mut cat.rete, l)?),
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
+        None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, &leggi()?)?)),
         None if file(".sh") => {
             let (p, src) = crate::cantiere::installer(base, leggi()?);
             Some(Trovato::Sorgenti(p, src, Come::Script))
@@ -499,7 +500,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     passo(16, "Guardo di cosa ha bisogno");
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
     let ha = |r: &[String], n: &str| r.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
-    let x11 = X11.iter().any(|f| ha(&resto, f));
+    // Un AppImage può portarsele dentro.
+    let x11 = X11.iter().any(|f| ha(&resto, f)) || fab.file.keys().any(|n| n.starts_with("opt/") && ["/libX11.so.6", "/libxcb.so.1"].iter().any(|l| n.ends_with(l)));
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
     let mut sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
     let vecchie = x11 && sue.is_empty();
@@ -671,8 +673,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         if let Some(f) = fab.file.get_mut("usr/bin/bwrap") {
             *f = pronto(BWRAP.into(), EXEC);
         }
-        // Python cerca le librerie nell'elenco di `ldconfig`.
-        if fab.file.contains_key("usr/bin/python3") {
+        // Python e qualche AppImage cercano le librerie nell'elenco di `ldconfig`.
+        if fab.file.contains_key("usr/bin/python3") || fab.file.keys().any(|n| n.ends_with("/AppRun")) {
             fab.file.insert("usr/sbin/ldconfig".into(), pronto(LDCONFIG.into(), EXEC));
         }
         // Chiudere e ridurre stanno già nel titolo del foglio.

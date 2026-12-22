@@ -80,7 +80,8 @@ fn keys() -> impl Iterator<Item = (u8, Vec<char>)> {
 }
 
 /// La tastiera come la descrive `xkb` (formato 1): il programma la legge da un file.
-/// `AltGr` non serve a nessuno, ma Xwayland rifiuta una mappa senza modificatori con un nome.
+/// `AltGr`, la spia e i tipi che nessun tasto usa sono per Xwayland: senza modificatori con un nome rifiuta la mappa, senza
+/// spie cade se gliele chiedono, i primi quattro tipi se mancano li inventa sbagliati, e di un tipo senza nomi perde la misura.
 fn keymap() -> String {
     let (mut codes, mut syms) = (String::new(), String::new());
     for (k, c) in keys() {
@@ -90,19 +91,21 @@ fn keymap() -> String {
     }
     for (k, _, n) in NAMED {
         codes += &format!("<K{k}>={};", k + 8);
-        syms += &format!("key <K{k}>{{type=\"O\",[{n}]}};");
+        syms += &format!("key <K{k}>{{type=\"ONE_LEVEL\",[{n}]}};");
     }
+    let two: String = ["TWO_LEVEL", "ALPHABETIC", "KEYPAD"].iter().map(|n| format!("type \"{n}\"{{modifiers=Shift;map[Shift]=Level2;level_name[Level1]=\"a\";level_name[Level2]=\"b\";}};")).collect();
     let four = |n: &str, m: &str| {
         let lock = if n == "L" { "map[Lock]=Level2;map[Lock+Mod5]=Level4;" } else { "" };
         format!("type \"{n}\"{{modifiers={m};map[Shift]=Level2;map[Mod5]=Level3;map[Shift+Mod5]=Level4;{lock}level_name[Level1]=\"a\";level_name[Level2]=\"b\";level_name[Level3]=\"c\";level_name[Level4]=\"d\";}};")
     };
     format!(
-        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}}};\nxkb_types \"h\"{{virtual_modifiers AltGr;type \"O\"{{modifiers=none;level_name[Level1]=\"a\";}};{}{}}};\n\
+        "xkb_keymap{{xkb_keycodes \"h\"{{minimum=8;maximum=255;{codes}indicator 1=\"Caps Lock\";}};\nxkb_types \"h\"{{virtual_modifiers AltGr;type \"ONE_LEVEL\"{{modifiers=none;level_name[Level1]=\"a\";}};\
+         {}{}{}}};\n\
          xkb_compatibility \"h\"{{interpret Shift_L{{action=SetMods(modifiers=Shift);}};interpret Shift_R{{action=SetMods(modifiers=Shift);}};\
          interpret Control_L{{action=SetMods(modifiers=Control);}};interpret Alt_L{{action=SetMods(modifiers=Mod1);}};\
-         interpret ISO_Level3_Shift{{action=SetMods(modifiers=Mod5);}};interpret Caps_Lock{{action=LockMods(modifiers=Lock);}};}};\n\
+         interpret ISO_Level3_Shift{{action=SetMods(modifiers=Mod5);}};interpret Caps_Lock{{action=LockMods(modifiers=Lock);}};indicator \"Caps Lock\"{{modifiers=Lock;}};}};\n\
          xkb_symbols \"h\"{{name[Group1]=\"Italian\";{syms}modifier_map Shift{{<K42>,<K54>}};modifier_map Lock{{<K58>}};modifier_map Control{{<K29>}};modifier_map Mod1{{<K56>}};modifier_map Mod5{{<K100>}};}};}};\n",
-        four("F", "Shift+Mod5"), four("L", "Shift+Lock+Mod5"),
+        two, four("F", "Shift+Mod5"), four("L", "Shift+Lock+Mod5"),
     )
 }
 

@@ -5,7 +5,7 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
 
 ## 0. Installare un'app Linux (22/12/2026)
 
-`apt install htop` nel Terminale, il nome (o un link GitHub) scritto nella finestra Installa, o un file `.deb`, `.rpm` o `.sh` aperto
+`apt install htop` nel Terminale, il nome (o un link GitHub) scritto nella finestra Installa, o un file `.deb`, `.rpm`, `.AppImage` o `.sh` aperto
 (doppio clic, o `apt install ./file`). In ogni caso:
 
 1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
@@ -42,6 +42,11 @@ pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, 
 perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
 programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
 
+**AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
+non parte mai durante l'installazione. I file vanno in `opt/nome`, scheda e icona dove le cercano tutti; le librerie che un AppImage dà
+per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ubuntu, anche se ne porta una sua. Provati: Scribus
+1.6.7 e Avidemux 2.8.1. Anche da un link GitHub, se il progetto non pubblica altro. Fino a 1 GB, perché sta in memoria.
+
 **Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
 amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
 quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
@@ -62,8 +67,8 @@ doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi 
 | python3 | 45 MB | 19 s |
 | vim | 92 MB | 37 s |
 
-**Non si può (e lo dice):** app che sanno parlare solo X11 (§0.3), servizi di sistema, chi genera codice mentre gira (Node
-normale, Java), pacchetti solo per altri processori.
+**Non si può (e lo dice):** servizi di sistema, pacchetti solo per altri processori. Node, Java e Chromium generano codice mentre
+girano, e funzionano ([process-cushion.md](process-cushion.md) §6).
 
 Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
 
@@ -227,13 +232,20 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
    che leggiamo direttamente; copiamo solo il riquadro che dice di aver cambiato. Finestre, menu e sottomenu (girati o spostati se escono dallo schermo),
    dialoghi, misura, tastiera italiana (`keymap`), rotella, forma del puntatore, appunti di testo.
 2. **Nell'officina**: chi usa GTK 3 e 4, Qt 5 e 6 o SDL porta con sé anche le icone, le impostazioni e il pezzo che parla Wayland.
-   Restano fuori scheda video, D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
+   Restano fuori D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
    elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
 3. **Apri e Salva** (`cushion/src/dbus.rs`): l'app trova un D-Bus con un servizio solo, quello con cui le app Linux chiedono un file
    (`org.freedesktop.portal.FileChooser`). Diventa un `screen::Pick`, come per Windows: si apre la finestra File, e l'app vede solo il file
    scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (18 KB, `LD_PRELOAD`).
 4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
+
+5. **Finestre di tipo vecchio** (`cushion/src/xwm.rs`): chi sa solo X11 si porta dietro `Xwayland`, che gira nella sua sandbox e fa di ogni
+   finestra una superficie Wayland. Il gestore delle finestre è il nostro: misura, posto, menu, tastiera, titolo, chiudere, appunti.
+6. **Suono** (`cushion/src/pulse.rs`): il protocollo di PulseAudio verso il motore audio del sistema (`World::audio`); chi usa ALSA ci passa
+   con un pezzo di `libasound2-plugins`. Provato campione per campione.
+7. **3D**: OpenGL e Vulkan li fa Mesa col processore (`TRE_D` e `MESA` nell'officina). Il nostro motore grafico, quando sarà pronto, prende il suo
+   posto con una scheda in `usr/share/vulkan/icd.d`: sopra Vulkan, Mesa sa già fare OpenGL (Zink).
 
 **Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 
@@ -242,15 +254,17 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 | Ufficio e testo | LibreOffice Writer (in italiano: scritto e salvato nei Documenti), AbiWord, Gnumeric, Mousepad, editor di testo di GNOME, FeatherPad, TeXstudio |
 | PDF e appunti | Evince, Okular (senza le icone della barra), Xournal++ |
 | Immagini e disegno | Inkscape, darktable, gThumb, Drawing |
-| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE |
+| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
+| Giochi 3D (col processore) | OpenArena, Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: si arriva al menu, non misurati in gioco |
+| Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
+| X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
 | Strumenti | Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
 
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** chi sa solo X11, per esempio GIMP 2.10 (si rifiuta, dicendolo); chi vuole OpenGL o Vulkan (giochi 3D, Blender); Audacity (memoria condivisa di System V, e comunque manca l'audio); Firefox e Chromium, che in Ubuntu sono solo `snap`; le app Electron
-(Visual Studio Code, Discord, Slack), perché il loro JavaScript scrive codice mentre gira. Provati davvero solo GIMP e Audacity: per gli altri il motivo basta. **Mancano a tutte:** audio, accelerazione video,
-trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Cosa non parte:** i programmi a 32 bit (Steam); chi vuole un altro terminale dentro (`/dev/ptmx`); Audacity (memoria condivisa di System V);
+Firefox e Chromium, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
