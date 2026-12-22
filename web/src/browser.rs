@@ -823,19 +823,13 @@ impl Browser {
         let Some(p) = self.videos.iter_mut().find(|v| v.0 == url && v.1.src == src) else { return false };
         p.1.playing = !p.1.playing;
         p.1.sound |= p.1.playing;
-        if !p.1.playing {
-            p.1.audio.as_mut().map(|a| a.out.clear());
-        }
         true
     }
 
-    /// Campioni L,R a 48 kHz dei video che suonano nella pagina davanti, aggiunti a `out` (il
-    /// primo video con suono; gli altri restano muti).
-    pub fn sound(&mut self, out: &mut alloc::collections::VecDeque<i16>) {
-        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
-        if let Some(a) = self.videos.iter_mut().filter(|v| v.0 == url && v.1.playing && v.1.sound).find_map(|v| v.1.audio.as_mut()) {
-            out.extend(a.out.drain(..));
-        }
+    /// Il video che si sente nella pagina davanti: il primo col suono, gli altri restano muti.
+    pub fn suona(&mut self) -> Option<&mut crate::video::Player> {
+        let url = self.tab().current().map(|e| e.url.clone())?;
+        self.videos.iter_mut().find(|v| v.0 == url && v.1.playing && v.1.sound && v.1.audio.is_some()).map(|v| &mut v.1)
     }
 
     /// Caratteri e immagini di sfondo, che si conoscono solo dopo il layout: scaricati, si rifà.

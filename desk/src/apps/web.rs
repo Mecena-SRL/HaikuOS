@@ -13,6 +13,7 @@ use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
 use crate::paint::{Bitmap, Painter};
+use crate::suono::{voce_di, Nastro, Stato};
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::{self, TextField};
@@ -262,6 +263,8 @@ pub struct Web {
     anim: (u32, u32, f32),
     /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
     vid: (u32, bool),
+    /// Il suono del video che si sente: di quale, e la sua voce.
+    nastro: (String, Nastro),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -347,6 +350,7 @@ impl Web {
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
             vid: (0, false),
+            nastro: Default::default(),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -1303,6 +1307,8 @@ impl Web {
                 if !self.open_pick(cx, id, at) {
                     self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
                 }
+            } else if let Some(v) = u.strip_prefix("video:") {
+                self.live(|w| w.b.toggle_video(v));
             } else {
                 self.ask(&u);
             }
@@ -1631,6 +1637,10 @@ impl App for Web {
                 return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
             }
             self.b.tabs[self.b.active].focus = None;
+            // Un filmato parte e si ferma, col suo suono.
+            if let Some(v) = u.strip_prefix("video:") {
+                return self.live(|w| w.b.toggle_video(v));
+            }
             open(self, cx, u);
         }
     }
@@ -1702,9 +1712,18 @@ impl App for Web {
             self.vid.1 = true;
             redraw = true;
         }
-        // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
-        if !self.bg.0 && cx.media.sound.len() < 96_000 {
-            self.b.sound(&mut cx.media.sound);
+        // Il suono del video lo fa il sistema, e le immagini vanno al tempo della scheda.
+        match self.b.suona().filter(|_| !self.bg.0) {
+            Some(v) => {
+                if self.nastro.0 != v.src {
+                    self.nastro = (v.src.clone(), Nastro::default());
+                }
+                if let Stato::Qui(ms) = self.nastro.1.passo(v.audio.as_mut(), v.pos, true, dt, |s| s.and_then(voce_di)) {
+                    v.segui(ms);
+                    self.nastro.1.a(v.pos);
+                }
+            }
+            None => self.nastro = Default::default(),
         }
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
@@ -1837,7 +1856,7 @@ impl App for Web {
         self.bar.on = false;
         let on = self.link_at(x, y).or_else(|| self.cells.iter().find(|c| c.0.contains(x, y)).map(|c| c.1.clone()));
         if let Some(u) = on {
-            self.target = u;
+            self.target = u.strip_prefix("video:").map(String::from).unwrap_or(u);
             let mut v = vec![
                 MenuItem::new("Apri il collegamento", "", LINK),
                 MenuItem::new("Apri in una nuova scheda", "Ctrl clic", LINK_TAB).sym(Sym::Tabs),
