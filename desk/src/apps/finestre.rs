@@ -32,6 +32,9 @@ const VOCI: u16 = 4096;
 /// Le risposte alla domanda sulla rete.
 const CONSENTI: u16 = VOCI;
 const NEGA: u16 = VOCI - 1;
+/// E quelli della fascia di un indirizzo da aprire.
+const APRI: u16 = VOCI - 2;
+const LASCIA: u16 = VOCI - 3;
 
 /// Le voci da `da` in poi, più dentro del livello `sopra`, come le vuole il sistema: i menu dentro ai menu sono in fila
 /// («Esporta › PNG»).
@@ -118,9 +121,11 @@ impl Programma {
         if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
             env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
         }
+        // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
+        let qui = if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
-        Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, casa, None, Some(Vec::new()))
+        Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))
     }
 
     fn finestra(&mut self, id: u32) -> Option<&mut Window> {
@@ -332,14 +337,25 @@ impl App for Finestra {
         // c'è da dire com'è finita.
         (self.id == 0 && (Rc::strong_count(&self.g) > 1 || self.g.borrow().fine.as_ref().is_some_and(|f| f.is_empty()))).then_some(Chiede::Chiudi)
     }
-    /// Vuole la rete per la prima volta: finché la persona non decide, resta fermo.
+    /// Vuole la rete per la prima volta, e resta fermo finché la persona non decide; o vuole aprire un indirizzo nel
+    /// Browser, che è rete anche quella: si chiede ogni volta.
     fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
-        self.g.borrow().run.as_ref().filter(|r| r.asks_net()).map(|_| Fascia {
+        let nome = self.kind().name();
+        let mut g = self.g.borrow_mut();
+        let r = g.run.as_mut()?;
+        let (testo, verbo, chiudi) = if r.asks_net() {
+            (crate::lang::tr("vuole usare la rete.").into(), ("Consenti", CONSENTI), NEGA)
+        } else {
+            let l = r.screen().link.as_ref()?;
+            let sito = l.split('/').nth(2).unwrap_or("");
+            (format!("{} {}.", crate::lang::tr("vuole aprire"), sito.rsplit('@').next().unwrap_or("")), ("Apri", APRI), LASCIA)
+        };
+        Some(Fascia {
             sym: Sym::Wifi,
-            testo: format!("«{}» {}", self.kind().name(), crate::lang::tr("vuole usare la rete.")),
+            testo: format!("«{nome}» {testo}"),
             avviso: false,
-            verbo: Some(("Consenti".into(), CONSENTI, crate::ui::Peso::Principale)),
-            chiudi: Some(NEGA),
+            verbo: Some((verbo.0.into(), verbo.1, crate::ui::Peso::Principale)),
+            chiudi: Some(chiudi),
         })
     }
     /// Decide il programma, che magari chiede di salvare. Se non risponde neanche alla seconda volta si ferma.
@@ -474,8 +490,11 @@ impl App for Finestra {
     fn menu_apre(&mut self) {
         self.g.borrow_mut().manda(self.id, Event::Menu(0));
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if id == CONSENTI || id == NEGA {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if id == APRI || id == LASCIA {
+            let l = self.g.borrow_mut().run.as_mut().and_then(|r| r.screen().link.take());
+            cx.reqs.extend(l.filter(|_| id == APRI).map(|l| Req::To(AppKind::Browser, l)));
+        } else if id == CONSENTI || id == NEGA {
             self.g.borrow_mut().run.iter_mut().for_each(|r| r.allow_net(id == CONSENTI));
         } else if id > VOCI {
             self.menu = None;

@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -109,10 +109,12 @@ impl App for Editor {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k));
+        if self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k)) {
+            self.sync();
+        }
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
-        self.sent.disegna(p, &th, r, &self.buf, None);
+        self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)
@@ -129,8 +131,11 @@ impl App for Editor {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
     }
     /// Ctrl+lettera e tasti F prima del sistema (come Kate); Ctrl+N, W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {

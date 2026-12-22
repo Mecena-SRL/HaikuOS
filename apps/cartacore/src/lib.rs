@@ -28,7 +28,6 @@ pub const SLOTS: usize = 224 + EXTRA.len();
 /// Passi dello zoom.
 const ZOOMS: [i32; 11] = [50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 /// Voci della struttura: id da qui in su (+ riga).
-const NAV_ID: u16 = 10000;
 
 pub fn slot_char(i: usize) -> char {
     if i < 224 {
@@ -85,8 +84,7 @@ pub struct Carta {
     pub zoom: Option<i32>,
     /// Pagine A4 o testo che scorre; `None`: pagine se c'è posto.
     pub pages: Option<bool>,
-    /// Pannello Struttura (F5).
-    pub nav: bool,
+    /// Aperto il menu degli stili.
     popup: bool,
     /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
     dx: i32,
@@ -112,8 +110,9 @@ impl Carta {
         for (r, l) in side.runs.iter_mut().zip(&lines) {
             r.resize(chars(l), 0);
         }
-        let t = Testo::with_side(&lines.join("\n"), "documento", side);
-        Carta { t, zoom: None, pages: None, nav: false, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
+        t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
@@ -144,15 +143,10 @@ impl Carta {
         self.t.m.lh + 12
     }
 
-    fn nav_w(&self) -> i32 {
-        let m = self.t.m;
-        if self.nav { (m.w * 26 / 100).clamp(m.fs * 10, m.fs * 18).min(m.w / 2) } else { 0 }
-    }
-
     /// Area del documento: x, y, w, h.
     fn view(&self) -> [i32; 4] {
         let m = self.t.m;
-        let (x, y) = (self.nav_w(), self.tb_h() + self.t.riga_h());
+        let (x, y) = (self.t.sx(), self.tb_h() + self.t.riga_h());
         [x, y, (m.w - x).max(1), (m.h - y - self.t.bar_h()).max(1)]
     }
 
@@ -572,23 +566,13 @@ impl Carta {
             61 => self.split(SECT_NEXT),
             62 => self.split(SECT_CONT),
             63 => self.para(|t| t & !BREAK),
-            70 => self.nav = !self.nav,
+            70 => _ = self.t.posti.key(K_F1 + 8, &self.t.m),
             71 => self.pages = Some(!self.paged()),
             72 => self.zoom_step(true),
             73 => self.zoom_step(false),
             74 => self.zoom = Some(100),
             75 => self.zoom = None,
             80 => self.popup = !was,
-            NAV_ID.. => {
-                let r = (id - NAV_ID) as usize;
-                if r < self.t.lines.len() {
-                    self.t.go(at(r, 0), false);
-                    self.layout();
-                    self.scroll = self.lay[self.vis_of(self.t.cur)].y - self.page().2.min(GAP);
-                    self.clamp_scroll();
-                    return Some(false);
-                }
-            }
             _ => return None,
         }
         Some(self.t.ver != v)
@@ -629,7 +613,20 @@ impl Carta {
     /// Un messaggio della scrivania (tasto, clic, voce del ☰, misure): `None` se non lo usa,
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
-        let v = self.t.ver;
+        let (v, era) = (self.t.ver, (self.t.cur, self.t.anchor));
+        if self.t.lato_key(k) {
+            // Una riga della barra laterale: un titolo va in cima, un punto trovato in vista.
+            if (self.t.cur, self.t.anchor) != era {
+                self.layout();
+                if self.t.anchor.is_none() {
+                    self.scroll = self.lay[self.vis_of(self.t.cur)].y - self.page().2.min(GAP);
+                    self.clamp_scroll();
+                } else {
+                    self.follow();
+                }
+            }
+            return Some(false);
+        }
         if k & K_SYS != 0 {
             if k & SYS_RIGA != 0 {
                 self.dx = (k & 0xFFF) as i32;

@@ -37,6 +37,8 @@ pub struct Caselle {
     pub ora: u32,
     /// Ci sono ancora tasti da mandare.
     pub coda: bool,
+    /// Le righe che scorrono di lato (comando 18).
+    pub righe: crate::anteprima::Righe,
 }
 
 /// Quanto si aspetta il cuore prima di credere a quel che dichiara.
@@ -132,6 +134,7 @@ impl Caselle {
     /// Da chiamare prima e dopo il disegno dei comandi.
     pub fn inizio(&mut self) {
         self.n = 0;
+        self.righe.inizio();
     }
     pub fn fine(&mut self) {
         self.v.truncate(self.n);

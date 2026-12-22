@@ -87,7 +87,7 @@ prova-spectre = []
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
 hpk-test = ["dep:haiku-pkg"]
-# Prova in QEMU: programmi Windows veri presi da una cartella del PC (scripts/test-win.sh).
+# Prova in QEMU: programmi Windows veri, dati da fuori con `-fw_cfg` (scripts/test-win.sh, scripts/test-win-app.sh).
 win-test = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
@@ -117,8 +117,6 @@ ipv6-test = []
 tls-test = ["dns-test"]
 # Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
 web-test = ["tls-test"]
-# Prova in QEMU: il programma Windows `$WIN_APP` in Download (scripts/test-win-app.sh).
-win-app = []
 # Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
 dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.

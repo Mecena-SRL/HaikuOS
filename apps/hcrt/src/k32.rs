@@ -45,16 +45,16 @@ extern "system" {
 static mut BORN: Option<u64> = None;
 
 /// Testo stretto del programma come largo, con lo zero; nullo resta nullo.
-struct Wide(Vec<u16>);
-unsafe fn w(p: *const u8) -> Wide {
+pub struct Wide(Vec<u16>);
+pub unsafe fn w(p: *const u8) -> Wide {
     Wide(if p.is_null() { Vec::new() } else { wide(bytes(p)) })
 }
 impl Wide {
-    fn p(&self) -> *const u16 {
+    pub fn p(&self) -> *const u16 {
         if self.0.is_empty() { null() } else { self.0.as_ptr() }
     }
 }
-unsafe fn err(e: u32) -> u32 {
+pub unsafe fn err(e: u32) -> u32 {
     SetLastError(e);
     0
 }
@@ -253,7 +253,12 @@ k! {
     fn CopyFileExW(a: *const u16, b: *const u16, _f: usize, _d: usize, _c: usize, fl: u32) -> i32 { CopyFileW(a, b, fl as i32 & 1) }
     fn SearchPathW(dir: *const u16, name: *const u16, ext: *const u16, n: u32, o: *mut u16, part: *mut *mut u16) -> u32 {
         let mut f = units(name).to_vec();
-        if !ext.is_null() && !f.contains(&46) { f.extend_from_slice(units(ext)); }
+        if !ext.is_null() && !f.iter().rev().take_while(|c| !matches!(**c, 47 | 92)).any(|c| *c == 46) { f.extend_from_slice(units(ext)); }
+        // Un percorso intero non si cerca.
+        if f.get(1) == Some(&58) || matches!(f.first(), Some(47 | 92)) {
+            f.push(0);
+            return if GetFileAttributesW(f.as_ptr()) != u32::MAX { GetFullPathNameW(f.as_ptr(), n, o, part) } else { err(2) };
+        }
         let var = |k: &[u8]| { let (k, mut b) = (wide(k), vec![0; 32768]); let n = GetEnvironmentVariableW(k.as_ptr(), b.as_mut_ptr(), 32768); b.truncate(n as usize); b };
         let mut exe = vec![0; 1024];
         let n0 = GetModuleFileNameW(0, exe.as_mut_ptr(), 1024) as usize;
@@ -677,9 +682,7 @@ k! {
     fn SetDefaultDllDirectories(_f: u32) -> i32 { 1 }
     fn DisableThreadLibraryCalls(_m: usize) -> i32 { 1 }
     fn RegisterApplicationRestart(_p: usize, _f: u32) -> i32 { 0 }
-    // Processi figli, pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
-    fn CreateProcessW(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
-    fn CreateProcessA(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
+    // Pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
     fn CreateNamedPipeW(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
     fn CreateNamedPipeA(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
     fn ConnectNamedPipe(_h: Handle, _o: usize) -> i32 { err(6) as i32 }
@@ -691,8 +694,6 @@ k! {
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
     fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
-    /// `OVERLAPPED`: da noi leggere e scrivere finisce subito, l'esito è già lì.
-    fn GetOverlappedResult(_h: Handle, o: *const usize, n: *mut u32, _wait: i32) -> i32 { *n = *o.add(1) as u32; (*o as i32 == 0) as i32 }
     fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
     /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
     fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {

@@ -75,6 +75,9 @@ pub struct Win {
     fascia_r: [Rect; 2],
     /// I comandi della scelta multipla come sono disegnati (`ui::scelti`).
     scelti_r: Vec<(Rect, u16)>,
+    /// La cosa appena fatta (`App::fatto`), da quando, e dov'è il suo biglietto «Annulla».
+    fatto: Option<(crate::app::Fatto, u32)>,
+    fatto_r: Rect,
     /// Fascicolo del foglio (0 = da solo): si vede solo quello davanti, gli altri sono posati.
     pub stack: u32,
     /// Il suo posto fra le schede, e le righe delle schede sotto l'intestazione.
@@ -156,6 +159,8 @@ enum Drag {
     Bordo { id: u32, k: u8, da: i32 },
     /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
     Campo { id: u32, x: i32, y: i32 },
+    /// Il dito su una riga che scorre di lato.
+    Riga(scorri::Dito),
     /// Cursore delle Regolazioni (10 luce, 11 volume).
     Slider(u8),
     /// Pezzo del player di sistema che si trascina, con la sua zona.
@@ -483,6 +488,9 @@ pub struct Desk {
     toasts: Vec<(Notif, u32)>,
     /// Ultimo foglio chiuso, da riaprire per 8 s («Foglio chiuso · Annulla»).
     closed: Option<(Win, u32)>,
+    /// La riga lasciata che torna a posto o se ne va, e le righe degli avvisi.
+    riga_va: Option<scorri::Lasciata>,
+    avvisi_righe: crate::anteprima::Righe,
     /// Il biglietto «Annulla» com'è stato disegnato (vuoto: non c'è).
     annulla_r: Rect,
     pub menu_items: Vec<MenuItem>,
@@ -614,6 +622,8 @@ pub struct Desk {
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
+    /// Il nome dei tasti a solo segno dentro i fogli (`Painter::nome`), per il cartellino.
+    nomi: Vec<(u32, Rect, String)>,
     /// Il comando sotto il puntatore, per il cartellino grande.
     spiega: Option<spiega::Spiega>,
     /// I comandi proposti sotto la casella di Cerca del titolo.
@@ -727,6 +737,7 @@ mod spiega;
 mod comandi;
 mod posto;
 mod schede;
+mod scorri;
 pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
@@ -816,6 +827,8 @@ impl Desk {
             notifs: Vec::new(),
             toasts: Vec::new(),
             closed: None,
+            riga_va: None,
+            avvisi_righe: Default::default(),
             annulla_r: Rect::default(),
             menu_items: Vec::new(),
             menu_at: (0, 0),
@@ -896,6 +909,7 @@ impl Desk {
             ptr_hide: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
+            nomi: Vec::new(),
             spiega: None,
             comandi: Default::default(),
             posto: Default::default(),
@@ -1307,7 +1321,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), scelti_r: Vec::new(), fatto: None, fatto_r: Rect::default(), stack: 0, ord: id, righe: Default::default(), head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2847,6 +2861,7 @@ impl Desk {
         busy |= self.pagina() && self.ia_tick();
         busy |= self.spiega_tick();
         busy |= self.posto_tick();
+        busy |= self.dito_tick();
         // Fermo su un file col destro giù: non lo si sta portando, il menu si apre.
         if let Some((x, y)) = self.destro.take_if(|_| self.tenuto.is_none_or(|t| now.wrapping_sub(t.2) >= 300)) {
             self.right_click(x, y);
@@ -3775,7 +3790,18 @@ impl Desk {
             return Some(t);
         }
         let d = self.riga_alta(i).filter(|(r, _)| r.contains(x, y) && !self.wins[i].app.has_toolbar()).map_or((0, 0), |(_, d)| d);
-        self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s))
+        let suo = self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s));
+        let (id, s) = (self.wins[i].id, self.scale);
+        suo.or_else(|| {
+            let n = self.nomi.iter().rev().find(|n| n.0 == id && n.1.contains(x * s >> 8, y * s >> 8))?;
+            let l = |v: i32| v * 256 / s;
+            Some((Rect::new(l(n.1.x), l(n.1.y), l(n.1.w), l(n.1.h)), n.2.clone()))
+        })
+    }
+
+    /// Che cosa direbbe il cartellino sotto il puntatore (per le prove).
+    pub fn nome_sotto(&self) -> Option<String> {
+        self.cartellino_at(self.mx, self.my).map(|n| n.1)
     }
 
     /// Il foglio davanti, se in (x, y) ha un menu suo che gli sta sopra (`App::sopra`).
@@ -4210,7 +4236,9 @@ impl Desk {
             }
             Overlay::Notifications => {
                 if self.giorno_layout().r.contains(x, y) {
-                    self.notif_click(x, y);
+                    if !self.dito_premi(0, x, y) {
+                        self.notif_click(x, y);
+                    }
                     return;
                 }
                 self.overlay = Overlay::None;
@@ -4327,7 +4355,7 @@ impl Desk {
                 }
                 return self.touched(id);
             }
-            if self.campo_premi(i, x, y, clicks) || self.scelti_premi(i, x, y) {
+            if self.campo_premi(i, x, y, clicks) || self.scelti_premi(i, x, y) || self.fatto_premi(i, x, y) || self.dito_premi(id, x, y) {
                 return self.touched(id);
             }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
@@ -4433,6 +4461,7 @@ impl Desk {
             Drag::Gesto { ref mut fermo, .. } => *fermo = self.now,
             Drag::Scheda(q) => self.porta_scheda(q, x, y),
             Drag::Voce(q) => self.porta_voce(q, x, y),
+            Drag::Riga(q) => self.dito_tira(q, x, y),
             Drag::Move { id, dx, dy } => {
                 if let Some(i) = self.index(id) {
                     let wk = self.work();
@@ -4621,6 +4650,7 @@ impl Desk {
                 }
             }
             Drag::Voce(q) => self.posa_voce(q, x, y),
+            Drag::Riga(q) => self.dito_lascia(q, x),
             Drag::Indice { che, moving, .. } => {
                 self.drag = Drag::None;
                 self.ia_release(che, moving, x, y);
@@ -6901,7 +6931,7 @@ impl Desk {
         (self.mx, self.my) = at;
         // Chi si accende sotto il puntatore: li dice tutti chi disegna tutto.
         if clip == Rect::new(0, 0, self.dw, self.dh) {
-            (self.caldi, self.bordi) = (core::mem::take(&mut p.caldi), core::mem::take(&mut p.bordi));
+            (self.caldi, self.nomi, self.bordi) = (core::mem::take(&mut p.caldi), core::mem::take(&mut p.nomi), core::mem::take(&mut p.bordi));
         }
         drop(p);
         self.fonts = fonts;
@@ -7228,6 +7258,7 @@ impl Desk {
             cx.th = vero;
             self.wins[i].app.draw(&mut cx, p, area, fa);
             self.wins[i].scelti_r = self.wins[i].app.scelti().map_or(Vec::new(), |s| ui::scelti(p, cx.icons, &s, &th));
+            self.wins[i].paint_fatto(p, content, self.now, &th);
             p.mano = mano.filter(|_| !dentro);
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.

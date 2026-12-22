@@ -1052,7 +1052,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done: Rc::default(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }

@@ -2769,6 +2769,114 @@ fn main() {
             shot(&mut d, &dir, &format!("{n}_3"));
         }
     }
+    if want("sezioni") {
+        // Lato a pagine e sezioni: Testo (indice, trovati), Carta, File con sezioni piegate, Anteprima, Gestionale.
+        let mut d = new(12);
+        let f = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Code(_))).first().copied();
+        d.open(AppKind::Editor, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_testo");
+        d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+        d.type_text("let");
+        d.settle();
+        shot(&mut d, &dir, "sezioni_testo_trovati");
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        for (n, t) in [('1', "Il viaggio"), ('0', "Si parte da casa la mattina presto."), ('2', "La strada"), ('0', "Tre ore di mare e una di bosco."), ('2', "L'arrivo"), ('1', "Il ritorno"), ('0', "Più lento.")] {
+            d.key(Key::Char(n), Mods { ctrl: true, ..Mods::NONE });
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_carta");
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        shot(&mut d, &dir, "sezioni_file");
+        for n in ["Recenti", "Cerca"] {
+            let r = unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const haiku_desk::apps::files::Files) }.lato.testa(n);
+            if let Some(r) = r {
+                d.click(r.cx(), r.cy());
+                d.settle();
+                shot(&mut d, &dir, &format!("sezioni_file_{n}"));
+            }
+        }
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.docs, "Negozio.hbase");
+        d.open(AppKind::Base, f);
+        shot(&mut d, &dir, "sezioni_gestionale");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "manuale.pdf");
+        d.open(AppKind::Preview, f);
+        d.settle();
+        d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "sezioni_anteprima");
+    }
+    if want("anteprime") {
+        // Elenco con anteprima e tre colonne: Posta, poi la scelta, la riga tirata di lato, il biglietto.
+        let mut d = new(12);
+        let id = d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_posta");
+        let r = d.righe_di_lato(id);
+        if r.len() > 2 {
+            if d.ingressi.tocco {
+                let (x, y) = (r[2].cx(), r[2].cy());
+                let dito = |left| haiku_desk::input::Event::Button { left, right: false, middle: false };
+                d.pointer(x, y);
+                d.event(dito(true));
+                for k in 1..=4 {
+                    d.pointer(x - 40 * k, y);
+                    d.tick(d.now + 16);
+                    if k != 3 {
+                        shot(&mut d, &dir, &format!("anteprime_posta_tira{k}"));
+                    }
+                }
+                d.event(dito(false));
+                d.settle();
+            } else {
+                d.mods = Mods { ctrl: true, ..Mods::NONE };
+                d.click(r[2].cx(), r[2].cy());
+                d.mods = Mods::NONE;
+                shot(&mut d, &dir, "anteprime_posta_scelta");
+                d.key(Key::Char('e'), Mods::NONE);
+                d.settle();
+            }
+            shot(&mut d, &dir, "anteprime_posta_fatto");
+        }
+        messaggi_di_prova();
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "anteprime_messaggi");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_messaggi_1");
+        let mut d = new(12);
+        d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "anteprime_telefono");
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        shot(&mut d, &dir, "anteprime_contatti");
+        // Più stretta: due colonne, le cartelle si aprono sopra.
+        if !d.ingressi.tocco && d.w > 1000 {
+            let mut d = new(12);
+            let id = d.open(AppKind::Mail, None);
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 700, 560));
+            d.settle();
+            d.key(Key::Down, Mods::NONE);
+            shot(&mut d, &dir, "anteprime_posta_due");
+            d.set_frame(id, haiku_desk::geom::Rect::new(100, 80, 480, 560));
+            shot(&mut d, &dir, "anteprime_posta_una");
+        }
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

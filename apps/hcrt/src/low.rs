@@ -51,6 +51,7 @@ unsafe fn add(h: Handle, flags: u8) -> i32 {
 pub unsafe fn read(i: i32, b: *mut u8, n: usize) -> i32 {
     let (Some(f), mut got) = (fd(i), 0) else { return -1 };
     // 109: chi scriveva ha chiuso.
+    if f.0 == 4 { conio::lines(); }
     if ReadFile(f.0, b, n as u32, &mut got, 0) == 0 && GetLastError() != 109 { fail_os() } else { got as i32 }
 }
 pub unsafe fn write(i: i32, b: *const u8, n: usize) -> i32 {
