@@ -19,6 +19,7 @@ use crate::raster::Gradient;
 use crate::svg::{fx::Fx, Node, Svg};
 use crate::url::Url;
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -61,15 +62,20 @@ impl Rect {
         Rect { x, y, w: self.right().max(o.right()) - x, h: self.bottom().max(o.bottom()) - y }
     }
 
-    /// Parte in comune, se c'è.
-    fn meet(&self, o: &Rect) -> Option<Rect> {
+    /// Parte in comune, anche senza area se si toccano appena.
+    pub fn touch(&self, o: &Rect) -> Option<Rect> {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));
         let r = Rect { x, y, w: self.right().min(o.right()) - x, h: self.bottom().min(o.bottom()) - y };
-        (r.w > 0.0 && r.h > 0.0).then_some(r)
+        (r.w >= 0.0 && r.h >= 0.0).then_some(r)
+    }
+
+    /// Parte in comune, se c'è.
+    fn meet(&self, o: &Rect) -> Option<Rect> {
+        self.touch(o).filter(|r| r.w > 0.0 && r.h > 0.0)
     }
 
     /// Ristretto di `[alto, destra, basso, sinistra]`.
-    fn inset(&self, e: [f32; 4]) -> Rect {
+    pub fn inset(&self, e: [f32; 4]) -> Rect {
         Rect { x: self.x + e[3], y: self.y + e[0], w: (self.w - e[1] - e[3]).max(0.0), h: (self.h - e[0] - e[2]).max(0.0) }
     }
 }
@@ -593,24 +599,37 @@ impl Page {
 
     /// Riquadro (bordo) dell'elemento nella pagina, come appare con lo scorrimento `v`.
     pub fn box_of(&self, n: NodeId, v: &View) -> Option<Rect> {
-        let (_, mut r, mut place) = self.boxes[self.boxes.binary_search_by_key(&n, |b| b.0).ok()?];
+        self.seen_of(n, None, v).map(|r| r.0)
+    }
+
+    /// Come `box_of`, con la parte che resta dentro i riquadri che ritagliano, fino a quello di `root`.
+    pub fn seen_of(&self, n: NodeId, root: Option<NodeId>, v: &View) -> Option<(Rect, Option<Rect>)> {
+        let at = |n: NodeId| self.boxes.binary_search_by_key(&n, |b| b.0).ok().map(|i| self.boxes[i]);
+        let (_, mut r, mut place) = at(n)?;
+        let (mut c, mut cuts, end) = (Some(r), true, root.and_then(at).map(|b| b.2));
         while let Some(p) = self.places.get(place as usize) {
+            cuts &= Some(place) != end;
+            let mut all = |f: &dyn Fn(&mut Rect)| {
+                f(&mut r);
+                c.iter_mut().for_each(f);
+            };
             match &p.how {
                 How::Page => break,
+                How::Clip(b) if cuts => c = c.and_then(|c| c.touch(b)),
                 How::Clip(_) => {}
-                How::Pin(i) => r.y += self.pin_dy(*i, v),
+                How::Pin(i) => all(&|r| r.y += self.pin_dy(*i, v)),
                 How::Scroll(i) => {
                     let (sx, sy) = v.of(&self.scrollers[*i as usize]);
-                    (r.x, r.y) = (r.x - sx, r.y - sy);
+                    all(&|r| (r.x, r.y) = (r.x - sx, r.y - sy));
                 }
-                How::Turn(m, o, d) => {
-                    r = paint::turn(&r, m, *o);
+                How::Turn(m, o, d) => all(&|r| {
+                    *r = paint::turn(r, m, *o);
                     (r.x, r.y) = (r.x + d.0, r.y + d.1);
-                }
+                }),
             }
             place = p.up;
         }
-        Some(r)
+        Some((r, c))
     }
 
     /// Posizione verticale dell'ancora `frag` (frammento dell'URL, percent-decodificato).

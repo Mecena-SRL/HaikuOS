@@ -47,6 +47,8 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 
 /// Passi fra un controllo e l'altro.
 const CHUNK: i64 = 4096;
+/// Perché uno script troppo lungo si ferma.
+pub const LATE: &str = "tempo di esecuzione esaurito";
 /// Memoria che una pagina lascia sempre al resto del sistema.
 const RESERVE: usize = 16 << 20;
 
@@ -199,6 +201,8 @@ pub struct Interp {
     pub max_depth: usize,
     /// Perché la pagina è ferma (passi o memoria finiti): nessun `catch` prende questo errore.
     pub halt: Option<&'static str>,
+    /// Script già fermati perché troppo lunghi.
+    late: u8,
     /// La chiave `prototype`.
     prototype: Str,
     fuel: i64,
@@ -493,7 +497,7 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, prototype, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, tz: 0, host: Host::default(),
@@ -2259,7 +2263,7 @@ impl Interp {
             return self.stop("memoria esaurita");
         }
         if self.steps > self.max_steps {
-            return self.stop("tempo di esecuzione esaurito");
+            return self.stop(LATE);
         }
         Ok(())
     }
@@ -2349,7 +2353,6 @@ impl Interp {
         self.host.roots(&mut st);
         let mut weak = Vec::new();
         let mut refs = Vec::new();
-        let mut trees = Vec::new();
         loop {
             while let Some(o) = st.pop() {
                 let ob = &mut self.heap[o];
@@ -2381,8 +2384,8 @@ impl Interp {
                     Kind::Proxy(Some((a, b))) => st.extend([*a, *b]),
                     Kind::View(w) | Kind::Data(w) => st.push(w.buf),
                     Kind::Ns(x) => st.extend(x.iter().map(|x| x.1)),
-                    Kind::Node(n) => self.host.mark_tree(*n as usize, &mut trees, &mut st),
-                    Kind::Host(x) => self.host.mark(x, &mut trees, &mut st),
+                    Kind::Node(n) => self.host.mark_tree(*n as usize, &mut st),
+                    Kind::Host(x) => self.host.mark(x, &mut st),
                     _ => {}
                 }
             }

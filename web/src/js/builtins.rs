@@ -375,7 +375,7 @@ fn settled(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     Ok(Value::Undef)
 }
 fn report(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
-    it.uncaught(arg(a, 0));
+    it.report(arg(a, 0));
     Ok(Value::Undef)
 }
 /// Date e numeri nelle varie lingue (`intl.js`).
@@ -557,6 +557,15 @@ impl Interp {
         self.vclock += (now - self.now_ms).max(0.0);
         (self.now_ms, self.turn) = (now, self.steps);
     }
+    /// Comincia un compito nuovo della pagina: il suo tempo riparte da zero. Uno script troppo lungo si ferma e gli
+    /// altri vanno avanti, ma dopo qualche volta si fermano tutti.
+    pub fn fresh(&mut self) {
+        self.now_ms = self.clock();
+        (self.steps, self.turn) = (0, 0);
+        if self.halt == Some(LATE) && self.late < 3 {
+            (self.halt, self.late) = (None, self.late + 1);
+        }
+    }
     /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`), portando avanti
     /// l'orologio; quelli oltre 10 secondi restano per il giro dopo.
     pub fn run_timers(&mut self, max: usize) {
@@ -596,9 +605,9 @@ impl Interp {
         }
         let r = if let Value::Str(_) = f { self.indirect_eval(&f) } else { self.call(&f, &self.global.into(), &args) };
         if let Err(e) = r {
-            self.uncaught(&e);
+            self.report(&e);
         }
-        self.run_jobs();
+        self.checkpoint();
         true
     }
 }

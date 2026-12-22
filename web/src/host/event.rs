@@ -120,7 +120,11 @@ impl Interp {
         if let Kind::Node(n) = self.heap[t].kind {
             let n = n as usize;
             let v: Vec<String> = self.host.doc.element(n).map_or(Vec::new(), |e| e.attrs.iter().filter_map(|a| a.name.strip_prefix("on")).map(|t| t.into()).collect());
-            v.iter().filter(|ty| self.holder(n, ty) == Step::Node(n)).for_each(|ty| self.put_slot(o, ty, Value::Undef));
+            for ty in v {
+                if self.holder(n, &ty) == Step::Node(n) {
+                    self.put_slot(o, &ty, Value::Undef);
+                }
+            }
         }
         Some(o)
     }
@@ -134,7 +138,7 @@ impl Interp {
     }
     fn put_slot(&mut self, ears: O, ty: &str, f: Value) {
         self.host.ears += 1;
-        let (n, k) = (self.host.ears, self.key_str(&ty.into()));
+        let (n, k) = (self.host.ears, self.atoms.get(ty));
         let v = self.ear_list(ears);
         match v.iter_mut().find(|e| e.fl & SLOT != 0 && e.ty.as_str() == ty) {
             Some(e) => e.f = f,
@@ -169,7 +173,11 @@ impl Interp {
     /// Gli attributi `on…` di `<body>` che valgono per la finestra.
     pub fn body_handlers(&mut self, n: NodeId) {
         let v: Vec<String> = self.host.doc.element(n).map_or(Vec::new(), |e| e.attrs.iter().filter_map(|a| a.name.strip_prefix("on")).map(|t| t.into()).collect());
-        v.iter().filter(|ty| self.holder(n, ty) != Step::Node(n)).for_each(|ty| self.reset_handler(n, ty));
+        for ty in v {
+            if self.holder(n, &ty) != Step::Node(n) {
+                self.reset_handler(n, &ty);
+            }
+        }
     }
     /// La funzione di `on…`, compilata adesso se è ancora testo.
     fn handler(&mut self, t: O, ty: &str) -> Value {
@@ -211,18 +219,22 @@ impl Interp {
     /// Le proprietà `on…` su un prototipo o sulla finestra.
     pub fn put_ons(&mut self, o: O, window: bool) {
         for ty in ONS.split_ascii_whitespace().chain(WINDOW_ONS.split_ascii_whitespace().filter(|_| window)) {
-            let (g, s) = match self.host.ons.get(ty) {
-                Some(p) => *p,
-                None => {
-                    let k = Value::from(self.key_str(&ty.into()));
-                    let g = self.new_clos(&format!("get on{ty}"), 0, get_on, alloc::vec![k.clone()]);
-                    let s = self.new_clos(&format!("set on{ty}"), 1, set_on, alloc::vec![k]);
-                    self.host.ons.insert(ty, (g, s));
-                    (g, s)
-                }
-            };
-            self.set_raw(o, &format!("on{ty}"), Value::Acc(Some(g), Some(s)), E | C);
+            self.put_on(o, ty);
         }
+    }
+    pub fn put_on(&mut self, o: O, ty: &str) {
+        let (g, s) = match self.host.ons.get(ty) {
+            Some(p) => *p,
+            None => {
+                let k = Value::from(self.atoms.get(ty));
+                let g = self.new_clos(&format!("get on{ty}"), 0, get_on, alloc::vec![k.clone()]);
+                self.hold(&g.into());
+                let s = self.new_clos(&format!("set on{ty}"), 1, set_on, alloc::vec![k]);
+                self.host.ons.insert(ty.into(), (g, s));
+                (g, s)
+            }
+        };
+        self.set_raw(o, &format!("on{ty}"), Value::Acc(Some(g), Some(s)), E | C);
     }
 
     // ── Il giro ───────────────────────────────────────────────────────────────────────────
@@ -287,8 +299,8 @@ impl Interp {
         let t = match at {
             Step::Obj(o) => o,
             // un nodo senza involucro ascolta solo se ha l'attributo
-            Step::Node(n) => match self.host.wraps.get(n) {
-                Some(Some(o)) if self.slot(*o, "ears").is_some() => *o,
+            Step::Node(n) => match self.host.wraps.get(n).copied().flatten() {
+                Some(o) if self.slot(o, "ears").is_some() => o,
                 _ if self.host.doc.element(n).is_some_and(|e| e.attrs.iter().any(|a| a.name.strip_prefix("on") == Some(ty.as_str()))) => self.wrap(n),
                 _ => return,
             },
@@ -345,6 +357,10 @@ impl Interp {
             }
             let why = x.v.clone();
             self.hold(&why);
+            if self.host.url.is_empty() {
+                self.uncaught(&why);
+                continue;
+            }
             let e = self.new_event("PromiseRejectionEvent", "unhandledrejection", CANCEL, &[("promise", p.into()), ("reason", why.clone())]);
             if self.dispatch(e, self.global) {
                 self.uncaught(&why);
@@ -362,6 +378,26 @@ impl Interp {
         let time = self.clock() - self.origin;
         let e = Ev { class: i, ty: ty.into(), fl: fl | TRUSTED, phase: 0, target: Value::Null, cur: Value::Null, path: Vec::new(), time, fields };
         self.alloc(Obj::new(Some(p), Kind::Host(Box::new(Ex::Event(e.into()))), 0))
+    }
+    /// Le proprietà di un evento prese da un oggetto, ognuna col suo tipo.
+    pub fn fill(&mut self, e: O, init: &Value) -> Result<(), Value> {
+        let mut v = Vec::new();
+        for f in fields(self.ev(e).class) {
+            let x = self.get(init, name_of(f))?;
+            v.push(match f.as_bytes()[0] {
+                _ if x.is_undef() => blank(f),
+                b'?' => truthy(&x).into(),
+                b'#' => Value::num(self.to_num(&x)?),
+                b'~' if x.is_nil() => Value::Null,
+                b'$' | b'~' => self.to_str(&x)?.into(),
+                _ => {
+                    self.hold(&x);
+                    x
+                }
+            });
+        }
+        self.ev(e).fields = v;
+        Ok(())
     }
     /// Un evento del browser a un nodo.
     pub fn send(&mut self, n: NodeId, class: &str, ty: &str, fl: u16, init: &[(&str, Value)]) -> bool {
@@ -411,7 +447,7 @@ impl Interp {
         self.host.events.resize(EVENTS.len(), None);
         self.host.events[i] = Some((p, p));
         let c = self.new_clos(name, 1, construct, alloc::vec![Value::Int(i as i32)]);
-        self.heap[c].fl |= CTOR;
+        self.heap[c].flags |= CTOR;
         self.host.events[i] = Some((p, c));
         self.publish(name, p, c, up.map(|x| x.1));
         let from = up.map_or(0, |x| fields(x.0).count());
@@ -495,33 +531,17 @@ fn construct(it: &mut Interp, _: &Value, a: &[Value]) -> Res {
     let p = it.proto_or(nt, p)?;
     it.heap[o].proto = Some(p);
     let init = arg(a, 1);
-    let (mut fl, mut v) = (0, Vec::new());
+    let mut fl = 0;
     if !init.is_nil() {
         for (k, bit) in [("bubbles", BUBBLES), ("cancelable", CANCEL), ("composed", COMPOSED)] {
             if truthy(&it.get(init, k)?) {
                 fl |= bit;
             }
         }
-        for f in fields(i) {
-            let x = it.get(init, name_of(f))?;
-            v.push(match f.as_bytes()[0] {
-                _ if x.is_undef() => blank(f),
-                b'?' => truthy(&x).into(),
-                b'#' => Value::num(it.to_num(&x)?),
-                b'~' if x.is_nil() => Value::Null,
-                b'$' | b'~' => it.to_str(&x)?.into(),
-                _ => {
-                    it.hold(&x);
-                    x
-                }
-            });
-        }
+        it.fill(o, init)?;
     }
     let e = it.ev(o);
     (e.ty, e.fl) = (ty, fl);
-    if !v.is_empty() {
-        e.fields = v;
-    }
     Ok(o.into())
 }
 fn field(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
@@ -592,7 +612,7 @@ pub static TARGET: &[Def] = &[
             it.invoke(&signal, "addEventListener", &["abort".into(), g.into()])?;
         }
         it.host.ears += 1;
-        let (n, ty) = (it.host.ears, it.key_str(&ty));
+        let (n, ty) = (it.host.ears, it.atoms.of(&ty));
         let Some(ears) = it.ears(t, true) else { return Ok(Value::Undef) };
         let v = it.ear_list(ears);
         if !v.iter().any(|e| e.fl & SLOT == 0 && e.fl & CAPTURE == fl & CAPTURE && e.f.obj() == f.obj() && e.ty.as_str() == ty.as_str()) {
@@ -617,9 +637,11 @@ pub static TARGET: &[Def] = &[
             return it.dom_error("InvalidStateError", "Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.");
         }
         let o = a[0].obj().unwrap_or(t);
-        it.ev(o).fl &= !TRUSTED;
+        let e = it.ev(o);
+        e.fl &= !TRUSTED;
         // un clic finto fa quello che farebbe uno vero
-        if let (Kind::Node(n), "click", "MouseEvent" | "PointerEvent") = (&it.heap[t].kind, it.ev(o).ty.as_str().to_string().as_str(), EVENTS[it.ev(o).class].0) {
+        let click = e.ty.as_str() == "click" && matches!(EVENTS[e.class].0, "MouseEvent" | "PointerEvent");
+        if let (Kind::Node(n), true) = (&it.heap[t].kind, click) {
             let n = *n as usize;
             return Ok(it.click_with(n, o).into());
         }

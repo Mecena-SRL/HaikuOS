@@ -208,6 +208,8 @@ pub(super) struct Layout<'a> {
     org: (f32, f32),
     /// Numeri degli elenchi già contati, per voce.
     numbers: BTreeMap<NodeId, i32>,
+    /// Colonne e righe di ogni griglia.
+    pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
 }
 
 /// Margine fisso (gli `auto` valgono zero).
@@ -267,7 +269,7 @@ impl<'a> Layout<'a> {
         let n = i.doc.nodes.len();
         Layout {
             i, cache: alloc::vec![Vec::new(); n], widths: alloc::vec![None; n], margins: alloc::vec![None; n], kids: alloc::vec![None; n],
-            runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(),
+            runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
         }
     }
 
@@ -1268,7 +1270,11 @@ impl<'a> Layout<'a> {
         let e = self.i.doc.element(n)?;
         let key = match e.name.as_str() {
             "canvas" => alloc::format!("canvas:{n}"),
-            "video" => self.resolve(crate::video_src(self.i.doc, n)?),
+            // il fotogramma di adesso, o la locandina
+            "video" => {
+                let mut film = crate::host::media::sources(self.i.doc, n).into_iter().map(|s| self.resolve(s));
+                film.find(|k| self.i.images.find(k).is_some()).or_else(|| Some(self.resolve(e.attr("poster")?)))?
+            }
             "object" => self.resolve(e.attr("data")?),
             _ => self.resolve(crate::img_src(e)?),
         };

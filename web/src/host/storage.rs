@@ -193,11 +193,12 @@ pub static TOOLS: &[Def] = &[
         Ok((o.workers.len() != had).into())
     }),
     // ogni worker: ambito, indirizzo, e se ha finito di installarsi
-    Def("workers", 0, |it, _, _| {
+    Def("workersNow", 0, |it, _, _| {
         let s = store(it)?;
         let v = s.borrow().workers.iter().flat_map(|w| [Value::from(&*w.scope), Value::from(&*w.url), w.ready.into()]).collect();
         Ok(it.new_array(v))
     }),
+    Def("controlled", 0, |it, _, _| Ok(it.host.ruled.into())),
 ];
 
 /// Il manifest di una web app; gli indirizzi diventano interi.

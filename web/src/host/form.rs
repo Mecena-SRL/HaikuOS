@@ -1,4 +1,4 @@
-//! Moduli e campi, tabelle, finestre di dialogo, immagini e video: le funzioni degli elementi che ne hanno.
+//! Moduli e campi, tabelle, finestre di dialogo e immagini: le funzioni degli elementi che ne hanno.
 use super::lists::{List, Pick};
 use super::*;
 use crate::dom::Namespace;
@@ -25,7 +25,7 @@ impl Interp {
             return None;
         }
         let p = self.face("RadioNodeList");
-        let Value::Obj(o) = self.still(v) else { return None };
+        let Value::Obj(o) = self.frozen(v) else { return None };
         self.heap[o].proto = Some(p);
         Some(o.into())
     }
@@ -142,6 +142,7 @@ impl Interp {
                 "a" | "area" => e.attr("href").is_some() || e.attr("xlink:href").is_some(),
                 "button" | "input" | "label" | "select" | "textarea" => true,
                 "summary" => self.host.doc.parent(x).is_some_and(|p| self.host.is_html(p, "details")),
+                "video" | "audio" => e.attr("controls").is_some(),
                 _ => false,
             };
             if yes {
@@ -160,8 +161,9 @@ impl Interp {
                 let href: String = e.attr("href").or(e.attr("xlink:href")).unwrap_or("").trim().into();
                 let new = e.attr("target").is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
                 let file = e.attr("download").map(|d| d.to_string());
-                self.follow(&href, new, file);
+                self.open_link(&href, new, file);
             }
+            "video" | "audio" => self.toggle_media(d),
             "label" => {
                 // un clic su un bottone dentro l'etichetta è già suo
                 let Some(t) = self.host.doc.label_target(d).filter(|t| *t != n) else { return };
@@ -414,6 +416,7 @@ impl Interp {
         }
         let Some(n) = n.filter(|n| self.host.live(*n) && self.host.focus.is_none()) else { return };
         self.host.focus = Some(n);
+        self.host.rev += 1;
         if self.host.doc.element(n).is_some_and(field::typed) {
             self.host.typed = Some(self.host.doc.value(n).into_owned());
         }
@@ -433,7 +436,7 @@ impl Interp {
 const FORM_OF: Def = def!(get el "form" |it, n| { let f = it.host.doc.form_of(n); it.node_val(f) });
 const LABELS_OF: Def = def!(get el "labels" |it, n| {
     let v = it.host.doc.walk(Document::ROOT).filter(|k| it.host.is_html(*k, "label") && it.host.doc.label_target(*k) == Some(n)).collect();
-    it.still(v)
+    it.frozen(v)
 });
 const VALIDITY: Def = Def("get validity", 0, |it, t, _| {
     let n = it.el(t)?;
@@ -675,7 +678,7 @@ pub static SELECT: &[Def] = &[
     def!(get el "selectedIndex" |it, n| { let c = it.host.doc.chosen(n).first().copied(); c.and_then(|c| it.host.doc.options(n).iter().position(|o| *o == c)).map_or(-1, |i| i as i32) }),
     def!(set el "selectedIndex" |it, n, v| { let i = it.to_num(v)?; pick(it, n, i) }),
     Def("get options", 0, |it, t, _| { let n = it.el(t)?; Ok(option_list(it, n)) }),
-    def!(get el "selectedOptions" |it, n| { let v = it.host.doc.chosen(n); let l = it.still(v); if let Value::Obj(o) = l { it.heap[o].proto = Some(it.face("HTMLCollection")) } l }),
+    def!(get el "selectedOptions" |it, n| { let v = it.host.doc.chosen(n); let l = it.frozen(v); if let Value::Obj(o) = l { it.heap[o].proto = Some(it.face("HTMLCollection")) } l }),
     def!(get el "length" |it, n| it.host.doc.options(n).len()),
     def!(set el "length" |it, n, v| set_count(it, n, v)?),
     def!(get el "type" |it, n| if it.host.attr(n, "multiple").is_some() { "select-multiple" } else { "select-one" }),
@@ -792,7 +795,7 @@ pub static DIALOG: &[Def] = &[
     def!(set el "returnValue" |it, n, v| { let s = it.to_str(v)?; let o = it.wrap(n); it.set_slot(o, "result", s.into()) }),
 ];
 
-// ── Immagini, video, disegni, cornici ─────────────────────────────────────────────────────────
+// ── Immagini, disegni, cornici ────────────────────────────────────────────────────────────────
 
 pub static IMAGE: &[Def] = &[
     def!(get el "width" |it, n| it.host.attr(n, "width").and_then(faces::int).unwrap_or(it.natural(n).0)),
@@ -817,12 +820,6 @@ pub static FRAME: &[Def] = &[
     def!(get el "contentDocument" |_it, _n| Value::Null),
     def!(fun el "getSVGDocument" 0 |_it, _n, _a| Value::Null),
 ];
-macro_rules! media {
-    ($($name:literal)*) => { &[$(Def($name, 0, |it, t, a| it.js(window::JS_WINDOW, concat!("media ", $name), t, a)),)*] };
-}
-pub static MEDIA: &[Def] = media!("play" "pause" "load" "canPlayType" "fastSeek" "addTextTrack" "captureStream" "requestPictureInPicture" "get paused" "get ended" "get currentTime" "set currentTime" "get duration" "get volume" "set volume" "get muted" "set muted"
-    "get playbackRate" "set playbackRate" "get defaultPlaybackRate" "set defaultPlaybackRate" "get readyState" "get networkState" "get error" "get buffered" "get played" "get seekable" "get seeking" "get currentSrc" "get textTracks" "get videoWidth"
-    "get videoHeight" "get srcObject" "set srcObject" "get preservesPitch" "set preservesPitch");
 
 // ── Tabelle ───────────────────────────────────────────────────────────────────────────────────
 

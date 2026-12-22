@@ -274,7 +274,7 @@ impl Document {
         }
         if let (true, Some(p)) = (typed(e) && e.name == "input", e.attr("pattern")) {
             let re = crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "v").or_else(|_| crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "u"));
-            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Text::from(&*v), 0), Ok(None))) {
+            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Str::from(&*v), 0), Ok(None))) {
                 out |= PATTERN;
             }
         }

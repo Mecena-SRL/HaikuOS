@@ -68,6 +68,10 @@ impl Loader {
     pub fn mark(&self, st: &mut Vec<O>) {
         st.extend(self.waiting.iter().map(|x| x.1));
     }
+    /// A quel modulo manca ancora qualche testo, suo o di quelli che importa?
+    pub fn waits(&self, p: O) -> bool {
+        self.waiting.iter().any(|x| x.1 == p)
+    }
 }
 impl Mod {
     pub fn mark(&self, st: &mut Vec<O>) {
@@ -113,6 +117,14 @@ impl Interp {
             self.loader.wants.push(url.into());
         }
         self.modules.len() - 1
+    }
+    /// Un modulo che servirà: il suo testo si chiede già adesso.
+    pub fn module_load(&mut self, url: &str) {
+        self.module_at(url, false);
+    }
+    /// Il modulo non si è potuto leggere, o uno di quelli che importa.
+    pub fn module_bad(&self, url: &str) -> bool {
+        self.modules.iter().any(|m| m.url == url && m.bad.is_some())
     }
     fn module_url(&mut self, name: &str, base: &str) -> Result<String, Value> {
         match (self.loader.resolve)(self, name, base) {

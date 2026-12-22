@@ -315,7 +315,8 @@ pub struct Styles {
     pub ids: BTreeMap<String, NodeId>,
     /// Per ogni `<use>`, gli stili di quello a cui rimanda.
     pub uses: BTreeMap<NodeId, Shadow>,
-    /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca.
+    /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca; `::before` (0) e
+    /// `::after` (1) se non si vedono.
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
     pub plain: ComputedStyle,
@@ -965,9 +966,9 @@ impl StyleEngine {
                     order.push(HINTS - 16 + 2 * kind as u32);
                     let (style, new) = self.style(&mut cache, order, String::new(), "", &parent, root_font, false);
                     self.cached += new as usize;
-                    if !box_ {
+                    if !box_ || (style.content.is_some() && style.display == Display::None) {
                         st.extra.insert((n, kind as u8), style);
-                    } else if style.content.is_some() && style.display != Display::None {
+                    } else if style.content.is_some() {
                         found.push((n, kind, style));
                     }
                 }

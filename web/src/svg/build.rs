@@ -59,6 +59,53 @@ pub fn inline(i: Input, n: NodeId, w: f32, h: f32) -> Svg {
     Svg { size: (None, None), view, open, live: b.live, kids }
 }
 
+/// Trasformazione propria di un elemento, in una finestra `vp`: quella del CSS prende il posto dell'attributo.
+fn own(e: &Element, s: &ComputedStyle, vp: (f32, f32)) -> M {
+    if s.xform == [1.0, 0.0, 0.0, 1.0] && s.translate == (Lp::ZERO, Lp::ZERO) {
+        return e.attr("transform").map_or(ID, transform);
+    }
+    let o = (s.origin.0.resolve(vp.0), s.origin.1.resolve(vp.1));
+    mul(&[1.0, 0.0, 0.0, 1.0, s.translate.0.resolve(vp.0), s.translate.1.resolve(vp.1)], &around(s.xform, o))
+}
+
+/// Un elemento dentro il disegno `top`, grande `w`×`h`: dal suo spazio all'angolo del disegno, il riquadro di quello che
+/// contiene (angolo e angolo opposto), e il contorno se è una forma.
+pub fn measure(i: Input, top: NodeId, n: NodeId, w: f32, h: f32) -> Option<(M, [f32; 4], Option<Path>)> {
+    let mut line = alloc::vec![n];
+    while *line.last()? != top {
+        line.push(i.doc.parent(*line.last()?)?);
+    }
+    let mut cx = Cx { m: ID, vp: (w, h), copy: None, clip: false, depth: 0 };
+    for &k in line.iter().rev() {
+        let (e, s) = (i.doc.element(k)?, i.styles.get(k)?);
+        if k != top {
+            cx.m = mul(&cx.m, &own(e, s, cx.vp));
+        }
+        if e.name == "svg" {
+            let get = |k: &str, whole: f32, d: f32| e.attr(k).and_then(|v| length(v, whole, s.font_size)).unwrap_or(d);
+            let r = if k == top { [0.0, 0.0, w, h] } else { [get("x", cx.vp.0, 0.0), get("y", cx.vp.1, 0.0), get("width", cx.vp.0, cx.vp.0), get("height", cx.vp.1, cx.vp.1)] };
+            let view = View::of(e);
+            let m = mul(&[1.0, 0.0, 0.0, 1.0, r[0], r[1]], &view.map_or(ID, |v| v.place(r[2], r[3])));
+            (cx.m, cx.vp) = (mul(&cx.m, &m), view.map_or((r[2], r[3]), |v| (v.b[2], v.b[3])));
+        }
+    }
+    let (e, s, mut b) = (i.doc.element(n)?, i.styles.get(n)?, Build::new(i));
+    let at = Cx { m: ID, ..cx };
+    let (path, mut kids) = (b.shape(e, s, &at), Vec::new());
+    let mut back = ID;
+    match e.name.as_str() {
+        _ if path.is_some() => {}
+        "text" | "tspan" | "textPath" => b.text(n, e, s, &at, &mut kids),
+        "use" | "image" => {
+            b.node(n, &at, &mut kids);
+            back = invert(&own(e, s, at.vp)).unwrap_or(ID);
+        }
+        _ => b.kids(n, &at, &mut kids),
+    }
+    let area = path.as_ref().map_or_else(|| bounds(&kids, &back), |p| p.extent(&ID));
+    Some((cx.m, area.unwrap_or([0.0; 4]), path))
+}
+
 /// File SVG letto, con i suoi stili.
 pub struct Sprite {
     doc: Document,

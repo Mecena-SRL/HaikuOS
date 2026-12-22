@@ -6,7 +6,7 @@ mod draw;
 pub mod fx;
 pub mod path;
 
-pub use build::{clip, filter, inline, Sprite};
+pub use build::{clip, filter, inline, measure, Sprite};
 pub use draw::cover;
 
 use crate::css::style::Filter;

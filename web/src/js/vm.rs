@@ -1676,7 +1676,7 @@ impl Interp {
     }
     /// Un oggetto in mano a una nativa: la pulizia non lo tocca finché la nativa non torna.
     #[inline]
-    pub(super) fn hold(&mut self, v: &Value) {
+    pub fn hold(&mut self, v: &Value) {
         if let Value::Obj(o) = v {
             self.temps.push(*o);
         }

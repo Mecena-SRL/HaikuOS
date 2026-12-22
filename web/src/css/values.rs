@@ -413,8 +413,9 @@ pub fn color_text(c: Color) -> String {
         return format!("rgb({}, {}, {})", c.r, c.g, c.b);
     }
     let a = c.a as f32 / 255.0;
-    let two = crate::math::round(a * 100.0) / 100.0;
-    let a = if crate::math::round(two * 255.0) as u8 == c.a { two } else { crate::math::round(a * 1000.0) / 1000.0 };
+    let near = |v: f32| crate::math::floor(v + 0.5);
+    let two = near(a * 100.0) / 100.0;
+    let a = if near(two * 255.0) as u8 == c.a { two } else { near(a * 1000.0) / 1000.0 };
     format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
 }
 

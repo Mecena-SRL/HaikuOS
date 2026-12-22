@@ -46,7 +46,8 @@ impl Player {
     pub fn advance(&mut self, dt: u32) -> bool {
         if self.playing && self.movie.as_ref().is_none_or(Movie::done) && self.pos as u64 >= self.ms() {
             // In fondo: da capo, o fermo sull'ultimo fotogramma.
-            (self.pos, self.playing) = (0, self.looped);
+            self.playing = self.looped;
+            self.pos = if self.looped { 0 } else { self.ms() as u32 };
         }
         if !self.playing {
             return false;

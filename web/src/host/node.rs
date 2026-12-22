@@ -34,11 +34,13 @@ pub enum React {
     Join(NodeId),
     Leave(NodeId),
     Attr(NodeId, String, Option<String>, Option<String>),
+    /// È cambiato lo `style` che un oggetto regola tiene per sé.
+    Style(NodeId),
 }
 impl React {
     pub fn node(&self) -> NodeId {
         match self {
-            React::Make(n) | React::Join(n) | React::Leave(n) | React::Attr(n, ..) => *n,
+            React::Make(n) | React::Join(n) | React::Leave(n) | React::Attr(n, ..) | React::Style(n) => *n,
         }
     }
 }
@@ -270,7 +272,12 @@ impl Host {
         }
         v.iter().for_each(|k| self.index(n, k, on));
     }
-    fn is_el(&self, n: NodeId) -> bool {
+    /// Gli script letti da un testo non partono, nemmeno quando entrano nel documento.
+    pub fn quiet(&mut self, v: &[NodeId]) {
+        let scripts: Vec<NodeId> = v.iter().flat_map(|n| self.doc.descendants(*n)).filter(|n| self.doc.element(*n).is_some_and(|e| e.name == "script")).collect();
+        scripts.into_iter().for_each(|n| self.set_mark(n, RAN, true));
+    }
+    pub fn is_el(&self, n: NodeId) -> bool {
         self.doc.element(n).is_some()
     }
     pub fn contains(&self, up: NodeId, mut n: NodeId) -> bool {
@@ -350,7 +357,7 @@ impl Interp {
             Change::Data(old) => (kind, was) = ("characterData", Some(old)),
         }
         let target = self.wrap(n);
-        let (add, del) = (self.still(add), self.still(del));
+        let (add, del) = (self.frozen(add), self.frozen(del));
         let (prev, next) = (self.node_val(near.0), self.node_val(near.1));
         for (o, old) in who {
             let p = self.face("MutationRecord");
@@ -379,7 +386,7 @@ impl Interp {
         }
     }
     /// Un `NodeList` che non cambia più.
-    pub fn still(&mut self, v: Vec<NodeId>) -> Value {
+    pub fn frozen(&mut self, v: Vec<NodeId>) -> Value {
         self.new_ex("NodeList", Ex::List(List::new(0, Pick::Still, v))).into()
     }
 
@@ -399,14 +406,26 @@ impl Interp {
                 "script" => run.push(n),
                 "link" | "style" => self.start_link(n),
                 "img" | "image" | "input" => self.start_image(n),
+                "video" | "audio" => {
+                    self.start_media(n, false);
+                    self.start_image(n);
+                }
+                "source" => self.source_in(n),
                 "body" | "frameset" => self.body_handlers(n),
                 _ => {}
             }
         }
         run
     }
+    /// Una sorgente nuova può servire al suo filmato.
+    fn source_in(&mut self, n: NodeId) {
+        if let Some(p) = self.host.doc.parent(n).filter(|p| ["video", "audio"].iter().any(|k| self.host.is_html(*p, k))) {
+            self.start_media(p, false);
+        }
+    }
     fn leave(&mut self, root: NodeId) {
         for n in self.host.doc.descendants(root) {
+            self.pause_media(n);
             self.host.index_all(n, false);
             self.host.set_mark(n, LIVE, false);
             if self.host.mark_of(n) & CUSTOM != 0 {
@@ -426,7 +445,7 @@ impl Interp {
         }
     }
     /// Mette dei nodi staccati fra i figli di `p`, prima di `before`.
-    fn attach(&mut self, p: NodeId, v: &[NodeId], before: Option<NodeId>) {
+    pub fn attach(&mut self, p: NodeId, v: &[NodeId], before: Option<NodeId>) {
         if v.is_empty() {
             return;
         }
@@ -484,7 +503,7 @@ impl Interp {
         self.host.watch.splice(0..0, watch);
     }
     /// `insertBefore`, con tutti i controlli; un frammento cede i suoi figli.
-    fn insert(&mut self, p: NodeId, n: NodeId, before: Option<NodeId>) -> Result<(), Value> {
+    pub fn insert(&mut self, p: NodeId, n: NodeId, before: Option<NodeId>) -> Result<(), Value> {
         let doc = &self.host.doc;
         let bad = match (&doc.nodes[p].data, &doc.nodes[n].data) {
             (NodeData::Text(_) | NodeData::Comment(_) | NodeData::Doctype { .. }, _) => Some("This node type does not support this method."),
@@ -555,7 +574,11 @@ impl Interp {
             ("script", "src") if self.host.live(n) && self.host.mark_of(n) & RAN == 0 => self.start_script(n, false),
             ("link", "href" | "rel" | "media" | "disabled") if self.host.live(n) => self.start_link(n),
             ("img", "src" | "srcset") | ("input", "src") | ("image", "href" | "xlink:href") => self.start_image(n),
+            ("video" | "audio", "src") => self.start_media(n, true),
+            ("video", "poster") => self.start_image(n),
+            ("source", "src") => self.source_in(n),
             ("details", "open") => self.toggled(n),
+            (_, "style") if self.host.mark_of(n) & RULE != 0 => self.host.todo.push(React::Style(n)),
             _ => {}
         }
     }
@@ -580,15 +603,14 @@ impl Interp {
         let template_contents = (ns == Namespace::Html && name == "template").then(|| self.host.doc.create(NodeData::DocumentFragment));
         self.host.doc.create(NodeData::Element(Element { name: name.into(), ns, attrs: Vec::new(), template_contents }))
     }
-    fn new_text(&mut self, t: &str) -> NodeId {
+    pub fn new_text(&mut self, t: &str) -> NodeId {
         self.host.doc.create(NodeData::Text(t.into()))
     }
     /// I nodi letti da un testo HTML; i loro script non partiranno.
-    fn parse_html(&mut self, ctx: NodeId, html: &str) -> Vec<NodeId> {
+    pub fn parse_html(&mut self, ctx: NodeId, html: &str) -> Vec<NodeId> {
         let e = self.host.doc.element(ctx).map(|e| Element { name: e.name.clone(), ns: e.ns, attrs: Vec::new(), template_contents: None });
         let v = fragment(&mut self.host.doc, html, e.as_ref());
-        let scripts: Vec<NodeId> = v.iter().flat_map(|n| self.host.doc.descendants(*n)).filter(|n| self.host.doc.element(*n).is_some_and(|e| e.name == "script")).collect();
-        scripts.into_iter().for_each(|n| self.host.set_mark(n, RAN, true));
+        self.host.quiet(&v);
         v
     }
     /// Gli argomenti di `append` e simili: nodi, oppure testi. Più di uno finisce in un frammento.
@@ -623,6 +645,13 @@ impl Interp {
                 let n = r.node();
                 if let React::Make(n) = r {
                     self.make_custom(n);
+                    continue;
+                }
+                if let React::Style(n) = r {
+                    let o = self.wrap(n);
+                    if let Some(f) = self.slot(o, "rule") {
+                        self.call(&f, &Value::Undef, &[])?;
+                    }
                     continue;
                 }
                 let Some(name) = self.host.doc.element(n).map(|e| e.name.clone()) else { continue };
@@ -1031,7 +1060,7 @@ pub static NODE: &[Def] = &[
 
 impl Interp {
     /// Le classi della pagina per un albero appena copiato o letto.
-    fn make_all(&mut self, root: NodeId) {
+    pub fn make_all(&mut self, root: NodeId) {
         if self.host.custom.is_empty() {
             return;
         }
@@ -1163,7 +1192,7 @@ const APPEND: Def = def!(fun node "append" 0 |it, n, a| { let f = it.nodes_arg(a
 const PREPEND: Def = def!(fun node "prepend" 0 |it, n, a| { let f = it.nodes_arg(a)?; let k = it.host.doc.children(n).first().copied(); it.insert(n, f, k)? });
 const REPLACE: Def = def!(fun node "replaceChildren" 0 |it, n, a| { let f = it.nodes_arg(a)?; it.wrap(f); it.replace_all(n, &[]); it.insert(n, f, None)? });
 const QUERY: Def = def!(fun node "querySelector" 1 |it, n, a| { let s = it.arg_str(a, 0)?; let k = it.query(n, &s, 1)?.first().copied(); it.node_val(k) });
-const QUERY_ALL: Def = def!(fun node "querySelectorAll" 1 |it, n, a| { let s = it.arg_str(a, 0)?; let v = it.query(n, &s, usize::MAX)?; it.still(v) });
+const QUERY_ALL: Def = def!(fun node "querySelectorAll" 1 |it, n, a| { let s = it.arg_str(a, 0)?; let v = it.query(n, &s, usize::MAX)?; it.frozen(v) });
 const BY_ID: Def = def!(fun node "getElementById" 1 |it, n, a| {
     let s = it.arg_str(a, 0)?;
     let k = if n == Document::ROOT { it.host.by_id(s.as_str()) } else { it.host.doc.walk(n).find(|k| it.host.attr(*k, "id") == Some(s.as_str())) };
@@ -1486,8 +1515,8 @@ pub static SVG: &[Def] = &[
     }),
     Def("get className", 0, |it, t, _| it.js(window::JS_DOM, "animated", t, &["class".into()])),
     Def("getBBox", 0, |it, t, a| it.js(window::JS_DOM, "bbox", t, a)),
-    Def("getCTM", 0, |it, t, a| it.js(window::JS_DOM, "ctm", t, a)),
-    Def("getScreenCTM", 0, |it, t, a| it.js(window::JS_DOM, "ctm", t, a)),
+    Def("getCTM", 0, |it, t, _| it.js(window::JS_DOM, "ctm", t, &[])),
+    Def("getScreenCTM", 0, |it, t, _| it.js(window::JS_DOM, "ctm", t, &[true.into()])),
     Def("getTotalLength", 0, |it, t, a| it.js(window::JS_DOM, "pathLength", t, a)),
     Def("getPointAtLength", 1, |it, t, a| it.js(window::JS_DOM, "pathPoint", t, a)),
     Def("getComputedTextLength", 0, |it, t, a| it.js(window::JS_DOM, "textLength", t, a)),

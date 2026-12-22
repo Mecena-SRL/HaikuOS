@@ -435,7 +435,7 @@ class DataTransfer {
     return freeze([...this.#v.map((e) => e[0]), ...(this.#files.length ? ["Files"] : [])]);
   }
   get files() {
-    void Blob;
+    $.use(0);
     return $.fileList(this.#files);
   }
   get items() {
@@ -568,6 +568,29 @@ class PerformanceObserver {
   }
 }
 class ReportingObserver extends PerformanceObserver {}
+/** Tratti di tempo di un filmato: qui al più uno. */
+class TimeRanges {
+  #v;
+  constructor(...v) {
+    this.#v = v;
+  }
+  get length() {
+    return this.#v.length / 2;
+  }
+  start(i) {
+    return this.#at(i, 0);
+  }
+  end(i) {
+    return this.#at(i, 1);
+  }
+  #at(i, k) {
+    if (!(i < this.length)) throw new DOMException(`Failed to execute '${k ? "end" : "start"}' on 'TimeRanges': The index provided (${i}) is greater than or equal to the maximum bound (${this.length}).`, "IndexSizeError");
+    return this.#v[i * 2 + k];
+  }
+}
+class TextTrackList extends EventTarget {
+  length = 0;
+}
 class IntersectionObserverEntry {}
 class ResizeObserverEntry {}
 const eyes = new Set(), rulers = new Set();
@@ -1001,12 +1024,14 @@ for (const u of ["px", "em", "rem", "percent", "vw", "vh", "deg", "s", "ms", "nu
 give({
   AbortSignal, AbortController, MediaQueryList, VisualViewport, Screen, ScreenOrientation, Navigator, History, Crypto, Clipboard, ClipboardItem, PermissionStatus, LockManager, PublicKeyCredential, AuthenticatorAttestationResponse, AuthenticatorAssertionResponse, CredentialsContainer,
   MessagePort, MessageChannel, BroadcastChannel, Worker, SharedWorker, Notification, DataTransfer, CustomElementRegistry, ElementInternals, PerformanceObserver, ReportingObserver, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
-  CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSKeyframesRule, CSSImportRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSStyleSheet, MediaList, FontFace, FontFaceSet, Image, Option, Audio,
+  CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSKeyframesRule, CSSImportRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSStyleSheet, MediaList, FontFace, FontFaceSet, Image, Option, Audio, TimeRanges, TextTrackList,
   visualViewport, trustedTypes, CSS, screen: new Screen(), navigator: new Navigator(), history: new History(), crypto: new Crypto(), customElements: new CustomElementRegistry(),
 });
 
 return {
   matchMedia: (q) => new MediaQueryList(`${q}`),
+  ranges: (...v) => new TimeRanges(...v),
+  tracks: () => new TextTrackList(),
   post(data, to, transfer) {
     const m = send(data, transfer ?? (typeof to === "object" ? to : undefined));
     task(message, W, m.data, { origin: location.origin, source: W, ports: m.ports });

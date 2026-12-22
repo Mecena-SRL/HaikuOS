@@ -2,9 +2,12 @@
 //! cambiato, anche in mezzo a uno script che misura: così le misure sono sempre quelle vere.
 use super::*;
 use crate::css::cascade::{Origin, StyleEngine, Styles, Stylesheet, Viewport, UA_CSS};
-use crate::css::style::{Display, Position};
+use crate::css::style::{ComputedStyle, Display, Position};
 use crate::image::ImageCache;
+use crate::dom::Namespace;
 use crate::layout::{layout_document, resolve, ApproxMeasure, Input, Item, Page, Rect, TextMeasure, View};
+use crate::raster::{mul, M};
+use crate::svg::path::Path;
 
 /// Un foglio già letto: di quale elemento, da che testo, con che condizione.
 struct Known {
@@ -20,13 +23,19 @@ pub struct Show {
     /// Fogli di chi mostra la pagina, prima di quelli dell'autore, e regole `@font-face` aggiunte dagli script.
     pub extra: Vec<Rc<str>>,
     pub faces: String,
+    /// `faces` è cambiato: i caratteri si rileggono.
+    pub renew: bool,
     /// Fogli arrivati dalla rete, per elemento: ognuno dopo quelli che importa.
     pub linked: BTreeMap<NodeId, Vec<net::Part>>,
     known: Vec<Known>,
     used: Vec<Rc<Stylesheet>>,
-    engine: Option<StyleEngine>,
+    pub engine: Option<StyleEngine>,
     pub styles: Styles,
     pub page: Page,
+    /// Stili di `::before` (false) e `::after`, e quelli chiesti di elementi dentro una parte nascosta: valgono fino
+    /// alla prossima impaginazione.
+    pub pseudo: BTreeMap<(NodeId, bool), Rc<ComputedStyle>>,
+    pub unseen: BTreeMap<NodeId, Rc<ComputedStyle>>,
     /// `Host::rev` dell'ultima impaginazione.
     seen: Option<u32>,
     pub scroll: f32,
@@ -36,21 +45,23 @@ pub struct Show {
 impl Default for Show {
     fn default() -> Show {
         Show {
-            fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
+            fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
             seen: None, scroll: 0.0, inner: Vec::new(),
         }
     }
 }
 
-/// Toglie dal documento le caselle di `::before` e `::after`: per chi clicca e misura sono il loro elemento.
-fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) {
-    let mut own: BTreeMap<NodeId, (NodeId, bool)> = BTreeMap::new();
+/// Toglie dal documento le caselle di `::before` e `::after`: per chi clicca e misura sono il loro elemento. Torna
+/// i loro stili.
+fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) -> BTreeMap<(NodeId, bool), Rc<ComputedStyle>> {
+    let (mut own, mut looks): (BTreeMap<NodeId, (NodeId, bool)>, _) = (BTreeMap::new(), BTreeMap::new());
     for (n, up, after) in core::mem::take(&mut st.made) {
+        looks.extend(st.styles[n].clone().map(|s| ((up, after), s)));
         own.extend(doc.descendants(n).into_iter().map(|k| (k, (up, after))));
         doc.detach(n);
     }
     if own.is_empty() {
-        return;
+        return looks;
     }
     page.hits.iter_mut().for_each(|h| h.node = own.get(&h.node).map_or(h.node, |o| o.0));
     page.boxes.retain(|b| !own.contains_key(&b.0));
@@ -64,6 +75,7 @@ fn unmake(doc: &mut Document, st: &mut Styles, page: &mut Page) {
         st.styles[k] = None;
         doc.recycle(k);
     }
+    looks
 }
 
 impl Host {
@@ -112,7 +124,7 @@ impl Host {
         let ua = show.used.first().cloned().unwrap_or_else(|| Rc::new(Stylesheet::parse(UA_CSS, Origin::UserAgent)));
         let all: Vec<Rc<Stylesheet>> = core::iter::once(ua).chain(show.known.iter().map(|k| k.sheet.clone())).collect();
         let same = all.len() == show.used.len() && all.iter().zip(&show.used).all(|(a, b)| Rc::ptr_eq(a, b));
-        if !same {
+        if !same || core::mem::take(&mut show.renew) {
             let text = show.known.iter().map(|k| &*k.text).chain([show.faces.as_str()]);
             show.images.fonts = show.images.fonts.renew(text.flat_map(crate::font::rules).collect());
         }
@@ -139,12 +151,13 @@ impl Host {
             engine.pseudos(doc, &state, &mut styles);
             let mut sizes = BTreeMap::new();
             let mut page = layout_document(Input { doc, styles: &styles, measure: *fonts, base: base.as_ref(), images, viewport }, again.then_some(&mut sizes));
-            unmake(doc, &mut styles, &mut page);
+            show.pseudo = unmake(doc, &mut styles, &mut page);
             // un `@container` guarda la misura del suo contenitore: nota quella, si rifà una volta
             if again && sizes != engine.containers {
                 (engine.containers, again) = (sizes, false);
                 continue;
             }
+            show.unseen.clear();
             (show.styles, show.page) = (styles, page);
             self.show.scroll = self.show.scroll.min(self.max_scroll());
             return true;
@@ -158,7 +171,7 @@ impl Host {
         (self.show.page.height - self.viewport.1).max(0.0)
     }
     /// Riquadro di un elemento nel documento, senza scorrimenti né trasformazioni.
-    fn bare(&self, n: NodeId) -> Option<Rect> {
+    pub fn bare(&self, n: NodeId) -> Option<Rect> {
         let b = &self.show.page.boxes;
         Some(b[b.binary_search_by_key(&n, |b| b.0).ok()?].1)
     }
@@ -169,7 +182,11 @@ impl Host {
     /// L'indirizzo dell'immagine di un elemento: è la sua chiave fra le immagini.
     pub fn picture(&self, n: NodeId) -> Option<String> {
         let e = self.doc.element(n)?;
-        let src = if e.name == "image" { e.attr("href").or_else(|| e.attr("xlink:href")) } else { crate::img_src(e) };
+        let src = match &*e.name {
+            "image" => e.attr("href").or_else(|| e.attr("xlink:href")),
+            "video" => e.attr("poster"),
+            _ => crate::img_src(e),
+        };
         src.filter(|s| !s.trim().is_empty()).map(|s| resolve(self.base().as_ref(), s))
     }
 }
@@ -180,6 +197,60 @@ impl Interp {
         self.host.layout();
         let h = &self.host;
         h.show.page.box_of(n, &h.view()).map_or([0.0; 4], |r| [r.x, r.y - h.show.scroll, r.w, r.h].map(f64::from))
+    }
+    /// Per `IntersectionObserver`: il riquadro di un elemento, la parte che se ne vede dentro `root` (niente = la
+    /// finestra), e il riquadro di `root` allargato dai margini (px e percentuale per lato, dall'alto in senso orario).
+    pub fn meet(&mut self, n: NodeId, root: Option<NodeId>, m: &[f64]) -> (Rect, Option<Rect>, Rect) {
+        self.host.layout();
+        let h = &self.host;
+        let (v, page, root) = (h.view(), &h.show.page, root.filter(|r| *r != Document::ROOT));
+        let area = match root {
+            None => Rect::new(0.0, v.scroll, h.viewport.0, h.viewport.1),
+            Some(r) => {
+                let clips = h.show.styles.get(r).filter(|s| s.overflow != [0, 0]);
+                page.box_of(r, &v).unwrap_or_default().inset([0, 1, 2, 3].map(|i| clips.map_or(0.0, |s| s.border(i))))
+            }
+        };
+        let side = |i: usize, whole: f32| (m.get(i * 2).unwrap_or(&0.0) + m.get(i * 2 + 1).unwrap_or(&0.0) / 100.0 * whole as f64) as f32;
+        let (t, r, b, l) = (side(0, area.h), side(1, area.w), side(2, area.h), side(3, area.w));
+        let area = Rect::new(area.x - l, area.y - t, area.w + l + r, area.h + t + b);
+        let (all, seen) = page.seen_of(n, root, &v).unwrap_or_default();
+        let seen = seen.filter(|_| root.is_none_or(|r| h.contains(r, n))).and_then(|s| s.touch(&area));
+        let up = |r: Rect| Rect { y: r.y - v.scroll, ..r };
+        (up(all), seen.map(up), up(area))
+    }
+    /// Per `ResizeObserver`: larghezza e altezza del contenuto e del riquadro col bordo, e quanto il contenuto sta
+    /// dentro il bordo.
+    pub fn sizes(&mut self, n: NodeId) -> [f32; 6] {
+        self.host.layout();
+        let h = &self.host;
+        let (Some(r), Some(s)) = (h.bare(n), h.show.styles.get(n)) else { return [0.0; 6] };
+        let solid = h.doc.element(n).is_some_and(|e| matches!(&*e.name, "img" | "video" | "canvas" | "svg" | "iframe" | "input" | "textarea" | "select" | "button"));
+        if s.display == Display::Inline && !solid {
+            return [0.0; 6];
+        }
+        let room = h.room(n, s)[2];
+        let [t, a, b, l] = [0, 1, 2, 3].map(|i| s.padding[i].resolve(room));
+        let c = r.inset([0, 1, 2, 3].map(|i| s.border(i) + [t, a, b, l][i]));
+        [c.w, c.h, r.w, r.h, l, t]
+    }
+    /// Un elemento SVG: dal suo spazio alla finestra (o all'angolo del disegno, senza `page`), il riquadro di quello che
+    /// contiene (angolo, larghezza e altezza), e il contorno se è una forma.
+    pub fn drawn(&mut self, n: NodeId, page: bool) -> Option<(M, [f32; 4], Option<Path>)> {
+        self.host.layout();
+        let h = &self.host;
+        let mut top = n;
+        while let Some(p) = h.doc.parent(top).filter(|p| h.doc.element(*p).is_some_and(|e| e.ns == Namespace::Svg)) {
+            top = p;
+        }
+        let (r, s, base) = (h.bare(top)?, h.show.styles.get(top)?, h.base());
+        let room = h.room(top, s)[2];
+        let edge = [0, 1, 2, 3].map(|i| s.border(i) + s.padding[i].resolve(room));
+        let c = r.inset(edge);
+        let i = Input { doc: &h.doc, styles: &h.show.styles, measure: h.show.fonts, base: base.as_ref(), images: &h.show.images, viewport: h.viewport };
+        let (m, b, path) = crate::svg::measure(i, top, n, c.w, c.h)?;
+        let at = h.show.page.box_of(top, &h.view()).filter(|_| page).map_or((0.0, 0.0), |r| (r.x + edge[3], r.y + edge[0] - h.show.scroll));
+        Some((mul(&[1.0, 0.0, 0.0, 1.0, at.0, at.1], &m), [b[0], b[1], b[2] - b[0], b[3] - b[1]], path))
     }
     pub fn new_rect(&mut self, r: [f64; 4]) -> Res {
         self.js(window::JS_DOM, "rect", &Value::Undef, &r.map(Value::num))

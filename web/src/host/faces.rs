@@ -51,7 +51,7 @@ pub static FACES: &[Face] = &[
     e("HTMLAnchorElement", "a", "target download ping rel &relList=rel hreflang type referrerPolicy coords charset name rev shape", url::LINK),
     e("HTMLAreaElement", "area", "alt coords shape target download ping rel &relList=rel referrerPolicy ?noHref", url::LINK),
     e("HTMLMediaElement", "", "@src ~crossOrigin=crossorigin !preload:auto,none,metadata ?autoplay ?loop ?controls ?defaultMuted=muted =HAVE_NOTHING:0 =HAVE_METADATA:1 =HAVE_CURRENT_DATA:2 =HAVE_FUTURE_DATA:3 =HAVE_ENOUGH_DATA:4 =NETWORK_EMPTY:0 \
-        =NETWORK_IDLE:1 =NETWORK_LOADING:2 =NETWORK_NO_SOURCE:3", form::MEDIA),
+        =NETWORK_IDLE:1 =NETWORK_LOADING:2 =NETWORK_NO_SOURCE:3", media::MEDIA),
     f("HTMLAudioElement", "HTMLMediaElement", "audio", ""),
     f("HTMLVideoElement", "HTMLMediaElement", "video", "#width #height @poster ?playsInline"),
     h("HTMLBaseElement", "base", "@href target"),

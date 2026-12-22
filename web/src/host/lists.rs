@@ -153,7 +153,8 @@ impl Interp {
             (Ex::List(_), Key::I(i)) => self.item(o, *i as usize).map(|n| (self.wrap(n).into(), E | C)),
             (Ex::List(_), Key::S(s)) => {
                 // solo le `HTMLCollection` hanno i nomi
-                if s.is(SYM) || self.heap[o].proto == Some(self.face("NodeList")) || self.taken(o, s) {
+                let plain = self.face("NodeList");
+                if s.is(SYM) || self.heap[o].proto == Some(plain) || self.taken(o, s) {
                     return Ok(None);
                 }
                 if let Some(v) = self.radios(o, s.as_str()) {

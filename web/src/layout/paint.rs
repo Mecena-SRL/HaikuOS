@@ -341,7 +341,8 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let shows = |n: &NodeId| l.i.styles.get(*n).is_some_and(|s| !s.background_color.is_transparent() || !s.bg.image.is_empty());
     let canvas = html.filter(shows).or_else(|| doc.find("body").filter(shows));
     let (vw, vh) = l.i.viewport;
-    let mut p = Painter { l, page: Page { height: root.h, tracks: core::mem::take(&mut l.tracks), ..Page::default() }, order, canvas, fills: Vec::new(), blends: false };
+    let page = Page { height: root.h, tracks: core::mem::take(&mut l.tracks), ..Page::default() };
+    let mut p = Painter { l, page, order, canvas, fills: Vec::new(), blends: false };
     let mut cx = Ctx::default();
     let env = Env { link: 0, cb: (0.0, root.h.max(vh)), scroller: PAGE, fill: 0, item: false, top: true };
     for k in &root.kids {
@@ -502,16 +503,9 @@ impl<'a> Painter<'_, 'a> {
         stack.pop()?.0
     }
 
-    /// Indirizzo a cui porta un elemento: vivo («hk:id», per gli script), collegamento, video.
-    fn href(&self, n: NodeId, e: &Element) -> Option<String> {
-        if let Some(k) = e.attr("data-hk") {
-            return Some(alloc::format!("hk:{k}"));
-        }
-        match e.name.as_str() {
-            "a" | "area" => Some(self.l.resolve(e.attr("href")?)),
-            "video" => Some(alloc::format!("video:{}", self.l.resolve(crate::video_src(self.l.i.doc, n)?))),
-            _ => None,
-        }
+    /// Indirizzo a cui porta un elemento.
+    fn href(&self, e: &Element) -> Option<String> {
+        matches!(e.name.as_str(), "a" | "area").then(|| e.attr("href")).flatten().map(|h| self.l.resolve(h))
     }
 
     /// Sfondo, contenuto ritagliato e contorno di un elemento; `slot`: dove va lo sfondo.
@@ -520,7 +514,7 @@ impl<'a> Painter<'_, 'a> {
         let e = self.l.i.doc.element(n);
         let shown = !s.visibility_hidden;
         let mut own: Vec<Item> = Vec::new();
-        let href = e.and_then(|e| self.href(n, e));
+        let href = e.and_then(|e| self.href(e));
         if let Some(h) = href {
             // I pezzi dello stesso elemento su più righe hanno lo stesso indirizzo.
             if self.page.hrefs.last() != Some(&h) || env.link as usize == self.page.hrefs.len() {

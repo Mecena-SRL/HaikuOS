@@ -172,7 +172,7 @@ class ServiceWorkerContainer extends EventTarget {
 ons(ServiceWorkerContainer.prototype, "controllerchange message messageerror");
 const caches = new CacheStorage();
 give({ Cache, CacheStorage, ServiceWorker, ServiceWorkerRegistration, ServiceWorkerContainer, caches });
-if ($.window) $.workers = new ServiceWorkerContainer();
+$.workers = new ServiceWorkerContainer();
 
 return { installed: () => $.workers?._look() };
 })

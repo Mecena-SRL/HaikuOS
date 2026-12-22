@@ -4,7 +4,7 @@
 use super::event::{BUBBLES, CANCEL};
 use super::*;
 use crate::adblock::Kind as Sort;
-use crate::browser::decode_text;
+use crate::charset::decode;
 use crate::css::cascade::{Origin, Stylesheet};
 use crate::font::{sfnt, Font};
 use crate::image::Pic;
@@ -43,7 +43,7 @@ impl Answer {
     pub fn text(&self) -> String {
         let kind = self.header("content-type").to_ascii_lowercase();
         let set = kind.split(';').find_map(|p| p.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string()));
-        decode_text(&self.body, set.as_deref())
+        decode(&self.body, set.as_deref())
     }
 }
 
@@ -58,6 +58,8 @@ enum What {
     Sprite(String),
     /// Le sorgenti di un carattere, e quale si sta provando.
     Font(Vec<String>, usize),
+    /// Filmato o suono di un elemento.
+    Media(NodeId, String),
 }
 
 /// Un pezzo dei fogli di un elemento, nell'ordine in cui valgono.
@@ -109,6 +111,7 @@ pub struct Load {
 const MAX_SCRIPT: usize = 6 << 20;
 const MAX_CSS: usize = 3 << 20;
 const MAX_FONT: usize = 2 << 20;
+const MAX_FILM: usize = 24 << 20;
 /// Oltre queste, le immagini si chiedono solo quando stanno per vedersi.
 const EAGER: usize = 40;
 
@@ -154,7 +157,7 @@ impl Load {
     }
     /// I nodi che aspettano qualcosa: la pulizia li tiene.
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let open = self.open.values().filter_map(|w| if let What::Script(n) | What::Sheet(n, _) = w { Some(*n) } else { None });
+        let open = self.open.values().filter_map(|w| if let What::Script(n) | What::Sheet(n, _) | What::Media(n, _) = w { Some(*n) } else { None });
         open.chain(self.scripts.iter().map(|s| s.node)).chain(self.pics.keys().copied())
     }
     fn has_image(&self, url: &str) -> bool {
@@ -167,6 +170,14 @@ impl Load {
     /// Quante richieste non hanno ancora avuto risposta.
     pub fn busy(&self) -> usize {
         self.open.len()
+    }
+    /// Sta arrivando qualche carattere?
+    pub fn fonting(&self) -> bool {
+        self.open.values().any(|w| matches!(w, What::Font(..)))
+    }
+    fn drop(&mut self, id: u32) {
+        self.open.remove(&id);
+        self.queue.retain(|f| f.id != id);
     }
 }
 
@@ -183,6 +194,12 @@ impl Host {
             self.load.asked.push(url.clone());
             self.ask(&url.clone(), Sort::Image, false, What::Image(url));
         }
+    }
+    /// Il filmato di un elemento: quello di prima non serve più.
+    pub fn ask_media(&mut self, n: NodeId, url: &str) {
+        let old: Vec<u32> = self.load.open.iter().filter(|w| matches!(w.1, What::Media(m, _) if *m == n)).map(|w| *w.0).collect();
+        old.into_iter().for_each(|id| self.load.drop(id));
+        self.ask(url, Sort::Media, false, What::Media(n, url.into()));
     }
     /// Qualche foglio che serve sta ancora arrivando?
     pub fn styling(&self) -> bool {
@@ -246,9 +263,8 @@ impl Interp {
         id
     }
     /// Nessuno aspetta più quella risposta.
-    pub fn abort(&mut self, id: u32) {
-        self.host.load.open.remove(&id);
-        self.host.load.queue.retain(|f| f.id != id);
+    pub fn cancel(&mut self, id: u32) {
+        self.host.load.drop(id);
     }
     /// È arrivata una risposta, o il motivo per cui non arriva.
     pub fn arrived(&mut self, id: u32, r: Result<Answer, String>) {
@@ -323,6 +339,11 @@ impl Interp {
                 } else if self.host.show.images.fonts.settle_src(&v, f) {
                     self.host.touch();
                 }
+            }
+            What::Media(n, u) => {
+                let ok = good.is_some_and(|a| a.body.len() <= MAX_FILM);
+                let body = r.ok().filter(|_| ok).map(|a| a.body);
+                self.media_in(n, &u, body);
             }
         }
         self.temps.truncate(base);
@@ -435,7 +456,12 @@ impl Interp {
         }
         let s = self.host.load.scripts.remove(i);
         let ok = match (s.run, s.text) {
-            (Some(p), _) => !matches!(&self.heap[p].kind, Kind::Promise(p) if p.failed()),
+            // un errore si racconta quando succede, anche dopo un `await`
+            (Some(p), _) => {
+                let tell = self.new_clos("", 1, |it, _, a| { it.report(arg(a, 0)); Ok(Value::Undef) }, Vec::new());
+                self.on_settle(p, Value::Undef, tell.into());
+                !self.module_bad(&s.url)
+            }
             (_, Some(Ok(t))) => {
                 self.play_text(s.node, &t, &s.url);
                 true
@@ -447,7 +473,7 @@ impl Interp {
         }
     }
     /// Fa una cosa sola fra quelle che si possono fare: uno script, o un passo del caricamento. Falso = per ora basta.
-    pub fn step(&mut self) -> bool {
+    pub fn load_step(&mut self) -> bool {
         if self.halt.is_some() {
             return false;
         }

@@ -19,6 +19,8 @@ pub static TYPES: [(&str, usize); 12] = [
 ];
 /// Da qui in poi gli elementi sono BigInt; prima di 7 sono interi.
 const BIG: u8 = 10;
+/// Il posto di `Uint8Array`.
+pub const U8: u8 = 1;
 const MAX: usize = 1 << 28;
 
 /// Una chiave che somiglia a un numero (`"-0"`, `"1.5"`): negli array tipizzati non è mai una proprietà.

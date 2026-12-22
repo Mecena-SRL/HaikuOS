@@ -308,6 +308,17 @@ impl FontSet {
         self.faces.borrow_mut().clear();
     }
 
+    /// Come `settle`, per tutte le regole che aspettavano quelle sorgenti; falso se non le aspettava nessuna.
+    pub fn settle_src(&self, src: &[String], font: Option<Font>) -> bool {
+        let who: Vec<usize> = self.wanted().into_iter().filter(|w| w.1 == src).map(|w| w.0).collect();
+        let new = font.map(Rc::new);
+        for i in &who {
+            *self.rules[*i].state.borrow_mut() = new.clone().map_or(State::Broken, State::Ready);
+        }
+        self.faces.borrow_mut().clear();
+        !who.is_empty()
+    }
+
     /// La lista di caratteri per uno stile.
     pub fn face(&self, m: &dyn TextMeasure, mut w: Want) -> Rc<Face> {
         // I disegni per misura contano solo se un carattere li ha: così le liste restano poche.

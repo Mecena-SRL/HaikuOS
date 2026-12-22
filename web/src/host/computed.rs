@@ -163,7 +163,7 @@ impl Host {
     fn style_of(&mut self, n: NodeId, which: u8) -> Option<Rc<ComputedStyle>> {
         self.layout();
         if which > 0 {
-            return self.show.pseudo.get(&(n, which == 2)).cloned();
+            return self.show.pseudo.get(&(n, which == 2)).or_else(|| self.show.styles.extra.get(&(n, which - 1))).cloned();
         }
         if let Some(Some(s)) = self.show.styles.styles.get(n) {
             return Some(s.clone());
@@ -180,7 +180,7 @@ impl Host {
         show.unseen.get(&n).cloned()
     }
     /// Larghezza e altezza del contenuto di chi contiene `n`: la base delle percentuali.
-    fn room(&self, n: NodeId, s: &ComputedStyle) -> [f32; 4] {
+    pub fn room(&self, n: NodeId, s: &ComputedStyle) -> [f32; 4] {
         let mut up = self.doc.parent(n);
         let out = matches!(s.position, Position::Absolute | Position::Fixed);
         while let Some(p) = up {
@@ -197,7 +197,7 @@ impl Host {
     }
     fn long(&self, n: NodeId, s: &ComputedStyle, p: P) -> String {
         use P::*;
-        let r = self.bare(n).filter(|_| s.display != Display::Inline && s.display != Display::Contents);
+        let r = self.bare(n).filter(|_| !matches!(s.display, crate::css::style::Display::Inline | crate::css::style::Display::Contents));
         let base = self.base();
         let i4 = |list: [P; 4]| list.iter().position(|x| *x == p).unwrap_or(0);
         let yes = |v: bool, a: &str, b: &str| if v { a } else { b }.to_string();
@@ -442,7 +442,7 @@ impl Host {
 impl Interp {
     /// Il valore calcolato di una proprietà.
     pub fn computed(&mut self, n: NodeId, which: u8, name: &str) -> String {
-        let Some(s) = self.host.style_of(n, which) else { return String::new() };
+        let Some(s) = self.host.style_of(n, which) else { return if which > 0 && name == "content" { "none" } else { "" }.into() };
         if name.starts_with("--") {
             return s.custom.get(name).map_or(String::new(), |v| text(v, name).trim().into());
         }

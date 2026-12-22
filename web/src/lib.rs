@@ -10,7 +10,8 @@ extern crate std;
 
 pub mod adblock;
 pub mod brotli;
-pub mod browser;
+// pub mod browser;
+pub mod charset;
 pub mod css;
 pub mod dom;
 pub mod field;
@@ -29,7 +30,7 @@ pub mod raster;
 pub mod reader;
 pub mod storage;
 pub mod svg;
-pub mod sw;
+// pub mod sw;
 pub mod url;
 pub mod video;
 
@@ -140,15 +141,6 @@ pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<String> {
         }
     }
     out
-}
-
-/// Sorgente di un `<video>`: `src` o il primo `<source>` WebM (o senza tipo).
-pub fn video_src(doc: &dom::Document, n: dom::NodeId) -> Option<&str> {
-    let e = doc.element(n)?;
-    if let Some(s) = e.attr("src").filter(|s| !s.trim().is_empty()) {
-        return Some(s);
-    }
-    doc.find_all_in(n, "source").into_iter().filter_map(|k| doc.element(k)).find(|s| s.attr("type").map_or(true, |t| t.contains("webm")) && s.attr("src").is_some())?.attr("src")
 }
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.

@@ -232,6 +232,11 @@ impl From<String> for Str {
     }
 }
 
+impl Default for Str {
+    fn default() -> Str {
+        "".into()
+    }
+}
 impl From<&str> for Str {
     fn from(s: &str) -> Str {
         Str::boxed(s.into())

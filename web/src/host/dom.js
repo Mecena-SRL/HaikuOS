@@ -1209,7 +1209,7 @@ return {
     const m = $.svgBox(el);
     return new DOMRect(...m);
   }),
-  ctm: on((el) => new DOMMatrix($.svgMatrix(el))),
+  ctm: on((el, page) => new DOMMatrix($.svgMatrix(el, page))),
   point: () => new DOMPoint(),
   matrix: () => new DOMMatrix(),
   pathLength: on((el) => {

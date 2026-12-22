@@ -12,19 +12,27 @@ pub const QUOTA_LOCAL: usize = 5 * 1024 * 1024;
 /// Tetto della Cache API per origine (la memoria del kernel è poca).
 pub const QUOTA_CACHE: usize = 16 * 1024 * 1024;
 
-/// Risposta salvata nella Cache API (corpo di testo già decodificato).
+/// Risposta salvata nella Cache API.
 #[derive(Clone, Default)]
 pub struct Cached {
     pub url: String,
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
-/// Service worker registrato: ambito (prefisso di percorso), sorgente, e se ha già fatto `install`.
+impl Cached {
+    /// Quanto conta per il tetto.
+    pub fn size(&self) -> usize {
+        self.url.len() + self.body.len() + self.headers.iter().map(|h| h.0.len() + h.1.len()).sum::<usize>()
+    }
+}
+
+/// Service worker registrato: ambito (prefisso di percorso), indirizzo e testo dello script, e se ha già fatto `install`.
 #[derive(Clone)]
 pub struct Worker {
     pub scope: String,
+    pub url: String,
     pub script: String,
     pub ready: bool,
 }
@@ -51,7 +59,7 @@ impl Origin {
     }
 
     pub fn cache_size(&self) -> usize {
-        self.caches.iter().flat_map(|c| &c.1).map(|e| e.url.len() + e.body.len() + e.headers.iter().map(|h| h.0.len() + h.1.len()).sum::<usize>()).sum()
+        self.caches.iter().flat_map(|c| &c.1).map(Cached::size).sum()
     }
 
     fn is_empty(&self) -> bool {
@@ -87,8 +95,8 @@ impl Storage {
         }
     }
 
-    /// Testo semplice, una riga per voce, campi separati da spazio con `% \n \r \t` in `%XX`:
-    /// `O origine`, `L chiave valore`, `W ambito pronto sorgente`, `C nome`, `R url stato corpo [k v]…`.
+    /// Testo semplice, una riga per voce, campi separati da spazio con `% \n \r \t` e i byte che non sono testo in
+    /// `%XX`: `O origine`, `L chiave valore`, `W ambito pronto sorgente indirizzo`, `C nome`, `R url stato corpo [k v]…`.
     pub fn export(&self) -> String {
         let mut s = String::from("haiku-storage 1\n");
         for (name, o) in &self.origins {
@@ -101,7 +109,7 @@ impl Storage {
                 s += &alloc::format!("L {} {}\n", esc(k), esc(v));
             }
             for w in &o.workers {
-                s += &alloc::format!("W {} {} {}\n", esc(&w.scope), w.ready as u8, esc(&w.script));
+                s += &alloc::format!("W {} {} {} {}\n", esc(&w.scope), w.ready as u8, esc(&w.script), esc(&w.url));
             }
             for (cn, es) in &o.caches {
                 s += &alloc::format!("C {}\n", esc(cn));
@@ -118,52 +126,52 @@ impl Storage {
     }
 
     /// Sostituisce tutto con il testo di `export`; righe malformate e dati oltre i tetti si saltano.
-    pub fn import(&mut self, text: &str) {
+    pub fn import(&mut self, all: &str) {
         self.origins.clear();
         let mut cur: Option<Shared> = None;
         let mut cache: Option<usize> = None;
-        for line in text.lines() {
+        for line in all.lines() {
             let f: Vec<&str> = line.split(' ').collect();
             match (f[0], f.len()) {
                 ("O", 2) => {
                     cache = None;
-                    let n = unesc(f[1]);
+                    let n = text(f[1]);
                     cur = self.get(&n);
                 }
                 ("L", 3) => {
                     if let Some(o) = &cur {
-                        let (k, v) = (unesc(f[1]), unesc(f[2]));
+                        let (k, v) = (text(f[1]), text(f[2]));
                         let mut o = o.borrow_mut();
                         if o.local_size() + k.len() + v.len() <= QUOTA_LOCAL {
                             o.local.push((k, v));
                         }
                     }
                 }
-                ("W", 4) => {
+                ("W", 4 | 5) => {
                     if let Some(o) = &cur {
                         // lo stesso controllo del `register`: ambito sul percorso e origine sicura
                         let name = o.borrow().name.clone();
                         if secure_origin(&name) {
-                            o.borrow_mut().workers.push(Worker { scope: unesc(f[1]), ready: f[2] == "1", script: unesc(f[3]) });
+                            o.borrow_mut().workers.push(Worker { scope: text(f[1]), ready: f[2] == "1", script: text(f[3]), url: f.get(4).map_or(String::new(), |u| text(u)) });
                         }
                     }
                 }
                 ("C", 2) => {
                     if let Some(o) = &cur {
-                        o.borrow_mut().caches.push((unesc(f[1]), Vec::new()));
+                        o.borrow_mut().caches.push((text(f[1]), Vec::new()));
                         cache = Some(o.borrow().caches.len() - 1);
                     }
                 }
                 ("R", n) if n >= 4 && n % 2 == 0 => {
                     if let (Some(o), Some(c)) = (&cur, cache) {
                         let e = Cached {
-                            url: unesc(f[1]),
+                            url: text(f[1]),
                             status: f[2].parse().unwrap_or(200),
                             body: unesc(f[3]),
-                            headers: f[4..].chunks(2).map(|p| (unesc(p[0]), unesc(p[1]))).collect(),
+                            headers: f[4..].chunks(2).map(|p| (text(p[0]), text(p[1]))).collect(),
                         };
                         let mut o = o.borrow_mut();
-                        if o.cache_size() + e.body.len() + e.url.len() <= QUOTA_CACHE {
+                        if o.cache_size() + e.size() <= QUOTA_CACHE {
                             o.caches[c].1.push(e);
                         }
                     }
@@ -179,22 +187,25 @@ pub fn secure_origin(origin: &str) -> bool {
     origin.starts_with("https://") || origin.strip_prefix("http://").is_some_and(|h| h.split(':').next() == Some("localhost"))
 }
 
-fn esc(s: &str) -> String {
+fn esc(b: impl AsRef<[u8]>) -> String {
     let mut o = String::new();
-    for c in s.chars() {
-        match c {
-            '%' => o.push_str("%25"),
-            ' ' => o.push_str("%20"),
-            '\n' => o.push_str("%0A"),
-            '\r' => o.push_str("%0D"),
-            '\t' => o.push_str("%09"),
-            c => o.push(c),
+    for c in b.as_ref().utf8_chunks() {
+        for c in c.valid().chars() {
+            match c {
+                '%' | ' ' | '\n' | '\r' | '\t' => o += &alloc::format!("%{:02X}", c as u8),
+                c => o.push(c),
+            }
         }
+        c.invalid().iter().for_each(|b| o += &alloc::format!("%{b:02X}"));
     }
     o
 }
 
-fn unesc(s: &str) -> String {
+fn text(s: &str) -> String {
+    String::from_utf8_lossy(&unesc(s)).into_owned()
+}
+
+fn unesc(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut o = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -210,7 +221,7 @@ fn unesc(s: &str) -> String {
         o.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&o).into_owned()
+    o
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]

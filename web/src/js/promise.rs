@@ -150,9 +150,9 @@ impl Interp {
     }
     /// Un quadro sospeso riprende quando `p` si conclude.
     pub fn then_resume(&mut self, p: O, g: O, ret: bool) {
-        self.react(p, React::Wake(g, ret));
+        self.when(p, React::Wake(g, ret));
     }
-    fn react(&mut self, o: O, r: React) {
+    fn when(&mut self, o: O, r: React) {
         let Some(p) = self.prom(o) else { return };
         let was = core::mem::replace(&mut p.seen, true);
         let (st, v) = (p.st, p.v.clone());
@@ -167,7 +167,7 @@ impl Interp {
     }
     /// `p.then(f, g)` da codice nativo, senza guardare il risultato.
     pub fn on_settle(&mut self, p: O, f: Value, g: Value) {
-        self.react(p, React::Then(f, g, Cap::No));
+        self.when(p, React::Then(f, g, Cap::No));
     }
 
     /// `NewPromiseCapability`
@@ -238,7 +238,7 @@ impl Interp {
                         Err(e) => (false, e),
                     };
                     if let Err(e) = self.cap_done(&cap, ok, v) {
-                        self.uncaught(&e);
+                        self.report(&e);
                     }
                 }
                 Job::Adopt(p, x, then) => {
@@ -250,7 +250,7 @@ impl Interp {
                 }
                 Job::Call(f, a) => {
                     if let Err(e) = self.call(&f, &Value::Undef, &a) {
-                        self.uncaught(&e);
+                        self.report(&e);
                     }
                 }
             }
@@ -315,7 +315,7 @@ fn then(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
     let c = it.species(t, |p| p.promise_ctor)?;
     let cap = it.cap(&c)?;
     let v = cap.promise();
-    it.react(p, React::Then(arg(a, 0).clone(), arg(a, 1).clone(), cap));
+    it.when(p, React::Then(arg(a, 0).clone(), arg(a, 1).clone(), cap));
     Ok(v)
 }
 fn resolve(it: &mut Interp, t: &Value, a: &[Value]) -> Res {

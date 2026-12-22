@@ -107,12 +107,12 @@ impl Interp {
     pub fn style_own(&mut self, o: O, k: &Key) -> Result<Option<(Value, u8)>, Value> {
         let Kind::Host(x) = &self.heap[o].kind else { return Ok(None) };
         let (n, live) = match **x {
-            Ex::Style(n) => (n, false),
-            Ex::Computed(n) => (n, true),
+            Ex::Style(n) => (n, None),
+            Ex::Computed(n, which) => (n, Some(which)),
             _ => return Ok(None),
         };
         let k = match k {
-            Key::I(i) => return Ok(decls(&self.host, n).get(*i as usize).filter(|_| !live).map(|d| (d.name.as_str().into(), E | C))),
+            Key::I(i) => return Ok(decls(&self.host, n).get(*i as usize).filter(|_| live.is_none()).map(|d| (d.name.as_str().into(), E | C))),
             Key::S(s) if s.is(SYM) => return Ok(None),
             Key::S(s) => s.clone(),
         };
@@ -124,7 +124,10 @@ impl Interp {
         if name.starts_with("--") || !props::exists(&name) {
             return Ok(None);
         }
-        let v = if live { self.computed(n, &name) } else { self.get_prop(n, &name) };
+        let v = match live {
+            Some(w) => self.computed(n, w, &name),
+            None => self.get_prop(n, &name),
+        };
         Ok(Some((v.into(), WEC)))
     }
     pub fn style_set(&mut self, n: NodeId, k: &Key, v: &Value) -> Result<Option<bool>, Value> {
@@ -141,54 +144,13 @@ impl Interp {
         self.react()?;
         Ok(Some(true))
     }
-    /// Il valore che un elemento ha davvero. Per ora: quello scritto su di lui, o quello di partenza.
-    fn computed(&mut self, n: NodeId, name: &str) -> String {
-        let v = self.get_prop(n, name);
-        if !v.is_empty() {
-            return v;
-        }
-        let tag = self.host.doc.element(n).map_or("", |e| &*e.name);
-        match name {
-            "display" => match tag {
-                _ if self.host.attr(n, "hidden").is_some() => "none",
-                "head" | "script" | "style" | "template" | "title" | "meta" | "link" | "noscript" => "none",
-                "span" | "a" | "b" | "i" | "em" | "strong" | "small" | "code" | "label" | "img" | "svg" | "br" | "abbr" | "cite" | "sub" | "sup" | "time" | "mark" | "u" | "s" | "q" | "picture" | "video" | "canvas" | "iframe" => "inline",
-                "button" | "input" | "select" | "textarea" | "meter" | "progress" => "inline-block",
-                "li" | "summary" => "list-item",
-                "table" => "table",
-                "tr" => "table-row",
-                "td" | "th" => "table-cell",
-                "tbody" => "table-row-group",
-                "thead" => "table-header-group",
-                _ => "block",
-            },
-            "visibility" | "overflow" | "overflow-x" | "overflow-y" => "visible",
-            "opacity" => "1",
-            "position" => "static",
-            "z-index" | "width" | "height" | "top" | "left" | "right" | "bottom" | "pointer-events" | "cursor" => "auto",
-            "transform" | "float" | "clear" | "background-image" | "box-shadow" | "filter" | "content" | "max-width" | "max-height" | "border-top-style" | "border-style" | "animation-name" => "none",
-            "font-size" => "16px",
-            "line-height" | "letter-spacing" | "white-space" | "font-style" => "normal",
-            "font-weight" => "400",
-            "color" => "rgb(0, 0, 0)",
-            "background-color" => "rgba(0, 0, 0, 0)",
-            "direction" => "ltr",
-            "box-sizing" => "content-box",
-            "flex-direction" => "row",
-            "text-align" => "start",
-            "transition-property" => "all",
-            n if n.ends_with("-duration") || n.ends_with("-delay") => "0s",
-            n if n.starts_with("margin") || n.starts_with("padding") || n.starts_with("border") || n.starts_with("min-") => "0px",
-            _ => "",
-        }
-        .into()
-    }
 }
 
-fn this(it: &mut Interp, t: &Value) -> Result<(NodeId, bool), Value> {
+/// L'elemento, e quale stile calcolato è (`None` = quello scritto su di lui).
+fn this(it: &mut Interp, t: &Value) -> Result<(NodeId, Option<u8>), Value> {
     match it.ex(t) {
-        Some(Ex::Style(n)) => Ok((*n, false)),
-        Some(Ex::Computed(n)) => Ok((*n, true)),
+        Some(Ex::Style(n)) => Ok((*n, None)),
+        Some(Ex::Computed(n, which)) => Ok((*n, Some(*which))),
         _ => it.fail("TypeError", "Illegal invocation"),
     }
 }
@@ -203,25 +165,25 @@ fn fixed<X>(it: &mut Interp) -> Result<X, Value> {
 pub static STYLE: &[Def] = &[
     Def("get cssText", 0, |it, t, _| {
         let (n, live) = this(it, t)?;
-        let v = if live { Vec::new() } else { decls(&it.host, n) };
+        let v = if live.is_some() { Vec::new() } else { decls(&it.host, n) };
         Ok(v.iter().map(|d| format!("{}: {}{};", d.name, text(&d.value, &d.name), if d.important { " !important" } else { "" })).collect::<Vec<_>>().join(" ").into())
     }),
     Def("set cssText", 1, |it, t, a| {
         let ((n, live), s) = (this(it, t)?, it.arg_str(a, 0)?);
-        if live {
+        if live.is_some() {
             return fixed(it);
         }
         let v: Vec<Declaration> = parse_declarations(s.as_str()).into_iter().filter(|d| props::supported(d.clone())).collect();
         it.write_style(n, &v);
         it.done()
     }),
-    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(if live { 0 } else { decls(&it.host, n).len() }.into()) }),
+    Def("get length", 0, |it, t, _| { let (n, live) = this(it, t)?; Ok(if live.is_some() { 0 } else { decls(&it.host, n).len() }.into()) }),
     Def("item", 1, |it, t, a| { let (n, _) = this(it, t)?; let i = it.to_num(arg(a, 0))?; Ok(decls(&it.host, n).get(i as usize).map_or("", |d| &d.name).into()) }),
-    Def("getPropertyValue", 1, |it, t, a| { let ((n, live), k) = (this(it, t)?, prop(it, a)?); Ok(if live && k.starts_with("--") { it.inherited(n, &k) } else if live { it.computed(n, &k) } else { it.get_prop(n, &k) }.into()) }),
+    Def("getPropertyValue", 1, |it, t, a| { let ((n, live), k) = (this(it, t)?, prop(it, a)?); Ok(match live { Some(w) => it.computed(n, w, &k), None => it.get_prop(n, &k) }.into()) }),
     Def("getPropertyPriority", 1, |it, t, a| { let ((n, _), k) = (this(it, t)?, prop(it, a)?); let v = decls(&it.host, n); Ok(if find(&v, &k).is_some_and(|x| x.1) { "important" } else { "" }.into()) }),
     Def("setProperty", 2, |it, t, a| {
         let ((n, live), k) = (this(it, t)?, prop(it, a)?);
-        if live {
+        if live.is_some() {
             return fixed(it);
         }
         let v = if arg(a, 1).is_nil() { "".into() } else { it.arg_str(a, 1)? };
@@ -233,7 +195,7 @@ pub static STYLE: &[Def] = &[
     }),
     Def("removeProperty", 1, |it, t, a| {
         let ((n, live), k) = (this(it, t)?, prop(it, a)?);
-        if live {
+        if live.is_some() {
             return fixed(it);
         }
         let old = it.get_prop(n, &k);
@@ -247,19 +209,6 @@ pub static STYLE: &[Def] = &[
     }),
     Def("get parentRule", 0, |_, _, _| Ok(Value::Null)),
 ];
-impl Interp {
-    /// Una proprietà della pagina (`--x`): dall'elemento o da chi lo contiene.
-    fn inherited(&mut self, n: NodeId, k: &str) -> String {
-        let mut at = Some(n);
-        while let Some(x) = at {
-            if let Some(d) = decls(&self.host, x).iter().rev().find(|d| d.name == k) {
-                return text(&d.value, k);
-            }
-            at = self.host.doc.parent(x);
-        }
-        String::new()
-    }
-}
 /// Il foglio di `<style>` e `<link>`.
 pub static SHEET: &[Def] = &[
     Def("get sheet", 0, |it, t, a| it.js(window::JS_WINDOW, "sheet", t, a)),

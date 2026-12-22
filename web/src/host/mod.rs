@@ -25,7 +25,7 @@ macro_rules! def {
         Def($name, $len, |$it, t, $a| {
             let $n = $it.$who(t)?;
             let r = $x;
-            $it.given(r.into())
+            $it.told(r.into())
         })
     };
 }
@@ -35,8 +35,10 @@ pub mod event;
 pub mod faces;
 pub mod form;
 pub mod lists;
+pub mod media;
 pub mod net;
 pub mod node;
+mod sha;
 pub mod storage;
 pub mod style;
 pub mod url;
@@ -71,8 +73,8 @@ pub enum Ex {
     Attr(Option<NodeId>, String, String),
     /// `style`
     Style(NodeId),
-    /// `getComputedStyle`
-    Computed(NodeId),
+    /// `getComputedStyle`: dell'elemento (0), del suo `::before` (1) o `::after` (2).
+    Computed(NodeId, u8),
     /// `localStorage` (false) e `sessionStorage` (true)
     Store(bool),
     Url(Box<crate::url::Url>),
@@ -85,12 +87,13 @@ pub enum Ex {
 }
 
 /// Segni di un nodo: sta nel documento; il suo script è già partito; ha una classe sua (`customElements`); è uno
-/// script fatto da uno script, che parte appena arriva; la pulizia lo tiene.
+/// script fatto da uno script, che parte appena arriva; la pulizia lo tiene; il suo `style` è quello di una regola.
 pub const LIVE: u8 = 1;
 pub const RAN: u8 = 2;
 pub const CUSTOM: u8 = 4;
 pub const FORCE: u8 = 8;
 const KEEP: u8 = 16;
+const RULE: u8 = 32;
 
 #[derive(Clone, Copy)]
 enum Lazy {
@@ -134,7 +137,7 @@ pub struct Host {
     /// Classi di eventi già create.
     events: Vec<Option<(O, O)>>,
     /// Coppie leggi/scrivi di `onclick` e simili, per tipo di evento.
-    ons: BTreeMap<&'static str, (O, O)>,
+    ons: BTreeMap<String, (O, O)>,
     /// `window.event`
     now: Option<O>,
     ears: u32,
@@ -158,6 +161,8 @@ pub struct Host {
     /// Lo script in corso.
     script: Option<NodeId>,
     pub url: String,
+    /// `window.name`
+    name: String,
     pub viewport: (f32, f32),
     pub load: net::Load,
     pub show: view::Show,
@@ -166,15 +171,32 @@ pub struct Host {
     /// `URL.createObjectURL`: tipo e byte.
     blobs: BTreeMap<String, (String, Vec<u8>)>,
     /// Le voci della cronologia dentro questa pagina (`pushState`): indirizzo e stato; `here` = dove siamo.
-    past: Vec<(String, Value)>,
+    past: Vec<window::Spot>,
     here: usize,
+    /// Quante pagine ci sono prima di questa nella cronologia della scheda.
+    pub before: usize,
+    /// `history.scrollRestoration = "manual"`: tornando indietro lo scorrimento lo rimette la pagina.
+    own_scroll: bool,
     /// Dove la pagina ha chiesto di andare.
     pub go: Option<window::Go>,
+    /// Il testo scelto: da un nodo e un posto a un altro.
+    pub chosen: Option<[(NodeId, usize); 2]>,
+    /// Quello che la pagina ha copiato negli appunti.
+    pub clip: Option<String>,
+    /// Chi guarda la pagina l'ha già toccata: da qui in poi può suonare.
+    pub acted: bool,
+    pub media: BTreeMap<NodeId, media::Media>,
+    /// Qualcuno guarda misure e incroci (`ResizeObserver`, `IntersectionObserver`): si controllano a ogni fotogramma.
+    pub awake: bool,
+    /// Byte a caso dal sistema.
+    pub random: Option<fn(&mut [u8])>,
     /// La scheda non è davanti.
     pub hidden: bool,
     pub online: bool,
     pub store: Option<crate::storage::Shared>,
     pub session: Option<crate::storage::Shared>,
+    /// Quando si è aperta, un service worker copriva già la pagina.
+    pub ruled: bool,
     /// I cookie che gli script possono leggere, e quelli che hanno scritto.
     pub cookies: String,
     pub baked: Vec<String>,
@@ -250,7 +272,8 @@ impl Host {
         st.extend(self.tools.iter().chain(&self.now));
         st.extend(self.watch.iter().map(|w| w.who));
         st.extend(self.making.iter().map(|m| m.0));
-        st.extend(self.past.iter().filter_map(|p| p.1.obj()));
+        st.extend(self.past.iter().filter_map(|p| p.state.obj()));
+        self.media.values().for_each(|m| m.mark(st));
         self.custom.values().for_each(|c| c.mark(st));
         self.load.mark(st);
     }
@@ -273,7 +296,7 @@ impl Host {
     pub fn mark(&mut self, x: &Ex, st: &mut Vec<O>) {
         match x {
             Ex::List(l) => l.mark(self, st),
-            Ex::Tokens(n, _) | Ex::Data(n) | Ex::Attrs(n) | Ex::Attr(Some(n), ..) | Ex::Style(n) | Ex::Computed(n) => self.mark_tree(*n, st),
+            Ex::Tokens(n, _) | Ex::Data(n) | Ex::Attrs(n) | Ex::Attr(Some(n), ..) | Ex::Style(n) | Ex::Computed(n, _) => self.mark_tree(*n, st),
             Ex::Event(e) => e.mark(st),
             Ex::Ears(v) => v.iter().for_each(|e| st.extend(e.f.obj())),
             Ex::Watcher(f, v) => st.extend(v.iter().chain([f]).filter_map(|v| v.obj())),
@@ -284,7 +307,7 @@ impl Host {
     pub fn sweep(&mut self, heap: &Heap) {
         self.wraps.iter_mut().filter(|w| w.is_some_and(|o| !heap[o].is(MARK))).for_each(|w| *w = None);
         let mut st: Vec<O> = Vec::new();
-        let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).collect();
+        let held: Vec<NodeId> = self.load.nodes().chain(self.watch.iter().map(|w| w.node)).chain(self.todo.iter().map(|r| r.node())).chain(self.script).chain(self.media.iter().filter(|m| m.1.busy()).map(|m| *m.0)).collect();
         held.into_iter().for_each(|n| self.mark_tree(n, &mut st));
         for n in 0..self.doc.nodes.len() {
             if let (true, Some(c)) = (self.live(n), self.doc.element(n).and_then(|e| e.template_contents)) {
@@ -299,6 +322,7 @@ impl Host {
             } else if m & LIVE == 0 && !vacant {
                 self.doc.recycle(n);
                 self.files.remove(&n);
+                self.media.remove(&n);
                 if let Some(m) = self.marks.get_mut(n) {
                     *m = 0;
                 }
@@ -316,11 +340,16 @@ impl Host {
 
 /// Classi scritte in JavaScript: i nomi globali che creano, e il codice.
 static JS: &[(&str, &str)] = &[
-    ("URLSearchParams Headers Request Response FormData Blob File FileReader FileList XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget TextEncoder TextDecoder EventSource WebSocket", include_str!("net.js")),
-    ("navigator Navigator history History screen Screen visualViewport crypto Crypto MediaQueryList AbortController AbortSignal CSS MessageChannel MessagePort BroadcastChannel Worker SharedWorker Notification customElements CustomElementRegistry ElementInternals trustedTypes PerformanceObserver IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ReportingObserver Image Option Audio FontFace CSSStyleSheet MediaList", include_str!("window.js")),
-    ("Range StaticRange AbstractRange Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation DOMRect DOMRectReadOnly DOMPoint DOMPointReadOnly DOMMatrix Animation KeyframeEffect SVGAnimatedString SVGAnimatedLength", include_str!("dom.js")),
-    ("caches Cache CacheStorage ServiceWorkerContainer ServiceWorkerRegistration ServiceWorker", include_str!("storage.js")),
-    ("ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter TransformStream TextDecoderStream TextEncoderStream ByteLengthQueuingStrategy CountQueuingStrategy", include_str!("stream.js")),
+    ("URLSearchParams Headers Request Response FormData Blob File FileList FileReader XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget TextEncoder TextDecoder WebSocket EventSource", include_str!("net.js")),
+    ("AbortSignal AbortController MediaQueryList VisualViewport Screen ScreenOrientation Navigator History Crypto Clipboard ClipboardItem PermissionStatus LockManager PublicKeyCredential AuthenticatorAttestationResponse AuthenticatorAssertionResponse \
+      CredentialsContainer MessagePort MessageChannel BroadcastChannel Worker SharedWorker Notification DataTransfer CustomElementRegistry ElementInternals PerformanceObserver ReportingObserver IntersectionObserver IntersectionObserverEntry \
+      ResizeObserver ResizeObserverEntry CSSRule CSSStyleRule CSSFontFaceRule CSSKeyframeRule CSSKeyframesRule CSSImportRule CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSStyleSheet MediaList FontFace FontFaceSet Image Option \
+      Audio TimeRanges TextTrackList visualViewport trustedTypes CSS screen navigator history crypto customElements", include_str!("window.js")),
+    ("DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix WebKitCSSMatrix AbstractRange StaticRange Range Selection NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer DOMImplementation XPathResult AnimationEffect \
+      KeyframeEffect Animation DocumentTimeline ShadowRoot SVGLength SVGAnimatedLength SVGAnimatedString", include_str!("dom.js")),
+    ("Cache CacheStorage ServiceWorker ServiceWorkerRegistration ServiceWorkerContainer caches", include_str!("storage.js")),
+    ("ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextEncoderStream TextDecoderStream \
+      CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
 ];
 
 impl Interp {
@@ -412,6 +441,7 @@ impl Interp {
         self.host.tools = Some(o);
         builtins::table(self, o, builtins::HELP);
         builtins::table(self, o, window::TOOLS);
+        builtins::table(self, o, storage::TOOLS);
         // la pagina può cambiare i nomi globali: qui restano quelli di serie
         for k in ["Promise", "DOMException", "structuredClone", "setTimeout", "clearTimeout", "queueMicrotask", "performance"] {
             let a = self.atom(k);
@@ -428,6 +458,15 @@ impl Interp {
             Some(f) => self.call(&f.into(), this, args),
             None => Ok(Value::Undef),
         }
+    }
+
+    /// Il risultato di una nativa che può aver cambiato il documento: prima partono gli avvisi.
+    fn told(&mut self, r: Value) -> Res {
+        if !self.host.todo.is_empty() {
+            self.hold(&r);
+            self.react()?;
+        }
+        Ok(r)
     }
 
     // ── Nodi ──────────────────────────────────────────────────────────────────────────────
@@ -556,7 +595,7 @@ impl Interp {
                 Ok(n.map(|n| (self.wrap(n).into(), WC)))
             }
             Ex::List(_) | Ex::Tokens(..) | Ex::Data(_) | Ex::Attrs(_) => self.list_own(o, k),
-            Ex::Style(_) | Ex::Computed(_) => self.style_own(o, k),
+            Ex::Style(_) | Ex::Computed(..) => self.style_own(o, k),
             Ex::Store(_) => self.store_own(o, k),
             _ => Ok(None),
         }
@@ -603,12 +642,12 @@ impl Interp {
     pub fn open_page(&mut self, doc: Document, url: &str) {
         self.host.doc = doc;
         self.host.url = url.into();
-        self.host.past = alloc::vec![(url.into(), Value::Null)];
+        self.host.past = alloc::vec![window::Spot { url: url.into(), state: Value::Null, scroll: 0.0 }];
         self.host.online = true;
         self.loader.resolve = window::resolve_module;
         let mut lazy: Vec<(&'static str, Lazy)> = faces::FACES.iter().enumerate().map(|(i, f)| (f.0 .0, Lazy::Face(i))).collect();
         lazy.extend(event::EVENTS.iter().enumerate().map(|(i, e)| (e.0, Lazy::Event(i))));
-        lazy.extend(JS.iter().enumerate().flat_map(|(i, j)| j.0.split(' ').map(move |n| (n, Lazy::Js(i)))));
+        lazy.extend(JS.iter().enumerate().flat_map(|(i, j)| j.0.split_ascii_whitespace().map(move |n| (n, Lazy::Js(i)))));
         lazy.sort_unstable_by_key(|x| x.0);
         self.host.lazy = lazy;
         self.tools();

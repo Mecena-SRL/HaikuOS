@@ -1,0 +1,332 @@
+//! `<video>` e `<audio>`: il lettore di ogni elemento, e quello che gli script vedono e comandano.
+use super::*;
+use crate::video::Player;
+
+pub struct Media {
+    /// La sorgente scelta (la chiave del fotogramma fra le immagini), e il suo posto fra quelle dell'elemento.
+    url: String,
+    at: usize,
+    pub player: Option<Player>,
+    /// Si è chiesto alla rete.
+    asked: bool,
+    /// Deve andare: parte appena c'è.
+    going: bool,
+    ended: bool,
+    /// Il codice di `MediaError`; 0 = nessun errore.
+    error: u8,
+    /// `None` = come dice l'attributo.
+    muted: Option<bool>,
+    volume: f64,
+    rate: f64,
+    /// Millisecondo dell'ultimo `timeupdate`.
+    told: u32,
+    /// Le promesse di `play()`.
+    waits: Vec<O>,
+}
+impl Default for Media {
+    fn default() -> Media {
+        Media { url: String::new(), at: 0, player: None, asked: false, going: false, ended: false, error: 0, muted: None, volume: 1.0, rate: 1.0, told: 0, waits: Vec::new() }
+    }
+}
+impl Media {
+    pub fn mark(&self, st: &mut Vec<O>) {
+        st.extend(&self.waits);
+    }
+    /// Sta suonando, o suonerà: la pulizia lo tiene anche fuori dal documento.
+    pub fn busy(&self) -> bool {
+        self.going && self.error == 0
+    }
+}
+
+/// Un tipo come `video/mp4; codecs="avc1.42E01E"` si può aprire? No (""), forse, probabilmente.
+pub fn can_play(t: &str) -> &'static str {
+    let t = t.to_ascii_lowercase();
+    let (kind, rest) = t.split_once(';').unwrap_or((&t, ""));
+    const KINDS: &str = " video/mp4 video/webm video/x-m4v video/quicktime video/x-matroska audio/mpeg audio/mp3 audio/mp4 audio/m4a audio/x-m4a audio/aac audio/ogg audio/opus audio/webm audio/wav audio/x-wav audio/wave audio/flac audio/x-flac ";
+    if kind.trim().is_empty() || !KINDS.contains(&alloc::format!(" {} ", kind.trim())) {
+        return "";
+    }
+    const CODECS: &[&str] = &["avc1", "avc3", "hvc1", "hev1", "vp8", "vp08", "vp9", "vp09", "av01", "mp4a.40", "mp4a.67", "mp4a.69", "mp4a.6b", "mp3", "opus", "vorbis", "flac", "1"];
+    match rest.split_once("codecs") {
+        None => "maybe",
+        Some((_, c)) if c.trim_matches([' ', '=', '"', '\'']).split(',').all(|c| CODECS.iter().any(|k| c.trim().starts_with(k))) => "probably",
+        _ => "",
+    }
+}
+/// Le sorgenti di un filmato, in ordine: il suo indirizzo, o quelle dei `<source>` che si possono aprire.
+pub fn sources(doc: &Document, n: NodeId) -> Vec<&str> {
+    let src = |n: NodeId| doc.element(n).and_then(|e| e.attr("src")).map(|s| s.trim()).filter(|s| !s.is_empty());
+    match src(n) {
+        Some(s) => alloc::vec![s],
+        None => doc.find_all_in(n, "source").into_iter().filter(|k| doc.element(*k).and_then(|e| e.attr("type")).is_none_or(|t| !can_play(t).is_empty())).filter_map(src).collect(),
+    }
+}
+/// Filmati che si scaricano senza che nessuno li abbia fatti partire.
+const EAGER: usize = 4;
+
+impl Interp {
+    fn media(&mut self, n: NodeId) -> &mut Media {
+        self.host.media.entry(n).or_default()
+    }
+    fn muted(&mut self, n: NodeId) -> bool {
+        let quiet = self.host.attr(n, "muted").is_some();
+        self.media(n).muted.unwrap_or(quiet)
+    }
+    /// L'elemento ha la sua sorgente, o ne ha una nuova (`again` = si riparte comunque).
+    pub fn start_media(&mut self, n: NodeId, again: bool) {
+        self.pick(n, 0, again);
+    }
+    fn pick(&mut self, n: NodeId, at: usize, again: bool) {
+        let h = &self.host;
+        let url = sources(&h.doc, n).get(at).and_then(|s| h.resolve(s)).map_or(String::new(), |u| u.as_string());
+        let (auto, wait) = (h.attr(n, "autoplay").is_some(), h.attr(n, "preload") == Some("none") || h.attr(n, "poster").is_some());
+        let few = h.media.values().filter(|m| m.asked).count() < EAGER;
+        let m = self.media(n);
+        if m.url == url && !again && at == 0 {
+            return;
+        }
+        let going = auto || at > 0 && m.going;
+        let waits = core::mem::take(&mut m.waits);
+        *m = Media { url, at, going, muted: m.muted, volume: m.volume, rate: m.rate, ..Media::default() };
+        if at > 0 {
+            m.waits = waits;
+        } else {
+            self.answer(waits, Some(("AbortError", "The play() request was interrupted by a new load request.")));
+        }
+        if going || few && !wait {
+            self.ask_media(n);
+        }
+    }
+    fn ask_media(&mut self, n: NodeId) {
+        let m = self.media(n);
+        if !m.asked && !m.url.is_empty() {
+            m.asked = true;
+            let url = m.url.clone();
+            self.later(n, "loadstart");
+            self.host.ask_media(n, &url);
+        }
+    }
+    /// Risponde a chi aspetta `play()`.
+    fn answer(&mut self, waits: Vec<O>, why: Option<(&str, &str)>) {
+        waits.iter().for_each(|p| self.hold(&(*p).into()));
+        for p in waits {
+            match why {
+                None => self.settle(p, true, Value::Undef),
+                Some((name, msg)) => {
+                    let e: Result<(), Value> = self.dom_error(name, msg);
+                    self.settle(p, false, e.err().unwrap_or_default());
+                }
+            }
+        }
+    }
+    /// È arrivato il file, o non arriva.
+    pub fn media_in(&mut self, n: NodeId, url: &str, body: Option<Vec<u8>>) {
+        if self.host.media.get(&n).is_none_or(|m| m.url != url) {
+            return;
+        }
+        let player = body.and_then(|b| Player::open(url.into(), &b));
+        let (more, poster) = (sources(&self.host.doc, n).len(), self.host.attr(n, "poster").is_some());
+        let m = self.media(n);
+        if player.is_none() {
+            if m.at + 1 < more {
+                return self.pick(n, self.host.media[&n].at + 1, true);
+            }
+            (m.error, m.going) = (4, false);
+            let waits = core::mem::take(&mut m.waits);
+            self.answer(waits, Some(("NotSupportedError", "The element has no supported sources.")));
+            self.tell(n, "error", 0);
+            return;
+        }
+        m.player = player;
+        // con una locandina il primo fotogramma si vede solo quando parte
+        if !poster {
+            self.film(n);
+        }
+        for ty in ["durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+            self.tell(n, ty, 0);
+        }
+        if self.media(n).going {
+            self.roll(n);
+        }
+    }
+    /// Mette fra le immagini il fotogramma di adesso.
+    fn film(&mut self, n: NodeId) {
+        let Host { media, show, .. } = &mut self.host;
+        let Some(p) = media.get(&n).and_then(|m| m.player.as_ref()) else { return };
+        if let Some(s) = p.movie.as_ref().and_then(|m| m.shot.clone()) {
+            let new = show.images.find(&p.src).is_none();
+            show.images.replace(&p.src, s);
+            if new {
+                self.host.touch();
+            }
+        }
+    }
+    /// Parte, se può: col suono solo dopo che chi guarda ha toccato la pagina.
+    fn roll(&mut self, n: NodeId) {
+        let (quiet, acted) = (self.muted(n), self.host.acted);
+        let m = self.media(n);
+        let Some(p) = &mut m.player else { return };
+        let waits = core::mem::take(&mut m.waits);
+        if p.audio.is_some() && !quiet && !acted {
+            m.going = false;
+            self.answer(waits, Some(("NotAllowedError", "play() failed because the user didn't interact with the document first.")));
+            return self.later(n, "pause");
+        }
+        p.playing = true;
+        self.sound(n);
+        self.film(n);
+        self.answer(waits, None);
+        self.later(n, "playing");
+    }
+    /// Il suono si sente solo a velocità normale.
+    fn sound(&mut self, n: NodeId) {
+        let quiet = self.muted(n);
+        let m = self.media(n);
+        let on = !quiet && m.volume > 0.0 && m.rate == 1.0;
+        if let Some(p) = &mut m.player {
+            p.sound = on;
+        }
+    }
+    fn play_media(&mut self, n: NodeId) -> O {
+        let p = self.new_promise();
+        self.hold(&p.into());
+        let m = self.media(n);
+        let was = core::mem::replace(&mut m.going, true);
+        m.waits.push(p);
+        if core::mem::take(&mut m.ended) {
+            self.seek(n, 0.0);
+        }
+        if !was {
+            self.later(n, "play");
+        }
+        let m = self.media(n);
+        match (&m.player, m.error != 0 || m.url.is_empty()) {
+            (Some(p), _) if p.playing => {
+                let waits = core::mem::take(&mut m.waits);
+                self.answer(waits, None);
+            }
+            (Some(_), _) => self.roll(n),
+            (None, true) => {
+                m.going = false;
+                let waits = core::mem::take(&mut m.waits);
+                self.answer(waits, Some(("NotSupportedError", "The element has no supported sources.")));
+            }
+            (None, false) => self.ask_media(n),
+        }
+        p
+    }
+    pub fn pause_media(&mut self, n: NodeId) {
+        let Some(m) = self.host.media.get_mut(&n).filter(|m| m.going) else { return };
+        m.going = false;
+        if let Some(p) = &mut m.player {
+            p.playing = false;
+        }
+        let waits = core::mem::take(&mut m.waits);
+        self.answer(waits, Some(("AbortError", "The play() request was interrupted by a call to pause().")));
+        self.later(n, "timeupdate");
+        self.later(n, "pause");
+    }
+    /// Chi guarda ha cliccato un filmato coi comandi: parte o si ferma.
+    pub fn toggle_media(&mut self, n: NodeId) {
+        if self.media(n).going { self.pause_media(n) } else { drop(self.play_media(n)) }
+    }
+    fn seek(&mut self, n: NodeId, secs: f64) {
+        let m = self.media(n);
+        let Some(p) = &mut m.player else { return };
+        let ms = (secs * 1000.0).max(0.0).min(p.ms() as f64) as u32;
+        m.ended = false;
+        p.seek(ms);
+        self.film(n);
+        for ty in ["seeking", "timeupdate", "seeked"] {
+            self.later(n, ty);
+        }
+    }
+    /// Passano `dt` millisecondi; vero se c'è un fotogramma nuovo.
+    pub fn run_media(&mut self, dt: u32) -> bool {
+        let on: Vec<NodeId> = self.host.media.iter().filter(|m| m.1.player.as_ref().is_some_and(|p| p.playing)).map(|m| *m.0).collect();
+        let mut new = false;
+        for n in on {
+            let looped = self.host.attr(n, "loop").is_some();
+            let m = self.media(n);
+            let Some(p) = &mut m.player else { continue };
+            p.looped = looped;
+            let shot = p.advance((dt as f64 * m.rate) as u32);
+            let (pos, over) = (p.pos, !p.playing);
+            let tell = over || pos.abs_diff(m.told) >= 250;
+            if tell {
+                m.told = pos;
+            }
+            if over {
+                (m.going, m.ended) = (false, true);
+            }
+            if shot {
+                self.film(n);
+                new = true;
+            }
+            for (ty, _) in [("timeupdate", tell), ("pause", over), ("ended", over)].iter().filter(|x| x.1) {
+                self.tell(n, ty, 0);
+            }
+        }
+        new
+    }
+    fn ranges(&mut self, n: NodeId) -> Res {
+        let end = self.media(n).player.as_ref().map(|p| Value::num(p.ms() as f64 / 1000.0));
+        self.js(window::JS_WINDOW, "ranges", &Value::Undef, &end.map_or(Vec::new(), |e| alloc::vec![Value::Int(0), e]))
+    }
+    fn film_size(&mut self, n: NodeId) -> (u32, u32) {
+        self.media(n).player.as_ref().and_then(|p| p.movie.as_ref()).map_or((0, 0), |m| (m.w, m.h))
+    }
+}
+
+const SEEK: Def = def!(set el "currentTime" |it, n, v| { let s = it.to_num(v)?; it.seek(n, s) });
+pub static MEDIA: &[Def] = &[
+    def!(fun el "play" 0 |it, n, _a| it.play_media(n)),
+    def!(fun el "pause" 0 |it, n, _a| it.pause_media(n)),
+    def!(fun el "load" 0 |it, n, _a| it.start_media(n, true)),
+    def!(fun el "canPlayType" 1 |it, _n, a| can_play(it.arg_str(a, 0)?.as_str())),
+    def!(fun el "fastSeek" 1 |it, n, a| { let s = it.to_num(arg(a, 0))?; it.seek(n, s) }),
+    def!(fun el "addTextTrack" 1 |it, _n, _a| it.new_obj()),
+    def!(get el "currentTime" |it, n| Value::num(it.media(n).player.as_ref().map_or(0.0, |p| p.pos as f64 / 1000.0))),
+    SEEK,
+    def!(get el "duration" |it, n| Value::num(it.media(n).player.as_ref().map_or(f64::NAN, |p| p.ms() as f64 / 1000.0))),
+    def!(get el "paused" |it, n| !it.media(n).going),
+    def!(get el "ended" |it, n| it.media(n).ended),
+    def!(get el "seeking" |_it, _n| false),
+    def!(get el "volume" |it, n| Value::num(it.media(n).volume)),
+    def!(set el "volume" |it, n, v| {
+        let x = it.to_num(v)?;
+        if !(0.0..=1.0).contains(&x) {
+            return it.dom_error("IndexSizeError", &alloc::format!("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided ({}) is outside the range [0, 1].", num_str(x)));
+        }
+        it.media(n).volume = x;
+        it.sound(n);
+        it.later(n, "volumechange")
+    }),
+    def!(get el "muted" |it, n| it.muted(n)),
+    def!(set el "muted" |it, n, v| { it.media(n).muted = Some(truthy(v)); it.sound(n); it.later(n, "volumechange") }),
+    def!(get el "playbackRate" |it, n| Value::num(it.media(n).rate)),
+    def!(set el "playbackRate" |it, n, v| { let x = it.to_num(v)?; it.media(n).rate = x.max(0.0).min(16.0); it.sound(n); it.later(n, "ratechange") }),
+    def!(get el "defaultPlaybackRate" |_it, _n| 1),
+    def!(get el "readyState" |it, n| if it.media(n).player.is_some() { 4 } else { 0 }),
+    def!(get el "networkState" |it, n| { let m = it.media(n); if m.error != 0 { 3 } else if m.url.is_empty() { 0 } else if m.asked && m.player.is_none() { 2 } else { 1 } }),
+    def!(get el "error" |it, n| {
+        let code = it.media(n).error as i32;
+        if code == 0 {
+            return Ok(Value::Null);
+        }
+        let o = it.new_obj();
+        it.set_raw(o, "code", Value::Int(code), WEC);
+        it.set_raw(o, "message", "MEDIA_ELEMENT_ERROR: Format error".into(), WEC);
+        o
+    }),
+    def!(get el "buffered" |it, n| it.ranges(n)?),
+    def!(get el "seekable" |it, n| it.ranges(n)?),
+    def!(get el "played" |it, n| it.ranges(n)?),
+    def!(get el "currentSrc" |it, n| it.media(n).url.clone()),
+    def!(get el "textTracks" |it, n| { let o = it.wrap(n); let v = it.js(window::JS_WINDOW, "tracks", &Value::Undef, &[])?; it.once(o, "tracks", |_| v) }),
+    def!(get el "srcObject" |it, n| { let o = it.wrap(n); it.slot(o, "source").unwrap_or(Value::Null) }),
+    def!(set el "srcObject" |it, n, v| { let o = it.wrap(n); it.set_slot(o, "source", v.clone()) }),
+    def!(get el "preservesPitch" |_it, _n| true),
+    def!(get el "videoWidth" |it, n| it.film_size(n).0),
+    def!(get el "videoHeight" |it, n| it.film_size(n).1),
+];
