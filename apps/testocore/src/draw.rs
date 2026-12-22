@@ -149,12 +149,17 @@ pub const S_COMANDI: u8 = 45;
 pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
+pub const S_CHIAMA: u8 = 0;
+pub const S_CAMPANA: u8 = 14;
+pub const S_PERSONA: u8 = 15;
+pub const S_STELLA: u8 = 16;
 pub const S_CERCA: u8 = 17;
 pub const S_OROLOGIO: u8 = 20;
 pub const S_PIU: u8 = 21;
 pub const S_SPUNTA: u8 = 22;
 pub const S_ELENCO: u8 = 27;
 pub const S_CESTINO: u8 = 28;
+pub const S_POSTA: u8 = 29;
 /// Casella vuota (`+ 1` piena), pallino, nessun segno.
 pub const S_CASELLA: u8 = 252;
 pub const S_PUNTO: u8 = 254;
@@ -356,6 +361,14 @@ pub fn cerca(o: &mut Vec<u8>, fuoco: bool, q: &str, i: usize, n: usize) {
     o.extend([10, fuoco as u8]);
     put_str(o, q);
     put_str(o, &s);
+}
+
+/// Un filtro che la ricerca sa usare (record 11): `parola` («non:letti», vedi `filtri`), quante cose
+/// lascia e il segno. Il sistema li propone sotto la casella.
+pub fn filtro(o: &mut Vec<u8>, segno: u8, n: usize, parola: &str) {
+    o.extend([11, segno]);
+    o.extend((n.min(65535) as u16).to_le_bytes());
+    put_str(o, &parola.replace(' ', "\u{a0}"));
 }
 
 /// Riga degli strumenti in cima all'area (barra unica): le voci in `x, y, w, h` (larga `w` con tutte

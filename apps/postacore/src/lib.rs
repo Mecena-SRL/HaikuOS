@@ -15,7 +15,8 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+use haiku_testo::draw::{S_OROLOGIO, S_PERSONA, S_POSTA, S_STELLA};
+use haiku_testo::{canc, filtri, filtro, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
@@ -181,11 +182,12 @@ impl Posta {
     /// Righe dell'elenco: messaggio, e se segue nella discussione di quello sopra. Discussioni
     /// dalla più recente; dentro, in ordine di arrivo. Cerca guarda chi, oggetto e testo.
     pub fn rows(&self) -> Vec<(usize, bool)> {
-        let needle = self.find.as_deref().unwrap_or("").to_lowercase();
+        let (filtri, needle) = filtri(self.find.as_deref().unwrap_or(""));
+        let needle = needle.to_lowercase();
         let mut v: Vec<(u32, String, u32, usize)> = (0..self.msgs.len())
             .filter(|&i| {
                 let m = &self.msgs[i];
-                m.folder == self.folder && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
+                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
             })
             .map(|i| (0, thread(&self.msgs[i].subj).to_lowercase(), self.msgs[i].t, i))
             .collect();
@@ -194,6 +196,39 @@ impl Posta {
         }
         v.sort();
         (0..v.len()).map(|k| (v[k].3, k > 0 && v[k - 1].1 == v[k].1)).collect()
+    }
+
+    /// Il messaggio risponde al filtro della ricerca?
+    fn passa(&self, m: &Msg, f: &str) -> bool {
+        match filtro(f) {
+            ("da", v) => m.from.to_lowercase().contains(&v),
+            ("a", v) => m.to.to_lowercase().contains(&v),
+            ("non", v) if v == "letti" => m.flags & READ == 0,
+            ("con", v) if v == "stella" => m.flags & STAR != 0,
+            ("ultima", v) if v == "settimana" => self.now.saturating_sub(m.t) < 7 * 1440,
+            _ => false,
+        }
+    }
+
+    /// I filtri da proporre, con quanti messaggi lasciano: i tre di sempre, poi chi scrive di più (prima chi
+    /// comincia come la parola che si sta scrivendo).
+    pub fn filtri(&self) -> Vec<(u8, usize, String)> {
+        let q = self.find.as_deref().unwrap_or("").to_lowercase();
+        let ultima = q.rsplit(' ').next().unwrap_or("");
+        let (gia, _) = filtri(self.find.as_deref().unwrap_or(""));
+        let v: Vec<&Msg> = self.msgs.iter().filter(|m| m.folder == self.folder && gia.iter().all(|f| self.passa(m, f))).collect();
+        let quanti = |f: &str| v.iter().filter(|m| self.passa(m, f)).count();
+        let mut o: Vec<_> = [(S_POSTA, "non:letti"), (S_STELLA, "con:stella"), (S_OROLOGIO, "ultima:settimana")].iter().map(|&(s, f)| (s, quanti(f), f.into())).collect();
+        let mut chi: Vec<(bool, usize, &str)> = Vec::new();
+        for n in v.iter().map(|m| name(&m.from)) {
+            match chi.iter_mut().find(|c| c.2 == n) {
+                Some(c) => c.1 += 1,
+                None => chi.push((ultima.is_empty() || !n.to_lowercase().split(' ').any(|p| p.starts_with(ultima)), 1, n)),
+            }
+        }
+        chi.sort_by_key(|c| (c.0, usize::MAX - c.1));
+        o.extend(chi.into_iter().take(6).map(|(_, k, n)| (S_PERSONA, k, format!("da:{n}"))));
+        o
     }
 
     /// Sceglie il messaggio e lo segna letto.

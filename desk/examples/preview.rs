@@ -2728,6 +2728,28 @@ fn main() {
         d.key(Key::Char('a'), ctrl);
         shot(&mut d, &dir, "scelta_foto_tutte");
     }
+    if want("gettoni") {
+        // Filtri a gettone nella Cerca: Posta, File, Foto, Contatti.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for (k, n, giu, scrivi) in [(AppKind::Mail, "gettoni_posta", 1, "giu"), (AppKind::Files, "gettoni_file", 1, "imma"), (AppKind::Photos, "gettoni_foto", 2, "nove"), (AppKind::Contacts, "gettoni_contatti", 2, "")] {
+            let mut d = new(12);
+            let f = d.fs.lookup(d.fs.downloads, "Amici.vcf").filter(|_| k == AppKind::Contacts);
+            d.open(k, f);
+            shot(&mut d, &dir, n);
+            d.key(Key::Char('f'), ctrl);
+            shot(&mut d, &dir, &format!("{n}_1"));
+            for _ in 0..giu {
+                d.key(Key::Down, Mods::NONE);
+            }
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, n);
+            d.type_text(scrivi);
+            shot(&mut d, &dir, &format!("{n}_2"));
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, &format!("{n}_3"));
+        }
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);

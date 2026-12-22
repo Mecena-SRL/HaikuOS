@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, filtro, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -267,6 +267,9 @@ impl Posta {
             if !page {
                 let q = self.find.as_deref().unwrap_or("");
                 cerca(o, self.finding, q, 0, if q.is_empty() { 0 } else { self.rows().len() });
+                for (s, n, f) in if self.finding || !q.is_empty() { self.filtri() } else { Vec::new() } {
+                    filtro(o, s, n, &f);
+                }
             }
         }
         self.posti().vista(o, &self.m);

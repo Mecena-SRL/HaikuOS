@@ -205,7 +205,13 @@ pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, foc
     if sw > 0 {
         p.text(fine - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
     }
-    q.scrivi(p, r, (tx, fine - sw - tx), hint, false, focus, th);
+    let testo = (tx, fine - sw - tx);
+    q.scrivi(p, r, testo, hint, false, focus, th);
+    let old = p.clip_to(Rect::new(testo.0 - 1, r.y, testo.1 + 3, r.h));
+    for (g, ..) in &q.vista.borrow().gettoni {
+        draw_sym(p, ic, Sym::Close, Rect::new(g.r() - 17, g.cy() - 4, 9, 9), th.text2);
+    }
+    p.restore(old);
     q.vista.borrow_mut().canc = canc.unwrap_or_default();
     canc
 }
@@ -464,6 +470,8 @@ pub struct Vista {
     /// Inizio del testo (già scorso) e bordi delle lettere da lì.
     x: i32,
     bordi: alloc::vec::Vec<i32>,
+    /// I gettoni dei filtri: dove, e quali lettere sono.
+    pub gettoni: alloc::vec::Vec<(Rect, usize, usize)>,
 }
 
 /// I passi da annullare di un campo: testo e cursore com'erano. Le lettere di una parola fanno un passo.
@@ -490,8 +498,10 @@ pub struct TextField {
     pub anc: Option<usize>,
     /// Lettere a passo fisso: una password che si legge (l, I, 1).
     pub fisso: bool,
+    /// Le parole in testa coi due punti sono filtri (`App::filtri`): si vedono come gettoni, pezzi interi.
+    pub filtri: bool,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
-    storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
+    pub(crate) storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
 
 impl TextField {
@@ -499,11 +509,15 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
         (self.anc, self.cur) = (Some(0), self.text.chars().count());
+    }
+    /// Quante lettere prendono i gettoni in testa.
+    fn testa(&self) -> usize {
+        if self.filtri { self.text.chars().count() - haiku_testo::filtri(&self.text).1.chars().count() } else { 0 }
     }
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
@@ -546,7 +560,7 @@ impl TextField {
     fn lettera(&self, x: i32) -> usize {
         let v = self.vista.borrow();
         let i = v.bordi.windows(2).position(|w| x - v.x < (w[0] + w[1]) / 2).unwrap_or(v.bordi.len().saturating_sub(1));
-        i.min(self.text.chars().count())
+        i.max(self.testa()).min(self.text.chars().count())
     }
     /// Clic a `x`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la parola, il
     /// triplo tutta la riga.
@@ -594,7 +608,16 @@ impl TextField {
             return true;
         }
         let (prima, scelta) = ((self.text.clone(), self.cur), self.scelta().is_some());
-        let r = self.tasto(k, m);
+        let testa = self.testa();
+        // Dopo i gettoni Backspace toglie l'ultimo intero.
+        let r = if testa > 0 && k == Key::Backspace && self.cur <= testa && !scelta && !m.cmd() {
+            let ultimo = haiku_testo::filtri(&self.text).0.last().map_or(0, |w| w.chars().count() + 1);
+            (self.anc, self.cur) = (Some(testa - ultimo), testa);
+            self.taglia()
+        } else {
+            self.tasto(k, m)
+        };
+        self.cur = self.cur.max(self.testa());
         let (f, ferma) = { let s = self.storia.borrow(); (s.fila, s.ferma) };
         if self.text == prima.0 || ferma {
             self.storia.borrow_mut().fila = 0;
@@ -704,10 +727,20 @@ impl TextField {
         let punti;
         let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
         let face = if self.fisso { Face::Mono } else { Face::Ui };
-        let bordi = p.stops(th.fs, t, face, Weight::Regular);
+        let testa = self.testa();
+        let t = &t[self.byte(testa).min(t.len())..];
+        let (mut bordi, mut gettoni, mut gx) = (alloc::vec::Vec::new(), alloc::vec::Vec::new(), 0);
+        for g in if testa > 0 { haiku_testo::filtri(&self.text).0 } else { Default::default() } {
+            let (nome, n) = (crate::app::Filtro::nome(g), g.chars().count() + 1);
+            let w = p.text_w(th.fs, &nome) + 30;
+            gettoni.push((Rect::new(gx, r.y + 5, w, r.h - 10), bordi.len(), bordi.len() + n, nome));
+            bordi.extend(core::iter::repeat_n(gx, n));
+            gx += w + 5;
+        }
+        bordi.extend(p.stops(th.fs, t, face, Weight::Regular).into_iter().map(|b| b + gx));
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
-        if t.is_empty() {
+        if t.is_empty() && testa == 0 {
             // Col fuoco il segnaposto lascia posto al cursore.
             p.text_fit(x + 2 * focus as i32, ty, th.fs, hint, th.text3, w, Weight::Regular);
         }
@@ -717,12 +750,18 @@ impl TextField {
         if let Some((a, b)) = self.scelta() {
             p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text_raw(x0, ty, th.fs, t, th.text, face, Weight::Regular);
+        for (g, .., nome) in &mut gettoni {
+            g.x += x0;
+            let su = p.tocco(*g) > 0;
+            p.rrect(*g, g.h / 2, fade(th.accent, if su { 64 } else { 40 }));
+            p.text(g.x + 9, ty, th.fs, nome, th.text);
+        }
+        p.text_raw(x0 + gx, ty, th.fs, t, th.text, face, Weight::Regular);
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
         p.restore(old);
-        *self.vista.borrow_mut() = Vista { r, canc: Rect::default(), fuoco: focus, segreto, x: x0, bordi };
+        *self.vista.borrow_mut() = Vista { r, canc: Rect::default(), fuoco: focus, segreto, x: x0, bordi, gettoni: gettoni.into_iter().map(|g| (g.0, g.1, g.2)).collect() };
     }
 }
 

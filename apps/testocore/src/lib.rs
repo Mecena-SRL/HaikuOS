@@ -72,6 +72,27 @@ pub fn canc(s: &mut String, b: u32) {
     }
 }
 
+/// I filtri in testa a una ricerca («da:Giulia non:letti pranzo») e le parole che restano. Un filtro è una
+/// parola coi due punti in mezzo, chiusa da uno spazio; al suo interno lo spazio è U+00A0. Il sistema li
+/// mostra come gettoni, l'app li legge da qui.
+pub fn filtri(q: &str) -> (Vec<&str>, &str) {
+    let (mut v, mut r) = (Vec::new(), q);
+    while let Some((w, dopo)) = r.split_once(' ') {
+        if !w.split_once(':').is_some_and(|(k, v)| !k.is_empty() && !v.is_empty() && k.chars().all(char::is_alphabetic)) {
+            break;
+        }
+        v.push(w);
+        r = dopo;
+    }
+    (v, r)
+}
+
+/// Un filtro letto: «da:Giulia Rossi» è («da», «giulia rossi»).
+pub fn filtro(w: &str) -> (&str, String) {
+    let (k, v) = w.split_once(':').unwrap_or(("", w));
+    (k, v.replace('\u{a0}', " ").to_lowercase())
+}
+
 /// Riga e colonna, in caratteri.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
 pub struct Pos {

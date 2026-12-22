@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, filtro, isola, item, label, occhiello, menu, nums, put_str, rect, scelta, segno, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -455,6 +455,9 @@ impl Rubrica {
             if !self.dup && !(self.narrow() && sheet) {
                 let n = if self.find.trim().is_empty() { 0 } else { self.ids().count() };
                 cerca(o, self.finding, &self.find, 0, n);
+                for (s, n, f) in if self.finding || !self.find.is_empty() { self.filtri() } else { Vec::new() } {
+                    filtro(o, s, n, &f);
+                }
             }
         }
         o.push(4);

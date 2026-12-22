@@ -693,6 +693,9 @@ impl App for Iso {
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
     }
+    fn filtri(&self, _fs: &Fs) -> alloc::vec::Vec<Filtro> {
+        self.d.filtri.clone()
+    }
     fn cerca_ferma(&self) -> bool {
         self.d.ferma
     }
@@ -1314,6 +1317,8 @@ pub struct Decl {
     pub cerca: Option<(bool, String, String)>,
     /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
     pub ferma: bool,
+    /// Filtri che la ricerca sa usare (record 11, `App::filtri`).
+    pub filtri: alloc::vec::Vec<Filtro>,
     /// Barra laterale e ispettore (record 14, `App::lati`): voce che li apre e se ora si vedono.
     pub lati: [Option<(u16, bool)>; 3],
     /// Player del sistema in fondo al foglio (record 12).
@@ -1355,6 +1360,7 @@ impl Decl {
 /// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (bit 0 se l'app le ha dato i tasti, come
 ///   Ctrl+F; bit 1 se resta aperta anche senza), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
+/// - `11` un filtro di Cerca (`haiku_testo::filtri`): segno u8 (`SEGNI`), quante cose lascia u16, n u8, parola.
 /// - `12` l'app suona: il sistema tiene in fondo la striscia del player, con quel che l'app dice con
 ///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
 /// - `13` si guarda il video che suona (`File` op 14): il foglio va al buio, il sistema ci mette il
@@ -1423,6 +1429,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.ferma = c[1] & 2 != 0;
                 d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
                 c = &c[at + 1 + st.len()..];
+            }
+            11 if c.len() >= 5 && c.len() >= 5 + c[4] as usize => {
+                let parola = text(&c[5..5 + c[4] as usize]).into();
+                d.filtri.push(Filtro { parola, sym: SEGNI.get(c[1] as usize).copied(), conto: u16::from_le_bytes([c[2], c[3]]) as usize });
+                c = &c[5 + c[4] as usize..];
             }
             14 if c.len() >= 5 => {
                 if let Some(l) = d.lati.get_mut(c[1] as usize) {
