@@ -14,7 +14,7 @@ torna da solo alla copia di prima. I dati delle persone (Kintsugi) non si toccan
 | GPT | Contenuto | Dimensione |
 |---|---|---|
 | 1 `EFI` | GRUB, `grub.cfg`, tema, `grubenv` (1 KB) | 256 MiB |
-| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin` | 128 MiB |
+| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin`, `nvfw.tar` (firmware delle schede) | 128 MiB |
 | 3 `HAIKU-B` | come A | 128 MiB |
 | 4 `HaikuOS` | Kintsugi: utenti, app, impostazioni | resto |
 
@@ -71,7 +71,7 @@ protegge il contenuto: un mirror o una cache non fidata non può cambiare nulla.
 | Anteprima | `releases/download/anteprima/manifest.txt` (release fissa, sostituita a ogni build) |
 
 Differenziali: **v2**. Il manifest elencherà lo SHA-256 di ogni file; i file uguali si copiano
-dallo slot in uso e si scaricano solo gli altri. Con tre file da pochi MB oggi non conviene.
+dallo slot in uso e si scaricano solo gli altri. Con quattro file da pochi MB oggi non conviene.
 
 ## 6. Quando si scarica
 

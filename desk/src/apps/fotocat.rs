@@ -103,9 +103,34 @@ pub fn matches(fs: &Fs, id: Id, q: &str, now: u32) -> bool {
     let cats = cats_of(fs, id, now);
     let note = lower(&n.note);
     let cam = fs.meta.get(&id).map_or(String::new(), |m| lower(&format!("{} {} {}", m.make, m.model, m.gps.and_then(|(a, b)| place_of(a, b)).unwrap_or(""))));
-    lower(q).split_whitespace().all(|t| {
+    let (filtri, q) = haiku_testo::filtri(q);
+    filtri.iter().all(|f| passa(fs, id, f, now)) && lower(q).split_whitespace().all(|t| {
         name.contains(t) || note.contains(t) || cam.contains(t) || month.starts_with(t) || year == t || (n.fav && t.len() >= 4 && ("preferit".starts_with(t) || t.starts_with("preferit"))) || cats.iter().any(|c| lower(c.name()).starts_with(t))
     })
+}
+
+/// I filtri della ricerca (`App::filtri`); mesi e luoghi si aggiungono da soli.
+pub const FILTRI: [(&str, Sym); 5] = [("solo:preferiti", Sym::Heart), ("tipo:video", Sym::Film), ("con:persone", Sym::User), ("tipo:schermate", Sym::Display), ("tipo:panorami", Sym::Gallery)];
+
+/// Il filtro del mese di una foto («mese:novembre 2026») e quello del luogo («dove:Roma»).
+pub fn mese(fs: &Fs, id: Id) -> String {
+    let (y, m, ..) = taken(fs, id);
+    format!("mese:{}\u{a0}{y}", lower(MONTHS_LONG[m as usize]))
+}
+pub fn dove(fs: &Fs, id: Id) -> Option<String> {
+    let (a, b) = fs.meta.get(&id)?.gps?;
+    Some(format!("dove:{}", place_of(a, b)?.replace(' ', "\u{a0}")))
+}
+
+/// La foto risponde al filtro della ricerca?
+pub fn passa(fs: &Fs, id: Id, f: &str, now: u32) -> bool {
+    match haiku_testo::filtro(f) {
+        ("solo", v) if v == "preferiti" => fs.node(id).fav,
+        ("tipo" | "con", v) => CATS.iter().any(|&c| lower(c.name()) == v && is_in(c, fs, id, now)),
+        ("mese", _) => mese(fs, id) == f,
+        ("dove", _) => dove(fs, id).as_deref() == Some(f),
+        _ => false,
+    }
 }
 
 /// Città note (latitudine, longitudine in gradi per mille): il luogo di una foto è la più vicina entro 60 km.

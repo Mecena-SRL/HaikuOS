@@ -16,6 +16,7 @@ use super::*;
 use crate::sys::{le, pack};
 use alloc::collections::BTreeSet;
 use alloc::vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Indirizzi e stato di un processo Windows.
 #[derive(Clone, Default)]
@@ -930,15 +931,57 @@ impl Session {
             }
             // I processi degli altri non si vedono.
             "CreateToolhelp32Snapshot" => fail!(5, BAD),
-            // La rete non c'è ancora: si apre la libreria (Go la vuole anche per i file), poi ogni collegamento dice «rete giù».
-            "WSAStartup" => {
-                put32!(a[1], 0x0202_0202);
-                0
+            // La rete è quella dei programmi Linux, coi suoi numeri: il resto di Winsock sta in `hcrt/src/ws.rs`.
+            "HaikuSock" => {
+                let v = [if a[0] == 41 { a[1] } else { fd(a[1]) }, a[2], a[3], a[4], a[5], a[6]];
+                let r = match a[0] {
+                    41 | 42 | 44 | 45 | 48..=52 | 54 | 55 => self.net(w, t, a[0], v),
+                    // Chi non vuole aspettare (`FIONBIO`).
+                    72 => self.open_of(t, v[0]).map_err(Halt::E).map(|o| { let mut o = o.borrow_mut(); o.flags = o.flags & !0x800 | if v[1] == 0 { 0x800 } else { 0 }; 0 }),
+                    _ => Err(Halt::E(EINVAL)),
+                };
+                match r {
+                    Ok(n) if a[0] == 41 => handle(n),
+                    Ok(n) => n,
+                    Err(Halt::E(e)) if e != mem::LATER => -e as u64,
+                    Err(h) => return Err(h),
+                }
             }
-            "GetAddrInfoW" | "GetAddrInfoExW" => 10050,
-            "WSASocketW" | "socket" => fail!(10050, BAD),
-            "WSAEnumProtocolsW" | "WSAIoctl" | "closesocket" => fail!(10050, 0xFFFF_FFFF),
-            "WSACleanup" => 0,
+            "HaikuPoll" => {
+                let n = a[1].min(4096);
+                let list = self.m(t)?.get(a[0], n * 16)?;
+                let mut had = 0;
+                for (i, c) in list.chunks(16).enumerate() {
+                    let e = match obj!(le(c, 0, 8)) {
+                        // 16: non è collegato a niente.
+                        Some(Obj::Sock(s)) => Some(s.borrow().ready(w)).map_or(0, |e| (e | (e & 16) >> 1) & (le(c, 8, 4) | 8)),
+                        Some(Obj::Event(c, _)) => (c.get() != 0) as u64,
+                        Some(_) => 0,
+                        None => 32,
+                    };
+                    had += (e != 0) as u64;
+                    put32!(a[0] + 16 * i as u64 + 12, e);
+                }
+                if had == 0 {
+                    wait!(a[2])?;
+                }
+                had
+            }
+            "HaikuName" => {
+                if let Err(h) = self.may_net(w, t) {
+                    return if matches!(h, Halt::E(_)) { Ok(-1i64 as u64) } else { Err(h) };
+                }
+                let name = self.m(t)?.get(a[0], a[1].min(255))?;
+                let (v6, name) = (a[2] as u32 != 0, String::from_utf8_lossy(&name).into_owned());
+                match if name == "localhost" { Some(vec![if v6 { IpAddr::from(Ipv6Addr::LOCALHOST) } else { IpAddr::from(Ipv4Addr::LOCALHOST) }]) } else { w.net.and_then(|n| n.resolve(&name, v6)) } {
+                    Some(v) => {
+                        let b: Vec<Vec<u8>> = v.into_iter().filter(|i| i.is_ipv6() == v6).take(8).map(|i| match i { IpAddr::V4(i) => i.octets().to_vec(), IpAddr::V6(i) => i.octets().to_vec() }).collect();
+                        put!(a[3], &b.concat());
+                        b.len() as u64
+                    }
+                    None => -1i64 as u64,
+                }
+            }
             // Serve solo a interrompere un altro thread a metà: chi lo chiede (Go) sa farne a meno.
             "SuspendThread" => fail!(5, 0xFFFF_FFFF),
             "CreateIoCompletionPort" => {

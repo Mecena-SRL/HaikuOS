@@ -72,9 +72,8 @@
 .w-senti { position: absolute; z-index: 2; left: 8px; top: 50%; margin-top: -12px; width: 24px; height: 24px; border-radius: 50%; background: var(--inchiostro); color: var(--carta); display: grid; place-items: center; }
 
 /* Comporre: un modo a parte. Il lavoro si vela, i pannelli diventano pezzi. */
-.w-velo { position: absolute; inset: 0; background: color-mix(in srgb, var(--carta) 66%, transparent); backdrop-filter: blur(5px); display: grid; place-items: center; z-index: 4; font: 600 17px/22px var(--font-testo); } .w-velo .s { color: var(--inchiostro-3); position: absolute; right: 12px; top: 12px; } .w-velo.arrivo { background: color-mix(in srgb, var(--accento) 16%, var(--carta)); box-shadow: inset 0 0 0 2px var(--accento); color: var(--accento-testo); }
+.w-arrivo { position: absolute; z-index: 5; box-sizing: border-box; background: color-mix(in srgb, var(--accento) 16%, transparent); border: 2px solid var(--accento); }
 .w-man { position: absolute; z-index: 5; border-radius: 3px; background: var(--inchiostro-2); } .w-man.v { width: 5px; height: 44px; margin-left: -2px; } .w-man.o { height: 5px; width: 44px; margin-top: -2px; }
-.w-scatola { position: absolute; z-index: 6; left: 50%; transform: translateX(-50%); top: 62px; display: flex; gap: 6px; padding: 10px; border-radius: 16px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea-forte), var(--alone-menu); } .w-scatola span { width: 86px; height: 62px; border-radius: 9px; background: var(--carta-incavo); display: grid; place-content: center; justify-items: center; gap: 7px; color: var(--inchiostro-2); } .w-scatola .via { background: none; box-shadow: inset 0 0 0 1px var(--linea-forte); color: var(--inchiostro-3); }
 .w-vola { position: absolute; z-index: 7; background: var(--carta); border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--linea-forte), var(--alone-menu); } .w-mano { position: absolute; z-index: 8; }
 
 /* Quando ci passi: le maniglie del pezzo */

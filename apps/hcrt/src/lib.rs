@@ -48,6 +48,7 @@ mod start;
 mod stdlib;
 mod string;
 mod time;
+mod ws;
 
 use alloc::string::String;
 use alloc::vec::Vec;

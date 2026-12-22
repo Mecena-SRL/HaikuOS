@@ -1081,6 +1081,25 @@ fn main() {
         }
         shot(&mut d, &dir, "lente_aperta");
     }
+    if want("riquadro") {
+        // Il messaggio di Posta: testo a più righe del sistema, una citazione, un tratto scelto.
+        let mut d = new(12);
+        d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Tab, Mods::NONE);
+        shot(&mut d, &dir, "riquadro_vuoto");
+        for t in ["> Ci vediamo domani alla stazione?", "> Porto io i biglietti.", "", "Ciao Anna, va benissimo: arrivo col treno delle nove e ti aspetto davanti all'edicola, così facciamo colazione insieme prima di partire. Se piove ci troviamo dentro, vicino al tabellone.", "", "A domani"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "riquadro");
+        for k in [Key::Up, Key::Up, Key::Up, Key::Up] {
+            d.key(k, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "riquadro_scelto");
+    }
     if want("campi") {
         // Casella di Cerca nel titolo con la × sotto il puntatore, una parola scelta; Indice; rinominare.
         let mut d = new(12);
@@ -2701,6 +2720,77 @@ fn main() {
         // Canc: nel Cestino, avviso con «Annulla».
         d.key(Key::Delete, Mods::NONE);
         shot(&mut d, &dir, "desk_foto_cestino");
+    }
+    if want("scelta") {
+        // Scelta multipla: in File (icone ed elenco) e in Foto, coi comandi in basso.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for (v, n) in [(View::Icons, "scelta_icone"), (View::List, "scelta_elenco")] {
+            let mut d = new(12);
+            let id = d.open(AppKind::Files, None);
+            d.settle();
+            let docs = d.fs.docs;
+            let f = files_of(&mut d, id);
+            f.go(docs);
+            f.set_view(v);
+            shot(&mut d, &dir, n);
+            let w: Vec<_> = d.fs.sorted(docs, haiku_desk::fs::Sort::Name, false)[1..4].iter().map(|&i| files_of(&mut d, id).cell(i).unwrap()).collect();
+            for (k, r) in w.iter().enumerate() {
+                d.mods = if k > 0 { ctrl } else { Mods::NONE };
+                d.click(r.cx(), r.y + 10);
+                d.mods = Mods::NONE;
+            }
+            shot(&mut d, &dir, n);
+        }
+        let mut d = new(12);
+        d.open(AppKind::Photos, None);
+        shot(&mut d, &dir, "scelta_foto");
+        d.key(Key::Char('a'), ctrl);
+        shot(&mut d, &dir, "scelta_foto_tutte");
+    }
+    if want("gettoni") {
+        // Filtri a gettone nella Cerca: Posta, File, Foto, Contatti.
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for (k, n, giu, scrivi) in [(AppKind::Mail, "gettoni_posta", 1, "giu"), (AppKind::Files, "gettoni_file", 1, "imma"), (AppKind::Photos, "gettoni_foto", 2, "nove"), (AppKind::Contacts, "gettoni_contatti", 2, "")] {
+            let mut d = new(12);
+            let f = d.fs.lookup(d.fs.downloads, "Amici.vcf").filter(|_| k == AppKind::Contacts);
+            d.open(k, f);
+            shot(&mut d, &dir, n);
+            d.key(Key::Char('f'), ctrl);
+            shot(&mut d, &dir, &format!("{n}_1"));
+            for _ in 0..giu {
+                d.key(Key::Down, Mods::NONE);
+            }
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, n);
+            d.type_text(scrivi);
+            shot(&mut d, &dir, &format!("{n}_2"));
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, &format!("{n}_3"));
+        }
+    }
+    if want("elenchi") {
+        // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        d.settle();
+        let (home, docs) = (d.fs.home, d.fs.docs);
+        let dentro = d.fs.sorted(docs, haiku_desk::fs::Sort::Name, false).into_iter().find(|&i| d.fs.node(i).is_dir());
+        let f = files_of(&mut d, id);
+        f.go(home);
+        f.set_view(View::List);
+        f.apri_rami(&[docs, dentro.unwrap_or(docs)]);
+        shot(&mut d, &dir, "elenchi_albero");
+        files_of(&mut d, id).group = haiku_desk::apps::files::Group::Kind;
+        shot(&mut d, &dir, "elenchi_gruppi");
+        let r = files_of(&mut d, id).gruppi_r()[0].0;
+        d.click(r.cx(), r.cy());
+        shot(&mut d, &dir, "elenchi_piegato");
+        let mut d = new(12);
+        d.open(AppKind::Music, None);
+        d.settle();
+        d.key(Key::Char('3'), Mods { alt: true, ..Mods::NONE });
+        shot(&mut d, &dir, "elenchi_musica");
     }
     if want("music") {
         // GNOME Musica: copertine, scheda dell'album (Invio), poi Artisti e Brani (Alt+2, Alt+3).

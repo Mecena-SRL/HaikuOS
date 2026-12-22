@@ -8,14 +8,15 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
+use crate::{agpu, ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 10] = [
+pub const MANIFESTS: [Manifest; 11] = [
     vgpu::MANIFEST,
     igpu::MANIFEST,
+    agpu::MANIFEST,
     nvgpu::MANIFEST,
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
@@ -82,6 +83,7 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         // Si attivano prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
         "gpu-virtio" => vgpu::init(),
         "gpu-intel" => !plain() && igpu::init(),
+        "gpu-amd" => !plain() && agpu::init(),
         // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
         "gpu-nvidia" => !plain() && nvgpu::init(),
         "storage-ata" => {

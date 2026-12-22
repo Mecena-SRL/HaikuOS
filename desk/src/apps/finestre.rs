@@ -5,6 +5,7 @@ use super::files::{Files, Filo, Scelto};
 use crate::app::*;
 use crate::fs::{Fs, Id, ROOT};
 use crate::geom::*;
+use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::linux::Run;
 use crate::paint::{Bitmap, Painter};
@@ -28,6 +29,9 @@ const TASTI: [(&str, u8); 22] = [
 
 /// Il numero della prima voce di menu di un programma: sotto ci sono quelle del sistema.
 const VOCI: u16 = 4096;
+/// Le risposte alla domanda sulla rete.
+const CONSENTI: u16 = VOCI;
+const NEGA: u16 = VOCI - 1;
 
 /// Le voci da `da` in poi, più dentro del livello `sopra`, come le vuole il sistema: i menu dentro ai menu sono in fila
 /// («Esporta › PNG»).
@@ -264,7 +268,7 @@ impl Finestra {
         let tr = crate::lang::tr;
         match &g.fine {
             Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
-            None if g.run.is_some() && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+            None if g.run.as_ref().is_some_and(|r| !r.asks_net()) && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
             _ => String::new(),
         }
     }
@@ -329,6 +333,16 @@ impl App for Finestra {
         // Senza finestra il foglio se ne va, ma l'ultimo resta finché il programma gira (chiuderlo lo ferma) o se
         // c'è da dire com'è finita.
         (self.id == 0 && (Rc::strong_count(&self.g) > 1 || self.g.borrow().fine.as_ref().is_some_and(|f| f.is_empty()))).then_some(Chiede::Chiudi)
+    }
+    /// Vuole la rete per la prima volta: finché la persona non decide, resta fermo.
+    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+        self.g.borrow().run.as_ref().filter(|r| r.asks_net()).map(|_| Fascia {
+            sym: Sym::Wifi,
+            testo: format!("«{}» {}", self.kind().name(), crate::lang::tr("vuole usare la rete.")),
+            avviso: false,
+            verbo: Some(("Consenti".into(), CONSENTI, crate::ui::Peso::Principale)),
+            chiudi: Some(NEGA),
+        })
     }
     /// Decide il programma, che magari chiede di salvare. Se non risponde neanche alla seconda volta si ferma.
     fn chiudi(&mut self) -> bool {
@@ -463,7 +477,9 @@ impl App for Finestra {
         self.g.borrow_mut().manda(self.id, Event::Menu(0));
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
-        if id > VOCI {
+        if id == CONSENTI || id == NEGA {
+            self.g.borrow_mut().run.iter_mut().for_each(|r| r.allow_net(id == CONSENTI));
+        } else if id > VOCI {
             self.menu = None;
             self.g.borrow_mut().manda(self.id, Event::Menu(id - VOCI));
         }

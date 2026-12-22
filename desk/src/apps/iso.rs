@@ -174,7 +174,8 @@ pub struct Hooks {
     pub frame: fn(u8, u32, bool, &mut [u8]) -> bool,
     /// Permessi chiesti dal programma (manifest nel suo ELF).
     pub wants: fn(u8) -> u32,
-    pub key: fn(u8, u32),
+    /// Falso se la coda dell'app è piena: il tasto si riprova dopo.
+    pub key: fn(u8, u32) -> bool,
     /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
     pub close: fn(u8),
     /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
@@ -614,8 +615,8 @@ impl App for Iso {
                 r
             };
             self.at = (r.x, r.y, 1);
-            if let Some(h) = hooks().filter(|_| self.d.sys) {
-                self.sent.di(p, th, r, &self.d, |k| (h.key)(self.prog, k));
+            if self.d.sys {
+                self.sent.di(p, th, r, &self.d, |k| self.coda.borrow_mut().push(k));
             }
             let old = p.clip_to(r);
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
@@ -692,6 +693,9 @@ impl App for Iso {
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
+    }
+    fn filtri(&self, _fs: &Fs) -> alloc::vec::Vec<Filtro> {
+        self.d.filtri.clone()
     }
     fn cerca_ferma(&self) -> bool {
         self.d.ferma
@@ -793,8 +797,8 @@ impl App for Iso {
     }
     /// «sblocca»: la persona ha dato la password chiesta con `File` op 7.
     fn go(&mut self, to: &str) {
-        if let Some(h) = hooks().filter(|_| to == "sblocca") {
-            (h.key)(self.prog, KEY_MENU | 0xFFFF);
+        if to == "sblocca" {
+            self.send(KEY_MENU | 0xFFFF);
         }
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
@@ -810,20 +814,20 @@ impl App for Iso {
                 self.send(KEY_SYS | SYS_VAI | (ms / 10).min(0xFF_FFFF));
             }
             let c = core::mem::take(&mut cx.media.cmd);
-            if let Some(h) = hooks().filter(|_| matches!(c, 1..=5 | 9)) {
+            if matches!(c, 1..=5 | 9) {
                 if c == 9 {
                     if let Some(t) = cx.media.track {
                         self.give(t);
                     }
                 } else {
-                    (h.key)(self.prog, KEY_MENU | 0xFD00 | c as u32);
+                    self.send(KEY_MENU | 0xFD00 | c as u32);
                 }
             }
         }
         if let Some(h) = hooks() {
             let q = self.coda.get_mut();
-            let n = q.len().min(14);
-            q.drain(..n).for_each(|k| (h.key)(self.prog, k));
+            let n = q.iter().take_while(|&&k| (h.key)(self.prog, k)).count();
+            q.drain(..n);
             (self.sent.3.ora, self.sent.3.coda) = (cx.now_ms.max(1), !q.is_empty());
         }
         let old = self.px.clone();
@@ -848,7 +852,7 @@ impl App for Iso {
         if let Some(h) = hooks().filter(|_| self.alive) {
             while self.told < self.files.len() {
                 self.told += 1;
-                (h.key)(self.prog, KEY_OPEN | self.told as u32);
+                self.send(KEY_OPEN | self.told as u32);
             }
             if let Some(r) = (h.req)(self.prog) {
                 let a = self.serve(cx, r);
@@ -1166,6 +1170,15 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 caselle.as_deref_mut().unwrap_or(&mut sola).disegna(p, rc, c[9], text(&c[11..n]), text(&c[n + 1..e]), th);
                 c = &c[e..];
             }
+            (17, 14..) if c.len() >= 13 + u(c, 10) as usize && c.len() >= 13 + u(c, 10) as usize + c[12 + u(c, 10) as usize] as usize => {
+                // Testo a più righe del sistema: st bit 0 col fuoco; testo (n u16), segnaposto.
+                let n = 12 + u(c, 10) as usize;
+                let e = n + 1 + c[n] as usize;
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                let mut sola = Default::default();
+                caselle.as_deref_mut().unwrap_or(&mut sola).riquadro(p, rc, c[9], text(&c[12..n]), text(&c[n + 1..e]), th);
+                c = &c[e..];
+            }
             (16, 13..) if c.len() >= 13 + c[11] as usize + c[12] as usize => {
                 let (n, e) = (13 + c[11] as usize, 13 + c[11] as usize + c[12] as usize);
                 let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
@@ -1276,20 +1289,20 @@ fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Col
 }
 
 /// Parole fisse delle dichiarazioni (titoli e tasti dei menu sono `&'static str`): ogni testo
-/// diverso si tiene una volta sola, e non più di qualche migliaio. Solo dal ciclo della scrivania.
+/// diverso si tiene una volta sola, e non più di qualche migliaio.
 pub(crate) fn intern(t: &str) -> &'static str {
-    static mut SEEN: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
-    // SAFETY: un solo thread (scrivania).
-    let seen = unsafe { &mut *core::ptr::addr_of_mut!(SEEN) };
-    if let Some(&s) = seen.iter().find(|&&s| s == t) {
-        return s;
-    }
-    if seen.len() >= 4096 {
-        return "…";
-    }
-    let s: &'static str = alloc::boxed::Box::leak(t.into());
-    seen.push(s);
-    s
+    static SEEN: crate::pacchetti::Chiuso<alloc::vec::Vec<&'static str>> = crate::pacchetti::Chiuso::new(alloc::vec::Vec::new());
+    SEEN.con(|seen| {
+        if let Some(&s) = seen.iter().find(|&&s| s == t) {
+            return s;
+        }
+        if seen.len() >= 4096 {
+            return "…";
+        }
+        let s: &'static str = alloc::boxed::Box::leak(t.into());
+        seen.push(s);
+        s
+    })
 }
 
 fn text(b: &[u8]) -> &str {
@@ -1314,6 +1327,8 @@ pub struct Decl {
     pub cerca: Option<(bool, String, String)>,
     /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
     pub ferma: bool,
+    /// Filtri che la ricerca sa usare (record 11, `App::filtri`).
+    pub filtri: alloc::vec::Vec<Filtro>,
     /// Barra laterale e ispettore (record 14, `App::lati`): voce che li apre e se ora si vedono.
     pub lati: [Option<(u16, bool)>; 3],
     /// Player del sistema in fondo al foglio (record 12).
@@ -1355,6 +1370,7 @@ impl Decl {
 /// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (bit 0 se l'app le ha dato i tasti, come
 ///   Ctrl+F; bit 1 se resta aperta anche senza), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
+/// - `11` un filtro di Cerca (`haiku_testo::filtri`): segno u8 (`SEGNI`), quante cose lascia u16, n u8, parola.
 /// - `12` l'app suona: il sistema tiene in fondo la striscia del player, con quel che l'app dice con
 ///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
 /// - `13` si guarda il video che suona (`File` op 14): il foglio va al buio, il sistema ci mette il
@@ -1423,6 +1439,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.ferma = c[1] & 2 != 0;
                 d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
                 c = &c[at + 1 + st.len()..];
+            }
+            11 if c.len() >= 5 && c.len() >= 5 + c[4] as usize => {
+                let parola = text(&c[5..5 + c[4] as usize]).into();
+                d.filtri.push(Filtro { parola, sym: SEGNI.get(c[1] as usize).copied(), conto: u16::from_le_bytes([c[2], c[3]]) as usize });
+                c = &c[5 + c[4] as usize..];
             }
             14 if c.len() >= 5 => {
                 if let Some(l) = d.lati.get_mut(c[1] as usize) {

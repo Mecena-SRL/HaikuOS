@@ -203,6 +203,18 @@ impl Session {
         }
     }
 
+    /// Il programma può andare in rete? Finché la persona non ha deciso aspetta la sua risposta.
+    pub(crate) fn may_net(&mut self, w: &World, t: usize) -> Result<(), Halt> {
+        if self.p(t)?.alone {
+            return Err(Halt::E(ENETUNREACH));
+        }
+        if w.net.is_none() {
+            self.asks_net |= self.may_ask;
+            return Err(if self.may_ask { Halt::Wait } else { Halt::E(EACCES) });
+        }
+        Ok(())
+    }
+
     fn pair(&mut self, t: usize, fd: u64) -> Result<bool, i64> {
         Ok(matches!(self.open_of(t, fd)?.borrow().obj, Obj::Pipe(Some(_), Some(_))))
     }
@@ -354,14 +366,7 @@ impl Session {
                 if !matches!(a[0], 2 | 10) || !matches!(kind, 1 | 2) {
                     return Err(Halt::E(EAFNOSUPPORT));
                 }
-                if self.p(t)?.alone {
-                    return Err(Halt::E(ENETUNREACH));
-                }
-                if w.net.is_none() {
-                    // La persona non ha ancora deciso: il programma aspetta la sua risposta.
-                    self.asks_net |= self.may_ask;
-                    return Err(if self.may_ask { Halt::Wait } else { Halt::E(EACCES) });
-                }
+                self.may_net(w, t)?;
                 let s = Sock { v6, udp: kind == 2, to: None, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
                 let s = Rc::new(RefCell::new(s));
                 self.socks.push(s.clone());

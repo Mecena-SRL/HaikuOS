@@ -1,0 +1,1280 @@
+//! Il driver AMD contro una scheda finta: il processore di sicurezza, che vuole i firmware giusti al
+//! momento giusto; la memoria della scheda, dove ciò che scrive la CPU arriva tardi; le tabelle delle
+//! pagine, con le voci vecchie tenute a mente; la coda, coi comandi letti dai bit; le cache, che
+//! ricordano finché non si dice di dimenticare; i programmi, eseguiti dal simulatore delle onde. Ciò che
+//! una scheda vera non perdonerebbe ferma la prova. I valori attesi dei registri vengono dai nomi e dai
+//! campi di Linux, non dal driver.
+
+mod banco;
+#[path = "../../hgpu/tests/wave/mod.rs"]
+mod wave;
+
+use std::alloc::{alloc_zeroed, dealloc, Layout};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
+
+use banco::caso::Rng;
+use banco::{HIGH, PITCH, WIDE};
+use blake2::{Blake2s256, Digest};
+use haiku_gpu::hal::{Error, Gpu, Lines};
+use haiku_gpu::host::{Dma, Host};
+use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
+use haiku_gpudrv::{catalog, Frame};
+use wave::{Ins, Kind, Ram, Wave};
+
+banco!(Fake);
+
+const PAGE: u64 = 4096;
+const MB: u64 = 1 << 20;
+/// La memoria della scheda, e quella che la CPU ne vede.
+const SIZE: u64 = 64 * MB;
+const WINDOW: u64 = 48 * MB;
+/// Lo schermo del firmware.
+const FRAME: Frame = Frame { at: 2 * MB - 0x1f00, pitch: PITCH, w: WIDE, h: HIGH };
+
+type Files = fn(&str) -> Option<&'static [u8]>;
+
+/// Una scheda da imitare.
+#[derive(Clone, Copy)]
+struct Model {
+    name: &'static str,
+    device: u16,
+    revision: u8,
+    files: Files,
+    /// Firmware di calcolo delle schede da lavoro.
+    work: bool,
+    /// Coppie di unità in ogni fila, e per ogni fila quelle spente.
+    pairs: u32,
+    off: &'static [u32],
+    /// Quante sono le regolazioni di fabbrica, e la somma di controllo dei loro registri alla fine.
+    gold: (usize, u32),
+    /// Dove comincia la memoria: per chi sta nella scheda e per le tabelle delle pagine.
+    base: u64,
+    real: u64,
+    /// Byte che il processore di sicurezza vuole per sé.
+    own: u64,
+}
+
+const NAVI: Model = Model { name: "Navi 14", device: 0x7340, revision: 0x43, files: invented, work: false, pairs: 6, off: &[1 << 5, 1 << 2], gold: (38, 0x78b6_45e1), base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2 };
+const MODELS: [Model; 5] = [
+    NAVI,
+    Model { device: 0x7341, revision: 0, work: true, off: &[0, 0], real: 0, own: 4 * MB, ..NAVI },
+    Model { revision: 0, work: true, base: 0xf4_0000_0000, ..NAVI },
+    Model { name: "Navi 10", device: 0x731f, revision: 0xc4, pairs: 5, off: &[1 << 4, 0, 1 << 1, 0], gold: (40, 0x2507_6fca), own: 5 * MB + PAGE, ..NAVI },
+    Model { name: "Navi 12", device: 0x7360, revision: 0xc7, pairs: 5, off: &[0; 4], gold: (42, 0xb729_c09f), real: 0, ..NAVI },
+];
+
+/// I due blocchi che traducono gli indirizzi (calcolo, resto della scheda): dove cominciano i registri.
+const HUBS: [(u32, u32); 2] = [(0x2840, 0x296b), (0x1a680, 0x1a857)];
+const EVERYONE: u32 = 0xe000_0000;
+const READY: u32 = 1 << 31;
+
+/// Ogni registro che il driver può toccare, tranne le regolazioni di fabbrica: numero, valore iniziale, e
+/// quello che deve avere quando parte la coda, se non dipende da dove stanno le cose.
+fn registers() -> Vec<(u32, u32, Option<u32>)> {
+    let mut t = vec![];
+    for (vm, mc) in HUBS {
+        // L2_CNTL..5, FAULT_CNTL2, i limiti delle finestre, CONTEXT0/1_CNTL, inizio e fine dei loro spazi.
+        t.extend([(0, 0x8_0602, 0x8_0e01), (1, 0, 3), (2, 0x8010_0007, 0x8013_0009), (9, 0xa_0000, 0xe_0000), (0x18, 0xc1, 1), (0x21, 0x3fe0, 0x3fe0)].map(|(r, v, w)| (vm + r, v, Some(w))));
+        t.extend([(0x12, !0), (0x13, 15), (0x14, 0), (0x15, 0), (0x16, 0), (0x17, 0), (0xcb, 0), (0xcc, 0), (0xcd, 0), (0xce, 0), (0xeb, !0), (0xec, 15), (0xed, !0), (0xee, 15)].map(|(r, w)| (vm + r, 0x1234, Some(w))));
+        t.extend([0x40, 0x41].map(|r| (vm + r, 0x7f_fe80, Some(0x55_5407))));
+        t.extend((0x87..0xab).map(|r| (vm + r, 0, Some(if r % 2 == 1 { !0 } else { 0x1f }))));
+        t.extend([0xc, 0xd, 0xe, 0xf, 0x10, 0x62, 0x74, 0x86, 0xab, 0xac, 0xad, 0xae].map(|r| (vm + r, 0, None)));
+        // AGP_TOP, AGP_BOT, AGP_BASE, MX_L1_TLB_CNTL; poi ciò che dipende dalla memoria.
+        t.extend([(0x17, 0x55, 0), (0x18, 0, 0xff_ffff), (0x19, 0x55, 0), (0x1c, 0x501, 0x1d59)].map(|(r, v, w)| (mc + r, v, Some(w))));
+        t.extend([0, 1, 2, 0x15, 0x1a, 0x1b].map(|r| (mc + r, 0, None)));
+    }
+    // Campanelli, svuotamento HDP, GRBM_CNTL, CP_MEC_CNTL, i suoi campanelli, CP_PQ_WPTR_POLL_CNTL, GRBM_GFX_CNTL,
+    // GRBM_GFX_INDEX, RLC_SPM_MC_CNTL, RLC_SRM_CNTL.
+    t.extend([(0xde0, 0, 1), (0xe4d, 0x385c, 0x7f000), (0xff3, 0, 1), (0x2000, 0x18, 0xff), (0x208d, 0x5000_0000, 0), (0x305c, 0x110, 0), (0x305d, 0xfff_fffc, 0x450)].map(|(r, v, w)| (r, v, Some(w))));
+    t.extend([(0x3083, READY | 1, 1), (0x2022, 0, 4), (0xc200, EVERYONE, EVERYONE), (0xec71, 0, 0xf), (0xec80, 2, 3)].map(|(r, v, w)| (r, v, Some(w))));
+    // La coda: MQD_BASE.., ACTIVE, VMID, PERSISTENT_STATE, QUANTUM, PQ_.., DOORBELL, IB, DEQUEUE, MQD_CONTROL, EOP_...
+    t.extend([(0x320c, 7, 0), (0x320d, 0xbe0_5301, 0xbe0_5301), (0x3210, 0, 0x111), (0x3213, 0x55, 0), (0x3218, 0, 0x4000_0018), (0x321a, 0x30_8509, 0xd030_8909)].map(|(r, v, w)| (r, v, Some(w))));
+    t.extend([(0x321e, 0x30_0000, 0x30_0000), (0x3221, 0, 0), (0x322b, 0x100, 0x100), (0x3230, 6, 8), (0x323f, 0x55, 0), (0x3240, 0x55, 0)].map(|(r, v, w)| (r, v, Some(w))));
+    t.extend([0x3209, 0x320a, 0x320b, 0x3211, 0x3212, 0x3214, 0x3215, 0x3216, 0x3217, 0x321d, 0x322e, 0x322f, 0x323c].map(|r| (r, 0, None)));
+    // Stato: GRBM, CP, CPC, il suo ultimo comando, RLC. CP_PQ_STATUS, RLC_CP_SCHEDULERS. Processore di sicurezza.
+    t.extend([0xde3, 0xff1, 0x2004, 0x2084, 0x2085, 0x2086, 0x208e, 0x21a0, 0xee8d, 0x30b8].map(|r| (r, 0, None)));
+    t.push((0xecaa, 0x5850_4840, None));
+    t.extend([35, 36, 64, 67, 69, 70, 71, 81].map(|r| (0x16040 + r, 0, None)));
+    t
+}
+
+/// I registri del calcolo e della grafica: quando l'avvio dei suoi firmware finisce ricominciano da capo.
+fn core(at: u32) -> bool {
+    (0x1260..0x7000).contains(&at) || (0xa000..0x10400).contains(&at)
+}
+
+/// Gli archivi che vanno nel sistema.
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/amdgpu/");
+
+/// Un firmware vero.
+fn shipped(name: &str) -> Option<&'static [u8]> {
+    static ALL: Mutex<BTreeMap<String, &'static [u8]>> = Mutex::new(BTreeMap::new());
+    let tar = format!("{SHIPPED}{}.tar.gz", name.split('_').next().unwrap());
+    let read = || &*Command::new("tar").args(["-xzOf", &tar, name]).output().unwrap().stdout.leak();
+    Some(*ALL.lock().unwrap().entry(name.into()).or_insert_with(read)).filter(|b| !b.is_empty())
+}
+
+/// Un firmware inventato, nella forma di quelli veri (`amdgpu_ucode.h`).
+fn invented(name: &str) -> Option<&'static [u8]> {
+    static ALL: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let names = ["sos", "smc", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "ce_wks", "pfp_wks", "me_wks", "mec_wks"];
+        let files = ["navi10", "navi12", "navi14"].into_iter().flat_map(|f| names.map(|n| format!("{f}_{n}.bin")));
+        files.enumerate().map(|(i, name)| (name.clone(), invent(i as u64, &name))).collect()
+    });
+    all.get(name).map(|v| &v[..])
+}
+
+fn invent(seed: u64, name: &str) -> Vec<u8> {
+    let mut dice = Rng(seed);
+    let mut w: Vec<u32> = (0..1600 + 2 * seed as usize + 1).map(|_| dice.next() as u32 | 1).collect();
+    let len = 4 * w.len() as u32;
+    // size_bytes, header_size, versione della forma, ip, versione, ucode_size, ucode_offset, crc.
+    let form = if name.contains("sos") { 1 << 16 | 1 } else if name.contains("rlc") { 1 << 16 | 2 } else { 1 };
+    w[..8].copy_from_slice(&[len, 44, form, 11, 0x1234, len - 0x100, 0x100, 0xdead]);
+    if name.contains("sos") {
+        // Versione, inizio e misura di sos, toc e kdb; prima di sos sta sys.
+        w[8..17].copy_from_slice(&[1, 0x700, 0x300, 2, 0xa00, 0x204, 3, 0xc10, 0x9c]);
+    } else if name.contains("rlc") {
+        w[5] = 0x700;
+        w[27..39].copy_from_slice(&[1, 1, 0x100, 0x800, 1, 1, 0x204, 0x900, 1, 1, 0x304, 0xb04]);
+    } else {
+        w[8..11].copy_from_slice(&[1, 0x40, 0x23]);
+        w[5] -= if name.contains("smc") { 0x44 } else { 0 };
+    }
+    w.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// I pezzi di un firmware che il processore di sicurezza si aspetta, col numero che dà loro.
+fn piece(m: &Model, name: &str, part: usize) -> &'static [u8] {
+    let own = m.work && ["ce", "pfp", "me", "mec"].contains(&name);
+    let f = (m.files)(&format!("{}_{name}{}.bin", m.name.to_lowercase().replace(' ', ""), if own { "_wks" } else { "" })).unwrap();
+    let w = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+    let (from, len) = (w(24), w(20));
+    let (at, len) = match (name, part) {
+        ("sos", 0) => (from, w(36)),
+        ("sos", k) => (from + w(24 + 12 * k), w(28 + 12 * k)),
+        ("rlc", k) if k > 0 => (w(104 + 16 * k), w(100 + 16 * k)),
+        ("mec", _) => (from, len - 4 * w(40)),
+        _ => (from, len),
+    };
+    &f[at..at + len]
+}
+
+/// RAM presa dal driver.
+struct Block {
+    cpu: usize,
+    len: usize,
+}
+
+/// Dove sta una parola per la scheda: in RAM, o nella sua memoria (contata a parole).
+#[derive(Clone, Copy)]
+enum Place {
+    Ram(*mut u32),
+    Own(usize),
+}
+use Place::{Own, Ram as Out};
+
+/// Un lancio che aspetta il suo turno: quando è arrivato, coi suoi registri.
+struct Launch {
+    n: u32,
+    regs: [u32; 128],
+    groups: u32,
+    how: u32,
+    /// Non finirà mai.
+    stuck: bool,
+}
+
+/// Lo svuotamento delle tabelle, in uno dei due blocchi.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    mine: bool,
+    ack: u32,
+    asked: bool,
+}
+
+type Page<T> = Box<[T; 1024]>;
+
+struct Dev {
+    m: &'static Model,
+    now: u64,
+    clock: u64,
+    dice: Rng,
+    /// Ciò che succederà, e quando.
+    later: Vec<(u64, Box<dyn FnOnce(&mut Dev)>)>,
+    blocks: BTreeMap<u64, Block>,
+    next: u64,
+    quota: Option<usize>,
+    /// La memoria della scheda; ciò che la CPU ci ha scritto e non è ancora arrivato; ciò che si ricorda
+    /// di averne letto.
+    vram: Vec<u32>,
+    wet: Vec<(usize, u32)>,
+    dry: HashMap<usize, [u32; 16]>,
+    /// Svuotamenti di HDP chiesti e non ancora partiti: scritture, letture.
+    posted: [bool; 2],
+    regs: HashMap<u32, u32>,
+    gold: BTreeMap<u32, u32>,
+    /// SH_MEM_BASES e SH_MEM_CONFIG di ogni spazio; ciò che ogni fila di unità non aspetta.
+    spaces: [[u32; 2]; 16],
+    rows: Vec<[u32; 2]>,
+    turns: [Turn; 2],
+    /// Voci delle tabelle e pagine già tradotte.
+    lists: HashMap<u64, [u64; 8]>,
+    tlb: HashMap<(u32, u64), u64>,
+
+    /// Il processore di sicurezza: a che punto è, quando lo si può guardare, cosa sta leggendo.
+    step: usize,
+    quiet: u64,
+    reading: Option<(u64, u64)>,
+    /// Fin dove la CPU può arrivare, e la parte che il driver ha chiesto.
+    window: u64,
+    open: (u64, u64),
+    frames: u32,
+    got: Vec<u32>,
+    keep: (u64, u64),
+    /// Non risponde più da questo passo.
+    deaf: Option<usize>,
+
+    /// La coda: parole lette e scritte; lo slot in corso e quante parole ne restano.
+    on: bool,
+    unhalted: u64,
+    head: u64,
+    tail: u64,
+    batch: Option<(u64, u64)>,
+    sh: [u32; 128],
+    delay: u32,
+    waited: bool,
+    running: Vec<Launch>,
+    ends: VecDeque<(u32, Vec<u32>)>,
+    count: u32,
+    fuse: Option<u32>,
+    /// Cache della scheda (parola, e 0 = non c'è, 1 = letta, 2 = scritta), dei fili, degli argomenti, dei
+    /// programmi.
+    l2: HashMap<usize, Page<(u32, u8)>>,
+    near: HashMap<u64, Page<Option<u32>>>,
+    scalar: HashMap<u64, u32>,
+    code: HashMap<u64, Rc<Vec<Option<Ins>>>>,
+    lds: u32,
+    cuts: u32,
+    /// Volte che il driver ha scritto qualcosa nella scheda.
+    writes: u32,
+    notes: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Fake(Rc<RefCell<Dev>>);
+
+/// L'indirizzo dentro una voce delle tabelle.
+const WHERE: u64 = 0xffff_ffff_f000;
+
+fn pair(lo: u32, hi: u32) -> u64 {
+    lo as u64 | (hi as u64) << 32
+}
+
+impl Dev {
+    fn new(m: &'static Model) -> Dev {
+        let mut regs: HashMap<u32, u32> = registers().into_iter().map(|(r, v, _)| (r, v)).collect();
+        regs.insert(0xde3, (SIZE / MB) as u32);
+        Dev {
+            m,
+            now: 1000,
+            clock: 0,
+            dice: Rng(m.device as u64 * 256 + m.revision as u64),
+            later: vec![],
+            blocks: BTreeMap::new(),
+            next: 0x12_3456_7000,
+            quota: None,
+            // I resti di chi c'era prima: numeri a caso, o quelli che il driver aspetta come risposta.
+            vram: (0..SIZE as u32 / 4).map(|i| if m.work { 1 } else { i.wrapping_mul(0x5bd1_e995) | 1 }).collect(),
+            wet: vec![],
+            dry: HashMap::new(),
+            posted: [false; 2],
+            regs,
+            gold: BTreeMap::new(),
+            spaces: [[0; 2]; 16],
+            rows: vec![[!0; 2]; m.off.len()],
+            turns: [Turn { ack: 3, ..Turn::default() }; 2],
+            lists: HashMap::new(),
+            tlb: HashMap::new(),
+            step: 0,
+            quiet: 0,
+            reading: None,
+            window: WINDOW,
+            open: (0, 0),
+            frames: 0,
+            got: vec![],
+            keep: (0, 0),
+            deaf: None,
+            on: false,
+            unhalted: !0,
+            head: 0,
+            tail: 0,
+            batch: None,
+            sh: [0; 128],
+            delay: 0,
+            waited: false,
+            running: vec![],
+            ends: VecDeque::new(),
+            count: 0,
+            fuse: None,
+            l2: HashMap::new(),
+            near: HashMap::new(),
+            scalar: HashMap::new(),
+            code: HashMap::new(),
+            lds: 0,
+            cuts: 0,
+            writes: 0,
+            notes: vec![],
+        }
+        .wake()
+    }
+
+    fn after(&mut self, us: u64, f: impl FnOnce(&mut Dev) + 'static) {
+        let us = us + self.dice.next() as u64 % (us + 1);
+        self.later.push((self.now + us, Box::new(f)));
+    }
+
+    /// Appena accesa: il firmware del computer ha detto dove sta la memoria.
+    fn wake(mut self) -> Dev {
+        self.after(200, |d| _ = d.regs.insert(0x16063, READY | 0x5a << 16));
+        self.places();
+        self
+    }
+
+    fn places(&mut self) {
+        for (_, mc) in HUBS {
+            self.regs.extend([(mc, (self.m.real >> 24) as u32), (mc + 0x15, (self.m.base >> 24) as u32)]);
+        }
+    }
+
+    // La memoria.
+
+    /// Ciò che in memoria è solo del processore di sicurezza o del firmware.
+    fn secret(&self, at: u64, len: u64) -> bool {
+        at + len > SIZE - 2 * MB || at < self.keep.1 && at + len > self.keep.0
+    }
+
+    /// La CPU tocca 8 byte della memoria della scheda.
+    fn touch(&self, at: u64) -> usize {
+        assert!(at % 8 == 0 && at >= self.open.0 && at + 8 <= self.open.1 && !self.secret(at, 8), "la CPU tocca {at:#x} nella memoria della scheda");
+        at as usize / 4
+    }
+
+    fn put(&mut self, at: u64, v: u64) {
+        let i = self.touch(at);
+        self.writes += 1;
+        assert!(self.reading.is_none_or(|(from, to)| at + 8 <= from || at >= to), "scritto {at:#x} mentre il processore di sicurezza lo legge");
+        self.wet.extend([(i, v as u32), (i + 1, (v >> 32) as u32)]);
+        self.dry.remove(&(i / 16));
+    }
+
+    fn look(&mut self, at: u64) -> u64 {
+        let i = self.touch(at);
+        let line = *self.dry.entry(i / 16).or_insert_with(|| self.vram[i / 16 * 16..][..16].try_into().unwrap());
+        let last = |i: usize| self.wet.iter().rev().find(|w| w.0 == i).map_or(line[i % 16], |w| w.1);
+        pair(last(i), last(i + 1))
+    }
+
+    /// Le prime `n` scritture della CPU arrivano.
+    fn land(&mut self, n: usize) {
+        for (i, v) in self.wet.drain(..n) {
+            self.vram[i] = v;
+        }
+    }
+
+    /// Un indirizzo di chi sta nella scheda.
+    fn mine(&self, mc: u64, len: u64) -> usize {
+        let at = mc.wrapping_sub(self.m.base);
+        assert!(at < SIZE && mc % 4 == 0 && !self.secret(at, len), "{mc:#x} non è memoria del driver");
+        at as usize / 4
+    }
+
+    /// Una voce delle tabelle, da una riga che può essere vecchia.
+    fn voice(&mut self, real: u64) -> u64 {
+        let at = real.wrapping_sub(self.m.real);
+        assert!(at < SIZE && !self.secret(at, 8), "tabella delle pagine a {real:#x}");
+        let vram = &self.vram;
+        self.lists.entry(at / 64).or_insert_with(|| core::array::from_fn(|k| { let i = (at / 64 * 16) as usize + 2 * k; pair(vram[i], vram[i + 1]) }))[(at / 8 % 8) as usize]
+    }
+
+    /// Dove porta una voce, se la voce è fatta bene: in RAM a pagine da 4 KB, nella scheda a pagine da 2 MB.
+    fn leaf(&self, e: u64, level: u32) {
+        let how = e & !WHERE;
+        if e & 2 != 0 {
+            assert!(level == 0 && how == 0x67 | 3 << 48, "voce {e:#x} al livello {level}");
+        } else {
+            let at = (e & WHERE).wrapping_sub(self.m.real);
+            assert!(level == 1 && how & !0x10 == 0x61 | 9 << 7 | 1 << 54 && at % (2 * MB) == 0 && !self.secret(at, 2 * MB), "voce {e:#x} al livello {level}");
+        }
+    }
+
+    fn root(&self, vm: u32) -> u64 {
+        let at = HUBS[0].0 + 0xab + 2 * vm;
+        let root = pair(self.regs[&at], self.regs[&(at + 1)]);
+        assert_eq!(root & !WHERE, 1);
+        root
+    }
+
+    fn place(&mut self, vm: u32, va: u64, run: bool) -> Place {
+        assert!(va % 4 == 0 && va < 1 << 48);
+        let e = match self.tlb.get(&(vm, va / PAGE)) {
+            Some(e) => *e,
+            None => {
+                let mut e = self.root(vm);
+                for level in (0..4).rev() {
+                    e = self.voice((e & WHERE) + (va >> (12 + 9 * level) & 511) * 8);
+                    if e & 1 == 0 || level == 0 || e & 1 << 54 != 0 {
+                        if e & 1 == 1 {
+                            self.leaf(e, level);
+                            e += va % (PAGE << (9 * level)) / PAGE * PAGE;
+                        }
+                        break;
+                    }
+                    assert_eq!(e & !WHERE, 1, "voce {e:#x} al livello {level}");
+                }
+                self.tlb.insert((vm, va / PAGE), e);
+                e
+            }
+        };
+        assert!(e & 1 == 1, "la scheda tocca {va:#x}, che non vede");
+        assert!(!run || e & 1 << 4 != 0, "programma a {va:#x}, che non si può eseguire");
+        let at = (e & WHERE) + va % PAGE;
+        if e & 2 == 0 {
+            return Own((at - self.m.real) as usize / 4);
+        }
+        let (bus, b) = self.blocks.range(..=at).next_back().expect("fuori dalla RAM");
+        assert!(at - bus < b.len as u64, "la scheda tocca {at:#x}, che non è più del driver");
+        Out((b.cpu + (at - bus) as usize) as *mut u32)
+    }
+
+    fn load(&mut self, p: Place) -> u32 {
+        match p {
+            // SAFETY: dentro un blocco vivo.
+            Out(p) => unsafe { p.read_volatile() },
+            Own(i) => {
+                let w = &mut self.l2.entry(i / 1024).or_insert_with(|| Box::new([(0, 0); 1024]))[i % 1024];
+                if w.1 == 0 {
+                    *w = (self.vram[i], 1);
+                }
+                w.0
+            }
+        }
+    }
+
+    /// `far`: senza passare dalla cache.
+    fn store(&mut self, p: Place, v: u32, far: bool) {
+        match p {
+            // SAFETY: dentro un blocco vivo; il driver non lo sta leggendo.
+            Out(p) => unsafe { p.write_volatile(v) },
+            Own(i) if far => self.vram[i] = v,
+            Own(i) => self.l2.entry(i / 1024).or_insert_with(|| Box::new([(0, 0); 1024]))[i % 1024] = (v, 2),
+        }
+    }
+
+    fn cp(&mut self, vm: u32, va: u64) -> u32 {
+        let p = self.place(vm, va, false);
+        self.load(p)
+    }
+
+    /// Ciò che è scritto solo nella cache va in memoria.
+    fn settle(&mut self) {
+        for (page, l) in &mut self.l2 {
+            for (i, w) in l.iter_mut().enumerate().filter(|(_, w)| w.1 == 2) {
+                self.vram[page * 1024 + i] = w.0;
+                w.1 = 1;
+            }
+        }
+    }
+
+    /// Tutto ciò che i programmi vedono: niente di ciò che è solo del driver, e in RAM solo roba sua.
+    /// Quante pagine di RAM.
+    fn seen(&mut self) -> usize {
+        assert!(self.wet.is_empty());
+        let at = |r: u32| pair(self.regs[&r], self.regs[&(r + 1)]);
+        let ring = at(0x16085) - self.m.base;
+        let mut hidden: BTreeSet<u64> = (0..3).map(|k| ring + k * PAGE).chain([(at(0x296c) << 12) - self.m.real]).collect();
+        let (mut list, mut own, mut n) = (vec![(self.root(1), 3)], vec![], 0);
+        while let Some((t, level)) = list.pop() {
+            let t = (t & WHERE) - self.m.real;
+            assert!(hidden.insert(t), "tabella {t:#x} due volte");
+            for k in 0..512 {
+                let i = (t / 4) as usize + 2 * k;
+                let e = pair(self.vram[i], self.vram[i + 1]);
+                if e & 1 == 0 {
+                    assert_eq!(e, 0);
+                } else if level > 0 && e & 1 << 54 == 0 {
+                    list.push((e, level - 1));
+                } else {
+                    self.leaf(e, level);
+                    let to = e & WHERE;
+                    match e & 2 {
+                        0 => own.push(to - self.m.real),
+                        _ => assert!(self.blocks.range(..=to).next_back().is_some_and(|(bus, b)| to - bus < b.len as u64), "vede {to:#x}, che non è più del driver"),
+                    }
+                    n += (e & 2 != 0) as usize;
+                }
+            }
+        }
+        assert!(own.iter().all(|p| hidden.range(p..&(p + 2 * MB)).next().is_none()), "i programmi vedono ciò che è del driver");
+        n
+    }
+
+    // I registri.
+
+    fn get(&mut self, at: u32) -> u32 {
+        // Una lettura fa partire ciò che è stato scritto prima.
+        let [wet, dry] = std::mem::take(&mut self.posted);
+        if wet {
+            self.land(self.wet.len());
+        }
+        if dry {
+            self.dry.clear();
+        }
+        for (h, (vm, _)) in HUBS.into_iter().enumerate() {
+            let t = &mut self.turns[h];
+            match at.wrapping_sub(vm) {
+                0x62 => {
+                    assert!(h == 1);
+                    t.mine |= self.dice.next() % 3 == 0;
+                    return t.mine as u32;
+                }
+                0x74 if t.asked => t.ack = 0,
+                0x86 => return t.ack,
+                _ => {}
+            }
+        }
+        assert!(at < 0x16080 || at > 0x16091 || self.now >= self.quiet, "guardato {at:#x} troppo presto");
+        match self.cell(at) {
+            Some(c) => *c,
+            None => self.regs[&at],
+        }
+    }
+
+    /// I registri che sono più d'uno, e le regolazioni di fabbrica.
+    fn cell(&mut self, at: u32) -> Option<&mut u32> {
+        let (select, steer) = (self.regs[&0x2022], self.regs[&0xc200]);
+        match at {
+            0x226f | 0x2270 | 0x27ea | 0x27eb => {
+                let (engine, side) = (steer >> 16 & 0xff, steer >> 8 & 0xff);
+                assert!(steer & EVERYONE == 1 << 30 && side < 2);
+                let row = (2 * engine + side) as usize;
+                if at == 0x226f {
+                    let off = !0u32 << (16 + self.m.pairs) | self.m.off[row] << 16;
+                    return Some(self.gold.entry(0x226f).and_modify(|v| *v = off).or_insert(off));
+                }
+                if at == 0x2270 {
+                    return Some(self.gold.entry(0x2270).or_insert(0));
+                }
+                return Some(&mut self.rows[row][(at - 0x27ea) as usize]);
+            }
+            0x230a | 0x230d => {
+                assert_eq!(select & !0xf0, 0);
+                return Some(&mut self.spaces[(select >> 4) as usize][(at == 0x230d) as usize]);
+            }
+            0x3209..=0x3240 => assert_eq!(select, 1 << 2, "registro {at:#x} di quale coda?"),
+            0x2022 | 0xc200 => {}
+            _ if core(at) => assert_eq!(steer, EVERYONE, "registro {at:#x} di una fila sola"),
+            _ => {}
+        }
+        if self.regs.contains_key(&at) {
+            return None;
+        }
+        assert!(core(at) && self.step == 5 && !self.on, "registro {at:#x} che non c'è");
+        Some(self.gold.entry(at).or_insert(at.wrapping_mul(0x9e37_79b1)))
+    }
+
+    fn set(&mut self, at: u32, v: u32) {
+        self.writes += 1;
+        for (h, (vm, _)) in HUBS.into_iter().enumerate() {
+            match at.wrapping_sub(vm) {
+                0x62 => {
+                    assert!(h == 1 && v == 0 && self.turns[1].mine);
+                    return self.turns[1].mine = false;
+                }
+                0x74 => {
+                    assert!(v == 3 | 31 << 19 && !self.turns[h].asked && (h == 0 || self.turns[1].mine), "svuotamento {v:#x}");
+                    self.turns[h].asked = true;
+                    return self.after(5, move |d| {
+                        (d.turns[h].asked, d.turns[h].ack) = (false, 3);
+                        if h == 0 {
+                            d.tlb.clear();
+                            d.lists.clear();
+                        }
+                    });
+                }
+                0x86 => panic!("si legge e basta"),
+                _ => {}
+            }
+        }
+        match at {
+            0x1fc00 => {
+                assert_eq!((v, self.regs[&0xe4d], self.regs[&0xff3]), (0, 0x7f000, 1));
+                return self.posted[0] = true;
+            }
+            0xff1 => return self.posted[1] = v == 1,
+            0x16063 => return self.boot(v),
+            0x16080 => return self.rings(v),
+            0x16083 => return self.asks(v),
+            0x208d if v == 0 => {
+                assert_eq!(self.regs[&0x2022], 0);
+                self.unhalted = self.now;
+            }
+            0x208d => self.on = false,
+            0x320b if v == 1 => self.start(),
+            0x3221 if v != 0 => return self.cut(v),
+            0xde3 | 0x2004 | 0x2084..=0x2086 | 0x208e | 0x21a0 | 0x226f | 0x2270 | 0xee8d | 0x16091 => panic!("scritto {at:#x}"),
+            _ => {}
+        }
+        match self.cell(at) {
+            Some(c) => *c = v,
+            None => _ = self.regs.insert(at, v),
+        }
+    }
+
+    // Il processore di sicurezza.
+
+    fn bytes(&self, mc: u64, len: usize) -> Vec<u8> {
+        let i = self.mine(mc, len as u64);
+        self.vram[i..][..len.div_ceil(4)].iter().flat_map(|w| w.to_le_bytes()).take(len).collect()
+    }
+
+    /// Un pezzo del suo sistema: 1 MB, zeri compresi.
+    fn boot(&mut self, v: u32) {
+        assert_eq!(self.regs[&0x16063] & 0x8000_ffff, READY, "non è pronto");
+        self.hub(1);
+        let (n, part) = [(8 << 16, 3), (1 << 16, 0), (2 << 16, 1)][self.step];
+        assert_eq!(v, n, "passo {}", self.step);
+        let at = (self.regs[&0x16064] as u64) << 20;
+        let (got, want) = (self.bytes(at, MB as usize), piece(self.m, "sos", part));
+        assert!(got[..want.len()] == *want && got[want.len()..].iter().all(|b| *b == 0), "passo {}", self.step);
+        self.regs.insert(0x16063, v);
+        self.reading = Some((at - self.m.base, at - self.m.base + MB));
+        if self.deaf == Some(self.step) {
+            return;
+        }
+        if self.step == 2 {
+            self.quiet = self.now + 20_000;
+        }
+        self.after(300, |d| {
+            (d.reading, d.step) = (None, d.step + 1);
+            if d.step < 3 {
+                _ = d.regs.insert(0x16063, READY | 0x77 << 16);
+            } else {
+                d.regs.insert(0x16091, 0x21_3456);
+                d.after(30_000, |d| _ = d.regs.insert(0x16080, READY));
+            }
+        });
+    }
+
+    /// La fila delle richieste.
+    fn rings(&mut self, v: u32) {
+        assert_eq!((v, self.step, self.regs[&0x16080], self.regs[&0x16087]), (2 << 16, 3, READY, 4096));
+        assert_eq!(self.regs[&0x16085] % 4096, 0);
+        self.regs.insert(0x16080, v);
+        self.quiet = self.now + 20_000;
+        self.after(5_000, |d| {
+            d.regs.insert(0x16080, READY);
+            d.step = 4;
+        });
+    }
+
+    fn asks(&mut self, v: u32) {
+        assert!(self.step == 4 && v == (self.frames + 1) * 16 % 1024, "richiesta {v}");
+        self.regs.insert(0x16083, v);
+        if self.deaf != Some(3) {
+            self.after(100, |d| d.answer());
+        }
+    }
+
+    fn answer(&mut self) {
+        let ring = pair(self.regs[&0x16085], self.regs[&0x16086]) + self.frames as u64 % 64 * 64;
+        self.frames += 1;
+        let f = self.vram[self.mine(ring, 64)..][..16].to_vec();
+        let (command, fence) = (pair(f[0], f[1]), pair(f[3], f[4]));
+        assert!(command % PAGE == 0 && f[2] == 0 && f[5] == self.frames && f[6..].iter().all(|w| *w == 0), "{f:x?}");
+        let at = self.mine(command, PAGE);
+        let c = self.vram[at..][..256].to_vec();
+        let (d, len) = (&c[7..], c[9] as usize);
+        let from = pair(c[7], c[8]);
+        let used = match c[2] {
+            0x20 => {
+                assert!(self.got.is_empty() && self.bytes(from, len) == piece(self.m, "sos", 2));
+                self.got.push(24);
+                self.vram[at + 220] = self.m.own as u32;
+                3
+            }
+            5 => {
+                assert_eq!(self.got, [24, 18]);
+                let own = from - self.m.base;
+                assert!(from % MB == 0 && len as u64 == self.m.own.next_multiple_of(PAGE) && !self.secret(own, len as u64) && d[3] == 2);
+                assert_eq!(pair(d[4], d[5]) - self.m.real, own);
+                self.keep = (own, own + len as u64);
+                self.got.push(0);
+                6
+            }
+            6 => {
+                const ORDER: [(u32, &str, usize); 11] = [(9, "sdma", 0), (10, "sdma1", 0), (3, "ce", 0), (2, "pfp", 0), (1, "me", 0), (4, "mec", 0), (4, "mec", 0), (22, "rlc", 1), (20, "rlc", 2), (21, "rlc", 3), (8, "rlc", 0)];
+                let (n, name, part) = match self.got.len() {
+                    1 => (18, "smc", 0),
+                    k => ORDER[k - 3],
+                };
+                assert!(d[3] == n && self.bytes(from, len) == piece(self.m, name, part), "firmware {} al posto di {name} ({n})", d[3]);
+                self.got.push(n);
+                4
+            }
+            0x21 => {
+                assert_eq!(self.got.len(), 14);
+                if self.deaf != Some(4) {
+                    self.after(3_000, |d| d.reborn());
+                }
+                0
+            }
+            n => panic!("comando {n:#x}"),
+        };
+        assert!(c.iter().enumerate().all(|(i, w)| *w == 0 || i == 2 || (7..7 + used).contains(&i)), "comando sporco {c:x?}");
+        self.vram[at + 216] = 0;
+        let i = self.mine(fence, 4);
+        self.vram[i] = f[5];
+    }
+
+    /// I firmware del calcolo sono partiti, e i suoi registri ricominciano.
+    fn reborn(&mut self) {
+        self.regs.extend(registers().into_iter().filter(|r| core(r.0)).map(|r| (r.0, r.1)));
+        self.regs.insert(0x21a0, 0x8000_0001);
+        self.places();
+        self.gold.clear();
+        self.tlb.clear();
+        self.lists.clear();
+        self.after(2_000, |d| {
+            d.regs.insert(0xee8d, READY | 1);
+            d.after(200, |d| {
+                d.regs.insert(0x21a0, 0);
+                d.step = 5;
+            });
+        });
+    }
+
+    // Il calcolo.
+
+    /// I registri di un blocco di traduzione, tutti come li vuole Linux.
+    fn hub(&self, h: usize) {
+        let (vm, mc) = HUBS[h];
+        assert!(!self.turns[h].mine);
+        let near = |r: u32| (vm..vm + 0x100).contains(&r) || (mc..mc + 0x20).contains(&r);
+        for (r, _, want) in registers().into_iter().filter(|r| near(r.0)) {
+            assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
+        }
+        let (a, b) = (self.regs[&(mc + 0x1a)] as u64, self.regs[&(mc + 0x1b)] as u64);
+        assert_eq!((a << 18, b << 18 | 0x3_ffff), (self.m.base, self.m.base + SIZE - 1));
+        let root = |r: u32| pair(self.regs[&(vm + r)], self.regs[&(vm + r + 1)]);
+        assert_eq!(root(0xab), root(0xad));
+        let blank = (root(0xf)) << 12;
+        assert!(self.blocks.iter().any(|(bus, b)| blank >= *bus && blank + PAGE <= bus + b.len as u64), "pagina a perdere in RAM");
+        assert!((pair(self.regs[&(mc + 1)], self.regs[&(mc + 2)]) << 12) - self.m.real < SIZE - PAGE);
+    }
+
+    /// La coda si accende: ogni registro al suo posto, e la descrizione in RAM uguale ai registri.
+    fn start(&mut self) {
+        assert!(self.step == 5 && !self.on && self.now >= self.unhalted + 50);
+        self.hub(0);
+        self.hub(1);
+        for (r, _, want) in registers() {
+            assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
+        }
+        assert!(self.spaces.iter().all(|s| *s == [0x2000_1000, 3 << 14]));
+        let n = self.m.pairs;
+        for (row, off) in self.rows.iter().zip(self.m.off) {
+            let bits = |of: &dyn Fn(u32) -> u32| (0..n).filter(|k| off >> k & 1 == 1).fold(0, |v, k| v | of(k));
+            // Restano com'erano i bit di chi non sta nelle coppie.
+            assert_eq!(row[0], !0 << (4 * n) | bits(&|k| 3 << (2 * k) | 3 << (2 * n + 2 * k)));
+            assert_eq!(row[1], !0 << (3 * n) | bits(&|k| 3 << (2 * k) | 1 << (2 * n + k)));
+        }
+        let gold: Vec<_> = self.gold.iter().filter(|g| !matches!(g.0, 0x226f | 0x2270)).flat_map(|(a, v)| [*a, *v]).collect();
+        let sum = gold.iter().fold(0x811c_9dc5u32, |h, w| (h ^ w).wrapping_mul(0x100_0193));
+        assert_eq!((gold.len() / 2, sum), self.m.gold, "regolazioni di fabbrica");
+        // Coda, eventi e descrizione stanno in RAM, per lo spazio 0.
+        let q = |d: &Dev, r: u32| pair(d.regs[&r], d.regs[&(r + 1)]);
+        let (copy, ring, events) = (q(self, 0x3209), q(self, 0x3211) << 8, q(self, 0x322e) << 8);
+        for (at, len) in [(ring, 4096), (events, 2048), (copy, 2048), (q(self, 0x3214), 4), (q(self, 0x3216), 8)] {
+            assert!(at % 256 == 0 || len < 9 && at % 8 == 0);
+            for k in 0..len / 4 {
+                assert!(matches!(self.place(0, at + 4 * k, false), Out(_)));
+            }
+        }
+        let c: Vec<u32> = (0..512).map(|k| self.cp(0, copy + 4 * k)).collect();
+        for (i, w) in c.iter().enumerate() {
+            let want = match i {
+                0 => 0xc031_0800,
+                0xb => 1,
+                23 | 24 | 26 | 27 => !0,
+                0x20 => 3,
+                0x82 => 1,
+                0x80..=0xb7 => self.regs.get(&(0x3209 + i as u32 - 0x80)).copied().unwrap_or(0),
+                _ => 0,
+            };
+            assert_eq!(*w, want, "descrizione della coda, parola {i:#x}");
+        }
+        assert!((0..1024).all(|k| self.cp(0, ring + 4 * k) == 0));
+        (self.on, self.head, self.tail, self.batch, self.count) = (true, 0, 0, None, 0);
+    }
+
+    /// La coda si spegne: i lanci in corso sono buttati via.
+    fn cut(&mut self, v: u32) {
+        assert_eq!((v, self.regs[&0x2022], self.regs[&0xecaa] & 0xff00, self.on), (2, 1 << 2, 0, true));
+        self.on = false;
+        self.cuts += 1;
+        self.running.clear();
+        self.ends.clear();
+        self.after(100, |d| {
+            // La scheda scrive a che punto era.
+            let copy = pair(d.regs[&0x3209], d.regs[&0x320a]);
+            for k in 0..512 {
+                let p = d.place(0, copy + 4 * k, false);
+                d.store(p, 0x5555_5555, false);
+            }
+            d.regs.insert(0x320b, 0);
+        });
+    }
+
+    fn bell(&mut self, at: u32, v: u64) {
+        assert_eq!((at, self.regs[&0x30b8] & 2, self.regs[&0x2022], self.regs[&0xc200]), (24, 2, 0, EVERYONE));
+        assert!(self.on && v > self.tail && v - self.head <= 1024, "campanello {v}, la scheda è a {}", self.head);
+        let at = pair(self.regs[&0x3216], self.regs[&0x3217]);
+        assert_eq!(pair(self.cp(0, at), self.cp(0, at + 4)), v);
+        self.tail = v;
+    }
+
+    /// Il tempo passa: ogni volta un piccolo passo.
+    fn tick(&mut self) {
+        let stuck = self.running.iter().any(|l| l.stuck);
+        let busy = self.on && (self.head < self.tail || !self.running.is_empty() || !self.ends.is_empty());
+        self.now += if stuck { 5000 } else if busy { 1 + self.dice.next() as u64 % 3 } else { 10 };
+        while let Some(i) = (0..self.later.len()).filter(|i| self.later[*i].0 <= self.now).min_by_key(|i| self.later[*i].0) {
+            let (_, f) = self.later.remove(i);
+            f(self);
+        }
+        if self.dice.next() % 8 == 0 {
+            self.land(self.wet.len() / 2 & !1);
+        }
+        for k in 0..if self.on { 4 } else { 0 } {
+            self.clock = self.now * 100 + k;
+            match self.dice.next() % 8 {
+                0 => {}
+                1 | 2 if self.running.iter().any(|l| !l.stuck) => {
+                    let ready: Vec<usize> = (0..self.running.len()).filter(|i| !self.running[*i].stuck).collect();
+                    let l = self.running.swap_remove(ready[self.dice.next() as usize % ready.len()]);
+                    self.launch(l);
+                }
+                3 if self.ends.front().is_some_and(|e| self.running.iter().all(|l| l.n > e.0)) => {
+                    let (_, w) = self.ends.pop_front().unwrap();
+                    self.end(&w);
+                }
+                _ if self.batch.is_some() || self.head < self.tail => self.command(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Un comando, dalla coda o da uno slot.
+    fn command(&mut self) {
+        let ring = pair(self.regs[&0x3211], self.regs[&0x3212]) << 8;
+        let word = |d: &mut Dev, i: u64| match d.batch {
+            Some((at, left)) => {
+                assert!(i < left, "comando a metà");
+                d.cp(1, at + 4 * i)
+            }
+            None => {
+                assert!(d.head + i < d.tail, "comando a metà");
+                d.cp(0, ring + 4 * ((d.head + i) % 1024))
+            }
+        };
+        let h = word(self, 0);
+        assert_eq!(h >> 30, 3, "comando {h:#x}");
+        let n = if h == 0xffff_1000 { 1 } else { (h >> 16 & 0x3fff) as u64 + 2 };
+        let w: Vec<u32> = (0..n).map(|i| word(self, i)).collect();
+        let slot = self.batch.is_some();
+        // Una barriera aspetta i lanci.
+        if h == 0xc000_4600 && !self.running.is_empty() {
+            return;
+        }
+        match &mut self.batch {
+            Some((_, left)) if *left == n => self.batch = None,
+            Some((at, left)) => (*at, *left) = (*at + 4 * n, *left - n),
+            None => {
+                self.head += n;
+                let at = pair(self.regs[&0x3214], self.regs[&0x3215]);
+                let p = self.place(0, at, false);
+                self.store(p, self.head as u32 % 1024, false);
+            }
+        }
+        match h {
+            0xffff_1000 => {}
+            0xc000_4600 => {
+                assert_eq!(w[1], 4 << 8 | 7);
+                self.waited = true;
+            }
+            0xc006_5800 => {
+                assert!(self.waited && self.running.is_empty(), "cache svuotate senza aspettare");
+                assert_eq!(w[1..7], [0, !0, 0xff_ffff, 0, 0, 10]);
+                let c = w[7];
+                assert_eq!(c & !0xc3b1, 0, "cache {c:#x}");
+                if c >> 15 & 1 == 1 {
+                    self.settle();
+                }
+                if c >> 14 & 1 == 1 {
+                    assert!(self.l2.values().all(|l| l.iter().all(|w| w.1 != 2)), "scritture perse");
+                    self.l2.clear();
+                }
+                if c >> 8 & 3 == 3 {
+                    self.near.clear();
+                }
+                if c >> 7 & 1 == 1 {
+                    self.scalar.clear();
+                }
+                if c & 1 == 1 {
+                    self.code.clear();
+                }
+            }
+            0xc002_3f00 => {
+                assert!(!slot && w[1] % 4 == 0 && w[3] & !0xf_ffff == 1 << 24 | 1 << 23);
+                self.batch = Some((pair(w[1], w[2]), w[3] as u64 & 0xf_ffff));
+                // Nei registri dei lanci c'è ciò che ha lasciato un altro.
+                self.sh = core::array::from_fn(|_| self.dice.next() as u32 | 1);
+                self.delay = 0;
+            }
+            0xc001_7900 => {
+                assert!(slot && w[1] == 0x7b);
+                self.delay = w[2];
+            }
+            _ if h & 0xc000_ffff == 0xc000_7600 => {
+                assert!(slot && w[1] >= 0x200 && w[1] as usize + w.len() - 2 <= 0x280);
+                self.sh[w[1] as usize - 0x200..][..w.len() - 2].copy_from_slice(&w[2..]);
+            }
+            0xc003_1502 => {
+                assert!(slot && w[1] > 0 && w[2..4] == [1, 1]);
+                self.count += 1;
+                self.waited = false;
+                let stuck = self.fuse == Some(1);
+                self.fuse = self.fuse.and_then(|f| f.checked_sub(1)).filter(|f| *f > 0);
+                self.running.push(Launch { n: self.count, regs: self.sh, groups: w[1], how: w[4], stuck });
+            }
+            0xc006_4900 => {
+                assert!(slot);
+                self.ends.push_back((self.count, w));
+            }
+            _ => panic!("comando {w:x?}"),
+        }
+    }
+
+    /// Fine dei lanci: l'orologio, o il numero dell'invio quando tutto è in memoria.
+    fn end(&mut self, w: &[u32]) {
+        let at = pair(w[3], w[4]);
+        let (v, far) = match (w[1], w[2]) {
+            (0x528, 0x6001_0000) => (self.clock, false),
+            (0x660_3514, 0x4000_0000) => {
+                self.settle();
+                (pair(w[5], w[6]), true)
+            }
+            _ => panic!("fine {w:x?}"),
+        };
+        assert!(at % 8 == 0 && w[7] == 0);
+        for (k, v) in [(0, v as u32), (4, (v >> 32) as u32)] {
+            let p = self.place(1, at + k, false);
+            self.store(p, v, far);
+        }
+    }
+
+    /// Un programma, fino alle righe vuote dopo la fine.
+    fn program(&mut self, at: u64) -> Rc<Vec<Option<Ins>>> {
+        if let Some(c) = self.code.get(&at) {
+            return c.clone();
+        }
+        let mut w: Vec<u32> = vec![];
+        while w.len() % 16 != 0 || w.len() < 64 || w[w.len() - 48..].iter().any(|w| *w != 0xbf9f_0000) {
+            let p = self.place(1, at + 4 * w.len() as u64, true);
+            w.push(self.load(p));
+        }
+        let c = Rc::new(wave::decode(&w));
+        self.code.insert(at, c.clone());
+        c
+    }
+
+    fn launch(&mut self, l: Launch) {
+        let r = |at: u32| l.regs[at as usize - 0x2e00];
+        let zero = [0x2e04, 0x2e05, 0x2e06, 0x2e15, 0x2e18, 0x2e24, 0x2e25, 0x2e26, 0x2e27, 0x2e28, 0x2e7d];
+        assert!(self.delay == 0x20 && zero.iter().all(|a| r(*a) == 0) && [0x2e16, 0x2e17, 0x2e19, 0x2e1a].iter().all(|a| r(*a) == !0));
+        let (full, rest) = (r(0x2e07) & 0xffff, r(0x2e07) >> 16);
+        assert!((1..=1024).contains(&full) && rest < full && r(0x2e08) == 0x1_0001 && r(0x2e09) == 0x1_0001);
+        assert_eq!(l.how, 0x8045 | (rest > 0) as u32 * 2);
+        let (one, two) = (r(0x2e12), r(0x2e13));
+        assert_eq!((one >> 6, two & 0x7fff), ((0xf0 << 12 | 1 << 21 | 1 << 30) >> 6, 0x84));
+        self.lds = 512 * (two >> 15);
+        let code = self.program(pair(r(0x2e0c), r(0x2e0d)) << 8);
+        // Gli argomenti che il programma legge, e quali parole sono descrittori di buffer.
+        let base = pair(r(0x2e40), r(0x2e41));
+        let reads = code.iter().flatten().filter(|i| i.kind == Kind::Smem).flat_map(|i| (0..1 << i.op).map(|k| (i.d + k, i.imm / 4 + k)));
+        let reads: Vec<(u32, u32)> = reads.collect();
+        let mut args = vec![0; reads.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0)];
+        for (i, a) in args.iter_mut().enumerate() {
+            let va = base + 4 * i as u64;
+            *a = match self.scalar.get(&va) {
+                Some(v) => *v,
+                None => self.cp(1, va),
+            };
+            self.scalar.insert(va, *a);
+        }
+        let used: BTreeSet<u32> = code.iter().flatten().filter(|i| i.kind == Kind::Mubuf).map(|i| i.imm).collect();
+        let mut spans: Vec<(u64, u64)> = reads.iter().filter(|r| used.contains(&r.0)).map(|r| &args[r.1 as usize..][..4]).map(|d| (pair(d[0], d[1]), d[2] as u64)).collect();
+        spans.sort();
+        // I buffer che si toccano diventano uno.
+        let mut bufs: Vec<(u64, u64)> = vec![];
+        for (at, len) in spans.into_iter().filter(|s| s.1 > 0) {
+            match bufs.last_mut() {
+                Some((a, n)) if at <= *a + *n => *n = (at + len - *a).max(*n),
+                _ => bufs.push((at, len)),
+            }
+        }
+        let (mut stores, mut stale) = (vec![], HashMap::new());
+        let mut data: Vec<(u64, Vec<u32>)> = bufs.into_iter().map(|(at, len)| (at, (0..len / 4).map(|i| self.fetch(at + 4 * i, &mut stale)).collect())).collect();
+        for group in 0..l.groups {
+            let width = if group + 1 == l.groups && rest > 0 { rest } else { full };
+            let mut all: Vec<Wave> = (0..width.div_ceil(32))
+                .map(|w| {
+                    let on = (!0u64 >> (64 - (width - 32 * w).min(32))) as u32;
+                    let mut t = Wave::new(8 * ((one & 63) as usize + 1), on, group * 77 + w);
+                    (0..32).filter(|l| on >> l & 1 == 1).for_each(|l| t.v[0][l as usize] = w * 32 + l);
+                    t.s[..3].copy_from_slice(&[r(0x2e40), r(0x2e41), group]);
+                    t
+                })
+                .collect();
+            let bufs = data.iter_mut().map(|(at, v)| (*at, &mut v[..])).collect();
+            let mut m = Ram { args: (base, args.clone()), bufs, lds: vec![0xbad0_bad0; self.lds as usize / 4], ulp: 0, stores, stale };
+            wave::group(&code, &mut all, &mut m);
+            (stores, stale) = (m.stores, m.stale);
+        }
+        stores.sort();
+        stores.dedup();
+        for va in stores {
+            let (at, v) = data.iter().rfind(|d| d.0 <= va).unwrap();
+            let (v, p) = (v[(va - at) as usize / 4], self.place(1, va, false));
+            self.store(p, v, false);
+        }
+    }
+
+    /// Una parola di un buffer; se una cache vicina ai fili ne ricorda una vecchia, anche quella.
+    fn fetch(&mut self, va: u64, stale: &mut HashMap<u64, u32>) -> u32 {
+        let v = self.cp(1, va);
+        let old = *self.near.entry(va / PAGE).or_insert_with(|| Box::new([None; 1024]))[(va % PAGE / 4) as usize].get_or_insert(v);
+        if old != v {
+            stale.insert(va, old);
+        }
+        v
+    }
+}
+
+impl Host for Fake {
+    fn dma(&mut self, bytes: usize) -> Option<Dma> {
+        let len = bytes.next_multiple_of(4096);
+        let mut d = self.0.borrow_mut();
+        if let Some(q) = &mut d.quota {
+            *q = q.checked_sub(1)?;
+        }
+        let bus = d.next;
+        // Un buco prima della prossima.
+        d.next += len as u64 + PAGE;
+        // SAFETY: misura non nulla; il blocco resta vivo fino a `free`.
+        unsafe {
+            let cpu = alloc_zeroed(Layout::from_size_align(len, 4096).ok()?) as usize;
+            d.blocks.insert(bus, Block { cpu, len });
+            Some(Dma::new(cpu, len, bus))
+        }
+    }
+    fn free(&mut self, d: Dma) {
+        let b = self.0.borrow_mut().blocks.remove(&d.bus).unwrap();
+        assert_eq!((b.cpu, b.len), (d.at(), d.len()));
+        // SAFETY: preso da `dma` con la stessa misura.
+        unsafe { dealloc(b.cpu as *mut u8, Layout::from_size_align(b.len, 4096).unwrap()) };
+    }
+    fn bus(&self, at: usize, len: usize) -> Option<u64> {
+        self.0.borrow().blocks.iter().find(|(_, b)| at >= b.cpu && at + len <= b.cpu + b.len).map(|(bus, b)| bus + (at - b.cpu) as u64)
+    }
+    fn clean(&self, _: usize, _: usize) {
+        panic!("la scheda guarda anche nella cache della CPU")
+    }
+    fn now_us(&self) -> u64 {
+        let mut d = self.0.borrow_mut();
+        d.tick();
+        d.now
+    }
+}
+
+impl Regs for Fake {
+    fn r32(&self, at: u32) -> u32 {
+        self.0.borrow_mut().get(at)
+    }
+    fn w32(&mut self, at: u32, v: u32) {
+        self.0.borrow_mut().set(at, v)
+    }
+    fn reach(&mut self, at: u64, len: u64) -> bool {
+        let mut d = self.0.borrow_mut();
+        d.open = (at, at + len);
+        at + len <= d.window
+    }
+    fn r64(&self, at: u64) -> u64 {
+        self.0.borrow_mut().look(at)
+    }
+    fn w64(&mut self, at: u64, v: u64) {
+        self.0.borrow_mut().put(at, v)
+    }
+    fn ring(&mut self, at: u32, v: u64) {
+        self.0.borrow_mut().bell(at, v)
+    }
+    fn note(&self, line: std::fmt::Arguments) {
+        self.0.borrow_mut().notes.push(line.to_string())
+    }
+}
+
+impl Fake {
+    fn card(&self) -> Card<'static> {
+        let m = self.0.borrow().m;
+        Card { name: m.name, device: m.device, revision: m.revision, screen: Some(FRAME), firmware: &m.files }
+    }
+
+    fn start(&self, card: Card<'static>, lines: &'static Lines) -> Result<Amd<'static, Fake, Fake>, Error> {
+        Amd::new(self.clone(), self.clone(), lines, card)
+    }
+}
+
+impl banco::Fake for Fake {
+    type Gpu = Amd<'static, Fake, Fake>;
+    const KINDS: usize = MODELS.len();
+
+    fn new(kind: usize) -> Fake {
+        Fake(Rc::new(RefCell::new(Dev::new(&MODELS[kind]))))
+    }
+
+    fn power(&self, lines: &'static Lines) -> Result<Self::Gpu, Error> {
+        let from = FRAME.at as usize / 4;
+        self.0.borrow_mut().vram[from - 64..from + PITCH as usize / 4 * HIGH as usize + 64].fill(7);
+        let g = self.start(self.card(), lines)?;
+        let mut d = self.0.borrow_mut();
+        let units = 2 * d.m.off.iter().map(|o| d.m.pairs - o.count_ones()).sum::<u32>();
+        assert_eq!((g.info().units as u32, g.info().tick_ps), (units, 10_000));
+        d.seen();
+        drop(d);
+        Ok(g)
+    }
+
+    fn name(&self) -> &'static str {
+        self.0.borrow().m.name
+    }
+
+    fn lend(&self, words: usize) -> &'static mut [u32] {
+        let d = self.clone().dma(4 * words).unwrap();
+        // SAFETY: appena presa, resta fino alla fine della prova.
+        unsafe { std::slice::from_raw_parts_mut(d.at() as *mut u32, words) }
+    }
+
+    fn pixels(&self) -> Vec<u32> {
+        self.0.borrow().vram[FRAME.at as usize / 4 - 64..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
+    }
+
+    fn fuse(&self, n: u32) {
+        self.0.borrow_mut().fuse = Some(n)
+    }
+
+    fn sleep(&self, us: u64) {
+        self.0.borrow_mut().now += us
+    }
+
+    fn quota(&self, n: Option<usize>) {
+        self.0.borrow_mut().quota = n
+    }
+
+    fn held(&self) -> (usize, usize) {
+        let mut d = self.0.borrow_mut();
+        (d.blocks.len(), d.seen())
+    }
+
+    fn silent(&self) -> bool {
+        let d = self.0.borrow();
+        let top = (d.root(1) & WHERE) - d.m.real;
+        !d.on && d.tlb.is_empty() && d.vram[top as usize / 4] & 1 == 0
+    }
+
+    fn notes(&self) -> Vec<String> {
+        self.0.borrow().notes.clone()
+    }
+
+    fn restarts(&self) -> u32 {
+        self.0.borrow().cuts
+    }
+
+    fn busy(&self) {
+        assert!(self.0.borrow().head > 1024)
+    }
+
+    fn group(&self, bytes: u32) {
+        assert_eq!(self.0.borrow().lds, bytes.next_multiple_of(512))
+    }
+}
+
+/// Ciò che non va si dice, e finché si può la scheda resta com'era.
+#[test]
+fn non_si_accende() {
+    let start = |f: &Fake, card: Card<'static>| {
+        let e = f.start(card, banco::lines()).err();
+        let d = f.0.borrow();
+        (e, d.writes > 0, d.notes.first().map(|n| n.split(['(', ':']).next().unwrap().trim().to_string()).unwrap_or_default())
+    };
+    let new = || <Fake as banco::Fake>::new(0);
+    let no = |what: &str| (Some(Error::Unsupported), false, what.to_string());
+    let lost = |what: &str| (Some(Error::Lost), true, what.to_string());
+    let f = new();
+    assert_eq!(start(&f, Card { name: "Navi 21", ..f.card() }), no(""));
+    assert_eq!(start(&f, Card { firmware: &|n| invented(n).filter(|_| !n.contains("mec")), ..f.card() }), no("il firmware navi14_mec.bin manca o è rovinato"));
+    let f = new();
+    assert_eq!(start(&f, Card { firmware: &|n| invented(n).map(|b| if n.contains("rlc") { &b[..0x900] } else { b }), ..f.card() }), no("il firmware navi14_rlc.bin manca o è rovinato"));
+    let f = new();
+    f.0.borrow_mut().window = 16 * MB;
+    assert_eq!(start(&f, f.card()), no("memoria in un posto inatteso"));
+    // Spenta, o già accesa da un altro sistema.
+    let f = new();
+    f.0.borrow_mut().regs.insert(0xde3, !0);
+    assert_eq!(start(&f, f.card()), no("il firmware del computer non l'ha accesa"));
+    let f = new();
+    f.0.borrow_mut().regs.insert(0x16091, 5);
+    assert_eq!(start(&f, f.card()), no("il processore di sicurezza è già acceso"));
+    // Si ferma a metà: un pezzo del suo sistema, una richiesta, i firmware del calcolo.
+    for (deaf, what) in [(0, "il processore di sicurezza non risponde"), (2, "il processore di sicurezza non risponde"), (3, "il processore di sicurezza non risponde"), (4, "il motore di calcolo non è partito")] {
+        let f = new();
+        f.0.borrow_mut().deaf = Some(deaf);
+        assert_eq!(start(&f, f.card()), lost(what), "{deaf}");
+    }
+    // Senza schermo.
+    let f = new();
+    let g = f.start(Card { screen: None, ..f.card() }, banco::lines()).unwrap();
+    assert!(g.screens().is_empty());
+}
+
+/// I firmware veri, quelli che vanno nel sistema: il driver ci trova ogni pezzo, e il kernel ne aspetta
+/// misura e impronta giuste. E il catalogo chiama ogni scheda col nome che il driver conosce.
+#[test]
+fn firmware_veri() {
+    let list = include_str!("../../x86/kernel/src/fwbox.rs");
+    for f in ["navi10", "navi12", "navi14"] {
+        let b = std::fs::read(format!("{SHIPPED}{f}.tar.gz")).unwrap();
+        let line = format!("\"{f}.tar.gz\", {}, \"{:x}\"", b.len(), Blake2s256::digest(&b));
+        assert!(list.contains(&line), "{line}");
+    }
+    for m in &MODELS {
+        assert!(knows(m.name) && catalog::pci(0x1002, m.device).unwrap().chip == Some(m.name));
+        let m = Box::leak(Box::new(Model { files: shipped, ..*m }));
+        let f = Fake(Rc::new(RefCell::new(Dev::new(m))));
+        banco::Fake::power(&f, banco::lines()).unwrap_or_else(|e| panic!("{}: {e:?} {:?}", m.name, f.0.borrow().notes));
+    }
+}
