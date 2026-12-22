@@ -73,7 +73,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 | Macchina | Avvio | Schermo | Tastiera e mouse | Rete | Disco | Manca |
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
-| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
+| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
 | MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP; la GPU AMD, a cui è attaccato lo schermo, ha il driver coi firmware nella ISO ([gpu-amd.md](gpu-amd.md), **da verificare**); anche la Intel, ma il firmware del Mac la nasconde ([gpu-intel.md](gpu-intel.md) §4) | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
@@ -110,7 +110,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
 | GPU | riconosciute tutte all'avvio ([gpu-famiglie.md](gpu-famiglie.md): 85 famiglie); driver: GOP/VBE, virtio-gpu (con virgl), Intel dall'8ª all'11ª generazione ([gpu-intel.md](gpu-intel.md)) e AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)), tutte e due per calcolo e copia sullo schermo, mai su una scheda vera, NVIDIA Pascal (lettura, motore di copia); più schede e il processore lavorano come una sola ([fusion-gpu.md](fusion-gpu.md), solo QEMU) | Intel: modi video, riposo profondo, dalla 12ª in poi; AMD: frequenza ed energia, modi video, RDNA 2 (c'è il traduttore, manca il driver) e le altre famiglie; NVIDIA oltre Pascal |
 | Audio | Intel HDA (quasi tutti i PC dal 2004), AC97, USB Audio 1 e 2, provati solo in emulatore ([audio.md](audio.md)) | Mac col T2, telefoni |
-| USB | xHCI, tastiera e mouse HID | hub, EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
+| USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
 | ARM | ARM64 su QEMU virt (PL011, GICv2, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | GICv3, device tree generico, schermo e dischi delle schede vere |
