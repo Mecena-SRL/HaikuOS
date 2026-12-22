@@ -246,6 +246,8 @@ struct Surface {
     title: String,
     limits: [i32; 4],
     cursor: u16,
+    /// È una finestra di Xwayland: il suo numero per X11 (`xwm.rs`), che la governa.
+    x11: u32,
 }
 
 #[derive(Default)]
@@ -377,7 +379,7 @@ impl Session {
         let ms = ((w.mono)() / 1_000_000) as u32;
         let mut v = core::mem::take(&mut self.way.clients);
         for c in &mut v {
-            c.events(&mut self.screen, &mut self.bus, ms);
+            c.events(&mut self.screen, &mut self.bus, &mut self.xwm, ms);
             c.copied(&mut self.screen, &mut self.way);
         }
         // Copiato altrove: quello dei programmi non vale più.
@@ -386,6 +388,7 @@ impl Session {
             self.way.clips += 1;
             v.iter_mut().for_each(|c| c.lose());
         }
+        self.xwm.offer(&self.screen.clip);
         for c in &mut v {
             c.offer(self.way.clips);
             for f in core::mem::take(&mut c.frames) {
@@ -394,6 +397,44 @@ impl Session {
             }
         }
         self.way.clients.extend(v);
+    }
+}
+
+impl Session {
+    /// Le superfici che Xwayland ha fatto per le finestre di X11: diventano finestre, o cambiano titolo e posto.
+    pub(crate) fn adopt(&mut self) -> bool {
+        let Some(k) = self.way.clients.iter().position(|c| c.pid == self.xwm.pid) else { return false };
+        let mut c = self.way.clients.remove(k);
+        let mut any = false;
+        let mut wins = core::mem::take(&mut self.xwm.wins);
+        let known: Vec<(u32, u32, [i32; 4])> = wins.iter().filter(|w| w.taken).map(|w| (w.id, w.surface, w.at)).collect();
+        // Un menu è della finestra che lo dice, o di quella davanti.
+        let front = Some(c.front).filter(|&f| c.sf(f).is_some_and(|x| x.role == Role::Top)).unwrap_or(0);
+        for w in wins.iter_mut().filter(|w| w.surface != 0 && (!w.taken || w.new)) {
+            let Some(x) = c.sf(w.surface).filter(|x| x.role == Role::None || x.x11 == w.id) else { continue };
+            let up = known.iter().find(|k| k.0 == w.over).map_or(if w.popup { front } else { 0 }, |k| k.1);
+            if x.x11 == 0 {
+                // Senza una finestra a cui stare attaccato (la schermata di avvio di un programma) è una finestra anche lui.
+                (x.role, x.x11, x.told) = (if w.popup && up != 0 { Role::Popup } else { Role::Top }, w.id, true);
+            }
+            (x.parent, x.limits) = (up, w.limits);
+            x.title.clone_from(&w.title);
+            let (win, popup) = (x.win, x.role == Role::Popup);
+            if popup {
+                let from = known.iter().find(|k| k.1 == up).map_or([0; 4], |k| k.2);
+                x.at = [w.at[0] - from[0], w.at[1] - from[1]];
+            }
+            (w.taken, w.new, any) = (true, false, true);
+            if let Some(o) = self.screen.get(win) {
+                o.title.clone_from(&w.title);
+            }
+            if win == 0 || popup {
+                c.paint(self, w.surface);
+            }
+        }
+        self.xwm.wins = wins;
+        self.way.clients.insert(k, c);
+        any
     }
 }
 
@@ -909,7 +950,7 @@ impl Client {
     fn configure(&mut self, f: u32) {
         let front = self.front == f;
         let n = self.tick();
-        let Some(x) = self.sf(f) else { return };
+        let Some(x) = self.sf(f).filter(|x| x.x11 == 0) else { return };
         x.asked = n;
         let (role, top, xdg, at, [w, h]) = (x.role, x.top, x.xdg, x.at, x.size);
         match role {
@@ -977,7 +1018,7 @@ impl Client {
         }
         let sc = &mut s.screen;
         let Some(Ob::Surface(x)) = self.ob.get(&f) else { return };
-        if !matches!(x.role, Role::Top | Role::Popup) || x.px.is_empty() || x.xdg == 0 {
+        if !matches!(x.role, Role::Top | Role::Popup) || x.px.is_empty() || x.xdg == 0 && x.x11 == 0 {
             return;
         }
         let [gx, gy, gw, gh] = x.geo.unwrap_or([0, 0, x.w, x.h]);
@@ -1042,12 +1083,16 @@ impl Client {
 
     // ---- Dalla scrivania al programma ----
 
-    fn events(&mut self, sc: &mut Screen, bus: &mut dbus::Bus, ms: u32) {
+    fn events(&mut self, sc: &mut Screen, bus: &mut dbus::Bus, xwm: &mut xwm::Wm, ms: u32) {
         // Una misura alla volta: la prossima parte quando il programma ha disegnato quella di prima.
         let busy: Vec<u32> = self.ob.values().filter_map(|o| match o { Ob::Surface(x) if x.win != 0 && x.done != x.asked => Some(x.win), _ => None }).collect();
         for (win, e) in sc.drain(self.pid, |id| busy.contains(&id)) {
             let Some(f) = self.of(win) else { continue };
+            let x11 = self.sf(f).map_or(0, |x| x.x11);
             match e {
+                Event::Size { w, h } if x11 != 0 => xwm.resize(x11, w, h),
+                Event::Place { x, y } if x11 != 0 => xwm.moved(x11, x, y),
+                Event::Close if x11 != 0 => xwm.close(x11),
                 Event::Move { x: -1, y: -1 } => self.leave(),
                 Event::Move { x, y } => self.point(f, x, y, ms),
                 Event::Button { x, y, which, down } => {
@@ -1093,6 +1138,9 @@ impl Client {
                         }
                     }
                     self.refocus();
+                    if x11 != 0 {
+                        xwm.focus(if on { x11 } else { 0 });
+                    }
                 }
                 Event::Picked { n, kind } => bus.picked(win, n, kind, &sc.picked),
                 Event::Menu(_) => {}

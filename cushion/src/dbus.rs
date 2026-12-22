@@ -553,8 +553,8 @@ impl Bus {
             (BUS, _, _) => Err("UnknownMethod"),
             (DESK | ":1.0", "org.freedesktop.DBus.Properties", "Get") if s(1) == "version" && [FILES, LOOK].contains(&s(0)) => Ok(("v", o.g("u").u(if s(0) == FILES { VERSION } else { 2 }))),
             (DESK | ":1.0", "org.freedesktop.DBus.Properties", "GetAll") => Ok(("a{sv}", o.a(8, |o| if s(0) == FILES { o.s("version").g("u").u(VERSION) } else { o }))),
-            // L'aspetto lo decide il tema che il sistema dà alle app: qui non c'è altro da dire.
-            (DESK | ":1.0", LOOK, "ReadAll") => Ok(("a{sa{sv}}", o.a(8, |o| o))),
+            // L'aspetto lo decide il tema che il sistema dà alle app: di qui passa solo il puntatore, che GTK 3 chiede così.
+            (DESK | ":1.0", LOOK, "ReadAll") => Ok(("a{sa{sv}}", o.a(8, |o| o.s("org.gnome.desktop.interface").a(8, |o| o.s("cursor-theme").g("s").s("haiku"))))),
             (DESK | ":1.0", LOOK, _) => Err("UnknownProperty"),
             (DESK | ":1.0", FILES, "OpenFile" | "SaveFile") => {
                 let (Some(opt), save, c) = (a.get(2), m.f[3] == "SaveFile", &mut self.clients[i]) else { return Err("InvalidArgs") };

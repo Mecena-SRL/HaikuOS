@@ -80,7 +80,15 @@ impl Session {
                 Ok(0)
             }
             50 => {
-                self.name(t, a[0])?.borrow_mut().calls.get_or_insert_with(VecDeque::new);
+                let n = self.name(t, a[0])?;
+                let first = n.borrow().calls.is_none();
+                n.borrow_mut().calls.get_or_insert_with(VecDeque::new);
+                if first && self.screen.size.0 > 0 && self.names.iter().any(|x| x.0 == xwm::SOCKET && x.1.ptr_eq(&Rc::downgrade(&n))) {
+                    let pid = self.tasks[t].pid;
+                    let [(r, y), (s, x)] = socket(pid, false);
+                    n.borrow_mut().calls.get_or_insert_with(VecDeque::new).push_back((s, x));
+                    self.xwm = xwm::Wm::start(pid, r, y, self.screen.size);
+                }
                 Ok(0)
             }
             42 => {

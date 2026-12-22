@@ -22,7 +22,7 @@ const SEMPRE: &str = "busybox-static, ncurses-base";
 /// Di `libc-bin` serve solo questa cartella: senza, un programma non sa che i caratteri sono UTF-8.
 const LINGUA: &str = "usr/lib/locale/C.utf8/";
 /// Lo stesso, ma solo per chi ha degli script che li vogliono.
-const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), ("python3", "python3")];
+const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), ("python3", "python3"), ("mktemp", "dash,coreutils,sed,grep")];
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
 /// I formati che un lettore di musica o filmati si aspetta.
 const MEDIA: &str = "gstreamer1.0-plugins-base,gstreamer1.0-plugins-good,gstreamer1.0-libav";
@@ -34,8 +34,14 @@ const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("
 const TRE_D: &[&str] = &["libgl1", "libopengl0", "libglx0", "libegl1", "libgles2", "libgl1-mesa-glx", "libglu1-mesa", "libglew2.2", "libglfw3", "libglut3.12", "libclutter-1.0-0", "libclutter-gtk-1.0-0", "libcogl20", "libvulkan1"];
 const TRE: &str = "3D";
 const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,libgles2,mesa-libgallium,mesa-vulkan-drivers";
-/// Chi sa solo parlare X11.
+/// Chi sa solo parlare X11 si porta dietro un server che ne fa finestre di Wayland (`cushion/src/xwm.rs`).
 const X11: &[&str] = &["libx11-6", "libxcb1"];
+const XWAYLAND: &str = "xwayland";
+const VECCHIE: &str = r#"export DISPLAY=:0 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11
+rm -rf /tmp/.X11-unix /tmp/.X0-lock
+Xwayland :0 -rootless -ac -noreset -shm -nolisten tcp 2>/dev/null &
+n=0; until [ -S /tmp/.X11-unix/X0 ] || [ $n = 200 ]; do sleep 0.05; n=$((n+1)); done
+"#;
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
 const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
 /// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
@@ -57,6 +63,7 @@ export LIBGL_ALWAYS_SOFTWARE=1 XAUTHORITY=$XDG_RUNTIME_DIR/xauth GDK_BACKEND=way
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native" DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GTK_USE_PORTAL=1 GDK_DEBUG=portals QT_QPA_PLATFORMTHEME=xdgdesktopportal
 # L'app intera è già chiusa: WebKit non deve farsi una sandbox sua.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 LD_PRELOAD=/usr/lib/haiku/hgtk.so
+VECCHIE
 exec "PROGRAMMA" OPZIONI"$@"
 "#;
 
@@ -170,8 +177,12 @@ impl Fabbrica {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
                     // SDL carica OpenGL quando il gioco glielo chiede: nessun pacchetto lo dice.
                     let ha = |s: &[u8]| d.windows(s.len()).any(|w| w == s);
-                    if finestre && k == 0 && d.starts_with(b"\x7fELF") && [&b"SDL_GL_CreateContext\0"[..], b"libGL.so.1\0", b"libvulkan.so.1\0"].into_iter().any(ha) {
+                    if finestre && (k == 0 || !n.rsplit('/').next().unwrap_or("").starts_with("lib")) && d.starts_with(b"\x7fELF") && [&b"SDL_GL_CreateContext\0"[..], b"libGL.so.1\0", b"libvulkan.so.1\0"].into_iter().any(ha) {
                         self.script.insert(TRE);
+                    }
+                    // Un comando che è uno script conta sui comandi veri, non su quelli ridotti di BusyBox.
+                    if k == 0 && finestre && (n.starts_with("usr/bin/") || n.starts_with("usr/games/")) && d.starts_with(b"#!") && d[..d.len().min(20)].windows(2).any(|w| w == b"sh") {
+                        self.script.insert("mktemp");
                     }
                     self.interpreti(d, 2); // chi vuole Python in un pacchetto Debian lo dichiara
                     self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
@@ -490,7 +501,11 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let ha = |r: &[String], n: &str| r.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
     let x11 = X11.iter().any(|f| ha(&resto, f));
     // Le librerie di Wayland arrivano anche con quelle di X11: contano se le vuole l'app.
-    let sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
+    let mut sue: Vec<&str> = FINESTRE.iter().filter(|f| ha(&resto, f.0) && (f.0 != "libwayland-client0" || p.serve.contains(f.0))).map(|f| f.1).collect();
+    let vecchie = x11 && sue.is_empty();
+    if vecchie {
+        sue.push("");
+    }
     let serve = |s: &str| p.serve.split([',', '|']).any(|d| catalogo::nome(d).trim_end_matches("t64") == s);
     // Le usa lui o una libreria fatta per quello (`cheese`), non chi le nomina e basta (GTK).
     let tre_d = !sue.is_empty() && TRE_D.iter().any(|g| serve(g) || g.contains("clutter") && ha(&resto, g));
@@ -526,6 +541,12 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
     }
+    // Per ultimo: se non è un programma con le finestre si lascia stare.
+    let x_da = resto.len();
+    if vecchie {
+        resto.extend(cat.dipendenze(&[], XWAYLAND, &gia(&resto))?);
+    }
+    let x_a = resto.len();
     if progetto {
         // Un progetto non dice se va in rete: i certificati ci vogliono (`openssl` serve solo a gestirli).
         resto.extend(cat.dipendenze(&[], "ca-certificates", &[gia(&resto), vec!["openssl".into()]].concat())?);
@@ -562,11 +583,12 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             let segno = fuori.iter().filter(|(n, _)| n.ends_with(".desktop")).find_map(|(_, d)| Some(format!("/{}.", std::str::from_utf8(d).ok()?.lines().find_map(|l| l.strip_prefix("Icon="))?)));
             fuori.extend(f.into_iter().filter(|(n, _)| suo || segno.as_ref().is_some_and(|s| n.contains(s))));
         }
-        // Una scheda che non vive nel Terminale, e solo le finestre di una volta.
-        if fab.debs.len() == 1 && x11 && !fab.finestre && scheda_app(&fuori).is_some_and(|d| !d.2) {
-            return Err(SOLO_X11.into());
-        }
         k += 1;
+        if vecchie && resto.len() - x_da == da.len() - k && x_da < x_a && scheda_app(&fuori).map_or(!progetto, |d| d.2) {
+            let su = da.len() - resto.len();
+            da.drain(su + x_da..su + x_a);
+            resto.drain(x_da..x_a);
+        }
         if k == da.len() {
             for (_, p) in INTERPRETI.iter().filter(|i| fab.script.contains(i.0) && !fab.file.contains_key(&format!("usr/bin/{}", i.0))) {
                 let v = cat.dipendenze(&[], p, &gia(&resto))?;
@@ -584,9 +606,6 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     }
     let desk = scheda_app(&fuori);
     let schermo = desk.as_ref().is_some_and(|d| !d.2);
-    if x11 && !fab.finestre && schermo {
-        return Err(SOLO_X11.into());
-    }
     // Un programma da terminale che si porta dietro quelle librerie (`ffmpeg`): le icone non gli servono.
     // Un progetto senza scheda che le usa, invece, è fatto di finestre.
     let finestre = fab.finestre && desk.as_ref().map_or(progetto, |_| schermo);
@@ -644,7 +663,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut entry = if primo.contains('/') { primo } else { format!("usr/bin/{primo}") };
     let mut schermo = "";
     if finestre {
-        let s = AVVIA.replace("VERSIONE", &versione(&p.versione)).replace("PROGRAMMA", &format!("/{entry}")).replace("OPZIONI", &opzioni);
+        let s = AVVIA.replace("VECCHIE\n", if vecchie { VECCHIE } else { "" }).replace("VERSIONE", &versione(&p.versione)).replace("PROGRAMMA", &format!("/{entry}")).replace("OPZIONI", &opzioni);
         entry = "usr/lib/haiku/avvia".into();
         fab.file.insert(entry.clone(), pronto(s.into(), EXEC));
         fab.file.insert("usr/lib/haiku/hgtk.so".into(), pronto(HGTK.into(), 0));
@@ -683,8 +702,6 @@ while :; do
 done
 exec "$@"
 "#;
-
-const SOLO_X11: &str = "Le sue finestre sono di un tipo vecchio (X11), che qui non c'è ancora.";
 
 /// Nome, comando, «vive nel Terminale» e opzioni dalla scheda `.desktop`: se sono più d'una, quella che apre l'app e basta.
 fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, String)> {

@@ -20,6 +20,7 @@ mod unix;
 mod wayland;
 mod sys;
 mod win;
+mod xwm;
 pub use pulse::{Audio, Voice};
 pub use wayland::pointers;
 pub use win::known_dll;
@@ -369,6 +370,7 @@ pub struct Session {
     way: wayland::Way,
     bus: dbus::Bus,
     pulse: pulse::Pulse,
+    xwm: xwm::Wm,
     /// L'ambiente del primo programma, per i servizi che partono dopo.
     env: Vec<Vec<u8>>,
     /// Socket Unix con un nome: il numero del file, o il nome astratto.
@@ -380,7 +382,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), pulse: Default::default(), env: env.clone(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -435,7 +437,7 @@ impl Session {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
             let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
-            if self.wayland(w) | self.dbus(w) | self.pulse.turn(w) {
+            if self.wayland(w) | self.xwm() | self.dbus(w) | self.pulse.turn(w) {
                 idle = 0;
             }
             if let Some(p) = self.procs.get_mut(&pid) {
@@ -774,7 +776,7 @@ impl Session {
         self.cache.clear();
         // Un socket partito dentro a un altro può tenersi in vita da solo.
         self.flying.drain(..).filter_map(|p| p.upgrade()).for_each(|p| p.borrow_mut().fds.clear());
-        (self.way, self.bus, self.pulse) = Default::default();
+        (self.way, self.bus, self.pulse, self.xwm) = Default::default();
         self.code.get_or_insert(128 + 9);
     }
 
