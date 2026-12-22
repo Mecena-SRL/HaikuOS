@@ -234,35 +234,15 @@ pub fn discover() -> Hw {
 fn gpu(d: pci::Dev) -> Gpu {
     let rd = |reg: u8| pci::read(d.bus, d.dev, d.func, reg);
     let device = (rd(0) >> 16) as u16;
-    // Misura delle BAR: decodifica spenta durante la prova, poi tutto come prima.
     let cmd = rd(0x04);
-    pci::write(d.bus, d.dev, d.func, 0x04, cmd & !0x3);
-    let mut bar_bytes = 0u64;
-    let mut i = 0u8;
+    let (mut bar_bytes, mut i) = (0, 0);
     while i < 6 {
-        let reg = 0x10 + 4 * i;
-        let orig = rd(reg);
-        if orig & 1 != 0 {
-            i += 1;
-            continue;
+        let lo = rd(0x10 + 4 * i);
+        if lo & 1 == 0 {
+            bar_bytes += pci::bar(d, i).1;
         }
-        pci::write(d.bus, d.dev, d.func, reg, 0xFFFF_FFFF);
-        let lo = rd(reg);
-        pci::write(d.bus, d.dev, d.func, reg, orig);
-        let hi = if pcid::bar_is_64(orig) && i < 5 {
-            let o = rd(reg + 4);
-            pci::write(d.bus, d.dev, d.func, reg + 4, 0xFFFF_FFFF);
-            let h = rd(reg + 4);
-            pci::write(d.bus, d.dev, d.func, reg + 4, o);
-            i += 1;
-            Some(h)
-        } else {
-            None
-        };
-        bar_bytes += pcid::bar_size(lo, hi);
-        i += 1;
+        i += 1 + pcid::bar_is_64(lo) as u8;
     }
-    pci::write(d.bus, d.dev, d.func, 0x04, cmd);
     // Capability PCI Express: Link Status a +0x12.
     let (mut link_gen, mut link_width) = (0, 0);
     if (cmd >> 16) & 0x10 != 0 {

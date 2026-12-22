@@ -95,3 +95,13 @@ Per macchine potenti:
 - Documentazione GBA (ARM7TDMI, memoria): https://rust-console.github.io/gbatek-gbaonly
 
 Nota: le cifre di velocità e memoria per ARM7TDMI non sono ancora misurate. Sono **da verificare**.
+
+## 10. Meltdown e MDS (kernel x86-64)
+
+- **Chi è vulnerabile:** `cpu/src/vuln.rs`, con la regola di Linux: sicuri solo AMD, Hygon e gli Intel che lo dichiarano in `IA32_ARCH_CAPABILITIES`; tutti gli altri no.
+- **Meltdown:** su una CPU vulnerabile le tabelle di un'app contengono solo le sue pagine e la finestra d'ingresso (PML4 510, 39 pagine): GDT, TSS e stack d'ingresso di ogni core, IDT, codice di ingresso e uscita. Il resto del kernel non c'è, quindi non si può leggere. Dettagli in `x86/kernel/src/kpti.rs`.
+- **MDS:** `verw` prima di ogni ritorno a un'app o a un programma Linux, su ogni CPU. Serve il microcodice aggiornato dal firmware: se manca, l'avvio lo dice.
+- **Cosa resta leggibile:** gli indirizzi dei gestori (il kernel non ha KASLR) e, per pochi istanti, i registri che un'app di un altro core lascia nel suo stack d'ingresso. Anche Linux mostra questa zona.
+- **Costo:** due cambi di CR3 per trappola, solo sulle CPU vulnerabili, e il TLB si svuota ogni volta (niente PCID). Da misurare su hardware vero.
+- **Con l'hyper-threading acceso** due app sullo stesso core fisico possono ancora spiarsi con MDS: servirebbe non affiancarle.
+- **Prove:** all'avvio il kernel percorre le tabelle di un'app che ha già girato e controlla ogni pagina presente. `x86/scripts/test-meltdown.sh` rilancia le suite su una CPU Intel vulnerabile. QEMU non riproduce la falla: l'attacco vero non è stato provato.

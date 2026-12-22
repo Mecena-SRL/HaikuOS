@@ -54,6 +54,11 @@ fn riga(c: &mut impl BufRead) -> Res<String> {
     if l.ends_with('\n') { Ok(l.trim_end().into()) } else { Err("risposta interrotta".into()) }
 }
 
+/// Coi server finti delle prove (`HAIKU_GITHUB`): il certificato della rete in cui si prova.
+pub fn di_prova() -> String {
+    std::env::var("HAIKU_GITHUB").ok().and_then(|u| Rete::default().prendi(&format!("{u}/ca"), None, |_| {}).ok()).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
 enum Risposta {
     Fatto,
     /// Sta da un'altra parte.
@@ -114,7 +119,7 @@ impl Rete {
             None => {
                 let mut r = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
                 // Chi controlla il traffico della sua rete aggiunge così il suo certificato.
-                let t = std::env::var("SSL_CERT_FILE").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                let t = std::env::var("SSL_CERT_FILE").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default() + &di_prova();
                 for c in t.split("-----BEGIN CERTIFICATE-----").skip(1).filter_map(|c| c.split("-----END").next()) {
                     let _ = r.add(crate::catalogo::base64(c.bytes()).into());
                 }

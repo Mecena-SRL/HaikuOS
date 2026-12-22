@@ -23,6 +23,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering};
+use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
@@ -227,6 +228,8 @@ pub struct Dischi {
     reveal: Option<u16>,
     /// Nella finestra di dialogo: quale riga (taglia, scelta o campo) ha il fuoco, tra quelle che ne hanno.
     dfocus: usize,
+    /// Ultimo confronto col pool vero (ms).
+    seen: u32,
 }
 
 impl Default for Dischi {
@@ -237,7 +240,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0, seen: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -428,7 +431,7 @@ impl Dischi {
             .map(|d| {
                 let tile = if d.info.bus.external() { 0xD9813B } else if d.rotational() { 0x7A7F8C } else if d.info.bus == haiku_disks::app::Bus::Virtual { 0x8A6BB8 } else { 0x3F5FA8 };
                 let q = if d.boot { format!(" · {}", say("avvio, sola lettura", "boot, read-only")) } else if d.ops.is_empty() { String::new() } else { format!(" · {} {}", d.ops.len(), say("in coda", "queued")) };
-                (d.info.model.clone(), format!("{} · {}{}", human(d.bytes()), nm(d.info.bus.name()), q), tile, Sym::Disk, d.health.is_some_and(|h| !h.ok()))
+                (d.info.model.clone(), if d.dead { format!("{} · {}", say("Non risponde", "Not responding"), human(d.bytes())) } else { format!("{} · {}{}", human(d.bytes()), nm(d.info.bus.name()), q) }, tile, Sym::Disk, d.dead || d.health.is_some_and(|h| !h.ok()) || d.smart.is_some_and(|s| verdict(&s).0 == Level::Bad))
             })
             .collect();
         let p = &m.pool;
@@ -573,6 +576,7 @@ impl Dischi {
         raw(p, area.x, y, th.fs_title * 115 / 100, &d.info.model, th.text, area.w, Weight::Bold);
         y += th.fs_title * 115 / 100 * 3 / 2;
         let table = match (&d.view.table, d.health) {
+            (_, _) if d.dead => say("non risponde più: collegalo di nuovo o sostituiscilo", "not responding: reconnect or replace it"),
             (_, _) if d.boot => say("disco di avvio del sistema: in sola lettura", "system boot disk: read-only"),
             (None, _) if d.view.busy => say("in uso per intero dal pool di sistema", "used whole by the system pool"),
             (None, _) => say("nessuna tabella delle partizioni", "no partition table"),
@@ -580,7 +584,7 @@ impl Dischi {
             (Some(_), _) => say("GPT danneggiata: usa Primo soccorso", "GPT damaged: use First aid"),
         };
         let kind = if d.info.bus.external() { say("esterno", "external") } else if d.rotational() { say("disco rotante (HDD)", "spinning disk (HDD)") } else { "SSD" };
-        let bad = d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
+        let bad = d.dead || d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
         let line = format!("{} · {} · {} · {}", human(d.bytes()), nm(d.info.bus.name()), kind, table);
         raw(p, area.x, y, th.fs, &line, if bad { th.red } else { th.text2 }, area.w, Weight::Regular);
         y += th.fs * 2 + 8;
@@ -604,7 +608,7 @@ impl Dischi {
                 (say("Elimina", "Delete"), loose, true, t(Tool::Delete)),
                 (say("Ridimensiona", "Resize"), loose, false, t(Tool::Resize)),
                 (say("Formatta", "Format"), loose, false, t(Tool::Format)),
-                (say("Primo soccorso", "First aid"), d.boot || !d.view.busy, false, t(Tool::FirstAid)),
+                (say("Primo soccorso", "First aid"), !d.dead && (d.boot || !d.view.busy), false, t(Tool::FirstAid)),
                 (say("Inizializza", "Initialize"), !d.view.busy, true, t(Tool::Init)),
             ],
         );
@@ -613,11 +617,11 @@ impl Dischi {
         let map = Rect::new(area.x, y, area.w, mh);
         p.rrect(map, 8, th.sidebar | 0xFF00_0000);
         if rows.is_empty() {
-            let t = if d.boot { say("Disco di avvio di HaikuOS", "HaikuOS boot disk") } else if pv.busy { say("Pool di sistema Kintsugi (disco intero)", "Kintsugi system pool (whole disk)") } else if pv.table.is_none() { say("Disco non inizializzato", "Disk not initialized") } else { say("Vuoto", "Empty") };
-            if pv.busy {
+            let t = if d.dead { say("Non risponde più", "Not responding") } else if d.boot { say("Disco di avvio di HaikuOS", "HaikuOS boot disk") } else if pv.busy { say("Pool di sistema Kintsugi (disco intero)", "Kintsugi system pool (whole disk)") } else if pv.table.is_none() { say("Disco non inizializzato", "Disk not initialized") } else { say("Vuoto", "Empty") };
+            if pv.busy && !d.dead {
                 p.rrect(map.inset(2), 7, rgb(0xD4A72C));
             }
-            p.text_center(map, th.fs, t, if pv.busy { rgb(0x1D2733) } else { th.text2 }, Weight::Regular);
+            p.text_center(map, th.fs, t, if d.dead { th.red } else if pv.busy { rgb(0x1D2733) } else { th.text2 }, Weight::Regular);
         }
         for (i, (r, (sx, sw))) in rows.iter().zip(segments(&pv, &rows, map.w - 4)).enumerate() {
             let inf = info(&pv, r);
@@ -700,9 +704,55 @@ impl Dischi {
         if let Some(r) = sel {
             y = self.details(p, &th, area, y, &pv, &r);
         }
+        if let Some(s) = &d.smart {
+            y = self.health(p, &th, area, y, s);
+        }
         // Coda.
         y = self.queue(p, &th, area, y, d);
         y
+    }
+
+    /// Salute del disco: prima il giudizio, poi i numeri che il disco dà davvero.
+    fn health(&mut self, p: &mut Painter, th: &Theme, area: Rect, y: i32, s: &Smart) -> i32 {
+        let (lv, it, en) = verdict(s);
+        let c = match lv {
+            Level::Good => th.green,
+            Level::Watch => th.yellow,
+            Level::Bad => th.red,
+        };
+        let mut v: Vec<(&str, String)> = Vec::new();
+        if let Some(t) = s.temperature_c {
+            v.push((say("Temperatura", "Temperature"), format!("{t} °C")));
+        }
+        if let Some(u) = s.percent_used {
+            v.push((say("Vita usata", "Life used"), format!("{u}%")));
+        }
+        if let Some(h) = s.power_on_hours {
+            v.push((say("Acceso per", "Powered on for"), if h < 48 { format!("{h} h") } else { format!("{} {}", h / 24, say("giorni", "days")) }));
+        }
+        if let Some(e) = s.media_errors {
+            v.push((say("Errori del supporto", "Media errors"), format!("{e}")));
+        }
+        let msg = ui::a_capo(p, th.fs, say(it, en), area.w - 44);
+        let cols = if area.w >= 520 { 4 } else { 2 };
+        let rows = (v.len() as i32 + cols - 1) / cols;
+        let (lh, rh) = (th.fs * 3 / 2, th.fs_small + th.fs + 16);
+        let g = Rect::new(area.x, y, area.w, th.fs * 2 + 14 + msg.len() as i32 * lh + rows * rh + 6);
+        ui::group(p, g, th);
+        p.text_b(g.x + 14, g.y + 10, th.fs, say("Salute del disco", "Disk health"), th.text);
+        let mut ly = g.y + th.fs * 2 + 8;
+        dot(p, g.x + 18, ly + th.fs / 2 + 2, c);
+        for l in &msg {
+            p.text(g.x + 30, ly, th.fs, l, if lv == Level::Bad { th.red } else { th.text });
+            ly += lh;
+        }
+        let cw = (g.w - 28) / cols;
+        for (i, (k, val)) in v.iter().enumerate() {
+            let (x, yy) = (g.x + 14 + i as i32 % cols * cw, ly + 6 + i as i32 / cols * rh);
+            p.text_fit(x, yy, th.fs_small, k, th.text3, cw - 8, Weight::Regular);
+            raw(p, x, yy + th.fs_small + 4, th.fs, val, th.text, cw - 8, Weight::Regular);
+        }
+        g.b() + 14
     }
 
     /// Di ciò che è scelto: occupato, settori, GUID, protezione, pool.
@@ -1158,8 +1208,8 @@ impl App for Dischi {
         k == Key::F(9) || (m.ctrl && !m.alt && !m.sup && matches!(k, Key::Char('n') | Key::Char('z') | Key::Enter))
     }
     /// La barra laterale dei dispositivi è una parte di sistema: il suo tasto sta accanto ai cerchi.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [self.m.as_ref().map(|_| (M_SIDE, if self.wide { self.lato } else { self.list })), None]
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [self.m.as_ref().map(|_| (M_SIDE, if self.wide { self.lato } else { self.list })), None, None]
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
@@ -1200,6 +1250,23 @@ impl App for Dischi {
         self.m = Some(m);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Un disco può rompersi o tornare mentre la finestra è aperta: ogni tanto si guarda il pool
+        // vero (nessun accesso ai dischi). Mai sotto un dialogo o con operazioni in coda.
+        if cx.now_ms.wrapping_sub(self.seen) >= 2000 {
+            self.seen = cx.now_ms;
+            if let (Some(m), Some(h)) = (self.m.as_mut(), host()) {
+                if matches!(m.dialog, Dialog::None) && m.disks.iter().all(|d| d.ops.is_empty()) {
+                    let now = (h.pool)();
+                    if now != m.pool {
+                        m.reload((h.disks)(), now);
+                        if let Some(i) = m.pool.devs.iter().position(|d| d.failed) {
+                            m.dev = i;
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
         // Il messaggio di riuscita sparisce da solo: serve un ultimo disegno.
         self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100)
     }

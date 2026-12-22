@@ -132,7 +132,7 @@ pub struct Misure(pub Rect, pub i32, [i32; 2]);
 impl Misure {
     /// Dice all'app quel che è cambiato dall'ultimo disegno; falso se niente.
     pub fn di(&mut self, p: &mut Painter, th: &crate::theme::Theme, r: Rect, d: &Decl, mut tasto: impl FnMut(u32)) -> bool {
-        let lati = if d.lati == [None; 2] { [0; 2] } else { p.posti };
+        let lati = if d.lati == [None; 3] { [0; 2] } else { [p.posti[0], p.posti[1]] };
         let (area, tirati) = ((self.0, self.1) != (r, th.fs), self.2 != lati);
         if area {
             metrics(p, th, r).into_iter().for_each(&mut tasto);
@@ -658,7 +658,7 @@ impl App for Iso {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -1265,7 +1265,7 @@ pub struct Decl {
     /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
     pub ferma: bool,
     /// Barra laterale e ispettore (record 14, `App::lati`): voce che li apre e se ora si vedono.
-    pub lati: [Option<(u16, bool)>; 2],
+    pub lati: [Option<(u16, bool)>; 3],
     /// Player del sistema in fondo al foglio (record 12).
     pub player: bool,
     /// Si guarda il video che suona: lo mostra il sistema, al buio (record 13).
@@ -1403,7 +1403,7 @@ mod tests {
         assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
         assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
         assert!(!d.player && !d.guarda && super::decl(b"\x0c").player && super::decl(b"\x06\x0d").guarda);
-        assert_eq!(super::decl(b"\x0e\x01\x03\x00\x01").lati, [None, Some((super::APP_IDS + 3, true))]);
+        assert_eq!(super::decl(b"\x0e\x01\x03\x00\x01").lati, [None, Some((super::APP_IDS + 3, true)), None]);
         assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
     }
 }

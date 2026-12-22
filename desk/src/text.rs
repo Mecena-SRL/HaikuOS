@@ -11,6 +11,11 @@ static INTER_SEMI: &[u8] = include_bytes!("../../fonts/Inter/Inter-SemiBold-Lati
 /// Inter leggerissimo (200), solo cifre e due punti: l'ora in grande.
 static CIFRE: &[u8] = include_bytes!("../../fonts/Inter/Inter-ExtraLight-Cifre.ttf");
 
+/// I caratteri che i programmi Windows trovano nella loro cartella, coi nomi che cerca `apps/huser`.
+pub fn per_windows() -> [(&'static str, &'static [u8]); 5] {
+    [("inter", INTER), ("interb", INTER_SEMI), ("mono", MONO), ("serif", SERIF), ("hand", COMIC)]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,

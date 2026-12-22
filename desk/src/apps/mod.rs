@@ -11,6 +11,7 @@ pub mod mail;
 pub mod mini;
 pub mod calc;
 pub mod dict;
+pub mod finestre;
 pub mod documents;
 pub mod editor;
 pub mod fonts;

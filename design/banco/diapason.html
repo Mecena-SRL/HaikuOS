@@ -4,7 +4,7 @@
      PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css"><link rel="stylesheet" href="diapason-banco.css">
 </head><body>
-<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script><script src="diapason-master.js"></script>
 <script>
 document.body.insertAdjacentHTML('beforeend', [
   ['momenti', 'Tre momenti, un brano solo', 'Creare, registrare, mixare: tre parole nel titolo, sempre lo stesso brano. A sinistra in Semplice, a destra in Pro.', '<div class="due-l">' + [['Crea', diapason('giorno', 'linea', 'semplice', 0), diapason('giorno', 'insieme', 'avanzata', 0)], ['Registra', registraSemplice('giorno'), registraPro('giorno')], ['Mixa', mixaSemplice('giorno'), mixaPro('giorno')]].map(([n, a, b]) => '<b>' + n + ', Semplice</b><b>' + n + ', Pro</b><div>' + a + '</div><div>' + b + '</div>').join('') + '</div>'],
@@ -39,9 +39,23 @@ document.body.insertAdjacentHTML('beforeend', [
   ['banco-registra', 'Registra', 'Gli ingressi coi loro livelli, chi suona al centro con le prove aperte sotto, che cosa sente in cuffia a destra. Il corallo è solo ciò che si registra adesso.', registraB('notte'), 1],
   ['banco-mixa', 'Mixa', 'Sopra il volume del brano con l\'obiettivo, al centro il mixer coi gruppi chiusi, a destra il canale scelto con un effetto aperto per volta.', mixaB('notte'), 1],
   ['banco-semplice', 'Semplice: Crea', 'La stessa finestra e lo stesso brano: sopra le tracce, sotto lo strumento da suonare, col suo disegno.', creaS('giorno'), 1],
-  ['banco-semplice-registra', 'Semplice: Registra', 'Un pulsante, il testo da cantare, le prove.', registraS('notte'), 1],
+  ['banco-semplice-registra', 'Semplice: Registra', 'Il testo da cantare, il pulsante, le prove da evidenziare.', registraS('notte'), 1],
+  ['prove-cartella', 'Le prove, una cartella', 'Chiusa è una traccia sola, premendo un blocco si sfogliano le prove di quella frase, aperta si scelgono i blocchi.', cartellaP('notte'), 1],
+  ['prove-testo', 'Le prove col testo, sopra il banco', 'L\'evidenziatore sulle parole, il brano in piccolo per sapere dove sei. Dietro il lavoro resta.', proveSopra('giorno'), 1],
+  ['banco-giri', 'I giri accanto al brano', 'Stesse tracce, stesse altezze: a sinistra i giri da lanciare, a destra il brano.', giriB('notte'), 1],
   ['banco-semplice-mixa', 'Semplice: Mixa', 'Un cursore a testa, sala ed eco; a destra il carattere di tutto il brano.', mixaS('notte'), 1],
   ['banco-semplice-sotto', 'Semplice: il pannello sotto', 'La batteria da toccare, le note della scala coi nomi, i passi col batterista.', sottoS('notte'), 1],
+  ['banco-strumenti', 'Semplice: pianoforte, basso, archi', 'Ogni strumento col suo disegno: tasti, corde a distanze vere, tastiera senza tasti coi nomi delle note.', sottoS('notte', ['piano', 'basso', 'archi']), 1],
+  ['video-flottante', 'Il video, flottante', 'Una finestra sopra il banco. I tagli del filmato diventano linee sulle tracce, le opzioni stanno nell\'aspetto.', videoF('notte'), 1],
+  ['video-agganciato', 'Il video, agganciato', 'La disposizione «Immagini»: il filmato, i punti da colpire, il tempo che ne prende di più.', videoFisso('giorno'), 1],
+  ['video-posti', 'Il video, dove può stare', 'Sei posti, la stessa finestra.', videoPosti('notte'), 1],
+  ['video-opzioni', 'Il video, tutte le opzioni', 'Con quello che c\'è dentro ogni menu.', videoOpzioni('notte'), 1],
+  ['video-schermo', 'Il video, sull\'altro schermo', 'Solo l\'immagine e quello che serve a chi suona, leggibile da lontano.', videoSchermo('notte'), 1],
+  ['video-semplice', 'Il video, in Semplice', 'Trascini un filmato e compare nell\'angolo.', videoS('notte'), 1],
+  ['master', 'Rifinire il brano', 'Il tono contro un brano di riferimento, la larghezza dal basso all\'acuto, il volume, e come arriverà a chi ascolta.', masterB('notte'), 1],
+  ['disco', 'Il disco', 'I brani in fila, i silenzi, il volume pari a orecchio. Il passaggio fra due brani si vede da vicino.', discoB('giorno'), 1],
+  ['consegna', 'La consegna', 'Le parti in riga, i mix in colonna: il conto dei file si vede prima.', consegnaB('notte'), 1],
+  ['condividi', 'Condividi, in Semplice', 'Prima e dopo a volume pari, quattro modi di mandare la canzone.', condividiS('giorno'), 1],
   ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di sera: è quella che si stampa.', bancoPagine('giorno'), 1],
 ].map(([id, t, d, h, l]) => '<section class="tavola' + (l ? ' larga' : '') + '" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';

@@ -326,6 +326,9 @@ impl Session {
                 if !matches!(a[0], 2 | 10) || !matches!(kind, 1 | 2) {
                     return Err(Halt::E(EAFNOSUPPORT));
                 }
+                if self.p(t)?.alone {
+                    return Err(Halt::E(ENETUNREACH));
+                }
                 if w.net.is_none() {
                     // La persona non ha ancora deciso: il programma aspetta la sua risposta.
                     self.asks_net |= self.may_ask;

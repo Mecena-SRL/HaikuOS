@@ -282,6 +282,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         let h = layout::header(s);
         text(c, h.x, h.y + m.pad / 2, m.big, &d.info.model, h.w, INK);
         let table = match (&d.view.table, d.health) {
+            _ if d.dead => "non risponde più".to_string(),
             _ if d.boot => "disco di avvio del sistema: in sola lettura".to_string(),
             (None, _) if d.view.busy => "in uso per intero dal pool di sistema".to_string(),
             (None, _) => "nessuna tabella delle partizioni".to_string(),
@@ -290,7 +291,9 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         };
         let kind = if d.info.bus.external() { "esterno" } else if d.rotational() { "disco rotante (HDD)" } else { "SSD" };
         let line = format!("{} · {} · {} · {}", human(d.bytes()), d.info.bus.name(), kind, table);
-        let bad = d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
+        let sick = d.smart.as_ref().map(crate::smart::verdict).filter(|v| v.0 > crate::smart::Level::Good);
+        let line = sick.map_or(line.clone(), |v| format!("{line} · {}", v.1));
+        let bad = d.dead || sick.is_some() || d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
         text(c, h.x, h.y + m.pad / 2 + m.big + m.pad / 2, m.font, &line, h.w, if bad { Tok::A(11) } else { INK });
     }
     // Mappa delle partizioni.
@@ -298,7 +301,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
     c.fill(mp, BG);
     let rows = crate::app::rows(&pv);
     if rows.is_empty() {
-        let t = if d.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
+        let t = if d.dead { "Non risponde più" } else if d.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
         if pv.busy {
             c.fill(mp, Tok::A(9));
         }

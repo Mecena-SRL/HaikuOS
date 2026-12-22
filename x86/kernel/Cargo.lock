@@ -639,6 +639,7 @@ name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-blk",
  "haiku-gui",
  "kintsugi",
 ]

@@ -140,11 +140,14 @@ impl Shell {
         let tr = crate::lang::tr;
         match o.stato.clone() {
             Stato::Chiede if !chiedeva => {
-                let (a, b, da) = o.b.scheda.as_ref().map_or_else(Default::default, |s| (s.to_string(), s.cosa.clone(), Some(s.da.clone()).filter(|d| !d.is_empty())));
-                self.out(&a, OK);
-                self.out(&b, DIM);
-                if let Some(s) = da {
-                    self.out(&format!("{}: {}", s, tr("Installalo solo se conosci chi lo scrive")), ERR);
+                let Some(s) = o.b.scheda.clone() else { return new };
+                self.out(&s.to_string(), OK);
+                self.out(&s.cosa, DIM);
+                if !s.fare.is_empty() {
+                    self.out(&format!("{}. {}", s.fare(), tr(crate::officina::ATTREZZI)), DIM);
+                }
+                if !s.da.is_empty() {
+                    self.out(&format!("{}: {}", s.da, tr("Installalo solo se conosci chi lo scrive")), ERR);
                 }
             }
             Stato::Fatta(n) => {
@@ -156,6 +159,8 @@ impl Shell {
                 }
             }
             Stato::Errore(e) => {
+                let righe = core::mem::take(&mut o.b.registro);
+                righe.iter().skip(righe.len().saturating_sub(12)).for_each(|r| self.out(r, DIM));
                 self.out(tr(&e), ERR);
                 self.smetti();
             }
@@ -470,10 +475,12 @@ impl App for Terminal {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
-        p.fill(r, th.window);
+        if !self.panel {
+            p.fill(r, th.window); // Nel posto sotto la carta è quella dell'isola.
+        }
         let size = (th.fs + self.zoom).max(8);
         self.cell = (p.text_w_ex(size, &"M".repeat(64), Face::Mono, Weight::Regular).max(64), size + 5);
-        let body = r;
+        let body = if self.panel { r.inset_xy(2, 0) } else { r }; // In fila col nome del posto.
         for k in 0..self.views.len() {
             let vr = self.view_rect(body, k);
             if k > 0 {

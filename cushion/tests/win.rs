@@ -1,5 +1,6 @@
 //! Programmi Windows nel layer: il programma di prova del kernel (`apps/win/ciao.c`), solo o con quelli Linux.
 mod host;
+use haiku_cushion::{files::{Files, What}, screen::Event, Session};
 use host::{run, Real};
 
 const CIAO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/bin/win-ciao-x86_64.exe");
@@ -48,4 +49,68 @@ fn eccezioni() {
     }
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-cpp-x86_64.exe"), "x"], "", None, |_| {});
     assert!(r.code == 3 && r.err.contains("terminate called after throwing an instance of 'int'"), "{} {}", r.code, r.err);
+}
+
+/// I caratteri che la scrivania mette dove Windows li tiene.
+fn caratteri(r: &Real) {
+    for (n, p) in [("inter", "Inter/Inter-Regular-Latin.ttf"), ("interb", "Inter/Inter-SemiBold-Latin.ttf"), ("mono", "JetBrainsMono/JetBrainsMono-Regular.ttf")] {
+        let b = std::fs::read(format!("{}/../fonts/{p}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        r.tree.borrow_mut().put(&format!("/Windows/Fonts/{n}.ttf"), What::File, b, false).unwrap();
+    }
+}
+
+/// Le finestre (`apps/huser`), provate da `apps/win/finestra.c`: gli eventi che darebbe la scrivania, uno ogni volta che
+/// il programma è fermo. Con `FOTO=cartella` salva quello che si vede.
+#[test]
+fn finestra() {
+    let foto = |s: &Session, n: &str| {
+        let (Ok(d), Some(w)) = (std::env::var("FOTO"), s.screen.windows.first()) else { return };
+        let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+        std::fs::write(format!("{d}/{n}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
+    };
+    let click = |x, y, down| Event::Button { x, y, which: 0, down };
+    let key = |code, char: char, down| Event::Key { code, char: char as u32, down, mods: 0 };
+    let passi = [
+        vec![Event::Focus(true)],
+        vec![key(67, 'c', true), key(67, 'c', false), key(0, 'è', true)],
+        vec![Event::Move { x: 60, y: 245 }, click(60, 245, true)],
+        vec![click(60, 245, false)],
+        vec![click(200, 240, true), Event::Move { x: 260, y: 260 }],
+        vec![Event::Move { x: 300, y: 235 }, click(300, 235, false)],
+        vec![Event::Size { w: 500, h: 300 }],
+        vec![Event::Close],
+    ];
+    let r = Real::new();
+    caratteri(&r);
+    let (mut n, mut calmo, mut visto) = (0, 0, 0);
+    let (mut r, mut colori, mut titolo) = (r, Vec::new(), String::new());
+    let d = run(&mut r, "/tmp", &[&bin("win-finestra-x86_64.exe"), "/finestra.txt"], "", None, |s| {
+        let Some(w) = s.screen.windows.first() else { return };
+        calmo = if w.shown == visto { calmo + 1 } else { 0 };
+        visto = w.shown;
+        if calmo < 100 || visto == 0 {
+            return;
+        }
+        if n > passi.len() {
+            return;
+        }
+        foto(s, &n.to_string());
+        let w = &s.screen.windows[0];
+        // Il fondo, il riquadro che si preme, il tondo giallo, la riga tirata col mouse.
+        let p = |x: i32, y: i32| w.px[(y * w.w + x) as usize] & 0xFF_FFFF;
+        colori.push([p(5, 5), p(30, 236), p(150, 110), p(230, 250)]);
+        titolo.clone_from(&w.title);
+        let id = s.screen.windows[0].id;
+        passi.get(n).into_iter().flatten().for_each(|e| s.screen.send(id, *e));
+        (n, calmo) = (n + 1, 0);
+    });
+    assert_eq!((d.out.as_str(), d.code), ("", 5), "{} {}", d.err, d.missing);
+    let (carta, faccia, blu, giallo) = (0xFF_FFFF, 0xF3_F1EE, 0x2B_59E8, 0xFA_D250);
+    let mut attesi = [[carta, faccia, giallo, carta]; 8];
+    attesi[3][1] = blu;
+    attesi[5..].iter_mut().for_each(|a| a[3] = 0);
+    assert_eq!(colori, attesi);
+    assert_eq!(titolo, "Cliccato");
+    let id = r.child(0, "finestra.txt").unwrap();
+    assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ntasto 231\ncomando 7\nmisura 500 300\nchiusa\n");
 }
