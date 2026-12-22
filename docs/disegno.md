@@ -15,13 +15,24 @@ Tutto ciò che si vede, scrivania e app, passa da `hdraw/`: un crate puro (`no_s
 | Pezzo | Cosa fa |
 |---|---|
 | `lista.rs` | L'elenco, le impronte, che cosa ridipingere e chi lo fa. |
-| `tela.rs` | Le voci (`Cosa`) e i loro pixel dentro un ritaglio (`Tela::disegna`). |
+| `tela.rs` | Le voci (`Cosa`) e i loro pixel dentro un ritaglio (`Tela::disegna`); gli angoli e le ombre già calcolati (`Angoli`). |
+| `riga.rs` | I conti di una riga di pixel: riempire, tingere, posare, stirare. |
 | `dove.rs` | `Dove`: lo stesso disegno in un elenco o subito nei pixel (icone, copertine, anteprime, terminale). |
 | `px.rs` | `Bitmap` e `Px`, pixel condivisi con una versione: un'immagine che nessuno cambia non si copia e non si rilegge. |
 | `geom.rs`, `raster.rs` | Rettangoli, colori, maschere, curve. |
 
 Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`), dove copre (`copre`), che cosa decide i suoi pixel
 (`impronta`), e come si dipinge (`Tela::disegna`).
+
+## Le righe
+
+- **Una formula sola** per ogni mescolanza: `(sotto·(256 − a) + sopra·a + 128) / 256`, con l'opacità da 0 a 256 (`geom::{parti, verso, over}`). Il
+  niente non tocca e il tutto copre senza casi a parte, e il resto si arrotonda al più vicino.
+- **I vettori** (`hvideo::V`, SSE2 e NEON) fanno quattro pixel per giro; senza, si va un pixel per volta. I bit sono gli stessi: lo prova
+  `riga::tests`. Sono scritti a mano perché il kernel si compila per lo spazio (`opt-level = "s"`), e lì il compilatore non ne mette nemmeno
+  in un riempimento.
+- **Le forme si calcolano una volta** (`Angoli`): un angolo tondo o un'ombra dipendono solo da raggio e spessore. Le righe fra un angolo e
+  l'altro sono tutte uguali, e si danno in un colpo solo.
 
 ## Regole per chi disegna
 
@@ -34,36 +45,45 @@ Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`),
 
 ## Quanto costa
 
-Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz. «Prima» è il disegno in due passate della #1160.
+Milioni di istruzioni per fotogramma a 1280×800, sfondo escluso (`valgrind --tool=callgrind`), prima e dopo le righe a vettori:
 
-| | 1280×800 prima | 1 processore | 4 | 2560×1600 prima | 1 processore | 4 |
+| | Prima | Adesso |
+|---|---|---|
+| Finestra trascinata | 10,4 | 4,9 |
+| Aprire una finestra | 17,1 | 10,0 |
+| Indice che si apre | 44,4 | 13,4 |
+| Tavoli, il primo | 116,5 | 30,8 |
+
+Millisecondi per fotogramma (mediana) su un Xeon a 2,1 GHz, con 1 processore e con 4:
+
+| | 1280×800, prima | adesso | con 4 | 2560×1600, prima | adesso | con 4 |
 |---|---|---|---|---|---|---|
-| Finestra trascinata | 2,5 | 1,6 | | | | |
-| Una lettera in Cerca | 0,7 | 0,4 | 0,4 | 1,4 | 0,7 | 0,8 |
-| Aprire una finestra | 5,4 | 4,3 | 2,9 | 16,6 | 13,2 | 7,1 |
-| Indice che si apre | 8,6 | 5,3 | 3,7 | 31,1 | 18,6 | 10,3 |
-| Passare ai Tavoli | 3,0 | 0,7 | 0,8 | 11,6 | 1,4 | 1,2 |
+| Finestra trascinata | 1,2 | 0,7 | 0,7 | 2,8 | 1,7 | 1,5 |
+| Una lettera nell'Editor | 0,2 | 0,1 | 0,1 | 0,4 | 0,2 | 0,2 |
+| Aprire una finestra | 2,4 | 1,4 | 1,0 | 7,2 | 3,4 | 2,0 |
+| Indice che si apre | 2,8 | 1,4 | 1,0 | 8,5 | 4,9 | 2,5 |
+| Il fotogramma più lento dei Tavoli | 22 | 5 | 3 | 72 | 16 | 9 |
 
-Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP):
+Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (circa una PSP), in millisecondi:
 
-| | 1280×800 prima | adesso | 480×272 prima | adesso |
+| | 1280×800, prima | adesso | 480×272, prima | adesso |
 |---|---|---|---|---|
-| Finestra trascinata | 38 | 36 | a schermo intero | |
-| Puntatore che accende un controllo | 6 | 5 | 2 | 2 |
-| Una lettera in Cerca | 18 | 11 | 12 | 5 |
+| Finestra trascinata | 36 | 19 | a schermo intero | |
+| Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
+| Una lettera in Cerca | 12 | 6 | 7 | 4 |
 
-Con quattro processori emulati, trascinare passa da circa 29 a 11 ms. Tutto provato in QEMU, **mai ancora su un PC vero**.
+Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
+in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
 
 ## Come si prova
 
 ```sh
-cd hdraw && cargo test                      # fotogrammi a caso: dall'elenco e da capo, gli stessi pixel
+cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
 SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
 ## Prossimi passi
 
-- Meno conti per pixel nelle righe (ombre e lettere sono la metà di un trascinamento).
 - Aprire e chiudere una finestra spostando la sua fotografia, senza ridisegnarla a ogni passo.
 - L'elenco dipinto dalla scheda video: un programma `hgpu` che per ogni tessera esegue le stesse voci, con gli stessi pixel.

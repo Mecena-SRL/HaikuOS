@@ -858,6 +858,10 @@ impl Fs {
 }
 
 pub fn lower(s: &str) -> String {
+    // Quasi sempre basta: chi cerca passa di qui per ogni nome a ogni lettera.
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars().flat_map(|c| c.to_lowercase()).collect()
 }
 
