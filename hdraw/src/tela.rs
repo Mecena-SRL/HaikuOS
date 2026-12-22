@@ -18,17 +18,32 @@ pub enum Cosa {
     Segmento { a: (i32, i32), d: (i32, i32), rag: i32, c: Color },
     /// Maschera d'alfa posata in (`x`, `y`).
     Maschera { m: Arc<Mask>, x: i32, y: i32, c: Color },
-    /// Lettere `da`..`da + n` dell'elenco, col bordo alto della riga in `y`. Corsivo: ogni riga si sposta di
-    /// `obliquo` / 1000 della sua distanza da `base`.
+    /// Le lettere `da`..`da + n`, col bordo alto della riga in `y`. Corsivo: ogni riga si sposta di `obliquo` / 1000
+    /// della sua distanza da `base`.
     Scritta { da: u32, n: u32, y: i32, base: i32, obliquo: i32, c: Color },
     /// Immagine dentro `r`, col velo `velo` sopra.
     Immagine { b: Bitmap, r: Rect, rad: i32, come: Come, velo: Color, opaca: bool },
-    /// Ciò che c'è già sotto `r`, sfocato (celle di `f` pixel, `passate` volte) e tinto.
-    Vetro { r: Rect, rad: i32, tinta: Color, f: i32, passate: u32 },
-    /// Mette via i pixel sotto i quattro angoli di lato `k` di `r`…
-    Prendi { r: Rect, k: i32, da: u32 },
-    /// …e li rimette fuori dal raggio `k`: così il contenuto di un foglio può essere rettangolare.
-    Rendi { r: Rect, k: i32, da: u32 },
+    /// Ciò che c'è già sotto `r`, sfocato (celle di `f` pixel, `passate` volte) e tinto. `n` è il suo numero.
+    Vetro { r: Rect, rad: i32, tinta: Color, f: i32, passate: u32, n: u32 },
+    /// Mette via i pixel sotto i quattro angoli di lato `rad` di `r`…
+    Prendi { r: Rect, rad: i32, da: u32 },
+    /// …e li rimette fuori dal raggio: così il contenuto di un foglio può essere rettangolare.
+    Rendi { r: Rect, rad: i32, da: u32 },
+}
+
+impl Cosa {
+    /// I pixel che può toccare (di una scritta lo sa chi mette le lettere).
+    pub(crate) fn area(&self) -> Rect {
+        match *self {
+            Cosa::Immagine { ref b, r, come: Come::Finestra, .. } => r.intersect(&Rect::new(0, 0, b.w, b.h)),
+            Cosa::Immagine { ref b, .. } if b.w <= 0 || b.h <= 0 => Rect::default(),
+            Cosa::Piena { r, .. } | Cosa::Filo { r, .. } | Cosa::Immagine { r, .. } | Cosa::Vetro { r, .. } | Cosa::Prendi { r, .. } | Cosa::Rendi { r, .. } => r,
+            Cosa::Ombra { r, b, .. } => Rect::new(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b),
+            Cosa::Segmento { a, d, rag, .. } => Rect::new((a.0.min(a.0 + d.0) - rag) >> 4, (a.1.min(a.1 + d.1) - rag) >> 4, ((d.0.abs() + 2 * rag) >> 4) + 2, ((d.1.abs() + 2 * rag) >> 4) + 2),
+            Cosa::Maschera { ref m, x, y, .. } => m.area(x, y),
+            Cosa::Scritta { .. } => Rect::default(),
+        }
+    }
 }
 
 /// Come un'immagine riempie il suo rettangolo.
@@ -45,32 +60,26 @@ pub enum Come {
 }
 
 /// Un disegno: dove può toccare i pixel (già ritagliato) e con quanta opacità (0..=255).
-#[derive(Clone)]
-pub struct Disegno {
+pub(crate) struct Disegno {
     pub area: Rect,
     pub op: u32,
     pub cosa: Cosa,
 }
 
-/// Una lettera di una [`Cosa::Scritta`].
-#[derive(Clone)]
-pub struct Glifo {
-    pub m: Arc<Mask>,
-    pub x: i32,
-}
-
-/// Quel che serve a un disegno oltre a sé stesso.
-#[derive(Clone, Copy)]
-pub(crate) struct Aiuto<'a> {
-    pub glifi: &'a [Glifo],
-    pub angoli: &'a [AtomicU32],
-    /// Quel che sta sotto l'ultimo vetro, già sfocato.
-    pub griglia: Option<&'a Griglia>,
+/// Quel che i disegni tengono fuori da sé.
+#[derive(Default)]
+pub struct Scorte {
+    /// Le lettere delle scritte, ognuna con la sua x.
+    pub(crate) lettere: Vec<(Arc<Mask>, i32)>,
+    /// I pixel messi via da [`Cosa::Prendi`].
+    pub(crate) angoli: Vec<AtomicU32>,
+    /// Quel che sta sotto ogni vetro, sfocato, quando si sa.
+    pub(crate) vetri: Vec<Option<Arc<Griglia>>>,
 }
 
 /// Copertura (0..=255) del pixel (`x`, `y`) per il rettangolo `r` con gli angoli di raggio `rad`.
 #[inline]
-pub fn copre(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
+pub(crate) fn copre(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
     if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
         return 0;
     }
@@ -180,7 +189,7 @@ impl Tela<'_> {
     }
 
     /// La parte di `d` che cade in `cl` (dentro la sua area e dentro la tela).
-    pub(crate) fn disegna(&mut self, d: &Disegno, cl: Rect, a: Aiuto) {
+    pub(crate) fn disegna(&mut self, d: &Disegno, cl: Rect, s: &Scorte) {
         let op = d.op;
         match d.cosa {
             Cosa::Piena { r, rad, c } => {
@@ -227,37 +236,38 @@ impl Tela<'_> {
             }
             Cosa::Maschera { ref m, x, y, c } => self.maschera(m, x, y, c, op, cl, |_| 0),
             Cosa::Scritta { da, n, y, base, obliquo, c } => {
-                for g in &a.glifi[da as usize..(da + n) as usize] {
-                    let cl = cl.intersect(&Rect::new(g.x + g.m.ox, y + g.m.oy, g.m.w, g.m.h));
+                for (m, x) in &s.lettere[da as usize..(da + n) as usize] {
+                    let cl = cl.intersect(&m.area(*x, y));
                     // Corsivo: la riga più alta si sposta a destra, quella di base resta ferma.
-                    self.maschera(&g.m, g.x, y, c, op, cl, |r| (base - r) * obliquo / 1000);
+                    self.maschera(m, *x, y, c, op, cl, |r| (base - r) * obliquo / 1000);
                 }
             }
             Cosa::Immagine { ref b, r, rad, come, velo, opaca } => self.immagine(b, r, rad, come, velo, opaca, op, cl),
-            Cosa::Vetro { r, rad, tinta, .. } => {
-                let Some(g) = a.griglia else { return };
+            Cosa::Vetro { r, rad, tinta, n, .. } => {
+                let Some(g) = &s.vetri[n as usize] else {
+                    // Non si sa ancora che cosa c'è sotto: la tinta e basta.
+                    return self.disegna(&Disegno { cosa: Cosa::Piena { r, rad, c: [tinta; 2] }, ..*d }, cl, s);
+                };
                 let (ta, piena) = (alpha(tinta), tinta | 0xFF00_0000);
                 let colonne: Vec<_> = (cl.x..cl.r()).map(|x| vicini(((x - g.x) * 256 - 128 * g.f) / g.f, g.w)).collect();
                 for y in cl.y..cl.b() {
                     let (y0, y1, ty) = vicini(((y - g.y) * 256 - 128 * g.f) / g.f, g.h);
-                    let (s, t) = (&g.px[y0 * g.w as usize..], &g.px[y1 * g.w as usize..]);
-                    let v = (cl.x..).zip(&colonne).map(|(x, &(x0, x1, tx))| (mix(mix(mix(s[x0], s[x1], tx), mix(t[x0], t[x1], tx), ty), piena, ta), copre(x, y, &r, rad)));
+                    let (a, b) = (&g.px[y0 * g.w as usize..], &g.px[y1 * g.w as usize..]);
+                    let v = (cl.x..).zip(&colonne).map(|(x, &(x0, x1, tx))| (mix(mix(mix(a[x0], a[x1], tx), mix(b[x0], b[x1], tx), ty), piena, ta), copre(x, y, &r, rad)));
                     self.fila(cl.x, cl.r(), y, op, v);
                 }
             }
-            Cosa::Prendi { r, k, da } => self.angoli(r, k, cl, |x0, i, riga| riga.iter().zip(&a.angoli[da as usize + i..]).for_each(|(p, a)| {
-                let _ = x0;
-                a.store(*p, Relaxed)
-            })),
-            Cosa::Rendi { r, k, da } => {
-                let _ = (r, k, da);
-                self.angoli(r, k, cl, |(x0, y), i, riga| {
-                    riga.iter_mut().zip(&a.angoli[da as usize + i..]).zip(x0..).for_each(|((p, a), x)| match copre(x, y, &r, k) {
-                        255 => {}
-                        c => *p = mix(*p, a.load(Relaxed), 255 - c),
-                    })
-                })
-            }
+            Cosa::Prendi { r, rad, da } => self.angoli(r, rad, cl, |_, i, riga| {
+                riga.iter().zip(&s.angoli[da as usize + i..]).for_each(|(p, a)| a.store(*p, Relaxed));
+            }),
+            Cosa::Rendi { r, rad, da } => self.angoli(r, rad, cl, |(x, y), i, riga| {
+                for ((p, a), x) in riga.iter_mut().zip(&s.angoli[da as usize + i..]).zip(x..) {
+                    let k = 255 - copre(x, y, &r, rad);
+                    if k > 0 {
+                        *p = mix(*p, a.load(Relaxed), k);
+                    }
+                }
+            }),
         }
     }
 
@@ -266,7 +276,7 @@ impl Tela<'_> {
     fn angoli(&mut self, r: Rect, k: i32, cl: Rect, mut f: impl FnMut((i32, i32), usize, &mut [u32])) {
         for (n, (x, y)) in [(r.x, r.y), (r.r() - k, r.y), (r.x, r.b() - k), (r.r() - k, r.b() - k)].into_iter().enumerate() {
             let q = Rect::new(x, y, k, k).intersect(&cl);
-            for v in q.y..q.b() {
+            for v in q.y..if q.w > 0 { q.b() } else { q.y } {
                 let i = (n as i32 * k + v - y) * k + q.x - x;
                 f((q.x, v), i as usize, self.riga(q.x, q.r(), v));
             }
@@ -371,6 +381,11 @@ pub(crate) struct Griglia {
 }
 
 impl Griglia {
+    /// I pixel che si guardano per il vetro che si vede in `cl`.
+    pub fn guarda(cl: &Rect, f: i32) -> Rect {
+        Rect::new(cl.x - f, cl.y - f, cl.w + 4 * f, cl.h + 4 * f)
+    }
+
     /// Per il vetro che si vede in `cl`, dai pixel `buf` di uno schermo `lw`×`lh`.
     pub fn di(cl: Rect, f: i32, passate: u32, buf: &[u32], passo: usize, (lw, lh): (i32, i32)) -> Griglia {
         // Un margine di una cella.

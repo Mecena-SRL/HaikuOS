@@ -59,7 +59,7 @@ impl Deref for Px {
 impl DerefMut for Px {
     fn deref_mut(&mut self) -> &mut [u32] {
         *self.ver.get_mut() = 0;
-        Arc::make_mut(&mut self.v)
+        Arc::make_mut(&mut self.v).as_mut_slice()
     }
 }
 
