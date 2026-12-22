@@ -9,7 +9,7 @@
 | Contratto | `hgpu/src/hal.rs` | Il tratto `Gpu`: memoria, programmi, comandi, linee del tempo. Uguale per tutte le schede. |
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
-| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia. |
+| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel. |
 | Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. |
 | Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |
@@ -46,6 +46,7 @@ Regole:
 | CPU (`soft`): interprete, o programmi compilati su più core (`with`) | tutto tranne lo schermo | host e QEMU |
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
+| Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | traduttore pronto, driver da scrivere | simulatore e strumento Intel, mai su scheda vera |
 | NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

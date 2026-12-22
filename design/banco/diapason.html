@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Diapason: giri e brano</title>
+<!-- Proposta (Ivan 22/12/2026): dove stanno i giri rispetto al brano, dallo studio di docs/studio/diapason-censimento.md.
+     PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css">
+</head><body>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script>
+<script>
+document.body.insertAdjacentHTML('beforeend', [
+  ['insieme', 'Giri accanto al brano', 'Le stesse tracce: a sinistra le idee che si ripetono, a destra il brano. La freccia fra i due dice, traccia per traccia, chi sta suonando; un giro si porta nel brano trascinandolo.', diapason('giorno', 'insieme')],
+  ['giri', 'Solo i giri', 'La stessa finestra col brano chiuso: ogni colonna è una scena e parte a tempo.', diapason('giorno', 'giri')],
+  ['motivi', 'Motivi nel brano', 'Niente griglia: i motivi stanno in un elenco e si posano nel brano. Cambiandone uno cambia dovunque torna.', diapason('giorno', 'motivi')],
+].map(([id, t, d, h]) => '<section class="tavola" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
+document.documentElement.dataset.pronto = '1';
+</script></body></html>

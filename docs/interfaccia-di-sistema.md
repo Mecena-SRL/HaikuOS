@@ -154,7 +154,7 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Fogli al buio** (`App::buio`). L'app dice che il foglio sta al buio e il sistema lo disegna tutto, testa compresa, coi colori della sera a ogni ora. Con `App::bare` a schermo intero resta solo il contenuto, e il puntatore fermo da 2 s se ne va.
 
-**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). «Annulla» sta a sinistra, il verbo a destra.
+**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). Le viste di un'app isolata sono i segmenti del sistema: `segmenti` in `haiku_testo::draw`, `Cmds::segments` in `apps/kit.rs` (comando 13). «Annulla» sta a sinistra, il verbo a destra.
 
 ## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
 
