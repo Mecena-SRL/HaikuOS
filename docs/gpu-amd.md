@@ -31,7 +31,7 @@ Che cosa deve trovare un'onda quando parte lo dice la testa del file (`Kernel`, 
 
 1. **Simulatore nostro** (`hgpu/tests/wave`), che legge i bit delle istruzioni e si ferma se il programma usa un dato prima che arrivi o cade in un difetto della scheda. 400 programmi a caso di norma (`SEMI=1500` per di più), ogni operazione coi valori più scomodi, i programmi del sistema: stessi risultati dell'interprete.
 2. **LLVM**, il compilatore che anche AMD usa, rilegge ciò che scriviamo: 17.902 istruzioni diverse, 130 forme, zero differenze, per RDNA 1 e per RDNA 2. Prova a parte: `cargo test --test rdna -- --ignored` (serve `llvm-18`).
-3. **Guasti messi apposta** nel traduttore, 53, uno per volta: 49 scoperti. Gli altri quattro non cambiano i risultati: attese di troppo, un giro in meno per affinare una divisione.
+3. **Guasti messi apposta** nel traduttore, 54, uno per volta: 50 scoperti. Gli altri quattro non cambiano i risultati: attese di troppo, un giro in meno per affinare una divisione.
 
 Radice, esponente, logaritmo e reciproco il simulatore li calcola come il processore: la loro precisione la dirà la scheda. Le divisioni intere sono provate anche con un reciproco sbagliato in su e in giù quanto la scheda può sbagliare.
 
