@@ -10,7 +10,7 @@
 use crate::geom::{alpha, luma, trita, Color, Rect};
 use crate::px::Bitmap;
 use crate::raster::{estremi, path_mask, Mask, Seg};
-use crate::tela::{Come, Cosa, Disegno, Griglia, Scorte, Tela};
+use crate::tela::{Angoli, Come, Cosa, Disegno, Griglia, Scorte, Tela};
 use alloc::collections::BTreeMap;
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::sync::atomic::AtomicU32;
@@ -66,6 +66,7 @@ pub struct Lista {
     /// I fogli con gli angoli messi via, dal più vecchio.
     aperti: Vec<(Rect, i32, u32)>,
     tracciati: BTreeMap<u64, (Arc<Mask>, u32)>,
+    forme: Angoli,
     foto: BTreeMap<u64, Foto>,
     giro: u32,
 }
@@ -262,7 +263,8 @@ impl Lista {
                 t.h = trita_64(trita(t.h, &[parte(&c, &q)]), h);
             }
         }
-        self.d.push(Disegno { area, op, cosa });
+        let q = self.forme.di(&cosa);
+        self.d.push(Disegno { area, op, cosa, q });
     }
 
     /// In `r` c'è qualcosa che si dipinge altrove, con impronta `h`.
@@ -313,7 +315,7 @@ impl Lista {
         }
         chiudi(&mut self.tessere, self.tw, &col, alto, h);
         let n = (self.s.lettere.len() - da) as u32;
-        self.d.push(Disegno { area, op, cosa: Cosa::Scritta { da: da as u32, n, y, base, obliquo, c } });
+        self.d.push(Disegno { area, op, cosa: Cosa::Scritta { da: da as u32, n, y, base, obliquo, c }, q: None });
     }
 
     /// Un tracciato, trasformato in `x·sx + tx`, `y·sy + ty`. Le curve si fanno una volta e si tengono.
@@ -364,7 +366,7 @@ impl Lista {
             let suoi: Vec<&Disegno> = self.d[da as usize..].iter().filter(|d| !d.area.intersect(&r).is_empty()).collect();
             let (mut riga, mut somma) = (vec![0; r.w as usize], 0);
             for y in (r.y..r.b()).step_by(4) {
-                let mut t = Tela { buf: &mut riga, passo: 0, x: r.x, y, alfa: false };
+                let mut t = Tela { buf: &mut riga, passo: r.w as usize, x: r.x, y, alfa: false };
                 for d in &suoi {
                     let cl = d.area.intersect(&Rect::new(r.x, y, r.w, 1));
                     if !cl.is_empty() {
@@ -502,6 +504,7 @@ impl Lista {
             self.tracciati.retain(|_, t| t.1 == giro);
         }
         self.giro = giro.wrapping_add(1);
+        self.forme.fine();
         self.vuota();
     }
 }

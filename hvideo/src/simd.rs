@@ -1,5 +1,6 @@
 //! Otto interi a 16 bit per volta: SSE2 su x86-64, NEON su AArch64, ciclo semplice altrove. È tutto quello che serve
-//! a trasformate, filtri e predizioni, che così si scrivono una volta sola e danno gli stessi bit ovunque.
+//! a trasformate, filtri e predizioni, che così si scrivono una volta sola e danno gli stessi bit ovunque. Lo usa anche
+//! `hdraw`: otto numeri sono due pixel.
 
 pub use imp::V;
 
@@ -36,6 +37,16 @@ mod imp {
         #[inline(always)]
         pub unsafe fn store8(self, p: *mut u8) {
             _mm_storel_epi64(p.cast(), _mm_packus_epi16(self.0, self.0))
+        }
+        /// Sedici byte, otto per parte.
+        #[inline(always)]
+        pub unsafe fn load16(p: *const u8) -> [V; 2] {
+            let (v, z) = (_mm_loadu_si128(p.cast()), _mm_setzero_si128());
+            [V(_mm_unpacklo_epi8(v, z)), V(_mm_unpackhi_epi8(v, z))]
+        }
+        #[inline(always)]
+        pub unsafe fn store16([a, b]: [V; 2], p: *mut u8) {
+            _mm_storeu_si128(p.cast(), _mm_packus_epi16(a.0, b.0))
         }
         #[inline(always)]
         pub unsafe fn store4(self, p: *mut u8) {
@@ -91,6 +102,16 @@ mod imp {
         #[inline(always)]
         pub fn zip(self, b: V) -> (V, V) {
             unsafe { (V(_mm_unpacklo_epi16(self.0, b.0)), V(_mm_unpackhi_epi16(self.0, b.0))) }
+        }
+        /// Le prime metà di `self` e `b`, e le seconde.
+        #[inline(always)]
+        pub fn halves(self, b: V) -> (V, V) {
+            unsafe { (V(_mm_unpacklo_epi64(self.0, b.0)), V(_mm_unpackhi_epi64(self.0, b.0))) }
+        }
+        /// L'ultimo numero di ogni metà, quattro volte: l'alfa di due pixel.
+        #[inline(always)]
+        pub fn alphas(self) -> V {
+            unsafe { V(_mm_shufflehi_epi16::<0xFF>(_mm_shufflelo_epi16::<0xFF>(self.0))) }
         }
         /// Otto pixel opachi.
         #[inline(always)]
@@ -280,6 +301,15 @@ mod imp {
             vst1_u8(p, vqmovun_s16(self.0))
         }
         #[inline(always)]
+        pub unsafe fn load16(p: *const u8) -> [V; 2] {
+            let v = vld1q_u8(p);
+            [V::of(vmovl_u8(vget_low_u8(v))), V::of(vmovl_high_u8(v))]
+        }
+        #[inline(always)]
+        pub unsafe fn store16([a, b]: [V; 2], p: *mut u8) {
+            vst1q_u8(p, vcombine_u8(vqmovun_s16(a.0), vqmovun_s16(b.0)))
+        }
+        #[inline(always)]
         pub unsafe fn store4(self, p: *mut u8) {
             p.cast::<u32>().write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(vqmovun_s16(self.0))))
         }
@@ -344,6 +374,14 @@ mod imp {
         #[inline(always)]
         pub fn zip(self, b: V) -> (V, V) {
             unsafe { (V(vzip1q_s16(self.0, b.0)), V(vzip2q_s16(self.0, b.0))) }
+        }
+        #[inline(always)]
+        pub fn halves(self, b: V) -> (V, V) {
+            unsafe { (V(vcombine_s16(vget_low_s16(self.0), vget_low_s16(b.0))), V(vcombine_s16(vget_high_s16(self.0), vget_high_s16(b.0)))) }
+        }
+        #[inline(always)]
+        pub fn alphas(self) -> V {
+            unsafe { V(vcombine_s16(vdup_laneq_s16::<3>(self.0), vdup_laneq_s16::<7>(self.0))) }
         }
         #[inline(always)]
         pub fn argb(r: V, g: V, b: V, o: &mut [u32; 8]) {
@@ -485,6 +523,15 @@ mod imp {
             p.cast::<[u8; 8]>().write(self.0.map(|v| v.clamp(0, 255) as u8))
         }
         #[inline(always)]
+        pub unsafe fn load16(p: *const u8) -> [V; 2] {
+            [V::load8(p), V::load8(p.add(8))]
+        }
+        #[inline(always)]
+        pub unsafe fn store16([a, b]: [V; 2], p: *mut u8) {
+            a.store8(p);
+            b.store8(p.add(8));
+        }
+        #[inline(always)]
         pub unsafe fn store4(self, p: *mut u8) {
             let [a, b, c, d, ..] = self.0.map(|v| v.clamp(0, 255) as u8);
             p.cast::<[u8; 4]>().write([a, b, c, d])
@@ -537,6 +584,15 @@ mod imp {
         pub fn zip(self, b: V) -> (V, V) {
             let f = |o: usize| V(core::array::from_fn(|i| if i % 2 == 0 { self.0[o + i / 2] } else { b.0[o + i / 2] }));
             (f(0), f(4))
+        }
+        #[inline(always)]
+        pub fn halves(self, b: V) -> (V, V) {
+            let f = |o: usize| V(core::array::from_fn(|i| if i < 4 { self.0[o + i] } else { b.0[o + i - 4] }));
+            (f(0), f(4))
+        }
+        #[inline(always)]
+        pub fn alphas(self) -> V {
+            V(core::array::from_fn(|i| self.0[i | 3]))
         }
         #[inline(always)]
         pub fn argb(r: V, g: V, b: V, o: &mut [u32; 8]) {
