@@ -67,8 +67,8 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
 
 - AV1, H.264 e H.265 si decodificano (in `prisma`), ma senza i vettori di `hvideo`; H.264 e H.265 su un processore solo.
   AV1 divide fra i processori i tile e i filtri finali: con 4 processori va 2 volte più veloce se il filmato ha più tile, 1,3 se ne ha uno solo.
-  Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. **H.264 e H.265 hanno brevetti:
-  tenerli nell'immagine distribuita è una scelta di Ivan, ancora da prendere**; per toglierli basta levare la loro riga da `prisma::codec`.
+  Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. H.264 e H.265 hanno brevetti: si è scelto di
+  tenerli attivi (22/12/2026, PR #999); per toglierli basta levare la loro riga da `prisma::codec`.
 - VP9 a 10 bit (profilo 2) e 4:4:4.
 - Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
 - Filmati veri in Musica e Moviola: oggi le loro scene di prova sono disegnate, manca il tipo di file nella scrivania.
