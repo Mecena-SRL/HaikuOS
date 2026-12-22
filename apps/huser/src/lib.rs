@@ -1,0 +1,273 @@
+//! Finestre e disegno di Windows (`user32`, `gdi32`) per il layer di HaikuOS (docs/compat-layer.md §0.2). È una DLL,
+//! come la libreria C (`apps/hcrt`): gira nella sandbox del programma, quindi un suo difetto non tocca il sistema.
+//! Ogni finestra principale ha i suoi punti qui dentro (`Wnd::surf`); al sistema si chiedono solo tre cose, le
+//! funzioni `Haiku…`: una finestra sulla scrivania, mostrarne un pezzo, e il prossimo evento di tastiera e mouse.
+//!
+//! Dalla documentazione pubblica di Windows. I controlli hanno l'aspetto di HaikuOS (docs/manuale-design.md).
+#![no_std]
+#![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc, clippy::too_many_arguments, static_mut_refs)]
+extern crate alloc;
+
+/// Funzioni esportate con la convenzione di Windows.
+macro_rules! w {
+    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => {
+        $($(#[$m])* #[no_mangle] pub unsafe extern "system" fn $n($($a: $t),*) $(-> $r)? $b)*
+    };
+}
+
+mod ansi;
+mod chars;
+mod dc;
+mod draw;
+mod font;
+mod look;
+mod msg;
+mod paint;
+mod region;
+mod res;
+mod text;
+mod wnd;
+#[path = "../../../desk/src/geom.rs"]
+#[allow(dead_code)]
+mod geom;
+#[path = "../../../desk/src/raster.rs"]
+#[allow(dead_code)]
+mod raster;
+#[path = "../../../gui/src/ttf.rs"]
+#[allow(dead_code)]
+mod ttf;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::sync::atomic::{AtomicU32, Ordering};
+pub use region::{Rect, Region};
+
+pub type Hwnd = usize;
+pub type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn HeapAlloc(h: usize, flags: u32, n: usize) -> *mut u8;
+    fn HeapReAlloc(h: usize, flags: u32, p: *mut u8, n: usize) -> *mut u8;
+    fn HeapFree(h: usize, flags: u32, p: *mut u8) -> i32;
+    fn GetProcessHeap() -> usize;
+    fn ExitProcess(code: u32) -> !;
+    pub fn SetLastError(e: u32);
+    pub fn GetCurrentThreadId() -> u32;
+    pub fn GetModuleHandleW(n: *const u16) -> usize;
+    pub fn CreateEventW(sa: usize, manual: i32, on: i32, name: usize) -> usize;
+    pub fn SetEvent(h: usize) -> i32;
+    pub fn WaitForMultipleObjects(n: u32, h: *const usize, all: i32, ms: u32) -> u32;
+    pub fn GetTickCount64() -> u64;
+    pub fn SwitchToThread() -> i32;
+    pub fn CreateFileW(p: *const u16, access: u32, share: u32, sa: usize, how: u32, attr: u32, t: usize) -> usize;
+    pub fn ReadFile(h: usize, b: *mut u8, n: u32, got: *mut u32, o: usize) -> i32;
+    pub fn CloseHandle(h: usize) -> i32;
+}
+// La libreria C (la nostra): copie di memoria.
+#[link(name = "msvcrt")]
+extern "C" {}
+// Il sistema: `cushion/src/screen.rs`.
+#[link(name = "ntdll", kind = "raw-dylib")]
+extern "system" {
+    pub fn HaikuWindow(id: u32, what: u32, a: usize, b: usize) -> usize;
+    pub fn HaikuShow(id: u32, px: *const u32, step: u32, r: *const Rect);
+    pub fn HaikuEvent(out: *mut [i32; 6]) -> i32;
+}
+
+struct Heap;
+// SAFETY: `HeapAlloc` dà pezzi allineati a 16, e niente qui chiede di più.
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        HeapAlloc(GetProcessHeap(), 0, l.size())
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        HeapAlloc(GetProcessHeap(), 8, l.size())
+    }
+    unsafe fn dealloc(&self, p: *mut u8, _: Layout) {
+        HeapFree(GetProcessHeap(), 0, p);
+    }
+    unsafe fn realloc(&self, p: *mut u8, _: Layout, n: usize) -> *mut u8 {
+        HeapReAlloc(GetProcessHeap(), 0, p, n)
+    }
+}
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// Il gestore delle nostre funzioni: lascia passare le eccezioni del programma. Un panic qui lo chiude.
+#[no_mangle]
+extern "C" fn rust_eh_personality() -> i32 {
+    1
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    // SAFETY: non torna.
+    unsafe { ExitProcess(3) }
+}
+
+/// Cose con un numero: finestre, oggetti di disegno, menu. Il numero di una cosa tolta non vale per quella dopo.
+pub struct Table<T> {
+    v: Vec<(u16, Option<T>)>,
+    tag: usize,
+}
+
+impl<T> Table<T> {
+    const fn new(tag: usize) -> Table<T> {
+        Table { v: Vec::new(), tag }
+    }
+    pub fn add(&mut self, x: T) -> usize {
+        let i = self.v.iter().position(|e| e.1.is_none()).unwrap_or(self.v.len());
+        if i >= 0x3FFE {
+            return 0;
+        }
+        if i == self.v.len() {
+            self.v.push((0, None));
+        }
+        let e = &mut self.v[i];
+        *e = (e.0 % 0x7FFF + 1, Some(x));
+        (e.0 as usize) << 16 | (i + 1) << 2 | self.tag
+    }
+    /// Il posto di `h`: chi passa solo la metà bassa (programmi vecchi) lo trova lo stesso.
+    fn at(&self, h: usize) -> Option<usize> {
+        let i = ((h & 0xFFFF) >> 2).wrapping_sub(1);
+        let e = self.v.get(i)?;
+        (h & 3 == self.tag && e.1.is_some() && (h >> 16 == 0 || h as u32 >> 16 == e.0 as u32)).then_some(i)
+    }
+    pub fn get(&self, h: usize) -> Option<&T> {
+        self.v[self.at(h)?].1.as_ref()
+    }
+    pub fn get_mut(&mut self, h: usize) -> Option<&mut T> {
+        let i = self.at(h)?;
+        self.v[i].1.as_mut()
+    }
+    pub fn remove(&mut self, h: usize) -> Option<T> {
+        let i = self.at(h)?;
+        self.v[i].1.take()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.v.iter().enumerate().filter_map(move |(i, e)| Some(((e.0 as usize) << 16 | (i + 1) << 2 | self.tag, e.1.as_ref()?)))
+    }
+}
+
+pub struct State {
+    pub wnds: Table<wnd::Wnd>,
+    pub classes: Vec<wnd::Class>,
+    pub gdi: Table<dc::Gdi>,
+    pub icons: Table<res::Icon>,
+    pub accels: Table<Vec<[u16; 3]>>,
+    pub dcs: Table<dc::Dc>,
+    pub queues: Vec<msg::Queue>,
+    pub fonts: font::Fonts,
+    /// Finestre principali, la più alta per prima.
+    pub tops: Vec<Hwnd>,
+    pub active: Hwnd,
+    pub focus: Hwnd,
+    pub capture: Hwnd,
+    /// La finestra sotto il puntatore, se ha chiesto di sapere quando esce (`TrackMouseEvent`).
+    pub leave: Hwnd,
+    pub mouse: (i32, i32),
+    pub cursor: usize,
+    pub caret: Option<paint::Caret>,
+    /// Cambia ogni volta che una finestra si sposta, si apre o si chiude.
+    pub epoch: u32,
+    /// Tasti: bit 7 giù, bit 0 acceso.
+    pub keys: [u8; 256],
+    pub atoms: Vec<Vec<u16>>,
+}
+
+static LOCK: AtomicU32 = AtomicU32::new(0);
+static mut STATE: State = State {
+    wnds: Table::new(2),
+    classes: Vec::new(),
+    gdi: Table::new(1),
+    icons: Table::new(0),
+    accels: Table::new(0),
+    dcs: Table::new(3),
+    queues: Vec::new(),
+    fonts: font::Fonts::new(),
+    tops: Vec::new(),
+    active: 0,
+    focus: 0,
+    capture: 0,
+    leave: 0,
+    mouse: (0, 0),
+    cursor: 0,
+    caret: None,
+    epoch: 0,
+    keys: [0; 256],
+    atoms: Vec::new(),
+};
+
+/// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.
+pub fn st<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    struct Free;
+    impl Drop for Free {
+        fn drop(&mut self) {
+            LOCK.store(0, Ordering::Release);
+        }
+    }
+    // SAFETY: `LOCK` dà lo stato a uno solo; chi rientra si fermerebbe qui sopra, non lo prenderebbe due volte.
+    unsafe {
+        while LOCK.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            SwitchToThread();
+        }
+        let _free = Free;
+        f(&mut *core::ptr::addr_of_mut!(STATE))
+    }
+}
+
+/// I controlli di Windows (pulsanti, caselle, elenchi), registrati alla prima finestra.
+pub fn ctl_init() {}
+
+// ---- Testi ----
+
+/// Testo di Windows fino allo zero; vuoto se non c'è.
+pub unsafe fn units<'a>(p: *const u16) -> &'a [u16] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut n = 0;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    core::slice::from_raw_parts(p, n)
+}
+pub unsafe fn bytes<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    let mut n = 0;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    core::slice::from_raw_parts(p, n)
+}
+/// Testo stretto (UTF-8, come dice `GetACP`) in largo, con lo zero in fondo.
+pub fn wide(b: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(b).encode_utf16().chain([0]).collect()
+}
+pub fn narrow(w: &[u16]) -> Vec<u8> {
+    String::from_utf16_lossy(w).into_bytes()
+}
+/// Copia `s` e uno zero in un posto di `cap` pezzi; quanti ne ha messi, senza lo zero.
+pub unsafe fn copy<T: Copy + Default>(s: &[T], to: *mut T, cap: usize) -> usize {
+    if to.is_null() || cap == 0 {
+        return 0;
+    }
+    let n = s.len().min(cap - 1);
+    core::ptr::copy_nonoverlapping(s.as_ptr(), to, n);
+    *to.add(n) = T::default();
+    n
+}
+/// Un testo del programma, stretto o largo.
+pub unsafe fn wide_ptr(p: *const u8) -> Vec<u16> {
+    wide(bytes(p))
+}
+/// Un nome che può essere un numero (`MAKEINTRESOURCE`).
+pub fn is_num(p: usize) -> bool {
+    p < 0x10000
+}
+pub fn lower(s: &[u16]) -> Vec<u16> {
+    String::from_utf16_lossy(s).to_lowercase().encode_utf16().collect()
+}

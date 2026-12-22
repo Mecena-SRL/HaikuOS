@@ -490,9 +490,11 @@ fn hpk_test(d: &mut Desk) {
             d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
         }
     }
-    // E un programma Windows com'è, da installare in un file solo.
-    let (exe, dl) = (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), d.fs.downloads);
-    d.fs.add(dl, "ciao.exe", haiku_desk::fs::Kind::Office(exe.to_vec()), exe.len() as u64, 0);
+    // E due programmi Windows com'è, da installare in un file solo: uno da terminale e uno con le finestre.
+    let dl = d.fs.downloads;
+    for (n, b) in [("ciao.exe", &include_bytes!("../../../apps/bin/win-ciao-x86_64.exe")[..]), ("finestra.exe", include_bytes!("../../../apps/bin/win-finestra-x86_64.exe"))] {
+        d.fs.add(dl, n, haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+    }
 }
 
 fn accounts_load(d: &mut Desk) {

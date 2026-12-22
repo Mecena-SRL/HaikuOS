@@ -529,6 +529,12 @@ fn lines(b: &[u8]) -> Vec<String> {
     text(b).lines().map(String::from).collect()
 }
 
+/// Le variabili che ogni programma trova.
+pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
+    let user = &fs.node(fs.home).name;
+    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into()
+}
+
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
@@ -678,8 +684,7 @@ impl Sh {
 
     /// Le variabili di un programma Linux.
     fn env(&self, cx: &Ctx, home: &str, cwd: &str) -> Vec<(String, String)> {
-        let user = &cx.fs.node(cx.fs.home).name;
-        let mut env: Vec<(String, String)> = [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into();
+        let mut env = ambiente(cx.fs, home, cwd);
         for (k, v) in self.vars.iter().filter(|v| is_name(v.0)) {
             env.retain(|e| e.0 != *k);
             env.push((k.clone(), v.clone()));
@@ -767,6 +772,18 @@ impl Sh {
     /// Avvia un programma Linux. Con `fore` la riga lo aspetta senza fermare la scrivania; altrimenti
     /// deve finire in fretta. Vede la cartella in cui si è e i file scritti nella riga, nient'altro.
     fn launch(&mut self, cx: &mut Ctx, p: Prog, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        // Ha le finestre: si apre come dal dock, o come il suo file.
+        if let Some(r) = match &p {
+            Prog::App(n, _) if crate::pacchetti::app(*n).is_some_and(|a| a.window.is_some()) => {
+                let (k, f) = (AppKind::Pkg(*n), a.get(1).and_then(|x| cx.fs.resolve(self.cwd, x)));
+                Some(f.map_or(Req::Launch(k), |f| Req::OpenWith(k, f)))
+            }
+            Prog::File(i) if crate::exe::con_finestre(cx.fs, *i) => Some(Req::Open(*i)),
+            _ => None,
+        } {
+            cx.reqs.push(r);
+            return Ok(0);
+        }
         let (home, cwd) = (cx.fs.path(cx.fs.home), cx.fs.path(self.cwd));
         let monta: Vec<Id> = core::iter::once(self.cwd).chain(a[1..].iter().filter_map(|x| cx.fs.resolve(self.cwd, x))).collect();
         let tty = (io.tty && fore).then_some(self.size);
