@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 /// `va_list`: quanti registri interi e con la virgola si sono già presi, il resto sullo stack, e i registri salvati.
 #[repr(C)]
 pub struct List { gp: u32, fp: u32, over: *const u8, regs: *const u8 }
-type Va = *mut List;
+pub type Va = *mut List;
 pub unsafe fn next(v: Va) -> u64 {
     let v = &mut *v;
     if v.gp < 48 { v.gp += 8; return (v.regs.add(v.gp as usize - 8) as *const u64).read(); }
@@ -177,6 +177,8 @@ pub unsafe fn format(out: &mut Vec<u8>, f: &[u8], va: Va) {
                     core::slice::from_raw_parts(p, string::strnlen(p, max))
                 }
             }
+            // Un oggetto di CoreFoundation.
+            b'@' => { hold = cf::shown(next(va) as usize).into(); &hold }
             b'm' => string::message(thread::me().errno).as_bytes(),
             b'n' => { let p = next(va) as *mut u8; core::ptr::copy_nonoverlapping((out.len() as u64).to_le_bytes().as_ptr(), p, size); continue }
             0 => break,
@@ -236,6 +238,7 @@ c! {
     fn vsnprintf_l(b: *mut u8, n: usize, _l: usize, t: *const u8, va: Va) -> i32 { vsnprintf(b, n, t, va) }
     fn vasprintf_l(b: *mut *mut u8, _l: usize, t: *const u8, va: Va) -> i32 { vasprintf(b, t, va) }
     fn vsscanf_l(b: *const u8, _l: usize, t: *const u8, va: Va) -> i32 { vsscanf(b, t, va) }
+    fn setlogmask(_m: i32) -> i32 { 255 }
     fn openlog(_n: *const u8, _o: i32, _f: i32) {}
     fn closelog() {}
     fn vsyslog(_p: i32, _t: *const u8, _va: Va) {}
