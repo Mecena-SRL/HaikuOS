@@ -335,7 +335,7 @@ impl Dischi {
                     let r = (h.remove_disk)(n);
                     m.reload((h.disks)(), (h.pool)());
                     m.status = Some(match r {
-                        Ok(()) => (format!("{} {} {}", say("Disco tolto dal pool: ora", "Disk removed from the pool: now"), m.pool.working(), say("dischi", "disks")), false),
+                        Ok(()) => (format!("{} {} {}", say("Disco tolto dal pool: ora", "Disk removed from the pool: now"), m.pool.working(), if m.pool.working() == 1 { say("disco", "disk") } else { say("dischi", "disks") }), false),
                         Err(e) => (format!("{}: {e}", say("Non tolto dal pool", "Not removed from the pool")), true),
                     });
                 }
