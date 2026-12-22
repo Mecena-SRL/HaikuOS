@@ -103,6 +103,18 @@ pub struct Patch {
 }
 
 impl Patch {
+    /// Lo strumento registrato (docs/diapason.md §4) che ne prende il posto, quando è sul disco: il file nella raccolta.
+    pub fn recorded(&self) -> Option<&'static str> {
+        Some(match self.name {
+            "Pianoforte a coda" | "Pianoforte intimo" | "Pianoforte pop" => "pianoforte.sfz",
+            "Chitarra acustica" => "chitarra.sfz",
+            "Basso elettrico" | "Basso amplificato" => "basso.sfz",
+            "Archi" | "Archi da camera" => "archi.sfz",
+            "Flauto" => "flauto.sfz",
+            "Batteria Studio" => "batteria.sfz",
+            _ => return None,
+        })
+    }
     pub fn fx(&self) -> Fx {
         Fx { eq_on: self.eq != [0; 4], eq: self.eq, comp: self.comp, reverb: self.reverb, echo: 0, amp: self.amp.map(Amp::new) }
     }
@@ -190,7 +202,7 @@ fn k(v: u8) -> f32 {
 /// Lo strumento della traccia, con le manopole che toccano il generatore. I suoni a
 /// campioni (pianoforte, batterie, campionatori da file) li dà la `Bank`.
 pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instrument>> {
-    if let Some(z) = t.sampler.as_deref().and_then(|n| bank.sampler(n)) {
+    if let Some(z) = bank.zones(t) {
         return Some(if t.kind == Kind::Drummer { Box::new(phys::DrumKit::new(rate, z)) } else { Box::new(synth::shared_sampler(rate, z, 16)) });
     }
     let p = t.patch();
@@ -249,8 +261,14 @@ pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instr
 pub struct Bank {
     gen: Vec<(u8, u32, Arc<[Sample]>)>,
     user: Vec<(String, Arc<[Sample]>)>,
-    /// Strumenti SFZ: il percorso del campione di ogni zona.
-    maps: Vec<(String, Vec<String>)>,
+    /// Strumenti SFZ: di ogni zona il percorso del campione, e quanti fotogrammi se ne sono aperti.
+    maps: Vec<(String, Vec<(String, usize)>)>,
+    /// Strumenti registrati del sistema: quelli che il brano usa, quelli pronti, quelli che non si sono potuti
+    /// aprire, e i campioni ancora da aprire.
+    asked: Vec<&'static str>,
+    recorded: Vec<&'static str>,
+    failed: Vec<&'static str>,
+    todo: Vec<(&'static str, (usize, usize))>,
     files: Vec<(String, Arc<Pcm>)>,
     audio: Vec<(String, Arc<Pcm>)>,
     /// File che non si sono trovati o letti (per avvisare chi usa l'app).
@@ -284,6 +302,11 @@ impl Bank {
     pub fn sampler(&self, name: &str) -> Option<Arc<[Sample]>> {
         self.user.iter().find(|u| u.0 == name).map(|u| u.1.clone())
     }
+    /// I campioni che suonano la traccia: i suoi, o quelli dello strumento registrato se è pronto.
+    pub fn zones(&self, t: &Track) -> Option<Arc<[Sample]>> {
+        let own = t.sampler.as_deref();
+        own.or_else(|| t.patch().recorded().filter(|n| self.recorded.contains(n))).and_then(|n| self.sampler(n))
+    }
     pub fn add_sampler(&mut self, name: &str, zones: Vec<Sample>) {
         self.user.retain(|u| u.0 != name);
         self.user.push((name.into(), zones.into()));
@@ -302,7 +325,8 @@ impl Bank {
     pub fn prepare(&mut self, song: &Song, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) {
         for s in &song.samplers {
             if s.path.to_lowercase().ends_with(".sfz") {
-                if !self.fill(song, s, read) {
+                let need = self.need(song, &s.name, &s.path, read);
+                if !need.is_some_and(|v| v.into_iter().fold(true, |ok, i| self.open(&s.name, &s.path, i, read) && ok)) {
                     self.missing.push(s.path.clone());
                 }
                 continue;
@@ -326,48 +350,121 @@ impl Bank {
         }
     }
 
-    /// Uno strumento SFZ: la prima volta si legge la mappa, poi si aprono solo i campioni delle note
-    /// che il brano suona e che ancora mancano. Falso se qualcosa non si legge.
-    fn fill(&mut self, song: &Song, s: &super::Sampler, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> bool {
-        let dir = s.path.rsplit_once('/').map_or("", |d| &s.path[..=d.0.len()]);
-        if self.sampler(&s.name).is_none() {
-            let Some(z) = read(&s.path).and_then(|b| String::from_utf8(b).ok()).and_then(|t| prisma::audio::sfz::zones(&t).ok()) else { return false };
-            let (z, p): (Vec<Sample>, Vec<String>) = z.into_iter().unzip();
-            self.maps.retain(|m| m.0 != s.name);
-            self.maps.push((s.name.clone(), p));
-            self.add_sampler(&s.name, z);
+    /// Gli strumenti registrati che il brano chiede: legge le mappe e segna i campioni da aprire, che `step`
+    /// apre uno per volta. Finché ne manca uno la traccia tiene il suono calcolato; `read` riceve il nome nella raccolta.
+    pub fn record(&mut self, song: &Song, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) {
+        self.todo.clear();
+        let mut names: Vec<&str> = song.tracks.iter().filter(|t| t.sampler.is_none()).filter_map(|t| t.patch().recorded()).collect();
+        names.sort_unstable();
+        names.dedup();
+        if names != self.asked {
+            // Quelli che il brano non usa più lasciano il posto agli altri.
+            for n in core::mem::take(&mut self.asked).into_iter().filter(|n| !names.contains(n)) {
+                self.forget(n);
+            }
+            self.asked = names.clone();
+            self.failed.clear();
         }
-        let (Some(u), Some(m)) = (self.user.iter_mut().find(|u| u.0 == s.name), self.maps.iter().find(|m| m.0 == s.name)) else { return true };
-        let mut on = [[false; 128]; 128];
-        for t in song.tracks.iter().filter(|t| t.sampler.as_deref() == Some(&s.name)) {
+        names.retain(|n| !self.failed.contains(n));
+        for n in names {
+            match self.need(song, n, n, read) {
+                Some(v) if v.is_empty() && !self.recorded.contains(&n) => self.recorded.push(n),
+                Some(v) => self.todo.extend(v.into_iter().map(|i| (n, i))),
+                None => self.failed.push(n),
+            }
+        }
+    }
+    /// Apre il prossimo campione. `Some(true)`: uno strumento è pronto; `None`: non c'è più niente da aprire.
+    pub fn step(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<bool> {
+        let (n, i) = self.todo.pop()?;
+        if !self.open(n, n, i, read) {
+            // Un campione che non si legge (manca la memoria): lo strumento resta quello di prima.
+            self.todo.retain(|t| t.0 != n);
+            if !self.recorded.contains(&n) {
+                self.forget(n);
+                self.failed.push(n);
+            }
+            return Some(false);
+        }
+        let done = !self.todo.iter().any(|t| t.0 == n);
+        if done && !self.recorded.contains(&n) {
+            self.recorded.push(n);
+        }
+        Some(done)
+    }
+    fn forget(&mut self, name: &str) {
+        self.recorded.retain(|n| *n != name);
+        self.user.retain(|u| u.0 != name);
+        self.maps.retain(|m| m.0 != name);
+    }
+    /// Lo strumento registrato della traccia non si è potuto aprire.
+    pub fn failed(&self, t: &Track) -> bool {
+        t.patch().recorded().is_some_and(|n| self.failed.contains(&n))
+    }
+    /// Il prossimo `record` riprova anche quelli.
+    pub fn retry(&mut self) {
+        self.failed.clear();
+    }
+    /// Quanti campioni restano da aprire.
+    pub fn left(&self) -> usize {
+        self.todo.len()
+    }
+
+    /// I campioni di uno strumento SFZ che il brano suona e che mancano ancora, ognuno coi fotogrammi che servono
+    /// alla sua nota più lunga; la prima volta ne legge la mappa. `None` se non si legge.
+    fn need(&mut self, song: &Song, name: &str, path: &str, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<(usize, usize)>> {
+        if self.sampler(name).is_none() {
+            let z = prisma::audio::sfz::zones(&String::from_utf8(read(path)?).ok()?).ok()?;
+            let (z, p): (Vec<Sample>, Vec<(String, usize)>) = z.into_iter().map(|(z, p)| (z, (p, 0))).unzip();
+            self.maps.retain(|m| m.0 != name);
+            self.maps.push((name.into(), p));
+            self.add_sampler(name, z);
+        }
+        let (z, m) = (self.sampler(name)?, &self.maps.iter().find(|m| m.0 == name)?.1);
+        // Per ogni nota e forza, i secondi più lunghi.
+        let mut on = vec![0f32; 128 * 128];
+        for t in song.tracks.iter().filter(|t| t.sampler.as_deref().or(t.patch().recorded()) == Some(name)) {
             for n in t.regions.iter().flat_map(|r| plugin::midi(&t.fxs, song, gen::notes(song, r))) {
-                on[n.key as usize & 127][n.vel as usize & 127] = true;
+                let o = &mut on[(n.key as usize & 127) * 128 + (n.vel as usize & 127)];
+                *o = o.max(song.ms(n.len) as f32 / 1000.0 + 0.01);
             }
         }
-        let mut need = vec![false; u.1.len()];
-        for (k, v) in (0..128u8).flat_map(|k| (0..128u8).map(move |v| (k, v))).filter(|&(k, v)| on[k as usize][v as usize]) {
+        let mut need = vec![0; z.len()];
+        for (kv, &sec) in on.iter().enumerate().filter(|o| *o.1 > 0.0) {
+            let (k, v) = ((kv / 128) as u8, (kv % 128) as u8);
             let mut any = false;
-            u.1.iter().zip(&mut need).filter(|(z, _)| z.covers(k, v)).for_each(|(z, n)| (any, *n) = (true, *n || z.empty()));
-            if let Some(i) = (!any).then(|| synth::nearest(&u.1, k, v, |_| true)).flatten() {
-                need[i] |= u.1[i].empty();
+            let mut ask = |i: usize| {
+                // Fino a -80 dB dopo il rilascio, all'altezza della nota; un anello vuole tutto il campione.
+                let step = prisma::audio::math::exp2((k as f32 - z[i].root as f32 + z[i].tune) / 12.0);
+                let n = if z[i].looped.is_some() { usize::MAX } else { ((sec + z[i].adsr.r * 1.4) * step * 48_000.0) as usize };
+                need[i] = need[i].max(n);
+            };
+            (0..z.len()).filter(|&i| z[i].covers(k, v)).for_each(|i| {
+                any = true;
+                ask(i);
+            });
+            if let Some(i) = (!any).then(|| synth::nearest(&z, k, v, |_| true)).flatten() {
+                ask(i);
             }
         }
-        if !need.contains(&true) {
-            return true;
-        }
-        let (mut z, mut ok) = (u.1.to_vec(), true);
-        for i in 0..z.len() {
-            if need[i] {
-                // Più tasti possono usare lo stesso campione.
-                let twin = (0..z.len()).find(|&j| m.1[j] == m.1[i] && !z[j].empty()).map(|j| z[j].pcm.clone());
-                match twin.or_else(|| prisma::audio::decode(&read(&alloc::format!("{dir}{}", m.1[i].trim_start_matches("./")))?).ok().map(Arc::new)) {
-                    Some(p) => z[i].fill(p),
-                    None => ok = false,
-                }
-            }
-        }
-        u.1 = z.into();
-        ok
+        // Più tasti possono usare lo stesso file: lo si apre lungo per tutti.
+        let far = |i: usize| (0..z.len()).filter(|&j| m[j].0 == m[i].0).map(|j| need[j]).max().unwrap_or(0);
+        Some((0..z.len()).filter(|&i| need[i] > 0).map(|i| (i, far(i))).filter(|&(i, n)| m[i].1 < n).collect())
+    }
+
+    /// Apre un campione di uno strumento, per `n` fotogrammi; quelli già aperti da un altro tasto si riusano.
+    fn open(&mut self, name: &str, path: &str, (i, n): (usize, usize), read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> bool {
+        let (Some(u), Some(m)) = (self.user.iter_mut().find(|u| u.0 == name), self.maps.iter_mut().find(|m| m.0 == name)) else { return true };
+        let dir = path.rsplit_once('/').map_or("", |d| &path[..=d.0.len()]);
+        let twin = (0..u.1.len()).find(|&j| m.1[j].0 == m.1[i].0 && m.1[j].1 >= n).map(|j| (u.1[j].pcm.clone(), m.1[j].1));
+        let Some((pcm, long)) = twin.or_else(|| {
+            let b = read(&alloc::format!("{dir}{}", m.1[i].0.trim_start_matches("./")))?;
+            first(&b, n).map(|(p, long)| (Arc::new(p), long))
+        }) else { return false };
+        let mut z = u.1.to_vec();
+        z[i].fill(pcm);
+        (u.1, m.1[i].1) = (z.into(), long);
+        true
     }
 
     /// Il file di una regione audio pronto per il motore: alla frequenza `rate`, adattato
@@ -520,6 +617,8 @@ struct Prep {
     /// Per traccia: la coda della tastiera, e se le note sono montate (chi tace si monta quando torna).
     keys: Vec<Arc<Keys>>,
     ready: Vec<bool>,
+    /// Per traccia: i campioni che suona, per accorgersi che la banca ne ha aperti altri.
+    zones: Vec<Option<Arc<[Sample]>>>,
 }
 
 /// Il brano montato: prepara i suoni e li dà al `Deck`, che li suona. Ogni modifica si passa a `update`, anche
@@ -538,7 +637,7 @@ impl Engine {
 
     pub fn with(song: &Song, rate: u32, live: Option<usize>, bank: &mut Bank) -> Engine {
         let mut deck = Box::new(Deck::new(song, rate, Box::new(plugin::hall(rate as f32, 0.78, 0.45, 1.0))));
-        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new() };
+        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), zones: Vec::new() };
         deck.take(Box::new(prep.change(song, true, bank)));
         deck.spent.clear();
         Engine { prep, deck }
@@ -673,7 +772,8 @@ impl Prep {
             return Some(Order::Deck(e.deck));
         }
         self.live = live;
-        (*song != self.song).then(|| Order::Change(Box::new(self.change(song, false, bank))))
+        let more = !song.tracks.iter().zip(&self.zones).all(|(t, z)| same_zones(z, &bank.zones(t)));
+        (more || *song != self.song).then(|| Order::Change(Box::new(self.change(song, false, bank))))
     }
 
     /// Che cosa cambia dal brano di adesso a `new`, già pronto da suonare. `all`: è la prima volta.
@@ -690,7 +790,7 @@ impl Prep {
             master: (gain(new.master.vol), new.master.auto_vol.iter().map(|p| (to_f(p.0), gain(p.1))).collect()),
             ..Change::default()
         };
-        let (mut keys, mut ready) = (Vec::new(), Vec::new());
+        let (mut keys, mut ready, mut zones) = (Vec::new(), Vec::new(), Vec::new());
         for (i, t) in new.tracks.iter().enumerate() {
             let was = from[i].map(|k| &old.tracks[k]);
             let sg = super::studio::stack_gain(new, t);
@@ -706,6 +806,8 @@ impl Prep {
             let audible = !t.mute && (!new.solo_any() || t.solo);
             let had = from[i].is_some_and(|k| self.ready[k]);
             let same = was.is_some_and(|w| same_sound(w, t)) && (old.key, old.minor) == (new.key, new.minor) && (t.sampler.is_none() || old.samplers == new.samplers);
+            zones.push(bank.zones(t));
+            let same = same && from[i].is_some_and(|k| same_zones(&self.zones[k], &zones[i]));
             ready.push(had && same || audible);
             let fresh = || Arc::new(Keys::new(64));
             let mut q = from[i].map_or_else(fresh, |k| self.keys[k].clone());
@@ -727,7 +829,7 @@ impl Prep {
             v.push(Box::new(plugin::ceiling(rate, 0.0, -1.0, 80.0)));
             c.chains.push((Place::Master, v));
         }
-        (self.keys, self.ready, self.song) = (keys, ready, new.clone());
+        (self.keys, self.ready, self.zones, self.song) = (keys, ready, zones, new.clone());
         c
     }
 }
@@ -750,6 +852,31 @@ fn places(old: &[Track], new: &[Track]) -> Vec<Option<usize>> {
         }
     }
     from
+}
+
+/// I primi `n` fotogrammi di un campione, e quanti sono (`MAX`: è tutto lì). Due canali uguali ne fanno uno.
+fn first(b: &[u8], n: usize) -> Option<(Pcm, usize)> {
+    let mut s = prisma::audio::Stream::open(b).ok()?;
+    let (ch, mut data, mut long) = (s.channels.max(1) as usize, Vec::new(), n);
+    while data.len() / ch < n {
+        let Some(f) = s.next_frame() else {
+            long = usize::MAX;
+            break;
+        };
+        data.extend_from_slice(f);
+    }
+    data.truncate(n.saturating_mul(ch));
+    // Le registrazioni con un microfono solo: fra i due canali resta appena il rumore del codec.
+    let one = ch == 2 && data.chunks_exact(2).all(|x| (x[0] as i32 - x[1] as i32).abs() <= 32);
+    if one {
+        data = data.chunks_exact(2).map(|x| x[0]).collect();
+    }
+    data.shrink_to_fit();
+    Some((Pcm { rate: s.rate, channels: if one { 1 } else { ch as u16 }, data }, long))
+}
+
+fn same_zones(a: &Option<Arc<[Sample]>>, b: &Option<Arc<[Sample]>>) -> bool {
+    a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
 }
 
 /// Le due tracce hanno gli stessi effetti (le mandate sono del mixer).
@@ -1113,5 +1240,42 @@ mod tests {
             assert_eq!(read, want);
             assert!(bank.missing.is_empty() && render_with(&s, 16_000, &mut bank).data.iter().any(|x| x.abs() > 300));
         }
+    }
+
+    /// Lo strumento registrato entra quando ha tutti i campioni, anche mentre il brano suona; senza, resta il calcolo.
+    #[test]
+    fn a_recorded_instrument_takes_over_when_it_is_ready() {
+        let (mut s, mut bank) = (Song::default(), Bank::new());
+        let t = s.add_track(Kind::Inst, Some(patch("Flauto")));
+        s.tracks[t].regions = vec![Region::new(0, BATTUTA, "r", Body::Midi(vec![super::super::Note::new(0, 960, 45, 50), super::super::Note::new(960, 960, 45, 100)]))];
+        let mut read = |p: &str| std::fs::read(std::format!("../prisma/tests/sfz/{}", if p == "flauto.sfz" { "tiny.sfz" } else { p })).ok();
+        bank.record(&s, &mut |_| None);
+        assert!(bank.step(&mut read).is_none() && bank.zones(&s.tracks[t]).is_none() && bank.failed(&s.tracks[t]));
+        bank.retry();
+        let mut e = Engine::with(&s, 16_000, None, &mut bank);
+        bank.record(&s, &mut read);
+        // La nota piano ha due colpi che si alternano, dallo stesso file.
+        assert_eq!((bank.left(), bank.step(&mut read), bank.step(&mut read), bank.zones(&s.tracks[t]).is_some()), (3, Some(false), Some(false), false));
+        assert_eq!((bank.step(&mut read), bank.step(&mut read), bank.zones(&s.tracks[t]).is_some()), (Some(true), None, true));
+        let mut out = vec![0i16; 3200];
+        e.update(&s, None, &mut bank);
+        e.render(&mut out);
+        assert!(e.prep.zones[t].is_some() && out.iter().any(|x| x.abs() > 100));
+        bank.record(&s, &mut read);
+        assert_eq!(bank.left(), 0);
+        // Un altro strumento: quello di prima lascia la memoria.
+        s.tracks[t].set_patch(patch("Synth lead"));
+        bank.record(&s, &mut read);
+        assert!(bank.zones(&s.tracks[t]).is_none() && bank.sampler("flauto.sfz").is_none());
+    }
+
+    #[test]
+    fn a_sample_opens_only_as_long_as_its_notes() {
+        let data = (0..20_000).flat_map(|i| [i % 999, i % 999 + 9]).collect();
+        let wav = prisma::audio::wav::encode(&Pcm { rate: 48_000, channels: 2, data });
+        let (p, n) = first(&wav, 5_000).unwrap();
+        assert_eq!((p.channels, p.data.len(), n), (1, 5_000, 5_000));
+        let (p, n) = first(&wav, 50_000).unwrap();
+        assert_eq!((p.data.len(), n), (20_000, usize::MAX));
     }
 }

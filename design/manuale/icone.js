@@ -97,6 +97,10 @@ const SEGNI = [
   ['riproduci', 'Riproduci', 3, '<path class="pf" d="M5 3.3v9.4a.5.5 0 0 0 .8.4l7-4.7a.5.5 0 0 0 0-.8l-7-4.7a.5.5 0 0 0-.8.4z"/>'],
   ['pausa', 'Pausa', 3, '<rect class="p" x="4" y="3" width="2.5" height="10" rx=".6"/><rect class="p" x="9.5" y="3" width="2.5" height="10" rx=".6"/>'],
   ['ferma', 'Ferma', 3, '<rect class="p" x="3.5" y="3.5" width="9" height="9" rx="1"/>'],
+  // Un programma fermo a un punto di sosta: il puntino è la riga, la freccia dove si va.
+  ['scavalca', 'La prossima riga (F10)', 3, '<path d="M2.5 9.5a5.5 5.5 0 0 1 10.7-1.7"/><path d="M13.5 4.5v3.5H10"/><circle class="p" cx="8" cy="12" r="1.5"/>'],
+  ['entra', 'Dentro la funzione (F11)', 3, '<path d="M8 2v6.8m-3-3 3 3 3-3"/><circle class="p" cx="8" cy="12.5" r="1.5"/>'],
+  ['esci', 'Fuori dalla funzione (Maiusc F11)', 3, '<path d="M8 9.2v-7m-3 3 3-3 3 3"/><circle class="p" cx="8" cy="12.5" r="1.5"/>'],
   ['precedente', 'Precedente', 3, '<path d="M3.5 3v10"/><path class="pf" d="M12.5 3.6v8.8a.5.5 0 0 1-.8.4L5.6 8.4a.5.5 0 0 1 0-.8l6.1-4.4a.5.5 0 0 1 .8.4z"/>'],
   ['successivo', 'Successivo', 3, '<path d="M12.5 3v10"/><path class="pf" d="M3.5 3.6v8.8a.5.5 0 0 0 .8.4l6.1-4.4a.5.5 0 0 0 0-.8L4.3 3.2a.5.5 0 0 0-.8.4z"/>'],
   // Il passo uno (Ivan 21/12/2026, «I>»): stanghetta piena e triangolino; in Precedente e Successivo il triangolo grande batte sul filo.

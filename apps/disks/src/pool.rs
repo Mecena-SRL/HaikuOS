@@ -203,6 +203,30 @@ pub struct PoolVol {
     /// Byte oltre i quali il volume non cresce, e byte che nessun altro volume può prendere. 0: nessuno.
     pub quota: u64,
     pub reserve: u64,
+    /// I nomi dei file non distinguono maiuscole e minuscole.
+    pub nocase: bool,
+    pub seal: Seal,
+}
+
+/// Volume sigillato: si legge soltanto, e solo se la firma è buona.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seal {
+    #[default]
+    No,
+    /// Firma e contenuto a posto; numero di build firmato.
+    Good(u32),
+    /// Firma non valida o contenuto diverso: resta chiuso.
+    Bad,
+}
+
+impl Seal {
+    pub fn text(self) -> Option<String> {
+        match self {
+            Seal::No => None,
+            Seal::Good(b) => Some(format!("Sigillato: build {b}, firma valida. Si legge soltanto")),
+            Seal::Bad => Some("Il sigillo non torna: il volume resta chiuso".into()),
+        }
+    }
 }
 
 /// Nome mostrato del volume di sistema: non ha un limite, perché senza spazio il sistema non lavora.
@@ -224,6 +248,8 @@ pub enum PoolReq {
     Protect { name: String, protection: Protection },
     /// Limite e spazio garantito di un volume, in byte (0: nessuno).
     Limits { name: String, quota: u64, reserve: u64 },
+    /// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
+    Names { name: String, nocase: bool },
     /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
     /// Ripensamento: il disco che sta uscendo resta nel pool.
@@ -283,8 +309,9 @@ impl PoolInfo {
         let steps = (20..60).step_by(10).flat_map(|k| [1, 2, 5, 10, 20, 50, 100, 200, 500].map(|n: u64| n << k));
         core::iter::once(0).chain(steps.filter(|s| *s >= max / 1000 && *s <= max)).collect()
     }
+    /// Un volume sigillato non conta: se si perde, il sistema lo rifà.
     pub fn at_risk(&self) -> Vec<&str> {
-        self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
+        self.vols.iter().filter(|v| v.protection.tolerates() == 0 && v.seal == Seal::No).map(|v| v.name.as_str()).collect()
     }
     /// Controlla un nuovo volume: `Err` col motivo in italiano.
     pub fn check_new(&self, name: &str, p: Protection) -> Result<(), String> {

@@ -8,12 +8,14 @@
 //! solo per i blocchi condivisi esplicitamente (reflink e deduplica, come ReFS).
 
 use crate::acl::{self, Ace};
+use crate::fold::fold;
 use crate::blake3;
 use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
 use crate::crypto::{self, Keys, Rng};
 use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
 use crate::io::{Bitmap, Io, Red, Stats, Tier, LABEL};
+use crate::seal;
 use crate::ptr::{BlockPtr, Dva, KIND_DATA, MAX_COPIES, MAX_DVAS, MAX_PARITY};
 use crate::Error;
 use alloc::boxed::Box;
@@ -48,6 +50,9 @@ const V_SLOT: usize = 16 + 12 + 32 + 32;
 pub const K_ACL: u8 = 15;
 /// Nel campo dei permessi sul disco: l'inode ha regole di accesso.
 const MODE_ACL: u16 = 0x8000;
+/// Sigillo del volume (`seal`), in `(0, K_SEAL, n)`: 0 la firma, poi l'elenco a pezzi.
+pub const K_SEAL: u8 = 16;
+const SEAL_PIECE: usize = 3000;
 pub const K_REFCNT: u8 = 20;
 pub const K_DEDUP: u8 = 21;
 // Tipi di chiave nell'albero meta.
@@ -71,7 +76,7 @@ pub enum FileType {
 }
 
 impl FileType {
-    fn from(b: u8) -> Result<Self, Error> {
+    pub(crate) fn from(b: u8) -> Result<Self, Error> {
         match b {
             1 => Ok(FileType::File),
             2 => Ok(FileType::Dir),
@@ -201,6 +206,19 @@ pub struct DsInfo {
     /// Limite e spazio garantito in byte, contati come `used`. 0: nessuno.
     pub quota: u64,
     pub reserve: u64,
+    /// I nomi dei file non distinguono maiuscole e minuscole ([`crate::fold`]); restano scritti come li
+    /// ha dati chi li crea.
+    pub nocase: bool,
+    /// Sigillato ([`Pool::seal_volume`]): si legge solo dopo [`Pool::check_seal`] e non si cambia più.
+    pub sealed: bool,
+}
+
+/// Due nomi della cartella `dir` che senza maiuscole sarebbero lo stesso ([`Pool::set_nocase`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clash {
+    pub dir: String,
+    pub a: String,
+    pub b: String,
 }
 
 /// Blocchi di pool per scrivere `n` blocchi con la protezione `p` su `disks` dischi.
@@ -261,13 +279,13 @@ impl DsInfo {
         }
         w.u64(self.dedup_gen);
         // In coda e solo se serve: chi non lo conosce lo ignora.
-        let tail = self.used.is_some() || self.quota > 0 || self.reserve > 0;
+        let tail = self.used.is_some() || self.quota > 0 || self.reserve > 0 || self.nocase || self.sealed;
         if self.target.is_some() || tail {
             let g = self.goal();
             w.u8(g.copies).u8(g.parity);
         }
         if tail {
-            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1);
+            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1 | (self.nocase as u8) << 2 | (self.sealed as u8) << 3);
             w.u64(self.used.unwrap_or(0)).u64(self.quota).u64(self.reserve);
         }
         w.0
@@ -291,7 +309,7 @@ impl DsInfo {
         };
         let dedup_gen = r.u64()?;
         let mut target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
-        let (mut used, mut quota, mut reserve) = (None, 0, 0);
+        let (mut used, mut quota, mut reserve, mut nocase, mut sealed) = (None, 0, 0, false, false);
         if r.left() >= 25 {
             let f = r.u8()?;
             if f & 1 == 0 {
@@ -299,9 +317,11 @@ impl DsInfo {
             }
             let u = r.u64()?;
             used = (f & 2 != 0).then_some(u);
+            nocase = f & 4 != 0;
+            sealed = f & 8 != 0;
             (quota, reserve) = (r.u64()?, r.u64()?);
         }
-        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve })
+        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed })
     }
     /// Come si scrivono i blocchi nuovi: con la protezione d'arrivo, se sta cambiando.
     fn goal(&self) -> Props {
@@ -322,6 +342,46 @@ pub struct FsOpts<'a> {
     pub passphrase: Option<&'a [u8]>,
     /// Costo di Argon2id per la passphrase. `None`: predefinito (19 MiB, 2 passate).
     pub kdf: Option<crate::argon2::Params>,
+    /// Nomi che non distinguono maiuscole e minuscole ([`Pool::set_nocase`] lo cambia dopo).
+    pub nocase: bool,
+}
+
+/// Dove sta un nome in una cartella e come lo si riconosce fra quelli nella stessa chiave.
+struct Slot {
+    key: Key,
+    /// Come va scritto: com'è, o cifrato in una cassaforte.
+    disk: String,
+    keys: Option<Keys>,
+    /// Forma ripiegata, se il volume non distingue le maiuscole.
+    fold: Option<String>,
+}
+
+impl Slot {
+    fn is(&self, disk: &str) -> Result<bool, Error> {
+        Ok(match &self.fold {
+            Some(f) => fold(&open_name(self.keys.as_ref(), disk.into())?) == *f,
+            None => disk == self.disk,
+        })
+    }
+}
+
+/// Nome cifrato in una cassaforte, allungato a 32 byte ed esadecimale.
+fn seal_name(k: Option<&Keys>, name: &str) -> String {
+    let Some(k) = k else { return name.into() };
+    let mut n = name.as_bytes().to_vec();
+    n.resize((n.len() + 31) & !31, 0);
+    hex(&vseal(k, NAME_CTX, &n))
+}
+
+fn open_name(k: Option<&Keys>, disk: String) -> Result<String, Error> {
+    if k.is_none() {
+        return Ok(disk);
+    }
+    let mut n = vopen(k, NAME_CTX, unhex(&disk)?)?;
+    while n.last() == Some(&0) {
+        n.pop();
+    }
+    String::from_utf8(n).map_err(|_| Error::Corrupt)
 }
 
 struct Head {
@@ -342,6 +402,8 @@ struct Head {
     v: Vaults,
     /// File scritto con la deduplica anche se il dataset non la usa (`Pool::share`).
     share: Option<Ino>,
+    /// Volume sigillato: c'è solo dopo che il sigillo è stato controllato.
+    seal: Option<seal::Index>,
 }
 
 /// Cassaforti aperte (radice → chiave madre) e presenza di cassaforti (`None`: da leggere).
@@ -356,10 +418,14 @@ impl Head {
         self.tree.as_mut().ok_or(Error::Locked)
     }
     fn rw(&mut self) -> Result<&mut Tree, Error> {
-        if self.info.kind == DsKind::Snapshot {
+        if self.info.kind == DsKind::Snapshot || self.info.sealed {
             return Err(Error::ReadOnly);
         }
         self.t()
+    }
+    /// Un volume sigillato non si legge prima di averne controllato il sigillo.
+    fn trusted(&self) -> Result<(), Error> {
+        if self.info.sealed && self.seal.is_none() { Err(Error::BadSeal) } else { Ok(()) }
     }
     /// Il volume ha `n` blocchi in più.
     fn charge(&mut self, n: u64) {
@@ -981,7 +1047,7 @@ impl Pool {
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
-        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0 };
+        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0, nocase: opts.nocase, sealed: false };
         let mut keys = None;
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
@@ -997,7 +1063,7 @@ impl Pool {
             keys = Some((Keys::from_master(&master), salt));
         }
         let cfg = ds_cfg(&props, keys.as_ref().map(|k| k.0.clone()), self.io.ndevs());
-        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None };
+        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None };
         let now = self.now;
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
@@ -1026,7 +1092,7 @@ impl Pool {
             let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.goal(), None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
-            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None });
+            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None });
         }
         Ok(self.heads.get_mut(&ds).unwrap())
     }
@@ -1304,6 +1370,74 @@ impl Pool {
         self.sync()
     }
 
+    /// Il volume smette (o ricomincia) di distinguere le maiuscole nei nomi, file di adesso compresi. Se in
+    /// una cartella due nomi diventerebbero lo stesso dice quali e non cambia niente. Le cassaforti devono
+    /// essere aperte (`Locked`): i loro nomi stanno sotto un'altra chiave. Gli snapshot restano com'erano.
+    pub fn set_nocase(&mut self, ds: DsId, on: bool) -> Result<Option<Clash>, Error> {
+        let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
+        if i.kind != DsKind::Fs {
+            return Err(Error::Invalid);
+        }
+        if i.nocase == on {
+            return Ok(None);
+        }
+        if i.sealed {
+            return Err(Error::ReadOnly);
+        }
+        self.sync()?;
+        // Primo giro: solo lettura. Gli scontri, e quanto c'è da riscrivere.
+        let mut dirs = Vec::new();
+        let mut bytes = 0u64;
+        {
+            self.head(ds)?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            let mut todo = alloc::vec![(ROOT_INO, String::from("/"))];
+            while let Some((dir, path)) = todo.pop() {
+                let k = Self::fkeys(io, h, dir)?;
+                let mut seen: BTreeMap<String, String> = BTreeMap::new();
+                for (_, v) in h.t()?.range(io, Key::new(dir, K_DIRENT, 0), Key::new(dir, K_DIRENT + 1, 0))? {
+                    bytes += v.len() as u64 + 32;
+                    for (disk, ino, t) in dirents_dec(&v)? {
+                        let name = open_name(k.as_ref(), disk)?;
+                        if t == FileType::Dir {
+                            todo.push((ino, alloc::format!("{}/{}", path.trim_end_matches('/'), name)));
+                        }
+                        if on {
+                            if let Some(a) = seen.insert(fold(&name), name.clone()) {
+                                return Ok(Some(Clash { dir: path, a, b: name }));
+                            }
+                        }
+                    }
+                }
+                dirs.push(dir);
+            }
+        }
+        self.admit(ds, &|_, _| Ok((0, bytes, 0)))?;
+        let Pool { io, heads, infos, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        h.names += bytes;
+        h.info.nocase = on;
+        h.info_dirty = true;
+        infos.get_mut(&ds).unwrap().nocase = on;
+        for dir in dirs {
+            let k = Self::fkeys(io, h, dir)?;
+            let mut new: BTreeMap<Key, Vec<(String, Ino, FileType)>> = BTreeMap::new();
+            for (old, v) in h.t()?.range(io, Key::new(dir, K_DIRENT, 0), Key::new(dir, K_DIRENT + 1, 0))? {
+                for (disk, ino, t) in dirents_dec(&v)? {
+                    let s = Self::slot(h, dir, k.clone(), &open_name(k.as_ref(), disk)?);
+                    new.entry(s.key).or_default().push((s.disk, ino, t));
+                }
+                h.rw()?.remove(io, &old)?;
+            }
+            for (key, list) in new {
+                h.rw()?.insert(io, key, dirents_enc(&list))?;
+            }
+        }
+        self.sync()?;
+        Ok(None)
+    }
+
     /// Byte di file che si possono ancora scrivere nel volume, circa.
     pub fn available(&self, ds: DsId) -> Result<u64, Error> {
         let i = self.info(ds)?;
@@ -1487,12 +1621,15 @@ impl Pool {
         Ok(Some(Keys::from_master(&blake3::keyed(&m, r.take(16)?))))
     }
 
-    /// Nome come sta su disco: in una cassaforte cifrato (allungato a 32 byte) ed esadecimale.
-    fn vname(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<String, Error> {
-        let Some(k) = Self::fkeys(io, h, dir)? else { return Ok(name.into()) };
-        let mut n = name.as_bytes().to_vec();
-        n.resize((n.len() + 31) & !31, 0);
-        Ok(hex(&vseal(&k, NAME_CTX, &n)))
+    fn slot(h: &Head, dir: Ino, keys: Option<Keys>, name: &str) -> Slot {
+        let disk = seal_name(keys.as_ref(), name);
+        let fold = h.info.nocase.then(|| fold(name));
+        // La chiave viene dalla forma ripiegata, cifrata anch'essa: non dice niente del nome.
+        let hash = match &fold {
+            Some(f) => h.name_hash(seal_name(keys.as_ref(), f).as_bytes()),
+            None => h.name_hash(disk.as_bytes()),
+        };
+        Slot { key: Key::new(dir, K_DIRENT, hash), disk, keys, fold }
     }
 
     /// Un file entra in una cartella solo se è della stessa cassaforte (o ne è la radice): i
@@ -1506,42 +1643,51 @@ impl Pool {
     }
 
     fn dir_lookup(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<Option<(Ino, FileType)>, Error> {
-        let name = &Self::vname(io, h, dir, name)?;
-        let hk = h.name_hash(name.as_bytes());
-        let Some(v) = h.t()?.get(io, &Key::new(dir, K_DIRENT, hk))? else { return Ok(None) };
-        Ok(dirents_dec(&v)?.into_iter().find(|e| e.0 == *name).map(|e| (e.1, e.2)))
+        let k = Self::fkeys(io, h, dir)?;
+        let s = Self::slot(h, dir, k, name);
+        let Some(v) = h.t()?.get(io, &s.key)? else { return Ok(None) };
+        for e in dirents_dec(&v)? {
+            if s.is(&e.0)? {
+                return Ok(Some((e.1, e.2)));
+            }
+        }
+        Ok(None)
     }
 
     fn dir_add(io: &mut Io, h: &mut Head, dir: Ino, name: &str, ino: Ino, t: FileType) -> Result<(), Error> {
-        let name = &Self::vname(io, h, dir, name)?;
-        let k = Key::new(dir, K_DIRENT, h.name_hash(name.as_bytes()));
+        let k = Self::fkeys(io, h, dir)?;
+        let s = Self::slot(h, dir, k, name);
         let tree = h.rw()?;
-        let mut list = match tree.get(io, &k)? {
+        let mut list = match tree.get(io, &s.key)? {
             Some(v) => dirents_dec(&v)?,
             None => Vec::new(),
         };
-        if list.iter().any(|e| e.0 == *name) {
-            return Err(Error::Exists);
+        for e in &list {
+            if s.is(&e.0)? {
+                return Err(Error::Exists);
+            }
         }
-        list.push((name.clone(), ino, t));
-        tree.insert(io, k, dirents_enc(&list))?;
+        list.push((s.disk, ino, t));
+        tree.insert(io, s.key, dirents_enc(&list))?;
         Ok(())
     }
 
     fn dir_remove(io: &mut Io, h: &mut Head, dir: Ino, name: &str) -> Result<(), Error> {
-        let name = &Self::vname(io, h, dir, name)?;
-        let k = Key::new(dir, K_DIRENT, h.name_hash(name.as_bytes()));
+        let k = Self::fkeys(io, h, dir)?;
+        let s = Self::slot(h, dir, k, name);
         let tree = h.rw()?;
-        let mut list = dirents_dec(&tree.get(io, &k)?.ok_or(Error::NotFound)?)?;
-        let n = list.len();
-        list.retain(|e| e.0 != *name);
-        if list.len() == n {
-            return Err(Error::NotFound);
+        let mut list = dirents_dec(&tree.get(io, &s.key)?.ok_or(Error::NotFound)?)?;
+        let mut at = None;
+        for (i, e) in list.iter().enumerate() {
+            if s.is(&e.0)? {
+                at = Some(i);
+            }
         }
+        list.remove(at.ok_or(Error::NotFound)?);
         if list.is_empty() {
-            tree.remove(io, &k)?;
+            tree.remove(io, &s.key)?;
         } else {
-            tree.insert(io, k, dirents_enc(&list))?;
+            tree.insert(io, s.key, dirents_enc(&list))?;
         }
         Ok(())
     }
@@ -1564,6 +1710,7 @@ impl Pool {
         self.head(ds)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
+        h.trusted()?;
         Self::resolve(io, h, &split_path(path))
     }
 
@@ -1571,6 +1718,7 @@ impl Pool {
         self.head(ds)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
+        h.trusted()?;
         let mut st = Self::stat_in(io, h, ino)?;
         // La taglia può essere cresciuta con scritture ancora in memoria: è già nell'inode.
         st.ino = ino;
@@ -1690,15 +1838,8 @@ impl Pool {
         let k = Self::fkeys(io, h, dir)?;
         let mut out = Vec::new();
         for (_, v) in h.t()?.range(io, Key::new(dir, K_DIRENT, 0), Key::new(dir, K_DIRENT + 1, 0))? {
-            for (mut name, ino, ftype) in dirents_dec(&v)? {
-                if k.is_some() {
-                    let mut n = vopen(k.as_ref(), NAME_CTX, unhex(&name)?)?;
-                    while n.last() == Some(&0) {
-                        n.pop();
-                    }
-                    name = String::from_utf8(n).map_err(|_| Error::Corrupt)?;
-                }
-                out.push(DirEntry { name, ino, ftype });
+            for (name, ino, ftype) in dirents_dec(&v)? {
+                out.push(DirEntry { name: open_name(k.as_ref(), name)?, ino, ftype });
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1792,7 +1933,9 @@ impl Pool {
             return Err(Error::NotDir);
         }
         let (ino, t) = Self::dir_lookup(io, h, fdir, fname)?.ok_or(Error::NotFound)?;
-        if fdir == tdir && fname == tname {
+        // Stesso nome, forse con altre maiuscole: cambia solo come è scritto.
+        let same = fdir == tdir && (fname == tname || (h.info.nocase && fold(fname) == fold(tname)));
+        if same && !h.info.nocase {
             return Ok(());
         }
         Self::same_vault(io, h, ino, tdir)?;
@@ -1809,7 +1952,7 @@ impl Pool {
                 cur = Self::stat_in(io, h, cur)?.parent;
             }
         }
-        if let Some((dino, dt)) = Self::dir_lookup(io, h, tdir, tname)? {
+        if let Some((dino, dt)) = if same { None } else { Self::dir_lookup(io, h, tdir, tname)? } {
             if dino == ino {
                 return Ok(());
             }
@@ -1941,6 +2084,7 @@ impl Pool {
         self.head(ds)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
+        h.trusted()?;
         let parts = split_path(path);
         let mut ino = ROOT_INO;
         for i in 0..=parts.len() {
@@ -2131,6 +2275,7 @@ impl Pool {
         self.head(ds)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
+        h.trusted()?;
         let st = Self::stat_in(io, h, ino)?;
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
@@ -2145,6 +2290,7 @@ impl Pool {
         let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
         let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
         let keys = h.keys.clone();
+        let sums = h.seal.as_ref().map(|s| s.get(&ino).cloned().unwrap_or_default());
         let fk = Self::fkeys(io, h, ino)?;
         let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, last + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
         for rec in first..=last {
@@ -2201,6 +2347,9 @@ impl Pool {
                 }
             };
             let buf = if raw[i].is_some() { vopen(fk.as_ref(), rec, buf)? } else { buf };
+            if sums.as_ref().is_some_and(|s| s.get(rec as usize) != Some(&seal::record(&buf, st.size, rec))) {
+                return Err(Error::BadSeal);
+            }
             let a = (rec * REC as u64).max(off);
             let b = ((rec + 1) * REC as u64).min(end);
             let (a, b) = ((a - rec * REC as u64) as usize, (b - rec * REC as u64) as usize);
@@ -2561,7 +2710,7 @@ impl Pool {
                 let nk = h.name_key;
                 let salt = h.salt;
                 let cfg = ds_cfg(&c.props, Some(k.clone()), self.io.ndevs());
-                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None });
+                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None, seal: None });
             }
         }
         self.sync()?;
@@ -2580,7 +2729,7 @@ impl Pool {
         }
         self.sync()?;
         let mut info = self.infos[&ds].clone();
-        info.root = s.root;
+        (info.root, info.nocase, info.sealed) = (s.root, s.nocase, s.sealed);
         info.used = match s.used {
             None if info.quota > 0 || info.reserve > 0 => Some(self.count_used(s.root)?),
             u => u,
@@ -2591,7 +2740,7 @@ impl Pool {
         let locked = info.crypt.is_some() && keys.is_none();
         let cfg = ds_cfg(&info.goal(), keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
-        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None });
+        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None, seal: None });
         self.infos.insert(ds, info);
         self.sync()?;
         self.gc()?;
@@ -2630,6 +2779,210 @@ impl Pool {
             self.sync()?;
         }
         Ok(())
+    }
+
+    // ================= volumi sigillati =================
+
+    /// Tutto ciò che c'è nel volume tranne i contenuti, le cartelle prima di ciò che contengono. Oltre
+    /// `max` voci si ferma: un albero contraffatto può girare in tondo.
+    fn seal_walk(io: &mut Io, h: &mut Head, max: usize) -> Result<Vec<(Ino, seal::Entry)>, Error> {
+        if Self::vinfo(io, h, ROOT_INO)?.is_some() || h.v.any == Some(true) {
+            return Err(Error::Invalid);
+        }
+        let mut out = Vec::new();
+        let mut todo = alloc::vec![(ROOT_INO, String::from("/"), FileType::Dir)];
+        while let Some((ino, path, t)) = todo.pop() {
+            if out.len() >= max {
+                return Err(Error::BadSeal);
+            }
+            let st = Self::stat_in(io, h, ino)?;
+            if st.ftype != t {
+                return Err(Error::Corrupt);
+            }
+            let mut w = W::new();
+            acl::enc(&Self::acl_in(io, h, &st)?, &mut w);
+            let mut x = Vec::new();
+            for (_, v) in h.t()?.range(io, Key::new(ino, K_XATTR, 0), Key::new(ino, K_XATTR + 1, 0))? {
+                x.extend(Self::xattrs_dec(Some(v))?);
+            }
+            x.sort();
+            let extra = if st.acl || !x.is_empty() {
+                blake3::hash(&[w.0, Self::xattrs_enc(&x)].concat())
+            } else {
+                [0; 32]
+            };
+            if t == FileType::Dir {
+                let mut kids = Vec::new();
+                for (k, v) in h.t()?.range(io, Key::new(ino, K_DIRENT, 0), Key::new(ino, K_DIRENT + 1, 0))? {
+                    let l = dirents_dec(&v)?;
+                    // Una voce sotto la chiave di un altro nome si vedrebbe nell'elenco ma non si aprirebbe.
+                    if l.iter().any(|e| Self::slot(h, ino, None, &e.0).key != k) {
+                        return Err(Error::BadSeal);
+                    }
+                    kids.extend(l);
+                }
+                kids.sort_by(|a, b| b.0.cmp(&a.0));
+                todo.extend(kids.into_iter().map(|(n, i, t)| (i, alloc::format!("{}/{}", path.trim_end_matches('/'), n), t)));
+            }
+            let size = if t == FileType::Dir { 0 } else { st.size };
+            out.push((ino, seal::Entry { path, ftype: t, mode: st.mode, uid: st.uid, gid: st.gid, size, extra }));
+        }
+        Ok(out)
+    }
+
+    /// Firma ed elenco scritti nel volume.
+    fn seal_text(io: &mut Io, h: &mut Head) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let mut it = h.t()?.range(io, Key::new(0, K_SEAL, 0), Key::new(0, K_SEAL + 1, 0))?.into_iter();
+        let (k, sig) = it.next().ok_or(Error::BadSeal)?;
+        if k.off != 0 {
+            return Err(Error::BadSeal);
+        }
+        Ok((sig[1..].to_vec(), it.flat_map(|(_, v)| v[1..].to_vec()).collect()))
+    }
+
+    /// Le voci del volume devono essere quelle dell'elenco, una per una.
+    fn seal_index(io: &mut Io, h: &mut Head, list: Vec<(seal::Entry, Vec<seal::Hash>)>) -> Result<seal::Index, Error> {
+        let have = Self::seal_walk(io, h, list.len())?;
+        if have.len() != list.len() || have.iter().zip(&list).any(|(a, b)| a.1 != b.0) {
+            return Err(Error::BadSeal);
+        }
+        Ok(have.into_iter().zip(list).filter(|(e, _)| e.1.ftype != FileType::Dir).map(|(e, l)| (e.0, l.1)).collect())
+    }
+
+    fn seal_make(&mut self, ds: DsId) -> Result<(Vec<u8>, seal::Index), Error> {
+        let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
+        if i.crypt.is_some() {
+            return Err(Error::Invalid);
+        }
+        let nocase = i.nocase;
+        self.sync()?;
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let list = Self::seal_walk(io, heads.get_mut(&ds).unwrap(), usize::MAX)?;
+        let mut out = Vec::new();
+        let mut index = seal::Index::new();
+        for (ino, e) in list {
+            let mut recs = Vec::new();
+            for r in 0..e.records() {
+                recs.push(seal::record(&self.read(ds, ino, r * REC as u64, REC)?, e.size, r));
+            }
+            if e.ftype != FileType::Dir {
+                index.insert(ino, recs.clone());
+            }
+            out.push((e, recs));
+        }
+        Ok((seal::enc(nocase, &out), index))
+    }
+
+    /// Impronta di tutto il volume (nomi, permessi, regole, contenuti): è ciò che si firma. Uguale su
+    /// ogni computer, a parità di contenuto. Volumi cifrati e cartelle protette non si sigillano.
+    pub fn seal_digest(&mut self, ds: DsId) -> Result<[u8; 32], Error> {
+        Ok(blake3::hash(&self.seal_make(ds)?.0))
+    }
+
+    /// Sigilla il volume con la firma `sig` se `ok(impronta, firma)` la accetta; se no non cambia niente
+    /// (`BadSeal`). Da qui si legge soltanto; per cambiarlo se ne fa un altro ([`Pool::replace_fs`]).
+    pub fn seal_volume(&mut self, ds: DsId, sig: &[u8], ok: &dyn Fn(&[u8; 32], &[u8]) -> bool) -> Result<[u8; 32], Error> {
+        let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
+        if i.kind != DsKind::Fs || i.sealed {
+            return Err(Error::ReadOnly);
+        }
+        if sig.len() > seal::SIG_MAX {
+            return Err(Error::TooBig);
+        }
+        let (text, index) = self.seal_make(ds)?;
+        let sum = blake3::hash(&text);
+        if !ok(&sum, sig) {
+            return Err(Error::BadSeal);
+        }
+        self.admit_names(ds, (text.len() + sig.len() + 64 * (2 + text.len() / SEAL_PIECE)) as u64)?;
+        let Pool { io, heads, infos, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        for (n, b) in core::iter::once(sig).chain(text.chunks(SEAL_PIECE)).enumerate() {
+            h.rw()?.insert(io, Key::new(0, K_SEAL, n as u64), raw_val(b))?;
+        }
+        h.info.sealed = true;
+        h.info_dirty = true;
+        h.seal = Some(index);
+        infos.get_mut(&ds).unwrap().sealed = true;
+        self.sync()?;
+        Ok(sum)
+    }
+
+    /// Apre un volume sigillato: `ok(impronta, firma)` decide se la firma è buona, poi nomi, permessi e
+    /// taglie devono essere quelli firmati. I contenuti si controllano a ogni lettura. Finché non riesce il
+    /// volume non si legge (`BadSeal`).
+    pub fn check_seal(&mut self, ds: DsId, ok: &dyn Fn(&[u8; 32], &[u8]) -> bool) -> Result<[u8; 32], Error> {
+        self.head(ds)?;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        if !h.info.sealed {
+            return Err(Error::Invalid);
+        }
+        h.seal = None;
+        let (sig, text) = Self::seal_text(io, h)?;
+        let sum = blake3::hash(&text);
+        if !ok(&sum, &sig) {
+            return Err(Error::BadSeal);
+        }
+        let (nocase, list) = seal::dec(&text)?;
+        if nocase != h.info.nocase {
+            return Err(Error::BadSeal);
+        }
+        h.seal = Some(Self::seal_index(io, h, list)?);
+        Ok(sum)
+    }
+
+    /// Il sigillo è stato controllato da quando il pool è montato.
+    pub fn seal_checked(&self, ds: DsId) -> bool {
+        self.heads.get(&ds).is_some_and(|h| h.info.sealed && h.seal.is_some())
+    }
+
+    /// Cambia nome a un file system senza snapshot.
+    pub fn rename_fs(&mut self, ds: DsId, name: &str) -> Result<(), Error> {
+        if name.is_empty() || name.contains('@') || name.len() > NAME_MAX {
+            return Err(Error::BadName);
+        }
+        if self.find(name).is_some() {
+            return Err(Error::Exists);
+        }
+        if self.infos.get(&ds).ok_or(Error::NotFound)?.kind != DsKind::Fs {
+            return Err(Error::Invalid);
+        }
+        if !self.snapshots_of(ds).is_empty() {
+            return Err(Error::Busy);
+        }
+        self.set_name(ds, name)?;
+        self.sync()
+    }
+
+    fn set_name(&mut self, ds: DsId, name: &str) -> Result<(), Error> {
+        let h = self.head(ds)?;
+        h.info.name = name.into();
+        h.info_dirty = true;
+        self.infos.get_mut(&ds).unwrap().name = name.into();
+        Ok(())
+    }
+
+    /// `new` prende il nome di `old`, che sparisce: tutto o niente, anche se manca la corrente. `old` non
+    /// deve avere snapshot.
+    pub fn replace_fs(&mut self, new: DsId, old: DsId) -> Result<(), Error> {
+        let name = self.infos.get(&old).ok_or(Error::NotFound)?.name.clone();
+        let fs = |i: &DsInfo| i.kind == DsKind::Fs;
+        if new == old || !self.infos.get(&new).is_some_and(fs) || !fs(&self.infos[&old]) {
+            return Err(Error::Invalid);
+        }
+        if self.infos.values().any(|i| i.origin == old || i.origin == new && i.kind == DsKind::Snapshot) {
+            return Err(Error::Busy);
+        }
+        self.sync()?;
+        self.set_name(new, &name)?;
+        self.heads.remove(&old);
+        self.infos.remove(&old);
+        self.damaged.retain(|d| *d != old);
+        self.meta.remove(&mut self.io, &Key::new(old, M_DS, 0))?;
+        self.sync()?;
+        self.gc()
     }
 
     // ================= GC, scrub, verifica =================
@@ -3092,8 +3445,17 @@ impl Pool {
             }
             for (k, v) in &all {
                 if k.kind == K_DIRENT {
-                    for (n, ino, t) in dirents_dec(v)? {
-                        if h.name_hash(n.as_bytes()) != k.off {
+                    let list = dirents_dec(v)?;
+                    // Senza maiuscole la chiave viene dal nome in chiaro: in una cassaforte chiusa non si sa.
+                    let vault = Self::vinfo(io, h, k.obj)?.is_some();
+                    let known = !(vault && h.info.nocase);
+                    for (i, (n, ino, t)) in list.iter().enumerate() {
+                        let (ino, t) = (*ino, *t);
+                        let s = Self::slot(h, k.obj, None, n);
+                        if known && list[..i].iter().any(|e| s.is(&e.0) != Ok(false)) {
+                            rep.errors.push(alloc::format!("{}: nome {} doppio", name, n));
+                        }
+                        if known && s.key != *k {
                             rep.errors.push(alloc::format!("{}: nome {} nel secchio sbagliato", name, n));
                         }
                         match inodes.get(&ino) {
@@ -3109,6 +3471,12 @@ impl Pool {
                 }
                 if (k.kind == K_EXTENT || k.kind == K_XATTR || k.kind == K_ACL || (k.kind == K_VAULT && k.obj != 0)) && !inodes.contains_key(&k.obj) {
                     rep.errors.push(alloc::format!("{}: dati orfani dell'inode {}", name, k.obj));
+                }
+            }
+            if h.info.sealed {
+                let ok = Self::seal_text(io, h).and_then(|(_, b)| seal::dec(&b)).and_then(|(_, l)| Self::seal_index(io, h, l));
+                if let Err(e) = ok {
+                    rep.errors.push(alloc::format!("{}: contenuto diverso dal sigillo ({:?})", name, e));
                 }
             }
             for (ino, s) in &inodes {
@@ -3765,6 +4133,28 @@ impl Pool {
         h.salt = Some(salt);
         h.name_key = name_key(&salt);
         Ok(id)
+    }
+
+    /// Il volume che riceve prende i nomi come li ha lo snapshot che arriva.
+    pub(crate) fn received_nocase(&mut self, ds: DsId, on: bool) -> Result<(), Error> {
+        let h = self.head(ds)?;
+        h.info.nocase = on;
+        h.info_dirty = true;
+        self.infos.get_mut(&ds).unwrap().nocase = on;
+        Ok(())
+    }
+
+    /// Un volume ricevuto è sigillato se lo era quello inviato: l'elenco e la firma viaggiano col resto.
+    pub(crate) fn received_seal(&mut self, ds: DsId) -> Result<(), Error> {
+        self.head(ds)?;
+        let Pool { io, heads, infos, .. } = self;
+        let h = heads.get_mut(&ds).unwrap();
+        let on = h.t()?.get(io, &Key::new(0, K_SEAL, 0))?.is_some();
+        h.info.sealed = on;
+        h.info_dirty = true;
+        h.seal = None;
+        infos.get_mut(&ds).unwrap().sealed = on;
+        Ok(())
     }
 
     pub(crate) fn set_guid(&mut self, ds: DsId, guid: [u8; 16]) -> Result<(), Error> {

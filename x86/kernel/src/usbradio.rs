@@ -3,7 +3,8 @@
 //! loro, come l'audio e la rete, e non toccano quelli di tastiere e mouse; le richieste di controllo passano
 //! dal controller.
 use alloc::vec::Vec;
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::task::Poll;
 
 use crate::blkdev::Dma;
 use crate::timer::now_us;
@@ -11,6 +12,27 @@ use crate::xhci::{Dev, Events, Hc, Ring, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Al più tanti trasferimenti finiti tenuti da parte: i più vecchi sono di chi non li aspetta più.
 const DONE: usize = 64;
+
+/// Chi aspetta non ha fretta: chi lo fa avanzare può pensare ad altro fino al prossimo giro.
+pub static CALM: AtomicBool = AtomicBool::new(false);
+
+/// Aspetta che `f` dia un valore, guardando a ogni giro.
+pub async fn until<T>(calm: bool, mut f: impl FnMut() -> Option<T>) -> T {
+    core::future::poll_fn(|_| match f() {
+        Some(v) => Poll::Ready(v),
+        None => {
+            CALM.store(calm, Ordering::Relaxed);
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// Una pausa di `us` microsecondi.
+pub async fn pause(us: u64) {
+    let end = now_us() + us;
+    until(us > 500, || (now_us() >= end).then_some(())).await
+}
 
 pub struct Radio {
     host: usize,
@@ -119,15 +141,14 @@ impl Radio {
         Some(len.saturating_sub(self.done.remove(k).1))
     }
 
-    /// Aspetta il trasferimento `trb` entro l'istante `end`; a tempo scaduto resta in volo.
-    pub fn wait(&mut self, trb: u64, len: usize, end: u64) -> Option<usize> {
-        loop {
+    /// Aspetta il trasferimento `trb` entro l'istante `end`; a tempo scaduto resta in volo. `calm`: può volerci
+    /// molto (vedi `pause`).
+    pub async fn wait(&mut self, trb: u64, len: usize, end: u64, calm: bool) -> Option<usize> {
+        until(calm, || {
             let n = self.poll(trb, len);
-            if n.is_some() || self.dead || now_us() >= end {
-                return n;
-            }
-            core::hint::spin_loop();
-        }
+            (n.is_some() || self.dead || now_us() >= end).then_some(n)
+        })
+        .await
     }
 
     /// Non risponde più: da qui è fermo.
@@ -136,9 +157,9 @@ impl Radio {
     }
 
     /// Trasferimento intero, al più `us`: se non torna, il dispositivo è fermo.
-    pub fn xfer(&mut self, ring: &mut Ring, ep: u8, at: u64, len: usize, us: u64) -> Option<usize> {
+    pub async fn xfer(&mut self, ring: &mut Ring, ep: u8, at: u64, len: usize, us: u64) -> Option<usize> {
         let trb = self.push(ring, ep, at, len);
-        let n = self.wait(trb, len, now_us() + us);
+        let n = self.wait(trb, len, now_us() + us, false).await;
         self.dead |= n.is_none();
         n
     }

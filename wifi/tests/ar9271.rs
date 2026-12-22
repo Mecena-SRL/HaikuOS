@@ -1,4 +1,5 @@
 //! Chip simulato: registri come li descrive ath9k (reg.h), EEPROM con firma e MAC.
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::*;
 use std::collections::HashMap;
 
@@ -41,7 +42,7 @@ fn seal(mut e: Vec<u16>, swap: bool) -> Vec<u16> {
 }
 
 impl Regs for Chip {
-    fn read(&mut self, reg: u32) -> Option<u32> {
+    async fn read(&mut self, reg: u32) -> Option<u32> {
         if (0x2000..0x3000).contains(&reg) {
             // Come il firmware: la parola subito, e anche nel registro di stato.
             let w = self.eeprom.get(((reg - 0x2000) >> 2) as usize).copied().unwrap_or(0xffff);
@@ -50,7 +51,7 @@ impl Regs for Chip {
         }
         Some(*self.regs.get(&reg).unwrap_or(&0))
     }
-    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
         for &(r, v) in w {
             self.writes.push((r, v));
             self.regs.insert(r, v);
@@ -65,8 +66,8 @@ impl Regs for Chip {
         }
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
-    fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+    async fn delay_us(&mut self, _: u32) {}
+    async fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
         self.cmds.push((cmd, body.to_vec(), self.writes.len()));
         Some(())
     }
@@ -79,7 +80,7 @@ const SREV: u32 = 0x140 << 12 | 0x100 | 0xFF;
 fn identita_accensione_eeprom() {
     for swap in [false, true] {
         let mut c = Chip::new(SREV, swap);
-        let i = init(&mut c).unwrap();
+        let i = attendi(init(&mut c)).unwrap();
         assert_eq!((i.version, i.revision, i.mac, i.reg_domain, i.tx_gain_high, i.rx_mask), (0x140, 1, [0, 0x22, 0x33, 0x44, 0x55, 0x66], 0x37, false, 1));
         // Reset: forza sveglia, RTC giù e su, reset caldo del MAC e uscita.
         assert_eq!(&c.writes[..5], &[(0x704c, 3), (0x4000, 1), (0x7040, 0), (0x4000, 0), (0x7040, 1)]);
@@ -89,26 +90,26 @@ fn identita_accensione_eeprom() {
 
 #[test]
 fn altro_chip_o_rtc_spento() {
-    assert_eq!(init(&mut Chip::new(0x80 << 12 | 0xFF, false)), Err(HwError::NotAr9271(0x80, 0)));
+    assert_eq!(attendi(init(&mut Chip::new(0x80 << 12 | 0xFF, false))), Err(HwError::NotAr9271(0x80, 0)));
     let mut c = Chip::new(SREV, false);
     c.eeprom[0] = 0x1234;
-    assert_eq!(init(&mut c), Err(HwError::Eeprom(0x1234)));
+    assert_eq!(attendi(init(&mut c)), Err(HwError::Eeprom(0x1234)));
     // Somma di controllo sbagliata: rifiutata.
     let mut c = Chip::new(SREV, false);
     c.eeprom[64 + 20] ^= 1;
-    assert!(matches!(init(&mut c), Err(HwError::Eeprom(_))));
+    assert!(matches!(attendi(init(&mut c)), Err(HwError::Eeprom(_))));
     // RTC che non si accende: errore, non attesa infinita.
     struct Dead(Chip);
     impl Regs for Dead {
-        fn read(&mut self, r: u32) -> Option<u32> {
-            if r == 0x7044 { Some(0) } else { self.0.read(r) }
+        async fn read(&mut self, r: u32) -> Option<u32> {
+            if r == 0x7044 { Some(0) } else { self.0.read(r).await }
         }
-        fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
-            self.0.write(w)
+        async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+            self.0.write(w).await
         }
-        fn delay_us(&mut self, _: u32) {}
+        async fn delay_us(&mut self, _: u32) {}
     }
-    assert_eq!(init(&mut Dead(Chip::new(SREV, false))), Err(HwError::Timeout(0x7044)));
+    assert_eq!(attendi(init(&mut Dead(Chip::new(SREV, false)))), Err(HwError::Timeout(0x7044)));
 }
 
 #[test]
@@ -116,29 +117,29 @@ fn tabelle_iniziali() {
     let mut c = Chip::new(SREV, false);
     c.eeprom[64 + 15] = 0x0100; // txGainType = alta potenza
     c.eeprom = seal(c.eeprom.clone(), false);
-    assert!(init(&mut c).unwrap().tx_gain_high);
+    assert!(attendi(init(&mut c)).unwrap().tx_gain_high);
     let w: Vec<_> = ini_writes(false, false).collect();
     // 3 di preparazione + 303 modo + 33 guadagno + 325 comuni (righe delle tabelle di ath9k).
     assert_eq!(w.len(), 3 + 303 + 33 + 325);
     assert_eq!(w[3], (0x1030, 0x160)); // prima riga del modo, colonna 2G HT20
     assert_eq!(ini_writes(true, false).nth(3), Some((0x1030, 0x2c0)));
     c.writes.clear();
-    assert_eq!(write_all(&mut c, w.into_iter()), Ok(664));
+    assert_eq!(attendi(write_all(&mut c, w.into_iter())), Ok(664));
     assert_eq!(c.writes.len(), 664);
     // ANI: CCK_DETECT tiene i bit letti fuori dalla soglia.
     c.regs.insert(0xa208, 0xffff_ffc0);
-    ani_writes(&mut c, false).unwrap();
+    attendi(ani_writes(&mut c, false)).unwrap();
     assert_eq!(c.regs[&0xa208] & !0x3F, 0xffff_ffc0);
 }
 
 #[test]
 fn reset_sul_canale_6() {
     let mut c = Chip::new(SREV, false);
-    let info = init(&mut c).unwrap();
+    let info = attendi(init(&mut c)).unwrap();
     assert_eq!((info.rx_mask, info.tx_mask), (1, 1));
     c.regs.insert(0x7044, 0x2);
     c.writes.clear();
-    let s = reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: None }, true).unwrap();
+    let s = attendi(reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: None }, true)).unwrap();
     assert_eq!(s.def_antenna, 1);
     let w = &c.writes;
     let at = |x: (u32, u32)| w.iter().position(|&y| y == x).unwrap();
@@ -151,7 +152,7 @@ fn reset_sul_canale_6() {
     assert_eq!(c.regs[&0x9804], 0x3c0);
     assert_eq!(c.regs[&0x8048] & 0x0200_0020, 0x0200_0020);
     // A 40 MHz col secondario sopra: banda dinamica e lato.
-    reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: Some(true) }, false).unwrap();
+    attendi(reset::start(&mut c, &info, reset::Chan { mhz: 2437, ht40: Some(true) }, false)).unwrap();
     assert_eq!(c.regs[&0x9804], 0x3c0 | 0x14);
 }
 
@@ -160,13 +161,13 @@ fn reset_sul_canale_6() {
 #[test]
 fn sintonia_pendenza_spurie() {
     let mut c = Chip::new(SREV, false);
-    let mut info = init(&mut c).unwrap();
+    let mut info = attendi(init(&mut c)).unwrap();
     let ch6 = reset::Chan { mhz: 2437, ht40: None };
-    let s = reset::start(&mut c, &info, ch6, true).unwrap();
+    let s = attendi(reset::start(&mut c, &info, ch6, true)).unwrap();
     // Spuria a +3 MHz dal canale 6: (2440 - 2300) × 10.
     info.eep.bytes[100..102].copy_from_slice(&1400u16.to_le_bytes());
     info.eep.bytes[104..106].copy_from_slice(&0x8000u16.to_le_bytes());
-    reset::tune(&mut c, &info, ch6, s).unwrap();
+    attendi(reset::tune(&mut c, &info, ch6, s)).unwrap();
     assert_eq!(c.regs[&0x9814] >> 13, 0x540a << 4 | 3);
     assert_eq!(c.regs[&0x99d0] & 0x7_FFFF, 0x4ba2 << 4 | 3);
     for (r, v) in [(0x9980, 0), (0xa3b0, 0x300), (0x99d4, 0x300), (0x9988, 0x50000), (0xa3b8, 0x50000), (0x9908, 0)] {
@@ -174,7 +175,7 @@ fn sintonia_pendenza_spurie() {
     }
     // Spuria a -5 MHz.
     info.eep.bytes[100..102].copy_from_slice(&1320u16.to_le_bytes());
-    reset::tune(&mut c, &info, ch6, s).unwrap();
+    attendi(reset::tune(&mut c, &info, ch6, s)).unwrap();
     for (r, v) in [(0x9984, 0x4000), (0x999c, 0x4000), (0x9908, 0x5000_0000), (0xa3a8, 0x5000_0000), (0x9988, 0), (0xa3b0, 0)] {
         assert_eq!(c.regs[&r], v, "registro {:x}", r);
     }
@@ -183,7 +184,7 @@ fn sintonia_pendenza_spurie() {
     assert_eq!((c.regs[&0x8000], c.regs[&0x8004] & 0xFFFF), (0x4433_2200, 0x6655));
     // HT40+ sul canale 6: centro a 2447.
     let ht40 = reset::Chan { mhz: 2437, ht40: Some(true) };
-    reset::tune(&mut c, &info, ht40, s).unwrap();
+    attendi(reset::tune(&mut c, &info, ht40, s)).unwrap();
     assert_eq!(c.regs[&0x9814] >> 13, 0x53b2 << 4 | 3);
     assert_eq!(c.regs[&0x99d0] & 0x7_FFFF, 0x4b53 << 4 | 3);
 }
@@ -202,8 +203,8 @@ fn valori_della_scheda() {
     c.eeprom[h + 18] = 2 << 8 | 0x06; // db2 88, versione modale 89
     c.eeprom[h + 19] = 0x02; // ob_2 90
     c.eeprom = seal(c.eeprom.clone(), false);
-    let info = init(&mut c).unwrap();
-    reset::board(&mut c, &info, reset::Chan { mhz: 2412, ht40: None }).unwrap();
+    let info = attendi(init(&mut c)).unwrap();
+    attendi(reset::board(&mut c, &info, reset::Chan { mhz: 2412, ht40: None })).unwrap();
     assert_eq!(c.regs[&0x9964], 0x0110);
     assert_eq!(c.regs[&0x9844] >> 7 & 0x7F, 0x2c);
     assert_eq!((c.regs[&0x9848] >> 7 & 0x7F, c.regs[&0x9848] >> 14 & 0x7F), (20, 13));
@@ -219,11 +220,11 @@ fn cambio_di_canale() {
     let f: Vec<u16> = (1..=14).map(chan::mhz).collect();
     assert_eq!(f, [2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472, 2484]);
     let mut c = Chip::new(SREV, false);
-    let info = init(&mut c).unwrap();
+    let info = attendi(init(&mut c)).unwrap();
     c.regs.insert(0x7044, 0x2);
     c.writes.clear();
     let bss = Some(([0x02, 0x11, 0x22, 0x33, 0x44, 0x55], 0xc123));
-    chan::set(&mut c, &info, chan::chan(11), rx::FILTER_STA, bss).unwrap();
+    attendi(chan::set(&mut c, &info, chan::chan(11), rx::FILTER_STA, bss)).unwrap();
     // Come `ath9k_htc_set_channel`: firmware fermo, reset, ricezione, modo, interruzioni.
     let ids: Vec<u16> = c.cmds.iter().map(|x| x.0).collect();
     assert_eq!(ids, [4, 0xb, 0xd, 0xc, 0xf, 5]);
@@ -235,11 +236,11 @@ fn cambio_di_canale() {
     // Senza firmware il cambio si ferma subito.
     struct NoFw(Chip);
     impl Regs for NoFw {
-        fn read(&mut self, r: u32) -> Option<u32> { self.0.read(r) }
-        fn write(&mut self, w: &[(u32, u32)]) -> Option<()> { self.0.write(w) }
-        fn delay_us(&mut self, _: u32) {}
+        async fn read(&mut self, r: u32) -> Option<u32> { self.0.read(r).await }
+        async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> { self.0.write(w).await }
+        async fn delay_us(&mut self, _: u32) {}
     }
-    assert_eq!(chan::set(&mut NoFw(c), &info, chan::chan(1), 0, None), Err(HwError::Io));
+    assert_eq!(attendi(chan::set(&mut NoFw(c), &info, chan::chan(1), 0, None)), Err(HwError::Io));
 }
 
 /// Associati: registri come `ath9k_hw_write_associd` e `ath9k_hw_setrxfilter` (C eseguito).
@@ -247,7 +248,7 @@ fn cambio_di_canale() {
 fn associazione_nel_mac() {
     let mut c = Chip::new(SREV, false);
     c.regs.insert(0x0034, 0x15);
-    chan::join(&mut c, [0x02, 0x11, 0x22, 0x33, 0x44, 0x55], 0xc123).unwrap();
+    attendi(chan::join(&mut c, [0x02, 0x11, 0x22, 0x33, 0x44, 0x55], 0xc123)).unwrap();
     let r = |a| c.regs[&a];
     assert_eq!((r(0x8008), r(0x800c), r(0x803c), r(0x810c), r(0x0034)), (0x33221102, 0x1235544, 0x207, 0, 5));
 }

@@ -68,7 +68,9 @@ mod string;
 mod sys;
 mod thread;
 mod time;
+#[macro_use]
 mod unwind;
+mod cxx;
 mod wide;
 
 use core::arch::{asm, naked_asm};

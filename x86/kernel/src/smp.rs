@@ -278,12 +278,12 @@ impl hvideo::Team for Squadra {
     }
 }
 
-/// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
 /// ID APIC di ogni core logico (dal core stesso all'avvio); `NOBODY` finché non è pronto.
 static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(NOBODY) }; MAX_AP + 1];
 const NOBODY: u32 = u32::MAX;
 
-/// Sveglia solo il core logico `core`.
+/// Sveglia solo il core logico `core` (`idt::cpu`, non l'ID APIC di `corelock::core_id`: non coincidono
+/// se i core si accendono in un altro ordine, e sui PC con HT). Sicuro dentro un interrupt.
 pub fn wake_one(core: u32) {
     let Some(dest) = APIC_IDS.get(core as usize).map(|a| a.load(Ordering::Relaxed)) else { return };
     // SAFETY: APIC attivo se ci sono core secondari.
