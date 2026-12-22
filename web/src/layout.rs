@@ -12,6 +12,7 @@
 use crate::css::cascade::{Anim, ComputedStyle, Filter, Styles};
 use crate::css::values::Color;
 use crate::dom::{Document, NodeId};
+use crate::font::Face;
 use crate::image::ImageCache;
 use crate::math::{cos, sin};
 use crate::raster::Gradient;
@@ -83,18 +84,6 @@ pub enum BulletKind {
     Down,
 }
 
-/// Carattere di un testo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct Face {
-    /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
-    pub web: u8,
-    /// Famiglia di sistema: 0 senza grazie, 1 con le grazie, 2 monospazio.
-    pub kind: u8,
-    /// Peso chiesto, in centinaia (4 normale, 7 grassetto).
-    pub weight: u8,
-    pub italic: bool,
-}
-
 /// Raggi degli angoli (alto sinistra, alto destra, basso destra, basso sinistra), orizzontale e
 /// verticale.
 pub type Radii = [(f32, f32); 4];
@@ -113,7 +102,7 @@ pub enum Item {
         text: String,
         color: Color,
         size: f32,
-        face: Face,
+        face: Rc<Face>,
         base: f32,
         underline: bool,
         strike: bool,
@@ -634,30 +623,17 @@ impl Page {
     }
 }
 
-/// Misura del testo: la fornisce il backend grafico (font vettoriale); [`ApproxMeasure`] per i test.
+/// Chi usa il motore gli dà i caratteri di sistema, e quindi la misura del testo.
 pub trait TextMeasure {
-    /// Avanzamento di un carattere, in em; `web` sono i byte sfnt del carattere web, se c'è.
-    fn advance(&self, c: char, face: Face, web: Option<&[u8]>) -> f32;
-    /// Ascendente, discendente e spazio in più fra due righe, in em.
-    fn metrics(&self, _face: Face, _web: Option<&[u8]>) -> (f32, f32, f32) {
-        (0.8, 0.2, 0.2)
+    fn families(&self) -> &'static [crate::font::Family] {
+        &[]
     }
 }
 
-/// Larghezza media: 0,5 em per carattere (0,6 monospazio), +5% in grassetto.
+/// Nessun carattere: ogni lettera è larga 0,5 em (0,6 monospazio), +5% in grassetto. Per le prove.
 pub struct ApproxMeasure;
 
-impl TextMeasure for ApproxMeasure {
-    fn advance(&self, _c: char, face: Face, _web: Option<&[u8]>) -> f32 {
-        (if face.kind == 2 { 0.6 } else { 0.5 }) * if face.weight >= 6 { 1.05 } else { 1.0 }
-    }
-}
-
-/// Carattere che scrive un testo con lo stile `s`.
-pub fn face(s: &ComputedStyle, fonts: &[crate::font::WebFont]) -> Face {
-    let web = if fonts.is_empty() { 0 } else { crate::font::choose(fonts, &s.font_family, s.font_weight, s.italic) };
-    Face { web, kind: if s.monospace { 2 } else { s.serif as u8 }, weight: (s.font_weight / 100).clamp(1, 9) as u8, italic: s.italic }
-}
+impl TextMeasure for ApproxMeasure {}
 
 /// Indirizzo completo di una risorsa: è anche la chiave di `ImageCache`.
 pub fn resolve(base: Option<&Url>, href: &str) -> String {
@@ -675,8 +651,15 @@ pub struct Input<'a> {
     pub styles: &'a Styles,
     pub measure: &'a dyn TextMeasure,
     pub base: Option<&'a Url>,
-    pub images: Option<&'a ImageCache>,
+    pub images: &'a ImageCache,
     pub viewport: (f32, f32),
+}
+
+impl Input<'_> {
+    /// Caratteri che scrivono un testo con lo stile `s`.
+    pub fn face(&self, s: &ComputedStyle) -> Rc<Face> {
+        self.images.fonts.face(self.measure, crate::font::Want::of(s))
+    }
 }
 
 /// Impagina il documento alla larghezza della finestra (px CSS). Con `sizes` riceve anche le

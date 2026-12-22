@@ -11,13 +11,13 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_telefono::{minuti, Telefono, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_telefono::{minuti, Telefono, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 
 pub struct PhoneApp {
     pub t: Telefono,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Promemoria già dati al sistema (`Req::Alarms`).
@@ -33,7 +33,7 @@ impl Default for PhoneApp {
 
 impl PhoneApp {
     pub fn new() -> PhoneApp {
-        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
+        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
         a.sync();
         a
     }
@@ -72,10 +72,7 @@ impl App for PhoneApp {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.t.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k));
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
@@ -117,8 +114,8 @@ impl App for PhoneApp {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (M muto, R registra, T tastiera, B blocca…) prima del sistema; Ctrl+W, Q e S
     /// restano al sistema.
@@ -130,6 +127,9 @@ impl App for PhoneApp {
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         self.d.segui(f, cx.reqs);
         r
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.d.casella()

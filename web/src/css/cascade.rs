@@ -291,13 +291,17 @@ dialog:modal { position: fixed; top: 0; bottom: 0; height: fit-content; max-widt
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: .25em; overflow: auto; color: black; background-color: white; }
 input, button, select, textarea { font: 13.333px sans-serif; letter-spacing: normal; word-spacing: normal; text-transform: none; text-indent: 0; text-shadow: none; text-align: start; cursor: default; }
 input, textarea { cursor: text; }
+button, select, input:is([type=submit], [type=button], [type=reset], [type=checkbox], [type=radio], [type=search], [type=color]) { box-sizing: border-box; }
 input, button, select, textarea { border: 2px -hk-control #767676; padding: 1px 2px; border-radius: 3px; background-color: white; color: black; }
 button, input[type=submit], input[type=button], input[type=reset] { background-color: #efefef; padding: 1px 6px; text-align: center; }
-select { border-width: 1px; padding: 1px 4px; }
+select { border-width: 1px; padding: 0; }
+select[multiple], select[size]:not([size="0"], [size="1"]) { vertical-align: text-bottom; }
 textarea { border-width: 1px; padding: 2px; font-family: monospace; }
 input[type=checkbox], input[type=radio] { border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
+input[type=radio] { margin: 3px 3px 0 5px; }
 input[type=file], input[type=image], input[type=range] { border: 0; padding: 0; background: none; cursor: default; }
 input[type=range] { margin: 2px; }
+progress, meter { vertical-align: -.2em; }
 nobr { white-space: nowrap; }
 "#, svg_css!());
 
@@ -1442,7 +1446,7 @@ mod tests {
         assert_eq!(a.border_style[2], BorderStyle::Dashed);
         assert_eq!(a.border_color[3], Color::rgb(255, 0, 0));
         let b = style_of(&doc, &st, "b");
-        assert!(b.italic && b.bold() && b.monospace);
+        assert!(b.italic && b.bold() && b.font_family[1] == "monospace");
         assert_eq!(b.font_size, 12.0);
         assert_eq!(b.line_height_px(), 24.0);
         let c = style_of(&doc, &st, "c");

@@ -572,7 +572,7 @@ impl Server {
     /// alla riga.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
-        let l = self.lato.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.lato.isola(p, r, &th);
         let oc = p.clip_to(l);
         self.who_am_i(cx, p, l.x + 10, l.y + 8);
         p.restore(oc);
@@ -1124,11 +1124,11 @@ impl App for Server {
             self.nets = net::schede().iter().map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
             self.nets_t = cx.now_ms.max(1);
         }
-        let sb = if self.wide { ui::LATO } else { 0 };
+        let sb = ui::larghi(p, r.w, [self.wide, false])[0];
         let x0 = r.x + sb;
         let area0 = Rect::new(x0, r.y, r.r() - x0, r.h);
         if self.wide {
-            self.draw_side(cx, p, r);
+            self.draw_side(cx, p, Rect { w: sb, ..r });
         }
         self.side = self.hits.0.len();
         let area = area0.inset_xy(if self.wide { 20 } else { 12 }, 12);
@@ -1146,7 +1146,7 @@ impl App for Server {
         if !self.note.is_empty() {
             let t = *self.said.get_or_insert(cx.now_ms);
             if cx.now_ms.wrapping_sub(t) < SAID {
-                ui::notice(p, r, &self.note, &th);
+                ui::biglietto(p, r, &self.note, false, &th);
             } else {
                 self.note.clear();
                 self.said = None;

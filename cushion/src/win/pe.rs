@@ -54,6 +54,13 @@ impl Src {
     }
 }
 
+/// Funzioni di sistema per le eccezioni: le fa la libreria C, dentro il programma (`apps/hcrt/src/seh.rs`).
+pub(crate) const SEH: [&str; 19] = [
+    "RaiseException", "RtlRaiseException", "RtlCaptureContext", "RtlRestoreContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind", "RtlUnwind", "RtlUnwindEx",
+    "RtlPcToFileHeader", "RtlAddFunctionTable", "RtlDeleteFunctionTable", "RtlCaptureStackBackTrace", "AddVectoredExceptionHandler", "AddVectoredContinueHandler",
+    "RemoveVectoredExceptionHandler", "RemoveVectoredContinueHandler", "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "RaiseFailFastException",
+];
+
 /// Vero se `dll` è una delle tante forme della libreria C di Microsoft.
 fn is_crt(dll: &str) -> bool {
     ["api-ms-win-crt-", "msvcrt", "ucrtbase", "vcruntime"].iter().any(|p| dll.starts_with(p))
@@ -63,6 +70,11 @@ fn is_crt(dll: &str) -> bool {
 fn is_system(dll: &str) -> bool {
     const S: [&str; 20] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "user32", "gdi32", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version"];
     dll.starts_with("api-ms-win-") || S.iter().any(|s| dll.starts_with(s))
+}
+
+/// Vero se un programma può contare su `dll` (minuscolo): c'è già, o al suo posto ce n'è una nostra.
+pub fn known_dll(dll: &str) -> bool {
+    is_crt(dll) || is_system(dll)
 }
 
 /// `C:\X\Foo` → `foo.dll`.
@@ -251,7 +263,9 @@ impl Win {
                     break;
                 }
                 let (name, ord) = if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
-                let hit = match from {
+                let ours = from.is_none() && SEH.contains(&&*name);
+                let hit = match if ours { self.need(w, mem, folder, "msvcrt.dll", order, depth + 1)? } else { from } {
+                    Some(m) if ours => self.export(mem, m, &format!("k_{name}"), 0, 0)?,
                     Some(m) => self.export(mem, m, &name, ord, 0)?,
                     None => None,
                 };
@@ -293,7 +307,9 @@ impl Session {
         // PEB, parametri, riga di comando e ambiente.
         win.env = env.iter().filter_map(|e| core::str::from_utf8(e).ok()?.split_once('=')).map(|(k, v)| (k.into(), if v.starts_with('/') && k != "PATH" { to_win(v) } else { v.into() })).collect();
         let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
-        win.env.extend([("USERPROFILE".into(), home), ("TEMP".into(), "C:\\tmp".into()), ("TMP".into(), "C:\\tmp".into())]);
+        let (roaming, local) = (format!("{home}\\AppData\\Roaming"), format!("{home}\\AppData\\Local"));
+        let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", "AMD64"), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
+        win.env.extend(mie.map(|(k, v)| (k.into(), v.into())));
         if let Some(a) = args.first_mut() {
             *a = win.exe.clone().into_bytes();
         }

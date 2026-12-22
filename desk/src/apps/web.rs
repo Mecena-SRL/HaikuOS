@@ -13,16 +13,16 @@ use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
 use crate::paint::{Bitmap, Painter};
-use crate::text::{Face, Weight, PAGES};
+use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, rnd, surface::RgbSurface};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::{Item, TextMeasure};
+use web::layout::Item;
 
 /// Apre una connessione (host, porta, tls). Fornita dal kernel.
 pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
@@ -338,7 +338,7 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
-            pages: haiku_browser::view::Painter::new(PAGES),
+            pages: haiku_browser::view::Painter::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
             vid: (0, 0),
@@ -400,7 +400,7 @@ impl Web {
         self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
-        self.b.submit_address(&mut self.client, &PAGES);
+        self.b.submit_address(&mut self.client, &SYSTEM);
         self.moved(true);
     }
 
@@ -418,7 +418,7 @@ impl Web {
     fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
         let before = String::from(self.url());
         if f(self) {
-            self.b.pump(&mut self.client, &PAGES);
+            self.b.pump(&mut self.client, &SYSTEM);
             if self.url() != before {
                 self.moved(true);
             } else {
@@ -464,11 +464,9 @@ impl Web {
         f.hits.clear();
         let q = f.text.text.to_lowercase();
         let Some(page) = self.b.tab().page.as_ref().filter(|_| !q.is_empty()) else { return };
-        let fonts = self.b.tab().current().map_or(&[][..], |e| &e.images.fonts);
         for it in &page.items {
             let Item::Text { x, y, text, size, face, gap, .. } = it else { continue };
-            let web = fonts.get((face.web as usize).wrapping_sub(1)).map(|f| f.data.as_slice());
-            let width = |t: &str| t.chars().map(|c| PAGES.advance(c, *face, web) * size + gap.0 + if c == ' ' { gap.1 } else { 0.0 }).sum::<f32>();
+            let width = |t: &str| face.width(t, *size, *gap);
             let low = text.to_lowercase();
             // Le misure si prendono sul testo vero quando ha le stesse lettere.
             let src = if low.len() == text.len() { text.as_str() } else { low.as_str() };
@@ -782,12 +780,12 @@ impl Web {
                 };
                 let name = n.name.clone();
                 self.live(|w| {
-                    w.b.attach(&PAGES, id, &name, data);
+                    w.b.attach(&SYSTEM, id, &name, data);
                     true
                 });
             }
             None if files.is_empty() => self.live(|w| {
-                w.b.choose(&PAGES, id, k);
+                w.b.choose(&SYSTEM, id, k);
                 true
             }),
             None => {}
@@ -1010,7 +1008,7 @@ impl Web {
         let z = self.zoom_f();
         if (r.w, r.h, self.zoom, self.fs) != self.vp {
             self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.resize((r.w as f32 / z, r.h as f32 / z), &PAGES);
+            self.b.resize((r.w as f32 / z, r.h as f32 / z), &SYSTEM);
             self.gen += 1;
             self.found();
             self.reveal();
@@ -1290,7 +1288,7 @@ impl Web {
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
                 let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
                 if !self.open_pick(cx, id, at) {
-                    self.live(|w| w.b.activate(&mut w.client, &PAGES, id));
+                    self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
                 }
             } else {
                 self.ask(&u);
@@ -1300,13 +1298,13 @@ impl Web {
         // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
         if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
             match k {
-                Key::Char(c) => self.live(|w| w.b.type_text(&PAGES, c.encode_utf8(&mut [0; 4]))),
-                Key::Backspace => self.live(|w| w.b.type_text(&PAGES, "\u{8}")),
-                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &PAGES)),
+                Key::Char(c) => self.live(|w| w.b.type_text(&SYSTEM, c.encode_utf8(&mut [0; 4]))),
+                Key::Backspace => self.live(|w| w.b.type_text(&SYSTEM, "\u{8}")),
+                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &SYSTEM)),
                 Key::Esc | Key::Tab => {
                     self.b.tabs[self.b.active].focus = None;
                     self.live(|w| {
-                        w.b.refresh_live(&PAGES);
+                        w.b.refresh_live(&SYSTEM);
                         true
                     });
                 }
@@ -1525,7 +1523,7 @@ impl App for Web {
             p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
-            self.toast_r = ui::toast(p, body, t.0, th);
+            self.toast_r = ui::biglietto(p, body, t.0, true, th);
         }
         self.draw_shield(cx, p, th);
         self.draw_pick(p, th);
@@ -1617,7 +1615,7 @@ impl App for Web {
                 if self.open_pick(cx, id, at) {
                     return;
                 }
-                return self.live(|w| w.b.activate(&mut w.client, &PAGES, id));
+                return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
             }
             self.b.tabs[self.b.active].focus = None;
             open(self, cx, u);
@@ -1720,7 +1718,7 @@ impl App for Web {
             Some(2) => {
                 match self.pending.take().map(|p| p.0).unwrap_or_default() {
                     t if t.is_empty() => {
-                        self.b.reload(&mut self.client, &PAGES);
+                        self.b.reload(&mut self.client, &SYSTEM);
                         self.moved(false);
                     }
                     t => self.go(&t),
@@ -1888,7 +1886,7 @@ impl App for Web {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        let m = &PAGES;
+        let m = &SYSTEM;
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {

@@ -7,7 +7,6 @@ const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
 const GREEN: u8 = 7;
-const PICK: u8 = 14;
 /// Colore di ogni persona: sempre lo stesso per lo stesso nome.
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
 

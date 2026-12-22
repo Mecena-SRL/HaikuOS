@@ -8,6 +8,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use crate::font::Tag;
 
 /// Proprietà personalizzate (`--x`) con i valori già sostituiti.
 pub type Custom = BTreeMap<String, Rc<Vec<Cv>>>;
@@ -524,10 +525,14 @@ pub struct ComputedStyle {
     pub mono13: bool,
     pub font_weight: u16,
     pub italic: bool,
-    pub monospace: bool,
-    /// Famiglia con le grazie (`serif`, Georgia, Times…).
-    pub serif: bool,
     pub font_family: Rc<Vec<String>>,
+    /// `font-stretch`, in percento.
+    pub font_stretch: f32,
+    /// `font-variation-settings`.
+    pub font_axes: Rc<Vec<(Tag, f32)>>,
+    /// Funzioni OpenType accese (1) o spente (0), in ordine di importanza: il terzo numero dice da
+    /// quale proprietà vengono.
+    pub font_features: Rc<Vec<(Tag, u16, u8)>>,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     /// Allineamento dei blocchi figli (`<center>`, `align=…`): 0 nessuno, 1 centro, 2 destra.
@@ -680,9 +685,10 @@ impl ComputedStyle {
             mono13: false,
             font_weight: 400,
             italic: false,
-            monospace: false,
-            serif: false,
             font_family: Rc::default(),
+            font_stretch: 100.0,
+            font_axes: Rc::default(),
+            font_features: Rc::default(),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             align_blocks: 0,

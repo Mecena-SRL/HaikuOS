@@ -1,0 +1,15 @@
+# Memoria unificata nel kernel (docs/fusion-memory.md): RAM, RAM compressa, VRAM e SSD come un solo
+# spazio di pagine. Crate puro, come `vram/` e `fusion/`: workspace proprio, test con `cargo test`.
+[workspace]
+
+[package]
+name = "haiku-unimem"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chacha20poly1305 = { version = "0.10", default-features = false }
+
+[profile.test]
+opt-level = 2

@@ -4,7 +4,7 @@
 //! Il kernel dà la macchina con `set_hooks`; senza, i programmi Linux non partono e lo dicono.
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
-use crate::pacchetti::{self, SuDisco};
+use crate::pacchetti;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -41,6 +41,9 @@ pub fn set_hooks(h: Hooks) {
     // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
     unsafe { HOOKS = Some(h) };
 }
+/// Perché non si può, dove il kernel non dà la macchina.
+pub const MANCA: &str = "i programmi Linux e Windows non partono su questo computer";
+
 pub(crate) fn hooks() -> Option<Hooks> {
     // SAFETY: vedi `set_hooks`.
     unsafe { *core::ptr::addr_of!(HOOKS) }
@@ -99,9 +102,9 @@ impl Root {
     }
 
     /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi.
-    pub fn app(user: &str, d: SuDisco, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
+    pub fn app(user: &str, d: Rc<dyn Source>, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
         let mut r = Root::new(user, CASA);
-        r.metti("", &(Rc::new(d) as Rc<dyn Source>), c);
+        r.metti("", &d, c);
         if let Some(b) = casa {
             if let Some(Ok(c)) = capo_len(b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
                 r.metti(CASA, &(b.clone() as Rc<dyn Source>), &c);
@@ -415,8 +418,8 @@ impl Run {
     /// `path` e `cwd` sono percorsi come li vede il programma. `input`: quello che legge al posto della tastiera.
     /// `chi`: il nome sotto cui la persona gli concede i permessi.
     pub fn start(fs: &mut Fs, mut root: Root, chi: &str, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
-        let h = hooks().ok_or("i programmi Linux non partono su questo computer")?;
-        let m = (h.machine)().ok_or("i programmi Linux non partono su questo computer")?;
+        let h = hooks().ok_or(MANCA)?;
+        let m = (h.machine)().ok_or(MANCA)?;
         let (pages, heap) = (h.free)();
         root.tree.max = heap / 2;
         let bytes = |v: &str| v.as_bytes().to_vec();
@@ -444,13 +447,22 @@ impl Run {
     /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
     /// cartelle della persona che vede.
     pub fn app(fs: &mut Fs, n: u8, path: &str, monta: &[Id], args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
-        let (d, c) = pacchetti::a_pezzi(fs, n)?;
+        // Aperto senza installarlo: il pacchetto si fa adesso, in memoria, e di suo non resta niente.
+        let prova = pacchetti::in_prova(n);
+        let (d, c): (Rc<dyn Source>, Capo) = if prova {
+            let b = crate::exe::pacco(fs, pacchetti::file_di(fs, n).ok_or("Il file non c'è più.")?)?;
+            let c = crate::exe::leggi(&b).ok_or("Il file non si legge.")?.0;
+            (Rc::new(b), c)
+        } else {
+            let (d, c) = pacchetti::a_pezzi(fs, n)?;
+            (Rc::new(d), c)
+        };
         let id = pacchetti::chiave(n);
-        let casa = Rc::new(pacchetti::casa(&id).unwrap_or_default());
+        let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
-        r.casa = Some(casa);
+        r.casa = Some(casa).filter(|_| !prova);
         Ok(r)
     }
 

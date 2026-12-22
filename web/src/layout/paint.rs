@@ -8,7 +8,7 @@ use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, 
 use crate::css::syntax::parse_values;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
-use crate::math::sqrt;
+use crate::math::{floor, sqrt};
 use crate::raster::{Gradient, Kind as Way};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -650,7 +650,7 @@ impl<'a> Painter<'_, 'a> {
             BgImage::Grad(_) => (String::new(), None),
             BgImage::Url(u) => {
                 let k = self.l.resolve(u);
-                let Some((_, img)) = self.l.i.images.and_then(|c| c.find(&k)) else {
+                let Some((_, img)) = self.l.i.images.find(&k) else {
                     // Non ancora caricata: il browser legge da qui cosa scaricare.
                     return Some(Paint::Image { src: k, tile: a, repeat });
                 };
@@ -722,7 +722,7 @@ impl<'a> Painter<'_, 'a> {
         }
         let fill = self.fills.get((env.fill as usize).wrapping_sub(1)).filter(|_| s.color.a == 0).cloned();
         let it = Item::Text {
-            x, y, w: f.w, text: t.text.clone(), color: s.color, size: s.font_size, face: t.face, base: t.base, underline: t.deco.under, strike: t.deco.strike,
+            x, y, w: f.w, text: t.text.clone(), color: s.color, size: s.font_size, face: t.face.clone(), base: t.base, underline: t.deco.under, strike: t.deco.strike,
             line: t.deco.color.unwrap_or(s.color), gap: (s.letter_spacing, s.word_spacing + t.space), fill,
         };
         if let Some(h) = s.text_shadow.filter(|h| !h.color.is_transparent()) {
@@ -764,8 +764,7 @@ impl<'a> Painter<'_, 'a> {
         let Some(e) = self.l.i.doc.element(n) else { return };
         let kind = e.attr("type").unwrap_or("").to_ascii_lowercase();
         let num = |k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(d);
-        let (a, d) = self.l.metrics(s);
-        let mid = c.y + (c.h - a - d) / 2.0;
+        let mid = c.y + self.l.mid(c.h, s);
         match (e.name.as_str(), kind.as_str()) {
             ("svg", _) => {
                 let svg = svg::inline(self.l.i, n, c.w, c.h);
@@ -779,7 +778,7 @@ impl<'a> Painter<'_, 'a> {
                 let Some(img) = img else {
                     if matches!(e.name.as_str(), "img" | "input") {
                         out.push(Item::Image { rect: c, at: c, radius, src: Some(key), alt: alt.into() });
-                        let (at, lh) = (out.len(), self.l.line_h(s));
+                        let (at, (a, d), lh) = (out.len(), self.l.metrics(s), self.l.line_h(s));
                         self.label(n, s, alt.into(), c.x, c.y + (lh - a - d) / 2.0, s.color, out);
                         group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
                     }
@@ -857,12 +856,7 @@ impl<'a> Painter<'_, 'a> {
         } else {
             let st: &'a ComputedStyle = self.l.i.styles.extra.get(&(n, 3)).map_or(s, |p| p);
             let faint = Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color };
-            let hint = match kind {
-                "date" => "gg/mm/aaaa",
-                "datetime-local" => "gg/mm/aaaa, --:--",
-                "time" => "--:--",
-                _ => e.attr("placeholder").unwrap_or(""),
-            };
+            let hint = super::flow::date_hint(kind).or(e.attr("placeholder")).unwrap_or("");
             (hint.into(), st, if core::ptr::eq(st, s) { faint } else { st.color })
         };
         if text.is_empty() {
@@ -871,7 +865,7 @@ impl<'a> Painter<'_, 'a> {
         let (a, d) = self.l.metrics(st);
         let lh = self.l.line_h(st);
         let lines = if area { self.wrap(&text, st, c.w) } else { alloc::vec![text.replace('\n', " ")] };
-        let mut y = c.y + (if area { lh } else { c.h } - a - d) / 2.0;
+        let mut y = c.y + if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, st) };
         let at = out.len();
         for t in lines {
             if y > c.bottom() {
@@ -912,8 +906,8 @@ impl<'a> Painter<'_, 'a> {
         let (a, d) = self.l.metrics(s);
         let at = out.len();
         let clip = Item::Clip { rect: Some((c, SHARP)) };
-        if e.attr("multiple").is_some() || e.attr("size").and_then(|v| v.trim().parse::<u32>().ok()).is_some_and(|v| v > 1) {
-            let lh = self.l.line_h(s);
+        if super::flow::rows(e).is_some() {
+            let lh = super::flow::list_h(self.l.line_h(s), s);
             for (i, o) in opts.into_iter().enumerate() {
                 let y = c.y + lh * i as f32;
                 if y > c.bottom() {
@@ -922,18 +916,19 @@ impl<'a> Painter<'_, 'a> {
                 if on(o) {
                     out.push(Item::Rect { rect: Rect::new(c.x, y, c.w, lh), color: Color::rgb(0xcf, 0xe0, 0xfc) });
                 }
-                self.label(n, s, doc.text_content(o).trim().into(), c.x, y + (lh - a - d) / 2.0, s.color, out);
+                self.label(n, s, doc.text_content(o).trim().into(), c.x + 2.0, y + (lh - 1.0 - a - d) / 2.0, s.color, out);
             }
             group(out, at, &clip, &Item::Clip { rect: None });
             return;
         }
         let pick = opts.iter().copied().rfind(|&o| on(o)).or(opts.first().copied());
         let text = pick.map(|o| doc.text_content(o)).unwrap_or_default();
-        self.label(n, s, text.trim().into(), c.x, c.y + (c.h - a - d) / 2.0, s.color, out);
+        let y = c.y + self.l.mid(c.h, s);
+        self.label(n, s, text.trim().into(), c.x + if s.no_appearance { 0.0 } else { 4.0 }, y, s.color, out);
         group(out, at, &clip, &Item::Clip { rect: None });
         if !s.no_appearance {
-            let k = s.font_size * 0.6;
-            out.push(Item::Bullet { x: c.right() - k * 1.2, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Down, color: s.color });
+            let k = (s.font_size * 0.6).min(10.0);
+            out.push(Item::Bullet { x: c.right() - k - 4.0, y: c.y + (c.h - k) / 2.0, size: k, kind: BulletKind::Down, color: s.color });
         }
     }
 

@@ -5,6 +5,7 @@
 # q35: SeaBIOS al risveglio non riaccende PMBASE dell'ICH9, quindi lo spegnimento dopo S3 non
 # arriva e lo script chiude QEMU da sé. Le schede audio di QEMU dopo S3 vanno a scatti di decine di
 # millisecondi: qui conta che ripartano, non i vuoti.
+# 512 MB: con 128 il kernel ha 2 MB di heap, e le prove del suono spostano i conti di quelle dopo.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -12,7 +13,7 @@ KERNEL_FEATURES="prova-s3 audio-test" bash scripts/build.sh >/dev/null 2>&1 || e
 fail=0
 for m in pc q35; do
   rm -f build/s3.log build/s3.sock
-  timeout 120 qemu-system-x86_64 -M $m -smp 2 -m 128M -display none -device VGA,vgamem_mb=64 -no-reboot \
+  timeout 120 qemu-system-x86_64 -M $m -smp 2 -m 512M -display none -device VGA,vgamem_mb=64 -no-reboot \
     -drive file=build/haikuos.img,format=raw,index=0,media=disk -serial file:build/s3.log \
     -audiodev none,id=a,timer-period=1000 -device ich9-intel-hda -device hda-micro,audiodev=a -device AC97,audiodev=a \
     -qmp unix:build/s3.sock,server=on,wait=off &
@@ -44,7 +45,7 @@ except Exception: pass
 os._exit(0)
 PY
   wait $q; rc=$?
-  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 4 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -qv "vuoti"
+  if [ $rc -ne 124 ] && grep -qaF "[acpi] core secondari ripartiti" build/s3.log && [ "$(sed '1,/risveglio/d' build/s3.log | grep -ac 'audio .* [0-9]\{5,\} fotogrammi')" = 4 ] && ! grep -aF "[ERRORE]" build/s3.log | grep -v "vuoti"
   then echo "OK    sospensione S3 ($m)"; else echo "FALLITO sospensione S3 ($m, uscita $rc)"; tail -5 build/s3.log; fail=1; fi
 done
 bash scripts/build.sh >/dev/null 2>&1   # ripristina il kernel normale

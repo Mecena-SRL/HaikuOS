@@ -26,6 +26,7 @@ fn shot(d: &mut Desk, dir: &str, name: &str) {
 fn snap(d: &mut Desk, dir: &str, name: &str) {
     let (w, h) = (d.dw as usize, d.dh as usize);
     let mut buf = vec![0u32; w * h];
+    d.invalidate();
     let t0 = std::time::Instant::now();
     d.frame(&mut buf, w);
     let ms = t0.elapsed().as_millis();
@@ -400,6 +401,30 @@ fn main() {
         d.alarms.push((AppKind::Clock, now + 8 * 60, "Timer finito: Pasta".into()));
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
+    }
+    if want("annulla") {
+        // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
+        let mut d = new(10);
+        d.open(AppKind::Files, Some(d.fs.desktop));
+        let id = d.open(AppKind::Clock, None);
+        d.settle();
+        d.close(id);
+        d.tick(d.now + 1000);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_foglio");
+        // Il cartellino a capsula sotto il primo verbo del titolo.
+        let id = d.window_ids()[0];
+        if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 != "glifo") {
+            d.pointer(r.cx(), r.cy());
+            d.tick(d.now + 700);
+            shot(&mut d, &dir, "annulla_cartellino");
+        }
+        d.tick(d.now + 9000);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_file");
     }
     if want("protetta") {
         // Barra di sistema protetta: a tutto schermo la scritta per uscire, poi la password che
@@ -1602,6 +1627,16 @@ fn main() {
             typed(c, Some(40 + k), n);
         }
         shot(&mut d, &dir, "officina");
+        // I due posti laterali: F9 e Ctrl+Alt+I (sul foglio stretto si aprono sopra la schermata).
+        for (k, n) in [(0x11_0018, "officina_lato"), ('i' as u32 | 3 << 24, "officina_ispettore")] {
+            c.c.key(k);
+            shot(&mut d, &dir, n);
+            c.c.key(k);
+        }
+        c.c.menu(30);
+        "Scheda cliente".chars().for_each(|ch| _ = c.c.key(ch as u32));
+        shot(&mut d, &dir, "officina_domanda");
+        c.c.key(27);
         c.c.menu(31);
         shot(&mut d, &dir, "officina_risposta");
         c.c.piece = Some(5);
@@ -1926,6 +1961,7 @@ fn main() {
                 cores: 8,
                 ram_mb: 15900,
                 gpus: vec!["Intel 8086:9a49".into()],
+                audio: vec!["Realtek ALC256".into()],
                 arch: "x86-64",
             }
         }
@@ -1975,6 +2011,56 @@ fn main() {
             let mut d = new(10);
             d.open(k, None);
             shot(&mut d, &dir, &format!("desk_{n}"));
+        }
+    }
+    if want("lati") {
+        // La barra laterale delle app a cuore: com'è, e dopo F9 (chiusa, o aperta sopra sul foglio stretto).
+        for (n, k) in [("telefono", AppKind::Phone), ("posta", AppKind::Mail), ("appunti", AppKind::Notes), ("password", AppKind::Passwords), ("calendario", AppKind::Calendar), ("gestionale", AppKind::Base)] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}"));
+            d.key(Key::F(9), Mods::default());
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}_f9"));
+            // La rotella sopra la barra, poi una pagina: il messaggio e quello nuovo, l'evento nuovo.
+            d.event(Event::Wheel(-2));
+            d.settle();
+            shot(&mut d, &dir, &format!("lati_{n}_giu"));
+            d.key(Key::F(9), Mods::default());
+            if n == "posta" {
+                d.key(Key::Enter, Mods::NONE);
+                d.key(Key::Enter, Mods::NONE);
+                shot(&mut d, &dir, "lati_posta_pagina");
+                d.key(Key::Esc, Mods::NONE);
+            }
+            if n == "posta" || n == "calendario" {
+                d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+                shot(&mut d, &dir, &format!("lati_{n}_nuovo"));
+            }
+        }
+    }
+    if want("bordi") {
+        // Il bordo dei posti in ogni app: la maniglia sotto il puntatore, tirato tutto largo e tutto stretto.
+        for (n, k) in [("file", AppKind::Files), ("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("dischi", AppKind::Disks), ("caratteri", AppKind::Fonts), ("telefono", AppKind::Phone), ("posta", AppKind::Mail), ("appunti", AppKind::Notes), ("password", AppKind::Passwords), ("calendario", AppKind::Calendar), ("gestionale", AppKind::Base)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.settle();
+            d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+            shot(&mut d, &dir, &format!("bordi_{n}"));
+            for (l, x) in [(0u8, 900), (0, 0), (1, 0), (1, 2000)] {
+                let Some((b, _)) = d.bordo_di(id, l) else { println!("{n}: niente bordo {l}"); continue };
+                d.pointer(b.cx(), b.cy());
+                if x == 900 {
+                    shot(&mut d, &dir, &format!("bordi_{n}_sopra"));
+                }
+                d.event(Event::Button { left: true, right: false, middle: false });
+                d.pointer(x, b.cy());
+                shot(&mut d, &dir, &format!("bordi_{n}_{l}_{x}"));
+                d.event(Event::Button { left: false, right: false, middle: false });
+                shot(&mut d, &dir, &format!("bordi_{n}_fine"));
+                println!("{n} {l} -> {:?}", d.bordo_di(id, l).map(|b| b.1));
+            }
         }
     }
     // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.
@@ -3023,6 +3109,7 @@ fn main() {
         // Senza `settle`: l'eco dura 3 s.
         let (w, h) = (d.dw as usize, d.dh as usize);
         let mut buf = vec![0u32; w * h];
+        d.invalidate();
         d.frame(&mut buf, w);
         png::write(&format!("{}/desk_sigillo_{}x{}.png", dir, w, h), w, h, &buf);
         let f = d.frame_of(id).unwrap();

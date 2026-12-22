@@ -14,6 +14,7 @@ pub mod mem;
 pub mod net;
 mod sys;
 mod win;
+pub use win::known_dll;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -410,11 +411,11 @@ impl Session {
                 if let Trap::Page(a, _) = trap {
                     Self::fetch(&mut self.cache, w, &mut p.mem, a);
                 }
-                let (sig, at) = match trap {
-                    Trap::Syscall => (0, 0),
+                let (sig, at, need) = match trap {
+                    Trap::Syscall => (0, 0, 0),
                     Trap::Page(a, need) if p.mem.fault(a, need) => continue,
-                    Trap::Page(a, _) => (11, a),
-                    Trap::Signal(s) => (s as u64, 0),
+                    Trap::Page(a, need) => (11, a, need),
+                    Trap::Signal(s) => (s as u64, 0, 0),
                     Trap::Slice => return true,
                     Trap::Killed => {
                         self.code = Some(128 + 9);
@@ -422,7 +423,7 @@ impl Session {
                     }
                 };
                 if sig != 0 {
-                    if self.fault(t, sig, at) {
+                    if self.win_fault(t, sig, at, need).unwrap_or_else(|| self.fault(t, sig, at)) {
                         return true;
                     }
                     continue;

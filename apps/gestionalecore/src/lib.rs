@@ -19,7 +19,7 @@ pub use haiku_archivio::{Bad, Base, Kind};
 use haiku_md::vault::Layout;
 use haiku_md::Val;
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
-pub use haiku_testo::{Metrics, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, Posti, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_FONT, SYS_WHEEL};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
 
 /// Tipi dei campi come si chiamano a schermo, nell'ordine della scelta.
@@ -86,6 +86,9 @@ pub(crate) enum Hit {
     Day(u32),
     /// Scheda: riga nuova nella tabella figlia, già collegata alla riga aperta.
     NewChild(usize),
+    /// I pulsanti di una domanda: Annulla e il verbo.
+    No,
+    Yes,
 }
 
 pub struct Gestionale {
@@ -95,6 +98,8 @@ pub struct Gestionale {
     /// Da salvare (la scrivania lo rimette a falso).
     pub changed: bool,
     pub m: Metrics,
+    /// Barra laterale e ispettore di Officina.
+    pub posti: Posti,
     pub t: usize,
     /// Vista salvata della tabella, o tutte le righe.
     pub view: Option<usize>,
@@ -137,6 +142,8 @@ pub struct Gestionale {
     /// Pezzi proposti dal Costruttore, in attesa del sì.
     pub plan: Vec<haiku_archivio::piano::Pezzo>,
     pub(crate) scroll: i32,
+    /// La riga scelta coi tasti va tenuta in vista.
+    pub(crate) segui: bool,
     pub(crate) hits: Vec<([i32; 4], Hit)>,
 }
 
@@ -179,7 +186,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, posti: Posti::lato(560), t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, segui: false, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -282,6 +289,7 @@ impl Gestionale {
         (self.sel, self.col) = (Some(r), 0);
         self.edit = Some(String::new());
         self.page = self.narrow();
+        self.segui = true;
     }
 
     /// Scrive la cella aperta. Falso se il valore non va (l'avviso dice perché).
@@ -353,6 +361,7 @@ impl Gestionale {
         let c = cols.iter().position(|&x| x == self.col).unwrap_or(0) as i32;
         self.sel = Some(rows[(at + dr).clamp(0, rows.len() as i32 - 1) as usize]);
         self.col = cols[(c + dc).clamp(0, cols.len() as i32 - 1) as usize];
+        self.segui = true;
     }
 
     fn remove_row(&mut self) {
@@ -449,6 +458,9 @@ impl Gestionale {
 
     /// Un messaggio della scrivania: se l'ha usato.
     pub fn key(&mut self, k: u32) -> bool {
+        if (self.ask.is_none() || k & K_SYS != 0) && self.posti.key(k, &self.m) {
+            return true;
+        }
         if k & K_SYS != 0 {
             if k & SYS_WHEEL != 0 {
                 self.scroll = (self.scroll - (k as u8 as i8 as i32) * 40).max(0);
@@ -628,10 +640,13 @@ impl Gestionale {
 
     pub(crate) fn click_hit(&mut self, h: Hit) -> bool {
         self.writing = false;
+        self.posti.scelto();
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
         match h {
+            Hit::No => return self.key(27),
+            Hit::Yes => return self.key(13 | K_CTRL),
             Hit::Table(t) => self.open_table(t),
             Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map, self.scroll, self.filtro) = (Some(k), None, None, false, 0, None),
             Hit::Rule(k) => self.msg = self.rule_test(k),
@@ -640,7 +655,7 @@ impl Gestionale {
             Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Answer(c) => self.answer_q(0, c),
             Hit::Piece(i) => self.piece = Some(i),
-            Hit::Map => self.map = !self.map,
+            Hit::Map => (self.map, self.scroll) = (!self.map, 0),
             Hit::Filter(t, f, v) => {
                 let new = Some((t, f, v));
                 self.filtro = if self.filtro == new { None } else { new };

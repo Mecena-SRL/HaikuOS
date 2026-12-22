@@ -915,7 +915,7 @@ impl App for Photos {
         }
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::toast(p, r, t, &th);
+            self.toast_r = ui::biglietto(p, r, t, true, &th);
         }
     }
 

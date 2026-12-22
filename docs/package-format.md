@@ -13,12 +13,12 @@ mettere quel file in Applicazioni; toglierla è portarlo nel Cestino. Niente scr
 |---|---|---|
 | `.hpk` | HaikuOS | parte |
 | `.hlw` | Linux | parte: la prepara questo computer dai pacchetti di Ubuntu ([compat-layer.md](compat-layer.md) §0) |
-| `.hwin` | Windows | come sopra, strato da fare |
+| `.hwin` | Windows | fatto sul posto da un `.exe` ([compat-layer.md](compat-layer.md) §0.1) |
 | `.hmac` | Mac | come sopra, per ultimo |
 
 Il contenitore è lo stesso per tutti: cambia `origin` nel manifest. Se il nome del file dice un sistema e il
 manifest un altro, il pacchetto è rifiutato (un'app Linux non si traveste da nostra). Android per ora usa
-`.hpk` con `origin = "android"`. Un `.exe` aperto direttamente arriverà con lo strato Windows.
+`.hpk` con `origin = "android"`. Un `.exe` si apre o si installa direttamente.
 
 ## 2. Formato
 

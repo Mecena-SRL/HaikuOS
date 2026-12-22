@@ -1796,9 +1796,12 @@ impl App for Files {
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         self.stretto = !crate::stile::lato_a_fianco(r.w);
         self.side_over &= self.stretto;
-        let sb = if self.stretto || !(self.places || self.folders) { 0 } else { ui::LATO };
+        // Ispettore (regola di sistema): a fianco se ci sta, se no sopra il contenuto da destra (più sotto).
+        let barra = !self.stretto && (self.places || self.folders);
+        self.info_sopra = self.info && r.w - if barra { ui::LATO } else { 0 } < ui::ISPETTORE + crate::stile::CONTENUTO_MIN;
+        let [sb, iw] = ui::larghi(p, r.w, [barra, self.info && !self.info_sopra]);
         if sb > 0 {
-            let sr = ui::isola(p, Rect::new(r.x, r.y + 1, sb, r.h - 1), &th);
+            let sr = ui::posto(p, 0, Rect::new(r.x, r.y + 1, sb, r.h - 1), &th);
             self.draw_sidebar(cx, p, sr);
         } else {
             self.side.clear();
@@ -1874,10 +1877,7 @@ impl App for Files {
             }
             p.fill(Rect::new(tr.x, tr.y, tr.w, 1), th.sep);
         }
-        // Ispettore (regola di sistema): a fianco se ci sta, se no sopra il contenuto da destra (più sotto).
-        let a_fianco = main.w >= ui::ISPETTORE + crate::stile::CONTENUTO_MIN;
-        self.info_sopra = self.info && !a_fianco;
-        let (info_r, main) = if self.info && a_fianco { main.split_right(ui::ISPETTORE) } else { (Rect::default(), main) };
+        let (info_r, main) = main.split_right(iw);
         let np = self.tab().panes.len();
         let active = self.tab().active;
         for i in 0..np {
@@ -1894,7 +1894,7 @@ impl App for Files {
         // Ispettore di sistema (isola a destra, con la ×).
         self.info_x = Rect::default();
         if !info_r.is_empty() {
-            let ir = ui::isola(p, info_r, &th);
+            let ir = ui::posto(p, 1, info_r, &th);
             let d = self.pane().dir;
             match self.pane().sel.last().copied().filter(|&s| cx.fs.exists(s)).or(Some(d).filter(|&d| d < VIRT && cx.fs.exists(d))) {
                 Some(s) => self.draw_info(cx, p, ir.inset(16), s),
@@ -1942,14 +1942,12 @@ impl App for Files {
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::toast(p, main, t, &th);
+            self.toast_r = ui::biglietto(p, main, t, true, &th);
         }
         // Errore temporaneo.
         if let Some((e, t)) = &self.err {
             if cx.now_ms.wrapping_sub(*t) < 3000 {
-                let er = Rect::new(main.cx() - 160, main.b() - 44, 320, 32);
-                p.rrect(er, 8, rgba(0xC8553D, 230));
-                p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Regular);
+                ui::biglietto(p, main, e, false, &th);
             }
         }
         // Menu interno (sottocartelle) sopra a tutto, dentro la finestra.

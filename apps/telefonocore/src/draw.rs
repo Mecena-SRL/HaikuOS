@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{cerca, item, label, menu, nums, put_str, rect, scelta, verb, Lato, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{cerca, item, label, menu, put_str, rect, scelta, segno, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -33,14 +33,6 @@ const S_PLAY: u8 = 26;
 /// Segni dei comandi in chiamata, nell'ordine di `COMANDI`.
 const S_CMD: [u8; 6] = [2, S_PAD, 12, S_REC, S_PAUSE, S_BELL];
 const KEYS: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
-
-fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
-    if o.len() + 8 <= MAX_PAINT {
-        o.push(7);
-        nums(o, &[x, y]);
-        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
-    }
-}
 
 /// Larghezza stimata di un testo (la scrivania misura, il cuore no): per centrare e andare a capo.
 fn est(t: &str, fs: i32) -> i32 {
@@ -115,7 +107,7 @@ impl Telefono {
             };
         }
         // Tablet: la colonna del telefono e a destra la scelta; scrivania: anche le viste a sinistra.
-        let lat = if f == 3 { Lato::largo(w) } else { 0 };
+        let lat = self.posti().larghi(&self.m)[0];
         if lat > 0 {
             self.laterale(o, [0, 0, lat, h]);
         }
@@ -138,7 +130,7 @@ impl Telefono {
     fn elenco(&mut self, o: &mut Vec<u8>, [x, y0, w, h]: [i32; 4]) {
         let (fs, sm, f) = (self.m.fs, self.sm(), self.forma());
         let mut y = y0 + 10;
-        if f <= 2 {
+        if self.posti().larghi(&self.m)[0] == 0 {
             let pref: Vec<String> = self.preferiti().iter().map(|c| c.name.clone()).collect();
             let cw = (w - 24) / 5;
             for (i, n) in pref.iter().enumerate() {
@@ -280,7 +272,8 @@ impl Telefono {
 
     /// Scrivania: le viste a sinistra (filtri, Protezione, numeri bloccati) coi conti.
     fn laterale(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        let mut l = Lato::new(o, col, &self.m);
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         let (fe, fi) = self.fermate();
         let altre = matches!(self.pagina, Pagina::Protezione | Pagina::Bloccati);
         let voci = [("Chiamate", S_CLOCK, 0), ("Perse", S_IN, self.perse()), ("Segreteria", S_VM, 0), ("Registrazioni", S_REC, 0), ("Spam", S_BLOCK, 0), ("Protezione", S_SHIELD, fe + fi), ("Numeri bloccati", S_LOCK, self.bloccati.len())];
@@ -297,6 +290,7 @@ impl Telefono {
             let r = l.voce(o, (s, 0), t, &n, on as u8 | ((i == 1) as u8) << 2);
             self.hits.push((r, h));
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Una tessera della tastiera: cifra grande, lettere piccole; quella appena premuta si accende.
@@ -881,10 +875,11 @@ impl Telefono {
         item(o, 6, sel, "Ctrl B", if b { "Sblocca il numero" } else { "Blocca il numero" });
         item(o, 7, sel, "", "Segnala come spam");
         item(o, 8, sel, "Canc", "Elimina dalla cronologia");
-        menu(o, "Visualizza");
+        menu(o, "Vista");
         for (i, f) in FILTRI.iter().enumerate() {
             item(o, 10 + i as u16, ((self.filtro == i as u8) as u8) << 1, "", f);
         }
+        self.posti().declare(o, &self.m);
         if let Some(c) = &self.cur {
             menu(o, "Chiamata");
             if self.squilla() {

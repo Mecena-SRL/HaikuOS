@@ -11,6 +11,8 @@
 extern crate alloc;
 
 pub mod ac97;
+pub mod catalog;
+mod catalog_gen;
 pub mod conform;
 pub mod engine;
 pub mod fmt;

@@ -45,7 +45,7 @@ istruzioni che si fermano nel nostro codice: la funzione è scritta lì, in Rust
 file e terminale del cuscinetto. Stessa sandbox: il programma vede solo la cartella in cui si è (`C:\` è la sua radice finta).
 
 **Le librerie** (`cushion/src/win/pe.rs`): una `.dll` accanto al programma si carica come su Windows. La libreria C di Microsoft
-(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da 210 KB e 686 funzioni che gira
+(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da 230 KB e 720 funzioni che gira
 **dentro il programma**, quindi un suo difetto non tocca il sistema. Le funzioni di sistema più chiamate (ultimo errore, dati
 per thread, serrature libere) si fermano nel passaggio stesso, senza disturbare il kernel (`fast` in `win.rs`): jq su 200 000
 numeri è sceso da 20 s a 0,4 s sul banco di prova.
@@ -56,16 +56,31 @@ numeri è sceso da 20 s a 0,4 s sul banco di prova.
 | yq 4.44.6 (Go) | funziona | funziona | legge, converte e modifica file |
 | jq 1.7.1 (C, UCRT) | funziona | funziona | filtri, date, espressioni regolari, matematica |
 
+**Eccezioni** (`apps/hcrt/src/seh.rs`, `cxx.rs`), anche loro dentro il programma: C++ di MinGW e di Visual C++ (tabelle di prima
+del 2019 e di oggi), panic di Rust ripresi con `catch_unwind`, errori ripresi con `recover` in Go, `__try`/`__except`/`__finally`, gestori `AddVectoredExceptionHandler`,
+`dynamic_cast` e `typeid`. Un errore della CPU (indirizzo sbagliato, divisione per zero, `int3`) arriva al programma come su
+Windows: il sistema mette registri ed eccezione sul suo stack e salta a `haiku_fault` (`win_fault` in `win.rs`). Se nessuno la
+prende il programma si chiude e il Terminale dice perché. Le tabelle di oggi non le scrive nessun compilatore libero: la lettura è
+controllata su 450 funzioni di librerie vere (senza eseguirle), l'esecuzione su un nostro programma con le tabelle riscritte
+(`apps/win/cpp-ms4.py`). Un programma vero di Visual C++ con eccezioni non è ancora stato eseguito.
+
 Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
 
-**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, eccezioni (C++, SEH, `catch_unwind`), libreria
+**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
-rete, avviare altri programmi, codice generato al volo. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
-scrive, l'ora è UTC. Prossimi passi: eccezioni, `.hwin` (un file solo in Applicazioni), poi le finestre.
+rete, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+scrive, l'ora è UTC. Prossimo passo: le finestre.
+
+**App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
+(gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma, le sue `.dll` prese dalla
+stessa cartella, nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
+casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Se manca una `.dll`, o è a 32 bit,
+.NET o con le finestre, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
-(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`.
+(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`; un `.exe`
+installato, ritrovato dopo il riavvio e lanciato: `x86/scripts/test-hpk.sh`.
 
 ## 1. Proposta raccomandata
 
@@ -124,7 +139,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). Poi `.hwin`, eccezioni, finestre.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Poi finestre.
 
 ## 6. Da verificare
 

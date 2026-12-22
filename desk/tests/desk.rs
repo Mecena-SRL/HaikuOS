@@ -1486,7 +1486,7 @@ fn informazioni_come_gnome() {
     use haiku_desk::apps::settings::{Pane, Settings};
     use haiku_desk::sysinfo::{self, Hw};
     fn macchina() -> Hw {
-        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], arch: "x86-64" }
+        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
     }
     // Il nome del processore perde marchi, frequenza e parole inutili.
     assert_eq!(sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), "Intel Core i7-1165G7");
@@ -3091,7 +3091,12 @@ fn l_indice_entra_fino_in_fondo() {
     render(&mut d);
     assert!(d.tick(1100));
     render(&mut d);
-    assert!(!d.tick(1500));
+    // Arrivato si ferma: ancora un paio di fotogrammi per l'ultimo cambiamento, poi niente.
+    for t in 1500..1503 {
+        d.tick(t);
+        render(&mut d);
+    }
+    assert!(!d.tick(1503));
 }
 
 #[test]
@@ -5126,4 +5131,46 @@ fn i_campi_delle_app_a_comandi_sono_quelli_del_sistema() {
         d.cursor == haiku_desk::app::Cursor::Text
     });
     assert!(y.is_some(), "sui campi c'è la barra a I");
+}
+
+/// Il bordo di barra laterale e ispettore si trascina in ogni app allo stesso modo: ognuna ricorda la
+/// sua misura, due clic rimettono quella di partenza, e al contenuto restano sempre 320 punti.
+#[test]
+fn il_bordo_dei_posti_si_trascina() {
+    let mut d = desk(1280, 800);
+    for (k, base) in [(AppKind::Files, 220), (AppKind::Fonts, 220), (AppKind::Notes, 220), (AppKind::Mail, 220)] {
+        let id = d.open(k, None);
+        d.settle();
+        d.set_frame(id, Rect::new(100, 60, 1000, 640));
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!(w, base, "{k:?}");
+        // Premere e basta non cambia niente; tirare sì, fino ai suoi estremi.
+        let t = d.tables_text();
+        d.click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!(t, d.tables_text(), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), b.cx() + 80, b.cy());
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!((w, t == d.tables_text()), (300, false), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), 1050, b.cy());
+        render(&mut d);
+        assert_eq!(d.bordo_di(id, 0).unwrap().1, 400);
+        // Resta scelta per quell'app, anche dopo un nuovo avvio.
+        let mut e = desk(1280, 800);
+        e.load_tables(&d.tables_text());
+        let i2 = e.open(k, None);
+        e.settle();
+        e.set_frame(i2, Rect::new(100, 60, 1000, 640));
+        render(&mut e);
+        render(&mut e);
+        assert_eq!(e.bordo_di(i2, 0).unwrap().1, 400, "{k:?} dopo il riavvio");
+        let b = d.bordo_di(id, 0).unwrap().0;
+        d.double_click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!((d.bordo_di(id, 0).unwrap().1, d.tables_text().contains("posti ")), (base, false));
+        d.close(id);
+        d.settle();
+    }
 }

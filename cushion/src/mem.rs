@@ -208,7 +208,10 @@ impl Mem {
     /// Guasto di pagina del programma: vero se ora l'accesso può riuscire.
     pub fn fault(&mut self, a: u64, need: u8) -> bool {
         let ok = self.page(a, need).is_ok();
-        self.dirty.push(a & !(PAGE - 1));
+        // Un indirizzo che non è di nessuno (anche fuori dallo spazio dei programmi) non tocca le tabelle.
+        if ok {
+            self.dirty.push(a & !(PAGE - 1));
+        }
         ok
     }
 
@@ -384,5 +387,17 @@ impl Mem {
     /// Pagine vere in uso.
     pub fn used(&self) -> usize {
         self.pages.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un indirizzo che il kernel non può mettere nelle tabelle non ci deve arrivare: è un errore del programma.
+    #[test]
+    fn fuori_dallo_spazio() {
+        let mut m = Mem::default();
+        assert!(!m.fault(1 << 63, R) && !m.fault(0x10, R) && m.dirty.is_empty());
     }
 }

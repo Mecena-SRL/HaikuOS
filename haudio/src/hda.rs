@@ -8,6 +8,7 @@
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 
+use crate::catalog;
 use crate::fmt::Fmt;
 use crate::hal::{rates, wait, Bus, Card, Config, Error, Kind, Lap, Mem, Port};
 
@@ -97,8 +98,8 @@ impl Hda {
     /// Accende il controller e legge i codec. `None`: non risponde o non ha prese.
     pub fn new(mut bus: Box<dyn Bus>) -> Option<Hda> {
         let cap = bus.read(GCAP, 2) as usize;
-        // Versione 1.0: l'unica che esiste.
-        if cap == 0xFFFF || bus.read(GCAP + 2, 2) != 0x100 {
+        // Versione 1: l'unica che esiste. Un byte solo: letta insieme alla minore, in QEMU viene zero.
+        if cap == 0xFFFF || bus.read(GCAP + 3, 1) != 1 {
             return None;
         }
         let (cmd, bdl) = (bus.dma(4096)?, bus.dma(4096)?);
@@ -392,21 +393,24 @@ fn path(ws: &[Widget], from: u8, goal: &dyn Fn(&Widget) -> bool, max: usize) -> 
 
 fn name(id: u32) -> String {
     let brand = match id >> 16 {
-        0x10EC => "Realtek ALC",
-        0x8086 => "Intel HDMI ",
-        0x10DE => "NVIDIA HDMI ",
-        0x1002 => "AMD HDMI ",
+        0x1AF4 => return "HDA virtuale".into(),
+        0x10EC => "Realtek ",
         0x1013 => "Cirrus Logic ",
         0x14F1 => "Conexant ",
-        0x1106 => "VIA ",
-        0x111D => "IDT ",
+        0x111D | 0x8384 => "IDT ",
         0x11D4 => "Analog Devices ",
         0x1102 => "Creative ",
-        0x1AF4 => return "HDA virtuale".into(),
-        v => return format!("HDA {v:04x}:{:04x}", id & 0xFFFF),
+        0x1002 => "AMD ",
+        0x10DE => "NVIDIA ",
+        0x8086 => "Intel ",
+        _ => "",
     };
-    // Realtek mette nel numero il nome del chip così com'è.
-    if id >> 16 == 0x10EC { format!("{brand}{:x}", id & 0xFFFF) } else { format!("{brand}{:04x}", id & 0xFFFF) }
+    match catalog::codec(id) {
+        Some(n) => format!("{brand}{n}"),
+        // Realtek mette nel numero il nome del chip così com'è.
+        None if id >> 16 == 0x10EC => format!("{brand}ALC{:x}", id & 0xFFFF),
+        None => format!("{brand}HDA {:04x}:{:04x}", id >> 16, id & 0xFFFF),
+    }
 }
 
 /// Parola di formato della specifica (3.7.1): base, moltiplicatore, divisore, bit, canali.

@@ -101,7 +101,7 @@ fn inline_styles_links_and_br() {
     let p = page("<!DOCTYPE html><p>uno <b>due</b> <a href='../x.html'>tre</a><br>quattro</p>", PSP);
     let items: Vec<&Item> = p.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if !text.trim().is_empty())).collect();
     match items[1] {
-        Item::Text { text, face, .. } => assert!(text == "due" && face.weight == 7),
+        Item::Text { text, face, .. } => assert!(text == "due" && face.want.weight == 700),
         _ => unreachable!(),
     }
     match items[2] {

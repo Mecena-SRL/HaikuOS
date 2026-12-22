@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, tasto, Lato, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
+use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, pagina, put_str, rect, scelta, segno, verb, ACCENT, FIELD, tasto, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
@@ -24,14 +24,6 @@ fn cut(s: &str, n: usize) -> &str {
 /// Testo dell'utente in `w` coi puntini, non tradotto.
 fn fit(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
-}
-
-fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
-    if o.len() + 8 <= MAX_PAINT {
-        o.push(7);
-        nums(o, &[x, y]);
-        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
-    }
 }
 
 fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
@@ -80,7 +72,8 @@ impl Portachiavi {
 
     /// Cassetti: in cima la Salute (cerchio col numero), poi ognuno col suo conto.
     fn drawers(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
-        let mut l = Lato::new(o, col, &self.m);
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         let (lh, sm) = (self.m.lh, self.small());
         let (score, bad) = self.health();
         let hr = [l.r[0] + 6, l.y, l.r[2] - 12, lh * 3];
@@ -104,6 +97,7 @@ impl Portachiavi {
             let r = l.voce(o, (s, 0), n, &format!("{}", self.count(*d)), (*d == self.drawer) as u8);
             self.hit(r, Hit::Drawer(i));
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Lista: Cerca (se non la disegna il sistema nel titolo), poi le voci con tessera, nome,
@@ -133,7 +127,7 @@ impl Portachiavi {
             let t = match (self.find.is_empty(), self.drawer) {
                 (false, _) => "Nessun risultato",
                 (_, Drawer::Health) => "Nessun problema: bravo",
-                _ => "Nessuna voce · Ctrl+N per aggiungerne una",
+                _ => "Nessuna voce",
             };
             label(o, x + 16, y0 + 10, w - 32, 0, TEXT3, 8, t);
         }
@@ -444,9 +438,11 @@ impl Portachiavi {
                 self.list(o, [0, 0, w, h]);
             }
         } else {
-            let sw = Lato::largo(w);
+            let sw = self.posti().larghi(&self.m)[0];
             let lw = (w * 30 / 100).clamp(230, 320);
-            self.drawers(o, [0, 0, sw, h]);
+            if sw > 0 {
+                self.drawers(o, [0, 0, sw, h]);
+            }
             rect(o, [sw + lw, 0, 1, h], 0, SEP);
             self.list(o, [sw, 0, lw, h]);
             let r = [sw + lw + 1, 0, w - sw - lw - 1, h];
@@ -455,6 +451,11 @@ impl Portachiavi {
             } else {
                 self.sheet(o, r);
             }
+        }
+        if let Some((_, col)) = self.posti().sopra(&self.m) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            self.drawers(o, col);
         }
         if let Some(a) = self.ask {
             rect(o, [0, 0, w, h], 0, VELO);
@@ -499,10 +500,8 @@ impl Portachiavi {
             o.push(3);
             item(o, 11, 0, "Ctrl F", "Cerca");
             if self.narrow() && self.page {
-                verb(o, 33, 0, 4, "Esc", "Indietro");
+                pagina(o, 33, "");
                 verb(o, 2, none, 11, "Ctrl E", "Modifica");
-                o.push(8);
-                put_str(o, "");
             } else {
                 verb(o, 1, 0, 3, "Ctrl N", "Nuova");
                 if !self.narrow() {
@@ -514,6 +513,7 @@ impl Portachiavi {
                 cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.view.len() });
             }
         }
+        self.posti().vista(o, &self.m);
         o.push(4);
         put_str(o, &self.status());
     }

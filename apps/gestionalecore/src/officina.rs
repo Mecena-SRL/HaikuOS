@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{label, rect, user};
 use haiku_archivio::deduci::{deduci, rispondi};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
-use haiku_testo::draw::{button, Lato, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, occhiello, scelta, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
 pub const ELEMENTI: [&str; 8] = ["Casella", "Numero", "Data", "Sì o no", "Scelta", "Testo lungo", "Totale", "Riga ripetuta"];
@@ -279,10 +279,28 @@ impl Gestionale {
         }
     }
 
-    pub(crate) fn paint_officina(&mut self, o: &mut Vec<u8>, w: i32, h: i32, fs: i32) {
-        let (lw, rw) = (Lato::largo(w), fs * 21);
-        // Sinistra: schermate ed elementi.
-        let mut l = Lato::new(o, [0, 0, lw, h], &self.m);
+    /// Tre posti (bibbia §7): schermate ed elementi, la schermata, il dietro col Filo. Dove non stanno a
+    /// fianco i due laterali si aprono sopra (`Posti`).
+    pub(crate) fn paint_officina(&mut self, o: &mut Vec<u8>, h: i32, fs: i32) {
+        let [lw, rw] = self.posti.larghi(&self.m);
+        let r = self.posti.opera(o, &self.m);
+        self.paint_opera(o, r, fs);
+        if lw > 0 {
+            self.paint_lato(o, [0, 0, lw, h]);
+        }
+        if rw > 0 {
+            self.paint_dietro(o, [self.m.w - rw, 0, rw, h], fs);
+        }
+        if let Some((k, col)) = self.posti.sopra(&self.m) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            if k == 0 { self.paint_lato(o, col) } else { self.paint_dietro(o, col, fs) }
+        }
+    }
+
+    fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         l.occhiello(o, "Schermate");
         for (k, s) in self.base.screens.iter().enumerate() {
             let r = l.voce(o, (S_FINESTRA, 0), &s.0, "", 2 | (self.screen == Some(k) && !self.map) as u8);
@@ -298,130 +316,195 @@ impl Gestionale {
             let r = l.voce(o, (S_PIU, 0), e, "", 0);
             self.hits.push((r, Hit::Element(i)));
         }
-        // Centro: la schermata.
-        let (cx, cw) = (lw, w - lw - rw);
-        rect(o, [cx, 0, cw, h], 0, SOFT);
+        self.posti.fine(o, l, &mut self.hits[n..]);
+    }
+
+    /// Quel che scorre finisce dove finisce l'isola.
+    fn bordi(&self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
+        rect(o, [x, 0, w, y], 0, WINDOW);
+        rect(o, [x, y + h, w, self.m.h - y - h], 0, WINDOW);
+    }
+
+    fn paint_opera(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let [x, y, w, h] = r;
         let form = self.screen.and_then(|k| self.base.screens.get(k)).map(|s| (s.0.clone(), form_of(&s.1)));
-        match form {
-            _ if self.map => self.paint_map(o, [cx + 24, 24, cw - 48, h - 48], fs),
-            Some((name, Some((t, fields)))) => self.paint_form(o, [cx + 30, 30, cw - 60, h - 60], fs, &name, &t, &fields),
+        let vuota = match form {
+            _ if self.map => {
+                self.paint_map(o, [x + 24, y + 18, w - 48, h - 36], fs);
+                return self.bordi(o, r);
+            }
+            Some((name, Some((t, fields)))) => {
+                self.paint_form(o, r, fs, &name, &t, &fields);
+                return self.bordi(o, r);
+            }
             Some(_) => {
                 let k = self.screen.unwrap_or(0);
-                self.screen_view(o, [cx, 0, cw, h], fs, k);
-                if self.base.screens[k].1.is_empty() {
-                    label(o, cx + 24, h / 2, cw - 48, fs, TEXT3, 0, "Cruscotto vuoto: posa i pezzi a sinistra e scrivi cosa vuoi vedere.");
+                self.screen_view(o, r, fs, k);
+                self.bordi(o, r);
+                if !self.base.screens[k].1.is_empty() {
+                    return;
                 }
+                ("Il cruscotto è vuoto", "Posa un pezzo dalla barra laterale e scrivi cosa vuoi vedere.")
             }
-            _ => label(o, cx + 30, h / 2, cw - 60, fs, TEXT3, 0, "Nuova schermata a sinistra, poi posa gli elementi: il dietro si fa da sé."),
+            _ => ("Nessuna schermata", "Creane una e posa gli elementi: il dietro si fa da sé."),
+        };
+        // Larghezze a stima, per centrare: grassetto e corpo.
+        let cw = |s: &str, f: i32, k: i32| (s.chars().count() as i32 * f * k / 100).min(w - 32);
+        let (a, b) = (cw(vuota.0, fs + 3, 56), cw(vuota.1, fs, 46));
+        label(o, x + (w - a) / 2, y + h / 2 - fs * 2, w - 32, fs + 3, TEXT, 1, vuota.0);
+        label(o, x + (w - b) / 2, y + h / 2 + 4, w - 32, fs, TEXT2, 0, vuota.1);
+        if self.screen.is_none() {
+            let bt = [x + (w - fs * 12) / 2, y + h / 2 + fs * 2 + 10, fs * 12, self.m.riga()];
+            button(o, bt, true, "Nuova schermata");
+            self.hits.push((bt, Hit::NewScreen));
         }
-        // Destra: il dietro, la domanda, il Filo.
-        let rx = w - rw;
-        rect(o, [rx, 0, rw, h], 0, WINDOW);
-        rect(o, [rx, 0, 1, h], 0, SEP);
-        let (x, iw) = (rx + 16, rw - 32);
-        let mut y = 14;
-        label(o, x, y, iw, fs - 2, ACCENT, 1, "DIETRO · SI FA DA SÉ");
-        y += fs * 2;
-        let t = form_of(self.screen.and_then(|k| self.base.screens.get(k)).map_or("", |s| s.1.as_str())).and_then(|f| self.base.table(&f.0));
-        let mut shown = Vec::new();
-        if let Some(t) = t {
-            shown.push(t);
+    }
+
+    /// Il dietro, la domanda, il Filo.
+    fn paint_dietro(&mut self, o: &mut Vec<u8>, col: [i32; 4], fs: i32) {
+        let [x, mut y, iw, ih] = self.posti.aspetto(o, col, &self.m);
+        let (h, nota) = (y + ih, fs * 85 / 100);
+        let src = self.screen.and_then(|k| self.base.screens.get(k)).map_or("", |s| s.1.as_str());
+        // Un cruscotto non ha un modulo: dietro ci sono le tabelle che nomina.
+        let mut shown = if src.is_empty() { Vec::new() } else { tables_in(&self.base, src) };
+        if let Some(t) = form_of(src).and_then(|f| self.base.table(&f.0)) {
             let name = &self.base.tables[t].name;
+            shown = Vec::from([t]);
             shown.extend((0..self.base.tables.len()).filter(|&o| self.base.tables[o].fields.iter().any(|f| f.kind == Kind::Link(name.clone()))));
         }
+        y -= 6;
+        // Per prima la domanda: aspetta una risposta.
+        if let Some(d) = self.domande.first().cloned() {
+            occhiello(o, [x, y, iw - 30, nota * 2], "Una domanda");
+            y += nota * 2 + 8;
+            let (lh, bh) = (fs * 3 / 2, self.m.riga() - 4);
+            let lines = wrap(&d.testo, ((iw - 24) * 19 / (fs * 10)).max(10) as usize);
+            let ch = 12 + lines.len() as i32 * lh + 10 + bh + 12;
+            rect(o, [x, y, iw, ch], 8, SEP);
+            rect(o, [x + 1, y + 1, iw - 2, ch - 2], 7, WINDOW);
+            for (i, l) in lines.iter().enumerate() {
+                user(o, x + 12, y + 12 + lh * i as i32, iw - 24, fs, TEXT, 0, l);
+            }
+            let bw = (iw - 32) / 2;
+            for (c, s) in d.scelte.iter().enumerate().rev() {
+                let b = [x + 12 + (1 - c as i32) * (bw + 8), y + ch - bh - 12, bw, bh];
+                button(o, b, c == 1, s);
+                self.hits.push((b, Hit::Answer(c)));
+            }
+            y += ch + 18;
+        }
+        let vuoto = shown.is_empty();
+        if !vuoto {
+            occhiello(o, [x, y, iw - 30, nota * 2], "Il dietro, fatto da sé");
+            y += nota * 2 + 8;
+        }
+        // Sotto restano sempre almeno quattro righe del Filo.
+        let fine = h - nota * 9;
         for t in shown {
+            if y > fine - fs * 2 {
+                break;
+            }
             let tb = &self.base.tables[t];
             user(o, x, y, iw, fs, TEXT, 1, &tb.name);
             y += fs * 2;
             for f in &tb.fields {
-                if y > h / 2 + fs * 4 {
+                if y > fine {
                     break;
                 }
-                user(o, x + 8, y, iw / 2, fs - 1, TEXT, 0, &f.name);
-                label(o, x, y, iw, fs - 2, TEXT3, 2 | 4, &kind_name(&f.kind));
+                user(o, x, y, iw / 2, fs, TEXT2, 0, &f.name);
+                label(o, x + iw / 2, y, iw / 2, fs, TEXT, 2 | 4, &kind_name(&f.kind));
                 y += fs * 3 / 2 + 4;
             }
-            y += 8;
+            y += 10;
         }
-        if let Some(d) = self.domande.first().cloned() {
-            let lines = wrap(&d.testo, ((iw - 24) * 5 / (fs * 3)).max(10) as usize);
-            let ch = fs * 5 + 20 + lines.len() as i32 * (fs * 3 / 2);
-            rect(o, [x - 2, y - 2, iw + 4, ch + 4], 12, ACCENT);
-            rect(o, [x, y, iw, ch], 10, WINDOW);
-            label(o, x + 12, y + 8, iw - 24, fs, TEXT, 1, "Una domanda");
-            for (i, l) in lines.iter().enumerate() {
-                user(o, x + 12, y + fs * 2 + 6 + i as i32 * (fs * 3 / 2), iw - 24, fs - 1, TEXT2, 0, l);
-            }
-            let bw = (iw - 36) / 2;
-            for (c, s) in d.scelte.iter().enumerate().rev() {
-                let bx = x + 12 + (1 - c as i32) * (bw + 12);
-                let by = y + ch - fs * 2 - 12;
-                button(o, [bx, by, bw, fs * 2], c == 1, s);
-                self.hits.push(([bx, by, bw, fs * 2], Hit::Answer(c)));
-            }
-            y += ch + 16;
+        if vuoto && self.base.filo.is_empty() {
+            label(o, x, y, iw - 30, fs, TEXT3, 0, "Qui il dietro e il Filo.");
         }
-        label(o, x, y, iw, fs - 2, ACCENT, 1, "IL FILO");
-        y += fs * 2;
+        if !self.base.filo.is_empty() {
+            occhiello(o, [x, y, iw - 30, nota * 2], "Il Filo");
+        }
+        y += nota * 2 + 4;
         for (when, s) in self.base.filo.iter().rev() {
-            if y > h - fs * 2 {
+            if y > h - nota * 3 / 2 {
                 break;
             }
             let (c, s) = match s.strip_prefix("nota: ") {
                 Some(n) => (ACCENT, n),
                 None => (TEXT2, s.strip_prefix("fatto: ").unwrap_or(s)),
             };
-            user(o, x, y, iw, fs - 2, c, 0, &format!("{} · {s}", when.get(5..).unwrap_or(when)));
-            y += fs * 3 / 2 + 2;
+            user(o, x, y, iw, nota, c, 0, &format!("{} · {s}", when.get(5..).unwrap_or(when)));
+            y += nota * 3 / 2 + 4;
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// La schermata è un foglio di carta coi campi veri del sistema; il pezzo scelto ha il velo e il filo
+    /// di luce, come un file.
     fn paint_form(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, name: &str, t: &str, fields: &[String]) {
-        let fw = r[2].min(fs * 40);
-        let x0 = r[0] + (r[2] - fw) / 2;
+        let stretto = r[2] < 460;
+        let (nota, ch, m) = (fs * 85 / 100, self.m.riga(), if stretto { 16 } else { 28 });
+        let fw = (r[2] - if stretto { 24 } else { 56 }).min(fs * 44);
+        let (x0, cima, iw) = (r[0] + (r[2] - fw) / 2, r[1] + if stretto { 12 } else { 24 }, fw - m * 2);
+        // Alto quanto serve; se non ci sta, la rotella lo scorre.
+        let y0 = cima - self.scroll;
         let ti = self.base.table(t);
-        let mut y = r[1];
-        rect(o, [x0 - 1, y - 1, fw + 2, fs * 3 + 2], 12, SEP);
-        rect(o, [x0, y, fw, fs * 3], 12, WINDOW);
-        user(o, x0 + 16, y + (fs * 3 - fs * 5 / 4) / 2, fw - 32, fs + 1, TEXT, 1, name);
-        y += fs * 3 + 10;
-        let cw = (fw - 12) / 2;
-        let (mut col, mut row_y) = (0, y);
+        let (x0i, cols) = (x0 + m, if iw < 300 { 1 } else { 2 });
+        let cw = (iw - 16 * (cols - 1)) / cols;
+        // Etichetta, campo e aria fra due pezzi.
+        let alto = nota * 3 / 2 + ch;
+        let mut f_o = Vec::new();
+        let mut hits = Vec::new();
+        user(&mut f_o, x0i, y0 + m - 4, iw, fs * 3 / 2, TEXT, 1, name);
+        let (mut col, mut y) = (0, y0 + m + fs * 3);
         for (pi, f) in fields.iter().enumerate() {
-            let edge = if self.piece == Some(pi) { ACCENT } else { SEP };
-            if let Some((n, cols)) = f.split_once('[') {
-                if col == 1 {
-                    row_y += fs * 4 + 8;
-                    col = 0;
+            let on = self.piece == Some(pi);
+            if let Some((n, c)) = f.split_once('[') {
+                if col > 0 {
+                    (col, y) = (0, y + alto + 14);
                 }
-                let cols: Vec<&str> = cols.trim_end_matches(']').split(',').map(str::trim).collect();
-                label(o, x0, row_y, fw, fs - 2, TEXT3, 4, n.trim());
-                let ty = row_y + fs * 3 / 2;
-                rect(o, [x0 - 2, ty - 2, fw + 4, fs * 4 + 4], 11, edge);
-                self.hits.push(([x0, row_y, fw, ty - row_y + fs * 4], Hit::Piece(pi)));
-                rect(o, [x0, ty, fw, fs * 4], 10, WINDOW);
-                let ww = fw / cols.len().max(1) as i32;
-                for (i, c) in cols.iter().enumerate() {
-                    user(o, x0 + 12 + i as i32 * ww, ty + 6, ww - 16, fs - 2, TEXT3, 1, c);
+                let c: Vec<&str> = c.trim_end_matches(']').split(',').map(str::trim).collect();
+                let z = [x0i - 8, y - 6, iw + 16, nota * 3 / 2 + ch * 2 + 12];
+                if z[1] >= 0 {
+                scelta(&mut f_o, z, on);
+            }
+                hits.push((z, Hit::Piece(pi)));
+                label(&mut f_o, x0i, y, iw, nota, TEXT3, 4, n.trim());
+                let ty = y + nota * 3 / 2;
+                rect(&mut f_o, [x0i, ty, iw, ch], 8, SOFT);
+                let ww = (iw - 12) / c.len().max(1) as i32;
+                for (i, c) in c.iter().enumerate() {
+                    user(&mut f_o, x0i + 12 + i as i32 * ww, ty + (ch - nota * 5 / 4) / 2, ww - 12, nota, TEXT2, 1, c);
                 }
-                label(o, x0 + 12, ty + fs * 2 + 6, fw, fs - 1, TEXT3, 0, "+ riga");
-                row_y = ty + fs * 4 + 14;
+                label(&mut f_o, x0i + 12, ty + ch + (ch - fs * 5 / 4) / 2, iw, fs, ACCENT, 0, "+ Nuova riga");
+                y = z[1] + z[3] + 14;
                 continue;
             }
-            let x = x0 + col * (cw + 12);
-            user(o, x, row_y, cw, fs - 2, TEXT3, 0, f);
-            let by = row_y + fs * 3 / 2;
+            let x = x0i + col * (cw + 16);
+            let z = [x - 8, y - 6, cw + 16, alto + 14];
+            if z[1] >= 0 {
+                scelta(&mut f_o, z, on);
+            }
+            hits.push((z, Hit::Piece(pi)));
+            user(&mut f_o, x, y, cw, nota, TEXT3, 0, f);
             let v = ti.and_then(|t| Some((t, self.base.tables[t].field(f)?))).filter(|(t, _)| !self.base.tables[*t].rows.is_empty()).and_then(|(t, k)| self.base.value(t, 0, k)).map(|v| show(&v));
-            rect(o, [x - 2, by - 2, cw + 4, fs * 2 + 8], 10, edge);
-            self.hits.push(([x, row_y, cw, by - row_y + fs * 2 + 4], Hit::Piece(pi)));
-            rect(o, [x, by, cw, fs * 2 + 4], 8, WINDOW);
-            user(o, x + 10, by + (fs * 2 + 4 - fs * 5 / 4) / 2, cw - 20, fs, if v.is_some() { TEXT } else { TEXT3 }, 0, v.as_deref().unwrap_or("…"));
-            col = 1 - col;
+            if y >= 0 {
+                campo(&mut f_o, [x, y + nota * 3 / 2, cw, ch], false, false, v.as_deref().unwrap_or(""), "…");
+            }
+            col = (col + 1) % cols;
             if col == 0 {
-                row_y += fs * 4 + 8;
+                y += alto + 14;
             }
         }
+        let fondo = y + if col > 0 { alto + 14 } else { 0 } + m - 14;
+        let alt = fondo - y0;
+        let resto = (alt + (cima - r[1]) * 2 - r[3]).max(0);
+        if self.scroll > resto {
+            self.scroll = resto;
+            return self.paint_form(o, r, fs, name, t, fields);
+        }
+        rect(o, [x0 - 1, y0 - 1, fw + 2, alt + 2], 15, SEP);
+        rect(o, [x0, y0, fw, alt], 14, WINDOW);
+        o.extend(f_o);
+        self.hits.extend(hits);
     }
 }
 
@@ -456,6 +539,10 @@ impl Gestionale {
     /// La mappa viva (§15): sopra le schermate, in mezzo i dati, sotto le regole; i fili fra loro.
     /// Tratteggiato quel che manca: schermate senza dati, tabelle che nessuna schermata mostra.
     fn paint_map(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        // Nei fogli bassi la mappa tiene la sua altezza e scorre.
+        let r = [r[0], r[1], r[2], r[3].max(fs * 22)];
+        self.scroll = self.scroll.min((r[3] + 48 - self.m.h).max(0));
+        let r = [r[0], r[1] - self.scroll, r[2], r[3]];
         let b = &self.base;
         let bh = fs * 4;
         let rows = [(r[1] + fs * 2, b.screens.len()), (r[1] + r[3] / 2 - bh / 2, b.tables.len()), (r[1] + r[3] - bh - fs, b.rules.len())];
@@ -465,8 +552,10 @@ impl Gestionale {
             let gap = (r[2] - bw * n) / (n + 1);
             [r[0] + gap + i as i32 * (bw + gap), rows[row].0, bw, bh]
         };
-        for (k, t) in ["SCHERMATE", "DATI", "REGOLE"].iter().enumerate() {
-            label(o, r[0], rows[k].0 - fs * 3 / 2, r[2], fs - 2, ACCENT, 1, t);
+        for (k, t) in ["Schermate", "Dati", "Regole"].iter().enumerate() {
+            if rows[k].0 >= fs * 2 {
+                occhiello(o, [r[0], rows[k].0 - fs * 2, r[2], fs * 2], t);
+            }
         }
         let scr: Vec<Vec<usize>> = b.screens.iter().map(|s| tables_in(b, &s.1)).collect();
         let rul: Vec<Vec<usize>> = b.rules.iter().map(|s| tables_in(b, &s.1)).collect();
@@ -502,11 +591,11 @@ impl Gestionale {
         let mut boxes = Vec::new();
         for (i, s) in b.screens.iter().enumerate() {
             let n = form_of(&s.1).map_or(s.1.split(['\t', '\n']).count(), |f| f.1.len());
-            boxes.push((at(0, i), s.0.clone(), format!("{n} {}", if n == 1 { "pezzo" } else { "pezzi" }), scr[i].is_empty(), Some(Hit::Screen(i))));
+            boxes.push((at(0, i), s.0.clone(), quanti(n, "pezzo", "pezzi"), scr[i].is_empty(), Some(Hit::Screen(i))));
         }
         for (t, tb) in b.tables.iter().enumerate() {
             let shown = scr.iter().any(|v| v.contains(&t));
-            boxes.push((at(1, t), tb.name.clone(), format!("{} campi · {} righe", tb.fields.len(), tb.rows.len()), !shown, None));
+            boxes.push((at(1, t), tb.name.clone(), format!("{} · {}", quanti(tb.fields.len(), "campo", "campi"), quanti(tb.rows.len(), "riga", "righe")), !shown, None));
         }
         for (i, s) in b.rules.iter().enumerate() {
             let what = s.1.split(['\t', '\n']).nth(1).and_then(|a| a.split_whitespace().next()).unwrap_or("");
@@ -533,6 +622,10 @@ impl Gestionale {
             label(o, r[0], r[1] + r[3] / 2, r[2], fs, TEXT3, 0, "Il programma è vuoto: fai una schermata a sinistra.");
         }
     }
+}
+
+pub(crate) fn quanti(n: usize, uno: &str, tanti: &str) -> String {
+    format!("{n} {}", if n == 1 { uno } else { tanti })
 }
 
 /// Testo a righe di `n` lettere, a parole intere.
