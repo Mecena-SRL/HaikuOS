@@ -545,7 +545,7 @@ struct Host {
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
         use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
-        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i) }).collect();
+        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false }], work: None }
@@ -826,4 +826,29 @@ fn a_spare_disk_from_the_app() {
     app.handle(Action::Ok);
     host.serve(&mut app);
     assert_eq!((app.pool.working(), app.pool.failed(), app.pool.devs.len()), (1, 0, 1));
+}
+
+/// Mentre un disco esce dal pool il suo spazio non conta, gli altri non si tolgono e il pulsante
+/// serve a tenerlo.
+#[test]
+fn a_leaving_disk_can_be_kept_from_the_app() {
+    use haiku_disks::pool::PoolReq;
+    let mut app = App::new(Vec::new(), b"p");
+    app.pool = haiku_disks::demo::pool();
+    app.pool.devs.iter_mut().for_each(|d| d.failed = false);
+    app.mode = haiku_disks::app::Mode::Pool;
+    let raw = app.pool.raw();
+    app.dev = 1;
+    app.handle(Action::Tool(Tool::Delete));
+    app.handle(Action::Ok);
+    assert_eq!(app.pool_reqs, [PoolReq::RemoveDisk(1)]);
+    app.pool_reqs.clear();
+    app.pool.devs[1].leaving = true;
+    assert_eq!(app.pool.raw(), raw - app.pool.devs[1].bytes);
+    app.dev = 0;
+    app.handle(Action::Tool(Tool::Delete));
+    assert!(app.dialog == Dialog::None && app.pool_reqs.is_empty() && app.status.as_ref().unwrap().1);
+    app.dev = 1;
+    app.handle(Action::Tool(Tool::Delete));
+    assert_eq!(app.pool_reqs, [PoolReq::KeepDisk]);
 }

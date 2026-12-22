@@ -116,7 +116,7 @@ boot build/sost6.log "${nuovo[@]}"
 passi click=285,277 shot=12 click=738,197 shot=13 key=ret sleep=2 shot=14
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost6.log "Kintsugi: pool di sistema su ahci0p1 (90 MB) montato, avvio n. 2"
-check build/sost6.log "[ok] Kintsugi: il disco 1 del pool, che mancava, è tolto"
+check build/sost6.log "[ok] Kintsugi: disco 1 tolto dal pool"
 absent build/sost6.log "blocchi persi"
 echo "--- avvio 7: nessun disco manca più ---"
 boot build/sost7.log "${nuovo[@]}"
@@ -124,4 +124,18 @@ kill $pid 2>/dev/null; wait $pid 2>/dev/null
 check build/sost7.log "Kintsugi: pool di sistema su ahci0p1 (90 MB) montato, avvio n. 3"
 absent build/sost7.log "manca il disco"
 absent build/sost7.log "blocchi persi"
+echo "--- avvio 8: un disco sano esce dal pool in sottofondo ---"
+immagini
+boot build/sost8.log "${tre[@]}"
+passi click=285,373 click=738,197 key=ret shot=15 sleep=5 shot=16
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost8.log "[ok] Kintsugi: il disco 1 esce dal pool: sposto i dati in sottofondo"
+check build/sost8.log "[ok] Kintsugi: disco 1 tolto dal pool, 58 MB liberi sugli altri"
+absent build/sost8.log "[PANIC]"
+echo "--- avvio 9: solo il disco rimasto ---"
+boot build/sost9.log -drive file=build/spec-b.img,format=raw,if=none,id=s1,snapshot=off -device ide-hd,drive=s1,bus=ahci0.0
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+check build/sost9.log "Kintsugi: pool di sistema su ahci0p1 (60 MB) montato, avvio n. 2"
+absent build/sost9.log "manca il disco"
+absent build/sost9.log "blocchi persi"
 exit $fail

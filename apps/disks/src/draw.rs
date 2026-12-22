@@ -152,7 +152,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             disk_icon(c, ic, false, false);
             let tx = ic.x + ic.w + m.pad / 2;
             text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.name, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
-            let sub = format!("{} · {}", human(d.bytes), if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
+            let sub = format!("{} · {}", human(d.bytes), if d.leaving { "sta uscendo" } else if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
             text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
         }
     }

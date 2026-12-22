@@ -78,6 +78,8 @@ enum Work {
     Check { asked: bool },
     /// Il disco `n` si ricostruisce (sostituito, o entrato dalla scorta).
     Replace(usize),
+    /// Il disco `n` esce dal pool.
+    Remove(usize),
     /// Un disco è tornato, o la ricostruzione era a metà allo spegnimento.
     CatchUp,
 }
@@ -374,7 +376,13 @@ pub fn boot() {
         if rep.lost > 0 {
             kprintln!(&format!("[errore] Kintsugi: {} blocchi persi, i file toccati non si leggono", rep.lost));
         }
-        if p.behind() {
+        if let Some(n) = p.leaving() {
+            // Spento mentre un disco usciva dal pool: si riprende.
+            match p.start_pass() {
+                Ok(()) => kprintln!(&format!("[ok] Kintsugi: il disco {} stava uscendo dal pool: riprendo in sottofondo", n + 1)),
+                Err(e) => kprintln!(&format!("[errore] Kintsugi: il disco {} non può uscire dal pool ({:?})", n + 1, e)),
+            }
+        } else if p.behind() {
             // Un disco era sparito per un po' (cavo, alimentazione) o si stava ricostruendo.
             p.start_pass()?;
             kprintln!("[ok] Kintsugi: un disco del pool è da rimettere in pari: lo faccio in sottofondo");
@@ -408,7 +416,7 @@ pub fn boot() {
                 p.set_executor(Box::new(crate::smp::FsExec));
             }
             let s = st();
-            s.work = p.progress().map(|_| Work::CatchUp);
+            s.work = p.progress().map(|g| g.leaving.map_or(Work::CatchUp, Work::Remove));
             s.pool = Some(p);
             s.fs = fs;
             s.fresh = fresh;
@@ -487,7 +495,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
             let spare = spares.iter().find(|x| x.0 == i);
             // Da `gone`, non da `missing`: così un disco risulta rotto qui e in `disks` insieme.
             let failed = s.gone.contains(&i) || spare.is_some_and(|x| !x.1);
-            PoolDev { name: s.labels.get(i).cloned().unwrap_or_default(), bytes: p.devices()[i].1, failed, spare: spare.is_some(), rebuilding: p.rebuilding(i) }
+            PoolDev { name: s.labels.get(i).cloned().unwrap_or_default(), bytes: p.devices()[i].1, failed, spare: spare.is_some(), rebuilding: p.rebuilding(i), leaving: p.leaving() == Some(i) }
         })
         .collect();
     let mut vols: Vec<PoolVol> = p
@@ -506,7 +514,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
-    let work = p.progress().map(|g| haiku_disks::pool::Work { rebuild: g.rebuild, percent: (g.done * 100 / g.total.max(1)).min(99) as u8 });
+    let work = p.progress().map(|g| haiku_disks::pool::Work { rebuild: g.rebuild, leaving: g.leaving.is_some(), percent: (g.done * 100 / g.total.max(1)).min(99) as u8 });
     Some(PoolInfo { devs, vols, work })
 }
 
@@ -621,30 +629,76 @@ pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     Ok(())
 }
 
-/// Toglie dal pool il dispositivo `n`: i suoi blocchi passano prima sugli altri. La partizione
-/// torna libera in Dischi.
+/// Toglie dal pool il dispositivo `n`, sano o mancante: i suoi blocchi passano prima sugli altri, in
+/// sottofondo ([`housekeeping`]); poi la partizione torna libera in Dischi. Una scorta esce subito.
 pub fn remove_disk(shown: usize) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
     let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
     if pool.spares().iter().any(|x| x.0 == n) {
         pool.remove_spare(n).map_err(why)?;
-    } else if pool.missing().contains(&n) {
-        pool.remove_missing(n).map_err(|e| match e {
-            Error::Corrupt => "alcuni file erano solo su quel disco: ricollegalo, o cancellali e riprova".into(),
-            e => why(e),
-        })?;
-        s.gone.retain(|x| *x != n);
-        kprintln!(&format!("[ok] Kintsugi: il disco {} del pool, che mancava, è tolto: dati ricostruiti sugli altri", n + 1));
-    } else {
-        pool.remove_device(n).map_err(why)?;
-        pool.sync().map_err(why)?;
+        freed(n);
+        return Ok(());
     }
-    if let Some((i, g)) = s.members.get_mut(n).and_then(Option::take) {
-        release(i, g);
-        kprintln!(&format!("[ok] Kintsugi: dispositivo {} ({}) tolto dal pool di sistema", n + 1, s.disks[i].name));
+    if pool.progress().is_some_and(|g| g.rebuild) {
+        return Err("un disco si sta ricostruendo, aspetta che finisca".into());
     }
+    pool.start_remove(n).map_err(why_stays)?;
+    s.work = Some(Work::Remove(n));
+    kprintln!(&format!("[ok] Kintsugi: il disco {} esce dal pool: sposto i dati in sottofondo", n + 1));
     Ok(())
+}
+
+/// Il disco che sta uscendo resta nel pool; le copie già spostate tornano separate in sottofondo.
+pub fn keep_disk() -> Result<(), String> {
+    let s = st();
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    pool.cancel_remove().map_err(|_| String::from("nessun disco sta uscendo dal pool"))?;
+    kprintln!("[ok] Kintsugi: il disco che usciva resta nel pool");
+    catch_up();
+    Ok(())
+}
+
+/// Se a un disco mancano blocchi, comincia a rimetterlo in pari.
+fn catch_up() {
+    let s = st();
+    if let Some(p) = s.pool.as_mut().filter(|p| p.behind()) {
+        s.work = p.start_pass().is_ok().then_some(Work::CatchUp);
+    }
+}
+
+fn why_stays(e: Error) -> String {
+    match e {
+        Error::Corrupt => "alcuni file si leggono solo da quel disco: ricollegalo, o cancellali e riprova".into(),
+        Error::NoSpace => "sugli altri dischi non c'è abbastanza spazio".into(),
+        Error::Busy => "gli altri dischi non bastano, o un altro sta già uscendo".into(),
+        e => why(e),
+    }
+}
+
+/// Fine dell'uscita del disco `n` dal pool.
+fn left(n: usize, r: Result<(), Error>) {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return };
+    if let Err(e) = r {
+        let _ = p.cancel_remove(); // se il giro si è fermato per altro (un errore di scrittura)
+        kprintln!(&format!("[errore] Kintsugi: il disco {} resta nel pool ({:?})", n + 1, e));
+        s.alerts.push(("Il disco resta nel pool".into(), why_stays(e)));
+        return catch_up();
+    }
+    p.take_removed(n);
+    s.gone.retain(|x| *x != n);
+    freed(n);
+    let (free, _) = p.space();
+    kprintln!(&format!("[ok] Kintsugi: disco {} tolto dal pool, {} MB liberi sugli altri", n + 1, free >> 20));
+    s.alerts.push(("Il disco è fuori dal pool".into(), "I suoi dati sono sugli altri dischi".into()));
+}
+
+/// Il posto `n` del pool è vuoto: la sua partizione torna libera.
+fn freed(n: usize) {
+    if let Some((i, g)) = st().members.get_mut(n).and_then(Option::take) {
+        release(i, g);
+    }
 }
 
 /// Comincia la verifica del pool (scrub con riparazione dalle copie, poi TRIM), chiesta da Dischi:
@@ -659,7 +713,7 @@ fn start_check(asked: bool) -> Result<(), String> {
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
     if let Some(g) = pool.progress() {
         // La ricostruzione verifica già ogni blocco.
-        return Err(if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
+        return Err(if g.leaving.is_some() { "un disco sta uscendo dal pool, aspetta che finisca".into() } else if g.rebuild { "un disco si sta ricostruendo, e intanto verifico già tutto".into() } else { "una verifica è già in corso".into() });
     }
     pool.start_pass().map_err(why)?;
     s.work = Some(Work::Check { asked });
@@ -682,6 +736,9 @@ fn work(idle_us: u64) {
         }
     };
     let w = s.work.take().unwrap_or(Work::CatchUp);
+    if let Work::Remove(n) = w {
+        return left(n, r.map(|_| ()));
+    }
     let r = match r {
         Ok(r) => r.unwrap_or_default(),
         Err(e) => {
@@ -703,7 +760,7 @@ fn work(idle_us: u64) {
     kprintln!(&format!("[ok] Kintsugi: {}: {}; TRIM di {} MB liberi", match w {
         Work::Check { .. } => "verifica del pool finita".into(),
         Work::Replace(n) => format!("disco {} del pool ricostruito", n + 1),
-        Work::CatchUp => String::from("disco del pool rimesso in pari"),
+        _ => String::from("disco del pool rimesso in pari"),
     }, msg, trim >> 20));
     if r.lost > 0 {
         s.alerts.push(("Alcuni dati sono persi".into(), format!("{} blocchi non si leggono più: i file toccati danno errore", r.lost)));

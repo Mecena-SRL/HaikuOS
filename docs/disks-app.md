@@ -110,7 +110,7 @@ Prossimi passi:
 2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto: motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute) e vista **Pool** (pulsante Pool: dischi del pool, volumi con protezione, nuovo volume con Nessuna / Copia doppia / Copia tripla / Parità 1-3; schermate `design/screens/disks/pool_*`). Nel kernel x86-64 legge il pool vero (`kfs::pool_info`) e crea i volumi (`kfs::create_volume`).
    Fatto anche: **dischi del pool a caldo dalla vista Pool**.
    - «Aggiungi un disco»: sceglie una partizione vuota (formato «Nessuno») di un altro disco. La partizione diventa di tipo Kintsugi ed entra nel pool (`PoolReq::AddDisk` → `kfs::add_disk`), poi resta protetta.
-   - «Togli dal pool»: toglie il disco scelto nell'elenco; i suoi dati passano prima sugli altri (`PoolReq::RemoveDisk` → `kfs::remove_disk`), poi la partizione torna libera. L'ultimo disco non si toglie.
+   - «Togli dal pool»: toglie il disco scelto nell'elenco; i suoi dati passano prima sugli altri (`PoolReq::RemoveDisk` → `kfs::remove_disk`), poi la partizione torna libera. Va avanti in sottofondo con la percentuale; finché dura il pulsante diventa «Tieni nel pool» (`PoolReq::KeepDisk`), e un avviso dice quando il disco è fuori. L'ultimo disco non si toglie.
    - «Verifica»: scrub con riparazione dalle copie e TRIM dello spazio libero (`PoolReq::Check` → `kfs::check`). Va avanti in sottofondo, con la percentuale nella pagina del pool e un avviso alla fine.
 
    Provato nel kernel vero in QEMU, col mouse:
