@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -173,6 +173,16 @@ impl App for Editor {
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn dorme(&mut self, si: bool) {
+        self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.file = Some(f);
+        if let Some(Kind::Text(t) | Kind::Code(t)) = fs.get(f).map(|n| &n.kind) {
+            self.t.riprendi(&Testo::new(t, ""), None);
+            self.sync();
+        }
     }
     fn suggeriti(&self) -> Option<Suggeriti> {
         self.d.suggeriti(self.at)

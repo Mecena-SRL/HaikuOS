@@ -1064,9 +1064,28 @@ impl Sample {
     pub fn new(pcm: Arc<Pcm>, root: u8) -> Self {
         Sample { pcm, root, lo: 0, hi: 127, vlo: 0, vhi: 127, seq: (0, 0), tune: 0.0, gain: 1.0, pan: 0.0, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 } }
     }
-    fn fits(&self, pitch: u8, v: u8, rr: u32) -> bool {
-        (self.lo..=self.hi).contains(&pitch) && (self.vlo..=self.vhi).contains(&v) && (self.seq.1 <= 1 || rr % self.seq.1 as u32 + 1 == self.seq.0 as u32)
+    /// Dà l'audio a una zona che ne era senza; un giro che esce dal campione non vale.
+    pub fn fill(&mut self, pcm: Arc<Pcm>) {
+        let frames = (pcm.data.len() / pcm.channels.max(1) as usize) as u64;
+        self.looped = self.looped.map(|(a, b)| (a, if b == u64::MAX { frames } else { b })).filter(|&(a, b)| b > a + 1 && b <= frames);
+        self.pcm = pcm;
     }
+    pub fn empty(&self) -> bool {
+        self.pcm.data.is_empty()
+    }
+    /// Risponde a questa nota con questa forza (in uno dei giri).
+    pub fn covers(&self, pitch: u8, v: u8) -> bool {
+        (self.lo..=self.hi).contains(&pitch) && (self.vlo..=self.vhi).contains(&v)
+    }
+    fn fits(&self, pitch: u8, v: u8, rr: u32) -> bool {
+        !self.empty() && self.covers(pitch, v) && (self.seq.1 <= 1 || rr % self.seq.1 as u32 + 1 == self.seq.0 as u32)
+    }
+}
+
+/// La zona più vicina a una nota che nessuna copre, fra quelle che vanno bene a `ok`.
+pub fn nearest(zones: &[Sample], pitch: u8, v: u8, ok: impl Fn(&Sample) -> bool) -> Option<usize> {
+    let far = |s: &Sample| (s.root as i32 - pitch as i32).abs() * 256 + (s.vlo as i32 - v as i32).abs().min(s.vhi as i32 - v as i32).abs();
+    (0..zones.len()).filter(|&i| ok(&zones[i])).min_by_key(|&i| far(&zones[i]))
 }
 
 /// Una lettura di zona dentro la voce (due per le coppie stereo e gli strati).
@@ -1139,8 +1158,7 @@ impl Voice for SamplerVoice {
             }
         }
         if k == 0 {
-            let near = |s: &Sample| (s.root as i32 - pitch as i32).abs() * 256 + (s.vlo as i32 - v as i32).abs().min(s.vhi as i32 - v as i32).abs();
-            let Some(z) = (0..n).min_by_key(|&i| near(&self.zones[i])) else { return };
+            let Some(z) = nearest(&self.zones, pitch, v, |s| !s.empty()) else { return };
             found[0] = z;
             k = 1;
         }
@@ -1278,10 +1296,20 @@ impl Part {
         &self.notes
     }
 
+    /// Lascia le note della partitura; quelle tenute a mano sullo stesso strumento restano.
+    fn release(&mut self) {
+        let Part { inst, offs, .. } = self;
+        offs.drain(..).for_each(|o| inst.note_off(o.1));
+    }
+
     fn locate(&mut self, pos: u64) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.next = self.notes.partition_point(|n| n.start < pos);
+        // Chi arriva a metà di una nota tenuta la sente, invece di aspettare la prossima.
+        for n in self.notes[..self.next].iter().filter(|n| n.start + n.len > pos) {
+            self.inst.note_on(n.pitch, n.vel);
+            self.offs.push((n.start + n.len, n.pitch));
+        }
     }
 }
 
@@ -1319,8 +1347,7 @@ impl Source for Part {
     }
 
     fn stop(&mut self) {
-        self.inst.all_off();
-        self.offs.clear();
+        self.release();
         self.pos = u64::MAX;
     }
 }
@@ -1565,12 +1592,13 @@ mod tests {
         }
         let at = |a: usize, b: usize, v: f32| l[a..b].iter().all(|x| *x == v);
         assert!(at(0, 1000, 0.0) && at(1000, 1200, 1.0) && l[1200] == 2.0 && at(1201, 1500, 1.0) && at(1500, 1510, 1.0) && at(1510, 6000, 0.0));
-        // Salto indietro: si riparte puliti dalla nuova posizione.
+        // Salto indietro: si riparte dalla nuova posizione, con le note che lì sono tenute.
         let mut l2 = vec![0.0; 100];
         let mut r2 = vec![0.0; 100];
         part.render(1100, &mut l2, &mut r2);
-        assert!(l2.iter().all(|x| *x == 0.0)); // la nota iniziata prima del salto non riparte
+        assert!(l2.iter().all(|x| *x == 1.0)); // la nota iniziata prima del salto è ancora tenuta
         part.stop();
+        l2.fill(0.0);
         part.render(950, &mut l2, &mut r2);
         assert!(l2[..50].iter().all(|x| *x == 0.0) && l2[50..].iter().all(|x| *x == 1.0));
     }

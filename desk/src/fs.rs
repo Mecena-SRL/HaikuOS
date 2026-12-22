@@ -375,6 +375,14 @@ impl Fs {
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(id).and_then(|n| n.as_ref())
     }
+    /// I byte di un documento; niente per le altre cose.
+    pub fn testo(&self, id: Id) -> &[u8] {
+        match self.get(id).map(|n| &n.kind) {
+            Some(Kind::Text(t) | Kind::Code(t) | Kind::Rich(t)) => t.as_bytes(),
+            Some(Kind::Office(b)) => b,
+            _ => &[],
+        }
+    }
     pub fn node(&self, id: Id) -> &Node {
         self.get(id).expect("nodo")
     }

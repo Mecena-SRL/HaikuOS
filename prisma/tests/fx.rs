@@ -935,3 +935,49 @@ fn quanto_costa() {
         println!("{:14} {:.2}% di un processore, ritardo {:.2} ms", f.info.id, t.elapsed().as_secs_f32() * 10.0, f.delay() as f32 / RATE * 1000.0);
     }
 }
+
+/// Ogni manopola girata mentre suona: niente scrocchi e niente memoria nuova.
+#[test]
+fn si_gira_mentre_suona() {
+    use prisma::audio::dsp::Effect;
+    let (n, from) = (36_000, 14_400);
+    let x = add(&sine(110.0, 0.2, n), &sine(220.0, 0.15, n));
+    let mut worst = (-200.0, String::new());
+    for mut f in lively() {
+        let base: Vec<(usize, f32)> = f.values().iter().copied().enumerate().collect();
+        let mut hand = Fx::new(f.info, RATE);
+        for i in 0..f.info.params.len() + f.info.each.len() {
+            let p = f.info.param(i);
+            let to = if p.pick.is_empty() { p.min + (p.max - p.min) * 0.7 } else { (base[i].1 + 1.0) % p.pick.len() as f32 };
+            (f.reset(), f.load(&base), hand.load(&base));
+            let shape = f.knobs().unwrap().shape;
+            let (mut y, mut same) = (x.clone(), true);
+            for (b, c) in y.chunks_mut(256).enumerate() {
+                if b * 256 >= from && b % 3 == 0 && b * 256 < from + 12_000 {
+                    let k = if p.pick.is_empty() { (b * 256 - from) as f32 / 11_500.0 } else { 1.0 };
+                    hand.set(i, base[i].1 + (to - base[i].1) * k.min(1.0));
+                    same &= hand.knobs().unwrap().shape == shape;
+                }
+                if !same {
+                    break; // qui il motore del brano mette un effetto nuovo
+                }
+                let (mut r, was) = (c.to_vec(), ALLOCS.with(|c| c.get()));
+                f.turn(&hand.knobs().unwrap());
+                Effect::process(&mut f, c, &mut r);
+                assert_eq!(ALLOCS.with(|c| c.get()), was, "{} {}: alloca", f.info.id, p.id);
+            }
+            if same {
+                assert_eq!(f.values()[i], hand.values()[i]);
+                // Il suono è tutto sotto i 300 Hz: sopra i 9000 ci sono solo gli scrocchi.
+                let h = run(&mut fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 3.0), ("0.dove", 9000.0), ("0.pende", 4.0)]), &y);
+                let top = |a: usize, b: usize| 20.0 * h[a..b].iter().fold(1e-9f32, |m, v| m.max(v.abs())).log10();
+                let (still, moving) = (top(9600, from).max(top(30_000, 35_000)), top(from, from + 14_000));
+                if moving > worst.0 && moving > still + 6.0 {
+                    worst = (moving, format!("{} {}", f.info.id, p.id));
+                }
+            }
+        }
+    }
+    println!("lo scrocchio più forte: {:.0} dB, {}", worst.0, worst.1);
+    assert!(worst.0 < -40.0, "{worst:?}");
+}

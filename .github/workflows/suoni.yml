@@ -1,0 +1,27 @@
+# Gli strumenti registrati di Diapason (docs/diapason.md §4): dalle raccolte di pubblico dominio alla
+# release «suoni-N», un file solo. Il sistema lo scarica quando serve e ne conosce già l'impronta:
+# cambiato qualcosa in suite/suoni si alza N e si aggiorna l'impronta.
+name: suoni
+on:
+  push:
+    branches: [main]
+    paths: ['suite/suoni/VERSIONE']
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  suoni:
+    runs-on: ubuntu-24.04
+    if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy
+      - run: |
+          suite/suoni/raccolte.sh /tmp/raccolte
+          python3 -I suite/suoni/fai.py /tmp/raccolte /tmp/suoni
+          # Date, proprietari e ordine fissi: lo stesso contenuto dà la stessa impronta.
+          tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C /tmp/suoni -cf strumenti.tar .
+          sha256sum strumenti.tar | tee strumenti.sha256; stat -c %s strumenti.tar
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=suoni-$(cat suite/suoni/VERSIONE)
+          gh release create "$V" strumenti.tar strumenti.sha256 --latest=false --target "$GITHUB_SHA" --title "Strumenti registrati di Diapason ($V)" --notes "Registrazioni di pubblico dominio (CC0) preparate da suite/suoni/fai.py: docs/diapason.md §4."

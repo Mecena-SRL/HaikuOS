@@ -1,7 +1,7 @@
 //! «Vento di mare», il brano con cui Diapason si apre la prima volta: Sol maggiore, 100 al minuto, 36
 //! battute. Suonano gli strumenti del sistema; melodia e archi sono scritti nota per nota, gli
 //! altri seguono gli accordi.
-use super::{sound::patch, Body, Chord, Groove, Kind, Marker, Note, Player, Region, Song, HATS, KICK, PERC, TOMS, TPQ};
+use super::{plugin::Slot, sound::patch, Body, Chord, Groove, Kind, Marker, Note, Player, Region, Song, HATS, KICK, PERC, TOMS, TPQ};
 use alloc::vec::Vec;
 
 /// (altezza, sedicesimi); altezza 0 = pausa.
@@ -30,15 +30,15 @@ fn canta(f: Frase, giu: u8, vel: u8) -> Vec<Note> {
     f.iter().filter_map(|&(k, n)| {
         let (da, len) = (at, n as u32 * TPQ / 4);
         at += len;
-        // Il tempo forte pesa un poco di più; fra una nota e l'altra un respiro.
-        let forza = vel + if da % (4 * TPQ) == 0 { 8 } else { 0 };
-        (k > 0).then(|| Note { at: da, len: len - 1, key: k - giu, vel: forza })
+        // Il tempo forte pesa un poco di più, e così le note alte; fra una nota e l'altra un respiro.
+        let forza = vel - 4 + if da % (4 * TPQ) == 0 { 8 } else { 0 } + k.saturating_sub(70);
+        (k > 0).then(|| Note { at: da, len: len - TPQ / 24, key: k - giu, vel: forza })
     }).collect()
 }
 
 fn tieni(battute: u32, vel: u8) -> impl Iterator<Item = Note> {
     let b = 4 * TPQ;
-    (0..battute).flat_map(move |i| VOCI[i as usize % 4].into_iter().map(move |key| Note { at: i * b, len: b - 1, key, vel }))
+    (0..battute).flat_map(move |i| VOCI[i as usize % 4].into_iter().map(move |key| Note { at: i * b, len: b - TPQ / 24, key, vel }))
 }
 
 fn ordina(mut v: Vec<Note>) -> Vec<Note> {
@@ -67,6 +67,13 @@ pub fn brano() -> Song {
         let v = pezzi.into_iter().map(|(i, b)| Region::new(sezioni[i].0 * bar, sezioni[i].1 * bar, sezioni[i].2, b)).collect();
         let t = &mut s.tracks[t];
         (t.name, t.vol, t.pan, t.regions) = (nome.into(), vol, pan, v);
+        // La mano: chi tiene il tempo sbaglia poco, chi canta di più.
+        let mano = match nome {
+            "Batteria" | "Percussioni" | "Chitarra" => 15,
+            "Basso" => 25,
+            _ => 40,
+        };
+        t.fxs.extend(Slot::from_text(&alloc::format!("humanize on time={mano} vel=40")));
     };
     let tutto = KICK | HATS | TOMS;
     traccia("Batteria", Kind::Drummer, "Batteria Studio", 63, 0, alloc::vec![

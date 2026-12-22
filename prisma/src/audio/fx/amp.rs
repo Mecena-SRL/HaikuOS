@@ -3,7 +3,7 @@
 //! microfoni davanti al cono e la stanza. Lavora in una traccia sola, come un ampli; la stanza è in due.
 use super::super::{dsp::*, math::*};
 use super::over::{Bend, Curve, Over, DELAY};
-use super::{conv::Conv, find, num, pick, Core, Family, Info, Time};
+use super::{conv::Conv, find, gear, num, pick, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec::Vec};
 use core::f32::consts::{FRAC_1_SQRT_2, TAU};
 
@@ -14,18 +14,18 @@ pub(super) static INFO: Info = Info {
     name: "Ampli",
     family: Family::Tone,
     params: &[
-        pick("testa", "Testata", &["Chiaro", "Crema", "Tagliente", "Muro", "Basso"]),
+        gear("testa", "Testata", &["Chiaro", "Crema", "Tagliente", "Muro", "Basso"]),
         num("guadagno", "Guadagno", "", 0.0, 10.0, 5.0),
         num("bassi", "Bassi", "", 0.0, 10.0, 5.0),
         num("medi", "Medi", "", 0.0, 10.0, 5.0),
         num("alti", "Alti", "", 0.0, 10.0, 5.0),
         num("presenza", "Presenza", "", 0.0, 10.0, 5.0),
         num("volume", "Volume", "", 0.0, 10.0, 5.0),
-        pick("cassa", "Cassa", &["Un cono da 12", "Due coni da 12", "Quattro coni da 12", "Quattro da 10", "Otto da 10", "Senza cassa", "Una cassa vera"]),
-        pick("micro", "Microfono", &MIKES),
+        gear("cassa", "Cassa", &["Un cono da 12", "Due coni da 12", "Quattro coni da 12", "Quattro da 10", "Otto da 10", "Senza cassa", "Una cassa vera"]),
+        gear("micro", "Microfono", &MIKES),
         num("posto", "Dal centro al bordo", "%", 0.0, 100.0, 40.0),
         num("lontano", "Lontano dal cono", "cm", 0.0, 60.0, 4.0),
-        pick("secondo", "Secondo microfono", &["No", MIKES[0], MIKES[1], MIKES[2]]),
+        gear("secondo", "Secondo microfono", &["No", MIKES[0], MIKES[1], MIKES[2]]),
         num("quanto2", "Quanto del secondo", "%", 0.0, 100.0, 30.0),
         num("stanza", "Stanza", "%", 0.0, 100.0, 0.0),
         pick("fruscio", "Fruscio a corde ferme", &["Com'è", "Via"]),
