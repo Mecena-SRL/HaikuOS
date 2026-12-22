@@ -10,6 +10,7 @@ mod board;
 pub mod catalog;
 mod catalog_gen;
 pub mod intel;
+pub mod nvidia;
 pub mod virtio;
 
 pub use board::Frame;

@@ -132,6 +132,8 @@ struct Dev {
     /// Lanci ancora da fare prima di fermarsi per sempre.
     fuse: Option<u32>,
     hung: bool,
+    /// Dove ha scritto l'ultimo invio finito, e quale.
+    count: (u64, u64),
     /// Non risponde quando la si sveglia.
     deaf: bool,
     launches: u32,
@@ -181,6 +183,7 @@ impl Dev {
             clean: false,
             fuse: None,
             hung: false,
+            count: (0, 0),
             deaf: false,
             launches: 0,
             slm: 0,
@@ -379,6 +382,10 @@ impl Dev {
     }
 
     fn reset(&mut self) {
+        // Chi sembrava fermo finisce proprio adesso, e con lui tutti gli altri.
+        if self.hung {
+            self.poke(self.count.0, self.count.1 as u32 + 1 + self.tail.wrapping_sub(self.head) % 4096 / 256);
+        }
         self.resets += 1;
         for r in FREE.iter().chain(MASKED).filter(|r| !matches!(**r, 0x20d0 | 0x209c) && self.k.fixed.iter().all(|f| f.0 != **r)) {
             self.regs.insert(*r, 0);
@@ -619,6 +626,7 @@ impl Dev {
             assert!(!self.dirty, "finito con scritture ancora in cache");
             assert!(f & 1 << 7 != 0);
             self.clean = false;
+            self.count = (to, v);
         }
         self.poke(to, v as u32);
         self.poke(to + 4, (v >> 32) as u32);

@@ -106,7 +106,7 @@ Il kernel non tocca mai un disco che non sia stato marcato apposta: `python3 x86
 ### Limiti
 
 - **Un disco solo per tutto:** una partizione di scambio sul disco di sistema non si può ancora usare, perché un errore di pagina potrebbe arrivare a metà di una scrittura del file system sullo stesso disco. Serve un driver che accetti richieste annidate; poi una voce nell'app Dischi.
-- **VRAM delle GPU vere:** si usa solo se la scheda dichiara quanta ne ha (VBE: QEMU, Bochs, VirtualBox). Su NVIDIA, AMD e Intel deve darla il driver.
+- **VRAM delle GPU vere:** si usa solo se la scheda dichiara quanta ne ha (VBE: QEMU, Bochs, VirtualBox). Su NVIDIA, AMD e Intel la usa solo il driver della scheda ([gpu-driver.md](gpu-driver.md)).
 - **Senza VRAM libera né disco** la compressione non aggiunge spazio: si promette solo ciò che c'è di sicuro (sezione 1). Restano i vantaggi di usare tutta la RAM e di occupare solo le pagine toccate.
 - **CPU e GPU insieme:** nessun lavoro della GPU usa ancora queste pagine, quindi non si impara cosa conviene tenere in VRAM. È il passo che serve ai modelli linguistici grandi.
 - **App al massimo da 16 MB** (`MAX_SPACE`): il limite è nelle tabelle delle app, non qui.

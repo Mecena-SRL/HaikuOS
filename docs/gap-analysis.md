@@ -26,7 +26,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Classe | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
 | CPU | 1 core; ✅ riposo con `hlt` | Tutti i core, stati C/P | SMP, poi stati P |
-| GPU | virtio-gpu 2D/3D (solo QEMU) e framebuffer. NVIDIA GTX 1060 (`docs/gpu-nvidia.md`): riconoscimento, motore di copia per lo schermo, firmware firmati caricati da ACR/SEC2, motore grafico avviato fino al contesto d'oro e a un canale con l'oggetto di calcolo `PASCAL_COMPUTE_B` (`nvgr/` sans-io, uguale a nouveau su 60 configurazioni; kernel `nvgpu/`, ISO di prova `nv-ce`; 11/12/2026). Mai provato su scheda vera | Driver Intel/AMD/NVIDIA, Vulkan/Metal/DirectX | Prova della GTX 1060 vera; poi traduttore dei programmi `hgpu` in istruzioni Pascal; Intel integrata (documentazione pubblica), **da verificare** |
+| GPU | Dietro lo stesso contratto ([gpu-driver.md](gpu-driver.md)): virtio-gpu 2D/3D (QEMU), Intel dall'8ª all'11ª generazione, AMD Navi 10-14, NVIDIA GTX 1060. Calcolo e copia sullo schermo del firmware, lavori divisi fra più schede. Le tre famiglie vere sono provate su schede finte, mai su una scheda vera | Ogni GPU, 3D e video dalla scheda, più schermi, risparmio di energia | Prova sulle macchine di Ivan; poi Adreno 320 e le altre famiglie ([gpu-famiglie.md](gpu-famiglie.md)) |
 | Audio | Intel HDA e AC97, un motore unico a bassa latenza (`docs/audio.md`); solo in emulatore | Intel HDA, USB Audio, Bluetooth | Prova su PC vero, USB Audio |
 | USB | ✅ xHCI comune (`xhci.rs`): tastiere e mouse HID boot (`usbhid.rs`), rete ECM, NCM e RNDIS, hub. Un controller ha un solo padrone | xHCI, hub, chiavette, telefoni | Archiviazione di massa |
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |
@@ -88,4 +88,4 @@ Fatto il 2 dicembre 2026: aggiornamenti firmati (#451), password allo sblocco (#
 3. App: salvare su disco calendario, contatti e posta; lettore PNG; DNS e TLS per il browser.
 5. Forme: scrivania su ARM64, poi tablet in modalità tocco.
 
-Bloccato dall'hardware (12/12/2026): tutto quello che segue va provato su macchine vere prima di costruirci sopra. GTX 1060: zona libera in VRAM a 240 MB, ordine di avvio di FECS dopo SEC2, poi il traduttore dei programmi in istruzioni Pascal. Chiavetta Wi-Fi AR9271: radio, scansione e collegamento. Bluetooth: controller vero. In generale: avvio da chiavetta USB su un PC di prova (Ivan).
+Bloccato dall'hardware (12/12/2026): tutto quello che segue va provato su macchine vere prima di costruirci sopra. GPU Intel, AMD e NVIDIA: i driver sono scritti, ma provati solo su schede finte (22/12/2026, [gpu-driver.md](gpu-driver.md)). Chiavetta Wi-Fi AR9271: radio, scansione e collegamento. Bluetooth: controller vero. In generale: avvio da chiavetta USB su un PC di prova (Ivan).
