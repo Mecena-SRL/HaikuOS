@@ -393,7 +393,7 @@ impl App for Music {
         let end = if self.section == Section::Albums && self.album.is_none() { self.draw_albums(cx, p, body, &list, y) } else { self.draw_rows(cx, p, body, &list, y) };
         self.content_h = end + self.scroll - body.y + 12;
         if list.is_empty() {
-            p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Regular);
+            ui::vuoto(p, cx.icons, body, Sym::Music, "Niente da ascoltare", "Metti un suono nella cartella Musica e compare qui.", None, &th);
         }
         ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
         p.restore(old);

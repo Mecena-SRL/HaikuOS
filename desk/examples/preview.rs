@@ -445,6 +445,23 @@ fn main() {
             d.close(id);
         }
     }
+    if want("fascia") {
+        // Fascia sotto il titolo (Cestino pieno, documento buttato) e Vuoto.
+        let mut d = new(10);
+        let cestino = d.fs.trash;
+        d.open(AppKind::Files, Some(cestino));
+        d.settle();
+        shot(&mut d, &dir, "fascia_vuoto");
+        let f = d.fs.children(d.fs.desktop)[0];
+        let id = d.open(AppKind::Editor, Some(f));
+        d.settle();
+        d.fs.trash_it(f).unwrap();
+        shot(&mut d, &dir, "fascia_documento");
+        d.close(id);
+        shot(&mut d, &dir, "fascia_cestino");
+        d.open(AppKind::Preview, None);
+        shot(&mut d, &dir, "fascia_anteprima");
+    }
     if want("annulla") {
         // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
         let mut d = new(10);

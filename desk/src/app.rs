@@ -631,6 +631,19 @@ pub struct Lavoro {
     pub percento: u8,
 }
 
+/// Una cosa che riguarda tutto il foglio («Il documento è nel Cestino»): segno, frase, un verbo solo e, se
+/// si può lasciar perdere, la ×. Non copre niente e non ferma il lavoro.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fascia {
+    pub sym: Sym,
+    pub testo: String,
+    /// Fondo ambra invece che di luce: c'è da stare attenti.
+    pub avviso: bool,
+    pub verbo: Option<(String, u16, crate::ui::Peso)>,
+    /// La ×: il comando da dare all'app, o 0 se basta toglierla.
+    pub chiudi: Option<u16>,
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -642,6 +655,10 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
+    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+        None
+    }
     /// I lavori lunghi in corso: il sistema li mostra nella barra in alto, mai in una finestra che blocca.
     fn lavori(&self) -> Vec<Lavoro> {
         Vec::new()

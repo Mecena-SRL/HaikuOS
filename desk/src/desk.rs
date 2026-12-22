@@ -68,6 +68,10 @@ pub struct Win {
     pub file: Option<Id>,
     /// Documento che il foglio salva da solo e sigilla (`App::autosave`).
     pub doc: Option<Id>,
+    /// La fascia sotto il titolo, se la persona l'ha tolta con la ×, e dove sono il pulsante e la ×.
+    fascia: Option<crate::app::Fascia>,
+    fascia_via: bool,
+    fascia_r: [Rect; 2],
     /// Fascicolo del foglio (0 = da solo): si vede solo quello davanti, gli altri sono posati.
     pub stack: u32,
     /// Parti dell'intestazione disegnate per ultime (glifo, linguette, verbi), per il clic.
@@ -1269,7 +1273,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2795,6 +2799,7 @@ impl Desk {
         }
         self.process_reqs();
         self.lavori_tick();
+        self.fasce_tick();
         self.save_due();
         let _ = dt;
         if let Some(t0) = self.cap_flash {
@@ -3623,7 +3628,7 @@ impl Desk {
         if self.slim(i) {
             return SLIM;
         }
-        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h * (1024 - self.su_e(i).0) / 1024 } else { 0 }
+        self.fascia_h(i) + self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h * (1024 - self.su_e(i).0) / 1024 } else { 0 }
     }
 
     /// Barra unica: quanto la riga degli strumenti è salita nell'intestazione (0..=1024, 200 ms come
@@ -3662,7 +3667,7 @@ impl Desk {
         let (f, hh) = (self.wins[i].frame, self.head_h());
         self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024 && !self.wins[i].sopra).map(|(_, _, b, v)| {
             let r = Rect::new(f.x + b.x, f.y + b.y, b.w, b.h);
-            (r, (f.x + v[0] - r.x, f.y + hh - v[4] + v[1] - r.y))
+            (r, (f.x + v[0] - r.x, f.y + hh + self.fascia_h(i) - v[4] + v[1] - r.y))
         })
     }
 
@@ -4077,7 +4082,11 @@ impl Desk {
                 self.process_reqs();
                 return self.touched(id);
             }
-            if y < f.y + self.top_h(i) {
+            let sotto = f.y + self.top_h(i);
+            if y >= sotto - self.fascia_h(i) && y < sotto {
+                return self.fascia_press(i, x, y);
+            }
+            if y < sotto {
                 let l = self.lights(&f);
                 if head && l[0].inset(-2).contains(x, y) {
                     if self.seal() {
@@ -6882,7 +6891,7 @@ impl Desk {
         let tip = if seal { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
-        let tbh = self.top_h(i);
+        let (tbh, fh) = (self.top_h(i), if seal { self.fascia_h(i) } else { 0 });
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
         let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh - self.foot_h(i));
         let lights_w = self.chrome_w(&f);
@@ -6913,8 +6922,8 @@ impl Desk {
                     }
                 } else if has_tool && e < 1024 {
                     // Barra unica: salendo scivola sotto l'intestazione, col contenuto.
-                    let row = Rect::new(f.x, f.y + tbh - th.title_h, f.w, th.title_h);
-                    let oc = p.clip_to(Rect::new(f.x, f.y + hh, f.w, tbh - hh));
+                    let row = Rect::new(f.x, f.y + tbh - fh - th.title_h, f.w, th.title_h);
+                    let oc = p.clip_to(Rect::new(f.x, f.y + hh, f.w, tbh - fh - hh));
                     self.wins[i].app.toolbar(&mut cx, p, row);
                     p.restore(oc);
                     p.fill(Rect::new(f.x, row.b() - 1, f.w, 1), th.sep);
@@ -6941,6 +6950,11 @@ impl Desk {
                 if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
                     p.fill(Rect::new(f.x, f.y + tbh - 1, f.w, 1), th.sep);
                 }
+            }
+            if let Some(s) = self.wins[i].fascia.clone().filter(|_| fh > 0) {
+                let r = Rect::new(f.x, f.y + tbh - fh, f.w, fh);
+                p.fill(r, th.window);
+                self.wins[i].fascia_r = ui::fascia(p, cx.icons, r, &s, &th);
             }
             // Barra unica: l'app a comandi disegna più in alto e la sua riga scivola sotto
             // l'intestazione; lassù le voci compaiono nell'ultimo terzo, quando i verbi sono passati.

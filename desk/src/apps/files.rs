@@ -189,7 +189,6 @@ pub struct Files {
     sbar: Vec<(Rect, u8)>,
     /// Stato per la riga in fondo del sistema: conteggio e dimensione della scelta.
     status: String,
-    empty_btn: Rect,
     last_key: (u32, String),
     err: Option<(String, u32)>,
     /// Barra del percorso in modifica (Dolphin Ctrl+L, F6).
@@ -279,7 +278,6 @@ impl Files {
             crumbs: Vec::new(),
             sbar: Vec::new(),
             status: String::new(),
-            empty_btn: Rect::default(),
             last_key: (0, String::new()),
             err: None,
             loc_edit: None,
@@ -1109,20 +1107,7 @@ impl Files {
         let grouped = self.group != Group::None && matches!(pane.view, View::Icons | View::List);
         let mut cells = Vec::new();
         let old = p.clip_to(r);
-        // Banner del cestino.
-        let mut area = r;
-        if pane.dir == cx.fs.trash {
-            let (b, rest) = r.split_top(th.row_h + 10);
-            p.fill(b, th.toolbar);
-            p.text(b.x + 12, b.y + (b.h - th.fs * 5 / 4) / 2, th.fs, "Cestino", th.text2);
-            let br = Rect::new(b.r() - 140, b.y + 5, 128, b.h - 10);
-            self.empty_btn = Rect::default();
-            if !cx.fs.trash_items().is_empty() {
-                ui::tasto(p, br, "Svuota…", ui::Peso::Grave, false, &th);
-                self.empty_btn = br;
-            }
-            area = rest;
-        }
+        let area = r;
         let scroll = pane.scroll;
         let content_h;
         let hot = |id: Id| self.hot == Some((pi, id));
@@ -1345,8 +1330,12 @@ impl Files {
             }
         }
         if items.is_empty() && pane.view != View::Columns {
-            let msg = if self.searching { "Nessun risultato" } else if pane.dir == cx.fs.trash { "Il Cestino è vuoto" } else { "Cartella vuota" };
-            p.text_center(area, th.fs_title, msg, th.text3, Weight::Regular);
+            let (s, t, f) = match () {
+                _ if self.searching => (Sym::Search, "Nessun risultato", "Prova con meno parole, o cerca in un'altra cartella."),
+                _ if pane.dir == cx.fs.trash => (Sym::Trash, "Il Cestino è vuoto", "Quello che butti resta qui finché non lo svuoti."),
+                _ => (Sym::Folder, "Cartella vuota", "Trascina qui un file, o creane uno col tasto destro."),
+            };
+            ui::vuoto(p, cx.icons, area, s, t, f, None, &th);
         }
         if let Some(b) = self.band.filter(|_| active) {
             p.rrect(b, 2, fade(th.accent, 50));
@@ -1747,6 +1736,15 @@ impl App for Files {
         }
     }
 
+    fn fascia(&self, fs: &Fs) -> Option<Fascia> {
+        (self.pane().dir == fs.trash && !fs.trash_items().is_empty()).then(|| Fascia {
+            sym: Sym::Trash,
+            testo: "Quello che butti resta qui finché non lo svuoti.".into(),
+            avviso: false,
+            verbo: Some(("Svuota il Cestino".into(), 157, ui::Peso::Grave)),
+            chiudi: None,
+        })
+    }
     fn riga(&self, _p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
@@ -2085,11 +2083,6 @@ impl App for Files {
             } else if clicks >= 2 {
                 self.new_tab();
             }
-            return;
-        }
-        if self.empty_btn.contains(x, y) && self.pane().dir == cx.fs.trash {
-            let n = cx.fs.empty_trash();
-            cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
             return;
         }
         if let Some(pi) = self.pane_at(x, y) {
