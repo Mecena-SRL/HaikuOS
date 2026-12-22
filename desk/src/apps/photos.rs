@@ -63,7 +63,7 @@ pub struct Photos {
     pub contrast: i32,
     pub look: u8,
     /// Parole della ricerca: si scrivono direttamente, Esc le toglie.
-    pub query: String,
+    pub query: ui::TextField,
     /// Ritocchi per foto (rotazione, esposizione, contrasto, saturazione, calore, filtro): restano finché il programma è aperto.
     saved: Vec<(Id, [i32; 6])>,
     now: u32,
@@ -163,7 +163,7 @@ impl Photos {
             warmth: 0,
             contrast: 0,
             look: 0,
-            query: String::new(),
+            query: ui::TextField::default(),
             saved: Vec::new(),
             now: 0,
             chips: Vec::new(),
@@ -194,7 +194,7 @@ impl Photos {
     }
 
     pub fn photos(&self, fs: &Fs) -> Vec<Id> {
-        media(fs, self.src, &self.query, self.now, &self.hidden)
+        media(fs, self.src, &self.query.text, self.now, &self.hidden)
     }
 
     /// Raccolte automatiche non vuote (numeri da `CAT_BASE`), poi gli album: Immagini e le sue cartelle.
@@ -262,13 +262,13 @@ impl Photos {
         } else if id >= MEM_BASE {
             let k = self.memos.get(id - MEM_BASE).copied().unwrap_or(0);
             self.go(Source::Month(k));
-        } else if self.src == Source::Albums && self.query.is_empty() {
+        } else if self.src == Source::Albums && self.query.text.is_empty() {
             self.go(Source::Album(id));
         } else {
             self.open = Some(id);
             self.load();
             self.prev_slide = None;
-            cx.fs.touch_recent(id);
+            cx.fs.touch_recent(id, cx.now_min);
         }
     }
 
@@ -277,7 +277,7 @@ impl Photos {
             self.unlocked = false;
         }
         self.store();
-        self.query.clear();
+        self.query.set("");
         (self.src, self.open, self.slideshow, self.scroll) = (s, None, None, 0);
         self.kb = self.kb.map(|_| 0);
     }
@@ -290,8 +290,8 @@ impl Photos {
             if self.open.is_some() {
                 self.store();
                 self.open = None;
-            } else if !self.query.is_empty() {
-                self.query.clear();
+            } else if !self.query.text.is_empty() {
+                self.query.set("");
             } else if matches!(self.src, Source::Month(_)) {
                 self.go(Source::Library);
             } else if matches!(self.src, Source::Album(_) | Source::Cat(_) | Source::Hidden) {
@@ -308,8 +308,7 @@ impl Photos {
     fn trash(&mut self, cx: &mut Ctx) {
         let Some(id) = self.open else { return };
         let (list, name) = (self.photos(cx.fs), String::from(cx.fs.label(id)));
-        cx.fs.trash_it(id);
-        if cx.fs.node(id).parent != cx.fs.trash {
+        if cx.fs.trash_it(id).is_err() {
             return;
         }
         let k = list.iter().position(|&x| x == id).unwrap_or(0);
@@ -403,11 +402,11 @@ impl Photos {
         let th = *cx.th;
         self.now = cx.now_min;
         self.chips.clear();
-        let head = r.h >= 300 || !self.query.is_empty();
+        let head = r.h >= 300 || !self.query.text.is_empty();
         let top = if head { 48 } else { 0 };
         if head {
             let sf = Rect::new(r.x + 16, r.y + 10, (r.w - 32).min(250), 30);
-            ui::search_field(p, cx.icons, sf, &self.query, !self.query.is_empty(), say("Cerca…", "Search…"), &th);
+            ui::search_field(p, cx.icons, sf, &self.query, !self.query.text.is_empty(), say("Cerca…", "Search…"), "", cx.mouse, &th);
             if r.w >= 700 && self.src != Source::Albums {
                 let mut x = sf.r() + 14;
                 let on = |s: Source| self.src == s;
@@ -421,7 +420,7 @@ impl Photos {
                         Some(c) => on(Source::Cat(c)),
                     };
                     p.rrect(cr, 13, if sel { th.accent } else { th.sel_soft });
-                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
                     self.chips.push((cr, c));
                     x += w + 6;
                 }
@@ -429,7 +428,7 @@ impl Photos {
         }
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
         self.view = r;
-        let albums = self.src == Source::Albums && self.query.is_empty();
+        let albums = self.src == Source::Albums && self.query.text.is_empty();
         let (list, ncats) = if albums { self.albums(cx.fs) } else { (self.photos(cx.fs), 0) };
         self.stat = if albums {
             format!("{} {} · {} {}", ncats, say("raccolte", "collections"), list.len() - ncats, say("album", "albums"))
@@ -480,7 +479,7 @@ impl Photos {
                         p.circle(cell.x + 22, cell.y + 22, 14, rgba(0, 120));
                         draw_sym(p, cx.icons, tile(id).2, Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
-                    p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
+                    p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Regular);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
                         p.stroke(cell.inset(-3), 12, 2, th.accent);
@@ -499,7 +498,7 @@ impl Photos {
             let avail = r.w - 2 * pad;
             // I Ricordi: i mesi con più foto, come carte con copertina e titolo (solo nella vista Foto).
             self.memos.clear();
-            if self.src == Source::Library && self.query.is_empty() && r.w >= 640 && r.h >= 360 {
+            if self.src == Source::Library && self.query.text.is_empty() && r.w >= 640 && r.h >= 360 {
                 let mut months: Vec<(u32, usize)> = Vec::new();
                 for &i in &list {
                     let k = month_key(cx.fs, i);
@@ -599,13 +598,13 @@ impl Photos {
         }
         self.content_h = y + self.scroll - r.y + pad;
         if list.is_empty() {
-            let (s, t) = match (self.query.is_empty(), self.src) {
+            let (s, t) = match (self.query.text.is_empty(), self.src) {
                 (false, _) => (Sym::Search, "Nessun risultato"),
                 (_, Source::Favorites) => (Sym::Heart, "Nessun preferito"),
                 _ => (Sym::Photo, "Nessuna foto"),
             };
             draw_sym(p, cx.icons, s, r.centered(56, 56).offset(0, -30), th.text3);
-            p.text_center(Rect::new(r.x, r.cy() + 10, r.w, th.fs_title * 2), th.fs_title, t, th.text2, Weight::Medium);
+            p.text_center(Rect::new(r.x, r.cy() + 10, r.w, th.fs_title * 2), th.fs_title, t, th.text2, Weight::Regular);
         }
         ui::scrollbar(p, r.inset(2), self.content_h, r.h, self.scroll, &th);
         p.restore(old);
@@ -639,7 +638,7 @@ impl Photos {
         if cap > 0 {
             let n = cx.fs.node(id);
             let (yy, m, dd, _, _) = crate::apps::fotocat::taken(cx.fs, id);
-            p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Medium);
+            p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Regular);
             let d = format!("{} {} {}", dd, MONTHS_LONG[m as usize], yy);
             let dw = p.text_w(th.fs_small, &d);
             p.text(main.r() - dw - 22, main.y + 16, th.fs_small, &d, rgba(0xFFFFFF, 170));
@@ -692,7 +691,7 @@ impl Photos {
             }
         }
         if self.slideshow.is_some() {
-            p.text_center(Rect::new(main.x, main.b() - 30 - strip_h, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Medium);
+            p.text_center(Rect::new(main.x, main.b() - 30 - strip_h, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Regular);
         }
         self.sliders.clear();
         if !side.is_empty() {
@@ -719,12 +718,12 @@ impl Photos {
             for (i, l) in LOOKS.iter().enumerate() {
                 let c = Rect::new(x + i as i32 * (cw + 4), y, cw, ch);
                 p.rrect(c, 6, if self.look as usize == i { th.accent } else { th.sel_soft });
-                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
                 self.sliders.push((c, 10 + i as u8));
             }
             y += ch + if self.sheet { 8 } else { 14 };
             for (k, label, v) in [(1u8, "Esposizione", self.exposure), (4, "Contrasto", self.contrast), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
-                p.text_m(x, y, th.fs_small, label, th.text);
+                p.text(x, y, th.fs_small, label, th.text);
                 let sr = if sw > 0 { Rect::new(x + sw, y - 3, w - sw, 20) } else { Rect::new(x + 4, y + th.fs + 4, w - 8, 20) };
                 ui::slider(p, sr, (v + 500).clamp(0, 1000), &th);
                 self.sliders.push((sr, k));
@@ -997,6 +996,9 @@ impl App for Photos {
 
     /// Tasti di Loupe e GNOME Foto: Ctrl+R ruota a destra (con Maiusc a sinistra), F9 proprietà,
     /// Canc nel Cestino, Ctrl+Z lo annulla, F5 presentazione, Alt+1..3 le viste, Esc indietro.
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        if self.open.is_some() { Vec::new() } else { alloc::vec![&mut self.query] }
+    }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let (v, ctrl) = (self.open.is_some(), m.ctrl && !m.sup);
         // Telefono a tasti: le cifre non scrivono nella ricerca; nel visore OK segna il preferito.
@@ -1011,13 +1013,13 @@ impl App for Photos {
             }
         }
         let id = match k {
-            Key::Backspace if !v && !self.query.is_empty() => {
-                self.query.pop();
+            Key::Backspace if !v && !self.query.text.is_empty() => {
+                self.query.key(k, m);
                 self.scroll = 0;
                 return true;
             }
             Key::Char(c) if !v && !m.ctrl && !m.alt && !m.sup && (c as u32) >= 32 => {
-                self.query.push(c);
+                self.query.key(k, m);
                 (self.scroll, self.kb) = (0, None);
                 return true;
             }

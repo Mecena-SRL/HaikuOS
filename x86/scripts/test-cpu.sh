@@ -27,6 +27,10 @@ common() { # $1 = nome: righe che ogni avvio deve avere
   check "$1" "\[cpu\] ok: [0-9]+ lavori pesanti su [0-9]+ pacchett[oi], calcolati sui core scelti"
   check "$1" "\[cpu\] ok: monolite informato, [0-9]+ thread in uso"
   check "$1" "\[cpu\] ok: lavori chiusi, risorse libere"
+  check "$1" "\[cpu\] scheduler delle app: [0-9]+ core per le app, scelti dalla federazione"
+  check "$1" "\[cpu\] app 1: core( [0-9]+)+, processori [0-9]+"
+  check "$1" "\[ok\] app a piu' thread in "
+  check "$1" "\[ok\] scheduler: "
   if grep -qF "[cpu] ERRORE" "build/cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
 }
 
@@ -42,6 +46,8 @@ check xeon2 "\[cpu\] pacchetto 1: 4 logiche, 2 core, nodo 1, 512 MB"
 check xeon2 "\[cpu\] distanza NUMA 0-1: 21 \(SRAT e SLIT\)"
 check xeon2 "\[cpu\] ok: 2 lavori pesanti su 2 pacchetti"
 check xeon2 "\[cpu\] ok: pacchetto [01] guasto, 1 lavori ripartiti sugli altri"
+check xeon2 "\[ok\] quote elastiche: app su 4 core, ristretta a 1, riallargata a 4"
+check xeon2 "\[cpu\] scheduler delle app: 6 core per le app"
 common xeon2
 
 # 2. AMD EPYC Zen 4, due socket senza SMT (nessuna SRAT: nodo = pacchetto).
@@ -50,12 +56,14 @@ check epyc2 "\[cpu\] AMD famiglia 0x19 modello 0x11 Zen 4"
 check epyc2 "\[cpu\] 2 pacchetti, 8 CPU logiche, 8 core fisici, nodi NUMA 2"
 check epyc2 "\[cpu\] ok: 4 lavori pesanti su 2 pacchetti"
 check epyc2 "\[cpu\] ok: pacchetto [01] guasto"
+check epyc2 "\[cpu\] scheduler delle app: 6 core per le app"
 common epyc2
 
 # 3. Hygon Dhyana (Zen 1 cinese), due socket con SMT.
 boot dhyana2 -cpu Dhyana -smp 8,sockets=2,cores=2,threads=2 -m 512M
 check dhyana2 "\[cpu\] Hygon famiglia 0x18 modello 0x0 Zen 1"
 check dhyana2 "\[cpu\] 2 pacchetti, 8 CPU logiche, 4 core fisici"
+check dhyana2 "\[cpu\] scheduler delle app: 6 core per le app"
 common dhyana2
 
 # 4. Intel Granite Rapids, quattro socket.
@@ -64,11 +72,13 @@ check gnr4 "\[cpu\] Intel famiglia 0x6 modello 0xad \(GRANITERAPIDS_X\)"
 check gnr4 "\[cpu\] 4 pacchetti, 8 CPU logiche, 8 core fisici, nodi NUMA 4"
 check gnr4 "\[cpu\] ok: 4 lavori pesanti su [34] pacchetti"
 check gnr4 "\[cpu\] ok: pacchetto [0-3] guasto, [12] lavori ripartiti sugli altri"
+check gnr4 "\[cpu\] scheduler delle app: 6 core per le app"
 common gnr4
 
 # 5. CPU minima (qemu64, x86-64-v1), un processore: niente guasto da provare.
 boot base1 -cpu qemu64 -smp 4 -m 512M
 check base1 "\[cpu\] istruzioni: x86-64-v1"
 check base1 "\[cpu\] 1 pacchetto, 4 CPU logiche, 4 core fisici, nodi NUMA 1"
+check base1 "\[cpu\] scheduler delle app: 3 core per le app"
 common base1
 exit $fail

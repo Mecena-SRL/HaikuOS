@@ -66,6 +66,8 @@ pub enum AppKind {
     Setup,
     /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
     Proprieta,
+    /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
+    Pkg(u8),
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -108,6 +110,8 @@ impl AppKind {
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
+            // Il nome lo dà il pacchetto: non si traduce.
+            AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -123,29 +127,30 @@ impl AppKind {
             AppKind::Dictionary => AppIcon::Book,
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
-            AppKind::Disks => AppIcon::Disk,
+            AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
-            AppKind::Fonts => AppIcon::Editor,
+            AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
             AppKind::Clock => AppIcon::Clock,
             AppKind::Contacts => AppIcon::Contacts,
             AppKind::Mail => AppIcon::Mail,
-            AppKind::Tools => AppIcon::Settings,
+            AppKind::Tools => AppIcon::Tools,
             AppKind::Phone => AppIcon::Phone,
-            AppKind::Documents => AppIcon::Editor,
-            AppKind::Server => AppIcon::Disk,
+            AppKind::Documents => AppIcon::Documents,
+            AppKind::Server => AppIcon::Server,
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Isolata => AppIcon::Code,
+            AppKind::Isolata => AppIcon::Punto,
             AppKind::Messages => AppIcon::Messages,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
             AppKind::Base => AppIcon::Base,
             AppKind::Officina => AppIcon::Officina,
-            AppKind::Installer => AppIcon::Archive,
+            AppKind::Installer => AppIcon::Package,
+            AppKind::Pkg(n) => AppIcon::Pkg(n),
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -184,9 +189,10 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
-            AppKind::Installer => "installa pacchetto hpk app programmi",
+            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac deb apt ubuntu app programmi linux windows mac",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
+            AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -214,7 +220,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
-    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("hpk") {
+    } else if matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || ext.eq_ignore_ascii_case("deb") || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
@@ -260,6 +266,12 @@ pub fn estensione(name: &str) -> String {
     name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
 
+/// Icona del file `f`: un'app installata ha la sua.
+pub fn icona_di(fs: &Fs, f: Id) -> AppIcon {
+    let n = fs.node(f);
+    crate::pacchetti::di(fs, f).map_or_else(|| file_icon(&n.kind, &n.name), AppIcon::Pkg)
+}
+
 pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
     match k {
         Kind::Folder => AppIcon::Folder,
@@ -273,7 +285,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Office(_) => match app_for_file(k, name) {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Installer | AppKind::Files => AppIcon::Archive,
+            AppKind::Installer => AppIcon::Package,
+            AppKind::Files => AppIcon::Archive,
             _ => AppIcon::Doc,
         },
         Kind::Rich(_) => AppIcon::Doc,
@@ -425,10 +438,16 @@ pub struct Media {
     /// Posizione e durata in ms.
     pub pos: u32,
     pub dur: u32,
-    /// Volume 0..=1000.
+    /// Volume 0..=1000 e quello di prima del muto (0 = non muto).
     pub volume: i32,
-    /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
+    pub muto: i32,
+    pub casuale: bool,
+    pub ripeti: bool,
+    /// Comando del player di sistema: 1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti,
+    /// 9 apri il brano.
     pub cmd: u8,
+    /// Punto del brano scelto sul cursore del tempo (ms).
+    pub vai: Option<u32>,
     /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
     pub sound: alloc::collections::VecDeque<i16>,
 }
@@ -486,6 +505,8 @@ pub struct Ctx<'a> {
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
     /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
     pub memo: &'a mut String,
+    /// Il puntatore, per ciò che si accende al passaggio (la × di Cerca).
+    pub mouse: (i32, i32),
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,
@@ -553,7 +574,12 @@ pub type Menu = (&'static str, Vec<MenuItem>);
 pub enum Cursor {
     Arrow,
     Text,
+    /// Solo sui collegamenti: la freccia col tondo di luce e la catena.
     Hand,
+    /// Mirino: istantanee, contagocce, la maniglia di Griglia.
+    Cross,
+    /// La freccia col più: portando con Ctrl si copia.
+    Copy,
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -628,6 +654,10 @@ pub trait App {
     /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
     /// clic sulla striscia arriva a `toolbar_down`.
     fn head_slim(&self) -> bool {
+        false
+    }
+    /// Il foglio sta al buio, coi colori della sera a ogni ora (un video che si guarda).
+    fn buio(&self) -> bool {
         false
     }
     /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
@@ -705,12 +735,21 @@ pub trait App {
     fn typing(&self) -> bool {
         false
     }
-    /// I file che l'app sta trascinando (File): portati fuori dal foglio li prende il sistema, che li
-    /// apre con l'app su cui cadono o li butta nel Cestino (docs/analisi-ui-ux.md F11).
-    fn carried(&self) -> Vec<Id> {
-        Vec::new()
+    /// I file che l'app sta portando (prima quello preso) e il riquadro da cui viene: figura, posto e
+    /// rilascio li fa il sistema (`desk/porta.rs`).
+    fn carried(&self) -> Option<(Vec<Id>, Rect)> {
+        None
     }
-    /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
+    /// Disegna in `r` la cosa presa, sollevata dentro il foglio: il sistema mette la carta sotto.
+    fn paint_carried(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// La cartella in cui cadrebbe un file lasciato in (x, y), il riquadro da accendere, e vero se è
+    /// quella già aperta lì (se no, fermandosi, si apre con `give`).
+    fn posa(&self, _fs: &Fs, _x: i32, _y: i32) -> Option<(Rect, Id, bool)> {
+        None
+    }
+    /// File lasciati su questo foglio, nella cartella `dir` detta da `posa`: si spostano, o si copiano.
+    fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
+    /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false
     }
@@ -761,11 +800,26 @@ pub trait App {
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         None
     }
+    /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
+    /// cursore col clic, sceglie, copia. Le app a cuore scrivono sempre in fondo e dicono `None`.
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        None
+    }
+    /// I campi di testo aperti nell'area dell'app (non quello del titolo). Il sistema fa il resto,
+    /// uguale ovunque: cursore col clic, Maiusc+clic, doppio e triplo clic, trascinamento, la × di
+    /// Cancella, Copia, Taglia e Incolla, il puntatore da testo. Le modifiche passano sempre da `key`.
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        Vec::new()
+    }
     /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
     fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
     /// La casella prende i tasti (`su`) o li lascia: per le app a cuore, che lo dicono al cuore
     /// (`SYS_CERCA`) e intanto non mostrano il cursore nel documento.
     fn cerca_su(&mut self, _su: bool) {}
+    /// La casella resta aperta anche quando i tasti vanno altrove: si sta sostituendo.
+    fn cerca_ferma(&self) -> bool {
+        false
+    }
     /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
     /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
     /// come quello dei verbi, anche sulla riga salita nel titolo.

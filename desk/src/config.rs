@@ -228,7 +228,7 @@ pub struct Config {
     pub clock_center: bool,
     /// Un'unica pillola di stato che apre le impostazioni rapide (q029, GNOME).
     pub status_pill: bool,
-    /// Menu delle applicazioni a categorie (q037, KDE) invece della sola griglia.
+    /// L'Indice piccolo, a categorie (q037, KDE), invece di quello a tutto schermo.
     pub launcher_menu: bool,
     /// Telefono a tasti: menu delle app a icone (griglia) o a elenco.
     pub menu_icone: bool,
@@ -254,8 +254,6 @@ pub struct Config {
     pub hot_corner: bool,
     /// Schermo intero su una scrivania propria (macOS).
     pub full_space: bool,
-    /// Risultati della ricerca con anteprima laterale (q045, macOS).
-    pub search_preview: bool,
     /// Forma scelta nelle Impostazioni (`Auto`: dallo schermo e dagli ingressi).
     pub forma: Forma,
     /// Mano sinistra: i tasti del mouse si scambiano (Comodità, docs/carta-e-luce.md §3).
@@ -438,7 +436,6 @@ impl Config {
         c.max_simple = has("q008", "semplice");
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
-        c.search_preview = has("q045", "anteprima");
         // Ivan 20/12/2026: in alto a sinistra i menu dell'app davanti (nome, File, Visualizza…, come il
         // Mac), al centro data e ora che aprono gli avvisi (GNOME), a destra i segni; i tavoli non si vedono.
         c.global_menu = true;
@@ -448,8 +445,8 @@ impl Config {
         c.dock = DockPos::Horizon;
         c.magnify = 100;
         c.dock_minimized = false;
-        // Indice al posto di Launchpad: categorie e voci, la stessa ricerca di Cerca.
-        c.launcher_menu = true;
+        // L'Indice si apre a tutto schermo; il piccolo resta dove quello non ci sta, o se lo si sceglie.
+        c.launcher_menu = false;
         // Tavoli con nome, uno per compito: non spariscono né si aggiungono da soli.
         c.dynamic_spaces = false;
         c
@@ -486,7 +483,7 @@ impl Config {
             global_menu: true,
             clock_center: true,
             status_pill: true,
-            launcher_menu: true,
+            launcher_menu: false,
             menu_icone: true,
             activities: true,
             close_red: false,
@@ -499,7 +496,6 @@ impl Config {
             dynamic_spaces: true,
             hot_corner: true,
             full_space: true,
-            search_preview: true,
             forma: Forma::Auto,
             left_hand: false,
             barra: false,
@@ -672,7 +668,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima);
+    dynamic_spaces hot_corner full_space forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima);
 
 #[cfg(test)]
 mod quiet_tests {

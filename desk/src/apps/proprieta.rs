@@ -86,6 +86,10 @@ pub fn righe(fs: &Fs, scelte: &[(String, AppKind)], now: u32, f: Id, scheda: usi
         return v;
     }
     let durata = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+    if let Some(a) = crate::pacchetti::di(fs, f).and_then(crate::pacchetti::app) {
+        v.extend([("Versione", a.versione(), 0), ("Fatta per", crate::pacchetti::origine_nome(a.origin).unwrap_or("HaikuOS").into(), 0), ("Sviluppatore", a.impronta(), 0), ("Nome tecnico", a.id, 0)]);
+        return v;
+    }
     match &n.kind {
         Kind::Folder => {
             let (d, k) = fs.children(f).iter().fold((0, 0), |(d, k), &c| if fs.node(c).is_dir() { (d + 1, k) } else { (d, k + 1) });
@@ -154,7 +158,7 @@ impl App for Proprieta {
             let b = cx.thumbs.get(cx.fs, f, d.w, d.h).clone();
             p.image(&b, ir, 8);
         } else {
-            draw_app(p, cx.icons, file_icon(&n.kind, &n.name), ir);
+            draw_app(p, cx.icons, icona_di(cx.fs, f), ir);
         }
         let tx = ir.r() + 14;
         let nr = Rect::new(tx - 6, ir.y, r.r() - pad - tx + 6, th.fs_title + 14);
@@ -173,18 +177,10 @@ impl App for Proprieta {
             format!("{} · {}", tr(n.type_name()), human_size(if n.is_dir() { cx.fs.size(f) } else { n.size }))
         };
         p.text_fit(tx, nr.b() + 4, th.fs_small, &sub, if self.errore.is_empty() { th.text2 } else { th.seal }, r.r() - pad - tx, Weight::Regular);
-        // Le schede, come il controllo segmentato del sistema ma a parole.
         let sw = (r.w - 2 * pad).min(260);
         let sr = Rect::new(r.x + (r.w - sw) / 2, ir.b() + if basso { 8 } else { 16 }, sw, th.row_h);
-        p.rrect(sr, 7, th.sel_soft);
-        for (i, t) in ["Generale", "Dettagli"].into_iter().enumerate() {
-            let c = ui::seg_rect(sr, 2, i);
-            if i == self.scheda {
-                p.shadow(c.inset(2), 5, 3, 1, rgba(0, 40));
-                p.rrect(c.inset(2), 5, th.control);
-            }
-            p.text_center(c, th.fs_small, t, th.text, if i == self.scheda { Weight::Medium } else { Weight::Regular });
-            self.hits.area(c, SCHEDA + i as u16);
+        for (i, z) in ui::segmenti(p, sr, &["Generale", "Dettagli"], self.scheda, cx.mouse, &th).into_iter().enumerate() {
+            self.hits.area(z, SCHEDA + i as u16);
         }
         let mut y = sr.b() + if basso { 4 } else { 12 };
         let (lx, vr) = (r.x + (r.w * 30 / 100).clamp(90, 130), r.r() - pad);
@@ -218,13 +214,16 @@ impl App for Proprieta {
                     }
                     if z == SIGILLA {
                         let sx = x + vw + 14;
-                        let lw = p.text_fit(sx, ty, th.fs, tr("Sigilla ora"), th.accent, vr - sx, Weight::Medium);
+                        let lw = p.text_fit(sx, ty, th.fs, tr("Sigilla ora"), th.accent, vr - sx, Weight::Regular);
                         self.hits.area(Rect::new(sx, y, lw, rh), SIGILLA);
                     }
                 }
             }
             y += rh;
         }
+    }
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        self.nome.iter_mut().collect()
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let hit = self.hits.at(x, y);

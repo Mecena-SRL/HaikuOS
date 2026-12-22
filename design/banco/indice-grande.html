@@ -4,14 +4,12 @@
      fare meglio»; gli otto launcher di oggi in schema (niente schermate d'altri). S3, l'Indice aperto scelto da Ivan, a grandezza
      vera, coi componenti del manuale. PAGINA=design/banco/indice-grande.html node design/manuale/foto.js 2 [indice-aperto] -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
-<link rel="stylesheet" href="../manuale/componenti.css">
+<link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="indice-aperto.css">
 <style>
   h3.sez { margin: 48px 0 18px; } h3.sez small { font-size: 15px; font-weight: 400; color: var(--inchiostro-2); margin-left: 8px; }
   .txt p, .alt p, .pri p, .dove p, .oggi p { margin: 0 0 10px; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); }
   .txt b, .alt b, .pri b, .dove b, .oggi b { color: var(--inchiostro); }
   .pro::before { content: '+ '; color: var(--bene-testo); font-weight: 600; } .con::before { content: '− '; color: var(--sigillo-testo); font-weight: 600; }
-  i[data-s] { display: inline-grid; place-items: center; font-style: normal; } i[data-s] svg { width: 16px; height: 16px; }
-  b[data-t], b[data-tt], b[data-f], b[data-k] { display: block; flex: none; } b[data-tt] { width: 28px; height: 28px; } b[data-tt] svg { width: 100%; height: 100%; display: block; } b[data-t] svg, b[data-f] svg, b[data-k] svg { display: block; }
   .oggi { display: grid; grid-template-columns: 480px 1fr; gap: 36px; align-items: center; }
   .oggi img { width: 480px; border-radius: 8px; box-shadow: 0 0 0 1px var(--linea); display: block; }
   /* Gli altri: uno schema per launcher, d'inchiostro su incavo. */
@@ -26,48 +24,17 @@
   .scheletro span { display: flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); font-size: 13px; color: var(--inchiostro); }
   .scheletro span:first-child { border-radius: 16px; } .scheletro span:last-child { height: 88px; align-items: flex-start; padding-top: 8px; }
   .pri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 36px; }
-  /* L'Indice aperto: una pagina di carta di 1280×800, da bordo a bordo; le due barre sono della pagina. */
-  .pag { position: relative; width: 1280px; height: 800px; background: var(--carta); overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px var(--linea-forte); margin: 0 auto; }
-  .pag.meta { zoom: .5; border-radius: 20px; box-shadow: 0 0 0 2px var(--linea-forte); }
-  .pag .isole, .pag .isole-basso { position: absolute; left: 0; right: 0; z-index: 3; }
-  .pag .isole { top: 0; background: none; box-shadow: none; } .pag .isole-basso { bottom: 0; }
-  .pag .isola, .pag .isola-b { background: none; box-shadow: none; }
-  .isola-b .v.ridotto > b[data-tt] { opacity: .45; }
-  .pag .isola > .riduci { width: 20px; margin-right: 3px; color: var(--inchiostro-2); }
-  .pag > .campo { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: 480px; --alto: 32px; height: 32px; }
-  .col { position: absolute; top: 96px; width: 248px; } .col.sx { left: 36px; } .col.dx { right: 36px; width: 200px; } .col.app { left: 304px; width: 672px; }
-  .ct { font: 600 15px/20px var(--font-titoli); color: var(--inchiostro); height: 36px; display: flex; align-items: center; padding: 0 12px; }
-  .pag .gruppo, .prova .gruppo { padding: 8px 12px 0; height: 24px; line-height: 16px; }
-  .riga.due b[data-f] svg { width: 36px; height: 36px; margin: -2px -4px; }
-  .riga b[data-f] svg, .riga b[data-k] svg { width: 28px; height: 28px; margin: -2px; }
-  .col.app .ct, .col.app .gruppo, .prova > .gruppo { padding-left: 24px; }
-  .celle { display: flex; }
-  .t { position: relative; width: 96px; height: 92px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; border-radius: 14px; font-size: 13px; line-height: 18px; color: var(--inchiostro); }
-  .t.passa { background: var(--velo); }
-  .t > b[data-t] svg { width: 57.6px; height: 57.6px; margin: -4.8px; }
-  .t > b[data-t], .t > .cart-app { border-radius: 12.5px; }
-  .nuova { position: absolute; top: 4px; right: 20px; width: 9px; height: 9px; border-radius: 5px; background: var(--accento); box-shadow: 0 0 0 2px var(--carta); }
-  .t .cartellino-aiuto, .prova .cartellino-aiuto { position: absolute; white-space: nowrap; line-height: 16px; z-index: 6; } .t .cartellino-aiuto { top: 88px; left: 50%; transform: translateX(-50%); }
-  /* La cartella di app: un incavo grande come una tessera, con le prime quattro app tonde come nelle isole. */
-  .cart-app { width: 48px; height: 48px; padding: 6px; display: grid; grid-template-columns: 17px 17px; gap: 2px; place-content: center; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
-  .cart-app b { width: 17px; height: 17px; } .cart-app svg { width: 17px; height: 17px; display: block; }
-  /* Aperta si allarga sul posto: la prima app dove stava la cartella, il nome sopra. */
-  .aperta { position: absolute; z-index: 5; padding: 0 6px 6px; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
-  .aperta .nome { height: 38px; display: flex; align-items: center; gap: 6px; padding: 0 12px; font: 600 13px/18px var(--font-testo); color: var(--inchiostro); } .aperta .nome i { color: var(--inchiostro-3); }
-  /* Mentre si scrive: i risultati sotto la casella, larghi quanto lei. */
-  .trovati { position: absolute; top: 88px; left: 400px; width: 480px; } .trovati .gruppo { height: auto; padding: 12px 12px 4px; }
-  .trovati .riga b[data-t] svg { width: 28.8px; height: 28.8px; margin: -2.4px; } .trovati .riga > i { width: 24px; } .trovati mark { background: none; color: inherit; font-weight: 600; }
-  .apre { display: grid; grid-template-columns: repeat(3, 416px); gap: 32px; } .apre .txt { margin-top: 12px; }
-  .apre .scr { position: relative; width: 1280px; height: 800px; zoom: .325; border-radius: 30px; overflow: hidden; box-shadow: 0 0 0 3px var(--linea-forte); }
-  .apre .scr img { width: 1280px; height: 800px; display: block; } .apre [data-pag] { position: absolute; inset: 0; } .apre .pag { box-shadow: none; border-radius: 0; zoom: 1; }
-  [data-sale] { filter: drop-shadow(0 -6px 24px rgba(13, 27, 46, .28)); } [data-sale] .pag { clip-path: inset(330px 0 0 0 round 20px 20px 0 0); }
+  /* I fotogrammi dell'apertura: la scena vera di indice-aperto.js fermata a quell'istante. */
+  .apre { display: grid; grid-template-columns: repeat(3, 416px); gap: 28px 32px; } .apre .txt { margin-top: 12px; }
+  .apre [data-ms] { width: 1280px; height: 800px; zoom: .325; } .bc [data-ms] { width: 1280px; height: 800px; zoom: .5; }
+  [data-ms] .pag { margin: 0; border-radius: 20px; box-shadow: 0 0 0 2px var(--linea-forte); }
   .tre { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 36px; margin-top: 28px; }
   .bc { display: grid; grid-template-columns: 640px 640px; gap: 36px 32px; } .bc .txt { margin-top: 14px; }
   /* Le prove del trascinare, a grandezza vera. */
   .prove { display: grid; grid-template-columns: 248px 248px 1fr 232px; gap: 24px; } .prove .txt { margin-top: 12px; }
   .prova { position: relative; height: 200px; border-radius: 14px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); overflow: hidden; }
   .prova > .gruppo { position: absolute; left: 8px; top: 12px; } .prova > .t { position: absolute; top: 38px; }
-  .prova .t.su { z-index: 4; background: var(--carta-viva); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
+  .prova .t.su { z-index: 4; background: var(--carta-viva); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
   .prova .dove-va { position: absolute; width: 2px; border-radius: 1px; background: var(--accento); } .prova .dove-va::before { content: ''; position: absolute; left: -3px; top: -4px; width: 8px; height: 8px; border-radius: 4px; background: var(--accento); }
   .anello { box-shadow: 0 0 0 2px var(--carta), 0 0 0 4px var(--accento); }
   .gett { position: absolute; z-index: 5; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 4px; border-radius: 18px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 13px; color: var(--inchiostro); }
@@ -106,31 +73,63 @@
     <p><b>Famiglie disegnate, non indovinate.</b> Si parte da cinque scaffali, uno per colore di tessera, coi nomi di quello che fai. Un'app nuova dichiara la sua famiglia nel pacchetto (un campo nuovo del .hpk), così non esiste un «Altro».</p>
     <p><b>L'ordine è tuo.</b> App, cartelle e scaffali stanno dove li metti. Il sistema non sposta mai niente: un'app installata va in fondo al suo scaffale con un punto di luce per tre giorni.</p>
     <p><b>Solo cose tue.</b> Nei Recenti solo i tuoi fogli, e si spengono; mai pubblicità né app consigliate dal negozio.</p>
-    <p><b>Una pagina.</b> Niente pagine da sfogliare: tutto a vista a 1280 × 800; se le app non ci stanno, scorre solo la loro colonna.</p>
+    <p><b>Una pagina, finché basta.</b> Tutto a vista a 1280 × 800. Se le app sono di più si volta solo la loro colonna, a scaffali interi, coi pallini in basso (Ivan, 21/12/2026); i tuoi fogli restano fermi.</p>
     <p><b>Lo stesso Indice.</b> Stessa Cerca, stessi tasti, stessi segmenti del piccolo, solo aperti uno accanto all'altro; Super apre la misura scelta.</p>
-    <p><b>Di carta.</b> Opaca, da bordo a bordo: niente sfocato, niente ombre, sotto non si ridisegna niente.</p>
+    <p><b>Come le isole.</b> Da bordo a bordo, di carta opaca o, se le isole sono trasparenti, di vetro: lo sfondo sfocato una volta sola sotto un velo chiaro o scuro. Niente ombre, sotto non si ridisegna niente.</p>
   </div>
 
   <p class="fonti">Fonti, dicembre 2026: MacRumors (le app nel nuovo Spotlight di macOS 26) e i forum di Apple; Windows Central (lo Start di Windows 11, novembre 2025); KDE (Plasma 6.7); System76 (COSMIC in Pop!_OS 24.04); Chrome Unboxed (il launcher di ChromeOS); Microsoft Learn (la Palette dei comandi di PowerToys). Gli schemi sono disegnati da noi.</p>
 </section>
 
 <section class="tavola" id="indice-aperto">
-  <header class="tt"><span class="num">S3</span><h2>L'Indice aperto</h2><p>Scelto da Ivan il 21/12/2026: «molto molto bello», con le app in ordine libero e in cartelle, la Cerca al centro, e non più una grande finestra: tutto opaco, da bordo a bordo, con le isole in basso dentro la pagina. Qui a grandezza vera, 1280 × 800.</p></header>
+  <header class="tt"><span class="num">S3</span><h2>L'Indice aperto</h2><p>Scelto da Ivan il 21/12/2026: «molto molto bello», con le app in ordine libero e in cartelle, la Cerca al centro, e non più una grande finestra: tutto opaco, da bordo a bordo, con le isole in basso dentro la pagina. Poi l'apertura, «meglio prima, dove ogni blocco partiva a destra, sinistra e centro», e lo sfondo, che «deve prendere quello delle isole in basso»: con le trasparenti «un po' di blur» e «un po' di opacità chiara o scura in base al tema». Qui a grandezza vera, 1280 × 800.</p></header>
   <div data-pag="casa"></div>
   <div class="tre txt">
-    <p><b>Una pagina, non una finestra.</b> Niente curve, ombre, margini né sfondo che traspare. Finché è aperta, sotto non si ridisegna niente.</p>
-    <p><b>Le isole diventano la pagina.</b> Sono già di carta: aprendo l'Indice la loro carta si allarga fino a coprire lo schermo, in 200 ms, e tessere e nomi non si spostano di un punto.</p>
-    <p><b>E le fanno da piede.</b> Le app fisse, i fogli aperti, Scaricati e il Cestino restano sotto mano. Il tondo dell'Indice è acceso: lo stesso clic chiude, come Super ed Esc.</p>
+    <p><b>Una pagina, non una finestra.</b> Niente curve, ombre né margini. Finché è aperta, finestre e icone non ci sono e sotto non si ridisegna niente.</p>
+    <p><b>Le isole diventano la pagina.</b> Aprendo l'Indice crescono, ognuna dal suo posto, fino a coprire lo schermo; tessere e nomi non si spostano di un punto.</p>
+    <p><b>E le fanno da piede.</b> Le app fisse, i fogli aperti, Scaricati e il Cestino restano sotto mano. Il velo sta dietro l'icona dell'Indice: lo stesso clic chiude, come Super ed Esc.</p>
     <p><b>Un asse solo.</b> L'ora, la Cerca, le app e i fogli aperti stanno sulla mezzeria dello schermo; a sinistra i tuoi fogli, a destra Nuovo e Luoghi.</p>
     <p><b>Niente doppioni.</b> Persona, Blocca e Spegni non hanno più una riga loro: stanno già dietro il segno Spegni in alto a destra.</p>
     <p><b>Grande e piccolo.</b> Il segno accanto al nome, in alto a sinistra, torna all'Indice piccolo: lì ogni foglio a tutto schermo tiene i suoi comandi.</p>
   </div>
 
-  <h3 class="sez">Come si apre <small>dal tondo dell'Indice, con Super o tenendo B sul pad: 200 ms</small></h3>
+  <h3 class="sez">Come si apre <small>ogni isola cresce dal suo posto: 420 ms, col tondo dell'Indice, con Super o tenendo B sul pad; si prova in indice-aperto-prova.html</small></h3>
   <div class="apre">
-    <div><div class="scr"><img src="vere/giorno/isole_basso_2560x1600.png"></div><div class="txt"><p><b>Prima.</b> La scrivania, coi fogli aperti.</p></div></div>
-    <div><div class="scr"><img src="vere/giorno/isole_basso_2560x1600.png"><div data-pag="casa" data-sale></div></div><div class="txt"><p><b>A metà.</b> La carta delle isole sale come un foglio, curva 20, e scopre la pagina: è già al suo posto, si disegna solo la striscia nuova.</p></div></div>
-    <div><div class="scr"><div data-pag="casa"></div></div><div class="txt"><p><b>Dopo.</b> Arriva in cima, le curve si chiudono e anche la barra in alto è della pagina.</p></div></div>
+    <div><div data-ms="0"></div><div class="txt"><p><b>0 ms.</b> La scrivania coi fogli aperti; il velo del foglio davanti passa dietro l'icona dell'Indice.</p></div></div>
+    <div><div data-ms="75"></div><div class="txt"><p><b>75 ms.</b> I fogli tornano ognuno nel suo nome in basso, il primo davanti; la carta delle isole comincia a salire.</p></div></div>
+    <div><div data-ms="135"></div><div class="txt"><p><b>135 ms.</b> Le tre isole crescono dal loro posto, a sinistra, al centro e a destra, con un filo di luce attorno.</p></div></div>
+    <div><div data-ms="195"></div><div class="txt"><p><b>195 ms.</b> Prima la carta, poi l'inchiostro: app e righe compaiono dove l'isola è già arrivata, mai tagliate da un bordo.</p></div></div>
+    <div><div data-ms="265"></div><div class="txt"><p><b>265 ms.</b> Per un attimo sono tre grandi isole; la lente si allarga nella casella di Cerca. Si può già scrivere, dal primo istante.</p></div></div>
+    <div><div data-ms="420"></div><div class="txt"><p><b>420 ms.</b> Le isole si saldano in una pagina, da bordo a bordo.</p></div></div>
+  </div>
+  <div class="tre txt" style="margin-top:14px">
+    <p><b>Un tempo solo.</b> Tutto segue lo stesso tempo, da 0 a 420: si chiude all'indietro, ogni isola al suo posto, più svelta, in 300 ms, e si può girare a metà senza scatti.</p>
+    <p><b>Leggera.</b> Tre rettangoli, i fogli già disegnati e le righe che compaiono; niente rimbalzi: parte svelta e si posa.</p>
+    <p><b>Col dito.</b> Tirando su dalle isole la pagina segue il dito; lasciandola va dalla parte in cui stava andando. Riduci il movimento: compare e basta.</p>
+  </div>
+
+  <h3 class="sez">Lo sfondo è quello delle isole <small>Impostazioni › Aspetto: isole, unica o trasparente</small></h3>
+  <div class="bc">
+    <div><div data-ms="0" data-vetro data-sfondo="_fiori"></div><div class="txt"><p><b>Isole trasparenti, su uno sfondo fastidioso.</b> Fiori di ogni colore, chiari e scuri, sotto le parole.</p></div></div>
+    <div><div data-ms="195" data-vetro data-sfondo="_fiori"></div><div class="txt"><p><b>Si apre.</b> Le tre isole crescono uguali, ma di vetro: coprono finestre e icone, che spariscono.</p></div></div>
+    <div><div data-ms="420" data-vetro data-sfondo="_fiori"></div><div class="txt"><p><b>Di giorno.</b> Restano i colori dello sfondo, sfocati, sotto un velo chiaro.</p></div></div>
+    <div><div data-ms="420" data-vetro data-sfondo="_milano" data-theme="sera"></div><div class="txt"><p><b>Di sera.</b> Il velo è scuro e i testi chiari, anche sopra le finestre accese e la luna.</p></div></div>
+  </div>
+  <div class="tre txt" style="margin-top:14px">
+    <p><b>Carta o vetro.</b> Isole o barra unica: la pagina è di carta. Trasparenti: è lo sfondo della scrivania sfocato, con un velo di carta del tema, 55% di giorno e 65% di sera.</p>
+    <p><b>Si legge sempre.</b> Il velo è fisso e basta per ogni sfondo: anche tutto nero di giorno, o tutto bianco di sera, i testi stanno a 5:1. Sul vetro niente grigi né parole di luce, solo inchiostro pieno.</p>
+    <p><b>Leggero.</b> Il vetro è un'immagine sola, calcolata quando cambia lo sfondo: aprendo si copia, non si sfoca. Di carta restano la Cerca, la cartella aperta e i menu, dove si scrive e si sceglie.</p>
+  </div>
+
+  <h3 class="sez">Se le app sono tante <small>i pallini dei tavoli diventano le pagine</small></h3>
+  <div class="bc">
+    <div><div data-ms="420" data-tante="0"></div><div class="txt"><p><b>Settantacinque app.</b> Le tessere restano grandi uguali; ogni pagina prende scaffali interi, uno dopo l'altro, e i pallini dicono quante sono. Passandoci, il cartellino dice cosa c'è.</p></div></div>
+    <div><div data-ms="420" data-tante=".42"></div><div class="txt"><p><b>Si volta.</b> Si muove solo la colonna delle app, in 240 ms: ogni tessera si spegne da sé vicino al bordo, e il pallino lungo scorre in quello accanto.</p></div></div>
+  </div>
+  <div class="tre txt" style="margin-top:14px">
+    <p><b>Una pagina, niente pallini.</b> Finché le app stanno in una pagina non c'è niente da sfogliare. A 1920 × 1080 anche queste settantacinque stanno in una.</p>
+    <p><b>Come si volta.</b> Rotella o due dita, i pallini, trascinando, PagSu e PagGiù, L e R sul pad, o le frecce oltre l'ultima riga. Scrivendo si cerca in tutte le pagine.</p>
+    <p><b>Da una pagina all'altra.</b> Un'app o uno scaffale fermo 0,8 s sul bordo della colonna o su un pallino volta pagina. Riaprendo si riparte dalla prima.</p>
   </div>
 
   <h3 class="sez">L'ordine è tuo <small>si prende e si porta, senza entrare in un modo «modifica»</small></h3>
@@ -154,7 +153,7 @@
     <div><div data-pag="casa" data-theme="sera"></div><div class="txt"><p><b>Di sera.</b> La stessa carta coi colori della sera.</p></div></div>
   </div>
 </section>
-<script src="../manuale/icone.js"></script>
+<script src="../manuale/icone.js"></script><script src="indice-aperto.js"></script>
 <script>
 // Schemi: [tipo, ...]; b riquadro, q pieno, t riga di testo, a luce, v velo di luce, c tondo, ca tondo di luce, l filo.
 const G = (x, y, cols, rows, w, h, gx, gy, k = 'q', r = 3) => { const o = []; for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) o.push([k, x + i * gx, y + j * gy, w, h, r]); return o; };
@@ -203,41 +202,9 @@ const ALTRI = [
 document.getElementById('altri').innerHTML = ALTRI.map(([n, q, w, p, pro, con]) => '<div><h4>' + n + '</h4><div class="q">' + q + '</div><div class="wf">' + disegna(w) + '</div>' +
   '<p>' + p + '</p><p class="pro">' + pro + '</p><p class="con">' + con + '</p></div>').join('');
 
-const TT = id => '<b data-tt="' + id + '"></b>', T = id => '<b data-t="' + id + '"></b>', F = id => '<b data-f="' + id + '"></b>', K = id => '<b data-k="' + id + '"></b>', S = id => '<i data-s="' + id + '"></i>';
-const riga2 = ([f, n, d]) => '<div class="riga due">' + F(f) + '<span class="testi">' + n + '<small>' + d + '</small></span></div>';
-const gruppo = n => '<div class="gruppo">' + n + '</div>';
-const RECENTI = [['Oggi', [['documento', 'Lettera al condominio', 'Documenti · 10 min fa'], ['foglio-calcolo', 'Conti di dicembre', 'Griglia · un\'ora fa'], ['testo-semplice', 'Lista dei regali', 'Testo · alle 9:40']]],
-  ['Ieri', [['pdf', 'Preventivo cucina', 'Anteprima · ieri'], ['presentazione', 'Vacanze in Puglia', 'Scena · ieri'], ['immagine', 'Albero di Natale', 'Foto · ieri']]],
-  ['Questa settimana', [['audio', 'Canto di Natale', 'Musica · lunedì'], ['evento', 'Cena di Natale', 'Calendario · lunedì']]]];
-const NUOVO = [['testo-semplice', 'Testo'], ['documento', 'Documento'], ['foglio-calcolo', 'Foglio di calcolo'], ['presentazione', 'Presentazione'], ['evento', 'Evento'], ['contatto', 'Contatto']];
-const LUOGHI = [['casa', 'Casa'], ['documenti', 'Documenti'], ['scaricati', 'Scaricati'], ['immagini', 'Immagini'], ['musica', 'Musica']];
-// Uno scaffale è [nome, voci]; una voce è l'id di un'app o una cartella [nome, id…].
-const UFFICIO = ['Ufficio', 'documenti', 'griglia', 'scena', 'calcolatrice'];
-const FAMIGLIE = [['Scrivere e file', ['file', UFFICIO, 'testo', 'dizionario', 'caratteri']], ['Parlare', ['posta', 'messaggi', 'telefono', 'browser', 'contatti']],
-  ['Tempo e strumenti', ['calendario', 'orologio', 'strumenti']], ['Guardare e giocare', ['foto', 'musica', 'fotocamera', 'anteprima', 'giochi', 'studio']],
-  ['Sistema', ['impostazioni', 'installa', 'aiuto', 'informazioni', 'dischi', 'server', 'terminale']]];
-const TUA = [['Ogni giorno', ['posta', 'calendario', 'browser', 'messaggi', 'foto', 'musica', 'file']], ['Lavoro', [UFFICIO, 'contatti', 'telefono', 'testo', 'anteprima']],
-  ['Tempo libero', ['giochi', 'studio', 'fotocamera', 'dizionario', 'orologio']], ['Il resto', ['impostazioni', 'installa', 'aiuto', ['Tecniche', 'terminale', 'dischi', 'server', 'informazioni', 'strumenti', 'caratteri']]]];
-const nome = id => TESSERE.find(t => t[0] === id)[1];
-const cella = (v, extra = '', st = '', cl = '') => '<div class="t ' + cl + '" style="' + st + '">' + (Array.isArray(v) ? '<span class="cart-app">' + v.slice(1, 5).map(TT).join('') + '</span>' + v[0] : T(v) + nome(v)) + extra + '</div>';
-const aperta = (v, x, y) => '<div class="aperta" style="left:' + (x - 6) + 'px;top:' + (y - 38) + 'px"><div class="nome">' + v[0] + '</div><div class="celle">' + v.slice(1).map(i => cella(i)).join('') + '</div></div>';
-const barraAlta = '<div class="isole"><span class="isola"><b>Indice</b><span class="segno riduci">' + S('esci-schermo-intero') + '</span></span><span class="isola ora">mar 1 dic&nbsp; 12:30</span>' +
-  '<span class="isola stato"><span class="segno">' + S('cerca') + '</span><span class="segni">' + S('wifi') + S('volume') + S('batteria') + '</span><span class="spegni">' + S('spegni') + '</span></span></div>';
-const fisse = (a, b = []) => '<span class="isola-b"><span class="v davanti">' + TT('logo') + '</span>' + a.concat(b).map(i => '<span class="v">' + TT(i) + '</span>').join('') + '</span>';
-const FISSE = ['file', 'browser', 'testo', 'musica'];
-const barraBassa = '<div class="isole-basso">' + fisse(FISSE) + '<span class="tavoli"><i class="qui"></i><i></i><i></i></span><span class="isola-b centro">' + [['file', 'Documenti'], ['file', 'Immagini'], ['terminale', 'utente', ' ridotto'], ['musica', 'Musica'], ['testo', 'Leggimi.txt']].map(([t, n, c = '']) => '<span class="v n' + c + '">' + TT(t) + '<span>' + n + '</span></span>').join('') + '</span>' +
-  '<span class="isola-b destra"><span class="v">' + TT('scaricati') + '</span><span class="v">' + TT('cestino') + '</span></span></div>';
-const scaffali = (s, passa) => '<div class="col app"><div class="ct">App</div>' + s.map(([n, v]) => gruppo(n) + '<div class="celle">' + v.map(i => cella(i, i === 'fotocamera' ? '<span class="nuova"></span>' : i === passa ? '<span class="cartellino-aiuto">Brani e album</span>' : '', '', i === passa ? 'passa' : '')).join('') + '</div>').join('') + '</div>';
-const colonne = (s, passa) => '<div class="col sx"><div class="ct">Recenti</div>' + RECENTI.map(([g, r]) => gruppo(g) + r.map(riga2).join('')).join('') + '</div>' + scaffali(s, passa) +
-  '<div class="col dx"><div class="ct">Nuovo</div>' + NUOVO.map(([f, n]) => '<div class="riga">' + F(f) + n + '</div>').join('') + '<div class="ct" style="margin-top:14px">Luoghi</div>' + LUOGHI.map(([k, n]) => '<div class="riga">' + K(k) + n + '</div>').join('') + '</div>';
-const casella = t => '<div class="campo cerca' + (t ? ' attivo' : '') + '">' + S('cerca') + (t ? t + '<span class="cursore-testo"></span><span class="cancella">' + S('chiudi') + '</span>' : '<span class="vuoto">Cerca app, file e comandi</span>') + '</div>';
-const M = t => t.replace(/^Cal|^cal/, m => '<mark>' + m + '</mark>');
-const trovata = (segno, t, d, scelta) => '<div class="riga' + (scelta ? ' scelta-viva' : '') + '">' + segno + '<span>' + t + '</span><span class="dopo">' + d + '</span></div>';
-const TROVATI = '<div class="trovati">' + gruppo('App') + trovata(T('calendario'), M('Calendario'), 'Invio', 1) + trovata(T('calcolatrice'), M('Calcolatrice'), 'Conti e unità') +
-  gruppo('File') + trovata(F('pdf'), M('calendario-2027.pdf'), 'Scaricati') + trovata(F('foglio-calcolo'), M('Calcolo mutuo'), 'Documenti') +
-  gruppo('Comandi e impostazioni') + trovata(S('indice'), 'Nuovo evento in <mark>Cal</mark>endario', 'Ctrl N') + '</div>';
-const PAG = { casa: i => casella() + colonne(FAMIGLIE, i ? '' : 'musica'), tua: () => casella() + colonne(TUA), cartella: () => casella() + colonne(FAMIGLIE) + aperta(UFFICIO, 400, 156), cerca: () => casella('cal') + TROVATI };
-document.querySelectorAll('[data-pag]').forEach((e, i) => e.innerHTML = '<div class="pag hk' + (i ? ' meta' : '') + '">' + barraAlta + PAG[e.dataset.pag](i) + barraBassa + '</div>');
+const UNA = inPagine(FAMIGLIE);
+const PAG = { casa: i => casella() + colonne(UNA, i ? '' : 'musica'), tua: () => casella() + colonne(inPagine(TUA)), cartella: () => casella() + colonne(UNA) + aperta(UFFICIO, 400, 156), cerca: () => casella('cal') + '<div class="trovati">' + trovati('cal', FAMIGLIE) + '</div>' };
+document.querySelectorAll('[data-pag]').forEach((e, i) => e.innerHTML = '<div class="pag hk' + (i ? ' meta' : '') + '">' + barraAlta + PAG[e.dataset.pag](i) + barraBassa() + '</div>');
 
 const PUNTA = '<polygon points="0,0 0,17 4.2,13 7,19.5 9.6,18.4 6.9,12.2 12.5,12.2"/>';
 const punta = (x, y) => '<svg class="punta" viewBox="0 0 17 24" style="left:' + x + 'px;top:' + y + 'px"><g class="ombra" transform="translate(1 1.5)">' + PUNTA + '</g><g class="filo">' + PUNTA + '</g><g class="corpo">' + PUNTA + '</g></svg>';
@@ -250,16 +217,14 @@ metti('p-apri', gruppo('Scrivere e file') + cella('file', '', 'left:8px') + aper
 metti('p-fissa', '<div class="isole-basso">' + fisse(['file', 'browser'], ['testo', 'musica']) + '</div>' + luce(117, 152, 36) + '<span class="gett" style="left:96px;top:92px">' + TT('posta') + 'Posta</span>' + punta(118, 122) + dice('Fissa qui', 140, 130));
 document.querySelector('#p-fai .sotto > b').classList.add('anello');
 
-const tinte = e => e.closest('[data-theme=sera]') ? TINTE.notte : TINTE.giorno;
-const LOGO = '<svg viewBox="0 0 100 100"><defs><linearGradient id="lg" x2="0" y2="1"><stop offset="0" stop-color="#1B2A4A"/><stop offset="1" stop-color="#34507F"/></linearGradient></defs><circle cx="50" cy="50" r="50" fill="url(#lg)"/><rect x="22" y="34" width="30" height="9" rx="4.5" fill="#F4EFE6"/><rect x="22" y="50" width="46" height="9" rx="4.5" fill="#F4EFE6"/><rect x="22" y="66" width="30" height="9" rx="4.5" fill="#F2CC8F"/><circle cx="70" cy="36" r="10" fill="#E07A5F"/></svg>';
-const SCARICATI = c => '<svg viewBox="0 0 28 28"><circle cx="14" cy="14" r="14" fill="' + c.cartella + '"/><g transform="translate(5.5 5.5) scale(1.0625)" fill="none" stroke="rgba(0,0,0,.6)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" color="rgba(0,0,0,.6)">' + segno('scarica') + '</g></svg>';
-const riempi = (q, f) => document.querySelectorAll(q).forEach(e => e.innerHTML = f(e, tinte(e)));
-riempi('i[data-s]', e => SVG16(segno(e.dataset.s), ' class="s"'));
-riempi('b[data-t]', (e, c) => tessera(TESSERE.find(t => t[0] === e.dataset.t), c));
-riempi('b[data-tt]', (e, c) => e.dataset.tt === 'logo' ? LOGO : e.dataset.tt === 'scaricati' ? SCARICATI(c) : tonda(TESSERE.find(t => t[0] === e.dataset.tt), c));
-riempi('b[data-f]', (e, c) => foglio(FOGLI.find(t => t[0] === e.dataset.f), c));
-riempi('b[data-k]', (e, c) => cartella(CARTELLE.find(t => t[0] === e.dataset.k), c));
-Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
-  e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+riempi();
+// Le scene misurano i nomi: prima il carattere.
+Promise.all([document.fonts.load('13px Inter'), document.fonts.load('600 13px Inter')]).then(() => {
+  document.querySelectorAll('[data-ms]').forEach(e => {
+    const tante = e.dataset.tante, s = scena(e, { scaffali: tante ? TANTE : FAMIGLIE, vetro: 'vetro' in e.dataset, sfondo: e.dataset.sfondo }); s.volta(+tante || 0); s.muovi(+e.dataset.ms);
+    if (tante === '0') s.pag.querySelector('.pagine i:nth-child(2)').innerHTML = '<span class="cartellino-aiuto">' + s.pagine[1].s.map(x => x[0]).join(' · ') + '</span>';
+  });
+  return Promise.all([...document.images].map(i => i.decode()).concat(['giorno/apertura_vuota', 'giorno/apertura_documenti', 'giorno/apertura_immagini', 'giorno/apertura_musica', 'giorno/apertura_leggimi', 'giorno/apertura_vuota_fiori', 'giorno/apertura_vetro_fiori', 'sera/apertura_vetro_milano'].map(n => { const i = new Image(); i.src = 'vere/' + n + '_2560x1600.png'; return i.decode(); })));
+}).then(() => { document.documentElement.dataset.pronto = '1'; }, e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh (' + e.message + ')'; });
 </script>
 </body></html>

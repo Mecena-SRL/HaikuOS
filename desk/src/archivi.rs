@@ -61,7 +61,7 @@ impl Zip {
                 return;
             }
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
-            Kind::Office(b) => b.clone(),
+            Kind::Office(_) => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
             Kind::Image { .. } => {
                 let fmt = match estensione(&n.name).as_str() {
                     "png" => Format::Png,

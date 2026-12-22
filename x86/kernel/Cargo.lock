@@ -588,10 +588,11 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
+version = "0.2.0"
+
+[[package]]
+name = "haiku-debpkg"
 version = "0.1.0"
-dependencies = [
- "haiku-mk",
-]
 
 [[package]]
 name = "haiku-desk"
@@ -606,6 +607,8 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
+ "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
@@ -627,6 +630,7 @@ dependencies = [
  "haiku-testo",
  "haiku-voce",
  "prisma",
+ "sha2 0.10.9",
  "web",
 ]
 
@@ -659,8 +663,7 @@ dependencies = [
 name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
- "haiku-mk",
- "haiku-profile",
+ "haiku-gpu",
 ]
 
 [[package]]
@@ -675,6 +678,14 @@ dependencies = [
 [[package]]
 name = "haiku-gpu"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-gpudrv"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "haiku-virtio",
+]
 
 [[package]]
 name = "haiku-gui"
@@ -719,6 +730,7 @@ dependencies = [
  "haiku-engine",
  "haiku-fusion",
  "haiku-gpu",
+ "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
  "haiku-memcore",
@@ -728,6 +740,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-nvgr",
  "haiku-office",
+ "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",
@@ -745,6 +758,7 @@ dependencies = [
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
+ "haudio",
  "kintsugi",
  "napoletane",
  "prisma",
@@ -1015,6 +1029,10 @@ checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
 dependencies = [
  "byteorder",
 ]
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
 
 [[package]]
 name = "heapless"

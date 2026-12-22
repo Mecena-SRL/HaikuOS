@@ -760,9 +760,9 @@ impl App for Griglia {
         let sel = self.sel();
         p.rrect(name, 5, th.field);
         p.stroke(name, 5, 1, th.sep);
-        p.fit_raw(name.x + 6, ty(name, small), small, &range_of(sel), th.text, name.w - 10, Face::Ui, Weight::Medium);
+        p.fit_raw(name.x + 6, ty(name, small), small, &range_of(sel), th.text, name.w - 10, Face::Ui, Weight::Regular);
         p.rrect(self.sum_btn, 5, th.control);
-        mid(p, self.sum_btn, fs, "Σ", th.text, Weight::Medium);
+        mid(p, self.sum_btn, fs, "Σ", th.text, Weight::Regular);
         p.rrect(self.bar, 5, th.field);
         p.stroke(self.bar, 5, 1, if self.edit.is_some() { th.accent } else { th.sep });
         let text = self.edit.as_ref().map_or_else(|| local(self.sheet.get(self.cur.0, self.cur.1)), |e| e.text.clone());
@@ -963,7 +963,7 @@ impl App for Griglia {
         if self.bar.contains(x, y) {
             Cursor::Text
         } else if self.edit.is_none() && self.handle.contains(x, y) {
-            Cursor::Hand
+            Cursor::Cross
         } else {
             Cursor::Arrow
         }
@@ -1061,6 +1061,9 @@ impl App for Griglia {
             None => String::new(),
         };
         Some((f, stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut TextField> {
+        self.find.as_mut().map(|f| &mut f.0)
     }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         let f = self.find.get_or_insert_with(Default::default);

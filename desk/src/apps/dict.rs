@@ -89,7 +89,7 @@ impl App for Dict {
         }
         for (i, e) in hits {
             let (a, b) = if self.it { (i, e) } else { (e, i) };
-            p.text_fit(r.x + 12, y, th.fs_title, a, 0xFFFFFFFF, r.w - 24, Weight::Medium);
+            p.text_fit(r.x + 12, y, th.fs_title, a, 0xFFFFFFFF, r.w - 24, Weight::Regular);
             p.text_fit(r.x + 12, y + 24, th.fs_small, b, 0xFFBFBFC4, r.w - 24, Weight::Regular);
             y += 58;
         }

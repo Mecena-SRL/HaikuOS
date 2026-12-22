@@ -88,6 +88,10 @@ enum Slot {
 
 fn own_slot(o: &ObjRef, key: &str) -> Option<(Slot, u8)> {
     let b = o.borrow();
+    // Proxy: le proprietà proprie sono del bersaglio (trappole getOwnPropertyDescriptor non supportate)
+    if let Kind::Proxy(Value::Obj(t), _) = &b.kind {
+        return own_slot(t, key);
+    }
     let at = b.attr(key);
     if let Kind::Array(a) = &b.kind {
         if key == "length" {
@@ -121,7 +125,7 @@ pub fn has_own_prop(o: &ObjRef, k: &str) -> bool {
     own_slot(o, k).is_some()
 }
 
-fn has_prop(o: &Value, k: &str) -> bool {
+pub(crate) fn has_prop(o: &Value, k: &str) -> bool {
     let Value::Obj(o) = o else { return false };
     let mut cur = o.clone();
     loop {

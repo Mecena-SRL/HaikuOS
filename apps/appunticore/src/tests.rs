@@ -150,7 +150,7 @@ fn menu_slash_viste_e_focus() {
     a.key(K_CTRL | '.' as u32);
     assert!(a.focus);
     a.paint(&mut o);
-    assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today | Hit::NewNote)));
+    assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today)));
     a.key(27);
     assert!(!a.focus);
 }

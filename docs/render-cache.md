@@ -52,15 +52,44 @@ Script `x86/scripts/test-cache-psp.sh`. Per ogni profilo, due avvii sullo stesso
 
 Schermate PSP: `/mnt/project-files/render-cache/psp-1-scrivania.png`, `psp-1-foto.png`.
 
-## 4. Cosa resta da fare
+## 4. Solo ciò che cambia
 
-- **Finestre in cache.** Una volta aperte, le app costano ancora circa 125 ms ciascuna sulla PSP: a ogni cambio la scena si ridisegna in vettoriale (finestre, testo, vetro smerigliato, ombre). Il prossimo passo: disegnare ogni finestra una volta in un suo strato, e poi solo ricomporre gli strati (copie). Dovrebbe portare riapertura e spostamenti a pochi millisecondi. **Da verificare.**
+Prima la scrivania si ridisegnava tutta a ogni fotogramma, anche per una lettera. Ora si dipinge due volte, e la prima non tocca i pixel (22/12/2026):
+
+1. **Impronte** (`desk/src/impronte.rs`). Il disegno parte come sempre, ma ogni primitiva di `Painter` lascia solo un numero nelle tessere da 64 pixel che coprirebbe. Una tessera col numero di prima ha i pixel di prima.
+2. **Pixel** (`Desk::ridisegna`). Si dipingono davvero solo le zone cambiate, al massimo quattro. Il vetro guarda ciò che ha sotto: se ne cambia un pezzo si rifà intero.
+
+Le app non dichiarano niente e disegnano sempre tutto da capo. Regole per chi tocca `Painter`:
+
+- una primitiva nuova chiama `nota` con tutto ciò che cambia i suoi pixel, e se risponde vero non disegna;
+- chi legge i pixel già disegnati chiama prima `guarda`;
+- `Desk::frame` vuole lo stesso buffer dell'altra volta: per un altro, o se ci ha disegnato qualcun altro, prima `invalidate`.
+
+Il foglio davanti copre ciò che ha dietro: lì non si dipinge (`Desk::coperto`). Il puntatore si disegna una volta per forma e poi si posa.
+
+Misure nel kernel in QEMU, CPU fissata a 250 milioni di istruzioni al secondo, millisecondi per fotogramma:
+
+| | 1280×800 prima | adesso | 480×272 prima | adesso |
+|---|---|---|---|---|
+| Finestra trascinata | 202 | 38 | a schermo intero | |
+| Puntatore che accende un controllo | 213 | 6 | 62 | 2 |
+| Una lettera in Cerca | 234 | 6-14 | 60 | 3-8 |
+| Riaprire un'app (media di 9) | 208 | 39 | 57 | 13 |
+
+Sull'host (un core): trascinare costa 1,4 ms a 1280×800 e 4,3 a 2560×1600 (prima 12 e 48), una lettera 0,5 e 0,7; se non è cambiato niente 0,2 ms.
+
+La prova è `desk/tests/scena.rs`: eventi a caso su computer, tablet, tastierino e terminale, e dopo ogni fotogramma lo schermo deve essere uguale a quello ridisegnato tutto da capo.
+
+Ogni finestra in un suo strato qui non serve più: il contenuto è il 10-15% del costo di un trascinamento. Tornerà utile quando gli strati li comporrà la scheda video.
+
+## 5. Cosa resta da fare
+
 - **PSP vera.** Il profilo è una simulazione su x86: stessa risoluzione, CPU limitata per numero di istruzioni. La PSP è MIPS: servono un port, il suo spazio di memoria (32 o 64 MB; la scrivania qui usa 1 MB di heap) e la sua GPU (GE). **Da verificare.**
 - La risoluzione minima della scrivania era già la PSP (480×272, `docs/desk.md`): le proporzioni si adattano da sole.
 
-## 5. Come provarlo
+## 6. Come provarlo
 
 ```
-cd desk && cargo test rcache && cargo test --test desk render_cache
+cd desk && cargo test rcache && cargo test --test desk render_cache && cargo test --test scena
 cd x86 && ./scripts/build.sh && ./scripts/test-cache-psp.sh
 ```

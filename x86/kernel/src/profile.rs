@@ -14,6 +14,7 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
+use haiku_gpudrv::catalog;
 use haiku_profile::hw::{cpuid, pci as pcid, Arch, Gpu, Hw};
 use haiku_profile::intent::{place, Intent};
 use haiku_profile::isa;
@@ -110,6 +111,14 @@ fn enable_simd(max: u32, c1: u32, d1: u32) -> (bool, bool) {
     (true, avx)
 }
 
+/// Che istruzioni vettoriali si possono usare adesso: accese dal kernel e presenti nella CPU.
+pub fn simd() -> Option<haiku_gpu::jit::Level> {
+    use haiku_gpu::jit::Level::*;
+    let avx2 = st().avx && cpuid(0, 0).0 >= 7 && cpuid(7, 0).1 & 1 << 5 != 0;
+    let level = if avx2 { Avx2 } else if cpuid(1, 0).2 & 1 << 19 != 0 { Sse41 } else { Sse2 };
+    st().sse.then_some(level)
+}
+
 /// Scoperta: CPU da CPUID, RAM dal loader, GPU dal bus PCI 0.
 pub fn discover() -> Hw {
     let mut hw = Hw::new(Arch::X86_64);
@@ -200,7 +209,7 @@ pub fn discover() -> Hw {
     }
     for g in hw.gpus() {
         puts("[profilo] gpu ");
-        puts(pcid::vendor_name(g.vendor));
+        puts(&gpu_name(g));
         puts(" ");
         put_hex16(g.vendor);
         puts(":");
@@ -270,7 +279,16 @@ fn gpu(d: pci::Dev) -> Gpu {
             ptr = ((h >> 8) & 0xFC) as u8;
         }
     }
-    Gpu { vendor: d.vendor, device, bar_bytes, link_gen, link_width }
+    let chip = if d.vendor == 0x10de { crate::nvgpu::boot0(d) } else { 0 };
+    Gpu { vendor: d.vendor, device, bar_bytes, link_gen, link_width, chip }
+}
+
+/// Nome per il log e per «Informazioni», dal catalogo di tutte le famiglie (docs/gpu-famiglie.md).
+fn gpu_name(g: &Gpu) -> alloc::string::String {
+    match catalog::nvidia(g.chip).filter(|_| g.vendor == 0x10de).or_else(|| catalog::pci(g.vendor, g.device)) {
+        Some(f) => alloc::format!("{f}"),
+        None => alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device),
+    }
 }
 
 fn put_hex16(v: u16) {
@@ -286,7 +304,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
     let s = st();
     let n = s.brand.iter().position(|&c| c == 0).unwrap_or(s.brand.len());
     let cpu = haiku_desk::sysinfo::tidy(core::str::from_utf8(&s.brand[..n]).unwrap_or(""));
-    let mut out = haiku_desk::sysinfo::Hw { arch: "x86-64", cpu, ..Default::default() };
+    let mut out = haiku_desk::sysinfo::Hw { arch: "x86-64", cpu, audio: crate::snd::names(), ..Default::default() };
     if let Some(hw) = s.hw {
         out.cores = hw.cores();
         out.ram_mb = hw.ram_mb;
@@ -303,7 +321,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
             d += &alloc::format!(" · cache {c} KB");
         }
         out.cpu_detail = d;
-        out.gpus = hw.gpus().map(|g| alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device)).collect();
+        out.gpus = hw.gpus().map(gpu_name).collect();
     }
     out
 }

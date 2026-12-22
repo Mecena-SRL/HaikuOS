@@ -24,7 +24,7 @@ Regole di lavoro che ne seguono:
 | Barra del titolo (3 cerchi), nome, fogli | `title`, `tile` | `desk.rs` |
 | Verbi in testa | `App::head` (record 5) | `app.rs` |
 | Tasti barra laterale / ispettore | `App::lati` | `app.rs` |
-| Ricerca nel titolo | `App::cerca` (record 10) | `app.rs`, `iso.rs` |
+| Ricerca nel titolo | `App::cerca`, `App::cerca_ferma` se resta aperta mentre si scrive altrove (record 10) | `app.rs`, `iso.rs` |
 | Barra unica (strumenti nel titolo) | `App::riga` (record 9) | `app.rs` |
 | ☰, menu contestuale, scorciatoie | `menus`, `context`, `claims` | `app.rs` |
 | Riga in fondo | `App::status` (record 4) | `app.rs` |
@@ -42,7 +42,7 @@ Contato sul codice (`desk/src/apps/*.rs`).
 | **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
 | **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
 | **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
-| **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no |
+| **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no. Cursore, scelta, Copia, Taglia, Incolla, Annulla e Ripeti (`Storia`, a parole; le password no) li fa il sistema per la casella del titolo e per i campi in `App::campi` |
 | **Interruttori** | Impostazioni, Server, Installer, Browser | `ui::toggle` comune: bene |
 | **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | `ui::group` comune; le righe dentro (`pill`, `sep`) ognuna le sue |
 | **Schede (tab)** | File, Browser, Terminale | `Req::Tab` + linguette del sistema; il contenuto è dell'app |
@@ -93,7 +93,15 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 ### 4.5 Per le app isolate
 
-Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) con gli stessi `El`, anche le app fuori dal kernel avranno lo stesso strato senza disegnare pixel (oggi dichiarano solo ☰, verbi, riga e ricerca).
+**Barra laterale: fatta** (22/12/2026). Il cuore dell'app usa `haiku_testo::draw::Lato` (`largo`, `isola`, `occhiello`, `filo`, `voce`), che scrive il comando di disegno 14; la scrivania lo disegna con `lato::Voce::disegna`, lo stesso pezzo di File e Impostazioni. Usato da Telefono, Posta, Appunti, Password, Gestionale, Officina e Calendario; Contatti e Messaggi hanno l'isola con le persone dentro. Le misure arrivano da `Metrics::misura`, col dito comprese.
+
+**Riga scelta negli elenchi del contenuto**: `ui::scelta` (velo e filo di luce, curva 8, passaggio del puntatore), per i cuori `draw::scelta`. La capsula piena resta a barre laterali e menu.
+
+**I due posti: fatti** (22/12/2026, `haiku_testo::Posti`, `apps/testocore/src/posti.rs`). Il cuore tiene un `Posti` (`default` = barra laterale e ispettore, `lato()` = solo la prima), gli passa ogni tasto e chiede `larghi` (le colonne a fianco), `opera` (l'isola in mezzo), `sopra` (il posto aperto sopra, dove a fianco non ci sta). F9, Ctrl+Alt+I, la ×, Esc, il clic fuori e i tasti nel titolo (record 14 → `App::lati`) sono già fatti; sul telefono i due tasti stanno nella riga del titolo, anche per File. L'isola dell'ispettore è `draw::aspetto`. Li usano Officina, Gestionale, Telefono, Posta, Appunti, Password e Calendario: `Posti::lato(da)` dice da che larghezza la barra sta a fianco, `se(c)` la toglie dove una pagina prende tutto (telefono, Focus). La barra si scrive fra `barra` e `fine` e, se è più lunga dell'isola, scorre (la rotella porta la colonna: `iso::rotella`). Sul foglio stretto le pagine sono `draw::pagina`: ‹ nel titolo e il loro nome.
+
+**Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
+
+**Domande**: `draw::domanda` (velo, foglietto con curva 14), poi `campo` e i due pulsanti, «Annulla» a sinistra e il verbo a destra.
 
 ## 5. Come si migra un'app
 
@@ -145,3 +153,47 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 **Fatto (primo giro).** Il menu del titolo (tasto destro) ha «Barra «verbo»» per ogni verbo dell'app (spuntato = visibile) e «Barra sotto: nessuna / una riga / due righe». `Desk::nascosti` (app, id) → righe `barra` dei tavoli; `Config::sotto` 0/1/2 (con due righe: sopra le informazioni, il percorso o il nome dell'app; sotto lo stato). Restano: foglio dedicato con trascinamento, righe di schede e schede fisse, record per le app isolate (con la tavola del thread della barra del titolo).
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
+
+**Portare col puntatore** (`desk/src/desk/porta.rs`, bibbia §7). L'app dice cosa porta (`App::carried`: i file e il riquadro da cui vengono), lo disegna sollevato (`paint_carried`), dice in che cartella cadrebbe (`posa`) e lo riceve (`riceve`). Il sistema fa figura, gettone, numero, anello, cartellino, Ctrl, Esc, le soste di 0,8 s, lo scorrimento ai bordi e «Annulla». Oggi lo dichiara File; restano le schede di Appunti e Gestionale, che si portano ancora da sé, e il menu col tasto destro.
+
+**Passaggio e pressione** (`Painter::tocco`). Un controllo del sistema (`ui::button`, `icon_button`, `segmented`, `segmenti`, `riga`) chiede al pittore se il puntatore è sopra o premuto: 0, 1, 2. Il pittore segna anche dov'è il controllo (`caldi`), così la scrivania mostra la freccia anche dentro una pagina che si scrive; a ridipingerlo quando si accende pensa da sé (`docs/render-cache.md` §4). L'app non fa nulla: chi usa i mattoni ha già tutto. Nel foglio dietro gli strumenti ricevono un tema grigio (`paint_foglio`) e la scelta è un velo (`Painter::dietro`).
+
+**Anteprima rapida e tasti sopra il video** (`desk/src/desk/rapida.rs`, `player::Velo`). L'anteprima è un foglio con la sua testa (cerchio corallo, «Apri con», nome); brani e video suonano coi tasti del player. `Velo` è il pezzo per chi mostra un video: tiene zone, trascinamento, il volume che si apre sul posto e i tasti che se ne vanno dopo 2 s; le misure nuove sono `Misura::Sopra` e `Misura::Scheda`. In Musica un video riempie il foglio allo stesso modo: è `player::Visione` (disegno, clic, tasti), usata dalla Musica della scrivania e dalle app isolate che dichiarano il record 13. Sul telefono la riga è `Misura::Dito`; chi vuole il riproduttore intero mette `Striscia::sale`, e toccando il brano sale `Misura::Intero` (`intero`, `chiudi`, `muove`).
+
+**Fogli al buio** (`App::buio`). L'app dice che il foglio sta al buio e il sistema lo disegna tutto, testa compresa, coi colori della sera a ogni ora. Con `App::bare` a schermo intero resta solo il contenuto, e il puntatore fermo da 2 s se ne va.
+
+**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). Le viste di un'app isolata sono i segmenti del sistema: `segmenti` in `haiku_testo::draw`, `Cmds::segments` in `apps/kit.rs` (comando 13). «Annulla» sta a sinistra, il verbo a destra.
+
+## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
+
+La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività o sulla scrivania senza fogli davanti portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).
+
+**Indice aperto** (`desk/src/desk/indice.rs`): una pagina a tutto schermo; aperta, la scrivania sotto non si disegna. Le app stanno su **scaffali** col nome; trascinando si riordinano, una sull'altra fa una cartella, sull'Orizzonte si fissa, in fondo nasce uno scaffale nuovo. Lo stesso si fa coi tasti («Sposta», frecce, Invio) e dal menu; tutto si annulla (Ctrl+Z o «Annulla»). L'ordine si salva coi tavoli, solo se diverso da quello di partenza: righe `scaffale Nome|File|Ufficio:Carta,Griglia` e `fisse …`. Un'app nuova del sistema va da sola nello scaffale della sua famiglia.
+
+*Come si apre* (`desk/src/desk/apertura.rs`, Ivan 21/12/2026). Un tempo solo, `ia_ms` da 0 a 420, con gli stessi numeri di `APERTURA` in `design/banco/indice-aperto.js`: le tre isole crescono fino alla loro colonna e si saldano, i fogli (una foto ciascuno, `Painter::foto`) tornano nel loro nome in basso, righe e tessere compaiono dove la carta è già arrivata (`Apre::inchiostro`). `pagina()` dice se è aperta, `ia_vista()` se si vede ancora mentre si chiude; `ia_gira` riparte da dov'è, così a metà si torna indietro senza scatti. Un fotogramma costa meno di uno della scrivania con tre fogli.
+
+*Il vetro*. Con le isole trasparenti lo sfondo della pagina è quello della scrivania sfocato (`Painter::sfoca`, 9 passate) sotto il velo della carta, 55% di giorno e 65% di sera: `vetro_pronto` lo rifà solo quando cambiano sfondo o luce, aprendo si copia. Sul vetro si scrive solo d'inchiostro (`ia_tema`). Col contrasto alto resta la carta.
+
+*I colori delle isole* (`desk/src/desk/isole.rs`). `Tinta` dice con che cosa si scrive su un'isola: voci, contrario, velo di chi sta davanti, velo al passaggio. Di carta sono i colori del tema; trasparenti, `tinte` misura la luce media sotto ognuna delle sei isole e sceglie voci scure o chiare. Dietro il nome del foglio davanti c'è un velo solo (`velo_ora`): cambiando foglio scorre fino al nome nuovo in 200 ms e si ridisegna solo l'isola al centro.
+
+*Tante app*. La colonna delle app non scorre: `ia_el` mette gli scaffali interi, uno dopo l'altro, in più pagine, e i pallini dei tavoli diventano quelli delle pagine (`ia_pallini`). Si volta con la rotella (una per gesto), i pallini, trascinando, PagSu e PagGiù, le frecce oltre l'ultima riga; un'app tenuta 0,8 s sul bordo della colonna o su un pallino volta pagina.
+
+Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` nel `.hpk`, perché le app installate non compaiono ancora nell'Indice. Scena di prova: `preview … indice`.
+
+**Cartellini**: `paint_tip` è d'inchiostro con le parole color carta, ovunque.
+
+## 15. Il player e i controlli a parole
+
+**Player** (`desk/src/player.rs`): uno solo. Chi suona scrive in `Media` (titolo, autore, posizione, durata, casuale, ripeti); il sistema disegna copertina, tasti, tempo e volume con `player::draw` in tre misure (`Barra`, `Riga`, `Corta`) e traduce i clic con `player::premi` in `Media::cmd` (1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti) e `Media::vai` (punto del brano). Lo usano le Regolazioni, lo schermo bloccato e, in fondo al foglio, `player::Striscia`: la Musica della scrivania e quella isolata (`apps/musica`), che dichiara il record 12 e non disegna più niente del player (docs/app-sandbox.md).
+
+**Cursore**: `ui::slider_num` aggiunge al cursore il segno a sinistra (un clic: muto, o la luce al minimo) e il valore in numeri a destra; `ui::slider_zone` dà le stesse zone per i clic. **Selettore a parole**: `ui::segmenti` (posto proporzionato alle parole) e `ui::segmenti_in` (zone già decise). Usati in Impostazioni, Proprietà e nell'Indice piccolo.
+
+## 16. Il Foglio del giorno e lo schermo bloccato
+
+**Foglio del giorno** (`desk/src/desk/giorno.rs`; clic sull'ora o Super+N). A sinistra gli avvisi, uno per app («e un altro da Luca»), con la × al passaggio, Silenzio e «Cancella tutti»; a destra il giorno, il mese (‹ ›, o PagSu e PagGiù; un clic su un giorno ne mostra il programma, un clic sulla data torna a oggi), quel che c'è in programma e la prossima sveglia. Senza avvisi resta solo il giorno; in piedi (telefono) gli avvisi stanno sopra. `giorno_layout` e `giorno_pezzi` danno le misure al disegno, ai clic e alle frecce.
+
+**Il programma lo dichiarano le app**, con gli avvisi a tempo che già c'erano (record 7, `Req::Alarms`, «Titolo: resto»): Orologio le sveglie, Telefono i promemoria e ora il **Calendario** i prossimi 32 eventi (`Cal::in_arrivo`). Così il sistema li mostra anche a Calendario chiuso e avvisa quando un evento comincia. Un evento del Calendario alle 0:00 dura tutto il giorno: non suona e resta fino a sera. Limite: i giorni passati non hanno il puntino, perché l'app dichiara solo quel che deve venire.
+
+**Schermo bloccato** (`desk/src/desk/blocco.rs`): lo sfondo con un velo d'inchiostro e senza le finestre, data e ora in `Face::Ora` (Inter 200, solo cifre, 3 KB), gli ultimi due biglietti e il player (`Misura::Corta`) di carta, in fondo avatar e password in una capsula. Il tondo di luce entra come Invio, anche col dito; un clic sull'avatar passa all'utente dopo. Niente più vetro.
+
+Scene di prova: `preview … giorno` e `preview … blocco`.

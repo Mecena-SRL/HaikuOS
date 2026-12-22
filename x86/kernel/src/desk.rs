@@ -78,6 +78,17 @@ pub fn splash(f: &Fb, pct: i32) {
     f.flush();
 }
 
+/// Nanosecondi del 1970 all'accensione. Una volta sola: l'orologio di sistema va a secondi, e leggerlo
+/// ogni volta farebbe saltare l'ora dei programmi.
+fn linux_real() -> u64 {
+    static AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let o = core::sync::atomic::Ordering::Relaxed;
+    if AT.load(o) == 0 {
+        AT.store((rtc::unix() * 1_000_000).saturating_sub(timer::now_us()) * 1000, o);
+    }
+    AT.load(o)
+}
+
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
 /// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
 pub fn run(fo: Option<&Fb>) -> ! {
@@ -114,7 +125,17 @@ pub fn run(fo: Option<&Fb>) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
+        machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
+        mono: || timer::now_us() * 1000,
+        real: linux_real,
+        random: crate::rng::u64,
+        free: || (crate::mem::frames_free(), crate::mem::heap_free()),
+        net: crate::linuxnet::new,
+        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
+        github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
+    });
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
@@ -122,7 +143,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::kfs::tables_write(t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
-    d.set_wall_gen(Some(crate::vgpu::wallpaper));
+    d.set_wall_gen(Some(crate::gpus::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
@@ -130,6 +151,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut last_tables = 0u64;
     accounts_load(&mut d);
     crate::nasd::load();
+    apps_load(&mut d);
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
     if let (Some(f), Some(_)) = (fo, crate::mem::inst_module()) {
         install(f, &mut dec);
@@ -162,9 +184,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
-    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
-    let mut voce: Option<crate::ac97::MkAudio> = None;
-    let (mut voce_provata, mut voce_coda) = (false, false);
+    // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve (senza scheda, muto).
+    let mut voce: Option<crate::snd::Out> = None;
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
@@ -177,6 +198,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         crate::nic::poll_all();
         crate::nasd::poll();
+        crate::snd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -193,16 +215,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         if d.voce_attiva() {
-            if !voce_provata {
-                voce_provata = true;
-                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
-            }
+            voce = voce.or_else(crate::snd::Out::new);
             if let Some(c) = voce.as_mut() {
                 c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
-                voce_coda = true;
             }
-        } else if voce_coda {
-            voce_coda = voce.as_mut().is_some_and(|c| c.drain());
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
         }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -256,7 +274,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
-                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }
@@ -303,7 +320,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
                     for id in (base..d.fs.len()).rev() {
-                        if d.fs.exists(id) {
+                        // Le app installate sono di tutti, non della persona.
+                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
                             d.fs.remove(id);
                         }
                     }
@@ -436,6 +454,44 @@ fn salt() -> [u8; 16] {
 
 fn read_text(path: &str) -> Option<String> {
     crate::kfs::read(path).and_then(|v| String::from_utf8(v).ok()).filter(|t| !t.is_empty())
+}
+
+/// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
+fn apps_load(d: &mut Desk) {
+    haiku_desk::pacchetti::set_disco(haiku_desk::pacchetti::Disco { fai: crate::kfs::app_op, leggi: crate::kfs::app_read, casa: crate::kfs::app_home, seme: crate::kfs::app_seed });
+    let mut n = [0; 2];
+    for (id, len, cestino) in crate::kfs::apps() {
+        n[cestino as usize] += d.carica_app(&id, len, cestino) as u32;
+    }
+    console::puts("[hpk] app installate: ");
+    console::put_dec(n[0]);
+    console::puts(", nel Cestino: ");
+    console::put_dec(n[1]);
+    console::puts("\n");
+    #[cfg(feature = "hpk-test")]
+    hpk_test(d);
+}
+
+/// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
+#[cfg(feature = "hpk-test")]
+fn hpk_test(d: &mut Desk) {
+    use haiku_pkg::{pack, public_key, sign_dev_key, EXEC};
+    let (radice, dev) = ([1u8; 32], [2u8; 32]);
+    haiku_desk::pacchetti::set_test_root(public_key(&radice));
+    // Solo per vedere il segno sull'icona: dentro c'è un programma di HaikuOS.
+    haiku_desk::pacchetti::set_strato(haiku_pkg::Origin::Linux);
+    let chain = sign_dev_key(&radice, &public_key(&dev));
+    let elf = include_bytes!("../../../apps/bin/calendario-x86_64.elf");
+    for (id, name, ext, extra) in [("org.esempio.agenda", "Agenda", "hpk", "caps = [\"net\"]"), ("org.esempio.tratto", "Tratto", "hlw", "origin = \"linux\"")] {
+        let m = alloc::format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"bin/app\"\nwindow = \"760x560\"\n{extra}\n");
+        if let Ok(b) = pack(&m, &[("bin/app", elf, EXEC)], &dev, &chain) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
+    // E un programma Windows com'è, da installare in un file solo.
+    let (exe, dl) = (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), d.fs.downloads);
+    d.fs.add(dl, "ciao.exe", haiku_desk::fs::Kind::Office(exe.to_vec()), exe.len() as u64, 0);
 }
 
 fn accounts_load(d: &mut Desk) {

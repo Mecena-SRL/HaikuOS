@@ -1,107 +1,848 @@
-//! Cuscinetto Linux del processo ([docs/process-cushion.md]).
+//! Cuscinetto Linux ([docs/process-cushion.md]): programmi Linux x86-64 veri, statici o con le loro
+//! librerie, dentro la sandbox di HaikuOS. Il programma gira in ring 3 e ogni sua `syscall` si ferma qui:
+//! questo codice è safe Rust, vede solo la memoria del programma (`Mem`) e i file che gli si danno (`Files`).
+//! La CPU la muove chi chiama (`Machine`): il kernel, o `ptrace` nelle prove sull'host.
 //!
-//! Traduce una syscall Linux (x86-64 o AArch64) in un'azione HaikuOS. Funzione pura:
-//! non tocca memoria né hardware; chi esegue l'azione (il runner nello stesso processo,
-//! ring 3 / EL0) legge e scrive solo la memoria del processo e parla solo col monolite.
-//! Non è fidato: le risorse vere passano da `Call`, con gli stessi controlli di un'app nativa.
-//!
-//! Politica misurata su `hello` statico glibc 2.39 (strace con iniezione di errori):
-//! servono davvero `arch_prctl`, `brk`, `write`, `exit_group`; `mprotect` deve riuscire;
-//! tutto il resto può fallire. Ogni numero sconosciuto → `-ENOSYS` (rifiuto di base).
-
+//! Ci sono: `fork`, `exec`, pipe, thread e `futex`, `mmap` di file, segnali, terminale, rete verso fuori (`net`).
+//! Non ci sono: `ptrace`, mount, memoria condivisa fra processi. Una syscall sconosciuta risponde `-ENOSYS`.
 #![no_std]
 #![forbid(unsafe_code)]
+extern crate alloc;
 
-pub use haiku_mk::sandbox::Call;
+pub mod files;
+pub mod mem;
+pub mod net;
+mod sys;
+mod win;
+pub use win::known_dll;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Arch {
-    X86_64,
-    Aarch64,
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+use files::{Files, What};
+use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
+
+macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
+errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
+ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40
+ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
+
+/// Registri nell'ordine in cui il kernel li salva: r15..r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs,
+/// rflags, rsp, ss.
+pub type Regs = [u64; 20];
+pub const R10: usize = 5;
+pub const R9: usize = 6;
+pub const R8: usize = 7;
+pub const RDI: usize = 9;
+pub const RSI: usize = 10;
+pub const RDX: usize = 11;
+pub const RCX: usize = 12;
+pub const RAX: usize = 14;
+pub const RIP: usize = 15;
+pub const RFLAGS: usize = 17;
+pub const RSP: usize = 18;
+const R11: usize = 4;
+
+/// Stato della FPU come lo scrive `xsave` (x87, SSE, AVX).
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub struct Fpu(pub [u8; 832]);
+
+#[derive(Clone)]
+pub struct Cpu {
+    pub regs: Regs,
+    /// Base di FS (dati del thread).
+    pub fs: u64,
+    /// Base di GS (il `TEB` dei thread di Windows).
+    pub gs: u64,
+    pub fpu: Fpu,
 }
 
-/// Syscall gestite, indipendenti dall'architettura.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sys {
-    Write,
-    Writev,
-    Exit,
-    ExitGroup,
-    ArchPrctl,
-    Brk,
-    Mprotect,
-    SetTidAddress,
-    Getpid,
-    Gettid,
-    Ioctl,
-}
-
-use Sys::*;
-
-/// Numeri da `asm/unistd_64.h` (x86-64) e `asm-generic/unistd.h` (AArch64).
-const X86_64: [(u64, Sys); 11] = [
-    (1, Write), (20, Writev), (60, Exit), (231, ExitGroup), (158, ArchPrctl), (12, Brk),
-    (10, Mprotect), (218, SetTidAddress), (39, Getpid), (186, Gettid), (16, Ioctl),
-];
-const AARCH64: [(u64, Sys); 10] = [
-    (64, Write), (66, Writev), (93, Exit), (94, ExitGroup), (214, Brk),
-    (226, Mprotect), (96, SetTidAddress), (172, Getpid), (178, Gettid), (29, Ioctl),
-];
-
-pub const EBADF: i64 = 9;
-pub const EACCES: i64 = 13;
-pub const EINVAL: i64 = 22;
-pub const ENOTTY: i64 = 25;
-pub const ENOSYS: i64 = 38;
-
-const ARCH_SET_FS: u64 = 0x1002;
-const PROT_WRITE: u64 = 2;
-const PROT_EXEC: u64 = 4;
-/// Un processo Linux vede un solo thread con id 1 (fase 1).
-pub const TID: i64 = 1;
-
-/// Cosa deve fare il runner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act {
-    /// Al monolite, come un'app nativa.
-    Mono(Call),
-    /// Terminale del processo: `len` byte da `ptr`.
-    Out { ptr: u64, len: u64 },
-    /// Terminale del processo: `cnt` iovec da `iov`.
-    OutV { iov: u64, cnt: u64 },
-    /// Registro TLS (FS su x86-64).
-    Tls(u64),
-    /// Nuova fine del heap (0 = chiedi la attuale); cresce solo entro la RAM concessa.
-    Brk(u64),
-    /// Permessi di pagina già filtrati: mai scrivibile ed eseguibile insieme.
-    Protect { addr: u64, len: u64, prot: u64 },
-    /// Risposta immediata, nessun lavoro.
-    Ret(i64),
-}
-
-pub fn sys(arch: Arch, nr: u64) -> Option<Sys> {
-    let t: &[(u64, Sys)] = match arch {
-        Arch::X86_64 => &X86_64,
-        Arch::Aarch64 => &AARCH64,
-    };
-    t.iter().find(|e| e.0 == nr).map(|e| e.1)
-}
-
-/// `nr` e `a` sono i registri della trappola (rax/rdi.. su x86-64, x8/x0.. su AArch64).
-pub fn translate(arch: Arch, nr: u64, a: [u64; 6]) -> Act {
-    let out = a[0] == 1 || a[0] == 2;
-    match sys(arch, nr) {
-        Some(Write) if out => Act::Out { ptr: a[1], len: a[2] },
-        Some(Writev) if out => Act::OutV { iov: a[1], cnt: a[2] },
-        Some(Write | Writev) => Act::Ret(-EBADF),
-        Some(Exit | ExitGroup) => Act::Mono(Call::Exit),
-        Some(ArchPrctl) if a[0] == ARCH_SET_FS => Act::Tls(a[1]),
-        Some(ArchPrctl) => Act::Ret(-EINVAL),
-        Some(Brk) => Act::Brk(a[0]),
-        Some(Mprotect) if a[2] & (PROT_WRITE | PROT_EXEC) == PROT_WRITE | PROT_EXEC => Act::Ret(-EACCES),
-        Some(Mprotect) => Act::Protect { addr: a[0], len: a[1], prot: a[2] },
-        Some(SetTidAddress | Getpid | Gettid) => Act::Ret(TID),
-        Some(Ioctl) => Act::Ret(-ENOTTY),
-        None => Act::Ret(-ENOSYS),
+impl Cpu {
+    fn new(rip: u64, rsp: u64) -> Cpu {
+        let (mut regs, mut f) = ([0; 20], [0; 832]);
+        (regs[RIP], regs[RSP], regs[RFLAGS]) = (rip, rsp, 0x202);
+        // Valori di partenza: controllo x87 0x37F, MXCSR 0x1F80.
+        (f[0], f[1], f[24], f[25]) = (0x7F, 0x03, 0x80, 0x1F);
+        Cpu { regs, fs: 0, gs: 0, fpu: Fpu(f) }
     }
 }
+
+/// Perché il programma si è fermato.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trap {
+    /// `syscall`: numero in rax, `rip` ancora sull'istruzione (lunga 2).
+    Syscall,
+    /// Guasto di pagina: indirizzo e permesso che serviva (`R`, `W`, `X`).
+    Page(u64, u8),
+    /// Altra eccezione della CPU, col segnale che Linux manderebbe.
+    Signal(u8),
+    /// Turno finito.
+    Slice,
+    /// Il sistema ha chiuso l'app.
+    Killed,
+}
+
+/// Chi fa girare davvero il codice.
+pub trait Machine {
+    /// Tabelle delle pagine per un processo nuovo.
+    fn space(&mut self) -> Option<u32>;
+    fn drop_space(&mut self, s: u32);
+    /// Mette (o toglie) una pagina. Chi chiama la tiene viva finché è nelle tabelle.
+    fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool;
+    fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap;
+    /// Pagine che il sistema può ancora dare.
+    fn free(&self) -> usize {
+        usize::MAX
+    }
+}
+
+/// Byte al massimo in una chiamata (`read`, `write`): Linux ne fa di meno quando vuole.
+pub(crate) const CHUNK: u64 = 4 << 20;
+/// Sotto queste pagine libere (una chiamata ne può prendere `CHUNK`) il programma si ferma, non il sistema.
+/// Con poca memoria, un sedicesimo di quella che la sessione può usare.
+const RESERVE: usize = 2048;
+/// Uscita che un turno può accumulare, circa.
+const OUT_STEP: usize = 4 << 20;
+
+/// Quello che il programma sa di fuori.
+pub struct World<'a> {
+    pub files: &'a mut dyn Files,
+    /// Nanosecondi dall'accensione; `real` è l'ora del 1970 in cui quel conto valeva zero.
+    pub mono: &'a dyn Fn() -> u64,
+    pub real: u64,
+    pub random: &'a mut dyn FnMut() -> u64,
+    pub cores: u32,
+    pub ram_mb: u32,
+    /// La rete, se il programma ha il permesso.
+    pub net: Option<&'a dyn net::Net>,
+}
+
+/// Capo di una pipe, con il segno che lo tiene aperto.
+#[derive(Clone)]
+pub(crate) struct End(Rc<RefCell<Pipe>>, #[allow(dead_code)] Rc<()>);
+
+pub(crate) struct Pipe {
+    buf: VecDeque<u8>,
+    /// Capi aperti: si contano i riferimenti.
+    readers: alloc::rc::Weak<()>,
+    writers: alloc::rc::Weak<()>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Obj {
+    File(u64),
+    Dir(u64),
+    /// Cartella di `/proc`: il suo percorso lì dentro, vuoto per `/proc` stessa.
+    Proc(String),
+    /// Il terminale della sessione; vero per gli errori (`stderr`).
+    Tty(bool),
+    Null,
+    Zero,
+    Random,
+    /// File finto col testo già pronto (`/proc/...`).
+    Text(Rc<Vec<u8>>),
+    /// Da dove legge e dove scrive: una pipe ha un capo solo, una `socketpair` tutti e due.
+    Pipe(Option<End>, Option<End>),
+    /// `eventfd`: un contatore; vero se si scala di uno alla volta.
+    Event(Rc<Cell<u64>>, bool),
+    /// `timerfd`: quando scatta (0: fermo), ogni quanto, e se conta l'ora vera.
+    Timer(Rc<Cell<(u64, u64, bool)>>),
+    /// `epoll`: i descrittori tenuti d'occhio.
+    Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
+    /// Un thread di un programma Windows, per chi ne aspetta la fine.
+    Thread(i32),
+    /// Coda di risposte (`CreateIoCompletionPort`): chiave, operazione, byte.
+    Port(Rc<RefCell<VecDeque<[u64; 3]>>>),
+    Sock(net::SockRef),
+}
+
+pub(crate) struct Watch {
+    open: alloc::rc::Weak<RefCell<Open>>,
+    events: u64,
+    data: u64,
+    /// Ultimo avviso dato (eventi e `Open::tries`): con `EPOLLET` non si ripete uguale.
+    seen: (u64, u32),
+}
+
+pub(crate) struct Open {
+    obj: Obj,
+    pos: u64,
+    flags: u64,
+    /// Contenuto della cartella, fotografato alla prima lettura: nome, numero, tipo.
+    list: Vec<(String, u64, u64)>,
+    /// Quante volte si è letto o scritto: per `EPOLLET`, dopo un tentativo l'avviso si può ripetere.
+    tries: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct Fd {
+    open: Rc<RefCell<Open>>,
+    cloexec: bool,
+}
+
+pub(crate) struct Proc {
+    /// Programma Windows (`win.rs`); `None`: Linux.
+    win: Option<Box<win::Win>>,
+    pid: i32,
+    parent: i32,
+    group: i32,
+    space: u32,
+    mem: Mem,
+    fds: Vec<Option<Fd>>,
+    cwd: u64,
+    exe: u64,
+    name: String,
+    args: Vec<Vec<u8>>,
+    umask: u64,
+    /// Segnali arrivati e non ancora consegnati; bit 0 = segnale 1.
+    pending: u64,
+    /// Sveglia (`alarm`): quando, e ogni quanto si ripete.
+    alarm: Option<(u64, u64)>,
+    /// `timer_create`: segnale, thread che lo riceve (0: uno qualsiasi), valore, quando scatta (0: fermo) e ogni quanto,
+    /// se conta l'ora vera. E i segnali scattati col loro valore, per chi li aspetta (`rt_sigtimedwait`).
+    timers: BTreeMap<u64, ([u64; 5], bool)>,
+    fired: Vec<(u64, u64)>,
+    /// Gestori dei segnali: funzione, opzioni, ritorno, segnali bloccati.
+    actions: BTreeMap<u64, [u64; 4]>,
+    /// Finito, col suo stato: resta finché il padre non lo raccoglie.
+    zombie: Option<i32>,
+    /// `vfork`: il padre aspetta che faccia `exec` o finisca.
+    vfork: Option<i32>,
+    /// Quando è nato e quanto ha girato, in nanosecondi.
+    born: u64,
+    ran: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Task {
+    tid: i32,
+    pid: i32,
+    cpu: Cpu,
+    /// Fermo in una syscall da riprovare; fino a quando, se c'è un termine.
+    waiting: bool,
+    until: Option<u64>,
+    /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
+    futex: Option<u64>,
+    clear_tid: u64,
+    pending: u64,
+    /// Segnali bloccati; `held` è la maschera da rimettere dopo un'attesa che la cambia.
+    mask: u64,
+    held: Option<u64>,
+    /// Stack dei gestori: indirizzo, libero, lunghezza.
+    alt: [u64; 3],
+    /// FPU da rimettere quando un gestore ritorna, con l'indirizzo della sua cornice.
+    saved: Vec<(u64, Box<Fpu>)>,
+}
+
+impl Task {
+    fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
+        Task { tid, pid, cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+    }
+}
+
+/// Perché una syscall non dà un risultato subito.
+pub(crate) enum Halt {
+    E(i64),
+    /// Riprovare più tardi.
+    Wait,
+    /// Il thread non torna da qui (`exit`, `exec`).
+    Gone,
+}
+impl From<i64> for Halt {
+    fn from(e: i64) -> Halt {
+        Halt::E(e)
+    }
+}
+pub(crate) type Out = Result<u64, Halt>;
+
+type Cache = BTreeMap<(u64, u64), Rc<Page>>;
+
+/// Un programma avviato e tutti i suoi figli.
+pub struct Session {
+    procs: BTreeMap<i32, Proc>,
+    tasks: Vec<Task>,
+    turn: usize,
+    next: i32,
+    root: i32,
+    /// Pagine dei file già lette: (file, pagina).
+    cache: Cache,
+    /// Scritto sul terminale e non ancora letto da chi mostra.
+    pub out: Vec<u8>,
+    /// Gli errori, quando il terminale non c'è (con il terminale stanno in `out`).
+    pub err: Vec<u8>,
+    /// Scritto dalla persona e pronto da leggere; `eof` = Ctrl+D.
+    pub input: VecDeque<u8>,
+    pub eof: bool,
+    /// Riga ancora da finire; `push`: Ctrl+D l'ha consegnata senza a capo.
+    line: Vec<u8>,
+    push: bool,
+    /// Il terminale c'è davvero: colonne e righe. `None`: l'uscita va in un file o in una pipe.
+    pub tty: Option<(u16, u16)>,
+    /// `struct termios`: come il programma vuole il terminale.
+    termios: [u8; 36],
+    /// Gruppo in primo piano: riceve Ctrl+C.
+    fg: i32,
+    /// Memoria al massimo per tutti i processi, in pagine.
+    pub max_pages: usize,
+    /// Tabelle da liberare.
+    gone: Vec<u32>,
+    /// File cancellati, da buttare quando nessuno li tiene più aperti.
+    orphans: Vec<u64>,
+    /// Socket aperti: si chiudono quando resta solo questo riferimento.
+    socks: Vec<net::SockRef>,
+    /// Stato d'uscita del primo processo, quando ha finito.
+    pub code: Option<i32>,
+    /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
+    pub may_ask: bool,
+    pub asks_net: bool,
+    /// Syscall mai viste, per dire cosa manca.
+    pub unknown: BTreeMap<u64, u32>,
+}
+
+impl Session {
+    /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
+    pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, unknown: BTreeMap::new() };
+        let img = s.load(w, cwd, path, args, env, 0)?;
+        let space = m.space().ok_or(ENOMEM)?;
+        let term = |err| Rc::new(RefCell::new(Open { obj: Obj::Tty(err), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
+        let io = term(false);
+        let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
+        let pid = s.pid();
+        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
+        s.tasks.push(Task::new(pid, pid, img.cpu));
+        Ok(s)
+    }
+
+    fn pid(&mut self) -> i32 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// Fa girare i processi finché finiscono, aspettano o passa `ns`. Vero se c'è altro da fare subito.
+    pub fn step(&mut self, m: &mut dyn Machine, w: &mut World, ns: u64) -> bool {
+        let end = (w.mono)().saturating_add(ns);
+        let mut idle = 0;
+        self.sweep(w);
+        self.hang_up(w);
+        while self.code.is_none() && idle < self.tasks.len() {
+            self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
+            let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
+            idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
+            if let Some(p) = self.procs.get_mut(&pid) {
+                p.ran += (w.mono)() - a;
+            }
+            self.gone.drain(..).for_each(|s| m.drop_space(s));
+            // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
+            if (w.mono)() >= end || self.out.len() > OUT_STEP {
+                break;
+            }
+        }
+        if self.code.is_some() {
+            self.close(m);
+            return false;
+        }
+        idle < self.tasks.len()
+    }
+
+    /// Libera i file cancellati che nessun processo tiene più.
+    fn sweep(&mut self, w: &mut World) {
+        let mut v = core::mem::take(&mut self.orphans);
+        v.retain(|&id| {
+            let open = |f: &Option<Fd>| f.as_ref().is_some_and(|f| matches!(f.open.borrow().obj, Obj::File(i) if i == id));
+            let held = self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
+            if !held {
+                w.files.forget(id);
+            }
+            held
+        });
+        self.orphans = v;
+    }
+
+    /// Un turno del thread `t`. Falso se aspetta.
+    fn go(&mut self, m: &mut dyn Machine, w: &mut World, t: usize, end: u64) -> bool {
+        let (tid, pid) = (self.tasks[t].tid, self.tasks[t].pid);
+        // Il padre di una `vfork` non gira finché il figlio usa la sua memoria.
+        if self.procs.values().any(|p| p.vfork == Some(pid)) {
+            return false;
+        }
+        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.procs.values().map(|p| p.mem.used()).sum::<usize>() > s.max_pages;
+        if self.cache.len() > 8192 || full(self, m) {
+            self.cache.retain(|_, p| Rc::strong_count(p) > 1);
+        }
+        if full(self, m) {
+            self.say(pid, "memoria finita");
+            self.kill(pid, 9);
+            return true;
+        }
+        let mut did = false;
+        for k in 0..2000 {
+            if self.out.len() > OUT_STEP {
+                return true;
+            }
+            if self.signals(w, t) {
+                return true;
+            }
+            if !self.tasks[t].waiting {
+                did = true;
+                let Some(p) = self.procs.get_mut(&pid) else { return true };
+                if p.space == u32::MAX {
+                    p.space = m.space().unwrap_or(u32::MAX);
+                }
+                if p.win.is_some() {
+                    win::Win::tick(&mut p.mem, w);
+                }
+                let mut d = core::mem::take(&mut p.mem.dirty);
+                d.sort_unstable();
+                d.dedup();
+                if p.space == u32::MAX || d.into_iter().any(|a| !m.map(p.space, a, p.mem.entry(a))) {
+                    self.say(pid, "memoria finita");
+                    self.kill(pid, 9);
+                    return true;
+                }
+                let c = &mut self.tasks[t].cpu;
+                // Un indirizzo fuori dallo spazio dei programmi non deve arrivare alla CPU.
+                let trap = if c.regs[RIP] < LOW || c.regs[RIP] >= HIGH { Trap::Page(c.regs[RIP], X) } else { m.run(p.space, c) };
+                if let Trap::Page(a, _) = trap {
+                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                }
+                let (sig, at) = match trap {
+                    Trap::Syscall => (0, 0),
+                    Trap::Page(a, need) if p.mem.fault(a, need) => continue,
+                    Trap::Page(a, _) => (11, a),
+                    Trap::Signal(s) => (s as u64, 0),
+                    Trap::Slice => return true,
+                    Trap::Killed => {
+                        self.code = Some(128 + 9);
+                        return true;
+                    }
+                };
+                if sig != 0 {
+                    if self.fault(t, sig, at) {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+            let r = self.tasks[t].cpu.regs;
+            let win = self.procs.get(&pid).is_some_and(|p| p.win.is_some());
+            let out = if win { self.win_call(w, t) } else { self.syscall(w, t, r[RAX], [r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]]) };
+            #[cfg(feature = "trace")]
+            if !matches!(out, Err(Halt::Wait)) {
+                let o = match &out { Ok(v) => format!("{v:#x}"), Err(Halt::E(e)) => format!("-{e}"), _ => "via".into() };
+                self.err.extend(format!("[{tid}] {}({:x}, {:x}, {:x}, {:x}, {:x}, {:x}) = {o}\n", r[RAX], r[RDI], r[RSI], r[RDX], r[R10], r[R8], r[R9]).into_bytes());
+            }
+            let v = match out {
+                Ok(v) => v,
+                Err(Halt::E(mem::LATER)) => {
+                    let Some(p) = self.procs.get_mut(&pid) else { return true };
+                    let a = p.mem.want;
+                    Self::fetch(&mut self.cache, w, &mut p.mem, a);
+                    continue;
+                }
+                Err(Halt::E(e)) => -e as u64,
+                Err(Halt::Wait) => {
+                    self.tasks[t].waiting = true;
+                    return did;
+                }
+                Err(Halt::Gone) => return true,
+            };
+            // `exec` o `exit` possono aver tolto altri thread.
+            let Some(i) = self.tasks.iter().position(|x| x.tid == tid) else { return true };
+            let x = &mut self.tasks[i];
+            x.mask = x.held.take().unwrap_or(x.mask);
+            (x.waiting, x.until, x.futex) = (false, None, None);
+            let c = &mut x.cpu.regs;
+            (c[RAX], c[RIP]) = (v, c[RIP] + 2);
+            (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
+            did = true;
+            if i != t || r[RAX] == 24 || (k & 15 == 15 && (w.mono)() >= end) {
+                return true;
+            }
+        }
+        true
+    }
+
+    fn say(&mut self, pid: i32, what: &str) {
+        let n = self.procs.get(&pid).map_or("", |p| &p.name);
+        let (v, end) = if self.tty.is_some() { (&mut self.out, "\r\n") } else { (&mut self.err, "\n") };
+        v.extend(format!("{n}: {what}{end}").into_bytes());
+    }
+
+    /// Errore del programma: al suo gestore, se ne ha uno pronto; altrimenti si chiude. Vero se è finito.
+    fn fault(&mut self, t: usize, sig: u64, at: u64) -> bool {
+        let x = &self.tasks[t];
+        let (pid, rip, blocked) = (x.pid, x.cpu.regs[RIP], x.mask >> (sig - 1) & 1 != 0);
+        if !blocked && self.procs.get(&pid).is_some_and(|p| p.actions.get(&sig).is_some_and(|a| a[0] > 1)) {
+            return self.deliver(t, sig, 1, at);
+        }
+        // Se c'è un padre, lo saprà da `wait`.
+        if pid == self.root {
+            self.say(pid, &format!("fermato dal segnale {sig} (istruzione {rip:#x}, indirizzo {at:#x})"));
+        }
+        self.kill(pid, sig as i32);
+        true
+    }
+
+    /// Fine di un processo con lo stato come lo vede `wait`.
+    fn end(&mut self, pid: i32, status: i32) {
+        self.tasks.retain(|t| t.pid != pid);
+        let Some(p) = self.procs.get_mut(&pid) else { return };
+        (p.zombie, p.vfork) = (Some(status), None);
+        p.fds.clear();
+        p.mem = Mem::default();
+        if p.space != u32::MAX {
+            self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
+        }
+        let parent = p.parent;
+        if pid == self.root {
+            self.code = Some(if status & 0x7f != 0 { 128 + (status & 0x7f) } else { status >> 8 & 0xff });
+        }
+        // Gli orfani, e i figli di chi ignora SIGCHLD, non li aspetta nessuno.
+        self.procs.values_mut().filter(|c| c.parent == pid).for_each(|c| c.parent = 1);
+        let waited = self.procs.get(&parent).is_some_and(|q| q.zombie.is_none() && q.actions.get(&17).is_none_or(|a| a[0] != 1));
+        if waited {
+            self.post(parent, 17);
+        } else if let Some(p) = self.procs.get_mut(&pid) {
+            p.parent = 1;
+        }
+        self.procs.retain(|_, p| p.zombie.is_none() || p.parent != 1);
+    }
+
+    fn kill(&mut self, pid: i32, sig: i32) {
+        self.end(pid, sig & 0x7f);
+    }
+
+    /// Segnale ai processi in primo piano.
+    fn front(&mut self, sig: u64) {
+        let v: Vec<i32> = self.procs.values().filter(|p| p.group == self.fg).map(|p| p.pid).collect();
+        v.into_iter().for_each(|p| self.post(p, sig));
+    }
+
+    /// Quello che la persona scrive, trattato come fa il terminale di Linux: riga da correggere, eco,
+    /// Ctrl+C e Ctrl+D; tasto per tasto se il programma vuole così (editor, `less`).
+    pub fn type_in(&mut self, b: &[u8]) {
+        for &c in b {
+            let (input, local, key) = (self.termios[1], self.termios[12], |i: usize| self.termios[17 + i] == c && c != 0);
+            let c = if c == 13 && input & 1 != 0 { 10 } else { c };
+            let echo = local & 8 != 0 && self.tty.is_some();
+            if local & 1 != 0 && (key(0) || key(1)) {
+                self.line.clear();
+                if echo {
+                    self.out.extend([b'^', c + 64, 13, 10]);
+                }
+                self.front(if key(0) { 2 } else { 3 });
+            } else if local & 1 != 0 && key(10) {
+                // Ctrl+Z: qui non si sospende niente.
+            } else if local & 2 == 0 {
+                self.input.push_back(c);
+                if echo {
+                    self.out.push(c);
+                }
+            } else if key(2) || c == 8 || key(3) || key(14) {
+                // Un carattere, tutta la riga (Ctrl+U) o una parola (Ctrl+W).
+                let (all, word) = (key(3), key(14));
+                let mut seen = false;
+                while let Some(&l) = self.line.last() {
+                    if word && seen && l == b' ' {
+                        break;
+                    }
+                    seen |= l != b' ';
+                    self.line.pop();
+                    if l & 0xC0 != 0x80 {
+                        if echo {
+                            self.out.extend(b"\x08 \x08");
+                        }
+                        if !all && !word {
+                            break;
+                        }
+                    }
+                }
+            } else if key(4) {
+                self.eof |= self.line.is_empty();
+                self.input.extend(self.line.drain(..));
+                // Ctrl+D dopo del testo: lo consegna senza a capo.
+                self.push = true;
+            } else {
+                self.line.push(c);
+                if echo {
+                    self.out.extend((c == 10).then_some(13).into_iter().chain([c]));
+                }
+                if c == 10 {
+                    self.input.extend(self.line.drain(..));
+                }
+            }
+        }
+    }
+
+    /// La finestra ha cambiato misura.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if self.tty.is_some_and(|t| t != (cols, rows)) {
+            self.tty = Some((cols, rows));
+            self.front(28);
+        }
+    }
+
+    /// L'ingresso non è la tastiera ma `b`, già tutto scritto (`cat file | programma`).
+    pub fn feed(&mut self, b: Vec<u8>) {
+        let (r, w) = (Rc::new(()), Rc::new(()));
+        let pipe = Pipe { buf: b.into(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&w) };
+        let open = Open { obj: Obj::Pipe(Some(End(Rc::new(RefCell::new(pipe)), r)), None), pos: 0, flags: 0, list: Vec::new(), tries: 0 };
+        if let Some(p) = self.procs.get_mut(&self.root) {
+            p.fds[0] = Some(Fd { open: Rc::new(RefCell::new(open)), cloexec: false });
+        }
+    }
+
+    /// Libera tutto.
+    pub fn close(&mut self, m: &mut dyn Machine) {
+        self.tasks.clear();
+        self.gone.drain(..).for_each(|s| m.drop_space(s));
+        for p in core::mem::take(&mut self.procs).into_values().filter(|p| p.space != u32::MAX) {
+            m.drop_space(p.space);
+        }
+        self.cache.clear();
+        self.code.get_or_insert(128 + 9);
+    }
+
+    /// Memoria vera in uso, in KB (pagine divise contate una volta per processo).
+    pub fn ram_kb(&self) -> usize {
+        self.procs.values().map(|p| p.mem.used() * 4).sum()
+    }
+
+    /// Cartella o file di `path` da `cwd`, seguendo i collegamenti (l'ultimo solo se `follow`).
+    pub(crate) fn walk(w: &World, cwd: u64, path: &str, follow: bool, depth: u8) -> Result<u64, i64> {
+        if depth > 16 {
+            return Err(ELOOP);
+        }
+        if path.is_empty() {
+            return Err(ENOENT);
+        }
+        let f = &*w.files;
+        let mut at = if path.starts_with('/') { f.root() } else { cwd };
+        let mut it = path.split('/').filter(|p| !p.is_empty() && *p != ".").peekable();
+        while let Some(p) = it.next() {
+            if f.stat(at).ok_or(ENOENT)?.what != What::Dir {
+                return Err(ENOTDIR);
+            }
+            if p == ".." {
+                at = f.parent(at);
+                continue;
+            }
+            let i = f.child(at, p).ok_or(ENOENT)?;
+            at = match f.link(i) {
+                Some(to) if follow || it.peek().is_some() => Self::walk(w, at, &to, true, depth + 1)?,
+                _ => i,
+            };
+        }
+        if path.ends_with('/') && f.stat(at).ok_or(ENOENT)?.what != What::Dir {
+            return Err(ENOTDIR);
+        }
+        Ok(at)
+    }
+
+    /// Pagine di un file in una zona. Quelle intere si dividono con gli altri processi.
+    pub(crate) fn map_file(cache: &mut Cache, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
+        let size = w.files.stat(file).ok_or(EBADF)?.size;
+        for k in 0..len.div_ceil(PAGE) {
+            let o = off + k * PAGE;
+            if o >= size {
+                break;
+            }
+            let p = match cache.get(&(file, o / PAGE)) {
+                Some(p) => p.clone(),
+                None => {
+                    let mut p = Page::zero();
+                    if let Some(p) = Rc::get_mut(&mut p) {
+                        w.files.read(file, o, &mut p.0 .0);
+                    }
+                    cache.insert((file, o / PAGE), p.clone());
+                    p
+                }
+            };
+            mem.put(at + k * PAGE, p)?;
+        }
+        Ok(())
+    }
+
+    /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
+    fn fetch(cache: &mut Cache, w: &World, mem: &mut Mem, a: u64) {
+        let a = a & !(PAGE - 1);
+        if mem.file(a).is_none() {
+            return;
+        }
+        for b in (a & !(8 * PAGE - 1)..).step_by(PAGE as usize).take(8) {
+            if let Some((f, off)) = mem.file(b) {
+                // Dopo la fine del file ci sono zeri; se la memoria è finita, il guasto resta tale.
+                if Self::map_file(cache, w, mem, b, PAGE, f, off).is_ok() && mem.file(b).is_some() {
+                    let _ = mem.put(b, Page::zero());
+                }
+            }
+        }
+    }
+
+    /// Mette in memoria un ELF, dove vuole lui se è a indirizzo fisso; dà base, ingresso, intestazioni (indirizzo, quante) e interprete.
+    fn elf(&mut self, w: &World, mem: &mut Mem, file: u64, near: u64) -> Result<Image, i64> {
+        let mut h = [0u8; 64];
+        let n = w.files.read(file, 0, &mut h);
+        let le = |b: &[u8], o: usize, n: usize| b[o..o + n].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
+        // ELF64, x86-64; tipo 2 a indirizzo fisso, 3 PIE o libreria.
+        if n < 64 || h[..6] != *b"\x7fELF\x02\x01" || le(&h, 18, 2) != 62 || !matches!(le(&h, 16, 2), 2 | 3) || le(&h, 54, 2) != 56 {
+            return Err(ENOEXEC);
+        }
+        let (entry, phoff, phnum) = (le(&h, 24, 8), le(&h, 32, 8), le(&h, 56, 2) as usize);
+        let mut ph = alloc::vec![0u8; phnum * 56];
+        if w.files.read(file, phoff, &mut ph) != ph.len() {
+            return Err(ENOEXEC);
+        }
+        let segs: Vec<[u64; 6]> = ph.chunks(56).map(|p| [le(p, 0, 4), le(p, 4, 4), le(p, 8, 8), le(p, 16, 8), le(p, 32, 8), le(p, 40, 8)]).collect();
+        let load = || segs.iter().filter(|s| s[0] == 1 && s[5] > 0);
+        let end = load().try_fold(0, |a: u64, s| Some(a.max(mem::up(s[3].checked_add(s[5])?)?))).filter(|&e| e > 0).ok_or(ENOEXEC)?;
+        let base = if h[16] == 2 { 0 } else { mem.free(end, near)? };
+        let mut head = 0;
+        for &[_, fl, off, va, fs, ms] in load() {
+            let prot = Mem::prot((fl & 1) << 2 | (fl & 2) | (fl & 4) >> 2)?;
+            let skew = va % PAGE;
+            if off % PAGE != skew || fs > ms || off.checked_add(fs).is_none() {
+                return Err(ENOEXEC);
+            }
+            let (at, len) = (base + va - skew, ms + skew);
+            mem.map(at, len, prot | W)?;
+            if prot & W == 0 && ms == fs {
+                mem.back(at, file, off - skew);
+            } else if fs > 0 {
+                Self::map_file(&mut self.cache, w, mem, at, fs + skew, file, off - skew)?;
+                // Dopo i byte del file, fino a fine pagina, ci sono zeri.
+                let (z, e) = (base + va + fs, mem::up(base + va + fs).ok_or(ENOEXEC)?);
+                if ms > fs && e > z {
+                    mem.write(z, &alloc::vec![0; (e - z) as usize])?;
+                }
+            }
+            mem.protect(at, len, prot)?;
+            if (off..off.saturating_add(fs)).contains(&phoff) {
+                head = base + va + (phoff - off);
+            }
+        }
+        let interp = match segs.iter().find(|s| s[0] == 3) {
+            Some(s) => {
+                let mut b = alloc::vec![0; s[4].min(256) as usize];
+                w.files.read(file, s[2], &mut b);
+                Some(String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned())
+            }
+            None => None,
+        };
+        Ok(Image { base, end: base + end, entry: base.wrapping_add(entry), head, count: phnum as u64, interp })
+    }
+
+    /// Il programma pronto a partire: memoria nuova, librerie, stack con argomenti e ambiente.
+    pub(crate) fn load(&mut self, w: &mut World, cwd: u64, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, depth: u8) -> Result<Loaded, i64> {
+        let exe = Self::walk(w, cwd, path, true, 0)?;
+        let st = w.files.stat(exe).ok_or(ENOENT)?;
+        if st.what != What::File || !st.exec {
+            return Err(EACCES);
+        }
+        let mut h = [0u8; 256];
+        let n = w.files.read(exe, 0, &mut h);
+        if h.starts_with(b"#!") {
+            // Script: `#!interprete [argomento]`.
+            let l = String::from_utf8_lossy(h[2..n].split(|&c| c == b'\n').next().unwrap_or(&[])).trim().to_string();
+            let (i, a) = l.split_once([' ', '\t']).map_or((l.as_str(), ""), |(i, a)| (i, a.trim()));
+            if depth > 3 || i.is_empty() {
+                return Err(ENOEXEC);
+            }
+            let mut v: Vec<Vec<u8>> = alloc::vec![i.into()];
+            if !a.is_empty() {
+                v.push(a.into());
+            }
+            v.push(path.into());
+            v.extend(args.into_iter().skip(1));
+            return self.load(w, cwd, i, v, env, depth + 1);
+        }
+        if h.starts_with(b"MZ") {
+            return self.load_pe(w, exe, path, args, env);
+        }
+        let mut mem = Mem::default();
+        // Posti a caso (ASLR): lo stack in alto, sotto le librerie, il programma più in basso con l'heap dopo.
+        let mut gap = |bits: u32| ((w.random)() & ((1 << bits) - 1)) * PAGE;
+        let (top, low, heap) = (mem::TOP - PAGE - gap(22), (1 << 39) + (1 << 37) + gap(24), gap(8));
+        (mem.stack, mem.top, mem.max) = (top, top - STACK - (1 << 20), self.max_pages);
+        let img = self.elf(w, &mut mem, exe, low)?;
+        mem.brk = (img.end + heap, img.end + heap);
+        let (entry, base) = match &img.interp {
+            Some(p) => {
+                let f = Self::walk(w, cwd, p, true, 0)?;
+                let near = mem.top;
+                let i = self.elf(w, &mut mem, f, near)?;
+                (i.entry, i.base)
+            }
+            None => (img.entry, 0),
+        };
+        if args.len() + env.len() > 4096 || args.iter().chain(&env).map(|x| x.len() + 1).sum::<usize>() > 1 << 20 {
+            return Err(E2BIG);
+        }
+        mem.map(top - STACK, STACK, R | W)?;
+        let mut sp = top;
+        let mut push = |mem: &mut Mem, b: &[u8]| -> Result<u64, i64> {
+            sp -= b.len() as u64 + 1;
+            mem.write(sp, b)?;
+            Ok(sp)
+        };
+        let name = push(&mut mem, path.as_bytes())?;
+        let plat = push(&mut mem, b"x86_64")?;
+        let rnd = [(w.random)().to_le_bytes(), (w.random)().to_le_bytes()].concat();
+        let rnd = push(&mut mem, &rnd)?;
+        let envs = env.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        let argv = args.iter().map(|e| push(&mut mem, e)).collect::<Result<Vec<_>, _>>()?;
+        let mut v = alloc::vec![argv.len() as u64];
+        v.extend(argv);
+        v.push(0);
+        v.extend(envs);
+        v.push(0);
+        // Vettore ausiliario: intestazioni, base dell'interprete, ingresso, identità, caso.
+        for (k, x) in [(3, img.head), (4, 56), (5, img.count), (6, PAGE), (7, base), (8, 0), (9, img.entry), (11, 1000), (12, 1000), (13, 1000), (14, 1000), (15, plat), (17, 100), (23, 0), (25, rnd), (31, name), (0, 0)] {
+            v.extend([k, x]);
+        }
+        let sp = (sp - v.len() as u64 * 8) & !15;
+        mem.write(sp, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>())?;
+        let name = path.rsplit('/').next().unwrap_or(path).into();
+        Ok(Loaded { mem, cpu: Cpu::new(entry, sp), exe, name, args, win: None })
+    }
+}
+
+/// Stack del primo thread; le pagine nascono quando servono.
+const STACK: u64 = 8 << 20;
+
+struct Image {
+    base: u64,
+    end: u64,
+    entry: u64,
+    head: u64,
+    count: u64,
+    interp: Option<String>,
+}
+
+pub(crate) struct Loaded {
+    mem: Mem,
+    cpu: Cpu,
+    exe: u64,
+    name: String,
+    args: Vec<Vec<u8>>,
+    win: Option<Box<win::Win>>,
+}
+
+/// Terminale di fabbrica: a righe, con l'eco, Ctrl+C attivo.
+const TERMIOS: [u8; 36] = {
+    let mut t = [0; 36];
+    let v = [0, 0x45, 0, 0, 5, 0, 0, 0, 0xBF, 0, 0, 0, 0x3B, 0x8A, 0, 0, 0, 3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22];
+    let mut i = 0;
+    while i < v.len() {
+        t[i] = v[i];
+        i += 1;
+    }
+    t
+};
+

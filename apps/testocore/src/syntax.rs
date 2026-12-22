@@ -26,6 +26,8 @@ pub enum Tint {
     Head,
     /// Sotto il cursore del terminale: colore della carta.
     Back,
+    /// Sull'occorrenza dove sei: inchiostro, giorno e sera.
+    Qui,
 }
 
 impl Tint {
@@ -38,6 +40,7 @@ impl Tint {
             Tint::Num => (6, false),
             Tint::Key | Tint::Head => (1, true),
             Tint::Back => (0, false),
+            Tint::Qui => (15, false),
         }
     }
 }

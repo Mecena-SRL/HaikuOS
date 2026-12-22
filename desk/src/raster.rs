@@ -144,8 +144,8 @@ pub enum Seg {
     Z,
 }
 
-/// Rasterizza un tracciato con la trasformazione `x' = x*sx + tx`, `y' = y*sy + ty` in una maschera.
-pub fn path_mask(segs: &[Seg], sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Mask> {
+/// I pixel che un tracciato può toccare: x, y, larghezza, altezza.
+pub fn estremi(segs: &[Seg], sx: f32, sy: f32, tx: f32, ty: f32) -> Option<(i32, i32, i32, i32)> {
     let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     let mut see = |x: f32, y: f32| {
         let (x, y) = (x * sx + tx, y * sy + ty);
@@ -174,9 +174,13 @@ pub fn path_mask(segs: &[Seg], sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Mas
     }
     let ox = floorf(minx) as i32 - 1;
     let oy = floorf(miny) as i32 - 1;
-    let w = (ceilf(maxx) as i32 - ox + 2).clamp(1, 4096) as usize;
-    let h = (ceilf(maxy) as i32 - oy + 2).clamp(1, 4096) as usize;
-    let mut r = Raster::new(w, h);
+    Some((ox, oy, (ceilf(maxx) as i32 - ox + 2).clamp(1, 4096), (ceilf(maxy) as i32 - oy + 2).clamp(1, 4096)))
+}
+
+/// Rasterizza un tracciato con la trasformazione `x' = x*sx + tx`, `y' = y*sy + ty` in una maschera.
+pub fn path_mask(segs: &[Seg], sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Mask> {
+    let (ox, oy, w, h) = estremi(segs, sx, sy, tx, ty)?;
+    let mut r = Raster::new(w as usize, h as usize);
     let t = |x: f32, y: f32| (x * sx + tx - ox as f32, y * sy + ty - oy as f32);
     let (mut sxp, mut syp, mut cx, mut cy) = (0.0, 0.0, 0.0, 0.0);
     for s in segs {

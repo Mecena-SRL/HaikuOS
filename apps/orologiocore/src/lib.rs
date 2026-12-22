@@ -14,6 +14,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_RIGA, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mondo", "Sveglie", "Cronometro", "Timer"];
@@ -866,15 +867,12 @@ impl Orologio {
     /// sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_RIGA != 0 {
                 self.su = k >> 12 & 1 != 0;
             } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else {
@@ -963,8 +961,8 @@ impl Orologio {
                 let i = SNOOZE.iter().position(|&s| s == e.snooze).unwrap_or(1);
                 e.snooze = SNOOZE[(i + if b == K_LEFT { 4 } else { 1 }) % 5];
             }
-            (8, _) if f == 0 => _ = e.time.pop(),
-            (8, _) if f == 2 => _ = e.name.pop(),
+            (8 | K_PAROLA | K_TUTTO, _) if f == 0 => canc(&mut e.time, b),
+            (8 | K_PAROLA | K_TUTTO, _) if f == 2 => canc(&mut e.name, b),
             (_, Some(c)) if f == 0 && (c.is_ascii_digit() || c == ':' || c == '.') && e.time.len() < 5 => e.time.push(c),
             (_, Some(c)) if f == 2 && e.name.len() < 40 => e.name.push(c),
             _ => return !ctrl,
@@ -978,7 +976,7 @@ impl Orologio {
         match (b, ch) {
             (27, _) => self.pick = None,
             (13, _) => self.add_city(self.pick_sel),
-            (8, _) => _ = q.pop(),
+            (8 | K_PAROLA | K_TUTTO, _) => canc(q, b),
             (K_UP, _) => self.step(-1),
             (K_DOWN, _) => self.step(1),
             (_, Some(c)) if q.len() < 24 => {
@@ -999,7 +997,7 @@ impl Orologio {
             },
             (13 | 32, _) => self.new_timer(PRESETS[self.pre.min(8)] * 60),
             (27, _) if !self.timers.is_empty() => self.adding = false,
-            (8, _) => _ = self.custom.pop(),
+            (8 | K_PAROLA | K_TUTTO, _) => canc(&mut self.custom, b),
             (_, Some(c)) if (c.is_ascii_digit() || c == ':' || c == '.') && self.custom.len() < 8 => {
                 self.custom.push(c);
                 self.pre = 9;
