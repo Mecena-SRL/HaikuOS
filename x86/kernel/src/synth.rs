@@ -198,6 +198,7 @@ pub fn open(song: Song) -> Option<Box<dyn Voce>> {
     let id = with(|e| {
         let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p), false).ok()?;
         e.hold(id, true);
+        e.calm(id);
         Some(id)
     })??;
     s.songs.push((id, want));

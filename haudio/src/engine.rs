@@ -113,6 +113,8 @@ struct Stream {
     /// Il volume chiesto, e se è in pausa: allora `vol` scende a zero e il suono resta dov'è.
     gain: i32,
     held: bool,
+    /// Nessuno lo suona dal vivo: vedi `calm`.
+    calm: bool,
     /// Tubo riempito da un altro orologio (una registrazione, la rete): media del livello (Q8),
     /// livello voluto in fotogrammi, correzione accumulata.
     servo: Option<(i64, i64, i64)>,
@@ -130,6 +132,8 @@ struct Line {
     pos: u64,
     /// Salto più lungo di recente tra due giri (Q16, cala piano).
     jump: u64,
+    /// Ci sono solo suoni tranquilli.
+    calm: bool,
     vol: Ramp,
     dither: Dither,
     xruns: u32,
@@ -386,7 +390,7 @@ impl Engine {
         let seat = self.seat(dev, cfg, live)?;
         self.next += 1;
         let servo = live.then_some((0, 0, 0));
-        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, servo, frames: 0, starved: 0, fed: false, done: false });
+        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, calm: false, servo, frames: 0, starved: 0, fed: false, done: false });
         Ok(self.next)
     }
 
@@ -426,7 +430,7 @@ impl Engine {
         let size = (s.card.ring(p).len() / cfg.frame()) as u64;
         // Prima stima: 3 ms; poi conta ciò che si vede.
         let jump = (cfg.rate as u64 * 3 / 1000) << 16;
-        *l = Some(Line { cfg, size, at: 0, pos: 0, jump, vol, dither: Dither::new(), xruns: 0, since: None, idle_us: 0, warm: Self::WARM_US });
+        *l = Some(Line { cfg, size, at: 0, pos: 0, jump, calm: false, vol, dither: Dither::new(), xruns: 0, since: None, idle_us: 0, warm: Self::WARM_US });
         Ok(())
     }
 
@@ -450,10 +454,21 @@ impl Engine {
         }
     }
 
+    /// Un brano o un filmato, che nessuno suona dal vivo: finché sulla porta ci sono solo suoni così la
+    /// scheda ne ha pronti 25 ms, e un ritardo della macchina non si sente.
+    pub fn calm(&mut self, id: u32) {
+        if let Some(s) = self.stream(id) {
+            s.calm = true;
+        }
+    }
+
     /// Ferma un suono dov'è (sfuma in un blocco), o lo fa ripartire. Una porta con soli suoni fermi riposa.
     pub fn hold(&mut self, id: u32, on: bool) {
         let Some(s) = self.stream(id).filter(|s| !s.done && s.held != on) else { return };
         (s.held, s.vol.to) = (on, if on { 0 } else { s.gain });
+        if s.frames == 0 {
+            s.vol.now = 0; // mai partito: niente da sfumare
+        }
         let d = s.seat.dev;
         if !on && self.line(d).is_none() {
             self.settle();
@@ -543,8 +558,11 @@ impl Engine {
 
     /// Butta ciò che un'app ha già messo nel tubo: il suono nuovo parte subito.
     pub fn flush(&mut self, id: u32) {
-        if let Some(Source::Pipe(p)) = self.stream(id).map(|s| &s.src) {
+        if let Some(Stream { src: Source::Pipe(p), held, vol, .. }) = self.stream(id) {
             p.clear();
+            if *held {
+                vol.now = 0; // ciò che sfumava non c'è più
+            }
         }
     }
 
@@ -574,11 +592,12 @@ impl Engine {
                 let Ok(pos) = card.pos(p) else { continue };
                 l.clock(pos, dt_us);
                 let dev = Dev { card: c as u8, port: p as u8 };
-                let mut mine = false;
+                let (mut mine, mut live) = (false, false);
                 for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
-                    mine = true;
+                    (mine, live) = (true, live || !s.calm);
                     s.follow(dt_us);
                 }
+                l.calm = mine && !live;
                 l.idle_us = if mine { 0 } else { l.idle_us + dt_us };
                 if port.input {
                     l.capture(card.ring(p), streams, dev, tmp);
@@ -673,7 +692,7 @@ fn tell(ears: &[Listener], house: Option<u32>, streams: &mut [Stream], h: Heard)
 impl Line {
     /// Anticipo da tenere: una volta e mezza il salto più lungo, più ciò che la scheda si porta avanti.
     fn lead(&self, p: &Port) -> u64 {
-        let start = if self.warm > 0 { self.cfg.rate as u64 / 40 } else { 0 };
+        let start = if self.warm > 0 || self.calm { self.cfg.rate as u64 / 40 } else { 0 };
         ((self.jump * 3 / 2 >> 16) + p.fifo as u64 + 8).max(start).min(self.size * 3 / 4)
     }
 

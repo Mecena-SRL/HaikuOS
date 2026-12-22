@@ -124,6 +124,8 @@ impl Nastro {
         let Some(v) = &mut self.voce else { return Stato::Muto };
         let atteso = if suona { self.pos + dt.min(500) } else { v.ms() };
         if nuova || pos.abs_diff(atteso) > SALTO {
+            // Ferma finché la scorta non è piena: se parte prima, il primo pezzo può non bastare.
+            v.suona(false);
             v.vai(pos);
             self.resto.clear();
             self.finito = false;
