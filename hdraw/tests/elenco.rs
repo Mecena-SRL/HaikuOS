@@ -95,11 +95,13 @@ fn voce(c: &mut Caso, w: i32, h: i32, dentro: Rect) -> Voce {
             Voce::Scritta(clip, op, v, r.y, [0, 0, 200][c.n(3) as usize], c.colore())
         }
         9 => {
-            let come = [Come::Stira, Come::Stira, Come::Foto, Come::Vicina, Come::Finestra][c.n(5) as usize];
-            let (bw, bh) = if come == Come::Finestra { (w - c.n(9), h) } else if c.n(2) == 0 { (r.w, r.h) } else { (c.n(40) + 1, c.n(40) + 1) };
-            let b = c.immagine(bw, bh);
-            let velo = if c.n(3) == 0 { c.colore() } else { 0 };
-            una(Cosa::Immagine { b, r, rad, come, velo, opaca: false })
+            let (come, (bw, bh)) = match c.n(6) {
+                0 => (Come::Da(0, 0), (w - c.n(9), h)),
+                1 => (Come::Da(r.x - c.n(40) + 8, r.y - c.n(40) + 8), (c.n(200) + 1, c.n(200) + 1)),
+                2 | 3 => (Come::Stira, (r.w, r.h)),
+                _ => (Come::Stira, (c.n(40) + 1, c.n(40) + 1)),
+            };
+            una(Cosa::Immagine { b: c.immagine(bw, bh), r, rad, come, opaca: false })
         }
         10 | 14 => una(Cosa::Vetro { r, rad, tinta: c.colore(), f: c.n(12) + 3, passate: c.n(4) as u32, n: 0 }),
         11 => {
@@ -179,7 +181,8 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
             Cosa::Ombra { buco, c: v, .. } => if quale == 2 { *v = col } else { *buco = buco.offset(0, k) },
             Cosa::Segmento { a, c: v, .. } => if quale == 2 { *v = col } else { a.0 += k },
             Cosa::Maschera { m, c: v, .. } => if quale == 2 { *v = col } else { *m = c.maschera() },
-            Cosa::Immagine { b, velo, .. } => if quale == 2 { *velo = col } else { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF },
+            Cosa::Immagine { come: Come::Da(x, _), .. } if quale == 2 => *x += k,
+            Cosa::Immagine { b, .. } => { let i = c.n(b.w * b.h) as usize; b.px[i] ^= 0xFF_FFFF }
             Cosa::Vetro { tinta, passate, .. } => if quale == 2 { *tinta = col } else { *passate ^= 1 },
             _ => {}
         },
@@ -202,7 +205,7 @@ fn ritocca(c: &mut Caso, v: &mut Voce) {
 
 /// Disegna tutto: ritorna le luci chieste.
 fn disegna(p: &mut Dove, tutto: Rect, (sfondo, come): (&Bitmap, Come), fogli: &[Foglio]) -> Vec<Option<u32>> {
-    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, velo: 0, opaca: false });
+    p.metti(tutto, 255, Cosa::Immagine { b: sfondo.clone(), r: tutto, rad: 0, come, opaca: false });
     let mut luci = Vec::new();
     for f in fogli {
         if f.rad > 0 {
@@ -278,7 +281,7 @@ fn prova(seme: u64, vetri: bool) -> usize {
             fogli.retain(|f| !f.voci.is_empty());
         }
         let mut b = vec![0u32; passo * h as usize];
-        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Finestra });
+        let fondo = (&sfondo, if seme % 3 == 0 { Come::Stira } else { Come::Da(0, 0) });
         let vere = disegna(&mut Dove::pixel(&mut b, w, h, passo), tutto, fondo, &fogli);
         l.comincia(w, h);
         let luci = disegna(&mut Dove::Elenco(&mut l), tutto, fondo, &fogli);
