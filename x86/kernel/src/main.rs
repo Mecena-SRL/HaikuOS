@@ -75,6 +75,7 @@ mod cpumk;
 mod elastic;
 mod user;
 mod unimem;
+mod kpti;
 mod linux;
 mod linuxnet;
 mod mkbell;
@@ -153,6 +154,15 @@ pub extern "C" fn kmain() -> ! {
             }
             if !linux::init() {
                 kprintln!("[avviso] programmi Linux non attivi (serve NX)");
+            }
+            let v = kpti::vulnerable();
+            kprintln!(match (v.meltdown, kpti::init()) {
+                (false, _) => "[ok] Meltdown: CPU non vulnerabile",
+                (true, true) => "[ok] Meltdown: CPU vulnerabile, kernel fuori dalle tabelle delle app",
+                (true, false) => "[ERRORE] Meltdown: CPU vulnerabile e protezione spenta",
+            });
+            if v.mds {
+                kprintln!(if v.old_microcode { "[avviso] MDS: CPU vulnerabile col microcodice vecchio, buffer non svuotabili" } else { "[ok] MDS: buffer della CPU svuotati a ogni ritorno alle app" });
             }
         }
         Err(e) => {
@@ -262,6 +272,18 @@ pub extern "C" fn kmain() -> ! {
         }
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
+    }
+    if kpti::on() {
+        match user::kpti_selftest() {
+            Some((n, k)) => {
+                console::puts("[ok] tabelle di un'app: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine sue, del kernel solo le ");
+                console::put_dec(k as u32);
+                console::puts(" della finestra\n");
+            }
+            None => console::puts("[ERRORE] tabelle di un'app: kernel raggiungibile\n"),
+        }
     }
     match user::preempt_selftest() {
         Some(n) => {

@@ -53,7 +53,7 @@ ethernet/intel/ice	Ethernet	GPL-2.0	Closed	49	0	0	127965		linux,android,steamos,
 ethernet/intel/idpf	Ethernet	GPL-2.0-only	None	2	0	0	22410		linux,android,steamos,asahi
 ethernet/intel/igb	Ethernet	GPL-2.0	None	35	0	0	29167	igb	linux,android,steamos,openharmony,asahi
 ethernet/intel/igbvf	Ethernet	GPL-2.0	None	2	0	0	4970		linux,android,steamos,openharmony,asahi
-ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797		linux,android,steamos,openharmony,asahi
+ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797	igc	linux,android,steamos,openharmony,asahi
 ethernet/intel/ixd	Ethernet	GPL-2.0-only	None	1	0	0	1067		linux,steamos,asahi
 ethernet/intel/ixgbe	Ethernet	GPL-2.0	None	52	0	0	55773		linux,android,steamos,openharmony,asahi
 ethernet/intel/ixgbevf	Ethernet	GPL-2.0	None	10	0	0	9636		linux,android,steamos,openharmony,asahi
