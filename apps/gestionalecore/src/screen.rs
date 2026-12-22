@@ -41,7 +41,7 @@ impl Gestionale {
     pub(crate) fn screen_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, k: usize) {
         let (name, src) = self.base.screens[k].clone();
         let (x0, aw) = (r[0] + 24, r[2] - 48);
-        let sy = 16 - self.scroll;
+        let sy = r[1] + 16 - self.scroll;
         user(o, x0, sy, aw, fs + 8, TEXT, 1, &name);
         label(o, x0, sy + fs * 2 + 10, aw, fs - 1, TEXT3, 0, "Schermata");
         if let Some((_, f, v)) = self.filtro.clone() {
@@ -52,9 +52,9 @@ impl Gestionale {
             self.hits.push(([x0 + aw - cw, sy + 4, cw, fs * 2 + 4], Hit::Unfilter));
         }
         // La rotella scorre i cruscotti lunghi (i pezzi sopra il bordo si tagliano).
-        let y0 = 16 + fs * 4 + 14 - self.scroll;
+        let y0 = r[1] + 16 + fs * 4 + 14 - self.scroll;
         let els: Vec<String> = src.split('\n').flat_map(|l| l.split('\t')).map(|e| String::from(e.trim())).filter(|e| !e.is_empty()).collect();
-        self.layout(o, [x0, y0, aw, r[3]], fs, &els);
+        self.layout(o, [x0, y0, aw, r[1] + r[3]], fs, &els);
     }
 
     /// Griglia dei pezzi: `half`, `third`, `quarter` davanti a un pezzo lo mettono accanto ai vicini (una riga si
@@ -74,6 +74,8 @@ impl Gestionale {
                 _ if e.starts_with("tile ") => (12 / ntiles, e.as_str()),
                 _ => (12, e.as_str()),
             };
+            // Sul telefono un pezzo per riga; i numeri grandi a due a due.
+            let span = if aw >= 420 { span } else if e.starts_with("tile ") { 6 } else { 12 };
             if used + span > 12 {
                 (y, used, row_h) = (y + row_h + GAP, 0, 0);
             }
@@ -373,8 +375,9 @@ impl Gestionale {
                 if let Some(f) = &gf {
                     self.hits.push(([x, yy - 2, w, fs * 2], Hit::Filter(t, f.clone(), g.clone())));
                 }
-                user(o, x, yy, w / 4, fs - 1, TEXT, 0, g);
-                rect(o, [x + w / 4, yy + 2, ((w * 3 / 5) as f64 * v / max) as i32 + 4, fs], 5, ACCENT);
+                let (nw, vw) = (w * 3 / 10, fs * 7 / 2);
+                user(o, x, yy, nw - 8, fs - 1, TEXT, 0, g);
+                rect(o, [x + nw, yy + 2, ((w - nw - vw - 8) as f64 * v / max) as i32 + 4, fs], 5, ACCENT);
                 label(o, x, yy, w, fs - 1, TEXT2, 2 | 4, &numero(*v));
                 yy += fs * 2;
             }

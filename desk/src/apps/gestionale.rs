@@ -37,6 +37,7 @@ impl Gestionale {
     pub fn officina(fs: &Fs, file: Option<Id>) -> Gestionale {
         let mut g = Gestionale::new(fs, file);
         g.c.officina = true;
+        g.c.posti = Default::default();
         g.c.resume();
         g
     }
@@ -233,6 +234,9 @@ impl App for Gestionale {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let k = self.pos(x, y);

@@ -1603,6 +1603,16 @@ fn main() {
             typed(c, Some(40 + k), n);
         }
         shot(&mut d, &dir, "officina");
+        // I due posti laterali: F9 e Ctrl+Alt+I (sul foglio stretto si aprono sopra la schermata).
+        for (k, n) in [(0x11_0018, "officina_lato"), ('i' as u32 | 3 << 24, "officina_ispettore")] {
+            c.c.key(k);
+            shot(&mut d, &dir, n);
+            c.c.key(k);
+        }
+        c.c.menu(30);
+        "Scheda cliente".chars().for_each(|ch| _ = c.c.key(ch as u32));
+        shot(&mut d, &dir, "officina_domanda");
+        c.c.key(27);
         c.c.menu(31);
         shot(&mut d, &dir, "officina_risposta");
         c.c.piece = Some(5);
