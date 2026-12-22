@@ -455,16 +455,16 @@ pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, cryp
             body = Some(c);
         }
     }
-    let mut body = body.unwrap_or_else(|| secret.to_vec());
     let mut ptr = BlockPtr { kind, level, comp, lsize: payload.len() as u32, clear: clear as u32, birth: txg, ..Default::default() };
+    let body = body.as_deref().unwrap_or(secret);
+    let mut stored = Vec::with_capacity(clear + body.len());
+    stored.extend_from_slice(&payload[..clear]);
+    stored.extend_from_slice(body);
     if let Some(k) = crypt {
         ptr.enc = 1;
         ptr.siv = k.siv(&ctx(&ptr), payload);
-        k.xor(&ptr.siv, &mut body);
+        k.xor(&ptr.siv, &mut stored[clear..]);
     }
-    let mut stored = Vec::with_capacity(clear + body.len());
-    stored.extend_from_slice(&payload[..clear]);
-    stored.extend_from_slice(&body);
     ptr.csize = stored.len() as u32;
     ptr.psize = blocks_of(stored.len()).max(1) as u32;
     ptr.sum = blake3::hash(&stored);
@@ -479,15 +479,18 @@ pub fn decode(p: &BlockPtr, stored: &[u8], crypt: Option<&Keys>) -> Result<Vec<u
     if clear > csize || csize > stored.len() {
         return Err(Error::Corrupt);
     }
-    let mut body = stored[clear..csize].to_vec();
+    let mut plain = None;
     if p.enc != 0 {
         let k = crypt.ok_or(Error::Locked)?;
-        k.xor(&p.siv, &mut body);
+        k.xor(&p.siv, &mut plain.insert(stored[..csize].to_vec())[clear..]);
     }
-    let secret = if p.comp == COMP_LZ { lz::decompress(&body, p.lsize as usize - clear).ok_or(Error::Corrupt)? } else { body };
-    let mut out = Vec::with_capacity(p.lsize as usize);
-    out.extend_from_slice(&stored[..clear]);
-    out.extend_from_slice(&secret);
+    let out = if p.comp == COMP_LZ {
+        let body = &plain.as_deref().unwrap_or(stored)[clear..csize];
+        let n = (p.lsize as usize).checked_sub(clear).ok_or(Error::Corrupt)?;
+        lz::decompress_after(&stored[..clear], body, n).ok_or(Error::Corrupt)?
+    } else {
+        plain.unwrap_or_else(|| stored[..csize].to_vec())
+    };
     if out.len() != p.lsize as usize {
         return Err(Error::Corrupt);
     }
