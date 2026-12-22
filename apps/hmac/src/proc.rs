@@ -99,7 +99,7 @@ c! {
         malloc::hold(true);
         let r = raw!(57);
         malloc::hold(false);
-        if r == 0 { thread::me().tid = raw!(186) as i32; }
+        if r == 0 { thread::me().tid = raw!(186) as i32; net::KIDS.store(-1, core::sync::atomic::Ordering::Relaxed); }
         for f in &*&raw const FORKS { let g = f[if r == 0 { 2 } else { 1 }]; if g != 0 { core::mem::transmute::<usize, extern "C" fn()>(g)(); } }
         done(r) as i32
     }
@@ -125,6 +125,8 @@ c! {
     fn setuid(u: u32) -> i32 { if u == getuid() { 0 } else { fail(1) } }
     fn setgid(g: u32) -> i32 { if g == getgid() { 0 } else { fail(1) } }
     fn setreuid(_a: u32, _b: u32) -> i32 { 0 }
+    fn setregid(_a: u32, _b: u32) -> i32 { 0 }
+    fn setpgrp() -> i32 { setpgid(0, 0) }
     fn setgroups(_n: i32, _g: usize) -> i32 { fail(1) }
     fn getgroups(n: i32, g: *mut u32) -> i32 { if n > 0 { *g = getgid(); } 1 }
     fn initgroups(_n: usize, _g: i32) -> i32 { 0 }
@@ -138,6 +140,25 @@ c! {
         k
     }
     fn waitpid(p: i32, s: *mut i32, o: i32) -> i32 { wait4(p, s, o, null_mut()) }
+    fn wait3(s: *mut i32, o: i32, r: *mut u8) -> i32 { wait4(-1, s, o, r) }
+    /// Chi: 0 chiunque, 1 un processo, 2 un gruppo. La risposta è una `siginfo_t` del Mac.
+    fn waitid(who: i32, id: i32, o: *mut [i32; 26], how: i32) -> i32 {
+        // Finiti 4, fermati 8, ripartiti 16, non aspettare 1, non portarlo via 32.
+        let (mut s, l) = ([0i32; 32], how & 1 | how & 4 | (how & 8) >> 2 | (how & 16) >> 1 | (how & 32) << 19);
+        if call!(247, who, id, s.as_mut_ptr(), l, 0) < 0 { return -1; }
+        // Segnale, errore, motivo, processo, utente, esito.
+        if !o.is_null() { *o = [0; 26]; if s[4] != 0 { (&mut *o)[..6].copy_from_slice(&[20, 0, s[2], s[4], s[5], s[6]]); } }
+        0
+    }
+    fn daemon(stay: i32, open: i32) -> i32 {
+        match fork() { -1 => return -1, 0 => {} _ => sys::quit(0) }
+        setsid();
+        if stay == 0 { raw!(80, c"/".as_ptr()); }
+        if open == 0 { let f = raw!(2, c"/dev/null".as_ptr(), 2, 0); for i in 0..3 { if f >= 0 { raw!(33, f, i); } } if f > 2 { raw!(3, f); } }
+        0
+    }
+    fn sched_get_priority_max(_k: i32) -> i32 { 47 }
+    fn sched_get_priority_min(_k: i32) -> i32 { 15 }
     fn wait(s: *mut i32) -> i32 { wait4(-1, s, 0, null_mut()) }
     fn system(c: *const u8) -> i32 {
         if c.is_null() { return 1; }
@@ -180,6 +201,9 @@ c! {
     fn getgrnam(n: *const u8) -> *mut Group { if bytes(n) == b"staff" { getgrgid(getgid()) } else { null_mut() } }
     fn getgrgid_r(g: u32, p: *mut Group, _b: usize, _n: usize, o: *mut *mut Group) -> i32 { let s = getgrgid(g); *o = if s.is_null() { s } else { core::ptr::copy(s, p, 1); p }; 0 }
     fn getgrnam_r(n: *const u8, p: *mut Group, b: usize, k: usize, o: *mut *mut Group) -> i32 { if bytes(n) == b"staff" { getgrgid_r(getgid(), p, b, k, o) } else { *o = null_mut(); 0 } }
+    fn getgrent() -> *mut Group { if core::mem::replace(&mut ASKED, true) { null_mut() } else { getgrgid(getgid()) } }
+    fn setgrent() { ASKED = false; }
+    fn endgrent() { ASKED = false; }
     fn getlogin() -> *const u8 { (*getpwuid(getuid())).name }
     fn getlogin_r(b: *mut u8, n: usize) -> i32 { put(b, n, bytes(getlogin())); 0 }
 

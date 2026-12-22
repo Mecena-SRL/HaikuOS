@@ -227,6 +227,46 @@ c! {
     fn fchown(fd: i32, u: u32, g: u32) -> i32 { call!(93, fd, u, g) as i32 }
     fn lchown(p: *const u8, u: u32, g: u32) -> i32 { call!(94, p, u, g) as i32 }
     fn fchownat(d: i32, p: *const u8, u: u32, g: u32, f: i32) -> i32 { call!(260, at(d), p, u, g, (f & 0x20) << 3) as i32 }
+    fn lchmod(p: *const u8, m: u32) -> i32 { chmod(p, m) }
+    fn lchflags(_p: usize, _f: u32) -> i32 { 0 }
+    fn mknod(p: *const u8, m: u32, d: i32) -> i32 { mknodat(-2, p, m, d) }
+    fn mknodat(d: i32, p: *const u8, m: u32, n: i32) -> i32 { call!(259, at(d), p, m & 0xFFFF, n) as i32 }
+    fn mkfifo(p: *const u8, m: u32) -> i32 { mknod(p, m & 0xFFF | 0x1000, 0) }
+    fn mkfifoat(d: i32, p: *const u8, m: u32) -> i32 { mknodat(d, p, m & 0xFFF | 0x1000, 0) }
+    // 0 togli, 1 metti e aspetta, 2 metti se si può, 3 guarda. La parte di file comincia da dove si è.
+    fn lockf(fd: i32, how: i32, n: i64) -> i32 {
+        let mut l = [(if how == 0 { 2u64 } else { 1 }) | 1 << 32, 0, n as u64, 0];
+        if how == 3 { return if call!(72, fd, 5, l.as_mut_ptr()) < 0 { -1 } else if l[0] as u16 == 2 { 0 } else { fail(35) }; }
+        call!(72, fd, if how == 1 { 7 } else { 6 }, l.as_ptr()) as i32
+    }
+    fn getttynam(_n: usize) -> usize { 0 }
+    fn ctermid_r(b: *mut u8) -> *mut u8 { put(b, 9, b"/dev/tty"); b }
+    // Un terminale finto: chi lo tiene, e chi ci sta dentro.
+    fn posix_openpt(f: i32) -> i32 { call!(2, c"/dev/ptmx".as_ptr(), 2 | if f & 0x20000 != 0 { 0x100 } else { 0 } | if f & 0x100_0000 != 0 { 0x80000 } else { 0 }, 0) as i32 }
+    fn grantpt(_fd: i32) -> i32 { 0 }
+    fn unlockpt(fd: i32) -> i32 { let no = 0i32; call!(16, fd, 0x4004_5431u32, &raw const no) as i32 }
+    fn ptsname_r(fd: i32, b: *mut u8, n: usize) -> i32 { let mut k = 0i32; if raw!(16, fd, 0x8004_5430u32, &raw mut k) < 0 { return 25; } put(b, n, alloc::format!("/dev/pts/{k}").as_bytes()); 0 }
+    fn ptsname(fd: i32) -> *const u8 { let t = &mut thread::me().text; if ptsname_r(fd, t.as_mut_ptr(), 256) == 0 { t.as_ptr() } else { null() } }
+    fn openpty(a: *mut i32, b: *mut i32, name: *mut u8, t: *const Term, size: usize) -> i32 {
+        let m = posix_openpt(0);
+        if m < 0 { return -1; }
+        let mut p = [0u8; 64];
+        let s = if unlockpt(m) < 0 || ptsname_r(m, p.as_mut_ptr(), 64) != 0 { -1 } else { call!(2, p.as_ptr(), 0x102, 0) as i32 };
+        if s < 0 { raw!(3, m); return -1; }
+        if !name.is_null() { put(name, 64, bytes(p.as_ptr())); }
+        if !t.is_null() { term_set(s, 0, t); }
+        if size != 0 { raw!(16, s, 0x5414, size); }
+        (*a, *b) = (m, s);
+        0
+    }
+    fn login_tty(fd: i32) -> i32 { proc::setsid(); if call!(16, fd, 0x540E, 0) < 0 { return -1; } for i in 0..3 { raw!(33, fd, i); } if fd > 2 { raw!(3, fd); } 0 }
+    fn forkpty(a: *mut i32, name: *mut u8, t: *const Term, size: usize) -> i32 {
+        let mut b = 0;
+        if openpty(a, &mut b, name, t, size) < 0 { return -1; }
+        let p = proc::fork();
+        if p == 0 { raw!(3, *a); login_tty(b); } else { raw!(3, b); }
+        p
+    }
     fn chflags(_p: usize, _f: u32) -> i32 { 0 }
     fn umask(m: u32) -> u32 { raw!(95, m & 0xFFFF) as u32 }
     fn chdir(p: *const u8) -> i32 { call!(80, p) as i32 }
