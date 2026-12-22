@@ -8,7 +8,8 @@
 
 use crate::crypto::Keys;
 use crate::enc::{R, W};
-use crate::io::{Io, Red};
+use crate::io::{Io, Prepared, Red};
+use crate::par::{Executor, Job, Serial};
 use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_MAX};
 use crate::Error;
 use alloc::boxed::Box;
@@ -372,23 +373,67 @@ fn next_rec(io: &mut Io, n: &mut Node, lo: &Key, cfg: &Cfg) -> Result<Option<Key
     Ok(None)
 }
 
-fn write_rec(io: &mut Io, c: &mut Child, cfg: &Cfg) -> Result<BlockPtr, Error> {
-    match c {
-        Child::Disk(p) => Ok(*p),
-        Child::Mem(n) => {
-            if !n.dirty {
-                return Ok(n.orig.expect("nodo pulito senza origine"));
-            }
-            for k in n.kids.iter_mut() {
-                write_rec(io, k, cfg)?;
-            }
-            let (b, clear) = n.encode();
-            let p = io.write(&b, clear, KIND_NODE, n.level, cfg.red, cfg.crypt.as_ref(), true)?;
-            n.dirty = false;
-            n.orig = Some(p);
-            Ok(p)
+/// I nodi modificati del livello `level`, in ordine di chiave.
+fn dirty_at<'a>(n: &'a mut Node, level: u8, out: &mut Vec<&'a mut Node>) {
+    if !n.dirty || n.level < level {
+        return;
+    }
+    if n.level == level {
+        out.push(n);
+        return;
+    }
+    for k in n.kids.iter_mut() {
+        if let Child::Mem(c) = k {
+            dirty_at(c, level, out);
         }
     }
+}
+
+/// Nodi preparati insieme: la loro copia (16 KB l'uno al massimo) sta in memoria finché non sono scritti.
+const BATCH: usize = 256;
+
+/// Scrive i nodi modificati di più alberi, un livello per volta dalle foglie: un nodo contiene i puntatori
+/// dei figli, ma quelli dello stesso livello non dipendono fra loro. Compressione, cifratura e impronte
+/// vanno in parallelo, i posti si assegnano in fila. `spent`: blocchi scritti per ogni albero, anche se
+/// ci si ferma a metà.
+pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec: &dyn Executor) -> Result<(), Error> {
+    let top = trees.iter().filter_map(|t| if let Child::Mem(n) = &t.root { n.dirty.then_some(n.level) } else { None }).max();
+    let Some(top) = top else { return Ok(()) };
+    for level in 0..=top {
+        let mut todo: Vec<(usize, &mut Node, &Cfg)> = Vec::new();
+        for (i, t) in trees.iter_mut().enumerate() {
+            let Tree { root, cfg, .. } = &mut **t;
+            if let Child::Mem(n) = root {
+                let mut v = Vec::new();
+                dirty_at(n, level, &mut v);
+                todo.extend(v.into_iter().map(|n| (i, n, &*cfg)));
+            }
+        }
+        for part in todo.chunks_mut(BATCH) {
+            let txg = io.txg;
+            let mut ready: Vec<Option<Prepared>> = part.iter().map(|_| None).collect();
+            let jobs: Vec<Job> = part
+                .iter()
+                .zip(ready.iter_mut())
+                .map(|((_, n, cfg), o)| {
+                    let n: &Node = n;
+                    Box::new(move || {
+                        let (b, clear) = n.encode();
+                        *o = Some(crate::io::prepare(txg, b, clear, KIND_NODE, level, cfg.crypt.as_ref(), true));
+                    }) as Job
+                })
+                .collect();
+            exec.run(jobs);
+            for ((i, n, cfg), mut pr) in part.iter_mut().zip(ready) {
+                let before = io.placed;
+                let p = io.place(pr.as_mut().expect("lavoro finito"), cfg.red);
+                spent[*i] += io.placed - before;
+                n.orig = Some(p?);
+                n.dirty = false;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Tree {
@@ -464,7 +509,17 @@ impl Tree {
 
     /// Scrive i nodi modificati e ritorna il puntatore alla radice.
     pub fn commit(&mut self, io: &mut Io) -> Result<BlockPtr, Error> {
-        write_rec(io, &mut self.root, &self.cfg)
+        commit_all(io, &mut [&mut *self], &mut [0], &Serial)?;
+        Ok(self.root_ptr().expect("radice scritta"))
+    }
+
+    /// Dov'è la radice; `None` se l'albero ha modifiche da scrivere.
+    pub fn root_ptr(&self) -> Option<BlockPtr> {
+        match &self.root {
+            Child::Disk(p) => Some(*p),
+            Child::Mem(n) if n.dirty => None,
+            Child::Mem(n) => n.orig,
+        }
     }
 
     /// Segna sporchi tutti i nodi: al prossimo commit l'albero intero viene riscritto in posizioni
