@@ -184,9 +184,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
-    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
-    let mut voce: Option<crate::ac97::MkAudio> = None;
-    let (mut voce_provata, mut voce_coda) = (false, false);
+    // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve (senza scheda, muto).
+    let mut voce: Option<crate::snd::Out> = None;
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
@@ -196,6 +195,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         crate::nic::poll_all();
         crate::nasd::poll();
+        crate::snd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -212,16 +212,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         if d.voce_attiva() {
-            if !voce_provata {
-                voce_provata = true;
-                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
-            }
+            voce = voce.or_else(crate::snd::Out::new);
             if let Some(c) = voce.as_mut() {
                 c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
-                voce_coda = true;
             }
-        } else if voce_coda {
-            voce_coda = voce.as_mut().is_some_and(|c| c.drain());
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
         }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -275,7 +271,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
-                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }

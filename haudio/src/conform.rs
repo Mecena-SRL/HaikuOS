@@ -39,7 +39,9 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
     }
     let start = now_us();
     let (mut first, mut last) = (None, (start, 0));
-    while last.0 < start + (ms + 200) * 1000 {
+    // La partenza non conta: c'è chi all'inizio corre per riempirsi la pancia.
+    const SETTLE: u64 = 100_000;
+    while last.0 < start + SETTLE + (ms + 200) * 1000 {
         let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
         let t = now_us();
         if pos < last.1 {
@@ -48,9 +50,13 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
         // Chi va a pacchetti ha bisogno di avere sempre qualcosa davanti.
         c.commit(port, if c.ports()[port].input { pos } else { pos + size as u64 / 2 });
         if pos > last.1 {
-            let f = *first.get_or_insert((t, pos));
-            found.jump = found.jump.max((pos - last.1) as u32);
+            let step = (pos - last.1) as u32;
             last = (t, pos);
+            if t < start + SETTLE {
+                continue;
+            }
+            let f = *first.get_or_insert(last);
+            found.jump = found.jump.max(step);
             if t - f.0 >= ms * 1000 {
                 let real = (pos - f.1) * 1_000_000_000_000 / ((t - f.0) * cfg.rate as u64);
                 found.ppm = found.ppm.max(real.abs_diff(1_000_000) as u32);

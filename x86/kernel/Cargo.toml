@@ -33,6 +33,7 @@ haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
+haudio = { path = "../../haudio" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
@@ -65,6 +66,8 @@ haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 [features]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
+# Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).
+audio-test = []
 # Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
 usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
