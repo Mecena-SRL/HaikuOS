@@ -178,6 +178,11 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 (if s.capture != 0 { s.capture } else { under(s, t, a, b) }, s.capture != 0)
             });
             let held = st(|s| held(s));
+            // Il puntatore è uscito.
+            if kind == 1 && !cap && (a < 0 || b < 0) {
+                left(0);
+                return None;
+            }
             if kind == 3 {
                 return Some(Msg { hwnd: h, msg: if d != 0 { 0x20E } else { 0x20A }, w: held | ((c as i16 as u16 as usize) << 16), l: xy(at.0, at.1), ..Msg::default() });
             }
@@ -225,7 +230,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         }
         // Tasto: codice di Windows, carattere, giù o su, Maiusc 1 Ctrl 2 Alt 4.
         4 => {
-            let vk = (a & 255) as usize;
+            // Un carattere senza tasto suo arriva come `VK_PACKET`.
+            let vk = if a & 255 == 0 && b != 0 { 0xE7 } else { (a & 255) as usize };
             let (focus, alt) = st(|s| {
                 for (k, bit) in [(0x10, 1), (0x11, 2), (0x12, 4)] {
                     if k != vk {

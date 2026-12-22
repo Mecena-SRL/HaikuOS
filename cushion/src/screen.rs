@@ -2,12 +2,13 @@
 //! punti di ogni finestra, che la scrivania legge, e gli eventi di tastiera e mouse che il programma non ha ancora preso.
 //! Non sa niente di Windows: le stesse finestre servono a ogni sistema.
 use crate::*;
+use core::mem::discriminant;
 
 /// Punti in tutto per le finestre di una sessione: 4 byte l'uno, nella memoria del sistema.
 const POINTS: usize = 12 << 20;
-/// Finestre aperte insieme, ed eventi in attesa per ognuna.
+/// Finestre aperte insieme, ed eventi in attesa.
 const WINDOWS: usize = 256;
-const EVENTS: usize = 256;
+const EVENTS: usize = 512;
 const TITLE: usize = 256;
 
 /// Un evento per una finestra. I punti sono suoi, da in alto a sinistra.
@@ -61,14 +62,13 @@ pub struct Window {
     pub y: i32,
     pub w: i32,
     pub h: i32,
-    /// `w` per `h` colori 0xRRGGBB, dall'alto; il byte alto non dice niente.
+    /// `w` per `h` colori 0xFFRRGGBB, dall'alto.
     pub px: Vec<u32>,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,
-    pub(crate) events: VecDeque<Event>,
 }
 
 impl Window {
@@ -79,7 +79,7 @@ impl Window {
             return false;
         }
         self.px.clear();
-        self.px.resize(n, 0xF3_F1EE);
+        self.px.resize(n, 0xFFF3_F1EE);
         (self.w, self.h) = (w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
         true
     }
@@ -91,6 +91,8 @@ pub struct Screen {
     pub windows: Vec<Window>,
     /// Misura dello schermo vero, che la scrivania dice.
     pub size: (u16, u16),
+    /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
+    events: VecDeque<(u32, Event)>,
 }
 
 impl Screen {
@@ -106,20 +108,29 @@ impl Screen {
     }
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
-        let Some(w) = self.get(id) else { return };
-        if matches!((w.events.back(), e), (Some(Event::Move { .. }), Event::Move { .. }) | (Some(Event::Size { .. }), Event::Size { .. })) {
-            w.events.pop_back();
+        let Some(wake) = self.get(id).map(|w| w.wake.clone()) else { return };
+        // Di due movimenti di fila, o due misure, conta l'ultimo.
+        if matches!(e, Event::Move { .. } | Event::Size { .. }) && self.events.back().is_some_and(|b| b.0 == id && discriminant(&b.1) == discriminant(&e)) {
+            self.events.pop_back();
         }
-        if w.events.len() < EVENTS || !matches!(e, Event::Move { .. } | Event::Wheel { .. }) && w.events.len() < 2 * EVENTS {
-            w.events.push_back(e);
+        let max = if matches!(e, Event::Move { .. } | Event::Wheel { .. }) { EVENTS } else { 2 * EVENTS };
+        if self.events.len() < max {
+            self.events.push_back((id, e));
         }
-        if let Some(c) = &w.wake {
+        if let Some(c) = wake {
             c.set(1);
         }
     }
-    /// Il prossimo evento per il thread `tid`.
+    /// Un evento come `e` per `id` aspetta ancora che il programma lo prenda.
+    pub fn waiting(&self, id: u32, e: Event) -> bool {
+        self.events.iter().any(|x| x.0 == id && discriminant(&x.1) == discriminant(&e))
+    }
+    /// Il prossimo evento per il thread `tid`. Quelli di finestre che non ci sono più si buttano.
     pub(crate) fn take(&mut self, tid: i32) -> Option<[i32; 6]> {
-        self.windows.iter_mut().filter(|w| w.tid == tid).find_map(|w| w.events.pop_front().map(|e| e.pack(w.id)))
+        let v = &self.windows;
+        self.events.retain(|e| v.iter().any(|w| w.id == e.0));
+        let i = self.events.iter().position(|e| v.iter().any(|w| w.id == e.0 && w.tid == tid))?;
+        self.events.remove(i).map(|(id, e)| e.pack(id))
     }
     pub(crate) fn title(s: &str) -> String {
         s.chars().filter(|c| !c.is_control()).take(TITLE).collect()

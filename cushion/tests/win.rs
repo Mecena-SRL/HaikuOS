@@ -112,5 +112,5 @@ fn finestra() {
     assert_eq!(colori, attesi);
     assert_eq!(titolo, "Cliccato");
     let id = r.child(0, "finestra.txt").unwrap();
-    assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ncomando 7\nmisura 500 300\nchiusa\n");
+    assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ntasto 231\ncomando 7\nmisura 500 300\nchiusa\n");
 }

@@ -1,4 +1,5 @@
 // Prova delle finestre (apps/huser): una finestra che disegna, un riquadro suo, tastiera, mouse, timer, misura.
+// Col tasto destro apre un riquadro sopra di sé (un clic lo chiude), con F2 una seconda finestra a misura fissa.
 // x86_64-w64-mingw32-gcc -Os -s -mwindows -Wl,--build-id=none -o apps/bin/win-finestra-x86_64.exe apps/win/finestra.c
 // Con un argomento scrive su un file `finestra.txt` ogni messaggio che conta.
 #include <windows.h>
@@ -124,8 +125,15 @@ static LRESULT CALLBACK principale(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) DestroyWindow(h);
+        if (w == VK_F2) CreateWindowExW(0, L"Riquadro", L"Seconda", WS_CAPTION | WS_SYSMENU | WS_VISIBLE, CW_USEDEFAULT, 0, 260, 120, 0, 0, 0, 0);
         if (f) fprintf(f, "tasto %d\n", (int)w);
         return 0;
+    case WM_RBUTTONDOWN: {
+        POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ClientToScreen(h, &p);
+        CreateWindowExW(0, L"Riquadro", L"", WS_POPUP | WS_VISIBLE, p.x, p.y, 120, 32, h, 0, 0, 0);
+        return 0;
+    }
     case WM_LBUTTONDOWN: punti = 0;
     case WM_MOUSEMOVE:
         if ((w & MK_LBUTTON) && punti < 64) {
@@ -141,6 +149,7 @@ static LRESULT CALLBACK principale(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (f) fprintf(f, "comando %d\n", LOWORD(w));
         SetWindowTextW(h, L"Cliccato");
+        if (!LOWORD(w)) DestroyWindow((HWND)l);
         return 0;
     case WM_SIZE:
         if (f) fprintf(f, "misura %d %d\n", LOWORD(l), HIWORD(l));

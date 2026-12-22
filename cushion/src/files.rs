@@ -53,11 +53,12 @@ pub trait Source {
     fn read(&self, off: u64, buf: &mut [u8]) -> usize;
 }
 
-impl Source for Vec<u8> {
+impl<T: AsRef<[u8]>> Source for T {
     fn read(&self, off: u64, buf: &mut [u8]) -> usize {
-        let s = (off as usize).min(self.len());
-        let n = buf.len().min(self.len() - s);
-        buf[..n].copy_from_slice(&self[s..s + n]);
+        let b = self.as_ref();
+        let s = (off as usize).min(b.len());
+        let n = buf.len().min(b.len() - s);
+        buf[..n].copy_from_slice(&b[s..s + n]);
         n
     }
 }

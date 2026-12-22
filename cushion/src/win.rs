@@ -656,7 +656,7 @@ impl Session {
                         break;
                     }
                     let to = &mut px[(y * w + l) as usize..(y * w + r) as usize];
-                    to.iter_mut().zip(row.chunks_exact(4)).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                    to.iter_mut().zip(row.chunks_exact(4)).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], 0xFF]));
                 }
                 self.screen.windows[i].px = px;
                 ok?;
