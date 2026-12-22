@@ -6332,7 +6332,7 @@ fn lato_a_pagine_e_sezioni() {
     let id = d.open(AppKind::Editor, Some(f));
     d.set_frame(id, Rect::new(200, 80, 800, 500));
     calma(&mut d);
-    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<Editor>(d, id).t as *mut haiku_testo::Testo) };
+    let testo = |d: &mut Desk| unsafe { &mut *(&mut app::<haiku_desk::apps::editor::Editor>(d, id).t as *mut haiku_testo::Testo) };
     assert_eq!(testo(&mut d).sx(), 0);
     d.key(Key::F(9), Mods::NONE);
     calma(&mut d);
@@ -6667,7 +6667,7 @@ fn sbagli_sulla_riga() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let riga = |d: &mut Desk| app::<Editor>(d, id).t.lines[0].clone();
+    let riga = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines[0].clone();
     d.type_text("Non so perchè");
     calma(&mut d);
     assert!(d.sbaglio_di().is_none(), "la parola si sta ancora scrivendo");
@@ -6729,7 +6729,7 @@ fn suggerimenti_sotto_il_cursore() {
     // Testo: le parole già scritte. Invio va a capo finché nessuna è scelta.
     let id = d.open(AppKind::Editor, None);
     calma(&mut d);
-    let righe = |d: &mut Desk| app::<Editor>(d, id).t.lines.clone();
+    let righe = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.lines.clone();
     assert_eq!(scrivi(&mut d, "laboratorio la").len(), 0, "da tre lettere in su");
     assert_eq!(scrivi(&mut d, "b").len(), 1);
     d.key(Key::Enter, via);
@@ -7064,7 +7064,7 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     let f = d.fs.add(docs, "lungo.txt", Kind::Text(righe.clone()), 0, ora);
     let id = d.open(AppKind::Editor, Some(f));
     calma(&mut d);
-    let testo = |d: &mut Desk| app::<Editor>(d, id).t.text();
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::editor::Editor>(d, id).t.text();
     let pausa = |d: &mut Desk| { let t = d.now; [200, 350, 400].iter().for_each(|&k| _ = d.tick(t + k)) };
     d.key(Key::Char('d'), mezzo);
     calma(&mut d);
@@ -7148,4 +7148,26 @@ fn l_opera_divisa_tiene_uguali_le_due_meta() {
     d.key(Key::Enter, Mods::NONE);
     d.close(id);
     assert!(d.fs.testo(g).starts_with(b"7,"));
+}
+
+#[test]
+fn il_codice_dice_che_cosa_e_cambiato() {
+    let mut d = desk(1280, 800);
+    let (docs, ora) = (d.fs.docs, d.now_min());
+    let f = d.fs.add(docs, "a.js", Kind::Code("function a() {\n    uno();\n    due();\n}\n".into()), 0, ora);
+    let id = d.open(AppKind::Editor, Some(f));
+    calma(&mut d);
+    d.type_text("// ");
+    let t = |d: &mut Desk| (app::<haiku_desk::apps::editor::Editor>(d, id).t.cambi().to_vec(), app::<haiku_desk::apps::editor::Editor>(d, id).t.pieghe.clone());
+    assert_eq!(t(&mut d).0, [[0, 1, 0, 1]]);
+    // Sigillato, si conta da qui. Il comando per piegare si trova in Cerca.
+    d.key(Key::Char('s'), Mods { ctrl: true, ..Mods::NONE });
+    assert!(t(&mut d).0.is_empty());
+    d.key(Key::Char('P'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(t(&mut d).1, [(0, 3)]);
+    // Un clic sul segno nel margine la riapre.
+    calma(&mut d);
+    let r = d.frame_of(id).unwrap();
+    d.click(r.x + 32, r.y + 40 + 12);
+    assert!(t(&mut d).1.is_empty());
 }

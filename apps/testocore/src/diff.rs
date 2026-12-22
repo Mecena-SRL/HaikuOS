@@ -1,5 +1,5 @@
 //! Che cosa cambia fra due elenchi (righe, parole): Myers in spazio lineare. Un algoritmo solo per il
-//! Confronto (`apps/confronto.rs`) e per `diff` del Terminale.
+//! Confronto (`desk/src/apps/confronto.rs`), per `diff` del Terminale e per la barra del codice (`codice.rs`).
 use alloc::{vec, vec::Vec};
 
 /// Un pezzo diverso: `[da, a, da, a]`, nel primo elenco e nel secondo.
