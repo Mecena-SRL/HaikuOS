@@ -3,6 +3,7 @@
 //! posizione che cresce e basta. Il motore non sa altro; il driver non sa di chi è il suono.
 
 use crate::fmt::Fmt;
+use crate::midi::Msg;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -202,6 +203,26 @@ pub trait Card: Send {
 
     /// Uscita: l'anello è pronto fino al fotogramma `upto` escluso. Ingresso: letto fino a `upto`.
     fn commit(&mut self, _port: usize, _upto: u64) {}
+
+    /// Le prese MIDI: vero per quelle da cui arriva (tastiere), falso per quelle dove si manda.
+    fn keys(&self) -> &[bool] {
+        &[]
+    }
+
+    /// Prossimo messaggio MIDI arrivato, con la sua presa. Ogni giro si chiama finché non ce ne sono più.
+    fn hear(&mut self) -> Option<(u8, Msg)> {
+        None
+    }
+
+    /// Manda un messaggio da una presa, prima di `hear` dello stesso giro. Falso: coda piena, si riprova.
+    fn say(&mut self, _key: u8, _m: Msg) -> bool {
+        true
+    }
+
+    /// Falso: la scheda è stata staccata. Il motore la chiude e la toglie.
+    fn alive(&self) -> bool {
+        true
+    }
 
     /// La macchina si è svegliata: la scheda va riaccesa. Le porte aperte le riapre il motore.
     fn wake(&mut self) {}

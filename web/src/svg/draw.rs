@@ -198,6 +198,7 @@ impl Draw {
                 if (i.width as i32, i.height as i32) == (w, h) { px } else { resize(&px, i.width as usize, w as usize, h as usize) }
             }
             Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h, self.t),
+            Pic::Film(f) => f.image(w as u32, h as u32).px,
         };
         let Some(p) = Sampler::new(&px, w as usize, &mul(m, &[size.0 / w as f32, 0.0, 0.0, size.1 / h as f32, 0.0, 0.0]), false) else { return };
         for y in y0..y1 {

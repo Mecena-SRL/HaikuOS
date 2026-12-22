@@ -2,7 +2,7 @@
 use super::*;
 use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{cerca, item, menu, nums, put_str, verb, Lato, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
+use haiku_testo::draw::{vuoto, cerca, item, menu, nums, put_str, verb, Lato, S_CARTELLA, S_CERCA, S_ETICHETTA, S_LEGAMI, S_SPUNTA, S_TESTO};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
 pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
@@ -394,7 +394,8 @@ impl Appunti {
             self.hits.push((card, Hit::Note(j)));
         }
         if items.is_empty() {
-            label(o, x, top + 30, w, fs as u8, TEXT3, 0, if matches!(self.filter, Filter::Search(_)) { "Nessuna nota trovata" } else { "Nessuna nota qui" });
+            let (k, t, f) = if matches!(self.filter, Filter::Search(_)) { (S_CERCA, "Nessuna nota trovata", "Prova con un'altra parola.") } else { (S_TESTO, "Nessuna nota qui", "") };
+            vuoto(o, &self.t.m, [x, top, w, r[3] - top], k, t, f, "");
         }
     }
 
@@ -406,7 +407,8 @@ impl Appunti {
             return self.board_pane(o, r, fs);
         }
         let Some(ci) = self.cur else {
-            label(o, r[0], r[3] / 2 - fs, r[2], (fs + 2) as u8, TEXT3, 0, "Nessuna nota aperta");
+            let b = vuoto(o, &self.t.m, r, S_TESTO, "Nessuna nota aperta", "Scegline una dall'elenco, o comincia da un foglio bianco.", "Nuova nota");
+            self.hits.push((b, Hit::New));
             return;
         };
         let narrow = self.narrow();

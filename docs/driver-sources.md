@@ -131,7 +131,7 @@ Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, veloci
 
 **Provato in QEMU** (`x86/scripts/test-usb11.sh`): tastiera dietro due hub in fila e mouse dietro uno, su UHCI, OHCI e xHCI, senza PS/2. L'hub di QEMU è solo full speed: hub high speed e traduttori sono provati **solo col modello software** su EHCI, e su xHCI per niente. Su macchina vera **da verificare**.
 
-Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), collegamento a caldo, sovracorrente.
+Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), sovracorrente. A caldo, su xHCI: un hub si può collegare e staccare con tutto ciò che ha dietro; ciò che si attacca dopo a un hub già collegato non si vede.
 
 ## Wi-Fi Intel AX200 e AX201 (iwlwifi)
 

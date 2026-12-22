@@ -259,10 +259,17 @@ impl Frames {
     }
 }
 
-/// Pagine che i programmi Linux possono ancora prendere: la riserva o, con poca RAM, metà del heap libero.
+/// Pagine che i programmi Linux possono ancora prendere: la riserva e quelle che la memoria unificata può
+/// prestare o, con poca RAM, metà del heap libero.
 pub fn frames_free() -> usize {
     let f = unsafe { &*core::ptr::addr_of!(FRAMES) };
-    if f.end != 0 && f.end != FRAMES_BASE { f.count } else { heap_free() / 8192 }
+    if f.end != 0 && f.end != FRAMES_BASE { f.count + crate::unimem::spare() } else { heap_free() / 8192 }
+}
+
+/// Pagine fuori dalla riserva e in prestito, a meno di una costante: conta solo chi le prende e le rende. `frames_free`
+/// no, si muove anche quando la memoria unificata comprime o sposta le sue.
+pub fn frames_out() -> usize {
+    crate::unimem::lent().wrapping_sub(unsafe { (*core::ptr::addr_of!(FRAMES)).count })
 }
 
 struct KHeap;
@@ -291,13 +298,23 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-        let frame = if l.size() == 4096 && l.align() == 4096 { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        let page = l.size() == 4096 && l.align() == 4096;
+        let mut frame = if page { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        if page && frame.is_none() {
+            // La memoria unificata ha il suo lucchetto: mai con questo in mano.
+            heap_unlock();
+            frame = crate::unimem::lend().map(|p| p as usize);
+            heap_lock();
+        }
         let p = frame.or_else(|| heap.alloc(l.size(), l.align())).map_or(core::ptr::null_mut(), |a| a as *mut u8);
         heap_unlock();
         p
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
+        if crate::unimem::unlend(p) {
+            return;
+        }
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
         let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAMES) };
@@ -313,3 +330,32 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
 
 #[global_allocator]
 static KALLOC: KHeap = KHeap;
+
+/// Le funzioni che il compilatore chiama da sé per copiare e riempire: le nostre, al posto delle sue.
+mod builtins {
+    use haiku_memcore::bytes::{cmp, copy, set};
+
+    #[no_mangle]
+    unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+        copy(d, s, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+        copy(d, s, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
+        set(d, c as u8, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        cmp(a, b, n)
+    }
+    #[no_mangle]
+    unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        cmp(a, b, n)
+    }
+}

@@ -2,7 +2,7 @@
 //! nome) e Brani (tabella); un album si apre in una scheda con copertina, durata e «Riproduci»; un
 //! clic suona il brano con la vista come coda. Video dal ☰ (Alt+4). Barra di riproduzione in fondo,
 //! casuale, ripetizione, avanzamento trascinabile, volume; frecce e Invio con `ui::focus`.
-//! Limite onesto: nessun driver audio nel kernel, quindi il suono non esce (docs/desk.md).
+//! Il suono lo fa il sistema (`crate::suono`): qui si dice solo che cosa suona e a che punto.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
@@ -393,7 +393,7 @@ impl App for Music {
         let end = if self.section == Section::Albums && self.album.is_none() { self.draw_albums(cx, p, body, &list, y) } else { self.draw_rows(cx, p, body, &list, y) };
         self.content_h = end + self.scroll - body.y + 12;
         if list.is_empty() {
-            p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Regular);
+            ui::vuoto(p, cx.icons, body, Sym::Music, "Niente da ascoltare", "Metti un suono nella cartella Musica e compare qui.", None, &th);
         }
         ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
         p.restore(old);

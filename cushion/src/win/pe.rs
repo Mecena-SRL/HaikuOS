@@ -1,13 +1,18 @@
 //! Il caricatore: mette in memoria un `.exe` e le librerie che vuole, e collega le funzioni. Una libreria può
-//! essere del programma (accanto all'`.exe`) o la nostra libreria C (`apps/hcrt`); quelle di sistema non sono
+//! essere del programma (accanto all'`.exe`) o una delle nostre (`apps/hcrt`, `apps/huser`); quelle di sistema non sono
 //! file: ogni loro funzione è un passaggio verso `win_fn`.
 use super::*;
 
 /// La libreria C di Windows, scritta da noi: gira nel programma, non nel sistema.
 #[cfg(target_arch = "x86_64")]
 static HCRT: &[u8] = include_bytes!("../../../apps/bin/hcrt-x86_64.dll");
+/// Finestre e disegno, anche questi nostri (`apps/huser`).
+#[cfg(target_arch = "x86_64")]
+static HUSER: &[u8] = include_bytes!("../../../apps/bin/huser-x86_64.dll");
 #[cfg(not(target_arch = "x86_64"))]
 static HCRT: &[u8] = &[];
+#[cfg(not(target_arch = "x86_64"))]
+static HUSER: &[u8] = &[];
 /// Tetti: librerie che un programma può portarsi dietro, quante una dentro l'altra, funzioni collegate in tutto, sezioni
 /// (le stesse di Windows). Il file lo scrive chiunque, e qui lavora il sistema.
 const MODULES: usize = 64;
@@ -32,7 +37,7 @@ pub(crate) struct Module {
 #[derive(Clone, Copy)]
 enum Src {
     File(u64),
-    Own,
+    Own(&'static [u8]),
 }
 
 impl Src {
@@ -43,38 +48,41 @@ impl Src {
                 (w.files.read(f, at, &mut v) == v.len()).then_some(v).ok_or(ENOEXEC)
             }
             Src::File(_) => Err(ENOEXEC),
-            Src::Own => HCRT.get(at as usize..(at + n) as usize).map(<[u8]>::to_vec).ok_or(ENOEXEC),
+            Src::Own(b) => b.get(at as usize..(at + n) as usize).map(<[u8]>::to_vec).ok_or(ENOEXEC),
         }
     }
     fn size(self, w: &World) -> u64 {
         match self {
             Src::File(f) => w.files.stat(f).map_or(0, |s| s.size),
-            Src::Own => HCRT.len() as u64,
+            Src::Own(b) => b.len() as u64,
         }
     }
 }
-
-/// Funzioni di sistema per le eccezioni: le fa la libreria C, dentro il programma (`apps/hcrt/src/seh.rs`).
-pub(crate) const SEH: [&str; 19] = [
-    "RaiseException", "RtlRaiseException", "RtlCaptureContext", "RtlRestoreContext", "RtlLookupFunctionEntry", "RtlVirtualUnwind", "RtlUnwind", "RtlUnwindEx",
-    "RtlPcToFileHeader", "RtlAddFunctionTable", "RtlDeleteFunctionTable", "RtlCaptureStackBackTrace", "AddVectoredExceptionHandler", "AddVectoredContinueHandler",
-    "RemoveVectoredExceptionHandler", "RemoveVectoredContinueHandler", "SetUnhandledExceptionFilter", "UnhandledExceptionFilter", "RaiseFailFastException",
-];
 
 /// Vero se `dll` è una delle tante forme della libreria C di Microsoft.
 fn is_crt(dll: &str) -> bool {
     ["api-ms-win-crt-", "msvcrt", "ucrtbase", "vcruntime"].iter().any(|p| dll.starts_with(p))
 }
 
+/// Vero se `dll` è una di quelle delle finestre e del disegno.
+fn is_gui(dll: &str) -> bool {
+    ["user32", "gdi32", "msimg32", "comctl32", "comdlg32"].iter().any(|p| dll.starts_with(p))
+}
+
+/// Il nome del nostro file che fa la libreria `dll`, e i suoi byte.
+fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
+    if is_crt(dll) { Some(("hcrt.dll", HCRT)) } else if is_gui(dll) { Some(("huser.dll", HUSER)) } else { None }
+}
+
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 20] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "user32", "gdi32", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version"];
+    const S: [&str; 18] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version"];
     dll.starts_with("api-ms-win-") || S.iter().any(|s| dll.starts_with(s))
 }
 
 /// Vero se un programma può contare su `dll` (minuscolo): c'è già, o al suo posto ce n'è una nostra.
 pub fn known_dll(dll: &str) -> bool {
-    is_crt(dll) || is_system(dll)
+    ours(dll).is_some() || is_system(dll)
 }
 
 /// `C:\X\Foo` → `foo.dll`.
@@ -86,13 +94,13 @@ fn dll_name(s: &str) -> String {
 impl Win {
     pub(crate) fn module(&self, name: &str) -> Option<&Module> {
         let n = dll_name(name);
-        let n = if is_crt(&n) { "hcrt.dll" } else { &n };
+        let n = ours(&n).map_or(&n[..], |o| o.0);
         self.modules.iter().find(|m| m.name == n)
     }
 
     /// Maniglia di una libreria già caricata, o di una di sistema (che vale come il programma).
     pub(crate) fn handle(&self, name: &str) -> Option<u64> {
-        self.module(name).map(|m| m.base).or_else(|| is_system(&dll_name(name)).then_some(self.base))
+        self.module(name).map(|m| m.base).or_else(|| known_dll(&dll_name(name)).then_some(self.base))
     }
 
     /// Mette in memoria i byte: tutto scrivibile finché `seal` non dà a ogni sezione i suoi permessi.
@@ -105,8 +113,8 @@ impl Win {
         if get(pe, 4)? != 0x4550 || get(pe + 4, 2)? != 0x8664 || get(opt, 2)? != 0x20B || self.modules.len() >= MODULES {
             return Err(ENOEXEC);
         }
-        // Solo la console: le finestre non ci sono ancora.
-        if exe && get(opt + 68, 2)? != 3 {
+        // Finestre (2) o console (3).
+        if exe && !matches!(get(opt + 68, 2)?, 2 | 3) {
             return Err(ENOSYS);
         }
         let (entry, want, len, heads) = (get(opt + 16, 4)?, get(opt + 24, 8)?, get(opt + 56, 4)?, get(opt + 60, 4)?);
@@ -221,9 +229,9 @@ impl Win {
     /// La libreria `dll`, caricata adesso se serve; `None`: è di sistema, o non si trova.
     fn need(&mut self, w: &World, mem: &mut Mem, folder: u64, dll: &str, order: &mut Vec<usize>, depth: usize) -> Result<Option<usize>, i64> {
         let mut n = dll_name(dll);
-        let src = if is_crt(&n) {
-            n = "hcrt.dll".into();
-            Src::Own
+        let src = if let Some((name, b)) = ours(&n) {
+            n = name.into();
+            Src::Own(b)
         } else {
             match w.files.child(folder, dll).or_else(|| w.files.list(folder).into_iter().find(|x| x.0.to_lowercase() == n).map(|x| x.1)) {
                 Some(f) if !is_system(&n) => Src::File(f),
@@ -263,7 +271,8 @@ impl Win {
                     break;
                 }
                 let (name, ord) = if t >> 63 != 0 { (String::new(), t & 0xFFFF) } else { (String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 512)?).into_owned(), 0) };
-                let ours = from.is_none() && SEH.contains(&&*name);
+                // Di sistema, ma non la fa il kernel: forse la fa la nostra libreria C, come `k_Nome`.
+                let ours = from.is_none() && !name.is_empty() && NAMES.binary_search(&&*name).is_err();
                 let hit = match if ours { self.need(w, mem, folder, "msvcrt.dll", order, depth + 1)? } else { from } {
                     Some(m) if ours => self.export(mem, m, &format!("k_{name}"), 0, 0)?,
                     Some(m) => self.export(mem, m, &name, ord, 0)?,

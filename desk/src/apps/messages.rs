@@ -279,7 +279,7 @@ impl App for Messages {
         self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         for (k, [x, y, w, h]) in &self.c.slots {
             if let Some((_, b)) = self.thumbs.iter().find(|t| t.0 == *k) {
                 p.image(b, Rect::new(r.x + x, r.y + y, *w, *h), 6);
@@ -427,12 +427,18 @@ impl App for Messages {
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);

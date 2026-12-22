@@ -39,7 +39,6 @@ Requisiti (Debian/Ubuntu):
 
 ```sh
 apt-get install -y qemu-system-x86 nasm binutils python3
-rustup target add x86_64-unknown-none
 ```
 
 Comandi:
@@ -64,6 +63,6 @@ Comandi:
 
 ## Note tecniche
 
-- Il kernel è un binario piatto: nessun rilocamento, `relocation-model=static`, `panic=abort`, senza SSE (target `x86_64-unknown-none`).
+- Il kernel è un binario piatto: nessun rilocamento, `relocation-model=static`, `panic=abort`, con SSE2 (bersaglio `x86_64-haikuos.json`, vedi [build-kernel.md](build-kernel.md)).
 - Il kernel non usa `core::fmt` nel percorso di avvio: stampa con `puts` e `put_dec`. Così il codice di avvio resta piccolo e prevedibile.
 - Lo stage 2 legge il kernel a blocchi da 32 KB in 0x10000 e copia ogni blocco sopra 1 MB con INT 15h/87h: il kernel (con il font TTF) supera 1 MB e non entra sotto 0xA0000.

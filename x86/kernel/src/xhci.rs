@@ -47,10 +47,16 @@ const TRB_STOP_EP: u32 = 15;
 const TRB_SET_DEQUEUE: u32 = 16;
 pub const EVT_TRANSFER: u32 = 32;
 const EVT_COMMAND: u32 = 33;
+/// Una porta è cambiata: il suo numero è nei bit 24-31 di `param`.
+pub const EVT_PORT: u32 = 34;
 
 pub const IOC: u32 = 1 << 5;
 const IDT: u32 = 1 << 6;
 pub const ISP: u32 = 1 << 2;
+/// Porte: bit che dicono cosa è cambiato, e bit che si azzerano scrivendo 1 (PED compreso): non
+/// riscriverli per sbaglio.
+const CHANGES: u32 = 0x00FE_0000;
+const RW1C: u32 = CHANGES | 2;
 /// Il TRB dopo fa parte dello stesso trasferimento.
 pub const CHAIN: u32 = 1 << 4;
 
@@ -480,11 +486,17 @@ impl Hc {
         unsafe { core::ptr::write_bytes(self.at(IN_CTX) as *mut u8, 0, 33 * self.ctx) };
     }
 
+    /// La porta `p` (da 1): c'è qualcosa, e se da allora è stato staccato o collegato. Lo dice una volta.
+    pub fn port(&mut self, p: usize) -> (bool, bool) {
+        let at = 0x400 + 0x10 * (p - 1);
+        let sc = self.opr(at);
+        self.opw(at, sc & !RW1C | sc & CHANGES);
+        (sc & 1 != 0, sc & 1 << 17 != 0)
+    }
+
     /// Porta radice `p` (da 1): reset, poi `address_at`.
     pub fn address(&mut self, p: usize) -> Option<Dev> {
         let at = 0x400 + 0x10 * (p - 1);
-        // Bit che si azzerano scrivendo 1 (PED compreso): non riscriverli per sbaglio.
-        const RW1C: u32 = 0x00FE_0002;
         let sc = self.opr(at);
         if sc & 1 == 0 {
             return None;
@@ -496,7 +508,7 @@ impl Hc {
             }
         }
         let sc = self.opr(at);
-        self.opw(at, (sc & !RW1C) | 0x00FE_0000);
+        self.opw(at, (sc & !RW1C) | CHANGES);
         if sc & 2 == 0 {
             return None;
         }

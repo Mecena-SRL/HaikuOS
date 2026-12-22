@@ -3,9 +3,10 @@
 //! e la funzione è scritta qui, sopra gli stessi processi, memoria, file e terminale del cuscinetto.
 //! Comportamento preso dalla documentazione pubblica di Windows: nessun codice di Wine o di Microsoft.
 //!
-//! La libreria C (`msvcrt`, `ucrtbase`) è una DLL nostra, `apps/hcrt`, e gira nel programma.
+//! La libreria C (`msvcrt`, `ucrtbase`) e quella delle finestre (`user32`, `gdi32`) sono DLL nostre, `apps/hcrt` e
+//! `apps/huser`, e girano nel programma.
 //!
-//! Non ci sono: finestre, 32 bit, eccezioni (SEH), registro, rete, `CreateProcess`, DLL aperte a programma
+//! Non ci sono: 32 bit, registro, rete, `CreateProcess`, DLL aperte a programma
 //! avviato, distruttori dei dati per thread.
 //! Una funzione che manca ferma il programma e dice il suo nome.
 mod pe;
@@ -67,9 +68,9 @@ const STUBS: u64 = 4096 * STUB;
 /// disturbare il sistema; le serrature ci arrivano solo se occupate.
 fn fast(name: &str) -> &'static [u8] {
     match name {
-        // and ecx, 63 ; mov rax, gs:[rcx*8 + SLOTS] ; mov dword gs:[LAST], 0 ; ret
+        // and ecx, 63 ; mov rax, gs:[rcx*8 + 0x1480] ; mov dword gs:[LAST], 0 ; ret
         "TlsGetValue" | "FlsGetValue" => b"\x83\xE1\x3F\x65\x48\x8B\x04\xCD\x80\x14\0\0\x65\xC7\x04\x25\x68\0\0\0\0\0\0\0\xC3",
-        // and ecx, 63 ; mov gs:[rcx*8 + SLOTS], rdx ; mov eax, 1 ; ret
+        // and ecx, 63 ; mov gs:[rcx*8 + 0x1480], rdx ; mov eax, 1 ; ret
         "TlsSetValue" | "FlsSetValue" => b"\x83\xE1\x3F\x65\x48\x89\x14\xCD\x80\x14\0\0\xB8\x01\0\0\0\xC3",
         // mov eax, gs:[LAST] ; ret
         "GetLastError" => b"\x65\x8B\x04\x25\x68\0\0\0\xC3",
@@ -94,9 +95,8 @@ fn fast(name: &str) -> &'static [u8] {
 /// Maniglia sbagliata, e anche «questo processo»; `THIS` è «questo thread».
 const BAD: u64 = u64::MAX;
 const THIS: u64 = u64::MAX - 1;
-/// `TEB`: ultimo errore, dati per thread.
+/// `TEB`: ultimo errore.
 const LAST: u64 = 0x68;
-const SLOTS: u64 = 0x1480;
 /// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
 const SHARED: u64 = 0x7FFE_0000;
 /// Versione che si dichiara: Windows 10 22H2.
@@ -600,6 +600,112 @@ impl Session {
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
             }
+            // ---- Finestre (`apps/huser`) ----
+            "HaikuWindow" => {
+                let id = a[0] as u32;
+                let two = |v: u64| (v as i32, (v >> 32) as i32);
+                if a[1] == 0 {
+                    // Aperta: l'evento che sveglia il suo thread, a chi appartiene, com'è.
+                    let wake = match obj!(a[2]) { Some(Obj::Event(c, _)) => Some(c), _ => None };
+                    if self.screen.full() || self.screen.get(id).is_some() {
+                        return Ok(0);
+                    }
+                    let f = (a[3] >> 32) as u32;
+                    self.screen.windows.push(screen::Window { id, pid, tid, owner: a[3] as u32, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
+                    return Ok(1);
+                }
+                if a[1] == 9 {
+                    return Ok(self.screen.size.0 as u64 | (self.screen.size.1 as u64) << 16);
+                }
+                // Gli appunti: 6 un testo del programma, 7 quello che c'è (quanto è lungo, e le sue lettere fino a `b`).
+                // Windows va a capo con due caratteri.
+                if a[1] == 6 {
+                    self.screen.clip = utf16(&self.m(t)?.get(a[2], a[3].min(1 << 20) * 2)?).replace("\r\n", "\n");
+                    self.screen.copied = true;
+                    return Ok(1);
+                }
+                if a[1] == 7 {
+                    let v: Vec<u8> = self.screen.clip.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let n = v.len().min(a[3].min(1 << 20) as usize * 2);
+                    if n > 0 {
+                        self.m(t)?.write(a[2], &v[..n])?;
+                    }
+                    return Ok(v.len() as u64 / 2);
+                }
+                // I file che la persona ha scelto, uno per riga.
+                if a[1] == 12 {
+                    let v = wide(&self.screen.picked.iter().map(|p| to_win(p)).collect::<Vec<_>>().join("\n"));
+                    let n = v.len().min(a[3].min(1 << 20) as usize * 2);
+                    self.m(t)?.write(a[2], &v[..n])?;
+                    return Ok(v.len() as u64 / 2);
+                }
+                // Un titolo, le voci di un menu, o che file vuole.
+                let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
+                let room = self.screen.room(id);
+                let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
+                match a[1] {
+                    1 => self.screen.windows.retain(|x| x.id != id),
+                    2 => x.title = screen::Screen::title(&title),
+                    3 => {
+                        let (p, s) = (two(a[2]), two(a[3]));
+                        (x.x, x.y) = p;
+                        if (x.w, x.h) != s && !x.resize(s.0, s.1, room) {
+                            self.say(pid, "le sue finestre sono troppo grandi");
+                            self.end(pid, 1 << 8);
+                            return Err(Halt::Gone);
+                        }
+                    }
+                    4 => self.screen.front = id,
+                    5 => x.cursor = a[2] as u16,
+                    8 => (x.menu, x.shown) = (screen::Item::all(&title), x.shown.wrapping_add(1)),
+                    10 => {
+                        let (at, v) = title.split_once('\n').unwrap_or_default();
+                        let (x, y) = at.split_once(' ').unwrap_or_default();
+                        self.screen.ask = Some((id, x.parse().unwrap_or(0), y.parse().unwrap_or(0), screen::Item::all(v)));
+                    }
+                    11 => {
+                        let mut p = screen::Pick::new(&title);
+                        let cwd = self.p(t)?.cwd;
+                        // Il nome può avere davanti la cartella.
+                        let (dir, name) = p.name.rsplit_once(['\\', '/']).unwrap_or((&p.dir, &p.name));
+                        (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
+                        self.screen.pick = Some((id, p));
+                    }
+                    _ => {}
+                }
+                1
+            }
+            "HaikuShow" => {
+                let b = self.m(t)?.get(a[3], 16)?;
+                let [l, u, r, d] = [0, 4, 8, 12].map(|o| le(&b, o, 4) as i32);
+                let Some(i) = self.screen.windows.iter().position(|x| x.id == a[0] as u32 && x.pid == pid) else { return Ok(0) };
+                let x = &mut self.screen.windows[i];
+                let (w, h) = (x.w, x.h);
+                let mut px = core::mem::take(&mut x.px);
+                x.shown = x.shown.wrapping_add(1);
+                let (l, r) = (l.clamp(0, w), r.clamp(0, w));
+                let mut row = vec![0; (r - l).max(0) as usize * 4];
+                let mut ok = Ok(());
+                for y in u.max(0)..d.min(h) {
+                    let from = a[1].wrapping_add(4 * (y as u64 * (a[2] & 0xFFFF_FFFF) + l as u64));
+                    ok = self.m(t).and_then(|m| m.read(from, &mut row));
+                    if ok.is_err() || row.is_empty() {
+                        break;
+                    }
+                    let to = &mut px[(y * w + l) as usize..(y * w + r) as usize];
+                    to.iter_mut().zip(row.chunks_exact(4)).for_each(|(p, c)| *p = u32::from_le_bytes([c[0], c[1], c[2], 0xFF]));
+                }
+                self.screen.windows[i].px = px;
+                ok?;
+                1
+            }
+            "HaikuEvent" => match self.screen.take(tid) {
+                Some(e) => {
+                    put!(a[0], &e.map(i32::to_le_bytes).concat());
+                    1
+                }
+                None => 0,
+            },
             // La libreria C è pronta a ricevere gli errori della CPU.
             "HaikuFault" => {
                 win.fault = a[0];
@@ -1248,6 +1354,7 @@ impl Session {
                     self.orphans.push(old);
                 }
                 or!(w.files.rename(id, d, &n), 0);
+                self.moved(w, id, d, &n);
                 1
             }
 
@@ -1358,12 +1465,10 @@ impl Session {
                 let n = if a[1] < LOW { String::new() } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[1], 256)?).into_owned() };
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
-                let ours = win.module("msvcrt").map(|m| m.base).filter(|_| pe::SEH.contains(&&*n));
-                let r = match win.modules.iter().position(|m| ours.map_or(m.base == a[0] && m.base != win.base, |b| m.base == b)) {
-                    Some(m) if ours.is_some() => win.export(mem, m, &format!("k_{n}"), 0, 0),
+                let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
                     Some(m) => win.export(mem, m, &n, a[1], 0),
                     None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
-                    None => Ok(None),
+                    None => win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)),
                 };
                 mem.protect(at, STUBS, R | X)?;
                 match or!(r, 0) {
@@ -1435,11 +1540,15 @@ impl Session {
             }
 
             // ---- Testo ----
-            "FormatMessageW" => {
-                // Solo gli errori di sistema, senza allocare per chi chiede.
-                let Some(m) = MESSAGES.iter().find(|m| m.0 == a[2] as u32).filter(|_| a[0] & 0x1100 == 0x1000) else { fail!(317, 0) };
-                let n = wput!(a[4], a[5], format!("{}\r\n", m.1));
-                if n > m.1.len() as u64 + 2 { fail!(122, 0) } else { n }
+            // Il testo di un errore di sistema: il resto lo fa `FormatMessage` in `apps/hcrt`.
+            "HaikuMessage" => {
+                let Some(m) = MESSAGES.iter().find(|m| m.0 == a[0] as u32) else { fail!(317, 0) };
+                wput!(a[1], a[2], format!("{}\r\n", m.1))
+            }
+            "GlobalMemoryStatusEx" => {
+                let (all, page) = ((w.ram_mb as u64) << 20, self.max_pages as u64 * PAGE);
+                put!(a[0], &pack(&[(64, 4), (50, 4), (all, 8), (page.min(all), 8), (all, 8), (page.min(all), 8), (1 << 47, 8), (1 << 46, 8), (0, 8)]));
+                1
             }
             "MultiByteToWideChar" => {
                 let n = a[3] as i32;

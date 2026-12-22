@@ -12,6 +12,7 @@ use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 
 use crate::console::puts;
+use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 
 /// Selettori della GDT del kernel.
 pub const KERNEL_CS: u16 = 0x08;
@@ -115,14 +116,14 @@ global_asm!(
     ".endr",
     ".text",
     // Parte comune: salva i registri, chiama Rust con il puntatore al frame, ripristina.
-    // Frame CPU (40 byte) + errore + vettore + 15 registri = 176 byte: lo stack resta allineato
-    // a 16 alla `call`, come vuole l'ABI.
     "exc_common:",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     "cld",
     "mov rdi, rsp",
+    fpu_in!(),
     "call exception_entry",
+    fpu_out!(),
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "add rsp, 16",
@@ -481,9 +482,8 @@ pub fn set_user_gate(v: usize, h: u64) {
     crate::kpti::sync();
 }
 
-/// Prova: un breakpoint deve passare dal gestore e tornare qui.
+/// Prova: un breakpoint deve passare dal gestore e tornare qui, coi registri vettoriali di prima.
 pub fn self_test() -> bool {
     let before = breakpoints();
-    unsafe { asm!("int3") };
-    breakpoints() == before + 1
+    crate::fpu::keep(0) && breakpoints() == before + 1
 }

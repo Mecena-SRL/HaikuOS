@@ -110,5 +110,5 @@ Il kernel non tocca mai un disco che non sia stato marcato apposta: `python3 x86
 - **CPU e GPU insieme:** nessun lavoro della GPU usa ancora queste pagine, quindi non si impara cosa conviene tenere in VRAM. È il passo che serve ai modelli linguistici grandi.
 - **App al massimo da 16 MB** (`MAX_SPACE`): il limite è nelle tabelle delle app, non qui.
 - **ARM64:** il motore compila, l'aggancio al kernel manca.
-- I programmi Linux e Windows hanno la loro riserva di RAM, non questa memoria.
+- I programmi Linux e Windows usano prima la loro riserva, poi pagine in prestito da qui (`lend`, `unlend`): stanno ferme in RAM finché non tornano, quindi non si comprimono né vanno su disco. 64 MB restano sempre alle app native.
 - Il resto del kernel (heap, scrivania, file system) non sta in questa memoria.

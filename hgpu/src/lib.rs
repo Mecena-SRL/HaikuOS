@@ -5,7 +5,7 @@
 //! forma che gli altri accettano:
 //! - `cpu`: interprete, sempre disponibile, è il riferimento;
 //! - `tgsi`: traduzione in testo TGSI per virgl (virtio-gpu 3D);
-//! - `sm50`: istruzioni NVIDIA Maxwell e Pascal; poi le altre schede, ognuna col suo traduttore.
+//! - `eu` (Intel), `rdna` (AMD), `sm50` (NVIDIA): istruzioni della scheda, ognuna col suo traduttore.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -23,6 +23,7 @@ pub mod kernels;
 pub mod math;
 pub mod op;
 pub mod opt;
+pub mod rdna;
 pub mod render;
 pub mod resize;
 pub mod rgba32;

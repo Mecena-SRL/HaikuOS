@@ -23,6 +23,16 @@ pub enum Error {
     Eof,
 }
 
+impl From<hvideo::Error> for Error {
+    fn from(e: hvideo::Error) -> Error {
+        match e {
+            hvideo::Error::Truncated => Error::Eof,
+            hvideo::Error::Corrupt => Error::Corrupt,
+            hvideo::Error::Unsupported | hvideo::Error::TooLarge => Error::Unsupported,
+        }
+    }
+}
+
 pub type Result<T> = core::result::Result<T, Error>;
 
 /// Immagine in memoria: pixel 0xAARRGGBB, riga per riga.

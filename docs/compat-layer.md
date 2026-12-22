@@ -1,11 +1,12 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
 
-`apt install htop` nel Terminale, il nome scritto nella finestra Installa, o un file `.deb` aperto. In ogni caso:
+`apt install htop` nel Terminale, il nome (o un link GitHub) scritto nella finestra Installa, o un file `.deb`, `.rpm` o `.sh` aperto
+(doppio clic, o `apt install ./file`). In ogni caso:
 
 1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
    l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
@@ -13,11 +14,40 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
    **Da un link GitHub** (`apps/officina/src/progetto.rs`): chiede a GitHub l'ultima versione (o quella del link `…/releases/tag/v1`),
    sceglie dal nome il file per Linux a 64 bit (archivio, programma da solo o `.deb`), lo scarica in TLS, ne controlla l'impronta,
    lo mette in `opt/nome`, trova i programmi e da `DT_NEEDED` i pacchetti Ubuntu con le librerie che mancano. La scheda dice
-   da chi viene, perché qui una firma non c'è. Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
+   da chi viene, perché qui una firma non c'è. Se l'autore non ha pubblicato niente di pronto, si compila (sotto). Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
 2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
    tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
    cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.
 3. **In Applicazioni** l'app è un file `.hlw`. Nel Cestino è disinstallata, e con lei se ne vanno le sue librerie.
+
+**Compilare da GitHub** (`apps/officina/src/cantiere.rs`). Riconosce il progetto dai file che ha in cima e lo dice nella scheda,
+con linguaggio e peso, prima di cominciare. Il cantiere sta tutto nella memoria dell'officina e sparisce con lei: in Applicazioni
+arriva solo il programma con le sue librerie.
+
+| Linguaggio | Lo riconosce da | Attrezzi | RAM |
+|---|---|---|---|
+| C e C++ | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB |
+| Go | `go.mod` | Go da proxy.golang.org | 2 GB |
+| Rust | `Cargo.toml` | Rust stabile da static.rust-lang.org | 3 GB |
+
+La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte controllate da loro); **il codice del progetto si
+compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
+
+**Non si compila (e lo dice):** librerie, siti e servizi, app per telefono, moduli del kernel, Docker,
+progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: gli serve uno pseudo-terminale (`/dev/ptmx`).
+
+**Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
+Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
+pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, jq, sqlite, cowsay diventano app. Si rifiuta, dicendo
+perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
+programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
+
+**Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
+amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
+quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
+dall'archivio firmato. La scheda dice che siti nomina. Provati: uno che scarica, uno che si apre da solo (makeself), uno che
+chiede pacchetti. **Non va** chi fa domande senza un'opzione per saltarle, chi installa servizi, chi vuole poi scrivere nella sua
+stessa cartella (rustup, conda): l'app è in sola lettura.
 
 **Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
@@ -32,7 +62,7 @@ doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi 
 | python3 | 45 MB | 19 s |
 | vim | 92 MB | 37 s |
 
-**Non si può (e lo dice):** app con le finestre (manca Wayland), servizi di sistema, chi genera codice mentre gira (Node
+**Non si può (e lo dice):** app che sanno parlare solo X11 (§0.3), servizi di sistema, chi genera codice mentre gira (Node
 normale, Java), pacchetti solo per altri processori.
 
 Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
@@ -66,21 +96,88 @@ controllata su 450 funzioni di librerie vere (senza eseguirle), l'esecuzione su 
 
 Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
 
-**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, libreria
+**Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
 rete, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
-scrive, l'ora è UTC. Prossimo passo: le finestre.
+scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
 (gira in memoria, non resta niente) o «Installa». `desk/src/exe.rs` mette nel pacchetto il programma, le sue `.dll` prese dalla
 stessa cartella, nome, versione e icona scritti dentro; il resto è come per un'app Linux (`officina::Banco`): firma del computer,
-casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Se manca una `.dll`, o è a 32 bit,
-.NET o con le finestre, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
+casa e permessi suoi, comando nel Terminale (`jq.exe` diventa `jq`), Cestino per disinstallare. Se manca una `.dll`, o è a 32 bit
+o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer si rifiuta: si passa l'`.exe`.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
 (`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`; un `.exe`
 installato, ritrovato dopo il riavvio e lanciato: `x86/scripts/test-hpk.sh`.
+
+## 0.2 Le finestre dei programmi Windows (22/12/2026)
+
+Tre pezzi, e il sistema vede solo punti ed eventi:
+
+1. **Nel programma**, `apps/huser`: una DLL in Rust che prende il posto di `user32` e `gdi32`. Finestre, messaggi, timer, disegno,
+   testo (con i caratteri di HaikuOS, nella sua `C:\Windows\Fonts`), figure, immagini, cursori. Un suo difetto non tocca il sistema.
+   **I controlli** sono scritti da noi con l'aspetto di HaikuOS: pulsanti, spunte e scritte (`ctl.rs`), caselle di testo (`edit.rs`),
+   barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
+   Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
+   (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`).
+2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
+   non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
+3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
+   HaikuOS. La × chiede al programma, che può voler salvare; se non risponde la seconda la ferma. I menu e gli elenchi aperti stanno sopra
+   a tutto, possono uscire dalla finestra (`App::sopra`) e un clic altrove li chiude. Un avviso ferma la finestra sotto: toccarla riporta
+   davanti l'avviso. Chi ospita finestre parla al sistema con `App::chiede`.
+
+**I menu** (`apps/huser/src/menu.rs`) li mostra la scrivania: la barra del programma sta nella barra in alto, il tasto destro apre il
+nostro menu. Quelli dentro ad altri menu sono in fila («Esporta › PNG»); quello che il programma aggiunge al menu di sistema sta sotto
+«Altro». Il programma manda solo le voci (`screen::Item`) e riceve il numero di quella scelta.
+
+**Apri e Salva** (`apps/huser/src/comdlg.rs`): il file lo sceglie la persona in una finestra di File (`desk/src/apps/files/scelta.rs`),
+che dice chi lo chiede. Il programma dalla sua sandbox vede solo i file scelti, al loro percorso, e per salvare può creare solo quel nome
+(`Root::{mount, posto}` in `desk/src/linux.rs`); il resto della cartella per lui non c'è. Chi salva passando da un file provvisorio
+funziona: rinominato, il contenuto arriva nella cartella vera. Un file che il programma scrive lì accanto con un altro nome, invece,
+resta nella sandbox e si perde quando finisce. La richiesta (`screen::Pick`) non sa niente di Windows: può servire anche alle app Linux.
+
+**Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto; i colori sono quelli di
+giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
+Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
+`./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+
+**Fin qui girano** sei programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
+`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso), `apps/win/{menu,apri,barre,elenchi}.c`. Nessun programma con le
+finestre fatto da altri è ancora stato provato fino in fondo. **Mancano** `LoadLibrary` a programma avviato, il registro, la stampa, la scelta di una cartella e Apri e Salva nella forma nuova (`IFileDialog`).
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
+(`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows` e `elenchi_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
+
+## 0.3 App Linux con le finestre (22/12/2026)
+
+`apt install mousepad`, o il nome nella finestra Installa: l'app va in Applicazioni come le altre e si apre in fogli di HaikuOS,
+in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Windows (`screen.rs`, `finestre.rs`); sopra c'è una parte per lato:
+
+1. **Nel cuscinetto**, `cushion/src/wayland.rs`: il nostro lato di Wayland, scritto dalle specifiche. Il programma si collega a
+   `/run/user/1000/wayland-0` (`unix.rs`: socket con un nome, descrittori che passano fra processi, `memfd`) e disegna in una memoria
+   che leggiamo direttamente; copiamo solo il riquadro che dice di aver cambiato. Finestre, menu e sottomenu (girati o spostati se escono dallo schermo),
+   dialoghi, misura, tastiera italiana (`keymap`), rotella, forma del puntatore, appunti di testo.
+2. **Nell'officina**: chi usa GTK 3 e 4, Qt 5 e 6 o SDL porta con sé anche le icone, le impostazioni e il pezzo che parla Wayland.
+   Restano fuori scheda video, D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
+   elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
+3. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
+   (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
+
+**Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
+Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU: Galculator, installata e riaperta dopo un riavvio.
+Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+
+**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Apri e Salva
+vedono solo la casa dell'app e i file che le si danno («Apri con», trascinati sull'icona): quelli di sistema sono il prossimo passo.
+**Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
+
+Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
+`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad SCRIVI=ciao FOTO=cartella`),
+`POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
 ## 1. Proposta raccomandata
 
@@ -94,7 +191,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 2 | Decompressione | gz (deflate), poi xz/zstd: servono a quasi tutti i pacchetti reali | Alto, lavoro puro (`no_std`) |
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
-| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre semplici: medio. DirectX: molto dopo |
+| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
@@ -139,7 +236,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Poi finestre.
+6. **Fatta:** Windows da riga di comando (§0.1). `.hwin` ed eccezioni fatte. Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2), poi registro e `comctl32`.
 
 ## 6. Da verificare
 

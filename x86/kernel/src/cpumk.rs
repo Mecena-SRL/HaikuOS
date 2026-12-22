@@ -51,8 +51,7 @@ static SLOT: AtomicU32 = AtomicU32::new(0);
 fn probe(_: usize) -> usize {
     let s = SLOT.fetch_add(1, Ordering::SeqCst) as usize;
     if s < N {
-        // Impronta dalle istruzioni dell'hardware, senza XCR0: non dipende da cosa il sistema ha
-        // già acceso su quel core (`smp::sync_simd` viene dopo).
+        // Impronta dalle istruzioni dell'hardware, senza XCR0: non dipende da cosa accende il sistema.
         SEEN_FP[s].store(feat::fingerprint(&X86::from_cpuid(&mut cpuid).0), Ordering::SeqCst);
         SEEN[s].store((apic_id() as u64) << 32 | (hybrid() >> 24) as u64, Ordering::SeqCst);
     }

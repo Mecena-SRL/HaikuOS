@@ -629,6 +629,7 @@ dependencies = [
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haudio",
  "prisma",
  "sha2 0.10.9",
  "web",
@@ -781,6 +782,7 @@ dependencies = [
  "haiku-wg",
  "haiku-wifi",
  "haudio",
+ "hvideo",
  "kintsugi",
  "napoletane",
  "prisma",
@@ -1090,6 +1092,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+ "prisma",
 ]
 
 [[package]]
@@ -1128,6 +1131,10 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "hybrid-array"
@@ -1417,6 +1424,9 @@ dependencies = [
 [[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "proc-macro2"

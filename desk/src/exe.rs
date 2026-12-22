@@ -191,9 +191,12 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     if pe.cartella(14).is_some() {
         return Err("È fatto con .NET, che HaikuOS non ha ancora.".into());
     }
-    if n16(b, pe.opt + 68) != Some(3) {
-        return Err("È un programma con le finestre: per ora partono solo quelli da terminale.".into());
-    }
+    // Con le finestre (2) o da terminale (3).
+    let finestre = match n16(b, pe.opt + 68) {
+        Some(2) => "window = \"640x480\"\n",
+        Some(3) => "",
+        _ => return Err("Non è un programma che si apre: è un pezzo di Windows.".into()),
+    };
     // Le librerie sue, e quelle che vogliono loro: stanno nella stessa cartella.
     let vicini: Vec<(String, Id)> = fs.children(fs.node(f).parent).into_iter().map(|i| (fs.node(i).name.to_lowercase(), i)).filter(|x| x.0.ends_with(".dll")).collect();
     let (mut dll, mut i): (Vec<(String, Id)>, _) = (Vec::new(), 0);
@@ -219,7 +222,7 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     dati.extend(dll.iter().filter_map(|d| Some((format!("app/{}", fs.node(d.1).name), byte(fs, d.1)?))));
     dati.extend(icona.as_ref().map(|p| ("icona.png".into(), &p[..])));
     let m = format!(
-        "id = \"windows.{id}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"windows\"\ncommands = \"{prog}\"\n{}",
+        "id = \"windows.{id}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{prog}\"\norigin = \"windows\"\ncommands = \"{prog}\"\n{finestre}{}",
         ver[0], ver[1], ver[2], if icona.is_some() { "icon = \"icona.png\"\n" } else { "" }
     );
     let mut voci: Vec<Voce> = dati.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(d.1).into(), flags: if d.0 == prog { haiku_pkg::EXEC } else { 0 } }).collect();
@@ -238,6 +241,11 @@ pub fn leggi(b: &[u8]) -> Option<(Capo, App)> {
     let c = Capo::parse(b.get(..n)?, (b.len() + haiku_pkg::TAIL) as u64).ok()?;
     let a = pacchetti::app_del_capo(&c, |at, n| b.get(at as usize..at as usize + n).map(Into::into))?;
     Some((c, a))
+}
+
+/// `f` è un programma Windows con le finestre?
+pub fn con_finestre(fs: &Fs, f: Id) -> bool {
+    byte(fs, f).and_then(Pe::apri).is_some_and(|p| n16(p.b, p.opt + 68) == Some(2))
 }
 
 /// È un programma Windows, dal nome e dai primi byte?

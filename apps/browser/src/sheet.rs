@@ -160,6 +160,14 @@ impl Tiled {
             _ => 0,
         }
     }
+
+    /// I pixel da `a` a `b` escluso della riga `y`, se sono già nella misura giusta.
+    fn row(&self, y: i32, a: i32, b: i32) -> Option<&[u32]> {
+        let t = self.tile;
+        let fits = (t.w, t.h) == (self.w, self.h) && a >= t.x && a < b && b <= t.x + t.w && (t.y..t.y + t.h).contains(&y);
+        let i = fits.then(|| ((y - t.y) * self.w + a - t.x) as usize)?;
+        self.px.get(i..i + (b - a) as usize)
+    }
 }
 
 /// Con che cosa si riempie.
@@ -213,6 +221,16 @@ impl Sheet<'_> {
         }
     }
 
+    /// Come `span` coi pixel di `row`, da `x` in poi.
+    fn copy(&mut self, cut: &Cut, y: i32, x: i32, row: &[u32]) {
+        let i = ((y - self.r.y) * self.stride + x - self.r.x) as usize;
+        if !cut.rounds().any(|s| s.ends(y) != (0, 0)) && row.iter().fold(!0, |a, p| a & p) >> 24 == 255 {
+            self.px[i..i + row.len()].copy_from_slice(row);
+        } else {
+            self.span(cut, y, x, x + row.len() as i32, |v| row[(v - x) as usize]);
+        }
+    }
+
     /// Come `span` con un colore solo.
     fn flat(&mut self, cut: &Cut, y: i32, a: i32, b: i32, c: u32) {
         if c >> 24 < 255 || cut.round.is_some() {
@@ -248,7 +266,10 @@ impl Sheet<'_> {
                     Some(c) => self.flat(cut, y, m, n, c),
                     None => self.span(cut, y, m, n, |x| g.at(x, y)),
                 },
-                Ink::Image(t) => self.span(cut, y, m, n, |x| t.at(x, y)),
+                Ink::Image(t) => match t.row(y, m.max(cut.r.x), n.min(cut.r.x + cut.r.w)) {
+                    Some(row) => self.copy(cut, y, m.max(cut.r.x), row),
+                    None => self.span(cut, y, m, n, |x| t.at(x, y)),
+                },
             }
             self.span(cut, y, n, b, edge);
         }

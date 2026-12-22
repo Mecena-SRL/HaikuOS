@@ -4,10 +4,12 @@
 //! solo: poco più del salto più lungo visto di recente. Se la macchina balbetta l'anticipo si
 //! allarga, poi torna stretto. Chi chiama garantisce che `tick` e gli altri metodi non si sovrappongano.
 
-use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
+use core::any::Any;
 
 use crate::fmt::{Dither, Fmt};
 use crate::hal::{Card, Config, Error, Port};
+use crate::midi::{Heard, Msg};
 use crate::pipe::Pipe;
 use crate::rate::Rate;
 
@@ -17,7 +19,7 @@ pub const CH: usize = 32;
 /// Guadagno pieno (Q16).
 pub const UNITY: i32 = 1 << 16;
 
-/// Una porta di una scheda.
+/// Una porta di una scheda, o una sua presa MIDI (hanno numeri separati).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dev {
     pub card: u8,
@@ -25,9 +27,19 @@ pub struct Dev {
 }
 
 /// Chi suona dentro il giro stesso (sintetizzatori): la latenza più bassa che c'è.
-pub trait Play: Send {
+pub trait Play: Send + Any {
     /// Riempie `out` (campioni Q31 intrecciati). Falso: ha finito, si può togliere.
     fn play(&mut self, out: &mut [i32], ch: usize) -> bool;
+
+    /// Un messaggio MIDI per lui, prima del pezzo di suono che lo segue.
+    fn midi(&mut self, _m: Msg) {}
+}
+
+/// Chi riceve i messaggi MIDI: un'app, dal suo tubo (`Heard::take`), o uno strumento che suona già nel
+/// motore, che risponde nello stesso giro.
+pub enum Ear {
+    Pipe(Arc<Pipe>),
+    Live(u32),
 }
 
 /// Dove va un suono: una porta scelta, o l'uscita (l'ingresso) normale del momento.
@@ -91,13 +103,16 @@ struct Seat {
 struct Stream {
     id: u32,
     app: u16,
-    /// Va sempre sulla porta normale, anche quando cambia (cuffie messe o tolte).
-    auto: bool,
+    /// Dove vuole stare. Se la porta non c'è più va su quella normale, e quando torna ci torna.
+    to: To,
     input: bool,
     seat: Seat,
     cfg: Config,
     src: Source,
     vol: Ramp,
+    /// Il volume chiesto, e se è in pausa: allora `vol` scende a zero e il suono resta dov'è.
+    gain: i32,
+    held: bool,
     /// Tubo riempito da un altro orologio (una registrazione, la rete): media del livello (Q8),
     /// livello voluto in fotogrammi, correzione accumulata.
     servo: Option<(i64, i64, i64)>,
@@ -128,6 +143,37 @@ struct Line {
 struct Slot {
     card: Box<dyn Card>,
     lines: Vec<Option<Line>>,
+    /// Messaggi MIDI da mandare, con la presa.
+    said: VecDeque<(u8, Msg)>,
+}
+
+/// Il posto di una scheda staccata: se torna, i suoni la ritrovano dov'era.
+struct Gone(String);
+
+impl Card for Gone {
+    fn name(&self) -> &str {
+        &self.0
+    }
+    fn ports(&self) -> &[Port] {
+        &[]
+    }
+    fn open(&mut self, _: usize, _: Config) -> Result<(), Error> {
+        Err(Error::Lost)
+    }
+    fn close(&mut self, _: usize) {}
+    fn ring(&mut self, _: usize) -> &mut [u8] {
+        &mut []
+    }
+    fn pos(&mut self, _: usize) -> Result<u64, Error> {
+        Err(Error::Lost)
+    }
+}
+
+struct Listener {
+    id: u32,
+    app: u16,
+    from: Option<Dev>,
+    ear: Ear,
 }
 
 /// Quanto può prendere un'app: lo decide il monolite.
@@ -164,8 +210,15 @@ pub struct Health {
 pub struct Engine {
     slots: Vec<Slot>,
     streams: Vec<Stream>,
+    ears: Vec<Listener>,
+    /// Lo strumento di casa: suona le tastiere che nessuno ascolta.
+    house: Option<u32>,
+    /// Il volume del computer, su ogni uscita.
+    loud: i32,
     quotas: Vec<(u16, Quota)>,
     next: u32,
+    /// Microsecondi di giri fatti: l'ora dei messaggi MIDI.
+    clock: u64,
     acc: Box<[i64; BLOCK * CH]>,
     tmp: Box<[i32; BLOCK * CH]>,
 }
@@ -184,15 +237,101 @@ impl Engine {
     /// Appena aperta una scheda può correre per riempirsi la pancia: per questo tempo l'anticipo è
     /// largo, poi si stringe da sé.
     const WARM_US: u64 = 100_000;
+    /// Messaggi MIDI in attesa di partire, per scheda.
+    const SAID: usize = 256;
 
     pub fn new() -> Engine {
-        Engine { slots: Vec::new(), streams: Vec::new(), quotas: Vec::new(), next: 1, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
+        Engine { slots: Vec::new(), streams: Vec::new(), ears: Vec::new(), house: None, loud: UNITY, quotas: Vec::new(), next: 1, clock: 0, acc: Box::new([0; BLOCK * CH]), tmp: Box::new([0; BLOCK * CH]) }
     }
 
+    /// Una scheda in più. Se era stata staccata riprende il suo posto, e i suoni che la volevano.
     pub fn add_card(&mut self, card: Box<dyn Card>) -> u8 {
+        let used = |k: usize| self.streams.iter().any(|s| s.seat.dev.card as usize == k || matches!(s.to, To::Port(d) if d.card as usize == k));
+        let free = |k: &usize| self.slots[*k].gone();
+        let old = (0..self.slots.len()).filter(free).find(|&k| self.slots[k].card.name() == card.name());
+        let k = old.or_else(|| (0..self.slots.len()).filter(free).find(|&k| !used(k)));
         let lines = card.ports().iter().map(|_| None).collect();
-        self.slots.push(Slot { card, lines });
-        (self.slots.len() - 1) as u8
+        let said = VecDeque::with_capacity(if card.keys().contains(&false) { Self::SAID } else { 0 });
+        let slot = Slot { card, lines, said };
+        let k = match k {
+            Some(k) => {
+                self.slots[k] = slot;
+                k
+            }
+            None => {
+                self.slots.push(slot);
+                self.slots.len() - 1
+            }
+        };
+        self.settle();
+        k as u8
+    }
+
+    /// Le schede che ci sono.
+    pub fn cards(&self) -> impl Iterator<Item = &str> {
+        self.slots.iter().filter(|s| !s.gone()).map(|s| s.card.name())
+    }
+
+    /// Le prese MIDI: scheda, nome, vero se da lì arriva.
+    pub fn keys(&self) -> impl Iterator<Item = (Dev, &str, bool)> {
+        self.slots.iter().enumerate().flat_map(|(c, s)| s.card.keys().iter().enumerate().map(move |(p, i)| (Dev { card: c as u8, port: p as u8 }, s.card.name(), *i)))
+    }
+
+    /// Fa ascoltare a `ear` i messaggi MIDI di una presa, o di tutte. Si toglie con `detach`.
+    pub fn listen(&mut self, app: u16, from: Option<Dev>, ear: Ear) -> Result<u32, Error> {
+        let quota = self.quota(app);
+        if self.used(app) >= quota.streams as usize || matches!(&ear, Ear::Pipe(p) if p.cap() > quota.bytes as usize) {
+            return Err(Error::NoSpace);
+        }
+        if matches!(&ear, Ear::Live(id) if !self.streams.iter().any(|s| s.id == *id && s.app == app)) {
+            return Err(Error::Unsupported);
+        }
+        self.next += 1;
+        self.ears.push(Listener { id: self.next, app, from, ear });
+        // I tasti giù passano a chi ascolta adesso: lo strumento di casa non li vedrebbe più alzarsi.
+        if let Some(h) = self.house {
+            (0..16).for_each(|ch| self.note(h, Msg::hush(ch)));
+        }
+        Ok(self.next)
+    }
+
+    /// Dà le tastiere che nessuno ascolta allo strumento `id` (un `Source::Live`).
+    pub fn house(&mut self, id: Option<u32>) {
+        self.house = id;
+    }
+
+    /// Uno strumento del motore, per chi l'ha attaccato.
+    pub fn live<T: Play>(&mut self, id: u32) -> Option<&mut T> {
+        match &mut self.stream(id)?.src {
+            Source::Live(g) => (&mut **g as &mut dyn Any).downcast_mut(),
+            _ => None,
+        }
+    }
+
+    /// Manda un messaggio MIDI a una presa, al prossimo giro. Falso: non c'è, o la coda è piena.
+    pub fn say(&mut self, to: Dev, m: Msg) -> bool {
+        let Some(s) = self.slots.get_mut(to.card as usize).filter(|s| s.card.keys().get(to.port as usize) == Some(&false)) else { return false };
+        let ok = s.said.len() < Self::SAID;
+        if ok {
+            s.said.push_back((to.port, m));
+        }
+        ok
+    }
+
+    /// Un messaggio MIDI direttamente a uno strumento del motore (tasti sullo schermo, brani).
+    pub fn note(&mut self, id: u32, m: Msg) {
+        if let Some(Source::Live(g)) = self.stream(id).map(|s| &mut s.src) {
+            g.midi(m);
+        }
+    }
+
+    fn quota(&self, app: u16) -> Quota {
+        self.quotas.iter().find(|q| q.0 == app).map_or(Self::QUOTA, |q| q.1)
+    }
+
+    /// Quanti posti della sua quota usa un'app: suoni e ascolti.
+    fn used(&self, app: u16) -> usize {
+        self.streams.iter().filter(|s| s.app == app && !s.done).count() + self.ears.iter().filter(|e| e.app == app).count()
     }
 
     /// Tutte le porte: scheda, nome, porta.
@@ -232,15 +371,13 @@ impl Engine {
     /// Attacca un suono (o, su un ingresso, una registrazione) di `app` alla porta `to`. `live`: il
     /// tubo lo riempie un altro orologio, e il motore gli va dietro. Ritorna il numero del suono.
     pub fn attach(&mut self, app: u16, to: To, cfg: Config, src: Source, live: bool) -> Result<u32, Error> {
-        let (dev, auto) = match to {
-            To::Port(d) => (d, false),
-            To::Out => (self.default_port(false).ok_or(Error::Unsupported)?, true),
-            To::In => (self.default_port(true).ok_or(Error::Unsupported)?, true),
+        let dev = match to {
+            To::Port(d) => d,
+            _ => self.default_port(to == To::In).ok_or(Error::Unsupported)?,
         };
         let input = self.port(dev).ok_or(Error::Unsupported)?.input;
-        let quota = self.quotas.iter().find(|q| q.0 == app).map_or(Self::QUOTA, |q| q.1);
-        let full = self.streams.iter().filter(|s| s.app == app && !s.done).count() >= quota.streams as usize;
-        if full || matches!(&src, Source::Pipe(p) if p.cap() > quota.bytes as usize) {
+        let quota = self.quota(app);
+        if self.used(app) >= quota.streams as usize || matches!(&src, Source::Pipe(p) if p.cap() > quota.bytes as usize) {
             return Err(Error::NoSpace);
         }
         if cfg.ch == 0 || cfg.ch as usize > CH || (input && matches!(src, Source::Live(_))) {
@@ -249,7 +386,7 @@ impl Engine {
         let seat = self.seat(dev, cfg, live)?;
         self.next += 1;
         let servo = live.then_some((0, 0, 0));
-        self.streams.push(Stream { id: self.next, app, auto, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, servo, frames: 0, starved: 0, fed: false, done: false });
+        self.streams.push(Stream { id: self.next, app, to, input, seat, cfg, src, vol: Ramp { now: UNITY, to: UNITY }, gain: UNITY, held: false, servo, frames: 0, starved: 0, fed: false, done: false });
         Ok(self.next)
     }
 
@@ -280,7 +417,8 @@ impl Engine {
     fn open(&mut self, d: Dev, cfg: Config) -> Result<(), Error> {
         let s = &mut self.slots[d.card as usize];
         let (p, l) = (d.port as usize, &mut s.lines[d.port as usize]);
-        let vol = l.take().map_or(Ramp { now: UNITY, to: UNITY }, |l| {
+        let new = if s.card.ports()[p].input { UNITY } else { self.loud };
+        let vol = l.take().map_or(Ramp { now: new, to: new }, |l| {
             s.card.close(p);
             l.vol
         });
@@ -296,8 +434,9 @@ impl Engine {
         self.streams.iter_mut().find(|s| s.id == id)
     }
 
-    /// Stacca un suono: sfuma in un blocco, poi `rest` lo libera.
+    /// Stacca un suono: sfuma in un blocco, poi `rest` lo libera. O toglie un ascolto MIDI.
     pub fn detach(&mut self, id: u32) {
+        self.ears.retain(|e| e.id != id);
         if let Some(s) = self.stream(id) {
             (s.vol.to, s.done) = (0, true);
         }
@@ -306,7 +445,28 @@ impl Engine {
     /// Volume di un suono, Q16 (`UNITY` = com'è).
     pub fn volume(&mut self, id: u32, gain: i32) {
         if let Some(s) = self.stream(id).filter(|s| !s.done) {
-            s.vol.to = gain.clamp(0, 4 * UNITY);
+            s.gain = gain.clamp(0, 4 * UNITY);
+            s.vol.to = if s.held { 0 } else { s.gain };
+        }
+    }
+
+    /// Ferma un suono dov'è (sfuma in un blocco), o lo fa ripartire. Una porta con soli suoni fermi riposa.
+    pub fn hold(&mut self, id: u32, on: bool) {
+        let Some(s) = self.stream(id).filter(|s| !s.done && s.held != on) else { return };
+        (s.held, s.vol.to) = (on, if on { 0 } else { s.gain });
+        let d = s.seat.dev;
+        if !on && self.line(d).is_none() {
+            self.settle();
+        }
+    }
+
+    /// Il volume del computer: ogni uscita, anche quelle che si apriranno.
+    pub fn loud(&mut self, gain: i32) {
+        self.loud = gain.clamp(0, 4 * UNITY);
+        for s in &mut self.slots {
+            for (l, _) in s.lines.iter_mut().zip(s.card.ports()).filter(|x| !x.1.input) {
+                l.iter_mut().for_each(|l| l.vol.to = self.loud);
+            }
         }
     }
 
@@ -341,9 +501,14 @@ impl Engine {
         }
     }
 
+    /// Fotogrammi presi finora a un suono (`Status::frames`, anche a porta chiusa).
+    pub fn taken(&self, id: u32) -> u64 {
+        self.streams.iter().find(|s| s.id == id).map_or(0, |s| s.frames)
+    }
+
     pub fn status(&self, id: u32) -> Option<Status> {
         let s = self.streams.iter().find(|s| s.id == id)?;
-        let l = self.slots[s.seat.dev.card as usize].lines[s.seat.dev.port as usize].as_ref()?;
+        let l = self.slots.get(s.seat.dev.card as usize)?.lines.get(s.seat.dev.port as usize)?.as_ref()?;
         let filter = s.seat.rate.delay() as u64 * 1_000_000 / s.cfg.rate as u64;
         Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + filter as u32, starved: s.starved })
     }
@@ -385,14 +550,24 @@ impl Engine {
 
     /// Vero se il giro ha qualcosa da fare.
     pub fn busy(&self) -> bool {
-        self.slots.iter().any(|s| s.lines.iter().any(Option::is_some))
+        self.slots.iter().any(|s| s.lines.iter().any(Option::is_some) || !s.card.keys().is_empty())
     }
 
     /// Un giro. Dentro l'interrupt: niente memoria presa o resa. `dt_us` è il tempo dal giro prima.
     pub fn tick(&mut self, dt_us: u64) {
-        let Engine { slots, streams, acc, tmp, .. } = self;
+        self.clock += dt_us;
+        let Engine { slots, streams, ears, house, clock, acc, tmp, .. } = self;
         let (acc, tmp) = (&mut acc[..], &mut tmp[..]);
-        for (c, Slot { card, lines }) in slots.iter_mut().enumerate() {
+        // Prima il MIDI: una nota appena arrivata suona già in questo giro.
+        for (c, Slot { card, said, .. }) in slots.iter_mut().enumerate().filter(|s| !s.1.card.keys().is_empty()) {
+            while said.front().is_some_and(|&(p, m)| card.say(p, m)) {
+                said.pop_front();
+            }
+            while let Some((port, msg)) = card.hear() {
+                tell(ears, *house, streams, Heard { at_us: *clock, from: Dev { card: c as u8, port }, msg });
+            }
+        }
+        for (c, Slot { card, lines, .. }) in slots.iter_mut().enumerate() {
             for (p, l) in lines.iter_mut().enumerate() {
                 let Some(l) = l else { continue };
                 let port = card.ports()[p];
@@ -400,7 +575,7 @@ impl Engine {
                 l.clock(pos, dt_us);
                 let dev = Dev { card: c as u8, port: p as u8 };
                 let mut mine = false;
-                for s in streams.iter_mut().filter(|s| s.seat.dev == dev) {
+                for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
                     mine = true;
                     s.follow(dt_us);
                 }
@@ -418,9 +593,27 @@ impl Engine {
     /// Fuori dal giro, ogni tanto: libera i suoni finiti, chiude le porte che riposano, ascolta le
     /// prese. Vero se le porte sono cambiate.
     pub fn rest(&mut self) -> bool {
-        self.streams.retain(|s| !(s.done && s.vol.now == 0));
+        // Chi stava su una scheda staccata non sfuma: nessuno lo suona più.
+        let gone = |s: &Stream| self.slots[s.seat.dev.card as usize].gone();
+        self.streams.retain(|s| !(s.done && (s.vol.now == 0 || gone(s))));
+        self.ears.retain(|e| !matches!(e.ear, Ear::Live(id) if self.streams.iter().all(|s| s.id != id)));
         let mut changed = false;
-        for s in &mut self.slots {
+        for (k, s) in self.slots.iter_mut().enumerate() {
+            if !s.card.alive() {
+                for p in (0..s.lines.len()).filter(|&p| s.lines[p].is_some()) {
+                    s.card.close(p);
+                }
+                // I tasti rimasti giù non si alzeranno più.
+                for (p, _) in s.card.keys().iter().enumerate().filter(|k| *k.1) {
+                    for ch in 0..16 {
+                        tell(&self.ears, self.house, &mut self.streams, Heard { at_us: self.clock, from: Dev { card: k as u8, port: p as u8 }, msg: Msg::hush(ch) });
+                    }
+                }
+                let name = String::from(s.card.name());
+                *s = Slot { card: Box::new(Gone(name)), lines: Vec::new(), said: VecDeque::new() };
+                changed = true;
+                continue;
+            }
             for (p, l) in s.lines.iter_mut().enumerate() {
                 if l.as_ref().is_some_and(|l| l.idle_us > Self::REST_US) {
                     s.card.close(p);
@@ -435,16 +628,45 @@ impl Engine {
         changed
     }
 
-    /// I suoni senza porta scelta vanno dove si sente adesso.
+    /// Ogni suono va dove vuole stare; se quella porta non c'è, o non ne ha scelta una, dove si sente adesso.
     fn settle(&mut self) {
         for i in 0..self.streams.len() {
             let s = &self.streams[i];
             let (cfg, live) = (s.cfg, s.servo.is_some());
-            let Some(d) = self.default_port(s.input).filter(|d| s.auto && !s.done && *d != s.seat.dev) else { continue };
+            let own = if let To::Port(d) = s.to { Some(d).filter(|d| self.port(*d).is_some()) } else { None };
+            let (input, done, now) = (s.input, s.done, s.seat.dev);
+            let Some(d) = own.or_else(|| self.default_port(input)).filter(|d| !done && (*d != now || self.line(*d).is_none())) else { continue };
             if let Ok(seat) = self.seat(d, cfg, live) {
                 self.streams[i].seat = seat;
             }
         }
+    }
+}
+
+impl Slot {
+    /// Staccata: non ha più niente.
+    fn gone(&self) -> bool {
+        self.card.ports().is_empty() && self.card.keys().is_empty()
+    }
+}
+
+/// Dà un messaggio MIDI a chi ascolta la sua presa; se non c'è nessuno, allo strumento di casa.
+fn tell(ears: &[Listener], house: Option<u32>, streams: &mut [Stream], h: Heard) {
+    let mut live = |id: u32| {
+        if let Some(Source::Live(g)) = streams.iter_mut().find(|s| s.id == id).map(|s| &mut s.src) {
+            g.midi(h.msg);
+        }
+    };
+    let mut heard = false;
+    for e in ears.iter().filter(|e| e.from.is_none_or(|d| d == h.from)) {
+        heard = true;
+        match &e.ear {
+            Ear::Pipe(p) => h.put(p),
+            Ear::Live(id) => live(*id),
+        }
+    }
+    if let Some(id) = house.filter(|_| !heard) {
+        live(id);
     }
 }
 
@@ -491,7 +713,7 @@ impl Line {
             let n = BLOCK.min((end - self.at) as usize).min(self.size as usize - i);
             let acc = &mut acc[..n * ch];
             acc.fill(0);
-            for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !(s.done && s.vol.now == 0)) {
+            for s in streams.iter_mut().filter(|s| s.seat.dev == dev && !s.still()) {
                 s.render(acc, n, ch);
             }
             let g = self.vol;
@@ -537,6 +759,11 @@ impl Ramp {
 }
 
 impl Stream {
+    /// Finito o in pausa, e già sfumato.
+    fn still(&self) -> bool {
+        (self.done || self.held) && self.vol.now == 0
+    }
+
     /// `n` fotogrammi del suono sommati in `acc`, che ha `ch` canali.
     fn render(&mut self, acc: &mut [i64], n: usize, ch: usize) {
         let sc = self.cfg.ch as usize;

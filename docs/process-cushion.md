@@ -87,7 +87,8 @@ binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verif
 ## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
 Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
-processi, rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono), memoria
+processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
+quello condiviso in scrittura torna nel file a `msync`, `munmap`, `exec` o uscita), `inotify` che non segnala mai niente, memoria
 copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali (anche i processi, per `htop`). ELF fissi e PIE, statici e con `ld.so`.
 
 Provata su un PC con `ptrace` al posto del kernel (`cushion/tests/host`): i programmi sono quelli **veri di Ubuntu**, non
@@ -98,9 +99,9 @@ ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `p
 |---|---|
 | Porte in ascolto, UDP oltre al DNS | niente server, niente `ping` |
 | Pagine W+X | niente JIT (Node normale, Java, LuaJIT) |
-| Memoria condivisa fra processi, `mmap` condiviso in scrittura | niente server grafici, alcuni database |
-| Hard link, `inotify`, `signalfd` | errore pulito, quasi tutti ripiegano |
-| Schermo (X11, Wayland) | solo programmi da terminale |
+| Memoria System V, pseudo-terminali (`/dev/ptmx`) | niente alcuni database, `tmux`, altri terminali |
+| Hard link, `signalfd` | errore pulito, quasi tutti ripiegano |
+| X11, scheda video | partono le app che parlano Wayland, disegnate dal processore ([compat-layer.md](compat-layer.md) §0.3) |
 | ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
 **Dal Terminale:** `./programma` (anche in catena, con `>`, `<`, `&&`, `$(...)`). La finestra fa da xterm (`desk/src/vt.rs`:
@@ -108,8 +109,13 @@ colori, `vi`, `less`), la riga di comando riprende quando il programma ha finito
 è e i file scritti nella riga, al loro percorso vero (`desk/src/linux.rs`: `Root`); il resto è una radice finta in memoria.
 Chiudere la finestra ferma tutti i suoi processi. Dentro `$(...)`, script e `xargs` ha due secondi.
 
-**Memoria:** al massimo tre quarti delle pagine libere all'avvio; sotto 8 MB liberi il programma si ferma, non il sistema. I file
-creati in memoria hanno un tetto (metà del heap libero) e quelli cancellati lo ridanno subito.
+**Memoria:** al massimo tre quarti delle pagine libere all'avvio; sotto 8 MB liberi il programma si ferma, non il sistema. Le pagine
+vengono dalla riserva sotto 1 GB e, finita quella, in prestito dalla memoria unificata (`unimem::lend`,
+[fusion-memory.md](fusion-memory.md) §7), che le riprende appena il programma le lascia. Anche i file creati in memoria sono fatti
+di queste pagine, con lo stesso tetto, e `mmap` di un file usa le sue senza copiarle.
+
+**Velocità:** `vfork` presta la memoria del padre invece di copiarla; chi scrive in fila riceve 16 pagine per volta; l'ora si legge
+senza entrare nel sistema (`apps/linux/vdso.s`, una pagina uguale per tutti, sui cicli della CPU).
 
 Test: `cd cushion && cargo test --release` (usa i programmi del PC); `cargo test --release --test linux` in `desk/`. Nel kernel: riga `[ok] programma Linux in ring 3` di
 `x86/scripts/test-qemu.sh` (`apps/linux/ciao.s`, `apps/linux/muro.s`: processi, copia alla scrittura, kernel fuori dalle tabelle).
@@ -120,7 +126,7 @@ con `Proc::win` ha le funzioni di Windows al posto delle chiamate di Linux.
 ## 7. Fasi
 
 1. **Fatta:** traduttore e politica misurata.
-2. **Fatta (x86-64):** `Session`, spazio di indirizzi separato, pagine a 4 KB (`mem::FRAMES`: la RAM fra 288 MB e 1 GB).
+2. **Fatta (x86-64):** `Session`, spazio di indirizzi separato, pagine a 4 KB (`mem::FRAMES`, poi la memoria unificata).
 3. **Fatta:** programmi Linux dal Terminale.
 4. **Fatta:** app `.hlw` ([compat-layer.md](compat-layer.md) §0).
 5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.

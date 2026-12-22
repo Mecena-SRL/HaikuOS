@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, segmenti, verb, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, S_OROLOGIO, button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, segmenti, verb, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -354,8 +354,8 @@ impl Cal {
         }
         let rows = self.agenda();
         if rows.is_empty() {
-            let none = if self.find.as_deref().is_some_and(|f| !f.is_empty()) { "Nessun risultato" } else { "Nessun evento" };
-            label(o, r[0], y + 24, r[2], 0, TEXT3, 0, none);
+            let (k, t, f) = if self.find.as_deref().is_some_and(|f| !f.is_empty()) { (S_CERCA, "Nessun risultato", "Prova con un'altra parola.") } else { (S_OROLOGIO, "Nessun evento", "I prossimi impegni stanno qui, giorno per giorno.") };
+            vuoto(o, &self.m, [r[0], y, r[2], r[1] + r[3] - y], k, t, f, "");
             return;
         }
         self.row = self.row.min(rows.len() - 1);

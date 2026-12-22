@@ -1,5 +1,6 @@
 //! Programmi Windows nel layer: il programma di prova del kernel (`apps/win/ciao.c`), solo o con quelli Linux.
 mod host;
+use haiku_cushion::{files::{Files, Tree, What}, screen::Event, Session};
 use host::{run, Real};
 
 const CIAO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/bin/win-ciao-x86_64.exe");
@@ -29,6 +30,13 @@ fn libreria_c() {
     let r = run(&mut Real::new(), d.to_str().unwrap(), &[&bin("win-libc-x86_64.exe"), "a b", "\"c\"", "x\\", ""], "", None, |_| {});
     std::fs::remove_dir_all(&d).unwrap();
     assert_eq!((r.out.as_str(), r.code), ("[a b][\"c\"][x\\][]\n0 errori\nfine\n", 0), "{}", r.err);
+
+    // Nel mondo tutto finto, come nel kernel: dei file che ha cancellato, anche alla fine, non resta niente.
+    let mut f = Tree::default();
+    f.put("/x/libc.exe", What::File, std::fs::read(bin("win-libc-x86_64.exe")).unwrap(), true).unwrap();
+    let prima = f.used();
+    let r = run(&mut f, "/x", &["/x/libc.exe"], "", None, |_| {});
+    assert_eq!((r.code, f.used()), (0, prima), "{}{}", r.out, r.err);
 }
 
 /// Un programma con la sua `.dll` accanto, e `pthread` (`apps/win/dll.c`).
@@ -48,4 +56,127 @@ fn eccezioni() {
     }
     let r = run(&mut Real::new(), "/tmp", &[&bin("win-cpp-x86_64.exe"), "x"], "", None, |_| {});
     assert!(r.code == 3 && r.err.contains("terminate called after throwing an instance of 'int'"), "{} {}", r.code, r.err);
+}
+
+/// I caratteri che la scrivania mette dove Windows li tiene.
+fn caratteri(r: &Real) {
+    for (n, p) in [("inter", "Inter/Inter-Regular-Latin.ttf"), ("interb", "Inter/Inter-SemiBold-Latin.ttf"), ("mono", "JetBrainsMono/JetBrainsMono-Regular.ttf")] {
+        let b = std::fs::read(format!("{}/../fonts/{p}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        r.tree.borrow_mut().put(&format!("/Windows/Fonts/{n}.ttf"), What::File, b, false).unwrap();
+    }
+}
+
+/// Le finestre (`apps/huser`), provate da `apps/win/finestra.c`: gli eventi che darebbe la scrivania, uno ogni volta che
+/// il programma è fermo. Con `FOTO=cartella` salva quello che si vede.
+#[test]
+fn finestra() {
+    let foto = |s: &Session, n: &str| {
+        let (Ok(d), Some(w)) = (std::env::var("FOTO"), s.screen.windows.first()) else { return };
+        let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+        std::fs::write(format!("{d}/{n}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
+    };
+    let click = |x, y, down| Event::Button { x, y, which: 0, down };
+    let key = |code, char: char, down| Event::Key { code, char: char as u32, down, mods: 0 };
+    let passi = [
+        vec![Event::Focus(true)],
+        vec![key(67, 'c', true), key(67, 'c', false), key(0, 'è', true)],
+        vec![Event::Move { x: 60, y: 245 }, click(60, 245, true)],
+        vec![click(60, 245, false)],
+        vec![click(200, 240, true), Event::Move { x: 260, y: 260 }],
+        vec![Event::Move { x: 300, y: 235 }, click(300, 235, false)],
+        vec![Event::Size { w: 500, h: 300 }],
+        vec![Event::Close],
+    ];
+    let r = Real::new();
+    caratteri(&r);
+    let (mut n, mut calmo, mut visto) = (0, 0, 0);
+    let (mut r, mut colori, mut titolo) = (r, Vec::new(), String::new());
+    let d = run(&mut r, "/tmp", &[&bin("win-finestra-x86_64.exe"), "/finestra.txt"], "", None, |s| {
+        let Some(w) = s.screen.windows.first() else { return };
+        calmo = if w.shown == visto { calmo + 1 } else { 0 };
+        visto = w.shown;
+        if calmo < 100 || visto == 0 {
+            return;
+        }
+        if n > passi.len() {
+            return;
+        }
+        foto(s, &n.to_string());
+        let w = &s.screen.windows[0];
+        // Il fondo, il riquadro che si preme, il tondo giallo, la riga tirata col mouse.
+        let p = |x: i32, y: i32| w.px[(y * w.w + x) as usize] & 0xFF_FFFF;
+        colori.push([p(5, 5), p(30, 236), p(150, 110), p(230, 250)]);
+        titolo.clone_from(&w.title);
+        let id = s.screen.windows[0].id;
+        passi.get(n).into_iter().flatten().for_each(|e| s.screen.send(id, *e));
+        (n, calmo) = (n + 1, 0);
+    });
+    assert_eq!((d.out.as_str(), d.code), ("", 5), "{} {}", d.err, d.missing);
+    let (carta, faccia, blu, giallo) = (0xFF_FFFF, 0xF3_F1EE, 0x2B_59E8, 0xFA_D250);
+    let mut attesi = [[carta, faccia, giallo, carta]; 8];
+    attesi[3][1] = blu;
+    attesi[5..].iter_mut().for_each(|a| a[3] = 0);
+    assert_eq!(colori, attesi);
+    assert_eq!(titolo, "Cliccato");
+    let id = r.child(0, "finestra.txt").unwrap();
+    assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ntasto 231\ncomando 7\nmisura 500 300\nchiusa\n");
+}
+
+/// Controlli e dialoghi, provati da `apps/win/controlli.c`: ogni passo è quello che farebbe una persona.
+#[test]
+fn controlli() {
+    let r = Real::new();
+    caratteri(&r);
+    let click = |x, y| [vec![Event::Move { x, y }, Event::Button { x, y, which: 0, down: true }], vec![Event::Button { x, y, which: 0, down: false }]];
+    let key = |code: u8, mods| vec![vec![Event::Key { code, char: 0, down: true, mods }, Event::Key { code, char: 0, down: false, mods }]];
+    let testo = |t: &str| vec![t.chars().map(|c| Event::Key { code: if c == '\r' { 13 } else { 0 }, char: c as u32, down: true, mods: 0 }).collect::<Vec<_>>()];
+    let ctrl = |c: u8| vec![vec![Event::Key { code: c, char: c as u32 & 31, down: true, mods: 2 }, Event::Key { code: c, char: 0, down: false, mods: 2 }]];
+    let mut passi: std::collections::VecDeque<Vec<Event>> = [
+        vec![vec![Event::Focus(true)]],
+        // Le due caselle, passando da una all'altra col tasto Tab. Dalla prima si copia, da quella segreta no.
+        testo("Ivan"), ctrl(b'A'), ctrl(b'C'), key(9, 0), testo("segreto"), ctrl(b'A'), ctrl(b'C'),
+        // Il menu a tendina: si apre, si sceglie «Uva».
+        click(200, 94).to_vec(), click(120, 168).to_vec(),
+        // Una città che non c'è nell'elenco.
+        key(9, 0), testo("Lecce"),
+        click(36, 186).to_vec(), click(144, 186).to_vec(), click(144, 210).to_vec(), click(144, 210).to_vec(),
+        // Elenchi: la terza voce; poi dalla seconda alla quarta con Maiusc.
+        click(290, 64).to_vec(), click(420, 45).to_vec(), key(0x28, 1), key(0x28, 1),
+        // La barra: una pagina a destra.
+        click(200, 283).to_vec(),
+        // In fondo alla casella grande, una riga nuova e poi due incollate.
+        click(300, 200).to_vec(), key(0x23, 2), testo("\r"), ctrl(b'V'),
+        // L'avviso: No.
+        click(58, 331).to_vec(), key(9, 0), key(13, 0),
+        click(369, 331).to_vec(),
+    ].concat().into();
+    let mut r = r;
+    let (mut n, mut calmo, mut visto, mut copiato) = (0, 0, 0, Vec::new());
+    let d = run(&mut r, "/tmp", &[&bin("win-controlli-x86_64.exe"), "/controlli.txt"], "", None, |s| {
+        let v: u32 = s.screen.windows.iter().map(|w| w.shown.wrapping_mul(31).wrapping_add(w.id)).fold(0, u32::wrapping_add);
+        calmo = if v == visto { calmo + 1 } else { 0 };
+        visto = v;
+        if calmo < 100 || visto == 0 { return; }
+        if let Ok(d) = std::env::var("FOTO") {
+            for (i, w) in s.screen.windows.iter().enumerate() {
+                let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+                std::fs::write(format!("{d}/{n:02}-{i}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
+            }
+        }
+        (n, calmo) = (n + 1, 0);
+        // Gli eventi vanno alla finestra di sopra; un elenco aperto ha il mouse nella sua, coi punti di quella sotto.
+        let Some(id) = s.screen.windows.iter().rev().find(|w| !w.popup).map(|w| w.id) else { return };
+        if core::mem::take(&mut s.screen.copied) {
+            copiato.push(core::mem::replace(&mut s.screen.clip, "Terza\nQuarta".into()));
+        }
+        passi.pop_front().into_iter().flatten().for_each(|e| s.screen.send(id, e));
+    });
+    assert_eq!((d.out.as_str(), d.err.as_str(), d.missing.as_str(), d.code), ("", "", "", 3));
+    assert_eq!(copiato, ["Ivan"]);
+    let id = r.child(0, "controlli.txt").unwrap();
+    let detto = String::from_utf8_lossy(&r.tree.borrow().data(id)).into_owned();
+    let (avvisi, resto) = detto.split_once("\nrisposta ").unwrap();
+    // I tre menu e pulsanti, coi loro avvisi: aperto, scelto, chiuso.
+    assert!(avvisi.contains("12:7 12:9 12:8 12:1 ") && avvisi.contains("20:0 23:0 24:0 24:0 ") && avvisi.ends_with("40:0 "), "{avvisi}");
+    assert_eq!(resto, "7\n\n10 [Ivan]\n11 [segreto]\n12 [Uva]\n13 [Lecce]\n100120\nelenco 2, scelte 1 2 3\nrighe 5, la seconda [capo da sola nella casella.]\nbarra 10\n");
 }

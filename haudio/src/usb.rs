@@ -1,17 +1,20 @@
 //! Schede USB: Audio Class 1 e 2, da una cuffia a un'interfaccia da studio, uscite e ingressi, con
-//! l'orologio della scheda. Qui ci sono i pacchetti; il controller USB sta dietro a `Host`, e finché
+//! l'orologio della scheda; e USB MIDI, da sola (tastiere) o insieme all'audio. Qui ci sono i pacchetti; il controller USB sta dietro a `Host`, e finché
 //! suona non serve altro: si accodano pacchetti e si leggono quelli finiti, dentro il giro del motore.
 use alloc::{boxed::Box, collections::VecDeque, string::String, vec, vec::Vec};
 use haiku_uac::{self as uac, Device, Stream, Version};
+use haiku_usb::desc::Transfer;
 use haiku_usb::setup::{self, Setup};
 
 use crate::fmt::Fmt;
 use crate::hal::{Card, Config, Error, Kind, Mem, Port, RATES};
+use crate::midi::Msg;
 
 /// Un endpoint da accendere, com'è nel descrittore.
 #[derive(Clone, Copy, Debug)]
 pub struct Pipe {
     pub ep: u8,
+    pub kind: Transfer,
     /// `wMaxPacketSize`, con le transazioni in più nei bit 11 e 12.
     pub max: u16,
     pub interval: u8,
@@ -21,7 +24,7 @@ pub struct Pipe {
 #[derive(Clone, Copy, Debug)]
 pub struct Done {
     pub ep: u8,
-    /// Il numero dato a `send`: anche tutti quelli prima sono finiti.
+    /// Il numero dato a `send`: anche tutti quelli prima, dello stesso endpoint, sono finiti.
     pub tag: u32,
     pub len: usize,
     pub ok: bool,
@@ -35,7 +38,7 @@ pub trait Host: Send {
     fn control(&mut self, s: Setup, data: &mut [u8]) -> Option<usize>;
     /// Richiesta senza dati di ritorno, una alla volta: la fine arriva da `done`.
     fn ask(&mut self, s: Setup, data: &[u8]);
-    /// Accende gli endpoint isocroni `add` e spegne quelli in `drop`.
+    /// Accende gli endpoint `add` e spegne quelli in `drop`.
     fn pipes(&mut self, add: &[Pipe], drop: &[u8]) -> bool;
     /// Accoda un pacchetto fatto di uno o più pezzi (indirizzo per la scheda, byte), nessuno a cavallo di
     /// 64 KB. `tell`: dire quando è finito. Dal giro del motore.
@@ -114,6 +117,44 @@ impl Run {
     }
 }
 
+/// Un endpoint MIDI, sempre acceso. Una presa per cavo.
+struct Tap {
+    m: uac::Midi,
+    input: bool,
+    /// Numero della sua prima presa.
+    first: u8,
+    mem: Mem,
+    sent: u32,
+    got: u32,
+    /// Byte già messi nel posto che sta per partire.
+    fill: usize,
+    /// Un trasferimento è andato male: l'endpoint è fermo finché `poll` non lo rifà.
+    stuck: bool,
+}
+
+impl Tap {
+    const SLOTS: u32 = 4;
+    fn slot(&self, tag: u32) -> usize {
+        (tag % Self::SLOTS) as usize * self.m.max_packet as usize
+    }
+    fn pipe(&self) -> Pipe {
+        Pipe { ep: self.m.endpoint, kind: if self.m.interrupt { Transfer::Interrupt } else { Transfer::Bulk }, max: self.m.max_packet, interval: self.m.interval }
+    }
+    /// Consegna un posto di `len` byte.
+    fn send(&mut self, host: &mut dyn Host, len: usize) {
+        host.send(self.m.endpoint, &[(self.mem.bus + self.slot(self.sent) as u64, len as u32)], self.sent, true);
+        host.kick(self.m.endpoint);
+        (self.sent, self.fill) = (self.sent.wrapping_add(1), 0);
+    }
+    /// Da capo: un ingresso mette in coda tutti i suoi posti.
+    fn start(&mut self, host: &mut dyn Host) {
+        (self.sent, self.got, self.fill, self.stuck) = (0, 0, 0, false);
+        for _ in 0..if self.input { Self::SLOTS } else { 0 } {
+            self.send(host, self.m.max_packet as usize);
+        }
+    }
+}
+
 struct Job {
     ask: (Setup, [u8; 4]),
     /// La porta che parte quando è fatto.
@@ -128,7 +169,13 @@ pub struct Usb {
     lanes: Vec<Lane>,
     runs: Vec<Option<Run>>,
     jobs: VecDeque<Job>,
+    taps: Vec<Tap>,
+    keys: Vec<bool>,
+    heard: VecDeque<(u8, Msg)>,
 }
+
+/// Messaggi MIDI arrivati in un giro: di più non ne suona nessuno.
+const HEARD: usize = 512;
 
 fn fmt(s: &Stream) -> Option<Fmt> {
     Some(match s.subslot {
@@ -174,14 +221,28 @@ impl Usb {
                 }
             }
         }
-        if lanes.is_empty() {
-            return Err(host);
-        }
         for l in &lanes {
             open_up(&mut *host, &dev, &dev.streams[l.alts[0]]);
         }
+        let (mut taps, mut keys) = (vec![], vec![]);
+        // Le alternative dopo la prima parlano MIDI 2.0.
+        for m in dev.midi.iter().filter(|m| m.max_packet >= 4 && dev.midi.iter().all(|o| o.iface != m.iface || o.alt >= m.alt)) {
+            let Some(mem) = host.dma(Tap::SLOTS as usize * m.max_packet as usize) else { break };
+            let mut t = Tap { m: *m, input: m.endpoint & 0x80 != 0, first: keys.len() as u8, mem, sent: 0, got: 0, fill: 0, stuck: false };
+            if (m.alt != 0 && host.control(setup::set_interface(m.iface, m.alt), &mut []).is_none()) || !host.pipes(&[t.pipe()], &[]) {
+                host.free(t.mem);
+                continue;
+            }
+            keys.extend((0..m.cables).map(|_| t.input));
+            t.start(&mut *host);
+            taps.push(t);
+        }
+        if lanes.is_empty() && taps.is_empty() {
+            return Err(host);
+        }
         let runs = lanes.iter().map(|_| None).collect();
-        Ok(Usb { host, name, dev, ports, lanes, runs, jobs: VecDeque::with_capacity(32) })
+        let heard = VecDeque::with_capacity(if taps.is_empty() { 0 } else { HEARD });
+        Ok(Usb { host, name, dev, ports, lanes, runs, jobs: VecDeque::with_capacity(32), taps, keys, heard })
     }
 
     fn job(&mut self, ask: (Setup, [u8; 4]), go: Option<usize>) {
@@ -212,9 +273,9 @@ impl Usb {
         let size = (c.rate as usize / 5).min((64 << 10) / frame).max(c.rate as usize / 20);
         let (slots, slot) = if s.playback { (BACK, 16) } else { ((pps as u32 / 60).clamp(8, 128), max.next_power_of_two()) };
         let fb = if s.playback { s.feedback } else { 0 };
-        let mut add = vec![Pipe { ep: s.endpoint, max: s.max_packet, interval: s.interval }];
+        let mut add = vec![Pipe { ep: s.endpoint, kind: Transfer::Isochronous, max: s.max_packet, interval: s.interval }];
         if fb != 0 {
-            add.push(Pipe { ep: fb, max: 4, interval: s.feedback_interval.max(1) });
+            add.push(Pipe { ep: fb, kind: Transfer::Isochronous, max: 4, interval: s.feedback_interval.max(1) });
         }
         let mem = self.host.dma(slots as usize * slot + size * frame).ok_or(Error::NoSpace)?;
         if !self.host.pipes(&add, &[]) {
@@ -309,6 +370,20 @@ impl Usb {
                     self.start(p);
                 }
                 self.ask();
+                continue;
+            }
+            if let Some(t) = self.taps.iter_mut().find(|t| t.m.endpoint == d.ep) {
+                t.got = t.got.wrapping_add(1);
+                t.stuck |= !d.ok;
+                if t.input && d.ok {
+                    let at = t.slot(d.tag);
+                    for p in t.mem.bytes()[at..at + d.len].chunks_exact(4) {
+                        if let Some((cable, m)) = Msg::from_usb([p[0], p[1], p[2], p[3]]).filter(|m| m.0 < t.m.cables && self.heard.len() < HEARD) {
+                            self.heard.push_back((t.first + cable, m));
+                        }
+                    }
+                    t.send(&mut *self.host, t.m.max_packet as usize);
+                }
                 continue;
             }
             let Some(i) = self.runs.iter().position(|r| r.as_ref().is_some_and(|r| r.ep == d.ep || r.fb == d.ep)) else { continue };
@@ -437,6 +512,15 @@ fn open_up(host: &mut dyn Host, dev: &Device, s: &Stream) {
     }
 }
 
+impl Drop for Usb {
+    fn drop(&mut self) {
+        for t in self.taps.drain(..) {
+            self.host.pipes(&[], &[t.m.endpoint]);
+            self.host.free(t.mem);
+        }
+    }
+}
+
 impl Card for Usb {
     fn name(&self) -> &str {
         &self.name
@@ -534,8 +618,51 @@ impl Card for Usb {
         }
     }
 
+    fn keys(&self) -> &[bool] {
+        &self.keys
+    }
+
+    fn hear(&mut self) -> Option<(u8, Msg)> {
+        if self.heard.is_empty() {
+            for t in self.taps.iter_mut().filter(|t| t.fill > 0) {
+                t.send(&mut *self.host, t.fill);
+            }
+            self.drain();
+        }
+        self.heard.pop_front()
+    }
+
+    fn say(&mut self, key: u8, m: Msg) -> bool {
+        let Some(t) = self.taps.iter_mut().find(|t| !t.input && (t.first..t.first + t.m.cables).contains(&key)) else { return true };
+        if t.stuck || t.sent.wrapping_sub(t.got) >= Tap::SLOTS {
+            return false;
+        }
+        let at = t.slot(t.sent) + t.fill;
+        t.mem.bytes()[at..at + 4].copy_from_slice(&m.to_usb(key - t.first));
+        t.fill += 4;
+        if t.fill + 4 > t.m.max_packet as usize {
+            t.send(&mut *self.host, t.fill);
+        }
+        true
+    }
+
+    fn alive(&self) -> bool {
+        self.host.alive()
+    }
+
     fn poll(&mut self) -> bool {
         self.host.mend();
+        for k in 0..self.taps.len() {
+            if self.taps[k].stuck && self.host.alive() {
+                let (ep, p) = (self.taps[k].m.endpoint, self.taps[k].pipe());
+                self.host.pipes(&[], &[ep]);
+                self.drain();
+                self.job((setup::clear_halt(ep), [0; 4]), None);
+                if self.host.pipes(&[p], &[]) {
+                    self.taps[k].start(&mut *self.host);
+                }
+            }
+        }
         false
     }
 }
