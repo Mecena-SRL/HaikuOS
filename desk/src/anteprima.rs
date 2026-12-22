@@ -7,7 +7,7 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::draw::{R_ALLARME, R_NUOVA, R_PRESA, R_RITRATTO, R_SCELTA, R_STELLA};
+use haiku_testo::draw::{R_ALLARME, R_NUOVA, R_PRESA, R_RITRATTO, R_SCELTA, R_STELLA, TONDO, TONDO_ACCESO};
 
 /// Le iniziali di `nome` (o `volto`) in un tondo del suo colore, sempre lo stesso.
 pub fn ritratto(p: &mut Painter, ic: Option<&mut Icons>, q: Rect, nome: &str, volto: Option<Sym>, th: &Theme) {
@@ -42,15 +42,8 @@ pub fn testata(p: &mut Painter, mut ic: Option<&mut Icons>, posa: &haiku_testo::
     for (r, &(s, parola, acceso)) in posa.comandi.iter().map(|r| q(*r)).zip(comandi) {
         let d = r.h - 3 - th.fs * 85 / 100 * 5 / 4;
         let t = Rect::new(r.cx() - d / 2, r.y, d, d);
-        let tocco = p.tocco(r);
-        let (fondo, ink) = if acceso { (fade(th.accent, 40), th.accent) } else { (crate::ui::incavo(th), th.text) };
-        p.circle(t.cx(), t.cy(), d / 2, fondo);
-        if tocco > 0 {
-            p.circle(t.cx(), t.cy(), d / 2, th.hover);
-        }
-        if let Some(ic) = ic.as_deref_mut() {
-            draw_sym(p, ic, s, t.centered(d / 2, d / 2), ink);
-        }
+        let caldo = p.tocco(r) > 0;
+        crate::ui::tondo(p, ic.as_deref_mut(), t, s, if acceso { TONDO_ACCESO } else { TONDO }, caldo, th);
         p.text_center(Rect::new(r.x, t.b() + 3, r.w, r.b() - t.b() - 3), th.fs_small, parola, if acceso { th.accent } else { th.text2 }, Weight::Regular);
     }
 }

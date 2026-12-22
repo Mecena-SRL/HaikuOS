@@ -6259,6 +6259,44 @@ fn testata_di_persona_o_cosa() {
     assert!(m.playing && !m.shuffle && m.idx == 0);
 }
 
+/// Conversazione: il campo lo tiene il sistema, Invio manda, Maiusc+Invio va a capo, la graffetta apre Foto.
+#[test]
+fn conversazione_col_campo_che_cresce() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::apps::messages::Messages;
+    haiku_desk::messaggi_dati::put("S\t1\t16\t1\t0\t0\t5\t0\t1\nC\t1\t1\t0\t0\t0\t0\t0\tMamma\t+393331112233\t-\t-\t-\t-\t\t0\t0\t\nM\t0\t5\t1\tHai mangiato?\nC\t2\t0\t0\t0\t0\t1\t0\tGiulia\taa11\t-\t-\t-\t-\t\t0\t0\t\nM\t0\t4\t1\tciao\n".into());
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Messages, None);
+    calma(&mut d);
+    let m = |d: &mut Desk| &mut unsafe { &mut *(app::<Messages>(d, id) as *mut Messages) }.c;
+    m(&mut d).go("+393331112233");
+    calma(&mut d);
+    d.type_text("Si, tranquilla");
+    calma(&mut d);
+    d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+    d.type_text("e tu?");
+    // Il cursore torna in mezzo: la lettera va lì.
+    d.key(Key::Up, Mods::NONE);
+    d.key(Key::Home, Mods::NONE);
+    d.type_text(">");
+    calma(&mut d);
+    assert_eq!(m(&mut d).compose, ">Si, tranquilla\ne tu?");
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    let c = m(&mut d);
+    assert_eq!((c.cur().unwrap().msgs.last().unwrap().text.as_str(), c.compose.as_str()), (">Si, tranquilla\ne tu?", ""));
+    // Incollato intero, con gli a capo.
+    d.type_text("uno");
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    assert_eq!(m(&mut d).compose, "uno\nuno");
+    haiku_desk::messaggi_dati::load("");
+}
+
 #[test]
 fn posta_a_tre_colonne_con_anteprima() {
     use haiku_desk::apps::mail::Mail;

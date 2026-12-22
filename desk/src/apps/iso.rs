@@ -946,7 +946,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 50] = [
+const SEGNI: [Sym; 51] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -954,7 +954,7 @@ const SEGNI: [Sym; 50] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi, Sym::Archivio,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega,
 ];
 
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
@@ -1076,6 +1076,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
         34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
         35 => th.yellow,
         36 => crate::ui::velo(th),
+        37 => crate::ui::incavo(th),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -1251,6 +1252,14 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let e = 8 + c[7] as usize;
                 let q = Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32);
                 crate::anteprima::ritratto(p, icons.as_deref_mut(), q, text(&c[8..e]), SEGNI.get(c[6] as usize).copied(), th);
+                c = &c[e..];
+            }
+            (22, 10..) if c.len() >= 10 + c[9] as usize => {
+                // Un comando tondo a solo segno: dove, segno, stato, nome.
+                let (rc, e) = (Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 5)), 10 + c[9] as usize);
+                let caldo = c[8] != haiku_testo::draw::TONDO_SPENTO && p.tocco(rc) > 0;
+                crate::ui::tondo(p, icons.as_deref_mut(), rc, SEGNI.get(c[7] as usize).copied().unwrap_or(Sym::Info), c[8], caldo, th);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
                 c = &c[e..];
             }
             (21, 12..) => {

@@ -2913,6 +2913,30 @@ fn main() {
         d.key(Key::Enter, Mods::NONE);
         shot(&mut d, &dir, "testate_musica");
     }
+    if want("conversazione") {
+        // Bolle su misura e il campo che cresce: vuoto, una riga, tre righe, più di sei.
+        let c = "C\t1\t0\t1\t0\t0\t1\t0\tGiulia\taa11bb22\t-\t-\t-\t-\t\t0\t0\t\n";
+        let m = |mine: u8, t: &str| format!("M\t{mine}\t{}\t1\t{t}\n", 1_000_000);
+        haiku_desk::messaggi_dati::put(["S\t1\t16\t1\t0\t0\t5\t0\t1\n", c].concat() + &[
+            m(0, "Ci vediamo alle dieci?"), m(1, "Sì, porto io lo schermo"), m(0, "Perfetto"), m(0, "Allora prendo le sedie da mia sorella e qualcosa da bere, così non dobbiamo fermarci per strada"),
+            m(0, "\u{5}luogo\u{5}Cinema all'aperto\u{5}via Roma 12, ore 21"), m(1, "Ok"), m(1, "Ci sono"),
+        ].concat());
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "conversazione_1");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "conversazione_1");
+        d.type_text("E anche due sedie");
+        shot(&mut d, &dir, "conversazione_2");
+        d.type_text(", che l'ultima volta non bastavano e siamo rimasti in piedi per tutto il film, te lo ricordi? Io porto anche una coperta");
+        shot(&mut d, &dir, "conversazione_3");
+        for r in ["", "uno", "due", "tre", "quattro", "cinque", "sei"] {
+            d.key(Key::Enter, Mods { shift: true, ..Mods::NONE });
+            d.type_text(r);
+        }
+        shot(&mut d, &dir, "conversazione_4");
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);
