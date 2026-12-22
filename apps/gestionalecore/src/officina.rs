@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{label, rect, user};
 use haiku_archivio::deduci::{deduci, rispondi};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
-use haiku_testo::draw::{aspetto, button, campo, occhiello, scelta, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, occhiello, scelta, ACCENT, SEP, SOFT, S_FINESTRA, S_LEGAMI, S_PIU, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
 pub const ELEMENTI: [&str; 8] = ["Casella", "Numero", "Data", "Sì o no", "Scelta", "Testo lungo", "Totale", "Riga ripetuta"];
@@ -362,7 +362,7 @@ impl Gestionale {
 
     /// Il dietro, la domanda, il Filo.
     fn paint_dietro(&mut self, o: &mut Vec<u8>, col: [i32; 4], fs: i32) {
-        let [x, mut y, iw, ih] = aspetto(o, col);
+        let [x, mut y, iw, ih] = self.posti.aspetto(o, col, &self.m);
         let (h, nota) = (y + ih, fs * 85 / 100);
         let src = self.screen.and_then(|k| self.base.screens.get(k)).map_or("", |s| s.1.as_str());
         // Un cruscotto non ha un modulo: dietro ci sono le tabelle che nomina.
