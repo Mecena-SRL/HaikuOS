@@ -156,7 +156,12 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Passi.** 1) modello dati (`Elemento`, `Info`, preferenze in `Config`); 2) «Personalizza la barra» (foglio con elementi disponibili e trascinamento); 3) righe di schede e schede fisse; 4) barra sotto a 0/1/2 righe; 5) record di protocollo per le app isolate. Tocca `desk/fogli.rs`: da fare con il thread della barra del titolo.
 
-**Fatto (primo giro).** Il menu del titolo (tasto destro) ha «Barra «verbo»» per ogni verbo dell'app (spuntato = visibile) e «Barra sotto: nessuna / una riga / due righe». `Desk::nascosti` (app, id) → righe `barra` dei tavoli; `Config::sotto` 0/1/2 (con due righe: sopra le informazioni, il percorso o il nome dell'app; sotto lo stato). Restano: foglio dedicato con trascinamento, righe di schede e schede fisse, record per le app isolate (con la tavola del thread della barra del titolo).
+**«Personalizza la barra…»** (`desk/src/desk/barra.rs`, bibbia §7; tasto destro sul titolo o menu Finestra). Sotto l'intestazione scende un cassetto con quello che l'app sa già fare: i pezzi della sua riga (`App::pezzi`), i verbi (`App::head`) e le voci dei menu che hanno un segno, loro o preso dal tasto (`SEGNI`: Ctrl+C è sempre Copia). Le app non dichiarano nulla di nuovo, quindi vale anche per quelle isolate.
+- **Gesti**: un clic mette o toglie; trascinando si mette dove serve, si cambia ordine, si porta fuori. «Filo» separa due gruppi. Coi tasti: frecce o Tab, Invio, Maiusc+←→ per l'ordine, Esc chiude. «Come all'inizio» rimette tutto. Senza cassetto: tasto destro su un verbo › «Togli dal titolo»; tasto destro sulla barra in fondo riapre il cassetto.
+- **Mostra** segni, o segni e parole (`PAROLE` fra i `nascosti`). **Barra in fondo**: nessuna, una riga, due righe (`sotto_app`).
+- **Pezzi**: indietro e avanti, vista, dividi e percorso di File si tolgono ma tengono il loro posto; `App::senza` dice all'app quali, `App::pezzo_in` quale c'è sotto il puntatore.
+- **Dove si ricorda**: per app, nei tavoli: righe `titolo` (i verbi in ordine, 0 = filo), `barra` (tolti e parole), `sotto`.
+- Il Browser ha la riga dell'indirizzo sua: si sceglie solo la barra in fondo. Sulla console i soli segni col nome in alto; sul telefono non c'è.
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo).
 
