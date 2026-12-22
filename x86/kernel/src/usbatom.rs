@@ -2,7 +2,7 @@
 //! dispositivo xHCI (`Port`, che implementa `haiku_usb::pipe::Pipes`). Scoperta, piano, mass
 //! storage e registro sono nel crate `haiku-usb`. `usbhid.rs` chiama `plan` per ogni dispositivo:
 //! tastiera e mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva
-//! `activate`. Niente hub: solo dispositivi sulle porte del controller.
+//! `activate`. Gli hub li apre `usbhid.rs` prima del piano (`haiku-usbhost`).
 use alloc::boxed::Box;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ use haiku_usb::{msc, registry};
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Atomi che questo kernel sa eseguire. Mancano (e quindi restano spenti, fail closed):
-/// hid-report (report protocol), cdc-acm e hub (codice nel crate, mai provato qui), audio,
+/// hid-report (report protocol), cdc-acm (codice nel crate, mai provato qui), audio,
 /// trasporti in uscita interrupt/isocrono.
 pub const AVAILABLE: &[AtomId] = &[
     AtomId::Control,
@@ -119,8 +119,9 @@ impl Pipes for Port<'_> {
     }
 }
 
-/// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato sulla porta `port`.
-pub fn plan(hc: &mut Hc, d: &mut Dev, port: usize) -> Option<(Box<Found>, Plan)> {
+/// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato.
+pub fn plan(hc: &mut Hc, d: &mut Dev) -> Option<(Box<Found>, Plan)> {
+    let port = d.path;
     let mut p = Port { hc, d, eps: [None, None] };
     let f = match discover::discover(&mut p) {
         Ok(f) => Box::new(f),

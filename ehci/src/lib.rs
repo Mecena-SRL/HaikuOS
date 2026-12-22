@@ -1,18 +1,22 @@
 //! Controller USB 2.0 EHCI, senza I/O: la logica (presa dal BIOS, reset, porte, lista asincrona,
-//! trasferimenti di controllo e bulk) lavora su un trait `Hw` e su una regione di memoria
+//! lista periodica, trasferimenti di controllo e bulk) lavora su un trait `Hw` e su una regione di memoria
 //! condivisa; il kernel dà i registri veri, i test un controller e un dispositivo software.
 //!
 //! Registri e strutture riscritti dai fatti di Linux v6.8 (`ehci_def.h`, `ehci.h`, `pci-quirks.c`,
-//! GPL-2.0+): nessuna riga copiata. Cosa c'è: dispositivi **high speed** collegati direttamente
-//! alle porte radice. Cosa non c'è: i dispositivi low/full speed (la porta passa al controller
-//! companion OHCI/UHCI, crate `haiku-usb11`), gli hub (e quindi la transaction translator), gli
-//! interrupt (si fa polling), la lista periodica (gli endpoint interrupt si interrogano come
-//! bulk dalla lista asincrona), le trasferte isocrone, il sospendere. Provato con un
-//! modello software e, per l'enumerazione, in QEMU: su macchina vera **da verificare**.
+//! GPL-2.0+): nessuna riga copiata. Cosa c'è: dispositivi **high speed** sulle porte radice e,
+//! dietro un hub high speed, anche full e low speed: il controller spezza la transazione in due
+//! (start/complete split) e il traduttore dell'hub la rifà alla velocità giusta. Gli endpoint
+//! interrupt stanno nella lista periodica. Cosa non c'è: i dispositivi low/full speed sulle porte
+//! radice (la porta passa al controller companion OHCI/UHCI, crate `haiku-usb11`), gli interrupt
+//! del controller (si fa polling), le trasferte isocrone, il sospendere. Provato con un modello
+//! software e in QEMU, che però non ha hub high speed: i traduttori li ha visti solo il modello,
+//! e su macchina vera niente: **da verificare**.
 #![cfg_attr(not(test), no_std)]
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
+
+pub use haiku_usbhost::{enumerate, set_configuration, Bus, Device, Ep, Error, Link, Mem, Speed, SLOTS, SLOT_BUF};
 
 /// Accesso al controller. `r32`/`w32`: registri (offset dall'inizio della BAR); `cfg_*`: spazio di
 /// configurazione PCI (serve per la presa dal BIOS).
@@ -25,27 +29,6 @@ pub trait Hw {
     fn now_us(&mut self) -> u64;
 }
 
-/// Regione di memoria condivisa (allineata a 4 KiB, sotto i 4 GiB, azzerata dal chiamante).
-#[derive(Clone, Copy)]
-pub struct Mem {
-    pub virt: *mut u8,
-    pub phys: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    Timeout(&'static str),
-    Misaligned,
-    /// La regione deve stare sotto i 4 GiB (non usiamo il segmento a 64 bit).
-    HighMemory,
-    NoPorts,
-    /// Il dispositivo ha risposto STALL (richiesta non supportata).
-    Stall,
-    /// Errore di transazione: byte di stato del qTD.
-    Transfer(u8),
-    TooBig,
-}
-
 // ---- registri (da `ehci_def.h`)
 mod reg {
     pub const HCSPARAMS: usize = 0x04;
@@ -55,12 +38,14 @@ mod reg {
     pub const STS: usize = 0x04;
     pub const INTR: usize = 0x08;
     pub const CTRLDSSEGMENT: usize = 0x10;
+    pub const PERIODICLISTBASE: usize = 0x14;
     pub const ASYNCLISTADDR: usize = 0x18;
     pub const CONFIGFLAG: usize = 0x40;
     pub const PORTSC: usize = 0x44;
 }
 const CMD_RUN: u32 = 1 << 0;
 const CMD_RESET: u32 = 1 << 1;
+const CMD_PSE: u32 = 1 << 4;
 const CMD_ASE: u32 = 1 << 5;
 const STS_HALT: u32 = 1 << 12;
 const STS_ASS: u32 = 1 << 15;
@@ -86,45 +71,33 @@ const PID_OUT: u32 = 0;
 const PID_IN: u32 = 1;
 const PID_SETUP: u32 = 2;
 const T: u32 = 1; // terminatore
+const QH_HEAD: u32 = 1 << 15;
+const QH_DTC: u32 = 1 << 14; // il toggle viene dal qTD
+const QH_CONTROL: u32 = 1 << 27; // controllo a un dispositivo non high speed
+/// Microframe della richiesta (0) e, attraverso un traduttore, delle tre in cui si ritira la
+/// risposta (2, 3 e 4).
+const SMASK: u32 = 0x01;
+const CMASK: u32 = 0x1C << 8;
 const TYPE_QH: u32 = 1 << 1;
 
 // ---- disposizione della regione
 const QH_OFF: usize = 0;
 const QTD_OFF: usize = 0x80;
 const QTD_SZ: usize = 64;
+// Uno per slot interrupt: QH, qTD, rapporto.
+const IQH_OFF: usize = 0x400;
+const IQH_SZ: usize = 0x80;
+const IQTD_OFF: usize = 0x800;
+const IBUF_OFF: usize = 0xC00;
 const SETUP_OFF: usize = 0x1000;
 /// Dati: 16 KiB allineati a pagina (5 puntatori di buffer coprono 20 KiB).
 const DATA_OFF: usize = 0x2000;
 pub const MAX_XFER: usize = 16384;
-pub const REGION: usize = DATA_OFF + MAX_XFER;
-
-/// Un endpoint bulk/interrupt: indirizzo del dispositivo, numero, pacchetto massimo e toggle.
-#[derive(Clone, Copy, Debug)]
-pub struct Ep {
-    pub addr: u8,
-    pub num: u8,
-    pub mps: u16,
-    pub toggle: bool,
-}
-
-/// Dispositivo high speed trovato sulle porte radice.
-#[derive(Clone, Copy)]
-pub struct Device {
-    pub port: u8,
-    pub addr: u8,
-    pub mps0: u8,
-    pub vid: u16,
-    pub pid: u16,
-    pub class: u8,
-    pub sub: u8,
-    pub proto: u8,
-    pub cfg: [u8; 256],
-    pub cfg_len: usize,
-}
-
-impl Device {
-    pub const EMPTY: Device = Device { port: 0, addr: 0, mps0: 0, vid: 0, pid: 0, class: 0, sub: 0, proto: 0, cfg: [0; 256], cfg_len: 0 };
-}
+/// Lista periodica: 1024 frame da 1 ms. Lo slot `i` sta nei frame con resto `i` nella divisione
+/// per 8: uno per frame, così due endpoint dietro lo stesso traduttore non si pestano i piedi.
+const FRAMES_OFF: usize = DATA_OFF + MAX_XFER;
+const FRAMES: usize = 1024;
+pub const REGION: usize = FRAMES_OFF + 4 * FRAMES;
 
 pub struct Ehci<H: Hw> {
     hw: H,
@@ -133,7 +106,8 @@ pub struct Ehci<H: Hw> {
     pub nports: u8,
     /// Porte passate al companion (low/full speed): non si possono usare qui.
     pub released: u8,
-    next_addr: u8,
+    busy: [bool; SLOTS],
+    want: [usize; SLOTS],
 }
 
 impl<H: Hw> Ehci<H> {
@@ -184,7 +158,7 @@ impl<H: Hw> Ehci<H> {
         if nports == 0 {
             return Err(Error::NoPorts);
         }
-        let mut e = Ehci { hw, mem, op, nports, released: 0, next_addr: 1 };
+        let mut e = Ehci { hw, mem, op, nports, released: 0, busy: [false; SLOTS], want: [0; SLOTS] };
         // Capacità estese: semaforo BIOS/OS (id 1).
         let mut eecp = ((hcc >> 8) & 0xFF) as u8;
         let mut hops = 0;
@@ -221,6 +195,12 @@ impl<H: Hw> Ehci<H> {
         e.w(reg::CTRLDSSEGMENT, 0);
         let qh = e.p(QH_OFF);
         e.w(reg::ASYNCLISTADDR, qh);
+        // Lista periodica: ogni QH di slot è vuoto, si accende al primo `submit_in`.
+        for f in 0..FRAMES {
+            e.wr(FRAMES_OFF + 4 * f, T);
+        }
+        let frames = e.p(FRAMES_OFF);
+        e.w(reg::PERIODICLISTBASE, frames);
         let c = e.r(reg::CMD);
         e.w(reg::CMD, c | CMD_RUN);
         // Tutte le porte al controller EHCI (le low/full speed torneranno al companion da sole).
@@ -228,14 +208,14 @@ impl<H: Hw> Ehci<H> {
         if !e.wait(16_000, |s| s.r(reg::STS) & STS_HALT == 0) {
             return Err(Error::Timeout("avvio"));
         }
-        e.hw.delay_us(5_000);
         if hcs & (1 << 4) != 0 {
             for p in 0..nports as usize {
                 let v = e.r(reg::PORTSC + 4 * p);
                 e.w(reg::PORTSC + 4 * p, (v & !PORT_RWC) | PORT_POWER);
             }
-            e.hw.delay_us(20_000);
         }
+        // Alimentazione buona e contatti fermi (USB 2.0, 7.1.7.3).
+        e.hw.delay_us(100_000);
         Ok(e)
     }
 
@@ -253,83 +233,8 @@ impl<H: Hw> Ehci<H> {
         self.released += 1;
     }
 
-    /// Resetta le porte con qualcosa collegato e legge i dispositivi high speed (indirizzo, device
-    /// e configurazione). Low e full speed vengono lasciati al companion. Ritorna quanti ne ha
-    /// messi in `out`.
-    pub fn enumerate(&mut self, out: &mut [Device]) -> usize {
-        let mut n = 0;
-        for p in 0..self.nports as usize {
-            if n == out.len() {
-                break;
-            }
-            let sc = self.portsc(p);
-            if sc & PORT_CONNECT == 0 || sc & PORT_OWNER != 0 {
-                continue;
-            }
-            // Linea in stato K: dispositivo low speed, non è roba nostra.
-            if (sc >> 10) & 3 == 1 {
-                self.release(p);
-                continue;
-            }
-            self.set_portsc(p, (sc & !(PORT_RWC | PORT_PE)) | PORT_RESET);
-            self.hw.delay_us(50_000);
-            let v = self.portsc(p);
-            self.set_portsc(p, v & !(PORT_RWC | PORT_RESET));
-            if !self.wait(20_000, |s| s.portsc(p) & PORT_RESET == 0) {
-                continue;
-            }
-            self.hw.delay_us(10_000);
-            let v = self.portsc(p);
-            if v & PORT_PE == 0 {
-                // Dopo il reset la porta non è abilitata: era full speed.
-                self.release(p);
-                continue;
-            }
-            self.set_portsc(p, v | PORT_RWC);
-            if let Ok(d) = self.setup_device(p as u8) {
-                out[n] = d;
-                n += 1;
-            }
-        }
-        n
-    }
-
-    fn setup_device(&mut self, port: u8) -> Result<Device, Error> {
-        let mut d = Device::EMPTY;
-        d.port = port;
-        let mut b = [0u8; 18];
-        // Indirizzo 0, pacchetto da 64 (high speed): i primi 8 byte dicono la misura vera.
-        self.control(0, 64, [0x80, 6, 0, 1, 0, 0, 8, 0], &mut b[..8])?;
-        d.mps0 = b[7];
-        let addr = self.next_addr;
-        self.next_addr += 1;
-        self.control(0, 64, [0, 5, addr, 0, 0, 0, 0, 0], &mut [])?;
-        self.hw.delay_us(10_000);
-        d.addr = addr;
-        self.control(addr, d.mps0 as u16, [0x80, 6, 0, 1, 0, 0, 18, 0], &mut b)?;
-        d.class = b[4];
-        d.sub = b[5];
-        d.proto = b[6];
-        d.vid = u16::from_le_bytes([b[8], b[9]]);
-        d.pid = u16::from_le_bytes([b[10], b[11]]);
-        let mut h = [0u8; 9];
-        self.control(addr, d.mps0 as u16, [0x80, 6, 0, 2, 0, 0, 9, 0], &mut h)?;
-        let total = (u16::from_le_bytes([h[2], h[3]]) as usize).min(256);
-        d.cfg_len = total.max(9);
-        let mut cfg = [0u8; 256];
-        let len = d.cfg_len;
-        self.control(addr, d.mps0 as u16, [0x80, 6, 0, 2, 0, 0, len as u8, (len >> 8) as u8], &mut cfg[..len])?;
-        d.cfg = cfg;
-        Ok(d)
-    }
-
-    pub fn set_configuration(&mut self, d: &Device, value: u8) -> Result<(), Error> {
-        self.control(d.addr, d.mps0 as u16, [0, 9, value, 0, 0, 0, 0, 0], &mut [])?;
-        Ok(())
-    }
-
-    fn qtd(&mut self, i: usize, next: u32, alt: u32, pid: u32, toggle: bool, len: usize, buf: u32, ioc: bool) {
-        let o = QTD_OFF + i * QTD_SZ;
+    /// Scrive il qTD all'offset `o`.
+    fn qtd(&mut self, o: usize, next: u32, alt: u32, pid: u32, toggle: bool, len: usize, buf: u32, ioc: bool) {
         self.wr(o, next);
         self.wr(o + 4, alt);
         let tok = QTD_ACTIVE | pid << 8 | 3 << 10 | (len as u32) << 16 | (toggle as u32) << 31 | if ioc { QTD_IOC } else { 0 };
@@ -343,9 +248,23 @@ impl<H: Hw> Ehci<H> {
         }
     }
 
-    /// Esegue la catena di qTD già scritta su un QH per (`addr`, `ep`, `mps`). Ritorna il byte di
-    /// stato peggiore. La lista asincrona è accesa solo per la durata del trasferimento.
-    fn run(&mut self, addr: u8, ep: u8, mps: u16, n: usize) -> Result<(), Error> {
+    /// Parole 1 e 2 di un QH: velocità, pacchetto e, se serve, traduttore.
+    fn info(addr: u8, ep: u8, link: Link, mps: u16) -> (u32, u32) {
+        let eps = match link.speed {
+            Speed::Full => 0,
+            Speed::Low => 1,
+            Speed::High => 2,
+        };
+        let (hub, port) = link.tt.unwrap_or((0, 0));
+        (addr as u32 | (ep as u32) << 8 | eps << 12 | QH_DTC | (mps as u32) << 16, 1 << 30 | (port as u32) << 23 | (hub as u32) << 16)
+    }
+
+    /// Esegue la catena di `n` qTD già scritta su un QH per (`addr`, `ep`, `mps`). La lista
+    /// asincrona è accesa solo per la durata del trasferimento.
+    fn run(&mut self, addr: u8, ep: u8, link: Link, mps: u16, n: usize) -> Result<(), Error> {
+        if link.speed != Speed::High && link.tt.is_none() {
+            return Err(Error::Unsupported);
+        }
         let c = self.r(reg::CMD);
         self.w(reg::CMD, c & !CMD_ASE);
         if !self.wait(20_000, |s| s.r(reg::STS) & STS_ASS == 0) {
@@ -353,9 +272,10 @@ impl<H: Hw> Ehci<H> {
         }
         let qh = self.p(QH_OFF);
         self.wr(QH_OFF, qh | TYPE_QH);
-        // H (testa), DTC (il toggle viene dal qTD), alta velocità (2).
-        self.wr(QH_OFF + 4, addr as u32 | (ep as u32) << 8 | 2 << 12 | 1 << 14 | 1 << 15 | (mps as u32) << 16);
-        self.wr(QH_OFF + 8, 1 << 30);
+        let (i1, i2) = Self::info(addr, ep, link, mps);
+        let ctl = if ep == 0 && link.speed != Speed::High { QH_CONTROL } else { 0 };
+        self.wr(QH_OFF + 4, i1 | QH_HEAD | ctl);
+        self.wr(QH_OFF + 8, i2);
         self.wr(QH_OFF + 12, 0);
         let first = self.p(QTD_OFF);
         self.wr(QH_OFF + 16, first);
@@ -402,9 +322,21 @@ impl<H: Hw> Ehci<H> {
         Ok(())
     }
 
-    /// Trasferimento di controllo: `setup` di 8 byte; `data` riempito se la richiesta è IN
-    /// (bit 7 di bmRequestType), letto se è OUT. Ritorna i byte trasferiti nella fase dati.
-    pub fn control(&mut self, addr: u8, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+    /// Dopo un errore o una scadenza il traduttore può tenersi la transazione a metà e rifiutare
+    /// le prossime: si svuota (CLEAR_TT_BUFFER; il controllo in tutte e due le direzioni).
+    /// Traduttore 1: usiamo l'impostazione con un solo traduttore per hub.
+    fn clear_tt(&mut self, addr: u8, link: Link, ep: u8, dir_in: bool) {
+        let Some((hub, _)) = link.tt else { return };
+        let what = ep as u16 | (addr as u16) << 4 | if ep == 0 { 0 } else { 2 << 11 };
+        for d in [false, true] {
+            if ep == 0 || d == dir_in {
+                let [lo, hi] = (what | (d as u16) << 15).to_le_bytes();
+                let _ = self.control_once(hub, Link::root(Speed::High), 64, [0x23, 8, lo, hi, 1, 0, 0, 0], &mut []);
+            }
+        }
+    }
+
+    fn control_once(&mut self, addr: u8, link: Link, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
         if data.len() > MAX_XFER {
             return Err(Error::TooBig);
         }
@@ -423,18 +355,18 @@ impl<H: Hw> Ehci<H> {
         let n = if data.is_empty() { 2 } else { 3 };
         let status = n - 1;
         let (q1, qs) = (q(self, 1), q(self, status));
-        self.qtd(0, q1, T, PID_SETUP, false, 8, setup_p, false);
+        self.qtd(QTD_OFF, q1, T, PID_SETUP, false, 8, setup_p, false);
         if n == 3 {
             let q2 = q(self, 2);
             // Dati corti: si salta alla fase di stato.
-            self.qtd(1, q2, qs, if dir_in { PID_IN } else { PID_OUT }, true, data.len(), data_p, false);
+            self.qtd(QTD_OFF + QTD_SZ, q2, qs, if dir_in { PID_IN } else { PID_OUT }, true, data.len(), data_p, false);
         }
         // Stato: direzione opposta (IN se non c'è dati), lunghezza 0, toggle 1.
         let spid = if dir_in && n == 3 { PID_OUT } else { PID_IN };
         let spid = if n == 2 { PID_IN } else { spid };
-        self.qtd(status, T, T, spid, true, 0, data_p, true);
+        self.qtd(QTD_OFF + status * QTD_SZ, T, T, spid, true, 0, data_p, true);
         let mut done = 0;
-        self.run(addr, 0, mps, n)?;
+        self.run(addr, 0, link, mps, n)?;
         if n == 3 {
             let tok = self.rd(QTD_OFF + QTD_SZ + 8);
             done = data.len() - ((tok >> 16) & 0x7FFF) as usize;
@@ -447,7 +379,7 @@ impl<H: Hw> Ehci<H> {
         Ok(done)
     }
 
-    /// Bulk (o interrupt interrogato): un solo qTD fino a `MAX_XFER` byte. IN: ritorna i byte
+    /// Bulk: un solo qTD fino a `MAX_XFER` byte. IN: ritorna i byte
     /// ricevuti (anche meno di `data.len()`); OUT: quelli mandati.
     pub fn bulk(&mut self, ep: &mut Ep, dir_in: bool, data: &mut [u8]) -> Result<usize, Error> {
         if data.len() > MAX_XFER {
@@ -459,8 +391,12 @@ impl<H: Hw> Ehci<H> {
             }
         }
         let data_p = self.p(DATA_OFF);
-        self.qtd(0, T, T, if dir_in { PID_IN } else { PID_OUT }, ep.toggle, data.len(), data_p, true);
-        self.run(ep.addr, ep.num, ep.mps, 1)?;
+        self.qtd(QTD_OFF, T, T, if dir_in { PID_IN } else { PID_OUT }, ep.toggle, data.len(), data_p, true);
+        let r = self.run(ep.addr, ep.num, ep.link, ep.mps, 1);
+        if matches!(r, Err(Error::Timeout(_) | Error::Transfer(_))) {
+            self.clear_tt(ep.addr, ep.link, ep.num, dir_in);
+        }
+        r?;
         let tok = self.rd(QTD_OFF + 8);
         let done = data.len() - ((tok >> 16) & 0x7FFF) as usize;
         let packets = if done == 0 { 1 } else { done.div_ceil(ep.mps as usize) };
@@ -473,6 +409,136 @@ impl<H: Hw> Ehci<H> {
             }
         }
         Ok(done)
+    }
+}
+
+impl<H: Hw> Bus for Ehci<H> {
+    fn nports(&self) -> usize {
+        self.nports as usize
+    }
+    fn released(&self) -> usize {
+        self.released as usize
+    }
+    fn delay_us(&mut self, us: u32) {
+        self.hw.delay_us(us)
+    }
+
+    /// Low e full speed vengono lasciati al companion (`None`).
+    fn port_reset(&mut self, p: usize) -> Option<Speed> {
+        let sc = self.portsc(p);
+        if sc & PORT_CONNECT == 0 || sc & PORT_OWNER != 0 {
+            return None;
+        }
+        // Linea in stato K a porta spenta: dispositivo low speed, non è roba nostra.
+        if sc & PORT_PE == 0 && (sc >> 10) & 3 == 1 {
+            self.release(p);
+            return None;
+        }
+        self.set_portsc(p, (sc & !(PORT_RWC | PORT_PE)) | PORT_RESET);
+        self.hw.delay_us(50_000);
+        let v = self.portsc(p);
+        self.set_portsc(p, v & !(PORT_RWC | PORT_RESET));
+        if !self.wait(20_000, |s| s.portsc(p) & PORT_RESET == 0) {
+            return None;
+        }
+        self.hw.delay_us(10_000);
+        let v = self.portsc(p);
+        if v & PORT_PE == 0 {
+            // Dopo il reset la porta non è abilitata: era full speed.
+            self.release(p);
+            return None;
+        }
+        self.set_portsc(p, v | PORT_RWC);
+        Some(Speed::High)
+    }
+
+    fn port_disable(&mut self, p: usize) {
+        let v = self.portsc(p);
+        self.set_portsc(p, v & !(PORT_RWC | PORT_PE));
+    }
+
+    /// `setup` di 8 byte; `data` riempito se la richiesta è IN (bit 7 di bmRequestType), letto se
+    /// è OUT. Ritorna i byte trasferiti nella fase dati.
+    fn control(&mut self, addr: u8, link: Link, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+        let r = self.control_once(addr, link, mps, setup, data);
+        if matches!(r, Err(Error::Timeout(_) | Error::Transfer(_))) {
+            self.clear_tt(addr, link, 0, false);
+        }
+        r
+    }
+
+    /// Lo slot si interroga ogni 8 ms (chi chiede meno perde solo un po' di prontezza).
+    fn submit_in(&mut self, slot: usize, ep: &Ep, len: usize) -> Result<(), Error> {
+        if slot >= SLOTS || self.busy[slot] || len > SLOT_BUF || len == 0 {
+            return Err(Error::BadSlot);
+        }
+        if ep.link.speed != Speed::High && ep.link.tt.is_none() {
+            return Err(Error::Unsupported);
+        }
+        let (qh, td) = (IQH_OFF + IQH_SZ * slot, IQTD_OFF + QTD_SZ * slot);
+        let buf = self.p(IBUF_OFF + SLOT_BUF * slot);
+        self.qtd(td, T, T, PID_IN, ep.toggle, len, buf, false);
+        // Il QH è fermo (niente di attivo, nessun qTD dopo): il controller lo legge e basta.
+        let (i1, i2) = Self::info(ep.addr, ep.num, ep.link, ep.mps);
+        self.wr(qh, T);
+        self.wr(qh + 4, i1);
+        self.wr(qh + 8, i2 | SMASK | if ep.link.tt.is_some() { CMASK } else { 0 });
+        self.wr(qh + 20, T);
+        self.wr(qh + 24, 0);
+        fence(Ordering::SeqCst);
+        let first = self.p(td);
+        self.wr(qh + 16, first);
+        fence(Ordering::SeqCst);
+        let link = self.p(qh) | TYPE_QH;
+        for f in (slot..FRAMES).step_by(SLOTS) {
+            self.wr(FRAMES_OFF + 4 * f, link);
+        }
+        let c = self.r(reg::CMD);
+        if c & CMD_PSE == 0 {
+            self.w(reg::CMD, c | CMD_PSE);
+        }
+        self.busy[slot] = true;
+        self.want[slot] = len;
+        Ok(())
+    }
+
+    fn poll_in(&mut self, slot: usize, ep: &mut Ep, out: &mut [u8]) -> Result<Option<usize>, Error> {
+        if slot >= SLOTS || !self.busy[slot] {
+            return Err(Error::BadSlot);
+        }
+        fence(Ordering::SeqCst);
+        let tok = self.rd(IQTD_OFF + QTD_SZ * slot + 8);
+        if tok & QTD_ACTIVE != 0 {
+            return Ok(None);
+        }
+        self.busy[slot] = false;
+        self.wr(IQH_OFF + IQH_SZ * slot + 16, T);
+        if tok & QTD_HALT != 0 {
+            return Err(if tok & QTD_ERRORS == 0 { Error::Stall } else { Error::Transfer(tok as u8) });
+        }
+        ep.toggle = !ep.toggle;
+        let n = (self.want[slot] - ((tok >> 16) as usize & 0x7FFF).min(self.want[slot])).min(out.len());
+        for (i, b) in out[..n].iter_mut().enumerate() {
+            // SAFETY: il buffer dello slot sta nella regione.
+            *b = unsafe { read_volatile(self.mem.virt.add(IBUF_OFF + SLOT_BUF * slot + i)) };
+        }
+        Ok(Some(n))
+    }
+
+    fn cancel(&mut self, slot: usize) {
+        if slot >= SLOTS || !self.busy[slot] {
+            return;
+        }
+        for f in (slot..FRAMES).step_by(SLOTS) {
+            self.wr(FRAMES_OFF + 4 * f, T);
+        }
+        // Due frame: il controller ha finito quello che stava facendo con questo QH.
+        fence(Ordering::SeqCst);
+        self.hw.delay_us(2_000);
+        let qh = IQH_OFF + IQH_SZ * slot;
+        self.wr(qh + 16, T);
+        self.wr(qh + 24, 0);
+        self.busy[slot] = false;
     }
 }
 

@@ -45,7 +45,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA fatto in QEMU (solo uscita analogica) |
-| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub da fare |
+| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub USB 2 fatti (non SuperSpeed) |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
@@ -72,7 +72,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 ## Come procedere (proposta, in ordine)
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
-2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); restano gli **hub**.
+2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); ~~hub~~ **scritti** il 22/12/2026 (sezione sotto).
 3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
@@ -103,22 +103,36 @@ Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per
 
 ## USB EHCI (21/12/2026)
 
-Crate `ehci/` (sans-io, 12 test con un controller e dispositivi software) e `x86/kernel/src/ehci.rs`. Registri, qTD e QH da Linux v6.8 (`ehci_def.h`, `ehci.h`, `pci-quirks.c`), riscritti.
+Crate `ehci/` (sans-io, 15 test con un controller e dispositivi software) e `x86/kernel/src/ehci.rs`. Registri, qTD e QH da Linux v6.8 (`ehci_def.h`, `ehci.h`, `pci-quirks.c`), riscritti.
 
 Fatto: presa dal BIOS (semaforo OS/BIOS, forzata dopo 1 s come Linux), arresto e reset, `CONFIGFLAG`, alimentazione delle porte, reset di porta e riconoscimento della velocità (linea K = low speed, porta non abilitata dopo il reset = full speed: tutte e due vanno al companion), indirizzo, descrittore di dispositivo e di configurazione, `SET_CONFIGURATION`, trasferimenti di controllo e bulk dalla lista asincrona (accesa solo durante il trasferimento) con toggle e letture corte.
 
-**Spento di default** (feature `ehci` del kernel): prendere l'EHCI toglie al BIOS l'emulazione della tastiera USB e manda le porte low/full speed al companion OHCI/UHCI (feature `usb11`, sezione sotto). Con la feature il kernel elenca i dispositivi high speed all'avvio e tiene aperto il controller; nessun driver di classe lo usa ancora (usbhid, AR9271, uvc, usbnet sono legati all'xHCI).
+**Spento di default** (feature `ehci` del kernel): prendere l'EHCI toglie al BIOS l'emulazione della tastiera USB e manda le porte low/full speed al companion OHCI/UHCI (feature `usb11`, sezione sotto). Con la feature il kernel elenca i dispositivi high speed all'avvio e tiene aperto il controller; tastiere e mouse HID boot funzionano (`usbbus.rs`, comune a EHCI, OHCI e UHCI); AR9271, uvc e usbnet restano legati all'xHCI.
 
-Non fatto: hub e transaction translator, interrupt e lista periodica, isocrono, sospensione, trasferimenti sopra 16 KiB, un'astrazione "host USB" che permetta ai driver di classe di scegliere tra xHCI ed EHCI. **Provato in QEMU** (`usb-ehci`): presa, reset, enumerazione di una chiavetta e di una tastiera high speed, e le porte full speed passate al companion. Il bulk è provato solo col modello software.
+Gli endpoint interrupt stanno nella lista periodica: 8 slot, uno per frame, ciascuno interrogato ogni 8 ms. Non fatto: interrupt del controller, isocrono, sospensione, trasferimenti sopra 16 KiB, un'astrazione che permetta a tutti i driver di classe di scegliere tra xHCI ed EHCI. **Provato in QEMU** (`usb-ehci`): presa, reset, enumerazione di una chiavetta e di una tastiera high speed, tastiera e mouse high speed che scrivono e si muovono, e le porte full speed passate al companion. Il bulk è provato solo col modello software.
 
 ## USB OHCI e UHCI (21/12/2026)
 
-Crate `usb11/` (sans-io, 4 test: le stesse prove su un modello UHCI e uno OHCI) e `x86/kernel/src/usb11.rs`. Fonti Linux v6.8: `uhci-hcd.h`, `uhci-hub.c`, `pci-quirks.c` (GPL-2.0), `ohci.h`, `ohci-hcd.c` (GPL-1.0+): solo fatti, codice nostro.
+Crate `usb11/` (sans-io, 5 test: le stesse prove su un modello UHCI e uno OHCI) e `x86/kernel/src/usb11.rs`. Fonti Linux v6.8: `uhci-hcd.h`, `uhci-hub.c`, `pci-quirks.c` (GPL-2.0), `ohci.h`, `ohci-hcd.c` (GPL-1.0+): solo fatti, codice nostro.
 
-Fatto: fine dell'emulazione del BIOS (LEGSUP per l'UHCI, richiesta al driver SMM per l'OHCI), reset, porte, enumerazione low e full speed, trasferimenti di controllo e bulk un pacchetto alla volta, 4 slot interrupt sempre in attesa. Il kernel ci attacca tastiere e mouse HID boot: i rapporti entrano in `usbhid::feed`, come quelli del T2. L'EHCI parte prima e lascia ai companion le porte lente.
+Fatto: fine dell'emulazione del BIOS (LEGSUP per l'UHCI, richiesta al driver SMM per l'OHCI), reset, porte, enumerazione low e full speed, trasferimenti di controllo e bulk un pacchetto alla volta, 8 slot interrupt sempre in attesa. Il kernel ci attacca tastiere e mouse HID boot: i rapporti entrano in `usbhid::feed`, come quelli del T2. L'EHCI parte prima e lascia ai companion le porte lente.
 
 **Provato in QEMU** con `x86/scripts/test-usb11.sh`, con la porta PS/2 tolta dalla macchina: tastiera e mouse funzionano su UHCI, su OHCI e su UHCI dietro un EHCI; senza controller USB non arriva niente. Su macchina vera **da verificare**.
 
-**Spento di default** (feature `usb11`, che accende anche `ehci`). Il motivo che resta sono gli **hub**: molti PC con EHCI non hanno companion ma un hub interno high speed, e lì una tastiera che oggi funziona grazie al BIOS smetterebbe di funzionare. Si potrà accendere dopo hub, transaction translator e una prova su macchina vera.
+**Spento di default** (feature `usb11`, che accende anche `ehci`). Il motivo che resta è la prova su macchina vera: molti PC con EHCI non hanno companion ma un hub interno high speed, che ora si gestisce ma che QEMU non sa imitare. Se lì qualcosa non va, una tastiera che oggi funziona grazie al BIOS smette di funzionare.
 
-Non fatto: hub, collegamento a caldo (i dispositivi si cercano solo all'avvio), lista periodica, isocrono, interrupt, dischi e altre classi.
+Non fatto: collegamento a caldo (i dispositivi si cercano solo all'avvio), lista periodica, isocrono, interrupt, dischi e altre classi.
+
+## Hub USB (22/12/2026)
+
+Crate `usbhost/` (sans-io, 5 test): il trait `Bus` comune a UHCI, OHCI ed EHCI, l'enumerazione e la logica degli hub, che usa anche l'xHCI. Fonti: USB 2.0 cap. 11, Linux v6.8 (`hub.c`, `ch11.h`, `ehci-q.c`, `ehci-sched.c`, GPL-2.0): solo fatti. Descrittori e richieste erano già in `usb/`.
+
+Fatto: accensione delle porte, attesa del contatto fermo (100 ms), reset, velocità, fino a 5 hub in fila; un dispositivo muto si riprova 3 volte e poi la sua porta si spegne, così non disturba gli altri all'indirizzo 0.
+
+- **UHCI, OHCI**: hub full speed; il preambolo per i dispositivi low speed lo mette il controller.
+- **EHCI**: hub high speed, con i dispositivi low e full speed raggiunti dal traduttore (TT) dell'hub con transazioni spezzate, anche dalla lista periodica. Dopo un errore il traduttore si svuota (`CLEAR_TT_BUFFER`). È il caso dell'hub interno dei chipset Intel serie 5-9.
+- **xHCI** (acceso di default): rotta, slot e porta del traduttore nel contesto di slot, l'hub dichiarato al controller, fino a 32 dispositivi. Vale per tastiere, mouse, webcam e per le funzioni che attiva `usbatom`; AR9271, Bluetooth e rete USB si cercano ancora solo sulle porte del PC. I rapporti si chiedono a ricerca finita: prima un tasto premuto durante la ricerca poteva fermare la tastiera.
+
+**Provato in QEMU** (`x86/scripts/test-usb11.sh`): tastiera dietro due hub in fila e mouse dietro uno, su UHCI, OHCI e xHCI, senza PS/2. L'hub di QEMU è solo full speed: hub high speed e traduttori sono provati **solo col modello software** su EHCI, e su xHCI per niente. Su macchina vera **da verificare**.
+
+Non fatto: hub SuperSpeed (la metà USB 3 di un hub; tastiere e mouse stanno sulla metà USB 2), un traduttore per porta (si usa quello unico), collegamento a caldo, sovracorrente.

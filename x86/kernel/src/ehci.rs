@@ -1,22 +1,19 @@
 //! USB 2.0 EHCI (PCI classe 0C/03, prog-if 0x20): sottile strato sul crate `haiku-ehci`, che ha
-//! presa dal BIOS, porte, lista asincrona e trasferimenti. Qui ci sono solo la BAR, la regione
-//! DMA, la configurazione PCI e i registri in MMIO.
+//! presa dal BIOS, porte, liste e trasferimenti. Qui ci sono solo la BAR, la regione DMA, la
+//! configurazione PCI e i registri in MMIO; dispositivi, hub, tastiere e mouse in `usbbus.rs`.
 //!
 //! **Spento di default** (feature `ehci`): prendere l'EHCI toglie al BIOS l'emulazione della
-//! tastiera USB, e le porte low/full speed (quasi tutte le tastiere e i mouse) passano al
-//! controller companion OHCI/UHCI (`usb11.rs`, feature `usb11`). Molti PC non hanno companion ma
-//! un hub interno, che non gestiamo: lì una tastiera USB smetterebbe di funzionare. Con la feature si elencano i dispositivi
-//! high speed (chiavette, dischi, AR9271, webcam) e li si tiene aperti per i driver di classe,
-//! che ancora non ci sono. In QEMU è provata l'enumerazione, su macchina vera
-//! niente: **da verificare**.
+//! tastiera USB. Le porte low/full speed passano al controller companion OHCI/UHCI (`usb11.rs`,
+//! feature `usb11`) o, nei PC che non ne hanno, stanno dietro un hub interno high speed, che si
+//! gestisce ma che in QEMU non c'è: tutto **da verificare** su macchina vera.
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
-use haiku_ehci::{Device, Ehci, Error, Hw, Mem, REGION};
+use haiku_ehci::{Ehci, Hw, Mem, REGION};
 
 use crate::blkdev::{reach, Dma};
-use crate::console::{put_dec, puts};
-use crate::{pci, timer};
+use crate::console::puts;
+use crate::{pci, timer, usbbus};
 
 pub struct Mmio {
     base: usize,
@@ -39,36 +36,17 @@ impl Hw for Mmio {
         pci::write(self.bus, self.dev, self.func, off, v)
     }
     fn delay_us(&mut self, us: u32) {
-        let end = timer::now_us() + us as u64;
-        while timer::now_us() < end {
-            core::hint::spin_loop();
-        }
+        usbbus::delay(us)
     }
     fn now_us(&mut self) -> u64 {
         timer::now_us()
     }
 }
 
-/// Un controller avviato con i dispositivi high speed trovati.
-pub struct Host {
-    pub hc: Ehci<Mmio>,
-    pub devs: Vec<Device>,
-    _mem: Dma,
-}
-
-fn hex(v: u32, digits: u32) {
-    const H: &[u8; 16] = b"0123456789abcdef";
-    for sh in (0..digits).rev() {
-        let c = [H[((v >> (4 * sh)) & 0xF) as usize]];
-        puts(core::str::from_utf8(&c).unwrap_or("?"));
-    }
-}
-
-/// Avvia ogni controller EHCI e ne elenca i dispositivi. Con la feature spenta non fa niente.
-pub fn init() -> Vec<Host> {
-    let mut out = Vec::new();
+/// Avvia ogni controller EHCI e ne cerca i dispositivi. Con la feature spenta non fa niente.
+pub fn init() {
     if !cfg!(feature = "ehci") {
-        return out;
+        return;
     }
     let mut found = Vec::new();
     pci::scan(|d| {
@@ -93,37 +71,8 @@ pub fn init() -> Vec<Host> {
         let m = Mem { virt: mem.bytes().as_mut_ptr(), phys: mem.phys };
         let hw = Mmio { base: base as usize, bus: d.bus, dev: d.dev, func: d.func };
         match Ehci::init(hw, m) {
-            Ok(mut hc) => {
-                let mut devs = [Device::EMPTY; 8];
-                let n = hc.enumerate(&mut devs);
-                puts("[ok] EHCI: ");
-                put_dec(n as u32);
-                puts(" dispositivi high speed, ");
-                put_dec(hc.released as u32);
-                puts(" porte al companion\n");
-                for dv in &devs[..n] {
-                    puts("[ehci]   ");
-                    hex(dv.vid as u32, 4);
-                    puts(":");
-                    hex(dv.pid as u32, 4);
-                    puts(" classe ");
-                    hex(dv.class as u32, 2);
-                    puts("\n");
-                }
-                out.push(Host { hc, devs: devs[..n].to_vec(), _mem: mem });
-            }
-            Err(e) => {
-                puts("[ehci] avvio fallito: ");
-                puts(match e {
-                    Error::Timeout(w) => w,
-                    Error::Misaligned => "DMA non allineato",
-                    Error::HighMemory => "DMA sopra i 4 GiB",
-                    Error::NoPorts => "nessuna porta",
-                    _ => "errore",
-                });
-                puts("\n");
-            }
+            Ok(hc) => usbbus::start("EHCI", alloc::boxed::Box::new(hc), mem),
+            Err(e) => usbbus::failed("EHCI", e, mem),
         }
     }
-    out
 }

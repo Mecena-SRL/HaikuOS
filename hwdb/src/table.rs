@@ -134,13 +134,13 @@ pub const ENTRIES: &[Entry] = &[
         Done, "x86/kernel/src/hda.rs", "provato in QEMU, mai su scheda; solo uscita analogica 48 kHz/16 bit, niente rilevamento cuffie né patch per codec; CS8409 (MacBook T2) da fare"),
     // ---- USB ----
     e("usb-xhci", Kind::Input, BOTH, &[PciClass(0x0C, 0x03, 0x30)],
-        &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "senza hub"),
+        &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "hub USB 2 provati in QEMU (full speed), non SuperSpeed"),
     e("usb-ehci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x20)],
-        &[lx("drivers/usb/host/ehci-hcd.c", L::Gpl2), spec("EHCI 1.0")], Done, "x86/kernel/src/ehci.rs", "enumerazione provata in QEMU, mai su scheda; solo high speed sulle porte radice, spento di default (feature ehci), niente hub, nessun driver di classe"),
+        &[lx("drivers/usb/host/ehci-hcd.c", L::Gpl2), spec("EHCI 1.0")], Done, "x86/kernel/src/ehci.rs", "tastiere e mouse high speed provati in QEMU, mai su scheda; hub high speed e traduttori solo sul modello; spento di default (feature ehci)"),
     e("usb-ohci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x10)],
-        &[lx("drivers/usb/host/ohci-hcd.c", L::Gpl2), spec("OHCI 1.0a")], Done, "x86/kernel/src/usb11.rs", "tastiere e mouse provati in QEMU, mai su scheda; spento di default (feature usb11), niente hub"),
+        &[lx("drivers/usb/host/ohci-hcd.c", L::Gpl2), spec("OHCI 1.0a")], Done, "x86/kernel/src/usb11.rs", "tastiere e mouse provati in QEMU, anche dietro hub, mai su scheda; spento di default (feature usb11)"),
     e("usb-uhci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x00)],
-        &[lx("drivers/usb/host/uhci-hcd.c", L::Gpl2)], Done, "x86/kernel/src/usb11.rs", "tastiere e mouse provati in QEMU, mai su scheda; spento di default (feature usb11), niente hub"),
+        &[lx("drivers/usb/host/uhci-hcd.c", L::Gpl2)], Done, "x86/kernel/src/usb11.rs", "tastiere e mouse provati in QEMU, anche dietro hub, mai su scheda; spento di default (feature usb11)"),
     // ---- Input ----
     e("input-usb-hid", Kind::Input, BOTH, &[UsbClass(0x03, 0xFF, 0xFF)],
         &[spec("USB HID 1.11")], Done, "x86/kernel/src/usbhid.rs", "protocollo boot"),

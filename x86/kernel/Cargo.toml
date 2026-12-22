@@ -53,6 +53,7 @@ haiku-wifi = { path = "../../wifi" }
 haiku-rtl8169 = { path = "../../rtl8169" }
 haiku-hda = { path = "../../hda" }
 haiku-ehci = { path = "../../ehci" }
+haiku-usbhost = { path = "../../usbhost" }
 haiku-usb11 = { path = "../../usb11" }
 haiku-nicdrv = { path = "../../nicdrv" }
 haiku-nvgr = { path = "../../nvgr" }
@@ -65,10 +66,10 @@ haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 
 [features]
-# Prende i controller EHCI (USB 2.0) ed elenca i dispositivi high speed. Spento: toglie al BIOS la
-# tastiera USB; per le tastiere serve `usb11` (docs/driver-sources.md).
+# EHCI (USB 2.0): tastiere e mouse high speed e dietro un hub. Spento: toglie al BIOS la tastiera
+# USB; per quelle sulle porte del PC serve anche `usb11` (docs/driver-sources.md).
 ehci = []
-# UHCI e OHCI (USB 1.1) con tastiere e mouse sulle porte radice. Spento: vedi src/usb11.rs.
+# UHCI e OHCI (USB 1.1) con tastiere e mouse, anche dietro un hub. Spento: vedi src/usb11.rs.
 usb11 = ["ehci"]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []

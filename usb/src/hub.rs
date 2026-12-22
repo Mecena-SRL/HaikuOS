@@ -1,9 +1,11 @@
 //! Atomo hub (USB 2): descrittore e stato delle porte. Solo logica: l'enumerazione a valle
-//! (reset di porta, route string, TT) la fa la piattaforma. Nel kernel x86 non è ancora attivo.
+//! (reset di porta, TT) è nel crate `haiku-usbhost`.
 
+pub const PORT_ENABLE: u16 = 1;
 pub const PORT_RESET: u16 = 4;
 pub const PORT_POWER: u16 = 8;
 pub const C_PORT_CONNECTION: u16 = 16;
+pub const C_PORT_ENABLE: u16 = 17;
 pub const C_PORT_RESET: u16 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

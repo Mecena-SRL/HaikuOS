@@ -171,8 +171,8 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
-    // USB 2.0 (EHCI), solo con la feature `ehci`: i controller restano aperti fino allo spegnimento.
-    core::mem::forget(crate::ehci::init());
+    // USB 2.0 (EHCI), solo con la feature `ehci`: i controller li tiene `usbbus`.
+    crate::ehci::init();
     // USB 1.1 (feature `usb11`), dopo l'EHCI che gli lascia le porte low/full speed.
     crate::usb11::init();
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).

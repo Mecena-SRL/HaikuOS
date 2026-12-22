@@ -642,6 +642,9 @@ dependencies = [
 [[package]]
 name = "haiku-ehci"
 version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
 
 [[package]]
 name = "haiku-elfload"
@@ -751,6 +754,7 @@ dependencies = [
  "haiku-updfetch",
  "haiku-usb",
  "haiku-usb11",
+ "haiku-usbhost",
  "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
@@ -985,6 +989,16 @@ dependencies = [
 [[package]]
 name = "haiku-usb11"
 version = "0.1.0"
+dependencies = [
+ "haiku-usbhost",
+]
+
+[[package]]
+name = "haiku-usbhost"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
 
 [[package]]
 name = "haiku-uvc"

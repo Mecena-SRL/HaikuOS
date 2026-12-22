@@ -139,7 +139,7 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 
 Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, hub, audio, interrupt-out, isocrono-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report, cdc-acm e hub è nel crate, provato solo sull'host.
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, audio, interrupt-out, isocrono-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host. Gli hub li apre `usbhid.rs` prima del piano (`usbhost/`).
 
 ## 9. Prova
 
@@ -172,16 +172,16 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
 - Il disco USB si legge una volta all'avvio (settore 0), poi si spegne. Non è ancora un disco a blocchi del sistema (`blkdev`).
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
-- Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Un tasto premuto mentre si configura il dispositivo successivo può fermare la tastiera. Il limite c'era già prima; il piano aggiunge qualche richiesta in più. **Da verificare** su hardware.
-- Niente hub: solo dispositivi sulle porte del controller.
-- CDC-ACM e hub: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
+- Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Per questo tastiere e mouse si mettono in ascolto solo a ricerca finita.
+- Hub: solo USB 2, cercati all'avvio; provati in QEMU full speed, mai high speed (driver-sources.md, "Hub USB").
+- CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).
 
 ## 11. Prossimi passi
 
 1. Disco USB come dispositivo a blocchi (`blkdev`), con scrittura dietro un'attivazione esplicita.
-2. Atomo hub nel kernel (route string, reset di porta a valle).
+2. ~~Hub nel kernel~~ fatto (USB 2); restano gli hub SuperSpeed.
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.
 5. Prove su un PC vero (xHCI Intel o AMD), con chiavetta, tastiera e una UART su scheda madre.

@@ -6,3 +6,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+haiku-usbhost = { path = "../usbhost" }
+
+[dev-dependencies]
+haiku-usbhost = { path = "../usbhost", features = ["finto"] }

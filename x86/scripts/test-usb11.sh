@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Tastiera e mouse USB low/full speed su UHCI, OHCI e UHCI dietro un EHCI (companion), senza PS/2
+# Tastiera e mouse USB su UHCI, OHCI, UHCI dietro un EHCI (companion), EHCI (high speed) e, dietro
+# due hub in fila, su UHCI, OHCI e xHCI, senza PS/2
 # (i8042=off): l'ingresso può arrivare solo dall'USB. Ogni caso muove il mouse, poi scrive «musica»,
 # e lo schermo deve cambiare; il caso «niente» (nessun controller) non deve cambiare.
 # Richiede: KERNEL_FEATURES=usb11 scripts/build.sh, Pillow. Risultati in build/usb11-*.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# L'hub di QEMU è full speed: hub high speed e traduttori li provano solo i test di `ehci/`.
+HUB="-device usb-hub,bus=u.0,port=1 -device usb-hub,bus=u.0,port=1.2 -device usb-kbd,bus=u.0,port=1.2.3,usb_version=1 -device usb-mouse,bus=u.0,port=1.1,usb_version=1"
 KM="-device usb-kbd,bus=u.0,port=1,usb_version=1 -device usb-mouse,bus=u.0,port=2,usb_version=1"
 caso() { # nome, riga attesa sulla seriale, argomenti di QEMU
   local n=build/usb11-$1 riga=$2 ok=1; shift 2
@@ -36,11 +39,18 @@ P
   [ -z "$riga" ] || grep -qF "$riga" $n.log || ok=0
   [ $ok = 1 ] && echo "OK    $n" || { echo "FALLITO $n"; return 1; }
 }
+fail=0
+# Quattro macchine alla volta.
+aspetta() { for p in "${pids[@]}"; do wait "$p" || fail=1; done; pids=(); }
 pids=()
 caso uhci "[ok] UHCI: 2 dispositivi, 2 tra tastiere e mouse" -device piix3-usb-uhci,id=u $KM & pids+=($!)
 caso ohci "[ok] OHCI: 2 dispositivi, 2 tra tastiere e mouse" -device pci-ohci,id=u $KM & pids+=($!)
-caso companion "[ok] EHCI: 0 dispositivi high speed, 2 porte al companion" -device ich9-usb-ehci1,id=u -device ich9-usb-uhci1,masterbus=u.0,firstport=0 $KM & pids+=($!)
+caso companion "[ok] EHCI: 0 dispositivi, 0 tra tastiere e mouse, 2 porte al companion" -device ich9-usb-ehci1,id=u -device ich9-usb-uhci1,masterbus=u.0,firstport=0 $KM & pids+=($!)
 caso niente "" & pids+=($!)
-fail=0
-for p in "${pids[@]}"; do wait "$p" || fail=1; done
+aspetta
+caso uhci-hub "[ok] UHCI: 2 dispositivi, 2 tra tastiere e mouse, 2 hub" -device piix3-usb-uhci,id=u $HUB & pids+=($!)
+caso ohci-hub "[ok] OHCI: 2 dispositivi, 2 tra tastiere e mouse, 2 hub" -device pci-ohci,id=u $HUB & pids+=($!)
+caso xhci-hub "[usb] porta 5.2: hub a 8 porte" -device qemu-xhci,id=u $HUB & pids+=($!)
+caso ehci "[ok] EHCI: 2 dispositivi, 2 tra tastiere e mouse" -device usb-ehci,id=u -device usb-kbd,bus=u.0,port=1 -device usb-mouse,bus=u.0,port=2 & pids+=($!)
+aspetta
 exit $fail

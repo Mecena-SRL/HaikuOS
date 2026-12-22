@@ -73,7 +73,7 @@ Provato solo in QEMU: su hardware vero tutto è **da verificare**.
 | Macchina | Avvio | Schermo | Tastiera e mouse | Rete | Disco | Manca |
 |---|---|---|---|---|---|---|
 | VM (QEMU, VirtualBox) | ISO BIOS e UEFI | VBE/GOP, virtio-gpu | PS/2, USB, virtio | virtio-net, e1000, USB | ATA, AHCI, NVMe | niente di essenziale |
-| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI, senza hub) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA, hub USB |
+| Desktop i5, GTX 1060, 32 GB | ISO UEFI o BIOS | GOP; GTX 1060 solo letta (`nvgpu.rs`: chip, VRAM, temperatura), accelerazione in [gpu-nvidia.md](gpu-nvidia.md) | PS/2 e USB (xHCI, hub USB 2) | Intel e1000 sì; Realtek no | AHCI, NVMe | rete Realtek, audio HDA |
 | MacBook Pro 16" 2019 | ISO UEFI, Secure Boot spento (chip T2) | GOP | USB esterni (porte Thunderbolt); interni via T2 con `bce.rs`: tastiera HID boot, trackpad solo se ha un'interfaccia mouse boot (**da verificare**) | adattatore USB CDC-ECM | NVMe Apple T2 con le correzioni note (**da verificare**) | gesti del trackpad, Touch Bar, Wi-Fi |
 | Nexus 7 2013 | kernel ARMv7 in QEMU (passo 1) | da fare | da fare | da fare | da fare | seriale MSM, timer Krait, `boot.img` fastboot |
 | Android vecchi (ARMv7) | come Nexus 7 | da fare | da fare | da fare | da fare | per SoC: seriale, timer, schermo |
@@ -110,7 +110,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
 | GPU | GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
 | Audio | AC97 e Intel HDA (uscita analogica; provati in QEMU) | HDA su PC veri, cuffie, HDMI, ingresso; audio USB |
-| USB | xHCI, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default | hub, chiavette e dischi USB, webcam |
+| USB | xHCI, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default; hub USB 2 (high speed mai provati) | hub SuperSpeed, chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
 | ARM | ARM64 su QEMU virt (PL011, GICv2, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | GICv3, device tree generico, schermo e dischi delle schede vere |

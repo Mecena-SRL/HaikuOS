@@ -3,7 +3,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
-use crate::{Bus, Ep, Error, Mem, MAX_XFER, SLOTS, SLOT_BUF};
+use crate::{Bus, Ep, Error, Link, Mem, Speed, MAX_XFER, SLOTS, SLOT_BUF};
 
 pub trait Hw {
     fn r32(&mut self, off: usize) -> u32;
@@ -84,7 +84,6 @@ pub struct Ohci<H: Hw> {
     hw: H,
     mem: Mem,
     nports: usize,
-    next_addr: u8,
     work: Q,
     slots: [Q; SLOTS],
     busy: [bool; SLOTS],
@@ -140,7 +139,7 @@ impl<H: Hw> Ohci<H> {
             }
             hw.delay_us(1);
         }
-        let mut o = Ohci { hw, mem, nports: 0, next_addr: 1, work: q(0), slots: [q(1), q(2), q(3), q(4)], busy: [false; SLOTS], start: [0; SLOTS] };
+        let mut o = Ohci { hw, mem, nports: 0, work: q(0), slots: core::array::from_fn(|i| q(i + 1)), busy: [false; SLOTS], start: [0; SLOTS] };
         // Ora il controllo è in SUSPEND: entro 2 ms deve diventare OPERATIONAL.
         // ED: il lavoro in testa, poi gli slot (tutti saltati, vuoti).
         o.work.dummy = 0;
@@ -295,7 +294,7 @@ impl<H: Hw> Ohci<H> {
             if !dir_in {
                 self.write_buf(WORK_OFF, &data[done..done + chunk]);
             }
-            let n = self.run(ep.addr, ep.num, ep.mps, ep.low, if dir_in { DP_IN } else { DP_OUT }, ep.toggle, chunk, WORK_OFF, 1_000_000)?;
+            let n = self.run(ep.addr, ep.num, ep.mps, ep.link.low(), if dir_in { DP_IN } else { DP_OUT }, ep.toggle, chunk, WORK_OFF, 1_000_000)?;
             ep.toggle = !ep.toggle;
             if dir_in {
                 self.read_buf(WORK_OFF, &mut data[done..done + n]);
@@ -305,10 +304,6 @@ impl<H: Hw> Ohci<H> {
                 return Ok(done);
             }
         }
-    }
-
-    pub fn next_addr(&mut self) -> &mut u8 {
-        &mut self.next_addr
     }
 }
 
@@ -325,7 +320,7 @@ impl<H: Hw> Bus for Ohci<H> {
         self.hw.delay_us(us)
     }
 
-    fn port_reset(&mut self, p: usize) -> Option<bool> {
+    fn port_reset(&mut self, p: usize) -> Option<Speed> {
         let v = self.port(p);
         if v & PS_CCS == 0 {
             return None;
@@ -348,10 +343,16 @@ impl<H: Hw> Bus for Ohci<H> {
         if v & PS_PES == 0 || v & PS_CCS == 0 {
             return None;
         }
-        Some(v & PS_LSDA != 0)
+        Some(if v & PS_LSDA != 0 { Speed::Low } else { Speed::Full })
     }
 
-    fn control(&mut self, addr: u8, low: bool, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+    fn port_disable(&mut self, p: usize) {
+        // Scrivere 1 su CCS spegne l'abilitazione (ClearPortEnable).
+        self.hw.w32(RHPORT + 4 * p, PS_CCS);
+    }
+
+    fn control(&mut self, addr: u8, link: Link, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+        let low = link.low();
         if data.len() > MAX_XFER {
             return Err(Error::TooBig);
         }
@@ -387,7 +388,7 @@ impl<H: Hw> Bus for Ohci<H> {
         }
         let mut s = self.slots[slot];
         let buf = SLOTBUF_OFF + SLOT_BUF * slot;
-        let ed0 = (ep.addr as u32) | (ep.num as u32) << 7 | if ep.low { ED_LOW } else { 0 } | (ep.mps as u32) << 16;
+        let ed0 = (ep.addr as u32) | (ep.num as u32) << 7 | if ep.link.low() { ED_LOW } else { 0 } | (ep.mps as u32) << 16;
         self.wr(s.ed, ed0 | ED_SKIP);
         self.start[slot] = self.p(buf);
         let _ = self.queue(&mut s, DP_IN, ep.toggle, len, buf, true);

@@ -3,7 +3,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
-use crate::{Bus, Ep, Error, Mem, MAX_XFER, SLOTS, SLOT_BUF};
+use crate::{Bus, Ep, Error, Link, Mem, Speed, MAX_XFER, SLOTS, SLOT_BUF};
 
 pub trait Hw {
     fn r16(&mut self, off: u16) -> u16;
@@ -73,7 +73,6 @@ pub struct Uhci<H: Hw> {
     hw: H,
     mem: Mem,
     nports: usize,
-    next_addr: u8,
     busy: [bool; SLOTS],
     want: [usize; SLOTS],
 }
@@ -138,7 +137,7 @@ impl<H: Hw> Uhci<H> {
         if n > 7 {
             n = 2;
         }
-        let mut u = Uhci { hw, mem, nports: n, next_addr: 1, busy: [false; SLOTS], want: [0; SLOTS] };
+        let mut u = Uhci { hw, mem, nports: n, busy: [false; SLOTS], want: [0; SLOTS] };
         // QH di lavoro → QH degli slot → fine; ogni QH senza TD (elemento = T).
         for i in 0..=SLOTS {
             let o = QH_OFF + 16 * i;
@@ -236,7 +235,7 @@ impl<H: Hw> Uhci<H> {
             if !dir_in {
                 self.write_buf(WORK_OFF, &data[done..done + chunk]);
             }
-            let n = self.run(if dir_in { PID_IN } else { PID_OUT }, ep.addr, ep.num, ep.toggle, chunk, WORK_OFF, ep.low, 1_000_000)?;
+            let n = self.run(if dir_in { PID_IN } else { PID_OUT }, ep.addr, ep.num, ep.toggle, chunk, WORK_OFF, ep.link.low(), 1_000_000)?;
             ep.toggle = !ep.toggle;
             if dir_in {
                 self.read_buf(WORK_OFF, &mut data[done..done + n]);
@@ -257,7 +256,7 @@ impl<H: Hw> Bus for Uhci<H> {
         self.hw.delay_us(us)
     }
 
-    fn port_reset(&mut self, p: usize) -> Option<bool> {
+    fn port_reset(&mut self, p: usize) -> Option<Speed> {
         let v = self.ps(p);
         if v & PS_CCS == 0 {
             return None;
@@ -277,10 +276,16 @@ impl<H: Hw> Bus for Uhci<H> {
         if v & PS_PE == 0 || v & PS_CCS == 0 {
             return None;
         }
-        Some(v & PS_LSDA != 0)
+        Some(if v & PS_LSDA != 0 { Speed::Low } else { Speed::Full })
     }
 
-    fn control(&mut self, addr: u8, low: bool, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+    fn port_disable(&mut self, p: usize) {
+        let v = self.ps(p);
+        self.set_ps(p, v & !(PS_RWC | PS_WZ | PS_PE));
+    }
+
+    fn control(&mut self, addr: u8, link: Link, mps: u16, setup: [u8; 8], data: &mut [u8]) -> Result<usize, Error> {
+        let low = link.low();
         if data.len() > MAX_XFER {
             return Err(Error::TooBig);
         }
@@ -316,7 +321,7 @@ impl<H: Hw> Bus for Uhci<H> {
         }
         let td = TD_OFF + 16 * (slot + 1);
         let buf = SLOTBUF_OFF + SLOT_BUF * slot;
-        self.td(td, PID_IN, ep.addr, ep.num, ep.toggle, len, buf, ep.low);
+        self.td(td, PID_IN, ep.addr, ep.num, ep.toggle, len, buf, ep.link.low());
         fence(Ordering::SeqCst);
         let t = self.p(td);
         self.wr(QH_OFF + 16 * (slot + 1) + 4, t);
@@ -350,11 +355,5 @@ impl<H: Hw> Bus for Uhci<H> {
             self.hw.delay_us(2_000);
             self.busy[slot] = false;
         }
-    }
-}
-
-impl<H: Hw> Uhci<H> {
-    pub fn next_addr(&mut self) -> &mut u8 {
-        &mut self.next_addr
     }
 }

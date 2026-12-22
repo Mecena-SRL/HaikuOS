@@ -1,7 +1,7 @@
 //! Tastiere e mouse USB (classe HID, protocollo boot) sui controller xHCI (`xhci.rs`): servono
 //! sui PC e sui Mac senza PS/2. I rapporti diventano byte PS/2 (set 1 e pacchetti mouse), così
-//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
-//! sulle porte del controller. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
+//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Anche dietro gli hub USB 2
+//! (non SuperSpeed), cercati solo all'avvio. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
 //! Sugli stessi controller tiene le webcam (`uvc.rs`): un controller ha un solo padrone.
 use alloc::collections::VecDeque;
@@ -22,6 +22,8 @@ struct Host {
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
     cams: Vec<crate::uvc::Cam>,
+    /// Aperti per i dispositivi che hanno dietro.
+    _hubs: Vec<Dev>,
 }
 
 struct State {
@@ -141,19 +143,29 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
 enum Found {
     Hid(Dev, Vec<Ep>),
     Cam(crate::uvc::Cam),
+    /// Hub e valore della sua configurazione.
+    Hub(Dev, u8),
 }
 
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
-fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
-    let mut d = hc.address(p)?;
+fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
+    let hub = hc.control(&mut d, 0x80, 6, 0x0100, 0, 18) == Some(18) && hc.ctrl_buf(18)[4] == 9;
     let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
     };
     let c = hc.ctrl_buf(n).to_vec();
+    if hub {
+        // Gli hub SuperSpeed (metà USB 3 di un hub) no: tastiere e mouse stanno sulla metà USB 2.
+        if n >= 9 && d.path.speed <= 3 && d.path.depth < haiku_usbhost::hub::MAX_DEPTH {
+            return Some(Found::Hub(d, c[5]));
+        }
+        hc.disable(d);
+        return None;
+    }
     // Scoperta in sola lettura e piano di atomi (`usbatom.rs`, docs/atomic-protocols.md): tastiera e
     // mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva `usbatom`.
-    let plan = crate::usbatom::plan(hc, &mut d, p);
+    let plan = crate::usbatom::plan(hc, &mut d);
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
@@ -189,12 +201,10 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
         hc.disable(d);
         return None;
     }
-    for (k, e) in eps.iter_mut().enumerate() {
+    for &(intf, ..) in &ifs {
         // Protocollo boot, rapporti solo quando cambiano (la ripetizione la facciamo noi).
-        let _ = hc.control(&mut d, 0x21, 0x0B, 0, ifs[k].0 as u16, 0);
-        let _ = hc.control(&mut d, 0x21, 0x0A, 0, ifs[k].0 as u16, 0);
-        e.ring.push(e.buf, 8, TRB_NORMAL << 10 | ISP | IOC);
-        hc.ring_db(d.slot, e.dci);
+        let _ = hc.control(&mut d, 0x21, 0x0B, 0, intf as u16, 0);
+        let _ = hc.control(&mut d, 0x21, 0x0A, 0, intf as u16, 0);
     }
     Some(Found::Hid(d, eps))
 }
@@ -205,17 +215,44 @@ pub fn init() -> usize {
     let mut n = 0;
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
-        let (mut devs, mut cams) = (Vec::new(), Vec::new());
+        let (mut devs, mut cams, mut hubs) = (Vec::new(), Vec::new(), Vec::new());
+        // `queue`: hub trovati e ancora da aprire, anche dietro altri hub.
+        let mut queue = VecDeque::new();
+        let mut take = |hc: &mut Hc, d: Dev, queue: &mut VecDeque<(Dev, u8)>| match attach(hc, d) {
+            Some(Found::Hid(d, eps)) => devs.push((d, eps)),
+            Some(Found::Cam(c)) => cams.push(c),
+            Some(Found::Hub(d, cfg)) => queue.push_back((d, cfg)),
+            None => {}
+        };
         for p in 1..=hc.ports {
-            match attach(&mut hc, p) {
-                Some(Found::Hid(d, eps)) => devs.push((d, eps)),
-                Some(Found::Cam(c)) => cams.push(c),
-                None => {}
+            if let Some(d) = hc.address(p) {
+                take(&mut hc, d, &mut queue);
             }
         }
+        while let Some((mut h, cfg)) = queue.pop_front() {
+            let Some(ports) = hc.open_hub(&mut h, cfg) else {
+                hc.disable(h);
+                continue;
+            };
+            crate::console::puts(&alloc::format!("[usb] porta {}: hub a {} porte\n", h.path, ports));
+            for p in 1..=ports {
+                if let Some(d) = hc.address_behind(&mut h, p) {
+                    take(&mut hc, d, &mut queue);
+                }
+            }
+            hubs.push(h);
+        }
         n += devs.iter().map(|d| d.1.len()).sum::<usize>();
+        // Solo ora si chiedono i rapporti: durante la ricerca gli eventi degli altri si scartano, e
+        // un tasto premuto in quel momento fermerebbe la tastiera.
+        for (d, eps) in &mut devs {
+            for e in eps {
+                e.ring.push(e.buf, 8, TRB_NORMAL << 10 | ISP | IOC);
+                hc.ring_db(d.slot, e.dci);
+            }
+        }
         if !devs.is_empty() || !cams.is_empty() {
-            hosts.push(Host { hc, devs, cams });
+            hosts.push(Host { hc, devs, cams, _hubs: hubs });
         }
         false
     });
@@ -252,7 +289,7 @@ pub fn set_wheel(on: bool) {
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
         crate::bce::poll();
-        crate::usb11::poll();
+        crate::usbbus::poll();
         if let Some(s) = state() {
             poll(s);
         }

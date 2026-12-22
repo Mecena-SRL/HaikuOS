@@ -4,6 +4,8 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
+use haiku_usbhost::{hub, Speed};
+
 use crate::blkdev::{reach, wait_until, Dma};
 use crate::pci;
 
@@ -18,6 +20,9 @@ const CTRL_BUF: usize = 0x4000;
 pub const DEV_BUF: usize = 0x0800;
 const EP0_RING: usize = 0x1000;
 pub const EP_RING: [usize; 2] = [0x2000, 0x3000];
+
+/// Dispositivi per controller, hub compresi.
+const MAX_SLOTS: u32 = 32;
 
 /// 255 TRB utili per anello (l'ultimo è il collegamento).
 pub const RING: usize = 256;
@@ -118,9 +123,30 @@ impl Event {
     }
 }
 
+/// Dove sta un dispositivo: porta radice (da 1), porte degli hub attraversati (4 bit l'una, dal
+/// controller in giù), velocità xHCI (1 full, 2 low, 3 high, 4 e oltre super) e, per low e full
+/// speed dietro un hub high speed, slot e porta dell'hub che fa da traduttore.
+#[derive(Clone, Copy)]
+pub struct Path {
+    pub root: usize,
+    route: u32,
+    pub depth: usize,
+    pub speed: u32,
+    tt: Option<(u8, u8)>,
+}
+
+/// `3.1.2`: porta radice 3, porta 1 del primo hub, porta 2 del secondo.
+impl core::fmt::Display for Path {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{}", self.root)?;
+        (0..self.depth).try_for_each(|i| write!(f, ".{}", self.route >> (4 * i) & 0xF))
+    }
+}
+
 /// Un dispositivo con indirizzo: slot, memoria propria, EP0.
 pub struct Dev {
     pub slot: u8,
+    pub path: Path,
     pub mem: Dma,
     ep0: Ring,
 }
@@ -244,7 +270,7 @@ impl Hc {
         if !wait_until(500_000, || u.opr(0) & 1 << 1 == 0 && u.opr(4) & 1 << 11 == 0) {
             return None;
         }
-        u.opw(0x38, (hcs1 & 0xFF).min(8));
+        u.opw(0x38, (hcs1 & 0xFF).min(MAX_SLOTS));
         // Pagine di appoggio chieste dal controller (scratchpad).
         let n_scratch = ((hcs2 >> 27) & 0x1F | ((hcs2 >> 21) & 0x1F) << 5) as usize;
         if n_scratch > 0 {
@@ -370,7 +396,7 @@ impl Hc {
         unsafe { core::ptr::write_bytes(self.at(IN_CTX) as *mut u8, 0, 33 * self.ctx) };
     }
 
-    /// Porta `p` (da 1): reset, slot, indirizzo, pacchetto massimo di EP0 dal dispositivo.
+    /// Porta radice `p` (da 1): reset, poi `address_at`.
     pub fn address(&mut self, p: usize) -> Option<Dev> {
         let at = 0x400 + 0x10 * (p - 1);
         // Bit che si azzerano scrivendo 1 (PED compreso): non riscriverli per sbaglio.
@@ -390,10 +416,63 @@ impl Hc {
         if sc & 2 == 0 {
             return None;
         }
-        let speed = (sc >> 10) & 0xF;
+        self.address_at(Path { root: p, route: 0, depth: 0, speed: (sc >> 10) & 0xF, tt: None })
+    }
+
+    /// Fa di `h` un hub (USB 2): configurazione, porte accese, e lo dice al controller, che deve
+    /// sapere quante porte ha e quanto pensa il traduttore. Ritorna il numero di porte.
+    pub fn open_hub(&mut self, h: &mut Dev, config: u8) -> Option<u8> {
+        let d = hub::open(&mut OnHc { hc: self, d: h }, config).ok()?;
+        self.clear_in_ctx();
+        self.in_ctx(0, [0, 1, 0, 0, 0, 0, 0, 0]);
+        let mut s = self.slot_ctx(h);
+        s[0] |= 1 << 26;
+        s[1] = s[1] & 0x00FF_FFFF | (d.ports as u32) << 24;
+        if h.path.speed == 3 {
+            s[2] |= (d.characteristics as u32 >> 5 & 3) << 16;
+        }
+        self.in_ctx(1, s);
+        self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (h.slot as u32) << 24)?;
+        Some(d.ports)
+    }
+
+    /// Dispositivo sulla porta `port` (da 1) dell'hub `h`, già aperto con `open_hub`.
+    pub fn address_behind(&mut self, h: &mut Dev, port: u8) -> Option<Dev> {
+        for _ in 0..3 {
+            let speed = match hub::port_up(&mut OnHc { hc: self, d: h }, port)? {
+                Speed::Full => 1,
+                Speed::Low => 2,
+                Speed::High => 3,
+            };
+            let up = h.path;
+            let tt = match (up.speed, speed) {
+                (_, 3) => None,
+                (3, _) => Some((h.slot, port)),
+                _ => up.tt,
+            };
+            // Nella rotta una porta oltre la 15 si scrive 15 (xHCI 1.2, 8.9).
+            let route = up.route | (port.min(15) as u32) << (4 * up.depth);
+            if let Some(d) = self.address_at(Path { route, depth: up.depth + 1, speed, tt, ..up }) {
+                return Some(d);
+            }
+        }
+        // Muto: a porta accesa risponderebbe all'indirizzo 0 insieme al prossimo.
+        hub::port_off(&mut OnHc { hc: self, d: h }, port);
+        None
+    }
+
+    /// Contesto di slot come lo tiene il controller, senza lo stato.
+    fn slot_ctx(&self, d: &Dev) -> [u32; 8] {
+        let r = |i: usize| unsafe { read_volatile((d.at(0) + 4 * i) as *const u32) };
+        [r(0), r(1), r(2), 0, 0, 0, 0, 0]
+    }
+
+    /// Slot, indirizzo e pacchetto massimo di EP0 per il dispositivo appena resettato in `path`.
+    fn address_at(&mut self, path: Path) -> Option<Dev> {
+        let speed = path.speed;
         let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
         let mem = Dma::new(2)?;
-        let mut d = Dev { slot: e.slot(), ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
+        let mut d = Dev { slot: e.slot(), path, ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
         unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, d.mem.phys) };
         let mps0 = match speed {
             2 => 8,
@@ -402,7 +481,8 @@ impl Hc {
         };
         self.clear_in_ctx();
         self.in_ctx(0, [0, 0b11, 0, 0, 0, 0, 0, 0]);
-        self.in_ctx(1, [speed << 20 | 1 << 27, (p as u32) << 16, 0, 0, 0, 0, 0, 0]);
+        let tt = path.tt.map_or(0, |(slot, port)| slot as u32 | (port as u32) << 8);
+        self.in_ctx(1, [path.route | speed << 20 | 1 << 27, (path.root as u32) << 16, tt, 0, 0, 0, 0, 0]);
         let deq = d.at(EP0_RING) as u64 | 1;
         self.in_ctx(2, [0, 3 << 1 | 4 << 3 | mps0 << 16, deq as u32, (deq >> 32) as u32, 8, 0, 0, 0]);
         if self.command(self.at(IN_CTX) as u64, TRB_ADDRESS << 10 | (d.slot as u32) << 24).is_none() {
@@ -466,10 +546,10 @@ impl Hc {
         let dr = drop.iter().fold(0u32, |m, &e| m | 1 << dci(e));
         self.in_ctx(0, [dr, a, 0, 0, 0, 0, 0, 0]);
         // Slot: copia dal contesto di uscita, con le voci che servono.
-        let slot0 = unsafe { read_volatile(d.at(0) as *const u32) };
-        let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
-        let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
-        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
+        let mut s = self.slot_ctx(d);
+        let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(s[0] >> 27);
+        s[0] = (s[0] & !(0x1F << 27)) | last << 27;
+        self.in_ctx(1, s);
         for &(addr, kind, w, interval, ring) in add {
             let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
             let iso = kind & 3 == 1;
@@ -483,6 +563,24 @@ impl Hc {
             self.in_ctx(1 + dci(addr) as usize, [interval << 16, cerr << 1 | kind << 3 | burst << 8 | mps << 16, deq as u32, (deq >> 32) as u32, avg, 0, 0, 0]);
         }
         self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (d.slot as u32) << 24).is_some()
+    }
+}
+
+/// Richieste a un hub: EP0 del suo slot.
+struct OnHc<'a> {
+    hc: &'a mut Hc,
+    d: &'a mut Dev,
+}
+
+impl hub::Io for OnHc<'_> {
+    fn control(&mut self, s: [u8; 8], data: &mut [u8]) -> Result<usize, haiku_usbhost::Error> {
+        let w = |i: usize| u16::from_le_bytes([s[i], s[i + 1]]);
+        let n = self.hc.control(self.d, s[0], s[1], w(2), w(4), w(6)).ok_or(haiku_usbhost::Error::Stall)?.min(data.len());
+        data[..n].copy_from_slice(self.hc.ctrl_buf(n));
+        Ok(n)
+    }
+    fn delay_us(&mut self, us: u32) {
+        crate::usbbus::delay(us)
     }
 }
 
