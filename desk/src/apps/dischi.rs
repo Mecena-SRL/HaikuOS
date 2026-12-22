@@ -179,25 +179,6 @@ fn segments(v: &View, rows: &[Row], w: i32) -> Vec<(i32, i32)> {
     out
 }
 
-/// Righe di testo a capo, ognuna non più larga di `w`.
-pub(super) fn wrap(p: &mut Painter, size: i32, s: &str, w: i32) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in s.split_whitespace() {
-        let t = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if !cur.is_empty() && p.text_w(size, &t) > w {
-            out.push(core::mem::take(&mut cur));
-            cur = word.to_string();
-        } else {
-            cur = t;
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 fn pool_state(h: Health) -> (&'static str, &'static str) {
     match h {
         Health::Online => ("In linea", "Online"),
@@ -428,7 +409,7 @@ impl Dischi {
     }
 
     fn nothing(&mut self, p: &mut Painter, r: Rect, th: &Theme, what: &str) {
-        let lines = wrap(p, th.fs, what, r.w - 40);
+        let lines = ui::a_capo(p, th.fs, what, r.w - 40);
         let mut y = r.cy() - lines.len() as i32 * th.fs * 3 / 4;
         for l in lines {
             let w = p.text_w(th.fs, &l);
@@ -515,7 +496,7 @@ impl Dischi {
         y += g.h + 12;
         if m.disks.is_empty() {
             let msg = say("Nessun disco: collega un disco o una chiavetta e compare qui.", "No disk: plug in a disk or a USB stick and it shows up here.");
-            for l in wrap(p, th.fs_small, msg, area.w) {
+            for l in ui::a_capo(p, th.fs_small, msg, area.w) {
                 p.text(area.x, y, th.fs_small, &l, th.text3);
                 y += th.fs_small * 3 / 2;
             }
@@ -561,7 +542,7 @@ impl Dischi {
                 return y;
             }
         }
-        let lines = wrap(p, th.fs, msg, area.w - 28);
+        let lines = ui::a_capo(p, th.fs, msg, area.w - 28);
         let h = lines.len() as i32 * th.fs * 3 / 2 + 14;
         let r = Rect::new(area.x, y, area.w, h);
         let c = if *err { th.red } else { th.accent };
@@ -779,7 +760,7 @@ impl Dischi {
     fn queue(&mut self, p: &mut Painter, th: &Theme, area: Rect, y: i32, d: &Disk) -> i32 {
         let n = d.ops.len();
         let lh = th.fs * 3 / 2 + 2;
-        let hint = if n == 0 { wrap(p, th.fs_small, say("Nessuna. Le modifiche si vedono in anteprima e partono con Applica.", "None. Changes show as a preview and start with Apply."), area.w - 28) } else { Vec::new() };
+        let hint = if n == 0 { ui::a_capo(p, th.fs_small, say("Nessuna. Le modifiche si vedono in anteprima e partono con Applica.", "None. Changes show as a preview and start with Apply."), area.w - 28) } else { Vec::new() };
         let body = if n == 0 { hint.len() as i32 * th.fs_small * 3 / 2 + 4 } else { n as i32 * lh + th.row_h + 18 };
         let g = Rect::new(area.x, y, area.w, th.fs * 2 + 14 + body);
         ui::group(p, g, th);
@@ -914,8 +895,8 @@ impl Dischi {
             let usado = v.used.map(human).unwrap_or_else(|| say("non noto", "unknown").to_string());
             let l1 = v.protection.explain(pl.working());
             let l2 = format!("{} {} · {} {}", say("Spazio utile circa", "Usable space about"), human(pl.usable(v.protection)), say("usato", "used"), usado);
-            let mut ls = wrap(p, th.fs, &l1, area.w - 28);
-            ls.extend(wrap(p, th.fs, &l2, area.w - 28));
+            let mut ls = ui::a_capo(p, th.fs, &l1, area.w - 28);
+            ls.extend(ui::a_capo(p, th.fs, &l2, area.w - 28));
             let h = ls.len() as i32 * th.fs * 3 / 2 + th.fs * 2 + 14;
             let g = Rect::new(area.x, y, area.w, h);
             ui::group(p, g, &th);
@@ -930,7 +911,7 @@ impl Dischi {
         let risk = pl.at_risk();
         if !risk.is_empty() {
             let l = format!("{}: {}. {}", say("Senza protezione", "Unprotected"), risk.join(", "), say("Un disco rotto li fa perdere.", "A failed disk loses them."));
-            for t in wrap(p, th.fs, &l, area.w) {
+            for t in ui::a_capo(p, th.fs, &l, area.w) {
                 p.text(area.x, y, th.fs, &t, th.red);
                 y += th.fs * 3 / 2;
             }
@@ -1043,8 +1024,8 @@ impl Dischi {
             .into_iter()
             .map(|l| {
                 let wrapped = match &l {
-                    Ln::Note(s, _) => wrap(p, th.fs_small, s, inner),
-                    Ln::List(v) => v.iter().flat_map(|s| wrap(p, th.fs_small, s, inner)).collect(),
+                    Ln::Note(s, _) => ui::a_capo(p, th.fs_small, s, inner),
+                    Ln::List(v) => v.iter().flat_map(|s| ui::a_capo(p, th.fs_small, s, inner)).collect(),
                     _ => Vec::new(),
                 };
                 (l, wrapped)

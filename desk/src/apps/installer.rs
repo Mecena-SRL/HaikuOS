@@ -252,7 +252,7 @@ impl Installer {
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
         y += th.fs_title * 3 / 2 + 6;
-        let righe = |p: &mut Painter, y: i32, t: &str, c: Color| super::dischi::wrap(p, th.fs_small, t, inner.w).iter().take(3).fold(y, |y, l| {
+        let righe = |p: &mut Painter, y: i32, t: &str, c: Color| ui::a_capo(p, th.fs_small, t, inner.w).iter().take(3).fold(y, |y, l| {
             p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 4), th.fs_small, l, c, Weight::Regular);
             y + th.fs_small + 6
         });
@@ -406,7 +406,7 @@ impl App for Installer {
             draw_sym(p, cx.icons, Sym::Block, Rect::new(r.cx() - 12, cy - 12, 24, 24), rgb(0xFFFFFF));
             let t = self.app.as_ref().map_or(String::from(tr("Questa app non si può aprire")), |a| format!("{} {}", a.name, tr("non si può installare")));
             p.center_ex(Rect::new(r.x + pad, cy + 46, r.w - 2 * pad, th.fs_title * 3 / 2), th.fs_title, &t, th.text, crate::text::Face::Title, Weight::Regular);
-            let righe = super::dischi::wrap(p, th.fs_small, tr(&self.msg), inner.w);
+            let righe = ui::a_capo(p, th.fs_small, tr(&self.msg), inner.w);
             for (i, (t, c)) in righe.iter().map(|l| (l.as_str(), th.text2)).chain([(tr("Non è cambiato niente."), th.text3)]).enumerate() {
                 p.text_center(Rect::new(inner.x, cy + 50 + th.fs_title * 3 / 2 + 22 * i as i32, inner.w, th.fs + 6), th.fs_small, t, c, Weight::Regular);
             }
