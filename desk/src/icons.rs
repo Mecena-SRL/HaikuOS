@@ -45,6 +45,8 @@ pub enum AppIcon {
     Base,
     /// Officina (squadra e matita su ambra).
     Officina,
+    /// Diapason (la forchetta che dà il La, su glicine).
+    Diapason,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -195,6 +197,8 @@ pub enum Sym {
     Contagocce,
     /// La lettera col suo colore sotto.
     Tinta,
+    /// Musica (Diapason): gli strumenti, i passi, il metronomo, la freccia per scegliere.
+    Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
 }
 
 pub struct Icons {
@@ -346,7 +350,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫↗◂▸⊏⊐⊡◷⇓▹◉⊓≡⊞∞⌨●";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫↗◂▸⊏⊐⊡◷⇓▹◉⊓≡⊞∞⌨●◍⌐╫∕▥⊲♀⚇▚△↖●";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -520,6 +524,18 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Diapason => {
+                let r = plate(&mut p, n, GLICINE);
+                // Le onde attorno ai rebbi, poi la forchetta.
+                for (x, w) in [(20, 70), (80, 70)] {
+                    ln(&mut p, r, x, 30, x, 46, 5, rgba(ink, w));
+                }
+                for x in [36, 64] {
+                    ln(&mut p, r, x, 20, x, 46, 9, white);
+                }
+                shape(&mut p, r, &[Seg::M(31.5, 44.0), Seg::C(31.5, 70.0, 68.5, 70.0, 68.5, 44.0), Seg::L(59.5, 44.0), Seg::C(59.5, 58.0, 40.5, 58.0, 40.5, 44.0), Seg::Z], white);
+                ln(&mut p, r, 50, 62, 50, 82, 9, white);
             }
             AppIcon::Documents => {
                 let r = plate(&mut p, n, SABBIA);
@@ -863,6 +879,18 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Ispettore => "ispettore",
         Sym::Sotto => "pannello-sotto",
         Sym::Archivio => "archivio",
+        Sym::Tamburo => "tamburo",
+        Sym::Chitarra => "chitarra",
+        Sym::Basso => "basso",
+        Sym::Arco => "arco",
+        Sym::Tasti => "tasti",
+        Sym::Fiato => "fiato",
+        Sym::Voce => "microfono",
+        Sym::Coro => "persone",
+        Sym::Passi => "passi",
+        Sym::Metronomo => "metronomo",
+        Sym::Scegli => "scegli",
+        Sym::Registra => "registra",
         Sym::Vassoio => "vassoio",
         Sym::Invia => "invia",
         Sym::Allega => "allega",

@@ -1704,6 +1704,52 @@ fn main() {
         d.settle();
         shot(&mut d, &dir, "browser_password_finto");
     }
+    if want("diapason") {
+        // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
+        // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
+        struct Scheda(u32);
+        impl haiku_desk::suono::Voce for Scheda {
+            fn posto(&self) -> usize {
+                48000
+            }
+            fn scrivi(&mut self, _: &[i32]) {}
+            fn ms(&mut self) -> u32 {
+                self.0
+            }
+            fn vai(&mut self, ms: u32) {
+                self.0 = ms;
+            }
+            fn suona(&mut self, si: bool) {
+                self.0 += si as u32 * 40;
+            }
+            fn vuota(&self) -> bool {
+                false
+            }
+        }
+        haiku_desk::suono::set_apri(|_| Some(Box::new(Scheda(0))));
+        let mut d = new(21);
+        let id = d.open(AppKind::Diapason, None);
+        d.settle();
+        d.app_of(id).unwrap().modello(1, 0);
+        shot(&mut d, &dir, "diapason");
+        let f = d.frame_of(id).unwrap();
+        // Un clic sui numeri del righello porta lì la testina, un altro sceglie un pezzo dell'arco.
+        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 14 / 36, f.y + 44 + 32);
+        d.click(x + 6, y + 30);
+        d.click(x + 20, y + 40 + 66 * 5 + 30);
+        d.key(Key::Char('c'), Mods::NONE);
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "diapason_suona");
+        d.key(Key::Char(' '), Mods::NONE);
+        let tasto = |left| Event::Button { left, right: false, middle: false };
+        d.event(Event::Motion(x + 40 - d.mx, y + 40 + 66 * 3 + 30 - d.my));
+        d.event(tasto(true));
+        d.event(Event::Motion(50, 66));
+        snap(&mut d, &dir, "diapason_sposta");
+        d.event(tasto(false));
+        d.avvia(AppKind::Diapason);
+        shot(&mut d, &dir, "diapason_inizio");
+    }
     if want("gestionale") {
         // Gestionale (docs/gestionale.md): l'archivio d'esempio Negozio, la scheda di una riga, la lavagna
         // della vista «Per stato», il tipo di un campo nuovo.

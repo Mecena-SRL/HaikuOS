@@ -19,7 +19,11 @@ impl Caso {
 const TASTI: [Key; 15] = [Key::Enter, Key::Esc, Key::Tab, Key::Backspace, Key::Delete, Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PgUp, Key::PgDn, Key::Menu, Key::F(9)];
 const VISTE: [Overlay; 7] = [Overlay::None, Overlay::Indice, Overlay::Control, Overlay::Notifications, Overlay::Mission, Overlay::Switcher, Overlay::Launcher];
 
+/// Una scrivania per volta: la lingua è una sola per tutte, e a caso si può arrivare a cambiarla.
+static UNA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingressi) {
+    let _una = UNA.lock().unwrap_or_else(|e| e.into_inner());
     for seme in semi {
         let mut c = Caso(seme * 0x9E37_79B9 + 1);
         let mut d = Desk::new(w, h, s);
