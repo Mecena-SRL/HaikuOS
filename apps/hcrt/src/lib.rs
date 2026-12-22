@@ -1,0 +1,217 @@
+//! Libreria C di Windows per il layer di HaikuOS (docs/compat-layer.md §0.1). È una DLL: la carica
+//! `cushion/src/win/pe.rs` al posto di `msvcrt`, `ucrtbase` e `vcruntime140`, e gira nella sandbox del programma,
+//! quindi un suo difetto non tocca il sistema. Sotto usa solo `kernel32`.
+//!
+//! Due scelte nostre: il testo stretto è sempre UTF-8, e scrivendo «\n» resta «\n» (leggendo in modo testo
+//! «\r\n» diventa «\n»). Mancano: eccezioni C++, numeri larghi 80 bit, finestre di debug.
+#![no_std]
+#![no_builtins]
+#![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc, static_mut_refs)]
+extern crate alloc;
+
+/// Funzioni esportate con la convenzione del C.
+macro_rules! c {
+    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => {
+        $($(#[$m])* #[no_mangle] pub unsafe extern "C" fn $n($($a: $t),*) $(-> $r)? $b)*
+    };
+}
+/// Funzioni con argomenti variabili: li mettono in fila sullo stack e passano il loro indirizzo a `$to`.
+macro_rules! variadic {
+    ($($n:ident $k:literal $to:path;)*) => {
+        $(#[no_mangle] #[unsafe(naked)] pub unsafe extern "C" fn $n() {
+            core::arch::naked_asm!(
+                "mov [rsp+16], rdx", "mov [rsp+24], r8", "mov [rsp+32], r9",
+                concat!(".if ", $k, " == 1"), "lea rdx, [rsp+16]", ".endif",
+                concat!(".if ", $k, " == 2"), "lea r8, [rsp+24]", ".endif",
+                concat!(".if ", $k, " == 3"), "lea r9, [rsp+32]", ".endif",
+                "jmp {}", sym $to)
+        })*
+    };
+}
+
+mod fmt;
+mod io;
+mod low;
+mod math;
+mod start;
+mod stdlib;
+mod string;
+mod time;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::arch::asm;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+pub type Handle = usize;
+pub const BAD: Handle = usize::MAX;
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn HeapAlloc(h: usize, flags: u32, n: usize) -> *mut u8;
+    pub fn HeapReAlloc(h: usize, flags: u32, p: *mut u8, n: usize) -> *mut u8;
+    pub fn HeapFree(h: usize, flags: u32, p: *mut u8) -> i32;
+    pub fn HeapSize(h: usize, flags: u32, p: *const u8) -> usize;
+    pub fn GetProcessHeap() -> usize;
+    pub fn GetLastError() -> u32;
+    pub fn ExitProcess(code: u32) -> !;
+    pub fn ExitThread(code: u32) -> !;
+    pub fn CreateThread(sa: usize, stack: usize, f: usize, arg: usize, flags: u32, id: *mut u32) -> Handle;
+    pub fn GetStdHandle(n: i32) -> Handle;
+    pub fn CloseHandle(h: Handle) -> i32;
+    pub fn DuplicateHandle(a: Handle, h: Handle, b: Handle, out: *mut Handle, access: u32, inherit: i32, opts: u32) -> i32;
+    pub fn CreateFileW(p: *const u16, access: u32, share: u32, sa: usize, how: u32, attr: u32, t: usize) -> Handle;
+    pub fn ReadFile(h: Handle, b: *mut u8, n: u32, got: *mut u32, o: usize) -> i32;
+    pub fn WriteFile(h: Handle, b: *const u8, n: u32, got: *mut u32, o: usize) -> i32;
+    pub fn SetFilePointerEx(h: Handle, d: i64, at: *mut i64, how: u32) -> i32;
+    pub fn GetFileType(h: Handle) -> u32;
+    pub fn GetConsoleMode(h: Handle, m: *mut u32) -> i32;
+    pub fn GetFileInformationByHandle(h: Handle, i: *mut u8) -> i32;
+    pub fn SetFileInformationByHandle(h: Handle, class: i32, b: *const u8, n: u32) -> i32;
+    pub fn GetFileAttributesW(p: *const u16) -> u32;
+    pub fn GetFullPathNameW(p: *const u16, n: u32, out: *mut u16, name: *mut *mut u16) -> u32;
+    pub fn GetCurrentDirectoryW(n: u32, out: *mut u16) -> u32;
+    pub fn SetCurrentDirectoryW(p: *const u16) -> i32;
+    pub fn CreateDirectoryW(p: *const u16, sa: usize) -> i32;
+    pub fn RemoveDirectoryW(p: *const u16) -> i32;
+    pub fn DeleteFileW(p: *const u16) -> i32;
+    pub fn MoveFileExW(a: *const u16, b: *const u16, flags: u32) -> i32;
+    pub fn FindFirstFileW(p: *const u16, d: *mut u8) -> Handle;
+    pub fn FindNextFileW(h: Handle, d: *mut u8) -> i32;
+    pub fn GetCommandLineW() -> *const u16;
+    pub fn GetEnvironmentStringsW() -> *const u16;
+    pub fn SetEnvironmentVariableW(k: *const u16, v: *const u16) -> i32;
+    pub fn GetSystemTimeAsFileTime(t: *mut u64);
+    pub fn GetTickCount64() -> u64;
+    pub fn SwitchToThread() -> i32;
+    pub fn Sleep(ms: u32);
+    pub fn TlsAlloc() -> u32;
+    pub fn GetCurrentProcessId() -> u32;
+    pub fn RaiseException(code: u32, flags: u32, n: u32, args: usize) -> !;
+}
+#[link(name = "bcryptprimitives", kind = "raw-dylib")]
+extern "system" {
+    pub fn ProcessPrng(b: *mut u8, n: usize) -> i32;
+}
+
+struct Heap;
+// SAFETY: `malloc` dà pezzi allineati a 16.
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        stdlib::malloc(l.size())
+    }
+    unsafe fn dealloc(&self, p: *mut u8, _: Layout) {
+        stdlib::free(p)
+    }
+    unsafe fn realloc(&self, p: *mut u8, _: Layout, n: usize) -> *mut u8 {
+        stdlib::realloc(p, n)
+    }
+}
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// La cerca `alloc`, compilata per chi ha le eccezioni: qui un panic chiude il programma.
+#[no_mangle]
+extern "C" fn rust_eh_personality() {}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    // SAFETY: non torna.
+    unsafe { ExitProcess(3) }
+}
+
+/// Un valore del `TEB` del thread.
+unsafe fn teb(at: usize) -> usize {
+    let v;
+    asm!("mov {}, gs:[{}]", out(reg) v, in(reg) at, options(nostack, readonly));
+    v
+}
+
+/// Quello che ogni thread ha di suo.
+#[repr(C)]
+pub struct Thread {
+    pub errno: i32,
+    pub doserrno: u32,
+    pub token: *mut u8,
+    pub tm: [i32; 9],
+    pub text: [u8; 128],
+}
+pub static mut SLOT: u32 = 0;
+
+pub unsafe fn thread() -> &'static mut Thread {
+    let at = 0x1480 + 8 * SLOT as usize;
+    if teb(at) == 0 {
+        let p = HeapAlloc(GetProcessHeap(), 8, core::mem::size_of::<Thread>());
+        asm!("mov gs:[{}], {}", in(reg) at, in(reg) p, options(nostack));
+    }
+    &mut *(teb(at) as *mut Thread)
+}
+
+/// Mette `errno` e dà -1.
+pub unsafe fn fail(e: i32) -> i32 {
+    thread().errno = e;
+    -1
+}
+
+/// L'errore di Windows appena successo come `errno`; dà -1.
+pub unsafe fn fail_os() -> i32 {
+    let e = GetLastError();
+    thread().doserrno = e;
+    fail(match e {
+        2 | 3 | 267 => 2,
+        4 => 24,
+        5 => 13,
+        6 => 9,
+        8 => 12,
+        80 | 183 => 17,
+        109 => 32,
+        112 => 28,
+        145 => 41,
+        _ => 22,
+    })
+}
+
+/// Serratura che lo stesso thread può prendere più volte.
+#[repr(C)]
+pub struct Lock(AtomicU32, u32);
+impl Lock {
+    pub const fn new() -> Lock {
+        Lock(AtomicU32::new(0), 0)
+    }
+    pub unsafe fn take(&mut self) {
+        let me = teb(0x48) as u32;
+        while self.0.load(Ordering::Relaxed) != me && self.0.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            SwitchToThread();
+        }
+        self.1 += 1;
+    }
+    pub unsafe fn leave(&mut self) {
+        self.1 -= 1;
+        if self.1 == 0 {
+            self.0.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Byte di un testo del C, senza lo zero.
+pub unsafe fn bytes<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() { b"(null)" } else { core::slice::from_raw_parts(p, string::strlen(p)) }
+}
+pub unsafe fn units<'a>(p: *const u16) -> &'a [u16] {
+    core::slice::from_raw_parts(p, string::wcslen(p))
+}
+pub fn narrow(w: &[u16]) -> Vec<u8> {
+    String::from_utf16_lossy(w).into_bytes()
+}
+/// UTF-16 con lo zero in fondo.
+pub fn wide(b: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(b).encode_utf16().chain([0]).collect()
+}
+/// Una copia che il programma libera con `free`.
+pub unsafe fn give<T: Copy>(v: &[T]) -> *mut T {
+    let p = stdlib::malloc(core::mem::size_of_val(v)) as *mut T;
+    if !p.is_null() {
+        core::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+    }
+    p
+}
