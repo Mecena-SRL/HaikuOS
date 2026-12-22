@@ -1,4 +1,5 @@
 //! `<video>`: riproduzione a tempo, col suono. I codec si provano in `hvideo` e `prisma`.
+use prisma::container;
 use web::video::Player;
 
 fn open(f: &str) -> Player {
@@ -55,4 +56,20 @@ fn suono_alla_sua_frequenza() {
         assert!((702..=706).contains(&z), "{f}: {z} passaggi in 0,8 s");
         assert!(l.iter().map(|x| x.unsigned_abs() >> 16).max().unwrap() > 3000);
     }
+}
+
+/// L'MP4 di quasi tutto il web: H.264 e AAC, dal registro dei codec di `prisma`.
+#[test]
+fn mp4_con_immagini_e_suono() {
+    let data = |f: &str| std::fs::read(format!("{}/../prisma/tests/data/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    // Il filmato di uno e il suono dell'altro nello stesso MP4.
+    let (mut d, a) = (container::demux(&data("h264_main.mp4")).unwrap(), container::demux(&data("aac_lc.m4a")).unwrap());
+    d.tracks.push(container::Track { id: 9, ..a.tracks[0].clone() });
+    d.packets.extend(a.packets.into_iter().map(|p| container::Packet { track: 9, ..p }));
+    let mut p = Player::open("v".into(), &container::mux_mp4(&d.tracks, &d.packets, &d.meta).unwrap()).unwrap();
+    assert_eq!((p.movie.w, p.movie.h), (128, 96));
+    let a = p.audio.as_mut().unwrap();
+    assert!(a.rate == 44_100 && a.next_q31().unwrap().len() >= 1024);
+    let doc = web::html::parse("<video><source src=a.mov type=video/quicktime><source src=b.mp4 type='video/mp4; codecs=avc1'></video>");
+    assert_eq!(web::video_src(&doc, doc.find_all("video")[0]), Some("b.mp4"));
 }

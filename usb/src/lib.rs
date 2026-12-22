@@ -15,6 +15,7 @@ pub mod cdc;
 pub mod compose;
 pub mod desc;
 pub mod discover;
+pub mod eth;
 pub mod hid;
 pub mod hub;
 pub mod msc;

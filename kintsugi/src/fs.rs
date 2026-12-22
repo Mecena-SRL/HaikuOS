@@ -315,6 +315,8 @@ pub struct ScrubReport {
     pub lost: u64,
     /// Blocchi passati alla nuova protezione del loro volume.
     pub converted: u64,
+    /// Blocchi recuperati da un disco sostituito: non stavano da nessun'altra parte.
+    pub salvaged: u64,
 }
 
 impl ScrubReport {
@@ -653,6 +655,16 @@ impl Pool {
                     rebuild.push(d);
                 }
             }
+            // Un disco sostituito a ricostruzione non finita può ancora servire.
+            let mut olds = Vec::new();
+            for (i, id) in ident.iter().enumerate() {
+                if let Some((me, g)) = id.filter(|(me, _)| sb.devs.get(*me).is_some_and(|d| d.rebuilding && !d.removed)) {
+                    if let Some(d) = devs[i].take() {
+                        io.recall(me, d, g);
+                        olds.push((g, i));
+                    }
+                }
+            }
             match Self::open(io, sb.meta, seed, &rebuild, strict) {
                 Ok(mut p) => {
                     p.mounted_txg = txg;
@@ -668,9 +680,14 @@ impl Pool {
                     }
                     return Ok(p);
                 }
-                Err((e, io)) => {
+                Err((e, mut io)) => {
                     if e == Error::Io {
                         return Err(e);
+                    }
+                    for o in io.devs.iter_mut().flat_map(|s| s.old.drain(..)) {
+                        if let Some((_, i)) = olds.iter().find(|x| x.0 == o.guid) {
+                            devs[*i] = Some(o.dev);
+                        }
                     }
                     // Restituisce i dispositivi per il tentativo successivo.
                     for (me, d) in io.into_devs().into_iter().enumerate() {
@@ -2426,7 +2443,9 @@ impl Pool {
             self.meta.rewrite_all(&mut self.io)?;
             for s in self.io.devs.iter_mut().filter(|s| s.alive()) {
                 s.rebuilding = false;
+                s.old.clear();
             }
+            ps.rep.salvaged = core::mem::take(&mut self.io.stats.salvaged);
         }
         if let Some(d) = ps.drain {
             if let Err(e) = self.leave(d) {
@@ -2531,7 +2550,8 @@ impl Pool {
     /// Sostituisce un disco (guasto o mancante) con uno nuovo, almeno grande uguale. I blocchi
     /// tornano sul disco nuovo dagli altri (resilver), si separano le copie nate sullo stesso
     /// disco mentre mancava e si usa tutta la taglia nuova. Ciò che stava solo sul disco vecchio
-    /// è perso (`lost` nel rapporto). Un rifiuto lascia il pool com'era.
+    /// si recupera da lì se si legge ancora (`salvaged` nel rapporto), se no è perso (`lost`). Un
+    /// rifiuto lascia il pool com'era.
     pub fn replace_device(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<ScrubReport, Error> {
         self.start_replace(idx, dev)?;
         self.finish_pass()
@@ -2588,6 +2608,8 @@ impl Pool {
             }
         };
         let guid = self.rng.bytes();
+        // Il disco vecchio, se risponde ancora, resta da leggere finché la ricostruzione non finisce.
+        self.io.retire(idx);
         let s = &mut self.io.devs[idx];
         s.tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         s.dev = Some(dev);
@@ -2754,6 +2776,12 @@ impl Pool {
         let s = self.io.devs.get_mut(idx).filter(|s| s.spare && !s.removed).ok_or(Error::Invalid)?;
         (s.spare, s.removed, s.dev) = (false, true, None);
         self.sync()
+    }
+
+    /// GUID dei dischi sostituiti che si leggono ancora, finché la ricostruzione non finisce: chi li
+    /// stacca o li cancella prima perde ciò che stava solo lì.
+    pub fn retired(&self) -> Vec<[u8; 16]> {
+        self.io.devs.iter().flat_map(|s| s.old.iter().map(|o| o.guid)).collect()
     }
 
     /// Il disco `idx` si sta ricostruendo.
@@ -2991,6 +3019,7 @@ impl Pool {
         // Esce solo se il superblocco che lo dice è scritto.
         let s = &mut self.io.devs[idx];
         (s.removed, s.leaving, s.rebuilding) = (true, false, false);
+        s.old.clear();
         self.sync()
     }
 

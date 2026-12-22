@@ -50,6 +50,6 @@ Regole:
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware; per RDNA 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri aperti in QEMU, mai su scheda vera |
-| NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
+| NVIDIA Pascal (GTX 1060, [gpu-nvidia.md](gpu-nvidia.md)) | per ora solo il traduttore, completo | simulatore che esegue il codice macchina, mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

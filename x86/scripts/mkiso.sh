@@ -14,7 +14,7 @@ cd "$ROOT"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x2c00000 -e _start -o build/loader.elf build/loader.o
 rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/

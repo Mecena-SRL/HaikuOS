@@ -7,8 +7,11 @@ const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
 const GREEN: u8 = 7;
+/// Scritta su un fondo pieno, e il fondo incavato dei campi.
+const SU_ACCENTO: u8 = 34;
+const INCAVO: u8 = 37;
 /// Colore di ogni persona: sempre lo stesso per lo stesso nome.
-const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
+const TINT: [(u8, u8); 4] = [(ACCENT, SU_ACCENTO), (TERRA, INK), (SAND, INK), (GREEN, SU_ACCENTO)];
 
 fn fit(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
@@ -24,32 +27,6 @@ fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
 
 fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
     ritratto(o, x - r, y - r, 2 * r, name, S_NIENTE);
-}
-
-/// Righe di `s` larghe al massimo `n` lettere, a capo fra le parole (e dentro le parole lunghe).
-fn wrap(s: &str, n: usize) -> Vec<String> {
-    let n = n.max(4);
-    let mut v: Vec<String> = Vec::new();
-    for para in s.split('\n') {
-        let mut line = String::new();
-        for w in para.split(' ') {
-            let (lw, ll) = (w.chars().count(), line.chars().count());
-            if ll > 0 && ll + 1 + lw > n {
-                v.push(core::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            for ch in w.chars() {
-                if line.chars().count() >= n {
-                    v.push(core::mem::take(&mut line));
-                }
-                line.push(ch);
-            }
-        }
-        v.push(line);
-    }
-    v
 }
 
 impl Messaggi {
@@ -176,45 +153,57 @@ impl Messaggi {
             }
         }
         let trama = c.chan == Chan::Trama;
-        // Intestazione: una riga; con un tocco si allarga.
-        let hh = lh + 16;
-        rect(o, [x, y, w, hh], 0, SIDEBAR);
-        avatar(o, x + 12 + lh / 2 + 2, y + hh / 2, lh / 2 + 2, &c.name);
-        let tx = x + 24 + lh + 4;
-        fit(o, tx, y + 4, w - (tx - x) - 12, 0, TEXT, true, &c.name);
+        // In testa una riga; con un tocco si allarga nella testata della persona.
         let sub = if trama { if c.verified { "Trama · verificata" } else { "Trama · cifrata" } } else { "SMS · non cifrata" };
-        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
-        hits.push(([x, y, w, hh], Hit::Head));
-        let mut top = y + hh;
+        let mut top = y;
         if self.head_open {
-            let lines = [
-                format!("Spariscono dopo: {}", timer_text(c.timer)),
-                if trama { format!("Finestra ogni {} min{}", self.window_of(c), if c.endpoint.is_empty() { "" } else { " · indirizzo noto" }) } else { String::new() },
-                format!("Bolle: {}", KINDS.iter().find(|k| k.0 == st.kind).map_or("", |k| k.1)),
-                format!("Cartella: {}", if c.folder == 0 { "nessuna" } else { self.folders.get(c.folder as usize - 1).map_or("", String::as_str) }),
-                if trama { format!("Numero di sicurezza: {}", if c.safety.is_empty() { "—" } else { &c.safety }) } else { "Gli SMS passano dall'operatore, in chiaro".into() },
-            ];
-            let ph = lines.len() as i32 * lh + 12;
-            rect(o, [x, top, w, ph], 0, SOFT);
-            for (i, l) in lines.iter().enumerate() {
-                fit(o, x + 14, top + 6 + i as i32 * lh, w - 28, sm, TEXT2, false, l);
+            let mut verbi = vec![(3, (S_STELLA, if c.pinned { "Fissata" } else { "Fissa" }, c.pinned)), (8, (S_OROLOGIO, "A tempo", c.timer > 0)), (4, (S_CESTINO, "Elimina", false))];
+            if trama {
+                verbi.insert(1, (6, (S_SCUDO, if c.verified { "Verificata" } else { "Verifica" }, c.verified)));
             }
-            top += ph;
+            let mut lines = Vec::new();
+            if c.timer > 0 {
+                lines.push(format!("Spariscono dopo {}", timer_text(c.timer)));
+            }
+            if trama {
+                lines.push(format!("Finestra ogni {} min{}", self.window_of(c), if c.endpoint.is_empty() { "" } else { " · indirizzo noto" }));
+            }
+            if let Some(f) = (c.folder as usize).checked_sub(1).and_then(|i| self.folders.get(i)) {
+                lines.push(format!("Cartella: {f}"));
+            }
+            lines.push(format!("Bolle: {}", KINDS.iter().find(|k| k.0 == st.kind).map_or("", |k| k.1)));
+            if !trama {
+                lines.push("Gli SMS passano dall'operatore, in chiaro".into());
+            } else if !c.safety.is_empty() {
+                lines.push(format!("Numero di sicurezza: {}", c.safety));
+            }
+            let tutto = lines.join(" · ");
+            let lines = self.m.a_capo(&tutto, w - 28, sm as i32);
+            // Prima il fondo: quanto è alta lo dicono le misure comuni.
+            let ph = posa(fs, self.m.dito, self.m.h < 320, [x + 12, y + 12, w - 24], 64, true, verbi.len()).alta + 12;
+            let tutta = [x, y, w, ph + 10 + lines.len() as i32 * lh + 8];
+            rect(o, tutta, 0, SIDEBAR);
+            hits.push((tutta, Hit::Head));
+            let (_, zone) = testata(o, &self.m, [x + 12, y + 12, w - 24], S_NIENTE, &c.name, sub, &verbi.iter().map(|v| v.1).collect::<Vec<_>>());
+            hits.extend(zone.into_iter().zip(verbi.iter().map(|v| Hit::Voce(v.0))));
+            for (i, l) in lines.iter().enumerate() {
+                label(o, x + 14, y + ph + 10 + i as i32 * lh, w - 28, sm, TEXT2, 4, l);
+            }
+            top += tutta[3];
+        } else {
+            let (hh, ar) = (lh * 9 / 10 * 2 + 10, lh / 2 + 5);
+            rect(o, [x, y, w, hh], 0, SIDEBAR);
+            avatar(o, x + 12 + ar, y + hh / 2, ar, &c.name);
+            let tx = x + 24 + 2 * ar;
+            fit(o, tx, y + 5, w - (tx - x) - 12, 0, TEXT, true, &c.name);
+            fit(o, tx, y + 6 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
+            hits.push(([x, y, w, hh], Hit::Head));
+            top += hh;
         }
-        // Scrittura in fondo.
-        let ch = lh + 16;
-        let by = y + h - ch;
-        let bw = 6 * self.m.adv64 / 64 + 24;
-        rect(o, [x, by, w, ch], 0, WINDOW);
-        campo(o, [x + 10, by + 4, w - bw - 28, ch - 8], !self.finding, false, &self.compose, "Scrivi un messaggio");
-        let sb = [x + w - bw - 10, by + 4, bw, ch - 8];
-        button(o, sb, true, "Invia");
-        hits.push((sb, Hit::Send));
-        let bottom = by - 6;
-        // Bolle, dall'ultima in su.
-        let cw = (self.m.adv64 / 64).max(1);
-        let maxw = (w * 78 / 100).max(60);
-        let pad = fs / 2 + 2;
+        let bottom = self.composi(o, &mut hits, [x, y, w, h], trama) - 8;
+        // Bolle, dall'ultima in su, larghe quanto il testo.
+        let maxw = (w * 78 / 100).clamp(60, 520);
+        let (px, py, tf) = (fs + 1, fs / 2, sm.saturating_sub(1).max(6));
         let n = c.msgs.len();
         let mut yy = bottom;
         let mut slots = Vec::new();
@@ -224,24 +213,30 @@ impl Messaggi {
             let m = &c.msgs[i];
             let cd = crate::card(&m.text);
             let stk = cd.and_then(|(k, t, _)| if k == "adesivo" { crate::STICKERS.iter().position(|s| *s == t) } else { None });
+            let dentro = maxw - 2 * px;
+            let alte = cd.map(|(k, t, _)| if stk.is_some() { t.to_uppercase() } else { k.to_uppercase() });
             let lines = match cd {
-                Some((_, t, _)) if stk.is_some() => vec![String::new(), t.to_uppercase(), String::new()],
-                Some((k, t, d)) => {
-                    let w = ((maxw - 2 * pad) / cw) as usize;
-                    let mut v = vec![k.to_uppercase()];
-                    v.extend(wrap(t, w));
+                Some(_) if stk.is_some() => vec!["", alte.as_deref().unwrap_or(""), ""],
+                Some((_, t, d)) => {
+                    let mut v = vec![alte.as_deref().unwrap_or("")];
+                    v.extend(self.m.a_capo(t, dentro, fs));
                     if !d.is_empty() {
-                        v.extend(wrap(d, w));
+                        v.extend(self.m.a_capo(d, dentro, fs));
                     }
                     v
                 }
-                None => wrap(&m.text, ((maxw - 2 * pad) / cw) as usize),
+                None => self.m.a_capo(&m.text, dentro, fs),
             };
             let thumb = m.att != 0 && self.have.contains(&m.att);
-            let (iw, ih) = if thumb { (((maxw - 2 * pad).min(170)).max(40), ((maxw - 2 * pad).min(170) * 3 / 4).max(30)) } else { (0, 0) };
-            let tw = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as i32 * cw * if stk.is_some() { 13 } else { 10 } / 10).max(iw) + if cd.is_some() { 4 } else { 0 };
+            let (iw, ih) = if thumb { (dentro.min(170).max(40), (dentro.min(170) * 3 / 4).max(30)) } else { (0, 0) };
+            let mut tw = lines.iter().map(|l| self.m.largo(l, fs)).max().unwrap_or(0).max(iw) + if cd.is_some() { 6 } else { 0 };
+            // L'ora sta in coda all'ultima riga; se non ci entra, in una riga sua.
+            let ora = format!("{}{}", when(self.now, m.t), if m.mine && m.seen { " ✓✓" } else { "" });
             let inside = st.time == TimePos::Inside;
-            let (bw, bh) = (tw + 2 * pad, lines.len() as i32 * lh + 2 * (pad - 2) + if thumb { ih + 4 } else { 0 } + if inside { lh * 4 / 5 } else { 0 });
+            let coda = self.m.largo(lines.last().unwrap_or(&""), fs) + 10 + self.m.largo(&ora, tf as i32);
+            let sotto = inside && (stk.is_some() || cd.is_some() || coda > dentro);
+            tw = tw.max(if inside && !sotto { coda } else if sotto { self.m.largo(&ora, tf as i32) } else { 0 });
+            let (bw, bh) = (tw + 2 * px, lines.len() as i32 * lh + 2 * py + if thumb { ih + 6 } else { 0 } + if sotto { lh * 4 / 5 } else { 0 });
             let extra = if st.time == TimePos::Below { lh * 4 / 5 } else { 0 };
             let end = n.saturating_sub(self.back_n) == i + 1 || c.msgs.get(i + 1).is_none_or(|nx| nx.mine != m.mine);
             let by = yy - extra - bh;
@@ -253,8 +248,8 @@ impl Messaggi {
                 (Kind::Intreccio, true) => (Some(SOFT), Some(SEP), TEXT),
                 (Kind::Intreccio, false) | (Kind::Carta, false) => (Some(FIELD), Some(SEP), TEXT),
                 (Kind::Carta, true) => (Some(SOFT), Some(SEP), TEXT),
-                (Kind::Classica | Kind::Gradiente, true) => (Some(ACCENT), None, PAPER),
-                (Kind::Classica | Kind::Gradiente, false) => (Some(SOFT), None, TEXT),
+                (Kind::Classica | Kind::Gradiente, true) => (Some(ACCENT), None, SU_ACCENTO),
+                (Kind::Classica | Kind::Gradiente, false) => (Some(INCAVO), None, TEXT),
                 (Kind::Linee, _) => (None, None, TEXT),
                 (Kind::Contorno, true) => (None, Some(ACCENT), TEXT),
                 (Kind::Contorno, false) => (None, Some(SEP), TEXT),
@@ -264,7 +259,6 @@ impl Messaggi {
                 None => (fill, border, ink),
             };
             let rad = match st.kind {
-                Kind::Classica => 9,
                 Kind::Carta => 3,
                 _ => st.radius,
             }
@@ -276,16 +270,16 @@ impl Messaggi {
             if let Some(f) = fill.or(border.map(|_| WINDOW)) {
                 rect(o, [bx + inner, by + inner, bw - 2 * inner, bh - 2 * inner], rad.saturating_sub(inner as u8), f);
                 if st.tail && end && border.is_none() && st.kind != Kind::Linee {
-                    let r = rad as i32;
-                    let cx = if m.mine { bx + bw - r } else { bx };
-                    rect(o, [cx + if m.mine { 0 } else { inner }, by + bh - r, r - inner, r - inner], 0, f);
+                    // L'ultima del blocco ha l'angolo verso chi parla più stretto.
+                    let r = (rad as i32 + 6).min(bh);
+                    rect(o, [if m.mine { bx + bw - r } else { bx }, by + bh - r, r, r], 6.min(rad), f);
                 }
             }
             if st.kind == Kind::Linee {
                 rect(o, [if m.mine { bx + bw - 3 } else { bx }, by, 3, bh], 1, if m.mine { ACCENT } else { TERRA });
             }
             if thumb {
-                slots.push((m.att, [bx + pad, by + pad - 2, iw, ih]));
+                slots.push((m.att, [bx + px, by + py + 2, iw, ih]));
             }
             if let Some((k, _, _)) = cd.filter(|_| stk.is_none()) {
                 // Carta: una striscia colorata per tipo e il tipo in testa.
@@ -295,19 +289,17 @@ impl Messaggi {
                     "auguri" => TERRA,
                     _ => SAND,
                 };
-                rect(o, [bx + inner, by + inner, 5, bh - 2 * inner], 1, c);
+                rect(o, [bx + 10, by + 10, 3, bh - 20], 1, c);
             }
             for (k, l) in lines.iter().enumerate() {
-                let (ink, x0) = if stk.is_some() { (ink, bx) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + pad + 4) } else { (ink, bx + pad) };
+                let (ink, x0) = if stk.is_some() { (ink, bx) } else if cd.is_some() { (if k == 0 { TEXT3 } else { ink }, bx + px + 6) } else { (ink, bx + px) };
                 // Il testo sta a sinistra (larghezza 0); gli adesivi si centrano nella tessera.
-                label(o, x0, by + pad - 2 + if thumb { ih + 4 } else { 0 } + k as i32 * lh, if stk.is_some() { bw } else { 0 }, 0, ink, 4, l);
+                label(o, x0, by + py + if thumb { ih + 6 } else { 0 } + k as i32 * lh + (lh - fs * 5 / 4) / 2, if stk.is_some() { bw } else { 0 }, 0, ink, 4, l);
             }
-            let ts = when(self.now, m.t);
-            let tick = if m.mine && m.seen { " ✓✓" } else { "" };
-            let tc = if fill == Some(ACCENT) { PAPER } else { TEXT3 };
+            let tc = if fill == Some(ACCENT) { SU_ACCENTO } else if stk.is_some() { ink } else { TEXT3 };
             match st.time {
-                TimePos::Inside => label(o, bx, by + bh - lh * 4 / 5 - 2, bw - pad, sm.saturating_sub(2).max(6), tc, 2 | 4, &format!("{ts}{tick}")),
-                TimePos::Below => label(o, bx, by + bh + 1, bw - pad, sm.saturating_sub(2).max(6), TEXT3, if m.mine { 2 | 4 } else { 4 }, &format!("{ts}{tick}")),
+                TimePos::Inside => label(o, bx, by + bh - py - (lh - fs * 5 / 4) / 2 - tf as i32 * 5 / 4 + 1, bw - px, tf, tc, 2 | 4, &ora),
+                TimePos::Below => label(o, bx, by + bh + 1, bw - px, tf, TEXT3, if m.mine { 2 | 4 } else { 4 }, &ora),
                 TimePos::Never => {}
             }
             yy = by - if end { 8 } else { 3 };
@@ -320,6 +312,31 @@ impl Messaggi {
         }
         self.hits.extend(hits);
         self.slots.extend(slots);
+    }
+
+    /// Dove si scrive, in fondo a `[x, y, w, h]`: su una riga il testo ha i comandi accanto, poi cresce fino a
+    /// sei righe e i comandi vanno sotto. Torna dove comincia.
+    pub(crate) fn composi(&self, o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, [x, y, w, h]: [i32; 4], trama: bool) -> i32 {
+        let d = if self.m.dito { 44 } else if self.m.h < 320 { 28 } else { 32 };
+        let (riga, bx, bw) = (self.m.fs * 3 / 2, x + 10, w - 20);
+        let righe = |w: i32| self.m.a_capo(&self.compose, w - 2 * NUDO[0] - 2, self.m.fs).len() as i32;
+        let da = if trama { d + 6 } else { 6 };
+        let sola = bw - da - d - 8;
+        let una = righe(sola) == 1;
+        let n = if una { 1 } else { righe(bw - 8).min(6).min((h / 2 - d) / riga).max(1) };
+        let testo = n * riga + 2 * NUDO[1];
+        let alto = if una { d.max(testo) + 8 } else { testo + d + 12 };
+        let by = y + h - alto - 8;
+        rect(o, [bx, by, bw, alto], 14, INCAVO);
+        let r = if una { [bx + da, by + (alto - testo) / 2, sola, testo] } else { [bx + 4, by + 4, bw - 8, testo] };
+        riquadro_con(o, r, !self.finding as u8 | T_NUDO | T_MANDA, &self.compose, "Scrivi un messaggio");
+        let cy = by + alto - 4 - d;
+        if trama {
+            hits.push((tondo(o, [bx + 4, cy, d], S_ALLEGA, TONDO_NUDO, "Allega una foto"), Hit::Allega));
+        }
+        let vuoto = self.compose.trim().is_empty();
+        hits.push((tondo(o, [bx + bw - 4 - d, cy, d], S_INVIA, if vuoto { TONDO_SPENTO } else { TONDO_PIENO }, "Invia"), Hit::Send));
+        by
     }
 
     /// Menu e verbi del sistema (☰ e riga del titolo).
@@ -379,9 +396,4 @@ impl Messaggi {
         o.push(4);
         put_str(o, &self.status());
     }
-}
-
-#[cfg(test)]
-pub fn wrap_for_test(s: &str, n: usize) -> Vec<String> {
-    wrap(s, n)
 }

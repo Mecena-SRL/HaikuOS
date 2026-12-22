@@ -7,6 +7,10 @@ use crate::*;
 extern "system" {
     fn CoTaskMemAlloc(n: usize) -> *mut u8;
 }
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalFree(p: usize) -> usize;
+}
 #[link(name = "shell32")]
 extern "system" {
     fn ILCreateFromPathW(p: *const u16) -> *mut u8;
@@ -236,6 +240,13 @@ w! {
         let r = query(o, id, out);
         release(o);
         r
+    }
+    /// `STGMEDIUM`: che cos'è, il posto, e chi lo lascia al suo posto.
+    fn ReleaseStgMedium(m: *mut usize) {
+        let (kind, p, who) = (*m as u32, *m.add(1), *m.add(2));
+        let leave = |o: usize| { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(o as *const *const usize)).add(2))(o); };
+        match kind { _ if p == 0 => {} _ if who != 0 => leave(who), 1 => { GlobalFree(p); } 4 | 8 => leave(p), 16 => { dc::DeleteObject(p); } _ => {} }
+        *m = 0;
     }
     /// L'area delle notifiche non c'è: il programma lo sa, e non ci nasconde le sue finestre.
     fn Shell_NotifyIconW(_what: u32, _p: usize) -> i32 { 0 }

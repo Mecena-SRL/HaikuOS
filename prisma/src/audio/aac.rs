@@ -614,6 +614,28 @@ impl AacDecoder {
     }
 }
 
+impl crate::codec::AudioDecoder for AacDecoder {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn samples(&self, _: &[u8]) -> usize {
+        LEN
+    }
+    /// Un pacchetto, per la sovrapposizione.
+    fn warm(&self) -> (usize, usize) {
+        (LEN, 0)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        AacDecoder::decode(self, p, out)
+    }
+    fn reset(&mut self) {
+        AacDecoder::reset(self);
+    }
+}
+
 impl Tns {
     /// Filtro a soli poli sulle righe, in su o in giù.
     fn apply(&self, x: &mut [f32]) {
@@ -678,4 +700,35 @@ fn kbd(n: usize, alpha: f64) -> Vec<f32> {
     let all: f64 = k.iter().sum();
     let mut sum = 0.0;
     k[..n].iter().map(|v| (sum += v, m::sqrt((sum / all) as f32)).1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use alloc::format;
+
+    /// Flussi di ffmpeg con blocchi lunghi e corti, M/S, PNS, TNS, mono, 32 kHz e 5.1: la differenza dalla
+    /// sua decodifica (`.s16`, senza il pacchetto d'avvio) è al massimo di un'unità a 16 bit. In `full`
+    /// i due canali hanno lo stesso rumore, come vuole lo standard, e ffmpeg ne tira due: lì si
+    /// confronta l'energia.
+    #[test]
+    fn come_ffmpeg() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/aac_");
+        for n in ["lc", "hi", "tnsonly", "pnsonly", "full", "mono", "51"] {
+            let d = crate::container::demux(&std::fs::read(format!("{dir}{n}.m4a")).unwrap()).unwrap();
+            let mut dec = AacDecoder::new(&d.tracks[0].codec_private).unwrap();
+            dec.noise = 0x1f2e_3d4c; // il rumore è a sorte: lo stesso inizio di ffmpeg
+            let mut got = Vec::new();
+            d.packets.iter().for_each(|p| dec.decode(&p.data, &mut got).unwrap());
+            let want = std::fs::read(format!("{dir}{n}.s16")).unwrap();
+            let want: Vec<i32> = want.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as i32).collect();
+            let got: Vec<i32> = got[LEN * dec.channels as usize..].iter().map(|x| x.saturating_add(1 << 15) >> 16).collect();
+            assert!(got.len() >= want.len(), "{n}");
+            let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).max().unwrap();
+            let energy = |v: &[i32], c: usize| v[..want.len()].iter().skip(c).step_by(2).map(|&x| (x as f64).powi(2)).sum::<f64>();
+            let near = (0..2).all(|c| (energy(&got, c) / energy(&want, c) - 1.0).abs() < 0.01);
+            assert!(if n == "full" { near } else { worst <= 1 }, "{n}: {worst}");
+        }
+    }
 }

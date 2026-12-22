@@ -1332,7 +1332,7 @@ impl Settings {
                             let sub = format!("canale {} · {} dBm{}{}", r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
                             self.rows.push(row);
-                            let v = Riga::new(&r.nome, sub).segno(Segno::Sym(Sym::Wifi));
+                            let v = Riga::new(&r.nome, sub).vera().segno(Segno::Sym(Sym::Wifi));
                             gruppo::riga(p, cx.icons, row, &if r.ok { v.scelta(self.rete == Some(k)) } else { v }, &th);
                             if r.ok {
                                 self.hit(row, 2000 + k as u16, self.rete == Some(k));

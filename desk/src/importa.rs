@@ -58,7 +58,7 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
     }
     let ex = jpeg::exif(data);
     let img = image::decode(data).map_err(|_| Refused::Format)?;
-    let mut b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+    let mut b = Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
     // L'orientamento dell'EXIF: la foto si vede dritta.
     let q = match ex.as_ref().map_or(1, |e| e.orientation) {
         3 => 2,
@@ -121,7 +121,7 @@ pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>>
         let k = 1024_000 / b.w.max(b.h);
         b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
     }
-    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px }, f, 75).ok()
+    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() }, f, 75).ok()
 }
 
 /// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha
@@ -133,7 +133,7 @@ pub fn find_faces(fs: &mut Fs) -> usize {
         let mut found = alloc::vec::Vec::new();
         if let Some(b) = fs.captures.get((cap as usize).wrapping_sub(1)) {
             let b = if b.w.max(b.h) > 480 { b.downscale((b.w * 480 / b.w.max(b.h)).max(1), (b.h * 480 / b.w.max(b.h)).max(1)) } else { b.clone() };
-            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.to_vec() };
             for f in prisma::face::detect(&img, 3) {
                 found.push((f.x as u64 * 1000 / b.w as u64, f.y as u64 * 1000 / b.w as u64, f.size as u64 * 1000 / b.w as u64));
             }

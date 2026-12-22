@@ -74,15 +74,15 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
     })
 }
 
-/// Decodifica tutto il file in PCM i16.
+/// Decodifica tutto il file in PCM i16; di un filmato, il suono.
 pub fn decode(b: &[u8]) -> Result<Pcm> {
-    match sniff(b).ok_or(Error::Format)? {
-        Format::Wav => wav::decode(b),
-        Format::Aiff => aiff::decode(b),
-        Format::Flac => flac::decode(b),
-        Format::Mp3 => mp3::decode(b),
-        Format::Ogg if !stream::not_vorbis(b) => vorbis::decode(b),
-        Format::Ogg | Format::Track => stream::decode(b),
+    match sniff(b) {
+        Some(Format::Wav) => wav::decode(b),
+        Some(Format::Aiff) => aiff::decode(b),
+        Some(Format::Flac) => flac::decode(b),
+        Some(Format::Mp3) => mp3::decode(b),
+        Some(Format::Ogg) if !stream::not_vorbis(b) => vorbis::decode(b),
+        _ => stream::decode(b),
     }
 }
 

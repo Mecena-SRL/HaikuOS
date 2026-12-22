@@ -7,6 +7,7 @@
 extern crate alloc;
 
 pub mod draw;
+mod larghi;
 pub mod posti;
 pub use posti::Posti;
 mod syntax;

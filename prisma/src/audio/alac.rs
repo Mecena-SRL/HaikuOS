@@ -141,6 +141,21 @@ impl AlacDecoder {
     }
 }
 
+impl crate::codec::AudioDecoder for AlacDecoder {
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn samples(&self, p: &[u8]) -> usize {
+        AlacDecoder::samples(self, p)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        AlacDecoder::decode(self, p, out)
+    }
+}
+
 /// Un codice: fino a otto uni contano a passi di `m`, poi `k` bit; nove uni e il valore è scritto intero.
 fn code(b: &mut Bits, k: u32, m: u32, plain: u32) -> u32 {
     let ones = b.peek().leading_ones().min(9);

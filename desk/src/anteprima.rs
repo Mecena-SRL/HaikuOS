@@ -7,7 +7,7 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::draw::{R_ALLARME, R_NUOVA, R_PRESA, R_RITRATTO, R_SCELTA, R_STELLA};
+use haiku_testo::draw::{R_ALLARME, R_NUOVA, R_PRESA, R_RITRATTO, R_SCELTA, R_STELLA, TONDO, TONDO_ACCESO};
 
 /// Le iniziali di `nome` (o `volto`) in un tondo del suo colore, sempre lo stesso.
 pub fn ritratto(p: &mut Painter, ic: Option<&mut Icons>, q: Rect, nome: &str, volto: Option<Sym>, th: &Theme) {
@@ -27,6 +27,25 @@ pub fn ritratto(p: &mut Painter, ic: Option<&mut Icons>, q: Rect, nome: &str, vo
     let s = (q.w * 2 / 5).max(8);
     let w = p.width_raw(s, &ini, Face::Ui, Weight::Bold);
     p.text_raw(q.cx() - w / 2, q.cy() - s * 5 / 8, s, &ini, ink, Face::Ui, Weight::Bold);
+}
+
+/// Testata di una persona o di una cosa (bibbia, «Elenchi e menu»): il ritratto (lo disegna `volto`), il nome, una
+/// riga sola e i comandi più usati in tondi con la parola sotto. Le misure sono di `haiku_testo::draw::posa`.
+pub fn testata(p: &mut Painter, mut ic: Option<&mut Icons>, posa: &haiku_testo::draw::Posa, bassa: bool, nome: &str, nota: &str, comandi: &[(Sym, &str, bool)], th: &Theme) {
+    let q = |r: [i32; 4]| Rect::new(r[0], r[1], r[2], r[3]);
+    let scrivi = |p: &mut Painter, r: Rect, s: i32, t: &str, c: Color, wt: Weight| {
+        let w = if bassa { r.w } else { p.width_raw(s, t, Face::Ui, wt).min(r.w) };
+        p.fit_raw(r.x + (r.w - w) / 2, r.y, s, t, c, w + 1, Face::Ui, wt);
+    };
+    scrivi(p, q(posa.nome), if bassa { th.fs } else { th.fs * 3 / 2 }, nome, th.text, Weight::Bold);
+    scrivi(p, q(posa.nota), th.fs_small, nota, th.text2, Weight::Regular);
+    for (r, &(s, parola, acceso)) in posa.comandi.iter().map(|r| q(*r)).zip(comandi) {
+        let d = r.h - 3 - th.fs * 85 / 100 * 5 / 4;
+        let t = Rect::new(r.cx() - d / 2, r.y, d, d);
+        let caldo = p.tocco(r) > 0;
+        crate::ui::tondo(p, ic.as_deref_mut(), t, s, if acceso { TONDO_ACCESO } else { TONDO }, caldo, th);
+        p.text_center(Rect::new(r.x, t.b() + 3, r.w, r.b() - t.b() - 3), th.fs_small, parola, if acceso { th.accent } else { th.text2 }, Weight::Regular);
+    }
 }
 
 /// Una riga: chi e quando, che cosa (può mancare), un assaggio. `st` sono gli `R_…` di `haiku_testo::draw`.

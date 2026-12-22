@@ -190,6 +190,8 @@ unsafe fn picture(d: &[u8], at: Option<usize>, section: bool) -> usize {
     b
 }
 
+/// Le icone dei file (`files.rs`): un foglio, una cartella, un archivio, un disco. Un programma è quella di Windows.
+pub const KINDS: [usize; 5] = [STOCK | 0x7E00, STOCK | 0x7E01, STOCK | 32512, STOCK | 0x7E02, STOCK | 0x7E03];
 /// Le figure del sistema: avvisi, domande, errori, un programma qualunque.
 unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
     let (c, t) = match n {
@@ -204,7 +206,18 @@ unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
         let o = d.r(r.l, r.t, r.r, r.b).at(j.org.0, j.org.1);
         let [x0, y0, x1, y1] = [o.l, o.t, o.r, o.b].map(|v| v as f32);
         let p = j.pen();
-        if t.is_empty() {
+        let part = |a: f32, b: f32, c: f32, d: f32, g: f32, ink: u32| p.path(&round(x0 + a * k, y0 + b * k, x0 + c * k, y0 + d * k, g * k, g * k), &Ink::Solid(ink));
+        if n >= 0x7E00 && n < 0x7E04 {
+            match n & 3 {
+                1 => { part(1.0, 2.5, 8.0, 8.0, 1.5, 0xD9_9A2B); part(1.0, 4.5, 15.0, 13.5, 1.5, 0xF2_BC4B); }
+                3 => { part(1.0, 4.0, 15.0, 12.0, 2.0, 0x5C_6673); part(2.0, 5.0, 14.0, 8.5, 1.0, 0xC9_CBCF); part(11.0, 9.5, 13.0, 11.0, 0.5, 0x3F_B27F); }
+                _ => {
+                    part(2.5, 1.0, 13.5, 15.0, 1.5, 0x9F_A4AB);
+                    part(3.5, 2.0, 12.5, 14.0, 1.0, 0xFF_FFFF);
+                    if n & 3 == 2 { part(7.0, 2.0, 9.0, 9.0, 0.5, 0x5C_6673); part(6.0, 9.0, 10.0, 12.0, 0.5, 0x5C_6673); } else { (0..3).for_each(|i| part(5.0, 5.0 + 2.5 * i as f32, 11.0, 6.0 + 2.5 * i as f32, 0.0, 0xC9_CBCF)); }
+                }
+            }
+        } else if t.is_empty() {
             p.path(&round(x0 + k, y0 + 2.0 * k, x1 - k, y1 - 2.0 * k, 2.0 * k, 2.0 * k), &Ink::Solid(c));
             p.path(&round(x0 + 2.0 * k, y0 + 5.0 * k, x1 - 2.0 * k, y1 - 3.0 * k, k, k), &Ink::Solid(0xFF_FFFF));
         } else {

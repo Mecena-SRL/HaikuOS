@@ -119,6 +119,18 @@ fn coda() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
+/// Percorsi e testi di `shlwapi`, e quello che da noi non c'è (`apps/win/percorsi.c`).
+#[test]
+fn percorsi() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-percorsi-x86_64.exe")], "", None, |_| {});
+    let attesa = concat!(
+        "due.txt|uno\\|.gz||\n", "C:\\uno|C:\\||C:\\uno|C:\\uno.bak|uno.exe|\n", "due|C:\\uno\\|C:\\uno|C:\\|\"due parole\"|due parole|\\\\pc\\dati|C:\\a|\n",
+        "C:\\uno\\tre.txt|C:\\tre|D:\\x|C:\\uno\\due\\tre|C:\\b|\n", "100 101 10 10 16\n", "1101\n", "C:\\una\\cart...\\nome.txt|C:\\due parole\\a.txt|10\n",
+        "Due Tre|/c|=b|0 0 -1 -1\n", "ciao|31 -12|900 bytes|1.46 KB|94.1 MB|5.00 GB\n", "copia\n", "1 1 38 1 0\n", "12 1 01\n", "due uno\n"
+    );
+    assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
+}
+
 /// Un programma che ne avvia altri (`apps/win/figli.c`), e un tasto preso senza Invio.
 #[test]
 fn figli() {

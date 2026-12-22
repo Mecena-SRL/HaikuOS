@@ -3408,4 +3408,27 @@ mod tests {
         run(&mut d, 30);
         assert!(d.fs.lookup(d.fs.music, ".libreria.musica").is_some(), "libreria salvata");
     }
+
+    #[test]
+    fn m4a_aac_is_in_the_library_and_plays() {
+        let mut d = Desk::new(1280, 800, 256);
+        d.tick(1000);
+        d.attach_audio(48_000);
+        let b = std::fs::read(format!("{}/../prisma/tests/data/aac_lc.m4a", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        d.fs.add(d.fs.music, "brano.m4a", Kind::Blob(b), 1, 0);
+        let w = d.open(AppKind::Music, None);
+        let mut t = 1100;
+        let mut buf = vec![0i16; 9600];
+        let mut run = |d: &mut Desk, n: u32| {
+            for _ in 0..n {
+                t += 100;
+                d.tick(t);
+                d.audio_fill(&mut buf);
+            }
+            buf.iter().map(|s| s.unsigned_abs()).max().unwrap()
+        };
+        run(&mut d, 2);
+        d.app_of(w).unwrap().goto("file:brano.m4a");
+        assert!(run(&mut d, 10) > 500, "l'AAC suona");
+    }
 }

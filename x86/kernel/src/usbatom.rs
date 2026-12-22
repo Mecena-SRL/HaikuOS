@@ -60,6 +60,13 @@ fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
 }
 
+impl<'a> Port<'a> {
+    /// Solo le richieste di controllo (schede di rete: i dati li muove `usbnet.rs`).
+    pub fn control(hc: &'a mut Hc, d: &'a mut Dev) -> Port<'a> {
+        Port { hc, d, eps: [None, None] }
+    }
+}
+
 impl Port<'_> {
     fn bulk(&mut self, ep: u8, len: usize) -> Result<usize, XferError> {
         let k = self.eps.iter().position(|e| e.as_ref().is_some_and(|e| e.0 == ep)).ok_or(XferError::Io)?;

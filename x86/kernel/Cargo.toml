@@ -81,6 +81,8 @@ nv-ce = []
 iommu = []
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
+# Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).
+prova-nmi = []
 # Prova delle difese da Spectre: finge una CPU che le ha tutte (scripts/test-spectre.sh).
 prova-spectre = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
@@ -102,6 +104,8 @@ hotspot = []
 # Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
 # Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
 vpn-test = []
+# Schede di rete USB: 2 MB da ognuna, RNDIS prima di ECM (scripts/test-usb-rete.sh).
+usbnet-test = []
 # Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
 trama-test = []
 relay-test = []
@@ -136,6 +140,8 @@ debug = false
 [profile.release.package.haiku-studio]
 opt-level = "z"
 
-# I video: due o tre volte più veloci che a "s", per poche decine di KB.
+# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
 [profile.release.package.hvideo]
+opt-level = 3
+[profile.release.package.hdraw]
 opt-level = 3

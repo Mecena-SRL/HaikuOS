@@ -138,11 +138,20 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
 /// Un testo a più righe (comando 17): lo tiene il sistema, il cuore passa i tasti a `scrivi`. Falso se
 /// non ci sta nel disegno: allora lo mostra il cuore.
 pub fn riquadro(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, s: &str, cosa: &str) -> bool {
+    riquadro_con(o, r, fuoco as u8, s, cosa)
+}
+
+/// `riquadro` senza il suo filo, dentro un fondo dell'app (`T_NUDO`): margini `NUDO`, righe alte una volta e
+/// mezza il corpo. Con `T_MANDA` Invio è dell'app e va a capo Maiusc+Invio.
+pub const T_NUDO: u8 = 8;
+pub const T_MANDA: u8 = 16;
+pub const NUDO: [i32; 2] = [8, 4];
+pub fn riquadro_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) -> bool {
     let ci_sta = s.len() < 15_000 && o.len() + 13 + s.len() + cosa.len() <= MAX_PAINT;
     if ci_sta {
         o.push(17);
         nums(o, &r);
-        o.push(fuoco as u8);
+        o.push(st);
         o.extend_from_slice(&(s.len() as u16).to_le_bytes());
         o.extend_from_slice(s.as_bytes());
         put_str(o, cosa);
@@ -168,7 +177,12 @@ pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
 pub const S_ARCHIVIO: u8 = 49;
+pub const S_ALLEGA: u8 = 50;
+pub const S_CASUALE: u8 = 51;
 pub const S_CHIAMA: u8 = 0;
+pub const S_SCUDO: u8 = 4;
+pub const S_BLOCCA: u8 = 8;
+pub const S_FUMETTO: u8 = 9;
 pub const S_CAMPANA: u8 = 14;
 pub const S_PERSONA: u8 = 15;
 pub const S_STELLA: u8 = 16;
@@ -359,6 +373,72 @@ pub fn ritratto(o: &mut Vec<u8>, x: i32, y: i32, d: i32, nome: &str, volto: u8) 
         o.extend([d.clamp(8, 255) as u8, volto]);
         put_str(o, nome);
     }
+}
+
+/// Un comando tondo a solo segno (comando 22) in `[x, y, d]`; `nome` va nel cartellino. Torna dove si preme.
+pub const TONDO_NUDO: u8 = 0;
+pub const TONDO_ACCESO: u8 = 1;
+pub const TONDO_PIENO: u8 = 2;
+pub const TONDO_SPENTO: u8 = 3;
+pub const TONDO: u8 = 4;
+pub fn tondo(o: &mut Vec<u8>, [x, y, d]: [i32; 3], segno: u8, st: u8, nome: &str) -> [i32; 4] {
+    if o.len() + 10 + nome.len() <= MAX_PAINT {
+        o.push(22);
+        nums(o, &[x, y, d]);
+        o.extend([segno, st]);
+        put_str(o, nome);
+    }
+    [x, y, d, d]
+}
+
+/// Dove stanno le parti della testata di una persona o di una cosa: ritratto, nome, nota, tondi dei comandi (con
+/// la parola sotto), e quanto è alta. In un foglio basso (`bassa`) va tutto su una riga.
+pub struct Posa {
+    pub volto: [i32; 4],
+    pub nome: [i32; 4],
+    pub nota: [i32; 4],
+    pub comandi: Vec<[i32; 4]>,
+    pub alta: i32,
+}
+
+/// Le misure della testata in `(x, y)` larga `w`: `d` il ritratto, `n` i comandi.
+pub fn posa(fs: i32, dito: bool, bassa: bool, [x, y, w]: [i32; 3], d: i32, nota: bool, n: usize) -> Posa {
+    let (n, grande, sotto) = (n as i32, fs * 3 / 2, fs * 85 / 100 * 5 / 4);
+    let (passo, tondo) = if bassa { (54, 28) } else if dito { (72, 44) } else { (64, 32) };
+    let passo = passo.min(if bassa { w / 2 } else { w } / n.max(1));
+    let alto = tondo + 3 + sotto;
+    let fila = |x: i32, y: i32| (0..n).map(|i| [x + i * passo, y, passo, alto]).collect::<Vec<_>>();
+    if bassa {
+        let d = d.min(44);
+        let (tx, tw) = (x + d + 12, (w - d - 16 - n * passo).max(1));
+        let ty = y + (d.max(alto) - fs * 5 / 4 - if nota { sotto + 2 } else { 0 }) / 2;
+        return Posa { volto: [x, y, d, d], nome: [tx, ty, tw, fs * 5 / 4], nota: [tx, ty + fs * 5 / 4 + 2, tw, sotto], comandi: fila(x + w - n * passo, y), alta: d.max(alto) };
+    }
+    let ny = y + d + 8;
+    let sy = ny + grande * 5 / 4 + 2;
+    let cy = sy + if nota { sotto + 10 } else { 8 };
+    Posa { volto: [x + (w - d) / 2, y, d, d], nome: [x, ny, w, grande * 5 / 4], nota: [x, sy, w, sotto], comandi: fila(x + (w - n * passo) / 2, cy), alta: cy - y + if n > 0 { alto } else { -8 } }
+}
+
+/// Testata di una persona o di una cosa (comando 21): il ritratto, il nome, una riga sola e i comandi più usati,
+/// al più cinque (segno, parola, acceso). Torna quanto è alta e dove si preme ogni comando.
+pub fn testata(o: &mut Vec<u8>, m: &super::Metrics, z: [i32; 3], volto: u8, nome: &str, nota: &str, comandi: &[(u8, &str, bool)]) -> (i32, Vec<[i32; 4]>) {
+    let bassa = m.h < 320;
+    let p = posa(m.fs, m.dito, bassa, z, 64, !nota.is_empty(), comandi.len());
+    let (nome, nota) = (cut(nome, 200), cut(nota, 200));
+    if o.len() + 14 + nome.len() + nota.len() + comandi.iter().map(|c| c.1.len() + 3).sum::<usize>() <= MAX_PAINT {
+        o.push(21);
+        nums(o, &z);
+        o.extend([bassa as u8, volto]);
+        put_str(o, nome);
+        put_str(o, nota);
+        o.push(comandi.len() as u8);
+        for c in comandi {
+            o.extend([c.0, c.2 as u8]);
+            put_str(o, c.1);
+        }
+    }
+    (p.alta, p.comandi)
 }
 
 /// Primi `n` byte di `s` senza spezzare una lettera.

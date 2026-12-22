@@ -25,11 +25,11 @@ pub trait Port {
     fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
         false
     }
-    /// Pacchetti IP nudi, senza Ethernet (tunnel).
     /// Tunnel: il server risponde.
     fn ready(&self) -> bool {
         true
     }
+    /// Pacchetti IP nudi, senza Ethernet (tunnel).
     fn ip_only(&self) -> bool {
         false
     }
@@ -56,21 +56,6 @@ impl Port for vnet::Net {
 impl Port for e1000::E1000 {
     fn name(&self) -> &'static str {
         "e1000"
-    }
-    fn mac(&self) -> [u8; 6] {
-        self.mac
-    }
-    fn tx(&mut self, frame: &[u8]) -> bool {
-        self.send(frame)
-    }
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        self.recv(out, us)
-    }
-}
-
-impl Port for usbnet::UsbNet {
-    fn name(&self) -> &'static str {
-        "usb-net"
     }
     fn mac(&self) -> [u8; 6] {
         self.mac
@@ -251,6 +236,58 @@ pub fn now_ms() -> i64 {
     (timer::now_us() / 1000) as i64
 }
 
+/// Il registro ha già le schede fisse: quelle USB entrano appena si collegano.
+static READY: AtomicBool = AtomicBool::new(false);
+
+pub fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
+}
+
+/// Mette la scheda dietro il canale mk.
+fn channel(p: Box<dyn Port>) -> Box<dyn Port> {
+    puts("[ok] ");
+    puts(p.name());
+    puts(": MAC ");
+    put_mac(p.mac());
+    puts("\n[ok] ");
+    puts(p.name());
+    puts(": dietro il canale mk\n");
+    Box::new(MkPort { name: p.name(), mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) })
+}
+
+/// Aggiunge una scheda in fondo al registro e chiede un indirizzo (DHCP).
+pub fn add(p: Box<dyn Port>) -> usize {
+    let name = p.name();
+    let port = channel(p);
+    let _g = NET.enter();
+    let idx = ifaces().len();
+    // Seme per ISN e porte (RFC 6528/6056).
+    let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
+    link.start_dhcp();
+    ifaces().push(Iface { name, link });
+    fuse().add(idx, medium(name));
+    // Può non avere interrupt suoi: il core di rete torna a svegliarsi col timer.
+    ALL_IRQ.store(false, Ordering::Relaxed);
+    idx
+}
+
+/// Al posto `n` torna una scheda, la stessa o un'altra dello stesso tipo.
+pub fn replace(n: usize, p: Box<dyn Port>) {
+    let port = channel(p);
+    with(n, |i| {
+        i.link.nic.port = port;
+        i.link.restart();
+    });
+}
+
+/// La scheda `n` è stata staccata: il posto resta, senza indirizzo.
+pub fn gone(n: usize) {
+    with(n, |i| {
+        i.link.restart();
+        i.link.nic.gw = None;
+    });
+}
+
 /// Avvio: cerca tutte le schede e chiede un indirizzo per ognuna (DHCP, 5 s al massimo).
 /// Ritorna quante hanno un indirizzo.
 pub fn init() -> usize {
@@ -263,27 +300,11 @@ pub fn init() -> usize {
     }
     crate::nicpci::banner();
     ports.extend(crate::nicpci::probe());
-    if let Some(u) = usbnet::probe() {
-        ports.push(Box::new(u));
-    }
     for p in ports {
-        puts("[ok] ");
-        puts(p.name());
-        puts(": MAC ");
-        put_mac(p.mac());
-        puts("\n");
-        let name = p.name();
-        let p: Box<dyn Port> = Box::new(MkPort { name, mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) });
-        puts("[ok] ");
-        puts(name);
-        puts(": dietro il canale mk\n");
-        // Seme per ISN e porte (RFC 6528/6056).
-        let idx = ifaces().len();
-        let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
-        link.start_dhcp();
-        ifaces().push(Iface { name, link });
-        fuse().add(idx, medium(name));
+        add(p);
     }
+    READY.store(true, Ordering::Relaxed);
+    usbnet::plug_all();
     let end = now_ms() + 5000;
     while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
         for i in ifaces().iter_mut() {

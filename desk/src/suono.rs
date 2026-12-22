@@ -83,7 +83,7 @@ pub fn copertina(dati: &[u8], w: i32, h: i32) -> Option<crate::paint::Bitmap> {
         return None;
     }
     let i = prisma::image::decode(&c).ok()?;
-    Some(crate::paint::Bitmap { w: i.w as i32, h: i.h as i32, px: i.px }.downscale(w, h))
+    Some(crate::paint::Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.into() }.downscale(w, h))
 }
 
 /// Quanto può allontanarsi l'orologio dell'app da quello della scheda, e oltre quanto è un salto voluto.

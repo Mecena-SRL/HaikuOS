@@ -228,3 +228,18 @@ fn indice_e_trovati_nella_barra_laterale() {
     t.key(clic(t.voci[1].0, 0));
     assert_eq!((t.sel(), t.on_hit()), (Some((at(3, 0), at(3, 3))), true));
 }
+
+#[test]
+fn a_capo_su_misura() {
+    let m = Metrics::default();
+    // «i» stretta, «W» larga, l'accento non conta.
+    assert!(m.largo("iiii", 13) < m.largo("WW", 13) && m.largo("perché", 13) == m.largo("perche", 13));
+    let s = "Ci vediamo alle dieci davanti al cinema, porto io lo schermo";
+    let v = m.a_capo(s, 120, 13);
+    assert!(v.len() > 2 && v.iter().all(|r| m.largo(r, 13) <= 121), "{v:?}");
+    assert_eq!(v.join(" "), s);
+    // Una parola più lunga della riga si spezza senza perdere lettere, e un a capo resta.
+    let v = m.a_capo("una parolalunghissimaquì\n\nfine", 60, 13);
+    assert_eq!((v.concat(), v[v.len() - 2]), ("unaparolalunghissimaquìfine".into(), ""));
+    assert_eq!(m.a_capo("", 60, 13), [""]);
+}

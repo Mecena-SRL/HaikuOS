@@ -309,6 +309,7 @@ fn rot(b: &crate::paint::Bitmap, q: u8) -> crate::paint::Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = crate::paint::Bitmap::new(nw, nh, 0);
+    let px = &mut o.px[..];
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = match q % 4 {
@@ -317,7 +318,7 @@ fn rot(b: &crate::paint::Bitmap, q: u8) -> crate::paint::Bitmap {
                 3 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            o.px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
+            px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
         }
     }
     o

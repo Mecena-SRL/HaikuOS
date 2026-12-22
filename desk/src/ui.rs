@@ -49,6 +49,19 @@ pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th:
     p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
 }
 
+/// Carta che sta sopra al resto (menu, foglietti, domande): ombra, fondo e filo.
+pub fn foglietto(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.shadow(r, rad, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
+    p.rrect(r, rad, th.window);
+    p.stroke(r, rad, 1, th.sep);
+}
+
+/// A che punto è un lavoro, o quanto è pieno: `mille` di 1000 nel colore `c`.
+pub fn avanza(p: &mut Painter, r: Rect, mille: i32, c: Color, th: &Theme) {
+    p.rrect(r, r.h / 2, th.sep);
+    p.rrect(Rect::new(r.x, r.y, (r.w * mille.clamp(0, 1000) / 1000).max(r.h), r.h), r.h / 2, c);
+}
+
 /// Il velo sul foglio mentre c'è una domanda.
 pub fn velo(th: &Theme) -> Color {
     rgba(0, if th.dark { 120 } else { 70 })
@@ -161,6 +174,27 @@ pub fn segmenti_segni(p: &mut Painter, mut ic: Option<&mut Icons>, r: Rect, voci
 /// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
 pub fn incavo(th: &Theme) -> Color {
     mix(th.toolbar, th.text, 9)
+}
+
+/// Un comando tondo a solo segno: `st` è uno dei `haiku_testo::draw::TONDO…`, `caldo` sotto il puntatore.
+pub fn tondo(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, s: Sym, st: u8, caldo: bool, th: &Theme) {
+    use haiku_testo::draw::{TONDO, TONDO_ACCESO, TONDO_PIENO, TONDO_SPENTO};
+    let (fondo, ink) = match st {
+        TONDO_ACCESO => (Some(fade(th.accent, 40)), th.accent),
+        TONDO_PIENO => (Some(if caldo { mix(th.accent, th.text, 40) } else { th.accent }), th.on(th.accent)),
+        TONDO_SPENTO => (None, th.text3),
+        TONDO => (Some(incavo(th)), th.text),
+        _ => (None, th.text),
+    };
+    if let Some(c) = fondo {
+        p.circle(r.cx(), r.cy(), r.w / 2, c);
+    }
+    if caldo && st != TONDO_PIENO {
+        p.circle(r.cx(), r.cy(), r.w / 2, th.hover);
+    }
+    if let Some(ic) = ic {
+        crate::icons::draw_sym(p, ic, s, r.centered(r.w / 2, r.w / 2), ink);
+    }
 }
 
 /// Un risultato di Cerca: `t` con le lettere trovate (`q`, già minuscole) in grassetto, al più largo `w`.
@@ -465,6 +499,11 @@ pub fn scelta(p: &mut Painter, r: Rect, th: &Theme, sel: bool, active: bool, hot
     }
 }
 
+/// L'anello attorno a una figura scelta (foto, album) di raggio `rad`: 2 di luce, staccato di 2.
+pub fn anello(p: &mut Painter, r: Rect, rad: i32, th: &Theme) {
+    p.stroke(r.inset(-4), rad + 4, 2, th.accent);
+}
+
 /// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
 pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
     let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
@@ -587,6 +626,8 @@ pub struct TextField {
     pub filtri: bool,
     /// A più righe: Invio va a capo, ↑ e ↓ passano di riga (`riquadro`).
     pub righe: bool,
+    /// Come sta il riquadro: `haiku_testo::draw::{T_NUDO, T_MANDA}`.
+    pub modo: u8,
     /// Da che punto si sale e si scende di riga: resta finché si va su e giù.
     pub(crate) mira: Option<i32>,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
@@ -598,7 +639,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, righe: self.righe, ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, filtri: self.filtri, righe: self.righe, modo: self.modo, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -876,9 +917,13 @@ impl TextField {
     /// rotella; le righe citate di un messaggio («> ») sono più tenui.
     pub fn riquadro(&self, p: &mut Painter, r: Rect, hint: &str, focus: bool, th: &Theme) {
         p.scrivibile(r);
-        p.rrect(r, 14, th.field);
-        p.stroke(r, 14, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
-        let (x, w, y, h, lh) = (r.x + 14, r.w - 28, r.y + 8, r.h - 16, th.fs * 3 / 2);
+        let nudo = self.modo & haiku_testo::draw::T_NUDO != 0;
+        let [mx, my] = if nudo { haiku_testo::draw::NUDO } else { [14, 8] };
+        if !nudo {
+            p.rrect(r, 14, th.field);
+            p.stroke(r, 14, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
+        }
+        let (x, w, y, h, lh) = (r.x + mx, r.w - 2 * mx, r.y + my, r.h - 2 * my, th.fs * 3 / 2);
         let v: alloc::vec::Vec<char> = self.text.chars().collect();
         let (mut righe, mut tenui, mut da) = (alloc::vec::Vec::new(), alloc::vec::Vec::new(), 0);
         for par in v.split(|&c| c == '\n') {

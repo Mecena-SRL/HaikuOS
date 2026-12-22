@@ -97,7 +97,7 @@ impl<T> Voce<T> {
             }
             Segno::Sigla(s, c) => {
                 p.circle(q.cx(), q.cy(), k / 2, c);
-                p.text_center(q, th.fs_small, s.encode_utf8(&mut [0; 4]), 0xFFFF_FFFF, Weight::Bold);
+                p.text_center(q, th.fs_small, s.encode_utf8(&mut [0; 4]), th.on(c), Weight::Bold);
             }
             Segno::Punto(c) => p.circle(q.cx(), q.cy(), 5, if v.on { fg } else { c }),
             Segno::Casella(c, si) => {

@@ -161,7 +161,7 @@ Manuale: [manuali/musica.md](manuali/musica.md).
   - `cd suite && cargo test musica` (logica, motore, strumenti);
   - `cd desk && cargo test music` (un MP3 vero suona, il video avanza, la FLAC viene
     creata).
-- **Manca**: video H.264, modifica delle
+- **Manca**: video H.265 e VP9 a 10 bit, modifica delle
   copertine. Suono reale in QEMU **da verificare**.
 
 ## Diapason (studio musicale)
@@ -180,6 +180,23 @@ Studio alla GarageBand per la scrivania. Manuale: [manuali/diapason.md](manuali/
 - **Suono**: `render_song(&Song) -> Pcm` offline a 44,1 kHz. I test controllano che non sia muto, che non saturi e che sia deterministico. Il tempo reale va verso `desk/src/audio.rs` circa 1/8 s avanti.
 - **Test**: `cd suite && cargo test diapason`. Anteprime: `cd desk && cargo run --release --example preview 1280 800 /tmp diapason-<vista>`, con vista = chooser, tracks, library, loops, editor, drummer, audio, smart, eq, fx, mixer, keys, automation, master, export newtrack, plugins, manager, live, session, steps, score, chords o mastering.
 - **Limiti**: niente ingresso microfono (le tracce audio usano i loop) e niente MIDI esterno. Il desk non manda il rilascio dei tasti, quindi le note suonate dalla tastiera durano 400 ms.
+
+## Proiettore
+
+Lettore video e registratore dello schermo alla maniera di QuickTime Player
+(`creative-desk/src/apps/proiettore.rs`, logica in `suite/src/proiettore/`). Manuale:
+[manuali/proiettore.md](manuali/proiettore.md).
+
+| Parte | File | Cosa fa |
+|---|---|---|
+| Info | `info.rs` | `inspect`, tabella codec (si guarda / solo copia) |
+| Lettore | `player.rs` | orologio sull'audio, salto fotogrammi, passo esatto, velocità, sottotitoli |
+| Modifiche | `edit.rs` | lista non distruttiva: taglia, dividi, sposta, ruota, specchia, annulla/ripeti |
+| Esporta | `export.rs` | «Originale» senza ricodifica (anche H.264/AAC), 1080p/720p/480p HKV+FLAC, FLAC, WAV |
+| Registra | `record.rs` | schermo/fotocamera/audio → MKV (HKV+FLAC) al volo, anelli dei click |
+| MCP | `tools.rs` | 10 strumenti `proiettore_*` |
+
+Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit), VP9 (profilo 0, 8 bit), AV1 (8, 10 e 12 bit) AAC-LC e Apple Lossless si guardano/ascoltano; limiti: HDR senza mappatura dei toni; Opus mono/stereo, H.265 solo 8 bit 4:2:0 (tile non provate con un flusso reale); microfono e fotocamera non collegati nella scrivania.
 
 ## Moviola
 
