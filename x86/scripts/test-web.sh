@@ -26,7 +26,7 @@ def keys(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k]
 SPECIAL = {" ": ["spc"], ".": ["dot"], "/": ["shift", "7"], "-": ["slash"], "_": ["shift", "slash"], "=": ["shift", "0"],
            "?": ["shift", "minus"], ":": ["shift", "dot"], "&": ["shift", "6"], "%": ["shift", "5"]}
 def write(t):
-    for c in t: keys(*SPECIAL.get(c, [c]))
+    for c in t: keys(*SPECIAL.get(c, ["shift", c.lower()] if c.isupper() else [c]))
 cmd("qmp_capabilities")
 keys("ret"); time.sleep(4)
 keys("meta_l"); write("browser"); keys("ret"); time.sleep(4)

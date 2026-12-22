@@ -641,9 +641,14 @@ impl Web {
         }
     }
 
+    /// L'indirizzo sotto il puntatore: campi, pulsanti e filmati hanno solo un nome interno.
+    fn over(&self) -> Option<&str> {
+        self.hover.as_deref().filter(|u| !u.starts_with("hk:") && !u.starts_with("video:"))
+    }
+
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = self.hover.as_ref().filter(|u| !u.starts_with("hk:")) {
+        self.stat = if let Some(u) = self.over() {
             display_url(u).into()
         } else if let Some((t, _)) = &self.pending {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
@@ -1518,7 +1523,7 @@ impl App for Web {
         self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.hover.as_ref().is_some_and(|u| !u.starts_with("hk:")) || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
