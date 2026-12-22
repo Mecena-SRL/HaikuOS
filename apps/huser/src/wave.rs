@@ -13,6 +13,28 @@ static mut OUTS: Vec<Out> = Vec::new();
 
 unsafe fn out(id: usize) -> Option<Out> { st(|_| OUTS.iter().find(|o| o.id == id).copied()) }
 
+struct Clock { id: u32, ms: u32, to: usize, arg: usize, how: u32, stop: usize }
+static mut CLOCKS: Vec<(u32, usize)> = Vec::new();
+static mut NEXT: u32 = 0;
+unsafe extern "system" fn ticks(c: usize) -> u32 {
+    let c = alloc::boxed::Box::from_raw(c as *mut Clock);
+    let mut at = GetTickCount64() + c.ms as u64;
+    while WaitForMultipleObjects(1, &c.stop, 0, at.saturating_sub(GetTickCount64()) as u32) == 258 {
+        match c.how & 0x30 {
+            0 => core::mem::transmute::<usize, extern "system" fn(u32, u32, usize, usize, usize)>(c.to)(c.id, 0, c.arg, 0, 0),
+            _ => { SetEvent(c.to); }
+        }
+        if c.how & 1 == 0 {
+            st(|_| CLOCKS.retain(|x| x.0 != c.id));
+            break;
+        }
+        // Chi resta indietro non recupera: salta.
+        at = (at + c.ms as u64).max(GetTickCount64());
+    }
+    CloseHandle(c.stop);
+    0
+}
+
 /// `WOM_OPEN` 0x3BB, `WOM_CLOSE` 0x3BC, `WOM_DONE` 0x3BD.
 unsafe fn tell(o: Out, m: u32, header: usize) {
     match o.kind >> 16 {
@@ -108,5 +130,24 @@ w! {
     fn waveInPrepareHeader(_h: usize, _p: usize, _n: u32) -> u32 { 5 }
     fn waveInUnprepareHeader(_h: usize, _p: usize, _n: u32) -> u32 { 5 }
 
+    fn mixerGetNumDevs() -> u32 { 0 }
+    fn mixerGetID(_o: usize, _i: usize, _f: u32) -> u32 { 6 }
+    fn mixerGetLineInfoW(_o: usize, _p: usize, _f: u32) -> u32 { 6 }
+    fn mixerGetLineControlsW(_o: usize, _p: usize, _f: u32) -> u32 { 6 }
+    fn mixerGetControlDetailsW(_o: usize, _p: usize, _f: u32) -> u32 { 6 }
+    fn mixerSetControlDetails(_o: usize, _p: usize, _f: u32) -> u32 { 6 }
+    fn PlaySoundW(_n: usize, _m: usize, _f: u32) -> i32 { 0 }
+
     fn timeGetTime() -> u32 { GetTickCount64() as u32 }
+    /// Un orologio preciso: ogni `ms` (o una volta sola, se `how` è pari) chiama `to` o accende un evento. Un thread per uno.
+    fn timeSetEvent(ms: u32, _near: u32, to: usize, arg: usize, how: u32) -> u32 {
+        let stop = CreateEventW(0, 1, 0, 0);
+        let id = st(|_| { NEXT += 1; CLOCKS.push((NEXT, stop)); NEXT });
+        let c = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Clock { id, ms, to, arg, how, stop }));
+        CloseHandle(mix::CreateThread(0, 1 << 16, ticks as *const () as usize, c as usize, 0, core::ptr::null_mut()));
+        id
+    }
+    fn timeKillEvent(id: u32) -> u32 {
+        st(|_| CLOCKS.iter().position(|c| c.0 == id).map(|i| CLOCKS.swap_remove(i).1)).map_or(97, |stop| { SetEvent(stop); 0 })
+    }
 }
