@@ -10,6 +10,10 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
 1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
    l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
    scarica, controlla gli SHA-256 e mette insieme **un file solo**, senza manuali, traduzioni e pezzi di sistema.
+   **Da un link GitHub** (`apps/officina/src/progetto.rs`): chiede a GitHub l'ultima versione (o quella del link `…/releases/tag/v1`),
+   sceglie dal nome il file per Linux a 64 bit (archivio, programma da solo o `.deb`), lo scarica in TLS, ne controlla l'impronta,
+   lo mette in `opt/nome`, trova i programmi e da `DT_NEEDED` i pacchetti Ubuntu con le librerie che mancano. La scheda dice
+   da chi viene, perché qui una firma non c'è. Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
 2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
    tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
    cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.

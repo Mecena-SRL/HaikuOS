@@ -1,7 +1,7 @@
 //! Installa: la scheda di un'app `.hpk` (docs/package-format.md §5). Una pagina sola, come il disco di
 //! un'app sul Mac: l'icona si trascina su Applicazioni (o si preme Installa), oppure si apre
 //! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
-//! di un programma Linux: lui e i `.deb` li prepara l'`officina`, qui se ne vede il lavoro.
+//! di un programma Linux o si incolla un link GitHub: loro e i `.deb` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
@@ -259,8 +259,8 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Arriva da Ubuntu con tutto quello che gli serve, in un file solo. Si toglie portandolo nel Cestino."), th.text2) + 12;
-                self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("Il suo nome: htop, vim, python3"), false, true, th);
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub. Diventa un'app in un file solo."), th.text2) + 12;
+                self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
             }
@@ -275,10 +275,16 @@ impl Installer {
             _ => {
                 let Some(s) = scheda else { return };
                 y = righe(p, y, &s.cosa, th.text2) + 12;
-                let (di_chi, col) = if self.file.is_some() { ("Il pacchetto viene da te: installalo solo se ti fidi di chi te l'ha dato", th.seal) } else { ("Dall'archivio di Ubuntu, con le firme controllate", th.green) };
+                let (di_chi, sotto, col) = if self.file.is_some() {
+                    (tr("Il pacchetto viene da te"), tr("Installalo solo se ti fidi di chi te l'ha dato"), th.seal)
+                } else if !s.da.is_empty() {
+                    (s.da.as_str(), tr("Installalo solo se conosci chi lo scrive"), th.seal)
+                } else {
+                    (tr("Dall'archivio di Ubuntu"), tr("Con le firme controllate"), th.green)
+                };
                 Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &[
-                    (Sym::User, col, tr(di_chi), &format!("{} {}", tr("Versione"), s.versione)),
-                    (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &s.pesa()),
+                    (Sym::User, col, di_chi, sotto),
+                    (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &format!("{} {} · {}", tr("Versione"), s.versione, s.pesa())),
                 ]);
                 self.bottone(p, th, mr, tr("Installa"));
                 self.hits.button(p, th, Rect::new(mr.x - 142, by, 130, bh), tr("Annulla"), false, CHIUDI);
@@ -348,8 +354,10 @@ impl App for Installer {
     fn title(&self, _fs: &Fs) -> String {
         match &self.app {
             Some(a) => a.name.clone(),
-            None if self.step != Step::Cerca && !self.nome.text.is_empty() => self.nome.text.clone(),
-            None => self.kind().name().into(),
+            None => match self.officina.as_ref().and_then(|o| o.b.scheda.as_ref()) {
+                Some(s) => s.nome.clone(),
+                None => self.kind().name().into(),
+            },
         }
     }
     fn size(&self) -> (i32, i32) {

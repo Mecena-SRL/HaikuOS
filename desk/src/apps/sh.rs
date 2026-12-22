@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt remove programma... | apt install ./file.deb"),
+    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -1021,7 +1021,7 @@ impl Sh {
             return Ok(false);
         }
         let n = self.in_fila.remove(0);
-        let deb = if n.ends_with(".deb") { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        let deb = if n.ends_with(".deb") && !crate::officina::link(&n) { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
         self.officina = Some(Officina::nuova(cx.fs, &n, deb)?);
         Ok(true)
     }

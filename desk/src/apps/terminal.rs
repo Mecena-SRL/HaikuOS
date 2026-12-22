@@ -140,9 +140,12 @@ impl Shell {
         let tr = crate::lang::tr;
         match o.stato.clone() {
             Stato::Chiede if !chiedeva => {
-                let (a, b) = o.b.scheda.as_ref().map_or_else(Default::default, |s| (s.to_string(), s.cosa.clone()));
+                let (a, b, da) = o.b.scheda.as_ref().map_or_else(Default::default, |s| (s.to_string(), s.cosa.clone(), Some(s.da.clone()).filter(|d| !d.is_empty())));
                 self.out(&a, OK);
                 self.out(&b, DIM);
+                if let Some(s) = da {
+                    self.out(&format!("{}: {}", s, tr("Installalo solo se conosci chi lo scrive")), ERR);
+                }
             }
             Stato::Fatta(n) => {
                 let a = crate::pacchetti::app(n);

@@ -19,7 +19,7 @@ const SALTA: &[&str] = &[
 pub struct Pacchetto {
     pub versione: String,
     pub serve: String,
-    offre: String,
+    pub offre: String,
     pub file: String,
     pub byte: u64,
     pub sha: String,
@@ -43,7 +43,7 @@ impl Catalogo {
         if self.indici.is_empty() {
             passo(1, "Leggo l'elenco dei programmi");
             for r in RACCOLTE {
-                let b = self.rete.prendi(&format!("dists/{r}/InRelease"), None, |_| {})?;
+                let b = self.ubuntu(&format!("dists/{r}/InRelease"), None, |_| {})?;
                 let t = firmato(&b).ok_or("L'elenco dei programmi non ha la firma di Ubuntu: qualcuno lo ha cambiato per strada.")?;
                 self.indici.extend(t.split_once("\nSHA256:\n").map_or("", |x| x.1).lines().take_while(|l| l.starts_with(' ')).filter_map(|l| {
                     let mut w = l.split_whitespace();
@@ -55,7 +55,7 @@ impl Catalogo {
             let nome = format!("{r}/{parte}/binary-amd64/Packages.xz");
             let (sha, len, _) = self.indici.iter().find(|i| i.2 == nome).cloned().ok_or("Manca un elenco nell'archivio di Ubuntu.")?;
             let mut n = 0;
-            let b = self.rete.prendi(&format!("dists/{r}/{parte}/binary-amd64/by-hash/SHA256/{sha}"), Some(len), |k| {
+            let b = self.ubuntu(&format!("dists/{r}/{parte}/binary-amd64/by-hash/SHA256/{sha}"), Some(len), |k| {
                 n = u64::wrapping_add(n, k);
                 passo(2 + n * 6 / len.max(1), "Leggo l'elenco dei programmi");
             })?;
@@ -64,6 +64,11 @@ impl Catalogo {
         }
         self.fatti.push(parte.into());
         Ok(())
+    }
+
+    /// Un file dell'archivio.
+    pub fn ubuntu(&mut self, path: &str, len: Option<u64>, f: impl FnMut(u64)) -> Res<Vec<u8>> {
+        self.rete.prendi(&format!("http://archive.ubuntu.com/ubuntu/{path}"), len, f).map_err(|e| e.map_or_else(|t| t, |n| format!("L'archivio di Ubuntu ha risposto {n}.")))
     }
 
     fn elenco(&mut self, r: impl BufRead) -> Res<()> {
@@ -185,7 +190,7 @@ fn firmato(b: &[u8]) -> Option<String> {
     None
 }
 
-fn base64(b: impl Iterator<Item = u8>) -> Vec<u8> {
+pub fn base64(b: impl Iterator<Item = u8>) -> Vec<u8> {
     let (mut v, mut a, mut n) = (Vec::new(), 0u32, 0);
     for c in b {
         let d = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => continue };

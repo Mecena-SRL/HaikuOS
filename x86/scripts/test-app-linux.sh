@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # App Linux nel kernel vero (docs/compat-layer.md): `apt install NOME` dal Terminale, coi pacchetti veri di Ubuntu,
 # poi la sua finestra dopo un riavvio. Serve la rete (web-bridge.py fa da ponte).
-# Uso: test-app-linux.sh [NOME] [attesa_s] → build/app-NOME-{1,2,3}.png
+# Uso: test-app-linux.sh [NOME|github.com/chi/cosa] [attesa_s] → build/app-NOME-{1,2,3}.png
+# I link vanno al GitHub finto (github-finto.py): `GITHUB_FINTO=porta`.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-n=${1:-htop}; w=${2:-60}
+cosa=${1:-htop}; n=${cosa##*/}; w=${2:-60}
 . scripts/certs.sh
 [ -f build/web.img ] || { KERNEL_FEATURES=web-test ./scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }; cp build/haikuos.img build/web.img; }
 python3 scripts/web-bridge.py $T/srv.pem $T/srv.key > build/app-$n-ponte.log 2>&1 &
@@ -27,7 +28,7 @@ def cmd(c, a=None):
     f.write(json.dumps({"execute": c, **({"arguments": a} if a else {})}) + "\n"); f.flush()
     while "return" not in (r := json.loads(f.readline())) and "error" not in r: pass
 def tasti(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k], "hold-time": 40}); time.sleep(0.12)
-IT = {" ": "spc", "-": "slash", ".": "dot", "/": "shift 7", ";": "shift comma"} # tastiera italiana
+IT = {" ": "spc", ":": "shift dot", "-": "slash", ".": "dot", "/": "shift 7", ";": "shift comma"} # tastiera italiana
 cmd("qmp_capabilities"); tasti("ret"); time.sleep(4)
 for p in passi:
     if p[:2] == "t:": [tasti(*IT.get(c, f"shift {c.lower()}" if c.isupper() else c).split()) for c in p[2:]]
@@ -41,7 +42,7 @@ for p in passi:
 P
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 }
-giro 1 k:meta_l t:terminale k:ret 3 "t:apt install $n" k:ret "$w" f:1 t:s 20 f:2
+giro 1 k:meta_l t:terminale k:ret 3 "t:apt install $cosa" k:ret "$w" f:1 t:s 20 f:2
 giro 2 k:meta_l "t:$n" 1 k:ret 6 f:3
 kill $br 2>/dev/null
 for i in 1 2 3; do [ -f build/app-$n-$i.ppm ] && python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/app-$n-$i.ppm build/app-$n-$i.png; done

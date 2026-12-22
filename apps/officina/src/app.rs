@@ -2,6 +2,7 @@
 //! al loro posto di Linux (`usr/bin`, `usr/lib`...). Gli script d'installazione non si eseguono: quel che
 //! fanno di utile (nomi alternativi, certificati) si rifà qui.
 use crate::catalogo::{self, Catalogo, Pacchetto};
+use crate::progetto;
 use crate::{no, passo, Res};
 use haiku_debpkg::{ar_find, tar_walk, Entry};
 use haiku_pkg::capo::{Capo, Voce};
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 
 /// Un archivio non compresso più grande di così si rifiuta.
-const TAR_MAX: u64 = 1 << 30;
+pub const TAR_MAX: u64 = 1 << 30;
 /// Comandi che un'app dichiara al massimo.
 const COMANDI: usize = 250;
 /// Quello che in Ubuntu c'è sempre e nessuno dichiara: una shell coi comandi di base, solo dove manca quello
@@ -45,20 +46,25 @@ fn pronto(b: Vec<u8>, flags: u32) -> File {
 fn membro(deb: &[u8], nome: &[u8]) -> Res<Vec<u8>> {
     let rotto = "Il pacchetto è rovinato, o non è un pacchetto Debian.";
     let (n, b) = ar_find(deb, |n| n.starts_with(nome)).map_err(no(rotto))?;
+    sgonfia(b, n.rsplit(|&c| c == b'.').next().and_then(|f| std::str::from_utf8(f).ok()).unwrap_or("")).ok_or(rotto.into())
+}
+
+/// Decomprime `b`; `forma` è come finisce il nome del file.
+pub fn sgonfia(b: &[u8], forma: &str) -> Option<Vec<u8>> {
     let mut v = Vec::new();
-    match n.rsplit(|&c| c == b'.').next() {
-        Some(b"xz") => lzma_rust2::XzReader::new(b, true).take(TAR_MAX).read_to_end(&mut v).map(|_| ()).map_err(no(rotto))?,
-        Some(b"zst") => ruzstd::decoding::StreamingDecoder::new(b).map_err(no(rotto))?.take(TAR_MAX).read_to_end(&mut v).map(|_| ()).map_err(no(rotto))?,
-        Some(b"gz") => {
+    match forma {
+        "xz" => _ = lzma_rust2::XzReader::new(b, true).take(TAR_MAX).read_to_end(&mut v).ok()?,
+        "zst" => _ = ruzstd::decoding::StreamingDecoder::new(b).ok()?.take(TAR_MAX).read_to_end(&mut v).ok()?,
+        "gz" => {
             // Intestazione gzip: 10 byte, e il nome se c'è.
-            let h = b.get(..10).filter(|h| h[3] & !8 == 0).ok_or(rotto)?;
-            let k = if h[3] & 8 != 0 { b[10..].iter().position(|&c| c == 0).ok_or(rotto)? + 1 } else { 0 };
-            v = miniz_oxide::inflate::decompress_to_vec_with_limit(&b[10 + k..], TAR_MAX as usize).map_err(no(rotto))?;
+            let h = b.get(..10).filter(|h| h.starts_with(b"\x1f\x8b") && h[3] & !8 == 0)?;
+            let k = if h[3] & 8 != 0 { b[10..].iter().position(|&c| c == 0)? + 1 } else { 0 };
+            v = miniz_oxide::inflate::decompress_to_vec_with_limit(&b[10 + k..], TAR_MAX as usize).ok()?;
         }
-        Some(b"tar") => v = b.to_vec(),
-        _ => return Err(rotto.into()),
+        "tar" => v = b.to_vec(),
+        _ => return None,
     }
-    Ok(v)
+    Some(v)
 }
 
 /// Dove sta `p` nell'app, o niente se non serve a farla girare: manuali, traduzioni, servizi di sistema.
@@ -98,17 +104,14 @@ impl Fabbrica {
     fn metti(&mut self, deb: Vec<u8>) -> Res<Vec<(String, Vec<u8>)>> {
         let (k, tar, mut fuori) = (self.debs.len(), membro(&deb, b"data.tar")?, Vec::new());
         let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
-        let (mut hard, mut script) = (Vec::new(), BTreeSet::new());
+        let mut hard = Vec::new();
         tar_walk(&tar, |e| match e {
             Entry::Dir(_) => {}
             Entry::File(p, d) => {
                 let Some(n) = s(p) else { return };
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
-                    if d.starts_with(b"#!") {
-                        let riga = String::from_utf8_lossy(&d[..d.len().min(80)]).lines().next().unwrap_or("").to_string();
-                        script.extend(INTERPRETI.iter().map(|i| i.0).filter(|i| riga.split(['/', ' ']).any(|w| w == *i)));
-                    }
+                    self.interpreti(d);
                     self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
                 } else if n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20 {
                     fuori.push((n, d.to_vec()));
@@ -122,7 +125,6 @@ impl Fabbrica {
             Entry::Hard(p, to) => hard.extend(s(p).and_then(|n| posto(&n)).zip(s(to).and_then(|n| posto(&n)))),
         })
         .map_err(no("Il pacchetto è rovinato: l'archivio dentro non si legge."))?;
-        self.script.extend(script);
         for (n, to) in hard {
             if let Some(File { da: Da::Deb(k, p), size, sha256, flags }) = self.file.get(&to) {
                 let f = File { da: Da::Deb(*k, p.clone()), size: *size, sha256: *sha256, flags: *flags };
@@ -136,6 +138,24 @@ impl Fabbrica {
         });
         self.debs.push(deb);
         Ok(fuori)
+    }
+
+    /// I file di un progetto: valgono come il primo pacchetto. I comandi sono collegamenti in `usr/bin`.
+    fn progetto(&mut self, pezzi: Vec<progetto::Pezzo>, comandi: &[(String, String)]) {
+        for (n, b, exec) in pezzi {
+            self.interpreti(&b);
+            self.file.insert(n, pronto(b, if exec { EXEC } else { 0 }));
+        }
+        comandi.iter().for_each(|(c, a)| self.link(&format!("usr/bin/{c}"), &format!("/{a}")));
+        self.debs.push(Vec::new());
+    }
+
+    /// Segna gli interpreti che servono allo script `d`.
+    fn interpreti(&mut self, d: &[u8]) {
+        if d.starts_with(b"#!") {
+            let riga = String::from_utf8_lossy(&d[..d.len().min(80)]).lines().next().unwrap_or("").to_string();
+            self.script.extend(INTERPRETI.iter().map(|i| i.0).filter(|i| riga.split(['/', ' ']).any(|w| w == *i)));
+        }
     }
 
     /// `update-alternatives --install /usr/bin/vi vi /usr/bin/vim.tiny 15 --slave ...`: solo quelli scritti per esteso.
@@ -188,7 +208,8 @@ impl Fabbrica {
 
     /// Comandi che `k` (il numero di un pacchetto) porta.
     fn comandi(&self, k: usize) -> BTreeSet<String> {
-        let suo = |n: &str| matches!(self.file.get(n), Some(File { da: Da::Deb(i, _), flags: EXEC, .. }) if *i == k);
+        // I file di un progetto sono già pronti, e contano come il primo pacchetto.
+        let suo = |n: &str| self.file.get(n).is_some_and(|f| f.flags == EXEC && match f.da { Da::Deb(i, _) => i == k, Da::Byte(_) => k == 0 });
         self.file.iter().filter_map(|(n, f)| {
             let (d, c) = n.rsplit_once('/')?;
             // Un collegamento conta se porta, qui dentro, a un programma dello stesso pacchetto.
@@ -262,10 +283,32 @@ fn lato(b: &[u8]) -> Option<u32> {
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
-    // Un file della persona, o un nome da cercare in Ubuntu.
-    let locale = if cosa.ends_with(".deb") { Some(std::fs::read(cosa).map_err(no("Il pacchetto non si legge."))?) } else { None };
-    let (nome, p): (String, Pacchetto) = match &locale {
-        Some(b) => {
+    // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
+    let link = progetto::link(cosa);
+    let da_dove = link.as_ref().map_or(String::new(), |l| format!("github.com/{}/{}", l.0, l.1));
+    let mut prog = link.map(|l| progetto::prendi(&mut cat.rete, l)).transpose()?;
+    let locale = match prog.as_mut().and_then(|p| p.deb.take()) {
+        None if prog.is_none() && cosa.ends_with(".deb") => Some(std::fs::read(cosa).map_err(no("Il pacchetto non si legge."))?),
+        d => d,
+    };
+    let mut fab = Fabbrica::default();
+    let (nome, p): (String, Pacchetto) = match (&locale, prog) {
+        (None, Some(p)) => {
+            cat.leggi("main")?;
+            // Le librerie che nei suoi file non ci sono.
+            let mut serve = String::new();
+            for l in &p.librerie {
+                let v = progetto::di_ubuntu(l);
+                if !v.iter().any(|n| cat.p.contains_key(n)) {
+                    cat.leggi("universe")?;
+                }
+                let n = v.iter().find(|n| cat.p.contains_key(*n)).ok_or_else(|| format!("Le serve la libreria {l}, che in Ubuntu 24.04 non c'è."))?;
+                serve += &format!("{n},");
+            }
+            fab.progetto(p.pezzi, &p.comandi);
+            (p.nome, Pacchetto { versione: p.versione, serve, offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa: p.cosa })
+        }
+        (Some(b), _) => {
             let t = membro(b, b"control.tar")?;
             let mut c = None;
             tar_walk(&t, |e| if let Entry::File(b"control", d) = e {
@@ -279,7 +322,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             cat.leggi("main")?;
             catalogo::scheda(&c).ok_or("Nel pacchetto manca il nome.")?
         }
-        None => {
+        (None, None) => {
             cat.leggi("main")?;
             if !cat.p.contains_key(cosa) {
                 cat.leggi("universe")?;
@@ -292,15 +335,20 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
     let gia = |r: &[String]| [r, &[nome.clone()]].concat();
     resto.extend(cat.dipendenze(&[], SEMPRE, &gia(&resto))?);
+    if !da_dove.is_empty() {
+        // Un progetto non dice se va in rete: i certificati ci vogliono (`openssl` serve solo a gestirli).
+        resto.extend(cat.dipendenze(&[], "ca-certificates", &[gia(&resto), vec!["openssl".into()]].concat())?);
+    }
     let lib = |n: &str| resto.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
     let finestre = FINESTRE.iter().any(|f| lib(f));
 
     // Da scaricare: il pacchetto, se non è già qui, poi le dipendenze.
-    let tutti: Vec<&Pacchetto> = locale.is_none().then_some(&p).into_iter().chain(resto.iter().map(|r| &cat.p[r])).collect();
+    let qui = locale.is_some() || !fab.debs.is_empty();
+    let tutti: Vec<&Pacchetto> = (!qui).then_some(&p).into_iter().chain(resto.iter().map(|r| &cat.p[r])).collect();
     let peso: u64 = tutti.iter().map(|p| p.byte).sum();
     let scheda = |p: &Pacchetto| (p.file.clone(), p.byte, p.sha.clone());
     let mut da: Vec<(String, u64, String)> = tutti.into_iter().map(scheda).collect();
-    let _ = writeln!(std::io::stderr(), "#{nome}\t{}\t{}\t{peso}\t{}", p.versione, resto.len() + 1, p.cosa);
+    let _ = writeln!(std::io::stderr(), "#{nome}\t{}\t{}\t{peso}\t{da_dove}\t{}", p.versione, resto.len() + 1, p.cosa);
     if chiedi {
         let mut r = String::new();
         std::io::stdin().read_line(&mut r).map_err(no("Nessuna risposta."))?;
@@ -309,7 +357,6 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
     }
 
-    let mut fab = Fabbrica::default();
     let mut fuori = match locale {
         Some(b) => fab.metti(b)?,
         None => Vec::new(),
@@ -318,7 +365,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut k = 0;
     while let Some((file, byte, sha)) = da.get(k).cloned() {
         let testo = format!("Scarico {} ({} di {})", file.rsplit('/').next().unwrap_or("").split('_').next().unwrap_or(""), k + 1, da.len());
-        let b = cat.rete.prendi(&file, Some(byte), |n| {
+        let b = cat.ubuntu(&file, Some(byte), |n| {
             fatti = fatti.wrapping_add(n);
             passo(18 + fatti * 47 / peso.max(1), &testo);
         })?;
