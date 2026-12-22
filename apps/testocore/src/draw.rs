@@ -83,6 +83,16 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
     }
 }
 
+/// Un colore qualunque (`0xRRGGBB`, comando 24): da qui in poi `TINTA` è quello. Di sera il sistema lo schiarisce
+/// quanto basta per leggerlo.
+pub fn tinta(o: &mut Vec<u8>, c: u32) {
+    if o.len() + 4 <= MAX_PAINT {
+        o.push(24);
+        o.extend_from_slice(&c.to_be_bytes()[1..]);
+    }
+}
+pub const TINTA: u8 = 38;
+
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
     if o.len() + 8 <= MAX_PAINT {

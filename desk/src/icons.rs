@@ -192,6 +192,9 @@ pub enum Sym {
     Vassoio, Invia, Allega, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
     /// Attenzione: il triangolo col punto esclamativo.
     Avviso,
+    Contagocce,
+    /// La lettera col suo colore sotto.
+    Tinta,
 }
 
 pub struct Icons {
@@ -871,6 +874,8 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
         Sym::Avviso => "avviso",
+        Sym::Contagocce => "contagocce",
+        Sym::Tinta => "tinta",
         Sym::Rispondi => "rispondi",
         _ => return None,
     })

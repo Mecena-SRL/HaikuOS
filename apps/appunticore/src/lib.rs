@@ -68,6 +68,7 @@ pub(crate) enum Hit {
     /// Lavagna libera: scheda, pallino per collegare, fondo, barra, nota da aggiungere.
     BNode(usize),
     BHandle(usize),
+    BColore(usize),
     BBack,
     BTool(board::Tool),
     BPick(usize),
@@ -127,6 +128,8 @@ pub struct Appunti {
     pub cur: Option<usize>,
     /// Il testo scelto com'è a video.
     pub(crate) scelta: Option<[i32; 4]>,
+    /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`).
+    pub colora: Option<[i32; 4]>,
     pub t: Testo,
     pub filter: Filter,
     /// Oggi, `AAAA-MM-GG` (per il Diario).
@@ -257,6 +260,7 @@ impl Appunti {
             pick: None,
             models: false,
             scelta: None,
+            colora: None,
         };
         a.reindex();
         if let Some(&i) = a.list().first() {
@@ -838,7 +842,7 @@ impl Appunti {
             }
             return true;
         }
-        if let Some(r) = self.board_key(b, ctrl) {
+        if let Some(r) = self.board_key(b, ctrl, k & K_SHIFT != 0) {
             return r;
         }
         match b {
@@ -898,6 +902,7 @@ impl Appunti {
             24 if self.can_lock() => self.pw = Some((1, String::new())),
             25 | 26 if self.cur.is_some_and(|i| self.unlocked.contains(&i)) => self.want_crypt = Some((id as u8 - 23, self.cur.unwrap(), String::new())),
             20..=22 if self.cur.is_some_and(|i| !locked(&self.notes[i].1)) && !self.is_board() => self.export = Some(id as u8 - 20),
+            29 => self.colora = self.scheda(),
             30 => return self.segna("**", "**"),
             31 => return self.segna("*", "*"),
             32 => return self.segna("==", "=="),
@@ -978,7 +983,7 @@ impl Appunti {
         let Some((rc, h)) = self.sotto(x, y).cloned() else { return false };
         self.searching = false;
         self.posti.scelto();
-        if matches!(h, Hit::BNode(_) | Hit::BHandle(_) | Hit::BBack | Hit::BTool(_) | Hit::BPick(_)) {
+        if matches!(h, Hit::BNode(_) | Hit::BHandle(_) | Hit::BColore(_) | Hit::BBack | Hit::BTool(_) | Hit::BPick(_)) {
             return self.board_hit(&h, x, y);
         }
         if let Hit::Pick(n) = h {
