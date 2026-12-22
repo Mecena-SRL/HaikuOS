@@ -7,6 +7,7 @@
 //! `connect` si collega a una rete aperta, WPA2 o WPA3 (`haiku_wifi::mac::Link`). Mai provato su una chiavetta vera.
 
 use alloc::format;
+use alloc::string::String;
 use core::ptr::copy_nonoverlapping;
 
 use haiku_wifi::ar9271 as ar;
@@ -16,7 +17,8 @@ use haiku_wifi::wpa::Gtk;
 
 use crate::blkdev::Dma;
 use crate::console::puts;
-use crate::xhci::{Dev, Hc, Ring, EVT_TRANSFER, IOC, ISP, RING, TRB_NORMAL};
+use crate::usbradio::Radio;
+use crate::xhci::{Dev, Hc, Ring, RING};
 
 pub const DRIVER: &str = "wifi-ar9271";
 const FW: &str = "htc_9271-1.4.0.fw";
@@ -31,8 +33,7 @@ const RX: usize = 1;
 const RX_LEN: usize = 16384;
 
 pub struct Ar9271 {
-    hc: Hc,
-    dev: Dev,
+    usb: Radio,
     rings: [Ring; 4],
     _ring_mem: Dma,
     bufs: Dma,
@@ -47,11 +48,6 @@ pub struct Ar9271 {
     info: Option<ar::Info>,
     /// Rete collegata e chiavi (coppia e gruppo; nessuna se aperta).
     pub joined: Option<(Link, Option<[u8; 16]>, Option<Gtk>)>,
-}
-
-/// DCI xHCI di un endpoint (2 × numero + direzione IN).
-fn dci(addr: u8) -> u32 {
-    2 * (addr & 0xF) as u32 + (addr >> 7) as u32
 }
 
 /// Endpoint delle quattro pipe dalla configurazione: (indirizzo, tipo xHCI, pacchetto, intervallo).
@@ -88,9 +84,13 @@ impl ar::Regs for Ar9271 {
     }
 
     fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
-        let mut out = [0u8; 320];
-        let built = self.wmi.reg_write(&mut out, self.htc.ep[htc::SVC_WMI], w);
-        self.call(&out, built).map(|_| ())
+        // Un comando porta 32 scritture: la tabella di potenza ne ha di più.
+        for w in w.chunks(32) {
+            let mut out = [0u8; 320];
+            let built = self.wmi.reg_write(&mut out, self.htc.ep[htc::SVC_WMI], w);
+            self.call(&out, built)?;
+        }
+        Some(())
     }
 
     fn delay_us(&mut self, us: u32) {
@@ -109,11 +109,7 @@ impl Ar9271 {
     /// Trasferimento su una pipe (`len` byte dal buffer d'uscita o nel buffer d'ingresso).
     fn xfer(&mut self, k: usize, len: usize, us: u64) -> Option<usize> {
         let at = self.bufs.phys + if PIPES[k] & 0x80 != 0 { IN_BUF as u64 } else { 0 };
-        let trb = self.rings[k].push(at, len as u32, TRB_NORMAL << 10 | IOC | ISP);
-        let (slot, d) = (self.dev.slot, dci(PIPES[k]));
-        self.hc.ring_db(slot, d);
-        let e = self.hc.wait(us, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb)?;
-        matches!(e.code(), 1 | 13).then(|| len.saturating_sub((e.status & 0xFF_FFFF) as usize))
+        self.usb.xfer(&mut self.rings[k], PIPES[k], at, len, us)
     }
 
     fn send(&mut self, k: usize, m: &[u8]) -> Option<()> {
@@ -133,8 +129,7 @@ impl Ar9271 {
     /// Firmware nella RAM della chiavetta (richieste di controllo), poi avvio HTC fino a SETUP DONE.
     fn start(&mut self, fw: &[u8]) -> Result<(), &'static str> {
         for (req, value, part) in htc::firmware_steps(fw) {
-            self.hc.ctrl_buf_mut(part.len()).copy_from_slice(part);
-            self.hc.control(&mut self.dev, 0x40, req, value, 0, part.len() as u16).ok_or("firmware rifiutato")?;
+            self.usb.control(0x40, req, value, part).ok_or("firmware rifiutato")?;
         }
         let (mut msg, mut out) = ([0u8; 64], [0u8; 64]);
         // Il firmware parte e manda READY; poi un CONNECT per servizio.
@@ -174,7 +169,7 @@ impl Ar9271 {
 
     /// Comando WMI con risposta di cui basta l'arrivo.
     fn wmi_cmd(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
-        let mut out = [0u8; 64];
+        let mut out = [0u8; 128]; // la tabella delle velocità è di 72 byte
         let built = self.wmi.command(&mut out, self.htc.ep[htc::SVC_WMI], cmd, body);
         self.call(&out, built).map(|_| ())
     }
@@ -204,22 +199,19 @@ impl Ar9271 {
         good
     }
 
-    /// Un trasferimento dalla pipe RX entro l'istante `end` (µs): byte nel buffer RX (0 se
-    /// fallito), `None` a tempo scaduto.
+    /// Un trasferimento dalla pipe RX entro l'istante `end` (µs): byte nel buffer RX,
+    /// `None` a tempo scaduto o a chiavetta ferma.
     fn rx_once(&mut self, end: u64) -> Option<usize> {
-        let (slot, d) = (self.dev.slot, dci(htc::PIPE_RX));
         let trb = match self.rx_trb {
             Some(t) => t,
             None => {
-                let t = self.rings[RX].push(self.rx_buf.phys, RX_LEN as u32, TRB_NORMAL << 10 | IOC | ISP);
-                self.hc.ring_db(slot, d);
+                let t = self.usb.push(&mut self.rings[RX], htc::PIPE_RX, self.rx_buf.phys, RX_LEN);
                 *self.rx_trb.insert(t)
             }
         };
-        let left = end.checked_sub(crate::timer::now_us())?;
-        let e = self.hc.wait(left, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == d && e.param == trb)?;
+        let n = self.usb.wait(trb, RX_LEN, end)?;
         self.rx_trb = None;
-        Some(if matches!(e.code(), 1 | 13) { RX_LEN.saturating_sub((e.status & 0xFF_FFFF) as usize) } else { 0 })
+        Some(n)
     }
 
     /// Collegamento alla rete `ssid` (aperta, WPA2 o WPA3) trovata con la scansione: nodo
@@ -295,6 +287,9 @@ impl Ar9271 {
     fn scan(&mut self, info: &ar::Info) -> (usize, Scan<8>) {
         let (mut good, mut nets) = (0, Scan::default());
         for ch in ar::chan::CHANNELS {
+            if self.usb.dead() {
+                break;
+            }
             if ar::chan::set(self, info, ar::chan::chan(ch), ar::rx::FILTER_SCAN, None).is_err() {
                 puts(&format!("[wifi] AR9271: canale {} rifiutato\n", ch));
                 continue;
@@ -309,93 +304,137 @@ impl Ar9271 {
         (good, nets)
     }
 
-    /// Porta `p`: se c'è un AR9271, endpoint configurati. Altrimenti il controller torna indietro.
-    fn attach(mut hc: Hc, p: usize) -> Result<Ar9271, Hc> {
-        let Some(mut d) = hc.address(p) else { return Err(hc) };
-        let eps = (|| {
-            let b = hc.control(&mut d, 0x80, 6, 0x0100, 0, 18).filter(|&n| n >= 18).map(|_| hc.ctrl_buf(18))?;
-            let id = (u16::from_le_bytes([b[8], b[9]]), u16::from_le_bytes([b[10], b[11]]));
-            if !htc::USB_IDS.contains(&id) {
-                return None;
-            }
-            puts(&format!("[wifi] AR9271 {:04x}:{:04x} sulla porta {}\n", id.0, id.1, p));
-            let n = hc.config_desc(&mut d, 0)?;
-            endpoints(hc.ctrl_buf(n))
-        })();
-        let parts = eps.and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?, Dma::new(2)?)));
+    /// Endpoint configurati e memoria della chiavetta `d`.
+    fn open(host: usize, d: Dev, cfg: &[u8]) -> Result<Ar9271, &'static str> {
+        let parts = endpoints(cfg).and_then(|e| Some((e, Dma::new(2)?, Dma::new(1)?, Dma::new(2)?)));
         let Some((eps, ring_mem, bufs, rx_buf)) = parts else {
-            hc.disable(d);
-            return Err(hc);
+            crate::usbhid::hc(host, |hc| hc.disable(d));
+            return Err("endpoint o memoria mancanti");
         };
         // Quattro anelli da 4 KB (`RING` TRB da 16 byte) nella stessa memoria.
         let at = |k: usize| ring_mem.phys + (k * RING * 16) as u64;
         let rings = core::array::from_fn(|k| Ring::new(at(k) as usize));
         let list: [_; 4] = core::array::from_fn(|k| (eps[k].0, eps[k].1, eps[k].2, eps[k].3, at(k)));
-        if !hc.configure(&mut d, 1, &list) {
-            puts("[wifi] AR9271: configurazione USB rifiutata\n");
-            hc.disable(d);
-            return Err(hc);
+        let usb = Radio::open(host, d, cfg[5], &list)?;
+        Ok(Ar9271 { usb, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default(), seq: 0, info: None, joined: None })
+    }
+
+    /// Firmware, chip, radio e ricezione; con `scan` anche la prima scansione, stampata.
+    fn up(&mut self, scan: bool) -> Result<(), String> {
+        let fw = crate::fwbox::get(DRIVER, FW).map_err(|e| format!("firmware {}", e))?;
+        self.start(fw)?;
+        let v = self.fw_version().map_or(String::from("?"), |(x, y)| format!("{}.{}", x, y));
+        puts(&format!("[ok] wifi AR9271: firmware {} avviato, HTC pronto ({} crediti)\n", v, self.htc.credits));
+        let i = ar::init(self).map_err(|e| format!("radio: {:?}", e))?;
+        self.info = Some(i);
+        let m = i.mac;
+        puts(&format!(
+            "[ok] wifi AR9271: chip {:x} rev {}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, dominio {:#x}\n",
+            i.version, i.revision, m[0], m[1], m[2], m[3], m[4], m[5], i.reg_domain
+        ));
+        // Canale 6 (2437 MHz, 20 MHz): il primo reset passa dal reset della radio.
+        let ch = ar::reset::Chan { mhz: 2437, ht40: None };
+        self.wmi_cmd(ar::rx::WMI_FLUSH_RECV, &[]);
+        let r = ar::reset::start(self, &i, ch, true).and_then(|s| ar::reset::tune(self, &i, ch, s));
+        r.map_err(|e| format!("reset: {:?}", e))?;
+        puts("[ok] wifi AR9271: chip resettato, radio calibrata sul canale 6\n");
+        self.start_rx().ok_or("avvio della ricezione rifiutato")?;
+        ar::tx::attach(self, i.mac).map_err(|_| "interfaccia sul firmware rifiutata")?;
+        if scan {
+            let (good, nets) = self.scan(&i);
+            puts(&format!("[ok] wifi AR9271: scansione dei canali 1-13, {} trame, {} reti\n", good, nets.iter().count()));
+            for b in nets.iter() {
+                let name = core::str::from_utf8(b.ssid()).unwrap_or("?");
+                puts(&format!("[wifi]   {} canale {} ({} dBm)\n", name, b.channel, b.rssi));
+            }
         }
-        Ok(Ar9271 { hc, dev: d, rings, _ring_mem: ring_mem, bufs, rx_buf, rx_trb: None, htc: Htc::default(), wmi: Wmi::default(), seq: 0, info: None, joined: None })
+        Ok(())
+    }
+
+    /// Il firmware torna da caricare: al prossimo avvio la chiavetta lo aspetta (`ath9k_hif_usb_reboot`).
+    fn reboot(&mut self) {
+        self.send(REG_OUT, &[0xFF; 4]);
     }
 }
 
 static mut DEV: Option<Ar9271> = None;
 
-/// Cerca una chiavetta AR9271 su ogni controller xHCI libero e la avvia se il firmware c'è.
-pub fn init() {
-    let Some(mut a) = Hc::find(Ar9271::attach) else { return };
-    let fw = match crate::fwbox::get(DRIVER, FW) {
-        Ok(f) => f,
-        Err(e) => return puts(&format!("[wifi] AR9271 ferma: firmware {}\n", e)),
-    };
-    match a.start(fw) {
-        Ok(()) => {
-            let v = a.fw_version().map_or(alloc::string::String::from("?"), |(x, y)| format!("{}.{}", x, y));
-            puts(&format!("[ok] wifi AR9271: firmware {} avviato, HTC pronto ({} crediti)\n", v, a.htc.credits));
-            match ar::init(&mut a) {
-                Ok(i) => {
-                    a.info = Some(i);
-                    let m = i.mac;
-                    puts(&format!(
-                        "[ok] wifi AR9271: chip {:x} rev {}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, dominio {:#x}\n",
-                        i.version, i.revision, m[0], m[1], m[2], m[3], m[4], m[5], i.reg_domain
-                    ));
-                    // Canale 6 (2437 MHz, 20 MHz): il primo reset passa dal reset della radio.
-                    let ch = ar::reset::Chan { mhz: 2437, ht40: None };
-                    a.wmi_cmd(ar::rx::WMI_FLUSH_RECV, &[]);
-                    match ar::reset::start(&mut a, &i, ch, true).and_then(|s| ar::reset::tune(&mut a, &i, ch, s)) {
-                        Ok(()) => puts("[ok] wifi AR9271: chip resettato, radio calibrata sul canale 6\n"),
-                        Err(e) => return puts(&format!("[wifi] AR9271 reset: {:?}\n", e)),
-                    }
-                    if a.start_rx().is_none() {
-                        return puts("[wifi] AR9271: avvio della ricezione rifiutato\n");
-                    }
-                    if ar::tx::attach(&mut a, i.mac).is_err() {
-                        return puts("[wifi] AR9271: interfaccia sul firmware rifiutata\n");
-                    }
-                    let (good, nets) = a.scan(&i);
-                    puts(&format!("[ok] wifi AR9271: scansione dei canali 1-13, {} trame, {} reti\n", good, nets.iter().count()));
-                    for b in nets.iter() {
-                        let name = core::str::from_utf8(b.ssid()).unwrap_or("?");
-                        puts(&format!("[wifi]   {} canale {} ({} dBm)\n", name, b.channel, b.rssi));
-                    }
-                }
-                Err(e) => return puts(&format!("[wifi] AR9271 radio: {:?}\n", e)),
-            }
-            // SAFETY: chiamata una volta all'avvio, dal core 0, prima di chiunque la legga.
-            unsafe { *core::ptr::addr_of_mut!(DEV) = Some(a) };
-        }
-        Err(e) => puts(&format!("[wifi] AR9271: {}\n", e)),
+fn dev() -> &'static mut Option<Ar9271> {
+    // SAFETY: solo dal core 0 (avvio e ciclo principale), un chiamante alla volta.
+    unsafe { &mut *core::ptr::addr_of_mut!(DEV) }
+}
+
+/// È una chiavetta AR9271?
+pub fn is(vendor: u16, product: u16) -> bool {
+    htc::USB_IDS.contains(&(vendor, product))
+}
+
+/// Avvia la chiavetta trovata da `usbhid.rs`. `boot`: con la scansione, a macchina accesa la fa chi la
+/// chiede (1,5 s). Se ne usa una: le altre si spengono.
+pub fn start(host: usize, d: Dev, cfg: &[u8], boot: bool) {
+    if dev().is_some() {
+        crate::usbhid::hc(host, |hc| hc.disable(d));
+        return puts("[wifi] un'altra chiavetta è già accesa\n");
     }
+    puts(&format!("[wifi] AR9271 alla porta {}\n", d.path));
+    let r = Ar9271::open(host, d, cfg).map_err(String::from).and_then(|mut a| match a.up(boot) {
+        Ok(()) => Ok(a),
+        Err(e) => {
+            a.usb.shut();
+            Err(e)
+        }
+    });
+    match r {
+        Ok(a) => *dev() = Some(a),
+        Err(e) => puts(&format!("[wifi] AR9271 ferma: {}\n", e)),
+    }
+}
+
+/// Il dispositivo `id` (`Radio::id`) non c'è più; `asleep`: c'è ancora, ma il sistema si sospende.
+pub fn stop(hc: &mut Hc, id: usize, asleep: bool) {
+    if let Some(mut a) = dev().take_if(|a| a.usb.id() == id) {
+        if asleep {
+            a.reboot();
+        }
+        a.usb.close(hc);
+    }
+}
+
+/// Prima di riavviare il computer: la chiavetta resta alimentata.
+pub fn halt() {
+    if let Some(a) = dev() {
+        a.reboot();
+    }
+}
+
+/// Prova in QEMU (`radio-test`, scripts/test-usb-radio.sh): ogni volta che la chiavetta arriva, scansione e
+/// collegamento alla rete «Casa».
+pub fn test() {
+    static UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let up = dev().is_some();
+    if up && !UP.swap(up, core::sync::atomic::Ordering::Relaxed) {
+        for r in reti() {
+            puts(&format!("[ok] prova wifi: {} canale {}\n", r.nome, r.canale));
+        }
+        let t = crate::timer::now_us();
+        let r = collega("Casa", "");
+        puts(&format!("[ok] prova wifi: collegamento {:?} in {} ms\n", r, (crate::timer::now_us() - t) / 1000));
+        // Staccata durante una scansione: non deve fermare la scrivania.
+        let t = crate::timer::now_us();
+        while dev().as_ref().is_some_and(|a| !a.usb.dead()) && crate::timer::now_us() < t + 10_000_000 {
+            reti();
+        }
+        let t = crate::timer::now_us();
+        puts(&format!("[ok] prova wifi: chiavetta ferma, {} reti in {} ms\n", reti().len(), (crate::timer::now_us() - t) / 1000));
+    }
+    UP.store(up, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Collega la chiavetta alla rete `ssid` con `password` (vuota se aperta). Per la scelta della
 /// rete dalla scrivania; all'avvio non ci si collega da soli a reti sconosciute.
 #[allow(dead_code)]
 pub fn connect(ssid: &[u8], password: &[u8]) -> Result<(), &'static str> {
-    // SAFETY: DEV è scritto solo all'avvio; qui un solo chiamante alla volta (core di sistema).
-    let a = unsafe { (*core::ptr::addr_of_mut!(DEV)).as_mut() }.ok_or("nessuna chiavetta")?;
+    let a = dev().as_mut().ok_or("nessuna chiavetta")?;
     let b = a.connect(ssid, password)?;
     let s = core::str::from_utf8(b.ssid()).unwrap_or("?");
     puts(&format!("[ok] wifi AR9271: collegata a {} sul canale {}\n", s, b.channel));
@@ -405,8 +444,7 @@ pub fn connect(ssid: &[u8], password: &[u8]) -> Result<(), &'static str> {
 /// Scansione per Impostazioni › Rete: reti viste, dalla più forte (circa 1,5 s).
 pub fn reti() -> alloc::vec::Vec<haiku_desk::net::Rete> {
     use haiku_wifi::mac::Security;
-    // SAFETY: DEV è scritto solo all'avvio; un solo chiamante alla volta (core di sistema).
-    let Some(a) = (unsafe { (*core::ptr::addr_of_mut!(DEV)).as_mut() }) else { return alloc::vec::Vec::new() };
+    let Some(a) = dev() else { return alloc::vec::Vec::new() };
     let Some(info) = a.info else { return alloc::vec::Vec::new() };
     let (_, nets) = a.scan(&info);
     let mut v: alloc::vec::Vec<_> = nets

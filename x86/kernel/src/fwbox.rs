@@ -82,6 +82,11 @@ pub fn get(driver: &str, path: &str) -> Result<&'static [u8], String> {
     if owner != driver {
         return Err(format!("{}: e' di {}, non di {}", path, owner, driver));
     }
+    #[cfg(feature = "radio-test")]
+    if driver == AR {
+        // L'immagine di prova non passa da GRUB, che porta il modulo.
+        return Ok(include_bytes!("../../../firmware/ath9k_htc/htc_9271-1.4.0.fw"));
+    }
     let tar = archive().ok_or("modulo firmware assente")?;
     // Licenza: i blob si usano solo se la sua copia viaggia con loro.
     let (d, lic) = dir(driver);
