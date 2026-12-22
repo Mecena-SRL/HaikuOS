@@ -11,6 +11,7 @@
 | Musicisti | `gen.rs`, `studio.rs` | Le note di un pezzo: scritte a mano, o suonate da batterista e musicisti seguendo gli accordi. |
 | Motore | `sound.rs`, `plugin.rs` | Strumenti, effetti (`prisma::audio::fx`), mix. |
 | Brano di prova | `vento.rs` | «Vento di mare», 36 battute, 8 tracce. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
+| Strumenti registrati | `suite/suoni/` | Dalle raccolte di pubblico dominio a un file solo, fuori dal kernel: §4. |
 | Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `suona.rs` manda il suono alla scheda. |
 | Banco | `desk/src/banco.rs` | Colori, fader, manopole, misuratori, M e S: gli stessi per Diapason e, quando ci sarà, per Moviola. |
 
@@ -25,7 +26,7 @@ Regole:
 ## 2. La 0.1 in sei tappe
 
 1. **Il brano vero**: aprire, suonare, montare. Fatta.
-2. Note e strumenti che si suonano (anche da una tastiera MIDI), griglia a 960.
+2. Note e strumenti che si suonano (anche da una tastiera MIDI). La griglia a 960 tick per movimento c'è; i brani salvati a 24 si aprono e suonano uguali.
 3. Mixer ed effetti con le loro finestre.
 4. Registrare, con le «prove».
 5. Accordi, musicisti, Semplice.
@@ -35,15 +36,34 @@ Regole:
 
 Un cuore solo per effetto (`prisma::audio::fx`), che Diapason e Moviola chiamano direttamente. Fuori dal sistema lo stesso cuore si veste da **CLAP** (licenza MIT, contratto in C, valori con nome e unità), e da lì `clap-wrapper` ricava **Audio Unit** per Logic e **VST3** per gli altri. AAX (Pro Tools) no: chiede un accordo e una firma di Avid.
 
-## 4. Provare
+## 4. Strumenti registrati
 
-- `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release diapason`.
+Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati restano, perché non pesano niente; accanto ci sono registrazioni vere, tutte **CC0**: si possono usare, cambiare e ridistribuire senza condizioni.
+
+| Strumento | Raccolta | Che cosa ne prendiamo |
+|---|---|---|
+| Pianoforte Steinway B | VCSL (Versilian Studios) | 21 note, 3 forze |
+| Violini, viole, violoncelli; flauto | VSCO 2 Community Edition | 18 e 10 note tenute, chiuse ad anello |
+| Chitarra acustica | Shinyguitar (Karoryfer) | 17 note, 4 forze, 2 colpi |
+| Basso elettrico | Black and Blue Basses (Karoryfer) | 17 note, 2 forze, 2 colpi |
+| Batteria, quattro microfoni mescolati | Virtuosity Drums (Versilian Studios) | 10 pezzi, fino a 9 forze e 4 colpi |
+| Mani, shaker, tamburello, campanaccio | VCSL | 2-8 colpi |
+
+- `suite/suoni/raccolte.sh` scarica, `fai.py` sceglie, taglia, accorda e scrive `<strumento>.sfz` coi campioni in Opus: 27 MB in tutto. Una voce registrata libera non l'abbiamo trovata.
+- **Si apre solo ciò che si suona**: di uno strumento il motore legge la mappa, poi i campioni delle note del brano (`Bank::prepare`). «Vento di mare» si apre in 3 secondi invece di 11.
+- **La mano**: gli accordi di chitarra e pianoforte entrano una corda dopo l'altra (`gen::sfasa`, 8 ms) e le tracce hanno «Umanizza», poco per chi tiene il tempo.
+- L'ascolto si fa con `SUONI=cartella suite/target/release/examples/brano file.wav`.
+
+## 5. Provare
+
+- `cd desk && cargo test --release --lib diapason`; `cd suite && cargo test --release --features host diapason`.
 - Immagini: `HAIKU_HOUR=21 desk/target/release/examples/preview 1680 1050 DIR diapason`.
 - Nel kernel, in QEMU con una scheda HDA: `x86/scripts/test-diapason.sh`.
 
-## 5. Che cosa manca, detto chiaro
+## 6. Che cosa manca, detto chiaro
 
 - Il motore gira ancora nel giro della finestra. Su un core dell'host «Vento di mare» si calcola in un nono della sua durata; in QEMU senza KVM non sta al passo e il suono ha dei vuoti. Va su un altro processore.
-- Cambiare un volume mentre suona si sente quando si lascia il cursore.
+- Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
+- Gli strumenti registrati suonano negli esempi, non ancora nel programma: manca chi li scarica e li tiene sul disco.
 - Provato in QEMU, mai su un PC vero.
 - Diapason gira dentro la scrivania, non isolato come le app piccole: va spostato fuori prima di aprire plugin di altri.

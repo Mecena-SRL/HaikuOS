@@ -49,6 +49,17 @@ fn opcodes(text: &str) -> Vec<(String, String)> {
 
 /// Legge un SFZ; `load(percorso)` restituisce l'audio di un campione.
 pub fn parse(text: &str, load: &mut dyn FnMut(&str) -> Option<Pcm>) -> Result<Vec<Sample>> {
+    let mut cache: BTreeMap<String, Option<Arc<Pcm>>> = BTreeMap::new();
+    let v: Vec<Sample> = zones(text)?.into_iter().filter_map(|(mut s, path)| {
+        s.fill(cache.entry(path).or_insert_with_key(|p| load(p).map(Arc::new)).clone()?);
+        Some(s)
+    }).collect();
+    if v.is_empty() { Err(Error::Format) } else { Ok(v) }
+}
+
+/// Le zone di un SFZ ancora senza audio (`Sample::fill`), ognuna col percorso del suo campione:
+/// di uno strumento grande si legge solo ciò che un brano suona.
+pub fn zones(text: &str) -> Result<Vec<(Sample, String)>> {
     // livelli: 0 control, 1 global, 2 master, 3 group, 4 region
     let mut lv: [BTreeMap<String, String>; 5] = Default::default();
     let mut cur = usize::MAX;
@@ -95,25 +106,16 @@ pub fn parse(text: &str, load: &mut dyn FnMut(&str) -> Option<Pcm>) -> Result<Ve
     }
     flush(&lv, cur, &mut regions);
     let dir = lv[0].get("default_path").map(|s| s.replace('\\', "/")).unwrap_or_default();
-    let mut cache: BTreeMap<String, Arc<Pcm>> = BTreeMap::new();
+    let none = Arc::new(Pcm { rate: 48_000, channels: 2, data: Vec::new() });
     let mut out = Vec::new();
     for m in regions {
         let Some(path) = m.get("sample") else { continue };
         let path = alloc::format!("{dir}{}", path.replace('\\', "/"));
-        let pcm = match cache.get(&path) {
-            Some(p) => p.clone(),
-            None => {
-                let Some(p) = load(&path) else { continue };
-                let p = Arc::new(p);
-                cache.insert(path.clone(), p.clone());
-                p
-            }
-        };
         let f = |k: &str, d: f32| m.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
         let n = |k: &str| m.get(k).and_then(|v| note(v));
         let key = n("key");
         let root = n("pitch_keycenter").or(key).unwrap_or(60);
-        let mut s = Sample::new(pcm.clone(), root);
+        let mut s = Sample::new(none.clone(), root);
         (s.lo, s.hi) = (n("lokey").or(key).unwrap_or(0), n("hikey").or(key).unwrap_or(127));
         (s.vlo, s.vhi) = (f("lovel", 0.0).clamp(0.0, 127.0) as u8, f("hivel", 127.0).clamp(0.0, 127.0) as u8);
         s.tune = f("tune", 0.0) / 100.0 - f("transpose", 0.0);
@@ -123,17 +125,15 @@ pub fn parse(text: &str, load: &mut dyn FnMut(&str) -> Option<Pcm>) -> Result<Ve
         if len > 1 {
             s.seq = (f("seq_position", 1.0).clamp(1.0, len as f32) as u8, len);
         }
-        let frames = (pcm.data.len() / pcm.channels.max(1) as usize) as u64;
         let mode = m.get("loop_mode").or(m.get("loopmode")).map_or("no_loop", |s| s.as_str());
         if mode == "loop_continuous" || mode == "loop_sustain" {
-            let (a, b) = (f("loop_start", f("loopstart", 0.0)) as u64, f("loop_end", f("loopend", frames as f32 - 1.0)) as u64 + 1);
-            if b > a + 1 && b <= frames {
-                s.looped = Some((a, b));
-            }
+            // Senza fine il giro arriva in fondo al campione: la mette `fill`.
+            let at = |k: &str, old: &str| m.get(k).or(m.get(old)).and_then(|v| v.parse::<u64>().ok());
+            s.looped = Some((at("loop_start", "loopstart").unwrap_or(0), at("loop_end", "loopend").map_or(u64::MAX, |b| b.saturating_add(1))));
         }
         let one_shot = mode == "one_shot";
         s.adsr = Adsr { a: f("ampeg_attack", 0.001).max(0.0005), d: f("ampeg_decay", 0.1).max(0.001), s: (f("ampeg_sustain", 100.0) / 100.0).clamp(0.0, 1.0), r: if one_shot { 30.0 } else { f("ampeg_release", 0.05).max(0.005) } };
-        out.push(s);
+        out.push((s, path));
     }
     if out.is_empty() {
         return Err(Error::Format);

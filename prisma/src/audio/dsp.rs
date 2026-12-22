@@ -19,6 +19,22 @@ pub trait Effect: Send {
     }
     /// A che campione del brano comincia il prossimo blocco: serve a chi va a tempo.
     fn at(&mut self, _frame: u64) {}
+    /// Chi è e coi suoi valori: serve a chi li cambia mentre suona. `None`: va cambiato tutto l'effetto.
+    fn knobs(&self) -> Option<Knobs<'_>> {
+        None
+    }
+    /// Porta dolcemente i valori a quelli di un altro con lo stesso nome e la stessa forma, senza chiedere memoria.
+    fn turn(&mut self, _to: &Knobs) {}
+}
+
+/// I valori di un effetto. `shape` cambia quando non basta girarli: altro ritardo, altra memoria, altro giro.
+#[derive(Clone, Copy, Debug)]
+pub struct Knobs<'a> {
+    pub id: &'static str,
+    pub shape: usize,
+    pub values: &'a [f32],
+    /// Quanto effetto e volume d'uscita.
+    pub mix: [f32; 2],
 }
 
 // ------------------------------------------------------------------ biquad
@@ -342,34 +358,36 @@ impl Line {
 
 /// Riduzione di bit e di frequenza di campionamento.
 pub struct Crusher {
-    /// Bit di risoluzione (1..24, anche frazionari).
-    pub bits: f32,
-    /// Fattore di sottocampionamento (≥ 1, anche frazionario).
-    pub down: f32,
-    pub mix: f32,
+    /// Bit di risoluzione (1..24) e fattore di sottocampionamento (≥ 1), anche frazionari.
+    v: [f32; 2],
     ph: f32,
     hold: [f32; 2],
 }
 
 impl Crusher {
     pub fn new(bits: f32, down: f32) -> Self {
-        Crusher { bits, down, mix: 1.0, ph: f32::MAX, hold: [0.0; 2] }
+        Crusher { v: [bits, down], ph: f32::MAX, hold: [0.0; 2] }
     }
 }
 
 impl Effect for Crusher {
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let step = exp2(1.0 - self.bits.clamp(1.0, 24.0));
-        let down = self.down.max(1.0);
+        let step = exp2(1.0 - self.v[0].clamp(1.0, 24.0));
+        let down = self.v[1].max(1.0);
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             self.ph += 1.0;
             if self.ph >= down {
                 self.ph = (self.ph - down).min(down);
                 self.hold = [*a, *b].map(|x| floor(x / step + 0.5) * step);
             }
-            *a += (self.hold[0] - *a) * self.mix;
-            *b += (self.hold[1] - *b) * self.mix;
+            [*a, *b] = self.hold;
         }
+    }
+    fn knobs(&self) -> Option<Knobs<'_>> {
+        Some(Knobs { id: "crusher", shape: 0, values: &self.v, mix: [1.0; 2] })
+    }
+    fn turn(&mut self, to: &Knobs) {
+        self.v.copy_from_slice(to.values);
     }
 }
 
@@ -408,6 +426,12 @@ impl Effect for PitchShift {
             *a += (yl - *a) * self.mix;
             *b += (yr - *b) * self.mix;
         }
+    }
+    fn knobs(&self) -> Option<Knobs<'_>> {
+        Some(Knobs { id: "pitch", shape: 0, values: core::slice::from_ref(&self.semis), mix: [self.mix, 1.0] })
+    }
+    fn turn(&mut self, to: &Knobs) {
+        (self.semis, self.mix) = (to.values[0], to.mix[0]);
     }
     fn reset(&mut self) {
         self.l.clear();

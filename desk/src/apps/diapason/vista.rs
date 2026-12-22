@@ -10,7 +10,7 @@ use crate::raster::Mask;
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
-use suite::diapason::{gen, monta::Pezzo, name, Body, Kind, Region, Song, Track, PERC};
+use suite::diapason::{gen, monta::Pezzo, name, Body, Kind, Region, Song, Track, BATTUTA, PERC};
 
 /// Quanto è alta una traccia.
 pub const ALTA: i32 = 66;
@@ -46,7 +46,7 @@ fn forma(song: &Song, r: &Region, w: i32, h: i32, k: i32) -> Mask {
     };
     if let (Body::Loop(id), true) = (&r.body, gen::is_audio(r)) {
         // Un giro registrato: la sua onda, ripetuta.
-        let giro = gen::loop_at(*id).bars * 96;
+        let giro = gen::loop_at(*id).bars * BATTUTA;
         let n = (x(giro).max(1) / k.max(1)) as usize;
         let v = gen::loop_peaks(song, *id, r.shift, n);
         for c in 0..w {

@@ -108,14 +108,14 @@ pub const fn alpha(c: Color) -> u32 {
 pub const fn fade(c: Color, a: u32) -> Color {
     (((c >> 24) * a / 255) << 24) | (c & 0xFF_FFFF)
 }
-/// Miscela `a` e `b` (opachi), `t` 0..=255 verso `b`.
+/// Miscela `a` e `b`, `t` 0..=255 verso `b`, per difetto: due canali per volta.
 pub const fn mix(a: Color, b: Color, t: u32) -> Color {
-    let u = 255 - t;
-    let r = (((a >> 16) & 255) * u + ((b >> 16) & 255) * t) / 255;
-    let g = (((a >> 8) & 255) * u + ((b >> 8) & 255) * t) / 255;
-    let bl = ((a & 255) * u + (b & 255) * t) / 255;
-    let al = ((a >> 24) * u + (b >> 24) * t) / 255;
-    (al << 24) | (r << 16) | (g << 8) | bl
+    // `v / 255` è `(v + 1 + v / 256) / 256`, fino a 255·255.
+    const fn due(a: u32, b: u32, t: u32) -> u32 {
+        let v = (a & 0xFF_00FF) * (255 - t) + (b & 0xFF_00FF) * t;
+        (v + 0x1_0001 + (v >> 8 & 0xFF_00FF)) >> 8 & 0xFF_00FF
+    }
+    due(a, b, t) | due(a >> 8, b >> 8, t) << 8
 }
 
 /// Un'alfa (0..=255) in parti su 256: il niente è 0 e il tutto è 256.

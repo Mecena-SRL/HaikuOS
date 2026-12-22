@@ -2,7 +2,7 @@
 //! passa com'è; quanto si spinge non cambia quanto è forte.
 use super::super::{dsp::*, math::*};
 use super::over::{Bend, Curve, Over, DELAY};
-use super::{follow, num, pick, Core, Family, Info, Late, Time};
+use super::{follow, gear, num, pick, Core, Family, Info, Late, Time};
 use alloc::boxed::Box;
 use core::f32::consts::{FRAC_1_SQRT_2, TAU};
 
@@ -11,7 +11,7 @@ pub(super) static INFO: Info = Info {
     name: "Saturazione",
     family: Family::Tone,
     params: &[
-        pick("tipo", "Tipo", &["Nastro", "Valvola", "Transistor", "Trasformatore", "Digitale"]),
+        gear("tipo", "Tipo", &["Nastro", "Valvola", "Transistor", "Trasformatore", "Digitale"]),
         num("da", "Lavora da", "Hz", 20.0, 2000.0, 20.0),
         num("spinta", "Spinta", "dB", 0.0, 36.0, 6.0),
         num("pende", "Pende verso il caldo", "%", -100.0, 100.0, 0.0),

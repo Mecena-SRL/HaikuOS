@@ -5,10 +5,40 @@
 ## 1. Perché una lingua nostra
 
 - **Un solo programma, tutti i backend.** Lo stesso programma gira sulla CPU (interprete), su virgl (TGSI) e, in futuro, sulle GPU native. Ogni backend è un traduttore.
-- **Rust, non un altro linguaggio.** Il programma si costruisce con funzioni Rust (`p.add`, `p.mul`, ...). Niente compilatore esterno, niente testo da analizzare nel kernel.
+- **Rust, non un altro linguaggio.** Il programma si scrive con gli operatori e le funzioni di Rust, che ne controlla i tipi. Niente compilatore esterno, niente testo da analizzare nel kernel.
 - **Piccola e controllabile.** Tutte le operazioni sono note. `check` rifiuta i programmi rotti prima di usarli.
 
 ## 2. La lingua
+
+### Come si scrive
+
+`hgpu/src/typed.rs`: si scrive Rust, coi suoi operatori, e `Shader::write` raccoglie le operazioni.
+
+```rust
+type U<'a> = V<'a, u32>;
+
+fn verso<'a>(a: U<'a>, b: U<'a>, t: U<'a>) -> U<'a> {
+    (a * (256 - t) + b * t + 128) >> 8
+}
+
+// Ogni filo porta il suo pixel di `t` parti su 256 verso `c`, dentro il cerchio di raggio `r`.
+let p = Shader::write(64, |g| {
+    let ([w, r, c, t], schermo, i) = (g.params(), g.buf(0), g.gid());
+    let (x, y) = ((i % w).i() - r.i(), (i / w).i() - r.i());
+    g.when((x * x + y * y).u().le(r * r), || {
+        schermo.put(i, verso(schermo.at(i), c, t));
+    });
+});
+let code = p.code()?;      // controllato: è ciò che vuole un driver (`Gpu::pipeline`)
+```
+
+- Un **valore** (`V<u32>`, `V<i32>`, `V<f32>`, `V<bool>`) si copia come un numero e non cambia; ciò che cambia è una `Var` (`g.var(0u32)`, `get`, `set`).
+- `if` e `for` di Rust valgono **mentre il programma si scrive**: le funzioni fanno da modelli, i cicli si srotolano. `when`, `either`, `each`, `repeat` (con `stop_if` e `next_if`) valgono **mentre gira**.
+- Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`.
+- Una chiusura che riceve un valore vuole il tempo di vita scritto: il corpo si mette in una funzione `fn corpo<'a>(g: &'a Writer)`, e dentro `|x: U<'a>| …`. Con `U<'_>` Rust non lo indovina.
+- Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) e il motore 2D (`hdraw/src/programmi.rs`).
+
+### Che cosa vedono i traduttori
 
 - **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). Non si risparmiano: li riusa l'ottimizzatore.
 - **Operazioni** (`hgpu/src/op.rs`): `Un(op, d, a)`, `Bin(op, d, a, b)`, `Tri(op, d, a, b, c)`. Il tipo sta nell'operazione: quelle con `F` sono in virgola mobile a 32 bit, quelle con `I` interi con segno, le altre interi senza segno o bit. Ci sono aritmetica, resti, confronti (`!0` vero, `0` falso), scelta (`sel`), minimi e massimi, bit, conversioni, arrotondamenti, radice, reciproco, 2^x, log₂, seno, coseno, mezzi float.
@@ -22,17 +52,7 @@
 - Interi a 64 bit: coppie di registri, con aiuti pronti (`kernels::mul64`, `xorshr64`, `add64`).
 
 - Due buffer legati alla stessa memoria: attraverso l'uno non è detto che si veda ciò che si è scritto attraverso l'altro. I bit di un NaN cambiano da un processore all'altro.
-
-Esempio: `out[gid] = gid * 2`.
-
-```rust
-let mut p = Program::<16>::new();
-let g = p.gid();
-let (two, four) = (p.konst(2), p.konst(4));
-let v = p.mul(g, two);
-let at = p.mul(g, four);
-p.store(0, at, v);
-```
+- Senza heap c'è `Program::<N>`, lo stesso programma un'operazione per volta (`p.add`, `p.store`): lo usano i programmi piccoli di prova.
 
 ## 3. Backend
 
@@ -86,7 +106,7 @@ Compilare lo sfondo costa 1 ms e dà 14–20 KB. In un emulatore senza virtualiz
 
 Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
 
-`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che lo manda a tutte le schede insieme, processore compreso ([fusion-gpu.md](fusion-gpu.md)).
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 859 operazioni, 21 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che lo manda a tutte le schede insieme, processore compreso ([fusion-gpu.md](fusion-gpu.md)).
 
 - I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
 - La GPU scrive direttamente nei pixel dello sfondo, mostrati alla scheda con `import`: un lancio solo.
@@ -100,9 +120,12 @@ Misurato in QEMU (TCG; GPU dell'host = Mesa llvmpipe sulla CPU dell'host):
 
 Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verificare** con KVM e con una GPU vera: qui la CPU è emulata e la GPU è llvmpipe.
 
-## 7. Prossimi passi (**da verificare**)
+## 7. Terzo uso: il motore 2D
 
-- Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
+Tutto ciò che la scrivania disegna, vetro e ombre compresi, può farlo la scheda con tre programmi (`hdraw/src/programmi.rs`), gli stessi pixel del processore: vedi [disegno.md](disegno.md), «L'elenco su una scheda video».
+
+Prossimi passi (**da verificare**):
+
 - Calcolo generale: ordinamenti, compressione, ricerca.
 - Traduttore SPIR-V → lingua nostra, se servirà portare programmi esistenti.
 

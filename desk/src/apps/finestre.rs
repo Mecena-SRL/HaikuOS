@@ -9,6 +9,7 @@ use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::linux::Run;
 use crate::paint::{Bitmap, Painter};
+use crate::suono::{Cosa, Voce};
 use crate::text::Weight;
 use alloc::boxed::Box;
 use alloc::format;
@@ -73,11 +74,18 @@ struct Programma {
     cartella: Option<Id>,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
+    /// La sua voce nel motore del suono, e quanti fotogrammi le ha dato.
+    voce: Option<Box<dyn Voce>>,
+    dati_voce: u64,
+    /// I tasti che il programma sa premuti, coi modificatori (`App::su`).
+    giu: Vec<u8>,
+    modi: Mods,
 }
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
-        if self.fine.is_some() || self.ora.replace(cx.now_ms) == Some(cx.now_ms) {
+        let prima = self.ora.replace(cx.now_ms).unwrap_or(cx.now_ms.wrapping_sub(1));
+        if self.fine.is_some() || prima == cx.now_ms {
             return;
         }
         if self.run.is_none() {
@@ -95,6 +103,8 @@ impl Programma {
             s.clip.clone_from(cx.clip);
         }
         r.step(cx.fs, 10_000_000);
+        self.suona(cx.now_ms.wrapping_sub(prima));
+        let Some(r) = &mut self.run else { return };
         let s = r.screen();
         if core::mem::take(&mut s.copied) && self.davanti != 0 {
             cx.clip.clone_from(&s.clip);
@@ -113,6 +123,26 @@ impl Programma {
         self.run = None;
     }
 
+    /// I suoni del programma, al motore del sistema. Senza una scheda passano muti, ma al loro tempo: c'è chi ci si regola.
+    fn suona(&mut self, dt: u32) {
+        let Some(s) = self.run.as_mut().and_then(|r| r.screen().sound.as_mut()) else { return };
+        let rate = s.rate as u64;
+        if core::mem::take(&mut s.fresh) {
+            (self.voce, self.dati_voce) = (crate::suono::apri(Cosa::Campioni(s.rate, 2)), 0);
+        }
+        let pronti = s.q.len() / 2;
+        if let Some(v) = &mut self.voce {
+            let n = v.posto().min(pronti);
+            v.scrivi(&s.q[..n * 2]);
+            s.q.drain(..n * 2);
+            v.suona(true);
+            self.dati_voce += n as u64;
+            s.late = if v.vuota() { 0 } else { self.dati_voce.saturating_sub(v.ms() as u64 * rate / 1000) };
+        } else {
+            s.q.drain(..pronti.min((dt.min(500) as u64 * rate / 1000) as usize) * 2);
+        }
+    }
+
     fn avvia(&self, cx: &mut Ctx) -> Result<Run, String> {
         let a = crate::pacchetti::app(self.n).ok_or("L'app non c'è più.")?;
         let args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(self.dati.iter().map(|&i| cx.fs.path(i))).collect();
@@ -121,11 +151,35 @@ impl Programma {
         if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
             env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
         }
+        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows {
+            // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
+            env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
+        }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
         let qui = if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))
+    }
+
+    fn tasto(&mut self, id: u32, code: u8, char: u32, down: bool, m: Mods) {
+        self.manda(id, Event::Key { code, char, down, mods: m.shift as u8 | (m.ctrl as u8) << 1 | (m.alt as u8) << 2 });
+    }
+
+    /// Maiusc e Ctrl sono tasti anche loro (Alt no: apre i menu).
+    fn modifica(&mut self, id: u32, m: Mods) {
+        let prima = core::mem::replace(&mut self.modi, m);
+        for (code, era, e) in [(16, prima.shift, m.shift), (17, prima.ctrl, m.ctrl)] {
+            if era != e {
+                self.tasto(id, code, 0, e, m);
+            }
+        }
+    }
+
+    /// Niente è più premuto: la finestra non è più davanti.
+    fn lascia(&mut self, id: u32) {
+        core::mem::take(&mut self.giu).into_iter().for_each(|c| self.tasto(id, c, 0, false, Mods::NONE));
+        self.modifica(id, Mods::NONE);
     }
 
     fn finestra(&mut self, id: u32) -> Option<&mut Window> {
@@ -181,6 +235,8 @@ pub struct Finestra {
     /// Dove sta il contenuto, dall'ultimo disegno, e lo schermo sotto la barra.
     r: Rect,
     schermo: Rect,
+    /// Dove si vede la finestra del programma: in `r` com'è, o in piccolo se vuole tutto lo schermo e la persona no.
+    q: Rect,
     /// La misura detta al programma, e quella che aveva all'ultimo giro.
     detta: (i32, i32),
     sua: (i32, i32),
@@ -198,16 +254,29 @@ pub struct Finestra {
     scelta: Option<Rc<RefCell<Filo>>>,
     /// Il titolo che si disegna da sé è salito nel nostro (`App::riga_su`).
     su: bool,
+    /// Il programma ha voluto tutto lo schermo.
+    intero: bool,
 }
 
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, cartella: None, fine: None, voce: None, dati_voce: 0, giu: Vec::new(), modi: Mods::NONE })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None, su: false }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), q: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new(), menu: None, scelta: None, su: false, intero: false }
+    }
+
+    /// Quello che il programma scrive nel suo titolo senza il nome dell'app, e se ce l'aveva messo.
+    fn titolo(&self) -> (String, bool) {
+        let nome = self.kind().name();
+        let mut g = self.g.borrow_mut();
+        // Con le sue linguette nella nostra barra, il documento lo dicono loro.
+        let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
+        // «Programma - [documento]» o «documento - Programma».
+        let Some(t) = t.strip_prefix(nome).and_then(|t| t.strip_prefix(" - ")).or_else(|| t.strip_suffix(nome).and_then(|t| t.strip_suffix(" - "))) else { return (t.into(), false) };
+        (t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(t).into(), true)
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -229,6 +298,9 @@ impl Finestra {
     fn fuoco(&mut self, on: bool) {
         if core::mem::replace(&mut self.fuoco, on) != on {
             let mut g = self.g.borrow_mut();
+            if !on {
+                g.lascia(self.id);
+            }
             g.manda(self.id, Event::Focus(on));
             if on {
                 g.manda(self.id, Event::Menu(0));
@@ -245,7 +317,9 @@ impl Finestra {
             Some(p) => v.iter().find(|s| s.0 == p),
             None => v.iter().rev().find(|s| s.1.contains(x, y)),
         };
-        su.map_or((self.id, x - self.r.x, y - self.r.y), |s| (s.0, x - s.1.x, y - s.1.y))
+        let (q, (w, h)) = (self.q, self.sua);
+        let in_q = |v: i32, da: i32, lungo: i32, tutto: i32| if lungo == tutto || lungo < 1 { v - da } else { (v - da) * tutto / lungo };
+        su.map_or((self.id, in_q(x, q.x, q.w, w), in_q(y, q.y, q.h, h)), |s| (s.0, x - s.1.x, y - s.1.y))
     }
 
     /// La riga che il programma si disegna al posto del titolo (`screen::Window::head`), e il colore del suo fondo.
@@ -261,7 +335,7 @@ impl Finestra {
 
     fn dipingi(&self, p: &mut Painter, id: u32, r: Rect, rad: i32) {
         if let Some(w) = self.g.borrow_mut().finestra(id) {
-            p.image(&Bitmap { w: w.w, h: w.h, px: w.px.clone() }, Rect::new(r.x, r.y, w.w, w.h), rad);
+            p.image(&Bitmap { w: w.w, h: w.h, px: w.px.clone() }, r, rad);
         }
     }
 
@@ -323,14 +397,11 @@ impl App for Finestra {
         AppKind::Pkg(self.g.borrow().n)
     }
     fn title(&self, _fs: &Fs) -> String {
-        let nome = self.kind().name();
-        let mut g = self.g.borrow_mut();
-        // Con le sue linguette nella nostra barra, il documento lo dicono loro.
-        let t = g.finestra(self.id).filter(|w| w.head.as_ref().is_none_or(|h| h.from == h.to || !h.tabs.is_empty())).map_or("", |w| &w.title);
-        // «Programma - [documento]» o «documento - Programma»: il nome dell'app lo mette già la scrivania.
-        let t = t.strip_prefix(nome).and_then(|t| t.strip_prefix(" - ")).or_else(|| t.strip_suffix(nome).and_then(|t| t.strip_suffix(" - "))).unwrap_or(t);
-        let t = t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(t);
-        if t.is_empty() { nome.into() } else { t.into() }
+        let t = self.titolo().0;
+        if t.is_empty() { self.kind().name().into() } else { t }
+    }
+    fn solo_titolo(&self) -> bool {
+        self.id != 0 && !self.titolo().1
     }
     fn size(&self) -> (i32, i32) {
         if self.id == 0 { PRIMA } else { self.sua }
@@ -339,7 +410,7 @@ impl App for Finestra {
         (160, 80)
     }
     fn rigida(&self) -> bool {
-        self.g.borrow_mut().finestra(self.id).is_some_and(|w| !w.sizable)
+        self.g.borrow_mut().finestra(self.id).is_some_and(|w| !w.sizable && !w.full)
     }
     fn typing(&self) -> bool {
         true
@@ -424,7 +495,10 @@ impl App for Finestra {
         let Some(w) = g.finestra(self.id) else { return false };
         // Ha cambiato misura da sé: il foglio la segue, quando non ne ha una nostra ancora da prendere.
         let misura = (w.w, w.h);
-        if core::mem::replace(&mut self.sua, misura) != misura && misura != self.detta && ferma {
+        if core::mem::replace(&mut self.intero, w.full) != w.full {
+            self.chiede.push(Chiede::Intero(w.full));
+        }
+        if core::mem::replace(&mut self.sua, misura) != misura && misura != self.detta && ferma && !w.full {
             self.detta = misura;
             self.chiede.push(Chiede::Misura(w.w, w.h, false));
         }
@@ -495,15 +569,28 @@ impl App for Finestra {
             self.schermo = Rect::new(0, th.bar_h, cx.screen.0, cx.screen.1 - th.bar_h);
             let mut g = self.g.borrow_mut();
             let prima = core::mem::replace(&mut self.r, r);
-            if (prima.x, prima.y) != (r.x, r.y) {
+            // A chi vuole tutto lo schermo non si dice che ne ha meno: lo si mostra in piccolo.
+            let intero = g.finestra(self.id).is_some_and(|w| w.full);
+            if !intero && (prima.x, prima.y) != (r.x, r.y) {
                 g.manda(self.id, Event::Place { x: r.x, y: r.y });
             }
-            if self.detta != (r.w, r.h) && g.finestra(self.id).is_some_and(|w| w.sizable) {
+            if !intero && self.detta != (r.w, r.h) && g.finestra(self.id).is_some_and(|w| w.sizable) {
                 self.detta = (r.w, r.h);
                 g.manda(self.id, Event::Size { w: r.w, h: r.h });
             }
         }
-        self.dipingi(p, self.id, r, 0);
+        let (w, h, intero) = self.g.borrow_mut().finestra(self.id).map_or((r.w, r.h, false), |w| (w.w, w.h, w.full));
+        let q = if intero && (w > r.w || h > r.h) {
+            p.fill(r, 0xFF00_0000);
+            let largo = (r.h * w / h.max(1)).min(r.w);
+            r.centered(largo, largo * h / w.max(1))
+        } else {
+            Rect::new(r.x, r.y, w, h)
+        };
+        if p.s >= 200 {
+            self.q = q;
+        }
+        self.dipingi(p, self.id, q, 0);
         // I suoi tasti non servono: ci sono i nostri.
         if let Some((v, c)) = self.testata() {
             p.fill(Rect::new(r.x + v.keys, r.y, r.w - v.keys, v.high), c);
@@ -614,15 +701,36 @@ impl App for Finestra {
         // Uno scatto è 3 per la scrivania, 120 per Windows.
         self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: d * 40, side: false });
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.id == 0 || m.sup || k == Key::F(11) {
             return false;
         }
-        let ((code, char), mods) = (tasto(k, m), m.shift as u8 | (m.ctrl as u8) << 1 | (m.alt as u8) << 2);
-        // La scrivania sa solo quando un tasto va giù.
+        let (code, char) = tasto(k, m);
         let mut g = self.g.borrow_mut();
-        g.manda(self.id, Event::Key { code, char, down: true, mods });
-        g.manda(self.id, Event::Key { code, char: 0, down: false, mods });
+        g.tasto(self.id, code, char, true, m);
+        // Resta giù finché non lo si lascia, se si saprà. Un'app Linux i tasti tenuti li ripete da sé: per lei è un colpo.
+        if cx.tiene && code != 0 && crate::pacchetti::origine(g.n) == haiku_pkg::Origin::Windows {
+            if !g.giu.contains(&code) {
+                g.giu.push(code);
+            }
+        } else {
+            g.tasto(self.id, code, 0, false, m);
+        }
         true
+    }
+    fn su(&mut self, cx: &mut Ctx, k: Option<Key>, m: Mods) {
+        let mut g = self.g.borrow_mut();
+        if self.id == 0 || !self.fuoco || !cx.tiene || crate::pacchetti::origine(g.n) != haiku_pkg::Origin::Windows {
+            return;
+        }
+        g.modifica(self.id, m);
+        let code = k.map_or(0, |k| tasto(k, m).0);
+        if let Some(i) = g.giu.iter().position(|&c| c == code) {
+            g.giu.remove(i);
+            g.tasto(self.id, code, 0, false, m);
+        }
+    }
+    fn bare(&self) -> bool {
+        self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.full)
     }
 }

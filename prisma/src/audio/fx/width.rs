@@ -1,6 +1,6 @@
 //! Larghezza: quanto sta ai lati, i bassi al centro, il ventaglio che gira, e due lati nati da uno.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, Core, Family, Info, Time};
+use super::{follow, gear, num, pick, Core, Family, Info, Time};
 use alloc::boxed::Box;
 
 pub(super) static INFO: Info = Info {
@@ -11,7 +11,7 @@ pub(super) static INFO: Info = Info {
         num("largo", "Largo", "%", 0.0, 200.0, 100.0),
         num("bassi", "Bassi al centro sotto", "Hz", 20.0, 500.0, 20.0),
         num("gira", "Gira tutto", "°", -45.0, 45.0, 0.0),
-        pick("da_una", "Da una traccia sola", &["Com'è", "Due, sfalsate"]),
+        gear("da_una", "Da una traccia sola", &["Com'è", "Due, sfalsate"]),
         num("sfalsa", "Sfalsate di", "ms", 2.0, 30.0, 11.0),
         pick("verso", "Verso", &["Dritto", "Lati scambiati", "Destra capovolta"]),
         pick("prova", "Prova", &["No", "In una cassa sola"]),

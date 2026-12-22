@@ -34,6 +34,7 @@ pub mod sm50;
 pub mod soft;
 pub mod surface;
 pub mod tgsi;
+pub mod typed;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 

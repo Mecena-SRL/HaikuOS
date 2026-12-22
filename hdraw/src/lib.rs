@@ -8,12 +8,15 @@ extern crate alloc;
 mod dove;
 pub mod geom;
 mod lista;
+mod programmi;
 mod px;
 pub mod raster;
 mod riga;
+mod scheda;
 mod tela;
 
 pub use dove::Dove;
 pub use lista::Lista;
 pub use px::{Bitmap, Px};
+pub use scheda::{Aspetta, Scheda};
 pub use tela::{Come, Cosa, Tela};

@@ -273,3 +273,31 @@ fn gli_sbagli_si_segnano_e_si_correggono() {
     assert_eq!(p("a = b.replace(/[(]/g, '');\n)", Lang::C), Some((1, 0, Some(String::new()))));
     assert_eq!(p("f(\n[1]", Lang::C), Some((0, 1, None)));
 }
+
+/// L'altra metà di un foglio diviso ha scritto: qui arriva come una modifica, il cursore resta alla sua parola.
+#[test]
+fn riprende_dall_altra_meta() {
+    let n = |s: &str| Testo::new(s, "n.txt");
+    let mut t = n("uno\ndue\ntre\nquattro");
+    t.cur = at(3, 4);
+    for (nuovo, cur) in [("uno\nDUE\ntre\nquattro", at(3, 4)), ("zero\nuno\nDUE\ntre\nquattro", at(4, 4)), ("zero\nuno\nquattro", at(2, 4)), ("zero\nuno\nquattro\nfine", at(2, 4)), ("zero\nuno\nqu", at(2, 2)), ("zero", at(0, 2)), ("", at(0, 0)), ("a\nb", at(0, 0))] {
+        t.riprendi(&n(nuovo), None);
+        assert_eq!((t.text().as_str(), t.cur), (nuovo, cur));
+    }
+    // Uguale: niente da annullare in più; e si annulla un passo per volta fino a com'era.
+    t.riprendi(&n("a\nb"), None);
+    (0..8).for_each(|_| t.undo());
+    assert_eq!((t.text().as_str(), t.cur, t.can_undo()), ("uno\ndue\ntre\nquattro", at(3, 4), false));
+    // Intanto si è scritto anche qui: restano le due cose, se non sono sulla stessa riga.
+    let base = n("uno\ndue\ntre\nquattro");
+    for (mio, suo, poi) in [
+        ("uno\ndue\ntre\nQUATTRO", "UNO\nuno e mezzo\ndue\ntre\nquattro", "UNO\nuno e mezzo\ndue\ntre\nQUATTRO"),
+        ("UNO\nuno e mezzo\ndue\ntre\nquattro", "uno\ndue\ntre\nQUATTRO", "UNO\nuno e mezzo\ndue\ntre\nQUATTRO"),
+        ("uno\ndue\nmio\nquattro", "uno\ndue\nsuo\nquattro", "uno\ndue\nmio\nquattro"),
+        ("in testa\nuno\ndue\ntre\nquattro", "altro", "in testa\nuno\ndue\ntre\nquattro"),
+    ] {
+        let mut t = n(mio);
+        t.riprendi(&n(suo), Some(&base));
+        assert_eq!(t.text(), poi);
+    }
+}

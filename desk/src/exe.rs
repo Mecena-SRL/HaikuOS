@@ -227,6 +227,12 @@ fn parte(pe: &Pe) -> Result<bool, &'static str> {
     }
 }
 
+/// Apre finestre? Anche chi nasce da terminale può farlo, da sé o con una sua libreria: i giochi con SDL, per esempio.
+fn finestre(pe: &Pe, vicini: &[(String, &[u8])]) -> Result<bool, String> {
+    let crea = |b: &[u8]| b.windows(14).any(|w| w == b"CreateWindowEx");
+    Ok(parte(pe)? || crea(pe.b) || librerie(pe, vicini)?.iter().any(|&d| crea(vicini[d].1)))
+}
+
 /// Le librerie di `pe`, e quelle che vogliono loro, fra `vicini`: nomi in minuscolo.
 fn librerie(pe: &Pe, vicini: &[(String, &[u8])]) -> Result<Vec<usize>, String> {
     let (mut dll, mut i, mut vuole) = (Vec::new(), 0, pe.vuole());
@@ -242,6 +248,11 @@ fn librerie(pe: &Pe, vicini: &[(String, &[u8])]) -> Result<Vec<usize>, String> {
     Ok(dll)
 }
 
+/// Le librerie nella cartella di `f`.
+fn accanto(fs: &Fs, f: Id) -> Vec<(Id, (String, &[u8]))> {
+    fs.children(fs.node(f).parent).into_iter().filter_map(|i| Some((i, (fs.node(i).name.to_lowercase(), byte(fs, i)?)))).filter(|x| x.1 .0.ends_with(".dll")).collect()
+}
+
 /// Il pacchetto fatto da `f`, non ancora firmato, o perché non si può.
 pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     let h = crate::linux::hooks().ok_or(crate::linux::MANCA)?;
@@ -251,9 +262,10 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
         return da_installare(haiku_scarta::apri(b, TUTTI_MAX.min((h.free)().1 / 4))?);
     }
     let pe = Pe::apri(b).ok_or("Non è un programma Windows.")?;
-    let finestre = parte(&pe)?;
-    let vicini: Vec<(Id, (String, &[u8]))> = fs.children(fs.node(f).parent).into_iter().filter_map(|i| Some((i, (fs.node(i).name.to_lowercase(), byte(fs, i)?)))).filter(|x| x.1 .0.ends_with(".dll")).collect();
-    let dll = librerie(&pe, &vicini.iter().map(|v| v.1.clone()).collect::<Vec<_>>())?;
+    parte(&pe)?;
+    let vicini = accanto(fs, f);
+    let solo: Vec<_> = vicini.iter().map(|v| v.1.clone()).collect();
+    let (dll, finestre) = (librerie(&pe, &solo)?, finestre(&pe, &solo)?);
     let (corto, dal_file) = dal_nome(&fs.node(f).name);
     let corto = if corto.is_empty() { "programma".into() } else { corto };
     let (nome, ver) = presenta(&pe);
@@ -275,7 +287,7 @@ pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
         dati.push((prog.clone(), b));
         dati.extend(dll.iter().map(|&d| (fs.node(vicini[d].0).name.clone(), vicini[d].1 .1)));
     }
-    impacca(&corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), &dati, &prog, &[&prog])
+    impacca(&corto, nome.as_deref().unwrap_or(&corto), ver.unwrap_or(dal_file), &dati, &prog, &[&prog], finestre)
 }
 
 /// Nome e versione scritti dentro al programma.
@@ -305,15 +317,15 @@ fn da_installare(d: haiku_scarta::Dentro) -> Result<Vec<u8>, String> {
     let pe = Pe::apri(b).ok_or(perche)?;
     let dove = |p: &str| p.rsplit_once('/').map_or(String::new(), |x| x.0.to_lowercase());
     let vicini: Vec<(String, &[u8])> = dati.iter().filter(|x| dove(&x.0) == dove(prog)).map(|(p, b)| (p.rsplit('/').next().unwrap_or(p).to_lowercase(), *b)).collect();
-    librerie(&pe, &vicini)?;
+    let finestre = finestre(&pe, &vicini)?;
     let (nome, ver) = presenta(&pe);
     let nome = Some(senza_numeri(&d.nome)).filter(|n| !n.is_empty() && n.len() <= 64).or(nome).unwrap_or_else(|| dal_nome(prog.rsplit('/').next().unwrap_or(prog)).0);
     let comandi: Vec<&str> = buoni.iter().take(16).map(|b| &*dati[b.3].0).collect();
-    impacca(&nome, &nome, Some(tre(&d.versione)).filter(|v| *v != [0; 3]).or(ver).unwrap_or_default(), &dati, prog, &comandi)
+    impacca(&nome, &nome, Some(tre(&d.versione)).filter(|v| *v != [0; 3]).or(ver).unwrap_or_default(), &dati, prog, &comandi, finestre)
 }
 
 /// Il pacchetto con `dati` (percorsi dalla cartella del programma), che apre `prog`.
-fn impacca(corto: &str, nome: &str, ver: [u16; 3], dati: &[(String, &[u8])], prog: &str, comandi: &[&str]) -> Result<Vec<u8>, String> {
+fn impacca(corto: &str, nome: &str, ver: [u16; 3], dati: &[(String, &[u8])], prog: &str, comandi: &[&str], finestre: bool) -> Result<Vec<u8>, String> {
     let pe = dati.iter().find(|d| d.0 == prog).and_then(|d| Pe::apri(d.1)).ok_or("Non è un programma Windows.")?;
     let id: String = corto.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let icona = icona(&pe);
@@ -325,7 +337,7 @@ fn impacca(corto: &str, nome: &str, ver: [u16; 3], dati: &[(String, &[u8])], pro
         "id = \"windows.{}\"\nname = \"{nome}\"\nversion = \"{}.{}.{}\"\narch = \"x86_64\"\nentry = \"{APP}/{prog}\"\norigin = \"windows\"\n{}{}{}",
         id.trim_matches('-'), ver[0], ver[1], ver[2],
         if comandi.is_empty() { String::new() } else { format!("commands = \"{}\"\n", comandi.join(", ")) },
-        if parte(&pe)? { "window = \"640x480\"\n" } else { "" },
+        if finestre { "window = \"640x480\"\n" } else { "" },
         if icona.is_some() { "icon = \"icona.png\"\n" } else { "" }
     );
     let mut voci: Vec<Voce> = dati.iter().map(|d| Voce { path: d.0.clone(), at: 0, size: d.1.len() as u64, sha256: Sha256::digest(d.1).into(), flags: if estensione(&d.0) == "exe" { haiku_pkg::EXEC } else { 0 } }).collect();
@@ -348,7 +360,8 @@ pub fn leggi(b: &[u8]) -> Option<(Capo, App)> {
 
 /// `f` è un programma Windows con le finestre?
 pub fn con_finestre(fs: &Fs, f: Id) -> bool {
-    byte(fs, f).and_then(Pe::apri).is_some_and(|p| n16(p.b, p.opt + 68) == Some(2))
+    let vicini: Vec<_> = accanto(fs, f).into_iter().map(|v| v.1).collect();
+    byte(fs, f).and_then(Pe::apri).is_some_and(|p| finestre(&p, &vicini) == Ok(true))
 }
 
 /// È un programma Windows, o il pacchetto di uno, dal nome e dai primi byte?

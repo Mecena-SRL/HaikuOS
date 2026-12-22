@@ -48,6 +48,7 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale);
 /// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
 /// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo;
+/// `K_SYS | SYS_DORME | si` si scrive nell'altra metà del foglio diviso (`si` 1), o di nuovo qui: senza cursore;
 /// `K_SYS | SYS_LATI | l << 12 | r` la persona ha tirato il bordo di barra laterale o ispettore (0 = la
 /// misura di partenza): solo a chi li dichiara (record 14), la legge `Posti`.
 /// `K_SYS | SYS_TESTO | n` nel testo a più righe tenuto dal sistema (`draw::riquadro`) si scrive dopo la
@@ -59,6 +60,7 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+pub const SYS_DORME: u32 = SYS_CERCA | 2;
 pub const SYS_TESTO: u32 = 1 << 29 | SYS_CELLS;
 pub const SYS_VIA: u32 = SYS_FONT;
 pub const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
@@ -277,6 +279,8 @@ pub struct Testo<S: Side = ()> {
     /// Campi della barra: cerca, sostituisci con, riga; quale ha i tasti (`None` = il testo).
     pub fields: [String; 3],
     pub focus: Option<usize>,
+    /// Si scrive altrove (`SYS_DORME`): il cursore non si vede.
+    pub dorme: bool,
     /// Il campo appena aperto è tutto scelto: il primo tasto lo sostituisce (come Kate).
     pick: bool,
     pub case: bool,
@@ -373,6 +377,7 @@ impl<S: Side> Testo<S> {
             bar: Bar::None,
             fields: Default::default(),
             focus: None,
+            dorme: false,
             pick: false,
             case: false,
             cerca: false,
@@ -526,6 +531,61 @@ impl<S: Side> Testo<S> {
     /// Scrive `s` come un tasto (Documenti: elenchi, a capo).
     pub fn type_str(&mut self, s: &str) {
         self.put(s, false);
+    }
+
+    /// Quante righe sono uguali in testa e quante in fondo; `None` se lo sono tutte.
+    fn diverse(&self, n: &Testo<S>) -> Option<(usize, usize)>
+    where
+        S::Cut: PartialEq,
+    {
+        let riga = |t: &Testo<S>, r: usize| t.side.cut(at(r, 0), at(r, t.len(r)));
+        let uguale = |i: usize, j: usize| self.lines[i] == n.lines[j] && riga(self, i) == riga(n, j);
+        let (l, m) = (self.lines.len(), n.lines.len());
+        let su = (0..l.min(m)).take_while(|&i| uguale(i, i)).count();
+        (su < l.max(m)).then(|| (su, (1..=l.min(m) - su).take_while(|&i| uguale(l - i, m - i)).count()))
+    }
+
+    /// Il documento è cambiato altrove (l'altra metà di un foglio diviso) e adesso è `n`; `base` è com'era l'ultima
+    /// volta che erano uguali, se intanto si è scritto anche qui. Il cambiamento entra come una modifica da annullare,
+    /// cursore e vista restano dov'erano; se le due mani hanno toccato le stesse righe resta quel che c'è qui.
+    pub fn riprendi(&mut self, n: &Testo<S>, base: Option<&Testo<S>>)
+    where
+        S::Cut: PartialEq,
+    {
+        let (l, m) = (base.map_or(self.lines.len(), |b| b.lines.len()), n.lines.len());
+        let Some((su, giu)) = base.map_or_else(|| self.diverse(n), |b| b.diverse(n)) else { return };
+        let qui = match base.and_then(|b| b.diverse(self)) {
+            Some((_, d)) if su >= l - d => su + self.lines.len() - l,
+            Some((c, _)) if l - giu > c => return,
+            _ => su,
+        };
+        // Righe intere, col loro a capo: quello dopo, o quello prima se arrivano in fondo.
+        let (fine, dopo) = (qui + l - giu - su, m - giu);
+        let capo = |t: &Testo<S>, r: usize| if giu > 0 { at(r, 0) } else if r == t.lines.len() { t.end() } else { r.checked_sub(1).map_or(at(0, 0), |r| at(r, t.len(r))) };
+        if giu == 0 && (qui == 0) != (su == 0) {
+            return;
+        }
+        let (a, b, c, d) = (capo(self, qui), capo(self, fine), capo(n, su), capo(n, dopo));
+        let (cur, anchor, top) = (self.cur, self.anchor, self.top);
+        self.edit_with(a, b, &n.get(c, d), false, Some(n.side.cut(c, d)));
+        let nuove = dopo - su;
+        let resta = |p: Pos, t: &Testo<S>| {
+            let r = if p.row < qui { p.row } else if p.row >= fine { p.row + nuove - (fine - qui) } else { p.row.min((qui + nuove).saturating_sub(1)) };
+            let r = r.min(t.lines.len() - 1);
+            at(r, p.col.min(t.len(r)))
+        };
+        (self.cur, self.anchor) = (resta(cur, self), anchor.map(|p| resta(p, self)));
+        self.top = (resta(at(top.0, 0), self).row, top.1);
+        self.clamp_top();
+    }
+
+    /// Butta la storia: quel che c'è adesso è l'inizio.
+    pub fn dimentica(&mut self) {
+        (self.undo, self.redo) = (Vec::new(), Vec::new());
+        self.ver = self.ver.wrapping_add(1);
+        (self.cur, self.anchor) = (self.cur.min(self.end()), None);
+        self.cur.col = self.cur.col.min(self.len(self.cur.row));
+        self.clamp_top();
     }
 
     /// L'ultimo passo si annulla insieme a quello prima.
@@ -1121,6 +1181,9 @@ impl<S: Side> Testo<S> {
         }
         let used = if self.lato_key(k) {
             self.follow();
+            true
+        } else if k & K_SYS != 0 && k & SYS_DORME == SYS_DORME {
+            self.dorme = k & 1 != 0;
             true
         } else if k & K_SYS != 0 && k & SYS_CERCA != 0 {
             self.cerca_su(k & 1 != 0);
