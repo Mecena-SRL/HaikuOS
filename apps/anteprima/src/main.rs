@@ -215,7 +215,12 @@ fn paint(d: &mut Cmds, a: &App) {
     let x0 = if strip { STRIP } else { 0 };
     d.rect(0, 0, ww() as u16, wh() as u16, 0, T_SIDEBAR);
     if a.denied || a.n == 0 {
-        d.text(0, (wh() / 2 - 20) as u16, ww() as u16, 1, T_TEXT3, false, b"Nessun documento");
+        let z = [0, 0, ww() as u16, wh() as u16];
+        if a.denied {
+            d.vuoto(z, 25, "Anteprima non vede i tuoi file", "Concedili in Impostazioni › Privacy e permessi.");
+        } else {
+            d.vuoto(z, 41, "Nessun documento", "");
+        }
         return;
     }
     if strip {

@@ -1,8 +1,10 @@
 //! Schede audio USB sui controller xHCI: il lato controller di `haudio::usb`. Ogni scheda ha un anello
 //! di eventi suo, così il giro del motore accoda e ritira pacchetti dall'interrupt senza toccare il
 //! resto (tastiere, webcam). I comandi al controller restano al ciclo principale (`usbhid::hc`).
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use haiku_usb::desc::Transfer;
 use haiku_usb::setup::{self, Setup};
 use haudio::hal::Mem;
 use haudio::usb::{Done, Host, Pipe, Usb};
@@ -14,6 +16,7 @@ use crate::xhci::{Dev, Events, Hc, Ring, CHAIN, EVT_TRANSFER, IOC, ISP, RING, SI
 /// Un endpoint acceso: anello, e di ogni TRB il numero del pacchetto e i byte chiesti.
 struct Line {
     ep: u8,
+    iso: bool,
     dci: u32,
     /// Byte del pacchetto più piccolo sul filo, e quanti per intervallo.
     max: u32,
@@ -24,6 +27,8 @@ struct Line {
 
 struct Link {
     host: usize,
+    /// Falso quando il dispositivo viene staccato.
+    here: Arc<AtomicBool>,
     d: Dev,
     high: bool,
     door: usize,
@@ -88,10 +93,14 @@ impl Host for Link {
             let Some(mem) = Dma::new(0) else { return false };
             let input = p.ep & 0x80 != 0;
             // Isocrono a full speed: 2^(n-1) millesimi; a high speed 2^(n-1) micro-frame.
-            let every = p.interval.clamp(1, 16) as u32 - 1 + if self.high { 0 } else { 3 };
+            let (kind, every) = match p.kind {
+                Transfer::Bulk => (2, 0),
+                Transfer::Interrupt => (3, crate::xhci::interval(self.high, p.interval)),
+                _ => (1, p.interval.clamp(1, 16) as u32 - 1 + if self.high { 0 } else { 3 }),
+            };
             let ring = Ring::new(mem.phys as usize);
-            eps.push((p.ep, if input { 5 } else { 1 }, p.max as u32, every, ring.base() as u64));
-            new.push(Line { ep: p.ep, dci: dci(p.ep), max: (p.max as u32 & 0x7FF).max(1), ring, _mem: mem, tags: Box::new([(0, 0); RING]) });
+            eps.push((p.ep, kind + 4 * input as u32, p.max as u32, every, ring.base() as u64));
+            new.push(Line { ep: p.ep, iso: kind == 1, dci: dci(p.ep), max: (p.max as u32 & 0x7FF).max(1), ring, _mem: mem, tags: Box::new([(0, 0); RING]) });
         }
         let ok = crate::usbhid::hc(self.host, |hc| hc.endpoints(&mut self.d, &eps, drop)).unwrap_or(false);
         self.lines.retain(|l| !drop.contains(&l.ep));
@@ -110,7 +119,7 @@ impl Host for Link {
         for (i, &(at, len)) in parts.iter().enumerate() {
             left -= len;
             let last = i + 1 == parts.len();
-            let head = if i == 0 { TRB_ISOCH << 10 | SIA | (wire - 1 & 0xF) << 16 } else { TRB_NORMAL << 10 };
+            let head = if i == 0 && l.iso { TRB_ISOCH << 10 | SIA | (wire - 1 & 0xF) << 16 } else { TRB_NORMAL << 10 };
             let tail = if !last { CHAIN } else if tell { IOC } else { 0 };
             let status = len | left.div_ceil(l.max).min(31) << 17 | self.ir << 22;
             let trb = l.ring.push(at, status, head | tail | if ep & 0x80 != 0 { ISP } else { 0 });
@@ -151,6 +160,10 @@ impl Host for Link {
         snd::free(m);
     }
 
+    fn alive(&self) -> bool {
+        self.here.load(Relaxed)
+    }
+
     fn mend(&mut self) {
         if self.stuck {
             crate::usbhid::hc(self.host, |hc| hc.revive(&mut self.d));
@@ -172,9 +185,9 @@ impl Drop for Link {
     }
 }
 
-/// Il dispositivo ha qualcosa da suonare o da registrare.
+/// Il dispositivo ha qualcosa da suonare o da registrare, o prese MIDI.
 pub fn is_audio(cfg: &[u8]) -> bool {
-    haiku_uac::Device::parse(cfg).is_ok_and(|d| d.streams.iter().any(|s| s.pcm))
+    haiku_uac::Device::parse(cfg).is_ok_and(|d| !d.midi.is_empty() || d.streams.iter().any(|s| s.pcm))
 }
 
 /// Il nome che il dispositivo dice di sé (prodotto), o i suoi numeri.
@@ -196,13 +209,13 @@ fn name(l: &mut Link) -> String {
 }
 
 /// Dispositivo già configurato sul controller `host`: diventa una scheda del motore.
-pub fn start(host: usize, d: Dev, cfg: &[u8]) {
+pub fn start(host: usize, d: Dev, cfg: &[u8], here: Arc<AtomicBool>) {
     let Some((mem, buf)) = Dma::new(3).zip(Dma::new(0)) else { return };
     let Some(Some((ir, events, door))) = crate::usbhid::hc(host, |hc: &mut Hc| hc.lane(&mem).map(|(n, e)| (n, e, hc.doorbell(d.slot)))) else {
         crate::usbhid::hc(host, |hc| hc.disable(d));
         return kprintln!("[avviso] audio USB: il controller non ha un anello di eventi libero");
     };
-    let mut l = Link { host, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), stuck: false, held: None };
+    let mut l = Link { host, here, high: d.high(), d, door, ir, events, _mem: mem, buf, lines: Vec::new(), stuck: false, held: None };
     let name = name(&mut l);
     match Usb::new(Box::new(l), cfg, name) {
         Ok(u) => snd::add(Box::new(u)),

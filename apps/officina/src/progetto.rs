@@ -1,8 +1,9 @@
 //! Un progetto GitHub, dal suo link: chi è, e il programma che l'autore pubblica già pronto per Linux a 64 bit.
 use crate::app::{sgonfia, TAR_MAX};
 use crate::rete::Rete;
-use crate::{no, passo, Res};
-use haiku_debpkg::{tar_walk, Entry};
+use crate::{passo, Res};
+use crate::cantiere::{guarda, Come};
+use haiku_pkg::{EXEC, LINK};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -142,6 +143,15 @@ fn punti(nome: &str) -> Option<i32> {
 pub struct Elf {
     pub serve: Vec<String>,
     pub programma: bool,
+    /// La glibc più nuova che chiede: 39 è la 2.39.
+    glibc: u32,
+}
+
+/// Quella di Ubuntu 24.04, che finisce nelle app.
+const GLIBC: u32 = 39;
+
+pub fn troppo_nuovo(e: &Elf) -> Res<()> {
+    if e.glibc > GLIBC { Err(format!("È fatto per un Linux più nuovo (glibc 2.{}): le librerie di qui arrivano alla 2.{GLIBC}.", e.glibc)) } else { Ok(()) }
 }
 
 pub fn elf(b: &[u8]) -> Option<Elf> {
@@ -156,7 +166,9 @@ pub fn elf(b: &[u8]) -> Option<Elf> {
     let str_ = din.iter().find(|d| d.0 == 5).and_then(|d| a_file(d.1));
     let testo = |o: usize| { let r = b.get(str_? + o..)?; Some(String::from_utf8_lossy(&r[..r.iter().take(256).position(|&c| c == 0)?]).into_owned()) };
     let pie = din.iter().any(|d| d.0 == 0x6fff_fffb && d.1 & 0x0800_0000 != 0);
-    Some(Elf { serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
+    let nomi = str_.zip(din.iter().find(|d| d.0 == 10)).and_then(|(o, d)| b.get(o..o.checked_add(d.1)?)).unwrap_or(&[]);
+    let glibc = nomi.split(|&c| c == 0).filter_map(|s| std::str::from_utf8(s.strip_prefix(b"GLIBC_2.")?).ok()?.split('.').next()?.parse().ok()).max().unwrap_or(0);
+    Some(Elf { glibc, serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
 }
 
 /// Il pacchetto Ubuntu che porta la libreria `so`: il nome lo decide la Debian Policy (`libfoo.so.3` sta in `libfoo3`).
@@ -172,6 +184,12 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
         "libpcre2-8" => return v(&["libpcre2-8-0"]),
         "libcurl" => return v(&["libcurl4t64"]),
         "libasound" => return v(&["libasound2t64"]),
+        "libglib-2.0" | "libgio-2.0" | "libgobject-2.0" | "libgmodule-2.0" | "libgthread-2.0" => return v(&["libglib2.0-0t64"]),
+        "libe2p" | "libext2fs" => return v(&["libext2fs2t64"]),
+        "libdb-5" => return v(&["libdb5.3t64"]),
+        "libhistory" => return v(&["libreadline8t64"]),
+        "libpanelw" | "libmenuw" | "libformw" => return v(&["libncursesw6"]),
+        "libpanel" | "libmenu" | "libform" => return v(&["libncurses6"]),
         _ => {}
     }
     let Some((n, ver)) = so.split_once(".so.") else { return Vec::new() };
@@ -183,7 +201,7 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
 }
 
 /// `fd-v10.2.0-x86_64-unknown-linux-musl` è `fd`.
-fn pulito(nome: &str) -> String {
+pub fn pulito(nome: &str) -> String {
     let n = nome.trim_end_matches(".gz").trim_end_matches(".xz").trim_end_matches(".zst");
     let di_troppo = |p: &str| {
         let p = p.to_ascii_lowercase();
@@ -199,10 +217,11 @@ fn pulito(nome: &str) -> String {
     n[..fine].to_string()
 }
 
-/// Un file del progetto: dove va nell'app, com'è fatto.
-pub type Pezzo = (String, Vec<u8>, bool);
+/// Un file del progetto: dove va nell'app, cosa c'è dentro (o dove porta), `EXEC` o `LINK`.
+pub type Pezzo = (String, Vec<u8>, u32);
 
 /// Quello che si installerebbe.
+#[derive(Default)]
 pub struct Progetto {
     pub nome: String,
     pub versione: String,
@@ -210,10 +229,13 @@ pub struct Progetto {
     pub pezzi: Vec<Pezzo>,
     /// Comandi, e dove portano.
     pub comandi: Vec<(String, String)>,
-    /// Librerie che nei suoi file non ci sono.
+    /// Librerie che nei suoi file non ci sono, o i pacchetti Ubuntu che le portano.
     pub librerie: BTreeSet<String>,
     /// O un `.deb` fatto da loro, che dice tutto da sé.
     pub deb: Option<Vec<u8>>,
+    /// Script che il pacchetto vorrebbe eseguire dopo l'installazione, e altri pacchetti che chiede, se ci sono.
+    pub dopo: String,
+    pub anche: Vec<String>,
 }
 
 /// I file di un archivio (o il programma da solo), senza la cartella che li contiene tutti.
@@ -221,31 +243,18 @@ fn apri(nome: &str, b: Vec<u8>, cosa: &str) -> Res<Vec<Pezzo>> {
     let rotto = "Il file pubblicato è rovinato.";
     let n = nome.to_ascii_lowercase();
     let buono = |p: &str| haiku_pkg::safe_path(p.as_bytes()).is_ok();
-    let exec = |b: &[u8]| b.starts_with(b"\x7fELF") || b.starts_with(b"#!");
+    let exec = |b: &[u8]| (b.starts_with(b"\x7fELF") || b.starts_with(b"#!")) as u32 * EXEC;
     let mut v: Vec<Pezzo> = Vec::new();
     if n.ends_with(".zip") {
-        v = zip(&b).ok_or(rotto)?.into_iter().filter(|f| buono(&f.0)).map(|(p, b)| { let x = exec(&b); (p, b, x) }).collect();
+        v = zip(&b, |n| buono(n).then(|| n.into())).ok_or(rotto)?.into_iter().map(|(p, b)| { let x = exec(&b); (p, b, x) }).collect();
     } else {
         let forma = if n.ends_with("gz") { "gz" } else if n.ends_with("xz") { "xz" } else if n.ends_with(".zst") { "zst" } else { "" };
         let b = if forma.is_empty() { b } else { sgonfia(&b, forma).ok_or(rotto)? };
         if n.contains(".tar") || n.ends_with(".tgz") || n.ends_with(".txz") {
-            let mut link = Vec::new();
-            tar_walk(&b, |e| match e {
-                Entry::File(p, d) => if let Ok(p) = std::str::from_utf8(p) { v.push((p.into(), d.to_vec(), exec(d))) },
-                Entry::Link(p, to) | Entry::Hard(p, to) => link.push((p.to_vec(), to.to_vec())),
-                _ => {}
-            }).map_err(no(rotto))?;
-            // Un collegamento nella stessa cartella diventa una copia: di solito è un secondo nome del programma.
-            for (p, to) in link {
-                let (Ok(p), Ok(to)) = (String::from_utf8(p), String::from_utf8(to)) else { continue };
-                let vero = if to.contains('/') { to } else { p.rsplit_once('/').map_or(to.clone(), |(d, _)| format!("{d}/{to}")) };
-                if let Some(f) = v.iter().find(|f| f.0 == vero).cloned() {
-                    v.push((p, f.1, f.2));
-                }
-            }
+            archivio(&b, |p, d, f| v.push((p.into(), d.to_vec(), if f == LINK { LINK } else { exec(d) }))).ok_or(rotto)?;
             v.retain(|f| buono(&f.0));
         } else {
-            v.push((cosa.into(), b, true));
+            v.push((cosa.into(), b, EXEC));
         }
     }
     let su = v.first().and_then(|f| f.0.split_once('/')).map(|x| format!("{}/", x.0)).unwrap_or_default();
@@ -255,8 +264,53 @@ fn apri(nome: &str, b: Vec<u8>, cosa: &str) -> Res<Vec<Pezzo>> {
     Ok(v)
 }
 
-/// I file di uno ZIP: si parte dall'indice in fondo.
-fn zip(b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+/// Scorre un tar com'è fatto oggi (POSIX coi nomi lunghi, GNU): `f` riceve percorso, contenuto (o dove porta), `LINK`.
+/// Un secondo nome dello stesso file arriva come collegamento.
+pub fn archivio(b: &[u8], mut f: impl FnMut(&str, &[u8], u32)) -> Option<()> {
+    let s = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+    let (mut at, mut nome, mut porta) = (0, None, None);
+    while let Some(h) = b.get(at..at + 512).filter(|h| h[0] != 0 || h[156] != 0) {
+        let len = usize::from_str_radix(s(&h[124..136]).trim(), 8).ok()?;
+        let d = b.get(at + 512..(at + 512).checked_add(len)?)?;
+        at += 512 + len.next_multiple_of(512);
+        match h[156] {
+            b'L' => nome = Some(s(d)),
+            b'K' => porta = Some(s(d)),
+            b'x' => {
+                // Righe `lunghezza chiave=valore`.
+                let mut r = d;
+                while let Some(k) = r.iter().position(|&c| c == b' ') {
+                    let n: usize = std::str::from_utf8(&r[..k]).ok()?.parse().ok()?;
+                    let v = String::from_utf8_lossy(r.get(k + 1..n.checked_sub(1)?)?).into_owned();
+                    match v.split_once('=') {
+                        Some(("path", v)) => nome = Some(v.into()),
+                        Some(("linkpath", v)) => porta = Some(v.into()),
+                        _ => {}
+                    }
+                    r = &r[n..];
+                }
+            }
+            b'g' => {}
+            tipo => {
+                let pre = if h[257..262] == *b"ustar" && h[262] == 0 { s(&h[345..500]) } else { String::new() };
+                let n = nome.take().unwrap_or_else(|| if pre.is_empty() { s(&h[..100]) } else { format!("{pre}/{}", s(&h[..100])) });
+                let l = porta.take().unwrap_or_else(|| s(&h[157..257]));
+                let n = n.trim_start_matches("./");
+                match tipo {
+                    b'0' | 0 | b'7' if !n.is_empty() && !n.ends_with('/') => f(n, d, 0),
+                    b'2' => f(n, l.as_bytes(), LINK),
+                    // Dalla cartella del nuovo si torna in cima, poi giù fino al file.
+                    b'1' => f(n, format!("{}{}", "../".repeat(n.matches('/').count()), l.trim_start_matches("./")).as_bytes(), LINK),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// I file di uno ZIP: si parte dall'indice in fondo. `dove` dice dove mettere ognuno, o che non serve.
+pub fn zip(b: &[u8], dove: impl Fn(&str) -> Option<String>) -> Option<Vec<(String, Vec<u8>)>> {
     let n = |o: usize, k: usize| b.get(o..o + k).map(|x| x.iter().rev().fold(0usize, |a, &c| a << 8 | c as usize));
     let fine = (0..=b.len().checked_sub(22)?).rev().take(65558).find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
     let (quanti, mut p) = (n(fine + 10, 2)?, n(fine + 16, 4)?);
@@ -268,9 +322,10 @@ fn zip(b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let (come, pieno, vuoto, nl, l) = (n(p + 10, 2)?, n(p + 20, 4)?, n(p + 24, 4)?, n(p + 28, 2)?, n(p + 42, 4)?);
         let nome = String::from_utf8_lossy(b.get(p + 46..p + 46 + nl)?).into_owned();
         p += 46 + nl + n(p + 30, 2)? + n(p + 32, 2)?;
+        let Some(nome) = dove(&nome).filter(|n| !n.ends_with('/')) else { continue };
         tot += vuoto as u64;
-        if nome.ends_with('/') || tot > TAR_MAX {
-            continue;
+        if tot > TAR_MAX {
+            return None;
         }
         let da = l + 30 + n(l + 26, 2)? + n(l + 28, 2)?;
         let d = b.get(da..da + pieno)?;
@@ -283,46 +338,61 @@ fn zip(b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     Some(v)
 }
 
-/// Guarda il progetto e prende il programma pronto.
-pub fn prendi(rete: &mut Rete, (chi, cosa, tag): (String, String, Option<String>)) -> Res<Progetto> {
+pub enum Trovato {
+    Pronto(Progetto),
+    /// Va compilato: progetto, sorgenti, come.
+    Sorgenti(Progetto, Vec<Pezzo>, Come),
+}
+
+/// Guarda il progetto e prende il programma pronto o, se non c'è, i sorgenti.
+pub fn prendi(rete: &mut Rete, (chi, cosa, tag): (String, String, Option<String>)) -> Res<Trovato> {
     passo(1, "Guardo il progetto");
-    let api = sito("https://api.github.com");
-    let mut json = |p: String| match rete.prendi(&format!("{api}/repos/{chi}/{cosa}{p}"), None, |_| {}) {
+    let api = format!("{}/repos/{chi}/{cosa}", sito("https://api.github.com"));
+    let dice = |n: u16| match n {
+        403 | 429 => "GitHub chiede di aspettare: troppe richieste da questa rete. Riprova fra un'ora.".to_string(),
+        n => format!("GitHub ha risposto {n}."),
+    };
+    let mut json = |p: String| match rete.prendi(&format!("{api}{p}"), None, |_| {}) {
         Ok(b) => J::leggi(&String::from_utf8_lossy(&b)).map(Some).ok_or("GitHub ha risposto in modo strano.".to_string()),
         Err(Ok(404)) => Ok(None),
-        Err(Ok(403 | 429)) => Err("GitHub chiede di aspettare: troppe richieste da questa rete. Riprova fra un'ora.".into()),
-        Err(Ok(n)) => Err(format!("GitHub ha risposto {n}.")),
-        Err(Err(e)) => Err(e),
+        Err(e) => Err(e.map_or_else(|t| t, dice)),
     };
     let io = json(String::new())?.ok_or("Questo progetto non c'è, o è privato.")?;
-    let rel = json(match &tag { Some(t) => format!("/releases/tags/{t}"), None => "/releases/latest".into() })?;
-    let nessuno = || {
-        let l = io.di("language").str();
-        let di = if l.is_empty() { String::new() } else { format!(" (è scritto in {l})") };
-        format!("L'autore non pubblica un programma già pronto per Linux{di}: per ora questi non si possono installare.")
+    let rel = json(match &tag { Some(t) => format!("/releases/tags/{t}"), None => "/releases/latest".into() })?.unwrap_or(J::Nulla);
+    let versione = Some(rel.di("tag_name").str()).filter(|t| !t.is_empty()).map(String::from).or(tag);
+    let mut p = Progetto { nome: cosa.to_ascii_lowercase(), cosa: io.di("description").str().replace(['\n', '\t', '\r'], " "), ..Progetto::default() };
+    p.versione = versione.as_deref().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).into();
+    let mut scarica = |url: &str, len: u64, f: &str| {
+        let (mut fatti, testo) = (0u64, format!("Scarico {f}"));
+        rete.prendi(url, (len > 0).then_some(len), |n| {
+            fatti = fatti.wrapping_add(n);
+            passo(3 + (fatti * 6 / len.max(20 << 20)).min(6), &testo);
+        }).map_err(|e| e.map_or_else(|t| t, dice))
     };
-    let rel = rel.ok_or_else(nessuno)?;
-    let file = rel.di("assets").lista().iter().filter_map(|a| Some((punti(a.di("name").str())?, a))).max_by_key(|x| x.0).ok_or_else(nessuno)?.1;
-    let (f, url) = (file.di("name").str(), file.di("browser_download_url").str());
-    let len = if let J::Num(n) = file.di("size") { *n as u64 } else { 0 };
-    let (mut fatti, testo) = (0u64, format!("Scarico {f}"));
-    let b = rete.prendi(url, (len > 0).then_some(len), |n| {
-        fatti = fatti.wrapping_add(n);
-        passo(3 + fatti * 9 / len.max(1), &testo);
-    }).map_err(|e| e.map_or_else(|t| t, |n| format!("GitHub ha risposto {n}.")))?;
+    let Some((_, file)) = rel.di("assets").lista().iter().filter_map(|a| Some((punti(a.di("name").str())?, a))).max_by_key(|x| x.0) else {
+        let ramo = versione.unwrap_or_else(|| io.di("default_branch").str().into());
+        if p.versione.is_empty() {
+            // Senza versioni, vale il giorno dell'ultima modifica.
+            p.versione = io.di("pushed_at").str().split('T').next().unwrap_or("").replace('-', ".");
+        }
+        let v = apri("s.tar.gz", scarica(&format!("{api}/tarball/{ramo}"), 0, "i sorgenti")?, &cosa)?;
+        let l = io.di("language").str();
+        let come = guarda(&v).ok_or_else(|| format!("L'autore non pubblica un programma già pronto per Linux, e i sorgenti{} non so compilarli.", if l.is_empty() { String::new() } else { format!(" (in {l})") }))?;
+        return Ok(Trovato::Sorgenti(p, v, come));
+    };
+    let f = file.di("name").str();
+    let b = scarica(file.di("browser_download_url").str(), if let J::Num(n) = file.di("size") { *n as u64 } else { 0 }, f)?;
     // L'impronta che GitHub ha preso quando l'autore ha caricato il file, se c'è.
     if let Some(sha) = file.di("digest").str().strip_prefix("sha256:") {
         if Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect::<String>() != sha {
             return Err("Il file scaricato non è quello pubblicato: riprova più tardi.".into());
         }
     }
-    let nome = cosa.to_ascii_lowercase();
-    let mut p = Progetto { nome: nome.clone(), versione: rel.di("tag_name").str().trim_start_matches(|c: char| !c.is_ascii_digit()).into(), cosa: io.di("description").str().replace(['\n', '\t', '\r'], " "), pezzi: Vec::new(), comandi: Vec::new(), librerie: BTreeSet::new(), deb: None };
     if f.to_ascii_lowercase().ends_with(".deb") {
         p.deb = Some(b);
-        return Ok(p);
+        return Ok(Trovato::Pronto(p));
     }
-    sistema(p, apri(f, b, &cosa)?)
+    sistema(p, apri(f, b, &cosa)?).map(Trovato::Pronto)
 }
 
 /// Mette i file sotto `opt/nome` e ne ricava comandi e librerie.
@@ -332,8 +402,11 @@ fn sistema(mut p: Progetto, v: Vec<Pezzo>) -> Res<Progetto> {
     if v.iter().any(|f| f.1.starts_with(b"\x7fELF")) && visti.iter().all(Option::is_none) {
         return Err("Il programma pubblicato è per un altro tipo di computer.".into());
     }
+    visti.iter().flatten().try_for_each(troppo_nuovo)?;
     let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
-    let programma = |i: usize| visti[i].as_ref().map_or(v[i].2 && v[i].1.starts_with(b"#!"), |e| e.programma) && !v[i].0.contains(".so");
+    // Un collegamento nella stessa cartella: di solito è un secondo nome del programma.
+    let bersaglio = |i: usize| { let to = format!("{}{}", v[i].0.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0)), String::from_utf8_lossy(&v[i].1)); v.iter().position(|f| f.0 == to) };
+    let programma = |i: usize| visti[i].as_ref().map_or(v[i].2 == EXEC && v[i].1.starts_with(b"#!") || v[i].2 == LINK && bersaglio(i).is_some_and(|k| visti[k].as_ref().is_some_and(|e| e.programma)), |e| e.programma) && !v[i].0.contains(".so");
     let mut k: Vec<usize> = (0..v.len()).filter(|&i| programma(i) && ["", "bin", "usr/bin"].contains(&v[i].0.rsplit_once('/').map_or("", |x| x.0))).collect();
     if k.iter().all(|&i| visti[i].is_none()) {
         // Più in fondo, ma allora solo i programmi veri.
@@ -413,15 +486,15 @@ mod tests {
         z.extend(&ind);
         z.extend([&b"PK\x05\x06\0\0\0\0"[..], &2u16.to_le_bytes(), &2u16.to_le_bytes(), &(ind.len() as u32).to_le_bytes(), &da.to_le_bytes(), &[0, 0]].concat());
         let v = apri("cosa-1.0-x86_64-linux.zip", z.clone(), "cosa").unwrap();
-        assert_eq!(v.iter().map(|f| (f.0.as_str(), f.1.len(), f.2)).collect::<Vec<_>>(), [("bin/cosa", io.len(), true), ("LEGGIMI", 4, false)]);
-        let p = |v| sistema(Progetto { nome: "cosa".into(), versione: "v1".into(), cosa: String::new(), pezzi: vec![], comandi: vec![], librerie: BTreeSet::new(), deb: None }, v);
+        assert_eq!(v.iter().map(|f| (f.0.as_str(), f.1.len(), f.2)).collect::<Vec<_>>(), [("bin/cosa", io.len(), EXEC), ("LEGGIMI", 4, 0)]);
+        let p = |v| sistema(Progetto { nome: "cosa".into(), ..Progetto::default() }, v);
         let q = p(v).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(q.comandi, [("cosa".to_string(), "opt/cosa/bin/cosa".to_string())]);
         assert!(q.librerie.contains("libc.so.6"));
-        assert!(p(vec![("LEGGIMI".into(), b"x".to_vec(), false)]).is_err());
+        assert!(p(vec![("LEGGIMI".into(), b"x".to_vec(), 0)]).is_err());
         for k in 0..z.len().min(3000) {
-            zip(&z[k..]);
-            zip(&z[..z.len() - k]);
+            zip(&z[k..], |n| Some(n.into()));
+            zip(&z[..z.len() - k], |n| Some(n.into()));
         }
     }
 }

@@ -5,6 +5,7 @@ use crate::art::Scene;
 use crate::icons::Sym;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 pub type Id = usize;
@@ -34,7 +35,8 @@ pub enum Kind {
     Folder,
     /// `cap` > 0: istantanea dello schermo (`Fs::captures[cap - 1]`), altrimenti foto generata.
     Image { scene: Scene, seed: u32, w: u32, h: u32, cap: u32 },
-    Audio { title: String, artist: String, album: String, secs: u32, seed: u32 },
+    /// `dati`: i byte del file. Vuoto: un brano d'esempio, che il sistema compone da sé (`brani`).
+    Audio { title: String, artist: String, album: String, secs: u32, seed: u32, dati: Arc<[u8]> },
     /// `cap` > 0: registrazione dello schermo, `frames` fotogrammi da `Fs::captures[cap - 1]`.
     Video { scene: Scene, seed: u32, secs: u32, cap: u32, frames: u32 },
     Text(String),
@@ -312,9 +314,9 @@ impl Fs {
             let secs = 150 + (i as u32 * 37) % 140;
             fs.add(
                 album,
-                &alloc::format!("{:02} {}.flac", i % 4 + 1, t),
-                Kind::Audio { title: t.to_string(), artist: a.to_string(), album: al.to_string(), secs, seed: (i % 7) as u32 },
-                secs as u64 * 110_000,
+                &alloc::format!("{:02} {}.mid", i % 4 + 1, t),
+                Kind::Audio { title: t.to_string(), artist: a.to_string(), album: al.to_string(), secs, seed: (i % 7) as u32, dati: Arc::default() },
+                secs as u64 * 110,
                 now - (40 + i as u32) * 1440,
             );
         }
@@ -360,6 +362,8 @@ impl Fs {
     }
 
     pub fn add(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
+        // Un brano che arriva a byte (scaricato, estratto da un archivio) è subito un brano.
+        let kind = if let Kind::Office(b) = kind { crate::suono::riconosci(name, b) } else { kind };
         self.nodes.push(Some(Node { name: name.into(), kind, parent, size, mtime, tags: 0, rating: 0, note: String::new(), fav: false, from: None }));
         self.gen += 1;
         self.nodes.len() - 1
@@ -418,6 +422,11 @@ impl Fs {
 
     pub fn trash_items(&self) -> Vec<Id> {
         self.nodes.iter().enumerate().filter(|(_, n)| n.as_ref().map_or(false, |n| n.parent == self.trash && self.trash != 0)).map(|(i, _)| i).collect()
+    }
+
+    /// Buttato: si può rimettere dov'era.
+    pub fn nel_cestino(&self, id: Id) -> bool {
+        self.trash != 0 && self.node(id).parent == self.trash
     }
 
     /// Dimensione (somma per le cartelle).
@@ -700,9 +709,9 @@ impl Fs {
         }
         let mut src = self.node(id).clone();
         match crate::pacchetti::byte(self, id) {
-            Some(b) => src.kind = Kind::Office(b.into_owned()), // un'app installata sta solo su disco
+            Some(b) if !matches!(src.kind, Kind::Audio { .. }) => src.kind = Kind::Office(b.into_owned()), // un'app installata sta solo su disco
             None if crate::pacchetti::di(self, id).is_some() => return Err("Quest'app è fatta per questo computer: su un altro si installa da lì"),
-            None => {}
+            _ => {}
         }
         let n = self.free_name(dir, &src.name);
         let new = self.add(dir, &n, src.kind, src.size, now);

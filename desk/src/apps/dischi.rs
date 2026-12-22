@@ -93,6 +93,8 @@ const D_SIZE: u16 = 807;
 const M_TOOL: u16 = 1700; // 1700..=1708, come `Tool::ALL`
 /// La barra laterale (F9): la voce del ☰ e il tasto che il sistema mette nell'intestazione.
 const M_SIDE: u16 = 1709;
+/// La × della fascia.
+const TOGLI: u16 = 1710;
 
 const SAID: u32 = 4000;
 
@@ -227,6 +229,7 @@ pub struct Dischi {
     sliding: bool,
     /// Quando è comparso l'ultimo messaggio di riuscita (gli errori restano).
     said: Option<u32>,
+    fascia: Option<Fascia>,
     /// L'area da tenere in vista dopo una scelta con le frecce.
     reveal: Option<u16>,
     /// Nella finestra di dialogo: quale riga (taglia, scelta o campo) ha il fuoco, tra quelle che ne hanno.
@@ -243,7 +246,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0, seen: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, reveal: None, dfocus: 0, seen: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -424,16 +427,6 @@ impl Dischi {
         }
     }
 
-    fn nothing(&mut self, p: &mut Painter, r: Rect, th: &Theme, what: &str) {
-        let lines = ui::a_capo(p, th.fs, what, r.w - 40);
-        let mut y = r.cy() - lines.len() as i32 * th.fs * 3 / 4;
-        for l in lines {
-            let w = p.text_w(th.fs, &l);
-            p.text(r.cx() - w / 2, y, th.fs, &l, th.text2);
-            y += th.fs * 3 / 2;
-        }
-    }
-
     // --------------------------------------------------------------------- dispositivi
 
     /// Le righe dei dispositivi: titolo, sottotitolo, colore e segno della tessera, se serve attenzione.
@@ -548,29 +541,6 @@ impl Dischi {
         y + th.row_h + 12
     }
 
-    /// Il messaggio del modello sotto l'intestazione: gli errori in rosso e fermi, il resto per un po'.
-    fn banner(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, y: i32, m: &Model) -> i32 {
-        let th = *cx.th;
-        let Some((msg, err)) = m.status.as_ref() else { return y };
-        if !*err {
-            let t = *self.said.get_or_insert(cx.now_ms);
-            if cx.now_ms.wrapping_sub(t) > SAID {
-                return y;
-            }
-        }
-        let lines = ui::a_capo(p, th.fs, msg, area.w - 28);
-        let h = lines.len() as i32 * th.fs * 3 / 2 + 14;
-        let r = Rect::new(area.x, y, area.w, h);
-        let c = if *err { th.red } else { th.accent };
-        p.rrect(r, 8, fade(c, 28));
-        let mut ly = r.y + 7;
-        for l in &lines {
-            raw(p, r.x + 14, ly, th.fs, l, if *err { th.red } else { th.text }, r.w - 28, Weight::Regular);
-            ly += th.fs * 3 / 2;
-        }
-        y + h + 12
-    }
-
     fn page_disk(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, m: &Model) -> i32 {
         let th = *cx.th;
         if !self.wide {
@@ -581,7 +551,7 @@ impl Dischi {
             y += th.row_h + 8;
         }
         let Some(d) = m.cur() else {
-            self.nothing(p, Rect::new(area.x, y + 40, area.w, 120), &th, say("Nessun disco: collega un disco o una chiavetta e compare qui.", "No disk: plug in a disk or a USB stick and it shows up here."));
+            ui::vuoto(p, cx.icons, Rect::new(area.x, y, area.w, 200), Sym::Disk, "Nessun disco", "Collega un disco o una chiavetta e compare qui.", None, &th);
             return y + 200;
         };
         let pv = d.preview();
@@ -601,7 +571,6 @@ impl Dischi {
         let line = format!("{} · {} · {} · {}", human(d.bytes()), nm(d.info.bus.name()), kind, table);
         raw(p, area.x, y, th.fs, &line, if bad { th.red } else { th.text2 }, area.w, Weight::Regular);
         y += th.fs * 2 + 8;
-        y = self.banner(cx, p, area, y, m);
         // Comandi.
         let rows = haiku_disks::app::rows(&pv);
         let sel = m.selected();
@@ -870,7 +839,7 @@ impl Dischi {
         p.title_fit(area.x, y, th.fs_title * 115 / 100, say("Pool Kintsugi", "Kintsugi pool"), th.text, area.w);
         y += th.fs_title * 115 / 100 * 3 / 2;
         if pl.devs.is_empty() {
-            self.nothing(p, Rect::new(area.x, y + 40, area.w, 120), &th, say("Nessun pool Kintsugi su questa macchina.", "No Kintsugi pool on this machine."));
+            ui::vuoto(p, cx.icons, Rect::new(area.x, y, area.w, 200), Sym::Disk, "Nessun pool Kintsugi", "Un pool unisce più dischi e rimette a posto da solo i dati rovinati.", None, &th);
             return y + 200;
         }
         let hl = pl.health();
@@ -895,7 +864,6 @@ impl Dischi {
             p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
             y += 20;
         }
-        y = self.banner(cx, p, area, y, m);
         let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || (pl.working() >= 2 && !d.failed));
         y = self.buttons(
             p,
@@ -1225,6 +1193,9 @@ impl App for Dischi {
     fn kind(&self) -> AppKind {
         AppKind::Disks
     }
+    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+        self.fascia.clone()
+    }
     fn title(&self, _fs: &Fs) -> String {
         crate::lang::tr("Dischi").into()
     }
@@ -1252,7 +1223,8 @@ impl App for Dischi {
         self.wide = r.w >= WIDE;
         self.view = r;
         if self.model(&cx.salt).is_none() {
-            return self.nothing(p, r, &th, say("Questa macchina non ha dischi che Dischi possa gestire.", "This machine has no disks that Disks can manage."));
+            _ = ui::vuoto(p, cx.icons, r, Sym::Disk, "Nessun disco da gestire", "Questa macchina non ha dischi su cui Dischi possa lavorare.", None, &th);
+            return;
         }
         let m = self.m.take().unwrap();
         let sb = ui::larghi(p, r.w, [self.wide && self.lato, false])[0];
@@ -1283,6 +1255,10 @@ impl App for Dischi {
         self.m = Some(m);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // Il messaggio di riuscita sparisce da solo, un errore resta finché non lo si toglie.
+        let st = self.m.as_ref().and_then(|m| m.status.clone());
+        let via = st.is_some() && cx.now_ms.wrapping_sub(*self.said.get_or_insert(cx.now_ms)) > SAID;
+        self.fascia = st.filter(|s| s.1 || !via).map(|(testo, avviso)| Fascia { sym: if avviso { Sym::Info } else { Sym::Check }, testo, avviso, verbo: None, chiudi: Some(TOGLI) });
         // Un disco può rompersi o tornare mentre la finestra è aperta: ogni tanto si guarda il pool
         // vero (nessun accesso ai dischi). Mai sotto un dialogo o con operazioni in coda.
         if cx.now_ms.wrapping_sub(self.seen) >= 2000 {
@@ -1305,8 +1281,7 @@ impl App for Dischi {
                 }
             }
         }
-        // Il messaggio di riuscita sparisce da solo: serve un ultimo disegno.
-        self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100)
+        false
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
         if self.barra.wheel(x, y, d) {
@@ -1424,6 +1399,9 @@ impl App for Dischi {
         }
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if id == TOGLI {
+            return self.m.iter_mut().for_each(|m| m.status = None);
+        }
         if id == M_SIDE {
             return self.toggle_side();
         }

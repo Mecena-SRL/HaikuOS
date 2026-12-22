@@ -62,9 +62,11 @@ mod tlsio;
 mod netio;
 mod paging;
 mod apic;
+mod fpu;
 mod simd;
 mod smp;
 mod snd;
+mod synth;
 mod cpumk;
 mod elastic;
 mod user;
@@ -128,6 +130,7 @@ fn hw_lines(f: &fb::Fb) {
 
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
+    fpu::init();
     console::init();
     idt::init();
     if idt::self_test() {
@@ -189,6 +192,11 @@ pub extern "C" fn kmain() -> ! {
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
+        console::puts(match (fpu::keep(3), fpu::avx()) {
+            (false, _) => "[ERRORE] registri vettoriali persi nelle interruzioni\n",
+            (_, true) => "[ok] registri vettoriali AVX: salvi attraverso eccezioni e timer\n",
+            _ => "[ok] registri vettoriali SSE: salvi attraverso eccezioni e timer\n",
+        });
     } else {
         kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
     }
@@ -323,7 +331,7 @@ pub extern "C" fn kmain() -> ! {
         "[ERRORE] superficie di pixel\n"
     });
     console::puts(if linux::selftest() {
-        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
+        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, registri vettoriali, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
     } else {
         "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
@@ -384,14 +392,13 @@ pub extern "C" fn kmain() -> ! {
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
-    smp::sync_simd(cores);
     #[cfg(feature = "win-test")]
     linux::prova_win();
     if cores >= 2 {
-        console::puts(match user::guard_selftest() {
-            Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
-            Some(false) => "[ERRORE] sicurezza app in ring 3\n",
-            None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
+        console::puts(if user::guard_selftest() {
+            "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n"
+        } else {
+            "[ERRORE] sicurezza app in ring 3\n"
         });
     }
     // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.

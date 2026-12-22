@@ -1,6 +1,5 @@
 //! Pixel e contorni, comuni a pagina, glifi e SVG: riempimento con antialiasing ad area esatta,
-//! colori premoltiplicati, sfumature campionate, sfocatura. Nei cicli sui pixel solo interi: il
-//! kernel x86 non usa la virgola mobile in hardware.
+//! colori premoltiplicati, sfumature campionate, sfocatura. Nei cicli sui pixel solo interi.
 
 use crate::css::values::Color;
 use crate::math::{atan2, hypot, sqrt};

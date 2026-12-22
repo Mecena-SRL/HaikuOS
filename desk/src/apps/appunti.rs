@@ -498,7 +498,7 @@ impl App for Appunti {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         // Le immagini nei riquadri lasciati dal cuore (miniature dalla cache del sistema).
         for (b, name) in core::mem::take(&mut self.c.images) {
             if let Some(f) = find(&cx.fs, &name) {
@@ -541,7 +541,7 @@ impl App for Appunti {
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let f = self.d.fuoco();
-        let used = iso::code(k, m).is_some_and(|c| self.send(c));
+        let used = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
         self.save(cx);
         used
@@ -550,7 +550,13 @@ impl App for Appunti {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);

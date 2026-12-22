@@ -114,10 +114,9 @@ davanti quel foglio nella stessa cornice. Da tastiera: Alt+Spazio › «Unisci a
 1. **Accelerazione grafica GPU: non c'è.** Il compositore è software. Ha già due ottimizzazioni
    (cache di sfondo, glifi, icone e miniature; il solo movimento del puntatore ricopia pochi
    pixel), ma un fotogramma completo a 1280×800 costa ~3 s in QEMU **senza KVM** (emulazione
-   pura, virgola mobile software nel target `x86_64-unknown-none`). Sull'host lo stesso codice
-   impiega 20–40 ms. Prossimi passi: zone sporche per finestra, SSE2 per riempimenti e
+   pura). Sull'host lo stesso codice impiega 20–40 ms. Prossimi passi: zone sporche per finestra, SSE2 per riempimenti e
    composizione, poi virtio-gpu (vedi `graphics-acceleration.md`).
-2. **Audio: nessun driver.** Il lettore gestisce coda, tempo e volume, ma il suono non esce.
+2. **Suono:** Musica e l'anteprima rapida suonano davvero (`docs/audio.md`); i filmati d'esempio sono generati e restano muti.
 3. **Immagini vere: niente decodificatori JPEG/PNG.** Foto, copertine e video sono generati.
    Il codice `inflate` esiste già (`web/`, `office/`): un lettore PNG è il passo naturale.
 4. **Il file system della scrivania è in memoria**: le modifiche non sopravvivono al riavvio.

@@ -50,6 +50,7 @@ pub enum Filter {
 /// Zona cliccabile: cosa succede.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Hit {
+    New,
     Filter(Filter),
     Today,
     Note(usize),
@@ -945,6 +946,7 @@ impl Appunti {
                 self.sel_list = 0;
                 self.page_note = false;
             }
+            Hit::New => self.new_note(),
             Hit::Today => self.today_note(),
             Hit::Graph => {
                 self.show_graph = !self.show_graph;

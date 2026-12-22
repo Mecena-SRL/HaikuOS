@@ -1,4 +1,5 @@
 //! AIFF e AIFC (non compresso, `NONE`/`twos` big endian o `sowt` little endian).
+use super::stream::{Num, Raw};
 use super::{to_i16, Meta};
 use crate::{Error, Pcm, Result};
 use alloc::vec::Vec;
@@ -52,6 +53,15 @@ fn parse(b: &[u8]) -> Result<(Meta, bool, &[u8])> {
 
 pub fn meta(b: &[u8]) -> Result<Meta> {
     parse(b).map(|r| r.0)
+}
+
+/// Dove stanno i campioni nel file e come si leggono (`stream`).
+pub(super) fn raw(b: &[u8]) -> Result<(Meta, Raw)> {
+    let (m, le, d) = parse(b)?;
+    if m.bits > 32 {
+        return Err(Error::Unsupported);
+    }
+    Ok((m, Raw::new(b, d, if le { Num::Le } else { Num::Be }, m.bits.div_ceil(8) as usize)))
 }
 
 pub fn decode(b: &[u8]) -> Result<Pcm> {

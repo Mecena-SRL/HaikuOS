@@ -62,7 +62,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 
 ### 4. HTML/DOM
 - Parsing di frammenti (`innerHTML`), `document.write`, parsing incrementale durante il download.
-- Eventi DOM, form (invio, validazione, controlli interattivi), `<iframe>`, media (`<video>`, `<audio>`), `<canvas>`.
+- Eventi DOM, form (invio, validazione, controlli interattivi), `<iframe>`, `<audio>`, `<canvas>`. `<video>` fatto: VP8 e VP9 in WebM e MP4 con l'audio, rifatto il 22/12 ([video.md](video.md)); mancano i comandi sopra il filmato e AV1.
 
 ### 5. CSS
 - **`::before`/`::after` con `content`** (stringhe e `attr()`) fatti: `generate_pseudos` crea uno `<span data-hk-pseudo>`. Mancano contatori, `@font-face`, web font.
@@ -77,7 +77,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **JPEG sequenziale** (`web::image::jpeg`: baseline/esteso Huffman, grigio e YCbCr, 4:4:4/4:2:2/4:2:0 con interpolazione, riavvii) e **GIF** (`web::image::gif`: LZW, interlacciata, trasparenza, primo fotogramma) fatti, provati contro una libreria di riferimento (`web/tests/image_formats.rs`, `web/testdata/img`).
 - **JPEG progressivo** (scansioni DC/AC con raffinamento, riavvii, file troncati) fatto.
 - **SVG completo** (`web::svg`): scena vettoriale disegnata a ogni misura; CSS e attributi di presentazione, `use`/`symbol` anche da un altro file della stessa origine, sfumature, motivi, tratti con punte e frecce, testo anche su curva, `clip-path`, `mask`, filtri (sfocatura, ombre, matrici, composizioni, spostamento), fusioni, trasformazioni e animazioni CSS. Vale per i disegni nella pagina, come file e scritti in un indirizzo `data:`. Mancano SMIL, `foreignObject`, `feTurbulence`, `feImage` e le luci.
-- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano gamma e profili colore, caricamento progressivo. `srcset` e `data-src` fatti.
+- WebP fatto, anche animate (`prisma/src/image/webp.rs` sopra `hvideo`). Mancano gamma e profili colore, caricamento progressivo. `srcset` e `data-src` fatti.
 
 ### 7. JavaScript — **fuori scope per ora**
 Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,

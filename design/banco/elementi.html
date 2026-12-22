@@ -27,12 +27,12 @@ details { margin-top: 6px; } summary { cursor: pointer; width: max-content; max-
 @media (max-width: 1100px) { .cinque { columns: 1; } } @media (max-width: 960px) { .scelte button { height: 44px; border-radius: 22px; } .scelte { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 8px; } .scelte button { flex: none; } .tre { border-radius: 22px; } .tre button { height: 40px; border-radius: 20px; } textarea { font-size: 16px; min-height: 44px; padding: 11px 14px; } }
 @media (max-width: 480px) { .dis { zoom: .84; } h2 small { display: block; margin: 6px 0 0; } .come { flex-wrap: wrap; gap: 4px; } .come .tre { flex: 1 0 100%; } }
 </style></head><body>
-<header class="dentro"><h1>Il linguaggio delle app</h1><p class="apre">I 55 elementi grafici che mancano al sistema, o che ci sono solo in parte, nell'ordine in cui li metterei. Una volta nel sistema, li ricevono tutte le app. Ognuno ha già la mia proposta: tocca solo quello che cambieresti, si salva da sé. Quando hai finito, scrivimi «vai» nella chat.</p></header>
+<header class="dentro"><h1>Il linguaggio delle app</h1><p class="apre">I 55 elementi grafici che mancavano al sistema, o che c'erano solo in parte, nell'ordine in cui entrano. Una volta nel sistema, li ricevono tutte le app. Il primo giro è finito. Per gli altri vale la mia proposta: tocca solo quello che cambieresti, si salva da sé.</p></header>
 <nav><div class="dentro" id="voci"></div></nav>
 <main class="dentro">
 <section id="filtri" style="padding-top:22px"><div class="scelte" id="f"></div><div class="scelte" id="g"></div><p id="conto" aria-live="polite"></p></section>
 <div id="giri"></div>
-<section id="gia"><h2>Piccole cose già scelte da te</h2><p class="apre">Le abbiamo decise sulle tavole e non sono mai arrivate nel sistema. Non devi scegliere niente: le metto per prime.</p><ul class="gia" id="piccole"></ul></section>
+<section id="gia"><h2>Piccole cose già scelte da te</h2><p class="apre">Le avevamo decise sulle tavole. Ora sono tutte nel sistema.</p><ul class="gia" id="piccole"></ul></section>
 <section id="mestiere"><h2>Tempo, suono e immagine</h2><p class="apre">Sono i pezzi di montaggio e musica. Si decidono provando le due app, che hanno la loro pagina: <a href="https://claude.ai/artifact/9stTpUtdRtEpsaJKAqKxF9" target="_blank" rel="noopener">Moviola blocco per blocco</a> e <a href="https://claude.ai/artifact/BDxX81dS8AueJ8QuqGufsW" target="_blank" rel="noopener">Diapason blocco per blocco</a>. Se qui vedi qualcosa che non ti piace, scrivilo sotto il disegno.</p><details><summary></summary><div id="m"></div></details></section>
 <section id="posti"><h2>Quattro posti, sempre gli stessi</h2><p class="apre">Sotto nomi diversi i programmi migliori hanno le stesse quattro parti. Qui ognuna ha un posto fisso, uguale in ogni app: chi ne impara una le sa usare tutte.</p><div id="ossature"></div></section>
 <section id="app"><h2>Tre app con questi elementi</h2><p class="apre">Come diventano Testo, Posta e Carta quando gli elementi ci sono tutti.</p><div class="scelte" id="quale"></div><div class="palco"><div id="scena"></div></div></section>
@@ -60,14 +60,14 @@ const VARIANTI = {
 };
 // I giri: [nome, titolo, perché, [elemento, oggi, proposta]].
 const GIRI = [
-  ['Ogni app', 'Primo giro: ogni app', 'Si vedono dappertutto e si scrivono una volta sola. Partirei da qui.', [
-    ['Cartellino grande', 'il cartellino piccolo c\'è. La spiegazione è già scritta per ogni comando, ma si legge solo dal menu, con «Che cos\'è?».'],
-    ['Strumenti che non ci stanno', 'stringendo la finestra i tasti in più spariscono dal titolo e restano solo nel menu.'],
-    ['Attività lunga', 'solo Installa mostra a che punto è, dentro la sua finestra. Le altre app non dicono quanto manca.'],
-    ['Fascia sotto il titolo', 'ce ne sono due fatte a mano, nel Cestino e in Dischi, diverse fra loro.'],
-    ['Luce dell\'app', 'tutto segue l\'ora, e solo i video si vedono al buio. Non si può scegliere app per app.'],
-    ['Vuoto', 'Foto, Orologio, Contatti e Officina ce l\'hanno. Altrove resta una scritta grigia.'],
-    ['Comandi nella Cerca', 'l\'Indice trova già i comandi. La casella nel titolo trova solo le parole.']]],
+  ['Ogni app', 'Primo giro: ogni app', 'Fatto. Si vedono dappertutto e sono scritti una volta sola. Se provandoli qualcosa non ti convince, scrivilo sotto il disegno.', [
+    ['Cartellino grande', 'fermandosi un secondo di più sul comando, il nome si apre in una figura e una frase. Vale per i comandi del titolo di ogni app.', 'fatto'],
+    ['Strumenti che non ci stanno', 'stringendo la finestra scendono coi loro nomi sotto i tre puntini, in ogni app.', 'fatto'],
+    ['Attività lunga', 'l\'isola con l\'anello sta in alto, accanto allo stato, e c\'è solo mentre qualcosa lavora.', 'fatto'],
+    ['Fascia sotto il titolo', 'è una sola per tutte. Un documento nel Cestino lo dice da sé, con «Rimettilo a posto».', 'fatto'],
+    ['Luce dell\'app', 'si sceglie dal menu del titolo o in Impostazioni, Aspetto. La Fotocamera parte scura.', 'fatto'],
+    ['Vuoto', 'uguale in sedici app.', 'fatto'],
+    ['Comandi nella Cerca', 'dalla terza lettera i comandi compaiono sotto la casella, col loro tasto. Se la ricerca non trova niente, Invio fa il primo.', 'fatto']]],
   ['Elenchi', 'Secondo giro: elenchi e ricerche', 'Oggi ogni app ha il suo elenco, un po\' diverso dagli altri. Qui diventano uno.', [
     ['Quattro posti', 'barra laterale e lato destro ci sono già in nove app. Stiamo aggiungendo il bordo che si trascina e il posto sotto.', 'corso'],
     ['Albero', 'File ha le cartelle ad albero, ma è un pezzo solo suo.'],
@@ -95,13 +95,13 @@ const GIRI = [
     ['Codice', 'numeri e colori ci sono. Mancano la barra dei cambiamenti, le parti che si piegano e i punti di sosta.'],
     ['Console e variabili', 'non c\'è. Prima serve un modo per fermare un programma a metà, per questo è fra gli ultimi.'],
     ['Chi presenta', 'c\'è la presentazione a tutto schermo. Il sistema usa ancora uno schermo solo: prima viene quello.']]]];
-const PICCOLE = ['Il cartellino d\'aiuto diventa una capsula.', 'Un solo «Annulla», uguale ovunque: oggi ce ne sono due diversi.', 'Le tessere dell\'Orizzonte si fanno da parte mentre ne trascini una.', 'Il menu si sceglie anche tenendo premuto il tasto destro e lasciandolo sulla voce.', 'Messaggi non esce più dai bordi quando si apre.', 'Mentre un\'app è occupata, il puntatore mostra un anello.', 'I tasti dei posti nel titolo: a sinistra, sotto e a destra.'];
+const PICCOLE = ['Il cartellino d\'aiuto è una capsula.', 'Un solo «Annulla», uguale ovunque.', 'Le tessere in basso si fanno da parte mentre ne trascini una.', 'Il menu si sceglie anche tenendo premuto il tasto destro e lasciandolo sulla voce.', 'Un file trascinato col tasto destro chiede se spostarlo o copiarlo.', 'Messaggi si apre dentro i bordi.', 'Quando un\'app non risponde, accanto al puntatore gira un anello.', 'I tasti dei posti stanno nel titolo: a sinistra, sotto e a destra.'];
 const TUTTI = [...STANDARD, ...SPECIALI.flatMap(x => x[1])], NOMI = ['File', 'Posta', 'Messaggi', 'Telefono', 'Contatti', 'Testo', 'Carta', 'Griglia', 'Scena', 'Officina'];
 const id = n => n.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), DOC = {}, SCELTE = [['si', 'Sì'], ['poi', 'Più avanti'], ['no', 'No']];
 const scritta = 'Che cosa cambieresti?', nota = i => '<textarea rows="1" maxlength="2000" id="nota-' + i + '" data-nota="' + i + '" placeholder="' + scritta + '" aria-label="' + scritta + '"></textarea>';
 const tre = (cosa, i, v, nome) => '<div class="tre" role="group" aria-label="' + nome + '" data-' + cosa + '-di="' + i + '">' + v.map(([k, n]) => '<button data-id="' + i + '" data-' + cosa + '="' + k + '">' + n + '</button>').join('') + '</div>';
-const carta1 = (n, oggi, p) => { const v = TUTTI.find(x => x[0] === n), i = id(n), w = VARIANTI[n]; DOC[i] = { n, v, p: p || 'si', w, ora: {} };
-  const u = scheda(v); return u.replace('<div>', '<div id="e-' + i + '">').replace(/(<\/p>)(<span class="chi-usa">)(.*)<\/span><\/div>$/, (_, x, y, z) => x + (oggi ? '<p class="oggi"><b>Oggi:</b> ' + oggi + '</p>' : '') + y + 'Per: ' + z + '</span><div class="tocca">' + (w ? '<div class="come">Come' + tre('var', i, [[0, w[0]], [1, w[1]]], n + ', come') + '</div>' : '') + (p === 'corso' || p === 'mestiere' ? '' : tre('s', i, SCELTE, n)) + nota(i) + '</div></div>'); };
+const carta1 = (n, oggi, p) => { const fatto = p === 'fatto', v = [...TUTTI.find(x => x[0] === n)], i = id(n), w = fatto ? null : VARIANTI[n]; if (fatto && VARIANTI[n]) v[4] = VARIANTI[n][2]; DOC[i] = { n, v, p: p || 'si', w, ora: {} };
+  const u = scheda(v); return u.replace('<div>', '<div id="e-' + i + '">').replace(/(<\/p>)(<span class="chi-usa">)(.*)<\/span><\/div>$/, (_, x, y, z) => x + (oggi ? '<p class="oggi"><b>Oggi:</b> ' + oggi + '</p>' : '') + y + 'Per: ' + z + '</span><div class="tocca">' + (w ? '<div class="come">Come' + tre('var', i, [[0, w[0]], [1, w[1]]], n + ', come') + '</div>' : '') + (fatto || p === 'corso' || p === 'mestiere' ? '' : tre('s', i, SCELTE, n)) + nota(i) + '</div></div>'); };
 const fatti = new Set(GIRI.flatMap(g => g[3].map(x => x[0]))), MEST = [['Banco di lavoro', STANDARD.filter(v => !fatti.has(v[0]))], ...SPECIALI.map(([t, v]) => [t, v.filter(x => !fatti.has(x[0]))]).filter(x => x[1].length)], quanti = MEST.reduce((n, x) => n + x[1].length, 0);
 $('#giri').innerHTML = GIRI.map(([, t, d, v], g) => '<section id="giro-' + (g + 1) + '"><h2>' + t + '<small>' + v.length + ' elementi</small></h2><p class="apre">' + d + '</p><div class="atl">' + v.map(x => carta1(...x)).join('') + '</div></section>').join('');
 $('#m').innerHTML = MEST.map(([t, v]) => '<h3>' + t + '</h3><div class="atl">' + v.map(x => carta1(x[0], '', 'mestiere')).join('') + '</div>').join(''); $('#mestiere summary').textContent = 'Mostra i ' + quanti + ' disegni';
@@ -119,7 +119,7 @@ const dipingi = i => { const d = DOC[i], e = document.getElementById('e-' + i), 
 const passa = d => (stato === '' || (stato === 'mie' ? mia(d) : d.v[1] === +stato)) && (!chi || d.v[2].includes(chi) || d.v[2].startsWith('Tutte'));
 const bot = (k, x, n, si, c) => '<button data-' + k + '="' + x + '" aria-pressed="' + !!si + '">' + n + (c == null ? '' : '<small>' + c + '</small>') + '</button>';
 const filtra = () => { const D = Object.values(DOC).filter(d => d.p !== 'mestiere'), mie = Object.values(DOC).filter(mia), q = s => D.filter(d => d.v[1] === s).length;
-  $('#f').innerHTML = bot('stato', '', 'Tutti', stato === '', D.length) + bot('stato', 0, 'Mancano', stato === '0', q(0)) + bot('stato', 1, 'Ci sono a metà', stato === '1', q(1)) + (mie.length || stato === 'mie' ? bot('stato', 'mie', 'Cambiati da te', stato === 'mie', mie.length) : '');
+  $('#f').innerHTML = bot('stato', '', 'Tutti', stato === '', D.length) + bot('stato', 0, 'Mancano', stato === '0', q(0)) + bot('stato', 1, 'Ci sono a metà', stato === '1', q(1)) + bot('stato', 2, 'Fatti', stato === '2', q(2)) + (mie.length || stato === 'mie' ? bot('stato', 'mie', 'Cambiati da te', stato === 'mie', mie.length) : '');
   $('#g').innerHTML = NOMI.map(n => bot('chi', n, n, chi === n)).join('');
   for (const [i, d] of Object.entries(DOC)) document.getElementById('e-' + i).hidden = !passa(d);
   document.querySelectorAll('#giri section').forEach(s => { s.hidden = !s.querySelector('.atl > :not([hidden])'); }); document.querySelectorAll('#m h3').forEach(h => { h.hidden = !h.nextElementSibling.querySelector(':scope > :not([hidden])'); });

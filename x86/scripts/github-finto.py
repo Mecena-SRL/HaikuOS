@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """GitHub finto per provare l'installazione da link (apps/officina) coi sorgenti e i programmi che si vogliono.
 CARTELLA/chi/cosa/: `scheda.json` ({"language", "description", "tag"}), `pubblicati/*` (i file della release, se c'è
-`tag`), `sorgenti.tar.gz`. Uso: github-finto.py CARTELLA PORTA"""
+`tag`), `sorgenti.tar.gz`. `/ca` dà il file $CA_FINTA: il certificato di chi controlla la rete in cui si prova.
+Uso: github-finto.py CARTELLA PORTA"""
 import hashlib, http.server, json, os, sys, urllib.parse
 
 class G(http.server.BaseHTTPRequestHandler):
@@ -13,6 +14,8 @@ class G(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         v = [p for p in urllib.parse.unquote(self.path).split("/") if p and p != ".."]
         io = f"http://{self.headers['Host']}"
+        if v[0] == "ca":
+            return self.manda(200, open(os.environ["CA_FINTA"], "rb").read() if "CA_FINTA" in os.environ else b"")
         if v[0] == "file":  # come objects.githubusercontent.com: qui si arriva con un rinvio
             return self.manda(200, open(os.path.join(sys.argv[1], *v[1:]), "rb").read())
         if v[0] != "repos" or not os.path.exists(d := os.path.join(sys.argv[1], *v[1:3])):
@@ -20,7 +23,7 @@ class G(http.server.BaseHTTPRequestHandler):
         s = json.load(open(f"{d}/scheda.json")); tag = s.get("tag"); resto = v[3:]
         j = lambda x: self.manda(200, json.dumps(x).encode())
         if not resto:
-            return j({"name": v[2], "language": s.get("language"), "description": s.get("description"), "default_branch": "main"})
+            return j({"name": v[2], "language": s.get("language"), "description": s.get("description"), "default_branch": "main", "pushed_at": "2026-12-20T10:00:00Z"})
         if resto[0] in ("tarball", "asset"):
             f = "sorgenti.tar.gz" if resto[0] == "tarball" else f"pubblicati/{resto[1]}"
             return self.manda(302, Location=f"{io}/file/{v[1]}/{v[2]}/{f}")

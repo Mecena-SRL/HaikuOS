@@ -12,9 +12,11 @@ use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
-use haiku_cushion::{Cpu, Machine, Session, Trap, World};
+use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World};
 
-use crate::{idt, paging, user};
+use crate::fpu::{fpu_load, fpu_poison, fpu_save};
+use crate::unimem::{phys, virt};
+use crate::{idt, paging};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
 pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
@@ -55,6 +57,8 @@ global_asm!(
     "mov rsp, [rbx + 8]",
     // RFLAGS pulito: niente direzione, AC (che spegne SMAP) o interruzioni ancora accese.
     "push 2", "popfq",
+    "pop rcx",
+    fpu_save!("rcx"),
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
@@ -67,20 +71,22 @@ global_asm!(
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "iretq",
     ".balign 4096",
-    // linux_enter(registri, cr3): torna alla trappola successiva. Interruzioni spente.
+    // linux_enter(registri, cr3, vettoriali): torna alla trappola successiva. Interruzioni spente.
     ".global linux_enter",
     "linux_enter:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    "push rdx",
     "movabs rbx, {data}",
     "mov [rbx + 8], rsp",
     "mov r8, rsi",
     "mov rsi, rdi",
     "lea rdi, [rbx + 4096 - 160]",
-    "mov rdx, rdi",
+    "mov rsp, rdi",
     "mov ecx, 20",
     "cld",
     "rep movsq",
-    "mov rsp, rdx",
+    "mov rcx, rdx",
+    fpu_load!("rcx"),
     "lea rax, [rip + win_go]",
     "lea rcx, [rip + win_code]",
     "sub rax, rcx",
@@ -93,7 +99,7 @@ global_asm!(
 
 extern "C" {
     static win_code: u8;
-    fn linux_enter(regs: *const u64, cr3: u64);
+    fn linux_enter(regs: *const u64, cr3: u64, fpu: *mut Fpu);
 }
 
 #[repr(C, align(4096))]
@@ -137,7 +143,7 @@ impl Space {
     fn entry(&mut self, va: u64, make: bool) -> Option<*mut u64> {
         let mut t = entries(&self.top);
         for shift in [39, 30, 21] {
-            // SAFETY: tabelle di questo spazio (identità fisico = virtuale), indice sotto 512.
+            // SAFETY: tabelle di questo spazio, indice sotto 512.
             unsafe {
                 let e = t.add((va >> shift & 511) as usize);
                 if *e & P == 0 {
@@ -145,10 +151,10 @@ impl Space {
                         return None;
                     }
                     let f = Box::new(Frame([0; 4096]));
-                    *e = entries(&f) as u64 | P | RW | U;
+                    *e = phys(entries(&f) as u64) | P | RW | U;
                     self.tables.push(f);
                 }
-                t = (*e & ADDR) as *mut u64;
+                t = virt(*e & ADDR) as *mut u64;
             }
         }
         // SAFETY: come sopra.
@@ -160,7 +166,7 @@ impl Space {
         // SAFETY: voce presente = pagina viva del processo.
         unsafe {
             let e = *self.entry(va, false)?;
-            (e & P != 0).then(|| *(((e & ADDR) + (va & 4095)) as *const u8))
+            (e & P != 0).then(|| *((virt(e & ADDR) + (va & 4095)) as *const u8))
         }
     }
 }
@@ -212,6 +218,10 @@ impl Machine for Cpu3 {
         crate::mem::frames_free()
     }
 
+    fn tsc(&self) -> Option<(u64, u64)> {
+        Some(crate::timer::tsc())
+    }
+
     fn drop_space(&mut self, s: u32) {
         if let Some(x) = self.spaces.get_mut(s as usize) {
             *x = None;
@@ -225,7 +235,7 @@ impl Machine for Cpu3 {
             return false;
         }
         let Some(e) = sp.entry(va, p.is_some()) else { return true };
-        let v = p.map_or(0, |(p, prot)| entries(&p.0) as u64 | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
+        let v = p.map_or(0, |(p, prot)| phys(entries(&p.0) as u64) | P | U | if prot & W != 0 { RW } else { 0 } | if prot & X == 0 { NX } else { 0 });
         // SAFETY: voce di questo spazio; il CR3 si ricarica a ogni ingresso, quindi niente `invlpg`.
         unsafe { *e = v };
         true
@@ -246,12 +256,9 @@ impl Machine for Cpu3 {
             idt::set_rsp0(DATA + 4096);
             crate::unimem::away();
             idt::load_table(TABLE);
-            user::fpu_load(&cpu.fpu);
-            linux_enter(cpu.regs.as_ptr(), entries(&sp.top) as u64);
+            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64), &mut cpu.fpu);
             let cr2: u64;
             asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
-            user::fpu_save(&mut cpu.fpu);
-            user::fpu_load(&user::CLEAN);
             idt::load_idt();
             crate::unimem::back();
             // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
@@ -282,10 +289,12 @@ impl Machine for Cpu3 {
 }
 
 /// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
-static PROVE: [(&[u8], &[u8], i32); 3] = [
+static PROVE: [(&[u8], &[u8], i32); 4] = [
     (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
     (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
+    // Due processi coi loro valori nei registri vettoriali, attraverso chiamate e turni del timer.
+    (include_bytes!("../../../apps/bin/linux-vettori-x86_64.elf"), b"registri vettoriali intatti\n", 0),
     // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];
@@ -297,7 +306,7 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
     let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
-    s.max_pages = max;
+    s.limit(max);
     // `step` falso: tutti aspettano, magari solo un orologio.
     let end = mono() + 30_000_000_000;
     while s.code.is_none() && mono() < end {
@@ -311,13 +320,13 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
 /// Li esegue e controlla uscita, stato e che la memoria torni tutta.
 pub fn selftest() -> bool {
     let Some(m) = machine() else { return false };
-    let before = crate::mem::frames_free();
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
     let ok = PROVE.iter().all(|(elf, want, code)| {
         let mut files = Tree::default();
         if files.dirs("/tmp").is_err() || files.put("/prova", What::File, elf.to_vec(), true).is_err() {
             return false;
         }
-        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), before / 4 * 3) {
+        match giro(m, &mut files, alloc::vec![b"/prova".to_vec()], Vec::new(), free / 4 * 3) {
             Ok((out, _, c)) if out == *want && c == *code => true,
             r => {
                 crate::console::puts(&alloc::format!("[linux] {r:?}\n"));
@@ -325,7 +334,7 @@ pub fn selftest() -> bool {
             }
         }
     });
-    let after = crate::mem::frames_free();
+    let after = crate::mem::frames_out();
     if after != before {
         crate::console::puts("[linux] pagine non tornate: ");
         crate::console::put_dec(before.abs_diff(after) as u32);
@@ -345,14 +354,14 @@ pub fn prova_win() {
     for (n, b) in [("a", file!("a.exe.gz")), ("b", file!("b.exe.gz")), ("c", file!("c.exe.gz"))] {
         let _ = files.put(&alloc::format!("/x/{n}.exe"), What::File, web::inflate::gzip_decompress(b, 32 << 20).unwrap_or_default(), true);
     }
-    let before = crate::mem::frames_free();
+    let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
     for l in core::str::from_utf8(file!("righe")).unwrap_or("").lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
-        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], before / 4 * 3);
+        let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);
         let ms = (crate::timer::now_us() - t) / 1000;
         let (o, e, c) = match &r { Ok((o, e, c)) => (alloc::string::String::from_utf8_lossy(o), alloc::string::String::from_utf8_lossy(e), *c), Err(e) => ("".into(), "non parte".into(), *e as i32) };
         crate::console::puts(&alloc::format!("### {l}\n{o}{e}--- stato {c}, {ms} ms\n"));
     }
-    crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_free())));
+    crate::console::puts(&alloc::format!("[win] fine, pagine perse {}\n", before.abs_diff(crate::mem::frames_out())));
 }

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, item, label, menu, nums, put_str, rect, riga, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, button, campo, item, label, menu, nums, put_str, rect, riga, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -185,29 +185,15 @@ impl Orologio {
         }
     }
 
-    /// Vista vuota: un cerchio tenue col più, la frase e il pulsante per cominciare.
-    fn empty(&mut self, o: &mut Vec<u8>, mut y: i32, what: &str, act: &str) {
-        let (x, w) = self.col();
-        let c = self.m.w / 2;
-        if !self.short() {
-            dot(o, c, y + 44, 34, SOFT);
-            label(o, c - 34, y + 44 - 18, 68, 28, TEXT2, 0, "+");
-            y += 96;
-        }
-        label(o, x, y, w, 0, TEXT2, 0, what);
-        let bw = self.m.fs * 10;
-        let r = [c - bw / 2, y + self.m.lh + 10, bw, self.m.lh + 12];
-        button(o, r, true, act);
-        self.hits.push((r, Hit::Add));
-    }
-
     /// Sveglie: l'ora grande, nome e giorni, l'interruttore.
     fn alarm_list(&mut self, o: &mut Vec<u8>, y: i32) {
         let (x, w) = self.col();
         let (fs, lh) = (self.m.fs, self.m.lh);
         let y = y + if self.short() { 6 } else { 16 };
         if self.alarms.is_empty() {
-            return self.empty(o, y, "Nessuna sveglia", "Nuova sveglia");
+            let b = vuoto(o, &self.m, [x, y, w, self.m.h - y - 8], 14, "Nessuna sveglia", "", "Nuova sveglia");
+            self.hits.push((b, Hit::Add));
+            return;
         }
         let rh = if self.short() { fs * 2 + 16 } else { lh * 2 + 28 };
         let size = if self.short() { fs * 3 / 2 } else { fs * 2 + 6 };

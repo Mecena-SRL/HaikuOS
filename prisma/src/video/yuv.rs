@@ -1,6 +1,6 @@
-//! YUV 4:2:0 ↔ RGB in aritmetica intera (14 bit di frazione): matrici BT.601 e
-//! BT.709, gamma limitata (16-235/240) o piena. Verso RGB la crominanza è
-//! interpolata 9-3-3-1 (campioni al centro dei 2×2); verso YUV è la media dei 2×2.
+//! RGB → YUV 4:2:0 in aritmetica intera (14 bit di frazione): matrici BT.601 e
+//! BT.709, gamma limitata (16-235/240) o piena; la crominanza è la media dei 2×2.
+//! Il contrario lo fa il motore video (`hvideo::color`).
 
 use super::Frame;
 use crate::Image;
@@ -33,53 +33,6 @@ fn consts(c: Colors) -> (f32, f32, f32, f32) {
         Matrix::Bt709 => (0.2126, 0.0722),
     };
     if c.full { (kr, kb, 1.0, 1.0) } else { (kr, kb, 219.0 / 255.0, 224.0 / 255.0) }
-}
-
-#[inline]
-fn px(v: i32) -> u32 {
-    (v >> 14).clamp(0, 255) as u32
-}
-
-/// Converte un fotogramma in immagine ARGB opaca.
-pub fn to_image(f: &Frame) -> Image {
-    let (w, h) = (f.w as usize, f.h as usize);
-    let cw = w.div_ceil(2);
-    let (kr, kb, sy, sc) = consts(f.colors);
-    let kg = 1.0 - kr - kb;
-    let ky = fix(1.0 / sy);
-    let rv = fix(2.0 * (1.0 - kr) / sc);
-    let bu = fix(2.0 * (1.0 - kb) / sc);
-    let gu = fix(2.0 * kb * (1.0 - kb) / kg / sc);
-    let gv = fix(2.0 * kr * (1.0 - kr) / kg / sc);
-    let y0 = if f.colors.full { 0 } else { 16 };
-    // piani troppo corti (file ostile): immagine vuota, senza allocare w×h dichiarati
-    if w == 0 || h == 0 || f.y.len() < w * h || f.u.len() < cw * h.div_ceil(2) || f.v.len() < cw * h.div_ceil(2) {
-        return Image { w: 0, h: 0, px: Vec::new() };
-    }
-    let mut px_out = Vec::with_capacity(w * h);
-    let ch = h.div_ceil(2);
-    let (mut cu, mut cv) = (alloc::vec![0i32; cw], alloc::vec![0i32; cw]);
-    for y in 0..h {
-        // riga di croma interpolata in verticale (×4)
-        let near = y / 2;
-        let far = if y & 1 == 1 { (near + 1).min(ch - 1) } else { near.saturating_sub(1) };
-        for (dst, pl) in [(&mut cu, &f.u), (&mut cv, &f.v)] {
-            let (a, b) = (&pl[near * cw..near * cw + cw], &pl[far * cw..far * cw + cw]);
-            for i in 0..cw {
-                dst[i] = 3 * a[i] as i32 + b[i] as i32;
-            }
-        }
-        let yr = &f.y[y * w..y * w + w];
-        for (x, &l) in yr.iter().enumerate() {
-            let n = x / 2;
-            let m = if x & 1 == 1 { (n + 1).min(cw - 1) } else { n.saturating_sub(1) };
-            let u = ((3 * cu[n] + cu[m] + 8) >> 4) - 128;
-            let v = ((3 * cv[n] + cv[m] + 8) >> 4) - 128;
-            let l = (l as i32 - y0) * ky + (1 << 13);
-            px_out.push(0xFF00_0000 | px(l + rv * v) << 16 | px(l - gu * u - gv * v) << 8 | px(l + bu * u));
-        }
-    }
-    Image { w: f.w, h: f.h, px: px_out }
 }
 
 /// Converte un'immagine (alfa ignorato) in fotogramma 4:2:0.
@@ -116,7 +69,7 @@ pub fn from_image(img: &Image, colors: Colors) -> Frame {
             v.push(c(vr, vg, vb));
         }
     }
-    Frame { w: img.w, h: img.h, y, u, v, colors, key: true, shown: true }
+    Frame { w: img.w, h: img.h, y, u, v, colors, key: true }
 }
 
 #[cfg(test)]
@@ -136,7 +89,7 @@ mod tests {
                     *p = cols[(i % 32) / 4];
                 }
                 let f = from_image(&img, c);
-                let back = to_image(&f);
+                let back = f.to_image();
                 for x in (1..32).step_by(4) {
                     let (a, b) = (img.px[x], back.px[x]);
                     for s in [0, 8, 16] {

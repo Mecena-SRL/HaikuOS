@@ -1,6 +1,7 @@
-//! `apt install nome`, il link di un progetto GitHub e i `.deb` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
+//! `apt install nome`, il link di un progetto GitHub i `.deb`, i `.rpm` e gli installer `.sh` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
+use crate::app::estensione;
 use crate::fs::Fs;
 use crate::linux::{hooks, Root, Run, CASA};
 use crate::pacchetti::{self, Op};
@@ -21,6 +22,8 @@ pub struct Scheda {
     pub byte: u64,
     /// Il progetto, `github.com/chi/cosa`; vuoto se viene da Ubuntu.
     pub da: String,
+    /// Va compilata qui, ed è scritta in questa lingua; vuoto se è già pronta.
+    pub fare: String,
     pub cosa: String,
 }
 
@@ -42,6 +45,8 @@ pub struct Banco {
     pub testo: String,
     pub scheda: Option<Scheda>,
     motivo: Option<String>,
+    /// Le ultime righe di chi compila.
+    pub registro: Vec<String>,
     /// Il capo, finché non c'è tutto; poi solo lui. `id` vuoto: non ancora letto.
     capo: Vec<u8>,
     id: String,
@@ -64,12 +69,18 @@ impl Banco {
                     (self.percento, self.testo) = (n.parse().unwrap_or(0).min(100), t.into());
                 }
                 (Some('#'), r) => {
-                    let v: Vec<&str> = r.splitn(6, '\t').collect();
-                    if let [nome, versione, pezzi, byte, da, cosa] = v[..] {
-                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), da: da.into(), cosa: cosa.into() });
+                    let v: Vec<&str> = r.splitn(7, '\t').collect();
+                    if let [nome, versione, pezzi, byte, da, fare, cosa] = v[..] {
+                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), da: da.into(), fare: fare.into(), cosa: cosa.into() });
                     }
                 }
                 (Some('!'), r) => self.motivo = Some(r.into()),
+                (Some('|'), r) => {
+                    if self.registro.len() == 40 {
+                        self.registro.remove(0);
+                    }
+                    self.registro.push(r.chars().take(300).collect());
+                }
                 // Un guasto suo, non un messaggio.
                 _ if !l.is_empty() => _ = self.motivo.get_or_insert(l),
                 _ => {}
@@ -152,6 +163,11 @@ pub fn link(t: &str) -> bool {
     t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
 }
 
+/// Un file da cui l'officina sa fare un'app: un pacchetto Debian o Fedora, un installer.
+pub fn pacchetto(nome: &str) -> bool {
+    matches!(estensione(nome).as_str(), "deb" | "rpm" | "sh")
+}
+
 /// Un'installazione in corso. Buttarla la ferma.
 pub struct Officina {
     run: Run,
@@ -161,29 +177,29 @@ pub struct Officina {
 }
 
 impl Officina {
-    /// `cosa`: il nome di un programma di Ubuntu, o un link; o `deb`, un pacchetto della persona.
-    pub fn nuova(fs: &mut Fs, cosa: &str, deb: Option<Vec<u8>>) -> Result<Officina, String> {
+    /// `cosa`: il nome di un programma di Ubuntu, o un link; o il nome di un file della persona, che è `file`.
+    pub fn nuova(fs: &mut Fs, cosa: &str, file: Option<Vec<u8>>) -> Result<Officina, String> {
         let h = hooks().filter(|h| !h.officina.is_empty()).ok_or("Questo computer non può installare programmi Linux.")?;
         if pacchetti::coda(&[]).is_none() {
             return Err("Prima installa HaikuOS su un disco: qui non c'è dove tenere le app.".into());
         }
-        if deb.is_none() && !link(cosa) && (cosa.is_empty() || !cosa.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c)) || cosa.ends_with(".deb")) {
+        if file.is_none() && !link(cosa) && (cosa.is_empty() || !cosa.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c)) || pacchetto(cosa)) {
             return Err(format!("«{cosa}» non è il nome di un programma, né il link di un progetto GitHub."));
         }
         let elf = web::inflate::gzip_decompress(h.officina, 8 << 20).map_err(|_| "L'officina è rovinata.")?;
         let mut root = Root::new("user", CASA);
         let put = |root: &mut Root, p: &str, b, x| root.tree.put(p, What::File, b, x).map(|_| ()).map_err(|_| String::from("memoria finita"));
         put(&mut root, "/usr/bin/officina", elf, true)?;
-        let arg = if deb.is_some() { "/tmp/app.deb" } else { cosa };
-        if let Some(b) = deb {
-            put(&mut root, arg, b, false)?;
+        let arg = if file.is_some() { format!("/tmp/{}", cosa.rsplit('/').next().unwrap_or(cosa)) } else { cosa.into() };
+        if let Some(b) = file {
+            put(&mut root, &arg, b, false)?;
         }
         let nomi = pacchetti::nomi_del_sistema().collect::<Vec<_>>().join(";");
         let mut env = Vec::from([("HAIKU_NOMI".into(), nomi)]);
         if !h.github.is_empty() {
             env.push(("HAIKU_GITHUB".into(), h.github.into()));
         }
-        let args = ["officina", "--chiedi", arg].map(String::from);
+        let args = ["officina", "--chiedi", &arg].map(String::from);
         let mut run = Run::start(fs, root, "officina", "/usr/bin/officina", &args, &env, "/", None, None)?;
         run.di_sistema = true;
         let mut b = Banco::default();
@@ -224,17 +240,29 @@ impl Officina {
     }
 }
 
+/// Gli attrezzi del cantiere non restano nel sistema né nell'app.
+pub const ATTREZZI: &str = "Ci vuole qualche minuto, poi gli attrezzi spariscono";
+
 impl Scheda {
-    /// «10 pezzi · 4,9 MB da scaricare».
+    /// «Si compila qui, da codice in Rust».
+    pub fn fare(&self) -> String {
+        if self.fare == "sh" {
+            return crate::lang::tr("Lo script gira qui, in un sistema vuoto").into();
+        }
+        format!("{} {}", crate::lang::tr("Si compila qui, da codice in"), self.fare)
+    }
+
+    /// «Versione 3.3.0 · 10 pezzi · 4,9 MB da scaricare».
     pub fn pesa(&self) -> String {
         let tr = crate::lang::tr;
-        format!("{} {} · {} {}", self.pezzi, tr(if self.pezzi == 1 { "pezzo" } else { "pezzi" }), crate::fs::human_size(self.byte), tr("da scaricare"))
+        let v = if self.versione.is_empty() { String::new() } else { format!("{} {} · ", tr("Versione"), self.versione) };
+        format!("{v}{} {} · {} {}", self.pezzi, tr(if self.pezzi == 1 { "pezzo" } else { "pezzi" }), crate::fs::human_size(self.byte), tr("da scaricare"))
     }
 }
 
-/// «htop 3.3.0 · 10 pezzi · 4,9 MB da scaricare».
+/// «htop · Versione 3.3.0 · 10 pezzi · 4,9 MB da scaricare».
 impl core::fmt::Display for Scheda {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{} {} · {}", self.nome, self.versione, self.pesa())
+        write!(f, "{} · {}", self.nome, self.pesa())
     }
 }

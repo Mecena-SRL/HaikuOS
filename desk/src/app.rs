@@ -220,7 +220,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
-    } else if matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || ext.eq_ignore_ascii_case("deb") || crate::exe::is_exe(k, name)) {
+    } else if matches!(k, Kind::Text(_) | Kind::Code(_)) && ext.eq_ignore_ascii_case("sh")
+        || matches!(k, Kind::Office(_)) && (crate::pacchetti::est(name).is_some() || crate::officina::pacchetto(name) || crate::exe::is_exe(k, name)) {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
@@ -313,6 +314,8 @@ pub enum Req {
     /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
     /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
     Tab(AppKind, String),
+    /// Riapre l'ultima scheda chiusa, nel fascicolo di chi lo chiede (Ctrl+Maiusc+T).
+    Riapri,
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -341,6 +344,8 @@ pub enum Req {
     Proprieta(Id),
     /// La casella di Cerca del titolo (`App::cerca`) prende i tasti (`true`) o li lascia.
     Cerca(bool),
+    /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
+    Luce(AppKind, Option<bool>),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -359,7 +364,7 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
     let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
-        Kind::Audio { seed, .. } => (3, 0, *seed),
+        Kind::Audio { seed, dati, .. } if dati.is_empty() => (3, 0, *seed),
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -387,7 +392,7 @@ impl Thumbs {
             }
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }
@@ -494,12 +499,16 @@ pub struct Ctx<'a> {
     pub reqs: &'a mut Vec<Req>,
     /// App predefinite scelte dalla persona: estensione e app (Impostazioni › App predefinite).
     pub predefinite: &'a [(String, AppKind)],
+    /// App con una luce loro (Impostazioni › Aspetto): sempre scura (vero) o sempre chiara.
+    pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
     /// Avvisi nell'elenco.
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// È aperto un menu a lista.
+    pub menu: bool,
     /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
     pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -580,6 +589,8 @@ pub enum Cursor {
     Cross,
     /// La freccia col più: portando con Ctrl si copia.
     Copy,
+    /// La freccia con l'anello che gira (a che punto è, 0..12): il foglio non risponde da 2 s.
+    Attesa(u8),
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -631,6 +642,32 @@ pub struct Lavoro {
     pub percento: u8,
 }
 
+/// Una cosa che riguarda tutto il foglio («Il documento è nel Cestino»): segno, frase, un verbo solo e, se
+/// si può lasciar perdere, la ×. Non copre niente e non ferma il lavoro.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fascia {
+    pub sym: Sym,
+    pub testo: String,
+    /// Fondo ambra invece che di luce: c'è da stare attenti.
+    pub avviso: bool,
+    pub verbo: Option<(String, u16, crate::ui::Peso)>,
+    /// La ×: il comando da dare all'app, o 0 se basta toglierla.
+    pub chiudi: Option<u16>,
+}
+
+/// Che cosa un'app può volere per il suo foglio (`App::chiede`).
+pub enum Chiede {
+    /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
+    Misura(i32, i32, bool),
+    /// Un altro foglio.
+    Apri(alloc::boxed::Box<dyn App>),
+    /// Davanti agli altri.
+    Davanti,
+    /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
+    Menu(Vec<MenuItem>, i32, i32),
+    Chiudi,
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -641,7 +678,15 @@ pub trait App {
     fn keep(&self) -> Option<String> {
         None
     }
+    /// La cartella che si guarda (File): il foglio si ritrova lì dopo il riavvio.
+    fn qui(&self) -> Option<Id> {
+        None
+    }
     fn title(&self, fs: &Fs) -> String;
+    /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
+    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+        None
+    }
     /// I lavori lunghi in corso: il sistema li mostra nella barra in alto, mai in una finestra che blocca.
     fn lavori(&self) -> Vec<Lavoro> {
         Vec::new()
@@ -664,6 +709,10 @@ pub trait App {
     /// Segno della linguetta al posto dell'icona dell'app: iniziale, fondo e inchiostro (Browser:
     /// la tessera del sito).
     fn tile(&self) -> Option<(String, u32, u32)> {
+        None
+    }
+    /// Segno del foglio fra le schede fissate, al posto dell'icona dell'app (File: la cartella).
+    fn segno(&self, _fs: &Fs) -> Option<crate::icons::Sym> {
         None
     }
     /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
@@ -731,6 +780,8 @@ pub trait App {
         Vec::new()
     }
     fn menu(&mut self, _cx: &mut Ctx, _id: u16) {}
+    /// I menu del foglio si stanno aprendo: chi ospita un programma glieli fa rimettere a posto.
+    fn menu_apre(&mut self) {}
     /// Punto dell'oggetto scelto, per il menu da tastiera (tasto Menu, Maiusc+F10).
     fn anchor(&self) -> Option<(i32, i32)> {
         None
@@ -745,6 +796,24 @@ pub trait App {
     fn selected(&self) -> Option<Id> {
         None
     }
+    /// Quello che l'app vuole per il suo foglio, una cosa alla volta (chi ospita un programma con le finestre sue).
+    fn chiede(&mut self) -> Option<Chiede> {
+        None
+    }
+    /// Il foglio si può chiudere; falso se ci pensa l'app (il programma ospitato chiede di salvare).
+    fn chiudi(&mut self) -> bool {
+        true
+    }
+    /// I menu e gli elenchi che un programma ospitato tiene aperti: stanno sopra a tutto e possono uscire dal foglio.
+    /// Li disegna `draw_sopra`; lì il puntatore è dell'app.
+    fn sopra(&self) -> alloc::vec::Vec<Rect> {
+        alloc::vec::Vec::new()
+    }
+    fn draw_sopra(&mut self, _p: &mut Painter, _n: usize, _rad: i32) {}
+    /// Il foglio non cambia misura.
+    fn rigida(&self) -> bool {
+        false
+    }
     /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola; sul
     /// telefono a tasti le cifre diventano lettere a tocchi ripetuti, `tastierino.rs`).
     fn typing(&self) -> bool {
@@ -754,6 +823,10 @@ pub trait App {
     /// rilascio li fa il sistema (`desk/porta.rs`).
     fn carried(&self) -> Option<(Vec<Id>, Rect)> {
         None
+    }
+    /// Vero se in (x, y) c'è un file che si può prendere.
+    fn si_porta(&self, _x: i32, _y: i32) -> bool {
+        false
     }
     /// Disegna in `r` la cosa presa, sollevata dentro il foglio: il sistema mette la carta sotto.
     fn paint_carried(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
@@ -766,6 +839,10 @@ pub trait App {
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
+        false
+    }
+    /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
+    fn attesa(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).
@@ -801,6 +878,17 @@ pub trait App {
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// I pezzi della riga degli strumenti (`toolbar`) che la persona può togliere dal titolo («Personalizza
+    /// la barra…»): nome e segno. Il loro posto lo sa l'app.
+    fn pezzi(&self) -> Vec<MenuItem> {
+        Vec::new()
+    }
+    /// Quelli tolti: la riga si misura e si disegna senza.
+    fn senza(&mut self, _tolti: &[u16]) {}
+    /// Il pezzo sotto (x, y), per portarlo via.
+    fn pezzo_in(&self, _x: i32, _y: i32) -> Option<u16> {
+        None
+    }
     /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
     /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
     /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
@@ -817,7 +905,7 @@ pub trait App {
         None
     }
     /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
-    /// cursore col clic, sceglie, copia. Le app a cuore scrivono sempre in fondo e dicono `None`.
+    /// cursore col clic, sceglie, copia. Per le app a cuore lo tiene `apps/caselle.rs`.
     fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
         None
     }
