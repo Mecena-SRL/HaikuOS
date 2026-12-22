@@ -357,6 +357,10 @@ impl Monolith {
         if let Some(f) = self.front.get_mut(app as usize) {
             *f = Front::default();
         }
+        // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
+        if let Some(w) = self.win.0.get_mut(app as usize) {
+            w.fill(0);
+        }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
@@ -646,6 +650,14 @@ mod tests {
         m.call(APP, &mut sp, 0x1000_0010, 0x1000_4800);
         assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
         assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
+    }
+
+    #[test]
+    fn la_finestra_di_prima_non_passa_alla_nuova_app() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        m.win.0[APP as usize].fill(7);
+        assert!(m.launch(APP, &TEST_APP));
+        assert!(m.win.0[APP as usize].iter().all(|&b| b == 0));
     }
 
     #[test]

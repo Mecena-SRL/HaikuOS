@@ -338,6 +338,10 @@ pub extern "C" fn kmain() -> ! {
             None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
         });
     }
+    // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
+    if mem::big_heap() {
+        gpus::start(cores);
+    }
     // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {
         gpus::bench(f);

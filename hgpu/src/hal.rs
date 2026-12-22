@@ -11,6 +11,9 @@
 //! - Un errore di `submit` vuol dire che niente è partito; un invio troppo lungo dà `NoSpace`, e
 //!   chi lo manda lo divide. Un errore di `poll` vuol dire che la scheda si è fermata: gli invii
 //!   non ancora segnalati sono persi e li rifà il monolite.
+//! - Fa eccezione `Program`: un programma è uscito dai suoi buffer (dove legge zero e non scrive)
+//!   o girava senza fine. La scheda va avanti e il punto arriva lo stesso; `poll` lo dice una volta,
+//!   se la scheda se ne accorge.
 //! - Niente heap. I riferimenti hanno una generazione: uno scaduto dà `Handle`, mai la cosa di
 //!   un altro.
 
@@ -89,6 +92,10 @@ impl<T, const N: usize> Slab<T, N> {
 
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter().filter_map(|s| s.1.as_ref())
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.0.iter_mut().filter_map(|s| s.1.as_mut())
     }
 }
 
@@ -178,7 +185,7 @@ impl Lines {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     Cpu,
     /// GPU di una macchina virtuale.
@@ -198,6 +205,8 @@ pub enum Isa {
     Tgsi,
     /// NVIDIA Maxwell e Pascal.
     Sm50,
+    /// Più schede insieme, ognuna con la sua.
+    Mixed,
 }
 
 /// Tipi di lavoro: ciò che una coda sa fare, e le fasi di una barriera.
@@ -344,11 +353,16 @@ impl Code<'_> {
 }
 
 impl Uso {
+    /// I fili `first .. first + threads` stanno ognuno nel suo tratto, uno dopo l'altro.
+    pub fn apart(self, first: u32, threads: u64) -> bool {
+        matches!(self, Uso::Suo { passo } if passo % 4 == 0 && (first as u64 + threads) * passo as u64 <= 1 << 32)
+    }
+
     /// Quali dei `len` byte di un buffer toccano i fili `first .. first + threads`: da, a.
     pub fn range(self, first: u32, threads: u64, len: u64) -> (u64, u64) {
         match self {
             Uso::Nessuno => (0, 0),
-            Uso::Suo { passo } if passo % 4 == 0 && (first as u64 + threads) * passo as u64 <= 1 << 32 => {
+            Uso::Suo { passo } if self.apart(first, threads) => {
                 let at = |t: u64| (t * passo as u64).min(len);
                 (at(first as u64), at(first as u64 + threads))
             }
