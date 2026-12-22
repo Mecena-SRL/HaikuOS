@@ -96,9 +96,18 @@ controllata su 450 funzioni di librerie vere (senza eseguirle), l'esecuzione su 
 
 Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
 
+**Librerie a programma avviato.** `LoadLibrary` trova una `.dll` accanto al programma, nella cartella in cui si è o in quelle date con
+`SetDllDirectory`, con le sue dipendenze, e la avvia (`HaikuLoad` in `win.rs`, `hcrt/src/start.rs`). Una libreria con codice resta in
+memoria fino alla fine anche dopo `FreeLibrary`. Le nostre DLL non hanno i numeri di quelle di Windows: chi importa per numero passa
+da `by_number` in `pe.rs`.
+
+**Il registro** (`hcrt/src/reg.rs`) è uno per app: un file nella sua casa finta (`C:\home\user\.registro`) a cui si aggiunge in coda, quindi un
+programma installato ritrova le sue impostazioni e non vede quelle degli altri. Parte vuoto: non racconta niente del computer.
+Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`.
+
 **Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
-C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
-rete, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
+rete, porte seriali, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
@@ -120,6 +129,9 @@ Tre pezzi, e il sistema vede solo punti ed eventi:
    testo (con i caratteri di HaikuOS, nella sua `C:\Windows\Fonts`), figure, immagini, cursori. Un suo difetto non tocca il sistema.
    **I controlli** sono scritti da noi con l'aspetto di HaikuOS: pulsanti, spunte e scritte (`ctl.rs`), caselle di testo (`edit.rs`),
    barre (`scroll.rs`), elenchi (`list.rs`), menu a tendina (`combo.rs`), finestre di dialogo e avvisi (`dlg.rs`), appunti (`clip.rs`).
+   Quelli di `comctl32`: barra degli strumenti (`tools.rs`) con le figure di sempre disegnate da noi, cartellini (`tips.rs`), schede
+   (`tabs.rs`), cursore, frecce, avanzamento e riga di stato (`bars.rs`), elenchi a colonne e a icone (`view.rs`, `header.rs`), alberi
+   (`tree.rs`), elenchi di immagini e procedure messe una sull'altra (`common.rs`).
 2. **Nel cuscinetto**, `cushion/src/screen.rs`: per ogni finestra i punti da mostrare, e gli eventi di tastiera e mouse che il programma
    non ha ancora preso. Non sa niente di Windows: è lo stesso delle app Linux (§0.3).
 3. **Nella scrivania**, `desk/src/apps/finestre.rs`: il programma è uno e ogni sua finestra è un foglio, con titolo, posto e misura di
@@ -137,17 +149,27 @@ che dice chi lo chiede. Il programma dalla sua sandbox vede solo i file scelti, 
 funziona: rinominato, il contenuto arriva nella cartella vera. Un file che il programma scrive lì accanto con un altro nome, invece,
 resta nella sandbox e si perde quando finisce. La richiesta (`screen::Pick`) non sa niente di Windows: può servire anche alle app Linux.
 
+**Una cartella** (`SHBrowseForFolder`, `IFileDialog`; `apps/huser/src/shell.rs`) si sceglie nello stesso posto, e la finestra dice che il programma
+vedrà e potrà cambiare tutto quello che c'è dentro. **Il carattere e il colore** (`pick.rs`) sono finestre nostre dentro il programma.
+
 **Scelte nostre:** la cornice è sempre quella di HaikuOS, quindi per il programma la finestra è tutta contenuto; i colori sono quelli di
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Fin qui girano** quattro programmi nostri: `apps/win/finestra.c` (disegno, testo, tastiera, mouse, timer, riquadri, una seconda finestra) e
-`apps/win/controlli.c` (un dialogo con uno di ogni controllo, e un avviso), `apps/win/menu.c`, `apps/win/apri.c`. Nessun programma con le
-finestre fatto da altri è ancora stato provato fino in fondo. **Mancano** `LoadLibrary` a programma avviato, il registro, `comctl32`
-(barre di strumenti e di stato, alberi, schede), la stampa, la scelta di una cartella e Apri e Salva nella forma nuova (`IFileDialog`).
-Elenchi a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows` e `apri_e_salva_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini), `x86/scripts/test-hpk.sh` nel kernel.
+**Programmi veri**, compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (non ancora nel kernel, né su un PC vero):
+
+| Programma | Che cosa si è provato |
+|---|---|
+| Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
+| PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
+| PuTTY 0.83 | pagine delle impostazioni, sessione salvata nel registro, carattere e colore; **non si collega**: manca la rete |
+
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli}.c`. **Mancano** la stampa, l'area di notifica
+e aprire file e siti con altre app (`ShellExecute`). I file accanto a un `.exe` che non sono librerie importate (plugin, dati) non entrano ancora nel `.hwin`.
+Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
+(`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows` e `scegli_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 
@@ -161,19 +183,24 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 2. **Nell'officina**: chi usa GTK 3 e 4, Qt 5 e 6 o SDL porta con sé anche le icone, le impostazioni e il pezzo che parla Wayland.
    Restano fuori scheda video, D-Bus e servizi (`SENZA`). L'app parte da `usr/lib/haiku/avvia`, che la prima volta prepara gli
    elenchi (schemi, immagini, tipi di file) che di solito prepara l'installazione, e dice alle librerie di disegnare col processore.
-3. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
+3. **Apri e Salva** (`cushion/src/dbus.rs`): l'app trova un D-Bus con un servizio solo, quello con cui le app Linux chiedono un file
+   (`org.freedesktop.portal.FileChooser`). Diventa un `screen::Pick`, come per Windows: si apre la finestra File, e l'app vede solo il file
+   scelto. GTK 4 e Qt lo usano da sé; le app GTK 3 con una finestra loro ci passano con `apps/hgtk` (9 KB, `LD_PRELOAD`).
+4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
 **Installate da Ubuntu e usate davvero** (banco di prova: apertura, scrittura, menu, dialoghi, misura, copia e incolla): Galculator e
-Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU: Galculator, installata e riaperta dopo un riavvio.
-Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
+Mousepad (GTK 3), calcolatrice di GNOME (GTK 4), KCalc (Qt 5). **Nel kernel**, in QEMU, installate e riaperte dopo un riavvio: Galculator, e
+Mousepad, che salva nei Documenti.
+Aprono e salvano nei Documenti, installate allo stesso modo: Mousepad (GTK 3), editor di testo di GNOME (GTK 4), FeatherPad (Qt 5); solo
+aprendole sul banco anche gedit e Geany. Mai provate su un PC vero. SDL e Qt 6: scritti, non ancora provati.
 
-**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Apri e Salva
-vedono solo la casa dell'app e i file che le si danno («Apri con», trascinati sull'icona): quelli di sistema sono il prossimo passo.
+**Non c'è:** X11 (chi sa solo quello si rifiuta, dicendolo), accelerazione video, audio, trascinamento fra app, notifiche. Scegliere una
+cartella intera resta alla finestra dell'app, che vede solo la sua casa; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 **Peso:** 114 MB Galculator, 161 KCalc, quasi tutto librerie che Kintsugi tiene una volta sola per tutte le app.
 
 Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza librerie; `prova` per un'app a scelta), `canali` in
-`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad SCRIVI=ciao FOTO=cartella`),
+`cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
 ## 1. Proposta raccomandata

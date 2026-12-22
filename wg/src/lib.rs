@@ -1,9 +1,13 @@
 //! WireGuard sans-io: handshake Noise IKpsk2 e trasporto (protocollo di wireguard.com/protocol).
 //! X25519 (curve25519-dalek), ChaCha20-Poly1305, BLAKE2s: crittografia di RustCrypto/dalek,
-//! niente scritto a mano. Nessun I/O, nessun heap: il chiamante passa byte, casualità e tempo.
+//! niente scritto a mano. Nessun I/O, nessun heap (tranne `conf`, che legge i file): il chiamante passa byte, casualità e tempo.
 //! Il PSK è l'aggancio per lo scambio post-quantum (stile Rosenpass), da aggiungere.
 //! Non c'è ancora la risposta "cookie" sotto carico: mac2 si accetta ma non si richiede.
 #![no_std]
+
+extern crate alloc;
+
+pub mod conf;
 
 use blake2::digest::consts::U16;
 use blake2::digest::{FixedOutput, KeyInit, Update};

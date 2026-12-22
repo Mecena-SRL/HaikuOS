@@ -1,6 +1,6 @@
 //! Socket Unix con un nome (un file, o un nome astratto) e descrittori che passano da un processo all'altro
 //! (`SCM_RIGHTS`). Collegati, sono come una `socketpair`: due pipe. Un nome vale dentro la sessione.
-//! Chi si collega a `wayland::PATH` parla con noi. Non ci sono: datagrammi, `SCM_CREDENTIALS`.
+//! Chi si collega a `wayland::PATH` o a `dbus::PATH` parla con noi. Non ci sono: datagrammi, `SCM_CREDENTIALS`.
 use super::sys::{le, pack, tube};
 use super::*;
 
@@ -83,6 +83,8 @@ impl Session {
                 if s == wayland::PATH && self.screen.size.0 > 0 {
                     let pid = self.tasks[t].pid;
                     self.way.enter(pid, s2, x);
+                } else if s == dbus::PATH && self.screen.size.0 > 0 {
+                    self.bus.enter(self.tasks[t].pid, s2, x);
                 } else {
                     let key = if s.starts_with('\0') { s } else { format!("{}", self.id(w, t, -100i64 as u64, &s, true)?) };
                     let n = self.names.iter().find(|n| n.0 == key).and_then(|n| n.1.upgrade()).ok_or(ECONNREFUSED)?;

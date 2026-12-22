@@ -25,6 +25,7 @@ use haiku_cpu::vuln::{self, Vuln};
 use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::idt::{self, Frame, Head, CPUS, KERNEL_CS, KERNEL_DS, NGATES};
 use crate::paging;
+use crate::spectre::{retpoline_call, retpoline_jmp};
 
 /// Pagine della finestra: le prime quattro sono dei programmi Linux (`linux.rs`).
 const WIN: u64 = crate::linux::WIN;
@@ -106,7 +107,8 @@ global_asm!(
     "cld",
     "mov r13, rbp",
     fpu_in!(),
-    "call [r13 + {htab} + 255 * 8]",
+    "mov rax, [r13 + {htab} + 255 * 8]",
+    retpoline_call!("rax"),
     fpu_out!(),
     "mov rsp, r12",
     "verw word ptr [r13 + 8]",
@@ -149,7 +151,7 @@ global_asm!(
     "sub rax, rdx",
     "movabs rdx, {code}",
     "add rax, rdx",
-    "jmp rax",
+    retpoline_jmp!("rax"),
     "2: verw word ptr [rip + KP_SEL]",
     "pop rdx", "pop rcx", "pop rax",
     "iretq",
@@ -218,15 +220,21 @@ pub fn vulnerable() -> Vuln {
         d.copy_from_slice(&r.to_le_bytes());
     }
     let edx7 = if l0.eax >= 7 { __cpuid_count(7, 0).edx } else { 0 };
-    let caps = if edx7 & vuln::HAS_ARCH_CAPS != 0 {
+    vuln::x86(&v, edx7, arch_caps())
+}
+
+/// `IA32_ARCH_CAPABILITIES`, 0 se la CPU non ce l'ha.
+pub fn arch_caps() -> u64 {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    let edx7 = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).edx } else { 0 };
+    if edx7 & vuln::HAS_ARCH_CAPS != 0 {
         let (lo, hi): (u32, u32);
         // SAFETY: la CPU dichiara il registro.
         unsafe { asm!("rdmsr", in("ecx") vuln::ARCH_CAPS_MSR, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
         (hi as u64) << 32 | lo as u64
     } else {
         0
-    };
-    vuln::x86(&v, edx7, caps)
+    }
 }
 
 /// NMI e guasti gravi, sullo stack del kernel apposito.

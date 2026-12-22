@@ -168,6 +168,10 @@ pub fn poll() {
     let now = nic::now_ms();
     // Un ascolto per scheda con indirizzo e per servizio acceso.
     for idx in 0..nic::all().len() {
+        // Dalla VPN client si esce soltanto: chi sta dall'altra parte non vede i servizi di questo NAS.
+        if crate::vpn::iface() == Some(idx) {
+            continue;
+        }
         let has_ip = nic::with(idx, |i| i.link.lease.is_some()).unwrap_or(false);
         for (kind, on, id) in [(0u8, dav, DAV), (1, sftp, SFTP), (2, hnet, HNET)] {
             if has_ip && on && !n.listen.iter().any(|(i, _, k)| *i == idx && *k == kind) {

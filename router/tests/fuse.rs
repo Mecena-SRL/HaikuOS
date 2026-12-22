@@ -80,7 +80,7 @@ fn preferenze_per_app_e_tunnel() {
     assert_eq!(f.pick(Class::Normal, Prefer::Only(Medium::Cable)), Some(0));
     for _ in 0..10 {
         let i = f.pick(Class::Normal, Prefer::Avoid(Medium::Wifi)).unwrap();
-        assert!(i == 0 || i == 3);
+        assert_eq!(i, 0, "il tunnel si usa solo se chiesto");
         f.open(i);
     }
     f.link_mut(0).unwrap().healthy = false;
@@ -125,4 +125,27 @@ fn misura_della_velocita_e_della_capacita() {
     assert_eq!(f.link(1).unwrap().rate_bps, 0);
     f.close(1);
     assert_eq!(f.link(1).unwrap().flows, 0);
+}
+
+#[test]
+fn senza_modem_e_mai_sul_tunnel() {
+    let mut f = Fuse::new();
+    for (i, m) in [Medium::Usb, Medium::Cellular, Medium::Tunnel, Medium::Wifi].into_iter().enumerate() {
+        f.add(i, m);
+        let l = f.link_mut(i).unwrap();
+        l.up = true;
+        l.healthy = true;
+    }
+    for c in [Class::Interactive, Class::Normal, Class::Bulk] {
+        assert_eq!(f.pick(c, Prefer::NoModem), Some(3));
+    }
+    // Cade il Wi-Fi: meglio USB o modem che niente, ma non il tunnel.
+    f.link_mut(3).unwrap().healthy = false;
+    assert!(matches!(f.pick(Class::Normal, Prefer::NoModem), Some(0) | Some(1)));
+    f.link_mut(0).unwrap().healthy = false;
+    f.link_mut(1).unwrap().healthy = false;
+    for p in [Prefer::Any, Prefer::NoModem, Prefer::Avoid(Medium::Tunnel)] {
+        assert_eq!(f.pick(Class::Normal, p), None);
+    }
+    assert_eq!(f.pick(Class::Normal, Prefer::Only(Medium::Tunnel)), Some(2));
 }

@@ -49,7 +49,7 @@ fn finestra() {
 
 /// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
 /// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
-/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `p` aspetta, `x` chiude. Uno ogni volta che è tutto fermo.
+/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
 #[test]
 #[ignore]
 fn prova() {
@@ -81,6 +81,9 @@ fn prova() {
             return;
         }
         (calmo, giri) = (0, 0);
+        if let Some((id, p)) = &s.screen.pick {
+            println!("chiede un file per {id}: {p:?}");
+        }
         if std::mem::take(&mut s.screen.copied) {
             println!("copiato: «{}»", s.screen.clip);
         }
@@ -93,7 +96,7 @@ fn prova() {
         }
         let id = s.screen.windows.get(i.unwrap_or(usize::MAX)).or(s.screen.windows.last()).unwrap().id;
         let k = |i: usize| v.get(i).map_or(0, |v| v.parse::<i32>().unwrap());
-        let (x, y) = if matches!(v[0], "t" | "a") { (0, 0) } else { (k(1), k(2)) };
+        let (x, y) = if matches!(v[0], "t" | "a" | "f") { (0, 0) } else { (k(1), k(2)) };
         let mut b = |which, down| s.screen.send(id, Event::Button { x, y, which, down });
         match v[0] {
             "m" => s.screen.send(id, Event::Move { x, y }),
@@ -106,8 +109,14 @@ fn prova() {
             "k" => [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: x as u8, char: 0, down, mods: y as u8 })),
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
+            "o" => s.screen.send(id, Event::Focus(x != 0)),
             "l" => s.screen.send(id, Event::Place { x, y }),
             "a" => s.screen.clip = v[1..].join(" "),
+            "f" => {
+                let Some((id, _)) = s.screen.pick.take() else { return println!("nessuno chiede un file") };
+                s.screen.picked = v[1..].iter().map(|f| f.to_string()).collect();
+                s.screen.send(id, Event::Picked { n: v.len() as u16 - 1, kind: 0 });
+            }
             _ => s.screen.send(id, Event::Close),
         }
     });

@@ -1640,7 +1640,7 @@ impl App for Files {
     fn title(&self, fs: &Fs) -> String {
         match &self.scelta {
             Some(s) if !s.q.title.is_empty() => s.q.title.clone(),
-            Some(s) => if s.q.save { say("Salva", "Save") } else { say("Apri", "Open") }.into(),
+            Some(s) => if s.q.save { say("Salva", "Save") } else if s.q.folder { say("Scegli una cartella", "Choose a folder") } else { say("Apri", "Open") }.into(),
             None => Self::dir_name(fs, self.pane().dir),
         }
     }

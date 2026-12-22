@@ -182,6 +182,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             // Il puntatore è uscito.
             if kind == 1 && !cap && (a < 0 || b < 0) {
                 left(0);
+                tips::moved(0, (0, 0));
                 return None;
             }
             if kind == 3 {
@@ -218,6 +219,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             if !cap {
                 send(h, 0x20, h, part & 0xFFFF | (m as isize) << 16);
             }
+            let o = st(|s| paint::on_screen(s, h));
+            tips::moved(if kind == 1 { h } else { 0 }, (at.0 - o.0, at.1 - o.1));
             // Fuori dalla zona interna: gli stessi messaggi, con la parte e le coordinate dello schermo.
             if part != 1 {
                 return Some(Msg { hwnd: h, msg: m - 0x160, w: part as usize, l: xy(at.0, at.1), ..Msg::default() });
@@ -586,6 +589,51 @@ w! {
             _ => -1,
         }
     }
+    /// Il carattere di un tasto: se è l'ultimo premuto lo sa la scrivania, per qualunque tastiera; di un altro, lettere e cifre.
+    fn ToUnicodeEx(k: u32, _scan: u32, keys: *const u8, to: *mut u16, n: i32, _how: u32, _l: usize) -> i32 {
+        let on = |i: usize| *keys.add(i) & 0x80 != 0;
+        let c = match st(|s| { let q = mine(s); if q.last.w as u32 == k { q.char } else { 0 } }) {
+            0 => match k {
+                0x41..=0x5A if on(0x11) => k - 0x40,
+                0x41..=0x5A => k + if on(0x10) != (*keys.add(0x14) & 1 != 0) { 0 } else { 32 },
+                0x30..=0x39 | 0x20 | 0x0D | 8 | 9 | 27 if !on(0x11) => k,
+                _ => return 0,
+            },
+            c => c,
+        };
+        let mut b = [0; 2];
+        let v = char::from_u32(c).map_or(&[][..], |c| c.encode_utf16(&mut b));
+        if v.len() as i32 > n { return 0; }
+        core::ptr::copy_nonoverlapping(v.as_ptr(), to, v.len());
+        v.len() as i32
+    }
+    fn ToUnicode(k: u32, scan: u32, keys: *const u8, to: *mut u16, n: i32, how: u32) -> i32 { ToUnicodeEx(k, scan, keys, to, n, how, 0) }
+    /// Due byte al massimo: quello che in UTF-8 è più lungo non ci sta.
+    fn ToAsciiEx(k: u32, scan: u32, keys: *const u8, to: *mut [u8; 2], how: u32, l: usize) -> i32 {
+        let mut b = [0u16; 2];
+        let n = ToUnicodeEx(k, scan, keys, b.as_mut_ptr(), 2, how, l);
+        let v = narrow(&b[..n.max(0) as usize]);
+        if v.len() > 2 { return 0; }
+        v.iter().enumerate().for_each(|(i, c)| (*to)[i] = *c);
+        v.len() as i32
+    }
+    fn ToAscii(k: u32, scan: u32, keys: *const u8, to: *mut [u8; 2], how: u32) -> i32 { ToAsciiEx(k, scan, keys, to, how, 0) }
+    // Scrivere una lettera in più tempi (`imm32`) lo fa la scrivania: al programma arriva già intera.
+    fn ImmGetContext(_h: Hwnd) -> usize { 0 }
+    fn ImmReleaseContext(_h: Hwnd, _c: usize) -> i32 { 1 }
+    fn ImmAssociateContext(_h: Hwnd, _c: usize) -> usize { 0 }
+    fn ImmAssociateContextEx(_h: Hwnd, _c: usize, _f: u32) -> i32 { 1 }
+    fn ImmGetCompositionStringW(_c: usize, _i: u32, _to: usize, _n: u32) -> i32 { 0 }
+    fn ImmSetCompositionFontA(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCompositionFontW(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCompositionWindow(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCandidateWindow(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmNotifyIME(_c: usize, _a: u32, _i: u32, _v: u32) -> i32 { 0 }
+    fn ImmGetOpenStatus(_c: usize) -> i32 { 0 }
+    fn ImmSetOpenStatus(_c: usize, _on: i32) -> i32 { 0 }
+    fn ImmGetVirtualKey(_h: Hwnd) -> u32 { 0xE5 }
+    fn ImmIsIME(_l: usize) -> i32 { 0 }
+    fn ImmGetDefaultIMEWnd(_h: Hwnd) -> Hwnd { 0 }
     fn VkKeyScanA(c: u8) -> i16 { VkKeyScanW(c as u16) }
     fn GetDoubleClickTime() -> u32 { 500 }
 }

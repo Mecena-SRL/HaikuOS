@@ -1,0 +1,229 @@
+//! `shell32` e `ole32` dove serve la persona: scegliere una cartella, e Apri e Salva nella forma nuova (`IFileDialog`).
+//! Il programma riceve oggetti COM: un puntatore a una tabella di funzioni, il conto di chi li tiene, e il resto.
+use crate::comdlg::{ask, lines, Ask};
+use crate::*;
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemAlloc(n: usize) -> *mut u8;
+}
+#[link(name = "shell32")]
+extern "system" {
+    fn ILCreateFromPathW(p: *const u16) -> *mut u8;
+}
+
+const NO_INTERFACE: i32 = 0x8000_4002u32 as i32;
+const NOT_IMPL: i32 = 0x8000_4001u32 as i32;
+const FAIL: i32 = 0x8000_4005u32 as i32;
+const CANCEL: i32 = 0x8007_04C7u32 as i32;
+const NO_CLASS: i32 = 0x8004_0154u32 as i32;
+
+type Guid = u128;
+/// Come si scrive un GUID, e come sta in memoria.
+const fn guid(a: u32, b: u16, c: u16, d: u64) -> Guid {
+    a as u128 | (b as u128) << 32 | (c as u128) << 48 | (d.swap_bytes() as u128) << 64
+}
+const OPEN: Guid = guid(0xDC1C_5A9C, 0xE88A, 0x4DDE, 0xA5A1_60F8_2A20_AEF7);
+const SAVE: Guid = guid(0xC0B4_E2F3, 0xBA21, 0x4773, 0x8DBA_335E_C946_EB8B);
+const UNKNOWN: Guid = guid(0, 0, 0, 0xC000_0000_0000_0046);
+const I_MODAL: Guid = guid(0xB4DB_1657, 0x70D7, 0x485E, 0x8E3E_6FCB_5A5C_1802);
+const I_DIALOG: Guid = guid(0x42F8_5136, 0xDB7E, 0x439C, 0x85F1_E407_5D13_5FC8);
+const I_OPEN: Guid = guid(0xD57C_7288, 0xD4AD, 0x4768, 0xBE02_9D96_9532_D960);
+const I_SAVE: Guid = guid(0x84BC_CD23, 0x5FDE, 0x4CDB, 0xAEA4_AF64_B83D_78AB);
+const I_ITEM: Guid = guid(0x4382_6D1E, 0xE718, 0x42EE, 0xBC55_A1E2_61C3_7BFE);
+const I_ITEMS: Guid = guid(0xB63E_A76D, 0x1F85, 0x456F, 0xA19C_4815_9EFA_858B);
+
+/// La finestra per scegliere, com'è adesso.
+#[derive(Default)]
+struct Dialog { q: Ask, options: u32, got: Vec<Vec<u16>> }
+enum What { Dialog(Dialog), Item(Vec<u16>), Items(Vec<Vec<u16>>) }
+#[repr(C)]
+pub struct Obj { table: *const usize, refs: AtomicU32, what: What }
+type This = *mut Obj;
+
+unsafe fn new(what: What) -> This {
+    let table = match &what {
+        What::Dialog(d) if d.q.save => TO_SAVE.0.as_ptr(),
+        What::Dialog(_) => TO_OPEN.0.as_ptr(),
+        What::Item(_) => ITEM.0.as_ptr(),
+        What::Items(_) => ITEMS.0.as_ptr(),
+    };
+    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Obj { table: table as _, refs: AtomicU32::new(1), what }))
+}
+unsafe extern "system" fn query(o: This, id: *const Guid, out: *mut This) -> i32 {
+    let ok = match (id.read_unaligned(), &(*o).what) {
+        (UNKNOWN, _) | (I_MODAL | I_DIALOG, What::Dialog(_)) | (I_ITEM, What::Item(_)) | (I_ITEMS, What::Items(_)) => true,
+        (I_OPEN, What::Dialog(d)) => !d.q.save,
+        (I_SAVE, What::Dialog(d)) => d.q.save,
+        _ => false,
+    };
+    *out = if ok { o } else { core::ptr::null_mut() };
+    if ok { add(o); 0 } else { NO_INTERFACE }
+}
+unsafe extern "system" fn add(o: This) -> u32 { (*o).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+unsafe extern "system" fn release(o: This) -> u32 {
+    let n = (*o).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if n == 0 { drop(alloc::boxed::Box::from_raw(o)); }
+    n
+}
+/// Quello che non facciamo ma non cambia niente (0), e quello che non c'è.
+unsafe extern "system" fn fine() -> i32 { 0 }
+unsafe extern "system" fn none() -> i32 { NOT_IMPL }
+
+unsafe fn dialog<'a>(o: This) -> &'a mut Dialog {
+    match &mut (*o).what { What::Dialog(d) => d, _ => ExitProcess(3) }
+}
+unsafe fn path<'a>(o: This) -> &'a [u16] {
+    if o.is_null() { return &[]; }
+    match &(*o).what { What::Item(p) => p, _ => &[] }
+}
+/// Un testo in memoria che il programma libera.
+unsafe fn hand(s: &[u16], out: *mut *mut u16) -> i32 {
+    let p = CoTaskMemAlloc(2 * s.len() + 2) as *mut u16;
+    *out = p;
+    if p.is_null() { return FAIL; }
+    copy(s, p, s.len() + 1);
+    0
+}
+unsafe extern "system" fn show(o: This, owner: Hwnd) -> i32 {
+    let d = dialog(o);
+    let (many, dir) = (d.options & 0x200 != 0, d.options & 0x20 != 0);
+    (d.q.many, d.q.folder) = (many, dir);
+    match ask(owner, &d.q) {
+        Ok(Some((v, kind))) => { (d.got, d.q.kind) = (v, kind); 0 }
+        Ok(None) => CANCEL,
+        Err(_) => FAIL,
+    }
+}
+unsafe extern "system" fn set_kinds(o: This, n: u32, v: *const [*const u16; 2]) -> i32 {
+    dialog(o).q.kinds = (0..n as usize).map(|i| { let [a, b] = *v.add(i); (units(a).to_vec(), units(b).to_vec()) }).collect();
+    0
+}
+unsafe extern "system" fn set_kind(o: This, n: u32) -> i32 { dialog(o).q.kind = n.saturating_sub(1); 0 }
+unsafe extern "system" fn get_kind(o: This, n: *mut u32) -> i32 { *n = dialog(o).q.kind + 1; 0 }
+unsafe extern "system" fn advise(_o: This, _who: usize, n: *mut u32) -> i32 { *n = 1; 0 }
+unsafe extern "system" fn set_options(o: This, f: u32) -> i32 { dialog(o).options = f; 0 }
+unsafe extern "system" fn get_options(o: This, f: *mut u32) -> i32 { *f = dialog(o).options; 0 }
+unsafe extern "system" fn first_dir(o: This, i: This) -> i32 { let d = dialog(o); if d.q.dir.is_empty() { d.q.dir = path(i).to_vec(); } 0 }
+unsafe extern "system" fn set_dir(o: This, i: This) -> i32 { dialog(o).q.dir = path(i).to_vec(); 0 }
+unsafe extern "system" fn get_dir(o: This, i: *mut This) -> i32 { *i = new(What::Item(dialog(o).q.dir.clone())); 0 }
+unsafe extern "system" fn set_name(o: This, s: *const u16) -> i32 { dialog(o).q.name = units(s).to_vec(); 0 }
+unsafe extern "system" fn get_name(o: This, s: *mut *mut u16) -> i32 {
+    let d = dialog(o);
+    let n = d.got.first().unwrap_or(&d.q.name);
+    hand(&n[n.iter().rposition(|&c| c == 92).map_or(0, |i| i + 1)..], s)
+}
+unsafe extern "system" fn set_title(o: This, s: *const u16) -> i32 { dialog(o).q.title = units(s).to_vec(); 0 }
+unsafe extern "system" fn set_ext(o: This, s: *const u16) -> i32 { dialog(o).q.ext = units(s).to_vec(); 0 }
+unsafe extern "system" fn result(o: This, i: *mut This) -> i32 {
+    let v = dialog(o).got.first();
+    *i = v.map_or(core::ptr::null_mut(), |p| new(What::Item(p.clone())));
+    if v.is_some() { 0 } else { FAIL }
+}
+unsafe extern "system" fn results(o: This, i: *mut This) -> i32 { *i = new(What::Items(dialog(o).got.clone())); 0 }
+
+unsafe extern "system" fn parent(o: This, i: *mut This) -> i32 {
+    let p = path(o);
+    let n = p.iter().rposition(|&c| c == 92).unwrap_or(0);
+    *i = if n > 2 { new(What::Item(p[..n].to_vec())) } else { core::ptr::null_mut() };
+    if n > 2 { 0 } else { FAIL }
+}
+unsafe extern "system" fn display(o: This, how: u32, s: *mut *mut u16) -> i32 {
+    let p = path(o);
+    match how {
+        // Il percorso intero, oppure solo il nome.
+        0x8005_8000 | 0x8002_8000 | 0x8004_C000 => hand(p, s),
+        0x8006_8000 => { *s = core::ptr::null_mut(); FAIL }
+        _ => hand(&p[p.iter().rposition(|&c| c == 92).map_or(0, |i| i + 1)..], s),
+    }
+}
+unsafe extern "system" fn attributes(o: This, mask: u32, a: *mut u32) -> i32 {
+    let p: Vec<u16> = path(o).iter().copied().chain([0]).collect();
+    let f = GetFileAttributesW(p.as_ptr());
+    // Del disco; una cartella ha anche quel segno.
+    *a = mask & (0x4000_0000 | if f != u32::MAX && f & 16 != 0 { 0x2000_0000 } else { 0 });
+    (*a != mask) as i32
+}
+unsafe extern "system" fn compare(o: This, p: This, _how: u32, n: *mut i32) -> i32 { *n = (path(o) != path(p)) as i32; *n }
+unsafe fn list<'a>(o: This) -> &'a [Vec<u16>] {
+    match &(*o).what { What::Items(v) => v, _ => &[] }
+}
+unsafe extern "system" fn count(o: This, n: *mut u32) -> i32 { *n = list(o).len() as u32; 0 }
+unsafe extern "system" fn item_at(o: This, i: u32, out: *mut This) -> i32 {
+    let v = list(o).get(i as usize);
+    *out = v.map_or(core::ptr::null_mut(), |p| new(What::Item(p.clone())));
+    if v.is_some() { 0 } else { FAIL }
+}
+
+/// Le tabelle, nell'ordine che i programmi conoscono.
+struct Table(&'static [*const ()]);
+// SAFETY: solo indirizzi di funzioni.
+unsafe impl Sync for Table {}
+macro_rules! table { ($($n:ident: $($f:ident)*;)*) => { $(static $n: Table = Table(&[$($f as *const ()),*]);)* } }
+table! {
+    TO_OPEN: query add release show set_kinds set_kind get_kind advise fine set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine fine
+        result fine set_ext fine fine fine fine results results;
+    TO_SAVE: query add release show set_kinds set_kind get_kind advise fine set_options get_options first_dir set_dir get_dir result set_name get_name set_title fine fine
+        result fine set_ext fine fine fine fine save_as fine fine none fine;
+    ITEM: query add release none parent display attributes compare;
+    ITEMS: query add release none none none none count item_at none;
+}
+unsafe extern "system" fn save_as(o: This, i: This) -> i32 {
+    let (q, p) = (&mut dialog(o).q, path(i));
+    let n = p.iter().rposition(|&c| c == 92).map_or(0, |i| i + 1);
+    (q.dir, q.name) = (p[..n].to_vec(), p[n..].to_vec());
+    0
+}
+
+/// `BROWSEINFO`: una cartella, come elenco di pezzi. In `name` il suo nome.
+unsafe fn browse(p: *const usize, wide: bool) -> *mut u8 {
+    let q = Ask { folder: true, title: lines(*p.add(3), wide), ..Ask::default() };
+    let Ok(Some((v, _))) = ask(*p, &q) else { return core::ptr::null_mut() };
+    let mut d = v[0].clone();
+    let n = d.iter().rposition(|&c| c == 92).map_or(0, |i| i + 1);
+    if *p.add(2) != 0 { comdlg::put(&d[n..], *p.add(2), 260, wide); }
+    d.push(0);
+    ILCreateFromPathW(d.as_ptr())
+}
+
+w! {
+    fn SHBrowseForFolderW(p: *const usize) -> *mut u8 { browse(p, true) }
+    fn SHBrowseForFolderA(p: *const usize) -> *mut u8 { browse(p, false) }
+    fn CoCreateInstance(class: *const Guid, _outer: usize, _how: u32, id: *const Guid, out: *mut This) -> i32 {
+        let save = match class.read_unaligned() { OPEN => false, SAVE => true, _ => { *out = core::ptr::null_mut(); return NO_CLASS } };
+        // Come nascono da Windows: file che ci sono, o conferma prima di sostituire.
+        let o = new(What::Dialog(Dialog { q: Ask { save, ..Ask::default() }, options: if save { 0x800A } else { 0x1808 }, got: Vec::new() }));
+        let r = query(o, id, out);
+        release(o);
+        r
+    }
+    fn SHCreateItemFromParsingName(p: *const u16, _ctx: usize, id: *const Guid, out: *mut This) -> i32 {
+        let o = new(What::Item(units(p).to_vec()));
+        let r = query(o, id, out);
+        release(o);
+        r
+    }
+    /// L'area delle notifiche non c'è: il programma lo sa, e non ci nasconde le sue finestre.
+    fn Shell_NotifyIconW(_what: u32, _p: usize) -> i32 { 0 }
+    fn Shell_NotifyIconA(_what: u32, _p: usize) -> i32 { 0 }
+    fn DragAcceptFiles(_h: Hwnd, _on: i32) {}
+    fn DragQueryFileW(_d: usize, _i: u32, _o: usize, _n: u32) -> u32 { 0 }
+    fn DragQueryFileA(_d: usize, _i: u32, _o: usize, _n: u32) -> u32 { 0 }
+    fn DragFinish(_d: usize) {}
+    fn RegisterDragDrop(_h: Hwnd, _t: usize) -> i32 { 0 }
+    fn RevokeDragDrop(_h: Hwnd) -> i32 { 0 }
+    /// Trascinare fuori dalla finestra: come se la persona ci avesse ripensato.
+    fn DoDragDrop(_d: usize, _s: usize, _ok: u32, how: *mut u32) -> i32 { *how = 0; 0x0004_0101 }
+    fn ExtractIconW(_i: usize, _p: usize, _n: u32) -> usize { 0 }
+    fn ExtractIconA(_i: usize, _p: usize, _n: u32) -> usize { 0 }
+    fn ExtractIconExW(_p: usize, _i: i32, _a: usize, _b: usize, _n: u32) -> u32 { 0 }
+    fn ExtractIconExA(_p: usize, _i: i32, _a: usize, _b: usize, _n: u32) -> u32 { 0 }
+    fn SHAppBarMessage(_m: u32, _d: usize) -> usize { 0 }
+    fn SetCurrentProcessExplicitAppUserModelID(_p: usize) -> i32 { 0 }
+    /// Aprire altri file, programmi o indirizzi: per ora no (5: non si può).
+    fn ShellExecuteW(_h: Hwnd, _v: usize, _f: usize, _a: usize, _d: usize, _s: i32) -> usize { 5 }
+    fn ShellExecuteA(_h: Hwnd, _v: usize, _f: usize, _a: usize, _d: usize, _s: i32) -> usize { 5 }
+    fn ShellExecuteExW(p: *mut usize) -> i32 { *p.add(6) = 5; SetLastError(5); 0 }
+    fn ShellExecuteExA(p: *mut usize) -> i32 { *p.add(6) = 5; SetLastError(5); 0 }
+    fn ShellAboutW(h: Hwnd, app: *const u16, more: *const u16, _i: usize) -> i32 { dlg::MessageBoxW(h, if more.is_null() { app } else { more }, app, 0); 1 }
+}

@@ -134,7 +134,7 @@ impl Programma {
         let Some(r) = &mut self.run else { return };
         let v: Vec<String> = match &f.scelto {
             Some(Scelto::File(v)) => v.iter().filter(|&&i| fs.exists(i)).map(|&i| {
-                self.cartella = Some(fs.node(i).parent);
+                self.cartella = Some(if fs.node(i).is_dir() { i } else { fs.node(i).parent });
                 r.mostra(fs, i)
             }).collect(),
             Some(Scelto::Nuovo(d, n)) if fs.exists(*d) => {

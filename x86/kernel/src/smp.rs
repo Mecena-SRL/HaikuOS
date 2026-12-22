@@ -133,6 +133,7 @@ extern "C" fn ap_main(id: u32) -> ! {
     crate::fpu::init();
     let me = id as usize + 1;
     crate::idt::init_ap(me);
+    crate::spectre::cpu_init();
     crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
     // SAFETY: MSR APIC_BASE e APIC locale di questo core (stessa base). Come `apic::init`: il firmware
     // può lasciare anche i core secondari in x2APIC (l'INIT non lo spegne) e allora l'MMIO tace:
@@ -268,38 +269,42 @@ static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP 
 /// Sveglia solo il core logico `core`.
 pub fn wake_one(core: u32) {
     let Some(dest) = APIC_IDS.get(core as usize).map(|a| a.load(Ordering::Relaxed)) else { return };
-    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
+    // SAFETY: APIC attivo se ci sono core secondari.
     let apic = unsafe { APIC };
     if apic == 0 {
         return;
     }
+    send(apic, dest, 1 << 14 | WAKE_VEC as u32);
+}
+
+/// Un IPI: destinazione e comando sono due scritture. Il timer del core 0 sveglia il core della rete
+/// (`nic::kick_core`): se cadesse in mezzo, il nostro IPI andrebbe a quel core e quello giusto
+/// resterebbe a dormire col suo lavoro in casella. Perciò a interrupt spenti.
+fn send(apic: u64, dest: u32, lo: u32) {
     let r = |off: u64| (apic + off) as *mut u32;
+    let flags: u64;
+    // SAFETY: base APIC mappata (apic::init l'ha verificata); gli interrupt tornano com'erano.
     unsafe {
+        asm!("pushfq", "pop {}", "cli", out(reg) flags);
         while r(0x300).read_volatile() & (1 << 12) != 0 {}
         r(0x310).write_volatile(dest << 24);
-        r(0x300).write_volatile(1 << 14 | WAKE_VEC as u32);
+        r(0x300).write_volatile(lo);
+        if flags & 1 << 9 != 0 {
+            asm!("sti", options(nomem, nostack));
+        }
     }
 }
 
 /// Manda un NMI al core logico `core` (memoria unificata: svuotare il TLB). A interrupt spenti.
 pub fn nmi(core: usize) {
-    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
-    unsafe {
-        let r = |off: u64| (APIC + off) as *mut u32;
-        while r(0x300).read_volatile() & (1 << 12) != 0 {}
-        r(0x310).write_volatile(apic_id(core) << 24);
-        r(0x300).write_volatile(1 << 14 | 4 << 8);
-    }
+    // SAFETY: APIC attivo se ci sono core secondari.
+    send(unsafe { APIC }, apic_id(core), 1 << 14 | 4 << 8);
 }
 
 fn icr(apic: u64, lo: u32) {
-    let r = |off: u64| (apic + off) as *mut u32;
+    send(apic, 0, lo);
     // SAFETY: base APIC mappata (apic::init l'ha verificata).
-    unsafe {
-        r(0x310).write_volatile(0);
-        r(0x300).write_volatile(lo);
-        while r(0x300).read_volatile() & (1 << 12) != 0 {}
-    }
+    while unsafe { ((apic + 0x300) as *const u32).read_volatile() } & (1 << 12) != 0 {}
 }
 
 fn wait_us(us: u64) {

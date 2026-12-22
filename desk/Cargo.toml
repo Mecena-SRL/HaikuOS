@@ -45,6 +45,8 @@ haiku-office = { path = "../office" }
 # Terminale: tar e sha256sum.
 haiku-debpkg = { path = "../debpkg" }
 sha2 = { version = "0.10", default-features = false }
+# VPN: lettura dei file .conf di WireGuard (src/vpn.rs).
+haiku-wg = { path = "../wg" }
 # Programmi Linux (src/linux.rs, docs/process-cushion.md).
 haiku-cushion = { path = "../cushion" }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
