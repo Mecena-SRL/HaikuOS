@@ -1,6 +1,6 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione del ☰.
 use super::*;
-use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, verb, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, verb, Lato, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const SEAL: u8 = 20;
 
@@ -41,9 +41,9 @@ impl Gestionale {
                 self.list(o, [0, 0, w, h], fs);
             }
         } else {
-            let side = if w >= 760 { fs * 14 } else { 0 };
+            let side = if w >= 760 { Lato::largo(w) } else { 0 };
             if side > 0 {
-                self.side(o, [0, 0, side, h], fs);
+                self.side(o, [0, 0, side, h]);
             }
             let panel = if w >= 1000 && self.sel.is_some() { fs * 20 } else { 0 };
             self.main(o, [side, 0, w - side - panel, h], fs);
@@ -60,59 +60,38 @@ impl Gestionale {
         }
     }
 
-    fn side(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
-        rect(o, r, 0, SIDEBAR);
-        let (x, w, rh) = (r[0] + 10, r[2] - 20, fs * 2 + 4);
-        let mut y = 14;
-        label(o, x + 6, y, w, fs - 2, ACCENT, 1, "TABELLE");
-        y += fs * 2;
+    fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let mut l = Lato::new(o, col, &self.m);
+        l.occhiello(o, "Tabelle");
         for (i, tb) in self.base.tables.iter().enumerate() {
             let on = i == self.t && self.screen.is_none();
-            if on && self.view.is_none() {
-                rect(o, [x, y, w, rh], 8, PICK);
-            }
-            user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - fs * 3, fs, TEXT, on as u8, &tb.name);
-            label(o, x, y + (rh - fs * 5 / 4) / 2, w - 8, fs - 1, TEXT3, 2 | 4, &format!("{}", tb.rows.len()));
-            self.hits.push(([x, y, w, rh], if on { Hit::View(None) } else { Hit::Table(i) }));
-            y += rh;
+            let r = l.voce(o, (S_TABELLA, 0), &tb.name, &format!("{}", tb.rows.len()), 2 | (on && self.view.is_none()) as u8);
+            self.hits.push((r, if on { Hit::View(None) } else { Hit::Table(i) }));
             if on {
+                l.dx = 16;
                 for (k, v) in tb.views.iter().enumerate() {
-                    if self.view == Some(k) {
-                        rect(o, [x + 12, y, w - 12, rh], 8, PICK);
-                    }
-                    user(o, x + 26, y + (rh - fs * 5 / 4) / 2, w - 36, fs - 1, TEXT2, (self.view == Some(k)) as u8, &v.0);
-                    self.hits.push(([x + 12, y, w - 12, rh], Hit::View(Some(k))));
-                    y += rh;
+                    let r = l.voce(o, (S_ELENCO, 0), &v.0, "", 2 | (self.view == Some(k)) as u8);
+                    self.hits.push((r, Hit::View(Some(k))));
                 }
-                label(o, x + 26, y + (rh - fs * 5 / 4) / 2, w - 36, fs - 1, ACCENT, 0, "+ Nuova vista");
-                self.hits.push(([x + 12, y, w - 12, rh], Hit::NewView));
-                y += rh;
+                let r = l.voce(o, (S_PIU, 0), "Nuova vista", "", 0);
+                self.hits.push((r, Hit::NewView));
+                l.dx = 0;
             }
         }
-        y += 6;
-        label(o, x + 10, y + (rh - fs * 5 / 4) / 2, w, fs, ACCENT, 0, "+ Nuova tabella");
-        self.hits.push(([x, y, w, rh], Hit::NewTable));
+        let r = l.voce(o, (S_PIU, 0), "Nuova tabella", "", 0);
+        self.hits.push((r, Hit::NewTable));
         if !self.base.screens.is_empty() {
-            y += rh + 10;
-            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "SCHERMATE");
-            y += fs * 2;
-            for k in 0..self.base.screens.len() {
-                if self.screen == Some(k) {
-                    rect(o, [x, y, w, rh], 8, PICK);
-                }
-                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, (self.screen == Some(k)) as u8, &self.base.screens[k].0);
-                self.hits.push(([x, y, w, rh], Hit::Screen(k)));
-                y += rh;
+            l.occhiello(o, "Schermate");
+            for (k, s) in self.base.screens.iter().enumerate() {
+                let r = l.voce(o, (S_FINESTRA, 0), &s.0, "", 2 | (self.screen == Some(k)) as u8);
+                self.hits.push((r, Hit::Screen(k)));
             }
         }
         if !self.base.rules.is_empty() {
-            y += 10;
-            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "REGOLE");
-            y += fs * 2;
-            for k in 0..self.base.rules.len() {
-                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, 0, &format!("⚡ {}", self.base.rules[k].0));
-                self.hits.push(([x, y, w, rh], Hit::Rule(k)));
-                y += rh;
+            l.occhiello(o, "Regole");
+            for (k, s) in self.base.rules.iter().enumerate() {
+                let r = l.voce(o, (S_COMANDI, 0), &s.0, "", 2);
+                self.hits.push((r, Hit::Rule(k)));
             }
         }
     }

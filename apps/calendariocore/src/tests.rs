@@ -2,7 +2,7 @@ use super::*;
 
 fn cal() -> Cal {
     let mut c = Cal::new();
-    c.m = Metrics { w: 920, h: 560, adv64: 8 * 64, lh: 20, fs: 13, cells: false };
+    c.m = Metrics { w: 920, h: 560, adv64: 8 * 64, lh: 20, fs: 13, cells: false, dito: false };
     c.set_now(days(2026, 12, 14), 9 * 60 + 15);
     c
 }

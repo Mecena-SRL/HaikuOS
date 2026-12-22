@@ -96,6 +96,111 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     }
 }
 
+/// Segni della barra laterale (`SEGNI` in `iso.rs`).
+pub const S_CARTELLA: u8 = 33;
+pub const S_ETICHETTA: u8 = 34;
+pub const S_VASSOIO: u8 = 35;
+pub const S_INVIA: u8 = 36;
+pub const S_MATITA: u8 = 37;
+pub const S_GLOBO: u8 = 38;
+pub const S_CHIAVE: u8 = 39;
+pub const S_WIFI: u8 = 40;
+pub const S_TESTO: u8 = 41;
+pub const S_TABELLA: u8 = 42;
+pub const S_LEGAMI: u8 = 43;
+pub const S_FINESTRA: u8 = 44;
+pub const S_COMANDI: u8 = 45;
+pub const S_TESSERA: u8 = 46;
+pub const S_TUTTO: u8 = 47;
+pub const S_CERCA: u8 = 17;
+pub const S_OROLOGIO: u8 = 20;
+pub const S_PIU: u8 = 21;
+pub const S_SPUNTA: u8 = 22;
+pub const S_ELENCO: u8 = 27;
+pub const S_CESTINO: u8 = 28;
+/// Casella vuota (`+ 1` piena), pallino, nessun segno.
+pub const S_CASELLA: u8 = 252;
+pub const S_PUNTO: u8 = 254;
+pub const S_NIENTE: u8 = 255;
+
+/// Barra laterale del sistema (comando 14): isola, occhielli e righe li disegna la scrivania
+/// (`desk/src/lato.rs`), uguali in tutte le app; qui solo dove cadono. Le righe che non ci stanno
+/// non si disegnano e tornano vuote.
+pub struct Lato {
+    /// L'isola dentro la colonna.
+    pub r: [i32; 4],
+    /// La prossima riga e il suo rientro.
+    pub y: i32,
+    pub dx: i32,
+    alta: i32,
+    nota: i32,
+}
+
+impl Lato {
+    /// Colonna in un'area larga `w`.
+    pub fn largo(w: i32) -> i32 {
+        (w * 22 / 100).clamp(180, 220)
+    }
+
+    pub fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics) -> Lato {
+        let r = isola(o, col);
+        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100 }
+    }
+
+    /// Titolo di un gruppo.
+    pub fn occhiello(&mut self, o: &mut Vec<u8>, t: &str) {
+        self.y += if self.y > self.r[1] + 6 { 10 } else { 4 };
+        if self.y + 2 * self.nota <= self.r[1] + self.r[3] {
+            occhiello(o, [self.r[0] + 14, self.y, self.r[2] - 28, self.nota * 2], t);
+        }
+        self.y += self.nota * 2;
+    }
+
+    pub fn filo(&mut self, o: &mut Vec<u8>) {
+        rect(o, [self.r[0] + 14, self.y + 3, self.r[2] - 28, 1], 0, SEP);
+        self.y += 8;
+    }
+
+    /// Una riga: segno (`S_…`) e suo colore (per pallino e casella), nome, coda (quanti, o il tasto),
+    /// stato (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme). Torna dove si clicca.
+    pub fn voce(&mut self, o: &mut Vec<u8>, segno: (u8, u8), t: &str, coda: &str, st: u8) -> [i32; 4] {
+        let r = [self.r[0] + 6 + self.dx, self.y, self.r[2] - 12 - self.dx, self.alta];
+        if r[1] + r[3] > self.r[1] + self.r[3] {
+            return [0; 4];
+        }
+        pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
+        self.y += self.alta + 2;
+        r
+    }
+}
+
+/// Fondo di una riga del contenuto (persone, messaggi, note): scelta o no, il sistema mette anche il
+/// passaggio del puntatore. Sopra l'app scrive coi colori di sempre.
+pub fn scelta(o: &mut Vec<u8>, r: [i32; 4], on: bool) {
+    pezzo(o, 3, r, [S_NIENTE, 0, on as u8], "", "");
+}
+
+/// Titolo di un gruppo, anche dentro il contenuto: maiuscolo e del colore della luce.
+pub fn occhiello(o: &mut Vec<u8>, r: [i32; 4], t: &str) {
+    pezzo(o, 1, r, [S_NIENTE, 0, 0], t, "");
+}
+
+/// L'isola sola (per chi dentro ha un elenco suo): torna il suo rettangolo.
+pub fn isola(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
+    pezzo(o, 0, col, [S_NIENTE, 0, 0], "", "");
+    [col[0] + 6, col[1] + 6, col[2] - 12, col[3] - 12]
+}
+
+fn pezzo(o: &mut Vec<u8>, tipo: u8, r: [i32; 4], b: [u8; 3], t: &str, coda: &str) {
+    if o.len() + 15 + t.len().min(255) + coda.len() <= MAX_PAINT {
+        o.extend([14, tipo]);
+        nums(o, &r);
+        o.extend(b);
+        put_str(o, t);
+        put_str(o, coda);
+    }
+}
+
 /// Selettore a parole del sistema (le viste di un'app): `sel` è la scelta. Torna le zone, parti uguali.
 pub fn segmenti(o: &mut Vec<u8>, r: [i32; 4], sel: usize, parole: &[&str]) -> Vec<[i32; 4]> {
     let n = parole.len() as i32;

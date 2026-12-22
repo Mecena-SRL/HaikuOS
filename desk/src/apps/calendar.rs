@@ -81,7 +81,7 @@ impl App for Calendar {
         }
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
         // Gli eventi in arrivo vanno al sistema: Foglio del giorno e avviso quando cominciano.
         if self.told.as_ref() != Some(&self.d.alarms) {
