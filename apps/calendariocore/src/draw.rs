@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -42,8 +42,10 @@ impl Cal {
 
     /// Valore a scelta con ‹ e › ai lati (clic o frecce); `c` = quadratino del calendario.
     fn stepper(&self, o: &mut Vec<u8>, r: [i32; 4], v: &str, on: bool, dim: bool, c: Option<u8>) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
+        // Capsula come i campi: filo leggero, doppio e di luce col fuoco.
+        let k = 1 + on as i32;
+        rect(o, r, (r[3] / 2) as u8, if on { ACCENT } else { SEP });
+        rect(o, [r[0] + k, r[1] + k, r[2] - 2 * k, r[3] - 2 * k], (r[3] / 2 - k) as u8, FIELD);
         let (y, s) = (self.ty(r[1], r[3]), r[3]);
         label(o, r[0], y, s, 0, TEXT2, 4, "‹");
         label(o, r[0] + r[2] - s, y, s, 0, TEXT2, 4, "›");
@@ -70,7 +72,8 @@ impl Cal {
     /// Barra del periodo: ‹ Oggi ›, il titolo, le viste (sullo stretto il nome della vista, che
     /// al clic passa alla dopo).
     fn head(&mut self, o: &mut Vec<u8>, x: i32, w: i32) -> i32 {
-        let (fs, h, narrow) = (self.m.fs, self.m.lh + 16, self.narrow());
+        // Accanto all'evento aperto resta poco posto, come sullo stretto.
+        let (fs, h, narrow) = (self.m.fs, self.m.lh + 16, self.narrow() || w < self.m.fs * 40);
         rect(o, [x, h - 1, w, 1], 0, SEP);
         let (bh, bw) = (h - 12, fs * 2 + 4);
         let mut bx = x + 10;
@@ -90,15 +93,9 @@ impl Cal {
             self.hits.push((r, Hit::View((self.view + 1) % 4)));
             right = r[0];
         } else {
-            let vw = fs * 5 + 12;
-            for v in (0..4u8).rev() {
-                let r = [right - vw, 6, vw, bh];
-                if v == self.view {
-                    rect(o, r, 6, SOFT);
-                }
-                label(o, r[0], self.ty(r[1], r[3]), r[2], 0, if v == self.view { TEXT } else { TEXT2 }, (v == self.view) as u8, VIEWS[v as usize]);
-                self.hits.push((r, Hit::View(v)));
-                right -= vw + 2;
+            right -= 4 * (fs * 5 + 16);
+            for (v, r) in segmenti(o, [right, 6, 4 * (fs * 5 + 16), bh], self.view as usize, &VIEWS).into_iter().enumerate() {
+                self.hits.push((r, Hit::View(v as u8)));
             }
         }
         fit(o, [bx + 8, self.ty(0, h) - 1, right - bx - 16], (fs * 6 / 5) as u8, TEXT, true, &self.period());
@@ -420,7 +417,7 @@ impl Cal {
             label(o, x, y, 0, (fs * 6 / 5) as u8, TEXT, 1, if new { "Nuovo evento" } else { "Evento" });
             y += self.m.lh + 14;
         }
-        let lw = (fs * 9).min(w / 3);
+        let lw = (fs * 9).min(w * 2 / 5);
         let per = fh + 6;
         // Sullo stretto «Fatto» sta nella barra ed «Elimina» nei verbi: tutto lo spazio ai campi.
         let foot = if self.narrow() { 0 } else { fh + 24 };
@@ -482,7 +479,9 @@ impl Cal {
             rect(o, [sw, 0, 1, h], 0, SEP);
         }
         let x = sw + (sw > 0) as i32;
-        let y = self.head(o, x, w - x);
+        // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
+        let ew = if self.ed.is_some() { (w / 3).clamp(300, 400) } else { 0 };
+        let y = self.head(o, x, w - x - ew);
         let r = [x, y, w - x, h - y];
         match self.view {
             MESE => self.month(o, r),
@@ -490,8 +489,6 @@ impl Cal {
             v => self.hours(o, r, if v == SETTIMANA { 7 } else { 1 }),
         }
         if self.ed.is_some() {
-            // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
-            let ew = (w / 3).clamp(300, 400);
             rect(o, [w - ew, 0, ew, h], 0, WINDOW);
             rect(o, [w - ew, 0, 1, h], 0, SEP);
             self.editor(o, [w - ew, 0, ew, h]);
