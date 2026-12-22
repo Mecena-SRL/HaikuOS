@@ -39,6 +39,8 @@ pub enum Error {
     /// Impronta o struttura non valida e nessuna copia sana.
     Corrupt,
     NoSpace,
+    /// Il volume ha raggiunto il suo limite (`Pool::set_limits`).
+    Quota,
     NotFound,
     Exists,
     NotDir,

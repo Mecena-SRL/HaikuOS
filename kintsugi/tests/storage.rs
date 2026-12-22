@@ -429,6 +429,8 @@ fn random_ops_raid_tiering_resize() {
             }
             25 => {
                 p.trim().unwrap();
+                // Larghi abbastanza da non fermare le scritture: qui conta che il conto resti giusto.
+                let _ = p.set_limits(fs, [0, 60 << 20][rnd(2) as usize], rnd(3) << 20);
             }
             26 => {
                 p.sync().unwrap();
@@ -1955,5 +1957,202 @@ fn a_map_is_rebuilt_in_steps() {
                 assert_eq!(p.read_file(fs, &format!("/r{round}-{k}")).unwrap(), pat(9_000, k), "senza {gone}");
             }
         }
+    }
+}
+
+/// Un pool pieno rifiuta le scritture prima di accettarle: ciò che c'è resta, e cancellare funziona.
+#[test]
+fn a_full_pool_still_deletes() {
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 2), (1, 1, 4)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(24 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("v", props(copies, parity)).unwrap();
+        for round in 0..3u64 {
+            let mut kept = 0;
+            let e = loop {
+                match p.write_file(fs, &format!("/{kept}"), &pat(150_000, round * 1000 + kept)) {
+                    Ok(_) => kept += 1,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(e, Error::NoSpace);
+            let (free, total) = p.space();
+            assert!(free < total / 10, "{free} liberi su {total}");
+            // Il file rifiutato non resta a metà, e nemmeno quello da sostituire si perde.
+            assert_eq!(p.lookup(fs, &format!("/{kept}")), Err(Error::NotFound));
+            assert_eq!(p.write_file(fs, "/0", &pat(3_000_000, 1)), Err(Error::NoSpace));
+            while p.create(fs, &format!("/vuoto {}", p.stats().writes)).is_ok() {
+                p.sync().unwrap();
+            }
+            p.sync().unwrap();
+            clean(&mut p);
+            for i in 0..kept {
+                assert_eq!(p.read_file(fs, &format!("/{i}")).unwrap(), pat(150_000, round * 1000 + i));
+            }
+            for e in p.readdir(fs, "/").unwrap() {
+                p.unlink(fs, &format!("/{}", e.name)).unwrap();
+            }
+            p.sync().unwrap();
+            clean(&mut p);
+        }
+    }
+}
+
+#[test]
+fn a_volume_stops_at_its_limit() {
+    let disks: Vec<Shared> = (0..2).map(|_| Shared::new(64 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("v", FsOpts { props: Props { compress: true, dedup: true, copies: 2, parity: 0 }, ..Default::default() }).unwrap();
+    let other = p.create_fs("altro", props(1, 0)).unwrap();
+    const MAX: u64 = 4 << 20;
+    assert_eq!(p.set_limits(fs, MAX, MAX + 1), Err(Error::Invalid));
+    p.set_limits(fs, MAX, 0).unwrap();
+    // Zeri e testo ripetuto occupano poco: contano per ciò che occupano davvero.
+    for i in 0..10u8 {
+        p.write_file(fs, &format!("/comprimibile {i}"), &vec![b'a' + i; 1 << 20]).unwrap();
+    }
+    let mut n = 0;
+    while p.write_file(fs, &format!("/{n}"), &pat(100_000, n)).is_ok() {
+        n += 1;
+    }
+    assert_eq!(p.write_file(fs, "/troppo", &pat(100_000, 5000)), Err(Error::Quota));
+    p.sync().unwrap();
+    let used = p.info(fs).unwrap().used().unwrap();
+    assert!(used <= MAX && used > MAX - 200_000, "{used}");
+    assert!(p.available(fs).unwrap() < 200_000);
+    // Al limite un file si può ancora riscrivere, e gli altri volumi non se ne accorgono.
+    for r in 0..5 {
+        p.write_file(fs, "/0", &pat(100_000, 7000 + r)).unwrap();
+        p.sync().unwrap();
+    }
+    p.write_file(other, "/grande", &pat(6_000_000, 1)).unwrap();
+    // Una copia istantanea non occupa altro; riscriverla sì.
+    p.clone_file(fs, "/1", "/copia").unwrap();
+    let c = p.lookup(fs, "/copia").unwrap();
+    let mut r = Ok(0);
+    for k in 0..40 {
+        r = r.and_then(|_| p.write(fs, c, 0, &pat(100_000, 8000 + k)));
+        p.sync().unwrap();
+    }
+    assert!(p.info(fs).unwrap().used().unwrap() <= MAX);
+    clean(&mut p);
+    // Cancellare fa posto anche se uno snapshot tiene i dati; il limite resta dopo il riavvio.
+    let snap = p.snapshot(fs, "s").unwrap();
+    for i in 1..20 {
+        p.unlink(fs, &format!("/{i}")).unwrap();
+    }
+    p.write_file(fs, "/nuovo", &pat(1_000_000, 3)).unwrap();
+    p.sync().unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), Some(&disks[1])]);
+    assert_eq!((p.info(fs).unwrap().quota, p.info(snap).unwrap().quota), (MAX, 0));
+    clean(&mut p);
+    p.rollback(fs, snap).unwrap();
+    clean(&mut p);
+    assert_eq!(p.write_file(fs, "/troppo", &pat(300_000, 5000)), Err(Error::Quota));
+    // Un limite più basso di ciò che c'è: si può solo cancellare. Senza limite si riparte.
+    p.set_limits(fs, 1 << 20, 0).unwrap();
+    assert_eq!(p.create(fs, "/x"), Err(Error::Quota));
+    p.unlink(fs, "/2").unwrap();
+    p.set_limits(fs, 0, 0).unwrap();
+    p.write_file(fs, "/troppo", &pat(300_000, 5000)).unwrap();
+    clean(&mut p);
+}
+
+#[test]
+fn a_volume_keeps_its_guaranteed_space() {
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 3), (1, 1, 4), (1, 2, 5)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(32 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("importante", props(copies, parity)).unwrap();
+        let other = p.create_fs("altro", props(1, 0)).unwrap();
+        const KEEP: u64 = 10 << 20;
+        assert_eq!(p.set_limits(fs, 0, 1 << 30), Err(Error::NoSpace));
+        assert_eq!(p.info(fs).unwrap().reserve, 0);
+        p.set_limits(fs, 0, KEEP).unwrap();
+        let mut k = 0;
+        while p.write_file(other, &format!("/{k}"), &pat(200_000, k)).is_ok() {
+            k += 1;
+        }
+        assert!(k > 10);
+        assert_eq!(p.create(other, "/vuoto").and_then(|i| p.write(other, i, 0, &pat(200_000, 1))), Err(Error::NoSpace));
+        assert!(p.available(fs).unwrap() > KEEP * 9 / 10);
+        for i in 0..KEEP / 200_000 - 3 {
+            p.write_file(fs, &format!("/{i}"), &pat(200_000, i)).unwrap_or_else(|e| panic!("{copies}+{parity}: {i} {e:?}"));
+        }
+        p.sync().unwrap();
+        clean(&mut p);
+    }
+}
+
+/// Si lavora a caso su un pool quasi sempre pieno: una modifica accettata si riesce sempre a
+/// scrivere, e lo spazio garantito c'è.
+#[test]
+fn random_ops_on_a_full_pool() {
+    let mut x: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let mut rnd = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    for (copies, parity, n) in [(1u8, 0u8, 1usize), (2, 0, 2), (3, 0, 3), (1, 1, 3), (1, 1, 5), (1, 2, 4)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(16 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let mut one = |name: &str, dedup| p.create_fs(name, FsOpts { props: Props { compress: rnd(2) == 0, dedup, copies, parity }, ..Default::default() }).unwrap();
+        let vols = [one("a", false), one("b", true)];
+        p.set_limits(vols[0], 0, 2 << 20).unwrap();
+        p.set_limits(vols[1], 6 << 20, 0).unwrap();
+        let mut m = std::collections::BTreeMap::new();
+        let mut refused = 0;
+        for step in 0..1200u64 {
+            let fs = vols[rnd(2) as usize];
+            let name = format!("/un nome abbastanza lungo da occupare un po' di spazio {}", rnd(400));
+            match rnd(20) {
+                0..=13 => {
+                    let max = [200, 5_000, 70_000, 400_000][rnd(4) as usize];
+                    let d = pat(rnd(max) as usize, step);
+                    match p.write_file(fs, &name, &d) {
+                        Ok(_) => {
+                            m.insert((fs, name), d);
+                        }
+                        Err(Error::NoSpace | Error::Quota) => refused += 1,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                14..=15 => assert_eq!(p.unlink(fs, &name).is_ok(), m.remove(&(fs, name)).is_some()),
+                16 => {
+                    let to = format!("{name} copia");
+                    if let Some(d) = m.get(&(fs, name.clone())).cloned() {
+                        match p.clone_file(fs, &name, &to) {
+                            Ok(_) => {
+                                m.insert((fs, to), d);
+                            }
+                            // Resta un file vuoto: la destinazione era già da sostituire.
+                            Err(Error::NoSpace | Error::Quota) => {
+                                let _ = p.unlink(fs, &to);
+                                m.remove(&(fs, to));
+                            }
+                            Err(e) => panic!("{e:?}"),
+                        }
+                    }
+                }
+                _ => p.sync().unwrap_or_else(|e| panic!("{copies}+{parity} passo {step}: {e:?} {:?}", p.space())),
+            }
+            if step % 400 == 399 {
+                clean(&mut p);
+            }
+        }
+        assert!(refused > 50, "{refused}");
+        drop(p);
+        let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+        for ((fs, name), d) in &m {
+            assert_eq!(&p.read_file(*fs, name).unwrap(), d);
+        }
+        for (fs, name) in m.keys() {
+            p.unlink(*fs, name).unwrap();
+        }
+        p.sync().unwrap();
+        clean(&mut p);
     }
 }

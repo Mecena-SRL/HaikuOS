@@ -49,6 +49,8 @@ pub struct Host {
     pub replace_disk: fn(usize, usize, haiku_disks::gpt::Guid) -> Result<String, String>,
     /// Cambia la protezione di un volume: nome, copie, parità.
     pub protect: fn(&str, u8, u8) -> Result<(), String>,
+    /// Limite e spazio garantito di un volume, in byte: nome, limite, garantito.
+    pub limits: fn(&str, u64, u64) -> Result<(), String>,
     /// Toglie dal pool il disco `n` (i dati passano sugli altri, in sottofondo).
     pub remove_disk: fn(usize) -> Result<(), String>,
     /// Il disco che sta uscendo resta nel pool.
@@ -84,6 +86,8 @@ pub const DEVR: u16 = 680; // 680..=743
 pub const ADDD: u16 = 172;
 /// Cambia la protezione del volume scelto.
 pub const PROT: u16 = 173;
+/// Limite e spazio garantito del volume scelto.
+pub const LIMS: u16 = 174;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -337,6 +341,14 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Protezione non cambiata", "Protection not changed")), true),
                     });
                 }
+                PoolReq::Limits { name, quota, reserve } => {
+                    let r = (h.limits)(&name, quota, reserve);
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) => (format!("«{name}»: {}", say("spazio cambiato", "space changed")), false),
+                        Err(e) => (format!("{}: {e}", say("Spazio non cambiato", "Space not changed")), true),
+                    });
+                }
                 PoolReq::KeepDisk => {
                     let r = (h.keep_disk)();
                     m.pool = (h.pool)();
@@ -431,6 +443,7 @@ impl Dischi {
             DEVR..=743 => self.send(Action::SelectDev((id - DEVR) as usize)),
             ADDD => self.send(Action::AddDisk),
             PROT => self.send(Action::Protect),
+            LIMS => self.send(Action::Limits),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -893,6 +906,7 @@ impl Dischi {
         }
         let v: Vec<Riga> = pl.vols.iter().enumerate().map(|(i, v)| {
             let used = if v.locked { say("Bloccato", "Locked").to_string() } else { v.used.map(human).unwrap_or_else(|| "—".into()) };
+            let used = if v.quota > 0 && !v.locked { format!("{used} {} {}", say("di", "of"), human(v.quota)) } else { used };
             let nota = format!("{} · {}", nm(&v.protection.name()), human(pl.usable(v.protection)));
             Riga::new(&v.name, nota).vera().punto((v.protection.tolerates() == 0).then_some(th.red)).fine(Fine::Dato(used.into())).scelta(i == m.vol)
         }).collect();
@@ -905,8 +919,17 @@ impl Dischi {
             let usado = v.used.map(human).unwrap_or_else(|| say("non noto", "unknown").to_string());
             let l1 = v.protection.explain(pl.working());
             let l2 = format!("{} {} · {} {}", say("Spazio utile circa", "Usable space about"), human(pl.usable(v.protection)), say("usato", "used"), usado);
+            let l3 = match (v.quota, v.reserve) {
+                (0, 0) => String::new(),
+                (q, 0) => format!("{} {}", say("Limite", "Limit"), human(q)),
+                (0, r) => format!("{} {}", say("Spazio garantito", "Guaranteed space"), human(r)),
+                (q, r) => format!("{} {} · {} {}", say("Limite", "Limit"), human(q), say("spazio garantito", "guaranteed space"), human(r)),
+            };
             let mut ls = ui::a_capo(p, th.fs, &l1, area.w - 28);
             ls.extend(ui::a_capo(p, th.fs, &l2, area.w - 28));
+            if !l3.is_empty() {
+                ls.extend(ui::a_capo(p, th.fs, &l3, area.w - 28));
+            }
             let h = ls.len() as i32 * th.fs * 3 / 2 + th.fs * 2 + 14;
             let g = Rect::new(area.x, y, area.w, h);
             ui::group(p, g, &th);
@@ -916,7 +939,7 @@ impl Dischi {
                 raw(p, g.x + 14, ly, th.fs, l, th.text2, g.w - 28, Weight::Regular);
                 ly += th.fs * 3 / 2;
             }
-            y = g.b() + 14;
+            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS)]);
         }
         let risk = pl.at_risk();
         if !risk.is_empty() {
@@ -982,6 +1005,22 @@ impl Dischi {
                 ],
                 "Cambia",
             ),
+            Dialog::Limits { name, quota, reserve } => {
+                let v = |b: u64| if b == 0 { say("Nessuno", "None").to_string() } else { human(b) };
+                let used = m.pool.vols.iter().find(|v| v.name == *name).and_then(|v| v.used).unwrap_or(0);
+                let mut l = alloc::vec![Ln::Pick("Spazio garantito", v(*reserve), D_PROT)];
+                if name == haiku_disks::pool::SYSTEM {
+                    l.push(Ln::Note(say("Gli altri volumi non possono prenderlo: il sistema lo trova sempre.", "Other volumes cannot take it: the system will always find it.").into(), false));
+                } else {
+                    l.insert(0, Ln::Pick("Limite", v(*quota), D_FMT));
+                    l.push(if *quota > 0 && *quota < used {
+                        Ln::Note(say("Il volume ha già di più: potrai solo cancellare finché non rientra. Non si perde niente.", "The volume already holds more: you can only delete until it fits. Nothing is lost.").into(), true)
+                    } else {
+                        Ln::Note(say("Oltre il limite il volume non cresce. Lo spazio garantito non lo prende nessun altro volume. Copie, parità e snapshot non contano.", "The volume does not grow past the limit. No other volume can take the guaranteed space. Copies, parity and snapshots do not count.").into(), false)
+                    });
+                }
+                (format!("{} «{name}»", say("Spazio di", "Space of")), l, "Cambia")
+            }
             Dialog::AddDisk { choices, pick, replace: Some(n), .. } => (
                 format!("{} «{}»", say("Sostituisci", "Replace"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
                 alloc::vec![

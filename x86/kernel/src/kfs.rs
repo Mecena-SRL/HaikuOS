@@ -521,7 +521,7 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .iter()
         .filter(|d| d.kind == kintsugi::DsKind::Fs)
         .map(|d| {
-            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: None, locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)) }
+            PoolVol { name: shown(&d.name), protection: protection(d.props.copies, d.props.parity), used: d.used(), locked: p.is_locked(d.id), to: p.protection_goal(d.id).map(|(c, k)| protection(c, k)), quota: d.quota, reserve: d.reserve }
         })
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
@@ -632,6 +632,7 @@ fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
 fn why(e: Error) -> String {
     match e {
         Error::NoSpace => "lo spazio non basta".into(),
+        Error::Quota => "il volume ha raggiunto il suo limite".into(),
         Error::Corrupt => "alcuni dati non si leggono più".into(),
         e => format!("{:?}", e),
     }
@@ -688,6 +689,19 @@ pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
     })?;
     s.work = Some(Work::Protect { check });
     kprintln!(&format!("[ok] Kintsugi: volume {}: cambio protezione in sottofondo ({})", name, protection(copies, parity).name()));
+    Ok(())
+}
+
+/// Limite e spazio garantito di un volume, in byte (0: nessuno).
+pub fn limits(name: &str, quota: u64, reserve: u64) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let system = name == haiku_disks::pool::SYSTEM;
+    if system && quota > 0 {
+        return Err("il volume di sistema non può avere un limite".into());
+    }
+    let ds = p.find(if system { "root" } else { name }).ok_or("volume non trovato")?;
+    p.set_limits(ds, quota, reserve).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: limite {} MB, garantiti {} MB, usati {} MB", name, quota >> 20, reserve >> 20, p.info(ds).ok().and_then(|i| i.used()).unwrap_or(0) >> 20));
     Ok(())
 }
 

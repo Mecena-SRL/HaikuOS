@@ -442,7 +442,7 @@ fn pool_view_new_volume_and_clicks() {
     let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed, ..Default::default() };
     for s in [PSP, LAPTOP, HD] {
         let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false, to: None }], work: None };
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false, to: None, ..Default::default() }], work: None };
         // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
         let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
         click(&mut app, s, |_, _| center(r));
@@ -521,7 +521,7 @@ fn locked_volume_asks_for_its_passphrase() {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
     let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false, ..Default::default() };
-    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true, to: None }], work: None };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true, to: None, ..Default::default() }], work: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::SelectVol(0));
     assert!(matches!(app.dialog, Dialog::Unlock { .. }));
@@ -548,7 +548,10 @@ impl Host {
         let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i), leaving: self.pool.leaving() == Some(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
-        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false, to: None }], work: None }
+        PoolInfo { devs, vols: vec![{
+            let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
+            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve }
+        }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
         let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
@@ -593,6 +596,10 @@ impl Host {
                     assert_eq!(name, "Sistema");
                     let ds = self.pool.find("root").unwrap();
                     self.pool.set_protection(ds, protection.props().0, protection.props().1).unwrap();
+                }
+                haiku_disks::pool::PoolReq::Limits { quota, reserve, .. } => {
+                    let ds = self.pool.find("root").unwrap();
+                    self.pool.set_limits(ds, quota, reserve).unwrap();
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
@@ -752,6 +759,20 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
     app.handle(Action::Ok);
     host.serve(&mut app);
     assert_eq!(app.pool.vols[0].protection, Protection::Copies2);
+    // Limite e spazio garantito: il garantito non passa il limite, e l'uso si vede.
+    assert!(app.pool.vols[0].used.unwrap() > 5_000_000);
+    app.handle(Action::Limits);
+    app.handle(Action::NextFormat);
+    app.handle(Action::NextProtection);
+    app.handle(Action::NextProtection);
+    app.handle(Action::Ok);
+    assert!(app.pool_reqs.is_empty() && app.status.as_ref().unwrap().1);
+    app.handle(Action::NextFormat);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    let v = &app.pool.vols[0];
+    assert!(v.quota > 0 && v.quota == v.reserve, "{v:?}");
+    host.pool.set_limits(fs, 0, 0).unwrap();
     // Il primo disco si rompe.
     drop(host);
     let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();

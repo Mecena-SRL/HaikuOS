@@ -160,6 +160,8 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Recupero da un disco che cede: dopo la sostituzione il vecchio si legge ancora, solo per i blocchi che non stanno altrove, anche dopo un riavvio | Fatto | `a_replaced_disk_still_gives_what_it_can`, `a_dead_replaced_disk_is_dropped` |
 | Disco che si rompe a sistema acceso: il pool continua a leggere e salvare senza di lui | Fatto | `a_disk_that_dies_while_running_does_not_stop_the_pool`, `a_disk_can_die_at_any_write` (il disco muore a ogni scrittura possibile) |
 | Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
+| Limite e spazio garantito per volume (`set_limits`), uso contato blocco per blocco | Fatto | `a_volume_stops_at_its_limit`, `a_volume_keeps_its_guaranteed_space` |
+| Pool pieno: ciò che non ci sta si rifiuta prima di accettarlo, e cancellare funziona sempre | Fatto | `a_full_pool_still_deletes`, `random_ops_on_a_full_pool` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
 | Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
@@ -293,13 +295,15 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
    - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
-4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+4. fatto: quote e spazio garantito per volume. Da fare: **ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
 7. **Deframmentazione in background** per HDD.
 
 ## 9. Limiti attuali, dichiarati
 
+- **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
+- **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
 - **Rename:** controlla i cicli risalendo i genitori.
 - **Symlink:** `lookup` non li segue (`readlink` sì).
@@ -332,7 +336,7 @@ Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professi
 |---|---|---|
 | Integrità, snapshot, RAID, auto-riparazione, backup (NAS) | Fatto | §3-§5 |
 | Dischi aggiunti, tolti, ridotti, ingranditi a caldo | Fatto | `add_device`, `remove_device`, `resize_device`, app Dischi |
-| Volumi senza taglia fissa | In parte | I dataset condividono il pool e crescono da soli. Mancano quota e riserva per volume |
+| Volumi senza taglia fissa | Fatto | I dataset condividono il pool e crescono da soli, con limite e spazio garantito a scelta (`set_limits`, in Dischi «Spazio») |
 | Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
 | Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
 | Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
