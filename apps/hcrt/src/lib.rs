@@ -38,6 +38,7 @@ macro_rules! variadic {
 mod cxx;
 mod fmt;
 mod io;
+mod k32;
 mod low;
 mod math;
 mod seh;

@@ -12,6 +12,7 @@ extern crate alloc;
 pub mod files;
 pub mod mem;
 pub mod net;
+pub mod screen;
 mod sys;
 mod win;
 pub use win::known_dll;
@@ -300,6 +301,8 @@ pub struct Session {
     /// Senza rete (`World::net`), chi la usa aspetta che la persona decida (`may_ask`) e lo dice (`asks_net`).
     pub may_ask: bool,
     pub asks_net: bool,
+    /// Le finestre aperte dai programmi.
+    pub screen: screen::Screen,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -307,7 +310,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), unknown: BTreeMap::new() };
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
         let term = |err| Rc::new(RefCell::new(Open { obj: Obj::Tty(err), pos: 0, flags: 2, list: Vec::new(), tries: 0 }));
@@ -496,6 +499,7 @@ impl Session {
         (p.zombie, p.vfork) = (Some(status), None);
         p.fds.clear();
         p.mem = Mem::default();
+        self.screen.windows.retain(|w| w.pid != pid);
         if p.space != u32::MAX {
             self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
         }
