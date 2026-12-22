@@ -9,6 +9,7 @@ const NUOVI = {
   'a-sinistra': '<path d="M2.500 4h11M2.500 8h7M2.500 12h9"/>', 'al-centro': '<path d="M2.500 4h11M4.500 8h7M3.500 12h9"/>', pari: '<path d="M2.500 4h11M2.500 8h11M2.500 12h11"/>', puntato: '<path d="M6 4h7.500M6 8h7.500M6 12h7.500M2.800 4h.01M2.800 8h.01M2.800 12h.01"/>',
   contagocce: '<path d="M9.8 4.800l1.700-1.800a1.500 1.500 0 0 1 2.200 2.200L12 6.900M8.500 3.500l4.200 4.200M10.200 5.200L4 11.400l-1.500 2.600 2.600-1.500 6.200-6.200"/>',
   albero: '<path d="M3 3.5h5M3 3.5v9h3M3 8h3M8 8h5M8 12.5h5"/>', confronto: '<path d="M8 2.5v11M2.5 4.5h3M2.5 7.5h3M10.5 7.5h3M10.5 10.5h3"/>',
+  coda: '<path d="M2.500 8h6.500M6.500 5.500L9 8l-2.500 2.500M11.500 3.500v9M13.500 3.500v9"/>', zone: '<rect x="1.500" y="3" width="13" height="10" rx="1"/><path d="M4 7V5.500h2M12 7V5.500h-2M4 9v1.500h2M12 9v1.500h-2"/>',
 };
 const S = (id, w) => SVG16(NUOVI[id] || segno(id), ' class="s"' + (w ? ' style="width:' + w + 'px;height:' + w + 'px"' : ''));
 const caso = s => () => (s = s * 16807 % 2147483647) / 2147483647;
