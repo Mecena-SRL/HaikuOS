@@ -51,6 +51,8 @@ pub struct Host {
     pub protect: fn(&str, u8, u8) -> Result<(), String>,
     /// Limite e spazio garantito di un volume, in byte: nome, limite, garantito.
     pub limits: fn(&str, u64, u64) -> Result<(), String>,
+    /// Il volume ignora (vero) o distingue le maiuscole nei nomi dei file.
+    pub names: fn(&str, bool) -> Result<(), String>,
     /// Toglie dal pool il disco `n` (i dati passano sugli altri, in sottofondo).
     pub remove_disk: fn(usize) -> Result<(), String>,
     /// Il disco che sta uscendo resta nel pool.
@@ -88,6 +90,8 @@ pub const ADDD: u16 = 172;
 pub const PROT: u16 = 173;
 /// Limite e spazio garantito del volume scelto.
 pub const LIMS: u16 = 174;
+/// Ignora o distingue le maiuscole nel volume scelto.
+pub const NAMES: u16 = 175;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -349,6 +353,15 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Spazio non cambiato", "Space not changed")), true),
                     });
                 }
+                PoolReq::Names { name, nocase } => {
+                    let r = (h.names)(&name, nocase);
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) if nocase => (format!("«{name}» {}", say("ora ignora le maiuscole nei nomi", "now ignores case in names")), false),
+                        Ok(()) => (format!("«{name}» {}", say("ora distingue le maiuscole nei nomi", "now tells case apart in names")), false),
+                        Err(e) => (format!("{}: {e}", say("Nomi non cambiati", "Names not changed")), true),
+                    });
+                }
                 PoolReq::KeepDisk => {
                     let r = (h.keep_disk)();
                     m.pool = (h.pool)();
@@ -444,6 +457,7 @@ impl Dischi {
             ADDD => self.send(Action::AddDisk),
             PROT => self.send(Action::Protect),
             LIMS => self.send(Action::Limits),
+            NAMES => self.send(Action::Names),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -930,6 +944,9 @@ impl Dischi {
             if !l3.is_empty() {
                 ls.extend(ui::a_capo(p, th.fs, &l3, area.w - 28));
             }
+            if v.nocase {
+                ls.extend(ui::a_capo(p, th.fs, say("I nomi dei file non distinguono le maiuscole", "File names ignore case"), area.w - 28));
+            }
             let h = ls.len() as i32 * th.fs * 3 / 2 + th.fs * 2 + 14;
             let g = Rect::new(area.x, y, area.w, h);
             ui::group(p, g, &th);
@@ -939,7 +956,7 @@ impl Dischi {
                 raw(p, g.x + 14, ly, th.fs, l, th.text2, g.w - 28, Weight::Regular);
                 ly += th.fs * 3 / 2;
             }
-            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS)]);
+            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked, false, NAMES)]);
         }
         let risk = pl.at_risk();
         if !risk.is_empty() {
@@ -1020,6 +1037,16 @@ impl Dischi {
                     });
                 }
                 (format!("{} «{name}»", say("Spazio di", "Space of")), l, "Cambia")
+            }
+            Dialog::Names { name, on } => {
+                let mut l = alloc::vec![
+                    Ln::Note(if *on { say("«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac.", "“Photo” and “photo” become the same name, as on Windows and Mac.") } else { say("«Foto» e «foto» tornano a essere due nomi diversi.", "“Photo” and “photo” go back to being two different names.") }.into(), false),
+                    Ln::Note(say("Vale anche per i file già scritti. I nomi restano scritti come sono.", "It covers existing files too. Names stay written as they are.").into(), false),
+                ];
+                if *on {
+                    l.push(Ln::Note(say("Alcuni programmi Linux usano due nomi che cambiano solo per le maiuscole: qui non potranno.", "Some Linux programs use two names that differ only in case: they will not be able to here.").into(), false));
+                }
+                (format!("{} «{name}»", say("Nomi di", "Names of")), l, if *on { "Ignora" } else { "Distingui" })
             }
             Dialog::AddDisk { choices, pick, replace: Some(n), .. } => (
                 format!("{} «{}»", say("Sostituisci", "Replace"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),

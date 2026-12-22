@@ -226,3 +226,97 @@ fn random_access_rules_follow_the_folders() {
         }
     }
 }
+
+/// Nomi scritti ogni volta in modo diverso (maiuscole, accenti staccati) contro una mappa sui nomi
+/// ripiegati; ogni tanto il volume smette di distinguerli o ricomincia.
+#[test]
+fn random_names_that_ignore_case() {
+    use kintsugi::fold::fold;
+    let seed: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(44261);
+    let disk = Shared::new(64 * 256);
+    let mut p = Pool::format(vec![Box::new(disk.clone())], b"m").unwrap();
+    let pass = (seed % 2 == 1).then_some(&b"pw"[..]);
+    let kdf = Some(argon2::Params { t: 1, m: 64, p: 1 });
+    let fs = p.create_fs("w", FsOpts { passphrase: pass, kdf, ..Default::default() }).unwrap();
+    let mut r = Rnd(seed | 1);
+    let base = ["perché", "Straße", "αβγς", "foto", "x1", "Å b", "한글"];
+    let write = |r: &mut Rnd, i: u64| {
+        let mut s = String::new();
+        for c in format!("{}{}", base[i as usize % base.len()], i / 7).chars() {
+            match (r.below(3), c) {
+                (0, _) => s.extend(c.to_uppercase()),
+                (1, 'é') => s.push_str("e\u{301}"),
+                (1, 'Å') => s.push_str("A\u{30a}"),
+                _ => s.push(c),
+            }
+        }
+        s
+    };
+    let dirs = ["/", "/Uno", "/Uno/Due"];
+    p.mkdir_all(fs, "/Uno/Due").unwrap();
+    // Chiave: cartella e nome (ripiegato, se il volume non distingue). Valore: nome scritto e contenuto.
+    let mut m: BTreeMap<(usize, String), (String, u8)> = BTreeMap::new();
+    let mut on = false;
+    let mut turned = 0;
+    for step in 0..3000u64 {
+        let (a, b) = (r.below(3) as usize, r.below(3) as usize);
+        let (i, j) = (r.below(60), r.below(60));
+        let (x, y) = (write(&mut r, i), write(&mut r, j));
+        let key = |d: usize, n: &str| (d, if on { fold(n) } else { n.to_string() });
+        let path = |r: &mut Rnd, d: usize, n: &str| {
+            let dir = if on && r.below(2) == 0 { dirs[d].to_uppercase() } else { dirs[d].into() };
+            format!("{}/{n}", dir.trim_end_matches('/'))
+        };
+        let (px, py) = (path(&mut r, a, &x), path(&mut r, b, &y));
+        match r.below(12) {
+            0..=4 => {
+                p.write_file(fs, &px, &[step as u8]).unwrap();
+                m.entry(key(a, &x)).or_insert((x, 0)).1 = step as u8;
+            }
+            5..=6 => assert_eq!(p.unlink(fs, &px).is_ok(), m.remove(&key(a, &x)).is_some()),
+            7..=8 => match (p.rename(fs, &px, &py), m.remove(&key(a, &x))) {
+                (Ok(()), Some((_, v))) => {
+                    m.insert(key(b, &y), (y, v));
+                }
+                (e, None) => assert_eq!(e, Err(Error::NotFound)),
+                (e, _) => panic!("{px} -> {py}: {e:?}"),
+            },
+            9 => assert_eq!(p.read_file(fs, &px).ok(), m.get(&key(a, &x)).map(|v| vec![v.1])),
+            10 if r.below(8) == 0 => {
+                let mut to = BTreeMap::new();
+                let clash = m.iter().any(|((d, _), v)| to.insert((*d, if on { v.0.clone() } else { fold(&v.0) }), v.clone()).is_some());
+                let c = p.set_nocase(fs, !on).unwrap();
+                assert_eq!(c.is_some(), clash, "{c:?}");
+                if clash {
+                    // Si svuota, così la prossima volta può riuscire.
+                    for ((d, _), v) in core::mem::take(&mut m) {
+                        p.unlink(fs, &format!("{}/{}", dirs[d].trim_end_matches('/'), v.0)).unwrap();
+                    }
+                } else {
+                    (on, m, turned) = (!on, to, turned + 1);
+                }
+            }
+            11 if r.below(20) == 0 => {
+                p.sync().unwrap();
+                drop(p);
+                p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"m").unwrap();
+                if let Some(k) = pass {
+                    p.load_key(fs, k).unwrap();
+                }
+            }
+            _ => {}
+        }
+        if step % 500 == 499 {
+            let mut all = Vec::new();
+            for (d, dir) in dirs.iter().enumerate() {
+                all.extend(p.readdir(fs, dir).unwrap().into_iter().filter(|e| e.ftype == FileType::File).map(|e| (d, e.name)));
+            }
+            let mut want: Vec<_> = m.iter().map(|((d, _), v)| (*d, v.0.clone())).collect();
+            (all.sort(), want.sort());
+            assert_eq!(all, want);
+            let rep = p.verify().unwrap();
+            assert!(rep.errors.is_empty() && rep.leaked == 0 && rep.free_but_used == 0, "{rep:?}");
+        }
+    }
+    assert!(turned > 0);
+}

@@ -550,7 +550,7 @@ impl Host {
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
         PoolInfo { devs, vols: vec![{
             let i = self.pool.info(self.pool.find("root").unwrap()).unwrap();
-            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve }
+            PoolVol { name: "Sistema".into(), protection, used: i.used(), locked: false, to: None, quota: i.quota, reserve: i.reserve, nocase: i.nocase }
         }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
@@ -600,6 +600,10 @@ impl Host {
                 haiku_disks::pool::PoolReq::Limits { quota, reserve, .. } => {
                     let ds = self.pool.find("root").unwrap();
                     self.pool.set_limits(ds, quota, reserve).unwrap();
+                }
+                haiku_disks::pool::PoolReq::Names { nocase, .. } => {
+                    let ds = self.pool.find("root").unwrap();
+                    assert_eq!(self.pool.set_nocase(ds, nocase).unwrap(), None);
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
@@ -773,6 +777,14 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
     let v = &app.pool.vols[0];
     assert!(v.quota > 0 && v.quota == v.reserve, "{v:?}");
     host.pool.set_limits(fs, 0, 0).unwrap();
+    // Nomi senza maiuscole, e ritorno.
+    for on in [true, false] {
+        app.handle(Action::Names);
+        assert_eq!(app.dialog, Dialog::Names { name: "Sistema".into(), on });
+        app.handle(Action::Ok);
+        host.serve(&mut app);
+        assert_eq!(app.pool.vols[0].nocase, on);
+    }
     // Il primo disco si rompe.
     drop(host);
     let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();
