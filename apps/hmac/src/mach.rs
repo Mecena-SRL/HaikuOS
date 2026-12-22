@@ -1,4 +1,5 @@
 //! Quello che i programmi chiedono al nucleo del Mac: com'è fatta la macchina (`sysctl`), memoria, e poche cose di Mach.
+use core::ptr::null_mut;
 use crate::sys::fail;
 use crate::*;
 use alloc::string::String;
@@ -159,6 +160,21 @@ c! {
         (*c, *n, *o) = (cpus, cpus * 4, malloc::map(cpus as usize * 16));
         0
     }
+    // I semafori sono quelli di Grand Central Dispatch, con un numero al posto del puntatore.
+    fn semaphore_create(_t: u32, o: *mut u32, _p: i32, n: i32) -> i32 {
+        SEMS_LOCK.take();
+        let l = &mut *&raw mut SEMS;
+        let s = thread::dispatch_semaphore_create(n as i64);
+        let i = l.iter().position(|s| s.is_null()).unwrap_or_else(|| { l.push(null_mut()); l.len() - 1 });
+        l[i] = s;
+        *o = SEM + i as u32;
+        SEMS_LOCK.leave();
+        0
+    }
+    fn semaphore_destroy(_t: u32, s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } SEMS_LOCK.take(); SEMS[(s - SEM) as usize] = null_mut(); SEMS_LOCK.leave(); thread::dispatch_release(p.cast()); 0 }
+    fn semaphore_signal(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_signal(p); 0 }
+    fn semaphore_wait(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, u64::MAX) as i32 }
+    fn semaphore_timedwait(s: u32, t: [u32; 2]) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, thread::dispatch_time(0, t[0] as i64 * 1_000_000_000 + t[1] as i64)) as i32 }
     fn thread_info(_t: u32, _k: i32, o: *mut u32, n: *mut u32) -> i32 { core::ptr::write_bytes(o, 0, *n as usize); 0 }
     fn vm_allocate(_t: u32, a: *mut usize, n: usize, _f: i32) -> i32 { let p = malloc::map(n); if p.is_null() { return 3; } *a = p as usize; 0 }
     fn vm_deallocate(_t: u32, a: usize, n: usize) -> i32 { raw!(11, a, n + 4095 & !4095); 0 }
@@ -202,3 +218,13 @@ c! {
     fn __isOSVersionAtLeast(a: i32, b: i32, _c: i32) -> i32 { ((a, b) <= (26, 0)) as i32 }
 }
 also! { "host_statistics" host_statistics64; "mach_vm_allocate" vm_allocate; "mach_vm_deallocate" vm_deallocate; "mach_vm_protect" vm_protect; }
+
+const SEM: u32 = 0x5000;
+static mut SEMS: Vec<*mut core::sync::atomic::AtomicU32> = Vec::new();
+static SEMS_LOCK: thread::Lock = thread::Lock::new();
+unsafe fn sem(s: u32) -> *mut core::sync::atomic::AtomicU32 {
+    SEMS_LOCK.take();
+    let p = (&*&raw const SEMS).get(s.wrapping_sub(SEM) as usize).copied().unwrap_or(null_mut());
+    SEMS_LOCK.leave();
+    p
+}

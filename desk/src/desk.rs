@@ -716,6 +716,8 @@ pub struct Desk {
     /// Forma in uso (docs/forme.md), dagli ingressi o dalle Impostazioni; mai `Auto`.
     pub forma: Forma,
     pub ingressi: Ingressi,
+    /// L'altro schermo, se c'è: la misura e che cosa ci si vede già (`desk/altro.rs`).
+    altro: Option<((i32, i32), Option<(u32, u32)>)>,
 }
 
 macro_rules! ctx {
@@ -744,6 +746,7 @@ macro_rules! ctx {
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             tiene: $s.tiene,
             screen: ($s.w, $s.h),
+            altro: $s.altro.is_some(),
             has_password: $s.acc.user($s.uid).is_some_and(|u| u.has_password()),
             user: $s.acc.user($s.uid).map_or(("utente", false), |u| (u.name.as_str(), u.admin)),
             salt: $s.salt,
@@ -753,6 +756,7 @@ macro_rules! ctx {
 }
 
 // Dopo `ctx!`, che usa.
+mod altro;
 mod fogli;
 mod divisa;
 mod porta;
@@ -980,6 +984,7 @@ impl Desk {
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
+            altro: None,
         }
     }
 
@@ -7170,8 +7175,9 @@ impl Desk {
             self.paint_dock(p);
         } else if self.lineetta() && self.overlay != Overlay::Lock {
             // La lineetta: sul foglio davanti la striscia è del suo colore, sull'Inizio resta lo sfondo.
-            let (w, h, th) = (self.w, self.h, self.th);
-            if self.top_index().is_some() && self.overlay == Overlay::None {
+            let sopra = self.top_index().filter(|_| self.overlay == Overlay::None);
+            let (w, h, th) = (self.w, self.h, sopra.map_or(self.th, |i| self.tema_di(i)));
+            if sopra.is_some() {
                 p.fill(Rect::new(0, h - LINEETTA, w, LINEETTA), th.window);
             }
             p.rrect(Rect::new(w / 2 - 56, h - LINEETTA / 2 - 2, 112, 4), 2, th.text);

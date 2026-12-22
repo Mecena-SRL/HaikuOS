@@ -24,7 +24,11 @@ typedef long ssize_t, time_t, off_t, intmax; typedef unsigned mode_t; typedef in
 #define EAGAIN 35
 int *__error(void);
 #define errno (*__error())
-typedef struct FILE FILE; extern FILE *__stdinp, *__stdoutp, *__stderrp;
+typedef struct FILE { unsigned char *_p; int _r, _w; short _flags, _file; struct { unsigned char *_base; int _size; } _bf; int _lbfsize; } FILE; int __swbuf(int, FILE *);
+typedef struct ucontext { int uc_onstack; unsigned uc_sigmask; struct { void *ss_sp; size_t ss_size; int ss_flags; } uc_stack; struct ucontext *uc_link; size_t uc_mcsize; void *uc_mcontext; char dentro[1024]; } ucontext_t;
+int getcontext(ucontext_t *), setcontext(const ucontext_t *), swapcontext(ucontext_t *, const ucontext_t *); void makecontext(ucontext_t *, void (*)(), int, ...);
+typedef struct { unsigned s; int n; } attesa; extern unsigned mach_task_self_; int semaphore_create(unsigned, unsigned *, int, int), semaphore_destroy(unsigned, unsigned), semaphore_signal(unsigned), semaphore_wait(unsigned), semaphore_timedwait(unsigned, attesa);
+extern FILE *__stdinp, *__stdoutp, *__stderrp;
 #define stdin __stdinp
 #define stdout __stdoutp
 #define stderr __stderrp

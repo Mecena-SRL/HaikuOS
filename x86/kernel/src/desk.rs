@@ -197,6 +197,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
+    // L'altro schermo, se all'avvio ce n'erano due: ci va solo ciò che un'app mostra a chi guarda (`App::fuori`).
+    let altro = crate::gpus::other().filter(|_| fo.is_some());
+    let mut di_la = altro.is_some();
+    d.set_altro(altro);
+    if let Some((w, h)) = altro {
+        console::puts(&alloc::format!("[ok] altro schermo: {w}x{h}\n"));
+    }
     // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve (senza scheda, muto).
     let mut voce: Option<crate::snd::Out> = None;
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
@@ -389,6 +396,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 _ => {}
             }
             let sent = timer::now_us() - t1;
+            if di_la && !crate::gpus::show_other(|px| d.altro(px)) {
+                di_la = false;
+                d.set_altro(None);
+            }
             moved = false;
             frames += 1;
             if frames == 1 {

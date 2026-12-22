@@ -775,6 +775,26 @@ fn titolo_windows() {
     assert_eq!(a(&px, f.cx(), f.cy()), blu);
 }
 
+/// Un programma che si disegna tutto da sé, come quelli fatti con Qt (`apps/win/dase.c`): testo per numero di disegno,
+/// maschera di un'icona, Ctrl con una lettera, e un menu che non dice di chi è.
+#[test]
+fn dase_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-dase-x86_64.exe"));
+    schermo(&mut t);
+    t.0.key(Key::Char('o'), Mods { ctrl: true, ..Mods::NONE });
+    schermo(&mut t);
+    assert_eq!(titoli(&mut t), ["prove 15"]);
+    let f = t.0.frame_of(id).unwrap();
+    let (x, y) = (f.cx(), f.cy());
+    clic(&mut t, (x, y), true);
+    let px = schermo(&mut t);
+    // Sta sopra la sua finestra, dove si è premuto, e non è una finestra in più.
+    let rosso = |x: i32, y: i32| px[(y * 1280 + x) as usize] & 0xFF_FFFF == 0xC8_0000;
+    assert!(rosso(x + 60, y + 40) && rosso(x + 110, y + 70) && !rosso(x - 4, y) && !rosso(x + 124, y));
+    assert_eq!(titoli(&mut t), ["prove 15"]);
+}
+
 /// Il suono (`apps/win/suono.c`): un la a pezzi con `waveOut`, e insieme un altro suono che gira con DirectSound, a un'altra
 /// frequenza e solo a destra. Si sentono giusti, senza buchi, e quando si fermano tacciono.
 #[test]

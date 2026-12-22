@@ -7182,6 +7182,67 @@ fn il_codice_dice_che_cosa_e_cambiato() {
     assert!(t(&mut d).1.is_empty());
 }
 
+/// Bibbia, «Chi presenta»: le note le vede solo chi parla, sull'altro schermo va la diapositiva.
+#[test]
+fn chi_presenta_vede_le_note_e_gli_altri_la_diapositiva() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Scena, None);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    d.type_text("Uno");
+    calma(&mut d);
+    // Tab: dal titolo al testo, dal testo alle note; poi una seconda diapositiva senza note.
+    d.key(Key::Tab, Mods::NONE);
+    d.key(Key::Tab, Mods::NONE);
+    d.type_text("Salutare & <sorridere>");
+    d.key(Key::Char('m'), ctrl);
+    d.type_text("Due");
+    calma(&mut d);
+    // Le note restano nel file, e non finiscono tra i punti.
+    let f = d.fs.lookup(d.fs.docs, "Senza titolo.pptx").unwrap();
+    let Kind::Office(dati) = &d.fs.node(f).kind else { panic!() };
+    let (mut a, mut b, mut c) = (vec![0; 1 << 18], vec![0; 1 << 16], [0; 40]);
+    let n = haiku_office::slides::read_pptx_notes(dati, &mut a, &mut b, &mut c).unwrap();
+    assert_eq!((n, &b[..c[1]], c[0]), (2, &b"Salutare & <sorridere>"[..], c[1]));
+    haiku_office::slides::read_pptx_slides(dati, &mut a, &mut b, &mut c).unwrap();
+    assert_eq!(&b[..c[1]], b"UnoDue");
+    // Uno schermo solo: F5 è la diapositiva, Alt+F5 la prova con le note; niente va fuori.
+    let (w, h) = (640, 360);
+    let mut fuori = vec![7u32; (w * h) as usize];
+    let buio = |d: &mut Desk| d.app_of(id).unwrap().buio();
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(!buio(&mut d) && !d.altro(&mut fuori));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::F(5), Mods { alt: true, ..Mods::NONE });
+    calma(&mut d);
+    assert!(buio(&mut d));
+    d.key(Key::Esc, Mods::NONE);
+    calma(&mut d);
+    // Con l'altro schermo la vista di chi presenta c'è da sé, e di là c'è la diapositiva com'è.
+    d.set_altro(Some((w, h)));
+    assert!(!d.altro(&mut fuori));
+    d.key(Key::F(5), Mods::NONE);
+    calma(&mut d);
+    assert!(buio(&mut d) && d.altro(&mut fuori) && !d.altro(&mut fuori));
+    assert!(fuori.iter().all(|&p| p != 7) && fuori[0] == fuori[(w * h) as usize - 1]);
+    let uno = fuori.clone();
+    d.key(Key::Right, Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori != uno);
+    // Il nero, anche di là; tolto lo schermo resta la diapositiva, qui.
+    d.key(Key::Char('b'), Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori.iter().all(|p| p & 0xFFFFFF == 0));
+    d.set_altro(None);
+    calma(&mut d);
+    assert!(!buio(&mut d));
+    // Finito di presentare, di là torna il nero.
+    d.set_altro(Some((w, h)));
+    calma(&mut d);
+    d.key(Key::Char('b'), Mods::NONE);
+    assert!(d.altro(&mut fuori));
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.altro(&mut fuori) && fuori.iter().all(|&p| p == 0) && !d.altro(&mut fuori));
+}
+
 #[test]
 fn un_programma_si_ferma_e_si_guarda_dentro() {
     let mut d = desk(1280, 800);
