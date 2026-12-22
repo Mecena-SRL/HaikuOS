@@ -80,7 +80,7 @@ fn ours(dll: &str) -> Option<(&'static str, &'static [u8])> {
 
 /// Una libreria di sistema: niente file, solo funzioni nostre.
 fn is_system(dll: &str) -> bool {
-    const S: [&str; 20] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "bcrypt", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
+    const S: [&str; 29] = ["kernel32", "kernelbase", "ntdll", "advapi32", "ws2_32", "wsock32", "mswsock", "dnsapi", "netapi32", "rpcrt4", "bcrypt", "bcryptprimitives", "ncrypt", "wintrust", "normaliz", "wtsapi32", "crypt32", "secur32", "winmm", "powrprof", "shell32", "shlwapi", "ole32", "userenv", "dbghelp", "psapi", "iphlpapi", "version", "oleaut32"];
     dll.starts_with("api-ms-win-") || dll.split('.').next().is_some_and(|d| S.contains(&d))
 }
 
@@ -440,7 +440,7 @@ impl Win {
 
 impl Session {
     /// Un `.exe` pronto a partire, con le sue librerie.
-    pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<Loaded, i64> {
+    pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cmd: Option<&str>) -> Result<Loaded, i64> {
         let mut mem = Mem::default();
         (mem.stack, mem.top, mem.max) = (mem::TOP - PAGE, mem::TOP - (1 << 30), self.max_pages);
         let mut win = Win { exe: to_win(&Self::full(w, exe)), ..Win::default() };
@@ -460,11 +460,16 @@ impl Session {
         let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
         let (roaming, local) = (format!("{home}\\AppData\\Roaming"), format!("{home}\\AppData\\Local"));
         let mie = [("USERPROFILE", &home[..]), ("APPDATA", &roaming), ("LOCALAPPDATA", &local), ("TEMP", "C:\\tmp"), ("TMP", "C:\\tmp"), ("OS", "Windows_NT"), ("PROCESSOR_ARCHITECTURE", "AMD64"), ("SystemDrive", "C:"), ("SystemRoot", "C:\\Windows")];
-        win.env.extend(mie.map(|(k, v)| (k.into(), v.into())));
+        // Chi nasce da un altro programma ha già le sue.
+        for (k, v) in mie {
+            if !win.env.iter().any(|e| e.0.eq_ignore_ascii_case(k)) {
+                win.env.push((k.into(), v.into()));
+            }
+        }
         if let Some(a) = args.first_mut() {
             *a = win.exe.clone().into_bytes();
         }
-        let cmd = wide(&command_line(&args));
+        let cmd = wide(&cmd.map_or_else(|| command_line(&args), Into::into));
         let mut envs: Vec<u8> = win.env.iter().flat_map(|(k, v)| wide(&format!("{k}={v}"))).collect();
         envs.extend([0, 0]);
         let image = wide(&win.exe);
