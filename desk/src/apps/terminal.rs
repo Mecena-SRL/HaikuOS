@@ -524,6 +524,16 @@ impl App for Terminal {
         let v = &mut self.views[self.at];
         v.scroll = (v.scroll + d).max(0);
     }
+    fn lavori(&self) -> Vec<Lavoro> {
+        let o = self.views.iter().filter_map(|v| v.sh.officina.as_ref()).filter(|o| o.stato == Stato::Lavora);
+        o.map(|o| Lavoro { nome: format!("{} {}", crate::lang::tr("Installa"), o.b.scheda.as_ref().map_or("", |s| &s.nome)).trim_end().into(), testo: String::new(), percento: o.b.percento }).collect()
+    }
+    fn ferma(&mut self, n: usize) {
+        if let Some(v) = self.views.iter_mut().filter(|v| v.sh.officina.as_ref().is_some_and(|o| o.stato == Stato::Lavora)).nth(n) {
+            v.out(crate::lang::tr("Fermata: non è cambiato niente."), ERR);
+            v.smetti();
+        }
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'app parte quando si sa quanto è grande la finestra, e la chiude quando finisce se era tutta sua.
         if let Some((n, dati, false)) = self.app.clone().filter(|_| self.views[0].sh.size.0 > 0) {
