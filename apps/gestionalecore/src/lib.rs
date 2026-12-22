@@ -458,7 +458,7 @@ impl Gestionale {
 
     /// Un messaggio della scrivania: se l'ha usato.
     pub fn key(&mut self, k: u32) -> bool {
-        if self.ask.is_none() && self.posti.key(k, &self.m) {
+        if (self.ask.is_none() || k & K_SYS != 0) && self.posti.key(k, &self.m) {
             return true;
         }
         if k & K_SYS != 0 {

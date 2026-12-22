@@ -1523,7 +1523,7 @@ impl App for Web {
             p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
-            self.toast_r = ui::toast(p, body, t.0, th);
+            self.toast_r = ui::biglietto(p, body, t.0, true, th);
         }
         self.draw_shield(cx, p, th);
         self.draw_pick(p, th);

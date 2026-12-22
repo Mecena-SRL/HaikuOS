@@ -78,6 +78,20 @@ pub fn span() -> Option<(u64, u64)> {
     init().filter(|f| f.base != 0).map(|f| (f.base as u64, (f.pitch * f.h as usize) as u64))
 }
 
+/// Zona da mappare per lo schermo: tutta la VRAM se la scheda ne dichiara la misura (serve alla
+/// memoria unificata), se no solo la parte visibile.
+pub fn map_span() -> Option<(u64, u64)> {
+    let (b, n) = span()?;
+    Some((b, n.max(vram_kb().map_or(0, |k| (k as u64) << 10))))
+}
+
+/// VRAM che lo schermo non usa: (indirizzo, byte). `None` se la scheda non dice quanta ne ha.
+pub fn spare_vram() -> Option<(u64, u64)> {
+    let ((b, n), total) = (span()?, (vram_kb()? as u64) << 10);
+    let from = n.next_multiple_of(2 << 20);
+    (total > from).then(|| (b + from, total - from))
+}
+
 impl Fb {
     /// Schermo senza VRAM (solo virtio-gpu): si disegna nel buffer di lavoro e il driver lo manda
     /// all'host. 32 bit, canali standard.

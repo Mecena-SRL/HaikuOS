@@ -22,7 +22,7 @@ pub fn run(c: &mut dyn Card, port: usize, ms: u64, now_us: &dyn Fn() -> u64) -> 
     let mut found = Found::default();
     for (i, &hz) in RATES.iter().enumerate().filter(|(i, _)| p.rates >> i & 1 != 0) {
         let fmt = crate::fmt::Fmt::ALL[i % 8];
-        let cfg = p.fit(Config::new(hz, 2, fmt)).filter(|c| c.rate == hz).ok_or(("configurazione", None))?;
+        let cfg = c.fit(port, Config::new(hz, 2, fmt)).filter(|c| c.rate == hz).ok_or(("configurazione", None))?;
         c.open(port, cfg).map_err(|e| ("apertura", Some(e)))?;
         let r = clock(c, port, cfg, ms, now_us, &mut found);
         c.close(port);

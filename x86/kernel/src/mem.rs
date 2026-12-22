@@ -22,6 +22,26 @@ pub fn usable() -> u64 {
     usable
 }
 
+/// Ogni pezzo di RAM utilizzabile della mappa BIOS: (inizio, byte).
+pub fn each_ram(mut f: impl FnMut(u64, u64)) {
+    // SAFETY: mappa lasciata dal loader, in identità.
+    unsafe {
+        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
+        for e in (0..n.min(MAX_ENTRIES)).map(|i| ENTRIES + i * 24) {
+            if core::ptr::read_volatile((e + 16) as *const u32) == 1 {
+                f(core::ptr::read_volatile(e as *const u64), core::ptr::read_volatile((e + 8) as *const u64));
+            }
+        }
+    }
+}
+
+/// Prima RAM che nessun altro usa: sopra l'heap grande e la riserva dei programmi Linux. Tutta alla
+/// memoria unificata (`unimem.rs`). Dopo `init_heap`.
+pub fn high_start() -> usize {
+    // SAFETY: `end` si scrive una volta, in `init_heap`.
+    unsafe { (*core::ptr::addr_of!(FRAMES)).end }
+}
+
 /// Allocatore di pagine fisiche: 64K pagine (256 MB), blocchi fino a 2^16 pagine.
 type Phys = haiku_memcore::Buddy<1024, 17>;
 static mut PHYS: Phys = Phys::new();
@@ -180,7 +200,14 @@ pub fn init_heap() {
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
         HEAP_TOTAL = size;
         // Quanto è lunga la RAM dopo il heap grande, a passi di 1 MB.
-        let end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
+        let mut end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
+        // La RAM dopo questa riserva è della memoria unificata (`unimem.rs`): se è poca, le si lascia
+        // l'ultimo quarto. Le due zone non si toccano mai.
+        let mut above = 0;
+        each_ram(|b, n| above += (b + n).saturating_sub(b.max(end as u64)));
+        if above < 64 << 20 {
+            end -= ((end - FRAMES_BASE) / 4).next_multiple_of(2 << 20).min(end - FRAMES_BASE);
+        }
         *core::ptr::addr_of_mut!(FRAMES) = Frames { next: FRAMES_BASE, end, free: 0, count: (end - FRAMES_BASE) / 4096 };
     }
 }

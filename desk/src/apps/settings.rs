@@ -193,6 +193,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
 const ALL: u16 = 1100;
 const DEFAULTS: u16 = 1101;
 const SEARCH: u16 = 1102;
+const SIDE: u16 = 1104;
 const MARK: u16 = 1103;
 const FOUND: u16 = 3000;
 
@@ -217,6 +218,9 @@ pub struct Settings {
     pub pw: ui::TextField,
     /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
+    /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
+    chiusa: bool,
+    larga: bool,
     /// Casella o risultato scelto nell'apertura; riga col fuoco nel pannello.
     sel: usize,
     focus: Option<usize>,
@@ -342,7 +346,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -407,6 +411,7 @@ impl Settings {
                 cx.reqs.push(Req::Restyle);
             }
             MARK => self.hl = !self.hl,
+            SIDE => self.chiusa = !self.chiusa,
             160 => {
                 self.wizard += 1;
                 if self.wizard == 5 {
@@ -1419,7 +1424,8 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
+        self.larga = crate::stile::lato_a_fianco(r.w);
+        let sb = ui::larghi(p, r.w, [!self.home && self.larga && !self.chiusa, false])[0];
         self.hits.clear();
         self.lato.togli();
         if sb > 0 {
@@ -1467,6 +1473,9 @@ impl App for Settings {
     }
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [(!self.home && self.larga).then_some((SIDE, !self.chiusa)), None, None]
     }
     fn head(&self) -> Vec<MenuItem> {
         if self.home {
@@ -1589,7 +1598,7 @@ impl App for Settings {
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let panes = PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
-        let tail = [MenuItem::sep(), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
+        let tail = [MenuItem::sep(), MenuItem::new("Barra laterale", "F9", SIDE).on(!self.chiusa).enabled(!self.home && self.larga), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
         let su = [MenuItem::new("Cerca", "Ctrl F", SEARCH), MenuItem::new("Tutte le impostazioni", "Esc", ALL)];
         vec![("Vista", su.into_iter().chain(panes).chain(tail).collect())]
     }

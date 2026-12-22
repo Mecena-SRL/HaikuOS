@@ -72,6 +72,8 @@ pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
 /// Il bit è anche quello di `KEY_CLICK`: l'app guarda prima `KEY_SYS`.
 const SYS_VAI: u32 = 1 << 29;
+/// Le larghezze di barra laterale e ispettore scelte tirandone il bordo, a chi li dichiara (record 14).
+const SYS_LATI: u32 = SYS_FONT | SYS_WHEEL;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
 /// e delle app interne.
 pub const APP_IDS: u16 = 4000;
@@ -114,13 +116,33 @@ pub fn code(k: Key, m: Mods) -> Option<u32> {
 /// (avanzamento in 1/64, altezza di riga, corpo; nel terminale una cella, `SYS_CELLS`).
 /// L'avanzamento si misura al corpo vero, non a quello del pittore (che durante l'apertura
 /// della finestra è rimpicciolito).
-pub fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
+fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
     let f = p.fonts.as_mut();
     let cells = if f.as_ref().is_some_and(|f| f.celle.is_some()) { SYS_CELLS } else { 0 };
     let adv = f.map_or(8 * 64, |f| f.width(crate::text::Face::Mono, th.fs, crate::text::Weight::Regular, &"0".repeat(64))) as u32;
     let lh = (th.fs * 3 / 2 + 1).min(th.row_h) as u32;
     let dito = if th.row_h >= 44 { SYS_DITO } else { 0 };
     [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | dito | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
+}
+
+/// Le misure già dette a un'app a comandi: area, corpo e larghezze dei lati.
+#[derive(Default)]
+pub struct Misure(pub Rect, pub i32, [i32; 2]);
+
+impl Misure {
+    /// Dice all'app quel che è cambiato dall'ultimo disegno; falso se niente.
+    pub fn di(&mut self, p: &mut Painter, th: &crate::theme::Theme, r: Rect, d: &Decl, mut tasto: impl FnMut(u32)) -> bool {
+        let lati = if d.lati == [None; 3] { [0; 2] } else { [p.posti[0], p.posti[1]] };
+        let (area, tirati) = ((self.0, self.1) != (r, th.fs), self.2 != lati);
+        if area {
+            metrics(p, th, r).into_iter().for_each(&mut tasto);
+        }
+        if tirati {
+            tasto(KEY_SYS | SYS_LATI | (lati[0] as u32) << 12 | lati[1] as u32);
+        }
+        *self = Misure(r, th.fs, lati);
+        area || tirati
+    }
 }
 
 /// Programma di un pacchetto `.hpk` da far partire nella sandbox (firma già controllata).
@@ -203,7 +225,7 @@ pub struct Iso {
     /// Dichiarazione dell'app: ☰, riga in fondo, verbi della zona libera, misure.
     d: Decl,
     /// Misure mandate (area e corpo), per rimandarle solo quando cambiano.
-    sent: (Rect, i32),
+    sent: Misure,
     /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
     files: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
@@ -223,7 +245,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0 }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0 }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -573,9 +595,8 @@ impl App for Iso {
                 r
             };
             self.at = (r.x, r.y, 1);
-            if let Some(h) = hooks().filter(|_| self.d.sys && self.sent != (r, th.fs)) {
-                self.sent = (r, th.fs);
-                metrics(p, th, r).into_iter().for_each(|k| (h.key)(self.prog, k));
+            if let Some(h) = hooks().filter(|_| self.d.sys) {
+                self.sent.di(p, th, r, &self.d, |k| (h.key)(self.prog, k));
             }
             let old = p.clip_to(r);
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
@@ -637,7 +658,7 @@ impl App for Iso {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -1052,6 +1073,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let t = if st & 2 != 0 { t } else { crate::lang::tr(t) };
                 match c[1] {
                     0 => _ = crate::ui::isola(p, rc, th),
+                    5 => crate::ui::bordo(p, c[10] & 1, rc, th),
                     1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
                     4 => {
                         let ir = crate::ui::isola(p, rc, th);
@@ -1243,7 +1265,7 @@ pub struct Decl {
     /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
     pub ferma: bool,
     /// Barra laterale e ispettore (record 14, `App::lati`): voce che li apre e se ora si vedono.
-    pub lati: [Option<(u16, bool)>; 2],
+    pub lati: [Option<(u16, bool)>; 3],
     /// Player del sistema in fondo al foglio (record 12).
     pub player: bool,
     /// Si guarda il video che suona: lo mostra il sistema, al buio (record 13).
@@ -1381,7 +1403,7 @@ mod tests {
         assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
         assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
         assert!(!d.player && !d.guarda && super::decl(b"\x0c").player && super::decl(b"\x06\x0d").guarda);
-        assert_eq!(super::decl(b"\x0e\x01\x03\x00\x01").lati, [None, Some((super::APP_IDS + 3, true))]);
+        assert_eq!(super::decl(b"\x0e\x01\x03\x00\x01").lati, [None, Some((super::APP_IDS + 3, true)), None]);
         assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
     }
 }

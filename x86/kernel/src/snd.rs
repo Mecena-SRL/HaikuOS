@@ -78,17 +78,25 @@ impl Bus for Regs {
     }
 
     fn dma(&mut self, bytes: usize) -> Option<Mem> {
-        Kern.dma(bytes).map(|d| Mem { at: d.at(), bus: d.bus, len: d.len() })
+        dma(bytes)
     }
 
     fn free(&mut self, m: Mem) {
-        // SAFETY: gli stessi valori dati da `dma`.
-        Kern.free(unsafe { Dma::new(m.at, m.len, m.bus) });
+        free(m);
     }
 
     fn now_us(&self) -> u64 {
         timer::now_us()
     }
+}
+
+pub fn dma(bytes: usize) -> Option<Mem> {
+    Kern.dma(bytes).map(|d| Mem { at: d.at(), bus: d.bus, len: d.len() })
+}
+
+pub fn free(m: Mem) {
+    // SAFETY: gli stessi valori dati da `dma`.
+    Kern.free(unsafe { Dma::new(m.at, m.len, m.bus) });
 }
 
 /// La scheda legge e scrive la RAM passando dalle cache della CPU: niente copie vecchie nell'anello.
@@ -142,31 +150,50 @@ pub fn init() {
             kprintln!(&format!("[avviso] scheda audio {:04x}:{id:04x} senza driver o muta: {what}", d.vendor));
             continue;
         };
-        kprintln!(&format!("[ok] audio {}: {} porte", c.name(), c.ports().len()));
-        for p in c.ports() {
-            let top = haudio::hal::RATES.iter().enumerate().rfind(|(i, _)| p.rates >> i & 1 != 0).map_or(0, |r| *r.1);
-            let bits = Fmt::ALL.iter().filter(|f| p.fmts & f.bit() != 0).map(|f| f.bits()).max().unwrap_or(0);
-            let way = if p.input { "ingresso" } else { "uscita" };
-            let on = if p.plugged { "" } else { ", niente collegato" };
-            kprintln!(&format!("[audio]   {way} {}: fino a {} canali, {top} Hz, {bits} bit{on}", p.kind.name(), 32 - p.ch.leading_zeros()));
-        }
-        if cfg!(feature = "audio-test") {
-            conform(&mut *c);
-        }
+        introduce(&mut *c);
         let r = |r| pci::read(d.bus, d.dev, d.func, r);
         // SAFETY: solo qui e in `wake`, sul core 0.
         unsafe { (*core::ptr::addr_of_mut!(CARDS)).push((d, [r(4) & 0xFFFF, r(0x10), r(0x14)])) };
         e.add_card(c);
     }
     if e.ports().next().is_some() {
-        // SAFETY: l'interrupt lo guarda, ma prima di qui trovava `None` e non può entrare a metà.
-        BUSY.store(true, Relaxed);
-        unsafe { *core::ptr::addr_of_mut!(ENGINE) = Some(e) };
-        BUSY.store(false, Relaxed);
-        if cfg!(feature = "audio-test") {
-            selftest();
-        }
+        install(e);
     }
+    crate::usbhid::sounds();
+    if cfg!(feature = "audio-test") && with(|_| ()).is_some() {
+        selftest();
+    }
+}
+
+/// Dice che scheda è, e nelle prove la mette alla prova.
+fn introduce(c: &mut dyn Card) {
+    kprintln!(&format!("[ok] audio {}: {} porte", c.name(), c.ports().len()));
+    for p in c.ports() {
+        let top = haudio::hal::RATES.iter().enumerate().rfind(|(i, _)| p.rates >> i & 1 != 0).map_or(0, |r| *r.1);
+        let bits = Fmt::ALL.iter().filter(|f| p.fmts & f.bit() != 0).map(|f| f.bits()).max().unwrap_or(0);
+        let way = if p.input { "ingresso" } else { "uscita" };
+        let on = if p.plugged { "" } else { ", niente collegato" };
+        kprintln!(&format!("[audio]   {way} {}: fino a {} canali, {top} Hz, {bits} bit{on}", p.kind.name(), 32 - p.ch.leading_zeros()));
+    }
+    if cfg!(feature = "audio-test") {
+        conform(c);
+    }
+}
+
+fn install(e: Engine) {
+    // SAFETY: l'interrupt lo guarda, ma prima di qui trovava `None` e non può entrare a metà.
+    BUSY.store(true, Relaxed);
+    unsafe { *core::ptr::addr_of_mut!(ENGINE) = Some(e) };
+    BUSY.store(false, Relaxed);
+}
+
+/// Una scheda arrivata dopo (USB).
+pub fn add(mut c: Box<dyn Card>) {
+    introduce(&mut *c);
+    if with(|_| ()).is_none() {
+        install(Engine::new());
+    }
+    with(|e| e.add_card(c));
 }
 
 /// Le schede che suonano, per «Informazioni».

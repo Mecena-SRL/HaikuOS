@@ -15,6 +15,9 @@
 use crate::{fnv1a, FNV_SEED};
 
 pub const MAGIC: &[u8; 16] = b"HAIKU-PROVA-BLK1";
+/// Area di scambio della memoria unificata (`unimem/`): stesso marcatore, altro nome. Il kernel ci
+/// mette le pagine che non stanno in RAM, cifrate; al riavvio il contenuto non serve più.
+pub const SWAP_MAGIC: &[u8; 16] = b"HAIKU-SCAMBIO-01";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -24,7 +27,12 @@ pub struct Area {
 
 /// Legge il marcatore dall'ultimo settore di un disco da `sectors` settori.
 pub fn parse(last: &[u8], sectors: u64) -> Option<Area> {
-    if last.len() < 36 || &last[..16] != MAGIC {
+    parse_as(MAGIC, last, sectors)
+}
+
+/// Come [`parse`], per il marcatore `magic`.
+pub fn parse_as(magic: &[u8; 16], last: &[u8], sectors: u64) -> Option<Area> {
+    if last.len() < 36 || &last[..16] != magic {
         return None;
     }
     let u64_at = |o: usize| u64::from_le_bytes(last[o..o + 8].try_into().unwrap_or([0; 8]));
@@ -39,8 +47,13 @@ pub fn parse(last: &[u8], sectors: u64) -> Option<Area> {
 
 /// Scrive il marcatore (serve agli strumenti e ai test).
 pub fn format(a: Area, out: &mut [u8]) {
+    format_as(MAGIC, a, out);
+}
+
+/// Come [`format`], per il marcatore `magic`.
+pub fn format_as(magic: &[u8; 16], a: Area, out: &mut [u8]) {
     out.fill(0);
-    out[..16].copy_from_slice(MAGIC);
+    out[..16].copy_from_slice(magic);
     out[16..24].copy_from_slice(&a.start.to_le_bytes());
     out[24..32].copy_from_slice(&a.count.to_le_bytes());
     let s = fnv1a(FNV_SEED, &out[..32]);
@@ -103,6 +116,9 @@ mod tests {
         format(Area { start: u64::MAX, count: 2 }, &mut s);
         assert_eq!(parse(&s, u64::MAX), None); // trabocco
         assert_eq!(parse(&s[..20], 1000), None);
+        // Area di prova e area di scambio non si confondono.
+        format_as(SWAP_MAGIC, Area { start: 8, count: 80 }, &mut s);
+        assert_eq!((parse(&s, 1000), parse_as(SWAP_MAGIC, &s, 1000).is_some()), (None, true));
     }
 
     #[test]

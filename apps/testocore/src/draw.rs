@@ -214,6 +214,11 @@ pub fn aspetto(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
     [col[0] + 22, col[1] + 22, col[2] - 44, col[3] - 44]
 }
 
+/// Il bordo del posto `k` (0 barra laterale, 1 ispettore) nella colonna `col`: il sistema lo fa trascinare.
+pub(crate) fn bordo(o: &mut Vec<u8>, k: u8, col: [i32; 4]) {
+    pezzo(o, 5, col, [k, 0, 0], "", "");
+}
+
 /// Il foglietto di una domanda, col velo su tutto il resto: largo `cw`, alto `ch`, un po' sopra la metà.
 pub fn domanda(o: &mut Vec<u8>, m: &super::Metrics, cw: i32, ch: i32) -> [i32; 4] {
     rect(o, [0, 0, m.w, m.h], 0, VELO);

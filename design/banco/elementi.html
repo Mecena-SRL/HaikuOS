@@ -93,8 +93,8 @@ const GIRI = [
     ['Confronto', 'c\'è solo come comando del Terminale.'],
     ['Commenti a margine', 'non ci sono.'],
     ['Codice', 'numeri e colori ci sono. Mancano la barra dei cambiamenti, le parti che si piegano e i punti di sosta.'],
-    ['Console e variabili', 'non c\'è. Prima serve un modo per fermare un programma a metà, per questo la metterei più avanti.', 'poi'],
-    ['Chi presenta', 'c\'è la presentazione a tutto schermo. Il sistema usa ancora uno schermo solo, quindi più avanti.', 'poi']]]];
+    ['Console e variabili', 'non c\'è. Prima serve un modo per fermare un programma a metà, per questo è fra gli ultimi.'],
+    ['Chi presenta', 'c\'è la presentazione a tutto schermo. Il sistema usa ancora uno schermo solo: prima viene quello.']]]];
 const PICCOLE = ['Il cartellino d\'aiuto diventa una capsula.', 'Un solo «Annulla», uguale ovunque: oggi ce ne sono due diversi.', 'Le tessere dell\'Orizzonte si fanno da parte mentre ne trascini una.', 'Il menu si sceglie anche tenendo premuto il tasto destro e lasciandolo sulla voce.', 'Messaggi non esce più dai bordi quando si apre.', 'Mentre un\'app è occupata, il puntatore mostra un anello.', 'I tasti dei posti nel titolo: a sinistra, sotto e a destra.'];
 const TUTTI = [...STANDARD, ...SPECIALI.flatMap(x => x[1])], NOMI = ['File', 'Posta', 'Messaggi', 'Telefono', 'Contatti', 'Testo', 'Carta', 'Griglia', 'Scena', 'Officina'];
 const id = n => n.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), DOC = {}, SCELTE = [['si', 'Sì'], ['poi', 'Più avanti'], ['no', 'No']];
@@ -131,7 +131,7 @@ const cambia = (i, k, v) => { const d = DOC[i]; if (v) d.ora[k] = v; else delete
 document.addEventListener('input', e => { const i = e.target.dataset.nota; if (!i) return; const v = e.target.value.trim(); if (v) DOC[i].ora.nota = v; else delete DOC[i].ora.nota; e.target.classList.toggle('piena', !!v); clearTimeout(attese[i]); attese[i] = setTimeout(scrivi, 700, i); });
 document.addEventListener('focusout', e => { const i = e.target.dataset?.nota; if (i && attese[i]) scrivi(i); });
 addEventListener('pagehide', () => Object.keys(attese).forEach(scrivi));
-document.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+document.addEventListener('click', e => { e.target.closest('.annota mark')?.closest('.annota').classList.toggle('aperta'); const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.s) { cambia(d.id, 'v', d.s === DOC[d.id].p ? '' : d.s); return scrivi(d.id); } if (d.var) { cambia(d.id, 'variante', +d.var); return scrivi(d.id); }
   if (d.app) { app = +d.app; return mostraApp(); } if ('stato' in d) stato = d.stato; if (d.chi) chi = chi === d.chi ? '' : d.chi; filtra(); if (stato === 'mie') $('#mestiere details').open = Object.values(DOC).some(x => x.p === 'mestiere' && mia(x)); });
 const APP = [['Testo', testo], ['Posta', posta], ['Carta', carta]]; let app = 0;

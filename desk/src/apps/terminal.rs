@@ -470,10 +470,12 @@ impl App for Terminal {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
-        p.fill(r, th.window);
+        if !self.panel {
+            p.fill(r, th.window); // Nel posto sotto la carta è quella dell'isola.
+        }
         let size = (th.fs + self.zoom).max(8);
         self.cell = (p.text_w_ex(size, &"M".repeat(64), Face::Mono, Weight::Regular).max(64), size + 5);
-        let body = r;
+        let body = if self.panel { r.inset_xy(2, 0) } else { r }; // In fila col nome del posto.
         for k in 0..self.views.len() {
             let vr = self.view_rect(body, k);
             if k > 0 {
@@ -523,6 +525,16 @@ impl App for Terminal {
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
         let v = &mut self.views[self.at];
         v.scroll = (v.scroll + d).max(0);
+    }
+    fn lavori(&self) -> Vec<Lavoro> {
+        let o = self.views.iter().filter_map(|v| v.sh.officina.as_ref()).filter(|o| o.stato == Stato::Lavora);
+        o.map(|o| Lavoro { nome: format!("{} {}", crate::lang::tr("Installa"), o.b.scheda.as_ref().map_or("", |s| &s.nome)).trim_end().into(), testo: String::new(), percento: o.b.percento }).collect()
+    }
+    fn ferma(&mut self, n: usize) {
+        if let Some(v) = self.views.iter_mut().filter(|v| v.sh.officina.as_ref().is_some_and(|o| o.stato == Stato::Lavora)).nth(n) {
+            v.out(crate::lang::tr("Fermata: non è cambiato niente."), ERR);
+            v.smetti();
+        }
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'app parte quando si sa quanto è grande la finestra, e la chiude quando finisce se era tutta sua.

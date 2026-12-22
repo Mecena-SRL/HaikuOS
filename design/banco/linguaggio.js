@@ -7,7 +7,6 @@ const NUOVI = {
   tamburo: '<ellipse cx="8" cy="7" rx="5.5" ry="2"/><path d="M2.5 7v4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V7M3.5 2l3 3.2M12.5 2l-3 3.2"/>', chitarra: '<path d="M13.5 2.5L8.9 7.1M9.3 6.7C8 5.6 6.4 5.9 5.8 7c-.6 1-1.400.9-2.200 1.700-1.300 1.200-1.100 3-.1 4 1 1 2.800 1.200 4-.1.800-.8.700-1.600 1.700-2.200 1.100-.6 1.400-2.300.1-3.700z"/><circle cx="6.300" cy="9.700" r=".900"/>',
   arco: '<path d="M2.500 13.500l11-11M4 14c3.500-.500 9.500-6 10-10"/>', basso: '<path d="M10.500 2.500v11M5.500 2.500v11M5.500 5h5M5.500 8h5M5.500 11h5"/>',
   'a-sinistra': '<path d="M2.500 4h11M2.500 8h7M2.500 12h9"/>', 'al-centro': '<path d="M2.500 4h11M4.500 8h7M3.500 12h9"/>', pari: '<path d="M2.500 4h11M2.500 8h11M2.500 12h11"/>', puntato: '<path d="M6 4h7.500M6 8h7.500M6 12h7.500M2.800 4h.01M2.800 8h.01M2.800 12h.01"/>',
-  'pannello-sotto': RIQUADRO + '<path d="M1.5 10h13"/>',
   contagocce: '<path d="M9.8 4.800l1.700-1.800a1.500 1.500 0 0 1 2.200 2.200L12 6.900M8.500 3.500l4.200 4.200M10.200 5.200L4 11.400l-1.500 2.600 2.600-1.500 6.200-6.200"/>',
   albero: '<path d="M3 3.5h5M3 3.5v9h3M3 8h3M8 8h5M8 12.5h5"/>', confronto: '<path d="M8 2.5v11M2.5 4.5h3M2.5 7.5h3M10.5 7.5h3M10.5 10.5h3"/>',
 };
@@ -42,7 +41,7 @@ const notine = (w, h, n, a = 3) => '<svg viewBox="0 0 ' + w + ' ' + h + '" heigh
 function manopola(nome, v, testo, da = 0) {
   const p = a => { const g = (135 + 270 * a) * Math.PI / 180; return (20 + 15 * Math.cos(g)).toFixed(2) + ' ' + (20 + 15 * Math.sin(g)).toFixed(2); };
   const arco = (a, b) => 'M' + p(a) + 'A15 15 0 ' + (Math.abs(b - a) > .667 ? 1 : 0) + ' 1 ' + p(b), [x, y] = p(v).split(' ');
-  return '<span class="manopola"><svg viewBox="0 0 40 40" fill="none" stroke-width="4" stroke-linecap="round"><path stroke="color-mix(in srgb, var(--inchiostro) 14%, transparent)" d="' + arco(0, 1) + '"/><path stroke="var(--accento)" d="' + arco(Math.min(da, v), Math.max(da, v)) + '"/><path stroke="var(--inchiostro)" stroke-width="2" d="M' + (20 + (x - 20) * .3).toFixed(1) + ' ' + (20 + (y - 20) * .3).toFixed(1) + 'L' + (20 + (x - 20) * .62).toFixed(1) + ' ' + (20 + (y - 20) * .62).toFixed(1) + '"/></svg><b>' + testo + '</b>' + nome + '</span>';
+  return '<span class="manopola"><svg viewBox="0 0 40 40" fill="none" stroke-width="4" stroke-linecap="round"><path stroke="color-mix(in srgb, var(--inchiostro) 14%, transparent)" d="' + arco(0, 1) + '"/>' + (v === da ? '' : '<path stroke="var(--accento)" d="' + arco(Math.min(da, v), Math.max(da, v)) + '"/>') + '<path stroke="var(--inchiostro)" stroke-width="2" d="M' + (20 + (x - 20) * .3).toFixed(1) + ' ' + (20 + (y - 20) * .3).toFixed(1) + 'L' + (20 + (x - 20) * .62).toFixed(1) + ' ' + (20 + (y - 20) * .62).toFixed(1) + '"/></svg><b>' + testo + '</b>' + nome + '</span>';
 }
 const cursore = (v, da = 0) => '<span class="cursore' + (da ? ' centro' : '') + '"><span class="pieno" style="left:' + Math.min(da, v) + '%;width:' + Math.abs(v - da) + '%"></span><span class="pomo" style="left:' + v + '%"></span></span>';
 const par = (nome, v, testo, k = 0, da = 0) => '<div class="par"><span>' + nome + '</span>' + cursore(v, da) + '<span class="val">' + testo + '</span><i class="chiave' + (k ? ' si' : '') + '"></i></div>';
