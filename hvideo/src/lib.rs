@@ -174,6 +174,77 @@ pub trait Team: Sync {
     fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync));
 }
 
+/// Divide `items` fra i processori di [`team`]: `f` riceve ogni elemento una volta sola.
+pub fn share<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
+    struct All<T>(*mut T);
+    // SAFETY: ogni elemento va a un lavoro solo (sotto), e `T` può passare di processore.
+    unsafe impl<T: Send> Sync for All<T> {}
+    impl<T> All<T> {
+        fn at(&self, i: usize) -> *mut T {
+            self.0.wrapping_add(i)
+        }
+    }
+    let n = items.len();
+    if n < 2 || team().cores() < 2 {
+        return items.iter_mut().for_each(f);
+    }
+    let all = All(items.as_mut_ptr());
+    let taken: Vec<core::sync::atomic::AtomicBool> = (0..n).map(|_| Default::default()).collect();
+    team().each(n, &|i| {
+        // Anche se una squadra sbagliata chiamasse due volte lo stesso numero, la seconda non fa niente.
+        if i < n && !taken[i].swap(true, Ordering::AcqRel) {
+            // SAFETY: dentro `items`, preso una volta sola, e `each` torna quando sono finiti tutti.
+            f(unsafe { &mut *all.at(i) });
+        }
+    });
+}
+
+/// Una consegna fra processori: uno la dà, una volta sola, e chi la aspetta poi la legge.
+pub struct Hand<T> {
+    /// 0 vuota, 1 qualcuno la sta scrivendo, 2 consegnata.
+    state: core::sync::atomic::AtomicU8,
+    x: core::cell::UnsafeCell<Option<T>>,
+}
+
+// SAFETY: scrive solo chi porta lo stato da 0 a 1; si legge solo dopo il 2, quando nessuno scrive più.
+unsafe impl<T: Send + Sync> Sync for Hand<T> {}
+
+impl<T> Default for Hand<T> {
+    fn default() -> Self {
+        Hand { state: Default::default(), x: core::cell::UnsafeCell::new(None) }
+    }
+}
+
+impl<T> Hand<T> {
+    /// Consegna `x`; se c'è già una consegna non fa niente.
+    pub fn give(&self, x: T) {
+        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            // SAFETY: vedi `Sync`.
+            unsafe { *self.x.get() = Some(x) };
+            self.state.store(2, Ordering::Release);
+        }
+    }
+
+    pub fn get(&self) -> Option<&T> {
+        // SAFETY: vedi `Sync`.
+        if self.state.load(Ordering::Acquire) == 2 { unsafe { (*self.x.get()).as_ref() } } else { None }
+    }
+
+    /// Aspetta la consegna. Chi la dà deve essere già partito: in una squadra, un lavoro con un numero più basso.
+    pub fn wait(&self) -> &T {
+        loop {
+            if let Some(x) = self.get() {
+                return x;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub fn into_inner(self) -> Option<T> {
+        self.x.into_inner()
+    }
+}
+
 /// Un processore solo.
 pub struct Solo;
 
@@ -234,5 +305,29 @@ pub(crate) fn avx2() -> bool {
     match HAVE.load(Relaxed) {
         0 => ask(),
         v => v == 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn una_consegna_sola() {
+        let h = super::Hand::default();
+        assert!(h.get().is_none());
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(*h.wait() < 2));
+            s.spawn(|| h.give(0));
+            s.spawn(|| h.give(1));
+        });
+        let x = *h.wait();
+        h.give(7);
+        assert_eq!(h.into_inner(), Some(x));
+    }
+
+    #[test]
+    fn ognuno_una_volta_sola() {
+        let mut v = [0u32; 100];
+        super::share(&mut v, |x| *x += 1);
+        assert_eq!(v, [1; 100]);
     }
 }

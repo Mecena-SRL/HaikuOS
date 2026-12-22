@@ -1,0 +1,35 @@
+AV1 (prisma/src/video/av1)
+
+1. Tabelle numeriche (tab.rs, data/av1_cdf.bin, data/av1_qm.bin): distribuzioni iniziali, matrici di
+quantizzazione, quantizzatori, filtri di interpolazione e di ingrandimento, cunei, rumore gaussiano.
+Sono i numeri normativi del formato, estratti in modo programmatico dal testo della specifica
+«AV1 Bitstream & Decoding Process Specification» (Alliance for Open Media, github.com/AOMediaCodec/av1-spec).
+
+2. Il decoder è scritto in Rust seguendo la stessa specifica. La finestra a 64 bit del decodificatore
+aritmetico (cdf.rs) segue l'idea di dav1d (src/msac.c), con la licenza riportata sotto. Il risultato è
+verificato bit per bit contro dav1d e con i vettori di prova pubblicati da libaom. I flussi in
+tests/data/av1_* sono stati prodotti apposta con libaom, SVT-AV1 e rav1e da immagini sintetiche.
+
+Copyright © 2018-2025, VideoLAN and dav1d authors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

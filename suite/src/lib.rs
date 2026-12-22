@@ -7,6 +7,7 @@
 //!  - Moviola: montaggio video
 //!  - Biblioteca: libri e documenti (PDF, EPUB, Markdown)
 //!  - Musica: lettore e libreria di brani e video
+//!  - Proiettore: lettore e registratore di filmati (come QuickTime), taglio senza ricodifica
 //!
 //! `audio::Sink` è l'uscita audio comune a Diapason e Musica.
 #![no_std]
@@ -23,5 +24,6 @@ pub mod lumen;
 pub mod mcp;
 pub mod moviola;
 pub mod musica;
+pub mod proiettore;
 
 pub use prisma;

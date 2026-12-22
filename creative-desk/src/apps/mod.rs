@@ -24,3 +24,4 @@ pub mod diapason;
 pub mod moviola;
 pub mod biblioteca;
 pub mod lumen;
+pub mod proiettore;

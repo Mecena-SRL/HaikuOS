@@ -1,0 +1,8 @@
+Tabelle numeriche di H.265 (prisma/src/video/h265/tab.rs): valori iniziali dei contesti CABAC,
+matrice della trasformata 32x32, soglie tc e beta del filtro anti-blocchi, liste di scala
+predefinite. Sono i numeri normativi di ISO/IEC 23008-2 (ITU-T H.265), estratti in modo
+programmatico dalle tabelle di FFmpeg 6.1 (libavcodec/hevc_cabac.c, hevcdsp.c, hevc_filter.c,
+hevc_ps.c), distribuito con licenza LGPL-2.1-or-later. Del codice di FFmpeg non è copiato altro
+che questi dati numerici; il decoder (sintassi, CABAC, predizione, trasformate, filtri, DPB) è
+scritto da zero dalla norma e verificato bit per bit contro l'uscita di FFmpeg su flussi
+prodotti con x265.
