@@ -62,7 +62,7 @@ Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati 
 
 ## 6. Che cosa manca, detto chiaro
 
-- Il motore gira ancora nel giro della finestra. Su un core dell'host «Vento di mare» si calcola in un nono della sua durata; in QEMU senza KVM non sta al passo e il suono ha dei vuoti. Va su un altro processore.
+- Il brano si calcola su un altro processore (`Engine::split`, [audio.md](audio.md) §6). «Vento di mare» prende circa un decimo di un core dell'host; in QEMU senza KVM i conti con la virgola sono molto più lenti, va a circa un quarto della velocità giusta e il suono è a pezzi.
 - Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
 - Gli strumenti registrati suonano negli esempi, non ancora nel programma: manca chi li scarica e li tiene sul disco.
 - Provato in QEMU, mai su un PC vero.

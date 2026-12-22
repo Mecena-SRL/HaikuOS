@@ -21,6 +21,8 @@ one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micr
 one ac97 -device AC97,audiodev=snd0 -device AC97,audiodev=muta &
 one niente -device ES1370,audiodev=muta & # senza driver: il motore non parte, il registro ne dice il nome
 one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
+# Chi calcola il suono da sé (Diapason) lo fa su un altro core, e il ciclo principale può anche fermarsi.
+fine="calcolato da un altro core" one core -smp 2 -device ich9-intel-hda -device hda-output,audiodev=snd0 &
 wait
 # Da sola: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
 rm -f build/finta.sock
@@ -31,6 +33,8 @@ fine="[usb] staccato" one studio -device qemu-xhci -chardev socket,id=f,path=bui
 wait $finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
+grep -a "calcolato da un altro core" build/audio-core.log | tr -d '\r'
+grep -qa "\[ok\] audio calcolato da un altro core" build/audio-core.log || { echo "[ERRORE] il suono su un altro core"; bad=1; }
 grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-finta.log || { echo "[ERRORE] MIDI"; bad=1; }
 # La tastiera suona da sé il pianoforte: un La a 440 Hz, pochi millesimi dopo il tasto.
 grep -qa "\[ok\] sintetizzatore: suono 0 pronto" build/audio-studio.log || { echo "[ERRORE] il pianoforte non è pronto"; bad=1; }
