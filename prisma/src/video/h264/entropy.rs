@@ -52,9 +52,7 @@ impl<'a> Cabac<'a> {
             let pre = (((m as i32 * q) >> 4) + n as i32).clamp(1, 126);
             *s = if pre <= 63 { ((63 - pre) as u8) << 1 } else { (((pre - 64) as u8) << 1) | 1 };
         }
-        let mut c = Cabac { e: Engine { d, at: 0, val: 0, have: 0, range: 510 }, st };
-        c.e.restart(byte);
-        c
+        Cabac { e: Engine::new(d, byte), st }
     }
 
     #[inline]
@@ -63,7 +61,14 @@ impl<'a> Cabac<'a> {
     }
 }
 
-impl Engine<'_> {
+impl<'a> Engine<'a> {
+    /// Avvia il motore dal byte `byte` di `d`.
+    pub fn new(d: &'a [u8], byte: usize) -> Engine<'a> {
+        let mut e = Engine { d, at: 0, val: 0, have: 0, range: 510 };
+        e.restart(byte);
+        e
+    }
+
     /// Riavvia il motore (dopo i campioni PCM) dalla posizione in byte.
     pub fn restart(&mut self, byte: usize) {
         (self.at, self.val, self.have, self.range) = (byte, 0, -9, 510);
