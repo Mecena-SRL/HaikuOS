@@ -321,6 +321,19 @@ Ivan, 22/12/2026: «integra anche il monitor flottante o come finestra che si me
 - **Semplice**: trascini un filmato e compare nell'angolo, col suo volume. Il resto resta scritto e si vede passando ad Avanzata.
 - **Se il computer fatica** cede prima l'immagine, mai il suono.
 
+## Il master, il disco e la consegna
+
+Disegni: `design/banco/diapason-master.js` (`masterB`, `discoB`, `consegnaB`, `condividiS`). Sono tre viste della disposizione «Rifinisci», in Mixa: il brano finito, il disco, la consegna.
+
+- **È l'Uscita guardata da vicino**: le piastre sono le stesse del mixer, non un programma a parte. Cambiarle qui o là è lo stesso.
+- **Tono**: la fascia è un brano di riferimento scelto da te, il pieno è il tuo, la curva è quello che cambi. L'ambra compare solo dove esci dalla fascia. Il punto scelto ha i suoi numeri nell'aspetto.
+- **Larghezza**: si legge come un albero, in fondo i bassi e in cima l'aria. Una linea dice sotto quale nota tutto resta al centro.
+- **Volume**: una manopola sola, la spinta; dall'alto scende quanto il limitatore trattiene. «Come arriverà» dice in parole che cosa succede dove lo ascoltano.
+- **Il confronto è sempre a volume pari** (com'era, adesso, riferimento), se no vince il più forte.
+- **Il disco**: ogni riga è un progetto. Se cambi il mix là, qui si rifà da solo e resta la versione di prima. Il volume è pari a orecchio: un brano si può lasciare piano apposta. I silenzi e le dissolvenze si trascinano nel passaggio, da vicino.
+- **La consegna**: parti in riga, mix in colonna, un punto dove le vuoi; conto, nomi e peso dei file si vedono prima. La fila lavora in sottofondo.
+- **Semplice**: «Condividi» fa sentire prima e dopo, poi chiede solo a che cosa serve: la canzone, alla massima qualità, la base, le tracce.
+
 ## I giri accanto al brano, come si comportano
 
 - La vista ha tre misure: Brano, Giri e brano, Giri. I giri stanno fra la testa della traccia e il suo pezzo, una colonna per scena: stesse tracce, stesse altezze.
