@@ -148,16 +148,17 @@ fn held(s: &State) -> usize {
     [(1, 1), (2, 2), (4, 0x10), (0x10, 4), (0x11, 8)].iter().filter(|(k, _)| s.keys[*k] & 0x80 != 0).map(|x| x.1).sum()
 }
 
-/// La finestra più interna sotto un punto della superficie di `t`: accese, visibili, non trasparenti al mouse.
-fn under(s: &State, t: Hwnd, x: i32, y: i32) -> Hwnd {
+/// La finestra più interna sotto un punto della superficie di `t`: accese, visibili, non trasparenti al mouse, e non
+/// una di `skip`.
+fn under(s: &State, t: Hwnd, x: i32, y: i32, skip: &[Hwnd]) -> Hwnd {
     let Some(w) = s.wnds.get(t) else { return t };
     let (o, c) = (paint::origin(s, t), w.client());
     let (x, y) = (x - o.0, y - o.1);
     if !Rect::size(c.w(), c.h()).has(x, y) {
         return t;
     }
-    let hit = w.kids.iter().find(|&&k| s.wnds.get(k).is_some_and(|k| k.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE && k.ex & 0x20 == 0 && k.r.has(x, y)));
-    hit.map_or(t, |&k| under(s, k, x + o.0, y + o.1))
+    let hit = w.kids.iter().find(|&&k| !skip.contains(&k) && s.wnds.get(k).is_some_and(|k| k.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE && k.ex & 0x20 == 0 && k.r.has(x, y)));
+    hit.map_or(t, |&k| under(s, k, x + o.0, y + o.1, skip))
 }
 
 /// Un evento del sistema diventa un messaggio, se ne esce uno.
@@ -175,7 +176,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                     let k = [1, 2, 4][(c as usize).min(2)];
                     s.keys[k] = if d != 0 { 0x80 | (s.keys[k] ^ 1) & 1 } else { s.keys[k] & 1 };
                 }
-                (if s.capture != 0 { s.capture } else { under(s, t, a, b) }, s.capture != 0)
+                (if s.capture != 0 { s.capture } else { under(s, t, a, b, &[]) }, s.capture != 0)
             });
             let held = st(|s| held(s));
             // Il puntatore è uscito.
@@ -187,14 +188,18 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 return Some(Msg { hwnd: h, msg: if d != 0 { 0x20E } else { 0x20A }, w: held | ((c as i16 as u16 as usize) << 16), l: xy(at.0, at.1), ..Msg::default() });
             }
             left(h);
-            // Che parte della finestra è; `HTTRANSPARENT` (-1) la dà a chi sta sopra di lei.
-            let (mut h, mut part) = (h, 1);
+            if !cap && ctl::style(t) & WS_DISABLED != 0 {
+                return None;
+            }
+            // Che parte della finestra è; `HTTRANSPARENT` (-1) la dà a quello che c'è sotto.
+            let (mut h, mut part, mut skip) = (h, 1, Vec::new());
             while !cap {
                 part = send(h, 0x84, 0, xy(at.0, at.1));
-                match st(|s| s.wnds.get(h).map_or(0, |w| w.parent)) {
-                    p if part == -1 && p != 0 => h = p,
-                    _ => break,
+                if part != -1 || h == t {
+                    break;
                 }
+                skip.push(h);
+                h = st(|s| under(s, t, a, b, &skip));
             }
             let down = kind == 2 && d != 0;
             let m = match (kind, c) { (1, _) => 0x200, (_, 0) => 0x202 - down as u32, (_, 1) => 0x205 - down as u32, _ => 0x208 - down as u32 };
@@ -257,11 +262,21 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         }
         6 => Some(Msg { hwnd: t, msg: 0x112, w: 0xF060, ..Msg::default() }),
         7 => {
+            // Ferma perché ha un dialogo aperto: va davanti quello.
+            if a != 0 && ctl::style(t) & WS_DISABLED != 0 {
+                let up = st(|s| s.tops.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.owner == t && w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)));
+                if let Some(up) = up { HaikuWindow(up as u32, 4, 0, 0); }
+                return None;
+            }
             if a != 0 { activate(t, 1) } else if st(|s| s.active == t) { activate(0, 0) }
             None
         }
         // Una voce del menu, scelta dalla scrivania.
         8 => Some(Msg { hwnd: t, msg: 0x111, w: a as usize & 0xFFFF, ..Msg::default() }),
+        9 => {
+            SetWindowPos(t, 0, a, b, 0, 0, 0x15);
+            None
+        }
         _ => None,
     }
 }
@@ -379,7 +394,7 @@ fn inside(s: &State, h: Hwnd, mut k: Hwnd) -> bool {
     false
 }
 
-unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
+pub unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
     loop {
         match next(h, lo, hi, true) {
             Ok(m) => {
@@ -394,7 +409,25 @@ unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
     }
 }
 
-unsafe fn dispatch(m: *const Msg, wide: bool) -> isize {
+/// Un giro di messaggi dentro a un controllo: una barra trascinata, un menu aperto. `f` riceve mouse e tastiera (gli
+/// altri vanno per la loro strada, e `f` riceve `None`) e dice se si continua. Finisce anche se `h` perde il mouse.
+pub unsafe fn modal(h: Hwnd, mut f: impl FnMut(Option<&Msg>) -> bool) {
+    let mut m = Msg::default();
+    while st(|s| s.capture == h) {
+        if get(&mut m, 0, 0, 0) == 0 {
+            return PostQuitMessage(m.w as i32);
+        }
+        let input = matches!(m.msg, 0xA0..=0xAD | 0x100..=0x109 | 0x200..=0x20E);
+        if !input {
+            dispatch(&m, true);
+        }
+        if !f(input.then_some(&m)) {
+            return;
+        }
+    }
+}
+
+pub unsafe fn dispatch(m: *const Msg, wide: bool) -> isize {
     let m = *m;
     if m.msg == 0x113 && m.l != 0 {
         let f: unsafe extern "system" fn(Hwnd, u32, usize, u32) = core::mem::transmute(m.l);

@@ -142,18 +142,6 @@ pub fn suspend() -> bool {
     crate::usbhid::sleep();
     crate::snd::sleep();
     crate::smp::arm();
-    let osxsave = unsafe {
-        let cr4: u64;
-        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
-        cr4 & 1 << 18 != 0
-    };
-    let xcr0 = if osxsave {
-        let (lo, hi): (u32, u32);
-        unsafe { asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
-        (lo, hi)
-    } else {
-        (0, 0)
-    };
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
         ((facs + 12) as *mut u32).write_volatile(0x6000);
@@ -167,9 +155,7 @@ pub fn suspend() -> bool {
         crate::unimem::wake();
         return false;
     }
-    if osxsave {
-        unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0.0, in("edx") xcr0.1, options(nostack)) };
-    }
+    crate::fpu::init();
     crate::idt::init();
     crate::linux::init();
     crate::kpti::cpu_init(0);
@@ -179,7 +165,7 @@ pub fn suspend() -> bool {
     crate::apic::init();
     crate::snd::wake();
     crate::usbhid::wake();
-    crate::smp::sync_simd(crate::smp::restart());
+    crate::smp::restart();
     crate::unimem::wake();
     true
 }

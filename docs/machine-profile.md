@@ -111,7 +111,7 @@ Motivo: rischio di danneggiare l'hardware, perdere la garanzia o violare licenze
 - Il kernel x86-64 abilita SSE e, se possibile, AVX. Le manopole hanno 5 varianti: in più SSE2 e AVX (copia con scritture non temporali). Una variante non eseguibile è segnata non disponibile e non si misura (`Tuner::unavailable`).
 - **Autotest:** prima di misurare, ogni variante copia e riempie tratti di lunghezza 0..=40 e 1003 con 8 allineamenti diversi; se sbaglia o scrive fuori dal tratto, si scarta.
 - La calibrazione di `blit` misura una striscia di 64 righe: così tutte le varianti entrano nel budget anche sotto emulazione.
-- Lo stato vettoriale non si salva tra un task e l'altro: oggi c'è un solo flusso di esecuzione. Con il multitasking servirà XSAVE per task.
+- Lo stato vettoriale si salva a ogni ingresso nel kernel (`x86/kernel/src/fpu.rs`, [build-kernel.md](build-kernel.md)).
 - Il kernel ARM64 legge MIDR, ID_AA64ISAR0 e ID_AA64PFR0 e stampa core ed estensioni.
 
 **Verifica in QEMU:** `x86/scripts/test-profile.sh` fa quattro avvii: disco nuovo → autotest, calibra e salva; stesso hardware → carica e salta la calibrazione; RAM diversa → ricalibra; CPU moderna (`-cpu max`) → livello v3, AVX abilitato, 5 varianti. `arm64/scripts/test-qemu.sh` controlla la riga del core ARM64. `test-qemu.sh` controlla anche le righe `[profilo]`. Esempio (QEMU, TCG):

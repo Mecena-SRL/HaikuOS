@@ -130,6 +130,7 @@ extern "C" {
 
 #[no_mangle]
 extern "C" fn ap_main(id: u32) -> ! {
+    crate::fpu::init();
     let me = id as usize + 1;
     crate::idt::init_ap(me);
     crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
@@ -216,8 +217,7 @@ pub fn run(mask: u32, job: Job, len: usize) -> usize {
     })
 }
 
-/// `f(0)`, …, `f(n - 1)` tra il core di avvio e quelli liberi col SIMD acceso: ognuno prende la
-/// prossima. Solo dal core di avvio; da un altro core, una dopo l'altra.
+/// `f(0)`, …, `f(n - 1)` tra il core di avvio e quelli liberi: ognuno prende la prossima. Solo dal core di avvio; da un altro core, una dopo l'altra.
 pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
     struct Work<'a>(&'a (dyn Fn(usize) + Sync), AtomicU32, usize);
     fn job(w: usize) -> usize {
@@ -233,7 +233,7 @@ pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
     }
     let w = Work(f, AtomicU32::new(0), n);
     let arg = &w as *const Work as usize;
-    let mut mask = if crate::corelock::core_id() == APIC_IDS[0].load(Ordering::Relaxed) { SIMD_ON.load(Ordering::SeqCst) & !1 } else { 0 };
+    let mut mask = if crate::corelock::core_id() == APIC_IDS[0].load(Ordering::Relaxed) { (2 << READY.load(Ordering::SeqCst)) - 2 } else { 0u32 };
     while mask.count_ones() as usize >= n.max(1) {
         mask &= mask - 1; // più core che lavori
     }
@@ -248,9 +248,6 @@ pub fn each(n: usize, f: &(dyn Fn(usize) + Sync)) {
         }
     }
 }
-
-/// Core col SIMD acceso come il core 0 (`sync_simd`).
-static SIMD_ON: AtomicU32 = AtomicU32::new(0);
 
 /// Sveglia un solo core (ID APIC `dest`) con l'IPI di risveglio. Sicuro dentro un interrupt.
 /// ID APIC di ogni core logico (dal core stesso all'avvio).
@@ -345,7 +342,6 @@ pub fn restart() -> u32 {
     }
     AP_TICKET.store(0, Ordering::SeqCst);
     READY.store(0, Ordering::SeqCst);
-    SIMD_ON.store(0, Ordering::SeqCst);
     sipi(apic)
 }
 
@@ -410,41 +406,6 @@ pub fn heap_selftest(cores: u32) -> bool {
     let got = run(mask, churn, 0);
     got == churn(0).wrapping_mul(cores as usize) && crate::mem::heap_used() == before
 }
-
-/// Copia sui core secondari liberi lo stato SIMD del core 0 (CR0, CR4, XCR0), deciso da
-/// `profile` dopo `start`: senza, una copia SSE/AVX su un altro core darebbe #UD.
-pub fn sync_simd(cores: u32) {
-    fn copy(_: usize) -> usize {
-        crate::paging::pat_wc();
-        // SAFETY: stessi bit del core 0, che li ha verificati con CPUID.
-        unsafe {
-            asm!("mov cr0, {}", in(reg) SIMD[0], options(nostack));
-            asm!("mov cr4, {}", in(reg) SIMD[1], options(nostack));
-            if SIMD[1] & 1 << 18 != 0 {
-                asm!("xsetbv", in("ecx") 0u32, in("eax") SIMD[2] as u32, in("edx") (SIMD[2] >> 32) as u32, options(nostack));
-            }
-        }
-        0
-    }
-    // SAFETY: registri del core 0, scritti prima di mandare il lavoro agli altri.
-    unsafe {
-        asm!("mov {}, cr0", out(reg) SIMD[0], options(nomem, nostack));
-        asm!("mov {}, cr4", out(reg) SIMD[1], options(nomem, nostack));
-        if SIMD[1] & 1 << 18 != 0 {
-            let (lo, hi): (u32, u32);
-            asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack));
-            SIMD[2] = (hi as u64) << 32 | lo as u64;
-        }
-    }
-    // I core con un lavoro fisso (rete, `nic::start_core`) non usano SIMD: si saltano.
-    let mask = (1..cores.min(32)).filter(|&c| !POOL.busy(c as usize)).fold(0u32, |m, c| m | 1 << c);
-    if mask != 0 {
-        run(mask, copy, 0);
-    }
-    SIMD_ON.store(mask | 1, Ordering::SeqCst);
-}
-
-static mut SIMD: [u64; 3] = [0; 3];
 
 /// Il core `c` è acceso (0 = avvio; i secondari hanno i numeri 1..=core partiti).
 pub fn online(c: usize) -> bool {

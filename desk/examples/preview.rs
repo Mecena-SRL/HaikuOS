@@ -2152,6 +2152,79 @@ fn main() {
             }
         }
     }
+    if want("schede") {
+        // Le schede: File con quattro cartelle (riga propria), due fissate, tante, una portata; Terminale nel
+        // titolo; Browser con una fissata.
+        let vai = |d: &mut Desk, nomi: &[&str]| {
+            for n in nomi {
+                let f = d.fs.lookup(d.fs.home, n).unwrap();
+                d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+                let id = *d.window_ids().last().unwrap();
+                let a = d.app_of(id).unwrap();
+                unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files) }.go(f);
+            }
+            d.settle();
+        };
+        let posto = |d: &Desk, n: &str| d.head_view(*d.window_ids().last().unwrap()).into_iter().rfind(|h| h.1 == n).map(|h| h.0);
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.settle();
+        vai(&mut d, &["Pictures", "Documents", "Downloads"]);
+        shot(&mut d, &dir, "schede_file");
+        if let Some(r) = posto(&d, "Immagini") {
+            d.pointer(r.cx(), r.cy());
+            shot(&mut d, &dir, "schede_file_sopra");
+        }
+        for n in ["Casa", "Documenti"] {
+            // Sul telefono il titolo ha solo il nome.
+            let Some(r) = posto(&d, n) else { continue };
+            d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 44);
+            d.settle();
+            shot(&mut d, &dir, "schede_fissate");
+        }
+        vai(&mut d, &["Music", "Movies", "Pictures", "Music", "Movies", "Pictures", "Documents", "Downloads"]);
+        shot(&mut d, &dir, "schede_tante");
+        let r = posto(&d, "Musica").unwrap_or_default();
+        d.event(Event::Button { left: false, right: false, middle: false });
+        d.pointer(r.cx(), r.cy());
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.pointer(r.cx() - 60, r.cy() + 3);
+        shot(&mut d, &dir, "schede_portata");
+        d.event(Event::Button { left: false, right: false, middle: false });
+        // Una sul Cestino pieno: la fascia sta sotto le righe.
+        let f = d.fs.children(d.fs.desktop)[0];
+        d.fs.trash_it(f).unwrap();
+        let c = d.fs.trash;
+        let id = *d.window_ids().last().unwrap();
+        let a = d.app_of(id).unwrap();
+        unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files) }.go(c);
+        d.settle();
+        shot(&mut d, &dir, "schede_fascia");
+        let mut d = new(10);
+        d.open(AppKind::Terminal, None);
+        d.settle();
+        d.key(Key::Char('t'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "schede_terminale");
+        let mut d = new(10);
+        d.open(AppKind::Browser, None);
+        d.settle();
+        for _ in 0..2 {
+            d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+        }
+        d.settle();
+        shot(&mut d, &dir, "schede_browser");
+        // La prima fissata, dal menu della scheda.
+        if let Some(r) = d.head_view(*d.window_ids().last().unwrap()).into_iter().find(|h| h.1 == "Nuova scheda") {
+            d.right(r.0.cx(), r.0.cy());
+            shot(&mut d, &dir, "schede_browser_menu");
+            if let Some(v) = d.menu_view().into_iter().find(|v| v.1 == "Fissa la scheda") {
+                d.click(v.0.cx(), v.0.cy());
+            }
+            d.settle();
+        }
+        shot(&mut d, &dir, "schede_browser");
+    }
     if want("sotto") {
         // Il posto sotto (il terminale di File): com'è, col bordo tirato, a tutta altezza; con l'ispettore.
         let mut d = new(10);

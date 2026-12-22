@@ -17,14 +17,21 @@ macro_rules! w {
 
 mod ansi;
 mod chars;
+mod clip;
+mod combo;
+mod ctl;
 mod dc;
+mod dlg;
 mod draw;
+mod edit;
 mod font;
+mod list;
 mod look;
 mod msg;
 mod paint;
 mod region;
 mod res;
+mod scroll;
 mod text;
 mod wnd;
 #[path = "../../../desk/src/geom.rs"]
@@ -174,6 +181,7 @@ pub struct State {
     /// Tasti: bit 7 giù, bit 0 acceso.
     pub keys: [u8; 256],
     pub atoms: Vec<Vec<u16>>,
+    pub clip: clip::Clip,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -197,6 +205,7 @@ static mut STATE: State = State {
     epoch: 0,
     keys: [0; 256],
     atoms: Vec::new(),
+    clip: clip::Clip::new(),
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.
@@ -216,9 +225,6 @@ pub fn st<T>(f: impl FnOnce(&mut State) -> T) -> T {
         f(&mut *core::ptr::addr_of_mut!(STATE))
     }
 }
-
-/// I controlli di Windows (pulsanti, caselle, elenchi), registrati alla prima finestra.
-pub fn ctl_init() {}
 
 // ---- Testi ----
 

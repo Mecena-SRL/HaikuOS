@@ -18,6 +18,8 @@ unsafe fn w_of(p: usize) -> Vec<u8> {
 /// Un programma stretto manda `m` a una procedura larga.
 pub unsafe fn to_wide(f: Proc, h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     match m {
+        // Le voci che il programma si disegna da solo non sono testi.
+        0x143 | 0x148..=0x14A | 0x14C | 0x14D | 0x158 | 0x180..=0x1A2 if !list::strings(ctl::item_style(h)) => f(h, m, w, l),
         _ if text_in(m) && !is_num(l as usize) => f(h, m, w, wide_ptr(l as *const u8).as_ptr() as isize),
         // `WM_NCCREATE`, `WM_CREATE`
         0x81 | 1 if l != 0 => {
@@ -40,6 +42,17 @@ pub unsafe fn to_wide(f: Proc, h: Hwnd, m: u32, w: usize, l: isize) -> isize {
             n if m == 0xE => { let mut b = alloc::vec![0u16; n as usize + 1]; f(h, 0xD, b.len(), b.as_mut_ptr() as isize); narrow(units(b.as_ptr())).len() as isize }
             n => 3 * n,
         },
+        // `EM_GETLINE`: quanto posto c'è lo dice la prima parola.
+        0xC4 => {
+            let cap = (l as *const u16).read_unaligned() as usize;
+            let mut b = alloc::vec![0u16; cap.max(1) + 1];
+            b[0] = cap as u16;
+            let n = f(h, m, w, b.as_mut_ptr() as isize).clamp(0, cap as isize) as usize;
+            let t = narrow(&b[..n]);
+            let n = t.len().min(cap);
+            core::ptr::copy_nonoverlapping(t.as_ptr(), l as *mut u8, n);
+            n as isize
+        }
         // `CB_GETLBTEXT`, `LB_GETTEXT`
         0x148 | 0x189 => {
             let n = f(h, m + 1, w, 0);
@@ -58,6 +71,7 @@ pub unsafe fn to_wide(f: Proc, h: Hwnd, m: u32, w: usize, l: isize) -> isize {
 /// Il sistema, o un programma largo, manda `m` a una procedura stretta.
 pub unsafe fn to_narrow(f: Proc, h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     match m {
+        0x143 | 0x148..=0x14A | 0x14C | 0x14D | 0x158 | 0x180..=0x1A2 if !list::strings(ctl::item_style(h)) => f(h, m, w, l),
         _ if text_in(m) && !is_num(l as usize) => f(h, m, w, w_of(l as usize).as_ptr() as isize),
         0x81 | 1 if l != 0 => {
             let mut c = *(l as *const Create);

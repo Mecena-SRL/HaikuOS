@@ -324,3 +324,32 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
 
 #[global_allocator]
 static KALLOC: KHeap = KHeap;
+
+/// Le funzioni che il compilatore chiama da sé per copiare e riempire: le nostre, al posto delle sue.
+mod builtins {
+    use haiku_memcore::bytes::{cmp, copy, set};
+
+    #[no_mangle]
+    unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+        copy(d, s, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+        copy(d, s, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
+        set(d, c as u8, n);
+        d
+    }
+    #[no_mangle]
+    unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        cmp(a, b, n)
+    }
+    #[no_mangle]
+    unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+        cmp(a, b, n)
+    }
+}

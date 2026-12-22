@@ -114,3 +114,62 @@ fn finestra() {
     let id = r.child(0, "finestra.txt").unwrap();
     assert_eq!(String::from_utf8(r.tree.borrow().data(id)).unwrap(), "misura 440 280\ndavanti\ntasto 67\ntasto 231\ncomando 7\nmisura 500 300\nchiusa\n");
 }
+
+/// Controlli e dialoghi, provati da `apps/win/controlli.c`: ogni passo è quello che farebbe una persona.
+#[test]
+fn controlli() {
+    let r = Real::new();
+    caratteri(&r);
+    let click = |x, y| [vec![Event::Move { x, y }, Event::Button { x, y, which: 0, down: true }], vec![Event::Button { x, y, which: 0, down: false }]];
+    let key = |code: u8, mods| vec![vec![Event::Key { code, char: 0, down: true, mods }, Event::Key { code, char: 0, down: false, mods }]];
+    let testo = |t: &str| vec![t.chars().map(|c| Event::Key { code: if c == '\r' { 13 } else { 0 }, char: c as u32, down: true, mods: 0 }).collect::<Vec<_>>()];
+    let ctrl = |c: u8| vec![vec![Event::Key { code: c, char: c as u32 & 31, down: true, mods: 2 }, Event::Key { code: c, char: 0, down: false, mods: 2 }]];
+    let mut passi: std::collections::VecDeque<Vec<Event>> = [
+        vec![vec![Event::Focus(true)]],
+        // Le due caselle, passando da una all'altra col tasto Tab. Dalla prima si copia, da quella segreta no.
+        testo("Ivan"), ctrl(b'A'), ctrl(b'C'), key(9, 0), testo("segreto"), ctrl(b'A'), ctrl(b'C'),
+        // Il menu a tendina: si apre, si sceglie «Uva».
+        click(200, 94).to_vec(), click(120, 168).to_vec(),
+        // Una città che non c'è nell'elenco.
+        key(9, 0), testo("Lecce"),
+        click(36, 186).to_vec(), click(144, 186).to_vec(), click(144, 210).to_vec(), click(144, 210).to_vec(),
+        // Elenchi: la terza voce; poi dalla seconda alla quarta con Maiusc.
+        click(290, 64).to_vec(), click(420, 45).to_vec(), key(0x28, 1), key(0x28, 1),
+        // La barra: una pagina a destra.
+        click(200, 283).to_vec(),
+        // In fondo alla casella grande, una riga nuova e poi due incollate.
+        click(300, 200).to_vec(), key(0x23, 2), testo("\r"), ctrl(b'V'),
+        // L'avviso: No.
+        click(58, 331).to_vec(), key(9, 0), key(13, 0),
+        click(369, 331).to_vec(),
+    ].concat().into();
+    let mut r = r;
+    let (mut n, mut calmo, mut visto, mut copiato) = (0, 0, 0, Vec::new());
+    let d = run(&mut r, "/tmp", &[&bin("win-controlli-x86_64.exe"), "/controlli.txt"], "", None, |s| {
+        let v: u32 = s.screen.windows.iter().map(|w| w.shown.wrapping_mul(31).wrapping_add(w.id)).fold(0, u32::wrapping_add);
+        calmo = if v == visto { calmo + 1 } else { 0 };
+        visto = v;
+        if calmo < 100 || visto == 0 { return; }
+        if let Ok(d) = std::env::var("FOTO") {
+            for (i, w) in s.screen.windows.iter().enumerate() {
+                let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+                std::fs::write(format!("{d}/{n:02}-{i}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
+            }
+        }
+        (n, calmo) = (n + 1, 0);
+        // Gli eventi vanno alla finestra di sopra; un elenco aperto ha il mouse nella sua, coi punti di quella sotto.
+        let Some(id) = s.screen.windows.iter().rev().find(|w| !w.popup).map(|w| w.id) else { return };
+        if core::mem::take(&mut s.screen.copied) {
+            copiato.push(core::mem::replace(&mut s.screen.clip, "Terza\nQuarta".into()));
+        }
+        passi.pop_front().into_iter().flatten().for_each(|e| s.screen.send(id, e));
+    });
+    assert_eq!((d.out.as_str(), d.err.as_str(), d.missing.as_str(), d.code), ("", "", "", 3));
+    assert_eq!(copiato, ["Ivan"]);
+    let id = r.child(0, "controlli.txt").unwrap();
+    let detto = String::from_utf8_lossy(&r.tree.borrow().data(id)).into_owned();
+    let (avvisi, resto) = detto.split_once("\nrisposta ").unwrap();
+    // I tre menu e pulsanti, coi loro avvisi: aperto, scelto, chiuso.
+    assert!(avvisi.contains("12:7 12:9 12:8 12:1 ") && avvisi.contains("20:0 23:0 24:0 24:0 ") && avvisi.ends_with("40:0 "), "{avvisi}");
+    assert_eq!(resto, "7\n\n10 [Ivan]\n11 [segreto]\n12 [Uva]\n13 [Lecce]\n100120\nelenco 2, scelte 1 2 3\nrighe 5, la seconda [capo da sola nella casella.]\nbarra 10\n");
+}

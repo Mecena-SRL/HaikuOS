@@ -29,7 +29,7 @@ pub struct Class {
     pub cursor: usize,
     pub brush: usize,
     pub menu: usize,
-    data: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -61,6 +61,12 @@ pub struct Wnd {
     pub surf: Option<Surface>,
     pub dirty: Rect,
     pub open: bool,
+    /// Il carattere che un controllo ha ricevuto (`WM_SETFONT`), le sue barre, e quello che ricorda (`ctl.rs`).
+    pub font: usize,
+    pub bars: [scroll::Bar; 3],
+    pub data: Option<alloc::boxed::Box<dyn core::any::Any>>,
+    /// La zona interna detta con l'ultimo `WM_SIZE`.
+    told: (i32, i32),
     /// `WM_SIZE` e `WM_MOVE` partono la prima volta che si mostra.
     fresh: bool,
     props: Vec<(Vec<u16>, usize)>,
@@ -240,7 +246,7 @@ unsafe fn focus(h: Hwnd) -> Hwnd {
 }
 
 unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
-    crate::ctl_init();
+    ctl::init();
     let Some((k, proc, cw, extra)) = st(|s| class(s, &class_name, c.inst).map(|i| (i, s.classes[i].proc, s.classes[i].wide, s.classes[i].extra))) else {
         SetLastError(1407);
         return 0;
@@ -306,6 +312,7 @@ unsafe fn sized(h: Hwnd) {
         let w = s.wnds.get_mut(h)?;
         w.fresh = false;
         let c = w.client();
+        w.told = (c.w(), c.h());
         Some((c, (w.r.l + c.l, w.r.t + c.t)))
     }) else { return };
     send(h, 5, 0, (c.h() as isize & 0xFFFF) << 16 | c.w() as isize & 0xFFFF);
@@ -454,13 +461,21 @@ unsafe fn background(h: Hwnd, d: usize) -> isize {
 
 /// Bordo e barre: quello che sta fuori dalla zona interna.
 unsafe fn frame(h: Hwnd) {
-    let Some((r, c, style)) = st(|s| s.wnds.get(h).map(|w| (Rect::size(w.r.w(), w.r.h()), w.client(), w.style))) else { return };
+    let Some((r, c, style, ctl, focus)) = st(|s| s.wnds.get(h).map(|w| (Rect::size(w.r.w(), w.r.h()), w.client(), w.style, w.data.is_some(), s.focus == h))) else { return };
     if r == c {
         return;
     }
     let d = paint::GetWindowDC(h);
     let b = c.l;
-    if b > 0 {
+    if b > 0 && ctl {
+        // I controlli hanno il bordo tondo delle nostre caselle; fuori dagli angoli c'è il fondo di chi li contiene.
+        dc::ExcludeClipRect(d, c.l, c.t, r.r - b, r.b - b);
+        let back = st(|s| s.wnds.get(h).and_then(|w| s.wnds.get(w.parent)).map_or(0, |p| s.classes[p.class].brush));
+        let back = if back == 0 { dc::GetSysColorBrush(dc::FACE as i32) } else { back };
+        dc::FillRect(d, &r, back);
+        ctl::look(d, r, |j, o| look::field(j, o, look::How { off: style & WS_DISABLED != 0, focus, ..look::How::default() }));
+        dc::SelectClipRgn(d, 0);
+    } else if b > 0 {
         let line = dc::CreateSolidBrush(0xCF_CBC9);
         dc::FrameRect(d, &r, line);
         dc::DeleteObject(line);
@@ -472,6 +487,8 @@ unsafe fn frame(h: Hwnd) {
         dc::FillRect(d, &Rect::new(c.r, c.b, r.r - b, r.b - b), dc::GetSysColorBrush(dc::FACE as i32));
     }
     paint::ReleaseDC(h, d);
+    scroll::draw(h, 0, 0);
+    scroll::draw(h, 1, 0);
 }
 
 w! {
@@ -487,7 +504,7 @@ w! {
     }
     fn UnregisterClassA(n: *const u8, inst: usize) -> i32 { if is_num(n as usize) { UnregisterClassW(n as *const u16, inst) } else { UnregisterClassW(wide_ptr(n).as_ptr(), inst) } }
     fn GetClassInfoExW(inst: usize, n: *const u16, p: *mut u32) -> i32 {
-        crate::ctl_init();
+        ctl::init();
         let name = name_of(n as usize);
         st(|s| class(s, &name, inst).map_or(0, |i| {
             let c = &s.classes[i];
@@ -585,6 +602,8 @@ w! {
         }
         let r = Rect::size(p.w.clamp(0, 1 << 14), p.h.clamp(0, 1 << 14)).at(p.x, p.y);
         let r = Rect::size(if p.flags & 1 != 0 { old.w() } else { r.w() }, if p.flags & 1 != 0 { old.h() } else { r.h() }).at(if p.flags & 2 != 0 { old.l } else { r.l }, if p.flags & 2 != 0 { old.t } else { r.t });
+        // La zona interna cambia anche da sola, se va o viene una barra.
+        let mut size = false;
         st(|s| {
             if p.flags & 4 == 0 {
                 order(s, h, p.after);
@@ -593,13 +612,14 @@ w! {
             let (was, parent, on, before) = (w.r, w.parent, w.style & WS_VISIBLE != 0, w.client());
             w.r = r;
             let now = w.client();
+            size = core::mem::replace(&mut w.told, (now.w(), now.h())) != (now.w(), now.h());
             let all = s.classes.get(w.class).is_some_and(|c| c.style & 3 != 0);
             if was != r {
                 moved(s, h);
             }
             if on && p.flags & 8 == 0 && (was != r || p.flags & 0x24 != 4) {
                 if parent != 0 {
-                    invalidate(s, parent, Some(was), true, None);
+                    if was != r { invalidate(s, parent, Some(was), true, None); }
                     invalidate(s, h, None, true, Some(true));
                 } else if all || p.flags & 0x100 != 0 {
                     invalidate(s, h, None, true, None);
@@ -621,8 +641,10 @@ w! {
         if (r.l, r.t) == (old.l, old.t) {
             p.flags |= 2;
         }
-        if (r.w(), r.h()) == (old.w(), old.h()) {
+        if (r.w(), r.h()) == (old.w(), old.h()) && !size {
             p.flags |= 1;
+        } else if size {
+            p.flags &= !1;
         }
         if p.flags & 3 != 3 || p.flags & 0x20 != 0 {
             send(h, 0x47, 0, &mut p as *mut Pos as isize);
@@ -798,11 +820,12 @@ w! {
         if h != 0 && st(|s| s.wnds.get(h).is_none_or(|w| w.style & WS_DISABLED != 0)) {
             return 0;
         }
+        let old = GetFocus();
         let t = st(|s| paint::top(s, h));
-        let old = focus(h);
         if h != 0 && st(|s| s.active != t && s.wnds.get(t).is_some()) {
             activate(t, 1);
         }
+        focus(h);
         old
     }
     fn GetFocus() -> Hwnd { st(|s| s.focus) }
@@ -969,6 +992,8 @@ w! {
                     }
                 })
             }
+            // Il mouse giù su una barra.
+            0xA1 if matches!(w, 6 | 7) => { scroll::track(h, w - 6, ctl::point(l)); 0 }
             // `WM_SETCURSOR`: prima chi la contiene, poi il cursore della classe.
             0x20 => {
                 let (p, c) = st(|s| s.wnds.get(h).map_or((0, 0), |w| (if w.style & WS_CHILD != 0 { w.parent } else { 0 }, s.classes[w.class].cursor)));
