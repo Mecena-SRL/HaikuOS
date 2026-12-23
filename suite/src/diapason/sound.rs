@@ -449,7 +449,10 @@ impl Bank {
     fn need(&mut self, song: &Song, name: &str, path: &str, [all, less]: [bool; 2], read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Option<Vec<Zone>> {
         if self.sampler(name).is_none() {
             let z = prisma::audio::sfz::zones(&String::from_utf8(read(path)?).ok()?).ok()?;
-            let (z, p): (Vec<Sample>, Vec<(String, usize)>) = z.into_iter().map(|(z, p)| (z, (p, 0))).unzip();
+            let (mut z, p): (Vec<Sample>, Vec<(String, usize)>) = z.into_iter().map(|(z, p)| (z, (p, 0))).unzip();
+            if self.asked.iter().any(|a| *a == name) {
+                z.iter_mut().for_each(|z| human(name, z));
+            }
             self.maps.retain(|m| m.0 != name);
             self.maps.push((name.into(), p));
             self.add_sampler(name, z);
@@ -974,6 +977,20 @@ fn places(old: &[Track], new: &[Track]) -> Vec<Option<usize>> {
         }
     }
     from
+}
+
+/// Nessuno suona due volte lo stesso colpo: di quanto cambiano l'altezza (centesimi; i martelli del pianoforte non la
+/// cambiano), la forza (dB) e la chiarezza (ottave). E chi suona più piano di com'è stato registrato il campione
+/// suona anche più scuro.
+fn human(name: &str, z: &mut Sample) {
+    let (cents, db, bright) = match name {
+        "pianoforte.sfz" => (0.0, 0.4, 0.15),
+        "batteria.sfz" => (12.0, 0.9, 0.3),
+        "archi.sfz" | "flauto.sfz" => (4.0, 0.5, 0.2),
+        _ => (3.0, 0.7, 0.25),
+    };
+    z.random = [cents / 100.0, db, bright];
+    z.dark = (24_000.0 * prisma::audio::math::exp2(-3.5 * z.vhi as f32 / 127.0), 3.5);
 }
 
 /// I primi `n` fotogrammi di un campione, e quanti sono (`MAX`: è tutto lì). Due canali uguali ne fanno uno.
