@@ -180,6 +180,9 @@ fn wave<C: Calc>(c: &mut C, x: C::V, q: u32) -> C::V {
         let m = c.bf(B::FMul, j, k);
         r = c.bin(B::FAdd, r, m);
     }
+    // Coi numeri enormi il resto si perde: l'onda sta comunque fra -1 e 1.
+    let r = c.bf(B::FMax, r, -1.0);
+    let r = c.bf(B::FMin, r, 1.0);
     let z = c.bin(B::FMul, r, r);
     let s = c.poly(z, &[1.0, -0.166_666_55, 0.008_332_161, -0.000_195_152_95]);
     let s = c.bin(B::FMul, s, r);
