@@ -184,13 +184,15 @@ fn page(u: &str) -> &str {
 
 impl Host {
     /// Il testo del foglio di un `<style>` o `<link>`; `None` = non è ancora arrivato.
-    pub fn sheet_text(&self, n: NodeId) -> Option<String> {
-        match self.doc.sheets.get(&n) {
-            Some(s) => Some(s.clone()),
-            None if self.is_html(n, "link") => self.show.linked.get(&n)?.iter().find(|p| p.main)?.text.as_deref().map(|t| t.into()),
-            None if n != Document::ROOT => Some(self.doc.text_content(n)),
-            None => Some(String::new()),
-        }
+    pub fn sheet_text(&self, n: NodeId) -> Option<Str> {
+        Some(match self.doc.sheets.get(&n) {
+            Some(s) => s.clone(),
+            None if self.is_html(n, "link") => {
+                let t = self.show.linked.get(&n)?.iter().find(|p| p.main)?.text.as_deref()?;
+                if self.doc.fits(t.len()) { t.into() } else { Str::default() }
+            }
+            None => self.doc.text_content(n).into(),
+        })
     }
     pub fn origin(&self) -> String {
         Url::parse(&self.url).map_or("null".into(), |u| u.origin())
@@ -557,26 +559,32 @@ pub static TOOLS: &[Def] = &[
         let n = it.node_of(arg(a, 0)).unwrap_or(Document::ROOT);
         if a.len() > 1 {
             let s = it.arg_str(a, 1)?;
-            it.host.doc.sheets.insert(n, s.as_str().into());
+            it.host.doc.sheets.insert(n, s);
             it.host.touch();
             return Ok(Value::Undef);
         }
-        Ok(it.host.sheet_text(n).map_or(Value::Undef, |t| t.into()))
-    }),
-    // aggiunge una regola in fondo a un foglio, e torna il testo intero
-    Def("sheetAdd", 2, |it, _, a| {
-        let (n, s) = (it.arg_node(a, 0)?, it.arg_str(a, 1)?);
-        let t = it.host.doc.sheets.remove(&n).or_else(|| it.host.sheet_text(n)).unwrap_or_default() + s.as_str();
-        let v = t.as_str().into();
-        it.host.doc.sheets.insert(n, t);
-        it.host.touch();
-        Ok(v)
+        let Some(t) = it.host.sheet_text(n) else { return Ok(Value::Undef) };
+        // resta da parte: uno script lo chiede a ogni regola che guarda
+        it.host.doc.sheets.insert(n, t.clone());
+        Ok(t.into())
     }),
     Def("fonting", 0, |it, _, _| { it.host.layout(); Ok((it.host.load.fonting() || !it.host.show.images.fonts.wanted().is_empty()).into()) }),
     Def("rules", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
-        let v = rules(s.as_str()).into_iter().flat_map(|(p, b)| [Value::from(p), b.map_or(Value::Null, Value::from)]).collect();
+        it.host.doc.toil(s.units() / 8);
+        let s = s.as_str();
+        let v = rules(s).flat_map(|(a, b, c)| [clean(&s[a..b.unwrap_or(c)]).into(), b.map_or(Value::Null, |b| s[b + 1..c].trim().into())]).collect();
         Ok(it.new_array(v))
+    }),
+    // il testo di un foglio con una regola in più al posto `i`, o senza quella che c'è
+    Def("ruled", 3, |it, _, a| {
+        let (s, i) = (it.arg_str(a, 0)?, arg(a, 1).as_num().unwrap_or(0.0) as usize);
+        let new = arg(a, 2).str().cloned();
+        it.fits(s.units() * 4)?;
+        it.host.doc.toil(s.units() / 32);
+        let s = s.as_str();
+        let (from, to) = rules(s).nth(i).map_or((s.len(), s.len()), |r| (r.0, (r.2 + 1).min(s.len())));
+        Ok([&s[..from], new.as_ref().map_or("", |n| n.as_str()), &s[if new.is_some() { from } else { to }..]].concat().into())
     }),
     // chiama una funzione a ogni cambio dello `style` di un elemento
     Def("watchStyle", 2, |it, _, a| {
@@ -649,53 +657,55 @@ fn uuid(it: &mut Interp) -> String {
     format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..])
 }
 
-/// Le regole in cima a un foglio: quello che sta prima della graffa e quello che c'è dentro (`None` per le regole
-/// senza graffe, come `@import`).
-fn rules(css: &str) -> Vec<(String, Option<String>)> {
-    let (b, mut out) = (css.as_bytes(), Vec::new());
-    let (mut i, mut from, mut deep, mut open) = (0, 0, 0, 0);
-    let clean = |s: &str| {
-        let mut t = String::new();
-        let mut rest = s;
-        while let Some(i) = rest.find("/*") {
-            t += &rest[..i];
-            rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
+/// Le regole in cima a un foglio: dove comincia ognuna, dove si apre la graffa (`None` per chi non ne ha, come `@import`)
+/// e dove si chiude. In fondo al testo si chiude tutto da sé.
+fn rules(css: &str) -> impl Iterator<Item = (usize, Option<usize>, usize)> + '_ {
+    let (b, mut i) = (css.as_bytes(), 0);
+    core::iter::from_fn(move || {
+        let (from, mut deep, mut open, mut head) = (i, 0, None, 0);
+        while i < b.len() {
+            let c = b[i];
+            i += 1;
+            if c == b'/' && b.get(i) == Some(&b'*') {
+                i = css[i + 1..].find("*/").map_or(b.len(), |e| i + e + 3);
+                continue;
+            }
+            if head == 0 && !c.is_ascii_whitespace() {
+                head = c;
+            }
+            match c {
+                b'\\' => i += 1,
+                b'"' | b'\'' => {
+                    while i < b.len() && b[i] != c {
+                        i += 1 + (b[i] == b'\\') as usize;
+                    }
+                    i += 1;
+                }
+                b'{' => {
+                    open = open.or(Some(i - 1));
+                    deep += 1;
+                }
+                b'}' if deep > 0 => {
+                    deep -= 1;
+                    if deep == 0 {
+                        return Some((from, open, i - 1));
+                    }
+                }
+                b';' if deep == 0 && head == b'@' => return Some((from, None, i - 1)),
+                _ => {}
+            }
         }
-        (t + rest).trim().to_string()
-    };
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b'/' if b.get(i + 1) == Some(&b'*') => i = css[i + 2..].find("*/").map_or(b.len(), |e| i + e + 3),
-            q @ (b'"' | b'\'') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += 1 + (b[i] == b'\\') as usize;
-                }
-            }
-            b'{' => {
-                if deep == 0 {
-                    open = i;
-                }
-                deep += 1;
-            }
-            b'}' if deep > 0 => {
-                deep -= 1;
-                if deep == 0 {
-                    out.push((clean(&css[from..open]), Some(css[open + 1..i].trim().to_string())));
-                    from = i + 1;
-                }
-            }
-            b';' if deep == 0 => {
-                let p = clean(&css[from..i]);
-                if !p.is_empty() {
-                    out.push((p, None));
-                }
-                from = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
+        i = b.len();
+        (open.is_some() || head == b'@').then_some((from, open, i))
+    })
+}
+
+/// Senza commenti e spazi intorno.
+fn clean(s: &str) -> String {
+    let (mut t, mut rest) = (String::new(), s);
+    while let Some(i) = rest.find("/*") {
+        t += &rest[..i];
+        rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
     }
-    out
+    (t + rest).trim().to_string()
 }

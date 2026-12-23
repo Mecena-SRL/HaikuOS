@@ -122,18 +122,19 @@ impl Host {
         let (free, tank) = (limit.free, &*doc);
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
-        let mut add = |node: NodeId, text: Rc<str>, media: &str| {
-            let i = old.iter().position(|k| k.node == node && k.media == media && (Rc::ptr_eq(&k.text, &text) || k.text == text));
+        let mut add = |node: NodeId, text: &str, whole: Option<&Rc<str>>, media: &str| {
+            let i = old.iter().position(|k| k.node == node && k.media == media && (k.text.as_ptr() == text.as_ptr() || *k.text == *text));
             now.push(match i {
                 Some(i) => old.swap_remove(i),
                 None => {
                     tank.toil(text.len() / 4);
+                    let text = whole.map_or_else(|| text.into(), Rc::clone);
                     let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, free));
                     Known { node, text, media: media.into(), sheet }
                 }
             });
         };
-        show.extra.iter().for_each(|x| add(NodeId::MAX, x.clone(), ""));
+        show.extra.iter().for_each(|x| add(NodeId::MAX, x, Some(x), ""));
         for n in doc.walk(Document::ROOT) {
             let Some(e) = doc.element(n) else { continue };
             let link = e.name == "link";
@@ -143,17 +144,17 @@ impl Host {
             let (media, own) = (e.attr("media").unwrap_or("").trim(), doc.sheets.get(&n));
             for p in show.linked.get(&n).into_iter().flatten().filter(|p| own.is_none() || !p.main) {
                 if let Some(t) = &p.text {
-                    add(n, t.clone(), if p.media.is_empty() { media } else { &p.media });
+                    add(n, t, Some(t), if p.media.is_empty() { media } else { &p.media });
                 }
             }
             match own {
-                Some(t) => add(n, t.as_str().into(), media),
-                None if !link => add(n, doc.text_content(n).into(), media),
+                Some(t) => add(n, t.as_str(), None, media),
+                None if !link => add(n, &doc.text_content(n), None, media),
                 None => {}
             }
         }
         if let Some(t) = doc.sheets.get(&Document::ROOT) {
-            add(Document::ROOT, t.as_str().into(), "");
+            add(Document::ROOT, t.as_str(), None, "");
         }
         show.known = now;
         let vp = Viewport { width: viewport.0, height: viewport.1 };

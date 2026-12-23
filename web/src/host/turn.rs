@@ -5,7 +5,7 @@ use event::BUBBLES;
 use net::Answer;
 
 /// Tempo di calcolo di un giro, in millisecondi: quello che resta aspetta il prossimo.
-const BUDGET: f64 = 12.0;
+pub(super) const BUDGET: f64 = 12.0;
 /// Una pagina che in un giro spende così tanti passi in stili e impaginazione (più di un decimo di secondo) si rifà più di
 /// rado: intanto il resto del sistema va avanti. Il riposo è tre volte il tempo speso.
 const DEAR: i64 = 1 << 22;

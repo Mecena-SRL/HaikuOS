@@ -199,6 +199,38 @@ struct FloatBox {
     right: bool,
 }
 
+/// I float di un contesto di formattazione, in ordine di cima.
+struct Floats {
+    v: Vec<FloatBox>,
+    /// Il fondo di ogni gruppo di `BUNCH`: in quelli già passati non si guarda.
+    low: Vec<f32>,
+    /// Il fondo di quelli a sinistra, e di quelli a destra.
+    end: [f32; 2],
+}
+
+const BUNCH: usize = 64;
+
+impl Floats {
+    const NONE: Self = Floats { v: Vec::new(), low: Vec::new(), end: [f32::NEG_INFINITY; 2] };
+
+    fn push(&mut self, f: FloatBox) {
+        let b = f.r.bottom();
+        if self.v.len() % BUNCH == 0 {
+            self.low.push(b);
+        }
+        for e in self.low.last_mut().into_iter().chain([&mut self.end[f.right as usize]]) {
+            *e = e.max(b);
+        }
+        self.v.push(f);
+    }
+
+    /// Quelli che toccano la fascia `[y, y + h)`.
+    fn near(&self, y: f32, h: f32) -> impl Iterator<Item = &FloatBox> {
+        let n = self.v.partition_point(|f| f.r.y < y + h);
+        self.v[..n].chunks(BUNCH).zip(&self.low).filter(move |g| *g.1 > y).flat_map(|g| g.0).filter(move |f| f.r.bottom() > y)
+    }
+}
+
 pub(super) struct Layout<'a> {
     pub i: Input<'a>,
     cache: Vec<Vec<(Cx, Rc<Frag>)>>,
@@ -207,7 +239,7 @@ pub(super) struct Layout<'a> {
     kids: Vec<Option<Rc<Vec<NodeId>>>>,
     pub runs: BTreeMap<NodeId, Rc<super::inline::Run<'a>>>,
     pub faces: Vec<Rc<Face>>,
-    floats: Vec<FloatBox>,
+    floats: Floats,
     /// Bordo del blocco corrente nelle coordinate dei float.
     org: (f32, f32),
     /// Numeri degli elenchi già contati, per voce.
@@ -278,7 +310,7 @@ impl<'a> Layout<'a> {
         let n = i.doc.nodes.len();
         Layout {
             i, cache: alloc::vec![Vec::new(); n], widths: alloc::vec![None; n], margins: alloc::vec![None; n], kids: alloc::vec![None; n],
-            runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
+            runs: BTreeMap::new(), faces: Vec::new(), floats: Floats::NONE, org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
             left: Cell::new(WORK), short: false, none: Rc::new(Frag { node: Document::ROOT, kind: Kind::Anon, w: 0.0, h: 0.0, pad: [0.0; 4], kids: Vec::new(), base: None, over: (0.0, 0.0), clip: false, oof: Vec::new(), hdep: false }),
         }
     }
@@ -292,7 +324,7 @@ impl<'a> Layout<'a> {
     }
 
     fn step(&self, n: usize) {
-        self.left.set(self.left.get().saturating_sub(n + self.floats.len() * 4));
+        self.left.set(self.left.get().saturating_sub(n + self.floats.v.len() / 16));
     }
 
     /// C'è posto per altri `n` byte?
@@ -383,7 +415,7 @@ impl<'a> Layout<'a> {
             c.cbh = FREE;
         }
         let own = c.w != FREE || c.shrink || self.new_context(n, s);
-        let clean = own || self.floats.is_empty();
+        let clean = own || self.floats.v.is_empty();
         if clean {
             if let Some((_, f)) = self.cache[n].iter().find(|e| e.0 == c) {
                 return f.clone();
@@ -401,7 +433,7 @@ impl<'a> Layout<'a> {
         if self.full(BOX) {
             return self.none.clone();
         }
-        let before = self.floats.len();
+        let before = self.floats.v.len();
         let mut f = if own { self.alone(|l| l.layout_box(n, s, c, true)) } else { self.layout_box(n, s, c, false) };
         if matches!(s.display, Display::Table | Display::InlineTable) {
             f = self.captions(n, f);
@@ -411,7 +443,7 @@ impl<'a> Layout<'a> {
             f.oof = Vec::new();
         }
         let f = Rc::new(f);
-        if clean && (own || self.floats.len() == before) {
+        if clean && (own || self.floats.v.len() == before) {
             self.remember(n, c, &f);
         }
         f
@@ -428,7 +460,7 @@ impl<'a> Layout<'a> {
 
     /// Esegue `f` in un contesto di formattazione nuovo, senza i float di fuori.
     pub fn alone<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let saved = (core::mem::take(&mut self.floats), core::mem::replace(&mut self.org, (0.0, 0.0)));
+        let saved = (core::mem::replace(&mut self.floats, Floats::NONE), core::mem::replace(&mut self.org, (0.0, 0.0)));
         let r = f(self);
         (self.floats, self.org) = saved;
         r
@@ -834,7 +866,7 @@ impl<'a> Layout<'a> {
             let mut c = Cx::fill(w, sp.h);
             let mut bx = x;
             let f;
-            if !self.floats.is_empty() && (self.new_context(k, ks) || self.natural(k, ks).is_some()) {
+            if !self.floats.v.is_empty() && (self.new_context(k, ks) || self.natural(k, ks).is_some()) {
                 // Un contesto proprio non passa sotto i float: si restringe o scende.
                 let auto = ks.width == Size::Auto && ks.display != Display::Table && self.natural(k, ks).is_none();
                 let (ml, mr) = (mar(ks.margin[3], w), mar(ks.margin[1], w));
@@ -874,7 +906,7 @@ impl<'a> Layout<'a> {
                 bx += if bx > x || c.w != FREE { ml } else { self.block_x(s, ks, w, f.w) };
             } else {
                 // La posizione orizzontale serve prima, per i float del contesto condiviso.
-                let own_w = (!self.floats.is_empty() || ks.width != Size::Auto).then(|| self.border_width(k, ks, w));
+                let own_w = (!self.floats.v.is_empty() || ks.width != Size::Auto).then(|| self.border_width(k, ks, w));
                 bx += match own_w {
                     Some(bw) => self.block_x(s, ks, w, bw),
                     None => mar(ks.margin[3], w),
@@ -905,7 +937,7 @@ impl<'a> Layout<'a> {
             y += pend.sum();
         }
         if own {
-            y = self.floats.iter().map(|f| f.r.bottom() - org.1).fold(y, f32::max);
+            y = self.floats.end.iter().map(|e| e - org.1).fold(y, f32::max);
         }
         out.h = (y - sp.y).max(0.0);
     }
@@ -928,7 +960,8 @@ impl<'a> Layout<'a> {
 
     /// Fondo dei float da superare con `clear`.
     fn clear_y(&self, clear: (bool, bool)) -> f32 {
-        self.floats.iter().filter(|f| if f.right { clear.1 } else { clear.0 }).map(|f| f.r.bottom()).fold(f32::NEG_INFINITY, f32::max)
+        let side = |on: bool, i: usize| if on { self.floats.end[i] } else { f32::NEG_INFINITY };
+        side(clear.0, 0).max(side(clear.1, 1))
     }
 
     /// Come `clear_y`, nelle coordinate del blocco corrente.
@@ -939,13 +972,11 @@ impl<'a> Layout<'a> {
     /// Spazio orizzontale libero dai float nella fascia `[y, y + h)` dentro `[x, x + w]`.
     fn gap(&self, x: f32, w: f32, y: f32, h: f32) -> (f32, f32) {
         let (mut l, mut r) = (x, x + w);
-        for f in &self.floats {
-            if f.r.y < y + h && f.r.bottom() > y {
-                if f.right {
-                    r = r.min(f.r.x);
-                } else {
-                    l = l.max(f.r.right());
-                }
+        for f in self.floats.near(y, h) {
+            if f.right {
+                r = r.min(f.r.x);
+            } else {
+                l = l.max(f.r.right());
             }
         }
         (l, (r - l).max(0.0))
@@ -953,7 +984,7 @@ impl<'a> Layout<'a> {
 
     /// Come `gap`, nelle coordinate del blocco corrente.
     pub fn line_space(&self, x: f32, w: f32, y: f32, h: f32) -> (f32, f32) {
-        if self.floats.is_empty() {
+        if self.floats.v.is_empty() {
             return (x, w);
         }
         let (l, r) = self.gap(self.org.0 + x, w, self.org.1 + y, h);
@@ -962,7 +993,7 @@ impl<'a> Layout<'a> {
 
     /// Primo fondo di float sotto `y` che tocca la fascia.
     fn below(&self, x: f32, w: f32, y: f32, h: f32) -> Option<f32> {
-        self.floats.iter().filter(|f| f.r.y < y + h && f.r.bottom() > y && f.r.x < x + w && f.r.right() > x).map(|f| f.r.bottom()).reduce(f32::min)
+        self.floats.near(y, h).filter(|f| f.r.x < x + w && f.r.right() > x).map(|f| f.r.bottom()).reduce(f32::min)
     }
 
     /// Come `below`, nelle coordinate del blocco corrente.
@@ -988,7 +1019,7 @@ impl<'a> Layout<'a> {
             fy = fy.max(self.clear_y(s.clear));
         }
         // Un float non sta più in alto dei precedenti.
-        fy = self.floats.iter().map(|f| f.r.y).fold(fy, f32::max);
+        fy = self.floats.v.last().map_or(fy, |f| fy.max(f.r.y));
         let probe = oh.max(1.0);
         for _ in 0..256 {
             if self.gap(org.0 + x, w, fy, probe).1 + 0.01 >= ow || self.full(4) {

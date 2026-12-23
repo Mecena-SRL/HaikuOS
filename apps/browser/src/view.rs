@@ -46,9 +46,11 @@ pub struct Painter {
     /// Quello di questo giro, e se qualcuna aspetta.
     done: usize,
     more: bool,
+    /// Pixel che le foto di questo giro possono ancora tenere.
+    room: usize,
 }
 
-/// Una foto premoltiplicata per un riquadro grande `ask`, a `w`×`h` pixel (nessuno se il file è rovinato).
+/// Una foto premoltiplicata per un riquadro grande `ask`, a `w`×`h` pixel (nessuno se il file è rovinato o se non ci stava).
 #[derive(Clone)]
 struct Ready {
     photo: Weak<Photo>,
@@ -57,16 +59,19 @@ struct Ready {
     px: Rc<Vec<u32>>,
     w: i32,
     h: i32,
+    /// Quanta memoria c'era se non è bastata: si riprova quando è il doppio.
+    short: usize,
 }
 
-/// Butta le cose più vecchie finché tutte insieme stanno in `most` byte, e in metà della memoria che c'è.
-fn trim<T>(v: &mut Vec<T>, most: usize, free: Free, bytes: impl Fn(&T) -> usize) {
+/// Butta le cose più vecchie finché tutte insieme stanno in `most` byte, e in metà della memoria che c'è: torna quanti sono.
+fn trim<T>(v: &mut Vec<T>, most: usize, free: Free, bytes: impl Fn(&T) -> usize) -> usize {
     // Anche le piccole contano: sono da cercare una per una.
     let size = |t: &T| bytes(t) + 4096;
     let mut all: usize = v.iter().map(size).sum();
     let most = most.min(all.saturating_add(free.share(1)) / 2);
     let old = v.iter().take(v.len().saturating_sub(1)).take_while(|t| all > most && (all -= size(t)) == ()).count();
     v.drain(..old);
+    most
 }
 
 /// Dalla pagina al dispositivo.
@@ -172,7 +177,7 @@ impl Painter {
         let free = images.map_or(Free::default(), |i| i.free);
         let m = Meter::new(free, all.iter().map(|r| r.w as usize * r.h as usize).sum());
         (self.done, self.more) = (0, false);
-        trim(&mut self.images, MAX_IMAGES, free, |i| i.px.len() * 4);
+        self.room = trim(&mut self.images, MAX_IMAGES, free, |i| i.px.len() * 4) / 4;
         trim(&mut self.vectors, MAX_IMAGES, free, |i| i.3.len() * 4);
         for r in all {
             let cut = Cut { r: *r, round: None };
@@ -263,8 +268,11 @@ impl Painter {
         if let Some(i) = self.images.iter().position(|i| i.ask == ask && i.frame == frame && own(i)) {
             // In fondo l'ultima usata: le più vecchie si buttano per prime.
             let e = self.images.remove(i);
-            self.images.push(e.clone());
-            return Some(e).filter(|e| !e.px.is_empty());
+            if free.share(2) < e.short {
+                self.room = self.room.saturating_sub(e.px.len());
+                self.images.push(e.clone());
+                return Some(e).filter(|e| !e.px.is_empty());
+            }
         }
         m.spend(self.images.len() * 8);
         self.images.retain(|i| i.photo.strong_count() > 0 && (i.frame == frame || !own(i)));
@@ -274,15 +282,18 @@ impl Painter {
         let area = |s: (i32, i32)| s.0 as i64 * s.1 as i64;
         let nat = (img.width as i32, img.height as i32);
         let (mut w, mut h) = if area(ask) > MAX_SCALED && area(nat) < area(ask) { nat } else { ask };
-        let most = MAX_SCALED.min((free.share(2) / 4).try_into().unwrap_or(MAX_SCALED));
+        // al più metà del posto che resta: le foto di un giro ci stanno sempre tutte insieme, e il prossimo le ritrova
+        let most = (self.room / 2).min(free.share(2) / 4) as i64;
         if area((w, h)) > most {
             let k = sqrt(most as f32 / area((w, h)) as f32);
             h = ((h as f32 * k) as i32).clamp(1, most.max(1) as i32);
             w = ((w as f32 * k) as i32).clamp(1, (most as i32 / h).max(1));
         }
-        let px = Rc::new(img.at(w as u32, h as u32, free)?);
-        self.done += area(nat) as usize + px.len();
-        let e = Ready { photo: Rc::downgrade(img), frame, ask, px, w, h };
+        self.done += (area(nat) + area((w, h))) as usize;
+        let px = img.at(w as u32, h as u32, free);
+        self.room = self.room.saturating_sub(px.as_ref().map_or(0, Vec::len));
+        let short = if px.is_some() { usize::MAX } else { free.share(1).max(1 << 20) };
+        let e = Ready { photo: Rc::downgrade(img), frame, ask, px: Rc::new(px.unwrap_or_default()), w, h, short };
         self.images.push(e.clone());
         trim(&mut self.images, MAX_IMAGES, free, |i| i.px.len() * 4);
         Some(e).filter(|e| !e.px.is_empty())

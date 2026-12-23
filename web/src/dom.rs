@@ -2,6 +2,7 @@
 //! dei riferimenti: il posto di un nodo staccato torna libero quando la pagina dice che nessuno lo usa più.
 
 use crate::html::tokenizer::Attribute;
+use crate::js::value::Str;
 use crate::mem::Free;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -149,7 +150,7 @@ pub struct Document {
     /// Sopra a tutto, nell'ordine in cui si sono aperti: finestre di dialogo (true = bloccano il resto) e riquadri.
     pub top: Vec<(NodeId, bool)>,
     /// Fogli cambiati dagli script: il testo che vale al posto di quello dell'elemento (0 = della pagina intera).
-    pub sheets: BTreeMap<NodeId, String>,
+    pub sheets: BTreeMap<NodeId, Str>,
     /// Chi ha lasciato il suo posto dall'ultimo calcolo degli stili.
     pub cut: Vec<u32>,
     /// La memoria non bastava: il resto della pagina non c'è.

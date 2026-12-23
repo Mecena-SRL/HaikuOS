@@ -350,6 +350,11 @@ impl Interp {
 
     /// Dice a chi guarda che cos'è cambiato.
     fn record(&mut self, n: NodeId, c: Change) {
+        // un `<style>` che cambia testo perde le regole messe dagli script
+        let style = if let Change::Data(_) = c { self.host.doc.parent(n) } else { Some(n) };
+        if let Some(p) = style.filter(|p| *p != Document::ROOT && !matches!(c, Change::Attr(..))) {
+            self.host.doc.sheets.remove(&p);
+        }
         if self.host.watch.is_empty() {
             return;
         }
