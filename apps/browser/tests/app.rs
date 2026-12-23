@@ -119,9 +119,9 @@ fn png_images_are_decoded_sized_and_drawn() {
     let mut c = Client::new(demo_site::Demo);
     go(&mut app, &mut c, "https://notizie.haiku.test/");
     let images = &app.browser.page().unwrap().host.show.images;
-    let img = images.get("https://notizie.haiku.test/foto.png").expect("PNG scaricato e decodificato");
-    assert_eq!((img.width, img.height), (120, 60));
-    assert!(images.get("https://notizie.haiku.test/manca.jpg").is_none());
+    let img = images.find("https://notizie.haiku.test/foto.png").expect("PNG scaricato");
+    assert_eq!(img.natural(1.0, 1.0), (120.0, 60.0));
+    assert!(images.find("https://notizie.haiku.test/manca.jpg").is_none());
     // Il layout usa la dimensione intrinseca (120×60 px CSS).
     let page = app.browser.layout().unwrap();
     let rect = page.items.iter().find_map(|i| match i {

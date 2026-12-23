@@ -33,6 +33,8 @@ mod inline;
 mod paint;
 mod table;
 
+pub use inline::part;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f32,

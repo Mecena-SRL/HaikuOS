@@ -136,7 +136,7 @@ mod tests {
             0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x4b, 0xce, 0x4c, 0xcc, 0x57, 0x48, 0xc6,
             0x24, 0xb8, 0x00, 0x0e, 0x23, 0x92, 0x57, 0x19, 0x00, 0x00, 0x00,
         ];
-        let want = b"ciao ciao ciao ciao ciao\n";
+        let want = &b"ciao ciao ciao ciao ciao\n"[..];
         assert_eq!(gzip_decompress(&d, LIM).unwrap(), want);
         assert_eq!(gzip_decompress(&[d, d].concat(), LIM).unwrap(), [want, want].concat());
         assert_eq!(gzip_decompress(&d, 10), Err(InflateError::TooLarge));

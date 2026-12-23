@@ -70,6 +70,7 @@ impl<'a> Build<'a> {
 
 /// Disegno di un elemento `<svg>` della pagina in un riquadro `w`×`h`, con `left` passi al più.
 pub fn inline(i: Input, n: NodeId, w: f32, h: f32, left: &Cell<usize>) -> Svg {
+    let had = left.get();
     let mut b = Build::new(i, left);
     let e = i.doc.element(n);
     let view = e.and_then(View::of).unwrap_or(View { b: [0.0, 0.0, w.max(0.01), h.max(0.01)], align: (0.0, 0.0), fit: Fit::Meet });
@@ -77,7 +78,7 @@ pub fn inline(i: Input, n: NodeId, w: f32, h: f32, left: &Cell<usize>) -> Svg {
     let mut kids = Vec::new();
     b.kids(n, &cx, &mut kids);
     let open = i.styles.get(n).is_some_and(|s| s.overflow == [0, 0]);
-    Svg { size: (None, None), view, open, kids }
+    Svg { size: (None, None), view, open, cost: had - left.get(), kids }
 }
 
 /// Trasformazione propria di un elemento, in una finestra `vp`: quella del CSS prende il posto dell'attributo.

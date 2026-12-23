@@ -69,8 +69,8 @@ pub(super) struct Run<'a> {
 
 /// Byte di una parola che si misurano in una volta, quando non ci sta in una riga.
 const LONG: usize = 4096;
-/// Quanti byte di `t` si misurano adesso.
-fn part(t: &str) -> usize {
+/// Quanti byte di `t` si misurano, o si disegnano, adesso.
+pub fn part(t: &str) -> usize {
     if t.len() <= LONG { t.len() } else { (LONG..).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len()) }
 }
 /// In testa a ogni testo ci sono i puntini delle righe accorciate e il trattino di chi va a capo.

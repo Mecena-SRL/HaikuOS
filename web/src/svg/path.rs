@@ -601,7 +601,7 @@ pub fn stroke(path: &Path, pen: &Pen, k: f32, out: &mut dyn FnMut(Option<P>) -> 
             match pen.cap {
                 1 => {
                     add((c.0 + r, c.1));
-                    fan(c, r, 0.0, TAU, step, &mut add);
+                    fan(c, r, 0.0, TAU, step / 2.0, &mut add);
                 }
                 2 => [(-r, -r), (r, -r), (r, r), (-r, r)].into_iter().for_each(|d| add((c.0 + d.0, c.1 + d.1))),
                 _ => return true,

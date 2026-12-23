@@ -255,7 +255,8 @@ fn flex_column_footer_after_content_and_at_bottom() {
 #[test]
 fn background_position_in_px_for_sprites() {
     let mut images = web::image::ImageCache::default();
-    images.insert(String::from("s.png"), web::image::Image { width: 20, height: 300, pixels: vec![0; 20 * 300] });
+    let png = prisma::image::encode(&prisma::Image { w: 20, h: 300, px: vec![0; 20 * 300] }, prisma::image::Format::Png, 0).unwrap();
+    images.insert(String::from("s.png"), web::image::Pic::load(png, &ApproxMeasure, Default::default()).unwrap());
     let html = "<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>";
     let p = web::render_html_with_images(html, None, &[], &images, (480.0, 272.0), &ApproxMeasure, &MatchState::default()).1;
     assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { tile, .. }, .. } if (tile.x, tile.y) == (8.0, 8.0 - 261.0))));

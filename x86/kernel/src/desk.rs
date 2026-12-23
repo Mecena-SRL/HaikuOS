@@ -99,6 +99,7 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
         it.host.random = Some(crate::rng::fill);
         it.set_stack(3 << 20);
     },
+    libera: crate::mem::heap_counter,
 };
 
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma

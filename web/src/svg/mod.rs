@@ -30,6 +30,8 @@ pub struct Svg {
     pub view: View,
     /// `overflow: visible`: il disegno può uscire dal riquadro.
     pub open: bool,
+    /// Passi serviti a leggerlo: due disegni uguali ne hanno altrettanti.
+    pub cost: usize,
     pub kids: Vec<Node>,
 }
 

@@ -8,6 +8,7 @@ use web::dom::NodeId;
 use web::host::input::{Act, Ask, Mods};
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::{ApproxMeasure, Item};
+use web::mem::{Free, Meter};
 use core::sync::atomic::AtomicUsize;
 
 struct Site;
@@ -451,7 +452,7 @@ fn svg_in_linea_disegnato_nella_pagina() {
 fn svg_prende_colore_e_fill_dal_foglio() {
     let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "tinta.test");
-    let px: Vec<u32> = b.layout().unwrap().items.iter().filter_map(|i| match i { Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2)[3]), _ => None }).collect();
+    let px: Vec<u32> = b.layout().unwrap().items.iter().filter_map(|i| match i { Item::Vector { svg, .. } => Some(svg.paint((2.0, 2.0), (0, 0), 2, 2, &Meter::new(Free::default(), 0)).unwrap()[3]), _ => None }).collect();
     assert_eq!(px, [0xffff0000, 0xff0000ff]);
 }
 
@@ -460,7 +461,7 @@ fn icone_prese_da_un_altro_file() {
     let (mut b, mut c) = nuovo();
     go(&mut b, &mut c, "fogli.test");
     let svg = b.layout().unwrap().items.iter().find_map(|i| match i { Item::Vector { svg, .. } => Some(svg.clone()), _ => None }).expect("icona");
-    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20);
+    let px = svg.paint((20.0, 20.0), (0, 0), 20, 20, &Meter::new(Free::default(), 0)).unwrap();
     // Il colore viene da dove sta il `<use>`, la classe dal suo foglio.
     assert_eq!((px[10 * 20 + 5], px[10 * 20 + 15], px[5]), (0xffff0000, 0xff00ff00, 0));
 }
