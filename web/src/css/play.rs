@@ -318,13 +318,16 @@ impl Moves {
     }
 
     /// Questi nodi hanno lasciato il loro posto: se tornano, sono come nuovi.
-    pub fn forget(&mut self, doc: &Document, cut: Vec<NodeId>) {
-        for n in cut.into_iter().flat_map(|n| doc.descendants(n)) {
+    pub fn forget(&mut self, doc: &Document, cut: Vec<u32>) {
+        let mut st: Vec<NodeId> = cut.into_iter().map(|n| n as NodeId).collect();
+        while let Some(n) = st.pop() {
+            // sotto chi non aveva uno stile non ce l'ha nessuno, o è in elenco anche lui
             if self.base.get_mut(n).is_some_and(|b| b.take().is_some()) {
                 for k in 0..3 {
                     self.side.remove(&(n, k));
                     self.stop((n, k));
                 }
+                st.extend(doc.children(n));
             }
         }
     }

@@ -17,7 +17,7 @@ use core::cell::Cell;
 /// Misura non imposta o non definita.
 pub(super) const FREE: f32 = -1.0;
 /// Passi di un'impaginazione (circa un miliardesimo di secondo l'uno), e quanti ne chiede un riquadro.
-const WORK: usize = 1 << 31;
+pub(super) const WORK: usize = 1 << 30;
 const BOX: usize = 1000;
 
 /// Vincoli con cui si misura un box.

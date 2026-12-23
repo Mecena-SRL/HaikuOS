@@ -125,6 +125,7 @@ pub fn measure(i: Input, top: NodeId, n: NodeId, w: f32, h: f32) -> Option<(M, [
         _ => b.kids(n, &at, &mut kids),
     }
     let area = path.as_ref().map_or_else(|| bounds(&kids, &back), |p| p.extent(&ID));
+    i.doc.toil((WORK - left.get()) / 64);
     Some((cx.m, area.unwrap_or([0.0; 4]), path))
 }
 

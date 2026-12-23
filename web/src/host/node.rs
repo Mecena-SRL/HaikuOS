@@ -2,9 +2,10 @@
 //! `Document`. Ogni cambio passa da `attach`, `detach`, `set_attr` e `set_data`.
 use super::lists::{List, Pick};
 use super::*;
-use crate::css::selector::{parse_selectors, MatchState, Matcher};
+use crate::css::selector::{parse_selectors, Matcher};
 use crate::dom::{Element, Namespace};
 use crate::html::tokenizer::Attribute;
+use crate::mem::EACH;
 use alloc::format;
 
 /// Un nodo che un `MutationObserver` guarda.
@@ -79,6 +80,10 @@ fn esc(s: &str, attr: bool, out: &mut String) {
 }
 /// Scrive un nodo come HTML. I nodi aperti stanno in un elenco: un documento profondo non riempie la pila.
 pub fn serialize(doc: &Document, id: NodeId, out: &mut String) {
+    /// Se il testo deve raddoppiare, prima si guarda che ci stia.
+    fn grows(doc: &Document, n: usize, out: &str) -> bool {
+        doc.toil(2 + n / 64) && (out.len() + n < 1 << 16 || doc.fits(out.len() * 2 + n))
+    }
     enum Do<'a> {
         Node(NodeId),
         End(&'a str),
@@ -95,6 +100,10 @@ pub fn serialize(doc: &Document, id: NodeId, out: &mut String) {
             }
         };
         let mut kids = n;
+        // un carattere può diventarne sei
+        if !grows(doc, doc.nodes[n].data.size() * 6, out) {
+            return;
+        }
         match &doc.nodes[n].data {
             NodeData::Document | NodeData::DocumentFragment => {}
             NodeData::Doctype { name, .. } => {
@@ -161,6 +170,7 @@ pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>, free: Fre
         },
         None => ("<body>", "body"),
     };
+    doc.toil(html.len() / 4);
     let mut tmp = crate::html::parse_within(&format!("{pre}{html}"), true, free);
     if tmp.short {
         return None;
@@ -177,6 +187,7 @@ pub fn adopt(from: &mut Document, at: NodeId, to: &mut Document) -> Vec<NodeId> 
         let mut data = core::mem::replace(&mut from.nodes[n].data, NodeData::Document);
         let inside = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
         let new = to.create(data);
+        to.toil(8);
         if let Some(c) = inside {
             let f = to.create(NodeData::DocumentFragment);
             if let Some(e) = to.element_mut(new) {
@@ -200,6 +211,10 @@ fn copy(doc: &mut Document, id: NodeId, deep: bool) -> NodeId {
     let mut top = None;
     let mut st = alloc::vec![(id, None)];
     while let Some((n, up)) = st.pop() {
+        let size = doc.nodes[n].data.size();
+        if !doc.toil(16 + size / 64) || !doc.fits(size + EACH) {
+            break;
+        }
         let mut data = doc.nodes[n].data.clone();
         let inside = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
         let new = doc.create(data);
@@ -239,6 +254,12 @@ impl Host {
     fn reshaped(&mut self) {
         self.rev += 1;
         self.shape += 1;
+    }
+    fn matcher<'a>(&'a mut self, st: &'a MatchState) -> Matcher<'a> {
+        if self.places.0 != self.shape {
+            self.places = (self.shape, Places::default());
+        }
+        Matcher::new(&self.doc, st, &self.places.1)
     }
     /// Un indirizzo scritto nella pagina, intero.
     pub fn resolve(&self, u: &str) -> Option<crate::url::Url> {
@@ -548,6 +569,7 @@ impl Interp {
     /// Scrive un attributo; `None` lo toglie.
     pub fn set_attr(&mut self, n: NodeId, k: &str, v: Option<&str>) {
         let live = self.host.live(n);
+        self.host.doc.toil(self.host.doc.element(n).map_or(0, |e| e.attrs.len() / 8));
         let Some(e) = self.host.doc.element_mut(n) else { return };
         let i = e.attrs.iter().position(|a| a.name == k);
         if i.is_none() && v.is_none() {
@@ -773,14 +795,14 @@ impl Interp {
         }
         let v = self.selectors(s)?;
         let st = MatchState { scope: Some(root), ..self.host.state() };
-        let doc = &self.host.doc;
-        let m = Matcher::new(doc, &st);
+        let m = self.host.matcher(&st);
+        let doc = m.doc;
         Ok(doc.walk(root).filter(|n| doc.element(*n).is_some() && v.iter().any(|x| m.matches(x, *n))).take(max).collect())
     }
     fn matches(&mut self, n: NodeId, s: &Str) -> Result<bool, Value> {
         let v = self.selectors(s)?;
         let st = MatchState { scope: Some(n), ..self.host.state() };
-        let m = Matcher::new(&self.host.doc, &st);
+        let m = self.host.matcher(&st);
         Ok(v.iter().any(|x| m.matches(x, n)))
     }
     fn live_list(&mut self, face: &str, of: NodeId, pick: Pick) -> Value {
@@ -969,12 +991,19 @@ fn opt_node(it: &mut Interp, a: &[Value], i: usize) -> Result<Option<NodeId>, Va
 }
 /// I due nodi con lo stesso contenuto?
 fn equal(d: &Document, a: NodeId, b: NodeId) -> bool {
-    let same = match (&d.nodes[a].data, &d.nodes[b].data) {
-        (NodeData::Element(x), NodeData::Element(y)) => x.name == y.name && x.ns == y.ns && x.attrs.len() == y.attrs.len() && x.attrs.iter().all(|p| y.attr(&p.name) == Some(&p.value)),
-        (x, y) => x == y,
-    };
-    let (x, y) = (d.children(a), d.children(b));
-    same && x.len() == y.len() && x.iter().zip(y).all(|(x, y)| equal(d, *x, *y))
+    let mut st = alloc::vec![(a, b)];
+    while let Some((a, b)) = st.pop() {
+        let same = match (&d.nodes[a].data, &d.nodes[b].data) {
+            (NodeData::Element(x), NodeData::Element(y)) => x.name == y.name && x.ns == y.ns && x.attrs.len() == y.attrs.len() && x.attrs.iter().all(|p| y.attr(&p.name) == Some(&p.value)),
+            (x, y) => x == y,
+        };
+        let (x, y) = (d.children(a), d.children(b));
+        if !same || x.len() != y.len() || !d.toil(2) {
+            return false;
+        }
+        st.extend(x.iter().copied().zip(y.iter().copied()));
+    }
+    true
 }
 
 pub static NODE: &[Def] = &[
@@ -1323,15 +1352,8 @@ pub static ELEMENT: &[Def] = &[
         let s = it.arg_str(a, 0)?;
         let v = it.selectors(&s)?;
         let st = MatchState { scope: Some(n), ..it.host.state() };
-        let m = Matcher::new(&it.host.doc, &st);
-        let mut at = Some(n);
-        while let Some(x) = at.filter(|x| it.host.is_el(*x)) {
-            if v.iter().any(|s| m.matches(s, x)) {
-                break;
-            }
-            at = it.host.doc.parent(x);
-        }
-        let at = at.filter(|x| it.host.is_el(*x));
+        let m = it.host.matcher(&st);
+        let at = core::iter::successors(Some(n), |x| m.doc.parent(*x)).take_while(|x| m.doc.element(*x).is_some()).find(|x| v.iter().any(|s| m.matches(s, *x)));
         it.node_val(at)
     }),
     def!(get el "innerHTML" |it, n| { let s = inner(&it.host.doc, n); it.fits(s.len())?; s }),
@@ -1422,10 +1444,17 @@ impl Interp {
 }
 
 /// `innerText`: il testo con gli a capo che si vedrebbero.
-fn inner_text(d: &Document, n: NodeId, out: &mut String) {
+fn inner_text(d: &Document, n: NodeId) -> String {
     const BLOCK: &[&str] = &["p", "div", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tr", "section", "article", "header", "footer", "main", "nav", "aside", "pre", "blockquote", "form", "dl", "dt", "dd", "hr", "figure", "fieldset"];
-    for &k in d.children(n) {
-        match &d.nodes[k].data {
+    let mut out = String::new();
+    // i nodi da leggere, e quelli già letti da chiudere
+    let mut st: Vec<(NodeId, bool)> = alloc::vec![(n, false)];
+    while let Some((k, end)) = st.pop() {
+        let data = &d.nodes[k].data;
+        if !d.toil(1 + data.size() / 16) || !d.fits(out.len() * 2 + data.size()) {
+            break;
+        }
+        let name = match data {
             NodeData::Text(t) => {
                 for c in t.chars() {
                     if !c.is_ascii_whitespace() {
@@ -1434,45 +1463,43 @@ fn inner_text(d: &Document, n: NodeId, out: &mut String) {
                         out.push(' ');
                     }
                 }
+                continue;
             }
-            NodeData::Element(e) => match &*e.name {
-                "br" => out.push('\n'),
-                "script" | "style" | "noscript" | "template" | "head" | "title" => {}
-                "textarea" | "pre" => *out += &d.text_content(k),
-                name => {
-                    let block = BLOCK.contains(&name);
-                    let brk = |out: &mut String, two: bool| {
-                        while out.ends_with(' ') {
-                            out.pop();
-                        }
-                        if !out.is_empty() {
-                            let have = out.chars().rev().take_while(|c| *c == '\n').count();
-                            (have..1 + two as usize).for_each(|_| out.push('\n'));
-                        }
-                    };
-                    if block {
-                        brk(out, name == "p");
+            NodeData::Element(e) if k != n => &*e.name,
+            _ => "",
+        };
+        match name {
+            "br" => out.push('\n'),
+            "script" | "style" | "noscript" | "template" | "head" | "title" => {}
+            "textarea" | "pre" => out += &d.text_content(k),
+            _ => {
+                if BLOCK.contains(&name) {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    if !out.is_empty() {
+                        let have = out.chars().rev().take(2).take_while(|c| *c == '\n').count();
+                        (have..1 + (name == "p") as usize).for_each(|_| out.push('\n'));
                     }
-                    inner_text(d, k, out);
-                    if block {
-                        brk(out, name == "p");
-                    } else if matches!(name, "td" | "th") {
-                        out.push('\t');
-                    }
+                } else if end && matches!(name, "td" | "th") {
+                    out.push('\t');
                 }
-            },
-            _ => {}
+                if !end {
+                    st.push((k, true));
+                    st.extend(d.children(k).iter().rev().map(|k| (*k, false)));
+                }
+            }
         }
     }
+    out.truncate(out.trim_end().len());
+    out
 }
 
 pub static HTML: &[Def] = &[
     Def("get style", 0, |it, t, _| style_attr(it, t)),
     def!(set el "style" |it, n, v| { let s = it.to_str(v)?; it.set_attr(n, "style", Some(s.as_str())) }),
     Def("get dataset", 0, |it, t, _| dataset(it, t)),
-    def!(get el "innerText" |it, n| { let mut s = String::new(); inner_text(&it.host.doc, n, &mut s); s.truncate(s.trim_end().len()); s }),
+    def!(get el "innerText" |it, n| inner_text(&it.host.doc, n)),
     def!(set el "innerText" |it, n, v| it.lines(n, v)?),
-    def!(get el "outerText" |it, n| { let mut s = String::new(); inner_text(&it.host.doc, n, &mut s); s.truncate(s.trim_end().len()); s }),
+    def!(get el "outerText" |it, n| inner_text(&it.host.doc, n)),
     def!(get el "tabIndex" |it, n| it.tab_index(n)),
     def!(set el "tabIndex" |it, n, v| { let i = to_i32(it.to_num(v)?); it.set_attr(n, "tabindex", Some(&i.to_string())) }),
     def!(get el "draggable" |it, n| it.host.doc.element(n).is_some_and(|e| match e.attr("draggable") { Some(v) => v == "true", None => e.is_html("img") || e.is_html("a") && e.attr("href").is_some() })),

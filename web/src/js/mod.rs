@@ -50,10 +50,13 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 
 /// Passi fra un controllo e l'altro.
 const CHUNK: i64 = 4096;
+/// Millisecondi veri dopo cui uno script è troppo lungo, anche se di passi ne ha fatti pochi.
+const LONG: f64 = 10_000.0;
 /// Perché uno script troppo lungo si ferma.
 pub const LATE: &str = "tempo di esecuzione esaurito";
 /// E questo quando non c'è più memoria.
 pub const FULL: &str = "memoria esaurita";
+use crate::dom::TIRED;
 use crate::mem::{here, RESERVE};
 
 /// Chiave di una proprietà: indice intero, oppure testo unico o simbolo.
@@ -211,9 +214,12 @@ pub struct Interp {
     prototype: Str,
     /// Dove fermarsi, per chi prova un programma.
     sosta: Option<Box<sosta::Sosta>>,
-    fuel: i64,
+    /// Passi fatti dal compito di adesso; quelli dall'ultimo controllo li conta il documento (`Document::fuel`).
     pub steps: u64,
     pub max_steps: u64,
+    /// L'ora vera in millisecondi, la stessa di `turn`, da chi può darla; e quando è cominciato il compito.
+    pub time: Option<fn() -> f64>,
+    since: f64,
     /// Con tanta roba nuova così si pulisce (0 = sempre), e con `look` si guarda almeno la memoria (vedi `Heap::since`).
     pub gc_at: usize,
     look: usize,
@@ -264,6 +270,10 @@ pub struct Interp {
     pub rng: u64,
     /// Ora corrente in millisecondi Unix (la dà il sistema; serve a `Date`).
     pub now_ms: f64,
+    /// L'ora dell'ultimo turno, senza quello che i passi le hanno aggiunto.
+    pub real: f64,
+    /// Fino a quando la pagina non si rifà: costa troppo.
+    pub calm: f64,
     /// Fuso orario: minuti da aggiungere all'ora universale.
     pub tz: i32,
     /// La pagina.
@@ -493,10 +503,10 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, steps: 0, max_steps: 400_000_000, time: None, since: 0.0, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
-            rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, tz: 0, host: Host::default(),
+            rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, real: 0.0, calm: 0.0, tz: 0, host: Host::default(),
         };
         builtins::install(&mut it);
         it
@@ -736,7 +746,8 @@ impl Interp {
                 }
                 let p = &self.heap[o].props;
                 if self.over(p.need()) {
-                    (self.dry, self.fuel) = (true, 0);
+                    self.dry = true;
+                    self.host.doc.fuel.set(0);
                     return;
                 }
                 self.heap[o].props.set(k, v, f);
@@ -751,7 +762,8 @@ impl Interp {
                 let dense = f == own && !special && !matches!(ob.kind, Kind::Args(Some(_))) && (n < len || n - len <= 1024.max(len / 2)) && n < 1 << 26;
                 let more = if dense { n * 32 * (n >= ob.elems.capacity()) as usize } else { ob.props.need() };
                 if self.over(more) {
-                    (self.dry, self.fuel) = (true, 0);
+                    self.dry = true;
+                    self.host.doc.fuel.set(0);
                     return;
                 }
                 let ob = &mut self.heap[o];
@@ -2250,22 +2262,30 @@ impl Interp {
             }
         }
         self.look = self.gc_at.min(self.heap.since + LOOK);
-        if self.fuel > 0 { Ok(()) } else { self.spend() }
+        if self.host.doc.fuel.get() > 0 { Ok(()) } else { self.spend() }
     }
     /// Un giro di un ciclo lungo dentro una nativa: qui non si pulisce, ha valori in mano.
     #[inline]
     pub fn tick(&mut self) -> Result<(), Value> {
-        self.fuel -= 1;
-        if self.fuel > 0 { Ok(()) } else { self.spend() }
+        let left = self.host.doc.fuel.get_mut();
+        *left -= 1;
+        if *left > 0 { Ok(()) } else { self.spend() }
+    }
+    /// Mette in conto i passi dall'ultimo controllo; torna quanti ne restavano (meno di zero: li ha spesi una nativa).
+    fn count(&mut self) -> i64 {
+        let left = self.host.doc.fuel.replace(CHUNK);
+        self.steps += CHUNK.saturating_sub(left) as u64;
+        left
     }
     #[cold]
     fn spend(&mut self) -> Result<(), Value> {
-        self.fuel = CHUNK;
-        self.steps += CHUNK as u64;
-        if self.dry || self.over(self.atoms.need().max(BIG)) {
+        let left = self.count();
+        if self.dry || self.host.doc.dry.get() || self.over(self.atoms.need().max(BIG)) {
             return self.stop(FULL);
         }
-        if self.steps > self.max_steps {
+        // chi ha già esagerato ha ogni volta metà tempo
+        let k = 1 << self.late;
+        if left <= -TIRED || self.steps > self.max_steps / k || self.time.is_some_and(|t| t() - self.since > LONG / k as f64) {
             return self.stop(LATE);
         }
         Ok(())

@@ -21,7 +21,7 @@ use crate::raster::Gradient;
 use crate::svg::{fx::{self, Fx}, Node, Svg};
 use crate::url::Url;
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -565,14 +565,8 @@ impl Page {
 
     /// Tutti gli elementi sotto il punto, dal più in alto.
     pub fn all_at(&self, x: f32, y: f32, v: &View) -> Vec<NodeId> {
-        let pts = self.points(x, y, v);
-        let mut out = Vec::new();
-        for h in self.hits.iter().rev().filter(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y))) {
-            if !out.contains(&h.node) {
-                out.push(h.node);
-            }
-        }
-        out
+        let (pts, mut seen) = (self.points(x, y, v), BTreeSet::new());
+        self.hits.iter().rev().filter(|h| pts[h.place as usize].is_some_and(|(x, y)| h.rect.contains(x, y)) && seen.insert(h.node)).map(|h| h.node).collect()
     }
 
     /// Riquadro che scorre più interno sotto il punto che può ancora muoversi di `(dx, dy)`.
@@ -711,6 +705,7 @@ pub fn layout_document(i: Input, sizes: Option<&mut alloc::collections::BTreeMap
     l.i.limit = i.limit.part(4);
     let mut page = paint::paint(&mut l, root);
     page.short = l.short || i.styles.short;
+    i.doc.toil((flow::WORK - l.left.get()) / 64);
     if let Some(s) = sizes {
         for (n, r, _) in &page.boxes {
             let Some(st) = i.styles.get(*n).filter(|s| s.container > 0) else { continue };

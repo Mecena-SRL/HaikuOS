@@ -409,7 +409,7 @@ impl Interp {
         'frame: loop {
             // quello che le operazioni hanno creato è ormai nei registri
             self.temps.truncate(temps);
-            if self.fuel <= 0 || self.full() {
+            if self.host.doc.fuel.get() <= 0 || self.full() {
                 swap(&mut self.stack, &mut stack);
                 if let Err(e) = self.pause() {
                     if let Some(r) = self.unwind(e, false) {
@@ -1741,7 +1741,7 @@ impl Interp {
     /// C'è posto per un altro quadro, e non è ora di una pausa.
     #[inline]
     pub(super) fn ready(&self, base: usize) -> bool {
-        self.frames.len() < self.max_depth && base < STACK && self.fuel > 0 && !self.full()
+        self.frames.len() < self.max_depth && base < STACK && self.host.doc.fuel.get() > 0 && !self.full()
     }
     /// Fa posto a un quadro sopra quello in cima: `argc` argomenti e `n` registri, vuoti. Se i quadri sono troppi il
     /// posto c'è lo stesso, per l'errore.

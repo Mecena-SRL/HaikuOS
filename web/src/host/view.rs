@@ -13,6 +13,8 @@ use core::cell::Cell;
 
 /// Byte di un pezzo di disegno, con le zone e i riquadri della pagina.
 const ITEM: usize = 256;
+/// Passi che gli script di un turno possono spendere a rifare le misure (un paio di secondi): poi leggono le ultime.
+const MEASURES: i64 = 1 << 26;
 
 /// Un foglio già letto: di quale elemento, da che testo, con che condizione.
 struct Known {
@@ -43,6 +45,9 @@ pub struct Show {
     pub unseen: BTreeMap<NodeId, Rc<ComputedStyle>>,
     /// `Host::rev` dell'ultima impaginazione, e di quella mostrata.
     seen: Option<u32>,
+    /// I passi spesi qui in questo turno; e la pagina è così pesante che per un po' valgono le misure che ci sono.
+    pub spent: i64,
+    pub still: bool,
     pub drawn: Option<u32>,
     /// Da allora qualcuno si è mosso, senza rifare l'impaginazione.
     pub lit: bool,
@@ -60,7 +65,7 @@ impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false, films: false,
+            seen: None, spent: 0, still: false, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false, films: false,
         }
     }
 }
@@ -114,7 +119,7 @@ impl Host {
     /// Rilegge i fogli cambiati; con fogli diversi il motore degli stili riparte.
     fn sheets(&mut self) {
         let Host { doc, show, viewport, limit, .. } = self;
-        let free = limit.free;
+        let (free, tank) = (limit.free, &*doc);
         let mut old = core::mem::take(&mut show.known);
         let mut now: Vec<Known> = Vec::new();
         let mut add = |node: NodeId, text: Rc<str>, media: &str| {
@@ -122,6 +127,7 @@ impl Host {
             now.push(match i {
                 Some(i) => old.swap_remove(i),
                 None => {
+                    tank.toil(text.len() / 4);
                     let sheet = Rc::new(Stylesheet::parse_media(text.clone(), Origin::Author, media, free));
                     Known { node, text, media: media.into(), sheet }
                 }
@@ -160,6 +166,7 @@ impl Host {
         }
         if !same || show.engine.as_ref().is_none_or(|e| e.viewport() != vp) {
             let containers = show.engine.take().map_or(BTreeMap::new(), |e| e.containers);
+            doc.toil(show.known.iter().map(|k| k.text.len() / 64).sum());
             let mut e = StyleEngine::new(all.clone(), vp);
             e.containers = containers;
             (show.engine, show.used) = (Some(e), all);
@@ -167,11 +174,13 @@ impl Host {
     }
     /// Rifà stili e impaginazione, se qualcosa è cambiato da quando si sono fatti.
     pub fn layout(&mut self) -> bool {
-        // con la pila quasi finita (uno script che misura mentre richiama sé stesso) valgono le misure di prima
-        if self.show.seen == Some(self.rev) || self.limit.deep() {
+        // con la pila quasi finita (uno script che misura mentre richiama sé stesso), o se si sono già rifatte troppe
+        // volte, valgono le misure di prima
+        if self.show.seen == Some(self.rev) || self.limit.deep() || ((self.show.still || self.show.spent > MEASURES) && self.doc.toil(500)) {
             return false;
         }
         self.show.seen = Some(self.rev);
+        let left = self.doc.fuel.get();
         self.sheets();
         let (state, base, viewport, focus) = (self.state(), self.base(), self.viewport, self.focus);
         let Host { doc, show, moves, limit, .. } = self;
@@ -204,6 +213,7 @@ impl Host {
                 self.notice = Some((Document::ROOT, "La pagina è troppo grande per la memoria: se ne vede solo una parte".into()));
             }
             (show.styles, show.page) = (styles, page);
+            show.spent += left - doc.fuel.get();
             self.show.scroll = self.show.scroll.min(self.max_scroll());
             return true;
         }
@@ -492,6 +502,7 @@ impl Interp {
         if !(0.0..=h.viewport.0).contains(&x) || !(0.0..=h.viewport.1).contains(&y) {
             return Vec::new();
         }
+        h.doc.toil(h.show.page.hits.len() / 8);
         let mut v = h.show.page.all_at(x, y + h.show.scroll, &h.view());
         v.retain(|n| h.live(*n));
         if v.is_empty() {

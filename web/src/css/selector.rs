@@ -10,8 +10,10 @@
 
 use super::syntax::{Cv, Tok};
 use crate::dom::{Document, Element, NodeData, NodeId};
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttrOp {
@@ -155,6 +157,9 @@ fn add_spec(s: &mut Specificity, simple: &Simple) {
 
 // --- Parsing -----------------------------------------------------------------------------------
 
+/// Oltre tanti composti in fila un selettore non vale.
+const MANY: usize = 200;
+
 /// Lista di selettori separati da virgole. `None` se uno qualsiasi non è valido (regola scartata).
 pub fn parse_selector_list(prelude: &[Cv]) -> Option<Vec<Selector>> {
     let out: Option<Vec<Selector>> = prelude.split(|c| *c == Cv::Tok(Tok::Comma)).map(parse_complex).collect();
@@ -191,7 +196,7 @@ pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector
                 one.parts[left].0.extend(par.parts[0].0.iter().cloned());
                 one.parts[left].1 = par.parts[0].1;
                 one.parts.extend(par.parts[1..].iter().cloned());
-                room = room.checked_sub(one.size())?;
+                room = room.checked_sub(one.size()).filter(|_| one.parts.len() <= MANY)?;
                 out.push(one);
             }
         } else {
@@ -247,6 +252,9 @@ fn parse_complex(input: &[Cv]) -> Option<Selector> {
             return None;
         }
         pseudo_element = pe;
+        if compounds.len() == MANY {
+            return None;
+        }
         compounds.push((if compound.is_empty() { alloc::vec![Simple::Universal] } else { compound }, pending.take()));
         // Combinatore.
         let had_ws = input.get(i) == Some(&Cv::Tok(Tok::Ws));
@@ -545,8 +553,12 @@ pub struct MatchState {
 /// Posizione fra i fratelli elemento: indice da 1, quanti sono, fratello precedente (0 = nessuno).
 pub type Sib = (u32, u32, u32);
 
+/// Le posizioni di tutto il documento, fra tutti i fratelli e fra quelli con lo stesso nome: si calcolano la prima
+/// volta che servono.
+pub type Places = [OnceCell<Vec<Sib>>; 2];
+
 /// Posizioni di tutto il documento, in una passata sola.
-pub fn sibling_index(doc: &Document) -> Vec<Sib> {
+fn sibling_index(doc: &Document) -> Vec<Sib> {
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
     for nd in doc.nodes.iter() {
         let (mut i, mut prev) = (0, 0);
@@ -557,6 +569,21 @@ pub fn sibling_index(doc: &Document) -> Vec<Sib> {
             prev = k;
         }
         els.for_each(|k| out[k].1 = i);
+    }
+    out
+}
+/// Lo stesso, contando solo i fratelli con lo stesso nome.
+fn kind_index(doc: &Document) -> Vec<Sib> {
+    let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
+    for nd in doc.nodes.iter() {
+        let els = || nd.children.iter().filter_map(|k| Some((*k, doc.element(*k).map(|e| (&*e.name, e.ns as u8))?)));
+        let mut seen: BTreeMap<(&str, u8), u32> = BTreeMap::new();
+        for (k, e) in els() {
+            let n = seen.entry(e).or_insert(0);
+            *n += 1;
+            out[k].0 = *n;
+        }
+        els().for_each(|(k, e)| out[k].1 = seen[&e]);
     }
     out
 }
@@ -621,43 +648,68 @@ impl Selector {
 pub struct Matcher<'a> {
     pub doc: &'a Document,
     pub state: &'a MatchState,
-    /// Posizioni da `sibling_index`; vuoto = calcolate al momento.
-    pub sib: &'a [Sib],
+    places: &'a Places,
+}
+
+/// Com'è andato il confronto con un elemento. Chi non va dice da dove vale la pena riprovare: così non si provano tutte
+/// le combinazioni di antenati e fratelli.
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    Yes,
+    /// Un altro qualunque, fratello o antenato.
+    Next,
+    /// I fratelli sono finiti: solo un altro antenato.
+    Up,
+    Never,
 }
 
 impl<'a> Matcher<'a> {
-    pub fn new(doc: &'a Document, state: &'a MatchState) -> Self {
-        Matcher { doc, state, sib: &[] }
+    pub fn new(doc: &'a Document, state: &'a MatchState, places: &'a Places) -> Self {
+        Matcher { doc, state, places }
+    }
+    /// Le posizioni di tutti, per chi le chiede a ogni elemento.
+    pub fn all(self) -> Self {
+        self.places[0].get_or_init(|| sibling_index(self.doc));
+        self
     }
 
-    /// Indice da 1 e numero dei fratelli elemento.
-    fn pos(&self, n: NodeId) -> (i32, i32) {
-        if let Some(s) = self.sib.get(n) {
-            return (s.0 as i32, s.1 as i32);
+    /// Indice da 1 fra i fratelli (con `kind`, fra quelli col suo nome), quanti sono, e quello prima (0 = nessuno).
+    fn pos(&self, n: NodeId, kind: bool) -> (i32, i32, NodeId) {
+        let Some(p) = self.doc.parent(n) else { return (1, 1, 0) };
+        let (kids, all) = (self.doc.children(p), &self.places[kind as usize]);
+        // pochi fratelli si contano al momento
+        if all.get().is_none() && kids.len() <= 32 {
+            let own = self.doc.element(n);
+            let (mut me, mut last, mut tot) = ((1, 0), 0, 0);
+            for &k in kids.iter().filter(|k| self.doc.element(**k).is_some_and(|e| !kind || own.is_some_and(|o| o.name == e.name && o.ns == e.ns))) {
+                tot += 1;
+                if k == n {
+                    me = (tot, last);
+                }
+                last = k;
+            }
+            return (me.0, tot, me.1);
         }
-        let sib = self.siblings(n);
-        (sib.iter().position(|&x| x == n).unwrap_or(0) as i32 + 1, sib.len() as i32)
+        let all = all.get_or_init(|| {
+            self.doc.toil(self.doc.nodes.len());
+            if kind { kind_index(self.doc) } else { sibling_index(self.doc) }
+        });
+        all.get(n).map_or((1, 1, 0), |s| (s.0 as i32, s.1 as i32, s.2 as NodeId))
     }
 
     fn prev(&self, n: NodeId) -> Option<NodeId> {
-        match self.sib.get(n) {
-            Some(s) => (s.2 != 0).then_some(s.2 as usize),
-            None => self.doc.prev_element_sibling(n),
-        }
+        Some(self.pos(n, false).2).filter(|p| *p != 0)
     }
 
     pub fn matches(&self, sel: &Selector, node: NodeId) -> bool {
-        if sel.pseudo_element.is_some() {
-            return false;
-        }
-        self.match_from(sel, 0, node, None)
+        sel.pseudo_element.is_none() && self.fit(sel, 0, node, None) == Fit::Yes
     }
 
     /// Come `matches`, ma per il pseudo-elemento `kind` (`before`/`after`) del selettore: il resto
     /// del selettore deve corrispondere all'elemento `node`.
     pub fn matches_pseudo(&self, sel: &Selector, node: NodeId, kind: &str) -> bool {
         sel.pseudo_element.as_deref().map_or(false, |p| p.trim_start_matches(':').eq_ignore_ascii_case(kind))
-            && self.match_from(sel, 0, node, None)
+            && self.fit(sel, 0, node, None) == Fit::Yes
     }
 
     /// Il soggetto `x` sta nella relazione `rc` con l'àncora di `:has()`?
@@ -666,85 +718,55 @@ impl<'a> Matcher<'a> {
             Combinator::Child => self.parent_el(x) == Some(anchor),
             Combinator::Descendant => {
                 let mut cur = self.parent_el(x);
-                while let Some(p) = cur {
-                    if p == anchor {
-                        return true;
-                    }
+                while let Some(p) = cur.filter(|p| *p != anchor && self.doc.toil(1)) {
                     cur = self.parent_el(p);
                 }
-                false
+                cur == Some(anchor)
             }
-            Combinator::NextSibling => self.doc.prev_element_sibling(x) == Some(anchor),
-            Combinator::SubsequentSibling => {
-                let mut cur = self.doc.prev_element_sibling(x);
-                while let Some(s) = cur {
-                    if s == anchor {
-                        return true;
-                    }
-                    cur = self.doc.prev_element_sibling(s);
-                }
-                false
-            }
+            Combinator::NextSibling => self.prev(x) == Some(anchor),
+            Combinator::SubsequentSibling => self.doc.parent(x) == self.doc.parent(anchor) && self.pos(x, false).0 > self.pos(anchor, false).0,
         }
     }
 
     fn has(&self, rels: &[(Combinator, Selector)], node: NodeId) -> bool {
-        fn walk(m: &Matcher, n: NodeId, out: &mut Vec<NodeId>) {
-            for &k in m.doc.children(n) {
-                if m.doc.element(k).is_some() {
-                    out.push(k);
-                    walk(m, k, out);
-                }
-            }
-        }
-        rels.iter().any(|(rc, sel)| {
-            if sel.pseudo_element.is_some() {
-                return false;
-            }
-            let mut cands = Vec::new();
+        rels.iter().filter(|r| r.1.pseudo_element.is_none()).any(|(rc, sel)| {
+            let ok = |c: NodeId| self.doc.element(c).is_some() && self.fit(sel, 0, c, Some((node, *rc))) == Fit::Yes;
+            // un composto solo riguarda i vicini, non quello che contengono
+            let near = sel.parts.len() == 1;
             match rc {
-                Combinator::Descendant | Combinator::Child => walk(self, node, &mut cands),
+                Combinator::Child if near => self.doc.children(node).iter().any(|k| ok(*k)),
+                Combinator::Descendant | Combinator::Child => self.doc.walk(node).any(ok),
                 _ => {
-                    let mut cur = self.doc.next_element_sibling(node);
-                    while let Some(sb) = cur {
-                        cands.push(sb);
-                        walk(self, sb, &mut cands);
-                        cur = self.doc.next_element_sibling(sb);
-                    }
+                    let kids = self.doc.parent(node).map_or(&[][..], |p| self.doc.children(p));
+                    let i = kids.iter().position(|k| *k == node).unwrap_or(kids.len());
+                    self.doc.toil(i / 16);
+                    let next = kids[i..].iter().skip(1).copied().filter(|k| self.doc.element(*k).is_some());
+                    next.take(if near && *rc == Combinator::NextSibling { 1 } else { usize::MAX }).any(|k| ok(k) || !near && self.doc.walk(k).any(ok))
                 }
             }
-            cands.into_iter().any(|c| self.match_from(sel, 0, c, Some((node, *rc))))
         })
     }
 
-    fn match_from(&self, sel: &Selector, k: usize, node: NodeId, rel: Option<(NodeId, Combinator)>) -> bool {
+    /// `node` va bene per il composto `k` e, da lì verso sinistra, per il resto del selettore?
+    fn fit(&self, sel: &Selector, k: usize, node: NodeId, rel: Option<(NodeId, Combinator)>) -> Fit {
+        if !self.doc.toil(1) {
+            return Fit::Never;
+        }
         let (compound, comb) = &sel.parts[k];
         if !self.compound(compound, node) {
-            return false;
+            return Fit::Next;
         }
-        let Some(comb) = comb else { return rel.map_or(true, |r| self.related(node, r)) };
-        match comb {
-            Combinator::Child => self.parent_el(node).map_or(false, |p| self.match_from(sel, k + 1, p, rel)),
-            Combinator::Descendant => {
-                let mut cur = self.parent_el(node);
-                while let Some(p) = cur {
-                    if self.match_from(sel, k + 1, p, rel) {
-                        return true;
-                    }
-                    cur = self.parent_el(p);
-                }
-                false
-            }
-            Combinator::NextSibling => self.prev(node).map_or(false, |s| self.match_from(sel, k + 1, s, rel)),
-            Combinator::SubsequentSibling => {
-                let mut cur = self.prev(node);
-                while let Some(s) = cur {
-                    if self.match_from(sel, k + 1, s, rel) {
-                        return true;
-                    }
-                    cur = self.prev(s);
-                }
-                false
+        let Some(comb) = comb else { return if rel.map_or(true, |r| self.related(node, r)) { Fit::Yes } else { Fit::Next } };
+        let side = matches!(comb, Combinator::NextSibling | Combinator::SubsequentSibling);
+        let mut at = node;
+        loop {
+            // se manca un antenato, più in alto mancherà di nuovo
+            let Some(next) = (if side { self.prev(at) } else { self.parent_el(at) }) else { return if side { Fit::Up } else { Fit::Never } };
+            at = next;
+            match (self.fit(sel, k + 1, at, rel), comb) {
+                (r @ (Fit::Yes | Fit::Never), _) | (r, Combinator::NextSibling) => return r,
+                (_, Combinator::Child) | (Fit::Up, Combinator::SubsequentSibling) => return Fit::Up,
+                _ => {}
             }
         }
     }
@@ -770,9 +792,14 @@ impl<'a> Matcher<'a> {
             Simple::Type(t) => e.name.eq_ignore_ascii_case(t),
             Simple::Universal => true,
             Simple::Id(id) => e.id() == Some(id.as_str()),
-            Simple::Class(c) => e.has_class(c),
+            Simple::Class(c) => {
+                let v = e.attr("class").unwrap_or("");
+                self.doc.toil(v.len() / 32);
+                v.split_ascii_whitespace().any(|x| x == c)
+            }
             Simple::Attr { name, op, value, ci } => {
                 let Some(v) = e.attr(name) else { return false };
+                self.doc.toil(v.len() / 32);
                 let low;
                 let (v, value) = if *ci {
                     low = (v.to_ascii_lowercase(), value.to_ascii_lowercase());
@@ -797,16 +824,15 @@ impl<'a> Matcher<'a> {
                 NodeData::Text(t) => t.is_empty(),
                 _ => false,
             }),
-            Simple::FirstChild => self.pos(node).0 == 1,
-            Simple::LastChild => {
-                let (i, n) = self.pos(node);
-                i == n
-            }
-            Simple::OnlyChild => self.pos(node).1 == 1,
-            Simple::NthChild(a, b) => nth(*a, *b, self.pos(node).0),
-            Simple::NthLastChild(a, b) => {
-                let (i, n) = self.pos(node);
-                nth(*a, *b, n - i + 1)
+            Simple::FirstChild | Simple::LastChild | Simple::OnlyChild | Simple::NthChild(..) | Simple::NthLastChild(..) => {
+                let (i, n, _) = self.pos(node, false);
+                match s {
+                    Simple::FirstChild => i == 1,
+                    Simple::LastChild => i == n,
+                    Simple::NthChild(a, b) => nth(*a, *b, i),
+                    Simple::NthLastChild(a, b) => nth(*a, *b, n - i + 1),
+                    _ => n == 1,
+                }
             }
             Simple::NthOf(a, b, last, list) => {
                 let ok = |x: NodeId| list.iter().any(|s| self.matches(s, x));
@@ -815,20 +841,13 @@ impl<'a> Matcher<'a> {
             }
             Simple::Nest => false,
             Simple::FirstOfType | Simple::LastOfType | Simple::OnlyOfType | Simple::NthOfType(..) | Simple::NthLastOfType(..) => {
-                let sib: Vec<NodeId> = self
-                    .siblings(node)
-                    .into_iter()
-                    .filter(|&x| self.doc.element(x).map_or(false, |o| o.name == e.name && o.ns == e.ns))
-                    .collect();
-                let i = sib.iter().position(|&x| x == node).unwrap_or(0) as i32;
-                let n = sib.len() as i32;
+                let (i, n, _) = self.pos(node, true);
                 match s {
-                    Simple::FirstOfType => i == 0,
-                    Simple::LastOfType => i == n - 1,
-                    Simple::OnlyOfType => n == 1,
-                    Simple::NthOfType(a, b) => nth(*a, *b, i + 1),
-                    Simple::NthLastOfType(a, b) => nth(*a, *b, n - i),
-                    _ => unreachable!(),
+                    Simple::FirstOfType => i == 1,
+                    Simple::LastOfType => i == n,
+                    Simple::NthOfType(a, b) => nth(*a, *b, i),
+                    Simple::NthLastOfType(a, b) => nth(*a, *b, n - i + 1),
+                    _ => n == 1,
                 }
             }
             Simple::Not(list) => !list.iter().any(|x| self.matches(x, node)),
@@ -951,7 +970,8 @@ mod tests {
             "<ul><li id=a><b>1</b></li><li id=b><i><b>2</b></i></li><li id=c>3</li></ul><p id=p><img>x</p><p id=q>y</p><h2 id=h>t</h2><p id=r>z</p>",
         );
         let st = MatchState::default();
-        let m = Matcher::new(&doc, &st);
+        let places = Places::default();
+        let m = Matcher::new(&doc, &st, &places);
         let ids = |s: &str| -> Vec<String> {
             let sl = parse_selectors(s).unwrap();
             doc.descendants(Document::ROOT)
@@ -977,7 +997,8 @@ mod tests {
             "<div id=main class='a b'><p lang=en-US>1</p><p class=x>2</p><span>3</span><p>4</p></div><a href=/x>l</a><a>n</a>",
         );
         let st = MatchState::default();
-        let m = Matcher::new(&doc, &st);
+        let places = Places::default();
+        let m = Matcher::new(&doc, &st, &places);
         let all = |s: &str| -> Vec<String> {
             let sl = parse_selectors(s).unwrap();
             doc.descendants(Document::ROOT)
@@ -1028,7 +1049,8 @@ mod tests {
         let doc = parse("<p>a</p>");
         let p = doc.find("p").unwrap();
         let st = MatchState { hover: alloc::vec![p], ..Default::default() };
-        let m = Matcher::new(&doc, &st);
+        let places = Places::default();
+        let m = Matcher::new(&doc, &st, &places);
         assert!(m.matches(&sel("p:hover"), p));
     }
 }

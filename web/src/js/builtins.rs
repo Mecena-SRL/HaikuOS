@@ -552,20 +552,28 @@ impl Interp {
 
     // ── Timer e ora ───────────────────────────────────────────────────────────────────────
 
-    /// Ora in millisecondi: durante uno script avanza con i passi fatti, così un'attesa a vuoto finisce.
+    /// Ora in millisecondi. Se nessuno dà quella vera, durante uno script avanza con i passi fatti: così un'attesa a
+    /// vuoto finisce.
     pub fn clock(&mut self) -> f64 {
-        self.now_ms + (self.steps - self.turn) as f64 / 16384.0
+        match self.time {
+            Some(t) => t().max(self.now_ms),
+            None => self.now_ms + (self.steps - self.turn) as f64 / 16384.0,
+        }
     }
     /// Chi ospita il motore dà l'ora vera, all'inizio di ogni turno.
     pub fn set_clock(&mut self, now: f64) {
-        self.vclock += (now - self.now_ms).max(0.0);
-        (self.now_ms, self.turn) = (now, self.steps);
+        self.vclock += (now - self.real).max(0.0);
+        (self.real, self.now_ms, self.turn) = (now, now, self.steps);
     }
     /// Comincia un compito nuovo della pagina: il suo tempo riparte da zero. Uno script troppo lungo si ferma e gli
     /// altri vanno avanti, ma dopo qualche volta si fermano tutti.
     pub fn fresh(&mut self) {
+        self.count();
         self.now_ms = self.clock();
         self.host.limit = self.limit();
+        self.host.doc.free = self.host.limit.free;
+        self.host.doc.dry.set(false);
+        self.since = self.time.map_or(0.0, |t| t());
         (self.steps, self.turn) = (0, 0);
         if self.halt == Some(LATE) && self.late < 3 {
             (self.halt, self.late) = (None, self.late + 1);
@@ -605,8 +613,11 @@ impl Interp {
             }
             None => drop(self.timers.swap_remove(i)),
         }
+        // con tanti timer anche cercare il primo costa
+        self.host.doc.toil(self.timers.len() / 8);
         if skip && at > self.vclock {
-            self.set_clock(self.now_ms + at - self.vclock);
+            let d = at - self.vclock;
+            (self.vclock, self.real, self.now_ms, self.turn) = (at, self.real + d, self.now_ms + d, self.steps);
         }
         if let Some(Value::Hole) = args.first() {
             // `requestAnimationFrame`: l'argomento è l'ora del fotogramma

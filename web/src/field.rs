@@ -203,7 +203,7 @@ impl Document {
         let radio = |e: &Element| e.is_html("input") && kind(e) == "radio";
         let Some(name) = self.element(n).filter(|e| radio(e)).and_then(|e| e.attr("name")).filter(|n| !n.is_empty()) else { return Vec::new() };
         let form = self.form_of(n);
-        self.walk(self.root(n)).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
+        self.walk(self.root(n)).filter(|k| *k != n && self.element(*k).is_some_and(|e| radio(e) && self.toil(3) && e.attr("name") == Some(name)) && self.form_of(*k) == form).collect()
     }
     /// Le voci di un menu a scelta.
     pub fn options(&self, select: NodeId) -> Vec<NodeId> {

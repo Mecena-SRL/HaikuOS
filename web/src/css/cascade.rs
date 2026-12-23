@@ -12,7 +12,7 @@ pub use super::style::*;
 use super::media::{container_matches, container_name};
 use super::play::{Fx, Key, Moves};
 use super::props::{apply, expand, global, Decl, P};
-use super::selector::{bloom, sibling_index, token_hash, MatchState, Matcher};
+use super::selector::{bloom, token_hash, MatchState, Matcher, Places};
 use super::sheet::{declared, Entry, PSEUDO};
 use super::syntax::{Cv, Tok};
 use super::values::{keyword, UnitCtx};
@@ -22,6 +22,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 macro_rules! svg_css {
     () => {
@@ -248,6 +249,8 @@ pub struct StyleEngine {
     typed: Vec<String>,
     cache: Cache,
     cached: usize,
+    /// Lavoro fatto e non ancora messo in conto al documento.
+    toil: Cell<usize>,
     /// Interno dei contenitori (`container-type`), dall'ultima impaginazione.
     pub containers: BTreeMap<NodeId, (f32, f32)>,
     /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
@@ -274,7 +277,7 @@ impl StyleEngine {
         init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
             sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
-            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
+            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, toil: Cell::new(0), containers: BTreeMap::new(), rooms: BTreeMap::new(),
             limit: Limit::default(),
         };
         e.index();
@@ -357,7 +360,8 @@ impl StyleEngine {
             s
         };
         let (on, off) = (with(nodes), with(&[]));
-        let (on, off) = (Matcher::new(doc, &on), Matcher::new(doc, &off));
+        let places = Places::default();
+        let (on, off) = (Matcher::new(doc, &on, &places), Matcher::new(doc, &off, &places));
         self.sheets.iter().flat_map(|s| &s.live[press as usize]).any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
     }
 
@@ -416,6 +420,7 @@ impl StyleEngine {
         for c in e.attr("class").unwrap_or("").split_ascii_whitespace() {
             key(token_hash(1, c));
         }
+        self.toil.set(self.toil.get() + hits.len() * 3);
     }
 
     /// Stile per un elenco ordinato di provenienze, dalla memoria se è già stato calcolato.
@@ -461,6 +466,7 @@ impl StyleEngine {
     /// Rifà uno stile dentro un altro genitore, con altre dichiarazioni in cima e i valori in movimento.
     pub(super) fn again(&self, sh: &Shared, parent: &ComputedStyle, more: &[Decl], fx: Option<&Fx>) -> ComputedStyle {
         let mut list = self.list(sh);
+        self.toil.set(self.toil.get() + list.len() + sh.extra.len() / 4);
         list.extend(more.iter().chain(fx.iter().flat_map(|f| &f.vars)).map(|d| (d, false)));
         self.cascade(&list, parent, sh.root_font, sh.is_root, fx)
     }
@@ -623,8 +629,8 @@ impl StyleEngine {
             self.limit = whole;
             return Styles { short: true, ..Styles::default() };
         }
-        let sib = sibling_index(doc);
-        let m = Matcher { doc, state, sib: &sib };
+        let places = Places::default();
+        let m = Matcher::new(doc, state, &places).all();
         let mut st = Styles { styles: alloc::vec![None; doc.nodes.len()], ..Styles::default() };
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
         if self.cached > 20_000 {
@@ -642,7 +648,7 @@ impl StyleEngine {
         // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
         for n in doc.descendants(Document::ROOT) {
             let NodeData::Element(e) = &doc.node(n).data else { continue };
-            if !self.limit.room(0) {
+            if !self.limit.room(0) || !doc.toil(8 + e.attr("class").map_or(0, str::len) / 16 + self.toil.take()) {
                 st.short = true;
                 break;
             }
@@ -734,8 +740,8 @@ impl StyleEngine {
 
     /// Lo stile di un elemento che `compute` ha saltato perché sta dentro un `display: none`.
     pub fn hidden(&self, doc: &Document, state: &MatchState, st: &Styles, n: NodeId) -> Option<Rc<ComputedStyle>> {
-        let sib = sibling_index(doc);
-        let m = Matcher { doc, state, sib: &sib };
+        let places = Places::default();
+        let m = Matcher::new(doc, state, &places);
         let mut line: Vec<NodeId> = core::iter::successors(Some(n), |n| doc.parent(*n)).filter(|n| *n != Document::ROOT).collect();
         let root_font = line.last().and_then(|r| st.get(*r)).map_or(16.0, |s| s.font_size);
         let (mut cache, mut anc, mut up) = (BTreeMap::new(), 0, self.init.clone());
@@ -771,10 +777,10 @@ impl StyleEngine {
 
     /// Stili dell'elemento `t` di un altro documento, figli di uno stile di questo.
     pub fn graft(&self, doc: &Document, st: &Styles, t: NodeId, parent: &Rc<ComputedStyle>) -> Shadow {
-        let (state, sib) = (MatchState::default(), sibling_index(doc));
+        let (state, places) = (MatchState::default(), Places::default());
         // Impronte piene: il filtro degli antenati lascia passare tutto.
         let anc = alloc::vec![u128::MAX; doc.nodes.len()];
-        self.copy(&Matcher { doc, state: &state, sib: &sib }, st, &mut BTreeMap::new(), &anc, t, parent, 16.0, &mut 5_000, 0)
+        self.copy(&Matcher::new(doc, &state, &places), st, &mut BTreeMap::new(), &anc, t, parent, 16.0, &mut 5_000, 0)
     }
 
     /// Stili di `t`, a cui rimanda un `<use>`, e di ciò che contiene: figli dello stile del `<use>`.
@@ -822,18 +828,18 @@ impl StyleEngine {
         }
         let lim = self.limit.part(3);
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
-        let sib = sibling_index(doc);
+        let places = Places::default();
         let mut cache = core::mem::take(&mut self.cache);
         let mut anc = alloc::vec![0u128; doc.nodes.len()];
         // Prima si trovano le regole (documento fermo), poi si aggiungono i nodi.
         let nodes = doc.descendants(Document::ROOT);
         let mut found: Vec<(NodeId, usize, Rc<ComputedStyle>)> = Vec::new();
         {
-            let m = Matcher { doc, state, sib: &sib };
+            let m = Matcher::new(doc, state, &places).all();
             let mut hits: Vec<Hit> = Vec::new();
             for &n in &nodes {
                 let (Some(e), Some(shown)) = (doc.element(n), st.styles[n].clone()) else { continue };
-                if !lim.room(0) {
+                if !lim.room(0) || !doc.toil(4) {
                     st.short = true;
                     break;
                 }

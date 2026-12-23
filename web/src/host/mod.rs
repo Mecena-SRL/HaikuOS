@@ -49,7 +49,7 @@ pub mod view;
 pub mod webauthn;
 pub mod window;
 
-use crate::css::selector::{MatchState, Selector};
+use crate::css::selector::{MatchState, Places, Selector};
 use crate::dom::{Document, NodeData, NodeId};
 use crate::js::builtins::{native, open_table};
 use crate::js::value::*;
@@ -142,6 +142,8 @@ pub struct Host {
     /// Chiavi private: quello che un oggetto della pagina si porta dietro.
     slots: Vec<(&'static str, Str)>,
     sels: Vec<(Str, Rc<Vec<Selector>>)>,
+    /// Le posizioni fra i fratelli per i selettori, finché la forma dell'albero è questa.
+    places: (u32, Places),
     watch: Vec<node::Watch>,
     /// Avvisi per gli elementi con una classe loro, da mandare quando la nativa ha finito.
     todo: Vec<node::React>,
