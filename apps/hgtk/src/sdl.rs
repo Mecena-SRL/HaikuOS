@@ -195,7 +195,11 @@ impl Finestra {
         close(fd);
         match self.tela.as_mut() {
             // SDL_PIXELFORMAT_XRGB8888
-            None => self.tela = sdl::SDL_CreateRGBSurfaceWithFormatFrom(p, w, h, 32, w * 4, 0x16161804),
+            None => {
+                self.tela = sdl::SDL_CreateRGBSurfaceWithFormatFrom(p, w, h, 32, w * 4, 0x16161804);
+                // SDL_DONTFREE: il gioco che la libera (Wesnoth) non la perde.
+                self.tela.as_mut().into_iter().for_each(|t| t.flags |= 4);
+            }
             Some(t) => {
                 (t.w, t.h, t.riga, t.pixels) = (w, h, w * 4, p);
                 sdl::SDL_SetClipRect(self.tela, null_mut());
@@ -283,6 +287,7 @@ pub unsafe extern "C" fn SDL_DestroyWindow(w: P) {
                 sdl::SDL_DestroyRenderer(f.render);
             }
             f.lascia();
+            f.tela.as_mut().into_iter().for_each(|t| t.flags &= !4);
             sdl::SDL_FreeSurface(f.tela);
             *x = None;
         }

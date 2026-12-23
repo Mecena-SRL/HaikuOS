@@ -506,7 +506,7 @@ pub fn run_net(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty
     if std::env::var_os("CONTI").is_some() {
         eprintln!("turni {}, pagine {}", m.runs, m.maps);
     }
-    Done { out: String::from_utf8_lossy(&s.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
+    Done { out: String::from_utf8_lossy(&s.term.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
 }
 
 pub fn env() -> [(&'static str, &'static str); 5] {

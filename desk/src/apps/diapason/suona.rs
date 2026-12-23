@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn senza_scheda_il_tempo_passa_lo_stesso() {
-        let s = vento::brano();
+        let s = Song { bpm: 100, ..vento::brano() };
         let mut m = Motore { muto: true, ..Motore::default() };
         m.parti(0);
         let t = (0..150).filter_map(|_| m.passo(&s, 16)).last().unwrap();

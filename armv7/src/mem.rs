@@ -43,3 +43,11 @@ unsafe impl core::alloc::GlobalAlloc for K {
 #[global_allocator]
 static KALLOC: K = K;
 
+/// Dove chi prepara l'immagine mette i firmware, in un tar dopo il kernel: indirizzo e byte.
+#[cfg(feature = "flo")]
+pub fn fw_module() -> Option<(usize, usize)> {
+    extern "C" {
+        static __firmware: u8;
+    }
+    Some((core::ptr::addr_of!(__firmware) as usize, 64 << 10))
+}

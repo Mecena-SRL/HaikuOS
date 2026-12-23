@@ -590,7 +590,7 @@ impl Session {
         let any = b.turn(&mut self.screen);
         while let Some(n) = b.held.iter().find(|h| h.1 == 0).map(|h| h.0.clone()) {
             let cmd = b.services.iter().flatten().find(|s| s.0 == n).map(|s| s.1.clone());
-            let pid = cmd.and_then(|c| self.launch(w, &c).ok()).unwrap_or(-1);
+            let pid = cmd.and_then(|c| self.launch(w, &c, false).ok()).unwrap_or(-1);
             b.held.iter_mut().filter(|h| h.0 == n).for_each(|h| h.1 = pid);
         }
         // Un servizio finito senza prendere il suo nome non risponderà più.
@@ -615,12 +615,13 @@ impl Session {
     }
 
     /// Un altro programma dell'app, per conto suo.
-    fn launch(&mut self, w: &mut World, cmd: &str) -> Result<i32, i64> {
+    pub(crate) fn launch(&mut self, w: &mut World, cmd: &str, quiet: bool) -> Result<i32, i64> {
         let args: Vec<Vec<u8>> = cmd.split_whitespace().map(|a| a.trim_matches('"').into()).collect();
         let path = String::from_utf8_lossy(args.first().ok_or(ENOENT)?).into_owned();
         let img = self.load(w, 0, &path, args, self.env.clone(), 0)?;
         let io = |obj| Some(Fd { open: Rc::new(RefCell::new(Open { obj, pos: 0, flags: 2, list: Vec::new(), tries: 0 })), cloexec: false });
-        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), io(Obj::Tty(true)), io(Obj::Tty(true))], 0, (w.mono)()))
+        let out = || io(if quiet { Obj::Null } else { Obj::Tty(true) });
+        Ok(self.born(img, Some(self.root), vec![io(Obj::Null), out(), out()], 0, (w.mono)()))
     }
 }
 

@@ -1214,7 +1214,7 @@ impl Session {
                         _ if h >= THIS => {} // sé stesso: aspetta e basta
                         Some(Obj::Thread(id)) if self.tasks.iter().any(|x| x.tid == id) => {}
                         Some(Obj::Event(c, _)) if c.get() == 0 => {}
-                        Some(Obj::Tty(_)) if fd(h) == 0 && self.input.is_empty() && !self.eof => {}
+                        Some(Obj::Tty(_)) if fd(h) == 0 && self.term.input.is_empty() && !self.term.eof => {}
                         Some(_) => ready.push(i),
                         None => fail!(6, 0xFFFF_FFFF),
                     }
@@ -1363,25 +1363,25 @@ impl Session {
                 1
             }
             "GetFileType" => match obj!(a[0]) {
-                Some(Obj::Tty(_)) if self.tty.is_none() => 3,
+                Some(Obj::Tty(_)) if self.term.tty.is_none() => 3,
                 Some(Obj::Tty(_) | Obj::Null) => 2,
                 Some(Obj::Pipe(..)) => 3,
                 Some(Obj::File(_) | Obj::Dir(_)) => 1,
                 _ => fail!(6, 0),
             },
             "GetConsoleMode" => {
-                let Some(Obj::Tty(_)) = obj!(a[0]).filter(|_| self.tty.is_some()) else { fail!(6, 0) };
+                let Some(Obj::Tty(_)) = obj!(a[0]).filter(|_| self.term.tty.is_some()) else { fail!(6, 0) };
                 // A chi scrive: 7. A chi legge: Ctrl+C, a righe, con l'eco, e il resto acceso.
-                let l = self.termios[12] as u32;
+                let l = self.term.termios[12] as u32;
                 put32!(a[1], if fd(a[0]) == 0 { 0x1F0 | l & 3 | l >> 1 & 4 } else { 7 });
                 1
             }
             "SetConsoleMode" => {
                 if fd(a[0]) == 0 && matches!(obj!(a[0]), Some(Obj::Tty(_))) {
                     let m = a[1] as u8;
-                    self.termios[12] = self.termios[12] & !11 | m & 3 | (m & 4) << 1;
+                    self.term.termios[12] = self.term.termios[12] & !11 | m & 3 | (m & 4) << 1;
                     // Invio è `\r` per chi prende i tasti, `\n` per chi legge le righe.
-                    self.termios[1] = self.termios[1] & !1 | m >> 1 & 1;
+                    self.term.termios[1] = self.term.termios[1] & !1 | m >> 1 & 1;
                 }
                 1
             }
@@ -1389,7 +1389,7 @@ impl Session {
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };
-                let Some((c, l)) = self.tty else { fail!(6, 0) };
+                let Some((c, l)) = self.term.tty else { fail!(6, 0) };
                 let b = pack(&[(c as u64, 2), (l as u64, 2), (0, 4), (7, 2), (0, 4), (c as u64 - 1, 2), (l as u64 - 1, 2), (c as u64, 2), (l as u64, 2)]);
                 put!(a[1], &b);
                 1
@@ -1398,7 +1398,7 @@ impl Session {
                 // I colori di Windows (blu 1, verde 2, rosso 4) diventano sequenze ANSI.
                 let c = a[1] & 15;
                 let s = if c & 7 == 7 && c < 8 { "\x1b[0m".into() } else { format!("\x1b[0;{}m", if c & 8 != 0 { 90 } else { 30 } + (c >> 2 & 1 | c & 2 | (c & 1) << 2)) };
-                if self.tty.is_some() {
+                if self.term.tty.is_some() {
                     let Ok(o) = self.open_of(t, fd(a[0])) else { fail!(6, 0) };
                     self.write(w, t, &o, s.as_bytes(), None).or_else(quiet)?;
                 }

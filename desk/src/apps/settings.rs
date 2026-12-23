@@ -259,7 +259,7 @@ pub struct Settings {
     /// Lavoro della radio in corso; se è un collegamento, se la rete ha una password.
     radio: Option<(u32, Option<bool>)>,
     /// La rete collegata com'è disegnata.
-    wifi: Option<crate::wifi::Stato>,
+    wifi: (bool, Option<crate::wifi::Stato>),
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -402,14 +402,14 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: None }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None) }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
     /// cambio, così verbi e ☰ sono già giusti prima del disegno.
     /// La radio ha finito, o la rete è cambiata da sola? Vero se c'è da ridisegnare.
     fn radio_tick(&mut self) -> bool {
-        let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && crate::wifi::stato() != self.wifi };
+        let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && (crate::wifi::acceso(), crate::wifi::stato()) != self.wifi };
         let Some(r) = crate::wifi::esito(id) else { return false };
         self.radio = None;
         if r.is_ok() {
@@ -620,6 +620,12 @@ impl Settings {
                         Err(e) => self.esito = format!("Non collegata: {e}"),
                     }
                 }
+                return;
+            }
+            603 => {
+                crate::wifi::accendi(!crate::wifi::acceso());
+                (self.rete, self.esito) = (None, String::new());
+                self.reti.clear();
                 return;
             }
             602 => {
@@ -1285,9 +1291,14 @@ impl Settings {
                 let bottone = |c: Rect| Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                 if crate::wifi::c_e() {
                     y = gruppo::titolo(p, area.x, y, area.w, "Wi-Fi", &th);
+                    self.wifi = (crate::wifi::acceso(), crate::wifi::stato());
+                    let g = group!(1);
+                    let c = line!(g, 0, "Wi-Fi", if self.wifi.0 { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
+                    self.toggle_at(p, cx, c, self.wifi.0, 603);
+                }
+                if crate::wifi::c_e() && self.wifi.0 {
                     let reti = core::mem::take(&mut self.reti);
-                    self.wifi = crate::wifi::stato();
-                    if let Some(s) = &self.wifi {
+                    if let Some(s) = &self.wifi.1 {
                         let testo = format!("{} · {}", s.rete, crate::lang::tr(s.testo()));
                         let g = group!(1);
                         let c = line!(g, 0, "Rete scelta", &testo, 96);
@@ -1295,7 +1306,7 @@ impl Settings {
                         ui::button(p, b, "Scollega", false, &th);
                         self.hit(b, 602, false);
                     }
-                    let ora = self.wifi.as_ref().filter(|s| s.collegata).map(|s| s.rete.clone());
+                    let ora = self.wifi.1.as_ref().filter(|s| s.collegata).map(|s| s.rete.clone());
                     let esito = self.esito.clone();
                     let g = group!(1);
                     let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() }, 96);

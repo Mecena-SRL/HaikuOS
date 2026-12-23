@@ -1,7 +1,7 @@
 //! Da un `.exe` a un'app in un file solo (`.hwin`, docs/compat-layer.md §0.1): il programma con la sua cartella (o, se sta
 //! fra le cose della persona, con le sole `.dll` che gli servono), il nome e l'icona scritti dentro. È lo stesso pacchetto delle app Linux (`officina::Banco` lo
 //! mette in Applicazioni), fatto qui perché non c'è niente da scaricare. Un programma di installazione (`.msi`, NSIS, Inno Setup) non si
-//! esegue: `scarta` ne prende i file.
+//! esegue: `scarta` ne prende i file. Lo stesso per il Mac: un `.dmg`, un `.pkg` o un programma da solo diventano un `.hmac`.
 use crate::app::estensione;
 use crate::fs::{Fs, Id, Kind, ROOT};
 use crate::lang::tr;
@@ -12,6 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_pkg::capo::{capo_len, Capo};
 use haiku_scarta::app::*;
+use haiku_scarta::mac;
 
 /// Quanto può pesare la cartella di un programma: il pacchetto si fa in memoria.
 const TUTTI_MAX: usize = 512 << 20;
@@ -65,9 +66,16 @@ fn accanto(fs: &Fs, f: Id) -> Vec<(Id, (String, &[u8]))> {
 pub fn pacco(fs: &Fs, f: Id) -> Result<Vec<u8>, String> {
     let h = crate::linux::hooks().ok_or(crate::linux::MANCA)?;
     let b = byte(fs, f).ok_or("Il file non si legge.")?;
+    let max = TUTTI_MAX.min((h.free)().1 / 4);
+    if haiku_cushion::is_mac(b) {
+        return da_mac(mac_solo(&fs.node(f).name, b))?.intero();
+    }
+    if mac::riconosci(b) {
+        return da_mac(mac::apri(b, max)?)?.intero();
+    }
     if haiku_scarta::riconosci(b) {
         // Fra i file sciolti e il pacchetto serve circa tre volte lo spazio.
-        return da_installare(&haiku_scarta::apri(b, TUTTI_MAX.min((h.free)().1 / 4))?)?.intero();
+        return da_installare(&haiku_scarta::apri(b, max)?)?.intero();
     }
     let pe = Pe::apri(b).ok_or("Non è un programma Windows.")?;
     parte(&pe)?;
@@ -112,12 +120,12 @@ pub fn con_finestre(fs: &Fs, f: Id) -> bool {
     byte(fs, f).and_then(Pe::apri).is_some_and(|p| finestre(&p, &vicini) == Ok(true))
 }
 
-/// È un programma Windows, o il pacchetto di uno, dal nome e dai primi byte?
+/// È un programma Windows o del Mac, o il pacchetto di uno, dal nome e dai primi byte?
 pub fn is_exe(k: &Kind, nome: &str) -> bool {
-    matches!(k, Kind::Office(b) if match estensione(nome).as_str() { "exe" => b.starts_with(b"MZ"), "msi" => haiku_scarta::riconosci(b), _ => false })
+    matches!(k, Kind::Office(b) if match estensione(nome).as_str() { "exe" => b.starts_with(b"MZ"), "msi" => haiku_scarta::riconosci(b), "dmg" | "pkg" => mac::riconosci(b), _ => haiku_cushion::is_mac(b) })
 }
 /// È un programma di installazione?
 pub fn da_aprire(fs: &Fs, f: Id) -> bool {
-    byte(fs, f).is_some_and(haiku_scarta::riconosci)
+    byte(fs, f).is_some_and(|b| haiku_scarta::riconosci(b) || mac::riconosci(b))
 }
 

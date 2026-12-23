@@ -531,8 +531,8 @@ impl Run {
         let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
-        let linux = pacchetti::origine(n) == Origin::Linux;
-        if !linux || pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
+        let (linux, windows) = (pacchetti::origine(n) == Origin::Linux, pacchetti::origine(n) == Origin::Windows);
+        if windows || linux && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
             let dir = if linux { "/usr/share/fonts/haiku" } else { "/Windows/Fonts" };
             for (nome, b) in crate::text::per_windows() {
                 let _ = root.tree.put_part(&format!("{dir}/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
@@ -598,14 +598,14 @@ impl Run {
                 break;
             }
         }
-        let new = !self.s.out.is_empty() || !self.s.err.is_empty();
+        let new = !self.s.term.out.is_empty() || !self.s.err.is_empty();
         match &mut self.vt {
             Some(v) => {
-                v.feed(&core::mem::take(&mut self.s.out));
+                v.feed(&core::mem::take(&mut self.s.term.out));
                 let r = core::mem::take(&mut v.reply);
                 self.s.type_in(&r);
             }
-            None => self.out.append(&mut self.s.out),
+            None => self.out.append(&mut self.s.term.out),
         }
         self.err.append(&mut self.s.err);
         if self.out.len() + self.err.len() > OUT_MAX && self.s.code.is_none() {

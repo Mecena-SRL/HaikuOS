@@ -106,7 +106,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
-    ("wifi", "wifi [collega NOME [password] | scollega]"),
+    ("wifi", "wifi [collega NOME [password] | scollega | accendi | spegni]"),
     ("xargs", "... | xargs [-n 1] [-I {}] comando"),
     ("xxd", "xxd [file]"),
     ("yes", "yes [testo] (10000 righe)"),
@@ -660,6 +660,10 @@ impl Sh {
                 crate::wifi::scollega();
                 return Ok(0);
             }
+            ["accendi" | "spegni"] => {
+                crate::wifi::accendi(a[0] == "accendi");
+                return Ok(0);
+            }
             [] => (None, "Cerco le reti vicine…"),
             ["collega"] => return Err("manca il nome della rete".into()),
             ["collega", nome] => (Some((nome.into(), String::new())), "Cerco la rete…"),
@@ -1119,7 +1123,7 @@ impl Sh {
             }
             Some("remove" | "purge") if !nomi.is_empty() => {
                 for n in nomi {
-                    let (f, _) = ["linux", "windows"].iter().find_map(|o| crate::pacchetti::installata(cx.fs, &format!("{o}.{}", crate::officina::id(&n)))).ok_or(format!("{n}: non è installato"))?;
+                    let (f, _) = ["linux", "windows", "mac"].iter().find_map(|o| crate::pacchetti::installata(cx.fs, &format!("{o}.{}", crate::officina::id(&n)))).ok_or(format!("{n}: non è installato"))?;
                     cx.fs.trash_it(f)?;
                     io.say(&format!("{n}: {}", crate::lang::tr("nel Cestino")));
                 }
