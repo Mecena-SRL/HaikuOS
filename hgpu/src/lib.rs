@@ -40,7 +40,7 @@ use alloc::vec::Vec;
 pub use op::{AtomOp, BinOp, Mem, Op, Sys, TriOp, UnOp, R};
 
 /// Registri per programma (virtuali).
-pub const REGS: usize = 1 << 15;
+pub const REGS: usize = 1 << 18;
 /// Buffer per programma.
 pub const BUFS: usize = 8;
 /// Parametri (costanti del lancio) per programma: 128 byte, il minimo di Vulkan.
@@ -75,7 +75,7 @@ pub enum Error {
 pub struct Program<const N: usize> {
     ops: [Op; N],
     len: usize,
-    regs: u16,
+    regs: u32,
     /// Fili per blocco.
     pub block: u32,
     /// Parole di memoria di gruppo.
@@ -272,13 +272,13 @@ impl<const N: usize> math::Calc for Program<N> {
 #[derive(Clone, Copy, Debug)]
 pub struct Code<'a> {
     ops: &'a [Op],
-    regs: u16,
+    regs: u32,
     block: u32,
     group: u32,
 }
 
 impl<'a> Code<'a> {
-    pub fn new(ops: &'a [Op], regs: u16, block: u32, group: u32) -> Result<Self, Error> {
+    pub fn new(ops: &'a [Op], regs: u32, block: u32, group: u32) -> Result<Self, Error> {
         if block == 0 || block > BLOCK || group > GROUP || regs as usize > REGS {
             return Err(Error::TooBig);
         }
@@ -289,7 +289,7 @@ impl<'a> Code<'a> {
             id: u32,
             kind: Op,
             /// Registri scritti nel ramo «se»: valgono dopo se li scrive anche l'«altrimenti».
-            then: Vec<u16>,
+            then: Vec<u32>,
         }
         let mut set = alloc::vec![NONE; regs as usize];
         let mut open: Vec<Open> = Vec::new();
@@ -322,7 +322,7 @@ impl<'a> Code<'a> {
                     let o = open.last_mut().filter(|o| matches!(o.kind, Op::If(_))).ok_or(Error::Unbalanced)?;
                     ids += 1;
                     for (r, s) in set.iter_mut().enumerate().filter(|(_, s)| **s == o.id) {
-                        o.then.push(r as u16);
+                        o.then.push(r as u32);
                         *s = NONE;
                     }
                     (o.id, o.kind) = (ids, Op::Else);

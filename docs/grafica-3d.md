@@ -103,6 +103,47 @@ app Windows ─ DXVK ────┘   (SPIR-V → la nostra)       └─ hal::
 - **Memoria.** Quella di un'app sta in poche memorie grandi, fino a 4 GB l'una. Un descrittore è un posto e una lunghezza, e ogni accesso si controlla.
 - **DirectX 12**: vkd3d è LGPL, si può scaricare ma non copiare qui; oppure lo si scrive.
 
+### I programmi delle app
+
+SPIR-V è la forma in cui arrivano tutti i programmi grafici (anche quelli di DirectX, passati da DXVK). Lo traduce **`hvk/`**:
+
+1. `modulo.rs` lo legge e controlla che stia in piedi. Ogni nome vale una cosa sola; ciò che non torna è un errore, mai un arresto.
+2. `rami.rs` fa dei blocchi un albero di rami e cicli, la sola forma che la nostra lingua conosce. Chi va altrove (esce da un ciclo, torna
+   dalla funzione) fa un salto: una cornice attorno al pezzo, e una bandiera se le cornici da attraversare sono più d'una.
+3. `traduci.rs` percorre l'albero due volte. La prima volta guarda: che variabili cambia ogni ramo, che valori servono fuori da dove nascono,
+   che cosa bisogna contare anche per i due pixel accanto (le derivate). La seconda scrive. Le variabili di SPIR-V non diventano mai memoria:
+   di ognuna si segue il registro in cui sta adesso, e se ne fa una `Var` solo dove si incontrano due strade che la lasciano diversa. Così
+   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato.
+4. `traduci/conti.rs` ha le istruzioni, `matematica.rs` la libreria di GLSL, `programma.rs` ciò che entra ed esce, `calcolo.rs` i programmi di
+   calcolo.
+
+**Memoria.** Quella dell'app è un buffer solo. Una tavola, scritta dal processore a ogni disegno, dice dove comincia ogni gruppo di descrittori;
+un descrittore dice da che byte comincia una memoria e quanti sono. Ciò che il programma non può cambiare si legge da una vista a parte, e
+l'ottimizzatore ne fa una lettura sola. Se l'app la vuole robusta, chi va oltre la fine legge zero o scrive in un pozzo.
+
+**Prove.** `hvk/prove/gara.py` scrive programmi a caso (rami, cicli, `switch` che cadono nel caso dopo, funzioni, strutture, matrici, memoria del
+gruppo, atomiche, indici fuori posto), li fa girare sul Vulkan di Mesa e sul nostro, e confronta le parole una per una: 5.000 programmi, nessuna
+differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno e arcotangente sono da 250 a 2.000 volte più precise di quelle di Mesa. In
+`hvk/tests` restano 14 programmi con le risposte di Mesa, tutte le funzioni, e i programmi guastati a caso.
+
+**Mancano:** immagini, vertici e pixel (il passo che segue); numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+
+### La libreria
+
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Per ora sa calcolare, non disegnare.
+
+- `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
+  altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
+- `istanza.rs`: che cosa la scheda dice di sapere (solo ciò che è vero) e il dispositivo. `memoria.rs`: tutta la memoria di un'app è un tratto solo,
+  riservato e non occupato finché non lo si tocca; la prima pagina resta vuota, e lì porta un descrittore mai scritto.
+- `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
+- `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
+  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+- `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
+
+Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa) e `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
+caso, passando dalla libreria).
+
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
@@ -112,8 +153,8 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 ## 4. Passi
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
-2. Il traduttore da SPIR-V, provato con programmi veri compilati da glslang e confrontati con lavapipe.
-3. Vulkan 1.0 per le app Linux: prima il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
+2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** per i programmi di calcolo (`hvk/`); vertici, pixel e immagini poi.
+3. Vulkan 1.0 per le app Linux. I calcoli: **fatti** (`hvk/icd/`). Poi il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 

@@ -34,7 +34,11 @@ let code = p.code()?;      // controllato: è ciò che vuole un driver (`Gpu::pi
 
 - Un **valore** (`V<u32>`, `V<i32>`, `V<f32>`, `V<bool>`) si copia come un numero e non cambia; ciò che cambia è una `Var` (`g.var(0u32)`, `get`, `set`).
 - `if` e `for` di Rust valgono **mentre il programma si scrive**: le funzioni fanno da modelli, i cicli si srotolano. `when`, `either`, `each`, `repeat` (con `stop_if` e `next_if`) e `once` (un corpo da cui si esce prima con `stop_if`) valgono **mentre gira**.
-- Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`.
+- Memoria: `g.buf(i)` un buffer del lancio, `g.shared(parole)` quella del blocco, divisa da sé; `at`, `put`, `byte`, `atom`, `cas`. Gli indici sono
+  parole; con `buf.bytes()` sono byte, multipli di 4.
+- Le costanti stanno in un registro solo, scritto all'inizio: usarne una in un ciclo non costa niente.
+- Chi traduce un'altra lingua (`hvk/`) apre e chiude i rami da sé: `open_if`, `open_else`, `close_if`, `open_loop`, `close_loop`; `Var::live` è il
+  registro stesso, che cambia quando la variabile cambia.
 - Una chiusura che riceve un valore vuole il tempo di vita scritto: il corpo si mette in una funzione `fn corpo<'a>(g: &'a Writer)`, e dentro `|x: U<'a>| …`. Con `U<'_>` Rust non lo indovina.
 - Esempi veri: lo sfondo della scrivania (`desk/src/art_gpu.rs`, un terzo delle righe di prima) il motore 2D (`hdraw/src/programmi.rs`) e quello 3D (`h3d/src/programmi.rs`).
 

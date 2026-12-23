@@ -294,8 +294,8 @@ struct W<'a> {
     /// Corsie come le vuole l'istruzione.
     x: u128,
     /// Registro vero di ogni registro del programma; da `temps` in su sono costanti e parametri.
-    real: &'a [u16],
-    temps: u16,
+    real: &'a [u32],
+    temps: u32,
     fixed: &'a [Arg],
     /// Byte: le corsie, il primo valore, e i registri d'appoggio per indirizzi, dati e parole sole.
     lid: u32,
@@ -304,7 +304,7 @@ struct W<'a> {
     td: u32,
     ts: u32,
     /// Il registro di cui il segno dice già se è vero.
-    flag: Option<u16>,
+    flag: Option<u32>,
     open: Vec<Open>,
     slm: bool,
     alone: bool,
@@ -995,7 +995,7 @@ pub fn emit(p: Code<'_>, chip: Chip) -> Result<Kernel, Error> {
         lanes <= chip.lanes && regs <= 128 && (!barrier || p.block().div_ceil(lanes) <= chip.threads)
     };
     let lanes = [16, 8].into_iter().find(|l| fits(*l)).ok_or(Error::TooBig)?;
-    let shapes = (slm > 0).then(|| shape::of(Code { ops: &ops, regs: given.real.len() as u16, ..p }, Near::Block).regs);
+    let shapes = (slm > 0).then(|| shape::of(Code { ops: &ops, regs: given.real.len() as u32, ..p }, Near::Block).regs);
     let width = if barrier { p.block() } else { lanes };
     let value = 4 * lanes;
     let mut w = W {

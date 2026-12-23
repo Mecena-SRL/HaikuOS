@@ -147,7 +147,7 @@ fn plan(p: Code<'_>, by_block: bool) -> Plan {
         for (op, k) in &mut copy {
             op.map(|r| new.iter().find(|n| n.0 == r).map_or(r, |n| n.1));
             if let Some(d) = op.dst().filter(|_| *k != i) {
-                let n = R(shapes.regs.len() as u16);
+                let n = R(shapes.regs.len() as u32);
                 shapes.regs.push(shapes.regs[d.0 as usize]);
                 new.push((d, n));
                 op.set_dst(n);
@@ -250,16 +250,20 @@ impl Gen<'_> {
         self.shape(r).flat() != Same::No
     }
 
+    /// Di una variabile cambiano solo i fili accesi. Se vale lo stesso per tutti no: chi la legge guarda il primo filo, anche spento.
+    fn blend(&self, d: R) -> bool {
+        self.masked && self.var[d.0 as usize] && !self.flat(d)
+    }
     /// Dove calcolare il risultato: il registro di `d`, o `T1` se poi va fuso o salvato.
     fn out(&self, d: R) -> X {
         match self.place[d.0 as usize] {
-            Place::X(x) if !(self.masked && self.var[d.0 as usize]) => x,
+            Place::X(x) if !self.blend(d) => x,
             _ => T1,
         }
     }
-    /// Porta in `d` il risultato che sta in `t`; di una variabile cambiano solo i fili accesi.
+    /// Porta in `d` il risultato che sta in `t`.
     fn put(&mut self, d: R, t: X) {
-        let blend = self.masked && self.var[d.0 as usize];
+        let blend = self.blend(d);
         match self.place[d.0 as usize] {
             Place::X(x) if blend => self.a.blend(x, x, Rm::X(t), EXEC),
             Place::X(x) => self.a.mov(x, Rm::X(t)),
@@ -1223,7 +1227,7 @@ impl Native {
         let by_block = p.group() > 0 || p.ops().contains(&Op::Barrier);
         let ops = opt::simplify(p, Target { flat: !by_block, ..target(level) })?;
         let regs = opt::writes(&ops).len();
-        let plan = plan(Code { ops: &ops, regs: regs as u16, ..p }, by_block);
+        let plan = plan(Code { ops: &ops, regs: regs as u32, ..p }, by_block);
         // I registri si scelgono sul programma come verrà eseguito: riga e gruppi di fili sono cicli.
         let [a, b, c] = &plan.parts;
         let of = |p: &Vec<(Op, usize)>| p.iter().map(|o| o.0).collect::<Vec<_>>();
@@ -1231,7 +1235,7 @@ impl Native {
         let given = opt::assign(&all, opt::consts);
         let writes = opt::writes(&all);
         // I più usati, contando di più quelli nei cicli, stanno nei registri; gli altri nel quadro.
-        let mut weight = vec![(0u64, 0u16); given.temps as usize];
+        let mut weight = vec![(0u64, 0u32); given.temps as usize];
         weight.iter_mut().zip(0..).for_each(|(w, i)| w.1 = i);
         let mut depth = 0;
         for op in &all {
