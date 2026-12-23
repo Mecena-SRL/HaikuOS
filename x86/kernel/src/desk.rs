@@ -349,6 +349,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     d.battery = b;
                     d.invalidate();
                 }
+                if let Some(on) = b.and_then(|_| crate::battery::ac()) {
+                    crate::pstate::power(!on);
+                }
             }
             last_sec = t.sec;
             d.set_time(t);

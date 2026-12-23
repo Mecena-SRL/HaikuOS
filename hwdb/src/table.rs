@@ -53,10 +53,10 @@ pub const ENTRIES: &[Entry] = &[
     // ---- CPU ----
     e("cpu-pstate-intel", Kind::Cpu, X86, &[Cpu("GenuineIntel")],
         &[lx("drivers/cpufreq/intel_pstate.c", L::Gpl2), spec("Intel SDM vol. 3, MSR IA32_HWP_*")],
-        Planned, "", "frequenza e boost per core (HWP); oggi solo timer TSC"),
+        Written, "cpu/src/pstate.rs", "HWP da Skylake, rapporto fisso da Sandy Bridge a Broadwell; sul modello, mai su una CPU vera"),
     e("cpu-pstate-amd", Kind::Cpu, X86, &[Cpu("AuthenticAMD")],
         &[lx("drivers/cpufreq/amd-pstate.c", L::Gpl2), spec("AMD PPR, CPPC")],
-        Planned, "", "CPPC; oggi solo timer TSC"),
+        Written, "cpu/src/pstate.rs", "CPPC coi registri MSR; sul modello, mai su una CPU vera"),
     with_fw(e("cpu-microcode-intel", Kind::Cpu, X86, &[Cpu("GenuineIntel")],
         &[lx("arch/x86/kernel/cpu/microcode/intel.c", L::Gpl2)],
         Written, "x86/kernel/src/microcode.rs", "file di Intel non modificati, con la licenza accanto (docs/microcode.md); mai provato su una CPU vera")),

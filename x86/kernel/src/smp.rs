@@ -151,6 +151,7 @@ extern "C" fn ap_main(id: u32) -> ! {
     crate::idt::init_ap(me);
     crate::microcode::cpu_init();
     crate::spectre::cpu_init();
+    crate::pstate::cpu_init();
     crate::paging::pat_wc(); // PAT uguale su tutti i core (Intel SDM 11.12.4), anche su quelli con un lavoro fisso
     // SAFETY: MSR APIC_BASE e APIC locale di questo core (stessa base). Come `apic::init`: il firmware
     // può lasciare anche i core secondari in x2APIC (l'INIT non lo spegne) e allora l'MMIO tace:
@@ -174,6 +175,7 @@ extern "C" fn ap_main(id: u32) -> ! {
         if POOL.poll(me) {
             continue;
         }
+        crate::pstate::poll();
         unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
     }
 }

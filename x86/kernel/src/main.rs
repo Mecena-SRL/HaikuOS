@@ -35,6 +35,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod pstate;
 mod sdhci;
 mod fusione;
 mod gpus;
@@ -233,8 +234,10 @@ pub extern "C" fn kmain() -> ! {
         });
     }
     if let Some(on) = battery::ac() {
+        pstate::power(!on);
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    pstate::init();
     snd::init();
     let cores = smp::start();
     microcode::report(cores);
