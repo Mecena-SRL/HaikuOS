@@ -139,6 +139,28 @@ impl Port {
         self.issued |= 1 << tag;
     }
 
+    /// COMRESET: il disco dimentica le richieste in volo. Poi `det` in PxSCTL: 0 = collegamento
+    /// libero di ripartire, 4 = spento.
+    fn comreset(&self, det: u32) {
+        let ctl = self.p.r32(P_SCTL) & !0xF;
+        self.p.w32(P_SCTL, ctl | 1);
+        let t = crate::timer::now_us() + 2_000; // almeno 1 ms
+        wait_until(10_000, || crate::timer::now_us() >= t);
+        self.p.w32(P_SCTL, ctl);
+        if det != 0 {
+            self.p.w32(P_SCTL, ctl | det);
+        }
+    }
+
+    /// Porta spenta per sempre: motori fermi, richieste in volo annullate, collegamento spento. Solo
+    /// dopo si può liberare la memoria: fermare i motori da solo non annulla una lettura già partita
+    /// (visto in QEMU: scriveva in una pagina riusata). `false`: i motori non si fermano.
+    fn halt(&self) -> bool {
+        self.stop();
+        self.comreset(4);
+        self.stop()
+    }
+
     /// Ferma la porta (azzera PxCI e PxSACT) e la riavvia. `link`: azzera anche il collegamento
     /// (COMRESET). Serve dopo un errore NCQ, perché il disco rifiuta ogni comando finché non lo si
     /// azzera (o non si legge il log 10h), e quando il disco tace. `false`: porta non ripartita.
@@ -147,11 +169,7 @@ impl Port {
         if link || !stopped {
             let p = self.p;
             p.w32(P_CMD, p.r32(P_CMD) | CMD_SPIN);
-            let ctl = p.r32(P_SCTL) & !0xF;
-            p.w32(P_SCTL, ctl | 1);
-            let t = crate::timer::now_us() + 2_000; // almeno 1 ms
-            wait_until(10_000, || crate::timer::now_us() >= t);
-            p.w32(P_SCTL, ctl);
+            self.comreset(0);
             if !wait_until(1_000_000, || atom::link_up(p.r32(P_SSTS))) || !self.stop() {
                 return false;
             }
@@ -243,7 +261,7 @@ impl Recover for Port {
     }
     fn shut(&mut self) {
         // Il bus master è di tutto il controller: si toglie solo se la porta non si ferma.
-        if !self.stop() {
+        if !self.halt() {
             blkdev::no_dma(&self.pci);
         }
         self.issued = 0;
@@ -257,7 +275,7 @@ impl Recover for Port {
 impl Drop for Port {
     fn drop(&mut self) {
         forget(self.p);
-        if !self.stop() {
+        if !self.halt() {
             blkdev::no_dma(&self.pci);
         }
     }
