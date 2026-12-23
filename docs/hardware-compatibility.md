@@ -18,7 +18,7 @@ Priorità: **P1** avvio e uso base; **P2** sistema utilizzabile; **P3** più ava
 | Classe | Rilevamento | Driver generico (standard) | Driver specifici | Priorità | Verificabile nel sim |
 |---|---|---|---|---|---|
 | **CPU Intel/AMD (x86-64)** | CPUID, ACPI (MADT) | Avvio UEFI, long mode, timer e interrupt APIC | Microcodice, tabelle per famiglia (solo dove serve) | P1 | No (serve hardware o emulatore) |
-| **CPU ARM64** | Device tree / ACPI, registri ID | Avvio UEFI, EL1, GIC, timer generico | Per SoC: solo tabelle, nessun codice | P1 | Parziale (QEMU `virt`) |
+| **CPU ARM64** | Device tree / ACPI, registri ID | Avvio UEFI, EL1, GIC, timer generico | Per SoC: solo tabelle, nessun codice | P1 | Parziale (QEMU `virt` e Versal, [avvio dal device tree](arm64-avvio.md)) |
 | **CPU ARM7 (GBA)** | Fisso (target noto) | Modo 32 bit, timer, IRQ del GBA | Nessuno | P1 | Sì (già in `gba/`) |
 | **Microcontrollori (MCU)** | Target di compilazione | Avvio, timer, UART, GPIO | Per famiglia: ARM Cortex-M, RISC-V (da verificare) | P3 | No |
 | **GPU** | PCI (classe 0x03), ACPI | Framebuffer UEFI (GOP) o modo lineare; nessuna accelerazione | NVIDIA, AMD, Intel integrata: DRM-like, a comandi asincroni | P1 generico, P3 specifici | Solo framebuffer |
@@ -100,7 +100,7 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | PC Intel/AMD a 64 bit | ISO BIOS e UEFI; prove QEMU tutte verdi | i driver mancanti qui sotto, prova su hardware vero |
 | PC Intel/AMD a 32 bit | passo 1: stessa ISO, il loader avvia `x86/kernel32` su CPU con PAE, NX e SSE2 (paging PAE con W^X, seriale, scritta sullo schermo; prova `x86/scripts/test-i686.sh`, QEMU Core Duo). Senza NX: `CPU NON SUPPORTATA` | IDT ed eccezioni, mappa memoria, poi `mk`, `sched`, `caps` e i driver di `x86/kernel` |
 | MacBook Intel | 2016-2020 con T2: ISO UEFI (§7). 2006-2008 con UEFI a 32 bit: ISO con `grub-efi-ia32-bin` (**da verificare**) | Wi-Fi Broadcom, gesti, Touch Bar; audio scritto, da provare ([audio-t2.md](audio-t2.md)) |
-| MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | device tree generico, AIC e FIQ, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
+| MacBook Apple Silicon | sul Mac non parte. In UTM sul Mac il kernel ARM64 ora usa il timer virtuale e parte anche da EL2 (**da verificare in UTM**) | AIC e FIQ, seriale Apple, avvio con m1n1 (Asahi); oppure U-Boot di Asahi (UEFI) per `arm64/uefi` |
 | Nexus 7 2013 | kernel ARMv7 da fastboot: prove scritte sullo schermo e un disegno fatto dalla GPU ([nexus7.md](nexus7.md)); provato solo su un tablet finto | eMMC, tocco, gli altri tre core, Wi-Fi, suono |
 
 | Famiglia | C'è | Manca, dal più diffuso |
@@ -113,4 +113,4 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
-| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | indirizzi di GIC e seriale dal device tree, schermo e dischi delle schede vere |
+| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | seriale 16550, ACPI, schermo e dischi delle schede vere ([arm64-avvio.md](arm64-avvio.md)) |
