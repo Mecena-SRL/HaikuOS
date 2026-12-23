@@ -1,6 +1,6 @@
 //! Dai disegni ai lanci. Un [`Registro`] raccoglie i disegni e li divide in tratti; [`Motore`] ha le memorie di lavoro e i programmi
 //! uguali per tutti, e manda i lanci a una scheda. Un registro non sa niente della scheda: si può mandare più volte.
-use crate::immagini::Uscita;
+use crate::miscela::Uscita;
 use crate::programmi::{self as pr, Fase, Fila};
 use alloc::{vec, vec::Vec};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Mem, Pipe, Point, Span, Work};

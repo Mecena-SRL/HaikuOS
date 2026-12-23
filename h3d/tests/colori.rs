@@ -5,7 +5,9 @@ mod scene;
 
 use banco::Banco;
 use carta::{casuale, fra, Tri};
-use h3d::immagini::{descrivi, Bordo, Chi, Conto, Formato, Immagine, Lettura, Miscela, Numeri, Peso, Uscita};
+use h3d::formati::{Formato, Numeri};
+use h3d::immagini::{Bordo, Domanda, Lettore, Lettura, Lontana, Vista};
+use h3d::miscela::{Chi, Conto, Miscela, Peso, Uscita};
 use h3d::programmi::*;
 use h3d::quadro::*;
 use scene::*;
@@ -381,11 +383,13 @@ impl Fase for Dove {
         Cubo(self.0).vertice(v)
     }
     fn colore<'a>(&self, p: &Pixel<'a>) -> Tinta<'a> {
-        let img = Immagine { g: p.g, mem: p.mem, chi: p.mem, posto: p.costanti + 16, come: self.0 };
+        let img = Vista::nota(p.g, p.mem, p.mem, p.costanti + 16, &Formato::RGBA8);
         let uv = |q: Punto<'a>| [p.valore(0, q), p.valore(1, q)];
         let qui = uv(p.qui);
         let [d, e] = p.accanto().map(|(q, verso)| (uv(q), verso)).map(|(q, verso)| [(q[0] - qui[0]) * verso, (q[1] - qui[1]) * verso]);
-        Tinta { colori: vec![[qui[0], qui[1], d[0], d[1]], [e[0], e[1], img.lontana(d, e), p.qui.q]], ..Default::default() }
+        let cambia = [d, e].map(|[u, v]| [u, v, p.g.k(0.0)]);
+        let [_, lontana] = img.quale_livello(&Lettore::noto(self.0), &Domanda::nuova(p.g, qui, Some(Lontana::Cambia(cambia))));
+        Tinta { colori: vec![[qui[0], qui[1], d[0], d[1]], [e[0], e[1], lontana, p.qui.q]], ..Default::default() }
     }
 }
 
@@ -394,7 +398,7 @@ impl Fase for Dove {
 fn in_prospettiva() {
     let mut b = Banco::nuovo(1 << 21, 1 << 23, true);
     let [w, h] = [320, 240];
-    let come = Lettura { formato: Formato::RGBA8, bordo: [Bordo::Ripete; 2], sfuma: [true; 2], sfuma_livelli: true };
+    let come = Lettura { bordo: [Bordo::Ripete; 3], ..Lettura::default() };
     let uscita = Uscita::nuova(Formato { canali: [0, 32, 64, 96].map(|k| (k, 32)), numeri: Numeri::Float });
     let p = Programma::nuovo(&mut b.gpu, &Dove(come), Fila::Sciolti, &[uscita; 2]).unwrap();
     let (colori, fondo, passo) = ([1 << 19, 1 << 20], 1 << 18, w * h * 4);
@@ -403,10 +407,10 @@ fn in_prospettiva() {
         let m = matrice(fra(&mut s, -3.0, 3.0), fra(&mut s, -1.5, 1.5), fra(&mut s, 2.2, 9.0), w as f32 / h as f32);
         let mem = b.mem();
         mem[..16].copy_from_slice(&m.map(f32::to_bits));
-        mem[16..32].copy_from_slice(&descrivi(1 << 16, 128, 64, 1, 1).0);
-        mem[32] = 1;
+        mem[16..CUBI as usize].copy_from_slice(&piana(1 << 16, [128, 64], 1, &Formato::RGBA8));
+        mem[CUBI as usize] = 1;
         let v = cubo();
-        v.iter().zip(&mut mem[33..]).for_each(|(v, m)| *m = v.to_bits());
+        v.iter().zip(&mut mem[CUBI as usize + 1..]).for_each(|(v, m)| *m = v.to_bits());
         colori.iter().for_each(|c| mem[*c as usize..][..passo as usize].fill(0));
         mem[fondo as usize..][..(w * h) as usize].fill(1.0f32.to_bits());
         let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: colori.to_vec(), fondo: Some(fondo) }, Misure::default());

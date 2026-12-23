@@ -201,7 +201,7 @@ class! { NSObject;
     - "copy"(o) -> Ref { send!(o, "copyWithZone:", 0usize) }
     - "mutableCopy"(o) -> Ref { send!(o, "mutableCopyWithZone:", 0usize) }
     - "description"(o) -> Ref { objc_autorelease(cf::new(&plain(o))) }
-    - "debugDescription"(o) -> Ref { send!(o, "description") }
+    - "className"(o) -> Ref { found::words(&name_of(o)) } - "debugDescription"(o) -> Ref { send!(o, "description") }
     - "forwardingTargetForSelector:"(_o, _s: Sel) -> Ref { 0 }
     - "doesNotRecognizeSelector:"(o, s: Sel) {
         let k = is_meta(object_getClass(o) as Ptr);

@@ -65,25 +65,26 @@ della divisione per la distanza, senza tagliarli in pezzi. Due vicini hanno gli 
 insieme, anche quelli fuori dal triangolo. Da noi `Pixel::accanto` dà il punto dei due vicini, e si calcolano lì solo i valori che servono: niente
 pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
 
-**Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Si leggono con le nostre formule:
-pixel più vicino, sfumato, fra due misure; bordo ripetuto, a specchio o fermo; ogni formato con canali fino a 32 bit, interi, sRGB o float. Le unità
-apposta delle schede si useranno dove il driver le offre.
+**Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Un lettore solo, con le nostre
+formule, sa fare ciò che chiede Vulkan: righe, piane, a tre dimensioni, cubi e file; pixel più vicino o sfumato, anche fra due misure; ogni modo di
+uscire dal bordo; confronti (ombre), quattro pixel in un colpo; 66 formati. Venti parole descrivono un'immagine e otto dicono come leggerla: ciò che
+si sa già quando si scrive il programma non costa niente (`parola.rs`), il resto lo decide leggendo quelle parole. Le unità apposta delle schede si
+useranno dove il driver le offre.
 
 **Quanto costa oggi**, a 1920×1080 su **un solo core** da 2,1 GHz con AVX2, senza scheda (`cargo run --release --example misura`):
 
 | Scena | Vertici e triangoli | Chi si vede | Colori | Totale |
 |---|---|---|---|---|
-| Un cubo a tutto schermo, con immagine | meno di 0,1 ms | 24 ms | 23 ms | 47 ms |
+| Un cubo a tutto schermo, con immagine | meno di 0,1 ms | 24 ms | 21 ms | 45 ms |
 | 1.000 cubi | 2 ms | 82 ms | 27 ms | 111 ms |
 | 8.000 cubi, 96.000 triangoli | 14 ms | 237 ms | 32 ms | 283 ms |
 
 **Come si prova.** Un disegnatore scritto a parte, coi numeri a 64 bit, rifà scene a caso con ogni prova di profondità, mescolanza e modo di dare i
 vertici, e confronta ogni pixel; `GIRI=3000` ne fa migliaia. Pavimenti che passano dietro a chi guarda e piani a quadretti contano quante volte si
-tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Una scena con cubi, immagini
-e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
+tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Le letture delle immagini si
+rifanno a parte allo stesso modo: 765.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
 
-**Che cosa manca:** stencil, linee e punti, spostamento della profondità, bordi lisci (MSAA), immagini 3D e a cubo, ripartenza delle strisce,
-profondità a 16 e 24 bit; vertici in comune calcolati una volta sola; sul processore, i conti uguali per tutto il blocco fatti una volta sola.
+**Che cosa manca:** stencil, linee e punti, spostamento della profondità, bordi lisci (MSAA), ripartenza delle strisce, immagini compresse; vertici in comune calcolati una volta sola; sul processore, i conti uguali per tutto il blocco fatti una volta sola.
 
 ## 3. Al posto di Vulkan, OpenGL e DirectX
 
@@ -126,23 +127,30 @@ gruppo, atomiche, indici fuori posto), li fa girare sul Vulkan di Mesa e sul nos
 differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno e arcotangente sono da 250 a 2.000 volte più precise di quelle di Mesa. In
 `hvk/tests` restano 14 programmi con le risposte di Mesa, tutte le funzioni, e i programmi guastati a caso.
 
-**Mancano:** immagini, vertici e pixel (il passo che segue); numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+**Immagini** (`traduci/figure.rs`). Ogni istruzione che legge o scrive un pixel diventa una domanda al lettore del motore 3D. Un descrittore porta alle
+parole che descrivono l'immagine e a quelle del lettore: il formato, se il programma non lo dice, si scopre mentre gira.
+
+**Mancano:** vertici e pixel (il passo che segue); numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
 
 ### La libreria
 
-**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Per ora sa calcolare, non disegnare.
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Per ora sa calcolare e
+maneggiare immagini, non disegnare.
 
 - `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
   altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
 - `istanza.rs`: che cosa la scheda dice di sapere (solo ciò che è vero) e il dispositivo. `memoria.rs`: tutta la memoria di un'app è un tratto solo,
   riservato e non occupato finché non lo si tocca; la prima pagina resta vuota, e lì porta un descrittore mai scritto.
 - `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
+- `immagini.rs`: immagini, viste, lettori, e che cosa si può fare di ogni formato. `copie.rs`: copie, pulizie e ingrandimenti, con pochi programmi
+  nostri che nascono la prima volta che servono. Mettere un'immagine in un'altra «disposizione» non costa niente: in memoria sta sempre allo stesso modo.
 - `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
   `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
 - `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
 
-Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa) e `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
-caso, passando dalla libreria).
+Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
+caso, passando dalla libreria) e `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte). `vulkan.py` è Vulkan
+da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
 
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
