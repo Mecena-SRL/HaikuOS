@@ -214,6 +214,10 @@ pub fn compile(f: Box<Func>, atoms: &mut Atoms, src: Rc<Source>, outer: Option<R
     }
     Compiler { fs: Vec::new(), atoms, src, outer, skip: Vec::new(), lim }.function(f, None)
 }
+/// Il primo di questi nomi privati che chi chiama un `eval` non vede.
+pub fn missing<'a>(v: &'a [Str], outer: &Option<Rc<Around>>) -> Option<&'a Str> {
+    v.iter().find(|n| !outer.iter().flat_map(|o| o.outward()).any(|x| x.s.map.find(n).is_some()))
+}
 /// Compila una funzione rimasta da fare.
 pub fn later(f: &Fun, atoms: &mut Atoms, lim: Limit) -> R<Rc<Code>> {
     let Some(l) = f.later.take() else { return Err(String::new()) };
@@ -667,7 +671,7 @@ impl Compiler<'_> {
     /// La chiave di `#n`; il codice di un `eval` può nominarne una che non c'è.
     fn private(&mut self, n: &Str, pos: u32) -> R<u16> {
         match self.find(n, pos).0 {
-            Loc::Glob => Err(alloc::format!("Private field '{n}' must be declared in an enclosing class")),
+            Loc::Glob => Err(no_field(n)),
             _ => self.load(n, pos, None, None, false),
         }
     }

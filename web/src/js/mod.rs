@@ -2150,7 +2150,10 @@ impl Interp {
     pub fn compile(&mut self, src: Source, goal: Goal, outer: Option<Rc<Around>>) -> Result<(Rc<Code>, parse::ModInfo), Value> {
         self.heap.since += src.text.len() / 4;
         let (src, lim) = (Rc::new(src), self.limit());
-        let r = parse::parse(&src.text, &mut self.atoms, goal, lim).and_then(|(f, i)| compile::compile(f, &mut self.atoms, src.clone(), outer, lim).map(|c| (c, i)));
+        let r = parse::parse(&src.text, &mut self.atoms, goal, lim).and_then(|(f, i)| match compile::missing(&i.privs, &outer) {
+            Some(n) => Err(parse::no_field(n)),
+            None => compile::compile(f, &mut self.atoms, src.clone(), outer, lim).map(|c| (c, i)),
+        });
         r.map_err(|e| self.syntax_error(&e))
     }
     fn limit(&self) -> parse::Limit {

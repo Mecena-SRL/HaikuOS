@@ -328,6 +328,8 @@ pub struct ModInfo {
     pub imports: Vec<(usize, Option<Str>, Str)>,
     pub exports: Vec<Export>,
     pub tla: bool,
+    /// I nomi privati che il codice di un `eval` usa senza dichiararli.
+    pub privs: Vec<Str>,
 }
 
 /// Contesto: cosa è permesso qui.
@@ -399,7 +401,7 @@ pub struct Parser<'a> {
     /// Qui un'etichetta può stare su una funzione.
     label_fn: bool,
     pub mi: ModInfo,
-    /// Nomi privati visibili da un `eval`.
+    /// I nomi privati non trovati nel testo di un `eval`: li deve avere chi lo chiama.
     priv_ok: bool,
     /// La funzione più esterna non conosce il suo nome.
     anon: bool,
@@ -424,6 +426,10 @@ pub enum Goal {
 
 const fn lexical(k: Dk) -> bool {
     k as u8 >= Dk::Let as u8
+}
+
+pub fn no_field(n: &Str) -> String {
+    format!("Private field '{n}' must be declared in an enclosing class")
 }
 
 pub fn parse(src: &str, atoms: &mut Atoms, goal: Goal, lim: Limit) -> R<(B<Func>, ModInfo)> {
@@ -640,8 +646,11 @@ impl<'a> Parser<'a> {
                     Some(x) => x.f |= f,
                     None => up.refs.add(n.clone(), r.v.clone(), f),
                 }
-            } else if n.as_str().starts_with('#') && !self.priv_ok {
-                return Err(format!("Private field '{n}' must be declared in an enclosing class"));
+            } else if n.as_str().starts_with('#') {
+                self.mi.privs.push(n.clone());
+                if !self.priv_ok {
+                    return Err(no_field(n));
+                }
             }
         }
         Ok(s.s)
