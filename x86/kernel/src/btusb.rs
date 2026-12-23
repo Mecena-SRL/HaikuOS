@@ -1,17 +1,20 @@
 //! Controller Bluetooth USB (classe E0/01/01) su xHCI: comandi HCI con richieste di controllo, eventi dalla
 //! pipe interrupt IN, dati ACL sulle pipe bulk. L'avvio è `haiku_bt::Init`, tutto il resto (ricerca,
-//! abbinamento, tastiere e mouse LE) `haiku_bt::host::Host`: qui si spostano byte. Lavora in secondo piano
+//! abbinamento, tastiere, mouse, gamepad, cuffie) `haiku_bt::host::Host`: qui si spostano byte; le cuffie
+//! diventano una scheda audio (`btsnd.rs`). Lavora in secondo piano
 //! (`tick`, dal ciclo principale) e non aspetta mai. I dispositivi abbinati restano in `Home` anche senza
 //! controller.
 //! Mai provato su un controller vero (QEMU non ne emula). Chi vuole una patch del produttore (Intel,
 //! Realtek) parte senza: risponde ai comandi base.
 
-use alloc::{collections::VecDeque, format, string::String, vec::Vec};
+use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::Ordering::Relaxed;
 use core::ptr::copy_nonoverlapping;
 
 use haiku_bt::host::{Bond, Host, Near, Out, Step, What};
+use haiku_bt::input::Input;
 use haiku_bt::{Init, USB_CLASS, USB_CMD};
-use haiku_desk::bluetooth::{Cosa, Dispositivo, Id, Passo, Stato};
+use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Stato};
 
 use crate::blkdev::Dma;
 use crate::console::puts;
@@ -22,6 +25,9 @@ use crate::xhci::{Dev, Hc, Ring};
 /// Ricezioni in volo per pipe. Ognuna è di un pacchetto USB: uno pieno non aspetta il successivo.
 const N_IN: usize = 8;
 const SLOT: usize = 512;
+/// Invii in volo, e quanto è lungo ognuno al massimo: col suono ne partono decine al secondo.
+const N_OUT: usize = 4;
+const OUT: usize = 2048;
 /// TRB per anello, come `Ring`.
 const RING: usize = 256;
 /// Il controller risponde a ogni comando dell'avvio entro tanto.
@@ -71,9 +77,12 @@ pub struct BtUsb {
     data: Inlet,
     out: Ring,
     out_ep: u8,
-    /// Invio in volo.
-    flying: Option<(u64, usize)>,
+    /// Invii in volo, in ordine; il prossimo posto libero.
+    flying: VecDeque<(u64, usize)>,
     out_at: u64,
+    out_next: usize,
+    /// Le cuffie collegate, come scheda audio.
+    sound: Option<([u8; 6], Arc<crate::btsnd::Wire>)>,
     _rings: Dma,
     _bufs: Dma,
     init: Init,
@@ -137,8 +146,8 @@ impl BtUsb {
         let inlet = |usb: &mut Radio, k: usize| Inlet::new(usb, Ring::new(at(k) as usize), p[k].0, p[k].2 as usize, bufs.phys + (k * N_IN * SLOT) as u64);
         let (events, data) = (inlet(&mut usb, 0), inlet(&mut usb, 1));
         let out_at = bufs.phys + (2 * N_IN * SLOT) as u64;
-        let mut b = BtUsb { usb, events, data, out: Ring::new(at(2) as usize), out_ep: p[2].0, flying: None, out_at, _rings: rings, _bufs: bufs, init: Init::default(), host: None, end: 0 };
-        let mut c = [0; 16];
+        let mut b = BtUsb { usb, events, data, out: Ring::new(at(2) as usize), out_ep: p[2].0, flying: VecDeque::new(), out_at, out_next: 0, sound: None, _rings: rings, _bufs: bufs, init: Init::default(), host: None, end: 0 };
+        let mut c = [0; 256];
         let n = b.init.start(&mut c).unwrap_or(0);
         if b.command(&c[..n]).is_none() {
             b.usb.shut();
@@ -163,7 +172,7 @@ impl BtUsb {
                 continue;
             }
             self.end = now_us() + START_US;
-            let mut c = [0; 16];
+            let mut c = [0; 256];
             match self.init.receive(&e, &mut c) {
                 Ok(Some(n)) => self.command(&c[..n]).ok_or("comando rifiutato via USB")?,
                 Ok(None) if self.init.done() => {
@@ -173,7 +182,10 @@ impl BtUsb {
                         "[ok] bluetooth: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, HCI {}, produttore {}{}\n",
                         a[5], a[4], a[3], a[2], a[1], a[0], i.version, i.manufacturer, if i.le { "" } else { ", senza LE" }
                     ));
-                    let mut x = Host::new(i, crate::rng::bytes32, h.bonds.clone());
+                    let mut i = core::mem::take(&mut self.init);
+                    i.acl.0 = i.acl.0.min(OUT as u16 - 4);
+                    i.le_acl = i.le_acl.map(|a| (a.0.min(OUT as u16 - 4), a.1));
+                    let mut x = Host::new(&i, crate::rng::bytes32, h.bonds.clone());
                     x.power(!h.off);
                     self.host = Some(x);
                 }
@@ -188,27 +200,57 @@ impl BtUsb {
             h.acl(&m);
         }
         h.tick(now_us() / 1000);
+        // Le cuffie appena pronte diventano una scheda; quelle che se ne vanno la staccano.
+        let now = h.speaker().map(|b| (b.addr, b.name.clone()));
+        if self.sound.as_ref().map(|s| s.0) != now.as_ref().map(|n| n.0) {
+            if let Some((_, w)) = self.sound.take() {
+                w.here.store(false, Relaxed);
+            }
+            self.sound = now.map(|(a, n)| (a, crate::btsnd::plug(if n.is_empty() { "Bluetooth" } else { &n })));
+        }
+        if let Some((_, w)) = &self.sound {
+            h.play(w.open.load(Relaxed));
+            let mut b = [0; 2048];
+            while !w.pipe.is_empty() {
+                let n = w.pipe.read(&mut b);
+                let pcm: Vec<i16> = b[..n].chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect();
+                h.sound(&pcm);
+            }
+        } else {
+            h.play(false);
+        }
         loop {
-            if self.flying.is_some_and(|(t, n)| self.usb.poll(t, n).is_none()) || self.usb.dead() || h.dead() {
+            while self.flying.front().is_some_and(|&(t, n)| self.usb.poll(t, n).is_some()) {
+                self.flying.pop_front();
+            }
+            if self.flying.len() == N_OUT || self.usb.dead() || h.dead() {
                 break;
             }
-            self.flying = None;
             match h.out() {
                 Some(Out::Command(c)) => self.usb.control(USB_CMD.0, USB_CMD.1, 0, &c).ok_or(DEAD)?,
                 Some(Out::Data(d)) => {
-                    let n = d.len().min(4096);
-                    // SAFETY: nessun invio in volo: la pagina di uscita (4 KB o più) è nostra.
-                    unsafe { copy_nonoverlapping(d.as_ptr(), self.out_at as *mut u8, n) };
-                    self.flying = Some((self.usb.push(&mut self.out, self.out_ep, self.out_at, n), n));
+                    let (n, at) = (d.len().min(OUT), self.out_at + (self.out_next * OUT) as u64);
+                    // SAFETY: meno di `N_OUT` invii in volo, in ordine: questo posto (gli ultimi 8 KB) è libero.
+                    unsafe { copy_nonoverlapping(d.as_ptr(), at as *mut u8, n) };
+                    self.flying.push_back((self.usb.push(&mut self.out, self.out_ep, at, n), n));
+                    self.out_next = (self.out_next + 1) % N_OUT;
                 }
                 None => break,
             }
         }
-        for (mouse, r) in h.input.drain(..) {
+        for i in h.input.drain(..) {
             if cfg!(feature = "radio-test") {
-                puts(&format!("[bt] {}: rapporto {:02x?}\n", if mouse { "mouse" } else { "tastiera" }, &r[..4]));
+                puts(&match &i {
+                    Input::Keys(r) => format!("[bt] tastiera: rapporto {:02x?}\n", &r[..4]),
+                    Input::Mouse(r) => format!("[bt] mouse: rapporto {:02x?}\n", &r[..4]),
+                    Input::Media(u, on) => format!("[bt] tasto del suono {u:02x} {on}\n"),
+                });
             }
-            crate::usbhid::feed(mouse, &r);
+            match i {
+                Input::Keys(r) => crate::usbhid::feed(false, &r),
+                Input::Mouse(r) => crate::usbhid::feed(true, &r),
+                Input::Media(u, on) => crate::usbhid::feed_media(u, on),
+            }
         }
         if h.changed() {
             let m = home();
@@ -256,11 +298,28 @@ pub fn start(host: usize, d: Dev, cfg: &[u8]) {
     }
 }
 
+impl Drop for BtUsb {
+    /// La scheda audio non resta senza radio.
+    fn drop(&mut self) {
+        if let Some((_, w)) = &self.sound {
+            w.here.store(false, Relaxed);
+        }
+    }
+}
+
+/// Le luci delle tastiere (bit 1: Bloc Maiusc).
+pub fn leds(on: u8) {
+    if let Some(h) = host() {
+        h.leds(on);
+    }
+}
+
 /// Un giro, dal ciclo principale.
 pub fn tick() {
     if core::mem::take(&mut home().lift) {
         crate::usbhid::feed(false, &[0; 8]);
         crate::usbhid::feed(true, &[0; 4]);
+        [0xE9, 0xEA].into_iter().for_each(|u| crate::usbhid::feed_media(u, false));
     }
     let Some(b) = dev() else { return };
     if let Err(e) = b.turn() {
@@ -303,6 +362,11 @@ pub static HOOKS: haiku_desk::bluetooth::Radio = haiku_desk::bluetooth::Radio {
             h.answer(yes);
         }
     },
+    collega: |id, on| {
+        if let Some(h) = host() {
+            h.connect(id, on);
+        }
+    },
     dimentica: |id| {
         let m = home();
         m.dirty |= m.bonds.iter().any(|b| b.addr == *id);
@@ -331,6 +395,8 @@ fn what(w: What) -> Cosa {
         What::Keyboard => Cosa::Tastiera,
         What::Mouse => Cosa::Mouse,
         What::Input => Cosa::Ingresso,
+        What::Gamepad => Cosa::Gamepad,
+        What::Audio => Cosa::Audio,
         What::Other => Cosa::Altro,
     }
 }
@@ -366,16 +432,21 @@ fn stato() -> Option<Stato> {
 }
 
 /// Prova in QEMU (`radio-test`, scripts/test-usb-radio.sh), insieme a quella del Wi-Fi: cerca, abbina una
-/// tastiera col numero e un mouse del modo vecchio, spegne e riaccende. Se ci sono già abbinati (secondo
+/// tastiera col numero, un mouse del modo vecchio, una tastiera e delle cuffie classiche, ci suona un la, spegne
+/// e riaccende. Se ci sono già abbinati (secondo
 /// avvio) aspetta che tornino.
 pub fn test() {
     use haiku_desk::bluetooth as b;
     /// Passo, da quando, ultimo numero detto.
     static mut AT: (usize, u64, u32) = (0, 0, u32::MAX);
+    const NAMES: [&str; 4] = ["Tastiera finta", "Mouse finto", "Tastiera classica", "Cuffie"];
+    /// Quanti abbinati, e il suono con a che campione è.
+    static mut DONE: usize = 0;
+    static mut TONE: Option<(crate::snd::Out, usize)> = None;
     // SAFETY: solo dal ciclo della scrivania.
-    let at = unsafe { &mut *core::ptr::addr_of_mut!(AT) };
+    let (at, done, tone) = unsafe { (&mut *core::ptr::addr_of_mut!(AT), &mut *core::ptr::addr_of_mut!(DONE), &mut *core::ptr::addr_of_mut!(TONE)) };
     let Some(s) = b::stato() else { return };
-    let all = s.abbinati.len() == 2 && s.abbinati.iter().all(|d| d.collegato);
+    let all = s.abbinati.len() == 4 && s.abbinati.iter().all(|d| d.collegato);
     let pair = |name: &str| s.vicini.iter().find(|d| d.nome == name).map(|d| b::abbina(&d.id));
     let next = match at.0 {
         0 if !s.abbinati.is_empty() => 20,
@@ -386,9 +457,9 @@ pub fn test() {
         1 if !s.cerca => {
             let v: Vec<String> = s.vicini.iter().map(|d| format!("{} ({})", d.nome, d.cosa.nome())).collect();
             puts(&format!("[bt] prova trovati: {}\n", v.join(", ")));
-            pair("Tastiera finta").map_or(99, |_| 2)
+            pair(NAMES[0]).map_or(99, |_| 2)
         }
-        2 | 3 => match s.abbina {
+        2 => match s.abbina {
             Some((_, Passo::Scrivi(n))) if n != at.2 => {
                 puts(&format!("[bt] prova scrivi {n:06}\n"));
                 at.2 = n;
@@ -397,7 +468,8 @@ pub fn test() {
             Some((n, Passo::Fatto)) => {
                 puts(&format!("[bt] prova abbinato: {n}\n"));
                 b::rispondi(false);
-                if at.0 == 2 { pair("Mouse finto").map_or(99, |_| 3) } else { 4 }
+                *done += 1;
+                NAMES.get(*done).map_or(3, |n| pair(n).map_or(99, |_| 2))
             }
             Some((n, Passo::Fallito(e))) => {
                 puts(&format!("[ERRORE] bt {n}: {e}\n"));
@@ -405,7 +477,29 @@ pub fn test() {
             }
             _ => at.0,
         },
-        4 if all && now_us() - at.1 > 2_000_000 => {
+        // Prima la scrivania salva cache e chiavi, e per un decimo di secondo non dà suono a nessuno.
+        3 if all && now_us() - at.1 > 2_000_000 => {
+            // Un la dalle cuffie, che nel frattempo premono i loro tasti.
+            let (out, n) = tone.get_or_insert_with(|| (crate::snd::Out::new().expect("scheda delle cuffie"), 0));
+            let hz = crate::snd::RATE as usize;
+            out.stock();
+            out.pump(false, |b| {
+                for s in b.chunks_exact_mut(2) {
+                    let x = (*n * 440 * 4 % (hz * 4)) as i32 - 2 * hz as i32;
+                    // Triangolo: basta per riconoscerlo.
+                    s.fill(((x.abs() - hz as i32) * 8000 / hz as i32) as i16);
+                    *n += 1;
+                }
+            });
+            if now_us() - at.1 > 5_000_000 {
+                *tone = None;
+                4
+            } else {
+                3
+            }
+        }
+        // Il motore tiene la porta aperta qualche secondo, poi il suono si ferma.
+        4 if all && now_us() - at.1 > 5_000_000 => {
             let v: Vec<String> = s.abbinati.iter().map(|d| format!("{} {} {:?}", d.nome, d.cosa.nome(), d.batteria)).collect();
             puts(&format!("[bt] prova collegati: {}\n", v.join(", ")));
             b::accendi(false);
@@ -417,7 +511,7 @@ pub fn test() {
             6
         }
         6 if all => {
-            puts("[bt] prova riacceso: tornati tutti e due\n");
+            puts("[bt] prova riacceso: tornati tutti\n");
             7
         }
         7 if !all => {
@@ -425,7 +519,7 @@ pub fn test() {
             21
         }
         20 | 21 if all => {
-            puts(if at.0 == 20 { "[bt] prova dopo il riavvio: tornati tutti e due\n" } else { "[bt] prova dopo lo stacco: tornati tutti e due\n" });
+            puts(if at.0 == 20 { "[bt] prova dopo il riavvio: tornati tutti\n" } else { "[bt] prova dopo lo stacco: tornati tutti\n" });
             99
         }
         n => n,

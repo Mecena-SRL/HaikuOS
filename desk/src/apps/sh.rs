@@ -21,7 +21,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | collega NOME | scollega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -735,14 +735,18 @@ impl Sh {
                 b::rispondi(false);
                 return Ok(0);
             }
-            ["dimentica", nome] => {
+            [fai @ ("collega" | "scollega" | "dimentica"), nome] => {
                 let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::dimentica(&d.id);
+                match fai {
+                    "dimentica" => b::dimentica(&d.id),
+                    _ if !b::acceso() => return Err("è spento: «bluetooth accendi»".into()),
+                    _ => b::collega(&d.id, fai == "collega"),
+                }
                 return Ok(0);
             }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "dimentica" | "collega" | "scollega"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {

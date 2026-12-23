@@ -74,6 +74,10 @@ struct State {
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
     at: u64,
+    /// Tasti del suono premuti (usage della pagina «consumer»), quello tenuto e la prossima ripetizione.
+    media: VecDeque<u16>,
+    louder: u16,
+    again: u64,
     /// Il decodificatore aspetta pacchetti mouse da 4 byte (rotella).
     wheel: bool,
     /// Ultimo rapporto della tastiera (una sola tastiera alla volta).
@@ -105,7 +109,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, media: VecDeque::new(), louder: 0, again: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -544,6 +548,32 @@ pub fn feed(mouse: bool, r: &[u8]) {
             s.keyboard(k);
         }
     }
+}
+
+/// Un tasto del suono (tastiere e cuffie Bluetooth), giù o su.
+pub fn feed_media(usage: u16, down: bool) {
+    // SAFETY: come `feed`.
+    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    if down && s.media.len() < 32 {
+        s.media.push_back(usage);
+    }
+    // Si ripete solo il volume, come i tasti normali.
+    if down && matches!(usage, 0xE9 | 0xEA) {
+        (s.louder, s.again) = (usage, crate::timer::now_us() + 500_000);
+    } else if s.louder == usage {
+        s.louder = 0;
+    }
+}
+
+/// Il prossimo tasto del suono, per la scrivania.
+pub fn media() -> Option<u16> {
+    let s = state()?;
+    let now = crate::timer::now_us();
+    if s.louder != 0 && now >= s.again {
+        s.again = now + 100_000;
+        s.media.push_back(s.louder);
+    }
+    s.media.pop_front()
 }
 
 /// Il decodificatore della scrivania vuole pacchetti mouse da 4 byte.

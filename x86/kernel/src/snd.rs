@@ -394,6 +394,11 @@ impl Out {
         }
     }
 
+    /// Quasi un secondo di scorta: chi prova una scheda non vuole i ritardi del proprio ciclo.
+    pub fn stock(&mut self) {
+        self.pause = 600_000;
+    }
+
     /// C'è ancora qualcosa da far sentire.
     pub fn busy(&self) -> bool {
         self.pipe.len() > 0

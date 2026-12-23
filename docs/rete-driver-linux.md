@@ -125,7 +125,7 @@ cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza
 cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
 x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
 x86/scripts/test-usb-rete.sh   # QEMU: schede USB insieme alla tastiera, attaccate e staccate a macchina accesa
-x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth (tastiera e mouse LE finti) insieme a tastiera e hub
+x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth (tastiera e mouse LE, tastiera e cuffie classiche, finti) insieme a tastiera e hub
 x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
 ```
 
@@ -161,6 +161,7 @@ Bluetooth:
 - `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
 - `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
 - Fatto (22/12/2026): controller USB standard, ricerca, abbinamento e uso di tastiere e mouse LE (`bt/`, `btusb.rs`; limiti in [rete-fusione.md](rete-fusione.md)).
-- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
+- Fatto (23/12/2026): dispositivi classici (tastiere, mouse, gamepad), tasti del suono, luci, cuffie e casse.
+- QEMU non emula controller Bluetooth: provato solo contro un controller e dispositivi finti (`usb_radio_le.py`, `usb_radio_classico.py`, con una crittografia indipendente). Hardware vero: **da verificare**.
 
 Driver chiusi importanti (Broadcom `wl`, NDIS di Windows, softmodem): non si eseguono sulla nostra CPU nemmeno nella corazza, perché girerebbero col codice del kernel; si usano i driver aperti delle stesse schede (brcmfmac, b43) o si mostra la scheda in Impostazioni › Rete › Senza driver con la famiglia Linux.

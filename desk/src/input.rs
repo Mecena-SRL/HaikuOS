@@ -96,6 +96,11 @@ impl Ps2 {
         Ps2 { e0: false, mods: Mods::NONE, caps: false, altgr: false, pkt: [0; 4], n: 0, wheel: false, buttons: 0, giu: [None; 8] }
     }
 
+    /// Bloc Maiusc è acceso (la luce sulla tastiera).
+    pub fn maiusc_fisse(&self) -> bool {
+        self.caps
+    }
+
     /// Byte dalla tastiera (set 1, layout italiano).
     pub fn key(&mut self, b: u8) -> Option<Event> {
         if b == 0xE0 {

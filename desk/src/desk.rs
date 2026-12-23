@@ -6813,6 +6813,26 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Un tasto del suono, da tastiere, telecomandi e cuffie (usage HID «consumer»). Il volume va anche a schermo
+    /// bloccato; un passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        let suona = self.media.playing;
+        match usage {
+            0xE9 | 0xEA => {
+                let v = self.media.volume + if usage == 0xE9 { 50 } else { -50 };
+                (self.media.volume, self.media.muto) = (v.clamp(0, 1000), 0);
+            }
+            0xE2 => self.media.muta(),
+            0xCD => self.media.cmd = 1,
+            0xB0 if !suona => self.media.cmd = 1,
+            0xB1 | 0xB7 if suona => self.media.cmd = 1,
+            0xB5 => self.media.cmd = 2,
+            0xB6 => self.media.cmd = 3,
+            _ => return,
+        }
+        self.scene_ok = false;
+    }
+
     /// Il segno di un cursore: il suono tace, la luce va al minimo; di nuovo, com'era.
     fn al_minimo(&mut self, k: u8) {
         if k == 11 {

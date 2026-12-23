@@ -201,6 +201,10 @@ fn comando_bluetooth() {
             })
         },
         rispondi: |_| su(|s| s.abbina = None),
+        collega: |id, si| {
+            let id = *id;
+            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = si))
+        },
         dimentica: |id| {
             let id = *id;
             su(|s| s.abbinati.retain(|d| d.id != id))
@@ -217,6 +221,10 @@ fn comando_bluetooth() {
     assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nCuffie  Non ancora supportato");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
+    t.run("bluetooth scollega Pebble");
+    assert_eq!(t.run("bluetooth"), "acceso\n  Pebble  Si collega da solo quando è acceso e vicino");
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble") && t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
     assert!(t.run_e("bluetooth abbina Cuffie", 6).contains("non sappiamo ancora usarlo"));
     assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));

@@ -1,10 +1,12 @@
-"""Controller Bluetooth e tre dispositivi in aria, per `usb-radio-finta.py`: una tastiera LE (Secure Connections,
-numero da scrivere), un mouse LE (modo vecchio, indirizzo che cambia a ogni ritorno) e delle cuffie classiche.
+"""Controller Bluetooth e dispositivi in aria, per `usb-radio-finta.py`: una tastiera LE (Secure Connections,
+numero da scrivere), un mouse LE (modo vecchio, indirizzo che cambia a ogni ritorno) e quelli classici di
+`usb_radio_classico.py`.
 La crittografia è quella di `cryptography`: niente in comune con quella del sistema."""
 import json, os, re, struct, time
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.cmac import CMAC
+from usb_radio_classico import Classic
 
 ME = bytes([6, 5, 4, 3, 2, 0xA0])
 rev = lambda b: b[::-1]
@@ -124,15 +126,21 @@ class Le:
         s.event, s.acl, s.say, s.die, s.log, s.store = event, acl, say, die, log, store
         s.peers = [Peer(s, "Tastiera finta", 0x40, True, KEYS, [bytes([0, 0, 5, 0, 0, 0, 0, 0]), bytes(8)]),
                    Peer(s, "Mouse finto", 0x41, False, MOVES, [struct.pack("<Bhhb", 0, 300, -3, 0)])]
+        s.cl = Classic(s, store + ".sbc"); s.listening = False
         if os.path.exists(store):
-            for p, k in zip(s.peers, json.load(open(store))): p.ltk = bytes.fromhex(k) if k else None
+            ks = [bytes.fromhex(k) if k else None for k in json.load(open(store))]
+            for p, k in zip(s.peers, ks): p.ltk = k
+            for d, k in zip(s.cl.devs, ks[2:]): d.key = k
         s.quiet = None; s.reset()
 
     def reset(s):
         s.scan = s.trying = None; s.next = 0
-        for p in s.peers: p.drop()
+        for p in s.peers + s.cl.devs: p.drop()
+        s.listening = False
 
-    def save(s): json.dump([p.ltk.hex() if p.ltk else None for p in s.peers], open(s.store, "w"))
+    def save(s): json.dump([k.hex() if k else None for k in [p.ltk for p in s.peers] + [d.key for d in s.cl.devs]], open(s.store, "w"))
+
+    def shown(s): return b"prova scrivi 654321" in open(s.log, "rb").read()
 
     def typed(s):
         """Il numero che il sistema ha mostrato: la persona ci mette un attimo."""
@@ -142,13 +150,14 @@ class Le:
             time.sleep(0.05)
         s.die("nessun numero sulla seriale")
 
-    def radio(s, h, m):
-        for i in range(0, len(m), 27):
-            x = m[i:i + 27]; s.acl(struct.pack("<HH", h | (1 if i else 2) << 12, len(x)) + x)
+    def radio(s, h, m, n=27):
+        for i in range(0, len(m), n):
+            x = m[i:i + n]; s.acl(struct.pack("<HH", h | (1 if i else 2) << 12, len(x)) + x)
 
     def command(s, op, p):
         meta = lambda b: s.event(0x3E, b)
-        if op in (0x200D, 0x2019, 0x0406, 0x0401, 0x2013): s.event(0x0F, struct.pack("<BBH", 0, 1, op))
+        if s.cl.command(op, p): return
+        if op in (0x200D, 0x2019, 0x0406, 0x2013): s.event(0x0F, struct.pack("<BBH", 0, 1, op))
         else:
             ret = {0x1001: bytes([12, 0, 0, 12, 0x0A, 0, 1, 0]), 0x1009: ME, 0x1005: struct.pack("<HBHH", 1021, 64, 8, 8), 0x2002: bytes([27, 0, 4])}.get(op, b"")
             s.event(0x0E, struct.pack("<BHB", 1, op, 0) + ret)
@@ -157,9 +166,6 @@ class Le:
             if s.scan is not None: s.die("parametri a ricerca accesa")
             s.active = p[0]
         elif op == 0x200C: s.scan = s.active if p[0] else None
-        elif op == 0x0401:
-            eir = b"\x07\x09Cuffie"
-            s.event(0x2F, bytes([1, 9, 9, 9, 9, 9, 9, 1, 0, 4, 4, 0x24, 0, 0, 0xC0]) + eir.ljust(240, b"\0")); s.event(1, b"\0")
         elif op == 0x200D:
             if s.scan is not None or s.trying: s.die("collegamento a radio occupata")
             s.trying = p[6:12]
@@ -175,19 +181,19 @@ class Le:
 
     def data(s, b):
         h, n = struct.unpack("<HH", b[:4]); first, h = not h >> 12, h & 0xFFF
-        if n != len(b) - 4 or n > 27: s.die("pacchetto ACL")
+        if n != len(b) - 4 or n > (1021 if h in (0x50, 0x51) else 27): s.die("pacchetto ACL")
         s.event(0x13, struct.pack("<BHH", 1, h, 1))
-        for q in s.peers:
+        for q in s.peers + s.cl.devs:
             if q.h == h and q.up:
                 q.part = b[4:] if first else q.part + b[4:]
                 if len(q.part) == 4 + struct.unpack("<H", q.part[:2])[0]: q.data(q.part)
 
     def tick(s):
         now = time.time()
-        busy = s.scan is not None or s.trying or any(p.up for p in s.peers)
+        busy = s.scan is not None or s.trying or s.listening or any(p.up for p in s.peers + s.cl.devs)
         if busy and s.quiet: s.say("zitta per", round(now - s.quiet, 1), "s")
         s.quiet = None if busy else s.quiet or now
-        for p in s.peers: p.tick()
+        for p in s.peers + s.cl.devs: p.tick()
         if now < s.next: return
         s.next = now + 0.1
         for p in s.peers:
