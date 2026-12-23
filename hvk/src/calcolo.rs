@@ -41,7 +41,8 @@ impl<'a> Tavola<'a, '_> {
         let d = gruppo + primo;
         let d = quale.map_or(d, |q| d + q * DESCRITTORE);
         let da = self.ferma.at(d);
-        let da = mobile.map_or(da, |m| da + self.ferma.at(self.da + (GRUPPI + m)));
+        // Ogni elemento di una fila ha il suo spostamento.
+        let da = mobile.map_or(da, |m| da + self.ferma.at(quale.map_or(self.da + (GRUPPI + m), |q| self.da + (GRUPPI + m) + q)));
         Ok(Memoria { ferma: self.ferma, viva: self.viva, da, lunga: self.ferma.at(d + 1) })
     }
     pub fn zero(&self) -> Option<U<'a>> {

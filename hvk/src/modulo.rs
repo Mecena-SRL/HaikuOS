@@ -182,7 +182,7 @@ impl Modulo {
         if nomi > 0x40_0000 {
             return Err(Errore::Grande);
         }
-        let mut m = Modulo { def: vec![Istr::default(); nomi], tipi: vec![Tipo::Nessuno; nomi], ..Modulo::default() };
+        let mut m = Modulo { def: vec![Istr::default(); nomi], tipi: (0..nomi).map(|_| Tipo::Nessuno).collect(), ..Modulo::default() };
         let mut aperta: Option<Funzione> = None;
         let mut blocco: Option<(u32, Vec<Istr>, Fusione)> = None;
         let mut da = 5;

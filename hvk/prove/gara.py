@@ -4,7 +4,7 @@
   gara.py SEME QUANTI [opt]      programmi a caso di genera.py (opt: passati prima da `spirv-opt -O`)
   gara.py riduci FILE.comp [opt] toglie righe da un programma finché le due risposte restano diverse (ERR=testo: finché dà quell'errore)
 
-Vuole glslang-tools, spirv-tools, libvulkan-dev, mesa-vulkan-drivers, numpy. I file vanno in /tmp/gara."""
+Con ICD=manifesto.json i nostri passano dalla libreria Vulkan intera (`icd/`), non solo dal traduttore. Vuole glslang-tools, spirv-tools, libvulkan-dev, mesa-vulkan-drivers, numpy. I file vanno in /tmp/gara."""
 import numpy as np, os, subprocess as sp, sys
 from concurrent.futures import ThreadPoolExecutor
 QUI = os.path.dirname(os.path.abspath(__file__)); D = '/tmp/gara'; GRUPPI = '3 2 1 16384'
@@ -31,7 +31,8 @@ def corri(nomi):
         for e in ('mesa', 'noi'):
             if os.path.exists(f'{n}.{e}'): os.remove(f'{n}.{e}')
     m = sp.Popen([D + '/vkcalc'], stdin=sp.PIPE, text=True, env=MESA); m.stdin.write(riga('mesa')); m.stdin.close()
-    detto = sp.run([NOI], input=riga('noi'), text=True, capture_output=True); m.wait()
+    icd = os.environ.get('ICD')
+    detto = sp.run([D + '/vkcalc' if icd else NOI], input=riga('noi'), text=True, capture_output=True, env=dict(os.environ, VK_DRIVER_FILES=icd or '')); m.wait()
     def leggi(f):
         if not os.path.exists(f): return None
         v = np.fromfile(f, '<u4'); v[128:][v[128:] == 0x80000000] = 0  # il segno dello zero non conta
