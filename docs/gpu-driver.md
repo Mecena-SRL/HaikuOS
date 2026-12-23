@@ -10,7 +10,7 @@
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
 | Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs`, `eu.rs`, `rdna.rs`, `ir3.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia: macchine virtuali, NVIDIA, Intel, AMD, Qualcomm. |
-| Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
+| Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1659 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. Ciò che le schede vere fanno tutte allo stesso modo sta in `gpudrv/src/board.rs`: una famiglia nuova scrive solo il suo `Engine`. |
 | Monolite | `fusion/src/team.rs` | Più schede come una sola: tiene la fila, i permessi e divide il lavoro ([fusion-gpu.md](fusion-gpu.md)). |
 
@@ -49,7 +49,7 @@ Regole:
 | virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | Intel dall'8ª alla 12ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (15 modelli) e strumento Intel, mai su scheda vera |
-| AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware; per RDNA 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri aperti in QEMU, mai su scheda vera |
+| AMD RDNA 1 e 2: Radeon RX 5000 e 6000, MacBook Pro 16", Steam Deck, Ryzen da 6000 a 9000 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (13 modelli), firmware veri aperti in QEMU, mai su scheda vera |
 | NVIDIA Maxwell 2 e Pascal, da GTX 950 a GTX 1080 Ti ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware | scheda finta che controlla ogni passo (8 modelli), firmware veri, mai su scheda vera |
 | Adreno 320 ([gpu-adreno.md](gpu-adreno.md)) | tutto; per le altre 3xx solo il traduttore | tablet finto che controlla ogni passo (4 stati), microcodici veri, mai su un tablet vero |
 

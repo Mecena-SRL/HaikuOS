@@ -38,7 +38,7 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | Crate | Cosa c'è | Prove |
 |---|---|---|
 | `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 22 |
-| `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB | 5 |
+| `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB, `client` completo in sola lettura | 9 |
 | `uac/` | `Device::parse` (UAC1 e 2), terminali, unità, clock, flussi, MIDI, richieste di frequenza, volume e muto | 5 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
 | `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
@@ -50,7 +50,7 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 ## 5. Limiti e punti da verificare
 
 - **Stampa.** Le posizioni dei campi dell'intestazione PWG (1796 byte) vengono dalla struttura `cups_page_header2_t` e dalla PWG 5102.4: non provate su una stampante. URF non ha una specifica pubblica ufficiale: l'intestazione di 32 byte e le parole chiave (`W8`, `SRGB24`, `RS300-600`) sono da codice noto. Il PackBits è provato solo contro il nostro decodificatore. IPP-over-USB: due interfacce (richieste e stati) e l'URI `ipp://localhost/ipp/print` sono convenzioni, da verificare.
-- **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, thumbnail.
+- **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, miniature. Oggetti oltre 4 GB rifiutati.
 - **UAC.** Il driver è `haudio/src/usb.rs`; provato con schede finte e in QEMU, mai con una vera.
 - **Touch.** `haiku-hid` tiene solo il primo usage di un campo: il caso "Usage X, Usage Y, Count 2" è gestito in `touch`, altri casi no. `haiku-hid` non distingue Output da Feature, quindi il campo "modo del dispositivo" non si trova dai descrittori. Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535.
 - **ADB.** La firma del token (RSASSA-PKCS1-v1_5 con prefisso SHA-1 sul token già "digerito") e il formato della chiave pubblica (524 byte, `n0inv` e `rr` calcolati dal chiamante) sono scritti dalla documentazione AOSP, non provati. La crittografia non è nel crate: `Signer` è un'interfaccia. Nel repo alcuni crate (per esempio `servertls`) hanno già una dipendenza `rsa`: collegarla è lavoro da fare e da provare.
@@ -74,7 +74,7 @@ Il catalogo ha quattro atomi nuovi:
 | `ptp` | 06/01/01 | controllo, bulk IN, bulk OUT |
 | `adb` | FF/42/01 | controllo, bulk IN, bulk OUT |
 
-Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi non li esegue**: questi dispositivi si comportano come prima. Visto in QEMU con `usb-mtp`: "immagini", pronto, atomo `grezzo`, 0 richieste rifiutate.
+Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi esegue solo `ptp`** (§8): stampanti e ADB restano sul grezzo.
 
 Limiti:
 
@@ -88,3 +88,25 @@ Limiti:
 for c in usb print ptp uac touch adb gblink; do (cd $c && cargo test); done
 tools/check-archs.sh usb print ptp uac touch adb gblink
 ```
+
+## 8. Fotocamere e telefoni nel kernel x86-64
+
+`x86/kernel/src/usbptp.rs`, sopra `haiku_ptp::client`. Le foto più recenti del dispositivo compaiono in Immagini, in una cartella col nome del modello. Va bene collegato prima dell'avvio o a macchina accesa, anche dietro un hub.
+
+- **Sola lettura.** Il client non ha operazioni che creano, cancellano o modificano.
+- **Si guarda solo `DCIM` e `Pictures`**, fino a tre livelli. Il resto del telefono non si legge.
+- **Una foto per giro**, a scrivania sbloccata e senza input da un secondo. Al massimo 12 foto, 24 MB per file, 400 oggetti esaminati. Prima di ogni foto si controlla la memoria libera.
+- **Le foto valgono per la sessione**: non si salvano nella casa dell'utente. Al cambio di persona spariscono. Se il dispositivo si ricollega, quelle già arrivate non si rileggono.
+- **Telefono bloccato:** se non mostra memorie si riprova ogni 5 secondi.
+- **Dopo un errore di trasporto** il client si ferma fino al prossimo collegamento. Un rifiuto su un file non blocca gli altri.
+- **Rete prima:** un telefono che fa da modem USB resta alla rete.
+
+Prova: `x86/scripts/test-ptp.sh` in QEMU con `usb-mtp`, collegato dopo l'accesso dietro un hub, staccato e ricollegato. Controlla tre foto (una da 12 Mpixel, una che chiude con un pacchetto vuoto), un file rotto, una foto fuori da `DCIM` che non deve comparire, che nessuna foto si legga due volte, e che i file sul dispositivo restino identici.
+
+Limiti, tutti **da verificare** su dispositivi veri:
+
+- Android va sbloccato e messo in "trasferimento file". Il nuovo tentativo a telefono bloccato non è provato: QEMU mostra sempre la memoria.
+- iPhone: chiede di autorizzare il computer. Mai provato.
+- Foto HEIC e oltre 16 Mpixel non si aprono.
+- La lettura di una foto ferma la scrivania per la durata del trasferimento, fino a 8 secondi se il dispositivo non risponde.
+- Una fotocamera che si presenta anche come webcam resta alla webcam.

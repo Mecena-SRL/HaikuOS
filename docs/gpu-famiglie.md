@@ -5,7 +5,7 @@
 
 ## 1. In breve
 
-- **85 famiglie, 1658 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
+- **85 famiglie, 1659 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
 - **Traguardo «tutto»** (schermo, copie, calcolo, grafica) per 49 famiglie: Intel, AMD, NVIDIA, Adreno, Mali, PowerVR, Apple M1 e M2, Raspberry Pi, Vivante, macchine virtuali.
 - **Traguardo «schermo»** (schermo, copie, riempimenti) per 31: schede vecchie che non sanno calcolare, schede dei server, alcune cinesi.
 - **Solo il nome** per 5: Moore Threads, Lisuan e simili, Huawei Maleoon, Samsung Xclipse, Apple da M3 in poi. Non esistono né documenti né driver aperti: resta lo schermo preparato dal firmware d'avvio.
