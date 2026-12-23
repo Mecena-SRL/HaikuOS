@@ -38,8 +38,10 @@ struct Model {
     chip: (&'static str, u32),
     /// Unità in ogni gruppo.
     gpcs: &'static [u32],
-    /// Quanta memoria ha, come lo scrive lei, e quanta è.
+    /// Quanta memoria ha, come lo scrive lei, e quanta è. Un Maxwell la dice un pezzo per volta (`parts`):
+    /// quali delle sue due cache sono spente (tutte = non c'è), e i MB dei suoi due banchi (zero = spento).
     says: u32,
+    parts: &'static [(u32, [u32; 2])],
     size: u64,
     /// Dove comincia lo schermo del firmware.
     frame: u64,
@@ -62,15 +64,24 @@ struct Model {
     free: u64,
 }
 
-const MODELS: [Model; 5] = [
-    Model { chip: ("GP106", 0x1360_00a1), gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
-    Model { chip: ("GP104", 0x1340_00a1), gpcs: &[5, 4, 5, 5], says: 1 << 30 | 19 << 4 | 4, size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
-    Model { chip: ("GP108", 0x1380_00a1), gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
-    Model { chip: ("GP102", 0x1320_00a1), gpcs: &[5, 5, 5, 5, 4, 4], says: 5 << 4 | 5, size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_b101], blind: false, list: 3, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1f_2c00, free: 50 },
-    Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
+const MODELS: [Model; 8] = [
+    Model { chip: ("GP106", 0x1360_00a1), gpcs: &[5, 5], says: 1 << 4 | 7, parts: &[], size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
+    Model { chip: ("GP104", 0x1340_00a1), gpcs: &[5, 4, 5, 5], says: 1 << 30 | 19 << 4 | 4, parts: &[], size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
+    Model { chip: ("GP108", 0x1380_00a1), gpcs: &[3], says: 3 << 4 | 5, parts: &[], size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
+    Model { chip: ("GP102", 0x1320_00a1), gpcs: &[5, 5, 5, 5, 4, 4], says: 5 << 4 | 5, parts: &[], size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_b101], blind: false, list: 3, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1f_2c00, free: 50 },
+    Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
+    // GTX 960; GTX 970, con una cache spenta e la memoria che serviva lei più lenta; GTX 980 Ti.
+    Model { chip: ("GM206", 0x1260_00a1), gpcs: &[4, 4], says: 0, parts: &[(0, [32, 32]), (0, [64, 0])], size: 128 * MB, frame: 0, video: [0x7_f009, 0x7_e009, 0x7_dff1], blind: false, list: 2, proto: true, closed: false, alone: false, queue: (0, 0), image: 0x7_1800, free: 1 },
+    Model { chip: ("GM204", 0x1240_00a1), gpcs: &[4, 3, 3, 3], says: 0, parts: &[(0, [20, 20]), (0, [20, 20]), (2, [20, 20]), (0, [20, 20])], size: 140 * MB, frame: 60 * MB + 0x300, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x9_0000, free: 1 },
+    Model { chip: ("GM200", 0x1200_00a1), gpcs: &[4, 4, 4, 4, 3, 3], says: 0, parts: &[(0, [16, 16]), (!0, [77, 77]), (0, [32, 0]), (0, [0, 32]), (0, [16, 16]), (0, [16, 16])], size: 160 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 4, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x3_0400, free: 1 },
 ];
 
 impl Model {
+    /// È un Maxwell.
+    fn old(&self) -> bool {
+        self.chip.0.starts_with("GM")
+    }
+
     /// Un gruppo ha un blocco di unità solo; e il motore, prima di ricevere i suoi programmi, vuole 50 ms da spento.
     fn small(&self) -> bool {
         matches!(self.chip.0, "GP107" | "GP108")
@@ -79,6 +90,9 @@ impl Model {
     /// Un file del suo motore di calcolo: i collegamenti di `WHENCE`, e di quelli uguali il primo.
     fn file(&self, what: &str) -> &'static [u8] {
         let dir = match (self.chip.0, what) {
+            ("GM204", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm204",
+            ("GM206", "fecs_data" | "fecs_sig" | "gpccs_data" | "gpccs_sig") => "gm206",
+            _ if self.old() => "gm200",
             (_, "sw_bundle_init" | "sw_method_init") => "gp102",
             ("GP108", "fecs_bl" | "gpccs_bl" | "sw_ctx" | "sw_nonctx") => "gp107",
             ("GP107", _) => "gp107",
@@ -96,14 +110,17 @@ impl Model {
 /// Chi si accende con quale bit.
 const FIFO: u32 = 1 << 8;
 const GRID: u32 = 1 << 12;
+const PMU: u32 = 1 << 13;
 const SEC2: u32 = 1 << 14;
 const NVDEC: u32 = 1 << 15;
+/// I piccoli processori: gli ultimi due e, in un Maxwell, il PMU.
+const SMALL: [(&str, u32); 3] = [("SEC2", SEC2), ("NVDEC", NVDEC), ("PMU", PMU)];
 /// Il pezzo di memoria chiuso dai firmware.
 const SHUT: u64 = 256 << 10;
 
 /// I registri fuori dai motori: numero, valore iniziale, e quello che devono avere quando parte la coda, se
 /// non dipende da dove stanno le cose.
-const REGISTERS: [(u32, u32, Option<u32>); 27] = [
+const REGISTERS: [(u32, u32, Option<u32>); 22] = [
     // Interruzioni accese (qui, non dove si spengono), motori accesi, code accese.
     (0x160, 0x5000_0100, Some(0)),
     (0x164, 1, Some(0)),
@@ -116,24 +133,40 @@ const REGISTERS: [(u32, u32, Option<u32>); 27] = [
     (0x7_0000, 0, Some(0)),
     // Memoria: pagina per gli svuotamenti, tabelle, pagine per gli sbagli, misura, parti e banchi.
     (0x10_0c10, 0, None),
-    (0x10_0c14, 0x4_0007, Some(7)),
     (0x10_0c80, 0x9000_0001, Some(0x9000_1801)),
     (0x10_0cb8, 0, None),
     (0x10_0cbc, 0, None),
-    (0x10_0cec, 7, None),
     (0x10_0cc4, 0x6_0001, Some(1)),
     (0x10_0cc8, 0, None),
     (0x10_0ccc, 0, None),
-    (0x10_0cd0, 0, None),
     (0x10_0cd4, 0, None),
-    (0x10_0ce0, 0, None),
     (0x10_0800, 6, None),
     (0x10_0804, 3, None),
     (0x12_006c, 6, None),
     (0x61_9f04, 0, None),
     (0x61_0010, 0, None),
-    (0x61_1494, 0, None),
 ];
+
+/// E quelli che non hanno tutti: prima il Pascal, poi il Maxwell (la ROM, com'è fatta la memoria).
+fn registers(m: &Model) -> Vec<(u32, u32, Option<u32>)> {
+    let mut t = REGISTERS.to_vec();
+    if !m.old() {
+        t.extend([(0x10_0c14, 0x4_0007, Some(7)), (0x10_0cec, 7, None), (0x10_0cd0, 0, None), (0x10_0ce0, m.says, None), (0x61_1494, m.video[2], None)]);
+        return t;
+    }
+    t.extend([(0x61_0494, m.video[2], None), (0x8_8050, 0x101, Some(0x101)), (0x2_2438, m.parts.len() as u32, None), (0x2_2450, 2, None), (0x2_2458, 2, None)]);
+    let (mut gone, mut off) = (0, 0);
+    for (f, (caches, mb)) in (0..).zip(m.parts) {
+        gone |= (*caches == !0) as u32 * (1 << f);
+        t.push((0x2_1d70 + 4 * f, caches & 3 | 0x54, None));
+        for (k, mb) in (2 * f..).zip(mb) {
+            off |= (*mb == 0) as u32 * (1 << k);
+            t.push((0x11_020c + 0x1000 * k, if *mb == 0 { 0xbadf_1100 } else { *mb }, None));
+        }
+    }
+    t.extend([(0x2_1d38, gone, None), (0x2_1c14, off, None)]);
+    t
+}
 
 /// La fila delle code: ricomincia da capo quando si spegne. Tre lettori di comandi.
 fn queues() -> Vec<(u32, u32, Option<u32>)> {

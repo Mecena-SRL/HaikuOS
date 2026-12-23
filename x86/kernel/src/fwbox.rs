@@ -17,8 +17,8 @@ pub const ADRENO: &str = "gpu-adreno";
 pub const AR: &str = "wifi-ar9271";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
-/// veri dietro i collegamenti `nvidia/gp10x/...` di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 49] = [
+/// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
+const LIST: [(&str, &str, usize, &str); 72] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -28,8 +28,31 @@ const LIST: [(&str, &str, usize, &str); 49] = [
     (AMD, "navi14.tar.gz", 373534, "cc7378eb4c151ea111047000192f38ccc8ae31e84bd9bf7ae1f49d912c2ec21a"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
+    (NVIDIA, "gm200/acr/bl.bin", 832, "95102217121d14df98bffa514da5f8b8b399b20ff84add94686d3cdbc3bc3c61"),
+    (NVIDIA, "gm200/acr/ucode_load.bin", 10144, "784525cc24933ac218842f511a260ba8fc73b4a025f7aa32ae20beba370b832a"),
+    (NVIDIA, "gm200/acr/ucode_unload.bin", 1440, "cf9c7443d23a99e5738b137d32b0688d0760fe354cf5ddb0dbf328ee4307b953"),
     (NVIDIA, "gm200/gr/fecs_bl.bin", 576, "37c95ed4c0833e203e8f801bd4497c1d347d572dd04d681de6a1fcb4800b4ffd"),
+    (NVIDIA, "gm200/gr/fecs_data.bin", 1968, "689c2348ccab46050a1748a715bd86f06aec61346e74a3a59432bf50ef89b566"),
+    (NVIDIA, "gm200/gr/fecs_inst.bin", 16271, "88fac6547df03417052d89bdbb747de62eb316a3af997a23662ab7ac884427a0"),
+    (NVIDIA, "gm200/gr/fecs_sig.bin", 76, "e782a69c643e26d9da88454f183a0a046e244b130a695409632c805d41b44b30"),
     (NVIDIA, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
+    (NVIDIA, "gm200/gr/gpccs_data.bin", 2056, "f4f84433133cbba67ff9b4cc0c372a57335a2ff35f0e6b725c3c29114d04a31d"),
+    (NVIDIA, "gm200/gr/gpccs_inst.bin", 9768, "e100baad6e169964d916cbd14061fef72985fce974a4cd45de39194b2ba8328a"),
+    (NVIDIA, "gm200/gr/gpccs_sig.bin", 76, "d15acb810582e45f6f28acdbcaf769e04e23354178b3b0fcf88e08c445868464"),
+    (NVIDIA, "gm200/gr/sw_bundle_init.bin", 7616, "ce24333ec72b00bff1c199084f41a5b440d7294e2630b80e0256d96fceb060aa"),
+    (NVIDIA, "gm200/gr/sw_ctx.bin", 5592, "f927a5db47b8337509965d8921b50ee02d5209ec76cae49d9e3a467f2b4176c8"),
+    (NVIDIA, "gm200/gr/sw_method_init.bin", 10800, "4ba910789cf44bbda4e2b0e412ef18e55c817aef1351f71ff0b4992b42cc947d"),
+    (NVIDIA, "gm200/gr/sw_nonctx.bin", 1440, "7b662ec66a4dbdcb1f61499264c5eeffa28ced1687c0f39e7517c75d1ef1cb95"),
+    (NVIDIA, "gm204/gr/fecs_data.bin", 1968, "f90095f8ab5ea9988fa60432ba5acd573bde9985ed57bcc4a389e57fe7556024"),
+    (NVIDIA, "gm204/gr/fecs_sig.bin", 76, "d64c749f4f30521f1ef377255a96a78c7e668ebc87c60086a6c6a3620515ae2f"),
+    (NVIDIA, "gm204/gr/gpccs_data.bin", 2056, "61bf07170543b498928c4858db8680026e12243dc07a8ea3f23bd5967c8e9b20"),
+    (NVIDIA, "gm204/gr/gpccs_sig.bin", 76, "5468c8014552746a60710c9994c0260daf860778910a1f7b2160f22d2971d943"),
+    (NVIDIA, "gm206/acr/ucode_load.bin", 10144, "cba7bb686f096cd2c1375d044e0b5125cab8adbfc467e56c672902d202d4d404"),
+    (NVIDIA, "gm206/acr/ucode_unload.bin", 1440, "6e8a736bc9982a9edf3b62fd824acd3f0b21d913705abef09f47e7d9cfa7e58a"),
+    (NVIDIA, "gm206/gr/fecs_data.bin", 1968, "99da03d7b82c74c04dfaa64da89498749c1d28e3d1c90cac32f3543d62d6590a"),
+    (NVIDIA, "gm206/gr/fecs_sig.bin", 76, "2e29048d0ccd13f6245c1a8fc2e4e925dee504ff931aa4cc1f222d5f15ae7a4a"),
+    (NVIDIA, "gm206/gr/gpccs_data.bin", 2056, "3a65c0ff26354a646b04e9feb8d43cb52480dcfd11c31857f2689cb876807943"),
+    (NVIDIA, "gm206/gr/gpccs_sig.bin", 76, "e9053d8d043b5d82fc2bf15b67f696c46eb4e1483ae354cdfa0b19f64e9bd593"),
     (NVIDIA, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
     (NVIDIA, "gp102/acr/ucode_load.bin", 17152, "19c1a42ff984729a0b5be59fa678350e18ca77eb81cf50deea908d365b89ad08"),
     (NVIDIA, "gp102/gr/fecs_data.bin", 2256, "c8816970af174a4f5f8d80339fc3cfc0125bdae8d3421d74f3409a9194279e62"),

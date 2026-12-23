@@ -19,7 +19,7 @@ pub const MANIFEST: Manifest = Manifest {
     kind: Kind::Gpu,
     archs: &[Arch::X86_64],
     required: false,
-    bytes: 524 << 10,
+    bytes: 556 << 10,
     queue_depth: 8,
     deps: &[Kind::Memory],
 };
