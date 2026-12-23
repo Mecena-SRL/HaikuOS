@@ -7,7 +7,7 @@ fn main() {
     let (s, mut bank) = (vento::brano(), Bank::new());
     if let Ok(dir) = std::env::var("SUONI") {
         let (t, mut read) = (std::time::Instant::now(), |p: &str| std::fs::read(format!("{dir}/{p}")).ok());
-        bank.record(&s, &mut read);
+        bank.record(&s, None, &mut read);
         let n = bank.left();
         while bank.step(&mut read).is_some() {}
         // Più tasti e più tracce possono usare lo stesso campione: si conta una volta.
