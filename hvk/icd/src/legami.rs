@@ -53,7 +53,7 @@ pub unsafe extern "system" fn vkGetDescriptorSetLayoutSupport(_: VkDevice, i: *c
 /// Che gruppi vuole un programma, e quanti spostamenti ci sono prima di quelli di ogni gruppo.
 pub struct Disposizione {
     pub mobili: Vec<u32>,
-    pub legami: Legami,
+    pub legami: Arc<Legami>,
 }
 pub unsafe extern "system" fn vkCreatePipelineLayout(d: VkDevice, i: *const VkPipelineLayoutCreateInfo, _: Ali, p: *mut VkPipelineLayout) -> VkResult {
     let strati: Vec<Option<Arc<Strato>>> = fila((*i).pSetLayouts, (*i).setLayoutCount).iter().map(|&s| (s != 0).then(|| di::<Arc<Strato>>(s).clone())).collect();
@@ -65,7 +65,7 @@ pub unsafe extern "system" fn vkCreatePipelineLayout(d: VkDevice, i: *const VkPi
         mobili.push(primo + s.as_ref().map_or(0, |s| s.mobili));
     }
     debug_assert!(mobili.len() <= GRUPPI as usize + 1 && *mobili.last().unwrap() <= MOBILI && COSTANTI == 256);
-    *p = nuovo(Disposizione { mobili, legami });
+    *p = nuovo(Disposizione { mobili, legami: Arc::new(legami) });
     VK_SUCCESS
 }
 pub unsafe extern "system" fn vkDestroyPipelineLayout(_: VkDevice, p: VkPipelineLayout, _: Ali) {

@@ -2,7 +2,7 @@
 //! Le stesse funzioni scrivono la forma a due operandi (SSE, 4 fili) o quella a tre (AVX2, 8 fili).
 //!
 //! Registri vettoriali: `T0`..`T2` d'appoggio (`T0` è anche la maschera di `blendvps`), `EXEC` i
-//! fili accesi. `rdi` punta al quadro del lancio, `rbx` alle costanti.
+//! fili accesi. `rbp` punta al quadro del lancio, `rdi` a quello del vettore, `rbx` alle costanti.
 
 use alloc::vec::Vec;
 
@@ -20,6 +20,7 @@ pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
 pub const RDX: u8 = 2;
 pub const RBX: u8 = 3;
+pub const RBP: u8 = 5;
 pub const RSI: u8 = 6;
 pub const RDI: u8 = 7;
 
@@ -33,6 +34,12 @@ pub enum Level {
     /// Dal 2013: 8 fili per volta.
     Avx2,
 }
+impl Level {
+    /// Fili di un vettore.
+    pub fn lanes(self) -> usize {
+        if self == Level::Avx2 { 8 } else { 4 }
+    }
+}
 
 /// Secondo operando: registro, o memoria a `base + spostamento`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +49,7 @@ pub enum Rm {
     M(u8, i32),
     /// Base + indice.
     I(u8, u8),
-    /// Parola del filo `rdx` nel quadro: `rdi + rdx × 4 + spostamento`.
+    /// Parola del filo `rdx` nel quadro del lancio: `rbp + rdx × 4 + spostamento`.
     L(i32),
 }
 use Rm::{I, L, M};
@@ -190,7 +197,7 @@ impl Asm {
             }
             I(b, i) => self.bytes(&[4 | reg, i << 3 | b]),
             L(d) => {
-                self.bytes(&[0x84 | reg, 2 << 6 | RDX << 3 | RDI]);
+                self.bytes(&[0x84 | reg, 2 << 6 | RDX << 3 | RBP]);
                 self.bytes(&d.to_le_bytes());
             }
         }

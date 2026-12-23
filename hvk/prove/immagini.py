@@ -140,7 +140,8 @@ def legge(r, d, i):
     piccolo = cubo and m.misura(primo + livelli - 1)[0] == 1
     if piccolo and che == 'Gather': che = 'Zero' if ombra and tipo == 'CubeArray' else 'Grad'
     liscio = f in i.lisci and not piccolo; ing, rimp, tra = [r.randrange(2) if liscio else 0 for _ in range(3)]
-    pixel = tipo == '2D' and livelli == 1 and che == 'Lod' and not ombra and r.random() < 0.3
+    # Da un livello che non è il primo, coi punti in pixel, Mesa rende sempre uno.
+    pixel = tipo == '2D' and livelli == 1 and che == 'Lod' and not ombra and r.random() < 0.3 and not primo
     if pixel: rimp, tra = ing, 0
     bordi = [r.choice([2, 3] if pixel else range(5)) for _ in range(3)]; colore = r.choice([0, 2, 4]) + (1 if q else 0)
     piu, minimo = r.choice([(0.0, 0.0), (r.uniform(-1, 1), r.uniform(0, 2))]); massimo = r.choice([1000.0, minimo + r.uniform(0, 3)])
@@ -265,6 +266,7 @@ def copia(r, d, i):
             q = r.randint(1, A.livelli - l); t = [(sum(aspetti(f)), l, r.choice([q, vk.VK_REMAINING_MIP_LEVELS]) if l + q == A.livelli else q, s, k)]
             if a == 1:
                 v = [r.randrange(1 << 32) for _ in range(4)] if genere(f) else [r.uniform(-0.3, 1.3) for _ in range(4)]
+                if 'SFLOAT' in f: v = [round(x * 32) / 32 for x in v]  # i mezzi numeri Mesa li tronca
                 if genere(f) and not all(b == 32 for _, b, _ in vk.FORMATI[f][1]): v = [v & 0x3 for v in v]
                 C = vk.VkClearColorValue(**({'uint32': v} if genere(f) else {'float32': v})); d.esegui(lambda c: vk.vkCmdClearColorImage(c, A.m, GENERALE, C, 1, t))
             else: C = vk.VkClearDepthStencilValue(depth=r.random(), stencil=r.randrange(256)); d.esegui(lambda c: vk.vkCmdClearDepthStencilImage(c, A.m, GENERALE, C, 1, t))
