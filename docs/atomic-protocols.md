@@ -162,6 +162,7 @@ Il crate `fatfs/` (puro, no_std) riconosce le partizioni MBR, logiche e GPT, o u
 **Sicurezza della scrittura.** L'ordine è fisso, con la cache svuotata tra un passo e l'altro: volume segnato aperto, dati in cluster liberi, tabella, voce, cluster vecchi liberati, volume chiuso. Una chiavetta tolta a metà ha il file di prima o quello nuovo, mai un misto; può perdere un po' di spazio libero. Un volume lasciato aperto si controlla tutto prima di scriverci: se non è in ordine resta in sola lettura. Una chiavetta che si guarda soltanto non cambia di un byte. Dopo un trasferimento mai finito il disco non si usa più finché non lo si ricollega.
 
 **Velocità.** Un comando muove fino a 256 KB in TRB concatenati da 64 KB, e gli endpoint SuperSpeed usano la raffica dichiarata (`bMaxBurst`).
+Misura in QEMU su un file da 8 MB, tre volte, contro lo stesso kernel con comandi da 64 KB: scrittura 328 MB/s contro 306, lettura 536 contro 498 (+7-8%). La raffica in QEMU non conta. Su una chiavetta vera: **da verificare**.
 
 ## 9. Prova
 
