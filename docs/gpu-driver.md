@@ -36,7 +36,7 @@ Regole:
 ## 3. Scrivere un driver
 
 1. Crate puro (`gpudrv/`): registri dietro un tratto, memoria e orologio da `hgpu::host::Host`, provato sull'host con una scheda finta.
-   - Scheda vera (PCI o nel telefono): un `Engine` di `board.rs` (tabelle, programmi, comandi di un invio, coda) e una scheda finta che superi le dieci prove di `gpudrv/tests/banco` (`banco!`). Esempi: `amd.rs`, `intel.rs`, `nvidia.rs`, `adreno.rs`. Nel kernel bastano poche righe (`x86/kernel/src/agpu.rs`): `gpus::each` trova le schede e le mette nella federazione.
+   - Scheda vera (PCI o nel telefono): un `Engine` di `board.rs` (tabelle, programmi, comandi di un invio, coda) e una scheda finta che superi le undici prove di `gpudrv/tests/banco` (`banco!`). Esempi: `amd.rs`, `intel.rs`, `nvidia.rs`, `adreno.rs`. Nel kernel bastano poche righe (`x86/kernel/src/agpu.rs`): `gpus::each` trova le schede e le mette nella federazione.
    - Macchina virtuale, che parla in un altro modo: `virtio.rs` implementa `Gpu` da solo.
 2. Implementare il contratto, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
 3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima. La voce «HaikuOS (grafica di base)» del menu di avvio non accende nessuna scheda vera.

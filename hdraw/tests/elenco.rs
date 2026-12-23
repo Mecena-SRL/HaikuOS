@@ -427,6 +427,17 @@ fn una_tessera_affollata() {
     });
 }
 
+/// Dopo un vetro la prima voce di una tessera può essere una forma tonda a filo: negli angoli si vede ciò che c'era.
+#[test]
+fn una_forma_tonda_non_copre_gli_angoli() {
+    let tutto = Rect::new(0, 0, 256, 192);
+    due_pittori(2, |l, giro| {
+        l.metti(tutto, 255, Cosa::Piena { r: tutto, rad: 0, c: [0xFF10_2030, 0xFFE0_A040] });
+        l.metti(tutto, 255, Cosa::Vetro { r: Rect::new(6, 6 + giro, 40, 40), rad: 8, tinta: 0x60FF_FFFF, f: 6, passate: 2, n: 0 });
+        l.metti(tutto, 255, Cosa::Piena { r: Rect::new(128, 64, 128, 128), rad: 14, c: [0xFF30_60C0 + giro as u32; 2] });
+    });
+}
+
 /// Una scheda che sbaglia non dipinge, per veloce che sia.
 #[test]
 fn la_gara_guarda_anche_i_pixel() {

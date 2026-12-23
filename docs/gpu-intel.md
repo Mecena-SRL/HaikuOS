@@ -69,7 +69,7 @@ Da fare, dopo la prima prova su una scheda vera:
 
 QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 15 modelli. I registri tacciono se dorme, le voci vecchie delle tabelle restano finché non le si dice di dimenticarle, chi non vede la cache della CPU trova la RAM com'è, gli eventi arrivano tardi; comandi e stati si leggono dai bit e i programmi girano nel simulatore del §3.
 
-- Undici prove: le dieci uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, una scena 3D, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
+- Dodici prove: le undici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, una scena 3D, la scrivania, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
 - Guasti messi apposta nel driver, uno per volta: restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
 - Un errore vero, trovato il 22/12/2026 provando la scheda NVIDIA finta e corretto: se un programma fermo da 5 secondi finiva proprio mentre lo si buttava via, il driver poteva credere finiti anche gli invii dopo, e lasciar riusare la loro memoria troppo presto. Ora la scheda finta lo fa sempre.
 - `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.
