@@ -205,8 +205,8 @@ impl<H: Host, R: Regs> Hw<H, R> {
         let size = (v as u64 >> 4 & 0x3f) << (20 + (v & 0xf));
         self.size = if v >> 30 & 1 != 0 { size / 16 * 15 } else { size };
         // Il firmware tiene per sé l'inizio e la fine, e le uscite video ciò che dicono i loro registri: il
-        // testo dell'avvio, il loro stato, i loro comandi.
-        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB), self.size), screen].into();
+        // testo dell'avvio, il loro stato, i loro comandi. Ciò che le tabelle non mostrano non si usa.
+        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB).min(SEEN), self.size), screen].into();
         if self.io.r32(0x2_1c04) & 1 == 0 {
             for (at, on, len) in [(0x61_9f04, 9, MB), (0x61_0010, 9, 64 << 10), (0x61_1494, 1, PAGE)] {
                 let v = self.io.r32(at);
@@ -226,7 +226,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         let (from, to) = (best.0.next_multiple_of(BIG), best.1 / BIG * BIG);
         let window = self.io.r32(0x1704);
-        if self.size > SEEN || to < from + 2 * BLOCK || window >> 31 != 0 {
+        if to < from + 2 * BLOCK || window >> 31 != 0 {
             self.io.note(format_args!("memoria in un posto inatteso ({} MB, liberi da {} a {}, finestra {window:#x})", self.size / MB, from / MB, to / MB));
             return Err(Error::Unsupported);
         }

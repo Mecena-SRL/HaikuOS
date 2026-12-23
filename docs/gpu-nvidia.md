@@ -7,9 +7,8 @@
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
 | Traduttore dei nostri programmi (`hgpu/src/sm50.rs`) | Maxwell 2 e Pascal (SM 5.2-6.2) | fatto, provato in un simulatore |
-| Driver (`gpudrv/src/nvidia.rs`) | GTX 1060 (GP106) | fatto, provato su una scheda finta |
-| Driver | le altre Pascal | da fare: per GTX 1070 e 1080 (GP104) cambiano solo i firmware, per le altre anche qualche registro |
-| Driver | Maxwell 2 | da fare: altre tabelle delle pagine, altro avvio dei firmware |
+| Driver (`gpudrv/src/nvidia.rs`) | Pascal: GT 1030 (GP108), GTX 1050 (GP107), 1060 (GP106), 1070 e 1080 (GP104), 1080 Ti (GP102), e le Titan X, Quadro P e MX con gli stessi chip | fatto, provato su una scheda finta |
+| Driver | Maxwell 2, e il Pascal dei server (GP100) | da fare: altro avvio dei firmware; Maxwell 2 ha anche altre tabelle delle pagine |
 
 **Mai provato su una scheda vera.**
 
@@ -39,14 +38,15 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`). Nel kernel `
 | Comandi | `nvidia.rs` | una coda di calcolo, 8 invii in volo; niente interruzioni: la scheda scrive in RAM il numero dell'ultimo finito |
 
 - **Prima guardare, poi toccare.** Nome, memoria libera, firmware, elenco dei motori: se qualcosa non torna il driver rinuncia senza aver scritto niente, e resta lo schermo del firmware.
+- **Cinque chip, un driver.** Da uno all'altro cambiano quali firmware servono (`CHIPS`) e le misure del motore (`nvgr::topo::Chip`). GP107 e GP108, prima di ricevere i programmi firmati, vogliono il motore spento per 50 ms, se no poi può non rispondere: lo dice Linux.
 - **Schermo.** Resta quello acceso dal firmware del computer: la scheda ci copia dentro il rettangolo cambiato.
-- **Memoria della scheda.** Il driver sta nel pezzo libero più grande: lascia stare lo schermo, i primi 256 KB, l'ultimo MB e ciò che le uscite video dicono di usare. Per sé tiene 38 MB.
+- **Memoria della scheda.** Il driver sta nel pezzo libero più grande: lascia stare lo schermo, i primi 256 KB, l'ultimo MB e ciò che le uscite video dicono di usare. Per sé tiene 38 MB. Ne mostra 16 GB: di una scheda che ne ha 24 il resto non si usa.
 - **Confini fra programmi.** Tabelle, firmware e coda non li vede nessun programma. Lo stato del motore lo tocca solo il motore. I programmi si possono solo leggere ed eseguire.
 - **Un programma che non finisce** entro 5 secondi si butta via e il motore riparte: gli altri lavori si rifanno. Dopo tre volte di fila il driver spegne motore e tabelle: la scheda non arriva più alla RAM.
 - **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[nvidia]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 
-Da fare, dopo la prima prova su una scheda vera: le altre Pascal, copie col motore a parte, modi video, cambio di pagina senza strappi.
+Da fare, dopo la prima prova su una scheda vera: copie col motore a parte, modi video, cambio di pagina senza strappi.
 
 Da verificare sulla scheda:
 
@@ -56,25 +56,26 @@ Da verificare sulla scheda:
 
 ## 4. Prove del driver (`gpudrv/tests/nvidia.rs`)
 
-QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 3 modelli con unità, memoria, uscite video e code diverse.
+QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 5 modelli, uno per chip, con unità, memoria, uscite video e code diverse.
 
 - Vuole ogni pezzo dei firmware veri al suo posto, e i registri nell'ordine di Linux. Ciò che la CPU scrive nella memoria della scheda arriva tardi, e da ogni strada si vede solo il suo. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. I comandi si leggono dai bit, e i programmi girano nel simulatore del §2. I firmware non si eseguono: si guarda solo se sono quelli, e dove stanno.
-- Tredici prove: le nove uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 27 casi), una scheda senza schermo, la fila degli invii che gira, i firmware veri.
-- 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie.
+- Quattordici prove: le nove uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 27 casi), una scheda senza schermo, una da 24 GB, la fila degli invii che gira, i firmware veri.
+- I registri scritti per accendere il motore sono gli stessi di nouveau, compilato a parte e fatto girare con le stesse letture: 60 disposizioni di unità per GP104 e GP106, tutte e 12 quelle di GP107 e GP108, 5 di GP102 (`nvgr/tests`).
+- 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie. Altri 64 su ciò che cambia da un chip all'altro: scoperti tutti tranne uno, che non cambia niente.
 - La scheda finta ha trovato due errori veri del driver, corretti: un indirizzo sbagliato dato a SEC2, e voci vecchie delle tabelle mai fatte dimenticare. Un terzo stava nel driver Intel ([gpu-intel.md](gpu-intel.md) §5).
 
 Questo dice che il driver fa ciò che fa Linux, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
 
 ## 5. Firmware
 
-Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, 18 file, circa 200 KB, presi da linux-firmware e non modificati; il kernel ne controlla misura e impronta (`fwbox.rs`).
+Sono di NVIDIA, chiusi e firmati: senza, il motore di calcolo non parte. Ivan li ha permessi (3/12/2026), nella sandbox firmware ([firmware-sandbox.md](firmware-sandbox.md)). Stanno in `firmware/nvidia`, 43 file, circa 330 KB, presi da linux-firmware (commit `69bc1ab24120`) e non modificati, uno solo di quelli uguali; il kernel ne controlla misura e impronta (`fwbox.rs`).
 
 | Per chi | File |
 |---|---|
 | Chi controlla le firme (ACR, su SEC2) | `gp102/acr/{bl,ucode_load}.bin` |
 | SEC2 | `gp102/sec2/{desc,image,sig}-1.bin` |
-| Motore di calcolo (FECS e GPCCS) | `gm200/gr/*_bl.bin`, `gp102/gr/*_inst.bin`, `gp106/gr/*_{data,sig}.bin` |
-| Registri e stato di partenza | `gp102/gr/sw_*.bin` |
+| Motore di calcolo (FECS e GPCCS) | `{gm200,gp107}/gr/*_bl.bin` chi li avvia, `{gp102,gp104,gp107,gp108}/gr/*_inst.bin` i programmi, `gp10?/gr/*_{data,sig}.bin` dati e firme, ogni chip le sue |
+| Registri e stato di partenza | `{gp102,gp107}/gr/sw_*.bin` |
 | Memoria chiusa all'accensione (NVDEC) | `gp102/nvdec/scrubber.bin` |
 
 Licenza `LICENCE.nvidia`, sempre accanto ai file: si possono dare insieme a un sistema con licenza libera (HaikuOS è MIT o Apache 2.0), non modificati; vieta di tradurli e di guardarci dentro.

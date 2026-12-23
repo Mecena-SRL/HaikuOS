@@ -50,7 +50,7 @@ Regole:
 | Più schede insieme (`fusion/src/team.rs`) | tutto tranne l'orologio | schede finte, QEMU con virgl più processore |
 | Intel dall'8ª all'11ª ([gpu-intel.md](gpu-intel.md)) | tutto, sullo schermo del firmware | scheda finta che esegue i comandi (12 modelli) e strumento Intel, mai su scheda vera |
 | AMD Navi 10, 12 e 14 ([gpu-amd.md](gpu-amd.md)) | tutto, sullo schermo del firmware; per RDNA 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri aperti in QEMU, mai su scheda vera |
-| NVIDIA GTX 1060 ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware; per Maxwell 2 e le altre Pascal solo il traduttore | scheda finta che controlla ogni passo (3 modelli), firmware veri, mai su scheda vera |
+| NVIDIA Pascal, da GT 1030 a GTX 1080 Ti ([gpu-nvidia.md](gpu-nvidia.md)) | tutto, sullo schermo del firmware; per Maxwell 2 solo il traduttore | scheda finta che controlla ogni passo (5 modelli), firmware veri, mai su scheda vera |
 | Adreno 320 ([gpu-adreno.md](gpu-adreno.md)) | tutto; per le altre 3xx solo il traduttore | tablet finto che controlla ogni passo (4 stati), microcodici veri, mai su un tablet vero |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

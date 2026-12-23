@@ -1,7 +1,8 @@
-//! Registri iniziali di GR confrontati con `gf100_gr_init` di nouveau (funzioni `gp104_gr`):
-//! stesse scritture nello stesso ordine, con letture finte uguali nei due lati.
+//! Registri iniziali di GR confrontati con `gf100_gr_init` di nouveau (funzioni `gp104_gr` e
+//! `gp107_gr`; quelle di `gp102_gr` sono le prime): stesse scritture nello stesso ordine, con
+//! letture finte uguali nei due lati.
 use haiku_nvgr::init::{ctxctl, gr, Bar, Sizes};
-use haiku_nvgr::topo::{gpc_unit, Topo};
+use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GP104, GP107};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
 const CASES: &[(&[u32], usize, u64)] = &[
@@ -67,6 +68,22 @@ const CASES: &[(&[u32], usize, u64)] = &[
     (&[5, 4], 152, 0x4b14f9bc0e4410a9),
 ];
 
+/// Lo stesso per `gp107_gr`: ogni disposizione possibile.
+const SMALL: &[(&[u32], usize, u64)] = &[
+    (&[1], 74, 0x6defab785bad39f6),
+    (&[2], 82, 0x61e6f62d99b869e9),
+    (&[3], 90, 0x2a5119d55c295191),
+    (&[1, 1], 92, 0x177f8c8b370a1141),
+    (&[1, 2], 100, 0x48f4674056547a29),
+    (&[1, 3], 108, 0xe13dccb296224c99),
+    (&[2, 1], 100, 0x28af6908a12eae6b),
+    (&[2, 2], 108, 0x8bb5c883b35374df),
+    (&[2, 3], 116, 0x7f64fd925b0b3d3b),
+    (&[3, 1], 108, 0x61567c20da5f4ef5),
+    (&[3, 2], 116, 0x42fa6741b32d1c47),
+    (&[3, 3], 124, 0x69ea2179d5b86076),
+];
+
 struct Rec(String, usize);
 impl Bar for Rec {
     fn rd(&mut self, a: u32) -> u32 {
@@ -84,8 +101,8 @@ impl Bar for Rec {
     }
 }
 
-fn topo(tpc: &[u32]) -> Topo {
-    Topo::read(|r| match r {
+fn topo(chip: Chip, tpc: &[u32]) -> Topo {
+    Topo::read(chip, |r| match r {
         0x40_9604 => tpc.len() as u32,
         0x12_006c => 4,
         _ => (0..tpc.len())
@@ -103,9 +120,9 @@ fn topo(tpc: &[u32]) -> Topo {
 #[test]
 fn come_nouveau() {
     let nonctx = [(0x40_0804, 0x11), (0x40_6500, 0x22), (0x41_8800, 0x33)];
-    for &(tpc, n, h) in CASES {
+    for (chip, &(tpc, n, h)) in CASES.iter().map(|c| (GP104, c)).chain(SMALL.iter().map(|c| (GP107, c))) {
         let mut b = Rec(String::new(), 0);
-        gr(&mut b, &topo(tpc), nonctx.into_iter()).unwrap();
+        gr(&mut b, &topo(chip, tpc), nonctx.into_iter()).unwrap();
         let fnv = b.0.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
         assert_eq!((b.1, fnv), (n, h), "{tpc:?}\n{}", b.0);
     }
@@ -120,7 +137,7 @@ fn occupato() {
         fn wait_idle(&mut self) -> bool { false }
         fn poll(&mut self, _: u32, _: fn(u32) -> bool) -> Option<u32> { None }
     }
-    assert!(gr(&mut Busy, &topo(&[5, 5]), core::iter::empty()).is_err());
+    assert!(gr(&mut Busy, &topo(GP104, &[5, 5]), core::iter::empty()).is_err());
 }
 
 /// FECS finto: pronto dopo l'avvio, risponde ai metodi di misura in `0x409800`.
