@@ -311,8 +311,6 @@ pub struct Web {
     sopra: bool,
     /// Il suono del video che si sente: di quale, e la sua voce.
     nastro: (String, Nastro),
-    /// Misure, zoom e testo del sistema dell'ultima impaginazione.
-    vp: (i32, i32, usize, i32),
     zoom: usize,
     /// Grandezza del testo del sistema: le pagine la seguono (13 = 100%), come in GNOME.
     fs: i32,
@@ -405,7 +403,6 @@ impl Web {
             premuto: false,
             sopra: false,
             nastro: Default::default(),
-            vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
             page_r: Rect::default(),
@@ -1031,13 +1028,7 @@ impl Web {
     }
 
     fn draw_page(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
-        (self.page_r, self.fs) = (r, th.fs);
         let z = self.zoom_f();
-        if (r.w, r.h, self.zoom, self.fs) != self.vp {
-            self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.viewport = (r.w as f32 / z, r.h as f32 / z);
-            self.gen += 1;
-        }
         let d = p.dev(r);
         let scroll = self.b.scroll();
         // Finché la pagina nuova non ha niente da mostrare resta quella di prima, come in ogni browser.
@@ -1238,7 +1229,7 @@ impl Web {
     /// Trova o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let cmd = shortcut(k, m);
-        if k == Key::Esc && self.pending.take().is_some() {
+        if k == Key::Esc && (core::mem::take(&mut self.shield.open) || self.pending.take().is_some()) {
             return true;
         }
         if self.view() == View::Page && !self.bar.on && self.find.is_none() && !matches!(cmd, Some(TAB | PRIVATE)) {
@@ -1509,6 +1500,10 @@ impl App for Web {
             self.draw_side(cx, p, Rect::new(body.x, body.y, pw, body.h), t);
             body = Rect::new(body.x + pw, body.y, body.w - pw, body.h);
         }
+        // La pagina sa quanto è grande la finestra anche prima di arrivare.
+        (self.page_r, self.fs) = (body, th.fs);
+        let z = self.zoom_f();
+        self.b.viewport = (body.w as f32 / z, body.h as f32 / z);
         match self.view() {
             View::Page => {
                 self.draw_page(p, body, th);
@@ -1860,7 +1855,7 @@ impl App for Web {
     }
 
     fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
-        self.bar.on = false;
+        (self.bar.on, self.shield.open) = (false, false);
         let mut on = self.cells.iter().find(|c| c.0.contains(x, y)).map(|c| c.1.clone());
         self.figura.clear();
         if self.on_page(x, y) {

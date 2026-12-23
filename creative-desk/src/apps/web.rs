@@ -12,7 +12,7 @@ use alloc::vec;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use haiku_browser::app::BrowserApp;
 use haiku_browser::surface::RgbSurface;
-use haiku_gui::Key as GKey;
+use web::host::input::Mods as Insieme;
 use web::http::{Client, Connector, HttpError, Stream};
 
 /// Apre una connessione (host, porta, tls). Fornita dal kernel.
@@ -97,33 +97,54 @@ impl App for Web {
         }
         p.image(&self.shot, r, 0);
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        self.app.click(&mut self.client, x - self.org.0, y - self.org.1);
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+        self.app.down(&mut self.client, x - self.org.0, y - self.org.1, insieme(m));
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.app.wheel(-d);
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.app.hover(x - self.org.0, y - self.org.1, Insieme::default());
+    }
+    fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.app.up(x - self.org.0, y - self.org.1, Insieme::default());
+    }
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        self.app.hover(x - self.org.0, y - self.org.1, Insieme::default());
+        Cursor::Arrow
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        self.app.wheel(x - self.org.0, y - self.org.1, -d);
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        let c = &mut self.client;
-        match k {
-            Key::Char('l') | Key::Char('L') if m.cmd() => {
+        let name = match k {
+            Key::Char('l' | 'L') if m.cmd() => {
                 let l = self.app.layout();
-                self.app.click(c, l.address.x + 2, l.address.y + 2);
+                self.app.down(&mut self.client, l.address.x + 2, l.address.y + 2, Insieme::default());
+                return true;
             }
-            Key::Char('[') if m.cmd() => self.app.key(GKey::L),
-            Key::Char(']') if m.cmd() => self.app.key(GKey::R),
-            Key::Char(ch) if !m.cmd() => self.app.char(c, ch),
-            Key::Enter => self.app.char(c, '\r'),
-            Key::Backspace => self.app.char(c, '\u{8}'),
-            Key::Esc => self.app.char(c, '\u{1b}'),
-            Key::Up => self.app.key(GKey::Up),
-            Key::Down => self.app.key(GKey::Down),
-            Key::PgUp => self.app.key(GKey::PgUp),
-            Key::PgDn => self.app.key(GKey::PgDn),
-            Key::Home => self.app.key(GKey::Home),
-            Key::End => self.app.key(GKey::End),
+            Key::Char('[') if m.cmd() => "BrowserBack",
+            Key::Char(']') if m.cmd() => "BrowserForward",
+            Key::Char(c) => return self.app.key(&mut self.client, c.encode_utf8(&mut [0; 4]), insieme(m)),
+            Key::Enter => "Enter",
+            Key::Backspace => "Backspace",
+            Key::Esc => "Escape",
+            Key::Tab => "Tab",
+            Key::Up => "ArrowUp",
+            Key::Down => "ArrowDown",
+            Key::Left => "ArrowLeft",
+            Key::Right => "ArrowRight",
+            Key::PgUp => "PageUp",
+            Key::PgDn => "PageDown",
+            Key::Home => "Home",
+            Key::End => "End",
             _ => return false,
-        }
-        true
+        };
+        self.app.key(&mut self.client, name, insieme(m))
     }
+    /// La pagina vive: rete, script e animazioni fanno un passo.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        self.app.tick(&mut self.client, 1_767_225_600_000.0 + cx.now_ms as f64)
+    }
+}
+
+fn insieme(m: Mods) -> Insieme {
+    Insieme { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.sup }
 }
