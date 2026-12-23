@@ -16,3 +16,6 @@ hdraw = { path = "../hdraw" }
 
 [dev-dependencies]
 libc = "0.2"
+# Il server di prova per le connessioni sicure dei programmi del Mac.
+haiku-servertls = { path = "../servertls" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
