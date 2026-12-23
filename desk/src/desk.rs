@@ -316,6 +316,13 @@ fn tessera_accanto(h: i32) -> i32 {
     if h >= 20 { (h - 8).min(28) } else { 0 }
 }
 
+/// Il cerchio rosso che chiude, lo stesso del titolo, per le finestre che un'app apre al suo interno.
+/// Sta sempre in alto a sinistra.
+pub(crate) fn cerchio_chiudi(p: &mut Painter, cx: i32, cy: i32, sopra: bool) {
+    p.circle(cx, cy, 10, rgb(CTL_COL[0][sopra as usize]));
+    ctl_sign(p, 0, cx, cy, 20, 0, false, rgb(CTL_COL[0][3]));
+}
+
 /// La lista accanto a «Apri con ›»: le app per il file (la prima è quella che lo apre ora),
 /// «Usa sempre» acceso e l'ultimo punto del puntatore (per il triangolo che la tiene aperta).
 struct Accanto {
