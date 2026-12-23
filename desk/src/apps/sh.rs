@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh) | apt remove programma..."),
+    ("apt", "apt install programma... (di Ubuntu o Flathub) | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh, .flatpakref) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),

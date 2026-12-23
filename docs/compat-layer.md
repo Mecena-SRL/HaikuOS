@@ -42,6 +42,14 @@ pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, 
 perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
 programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
 
+**Flathub** (`apps/officina/src/flatpak.rs`), per quello che in Ubuntu non c'è (Komikku): il nome corto o intero, il link
+`flathub.org/apps/…` o un `.flatpakref`. Leggiamo noi il loro archivio (OSTree): l'elenco, il commit con la firma (chiavi di Flathub
+fissate dentro), i blocchi compressi già pronti (`deltas`), e di ogni file si controlla l'impronta. L'app sta in `app/`, la base su cui è
+fatta (`org.gnome.Platform` e simili) in `usr/`, tutto nello stesso file; delle lingue si prende l'italiano. Le variabili le dicono la
+base e l'app (`[Environment]`). Niente pacchetti di Ubuntu mescolati. **Ancora no:** le app che si scaricano da un altro sito mentre si
+installano (`[Extra Data]`: lo dice), il 3D di Mesa e Xwayland dentro queste app. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
+
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
 non parte mai durante l'installazione. I file vanno in `opt/nome`, scheda e icona dove le cercano tutti; le librerie che un AppImage dà
 per scontate (`DI_CASA`: caratteri, X11, OpenGL, suono) sono sempre quelle di Ubuntu, anche se ne porta una sua. Provati: Scribus
