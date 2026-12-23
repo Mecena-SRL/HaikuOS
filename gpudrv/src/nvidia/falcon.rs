@@ -487,8 +487,6 @@ impl<H: Host, R: Regs> Hw<H, R> {
         let mut done = Ok(());
         if *shut {
             done = self.guard(f, &files.free, ram, Some((seal, false)));
-            self.io.w32(f.at + 4, 0x10);
-            *shut = done.is_err();
         }
         if on && done.is_ok() {
             done = self.shut(files, f, seal, ram);

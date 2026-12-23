@@ -230,7 +230,7 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.size = self.sum();
         // Il firmware tiene per sé l'inizio e la fine, e le uscite video ciò che dicono i loro registri: il
         // testo dell'avvio, il loro stato, i loro comandi. Ciò che le tabelle non mostrano non si usa.
-        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB).min(seen(self.old)), self.size), screen].into();
+        let mut used: Vec<_> = [(0, 256 << 10), (self.size.saturating_sub(MB).min(seen(self.old)), u64::MAX), screen].into();
         if self.io.r32(0x2_1c04) & 1 == 0 {
             for (at, on, len) in [(0x61_9f04, 9, MB), (0x61_0010, 9, 64 << 10), (if self.old { 0x61_0494 } else { 0x61_1494 }, 1, PAGE)] {
                 let v = self.io.r32(at);

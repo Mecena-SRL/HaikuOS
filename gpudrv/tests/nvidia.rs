@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
 use blake2::{Blake2s256, Digest};
-use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines};
+use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::conform;
 use haiku_gpudrv::nvidia::{knows, Card, Nvidia, Regs};
@@ -72,8 +72,8 @@ const MODELS: [Model; 8] = [
     Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, parts: &[], size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
     // GTX 960; GTX 970, con una cache spenta e la memoria che serviva lei più lenta; GTX 980 Ti.
     Model { chip: ("GM206", 0x1260_00a1), gpcs: &[4, 4], says: 0, parts: &[(0, [32, 32]), (0, [64, 0])], size: 128 * MB, frame: MB - 0x1000, video: [0x7_f009, 0x7_e009, 0x7_dff1], blind: false, list: 2, proto: true, closed: false, alone: false, queue: (0, 0), image: 0x7_1800, free: 84 },
-    Model { chip: ("GM204", 0x1240_00a1), gpcs: &[4, 3, 3, 3], says: 0, parts: &[(0, [20, 20]), (0, [20, 20]), (2, [20, 20]), (0, [20, 20])], size: 140 * MB, frame: 60 * MB + 0x300, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x9_0000, free: 38 },
-    Model { chip: ("GM200", 0x1200_00a1), gpcs: &[4, 4, 4, 4, 3, 3], says: 0, parts: &[(0, [16, 16]), (!0, [77, 77]), (0, [32, 0]), (3, [9, 9]), (0, [0, 32]), (0, [16, 16]), (0, [16, 16])], size: 160 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 4, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x3_0400, free: 116 },
+    Model { chip: ("GM204", 0x1240_00a1), gpcs: &[4, 3, 3, 3], says: 0, parts: &[(0, [20, 20]), (0, [20, 20]), (2, [20, 20]), (0, [20, 20])], size: 140 * MB, frame: 130 * MB + 0x300, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x9_0000, free: 84 },
+    Model { chip: ("GM200", 0x1200_00a1), gpcs: &[4, 4, 4, 4, 3, 3], says: 0, parts: &[(0, [16, 16]), (!0, [77, 77]), (0, [28, 0]), (3, [9, 9]), (0, [0, 32]), (0, [0, 0]), (0, [16, 16]), (0, [16, 16])], size: 140 * MB, frame: 3 * MB, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 4, proto: false, closed: false, alone: false, queue: (0, 0), image: 0x3_0400, free: 96 },
 ];
 
 impl Model {
@@ -311,7 +311,7 @@ fn rom(m: &Model) -> (Vec<u8>, Fan, Vec<(u32, u32)>) {
     let mut noise = |n: usize| (0..n / 4).map(|_| dice.next()).collect::<Vec<u32>>();
     let bytes = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     // Tipo, firme, byte veri; byte e fine come dice lei; se NVIDIA li corregge.
-    let images = [(0, 0xaa55, 0x5249_4350, 0x1400, 0x1000, 1, true), (3, 0xaa55, 0x5249_4350, 0x800, 0x800, 0, false), (0xe0, 0x4e56, 0x5344_504e, 0x2200, 0x400, 1, true), (0x70, 0xbb77, 0x5349_4752, 0x600, 0x600, 0, false)];
+    let images = [(0, 0xaa55, 0x5249_4350, 0x1400, 0x1000, 1, true), (3, 0xaa55, 0x5249_4350, 0x800, 0x800, 0, false), (0xe0, 0x4e56, 0x5344_504e, 0x2200, 0x400, 1, true), (0x70, 0xbb77, 0x5349_4752, 0x600, 0x600, 0, true)];
     let version = ["GM200", "GM204", "GM206"].iter().position(|n| *n == m.chip.0).unwrap();
     let start = if version > 0 { 0x1400 } else { 0 };
     let mut b = bytes(&noise(0x8000));
@@ -361,6 +361,8 @@ fn rom(m: &Model) -> (Vec<u8>, Fan, Vec<(u32, u32)>) {
     put(three + 0x1000, 1, &[0x10, 12, n, more]);
     put(three + 0x100c, 4, &v.iter().map(|w| *w as usize).collect::<Vec<_>>());
     let at = [(0x41_9ed8, 0x41_9ee0), (0x41_9ad0, 0x41_9ad4), (0x41_9ae0, 0x41_9ae4), (0x41_9af0, 0x41_9af4), (0x41_9af8, 0x41_9afc)];
+    // Dell'ultima si legge una pagina per sapere com'è fatta; dopo di lei più niente.
+    b.truncate(base[3] + PAGE as usize);
     let calm = at.iter().zip(&v[..n]).flat_map(|((how, what), v0)| [(*how, *v0)].into_iter().chain(v[n..].iter().map(|v| (*what, *v)))).collect();
     (b, fan, calm)
 }
@@ -898,6 +900,9 @@ impl Dev {
             }
         }
         assert!(own.iter().all(|at| hidden.range(at..&(at + self.wide())).next().is_none()), "i programmi vedono ciò che è del driver");
+        // E vedono tutta la memoria libera, lo schermo, e ciò che il driver tiene fra i 10 e i 38 MB.
+        let screen = (self.m.frame + PITCH as u64 * HIGH as u64).div_ceil(2 * MB) - self.m.frame / (2 * MB);
+        assert_eq!(own.len() as u64 * self.wide(), (self.m.free + 28 + 2 * screen) * MB);
         n
     }
 }
@@ -927,6 +932,7 @@ impl Dev {
             0x30_0000..=0x3f_ffff if self.m.old() => {
                 assert_eq!(self.regs[&0x8_8050] & 1, 0, "la ROM non si lascia leggere");
                 let i = (at & 0xf_ffff) as usize;
+                assert!(self.rom.is_empty() || i < self.rom.len(), "letta la ROM oltre la fine");
                 return self.rom.get(i..i + 4).map_or(!0, |b| word(b, 0) as u32);
             }
             0x8_4000..=0x8_4fff if !self.m.old() => return self.ask(1, at & 0xfff),
@@ -1185,7 +1191,8 @@ impl Dev {
                 if self.hears("spazio") {
                     self.after(unit, 100, move |d| {
                         d.falcons[k].bound = 5;
-                        d.falcons[k].regs.insert(8, 8);
+                        // Il PMU non avvisa.
+                        d.falcons[k].regs.insert(8, if k == 2 { 0 } else { 8 });
                     });
                 }
                 return;
@@ -1621,8 +1628,10 @@ impl Dev {
         let list = |name: &str, step| pairs(self.m.file(name), step);
         let find = |from: usize, want: &[(u32, u32)]| from + g.log[from..].windows(want.len()).position(|w| w == want).expect("un elenco non è arrivato intero");
         let mut at = find(0, &list("sw_nonctx", 8));
-        if !self.calm.is_empty() {
-            at = find(at, &self.calm);
+        if self.m.old() {
+            at = if self.calm.is_empty() { at } else { find(at, &self.calm) };
+            // Undici li dà già l'elenco di NVIDIA.
+            assert_eq!(g.log.iter().filter(|w| matches!(w.0, 0x41_9ad0..=0x41_9afc | 0x41_9ed8..=0x41_9ee0)).count(), 11 + self.calm.len());
         }
         find(at, &list("sw_ctx", 12));
         assert!(g.bundles == list("sw_bundle_init", 8) && g.methods == list("sw_method_init", 8));
@@ -1953,7 +1962,7 @@ impl Dev {
         assert_eq!([s(0x77c), s(0x214)], [0xff << 24, 0xfe << 24]);
         let (stack, one, code) = (pair(s(0x794), s(0x790)), pair(s(0x2e8), s(0x2e4)), pair(s(0x160c), s(0x1608)));
         assert_eq!([s(0x2f0), s(0x2f4), s(0x2ec), s(0x2f8)], [s(0x2e4), s(0x2e8), 0xff, 0xff]);
-        assert!(one % 0x8000 == 0 && one >= 64 * room as u64 && stack % 0x2_0000 == 0);
+        assert!(one % 0x8000 == 0 && one == (64 * room as u64).next_multiple_of(0x8000) && stack % 0x2_0000 == 0);
         let n = self.m.gpcs.iter().sum::<u32>() as u64;
         for va in (stack..stack + n * one).step_by(PAGE as usize) {
             assert!(matches!(self.place(top, va, How::Write), Own(_)));
@@ -2266,6 +2275,22 @@ fn ventola() {
     g.submit(0, &[Cmd::Fill { dst: banco::all(m, 1), value: 1 }], &[], p).unwrap();
     assert_eq!(banco::until(&mut g, lines, p).last(), Some(&Error::Lost));
     assert!(f.0.borrow().cooled() && f.0.borrow().notes.iter().any(|n| n.starts_with("PMU rifiuta il programma firmato")));
+
+    // Ciò che la ROM scrive in un modo che non si conosce non si usa: le voci dell'indice, le tabelle.
+    for (at, v, fan) in [(0x21c, 1, false), (0x21d, 3, false), (0x216, 1, true), (0x217, 0x60, true), (0x2c00, 0x20, true)] {
+        let f = <Fake as banco::Fake>::new(5);
+        {
+            let mut d = f.0.borrow_mut();
+            d.rom[0x1400 + at] = v;
+            if fan {
+                d.calm = vec![];
+            } else {
+                d.fan = None;
+            }
+        }
+        assert_eq!(conform::run(&mut banco::Fake::power(&f, lines).unwrap(), lines, 3, &|| f.now_us()), Ok(()));
+        assert!(f.0.borrow().cooled());
+    }
 }
 
 /// Una scheda che non è collegata a nessuno schermo, e che non ha nemmeno dove collegarlo.
@@ -2292,17 +2317,22 @@ fn la_fila_gira() {
     assert!(f.0.borrow().taken > 1024);
 }
 
-/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede. Di un Maxwell si
-/// vede tutta: al massimo 12 GB, e l'ultimo MB non è del driver.
+/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede: 16 GB, 12 in un
+/// Maxwell. Se si vede tutta, l'ultimo MB non è del driver. E molta RAM, che vuole più di una tabella.
 #[test]
 fn memoria_enorme() {
     for m in [
         Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] },
         Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, free: (12 << 10) - 2 - 4 - 38, ..MODELS[7] },
+        Model { parts: &[(0, [2048; 2]); 6], size: 24 << 30, free: (12 << 10) - 4 - 38, ..MODELS[7] },
     ] {
         let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(m)))))), banco::lines());
         let mut g = banco::Fake::power(&f, lines).unwrap();
         assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+        let (big, end) = (g.alloc(130 * MB, Heap::Shared).unwrap(), 130 * MB - PAGE);
+        banco::run(&mut g, lines, &[Cmd::Fill { dst: Span { mem: big, off: end, len: PAGE }, value: 7 }]);
+        assert!(g.map(big).unwrap()[end as usize..].chunks(4).all(|v| v == 7u32.to_le_bytes()));
+        banco::Fake::held(&f);
     }
 }
 
