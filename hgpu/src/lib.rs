@@ -24,6 +24,8 @@ pub mod kernels;
 pub mod math;
 pub mod op;
 pub mod opt;
+#[cfg(target_arch = "x86_64")]
+mod pieces;
 pub mod rdna;
 pub mod resize;
 pub mod rgba32;

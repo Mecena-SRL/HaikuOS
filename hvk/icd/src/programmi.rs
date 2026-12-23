@@ -1,30 +1,43 @@
-//! I programmi dell'app: moduli SPIR-V letti una volta, e tradotti quando si sa come verranno usati.
+//! I programmi dell'app: moduli SPIR-V letti una volta, e tradotti quando si sa come verranno usati e che immagini leggono.
 use crate::disegni::Grafica;
 use crate::istanza::Dispositivo;
 use crate::legami::Disposizione;
 use crate::vk::*;
 use crate::{attaccata, butta, di, dire, fila, nuovo, Ali};
+use h3d::immagini::{vera, COME};
 use haiku_gpu::hal::{Gpu, Pipe};
 use haiku_gpu::typed::Shader;
+use hvk::calcolo::{calcolo, Legami, Note, DESCRITTORE, GRUPPI};
 use hvk::modulo::{Errore, Modulo};
 use hvk::programma::Programma;
 use std::ffi::{c_void, CStr};
+use std::sync::{Arc, Mutex};
 
 /// Un modulo letto, o perché non va: lo si dice quando qualcuno lo usa.
-struct Letto(Result<Modulo, Errore>);
+struct Letto(Result<Arc<Modulo>, Errore>);
 pub unsafe extern "system" fn vkCreateShaderModule(_: VkDevice, i: *const VkShaderModuleCreateInfo, _: Ali, m: *mut VkShaderModule) -> VkResult {
     *m = nuovo(leggi(&*i));
     VK_SUCCESS
 }
 unsafe fn leggi(i: &VkShaderModuleCreateInfo) -> Letto {
-    Letto(Modulo::leggi(fila(i.pCode, (i.codeSize / 4) as u32).to_vec()))
+    Letto(Modulo::leggi(fila(i.pCode, (i.codeSize / 4) as u32).to_vec()).map(Arc::new))
 }
 pub unsafe extern "system" fn vkDestroyShaderModule(_: VkDevice, m: VkShaderModule, _: Ali) {
     butta::<Letto>(m);
 }
 
-/// Un passo di una pipeline: il programma con le sue costanti, passato a `f`.
-pub unsafe fn passo<T>(s: &VkPipelineShaderStageCreateInfo, f: impl FnOnce(&Programma) -> Result<T, Errore>) -> Result<T, Errore> {
+/// Un programma col suo modulo: l'app può buttarlo appena ha la pipeline, a noi serve finché c'è da tradurre.
+pub struct Tenuto {
+    p: Programma<'static>,
+    _modulo: Arc<Modulo>,
+}
+impl Tenuto {
+    pub fn p(&self) -> &Programma<'_> {
+        &self.p
+    }
+}
+/// Un passo di una pipeline: il programma con le sue costanti.
+pub unsafe fn passo(s: &VkPipelineShaderStageCreateInfo) -> Result<Tenuto, Errore> {
     // Il modulo può non esserci: allora il programma è attaccato alla richiesta.
     let suo;
     let letto = match attaccata::<VkShaderModuleCreateInfo>(s.pNext, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) {
@@ -35,7 +48,9 @@ pub unsafe fn passo<T>(s: &VkPipelineShaderStageCreateInfo, f: impl FnOnce(&Prog
         _ if s.module == 0 => return Err(Errore::Rotto("un passo senza programma")),
         _ => di::<Letto>(s.module),
     };
-    let m = letto.0.as_ref().map_err(|e| *e)?;
+    let modulo = letto.0.as_ref().map_err(|e| *e)?.clone();
+    // SAFETY: il modulo sta fermo dove è nato, e chi lo guarda muore prima di lui.
+    let m: &'static Modulo = &*Arc::as_ptr(&modulo);
     let (nome, modello) = (CStr::from_ptr(s.pName).to_bytes(), s.stage.trailing_zeros());
     let ingresso = m.ingressi.iter().find(|i| i.nome.as_bytes() == nome && i.modello == modello).ok_or(Errore::Rotto("ingresso sconosciuto"))?;
     let mut costanti = Vec::new();
@@ -47,7 +62,62 @@ pub unsafe fn passo<T>(s: &VkPipelineShaderStageCreateInfo, f: impl FnOnce(&Prog
             costanti.push((e.constantID, u32::from_le_bytes(v)));
         }
     }
-    f(&Programma::nuovo(m, ingresso, &costanti)?)
+    Ok(Tenuto { p: Programma::nuovo(m, ingresso, &costanti)?, _modulo: modulo })
+}
+
+/// Le versioni di un programma: una per ogni modo in cui sono fatte le immagini che legge, tradotta la prima volta che serve.
+pub struct Versioni<T> {
+    /// Le parole dei gruppi che dicono dove sta scritto.
+    servono: Vec<(u32, u32)>,
+    fatte: Mutex<Vec<Versione<T>>>,
+}
+/// Come sono fatte le immagini, e il programma: niente se non si traduce.
+type Versione<T> = (Vec<u32>, Option<Box<T>>);
+/// Un'immagine di cui non si sa niente.
+const IGNOTA: u32 = !0;
+/// Di più non se ne fanno: chi viene dopo usa quella che va bene per tutti.
+const MASSIMO: usize = 32;
+impl<T> Versioni<T> {
+    /// `note` ha visto passare il programma. Se non legge immagini la versione è una sola: si fa subito.
+    pub fn nuove(note: Note, fai: impl FnOnce() -> Result<T, Errore>) -> Result<Versioni<T>, Errore> {
+        let servono: Vec<_> = note.servono.into_inner().into_iter().collect();
+        let fatte = if servono.is_empty() { vec![(Vec::new(), Some(Box::new(fai()?)))] } else { Vec::new() };
+        Ok(Versioni { servono, fatte: Mutex::new(fatte) })
+    }
+    /// Quella per le immagini legate adesso.
+    pub fn scegli(&self, d: &Dispositivo, gruppi: &[u32; GRUPPI as usize], fai: impl FnOnce(&Note) -> Result<T, Errore>) -> Option<&T> {
+        let mut come: Vec<u32> = self.servono.iter().map(|&(g, p)| d.come(gruppi[g as usize] + p, p % DESCRITTORE != 0)).collect();
+        let mut fatte = self.fatte.lock().unwrap();
+        let mut k = fatte.iter().position(|v| v.0 == come);
+        if k.is_none() && fatte.len() >= MASSIMO {
+            come.fill(IGNOTA);
+            k = fatte.iter().position(|v| v.0 == come);
+        }
+        let k = k.unwrap_or_else(|| {
+            let valori = self.servono.iter().copied().zip(come.iter().copied()).filter(|v| v.1 != IGNOTA).collect();
+            let t = fai(&Note { valori, ..Default::default() }).inspect_err(|e| dire(|| format!("programma non tradotto: {e:?}"))).ok();
+            fatte.push((come, t.map(Box::new)));
+            fatte.len() - 1
+        });
+        // SAFETY: una versione sta ferma nella sua scatola finché c'è la pipeline.
+        fatte[k].1.as_deref().map(|t| unsafe { &*(t as *const T) })
+    }
+    pub fn libera(self, f: impl FnMut(T)) {
+        self.fatte.into_inner().unwrap().into_iter().filter_map(|v| v.1.map(|t| *t)).for_each(f);
+    }
+}
+impl Dispositivo {
+    /// Com'è fatta un'immagine, o come la si legge: la parola `p` di un descrittore dice dove sta scritto.
+    fn come(&self, p: u32, lettore: bool) -> u32 {
+        // SAFETY: parole della nostra memoria. Chi usa un descrittore non può cambiarlo finché non ha finito.
+        let leggi = |p: u32| if (p as u64) < self.lunga / 4 { unsafe { self.parole(p, 1)[0] } } else { IGNOTA };
+        match leggi(p) {
+            // Mai scritto: forse il programma non lo guarda.
+            0 | IGNOTA => IGNOTA,
+            posto if lettore => leggi(posto),
+            posto => Some(leggi(posto.saturating_add(COME))).filter(|v| vera(*v)).unwrap_or(IGNOTA),
+        }
+    }
 }
 impl Dispositivo {
     pub fn traduci(&self, s: &Shader) -> Result<Pipe, Errore> {
@@ -57,9 +127,26 @@ impl Dispositivo {
 }
 
 pub enum Pipeline {
-    /// Un calcolo, e quanti fili ha un suo blocco.
-    Calcolo { pipe: Pipe, blocco: u32 },
+    Calcolo(Calcolo),
     Disegno(Grafica),
+}
+pub struct Calcolo {
+    programma: Tenuto,
+    legami: Arc<Legami>,
+    versioni: Versioni<Pipe>,
+    /// Quanti fili ha un suo blocco.
+    pub blocco: u32,
+}
+impl Calcolo {
+    unsafe fn nuovo(d: &Dispositivo, i: &VkComputePipelineCreateInfo) -> Result<Calcolo, Errore> {
+        let (programma, legami, note) = (passo(&i.stage)?, di::<Disposizione>(i.layout).legami.clone(), Note::default());
+        let s = calcolo(programma.p(), &legami, &note)?;
+        let blocco = s.code().map_err(|_| Errore::Grande)?.block();
+        Ok(Calcolo { programma, legami, versioni: Versioni::nuove(note, || d.traduci(&s))?, blocco })
+    }
+    pub fn pipe(&self, d: &Dispositivo, gruppi: &[u32; GRUPPI as usize]) -> Option<&Pipe> {
+        self.versioni.scegli(d, gruppi, |note| d.traduci(&calcolo(self.programma.p(), &self.legami, note)?))
+    }
 }
 /// Fa le pipeline di un elenco. Chi non riesce resta a zero.
 pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -> Result<Pipeline, Errore>) -> VkResult {
@@ -75,17 +162,14 @@ pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -
 }
 pub unsafe extern "system" fn vkCreateComputePipelines(d: VkDevice, _: VkPipelineCache, n: u32, i: *const VkComputePipelineCreateInfo, _: Ali, p: *mut VkPipeline) -> VkResult {
     let d = di::<Dispositivo>(d as u64);
-    tutte(i, n, p, |i| {
-        let s = passo(&i.stage, |p| hvk::calcolo::calcolo(p, &di::<Disposizione>(i.layout).legami))?;
-        Ok(Pipeline::Calcolo { pipe: d.traduci(&s)?, blocco: s.code().map_or(1, |c| c.block()) })
-    })
+    tutte(i, n, p, |i| Calcolo::nuovo(d, i).map(Pipeline::Calcolo))
 }
 pub unsafe extern "system" fn vkDestroyPipeline(d: VkDevice, p: VkPipeline, _: Ali) {
     if p != 0 {
         let mut gpu = di::<Dispositivo>(d as u64).gpu.clone();
         match *Box::from_raw(p as *mut Pipeline) {
-            Pipeline::Calcolo { pipe, .. } => _ = gpu.drop_pipeline(pipe),
-            Pipeline::Disegno(g) => g.programma.libera(&mut gpu),
+            Pipeline::Calcolo(c) => c.versioni.libera(|p| _ = gpu.drop_pipeline(p)),
+            Pipeline::Disegno(g) => g.versioni.libera(|p| p.libera(&mut gpu)),
         }
     }
 }

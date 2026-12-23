@@ -148,13 +148,14 @@ impl Formato {
     }
 }
 
-/// Dalla curva di sRGB alla luce vera, e ritorno.
+/// Dalla curva di sRGB alla luce vera, e ritorno: polinomi al posto delle potenze. L'errore è un ventesimo di gradino degli 8 bit
+/// all'andata e un centesimo al ritorno; zero e uno restano tali.
 pub fn lineare<'a>(c: F<'a>) -> F<'a> {
-    c.lt(0.04045).sel(c * (1.0 / 12.92), potenza((c + 0.055) * (1.0 / 1.055), 2.4))
+    c.lt(0.04045).sel(c * (1.0 / 12.92), polinomio(c, [-0.10985308, 0.5157424, 0.5654126, 0.027618604, 0.0010795016]))
 }
 pub fn curva<'a>(c: F<'a>) -> F<'a> {
-    c.lt(0.0031308).sel(c * 12.92, potenza(c, 1.0 / 2.4) * 1.055 - 0.055)
+    c.lt(0.0031308).sel(c * 12.92, polinomio(c.sqrt().sqrt(), [0.07847157, -0.32902765, 1.1175414, 0.19781598, -0.06480132]))
 }
-fn potenza<'a>(x: F<'a>, e: f32) -> F<'a> {
-    (x.log2() * e).exp2()
+fn polinomio<'a>(x: F<'a>, c: [f32; 5]) -> F<'a> {
+    c[2..].iter().fold(x * c[0] + c[1], |v, k| v * x + *k)
 }

@@ -2,7 +2,7 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod caso;
 mod exec;
-use caso::{caso, Taste};
+use caso::{blocchi, caso, Taste};
 use exec::{levels, Exec};
 use haiku_gpu::jit::Level;
 use haiku_gpu::{cpu, AtomOp, Error, Mem, Program, UnOp};
@@ -30,6 +30,33 @@ fn programmi_a_caso_come_l_interprete() {
         }
     }
     assert_eq!(bad, 0);
+}
+
+/// Programmi a blocchi: gli stessi bit, e chi legge fuori posto si nota solo se qualcuno ci passa davvero.
+#[test]
+fn blocchi_a_caso_come_l_interprete() {
+    let one = std::env::var("SEME").ok().map(|s| s.parse::<u64>().unwrap());
+    let (mut bad, mut out_of) = (0, 0u64);
+    let seeds = std::env::var("SEMI").ok().map_or(1500, |s| s.parse().unwrap());
+    for seed in one.map_or(0..seeds, |s| s..s + 1) {
+        let c = blocchi::blocchi(seed);
+        let (block, threads) = (c.p.block, 3 * c.p.block);
+        let want = blocchi::want(&c, threads);
+        out_of += want.is_none() as u64;
+        for level in levels() {
+            let e = Exec::new(c.p.code().unwrap(), level);
+            let [mut out, mut all] = c.start(threads);
+            let r = [(block, 2 * block), (0, block)].map(|(first, n)| e.run(&c.params, &mut [&mut c.input.clone(), &mut out, &mut all], first, n));
+            let d = want.as_ref().and_then(|w| c.differ(w, &[out, all], 0.0));
+            let r = r[0].and(r[1]);
+            if r != if want.is_some() { Ok(()) } else { Err(Error::OutOfBounds) } || d.is_some() {
+                bad += 1;
+                eprintln!("seme {seed}, blocco {block}, {level:?}: {r:?} {d:?}");
+            }
+        }
+    }
+    assert_eq!(bad, 0);
+    assert!(one.is_some() || (seeds / 50..seeds / 2).contains(&out_of), "{out_of} fuori posto");
 }
 
 /// Ogni filo legge una parola e la riscrive, in fila, tutti la stessa o ognuno la sua, anche fuori
