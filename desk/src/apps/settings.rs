@@ -58,7 +58,7 @@ const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
-    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere e mouse senza filo"),
+    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere, mouse, gamepad e cuffie senza filo"),
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
@@ -202,7 +202,7 @@ const MARK: u16 = 1103;
 const FOUND: u16 = 4000;
 /// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
 const LUCI: u16 = 2200;
-/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini.
+/// Bluetooth: interruttore, cerca, sì, no, scarica il programma; da 10 gli abbinati, da 40 i vicini, da 72 collega o scollega un abbinato.
 const BT: u16 = 2100;
 
 pub struct Settings {
@@ -641,9 +641,15 @@ impl Settings {
                     0 => b::accendi(!b::acceso()),
                     1 => b::cerca(),
                     n @ (2 | 3) => b::rispondi(n == 2),
+                    4 => b::scarica(),
                     n @ 10..=39 => {
                         if let Some(d) = s.abbinati.get(n as usize - 10) {
                             if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
+                        }
+                    }
+                    n @ 72.. => {
+                        if let Some(d) = s.abbinati.get(n as usize - 72) {
+                            b::collega(&d.id, !d.collegato);
                         }
                     }
                     n => {
@@ -1441,6 +1447,8 @@ impl Settings {
                 let segno = |c: Cosa| Segno::Sym(match c {
                     Cosa::Tastiera => Sym::Keyboard,
                     Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
+                    Cosa::Gamepad => Sym::Pad,
+                    Cosa::Audio => Sym::Cuffie,
                     Cosa::Altro => Sym::Bluetooth,
                 });
                 let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
@@ -1448,8 +1456,20 @@ impl Settings {
                 let (on, stato) = self.bt.clone();
                 if let Some(s) = stato {
                     let g = group!(1);
-                    let c = line!(g, 0, "Bluetooth", if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
+                    let c = line!(g, 0, "Bluetooth", if on && s.avvio { if s.programma.is_some() { "Aspetta il suo programma" } else { "Si sta accendendo…" } } else if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
                     self.toggle_at(p, cx, c, on, BT);
+                    if let Some(pr) = s.programma.as_ref().filter(|_| on) {
+                        y = gruppo::titolo(p, area.x, y, area.w, "Programma del controller", &th);
+                        let g = group!(1);
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        self.rows.push(row);
+                        let v = Riga::new("File del produttore", pr.testo(s.avvio));
+                        let c = gruppo::riga(p, cx.icons, row, &if pr.arriva.is_none() { v.fine(Fine::Posto(96)) } else { v }, &th);
+                        if pr.arriva.is_none() {
+                            ui::button(p, bottone(c, 0), if pr.guasto { "Riprova" } else { "Scarica" }, true, &th);
+                            self.hit(bottone(c, 0), BT + 4, false);
+                        }
+                    }
                     if let Some((nome, passo)) = s.abbina.as_ref().filter(|_| on) {
                         y = gruppo::titolo(p, area.x, y, area.w, if nome.is_empty() { "Abbinamento" } else { nome }, &th);
                         let g = group!(1);
@@ -1482,14 +1502,19 @@ impl Settings {
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
                             self.rows.push(row);
                             let via = self.bt_via == Some(d.id);
+                            let due = on && !via && !d.da_rifare;
                             let testo = if via { tr("Sicuro? Per usarlo andrà abbinato di nuovo").into() } else if on { d.testo() } else { String::new() };
                             let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
-                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(96)), &th);
+                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(if due { 200 } else { 96 })), &th);
                             ui::button(p, bottone(c, 0), if via { "Sì, togli" } else { "Dimentica" }, via, &th);
                             self.hit(bottone(c, 0), BT + 10 + k as u16, false);
+                            if due {
+                                ui::button(p, bottone(c, 1), if d.collegato { "Scollega" } else { "Collega" }, false, &th);
+                                self.hit(bottone(c, 1), BT + 72 + k as u16, false);
+                            }
                         }
                     }
-                    if on {
+                    if on && !s.avvio {
                         y = gruppo::titolo(p, area.x, y, area.w, "Nelle vicinanze", &th);
                         let n = s.vicini.len().min(32);
                         let g = group!(n as i32 + 1);
@@ -1511,7 +1536,7 @@ impl Settings {
                                 self.hit(bottone(c, 0), BT + 40 + k as u16, false);
                             }
                         }
-                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE. Cuffie, casse e dispositivi Bluetooth classici si vedono ma non si usano ancora.", &th);
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere, mouse, gamepad, cuffie e casse. Il gamepad fa da tastiera: croce per muoverti, A conferma, B esce. Il microfono delle cuffie non si usa ancora.", &th);
                     }
                 } else {
                     let g = group!(1);

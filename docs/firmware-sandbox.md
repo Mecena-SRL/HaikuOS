@@ -27,6 +27,8 @@ Non aggiriamo protezioni, firme o licenze del produttore. **Firmware chiuso perm
 4. **Guasto = stop.** Messaggio strano, timeout, DMA fuori zona → `supervisor` lo riavvia, poi lo ferma.
 5. **Registro.** Ogni caricamento e ogni guasto finisce nel registro del monolite.
 
+**Scaricati quando servono.** I programmi dei controller Bluetooth sono troppi per l'immagine (circa 28 MB): il sistema ne conosce nome, misura e SHA-256 (`bt/src/files.txt`) e scarica solo quello del computer, quando la persona dice di sì (`x86/kernel/src/btfw.rs`, `firmware/bluetooth/SOURCE.md`).
+
 ## Tipo A: confinare dal di fuori
 
 - **DMA.** Con IOMMU (VT-d su x86, SMMU su ARM64) il dispositivo vede solo le pagine dei buffer del canale. **da verificare** su ogni piattaforma.

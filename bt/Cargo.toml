@@ -6,6 +6,7 @@ description = "Bluetooth sans-io: HCI su USB, ricerca, abbinamento LE (SMP), tas
 
 [dependencies]
 haiku-usb = { path = "../usb" }
+haiku-hid = { path = "../hid" }
 aes = { version = "0.8", default-features = false }
 cmac = { version = "0.7", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }

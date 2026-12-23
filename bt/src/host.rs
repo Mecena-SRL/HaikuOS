@@ -1,11 +1,11 @@
-//! Tastiere e mouse Bluetooth LE sopra un controller acceso (`Init`): ricerca, abbinamento (SMP), GATT e
-//! HID over GATT (HOGP), ritorno da soli dei dispositivi abbinati. Il driver passa eventi (`event`) e dati
+//! Dispositivi Bluetooth sopra un controller acceso (`Init`): ricerca, abbinamento, uso e ritorno da soli degli
+//! abbinati. LE qui (SMP, GATT, HID over GATT); classici in `classic` (tastiere, mouse, gamepad, cuffie e casse). Il driver passa eventi (`event`) e dati
 //! (`acl`), chiama `tick` e manda ciò che dà `out`; la scrivania usa `search`, `pair`, `answer`, `forget`.
 //!
 //! La radio fa una cosa alla volta (`Air`): `steer` la porta da quella che fa a quella che serve. Ogni
 //! collegamento ha una procedura `async` sua (`Link::run`) che si legge dall'alto in basso.
 //!
-//! Fuori: Bluetooth classico (nella ricerca si vede e basta), tasti multimediali, luci della tastiera.
+//! Fuori: microfono delle cuffie, LE Audio, codec diversi da SBC, file, rete e porte seriali.
 use alloc::{boxed::Box, collections::VecDeque, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 use core::convert::Infallible;
@@ -13,10 +13,12 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
-use haiku_usb::hid::{self, KbdLayout, MouseLayout};
-
+use crate::input::{Input, Inputs, Map};
 use crate::smp::{self, rev, Pair};
 use crate::*;
+
+mod classic;
+mod sdp;
 
 const ATT: u16 = 4;
 const SIGNAL: u16 = 5;
@@ -51,7 +53,13 @@ pub enum What {
     /// Niente che sappiamo usare.
     #[default]
     Other,
+    Gamepad,
+    /// Cuffie, casse, impianti d'auto.
+    Audio,
 }
+
+/// `Bond::kind` di un classico: 0 e 1 sono i tipi d'indirizzo LE.
+const CLASSIC: u8 = 2;
 
 /// Un dispositivo vicino.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,9 +79,11 @@ pub struct Bond {
     pub kind: u8,
     pub name: String,
     pub what: What,
-    /// `rand` (8), `ediv` (2) e chiave (16): come li vuole il comando di cifratura.
+    /// `rand` (8), `ediv` (2) e chiave (16): come li vuole il comando di cifratura. Un classico ha solo la chiave.
     key: [u8; 26],
     irk: Option<[u8; 16]>,
+    /// Classico: il descrittore HID, che al ritorno non si chiede più.
+    map: Vec<u8>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -90,23 +100,41 @@ fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
 }
 
 impl Bond {
-    /// Una riga per il file: indirizzo, tipo, cosa è, chiavi, nome.
+    /// Una riga per il file: indirizzo, tipo, cosa è, chiavi, nome, descrittore.
     pub fn line(&self) -> String {
-        format!("{}\t{}\t{}\t{}\t{}\t{}", hex(&rev(self.addr)), self.kind, self.what as u8, hex(&self.key), self.irk.map_or(String::from("-"), |k| hex(&k)), self.name)
+        let l = format!("{}\t{}\t{}\t{}\t{}\t{}", hex(&rev(self.addr)), self.kind, self.what as u8, hex(&self.key), self.irk.map_or(String::from("-"), |k| hex(&k)), self.name);
+        if self.map.is_empty() { l } else { l + "\t" + &hex(&self.map) }
+    }
+
+    /// Si parla LE (se no è un classico).
+    pub fn le(&self) -> bool {
+        self.kind != CLASSIC
     }
 
     pub fn parse(l: &str) -> Option<Bond> {
-        let mut f = l.splitn(6, '\t');
+        let mut f = l.split('\t');
         Some(Bond {
             addr: rev(unhex(f.next()?)?),
-            kind: f.next()?.parse().ok().filter(|k| *k < 2)?,
-            what: *[What::Keyboard, What::Mouse, What::Input].get(f.next()?.parse::<usize>().ok()?)?,
+            kind: f.next()?.parse().ok().filter(|k| *k <= CLASSIC)?,
+            what: match f.next()? {
+                "0" => What::Keyboard,
+                "1" => What::Mouse,
+                "2" => What::Input,
+                "4" => What::Gamepad,
+                "5" => What::Audio,
+                _ => return None,
+            },
             key: unhex(f.next()?)?,
             irk: match f.next()? {
                 "-" => None,
                 k => Some(unhex(k)?),
             },
             name: clean(f.next()?.as_bytes()),
+            map: match f.next() {
+                Some(m) if m.is_ascii() && m.len() % 2 == 0 && m.len() <= 8192 => m.as_bytes().chunks(2).map(|x| u8::from_str_radix(core::str::from_utf8(x).ok()?, 16).ok()).collect::<Option<_>>()?,
+                Some(_) => return None,
+                None => Vec::new(),
+            },
         })
     }
 
@@ -151,9 +179,6 @@ pub enum Out {
     Data(Vec<u8>),
 }
 
-/// Rapporto nel formato boot USB: mouse o tastiera.
-pub type Input = (bool, [u8; 8]);
-
 /// Ciò che la procedura di un collegamento e `Host` si passano.
 #[derive(Default)]
 struct Shared {
@@ -169,6 +194,12 @@ struct Shared {
     step: Option<Step>,
     answer: Option<bool>,
     input: Vec<Input>,
+    inputs: Inputs,
+    /// Luci della tastiera volute.
+    leds: u8,
+    /// Comandi HCI da mandare.
+    cmds: Vec<(u16, Vec<u8>)>,
+    classic: classic::State,
     battery: Option<u8>,
     /// Pronto: tastiera o mouse in uso. Un abbinamento nuovo dà anche le chiavi.
     ready: Option<What>,
@@ -178,6 +209,7 @@ struct Shared {
 struct Link {
     addr: [u8; 6],
     kind: u8,
+    handle: u16,
     b: RefCell<Shared>,
 }
 
@@ -204,8 +236,10 @@ enum Air {
     /// Ricerca LE: attiva, o in ascolto degli abbinati.
     Scan(bool),
     Inquiry,
-    /// Collegamento a questo indirizzo.
-    Connect([u8; 6]),
+    /// Collegamento a questo indirizzo, LE o no.
+    Connect([u8; 6], bool),
+    /// Si chiede il nome a un classico che non l'ha detto.
+    Ask([u8; 6]),
 }
 
 struct Target {
@@ -219,7 +253,9 @@ struct Target {
 pub struct Host {
     me: [u8; 6],
     rnd: fn() -> [u8; 32],
-    acl: (usize, usize),
+    /// Posti per i dati nel controller, classici e LE: misura e quanti liberi. `shared`: tutti nel primo.
+    acl: [(usize, usize); 2],
+    shared: bool,
     now: u64,
     on: bool,
     dead: bool,
@@ -240,17 +276,27 @@ pub struct Host {
     bonds: Vec<Bond>,
     /// Abbinati che hanno perso la chiave: non ci si riprova.
     stale: Vec<[u8; 6]>,
+    /// Abbinati lasciati a mano: tornano solo se si chiede.
+    away: Vec<[u8; 6]>,
+    /// Classici da richiamare: quando, e quante volte ancora.
+    recall: Vec<([u8; 6], u64, u8)>,
+    /// Si risponde ai classici che chiamano.
+    listening: bool,
+    leds: u8,
+    play: bool,
+    sound: classic::Sound,
     dirty: bool,
     pub input: VecDeque<Input>,
 }
 
 impl Host {
     pub fn new(i: &Init, rnd: fn() -> [u8; 32], bonds: Vec<Bond>) -> Host {
-        let (len, n) = i.acl;
-        Host {
+        let fit = |(len, n): (u16, u16)| if len < 27 || n == 0 { (27, 1) } else { (len as usize, n as usize) };
+        let mut h = Host {
             me: i.addr,
             rnd,
-            acl: if len < 27 || n == 0 { (27, 1) } else { (len as usize, n as usize) },
+            acl: [fit(i.acl), fit(i.le_acl.unwrap_or((0, 0)))],
+            shared: i.le_acl.is_none(),
             now: 0,
             on: true,
             dead: false,
@@ -266,8 +312,48 @@ impl Host {
             pairing: None,
             bonds,
             stale: Vec::new(),
+            away: Vec::new(),
+            recall: Vec::new(),
+            listening: false,
+            leds: 0,
+            play: false,
+            sound: Default::default(),
             dirty: false,
             input: VecDeque::new(),
+        };
+        h.call_all();
+        h
+    }
+
+    /// I classici abbinati si chiamano una volta: molti, accesi prima di noi, aspettano e basta.
+    fn call_all(&mut self) {
+        self.recall = self.bonds.iter().filter(|b| !b.le() && !self.busy_with(&b.addr)).map(|b| (b.addr, 0, 1)).collect();
+    }
+
+    /// Collega subito un abbinato, o lo lascia finché non lo si richiede.
+    pub fn connect(&mut self, who: &[u8; 6], on: bool) {
+        self.away.retain(|a| a != who);
+        self.recall.retain(|r| r.0 != *who);
+        if on {
+            if self.bonds.iter().any(|b| b.addr == *who && !b.le()) && !self.busy_with(who) {
+                self.recall.push((*who, 0, 2));
+            }
+            return;
+        }
+        self.away.push(*who);
+        self.leave(who);
+    }
+
+    fn leave(&mut self, who: &[u8; 6]) {
+        let now = self.now;
+        self.target.take_if(|t| !t.pairing && t.who == *who);
+        self.conns.iter_mut().filter(|c| !c.pairing && c.who == *who).for_each(|c| c.close = Some(now));
+    }
+
+    /// Luci delle tastiere: bit 0 Bloc Num, 1 Maiusc, 2 Scorr.
+    pub fn leds(&mut self, on: u8) {
+        if core::mem::replace(&mut self.leds, on) != on {
+            self.conns.iter().for_each(|c| c.link.b.borrow_mut().leds = on);
         }
     }
 
@@ -278,7 +364,7 @@ impl Host {
 
     /// La radio è ferma: niente ricerche né collegamenti.
     pub fn quiet(&self) -> bool {
-        self.air == Air::Idle && self.conns.is_empty() && self.cmds.is_empty() && self.busy.is_none()
+        self.air == Air::Idle && !self.listening && self.conns.is_empty() && self.cmds.is_empty() && self.busy.is_none()
     }
 
     pub fn bonds(&self) -> &[Bond] {
@@ -289,9 +375,11 @@ impl Host {
     pub fn adopt(&mut self, bonds: Vec<Bond>) {
         self.bonds = bonds;
         self.stale.clear();
+        self.away.clear();
         self.target.take_if(|t| !t.pairing);
         let (now, bonds) = (self.now, &self.bonds);
         self.conns.iter_mut().filter(|c| !c.pairing && !bonds.iter().any(|b| b.addr == c.who)).for_each(|c| c.close = Some(now));
+        self.call_all();
     }
 
     /// Le chiavi sono cambiate dall'ultima domanda: vanno salvate.
@@ -312,14 +400,24 @@ impl Host {
         self.stale.contains(who)
     }
 
+    /// Cerca, o chiede il nome a chi non l'ha annunciato.
     pub fn searching(&self) -> bool {
-        self.search.is_some()
+        self.search.is_some() || self.on && self.target.is_none() && self.nameless().is_some()
+    }
+
+    fn nameless(&self) -> Option<[u8; 6]> {
+        self.near.iter().find(|n| !n.le && n.name.is_empty()).map(|n| n.addr)
     }
 
     /// Accende o spegne: spenta lascia tutti e tace.
     pub fn power(&mut self, on: bool) {
+        if on && !self.on {
+            self.away.clear();
+            self.call_all();
+        }
         self.on = on;
         if !on {
+            self.recall.clear();
             self.search = None;
             self.near.clear();
             if self.target.as_ref().is_some_and(|t| t.pairing) || self.conns.iter().any(|c| c.pairing) {
@@ -347,10 +445,10 @@ impl Host {
         if !self.on || self.target.as_ref().is_some_and(|t| t.pairing) || self.conns.iter().any(|c| c.pairing) {
             return;
         }
-        let Some(n) = self.near.iter().find(|n| n.addr == *addr && n.le) else { return };
+        let Some(n) = self.near.iter().find(|n| n.addr == *addr) else { return };
         self.search = None;
         self.pairing = Some(Pairing { addr: *addr, name: n.name.clone(), step: Step::Connecting });
-        self.target = Some(Target { addr: *addr, kind: n.kind, who: *addr, pairing: true, until: self.now + CONNECT_MS });
+        self.target = Some(Target { addr: *addr, kind: if n.le { n.kind } else { CLASSIC }, who: *addr, pairing: true, until: self.now + CONNECT_MS });
     }
 
     /// Risposta a `Step::Compare`; `false` in ogni altro momento annulla.
@@ -358,12 +456,14 @@ impl Host {
         let Some(p) = &self.pairing else { return };
         match (p.step, yes) {
             (Step::Done | Step::Failed(_), _) => self.pairing = None,
-            (Step::Compare(_), _) => self.conns.iter().filter(|c| c.pairing).for_each(|c| c.link.b.borrow_mut().answer = Some(yes)),
+            (Step::Compare(_), _) => self.conns.iter().filter(|c| c.pairing).for_each(|c| c.link.confirm(yes)),
             (_, false) => {
                 self.target.take_if(|t| t.pairing);
                 let now = self.now;
                 self.conns.iter_mut().filter(|c| c.pairing).for_each(|c| {
-                    c.link.send(SMP, vec![5, 8]);
+                    if c.link.kind != CLASSIC {
+                        c.link.send(SMP, vec![5, 8]);
+                    }
                     c.close = Some(now + 200);
                 });
                 self.pairing = None;
@@ -378,9 +478,9 @@ impl Host {
         self.bonds.retain(|b| b.addr != *who);
         self.stale.retain(|a| a != who);
         self.dirty |= n != self.bonds.len();
-        self.target.take_if(|t| !t.pairing && t.who == *who);
-        let now = self.now;
-        self.conns.iter_mut().filter(|c| !c.pairing && c.who == *who).for_each(|c| c.close = Some(now));
+        self.away.retain(|a| a != who);
+        self.recall.retain(|r| r.0 != *who);
+        self.leave(who);
     }
 
     fn fail(&mut self, why: Why) {
@@ -399,6 +499,17 @@ impl Host {
     pub fn event(&mut self, f: &[u8]) {
         let Some(e) = event(f) else { return };
         match e {
+            Event::Complete { op: op::READ_KEY_SIZE, status, ret } => {
+                self.busy.take_if(|b| b.0 == op::READ_KEY_SIZE);
+                if let [a, b, n, ..] = *ret {
+                    let h = u16::from_le_bytes([a, b]) & 0xFFF;
+                    // Un controller vecchio non sa dirlo (1): non c'è di meglio.
+                    let n = if status == 1 { 16 } else if status == 0 { n } else { 0 };
+                    self.conns.iter().filter(|c| c.handle == h).for_each(|c| c.link.b.borrow_mut().classic.size = Some(n));
+                } else {
+                    self.conns.iter().filter(|c| c.link.kind == CLASSIC).for_each(|c| _ = c.link.b.borrow_mut().classic.size.get_or_insert(16));
+                }
+            }
             Event::Complete { op, status, .. } | Event::Status { op, status } => {
                 if self.busy.is_none_or(|b| b.0 != op) {
                     return;
@@ -412,7 +523,8 @@ impl Host {
                     op::LE_SET_SCAN_ENABLE | op::LE_SET_SCAN_PARAMS if matches!(self.air, Air::Scan(_)) => (self.air, self.rest) = (Air::Idle, self.now + 1000),
                     // Un controller solo LE non ha i classici.
                     op::INQUIRY => (self.air, self.search) = (Air::Idle, None),
-                    op::LE_CREATE_CONNECTION => self.unreached(),
+                    op::LE_CREATE_CONNECTION | op::CREATE_CONNECTION => self.unreached(),
+                    op::NAME_REQUEST => self.air = Air::Idle,
                     op::LE_START_ENCRYPTION => self.conns.iter().for_each(|c| {
                         // Un collegamento solo può aver chiesto e non aver ancora saputo.
                         let mut b = c.link.b.borrow_mut();
@@ -425,13 +537,27 @@ impl Host {
             }
             Event::InquiryComplete(_) if self.air == Air::Inquiry => (self.air, self.search) = (Air::Idle, None),
             Event::Extended(f) => self.seen(&f),
+            Event::Name { status, addr, name } if self.air == Air::Ask(addr) => {
+                self.air = Air::Idle;
+                if let Some(n) = self.near.iter_mut().find(|n| !n.le && n.addr == addr) {
+                    n.name = clean(if status == 0 { name } else { b"" });
+                    // Non lo si chiede due volte.
+                    if n.name.is_empty() {
+                        n.name = plain(&addr);
+                    }
+                }
+            }
             Event::LeAdvertising(r) => le_reports(r).for_each(|f| self.seen(&f)),
-            Event::LeConnected { status: 0, handle, kind, addr } => self.linked(handle, kind, addr),
+            Event::LeConnected { status: 0, handle, kind, addr } => self.linked(handle, kind & 1, addr),
             Event::LeConnected { .. } => self.unreached(),
             Event::Disconnected { handle, reason } => {
                 let Some(k) = self.conns.iter().position(|c| c.handle == handle) else { return };
                 let c = self.conns.remove(k);
-                self.acl.1 += c.flying;
+                self.acl[self.pool(&c)].1 += c.flying;
+                // Uscito dal raggio: lo si richiama qualche volta. Se ne va da sé: tornerà lui.
+                if !c.link.b.borrow().ready.is_none() && c.link.kind == CLASSIC && reason == 8 && c.close.is_none() {
+                    self.recall.push((c.who, self.now + 5_000, 5));
+                }
                 self.gone(&c, if reason == 0x3D { "la chiave non vale più: abbinalo di nuovo" } else { LOST });
             }
             Event::Encrypted { status, handle } => {
@@ -447,22 +573,28 @@ impl Host {
             Event::Sent(v) => {
                 for x in v.chunks_exact(4) {
                     let (h, n) = (u16::from_le_bytes([x[0], x[1]]) & 0xFFF, u16::from_le_bytes([x[2], x[3]]) as usize);
-                    if let Some(c) = self.conns.iter_mut().find(|c| c.handle == h) {
-                        let n = n.min(c.flying);
-                        c.flying -= n;
-                        self.acl.1 += n;
+                    if let Some(k) = self.conns.iter().position(|c| c.handle == h) {
+                        let n = n.min(self.conns[k].flying);
+                        self.conns[k].flying -= n;
+                        let p = self.pool(&self.conns[k]);
+                        self.acl[p].1 += n;
                     }
                 }
             }
-            _ => {}
+            e => self.classic(e),
         }
+    }
+
+    /// Quali posti nel controller usa questo collegamento.
+    fn pool(&self, c: &Conn) -> usize {
+        (!self.shared && c.link.kind != CLASSIC) as usize
     }
 
     /// Un collegamento non c'è più: i tasti rimasti giù si alzano.
     fn gone(&mut self, c: &Conn, why: Why) {
-        if c.link.b.borrow().ready.is_some() {
-            self.input.extend([(false, [0; 8]), (true, [0; 8])]);
-        }
+        let mut v = Vec::new();
+        c.link.b.borrow_mut().inputs.lift(&mut v);
+        self.input.extend(v);
         if c.pairing && self.pairing.as_ref().is_some_and(|p| !matches!(p.step, Step::Done | Step::Failed(_))) {
             self.fail(why);
         }
@@ -473,21 +605,34 @@ impl Host {
         // Chi si voleva può essere cambiato intanto: quello nuovo resta.
         let was = core::mem::replace(&mut self.air, Air::Idle);
         (self.cancel, self.rest) = (false, self.now + 500);
-        if self.target.take_if(|t| was == Air::Idle || was == Air::Connect(t.addr)).is_some_and(|t| t.pairing) {
-            self.fail("non si fa trovare: è acceso e pronto per l'abbinamento?");
+        if let Some(t) = self.target.take_if(|t| was == Air::Idle || matches!(was, Air::Connect(a, _) if a == t.addr)) {
+            if t.pairing {
+                self.fail("non si fa trovare: è acceso e pronto per l'abbinamento?");
+            } else if let Some(r) = self.recall.iter_mut().find(|r| r.0 == t.who) {
+                (r.1, r.2) = (self.now + 20_000, r.2.saturating_sub(1));
+            }
         }
+        self.recall.retain(|r| r.2 > 0);
     }
 
     fn linked(&mut self, handle: u16, kind: u8, addr: [u8; 6]) {
-        (self.air, self.cancel) = (Air::Idle, false);
+        // Un classico può arrivare da solo mentre la radio fa altro.
+        let ours = matches!(self.air, Air::Connect(a, _) if a == addr) || kind != CLASSIC;
+        if ours {
+            (self.air, self.cancel) = (Air::Idle, false);
+        }
         // Annullato mentre si collegava: si lascia subito.
         let t = self.target.take_if(|t| t.addr == addr);
-        let link = Rc::new(Link { addr, kind: kind & 1, b: RefCell::new(Shared { now: self.now, ..Default::default() }) });
-        let close = t.is_none().then_some(self.now);
+        let link = Rc::new(Link { addr, kind, handle, b: RefCell::new(Shared { now: self.now, leds: self.leds, ..Default::default() }) });
+        let knock = kind == CLASSIC && self.on && !self.busy_with(&addr) && self.bonds.iter().any(|b| !b.le() && b.addr == addr);
+        let close = (t.is_none() && !knock).then_some(self.now);
+        self.recall.retain(|r| r.0 != addr);
         let (who, pairing) = t.map_or((addr, false), |t| (t.who, t.pairing));
         let known = (!pairing).then(|| self.bonds.iter().find(|b| b.addr == who).cloned()).flatten();
         let name = self.pairing.as_ref().map_or(String::new(), |p| p.name.clone());
-        let task = Box::pin(link.clone().run(self.me, self.rnd, known, name));
+        let what = self.near.iter().find(|n| pairing && !n.le && n.addr == addr).map_or(What::Other, |n| n.what);
+        link.b.borrow_mut().classic.start(what, self.play);
+        let task: Task = if kind == CLASSIC { Box::pin(link.clone().classic(known, name, ours)) } else { Box::pin(link.clone().run(self.me, self.rnd, known, name)) };
         self.conns.push(Conn { handle, link, task, who, pairing, part: Vec::new(), out: VecDeque::new(), flying: 0, close });
     }
 
@@ -495,7 +640,7 @@ impl Host {
     fn seen(&mut self, f: &Found) {
         if f.le && self.air == Air::Scan(false) {
             // Un abbinato che chiama: ci si collega.
-            let b = self.bonds.iter().find(|b| matches!(f.adv, 0 | 1) && b.is(f.kind, &f.addr) && !self.busy_with(&b.addr));
+            let b = self.bonds.iter().find(|b| b.le() && matches!(f.adv, 0 | 1) && b.is(f.kind, &f.addr) && !self.busy_with(&b.addr));
             if let Some(b) = b.filter(|_| self.target.is_none()) {
                 self.target = Some(Target { addr: f.addr, kind: f.kind & 1, who: b.addr, pairing: false, until: self.now + 5_000 });
             }
@@ -506,7 +651,7 @@ impl Host {
         }
         let known = self.near.iter().position(|n| (n.addr, n.le) == (f.addr, f.le));
         // Solo chi accetta collegamenti; la risposta alla ricerca (4) completa chi si è già visto.
-        if known.is_none() && f.le && f.adv != 0 || self.bonds.iter().any(|b| f.le && !self.stale(&b.addr) && b.is(f.kind, &f.addr)) {
+        if known.is_none() && f.le && f.adv != 0 || self.bonds.iter().any(|b| b.le() == f.le && !self.stale(&b.addr) && b.is(if f.le { f.kind } else { CLASSIC }, &f.addr)) {
             return;
         }
         let what = look(f);
@@ -527,7 +672,7 @@ impl Host {
     }
 
     fn busy_with(&self, who: &[u8; 6]) -> bool {
-        self.stale.contains(who) || self.conns.iter().any(|c| c.who == *who)
+        self.stale.contains(who) || self.away.contains(who) || self.conns.iter().any(|c| c.who == *who)
     }
 
     /// Dati ricevuti: un pezzo di messaggio L2CAP.
@@ -543,7 +688,7 @@ impl Host {
         }
         c.part.extend_from_slice(data);
         let whole = c.part.get(..2).map_or(4, |x| 4 + u16::from_le_bytes([x[0], x[1]]) as usize);
-        if whole > 1024 || c.part.len() > whole {
+        if whole > 4 + classic::MTU as usize || c.part.len() > whole {
             return c.part.clear();
         }
         if c.part.len() < whole || whole < 5 {
@@ -567,11 +712,16 @@ impl Host {
         for k in 0..self.conns.len() {
             self.advance(k);
         }
-        if self.target.as_ref().is_some_and(|t| now >= t.until) && !matches!(self.air, Air::Connect(_)) {
+        if self.target.as_ref().is_some_and(|t| now >= t.until) && !matches!(self.air, Air::Connect(..)) {
             self.unreached();
         }
         if self.search.is_some_and(|t| t != 0 && now >= t) {
             self.search = Some(0);
+        }
+        if self.on && self.target.is_none() && self.search.is_none() {
+            if let Some(&(who, ..)) = self.recall.iter().find(|r| now >= r.1) {
+                self.target = Some(Target { addr: who, kind: CLASSIC, who, pairing: false, until: now + CONNECT_MS });
+            }
         }
         if self.cmds.is_empty() && self.busy.is_none() && now >= self.rest {
             self.steer();
@@ -580,7 +730,7 @@ impl Host {
 
     /// Un giro della procedura del collegamento `k`.
     fn advance(&mut self, k: usize) {
-        let (now, len) = (self.now, self.acl.0);
+        let (now, len) = (self.now, self.acl[self.pool(&self.conns[k])].0);
         let c = &mut self.conns[k];
         c.link.b.borrow_mut().now = now;
         if c.close.is_none() {
@@ -610,11 +760,15 @@ impl Host {
             }
         }
         self.input.extend(b.input.drain(..));
+        let cmds = core::mem::take(&mut b.cmds);
         let (key, step, bond, handle) = (b.key.take(), b.step.take(), b.bond.take(), c.handle);
         if key.is_some() {
             b.crypt = Some(WAIT);
         }
         drop(b);
+        for (op, p) in cmds {
+            self.ask(op, &p);
+        }
         if let Some(key) = key {
             let mut v = handle.to_le_bytes().to_vec();
             v.extend_from_slice(&key);
@@ -648,13 +802,20 @@ impl Host {
 
     /// Porta la radio a fare ciò che serve.
     fn steer(&mut self) {
-        let waiting = self.bonds.iter().any(|b| !self.busy_with(&b.addr));
+        let waiting = self.bonds.iter().any(|b| b.le() && !self.busy_with(&b.addr));
+        // I classici abbinati chiamano loro quando si accendono.
+        let listen = self.on && self.bonds.iter().any(|b| !b.le() && !self.busy_with(&b.addr));
+        if core::mem::replace(&mut self.listening, listen) != listen {
+            self.ask(op::WRITE_SCAN_ENABLE, &[2 * listen as u8]);
+        }
+        let nameless = self.search.is_none().then(|| self.nameless()).flatten();
         let want = match (self.on, &self.target, self.search) {
             (false, ..) => Air::Idle,
-            (_, Some(t), _) if self.now < t.until => Air::Connect(t.addr),
+            (_, Some(t), _) if self.now < t.until => Air::Connect(t.addr, t.kind != CLASSIC),
             (_, Some(_), _) => Air::Idle,
             (_, _, Some(0)) => Air::Inquiry,
             (_, _, Some(_)) => Air::Scan(true),
+            _ if nameless.is_some() => Air::Ask(nameless.unwrap_or_default()),
             _ if waiting => Air::Scan(false),
             _ => Air::Idle,
         };
@@ -668,13 +829,14 @@ impl Host {
                 self.cmds.push_back(c[..n].to_vec());
             }
             Air::Inquiry => self.ask(op::INQUIRY_CANCEL, &[]),
-            Air::Connect(_) => {
+            Air::Connect(a, le) => {
                 // L'esito arriva come collegamento non riuscito.
                 if !core::mem::replace(&mut self.cancel, true) {
-                    self.ask(op::LE_CREATE_CANCEL, &[]);
+                    if le { self.ask(op::LE_CREATE_CANCEL, &[]) } else { self.ask(op::CREATE_CANCEL, &a) }
                 }
                 return;
             }
+            Air::Ask(a) => self.ask(op::NAME_CANCEL, &a),
             Air::Idle => {}
         }
         self.air = want;
@@ -689,7 +851,10 @@ impl Host {
                 let n = inquiry(&mut c, INQUIRY).unwrap_or(0);
                 self.cmds.push_back(c[..n].to_vec());
             }
-            Air::Connect(_) => {
+            Air::Ask(a) => self.ask(op::NAME_REQUEST, &[&a[..], &[1, 0, 0, 0]].concat()),
+            // Tutti i tipi di pacchetto; il ruolo si può scambiare.
+            Air::Connect(a, false) => self.ask(op::CREATE_CONNECTION, &[&a[..], &[0x18, 0xCC, 1, 0, 0, 0, 1]].concat()),
+            Air::Connect(..) => {
                 let Some(t) = &self.target else { return };
                 // Ascolto continuo; un incontro ogni 15-30 ms, 5 s di silenzio e si è persi.
                 let mut v = vec![0x60, 0, 0x60, 0, 0, t.kind];
@@ -709,26 +874,40 @@ impl Host {
                 return Some(Out::Command(c));
             }
         }
-        if self.acl.1 == 0 {
-            return None;
-        }
-        let c = self.conns.iter_mut().find(|c| !c.out.is_empty())?;
-        c.flying += 1;
-        self.acl.1 -= 1;
-        c.out.pop_front().map(Out::Data)
+        // Chi ha meno in volo passa prima: la musica non ferma il mouse.
+        let k = (0..self.conns.len()).filter(|&k| !self.conns[k].out.is_empty() && self.acl[self.pool(&self.conns[k])].1 > 0).min_by_key(|&k| self.conns[k].flying)?;
+        let p = self.pool(&self.conns[k]);
+        self.acl[p].1 -= 1;
+        self.conns[k].flying += 1;
+        self.conns[k].out.pop_front().map(Out::Data)
     }
 }
 
-/// Cosa dice di essere: dal servizio HID (0x1812), dall'aspetto o dalla classe non si usa altro.
+/// Nome di chi non lo dice.
+fn plain(a: &[u8; 6]) -> String {
+    let a = rev(*a);
+    format!("{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}", a[0], a[1], a[2], a[3], a[4], a[5])
+}
+
+/// Cosa dice di essere: dal servizio HID (0x1812), dall'aspetto, o dalla classe per un classico.
 fn look(f: &Found) -> What {
     if !f.le {
-        return What::Other;
+        return match (f.class >> 8 & 0x1F, f.class >> 6 & 3, f.class >> 2 & 0xF) {
+            (5, _, 1 | 2) => What::Gamepad,
+            (5, 1, _) => What::Keyboard,
+            (5, 2, _) => What::Mouse,
+            (5, 3, _) => What::Input,
+            // Audio e video, meno videocamere e simili: ci si può suonare. Il servizio lo dice dopo.
+            (4, ..) => What::Audio,
+            _ => What::Other,
+        };
     }
     let looks = field(f.data, 0x19).and_then(|a| Some(u16::from_le_bytes(a.get(..2)?.try_into().ok()?)));
     let hid = [2, 3].iter().filter_map(|&t| field(f.data, t)).any(|u| u.chunks_exact(2).any(|x| x == [0x12, 0x18]));
     match looks {
         Some(0x3C1) => What::Keyboard,
         Some(0x3C2) => What::Mouse,
+        Some(0x3C3 | 0x3C4) => What::Gamepad,
         _ if hid => What::Input,
         _ => What::Other,
     }
@@ -741,6 +920,10 @@ const FORGOT: Why = "non ricorda più l'abbinamento";
 impl Link {
     /// Un messaggio intero. Dà i tempi nuovi del collegamento, se l'altro li chiede.
     fn receive(&self, cid: u16, m: &[u8]) -> Option<[u8; 8]> {
+        if self.kind == CLASSIC {
+            self.hear(cid, m);
+            return None;
+        }
         let mut b = self.b.borrow_mut();
         match (cid, m[0]) {
             (ATT, 0x1B | 0x1D) if m.len() >= 3 => {
@@ -801,7 +984,7 @@ impl Link {
                 self.step(Step::Working);
             }
         }
-        let (what, maps, sources) = self.discover(&mut new).await?;
+        let (what, sources, leds) = self.discover(&mut new).await?;
         {
             let mut b = self.b.borrow_mut();
             b.ready = Some(what);
@@ -810,21 +993,30 @@ impl Link {
                 (b.bond, b.step) = (Some(n), Some(Step::Done));
             }
         }
-        let mut buttons = 0;
+        let mut lit = 0;
         loop {
-            let Some((from, m)) = self.wait(u64::MAX / 2, |b| b.notes.pop_front()).await else { continue };
+            let got = self.wait(u64::MAX / 2, |b| match b.notes.pop_front() {
+                Some(n) => Some(Ok(n)),
+                None => (b.leds != lit && !leds.is_empty()).then_some(Err(b.leds)),
+            });
+            let (from, m) = match got.await {
+                Some(Ok(n)) => n,
+                Some(Err(on)) => {
+                    lit = on;
+                    for &(at, id, map) in &leds {
+                        let r = self.b.borrow().inputs.maps[map].leds(on);
+                        if let Some((_, r)) = r.filter(|r| r.0 == id) {
+                            // Senza risposta: se si perde, la prossima volta.
+                            self.send(ATT, [&[0x52][..], &at.to_le_bytes(), &r].concat());
+                        }
+                    }
+                    continue;
+                }
+                None => continue,
+            };
             let Some(&(_, id, map)) = sources.iter().find(|s| s.0 == from) else { continue };
-            // Le disposizioni contano i bit dal numero del rapporto, che qui viaggia a parte.
-            let mut r = if id == 0 { Vec::new() } else { vec![id] };
-            r.extend_from_slice(&m);
-            let mut b = self.b.borrow_mut();
-            let (kbd, mouse) = maps[map];
-            if let Some(k) = kbd.and_then(|l| keys(&l, &r)) {
-                b.input.push((false, k));
-            }
-            if let Some(e) = mouse.and_then(|l| hid::mouse(&l, &r)) {
-                strokes(e, &mut buttons, &mut b.input);
-            }
+            let b = &mut *self.b.borrow_mut();
+            b.inputs.read(map, id, &m, &mut b.input);
         }
     }
 
@@ -966,7 +1158,7 @@ impl Link {
         if self.encrypt(k).await? != 0 {
             return Err("la cifratura non si accende");
         }
-        let mut bond = Bond { addr: self.addr, kind: self.kind, name, what: What::Input, key: k, irk: None };
+        let mut bond = Bond { addr: self.addr, kind: self.kind, name, what: What::Input, key: k, irk: None, map: Vec::new() };
         // Modo vecchio: la chiave per le prossime volte la dà lui, adesso che nessuno ascolta.
         if !modern {
             if gives & 1 == 0 {
@@ -1027,15 +1219,17 @@ impl Link {
         Ok(r.first().and_then(|&n| r.get(3..1 + n as usize)).map(<[u8]>::to_vec))
     }
 
-    /// Cerca i servizi HID, legge come sono fatti i rapporti e chiede di riceverli: disposizioni, e da quale
-    /// attributo arriva quale rapporto (attributo, numero, disposizione).
-    async fn discover(&self, new: &mut Option<Bond>) -> Result<(What, Vec<Maps>, Vec<(u16, u8, usize)>), Why> {
+    /// Cerca i servizi HID, legge come sono fatti i rapporti e chiede di riceverli. Dà da quale attributo arriva
+    /// quale rapporto, e dove si scrivono quelli in uscita (attributo, numero, descrittore).
+    async fn discover(&self, new: &mut Option<Bond>) -> Result<(What, Vec<Report>, Vec<Report>), Why> {
         let mtu = self.att([&[2][..], &MTU.to_le_bytes()].concat()).await?;
         let mtu = mtu.ok().and_then(|m| Some(u16::from_le_bytes(m.get(..2)?.try_into().ok()?))).unwrap_or(23).clamp(23, MTU) as usize;
         let u16s = |b: &[u8], i: usize| b.get(i..i + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]));
-        let (mut maps, mut sources) = (Vec::new(), Vec::new());
+        let (mut maps, mut sources, mut outs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut services = 0;
         let mut from = 1;
-        while maps.len() < 4 {
+        while services < 4 {
+            services += 1;
             let r = self.range(6, from, 0xFFFF, &[0, 0x28, 0x12, 0x18]).await?;
             let (first, last) = (u16s(&r, 0), u16s(&r, 2));
             if first < from || last < first {
@@ -1059,7 +1253,7 @@ impl Link {
             let mut map = None;
             for (k, c) in chars.iter().enumerate() {
                 if c.2 == 0x2A4B {
-                    map = hid::layouts(&self.read(c.1, mtu).await?).ok();
+                    map = Map::new(&self.read(c.1, mtu).await?);
                 }
                 let end = chars.get(k + 1).map_or(last, |n| n.0 - 1);
                 if c.2 != 0x2A4D || c.1 >= end {
@@ -1084,79 +1278,60 @@ impl Link {
                     }
                     at = top + 1;
                 }
-                let (Some(id), Some(s)) = (id, switch) else { continue };
-                if let [id, 1, ..] = self.read(id, mtu).await?[..] {
-                    let [a, b] = s.to_le_bytes();
-                    if self.att(vec![0x12, a, b, 1, 0]).await?.is_ok() {
-                        sources.push((c.1, id, maps.len()));
+                let Some(id) = id else { continue };
+                match (&self.read(id, mtu).await?[..], switch) {
+                    ([id, 1, ..], Some(s)) => {
+                        let [a, b] = s.to_le_bytes();
+                        if self.att(vec![0x12, a, b, 1, 0]).await?.is_ok() {
+                            sources.push((c.1, *id, maps.len()));
+                        }
                     }
+                    ([id, 2, ..], _) => outs.push((c.1, *id, maps.len())),
+                    _ => {}
                 }
             }
-            maps.push(map.unwrap_or((None, None)));
+            match map {
+                Some(m) => maps.push(m),
+                None => {
+                    sources.retain(|s| s.2 < maps.len());
+                    outs.retain(|s| s.2 < maps.len());
+                }
+            }
             if last == u16::MAX {
                 break;
             }
             from = last + 1;
         }
-        let what = match (maps.iter().any(|m| m.0.is_some()), maps.iter().any(|m| m.1.is_some())) {
-            _ if sources.is_empty() => return Err("non è una tastiera né un mouse"),
-            (true, false) => What::Keyboard,
-            (false, true) => What::Mouse,
-            (true, true) => What::Input,
-            _ => return Err("non è una tastiera né un mouse"),
-        };
+        outs.retain(|o| maps[o.2].leds(0).is_some_and(|l| l.0 == o.1));
+        let what = kind_of(&maps).filter(|_| !sources.is_empty()).ok_or("non è una tastiera, un mouse o un gamepad")?;
+        self.b.borrow_mut().inputs.maps = maps;
         if let Some(n) = new.as_mut().filter(|n| n.name.is_empty()) {
             n.name = self.read_type(0x2A00).await?.map_or(String::new(), |v| clean(&v));
         }
         let battery = self.read_type(0x2A19).await?.and_then(|v| v.first().copied()).filter(|b| *b <= 100);
         self.b.borrow_mut().battery = battery;
-        Ok((what, maps, sources))
+        Ok((what, sources, outs))
     }
 }
 
-type Maps = (Option<KbdLayout>, Option<MouseLayout>);
+/// Un rapporto LE: attributo, numero, descrittore.
+type Report = (u16, u8, usize);
+
+/// Cosa sono questi descrittori messi insieme. Solo tasti multimediali: è comunque una tastiera.
+fn kind_of(maps: &[Map]) -> Option<What> {
+    let any = |f: fn(&Map) -> bool| maps.iter().any(f);
+    Some(match (any(Map::keyboard), any(Map::mouse)) {
+        _ if maps.is_empty() => return None,
+        _ if any(Map::pad) => What::Gamepad,
+        (true, true) => What::Input,
+        (false, true) => What::Mouse,
+        _ => What::Keyboard,
+    })
+}
 
 /// Tipo e indirizzo dal byte alto, come nelle formule.
 fn full(kind: u8, a: [u8; 6]) -> [u8; 7] {
     let mut o = [kind; 7];
     o[1..].copy_from_slice(&rev(a));
     o
-}
-
-/// Rapporto boot di una tastiera (modificatori, 0, sei tasti) da uno con la disposizione `l`.
-fn keys(l: &KbdLayout, r: &[u8]) -> Option<[u8; 8]> {
-    if l.report_id != 0 && r.first() != Some(&l.report_id) {
-        return None;
-    }
-    let mut k = [0; 8];
-    k[0] = hid::bits(r, l.mods_bit, 8)? as u8;
-    let mut n = 2;
-    for i in 0..l.keys as u32 {
-        let u = hid::bits(r, l.keys_bit + 8 * i, 8)? as u8;
-        if u != 0 && n < 8 {
-            k[n] = u;
-            n += 1;
-        }
-    }
-    Some(k)
-}
-
-/// Rapporti boot di un mouse: uno spostamento lungo si divide.
-fn strokes(e: hid::MouseEv, buttons: &mut u8, out: &mut Vec<Input>) {
-    let (mut dx, mut dy, mut w) = (e.dx, e.dy, e.wheel);
-    let was = core::mem::replace(buttons, e.buttons);
-    if (dx, dy, w) == (0, 0, 0) && was == e.buttons {
-        return;
-    }
-    for _ in 0..32 {
-        let c = |v: &mut i32, m: i32| {
-            let x = (*v).clamp(-m, m);
-            *v -= x;
-            x as i8 as u8
-        };
-        out.push((true, [e.buttons, c(&mut dx, 127), c(&mut dy, 127), c(&mut w, 7), 0, 0, 0, 0]));
-        if (dx, dy, w) == (0, 0, 0) {
-            break;
-        }
-    }
 }

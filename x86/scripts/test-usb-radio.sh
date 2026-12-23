@@ -2,14 +2,15 @@
 # Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
 # stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
-# Bluetooth trova e abbina una tastiera e un mouse LE, che tornano da soli dopo spento, stacco e riavvio. Vuole il pacchetto Python `cryptography`.
+# Bluetooth trova e abbina una tastiera e un mouse LE, una tastiera e delle cuffie classiche, che tornano da soli dopo
+# spento, stacco e riavvio; nelle cuffie suona un la. Vuole il pacchetto Python `cryptography`, e ffmpeg per riascoltarlo.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 KERNEL_FEATURES=radio-test,usb-test bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 L=build/usb-radio.log; W=build/usb-wifi.log; B=build/usb-bt.log
 D=build/usb-radio-disk.img
-rm -f $L $W $B $D build/uw-*.sock build/uw-chiavi.json
+rm -f $L $W $B $D build/uw-*.sock build/uw-chiavi.json build/uw-chiavi.json.sbc
 truncate -s 64M $D
 python3 - <<'EOF2' &
 import http.server
@@ -51,6 +52,18 @@ for c in [{"execute": "qmp_capabilities"}, {"execute": "send-key", "arguments": 
     f.write(json.dumps(c) + "\n"); f.flush(); f.readline()
 EOF2
 }
+la() { # il suono arrivato alle cuffie: 440 Hz senza buchi
+command -v ffmpeg >/dev/null || { echo "SALTATO suono nelle cuffie: manca ffmpeg"; return; }
+ffmpeg -v error -f sbc -i build/uw-chiavi.json.sbc -ac 1 -f s16le - | python3 -c '
+import array, sys
+a = array.array("h", sys.stdin.buffer.read()); on = [i for i, x in enumerate(a) if abs(x) > 2000]
+if not on: sys.exit("solo silenzio")
+v = a[on[0] + 2000:on[-1] - 2000]; cross = [i for i in range(1, len(v)) if (v[i] < 0) != (v[i - 1] < 0)]
+s = len(v) / 44100; hz = len(cross) / 2 / s; gap = max(b - a for a, b in zip(cross, cross[1:]))
+print(f"cuffie: {s:.1f} s, {hz:.1f} Hz, distanza massima fra due zeri {gap} campioni (50 attesi)")
+sys.exit(not (s > 2 and abs(hz - 440) < 3 and gap < 70))'
+esito $? "Bluetooth: nelle cuffie si sente un la, senza buchi"
+}
 MB="2097152 byte giusti"
 aspetta "prova wifi Studio:.*byte" 1 170
 c "bluetooth: a0:02:03:04:05:06, HCI 12, produttore 10" "Bluetooth dietro un hub: acceso"
@@ -80,15 +93,25 @@ c "spento per 5 s, ritorni 0" "Wi-Fi spento: non ci riprova da solo"
 c "Studio salutata" "Wi-Fi spento: saluta l'access point" $W
 aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
 aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
-c "prova trovati: Tastiera finta \(Tastiera\), Mouse finto \(Mouse\), Cuffie \(Non ancora supportato\)" "Bluetooth: ricerca, LE e classici"
+c "prova trovati: Tastiera finta \(Tastiera\), Mouse finto \(Mouse\), Tastiera classica \(Tastiera\), Cuffie \(Cuffie o cassa\), Stampante \(Non ancora supportato\)" "Bluetooth: ricerca, LE e classici"
 c "prova abbinato: Tastiera finta" "Bluetooth: tastiera abbinata scrivendo il numero"
 c "prova abbinato: Mouse finto" "Bluetooth: mouse abbinato (modo vecchio)"
 c "tastiera: rapporto \[00, 00, 05, 00\]" "Bluetooth: un tasto arriva"
+c "prova abbinato: Tastiera classica" "Bluetooth classico: tastiera abbinata scrivendo il numero"
+c "prova abbinato: Cuffie" "Bluetooth classico: cuffie abbinate"
+c "tastiera: rapporto \[00, 00, 39, 00\]" "Bluetooth classico: un tasto arriva"
+c "tasto del suono e9 true" "Bluetooth classico: tasti del suono"
+c "audio Cuffie" "Bluetooth: le cuffie sono una scheda audio"
+aspetta "tasto del suono b1 true" 1 20; esito $? "Bluetooth: pausa dalle cuffie"
+c "luci a20102" "Bluetooth classico: si accende Bloc Maiusc" $B
+aspetta "prova collegati" 1 20
+c "Cuffie fermo dopo" "Bluetooth: finito il suono, le cuffie riposano" $B
+la
 c "mouse: rapporto \[00, 7f, fd, 00\]" "Bluetooth: il mouse si muove"
-c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\)" "Bluetooth: batterie"
-c "prova da spento: 0 collegati" "Bluetooth spento: nessun collegamento"
+c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\), Tastiera classica Tastiera None, Cuffie Cuffie o cassa None" "Bluetooth: batterie"
+aspetta "prova da spento: 0 collegati" 1 10; esito $? "Bluetooth spento: nessun collegamento"
 c "zitta per [2-9]" "Bluetooth spento: la radio tace" $B
-c "prova riacceso" "Bluetooth riacceso: tornano da soli"
+aspetta "prova riacceso" 1 15; esito $? "Bluetooth riacceso: tornano da soli"
 c "bluetooth: dispositivi salvati" "Bluetooth: abbinati salvati"
 kill -USR1 $bt; sleep 0.3
 aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"

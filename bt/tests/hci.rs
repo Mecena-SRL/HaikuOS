@@ -19,7 +19,7 @@ fn comando_reset() {
 
 #[test]
 fn avvio_completo() {
-    let (mut init, mut out) = (Init::default(), [0u8; 32]);
+    let (mut init, mut out) = (Init::default(), [0u8; 256]);
     let n = init.start(&mut out).unwrap();
     let mut sent = vec![u16::from_le_bytes([out[0], out[1]])];
     let mut last = out[..n].to_vec();
@@ -44,15 +44,15 @@ fn avvio_completo() {
             None => assert!(init.done()),
         }
     }
-    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::LE_SET_EVENT_MASK, op::READ_BUFFER_SIZE, op::LE_READ_BUFFER_SIZE]);
-    // Memoria per LE a parte: vale quella.
-    assert_eq!((init.le, init.acl), (true, (251, 6)));
+    assert_eq!(sent, [op::RESET, op::READ_LOCAL_VERSION, op::READ_BD_ADDR, op::SET_EVENT_MASK, op::WRITE_INQUIRY_MODE, op::WRITE_LOCAL_NAME, op::WRITE_CLASS, op::WRITE_SIMPLE_PAIRING, op::WRITE_SECURE_HOST, op::LINK_POLICY, op::LE_SET_EVENT_MASK, op::READ_BUFFER_SIZE, op::LE_READ_BUFFER_SIZE]);
+    // Memoria per LE a parte.
+    assert_eq!((init.le, init.acl, init.le_acl), (true, (0x3FD, 8), Some((251, 6))));
     assert_eq!((init.version, init.manufacturer, init.addr), (0x0C, 2, [1, 2, 3, 4, 5, 6]));
 }
 
 #[test]
 fn reset_rifiutato() {
-    let (mut init, mut out) = (Init::default(), [0u8; 32]);
+    let (mut init, mut out) = (Init::default(), [0u8; 256]);
     init.start(&mut out);
     assert_eq!(init.receive(&complete(op::RESET, &[0x0C]), &mut out), Err(InitError::Refused(op::RESET, 0x0C)));
 }

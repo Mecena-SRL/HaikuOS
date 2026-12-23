@@ -72,12 +72,16 @@ struct State {
     hosts: Vec<Host>,
     /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
     sounds: Vec<(usize, Dev, Vec<u8>, Arc<AtomicBool>)>,
-    /// Wi-Fi (vero) e Bluetooth trovati e non ancora avviati.
-    radios: Vec<(usize, Dev, Vec<u8>, bool)>,
+    /// Wi-Fi e Bluetooth (con idVendor e idProduct) trovati e non ancora avviati.
+    radios: Vec<(usize, Dev, Vec<u8>, Option<(u16, u16)>)>,
     q: VecDeque<(u8, bool)>,
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
     at: u64,
+    /// Tasti del suono premuti (usage della pagina «consumer»), quello tenuto e la prossima ripetizione.
+    media: VecDeque<u16>,
+    louder: u16,
+    again: u64,
     /// Il decodificatore aspetta pacchetti mouse da 4 byte (rotella).
     wheel: bool,
     /// Ultimo rapporto della tastiera (una sola tastiera alla volta).
@@ -109,7 +113,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, media: VecDeque::new(), louder: 0, again: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -302,9 +306,9 @@ impl State {
             Some(Found::Disk(m)) => host.disks.push(m),
             Some(Found::Ptp(c)) => host.ptps.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
-            Some(Found::Radio(d, c, wifi)) => {
+            Some(Found::Radio(d, c, bt)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
-                self.radios.push((h, d, c, wifi));
+                self.radios.push((h, d, c, bt));
             }
             Some(Found::Sound(d, c)) => {
                 let here = Arc::new(AtomicBool::new(true));
@@ -359,7 +363,7 @@ enum Found {
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi (vero) o Bluetooth, con la sua configurazione: parte come l'audio.
-    Radio(Dev, Vec<u8>, bool),
+    Radio(Dev, Vec<u8>, Option<(u16, u16)>),
     /// Scheda audio, con la sua configurazione: parte quando il controller è al suo posto.
     Sound(Dev, Vec<u8>),
 }
@@ -404,9 +408,9 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     };
     if let Some((f, pl)) = plan.as_ref().filter(|_| ifs.is_empty()) {
         let wifi = crate::ar9271::is(f.dev.vendor, f.dev.product);
-        if wifi || crate::btusb::is((f.dev.class, f.dev.sub, f.dev.proto), &c) {
+        if wifi || crate::btusb::is((f.dev.vendor, f.dev.product), (f.dev.class, f.dev.sub, f.dev.proto), &c) {
             crate::usbatom::record(f, pl, &[]);
-            return Some(Found::Radio(d, c, wifi));
+            return Some(Found::Radio(d, c, if wifi { None } else { Some((f.dev.vendor, f.dev.product)) }));
         }
     }
     // Rete prima dell'audio e del grezzo: gli adattatori offrono anche una configurazione privata.
@@ -510,11 +514,10 @@ pub fn sounds() -> bool {
 
 /// Avvia Wi-Fi e Bluetooth trovati.
 pub fn radios() {
-    for (h, d, c, wifi) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
-        if wifi {
-            crate::ar9271::start(h, d, &c);
-        } else {
-            crate::btusb::start(h, d, &c);
+    for (h, d, c, bt) in state().map(|s| core::mem::take(&mut s.radios)).unwrap_or_default() {
+        match bt {
+            None => crate::ar9271::start(h, d, &c),
+            Some(id) => crate::btusb::start(h, d, id, &c),
         }
     }
 }
@@ -569,6 +572,32 @@ pub fn feed(mouse: bool, r: &[u8]) {
             s.keyboard(k);
         }
     }
+}
+
+/// Un tasto del suono (tastiere e cuffie Bluetooth), giù o su.
+pub fn feed_media(usage: u16, down: bool) {
+    // SAFETY: come `feed`.
+    let s = unsafe { (*core::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State::new(Vec::new())) };
+    if down && s.media.len() < 32 {
+        s.media.push_back(usage);
+    }
+    // Si ripete solo il volume, come i tasti normali.
+    if down && matches!(usage, 0xE9 | 0xEA) {
+        (s.louder, s.again) = (usage, crate::timer::now_us() + 500_000);
+    } else if s.louder == usage {
+        s.louder = 0;
+    }
+}
+
+/// Il prossimo tasto del suono, per la scrivania.
+pub fn media() -> Option<u16> {
+    let s = state()?;
+    let now = crate::timer::now_us();
+    if s.louder != 0 && now >= s.again {
+        s.again = now + 100_000;
+        s.media.push_back(s.louder);
+    }
+    s.media.pop_front()
 }
 
 /// Il decodificatore della scrivania vuole pacchetti mouse da 4 byte.

@@ -492,17 +492,18 @@ impl Engine {
         self.slots.iter().enumerate().flat_map(|(c, s)| s.card.ports().iter().enumerate().map(move |(p, port)| (Dev { card: c as u8, port: p as u8 }, s.card.name(), port)))
     }
 
-    /// La porta da usare se nessuno sceglie: collegata, cuffie e USB prima degli altoparlanti.
+    /// La porta da usare se nessuno sceglie: collegata, cuffie, Bluetooth e USB prima degli altoparlanti.
     pub fn default_port(&self, input: bool) -> Option<Dev> {
         use crate::hal::Kind::*;
         let rank = |p: &Port| match p.kind {
-            Usb => 0,
-            Headphones => 1,
-            Speaker | Mic => 2,
-            Line => 3,
-            Virtual => 4,
-            Hdmi => 5,
-            Digital => 6,
+            Bluetooth => 0,
+            Usb => 1,
+            Headphones => 2,
+            Speaker | Mic => 3,
+            Line => 4,
+            Virtual => 5,
+            Hdmi => 6,
+            Digital => 7,
         };
         self.ports().filter(|(_, _, p)| p.input == input).min_by_key(|(_, _, p)| (!p.plugged, rank(p))).map(|(d, _, _)| d)
     }
@@ -699,17 +700,19 @@ impl Engine {
     /// Con un ingresso (`monitor`) il ritardo è tutto, da ciò che entra a ciò che esce.
     pub fn status(&self, id: u32) -> Option<Status> {
         let s = self.streams.iter().find(|s| s.id == id)?;
-        let l = self.slots.get(s.seat.dev.card as usize)?.lines.get(s.seat.dev.port as usize)?.as_ref()?;
-        let filter = s.seat.rate.delay() as u64 * 1_000_000 / s.cfg.rate as u64;
+        let slot = self.slots.get(s.seat.dev.card as usize)?;
+        let l = slot.lines.get(s.seat.dev.port as usize)?.as_ref()?;
+        let filter = s.seat.rate.delay() as u64 * 1_000_000 / s.cfg.rate as u64 + slot.card.behind_us() as u64;
         let wait = s.tap.as_ref().map_or(0, |t| (t.wait(s.cfg.frame()) as u64 * 1_000_000 / s.cfg.rate as u64) as u32 + self.status(t.from).map_or(0, |i| i.delay_us));
         Some(Status { frames: s.frames, delay_us: l.delay_us(self.port(s.seat.dev)?) + filter as u32 + wait, starved: s.starved })
     }
 
     pub fn health(&self, d: Dev) -> Option<Health> {
-        let l = self.slots.get(d.card as usize)?.lines.get(d.port as usize)?.as_ref()?;
+        let slot = self.slots.get(d.card as usize)?;
+        let l = slot.lines.get(d.port as usize)?.as_ref()?;
         let real_hz = l.since.and_then(|(t, p)| (t >= 1_000_000).then(|| (p * 1_000_000 / t) as u32));
         let p = self.port(d)?;
-        Some(Health { cfg: l.cfg, lead: l.lead(p) as u32, delay_us: l.delay_us(p), xruns: l.xruns, real_hz })
+        Some(Health { cfg: l.cfg, lead: l.lead(p) as u32, delay_us: l.delay_us(p) + slot.card.behind_us(), xruns: l.xruns, real_hz })
     }
 
     /// Prima di sospendere la macchina: nessuna scheda tocca più la RAM. Poi non più `tick` fino a `wake`.

@@ -177,6 +177,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "cmac",
+ "haiku-hid",
  "haiku-usb",
  "p256",
 ]

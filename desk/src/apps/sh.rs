@@ -21,7 +21,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
     ("bc", "echo '2+3*4' | bc"),
-    ("bluetooth", "bluetooth [cerca | abbina NOME | annulla | dimentica NOME | accendi | spegni]"),
+    ("bluetooth", "bluetooth [scarica | cerca | abbina NOME | annulla | collega NOME | scollega NOME | dimentica NOME | accendi | spegni]"),
     ("cal", "cal [mese] [anno]"),
     ("cat", "cat [-n] [file...]"),
     ("cd", "cd [cartella | -]"),
@@ -723,7 +723,10 @@ impl Sh {
         let s = b::stato().ok_or("nessun controller Bluetooth")?;
         let (poi, testo) = match a[..] {
             [] => {
-                io.say(if b::acceso() { "acceso" } else { "spento" });
+                io.say(if !b::acceso() { "spento" } else if s.avvio { "si sta accendendo" } else { "acceso" });
+                if let Some(p) = &s.programma {
+                    io.say(&format!("programma del controller: {} («bluetooth scarica»)", p.testo(s.avvio)));
+                }
                 s.abbinati.iter().for_each(|d| io.say(&format!("{} {}  {}", if d.collegato { "*" } else { " " }, d.nome, d.testo())));
                 return Ok(0);
             }
@@ -731,18 +734,31 @@ impl Sh {
                 b::accendi(a[0] == "accendi");
                 return Ok(0);
             }
+            ["scarica"] => {
+                let p = s.programma.ok_or("il controller non aspetta nessun programma")?;
+                if !b::acceso() {
+                    return Err("è spento: «bluetooth accendi»".into());
+                }
+                b::scarica();
+                io.say(&format!("scarico {} di {}: «bluetooth» dice a che punto è", p.manca.iter().map(|f| f.nome).collect::<Vec<_>>().join(", "), p.di));
+                return Ok(0);
+            }
             ["annulla"] => {
                 b::rispondi(false);
                 return Ok(0);
             }
-            ["dimentica", nome] => {
+            [fai @ ("collega" | "scollega" | "dimentica"), nome] => {
                 let d = s.abbinati.iter().find(|d| d.nome == nome).ok_or(format!("{nome}: non è fra gli abbinati"))?;
-                b::dimentica(&d.id);
+                match fai {
+                    "dimentica" => b::dimentica(&d.id),
+                    _ if !b::acceso() => return Err("è spento: «bluetooth accendi»".into()),
+                    _ => b::collega(&d.id, fai == "collega"),
+                }
                 return Ok(0);
             }
             ["cerca"] => (None, "Cerco…"),
             ["abbina", nome] => (Some((nome.into(), String::new())), "Lo cerco: tienilo in abbinamento…"),
-            ["abbina" | "dimentica"] => return Err("manca il nome del dispositivo".into()),
+            ["abbina" | "dimentica" | "collega" | "scollega"] => return Err("manca il nome del dispositivo".into()),
             _ => return Err(format!("uso: {}", usage("bluetooth"))),
         };
         if !fore {
@@ -750,6 +766,9 @@ impl Sh {
         }
         if !b::acceso() {
             return Err("è spento: «bluetooth accendi»".into());
+        }
+        if s.avvio {
+            return Err("il controller si sta ancora accendendo, o aspetta il suo programma: «bluetooth»".into());
         }
         if s.abbina.is_some_and(|x| !x.1.finito()) {
             return Err("un abbinamento è già in corso: «bluetooth annulla»".into());

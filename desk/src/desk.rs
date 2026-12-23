@@ -3077,7 +3077,7 @@ impl Desk {
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
         crate::wifi::tick();
-        crate::bluetooth::tick();
+        crate::bluetooth::passo(now);
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -6992,6 +6992,26 @@ impl Desk {
             self.brightness = v.max(LUCE_MIN);
         } else {
             (self.media.volume, self.media.muto) = (v, 0);
+        }
+        self.scene_ok = false;
+    }
+
+    /// Un tasto del suono, da tastiere, telecomandi e cuffie (usage HID «consumer»). Il volume va anche a schermo
+    /// bloccato; un passo è il 5%.
+    pub fn tasto_media(&mut self, usage: u16) {
+        let suona = self.media.playing;
+        match usage {
+            0xE9 | 0xEA => {
+                let v = self.media.volume + if usage == 0xE9 { 50 } else { -50 };
+                (self.media.volume, self.media.muto) = (v.clamp(0, 1000), 0);
+            }
+            0xE2 => self.media.muta(),
+            0xCD => self.media.cmd = 1,
+            0xB0 if !suona => self.media.cmd = 1,
+            0xB1 | 0xB7 if suona => self.media.cmd = 1,
+            0xB5 => self.media.cmd = 2,
+            0xB6 => self.media.cmd = 3,
+            _ => return,
         }
         self.scene_ok = false;
     }

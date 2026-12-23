@@ -164,7 +164,7 @@ fn comando_vpn() {
 #[test]
 fn comando_bluetooth() {
     let _fila = RADIO_IN_PROVA.lock().unwrap_or_else(|e| e.into_inner());
-    use haiku_desk::bluetooth::{self, Cosa, Dispositivo, Passo, Radio, Stato};
+    use haiku_desk::bluetooth::{self, Cosa, Dispositivo, File, Passo, Programma, Radio, Stato};
     use std::sync::Mutex;
     static S: Mutex<Option<Stato>> = Mutex::new(None);
     fn su(f: impl FnOnce(&mut Stato)) {
@@ -201,10 +201,15 @@ fn comando_bluetooth() {
             })
         },
         rispondi: |_| su(|s| s.abbina = None),
+        collega: |id, si| {
+            let id = *id;
+            su(|s| s.abbinati.iter_mut().filter(|d| d.id == id).for_each(|d| d.collegato = si))
+        },
         dimentica: |id| {
             let id = *id;
             su(|s| s.abbinati.retain(|d| d.id != id))
         },
+        carica: |_, _| false,
         chiavi: || vec![],
         cambiate: || false,
         ricorda: |_| {},
@@ -214,9 +219,23 @@ fn comando_bluetooth() {
     bluetooth::set(&RADIO);
     su(|_| {});
     assert_eq!(t.run("bluetooth"), "acceso");
+    assert!(t.run("bluetooth scarica").contains("non aspetta nessun programma"));
+    su(|s| {
+        s.programma = Some(Programma { di: "Intel", manca: vec![File { nome: "intel/ibt-19-0-4.sfi", byte: 700_000 }], ..Programma::default() });
+        s.avvio = true;
+    });
+    assert_eq!(t.run("bluetooth"), "si sta accendendo\nprogramma del controller: Per accenderlo serve quello di Intel, 700 kB («bluetooth scarica»)");
+    assert!(t.run("bluetooth cerca").contains("aspetta il suo programma"));
+    assert!(t.run("bluetooth scarica").starts_with("scarico intel/ibt-19-0-4.sfi di Intel"));
+    assert!(t.run("bluetooth").contains("In arrivo: 0%"));
+    su(|s| (s.avvio, s.programma) = (false, None));
     assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nCuffie  Non ancora supportato");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
+    t.run("bluetooth scollega Pebble");
+    assert_eq!(t.run("bluetooth"), "acceso\n  Pebble  Si collega da solo quando è acceso e vicino");
+    t.run("bluetooth collega Pebble");
+    assert!(t.run("bluetooth").contains("* Pebble") && t.run("bluetooth collega Boh").contains("non è fra gli abbinati"));
     assert!(t.run_e("bluetooth abbina Rotto", 6).contains("Rotto: non risponde"));
     assert!(t.run_e("bluetooth abbina Cuffie", 6).contains("non sappiamo ancora usarlo"));
     assert!(t.run_e("bluetooth abbina Boh", 6).contains("non si fa trovare"));

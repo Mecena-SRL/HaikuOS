@@ -26,6 +26,8 @@ pub enum Kind {
     Hdmi,
     Mic,
     Usb,
+    /// Senza fili.
+    Bluetooth,
     Virtual,
 }
 
@@ -39,6 +41,7 @@ impl Kind {
             Kind::Hdmi => "HDMI",
             Kind::Mic => "microfono",
             Kind::Usb => "USB",
+            Kind::Bluetooth => "Bluetooth",
             Kind::Virtual => "virtuale",
         }
     }
@@ -205,6 +208,11 @@ pub trait Card: Send {
 
     /// Uscita: l'anello è pronto fino al fotogramma `upto` escluso. Ingresso: letto fino a `upto`.
     fn commit(&mut self, _port: usize, _upto: u64) {}
+
+    /// Quanto passa, in uscita, fra la posizione e l'orecchio.
+    fn behind_us(&self) -> u32 {
+        0
+    }
 
     /// Le prese MIDI: vero per quelle da cui arriva (tastiere), falso per quelle dove si manda.
     fn keys(&self) -> &[bool] {
