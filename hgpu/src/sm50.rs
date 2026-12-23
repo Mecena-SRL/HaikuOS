@@ -72,7 +72,8 @@ impl Kernel {
             (624, 16, 1),
             (640, 1, 1),                       // CONSTANT_BUFFER_VALID(0)
         ]);
-        let words = self.words + 1 + 3 * self.bufs;
+        // Gli argomenti, a pezzi da 16 byte.
+        let size = (self.words + 1 + 3 * self.bufs).div_ceil(4);
         if old {
             put(&[
                 (432, 16, 1),                  // CTA_RASTER_DEPTH
@@ -81,7 +82,7 @@ impl Kernel {
                 (669, 3, self.shared.div_ceil(16 << 10).max(1)), // L1_CONFIGURATION: 16, 32 o 48 KB
                 (928, 32, args as u32),        // CONSTANT_BUFFER_ADDR(0)
                 (960, 8, (args >> 32) as u32),
-                (975, 17, 4 * words),          // CONSTANT_BUFFER_SIZE(0)
+                (975, 17, 16 * size),          // CONSTANT_BUFFER_SIZE(0)
                 (1467, 5, self.barrier as u32), // BARRIER_COUNT
                 (1496, 8, self.regs),          // REGISTER_COUNT
                 (1504, 24, STACK),             // SHADER_LOCAL_MEMORY_CRS_SIZE
@@ -98,7 +99,7 @@ impl Kernel {
                 (992, 24, STACK),              // SHADER_LOCAL_MEMORY_CRS_SIZE
                 (1024, 32, args as u32),       // CONSTANT_BUFFER_ADDR(0)
                 (1056, 17, (args >> 32) as u32),
-                (1075, 13, words.div_ceil(4)), // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
+                (1075, 13, size),              // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
             ]);
         }
         q
