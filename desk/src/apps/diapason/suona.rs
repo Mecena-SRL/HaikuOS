@@ -8,7 +8,8 @@ use crate::suono::{apri, Apri, Cosa, Fonte, Voce};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use haudio::{engine::Play, midi::Msg};
-use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Track, Voice};
+use prisma::audio::dsp::Probe;
+use suite::diapason::{Bank, Direct, Engine, Remote, Song, Stage, Track, Voice, Watch};
 
 const FREQ: u32 = 48000;
 
@@ -73,12 +74,16 @@ pub struct Motore {
     da: u32,
     passati: u64,
     pub livelli: Livelli,
+    /// I picchi di sala ed eco, e ciò che passa nell'effetto guardato.
+    pub bus: [[f32; 2]; 2],
+    pub probe: Option<Probe>,
+    guardato: Option<Watch>,
     vivo: Option<Vivo>,
 }
 
 impl Default for Motore {
     fn default() -> Motore {
-        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO, vivo: None }
+        Motore { bank: Bank::default(), apri, voce: None, muto: false, vecchio: false, chiede: true, suona: false, da: 0, passati: 0, livelli: SILENZIO, bus: [[-120.0; 2]; 2], probe: None, guardato: None, vivo: None }
     }
 }
 
@@ -111,6 +116,20 @@ impl Motore {
         self.bank.zones(t).is_some()
     }
 
+    /// Un motore a parte per i conti sul brano intero, coi suoni che ci sono.
+    pub fn fuori_linea(&mut self, song: &Song, freq: u32) -> Engine {
+        Engine::with(song, freq, None, &mut self.bank)
+    }
+
+    /// L'effetto che si sta guardando, e che cosa farne sentire.
+    pub fn guarda(&mut self, w: Option<Watch>) {
+        self.guardato = w;
+        self.probe = None;
+        if let Some((_, r)) = &mut self.voce {
+            r.guarda(w);
+        }
+    }
+
     pub fn parti(&mut self, da: u32) {
         self.ferma();
         (self.suona, self.da, self.passati) = (true, da, 0);
@@ -122,7 +141,7 @@ impl Motore {
 
     pub fn ferma(&mut self) {
         self.suona = false;
-        self.livelli = SILENZIO;
+        (self.livelli, self.bus, self.probe) = (SILENZIO, [[-120.0; 2]; 2], None);
         if let Some((v, _)) = &mut self.voce {
             v.suona(false);
         }
@@ -191,7 +210,8 @@ impl Motore {
         if self.voce.is_none() && !self.muto {
             let mut e = Engine::with(song, FREQ, None, &mut self.bank);
             e.seek(gira(song, self.da, self.da));
-            let (r, s) = e.split();
+            let (mut r, s) = e.split();
+            r.guarda(self.guardato);
             self.voce = (self.apri)(Cosa::Fonte(FREQ, 2, Box::new(Palco(s)))).map(|v| (v, r));
             (self.muto, self.vecchio) = (self.voce.is_none(), false);
         }
@@ -207,6 +227,7 @@ impl Motore {
         let qui = v.ms() as u64 * FREQ as u64 / 1000;
         let Some(m) = r.heard(qui) else { return Some(self.da) };
         self.livelli = (m.tracks.clone(), m.master);
+        (self.bus, self.probe) = (m.bus, m.probe);
         Some(gira(song, m.tick, m.tick + song.tick_at(qui.saturating_sub(m.at) * 1000 / FREQ as u64)))
     }
 }

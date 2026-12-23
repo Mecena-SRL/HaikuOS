@@ -4,7 +4,7 @@
 //! misure, e il suono diretto tenuto in pari col ritardo del cuore. Mentre suona non si alloca: succede
 //! solo alla costruzione e quando un valore nuovo chiede un ritardo più lungo.
 //! Disegno e comandi: docs/studio/diapason-censimento.md, «Gli effetti di sistema».
-use super::dsp::{kweight, Biquad, Coefs, Effect, Filter, Knobs};
+use super::dsp::{kweight, Biquad, Coefs, Effect, Filter, Knobs, Probe};
 use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
@@ -381,6 +381,12 @@ impl Effect for Fx {
     }
     fn delay(&self) -> usize {
         Fx::delay(self)
+    }
+    fn probe(&self) -> Option<Probe> {
+        Some(Probe { input: self.meter.input, output: self.meter.output, gain: self.gain(0) })
+    }
+    fn listen(&mut self, hear: u8, even: bool) {
+        (self.hear, self.even) = ([Hear::After, Hear::Before, Hear::Delta][hear.min(2) as usize], even);
     }
     fn hurry(&mut self) {
         for (id, v) in [("prima", 0.0), ("precisione", 1.0)] {
