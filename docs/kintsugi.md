@@ -136,6 +136,17 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 4. La space map si aggiorna in copy-on-write fino al punto fisso.
 5. Barriera, superblocco su ogni dispositivo, barriera. Il commit vale solo se almeno un superblocco è persistente.
 
+### Registro dei salvataggi (`src/log.rs`)
+
+Chiudere una transazione per ogni file piccolo costa una decina di scritture e due barriere. `Pool::save` rende sicure le stesse modifiche con **una scrittura in fila e una barriera** per copia (idea del ZIL di ZFS e del log tree di Btrfs).
+
+- **Che cosa ci va.** Ogni albero ricorda le chiavi cambiate dall'ultimo salvataggio. La voce porta il loro valore di adesso (o che non ci sono più), i record non ancora scritti e i blocchi abbandonati. Quindi vale per qualunque operazione sui file, senza un caso per ognuna.
+- **Quando non basta.** Volumi, snapshot, dischi, volumi cifrati (al montaggio la chiave non c'è), oltre 2.048 chiavi o 128 KB, registro pieno: `save` chiude una transazione, e chi salva non se ne accorge. Le cassaforti ci passano: la voce contiene i dati già cifrati.
+- **Dove sta.** Un tratto da 64 KB a 4 MB per disco, su tanti dischi quante sono le copie del volume meglio protetto (al massimo 3), prima gli SSD. Lo indica la coda del superblocco; sulla mappa dello spazio risulta libero, e lo si tiene da parte in memoria. Un kernel più vecchio non lo vede: perde solo i salvataggi dopo l'ultima transazione.
+- **Al montaggio.** Ogni voce porta transazione, numero e impronta concatenata alla voce prima: una a metà o di un altro giro ferma la lettura. Si riapplica e si chiude una transazione; se la corrente manca anche lì, si ricomincia da capo. Se il registro non si riapplica si torna alla transazione da cui parte e il sistema avvisa.
+- **`Pool::peek`** apre un disco solo per guardarlo: le scritture, anche quelle per riapplicare il registro, restano in memoria. La usa Dischi per ciò che si collega.
+- Il kernel lo vuota dopo 10 secondi di riposo.
+
 ## 5. Funzioni e stato
 
 | Funzione | Stato | Test |
@@ -196,6 +207,8 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 
 ### Bug trovati dai test (e corretti)
 
+- **L'ultima transazione poteva non leggersi dopo la copia di un file.** La copia scrive l'albero prima che la transazione si chiuda. Se poi la radice nuova cadeva sullo stesso posto di quella appena scritta, il pool confrontava solo indirizzo e nascita e teneva l'impronta vecchia: al montaggio si tornava alla transazione prima. Ora si confronta tutto il puntatore. Test: `a_root_rewritten_in_place_is_the_new_one`.
+- **Scrivere zero byte oltre la fine allungava il file.** Ora non fa niente, come vuole POSIX.
 - **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
 - **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
 - **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
@@ -415,9 +428,11 @@ cargo test -p kintsugi                       # tutti i test (circa 2 minuti in d
 cargo test -p kintsugi --test vault          # cassaforti
 KINTSUGI_FUZZ=20000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test ostile   # dischi ostili
 KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
+KINTSUGI_LOG_ROUNDS=400 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test registro   # salvataggi e cadute di corrente
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
 cargo run --release -p kintsugi --features std --example bench
 cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
+cd x86 && bash scripts/test-kfs-par.sh   # più core, e il registro: salva, toglie la corrente, riaccende
 cd x86 && bash scripts/test-kfs-sostituisci.sh   # disco mancante sostituito dall'app Dischi (30 s)
 ```

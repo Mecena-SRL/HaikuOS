@@ -8,6 +8,8 @@ use std::cell::RefCell;
 
 /// Tipo passato alla funzione per il superblocco (gli altri sono quelli di `ptr`).
 pub const SUPER: u8 = 255;
+/// Lo stesso, per una voce del registro.
+pub const LOG: u8 = 254;
 
 type Fault = Box<dyn FnMut(u8, u8, &mut Vec<u8>)>;
 

@@ -301,6 +301,41 @@ fn forged_metadata() {
     });
 }
 
+/// Voci del registro dei salvataggi alterate e poi firmate: si riapplicano al montaggio, senza chiedere niente.
+#[test]
+fn forged_log() {
+    let img: Vec<_> = (0..3).map(sample).collect();
+    run("registri falsi", rounds(1000), |r| {
+        let d = load(&img[r.n(3)]);
+        let mut p = mount(&d).unwrap();
+        let ds = p.find("a").unwrap();
+        // Il primo salvataggio può chiudere una transazione: il registro comincia dopo.
+        let _ = p.save();
+        let mut q = Rnd(r.n(usize::MAX) as u64);
+        let mut skip = r.n(3);
+        guasti::set(Some(Box::new(move |kind, _, b| {
+            if kind == guasti::LOG {
+                if skip == 0 {
+                    // Marchio, transazione, numero e lunghezza restano: se no la voce si scarta e basta.
+                    let mut t = b.split_off(24);
+                    spoil(&mut q, &mut t);
+                    b.extend_from_slice(&t);
+                }
+                skip = skip.wrapping_sub(1);
+            }
+        })));
+        for _ in 0..3 {
+            let _ = p.write_file(ds, &format!("/d/e/{}", r.n(45)), &[1; 9000][..r.n(9000)]);
+            let _ = p.unlink(ds, &format!("/d/e/{}", r.n(45)));
+            let _ = p.rename(ds, &format!("/d/e/{}", r.n(45)), "/spostato");
+            assert!(p.save().is_ok());
+        }
+        guasti::set(None);
+        drop(p);
+        exercise(&d, r)
+    });
+}
+
 /// Byte cambiati direttamente sul disco: le impronte li devono fermare tutti.
 #[test]
 fn random_damage() {

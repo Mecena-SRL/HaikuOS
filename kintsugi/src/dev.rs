@@ -2,6 +2,8 @@
 //! crash: le scritture non ancora confermate da `flush` possono andare perse, applicate in
 //! ordine qualsiasi o strappate a metà, come su un SSD reale con cache volatile.
 
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Dimensione del blocco fisico (unità di allocazione).
@@ -25,6 +27,43 @@ pub trait BlockDevice {
     /// Disco rotante (HDD): va nel livello lento del tiering.
     fn rotational(&self) -> bool {
         false
+    }
+}
+
+/// Un disco che si guarda soltanto: ciò che si scrive resta in memoria.
+pub struct Peek {
+    dev: Box<dyn BlockDevice>,
+    over: BTreeMap<u64, Box<[u8]>>,
+}
+
+impl Peek {
+    pub fn new(dev: Box<dyn BlockDevice>) -> Peek {
+        Peek { dev, over: BTreeMap::new() }
+    }
+}
+
+impl BlockDevice for Peek {
+    fn blocks(&self) -> u64 {
+        self.dev.blocks()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
+        self.dev.read(lba, buf)?;
+        for (l, b) in self.over.range(lba..lba + (buf.len() / BS) as u64) {
+            buf[(l - lba) as usize * BS..][..BS].copy_from_slice(b);
+        }
+        Ok(())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
+        for (i, b) in buf.chunks(BS).enumerate() {
+            self.over.insert(lba + i as u64, b.into());
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), DevError> {
+        Ok(())
+    }
+    fn rotational(&self) -> bool {
+        self.dev.rotational()
     }
 }
 

@@ -348,6 +348,24 @@ impl DevSlot {
             }
         }
     }
+    /// Un tratto libero tenuto da parte solo in memoria: sul disco resta libero.
+    pub(crate) fn reserve(&mut self, n: u64) -> Option<u64> {
+        if self.free < n * 64 {
+            return None;
+        }
+        let from = self.cursor.min(self.limit);
+        let a = self.avail.find(n, from, self.limit).or_else(|| self.avail.find(n, LABEL, self.limit))?;
+        self.hold(a, n).then_some(a)
+    }
+    /// Tiene da parte proprio quel tratto. Falso se non è tutto libero.
+    pub(crate) fn hold(&mut self, a: u64, n: u64) -> bool {
+        if !self.usable() || a < LABEL || a + n > self.limit || (a..a + n).any(|i| self.avail.get(i)) {
+            return false;
+        }
+        self.avail.set_range(a, n, true);
+        self.free -= n;
+        true
+    }
     pub fn is_used(&self, a: u64) -> bool {
         self.persist.get(a)
     }
@@ -416,6 +434,12 @@ pub struct Io {
     /// Blocchi liberati da quando è cominciato il giro di verifica in corso (`Pool::pass_step`):
     /// i loro indirizzi possono già contenere altro, il giro li salta.
     pub dropped: Option<BTreeSet<(u64, u64)>>,
+    /// Registro dei salvataggi della transazione aperta.
+    pub log: Option<crate::log::Log>,
+    /// Copie del registro (0: non si usa).
+    pub log_copies: usize,
+    /// Un disco ha rifiutato una scrittura.
+    pub(crate) hurt: bool,
 }
 
 /// Blocco pronto da scrivere: contenuto memorizzato e puntatore senza indirizzi.
@@ -442,6 +466,7 @@ pub struct SuperBlock {
     pub guid: [u8; 16],
     pub meta: BlockPtr,
     pub devs: Vec<SbDev>,
+    pub log: Option<crate::log::Log>,
 }
 
 fn blocks_of(n: usize) -> usize {
@@ -574,6 +599,9 @@ impl Io {
             reshape_dirty: BTreeSet::new(),
             heat: BTreeMap::new(),
             autotrim: true,
+            log: None,
+            log_copies: 0,
+            hurt: false,
             dropped: None,
         }
     }
@@ -620,7 +648,7 @@ impl Io {
 
     /// Dispositivi per una scrittura: prima la classe preferita, poi più spazio libero
     /// (dischi di taglie diverse usati per intero, come SHR).
-    fn order(&self, pref: Tier) -> Vec<usize> {
+    pub(crate) fn order(&self, pref: Tier) -> Vec<usize> {
         let mut o: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].usable()).collect();
         o.sort_by_key(|&i| ((self.devs[i].tier != pref) as u8, u64::MAX - self.devs[i].free));
         o
@@ -632,7 +660,7 @@ impl Io {
         if hot || self.fast_used_pct() < FAST_HIGH { Tier::Fast } else { Tier::Slow }
     }
 
-    fn write_at(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
+    pub(crate) fn write_at(&mut self, d: usize, a: u64, buf: &[u8]) -> bool {
         if !self.devs[d].alive() {
             return false;
         }
@@ -648,6 +676,7 @@ impl Io {
     /// Mette fuori un disco che non scrive più: da qui il pool lavora come se mancasse. L'ultimo
     /// disco vivo non si butta mai fuori. Vero se il disco è (ora) fuori.
     pub fn fail(&mut self, d: usize) -> bool {
+        self.hurt = true;
         if self.devs[d].failed {
             return true;
         }
@@ -830,6 +859,18 @@ impl Io {
             self.discard_free(dev, addr, n);
         } else {
             self.pending_free.push((dev, addr, n));
+        }
+    }
+
+    /// Un tratto di `DevSlot::reserve` torna libero dopo la quarantena.
+    pub(crate) fn give_later(&mut self, dev: u8, addr: u64, n: u64) {
+        self.pending_free.push((dev, addr, n));
+    }
+
+    pub(crate) fn barrier(&mut self, d: usize) -> bool {
+        self.devs[d].dev.as_mut().is_some_and(|v| v.flush().is_ok()) || {
+            self.fail(d);
+            false
         }
     }
 
@@ -1489,6 +1530,10 @@ impl Io {
             // Un disco tolto vale sempre 1: così lo leggono anche le versioni senza gli altri segni.
             w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
         }
+        // Chi non conosce il registro lo ignora: perde solo i salvataggi dopo l'ultima transazione.
+        if let Some(l) = &self.log {
+            l.enc(&mut w);
+        }
         w.0.resize(BS - 32, 0);
         #[cfg(feature = "guasti")]
         crate::guasti::apply(crate::guasti::SUPER, 0, &mut w.0);
@@ -1520,7 +1565,8 @@ impl Io {
             let f = r.u8().ok()?;
             devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
         }
-        Some((SuperBlock { txg, guid, meta, devs }, me))
+        let log = crate::log::Log::dec(&mut r);
+        Some((SuperBlock { txg, guid, meta, devs, log }, me))
     }
 
     /// Tutti i superblocchi validi di un dispositivo.
@@ -1578,6 +1624,7 @@ impl Io {
             lost |= core::mem::take(&mut s.sole) && s.just_failed;
             s.just_failed = false;
         }
+        self.next_log();
         let sbs: Vec<Vec<u8>> = (0..self.devs.len()).map(|i| self.encode_sb(meta, i)).collect();
         // Il commit vale solo se almeno un dispositivo ha scritto e reso persistente il
         // superblocco. Dopo un errore qui lo stato in memoria non è affidabile: rimontare.

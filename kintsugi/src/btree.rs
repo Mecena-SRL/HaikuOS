@@ -13,6 +13,7 @@ use crate::par::{Executor, Job, Serial};
 use crate::ptr::{BlockPtr, KIND_DATA, KIND_NODE, PTR_MAX};
 use crate::Error;
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 pub const NODE_SIZE: usize = 16384;
@@ -216,7 +217,12 @@ pub struct Tree {
     root: Child,
     pub drops: Vec<BlockPtr>,
     pub cfg: Cfg,
+    /// Chiavi cambiate dall'ultimo salvataggio (`Pool::save`). `None`: troppe, o non si sa.
+    pub touched: Option<BTreeSet<Key>>,
 }
+
+/// Oltre queste chiavi conviene chiudere una transazione.
+const TOUCH_MAX: usize = 2048;
 
 fn load<'a>(io: &mut Io, c: &'a mut Child, cfg: &Cfg) -> Result<&'a mut Node, Error> {
     if let Child::Disk(p) = c {
@@ -451,10 +457,10 @@ pub fn commit_all(io: &mut Io, trees: &mut [&mut Tree], spent: &mut [u64], exec:
 
 impl Tree {
     pub fn empty(cfg: Cfg) -> Tree {
-        Tree { root: Child::Mem(Box::new(Node::leaf())), drops: Vec::new(), cfg }
+        Tree { root: Child::Mem(Box::new(Node::leaf())), drops: Vec::new(), cfg, touched: None }
     }
     pub fn open(root: BlockPtr, cfg: Cfg) -> Tree {
-        Tree { root: Child::Disk(root), drops: Vec::new(), cfg }
+        Tree { root: Child::Disk(root), drops: Vec::new(), cfg, touched: Some(BTreeSet::new()) }
     }
     pub fn is_dirty(&self) -> bool {
         matches!(&self.root, Child::Mem(n) if n.dirty)
@@ -475,6 +481,7 @@ impl Tree {
         if v.len() > MAX_VAL {
             return Err(Error::TooBig);
         }
+        self.touch(k);
         let root = load(io, &mut self.root, &self.cfg)?;
         let (old, sp) = insert_rec(io, root, k, v, &self.cfg, &mut self.drops)?;
         if let Some((sk, sn)) = sp {
@@ -486,9 +493,35 @@ impl Tree {
         Ok(old)
     }
 
+    /// La chiave `k` è cambiata, o sta per cambiare ciò che la aspetta.
+    pub fn touch(&mut self, k: Key) {
+        if let Some(t) = self.touched.as_mut() {
+            t.insert(k);
+            if t.len() > TOUCH_MAX {
+                self.touched = None;
+            }
+        }
+    }
+
+    /// Mette o toglie una voce com'era quando si è salvata. I dati che lascia non contano: chi l'ha
+    /// scritta ne ha già deciso il destino.
+    pub fn restore(&mut self, io: &mut Io, k: Key, v: Option<Vec<u8>>) -> Result<(), Error> {
+        let n = self.drops.len();
+        match v {
+            Some(v) => self.insert(io, k, v).map(|_| ())?,
+            None => self.remove(io, &k).map(|_| ())?,
+        }
+        let rest = self.drops.split_off(n);
+        self.drops.extend(rest.into_iter().filter(|p| p.kind == KIND_NODE));
+        Ok(())
+    }
+
     pub fn remove(&mut self, io: &mut Io, k: &Key) -> Result<Option<Vec<u8>>, Error> {
         let root = load(io, &mut self.root, &self.cfg)?;
         let r = remove_rec(io, root, k, &self.cfg, &mut self.drops)?;
+        if r.is_some() {
+            self.touch(*k);
+        }
         // Radice interna con un solo figlio: l'albero si abbassa.
         loop {
             let Child::Mem(n) = &mut self.root else { break };

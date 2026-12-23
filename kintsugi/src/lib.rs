@@ -23,6 +23,7 @@ pub mod dev;
 pub mod enc;
 pub mod fs;
 pub mod io;
+pub mod log;
 pub mod lz;
 pub mod part;
 pub mod par;
