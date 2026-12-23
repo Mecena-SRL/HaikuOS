@@ -99,12 +99,19 @@ impl Radio {
 
     /// Richiesta di controllo verso il dispositivo, con `data`.
     pub fn control(&mut self, rt: u8, req: u8, value: u16, data: &[u8]) -> Option<()> {
+        self.ask(rt, req, (value as u32) << 16, data, data.len() as u16).map(|_| ())
+    }
+
+    /// Richiesta di controllo con valore e indice in `at`: manda `data` o, se `rt` legge, dà ciò che arriva (al
+    /// più `len` byte).
+    pub fn ask(&mut self, rt: u8, req: u8, at: u32, data: &[u8], len: u16) -> Option<Vec<u8>> {
         if self.dead {
             return None;
         }
         crate::usbhid::hc(self.host, |hc| {
             hc.ctrl_buf_mut(data.len()).copy_from_slice(data);
-            hc.control(&mut self.d, rt, req, value, 0, data.len() as u16).map(|_| ())
+            let n = hc.control(&mut self.d, rt, req, (at >> 16) as u16, at as u16, len)?;
+            Some(if rt & 0x80 != 0 { hc.ctrl_buf(n).to_vec() } else { Vec::new() })
         })?
     }
 

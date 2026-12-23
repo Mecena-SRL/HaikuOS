@@ -2,9 +2,14 @@
 //! sono nel kernel e vanno avanti da soli: qui si chiede (`cerca`, `abbina`, `rispondi`, `dimentica`) e si
 //! guarda `stato`. Il file `/Library/Bluetooth` ha l'interruttore e i dispositivi abbinati: è del computer e
 //! non dell'utente, perché con la tastiera abbinata si scrive la password per entrare.
+#[cfg(not(test))]
+use crate::apps::web::Net;
+#[cfg(test)]
+use tests::Net;
 use alloc::{format, string::String, vec::Vec};
 #[cfg(not(test))]
 use core::ptr::addr_of_mut;
+use web::{http::{Client, Request}, url::Url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cosa {
@@ -96,8 +101,44 @@ impl Passo {
     }
 }
 
+/// Un file del produttore che il controller vuole a ogni accensione (dentro linux-firmware).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct File {
+    pub nome: &'static str,
+    pub byte: usize,
+}
+
+/// Il programma del controller che non abbiamo ancora.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Programma {
+    /// Chi l'ha fatto.
+    pub di: &'static str,
+    pub manca: Vec<File>,
+    /// Mentre si scarica: quanti millesimi ci sono.
+    pub arriva: Option<i32>,
+    pub guasto: bool,
+}
+
+impl Programma {
+    /// Che cosa si dice alla persona; `avvio`: senza, il Bluetooth non parte.
+    pub fn testo(&self, avvio: bool) -> String {
+        let tr = crate::lang::tr;
+        match self.arriva {
+            Some(m) => format!("{} {}%", tr("In arrivo:"), m / 10),
+            None if self.guasto => tr("Non è arrivato: guarda la rete e riprova").into(),
+            None => {
+                let kb = (self.manca.iter().map(|f| f.byte).sum::<usize>() / 1000).max(1);
+                format!("{} {}, {kb} kB", tr(if avvio { "Per accenderlo serve quello di" } else { "Funziona, ma va meglio con quello di" }), self.di)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stato {
+    /// Il controller si sta ancora accendendo, o aspetta il suo programma: il resto è vuoto.
+    pub avvio: bool,
+    pub programma: Option<Programma>,
     pub cerca: bool,
     pub abbinati: Vec<Dispositivo>,
     /// Trovati dalla ricerca: prima quelli che sappiamo usare.
@@ -118,6 +159,8 @@ pub struct Radio {
     /// Collega adesso un abbinato, o lo scollega finché non lo si richiede.
     pub collega: fn(&Id, bool),
     pub dimentica: fn(&Id),
+    /// Un file che mancava, per nome: falso se non è quello giusto.
+    pub carica: fn(&str, Vec<u8>) -> bool,
     /// Le chiavi degli abbinati, una riga l'uno, e se sono cambiate dall'ultima domanda.
     pub chiavi: fn() -> Vec<String>,
     pub cambiate: fn() -> bool,
@@ -130,11 +173,16 @@ struct Store {
     /// Come sta la radio, per dirle solo i cambi.
     detto: bool,
     dirty: bool,
+    /// La persona ha detto di scaricare il programma del controller: si va avanti finché manca qualcosa.
+    voluto: bool,
+    guasto: bool,
+    scarica: Option<Scarica>,
+    ora: u32,
 }
 
 impl Store {
     const fn new() -> Store {
-        Store { radio: None, spento: false, detto: true, dirty: false }
+        Store { radio: None, spento: false, detto: true, dirty: false, voluto: false, guasto: false, scarica: None, ora: 0 }
     }
 }
 
@@ -172,7 +220,17 @@ pub fn accendi(on: bool) {
     tick();
 }
 
-/// Dal ciclo della scrivania: dice alla radio se è cambiato qualcosa (anche l'uso in aereo).
+/// Dal ciclo della scrivania, `ora` in ms: porta avanti lo scaricamento.
+pub fn passo(ora: u32) {
+    tick();
+    let s = store();
+    let dt = ora.wrapping_sub(core::mem::replace(&mut s.ora, ora));
+    if s.voluto && acceso() {
+        programma(s, dt);
+    }
+}
+
+/// Dice alla radio se è cambiato qualcosa (anche l'uso in aereo).
 pub fn tick() {
     let (s, on) = (store(), acceso());
     if s.detto != on {
@@ -184,7 +242,83 @@ pub fn tick() {
 }
 
 pub fn stato() -> Option<Stato> {
-    store().radio.and_then(|r| (r.stato)())
+    let s = store();
+    let mut x = s.radio.and_then(|r| (r.stato)())?;
+    if let Some(p) = &mut x.programma {
+        p.guasto = s.guasto;
+        p.arriva = s.voluto.then(|| s.scarica.as_ref().map_or(0, |c| (c.dati.len() * 1000 / c.file.byte.max(1)) as i32));
+    }
+    Some(x)
+}
+
+/// Da dove vengono i file: linux-firmware, sempre la stessa versione (`firmware/bluetooth/SOURCE.md`).
+/// `HAIKU_PROGRAMMI` a compilazione lo sposta su un server di prova (x86/scripts/test-usb-radio.sh).
+const DOVE: &str = match option_env!("HAIKU_PROGRAMMI") {
+    Some(u) => u,
+    None => "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/b50f6f2c307df1b7338fae0122ba8fc37df819e7/",
+};
+const TENTATIVI: u8 = 4;
+
+/// Un file in arrivo, a tratti per non fermare la scrivania. L'impronta la guarda il kernel.
+struct Scarica {
+    file: File,
+    rete: Client<Net>,
+    dati: Vec<u8>,
+    tratto: usize,
+    andati_male: u8,
+}
+
+impl Scarica {
+    fn new(file: File) -> Scarica {
+        Scarica { file, rete: Client::new(Net("Bluetooth")), dati: Vec::new(), tratto: 1 << 16, andati_male: 0 }
+    }
+
+    /// Un tratto, lungo quanto basta perché la scrivania (`dt` ms dall'ultimo passo) resti sciolta. `Some`:
+    /// arrivato, o niente da fare.
+    fn passo(&mut self, dt: u32) -> Option<Option<Vec<u8>>> {
+        self.tratto = (if dt > 160 { self.tratto / 2 } else if dt < 80 { self.tratto * 2 } else { self.tratto }).clamp(1 << 14, 1 << 18);
+        let (da, a) = (self.dati.len(), (self.dati.len() + self.tratto).min(self.file.byte));
+        let mut r = Request::get(Url::parse(&format!("{DOVE}{}", self.file.nome)).ok()?);
+        r.headers.set("Range", &format!("bytes={da}-{}", a - 1));
+        r.headers.set("Accept-Encoding", "identity");
+        match self.rete.send(r) {
+            Ok(r) if r.status == 206 && r.body.len() == a - da => {
+                self.dati.extend(r.body);
+                self.andati_male = 0;
+                (a == self.file.byte).then(|| Some(core::mem::take(&mut self.dati)))
+            }
+            _ => {
+                self.andati_male += 1;
+                (self.andati_male == TENTATIVI).then_some(None)
+            }
+        }
+    }
+}
+
+/// Sì, scarica il programma del controller.
+pub fn scarica() {
+    con(|_| (store().voluto, store().guasto) = (true, false));
+}
+
+fn programma(s: &mut Store, dt: u32) {
+    let Some(r) = s.radio else { return };
+    let x = (r.stato)();
+    // Arrivato un file può volerne un altro: si smette quando è acceso, o se n'è andato.
+    let Some(f) = x.as_ref().and_then(|x| x.programma.as_ref()).and_then(|p| p.manca.first()) else {
+        s.scarica = None;
+        s.voluto = x.is_some_and(|x| x.avvio);
+        return;
+    };
+    let c = match &mut s.scarica {
+        Some(c) if c.file == *f => c,
+        c => c.insert(Scarica::new(*f)),
+    };
+    if let Some(b) = c.passo(dt) {
+        s.scarica = None;
+        if !b.is_some_and(|b| (r.carica)(f.nome, b)) {
+            (s.voluto, s.guasto) = (false, true);
+        }
+    }
 }
 
 fn con(f: impl FnOnce(&'static Radio)) {
@@ -263,6 +397,7 @@ mod tests {
             rispondi: |s| fatto(format!("rispondi {s}")),
             collega: |_, si| fatto(format!("collega {si}")),
             dimentica: |_| fatto("dimentica".into()),
+            carica: |_, _| true,
             chiavi: || FATTI.with_borrow(|f| f.1.clone()),
             cambiate: || false,
             ricorda: |v| FATTI.with_borrow_mut(|f| f.1 = v),
@@ -291,5 +426,77 @@ mod tests {
         load("haikubt1\t1\n");
         assert!(!acceso() && FATTI.with_borrow(|f| f.1.is_empty()));
         assert_eq!(Passo::Scrivi(42).numero().as_deref(), Some("000 042"));
+    }
+
+    use web::http::{Connector, HttpError, Stream};
+
+    /// La rete di queste prove: il primo collegamento cade.
+    pub struct Net(pub &'static str);
+    impl Connector for Net {
+        fn connect(&mut self, _: &str, _: u16, _: bool) -> Result<Box<dyn Stream>, HttpError> {
+            if core::mem::take(&mut self.0).is_empty() { Ok(Box::new(Server(Vec::new(), 0))) } else { Err(HttpError::UnexpectedEof) }
+        }
+    }
+    struct Server(Vec<u8>, usize);
+    impl Stream for Server {
+        fn write_all(&mut self, d: &[u8]) -> Result<(), HttpError> {
+            let t = std::str::from_utf8(d).unwrap();
+            assert!(t.contains("intel/ibt-19-0-4.sfi HTTP"), "{t}");
+            let (a, b) = t.split_once("bytes=").unwrap().1.split_once("\r\n").unwrap().0.split_once('-').unwrap();
+            let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+            (self.0, self.1) = (format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\r\n", b + 1 - a).into_bytes(), 0);
+            self.0.extend((a..=b).map(|i| (i % 251) as u8));
+            Ok(())
+        }
+        fn read(&mut self, b: &mut [u8]) -> Result<usize, HttpError> {
+            let n = b.len().min(self.0.len() - self.1);
+            b[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    /// Il file che manca arriva a tratti, dopo un tratto perso; poi il controller parte. Uno sbagliato si dice.
+    #[test]
+    fn programma_dalla_rete() {
+        const DATI: usize = 300_000;
+        const F: File = File { nome: "intel/ibt-19-0-4.sfi", byte: DATI };
+        std::thread_local!(static MANCA: RefCell<(bool, bool)> = const { RefCell::new((true, false)) });
+        static RADIO: Radio = Radio {
+            stato: || {
+                let manca = MANCA.with_borrow(|m| m.0);
+                Some(Stato { avvio: manca, programma: manca.then(|| Programma { di: "Intel", manca: vec![F], ..Programma::default() }), ..Stato::default() })
+            },
+            accendi: |_| {},
+            cerca: || {},
+            abbina: |_| {},
+            rispondi: |_| {},
+            collega: |_, _| {},
+            dimentica: |_| {},
+            carica: |n, b| MANCA.with_borrow_mut(|m| {
+                let ok = m.1 && n == F.nome && b.len() == DATI && b.iter().enumerate().all(|(i, x)| *x == (i % 251) as u8);
+                m.0 = !ok;
+                ok
+            }),
+            chiavi: Vec::new,
+            cambiate: || false,
+            ricorda: |_| {},
+        };
+        set(&RADIO);
+        let testo = || stato().unwrap().programma.map(|p| p.testo(true));
+        passo(10);
+        assert_eq!(testo().as_deref(), Some("Per accenderlo serve quello di Intel, 300 kB"));
+        for buono in [false, true] {
+            MANCA.with_borrow_mut(|m| m.1 = buono);
+            scarica();
+            assert_eq!(testo().as_deref(), Some("In arrivo: 0%"));
+            let mut giri = 0;
+            while store().voluto && giri < 40 {
+                giri += 1;
+                passo(10 + giri * 20);
+            }
+            assert!((3..40).contains(&giri), "{giri}");
+            assert_eq!(testo().as_deref(), if buono { None } else { Some("Non è arrivato: guarda la rete e riprova") });
+        }
     }
 }

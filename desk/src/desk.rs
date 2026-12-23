@@ -3077,7 +3077,7 @@ impl Desk {
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
         crate::wifi::tick();
-        crate::bluetooth::tick();
+        crate::bluetooth::passo(now);
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {

@@ -43,6 +43,7 @@ mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
+mod btfw;
 mod btsnd;
 mod btusb;
 mod vnet;

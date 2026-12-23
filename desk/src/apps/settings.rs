@@ -202,7 +202,7 @@ const MARK: u16 = 1103;
 const FOUND: u16 = 4000;
 /// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
 const LUCI: u16 = 2200;
-/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini, da 72 collega o scollega un abbinato.
+/// Bluetooth: interruttore, cerca, sì, no, scarica il programma; da 10 gli abbinati, da 40 i vicini, da 72 collega o scollega un abbinato.
 const BT: u16 = 2100;
 
 pub struct Settings {
@@ -641,6 +641,7 @@ impl Settings {
                     0 => b::accendi(!b::acceso()),
                     1 => b::cerca(),
                     n @ (2 | 3) => b::rispondi(n == 2),
+                    4 => b::scarica(),
                     n @ 10..=39 => {
                         if let Some(d) = s.abbinati.get(n as usize - 10) {
                             if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
@@ -1455,8 +1456,20 @@ impl Settings {
                 let (on, stato) = self.bt.clone();
                 if let Some(s) = stato {
                     let g = group!(1);
-                    let c = line!(g, 0, "Bluetooth", if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
+                    let c = line!(g, 0, "Bluetooth", if on && s.avvio { if s.programma.is_some() { "Aspetta il suo programma" } else { "Si sta accendendo…" } } else if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
                     self.toggle_at(p, cx, c, on, BT);
+                    if let Some(pr) = s.programma.as_ref().filter(|_| on) {
+                        y = gruppo::titolo(p, area.x, y, area.w, "Programma del controller", &th);
+                        let g = group!(1);
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        self.rows.push(row);
+                        let v = Riga::new("File del produttore", pr.testo(s.avvio));
+                        let c = gruppo::riga(p, cx.icons, row, &if pr.arriva.is_none() { v.fine(Fine::Posto(96)) } else { v }, &th);
+                        if pr.arriva.is_none() {
+                            ui::button(p, bottone(c, 0), if pr.guasto { "Riprova" } else { "Scarica" }, true, &th);
+                            self.hit(bottone(c, 0), BT + 4, false);
+                        }
+                    }
                     if let Some((nome, passo)) = s.abbina.as_ref().filter(|_| on) {
                         y = gruppo::titolo(p, area.x, y, area.w, if nome.is_empty() { "Abbinamento" } else { nome }, &th);
                         let g = group!(1);
@@ -1501,7 +1514,7 @@ impl Settings {
                             }
                         }
                     }
-                    if on {
+                    if on && !s.avvio {
                         y = gruppo::titolo(p, area.x, y, area.w, "Nelle vicinanze", &th);
                         let n = s.vicini.len().min(32);
                         let g = group!(n as i32 + 1);

@@ -984,6 +984,11 @@ pub fn read(path: &str) -> Option<Vec<u8>> {
     s.pool.as_mut()?.read_file(s.fs, path).ok()
 }
 
+pub fn mkdir_all(path: &str) -> bool {
+    let s = st();
+    s.pool.as_mut().is_some_and(|p| p.mkdir_all(s.fs, path).is_ok())
+}
+
 /// Scrive un file e chiude la transazione: al ritorno `true` il dato è sul disco.
 pub fn write(path: &str, data: &[u8]) -> bool {
     let s = st();

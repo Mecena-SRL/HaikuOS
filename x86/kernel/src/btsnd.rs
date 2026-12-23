@@ -37,7 +37,7 @@ struct Bt {
 /// Dà al motore le cuffie `name`.
 pub fn plug(name: &str) -> Arc<Wire> {
     let wire = Arc::new(Wire { pipe: Pipe::new(TUBE), open: AtomicBool::new(false), here: AtomicBool::new(true) });
-    let port = Port { input: false, kind: Kind::Bluetooth, ch: 0b10, rates: rates(&[RATE as u32]), fmts: Fmt::S16.bit(), plugged: true, fifo: 0 };
+    let port = Port { input: false, kind: Kind::Bluetooth, ch: 0b10, loose: false, rates: rates(&[RATE as u32]), fmts: Fmt::S16.bit(), plugged: true, fifo: 0 };
     crate::snd::add(Box::new(Bt { name: name.into(), port: [port], ring: Vec::new(), since: 0, sent: 0, wire: wire.clone() }));
     wire
 }

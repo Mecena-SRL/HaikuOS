@@ -2,10 +2,11 @@
 """Una radio USB che non esiste, attaccata a QEMU col protocollo usbredir. SIGUSR1 la stacca e la riattacca.
 
     usb-radio-finta.py presa.sock wifi [firmware [porta-qui porta-qemu]]
-    usb-radio-finta.py presa.sock bt seriale.log chiavi.json
+    usb-radio-finta.py presa.sock bt seriale.log chiavi.json [realtek|intel programmi]
 
 bt: controller Bluetooth full speed; in aria ci sono una tastiera e un mouse LE (`usb_radio_le.py`), che leggono
-dalla seriale il numero da scrivere e tengono le chiavi nel file. wifi: chiavetta AR9271, con il chip
+dalla seriale il numero da scrivere e tengono le chiavi nel file; se si dice di chi è, nasce senza programma
+(`usb_radio_programma.py`) e lo confronta con quelli della cartella. wifi: chiavetta AR9271, con il chip
 simulato dei test (`wifi/tests/ar9271.rs`) dietro HTC e WMI; controlla che il firmware arrivi intero, e in
 aria ci sono tre reti (`usb_radio_ap.py`): «Casa» aperta, «Officina» WPA2, «Studio» WPA3. Con le porte i dati
 vanno e vengono da una rete di QEMU per UDP. SIGUSR2: la rete collegata prova a staccarci con un addio falso
@@ -19,6 +20,8 @@ sock, kind = sys.argv[1], sys.argv[2]
 WIFI = kind == "wifi"
 SPEED, MPS = (2, 512) if WIFI else (1, 64)
 VID, PID = (0x0CF3, 0x9271) if WIFI else (0x0A12, 0x0001)
+from usb_radio_programma import Chip as Vuoto
+if not WIFI and len(sys.argv) > 5: VID, PID = Vuoto.IDS[sys.argv[5]]
 CLASS = (0xFF, 0, 0) if WIFI else (0xE0, 1, 1)
 # (endpoint, tipo, intervallo, misura)
 EPS = [(0x01, 2, 0, 512), (0x82, 2, 0, 512), (0x83, 3, 1, 64), (0x04, 3, 1, 64)] if WIFI else [(0x81, 3, 1, 16), (0x82, 2, 0, 64), (0x02, 2, 0, 64)]
@@ -33,7 +36,7 @@ srv = socket.socket(socket.AF_UNIX); srv.bind(sock); srv.listen(1)
 io = srv.accept()[0]
 ready, plugged, want, cfg, buf, waits, rx = False, False, True, 0, b"", [], bytearray()
 net = None
-if len(sys.argv) > 5:
+if WIFI and len(sys.argv) > 5:
     net = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     net.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
     net.bind(("127.0.0.1", int(sys.argv[4])))
@@ -81,7 +84,7 @@ def tables():
 def hci(b):
     op, n = struct.unpack("<HB", b[:3])
     if n != len(b) - 3: die("comando HCI")
-    le.command(op, b[3:])
+    (vuoto or le).command(op, b[3:])
 
 class Chip:
     """Firmware e registri dell'AR9271."""
@@ -177,6 +180,7 @@ chip = Chip() if WIFI else None
 if not WIFI:
     from usb_radio_le import Le
     le = Le(lambda c, p: interrupt(0x81, bytes([c, len(p)]) + p), rx.extend, say, die, sys.argv[3], sys.argv[4])
+vuoto = Vuoto(*sys.argv[5:7], le, le.event, rx.extend, say, die) if not WIFI and len(sys.argv) > 5 else None
 
 def control(req, typ, val, data):
     if (typ, req) == (0x80, 6):
@@ -214,7 +218,7 @@ def packet(k, id, b):
         e, _, n, _, hi = struct.unpack("<BBHIH", b[:10])
         if e & 0x80: waits.append((id, n | hi << 16))
         else:
-            (chip.sent if WIFI else le.data)(b[10:]); send(101, id, struct.pack("<BBHIH", e, 0, n, 0, hi))
+            (chip.sent if WIFI else (vuoto or le).data)(b[10:]); send(101, id, struct.pack("<BBHIH", e, 0, n, 0, hi))
     elif k == 103:
         e, _, n = struct.unpack("<BBH", b[:4])
         send(103, id, struct.pack("<BBH", e, 0, n)); chip.command(b[4:])
@@ -226,7 +230,9 @@ try:
             waits.clear(); rx.clear(); held.clear(); cfg, open_ = 0, False
             if want:
                 if WIFI: chip.__init__()
-                else: le.reset()
+                else:
+                    le.reset()
+                    if vuoto: vuoto.empty()
                 tables(); send(1, 0, struct.pack("<BBBBHHH", SPEED, *CLASS, VID, PID, 0x108))
             else: send(2, 0)
             say("attaccata" if want else "staccata")

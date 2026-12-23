@@ -210,6 +210,11 @@ impl Host {
         }
     }
 
+    /// C'è posto per altro suono? Se no conviene tenerselo ancora: ciò che non ci sta si perde.
+    pub fn roomy(&self) -> bool {
+        self.conns.iter().find(|c| c.close.is_none() && c.link.b.borrow().classic.media().is_some()).is_none_or(|c| c.link.b.borrow().out.len() + c.out.len() < BACKLOG - 1)
+    }
+
     /// Suono per `speaker`: 44,1 kHz, sinistra e destra. Se non è ancora pronto a riceverlo, si perde.
     pub fn sound(&mut self, pcm: &[i16]) {
         let s = &mut self.sound;

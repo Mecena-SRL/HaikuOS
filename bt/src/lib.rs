@@ -7,9 +7,11 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod files;
 pub mod host;
 pub mod input;
 pub mod sbc;
+pub mod setup;
 pub mod smp;
 
 /// Classe, sottoclasse e protocollo USB di un controller Bluetooth.
