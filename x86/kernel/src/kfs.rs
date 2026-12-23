@@ -485,7 +485,7 @@ fn par_bench(p: &mut Pool, fs: DsId) {
         x ^= x << 17;
         data.push(if (i >> 16) & 1 == 0 { (i % 97) as u8 } else { x as u8 });
     }
-    let mut once = |p: &mut Pool| -> (u64, u64, bool) {
+    let mut once = |p: &mut Pool| -> (u64, u64, u64, bool) {
         let (mut w, mut r, mut ok) = (0, 0, true);
         for n in 0..16u8 {
             // Contenuto diverso a ogni giro: la deduplica non deve saltare il lavoro.
@@ -500,15 +500,27 @@ fn par_bench(p: &mut Pool, fs: DsId) {
             r += timer::now_us() - t;
         }
         ok &= p.unlink(fs, "/sistema/prova").and_then(|_| p.sync()).is_ok();
-        (w / 1000, r / 1000, ok)
+        // Tanti nomi e file piccoli: il tempo di chiusura è quasi tutto dei nodi dell'albero.
+        ok &= p.mkdir(fs, "/sistema/tanti").is_ok();
+        for i in 0..400 {
+            ok &= p.write_file(fs, &format!("/sistema/tanti/{}", i), &data[65_536 + i * 100..][..300]).is_ok();
+        }
+        let t = timer::now_us();
+        ok &= p.sync().is_ok();
+        let many = timer::now_us() - t;
+        for i in 0..400 {
+            ok &= p.unlink(fs, &format!("/sistema/tanti/{}", i)).is_ok();
+        }
+        ok &= p.rmdir(fs, "/sistema/tanti").and_then(|_| p.sync()).is_ok();
+        (w / 1000, r / 1000, many / 1000, ok)
     };
     let one = once(p);
     p.set_executor(Box::new(crate::smp::FsExec));
     let all = once(p);
     let cores = 1 + (1..crate::idt::CPUS).filter(|&c| crate::smp::online(c)).count();
     kprintln!(&format!(
-        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms; {} core: scrittura {} ms, lettura {} ms",
-        if one.2 && all.2 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, cores, all.0, all.1
+        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms; {} core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms",
+        if one.3 && all.3 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, one.2, cores, all.0, all.1, all.2
     ));
 }
 

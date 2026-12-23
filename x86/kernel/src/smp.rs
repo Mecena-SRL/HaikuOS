@@ -514,6 +514,11 @@ fn fs_worker(_: usize) -> usize {
 }
 
 impl kintsugi::par::Executor for FsExec {
+    /// Al massimo un ottavo dell'heap libero: senza l'heap grande (poca RAM) sono pochi lavori per volta.
+    fn batch(&self, each: usize) -> usize {
+        (crate::mem::heap_free() / 8 / each).clamp(1, 256)
+    }
+
     fn run<'a>(&self, jobs: alloc::vec::Vec<kintsugi::par::Job<'a>>) {
         // Core secondari accesi e senza un lavoro fisso (rete, thread di app).
         // Ognuno tiene circa 200 KB di appoggio (tabella di lz, copia del record): al massimo un

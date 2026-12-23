@@ -172,7 +172,7 @@ Crate `sdhci/` (sans-io, 6 test con un controller e due schede software) e `x86/
 
 ## Interrupt ARM64: GICv3 (23/12/2026)
 
-`arm64/src/gic.rs` prende versione e indirizzi dal device tree (`haiku_mk::fdt::gic`, attraverso i `ranges` dei bus) e guida GICv2, v3 e v4: redistributore cercato per affinità, interfaccia CPU a registri di sistema, interrupt condivisi al core di avvio. Partendo da EL2 si concedono a EL1 i registri del GIC e le chiavi PAC: senza, un core ARMv8.3 si fermava. Prova: `arm64/scripts/test-gic.sh` (v2, v3, v3 e v4 da EL2). Mancano ITS e LPI (MSI del PCIe), e gli interrupt oltre il primo GB di indirizzi.
+`arm64/src/gic.rs` prende versione, indirizzi e passo dei redistributori dal device tree (`haiku_mk::fdt::board`, attraverso i `ranges` dei bus) e guida GICv2, v3 e v4: redistributore cercato per affinità, interfaccia CPU a registri di sistema, interrupt condivisi al core di avvio. Partendo da EL2 si concedono a EL1 i registri del GIC e le chiavi PAC: senza, un core ARMv8.3 si fermava. Prova: `arm64/scripts/test-gic.sh` (v2, v3, v3 e v4 da EL2). Mancano ITS e LPI (MSI del PCIe).
 
 ## La mappa all'avvio (23/12/2026)
 

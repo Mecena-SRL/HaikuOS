@@ -29,6 +29,7 @@ mod vsound;
 #[allow(dead_code)]
 #[path = "../../sim/src/phone_power.rs"]
 mod phone_power;
+mod board;
 mod gic;
 mod mmu;
 mod smp;
@@ -121,14 +122,14 @@ pub fn core_id() -> u64 {
 #[no_mangle]
 pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
-    let id = gic::id(iar);
-    if id == timer::IRQ {
+    let id = iar & 0x3FF;
+    if id == timer::irq() {
         if core_id() == 0 {
             TICKS.fetch_add(1, Ordering::Relaxed); // orologio del sistema: solo il core 0
         }
         timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
-    if id == uart::IRQ {
+    if Some(id) == uart::irq() {
         uart::read_all(|c| {
             puts("RX:");
             putc(c);
@@ -136,10 +137,7 @@ pub extern "C" fn irq_handler() -> u32 {
         });
         uart::clear_irq();
     }
-    // 1020..1023: nessun interrupt in attesa, niente da chiudere.
-    if id < 1020 {
-        gic::eoi(iar);
-    }
+    gic::eoi(iar);
     id
 }
 
@@ -226,24 +224,55 @@ extern "C" fn exception_handler(regs: *const u64, kind: u64) {
 }
 
 fn irq_init() {
-    puts(if gic::init(dtb().and_then(haiku_mk::fdt::gic)) { "[ok] GICv3: distributore e redistributori\n" } else { "[ok] GICv2\n" });
-    gic::enable_irq(uart::IRQ);
-    uart::rx_irq_on();
+    if let Some(i) = uart::irq() {
+        gic::enable_irq(i);
+        uart::rx_irq_on();
+    }
     unsafe { asm!("msr daifclr, #2") }
 }
 
-const UART_DR: *mut u32 = 0x0900_0000 as *mut u32;
-const UART_FR: *const u32 = 0x0900_0018 as *const u32;
-const FR_TXFF: u32 = 1 << 5;
-
-// Ingresso: da EL2 scende a EL1, poi stack, azzeramento BSS, kmain(EL di ingresso).
+// Ingresso: intestazione «Image» (protocollo d'avvio di Linux: U-Boot, QEMU e gli altri la sanno
+// avviare; x0 = device tree). Da EL2 scende a EL1, corregge gli indirizzi se il kernel non è dove è
+// stato linkato, poi stack, azzeramento BSS, kmain(EL di ingresso, device tree).
 global_asm!(
     ".section .text.boot, \"ax\"",
     ".global _start",
     "_start:",
+    "b 9f",
+    ".long 0",
+    ".quad 0x200000",      // spostamento dall'inizio della RAM (a 2 MB): lo stesso di linker.ld
+    ".quad __image_size",  // con .bss e pila, che nel file non ci sono
+    ".quad 0xA",           // little endian, pagine da 4 KB, ovunque nella RAM
+    ".quad 0, 0, 0",
+    ".ascii \"ARM\\x64\"",
+    ".long 0",
+    "9:",
+    "mov x20, x0",
     "mrs x19, CurrentEL",
     "bl el2_to_el1",
     "msr tpidr_el1, xzr", // core 0 (`core_id`)
+    "mov x0, #(3 << 20)", // FP e SIMD: il compilatore li usa anche per le copie
+    "msr cpacr_el1, x0",
+    "isb",
+    // Rilocazioni: ogni voce (dove, tipo, valore) vale per il kernel a {link}.
+    "adrp x1, __image_start",
+    "mov x2, #{link}",
+    "sub x1, x1, x2",
+    "adrp x3, __rela_start",
+    "add x3, x3, :lo12:__rela_start",
+    "adrp x4, __rela_end",
+    "add x4, x4, :lo12:__rela_end",
+    "4:",
+    "cmp x3, x4",
+    "b.hs 6f",
+    "ldp x5, x6, [x3], #16",
+    "ldr x7, [x3], #8",
+    "cmp w6, #1027", // R_AARCH64_RELATIVE
+    "b.ne 4b",
+    "add x7, x7, x1",
+    "str x7, [x5, x1]",
+    "b 4b",
+    "6:",
     "adrp x0, __stack_top",
     "add x0, x0, :lo12:__stack_top",
     "mov sp, x0",
@@ -257,13 +286,27 @@ global_asm!(
     "str xzr, [x1], #8",
     "b 1b",
     "2:",
+    // Scritto a cache spente: via le righe vecchie che il firmware può aver lasciato in cache.
+    "adrp x1, __image_start",
+    "mrs x3, ctr_el0",
+    "ubfx x3, x3, #16, #4",
+    "mov x4, #4",
+    "lsl x3, x4, x3",
+    "dsb sy",
+    "5:",
+    "dc ivac, x1",
+    "add x1, x1, x3",
+    "cmp x1, x0",
+    "b.lo 5b",
+    "dsb sy",
     "lsr x0, x19, #2",
+    "mov x1, x20",
     "bl kmain",
     "3:",
     "wfe",
     "b 3b",
     // el2_to_el1: da EL2 (firmware, U-Boot, m1n1, QEMU con virtualization=on) torna a x30 in EL1
-    // a 64 bit senza trappole verso EL2, come rpi/src/main.rs; da EL1 torna e basta. Usa solo x9.
+    // a 64 bit senza trappole verso EL2, come rpi/src/main.rs; da EL1 torna e basta. Usa x9..x11.
     ".text",
     ".global el2_to_el1",
     "el2_to_el1:",
@@ -290,13 +333,19 @@ global_asm!(
     "mrs x9, id_aa64pfr0_el1",
     "ubfx x9, x9, #24, #4",
     "cbz x9, 4f",
-    "movz x9, #0x0800, lsl #16", // GICD: 0xFE8 vale 0 solo nella v3 (l'A64FX di QEMU ha i registri anche col GICv2)
-    "ldr w9, [x9, #0xfe8]",
-    "cbnz w9, 4f",
+    // La CPU può dichiarare questi registri e la macchina avere un GICv2 (A64FX in QEMU): se non
+    // ci sono, il vettore provvisorio salta l'istruzione.
+    "mrs x11, vbar_el2",
+    "adrp x9, el2_skip",
+    "add x9, x9, :lo12:el2_skip",
+    "msr vbar_el2, x9",
+    "isb",
     "mov x9, #0xf", // GICv3: ICC_SRE_EL2, i registri ICC_* anche a EL1
     "msr S3_4_C12_C9_5, x9",
     "isb",
     "msr S3_4_C12_C11_0, xzr", // ICH_HCR_EL2: nessun interrupt virtuale
+    "msr vbar_el2, x11",
+    "isb",
     "4:",
     "mov x9, #0x0800",
     "movk x9, #0x30d0, lsl #16", // SCTLR_EL1: MMU e cache spente, little endian
@@ -307,13 +356,20 @@ global_asm!(
     "eret",
     "1:",
     "ret",
+    ".balign 2048",
+    "el2_skip:",
+    ".skip 0x200", // sincrono da EL2 con SP_EL2
+    "mrs x10, elr_el2",
+    "add x10, x10, #4",
+    "msr elr_el2, x10",
+    "eret",
+    link = const LINK,
 );
+/// Indirizzo a cui linker.ld mette il kernel.
+const LINK: u64 = 0x4020_0000;
 
 fn putc(c: u8) {
-    unsafe {
-        while core::ptr::read_volatile(UART_FR) & FR_TXFF != 0 {}
-        core::ptr::write_volatile(UART_DR, c as u32);
-    }
+    uart::put(c);
 }
 
 fn puts(s: &str) {
@@ -399,29 +455,13 @@ pub(crate) fn sysinfo() -> haiku_desk::sysinfo::Hw {
     haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", ..Default::default() }
 }
 
-/// Il device tree che QEMU mette a inizio RAM, se c'è.
-fn dtb() -> Option<&'static [u8]> {
-    const DTB: usize = 0x4000_0000;
-    // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
-    unsafe {
-        let n = haiku_mk::fdt::total_size(core::slice::from_raw_parts(DTB as *const u8, 40)).filter(|n| *n <= 1 << 20)?;
-        Some(core::slice::from_raw_parts(DTB as *const u8, n))
-    }
-}
-
-fn dtb_ram_kb() -> u32 {
-    match dtb().and_then(haiku_mk::fdt::ram_bytes).map(|b| (b >> 10) as u32) {
-        Some(k) => {
-            puts("[ok] RAM dal device tree: ");
-            put_dec(k as u64 >> 10);
-            puts(" MB\n");
-            k
-        }
-        None => {
-            puts("[avviso] device tree assente: RAM 128 MB\n");
-            128 * 1024
-        }
-    }
+/// RAM della macchina in KB, dal device tree (`read`) o quella presunta.
+fn ram_kb(read: bool) -> u32 {
+    let kb = (board::get().ram_bytes() >> 10).min(u32::MAX as u64) as u32;
+    puts(if read { "[ok] RAM dal device tree: " } else { "[avviso] device tree assente: RAM " });
+    put_dec(kb as u64 >> 10);
+    puts(" MB\n");
+    kb
 }
 
 fn halt() -> ! {
@@ -459,11 +499,13 @@ fn isa_report() {
 }
 
 #[no_mangle]
-pub extern "C" fn kmain(boot_el: u64) -> ! {
+pub extern "C" fn kmain(boot_el: u64, dtb: u64) -> ! {
+    vectors_init();
+    let (dt, mmu_on) = board::init(dtb);
     puts("HaikuOS 0.1 - kernel ARM64\n");
+    // Senza device tree: da EL2 nessun hypervisor sopra, PSCI risponde al firmware con `smc`.
+    smp::PSCI_SMC.store(board::get().psci_smc.unwrap_or(boot_el == 2), Ordering::Relaxed);
     if boot_el == 2 {
-        // Nessun hypervisor sopra: PSCI risponde al firmware con `smc`.
-        smp::PSCI_SMC.store(true, Ordering::Relaxed);
         puts("[ok] avvio da EL2: sceso a EL1\n");
     }
     let el: u64;
@@ -473,9 +515,12 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
         puts("[errore] EL diverso da EL1: fermo\n");
         halt();
     }
-    vectors_init();
-    // SIMD/FP abilitati (CPACR_EL1.FPEN = 0b11): il compilatore può usarli per le copie.
-    unsafe { asm!("msr cpacr_el1, {}", "isb", in(reg) 3u64 << 20) };
+    board::report();
+    if mmu::image() % (2 << 20) != 0 {
+        // Lo vuole il protocollo d'avvio; pile e tabelle contano sull'allineamento.
+        puts("[errore] kernel caricato a un indirizzo non multiplo di 2 MB: fermo\n");
+        halt();
+    }
     unsafe { asm!("brk #0") };
     if BRKS.load(Ordering::Relaxed) == 1 {
         puts("[ok] vettori di eccezione: BRK gestito e ripreso\n");
@@ -489,8 +534,8 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts(" Hz, 100 ms = ");
     put_dec(ticks);
     puts(" tick\n");
-    if mmu::enable() {
-        puts("[ok] MMU attiva (identita, 2 GB)\n");
+    if mmu_on {
+        puts("[ok] MMU attiva: RAM e dispositivi della scheda\n");
     } else {
         puts("[errore] MMU non attiva\n");
     }
@@ -502,7 +547,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     }
     irq_init();
     puts("[ok] GIC e UART RX con interrupt: scrivi nel seriale\n");
-    gic::enable_irq(timer::IRQ);
+    gic::enable_irq(timer::irq());
     timer::arm_tick(100);
     while TICKS.load(Ordering::Relaxed) < 3 {
         unsafe { asm!("wfi") }
@@ -515,8 +560,8 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts("[ok] core attivi: ");
     put_dec(cores as u64);
     puts("\n");
-    // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
-    let ram_kb = dtb_ram_kb();
+    // Monolite: quote per app.
+    let ram_kb = ram_kb(dt);
     CORES.store(cores as u32, Ordering::Relaxed);
     RAM_KB.store(ram_kb, Ordering::Relaxed);
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
