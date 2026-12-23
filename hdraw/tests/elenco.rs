@@ -406,6 +406,28 @@ fn due_vetri_e_due_pittori() {
     }
 }
 
+/// Dopo un vetro la prima voce di una tessera può essere una forma tonda a filo: negli angoli si vede ciò che c'era.
+#[test]
+fn una_forma_tonda_non_fa_da_fondo() {
+    let (linee, mut mem, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
+    let mut gpu = Soft::<16, 4>::new("finta", &mut mem, &mut ops, &linee, || 0).with(1, compila);
+    let mut s = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
+    let (tutto, n) = (Rect::new(0, 0, 256, 192), 256 * 192);
+    let (mut a, mut b, mut mie, mut sue) = (vec![0u32; n], vec![0u32; n], Lista::default(), Lista::default());
+    // SAFETY: `b` vive più della memoria che la mostra.
+    let uscita = unsafe { gpu.import(&[Part { addr: b.as_mut_ptr() as usize, len: 4 * n }]) }.unwrap();
+    for l in [&mut mie, &mut sue] {
+        l.comincia(256, 192);
+        l.metti(tutto, 255, Cosa::Piena { r: tutto, rad: 0, c: [0xFF10_2030, 0xFFE0_A040] });
+        l.metti(tutto, 255, Cosa::Vetro { r: Rect::new(6, 6, 40, 40), rad: 8, tinta: 0x60FF_FFFF, f: 6, passate: 2, n: 0 });
+        l.metti(tutto, 255, Cosa::Piena { r: Rect::new(128, 64, 128, 128), rad: 14, c: [0xFF30_60C0; 2] });
+    }
+    mie.dipingi(&mut a, 256, &hvideo::Solo);
+    let aspetta = |_: &mut dyn Gpu, p| if linee.reached(p) { Ok(()) } else { Err(haiku_gpu::hal::Error::Lost) };
+    sue.dipingi_su(&mut s, &mut gpu, &aspetta, Some(uscita)).unwrap();
+    assert!(a == b);
+}
+
 /// Una scheda che sbaglia non dipinge, per veloce che sia.
 #[test]
 fn la_gara_guarda_anche_i_pixel() {
