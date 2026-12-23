@@ -28,10 +28,14 @@ pub const VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK: i32 = 2;
 pub const VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE: i32 = 4;
 pub const VK_BORDER_COLOR_INT_OPAQUE_BLACK: i32 = 3;
 pub const VK_BORDER_COLOR_INT_OPAQUE_WHITE: i32 = 5;
+pub const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: i32 = 0;
 pub const VK_COMPONENT_SWIZZLE_A: i32 = 6;
 pub const VK_COMPONENT_SWIZZLE_ONE: i32 = 2;
 pub const VK_COMPONENT_SWIZZLE_R: i32 = 3;
 pub const VK_COMPONENT_SWIZZLE_ZERO: i32 = 1;
+pub const VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR: u32 = 1 << 3;
+pub const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: u32 = 1 << 0;
+pub const VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR: u32 = 1 << 1;
 pub const VK_CULL_MODE_BACK_BIT: u32 = 1 << 1;
 pub const VK_CULL_MODE_FRONT_BIT: u32 = 1 << 0;
 pub const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: i32 = 1;
@@ -45,6 +49,7 @@ pub const VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: i32 = 5;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: i32 = 6;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC: i32 = 8;
 pub const VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: i32 = 4;
+pub const VK_DEVICE_GROUP_PRESENT_MODE_LOCAL_BIT_KHR: u32 = 1 << 0;
 pub const VK_DYNAMIC_STATE_BLEND_CONSTANTS: i32 = 4;
 pub const VK_DYNAMIC_STATE_SCISSOR: i32 = 1;
 pub const VK_DYNAMIC_STATE_VIEWPORT: i32 = 0;
@@ -53,12 +58,15 @@ pub const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
 pub const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2;
 pub const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
 pub const VK_ERROR_OUT_OF_POOL_MEMORY: i32 = -1000069000;
+pub const VK_ERROR_SURFACE_LOST_KHR: i32 = -1000000000;
 pub const VK_ERROR_UNKNOWN: i32 = -13;
 pub const VK_EVENT_RESET: i32 = 4;
 pub const VK_EVENT_SET: i32 = 3;
 pub const VK_FALSE: u32 = 0;
 pub const VK_FENCE_CREATE_SIGNALED_BIT: u32 = 1 << 0;
 pub const VK_FILTER_LINEAR: i32 = 1;
+pub const VK_FORMAT_B8G8R8A8_SRGB: i32 = 50;
+pub const VK_FORMAT_B8G8R8A8_UNORM: i32 = 44;
 pub const VK_FORMAT_D16_UNORM: i32 = 124;
 pub const VK_FORMAT_D16_UNORM_S8_UINT: i32 = 128;
 pub const VK_FORMAT_D32_SFLOAT: i32 = 126;
@@ -85,7 +93,9 @@ pub const VK_FRONT_FACE_CLOCKWISE: i32 = 1;
 pub const VK_IMAGE_ASPECT_COLOR_BIT: u32 = 1 << 0;
 pub const VK_IMAGE_ASPECT_DEPTH_BIT: u32 = 1 << 1;
 pub const VK_IMAGE_ASPECT_STENCIL_BIT: u32 = 1 << 2;
+pub const VK_IMAGE_LAYOUT_UNDEFINED: i32 = 0;
 pub const VK_IMAGE_TILING_LINEAR: i32 = 1;
+pub const VK_IMAGE_TILING_OPTIMAL: i32 = 0;
 pub const VK_IMAGE_TYPE_1D: i32 = 0;
 pub const VK_IMAGE_TYPE_2D: i32 = 1;
 pub const VK_IMAGE_TYPE_3D: i32 = 2;
@@ -94,6 +104,8 @@ pub const VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: u32 = 1 << 5;
 pub const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: u32 = 1 << 7;
 pub const VK_IMAGE_USAGE_SAMPLED_BIT: u32 = 1 << 2;
 pub const VK_IMAGE_USAGE_STORAGE_BIT: u32 = 1 << 3;
+pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: u32 = 1 << 1;
+pub const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: u32 = 1 << 0;
 pub const VK_IMAGE_VIEW_TYPE_3D: i32 = 2;
 pub const VK_INCOMPLETE: i32 = 5;
 pub const VK_INDEX_TYPE_UINT16: i32 = 0;
@@ -117,6 +129,9 @@ pub const VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT: u32 = 1 << 3;
 pub const VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT: u32 = 1 << 2;
 pub const VK_PHYSICAL_DEVICE_TYPE_CPU: i32 = 4;
 pub const VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY: i32 = 1;
+pub const VK_PRESENT_MODE_FIFO_KHR: i32 = 2;
+pub const VK_PRESENT_MODE_IMMEDIATE_KHR: i32 = 0;
+pub const VK_PRESENT_MODE_MAILBOX_KHR: i32 = 1;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN: i32 = 5;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: i32 = 3;
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: i32 = 4;
@@ -139,6 +154,8 @@ pub const VK_SHADER_STAGE_ALL_GRAPHICS: u32 = 0x0000001F;
 pub const VK_SHADER_STAGE_COMPUTE_BIT: u32 = 1 << 5;
 pub const VK_SHADER_STAGE_FRAGMENT_BIT: u32 = 1 << 4;
 pub const VK_SHADER_STAGE_VERTEX_BIT: u32 = 1 << 0;
+pub const VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR: i32 = 1000060009;
+pub const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: i32 = 14;
 pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS: i32 = 1000127000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES: i32 = 1000083000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1000059000;
@@ -165,7 +182,9 @@ pub const VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: i32 = 1000207002;
 pub const VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: i32 = 16;
 pub const VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: i32 = 1000207003;
 pub const VK_SUBGROUP_FEATURE_BASIC_BIT: u32 = 1 << 0;
+pub const VK_SUBOPTIMAL_KHR: i32 = 1000001003;
 pub const VK_SUCCESS: i32 = 0;
+pub const VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: u32 = 1 << 0;
 pub const VK_TIMEOUT: i32 = 2;
 pub const VK_TRUE: u32 = 1;
 pub const VK_UUID_SIZE: u32 = 16;
@@ -192,6 +211,7 @@ pub type VkBufferUsageFlags = VkFlags;
 pub type VkBufferView = u64;
 pub type VkBufferViewCreateFlags = VkFlags;
 pub type VkColorComponentFlags = VkFlags;
+pub type VkColorSpaceKHR = i32;
 pub type VkCommandBuffer = *mut c_void;
 pub type VkCommandBufferLevel = i32;
 pub type VkCommandBufferResetFlags = VkFlags;
@@ -202,6 +222,8 @@ pub type VkCommandPoolResetFlags = VkFlags;
 pub type VkCommandPoolTrimFlags = VkFlags;
 pub type VkCompareOp = i32;
 pub type VkComponentSwizzle = i32;
+pub type VkCompositeAlphaFlagBitsKHR = u32;
+pub type VkCompositeAlphaFlagsKHR = VkFlags;
 pub type VkCullModeFlags = VkFlags;
 pub type VkDependencyFlags = VkFlags;
 pub type VkDescriptorPool = u64;
@@ -217,6 +239,7 @@ pub type VkDescriptorUpdateTemplateType = i32;
 pub type VkDevice = *mut c_void;
 pub type VkDeviceAddress = u64;
 pub type VkDeviceCreateFlags = VkFlags;
+pub type VkDeviceGroupPresentModeFlagsKHR = VkFlags;
 pub type VkDeviceMemory = u64;
 pub type VkDeviceQueueCreateFlags = VkFlags;
 pub type VkDeviceSize = u64;
@@ -285,6 +308,7 @@ pub type VkPipelineVertexInputStateCreateFlags = VkFlags;
 pub type VkPipelineViewportStateCreateFlags = VkFlags;
 pub type VkPointClippingBehavior = i32;
 pub type VkPolygonMode = i32;
+pub type VkPresentModeKHR = i32;
 pub type VkPrimitiveTopology = i32;
 pub type VkQueryControlFlags = VkFlags;
 pub type VkQueryPipelineStatisticFlags = VkFlags;
@@ -320,7 +344,15 @@ pub type VkSubgroupFeatureFlags = VkFlags;
 pub type VkSubmitFlags = VkFlags;
 pub type VkSubpassContents = i32;
 pub type VkSubpassDescriptionFlags = VkFlags;
+pub type VkSurfaceKHR = u64;
+pub type VkSurfaceTransformFlagBitsKHR = u32;
+pub type VkSurfaceTransformFlagsKHR = VkFlags;
+pub type VkSwapchainCreateFlagsKHR = VkFlags;
+pub type VkSwapchainKHR = u64;
 pub type VkVertexInputRate = i32;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkAcquireNextImageInfoKHR { pub sType: VkStructureType, pub pNext: *const c_void, pub swapchain: VkSwapchainKHR, pub timeout: u64, pub semaphore: VkSemaphore, pub fence: VkFence, pub deviceMask: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkAllocationCallbacks { pub pUserData: *mut c_void, pub pfnAllocation: PFN_vkAllocationFunction, pub pfnReallocation: PFN_vkReallocationFunction, pub pfnFree: PFN_vkFreeFunction, pub pfnInternalAllocation: PFN_vkInternalAllocationNotification, pub pfnInternalFree: PFN_vkInternalFreeNotification }
@@ -348,6 +380,9 @@ pub struct VkBindBufferMemoryInfo { pub sType: VkStructureType, pub pNext: *cons
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBindImageMemoryInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub image: VkImage, pub memory: VkDeviceMemory, pub memoryOffset: VkDeviceSize }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBindImageMemorySwapchainInfoKHR { pub sType: VkStructureType, pub pNext: *const c_void, pub swapchain: VkSwapchainKHR, pub imageIndex: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkBlitImageInfo2 { pub sType: VkStructureType, pub pNext: *const c_void, pub srcImage: VkImage, pub srcImageLayout: VkImageLayout, pub dstImage: VkImage, pub dstImageLayout: VkImageLayout, pub regionCount: u32, pub pRegions: *const VkImageBlit2, pub filter: VkFilter }
@@ -465,6 +500,9 @@ pub struct VkDeviceBufferMemoryRequirements { pub sType: VkStructureType, pub pN
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceCreateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkDeviceCreateFlags, pub queueCreateInfoCount: u32, pub pQueueCreateInfos: *const VkDeviceQueueCreateInfo, pub enabledLayerCount: u32, pub ppEnabledLayerNames: *const *const c_char, pub enabledExtensionCount: u32, pub ppEnabledExtensionNames: *const *const c_char, pub pEnabledFeatures: *const VkPhysicalDeviceFeatures }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDeviceGroupPresentCapabilitiesKHR { pub sType: VkStructureType, pub pNext: *mut c_void, pub presentMask: [u32; VK_MAX_DEVICE_GROUP_SIZE as usize], pub modes: VkDeviceGroupPresentModeFlagsKHR }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkDeviceImageMemoryRequirements { pub sType: VkStructureType, pub pNext: *const c_void, pub pCreateInfo: *const VkImageCreateInfo, pub planeAspect: VkImageAspectFlagBits }
@@ -689,6 +727,9 @@ pub struct VkPhysicalDeviceSparseProperties { pub residencyStandard2DBlockShape:
 pub struct VkPhysicalDeviceSubgroupProperties { pub sType: VkStructureType, pub pNext: *mut c_void, pub subgroupSize: u32, pub supportedStages: VkShaderStageFlags, pub supportedOperations: VkSubgroupFeatureFlags, pub quadOperationsInAllStages: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceSurfaceInfo2KHR { pub sType: VkStructureType, pub pNext: *const c_void, pub surface: VkSurfaceKHR }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceSynchronization2Features { pub sType: VkStructureType, pub pNext: *mut c_void, pub synchronization2: VkBool32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -741,6 +782,9 @@ pub struct VkPipelineVertexInputStateCreateInfo { pub sType: VkStructureType, pu
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPipelineViewportStateCreateInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkPipelineViewportStateCreateFlags, pub viewportCount: u32, pub pViewports: *const VkViewport, pub scissorCount: u32, pub pScissors: *const VkRect2D }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPresentInfoKHR { pub sType: VkStructureType, pub pNext: *const c_void, pub waitSemaphoreCount: u32, pub pWaitSemaphores: *const VkSemaphore, pub swapchainCount: u32, pub pSwapchains: *const VkSwapchainKHR, pub pImageIndices: *const u32, pub pResults: *mut VkResult }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPushConstantRange { pub stageFlags: VkShaderStageFlags, pub offset: u32, pub size: u32 }
@@ -836,6 +880,21 @@ pub struct VkSubpassEndInfo { pub sType: VkStructureType, pub pNext: *const c_vo
 pub struct VkSubresourceLayout { pub offset: VkDeviceSize, pub size: VkDeviceSize, pub rowPitch: VkDeviceSize, pub arrayPitch: VkDeviceSize, pub depthPitch: VkDeviceSize }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkSurfaceCapabilities2KHR { pub sType: VkStructureType, pub pNext: *mut c_void, pub surfaceCapabilities: VkSurfaceCapabilitiesKHR }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSurfaceCapabilitiesKHR { pub minImageCount: u32, pub maxImageCount: u32, pub currentExtent: VkExtent2D, pub minImageExtent: VkExtent2D, pub maxImageExtent: VkExtent2D, pub maxImageArrayLayers: u32, pub supportedTransforms: VkSurfaceTransformFlagsKHR, pub currentTransform: VkSurfaceTransformFlagBitsKHR, pub supportedCompositeAlpha: VkCompositeAlphaFlagsKHR, pub supportedUsageFlags: VkImageUsageFlags }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSurfaceFormat2KHR { pub sType: VkStructureType, pub pNext: *mut c_void, pub surfaceFormat: VkSurfaceFormatKHR }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSurfaceFormatKHR { pub format: VkFormat, pub colorSpace: VkColorSpaceKHR }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainCreateInfoKHR { pub sType: VkStructureType, pub pNext: *const c_void, pub flags: VkSwapchainCreateFlagsKHR, pub surface: VkSurfaceKHR, pub minImageCount: u32, pub imageFormat: VkFormat, pub imageColorSpace: VkColorSpaceKHR, pub imageExtent: VkExtent2D, pub imageArrayLayers: u32, pub imageUsage: VkImageUsageFlags, pub imageSharingMode: VkSharingMode, pub queueFamilyIndexCount: u32, pub pQueueFamilyIndices: *const u32, pub preTransform: VkSurfaceTransformFlagBitsKHR, pub compositeAlpha: VkCompositeAlphaFlagBitsKHR, pub presentMode: VkPresentModeKHR, pub clipped: VkBool32, pub oldSwapchain: VkSwapchainKHR }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkTimelineSemaphoreSubmitInfo { pub sType: VkStructureType, pub pNext: *const c_void, pub waitSemaphoreValueCount: u32, pub pWaitSemaphoreValues: *const u64, pub signalSemaphoreValueCount: u32, pub pSignalSemaphoreValues: *const u64 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -855,6 +914,8 @@ pub union VkClearColorValue { pub float32: [f32; 4], pub int32: [i32; 4], pub ui
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union VkClearValue { pub color: VkClearColorValue, pub depthStencil: VkClearDepthStencilValue }
+pub type PFN_vkAcquireNextImage2KHR = unsafe extern "system" fn(device: VkDevice, pAcquireInfo: *const VkAcquireNextImageInfoKHR, pImageIndex: *mut u32) -> VkResult;
+pub type PFN_vkAcquireNextImageKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, timeout: u64, semaphore: VkSemaphore, fence: VkFence, pImageIndex: *mut u32) -> VkResult;
 pub type PFN_vkAllocateCommandBuffers = unsafe extern "system" fn(device: VkDevice, pAllocateInfo: *const VkCommandBufferAllocateInfo, pCommandBuffers: *mut VkCommandBuffer) -> VkResult;
 pub type PFN_vkAllocateDescriptorSets = unsafe extern "system" fn(device: VkDevice, pAllocateInfo: *const VkDescriptorSetAllocateInfo, pDescriptorSets: *mut VkDescriptorSet) -> VkResult;
 pub type PFN_vkAllocateMemory = unsafe extern "system" fn(device: VkDevice, pAllocateInfo: *const VkMemoryAllocateInfo, pAllocator: *const VkAllocationCallbacks, pMemory: *mut VkDeviceMemory) -> VkResult;
@@ -937,6 +998,7 @@ pub type PFN_vkCreateRenderPass2 = unsafe extern "system" fn(device: VkDevice, p
 pub type PFN_vkCreateSampler = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkSamplerCreateInfo, pAllocator: *const VkAllocationCallbacks, pSampler: *mut VkSampler) -> VkResult;
 pub type PFN_vkCreateSemaphore = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkSemaphoreCreateInfo, pAllocator: *const VkAllocationCallbacks, pSemaphore: *mut VkSemaphore) -> VkResult;
 pub type PFN_vkCreateShaderModule = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkShaderModuleCreateInfo, pAllocator: *const VkAllocationCallbacks, pShaderModule: *mut VkShaderModule) -> VkResult;
+pub type PFN_vkCreateSwapchainKHR = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkSwapchainCreateInfoKHR, pAllocator: *const VkAllocationCallbacks, pSwapchain: *mut VkSwapchainKHR) -> VkResult;
 pub type PFN_vkDestroyBuffer = unsafe extern "system" fn(device: VkDevice, buffer: VkBuffer, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkDestroyBufferView = unsafe extern "system" fn(device: VkDevice, bufferView: VkBufferView, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkDestroyCommandPool = unsafe extern "system" fn(device: VkDevice, commandPool: VkCommandPool, pAllocator: *const VkAllocationCallbacks);
@@ -958,6 +1020,7 @@ pub type PFN_vkDestroyRenderPass = unsafe extern "system" fn(device: VkDevice, r
 pub type PFN_vkDestroySampler = unsafe extern "system" fn(device: VkDevice, sampler: VkSampler, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkDestroySemaphore = unsafe extern "system" fn(device: VkDevice, semaphore: VkSemaphore, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkDestroyShaderModule = unsafe extern "system" fn(device: VkDevice, shaderModule: VkShaderModule, pAllocator: *const VkAllocationCallbacks);
+pub type PFN_vkDestroySwapchainKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, pAllocator: *const VkAllocationCallbacks);
 pub type PFN_vkDeviceWaitIdle = unsafe extern "system" fn(device: VkDevice) -> VkResult;
 pub type PFN_vkEndCommandBuffer = unsafe extern "system" fn(commandBuffer: VkCommandBuffer) -> VkResult;
 pub type PFN_vkEnumerateDeviceExtensionProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pLayerName: *const c_char, pPropertyCount: *mut u32, pProperties: *mut VkExtensionProperties) -> VkResult;
@@ -978,6 +1041,8 @@ pub type PFN_vkGetBufferOpaqueCaptureAddress = unsafe extern "system" fn(device:
 pub type PFN_vkGetDescriptorSetLayoutSupport = unsafe extern "system" fn(device: VkDevice, pCreateInfo: *const VkDescriptorSetLayoutCreateInfo, pSupport: *mut VkDescriptorSetLayoutSupport);
 pub type PFN_vkGetDeviceBufferMemoryRequirements = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkDeviceBufferMemoryRequirements, pMemoryRequirements: *mut VkMemoryRequirements2);
 pub type PFN_vkGetDeviceGroupPeerMemoryFeatures = unsafe extern "system" fn(device: VkDevice, heapIndex: u32, localDeviceIndex: u32, remoteDeviceIndex: u32, pPeerMemoryFeatures: *mut VkPeerMemoryFeatureFlags);
+pub type PFN_vkGetDeviceGroupPresentCapabilitiesKHR = unsafe extern "system" fn(device: VkDevice, pDeviceGroupPresentCapabilities: *mut VkDeviceGroupPresentCapabilitiesKHR) -> VkResult;
+pub type PFN_vkGetDeviceGroupSurfacePresentModesKHR = unsafe extern "system" fn(device: VkDevice, surface: VkSurfaceKHR, pModes: *mut VkDeviceGroupPresentModeFlagsKHR) -> VkResult;
 pub type PFN_vkGetDeviceImageMemoryRequirements = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkDeviceImageMemoryRequirements, pMemoryRequirements: *mut VkMemoryRequirements2);
 pub type PFN_vkGetDeviceImageSparseMemoryRequirements = unsafe extern "system" fn(device: VkDevice, pInfo: *const VkDeviceImageMemoryRequirements, pSparseMemoryRequirementCount: *mut u32, pSparseMemoryRequirements: *mut VkSparseImageMemoryRequirements2);
 pub type PFN_vkGetDeviceMemoryCommitment = unsafe extern "system" fn(device: VkDevice, memory: VkDeviceMemory, pCommittedMemoryInBytes: *mut VkDeviceSize);
@@ -1004,19 +1069,31 @@ pub type PFN_vkGetPhysicalDeviceImageFormatProperties = unsafe extern "system" f
 pub type PFN_vkGetPhysicalDeviceImageFormatProperties2 = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pImageFormatInfo: *const VkPhysicalDeviceImageFormatInfo2, pImageFormatProperties: *mut VkImageFormatProperties2) -> VkResult;
 pub type PFN_vkGetPhysicalDeviceMemoryProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pMemoryProperties: *mut VkPhysicalDeviceMemoryProperties);
 pub type PFN_vkGetPhysicalDeviceMemoryProperties2 = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pMemoryProperties: *mut VkPhysicalDeviceMemoryProperties2);
+pub type PFN_vkGetPhysicalDevicePresentRectanglesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pRectCount: *mut u32, pRects: *mut VkRect2D) -> VkResult;
 pub type PFN_vkGetPhysicalDeviceProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pProperties: *mut VkPhysicalDeviceProperties);
 pub type PFN_vkGetPhysicalDeviceProperties2 = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pProperties: *mut VkPhysicalDeviceProperties2);
 pub type PFN_vkGetPhysicalDeviceQueueFamilyProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pQueueFamilyPropertyCount: *mut u32, pQueueFamilyProperties: *mut VkQueueFamilyProperties);
 pub type PFN_vkGetPhysicalDeviceQueueFamilyProperties2 = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pQueueFamilyPropertyCount: *mut u32, pQueueFamilyProperties: *mut VkQueueFamilyProperties2);
 pub type PFN_vkGetPhysicalDeviceSparseImageFormatProperties = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, format: VkFormat, type_: VkImageType, samples: VkSampleCountFlagBits, usage: VkImageUsageFlags, tiling: VkImageTiling, pPropertyCount: *mut u32, pProperties: *mut VkSparseImageFormatProperties);
 pub type PFN_vkGetPhysicalDeviceSparseImageFormatProperties2 = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pFormatInfo: *const VkPhysicalDeviceSparseImageFormatInfo2, pPropertyCount: *mut u32, pProperties: *mut VkSparseImageFormatProperties2);
+pub type PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pSurfaceInfo: *const VkPhysicalDeviceSurfaceInfo2KHR, pSurfaceCapabilities: *mut VkSurfaceCapabilities2KHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pSurfaceCapabilities: *mut VkSurfaceCapabilitiesKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceFormats2KHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, pSurfaceInfo: *const VkPhysicalDeviceSurfaceInfo2KHR, pSurfaceFormatCount: *mut u32, pSurfaceFormats: *mut VkSurfaceFormat2KHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceFormatsKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pSurfaceFormatCount: *mut u32, pSurfaceFormats: *mut VkSurfaceFormatKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfacePresentModesKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, surface: VkSurfaceKHR, pPresentModeCount: *mut u32, pPresentModes: *mut VkPresentModeKHR) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceSurfaceSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, surface: VkSurfaceKHR, pSupported: *mut VkBool32) -> VkResult;
+pub type PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, display: *mut c_void) -> VkBool32;
+pub type PFN_vkGetPhysicalDeviceXcbPresentationSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, connection: *mut c_void, visual_id: u32) -> VkBool32;
+pub type PFN_vkGetPhysicalDeviceXlibPresentationSupportKHR = unsafe extern "system" fn(physicalDevice: VkPhysicalDevice, queueFamilyIndex: u32, dpy: *mut c_void, visualID: c_ulong) -> VkBool32;
 pub type PFN_vkGetPipelineCacheData = unsafe extern "system" fn(device: VkDevice, pipelineCache: VkPipelineCache, pDataSize: *mut usize, pData: *mut c_void) -> VkResult;
 pub type PFN_vkGetQueryPoolResults = unsafe extern "system" fn(device: VkDevice, queryPool: VkQueryPool, firstQuery: u32, queryCount: u32, dataSize: usize, pData: *mut c_void, stride: VkDeviceSize, flags: VkQueryResultFlags) -> VkResult;
 pub type PFN_vkGetRenderAreaGranularity = unsafe extern "system" fn(device: VkDevice, renderPass: VkRenderPass, pGranularity: *mut VkExtent2D);
 pub type PFN_vkGetSemaphoreCounterValue = unsafe extern "system" fn(device: VkDevice, semaphore: VkSemaphore, pValue: *mut u64) -> VkResult;
+pub type PFN_vkGetSwapchainImagesKHR = unsafe extern "system" fn(device: VkDevice, swapchain: VkSwapchainKHR, pSwapchainImageCount: *mut u32, pSwapchainImages: *mut VkImage) -> VkResult;
 pub type PFN_vkInvalidateMappedMemoryRanges = unsafe extern "system" fn(device: VkDevice, memoryRangeCount: u32, pMemoryRanges: *const VkMappedMemoryRange) -> VkResult;
 pub type PFN_vkMapMemory = unsafe extern "system" fn(device: VkDevice, memory: VkDeviceMemory, offset: VkDeviceSize, size: VkDeviceSize, flags: VkMemoryMapFlags, ppData: *mut *mut c_void) -> VkResult;
 pub type PFN_vkMergePipelineCaches = unsafe extern "system" fn(device: VkDevice, dstCache: VkPipelineCache, srcCacheCount: u32, pSrcCaches: *const VkPipelineCache) -> VkResult;
+pub type PFN_vkQueuePresentKHR = unsafe extern "system" fn(queue: VkQueue, pPresentInfo: *const VkPresentInfoKHR) -> VkResult;
 pub type PFN_vkQueueSubmit = unsafe extern "system" fn(queue: VkQueue, submitCount: u32, pSubmits: *const VkSubmitInfo, fence: VkFence) -> VkResult;
 pub type PFN_vkQueueSubmit2 = unsafe extern "system" fn(queue: VkQueue, submitCount: u32, pSubmits: *const VkSubmitInfo2, fence: VkFence) -> VkResult;
 pub type PFN_vkQueueWaitIdle = unsafe extern "system" fn(queue: VkQueue) -> VkResult;
@@ -1037,6 +1114,8 @@ pub type PFN_vkWaitSemaphores = unsafe extern "system" fn(device: VkDevice, pWai
 pub type Funzione = unsafe extern "system" fn();
 /// Le nostre funzioni, in ordine di nome.
 pub static COMANDI: &[(&str, Funzione)] = &[
+    ("vkAcquireNextImage2KHR", unsafe { std::mem::transmute::<PFN_vkAcquireNextImage2KHR, Funzione>(crate::schermo::vkAcquireNextImage2KHR) }),
+    ("vkAcquireNextImageKHR", unsafe { std::mem::transmute::<PFN_vkAcquireNextImageKHR, Funzione>(crate::schermo::vkAcquireNextImageKHR) }),
     ("vkAllocateCommandBuffers", unsafe { std::mem::transmute::<PFN_vkAllocateCommandBuffers, Funzione>(crate::comandi::vkAllocateCommandBuffers) }),
     ("vkAllocateDescriptorSets", unsafe { std::mem::transmute::<PFN_vkAllocateDescriptorSets, Funzione>(crate::legami::vkAllocateDescriptorSets) }),
     ("vkAllocateMemory", unsafe { std::mem::transmute::<PFN_vkAllocateMemory, Funzione>(crate::memoria::vkAllocateMemory) }),
@@ -1119,6 +1198,7 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkCreateSampler", unsafe { std::mem::transmute::<PFN_vkCreateSampler, Funzione>(crate::immagini::vkCreateSampler) }),
     ("vkCreateSemaphore", unsafe { std::mem::transmute::<PFN_vkCreateSemaphore, Funzione>(crate::coda::vkCreateSemaphore) }),
     ("vkCreateShaderModule", unsafe { std::mem::transmute::<PFN_vkCreateShaderModule, Funzione>(crate::programmi::vkCreateShaderModule) }),
+    ("vkCreateSwapchainKHR", unsafe { std::mem::transmute::<PFN_vkCreateSwapchainKHR, Funzione>(crate::schermo::vkCreateSwapchainKHR) }),
     ("vkDestroyBuffer", unsafe { std::mem::transmute::<PFN_vkDestroyBuffer, Funzione>(crate::memoria::vkDestroyBuffer) }),
     ("vkDestroyBufferView", unsafe { std::mem::transmute::<PFN_vkDestroyBufferView, Funzione>(crate::immagini::vkDestroyBufferView) }),
     ("vkDestroyCommandPool", unsafe { std::mem::transmute::<PFN_vkDestroyCommandPool, Funzione>(crate::comandi::vkDestroyCommandPool) }),
@@ -1140,6 +1220,7 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkDestroySampler", unsafe { std::mem::transmute::<PFN_vkDestroySampler, Funzione>(crate::immagini::vkDestroySampler) }),
     ("vkDestroySemaphore", unsafe { std::mem::transmute::<PFN_vkDestroySemaphore, Funzione>(crate::coda::vkDestroySemaphore) }),
     ("vkDestroyShaderModule", unsafe { std::mem::transmute::<PFN_vkDestroyShaderModule, Funzione>(crate::programmi::vkDestroyShaderModule) }),
+    ("vkDestroySwapchainKHR", unsafe { std::mem::transmute::<PFN_vkDestroySwapchainKHR, Funzione>(crate::schermo::vkDestroySwapchainKHR) }),
     ("vkDeviceWaitIdle", unsafe { std::mem::transmute::<PFN_vkDeviceWaitIdle, Funzione>(crate::coda::vkDeviceWaitIdle) }),
     ("vkEndCommandBuffer", unsafe { std::mem::transmute::<PFN_vkEndCommandBuffer, Funzione>(crate::comandi::vkEndCommandBuffer) }),
     ("vkEnumerateDeviceExtensionProperties", unsafe { std::mem::transmute::<PFN_vkEnumerateDeviceExtensionProperties, Funzione>(crate::istanza::vkEnumerateDeviceExtensionProperties) }),
@@ -1160,6 +1241,8 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkGetDescriptorSetLayoutSupport", unsafe { std::mem::transmute::<PFN_vkGetDescriptorSetLayoutSupport, Funzione>(crate::legami::vkGetDescriptorSetLayoutSupport) }),
     ("vkGetDeviceBufferMemoryRequirements", unsafe { std::mem::transmute::<PFN_vkGetDeviceBufferMemoryRequirements, Funzione>(crate::memoria::vkGetDeviceBufferMemoryRequirements) }),
     ("vkGetDeviceGroupPeerMemoryFeatures", unsafe { std::mem::transmute::<PFN_vkGetDeviceGroupPeerMemoryFeatures, Funzione>(crate::istanza::vkGetDeviceGroupPeerMemoryFeatures) }),
+    ("vkGetDeviceGroupPresentCapabilitiesKHR", unsafe { std::mem::transmute::<PFN_vkGetDeviceGroupPresentCapabilitiesKHR, Funzione>(crate::schermo::vkGetDeviceGroupPresentCapabilitiesKHR) }),
+    ("vkGetDeviceGroupSurfacePresentModesKHR", unsafe { std::mem::transmute::<PFN_vkGetDeviceGroupSurfacePresentModesKHR, Funzione>(crate::schermo::vkGetDeviceGroupSurfacePresentModesKHR) }),
     ("vkGetDeviceImageMemoryRequirements", unsafe { std::mem::transmute::<PFN_vkGetDeviceImageMemoryRequirements, Funzione>(crate::immagini::vkGetDeviceImageMemoryRequirements) }),
     ("vkGetDeviceImageSparseMemoryRequirements", unsafe { std::mem::transmute::<PFN_vkGetDeviceImageSparseMemoryRequirements, Funzione>(crate::immagini::vkGetDeviceImageSparseMemoryRequirements) }),
     ("vkGetDeviceMemoryCommitment", unsafe { std::mem::transmute::<PFN_vkGetDeviceMemoryCommitment, Funzione>(crate::memoria::vkGetDeviceMemoryCommitment) }),
@@ -1186,19 +1269,31 @@ pub static COMANDI: &[(&str, Funzione)] = &[
     ("vkGetPhysicalDeviceImageFormatProperties2", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceImageFormatProperties2, Funzione>(crate::immagini::vkGetPhysicalDeviceImageFormatProperties2) }),
     ("vkGetPhysicalDeviceMemoryProperties", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceMemoryProperties, Funzione>(crate::istanza::vkGetPhysicalDeviceMemoryProperties) }),
     ("vkGetPhysicalDeviceMemoryProperties2", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceMemoryProperties2, Funzione>(crate::istanza::vkGetPhysicalDeviceMemoryProperties2) }),
+    ("vkGetPhysicalDevicePresentRectanglesKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDevicePresentRectanglesKHR, Funzione>(crate::schermo::vkGetPhysicalDevicePresentRectanglesKHR) }),
     ("vkGetPhysicalDeviceProperties", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceProperties, Funzione>(crate::istanza::vkGetPhysicalDeviceProperties) }),
     ("vkGetPhysicalDeviceProperties2", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceProperties2, Funzione>(crate::istanza::vkGetPhysicalDeviceProperties2) }),
     ("vkGetPhysicalDeviceQueueFamilyProperties", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceQueueFamilyProperties, Funzione>(crate::istanza::vkGetPhysicalDeviceQueueFamilyProperties) }),
     ("vkGetPhysicalDeviceQueueFamilyProperties2", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceQueueFamilyProperties2, Funzione>(crate::istanza::vkGetPhysicalDeviceQueueFamilyProperties2) }),
     ("vkGetPhysicalDeviceSparseImageFormatProperties", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSparseImageFormatProperties, Funzione>(crate::istanza::vkGetPhysicalDeviceSparseImageFormatProperties) }),
     ("vkGetPhysicalDeviceSparseImageFormatProperties2", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSparseImageFormatProperties2, Funzione>(crate::istanza::vkGetPhysicalDeviceSparseImageFormatProperties2) }),
+    ("vkGetPhysicalDeviceSurfaceCapabilities2KHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfaceCapabilities2KHR) }),
+    ("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfaceCapabilitiesKHR) }),
+    ("vkGetPhysicalDeviceSurfaceFormats2KHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfaceFormats2KHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfaceFormats2KHR) }),
+    ("vkGetPhysicalDeviceSurfaceFormatsKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfaceFormatsKHR) }),
+    ("vkGetPhysicalDeviceSurfacePresentModesKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfacePresentModesKHR) }),
+    ("vkGetPhysicalDeviceSurfaceSupportKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceSurfaceSupportKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceSurfaceSupportKHR) }),
+    ("vkGetPhysicalDeviceWaylandPresentationSupportKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceWaylandPresentationSupportKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceWaylandPresentationSupportKHR) }),
+    ("vkGetPhysicalDeviceXcbPresentationSupportKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceXcbPresentationSupportKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceXcbPresentationSupportKHR) }),
+    ("vkGetPhysicalDeviceXlibPresentationSupportKHR", unsafe { std::mem::transmute::<PFN_vkGetPhysicalDeviceXlibPresentationSupportKHR, Funzione>(crate::schermo::vkGetPhysicalDeviceXlibPresentationSupportKHR) }),
     ("vkGetPipelineCacheData", unsafe { std::mem::transmute::<PFN_vkGetPipelineCacheData, Funzione>(crate::programmi::vkGetPipelineCacheData) }),
     ("vkGetQueryPoolResults", unsafe { std::mem::transmute::<PFN_vkGetQueryPoolResults, Funzione>(crate::coda::vkGetQueryPoolResults) }),
     ("vkGetRenderAreaGranularity", unsafe { std::mem::transmute::<PFN_vkGetRenderAreaGranularity, Funzione>(crate::passate::vkGetRenderAreaGranularity) }),
     ("vkGetSemaphoreCounterValue", unsafe { std::mem::transmute::<PFN_vkGetSemaphoreCounterValue, Funzione>(crate::coda::vkGetSemaphoreCounterValue) }),
+    ("vkGetSwapchainImagesKHR", unsafe { std::mem::transmute::<PFN_vkGetSwapchainImagesKHR, Funzione>(crate::schermo::vkGetSwapchainImagesKHR) }),
     ("vkInvalidateMappedMemoryRanges", unsafe { std::mem::transmute::<PFN_vkInvalidateMappedMemoryRanges, Funzione>(crate::memoria::vkInvalidateMappedMemoryRanges) }),
     ("vkMapMemory", unsafe { std::mem::transmute::<PFN_vkMapMemory, Funzione>(crate::memoria::vkMapMemory) }),
     ("vkMergePipelineCaches", unsafe { std::mem::transmute::<PFN_vkMergePipelineCaches, Funzione>(crate::programmi::vkMergePipelineCaches) }),
+    ("vkQueuePresentKHR", unsafe { std::mem::transmute::<PFN_vkQueuePresentKHR, Funzione>(crate::schermo::vkQueuePresentKHR) }),
     ("vkQueueSubmit", unsafe { std::mem::transmute::<PFN_vkQueueSubmit, Funzione>(crate::coda::vkQueueSubmit) }),
     ("vkQueueSubmit2", unsafe { std::mem::transmute::<PFN_vkQueueSubmit2, Funzione>(crate::coda::vkQueueSubmit2) }),
     ("vkQueueWaitIdle", unsafe { std::mem::transmute::<PFN_vkQueueWaitIdle, Funzione>(crate::coda::vkQueueWaitIdle) }),
