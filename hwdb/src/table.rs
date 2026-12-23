@@ -69,7 +69,7 @@ pub const ENTRIES: &[Entry] = &[
     // ---- Interrupt, timer, IOMMU, seriale ARM ----
     e("irq-gicv3", Kind::Cpu, ARM, &[Dt("arm,gic-v3")],
         &[lx("drivers/irqchip/irq-gic-v3.c", L::Gpl2), spec("ARM IHI 0069 (GICv3)")],
-        Planned, "", "oggi solo GICv2 di QEMU virt (`arm64/src/gic.rs`)"),
+        Done, "arm64/src/gic.rs", "GICv2, v3 e v4 all'indirizzo del device tree; provato in QEMU virt, anche da EL2; niente ITS né LPI"),
     e("irq-apple-aic", Kind::Cpu, ARM, &[Dt("apple,aic"), Dt("apple,aic2"), Dt("apple,t8103-aic")],
         &[lx("drivers/irqchip/irq-apple-aic.c", L::Gpl2), unread(O::Asahi, L::Mit, "m1n1 (src/aic.c)"),
           unread(O::Xnu, L::Apsl2, "pexpert/ (solo per capire la struttura del device tree)")],

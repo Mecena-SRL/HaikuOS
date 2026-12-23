@@ -156,3 +156,20 @@ Codice: `rtw89/` (sans-io) e `x86/kernel/src/rtw89.rs`; la parte comune alle sch
 **Limiti.** Velocità 802.11a/b/g, canali da 20 MHz a 2,4 e 5 GHz, niente aggregazione, risparmio energetico o 6 GHz. Bluetooth della stessa scheda: l'arbitro dà tutto alla Wi-Fi. Predistorsione digitale spenta e potenza allineata coi valori di partenza invece che con trame di prova. Dove le regole del paese chiedono di ascoltare prima (canali 12-13 e tutti i 5 GHz) la scansione non trasmette, quindi non trova le reti nascoste. La scansione dura 3-4 secondi e intanto una rete in uso non passa dati. Le schede che accettano solo firmware firmato si riconoscono e restano ferme. RTL8851B, 8852A, 8852C e 8922 non sono gestite.
 
 **Provato**: il driver di Linux 7.4, compilato in User Mode Linux, ha girato contro una scheda finta che ne registra ogni scrittura; il nostro, contro la stessa scheda, lascia gli stessi 1.700 valori in registri e radio (due versioni del chip, canali 6, 11, 36 e 124), tolte le parti omesse di proposito, e manda gli stessi comandi. Il test `stato_come_linux` lo ricontrolla; con gli altri sono 13 test host (WPA2, WPA3, guasti, trame false). Tarature e ricezione dipendono da misure che una scheda finta non può dare: **mai su una scheda vera**, quindi avvio e radio sono **da verificare**.
+
+## Lettori SD ed eMMC: SDHCI (23/12/2026)
+
+Crate `sdhci/` (sans-io, 6 test con un controller e due schede software) e `x86/kernel/src/sdhci.rs`. Registri e comandi dalle specifiche pubbliche della SD Association e JEDEC; stranezze da Linux (`sdhci.c`, `core/sd.c`, `core/mmc.c`, GPL-2.0: solo fatti).
+
+- **Fa**: PCI classe 08.05, anche più posti per lettore; schede SD, SDHC e SDXC a 4 fili e 50 MHz, eMMC a 8 fili e 52 MHz; ADMA2 a 32 bit, o porta a mano dove manca; ogni scrittura aspetta che la scheda abbia programmato; dopo un silenzio il lettore si azzera e si riprova solo se la scheda è la stessa (misura e numero di serie); linguetta e blocco in scrittura rispettati.
+- **Una scheda SD vuota non diventa mai da sola il disco dei dati** (`kfs.rs`): potrebbe essere quella della fotocamera. Dall'app Dischi si può scegliere.
+- **Provato** in QEMU con `x86/scripts/test-sd.sh`. **Non provato**: hardware vero, eMMC fuori dal modello.
+- **Manca**: UHS-I e HS200 (1,8 V e taratura), scheda infilata dopo l'avvio, TRIM, lettori non PCI (ACPI, device tree).
+
+## Interrupt ARM64: GICv3 (23/12/2026)
+
+`arm64/src/gic.rs` prende versione e indirizzi dal device tree (`haiku_mk::fdt::gic`, attraverso i `ranges` dei bus) e guida GICv2, v3 e v4: redistributore cercato per affinità, interfaccia CPU a registri di sistema, interrupt condivisi al core di avvio. Partendo da EL2 si concedono a EL1 i registri del GIC e le chiavi PAC: senza, un core ARMv8.3 si fermava. Prova: `arm64/scripts/test-gic.sh` (v2, v3, v3 e v4 da EL2). Mancano ITS e LPI (MSI del PCIe), e gli interrupt oltre il primo GB di indirizzi.
+
+## La mappa all'avvio (23/12/2026)
+
+Ogni riga `[pci]` del registro di avvio dice identificativo e driver secondo `hwdb/`: `storage-sdhci`, `…, mai provato su hardware vero`, `manca il driver …` o `nessun driver nella mappa`. Così il registro di una macchina vera elenca da sé che cosa le manca.

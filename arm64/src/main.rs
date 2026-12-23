@@ -120,7 +120,7 @@ pub fn core_id() -> u64 {
 #[no_mangle]
 pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
-    let id = iar & 0x3FF;
+    let id = gic::id(iar);
     if id == timer::IRQ {
         if core_id() == 0 {
             TICKS.fetch_add(1, Ordering::Relaxed); // orologio del sistema: solo il core 0
@@ -135,7 +135,10 @@ pub extern "C" fn irq_handler() -> u32 {
         });
         uart::clear_irq();
     }
-    gic::eoi(iar);
+    // 1020..1023: nessun interrupt in attesa, niente da chiudere.
+    if id < 1020 {
+        gic::eoi(iar);
+    }
     id
 }
 
@@ -222,6 +225,7 @@ extern "C" fn exception_handler(regs: *const u64, kind: u64) {
 }
 
 fn irq_init() {
+    puts(if gic::init(dtb().and_then(haiku_mk::fdt::gic)) { "[ok] GICv3: distributore e redistributori\n" } else { "[ok] GICv2\n" });
     gic::enable_irq(uart::IRQ);
     uart::rx_irq_on();
     unsafe { asm!("msr daifclr, #2") }
@@ -264,7 +268,9 @@ global_asm!(
     "mrs x9, CurrentEL",
     "cmp x9, #8",
     "b.ne 1f",
-    "mov x9, #(1 << 31)", // HCR_EL2.RW (E2H resta se fisso, come sui Mac Apple)
+    // HCR_EL2: RW (E2H resta se fisso, come sui Mac Apple), API e APK: le chiavi PAC senza trappole.
+    "mov x9, #(1 << 31)",
+    "movk x9, #0x300, lsl #32",
     "msr hcr_el2, x9",
     "isb",
     "mrs x9, hcr_el2",
@@ -275,6 +281,16 @@ global_asm!(
     "mov x9, #(3 << 20)", // con E2H ha il formato di CPACR: FPEN
     "3:",
     "msr cptr_el2, x9",
+    "mrs x9, id_aa64pfr0_el1", // GICv3: registri di sistema dell'interfaccia CPU anche per EL1
+    "tst x9, #(0xf << 24)",
+    "b.eq 4f",
+    "mrs x9, S3_4_C12_C9_5", // ICC_SRE_EL2: SRE ed Enable
+    "orr x9, x9, #1",
+    "orr x9, x9, #8",
+    "msr S3_4_C12_C9_5, x9",
+    "isb",
+    "msr S3_4_C12_C11_0, xzr", // ICH_HCR_EL2: nessun interrupt virtuale
+    "4:",
     "msr cntvoff_el2, xzr",
     "mov x9, #0x0800",
     "movk x9, #0x30d0, lsl #16", // SCTLR_EL1: MMU e cache spente, little endian
@@ -377,15 +393,18 @@ pub(crate) fn sysinfo() -> haiku_desk::sysinfo::Hw {
     haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", ..Default::default() }
 }
 
-fn dtb_ram_kb() -> u32 {
+/// Il device tree che QEMU mette a inizio RAM, se c'è.
+fn dtb() -> Option<&'static [u8]> {
     const DTB: usize = 0x4000_0000;
     // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
-    let head = unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) };
-    let kb = haiku_mk::fdt::total_size(head)
-        .filter(|n| *n <= 1 << 20)
-        .and_then(|n| haiku_mk::fdt::ram_bytes(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }))
-        .map(|b| (b >> 10) as u32);
-    match kb {
+    unsafe {
+        let n = haiku_mk::fdt::total_size(core::slice::from_raw_parts(DTB as *const u8, 40)).filter(|n| *n <= 1 << 20)?;
+        Some(core::slice::from_raw_parts(DTB as *const u8, n))
+    }
+}
+
+fn dtb_ram_kb() -> u32 {
+    match dtb().and_then(haiku_mk::fdt::ram_bytes).map(|b| (b >> 10) as u32) {
         Some(k) => {
             puts("[ok] RAM dal device tree: ");
             put_dec(k as u64 >> 10);
