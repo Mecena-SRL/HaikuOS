@@ -82,7 +82,7 @@ QEMU non imita nessuna GPU AMD: il banco è una scheda finta, severa, per 13 mod
 - Dodici prove: le dieci uguali per ogni scheda (`tests/banco`), una coi firmware veri (`firmware_veri`), una su tutti i modi in cui l'accensione può andare male (`non_si_accende`).
 - 265 guasti messi apposta nel driver, uno per volta: 235 scoperti. Per gli altri o si è tolto codice che non serviva, o si è resa più severa la scheda finta: ora si vedono tutti.
 - I valori attesi dei registri vengono dai nomi e dai campi di Linux, non dal driver.
-- In QEMU il kernel apre gli undici archivi e ne riconosce le impronte.
+- In QEMU il kernel apre gli undici archivi e ne riconosce le impronte: circa 0,1 secondi per archivio.
 
 Questo dice che il driver fa ciò che fanno Linux e Mesa, non che la scheda sia d'accordo. **Mai provato su una scheda vera.**
 
