@@ -42,7 +42,12 @@ void start(void) {
     prova("heap che cresce", a && a[99] == 7 && HeapFree(h, 0, a) && HeapFree(h, 0, b));
     char *v = VirtualAlloc(0, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     prova("VirtualAlloc", v && !v[12345] && VirtualFree(v, 0, MEM_RELEASE));
-    prova("mai scrivibile ed eseguibile", !VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    // Codice scritto mentre gira, e poi cambiato: `mov eax, 7; ret`.
+    v = VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    for (int i = 0; i < 6; i++) v[i] = "\xB8\7\0\0\0\xC3"[i];
+    int sette = ((int (*)(void))v)();
+    v[1] = 8;
+    prova("codice scritto qui", sette == 7 && ((int (*)(void))v)() == 8);
     // Thread, serrature, risvegli.
     HANDLE t[4];
     InitializeCriticalSection(&cs);

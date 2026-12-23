@@ -82,6 +82,9 @@ struct Programma {
     modi: Mods,
 }
 
+/// Chi è fatto con Chromium (Chrome, Edge, WhatsApp): senza la sua sandbox (c'è la nostra), e disegnato dal processore.
+const CROMO: &str = "--no-sandbox --disable-gpu --disable-crashpad-for-testing --no-first-run --no-default-browser-check";
+
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {
         let prima = self.ora.replace(cx.now_ms).unwrap_or(cx.now_ms.wrapping_sub(1));
@@ -145,7 +148,10 @@ impl Programma {
 
     fn avvia(&self, cx: &mut Ctx) -> Result<Run, String> {
         let a = crate::pacchetti::app(self.n).ok_or("L'app non c'è più.")?;
-        let args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(self.dati.iter().map(|&i| cx.fs.path(i))).collect();
+        let mut args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(self.dati.iter().map(|&i| cx.fs.path(i))).collect();
+        if a.entry.ends_with("chrome.exe") {
+            args.splice(1..1, CROMO.split(' ').map(Into::into));
+        }
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
         if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
