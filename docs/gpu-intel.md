@@ -52,13 +52,13 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 - **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 - **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
+- **MacBook Pro con due schede grafiche.** Il firmware del Mac spegne la Intel a chi non dice di essere un sistema Apple. Lo dice GRUB prima del kernel, con un programma UEFI di 3 KB (`x86/boot/setos.rs`), solo sugli otto modelli che ne hanno bisogno, fra cui il 16" del 2019, e mai con «grafica di base». Lo schermo resta alla AMD: la Intel aiuta a calcolare. Provato in QEMU con un firmware finto (`x86/scripts/test-setos.sh`), **da verificare sul Mac**.
 
 Da fare, dopo la prima prova su una scheda vera:
 
 - Riposo profondo (RC6): senza, da ferma consuma di più. L'8ª e la 9ª generazione vogliono prima uno stato 3D vuoto (`gen8_renderstate.c` e `gen9_renderstate.c` in i915).
 - Dopo una sospensione la scheda si riprende solo quando scadono i 5 secondi; lo schermo di un PC vero non si riaccende da solo.
 - Modi video e cambio di pagina senza strappi: la parte schermo della scheda oggi non si tocca.
-- MacBook: il firmware nasconde la GPU Intel se all'avvio non gli si dice, con una chiamata EFI (`set_os`), che parte un sistema Apple. Lì lo schermo è della scheda AMD: Intel aiuterà solo a calcolare.
 - Cherry Trail chiede la frequenza per un'altra strada: per ora resta quella del firmware. Cannon Lake non parte. Dalla 12ª generazione in poi serve un altro driver.
 
 ## 5. Prove del driver (`gpudrv/tests/intel.rs`)
