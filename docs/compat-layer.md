@@ -46,8 +46,11 @@ programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu n
 `flathub.org/apps/…` o un `.flatpakref`. Leggiamo noi il loro archivio (OSTree): l'elenco, il commit con la firma (chiavi di Flathub
 fissate dentro), i blocchi compressi già pronti (`deltas`), e di ogni file si controlla l'impronta. L'app sta in `app/`, la base su cui è
 fatta (`org.gnome.Platform` e simili) in `usr/`, tutto nello stesso file; delle lingue si prende l'italiano. Le variabili le dicono la
-base e l'app (`[Environment]`). Niente pacchetti di Ubuntu mescolati. **Ancora no:** le app che si scaricano da un altro sito mentre si
-installano (`[Extra Data]`: lo dice), il 3D di Mesa e Xwayland dentro queste app. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+base e l'app (`[Environment]`). Niente pacchetti di Ubuntu mescolati, tranne uno: il server X11,
+in una cartella sua con le sue librerie, per chi parla ancora X11. Chi disegna in 3D si porta anche il pezzo di Mesa che la base tiene a parte
+(`org.freedesktop.Platform.GL.default`), solo la parte che usa il processore: è dove entrerà il nostro motore. Chi prende il suo programma da un
+altro sito (`[Extra Data]`: Spotify, Discord) lo scarica da lì, controlla l'impronta scritta su Flathub e lo apre col suo `apply_extra`, nel cantiere e
+senza rete. **Ancora no:** le parti aggiuntive scelte dall'app (`[Extension …]` sue). Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
 con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
 
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma

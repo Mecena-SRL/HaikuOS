@@ -2,15 +2,18 @@
 //! compressi (`deltas`), ogni file si controlla, e insieme all'app si prende la base su cui è fatta (`org.gnome.Platform`).
 //! L'app finisce in `app/`, la base in `usr/`, come se lo aspettano tutte e due.
 
-use crate::app::{self, sgonfia, Fabbrica};
-use crate::catalogo::verifica;
-use crate::rete::Rete;
-use crate::{no, passo, Res};
+use crate::app::{self, pronto, sgonfia, Da, Fabbrica, File};
+use crate::catalogo::{controlla, verifica, Catalogo};
+use crate::progetto::{elf, Pezzo};
+use crate::{cantiere, no, passo, Res};
 use haiku_pkg::{EXEC, LINK};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ROTTO: &str = "Quello che arriva da Flathub è rovinato.";
+/// Parole che stanno dentro chi disegna in 3D, e dentro chi parla X11.
+const TRE_D: &[&[u8]] = &[b"libGL.so.1\0", b"libEGL.so.1\0", b"libvulkan.so.1\0", b"SDL_GL_CreateContext\0"];
+const X11: &[&[u8]] = &[b"libX11.so.6\0", b"libxcb.so.1\0", b"QT_QPA_PLATFORM\0"];
 /// Moduli RSA delle due chiavi di Flathub: quella con cui firma (impronta 54A6CDDD8919FB204200D8AC562702E9E3ED7EE8) e la sua
 /// principale (6E5C05D979C76DAF93C081354184DD4D907A7CAE). Presi da `flathub.flatpakrepo` nel pacchetto `flatpak` di Ubuntu.
 const CHIAVI: &[u8; 1024] = include_bytes!("flathub.key");
@@ -22,7 +25,7 @@ fn sito() -> (String, bool) {
 
 // ---- GVariant, il formato di tutto quello che c'è qui dentro ----
 
-type Pezzo<'a> = (&'a [u8], &'a [u8]);
+type Dato<'a> = (&'a [u8], &'a [u8]);
 
 /// Quanto è lungo il primo tipo di `t`.
 fn tipo(t: &[u8]) -> usize {
@@ -63,7 +66,7 @@ fn misura(t: &[u8]) -> (usize, Option<usize>) {
 }
 
 /// Quello che c'è dentro un elenco, un gruppo o una scatola, col suo tipo.
-fn dentro<'a>((t, d): Pezzo<'a>) -> Option<Vec<Pezzo<'a>>> {
+fn dentro<'a>((t, d): Dato<'a>) -> Option<Vec<Dato<'a>>> {
     let largo = match d.len() { 0..=255 => 1, 256..=65535 => 2, 65536..=0xFFFF_FFFF => 4, _ => 8 };
     let num = |o: usize| Some(d.get(o..o + largo)?.iter().rev().fold(0, |a, &c| a << 8 | c as usize));
     let mut v = Vec::new();
@@ -109,12 +112,12 @@ fn dentro<'a>((t, d): Pezzo<'a>) -> Option<Vec<Pezzo<'a>>> {
     Some(v)
 }
 
-fn testo(p: Pezzo) -> String {
+fn testo(p: Dato) -> String {
     String::from_utf8_lossy(p.1.strip_suffix(b"\0").unwrap_or(p.1)).into_owned()
 }
 
 /// La voce `k` di un `a{sv}`, fuori dalla sua scatola.
-fn voce<'a>(p: Pezzo<'a>, k: &str) -> Option<Pezzo<'a>> {
+fn voce<'a>(p: Dato<'a>, k: &str) -> Option<Dato<'a>> {
     dentro(p)?.into_iter().find_map(|e| {
         let e = dentro(e)?;
         (testo(e[0]) == k).then(|| dentro(e[1])?.pop())?
@@ -167,20 +170,24 @@ struct Ramo {
     /// I blocchi che la fanno da zero: impronta, e gli oggetti che ha dentro.
     parti: Vec<(Vec<u8>, Vec<u8>)>,
     peso: u64,
+    /// Quello che prende da altri siti: nome, byte, impronta, indirizzo.
+    extra: Vec<(String, u64, String, String)>,
 }
 
 struct Flathub<'a> {
-    rete: &'a mut Rete,
+    cat: &'a mut Catalogo,
     /// Quello che c'è: nome intero, impronta.
     indice: BTreeMap<String, Vec<u8>>,
     peso: u64,
     fatti: u64,
+    /// Mentre si scarica l'app: disegna in 3D? Parla X11? (`TRE_D`, `X11`)
+    usa: Option<[bool; 2]>,
 }
 
 impl<'a> Flathub<'a> {
-    fn apri(rete: &'a mut Rete) -> Res<Self> {
+    fn apri(cat: &'a mut Catalogo) -> Res<Self> {
         passo(1, "Leggo l'elenco delle app");
-        let mut f = Flathub { rete, indice: BTreeMap::new(), peso: 0, fatti: 0 };
+        let mut f = Flathub { cat, indice: BTreeMap::new(), peso: 0, fatti: 0, usa: Some([false; 2]) };
         let i = f.prendi("summary.idx")?;
         let i = dentro((b"(a{s(ayaaya{sv})}a{sv})", &i)).ok_or(ROTTO)?;
         let mio = dentro(i[0]).ok_or(ROTTO)?.into_iter().filter_map(dentro).find(|e| testo(e[0]) == "x86_64").ok_or(ROTTO)?;
@@ -202,7 +209,7 @@ impl<'a> Flathub<'a> {
     }
 
     fn prendi(&mut self, path: &str) -> Res<Vec<u8>> {
-        self.rete.prendi(&format!("{}/{path}", sito().0), None, |_| {}).map_err(|e| e.map_or_else(|e| e, |n| format!("Flathub ha risposto {n}.")))
+        self.cat.rete.prendi(&format!("{}/{path}", sito().0), None, |_| {}).map_err(|e| e.map_or_else(|e| e, |n| format!("Flathub ha risposto {n}.")))
     }
 
     fn oggetto(&mut self, id: &[u8], tipo: &str) -> Res<Vec<u8>> {
@@ -224,7 +231,16 @@ impl<'a> Flathub<'a> {
         if voce(v[0], "ostree.ref-binding").and_then(dentro).is_none_or(|b| !b.into_iter().any(|b| testo(b) == r)) {
             return Err(ROTTO.into());
         }
-        let mut ramo = Ramo { radice: v[6].1.to_vec(), dati: voce(v[0], "xa.metadata").map(testo).unwrap_or_default(), dove: format!("deltas/{}", cartella(&id)), parti: Vec::new(), peso: 0 };
+        let mut ramo = Ramo { radice: v[6].1.to_vec(), dati: voce(v[0], "xa.metadata").map(testo).unwrap_or_default(), dove: format!("deltas/{}", cartella(&id)), parti: Vec::new(), peso: 0, extra: Vec::new() };
+        for e in voce(v[0], "xa.extra-data-sources").and_then(dentro).unwrap_or_default().into_iter().filter_map(dentro) {
+            let n = testo(e[0]);
+            if n.is_empty() || n.contains('/') || n.starts_with('.') {
+                return Err(ROTTO.into());
+            }
+            let byte = e[1].1.iter().fold(0, |a, &c| a << 8 | c as u64);
+            ramo.peso += byte;
+            ramo.extra.push((n, byte, hex(e[3].1), testo(e[4])));
+        }
         if let Some(s) = intera.then(|| self.prendi(&format!("{}/superblock", ramo.dove)).ok()).flatten() {
             let s = dentro((b"(a{sv}tayay(a{sv}aya(say)sstayay)aya(uayttay)a(yaytt))", &s)).filter(|s| s.len() == 8 && s[3].1 == id).ok_or(ROTTO)?;
             let n = |b: &[u8]| b.iter().rev().fold(0u64, |a, &c| a << 8 | c as u64);
@@ -237,6 +253,12 @@ impl<'a> Flathub<'a> {
         }
         self.peso += ramo.peso;
         Ok(ramo)
+    }
+
+    fn nota(&mut self, b: &[u8]) {
+        for (u, p) in self.usa.iter_mut().flatten().zip([TRE_D, X11]) {
+            *u = *u || b.iter().enumerate().any(|(i, c)| p.iter().any(|p| p[0] == *c && b[i..].starts_with(p)));
+        }
     }
 
     fn avanti(&mut self, n: usize) {
@@ -252,7 +274,9 @@ impl<'a> Flathub<'a> {
             self.avanti(b.len());
             fab.debs.push(b);
             let k = fab.debs.len() - 1;
-            parte(fab.blocco(k)?, quali, k, &mut a).ok_or(ROTTO)?;
+            let b = fab.blocco(k)?;
+            parte(b, quali, k, &mut a).ok_or(ROTTO)?;
+            self.nota(b);
         }
         let mut v = vec![(String::new(), r.radice.clone())];
         while let Some((dove, id)) = v.pop() {
@@ -268,7 +292,9 @@ impl<'a> Flathub<'a> {
                 if !a.file.contains_key(f[1].1) {
                     let b = self.oggetto(f[1].1, "filez")?;
                     self.avanti(b.len());
-                    a.file.insert(f[1].1.to_vec(), sfuso(f[1].1, &b, fab).ok_or(ROTTO)?);
+                    let q = sfuso(f[1].1, &b, fab).ok_or(ROTTO)?;
+                    self.nota(fab.blocco(q.blocco)?);
+                    a.file.insert(f[1].1.to_vec(), q);
                 }
                 let q = &a.file[f[1].1];
                 if q.flags == LINK {
@@ -293,6 +319,153 @@ impl<'a> Flathub<'a> {
 fn firmata(meta: &[u8], c: &[u8], chiavi: &[u8]) -> bool {
     let firme = voce((b"a{sv}", meta), "ostree.gpgsigs").and_then(dentro).unwrap_or_default();
     firme.iter().any(|f| chiavi.chunks(512).any(|k| verifica(f.1, c, k)))
+}
+
+/// `k` nel gruppo `g` di una scheda (`metadata`); vuoto se non c'è.
+fn valore(t: &str, g: &str, k: &str) -> String {
+    gruppo(t, g).lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").trim().to_string()
+}
+
+fn gruppo<'a>(t: &'a str, g: &str) -> &'a str {
+    t.split_once(&format!("[{g}]\n")).map_or("", |t| t.1.split("\n[").next().unwrap_or(""))
+}
+
+const GL: &str = "org.freedesktop.Platform.GL";
+
+/// La versione di una parte in più, fra quelle che la scheda accetta e che Flathub ha.
+fn parte_in_piu(f: &mut Flathub, nome: &str, versioni: &str) -> Res<Option<Ramo>> {
+    let r = versioni.split(';').map(|v| format!("runtime/{nome}/x86_64/{v}")).find(|r| f.indice.contains_key(r));
+    r.map(|r| f.ramo(&r, true)).transpose()
+}
+
+/// Le parti in più che una scheda (`dati`) vuole sempre con sé, come tutti i formati video di `ffmpeg-full`. Dà le cartelle dove
+/// cercare le loro librerie.
+fn parti(f: &mut Flathub, dati: &str, dove: &str, ramo: &str, fab: &mut Fabbrica) -> Res<String> {
+    let mut librerie = String::new();
+    for n in dati.lines().filter_map(|l| l.strip_prefix("[Extension ")?.strip_suffix(']')).filter(|n| *n != GL && ![".Locale", ".Debug", ".Sources"].iter().any(|s| n.ends_with(s))) {
+        let v = |k: &str| valore(dati, &format!("Extension {n}"), k);
+        let dir = format!("{dove}/{}", v("directory").trim_matches('/'));
+        if v("no-autodownload") == "true" || v("subdirectories") == "true" || !v("download-if").is_empty() || dir.len() == dove.len() + 1 {
+            continue;
+        }
+        let versioni = format!("{};{}", v("versions"), v("version"));
+        // Quelle che stanno su un altro sito (OpenH264) restano fuori: si va anche senza.
+        let Some(r) = parte_in_piu(f, n, if versioni == ";" { ramo } else { &versioni })?.filter(|r| r.extra.is_empty()) else { continue };
+        f.albero(&r, fab, "", |p| Some(format!("{dir}/{p}")).filter(|p| !p.contains("/include/") && !p.ends_with(".a")))?;
+        if !v("add-ld-path").is_empty() {
+            librerie += &format!(":/{dir}/{}", v("add-ld-path"));
+        }
+    }
+    Ok(librerie)
+}
+
+/// Il 3D: la base lo tiene in un pezzo a parte, in una cartella sua, e di quel pezzo serve solo chi disegna col processore.
+/// Dà dove stanno le librerie, e le righe da dire alla partenza.
+fn mesa(f: &mut Flathub, base: &str, fab: &mut Fabbrica) -> Res<(String, String)> {
+    let v = |k: &str| valore(base, &format!("Extension {GL}"), k);
+    let dir = format!("usr/{}", v("directory").trim_matches('/'));
+    let Some(r) = parte_in_piu(f, &format!("{GL}.default"), &format!("{};{}", v("versions"), v("version")))?.filter(|_| dir.len() > 4) else { return Ok(Default::default()) };
+    let suo = format!("{dir}/default/");
+    f.albero(&r, fab, "", |p| {
+        let n = p.rsplit('/').next()?;
+        let altri = p.starts_with("share/") || p.starts_with("include/") || n.contains("vdpau") || n.ends_with("_drv_video.so") || n.ends_with(".a")
+            || n.starts_with("libvulkan_") && !n.starts_with("libvulkan_lvp") || p.starts_with("vulkan/") && !p.starts_with("vulkan/icd.d/lvp");
+        (!altri).then(|| format!("{suo}{p}"))
+    })?;
+    // Le cartelle che la base guarda: dentro ci va quello che c'è in ogni pezzo.
+    let giunti = v("merge-dirs");
+    let sue: Vec<String> = fab.file.range(suo.clone()..).map_while(|x| x.0.strip_prefix(&suo)).filter(|p| giunti.split(';').any(|g| !g.is_empty() && p.strip_prefix(g).is_some_and(|p| p.starts_with('/')))).map(String::from).collect();
+    sue.iter().for_each(|p| fab.link(&format!("{dir}/{p}"), &format!("/{suo}{p}")));
+    Ok((format!(":/{suo}lib"), format!("export __EGL_VENDOR_LIBRARY_DIRS=/{dir}/glvnd/egl_vendor.d LIBGL_DRIVERS_PATH=/{suo}lib/dri\n")))
+}
+
+/// Il server delle finestre X11 (`cushion/src/xwm.rs`), che nella base non c'è: quello di Ubuntu, con tutte le sue
+/// librerie in una cartella sua, perché quelle della base sono di un'altra famiglia.
+fn server_x(cat: &mut Catalogo, fab: &mut Fabbrica) -> Res<()> {
+    const X: &str = "usr/lib/haiku/x";
+    passo(68, "Scarico il server delle finestre X11");
+    cat.leggi("main")?;
+    let senza: Vec<String> = app::SENZA.split(' ').map(String::from).collect();
+    let tasti = fab.file.keys().any(|n| n.starts_with("usr/share/X11/xkb"));
+    for n in cat.dipendenze(&[], &format!("libc6,{}", app::XWAYLAND), &senza)? {
+        let (file, byte, sha) = { let p = &cat.p[&n]; (p.file.clone(), p.byte, p.sha.clone()) };
+        let b = cat.ubuntu(&file, Some(byte), |_| {})?;
+        controlla(&b, &sha)?;
+        Fabbrica::stendi(&b, &mut Vec::new(), &mut BTreeMap::new(), |p, d, fl| {
+            let (dove, n) = p.rsplit_once('/').unwrap_or(("", p));
+            let a = if dove == "usr/lib/x86_64-linux-gnu" && n.contains(".so") || ["usr/bin/Xwayland", "usr/bin/xkbcomp"].contains(&p) {
+                format!("{X}/{n}")
+            } else if !tasti && p.starts_with("usr/share/X11/xkb/") {
+                p.to_string()
+            } else {
+                return Ok(());
+            };
+            let qui = |d: &[u8]| d.rsplit(|c| *c == b'/').next().unwrap_or(d).to_vec();
+            fab.file.insert(a, pronto(if fl == LINK { qui(d) } else { d.to_vec() }, fl));
+            Ok(())
+        })?;
+    }
+    for n in ["Xwayland", "xkbcomp"] {
+        fab.file.insert(format!("usr/bin/{n}"), pronto(format!("#!/bin/sh\nexec /{X}/ld-linux-x86-64.so.2 --library-path /{X} /{X}/{n} \"$@\"\n").into(), EXEC));
+    }
+    Ok(())
+}
+
+/// Quello che serve ad `apply_extra`, il programma con cui l'app apre quello che ha preso da un altro sito: lui, i comandi
+/// che nomina, e le loro librerie.
+fn attrezzi(fab: &mut Fabbrica) -> Res<Vec<Pezzo>> {
+    let (mut v, mut visti) = (Vec::new(), BTreeSet::new());
+    let mut coda: Vec<String> = "app/bin/apply_extra usr/bin/sh usr/bin/bash usr/bin/gzip usr/bin/xz usr/bin/zstd".split(' ').map(String::from).collect();
+    coda.extend("cat chmod cp dirname basename env find grep head install ln ls mkdir mv rm rmdir sed tail tar touch tr".split(' ').map(|c| format!("usr/bin/{c}")));
+    while let Some(n) = coda.pop() {
+        let Some(n) = segui(fab, &n, &mut v, &mut visti).filter(|n| visti.insert(n.clone())) else { continue };
+        let b = fab.leggi(&n)?;
+        if let Some(e) = elf(&b) {
+            coda.push("lib64/ld-linux-x86-64.so.2".into());
+            coda.extend(e.serve.iter().flat_map(|l| [format!("app/lib/{l}"), format!("usr/lib/x86_64-linux-gnu/{l}"), format!("usr/lib/{l}")]));
+        } else if n.starts_with("app/bin/") || n.starts_with("usr/bin/") {
+            let t = String::from_utf8_lossy(&b[..b.len().min(1 << 16)]).into_owned();
+            let parole: BTreeSet<&str> = t.split(|c: char| !c.is_ascii_alphanumeric() && !"._+-".contains(c)).filter(|p| !p.is_empty()).collect();
+            coda.extend(parole.iter().flat_map(|p| [format!("app/bin/{p}"), format!("usr/bin/{p}")]));
+            if t.contains("python3") {
+                coda.extend(fab.file.keys().filter(|n| n.starts_with("usr/lib/python3") && !n.contains("/test")).cloned());
+            }
+        }
+        let f = fab.file[&n].flags;
+        v.push((n, b, f));
+    }
+    Ok(v)
+}
+
+/// Il file vero a cui porta `n`; i collegamenti per strada vanno in `v`.
+fn segui(fab: &Fabbrica, n: &str, v: &mut Vec<Pezzo>, visti: &mut BTreeSet<String>) -> Option<String> {
+    let (mut qui, mut resto) = (String::new(), n.split('/').rev().map(String::from).collect::<Vec<_>>());
+    let mut giri = 0;
+    while let Some(p) = resto.pop() {
+        if p == ".." {
+            qui.truncate(qui.rfind('/').unwrap_or(0));
+        }
+        if ["", ".", ".."].contains(&&p[..]) {
+            continue;
+        }
+        let q = match (&qui[..], &p[..]) { ("", "bin" | "sbin" | "lib" | "lib64") => format!("usr/{p}"), ("", _) => p, _ => format!("{qui}/{p}") };
+        if let Some(File { da: Da::Byte(b), flags: LINK, .. }) = fab.file.get(&q) {
+            giri += 1;
+            if giri > 20 {
+                return None;
+            }
+            if b.starts_with(b"/") {
+                qui.clear();
+            }
+            resto.extend(String::from_utf8_lossy(b).split('/').rev().map(String::from));
+            if visti.insert(q.clone()) {
+                v.push((q, b.clone(), LINK));
+            }
+        } else {
+            qui = q;
+        }
+    }
+    fab.file.contains_key(&qui).then_some(qui)
 }
 
 /// Un file da solo (`.filez`): un capo, poi il contenuto compresso.
@@ -407,8 +580,8 @@ pub fn nome(cosa: &str) -> Option<String> {
 }
 
 /// L'app `cosa` (nome intero o corto), da Flathub. Falso se lì non c'è.
-pub fn fai(rete: &mut Rete, cosa: &str, chiedi: bool) -> Res<bool> {
-    let mut f = Flathub::apri(rete)?;
+pub fn fai(cat: &mut Catalogo, cosa: &str, chiedi: bool) -> Res<bool> {
+    let mut f = Flathub::apri(cat)?;
     let Some(id) = f.cerca(cosa) else { return Ok(false) };
     if let Some((fab, m)) = prepara(&mut f, &id, chiedi)? {
         fab.scrivi(&m)?;
@@ -419,11 +592,7 @@ pub fn fai(rete: &mut Rete, cosa: &str, chiedi: bool) -> Res<bool> {
 /// I file dell'app e la sua scheda; niente se la persona non la vuole.
 fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, String)>> {
     let sua = f.ramo(&format!("app/{id}/x86_64/stable"), true)?;
-    if sua.dati.contains("[Extra Data]") {
-        return Err("Quest'app prende il suo programma da un altro sito mentre si installa: qui ancora non si può.".into());
-    }
-    let gruppo = |t: &str, g: &str| t.split_once(&format!("[{g}]\n")).map_or(String::new(), |t| t.1.split("\n[").next().unwrap_or("").to_string());
-    let chiede = |k: &str| gruppo(&sua.dati, "Application").lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").trim().to_string();
+    let chiede = |k: &str| valore(&sua.dati, "Application", k);
     let base = chiede("runtime");
     let sotto = f.ramo(&format!("runtime/{base}"), true)?;
     let (n, resto) = base.split_once('/').ok_or(ROTTO)?;
@@ -441,12 +610,41 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     let mut fab = Fabbrica::default();
     f.albero(&sua, &mut fab, "", |p| (!p.contains("share/locale/") || p.ends_with("/it") || p.contains("/it/")).then(|| format!("app/{p}")))?;
     let miei: Vec<String> = fab.file.keys().cloned().collect();
+    let mut usa = f.usa.take().unwrap_or_default();
+    let prese = valore(&sua.dati, "Context", "sockets");
+    let vecchia = prese.contains("x11") && !prese.split(';').any(|p| p == "wayland");
     f.albero(&sotto, &mut fab, "", |p| {
         let p = if p.starts_with("etc/") { p.into() } else { format!("usr/{p}") };
         app::posto(&p).or_else(|| app::icona(&p).then_some(p)).filter(|p| !p.starts_with("usr/include/") && !p.ends_with(".a"))
     })?;
     for (r, dove) in &lingue {
         f.albero(r, &mut fab, "files/it/", |p| Some(format!("{dove}/share/runtime/locale/{p}")))?;
+    }
+    if !sua.extra.is_empty() {
+        let mut pezzi = attrezzi(&mut fab)?;
+        for (n, byte, sha, url) in &sua.extra {
+            let da = url.split('/').nth(2).unwrap_or("");
+            let b = f.cat.rete.prendi(url, Some(*byte), |_| {}).map_err(|e| e.map_or_else(|e| e, |n| format!("Il programma sta su {da}, che ha risposto {n}.")))?;
+            controlla(&b, sha)?;
+            f.avanti(b.len());
+            pezzi.push((format!("app/extra/{n}"), b, 0));
+        }
+        f.usa = Some(usa);
+        for (n, b, fl) in cantiere::extra(pezzi)? {
+            f.nota(&b);
+            fab.file.insert(n, pronto(b, fl));
+        }
+        usa = f.usa.take().unwrap_or_default();
+    }
+    let [tre_d, x11] = usa;
+    let mut librerie = parti(f, &sua.dati, "app", "stable", &mut fab)? + &parti(f, &sotto.dati, "usr", base.rsplit('/').next().unwrap_or(""), &mut fab)?;
+    let mut gl = String::new();
+    if tre_d {
+        let (l, righe) = mesa(f, &sotto.dati, &mut fab)?;
+        (librerie, gl) = (librerie + &l, righe);
+    }
+    if vecchia || prese.contains("x11") && x11 {
+        server_x(f.cat, &mut fab)?;
     }
     // La scheda, le icone, la versione.
     let mut fuori = Vec::new();
@@ -460,7 +658,7 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     let versione = app::versione(info.split_once("<release ").and_then(|t| t.1.split_once("version=\"")?.1.split('"').next()).unwrap_or(""));
     let desk = app::scheda_app(&fuori);
     let (come, icona) = fab.vesti(&fuori, desk.as_ref().map(|d| d.0.clone()), &nome);
-    let mut anche = format!("export FLATPAK_ID={id} PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib XDG_CONFIG_DIRS=/app/etc/xdg:/etc/xdg XDG_DATA_DIRS=\"$d:/app/share:/usr/share\"\n");
+    let mut anche = format!("export FLATPAK_ID={id} PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib{librerie} XDG_CONFIG_DIRS=/app/etc/xdg:/etc/xdg XDG_DATA_DIRS=\"$d:/app/share:/usr/share\"\n{gl}{}", if vecchia { app::VECCHIE } else { "" });
     // Prima quello che vuole la base, poi quello che vuole l'app.
     for (k, v) in [&sotto.dati, &sua.dati].iter().flat_map(|t| gruppo(t, "Environment").lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>()) {
         if k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') && !v.contains('\'') && k != "XDG_DATA_DIRS" {
@@ -508,7 +706,7 @@ mod tests {
             assert!(!firmata(m, &c, &file["chiave"]));
             firmati += 1;
         }
-        assert_eq!(firmati, 3);
+        assert_eq!(firmati, 5);
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         std::env::set_var("HAIKU_GITHUB", format!("http://{}", l.local_addr().unwrap()));
         std::env::remove_var("http_proxy");
@@ -522,18 +720,35 @@ mod tests {
             let b = chiede.split(' ').nth(1).and_then(|p| file.get(p.strip_prefix("/flathub/")?));
             let _ = c.get_mut().write_all(&[format!("HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", if b.is_some() { "200 OK" } else { "404 no" }, b.map_or(0, |b| b.len())).as_bytes(), b.map_or(b"", |b| &b[..])].concat());
         });
-        let mut rete = Rete::default();
-        let mut f = Flathub::apri(&mut rete).unwrap();
+        let mut cat = Catalogo::default();
+        let mut f = Flathub::apri(&mut cat).unwrap();
         assert_eq!(f.cerca("nessuno"), None);
         let id = f.cerca("provino").unwrap();
         let (mut fab, m) = prepara(&mut f, &id, false).unwrap().unwrap();
         for r in ["name = \"Provino\"", "version = \"1.2.0\"", "icon = \"icona.svg\"", "commands = \"provino\""] {
             assert!(m.contains(r), "{r}: {m}");
         }
-        for (n, d) in [("app/share/provino/testo", "Ciao da Flathub\n"), ("app/bin/provino2", "provino"), ("usr/lib/base.txt", "la base\n"), ("etc/base.conf", "conf\n"), ("app/share/runtime/locale/it/share/it/LC_MESSAGES/provino.mo", "ciao\n"), ("usr/bin/provino", "/usr/lib/haiku/avvia")] {
+        for (n, d) in [("app/share/provino/testo", "Ciao da Flathub\n"), ("app/bin/provino2", "provino"), ("usr/lib/base.txt", "la base\n"), ("etc/base.conf", "conf\n"), ("app/share/runtime/locale/it/share/it/LC_MESSAGES/provino.mo", "ciao\n"), ("usr/bin/provino", "/usr/lib/haiku/avvia"),
+            // Disegna in 3D: il pezzo di Mesa, e quello che la base cerca nelle cartelle in comune. E la parte in più che vuole sempre.
+            ("usr/lib/x86_64-linux-gnu/GL/default/lib/libgallium.so", "gallium\n"), ("usr/lib/x86_64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json", "/usr/lib/x86_64-linux-gnu/GL/default/glvnd/egl_vendor.d/50_mesa.json"),
+            ("usr/lib/x86_64-linux-gnu/GL/default/lib/libvulkan_lvp.so", "lvp\n"), ("app/video/lib/libvideo.so", "video\n")] {
             assert_eq!(String::from_utf8_lossy(&fab.leggi(n).unwrap_or_default()), d, "{n}");
         }
-        assert!(!fab.file.keys().any(|n| n.contains("/de/") || n.starts_with("usr/include/")), "{:?}", fab.file.keys());
-        assert!(String::from_utf8_lossy(&fab.leggi("usr/lib/haiku/avvia").unwrap()).contains("export PROVA='due'\n"));
+        assert!(!fab.file.keys().any(|n| n.contains("/de/") || n.starts_with("usr/include/") || n.contains("intel") || n.contains("drv_video") || n.contains("Xwayland")), "{:?}", fab.file.keys());
+        let avvia = String::from_utf8(fab.leggi("usr/lib/haiku/avvia").unwrap()).unwrap();
+        assert!(avvia.contains("export PROVA='due'\n") && avvia.contains(" LD_LIBRARY_PATH=/app/lib:/app/video/lib:/usr/lib/x86_64-linux-gnu/GL/default/lib "), "{avvia}");
+    }
+
+    /// Per aprire quello che arriva da un altro sito: i comandi nominati e le loro librerie, seguendo i collegamenti.
+    #[test]
+    fn attrezzi_che_servono() {
+        let mut fab = Fabbrica::default();
+        for (n, b, f) in [("app/bin/apply_extra", "#!/bin/sh\nbsdtar -xf a.deb; cat x|unzip y", EXEC), ("usr/bin/sh", "bash", LINK), ("usr/bin/bash", "\x7fELF", EXEC), ("usr/bin/bsdtar", "/usr/libexec/bsdtar", LINK), ("usr/libexec", "lib/exec", LINK), ("usr/lib/exec/bsdtar", "vero", EXEC), ("usr/bin/unzip", "z", EXEC), ("usr/bin/gimp", "g", EXEC), ("usr/bin/tar", "../bin/giro", LINK), ("usr/bin/giro", "tar", LINK)] {
+            fab.file.insert(n.into(), pronto(b.into(), f));
+        }
+        let v = attrezzi(&mut fab).unwrap();
+        let n: BTreeSet<&str> = v.iter().map(|p| &p.0[..]).collect();
+        assert_eq!(n, BTreeSet::from(["app/bin/apply_extra", "usr/bin/bash", "usr/bin/bsdtar", "usr/bin/giro", "usr/bin/sh", "usr/bin/tar", "usr/bin/unzip", "usr/lib/exec/bsdtar", "usr/libexec"]));
+        assert_eq!(v.len(), n.len());
     }
 }

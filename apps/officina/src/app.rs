@@ -38,10 +38,10 @@ const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,lib
 /// Chi parla X11, sempre o quando gli pare (Krita, Blender), si porta dietro un server che ne fa finestre di Wayland: parte
 /// quando qualcuno lo cerca (`cushion/src/xwm.rs`).
 const X11: &[&str] = &["libx11-6", "libxcb1"];
-const XWAYLAND: &str = "xwayland";
-const VECCHIE: &str = "export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11\n";
+pub const XWAYLAND: &str = "xwayland";
+pub const VECCHIE: &str = "export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11\n";
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
-const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
+pub const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
 /// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
 /// alle librerie come disegnare.
 const AVVIA: &str = r#"#!/bin/sh
@@ -69,7 +69,7 @@ exec "PROGRAMMA" OPZIONI"$@"
 const HGTK: &[u8] = include_bytes!("../../bin/hgtk-x86_64.so");
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
-enum Da {
+pub enum Da {
     /// Pacchetto, percorso nel suo archivio.
     Deb(usize, Vec<u8>),
     /// Blocco di Flathub, dove comincia lì dentro.
@@ -78,10 +78,10 @@ enum Da {
 }
 
 pub struct File {
-    da: Da,
+    pub da: Da,
     size: u64,
     sha256: [u8; 32],
-    flags: u32,
+    pub flags: u32,
 }
 
 pub fn pronto(b: Vec<u8>, flags: u32) -> File {
@@ -178,12 +178,12 @@ impl Fabbrica {
 
     /// Quello che c'è nel file `n`, che viene da Flathub.
     pub fn leggi(&mut self, n: &str) -> Res<Vec<u8>> {
-        let f = self.file.get(n).ok_or("")?;
+        let f = self.file.get(n).ok_or("Un pezzo dell'app è rovinato.")?;
         let size = f.size as usize;
         match &f.da {
             Da::Byte(b) => Ok(b.clone()),
             &Da::Blocco(k, da) => Ok(self.blocco(k)?[da..da + size].to_vec()),
-            Da::Deb(..) => Err("".into()),
+            Da::Deb(..) => Err("Un pezzo dell'app è rovinato.".into()),
         }
     }
 
@@ -483,7 +483,7 @@ pub fn presenta(chiedi: bool, riga: String) -> Res<bool> {
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
     if let Some(id) = flatpak::nome(cosa) {
-        return if flatpak::fai(&mut cat.rete, &id, chiedi)? { Ok(()) } else { Err(format!("«{id}» su Flathub non c'è.")) };
+        return if flatpak::fai(&mut cat, &id, chiedi)? { Ok(()) } else { Err(format!("«{id}» su Flathub non c'è.")) };
     }
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
@@ -563,7 +563,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             }
             // `1:1snap1-0ubuntu5`: il pacchetto c'è, ma dentro ha solo l'invito a prendere lo snap.
             let Some(p) = cat.p.remove(cosa).filter(|p| !p.versione.contains("snap1-")) else {
-                return if flatpak::fai(&mut cat.rete, cosa, chiedi)? { Ok(()) } else { Err(format!("«{cosa}» non c'è né fra i programmi di Ubuntu 24.04 né su Flathub.")) };
+                return if flatpak::fai(&mut cat, cosa, chiedi)? { Ok(()) } else { Err(format!("«{cosa}» non c'è né fra i programmi di Ubuntu 24.04 né su Flathub.")) };
             };
             (cosa.into(), p)
         }
