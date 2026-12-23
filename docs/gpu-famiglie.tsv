@@ -15,7 +15,7 @@ IntelGen7	Intel	Gen7, HD 2500-5200	2012-2014	linux:drivers/gpu/drm/i915, mesa:sr
 IntelGen8	Intel	Gen8, HD 5300-6200	2014-2016	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	28
 IntelGen9	Intel	Gen9, HD 500-UHD 630	2015-2021	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	93
 IntelGen11	Intel	Gen11, Iris Plus	2019-2021	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	41
-IntelXe	Intel	Xe LP, Iris Xe	2020-2024	linux:drivers/gpu/drm/i915, linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1982596	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	71
+IntelXe	Intel	Xe LP, Iris Xe	2020-2024	linux:drivers/gpu/drm/i915, linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1982596	MIT 99%, GPL 0%, GPL o MIT 0%	no	tutto	71
 IntelXeHpg	Intel	Xe HPG e LPG, Arc A e Core Ultra 1	2022-2025	linux:drivers/gpu/drm/i915, linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1982596	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	51
 IntelXe2	Intel	Xe2 e Xe3, Arc B e Core Ultra 2-3	2024-	linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1556775	MIT 99%, GPL o MIT 0%, GPL 0%	chiuso	tutto	48
 IntelSgx	Intel	Atom con PowerVR SGX	2008-2012	linux:drivers/gpu/drm/gma500	23323	GPL 63%, MIT 36%	no	schermo	32
