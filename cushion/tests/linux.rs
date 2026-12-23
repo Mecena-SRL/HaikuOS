@@ -114,6 +114,66 @@ os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
 "#], "");
 }
 
+/// Segnali letti da un descrittore (`signalfd`).
+#[test]
+fn segnali_letti() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, os, select, signal, struct
+c = ctypes.CDLL(None, use_errno=True)
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGCHLD, signal.SIGUSR1, signal.SIGTERM])
+m = ctypes.c_uint64(1 << signal.SIGCHLD - 1 | 1 << signal.SIGUSR1 - 1); f = c.signalfd(-1, ctypes.byref(m), os.O_NONBLOCK)
+def leggi():
+    try: b = os.read(f, 999); return [struct.unpack_from("I", b, i)[0] for i in range(0, len(b), 128)]
+    except OSError as e: return e.errno
+print(select.select([f], [], [], 0)[0] == [], leggi())
+if os.fork() == 0: os._exit(3)
+p = select.epoll(); p.register(f, 1); print(p.poll() == [(f, 1)], leggi(), os.wait()[1] >> 8, leggi())
+os.kill(os.getpid(), signal.SIGUSR1); os.kill(os.getpid(), signal.SIGTERM); print(leggi(), signal.sigpending())
+m.value = 1 << signal.SIGTERM - 1; print(c.signalfd(f, ctypes.byref(m), 0) == f, leggi(), signal.sigpending())
+"#], "");
+}
+
+/// Un lucchetto in memoria comune, tenuto da chi muore: gli altri lo sanno (`EOWNERDEAD`) e vanno avanti.
+#[test]
+fn lucchetto_di_chi_muore() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, mmap, os, time
+c = ctypes.CDLL(None); m = mmap.mmap(-1, 4096); b = ctypes.addressof(ctypes.c_char.from_buffer(m)); a = ctypes.create_string_buffer(64)
+c.pthread_mutexattr_init(a); c.pthread_mutexattr_setpshared(a, 1); c.pthread_mutexattr_setrobust(a, 1); k = ctypes.c_void_p(b); print(c.pthread_mutex_init(k, a))
+for dorme in (0, 0.2):
+    r, w = os.pipe()
+    if os.fork() == 0:
+        c.pthread_mutex_lock(k); os.write(w, b"x"); time.sleep(dorme); os._exit(0)
+    os.read(r, 1)
+    if not dorme: os.wait()
+    print(c.pthread_mutex_lock(k), c.pthread_mutex_consistent(k), c.pthread_mutex_unlock(k), c.pthread_mutex_lock(k), c.pthread_mutex_unlock(k))
+h, n = ctypes.c_uint64(), ctypes.c_uint64(); print(c.syscall(274, 0, ctypes.byref(h), ctypes.byref(n)), h.value != 0, n.value)
+"#], "");
+}
+
+/// Pipe con un nome.
+#[test]
+fn pipe_con_nome() {
+    same(&["/usr/bin/python3", "-c", r#"
+import os, stat, select
+def prova(f, *a):
+    try: return f(*a)
+    except OSError as e: return e.errno
+os.mkfifo("p", 0o600); print(stat.S_ISFIFO(os.stat("p").st_mode), prova(os.mkfifo, "p"), prova(os.open, "p", os.O_WRONLY | os.O_NONBLOCK))
+r = os.open("p", os.O_RDONLY | os.O_NONBLOCK); print(select.select([r], [], [], 0)[0]); w = os.open("p", os.O_WRONLY | os.O_NONBLOCK)
+print(prova(os.read, r, 9)); os.close(w); print(os.read(r, 9)); os.close(r)
+r = os.open("p", os.O_RDONLY | os.O_NONBLOCK); print(os.read(r, 9)); w = os.open("p", os.O_WRONLY | os.O_NONBLOCK); print(prova(os.read, r, 9)); os.write(w, b"ciao"); print(os.read(r, 9)); os.close(w); print(os.read(r, 9)); os.close(r)
+print(prova(os.open, "p", os.O_WRONLY | os.O_NONBLOCK))
+for i in range(2):
+    if os.fork() == 0:
+        w = os.open("p", os.O_WRONLY); os.write(w, b"dal figlio"); os._exit(0)
+    print(open("p").read()); os.wait()
+d = os.open("p", os.O_RDWR); os.write(d, b"da solo"); print(os.read(d, 99)); os.close(d)
+os.unlink("p"); os.mknod("p"); print(stat.S_ISREG(os.stat("p").st_mode))
+"#], "");
+    same(&["/bin/bash", "-c", "mkfifo p; cat p & echo uno > p; wait; (echo due; echo tre) > p & while read a; do echo \"[$a]\"; done < p"], "");
+}
+
 /// Un'app che si parla da sola in rete: ascolta su una porta, si collega, e sa con chi parla.
 #[test]
 fn porte() {
@@ -129,12 +189,18 @@ print(v[0][0] == v[0][1] == c.getsockname(), *v[0][2:])
 s2 = socket.socket()
 try: s2.bind((h, p))
 except OSError as e: print(errno.errorcode[e.errno])
+# Chi c'è dall'altra parte, come lo cerca `lsof`: dalla porta al numero del socket, e da lì al programma.
+import os, stat
+c = socket.create_connection((h, p)); d, _ = s.accept(); q = c.getsockname()[1]
+v = sorted(l.split()[1:4] + [l.split()[9] in (f"{os.fstat(x.fileno()).st_ino}" for x in (s, c, d))] for l in open("/proc/net/tcp").readlines()[1:] if f":{p:04X}" in l)
+print([[a.replace(f"{p:04X}", "P").replace(f"{q:04X}", "Q"), b.replace(f"{p:04X}", "P").replace(f"{q:04X}", "Q"), st, mio] for a, b, st, mio in v if st in ("01", "0A")])
+print([os.readlink(f"/proc/{os.getpid()}/fd/{x.fileno()}") == f"socket:[{os.fstat(x.fileno()).st_ino}]" and stat.S_ISSOCK(os.stat(f"/proc/self/fd/{x.fileno()}").st_mode) for x in (s, c, d)])
 s.close(); print(errno.errorcode[socket.socket().connect_ex((h, p))])
 a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab"); a.bind(("127.0.0.1", 0)); b.sendto(b"posta", a.getsockname())
 d, da = a.recvfrom(99); print(d, da == ("127.0.0.1", b.getsockname()[1]))
 "#;
     let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_| {});
-    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
+    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\n[['0100007F:P', '00000000:0000', '0A', True], ['0100007F:P', '0100007F:Q', '01', True], ['0100007F:Q', '0100007F:P', '01', True]]\n[True, True, True]\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
 }
 
 #[test]

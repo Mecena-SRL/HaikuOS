@@ -151,6 +151,8 @@ pub(crate) struct Pipe {
     /// Capi aperti: si contano i riferimenti.
     readers: alloc::rc::Weak<()>,
     writers: alloc::rc::Weak<()>,
+    /// I capi che in una pipe con un nome teniamo aperti noi, finché non arriva chi legge o chi scrive.
+    held: [Option<Rc<()>>; 2],
     /// Descrittori in viaggio, se è metà di un socket.
     fds: VecDeque<([u64; 2], Rc<RefCell<Open>>)>,
     /// Byte letti da quando c'è: i descrittori dicono con quali byte viaggiano.
@@ -193,6 +195,8 @@ pub(crate) enum Obj {
     Event(Rc<Cell<u64>>, bool),
     /// `timerfd`: quando scatta (0: fermo), ogni quanto, e se conta l'ora vera.
     Timer(Rc<Cell<(u64, u64, bool)>>),
+    /// `signalfd`: quali segnali, e di quale processo.
+    Signals(Rc<Cell<(u64, i32)>>),
     /// `epoll`: i descrittori tenuti d'occhio.
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
@@ -289,6 +293,8 @@ pub(crate) struct Task {
     /// `futex` su cui dorme; `None` con `waiting` vero vuol dire svegliato.
     futex: Option<u64>,
     clear_tid: u64,
+    /// L'elenco dei lucchetti che il thread tiene (`set_robust_list`): se muore, chi li aspetta lo viene a sapere.
+    robust: u64,
     pending: u64,
     /// Segnali bloccati; `held` è la maschera da rimettere dopo un'attesa che la cambia.
     mask: u64,
@@ -301,7 +307,7 @@ pub(crate) struct Task {
 
 impl Task {
     fn new(tid: i32, pid: i32, cpu: Cpu) -> Task {
-        Task { tid, pid, cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
+        Task { tid, pid, cpu, waiting: false, until: None, futex: None, clear_tid: 0, robust: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() }
     }
 }
 
@@ -379,6 +385,8 @@ pub struct Session {
     /// Socket Unix con un nome: il numero del file, o il nome astratto.
     last_port: u16,
     names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
+    /// Le pipe con un nome, per file.
+    fifos: BTreeMap<u64, Rc<RefCell<Pipe>>>,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -386,7 +394,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -640,6 +648,9 @@ impl Session {
 
     /// Fine di un processo con lo stato come lo vede `wait`.
     fn end(&mut self, pid: i32, status: i32) {
+        for t in self.tasks.iter().filter(|t| t.pid == pid && t.robust != 0).map(|t| (t.tid, t.robust)).collect::<Vec<_>>() {
+            let _ = self.unlock(pid, t.0, t.1);
+        }
         self.tasks.retain(|t| t.pid != pid);
         self.give_back(pid);
         let Some(p) = self.procs.get_mut(&pid) else { return };

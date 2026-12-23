@@ -4,8 +4,7 @@
 use crate::catalogo::{self, Catalogo, Pacchetto};
 use crate::cantiere::{Cantiere, Come};
 use crate::progetto::{self, Progetto, Trovato};
-use crate::flatpak;
-use crate::{no, passo, Res};
+use crate::{flatpak, no, passo, steam, Res};
 use haiku_debpkg::{ar_find, tar_walk, Entry};
 use haiku_pkg::capo::{Capo, Voce};
 use haiku_pkg::{EXEC, LINK};
@@ -50,7 +49,7 @@ pub const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-d
 const AVVIA: &str = r#"#!/bin/sh
 L=/usr/lib/x86_64-linux-gnu; d=$HOME/.cache/avvio-VERSIONE
 if [ ! -e "$d/fatto" ]; then
-  rm -rf "$HOME"/.cache/avvio-*; mkdir -p "$d/mime"
+  rm -rf "$HOME"/.cache/avvio-*; mkdir -p "$d/mime" "$HOME/.local/share" "$HOME/.config"
   [ ! -d /usr/share/glib-2.0/schemas ] || $L/glib-2.0/glib-compile-schemas --targetdir="$d" /usr/share/glib-2.0/schemas 2>/dev/null
   [ ! -x $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders ] || $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders > "$d/loaders.cache" 2>/dev/null
   [ ! -x /usr/bin/update-mime-database ] || { ln -s /usr/share/mime/packages "$d/mime/packages"; update-mime-database "$d/mime" 2>/dev/null; mv "$d/mime/mime.cache" "$d"; rm -rf "$d/mime"; mkdir "$d/mime"; mv "$d/mime.cache" "$d/mime"; }
@@ -77,6 +76,8 @@ pub enum Da {
     Deb(usize, Vec<u8>),
     /// Blocco di Flathub, dove comincia lì dentro.
     Blocco(usize, usize),
+    /// Pacchetto che è uno ZIP, e il file lì dentro.
+    Zip(usize, progetto::Chiuso),
     /// File grande di un AppImage.
     Disco(crate::appimage::Nodo),
     Byte(Vec<u8>),
@@ -247,6 +248,7 @@ impl Fabbrica {
         match &f.da {
             Da::Byte(b) => Ok(b.clone()),
             &Da::Blocco(k, da) => Ok(self.blocco(k)?[da..da + size].to_vec()),
+            Da::Zip(k, f) => f.apri(&self.debs[*k]).ok_or(ROTTO.into()),
             Da::Deb(..) | Da::Disco(_) => Err("Un pezzo dell'app è rovinato.".into()),
         }
     }
@@ -385,6 +387,21 @@ impl Fabbrica {
         fuori
     }
 
+    /// I file di uno ZIP, dove dice `dove`. Restano chiusi finché non si scrive l'app.
+    pub fn zip(&mut self, b: Vec<u8>, dove: impl Fn(&str) -> Option<String>) -> Res<()> {
+        for f in progetto::indice(&b).ok_or(ROTTO)? {
+            let Some(n) = dove(&f.nome).filter(|n| haiku_pkg::safe_path(n.as_bytes()).is_ok()) else { continue };
+            let d = f.apri(&b).ok_or(ROTTO)?;
+            let file = match f.link {
+                true => pronto(d, LINK),
+                _ => File { size: d.len() as u64, turno: d.len() as u64, sha256: Sha256::digest(&d).into(), flags: if d.starts_with(b"\x7fELF") || d.starts_with(b"#!") { EXEC } else { 0 }, da: Da::Zip(self.debs.len(), f) },
+            };
+            self.file.insert(n, file);
+        }
+        self.debs.push(b);
+        Ok(())
+    }
+
     /// I file di un `.deb`, uno alla volta, per usarlo adesso (`cantiere`); in `alt` i nomi alternativi, in
     /// `librerie` che pacchetto porta ogni libreria.
     pub fn stendi(deb: &[u8], alt: &mut Vec<(String, String)>, librerie: &mut BTreeMap<String, String>, mut f: impl FnMut(&str, &[u8], u32) -> Res<()>) -> Res<()> {
@@ -498,7 +515,7 @@ impl Fabbrica {
 
     /// Scrive l'app sull'uscita: prima il capo, poi i file, ogni pacchetto decompresso una volta sola.
     pub fn scrivi(mut self, manifest: &str) -> Res<()> {
-        let ordine = |f: &File| match &f.da { Da::Byte(_) | Da::Disco(_) => 0, Da::Deb(k, _) | Da::Blocco(k, _) => k + 1 };
+        let ordine = |f: &File| match &f.da { Da::Byte(_) | Da::Disco(_) => 0, Da::Deb(k, _) | Da::Blocco(k, _) | Da::Zip(k, _) => k + 1 };
         let mut nomi: Vec<String> = self.file.keys().cloned().collect();
         // I piccoli vicini, poi i grandi: gli spazi vuoti per allineare sono pochi.
         nomi.sort_by_key(|n| (ordine(&self.file[n]), self.file[n].turno));
@@ -521,6 +538,12 @@ impl Fabbrica {
             match &self.file[&v.path].da {
                 Da::Byte(b) => metti(v, &mut &b[..])?,
                 Da::Disco(f) => metti(v, &mut &self.disco.as_mut().and_then(|d| d.file(f)).ok_or(ROTTO)?[..])?,
+                Da::Zip(k, f) => {
+                    metti(v, &mut &f.apri(&self.debs[*k]).ok_or(ROTTO)?[..])?;
+                    if voci.peek().is_none_or(|v| !matches!(self.file[&v.path].da, Da::Zip(i, _) if i == *k)) {
+                        self.debs[*k] = Vec::new();
+                    }
+                }
                 &Da::Blocco(k, da) => metti(v, &mut self.blocco(k)?.get(da..da + v.size as usize).ok_or("")?)?,
                 &Da::Deb(k, _) if self.grandi.contains(&k) => {
                     // Passa una volta sola, e i suoi file sono in fila come arrivano.
@@ -586,6 +609,7 @@ pub fn presenta(chiedi: bool, riga: String) -> Res<bool> {
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
+    let cosa = if steam::suo(cosa) { "steam" } else { cosa };
     if let Some(id) = flatpak::nome(cosa) {
         return if flatpak::fai(&mut cat, &id, chiedi)? { Ok(()) } else { Err(format!("«{id}» su Flathub non c'è.")) };
     }
@@ -597,8 +621,14 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
     let leggi = || std::fs::read(cosa).map_err(no("Il file non si legge."));
+    let mut zip = Vec::new();
     let trovato = match link {
         Some(l) => Some(progetto::prendi(&mut cat.rete, l)?),
+        None if cosa == "steam" => {
+            let (p, v) = steam::leggi(&mut cat.rete)?;
+            zip = v;
+            Some(Trovato::Pronto(p))
+        }
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
         None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, leggi()?)?)),
         None if file(".sh") => {
@@ -634,7 +664,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             // Le librerie che nei suoi file non ci sono.
             let mut serve = String::new();
             for l in &p.librerie {
-                let v = if cat.p.contains_key(l) { vec![l.clone()] } else { progetto::di_ubuntu(l) };
+                let v = [vec![l.clone()], progetto::di_ubuntu(l)].concat();
                 if !v.iter().any(|n| cat.p.contains_key(n)) {
                     cat.leggi("universe")?;
                 }
@@ -726,7 +756,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     // Da scaricare: il pacchetto, se non è già qui, poi le dipendenze.
     let qui = locale.is_some() || !fab.debs.is_empty();
     let tutti: Vec<&Pacchetto> = (!qui).then_some(&p).into_iter().chain(resto.iter().map(|r| &cat.p[r])).collect();
-    let peso: u64 = tutti.iter().map(|p| p.byte).sum();
+    let peso: u64 = tutti.iter().map(|p| p.byte).chain(zip.iter().map(|z| z.1)).sum();
     let scheda = |p: &Pacchetto| (p.file.clone(), p.byte, p.sha.clone());
     let mut da: Vec<(String, u64, String)> = tutti.into_iter().map(scheda).collect();
     if !presentata && !presenta(chiedi, format!("{nome}\t{}\t{}\t{peso}\t{da_dove}\t\t{}", p.versione, resto.len() + 1, p.cosa))? {
@@ -775,6 +805,17 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             }
             fab.script.clear();
         }
+    }
+    for (k, z) in zip.iter().enumerate() {
+        let testo = format!("Scarico il programma ({} di {})", k + 1, zip.len());
+        let b = steam::prendi(&mut cat.rete, z, |n| {
+            fatti = fatti.wrapping_add(n);
+            passo(18 + fatti * 47 / peso.max(1), &testo);
+        })?;
+        fab.zip(b, steam::posto)?;
+    }
+    if !zip.is_empty() {
+        fuori.push(("usr/share/pixmaps/steam.png".into(), fab.leggi(steam::ICONA)?));
     }
     let desk = scheda_app(&fuori);
     let schermo = desk.as_ref().is_some_and(|d| !d.2);
