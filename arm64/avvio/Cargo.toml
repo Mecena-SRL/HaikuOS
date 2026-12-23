@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "haiku-avvio"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "haiku_avvio"
+
+[[bin]]
+name = "avvio"
+path = "src/main.rs"
+test = false
+
+[dev-dependencies]
+haiku-mk = { path = "../../mk" }
+haiku-cpu = { path = "../../cpu" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

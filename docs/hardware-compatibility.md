@@ -18,7 +18,7 @@ Priorità: **P1** avvio e uso base; **P2** sistema utilizzabile; **P3** più ava
 | Classe | Rilevamento | Driver generico (standard) | Driver specifici | Priorità | Verificabile nel sim |
 |---|---|---|---|---|---|
 | **CPU Intel/AMD (x86-64)** | CPUID, ACPI (MADT) | Avvio UEFI, long mode, timer e interrupt APIC | Microcodice, tabelle per famiglia (solo dove serve) | P1 | No (serve hardware o emulatore) |
-| **CPU ARM64** | Device tree / ACPI, registri ID | Avvio UEFI, EL1, GIC, timer generico | Per SoC: solo tabelle, nessun codice | P1 | Parziale (QEMU `virt` e Versal, [avvio dal device tree](arm64-avvio.md)) |
+| **CPU ARM64** | Device tree / ACPI, registri ID | Avvio UEFI, EL1, GIC, timer generico | Per SoC: solo tabelle, nessun codice | P1 | Parziale (QEMU `virt` e Versal, [avvio da device tree, UEFI e ACPI](arm64-avvio.md)) |
 | **CPU ARM7 (GBA)** | Fisso (target noto) | Modo 32 bit, timer, IRQ del GBA | Nessuno | P1 | Sì (già in `gba/`) |
 | **Microcontrollori (MCU)** | Target di compilazione | Avvio, timer, UART, GPIO | Per famiglia: ARM Cortex-M, RISC-V (da verificare) | P3 | No |
 | **GPU** | PCI (classe 0x03), ACPI | Framebuffer UEFI (GOP) o modo lineare; nessuna accelerazione | NVIDIA, AMD, Intel integrata: DRM-like, a comandi asincroni | P1 generico, P3 specifici | Solo framebuffer |
@@ -113,4 +113,4 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | USB | xHCI, hub, tastiera e mouse HID | EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
-| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | seriale 16550, ACPI, schermo e dischi delle schede vere ([arm64-avvio.md](arm64-avvio.md)) |
+| ARM | ARM64 su QEMU virt (PL011, GICv2 e GICv3, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | PCI Express, schermo e dischi delle schede vere ([arm64-avvio.md](arm64-avvio.md)) |

@@ -1,3 +1,4 @@
 target/
 build-serial*.log
 build-kernel.img
+build-pi3.dtb
