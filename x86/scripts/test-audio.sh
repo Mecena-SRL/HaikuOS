@@ -25,6 +25,9 @@ one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
 # Chi calcola il suono da sé (Diapason) lo fa su un altro core, e il ciclo principale può anche fermarsi.
 fine="calcolato da un altro core" one core -smp 2 -device ich9-intel-hda -device hda-output,audiodev=snd0 &
 wait
+# Un'app isolata suona da un altro core, dentro la quota del monolite, e registra solo col permesso del microfono.
+# L'uscita è la cuffia USB (ha la precedenza sugli altoparlanti della scheda col microfono).
+fine="audio di un'app isolata" one app -smp 3 -device qemu-xhci -device usb-audio,audiodev=snd0 -device ich9-intel-hda -device hda-micro,audiodev=muta
 # Chi suona dal vivo ha un core che fa solo i giri della scheda, quattro per millesimo. Quattro core: da solo.
 fine="da un ingresso all'uscita" one vivo -smp 4 -device ich9-intel-hda -device hda-duplex,audiodev=muta
 # Da sola: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
@@ -40,6 +43,19 @@ grep -a "calcolato da un altro core" build/audio-core.log | tr -d '\r'
 grep -qa "\[ok\] audio calcolato da un altro core" build/audio-core.log || { echo "[ERRORE] il suono su un altro core"; bad=1; }
 grep -a "dal vivo" build/audio-vivo.log | tr -d '\r'
 [ "$(grep -ca "\[ok\] audio dal vivo.*giri sul core [1-9]" build/audio-vivo.log)" = 2 ] || { echo "[ERRORE] dal vivo"; bad=1; }
+grep -a "app isolata" build/audio-app.log | tr -d '\r'
+grep -qa "\[ok\] audio di un'app isolata: .*vuoto 0 volte, registrati [1-9]" build/audio-app.log && python3 - build/audio-app.wav <<'P' || { echo "[ERRORE] app isolata"; bad=1; }
+import array, sys
+b = open(sys.argv[1], "rb").read(); hz = int.from_bytes(b[24:28], "little")
+x = array.array("h", b[44 : 44 + (len(b) - 44) // 4 * 4])[:: b[22]]
+# Un secondo a 600 Hz per ognuno dei due giri dell'app, senza un buco di mezzo periodo dentro.
+on = [i for i, v in enumerate(x) if abs(v) > 500]; cut = [0] + [k + 1 for k, (a, c) in enumerate(zip(on, on[1:])) if c - a > 60] + [len(on)]
+note = [(on[a], on[c - 1]) for a, c in zip(cut, cut[1:]) if c - a > 100]
+hz_di = lambda a, c: sum(1 for u, v in zip(x[a:c], x[a + 1 : c]) if u < 0 <= v) * hz / (c - a)
+sue = [(a, c) for a, c in note if abs(hz_di(a, c) - 600) < 6]; n = sum(c - a for a, c in sue) / hz
+print(f"nota di un'app isolata: {n:.3f} s in {len(sue)} pezzi")
+sys.exit(not (1.98 < n < 2.02 and len(sue) <= 2))
+P
 grep -qa "\[ok\] audio MIDI" build/audio-studio.log && grep -qF "MIDI 09 90 48 01" build/audio-finta.log || { echo "[ERRORE] MIDI"; bad=1; }
 # La tastiera suona da sé il pianoforte: un La a 440 Hz, pochi millesimi dopo il tasto.
 grep -qa "\[ok\] sintetizzatore: suono 0 pronto" build/audio-studio.log || { echo "[ERRORE] il pianoforte non è pronto"; bad=1; }

@@ -1767,10 +1767,12 @@ fn main() {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
-        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
+        struct Scheda(u32, Option<()>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
+        // Chi suona dal vivo va avanti insieme al brano.
+        std::thread_local!(static VIVA: std::cell::RefCell<Option<Box<dyn haudio::engine::Play>>> = const { std::cell::RefCell::new(None) });
         impl haiku_desk::suono::Voce for Scheda {
             fn nota(&mut self, m: haudio::midi::Msg) {
-                self.1.iter_mut().for_each(|d| d.midi(m));
+                VIVA.with_borrow_mut(|d| d.iter_mut().for_each(|d| d.midi(m)));
             }
             fn ritardo(&mut self) -> Option<u32> {
                 Some(5800)
@@ -1793,14 +1795,20 @@ fn main() {
                     f.riempi(&mut q);
                     self.3 += 256;
                 }
+                if si && self.1.is_some() {
+                    VIVA.with_borrow_mut(|d| d.iter_mut().for_each(|d| (0..80).for_each(|_| _ = d.play(&mut [0; 48], 2))));
+                }
             }
             fn vuota(&self) -> bool {
                 false
             }
         }
         haiku_desk::suono::set_apri(|c| Some(Box::new(match c {
-            Cosa::Viva(_, d, _) => Scheda(0, Some(d), None, 0),
-            Cosa::Fonte(_, _, f) => Scheda(0, None, Some(f), 0),
+            Cosa::Viva(_, d, _) => {
+                VIVA.set(Some(d));
+                Scheda(0, None, None, 0)
+            }
+            Cosa::Fonte(_, _, f) => Scheda(0, Some(()), Some(f), 0),
             _ => Scheda(0, None, None, 0),
         })));
         // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
@@ -1883,6 +1891,47 @@ fn main() {
             tasti.chars().for_each(|c| d.event(Event::KeyUp(Key::Char(c))));
             d.key(Key::Esc, Mods::NONE);
         }
+        // Si registra: tre giri del ritornello sugli archi, poi le prove aperte, qualche blocco scelto, e un'altra prova
+        // che nasce.
+        d.zoom(id);
+        shot(&mut d, &dir, "diapason_registra");
+        d.key(Key::Char('z'), Mods::NONE);
+        let f = d.frame_of(id).unwrap();
+        let (x, y) = (f.x + 232 + (f.w - 232 - 237) * 12 / 42, f.y + 44 + 32);
+        d.click(f.x + 60, y + 40 + 66 * 6 + 12);
+        d.key(Key::Char('r'), Mods::NONE);
+        let mut dopo = 0u32;
+        let mut suona = |d: &mut Desk, passi: u32, melodia: &str| {
+            for i in 0..passi {
+                if i % 12 == 0 {
+                    let m: Vec<char> = melodia.chars().collect();
+                    let c = m[(dopo as usize * 7 / 3) % m.len()];
+                    dopo += 1;
+                    d.event(Event::Key(Key::Char(c), Mods::NONE));
+                    d.settle();
+                    d.event(Event::KeyUp(Key::Char(c)));
+                } else {
+                    let t = d.now + 1;
+                    d.tick(t);
+                }
+            }
+        };
+        d.settle();
+        snap(&mut d, &dir, "diapason_registra_conta");
+        (0..4).for_each(|_| d.settle());
+        for m in ["dgjhg", "sfhkj", "kjhgf", "adgdk"] {
+            suona(&mut d, 260, m);
+        }
+        snap(&mut d, &dir, "diapason_registra");
+        d.key(Key::Char(' '), Mods::NONE);
+        shot(&mut d, &dir, "diapason_prove");
+        // Il secondo blocco dalla terza riga, il terzo dalla seconda.
+        let largo = (f.w - 232 - 237) * 2 / 42;
+        for (j, i) in [(1, 2), (2, 1), (3, 3)] {
+            shot(&mut d, &dir, "diapason_prove");
+            d.click(x + largo * j + 30, y + 40 + 66 * 7 + 44 * i + 20);
+        }
+        shot(&mut d, &dir, "diapason_prove");
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }

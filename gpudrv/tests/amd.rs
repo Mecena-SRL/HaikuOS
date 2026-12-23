@@ -24,6 +24,7 @@ use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
 use haiku_gpudrv::catalog::{self, Fam, Found};
 use haiku_gpudrv::Frame;
+use haiku_gpu::rdna;
 use wave::{Ins, Kind, Ram, Wave};
 
 banco!(Fake);
@@ -1142,7 +1143,7 @@ impl Dev {
             let p = self.place(1, at + 4 * w.len() as u64, true);
             w.push(self.load(p));
         }
-        let c = Rc::new(wave::decode(&w));
+        let c = Rc::new(wave::decode(rdna::Gen::Rdna, &w));
         self.code.insert(at, c.clone());
         c
     }
@@ -1188,8 +1189,8 @@ impl Dev {
             let width = if group + 1 == l.groups && rest > 0 { rest } else { full };
             let mut all: Vec<Wave> = (0..width.div_ceil(32))
                 .map(|w| {
-                    let on = (!0u64 >> (64 - (width - 32 * w).min(32))) as u32;
-                    let mut t = Wave::new(8 * ((one & 63) as usize + 1), on, group * 77 + w);
+                    let on = !0 >> (64 - (width - 32 * w).min(32));
+                    let mut t = Wave::new(rdna::Gen::Rdna, one, on, group * 77 + w);
                     (0..32).filter(|l| on >> l & 1 == 1).for_each(|l| t.v[0][l as usize] = w * 32 + l);
                     t.s[..3].copy_from_slice(&[r(0x2e40), r(0x2e41), group]);
                     t

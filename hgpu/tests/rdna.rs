@@ -6,19 +6,25 @@ mod caso;
 mod wave;
 
 use caso::{Caso, Rng, TASTES};
+use haiku_gpu::rdna::Gen::{self, *};
 use haiku_gpu::rdna::{buffer, emit, Kernel};
 use haiku_gpu::{cpu, kernels, resize, rgba32, BinOp, Error, Program};
 use wave::{Ins, Kind, Ram, Wave, VCC};
 
+const GENS: [Gen; 5] = [Gcn1, Gcn2, Gcn3, Gcn5, Rdna];
+
 /// L'istruzione come la scrive `llvm-mc -disassemble`.
 fn text(i: &Ins) -> String {
     use Kind::*;
+    let new = i.gen == Rdna;
     let float = |v: u32| ["0.5", "-0.5", "1.0", "-1.0", "2.0", "-2.0", "4.0", "-4.0", "0.15915494"][v as usize - 240].to_string();
     let reg = |c: u32| match c {
+        106 => if new { "vcc_lo" } else { "vcc" }.into(),
+        126 => if new { "exec_lo" } else { "exec" }.into(),
+        0..=105 if i.name.ends_with("_b64") => format!("s[{c}:{}]", c + 1),
         0..=105 => format!("s{c}"),
-        106 => "vcc_lo".into(),
+        124 => "m0".into(),
         125 => "null".into(),
-        126 => "exec_lo".into(),
         128..=192 => (c - 128).to_string(),
         193..=208 => (192 - c as i32).to_string(),
         240..=248 => float(c),
@@ -26,12 +32,14 @@ fn text(i: &Ins) -> String {
         _ => format!("v{}", c - 256),
     };
     let row = |c: u32, n: u32| format!("s[{c}:{}]", c + n - 1);
+    // Una maschera sono due registri, nelle GCN.
+    let mask = |c: u32| if new || c == VCC as u32 { reg(c) } else { row(c, 2) };
     let mut args: Vec<String> = i.s.iter().enumerate().map(|(k, c)| if i.neg >> k & 1 == 1 { format!("-{}", reg(*c)) } else { reg(*c) }).collect();
     let vector = matches!(i.kind, Vop1 | Vop2 | Vopc);
     let name = match i.kind {
         _ if vector => format!("{}_e32", i.name),
         // La forma lunga di un'istruzione che ne ha anche una corta.
-        Vop3 if i.op < 0x140 || (0x180..0x200).contains(&i.op) => format!("{}_e64", i.name),
+        Vop3 if i.op < 0x140 || (0x180..0x200).contains(&i.op) || i.op == 0x364 && i.gen < Gcn3 => format!("{}_e64", i.name),
         _ => i.name.into(),
     };
     match i.kind {
@@ -41,16 +49,17 @@ fn text(i: &Ins) -> String {
                 "s_cbranch_execz" | "s_cbranch_execnz" => format!("{} {}", i.name, i.imm),
                 "s_waitcnt_depctr" => format!("{} 0x{:x}", i.name, i.imm),
                 "s_waitcnt" => {
-                    let (vm, exp, lgkm) = (i.imm & 15 | i.imm >> 14 << 4, i.imm >> 4 & 7, i.imm >> 8 & 63);
+                    let ([vm, exp, lgkm], [bufs, group]) = (i.waits(), i.most());
                     let one = |n: &str, v: u32, all: u32| if v == all { String::new() } else { format!(" {n}({v})") };
-                    format!("s_waitcnt{}{}{}", one("vmcnt", vm, 63), one("expcnt", exp, 7), one("lgkmcnt", lgkm, 63))
+                    format!("s_waitcnt{}{}{}", one("vmcnt", vm, bufs), one("expcnt", exp, 7), one("lgkmcnt", lgkm, group))
                 }
                 n => n.into(),
             }
         }
         Sopk => return format!("{name} null, 0x{:x}", i.imm),
         Smem => {
-            let at = if i.imm == 0 { "null".into() } else { format!("0x{:x}", i.imm) };
+            // Le GCN 1 e 2 contano a parole.
+            let at = if i.imm == 0 && new { "null".into() } else { format!("0x{:x}", if i.gen < Gcn3 { i.imm / 4 } else { i.imm }) };
             return format!("{name} {}, {}, {at}", row(i.d, 1 << i.op), row(i.s[0], 2));
         }
         Mubuf => {
@@ -58,10 +67,11 @@ fn text(i: &Ins) -> String {
             return format!("{name} {data}, {}, {}, 0 offen{}", args[0], row(i.imm, 4), if i.glc { " glc" } else { "" });
         }
         Ds if i.op == 13 => {}
+        Vopc | Vop3 if i.op < 0x100 => args.insert(0, mask(i.d)),
         _ => args.insert(0, reg(i.d)),
     }
-    if i.kind == Vop3 && i.imm != 0 || i.kind == Vop2 && i.op == 0x128 {
-        args.insert(1, reg(VCC as u32));
+    if let Some(c) = i.carry {
+        args.insert(1, mask(c));
     }
     if i.kind == Vop2 && i.reads_vcc() {
         args.push(reg(VCC as u32));
@@ -70,34 +80,35 @@ fn text(i: &Ins) -> String {
 }
 
 /// Un lancio come lo fa il driver: gruppi larghi `width`, l'ultimo con le corsie che restano.
-fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
-    let code = wave::decode(&k.code);
+fn launch(gen: Gen, k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
+    let code = wave::decode(gen, &k.code);
     let threads = threads.next_multiple_of(block);
     let va = |b: usize| (b as u64 + 1) << 36 | 0xffff_f000; // a cavallo dei 32 bit
     let mut args = vec![first, first / block];
     args.extend(params);
     args.resize(k.words as usize, 0);
     for b in 0..k.bufs as usize {
-        args.extend(bufs.get(b).map_or([0, 0, 0, 0x3101_6fac], |v| buffer(va(b), 4 * v.len() as u32)));
+        args.extend(buffer(gen, va(b), bufs.get(b).map_or(0, |v| 4 * v.len() as u32)));
     }
-    let regs = 8 * ((k.rsrc[0] & 63) as usize + 1);
-    assert_eq!((k.rsrc[0] >> 6, k.rsrc[1] & 0x7fff), ((0xf0 << 12 | 1 << 21 | 1 << 30) >> 6, 0x84));
+    let new = gen == Rdna;
+    assert_eq!((k.rsrc[0] >> if new { 6 } else { 10 }, k.rsrc[1] & 0x7fff), ((0xf0 << 12 | 1 << 21 | (new as u32) << 30) >> if new { 6 } else { 10 }, 0x84));
+    let lanes = Wave::width(gen);
     let mut count = 0;
     for group in 0..threads.div_ceil(k.width) {
         let mut m = Ram {
             args: (0x7_ffff_fff0, args.clone()),
             bufs: bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect(),
-            lds: vec![0xbad0_bad0; 128 * (k.rsrc[1] >> 15) as usize],
+            lds: vec![0xbad0_bad0; if gen == Gcn1 { 64 } else { 128 } * (k.rsrc[1] >> 15) as usize],
             ulp,
             stores: vec![],
             stale: Default::default(),
         };
         let width = k.width.min(threads - group * k.width);
-        let mut all: Vec<Wave> = (0..width.div_ceil(32))
+        let mut all: Vec<Wave> = (0..width.div_ceil(lanes))
             .map(|w| {
-                let on = (0..32).filter(|l| w * 32 + l < width).fold(0, |m, l| m | 1 << l);
-                let mut t = Wave::new(regs, on, group * 77 + w);
-                (0..32).filter(|l| on >> l & 1 == 1).for_each(|l| t.v[0][l as usize] = w * 32 + l);
+                let on = (0..lanes).filter(|l| w * lanes + l < width).fold(0, |m, l| m | 1 << l);
+                let mut t = Wave::new(gen, k.rsrc[0], on, group * 77 + w);
+                (0..lanes).filter(|l| on >> l & 1 == 1).for_each(|l| t.v[0][l as usize] = w * lanes + l);
                 t.s[..3].copy_from_slice(&[0xffff_fff0, 7, group]);
                 t
             })
@@ -115,27 +126,30 @@ fn cases(n: u64) -> impl Iterator<Item = (u64, Caso)> {
 
 #[test]
 fn programmi_a_caso() {
-    for (seed, c) in cases(400) {
-        let k = emit(c.p.code().unwrap()).unwrap();
+    for (seed, c) in cases(600) {
+        let gen = GENS[seed as usize % 5];
+        let k = emit(gen, c.p.code().unwrap()).unwrap();
         // Anche lanci che non riempiono l'ultimo gruppo.
         let threads = [64u32, 100, 128][seed as usize % 3].next_multiple_of(c.p.block);
         let want = c.want(threads);
         let [out, all] = c.start(threads);
         let mut bufs = [c.input.clone(), out, all];
-        launch(&k, c.p.block, &c.params(threads), &mut bufs, 0, threads, 0);
+        launch(gen, &k, c.p.block, &c.params(threads), &mut bufs, 0, threads, 0);
         let [_, out, all] = bufs;
         if let Some(e) = c.differ(&want, &[out, all], 0.0) {
-            let list: Vec<String> = wave::decode(&k.code).iter().enumerate().filter_map(|(at, i)| Some(format!("{at:5} {}", text(i.as_ref()?)))).collect();
-            panic!("seme {seed}: {e}\n{}", list.join("\n"));
+            let list: Vec<String> = wave::decode(gen, &k.code).iter().enumerate().filter_map(|(at, i)| Some(format!("{at:5} {}", text(i.as_ref()?)))).collect();
+            panic!("seme {seed}, {gen:?}: {e}\n{}", list.join("\n"));
         }
     }
 }
 
 #[test]
 fn angoli() {
-    caso::angoli(true, |p, params, bufs, threads| {
-        launch(&emit(p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
-    });
+    for gen in GENS {
+        caso::angoli(true, |p, params, bufs, threads| {
+            launch(gen, &emit(gen, p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
+        });
+    }
 }
 
 /// Le divisioni partono da un reciproco che la scheda arrotonda a modo suo: quella tra interi viene
@@ -150,7 +164,6 @@ fn divisioni() {
         let q = p.bin(o, a, b);
         p.store(buf, at, q);
     }
-    let k = emit(p.code().unwrap()).unwrap();
     let mut rng = Rng(7);
     let mut hard = || match rng.below(4) {
         0 => rng.int(),
@@ -161,15 +174,53 @@ fn divisioni() {
     };
     const N: usize = 1 << 14;
     let (a, b): (Vec<u32>, Vec<u32>) = (0..N).map(|_| (hard(), hard())).unzip();
-    for ulp in [0, 1, -1] {
+    for (gen, ulp) in [(Rdna, 0), (Rdna, 1), (Rdna, -1), (Gcn1, 1), (Gcn3, -1), (Gcn5, 0)] {
         let mut bufs = [a.clone(), b.clone(), vec![0; N], vec![0; N]];
-        launch(&k, p.block, &[], &mut bufs, 0, N as u32, ulp);
+        launch(gen, &emit(gen, p.code().unwrap()).unwrap(), p.block, &[], &mut bufs, 0, N as u32, ulp);
         for i in 0..N {
             let (want, got) = (BinOp::FDiv.eval(a[i], b[i]), bufs[2][i]);
             let nan = f32::from_bits(want).is_nan() && f32::from_bits(got).is_nan();
             assert!(nan || want.abs_diff(got) <= ulp.unsigned_abs(), "{ulp}: {:#x} / {:#x} = {want:#x}, non {got:#x}", a[i], b[i]);
             assert_eq!(bufs[3][i], BinOp::Div.eval(a[i], b[i]), "{ulp}: {} / {}", a[i], b[i]);
         }
+    }
+}
+
+/// I registri dell'onda: otto buffer, trentadue parametri e tanti «se» aperti insieme, finché ci stanno.
+#[test]
+fn registri_dell_onda() {
+    let make = |deep: u32| {
+        let mut p = Box::new(Program::<512>::new());
+        let (g, two, out) = (p.gid(), p.konst(2), p.reg());
+        let (at, mut sum) = (p.shl(g, two), g);
+        for i in 0..32 {
+            let v = p.param(i);
+            sum = p.add(sum, v);
+        }
+        for b in 0..7 {
+            let v = p.load(b, at);
+            sum = p.xor(sum, v);
+        }
+        p.set(out, sum);
+        for k in 0..deep {
+            let bit = p.konst(1 << k % 6);
+            let (c, v) = (p.and(g, bit), p.add(out, bit));
+            p.begin_if(c);
+            p.set(out, v);
+        }
+        (0..deep).for_each(|_| p.end_if());
+        p.store(7, at, out);
+        p
+    };
+    for (gen, most) in GENS.into_iter().zip([15, 15, 9, 15, 16]) {
+        let p = make(most);
+        let params: Vec<u32> = (0..32).map(|i| 0x9e37_79b9u32.wrapping_mul(i)).collect();
+        let mut bufs: Vec<Vec<u32>> = (0..8).map(|b| (0..64).map(|k| 0x85eb_ca6bu32.wrapping_mul(64 * b + k)).collect()).collect();
+        let mut want = bufs.clone();
+        cpu::run(&p, &params, &mut want.iter_mut().map(|b| &mut b[..]).collect::<Vec<_>>(), 64).unwrap();
+        launch(gen, &emit(gen, p.code().unwrap()).unwrap(), p.block, &params, &mut bufs, 0, 64, 0);
+        assert_eq!(bufs, want);
+        assert_eq!(make(most + 1).code().and_then(|c| emit(gen, c)).err(), Some(Error::TooBig));
     }
 }
 
@@ -194,19 +245,19 @@ fn registri_finiti() {
         p.store(1, at, sum);
         p
     };
-    for (n, block) in [(40, 64), (240, 64), (40, 1024)] {
+    for (gen, n, block) in GENS.iter().flat_map(|g| [(*g, 40, 64), (*g, 240, 64), (*g, 40, 1024)]) {
         let p = make(n, block);
-        let k = emit(p.code().unwrap()).unwrap();
+        let k = emit(gen, p.code().unwrap()).unwrap();
         let threads = 1024;
         let mut bufs = [(0..2048u32).map(|k| k.wrapping_mul(0x9e37_79b9)).collect(), vec![0; 1024]];
         let mut want = bufs.clone();
         let [a, b] = &mut want;
         cpu::run(&p, &[], &mut [a, b], threads).unwrap();
-        launch(&k, p.block, &[], &mut bufs, 0, threads, 0);
+        launch(gen, &k, p.block, &[], &mut bufs, 0, threads, 0);
         assert_eq!(bufs, want);
     }
-    for (n, block) in [(260, 64), (80, 1024)] {
-        assert_eq!(emit(make(n, block).code().unwrap()).err(), Some(Error::TooBig));
+    for (gen, n, block) in GENS.iter().flat_map(|g| [(*g, 260, 64), (*g, 80, 1024)]) {
+        assert_eq!(emit(gen, make(n, block).code().unwrap()).err(), Some(Error::TooBig));
     }
 }
 
@@ -234,10 +285,11 @@ fn salti() {
         let p = make(n);
         let (mut got, mut want) = ([vec![0; 64]], vec![0; 64]);
         cpu::run(&p, &[], &mut [&mut want], 64).unwrap();
-        launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 64, 0);
+        let gen = GENS[n as usize % 2 * 4];
+        launch(gen, &emit(gen, p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 64, 0);
         assert_eq!(got[0], want, "{n}");
     }
-    assert_eq!(emit(make(13000).code().unwrap()).map(|k| k.code.len() > 0).err(), None);
+    assert_eq!(emit(Rdna, make(13000).code().unwrap()).map(|k| k.code.len() > 0).err(), None);
     let long = {
         let mut p = make(0);
         let (g, two) = (p.gid(), p.konst(2));
@@ -246,21 +298,26 @@ fn salti() {
         p.end_if();
         p
     };
-    assert_eq!(emit(long.code().unwrap()).err(), Some(Error::TooBig));
+    assert_eq!(emit(Rdna, long.code().unwrap()).err(), Some(Error::TooBig));
 }
 
 #[test]
 fn memoria_del_blocco_pulita() {
-    caso::pulita(|p, bufs| {
-        launch(&emit(p.code().unwrap()).unwrap(), p.block, &[], bufs, 0, 64, 0);
-    });
+    for gen in GENS {
+        caso::pulita(|p, bufs| {
+            launch(gen, &emit(gen, p.code().unwrap()).unwrap(), p.block, &[], bufs, 0, 64, 0);
+        });
+    }
 }
 
 #[test]
 fn programmi_del_sistema() {
     fn see<const N: usize>(name: &str, p: &Program<N>) {
-        let k = emit(p.code().unwrap()).unwrap();
-        println!("{name}: {} istruzioni, {} registri", wave::decode(&k.code).iter().flatten().count(), 8 * (k.rsrc[0] & 63) + 8);
+        for gen in [Rdna, Gcn5, Gcn3, Gcn1] {
+            let k = emit(gen, p.code().unwrap()).unwrap();
+            let size = if gen == Rdna { 8 } else { 4 };
+            println!("{name} {gen:?}: {} istruzioni, {} registri", wave::decode(gen, &k.code).iter().flatten().count(), size * (k.rsrc[0] & 63) + size);
+        }
     }
     fn made(f: fn(&mut Program<128>)) -> Program<128> {
         let mut p = Program::new();
@@ -275,28 +332,35 @@ fn programmi_del_sistema() {
     see("ingrandire", &resize::program());
 }
 
-/// `llvm-mc-18` sta nel pacchetto `llvm-18`: `cargo test --test rdna -- --ignored come_llvm`.
+/// L'assemblatore di LLVM, letto ciò che scrive `text`, deve dare le stesse parole: le istruzioni che la
+/// scheda non ha, o con troppi valori dell'onda, le rifiuta. `llvm-mc-18` sta nel pacchetto `llvm-18`:
+/// `cargo test --test rdna -- --ignored come_llvm`.
 #[test]
 #[ignore]
 fn come_llvm() {
-    let mut seen = std::collections::BTreeMap::new();
-    for (_, c) in cases(400) {
-        let k = emit(c.p.code().unwrap()).unwrap();
-        for (at, i) in wave::decode(&k.code).iter().enumerate().filter_map(|(at, i)| Some((at, i.as_ref()?))) {
-            seen.insert(k.code[at..at + i.size].to_vec(), text(i));
+    // Le due RDNA leggono le stesse istruzioni.
+    for (gen, chip) in [(Gcn1, "tahiti"), (Gcn2, "hawaii"), (Gcn3, "polaris10"), (Gcn5, "gfx900"), (Gcn5, "gfx90c"), (Rdna, "gfx1012"), (Rdna, "gfx1030")] {
+        let mut seen = std::collections::BTreeMap::new();
+        for (_, c) in cases(400) {
+            let k = emit(gen, c.p.code().unwrap()).unwrap();
+            for (at, i) in wave::decode(gen, &k.code).iter().enumerate().filter_map(|(at, i)| Some((at, i.as_ref()?))) {
+                seen.insert(k.code[at..at + i.size].to_vec(), text(i));
+            }
         }
-    }
-    let bytes: String = seen.keys().map(|w| w.iter().flat_map(|w| w.to_le_bytes()).map(|b| format!("0x{b:02x} ")).collect::<String>() + "\n").collect();
-    let file = std::env::temp_dir().join("rdna.txt");
-    std::fs::write(&file, bytes).unwrap();
-    // Le due generazioni leggono le stesse istruzioni.
-    for chip in ["gfx1012", "gfx1030"] {
-        let out = std::process::Command::new("llvm-mc-18").args(["-arch=amdgcn", &format!("-mcpu={chip}"), "-mattr=+wavefrontsize32,-wavefrontsize64", "-disassemble"]).arg(&file).output().unwrap();
+        let file = std::env::temp_dir().join(format!("{chip}.s"));
+        std::fs::write(&file, seen.values().map(|t| format!("{t}\n")).collect::<String>()).unwrap();
+        let narrow = if gen == Rdna { "-mattr=+wavefrontsize32,-wavefrontsize64" } else { "-mattr=" };
+        let out = std::process::Command::new("llvm-mc-18").args(["-arch=amdgcn", &format!("-mcpu={chip}"), narrow, "-show-encoding"]).arg(&file).output().unwrap();
+        assert!(out.status.success(), "{chip}: {}", String::from_utf8_lossy(&out.stderr));
         let list = String::from_utf8(out.stdout).unwrap();
-        let lines: Vec<String> = list.lines().map(|l| l.split("//").next().unwrap().split(" ;").next().unwrap().split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l != ".text").collect();
-        assert_eq!(lines.len(), seen.len(), "{}", String::from_utf8_lossy(&out.stderr));
-        for (l, (w, ours)) in lines.iter().zip(&seen) {
-            assert_eq!(l, ours, "{w:08x?}");
+        let codes: Vec<Vec<u32>> = list
+            .lines()
+            .filter_map(|l| l.split_once("encoding: [")?.1.strip_suffix(']'))
+            .map(|l| l.split(',').map(|b| u32::from_str_radix(&b[2..], 16).unwrap()).collect::<Vec<_>>().chunks(4).map(|b| b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24).collect())
+            .collect();
+        assert_eq!(codes.len(), seen.len(), "{chip}");
+        for (c, (w, ours)) in codes.iter().zip(&seen) {
+            assert_eq!(c, w, "{chip} {ours}: {c:08x?} {w:08x?}");
         }
         let forms: std::collections::BTreeSet<&str> = seen.values().map(|t| t.split(' ').next().unwrap()).collect();
         println!("{chip}: {} istruzioni uguali, {} tipi", seen.len(), forms.len());

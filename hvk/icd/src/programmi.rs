@@ -1,4 +1,5 @@
 //! I programmi dell'app: moduli SPIR-V letti una volta, e tradotti quando si sa come verranno usati.
+use crate::disegni::Grafica;
 use crate::istanza::Dispositivo;
 use crate::legami::Disposizione;
 use crate::vk::*;
@@ -55,13 +56,13 @@ impl Dispositivo {
     }
 }
 
-pub struct Pipeline {
-    pub pipe: Pipe,
-    /// Fili di un blocco.
-    pub blocco: u32,
+pub enum Pipeline {
+    /// Un calcolo, e quanti fili ha un suo blocco.
+    Calcolo { pipe: Pipe, blocco: u32 },
+    Disegno(Grafica),
 }
 /// Fa le pipeline di un elenco. Chi non riesce resta a zero.
-unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -> Result<Pipeline, Errore>) -> VkResult {
+pub unsafe fn tutte<T>(i: *const T, n: u32, p: *mut VkPipeline, f: impl Fn(&T) -> Result<Pipeline, Errore>) -> VkResult {
     let mut esito = VK_SUCCESS;
     for (k, i) in fila(i, n).iter().enumerate() {
         *p.add(k) = f(i).map(nuovo).unwrap_or_else(|e| {
@@ -76,13 +77,16 @@ pub unsafe extern "system" fn vkCreateComputePipelines(d: VkDevice, _: VkPipelin
     let d = di::<Dispositivo>(d as u64);
     tutte(i, n, p, |i| {
         let s = passo(&i.stage, |p| hvk::calcolo::calcolo(p, &di::<Disposizione>(i.layout).legami))?;
-        Ok(Pipeline { pipe: d.traduci(&s)?, blocco: s.code().map_or(1, |c| c.block()) })
+        Ok(Pipeline::Calcolo { pipe: d.traduci(&s)?, blocco: s.code().map_or(1, |c| c.block()) })
     })
 }
 pub unsafe extern "system" fn vkDestroyPipeline(d: VkDevice, p: VkPipeline, _: Ali) {
     if p != 0 {
-        _ = di::<Dispositivo>(d as u64).gpu.clone().drop_pipeline(di::<Pipeline>(p).pipe);
-        butta::<Pipeline>(p);
+        let mut gpu = di::<Dispositivo>(d as u64).gpu.clone();
+        match *Box::from_raw(p as *mut Pipeline) {
+            Pipeline::Calcolo { pipe, .. } => _ = gpu.drop_pipeline(pipe),
+            Pipeline::Disegno(g) => g.programma.libera(&mut gpu),
+        }
     }
 }
 

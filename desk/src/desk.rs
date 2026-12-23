@@ -311,9 +311,24 @@ pub const SFONDO: u16 = 907;
 pub const COMPRIMI: u16 = 909;
 pub const ESTRAI: u16 = 915;
 
+/// Il puntatore, che era in `a`, in `(x, y)` sta andando verso la lista `r`: è nel triangolo fra dov'era e il suo bordo, come sul Mac.
+fn verso(a: (i32, i32), (x, y): (i32, i32), r: Rect) -> bool {
+    let ex = if r.x >= a.0 { r.x } else { r.r() };
+    let lato = |(px, py): (i32, i32), (qx, qy): (i32, i32)| ((qx - px) as i64 * (y - py) as i64 - (qy - py) as i64 * (x - px) as i64).signum();
+    let s = [lato(a, (ex, r.y)), lato((ex, r.y), (ex, r.b())), lato((ex, r.b()), a)];
+    (s.iter().all(|&v| v >= 0) || s.iter().all(|&v| v <= 0)) && (x, y) != a
+}
+
 /// Lato della tessera dell'app in una riga alta `h` della lista accanto (0 a celle: niente tessera).
 fn tessera_accanto(h: i32) -> i32 {
     if h >= 20 { (h - 8).min(28) } else { 0 }
+}
+
+/// Il cerchio rosso che chiude, lo stesso del titolo, per le finestre che un'app apre al suo interno.
+/// Sta sempre in alto a sinistra.
+pub(crate) fn cerchio_chiudi(p: &mut Painter, cx: i32, cy: i32, sopra: bool) {
+    p.circle(cx, cy, 10, rgb(CTL_COL[0][sopra as usize]));
+    ctl_sign(p, 0, cx, cy, 20, 0, false, rgb(CTL_COL[0][3]));
 }
 
 /// La lista accanto a «Apri con ›»: le app per il file (la prima è quella che lo apre ora),
@@ -517,6 +532,9 @@ pub struct Desk {
     menu_at: (i32, i32),
     /// Lista più alta dello schermo (PSP, terminale): quanto è scorsa, in punti.
     menu_top: i32,
+    /// I menu dentro il menu, aperti uno di fianco all'altro: il nome e quanto è scorso; e l'ultimo punto del puntatore.
+    rami: Vec<(String, i32)>,
+    dal: (i32, i32),
     menu_owner: Option<u32>,
     /// Schermata di sistema (Ctrl+Alt+Canc): il menu sopra un velo di carta.
     menu_veil: bool,
@@ -641,6 +659,8 @@ pub struct Desk {
     freccia: Option<((Cursor, i32, Color), Bitmap)>,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
+    /// Qualcuno ascolta il microfono (`suono::registra`).
+    ascolta: bool,
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect, bool)>,
@@ -878,6 +898,8 @@ impl Desk {
             menu_items: Vec::new(),
             menu_at: (0, 0),
             menu_top: 0,
+            rami: Vec::new(),
+            dal: (0, 0),
             menu_owner: None,
             menu_veil: false,
             isola: false,
@@ -952,6 +974,7 @@ impl Desk {
             sotto: Vec::new(),
             freccia: None,
             ptr_hide: false,
+            ascolta: false,
             ptr_mosso: 0,
             caldi: Vec::new(),
             nomi: Vec::new(),
@@ -1299,6 +1322,13 @@ impl Desk {
     }
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        let file = match file {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta) => match self.locale(f) {
+                None => return 0,
+                c => c,
+            },
+            f => f,
+        };
         // Server e Dischi cambiano il sistema: serve un amministratore confermato da poco.
         if matches!(k, AppKind::Server | AppKind::Disks) && !core::mem::take(&mut self.admin_pass) && !self.admin_ok() {
             self.admin_sel = self.admins().iter().position(|&u| u == self.uid).unwrap_or(0);
@@ -1403,8 +1433,28 @@ impl Desk {
         self.wins.iter().any(|w| w.app.kind() == k && w.id != id)
     }
 
+    /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
+    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    fn locale(&mut self, f: Id) -> Option<Id> {
+        if !self.fs.is_remote(f) {
+            return Some(f);
+        }
+        let now = self.now_min();
+        match self.fs.local(f, now) {
+            Ok(c) => {
+                self.notify(AppKind::Files, "Copia in Download", &format!("{}: la chiavetta è in sola lettura", self.fs.node(c).name));
+                Some(c)
+            }
+            Err(e) => {
+                self.notify(AppKind::Files, "File non aperto", &format!("{}: {}", self.fs.node(f).name, e));
+                None
+            }
+        }
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        let Some(f) = self.locale(f) else { return };
         // Un'app installata parte; dal Cestino no: prima si rimette a posto.
         if let Some(n) = crate::pacchetti::di(&self.fs, f) {
             if self.fs.node(f).parent == self.fs.trash {
@@ -1589,11 +1639,7 @@ impl Desk {
         if self.menu_items[i].id == APRI_CON {
             self.entra_accanto(false);
         } else if let (Some(r), Some(a)) = (lista, self.accanto.as_ref()) {
-            let (ax, ay) = a.dal;
-            let ex = if r.x >= ax { r.x } else { r.r() };
-            let lato = |(px, py): (i32, i32), (qx, qy): (i32, i32)| ((qx - px) as i64 * (y - py) as i64 - (qy - py) as i64 * (x - px) as i64).signum();
-            let s = [lato((ax, ay), (ex, r.y)), lato((ex, r.y), (ex, r.b())), lato((ex, r.b()), (ax, ay))];
-            if !(s.iter().all(|&v| v >= 0) || s.iter().all(|&v| v <= 0)) || (x, y) == (ax, ay) {
+            if !verso(a.dal, (x, y), r) {
                 self.accanto = None;
                 self.scene_ok = false;
                 return;
@@ -2320,11 +2366,11 @@ impl Desk {
             .collect()
     }
 
-    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto «Fotocamera accesa»).
+    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto le `spie`).
     pub fn cartellini_rects(&self, n: usize) -> Vec<Rect> {
         let th = &self.th;
         let (w, h) = (th.fs * 11, th.fs_small * 3 / 2 + 6);
-        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + if crate::apps::camera::accesa() { h + 4 } else { 0 };
+        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + self.spie().len() as i32 * (h + 4);
         (0..n as i32).map(|i| Rect::new(self.w - w - 6, y + i * (h + 4), w, h)).collect()
     }
 
@@ -2375,7 +2421,10 @@ impl Desk {
                     return t;
                 }
                 let (mx, my) = (self.mx, self.my);
-                let Some(i) = self.menu_rows().into_iter().find(|(r, _)| r.contains(mx, my)).map(|t| t.1) else { return tr("Menu").into() };
+                let Some((d, Some(i))) = self.menu_sotto(mx, my) else { return tr("Menu").into() };
+                if let (t, true) = self.ramo(i, d) {
+                    return format!("{t}. {}", tr("Menu"));
+                }
                 let it = &self.menu_items[i];
                 let mut t = it.label.trim_end_matches('…').to_string();
                 for x in [it.hint(), tr(it.key)] {
@@ -2949,6 +2998,9 @@ impl Desk {
         // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
         if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
             (self.ptr_hide, busy) = (true, true);
+        }
+        if self.ascolta != crate::suono::registra() {
+            (self.ascolta, self.scene_ok, busy) = (!self.ascolta, false, true);
         }
         if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
             self.aiuto.echo = None;
@@ -3597,11 +3649,14 @@ impl Desk {
         if self.overlay == Overlay::Context {
             self.segui_accanto();
         }
+        if let Overlay::Menu(_) | Overlay::Context = self.overlay {
+            self.segui_rami();
+        }
         if let Overlay::Menu(_) = self.overlay {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
             if y < self.th.bar_h {
                 if let Some(k) = self.bar_hit(x) {
-                    if Overlay::Menu(k) != self.overlay && k > 1 && k < FRECCIA {
+                    if Overlay::Menu(k) != self.overlay && (k > 1 || k == 1 && self.menu_nome().is_some()) && k < FRECCIA {
                         self.open_bar_menu(k);
                     }
                 }
@@ -4299,6 +4354,10 @@ impl Desk {
                     }
                     return;
                 }
+                let dentro = self.menu_sotto(x, y);
+                if let Some((d, Some(i))) = dentro.filter(|&(d, i)| i.is_some_and(|i| self.ramo(i, d).1)) {
+                    return self.entra_ramo(d, i, false);
+                }
                 if let Some(it) = self.menu_hit(x, y) {
                     if it.id == APRI_CON && self.overlay == Overlay::Context {
                         return self.entra_accanto(false);
@@ -4320,7 +4379,7 @@ impl Desk {
                 }
                 self.chiudi_menu();
                 // Fuori dal menu il clic prosegue sotto, ma non sulla pagina dell'Indice.
-                if self.menu_rect().contains(x, y) || self.overlay == Overlay::Indice {
+                if dentro.is_some() || self.overlay == Overlay::Indice {
                     return;
                 }
             }
@@ -4675,6 +4734,8 @@ impl Desk {
             Drag::Resize { id, edge, start, mx, my } => {
                 if let Some(i) = self.index(id) {
                     let (minw, minh) = self.wins[i].app.min_size();
+                    // Di un programma ospitato si sa quanto vuole per il contenuto.
+                    let minh = minh + if let AppKind::Pkg(_) = self.wins[i].app.kind() { self.top_h(i) + self.foot_h(i) } else { 0 };
                     let (minw, minh) = (minw.min(self.w - 20), minh.min(self.h - 60));
                     let (ddx, ddy) = (x - mx, y - my);
                     let mut f = start;
@@ -4960,6 +5021,7 @@ impl Desk {
     fn show_list(&mut self, x: i32, y: i32, up: bool) {
         self.menu_at = (x + 2, y + 2);
         self.menu_top = 0;
+        self.rami.clear();
         self.overlay = Overlay::Context;
         let r = self.menu_rect();
         let nx = if r.r() > self.w - 4 { x - r.w - 2 } else { x + 2 };
@@ -5024,6 +5086,9 @@ impl Desk {
         if self.overlay == Overlay::Launcher {
             let n = self.indice_items().len() as i32;
             self.search_sel = (self.search_sel as i32 - d).clamp(0, (n - 1).max(0)) as usize;
+        }
+        if let (Overlay::Menu(_) | Overlay::Context, Some((l, _))) = (self.overlay, self.menu_sotto(self.mx, self.my)) {
+            self.menu_scorri(l, -d * self.menu_passo().0);
         }
         if self.overlay != Overlay::None {
             return;
@@ -5574,6 +5639,11 @@ impl Desk {
         ));
         if let Some(i) = self.top_index() {
             v.extend(self.wins[i].app.menus(&self.fs));
+            // Un'app del Mac ha tutti i menu suoi, anche «Finestra» e «Aiuto».
+            if let Some(m) = self.menu_nome() {
+                v[1].1 = m;
+                return v;
+            }
         } else {
             v.push(("Archivio", vec![MenuItem::new("Nuova finestra File", "Ctrl N", 30), MenuItem::new("Nuova cartella", "", 920)]));
         }
@@ -5598,6 +5668,10 @@ impl Desk {
             m.0 = crate::lang::tr(m.0);
         }
         v
+    }
+
+    fn menu_nome(&self) -> Option<Vec<MenuItem>> {
+        self.wins[self.top_index()?].app.menu_nome()
     }
 
     /// Voci della barra: (rettangolo, indice del menu). 0 = logo.
@@ -5772,8 +5846,8 @@ impl Desk {
             self.wins[i].app.menu_apre();
         }
         // Il nome dell'app e la freccia allungano o richiudono l'isola; i comandi tutti insieme
-        // restano su Alt (☰).
-        if k == 1 || k == FRECCIA {
+        // restano su Alt (☰). Se l'app ha un menu col suo nome, il nome apre quello.
+        if k == 1 && self.menu_nome().is_none() || k == FRECCIA {
             self.isola = !(self.isola || matches!(self.overlay, Overlay::Menu(_)));
             self.overlay = Overlay::None;
             self.scene_ok = false;
@@ -5785,6 +5859,7 @@ impl Desk {
             self.menu_items = items.clone();
             self.menu_at = (x - 4, self.th.bar_h + 4);
             self.menu_top = 0;
+            self.rami.clear();
             self.isola = true;
             self.menu_owner = self.top_index().map(|i| self.wins[i].id);
             self.overlay = Overlay::Menu(k);
@@ -5858,11 +5933,17 @@ impl Desk {
         v
     }
 
-    /// Chi guarda o registra ora (fotocamera, schermo): i segni della capsula ambra dell'isola dello
+    /// Chi guarda o ascolta ora (fotocamera, microfono, schermo): i segni della capsula ambra dell'isola dello
     /// stato, mai nascosti (Ivan 21/12/2026: l'icona, non la scritta).
     fn acceso(&self) -> Vec<Sym> {
-        let on = [(crate::apps::camera::accesa(), Sym::Camera), (self.rec.is_some(), Sym::Rec)];
+        let on = [(crate::apps::camera::accesa(), Sym::Camera), (self.ascolta, Sym::Voce), (self.rec.is_some(), Sym::Rec)];
         on.iter().filter(|o| o.0 && self.menu_alto()).map(|o| o.1).collect()
+    }
+
+    /// Dove non c'è la capsula: le scritte sotto la barra.
+    fn spie(&self) -> Vec<&'static str> {
+        let on = [(crate::apps::camera::accesa(), "Fotocamera accesa"), (self.ascolta, "Microfono acceso")];
+        on.iter().filter(|o| o.0 && !self.menu_alto()).map(|o| crate::lang::tr(o.1)).collect()
     }
 
     /// Segni in più nell'isola dello stato, solo se accesi; oltre due stanno dietro la freccia finché
@@ -5900,21 +5981,61 @@ impl Desk {
     }
 
     fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
+        self.menu_lista(p, 0)
+    }
+
+    /// La voce `i` nel menu a profondità `d`: come si chiama lì, e se apre un altro menu. Le voci di un menu dentro il menu
+    /// si chiamano «Esporta › PNG»; dove non c'è posto per aprirlo di fianco restano così, in fila.
+    fn ramo(&self, i: usize, d: usize) -> (&str, bool) {
+        let t = &self.menu_items[i].label;
+        if self.w < 640 || self.ingressi.celle {
+            return (t, false);
+        }
+        let mut v = t.splitn(d + 2, " › ").skip(d);
+        (v.next().unwrap_or(""), v.next().is_some())
+    }
+
+    /// Le voci del menu a profondità `d`, dentro i rami aperti: di un altro ramo c'è solo la prima, al suo posto.
+    fn menu_voci(&self, d: usize) -> Vec<usize> {
+        let (n, mut v) = (self.menu_items.len(), Vec::new());
+        let dentro = |i: usize| (0..d).all(|k| self.ramo(i, k) == (&self.rami[k].0, true));
+        for i in 0..n {
+            // Un filo sta nel menu delle due voci fra cui passa.
+            let ok = if self.menu_items[i].is_sep() { i > 0 && i + 1 < n && dentro(i - 1) && dentro(i + 1) && !(self.ramo(i - 1, d).1 && self.ramo(i - 1, d) == self.ramo(i + 1, d)) || d == 0 && (i == 0 || i + 1 == n) } else { dentro(i) };
+            let gia = |&u: &usize| self.ramo(i, d).1 && self.ramo(u, d) == self.ramo(i, d);
+            if ok && !v.last().is_some_and(gia) {
+                v.push(i);
+            }
+        }
+        v
+    }
+
+    fn menu_lista(&self, p: &mut Painter, d: usize) -> (Rect, Vec<(Rect, usize)>, usize) {
         let fs = self.th.fs;
+        let voci = self.menu_voci(d);
         let (row, gap) = self.menu_passo();
         // Menu di un oggetto: almeno due verbi comuni vanno nella fila di segni, in ordine fisso.
-        let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
+        let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| d == 0 && self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
         if top.len() < 2 {
             top.clear();
         }
         top.sort_by_key(|&i| self.menu_items[i].dir);
         let b = row + 8;
         let mut w = 180.max(top.len() as i32 * (b + 4) + 8);
-        for it in &self.menu_items {
-            w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs, it.key) + 76);
+        for &i in &voci {
+            let (t, dentro) = self.ramo(i, d);
+            w = w.max(p.text_w_ex(fs, t, crate::text::Face::Ui, Weight::Bold) + if dentro { 0 } else { p.text_w(fs, self.menu_items[i].key) } + 76);
         }
         let w = w.min(self.w - 8);
-        let (x0, y0) = self.menu_at;
+        let (mut x0, mut y0) = self.menu_at;
+        if d > 0 {
+            // Di fianco alla voce che lo apre: a destra, o a sinistra se non c'è posto.
+            let (m, righe, _) = self.menu_lista(p, d - 1);
+            let Some(q) = righe.into_iter().find(|t| self.ramo(t.1, d - 1) == (&self.rami[d - 1].0, true)) else { return Default::default() };
+            let h = 12 + voci.iter().map(|&i| if self.menu_items[i].is_sep() { gap } else { row }).sum::<i32>();
+            x0 = if m.r() - 4 + w <= self.w - 4 { m.r() - 4 } else { (m.x + 4 - w).max(4) };
+            y0 = (q.0.y - 6).min(self.h - h - 4).max(self.th.bar_h);
+        }
         let mut y = y0 + 6;
         let btns: Vec<(Rect, usize)> = top.iter().enumerate().map(|(k, &i)| (Rect::new(x0 + 6 + k as i32 * (b + 4), y, b, b), i)).collect();
         if !btns.is_empty() {
@@ -5922,7 +6043,7 @@ impl Desk {
         }
         let mut v = Vec::new();
         let mut sep = true;
-        for (i, it) in self.menu_items.iter().enumerate() {
+        for (i, it) in voci.into_iter().map(|i| (i, &self.menu_items[i])) {
             if (it.is_sep() && sep) || top.contains(&i) {
                 continue;
             }
@@ -5938,8 +6059,9 @@ impl Desk {
         let n = btns.len();
         v.extend(btns);
         // Più lunga dello schermo, la lista scorre: si vede da `menu_top` in giù.
+        let giu = if d == 0 { self.menu_top } else { self.rami[d - 1].1 };
         for (r, _) in v.iter_mut() {
-            r.y -= self.menu_top;
+            r.y -= giu;
         }
         (Rect::new(x0, y0, w, (y + 6 - y0).min(self.h - 2 - y0)), v, n)
     }
@@ -5952,9 +6074,57 @@ impl Desk {
         self.measure(|d, p| d.menu_layout(p).1)
     }
 
+    /// Il menu in (x, y), quello più dentro se sono uno sull'altro, e la sua voce lì.
+    fn menu_sotto(&mut self, x: i32, y: i32) -> Option<(usize, Option<usize>)> {
+        self.measure(|t, p| (0..=t.rami.len()).rev().find_map(|d| {
+            let (m, rows, _) = t.menu_lista(p, d);
+            m.contains(x, y).then(|| (d, rows.into_iter().find(|(r, i)| r.contains(x, y) && !t.menu_items[*i].is_sep()).map(|t| t.1)))
+        }))
+    }
+
     fn menu_hit(&mut self, x: i32, y: i32) -> Option<MenuItem> {
-        let (m, rows, _) = self.measure(|d, p| d.menu_layout(p));
-        rows.into_iter().find(|(r, _)| r.contains(x, y) && m.contains(x, y)).map(|(_, i)| self.menu_items[i].clone()).filter(|it| it.enabled && !it.is_sep())
+        let (d, i) = self.menu_sotto(x, y)?;
+        i.filter(|&i| !self.ramo(i, d).1).map(|i| self.menu_items[i].clone()).filter(|it| it.enabled)
+    }
+
+    /// Apre il menu della voce `i` di quello a profondità `d`; `tasti`: la scelta ci entra.
+    fn entra_ramo(&mut self, d: usize, i: usize, tasti: bool) {
+        let nome = self.ramo(i, d).0.to_string();
+        if self.rami.get(d).is_none_or(|r| r.0 != nome) {
+            self.rami.truncate(d);
+            self.rami.push((nome, 0));
+        }
+        self.dal = (self.mx, self.my);
+        if let Some((r, _)) = self.measure(|t, p| t.menu_lista(p, d + 1).1).first().filter(|_| tasti) {
+            (self.mx, self.my) = (r.x + 20, r.cy());
+        }
+        self.scene_ok = false;
+    }
+
+    /// Il puntatore nei menu: su una voce che ne apre un altro lo apre, su una qualsiasi chiude quelli più dentro, se non sta
+    /// andando lì.
+    fn segui_rami(&mut self) {
+        let q = (self.mx, self.my);
+        let Some((d, Some(i))) = self.menu_sotto(q.0, q.1) else { return };
+        let aperto = self.rami.get(d).is_some_and(|r| self.ramo(i, d) == (&r.0, true));
+        if self.rami.len() > d + aperto as usize && (aperto || !verso(self.dal, q, self.measure(|t, p| t.menu_lista(p, d + 1).0))) {
+            self.rami.truncate(d + aperto as usize);
+            self.scene_ok = false;
+        }
+        if self.rami.len() == d && self.ramo(i, d).1 {
+            self.entra_ramo(d, i, false);
+        }
+        self.dal = q;
+    }
+
+    /// Scorre di `q` punti il menu a profondità `d`, fin dove ha voci.
+    fn menu_scorri(&mut self, d: usize, q: i32) {
+        let (m, v, _) = self.measure(|t, p| t.menu_lista(p, d));
+        let su = v.iter().map(|t| t.0.y).min().map_or(0, |y| y - m.y - 6);
+        let giu = v.iter().map(|t| t.0.b()).max().map_or(0, |b| b - m.b() + 6);
+        *if d == 0 { &mut self.menu_top } else { &mut self.rami[d - 1].1 } += q.clamp(su.min(0), giu.max(0));
+        self.rami.truncate(d);
+        self.scene_ok = false;
     }
 
     fn menu_key(&mut self, k: Key) {
@@ -5983,10 +6153,11 @@ impl Desk {
             return;
         }
         // Navigazione con frecce: usa la posizione del puntatore come selezione.
-        let rows = self.menu_rows();
+        let l = self.menu_sotto(self.mx, self.my).map_or(0, |t| t.0);
+        let (m, rows, _) = self.measure(|t, p| t.menu_lista(p, l));
         let cur = rows.iter().position(|(r, _)| r.contains(self.mx, self.my));
         let n = rows.len();
-        let ok = |c: usize| self.menu_items[rows[c].1].enabled && !self.menu_items[rows[c].1].is_sep();
+        let ok = |c: usize| self.ramo(rows[c].1, l).1 || self.menu_items[rows[c].1].enabled && !self.menu_items[rows[c].1].is_sep();
         let pick = |from: usize, step: isize| -> Option<usize> {
             let mut i = from as isize;
             for _ in 0..n {
@@ -5998,6 +6169,17 @@ impl Desk {
             None
         };
         let next = match k {
+            Key::Enter | Key::Right if cur.is_some_and(|c| self.ramo(rows[c].1, l).1) => return self.entra_ramo(l, rows[cur.unwrap_or(0)].1, true),
+            // Indietro alla voce da cui si è entrati.
+            Key::Left if l > 0 => {
+                let (su, v) = (l - 1, self.measure(|t, p| t.menu_lista(p, l - 1).1));
+                if let Some(q) = v.into_iter().find(|t| self.ramo(t.1, su).0 == self.rami[su].0) {
+                    (self.mx, self.my) = (q.0.x + 20, q.0.cy());
+                }
+                self.rami.truncate(su);
+                self.scene_ok = false;
+                return;
+            }
             Key::Down => pick(cur.unwrap_or(n - 1), 1),
             Key::Up => pick(cur.unwrap_or(0), -1),
             Key::Enter => {
@@ -6028,13 +6210,14 @@ impl Desk {
         };
         if let Some(i) = next {
             // Fuori dalla parte che si vede: la lista scorre fin lì.
-            let (m, r) = (self.menu_rect(), rows[i].0);
+            let r = rows[i].0;
             let mut d = (r.y - m.y - 6).min(0) + (r.b() - m.b() + 6).max(0);
             if self.ingressi.celle {
                 // A righe intere: la selezione resta sulla cella della sua voce.
                 d = (d + d.signum() * (CH - 1)) / CH * CH;
             }
-            self.menu_top += d;
+            *if l == 0 { &mut self.menu_top } else { &mut self.rami[l - 1].1 } += d;
+            self.rami.truncate(l);
             self.mx = r.x + 20;
             self.my = r.cy() - d;
             if self.overlay == Overlay::Context {
@@ -7228,11 +7411,11 @@ impl Desk {
             let full = Rect::new(0, 0, self.w, self.h);
             p.fill(full, rgba(0, a));
         }
-        // Fotocamera accesa: la disegna il sistema, sopra tutto, e nessuna app la copre.
-        if crate::apps::camera::accesa() && self.acceso().is_empty() {
-            let (th, t) = (self.th, crate::lang::tr("Fotocamera accesa"));
+        // Fotocamera e microfono accesi: lo disegna il sistema, sopra tutto, e nessuna app lo copre.
+        for (k, t) in self.spie().into_iter().enumerate() {
+            let th = self.th;
             let fs = th.fs_small;
-            let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4, p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
+            let r = Rect::new(0, if self.bar_visible() { th.bar_h } else { 0 } + 4 + k as i32 * (fs * 3 / 2 + 10), p.text_w(fs, t) + fs * 2 + 12, fs * 3 / 2 + 6);
             let r = Rect::new(self.w - r.w - 6, r.y, r.w, r.h);
             p.rrect(r, r.h / 2, rgba(0x000000, 200));
             p.circle(r.x + 6 + fs / 2, r.cy(), fs / 3, th.seal);
@@ -7743,7 +7926,7 @@ impl Desk {
                 draw_app(p, &mut self.icons, kind.icon(), g);
             }
             let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
-            p.text_b(g.r() + 8, ty, th.fs, name, ta.fg);
+            p.text_b(g.r() + 8, ty, th.fs, name, col);
             if open && stile != 2 {
                 p.fill(Rect::new(r.r() + 2, r.y + r.h / 4, 1, r.h / 2), th.sep);
             }
@@ -8336,16 +8519,25 @@ impl Desk {
     }
 
     fn paint_menu(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let (r, rows, nb) = self.menu_layout(p);
         if self.menu_veil {
-            p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
+            p.fill(Rect::new(0, 0, self.w, self.h), fade(self.th.window, 230));
         }
+        let sopra = (0..=self.rami.len()).rev().find(|&d| self.menu_lista(p, d).0.contains(self.mx, self.my));
+        for d in 0..=self.rami.len() {
+            self.paint_lista(p, d, sopra == Some(d));
+        }
+        self.paint_accanto(p);
+    }
+
+    /// Il menu a profondità `d`; `qua`: il puntatore è lì.
+    fn paint_lista(&mut self, p: &mut Painter, d: usize, qua: bool) {
+        let th = self.th;
+        let (r, rows, nb) = self.menu_lista(p, d);
         self.paper(p, r, th.radius);
         let old = p.clip_to(r.inset(2));
         // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
         let lb = rows.len() - nb;
-        let first = rows.first().map(|&(_, i)| i).filter(|&i| self.overlay == Overlay::Context && self.menu_items[i].dir == 0);
+        let first = rows.first().map(|&(_, i)| i).filter(|&i| d == 0 && self.overlay == Overlay::Context && self.menu_items[i].dir == 0);
         if nb > 0 {
             let ly = (rows[lb].0.b() + rows.first().map_or(r.b(), |f| f.0.y)) / 2;
             p.fill(Rect::new(r.x + 16, ly, r.w - 32, 1), th.sep);
@@ -8359,13 +8551,15 @@ impl Desk {
             }
             // Con la lista accanto aperta le altre voci non si accendono e la sua, «Apri con ›», resta
             // tenue (piena solo col puntatore sopra).
-            let (aperta, qui) = (self.accanto.is_some() && self.overlay == Overlay::Context, rr.contains(self.mx, self.my));
-            let hot = it.enabled && qui && (!aperta || it.id == APRI_CON);
-            let fg = if !it.enabled { th.spento } else if hot { rgb(0xFFFFFF) } else { th.text };
+            let (aperta, qui) = (self.accanto.is_some() && self.overlay == Overlay::Context, qua && rr.contains(self.mx, self.my));
+            let (nome, dentro) = self.ramo(i, d);
+            let (nome, viva) = (nome.to_string(), it.enabled || dentro);
+            let hot = viva && qui && (!aperta || it.id == APRI_CON);
+            let fg = if !viva { th.spento } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
                 p.rrect(rr, rr.h / 2, th.accent);
-            } else if aperta && it.id == APRI_CON {
+            } else if aperta && it.id == APRI_CON || dentro && self.rami.get(d).is_some_and(|r| r.0 == nome) {
                 p.rrect(rr, rr.h / 2, th.sel_soft);
             }
             // Fila di segni (come Windows 11): il nome e il tasto compaiono sopra il menu.
@@ -8377,20 +8571,19 @@ impl Desk {
                 }
                 continue;
             }
-            if it.checked {
+            if it.checked && !dentro {
                 draw_sym(p, &mut self.icons, Sym::Check, Rect::new(rr.x + 5, rr.cy() - 6, 12, 12), fg);
             }
-            p.text_ex(rr.x + 22, y, th.fs, &it.label, fg, crate::text::Face::Ui, if first == Some(i) { Weight::Bold } else { Weight::Regular });
-            if !it.key.is_empty() {
+            p.text_ex(rr.x + 22, y, th.fs, &nome, fg, crate::text::Face::Ui, if first == Some(i) { Weight::Bold } else { Weight::Regular });
+            if !it.key.is_empty() && !dentro {
                 let kw = p.text_w(th.fs, it.key);
                 p.text(rr.r() - kw - 12, y, th.fs, it.key, if hot { fg } else if it.enabled { th.text3 } else { th.spento });
             }
-            if it.id == APRI_CON && self.overlay == Overlay::Context {
+            if it.id == APRI_CON && self.overlay == Overlay::Context || dentro {
                 draw_sym(p, &mut self.icons, Sym::Chevron, Rect::new(rr.r() - 20, rr.cy() - 4, 8, 8), if hot { fg } else { th.text3 });
             }
         }
         p.restore(old);
-        self.paint_accanto(p);
         if let Some((cx, t)) = tip {
             let (fs, w) = (th.fs_small, p.text_w(th.fs_small, &t) + 20);
             let ty = if r.y >= fs + 16 { r.y - fs - 14 } else { r.b() + 4 };
@@ -9202,9 +9395,13 @@ impl Desk {
         v.into_iter().zip(t).collect()
     }
 
-    /// Per i test e le anteprime: righe della lista aperta (riquadro, etichetta; «-» se spenta).
+    /// Per i test e le anteprime: righe della lista aperta e di quelle aperte di fianco (riquadro, etichetta; «-» se spenta).
     pub fn menu_view(&mut self) -> Vec<(Rect, String)> {
-        self.menu_rows().into_iter().map(|(r, i)| (r, if self.menu_items[i].enabled || self.menu_items[i].is_sep() { self.menu_items[i].label.clone() } else { "-".into() })).collect()
+        let v: Vec<_> = self.measure(|t, p| (0..=t.rami.len()).flat_map(|d| t.menu_lista(p, d).1.into_iter().map(move |(r, i)| (r, i, d))).collect());
+        v.into_iter().map(|(r, i, d)| {
+            let ((nome, dentro), it) = (self.ramo(i, d), &self.menu_items[i]);
+            (r, if it.enabled || dentro || it.is_sep() { nome.into() } else { "-".into() })
+        }).collect()
     }
 
     /// Per i test: eco della riga in fondo e titolo della spiegazione di «Che cos'è?».
