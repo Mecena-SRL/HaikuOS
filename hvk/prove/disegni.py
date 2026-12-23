@@ -8,7 +8,7 @@ import random, sys, numpy as np, vulkan as vk
 from immagini import COLORI, FONDI, Figura, GENERALE, MEM, U, aspetti, casuali, finezza, genere, numeri, pezzo
 V, P = vk.VK_SHADER_STAGE_VERTEX_BIT, vk.VK_SHADER_STAGE_FRAGMENT_BIT
 DATI = MEM | vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-VERTICI = [f for f, (n, c) in vk.FORMATI.items() if 'BLOCK' not in f and 'PLANE' not in f and all(k in 'RGBA' and b < 64 for k, b, _ in c) and all(x not in f for x in ('X6', 'X4', '420', '422', 'SRGB', 'E5B9', 'BOOL', 'A1B5'))]  # di A1B5G5R5 Mesa legge un verde sempre a zero
+VERTICI = [f for f, (n, c) in vk.FORMATI.items() if 'BLOCK' not in f and 'PLANE' not in f and all(k in 'RGBA' and b < 64 for k, b, _ in c) and all(x not in f for x in ('X6', 'X4', '420', '422', 'SRGB', 'E5B9', 'BOOL', 'B4G4R4A4', 'R5G5B5A1', 'B5G5R5A1', 'A1B5G5R5'))]  # gli ultimi quattro Mesa li legge male, noi secondo la regola
 
 class Insieme:
     def __init__(s, schede):
@@ -50,23 +50,25 @@ class Programmi:
         if s.taglia: v.append(f'out float gl_ClipDistance[{s.taglia}];'); corpo += [f'gl_ClipDistance[{k}] = posto.{r.choice("xy")} * {r.uniform(-1, 1):.3f} + {r.uniform(0, 1):.3f} * posto.w;' for k in range(s.taglia)]
         s.vertice = '#version 450\n#extension GL_ARB_shader_draw_parameters : enable\n' + DARE + '\n'.join(v) + '\nvoid main() {\n\tgl_Position = posto;\n\t' + '\n\t'.join(corpo) + '\n}\n'
         # I pixel.
-        fr += ['gl_FragCoord.x * 0.011', 'gl_FragCoord.y * 0.013', 'gl_FragCoord.z', '(gl_FrontFacing ? 0.75 : 0.25)', 'spinta.v.y'] + ['ferme.v[gl_PrimitiveID & 3].x'] * (not prova); fi += ['uint(gl_FragCoord.x)', 'uint(gl_FragCoord.y) * 3u'] + ['uint(gl_PrimitiveID)', 'memoria.n[gl_PrimitiveID & 15]'] * (not prova)
+        fr += ['gl_FragCoord.x * 0.011', 'gl_FragCoord.y * 0.013', 'gl_FragCoord.z', 'spinta.v.y'] + ['(gl_FrontFacing ? 0.75 : 0.25)', 'ferme.v[gl_PrimitiveID & 3].x'] * (not prova); fi += ['uint(gl_FragCoord.x)', 'uint(gl_FragCoord.y) * 3u'] + ['uint(gl_PrimitiveID)', 'memoria.n[gl_PrimitiveID & 15]'] * (not prova)
         s.w = r.random() < 0.2
         if s.w: fr.append('gl_FragCoord.w * 0.3')
         dolci = [t for t in fr if t[0] == 'v']
         if dolci and r.random() < 0.3: s.deriva = True; fr += [f'{r.choice(["dFdx", "dFdy", "fwidth"])}({r.choice(dolci)})' for _ in range(2)]
         else: s.deriva = False
-        R = lambda: f'{r.choice(fr)} * {r.uniform(-0.6, 1.2):.3f} + {r.choice(fr)} * {r.uniform(-0.3, 0.8):.3f}'; I = lambda: f'({r.choice(fi)} ^ {r.randrange(64)}u) + {r.choice(fi)}'
+        R = lambda fr=fr: f'{r.choice(fr)} * {r.uniform(-0.6, 1.2):.3f} + {r.choice(fr)} * {r.uniform(-0.3, 0.8):.3f}'; I = lambda: f'({r.choice(fi)} ^ {r.randrange(64)}u) + {r.choice(fi)}'
         corpo = []; s.scritti = []; s.butta = r.random() < 0.2; s.profondo = bool(fondo) and r.random() < 0.15; s.presto = r.random() < 0.15; s.conta = r.random() < 0.15 and not (prova and s.presto)
         if s.presto: p.append('layout(early_fragment_tests) in;')
         if s.conta: p.append('layout(set = 0, binding = 2) buffer Conta { uint n[]; } conta;'); corpo.append('atomicAdd(conta.n[gl_PrimitiveID & 63], 1u);')
-        if s.butta: corpo.append(f'if ({R()} < {r.uniform(0, 0.6):.3f}) discard;' if r.random() < 0.5 else f'if ((({I()}) & 3u) == 0u) discard;')
+        # Con la x: su un piano quasi fermo il confine sarebbe largo molti pixel, e lo decide l'ultimo bit.
+        if s.butta: corpo.append(f'if ({R()} + gl_FragCoord.x * 0.0171 < {r.uniform(0, 0.6):.3f}) discard;' if r.random() < 0.5 else f'if ((({I()}) & 3u) == 0u) discard;')
         for k, f in enumerate(uscite):
             q = genere(f); n = r.choice([4, 4, 4, 4, 4 if miscela else max(3, len(pezzo(f, 1)[1]))])
             if r.random() < 0.08: continue
             s.scritti.append(k)
             p.append(f'layout(location = {k}) out {tipo(q, n)} c{k};'); corpo.append(f'c{k} = {tipo(q, n)}(' + ', '.join(f'{tipo(q, 1)}({I()})' if q else R() for _ in range(n)) + ');')
-        if s.profondo: corpo.append(f'gl_FragDepth = clamp({R()}, 0.0, 1.0);')
+        # Con la z, e niente di ciò che è uguale in tutto il triangolo: due triangoli pari li deciderebbe l'ultimo bit.
+        if s.profondo: corpo.append(f'gl_FragDepth = clamp(gl_FragCoord.z * {r.uniform(0.4, 0.9):.3f} + {R(["gl_FragCoord.x * 0.011", "gl_FragCoord.y * 0.013", "gl_FragCoord.z"])}, 0.0, 1.0);')
         s.pixel = '#version 450\n' + DARE + '\n'.join(p) + '\nvoid main() {\n\t' + '\n\t'.join(corpo) + '\n}\n'
         s.senza = not any(c.startswith('c') for c in corpo) and not s.butta and not s.profondo and not s.conta and r.random() < 0.7
 DARE = '''layout(set = 0, binding = 0) uniform Ferme { vec4 v[4]; uvec4 n[4]; } ferme;
@@ -118,7 +120,8 @@ def disegna(r, d, i):
     miscela, taglia = r.random() < 0.5, r.random() < 0.25; Q = Quadro(r, d, i, miscela); X, Y = Q.lati; n = len(Q.formati)
     prova, scrive, confronto = int(Q.fondo is not None and r.random() < 0.85), int(r.random() < 0.8), r.choice([1, 3, 4, 6, 7, 5, 0, 2] if r.random() < 0.15 else [1, 3, 4, 6, 7]); prog = Programmi(r, i, Q.formati, Q.fondo, taglia, miscela, prova)
     # Sotto tanti vetri gli arrotondamenti si sommano.
-    forma = r.choice([3, 3, 4, 5]); quanti = r.choice([3, 3, 9] + [60, 300] * (not miscela)) if not prova else r.choice([9, 12, 60]); g = np.random.default_rng(r.getrandbits(32))
+    # Con profondità e vetri insieme, triangoli sciolti coi vertici in ordine: lo stesso triangolo in ordini diversi è un pareggio, e si conta.
+    contati = prova and miscela; forma = 3 if contati else r.choice([3, 3, 4, 5]); quanti = r.choice([3, 3, 9] + [60, 300] * (not miscela)) if not prova else r.choice([9, 12, 60]); g = np.random.default_rng(r.getrandbits(32))
     # I vertici, in una o due file, uno per vertice o per istanza.
     pos = punti(r, quanti, taglia, prog.dritto); passo = r.choice([16, 20, 32]); file = [(passo, 0, pos, 16)]; attributi = [vk.VkVertexInputAttributeDescription(0, 0, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 0)]
     dati = np.zeros((quanti, passo), np.uint8); dati[:, :16] = pos.view(np.uint8).reshape(quanti, 16); file = [(0, dati)]
@@ -157,8 +160,8 @@ def disegna(r, d, i):
     for _ in range(r.choice([1, 1, 2, 4])):
         che = r.choice(['draw', 'draw', 'indici', 'indici', 'lontano', 'lontani']); larghi = r.choice([2, 4]); primo = r.randrange(max(1, quanti // 2)); q = r.randint(3, max(3, quanti - primo)); q = min(q, quanti - primo); ist, prima = r.choice([(1, 0), (1, 3), (3, 0), (4, 2)])
         cambi = [vista() if r.random() < 0.5 else v, forbici() if r.random() < 0.5 else f, [r.random() for _ in range(4)]]; pulisci = r.random() < 0.1; spinta2 = spinta.copy(); spinta2[0] = np.float32(r.random()).view('<u4')
-        nd = r.randint(1, 3); piu = r.randrange(0, 3); ind = np.concatenate([g.permutation(max(1, quanti - piu)) for _ in range(5 * quanti)])[:3 * quanti + 8].astype('<u2' if larghi == 2 else '<u4'); ib = d.buffer(np.concatenate([np.zeros(4 if larghi == 4 else 2, np.uint8), ind.view(np.uint8)]), DATI)[0]
-        if che in ('indici', 'lontani'): q = r.randint(3, 3 * quanti); primo = r.randrange(8)
+        nd = r.randint(1, 3); piu = r.randrange(0, 3); ind = np.concatenate([g.permutation(max(1, quanti - piu)) for _ in range(5 * quanti)])[:3 * quanti + 9].astype('<u2' if larghi == 2 else '<u4'); ind = np.sort(ind.reshape(-1, 3), 1).reshape(-1) if contati else ind; ib = d.buffer(np.concatenate([np.zeros(4 if larghi == 4 else 2, np.uint8), ind.view(np.uint8)]), DATI)[0]
+        if che in ('indici', 'lontani'): q = r.randint(3, 3 * quanti); primo = r.randrange(3) * 3 if contati else r.randrange(8)
         testa = np.zeros(4 + 6 * nd, '<u4')
         for k in range(nd): testa[4 + 6 * k:][:5] = [q, ist, primo, piu, prima] if che == 'lontani' else [max(0, q - 3 * k), ist, primo, prima, 0]
         tb = d.buffer(testa, DATI)[0]; ordini.append((che, larghi, primo, q, ist, prima, cambi, pulisci, spinta2, nd, piu, ib, tb, r.random() < 0.5)); detto.append((che, primo, q, ist, prima, nd))
@@ -186,7 +189,7 @@ def disegna(r, d, i):
             piu = finezza(m.f, a) * (4 if miscela else 1) + (0 if genere(m.f, a) or a != 1 else 0.03 if miscela else 4e-3) + (1e-4 if a == 2 else 0); v = m.rendi(a)
             # I vertici si arrotondano a un 256° di pixel: dove un'immagine cambia in fretta si vede.
             esiti.append((f'{m.f[10:]} aspetto {a}: {dove}', v, piu + (0 if genere(m.f, a) else 0.05 * ripido(m, v)) + np.abs(v) * 1e-3, lambda j, m=m: f'pixel {j % m.lati[0], j // m.lati[0]} di {m.lati}\n{prog.vertice}{prog.pixel}'))
-    if prog.conta: esiti.append((f'conta: {dove}', b[2][1].view('<u4')[:64, None].astype(float).copy(), np.zeros((64, 1)), lambda j: prog.vertice + prog.pixel))
+    if prog.conta: esiti.append((f'conta: {dove}', b[2][1].view('<u4')[:64, None].astype(float).copy(), np.full((64, 1), 2.0), lambda j: prog.vertice + prog.pixel))
     return esiti
 
 if __name__ == '__main__':

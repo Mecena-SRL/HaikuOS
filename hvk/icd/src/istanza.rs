@@ -27,6 +27,12 @@ const DELL_ISTANZA: &[(&str, u32)] = &[
     ("VK_KHR_external_memory_capabilities", 1),
     ("VK_KHR_external_semaphore_capabilities", 1),
     ("VK_KHR_external_fence_capabilities", 1),
+    ("VK_KHR_get_surface_capabilities2", 1),
+    ("VK_KHR_surface", 25),
+    ("VK_KHR_wayland_surface", 6),
+    ("VK_KHR_xcb_surface", 6),
+    ("VK_KHR_xlib_surface", 6),
+    ("VK_EXT_headless_surface", 1),
 ];
 const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_bind_memory2", 1),
@@ -51,6 +57,7 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_shader_draw_parameters", 1),
     ("VK_KHR_spirv_1_4", 1),
     ("VK_KHR_storage_buffer_storage_class", 1),
+    ("VK_KHR_swapchain", 70),
     ("VK_KHR_synchronization2", 1),
     ("VK_KHR_timeline_semaphore", 2),
     ("VK_KHR_uniform_buffer_standard_layout", 1),
