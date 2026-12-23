@@ -103,8 +103,8 @@ impl Image {
         let (mut p, mut rest) = (start, name.as_bytes());
         loop {
             let size = uleb(&mut p);
-            if rest.is_empty() {
-                if size == 0 { break; }
+            // Un nome che comincia come un altro può stare qui, o dietro un ramo vuoto.
+            if rest.is_empty() && size != 0 {
                 let flags = uleb(&mut p);
                 if flags & 8 != 0 {
                     let (lib, other) = (uleb(&mut p), cstr(p));
@@ -126,7 +126,7 @@ impl Image {
                 let e = bytes(q as *const u8);
                 q += e.len() + 1;
                 let to = uleb(&mut q);
-                if rest.starts_with(e) { next = Some((start + to, &rest[e.len()..])); break; }
+                if rest.starts_with(e) && e.is_empty() == rest.is_empty() { next = Some((start + to, &rest[e.len()..])); break; }
             }
             let Some(n) = next.filter(|n| n.0 < start + len) else { break };
             (p, rest) = n;

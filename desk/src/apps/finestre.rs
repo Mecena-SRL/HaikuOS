@@ -156,17 +156,20 @@ impl Programma {
         }
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
-        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
+        let origine = crate::pacchetti::origine(self.n);
+        if matches!(origine, haiku_pkg::Origin::Linux | haiku_pkg::Origin::Mac) {
             env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
         }
-        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows {
+        if origine == haiku_pkg::Origin::Windows {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
-            // Quelli con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        }
+        if origine != haiku_pkg::Origin::Linux {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
-        let qui = if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
+        let qui = if origine == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))

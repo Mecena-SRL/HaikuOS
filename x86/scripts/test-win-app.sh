@@ -2,7 +2,8 @@
 # Un programma Windows vero con le finestre, nel kernel vero in QEMU, con la rete (docs/compat-layer.md §0.2). Non sta nel
 # repo: lo dà chi prova. Sta in Download col nome «prova.exe» (o «prova.msi»…); i passi lo installano, lo aprono e lo usano.
 # Uso: test-win-app.sh PROGRAMMA.exe PASSI…   → build/win-app-NOME.png. Col kernel di prova già fatto: PRONTO=1.
-# RAM=3072: con più memoria. CPU=max per i programmi del Mac (`PROGRAMMA.dmg`, `.pkg`): vogliono SSE4.1.
+# RAM=3072: con più memoria. CPU=max,avx2=off per i programmi del Mac (`PROGRAMMA.dmg`, `.pkg`): vogliono SSE4.1,
+# e con AVX2 QEMU 8.2 ferma quelli con Qt (docs/compat-layer.md §0.4).
 # CON=file: un altro file in Download, da aprire con lui. SUONO=file.wav: con una scheda audio, e quello che si sente.
 # Passi: `t:testo`, `k:tasto+tasto`, `c:x,y` clic in quel punto dello schermo, `f:NOME` foto, o secondi da aspettare.
 # Il computer che prova si vede da dentro all'indirizzo 10.0.2.2.
