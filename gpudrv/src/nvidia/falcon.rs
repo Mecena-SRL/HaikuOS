@@ -7,6 +7,8 @@
 //! Registri, formati e ordine da nouveau (Linux, `nvkm/falcon`, `nvkm/nvfw`, `nvkm/subdev/acr`,
 //! `nvkm/engine/sec2`; Copyright 2016-2017 NVIDIA CORPORATION, 2019-2022 Red Hat Inc., licenza MIT).
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use haiku_gpu::hal::Error;
@@ -101,24 +103,29 @@ pub struct Files {
 }
 
 impl Files {
-    /// `Err`: il nome di quello che manca o non va.
-    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>) -> Result<Files, &'static str> {
-        let open = |name| get(name).ok_or(name);
-        let guard = |name| open(name).and_then(|b| Guard::read(b).ok_or(name));
-        let boot = "gp102/acr/bl.bin";
+    /// `dirs`: le cartelle di ciò che cambia da un chip all'altro (`CHIPS`). `Err`: il nome di quello che
+    /// manca o non va.
+    pub fn read(get: &dyn Fn(&str) -> Option<&'static [u8]>, [boot, fecs, gpccs, own, regs]: [&str; 5]) -> Result<Files, String> {
+        let open = |name: &str| get(name).ok_or_else(|| String::from(name));
+        let guard = |name: &str| Guard::read(open(name)?).ok_or_else(|| String::from(name));
+        let graph = |who, name: &str, code: &str| {
+            let part = |dir: &str, what: &str| open(&format!("{dir}/gr/{name}_{what}.bin"));
+            Work::graph(who, part(boot, "bl")?, part(code, "inst")?, part(own, "data")?, part(own, "sig")?).ok_or_else(|| String::from(name))
+        };
+        let list = |dir: &str, what: &str| open(&format!("{dir}/gr/sw_{what}.bin"));
         let f = Files {
-            boot: loader(open(boot)?).ok_or(boot)?,
+            boot: loader(open("gp102/acr/bl.bin")?).ok_or("gp102/acr/bl.bin")?,
             acr: guard("gp102/acr/ucode_load.bin")?,
             scrub: guard("gp102/nvdec/scrubber.bin")?,
             work: [
-                Work::graph(FECS, open("gm200/gr/fecs_bl.bin")?, open("gp102/gr/fecs_inst.bin")?, open("gp106/gr/fecs_data.bin")?, open("gp106/gr/fecs_sig.bin")?).ok_or("fecs")?,
-                Work::graph(GPCCS, open("gm200/gr/gpccs_bl.bin")?, open("gp102/gr/gpccs_inst.bin")?, open("gp106/gr/gpccs_data.bin")?, open("gp106/gr/gpccs_sig.bin")?).ok_or("gpccs")?,
+                graph(FECS, "fecs", fecs)?,
+                graph(GPCCS, "gpccs", gpccs)?,
                 Work::helper(open("gp102/sec2/desc-1.bin")?, open("gp102/sec2/image-1.bin")?, open("gp102/sec2/sig-1.bin")?).ok_or("sec2")?,
             ],
-            lists: [open("gp102/gr/sw_nonctx.bin")?, open("gp102/gr/sw_ctx.bin")?, open("gp102/gr/sw_bundle_init.bin")?, open("gp102/gr/sw_method_init.bin")?],
+            lists: [list(regs, "nonctx")?, list(regs, "ctx")?, list("gp102", "bundle_init")?, list("gp102", "method_init")?],
         };
         let fits = f.work.iter().map(|w| w.size + 8192).sum::<usize>() <= HALF as usize && f.acr.image.len() >= f.acr.data.0 + 0x23c;
-        fits.then_some(f).ok_or("misure")
+        fits.then_some(f).ok_or("misure".into())
     }
 
     /// Il pezzo di memoria da chiudere, che starà a `at`: chi c'è, le firme, i programmi, e per ognuno le
@@ -165,9 +172,10 @@ struct Note {
 }
 
 impl Note {
-    fn words(&self) -> [usize; 19] {
-        let mut w = [0; 19];
-        w[8..].copy_from_slice(&[
+    /// Le ultime due parole sono per il programma, se vuole altro.
+    fn words(&self) -> [usize; 21] {
+        let mut w = [0; 21];
+        w[8..19].copy_from_slice(&[
             self.room,
             self.code as u32 as usize,
             (self.code >> 32) as usize,

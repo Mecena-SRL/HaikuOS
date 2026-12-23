@@ -1,8 +1,8 @@
-//! Registri iniziali di GR (`gf100_gr_init` con le funzioni di `gp104_gr`, usate anche dalla
-//! GP106 della GTX 1060): MMU dei GPC, lista `sw_nonctx`, zcull, LTC e FBP attivi, maschera
-//! PES, eccezioni di FECS, GPC, TPC, PPC e ROP; poi avvio di FECS e GPCCS già caricati da SEC2
-//! (`gf100_gr_init_ctxctl_ext`). ZBC (tabelle di cancellazione rapida per il 3D) è saltato: il
-//! calcolo non lo usa.
+//! Registri iniziali di GR (`gf100_gr_init` con le funzioni di `gp102_gr`, `gp104_gr` e
+//! `gp107_gr`, che cambiano solo nelle misure di `Chip`): MMU dei GPC, lista `sw_nonctx`, zcull,
+//! LTC e FBP attivi, maschera PES, eccezioni di FECS, GPC, TPC, PPC e ROP; poi avvio di FECS e
+//! GPCCS già caricati da SEC2 (`gf100_gr_init_ctxctl_ext`). ZBC (tabelle di cancellazione rapida
+//! per il 3D) è saltato: il calcolo non lo usa.
 
 use crate::topo::{gpc_unit, Topo};
 
@@ -43,9 +43,6 @@ const fn rop_unit(u: usize, r: u32) -> u32 {
     0x41_0000 + u as u32 * 0x400 + r
 }
 
-/// GPC e TPC di `gp104_gr` per il numero di tile dello zcull.
-const FUNC_GPC: usize = 6;
-const FUNC_TPC: usize = 5;
 const ESR: u32 = 0xc000_0000;
 
 /// `gf100_gr_init` fino alle eccezioni dei ROP comprese; `nonctx` = lista `sw_nonctx`.
@@ -99,9 +96,9 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
             b.wr(tpc_unit(g, tpc, 0x48c), ESR);
         }
     }
-    // `gk104_gr_init_ppc_exceptions` (3 PPC per GPC in `gp104_gr`).
+    // `gk104_gr_init_ppc_exceptions`.
     for g in 0..t.gpc_nr {
-        for p in 0..crate::topo::PPC {
+        for p in 0..t.chip.ppc {
             if t.ppc_mask[g] & 1 << p != 0 {
                 b.wr(ppc_unit(g, p, 0x038), ESR);
             }
@@ -134,7 +131,7 @@ pub fn gr<B: Bar>(b: &mut B, t: &Topo, nonctx: impl Iterator<Item = (u32, u32)>)
 fn zcull<B: Bar>(b: &mut B, t: &Topo) {
     let magic = 0x80_0000u32.div_ceil(t.tpc_total as u32);
     let mut bank = [0u32; crate::topo::GPC];
-    for i in (0..FUNC_GPC * FUNC_TPC).step_by(8) {
+    for i in (0..t.chip.gpc * t.chip.tpc).step_by(8) {
         let mut data = 0;
         for j in (0..8).take_while(|j| i + j < t.tpc_total) {
             let g = t.tile[i + j] as usize;

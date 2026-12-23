@@ -1,4 +1,4 @@
-//! Le schede NVIDIA Pascal, per ora la GTX 1060 (docs/gpu-nvidia.md): microkernel di risorsa
+//! Le schede NVIDIA Pascal, dalla GT 1030 alla GTX 1080 Ti (docs/gpu-nvidia.md): microkernel di risorsa
 //! `gpu-nvidia`. Qui solo PCI, registri e firmware; il driver è `haiku_gpudrv::nvidia`, e da lì in poi è
 //! una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
 
