@@ -2080,7 +2080,11 @@ impl Session {
                 Ok(p.pid as u64)
             }
             124 => Ok(self.root as u64),
-            137 | 138 => zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, 1 << 18, 1 << 17, 1 << 17, 1 << 16, 1 << 15, 1, 255, 4096, 0, 0, 0, 0, 0]))),
+            // Quanto posto c'è: Steam lo guarda prima di installare un gioco.
+            137 | 138 => {
+                let (free, all) = w.files.room().map_or((1 << 17, 1 << 18), |(f, a)| (f >> 12, a >> 12));
+                zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, all, free, free, 1 << 20, 1 << 19, 1, 255, 4096, 0, 0, 0, 0, 0])))
+            }
             140 => Ok(20),
             141 | 142 | 144 | 145 | 203 => Ok(0),
             // Priorità di un thread: tutti uguali (`SCHED_OTHER`).
