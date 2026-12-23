@@ -21,6 +21,7 @@ use crate::Error;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 pub type DsId = u64;
@@ -523,6 +524,7 @@ pub struct Pool {
     pub replayed: usize,
     /// Al montaggio c'era un registro che non si è potuto riapplicare: mancano gli ultimi salvataggi.
     pub log_lost: bool,
+    ahead: crate::cache::Ahead,
 }
 
 /// Un giro su tutti i blocchi del pool, a piccoli passi. Prima si visitano gli alberi e si fa
@@ -799,6 +801,7 @@ impl Pool {
             pass: None,
             replayed: 0,
             log_lost: false,
+            ahead: Default::default(),
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -1001,7 +1004,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None, replayed: 0, log_lost: false };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None, replayed: 0, log_lost: false, ahead: Default::default() };
         // Un disco sostituito o tornato, senza mappa: la fa il giro che lo rimette in pari. Se però non
         // c'è altro dove scrivere serve subito.
         let (later, now): (Vec<usize>, Vec<usize>) = rebuild.iter().partition(|&&d| p.io.devs[d].top.0 == 0 && p.io.devs[d].active() && !p.io.devs[d].partial);
@@ -1137,7 +1140,38 @@ impl Pool {
     }
 
     /// Apre (se serve) il dataset in memoria.
+    /// Memoria per i record letti (`data`) e per i nodi degli alberi (`nodes`), in byte. Quelli modificati
+    /// restano comunque fino alla transazione.
+    pub fn set_cache(&mut self, data: usize, nodes: usize) {
+        self.io.cache.set_max(data);
+        self.io.nodes_max = nodes / (2 * btree::NODE_SIZE);
+    }
+
+    /// Letture servite dalla memoria e dal disco, e byte tenuti.
+    pub fn cache_stats(&self) -> (u64, u64, usize) {
+        (self.io.cache.hits, self.io.cache.misses, self.io.cache.bytes())
+    }
+
+    /// Nodi degli alberi in memoria (per le prove).
+    pub fn nodes(&self) -> usize {
+        self.io.nodes
+    }
+
+    fn trim_nodes(&mut self) {
+        // Al secondo giro escono anche quelli usati una volta sola dopo il primo, al terzo tutti.
+        for all in [false, false, true] {
+            let left: usize = self.heads.values_mut().filter_map(|h| h.tree.as_mut()).chain([&mut self.meta]).map(|t| t.shrink(all)).sum();
+            self.io.nodes = left;
+            if left <= self.io.nodes_max / 4 * 3 {
+                break;
+            }
+        }
+    }
+
     fn head(&mut self, ds: DsId) -> Result<&mut Head, Error> {
+        if self.io.nodes > self.io.nodes_max {
+            self.trim_nodes();
+        }
         if !self.heads.contains_key(&ds) {
             let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
             let enc = info.crypt.is_some();
@@ -1193,6 +1227,7 @@ impl Pool {
             return Err(Error::Invalid);
         }
         self.heads.remove(&ds);
+        self.io.cache.clear(); // ci sono i suoi dati in chiaro
         Ok(())
     }
 
@@ -2438,7 +2473,10 @@ impl Pool {
         let b = match h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))? {
             None => return Ok(Vec::new()),
             Some(v) => match val_ptr(&v) {
-                Some(p) => io.read(&p, keys.as_ref())?,
+                Some(p) => match io.cache.get(&p) {
+                    Some(b) => b.to_vec(),
+                    None => io.read(&p, keys.as_ref())?,
+                },
                 None => v[1..].to_vec(),
             },
         };
@@ -2513,14 +2551,14 @@ impl Pool {
 
     pub fn read(&mut self, ds: DsId, ino: Ino, off: u64, len: usize) -> Result<Vec<u8>, Error> {
         self.head(ds)?;
-        let Pool { io, heads, .. } = self;
+        let Pool { io, heads, ahead, exec, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         h.trusted()?;
         let st = Self::stat_in(io, h, ino)?;
         if st.ftype == FileType::Dir {
             return Err(Error::IsDir);
         }
-        if off >= st.size {
+        if off >= st.size || len == 0 {
             return Ok(Vec::new());
         }
         let end = st.size.min(off.saturating_add(len as u64));
@@ -2530,66 +2568,84 @@ impl Pool {
         // non la fine del sistema.
         let mut out: Vec<u8> = Vec::new();
         out.try_reserve_exact((end - off) as usize).map_err(|_| Error::TooBig)?;
-        // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
-        let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
-        let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
         let keys = h.keys.clone();
         let sums = h.seal.as_ref().map(|s| s.get(&ino).cloned().unwrap_or_default());
         let fk = Self::fkeys(io, h, ino)?;
-        let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, last + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
+        // Una lettura che non ci sta non passa dalla cache: butterebbe via tutto il resto.
+        let keep = end - off <= io.cache.max() as u64 / 4;
+        let more = if keep { ahead.next(ds, ino, off, end) as u64 } else { 0 };
+        let upto = (last + more).min((st.size - 1) / REC as u64);
+        let extents: BTreeMap<u64, Vec<u8>> = h.t()?.range(io, Key::new(ino, K_EXTENT, first), Key::new(ino, K_EXTENT, upto + 1))?.into_iter().map(|(k, v)| (k.off, v)).collect();
+        let mut recs: Vec<Option<Arc<Vec<u8>>>> = Vec::new();
+        // Da leggere: record e puntatore. Ciò che si chiede viene prima di ciò che si anticipa.
+        let mut want: Vec<(u64, BlockPtr)> = Vec::new();
         for rec in first..=last {
-            if let Some(b) = h.dirty.get(&(ino, rec)) {
-                recs.push(Ok(b.clone()));
-                raw.push(None);
-                continue;
-            }
-            match extents.get(&rec) {
-                None => {
-                    recs.push(Ok(Vec::new()));
-                    raw.push(None);
-                }
-                Some(v) => match val_ptr(v) {
-                    None => {
-                        recs.push(vopen(fk.as_ref(), rec, v[1..].to_vec()));
-                        raw.push(None);
-                    }
+            recs.push(match (h.dirty.get(&(ino, rec)), extents.get(&rec)) {
+                (Some(b), _) => Some(Arc::new(b.clone())),
+                (_, None) => Some(Arc::default()),
+                (_, Some(v)) => match val_ptr(v) {
+                    None => Some(Arc::new(vopen(fk.as_ref(), rec, v[1..].to_vec())?)),
                     Some(p) => {
-                        recs.push(Err(Error::Corrupt));
-                        raw.push(io.read_unverified(&p).map(|b| (p, b)));
-                        if raw.last().unwrap().is_none() {
-                            *raw.last_mut().unwrap() = Some((p, Vec::new()));
+                        let hit = if keep { io.cache.get(&p) } else { None };
+                        if hit.is_some() {
+                            io.touch_heat(&p);
+                        } else {
+                            want.push((rec, p));
+                        }
+                        match hit {
+                            Some(b) if fk.is_some() => Some(Arc::new(vopen(fk.as_ref(), rec, b.to_vec())?)),
+                            b => b,
                         }
                     }
                 },
+            });
+        }
+        if !want.is_empty() {
+            for rec in last + 1..=upto {
+                if let Some(p) = extents.get(&rec).and_then(|v| val_ptr(v)).filter(|p| !io.cache.has(p)) {
+                    want.push((rec, p));
+                }
             }
         }
+        // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
+        let ptrs: Vec<BlockPtr> = want.iter().map(|w| w.1).collect();
+        let mut raw = io.read_many(&ptrs);
+        let mut got: Vec<Option<Vec<u8>>> = alloc::vec![None; want.len()];
         {
             let k = keys.as_ref();
-            let tasks: Vec<crate::par::Job> = raw
-                .iter_mut()
-                .zip(recs.iter_mut())
-                .filter_map(|(r, o)| r.as_mut().map(|(p, b)| (p, b, o)))
+            let tasks: Vec<crate::par::Job> = ptrs
+                .iter()
+                .zip(raw.iter_mut())
+                .zip(got.iter_mut())
+                .filter_map(|((p, r), o)| r.take().map(|b| (p, b, o)))
                 .map(|(p, b, o)| {
                     Box::new(move || {
-                        if crate::io::verify(p, b) {
-                            *o = crate::io::decode(p, core::mem::take(b), k);
+                        if crate::io::verify(p, &b) {
+                            *o = crate::io::decode(p, b, k).ok();
                         }
                     }) as crate::par::Job
                 })
                 .collect();
-            self.exec.run(tasks);
+            exec.run(tasks);
+        }
+        for ((rec, p), b) in want.into_iter().zip(got) {
+            let b = match b {
+                Some(b) => b,
+                // Copia non valida o cifratura da verificare: lettura completa con riparazione. Ciò che si
+                // anticipava si vedrà quando serve.
+                None if rec <= last => io.read(&p, keys.as_ref())?,
+                None => continue,
+            };
+            let b = Arc::new(b);
+            if keep {
+                io.cache.put(&p, &b);
+            }
+            if rec <= last {
+                recs[(rec - first) as usize] = Some(if fk.is_some() { Arc::new(vopen(fk.as_ref(), rec, b.to_vec())?) } else { b });
+            }
         }
         for (i, rec) in (first..=last).enumerate() {
-            let buf = match core::mem::replace(&mut recs[i], Ok(Vec::new())) {
-                Ok(b) => b,
-                Err(e) if raw[i].is_none() => return Err(e),
-                // Copia non valida o cifratura da verificare: lettura completa con riparazione.
-                Err(_) => {
-                    let (p, _) = raw[i].as_ref().unwrap();
-                    self.io.read(p, keys.as_ref())?
-                }
-            };
-            let buf = if raw[i].is_some() { vopen(fk.as_ref(), rec, buf)? } else { buf };
+            let buf = recs[i].take().ok_or(Error::Corrupt)?;
             if sums.as_ref().is_some_and(|s| s.get(rec as usize) != Some(&seal::record(&buf, st.size, rec))) {
                 return Err(Error::BadSeal);
             }

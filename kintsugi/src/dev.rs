@@ -83,6 +83,8 @@ pub struct MemDev {
     /// Ritardo simulato per blocco letto (per i test del tiering: disco "lento").
     pub slow: bool,
     pub blocks_read: u64,
+    /// Comandi di lettura.
+    pub reads: u64,
     /// Scritture e barriere ancora servite prima del guasto (`None`: nessun guasto previsto).
     pub fail_after: Option<u64>,
 }
@@ -98,7 +100,7 @@ impl MemDev {
     }
 
     pub fn new(blocks: u64) -> Self {
-        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: false, blocks_read: 0, fail_after: None }
+        MemDev { durable: alloc::vec![0; blocks as usize * BS], pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: false, blocks_read: 0, reads: 0, fail_after: None }
     }
 
     fn view(&self, lba: u64, buf: &mut [u8]) {
@@ -143,7 +145,7 @@ impl MemDev {
     /// Immagine del disco dopo una caduta di corrente. Con `seed`, ogni scrittura in cache
     /// è persa, applicata intera o strappata (solo i primi settori), in ordine casuale.
     pub fn crash_image(&self, seed: u64) -> MemDev {
-        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: self.slow, blocks_read: 0, fail_after: None };
+        let mut img = MemDev { durable: self.durable.clone(), pending: Vec::new(), failed: false, writes: 0, flushes: 0, discarded: 0, slow: self.slow, blocks_read: 0, reads: 0, fail_after: None };
         let mut x = seed | 1;
         let mut rnd = move || {
             x ^= x << 13;
@@ -183,6 +185,7 @@ impl BlockDevice for MemDev {
         }
         self.view(lba, buf);
         self.blocks_read += (buf.len() / BS) as u64;
+        self.reads += 1;
         Ok(())
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {

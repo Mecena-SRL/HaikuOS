@@ -147,6 +147,12 @@ Chiudere una transazione per ogni file piccolo costa una decina di scritture e d
 - **`Pool::peek`** apre un disco solo per guardarlo: le scritture, anche quelle per riapplicare il registro, restano in memoria. La usa Dischi per ciò che si collega.
 - Il kernel lo vuota dopo 10 secondi di riposo.
 
+### Memoria dei dati letti (`src/cache.rs`)
+
+- **Record.** I record letti restano in memoria, aperti e verificati, fino a un tetto (`Pool::set_cache`; nel kernel 24 MB, niente con poca RAM). La politica è S3-FIFO: chi si legge una volta sola esce presto, quindi copiare un file enorme non butta via ciò che si usa spesso. La chiave è l'impronta del blocco: riscriverlo ne dà un'altra, non c'è niente da invalidare. Chiudere un volume cifrato svuota tutto; i record di una cassaforte restano cifrati anche in memoria.
+- **Lettura anticipata.** Chi legge un file in fila fa crescere la finestra da 2 a 32 record (2 MB). I blocchi vicini sullo stesso disco si leggono con un comando solo, fino a 1 MB. Un file di 16 MB letto a pezzi di 4 KB: da 65.542 blocchi in 4.096 comandi a 4.102 in 26 (`tests/cache.rs`).
+- **Nodi degli alberi.** Restavano tutti in memoria. Ora hanno un tetto (24 MB nel kernel): escono quelli puliti e non usati di recente; quelli modificati aspettano la transazione.
+
 ## 5. Funzioni e stato
 
 | Funzione | Stato | Test |

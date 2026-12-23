@@ -22,6 +22,7 @@ pub mod defrag;
 pub mod dev;
 pub mod enc;
 pub mod fs;
+pub mod cache;
 pub mod io;
 pub mod log;
 pub mod lz;

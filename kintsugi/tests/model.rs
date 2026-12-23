@@ -47,6 +47,7 @@ fn check(p: &mut Pool, fs: DsId, m: &BTreeMap<String, Vec<u8>>) {
 fn random_ops_against_model() {
     let disk = Shared::new(256 * 256);
     let mut p = Pool::format(vec![Box::new(disk.clone())], b"m").unwrap();
+    p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
     // Metà delle esecuzioni con thread veri: il commit e le letture parallele devono dare
     // esattamente lo stesso risultato.
     if std::env::var("KINTSUGI_SERIAL").is_err() {
@@ -127,6 +128,7 @@ fn random_ops_against_model() {
                     p.sync().unwrap();
                     drop(p);
                     p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"m").unwrap();
+                    p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
                     p.set_executor(Box::new(kintsugi::par::Threads::new(3)));
                 }
             }
@@ -156,6 +158,7 @@ fn random_access_rules_follow_the_folders() {
     type Own = BTreeMap<String, Vec<Ace>>;
     let disk = Shared::new(64 * 256);
     let mut p = Pool::format(vec![Box::new(disk.clone())], b"a").unwrap();
+    p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
     let fs = p.find("root").unwrap();
     let mut r = Rnd(std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0xACE5));
     // Percorso → regole proprie; le cartelle finiscono per «/».
@@ -205,6 +208,7 @@ fn random_access_rules_follow_the_folders() {
                 p.sync().unwrap();
                 drop(p);
                 p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"a").unwrap();
+                p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
             }
             _ => {}
         }
@@ -235,6 +239,7 @@ fn random_names_that_ignore_case() {
     let seed: u64 = std::env::var("KINTSUGI_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(44261);
     let disk = Shared::new(64 * 256);
     let mut p = Pool::format(vec![Box::new(disk.clone())], b"m").unwrap();
+    p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
     let pass = (seed % 2 == 1).then_some(&b"pw"[..]);
     let kdf = Some(argon2::Params { t: 1, m: 64, p: 1 });
     let fs = p.create_fs("w", FsOpts { passphrase: pass, kdf, ..Default::default() }).unwrap();
@@ -300,6 +305,7 @@ fn random_names_that_ignore_case() {
                 p.sync().unwrap();
                 drop(p);
                 p = Pool::mount(vec![Some(Box::new(disk.clone()))], b"m").unwrap();
+                p.set_cache(700 << 10, 8 << 15); // piccola: si riempie e si svuota di continuo
                 if let Some(k) = pass {
                     p.load_key(fs, k).unwrap();
                 }

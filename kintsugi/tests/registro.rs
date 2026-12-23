@@ -26,7 +26,9 @@ fn boxed(d: &[Shared]) -> Vec<Box<dyn BlockDevice>> {
     d.iter().map(|d| Box::new(d.clone()) as Box<dyn BlockDevice>).collect()
 }
 fn mount(d: &[Shared]) -> Pool {
-    Pool::mount(boxed(d).into_iter().map(Some).collect(), b"m").expect("il pool si monta sempre")
+    let mut p = Pool::mount(boxed(d).into_iter().map(Some).collect(), b"m").expect("il pool si monta sempre");
+    p.set_cache(300 << 10, 8 << 15);
+    p
 }
 /// Il disco com'è dopo la caduta: delle scritture senza barriera ne resta un sottoinsieme a caso.
 fn crash(d: &[Shared], seed: u64) -> Vec<Shared> {

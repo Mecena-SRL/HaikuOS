@@ -92,11 +92,13 @@ pub struct Node {
     pub kids: Vec<Child>,
     dirty: bool,
     orig: Option<BlockPtr>,
+    /// Usato dall'ultima volta che si è fatto posto (`Tree::shrink`).
+    used: bool,
 }
 
 impl Node {
     fn leaf() -> Node {
-        Node { level: 0, keys: Vec::new(), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None }
+        Node { level: 0, keys: Vec::new(), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None, used: true }
     }
     fn size(&self) -> usize {
         if self.level == 0 {
@@ -167,7 +169,7 @@ impl Node {
         if level > LEVEL_MAX || (level > 0 && n == 0) {
             return Err(Error::Corrupt);
         }
-        let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig) };
+        let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig), used: true };
         if level > 0 {
             for _ in 0..n {
                 node.keys.push(Key::dec(&mut r)?);
@@ -233,9 +235,13 @@ fn load<'a>(io: &mut Io, c: &'a mut Child, cfg: &Cfg) -> Result<&'a mut Node, Er
             return Err(Error::Corrupt);
         }
         *c = Child::Mem(Box::new(n));
+        io.nodes += 1;
     }
     match c {
-        Child::Mem(n) => Ok(n),
+        Child::Mem(n) => {
+            n.used = true;
+            Ok(n)
+        }
         Child::Disk(_) => unreachable!(),
     }
 }
@@ -253,7 +259,7 @@ fn split(n: &mut Node) -> (Key, Node) {
     } else {
         n.len() / 2
     };
-    let mut s = Node { level: n.level, keys: n.keys.split_off(m), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None };
+    let mut s = Node { level: n.level, keys: n.keys.split_off(m), vals: Vec::new(), kids: Vec::new(), dirty: true, orig: None, used: true };
     if n.level == 0 {
         s.vals = n.vals.split_off(m);
     } else {
@@ -291,6 +297,7 @@ fn insert_rec(io: &mut Io, n: &mut Node, k: Key, v: Vec<u8>, cfg: &Cfg, drops: &
         if let Some((sk, sn)) = sp {
             n.keys.insert(i + 1, sk);
             n.kids.insert(i + 1, Child::Mem(Box::new(sn)));
+            io.nodes += 1;
         }
         old
     };
@@ -487,7 +494,7 @@ impl Tree {
         if let Some((sk, sn)) = sp {
             let old_root = core::mem::replace(&mut self.root, Child::Disk(BlockPtr::default()));
             let level = sn.level + 1;
-            let nr = Node { level, keys: alloc::vec![Key::MIN, sk], vals: Vec::new(), kids: alloc::vec![old_root, Child::Mem(Box::new(sn))], dirty: true, orig: None };
+            let nr = Node { level, keys: alloc::vec![Key::MIN, sk], vals: Vec::new(), kids: alloc::vec![old_root, Child::Mem(Box::new(sn))], dirty: true, orig: None, used: true };
             self.root = Child::Mem(Box::new(nr));
         }
         Ok(old)
@@ -581,6 +588,29 @@ impl Tree {
         }
         let root = load(io, &mut self.root, &self.cfg)?;
         rec(io, root, &self.cfg, &mut self.drops)
+    }
+
+    /// Lascia i nodi puliti non usati dall'ultima volta (`all`: tutti quelli puliti). Ritorna quanti ne restano.
+    pub fn shrink(&mut self, all: bool) -> usize {
+        fn rec(n: &mut Node, all: bool) -> usize {
+            let mut left = 1;
+            for c in &mut n.kids {
+                if let Child::Mem(k) = c {
+                    match k.orig {
+                        Some(o) if !k.dirty && (all || !k.used) => *c = Child::Disk(o),
+                        _ => {
+                            k.used = false;
+                            left += rec(k, all);
+                        }
+                    }
+                }
+            }
+            left
+        }
+        match &mut self.root {
+            Child::Mem(n) => rec(n, all),
+            Child::Disk(_) => 0,
+        }
     }
 
     /// Libera la cache: tutta la memoria dei nodi puliti torna al disco.

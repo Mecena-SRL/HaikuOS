@@ -440,6 +440,10 @@ pub struct Io {
     pub log_copies: usize,
     /// Un disco ha rifiutato una scrittura.
     pub(crate) hurt: bool,
+    pub cache: crate::cache::Cache,
+    /// Nodi degli alberi in memoria (circa) e quanti se ne vogliono al massimo.
+    pub(crate) nodes: usize,
+    pub(crate) nodes_max: usize,
 }
 
 /// Blocco pronto da scrivere: contenuto memorizzato e puntatore senza indirizzi.
@@ -468,6 +472,9 @@ pub struct SuperBlock {
     pub devs: Vec<SbDev>,
     pub log: Option<crate::log::Log>,
 }
+
+/// Blocchi letti al massimo con un comando (1 MB).
+const RUN_MAX: u64 = 256;
 
 fn blocks_of(n: usize) -> usize {
     (n + BS - 1) / BS
@@ -602,6 +609,9 @@ impl Io {
             log: None,
             log_copies: 0,
             hurt: false,
+            cache: Default::default(),
+            nodes: 0,
+            nodes_max: usize::MAX,
             dropped: None,
         }
     }
@@ -1059,7 +1069,7 @@ impl Io {
     }
 
     /// Legge i byte memorizzati verificando l'impronta; ripara copie o colonne danneggiate.
-    fn touch_heat(&mut self, p: &BlockPtr) {
+    pub(crate) fn touch_heat(&mut self, p: &BlockPtr) {
         if p.kind == KIND_DATA {
             *self.heat.entry(p.id()).or_insert(0) += 1;
             if self.heat.len() > 1 << 20 {
@@ -1195,6 +1205,61 @@ impl Io {
             self.stats.fast_reads += 1;
         }
         self.read_at(d, p.psize as u64)
+    }
+
+    /// Come `read_unverified` per più blocchi: quelli vicini sullo stesso disco si leggono con un comando solo.
+    pub fn read_many(&mut self, ps: &[BlockPtr]) -> Vec<Option<Vec<u8>>> {
+        let mut out = Vec::with_capacity(ps.len());
+        while out.len() < ps.len() {
+            let rest = &ps[out.len()..];
+            let place = |io: &Io, p: &BlockPtr| {
+                let e = io.eff(p);
+                (e.parity == 0).then(|| (io.read_order(&e)[0], e.psize as u64))
+            };
+            let Some((at, mut n)) = place(self, &rest[0]) else {
+                out.push(self.read_unverified(&rest[0]));
+                continue;
+            };
+            let mut lens = alloc::vec![n];
+            for p in &rest[1..] {
+                match place(self, p) {
+                    Some((d, k)) if d.dev == at.dev && d.addr == at.addr + n && n + k <= RUN_MAX => {
+                        lens.push(k);
+                        n += k;
+                    }
+                    _ => break,
+                }
+            }
+            if lens.len() == 1 {
+                out.push(self.read_unverified(&rest[0]));
+                continue;
+            }
+            for p in &rest[..lens.len()] {
+                self.stats.reads += 1;
+                self.touch_heat(p);
+            }
+            if self.has_tiers() && self.tier_of(at.dev) == Tier::Fast {
+                self.stats.fast_reads += lens.len() as u64;
+            }
+            match self.read_at(at, n) {
+                Some(b) => {
+                    let mut b = &b[..];
+                    for k in lens {
+                        let (x, y) = b.split_at(k as usize * BS);
+                        out.push(Some(x.to_vec()));
+                        b = y;
+                    }
+                }
+                // Un settore rovinato nel mezzo non deve far perdere i vicini.
+                None => {
+                    for p in &rest[..lens.len()] {
+                        let b = self.read_unverified(p);
+                        out.push(b);
+                    }
+                }
+            }
+        }
+        out
     }
 
     // ---------- rilocazione ----------

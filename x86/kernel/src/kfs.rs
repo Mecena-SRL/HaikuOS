@@ -432,6 +432,12 @@ pub fn boot() {
             if crate::smp::online(1) {
                 p.set_executor(Box::new(crate::smp::FsExec));
             }
+            // Record letti e nodi degli alberi: con poca RAM solo i nodi che servono.
+            if crate::mem::big_heap() {
+                p.set_cache(24 << 20, 24 << 20);
+            } else {
+                p.set_cache(0, 256 << 10);
+            }
             let s = st();
             s.work = p.progress().map(|g| match g.leaving {
                 Some(n) => Work::Remove(n),
