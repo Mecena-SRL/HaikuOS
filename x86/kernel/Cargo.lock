@@ -545,6 +545,12 @@ dependencies = [
 [[package]]
 name = "haiku-bt"
 version = "0.1.0"
+dependencies = [
+ "aes",
+ "cmac",
+ "haiku-usb",
+ "p256",
+]
 
 [[package]]
 name = "haiku-calcolatrice"
@@ -664,6 +670,10 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-fatfs"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-fotocamera"
 version = "0.1.0"
 dependencies = [
@@ -740,6 +750,7 @@ dependencies = [
  "haiku-disks",
  "haiku-elfload",
  "haiku-engine",
+ "haiku-fatfs",
  "haiku-fusion",
  "haiku-gpu",
  "haiku-gpudrv",
@@ -754,6 +765,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
+ "haiku-ptp",
  "haiku-router",
  "haiku-sched",
  "haiku-serial",
@@ -882,6 +894,13 @@ version = "0.1.0"
 [[package]]
 name = "haiku-ps2"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ptp"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
 
 [[package]]
 name = "haiku-router"

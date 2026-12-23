@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use haudio::engine::Play;
 use haudio::midi::Msg;
 use haudio::smf::Song;
@@ -64,6 +64,17 @@ pub fn set_apri(f: Apri) {
     APRI.store(f as *mut (), Ordering::Release);
 }
 
+/// Qualcuno ascolta il microfono, chiunque sia: lo dice il motore, e il sistema lo mostra come la fotocamera.
+static REGISTRA: AtomicBool = AtomicBool::new(false);
+
+pub fn set_registra(si: bool) {
+    REGISTRA.store(si, Ordering::Relaxed);
+}
+
+pub fn registra() -> bool {
+    REGISTRA.load(Ordering::Relaxed)
+}
+
 pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
     let p = APRI.load(Ordering::Acquire);
     // SAFETY: ci scrive solo `set_apri`, una funzione di quel tipo.
@@ -73,7 +84,7 @@ pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
 /// Un file che dal nome e dai byte è un brano diventa `Kind::Audio`, coi suoi titoli.
 pub fn riconosci(nome: &str, b: Vec<u8>) -> Kind {
     let e = crate::app::estensione(nome);
-    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
+    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "ac3", "eac3", "ec3", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
         return Kind::Office(b);
     }
     let (ms, t) = if b.starts_with(b"MThd") {

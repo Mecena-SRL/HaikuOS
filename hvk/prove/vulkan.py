@@ -63,7 +63,7 @@ def _membro(m):
 def _vesti(t, v):
     """Un valore come lo vuole un campo: elenchi, dizionari e strutture diventano ciò che serve."""
     if isinstance(v, dict): return t(**v)
-    if hasattr(t, 'campo') and isinstance(v, (tuple, list)): return t(**{n: x for (n, _), x in zip(t._fields_, v)})
+    if hasattr(t, 'campo') and isinstance(v, (tuple, list)): return t(*v)
     if t is C.c_void_p and isinstance(v, (C.Structure, C.Array)): return C.cast(C.pointer(v), C.c_void_p)
     if isinstance(v, (list, tuple)) and issubclass(t, C.Array): return t(*[_vesti(t._type_, x) for x in v])
     if hasattr(t, '_type_') and issubclass(t, C._Pointer):
@@ -72,8 +72,8 @@ def _vesti(t, v):
         if isinstance(v, C.Array): return C.cast(v, t)
         if isinstance(v, C.Structure): return C.pointer(v)
     return v
-def _riempi(s, **k):
-    s.tiene = k
+def _riempi(s, *a, **k):
+    k = s.tiene = {**{n: v for (n, _), v in zip(s._fields_, a)}, **k}
     if s.mio: s.sType = costante(s.mio)
     for n, v in k.items():
         w = _vesti(s.campo[n], v); s.tiene[n] = (v, w); setattr(s, n, w)

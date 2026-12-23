@@ -816,6 +816,11 @@ impl Remote {
         self.wire.to.push(Order::Seek(t));
     }
 
+    /// Dopo `seek`: prima di partire una battuta di conteggio, che in `heard` si conta.
+    pub fn count_in(&mut self) {
+        self.wire.to.push(Order::Count);
+    }
+
     pub fn play(&mut self, key: u8, vel: u8) {
         self.prep.play(key, vel);
     }
@@ -963,7 +968,7 @@ impl Prep {
 /// Il brano con la sola traccia `i`, senza ciò che ha già registrato: ciò che serve per suonarla adesso.
 fn alone(song: &Song, i: usize) -> Song {
     let t = &song.tracks[i];
-    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
+    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), prove: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
     let master = Track { vol: song.master.vol, ..Track::new(Kind::Master, 0) };
     let Song { bpm, key, minor, sig, .. } = *song;
     Song { bpm, key, minor, sig, buses: song.buses.clone(), tracks: vec![bare(t)], master, samplers: song.samplers.clone(), stacks: song.stacks.clone(), ..Song::default() }

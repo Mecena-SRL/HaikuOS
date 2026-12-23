@@ -6,14 +6,14 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub enum Ev { Size(usize, i32, i32, u32), Close(usize), Enter(usize), Leave(usize), Move(f64, f64), Button(u32, bool), Wheel(f64, f64), Key(u32, bool), Mods(u32), Focus(usize, bool), Done(usize) }
-#[derive(Clone, Copy, PartialEq)] enum Kind { Registry, Buffer(usize), Seat, Pointer, Keyboard, Base, Xdg(usize), Top(usize), Popup(usize), Output, Device, Source, Offer, Sync, Quiet }
+pub enum Ev { Size(usize, i32, i32, u32), Close(usize), Enter(usize), Leave(usize), Move(f64, f64), Button(u32, bool), Wheel(f64, f64), Key(u32, bool), Mods(u32), Focus(usize, bool), Done(usize), Menus, Chosen(usize) }
+#[derive(Clone, Copy, PartialEq)] enum Kind { Registry, Buffer(usize), Seat, Pointer, Keyboard, Base, Xdg(usize), Top(usize), Popup(usize), Output, Device, Source, Offer, Sync, Menus, Quiet }
 struct Buf { id: u32, at: *mut u32, n: usize, w: i32, h: i32, busy: bool }
 /// Una superficie: finestra o menu.
 struct Pane { top: u32, xdg: u32, role: u32, popup: bool, ready: bool, bufs: Vec<Buf>, size: (i32, i32) }
 #[derive(Default)] struct Way {
     fd: i32, last: u32, ids: BTreeMap<u32, Kind>, globals: Vec<(u32, String, u32)>, input: Vec<u8>, fds: VecDeque<i32>, out: Vec<u8>, send: Vec<i32>, panes: BTreeMap<usize, Pane>, made: usize, events: VecDeque<Ev>,
-    comp: u32, shm: u32, seat: u32, base: u32, deco: u32, shapes: u32, data: u32, pointer: u32, keyboard: u32, shape: u32, device: u32, serial: u32, enter: u32, over: usize, front: usize, cursor: u32, done: u32,
+    comp: u32, shm: u32, seat: u32, base: u32, deco: u32, shapes: u32, data: u32, menus: u32, pointer: u32, keyboard: u32, shape: u32, device: u32, serial: u32, enter: u32, over: usize, front: usize, cursor: u32, done: u32,
     pub screen: (i32, i32), pub mods: u32, pub keys: BTreeMap<u32, Vec<char>>, pub repeat: (i32, i32), clip: String, source: u32, offers: Vec<(u32, bool)>, offer: u32,
 }
 static mut WAY: Option<Way> = None;
@@ -107,6 +107,9 @@ impl Way {
             // Gli stati: 1 ingrandita, 2 schermo intero, 3 la si sta allargando, 4 davanti.
             (Kind::Top(p), 0) => { let (w, h) = (a.u() as i32, a.u() as i32); let s = a.b().chunks_exact(4).fold(0, |o, c| o | 1 << c[0]); self.events.push_back(Ev::Size(p, w, h, s)); }
             (Kind::Top(p), 1) => self.events.push_back(Ev::Close(p)),
+            // I menu del programma stanno nella barra della scrivania: si sta per aprirli, o la persona ha scelto una voce.
+            (Kind::Menus, 0) => self.events.push_back(Ev::Menus),
+            (Kind::Menus, 1) => { let n = a.u() as usize; self.events.push_back(Ev::Chosen(n)); }
             (Kind::Popup(p), 1) => self.events.push_back(Ev::Done(p)),
             (Kind::Device, 0) => { let n = a.u(); self.ids.insert(n, Kind::Offer); self.offers.push((n, false)); }
             (Kind::Offer, 0) => { let t = a.s(); if t.starts_with("text/plain") || t == "UTF8_STRING" { if let Some(o) = self.offers.iter_mut().find(|o| o.0 == id) { o.1 = true; } } }
@@ -153,11 +156,11 @@ pub unsafe fn start() -> bool {
     w.say(1, 1, &[r]);
     w.turn();
     for (n, i, v) in core::mem::take(&mut w.globals) {
-        let (k, top) = match &*i { "wl_compositor" => (Kind::Quiet, 4), "wl_shm" => (Kind::Quiet, 1), "wl_seat" => (Kind::Seat, 5), "wl_output" => (Kind::Output, 2), "xdg_wm_base" => (Kind::Base, 3), "zxdg_decoration_manager_v1" | "wp_cursor_shape_manager_v1" => (Kind::Quiet, 1), "wl_data_device_manager" => (Kind::Quiet, 3), _ => continue };
+        let (k, top) = match &*i { "wl_compositor" => (Kind::Quiet, 4), "wl_shm" => (Kind::Quiet, 1), "wl_seat" => (Kind::Seat, 5), "wl_output" => (Kind::Output, 2), "xdg_wm_base" => (Kind::Base, 3), "zxdg_decoration_manager_v1" | "wp_cursor_shape_manager_v1" => (Kind::Quiet, 1), "wl_data_device_manager" => (Kind::Quiet, 3), "haiku_menu_v1" => (Kind::Menus, 1), _ => continue };
         let v = v.min(top);
         let id = w.id(k);
         w.put(Msg::new(r, 0).u(n).s(&i).u(v).u(id));
-        *match &*i { "wl_compositor" => &mut w.comp, "wl_shm" => &mut w.shm, "wl_seat" => &mut w.seat, "xdg_wm_base" => &mut w.base, "zxdg_decoration_manager_v1" => &mut w.deco, "wp_cursor_shape_manager_v1" => &mut w.shapes, "wl_data_device_manager" => &mut w.data, _ => continue } = id;
+        *match &*i { "wl_compositor" => &mut w.comp, "wl_shm" => &mut w.shm, "wl_seat" => &mut w.seat, "xdg_wm_base" => &mut w.base, "zxdg_decoration_manager_v1" => &mut w.deco, "wp_cursor_shape_manager_v1" => &mut w.shapes, "wl_data_device_manager" => &mut w.data, "haiku_menu_v1" => &mut w.menus, _ => continue } = id;
     }
     w.turn();
     if w.data != 0 && w.seat != 0 { w.device = w.id(Kind::Device); let (m, d, s) = (w.data, w.device, w.seat); w.say(m, 1, &[d, s]); }
@@ -261,6 +264,21 @@ pub unsafe fn zoom(p: usize, on: bool) { top(p, if on { 9 } else { 10 }, &[]); }
 pub unsafe fn full(p: usize, on: bool) { if on { top(p, 11, &[0]) } else { top(p, 12, &[]) } }
 pub unsafe fn small(p: usize) { top(p, 13, &[]); }
 pub unsafe fn drag(p: usize) { let (s, n) = (way().seat, way().serial); top(p, 5, &[s, n]); }
+/// La scrivania mostra lei i menu; ed eccoli, una riga per voce (`screen::Item::all` nel cuscinetto).
+pub unsafe fn bar() -> bool { way().menus != 0 }
+pub unsafe fn menus(t: &str) {
+    let y = way();
+    let (m, mut t) = (y.menus, t);
+    // Un messaggio di Wayland non supera i 64 KB.
+    loop {
+        let e = (0..=t.len().min(30000)).rev().find(|&i| t.is_char_boundary(i)).unwrap_or(0);
+        let (a, b) = t.split_at(e);
+        y.put(Msg::new(m, 1).u(!b.is_empty() as u32).s(a));
+        t = b;
+        if b.is_empty() { break; }
+    }
+    y.flush();
+}
 /// La forma del puntatore, coi numeri di `wp_cursor_shape`; 0 lo nasconde.
 pub unsafe fn cursor(c: u32) { way().cursor(c); }
 

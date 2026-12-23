@@ -93,7 +93,7 @@ static mut MONO: core::mem::MaybeUninit<Monolith> = core::mem::MaybeUninit::unin
 static MONO_READY: AtomicBool = AtomicBool::new(false);
 
 /// Monolite sotto lucchetto: i thread delle app possono chiamarlo da più core.
-fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
+pub(crate) fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
     while LOCK.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
@@ -379,7 +379,10 @@ fn close(app: u8) {
 fn free(app: u8) {
     // SAFETY: nessun thread dell'app è vivo.
     unsafe { (*addr_of_mut!(CTX))[app as usize] = [None; MAX_THREADS] };
-    with_mono(|m| m.fault(app));
+    with_mono(|m| {
+        crate::usersnd::end(app);
+        m.fault(app);
+    });
 }
 
 /// Timer con un thread in ring 3. Core 0: timer APIC del sistema, turni da `SLICE_TICKS`.
@@ -847,6 +850,7 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u64)> {
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
     MONO_READY.store(true, Ordering::Release);
+    with_mono(|m| m.sound = crate::usersnd::player);
     // SAFETY: simboli delle app di prova definiti sopra.
     let (good, peek, cli, bad) = unsafe {
         ((&app_good, &app_good_end), (&app_peek, &app_peek_end), (&app_cli, &app_cli_end), (&app_badptr, &app_badptr_end))
@@ -1352,6 +1356,52 @@ pub fn fili_selftest() -> Result<(u32, u64, u64), &'static str> {
         return Err("chiusura");
     }
     r
+}
+
+/// App di prova per il suono (`apps/suono`).
+static SUONO: &[u8] = include_bytes!("../../../apps/bin/suono-x86_64.elf");
+
+/// Un'app isolata suona per un secondo da un tubo di venti millisecondi, svegliata dalla scheda, e poi registra: senza
+/// il permesso del microfono non ci riesce, e nessuna delle due volte va oltre la sua quota. Restituisce il ritardo
+/// (µs), quante volte il tubo si è vuotato e i fotogrammi registrati, o il passo mancato.
+pub fn suono_selftest() -> Result<(u64, u64, u64), &'static str> {
+    use haiku_caps::Caps;
+    const APP: u8 = 2;
+    let at = |i: usize| userland::data_u64(&mut space(APP), userland::SUONO + 8 * i as u64);
+    let run = |caps: Caps| {
+        let lay = userland::layout(SUONO, haiku_elfload::EM_X86_64).ok_or("file")?;
+        // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+        if !load_at(APP, "suono", &AppManifest { caps, ..TEST_APP }, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
+            return Err("memoria");
+        }
+        let entry = space(APP).load_elf(SUONO, haiku_elfload::EM_X86_64, &[0xCC]).ok_or("file")?;
+        if !crate::cpumk::launch(APP, 1, entry) {
+            return Err("non parte");
+        }
+        let t0 = crate::timer::now_us();
+        while at(0) != 9 {
+            crate::cpumk::organize();
+            crate::snd::poll();
+            if crate::timer::now_us() > t0 + 10_000_000 {
+                return Err(["non apre", "non suona", "non registra", "quota", "non finisce"][at(0).min(4) as usize]);
+            }
+        }
+        if at(1) != 48_000 || at(5) != 1 {
+            return Err(if at(5) != 1 { "oltre la quota" } else { "fotogrammi" });
+        }
+        Ok((at(2), at(3), at(4)))
+    };
+    let mut both = || {
+        if run(Caps::AUDIO)?.2 != 0 {
+            return Err("microfono senza permesso");
+        }
+        iso_end(APP);
+        run(Caps::AUDIO.union(Caps::MIC))
+    };
+    let r = both();
+    iso_end(APP);
+    crate::snd::poll();
+    if r.is_ok() && !(crate::usersnd::quiet() && idle()) { Err("chiusura") } else { r }
 }
 
 /// Prova d'avvio di un'app isolata vera (`apps/punto`) come la usa la scrivania: disegna senza occupare il
