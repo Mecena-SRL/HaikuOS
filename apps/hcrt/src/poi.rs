@@ -4,7 +4,7 @@
 use crate::k32::{err, LocalAlloc};
 use crate::shell::{CopySid, GetLengthSid};
 use crate::*;
-use alloc::format;
+use alloc::{format, vec};
 use core::ptr::copy_nonoverlapping as copy;
 
 #[link(name = "kernel32")]
@@ -12,6 +12,8 @@ extern "system" {
     #[allow(clashing_extern_declarations)]
     fn GetModuleFileNameA(m: usize, o: *mut u8, n: u32) -> u32;
     fn GetTickCount64() -> u64;
+    #[allow(clashing_extern_declarations)]
+    fn CreateEventW(s: usize, manual: i32, on: i32, n: *const u16) -> usize;
 }
 
 /// Funzioni con una risposta sola, che siano gli argomenti quali vogliono: su Windows a 64 bit li toglie chi chiama.
@@ -32,7 +34,7 @@ sempre! {
         SetWindowDisplayAffinity SymInitialize SymCleanup SymSetSearchPathW WinHttpCloseHandle WinHttpSetTimeouts CertControlStore
         CertAddStoreToCollection CryptMsgClose DwmFlush;
     // Zero è «tutto bene».
-    0 => RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket RoInitialize RoUninitialize
+    0 => RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket
         EventUnregister EventWrite EventWriteTransfer EventSetInformation UnregisterTraceGuids TraceEvent GetTraceLoggerHandle GetTraceEnableFlags
         GetTraceEnableLevel SetSecurityInfo SetNamedSecurityInfoW NotifyWinEvent DdeInitializeW DdeUninitialize SymSetOptions FreeAddrInfoExW
         FreeMibTable SetProcessDpiAwareness UiaRaiseAutomationEvent UiaRaiseAutomationPropertyChangedEvent UiaRaiseStructureChangedEvent
@@ -79,7 +81,7 @@ sempre! {
     -1i32 as usize => JetAttachDatabase2W JetBeginSessionW JetCloseTable JetCreateInstanceW JetGetTableColumnInfoW JetInit JetMove
         JetOpenDatabaseW JetOpenTableW JetRetrieveColumn JetSetSystemParameterW JetTerm DeviceCapabilitiesW;
     usize::MAX => SetupDiCreateDeviceInfoList SetupDiOpenDevRegKey;
-    { err(10108); -1i32 as usize } => WSALookupServiceBeginW WSALookupServiceNextW WSALookupServiceEnd WSASetServiceW WSADuplicateSocketW
+    { err(10108); -1i32 as usize } => WSASetServiceW WSADuplicateSocketW
         WSAEnumNameSpaceProvidersW WSCEnumProtocols WSCGetProviderPath;
     0xC000_0002 => CallNtPowerInformation LsaConnectUntrusted LsaLogonUser;
     0x8028_400F => Tbsi_GetDeviceInfo Tbsip_Submit_Command;
@@ -90,7 +92,7 @@ sempre! {
     NIENTE_3D => CreateDXGIFactory CreateDXGIFactory1 CreateDXGIFactory2 D3D11CreateDevice D3D12CreateDevice DCompositionCreateDevice
         DCompositionCreateSurfaceHandle;
     NON_C_E => RoActivateInstance RoGetActivationFactory CoGetClassObject;
-    NON_FATTO => ActivateAudioInterfaceAsync SHILCreateFromPath QISearch VarCmp VariantCompare DWriteCreateFactory MFCreateAlignedMemoryBuffer MFCreateAsyncResult MFCreateAttributes MFCreateDXGIDeviceManager MFCreateDXGISurfaceBuffer
+    NON_FATTO => ActivateAudioInterfaceAsync SHILCreateFromPath QISearch VarCmp VariantCompare MFCreateAlignedMemoryBuffer MFCreateAsyncResult MFCreateAttributes MFCreateDXGIDeviceManager MFCreateDXGISurfaceBuffer
         MFCreateEventQueue MFCreateMediaBufferWrapper MFCreateMediaEvent MFCreateMediaType MFCreateMemoryBuffer MFCreatePresentationDescriptor
         MFCreateSample MFCreateStreamDescriptor MFCreateWaveFormatExFromMFMediaType MFFrameRateToAverageTimePerFrame
         MFInitMediaTypeFromWaveFormatEx MFLockDXGIDeviceManager MFUnlockDXGIDeviceManager MFSerializeAttributesToStream MFStartup MFTEnumEx
@@ -100,6 +102,13 @@ sempre! {
         SHGetPropertyStoreForWindow SHOpenFolderAndSelectItems SHOpenWithDialog AssocCreate CoInternetCreateSecurityManager
         NdfCreateWebIncident NdfExecuteDiagnosis DwmGetCompositionTimingInfo AccessibleChildren UiaGetReservedMixedAttributeValue
         UiaGetReservedNotSupportedValue PrintDlgExW;
+}
+
+/// Chi è: l'autorità e i numeri che seguono (`S-1-5-32-545`).
+fn sid(auth: u8, v: &[u32]) -> Vec<u8> {
+    let mut o = vec![1, v.len() as u8, 0, 0, 0, 0, 0, auth];
+    v.iter().for_each(|x| o.extend(x.to_le_bytes()));
+    o
 }
 
 /// `ACL`: revisione, misura, quante voci. Ogni voce comincia col tipo, i segni e la sua misura.
@@ -150,6 +159,9 @@ k! {
     }
     fn ConvertStringSidToSidW(t: *const u16, o: *mut *mut u8) -> i32 {
         let t = String::from_utf16_lossy(units(t));
+        // I nomi corti di chi c'è su ogni computer: tutti, amministratori, utenti, il sistema…
+        const CORTI: [(&str, &str); 14] = [("WD", "1-0"), ("CO", "3-0"), ("OW", "3-4"), ("IU", "5-4"), ("AU", "5-11"), ("RC", "5-12"), ("SY", "5-18"), ("LS", "5-19"), ("NS", "5-20"), ("BA", "5-32-544"), ("BU", "5-32-545"), ("AC", "15-2-1"), ("LW", "16-4096"), ("ME", "16-8192")];
+        let t = CORTI.iter().find(|c| c.0 == t).map_or(t, |c| format!("S-1-{}", c.1));
         let mut n = t.split('-').skip(2).map_while(|x| x.parse::<u64>().ok());
         let Some(auth) = n.next().filter(|_| t.starts_with("S-1-")) else { return err(1337) as i32 };
         let v: Vec<u64> = n.take(15).collect();
@@ -161,12 +173,46 @@ k! {
         1
     }
     fn AllocateLocallyUniqueId(o: *mut usize) -> i32 { static N: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1000); *o = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed); 1 }
-    fn DuplicateTokenEx(t: usize, _a: u32, _s: usize, _l: i32, _k: i32, o: *mut usize) -> i32 { *o = t; 1 }
+    // Il gettone di un processo: qui c'è una persona sola, che non è amministratore. Quello che dice sta in `GetTokenInformation`.
+    fn OpenProcessToken(_p: usize, _a: u32, o: *mut usize) -> i32 { *o = CreateEventW(0, 1, 0, core::ptr::null()); (*o != 0) as i32 }
+    fn DuplicateTokenEx(t: usize, _a: u32, _s: usize, _l: i32, _k: i32, o: *mut usize) -> i32 { DuplicateHandle(usize::MAX, t, usize::MAX, o, 0, 0, 2) }
+    fn GetTokenInformation(_t: usize, class: i32, b: *mut u8, n: u32, need: *mut u32) -> i32 {
+        let (me, all) = (sid(5, &[21, 1_004_336_348, 1_177_238_915, 682_003_330, 1001]), sid(1, &[0]));
+        // `SID_AND_ATTRIBUTES`: dove sta il nome, i segni; i nomi vengono dopo.
+        let list = |head: usize, v: &[(Vec<u8>, u32)]| {
+            let (mut o, mut at) = (vec![0; head], b as usize + head + 16 * v.len());
+            for (s, a) in v { o.extend(at.to_le_bytes()); o.extend((*a as u64).to_le_bytes()); at += s.len(); }
+            v.iter().for_each(|x| o.extend(&x.0));
+            o
+        };
+        let num = |v: u32| v.to_le_bytes().to_vec();
+        let one = |s: Vec<u8>| { let mut o = (b as usize + 8).to_le_bytes().to_vec(); o.extend(s); o };
+        let v = match class {
+            1 => list(0, &[(me, 0)]),
+            // Utenti, tutti, e chi è entrato adesso.
+            2 => { let mut o = list(8, &[(sid(5, &[32, 545]), 7), (all, 7), (sid(5, &[5, 0, 1]), 0xC000_0007)]); o[0] = 3; o }
+            // `SeChangeNotifyPrivilege`, che hanno tutti.
+            3 => [1u32, 23, 0, 3].iter().flat_map(|x| x.to_le_bytes()).collect(),
+            4 => one(me),
+            5 => one(sid(5, &[21, 1_004_336_348, 1_177_238_915, 682_003_330, 513])),
+            6 | 11 | 30 | 31 => vec![0; 8],
+            8 | 12 | 18 => num(1),
+            10 => { let mut o = vec![0; 56]; o[8] = 1; o[24] = 1; o }
+            // Elevato, con limiti, virtuale, con accesso all'interfaccia, chiuso in un contenitore: no.
+            20 | 21 | 23 | 24 | 26 | 29 | 40 => num(0),
+            25 => list(0, &[(sid(16, &[8192]), 0x60)]),
+            27 => num(3),
+            39 => { let mut o = vec![0; 16]; o[0] = 1; o }
+            _ => return err(87) as i32,
+        };
+        if !need.is_null() { *need = v.len() as u32; }
+        if b.is_null() || (n as usize) < v.len() { return err(122) as i32; }
+        copy(v.as_ptr(), b, v.len());
+        1
+    }
     fn EventRegister(_g: usize, _f: usize, _c: usize, h: *mut usize) -> u32 { *h = 1; 0 }
     fn RegisterTraceGuidsW(_f: usize, _c: usize, _g: usize, _n: u32, _t: usize, _m: usize, _r: usize, h: *mut usize) -> u32 { *h = 1; 0 }
     fn CoRegisterInitializeSpy(_s: usize, o: *mut usize) -> i32 { *o = 1; 0 }
-    /// Un filo con COM semplice, com'è chi disegna finestre.
-    fn CoGetApartmentType(t: *mut i32, q: *mut i32) -> i32 { (*t, *q) = (3, 0); 0 }
     fn NetGetAadJoinInformation(_t: usize, o: *mut usize) -> i32 { *o = 0; 0 }
     fn SHQueryUserNotificationState(o: *mut i32) -> i32 { *o = 5; 0 }
     fn GetPointerDevices(n: *mut u32, _o: usize) -> i32 { *n = 0; 1 }

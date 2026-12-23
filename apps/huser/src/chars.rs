@@ -69,6 +69,7 @@ w! {
     fn CharToOemA(s: *const u8, o: *mut u8) -> i32 { core::ptr::copy(s, o, bytes(s).len() + 1); 1 }
     fn OemToCharA(s: *const u8, o: *mut u8) -> i32 { CharToOemA(s, o) }
     fn CharToOemBuffA(s: *const u8, o: *mut u8, n: u32) -> i32 { core::ptr::copy(s, o, n as usize); 1 }
+    fn CharToOemBuffW(s: *const u16, o: *mut u8, n: u32) -> i32 { let b = narrow(core::slice::from_raw_parts(s, n as usize)); copy(&b, o, n as usize); 1 }
     fn OemToCharBuffA(s: *const u8, o: *mut u8, n: u32) -> i32 { CharToOemBuffA(s, o, n) }
     fn CharToOemW(s: *const u16, o: *mut u8) -> i32 { let b = narrow(units(s)); copy(&b, o, b.len() + 1); 1 }
     fn OemToCharW(s: *const u8, o: *mut u16) -> i32 { let b = wide(bytes(s)); copy(&b, o, b.len() + 1); 1 }

@@ -190,12 +190,12 @@ pub fn schermo<F: Fake>() {
 /// una volta. Se succede tre volte di fila si rinuncia.
 pub fn senza_fine<F: Fake>() {
     for (f, mut g, lines) in each::<F>() {
-        let mems = [(); 6].map(|_| g.alloc(4000, Heap::Local).unwrap());
+        let mems = [(); 8].map(|_| g.alloc(4000, Heap::Local).unwrap());
         f.fuse(3);
         for (i, m) in mems.iter().enumerate() {
             g.submit(0, &[Cmd::Fill { dst: all(*m, 1000), value: i as u32 + 1 }], &[], Point { line: 0, value: i as u64 + 1 }).unwrap();
         }
-        assert_eq!(until(&mut g, lines, Point { line: 0, value: 6 }), [BUDGET], "{}", f.name());
+        assert_eq!(until(&mut g, lines, Point { line: 0, value: 8 }), [BUDGET], "{}", f.name());
         assert_eq!(f.restarts(), 1);
         assert!(f.notes()[0].contains("all'invio 4")); // il primo è del driver
         for (i, m) in mems.iter().enumerate() {

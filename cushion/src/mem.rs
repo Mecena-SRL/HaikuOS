@@ -1,5 +1,6 @@
 //! Memoria di un processo Linux: zone (`mmap`, `brk`, stack) e pagine vere solo dove servono. Le pagine
 //! dei file si dividono fra i processi e si copiano alla prima scrittura, come dopo una `fork`.
+use crate::win::image::Image;
 use crate::{EFAULT, EINVAL, ENOMEM};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -96,6 +97,9 @@ pub struct Mem {
     pages: BTreeMap<u64, Rc<Page>>,
     /// Le zone in comune: dove cominciano, e da che punto.
     zones: BTreeMap<u64, (Rc<Zone>, u64)>,
+    /// I programmi e le librerie di Windows, da dove cominciano; e quante delle loro pagine sono ancora in comune con gli altri.
+    images: BTreeMap<u64, Rc<Image>>,
+    common: usize,
     /// Indirizzi la cui pagina va rimessa nelle tabelle della CPU (`Machine::map`).
     pub dirty: Vec<u64>,
     /// Pagine di zone scrivibili ed eseguibili che adesso si eseguono: le altre adesso si scrivono (`entry`).
@@ -108,6 +112,8 @@ pub struct Mem {
     /// Fine dello stack; sotto `top` vanno le zone nuove.
     pub stack: u64,
     pub top: u64,
+    /// I posti liberi cominciano a un multiplo di questo, se non è zero.
+    pub grain: u64,
     /// Pagine vere al massimo.
     pub max: usize,
     /// Risposte per pagine ancora da leggere da un file: ci vanno appena arrivano.
@@ -145,11 +151,10 @@ impl Mem {
         let (s, e) = Self::span(a, len)?;
         self.cut(s);
         self.cut(e);
+        self.discard(a, len)?;
         let gone: Vec<u64> = self.areas.range(s..e).map(|x| *x.0).collect();
         gone.iter().for_each(|k| _ = (self.areas.remove(k), self.zones.remove(k)));
-        let gone = self.mapped_in(s, e);
-        gone.iter().for_each(|k| drop(self.pages.remove(k)));
-        self.dirty.extend(gone);
+        self.images.retain(|_, i| i.base < s || i.base + i.len > e);
         Ok(())
     }
 
@@ -164,14 +169,15 @@ impl Mem {
     /// Posto libero per `len` byte, dall'alto in giù sotto `top`.
     pub fn free(&self, len: u64, top: u64) -> Result<u64, i64> {
         let len = up(len).filter(|&l| l > 0 && l < HIGH - LOW).ok_or(ENOMEM)?;
+        let under = |hi: u64| hi.checked_sub(len).map_or(0, |a| a & !(self.grain.max(PAGE) - 1));
         let mut hi = top;
         for (&s, a) in self.areas.range(..top).rev() {
-            if hi >= a.end && hi - a.end >= len {
+            if under(hi) >= a.end {
                 break;
             }
             hi = hi.min(s);
         }
-        hi.checked_sub(len).filter(|&a| a >= LOW).ok_or(ENOMEM)
+        Some(under(hi)).filter(|&a| a >= LOW).ok_or(ENOMEM)
     }
 
     /// Vero se `[a, a+len)` è tutto libero.
@@ -206,6 +212,23 @@ impl Mem {
         if let Some(x) = self.areas.get_mut(&a) {
             x.file = Some((file, a.wrapping_sub(off)));
         }
+    }
+
+    /// La zona nata adesso ad `i.base` è l'immagine `i` del file `file`.
+    pub fn show(&mut self, i: Rc<Image>, file: u64) {
+        self.back(i.base, file, 0);
+        self.images.insert(i.base, i);
+    }
+
+    /// L'immagine di cui `a` fa parte.
+    pub fn image(&self, a: u64) -> Option<&Rc<Image>> {
+        self.area(a)?.file?;
+        self.images.range(..=a).next_back().map(|x| x.1).filter(|i| a - i.base < i.len)
+    }
+
+    /// Una pagina di un'immagine, che gli altri possono avere uguale.
+    pub fn put_common(&mut self, a: u64, p: Rc<Page>) {
+        self.common += self.put(a, p).is_ok() as usize;
     }
 
     /// La zona nata adesso ad `a` è un pezzo di `z`, dal punto `off`.
@@ -270,9 +293,11 @@ impl Mem {
         if let Some((z, _)) = self.zone(a).filter(|_| need & W != 0) {
             z.wrote.set(true);
         }
+        let image = need & W != 0 && self.image(a).is_some();
         let p = self.pages.get_mut(&a).ok_or(EFAULT)?;
         if need & W != 0 && !area.shared && Rc::strong_count(p) > 1 {
             *p = Rc::new((**p).clone());
+            self.common -= image as usize;
             self.dirty.push(a);
         }
         Ok(p)
@@ -489,6 +514,9 @@ impl Mem {
     pub fn discard(&mut self, a: u64, len: u64) -> Result<(), i64> {
         let (s, e) = Self::span(a, len)?;
         let gone = self.mapped_in(s, e);
+        if self.common > 0 {
+            self.common -= gone.iter().filter(|k| self.image(**k).is_some() && self.pages.get(k).is_some_and(|p| Rc::strong_count(p) > 1)).count();
+        }
         gone.iter().for_each(|k| drop(self.pages.remove(k)));
         self.dirty.extend(gone);
         Ok(())
@@ -523,6 +551,11 @@ impl Mem {
     /// Pagine vere in uso.
     pub fn used(&self) -> usize {
         self.pages.len()
+    }
+
+    /// Quelle che ha solo questo processo.
+    pub fn own(&self) -> usize {
+        self.pages.len() - self.common
     }
 }
 
