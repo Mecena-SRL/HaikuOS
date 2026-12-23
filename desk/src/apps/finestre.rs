@@ -82,8 +82,10 @@ struct Programma {
     modi: Mods,
 }
 
-/// Chi è fatto con Chromium (Chrome, Edge, WhatsApp): senza la sua sandbox (c'è la nostra), e disegnato dal processore.
-const CROMO: &str = "--no-sandbox --disable-gpu --disable-crashpad-for-testing --no-first-run --no-default-browser-check";
+/// Chi è fatto con Chromium (Chrome, Edge, WhatsApp): senza la sua sandbox (c'è la nostra) e senza l'avviso che lo dice
+/// (`--test-type`), disegnato dal processore dentro il processo che ha la finestra; e i suoi processi si aspettano a
+/// vicenda anche su un computer lento.
+const CROMO: &str = "--no-sandbox --test-type --disable-gpu --in-process-gpu --disable-crashpad-for-testing --ipc-connection-timeout=300 --no-first-run --no-default-browser-check";
 
 impl Programma {
     fn turno(&mut self, cx: &mut Ctx) {

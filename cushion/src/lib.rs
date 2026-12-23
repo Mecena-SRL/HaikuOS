@@ -336,6 +336,8 @@ pub struct Session {
     /// Pagine dei file già lette: (file, pagina).
     cache: Cache,
     maps: Maps,
+    /// I programmi e le librerie di Windows che qualcuno tiene in memoria.
+    images: win::image::Pool,
     /// Pipe in cui è passato un socket.
     flying: Vec<alloc::rc::Weak<RefCell<Pipe>>>,
     /// Oltre queste pagine si guarda quali non usa più nessuno.
@@ -386,7 +388,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -485,6 +487,11 @@ impl Session {
         self.procs.values_mut().for_each(|p| p.mem.max = pages);
     }
 
+    /// Pagine vere di tutti: quelle in comune una volta sola.
+    fn pages(&self) -> usize {
+        self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
+    }
+
     /// Un turno del thread `t`. Falso se aspetta.
     fn go(&mut self, m: &mut dyn Machine, w: &mut World, t: usize, end: u64) -> bool {
         let (tid, pid) = (self.tasks[t].tid, self.tasks[t].pid);
@@ -492,8 +499,12 @@ impl Session {
         if self.procs.values().any(|p| p.vfork == Some(pid)) {
             return false;
         }
-        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.procs.values().map(|p| p.mem.used()).sum::<usize>() > s.max_pages;
+        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.pages() > s.max_pages;
         if self.cache.len() > self.cache_max || full(self, m) {
+            self.images.borrow_mut().retain(|i| i.upgrade().is_some_and(|i| {
+                i.trim();
+                true
+            }));
             self.cache.retain(|_, p| Rc::strong_count(p) > 1);
             self.cache_max = 8192.max(self.cache.len() * 2);
         }
@@ -518,7 +529,7 @@ impl Session {
                     p.space = m.space().unwrap_or(u32::MAX);
                 }
                 if p.win.is_some() {
-                    win::Win::tick(&mut p.mem, w);
+                    win::Win::tick(&mut p.mem, w, m.tsc());
                 }
                 let mut d = core::mem::take(&mut p.mem.dirty);
                 d.sort_unstable();
@@ -741,7 +752,7 @@ impl Session {
 
     /// Memoria vera in uso, in KB (pagine divise contate una volta per processo).
     pub fn ram_kb(&self) -> usize {
-        self.procs.values().map(|p| p.mem.used() * 4).sum()
+        self.pages() * 4
     }
 
     /// Cartella o file di `path` da `cwd`, seguendo i collegamenti (l'ultimo solo se `follow`).
@@ -819,7 +830,7 @@ impl Session {
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
     fn fetch(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
-        if mem.file(a).is_none() {
+        if mem.file(a).is_none() || win::image::Image::bring(w, mem, a) {
             return;
         }
         for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
