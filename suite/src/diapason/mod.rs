@@ -15,6 +15,7 @@ pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
 pub mod prove;
+pub mod segni;
 pub mod sound;
 pub mod studio;
 pub mod tools;
@@ -231,6 +232,8 @@ pub struct Track {
     pub regions: Vec<Region>,
     /// Le prove registrate, una riga per prova: `regions` è la voce unica che se ne fa.
     pub prove: Vec<Vec<Region>>,
+    /// I colori passati sulle prove.
+    pub segni: Vec<segni::Segno>,
     /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
     pub fxs: Vec<Slot>,
     /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
@@ -290,6 +293,7 @@ impl Track {
             show_auto: false,
             regions: Vec::new(),
             prove: Vec::new(),
+            segni: Vec::new(),
             fxs: Vec::new(),
             sampler: None,
             stack: 0,
@@ -631,6 +635,7 @@ impl Song {
                 s += &format!("cartella {}\n", i + 1);
                 v.iter().for_each(|r| s += &region_text(r));
             }
+            t.segni.iter().for_each(|x| s += &format!("segno {} {} {} {}\n", x.prova, x.da, x.a, x.voto));
         }
         if !self.live.cells.is_empty() || self.live != Live::default() {
             s += &format!("live {} {}\n", self.live.quant, self.live.scenes);
@@ -771,6 +776,12 @@ impl Song {
                         t.prove.resize(k.max(t.prove.len()), Vec::new());
                         fila = k;
                     }
+                }
+                "segno" => {
+                    let v = nums().map_err(|_| bad(l))?;
+                    let (prova, voto, da) = (n(0, &v, 1, 99) as u8, n(3, &v, 1, 3) as u8, n(1, &v, 0, (MAX_BARS * 64 * TPQ) as i64) as u32);
+                    let x = segni::Segno { prova, da, a: n(2, &v, da as i64 + 1, (MAX_BARS * 64 * TPQ) as i64 + 1) as u32, voto };
+                    track(&mut song, cur).into_iter().for_each(|t| t.segni.push(x));
                 }
                 "prova" => {
                     let k = n(0, &nums().map_err(|_| bad(l))?, 0, 99) as u8;
