@@ -20,7 +20,7 @@ fn main() {
         let pixel = (w.next_multiple_of(8) * h.next_multiple_of(8)) as usize;
         let (colore, fondo, immagine) = (1 << 22, 1 << 23, 1 << 16);
         let mut b = Banco::nuovo(1 << 24, 1 << 26, true);
-        let p = Programma::nuovo(&mut b.gpu, &Cubo(come), Fila::Sciolti, &[Uscita::nuova(Formato::BGRA8)]).unwrap();
+        let p = Programma::nuovo(&mut b.gpu, &Cubo(come), &[Uscita::nuova(Formato::BGRA8)]).unwrap();
         let mem = b.mem();
         let d = scacchiera(mem, immagine, 128);
         mem[..16].copy_from_slice(&matrice(0.7, 0.5, lontano, w as f32 / h as f32).map(f32::to_bits));

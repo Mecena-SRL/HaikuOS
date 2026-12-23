@@ -1,6 +1,6 @@
 //! Copie fra immagini e memorie, pulizie, ingrandimenti: programmi nostri, tradotti la prima volta che servono.
 use crate::comandi::{comandi, Comandi, Passo};
-use crate::immagini::{piani, resto, Immagine, Piano, Tessuto};
+use crate::immagini::{piani, resto, Bersaglio, Immagine, Piano, Tessuto};
 use crate::istanza::Dispositivo;
 use crate::memoria::Buffer;
 use crate::vk::*;
@@ -17,8 +17,9 @@ use haiku_gpu::AtomOp::{And, Or};
 pub enum Interno {
     /// Pixel da un posto all'altro. Ognuno dei due è a blocchi, o riga per riga; un pixel ha tanti byte, o è una profondità a 16 bit.
     Copia { blocchi: [bool; 2], byte: u32, sedici: bool },
-    /// Quattro parole, da capo.
+    /// Quattro parole, da capo: in tutta una memoria, o in un rettangolo di pixel di tante parole.
     Tinta,
+    Area(u32),
     /// Un rettangolo ingrandito o rimpicciolito.
     Stira { da: VkFormat, a: VkFormat, aspetto: VkImageAspectFlags, sfuma: bool, solida: bool },
 }
@@ -89,6 +90,13 @@ impl Dispositivo {
                 let k = g.gid() & 3;
                 g.buf(1).put(da + g.gid(), k.lt(2).sel(k.eq(0).sel(a, b), k.eq(2).sel(c, d)));
             }),
+            Interno::Area(parole) => Shader::write(64, |g| {
+                let [larga, alta, da, lato, fetta, ax, ay, c @ ..] = g.params::<11>();
+                pixel(g, [larga, alta], |[x, y, z]| {
+                    let p = da + z * fetta + (colonna(x + ax) + riga(y + ay, lato)) * parole;
+                    (0..parole).zip(c).for_each(|(k, c)| g.buf(1).put(p + k, c));
+                });
+            }),
             Interno::Stira { da, a, aspetto, sfuma, solida } => {
                 let (da, a) = (quale(da, aspetto)?, quale(a, aspetto)?);
                 Shader::write(64, |g| stira(g, &da, &a, sfuma, solida))
@@ -135,7 +143,7 @@ impl Comandi {
             let n = molte.min(fette - da);
             let mut params = [0; 16];
             f(da).into_iter().zip(&mut params).for_each(|(v, p)| *p = v);
-            self.passi.push(Passo::Lancio { pipe, params, fili: una * n });
+            self.passo(Passo::Lancio { pipe, params, fili: una * n });
             da += n;
         }
     }
@@ -150,15 +158,26 @@ impl Comandi {
     /// Le stesse quattro parole, da capo.
     fn tinta(&mut self, da: u64, n: u64, c: [u32; 4]) {
         if c == [c[0]; 4] {
-            return self.passi.push(Passo::Riempi { a: da * 4, n: n * 4, v: c[0] });
+            return self.passo(Passo::Riempi { a: da * 4, n: n * 4, v: c[0] });
         }
         let Some(pipe) = self.d().interno(Interno::Tinta) else { return };
         for da in (da..da + n).step_by(1 << 30) {
             let mut params = [0; 16];
             params[0] = da as u32;
             params[1..5].copy_from_slice(&c);
-            self.passi.push(Passo::Lancio { pipe, params, fili: n.min(1 << 30) as u32 });
+            self.passo(Passo::Lancio { pipe, params, fili: n.min(1 << 30) as u32 });
         }
+    }
+    /// Quelle parole in ogni pixel di un rettangolo, in tanti strati di ciò su cui si disegna.
+    pub fn riempi(&mut self, b: &Bersaglio, [strato, strati]: [u32; 2], r: VkRect2D, v: [u32; 4]) {
+        let ([x, y], [larga, alta]) = ([r.offset.x, r.offset.y].map(|v| v.max(0) as u32), b.lati);
+        let [w, h] = [r.extent.width.min(larga.saturating_sub(x)), r.extent.height.min(alta.saturating_sub(y))];
+        let da = b.da + strato * b.fetta;
+        if [w, h] == b.lati {
+            return self.tinta(da as u64, strati as u64 * b.fetta as u64, v);
+        }
+        let parole = b.t.f.parole();
+        self.pixel(Interno::Area(parole), [w, h, strati], |k| [&[w, h, da + k * b.fetta, larga, b.fetta, x, y][..], &v].concat());
     }
 }
 
@@ -227,7 +246,7 @@ pub unsafe extern "system" fn vkCmdCopyImageToBuffer2(c: VkCommandBuffer, i: *co
 // ---- Pulizie.
 
 /// Un colore nei bit di un formato, e da capo fino a quattro parole.
-fn codifica(t: &Tessuto, c: [u32; 4]) -> [u32; 4] {
+pub fn codifica(t: &Tessuto, c: [u32; 4]) -> [u32; 4] {
     let mut w = [0; 4];
     if t.f.numeri == Numeri::Condiviso {
         w[0] = condiviso(c.map(f32::from_bits));
@@ -274,16 +293,16 @@ pub unsafe extern "system" fn vkCmdClearColorImage(c: VkCommandBuffer, m: VkImag
     pulisci(c, m, fila(r, n), |p| codifica(&p.t, v));
 }
 /// La profondità o lo stampo di un'immagine nuova, com'è in memoria.
-pub fn fondo(p: &Piano, v: VkClearDepthStencilValue) -> u32 {
-    match p.aspetto {
+pub fn fondo(aspetto: VkImageAspectFlags, t: &Tessuto, v: VkClearDepthStencilValue) -> u32 {
+    match aspetto {
         VK_IMAGE_ASPECT_STENCIL_BIT => v.stencil & 0xFF,
-        _ if p.t.sedici => ((v.depth.clamp(0.0, 1.0) * 65535.0).round_ties_even() * (1.0 / 65535.0)).to_bits(),
+        _ if t.sedici => ((v.depth.clamp(0.0, 1.0) * 65535.0).round_ties_even() * (1.0 / 65535.0)).to_bits(),
         _ => v.depth.to_bits(),
     }
 }
 pub unsafe extern "system" fn vkCmdClearDepthStencilImage(c: VkCommandBuffer, m: VkImage, _: VkImageLayout, v: *const VkClearDepthStencilValue, n: u32, r: *const VkImageSubresourceRange) {
     let v = *v;
-    pulisci(c, m, fila(r, n), |p| [fondo(p, v); 4]);
+    pulisci(c, m, fila(r, n), |p| [fondo(p.aspetto, &p.t, v); 4]);
 }
 
 // ---- Ingrandimenti.

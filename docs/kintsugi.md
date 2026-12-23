@@ -216,13 +216,13 @@ Host Xeon a 2,3 GHz con 4 core, disco in RAM, sei dischi da 512 MB (`cargo run -
 
 | Configurazione | 1 thread: scrittura / lettura | 4 thread: scrittura / lettura | File piccoli creati |
 |---|---|---|---|
-| Semplice | 414 / 579 MB/s | 819 / 917 MB/s | 223.000/s |
-| Compresso | 411 / 673 MB/s | 752 / 1007 MB/s | 219.000/s |
-| Cifrato + compresso | 317 / 483 MB/s | 779 / 932 MB/s | 216.000/s |
-| Mirror 2 copie | 370 / 560 MB/s | 447 / 943 MB/s | 215.000/s |
-| RAID6 (4+2) | 399 / 639 MB/s | 494 / 929 MB/s | 213.000/s |
+| Semplice | 585 / 811 MB/s | 1071 / 1145 MB/s | 217.000/s |
+| Compresso | 384 / 746 MB/s | 907 / 1031 MB/s | 210.000/s |
+| Cifrato + compresso | 347 / 493 MB/s | 767 / 896 MB/s | 179.000/s |
+| Mirror 2 copie | 412 / 773 MB/s | 540 / 1109 MB/s | 205.000/s |
+| RAID6 (4+2) | 546 / 856 MB/s | 645 / 999 MB/s | 211.000/s |
 
-Migliore di tre esecuzioni; tra l'una e l'altra i valori ballano anche del 20-30% (macchina virtuale condivisa).
+Migliore di due esecuzioni; tra l'una e l'altra i valori ballano anche del 20-30% (macchina virtuale condivisa).
 
 Le primitive da sole, su un core (stesso esempio, record da 64 KB):
 
@@ -240,9 +240,8 @@ Le primitive da sole, su un core (stesso esempio, record da 64 KB):
 
 Margini noti:
 
-- copie in memoria: sono ormai più di metà del tempo dei file grandi non cifrati;
+- copie in memoria: un record che non si comprime si scrive e si legge senza copie in più (su un core la lettura non compressa guadagna circa un terzo, la scrittura un po' meno); ne resta una verso chi legge e una da chi scrive;
 - AVX-512, che il kernel oggi non accende;
-- commit concorrente di più dataset;
 - cache dei nodi con politica di sostituzione.
 
 Nel kernel in QEMU (ATA PIO, un settore per comando): montaggio, scrittura, commit e scrub in circa 100 ms. Il kernel usa l'esecutore sequenziale finché non avvia gli altri core. Con AHCI o NVMe a DMA il tempo dipenderà dal disco: **da misurare** su hardware reale.
@@ -316,7 +315,7 @@ Prossimi, ordinati per beneficio diviso costo:
 2. **Parallelismo nel kernel**:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
    - fatto: AVX2 per impronte, cifratura e parità, se la CPU lo ha (paragrafo 6);
-   - da fare: commit concorrente dei dataset.
+   - fatto: chiusura della transazione in parallelo (`btree::commit_all`). I nodi modificati di tutti i volumi si comprimono, cifrano e firmano insieme, un livello per volta; i posti sul disco si assegnano in fila. 16.000 file piccoli su 4 core: da circa 57 a 35-45 ms, disco in RAM (`cargo run --release -p kintsugi --example commit`). Nel kernel in QEMU il guadagno non si misura (`test-kfs-par.sh`: 400 file piccoli, 55-88 ms in ogni caso): lì il tempo è del disco emulato. Quanti nodi preparare insieme dipende dall'heap libero (`Executor::batch`), perché con meno di 288 MB di RAM il kernel ne ha solo 2 MB.
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
 4. fatto: quote e spazio garantito per volume; regole di accesso (ACL); nomi senza maiuscole per volume; volume di sistema sigillato.
 5. **FDP/stream e ZNS** (allocazione per zone con append).

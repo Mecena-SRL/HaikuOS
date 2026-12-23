@@ -49,6 +49,10 @@ impl Shader {
         }
         Code::new(&self.ops, self.regs as u32, self.block, self.group)
     }
+    /// Le operazioni così come sono state scritte, anche se insieme non fanno un programma giusto.
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
 }
 
 /// Chi scrive: raccoglie le operazioni nell'ordine in cui le funzioni le chiedono.

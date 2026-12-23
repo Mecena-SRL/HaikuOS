@@ -1,17 +1,21 @@
 //! I comandi: ciò che l'app registra diventa subito un elenco di lanci e copie per la scheda, pronto da rifare ogni volta che lo manda.
 use crate::coda::{Domande, Evento};
+use crate::disegni::{Grafica, Stato, FILE};
 use crate::istanza::Dispositivo;
 use crate::legami::{Disposizione, Gruppo};
 use crate::memoria::Buffer;
+use crate::passate::Corso;
 use crate::programmi::Pipeline;
 use crate::vk::*;
 use crate::{butta, di, fila, nuovo, Ali, CARICATORE};
+use h3d::quadro::Registro;
 use haiku_gpu::hal::Pipe;
 use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI, TAVOLA};
+use hvk::disegno::FILA;
 use std::ffi::c_void;
+use std::sync::Arc;
 
-/// Un passo fatto dal processore, quando i comandi prima sono finiti.
-pub type Ospite = Box<dyn Fn(&Dispositivo) + Send + Sync>;
+#[derive(Clone)]
 pub enum Passo {
     Lancio { pipe: Pipe, params: [u32; 16], fili: u32 },
     /// Quanti blocchi sono lo dice la memoria, al momento di partire.
@@ -20,7 +24,12 @@ pub enum Passo {
     Riempi { a: u64, n: u64, v: u32 },
     Aspetta,
     Orologio { a: u64 },
-    Ospite(Ospite),
+    /// Un passo fatto dal processore, quando i comandi prima sono finiti.
+    Ospite(Arc<dyn Fn(&Dispositivo) + Send + Sync>),
+    /// Dei disegni.
+    Quadro(Arc<Registro>),
+    /// In un comando secondario, ciò che si farà in quello che lo chiama.
+    Dentro(Arc<dyn Fn(&mut Comandi) + Send + Sync>),
 }
 
 /// Ciò che è legato per i calcoli, o per i disegni.
@@ -45,6 +54,11 @@ pub struct Comandi {
     usate: u32,
     legato: [Legato; 2],
     costanti: [u32; COSTANTI as usize / 4],
+    pub stato: Stato,
+    /// Dove stanno i vertici (da che byte, quanti) e gli indici (da che byte, di quanti byte), e su che cosa si sta disegnando.
+    file: Vec<[u32; 2]>,
+    pub indici: (u32, u32),
+    pub corso: Option<Corso>,
 }
 const PEZZO: u32 = 1 << 14;
 
@@ -69,7 +83,20 @@ pub unsafe extern "system" fn vkTrimCommandPool(_: VkDevice, _: VkCommandPool, _
 pub unsafe extern "system" fn vkAllocateCommandBuffers(d: VkDevice, i: *const VkCommandBufferAllocateInfo, c: *mut VkCommandBuffer) -> VkResult {
     let raccolta = (*i).commandPool;
     for k in 0..(*i).commandBufferCount as usize {
-        let v = Comandi { caricatore: CARICATORE, d: d.cast(), raccolta, passi: Vec::new(), pezzi: Vec::new(), usate: 0, legato: [LEGATO; 2], costanti: [0; COSTANTI as usize / 4] };
+        let v = Comandi {
+            caricatore: CARICATORE,
+            d: d.cast(),
+            raccolta,
+            passi: Vec::new(),
+            pezzi: Vec::new(),
+            usate: 0,
+            legato: [LEGATO; 2],
+            costanti: [0; COSTANTI as usize / 4],
+            stato: Stato::default(),
+            file: Vec::new(),
+            indici: (0, 4),
+            corso: None,
+        };
         let h = nuovo(v);
         di::<Raccolta>(raccolta).0.push(h);
         *c.add(k) = h as VkCommandBuffer;
@@ -107,7 +134,8 @@ impl Comandi {
         self.passi.clear();
         let pezzi = std::mem::take(&mut self.pezzi);
         pezzi.into_iter().for_each(|p| self.d().rendi(p, PEZZO as u64 * 4));
-        (self.usate, self.legato) = (PEZZO, [LEGATO; 2]);
+        (self.usate, self.legato, self.corso) = (PEZZO, [LEGATO; 2], None);
+        self.file.clear();
         debug_assert!(self.raccolta != 0);
     }
     /// `n` parole che vivono quanto i comandi: da che parola, e dove scriverle.
@@ -128,30 +156,52 @@ impl Comandi {
         self.usate += n;
         da
     }
-    /// La tavola di ciò che è legato adesso.
-    fn tavola(&mut self, quale: usize) -> u32 {
+    /// La tavola di ciò che è legato adesso: per i disegni (0) o per i calcoli (1).
+    pub fn tavola(&mut self, quale: usize) -> u32 {
         let l = self.legato[quale];
         if let Some(t) = l.tavola {
             return t;
         }
-        let mut v = [0; TAVOLA as usize];
+        let mut v = [0; TAVOLA as usize + FILA as usize * FILE];
+        let (file, passi) = (if quale == 0 { &self.file[..] } else { &[] }, &self.stato.passi);
+        let lunga = TAVOLA as usize + file.len() * FILA as usize;
+        for (k, p) in v[TAVOLA as usize..lunga].chunks_exact_mut(FILA as usize).enumerate() {
+            p.copy_from_slice(&[file[k][0], file[k][1], passi[k]]);
+        }
         let (gruppi, resto) = v.split_at_mut(GRUPPI as usize);
         let (mobili, resto) = resto.split_at_mut(MOBILI as usize);
         gruppi.copy_from_slice(&l.gruppi);
         mobili.copy_from_slice(&l.mobili);
         resto[..self.costanti.len()].copy_from_slice(&self.costanti);
-        let t = self.scrivi(&v);
+        let t = self.scrivi(&v[..lunga]);
         self.legato[quale].tavola = Some(t);
         t
     }
+    /// Dove sta una fila di dati dei vertici.
+    pub fn vertici(&mut self, quale: usize, dove: [u32; 2]) {
+        if self.file.len() <= quale {
+            self.file.resize(quale + 1, [0; 2]);
+        }
+        self.file[quale] = dove;
+        self.legato[0].tavola = None;
+    }
+    pub fn grafica(&self) -> Option<&'static Grafica> {
+        // SAFETY: una pipeline vive più dei comandi che la usano.
+        unsafe { self.legato[0].pipeline.as_ref() }.and_then(|p| if let Pipeline::Disegno(g) = p { Some(g) } else { None })
+    }
+    /// Il programma di calcolo legato, e quanti fili ha un suo blocco.
+    fn calcolo(&self) -> Option<(Pipe, u32)> {
+        // SAFETY: come sopra.
+        unsafe { self.legato[1].pipeline.as_ref() }.and_then(|p| if let Pipeline::Calcolo { pipe, blocco } = p { Some((*pipe, *blocco)) } else { None })
+    }
     pub fn ospite(&mut self, f: impl Fn(&Dispositivo) + Send + Sync + 'static) {
-        self.passi.push(Passo::Ospite(Box::new(f)));
+        self.passo(Passo::Ospite(Arc::new(f)));
     }
     /// Copia dei byte. La scheda lo fa a parole; gli avanzi, di rado, il processore.
     pub fn copia(&mut self, da: u64, a: u64, n: u64) {
         if n == 0 {
         } else if (da | a | n).is_multiple_of(4) {
-            self.passi.push(Passo::Copia { da, a, n });
+            self.passo(Passo::Copia { da, a, n });
         } else {
             // SAFETY: tratti di memorie dell'app, che non si toccano.
             self.ospite(move |d| unsafe { d.posto(da).copy_to_nonoverlapping(d.posto(a), n as usize) });
@@ -162,8 +212,15 @@ impl Comandi {
 // ---- Legare.
 
 pub unsafe extern "system" fn vkCmdBindPipeline(c: VkCommandBuffer, quale: VkPipelineBindPoint, p: VkPipeline) {
-    if let Some(l) = comandi(c).legato.get_mut(quale as usize) {
-        l.pipeline = p as *const Pipeline;
+    let c = comandi(c);
+    let Some(l) = c.legato.get_mut(quale as usize) else { return };
+    l.pipeline = p as *const Pipeline;
+    if let (0, Some(g)) = (quale, c.grafica()) {
+        let passi = c.stato.passi;
+        c.stato.prendi(g);
+        if c.stato.passi != passi {
+            c.legato[0].tavola = None;
+        }
     }
 }
 pub unsafe extern "system" fn vkCmdBindDescriptorSets(c: VkCommandBuffer, quale: VkPipelineBindPoint, p: VkPipelineLayout, da: u32, n: u32, g: *const VkDescriptorSet, m: u32, mobili: *const u32) {
@@ -206,13 +263,13 @@ pub unsafe extern "system" fn vkCmdDispatch(c: VkCommandBuffer, x: u32, y: u32, 
 }
 pub unsafe extern "system" fn vkCmdDispatchBase(c: VkCommandBuffer, bx: u32, by: u32, bz: u32, x: u32, y: u32, z: u32) {
     let c = comandi(c);
-    let (tavola, p) = (c.tavola(1), &*c.legato[1].pipeline);
-    lanci(p.blocco, [bx, by, bz], [x, y, z], &mut |[bx, by, bz], [x, y, z], fili| c.passi.push(Passo::Lancio { pipe: p.pipe, params: [tavola, x, y, z, bx, by, bz, 0, 0, 0, 0, 0, 0, 0, 0, 0], fili }));
+    let (tavola, Some((pipe, blocco))) = (c.tavola(1), c.calcolo()) else { return };
+    lanci(blocco, [bx, by, bz], [x, y, z], &mut |[bx, by, bz], [x, y, z], fili| c.passo(Passo::Lancio { pipe, params: [tavola, x, y, z, bx, by, bz, 0, 0, 0, 0, 0, 0, 0, 0, 0], fili }));
 }
 pub unsafe extern "system" fn vkCmdDispatchIndirect(c: VkCommandBuffer, b: VkBuffer, da: VkDeviceSize) {
     let c = comandi(c);
-    let (tavola, p) = (c.tavola(1), &*c.legato[1].pipeline);
-    c.passi.push(Passo::LancioDa { pipe: p.pipe, tavola, blocco: p.blocco, da: di::<Buffer>(b).da + da });
+    let (tavola, Some((pipe, blocco))) = (c.tavola(1), c.calcolo()) else { return };
+    c.passo(Passo::LancioDa { pipe, tavola, blocco, da: di::<Buffer>(b).da + da });
 }
 
 // ---- Copie.
@@ -234,17 +291,17 @@ pub unsafe extern "system" fn vkCmdFillBuffer(c: VkCommandBuffer, b: VkBuffer, a
     let b = di::<Buffer>(b);
     let n = b.resto(a, n) & !3;
     if n > 0 {
-        comandi(c).passi.push(Passo::Riempi { a: b.da + a, n, v });
+        comandi(c).passo(Passo::Riempi { a: b.da + a, n, v });
     }
 }
 
 // ---- Aspettare.
 
 pub unsafe extern "system" fn vkCmdPipelineBarrier(c: VkCommandBuffer, _: VkPipelineStageFlags, _: VkPipelineStageFlags, _: VkDependencyFlags, _: u32, _: *const VkMemoryBarrier, _: u32, _: *const VkBufferMemoryBarrier, _: u32, _: *const VkImageMemoryBarrier) {
-    comandi(c).passi.push(Passo::Aspetta);
+    comandi(c).passo(Passo::Aspetta);
 }
 pub unsafe extern "system" fn vkCmdPipelineBarrier2(c: VkCommandBuffer, _: *const VkDependencyInfo) {
-    comandi(c).passi.push(Passo::Aspetta);
+    comandi(c).passo(Passo::Aspetta);
 }
 pub unsafe extern "system" fn vkCmdSetEvent(c: VkCommandBuffer, e: VkEvent, _: VkPipelineStageFlags) {
     comandi(c).ospite(move |_| di::<Evento>(e).segna(true));
@@ -271,11 +328,11 @@ pub unsafe extern "system" fn vkCmdWaitEvents2(c: VkCommandBuffer, n: u32, e: *c
 
 pub unsafe extern "system" fn vkCmdResetQueryPool(c: VkCommandBuffer, p: VkQueryPool, da: u32, n: u32) {
     let (a, n) = (di::<Domande>(p).posto(da), n as u64 * 16);
-    comandi(c).passi.push(Passo::Riempi { a, n, v: 0 });
+    comandi(c).passo(Passo::Riempi { a, n, v: 0 });
 }
 pub unsafe extern "system" fn vkCmdWriteTimestamp(c: VkCommandBuffer, _: VkPipelineStageFlagBits, p: VkQueryPool, k: u32) {
     let a = di::<Domande>(p).posto(k);
-    comandi(c).passi.extend([Passo::Aspetta, Passo::Orologio { a }, Passo::Riempi { a: a + 8, n: 4, v: 1 }]);
+    [Passo::Aspetta, Passo::Orologio { a }, Passo::Riempi { a: a + 8, n: 4, v: 1 }].into_iter().for_each(|p| comandi(c).passo(p));
 }
 pub unsafe extern "system" fn vkCmdWriteTimestamp2(c: VkCommandBuffer, _: VkPipelineStageFlags2, p: VkQueryPool, k: u32) {
     vkCmdWriteTimestamp(c, 0, p, k);
@@ -288,9 +345,11 @@ pub unsafe extern "system" fn vkCmdCopyQueryPoolResults(c: VkCommandBuffer, p: V
 }
 pub unsafe extern "system" fn vkCmdExecuteCommands(c: VkCommandBuffer, n: u32, altri: *const VkCommandBuffer) {
     // Le tavole dei secondari vivono con loro: basta rifare i loro passi.
+    let c = comandi(c);
     for &a in fila(altri, n) {
-        let a = a as u64;
-        comandi(c).passi.push(Passo::Ospite(Box::new(move |d| crate::coda::esegui(d, di::<Comandi>(a)))));
+        for p in &comandi(a).passi {
+            if let Passo::Dentro(f) = p { f(c) } else { c.passo(p.clone()) }
+        }
     }
-    comandi(c).legato = [LEGATO; 2];
+    c.legato = [LEGATO; 2];
 }

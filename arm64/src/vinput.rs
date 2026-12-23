@@ -7,9 +7,6 @@ use crate::multitouch::Contact;
 use core::arch::asm;
 use core::ptr::{addr_of, addr_of_mut, read_volatile as rv, write_volatile as wv};
 
-const BASE: u64 = 0x0a00_0000;
-const STRIDE: u64 = 0x200;
-const SLOTS: u64 = 32;
 const MAGIC: u32 = 0x7472_6976;
 const DEV_INPUT: u32 = 18;
 const QN: usize = 16;
@@ -100,8 +97,8 @@ pub struct VInput {
 
 /// Cerca un tablet virtio-input e lo avvia. `width`×`height`: schermo a cui scalare il tocco.
 pub fn init(width: u32, height: u32) -> Option<VInput> {
-    let base = (0..SLOTS)
-        .map(|i| BASE + i * STRIDE)
+    let base = crate::board::get().virtio.iter()
+        .copied()
         .find(|&b| r(b, R_MAGIC) == MAGIC && r(b, R_VERSION) == 2 && r(b, R_DEVID) == DEV_INPUT)?;
     w(base, R_STATUS, 0);
     w(base, R_STATUS, 1 | ST_DRIVER); // ACK | DRIVER

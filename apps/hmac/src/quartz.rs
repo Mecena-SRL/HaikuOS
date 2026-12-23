@@ -663,7 +663,10 @@ impl Canvas {
     }
     // Una lettera del carattere scelto, con la sua misura e il suo posto già in `m`.
     unsafe fn glyph(&mut self, q: &Path, m: Affine) {
-        let q = q.through(m.then(self.s.m));
+        let mut m = m.then(self.s.m);
+        // Una riga di testo dritta poggia su un punto intero, come sul Mac: chi disegna una lettera per volta (Qt) ci conta.
+        if m.b == 0.0 && m.c == 0.0 { m.y = libm::floor(m.y + 1e-4); }
+        let q = q.through(m);
         if matches!(self.s.text, 0 | 2 | 4 | 6) { self.fill(&q, false); }
         if matches!(self.s.text, 1 | 2 | 5 | 6) { self.line(&q); }
     }

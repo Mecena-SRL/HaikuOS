@@ -2,8 +2,10 @@
 //! ordine: un semaforo semplice non deve fare niente, contano solo quelli con un numero.
 use crate::comandi::{lanci, Comandi, Passo};
 use crate::istanza::Dispositivo;
+use crate::schermo::Catena;
 use crate::vk::*;
 use crate::{attaccata, butta, di, fila, nuovo, Ali, CARICATORE};
+use h3d::quadro::{Motore, Registro};
 use haiku_gpu::hal::{Cmd, Gpu, Span, Work};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -24,14 +26,14 @@ pub fn adesso() -> u64 {
 
 /// Chi aspetta che qualcosa cambi, e chi lo dice. Una campana sola per tutti: chi si sveglia guarda se tocca a lui.
 static CAMPANA: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
-fn cambia<T>(f: impl FnOnce() -> T) -> T {
+pub fn cambia<T>(f: impl FnOnce() -> T) -> T {
     let _g = CAMPANA.0.lock().unwrap();
     let r = f();
     CAMPANA.1.notify_all();
     r
 }
 /// Aspetta al massimo `ns` nanosecondi.
-fn aspetta(ns: u64, pronto: impl Fn() -> bool) -> VkResult {
+pub fn aspetta(ns: u64, pronto: impl Fn() -> bool) -> VkResult {
     if pronto() {
         return VK_SUCCESS;
     }
@@ -49,6 +51,9 @@ fn aspetta(ns: u64, pronto: impl Fn() -> bool) -> VkResult {
 }
 
 pub struct Recinto(AtomicBool);
+pub unsafe fn accendi(r: VkFence) {
+    cambia(|| di::<Recinto>(r).0.store(true, Release));
+}
 /// Il numero di un semaforo; quelli semplici non ne hanno.
 pub struct Semaforo(Option<AtomicU64>);
 impl Semaforo {
@@ -76,6 +81,8 @@ impl Evento {
 struct Lavoro {
     aspetta: Vec<(u64, u64)>,
     comandi: Vec<u64>,
+    /// Da che catena si mostra, e quale immagine.
+    mostra: Vec<(VkSwapchainKHR, u32)>,
     segnala: Vec<(u64, u64)>,
     recinto: u64,
 }
@@ -98,6 +105,9 @@ impl Coda {
         self.dati.fetch_add(1, Relaxed);
         self.fila.lock().unwrap().0.push_back(l);
         self.nuovo.notify_one();
+    }
+    pub fn mostra(&self, mostra: Vec<(VkSwapchainKHR, u32)>) {
+        self.manda(Lavoro { mostra, ..Default::default() });
     }
     pub fn fine(&self) {
         self.fila.lock().unwrap().1 = true;
@@ -126,6 +136,7 @@ impl Coda {
                     aspetta(!0, || s.arrivato(v));
                 }
                 l.comandi.iter().for_each(|c| esegui(d, di(*c)));
+                l.mostra.iter().for_each(|(c, k)| di::<Catena>(*c).mostra(d, *k));
                 cambia(|| {
                     l.segnala.iter().for_each(|(s, v)| di::<Semaforo>(*s).segnala(*v));
                     if l.recinto != 0 {
@@ -174,9 +185,34 @@ pub fn esegui(d: &Dispositivo, c: &Comandi) {
                 manda(&mut pronti);
                 f(d);
             }
+            Passo::Quadro(r) => {
+                manda(&mut pronti);
+                d.disegna(r);
+            }
+            // Un secondario non si manda da solo.
+            Passo::Dentro(_) => {}
         }
     }
     manda(&mut pronti);
+}
+
+impl Dispositivo {
+    /// Manda dei disegni. Le memorie di lavoro sono una per tutti: lo fa solo il filo della coda.
+    pub fn disegna(&self, r: &Registro) {
+        let (mut gpu, mut motore) = (self.gpu.clone(), self.motore.lock().unwrap());
+        let mut manda = || {
+            let m = match &mut *motore {
+                Some(m) => m,
+                m => m.insert(Motore::nuovo(&mut gpu)?),
+            };
+            let (tutta, punto) = (Span { mem: self.tutta, off: 0, len: self.lunga }, gpu.linee().next(0));
+            m.manda(&mut gpu, r, tutta, 0, &[], punto)?;
+            gpu.poll()
+        };
+        if let Err(e) = manda() {
+            crate::dire(|| format!("disegno: {e:?}"));
+        }
+    }
 }
 
 // ---- Invii.
@@ -191,7 +227,7 @@ pub unsafe extern "system" fn vkQueueSubmit(q: VkQueue, n: u32, i: *const VkSubm
             aspetta: coppie(fila(i.pWaitSemaphores, i.waitSemaphoreCount), a),
             comandi: fila(i.pCommandBuffers, i.commandBufferCount).iter().map(|c| *c as u64).collect(),
             segnala: coppie(fila(i.pSignalSemaphores, i.signalSemaphoreCount), s),
-            recinto: 0,
+            ..Default::default()
         });
     }
     if r != 0 {
@@ -207,7 +243,7 @@ pub unsafe extern "system" fn vkQueueSubmit2(q: VkQueue, n: u32, i: *const VkSub
             aspetta: coppie(fila(i.pWaitSemaphoreInfos, i.waitSemaphoreInfoCount)),
             comandi: fila(i.pCommandBufferInfos, i.commandBufferInfoCount).iter().map(|c| c.commandBuffer as u64).collect(),
             segnala: coppie(fila(i.pSignalSemaphoreInfos, i.signalSemaphoreInfoCount)),
-            recinto: 0,
+            ..Default::default()
         });
     }
     if r != 0 {
