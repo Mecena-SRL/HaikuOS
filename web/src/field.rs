@@ -358,10 +358,15 @@ impl Document {
             }
         }
         if let (true, Some(p)) = (typed(e) && e.name == "input", e.attr("pattern")) {
-            let re = crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "v").or_else(|_| crate::js::regex::Regex::new(&alloc::format!("^(?:{p})$"), "u"));
-            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Str::from(&*v), 0), Ok(None))) {
+            let (p, lim) = (alloc::format!("^(?:{p})$"), crate::mem::Limit::new(0, self.free));
+            let re = crate::js::regex::Regex::new(&p, "v", lim).or_else(|_| crate::js::regex::Regex::new(&p, "u", lim));
+            // un modello che esplode qui vale come giusto
+            const MOST: usize = 1 << 20;
+            let mut steps = MOST;
+            if re.is_ok_and(|r| matches!(r.exec(&crate::js::value::Str::from(&*v), 0, &mut steps), Ok(None))) {
                 out |= PATTERN;
             }
+            self.toil(p.len() + v.len() + MOST - steps);
         }
         if let Some(x) = number(k, &v) {
             let lim = |a| e.attr(a).and_then(|v| number(k, v));

@@ -1,5 +1,5 @@
 //! `RegExp`: il costruttore, `exec`, e i metodi che `String` chiama quando riceve un'espressione.
-use super::regex::Regex;
+use super::regex::{Regex, MAX_STEPS};
 use super::string::{cut, expand, glue, push};
 use super::value::*;
 use super::*;
@@ -24,7 +24,7 @@ impl Interp {
     fn make_regex(&mut self, p: &Value, f: &Value) -> Result<Rc<Regex>, Value> {
         let mut text = |v: &Value| if v.is_undef() { Ok("".into()) } else { self.to_str(v) };
         let (p, f) = (text(p)?, text(f)?);
-        Regex::new(p.as_str(), f.as_str()).map(Rc::new).map_err(|e| self.err("SyntaxError", &e))
+        Regex::new(p.as_str(), f.as_str(), self.limit()).map(Rc::new).map_err(|e| self.err("SyntaxError", &e))
     }
     /// Un'espressione da un valore qualunque, per `"a".match("b")`.
     pub fn regex_from(&mut self, p: &Value, flags: &str) -> Res {
@@ -50,7 +50,10 @@ impl Interp {
         ok.then(|| r.clone())
     }
     fn regex_at(&mut self, r: &Rc<Regex>, s: &Str, at: usize) -> Result<Option<Caps>, Value> {
-        match r.exec(s, at) {
+        let mut steps = MAX_STEPS;
+        let m = r.exec(s, at, &mut steps);
+        self.host.doc.toil((MAX_STEPS - steps) / 4);
+        match m {
             Ok(None) => Ok(None),
             Ok(Some(m)) => {
                 self.last_match = Some((r.clone(), s.clone(), m[0].map_or(0, |m| m.0)));
@@ -132,7 +135,7 @@ impl Interp {
     /// I gruppi dell'ultima ricerca riuscita: si rifà la ricerca da dove aveva trovato.
     fn last_caps(&self) -> Option<(Str, Caps)> {
         let (r, s, at) = self.last_match.as_ref()?;
-        Some((s.clone(), r.exec(s, *at).ok()??))
+        Some((s.clone(), r.exec(s, *at, &mut MAX_STEPS.clone()).ok()??))
     }
 }
 

@@ -2701,7 +2701,7 @@ impl<'a> Parser<'a> {
     fn regex(&mut self) -> R<Expr> {
         self.lx.regex()?;
         let T::Re(s, f) = &self.lx.k.t else { return self.bad() };
-        let r = Regex::new(s.as_str(), f.as_str())?;
+        let r = Regex::new(s.as_str(), f.as_str(), self.lim)?;
         self.next()?;
         Ok(Expr::Re(Rc::new(r)))
     }

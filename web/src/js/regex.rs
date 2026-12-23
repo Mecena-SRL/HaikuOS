@@ -1,6 +1,7 @@
 //! Espressioni regolari di ECMAScript: il modello diventa un programma, eseguito con ritorno indietro su una
-//! pila esplicita (nessuna ricorsione) e con un tetto di passi.
+//! pila esplicita (nessuna ricorsione) e con un tetto di passi e di memoria.
 use super::value::{points, Text};
+use crate::mem::{Free, Limit};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -10,8 +11,19 @@ use core::cell::RefCell;
 type R<X> = Result<X, String>;
 const INF: u32 = u32::MAX;
 /// Passi per ricerca: oltre, il modello esplode e si ferma.
-const MAX_STEPS: usize = 60_000_000;
-const MAX_STACK: usize = 6_000_000;
+pub const MAX_STEPS: usize = 60_000_000;
+/// Ritorni da ricordare, al massimo.
+const MAX_STACK: usize = 1 << 22;
+/// Byte degli insiemi di caratteri di un modello, e lavoro per farli.
+const LOAD: usize = 16 << 20;
+const LARGE: &str = "Regular expression too large";
+
+/// Altri `n` passi, se ce ne sono.
+#[inline]
+fn spend(steps: &mut usize, n: usize) -> Result<(), ()> {
+    *steps = steps.checked_sub(n).ok_or(())?;
+    Ok(())
+}
 
 /// Insieme di caratteri: intervalli ordinati, più una mappa per i primi 128.
 #[derive(Clone, Default, Debug)]
@@ -246,6 +258,8 @@ pub struct Regex {
     /// Comincia solo in testa al testo.
     anchored: bool,
     buf: RefCell<Vec<Bt>>,
+    /// La memoria di chi l'ha scritta.
+    free: Free,
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +290,9 @@ struct P {
     total: usize,
     sets: Vec<Set>,
     depth: u32,
+    lim: Limit,
+    /// Quanto è già costato (vedi `LOAD`).
+    load: usize,
 }
 
 /// Il testo da cercare: byte ASCII, unità UTF-16 o caratteri interi.
@@ -328,12 +345,16 @@ fn word(c: u32) -> bool {
 }
 
 impl Regex {
-    pub fn new(src: &str, flags: &str) -> R<Regex> {
+    pub fn new(src: &str, flags: &str, lim: Limit) -> R<Regex> {
         let bad = |m: &str| format!("Invalid regular expression: /{src}/{flags}: {m}");
         for (i, c) in flags.char_indices() {
             if !"dgimsuvy".contains(c) || flags[i + 1..].contains(c) {
                 return Err(format!("Invalid flags supplied to RegExp constructor '{flags}'"));
             }
+        }
+        // ogni carattere può diventare un nodo e un'istruzione
+        if !lim.room(src.len() * 200) {
+            return Err(LARGE.into());
         }
         let has = |c| flags.contains(c);
         let (u, v) = (has('u') || has('v'), has('v'));
@@ -349,14 +370,14 @@ impl Regex {
             }
         }
         let mut p = P {
-            s, i: 0, u, v, ic: has('i'), multi: has('m'), dot: has('s'), caps: 1, names: Vec::new(), here: Vec::new(), named: false, total: 0, sets: Vec::new(), depth: 0,
+            s, i: 0, u, v, ic: has('i'), multi: has('m'), dot: has('s'), caps: 1, names: Vec::new(), here: Vec::new(), named: false, total: 0, sets: Vec::new(), depth: 0, lim, load: 0,
         };
         p.scan();
         let mut n = p.alt().map_err(|e| bad(&e))?;
         if p.i < p.s.len() {
             return Err(bad(if p.s[p.i] == 41 { "Unmatched ')'" } else { "Unexpected character" }));
         }
-        names(&mut n, &p.names).map_err(|e| bad(&e))?;
+        p.resolve(&mut n).map_err(|e| bad(&e))?;
         let mut c = Comp { prog: Vec::new(), backs: Vec::new(), counters: 0, u };
         c.node(&n, false);
         c.prog.push(I::Match);
@@ -370,23 +391,23 @@ impl Regex {
         };
         Ok(Regex {
             source: src.to_string(), flags: flags.into(), global: has('g'), sticky: has('y'), unicode: u, ncaps: p.caps, names: p.names, prog: c.prog, sets, backs: c.backs, counters: c.counters, first, anchored,
-            buf: RefCell::new(Vec::new()),
+            buf: RefCell::new(Vec::new()), free: lim.free,
         })
     }
 
-    /// Cerca da `start` (solo lì, con `sticky`). `Err` = troppi passi.
-    pub fn exec(&self, s: &Text, start: usize) -> Result<Option<Vec<Option<(usize, usize)>>>, ()> {
-        if s.ascii() { self.find(s.as_str().as_bytes(), start) } else { self.find(s.wide(), start) }
+    /// Cerca da `start` (solo lì, con `sticky`). `Err` = i passi non bastano, o troppi ritorni.
+    pub fn exec(&self, s: &Text, start: usize, steps: &mut usize) -> Result<Option<Vec<Option<(usize, usize)>>>, ()> {
+        if s.ascii() { self.find(s.as_str().as_bytes(), start, steps) } else { self.find(s.wide(), start, steps) }
     }
 
     /// Come `exec`, su caratteri interi e fuori dal JavaScript (`grep` e `sed` della scrivania).
     pub fn search(&self, s: &[char], start: usize) -> Option<Vec<Option<(usize, usize)>>> {
-        self.find(s, start).ok().flatten()
+        self.find(s, start, &mut MAX_STEPS.clone()).ok().flatten()
     }
 
-    fn find<S: Src + Copy>(&self, s: S, start: usize) -> Result<Option<Vec<Option<(usize, usize)>>>, ()> {
+    fn find<S: Src + Copy>(&self, s: S, start: usize, steps: &mut usize) -> Result<Option<Vec<Option<(usize, usize)>>>, ()> {
         let n = s.len();
-        let mut steps = MAX_STEPS;
+        spend(steps, self.counters / 16)?;
         let mut caps = alloc::vec![usize::MAX; self.ncaps * 2];
         let mut counts = alloc::vec![(0u32, usize::MAX); self.counters];
         let mut bt = self.buf.take();
@@ -399,6 +420,7 @@ impl Regex {
         while i <= n {
             if let (Some(f), false) = (&self.first, self.sticky) {
                 // solo dove può cominciare
+                let from = i;
                 while i < n {
                     let c = self.peek(s, i);
                     if f.has(c) {
@@ -406,12 +428,14 @@ impl Regex {
                     }
                     i += if c > 0xffff { S::FAR } else { 1 };
                 }
+                spend(steps, (i - from) / 16)?;
                 if i >= n {
                     break;
                 }
             }
             bt.clear();
-            if self.run(s, 0, i, &mut caps, &mut counts, &mut bt, &mut steps)? {
+            spend(steps, self.ncaps / 8)?;
+            if self.run(s, 0, i, &mut caps, &mut counts, &mut bt, steps)? {
                 found = true;
                 break;
             }
@@ -430,6 +454,16 @@ impl Regex {
         }
         caps[0] = i;
         Ok(Some(caps.chunks_exact(2).map(|c| if c[0] == usize::MAX || c[1] == usize::MAX { None } else { Some((c[0], c[1])) }).collect()))
+    }
+    /// Posto per altri `n` ritorni.
+    #[cold]
+    fn grow(&self, bt: &mut Vec<Bt>, n: usize) -> Result<(), ()> {
+        let more = bt.capacity().max(128) * 2 + n;
+        if more > MAX_STACK || !self.free.room((bt.capacity() + more) * size_of::<Bt>()) {
+            return Err(());
+        }
+        bt.reserve_exact(more - bt.len());
+        Ok(())
     }
     #[inline]
     fn peek<S: Src>(&self, s: S, i: usize) -> u32 {
@@ -474,8 +508,13 @@ impl Regex {
 
     /// Esegue da `pc`: riesce a `Match` o alla fine di uno sguardo.
     fn run<S: Src + Copy>(&self, s: S, mut pc: usize, mut i: usize, caps: &mut [usize], counts: &mut [(u32, usize)], bt: &mut Vec<Bt>, steps: &mut usize) -> Result<bool, ()> {
+        // un'istruzione non ne ricorda di più
+        let most = self.ncaps * 2 + 2;
         loop {
-            *steps = steps.checked_sub(1).ok_or(())?;
+            spend(steps, 1)?;
+            if bt.capacity() - bt.len() < most {
+                self.grow(bt, most)?;
+            }
             let op = self.prog[pc];
             pc += 1;
             let ok = match op {
@@ -497,6 +536,7 @@ impl Regex {
                         }
                         n += 1;
                     }
+                    spend(steps, n as usize / 8)?;
                     if n < min {
                         false
                     } else if greedy {
@@ -508,7 +548,7 @@ impl Regex {
                             }
                             n += 1;
                         }
-                        *steps = steps.checked_sub((n / 8) as usize).ok_or(())?;
+                        spend(steps, (n - min) as usize / 8)?;
                         if i != low {
                             bt.push(Bt::Give(pc as u32, low, i));
                         }
@@ -539,6 +579,7 @@ impl Regex {
                     true
                 }
                 I::Clear(a, b) => {
+                    spend(steps, (b - a) as usize / 8)?;
                     for n in a..b {
                         if caps[n as usize] != usize::MAX {
                             bt.push(Bt::Cap(n, caps[n as usize]));
@@ -597,6 +638,7 @@ impl Regex {
                 }
                 I::Look(out, neg) => {
                     // un tentativo a sé: da fuori non ci si torna dentro
+                    spend(steps, caps.len() / 8)?;
                     let old: Vec<usize> = caps.to_vec();
                     let r = self.run(s, pc, i, caps, counts, &mut Vec::new(), steps)?;
                     if r && !neg {
@@ -626,6 +668,7 @@ impl Regex {
                             continue;
                         }
                         let len = b - a;
+                        spend(steps, len / 8)?;
                         let from = if back { i.checked_sub(len) } else { Some(i).filter(|i| i + len <= s.len()) };
                         let half = |j: usize| self.unicode && j > 0 && j < s.len() && lo(s.at(j)) && hi(s.at(j - 1));
                         ok = from.is_some_and(|f| (0..len).all(|k| s.at(f + k) == s.at(a + k) || (ic && canon(s.at(f + k), self.unicode) == canon(s.at(a + k), self.unicode))) && !half(f) && !half(f + len));
@@ -641,9 +684,6 @@ impl Regex {
                 I::Word(neg, ic) => (i > 0 && self.is_word(s, i - 1, ic)) != self.is_word(s, i, ic) && !neg || neg && (i > 0 && self.is_word(s, i - 1, ic)) == self.is_word(s, i, ic),
             };
             if ok {
-                if bt.len() > MAX_STACK {
-                    return Err(());
-                }
                 continue;
             }
             // si torna all'ultima scelta rimasta
@@ -857,25 +897,31 @@ fn tree(s: &[Vec<u32>], at: usize, ic: bool, deep: u32) -> Vec<N> {
     out
 }
 
-/// I riferimenti per nome diventano numeri.
-fn names(n: &mut N, all: &[(String, Vec<usize>)]) -> R<()> {
-    match n {
-        N::Named(s, ic) => {
-            let g = all.iter().find(|x| x.0 == *s).ok_or("Invalid named capture referenced")?;
-            *n = N::Back(g.1.clone(), *ic);
-        }
-        N::Seq(v) | N::Alt(v) => {
-            for n in v {
-                names(n, all)?;
-            }
-        }
-        N::Cap(n, _) | N::Rep(n, ..) | N::Look(n, ..) => names(n, all)?,
-        _ => {}
-    }
-    Ok(())
-}
-
 impl P {
+    /// Altri `n` byte di insiemi, o altrettanto lavoro.
+    fn pay(&mut self, n: usize) -> R<()> {
+        self.load += n;
+        if self.load > LOAD || !self.lim.room(n) { self.err(LARGE) } else { Ok(()) }
+    }
+    /// I riferimenti per nome diventano numeri.
+    fn resolve(&mut self, n: &mut N) -> R<()> {
+        match n {
+            N::Named(s, ic) => {
+                self.pay(self.names.len())?;
+                let g = self.names.iter().find(|x| x.0 == *s).ok_or("Invalid named capture referenced")?.1.clone();
+                self.pay(g.len() * 16)?;
+                *n = N::Back(g, *ic);
+            }
+            N::Seq(v) | N::Alt(v) => {
+                for n in v {
+                    self.resolve(n)?;
+                }
+            }
+            N::Cap(n, _) | N::Rep(n, ..) | N::Look(n, ..) => self.resolve(n)?,
+            _ => {}
+        }
+        Ok(())
+    }
     fn at(&self, k: usize) -> u32 {
         self.s.get(self.i + k).copied().unwrap_or(u32::MAX)
     }
@@ -915,7 +961,7 @@ impl P {
     fn alt(&mut self) -> R<N> {
         self.depth += 1;
         if self.depth > 256 {
-            return self.err("Regular expression too large");
+            return self.err(LARGE);
         }
         let mut v = Vec::new();
         let base = self.here.len();
@@ -1045,6 +1091,7 @@ impl P {
                 look = Some((true, true));
             } else if self.eat("<") {
                 let n = self.name()?;
+                self.pay(self.here.len() + self.names.len())?;
                 if self.here.contains(&n) {
                     return self.err("Duplicate capture group name");
                 }
@@ -1188,7 +1235,10 @@ impl P {
             }
             _ => return Ok(None),
         }
+        // gli intervalli si copiano, ogni lettera di un pezzo diventa un nodo, una tabella va cercata
+        self.pay(s.r.len() * 24 + s.strs.iter().map(|w| w.len() + 2).sum::<usize>() * 128 + if matches!(c, 'p' | 'P') { 2048 } else { 0 })?;
         if self.v && self.ic {
+            self.pay(4096)?;
             s.fold(true);
         }
         if c.is_ascii_uppercase() {
@@ -1298,7 +1348,7 @@ impl P {
     fn class(&mut self) -> R<Set> {
         self.depth += 1;
         if self.depth > 256 {
-            return self.err("Regular expression too large");
+            return self.err(LARGE);
         }
         let neg = self.eat("^");
         let mut s = if self.v { self.class_v()? } else { self.class_ranges()? };
@@ -1383,6 +1433,7 @@ impl P {
             }
             let (mut x, one) = self.operand()?;
             if self.ic {
+                self.pay(1024)?;
                 x.fold(true);
             }
             n += 1;
@@ -1403,6 +1454,7 @@ impl P {
                 s.strs.extend(x.strs);
                 s.may |= x.may;
             } else {
+                self.pay((s.r.len() + x.r.len()) * 8 + (s.strs.len() + x.strs.len()) * 32)?;
                 s = s.both(&x, op == "&&");
                 if !self.is(op) && !self.is("]") {
                     return self.err("Invalid set operation in character class");
