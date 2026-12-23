@@ -293,7 +293,7 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub o di un programma per Windows o Mac. Diventa un'app in un file solo."), th.text2) + 12;
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu o di Flathub, o incolla il link di un progetto GitHub o di un programma per Windows o Mac. Diventa un'app in un file solo."), th.text2) + 12;
                 self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
@@ -311,6 +311,8 @@ impl Installer {
                 y = righe(p, y, &s.cosa, th.text2) + 12;
                 let (di_chi, sotto, col) = if self.file.is_some() {
                     (tr("Il pacchetto viene da te"), tr("Installalo solo se ti fidi di chi te l'ha dato"), th.seal)
+                } else if s.da == "flathub.org" {
+                    (tr("Dal catalogo Flathub"), tr("Con le firme controllate"), th.green)
                 } else if !s.da.is_empty() {
                     (s.da.as_str(), tr("Installalo solo se conosci chi lo scrive"), th.seal)
                 } else {

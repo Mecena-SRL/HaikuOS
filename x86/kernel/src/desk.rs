@@ -89,6 +89,18 @@ fn linux_real() -> u64 {
     AT.load(o)
 }
 
+/// Quello che la macchina presta alle pagine del Browser.
+static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
+    ora: || (linux_real() / 1000 + timer::now_us()) as f64 / 1000.0,
+    prepara: |it| {
+        it.free = crate::mem::heap_counter();
+        it.tz = rtc::zone() as i32 * 60;
+        it.rng = crate::rng::u64() | 1;
+        it.host.random = Some(crate::rng::fill);
+        it.set_stack(3 << 20);
+    },
+};
+
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
 /// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
 pub fn run(fo: Option<&Fb>) -> ! {
@@ -102,12 +114,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    haiku_desk::apps::web::set_motore(&PAGINE);
     static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
     hvideo::set_team(&CORES);
-    web::video::set_room(crate::mem::heap_room);
+    web::video::set_room(crate::mem::heap_free);
     if cfg!(feature = "web-test") {
         // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
-        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{} MB liberi, {s}", crate::mem::heap_room() >> 20)));
+        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{} MB liberi, {s}", crate::mem::heap_free() >> 20)));
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);

@@ -402,6 +402,10 @@ k! {
         1
     }
     fn RtlDeleteFunctionTable(t: usize) -> i32 { (*&raw mut MODULES).retain(|m| m.2 != t); 1 }
+    // Quelle che crescono, di chi scrive codice mentre gira (V8): la maniglia è la tabella stessa.
+    fn RtlAddGrowableFunctionTable(h: *mut usize, t: usize, n: u32, _max: u32, base: usize, end: usize) -> u32 { (*&raw mut MODULES).push((base, end, t, n as usize)); *h = t; 0 }
+    fn RtlGrowFunctionTable(h: usize, n: u32) { (*&raw mut MODULES).iter_mut().filter(|m| m.2 == h).for_each(|m| m.3 = n as usize); }
+    fn RtlDeleteGrowableFunctionTable(h: usize) { RtlDeleteFunctionTable(h); }
     fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut usize, hash: *mut u32) -> u16 {
         let (mut c, mut d): (Context, Dispatcher) = (zeroed(), zeroed());
         RtlCaptureContext(&mut c);

@@ -531,12 +531,16 @@ impl Run {
         let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
-        let (linux, windows) = (pacchetti::origine(n) == Origin::Linux, pacchetti::origine(n) == Origin::Windows);
-        if windows || linux && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
-            let dir = if linux { "/usr/share/fonts/haiku" } else { "/Windows/Fonts" };
+        let o = pacchetti::origine(n);
+        let (linux, windows) = (o == Origin::Linux, o == Origin::Windows);
+        if windows || o != Origin::Haiku && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
+            let dir = if windows { "/Windows/Fonts" } else { "/usr/share/fonts/haiku" };
             for (nome, b) in crate::text::per_windows() {
                 let _ = root.tree.put_part(&format!("{dir}/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);
             }
+        }
+        if !windows {
+            let _ = root.tree.dirs(CORSA);
         }
         if linux {
             // Con `C.UTF-8` le traduzioni non si cercano nemmeno: le lingue ci sono, coi numeri scritti come in quella.
@@ -546,7 +550,7 @@ impl Run {
             for (p, b) in haiku_cushion::pointers() {
                 let _ = root.tree.put(&format!("/usr/share/icons/haiku/cursors/{p}"), What::File, b, false);
             }
-            let _ = (root.tree.dirs(CORSA), root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false));
+            let _ = root.tree.put("/etc/fonts/local.conf", What::File, CARATTERI.into(), false);
         }
         let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
         r.casa = Some(casa).filter(|_| !prova);

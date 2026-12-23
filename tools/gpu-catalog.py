@@ -33,7 +33,7 @@ FAMS = collections.OrderedDict((k, v) for k, *v in [
     ("IntelGen8", "Intel", "Gen8, HD 5300-6200", "2014-2016", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelGen9", "Intel", "Gen9, HD 500-UHD 630", "2015-2021", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelGen11", "Intel", "Gen11, Iris Plus", "2019-2021", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
-    ("IntelXe", "Intel", "Xe LP, Iris Xe", "2020-2024", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
+    ("IntelXe", "Intel", "Xe LP, Iris Xe", "2020-2024", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelXeHpg", "Intel", "Xe HPG e LPG, Arc A e Core Ultra 1", "2022-2025", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
     ("IntelXe2", "Intel", "Xe2 e Xe3, Arc B e Core Ultra 2-3", "2024-", [D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
     ("IntelSgx", "Intel", "Atom con PowerVR SGX", "2008-2012", [D + "gma500"], "no", "schermo"),

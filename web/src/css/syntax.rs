@@ -1,11 +1,12 @@
 //! CSS Syntax Module Level 3: tokenizer (§4) e parser (§5) fino a regole e dichiarazioni.
 //!
-//! Il tokenizer segue la specifica (numeri con esponente, escape, url(), bad-string, bad-url,
-//! CDO/CDC). Il parser produce un foglio di regole qualificate e at-rule con blocchi; il
-//! significato (selettori, proprietà, @media) è nei moduli successivi.
+//! Il tokenizer segue la specifica (numeri con esponente, escape, url(), bad-string, bad-url, CDO/CDC) e passa sul
+//! testo senza copiarlo: un simbolo diventa un valore solo se qualcuno lo chiede. Così un foglio si legge un pezzo
+//! alla volta (`item`); il significato (selettori, proprietà, @media) è nei moduli successivi.
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -36,377 +37,435 @@ pub enum Tok {
     RBrace,
 }
 
-fn is_name_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
+/// Che cos'è un simbolo, prima di farne un valore.
+#[derive(Clone, Copy, PartialEq)]
+enum K {
+    Ws,
+    Str,
+    BadStr,
+    Url,
+    BadUrl,
+    Hash,
+    At,
+    Ident,
+    Func,
+    Num(bool),
+    Pct,
+    Dim,
+    Cdo,
+    Cdc,
+    Ch(u8),
 }
 
-fn is_name(c: char) -> bool {
-    is_name_start(c) || c.is_ascii_digit() || c == '-'
+// Preparazione del testo (§3.3): CR, FF e CRLF valgono LF, NUL vale U+FFFD. I byte sopra 127 sono pezzi di nomi.
+const fn name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 || b == 0
+}
+const fn in_name(b: u8) -> bool {
+    name_start(b) || b.is_ascii_digit() || b == b'-'
+}
+const fn newline(b: u8) -> bool {
+    matches!(b, b'\n' | b'\r' | 0x0c)
+}
+const fn space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t') || newline(b)
+}
+const fn digit(b: u8) -> bool {
+    b.is_ascii_digit()
 }
 
-fn is_ws(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n')
+/// Un pezzo di un foglio o di un blocco. Dopo `Rule`, e dopo un `At` con un blocco (vero), si è appena dentro.
+pub enum Item {
+    Decl,
+    Rule,
+    At(String, bool),
 }
 
-pub struct Tokenizer {
-    c: Vec<char>,
+pub struct Tokenizer<'a> {
+    s: &'a str,
     p: usize,
+    /// L'ultimo simbolo: dove comincia, e il suo testo (senza virgolette, parentesi e segni; di un numero l'unità).
+    from: usize,
+    body: (usize, usize),
+    /// Blocchi in cui si è entrati.
+    deep: u32,
 }
 
-impl Tokenizer {
-    pub fn new(input: &str) -> Self {
-        // Pre-elaborazione (§3.3): CR, FF e CRLF diventano LF; NUL diventa U+FFFD.
-        let mut c = Vec::with_capacity(input.len());
-        let mut it = input.chars().peekable();
-        while let Some(x) = it.next() {
-            match x {
-                '\r' => {
-                    if it.peek() == Some(&'\n') {
-                        it.next();
-                    }
-                    c.push('\n');
-                }
-                '\u{c}' => c.push('\n'),
-                '\0' => c.push('\u{fffd}'),
-                _ => c.push(x),
-            }
-        }
-        Self { c, p: 0 }
+impl<'a> Tokenizer<'a> {
+    pub fn new(s: &'a str) -> Self {
+        Self { s, p: 0, from: 0, body: (0, 0), deep: 0 }
     }
-
-    fn at(&self, i: usize) -> Option<char> {
-        self.c.get(self.p + i).copied()
+    fn at(&self, i: usize) -> Option<u8> {
+        self.s.as_bytes().get(self.p + i).copied()
     }
-
-    fn valid_escape(a: Option<char>, b: Option<char>) -> bool {
-        a == Some('\\') && b.map_or(false, |b| b != '\n')
+    fn is(&self, i: usize, f: fn(u8) -> bool) -> bool {
+        self.at(i).is_some_and(f)
     }
-
-    fn starts_ident(a: Option<char>, b: Option<char>, c: Option<char>) -> bool {
-        match a {
-            Some('-') => b.map_or(false, |b| is_name_start(b) || b == '-') || Self::valid_escape(b, c),
-            Some(x) if is_name_start(x) => true,
-            Some('\\') => Self::valid_escape(a, b),
-            _ => false,
+    fn run(&mut self, f: fn(u8) -> bool) {
+        while self.is(0, f) {
+            self.p += 1;
         }
     }
+    fn body(&self) -> &'a str {
+        &self.s[self.body.0..self.body.1]
+    }
 
-    fn starts_number(a: Option<char>, b: Option<char>, c: Option<char>) -> bool {
-        match a {
-            Some('+' | '-') => {
-                b.map_or(false, |b| b.is_ascii_digit()) || (b == Some('.') && c.map_or(false, |c| c.is_ascii_digit()))
-            }
-            Some('.') => b.map_or(false, |b| b.is_ascii_digit()),
-            Some(x) => x.is_ascii_digit(),
+    fn escapes(&self, i: usize) -> bool {
+        self.at(i) == Some(b'\\') && self.at(i + 1).is_some_and(|b| !newline(b))
+    }
+    fn starts_ident(&self, i: usize) -> bool {
+        match self.at(i) {
+            Some(b'-') => self.is(i + 1, name_start) || self.at(i + 1) == Some(b'-') || self.escapes(i + 1),
+            Some(b) => name_start(b) || self.escapes(i),
             None => false,
         }
     }
+    fn starts_number(&self) -> bool {
+        let sign = matches!(self.at(0), Some(b'+' | b'-')) as usize;
+        self.is(sign, digit) || (self.at(sign) == Some(b'.') && self.is(sign + 1, digit))
+    }
 
+    fn line(&mut self) {
+        self.p += 1 + (self.at(0) == Some(b'\r') && self.at(1) == Some(b'\n')) as usize;
+    }
+    /// Dopo il `\`.
     fn escape(&mut self) -> char {
-        // Dopo il `\`.
-        match self.at(0) {
-            Some(h) if h.is_ascii_hexdigit() => {
-                let mut v = 0u32;
-                let mut n = 0;
-                while n < 6 {
-                    match self.at(0).and_then(|x| x.to_digit(16)) {
-                        Some(d) => {
-                            v = v * 16 + d;
-                            self.p += 1;
-                            n += 1;
-                        }
-                        None => break,
-                    }
-                }
-                if self.at(0).map_or(false, is_ws) {
-                    self.p += 1;
-                }
-                if v == 0 || (0xd800..=0xdfff).contains(&v) || v > 0x10ffff {
-                    '\u{fffd}'
-                } else {
-                    char::from_u32(v).unwrap_or('\u{fffd}')
-                }
-            }
-            None => '\u{fffd}',
-            Some(x) => {
-                self.p += 1;
-                x
-            }
+        let rest = &self.s[self.p..];
+        let hex = rest.bytes().take(6).take_while(u8::is_ascii_hexdigit).count();
+        if hex == 0 {
+            let Some(c) = rest.chars().next() else { return '\u{fffd}' };
+            self.p += c.len_utf8();
+            return if c == '\0' { '\u{fffd}' } else { c };
         }
+        self.p += hex;
+        if self.is(0, newline) {
+            self.line();
+        } else if self.is(0, space) {
+            self.p += 1;
+        }
+        u32::from_str_radix(&rest[..hex], 16).ok().and_then(char::from_u32).filter(|c| *c != '\0').unwrap_or('\u{fffd}')
     }
-
-    fn name(&mut self) -> String {
-        let mut s = String::new();
+    fn name(&mut self) {
+        self.body.0 = self.p;
         loop {
-            match self.at(0) {
-                Some(x) if is_name(x) => {
-                    s.push(x);
-                    self.p += 1;
-                }
-                Some('\\') if Self::valid_escape(self.at(0), self.at(1)) => {
-                    self.p += 1;
-                    s.push(self.escape());
-                }
-                _ => return s,
+            self.run(in_name);
+            if !self.escapes(0) {
+                break;
             }
+            self.p += 1;
+            self.escape();
         }
+        self.body.1 = self.p;
     }
 
-    fn number(&mut self) -> (f32, bool) {
-        let start = self.p;
+    fn numeric(&mut self) -> K {
         let mut int = true;
-        if matches!(self.at(0), Some('+' | '-')) {
-            self.p += 1;
-        }
-        while self.at(0).map_or(false, |x| x.is_ascii_digit()) {
-            self.p += 1;
-        }
-        if self.at(0) == Some('.') && self.at(1).map_or(false, |x| x.is_ascii_digit()) {
+        self.p += matches!(self.at(0), Some(b'+' | b'-')) as usize;
+        self.run(digit);
+        if self.at(0) == Some(b'.') && self.is(1, digit) {
             int = false;
             self.p += 1;
-            while self.at(0).map_or(false, |x| x.is_ascii_digit()) {
-                self.p += 1;
-            }
+            self.run(digit);
         }
-        if matches!(self.at(0), Some('e' | 'E')) {
-            let (a, b) = (self.at(1), self.at(2));
-            let ok = a.map_or(false, |x| x.is_ascii_digit())
-                || (matches!(a, Some('+' | '-')) && b.map_or(false, |x| x.is_ascii_digit()));
-            if ok {
-                int = false;
-                self.p += if a.map_or(false, |x| x.is_ascii_digit()) { 1 } else { 2 };
-                while self.at(0).map_or(false, |x| x.is_ascii_digit()) {
-                    self.p += 1;
-                }
-            }
+        if matches!(self.at(0), Some(b'e' | b'E')) && (self.is(1, digit) || (matches!(self.at(1), Some(b'+' | b'-')) && self.is(2, digit))) {
+            int = false;
+            self.p += 2;
+            self.run(digit);
         }
-        let s: String = self.c[start..self.p].iter().collect();
-        (parse_f32(&s), int)
-    }
-
-    fn numeric(&mut self) -> Tok {
-        let (v, int) = self.number();
-        if Self::starts_ident(self.at(0), self.at(1), self.at(2)) {
-            let unit = self.name();
-            Tok::Dimension(v, unit)
-        } else if self.at(0) == Some('%') {
+        self.body = (self.p, self.p);
+        if self.starts_ident(0) {
+            self.name();
+            K::Dim
+        } else if self.at(0) == Some(b'%') {
             self.p += 1;
-            Tok::Percentage(v)
+            K::Pct
         } else {
-            Tok::Number(v, int)
+            K::Num(int)
         }
     }
 
-    fn string(&mut self, q: char) -> Tok {
-        let mut s = String::new();
+    fn string(&mut self, q: u8) -> K {
+        self.p += 1;
+        self.body.0 = self.p;
         loop {
             match self.at(0) {
-                None => return Tok::Str(s),
-                Some(x) if x == q => {
+                Some(b) if newline(b) => return K::BadStr,
+                Some(b'\\') => {
                     self.p += 1;
-                    return Tok::Str(s);
-                }
-                Some('\n') => return Tok::BadStr,
-                Some('\\') => {
-                    self.p += 1;
-                    match self.at(0) {
-                        None => {}
-                        Some('\n') => self.p += 1,
-                        Some(_) => s.push(self.escape()),
-                    }
-                }
-                Some(x) => {
-                    s.push(x);
-                    self.p += 1;
-                }
-            }
-        }
-    }
-
-    fn url(&mut self) -> Tok {
-        let mut s = String::new();
-        while self.at(0).map_or(false, is_ws) {
-            self.p += 1;
-        }
-        loop {
-            match self.at(0) {
-                None => return Tok::Url(s),
-                Some(')') => {
-                    self.p += 1;
-                    return Tok::Url(s);
-                }
-                Some(x) if is_ws(x) => {
-                    while self.at(0).map_or(false, is_ws) {
-                        self.p += 1;
-                    }
-                    if matches!(self.at(0), Some(')') | None) {
-                        if self.at(0).is_some() {
-                            self.p += 1;
-                        }
-                        return Tok::Url(s);
-                    }
-                    self.bad_url_rest();
-                    return Tok::BadUrl;
-                }
-                Some('"' | '\'' | '(') => {
-                    self.bad_url_rest();
-                    return Tok::BadUrl;
-                }
-                Some(x) if (x as u32) < 0x20 && x != '\t' || x == '\u{7f}' => {
-                    self.bad_url_rest();
-                    return Tok::BadUrl;
-                }
-                Some('\\') => {
-                    if Self::valid_escape(self.at(0), self.at(1)) {
-                        self.p += 1;
-                        s.push(self.escape());
+                    if self.is(0, newline) {
+                        self.line();
                     } else {
-                        self.bad_url_rest();
-                        return Tok::BadUrl;
+                        self.escape();
                     }
                 }
-                Some(x) => {
-                    s.push(x);
-                    self.p += 1;
+                Some(b) if b != q => self.p += 1,
+                end => {
+                    self.body.1 = self.p;
+                    self.p += end.is_some() as usize;
+                    return K::Str;
                 }
             }
         }
     }
 
-    fn bad_url_rest(&mut self) {
+    fn url(&mut self) -> K {
+        self.run(space);
+        self.body.0 = self.p;
         loop {
             match self.at(0) {
-                None => return,
-                Some(')') => {
-                    self.p += 1;
-                    return;
+                None | Some(b')') => self.body.1 = self.p,
+                Some(b) if space(b) => {
+                    self.body.1 = self.p;
+                    self.run(space);
+                    if !matches!(self.at(0), None | Some(b')')) {
+                        break;
+                    }
                 }
-                Some('\\') if Self::valid_escape(self.at(0), self.at(1)) => {
+                Some(b'"' | b'\'' | b'(' | 1..0x20 | 0x7f) => break,
+                Some(b'\\') => {
+                    if !self.escapes(0) {
+                        break;
+                    }
                     self.p += 1;
                     self.escape();
+                    continue;
                 }
-                _ => self.p += 1,
+                _ => {
+                    self.p += 1;
+                    continue;
+                }
+            }
+            self.p += self.at(0).is_some() as usize;
+            return K::Url;
+        }
+        while let Some(b) = self.at(0) {
+            if self.escapes(0) {
+                self.p += 1;
+                self.escape();
+                continue;
+            }
+            self.p += 1;
+            if b == b')' {
+                break;
             }
         }
+        K::BadUrl
     }
 
-    fn ident_like(&mut self) -> Tok {
-        let name = self.name();
-        if name.eq_ignore_ascii_case("url") && self.at(0) == Some('(') {
-            self.p += 1;
-            while self.at(0).map_or(false, is_ws) && self.at(1).map_or(false, is_ws) {
-                self.p += 1;
-            }
-            let quoted = |c: Option<char>| matches!(c, Some('"' | '\''));
-            if quoted(self.at(0)) || (self.at(0).map_or(false, is_ws) && quoted(self.at(1))) {
-                return Tok::Function(name);
-            }
-            return self.url();
+    fn ident_like(&mut self) -> K {
+        self.name();
+        if self.at(0) != Some(b'(') {
+            return K::Ident;
         }
-        if self.at(0) == Some('(') {
-            self.p += 1;
-            return Tok::Function(name);
-        }
-        Tok::Ident(name)
-    }
-
-    pub fn next(&mut self) -> Option<Tok> {
-        // Commenti.
-        while self.at(0) == Some('/') && self.at(1) == Some('*') {
-            self.p += 2;
-            while self.at(0).is_some() && !(self.at(0) == Some('*') && self.at(1) == Some('/')) {
-                self.p += 1;
-            }
-            self.p = (self.p + 2).min(self.c.len());
-        }
-        let c = self.at(0)?;
-        let t = match c {
-            x if is_ws(x) => {
-                while self.at(0).map_or(false, is_ws) {
-                    self.p += 1;
-                }
-                return Some(Tok::Ws);
-            }
-            '"' | '\'' => {
-                self.p += 1;
-                return Some(self.string(c));
-            }
-            '#' => {
-                if self.at(1).map_or(false, is_name) || Self::valid_escape(self.at(1), self.at(2)) {
-                    self.p += 1;
-                    let is_id = Self::starts_ident(self.at(0), self.at(1), self.at(2));
-                    return Some(Tok::Hash(self.name(), is_id));
-                }
-                Tok::Delim('#')
-            }
-            '(' => Tok::LParen,
-            ')' => Tok::RParen,
-            '[' => Tok::LBracket,
-            ']' => Tok::RBracket,
-            '{' => Tok::LBrace,
-            '}' => Tok::RBrace,
-            ',' => Tok::Comma,
-            ':' => Tok::Colon,
-            ';' => Tok::Semicolon,
-            '+' | '.' if Self::starts_number(self.at(0), self.at(1), self.at(2)) => return Some(self.numeric()),
-            '-' => {
-                if Self::starts_number(self.at(0), self.at(1), self.at(2)) {
-                    return Some(self.numeric());
-                }
-                if self.at(1) == Some('-') && self.at(2) == Some('>') {
-                    self.p += 3;
-                    return Some(Tok::Cdc);
-                }
-                if Self::starts_ident(self.at(0), self.at(1), self.at(2)) {
-                    return Some(self.ident_like());
-                }
-                Tok::Delim('-')
-            }
-            '<' => {
-                if self.at(1) == Some('!') && self.at(2) == Some('-') && self.at(3) == Some('-') {
-                    self.p += 4;
-                    return Some(Tok::Cdo);
-                }
-                Tok::Delim('<')
-            }
-            '@' => {
-                if Self::starts_ident(self.at(1), self.at(2), self.at(3)) {
-                    self.p += 1;
-                    return Some(Tok::AtKeyword(self.name()));
-                }
-                Tok::Delim('@')
-            }
-            '\\' => {
-                if Self::valid_escape(self.at(0), self.at(1)) {
-                    return Some(self.ident_like());
-                }
-                Tok::Delim('\\')
-            }
-            x if x.is_ascii_digit() => return Some(self.numeric()),
-            x if is_name_start(x) => return Some(self.ident_like()),
-            x => Tok::Delim(x),
-        };
         self.p += 1;
-        Some(t)
+        let (n, a) = (self.body(), self.p);
+        if n.eq_ignore_ascii_case("url") || (n.contains('\\') && plain(n).eq_ignore_ascii_case("url")) {
+            self.run(space);
+            if !matches!(self.at(0), Some(b'"' | b'\'')) {
+                return self.url();
+            }
+            self.p = a;
+        }
+        K::Func
+    }
+
+    /// Passa il prossimo simbolo, con i commenti che lo precedono.
+    fn pass(&mut self) -> Option<K> {
+        while self.at(0) == Some(b'/') && self.at(1) == Some(b'*') {
+            self.p = self.s[self.p + 2..].find("*/").map_or(self.s.len(), |i| self.p + i + 4);
+        }
+        self.from = self.p;
+        Some(match self.at(0)? {
+            b if space(b) => {
+                self.run(space);
+                K::Ws
+            }
+            q @ (b'"' | b'\'') => self.string(q),
+            b'#' if self.is(1, in_name) || self.escapes(1) => {
+                self.p += 1;
+                self.name();
+                K::Hash
+            }
+            b'@' if self.starts_ident(1) => {
+                self.p += 1;
+                self.name();
+                K::At
+            }
+            _ if self.starts_number() => self.numeric(),
+            b'-' if self.at(1) == Some(b'-') && self.at(2) == Some(b'>') => {
+                self.p += 3;
+                K::Cdc
+            }
+            b'<' if self.s[self.p..].starts_with("<!--") => {
+                self.p += 4;
+                K::Cdo
+            }
+            _ if self.starts_ident(0) => self.ident_like(),
+            b => {
+                self.p += 1;
+                K::Ch(b)
+            }
+        })
+    }
+
+    /// Il valore del simbolo appena passato.
+    fn tok(&self, k: K) -> Tok {
+        let num = || self.s[self.from..self.body.0].parse().unwrap_or(0.0);
+        let name = || plain(self.body());
+        match k {
+            K::Ws => Tok::Ws,
+            K::Str => Tok::Str(name()),
+            K::BadStr => Tok::BadStr,
+            K::Url => Tok::Url(name()),
+            K::BadUrl => Tok::BadUrl,
+            K::Hash => Tok::Hash(name(), Tokenizer::new(self.body()).starts_ident(0)),
+            K::At => Tok::AtKeyword(name()),
+            K::Ident => Tok::Ident(name()),
+            K::Func => Tok::Function(name()),
+            K::Num(int) => Tok::Number(num(), int),
+            K::Pct => Tok::Percentage(num()),
+            K::Dim => Tok::Dimension(num(), name()),
+            K::Cdo => Tok::Cdo,
+            K::Cdc => Tok::Cdc,
+            K::Ch(b) => match b {
+                b':' => Tok::Colon,
+                b';' => Tok::Semicolon,
+                b',' => Tok::Comma,
+                b'[' => Tok::LBracket,
+                b']' => Tok::RBracket,
+                b'(' => Tok::LParen,
+                b')' => Tok::RParen,
+                b'{' => Tok::LBrace,
+                b'}' => Tok::RBrace,
+                b => Tok::Delim(b as char),
+            },
+        }
+    }
+
+    // ── Parser: valori componenti, blocchi, regole ───────────────────────────────────────────
+
+    /// I valori fino alla chiusura `close` (0 = fino alla fine), con blocchi e funzioni raggruppati.
+    fn values(&mut self, close: u8, depth: u32) -> Vec<Cv> {
+        let mut v = Vec::new();
+        while let Some(k) = self.pass().filter(|k| *k != K::Ch(close)) {
+            let Some(end) = closer(k) else {
+                v.push(Cv::Tok(self.tok(k)));
+                continue;
+            };
+            let name = (k == K::Func).then(|| plain(self.body()).to_ascii_lowercase());
+            let inner = if depth < MAX_DEPTH { self.values(end, depth + 1) } else { Vec::new() };
+            v.push(match name {
+                Some(n) => Cv::Func(n, inner),
+                None => Cv::Block(match end { b'}' => '{', b']' => '[', _ => '(' }, inner),
+            });
+        }
+        v.shrink_to_fit();
+        v
+    }
+    /// Come `values`, senza farne niente.
+    fn skip(&mut self, close: u8, depth: u32) {
+        while let Some(k) = self.pass().filter(|k| *k != K::Ch(close)) {
+            self.over(k, depth);
+        }
+    }
+    /// Se `k` apre un blocco o una funzione, arriva dopo la sua chiusura.
+    fn over(&mut self, k: K, depth: u32) {
+        if let Some(end) = closer(k).filter(|_| depth < MAX_DEPTH) {
+            self.skip(end, depth + 1);
+        }
+    }
+
+    /// Dove si è arrivati, e dove comincia l'ultimo simbolo letto.
+    pub fn here(&self) -> usize {
+        self.p
+    }
+    pub fn last(&self) -> usize {
+        self.from
+    }
+    /// In quanti blocchi si è entrati.
+    pub fn depth(&self) -> u32 {
+        self.deep
+    }
+    /// Esce dal blocco in cui si è entrati.
+    pub fn leave(&mut self) {
+        self.skip(b'}', self.deep);
+        self.deep -= 1;
+    }
+    /// Il prossimo pezzo, con il testo che lo annuncia; `None`: il testo o il blocco è finito. `style`: dentro una regola
+    /// di stile, dove ci sono anche dichiarazioni.
+    pub fn item(&mut self, style: bool) -> Option<(Item, Range<usize>)> {
+        loop {
+            let first = self.pass()?;
+            let mut a = self.from;
+            let name = match first {
+                K::Ws => continue,
+                K::Cdo | K::Cdc if !style => continue,
+                K::Ch(b';') if style => continue,
+                K::Ch(b'}') if self.deep > 0 => {
+                    self.deep -= 1;
+                    return None;
+                }
+                K::At => {
+                    a = self.p;
+                    Some(plain(self.body()).to_ascii_lowercase())
+                }
+                _ => None,
+            };
+            // un blocco fuori da una proprietà personalizzata apre una regola annidata
+            let (at, own) = (name.is_some(), style && first == K::Ident && self.body().starts_with("--"));
+            let mut next = Some(first);
+            let open = loop {
+                match next {
+                    Some(K::Ch(b'{')) if !own => break true,
+                    Some(K::Ch(b';')) if style || at => break false,
+                    Some(K::Ch(b'}')) if self.deep > 0 => {
+                        self.p = self.from;
+                        break false;
+                    }
+                    Some(k) => self.over(k, self.deep),
+                    None => break false,
+                }
+                next = self.pass();
+            };
+            self.deep += open as u32;
+            let it = match name {
+                Some(n) => Item::At(n, open),
+                None if open => Item::Rule,
+                None if style => Item::Decl,
+                None => continue,
+            };
+            return Some((it, a..self.from));
+        }
     }
 }
 
-/// Numero CSS senza dipendere da `std` (parse di f32 è disponibile in `core`).
-fn parse_f32(s: &str) -> f32 {
-    s.parse::<f32>().unwrap_or(0.0)
+fn closer(k: K) -> Option<u8> {
+    match k {
+        K::Ch(b'{') => Some(b'}'),
+        K::Ch(b'[') => Some(b']'),
+        K::Ch(b'(') | K::Func => Some(b')'),
+        _ => None,
+    }
 }
 
-pub fn tokenize(input: &str) -> Vec<Tok> {
-    let mut t = Tokenizer::new(input);
-    let mut out = Vec::new();
-    while let Some(x) = t.next() {
-        out.push(x);
+/// Il testo di un nome o di una stringa, con gli escape risolti.
+fn plain(raw: &str) -> String {
+    if !raw.bytes().any(|b| b == b'\\' || b == 0) {
+        return raw.into();
+    }
+    let (mut t, mut out) = (Tokenizer::new(raw), String::with_capacity(raw.len()));
+    while let Some(c) = raw[t.p..].chars().next() {
+        t.p += c.len_utf8();
+        match c {
+            '\\' if t.at(0).is_none() => {}
+            '\\' if t.is(0, newline) => t.line(),
+            '\\' => out.push(t.escape()),
+            '\0' => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
     }
     out
 }
-
-// ---------------------------------------------------------------------------------------------
-// Parser: valori componenti, blocchi, regole.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cv {
@@ -424,128 +483,38 @@ pub struct Declaration {
     pub important: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Rule {
-    /// Regola qualificata: preludio (selettori), dichiarazioni e regole annidate (CSS Nesting).
-    Style { prelude: Vec<Cv>, decls: Vec<Declaration>, rules: Vec<Rule> },
-    /// At-rule: nome in minuscolo, preludio e blocco grezzo opzionale.
-    At { name: String, prelude: Vec<Cv>, block: Option<Vec<Cv>> },
-}
-
 /// Annidamento massimo di blocchi e funzioni: oltre, il contenuto si scarta.
-const MAX_DEPTH: u32 = 64;
-
-/// Token → valori componenti (blocchi e funzioni raggruppati).
-fn components(t: &mut impl Iterator<Item = Tok>, end: Option<Tok>, depth: u32) -> Vec<Cv> {
-    let mut v = Vec::new();
-    while let Some(tok) = t.next() {
-        if Some(&tok) == end.as_ref() {
-            break;
-        }
-        let (open, name) = match tok {
-            Tok::LBrace => ('{', None),
-            Tok::LBracket => ('[', None),
-            Tok::LParen => ('(', None),
-            Tok::Function(n) => ('(', Some(n.to_ascii_lowercase())),
-            other => {
-                v.push(Cv::Tok(other));
-                continue;
-            }
-        };
-        let close = match open { '{' => Tok::RBrace, '[' => Tok::RBracket, _ => Tok::RParen };
-        let inner = if depth < MAX_DEPTH { components(t, Some(close), depth + 1) } else { Vec::new() };
-        v.push(match name {
-            Some(n) => Cv::Func(n, inner),
-            None => Cv::Block(open, inner),
-        });
-    }
-    v
-}
+pub const MAX_DEPTH: u32 = 64;
 
 /// Testo CSS → valori componenti.
 pub fn parse_values(input: &str) -> Vec<Cv> {
-    components(&mut tokenize(input).into_iter(), None, 0)
+    Tokenizer::new(input).values(0, 0)
 }
 
-/// Foglio di stile completo.
-pub fn parse_stylesheet(input: &str) -> Vec<Rule> {
-    parse_rule_list(parse_values(input))
-}
-
-/// Preludio fino al blocco (o al `;`) di una at-rule.
-fn at_rule(name: String, it: &mut impl Iterator<Item = Cv>) -> Rule {
-    let mut prelude = Vec::new();
-    let mut block = None;
-    for c in it.by_ref() {
-        match c {
-            Cv::Tok(Tok::Semicolon) => break,
-            Cv::Block('{', b) => {
-                block = Some(b);
-                break;
-            }
-            c => prelude.push(c),
-        }
-    }
-    Rule::At { name: name.to_ascii_lowercase(), prelude, block }
-}
-
-/// Regole contenute in un foglio o nel blocco di una at-rule (es. `@media`).
-pub fn parse_rule_list(cvs: Vec<Cv>) -> Vec<Rule> {
-    let mut out = Vec::new();
-    let mut it = cvs.into_iter();
-    let mut prelude = Vec::new();
-    while let Some(c) = it.next() {
-        match c {
-            Cv::Tok(Tok::Ws | Tok::Cdo | Tok::Cdc) if prelude.is_empty() => {}
-            Cv::Tok(Tok::AtKeyword(name)) if prelude.is_empty() => out.push(at_rule(name, &mut it)),
-            Cv::Block('{', body) => {
-                let (decls, rules) = parse_block(body);
-                out.push(Rule::Style { prelude: core::mem::take(&mut prelude), decls, rules });
-            }
-            c => prelude.push(c),
+/// Le dichiarazioni di un blocco di stile o di un attributo `style="..."`; le regole annidate si saltano.
+pub fn parse_declarations(input: &str) -> Vec<Declaration> {
+    let (mut t, mut out) = (Tokenizer::new(input), Vec::new());
+    while let Some((it, r)) = t.item(true) {
+        match it {
+            Item::Decl => out.extend(declaration(&input[r])),
+            Item::Rule | Item::At(_, true) => t.leave(),
+            Item::At(..) => {}
         }
     }
     out
 }
 
-/// Contenuto di un blocco di stile: dichiarazioni e regole annidate.
-pub fn parse_block(cvs: Vec<Cv>) -> (Vec<Declaration>, Vec<Rule>) {
-    let (mut decls, mut rules) = (Vec::new(), Vec::new());
-    let mut it = cvs.into_iter();
-    let mut part: Vec<Cv> = Vec::new();
+fn declaration(text: &str) -> Option<Declaration> {
+    let mut t = Tokenizer::new(text);
+    let name = (t.pass()? == K::Ident).then(|| plain(t.body()))?;
     loop {
-        match it.next() {
-            None => {
-                decls.extend(declaration(part));
-                return (decls, rules);
-            }
-            Some(Cv::Tok(Tok::Semicolon)) => decls.extend(declaration(core::mem::take(&mut part))),
-            Some(Cv::Tok(Tok::Ws)) if part.is_empty() => {}
-            Some(Cv::Tok(Tok::AtKeyword(name))) if part.is_empty() => rules.push(at_rule(name, &mut it)),
-            // Un blocco fuori da una proprietà personalizzata apre una regola annidata.
-            Some(Cv::Block('{', body)) if !matches!(part.first(), Some(Cv::Tok(Tok::Ident(n))) if n.starts_with("--")) => {
-                let (d, r) = parse_block(body);
-                rules.push(Rule::Style { prelude: core::mem::take(&mut part), decls: d, rules: r });
-            }
-            Some(c) => part.push(c),
+        match t.pass()? {
+            K::Ws => {}
+            K::Ch(b':') => break,
+            _ => return None,
         }
     }
-}
-
-/// Dichiarazioni di un attributo `style="..."`.
-pub fn parse_declarations(input: &str) -> Vec<Declaration> {
-    parse_values(input).split(|c| *c == Cv::Tok(Tok::Semicolon)).filter_map(|p| declaration(p.to_vec())).collect()
-}
-
-fn declaration(mut part: Vec<Cv>) -> Option<Declaration> {
-    trim_ws(&mut part);
-    let mut it = part.into_iter();
-    let Some(Cv::Tok(Tok::Ident(name))) = it.next() else { return None };
-    let mut it = it.skip_while(|c| *c == Cv::Tok(Tok::Ws));
-    if it.next() != Some(Cv::Tok(Tok::Colon)) {
-        return None;
-    }
-    let mut value: Vec<Cv> = it.collect();
+    let mut value = t.values(0, 0);
     trim_ws(&mut value);
     // `! important` alla fine.
     let mut important = false;
@@ -561,6 +530,7 @@ fn declaration(mut part: Vec<Cv>) -> Option<Declaration> {
     if value.is_empty() && !custom {
         return None;
     }
+    value.shrink_to_fit();
     let name = if custom { name } else { name.to_ascii_lowercase() };
     Some(Declaration { name, value, important })
 }
@@ -581,6 +551,10 @@ mod tests {
 
     fn s(x: &str) -> String {
         x.to_string()
+    }
+    fn tokenize(css: &str) -> Vec<Tok> {
+        let mut t = Tokenizer::new(css);
+        core::iter::from_fn(|| t.pass().map(|k| t.tok(k))).collect()
     }
 
     #[test]
@@ -612,41 +586,42 @@ mod tests {
         assert_eq!(tokenize("url(a b) x"), vec![Tok::BadUrl, Tok::Ws, Tok::Ident(s("x"))]);
     }
 
+    /// I pezzi di un foglio o di un blocco, con quello che contengono.
+    fn items(t: &mut Tokenizer, style: bool) -> String {
+        let mut out = String::new();
+        while let Some((it, r)) = t.item(style) {
+            out += &match it {
+                Item::Decl => alloc::format!("{};", t.s[r].trim()),
+                Item::Rule => alloc::format!("{}{{{}}}", t.s[r].trim(), items(t, true)),
+                Item::At(n, true) => alloc::format!("@{n} {}{{{}}}", t.s[r].trim(), items(t, style)),
+                Item::At(n, false) => alloc::format!("@{n} {};", t.s[r].trim()),
+            };
+        }
+        out
+    }
+    fn sheet(css: &str) -> String {
+        items(&mut Tokenizer::new(css), false)
+    }
+
     #[test]
     fn stylesheet_rules_and_declarations() {
-        let r = parse_stylesheet("p, h1 { color: red; margin : 0 auto !important; ; bogus } @import 'x.css'; @media screen { a { b: c } }");
-        assert_eq!(r.len(), 3);
-        match &r[0] {
-            Rule::Style { decls, .. } => {
-                assert_eq!(decls.len(), 2);
-                assert_eq!(decls[0].name, "color");
-                assert!(!decls[0].important);
-                assert_eq!(decls[1].name, "margin");
-                assert!(decls[1].important);
-                assert_eq!(decls[1].value, vec![Cv::Tok(Tok::Number(0.0, true)), Cv::Tok(Tok::Ws), Cv::Tok(Tok::Ident(s("auto")))]);
-            }
-            _ => panic!(),
-        }
-        match &r[2] {
-            Rule::At { name, block: Some(b), .. } => {
-                assert_eq!(name, "media");
-                let inner = parse_rule_list(b.clone());
-                assert_eq!(inner.len(), 1);
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(sheet("p, h1 { color: red; ; bogus } <!-- @Import 'x.css'; @media screen { a { b: c } } --> i { x: '}' }"), "p, h1{color: red;bogus;}@import 'x.css';@media screen{a{b: c;}}i{x: '}';}");
+        // blocchi non chiusi, chiusure di troppo, una regola senza blocco in fondo a un gruppo
+        assert_eq!(sheet("a { color: red"), "a{color: red;}");
+        assert_eq!(sheet("} a { b: c } @media x { d } e { f: g }"), "} a{b: c;}@media x{}e{f: g;}");
+        assert_eq!(sheet("a:is({;}) { b: (;}) ; c: d } @x y"), "a:is({;}){b: (;});c: d;}@x y;");
+        let d = parse_declarations("color: red; margin : 0 auto !important; ; bogus");
+        assert_eq!(d.iter().map(|d| (d.name.as_str(), d.important)).collect::<Vec<_>>(), [("color", false), ("margin", true)]);
+        assert_eq!(d[1].value, vec![Cv::Tok(Tok::Number(0.0, true)), Cv::Tok(Tok::Ws), Cv::Tok(Tok::Ident(s("auto")))]);
     }
 
     #[test]
     fn nested_rules() {
-        let r = parse_stylesheet(".a { color: red; &:hover { color: blue } a:hover, b { x: y; } @media print { color: green } --v: { a: b }; top: 0 }");
-        let Rule::Style { decls, rules, .. } = &r[0] else { panic!() };
-        assert_eq!(decls.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["color", "--v", "top"]);
-        assert_eq!(rules.len(), 3);
-        assert!(matches!(&rules[1], Rule::Style { decls, .. } if decls.len() == 1 && decls[0].name == "x"));
-        assert!(matches!(&rules[2], Rule::At { name, .. } if name == "media"));
+        let css = "color: red; &:hover { color: blue } a:hover, b { x: y; } @media print { color: green } --v: { a: b }; top: 0";
+        assert_eq!(parse_declarations(css).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["color", "--v", "top"]);
+        assert_eq!(sheet(&alloc::format!(".a {{{css}}}")), ".a{color: red;&:hover{color: blue;}a:hover, b{x: y;}@media print{color: green;}--v: { a: b };top: 0;}");
         // Annidamento smisurato: niente crollo della pila.
-        parse_stylesheet(&alloc::format!("a {{ b: {} }}", "(".repeat(100_000)));
+        assert_eq!(sheet(&alloc::format!("a {{ b: {} }}", "(".repeat(100_000))).len(), 100_009);
     }
 
     #[test]
@@ -654,8 +629,5 @@ mod tests {
         let d = parse_declarations("color: blue; background: url(a.png) no-repeat; x; :y; width: calc(100% - 2px)");
         assert_eq!(d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["color", "background", "width"]);
         assert!(matches!(&d[2].value[0], Cv::Func(n, _) if n == "calc"));
-        // Blocco non chiuso: la regola vale comunque fino alla fine.
-        let r = parse_stylesheet("a { color: red");
-        assert!(matches!(&r[0], Rule::Style { decls, .. } if decls.len() == 1));
     }
 }

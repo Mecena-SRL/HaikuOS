@@ -1540,9 +1540,14 @@ fn main() {
             type_in(&mut d, u);
             let t0 = std::time::Instant::now();
             d.key(Key::Enter, Mods::NONE);
-            for _ in 0..4 {
+            for k in 0..200 {
                 d.settle();
                 d.frame(&mut scratch, d.dw as usize);
+                let id = d.window_ids()[d.top_index().unwrap()];
+                let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::web::Web) };
+                if k > 2 && !w.b.busy() {
+                    break;
+                }
             }
             eprintln!("{u}: {} ms", t0.elapsed().as_millis());
             let name: String = u.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -1761,8 +1766,15 @@ fn main() {
     if want("diapason") {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
-        struct Scheda(u32);
+        use haiku_desk::suono::Cosa;
+        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
         impl haiku_desk::suono::Voce for Scheda {
+            fn nota(&mut self, m: haudio::midi::Msg) {
+                self.1.iter_mut().for_each(|d| d.midi(m));
+            }
+            fn ritardo(&mut self) -> Option<u32> {
+                Some(5800)
+            }
             fn posto(&self) -> usize {
                 48000
             }
@@ -1771,16 +1783,26 @@ fn main() {
                 self.0
             }
             fn vai(&mut self, ms: u32) {
-                self.0 = ms;
+                (self.0, self.3) = (ms, ms as u64 * 48);
             }
             fn suona(&mut self, si: bool) {
                 self.0 += si as u32 * 40;
+                // Calcola come farebbe il sistema, 40 millesimi avanti: così gli strumenti si muovono.
+                let mut q = [0; 512];
+                while let Some(f) = self.2.as_mut().filter(|_| si && self.3 < (self.0 as u64 + 40) * 48) {
+                    f.riempi(&mut q);
+                    self.3 += 256;
+                }
             }
             fn vuota(&self) -> bool {
                 false
             }
         }
-        haiku_desk::suono::set_apri(|_| Some(Box::new(Scheda(0))));
+        haiku_desk::suono::set_apri(|c| Some(Box::new(match c {
+            Cosa::Viva(_, d, _) => Scheda(0, Some(d), None, 0),
+            Cosa::Fonte(_, _, f) => Scheda(0, None, Some(f), 0),
+            _ => Scheda(0, None, None, 0),
+        })));
         // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
         use haiku_desk::apps::diapason::suoni::{set_disco, Disco};
         fn tar() -> Option<std::fs::File> {
@@ -1810,6 +1832,27 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
+        // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
+        d.key(Key::Char('x'), Mods::NONE);
+        for _ in 0..800 {
+            d.settle();
+        }
+        shot(&mut d, &dir, "diapason_mixa");
+        for (i, q) in std::env::var("PUNTI").unwrap_or_default().split(';').filter(|q| !q.is_empty()).enumerate() {
+            let (x, y) = q.split_once(',').unwrap();
+            // La schermata ridisegna: se no il clic cade sulle zone di prima.
+            shot(&mut d, &dir, "diapason_mixa");
+            d.click(x.parse().unwrap(), y.parse().unwrap());
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..300 {
+                d.settle();
+            }
+            shot(&mut d, &dir, &format!("diapason_fx{i}"));
+            d.key(Key::Char(' '), Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+        }
+        d.key(Key::Char('x'), Mods::NONE);
         let tasto = |left| Event::Button { left, right: false, middle: false };
         d.event(Event::Motion(x + 40 - d.mx, y + 40 + 66 * 3 + 30 - d.my));
         d.event(tasto(true));
@@ -1826,6 +1869,19 @@ fn main() {
             d.drag_mouse(x, y, x + 110, y + 60);
             shot(&mut d, &dir, n);
             d.key(Key::Char('n'), Mods::NONE);
+        }
+        // Dal vivo, coi tasti del computer: un accordo al pianoforte, poi cassa e charleston.
+        d.key(Key::Char('z'), Mods::NONE);
+        d.event(Event::KeyUp(Key::Char('z')));
+        for (t, tasti, n) in [(5, "dgk", "diapason_vivo"), (0, "ad", "diapason_vivo_batteria")] {
+            shot(&mut d, &dir, n);
+            d.click(f.x + 60, y + 40 + 66 * t + 12);
+            d.key(Key::Char('k'), Mods { ctrl: true, ..Mods::NONE });
+            d.settle();
+            tasti.chars().for_each(|c| d.event(Event::Key(Key::Char(c), Mods::NONE)));
+            shot(&mut d, &dir, n);
+            tasti.chars().for_each(|c| d.event(Event::KeyUp(Key::Char(c))));
+            d.key(Key::Esc, Mods::NONE);
         }
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");

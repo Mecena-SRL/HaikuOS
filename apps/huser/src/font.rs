@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 
 /// File, e il suo grassetto se c'è.
-const FILES: [(&str, &str); 4] = [("inter.ttf", "interb.ttf"), ("mono.ttf", ""), ("serif.ttf", ""), ("hand.ttf", "")];
+pub const FILES: [(&str, &str); 4] = [("inter.ttf", "interb.ttf"), ("mono.ttf", ""), ("serif.ttf", ""), ("hand.ttf", "")];
 
 /// Wingdings: un carattere di soli segni. I più usati, presi da quello a spaziatura fissa.
 const SIGNS: u8 = FILES.len() as u8;
@@ -25,9 +25,30 @@ pub struct Glyph {
     pub adv: i32,
 }
 
+/// Il grassetto fatto da noi: ogni riga allargata di `fat` punti verso destra.
+pub fn fatten(m: &mut Mask, fat: f32) {
+    if fat <= 0.2 {
+        return;
+    }
+    let k = libm::ceilf(fat) as usize;
+    for row in m.a.chunks_mut(m.w.max(1) as usize) {
+        for x in (0..row.len()).rev() {
+            row[x] = (0..=k.min(x)).map(|d| if d == k { (row[x - d] as f32 * (fat + 1.0 - k as f32).min(1.0)) as u8 } else { row[x - d] }).max().unwrap_or(0);
+        }
+    }
+}
+
+/// Una tabella del file di un carattere.
+pub fn slice(d: &'static [u8], tag: &[u8; 4]) -> Option<&'static [u8]> {
+    let at = crate::ttf::table(d, tag)?;
+    // La lunghezza sta accanto al nome, in cima al file.
+    let n = d.get(12..)?.chunks_exact(16).find(|r| r[..4] == *tag)?;
+    d.get(at..at.checked_add(u32::from_be_bytes([n[12], n[13], n[14], n[15]]) as usize)?)
+}
+
 type P = (f32, f32);
 /// I tratti di un disegno, ognuno coi suoi punti (due, e quello che lo piega) passati da `tp`; vero: comincia un giro nuovo.
-fn walk(o: &crate::ttf::Glyph, tp: impl Fn(i32, i32) -> P, mut f: impl FnMut(bool, P, Option<P>, P)) {
+pub fn walk(o: &crate::ttf::Glyph, tp: impl Fn(i32, i32) -> P, mut f: impl FnMut(bool, P, Option<P>, P)) {
     let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     let mut from = 0;
     for &end in &o.ends[..o.nc] {
@@ -77,7 +98,7 @@ impl Fonts {
         Fonts { files: BTreeMap::new(), glyphs: BTreeMap::new() }
     }
 
-    fn file(&mut self, name: &'static str) -> File {
+    pub fn file(&mut self, name: &'static str) -> File {
         *self.files.entry(name).or_insert_with(|| {
             // I byte restano per sempre: il programma usa pochi caratteri.
             // SAFETY: percorso finito da zero, e il buffer è lungo quanto si chiede.
@@ -191,14 +212,7 @@ impl Fonts {
             match c.map(at) { Some(c) => r.quad(a.0, a.1, c.0, c.1, b.0, b.1), None => r.line(a.0, a.1, b.0, b.1) }
         });
         let mut m = r.mask(ox, oy);
-        if fat > 0.2 {
-            let k = libm::ceilf(fat) as usize;
-            for row in m.a.chunks_mut(w as usize) {
-                for x in (0..row.len()).rev() {
-                    row[x] = (0..=k.min(x)).map(|d| if d == k { (row[x - d] as f32 * (fat + 1.0 - k as f32).min(1.0)) as u8 } else { row[x - d] }).max().unwrap_or(0);
-                }
-            }
-        }
+        fatten(&mut m, fat);
         Glyph { mask: m, adv }
     }
 
@@ -208,10 +222,7 @@ impl Fonts {
         if tag == 0 {
             return Some(d);
         }
-        let at = crate::ttf::table(d, &tag.to_le_bytes())?;
-        // La lunghezza sta accanto al nome, in cima al file.
-        let n = d.get(12..)?.chunks_exact(16).find(|r| r[..4] == tag.to_le_bytes())?;
-        d.get(at..at + u32::from_be_bytes([n[12], n[13], n[14], n[15]]) as usize)
+        slice(d, &tag.to_le_bytes())
     }
 
     /// Il numero del disegno di una lettera, 0 se non c'è.

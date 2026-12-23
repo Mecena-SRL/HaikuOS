@@ -444,7 +444,8 @@ impl<'a, H: Host> Team<'a, H> {
             }
         };
         // SAFETY: RAM nostra, o data a `import`, fino a `free`.
-        let v = unsafe { self.cards[k].gpu.import(&[part]) }?;
+        // Una scheda che non arriva a quella RAM lascia fare alle altre.
+        let v = unsafe { self.cards[k].gpu.import(&[part]) }.map_err(|e| if e == Error::Range { Error::NoSpace } else { e })?;
         m.view[k] = Some(v);
         Ok(v)
     }

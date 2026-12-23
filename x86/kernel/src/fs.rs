@@ -1,10 +1,10 @@
-// Lettura del file system minimale HAIKUFS1 (superblocco a LBA 61440).
+// Lettura del file system minimale HAIKUFS1 (superblocco a LBA 90112).
 // Formato: magic[8], u32 numero file, entry da 32 byte a partire da 16:
 //   nome[16], u32 lba iniziale, u32 dimensione in byte, 8 byte riservati.
 use crate::ata::read_sector;
 use crate::console;
 
-const SUPER_LBA: u32 = 61440;
+const SUPER_LBA: u32 = 90112;
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
@@ -15,10 +15,15 @@ fn name_of(b: &[u8]) -> &str {
     core::str::from_utf8(&b[..n]).unwrap_or("?")
 }
 
+/// Legge il superblocco. Vero solo sul nostro disco di prova (`mkimage.py`), l'unico con l'area dei salvataggi.
+pub fn superblock(sb: &mut [u8; 512]) -> bool {
+    read_sector(SUPER_LBA, sb) && &sb[0..8] == b"HAIKUFS1"
+}
+
 /// Elenca i file della radice e stampa il contenuto del primo. Restituisce false se non c'è il magic.
 pub fn show_root() -> bool {
     let mut sb = [0u8; 512];
-    if !read_sector(SUPER_LBA, &mut sb) || &sb[0..8] != b"HAIKUFS1" {
+    if !superblock(&mut sb) {
         return false;
     }
     let count = (u32_at(&sb, 8) as usize).min(14);
@@ -59,7 +64,7 @@ pub fn list() -> &'static [(&'static str, &'static str)] {
         let arena = &mut *core::ptr::addr_of_mut!(ARENA_BUF);
         let names = &mut *core::ptr::addr_of_mut!(NAMES);
         let mut sb = [0u8; 512];
-        if !read_sector(SUPER_LBA, &mut sb) || &sb[0..8] != b"HAIKUFS1" {
+        if !superblock(&mut sb) {
             return &[];
         }
         let count = (u32_at(&sb, 8) as usize).min(MAX_FILES);

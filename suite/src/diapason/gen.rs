@@ -2,6 +2,8 @@
 //! dei loop (per genere, strumento, tonalità e tempo; verdi MIDI o blu audio) e i modelli di
 //! progetto del selettore iniziale. Tutto deterministico: stessi parametri, stesse note.
 use super::sound::{patch, render_at, Voice, PATCHES};
+use super::studio::{diatonic, Chord, Player, STYLES};
+use super::mano::{self, Aria, Mano, Presa, S};
 use super::{Body, Groove, Kind, Marker, Note, Region, Song, BATTUTA, G, HATS, KICK, PERC, TOMS, TPQ};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::Pcm;
@@ -23,34 +25,43 @@ pub struct Drummer {
     pub desc: &'static str,
     /// Suono della batteria (in `PATCHES`).
     pub kit: &'static str,
-    /// Cassa e rullante su 16 sedicesimi: X forte, x medio, o se complesso, g nota fantasma.
-    pub kick: &'static [u8; 16],
-    pub snare: &'static [u8; 16],
-    /// Swing di base 0..=100 e battimani al posto del rullante.
-    pub swing: u8,
-    pub clap: bool,
-    /// Carattere dei piatti: 0 charleston, 1 ride jazz, 2 trap (rullate di charleston),
-    /// 3 house (charleston aperto in levare), 4 tamburello, 5 una presa vera (`mano::presa`).
-    pub style: u8,
+    pub suona: Suona,
 }
 
-const fn dr(name: &'static str, genre: &'static str, desc: &'static str, kit: &'static str, kick: &'static [u8; 16], snare: &'static [u8; 16], swing: u8, clap: bool, style: u8) -> Drummer {
-    Drummer { name, genre, desc, kit, kick, snare, swing, clap, style }
+/// Come suona un batterista: una persona vera, registrata, o una macchina coi suoi sedicesimi (cassa e rullante: X
+/// forte, x medio, o se complesso) e i suoi piatti.
+pub enum Suona {
+    Vero(&'static Presa),
+    Macchina(&'static [u8; 16], &'static [u8; 16], Piatti),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Piatti {
+    /// Charleston aperto in levare e battimani.
+    Elettronica,
+    /// Ottavi con le rullate.
+    Trap,
+    /// Aperto in levare, chiuso sui sedicesimi se complesso.
+    House,
+}
+
+const fn vero(name: &'static str, genre: &'static str, desc: &'static str, kit: &'static str, presa: &'static Presa) -> Drummer {
+    Drummer { name, genre, desc, kit, suona: Suona::Vero(presa) }
 }
 
 static DRUMMERS: [Drummer; 12] = [
-    dr("Luca", "Pop rock", "Ritmi pop rock solidi e rullate generose.", "Batteria Studio", b"X.....x.X.o.....", b"....X.......X..g", 0, false, 0),
-    dr("Giada", "Cantautore", "Tocco morbido, cerchietto e spazzole.", "Batteria Spazzole", b"X.......x.o.....", b"....x..g....x...", 10, false, 0),
-    dr("Marco", "Rock alternativo", "Energico: piatti aperti e tanti tom.", "Batteria Studio", b"X.o...X.X.o...o.", b"....X.......X.g.", 0, false, 0),
-    dr("Nina", "Hip hop", "Boom bap con swing e charleston veloci.", "Batteria Lo-fi", b"X.....X...X.o...", b"....X..g....X..g", 45, false, 0),
-    dr("Theo", "Elettronica", "Cassa in quattro e battimani in levare.", "Batteria Elettronica", b"X...X...X...X..o", b"....X.......X...", 0, true, 0),
-    dr("Sara", "Soul", "Suona dal vero: groove R&B pieno di note fantasma.", "Batteria Studio", b"X..o..X...X..o..", b"....X..g.g..X..g", 25, false, 5),
-    dr("Bruno", "Jazz", "Spazzole e ride in swing, cassa leggera.", "Batteria Spazzole", b"X.......o.......", b"......g.....x..g", 62, false, 1),
-    dr("Kai", "Trap", "808 profonda e rullate di charleston.", "Batteria 808", b"X......X..X.....", b"........X.......", 0, true, 2),
-    dr("Elena", "House", "Quattro sulla cassa, charleston aperto in levare.", "Batteria 909", b"X...X...X...X...", b"....X.......X...", 0, true, 3),
-    dr("Tony", "Funk", "Sedicesimi stretti e tanti colpi fantasma.", "Batteria Studio", b"X..x..X...X.x...", b"....X.gg.g..X.gg", 10, false, 0),
-    dr("Rosa", "Mediterranea", "Tamburello e cassa che balla in levare.", "Batteria Studio", b"X.....X.X.....X.", b"....x.......x...", 15, false, 4),
-    dr("Leo", "Lo-fi", "Pigro e polveroso, dietro il tempo.", "Batteria Lo-fi", b"X.......X.x.....", b"....X.......X...", 55, false, 0),
+    vero("Luca", "Pop rock", "Tempo dritto e deciso, piatti aperti nel ritornello.", "Batteria Studio", &mano::LUCA),
+    vero("Giada", "Cantautore", "Tocco morbido: cerchietto nella strofa, ride nel ritornello.", "Batteria Studio", &mano::GIADA),
+    vero("Marco", "Rock alternativo", "Energico: piatti aperti e tanti tom.", "Batteria Studio", &mano::MARCO),
+    vero("Nina", "Hip hop", "Boom bap che dondola, cassa fitta.", "Batteria Lo-fi", &mano::NINA),
+    Drummer { name: "Theo", genre: "Elettronica", desc: "Cassa in quattro e battimani in levare.", kit: "Batteria Elettronica", suona: Suona::Macchina(b"X...X...X...X..o", b"....X.......X...", Piatti::Elettronica) },
+    vero("Sara", "Soul", "Groove R&B pieno di note fantasma.", "Batteria Studio", &mano::SARA),
+    vero("Bruno", "Jazz", "Ride in swing, rullante e cassa che rispondono.", "Batteria Studio", &mano::BRUNO),
+    Drummer { name: "Kai", genre: "Trap", desc: "808 profonda e rullate di charleston.", kit: "Batteria 808", suona: Suona::Macchina(b"X......X..X.....", b"........X.......", Piatti::Trap) },
+    Drummer { name: "Elena", genre: "House", desc: "Quattro sulla cassa, charleston aperto in levare.", kit: "Batteria 909", suona: Suona::Macchina(b"X...X...X...X...", b"....X.......X...", Piatti::House) },
+    vero("Tony", "Funk", "Sedicesimi stretti e tanti colpi fantasma.", "Batteria Studio", &mano::TONY),
+    vero("Rosa", "Mediterranea", "Tamburello al posto del charleston, cassa che balla.", "Batteria Studio", &mano::ROSA),
+    vero("Leo", "Lo-fi", "Pigro e polveroso, dietro il tempo.", "Batteria Lo-fi", &mano::LEO),
 ];
 
 pub fn drummers() -> &'static [Drummer] {
@@ -62,20 +73,44 @@ pub fn hash(x: u32) -> u32 {
     h(x)
 }
 
+/// Chi suona al tick `t` del brano, se è una persona vera: la sua presa e la battuta che sta suonando.
+pub fn guida(song: &Song, t: u32) -> Option<(&'static Presa, u32)> {
+    let bar = song.bar();
+    song.tracks.iter().flat_map(|t| &t.regions).filter(|r| (r.at..r.end()).contains(&t)).find_map(|r| match &r.body {
+        Body::Drums(g) => match DRUMMERS[g.who as usize % DRUMMERS.len()].suona {
+            Suona::Vero(p) => {
+                let da = r.at.saturating_sub(r.skip);
+                Some((p, battuta(p, g, (t - da) / bar, (r.end() - da).div_ceil(bar), da / bar)))
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// La battuta della presa che suona sulla battuta `b` di una regione di `bars`: le frasi vanno di otto in otto, e
+/// l'ultima battuta è quella della rullata, se se ne vogliono.
+fn battuta(p: &Presa, g: &Groove, b: u32, bars: u32, at0: u32) -> u32 {
+    p.frase(at0 / 8 + b / 8, g.y > 60) + match b % 8 {
+        _ if b + 1 == bars && bars >= 4 && g.fill >= 20 => 7,
+        7 if g.fill < 20 => 5,
+        q => q,
+    }
+}
+
 /// Note della batteria (General MIDI) per `bars` battute da `bar` tick; `at0` è la prima
 /// battuta nel brano (per frasi e rullate allineate).
 pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
-    let d = &DRUMMERS[g.who as usize % DRUMMERS.len()];
+    let (cassa, rullante, piatti) = match DRUMMERS[g.who as usize % DRUMMERS.len()].suona {
+        Suona::Vero(p) => return dal_vero(p, g, bar, bars, at0),
+        Suona::Macchina(c, r, p) => (c, r, p),
+    };
     let (x, y) = (g.x.min(100) as u32, g.y.min(100) as u32);
-    if d.style == 5 {
-        return dal_vero(g, bars, at0);
-    }
     let steps = (bar / (6 * G)).max(1);
-    let swing = (g.swing as u32).max(d.swing as u32);
     let mut v = Vec::new();
     let mut extra = Vec::new();
     let mut put = |b: u32, s: u32, key: u8, vel: u32| {
-        let sw = if s % 2 == 1 { swing * 3 * G / 100 } else { 0 };
+        let sw = if s % 2 == 1 { g.swing as u32 * 3 * G / 100 } else { 0 };
         let jitter = h(b * 977 + s * 31 + key as u32) % 7;
         v.push(Note::new((b * bar + s * 6 * G + sw) as i64, 5 * G as i64, key as i64, (vel + jitter).clamp(8, 127) as i64));
     };
@@ -100,34 +135,23 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                     b'X' => Some(100),
                     b'x' => Some(85),
                     b'o' if x > 45 => Some(80),
-                    b'g' if x > 60 => Some(35),
                     _ => None,
                 };
-                if let Some(p) = on(d.kick[i]) {
+                if let Some(p) = on(cassa[i]) {
                     put(b, s, 36, base * p / 100);
                 }
-                if let Some(p) = on(d.snare[i]) {
-                    let soft = y < 35 && d.snare[i] != b'g';
-                    put(b, s, if d.clap && p > 50 { 39 } else if soft { 37 } else { 38 }, base * p / 100);
+                if let Some(p) = on(rullante[i]) {
+                    put(b, s, 39, base * p / 100);
                 }
                 // più complesso: cassa in più sui sedicesimi, decisa dalla battuta
-                if x > 80 && d.kick[i] == b'.' && s % 2 == 1 && h(b * 31 + s) % 100 < (x - 80) * 2 {
+                if x > 80 && cassa[i] == b'.' && s % 2 == 1 && h(b * 31 + s) % 100 < (x - 80) * 2 {
                     put(b, s, 36, base * 70 / 100);
                 }
             }
             if g.parts & HATS != 0 {
-                match d.style {
-                    // ride jazz: "din, din-ga din" con il charleston col pedale sul 2 e 4
-                    1 => {
-                        if matches!(s % 16, 0 | 4 | 8 | 12) || (s % 8 == 6 && x > 30) {
-                            put(b, s, 51, base * if s % 8 == 6 { 60 } else { 85 } / 100);
-                        }
-                        if s % 8 == 4 {
-                            put(b, s, 44, base * 55 / 100);
-                        }
-                    }
+                match piatti {
                     // trap: ottavi con rullate in terzine o trentaduesimi
-                    2 => {
+                    Piatti::Trap => {
                         if s % 2 == 0 {
                             put(b, s, 42, base * if s % 4 == 0 { 85 } else { 65 } / 100);
                         }
@@ -137,31 +161,18 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                             }
                         }
                     }
-                    // house: charleston aperto in levare, chiuso sui sedicesimi se complesso
-                    3 => {
+                    Piatti::House => {
                         if s % 4 == 2 {
                             put(b, s, 46, base * 80 / 100);
                         } else if x > 50 && s % 2 == 1 {
                             put(b, s, 42, base * 50 / 100);
                         }
                     }
-                    // tamburello: ottavi con l'accento in levare
-                    4 => {
-                        if s % 2 == 0 || x > 60 {
-                            put(b, s, 54, base * if s % 4 == 2 { 90 } else { 60 } / 100);
-                        }
-                        if s % 8 == 0 {
-                            put(b, s, 42, base * 60 / 100);
-                        }
-                    }
-                    _ => {
+                    Piatti::Elettronica => {
                         let div = if x < 30 { 4 } else if x < 70 { 2 } else { 1 };
                         if s % div == 0 {
-                            let ride = y > 75 && !d.clap && d.swing < 30;
-                            let open = d.clap && s % 4 == 2;
-                            let key = if open { 46 } else if ride { 51 } else { 42 };
                             let acc = if s % 4 == 0 { 100 } else if s % 2 == 0 { 80 } else { 60 };
-                            put(b, s, key, base * acc / 100 * if open { 90 } else { 80 } / 100);
+                            put(b, s, if s % 4 == 2 { 46 } else { 42 }, base * acc / 100 * if s % 4 == 2 { 90 } else { 80 } / 100);
                         }
                     }
                 }
@@ -169,13 +180,8 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                     put(b, s, 49, base);
                 }
             }
-            if g.parts & PERC != 0 {
-                if (s % 8 == 4) && !d.clap {
-                    put(b, s, 39, base * 70 / 100);
-                }
-                if s % 2 == 1 || x > 60 {
-                    put(b, s, if d.style == 4 { 54 } else { 70 }, base * 45 / 100);
-                }
+            if g.parts & PERC != 0 && (s % 2 == 1 || x > 60) {
+                put(b, s, 70, base * 45 / 100);
             }
             if g.parts & TOMS != 0 && x > 85 && s % 8 == 7 && h(b + s) % 3 == 0 {
                 put(b, s, 45, base * 75 / 100);
@@ -187,18 +193,26 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     v
 }
 
-/// Chi suona dal vero: le battute della sua presa, a frasi di otto come le ha suonate lui. Il piano XY gli
-/// chiede quante note fantasma lasciare e quanta forza metterci; piano, il rullante diventa cerchietto.
-fn dal_vero(g: &Groove, bars: u32, at0: u32) -> Vec<Note> {
+/// Chi suona dal vero: le battute della sua presa come le ha suonate. Il piano XY gli chiede quante note fantasma
+/// lasciare (al minimo, solo gli ottavi) e quanta forza metterci; piano, il rullante diventa cerchietto. Le
+/// percussioni sono uno shaker che lo segue.
+fn dal_vero(p: &Presa, g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     let (x, y) = (g.x.min(100), g.y.min(100) as u32);
-    let mut v: Vec<Note> = (0..bars.div_ceil(8)).flat_map(|f| {
-        super::mano::presa(at0 / 8 * 8 + f * 8 + super::mano::PRIMA, 8.min(bars - f * 8)).map(move |n| Note { at: n.at + f * 8 * BATTUTA, ..n })
-    }).collect();
+    let tamburello = core::ptr::eq(p, &mano::ROSA);
+    let mut v = Vec::new();
+    for b in 0..bars {
+        for q in (0..bar).step_by(BATTUTA as usize) {
+            let colpi = p.suona(battuta(p, g, b, bars, at0), 0..(bar - q).min(BATTUTA) / S);
+            v.extend(colpi.filter(|c| x >= 25 || (c.0 + S as i32 / 2) / S as i32 % 2 == 0).map(|(at, key, vel)| {
+                Note { at: ((b * bar + q) as i32 + at).max(0) as u32, len: S / 2, key: if tamburello && key == 42 { 54 } else { key }, vel }
+            }));
+        }
+    }
     v.retain_mut(|n| {
         let fantasma = n.key == 38 && n.vel < 60;
         let pezzo = match n.key {
-            36 | 37 | 38 => KICK,
-            42 | 44 | 46 | 49 | 51 => HATS,
+            36..=38 => KICK,
+            42 | 44 | 46 | 49 | 51 | 54 => HATS,
             _ => TOMS,
         };
         if n.key == 38 && y < 35 {
@@ -207,6 +221,16 @@ fn dal_vero(g: &Groove, bars: u32, at0: u32) -> Vec<Note> {
         n.vel = (n.vel as u32 * (60 + y / 2) / 100).clamp(8, 127) as u8;
         g.parts & pezzo != 0 && !(fantasma && (y < 35 || n.vel as u32 + x as u32 / 2 < 30))
     });
+    if g.parts & PERC != 0 {
+        let (aria, io, passi) = (p.aria(), Mano(9, 3, 5.0, 6.0), bars * bar / S);
+        let aria = Aria((0..passi).map(|s| aria.qui(battuta(p, g, s * S / bar, bars, at0), s * S % bar / S)).collect());
+        // Il braccio va e viene: forte sul battito, piano di ritorno.
+        v.extend((0..passi).filter(|s| x >= 50 || s % 2 == 0).map(|s| {
+            let f = [60.0, 22.0, 40.0, 28.0][s as usize % 4] * (60 + y / 2) as f32 / 100.0;
+            Note { at: io.quando(&aria, s * S, 0, 0), len: S, key: 70, vel: io.forza(f, s * S, 0, 7.0) }
+        }));
+        v.sort_by_key(|n| (n.at, n.key));
+    }
     v
 }
 
@@ -291,7 +315,7 @@ pub fn loop_at(id: u16) -> Loop {
         (5, 7) => "Archi pizzicato",
         (5, _) => if var % 3 == 2 { "Archi pizzicato" } else { "Archi" },
         (6, _) => if var % 2 == 0 { "Coro aah" } else { "Coro ooh" },
-        (7, 4) | (7, 6) => if var % 2 == 0 { "Sax contralto" } else { "Flauto" },
+        (7, 4) | (7, 6) => if var % 2 == 0 { "Sax tenore" } else { "Flauto" },
         (7, 5) => "Corno",
         (7, 7) => if var % 2 == 0 { "Clarinetto" } else { "Flauto" },
         (7, _) => if var % 3 == 1 { "Trombone" } else { "Sezione fiati" },
@@ -619,6 +643,23 @@ fn drums(who: u8, x: u8, y: u8, parts: u8) -> Body {
     Body::Drums(Groove { who, x, y, parts, fill: 45, swing: 0 })
 }
 
+/// Un musicista che segue accordi e batterista: lo stile (`studio::STYLES`), quanto riempie, quanto spinge.
+fn suona(style: u8, x: u8, y: u8) -> Body {
+    Body::Session(Player { kind: STYLES[style as usize].0, style, x, y })
+}
+
+/// Gli accordi del genere `g`, uno per battuta: tutti suonano gli stessi.
+fn giro(s: &mut Song, g: usize) {
+    let (d, bar) = (diatonic(s.key, s.minor), s.bar());
+    let fine = s.markers.last().map_or(0, |m| m.at + m.len);
+    s.chords = (0..fine).map(|b| Chord { at: b * bar, ..d[PROG[g][b as usize % 4] as usize] }).collect();
+}
+
+/// I volumi, traccia per traccia: la batteria davanti, chi accompagna un passo indietro.
+fn volumi(s: &mut Song, v: &[u8]) {
+    s.tracks.iter_mut().zip(v).for_each(|(t, &v)| t.vol = v);
+}
+
 /// Indice del loop di un genere e strumento.
 fn lp(genre: u8, inst: u8, var: u8) -> Body {
     let i = GENRE_INSTS[genre as usize].iter().position(|&x| x == inst).unwrap_or(0);
@@ -633,60 +674,72 @@ pub static TEMPLATES: [Template; 7] = [
     } },
     Template { name: "Collezione tastiere", desc: "Piani, organi e synth in un giro pop.", make: || {
         let mut s = base(96, 0, false, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8)]);
-        track(&mut s, Kind::Inst, "Piano elettrico", "Piano elettrico", &[], |i, b| Body::Midi(part(2, 2, 0, false, b, (i > 0) as u8)));
-        track(&mut s, Kind::Inst, "Organo jazz", "Organo", &[0], |_, b| Body::Midi(part(5, 2, 0, false, b, 0)));
-        track(&mut s, Kind::Inst, "Pad caldo", "Pad", &[1], |_, b| Body::Midi(part(5, 5, 0, false, b, 0)));
-        track(&mut s, Kind::Inst, "Basso sintetico", "Basso", &[0], |_, b| Body::Midi(part(2, 1, 0, false, b, 0)));
+        giro(&mut s, 2);
+        track(&mut s, Kind::Inst, "Piano elettrico", "Piano elettrico", &[], |i, _| suona([5, 6, 6][i], [30, 40, 70][i], [35, 45, 70][i]));
+        track(&mut s, Kind::Inst, "Organo jazz", "Organo", &[0], |i, _| suona(12, 40, [0, 30, 55][i]));
+        track(&mut s, Kind::Inst, "Pad caldo", "Pad", &[1], |_, _| suona(12, 20, 40));
+        track(&mut s, Kind::Inst, "Basso sintetico", "Basso", &[0], |i, _| suona(i as u8 - 1, 45, 60));
+        volumi(&mut s, &[80, 68, 62, 70]);
         s
     } },
     Template { name: "Amp", desc: "Chitarre negli amplificatori, basso e batteria rock.", make: || {
         let mut s = base(126, 4, true, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8), ("Finale", 4)]);
+        giro(&mut s, 3);
         track(&mut s, Kind::Drummer, "Batteria Studio", "Batteria", &[], |i, _| drums(2, [30, 50, 80, 40][i], [50, 60, 85, 60][i], KICK | HATS | TOMS));
-        track(&mut s, Kind::Inst, "Chitarra crunch", "Chitarra ritmica", &[], |_, b| Body::Midi(part(3, 4, 4, true, b, 0)));
-        let t = track(&mut s, Kind::Inst, "Chitarra solista", "Chitarra solista", &[0, 1], |_, b| Body::Midi(part(3, 3, 4, true, b, 1).into_iter().map(|n| Note { key: n.key - 12, ..n }).collect()));
+        track(&mut s, Kind::Inst, "Chitarra crunch", "Chitarra ritmica", &[], |i, _| suona(10, [40, 50, 70, 40][i], [60, 65, 85, 60][i]));
+        let t = track(&mut s, Kind::Inst, "Chitarra solista", "Chitarra solista", &[0, 1], |_, _| suona(9, 60, 65));
         s.tracks[t].pan = -20;
-        track(&mut s, Kind::Inst, "Basso amplificato", "Basso", &[0], |_, b| Body::Midi(part(3, 1, 4, true, b, 0)));
+        track(&mut s, Kind::Inst, "Basso amplificato", "Basso", &[0], |i, _| suona((i == 2) as u8, 65, 75));
+        volumi(&mut s, &[90, 70, 74, 78]);
         // pedaliera: overdrive sulla ritmica, overdrive ed eco sulla solista
         s.tracks[1].fxs = chain(&["drive on drive=35 tone=55 level=0"]);
         s.tracks[2].fxs = chain(&["drive on drive=60 tone=65 level=-2", "chorus on speed=0.7 depth=40 mix=30", "delay on time=3 feedback=35 mix=25 tone=4000"]);
         s
     } },
     Template { name: "Voce", desc: "Una traccia voce con coro, piano e batteria leggera.", make: || {
-        let mut s = base(90, 5, false, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8)]);
-        let v = track(&mut s, Kind::Audio, "Voce pulita", "Voce", &[0], |_, _| lp(5, 6, 0));
+        let mut s = base(90, 5, true, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8)]);
+        giro(&mut s, 5);
+        let v = track(&mut s, Kind::Audio, "Voce pulita", "Voce", &[0], |_, _| lp(5, 6, 1));
         s.tracks[v].fxs = chain(&["eq on lowcut=80 low=2 lowmid=-2 highmid=2 high=3 out=0", "comp on threshold=-20 ratio=3 attack=10 release=150 makeup=5"]);
-        track(&mut s, Kind::Inst, "Piano elettrico", "Piano", &[], |_, b| Body::Midi(part(2, 2, 5, false, b, 0)));
+        track(&mut s, Kind::Inst, "Piano elettrico", "Piano", &[], |i, _| suona(5, [30, 45, 70][i], [35, 45, 60][i]));
         track(&mut s, Kind::Drummer, "Batteria Studio", "Batteria", &[0], |i, _| drums(1, 30, 30 + i as u8 * 15, KICK | HATS | PERC));
+        volumi(&mut s, &[80, 70, 82]);
         s
     } },
     Template { name: "Hip hop", desc: "Boom bap: batterista, basso sub, piano e synth.", make: || {
         let mut s = base(88, 9, true, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8), ("Strofa", 8), ("Finale", 4)]);
+        giro(&mut s, 0);
         track(&mut s, Kind::Drummer, "Batteria Lo-fi", "Batteria", &[0], |i, _| drums(3, if i == 2 { 70 } else { 45 }, 60, KICK | HATS | if i == 2 { PERC } else { 0 }));
-        track(&mut s, Kind::Audio, "Basso sub", "Basso", &[0, 4], |_, _| lp(0, 1, 1));
-        track(&mut s, Kind::Inst, "Piano elettrico vintage", "Piano", &[], |i, b| Body::Midi(part(0, 2, 9, true, b, (i == 2) as u8)));
-        let t = track(&mut s, Kind::Inst, "Pad caldo", "Synth", &[0, 1, 3], |_, b| Body::Midi(part(0, 3, 9, true, b, 0)));
-        s.tracks[t].vol = 64;
+        track(&mut s, Kind::Inst, "Basso sub", "Basso", &[0, 4], |i, _| suona(1, if i == 2 { 65 } else { 40 }, 70));
+        track(&mut s, Kind::Inst, "Piano elettrico vintage", "Piano", &[], |i, _| suona(4, if i == 2 { 70 } else { 45 }, 50));
+        let t = track(&mut s, Kind::Inst, "Pad caldo", "Synth", &[0, 1, 3], |_, _| suona(12, 20, 40));
+        volumi(&mut s, &[90, 68, 64, 62]);
+        s.tracks[t].pan = 15;
         s
     } },
     Template { name: "Elettronica", desc: "Cassa dritta, arpeggi, basso e pad che si apre.", make: || {
         let mut s = base(124, 5, true, &[("Intro", 8), ("Strofa", 8), ("Ritornello", 8), ("Finale", 4)]);
+        giro(&mut s, 1);
         track(&mut s, Kind::Drummer, "Batteria Elettronica", "Batteria", &[0], |i, _| drums(4, if i == 2 { 75 } else { 40 }, if i == 2 { 85 } else { 60 }, KICK | HATS | PERC));
         track(&mut s, Kind::Inst, "Basso sintetico", "Basso", &[0], |_, b| Body::Midi(part(1, 1, 5, true, b, 0)));
         let p = track(&mut s, Kind::Inst, "Pluck sintetico", "Arpeggio", &[], |_, b| Body::Midi(part(1, 3, 5, true, b, 0)));
         s.tracks[p].fxs = chain(&["delay on time=3 feedback=40 mix=25 tone=5000", "stereo on width=150 gain=0"]);
-        let t = track(&mut s, Kind::Inst, "Pad caldo", "Pad", &[1], |_, b| Body::Midi(part(5, 5, 5, true, b, 0)));
+        let t = track(&mut s, Kind::Inst, "Pad caldo", "Pad", &[1], |_, _| suona(12, 20, 50));
+        volumi(&mut s, &[84, 70, 66, 62]);
         // il pad entra piano nell'intro: automazione del volume
-        s.tracks[t].auto_vol = vec![(0, 20), (8 * 96, 75)];
+        s.tracks[t].auto_vol = vec![(0, 20), (8 * BATTUTA, 75)];
         s.tracks[t].show_auto = true;
         s.tracks[t].fx.reverb = 45;
         s
     } },
     Template { name: "Songwriter", desc: "Chitarra acustica, basso, archi e batteria morbida.", make: || {
         let mut s = base(100, 7, false, &[("Intro", 4), ("Strofa", 8), ("Ritornello", 8), ("Bridge", 4), ("Ritornello", 8)]);
+        giro(&mut s, 2);
         track(&mut s, Kind::Drummer, "Batteria Studio", "Batteria", &[0], |i, _| drums(1, if i % 2 == 0 { 60 } else { 35 }, if i % 2 == 0 { 70 } else { 45 }, KICK | HATS | PERC));
-        track(&mut s, Kind::Inst, "Chitarra acustica", "Chitarra acustica", &[], |_, b| Body::Midi(part(2, 4, 7, false, b, 0)));
-        track(&mut s, Kind::Inst, "Basso elettrico", "Basso", &[0], |_, b| Body::Midi(part(2, 1, 7, false, b, 0)));
-        track(&mut s, Kind::Inst, "Archi", "Archi", &[0, 1], |_, b| Body::Midi(part(2, 5, 7, false, b, 0)));
+        track(&mut s, Kind::Inst, "Chitarra acustica", "Chitarra acustica", &[], |i, _| if i % 2 == 0 && i > 0 { suona(8, 65, 65) } else { suona(9, 45, 45) });
+        track(&mut s, Kind::Inst, "Basso elettrico", "Basso", &[0], |i, _| suona((i % 2 == 0) as u8, 45, if i % 2 == 0 { 65 } else { 45 }));
+        track(&mut s, Kind::Inst, "Archi", "Archi", &[0, 1], |_, _| suona(12, 20, 45));
+        volumi(&mut s, &[88, 74, 72, 70]);
         s
     } },
 ];
@@ -717,22 +770,38 @@ mod tests {
 
     #[test]
     fn drummer_xy_and_parts() {
-        let g = Groove::default();
-        let a = groove(&g, BATTUTA, 4, 0);
-        assert!(a.iter().any(|n| n.key == 36) && a.iter().any(|n| n.key == 38));
-        assert_eq!(a, groove(&g, BATTUTA, 4, 0));
-        let busy = groove(&Groove { x: 95, ..g }, BATTUTA, 4, 0);
-        let calm = groove(&Groove { x: 5, ..g }, BATTUTA, 4, 0);
-        assert!(busy.len() > calm.len() + 16, "{} {}", busy.len(), calm.len());
-        let loud = groove(&Groove { y: 100, ..g }, BATTUTA, 1, 0);
-        let soft = groove(&Groove { y: 0, ..g }, BATTUTA, 1, 0);
-        let avg = |v: &[Note]| v.iter().map(|n| n.vel as u32).sum::<u32>() / v.len() as u32;
-        assert!(avg(&loud) > avg(&soft) + 20);
-        let only_hats = groove(&Groove { parts: HATS, fill: 0, ..g }, BATTUTA, 2, 1);
-        assert!(only_hats.iter().all(|n| [42, 46, 51, 49].contains(&n.key)));
-        // rullata alla fine della frase con i tom
-        let fill = groove(&Groove { fill: 100, ..g }, BATTUTA, 4, 0);
-        assert!(fill.iter().any(|n| n.at >= 3 * BATTUTA && [41, 43, 45, 47, 48, 50].contains(&n.key)));
+        let forza = |v: &[Note]| v.iter().map(|n| n.vel as u32).sum::<u32>();
+        // Una persona (Sara) e una macchina (Theo).
+        for (who, rullante) in [(5, 38), (4, 39)] {
+            let g = Groove { who, ..Groove::default() };
+            let suona = |g: Groove, bars| groove(&g, BATTUTA, bars, 0);
+            let a = suona(g, 4);
+            assert!(a.iter().any(|n| n.key == 36) && a.iter().any(|n| n.key == rullante));
+            assert_eq!(a, suona(g, 4));
+            let (busy, calm) = (suona(Groove { x: 95, ..g }, 4), suona(Groove { x: 5, ..g }, 4));
+            assert!(busy.len() > calm.len() + 16, "{who}: {} {}", busy.len(), calm.len());
+            assert!(forza(&suona(Groove { y: 100, ..g }, 4)) > forza(&suona(Groove { y: 0, ..g }, 4)) * 3 / 2);
+            assert!(suona(Groove { parts: HATS, fill: 0, ..g }, 2).iter().all(|n| [42, 46, 51, 49].contains(&n.key)));
+        }
+        // rullata alla fine della frase con i tom: la fa la macchina, e Marco nell'ultima battuta
+        for who in [4, 2] {
+            let fill = groove(&Groove { who, fill: 100, ..Groove::default() }, BATTUTA, 4, 0);
+            assert!(fill.iter().any(|n| n.at >= 3 * BATTUTA && [41, 43, 45, 47, 48, 50].contains(&n.key)), "{who}");
+        }
+    }
+
+    #[test]
+    fn real_drummers_fill_every_bar() {
+        for (who, d) in DRUMMERS.iter().enumerate().filter(|d| matches!(d.1.suona, Suona::Vero(_))) {
+            for y in [40, 80] {
+                // Quaranta battute, e un tempo in tre: nessuna resta vuota e nessun colpo cade fuori.
+                for bar in [BATTUTA, BATTUTA * 3 / 4] {
+                    let v = groove(&Groove { who: who as u8, y, ..Groove::default() }, bar, 40, 4);
+                    let piene = (0..40).filter(|b| v.iter().filter(|n| n.at / bar == *b).count() >= 3).count();
+                    assert!(piene == 40 && v.iter().all(|n| n.at < 40 * bar + S / 2), "{} {y}: {piene}", d.name);
+                }
+            }
+        }
     }
 
     #[test]

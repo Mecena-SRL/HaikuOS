@@ -1,7 +1,8 @@
-//! DOM minimo ad arena: i nodi vivono in un `Vec` e si riferiscono per indice ([`NodeId`]).
-//! Niente conteggio dei riferimenti: un nodo staccato resta nell'arena finché vive il documento.
+//! Il documento ad arena: i nodi vivono in un `Vec` e si riferiscono per indice ([`NodeId`]). Niente conteggio
+//! dei riferimenti: il posto di un nodo staccato torna libero quando la pagina dice che nessuno lo usa più.
 
 use crate::html::tokenizer::Attribute;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -65,10 +66,33 @@ pub struct Node {
     pub data: NodeData,
 }
 
+/// Quello che chi guarda (o uno script) ha cambiato in un campo, diverso da quello scritto nella pagina.
+#[derive(Debug, Clone, Default)]
+pub struct Field {
+    pub value: Option<String>,
+    pub checked: Option<bool>,
+    pub mixed: bool,
+    /// Le cifre battute fin qui in una data non ancora finita.
+    pub part: String,
+    /// Testo scelto: inizio, fine (in caratteri UTF-16) e se è all'indietro.
+    pub sel: (u32, u32, bool),
+    /// Perché il campo non va bene, detto dalla pagina (`setCustomValidity`).
+    pub error: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Document {
     pub nodes: Vec<Node>,
     pub quirks: QuirksMode,
+    pub fields: BTreeMap<NodeId, Field>,
+    /// Sopra a tutto, nell'ordine in cui si sono aperti: finestre di dialogo (true = bloccano il resto) e riquadri.
+    pub top: Vec<(NodeId, bool)>,
+    /// Fogli cambiati dagli script: il testo che vale al posto di quello dell'elemento (0 = della pagina intera).
+    pub sheets: BTreeMap<NodeId, String>,
+    /// Chi ha lasciato il suo posto dall'ultimo calcolo degli stili.
+    pub cut: Vec<NodeId>,
+    /// Posti liberi da riusare.
+    free: Vec<NodeId>,
 }
 
 impl Default for Document {
@@ -84,12 +108,41 @@ impl Document {
         Self {
             nodes: alloc::vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }],
             quirks: QuirksMode::NoQuirks,
+            fields: BTreeMap::new(),
+            top: Vec::new(),
+            sheets: BTreeMap::new(),
+            cut: Vec::new(),
+            free: Vec::new(),
         }
     }
 
     pub fn create(&mut self, data: NodeData) -> NodeId {
-        self.nodes.push(Node { parent: None, children: Vec::new(), data });
-        self.nodes.len() - 1
+        let node = Node { parent: None, children: Vec::new(), data };
+        match self.free.pop() {
+            Some(n) => {
+                self.nodes[n] = node;
+                n
+            }
+            None => {
+                self.nodes.push(node);
+                self.nodes.len() - 1
+            }
+        }
+    }
+    /// Quali posti sono liberi.
+    pub fn vacant(&self) -> Vec<bool> {
+        let mut v = alloc::vec![false; self.nodes.len()];
+        self.free.iter().for_each(|n| v[*n] = true);
+        v
+    }
+    /// Il posto di un nodo che nessuno usa più.
+    pub fn recycle(&mut self, id: NodeId) {
+        self.nodes[id] = Node { parent: None, children: Vec::new(), data: NodeData::Comment(String::new()) };
+        self.fields.remove(&id);
+        self.sheets.remove(&id);
+        self.top.retain(|t| t.0 != id);
+        self.cut.push(id);
+        self.free.push(id);
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -121,6 +174,7 @@ impl Document {
     pub fn detach(&mut self, id: NodeId) {
         if let Some(p) = self.nodes[id].parent.take() {
             self.nodes[p].children.retain(|&c| c != id);
+            self.cut.push(id);
         }
     }
 
@@ -172,6 +226,11 @@ impl Document {
             }
         }
         out
+    }
+
+    /// Come `descendants`, senza `root` e senza farne prima l'elenco.
+    pub fn walk(&self, root: NodeId) -> Walk<'_> {
+        Walk(self, alloc::vec![self.nodes[root].children.iter()])
     }
 
     /// Primo elemento HTML con questo nome, in ordine di documento.
@@ -304,6 +363,28 @@ impl Document {
         }
         for &c in &self.nodes[id].children {
             self.dump_node(c, depth + 1, out);
+        }
+    }
+}
+
+/// I discendenti di un nodo in ordine di documento.
+pub struct Walk<'a>(&'a Document, Vec<core::slice::Iter<'a, NodeId>>);
+
+impl Iterator for Walk<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            match self.1.last_mut()?.next() {
+                Some(&n) => {
+                    if !self.0.nodes[n].children.is_empty() {
+                        self.1.push(self.0.nodes[n].children.iter());
+                    }
+                    return Some(n);
+                }
+                None => {
+                    self.1.pop();
+                }
+            }
         }
     }
 }

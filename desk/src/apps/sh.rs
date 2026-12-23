@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh) | apt remove programma..."),
+    ("apt", "apt install programma... (di Ubuntu o Flathub) | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh, .flatpakref) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -408,7 +408,9 @@ fn regex(p: &str, ere: bool, icase: bool) -> Result<Regex, String> {
         }
         s = o;
     }
-    Regex::new(&s, if icase { "i" } else { "" }).map_err(|e| format!("espressione non valida: {e}"))
+    // Un'emoji nel modello è un carattere solo.
+    let far = s.contains(|c| c > '\u{ffff}');
+    Regex::new(&s, match (icase, far) { (true, true) => "iu", (true, _) => "i", (_, true) => "u", _ => "" }).map_err(|e| format!("espressione non valida: {e}"))
 }
 
 /// Conto intero di `$((...))` ed `expr`: + - * / % ( ) e confronti.
@@ -2216,7 +2218,7 @@ impl Sh {
             let mut n = 0;
             for (i, l) in lines(&b).iter().enumerate() {
                 let c: Vec<char> = l.chars().collect();
-                let m = re.exec(&c, 0);
+                let m = re.search(&c, 0);
                 if m.is_some() == o.has('v') {
                     continue;
                 }
@@ -2234,7 +2236,7 @@ impl Sh {
                     if e > s {
                         io.say(&format!("{pre}{num}{}", c[s..e].iter().collect::<String>()));
                     }
-                    m = if e < c.len() { re.exec(&c, e.max(s + 1)) } else { None };
+                    m = if e < c.len() { re.search(&c, e.max(s + 1)) } else { None };
                 }
             }
             any |= n > 0;
@@ -2344,7 +2346,7 @@ impl Sh {
                     let hit = |x: &Ad, l: &str| match x {
                         Ad::N(n) => k + 1 == *n,
                         Ad::Last => k + 1 == v.len(),
-                        Ad::Re(r) => r.exec(&l.chars().collect::<Vec<_>>(), 0).is_some(),
+                        Ad::Re(r) => r.search(&l.chars().collect::<Vec<_>>(), 0).is_some(),
                     };
                     let on = match &ad[..] {
                         [] => true,
@@ -2433,7 +2435,7 @@ impl Sh {
         }
         let sep = o.v.get(&'F').map(|s| unescape(s));
         for (n, l) in self.all(cx, &o.rest, io)?.iter().enumerate() {
-            if re.as_ref().is_some_and(|r| r.exec(&l.chars().collect::<Vec<_>>(), 0).is_none()) {
+            if re.as_ref().is_some_and(|r| r.search(&l.chars().collect::<Vec<_>>(), 0).is_none()) {
                 continue;
             }
             let f: Vec<&str> = match &sep {
@@ -2631,7 +2633,7 @@ fn charset(s: &str) -> Vec<char> {
 fn replace(re: &Regex, l: &str, to: &str, all: bool) -> Option<String> {
     let c: Vec<char> = l.chars().collect();
     let (mut out, mut at, mut any) = (String::new(), 0, false);
-    while let Some(m) = re.exec(&c, at) {
+    while let Some(m) = re.search(&c, at) {
         let (s, e) = m[0]?;
         any = true;
         out.extend(&c[at..s]);
