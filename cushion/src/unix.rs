@@ -26,12 +26,46 @@ impl Name {
     pub(crate) fn ready(&self) -> u64 {
         self.calls.as_ref().map_or(4 | 16, |c| !c.is_empty() as u64)
     }
+    pub(crate) fn port(&self) -> Option<(bool, u16)> {
+        self.port
+    }
     pub(crate) fn pass(&mut self, on: bool) {
         self.pass = on;
     }
 }
 
 impl Session {
+    /// Apre il file `id`, se è una pipe con un nome (`mkfifo`). Non aspetta mai: chi legge aspetta poi, a leggere, che qualcuno
+    /// scriva. Se la sessione finisce resta un file vuoto.
+    pub(crate) fn fifo(&mut self, id: u64, flags: u64) -> Result<Option<Obj>, i64> {
+        let Some(pipe) = self.fifos.get(&id) else { return Ok(None) };
+        let p = &mut *pipe.borrow_mut();
+        let [r, x] = &mut p.held;
+        let read = flags & 3 != 1;
+        if !read && flags & 0x800 != 0 && (r.is_some() || p.readers.strong_count() == 0) {
+            return Err(ENXIO);
+        }
+        let empty = p.buf.is_empty();
+        let end = |side: &mut alloc::rc::Weak<()>, held: &mut Option<Rc<()>>, want: bool| {
+            let k = held.take().or_else(|| side.upgrade());
+            if k.is_none() && !want && !empty {
+                return None;
+            }
+            let k = k.unwrap_or_default();
+            *side = Rc::downgrade(&k);
+            if want {
+                return Some(End(pipe.clone(), k));
+            }
+            // Un capo che ha già il suo programma non lo teniamo noi.
+            if Rc::strong_count(&k) == 1 {
+                *held = Some(k);
+            }
+            None
+        };
+        let r = end(&mut p.readers, r, read);
+        Ok(Some(Obj::Pipe(r, end(&mut p.writers, x, flags & 3 != 0))))
+    }
+
     fn name(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Name>>, i64> {
         match &self.open_of(t, fd)?.borrow().obj {
             Obj::Unix(n) => Ok(n.clone()),
