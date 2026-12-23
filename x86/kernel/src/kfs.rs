@@ -24,6 +24,7 @@ use haiku_desk::app::{Home, HomeOp};
 use haiku_desk::apps::diapason::suoni;
 use core::cell::RefCell;
 use alloc::rc::Rc;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 const SPB: u64 = (BS / 512) as u64;
 /// Cartella dei documenti dell'utente mostrata nel file manager.
@@ -55,6 +56,8 @@ pub struct Entry {
     pub boot: bool,
     /// Non risponde più (fuori dal pool a sistema acceso): non si interroga.
     pub dead: bool,
+    /// Collegato a caldo da fuori: mai scelto da solo per il pool o per gli aggiornamenti.
+    pub external: bool,
     /// Il disco del driver, per leggerne la salute (NVMe, AHCI).
     raw: Option<Raw>,
     /// Ultima salute letta (vedi [`housekeeping`]).
@@ -316,7 +319,7 @@ pub fn boot() {
     let s = st();
     for p in core::mem::take(&mut s.pending) {
         let dev: part::Shared = Rc::new(RefCell::new(p.dev));
-        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, raw: p.raw, smart: None });
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot, dead: false, external: false, raw: p.raw, smart: None });
     }
     if s.disks.iter().all(|e| e.boot) {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
@@ -328,7 +331,7 @@ pub fn boot() {
     }
     let t0 = timer::now_us();
     let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
+    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot && !e.external) {
         classify(i, e, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
@@ -1594,6 +1597,56 @@ const SMART_EVERY_US: u64 = 3_600_000_000;
 /// Avvisi nuovi sui dischi, da mostrare alla persona: titolo e testo.
 pub fn alerts() -> Vec<(String, String)> {
     core::mem::take(&mut st().alerts)
+}
+
+/// Cambia a ogni disco collegato o scollegato: chi mostra l'elenco lo rilegge.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub fn changes() -> u32 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+/// Il pool usa (o legge ancora) il disco `i`: il suo posto nell'elenco non si riusa.
+fn in_pool(s: &State, i: usize) -> bool {
+    s.members.iter().flatten().chain(&s.olds).any(|m| m.0 == i)
+}
+
+/// Disco collegato a sistema acceso: compare in Dischi. Non si monta e non si scrive nulla.
+pub fn attach(name: &str, dev: Box<dyn haiku_blk::Block>) -> bool {
+    let model = String::from(dev.info().model.as_str().trim());
+    let Some(b) = BlkDisk::new(dev) else { return false };
+    let raw = Some(b.dev.clone());
+    let e = Entry { name: name.into(), model, bus: Bus::Nvme, dev: Rc::new(RefCell::new(Box::new(b))), protected: Vec::new(), busy: false, boot: false, dead: false, external: true, raw, smart: None };
+    let s = st();
+    s.alerts.push(("Disco collegato".into(), format!("{}: lo trovi in Dischi", e.model)));
+    // Gli indici sono di tutti (pool, Dischi): si riusa il posto di un disco esterno andato via.
+    match (0..s.disks.len()).find(|&i| s.disks[i].external && s.disks[i].dead && !in_pool(s, i)) {
+        Some(i) => s.disks[i] = e,
+        None => s.disks.push(e),
+    }
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Il disco `name` se ne va. `asked`: c'è ancora, quindi il pool, se lo usa, scrive prima ciò che ha.
+pub fn detach(name: &str, asked: bool) {
+    let s = st();
+    let Some(i) = s.disks.iter().position(|e| e.external && !e.dead && e.name == name) else { return };
+    let used = in_pool(s, i);
+    let mut safe = true;
+    if asked && used {
+        safe = s.pool.as_mut().is_none_or(|p| p.sync().is_ok());
+    }
+    let e = &mut s.disks[i];
+    (e.dead, e.raw, e.smart) = (true, None, None);
+    if asked && safe && !used {
+        let t = format!("Ora puoi staccare {}", e.model);
+        s.alerts.push(("Disco scollegato".into(), t));
+    }
+    while let Some(n) = s.disks.len().checked_sub(1).filter(|&n| s.disks[n].external && s.disks[n].dead && !in_pool(s, n)) {
+        s.disks.truncate(n);
+    }
+    CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Dischi del pool usciti a sistema acceso, o mancanti dall'avvio: registro e avviso, una volta.

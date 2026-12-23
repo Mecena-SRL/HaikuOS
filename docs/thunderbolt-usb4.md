@@ -36,6 +36,7 @@ Fonti: [Intel, Thunderbolt 5 technology brief](https://intel.com/content/dam/www
 | Enumerazione di tutti i bus, capability classiche ed estese, collegamento fino a Gen 6, MSI/MSI-X, BAR, macchina a stati dello slot, politica DMA | crate `pcie/` | 25 test sull'host |
 | Tabelle ACPI: MCFG (ECAM), DMAR (Intel), IVRS (AMD) | `discovery/src/acpi.rs` | 6 test sull'host |
 | Accesso ECAM, interrupt MSI-X delle porte, inserimento e rimozione, piano `haiku-mk` | `x86/kernel/src/pcie.rs` | `test-pcie.sh` |
+| SSD NVMe a caldo | `x86/kernel/src/hotdisk.rs`, `nvme.rs` (`hot`) | `test-pcie.sh`, scenario c |
 | Blocco dei bus esterni, finestre DMA, revoca | `x86/kernel/src/iommu.rs` (feature `iommu`) | `test-pcie.sh`, scenario a |
 
 **Inserimento:** interrupt della porta → bus negato nell'IOMMU → enumerazione → BAR assegnate nella finestra della porta → microkernel nel piano.
@@ -68,6 +69,24 @@ Un dispositivo PCIe legge e scrive la RAM da solo, senza passare dalla CPU. Coll
 - AMD-Vi: la tabella si legge, il driver manca. Su AMD gli esterni restano bloccati.
 - Dopo una sospensione S3 lo stato di IOMMU e porte non viene ripristinato: **da fare** prima di accendere la feature su un portatile.
 - Le zone RMRR del firmware si leggono ma non si mappano.
+
+## 4-bis. SSD NVMe esterni
+
+Primo driver che parte a caldo (`x86/kernel/src/hotdisk.rs`). Il disco compare in Dischi con un avviso. Il sistema **non lo monta e non ci scrive** da solo; pool e aggiornamenti non lo scelgono mai da soli.
+
+- **Finestra unica da 1 MB:** code del driver e buffer di passaggio da 512 KB. I dati si copiano da lì, quindi nessun buffer del kernel o delle app è mai esposto. La copia costa: velocità **da verificare**.
+- **Il disco non è creduto:**
+  - il passo dei doorbell deve stare nella sua BAR, altrimenti scriveremmo nei registri di un altro dispositivo;
+  - un giro di completamenti ha un limite;
+  - l'accensione aspetta al massimo 5 s, qualunque valore dichiari (**da verificare** con SSD lenti).
+- **Rimozione:** le richieste successive falliscono subito. Se Dischi è aperto, l'elenco si aggiorna e la finestra di conferma si chiude: così una formattazione in sospeso non cade su un altro disco.
+- **Rimozione chiesta** con il disco nel pool: il pool scrive prima ciò che ha in sospeso.
+
+Provato in QEMU: 576 KB scritti, svuotati e riletti, ritrovati nel file del disco; nessun altro byte cambiato; nessun guasto IOMMU; due giri di inserimento e rimozione.
+
+Non provato: SSD veri, cavo staccato durante una scrittura, un disco davvero ostile, un disco esterno dentro il pool, l'uso da Dischi con il mouse.
+
+Limiti: durante una richiesta la scrivania aspetta il disco, come per i dischi interni. Serve la feature `iommu`: nell'immagine normale il disco resta bloccato.
 
 ## 5. Il router e l'NHI (da fare)
 
@@ -106,7 +125,7 @@ Comando: `x86/scripts/test-pcie.sh`. Su q35 lo script spegne l'hotplug ACPI, alt
 
 ## 7. Prossimi passi, in ordine
 
-1. **Driver di classe a caldo.** Oggi il microkernel del dispositivo inserito è registrato nel piano ma non ha un driver: NVMe, xHCI e rete partono solo all'avvio. Devono prendere i buffer DMA dalle finestre.
+1. **Altri driver a caldo:** xHCI (dock e chiavette USB) e rete. Il modello è quello dell'NVMe: una finestra propria e copia.
 2. **Numeri di bus per gli switch inseriti.** Un dock è uno switch: oggi viene riconosciuto e resta bloccato. Serve anche per le catene.
 3. **IOMMU completa:** tutte le unità VT-d, rimappatura degli interrupt, dominio stretto per i dispositivi interni. Poi la feature può essere accesa di default.
 4. **`ExternalFacingPort`** da ACPI, per i dispositivi presenti all'avvio.

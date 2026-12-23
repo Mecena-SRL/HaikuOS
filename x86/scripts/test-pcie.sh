@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # PCIe hotplug e DMA esterno in QEMU (docs/thunderbolt-usb4.md), con il dispositivo `edu`:
 #  a) q35 + intel-iommu: inserito a caldo, DMA rifiutato senza finestra, poi concesso, poi revocato;
-#  b) stesso kernel senza IOMMU: il dispositivo inserito resta bloccato (fail closed).
+#  b) stesso kernel senza IOMMU: il dispositivo inserito resta bloccato (fail closed);
+#  c) come a), ma con un SSD NVMe: letto e scritto solo attraverso la sua finestra, poi tolto.
 # Ogni scenario: due inserimenti e due rimozioni via QMP.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,7 +13,7 @@ fail=0
 check() { if grep -qF -- "$2" "$1"; then echo "OK    $2"; else echo "FALLITO $2"; fail=1; fi; }
 
 run() { # $1 = log, il resto = opzioni di QEMU
-  local L=$1; shift
+  local L=$1 DEV=$2; shift 2 # $2 = argomenti JSON di device_add
   local K=${L%.log}.sock; rm -f "$L" "$K"
   # Hotplug ACPI spento: si prova quello nativo PCIe.
   timeout 300 qemu-system-x86_64 -machine q35 "$@" -smp 2 -m 256M -snapshot \
@@ -21,9 +22,9 @@ run() { # $1 = log, il resto = opzioni di QEMU
     -drive file=build/haikuos.img,format=raw,if=none,id=d0 -device ide-hd,drive=d0,bus=ide.0 \
     -display none -no-reboot -serial file:"$L" -qmp unix:$K,server,nowait >/dev/null 2>"${L%.log}.err" &
   local pid=$!
-  python3 - "$L" "$K" <<'EOF'
+  python3 - "$L" "$K" "$DEV" <<'EOF'
 import json, socket, sys, time
-log, path = sys.argv[1:]
+log, path, dev = sys.argv[1:]
 def text():
     try: return open(log, errors="replace").read()
     except OSError: return ""
@@ -50,7 +51,7 @@ def qmp(cmd, **a):
 qmp("qmp_capabilities")
 for i in (1, 2):
     if not wait(f"[pcie-test] pronto {i}", 200): break
-    qmp("device_add", driver="edu", id="ext0", bus="rp1")
+    qmp("device_add", id="ext0", bus="rp1", **json.loads(dev))
     if not wait(f"[pcie-test] togli {i}", 60): break
     qmp("device_del", id="ext0")
 wait("[pcie-test] fine", 60)
@@ -73,11 +74,21 @@ common() {
 }
 
 # I due scenari insieme (dischi in sola lettura per -snapshot).
-run build/pcie-iommu.log -device intel-iommu &
+EDU='{"driver":"edu"}'
+# Disco di prova da 64 MB: firma all'inizio, dati casuali altrove (non devono cambiare).
+N=build/pcie-nvme.img
+head -c 64M /dev/urandom >$N
+printf 'HAIKU-ESTERNO-PROVA' | dd of=$N conv=notrunc status=none
+sums() { { head -c $((16*4096)) $N; tail -c +$((160*4096+1)) $N; } | sha256sum; }
+before=$(sums)
+run build/pcie-iommu.log "$EDU" -device intel-iommu &
 A=$!
-run build/pcie-noiommu.log &
+run build/pcie-noiommu.log "$EDU" &
 B=$!
-wait $A $B
+run build/pcie-nvme.log '{"driver":"nvme","serial":"esterno","drive":"nv"}' -device intel-iommu \
+  -blockdev driver=file,node-name=nvf,filename=$N -blockdev driver=raw,node-name=nv,file=nvf &
+C=$!
+wait $A $B $C
 echo "--- a) con IOMMU ---"
 common build/pcie-iommu.log
 for p in "IOMMU attiva, nessun accesso senza finestra" "microkernel pcie-ext0 nel piano" \
@@ -93,6 +104,20 @@ for p in "IOMMU assente o non sicura" "BLOCCATO, senza IOMMU sicura niente DMA e
   check build/pcie-noiommu.log "$p"
 done
 if grep -qF "nel piano" build/pcie-noiommu.log; then echo "FALLITO driver partito senza IOMMU"; fail=1; fi
+echo "--- c) SSD NVMe esterno ---"
+common build/pcie-nvme.log
+for p in "[ok] disco esterno est0" "[ok] prova: disco esterno in Dischi, firma letta" "[ok] prova: disco esterno: 576 KB scritti, svuotati e riletti" \
+  "[ok] prova: disco esterno: lettura oltre la fine rifiutata" "[ok] prova: disco esterno: nessun accesso fuori dalla finestra" \
+  "[ok] prova: disco tolto: errore subito, niente più in Dischi" "driver fermo, finestre revocate 1" "[ok] prova: rimosso, nessuna quota rimasta"; do
+  check build/pcie-nvme.log "$p"
+done
+if [ "$before" == "$(sums)" ]; then echo "OK    disco: nessun byte cambiato fuori dalla zona scritta"; else echo "FALLITO dati del disco cambiati"; fail=1; fi
+python3 - $N <<'PY' && echo "OK    disco: i dati scritti sono nel file" || { echo "FALLITO dati non arrivati al file"; fail=1; }
+import sys
+f = open(sys.argv[1], "rb"); f.seek(16 * 4096)
+b = f.read(144 * 4096)
+sys.exit(b != bytes((i // 4096 & 255) ^ (i * 7 & 255) ^ 2 for i in range(len(b))))
+PY
 # Torna all'immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1 || fail=1
 exit $fail

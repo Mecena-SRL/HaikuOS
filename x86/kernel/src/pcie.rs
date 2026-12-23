@@ -22,7 +22,7 @@ use haiku_pcie::hotplug::{Event, Slot};
 use haiku_pcie::{bar, caps, msi, reg, Bdf, Config};
 
 use crate::console::puts;
-use crate::{drivers, mem, timer};
+use crate::{drivers, hotdisk, mem, timer};
 
 /// Vettore degli eventi hotplug (32..50 sono di timer, core e rete). Sotto 64: oltre, un programma
 /// Linux in corso non avrebbe l'ingresso (`linux.rs`, `VECTORS`).
@@ -128,6 +128,8 @@ struct Dev {
     f: Function,
     /// `None` = bloccato (nessuna IOMMU): il driver non è mai partito.
     driver: Option<Driver>,
+    /// Disco consegnato al sistema (NVMe).
+    disk: Option<hotdisk::Disk>,
 }
 
 struct State {
@@ -396,18 +398,18 @@ fn step(s: &mut State, p: &mut Port, now: u64) {
         Some(Event::RemoveRequested) => {
             log(format!("[hotplug] {}: richiesta di rimozione\n", name(d)));
             p.arriving = None;
-            remove(s, p);
+            remove(s, p, true);
             slot_control(&mut s.cfg, p, p.slot.power_off(ctl));
             return;
         }
         Some(Event::Removed) => {
             p.arriving = None;
-            remove(s, p);
+            remove(s, p, false);
             log(format!("[hotplug] {}: slot vuoto\n", name(d)));
         }
         Some(Event::PowerFault) => {
             p.arriving = None;
-            remove(s, p);
+            remove(s, p, false);
             log(format!("[hotplug] {}: guasto di alimentazione, slot spento\n", name(d)));
         }
         None => {}
@@ -438,7 +440,8 @@ fn kind(f: &Function) -> Kind {
 }
 
 /// Misura le BAR di `f` e le assegna nella finestra della porta. Decodifica spenta durante la prova.
-fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> bool {
+/// Torna indirizzo e lunghezza della BAR 0 (0 se manca), `None` se le BAR non entrano tutte.
+fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> Option<(u64, u64)> {
     let d = f.bdf;
     command(c, d, 0, reg::CMD_IO | reg::CMD_MEM | reg::CMD_MASTER);
     let mut bars = [bar::Bar { index: 0, size: 0, io: true, wide: false, prefetch: false }; 6];
@@ -465,11 +468,14 @@ fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> bool {
     }
     let mut out = [None; 6];
     bar::assign(&bars[..n], w, &mut out);
-    let mut ok = true;
+    let (mut ok, mut first) = (true, (0, 0));
     for (b, a) in bars[..n].iter().zip(out) {
         let r = reg::BAR0 + b.index as u16 * 4;
         match a {
             Some(a) => {
+                if b.index == 0 {
+                    first = (a, b.size);
+                }
                 c.write32(d, r, a as u32);
                 if b.wide {
                     c.write32(d, r + 4, (a >> 32) as u32);
@@ -482,7 +488,7 @@ fn assign_bars(c: &mut Cfg, f: &Function, w: &mut bar::Window) -> bool {
     if ok {
         command(c, d, reg::CMD_MEM | reg::CMD_INTX_OFF, 0);
     }
-    ok
+    ok.then_some(first)
 }
 
 /// Dispositivo inserito: blocco del DMA, scoperta, BAR, piano dei microkernel.
@@ -520,7 +526,7 @@ fn add(s: &mut State, p: &Port) {
             log(format!("[hotplug] aggiunto {}: BLOCCATO, senza IOMMU sicura niente DMA e niente driver\n", who));
         } else if f.is_bridge() {
             log(format!("[hotplug] aggiunto {}: ponte senza numeri di bus, da fare; resta senza DMA\n", who));
-        } else if !bars {
+        } else if bars.is_none() {
             log(format!("[avviso] hotplug: {} senza spazio per le BAR, resta senza driver\n", who));
         } else {
             driver = admit(NAMES[k], kind(&f));
@@ -529,7 +535,39 @@ fn add(s: &mut State, p: &Port) {
                 None => format!("[avviso] hotplug: {} fuori dal piano\n", who),
             });
         }
-        s.devs[k] = Some(Dev { port: p.idx, f, driver });
+        let ready = driver.is_some();
+        s.devs[k] = Some(Dev { port: p.idx, f, driver, disk: None });
+        if let (true, Some(bar)) = (ready, bars) {
+            attach(s, k, bar);
+        }
+    }
+}
+
+/// Driver di classe per il dispositivo `k` appena ammesso. Oggi: NVMe.
+fn attach(s: &mut State, k: usize, bar: (u64, u64)) {
+    let Some(f) = s.devs[k].as_ref().map(|d| d.f) else { return };
+    if (f.class, f.sub, f.prog_if) != (1, 8, 2) {
+        return;
+    }
+    let (b, rid) = (f.bdf, f.bdf.rid());
+    let dev = crate::pci::Dev { bus: b.bus, dev: b.dev, func: b.func, vendor: f.vendor, class: f.class, sub: f.sub, prog_if: f.prog_if };
+    let r = grant(s, rid, hotdisk::ORDER, true)
+        .ok_or(haiku_blk::Error::Controller)
+        .and_then(|w| hotdisk::start(bar.0, bar.1, dev, w, format!("est{}", k)));
+    match r {
+        Ok(disk) => {
+            if let Some(d) = &mut s.devs[k] {
+                d.disk = Some(disk);
+            }
+        }
+        Err(e) => {
+            command(&mut s.cfg, b, 0, reg::CMD_MASTER);
+            revoke(s, rid);
+            if let Some(m) = s.devs[k].as_mut().and_then(|d| d.driver.as_mut()) {
+                m.stop();
+            }
+            log(format!("[errore] hotplug {}: il disco non parte ({:?}), finestra revocata\n", name(b), e));
+        }
     }
 }
 
@@ -543,12 +581,17 @@ fn admit(name: &'static str, kind: Kind) -> Option<Driver> {
 }
 
 /// Ferma i driver sotto la porta e riprende tutto ciò che avevano. Vale due volte senza danni.
-fn remove(s: &mut State, p: &Port) {
+/// `asked`: rimozione chiesta, il dispositivo c'è ancora.
+fn remove(s: &mut State, p: &Port, asked: bool) {
     for i in 0..MAX_DEVS {
         if !s.devs[i].as_ref().is_some_and(|x| x.port == p.idx) {
             continue;
         }
         let Some(mut x) = s.devs[i].take() else { continue };
+        // Prima il driver, con i registri ancora leggibili: spegne il controller e libera i suoi buffer.
+        if let Some(d) = x.disk.take() {
+            d.eject(asked);
+        }
         if let Some(m) = &mut x.driver {
             m.stop();
         }
@@ -565,23 +608,22 @@ fn remove(s: &mut State, p: &Port) {
     command(&mut s.cfg, p.f.bdf, reg::CMD_MASTER, 0);
 }
 
-/// Concede al dispositivo esterno `rid` una pagina nuova azzerata, e accende il suo bus master.
-/// Solo per un dispositivo ammesso nel piano (dunque sotto una IOMMU).
-/// La useranno i driver di classe; oggi solo la prova.
-#[cfg_attr(not(feature = "pcie-test"), allow(dead_code))]
-fn grant_page(s: &mut State, rid: u16, write: bool) -> Option<u64> {
+/// Concede al dispositivo esterno `rid` 2^`order` pagine contigue nuove e azzerate, e accende il suo
+/// bus master. Solo per un dispositivo ammesso nel piano (dunque sotto una IOMMU).
+fn grant(s: &mut State, rid: u16, order: usize, write: bool) -> Option<u64> {
     if !s.devs.iter().flatten().any(|d| d.f.bdf.rid() == rid && d.driver.is_some()) {
         return None;
     }
-    let pa = mem::alloc_pages(0)?;
-    // SAFETY: pagina fisica appena presa, mappata in identità.
-    unsafe { core::ptr::write_bytes(pa as *mut u8, 0, 4096) };
-    let w = haiku_pcie::dma::Grant { rid, iova: pa, phys: pa, len: 4096, write };
+    let pa = mem::alloc_pages(order)?;
+    let len = 4096u64 << order;
+    // SAFETY: pagine fisiche appena prese, mappate in identità.
+    unsafe { core::ptr::write_bytes(pa as *mut u8, 0, len as usize) };
+    let w = haiku_pcie::dma::Grant { rid, iova: pa, phys: pa, len, write };
     if s.grants.grant(w).is_err() {
-        mem::free_pages(pa, 0);
+        mem::free_pages(pa, order);
         return None;
     }
-    if !iommu::grant(rid, pa, 4096, write) {
+    if !iommu::grant(rid, pa, len, write) {
         // La mappa può essere a metà: si toglie tutto prima di liberare la pagina.
         revoke(s, rid);
         return None;
@@ -594,9 +636,9 @@ fn grant_page(s: &mut State, rid: u16, write: bool) -> Option<u64> {
 fn revoke(s: &mut State, rid: u16) -> usize {
     iommu::revoke(rid);
     s.grants.revoke(rid, |g| {
-        // SAFETY: pagine date da `grant_page`; il dispositivo non le vede più.
+        // SAFETY: pagine date da `grant`; il dispositivo non le vede più.
         unsafe { core::ptr::write_bytes(g.phys as *mut u8, 0, g.len as usize) };
-        mem::free_pages(g.phys, 0);
+        mem::free_pages(g.phys, (g.len / 4096).trailing_zeros() as usize);
     })
 }
 
@@ -672,7 +714,7 @@ mod test {
             let w = dma(b, BUF, probe, true);
             let write = faults(rid, probe, true);
             result(r && w && read && write && is(probe, 0xCC), "senza finestra DMA rifiutato, guasti di lettura e scrittura registrati");
-            let (Some(data), Some(out)) = (grant_page(s, rid, false), grant_page(s, rid, true)) else {
+            let (Some(data), Some(out)) = (grant(s, rid, 0, false), grant(s, rid, 0, true)) else {
                 return result(false, "finestra non concessa");
             };
             fill(data, 0xA7);
@@ -690,11 +732,11 @@ mod test {
             let r = dma(b, BUF, out, true);
             result(n == 2 && r && is(out, 0) && faults(rid, out, true), "dopo la revoca di nuovo rifiutato");
             // Una finestra resta aperta: la deve chiudere la rimozione.
-            result(grant_page(s, rid, true).is_some(), "finestra lasciata aperta per la rimozione");
+            result(grant(s, rid, 0, true).is_some(), "finestra lasciata aperta per la rimozione");
         } else {
             let off = s.cfg.read16(f.bdf, reg::COMMAND) & reg::CMD_MASTER == 0;
             result(off && copy(b, secret, probe) && is(probe, 0xCC), "senza IOMMU bus master spento, DMA rifiutato");
-            result(grant_page(s, rid, true).is_none(), "senza IOMMU nessuna finestra");
+            result(grant(s, rid, 0, true).is_none(), "senza IOMMU nessuna finestra");
             // Dispositivo ostile che ignora il proprio bus master: lo ferma la porta?
             command(&mut s.cfg, f.bdf, reg::CMD_MASTER, 0);
             copy(b, secret, probe);
@@ -718,22 +760,63 @@ mod test {
         unsafe { core::ptr::read_volatile(a as *const u32) }
     }
 
+    /// SSD NVMe esterno, attraverso lo stesso elenco che usa Dischi: firma messa dallo script, poi
+    /// 576 KB scritti e riletti (a cavallo del buffer di passaggio), svuotamento e salute.
+    fn disk(round: u8) -> Option<haiku_disks::sector::Dev> {
+        let Some(d) = crate::kfs::disks().iter().find(|e| e.external && !e.dead).map(|e| e.dev.clone()) else {
+            result(false, "disco esterno assente da Dischi");
+            return None;
+        };
+        let mut b = alloc::vec![0u8; 4096];
+        let ok = d.borrow_mut().read(0, &mut b).is_ok();
+        // Le scritture valgono solo sull'immagine di prova.
+        if !(ok && b.starts_with(b"HAIKU-ESTERNO-PROVA")) {
+            result(false, "disco esterno: firma della prova non letta");
+            return Some(d);
+        }
+        result(true, "disco esterno in Dischi, firma letta");
+        const N: usize = 144;
+        let at = |i: usize| (i / 4096) as u8 ^ (i as u8).wrapping_mul(7) ^ round;
+        let mut data: alloc::vec::Vec<u8> = (0..N * 4096).map(at).collect();
+        let mut v = d.borrow_mut();
+        let mut w = v.write(16, &data).is_ok() && v.flush().is_ok();
+        data.fill(0);
+        w = w && v.read(16, &mut data).is_ok() && data.iter().enumerate().all(|(i, x)| *x == at(i));
+        result(w, "disco esterno: 576 KB scritti, svuotati e riletti");
+        let end = v.blocks();
+        result(v.read(end, &mut b).is_err(), "disco esterno: lettura oltre la fine rifiutata");
+        drop(v);
+        result(iommu::take_fault().is_none(), "disco esterno: nessun accesso fuori dalla finestra");
+        Some(d)
+    }
+
     /// Due giri di inserimento e rimozione comandati dallo script via QMP.
     pub fn run() {
         for round in 1..=2 {
             log(format!("[pcie-test] pronto {}\n", round));
-            let Some(f) = until(|s| s.devs.iter().flatten().map(|d| d.f).find(|f| (f.vendor, f.device) == EDU)) else {
+            let Some(f) = until(|s| s.devs.iter().flatten().map(|d| d.f).next()) else {
                 return result(false, "nessun dispositivo inserito");
             };
             if round == 1 {
                 log(format!("[pcie-test] interrupt hotplug ricevuti: {}\n", PCIE_IRQS.load(Ordering::Relaxed)));
             }
-            edu(st(), f);
+            let kept = if (f.vendor, f.device) == EDU {
+                edu(st(), f);
+                None
+            } else {
+                disk(round as u8)
+            };
             log(format!("[pcie-test] togli {}\n", round));
             // Slot vuoto davvero (presenza sparita), non solo driver fermo.
             let gone = until(|s| s.ports.iter().flatten().all(|p| !p.slot.present).then_some(()));
             let s = st();
             result(gone.is_some() && s.devs.iter().all(|d| d.is_none()) && s.grants.pages(f.bdf.rid()) == 0, "rimosso, nessuna quota rimasta");
+            if let Some(d) = kept {
+                let t0 = timer::now_us();
+                let r = d.borrow_mut().read(0, &mut alloc::vec![0u8; 4096]);
+                let quick = timer::now_us() - t0 < 100_000;
+                result(r.is_err() && quick && !crate::kfs::disks().iter().any(|e| e.external), "disco tolto: errore subito, niente più in Dischi");
+            }
         }
         puts("[pcie-test] fine\n");
     }

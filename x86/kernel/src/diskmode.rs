@@ -22,6 +22,8 @@ pub struct Disks {
     w: i32,
     h: i32,
     dirty: bool,
+    /// Ultimo `kfs::changes` visto.
+    seen: u32,
 }
 
 impl Disks {
@@ -30,11 +32,25 @@ impl Disks {
         let seed = timer::now_us().to_le_bytes();
         let mut app = App::new(disks, &seed);
         app.pool = kfs::pool_info().unwrap_or_default();
-        Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
+        Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true, seen: kfs::changes() })
+    }
+
+    /// Un disco è arrivato o andato via: elenco nuovo. La finestra aperta si chiude, perché la sua
+    /// conferma varrebbe per il disco ora in quella posizione.
+    fn sync(&mut self) {
+        let now = kfs::changes();
+        if now != self.seen {
+            self.seen = now;
+            self.app.dialog = haiku_disks::app::Dialog::None;
+            self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+            self.app.status = Some(("I dischi collegati sono cambiati".into(), false));
+            self.dirty = true;
+        }
     }
 
     /// Instrada un evento. Ritorna `true` se l'app va chiusa (F7, o Esc senza finestre aperte).
     pub fn input(&mut self, ev: Input) -> bool {
+        self.sync();
         let quit = self.input_inner(ev);
         // Richieste per il pool vero: la schermata ha già controllato nome e protezione.
         for r in core::mem::take(&mut self.app.pool_reqs) {
@@ -175,6 +191,7 @@ impl Disks {
 
     /// Disegna solo se qualcosa è cambiato, a piena risoluzione fisica.
     pub fn frame(&mut self, f: &Fb, theme: usize) {
+        self.sync();
         if !self.dirty {
             return;
         }
