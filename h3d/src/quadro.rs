@@ -17,15 +17,17 @@ pub struct Programma {
     maschere: u32,
     /// I suoi triangoli si colorano in ordine, mano a mano.
     ordine: bool,
+    /// Scrive in memoria: un pixel fuori dalla tela si noterebbe.
+    scrive: bool,
 }
 impl Programma {
-    pub fn nuovo(gpu: &mut dyn Gpu, app: &dyn Fase, fila: Fila, uscite: &[Uscita]) -> Result<Programma, Error> {
+    pub fn nuovo(gpu: &mut dyn Gpu, app: &dyn Fase, uscite: &[Uscita]) -> Result<Programma, Error> {
         let ordine = uscite.iter().any(|u| u.miscela.is_some()) || app.scarta() || app.tardi();
         let maschere = uscite.iter().rev().fold(0, |m, u| m << 4 | u.maschera as u32 & 15);
         let colori = if ordine { Some(pr::mescola(app, uscite)) } else { (maschere != 0).then(|| pr::colori(app, uscite)) };
-        let vertici = pipeline(gpu, &pr::vertici(app, fila))?;
+        let vertici = pipeline(gpu, &pr::vertici(app))?;
         let colori = colori.map(|c| pipeline(gpu, &c)).transpose().inspect_err(|_| _ = gpu.drop_pipeline(vertici))?;
-        Ok(Programma { vertici, colori, valori: app.valori(), uscite: uscite.len(), maschere, ordine })
+        Ok(Programma { vertici, colori, valori: app.valori(), uscite: uscite.len(), maschere, ordine, scrive: app.scrive() })
     }
     /// Da chiamare quando la scheda ha finito di usarlo.
     pub fn libera(self, gpu: &mut dyn Gpu) {
@@ -46,10 +48,11 @@ pub struct Tela {
 }
 
 /// Un disegno.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Disegno {
-    /// Triangoli di un'istanza.
+    /// Triangoli di un'istanza, e come si fanno dai vertici.
     pub triangoli: u32,
+    pub fila: Fila,
     pub istanze: u32,
     pub prima_istanza: u32,
     /// Il primo vertice, o quanto si somma a ogni indice.
@@ -58,7 +61,8 @@ pub struct Disegno {
     pub indici: Option<(u32, u32)>,
     /// Da che parola della memoria dell'app cominciano le costanti.
     pub costanti: u32,
-    /// Il rettangolo su cui finisce lo spazio dell'app (`x`, `y`, `larga`, `alta`) e le profondità del vicino e del lontano.
+    /// Il rettangolo su cui finisce lo spazio dell'app (`x`, `y`, `larga`, `alta`, anche girato), fuori dal quale non si disegna, e le
+    /// profondità del vicino e del lontano.
     pub vista: [f32; 4],
     pub limiti: [f32; 2],
     /// I pixel in cui si può disegnare: `x`, `y`, `larga`, `alta`.
@@ -70,6 +74,8 @@ pub struct Disegno {
     pub scrive: bool,
     /// Il colore fisso delle mescolanze.
     pub fisso: [f32; 4],
+    /// Un numero che arriva al programma dei vertici.
+    pub numero: u32,
 }
 
 /// Le memorie di un lancio.
@@ -181,13 +187,16 @@ impl Registro {
         metti(pr::TRIANGOLI, &[quanti, passo, t.angoli, t.triangoli]);
         let ([x, y, w, h], [a, b]) = (d.vista, d.limiti);
         metti(pr::VISTA, &[w / 2.0, h / 2.0, b - a, x + w / 2.0, y + h / 2.0, a, a.min(b), a.max(b)].map(f32::to_bits));
-        // Fin dove arrivano i blocchi della tela si può scrivere: lì il bordo non si guarda pixel per pixel.
-        let (larga, alta) = (self.tela.larga, self.tela.alta);
-        let lato = |da: u32, n: u32, tutta: u32| {
-            let fine = da.saturating_add(n).min(tutta);
-            (da.min(0x7FFF), if fine == tutta { tutta.next_multiple_of(8) } else { fine })
+        // Fin dove arrivano i blocchi della tela si può colorare: lì il bordo non si guarda pixel per pixel.
+        let lato = |k: usize, tutta: u32| {
+            // Fuori dalla vista non si disegna: il primo pixel col centro dentro, e il primo che è già oltre.
+            let pixel = |v: f32| ((v.clamp(0.0, 32767.0) * 256.0 + 0.5) as u32 + 127) >> 8;
+            let (a, b) = (d.vista[k], d.vista[k] + d.vista[k + 2]);
+            let da = d.forbici[k].max(pixel(a.min(b)));
+            let fine = d.forbici[k].saturating_add(d.forbici[k + 2]).min(pixel(a.max(b))).min(tutta);
+            (da.min(0x7FFF), if fine == tutta && !p.scrive { tutta.next_multiple_of(8) } else { fine })
         };
-        let ((x0, x1), (y0, y1)) = (lato(d.forbici[0], d.forbici[2], larga), lato(d.forbici[1], d.forbici[3], alta));
+        let ((x0, x1), (y0, y1)) = (lato(0, self.tela.larga), lato(1, self.tela.alta));
         // Vuote: un rettangolo che finisce prima di cominciare.
         let (ultimo_x, ultimo_y) = (x1.saturating_sub(1), y1.saturating_sub(1));
         let vuote = x0 >= x1 || y0 >= y1;
@@ -196,7 +205,7 @@ impl Registro {
         let passa = if self.tela.fondo.is_some() { d.passa << pr::PASSA | if d.scrive { pr::SCRIVE } else { 0 } } else { 7 << pr::PASSA };
         metti(pr::FACCE, &[d.facce, (dove as u32 - primo) / pr::DISEGNO | passa | taglio, (numero as u32 + 1) << 16, d.costanti]);
         let (indici, larghi) = d.indici.unwrap_or((0, 0));
-        metti(pr::ISTANZA, &[d.triangoli * 3, istanza, d.vertice as u32, indici, larghi, da * 3]);
+        metti(pr::ISTANZA, &[d.triangoli * 3, istanza, d.vertice as u32, indici, larghi, da * 3, d.fila as u32, d.numero]);
         let t = &mut self.tratto;
         t.vertici.push((p.vertici, dove as u32, quanti));
         t.triangoli += quanti;
@@ -219,7 +228,7 @@ impl Registro {
 
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });
         for &(p, d, n) in &t.vertici {
-            lancia(Quale::Suo(p), vec![d], &[App, Disegni, Angoli], n * 3);
+            lancia(Quale::Suo(p), vec![d], &[App, Disegni, Angoli, App], n * 3);
         }
         self.passi.extend([Passo::Azzera(maschere), Passo::Aspetta]);
         let mut lancia = |quale, params: Vec<u32>, zone, fili| self.passi.push(Passo::Lancia { quale, params, zone, fili });

@@ -60,6 +60,7 @@ mod usbhid;
 mod usbptp;
 mod usbsnd;
 mod usbatom;
+mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
