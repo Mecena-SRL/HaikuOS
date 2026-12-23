@@ -20,6 +20,8 @@ pub enum Cosa {
     /// Cuffie, casse, l'auto.
     Suono,
     Gamepad,
+    /// Non dice che cos'è: si scopre abbinandolo.
+    Ignoto,
     /// Non lo sappiamo ancora usare.
     Altro,
 }
@@ -32,6 +34,7 @@ impl Cosa {
             Cosa::Ingresso => "Tastiera o mouse",
             Cosa::Suono => "Cuffie o casse",
             Cosa::Gamepad => "Gamepad",
+            Cosa::Ignoto => "Tipo da scoprire",
             Cosa::Altro => "Non ancora supportato",
         }
     }

@@ -53,6 +53,8 @@ pub enum What {
     /// Cuffie o casse.
     Sound,
     Gamepad,
+    /// Non dice che cos'è: si prova, e lo dicono i suoi servizi.
+    Unsure,
     /// Niente che sappiamo usare.
     #[default]
     Other,
@@ -718,7 +720,7 @@ impl Host {
         });
         let Some(n) = k.map(|k| &mut self.near[k]) else { return };
         n.rssi = f.rssi;
-        if n.what == What::Other {
+        if matches!(n.what, What::Other | What::Unsure) && what != What::Other {
             n.what = what;
         }
         if let Some(x) = name(f.data).map(clean).filter(|x| !x.is_empty()) {
@@ -953,6 +955,8 @@ fn look(f: &Found) -> What {
             (5, 2, _) => What::Mouse,
             (5, 3, _) => What::Input,
             _ if sink || kind => What::Sound,
+            // Senza famiglia, o di una che può suonare o avere tasti.
+            (0 | 4 | 5 | 31, ..) => What::Unsure,
             _ => What::Other,
         };
     }

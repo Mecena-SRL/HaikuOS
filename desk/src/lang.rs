@@ -1091,6 +1091,7 @@ const EN: &[(&str, &str)] = &[
     ("Non ancora collegato: questo interruttore non accende il servizio.", "Not connected yet: this switch does not turn the service on."),
     ("Non ancora disponibile: il servizio è in lavorazione e non si può accendere.", "Not available yet: the service is still being built and cannot be turned on."),
     ("Non ancora supportato", "Not supported yet"),
+    ("Tipo da scoprire", "Type unknown until paired"),
     ("Non arriva. Riprova", "It does not arrive. Try again"),
     ("Non attivo", "Inactive"),
     ("Non chiude niente", "Closes nothing"),

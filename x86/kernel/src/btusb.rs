@@ -746,6 +746,7 @@ fn what(w: What) -> Cosa {
         What::Input => Cosa::Ingresso,
         What::Sound => Cosa::Suono,
         What::Gamepad => Cosa::Gamepad,
+        What::Unsure => Cosa::Ignoto,
         What::Other => Cosa::Altro,
     }
 }

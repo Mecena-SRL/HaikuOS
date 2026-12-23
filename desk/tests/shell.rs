@@ -188,7 +188,7 @@ fn comando_bluetooth() {
         accendi: |_| {},
         cerca: || su(|s| {
             let d = |n: u8, nome: &str, cosa| Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato: false, batteria: None, da_rifare: false };
-            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro)]);
+            (s.cerca, s.vicini) = (true, vec![d(1, "Pebble", Cosa::Tastiera), d(2, "Rotto", Cosa::Mouse), d(3, "Stampante", Cosa::Altro), d(4, "Coso", Cosa::Ignoto)]);
         }),
         abbina: |id| {
             let id = *id;
@@ -230,7 +230,7 @@ fn comando_bluetooth() {
     assert!(t.run("bluetooth scarica").starts_with("scarico intel/ibt-19-0-4.sfi di Intel"));
     assert!(t.run("bluetooth").contains("In arrivo: 0%"));
     su(|s| (s.avvio, s.programma) = (false, None));
-    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato");
+    assert_eq!(t.run_e("bluetooth cerca", 6), "Pebble  Tastiera\nRotto  Mouse\nStampante  Non ancora supportato\nCoso  Tipo da scoprire");
     assert_eq!(t.run_e("bluetooth abbina Pebble && echo poi", 6), "Pebble: abbinato\npoi");
     assert_eq!(t.run("bluetooth"), "acceso\n* Pebble  Collegato · batteria 77%");
     t.run("bluetooth scollega Pebble");

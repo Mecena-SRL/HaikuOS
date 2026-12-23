@@ -1449,7 +1449,7 @@ impl Settings {
                     Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
                     Cosa::Gamepad => Sym::Pad,
                     Cosa::Suono => Sym::Cuffie,
-                    Cosa::Altro => Sym::Bluetooth,
+                    Cosa::Ignoto | Cosa::Altro => Sym::Bluetooth,
                 });
                 let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
                 self.bt = (crate::bluetooth::acceso(), crate::bluetooth::stato());
