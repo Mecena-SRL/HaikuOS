@@ -840,7 +840,7 @@ w! {
         st(|s| s.wnds.get(h).map_or(0, |w| w.kids.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.r.has(x, y) && (f & 1 == 0 || w.style & WS_VISIBLE != 0) && (f & 2 == 0 || w.style & WS_DISABLED == 0))).unwrap_or(h)))
     }
     fn RealChildWindowFromPoint(h: Hwnd, p: u64) -> Hwnd { ChildWindowFromPointEx(h, p, 1) }
-    fn GetWindowThreadProcessId(h: Hwnd, p: *mut u32) -> u32 { if !p.is_null() { *p = 1; } st(|s| s.wnds.get(h).map_or(0, |w| w.tid)) }
+    fn GetWindowThreadProcessId(h: Hwnd, p: *mut u32) -> u32 { if !p.is_null() { *p = GetCurrentProcessId(); } st(|s| s.wnds.get(h).map_or(0, |w| w.tid)) }
     fn GetDlgCtrlID(h: Hwnd) -> i32 { st(|s| s.wnds.get(h).map_or(0, |w| w.id as i32)) }
     fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd { st(|s| s.wnds.get(h).and_then(|w| w.kids.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.id as i32 == id))).unwrap_or(0)) }
 

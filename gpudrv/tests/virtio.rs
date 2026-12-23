@@ -30,7 +30,9 @@ struct Dev {
     /// Buffer e immagini dell'host, e la RAM a cui si appoggiano.
     bufs: HashMap<u32, Vec<u8>>,
     pics: HashMap<u32, (usize, Vec<u32>)>,
-    back: HashMap<u32, (u64, usize)>,
+    back: HashMap<u32, Vec<(u64, usize)>>,
+    /// Pagine che in RAM stanno altrove: di seguito per la CPU, non per la scheda.
+    apart: HashMap<usize, u64>,
     shaders: HashMap<u32, usize>,
     bound: u32,
     consts: Vec<u32>,
@@ -70,6 +72,8 @@ impl Dev {
             i = next;
         }
         let c = Self::words(segs[0].0, segs[0].1 as usize / 4);
+        let (reply, room) = *segs.last().unwrap();
+        assert!(room >= 24 && (reply >= segs[0].0 + segs[0].1 as u64 || reply + room as u64 <= segs[0].0));
         let ty = if c[0] == self.refuse { 0x1200 } else { self.run(&c, &segs) };
         let (reply, _) = *segs.last().unwrap();
         unsafe {
@@ -101,7 +105,7 @@ impl Dev {
             0x0104 | 0x0200 | 0x0202 => {}
             0x0105 => {
                 let (id, [x, y, w, h]) = (c[12], [c[6], c[7], c[8], c[9]].map(|v| v as usize));
-                let (ram, len) = self.back[&id];
+                let [(ram, len)] = self.back[&id][..] else { panic!("schermo da RAM a pezzi") };
                 let (pitch, pic) = self.pics.get_mut(&id).unwrap();
                 let off = c[10] as usize;
                 for r in 0..h {
@@ -110,18 +114,28 @@ impl Dev {
                     pic[(y + r) * *pitch + x..][..w].copy_from_slice(&Self::words(ram + at as u64, w));
                 }
             }
-            0x0106 => drop(self.back.insert(id, (c[8] as u64 | (c[9] as u64) << 32, c[10] as usize))),
+            0x0106 => {
+                assert_eq!(c.len(), 8 + 4 * c[7] as usize);
+                let runs = c[8..].chunks(4).map(|e| (e[0] as u64 | (e[1] as u64) << 32, e[2] as usize));
+                self.back.insert(id, runs.collect());
+            }
             0x0107 => assert!(self.back.remove(&id).is_some()),
             0x0204 => drop(self.bufs.insert(id, vec![0xEE; c[10] as usize])), // sporca: la GPU non promette zeri
             0x0205 | 0x0206 => {
                 let (off, len, id) = (c[6] as usize, c[9] as usize, c[14]);
                 assert_eq!(c[12] as usize, off);
-                let (ram, size) = self.back[&id];
-                let b = &mut self.bufs.get_mut(&id).unwrap()[off..off + len];
-                assert!(off + len <= size);
+                let buf = self.bufs.get_mut(&id).unwrap();
+                assert!(off + len <= self.back[&id].iter().map(|r| r.1).sum());
                 self.moved += len;
-                let ram = unsafe { std::slice::from_raw_parts_mut((ram as usize + off) as *mut u8, len) };
-                if c[0] == 0x0205 { b.copy_from_slice(ram) } else { ram.copy_from_slice(b) }
+                let mut at = 0;
+                for &(ram, n) in &self.back[&id] {
+                    let (a, z) = (off.max(at), (off + len).min(at + n));
+                    if a < z {
+                        let (b, ram) = (&mut buf[a..z], unsafe { std::slice::from_raw_parts_mut((ram as usize + a - at) as *mut u8, z - a) });
+                        if c[0] == 0x0205 { b.copy_from_slice(ram) } else { ram.copy_from_slice(b) }
+                    }
+                    at += n;
+                }
             }
             0x0207 => {
                 assert_eq!(c[6], segs[1].1);
@@ -196,8 +210,12 @@ impl Host for Kern {
         self.0.borrow_mut().live -= d.len() as isize;
         unsafe { dealloc(d.at() as *mut u8, Layout::from_size_align(d.len(), 4096).unwrap()) }
     }
-    fn bus(&self, at: usize, _: usize) -> Option<u64> {
-        Some(at as u64)
+    fn bus(&self, at: usize, len: usize) -> Option<u64> {
+        let (d, page) = (self.0.borrow(), at & !4095);
+        match d.apart.get(&page) {
+            Some(b) => (at + len <= page + 4096).then_some(b + (at - page) as u64),
+            None => Some(at as u64),
+        }
     }
     fn now_us(&self) -> u64 {
         self.0.borrow_mut().step();
@@ -305,6 +323,35 @@ fn porta_solo_cio_che_serve() {
     g.free(m).unwrap();
 }
 
+/// Memoria di seguito per la CPU ma non in RAM: la scheda la vede in fila lo stesso.
+#[test]
+fn ram_a_pezzi() {
+    let lines = Lines::new();
+    let (mut g, dev) = card(&lines, true);
+    let l = Layout::from_size_align(16 * 4096, 4096).unwrap();
+    let ram = unsafe { alloc_zeroed(l) } as usize;
+    // Otto pagine di seguito per la CPU, in RAM in disordine: due vicine, le altre no.
+    for (k, to) in [14, 12, 13, 15, 8, 10, 9, 11].into_iter().enumerate() {
+        dev.borrow_mut().apart.insert(ram + k * 4096, (ram + to * 4096) as u64);
+        unsafe { ((ram + to * 4096) as *mut u32).write_bytes(k as u8 + 1, 1024) };
+    }
+    let m = unsafe { g.import(&[Part { addr: ram, len: 8 * 4096 }]) }.unwrap();
+    let a = g.alloc(8 * 4096, Heap::Shared).unwrap();
+    let mut go = |cmds: &[Cmd<'_>]| {
+        let p = lines.next(1);
+        g.submit(0, cmds, &[], p).and_then(|_| conform::wait(&mut g, &lines, p, &clock()))
+    };
+    go(&[Cmd::Copy { src: span(m, 0, 8 * 4096), dst: span(a, 0, 8 * 4096) }, Cmd::Fill { dst: span(m, 4000, 200), value: 9 }]).unwrap();
+    assert_eq!(dev.borrow().back.values().map(Vec::len).max(), Some(7));
+    let rect = surface::Rect { x: 0, y: 0, w: 1, h: 1 };
+    assert_eq!(go(&[Cmd::Present { screen: 0, src: span(m, 0, 64 * 32 * 4), pitch: 256, rect }]), Err(Error::Unsupported));
+    assert!(g.map(a).unwrap().iter().enumerate().all(|(i, &w)| w as usize == i / 4096 + 1));
+    let at = |page: usize, w: usize| unsafe { ((ram + page * 4096 + 4 * w) as *const u32).read() };
+    assert_eq!((at(14, 999), at(14, 1000), at(14, 1023), at(12, 0), at(12, 25), at(12, 26)), (0x0101_0101, 9, 9, 9, 9, 0x0202_0202));
+    g.free(m).unwrap();
+    unsafe { dealloc(ram as *mut u8, l) };
+}
+
 #[test]
 fn schermo() {
     for three in [false, true] {
@@ -336,6 +383,8 @@ fn schermo() {
         let copy = Cmd::Fill { dst: span(a, 0, 4), value: 0 };
         assert_eq!(g.submit(0, &[copy], &[], lines.next(1)), Err(Error::Handle));
         if !three {
+            // Chi non calcola non ha niente da aspettare: una barriera non è un guasto.
+            g.submit(0, &[Cmd::Barrier { after: Work::COMPUTE, before: Work::ALL }], &[], lines.next(1)).unwrap();
             let c = g.alloc(64, Heap::Local).unwrap();
             assert!(g.map(c).is_some());
             assert_eq!(g.submit(0, &[Cmd::Fill { dst: span(c, 0, 4), value: 0 }], &[], lines.next(1)), Err(Error::Unsupported));

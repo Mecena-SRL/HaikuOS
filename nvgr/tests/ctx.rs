@@ -1,8 +1,9 @@
 //! Parti del contesto di GR che dipendono dalla topologia, confrontate con l'originale C di
-//! nouveau (`gf100_grctx_generate_floorsweep` con le funzioni `gp104_grctx`).
-use haiku_nvgr::ctx::{floorsweep, main, Bufs};
+//! nouveau (`gf100_grctx_generate_floorsweep` con le funzioni `gp104_grctx`; tutto
+//! `gf100_grctx_generate_main` anche con quelle degli altri chip).
+use haiku_nvgr::ctx::{attrib_cb_size, floorsweep, main, Bufs};
 use haiku_nvgr::init::Bar;
-use haiku_nvgr::topo::{gpc_unit, Topo};
+use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GM200, GP102, GP104, GP107};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
 const CASES: &[(&[u32], usize, u64)] = &[
@@ -85,13 +86,15 @@ impl Bar for Rec {
     }
 }
 
-fn topo(tpc: &[u32]) -> Topo {
-    Topo::read(|r| match r {
+fn topo(chip: Chip, tpc: &[u32]) -> Topo {
+    Topo::read(chip, |r| match r {
         0x40_9604 => tpc.len() as u32,
         0x12_006c => 4,
         _ => (0..tpc.len())
             .find_map(|g| match r - gpc_unit(g, 0).min(r) {
                 0x2608 => Some(tpc[g]),
+                0x0c30 if chip == GM200 => Some((1 << tpc[g].min(2)) - 1),
+                0x0c34 if chip == GM200 => Some(((1 << tpc[g]) - 1) & !3),
                 0x0c30 => Some((1 << tpc[g].min(4)) - 1),
                 0x0c34 => Some(((1 << tpc[g]) - 1) >> 4),
                 _ => None,
@@ -165,6 +168,67 @@ const MAIN: &[(&[u32], usize, u64)] = &[
     (&[5, 4], 159, 0xcbf377aa9e9d3079),
 ];
 
+/// Gli altri chip: TPC per GPC, scritture, impronta, e byte del buffer degli attributi.
+type Case = (&'static [u32], usize, u64, u32);
+const OTHERS: [(Chip, &[Case]); 3] = [
+    (
+        GM200,
+        &[
+            (&[4, 4, 4, 4, 4, 4], 235, 0xc0d510a0b9e087d0, 5898240),
+            (&[4, 4, 4, 4, 3, 3], 229, 0xd4e73cb87c1c73b2, 5406720),
+            (&[4, 4, 4, 4], 187, 0xa39a4a74a8f165e1, 3932160),
+            (&[4, 4, 4, 1], 173, 0x007ff52c25c0528e, 3194880),
+            (&[3, 3, 3, 4], 178, 0x5859fbffb1fd9fba, 3194880),
+            (&[4, 4], 139, 0x12ebce993eb3fda3, 1966080),
+            (&[3, 3], 133, 0x1f4509c7c983d000, 1474560),
+            (&[4, 3], 136, 0x58376d220b913551, 1720320),
+            (&[2], 104, 0x67e8a89ef33a1e89, 491520),
+            (&[1], 101, 0x658e5a1262e3e380, 245760),
+            (&[1, 2, 2, 4], 150, 0xccfbb53dd2edb60a, 2211840),
+            (&[3, 1, 2, 3], 155, 0x8b5fb528d69484f5, 2211840),
+            (&[1, 4, 1, 4], 158, 0xde9dcfe2c59a2038, 2457600),
+            (&[3, 2, 2, 2, 3, 2], 183, 0x48981d756ff347b8, 3440640),
+            (&[2, 3], 125, 0x26fa7f343afef92b, 1228800),
+            (&[4, 2, 3, 3], 169, 0x1974a49d11f0327b, 2949120),
+            (&[4, 1], 125, 0xc7b79c15ce6b8361, 1228800),
+            (&[3, 1, 4, 4], 169, 0xe99c574bf2f51b02, 2949120),
+            (&[2, 4, 3], 149, 0x98fbd809da70195b, 2211840),
+            (&[4], 115, 0x222bf85fed413457, 983040),
+            (&[2, 4, 4, 4, 3], 197, 0x6f2c3731cf152cfd, 4177920),
+            (&[4, 1, 3, 2, 1, 2], 180, 0x9475eff8e94b8198, 3194880),
+            (&[4, 1, 4, 3, 3], 190, 0xe719a9cdb7303eaf, 3686400),
+            (&[4, 1, 4], 149, 0x23de71244ae19663, 2211840),
+        ],
+    ),
+    (
+        GP102,
+        &[
+            (&[5, 5, 5, 5, 5, 5], 291, 0x1f9e774fbd93bcf2, 9824256),
+            (&[5, 5, 5, 5, 4, 4], 270, 0xf025c55e8770b228, 9627648),
+            (&[5, 4, 5, 5, 5, 5], 281, 0x6a3fa2d192550cc1, 9725952),
+            (&[5, 5, 5, 5, 5], 261, 0xeee39bb1eda02ac0, 8186880),
+            (&[4, 5, 3, 5, 5], 237, 0xcbc846b259c8006c, 7891968),
+        ],
+    ),
+    (
+        GP107,
+        &[
+            (&[1], 119, 0x842cad58803f5aa4, 217728),
+            (&[2], 122, 0x00eef02ef6ba96d9, 435456),
+            (&[3], 125, 0x30fcb7fed58e4c00, 653184),
+            (&[1, 1], 129, 0x66b49472d618a5b1, 435456),
+            (&[1, 2], 132, 0xf5d804c37f615201, 772608),
+            (&[1, 3], 135, 0xf43a4af6b8c2a2ac, 1109760),
+            (&[2, 1], 132, 0x29afc5cb69a2dbb1, 772608),
+            (&[2, 2], 135, 0xbe7b49be6f0c0052, 870912),
+            (&[2, 3], 139, 0x323a887dec392789, 1208064),
+            (&[3, 1], 135, 0xed1524ed7ff7e3f4, 1109760),
+            (&[3, 2], 139, 0xcb3d3af5654d2461, 1208064),
+            (&[3, 3], 142, 0x2c5d217e436dc04b, 1306368),
+        ],
+    ),
+];
+
 fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
 }
@@ -176,10 +240,18 @@ fn main_come_nouveau() {
     let m = |m: u32, class: u32, d: u32| (m << 14 | class, d);
     let method = [m(0x200, 0xc1c0, 5), m(0x204, 0xc1c0, 5), m(0x208, 0xc1c0, 6), m(0x300, 0xc197, 6), m(0x304, 0xc197, 8)];
     let bufs = Bufs { pagepool: 0x1_2345_6000, bundle: 0x1_0020_0000, attrib: 0x2_fff0_0000 };
-    for &(tpc, n, h) in MAIN {
+    let others = OTHERS.iter().flat_map(|(c, l)| l.iter().map(|l| (*c, l.0, l.1, l.2)));
+    for (chip, tpc, n, h) in MAIN.iter().map(|m| (GP104, m.0, m.1, m.2)).chain(others) {
         let mut b = Rec(String::new(), 0);
-        main(&mut b, &topo(tpc), &bufs, ctx.into_iter(), bundle.into_iter(), method.into_iter()).unwrap();
+        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), method.into_iter()).unwrap();
         assert_eq!((b.1, fnv(&b.0)), (n, h), "{tpc:?}\n{}", b.0);
+    }
+}
+
+#[test]
+fn misure() {
+    for (chip, list) in OTHERS {
+        list.iter().for_each(|l| assert_eq!(attrib_cb_size(&topo(chip, l.0)), l.3, "{:?}", l.0));
     }
 }
 
@@ -187,7 +259,7 @@ fn main_come_nouveau() {
 fn come_nouveau() {
     for &(tpc, n, h) in CASES {
         let mut b = Rec(String::new(), 0);
-        floorsweep(&mut b, &topo(tpc));
+        floorsweep(&mut b, &topo(GP104, tpc));
         let fnv = b.0.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
         assert_eq!((b.1, fnv), (n, h), "{tpc:?}\n{}", b.0);
     }

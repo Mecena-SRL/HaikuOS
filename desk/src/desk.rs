@@ -607,10 +607,8 @@ pub struct Desk {
     admin_pass: bool,
     lock_msg: &'static str,
     // Centro di controllo
-    pub wifi: bool,
     pub bt: bool,
     pub focus_mode: bool,
-    pub airplane: bool,
     pub brightness: i32,
     snap_preview: Option<Rect>,
     /// Quello che si sta portando, e quello che torna al suo posto (da dove e da quando).
@@ -787,6 +785,15 @@ pub(crate) fn ease(t: i32, spring: bool) -> i32 {
     }
 }
 
+/// Il segno della radio nella barra.
+fn segno_radio() -> Sym {
+    match (crate::wifi::aereo(), crate::wifi::acceso()) {
+        (true, _) => Sym::Airplane,
+        (_, true) => Sym::Wifi,
+        _ => Sym::WifiSpento,
+    }
+}
+
 impl Desk {
     /// Scrivania su uno schermo di `dw`×`dh` pixel con scala `scale` (256 = 1×).
     pub fn new(dw: i32, dh: i32, scale: i32) -> Desk {
@@ -923,10 +930,8 @@ impl Desk {
             admin_sel: 0,
             admin_pass: false,
             lock_msg: "",
-            wifi: true,
             bt: true,
             focus_mode: false,
-            airplane: false,
             brightness: 1000,
             snap_preview: None,
             porta: None,
@@ -3502,6 +3507,8 @@ impl Desk {
                     self.commit_switch();
                 }
             }
+            // Un gioco che ha fermato il puntatore: il movimento è suo.
+            Event::Motion(dx, dy) if self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.spinge(dx, dy)) => {}
             Event::Motion(dx, dy) => {
                 let s = self.scale.max(1);
                 let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
@@ -6728,9 +6735,9 @@ impl Desk {
         let tr = crate::lang::tr;
         let on = |b: bool| tr(if b { "acceso" } else { "spento" });
         match k {
-            1 => format!("Wi-Fi, {}", on(self.wifi)),
-            2 => format!("Bluetooth, {}", on(self.bt)),
-            3 => format!("{}, {}", tr("Uso in aereo"), on(self.airplane)),
+            1 => format!("Wi-Fi, {}", on(crate::wifi::acceso())),
+            2 => format!("Bluetooth, {}", on(self.bt && !crate::wifi::aereo())),
+            3 => format!("{}, {}", tr("Uso in aereo"), on(crate::wifi::aereo())),
             4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
             5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
             6 => format!("{}, {}", tr("Contrasto alto"), on(self.cfg.contrasto)),
@@ -6749,15 +6756,9 @@ impl Desk {
         let Some((r, k)) = self.control_layout().1.into_iter().find(|t| t.0.contains(x, y)) else { return };
         self.cfoc = 0;
         match k {
-            1 => self.wifi = !self.wifi,
+            1 => crate::wifi::accendi(!crate::wifi::acceso()),
             2 => self.bt = !self.bt,
-            3 => {
-                self.airplane = !self.airplane;
-                if self.airplane {
-                    self.wifi = false;
-                    self.bt = false;
-                }
-            }
+            3 => crate::wifi::in_aereo(!crate::wifi::aereo()),
             4 => {
                 self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Silenzio");
                 self.focus_mode = !self.focus_mode;
@@ -7817,7 +7818,7 @@ impl Desk {
                     p.fill(Rect::new(x + 1, bh / 2 - ic / 3, 1, ic * 2 / 3), fade(fg, 70));
                     x += 9;
                 }
-                for sy in [if self.wifi { Sym::Wifi } else { Sym::Airplane }, Sym::Volume] {
+                for sy in [segno_radio(), Sym::Volume] {
                     draw_sym(p, &mut self.icons, sy, Rect::new(x, (bh - ic) / 2, ic, ic), fg);
                     x += ic + 6;
                 }
@@ -7835,7 +7836,7 @@ impl Desk {
         let ic = (bh * 55 / 100).max(8);
         draw_sym(p, &mut self.icons, Sym::Control, st[1].centered(ic, ic), fg);
         draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
-        draw_sym(p, &mut self.icons, if self.wifi { Sym::Wifi } else { Sym::Airplane }, st[3].centered(ic, ic), if self.wifi { fg } else { fade(fg, 120) });
+        draw_sym(p, &mut self.icons, segno_radio(), st[3].centered(ic, ic), if crate::wifi::acceso() { fg } else { fade(fg, 120) });
         let b = st[4];
         let pct = self.battery.map(|b| format!("{b}%")).unwrap_or_default();
         p.text(b.x + 2, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
@@ -7994,7 +7995,7 @@ impl Desk {
         self.paint_isola_lavori(p, lv, Tinta::carta(&th));
         let ic = (bh * 55 / 100).max(8);
         let mut x = st.x + 12;
-        let mut syms = vec![if self.wifi { Sym::Wifi } else { Sym::Airplane }, Sym::Volume, Sym::Battery];
+        let mut syms = vec![segno_radio(), Sym::Volume, Sym::Battery];
         if self.focus_mode {
             syms.insert(0, Sym::Moon);
         }
@@ -8461,9 +8462,9 @@ impl Desk {
             let hot = q.contains(self.mx, self.my) && matches!(self.drag, Drag::None);
             let foc = self.cfoc == k;
             let (on, sy) = match k {
-                1 => (self.wifi, Sym::Wifi),
-                2 => (self.bt, Sym::Bluetooth),
-                3 => (self.airplane, Sym::Airplane),
+                1 => (crate::wifi::acceso(), Sym::Wifi),
+                2 => (self.bt && !crate::wifi::aereo(), Sym::Bluetooth),
+                3 => (crate::wifi::aereo(), Sym::Airplane),
                 4 => (self.focus_mode, Sym::BellOff),
                 5 => (th.dark, Sym::Moon),
                 6 => (self.cfg.contrasto, Sym::Eye),
@@ -8696,7 +8697,7 @@ impl Desk {
     /// Dove va il puntatore, vuoto se non si vede. La sua figura è pronta in `freccia`.
     fn zona_puntatore(&mut self) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide {
+        if !self.ingressi.puntatore || self.ptr_hide || self.cursor == Cursor::Niente {
             return Rect::default();
         }
         // Le curve si fanno una volta per forma, poi si posa la figura.

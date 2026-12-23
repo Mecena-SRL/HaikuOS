@@ -8,10 +8,18 @@ edition = "2021"
 [dependencies]
 haiku-mk = { path = "../mk" }
 haiku-memcore = { path = "../memcore" }
+# La GPU del Nexus 7, e l'impronta dei suoi firmware.
+haiku-gpu = { path = "../hgpu", optional = true }
+haiku-gpudrv = { path = "../gpudrv", optional = true }
+blake2 = { version = "0.10", default-features = false, optional = true }
 
 [features]
-# Nexus 7 2013 (flo, APQ8064): link a 0x80208000, seriale UART-DM, schermo dal bootloader.
-flo = []
+# Nexus 7 2013 (flo, APQ8064): link a 0x80208000, seriale UART-DM, schermo dal bootloader, GPU.
+flo = ["dep:haiku-gpu", "dep:haiku-gpudrv", "dep:blake2"]
+
+[lints.rust]
+# `fwbox.rs` è del kernel x86, e prova anche le sue schede radio.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("radio-test"))'] }
 
 [profile.release]
 panic = "abort"

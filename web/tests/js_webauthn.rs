@@ -1,6 +1,6 @@
-use web::dom::Document;
-use web::js::dom::{run_scripts_at, serialize};
-use web::js::webauthn::{set_provider, unb64url, Ask, Cred};
+mod comune;
+
+use web::host::webauthn::{b64url, set_provider, unb64url, Ask, Cred};
 
 fn finto(a: &Ask) -> Option<Cred> {
     (a.rp_id == "esempio.it").then(|| Cred {
@@ -14,31 +14,26 @@ fn finto(a: &Ask) -> Option<Cred> {
 
 fn page(origin: &str, js: &str) -> String {
     set_provider(finto);
-    let doc = web::html::parse(&format!("<p id=o></p><script>{js}</script>"));
-    let it = run_scripts_at(doc, origin, &mut |_| None);
-    let mut s = String::new();
-    serialize(&it.doc, Document::ROOT, &mut s);
-    s
+    comune::source(&mut comune::open(&format!("<p id=o></p><script>{js}</script>"), &format!("{origin}/"), 20, &mut |_| None))
 }
 
 const JS: &str = "var o = document.getElementById('o');\
-    navigator.credentials.get({publicKey: {challenge: 'AAECAw', rpId: 'esempio.it'}})\
-      .then(c => { o.textContent = c.type + ' ' + c.id + ' ' + c.response.clientDataJSON + ' ' + c.response.authenticatorData })\
+    navigator.credentials.get({publicKey: {challenge: new Uint8Array(4), rpId: 'esempio.it'}})\
+      .then(c => { o.textContent = c.type + ' ' + c.id + ' ' + new TextDecoder().decode(c.response.clientDataJSON) + ' ' + new Uint8Array(c.response.authenticatorData) })\
       .catch(e => { o.textContent = 'no ' + e.name });\
-    navigator.credentials.create({publicKey: {challenge: [1,2], rp: {id: 'esempio.it'}, user: {id: 'AQI', name: 'ivan'}}})\
-      .then(c => { o.setAttribute('data-c', c.response.attestationObject) });";
+    navigator.credentials.create({publicKey: {challenge: new Uint8Array(2), rp: {id: 'esempio.it'}, user: {id: new Uint8Array([1, 2]), name: 'ivan'}}})\
+      .then(c => { o.setAttribute('data-c', new Uint8Array(c.response.attestationObject)) });";
 
 #[test]
 fn passkey_dalla_pagina() {
     let s = page("https://accesso.esempio.it", JS);
-    let cd = web::js::webauthn::b64url(b"get|https://accesso.esempio.it|4");
-    assert!(s.contains(&format!("public-key BwcHBw {cd} AQID")), "{s}");
-    assert!(s.contains("data-c=\"AQI\""), "{s}");
-    assert_eq!(unb64url("AQID"), Some(vec![1, 2, 3]));
+    assert!(s.contains("public-key BwcHBw get|https://accesso.esempio.it|4 1,2,3"), "{s}");
+    assert!(s.contains("data-c=\"1,2\""), "{s}");
+    assert_eq!((b64url(&[1, 2, 3]).as_str(), unb64url("AQID")), ("AQID", Some(vec![1, 2, 3])));
 }
 
 #[test]
 fn passkey_rifiutata_fuori_posto() {
     assert!(page("http://esempio.it", JS).contains("no NotAllowedError"), "serve https");
-    assert!(page("https://esempio.it.truffa.io", JS).contains("no NotAllowedError"), "sito non suo");
+    assert!(page("https://esempio.it.truffa.io", JS).contains("no SecurityError"), "sito non suo");
 }

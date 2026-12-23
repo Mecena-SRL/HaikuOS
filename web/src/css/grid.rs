@@ -131,12 +131,26 @@ pub fn parse_auto_tracks(v: &[Cv], ctx: &UnitCtx) -> Option<Vec<Track>> {
     t.filter(|t| !t.is_empty())
 }
 
+/// Le caselle di una riga di `grid-template-areas`; il punto che le separa può stare attaccato a un nome.
+fn cells(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for mut w in s.split_ascii_whitespace() {
+        while !w.is_empty() {
+            let dots = w.starts_with('.');
+            let (cell, rest) = w.split_at(w.find(|c| (c == '.') != dots).unwrap_or(w.len()));
+            out.push(String::from(if dots { "." } else { cell }));
+            w = rest;
+        }
+    }
+    out
+}
+
 /// `grid-template-areas`: una stringa per riga, parole separate da spazi, `.` = vuota.
 pub fn parse_areas(v: &[Cv]) -> Option<Vec<Vec<String>>> {
     let mut rows = Vec::new();
     for c in items(v) {
         match c {
-            Cv::Tok(Tok::Str(s)) => rows.push(s.split_ascii_whitespace().map(String::from).collect::<Vec<_>>()),
+            Cv::Tok(Tok::Str(s)) => rows.push(cells(s)),
             Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => return Some(Vec::new()),
             _ => return None,
         }
@@ -157,7 +171,7 @@ pub fn parse_line(v: &[Cv]) -> Option<GridLine> {
         [Cv::Tok(Tok::Number(n, _)), Cv::Tok(Tok::Ident(i))] if i.eq_ignore_ascii_case("span") && *n >= 1.0 => Some(GridLine::Span(*n as u32)),
         [Cv::Tok(Tok::Number(n, _))] if *n != 0.0 => Some(GridLine::Line(*n as i32)),
         // `calc(var(--n) + 1)`, già sostituito.
-        [c @ Cv::Func(..)] => parse_num(c, &UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0 }).filter(|n| *n != 0.0).map(|n| GridLine::Line(n as i32)),
+        [c @ Cv::Func(..)] => parse_num(c, &UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 0.0, vh: 0.0, room: (0.0, 0.0) }).filter(|n| *n != 0.0).map(|n| GridLine::Line(n as i32)),
         [Cv::Tok(Tok::Ident(i))] => Some(GridLine::Name(i.clone())),
         [Cv::Tok(Tok::Ident(i)), Cv::Tok(Tok::Number(n, _))] | [Cv::Tok(Tok::Number(n, _)), Cv::Tok(Tok::Ident(i))] if *n != 0.0 => Some(GridLine::Nth(i.clone(), *n as i32)),
         _ => None,

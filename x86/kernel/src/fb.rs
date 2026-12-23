@@ -23,8 +23,8 @@ pub const THEMES: [[u32; 4]; 3] = [
 ];
 
 /// Buffer di lavoro in RAM (32 bit per pixel): ogni quadro si disegna qui e poi si copia tutto insieme.
-pub const BACK: usize = 0x0400_0000;
-/// Copia massima del buffer di lavoro: 3840×2160×4 byte (4K, circa 32 MB, da 0x0400_0000 a ~0x0610_0000).
+pub const BACK: usize = 0x0600_0000;
+/// Copia massima del buffer di lavoro: 3840×2160×4 byte (4K, circa 32 MB, da 0x0600_0000 a ~0x0800_0000).
 pub const BACK_MAX: usize = 3840 * 2160 * 4;
 
 pub struct Fb {

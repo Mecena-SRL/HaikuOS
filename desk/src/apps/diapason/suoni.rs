@@ -10,12 +10,12 @@ use web::{http::{Client, Request}, url::Url};
 /// `HAIKU_SUONI` a compilazione lo sposta su un server di prova (x86/scripts/test-suoni.sh).
 const DOVE: &str = match option_env!("HAIKU_SUONI") {
     Some(u) => u,
-    None => "https://github.com/Mecena-SRL/HaikuOS/releases/download/suoni-1/strumenti.tar",
+    None => "https://github.com/Mecena-SRL/HaikuOS/releases/download/suoni-2/strumenti.tar",
 };
 /// Come si chiama sul disco: una versione nuova non riprende il file di quella vecchia.
-pub const NOME: &str = "strumenti-1.tar";
-/// Lunghezza e impronta della release `suoni-1` (`strumenti.sha256`).
-const FILE: (u64, &str) = (28170240, "5368d10c0164504a0c64eaa639448e55ea6cf763dc3c115422f68c22c4943142");
+pub const NOME: &str = "strumenti-2.tar";
+/// Lunghezza e impronta della release `suoni-2` (`strumenti.sha256`).
+const FILE: (u64, &str) = (47134720, "164db3f0562fb818ad8ee7e0b937d9a7c77453c467932677dfb5c5aaaa566065");
 const TENTATIVI: u8 = 4;
 
 /// Il file sul disco, dal kernel.

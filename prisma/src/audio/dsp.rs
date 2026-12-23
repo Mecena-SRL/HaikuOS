@@ -27,6 +27,20 @@ pub trait Effect: Send {
     }
     /// Porta dolcemente i valori a quelli di un altro con lo stesso nome e la stessa forma, senza chiedere memoria.
     fn turn(&mut self, _to: &Knobs) {}
+    /// Che cosa è passato nell'ultimo blocco, per chi disegna la sua finestra.
+    fn probe(&self) -> Option<Probe> {
+        None
+    }
+    /// Mentre lo si guarda: che cosa far sentire (dopo, prima, solo la differenza) e se a volume pari.
+    fn listen(&mut self, _hear: u8, _even: bool) {}
+}
+
+/// Picchi di un effetto (sinistra e destra), e di quanto sta cambiando il volume, in dB.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Probe {
+    pub input: [f32; 2],
+    pub output: [f32; 2],
+    pub gain: f32,
 }
 
 /// I valori di un effetto. `shape` cambia quando non basta girarli: altro ritardo, altra memoria, altro giro.

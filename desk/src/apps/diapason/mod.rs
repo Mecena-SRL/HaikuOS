@@ -1,9 +1,13 @@
 //! Diapason (docs/diapason.md): scrivere, registrare e mixare musica. Il brano e il motore stanno in
 //! `suite::diapason`; qui ci sono la finestra, i gesti e il suono che esce. Prima tappa della 0.1: il
 //! brano con le tracce e il pannello di lato.
+mod finestra;
+mod mixer;
+mod note;
 mod suona;
 pub mod suoni;
 mod vista;
+mod vivo;
 
 use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::banco;
@@ -14,7 +18,9 @@ use crate::paint::Painter;
 use crate::raster::Mask;
 use core::cell::RefCell;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
-use suite::diapason::{monta::Pezzo, studio, vento, Body, Groove, Kind as Suona, Player, Region, Song, CATS, PATCHES, TPQ};
+use suite::diapason::{monta::Pezzo, scrivi::Mossa, studio, vento, Body, Groove, Kind as Suona, Player, Region, Song, CATS, PATCHES, TPQ, USCITA};
+#[cfg(test)]
+use suite::diapason::SALA;
 
 /// Quante mosse si possono annullare.
 const PASSI: usize = 60;
@@ -40,11 +46,25 @@ const MUTO: u16 = 4217;
 const SOLO: u16 = 4218;
 const VIA: u16 = 4219;
 const REGISTRATI: u16 = 4220;
-/// Da qui in poi, uno per voce: traccia nuova, suono, aggancio, tonalità.
+const NOTE: u16 = 4221;
+const ATEMPO: u16 = 4222;
+const LEGATE: u16 = 4223;
+const STACCATE: u16 = 4224;
+const SCALA: u16 = 4225;
+const OTTAVA_SU: u16 = 4226;
+const OTTAVA_GIU: u16 = 4227;
+const VIVO: u16 = 4228;
+/// Da qui in poi, uno per voce: griglia delle note, traccia nuova, aggancio, tonalità, suono, traccia in trasparenza.
+const GRIGLIA: u16 = 4230;
 const NUOVA: u16 = 4240;
 const AGGANCIO: u16 = 4260;
 const TONO: u16 = 4270;
 const SUONO: u16 = 4300;
+const VELO: u16 = 4400;
+/// Da 4500 gli effetti (`mixer`); poi il momento e le scelte di un valore.
+const CREA: u16 = 4530;
+const MIXA: u16 = 4531;
+const SCELTA: u16 = 4540;
 
 /// Ogni quanto si aggancia, in tick; `None` segue lo zoom.
 const AGGANCI: [(&str, Option<u32>); 5] = [("Da sé", None), ("Battuta", Some(4 * TPQ)), ("Movimento", Some(TPQ)), ("Sedicesimo", Some(TPQ / 4)), ("Libero", Some(1))];
@@ -65,13 +85,33 @@ enum Zona {
     Corsa(usize),
     Pan(usize),
     Nuova,
+    // Il mixer: un canale, i suoi effetti, le mandate, il volume del brano (e quanti tick copre).
+    Canale(usize),
+    Piastra(usize, usize),
+    Punto(usize, usize),
+    Piu(usize),
+    Mandata(usize, usize),
+    Volume(Rect, u32),
+    Fin(finestra::Fin),
     Corsia(usize),
     Pezzo(Pezzo),
     Suono,
-    Cursore,
+    Cursore(usize),
     Guadagno,
     /// La barra che porta avanti e indietro nel brano, quando è ingrandito.
     Scorri,
+    // Il pannello delle note: attrezzo, griglia, traccia in trasparenza, righello, le righe, una nota, la forza.
+    Penna(bool),
+    Griglia,
+    Velo,
+    Accordi,
+    Rullo,
+    Nota(usize),
+    Forza,
+    /// La forza delle note scelte, nel pannello di lato.
+    ForzaScelte,
+    /// Un tasto disegnato: di che traccia, e che nota.
+    Tasto(usize, u8),
 }
 
 /// Che cosa sta facendo la mano.
@@ -90,6 +130,21 @@ enum Gesto {
     Lazo { x: i32, y: i32, x1: i32, y1: i32 },
     /// La barra in fondo: da dove è partita la mano e dove si era.
     Scorri(i32, u32),
+    /// Una mossa sulle note scelte: `i` è quella sotto la mano, `nuova` se è appena nata.
+    Nota { m: Mossa, x: i32, y: i32, i: usize, copia: bool, nuova: bool, vivo: bool },
+    LazoNote { x: i32, y: i32, x1: i32, y1: i32 },
+    /// Il puntatore che suona i tasti disegnati.
+    Dito,
+    /// Un effetto preso per la piastra: si apre se si lascia fermo, se no va dove lo si posa.
+    Piastra { c: usize, i: usize, x: i32, y: i32, copia: bool, vivo: bool },
+    Mandata(usize, usize, Rect),
+    /// Nella finestra di un effetto: la si sposta, o si tira un punto, la soglia, quanto effetto, un valore.
+    Finestra { x: i32, y: i32 },
+    Punto(usize),
+    Soglia,
+    Quanto(Rect),
+    Valore { k: usize, y: i32, v: f32 },
+    Differenza,
 }
 
 pub struct Diapason {
@@ -108,6 +163,8 @@ pub struct Diapason {
     da: u32,
     motore: suona::Motore,
     suoni: suoni::Suoni,
+    rullo: note::Rullo,
+    dita: vivo::Dita,
     prima: u32,
     /// Punti per battuta (in 1/64), primo tick che si vede, quanto si è scesi.
     zoom: i32,
@@ -126,6 +183,15 @@ pub struct Diapason {
     /// Le note di ogni pezzo già disegnate, finché il brano o lo zoom non cambiano.
     forme: RefCell<BTreeMap<(usize, usize, i32, i32), Arc<Mask>>>,
     chiede: Option<Chiede>,
+    /// Che cosa si sta facendo: 0 si crea, 1 si mixa.
+    momento: u8,
+    mx: mixer::Mixer,
+    fin: Option<finestra::Finestra>,
+    /// Quante volte il brano è cambiato: chi ne fa i conti sa quando rifarli.
+    versione: u32,
+    /// Il valore di cui è aperto il menu delle parole.
+    scelta: usize,
+    curve: RefCell<BTreeMap<Vec<u32>, Vec<f32>>>,
 }
 
 impl Diapason {
@@ -140,17 +206,37 @@ impl Diapason {
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
-            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
+            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
+            momento: 0, mx: mixer::Mixer::default(), fin: None, versione: 1, scelta: 0, curve: RefCell::default(),
         };
         d.song.click = false;
+        // Gli effetti di ogni canale si vedono tutti, e suonano come prima.
+        d.song.esplicito();
         d
+    }
+
+    fn scegli_canale(&mut self, c: usize) {
+        if c < self.song.tracks.len() {
+            (self.traccia, self.mx.bus) = (c, None);
+        } else if c <= USCITA {
+            self.mx.bus = Some(c);
+        }
+    }
+    /// Quanto manda il canale `c` alla sala (0) o all'eco (1), dove la mano è.
+    fn manda(&mut self, c: usize, k: usize, r: Rect, x: i32) {
+        let v = ((x - r.x) * 100 / r.w.max(1)).clamp(0, 100) as u8;
+        if let Some(t) = self.song.canale_mut(c) {
+            *[&mut t.fx.reverb, &mut t.fx.echo][k] = v;
+            (self.motore.vecchio, self.modificato) = (true, true);
+        }
     }
 
     /// Una mossa sul brano, che si può annullare.
     fn cambia(&mut self, f: impl FnOnce(&mut Song)) {
         self.ricorda();
         f(&mut self.song);
+        self.song.esplicito();
         self.toccato();
     }
     fn ricorda(&mut self) {
@@ -164,6 +250,8 @@ impl Diapason {
         self.modificato = true;
         (self.motore.vecchio, self.motore.chiede) = (true, true);
         self.forme.get_mut().clear();
+        self.curve.get_mut().clear();
+        self.versione = self.versione.wrapping_add(1);
         self.traccia = self.traccia.min(self.song.tracks.len().saturating_sub(1));
         let song = &self.song;
         self.scelti.retain(|&p| song.pezzo(p).is_some());
@@ -172,7 +260,9 @@ impl Diapason {
         let (da, a) = if avanti { (&mut self.rifare, &mut self.fatte) } else { (&mut self.fatte, &mut self.rifare) };
         if let Some(s) = da.pop() {
             a.push(core::mem::replace(&mut self.song, s));
+            self.rullo.scelte.clear();
             self.toccato();
+            self.ascolta();
         }
     }
 
@@ -337,7 +427,7 @@ impl Diapason {
     fn volume(&mut self, t: usize, r: Rect, sdraiato: bool, x: i32, y: i32) {
         let k = if sdraiato { (x - r.x) as f32 / r.w.max(1) as f32 } else { (r.b() - y) as f32 / r.h.max(1) as f32 };
         let db = banco::decibel(k.clamp(0.0, 1.0));
-        if let Some(t) = self.song.tracks.get_mut(t) {
+        if let Some(t) = self.song.canale_mut(t) {
             // Vicino allo zero ci si ferma.
             t.vol = if db < -24.0 { 0 } else if db.abs() < 0.35 { 80 } else { (80.0 + db / 0.3 + 0.5).clamp(1.0, 100.0) as u8 };
         }
@@ -345,7 +435,7 @@ impl Diapason {
     fn valore(&self, z: Zona) -> i32 {
         match z {
             Zona::Tempo => self.song.bpm as i32,
-            Zona::Pan(t) => self.song.tracks[t].pan as i32,
+            Zona::Pan(t) => self.song.canale(t).map_or(0, |k| k.pan as i32),
             Zona::Guadagno => self.scelti.first().and_then(|&p| self.song.pezzo(p)).map_or(0, |r| r.gain as i32),
             _ => 0,
         }
@@ -353,7 +443,7 @@ impl Diapason {
     fn tira(&mut self, z: Zona, v: i32) {
         match z {
             Zona::Tempo => self.song.bpm = v.clamp(30, 300) as u32,
-            Zona::Pan(t) => self.song.tracks[t].pan = v.clamp(-50, 50) as i8,
+            Zona::Pan(t) => self.song.canale_mut(t).into_iter().for_each(|k| k.pan = v.clamp(-50, 50) as i8),
             Zona::Guadagno => {
                 for &(t, i) in &self.scelti {
                     self.song.tracks[t].regions[i].gain = v.clamp(-24, 12) as i8;
@@ -367,8 +457,8 @@ impl Diapason {
         let sotto = |v: Vec<MenuItem>| Some(Chiede::Menu(v, r.x, r.b() + 4));
         match z {
             Zona::Voce(id) => self.menu(cx, id),
-            Zona::Muto(t) => self.cambia(|s| s.tracks[t].mute ^= true),
-            Zona::Solo(t) => self.cambia(|s| s.tracks[t].solo ^= true),
+            Zona::Muto(t) => self.cambia(|s| s.canale_mut(t).into_iter().for_each(|k| k.mute ^= true)),
+            Zona::Solo(t) => self.cambia(|s| s.canale_mut(t).into_iter().for_each(|k| k.solo ^= true)),
             Zona::Attrezzo(f) => self.forbici = f,
             Zona::Agganci => self.chiede = sotto(AGGANCI.iter().enumerate().map(|(i, a)| MenuItem::new(a.0, "", AGGANCIO + i as u16).on(i == self.aggancio)).collect()),
             Zona::Nuova => self.chiede = sotto(CATS[..9].iter().enumerate().map(|(i, c)| MenuItem::new(c, "", NUOVA + i as u16).sym(vista::segno(i as u8))).collect()),
@@ -382,6 +472,14 @@ impl Diapason {
                 let v = PATCHES.iter().enumerate().filter(|p| p.1.cat == cat);
                 let pronti = self.suoni.stato() == suoni::Stato::Pronti;
                 self.chiede = sotto(v.map(|(i, p)| MenuItem::new(p.name, if pronti && p.recorded().is_some() { "dal vero" } else { "" }, SUONO + i as u16).on(i as u16 == t.patch)).collect());
+            }
+            Zona::Penna(su) => self.rullo.penna = su,
+            Zona::Griglia => self.chiede = sotto(note::GRIGLIE.iter().enumerate().map(|(i, g)| MenuItem::new(g.0, "", GRIGLIA + i as u16).on(i == self.rullo.griglia)).collect()),
+            Zona::Velo => {
+                let altre = self.song.tracks.iter().enumerate().take(63).filter(|(t, k)| self.rullo.pezzo.is_none_or(|q| q.0 != *t) && k.kind != Suona::Audio);
+                let mut v = vec![MenuItem::new("Nessuna", "", VELO).on(self.rullo.velo.is_none())];
+                v.extend(altre.map(|(t, k)| MenuItem::vera(k.name.clone(), VELO + 1 + t as u16).on(self.rullo.velo == Some(t))));
+                self.chiede = sotto(v);
             }
             _ => {}
         }
@@ -410,9 +508,12 @@ impl App for Diapason {
     fn modello(&mut self, k: usize, _ora: u32) {
         let nome = self.modelli().0[k];
         self.song = if k == 1 { vento::brano() } else { suite::diapason::gen::template(nome) };
+        self.song.esplicito();
         self.nome = nome.into();
+        (self.fin, self.mx) = (None, mixer::Mixer::default());
+        self.versione = self.versione.wrapping_add(1);
         self.adattato = false;
-        self.motore = suona::Motore::default();
+        (self.motore, self.dita) = (suona::Motore::default(), vivo::Dita::default());
         self.forme.get_mut().clear();
     }
     fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &crate::theme::Theme) {
@@ -422,7 +523,7 @@ impl App for Diapason {
         Some(crate::geom::rgb(if self.notte { 0x1D1F22 } else { 0xF6F7F8 }))
     }
     fn lati(&self) -> [Option<(u16, bool)>; 3] {
-        [None, Some((LATO, self.lato)), None]
+        [None, Some((LATO, self.lato)), Some((NOTE, self.rullo.su))]
     }
     fn has_toolbar(&self) -> bool {
         true
@@ -447,7 +548,11 @@ impl App for Diapason {
         self.chiede.take()
     }
 
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        // Senza la tastiera non si saprebbe quando un tasto torna su.
+        if !focus {
+            self.lascia();
+        }
         self.notte = cx.th.dark;
         self.area = r;
         self.disegna(cx, p, r);
@@ -455,7 +560,14 @@ impl App for Diapason {
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         let Some((r, z)) = self.zona(x, y) else { return };
+        // I tasti vanno dove si è premuto per ultimo: ai pezzi o alle note. Il pannello di lato non cambia niente.
+        let sotto = matches!(z, Zona::Accordi | Zona::Rullo | Zona::Nota(_) | Zona::Forza | Zona::Penna(_) | Zona::Griglia | Zona::Velo);
+        if self.momento == 0 && x < self.corsie.r() && !matches!(z, Zona::Tasto(..)) {
+            self.rullo.fuoco = sotto;
+        }
         match z {
+            Zona::Accordi | Zona::Rullo | Zona::Nota(_) | Zona::Forza => self.giu_note(z, x, y, clicks, m),
+            Zona::ForzaScelte => self.gesto = Gesto::Nota { m: Mossa::Forza(0), x, y, i: self.rullo.scelte[0], copia: false, nuova: false, vivo: false },
             Zona::Numeri => {
                 self.vai(self.mira(x));
                 self.gesto = Gesto::Testina;
@@ -471,11 +583,11 @@ impl App for Diapason {
                 self.gesto = Gesto::Giro(b);
             }
             Zona::Corsa(t) | Zona::Pan(t) | Zona::Testa(t) | Zona::Muto(t) | Zona::Solo(t) => {
-                self.traccia = t;
+                self.scegli_canale(t);
                 match z {
                     Zona::Testa(_) => {}
                     Zona::Corsa(_) if clicks == 2 => self.cambia(|s| s.tracks[t].vol = 80),
-                    Zona::Pan(_) if clicks == 2 => self.cambia(|s| s.tracks[t].pan = 0),
+                    Zona::Pan(_) if clicks == 2 => self.cambia(|s| s.canale_mut(t).into_iter().for_each(|k| k.pan = 0)),
                     Zona::Corsa(_) => {
                         self.ricorda();
                         self.gesto = Gesto::Volume(t, r, true);
@@ -488,14 +600,45 @@ impl App for Diapason {
                     _ => self.fai(cx, z, r),
                 }
             }
-            Zona::Cursore if clicks == 2 => {
-                let t = self.traccia;
-                self.cambia(|s| s.tracks[t].vol = 80);
+            Zona::Cursore(t) if clicks == 2 => {
+                self.scegli_canale(t);
+                self.cambia(|s| s.canale_mut(t).into_iter().for_each(|k| k.vol = 80));
             }
-            Zona::Cursore => {
+            Zona::Cursore(t) => {
+                self.scegli_canale(t);
                 self.ricorda();
-                self.gesto = Gesto::Volume(self.traccia, r, false);
-                self.volume(self.traccia, r, false, x, y);
+                self.gesto = Gesto::Volume(t, r, false);
+                self.volume(t, r, false, x, y);
+            }
+            Zona::Fin(f) => self.giu_finestra(f, r, x, y, clicks),
+            Zona::Canale(c) => self.scegli_canale(c),
+            Zona::Piastra(c, i) => {
+                self.scegli_canale(c);
+                self.mx.preso = (c, i);
+                self.gesto = Gesto::Piastra { c, i, x, y, copia: m.alt, vivo: false };
+            }
+            Zona::Punto(c, i) => {
+                self.scegli_canale(c);
+                self.cambia(|s| s.canale_mut(c).and_then(|t| t.fxs.get_mut(i)).into_iter().for_each(|e| e.on ^= true));
+            }
+            Zona::Piu(c) => {
+                self.scegli_canale(c);
+                self.mx.preso = (c, 0);
+                self.chiede = Some(Chiede::Menu(Diapason::voci_effetti(), r.x, r.b() + 4));
+            }
+            Zona::Mandata(c, k) => {
+                self.scegli_canale(c);
+                if clicks == 2 {
+                    self.cambia(|s| s.canale_mut(c).into_iter().for_each(|t| *[&mut t.fx.reverb, &mut t.fx.echo][k] = 0));
+                } else {
+                    self.ricorda();
+                    self.gesto = Gesto::Mandata(c, k, r);
+                    self.manda(c, k, r, x);
+                }
+            }
+            Zona::Volume(q, fine) => {
+                self.vai(((x - q.x).max(0) as i64 * fine as i64 / q.w.max(1) as i64) as u32);
+                self.segui();
             }
             Zona::Guadagno => {
                 self.ricorda();
@@ -510,6 +653,10 @@ impl App for Diapason {
                 }
                 self.traccia = q.0;
                 self.scelti = d.into_iter().collect();
+            }
+            Zona::Pezzo(q) if clicks == 2 => {
+                (self.traccia, self.scelti) = (q.0, vec![q]);
+                (self.rullo.su, self.rullo.fuoco) = (true, true);
             }
             Zona::Pezzo(q) => {
                 self.traccia = q.0;
@@ -537,6 +684,10 @@ impl App for Diapason {
                 self.gesto = Gesto::Lazo { x, y, x1: x, y1: y };
             }
             Zona::Scorri => self.gesto = Gesto::Scorri(x, self.x0),
+            Zona::Tasto(..) => {
+                self.gesto = Gesto::Dito;
+                self.tocca_tasto(x, y);
+            }
             _ => self.fai(cx, z, r),
         }
     }
@@ -544,6 +695,15 @@ impl App for Diapason {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         match self.gesto {
             Gesto::No => {}
+            Gesto::Dito => self.tocca_tasto(x, y),
+            Gesto::Differenza => {}
+            Gesto::Piastra { c, i, x: x0, y: y0, copia, vivo } => {
+                self.gesto = Gesto::Piastra { c, i, x: x0, y: y0, copia, vivo: vivo || (x - x0).abs() + (y - y0).abs() > 4 };
+            }
+            Gesto::Mandata(c, k, r) => self.manda(c, k, r, x),
+            Gesto::Finestra { .. } | Gesto::Punto(_) | Gesto::Soglia | Gesto::Quanto(_) | Gesto::Valore { .. } => self.tira_finestra(x, y),
+            Gesto::Nota { .. } | Gesto::LazoNote { .. } => self.tira_note(x, y),
+            Gesto::Testina if self.rullo.fuoco => self.giu_note(Zona::Accordi, x, y, 1, Mods::NONE),
             Gesto::Testina => {
                 let t = self.mira(x);
                 if t != self.testina {
@@ -581,9 +741,28 @@ impl App for Diapason {
         }
     }
 
-    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+    fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.tocca(0, None);
         match core::mem::replace(&mut self.gesto, Gesto::No) {
-            Gesto::Tira(..) | Gesto::Volume(..) => {
+            Gesto::Differenza => {
+                if let Some(f) = &mut self.fin {
+                    f.tenuta = false;
+                }
+                self.ascolta();
+            }
+            Gesto::Piastra { c, i, copia, vivo, .. } => {
+                let sopra = self.zona(x, y).map(|z| z.1);
+                let dove = match sopra {
+                    Some(Zona::Piastra(c, i) | Zona::Punto(c, i)) => Some((c, i)),
+                    _ => self.mx.posti.iter().find(|q| q.0.contains(x, y)).map(|q| (q.1, 16)),
+                };
+                match dove {
+                    _ if !vivo => self.apri(c, i),
+                    Some(a) if a != (c, i) => self.sposta_effetto((c, i), a, copia),
+                    _ => {}
+                }
+            }
+            Gesto::Tira(..) | Gesto::Volume(..) | Gesto::Mandata(..) | Gesto::Punto(_) | Gesto::Soglia | Gesto::Quanto(_) | Gesto::Valore { .. } => {
                 if self.fatte.last() == Some(&self.song) {
                     self.fatte.pop();
                 } else {
@@ -603,6 +782,9 @@ impl App for Diapason {
                 self.scelti = vec![q];
             }
             Gesto::Giro(_) => self.modificato = true,
+            Gesto::Nota { m, copia, nuova, vivo: true, i, .. } => self.su_note(m, copia, nuova, i),
+            // Premuta e lasciata ferma: resta scelta solo lei.
+            Gesto::Nota { m: Mossa::Sposta { .. }, i, .. } => self.rullo.scelte = vec![i],
             _ => {}
         }
     }
@@ -611,11 +793,23 @@ impl App for Diapason {
         match self.zona(x, y) {
             Some((_, Zona::Pezzo(_))) if self.forbici => Cursor::Cross,
             Some((_, Zona::Pezzo(q))) if self.bordo(q, x).is_some() => Cursor::ResizeH,
+            Some((_, Zona::Nota(i))) if self.rullo.pezzo.is_some_and(|q| self.bordo_nota(q, i, x).is_some()) => Cursor::ResizeH,
+            Some((_, Zona::Forza | Zona::Fin(finestra::Fin::Soglia))) => Cursor::ResizeV,
+            Some((_, Zona::Rullo)) if self.rullo.penna => Cursor::Cross,
             _ => Cursor::Arrow,
         }
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.sopra_finestra(x, y) {
+            return self.rotella_finestra(d);
+        }
+        if self.momento == 1 {
+            return self.rotella_mixer(d);
+        }
+        if let Some((_, z @ (Zona::Accordi | Zona::Rullo | Zona::Nota(_) | Zona::Forza))) = self.zona(x, y) {
+            return self.rotella_note(z, x, d);
+        }
         // Sul righello ingrandisce; sulle tracce scende, e se ci stanno tutte va avanti nel brano.
         let tutte = self.song.tracks.len() as i32 * vista::ALTA + 44;
         if y < self.corsie.y {
@@ -629,10 +823,13 @@ impl App for Diapason {
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {
-        m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char(c) if "zyxcvad+-=".contains(c.to_ascii_lowercase()))
+        m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char(c) if "zyxcvadk+-=".contains(c.to_ascii_lowercase()))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let k = if let Key::Char(c) = k { Key::Char(c.to_ascii_lowercase()) } else { k };
+        if self.gesto == Gesto::No && (self.tasto_vivo(k, m) || self.tasto_note(k, m)) {
+            return true;
+        }
         let id = match k {
             Key::Char('z') if m.cmd() && m.shift => RIPETI,
             Key::Char('y') if m.cmd() => RIPETI,
@@ -642,6 +839,7 @@ impl App for Diapason {
             Key::Char('v') if m.cmd() => INCOLLA,
             Key::Char('d') if m.cmd() => DOPPIA,
             Key::Char('a') if m.cmd() => TUTTI,
+            Key::Char('k') if m.cmd() => VIVO,
             Key::Char('+' | '=') => PIU,
             Key::Char('-') => MENO,
             _ if m.cmd() || m.alt => return false,
@@ -650,6 +848,8 @@ impl App for Diapason {
             Key::Char('c') => CICLO,
             Key::Char('k') => METRONOMO,
             Key::Char('t') => DIVIDI,
+            Key::Char('n') => NOTE,
+            Key::Char('x') => if self.momento == 0 { MIXA } else { CREA },
             Key::Char('z') => ADATTA,
             Key::Char('m') => MUTO,
             Key::Char('s') => SOLO,
@@ -662,6 +862,10 @@ impl App for Diapason {
                 self.gesto = Gesto::No;
                 return true;
             }
+            Key::Esc if self.fin.is_some() => {
+                self.chiudi();
+                return true;
+            }
             Key::Esc if self.forbici || !self.scelti.is_empty() => {
                 self.forbici = false;
                 self.scelti.clear();
@@ -670,6 +874,7 @@ impl App for Diapason {
             Key::Up | Key::Down => {
                 let n = self.song.tracks.len().saturating_sub(1);
                 self.traccia = if k == Key::Up { self.traccia.saturating_sub(1) } else { (self.traccia + 1).min(n) };
+                self.mostra_traccia();
                 return true;
             }
             Key::Left | Key::Right => {
@@ -685,6 +890,12 @@ impl App for Diapason {
         true
     }
 
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, _m: Mods) {
+        if let Some(Key::Char(c)) = k {
+            self.tasto_su(c);
+        }
+    }
+
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let dt = cx.now_ms.wrapping_sub(self.prima).min(500);
         self.prima = cx.now_ms;
@@ -692,21 +903,25 @@ impl App for Diapason {
         if arriva && self.suoni.passo(dt) {
             self.motore.riprova();
         }
-        let apre = self.motore.prepara(&self.song, &mut self.suoni);
+        let apre = self.motore.prepara(&self.song, self.intero(), &mut self.suoni);
+        let vivo = self.passo_vivo(cx.tiene);
         if !self.motore.suona() {
-            return arriva || apre;
+            let conta = self.passo_volume();
+            return arriva || apre || vivo || conta;
         }
         // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.
         if let Gesto::Volume(..) | Gesto::Tira(..) = self.gesto {
             self.motore.vecchio = !matches!(self.gesto, Gesto::Tira(Zona::Tempo, ..));
         }
         if let Some(t) = self.motore.passo(&self.song, dt) {
+            self.misura_effetto();
             self.testina = t;
             if !self.song.cycle_on && t > self.song.end() + self.song.bar() {
                 self.motore.ferma();
                 self.testina = self.da;
             }
             self.segui();
+            self.segui_note();
         }
         true
     }
@@ -723,16 +938,24 @@ impl App for Diapason {
             ("Brano", vec![
                 MenuItem::new(if self.motore.suona() { "Ferma" } else { "Riproduci" }, "Spazio", SUONA), MenuItem::new("Torna all'inizio", "Invio", INIZIO),
                 MenuItem::new("Ripeti il ciclo", "C", CICLO).on(c.cycle_on), MenuItem::new("Metronomo", "K", METRONOMO).on(c.click), MenuItem::sep(),
+                MenuItem::new("Suona dal vivo", "Ctrl+K", VIVO).enabled(!c.tracks.is_empty()).on(self.dita.su),
                 MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()),
             ]),
+            ("Note", self.menu_note()),
             ("Vista", vec![
                 MenuItem::new("Tutto il brano", "Z", ADATTA), MenuItem::new("Ingrandisci", "+", PIU), MenuItem::new("Riduci", "-", MENO), MenuItem::sep(),
-                MenuItem::new("Aspetto", "Ctrl+Alt+I", LATO).on(self.lato),
+                MenuItem::new("Note", "N", NOTE).on(self.rullo.su), MenuItem::new("Aspetto", "Ctrl+Alt+I", LATO).on(self.lato), MenuItem::sep(),
+                MenuItem::new("Crea", "X", CREA).on(self.momento == 0), MenuItem::new("Mixa", "X", MIXA).on(self.momento == 1),
             ]),
         ]
     }
     fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
         match self.zona(x, y)?.1 {
+            Zona::Piastra(c, i) | Zona::Punto(c, i) => {
+                self.scegli_canale(c);
+                self.mx.preso = (c, i);
+                Some(self.voci_piastra())
+            }
             Zona::Pezzo(q) => {
                 if !self.scelti.contains(&q) {
                     self.scelti = vec![q];
@@ -747,12 +970,31 @@ impl App for Diapason {
                 self.traccia = t;
                 Some(vec![MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::sep(), MenuItem::new("Elimina la traccia", "", VIA)])
             }
+            z @ (Zona::Nota(_) | Zona::Rullo) => {
+                self.rullo.fuoco = true;
+                if let Zona::Nota(i) = z {
+                    if !self.rullo.scelte.contains(&i) {
+                        self.rullo.scelte = vec![i];
+                    }
+                }
+                let mut v = self.menu_note();
+                v.push(MenuItem::sep());
+                v.push(MenuItem::new("Elimina", "Canc", TOGLI).enabled(!self.rullo.scelte.is_empty()));
+                Some(v)
+            }
             _ => None,
         }
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         let t = self.traccia;
         let ce = t < self.song.tracks.len();
+        // Copia, Elimina e gli altri vanno alle note, se è lì che si lavora.
+        let tasto = [(COPIA, 'c'), (TAGLIA, 'x'), (INCOLLA, 'v'), (DOPPIA, 'd'), (TUTTI, 'a')].into_iter().find(|v| v.0 == id).map(|v| (Key::Char(v.1), Mods { ctrl: true, ..Mods::NONE }));
+        if let Some((k, m)) = tasto.or((id == TOGLI).then_some((Key::Delete, Mods::NONE))) {
+            if self.tasto_note(k, m) {
+                return;
+            }
+        }
         match id {
             SUONA => self.suona(cx),
             INIZIO => {
@@ -789,6 +1031,19 @@ impl App for Diapason {
             ADATTA => self.adatta(),
             PIU | MENO => self.ingrandisci(id == PIU, self.x_di(self.testina).clamp(self.corsie.x, self.corsie.r())),
             LATO => self.lato ^= true,
+            CREA | MIXA => {
+                self.momento = (id == MIXA) as u8;
+                self.mx.bus = None;
+                (self.rullo.fuoco, self.forbici) = (false, false);
+                self.scelti.clear();
+                self.rullo.scelte.clear();
+            }
+            mixer::AGGIUNGI..=mixer::VIA_FX => _ = self.menu_effetti(id),
+            SCELTA..=4555 => self.scegli(id - SCELTA),
+            VIVO => self.dal_vivo(!self.dita.su),
+            NOTE => (self.rullo.su, self.rullo.fuoco) = (!self.rullo.su, !self.rullo.su),
+            ATEMPO..=OTTAVA_GIU => self.verbo_note(id),
+            GRIGLIA..NUOVA => self.rullo.griglia = ((id - GRIGLIA) as usize).min(note::GRIGLIE.len() - 1),
             REGISTRATI => {
                 self.suoni.chiedi();
                 self.motore.riprova();
@@ -802,7 +1057,8 @@ impl App for Diapason {
             NUOVA..AGGANCIO => self.nuova_traccia((id - NUOVA) as usize),
             AGGANCIO..TONO => self.aggancio = ((id - AGGANCIO) as usize).min(AGGANCI.len() - 1),
             TONO..SUONO => self.cambia(|s| (s.key, s.minor) = (((id - TONO) % 12) as u8, id - TONO > 11)),
-            SUONO.. if ce && ((id - SUONO) as usize) < PATCHES.len() => self.cambia(|s| s.tracks[t].set_patch(id - SUONO)),
+            VELO.. => self.rullo.velo = (id > VELO).then(|| (id - VELO - 1) as usize),
+            SUONO.. if ce && ((id - SUONO) as usize) < PATCHES.len() => self.cambia(|s| s.cambia_suono(t, id - SUONO)),
             _ => {}
         }
     }
@@ -814,6 +1070,11 @@ impl App for Diapason {
 }
 
 impl Diapason {
+    /// Scorre quanto basta perché la traccia scelta si veda tutta.
+    fn mostra_traccia(&mut self) {
+        let y = self.traccia as i32 * vista::ALTA;
+        self.y0 = self.y0.clamp((y + vista::ALTA - self.corsie.h).max(0), y.max(0));
+    }
     /// La testina che esce dalla vista se la porta dietro.
     fn segui(&mut self) {
         if self.corsie.w > 0 && self.gesto == Gesto::No && !(self.corsie.x..self.corsie.r() - 8).contains(&self.x_di(self.testina)) {
@@ -851,12 +1112,12 @@ mod tests {
         }
         let bar = io(&mut d, id).song.bar();
         let intero = io(&mut d, id).song.clone();
-        // Gli archi del primo ritornello, quattro battute avanti e una traccia sotto: coprono la voce.
-        let (a, b) = (posto(&mut d, id, 14, 5), posto(&mut d, id, 18, 6));
+        // La seconda chitarra del primo ritornello, quattro battute avanti e una traccia sotto: copre il pianoforte.
+        let (a, b) = (posto(&mut d, id, 14, 4), posto(&mut d, id, 18, 5));
         d.drag_mouse(a.0, a.1, b.0, b.1);
         let s = &io(&mut d, id).song;
-        assert_eq!((s.tracks[5].regions.len(), s.tracks[6].regions.iter().find(|r| r.at == 16 * bar).map(|r| r.len)), (1, Some(8 * bar)));
-        assert!(s.tracks[6].regions.windows(2).all(|w| w[0].end() <= w[1].at), "niente si sovrappone");
+        assert_eq!((s.tracks[4].regions.len(), s.tracks[5].regions.iter().find(|r| r.at == 16 * bar).map(|r| r.len)), (1, Some(8 * bar)));
+        assert!(s.tracks[5].regions.windows(2).all(|w| w[0].end() <= w[1].at), "niente si sovrappone");
         d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
         assert!(io(&mut d, id).song == intero);
         // Il bordo destro del basso della strofa, due battute più corto.
@@ -867,9 +1128,9 @@ mod tests {
         io(&mut d, id).forbici = true;
         let a = posto(&mut d, id, 8, 3);
         d.click(a.0, a.1);
-        assert_eq!(io(&mut d, id).song.tracks[3].regions.len(), 6);
+        assert_eq!(io(&mut d, id).song.tracks[3].regions.len(), 7);
         d.key(Key::Delete, Mods::NONE);
-        assert_eq!(io(&mut d, id).song.tracks[3].regions.iter().map(|r| r.at / bar).collect::<Vec<_>>(), [0, 4, 12, 24, 32]);
+        assert_eq!(io(&mut d, id).song.tracks[3].regions.iter().map(|r| r.at / bar).collect::<Vec<_>>(), [0, 4, 12, 20, 28, 36]);
         // Ingrandito, la barra in fondo porta alla fine del brano; il brano si salva da sé e si rilegge uguale.
         d.key(Key::Char('z'), Mods::NONE);
         (0..6).for_each(|_| d.key(Key::Char('+'), Mods::NONE));
@@ -880,5 +1141,120 @@ mod tests {
         d.settle();
         let (f, s) = (io(&mut d, id).file.expect("salvato"), io(&mut d, id).song.clone());
         assert!(matches!(&d.fs.node(f).kind, Kind::Text(t) if Song::from_text(t).unwrap() == s) && d.fs.node(f).name == "Vento di mare.diapason");
+    }
+
+    /// Le note sotto il brano: due clic sul pezzo le aprono, poi si portano, si scrivono, si allungano, si tolgono.
+    #[test]
+    fn i_gesti_sulle_note() {
+        let mut d = crate::Desk::new(1680, 1050, 256);
+        let id = d.open(AppKind::Diapason, None);
+        d.app_of(id).unwrap().modello(1, 0);
+        d.settle();
+        fn io(d: &mut crate::Desk, id: u32) -> &mut Diapason {
+            d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+            unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Diapason) }
+        }
+        fn note(d: &mut crate::Desk, id: u32) -> Vec<suite::diapason::Note> {
+            let a = io(d, id);
+            a.song.suonate(a.rullo.pezzo.unwrap())
+        }
+        /// Dove si vede la nota `i` del pezzo.
+        fn dove(d: &mut crate::Desk, id: u32, i: usize) -> Rect {
+            io(d, id).zone.iter().find(|z| z.1 == Zona::Nota(i)).expect("la nota si vede").0
+        }
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let a = io(&mut d, id);
+        let (x, y) = (a.x_di(14 * a.song.bar()), a.corsie.y + 6 * vista::ALTA + 40);
+        d.double_click(x, y);
+        let a = io(&mut d, id);
+        assert_eq!((a.rullo.su, a.rullo.pezzo, a.traccia), (true, Some((6, 0)), 6));
+        let prima = note(&mut d, id);
+        // Una nota due righe più su e un movimento avanti, sulla griglia.
+        let i = prima.iter().position(|n| n.at < TPQ / 4 && n.key < 70).unwrap();
+        let (z, a) = (dove(&mut d, id, i), io(&mut d, id));
+        let (alta, mov) = (a.rullo.alta, a.nx(TPQ) - a.nx(0));
+        d.drag_mouse(z.cx(), z.cy(), z.cx() + mov, z.cy() - 2 * alta);
+        let ora = note(&mut d, id);
+        assert_eq!((ora[i].at, ora[i].key, ora.len()), (TPQ, prima[i].key + 2, prima.len()));
+        d.key(Key::Char('z'), ctrl);
+        assert!(note(&mut d, id) == prima);
+        // Il bordo destro, un movimento più corta; poi Canc, e Annulla la riporta.
+        let z = dove(&mut d, id, i);
+        d.drag_mouse(z.r() - 2, z.cy(), z.r() - 2 - mov, z.cy());
+        let fine = note(&mut d, id)[i].end();
+        assert!(fine % (TPQ / 4) == 0 && fine.abs_diff(prima[i].end() - TPQ) < TPQ / 4, "{fine} da {}", prima[i].end());
+        d.key(Key::Delete, Mods::NONE);
+        assert_eq!(note(&mut d, id).len(), prima.len() - 1);
+        (0..2).for_each(|_| d.key(Key::Char('z'), ctrl));
+        assert!(note(&mut d, id) == prima && io(&mut d, id).scelti == [(6, 0)], "Canc ha tolto la nota, non il pezzo");
+        // La matita: mettere e tirare è una mossa sola.
+        d.key(Key::Char('b'), Mods::NONE);
+        let a = io(&mut d, id).rullo.area;
+        let (x, y) = (a.x + 3 * mov + 6, a.b() - 3);
+        d.drag_mouse(x, y, x + 2 * mov - 5, y);
+        let ora = note(&mut d, id);
+        assert_eq!((ora.len(), ora.last().map(|n| (n.at, n.len % TPQ))), (prima.len() + 1, Some((3 * TPQ, 0))));
+        d.key(Key::Char('z'), ctrl);
+        assert!(note(&mut d, id) == prima);
+        // La forza, tirando lo stelo; tutte più su di un semitono con la freccia.
+        d.key(Key::Char('b'), Mods::NONE);
+        let z = dove(&mut d, id, i);
+        d.click(z.cx(), z.cy());
+        let (a, x) = (io(&mut d, id).rullo.area, z.x + 2);
+        d.drag_mouse(x, a.b() + 30, x, a.b() + 20);
+        assert!(note(&mut d, id)[i].vel > prima[i].vel);
+        d.key(Key::Char('a'), ctrl);
+        d.key(Key::Up, Mods::NONE);
+        assert!(note(&mut d, id).iter().zip(&prima).all(|(a, b)| a.key == b.key + 1));
+    }
+
+    /// Il mixer: si accende un effetto, se ne aggiunge uno, lo si porta altrove, lo si toglie; ogni volta si torna.
+    #[test]
+    fn i_gesti_sul_mixer() {
+        let mut d = crate::Desk::new(1680, 1050, 256);
+        let id = d.open(AppKind::Diapason, None);
+        d.app_of(id).unwrap().modello(1, 0);
+        d.settle();
+        fn io(d: &mut crate::Desk, id: u32) -> &mut Diapason {
+            d.frame(&mut vec![0; (d.dw * d.dh) as usize], d.dw as usize);
+            unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Diapason) }
+        }
+        fn zona(d: &mut crate::Desk, id: u32, z: Zona) -> Rect {
+            io(d, id).zone.iter().rev().find(|q| q.1 == z).unwrap_or_else(|| panic!("{z:?} si vede")).0
+        }
+        let nomi = |d: &mut crate::Desk, c: usize| io(d, id).song.canale(c).unwrap().fxs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        d.key(Key::Char('x'), Mods::NONE);
+        let intero = io(&mut d, id).song.clone();
+        // Il punto della piastra spegne l'effetto.
+        let z = zona(&mut d, id, Zona::Punto(0, 0));
+        d.click(z.cx(), z.cy());
+        assert!(!io(&mut d, id).song.tracks[0].fxs[0].on);
+        d.key(Key::Char('z'), ctrl);
+        assert!(io(&mut d, id).song == intero);
+        // La piastra si apre con un clic, Esc la chiude.
+        let z = zona(&mut d, id, Zona::Piastra(0, 1));
+        d.click(z.cx(), z.cy());
+        assert!(io(&mut d, id).fin.is_some());
+        zona(&mut d, id, Zona::Fin(finestra::Fin::Soglia));
+        d.key(Key::Esc, Mods::NONE);
+        assert!(io(&mut d, id).fin.is_none());
+        // Tirata su un altro canale, ci va.
+        let (a, b) = (zona(&mut d, id, Zona::Piastra(0, 1)), zona(&mut d, id, Zona::Piu(SALA)));
+        d.drag_mouse(a.cx(), a.cy(), b.cx(), b.cy());
+        assert_eq!((nomi(&mut d, 0).len(), nomi(&mut d, SALA)), (intero.tracks[0].fxs.len() - 1, vec![String::from("riverbero"), "compressore".into()]));
+        d.key(Key::Char('z'), ctrl);
+        assert!(io(&mut d, id).song == intero);
+        // La mandata dell'eco e il volume dell'uscita, con la mano.
+        let z = zona(&mut d, id, Zona::Mandata(0, 1));
+        d.drag_mouse(z.x + 2, z.cy(), z.cx(), z.cy());
+        assert!((45..55).contains(&io(&mut d, id).song.tracks[0].fx.echo));
+        let z = zona(&mut d, id, Zona::Cursore(USCITA));
+        d.drag_mouse(z.cx(), z.y + z.h / 6, z.cx(), z.cy());
+        assert!(io(&mut d, id).song.master.vol < 80);
+        // Il volume di tutto il brano arriva in fondo.
+        (0..2000).for_each(|_| _ = io(&mut d, id).passo_volume());
+        let (lufs, picco) = io(&mut d, id).mx.volume.tutto.expect("contato");
+        assert!(lufs > -30.0 && lufs < -8.0 && picco <= 0.1, "{lufs} {picco}");
     }
 }

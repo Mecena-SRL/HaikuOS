@@ -1140,11 +1140,33 @@ impl Io {
     /// Sposta il DVA `i` del blocco sul dispositivo `to` e annota la rilocazione. La vecchia
     /// posizione va in quarantena (le transazioni precedenti restano montabili).
     pub fn move_dva(&mut self, p: &BlockPtr, i: usize, content: &[u8], to: usize) -> Result<(), Error> {
+        let n = self.eff(p).dva_blocks();
+        let a = self.devs[to].alloc(n).ok_or(Error::NoSpace)?;
+        self.move_dva_to(p, i, content, to, a).inspect_err(|_| self.give_back(to, a, n))
+    }
+
+    /// `n` blocchi in fila sul disco `to`, vicino a dove si sta scrivendo (si guarda un tratto, non tutto).
+    pub fn alloc_run(&mut self, to: usize, n: u64) -> Option<u64> {
+        const REACH: u64 = 1 << 21;
+        let s = &mut self.devs[to];
+        let end = s.limit;
+        let from = s.cursor.min(end);
+        let a = s.avail.find(n, from, end.min(from + REACH)).or_else(|| s.avail.find(n, LABEL, end.min(LABEL + REACH)))?;
+        s.mark_used(a, n);
+        s.cursor = a + n;
+        Some(a)
+    }
+
+    /// Rende blocchi appena presi e mai usati.
+    pub fn give_back(&mut self, dev: usize, addr: u64, n: u64) {
+        self.undo(&[Dva { dev: dev as u8, addr }], n);
+    }
+
+    /// Come `move_dva`, in blocchi già presi. Se la scrittura non riesce restano di chi chiama.
+    pub fn move_dva_to(&mut self, p: &BlockPtr, i: usize, content: &[u8], to: usize, a: u64) -> Result<(), Error> {
         let e = self.eff(p);
         let n = e.dva_blocks();
-        let a = self.devs[to].alloc(n).ok_or(Error::NoSpace)?;
         if !self.write_at(to, a, content) {
-            self.undo(&[Dva { dev: to as u8, addr: a }], n);
             return Err(Error::Io);
         }
         let cur = e.dvas[i];

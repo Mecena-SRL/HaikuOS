@@ -32,6 +32,7 @@ pub enum Simple {
     Class(String),
     Attr { name: String, op: AttrOp, value: String, ci: bool },
     Root,
+    Scope,
     Empty,
     FirstChild,
     LastChild,
@@ -68,6 +69,7 @@ pub enum State {
     Checked,
     Disabled,
     Enabled,
+    Indeterminate,
     FocusVisible,
     FocusWithin,
     Target,
@@ -115,6 +117,15 @@ impl Selector {
         }
         s
     }
+    /// Quanti selettori semplici contiene.
+    fn size(&self) -> usize {
+        let all = |l: &[Selector]| l.iter().map(Selector::size).sum::<usize>();
+        self.parts.iter().flat_map(|p| &p.0).map(|s| 1 + match s {
+            Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => all(l),
+            Simple::Has(l) => l.iter().map(|x| x.1.size()).sum(),
+            _ => 0,
+        }).sum()
+    }
 }
 
 fn max_spec(list: &[Selector]) -> Specificity {
@@ -160,6 +171,8 @@ pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector
         })
     }
     let mut out = Vec::new();
+    // Un elenco dentro l'altro si moltiplica: oltre questi semplici la regola non vale.
+    let mut room = 20_000usize;
     for part in prelude.split(|c| *c == Cv::Tok(Tok::Comma)) {
         let mut v = Vec::new();
         if !has_nest(part) {
@@ -178,10 +191,12 @@ pub fn parse_nested(prelude: &[Cv], parents: &[Selector]) -> Option<Vec<Selector
                 one.parts[left].0.extend(par.parts[0].0.iter().cloned());
                 one.parts[left].1 = par.parts[0].1;
                 one.parts.extend(par.parts[1..].iter().cloned());
+                room = room.checked_sub(one.size())?;
                 out.push(one);
             }
         } else {
             sel.parts.iter_mut().for_each(|p| fill_nest(&mut p.0, parents));
+            room = room.checked_sub(sel.size())?;
             out.push(sel);
         }
     }
@@ -342,7 +357,8 @@ fn parse_compound(input: &[Cv], i: &mut usize) -> Option<(Vec<Simple>, Option<St
 /// `None` = sconosciuta: la regola intera non vale (come vuole la specifica).
 fn pseudo_class(p: &str) -> Option<Simple> {
     Some(match p {
-        "root" | "scope" => Simple::Root,
+        "root" => Simple::Root,
+        "scope" => Simple::Scope,
         "empty" => Simple::Empty,
         "first-child" => Simple::FirstChild,
         "last-child" => Simple::LastChild,
@@ -359,6 +375,7 @@ fn pseudo_class(p: &str) -> Option<Simple> {
         "visited" => Simple::State(State::Visited),
         "checked" => Simple::State(State::Checked),
         "disabled" => Simple::State(State::Disabled),
+        "indeterminate" => Simple::State(State::Indeterminate),
         "enabled" => Simple::State(State::Enabled),
         "target" => Simple::State(State::Target),
         "placeholder-shown" => Simple::State(State::PlaceholderShown),
@@ -372,7 +389,7 @@ fn pseudo_class(p: &str) -> Option<Simple> {
         "popover-open" => Simple::State(State::PopoverOpen),
         "modal" => Simple::State(State::Modal),
         "defined" => Simple::Universal,
-        "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "host" | "indeterminate" | "default" | "blank" | "user-valid" | "user-invalid"
+        "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "host" | "default" | "blank" | "user-valid" | "user-invalid"
         | "in-range" | "out-of-range" | "target-within" | "picture-in-picture" | "playing" | "paused" | "muted" | "seeking" | "buffering" | "stalled"
         | "volume-locked" | "current" | "past" | "future" | "local-link" | "left" | "right" | "first" => Simple::Never,
         _ => return None,
@@ -515,9 +532,14 @@ fn parse_attr(inner: &[Cv]) -> Option<Simple> {
 pub struct MatchState {
     pub hover: Vec<NodeId>,
     pub focus: Option<NodeId>,
-    pub active: Option<NodeId>,
+    /// Il fuoco si è mosso con la tastiera: si vede dov'è.
+    pub ring: bool,
+    /// Sotto il tasto premuto.
+    pub active: Vec<NodeId>,
     /// Elemento indicato dal frammento dell'indirizzo (`:target`).
     pub target: Option<NodeId>,
+    /// Da dove parte la ricerca di uno script (`:scope`); nei fogli è la radice.
+    pub scope: Option<NodeId>,
 }
 
 /// Posizione fra i fratelli elemento: indice da 1, quanti sono, fratello precedente (0 = nessuno).
@@ -549,7 +571,34 @@ pub fn bloom(h: u32) -> u128 {
     1 << ((h ^ h >> 15) & 127)
 }
 
+/// Un composto che guarda lo stato `st`, anche dentro `:not()`, `:is()` e `:has()`.
+fn looks(c: &[Simple], st: State) -> bool {
+    let any = |s: &Selector| s.parts.iter().any(|p| looks(&p.0, st));
+    c.iter().any(|s| match s {
+        Simple::State(x) => *x == st,
+        Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => l.iter().any(any),
+        Simple::Has(l) => l.iter().any(|x| any(&x.1)),
+        _ => false,
+    })
+}
+
 impl Selector {
+    /// I composti che un elemento smuove entrando nello stato `st` o uscendone.
+    pub fn stirred(&self, st: State, out: &mut Vec<Vec<Simple>>) {
+        for (c, _) in &self.parts {
+            if looks(c, st) {
+                out.push(c.clone());
+            }
+            for s in c {
+                // quelli annidati possono riguardare un altro elemento
+                match s {
+                    Simple::Not(l) | Simple::Is(l) | Simple::Where(l) | Simple::NthOf(.., l) => l.iter().filter(|x| x.parts.len() > 1).for_each(|x| x.stirred(st, out)),
+                    Simple::Has(l) => l.iter().for_each(|x| x.1.stirred(st, out)),
+                    _ => {}
+                }
+            }
+        }
+    }
     /// Tipi, classi e id che devono trovarsi fra gli antenati del soggetto.
     pub fn ancestors(&self) -> u128 {
         let mut m = 0;
@@ -704,7 +753,7 @@ impl<'a> Matcher<'a> {
         self.doc.parent(n).filter(|&p| self.doc.element(p).is_some())
     }
 
-    fn compound(&self, c: &[Simple], node: NodeId) -> bool {
+    pub fn compound(&self, c: &[Simple], node: NodeId) -> bool {
         let Some(e) = self.doc.element(node) else { return false };
         c.iter().all(|s| self.simple(s, e, node))
     }
@@ -741,7 +790,8 @@ impl<'a> Matcher<'a> {
                     AttrOp::Substring => !value.is_empty() && v.contains(value),
                 }
             }
-            Simple::Root => self.doc.parent(node).map_or(false, |p| matches!(self.doc.node(p).data, NodeData::Document)),
+            Simple::Scope if self.state.scope.is_some() => self.state.scope == Some(node),
+            Simple::Root | Simple::Scope => self.doc.parent(node).map_or(false, |p| matches!(self.doc.node(p).data, NodeData::Document)),
             Simple::Empty => self.doc.children(node).iter().all(|&k| match &self.doc.node(k).data {
                 NodeData::Comment(_) => true,
                 NodeData::Text(t) => t.is_empty(),
@@ -788,8 +838,8 @@ impl<'a> Matcher<'a> {
             Simple::State(st) => match st {
                 State::Hover => self.state.hover.contains(&node),
                 State::Focus => self.state.focus == Some(node),
-                // Anello di messa a fuoco: con il puntatore solo sui campi di testo.
-                State::FocusVisible => self.state.focus == Some(node) && matches!(e.name.as_str(), "input" | "textarea" | "select"),
+                // Con il puntatore solo sui campi in cui si scrive.
+                State::FocusVisible => self.state.focus == Some(node) && (self.state.ring || crate::field::typed(e) || e.attr("contenteditable").is_some()),
                 State::FocusWithin => {
                     let mut cur = self.state.focus;
                     while let Some(n) = cur.filter(|&n| n != node) {
@@ -797,46 +847,45 @@ impl<'a> Matcher<'a> {
                     }
                     cur.is_some()
                 }
-                State::Active => self.state.active == Some(node),
+                State::Active => self.state.active.contains(&node),
                 State::Visited => false,
                 State::Target => self.state.target == Some(node),
-                State::Checked => e.attr("checked").is_some() || e.attr("selected").is_some(),
+                State::Checked => match e.name.as_str() {
+                    "option" => self.doc.selected(node),
+                    "input" => matches!(crate::field::kind(e), "checkbox" | "radio") && self.doc.checked(node),
+                    _ => false,
+                },
                 State::Disabled | State::Enabled => {
                     let form = matches!(e.name.as_str(), "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset");
-                    form && self.disabled(node) == (*st == State::Disabled)
+                    form && self.doc.disabled(node) == (*st == State::Disabled)
                 }
-                State::PlaceholderShown => e.attr("placeholder").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty(),
+                State::Indeterminate => match e.name.as_str() {
+                    "progress" => e.attr("value").is_none(),
+                    "input" if crate::field::kind(e) == "radio" => !self.doc.checked(node) && self.doc.group(node).iter().all(|k| !self.doc.checked(*k)),
+                    "input" => self.doc.fields.get(&node).is_some_and(|f| f.mixed),
+                    _ => false,
+                },
+                State::PlaceholderShown => e.attr("placeholder").is_some() && self.doc.value(node).is_empty(),
                 State::Required => e.attr("required").is_some(),
                 State::Optional => matches!(e.name.as_str(), "input" | "select" | "textarea") && e.attr("required").is_none(),
                 State::Valid | State::Invalid => {
-                    let field = matches!(e.name.as_str(), "input" | "select" | "textarea");
-                    let bad = e.attr("required").is_some() && e.attr("value").unwrap_or("").is_empty() && self.doc.children(node).is_empty();
-                    field && bad == (*st == State::Invalid)
+                    let bad = match e.name.as_str() {
+                        "input" | "select" | "textarea" | "button" => self.doc.problem(node) != 0,
+                        "form" | "fieldset" => self.doc.walk(node).any(|n| self.doc.problem(n) != 0),
+                        _ => return false,
+                    };
+                    bad == (*st == State::Invalid)
                 }
                 State::ReadOnly | State::ReadWrite => {
                     let rw = matches!(e.name.as_str(), "input" | "textarea") && e.attr("readonly").is_none() && e.attr("disabled").is_none();
                     (rw || e.attr("contenteditable").is_some()) == (*st == State::ReadWrite)
                 }
                 State::Open => e.attr("open").is_some(),
-                State::PopoverOpen => e.attr("data-hk-open").is_some(),
-                State::Modal => e.attr("data-hk-modal").is_some(),
+                State::PopoverOpen => self.doc.top.contains(&(node, false)),
+                State::Modal => self.doc.top.contains(&(node, true)),
             },
             Simple::Never => false,
         }
-    }
-}
-
-impl Matcher<'_> {
-    /// Disattivato, anche da un `<fieldset disabled>` che lo contiene.
-    fn disabled(&self, node: NodeId) -> bool {
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if self.doc.element(n).is_some_and(|e| e.attr("disabled").is_some() && (n == node || e.name == "fieldset")) {
-                return true;
-            }
-            cur = self.doc.parent(n);
-        }
-        false
     }
 }
 

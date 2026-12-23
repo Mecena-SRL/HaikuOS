@@ -50,6 +50,14 @@ pub fn parse(input: &str) -> Document {
     parse_with_errors(input).0
 }
 
+/// Come [`parse`] per una pagina con gli script accesi: quello che sta in `<noscript>` è solo testo.
+pub fn parse_live(input: &str) -> Document {
+    let mut b = Builder::new(input);
+    b.scripts = true;
+    b.run();
+    b.doc
+}
+
 /// Come [`parse`], restituendo anche il numero di errori di costruzione dell'albero.
 pub fn parse_with_errors(input: &str) -> (Document, usize) {
     let mut b = Builder::new(input);
@@ -74,6 +82,8 @@ struct Builder {
     pending_table_text: Vec<char>,
     errors: usize,
     stopped: bool,
+    /// Gli script della pagina partiranno.
+    scripts: bool,
 }
 
 // --- Categorie di elementi ---------------------------------------------------------------------
@@ -239,6 +249,7 @@ impl Builder {
             pending_table_text: Vec::new(),
             errors: 0,
             stopped: false,
+            scripts: false,
         }
     }
 
@@ -937,7 +948,7 @@ impl Builder {
                 self.open.pop();
             }
             Token::StartTag { name, attrs, .. } if name == "title" => self.generic_text(&name, attrs, State::Rcdata),
-            Token::StartTag { name, attrs, .. } if matches!(name.as_str(), "noframes" | "style") => {
+            Token::StartTag { name, attrs, .. } if matches!(name.as_str(), "noframes" | "style") || (self.scripts && name == "noscript") => {
                 self.generic_text(&name, attrs, State::Rawtext)
             }
             Token::StartTag { name, attrs, .. } if name == "noscript" => {
@@ -1300,6 +1311,7 @@ impl Builder {
                 self.generic_text(n, attrs, State::Rawtext);
             }
             "noembed" => self.generic_text(n, attrs, State::Rawtext),
+            "noscript" if self.scripts => self.generic_text(n, attrs, State::Rawtext),
             "select" => {
                 self.reconstruct_afe();
                 self.insert_html(n, attrs);

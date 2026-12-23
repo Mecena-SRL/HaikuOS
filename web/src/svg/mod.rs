@@ -6,7 +6,7 @@ mod draw;
 pub mod fx;
 pub mod path;
 
-pub use build::{clip, filter, inline, Sprite};
+pub use build::{clip, filter, inline, measure, Sprite};
 pub use draw::cover;
 
 use crate::css::style::Filter;
@@ -14,7 +14,6 @@ use crate::css::values::Color;
 use crate::dom::Element;
 use crate::image::Pic;
 use crate::font::Face;
-use crate::layout::AnimSpec;
 use crate::raster::{mul, put, Gradient, M};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -31,8 +30,6 @@ pub struct Svg {
     pub view: View,
     /// `overflow: visible`: il disegno può uscire dal riquadro.
     pub open: bool,
-    /// Ha animazioni: cambia col tempo.
-    pub live: bool,
     pub kids: Vec<Node>,
 }
 
@@ -133,7 +130,7 @@ pub struct Pattern {
     pub opacity: f32,
 }
 
-/// Elemento con opacità, ritaglio, maschera, filtri o animazione: si disegna a parte.
+/// Elemento con opacità, ritaglio, maschera o filtri: si disegna a parte.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     /// Spazio dell'elemento, per le misure di filtri.
@@ -147,16 +144,6 @@ pub struct Group {
     pub mask: Option<(Rc<Vec<Node>>, bool)>,
     pub filter: Option<Filter>,
     pub fx: Option<Rc<Fx>>,
-    pub anim: Option<Box<Motion>>,
-}
-
-/// Movimento di un gruppo: fotogrammi, spazio in cui si muove (e il ritorno), perno.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Motion {
-    pub spec: AnimSpec,
-    pub up: M,
-    pub back: M,
-    pub origin: (f32, f32),
 }
 
 /// Elemento `text`: pezzi con lo stesso stile, uno dopo l'altro.
@@ -234,10 +221,6 @@ pub fn shift(nodes: &mut [Node], a: &M) {
                 shift(&mut g.kids, a);
                 g.clip.iter_mut().for_each(rc);
                 g.mask.iter_mut().for_each(|k| rc(&mut k.0));
-                if let Some(v) = &mut g.anim {
-                    v.up = mul(a, &v.up);
-                    v.back = crate::raster::invert(&v.up).unwrap_or(crate::raster::ID);
-                }
             }
         }
     }

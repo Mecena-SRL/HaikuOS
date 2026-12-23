@@ -52,7 +52,7 @@ pub fn sincos(a: f32) -> (f32, f32) {
     let k = floor(a * FRAC_2_PI + 0.5);
     let r = a - k * FRAC_PI_2;
     let q = r * r;
-    let s = r * (1.0 + q * (-1.0 / 6.0 + q * (1.0 / 120.0 - q / 5040.0)));
+    let s = r * (1.0 + q * (-1.0 / 6.0 + q * (1.0 / 120.0 + q * (-1.0 / 5040.0 + q / 362880.0))));
     let c = 1.0 + q * (-0.5 + q * (1.0 / 24.0 + q * (-1.0 / 720.0 + q / 40320.0)));
     match k as i64 & 3 {
         0 => (s, c),
@@ -99,7 +99,7 @@ mod tests {
     fn like_the_standard_library() {
         for i in -2000..2000 {
             let v = i as f32 * 0.0137;
-            assert!((sin(v) - v.sin()).abs() < 2e-5 && (cos(v) - v.cos()).abs() < 2e-5, "{v}");
+            assert!((sin(v) - v.sin()).abs() < 1e-5 && (cos(v) - v.cos()).abs() < 1e-5, "{v}");
             assert_eq!((floor(v), ceil(v)), (v.floor(), v.ceil()));
             let w = (i % 37) as f32 - 18.0;
             assert!((atan2(v, w) - v.atan2(w)).abs() < 1e-5, "{v} {w}");

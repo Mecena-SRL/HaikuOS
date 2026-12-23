@@ -19,6 +19,7 @@ mod boot;
 mod docs;
 mod fs;
 mod mem;
+mod microcode;
 #[cfg(feature = "win-test")]
 mod fwcfg;
 mod io;
@@ -35,6 +36,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod fusione;
 mod gpus;
 mod pittore;
 mod vgpu;
@@ -151,6 +153,8 @@ pub extern "C" fn kmain() -> ! {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
+    // Prima delle difese: può aggiungere alla CPU le istruzioni che servono.
+    microcode::init();
     let s = spectre::init();
     kprintln!(if s.direct { "[ok] Spectre: salti del kernel protetti dalla CPU" } else { "[ok] Spectre: salti del kernel protetti da retpoline" });
     kprintln!(if s.ibpb { "[ok] Spectre: barriera tra un programma e l'altro" } else { "[avviso] Spectre: CPU o microcodice senza barriera tra programmi" });
@@ -225,6 +229,7 @@ pub extern "C" fn kmain() -> ! {
     }
     snd::init();
     let cores = smp::start();
+    microcode::report(cores);
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
     console::puts("\n");
@@ -443,6 +448,7 @@ pub extern "C" fn kmain() -> ! {
     // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
     if mem::big_heap() {
         gpus::start(cores);
+        fusione::selftest(cores);
     }
     // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {
@@ -461,6 +467,7 @@ pub extern "C" fn kmain() -> ! {
     pcie::init();
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    kfs::clock(timer::now_us());
     system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
@@ -525,6 +532,7 @@ pub extern "C" fn kmain() -> ! {
                 snd::across_s3(sleep);
                 #[cfg(not(feature = "audio-test"))]
                 sleep();
+                microcode::report(cores);
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });

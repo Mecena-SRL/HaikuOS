@@ -334,7 +334,11 @@ pub fn gzip_decompress(data: &[u8], limit: usize) -> R<Vec<u8>> {
         p += 2;
     }
     let body = data.get(p..).ok_or(InflateError::Truncated)?;
-    let (out, used) = inflate_raw(body, limit)?;
+    // La misura finale è dichiarata in coda: prenotarla evita di raddoppiare la memoria strada facendo.
+    // Non ci si fida oltre 16 volte i byte arrivati.
+    let size = data[data.len() - 4..].iter().rev().fold(0usize, |n, &b| n << 8 | b as usize);
+    let mut out = Vec::with_capacity(size.min(limit).min(body.len().saturating_mul(16)));
+    let used = inflate_dopo(&mut out, body, limit)?;
     let t = body.get(used..used + 8).ok_or(InflateError::Truncated)?;
     let crc = u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
     let isize = u32::from_le_bytes([t[4], t[5], t[6], t[7]]);

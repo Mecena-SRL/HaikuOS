@@ -296,10 +296,10 @@ fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
     let live = crate::mem::live();
-    // Dalla chiavetta live anche il primo disco IDE è un disco qualunque (non quello di avvio).
+    // Il primo disco IDE è di avvio solo se è quello di `mkimage.py`: dalla chiavetta live, o installato, è uno qualunque.
     if let Some(d) = AtaDisk::probe(false) {
         let model = d.model.clone();
-        st().pending.push(Pending { boot: !live, raw: None, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
+        st().pending.push(Pending { boot: !live && crate::fs::superblock(&mut [0; 512]), raw: None, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
     }
     if let Some(d) = AtaDisk::probe(true) {
         let model = d.model.clone();
@@ -1027,7 +1027,7 @@ fn suoni_lungo() -> Option<u64> {
 
 /// Con poca memoria non si legge: lo strumento resta quello calcolato.
 fn suoni_leggi(at: u64, n: usize) -> Option<Vec<u8>> {
-    if crate::mem::heap_room() < 48 << 20 {
+    if crate::mem::heap_free() < 48 << 20 {
         return None;
     }
     let s = st();
@@ -1046,6 +1046,10 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
             i => i?,
         };
         if at == 0 {
+            // La raccolta di una versione vecchia non la legge più nessuno.
+            for e in p.readdir(s.fs, "/Library/Audio")?.iter().filter(|e| e.name.starts_with("strumenti-") && e.name != suoni::NOME) {
+                p.unlink(s.fs, &format!("/Library/Audio/{}", e.name))?;
+            }
             p.truncate(s.fs, ino, 0)?;
         }
         if p.stat(s.fs, ino)?.size != at {
@@ -1542,6 +1546,33 @@ fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
 
 // --------------------------------------------------------------------- manutenzione
 
+/// Deframmentazione dei dischi rigidi: dopo mezzo minuto di riposo, un passo (al massimo 4 MB per disco) ogni
+/// mezzo secondo, un giro ogni 7 giorni di accensione o al riavvio.
+const DEFRAG_IDLE_US: u64 = 30_000_000;
+const DEFRAG_STEP_US: u64 = 500_000;
+const DEFRAG_EVERY_US: u64 = 7 * 24 * 3600 * 1_000_000;
+
+/// Un passo della deframmentazione; vero se ha lavorato.
+fn defrag(p: &mut Pool, now_us: u64) -> bool {
+    static mut STATE: (u64, Option<kintsugi::Defrag>) = (0, None);
+    // SAFETY: kernel a thread singolo, usata solo da qui.
+    let (next, st) = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if now_us < *next || !p.has_slow() {
+        return false;
+    }
+    let d = st.get_or_insert_default();
+    let done = p.defrag_step(d);
+    *next = timer::now_us() + DEFRAG_STEP_US;
+    match done {
+        Ok(false) => return true,
+        Ok(true) => kprintln!(&format!("[ok] Kintsugi: file in ordine sul disco rigido: {} KB spostati, {} salti in meno", d.moved * 4, d.joined)),
+        Err(e) => kprintln!(&format!("[errore] Kintsugi: deframmentazione ferma: {}", why(e))),
+    }
+    *st = None;
+    *next = now_us + DEFRAG_EVERY_US;
+    true
+}
+
 /// Tiering (dati freddi sull'HDD, caldi sull'SSD) al massimo una volta al minuto.
 const TIER_EVERY_US: u64 = 60_000_000;
 /// Inattività prima del tiering, e prima della verifica programmata.
@@ -1640,7 +1671,21 @@ fn watch_health() {
 
 /// Manutenzione del pool di sistema, dal ciclo della scrivania. `idle_us`: tempo dall'ultimo input.
 /// Lavora solo a sistema fermo, a piccoli passi.
+/// L'ora per le date dei file: l'orologio si legge una volta al minuto, in mezzo conta il timer.
+pub fn clock(now_us: u64) {
+    static mut BASE: (u64, u64) = (0, 0);
+    // SAFETY: kernel a thread singolo, usata solo da qui.
+    let b = unsafe { &mut *core::ptr::addr_of_mut!(BASE) };
+    if b.0 == 0 || now_us >= b.1 + 60_000_000 {
+        *b = (crate::rtc::unix(), now_us);
+    }
+    if let Some(p) = st().pool.as_mut() {
+        p.set_time((b.0 + (now_us - b.1) / 1_000_000) as i64);
+    }
+}
+
 pub fn housekeeping(now_us: u64, idle_us: u64) {
+    clock(now_us);
     static mut NEXT_TIER: u64 = 0;
     static mut NEXT_SCRUB: u64 = 0;
     static mut NEXT_SMART: u64 = 0;
@@ -1667,6 +1712,9 @@ pub fn housekeeping(now_us: u64, idle_us: u64) {
             Ok(_) => {}
             Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
         }
+    }
+    if idle_us >= DEFRAG_IDLE_US && defrag(p, now_us) {
+        return;
     }
     if idle_us >= SCRUB_IDLE_US && now_us >= *next_scrub {
         // Al primo riposo dopo l'avvio, poi una volta l'ora: la data scritta evita i doppioni.

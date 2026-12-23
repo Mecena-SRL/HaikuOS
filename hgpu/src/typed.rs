@@ -18,6 +18,7 @@
 //! `repeat` mentre gira sulla scheda: le funzioni Rust fanno da modelli, i cicli Rust si srotolano.
 
 use crate::{math, AtomOp, BinOp, Code, Error, Mem, Op, Sys, TriOp, UnOp, R, REGS};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::marker::PhantomData;
@@ -36,14 +37,17 @@ impl Shader {
     pub fn write(block: u32, f: impl FnOnce(&Writer)) -> Self {
         let w = Writer::default();
         f(&w);
-        Shader { ops: w.ops.into_inner(), regs: w.regs.get(), block, group: w.group.get() }
+        // Prima le costanti, una volta l'una: valgono in ogni ramo.
+        let mut ops: Vec<Op> = w.consts.into_inner().into_iter().map(|(v, r)| Op::Const(r, v)).collect();
+        ops.append(&mut w.ops.into_inner());
+        Shader { ops, regs: w.regs.get(), block, group: w.group.get() }
     }
 
     pub fn code(&self) -> Result<Code<'_>, Error> {
         if self.regs > REGS {
             return Err(Error::TooBig);
         }
-        Code::new(&self.ops, self.regs as u16, self.block, self.group)
+        Code::new(&self.ops, self.regs as u32, self.block, self.group)
     }
 }
 
@@ -51,6 +55,7 @@ impl Shader {
 #[derive(Default)]
 pub struct Writer {
     ops: RefCell<Vec<Op>>,
+    consts: RefCell<BTreeMap<u32, R>>,
     regs: Cell<usize>,
     group: Cell<u32>,
 }
@@ -73,6 +78,8 @@ pub struct Buf<'a> {
     w: &'a Writer,
     m: Mem,
     base: u32,
+    /// Si conta a parole, o a byte?
+    bytes: bool,
 }
 
 /// I tipi che stanno in un registro.
@@ -168,7 +175,7 @@ pub trait Arg<'a, T> {
 }
 impl<'a, T: Word> Arg<'a, T> for T {
     fn reg(self, w: &'a Writer) -> R {
-        w.op::<T>(|d| Op::Const(d, self.word())).r
+        w.k(self).r
     }
 }
 impl<'a, T: Word> Arg<'a, T> for V<'a, T> {
@@ -181,9 +188,16 @@ impl Writer {
     fn push(&self, op: Op) {
         self.ops.borrow_mut().push(op);
     }
+    /// Se il programma ha già più registri di quanti `Shader::code` ne accetta: chi lo scrive da sé può smettere.
+    pub fn full(&self) -> bool {
+        self.regs.get() > REGS
+    }
+    /// Un registro nuovo.
+    fn reg(&self) -> R {
+        R(self.regs.replace(self.regs.get() + 1) as u32)
+    }
     fn op<T>(&self, f: impl FnOnce(R) -> Op) -> V<'_, T> {
-        // Oltre `REGS` il numero non vale più niente: lo dice `Shader::code`.
-        let r = R(self.regs.replace(self.regs.get() + 1) as u16);
+        let r = self.reg();
         self.push(f(r));
         V { w: self, r, t: PhantomData }
     }
@@ -197,7 +211,8 @@ impl Writer {
 
     /// Una costante, dove Rust non capisce da sé che serve un valore.
     pub fn k<T: Word>(&self, v: T) -> V<'_, T> {
-        self.op(|d| Op::Const(d, v.word()))
+        let r = *self.consts.borrow_mut().entry(v.word()).or_insert_with(|| self.reg());
+        V { w: self, r, t: PhantomData }
     }
     /// Indice del filo nel lavoro intero, posto nel blocco, indice del blocco.
     pub fn gid(&self) -> V<'_, u32> {
@@ -214,11 +229,11 @@ impl Writer {
         core::array::from_fn(|i| self.op(|d| Op::Param(d, i as u8)))
     }
     pub fn buf(&self, i: u8) -> Buf<'_> {
-        Buf { w: self, m: Mem::Buf(i), base: 0 }
+        Buf { w: self, m: Mem::Buf(i), base: 0, bytes: false }
     }
     /// Altre `words` parole della memoria del blocco, a zero all'inizio di ogni blocco.
     pub fn shared(&self, words: u32) -> Buf<'_> {
-        Buf { w: self, m: Mem::Group, base: self.group.replace(self.group.get().saturating_add(words)) }
+        Buf { w: self, m: Mem::Group, base: self.group.replace(self.group.get().saturating_add(words)), bytes: false }
     }
     /// Tutti i fili del blocco si aspettano, e ognuno vede ciò che gli altri hanno scritto.
     pub fn barrier(&self) {
@@ -236,7 +251,7 @@ impl Writer {
     }
     /// Il valore di un ramo o dell'altro. Se costano poco: `V::sel`.
     pub fn either<'a, T: Word, A: Arg<'a, T>, B: Arg<'a, T>>(&'a self, c: V<bool>, a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> V<'a, T> {
-        let r = R(self.regs.replace(self.regs.get() + 1) as u16);
+        let r = self.reg();
         self.push(Op::If(c.r));
         let v = a().reg(self);
         self.push(Op::Un(UnOp::Mov, r, v));
@@ -250,6 +265,29 @@ impl Writer {
     pub fn repeat(&self, f: impl FnOnce()) {
         self.push(Op::Loop);
         f();
+        self.push(Op::EndLoop);
+    }
+    /// `f` una volta sola: lì dentro `stop_if` salta alla fine.
+    pub fn once(&self, f: impl FnOnce()) {
+        self.repeat(|| {
+            f();
+            self.stop_if(self.k(true));
+        });
+    }
+    /// `when` e `repeat` a pezzi, per chi trova i rami già scritti in un'altra lingua.
+    pub fn open_if(&self, c: V<bool>) {
+        self.push(Op::If(c.r));
+    }
+    pub fn open_else(&self) {
+        self.push(Op::Else);
+    }
+    pub fn close_if(&self) {
+        self.push(Op::EndIf);
+    }
+    pub fn open_loop(&self) {
+        self.push(Op::Loop);
+    }
+    pub fn close_loop(&self) {
         self.push(Op::EndLoop);
     }
     pub fn stop_if(&self, c: V<bool>) {
@@ -274,6 +312,10 @@ impl<'a, T: Word> Var<'a, T> {
     pub fn get(self) -> V<'a, T> {
         self.0.w.un(UnOp::Mov, self.0.r)
     }
+    /// Il suo registro, senza copiarlo: vale finché nessuno la cambia.
+    pub fn live(self) -> V<'a, T> {
+        self.0
+    }
     pub fn set(self, v: impl Arg<'a, T>) {
         let v = v.reg(self.0.w);
         self.0.w.push(Op::Un(UnOp::Mov, self.0.r, v));
@@ -281,9 +323,19 @@ impl<'a, T: Word> Var<'a, T> {
 }
 
 impl<'a> Buf<'a> {
+    /// La stessa memoria, contata a byte: `at`, `put`, `atom` e `cas` vogliono un multiplo di 4.
+    pub fn bytes(self) -> Self {
+        Buf { bytes: true, ..self }
+    }
     fn addr(self, i: impl Arg<'a, u32>) -> R {
         let i = V::<u32> { w: self.w, r: i.reg(self.w), t: PhantomData };
-        (if self.base == 0 { i } else { i + self.base } << 2).r
+        match (self.bytes, self.base) {
+            (true, 0) => i,
+            (true, b) => i + b * 4,
+            (false, 0) => i << 2,
+            (false, b) => i + b << 2,
+        }
+        .r
     }
     /// La parola `i`.
     pub fn at(self, i: impl Arg<'a, u32>) -> V<'a, u32> {
@@ -296,7 +348,7 @@ impl<'a> Buf<'a> {
     }
     /// Il byte `i`, per i dati a 8 bit.
     pub fn byte(self, i: V<'a, u32>) -> V<'a, u32> {
-        self.at(i >> 2) >> ((i & 3) << 3) & 255
+        self.at(i >> 2) >> (i << 3) & 255 // si sposta di quanto dicono i cinque bit bassi
     }
     /// In un colpo solo: dà il valore vecchio.
     pub fn atom<T: Word>(self, o: AtomOp, i: impl Arg<'a, u32>, v: impl Arg<'a, T>) -> V<'a, T> {
@@ -376,6 +428,10 @@ impl<'a, T: Word> V<'a, T> {
     pub fn ne(self, b: impl Arg<'a, T>) -> V<'a, bool> {
         self.w.bin(T::NE, self, b)
     }
+    /// È proprio lo stesso registro?
+    pub fn same(self, b: Self) -> bool {
+        self.r == b.r
+    }
 }
 #[allow(clippy::should_implement_trait)]
 impl<'a, T: Num> V<'a, T> {
@@ -417,6 +473,13 @@ impl<'a, T: Int> V<'a, T> {
     }
 }
 impl<'a> V<'a, bool> {
+    /// Tutti i bit accesi se è vero, spenti se è falso, e ritorno.
+    pub fn mask(self) -> V<'a, u32> {
+        V { w: self.w, r: self.r, t: PhantomData }
+    }
+    pub fn from_mask(m: V<'a, u32>) -> Self {
+        V { w: m.w, r: m.r, t: PhantomData }
+    }
     /// Vero? `a` : `b`; conta tutti e due.
     pub fn sel<T: Word>(self, a: impl Arg<'a, T>, b: impl Arg<'a, T>) -> V<'a, T> {
         let (a, b) = (a.reg(self.w), b.reg(self.w));

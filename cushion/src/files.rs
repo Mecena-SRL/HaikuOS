@@ -72,8 +72,9 @@ impl<T: AsRef<[u8]>> Source for T {
 #[derive(Clone)]
 enum Data {
     Own(Vec<u8>),
-    /// Suo e lungo: pagine, con zeri dopo la fine. Quelle mai scritte sono tutte la stessa.
-    Pages(Vec<Rc<Page>>, usize),
+    /// Suo e lungo: pagine, quanti byte, e quante pagine sono state scritte. Dopo la fine ci sono zeri; quelle mai scritte
+    /// sono tutte la stessa (`Tree::zero`) e non pesano: i giochi chiedono 64 MB alla volta e ne toccano pochi.
+    Pages(Vec<Rc<Page>>, usize, usize),
     Part(Rc<dyn Source>, u64, u64),
 }
 
@@ -93,14 +94,30 @@ impl Data {
     fn len(&self) -> usize {
         match self {
             Data::Own(v) => v.len(),
-            Data::Pages(_, n) => *n,
+            Data::Pages(_, n, _) => *n,
             Data::Part(_, _, n) => *n as usize,
+        }
+    }
+    /// Memoria che occupa.
+    fn weight(&self) -> usize {
+        match self {
+            Data::Own(v) => v.len(),
+            Data::Pages(p, _, n) => n * P + p.len() * 8,
+            Data::Part(..) => 0,
+        }
+    }
+    /// Quanta ne occuperà, lungo `len`.
+    fn after(&self, len: usize) -> usize {
+        match self {
+            Data::Pages(_, _, n) => n * P + len.div_ceil(P) * 8,
+            _ if len > SMALL => len.div_ceil(P) * 8 + self.len().min(len).next_multiple_of(P),
+            _ => len,
         }
     }
     fn read(&self, off: u64, buf: &mut [u8]) -> usize {
         match self {
             Data::Own(v) => v.read(off, buf),
-            Data::Pages(p, len) => {
+            Data::Pages(p, len, _) => {
                 let (at, n) = (off.min(*len as u64) as usize, buf.len().min((*len as u64).saturating_sub(off) as usize));
                 let mut k = 0;
                 while k < n {
@@ -119,15 +136,15 @@ impl Data {
     }
 
     /// Suo, e lungo `len`. `None`: la memoria non basta.
-    fn own(&mut self, len: usize) -> Option<()> {
-        if let Data::Pages(p, l) = self {
+    fn own(&mut self, len: usize, zero: &Rc<Page>) -> Option<()> {
+        if let Data::Pages(p, l, full) = self {
             let n = len.div_ceil(P);
             if n > p.len() {
                 p.try_reserve(n - p.len()).ok()?;
-                p.resize(n, Page::zero());
+                p.resize(n, zero.clone());
             }
-            p.truncate(n);
-            if len < *l && len % P != 0 {
+            *full -= p.drain(n..).filter(|p| !Rc::ptr_eq(p, zero)).count();
+            if len < *l && len % P != 0 && !Rc::ptr_eq(&p[n - 1], zero) {
                 alone(p.last_mut()?)?[len % P..].fill(0);
             }
             *l = len;
@@ -135,9 +152,9 @@ impl Data {
         }
         let n = self.len().min(len);
         if len > SMALL {
-            let mut new = Data::Pages(Vec::new(), 0);
-            new.own(len)?;
-            let Data::Pages(p, _) = &mut new else { return None };
+            let mut new = Data::Pages(Vec::new(), 0, n.div_ceil(P));
+            new.own(len, zero)?;
+            let Data::Pages(p, ..) = &mut new else { return None };
             for (i, x) in p[..n.div_ceil(P)].iter_mut().enumerate() {
                 self.read((i * P) as u64, &mut alone(x)?[..(n - i * P).min(P)]);
             }
@@ -150,11 +167,17 @@ impl Data {
         Some(())
     }
 
+    /// Quante pagine nuove servono per scrivere lì.
+    fn fresh(&self, off: usize, n: usize, zero: &Rc<Page>) -> usize {
+        let Data::Pages(p, ..) = self else { return 0 };
+        p[off / P..(off + n).div_ceil(P).max(off / P)].iter().filter(|p| Rc::ptr_eq(p, zero)).count()
+    }
+
     fn write(&mut self, off: usize, data: &[u8]) -> Option<()> {
         let mut k = 0;
         match self {
             Data::Own(v) => v[off..off + data.len()].copy_from_slice(data),
-            Data::Pages(p, _) => while k < data.len() {
+            Data::Pages(p, ..) => while k < data.len() {
                 let o = (off + k) % P;
                 let m = (data.len() - k).min(P - o);
                 alone(&mut p[(off + k) / P])?[o..o + m].copy_from_slice(&data[k..k + m]);
@@ -185,13 +208,14 @@ pub struct Tree {
     /// Byte scritti (i pezzi di pacchetto non contano) e quanti al massimo in tutto.
     used: usize,
     pub max: usize,
+    zero: Rc<Page>,
     /// La data dei file che non ne hanno una loro.
     pub born: u64,
 }
 
 impl Default for Tree {
     fn default() -> Tree {
-        Tree { nodes: alloc::vec![Node { name: String::new(), parent: 0, what: What::Dir, data: Data::Own(Vec::new()), exec: true, mtime: 0, kids: BTreeMap::new() }], used: 0, max: 256 << 20, born: 0 }
+        Tree { nodes: alloc::vec![Node { name: String::new(), parent: 0, what: What::Dir, data: Data::Own(Vec::new()), exec: true, mtime: 0, kids: BTreeMap::new() }], used: 0, max: 256 << 20, zero: Page::zero(), born: 0 }
     }
 }
 
@@ -260,17 +284,17 @@ impl Tree {
     }
 
     /// Porta il contenuto di `id` a `len` byte, tutti suoi. Senza posto è un errore, non un guasto.
-    fn own(&mut self, id: u64, len: usize) -> Result<&mut Data, i64> {
+    fn own(&mut self, id: u64, len: usize) -> Result<(), i64> {
         let d = &mut self.nodes[id as usize].data;
-        let had = if let Data::Part(..) = d { 0 } else { d.len() };
-        if len > had && (self.used - had).checked_add(len).is_none_or(|t| t > self.max) {
+        let (had, new) = (d.weight(), d.after(len));
+        if new > had && (self.used - had).checked_add(new).is_none_or(|t| t > self.max) {
             return Err(ENOSPC);
         }
-        if had != len || matches!(d, Data::Part(..)) {
-            d.own(len).ok_or(ENOSPC)?;
+        if d.len() != len || matches!(d, Data::Part(..)) {
+            d.own(len, &self.zero).ok_or(ENOSPC)?;
         }
-        self.used = self.used - had + len;
-        Ok(d)
+        self.used = self.used - had + d.weight();
+        Ok(())
     }
 
     /// Byte che il programma ha scritto.
@@ -325,13 +349,24 @@ impl Files for Tree {
     fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
         let e = (off as usize).checked_add(data.len()).ok_or(ENOSPC)?;
         let len = self.nodes[id as usize].data.len().max(e);
-        self.own(id, len)?.write(off as usize, data).ok_or(ENOSPC)
+        self.own(id, len)?;
+        let d = &mut self.nodes[id as usize].data;
+        let new = d.fresh(off as usize, data.len(), &self.zero);
+        if new > 0 && self.used + new * P > self.max {
+            return Err(ENOSPC);
+        }
+        d.write(off as usize, data).ok_or(ENOSPC)?;
+        if let Data::Pages(_, _, n) = d {
+            *n += new;
+        }
+        self.used += new * P;
+        Ok(())
     }
     fn page(&self, id: u64, n: u64) -> Option<Rc<Page>> {
-        if let Data::Pages(p, _) = &self.nodes[id as usize].data { p.get(n as usize).cloned() } else { None }
+        if let Data::Pages(p, ..) = &self.nodes[id as usize].data { p.get(n as usize).cloned() } else { None }
     }
     fn resize(&mut self, id: u64, len: u64) -> Result<(), i64> {
-        self.own(id, len as usize).map(|_| ())
+        self.own(id, len as usize)
     }
     fn create(&mut self, dir: u64, name: &str, what: What) -> Result<u64, i64> {
         if self.child(dir, name).is_some() {
@@ -365,7 +400,7 @@ impl Files for Tree {
     }
     fn forget(&mut self, id: u64) {
         let d = core::mem::replace(&mut self.nodes[id as usize].data, Data::Own(Vec::new()));
-        self.used -= if let Data::Part(..) = d { 0 } else { d.len() };
+        self.used -= d.weight();
     }
 }
 
@@ -422,12 +457,21 @@ mod tests {
             let n = t.read(f, at, &mut b);
             assert_eq!(b[..n], v[(at as usize).min(v.len())..(at as usize + 5000).min(v.len())]);
         }
-        assert_eq!((t.data(f) == v, t.used), (true, v.len()));
+        assert_eq!(t.data(f), v);
+        let Data::Pages(p, _, n) = &t.nodes[f as usize].data else { panic!() };
+        assert_eq!((*n, t.used), (p.iter().filter(|p| !Rc::ptr_eq(p, &t.zero)).count(), n * P + p.len() * 8));
         t.resize(f, 5000).unwrap();
         t.write(f, 0, b"prima").unwrap();
         let p = t.page(f, 0).unwrap();
         t.write(f, 0, b"dopo!").unwrap();
         assert_eq!((&p.0 .0.get()[..5], &t.data(f)[..5]), (&b"prima"[..], &b"dopo!"[..]));
         assert_eq!(t.page(f, 1).unwrap().0 .0.get()[5000 - 4096..], [0; 8192 - 5000]);
+        // Chiedere tanto e toccare poco pesa poco; troppo è un errore.
+        t.resize(f, 1 << 30).unwrap();
+        t.write(f, 1 << 29, b"x").unwrap();
+        assert_eq!(t.used, 3 * P + (8 << 18));
+        assert_eq!(t.resize(f, 1 << 40), Err(ENOSPC));
+        t.max = t.used;
+        assert_eq!((t.write(f, 1 << 28, b"x"), t.write(f, 1 << 29, b"y")), (Err(ENOSPC), Ok(())));
     }
 }

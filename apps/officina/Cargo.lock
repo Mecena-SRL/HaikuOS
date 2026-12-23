@@ -356,6 +356,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-office",
  "hdraw",
 ]
 
@@ -365,6 +366,10 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-gpu"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-office"
 version = "0.1.0"
 
 [[package]]

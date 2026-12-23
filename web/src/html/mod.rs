@@ -4,4 +4,4 @@ pub mod entities;
 pub mod tokenizer;
 pub mod tree;
 
-pub use tree::{parse, parse_with_errors};
+pub use tree::{parse, parse_live, parse_with_errors};
