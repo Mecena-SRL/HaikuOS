@@ -1,6 +1,6 @@
 # API GPU di HaikuOS: la lingua dei programmi GPU
 
-> Decisione di Ivan (02/12/2026): i programmi GPU si scrivono in una **lingua nostra dentro Rust**, non in SPIR-V né in GLSL. SPIR-V potrà arrivare dopo, come traduttore verso la nostra lingua. Crate: `hgpu/` (`haiku-gpu`).
+> Decisione di Ivan (02/12/2026): i programmi GPU si scrivono in una **lingua nostra dentro Rust**, non in SPIR-V né in GLSL. SPIR-V potrà arrivare dopo, come traduttore verso la nostra lingua. Crate: `hgpu/` (`haiku-gpu`). Che cosa prendiamo da Vulkan, Metal, DirectX e dagli altri, e il 3D che ne viene: [grafica-3d.md](grafica-3d.md).
 
 ## 1. Perché una lingua nostra
 

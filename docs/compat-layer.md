@@ -273,7 +273,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 6. **Suono** (`cushion/src/pulse.rs`): il protocollo di PulseAudio verso il motore audio del sistema (`World::audio`); chi usa ALSA ci passa
    con un pezzo di `libasound2-plugins`. Provato campione per campione.
 7. **3D**: OpenGL e Vulkan li fa Mesa col processore (`TRE_D` e `MESA` nell'officina). Il nostro motore grafico, quando sarà pronto, prende il suo
-   posto con una scheda in `usr/share/vulkan/icd.d`: sopra Vulkan, Mesa sa già fare OpenGL (Zink).
+   posto con una scheda in `usr/share/vulkan/icd.d`: sopra Vulkan, Mesa sa già fare OpenGL (Zink); il progetto è in
+   [grafica-3d.md](grafica-3d.md).
 
 **Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 

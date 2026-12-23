@@ -1,0 +1,104 @@
+# Grafica 3D: che cosa prendiamo dagli altri, e come la facciamo noi
+
+Ivan vuole che il nostro motore grafico, da pronto, stia al posto di Vulkan, OpenGL e DirectX anche per le app Linux e Windows (22/12/2026). Qui
+c'è lo studio di quei sistemi e di quelli delle console, e il progetto che ne viene. La lingua è in [gpu-api.md](gpu-api.md), il 2D in
+[disegno.md](disegno.md), i driver in [gpu-driver.md](gpu-driver.md).
+
+Solo fonti pubbliche. Per Sony e Nintendo valgono la documentazione aperta e la ricerca di chi studia le console: gli SDK sono riservati, e nel
+repo non entra niente che ne venga.
+
+## 1. Che cosa insegna ognuno
+
+| Sistema | L'idea | Da noi |
+|---|---|---|
+| **Vulkan** 1.4, tappa 2026 | Niente di nascosto: memoria, code, attese e barriere le dice chi disegna. I punti nel tempo sono numeri che crescono | È il contratto dei driver (`hal.rs`: `Lines`, `Point`, `Barrier`). Fatto |
+| **Metal** 4 | Le risorse non si «legano» una a una: si scrive il loro indirizzo in memoria, dentro una struttura qualunque | Un programma riceve poche memorie grandi, e il resto sono numeri. Così anche Vulkan, che dal 2026 mette i descrittori in memoria normale, e la proposta «No Graphics API» |
+| **DirectX** 11 e 12 | La regola di quali pixel tocca un triangolo è scritta al millesimo: vertici arrotondati a un 256° di pixel, e sul bordo conta solo il lato in alto o a sinistra | La stessa regola, in numeri interi: gli stessi pixel su ogni scheda e sul processore |
+| **OpenCL** 3.1 | Un programma di calcolo non sa niente di grafica, e ogni processore ne esegue la forma intermedia (SPIR-V) | Una lingua sola per calcolo e disegno; SPIR-V si traduce nella nostra |
+| **OpenGL** | Facile da usare, ma il driver deve indovinare: a ogni disegno ricontrolla tutto lo stato | Non lo rifacciamo: Mesa lo scrive già sopra Vulkan (Zink, licenza MIT). La parte facile, per le nostre app, è `Painter` |
+| **deko3d**, grafica aperta per Switch | Le liste di comandi si preparano una volta e si rilanciano; la memoria la divide l'app | `Lista`: ciò che non cambia non si rifà |
+| **PSP, PS2, GameCube, DS** (analisi pubbliche) | Una lista di comandi in RAM che la scheda legge da sola. Poca memoria veloce vicino a chi dipinge, usata a strisce. Il DS non ha nemmeno un'immagine intera: 48 righe, e poi sullo schermo | Tessere da 64 pixel, che stanno nella cache. Per chi ha poca RAM si può dipingere a fasce |
+
+**Video.** DirectX 12, Vulkan Video e VideoToolbox fanno tutti la stessa scelta: chi legge il file è il programma, la scheda riceve un fotogramma
+alla volta con i suoi riferimenti, su una coda sua, e il risultato resta nella sua memoria nei colori del video (luce e tinta). In RGB si passa solo
+disegnandolo. È la forma di `Work::VIDEO` nel contratto dei driver e di [video.md](video.md); mancano le unità video delle schede vere.
+
+**Intelligenza artificiale dentro i programmi grafici.** DirectX (Shader Model 6.10, in prova dal 27/04/2026) e Vulkan aggiungono la matrice per
+vettore con l'unità apposta delle schede. Da noi è un'operazione della lingua da aggiungere quando un driver la sa fare; prima non serve.
+
+**Lavoro che la scheda si dà da sola** (work graphs, lanci indiretti): evita di chiedere al processore quanti fili servono. Per ora si lancia sullo
+schermo intero e i blocchi senza niente da fare escono subito.
+
+## 2. Triangoli senza unità fisse
+
+Ogni scheda ha circuiti apposta per i triangoli, diversi per ogni famiglia: usarli vuol dire riscrivere quella parte del driver cinque volte. Noi i
+triangoli li disegniamo con **programmi di calcolo nella nostra lingua**: funziona da subito su ogni scheda che ha un driver, e sul processore.
+
+Quanto costa, secondo chi l'ha misurato: nel 2011 da 1,5 a 8 volte più lento dei circuiti (Laine e Karras, NVIDIA). Nel 2026 *CuRast* è fino a 12
+volte **più veloce** di Vulkan coi modelli da centinaia di milioni di triangoli, e dieci volte più lento con quelli semplici. Dove i circuiti
+convengono si useranno poi, una famiglia per volta, senza cambiare chi sta sopra.
+
+Un tratto di disegni opachi, fino a 65.536 triangoli per volta, si fa in quattro giri:
+
+1. **Vertici.** Un filo per vertice: legge gli attributi dalla memoria, esegue il programma dell'app, scrive posizione e valori da interpolare.
+2. **Triangoli.** Un filo per triangolo: butta quelli girati, fuori o che non toccano nessun centro di pixel; arrotonda i vertici a un 256° di pixel;
+   prepara i tre lati; accende il suo bit nella maschera di ogni tessera da 64×64 che tocca. I bit sono già in ordine, quindi non si ordina niente.
+3. **Chi si vede.** Blocchi da 8×8 pixel, come nel motore 2D. I fili si dividono la maschera e tengono i triangoli che toccano il blocco; poi ogni
+   pixel li passa in ordine, con profondità e stencil, e si segna l'ultimo che passa.
+4. **Colori.** Un lancio per ogni programma dell'app: ogni pixel si colora **una volta sola**, col triangolo che si vede. Quelli coperti non costano.
+
+Chi mescola i colori (vetri, fumo, scritte) o scarta pixel ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo, e il pixel passa i triangoli
+in ordine colorandoli subito.
+
+**Lati esatti.** Il segno di un lato si calcola a 64 bit una volta per blocco, si divide per 256 e diventa un numero a 32 bit: da lì ogni pixel fa due
+prodotti e due somme, senza errori, fino a schermi di 16.384 pixel. Due triangoli vicini non lasciano fessure e non si sovrappongono.
+
+**Derivate.** Per scegliere quanto rimpicciolire un'immagine serve sapere di quanto cambia fra un pixel e il vicino. Le schede colorano quattro pixel
+insieme, anche quelli fuori dal triangolo. Da noi il traduttore guarda quali valori servono a una derivata, e solo quelli li calcola anche nei due
+pixel vicini, nello stesso filo: niente pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
+
+**Immagini.** I texel si leggono dalla memoria con le nostre formule (vicino, bilineare, fra due misure). Le unità apposta delle schede si
+useranno dove il driver le offre.
+
+## 3. Al posto di Vulkan, OpenGL e DirectX
+
+Il perno è uno solo: **Vulkan scritto da noi**. Sopra ci stanno già OpenGL (Zink), OpenCL (rusticl) e DirectX 8-11 (DXVK, licenza zlib).
+
+```
+app Linux ─ libvulkan ─┐                              ┌─ processore (compilatore della lingua)
+OpenGL ─ Zink ─────────┤─ il nostro Vulkan ─ lingua ──┤
+app Windows ─ DXVK ────┘   (SPIR-V → la nostra)       └─ hal::Gpu: Intel, AMD, NVIDIA, Adreno, virtio
+```
+
+- **Dentro l'app** gira una libreria (`libvulkan_haiku.so`, che il caricatore di Khronos trova da un file in `usr/share/vulkan/icd.d`; per Windows
+  `vulkan-1.dll`). Traduce i programmi e scrive i comandi.
+- **Al sistema** arrivano solo programmi nella nostra lingua e comandi del contratto. Si ricontrollano lì (`Code::check`, `Cmd::check`): un'app non
+  può leggere la memoria di un'altra, perché nella lingua non si può nemmeno scrivere.
+- **Senza scheda**, o finché il dispositivo manca, la stessa libreria fa tutto sul processore.
+- **Memoria.** Quella di un'app sta in poche memorie grandi, fino a 4 GB l'una. Un descrittore è un posto e una lunghezza, e ogni accesso si controlla.
+- **DirectX 12**: vkd3d è LGPL, si può scaricare ma non copiare qui; oppure lo si scrive.
+
+Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
+Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
+1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
+
+Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento ma completo. È anche il nostro confronto, immagine per immagine.
+
+## 4. Passi
+
+1. Il disegno 3D nella nostra lingua, provato sul processore e sulla scheda di riferimento.
+2. Il traduttore da SPIR-V, provato con programmi veri compilati da glslang e confrontati con lavapipe.
+3. Vulkan 1.0 per le app Linux: prima il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
+4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
+5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
+
+## Fonti
+
+- Triangoli con programmi di calcolo: [Laine e Karras 2011](https://research.nvidia.com/publication/2011-08_high-performance-software-rasterization-gpus), [CuRast 2026](https://arxiv.org/abs/2604.21749).
+- Regole dei pixel: [specifica di Direct3D 11.3](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm).
+- Vulkan: [tappa 2026 e descrittori in memoria](https://www.khronos.org/news/permalink/vulkan-introduces-roadmap-2026-and-new-descriptor-heap-extension), [come si presenta un driver](https://vulkan.lunarg.com/doc/view/latest/mac/LoaderDriverInterface.html), [Vulkan Video](https://www.khronos.org/blog/an-introduction-to-vulkan-video).
+- Metal: [Metal 4](https://developer.apple.com/documentation/metal/understanding-the-metal-4-core-api.md), [risorse senza legami](https://developer.apple.com/wwdc22/10101), [video senza copie](https://developer.apple.com/videos/play/wwdc2020/10090/).
+- DirectX: [video](https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-overview), [algebra nei programmi](https://devblogs.microsoft.com/directx/d3d12-linalg-preview/), [work graphs](https://microsoft.github.io/DirectX-Specs/d3d/WorkGraphs.html), [SPIR-V anche per DirectX](https://devblogs.microsoft.com/directx/directx-adopting-spir-v/).
+- [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api); OpenCL: [3.1](https://www.khronos.org/news/permalink/opencl-3.1-is-here).
+- Console: [deko3d](https://www.github.com/devkitPro/deko3d/blob/master/Primer.md); analisi di Rodrigo Copetti su [GameCube](https://www.copetti.org/writings/consoles/gamecube/), [PlayStation 2](https://www.copetti.org/writings/consoles/playstation-2) e [Nintendo DS](https://www.copetti.org/writings/consoles/nintendo-ds/); [la scheda della PSP](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-overview).
+- Compatibilità: [DXVK](https://github.com/doitsujin/dxvk/wiki/Driver-support), [Zink](https://docs.mesa3d.org/drivers/zink.html), [Resolve 20 per Linux](https://www.blackmagicdesign.com/support/content/readme/872e312fc365492dbb9af19c469e6102).
