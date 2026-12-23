@@ -14,6 +14,9 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
+/// Blocchi massimi di un disco: 4 PB. Di più è un superblocco falso.
+const DEV_MAX: u64 = 1 << 40;
+
 /// Blocchi riservati a inizio e fine di ogni dispositivo (etichette e superblocchi).
 pub const LABEL: u64 = 16;
 /// Superblocchi nell'anello: le ultime `RING` transazioni restano montabili.
@@ -236,8 +239,9 @@ pub struct DevSlot {
 
 impl DevSlot {
     fn new(dev: Option<Box<dyn BlockDevice>>, blocks: u64, guid: [u8; 16]) -> Self {
-        let nch = ((blocks + CHUNK_BITS - 1) / CHUNK_BITS) as usize;
-        let nidx = (nch + IDX_FAN - 1) / IDX_FAN;
+        // Di un disco che manca la mappa non serve, e la sua taglia la dice solo un superblocco altrui: niente
+        // memoria finché non ce n'è uno (vedi `size_map`).
+        let seen = if dev.is_some() { blocks } else { 0 };
         let mut s = DevSlot {
             dev,
             blocks,
@@ -255,19 +259,31 @@ impl DevSlot {
             partial: false,
             mapping: false,
             limit: blocks - LABEL,
-            persist: Bitmap::new(blocks),
-            avail: Bitmap::new(blocks),
+            persist: Bitmap::new(seen),
+            avail: Bitmap::new(seen),
             free: blocks,
             cursor: LABEL,
             small: LABEL,
             dirty: BTreeSet::new(),
-            chunks: alloc::vec![(0, [0; 32]); nch],
-            idx: alloc::vec![(0, [0; 32]); nidx],
+            chunks: Vec::new(),
+            idx: Vec::new(),
             top: (0, [0; 32]),
         };
+        if s.dev.is_some() {
+            s.size_map();
+        }
         s.mark_used(0, LABEL);
         s.mark_used(blocks - LABEL, LABEL);
         s
+    }
+    /// La mappa del disco, tutta da scrivere.
+    fn size_map(&mut self) {
+        let nch = self.blocks.div_ceil(CHUNK_BITS) as usize;
+        self.chunks = alloc::vec![(0, [0; 32]); nch];
+        self.idx = alloc::vec![(0, [0; 32]); nch.div_ceil(IDX_FAN)];
+        let words = self.blocks.div_ceil(64) as usize;
+        self.persist.0.resize(words, 0);
+        self.avail.0.resize(words, 0);
     }
     fn mark_used(&mut self, a: u64, n: u64) {
         for i in a..(a + n).min(self.blocks) {
@@ -445,6 +461,10 @@ fn ctx(p: &BlockPtr) -> [u8; 11] {
 /// Trasforma `payload` (funzione pura, eseguibile in parallelo): i primi `clear` byte restano in
 /// chiaro (ma autenticati), il resto è compresso (se conviene) e cifrato (se ci sono chiavi).
 pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
+    #[cfg(feature = "guasti")]
+    crate::guasti::apply(kind, level, &mut payload);
+    #[cfg(feature = "guasti")]
+    let clear = clear.min(payload.len());
     let secret = &payload[clear..];
     let mut comp = COMP_NONE;
     let lsize = payload.len();
@@ -1470,6 +1490,8 @@ impl Io {
             w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
         }
         w.0.resize(BS - 32, 0);
+        #[cfg(feature = "guasti")]
+        crate::guasti::apply(crate::guasti::SUPER, 0, &mut w.0);
         let h = blake3::hash(&w.0);
         w.bytes(&h);
         w.0
@@ -1491,6 +1513,9 @@ impl Io {
         let mut devs = Vec::new();
         for _ in 0..n.min(MAX_DEVS) {
             let (blocks, guid, top) = (r.u64().ok()?, r.arr::<16>().ok()?, (r.u64().ok()?, r.arr::<32>().ok()?));
+            if blocks < 2 * LABEL + 8 || blocks > DEV_MAX {
+                return None;
+            }
             let tier = if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast };
             let f = r.u8().ok()?;
             devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
@@ -1708,9 +1733,8 @@ impl Io {
 
     pub fn mark_all_spacemap_dirty(&mut self, d: usize) {
         let s = &mut self.devs[d];
+        s.size_map();
         let nch = s.chunks.len() as u64;
-        s.chunks.iter_mut().for_each(|c| *c = (0, [0; 32]));
-        s.idx.iter_mut().for_each(|c| *c = (0, [0; 32]));
         s.top = (0, [0; 32]);
         s.dirty = (0..nch).collect();
     }

@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 pub const NODE_SIZE: usize = 16384;
 /// Valore massimo: almeno quattro elementi per foglia.
 pub const MAX_VAL: usize = 3600;
+/// Con nodi da 16 KB ogni livello moltiplica almeno per 40: dodici bastano a qualunque disco.
+const LEVEL_MAX: u8 = 12;
 pub const VAL_RAW: u8 = 0;
 pub const VAL_PTR: u8 = 1;
 const KEY_SIZE: usize = 17;
@@ -155,21 +157,26 @@ impl Node {
         (w.0, clear)
     }
 
+    /// Anche con l'impronta giusta il contenuto può essere falso: chi scorre l'albero conta su chiavi in
+    /// ordine e su almeno un figlio nei nodi interni.
     fn decode(b: &[u8], orig: BlockPtr) -> Result<Node, Error> {
         let mut r = R::new(b);
         let level = r.u8()?;
         let n = r.u16()? as usize;
+        if level > LEVEL_MAX || (level > 0 && n == 0) {
+            return Err(Error::Corrupt);
+        }
         let mut node = Node { level, keys: Vec::with_capacity(n), vals: Vec::new(), kids: Vec::new(), dirty: false, orig: Some(orig) };
         if level > 0 {
             for _ in 0..n {
                 node.keys.push(Key::dec(&mut r)?);
                 let p = BlockPtr::decode(&mut r)?;
-                if p.kind != KIND_NODE || p.level + 1 != level {
+                if p.kind != KIND_NODE || p.level != level - 1 {
                     return Err(Error::Corrupt);
                 }
                 node.kids.push(Child::Disk(p));
             }
-            return Ok(node);
+            return node.ordered();
         }
         let np = r.u16()? as usize;
         let mut ptrs = Vec::with_capacity(np);
@@ -187,7 +194,14 @@ impl Node {
                 node.vals.push(raw_val(r.blob()?));
             }
         }
-        Ok(node)
+        node.ordered()
+    }
+
+    fn ordered(self) -> Result<Node, Error> {
+        if self.keys.windows(2).any(|k| k[0] >= k[1]) {
+            return Err(Error::Corrupt);
+        }
+        Ok(self)
     }
 }
 

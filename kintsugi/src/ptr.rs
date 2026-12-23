@@ -23,6 +23,12 @@ pub const MAX_PARITY: usize = 3;
 pub const PTR_MAX: usize = 1 + MAX_DVAS * 9 + FIXED;
 const FIXED: usize = 1 + 4 * 4 + 8 + 4 + 32 + 24;
 
+/// Byte massimi di un blocco. I nostri arrivano a 68 KB: oltre questo limite il puntatore è falso, e
+/// crederci vorrebbe dire chiedere tutta la memoria che dichiara.
+pub const BLOCK_MAX: u32 = 1 << 20;
+/// Indirizzi e transazioni più grandi di così non esistono; sotto, le somme non traboccano.
+const ADDR_MAX: u64 = 1 << 52;
+
 pub const KIND_NODE: u8 = 1;
 pub const KIND_DATA: u8 = 2;
 
@@ -103,7 +109,9 @@ impl BlockPtr {
         p.sum = r.arr()?;
         p.siv = r.arr()?;
         let ok_layout = if p.parity == 0 { p.copies as usize <= MAX_COPIES } else { p.parity as usize <= MAX_PARITY && p.copies > p.parity };
-        if !ok_layout || p.psize == 0 || p.csize as u64 > p.psize as u64 * BS as u64 {
+        let ok_size = p.lsize <= BLOCK_MAX && p.psize <= BLOCK_MAX / BS as u32 && p.clear <= p.csize.min(p.lsize);
+        let ok_place = p.birth < ADDR_MAX && p.dvas().iter().all(|d| d.addr < ADDR_MAX);
+        if !ok_layout || !ok_size || !ok_place || p.psize == 0 || p.csize as u64 > p.psize as u64 * BS as u64 {
             return Err(Error::Corrupt);
         }
         Ok(p)

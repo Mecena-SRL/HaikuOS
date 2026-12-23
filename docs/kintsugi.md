@@ -324,6 +324,10 @@ Prossimi, ordinati per beneficio diviso costo:
 
 ## 9. Limiti attuali, dichiarati
 
+- **Dischi ostili (`tests/ostile.rs`):**
+  - le impronte fermano i danni a caso, non un disco preparato apposta con le impronte rifatte. La prova altera nodi, superblocchi e flussi di replica prima che si firmino (`src/guasti.rs`, compilato solo per le prove), poi monta e usa il disco: niente panico, giri senza fine o richieste di memoria oltre un limite;
+  - parte da sola su GitHub a ogni modifica di `kintsugi/`, e di notte con 20.000 dischi per prova e un seme nuovo (`.github/workflows/kintsugi.yml`);
+  - **limite:** il contenuto di un disco così resta falso. Un volume firmato (`seal`) o cifrato è l'unico di cui fidarsi.
 - **Volumi sigillati (`src/seal.rs`):**
   - la radice Merkle del pool non si può firmare una volta per tutti: contiene le posizioni dei blocchi, diverse su ogni disco. Il sigillo è quindi un elenco a parte: nome, tipo, permessi, regole, attributi e taglia di ogni voce, e un'impronta BLAKE3 per ogni record da 64 KB. Dipende solo dal contenuto. Le date non sono coperte;
   - all'apertura si controllano la firma e l'elenco contro l'albero. I contenuti si controllano a ogni lettura (come fs-verity e l'SSV di APFS), quindi l'avvio non rilegge tutto. Finché il controllo non riesce il volume non si legge;
@@ -409,6 +413,7 @@ Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi co
 ```sh
 cargo test -p kintsugi                       # tutti i test (circa 2 minuti in debug)
 cargo test -p kintsugi --test vault          # cassaforti
+KINTSUGI_FUZZ=20000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test ostile   # dischi ostili
 KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
