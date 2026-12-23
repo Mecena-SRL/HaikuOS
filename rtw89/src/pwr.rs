@@ -1,18 +1,19 @@
 //! Potenze di trasmissione: quella voluta per ogni velocità e i limiti di legge per canale, dalle
-//! tabelle del file del firmware. Si usano solo canali da 20 MHz, quindi solo quelle righe.
+//! tabelle del file del firmware.
+use crate::bb::Chan;
 use crate::io::Io;
 use haiku_nicdrv::Hw;
 
 /// Canali a 2.4 e a 5 GHz di cui il file dà i limiti.
-const CHANNELS: usize = 53;
+const CHANNELS: usize = 14 + 53;
 /// Regole mondiali, le più strette: valgono dove il paese non dice niente.
 const WORLD: u8 = 0;
 
 /// Limiti di un canale con una o due antenne (secondo indice: senza e con fascio orientato).
 #[derive(Clone, Copy, Default)]
 struct Limit {
-    /// CCK a 20 e a 40 MHz, OFDM, MCS a 20 MHz.
-    kinds: [[i8; 2]; 4],
+    /// CCK a 20 e a 40 MHz, OFDM, MCS a 20, 40 e 80 MHz.
+    kinds: [[i8; 2]; 6],
     /// Gruppi di 26, 52 e 106 toni (802.11ax).
     tones: [i8; 3],
 }
@@ -97,7 +98,7 @@ impl Power {
                     (0, 0) => 0,
                     (1, 0) => 1,
                     (0, 1) => 2,
-                    (0, 2) => 3,
+                    (0..=2, 2) => 3 + bw as usize,
                     _ => return,
                 };
                 limit(id as u8 - 10, nt, regd, ch, &mut |l| l.kinds[kind][bf as usize] = v as i8);
@@ -116,9 +117,15 @@ impl Power {
         (if at(0) != 0 { at(0) } else { at(1) }) >> 1
     }
 
-    /// Potenze del canale `ch` nei registri del controllore.
-    pub fn apply<H: Hw>(&self, io: &mut Io<H>, ch: u8) {
-        let band = (ch > 14) as usize;
+    /// Il file dà un limite per il canale largo `at`? Senza, lì non si trasmette così largo.
+    pub fn allows(&self, at: Chan) -> bool {
+        (0..2).all(|nt| self.limit(at.center, nt, |l| l.kinds[3 + at.bw() as usize][0]) != 0)
+    }
+
+    /// Potenze del canale nei registri del controllore.
+    pub fn apply<H: Hw>(&self, io: &mut Io<H>, at: Chan) {
+        let (ch, bw) = (at.center, at.bw());
+        let band = at.five() as usize;
         let mut rates = self.rates[band];
         // Le velocità CCK esistono solo a 2.4 GHz.
         rates[..4].copy_from_slice(&self.rates[0][..4]);
@@ -127,19 +134,49 @@ impl Power {
         io.mask32(0xd204, 0xf_ffff, o);
         for nt in 0..2 {
             let mut page = [0i8; 0x28];
-            for k in 0..8 {
-                page[k] = self.limit(ch, nt, |l| l.kinds[k / 2][k % 2]);
+            for bf in 0..2 {
+                let mut put = |i: usize, ch: u8, kind: usize| page[2 * i + bf] = self.limit(ch, nt, |l| l.kinds[kind][bf]);
+                // CCK (solo fino a 40 MHz) e OFDM.
+                if bw < 2 {
+                    put(0, ch - 2 * bw as u8, 0);
+                    put(1, ch, 1);
+                }
+                put(2, at.ch, 2);
+                // MCS: i pezzi da 20, poi quelli da 40, poi quello da 80.
+                for i in 0..1u8 << bw {
+                    put(3 + i as usize, piece(at, i), 3);
+                }
+                match bw {
+                    1 => put(11, ch, 4),
+                    2 => {
+                        put(11, ch - 4, 4);
+                        put(12, ch + 4, 4);
+                        put(15, ch, 5);
+                    }
+                    _ => {}
+                }
+                // Un pezzo da 40 a cavallo del centro: il più stretto dei due limiti.
+                if bw == 2 {
+                    page[2 * 18 + bf] = page[2 * 11 + bf].min(page[2 * 12 + bf]);
+                }
             }
             words(io, 0xd2ec + 0x28 * nt as u32, &page);
         }
         for nt in 0..2 {
             let mut page = [0i8; 0x18];
             for k in 0..3 {
-                page[8 * k] = self.limit(ch, nt, |l| l.tones[k]);
+                for i in 0..1u8 << bw {
+                    page[8 * k + i as usize] = self.limit(piece(at, i), nt, |l| l.tones[k]);
+                }
             }
             words(io, 0xd33c + 0x18 * nt as u32, &page);
         }
     }
+}
+
+/// Pezzo da 20 MHz numero `i` del canale largo, dal basso.
+fn piece(at: Chan, i: u8) -> u8 {
+    at.center + 4 * i - [0, 2, 6][at.bw() as usize]
 }
 
 fn words<H: Hw>(io: &mut Io<H>, at: u32, v: &[i8]) {

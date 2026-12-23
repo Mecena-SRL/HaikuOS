@@ -157,5 +157,9 @@ fn richieste_dell_ap() {
     assert_eq!(BlockAck::answer(7, params, None)[3], 37);
     assert_eq!(b.grant(5, params & !2), None);
     assert_eq!(ask(&[3, 2, 0, 0x58, 1, 0]), Some(Ask::Close { tid: 5 }));
-    assert_eq!((ask(&[3, 2, 0, 0x50, 1, 0]), ask(&[8, 0, 1, 2]), ask(&[3, 0, 1])), (None, None, None));
+    assert_eq!((ask(&[3, 2, 0, 0x50, 1, 0]), ask(&[8, 0, 1, 2]), ask(&[3, 0, 1])), (Some(Ask::Stop { tid: 5 }), None, None));
+    // Verso opposto: la nostra richiesta e la risposta dell'AP, che rifiuta o accorcia.
+    assert_eq!(request(9, 0, 0x57), [3, 0, 9, 2, 0x10, 0, 0, 0x70, 5]);
+    assert_eq!(ask(&[3, 1, 9, 0, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 32 }));
+    assert_eq!(ask(&[3, 1, 9, 37, 0, 2, 8, 0, 0]), Some(Ask::Granted { tid: 0, token: 9, window: 0 }));
 }

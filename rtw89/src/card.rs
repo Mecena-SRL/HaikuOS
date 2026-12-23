@@ -38,9 +38,10 @@ const RX: Ring = ring(0x1050, 0x1020, 0x1100, (0, 0));
 /// Rapporti di fine trasmissione.
 const RP: Ring = ring(0x1054, 0x1022, 0x1108, (0, 0));
 
-const TX_N: usize = 32;
-pub const RX_N: usize = 64;
-const RP_N: usize = 32;
+/// Posti per canale: i dati ne hanno di più, per riempire i gruppi.
+const TX_N: [usize; 3] = [128, 32, 32];
+pub const RX_N: usize = 128;
+const RP_N: usize = 64;
 /// Un pacchetto in uscita: descrittore (fino a 128 byte) e dati, o un comando.
 const TX_BUF: usize = 2048;
 const TX_HEAD: usize = 128;
@@ -51,19 +52,45 @@ const RP_BUF: usize = 1024;
 
 const RX_BD: usize = 0x800;
 const RP_BD: usize = 0xc00;
-const TX_DATA: usize = 0x1000;
-const RX_DATA: usize = TX_DATA + 3 * TX_N * TX_BUF;
+/// Descrittori dell'anello dei dati; gli altri sei, più corti, stanno prima di `RX_BD`.
+const DATA_BD: usize = 0x1000;
+const TX_DATA: usize = 0x2000;
+const RX_DATA: usize = TX_DATA + (TX_N[0] + TX_N[1] + TX_N[2]) * TX_BUF;
 const RP_DATA: usize = RX_DATA + RX_N * RX_BUF;
 /// Memoria DMA che serve al driver.
-pub const DMA_LEN: usize = RP_DATA + RP_N * RP_BUF;
+pub const DMA_LEN: usize = STORE_AT + STORE * STORE_LEN;
+
+/// Trame ricevute messe da parte, nella stessa zona: la scheda non ne conosce l'indirizzo.
+const STORE_AT: usize = RP_DATA + RP_N * RP_BUF;
+pub const STORE: usize = 192;
+pub const STORE_LEN: usize = 1600;
 
 impl Ch {
     fn ring(self) -> usize {
         [0, 4, 6][self as usize]
     }
     fn buf(self, i: usize) -> usize {
-        TX_DATA + (self as usize * TX_N + i) * TX_BUF
+        TX_DATA + (TX_N[..self as usize].iter().sum::<usize>() + i) * TX_BUF
     }
+}
+
+/// Dove stanno i descrittori dell'anello `r`.
+fn bd(r: usize) -> usize {
+    if r == 0 { DATA_BD } else { r * 0x100 }
+}
+
+/// Come mandare una trama.
+#[derive(Clone, Copy, Default)]
+pub struct Way {
+    /// Velocità fissa; altrimenti la sceglie il firmware, da `lowest` in su.
+    pub rate: Option<u16>,
+    pub lowest: u16,
+    /// Intestazione col campo di priorità.
+    pub qos: bool,
+    pub ldpc: bool,
+    pub stbc: bool,
+    /// In gruppo: quante trame al massimo e quanto distanti.
+    pub group: Option<(u8, u8)>,
 }
 
 /// Contenuto di un pacchetto ricevuto.
@@ -94,7 +121,7 @@ pub struct Card<H: Hw> {
     /// Prossimo posto da riempire per canale e comandi già spediti.
     write: [usize; 3],
     /// Posti ancora in mano alla scheda (un bit ciascuno).
-    held: [u32; 3],
+    held: [u128; 3],
     read: [usize; 2],
     tag: [u16; 2],
     /// Giri a vuoto in attesa di un pacchetto annunciato.
@@ -153,9 +180,9 @@ impl<H: Hw> Card<H> {
         (self.write, self.held, self.read, self.tag) = ([0; 3], [0; 3], [0; 2], [1; 2]);
         (self.late, self.h2c_seq, self.reg_seq, self.dead) = (0, 0, [0; 2], false);
         for (i, r) in TX.iter().enumerate() {
-            self.io.w16(r.count, TX_N as u16);
+            self.io.w16(r.count, if i == 0 { TX_N[0] } else { 32 } as u16);
             self.io.w32(r.room.0, r.room.1);
-            self.io.w32(r.base, self.base + (i * 0x100) as u32);
+            self.io.w32(r.base, self.base + bd(i) as u32);
             self.io.w32(r.base + 4, 0);
         }
         for (r, n, bd, size, data) in
@@ -178,16 +205,16 @@ impl<H: Hw> Card<H> {
         let i = self.write[c];
         // I comandi non hanno rapporto di fine: li libera l'indice della scheda.
         let done = (self.io.r32(TX[ch.ring()].index) >> 16) as usize & 0x3ff;
-        let full = (i + 1) % TX_N == done;
+        let full = (i + 1) % TX_N[c] == done;
         (!full && self.held[c] >> i & 1 == 0).then_some(i)
     }
 
     fn kick(&mut self, ch: Ch, i: usize, len: usize) {
         let r = ch.ring();
-        let bd = r * 0x100 + 8 * i;
+        let bd = bd(r) + 8 * i;
         self.io.hw.dma_w32(bd, len as u32 | 0x4000_0000);
         self.io.hw.dma_w32(bd + 4, self.base + ch.buf(i) as u32);
-        self.write[ch as usize] = (i + 1) % TX_N;
+        self.write[ch as usize] = (i + 1) % TX_N[ch as usize];
         self.io.w16(TX[r].index, self.write[ch as usize] as u16);
     }
 
@@ -289,9 +316,8 @@ impl<H: Hw> Card<H> {
         Err(Error::NoAlive(state(self.io.r32(0x1e0)) as u8))
     }
 
-    /// Trama 802.11 (`parts` in fila) sul canale `ch`. `rate`: velocità fissa, altrimenti la
-    /// sceglie il firmware. Falso: coda piena.
-    pub fn send(&mut self, ch: Ch, parts: &[&[u8]], seq: u16, rate: Option<u16>) -> bool {
+    /// Trama 802.11 (`parts` in fila) sul canale `ch`. Falso: coda piena.
+    pub fn send(&mut self, ch: Ch, parts: &[&[u8]], seq: u16, how: Way) -> bool {
         let len: usize = parts.iter().map(|p| p.len()).sum();
         if self.dead || len > TX_BUF - TX_HEAD || ch == Ch::Fw {
             return false;
@@ -301,10 +327,17 @@ impl<H: Hw> Card<H> {
         let at = ch.buf(i);
         let mut wd = [0u32; 16];
         // Pagina di descrittori con informazioni; la gestione numera le trame da sola.
-        wd[0] = 0x40_0080 | if ch == Ch::Mgmt { 0x8_0005 } else { 12 << 11 };
+        wd[0] = 0x40_0080 | if ch == Ch::Mgmt { 0x8_0005 } else { (12 + how.qos as u32) << 11 };
         wd[2] = len as u32 | if ch == Ch::Mgmt { 0x12 << 17 } else { 0 };
         wd[3] = if ch == Ch::Mgmt { 0 } else { seq as u32 & 0xfff };
-        if let Some(r) = rate {
+        wd[6] = (how.ldpc as u32) << 11 | (how.stbc as u32) << 12;
+        wd[7] = (how.lowest as u32) << 16;
+        if let Some((n, space)) = how.group {
+            wd[3] |= 1 << 12;
+            wd[7] |= n as u32;
+            wd[8] = (space as u32) << 18;
+        }
+        if let Some(r) = how.rate {
             // Velocità fissa, senza scendere; il minimo per i tentativi è la stessa.
             wd[6] = 1 << 30 | (r as u32) << 16 | 0x400;
             wd[7] = (r as u32) << 16;
@@ -330,6 +363,15 @@ impl<H: Hw> Card<H> {
     pub fn pending(&mut self, ch: Ch) -> u32 {
         self.collect();
         self.held[ch as usize].count_ones()
+    }
+
+    pub fn save(&mut self, slot: usize, f: &[u8]) {
+        assert!(slot < STORE && f.len() <= STORE_LEN);
+        self.io.hw.dma_write(STORE_AT + slot * STORE_LEN, f);
+    }
+    pub fn load(&mut self, slot: usize, f: &mut [u8]) {
+        assert!(slot < STORE && f.len() <= STORE_LEN);
+        self.io.hw.dma_read(STORE_AT + slot * STORE_LEN, f);
     }
 
     /// Prossimo pacchetto pronto dell'anello `q` (0 ricezione, 1 rapporti): dove comincia, quanto
@@ -376,7 +418,7 @@ impl<H: Hw> Card<H> {
             for r in b[start.min(len)..len].chunks_exact(4) {
                 let r = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
                 let ch = if r >> 8 & 0x1f == 0x12 { Ch::Mgmt } else { Ch::Data };
-                self.held[ch as usize] &= !(1u32.checked_shl(r >> 16 & 0x1ff).unwrap_or(0));
+                self.held[ch as usize] &= !(1u128.checked_shl(r >> 16 & 0x1ff).unwrap_or(0));
             }
         }
     }

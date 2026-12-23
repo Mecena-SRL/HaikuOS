@@ -5,8 +5,8 @@
 //!
 //! Registri, tabelle e sequenze vengono dal driver rtw89 di Linux, preso con la sua licenza
 //! BSD-3-Clause (`LICENSE-BSD`), riscritto e confrontato scrittura per scrittura con l'originale su
-//! una scheda finta. Limiti voluti: velocità 802.11a/b/g, canali da 20 MHz, niente risparmio
-//! energetico, niente convivenza col Bluetooth, niente predistorsione. Mai provato su una scheda
+//! una scheda finta. Velocità 802.11a/b/g/n/ac con due flussi e canali fino a 80 MHz (`haiku_wifi::ht`).
+//! Limiti voluti: niente 802.11ax, niente risparmio energetico, niente convivenza col Bluetooth, niente predistorsione. Mai provato su una scheda
 //! vera.
 #![no_std]
 
@@ -22,14 +22,15 @@ pub mod pwr;
 pub mod regs;
 mod rfk_tbl;
 
-use bb::Gains;
-use card::{Card, Ch, Kind, Pkt, H2C_MAX};
+use bb::{Chan, Gains};
+use card::{Card, Ch, Kind, Pkt, Way, H2C_MAX, STORE, STORE_LEN};
 use efuse::Efuse;
 use file::File;
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::Hw;
 use haiku_wifi::ccmp;
-use haiku_wifi::mac::{self as wlan, parse_bss, Bss, Fail, Link, Mac, Scan, Security, Step};
+use haiku_wifi::ht::{self, Ask, BlockAck, Caps, Held, Mode, Plan, Put, POOL, WINDOW};
+use haiku_wifi::mac::{self as wlan, parse_bss_on, Bss, Fail, Link, Mac, Scan, Security, Step};
 use haiku_wifi::wpa::Gtk;
 use pwr::Power;
 
@@ -103,6 +104,8 @@ mod id {
     pub const SCAN: (u8, u8, u8) = (1, 9, 23);
     pub const RATES: (u8, u8, u8) = (2, 1, 0);
     pub const RADIO_CHANNEL: (u8, u8, u8) = (2, 10, 2);
+    /// Finestra delle trame a gruppi che l'AP ci manda.
+    pub const WINDOWS: (u8, u8, u8) = (1, 12, 0);
     /// Messaggi del firmware.
     pub const DONE: (u8, u8, u8) = (1, 0, 1);
     pub const PACKET_DONE: (u8, u8, u8) = (1, 1, 2);
@@ -117,8 +120,7 @@ const JOIN_US: u64 = 6_000_000;
 /// Senza niente dall'AP per questo tempo, la rete è persa.
 const LOST_US: u64 = 5_000_000;
 /// Trame per noi arrivate mentre si aspettava la risposta a un comando.
-const STASH: usize = 4;
-const STASH_LEN: usize = 1600;
+const STASH: usize = STORE - POOL;
 /// La trama più lunga che ha senso ricevere: niente pacchetti riuniti.
 const FRAME: usize = 2048;
 
@@ -126,26 +128,58 @@ const SNAP: [u8; 6] = [0xaa, 0xaa, 3, 0, 0, 0];
 const SNAP_BRIDGE: [u8; 6] = [0xaa, 0xaa, 3, 0, 0, 0xf8];
 const EAPOL: [u8; 2] = [0x88, 0x8e];
 
+/// Cosa sa fare la scheda.
+const CAPS: Caps = Caps { streams: 2, width: 80, vht: true, ldpc: true, stbc: true };
+/// Quante volte si chiede all'AP di ricevere gruppi, e quanto si aspetta la risposta.
+const ASKS: u8 = 3;
+const ASK_US: u64 = 1_000_000;
+
+/// Contatori dei numeri di pacchetto: chiave di coppia per priorità (0-7), dati senza priorità,
+/// gestione, poi le chiavi di gruppo.
+const PN_PLAIN: u8 = 8;
+const PN_MGMT: u8 = 9;
+const PN_GROUP: u8 = 10;
+const PNS: usize = 14;
+
 /// Dati della trama corrente.
 #[derive(Clone, Copy)]
 struct Frame {
     len: usize,
     /// Era cifrata, ed è stata decifrata qui.
     secure: bool,
+    /// Numero di pacchetto e contatore a cui appartiene.
+    pn: u64,
+    key: u8,
+    /// Diretta a noi con una priorità: quale, e numero di sequenza.
+    turn: Option<(u8, u16)>,
+}
+
+/// Gruppi verso l'AP (una priorità sola, quella normale).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Groups {
+    /// Quante volte si è già chiesto.
+    Off(u8),
+    Asked { tries: u8, since: u64 },
+    /// Trame al massimo in un gruppo.
+    On(u16),
 }
 
 /// Rete in uso.
 struct Join {
     link: Link,
     bss: Bss,
+    plan: Plan,
     /// L'AP ci ha dato un numero: la scheda lavora da stazione.
     numbered: bool,
     tk: Option<[u8; 16]>,
     gtk: [Option<[u8; 16]>; 4],
-    /// Ultimo numero di pacchetto accettato: coppia, poi una per chiave di gruppo.
-    pn: [Option<u64>; 6],
+    /// Ultimo numero di pacchetto accettato, per contatore.
+    pn: [u64; PNS],
     /// Ultimo numero usato in trasmissione.
     sent: u64,
+    /// Prossimo numero di sequenza delle trame con priorità, che hanno una numerazione loro.
+    turn: u16,
+    groups: Groups,
     /// Ultimo segno di vita dell'AP.
     heard: u64,
     /// Il collegamento può passare dati.
@@ -160,7 +194,7 @@ pub struct Rtw<'f, H: Hw> {
     cv: u8,
     power: Power,
     gains: Gains,
-    channel: u8,
+    channel: Chan,
     /// Canale su cui sta ascoltando il firmware durante una scansione.
     scan_channel: u8,
     scan_done: bool,
@@ -171,7 +205,9 @@ pub struct Rtw<'f, H: Hw> {
     last: Option<(u64, Scan<NETS>)>,
     join: Option<Join>,
     frame: [u8; FRAME],
-    stash: [[u8; STASH_LEN]; STASH],
+    /// Finestre aperte dall'AP, e la priorità di quelle montate nella scheda.
+    ba: BlockAck,
+    windows: [Option<u8>; 2],
     stashed: [Option<Frame>; STASH],
     stash_first: usize,
     out: [u8; 1024],
@@ -204,7 +240,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             cv,
             power,
             gains: Gains::default(),
-            channel: 1,
+            channel: Chan::narrow(1),
             scan_channel: 0,
             scan_done: false,
             nets: None,
@@ -212,7 +248,8 @@ impl<'f, H: Hw> Rtw<'f, H> {
             last: None,
             join: None,
             frame: [0; FRAME],
-            stash: [[0; STASH_LEN]; STASH],
+            ba: BlockAck::default(),
+            windows: [None; 2],
             stashed: [None; STASH],
             stash_first: 0,
             out: [0; 1024],
@@ -235,6 +272,10 @@ impl<'f, H: Hw> Rtw<'f, H> {
     /// Rete in uso e pronta.
     pub fn joined(&self) -> Option<&Bss> {
         self.join.as_ref().filter(|j| j.up && !self.card.dead).map(|j| &j.bss)
+    }
+    /// Come si parla con la rete in uso.
+    pub fn plan(&self) -> Plan {
+        self.join.as_ref().map_or(Plan::default(), |j| j.plan)
     }
     /// Ferma la scheda e la spegne (niente più DMA).
     pub fn stop(&mut self) {
@@ -358,32 +399,33 @@ impl<'f, H: Hw> Rtw<'f, H> {
         self.control(None)?;
         self.access(false)?;
         self.card.io.w32(0xce20, FILTER);
-        self.tune(1)?;
+        self.tune(Chan::narrow(1))?;
         self.calibrate(false)
     }
 
-    /// Passa al canale `ch`.
-    fn tune(&mut self, ch: u8) -> Result<(), Error> {
+    /// Passa al canale `at`.
+    fn tune(&mut self, at: Chan) -> Result<(), Error> {
+        let ch = at.ch;
         let c = &mut self.card;
         let was = c.stop_tx();
         c.io.channel_guard(false, ch);
-        c.io.bb_channel(ch, &self.gains, &self.efuse);
-        c.io.rf_channel(ch);
-        self.power.apply(&mut c.io, ch);
+        c.io.bb_channel(at, &self.gains, &self.efuse);
+        c.io.rf_channel(at);
+        self.power.apply(&mut c.io, at);
         c.io.bb_power(ch);
         c.io.channel_guard(true, ch);
         // Il Bluetooth non è in uso: la seconda antenna non gli lascia margine.
         c.io.shared_antenna(ch <= 14);
         c.io.put(&mac_tbl::NO_PREAGC);
         c.resume_tx(was);
-        self.channel = ch;
+        self.channel = at;
         if c.dead { Err(Error::Dead) } else { Ok(()) }
     }
 
     /// Taratura per il canale in uso: la potenza sempre; `full`, anche la radio (un decimo di
     /// secondo), che serve per collegarsi.
     fn calibrate(&mut self, full: bool) -> Result<(), Error> {
-        let ch = self.channel;
+        let (at, ch) = (self.channel, self.channel.center);
         let delta = [0, 1].map(|p| self.file.track.delta(p, ch));
         let c = &mut self.card;
         if full {
@@ -393,7 +435,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             c.resume_tx(was);
             let was = c.stop_tx();
             c.io.wait_rx_mode();
-            c.io.iqk(ch > 14, ch, 0);
+            c.io.iqk(at, 0);
             c.resume_tx(was);
         }
         c.io.tssi(ch, &self.efuse.tssi, &delta);
@@ -466,7 +508,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
     /// Precedenze d'accesso all'aria delle quattro code (voce, video, normale, sfondo).
     fn access(&mut self, linked: bool) -> Result<(), Error> {
         // Un intervallo breve (10 microsecondi, 16 a 5 GHz) più alcuni posti da 20, o da 9 a 5 GHz.
-        let values = match (linked, self.channel > 14) {
+        let values = match (linked, self.channel.five()) {
             (false, _) => [0xa432u32; 4],
             (true, false) => [0x2f_3232, 0x5e_4332, 0xa446, 0xa496],
             (true, true) => [0x2f_3222, 0x5e_4322, 0xa42b, 0xa44f],
@@ -526,18 +568,60 @@ impl<'f, H: Hw> Rtw<'f, H> {
     /// Mette da parte una trama per noi arrivata nel momento sbagliato.
     fn keep(&mut self, f: Frame) {
         let used = self.stashed.iter().flatten().count();
-        if self.join.is_none() || used == STASH || f.len > STASH_LEN || self.frame[4..10] != self.efuse.mac {
+        if self.join.is_none() || used == STASH || f.len > STORE_LEN || self.frame[4..10] != self.efuse.mac {
             return;
         }
         let i = (self.stash_first + used) % STASH;
-        self.stash[i][..f.len].copy_from_slice(&self.frame[..f.len]);
+        self.card.save(POOL + i, &self.frame[..f.len]);
         self.stashed[i] = Some(f);
     }
 
-    /// Prossima trama buona in `frame`, prima quelle da parte. `None`: niente in arrivo.
+    /// Prossima trama buona in `frame`, nell'ordine in cui l'AP le ha numerate. `None`: niente in arrivo.
     fn next_frame(&mut self) -> Option<Frame> {
+        loop {
+            let now = self.card.io.hw.now_us() / 1000;
+            if let Some(h) = self.ba.pop(now) {
+                let len = h.len as usize;
+                self.card.load(h.store as usize, &mut self.frame[..len]);
+                let f = Frame { len, secure: h.pn > 0, pn: h.pn, key: h.tid, turn: None };
+                if self.fresh_number(f) {
+                    return Some(f);
+                }
+                continue;
+            }
+            let f = self.arrival()?;
+            if let Some((tid, sn)) = f.turn {
+                let h = Held { tid, sn, store: 0, len: f.len as u16, pn: f.pn };
+                match if f.len > STORE_LEN { Put::Drop } else { self.ba.put(h, now) } {
+                    Put::Pass => {}
+                    Put::Store(i) => {
+                        self.card.save(i as usize, &self.frame[..f.len]);
+                        continue;
+                    }
+                    Put::Drop => continue,
+                }
+            }
+            if self.fresh_number(f) {
+                return Some(f);
+            }
+        }
+    }
+
+    /// Le trame ripetute si riconoscono dal numero di pacchetto, che va controllato nell'ordine giusto.
+    fn fresh_number(&mut self, f: Frame) -> bool {
+        if !f.secure {
+            return true;
+        }
+        let Some(last) = self.join.as_mut().and_then(|j| j.pn.get_mut(f.key as usize)) else { return false };
+        let ok = f.pn > *last;
+        *last = f.pn.max(*last);
+        ok
+    }
+
+    /// Prossima trama come arriva dalla scheda, prima quelle messe da parte.
+    fn arrival(&mut self) -> Option<Frame> {
         if let Some(f) = self.stashed[self.stash_first].take() {
-            self.frame[..f.len].copy_from_slice(&self.stash[self.stash_first][..f.len]);
+            self.card.load(POOL + self.stash_first, &mut self.frame[..f.len]);
             self.stash_first = (self.stash_first + 1) % STASH;
             return Some(f);
         }
@@ -580,18 +664,30 @@ impl<'f, H: Hw> Rtw<'f, H> {
             }
         }
         let secure = fc1 & 0x40 != 0;
+        let ours = self.frame[4] & 1 == 0;
+        let tid = if qos { self.frame[24] & 7 } else { 0 };
+        // Con le chiavi una trama in chiaro è falsa, o un messaggio 3 ripetuto: non sposta la finestra.
+        let fair = secure || self.join.as_ref().is_none_or(|j| j.tk.is_none());
+        // Le trame vuote (bit 0x40) hanno una numerazione loro.
+        let turn = (qos && ours && fair && fc0 & 0x40 == 0).then(|| (tid, u16::from_le_bytes([self.frame[22], self.frame[23]]) >> 4));
+        let (mut pn, mut key) = (0, 0);
         let (from, to) = if secure {
-            let j = self.join.as_mut().filter(|j| self.frame[10..16] == j.bss.bssid)?;
-            // Un contatore per la chiave di coppia (dati e gestione a parte), uno per ogni gruppo.
+            let j = self.join.as_ref().filter(|j| self.frame[10..16] == j.bss.bssid)?;
             let id = (self.frame[..len].get(head + 3)? >> 6) as usize;
-            let (key, slot) = match (self.frame[4] & 1 != 0, data) {
-                (true, true) => (j.gtk[id]?, 1 + id),
-                (false, true) if id == 0 => (j.tk?, 0),
-                (false, false) if id == 0 => (j.tk?, 5),
+            let k = match (ours, data) {
+                (false, true) => j.gtk[id]?,
+                (true, _) if id == 0 => j.tk?,
                 _ => return None,
             };
-            let (range, pn) = ccmp::decrypt(&key, j.pn[slot], &mut self.frame[..len]).ok()?;
-            j.pn[slot] = Some(pn);
+            key = match (ours, data, qos) {
+                (false, ..) => PN_GROUP + id as u8,
+                (_, false, _) => PN_MGMT,
+                (_, _, false) => PN_PLAIN,
+                _ => tid,
+            };
+            // Il numero si controlla dopo il riordino (`fresh_number`): qui conta solo che sia autentico.
+            let range;
+            (range, pn) = ccmp::decrypt(&k, None, &mut self.frame[..len]).ok().filter(|r| r.1 > 0)?;
             self.frame[1] &= !0x40;
             range
         } else {
@@ -603,7 +699,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
             self.frame[0] &= !0x80;
         }
         self.note(p.air, len);
-        Some(Frame { len, secure })
+        Some(Frame { len, secure, pn, key, turn })
     }
 
     /// Durante la scansione annota le reti; la forza del segnale arriva col rapporto che segue.
@@ -611,10 +707,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if self.nets.is_none() || self.frame[0] & 0x0c != 0 {
             return;
         }
-        let Some(mut x) = parse_bss(&self.frame[..len], UNKNOWN) else { return };
-        if x.channel == 0 || self.scan_channel > 14 {
-            x.channel = self.scan_channel;
-        }
+        let Some(x) = parse_bss_on(&self.frame[..len], UNKNOWN, self.scan_channel) else { return };
         if let Some((_, b)) = self.fresh.replace((air, x)) {
             self.add(b);
         }
@@ -769,10 +862,17 @@ impl<'f, H: Hw> Rtw<'f, H> {
         }
         self.join = None;
         self.stashed = [None; STASH];
+        self.ba = BlockAck::default();
+        self.windows = [None; 2];
     }
 
     /// Riporta la scheda a stazione senza rete.
     fn unlink(&mut self) -> Result<(), Error> {
+        for i in 0..self.windows.len() {
+            if self.windows[i].take().is_some() {
+                self.window(i, None)?;
+            }
+        }
         self.card.h2c(id::JOIN, false, true, &[0, 1, 0, 4])?;
         self.address(None)?;
         self.control(None)?;
@@ -782,10 +882,36 @@ impl<'f, H: Hw> Rtw<'f, H> {
     }
 
     fn join(&mut self, bss: Bss, password: &[u8], rnd: [u8; 96]) -> Result<(), Error> {
-        let (link, first) = Link::start(bss, self.efuse.mac, password, rnd, &mut self.out).map_err(Error::Join)?;
+        let (mut link, first) = Link::start(bss, self.efuse.mac, password, rnd, &mut self.out).map_err(Error::Join)?;
+        let mut at = Chan::narrow(bss.channel);
+        let mut plan = Plan::default();
+        // Il più largo che l'AP, la scheda e i limiti di potenza del paese permettono.
+        for width in [80, 40, 20] {
+            plan = bss.air.plan(&CAPS, bss.channel, width);
+            if plan.mode != Mode::Legacy {
+                at = Chan { ch: bss.channel, center: plan.center, width: plan.width };
+            }
+            if self.power.allows(at) {
+                break;
+            }
+        }
+        link.fast(plan, CAPS);
         let heard = self.card.io.hw.now_us();
-        self.join = Some(Join { link, bss, numbered: false, tk: None, gtk: [None; 4], pn: [None; 6], sent: 0, heard, up: false });
-        self.tune(bss.channel)?;
+        self.join = Some(Join {
+            link,
+            bss,
+            plan,
+            numbered: false,
+            tk: None,
+            gtk: [None; 4],
+            pn: [0; PNS],
+            sent: 0,
+            turn: 0,
+            groups: Groups::Off(0),
+            heard,
+            up: false,
+        });
+        self.tune(at)?;
         self.address(Some((bss.bssid, 0)))?;
         self.calibrate(true)?;
 
@@ -828,7 +954,7 @@ impl<'f, H: Hw> Rtw<'f, H> {
     /// Dopo la risposta di associazione: numero dell'AP, velocità, orologio della rete.
     fn associate(&mut self) -> Result<(), Error> {
         let Some(j) = &mut self.join else { return Ok(()) };
-        let (bss, aid) = (j.bss, j.link.bss().1);
+        let (bss, plan, aid) = (j.bss, j.plan, j.link.bss().1);
         if aid == 0 || j.numbered {
             return Ok(());
         }
@@ -841,7 +967,17 @@ impl<'f, H: Hw> Rtw<'f, H> {
         // Il firmware sceglie fra CCK e OFDM a 2.4 GHz, solo OFDM a 5.
         let mut b = [0u8; 16];
         b[..4].copy_from_slice(&[if five { 4 } else { 6 }, 0, 0x14, 0]);
-        b[4..6].copy_from_slice(&(if five { 0xff0u16 } else { 0xfff }).to_le_bytes());
+        let mut rates = if five { 0xff0u64 } else { 0xfff };
+        if plan.mode != Mode::Legacy {
+            let bw = (plan.width / 40) as u32;
+            b[0] |= if plan.mode == Mode::Vht { 16 } else { 8 } | (bw as u8) << 6;
+            b[2] |= (plan.short_gi >> bw & 1) << 5 | (plan.ldpc as u8) << 6 | (plan.stbc as u8) << 7;
+            b[3] = plan.streams() - 1;
+            // Delle velocità vecchie restano le più basse, come ripiego: 1 e 5,5 Mbit/s CCK, 6 OFDM.
+            self.card.io.mask8(0xc612, 0xff, WINDOW as u8 - 1);
+            rates = rates & 0x15 | (plan.mcs[0] as u64) << 12 | (plan.mcs[1] as u64) << 24;
+        }
+        b[4..12].copy_from_slice(&rates.to_le_bytes());
         self.card.h2c(id::RATES, false, false, &b)?;
         self.card.io.port(true, 100);
         self.card.io.w32(0xce20, FILTER);
@@ -858,6 +994,12 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if mgmt && j.tk.is_some() && j.bss.security == Security::Wpa3 && !f.secure {
             return Ok(None);
         }
+        if b[0] == 0xd0 && j.plan.mode != Mode::Legacy && b[4..10] == self.efuse.mac && b[10..16] == j.bss.bssid {
+            if let Some(a) = ht::ask(&b[24..]) {
+                self.groups(a, f.secure)?;
+            }
+            return Ok(None);
+        }
         // Con le chiavi, in chiaro vale solo il messaggio 3 ripetuto, che non porta novità.
         match j.link.receive(b, &mut self.out) {
             Step::Nothing => Ok(None),
@@ -872,7 +1014,13 @@ impl<'f, H: Hw> Rtw<'f, H> {
                 if let Some(j) = &mut self.join {
                     // Una chiave già installata non si rimette: azzererebbe i contatori (KRACK).
                     if tk.is_some() && tk != j.tk {
-                        (j.tk, j.pn[0], j.pn[5], j.sent) = (tk, None, None, 0);
+                        (j.tk, j.sent) = (tk, 0);
+                        j.pn[..PN_GROUP as usize].fill(0);
+                        // Quello che è arrivato con la chiave di prima porta numeri che non valgono più.
+                        self.ba.drop_held();
+                        for f in self.stashed.iter_mut().flatten().filter(|f| f.secure && f.key < PN_GROUP) {
+                            (f.turn, f.pn) = (None, 0);
+                        }
                     }
                 }
                 if let Some(g) = gtk {
@@ -893,9 +1041,87 @@ impl<'f, H: Hw> Rtw<'f, H> {
         let i = g.id as usize & 3;
         if let Some(j) = &mut self.join {
             if j.gtk[i] != Some(g.key) {
-                (j.gtk[i], j.pn[1 + i]) = (Some(g.key), Some(g.rsc));
+                (j.gtk[i], j.pn[PN_GROUP as usize + i]) = (Some(g.key), g.rsc);
             }
         }
+    }
+
+    /// L'AP vuole mandare trame a gruppi, o smette; o risponde sulle nostre.
+    fn groups(&mut self, a: Ask, secure: bool) -> Result<(), Error> {
+        let Some(j) = &mut self.join else { return Ok(()) };
+        let (tid, open) = match a {
+            Ask::Open { tid, first, token, params } => (tid, Some((first, token, params))),
+            Ask::Close { tid } => (tid, None),
+            Ask::Granted { tid: 0, token, window } => {
+                if let Groups::Asked { tries, .. } = j.groups {
+                    if token == tries {
+                        j.groups = if window > 1 { Groups::On(window) } else { Groups::Off(ASKS) };
+                        self.card.io.mask8(0xc612, 0xff, window.max(1) as u8 - 1);
+                    }
+                }
+                return Ok(());
+            }
+            Ask::Stop { tid: 0 } => {
+                j.groups = Groups::Off(ASKS);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let bssid = j.bss.bssid;
+        if let Some(i) = self.windows.iter().position(|w| *w == Some(tid)) {
+            self.windows[i] = None;
+            self.ba.close(tid);
+            self.window(i, None)?;
+        }
+        let Some((first, token, params)) = open else { return Ok(()) };
+        let free = self.windows.iter().position(|w| w.is_none());
+        let granted = self.ba.grant(tid, params).filter(|_| free.is_some());
+        if let (Some(i), Some(_)) = (free, granted) {
+            self.window(i, Some((tid, first)))?;
+            self.windows[i] = Some(tid);
+            self.ba.open(tid, first);
+        }
+        self.action(bssid, BlockAck::answer(token, params, granted), secure);
+        Ok(())
+    }
+
+    /// Monta (o smonta) nella scheda la finestra `i`: conferma da sola le trame dei gruppi.
+    fn window(&mut self, i: usize, w: Option<(u8, u16)>) -> Result<(), Error> {
+        let mut b = [0u8; 8];
+        let w = w.map_or(0, |(tid, first)| 3 | (tid as u32) << 4 | (first as u32) << 20);
+        b[..4].copy_from_slice(&(w | (i as u32) << 2).to_le_bytes());
+        self.card.h2c(id::WINDOWS, false, true, &b)
+    }
+
+    /// Trama di azione per l'AP.
+    fn action(&mut self, bssid: Mac, body: [u8; 9], secure: bool) {
+        let mut f = [0u8; 33];
+        f[0] = 0xd0;
+        f[4..10].copy_from_slice(&bssid);
+        f[10..16].copy_from_slice(&self.efuse.mac);
+        f[16..22].copy_from_slice(&bssid);
+        f[24..].copy_from_slice(&body);
+        self.manage(&f, secure);
+    }
+
+    /// Le trame normali possono andare a gruppi? Se no, e si può, lo si chiede all'AP.
+    fn grouping(&mut self) -> Option<(u8, u8)> {
+        let now = self.card.io.hw.now_us();
+        let j = self.join.as_mut()?;
+        let tries = match j.groups {
+            Groups::On(n) => return Some((n.min(WINDOW) as u8 - 1, j.plan.spacing)),
+            Groups::Asked { since, .. } if now < since + ASK_US => return None,
+            Groups::Asked { tries, .. } | Groups::Off(tries) => tries,
+        };
+        if tries >= ASKS {
+            j.groups = Groups::Off(ASKS);
+            return None;
+        }
+        j.groups = Groups::Asked { tries: tries + 1, since: now };
+        let (bssid, first) = (j.bss.bssid, j.turn);
+        let protect = j.tk.is_some() && j.bss.security == Security::Wpa3;
+        self.action(bssid, ht::request(tries + 1, 0, first), protect);
+        None
     }
 
     /// Manda i primi `n` byte di `out`: gestione, o un EAPOL sulla coda dati.
@@ -904,31 +1130,36 @@ impl<'f, H: Hw> Rtw<'f, H> {
         if out[0] & 0x0c == 0 {
             self.manage(&out[..n], false);
         } else {
-            let slow = Some(self.lowest());
+            let slow = Way { rate: Some(self.lowest()), ..Way::default() };
             self.transmit(Ch::Data, &out[..n], &[], !clear, slow);
         }
     }
 
     /// La velocità più bassa della banda: 1 Mbit/s CCK o 6 OFDM.
     fn lowest(&self) -> u16 {
-        if self.channel > 14 { 4 } else { 0 }
+        if self.channel.five() { 4 } else { 0 }
     }
 
     fn manage(&mut self, f: &[u8], protect: bool) {
-        let slow = Some(self.lowest());
+        let slow = Way { rate: Some(self.lowest()), ..Way::default() };
         self.transmit(Ch::Mgmt, f, &[], protect, slow);
     }
 
     /// Trama con i 24 byte d'intestazione in testa a `f`, poi `more`. Falso: coda piena.
-    fn transmit(&mut self, ch: Ch, f: &[u8], more: &[u8], protect: bool, rate: Option<u16>) -> bool {
+    fn transmit(&mut self, ch: Ch, f: &[u8], more: &[u8], protect: bool, how: Way) -> bool {
         let mut b = [0u8; 1700];
-        let at = if protect { 24 + ccmp::HDR } else { 24 };
+        // Il campo di priorità resta 0: traffico normale.
+        let at = 24 + if how.qos { 2 } else { 0 } + if protect { ccmp::HDR } else { 0 };
+        let seq = match &self.join {
+            Some(j) if how.qos => j.turn,
+            _ => self.seq,
+        };
         let mut n = at + f.len() - 24 + more.len();
         if n + ccmp::MIC > b.len() {
             return false;
         }
         b[..24].copy_from_slice(&f[..24]);
-        b[22..24].copy_from_slice(&(self.seq << 4).to_le_bytes());
+        b[22..24].copy_from_slice(&(seq << 4).to_le_bytes());
         b[at..at + f.len() - 24].copy_from_slice(&f[24..]);
         b[n - more.len()..n].copy_from_slice(more);
         if protect {
@@ -938,9 +1169,12 @@ impl<'f, H: Hw> Rtw<'f, H> {
             let Ok(len) = ccmp::encrypt(&tk, 0, j.sent, &mut b, n) else { return false };
             n = len;
         }
-        let ok = self.card.send(ch, &[&b[..n]], self.seq, rate);
+        let ok = self.card.send(ch, &[&b[..n]], seq, how);
         if ok {
-            self.seq = (self.seq + 1) & 0xfff;
+            match &mut self.join {
+                Some(j) if how.qos => j.turn = (seq + 1) & 0xfff,
+                _ => self.seq = (seq + 1) & 0xfff,
+            }
         }
         ok
     }
@@ -974,8 +1208,9 @@ impl<H: Hw> haiku_nicdrv::Nic for Rtw<'_, H> {
         if !(14..=haiku_nicdrv::FRAME_MAX).contains(&e.len()) {
             return false;
         }
-        let secure = j.tk.is_some();
+        let (secure, plan) = (j.tk.is_some(), j.plan);
         let mut h = [0u8; 32];
+        let mut how = Way { lowest: self.lowest(), ..Way::default() };
         h[0] = 0x08;
         h[1] = 0x01;
         h[4..10].copy_from_slice(&j.bss.bssid);
@@ -983,7 +1218,12 @@ impl<H: Hw> haiku_nicdrv::Nic for Rtw<'_, H> {
         h[16..22].copy_from_slice(&e[..6]);
         h[24..30].copy_from_slice(&SNAP);
         h[30..32].copy_from_slice(&e[12..14]);
-        self.transmit(Ch::Data, &h, &e[14..], secure, None)
+        if plan.mode != Mode::Legacy {
+            h[0] = 0x88;
+            (how.qos, how.ldpc, how.stbc) = (true, plan.ldpc, plan.stbc);
+            how.group = self.grouping();
+        }
+        self.transmit(Ch::Data, &h, &e[14..], secure, how)
     }
     fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
         loop {

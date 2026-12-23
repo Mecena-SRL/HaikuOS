@@ -5,6 +5,7 @@ use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::{Hw, Nic};
 use haiku_rtw89::file::File;
 use haiku_rtw89::{regs, Error, Rtw};
+use haiku_wifi::ht::Mode;
 use haiku_wifi::wpa::Gtk;
 
 type Card = Rtw<'static, Cage<Fake>>;
@@ -32,6 +33,24 @@ fn joined(mut f: Fake, i: usize) -> Card {
     w.connect(ssid, pw, [5; 96]).unwrap();
     assert!(w.link());
     w
+}
+/// Elementi di un AP a due flussi: 802.11n, con `vht` anche ac.
+fn fast(ch: u8, width: u8, center: u8, vht: bool) -> Vec<u8> {
+    let side = match width {
+        20 => 0,
+        _ if (ch / 4 - if ch > 144 { 0 } else { 1 }) % 2 == if ch > 144 { 1 } else { 0 } => 5,
+        _ => 7,
+    };
+    let mut e = vec![45, 26, 0x6f | 0x80, 1, 3 | 5 << 2, 0xff, 0xff];
+    e.resize(28, 0);
+    e.extend([61, 22, ch, side, 0]);
+    e.resize(52, 0);
+    if vht {
+        e.extend([191, 12, 0x30, 1, 0x80, 3, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0]);
+        e.extend([192, 5, (width == 80) as u8, if width == 80 { center } else { 0 }, 0, 0, 0]);
+    }
+    e.extend([221, 8, 0, 0x50, 0xf2, 2, 1, 1, 0, 0]);
+    e
 }
 const IP: [u8; 8] = [0xaa, 0xaa, 3, 0, 0, 0, 8, 0];
 
@@ -61,12 +80,12 @@ fn avvio_e_scansione() {
 /// interruzioni, segnali al Bluetooth) e i registri di passaggio.
 #[test]
 fn stato_come_linux() {
-    const SKIP: [u32; 53] = [
+    const SKIP: [u32; 56] = [
         0x30, 0xac, 0x1a0, 0x1f4, 0x270, 0x2d4, 0x13b0, 0xdaf4, 0x10370, 0x10374, 0x10378, 0x10754, 0x10758, 0x10760,
         0x10764, 0x1076c, 0x10770, 0x10774, 0x10988, 0x10994, 0x109c4, 0x109c8, 0x10c28, 0x14530, 0x14534, 0x14538,
         0x1456c, 0x14570, 0x14574, 0x14578, 0x14580, 0x14588, 0x1459c, 0x145a0, 0x145a4, 0x145ac, 0x145b0, 0x145b4,
         0x145b8, 0x14884, 0x158dc, 0x158e4, 0x178dc, 0x178e4, 0x18000, 0x1806c, 0x18078, 0x180d4, 0x181ac, 0x181c8,
-        0x182ac, 0x182c8, 0x19fe8,
+        0x182ac, 0x182c8, 0x19fe8, 0x14860, 0x14b64, 0x14b74,
     ];
     const SKIP_RF: [usize; 8] = [0x1a, 0x33, 0x3e, 0x3f, 0x42, 0x83, 0x8c, 0x9e];
     let digest = |log: &[(u8, u32, u32)]| {
@@ -92,18 +111,29 @@ fn stato_come_linux() {
         (all.len(), bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)))
     };
     // Versione del chip, canali, impronte a 2.4 e a 5 GHz.
-    for (cv, ch, want) in [
-        (1, (6, 36), [(1715, 0x4e71_0e87_35f8_b585), (1720, 0x5ad9_e547_fd33_60df)]),
-        (2, (11, 124), [(1713, 0xe410_e22e_d6fd_c125), (1719, 0xf220_e41f_a58c_6943)]),
+    for (cv, ch, wide, want) in [
+        (1, (6, 36), None, [(1713, 0xb416_12c7_fc91_3c65), (1718, 0x29a1_09ca_5d30_c34f)]),
+        (2, (11, 124), None, [(1711, 0x9ddf_b082_5df0_e345), (1717, 0x647c_f308_8dae_d6d7)]),
+        // 802.11n e ac: larghezza e centro a 5 GHz.
+        (2, (11, 124), Some((20, 124, true)), [(1712, 0x4ab4_c4ab_86f9_d318), (1718, 0x4add_5c5d_61af_f66a)]),
+        (1, (6, 36), Some((40, 38, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1725, 0x733b_8c78_38b4_34d0)]),
+        (2, (11, 136), Some((40, 134, false)), [(1712, 0x4ab4_c4ab_86f9_d318), (1724, 0x013b_c548_027f_c320)]),
+        (1, (6, 36), Some((80, 42, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x84ba_8b69_7bfa_96e7)]),
+        (1, (6, 124), Some((80, 122, true)), [(1714, 0x7c33_6791_0aac_bc9c), (1733, 0x1b34_3f74_8c65_c86a)]),
+        (2, (11, 157), Some((80, 155, true)), [(1712, 0x4ab4_c4ab_86f9_d318), (1732, 0x90f5_f529_1319_ddae)]),
     ] {
         let mut f = Fake::new();
         f.set(0xf0, cv << 12);
         (f.aps[0].channel, f.aps[1].channel) = ch;
+        if let Some((width, center, vht)) = wide {
+            f.aps[0].fast = fast(ch.0, 20, ch.0, false);
+            f.aps[1].fast = fast(ch.1, width, center, vht);
+        }
         let mut w = start(f).unwrap();
         w.scan().unwrap();
         for (ssid, want) in [&b"prova24"[..], b"prova50"].into_iter().zip(want) {
             w.connect(ssid, b"", [5; 96]).unwrap();
-            assert_eq!(digest(&fake(&mut w).log), want, "versione {cv}, {}", String::from_utf8_lossy(ssid));
+            assert_eq!(digest(&fake(&mut w).log), want, "versione {cv}, {wide:?}, {}", String::from_utf8_lossy(ssid));
             w.leave();
         }
         clean(&mut w);
@@ -312,8 +342,8 @@ fn molte_trame_nei_due_versi() {
     }
     // Senza rapporti la coda si riempie e rifiuta.
     fake(&mut w).hold_tx = true;
-    let n = (0..100).filter(|_| w.send(&e)).count();
-    assert_eq!(n, 32);
+    let n = (0..200).filter(|_| w.send(&e)).count();
+    assert_eq!(n, 128);
     // Rapporto per un posto mai usato: non libera niente. Quello vero ne libera uno.
     fake(&mut w).report(0x7fff << 16);
     assert_eq!(w.recv(&mut out), None);
@@ -326,7 +356,7 @@ fn molte_trame_nei_due_versi() {
     // Scheda lenta a prendere le trame: l'anello non si riempie mai del tutto, o sembrerebbe vuoto.
     let mut w = joined(Fake::new(), 0);
     fake(&mut w).stalled = true;
-    assert_eq!((0..100).filter(|_| w.send(&e)).count(), 31);
+    assert_eq!((0..200).filter(|_| w.send(&e)).count(), 127);
     clean(&mut w);
 }
 
@@ -413,5 +443,156 @@ fn spegnimento_e_corazza() {
         let mut c = Cage::new(Fake::new(), regs::POLICY);
         c.w32(off, v);
         assert_eq!(c.faults(), 1, "{off:#x}");
+    }
+}
+
+/// Scheda collegata a 80 MHz con la rete protetta sul canale 36.
+fn quick(wpa3: bool) -> Card {
+    let mut f = protected(1, wpa3);
+    f.aps[1].fast = fast(36, 80, 42, true);
+    joined(f, 1)
+}
+/// Trama con priorità 0, numero `sn` e numero di pacchetto `pn`, che porta `n`.
+fn qos(w: &mut Card, sn: u16, pn: u64, n: u8) {
+    let f = fake(w);
+    let tk = f.aps[1].ptk.as_ref().unwrap().tk;
+    let mut b = f.build(1, [0x88, 2], OWN, [8; 6], &[&[0, 0][..], &IP, &[n; 40]].concat());
+    b[22..24].copy_from_slice(&(sn << 4).to_le_bytes());
+    f.frame(&seal(&tk, 0, pn, &b));
+}
+/// Quello che esce verso il sistema: il numero dentro ogni trama.
+fn drain(w: &mut Card) -> Vec<u8> {
+    let mut out = [0u8; 1514];
+    std::iter::from_fn(|| w.recv(&mut out).map(|_| out[20])).collect()
+}
+/// Trama di azione dell'AP, cifrata con `pn`.
+fn action(w: &mut Card, body: &[u8], pn: Option<u64>) {
+    let f = fake(w);
+    let tk = f.aps[1].ptk.as_ref().unwrap().tk;
+    let b = f.build(1, [0xd0, 0], OWN, f.aps[1].bssid, body);
+    f.frame(&pn.map_or(b.clone(), |p| seal(&tk, 0, p, &b)));
+}
+fn last(w: &mut Card, id: (u8, u8, u8)) -> Vec<u8> {
+    fake(w).cmds.iter().rfind(|c| (c.0, c.1, c.2) == id).unwrap().5.clone()
+}
+const OPEN: [u8; 9] = [3, 0, 7, 3, 0x10, 0, 0, 0xe0, 0xff]; // priorità 0, 64 trame, dalla 4094
+
+#[test]
+fn ac_a_80_mhz() {
+    for wpa3 in [false, true] {
+        let mut w = quick(wpa3);
+        let p = w.plan();
+        assert_eq!((p.mode, p.width, p.center, p.streams(), p.top()), (Mode::Vht, 80, 42, 2, 866));
+        // Come Linux: due flussi a 80 MHz, intervallo corto, LDPC. Le velocità basse restano.
+        assert_eq!(last(&mut w, (2, 1, 0)), [0x94, 0, 0xf4, 1, 0x10, 0xf0, 0x3f, 0xff, 3, 0, 0, 0, 0, 0, 0, 0]);
+        let a = fake(&mut w).aps[1].got.iter().find(|g| g[0] == 0).unwrap().clone();
+        assert!(a.windows(2).any(|x| x == [45, 26]) && a.windows(2).any(|x| x == [191, 12]));
+        // La prima trama chiede i gruppi e va da sola, le altre in gruppo; descrittori come Linux.
+        let e = [&[9; 6], &OWN[..], &[8, 0], &[1; 1500]].concat();
+        fake(&mut w).sent.clear();
+        for i in 0..600 {
+            assert!(w.send(&e), "{i}");
+            assert!(drain(&mut w).is_empty());
+        }
+        let f = fake(&mut w);
+        assert_eq!(f.sent.iter().filter(|s| s.2[0] == 0xd0).count(), 1, "una richiesta sola");
+        let data: Vec<_> = f.sent.iter().filter(|s| s.2[0] == 0x88).collect();
+        assert_eq!(data.len(), 600);
+        for (i, s) in data.iter().enumerate() {
+            let w = |n: usize| u32::from_le_bytes(s.1[4 * n..4 * n + 4].try_into().unwrap());
+            let on = (i > 0) as u32;
+            assert_eq!([w(0), w(3), w(6), w(7), w(8)], [0x40_6880, i as u32 | on << 12, 0x1800, 0x4_0000 | on * 63, on * (5 << 18)], "{i}");
+            assert_eq!(u16::from_le_bytes([s.2[22], s.2[23]]) >> 4, i as u16);
+        }
+        assert_eq!(f.aps[1].got.last().unwrap()[24..], [&[0, 0], &IP[..6], &e[12..]].concat());
+        clean(&mut w);
+    }
+}
+
+#[test]
+fn gruppi_rifiutati_o_senza_risposta() {
+    let e = [&[9; 6], &OWN[..], &[8, 0], &[1; 100]].concat();
+    for (window, asks) in [(Some(0), 1), (None, 3), (Some(16), 1)] {
+        let mut w = quick(true);
+        fake(&mut w).aps[1].window = window;
+        fake(&mut w).sent.clear();
+        for _ in 0..10 {
+            assert!(w.send(&e));
+            assert!(drain(&mut w).is_empty());
+            fake(&mut w).now += 1_100_000;
+            fake(&mut w).data(1, [0xff; 6], [8; 6], &[1; 40]); // la rete è viva
+        }
+        assert_eq!(fake(&mut w).sent.iter().filter(|s| s.2[0] == 0xd0).count(), asks, "{window:?}");
+        let agg = fake(&mut w).sent.last().unwrap().1[28];
+        assert_eq!(agg, if window == Some(16) { 15 } else { 0 });
+        // L'AP non li vuole più.
+        let pn = fake(&mut w).aps[1].pn + 1;
+        action(&mut w, &[3, 2, 0, 0, 1, 0], Some(pn));
+        assert!(drain(&mut w).is_empty() && w.send(&e));
+        assert_eq!(fake(&mut w).sent.last().unwrap().1[28], 0);
+        assert!(w.link());
+        clean(&mut w);
+    }
+}
+
+#[test]
+fn gruppi_e_riordino() {
+    for wpa3 in [false, true] {
+        let mut w = quick(wpa3);
+        action(&mut w, &OPEN, wpa3.then_some(900));
+        assert_eq!(drain(&mut w), []);
+        let r = fake(&mut w).aps[1].got.last().unwrap().clone();
+        assert_eq!((r[0], r[1] & 0x40 != 0, &r[24..]), (0xd0, wpa3, &[3, 1, 7, 0, 0, 2, 0x10, 0, 0][..]));
+        assert_eq!(last(&mut w, (1, 12, 0)), [3, 0, 0xe0, 0xff, 0, 0, 0, 0]);
+        // Fuori ordine, attraverso il giro dei numeri: i numeri di pacchetto tornano in fila.
+        for (sn, p) in [(4095, 2), (1, 4), (0, 3), (4094, 1)] {
+            qos(&mut w, sn, p, p as u8);
+        }
+        assert_eq!(drain(&mut w), [1, 2, 3, 4]);
+        // Ripetuta, e una vecchia rimandata con un numero di sequenza nuovo.
+        qos(&mut w, 1, 4, 4);
+        qos(&mut w, 2, 4, 4);
+        assert_eq!(drain(&mut w), []);
+        // Ne manca una: si aspetta un decimo di secondo, poi si va avanti.
+        qos(&mut w, 4, 6, 6);
+        qos(&mut w, 5, 7, 7);
+        assert_eq!(drain(&mut w), []);
+        fake(&mut w).now += 101_000;
+        assert_eq!(drain(&mut w), [6, 7]);
+        // Trama contraffatta, con la chiave sbagliata o in chiaro: non sposta la finestra né prende il posto.
+        let f = fake(&mut w);
+        let mut b = f.build(1, [0x88, 2], OWN, [8; 6], &[&[0, 0][..], &IP, &[9; 40]].concat());
+        b[22..24].copy_from_slice(&(60u16 << 4).to_le_bytes());
+        f.frame(&seal(&[1; 16], 0, 500, &b));
+        f.frame(&b);
+        b[22..24].copy_from_slice(&(6u16 << 4).to_le_bytes());
+        f.frame(&b);
+        qos(&mut w, 6, 8, 8);
+        assert_eq!(drain(&mut w), [8]);
+        // Trame arrivate mentre si aspetta la risposta a un comando: messe da parte in ordine.
+        qos(&mut w, 8, 10, 10);
+        qos(&mut w, 7, 9, 9);
+        let _ = w.scan();
+        assert_eq!(drain(&mut w), [9, 10]);
+        // Chiusura: in chiaro con WPA3 non vale.
+        if wpa3 {
+            action(&mut w, &[3, 2, 0, 8, 1, 0], None);
+            assert_eq!(drain(&mut w), []);
+            assert_eq!(last(&mut w, (1, 12, 0))[0], 3);
+        }
+        action(&mut w, &[3, 2, 0, 8, 1, 0], wpa3.then_some(901));
+        assert_eq!(drain(&mut w), []);
+        assert_eq!(last(&mut w, (1, 12, 0)), [0; 8]);
+        qos(&mut w, 700, 60, 60);
+        assert_eq!(drain(&mut w), [60]);
+        // Due finestre al massimo; la terza si rifiuta. Uscendo si smontano.
+        for (tid, code) in [(1u8, 0), (2, 0), (3, 37)] {
+            action(&mut w, &[3, 0, 9, 2 | tid << 2, 0x10, 0, 0, 0, 0], wpa3.then_some(910 + tid as u64));
+            assert_eq!(drain(&mut w), []);
+            assert_eq!(fake(&mut w).aps[1].got.last().unwrap()[27], code, "priorità {tid}");
+        }
+        w.leave();
+        assert_eq!(last(&mut w, (1, 12, 0)), [4, 0, 0, 0, 0, 0, 0, 0]);
+        clean(&mut w);
     }
 }

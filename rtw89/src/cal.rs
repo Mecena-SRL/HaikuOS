@@ -5,6 +5,7 @@
 //! Sequenze e costanti da rtw89 di Linux (`rtw8852b_rfk.c`), Copyright(c) 2019-2020 Realtek
 //! Corporation, sotto licenza BSD-3-Clause (`rtw89/LICENSE-BSD`), riscritte. La scheda ha due
 //! percorsi radio uguali: i registri di B stanno 0x2000 (o 0x100) sopra quelli di A.
+use crate::bb::Chan;
 use crate::io::{Io, ALL, RF};
 use crate::rfk_tbl::*;
 use haiku_nicdrv::Hw;
@@ -283,25 +284,26 @@ impl<H: Hw> Io<H> {
         }
     }
 
-    /// Calibrazione I/Q di trasmissione e ricezione. `five`: banda 5 GHz. Ritorna i percorsi (bit)
+    /// Calibrazione I/Q di trasmissione e ricezione. Ritorna i percorsi (bit)
     /// in cui una prova è fallita: lì resta il filtro neutro.
-    pub fn iqk(&mut self, five: bool, ch: u8, times: u8) -> u8 {
+    pub fn iqk(&mut self, at: Chan, times: u8) -> u8 {
         self.pw(0x9fe0, ALL, 0);
         let mut bad = 0;
         for path in 0..PATHS {
-            bad |= (self.iqk_path(path, five, ch, times + path as u8) as u8) << path;
+            bad |= (self.iqk_path(path, at, times + path as u8) as u8) << path;
         }
         bad
     }
 
-    fn iqk_path(&mut self, path: usize, five: bool, ch: u8, times: u8) -> bool {
+    fn iqk_path(&mut self, path: usize, at: Chan, times: u8) -> bool {
+        let (five, bw) = (at.five(), at.bw());
         let p = path as u32;
         let o = p << 8;
         self.rf(path, 0x18, RF);
         self.pw(0x9fe0, 0xff00_0000, 0x2a);
         self.pw(0x9fe4, 0xf << (p * 16), five as u32);
-        self.pw(0x9fe4, 0xf0 << (p * 16), 0);
-        self.pw(0x9fe4, 0xff00 << (p * 16), ch as u32);
+        self.pw(0x9fe4, 0xf0 << (p * 16), bw);
+        self.pw(0x9fe4, 0xff00 << (p * 16), at.center as u32);
         let bb = KEEP_BB.map(|a| self.p(a, ALL));
         let rf = KEEP_RF.map(|a| self.rf(path, a, RF));
         self.put(&IQK_SET);
@@ -331,13 +333,13 @@ impl<H: Hw> Io<H> {
                 break;
             }
         }
-        let tx = self.tx_groups(path, five);
-        self.rx_clock();
+        let tx = self.tx_groups(path, five, bw);
+        self.rx_clock(at.width == 80);
         self.rfw(path, 0, 0xf0000, 0xc);
         self.rfw(path, 0x20, if five { 0x80 } else { 0x100 }, 1);
         let v = self.rf(path, 0x18, RF);
         self.rfw(path, 0x1f, RF, v);
-        let rx = self.rx_groups(path, five);
+        let rx = self.rx_groups(path, five, bw);
 
         for (i, f) in [coarse, fine, tx, rx].into_iter().enumerate() {
             self.pw(0x9fe0, 1 << (i as u32 + p * 4), f as u32);
@@ -373,14 +375,14 @@ impl<H: Hw> Io<H> {
     }
 
     /// Fa partire una prova e aspetta l'esito. Vero: fallita.
-    fn shot(&mut self, path: usize, k: Shot) -> bool {
+    fn shot(&mut self, path: usize, k: Shot, bw: u32) -> bool {
         let who = 1 << (4 + path as u32);
         let (hold, cmd) = match k {
             Shot::LokCoarse => (1, 0x108),
             Shot::LokFine => (1, 0x208),
             Shot::LokBuffer => (1, 0x308),
-            Shot::Tx => (0, 0x808),
-            Shot::Rx => (1, 0xb08),
+            Shot::Tx => (0, 0x808 + (bw << 8)),
+            Shot::Rx => (1, 0xb08 + (bw << 8)),
         };
         self.pw(0x5864, 1 << 29, hold);
         self.pw(0x8000, ALL, (cmd | who) + 1);
@@ -432,17 +434,17 @@ impl<H: Hw> Io<H> {
         self.rfw(path, 0x11, 0x70, if five { 4 } else { 6 });
         self.rfw(path, 0x11, 0x1f000, 0);
         self.pw(0x81cc + o, ALL, 9);
-        let coarse = self.shot(path, Shot::LokCoarse);
+        let coarse = self.shot(path, Shot::LokCoarse, 0);
         self.rfw(path, 0x11, 0x1f000, 0x12);
         self.pw(0x81cc + o, ALL, 0x24);
-        self.shot(path, Shot::LokBuffer);
+        self.shot(path, Shot::LokBuffer, 0);
         self.rfw(path, 0x11, 0x1f000, 0);
         self.pw(0x81cc + o, ALL, 9);
         self.pw(0x802c, 0xfff, 0x21);
-        let fine = self.shot(path, Shot::LokFine);
+        let fine = self.shot(path, Shot::LokFine, 0);
         self.rfw(path, 0x11, 0x1f000, 0x12);
         self.pw(0x81cc + o, ALL, 0x24);
-        self.shot(path, Shot::LokBuffer);
+        self.shot(path, Shot::LokBuffer, 0);
         let v = self.rf(path, 0x58, RF);
         let core = [v >> 15 & 0x1f, v >> 10 & 0x1f].iter().all(|x| (2..=0x1d).contains(x));
         let v = self.rf(path, 0xa, RF);
@@ -450,7 +452,7 @@ impl<H: Hw> Io<H> {
         (coarse, fine, !core || !buffer)
     }
 
-    fn tx_groups(&mut self, path: usize, five: bool) -> bool {
+    fn tx_groups(&mut self, path: usize, five: bool, bw: u32) -> bool {
         let (p, g) = (path as u32, &GROUPS[five as usize]);
         let o = p << 8;
         let mut any = false;
@@ -464,7 +466,7 @@ impl<H: Hw> Io<H> {
             self.pw(0x8154 + o, 4, 0);
             self.pw(0x8154 + o, 3, i as u32);
             self.pw(0x8010, 0xff, 0);
-            let bad = self.shot(path, Shot::Tx);
+            let bad = self.shot(path, Shot::Tx, bw);
             self.pw(0x9fe0, 1 << (8 + i as u32 + p * 4), bad as u32);
             any |= bad;
         }
@@ -472,7 +474,7 @@ impl<H: Hw> Io<H> {
         any
     }
 
-    fn rx_groups(&mut self, path: usize, five: bool) -> bool {
+    fn rx_groups(&mut self, path: usize, five: bool, bw: u32) -> bool {
         let (p, g) = (path as u32, &GROUPS[five as usize]);
         let o = p << 8;
         let mut any = false;
@@ -484,7 +486,7 @@ impl<H: Hw> Io<H> {
             self.pw(0x8154 + o, 0x100, 1);
             self.pw(0x8154 + o, 0x10, 0);
             self.pw(0x8154 + o, 7, i as u32);
-            let bad = self.shot(path, Shot::Rx);
+            let bad = self.shot(path, Shot::Rx, bw);
             self.pw(0x9fe0, 1 << (16 + i as u32 + p * 4), bad as u32);
             any |= bad;
         }
@@ -493,8 +495,8 @@ impl<H: Hw> Io<H> {
         any
     }
 
-    /// Orologi di ricezione a 20 MHz.
-    fn rx_clock(&mut self) {
+    /// Orologi di ricezione; a 80 MHz vanno al doppio.
+    fn rx_clock(&mut self, double: bool) {
         self.pw(0x12b8, 1 << 30, 1);
         self.pw(0x32b8, 1 << 30, 1);
         self.us(1);
@@ -505,15 +507,16 @@ impl<H: Hw> Io<H> {
         self.us(1);
         self.pw(0x32c, 0xffff_0000, 0xa041);
         for a in [0x12a0, 0x32a0] {
-            self.pw(a, 0x70000, 1);
+            self.pw(a, 0x70000, 1 + double as u32);
             self.pw(a, 0x80000, 1);
         }
         self.pw(0x700, 1 << 24, 1);
-        self.pw(0x700, 3 << 25, 0);
+        self.pw(0x700, 3 << 25, double as u32);
     }
 
-    /// Canale e larghezza (20 MHz) nella radio, con l'aggancio dell'oscillatore.
-    pub fn rf_channel(&mut self, ch: u8) {
+    /// Canale e larghezza nella radio, con l'aggancio dell'oscillatore.
+    pub fn rf_channel(&mut self, at: Chan) {
+        let ch = at.center;
         let word = |v: u32| {
             let v = v & !(0x30000 | 0xf000 | 0x300 | 0xff) | ch as u32 | 0x1000;
             v | if ch > 14 { 0x10100 } else { 0 }
@@ -531,13 +534,13 @@ impl<H: Hw> Io<H> {
             self.rfw(path, 0xcf, 1, 1);
         }
         for (path, a) in [(0, 0x18), (1, 0x18), (0, 0x10018), (1, 0x10018)] {
-            let v = self.rf(path, a, RF) & !0xfc00 | 0xc00 | 0x1000;
+            let v = self.rf(path, a, RF) & !0xfc00 | (3 - at.bw()) << 10 | 0x1000;
             self.rfw(path, a, RF, v);
         }
         for path in 0..PATHS {
             self.rfw(path, 0xee, 4, 1);
             self.rfw(path, 0x33, 0x1f, 0x12);
-            self.rfw(path, 0x3f, 0x3f, 0x1b);
+            self.rfw(path, 0x3f, 0x3f, 0x1b - 8 * at.bw());
             self.rfw(path, 0xee, 4, 0);
         }
     }
@@ -645,9 +648,11 @@ impl<H: Hw> Io<H> {
         for (path, t) in t.iter().enumerate() {
             let o = 0x5800 + ((path as u32) << 13);
             let trim = t.trim[trim] as i32;
-            for (regs, v) in [(&[0x58, 0x60][..], t.cck[cck]), (&[0x38, 0x40, 0x48, 0x50, 0x28, 0x30], t.ofdm[ofdm])] {
+            // Un centro a cavallo di due gruppi ne prende la media.
+            let ofdm = if ch > 14 && (ch - if ch > 144 { 149 } else { 36 }) % 8 > 4 { (t.ofdm[ofdm] as i32 + t.ofdm[ofdm + 1] as i32) / 2 } else { t.ofdm[ofdm] as i32 };
+            for (regs, v) in [(&[0x58, 0x60][..], t.cck[cck] as i32), (&[0x38, 0x40, 0x48, 0x50, 0x28, 0x30], ofdm)] {
                 for r in regs {
-                    self.pw(o + r, 0x3ff000, (v as i32 + trim) as u32);
+                    self.pw(o + r, 0x3ff000, (v + trim) as u32);
                 }
             }
         }

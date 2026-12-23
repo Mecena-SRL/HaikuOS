@@ -280,6 +280,17 @@ pub enum Ask {
     /// L'AP vuole mandarci gruppi per `tid`, da `first`. Va risposto con [`BlockAck::answer`].
     Open { tid: u8, first: u16, token: u8, params: u16 },
     Close { tid: u8 },
+    /// Risposta a [`request`]: finestra concessa da chi riceve, 0 se rifiuta.
+    Granted { tid: u8, token: u8, window: u16 },
+    /// L'AP non riceve più i nostri gruppi.
+    Stop { tid: u8 },
+}
+
+/// Corpo della richiesta di mandare gruppi per `tid`, a partire dal numero `first`.
+pub fn request(token: u8, tid: u8, first: u16) -> [u8; 9] {
+    // Un pacchetto per trama, conferma immediata.
+    let (p, s) = ((2 | (tid as u16) << 2 | WINDOW << 6).to_le_bytes(), (first << 4).to_le_bytes());
+    [3, 0, token, p[0], p[1], 0, 0, s[0], s[1]]
 }
 
 /// Corpo di una trama di azione (dopo i 24 byte d'intestazione).
@@ -289,10 +300,16 @@ pub fn ask(b: &[u8]) -> Option<Ask> {
             let params = u16::from_le_bytes([a, c]);
             Some(Ask::Open { tid: (params >> 2 & 15) as u8, first: u16::from_le_bytes([s, t]) >> 4, token, params })
         }
-        // Solo se chiude chi trasmette (bit 11): le nostre verso l'AP le tiene la scheda.
+        [3, 1, token, s, t, a, c, ..] => {
+            let p = u16::from_le_bytes([a, c]);
+            let window = if [s, t] == [0, 0] { (p >> 6).min(WINDOW) } else { 0 };
+            Some(Ask::Granted { tid: (p >> 2 & 15) as u8, token, window })
+        }
+        // Chi chiude: chi trasmette (bit 11) o chi riceve.
         [3, 2, a, c, ..] => {
             let p = u16::from_le_bytes([a, c]);
-            (p & 1 << 11 != 0).then_some(Ask::Close { tid: (p >> 12) as u8 })
+            let tid = (p >> 12) as u8;
+            Some(if p & 1 << 11 != 0 { Ask::Close { tid } } else { Ask::Stop { tid } })
         }
         _ => None,
     }

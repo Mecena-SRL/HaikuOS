@@ -41,4 +41,7 @@ impl Radio for Rtw<'static, Cage<KHw>> {
     fn lascia(&mut self) {
         self.leave()
     }
+    fn modo(&self) -> haiku_wifi::ht::Plan {
+        self.plan()
+    }
 }

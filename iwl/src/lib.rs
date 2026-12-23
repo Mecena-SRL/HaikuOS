@@ -444,8 +444,10 @@ impl<'f, H: Hw> Iwl<'f, H> {
         let secure = fc1 & 0x40 != 0;
         let ours = p[4] & 1 == 0;
         let tid = if qos { p[24] & 7 } else { 0 };
+        // Con le chiavi una trama in chiaro è falsa, o un messaggio 3 ripetuto: non sposta la finestra.
+        let fair = secure || self.join.as_ref().is_none_or(|j| j.tk.is_none());
         // Le trame vuote (bit 0x40) hanno una numerazione loro.
-        let turn = (qos && ours && fc0 & 0x40 == 0).then(|| {
+        let turn = (qos && ours && fair && fc0 & 0x40 == 0).then(|| {
             let r = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
             let known = self.windows.get((r >> 24 & 0x7f) as usize).is_some_and(|w| *w == Some(tid));
             (tid, u16::from_le_bytes([p[22], p[23]]) >> 4, known.then_some(r as u16 & 0xfff))
@@ -728,7 +730,8 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// L'AP vuole mandare trame a gruppi, o smette.
     fn groups(&mut self, a: Ask, secure: bool) -> Result<(), Error> {
         let old = |w: &Option<u8>, tid| *w == Some(tid);
-        let (Ask::Open { tid, .. } | Ask::Close { tid }) = a;
+        // I gruppi verso l'AP li contratta il firmware.
+        let (Ask::Open { tid, .. } | Ask::Close { tid }) = a else { return Ok(()) };
         if let Some(i) = self.windows.iter().position(|w| old(w, tid)) {
             self.windows[i] = None;
             self.ba.close(tid);

@@ -1,9 +1,40 @@
-//! Banda base: tabelle del file, guadagni, canale e percorsi delle antenne. Solo canali da 20 MHz.
+//! Banda base: tabelle del file, guadagni, canale e percorsi delle antenne.
 //! Registri e valori dal driver rtw89 di Linux (BSD-3-Clause, vedi `LICENSE-BSD`).
 use crate::efuse::Efuse;
 use crate::file::{File, Table};
 use crate::io::{Io, ALL};
 use haiku_nicdrv::Hw;
+
+/// Canale su cui si lavora: quello dell'AP (da 20 MHz) e quello largo che lo contiene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chan {
+    pub ch: u8,
+    /// Centro del canale largo; uguale a `ch` a 20 MHz.
+    pub center: u8,
+    /// 20, 40 o 80 MHz.
+    pub width: u8,
+}
+
+impl Chan {
+    pub fn narrow(ch: u8) -> Self {
+        Chan { ch, center: ch, width: 20 }
+    }
+    pub fn five(&self) -> bool {
+        self.ch > 14
+    }
+    /// Larghezza come la contano i registri: 0, 1, 2.
+    pub fn bw(&self) -> u32 {
+        (self.width / 40) as u32
+    }
+    /// Posto del canale da 20 in quello largo: dispari sopra il centro, pari sotto, dal più vicino.
+    pub fn slot(&self) -> u32 {
+        match self.width {
+            20 => 0,
+            _ if self.ch > self.center => (self.ch - self.center) as u32 >> 1,
+            _ => (self.center - self.ch) as u32 / 2 + 1,
+        }
+    }
+}
 
 /// Guadagni di taratura, dal file: per banda (2.4, 5 bassa, 5 media, 5 alta) e percorso.
 #[derive(Clone, Copy, Default)]
@@ -195,14 +226,16 @@ impl<H: Hw> Io<H> {
     }
 
     /// Canale nel controllore e nella banda base (la radio: `rf_channel`).
-    pub fn bb_channel(&mut self, ch: u8, g: &Gains, e: &Efuse) {
-        let two = ch <= 14;
-        self.clr8(0xc010, 3);
-        self.w32(0xc088, 0);
+    pub fn bb_channel(&mut self, at: Chan, g: &Gains, e: &Efuse) {
+        let (ch, two, slot) = (at.center, !at.five(), at.slot());
+        self.mask8(0xc010, 3, at.bw() as u8);
+        // Dove trasmettere le trame da 20 e da 40 MHz dentro il canale largo.
+        let half = if at.width == 80 { 10 - (at.ch > ch) as u32 } else { 0 };
+        self.w32(0xc088, slot | half << 4);
         if two {
             self.set8(0xc628, 0x10);
             self.clr8(0xc628, 3);
-            let i = (ch.max(1) - 1) as usize;
+            let i = (at.ch.clamp(1, 14) - 1) as usize;
             self.pw(0x23b0, 0x7_ffff, SCO_BARKER[i]);
             self.pw(0x23b4, 0x7_ffff, SCO_CCK[i]);
         } else {
@@ -226,12 +259,14 @@ impl<H: Hw> Io<H> {
         self.gain_offset(ch, g, e);
         self.rpl(b, g);
 
-        // 20 MHz.
-        self.pw(0x49c0, 3 << 30, 0);
+        self.pw(0x49c0, 3 << 30, at.bw());
         self.pw(0x49c4, 0x3000, 0);
-        self.pw(0x49c4, 0xf00, 0);
+        self.pw(0x49c4, 0xf00, slot);
         self.pw(0x12ac, 0xff_f000, 0x333);
         self.pw(0x32ac, 0xff_f000, 0x333);
+        if at.width == 40 {
+            self.pw(0x237c, 1, (slot == 1) as u32);
+        }
         for (adc, wide) in [(0xc0ec, 0xc0e4), (0xc1ec, 0xc1e4)] {
             self.pw(adc, 0x6000, 0);
             self.pw(wide, 0x30, 2);
@@ -253,10 +288,18 @@ impl<H: Hw> Io<H> {
                 self.pw(a, m, 0);
             }
         }
-        self.pw(0x734, 0xff_0000, code(ch));
-        self.pw(0x46f8, 0x1000, 0);
-        self.pw(0x47b8, 0x1000, 0);
-        self.pw(0x4440, 1 << 31, 0);
+        self.pw(0x734, 0xff_0000, code(at.ch));
+        // Ai bordi del canale largo si riconosce chi trasmette appena fuori (5 MHz).
+        let edge = at.width == 40 || slot >= 3;
+        for a in [0x46f8, 0x47b8] {
+            if edge {
+                self.pw(a, 0x3f, 4);
+                self.pw(a, 0x100, slot & 1);
+                self.pw(a, 0x40, !slot & 1);
+            }
+            self.pw(a, 0x1000, edge as u32);
+        }
+        self.pw(0x4440, 1 << 31, edge as u32);
         self.bb_reset();
     }
 

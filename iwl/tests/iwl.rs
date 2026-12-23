@@ -495,6 +495,14 @@ fn gruppi_e_riordino() {
         qos(&mut w, 1, 4, 4, Some(2));
         qos(&mut w, 2, 4, 4, Some(3));
         assert_eq!(drain(&mut w), []);
+        // Una falsa in chiaro non prende il posto di quella vera.
+        let f = fake(&mut w);
+        let mut b = f.frame([0x88, 2], OWN, [8; 6], &[&[0, 0, 0xaa, 0xaa, 3, 0, 0, 0, 8, 0][..], &[9; 40]].concat());
+        for sn in [60u16, 3] {
+            b[22..24].copy_from_slice(&(sn << 4).to_le_bytes());
+            f.air(&b, None);
+        }
+        assert_eq!(drain(&mut w), []);
         // Ne manca una: la scheda dice di non aspettarla, con la trama dopo o con un avviso.
         qos(&mut w, 4, 6, 6, Some(3));
         assert_eq!(drain(&mut w), []);

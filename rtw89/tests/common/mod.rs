@@ -26,6 +26,10 @@ pub struct Ap {
     /// Quante volte ripetere il messaggio 3.
     pub repeat_m3: u32,
     pub mute: bool,
+    /// Elementi 802.11n/ac e priorità, nel beacon e nella risposta di associazione.
+    pub fast: Vec<u8>,
+    /// Trame al massimo nei gruppi che accetta; 0: rifiuta, `None`: tace.
+    pub window: Option<u16>,
     pub authed: bool,
     /// Trame per lui, decifrate.
     pub got: Vec<Vec<u8>>,
@@ -49,6 +53,8 @@ impl Ap {
             pmk: [0; 32],
             repeat_m3: 1,
             mute: false,
+            fast: vec![],
+            window: Some(64),
             authed: false,
             got: vec![],
             seen: 0,
@@ -330,6 +336,7 @@ impl Fake {
         if !a.password.is_empty() {
             b.extend(a.akm().rsn_ie());
         }
+        b.extend(&a.fast);
         self.build(i, [0x80, 0], [0xff; 6], a.bssid, &b)
     }
 
@@ -361,7 +368,7 @@ impl Fake {
             let tk = self.aps[i].ptk.as_ref().expect("cifrata senza chiavi").tk;
             let ((a, b), pn) = ccmp::decrypt(&tk, Some(self.aps[i].seen), &mut f).expect("trama cifrata male");
             self.aps[i].seen = pn;
-            f = [&d[..24], &f[a..b]].concat();
+            f = [&d[..a - 8], &f[a..b]].concat();
         }
         self.aps[i].got.push(f.clone());
         if self.aps[i].mute {
@@ -396,7 +403,7 @@ impl Fake {
             }
             0x00 => {
                 assert!(self.aps[i].authed);
-                let r = self.build(i, [0x10, 0], OWN, bssid, &[1, 0, 0, 0, 1, 0xc0]);
+                let r = self.build(i, [0x10, 0], OWN, bssid, &[&[1, 0, 0, 0, 1, 0xc0][..], &self.aps[i].fast].concat());
                 self.frame(&r);
                 if !self.aps[i].password.is_empty() {
                     // Subito il messaggio 1, mentre il driver manda ancora comandi.
@@ -422,6 +429,16 @@ impl Fake {
                     let igtk = Igtk { id: 4, ipn: 7, key: [0x22; 16] };
                     let k = ap::msg3_igtk(&mut m, 5 - ap.repeat_m3 as u64, &[0xa7; 32], &p, &ap.gtk, ap.wpa3.then_some(&igtk));
                     let r = self.build(i, [0x08, 2], OWN, bssid, &e(&m[..k]));
+                    self.frame(&r);
+                }
+            }
+            // Vogliamo mandargli gruppi.
+            0xd0 if f[24..26] == [3, 0] => {
+                assert_eq!(d[1] & 0x40 != 0, self.aps[i].wpa3, "protetta solo con WPA3");
+                if let Some(w) = self.aps[i].window {
+                    let p = (2 | w << 6).to_le_bytes();
+                    let r = self.build(i, [0xd0, 0], OWN, bssid, &[3, 1, f[26], if w == 0 { 37 } else { 0 }, 0, p[0], p[1], 0, 0]);
+                    let r = if self.aps[i].wpa3 { self.seal(i, r) } else { r };
                     self.frame(&r);
                 }
             }
