@@ -15,7 +15,7 @@ import sys
 
 SECTOR = 512
 IMG_SIZE = 46 * 1024 * 1024
-FS_LBA = 90112  # il kernel (studio, font TTF, scrivania, app isolate) ha spazio fino a 44 MB, come nella ISO
+FS_LBA = 90112  # il kernel non compresso (BIOS, prove) ha spazio fino a 44 MB
 SAVE_LBA = 91440  # area salvataggi (vedi kernel/src/storage.rs): i file devono finire prima
 
 s1_path, s2_path, k_path, out_path = sys.argv[1:5]

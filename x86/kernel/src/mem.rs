@@ -62,9 +62,9 @@ fn first_free_page() -> usize {
     end.max(0x10_0000).div_ceil(4096)
 }
 
-/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 48 MB e lascia a
+/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
-const FW_BASE: usize = 0x0300_0000;
+const FW_BASE: usize = 0x0500_0000;
 const FW_MAX: usize = 0x0040_0000;
 
 /// (indirizzo, byte) dell'archivio firmware, se il loader l'ha lasciato.
@@ -75,9 +75,9 @@ pub fn fw_module() -> Option<(usize, usize)> {
     (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
 }
 
-/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 52 MB e lascia a 0x6A0
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 84 MB e lascia a 0x6A0
 /// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
-const UC_BASE: usize = 0x0340_0000;
+const UC_BASE: usize = 0x0540_0000;
 const UC_MAX: usize = 0x00A0_0000;
 
 pub fn ucode_module() -> Option<&'static [u8]> {
@@ -108,9 +108,9 @@ pub fn keep_ucode(u: &[u8]) -> Option<usize> {
 }
 
 /// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
-/// 100 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
+/// 132 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
 pub fn inst_module() -> Option<&'static [u8]> {
-    const BASE: usize = 0x0640_0000;
+    const BASE: usize = 0x0840_0000;
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x688);
@@ -144,7 +144,7 @@ pub fn init_phys() -> usize {
                 continue;
             }
             let first = (base as usize).div_ceil(4096).max(low);
-            // Sopra 64 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
+            // Sopra 96 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
             let end = ((base + len) as usize / 4096).min(Phys::PAGES).min(PHYS_TOP / 4096);
             // Tra un buco e l'altro (quello che manca è (0, 0)).
             let mut a = first;
@@ -192,12 +192,12 @@ struct HeapMem([u8; HEAP_SIZE]);
 static mut HEAP_MEM: HeapMem = HeapMem([0; HEAP_SIZE]);
 static mut HEAP: haiku_memcore::Arena = haiku_memcore::Arena::new();
 
-/// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 64 MB in su ci sono
-/// il buffer di lavoro del framebuffer (64..97 MB) e l'heap grande (128 MB in su).
-const PHYS_TOP: usize = 0x0400_0000;
-/// Heap grande della scrivania (compositore, sfondo, miniature): 160 MB da 128 MB,
+/// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 96 MB in su ci sono
+/// il buffer di lavoro del framebuffer (96..129 MB) e l'heap grande (160 MB in su).
+const PHYS_TOP: usize = 0x0600_0000;
+/// Heap grande della scrivania (compositore, sfondo, miniature): 160 MB da 160 MB,
 /// usato solo se la mappa BIOS dichiara quella RAM utilizzabile (QEMU: `-m 512M`).
-const BIG_HEAP: usize = 0x0800_0000;
+const BIG_HEAP: usize = 0x0a00_0000;
 const BIG_HEAP_SIZE: usize = 160 << 20;
 
 /// True se la RAM tra `a` e `b` è tutta in una voce utilizzabile della mappa BIOS.

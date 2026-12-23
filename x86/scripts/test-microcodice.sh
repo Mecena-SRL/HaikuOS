@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 D=build/ucode; rm -rf "$D"; mkdir -p "$D/iso/boot/grub"
 [ "${1:-}" = --no-build ] || KERNEL_FEATURES=prova-microcodice bash scripts/build.sh >build/ucode-build.log 2>&1 || { echo "FALLITO build"; tail -5 build/ucode-build.log; exit 1; }
-nasm -f elf32 boot/loader.asm -o "$D/loader.o" && ld -m elf_i386 -Ttext 0x2c00000 -e _start -o "$D/iso/boot/loader.elf" "$D/loader.o" || exit 1
+nasm -f elf32 boot/loader.asm -o "$D/loader.o" && ld -m elf_i386 -Ttext 0x4c00000 -e _start -o "$D/iso/boot/loader.elf" "$D/loader.o" || exit 1
 cp build/kernel.bin "$D/iso/boot/"
 tar --format=ustar -cf "$D/iso/boot/ucode.tar" -C ../firmware --exclude='*.md' microcode
 tar --format=ustar -cf "$D/iso/boot/nvfw.tar" -C ../firmware --exclude='*.md' ath9k_htc amdgpu nvidia

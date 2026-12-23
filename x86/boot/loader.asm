@@ -1,18 +1,21 @@
 ; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
-; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
+; Copia il kernel a 0x100000 (se è compresso LZ4, come in ISO, disco installato e aggiornamenti, lo scioglie lì),
+; scrive le info grafiche a 0x600 (formato di fb.rs),
 ; copia il modulo coi firmware delle schede, "nvfw", a FW_DST con info a 0x630,
 ; copia l'eventuale archivio del microcodice "ucod" a UC_DST con info a 0x6A0 (docs/microcode.md),
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
-FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
+K_TOP equ 0x04c00000                               ; 76 MB: qui sta il loader (-Ttext), il kernel finisce prima
+LZ4_MAGIC equ 0x184C2102                           ; `lz4 -l`: poi blocchi (u32 byte, dati)
+FW_DST equ 0x05000000                              ; firmware a 80 MB (mem.rs non lo dà all'allocatore)
 FW_MAX equ 0x00400000
-UC_DST equ 0x03400000                              ; microcodice a 52 MB (mem.rs lo tiene fuori dall'allocatore)
+UC_DST equ 0x05400000                              ; microcodice a 84 MB (mem.rs lo tiene fuori dall'allocatore)
 UC_MAX equ 0x00A00000
-IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB, fino all'heap grande a 128
+IN_DST equ 0x08400000                              ; archivio d'installazione a 132 MB, fino all'heap grande a 160
 IN_MAX equ 0x01c00000
-TMP_MIN equ 0x08000000                             ; oltre le destinazioni di tutti i moduli
+TMP_MIN equ 0x0a000000                             ; oltre le destinazioni di tutti i moduli
 
 section .text
 align 8
@@ -221,9 +224,20 @@ _start:
     cmp ebp, 1
     jne halt
 
+    ; Kernel compresso: non va a 0x100000 ma subito sotto il loader, e da lì si scioglie in basso.
+    ; L'immagine sciolta (fino a ~50 MB) non raggiunge i byte compressi.
+    mov esi, [mod_start]
+    cmp dword [esi], LZ4_MAGIC
+    jne mods
+    mov eax, K_TOP
+    sub eax, [mod_end]
+    add eax, esi                                   ; K_TOP - byte compressi
+    and eax, 0xFFFFF000
+    mov [k_dst], eax
+
     ; Copia dei moduli. GRUB li mette dove vuole: una copia aspetta finché la sua destinazione tocca
     ; l'origine di un'altra ancora da fare. Se si aspettano a vicenda, il primo della tabella passa da una
-    ; zona libera sopra 128 MB; senza zona si rinuncia a lui. Il kernel, ultimo, non si salta mai.
+    ; zona libera sopra 160 MB; senza zona si rinuncia a lui. Il kernel, ultimo, non si salta mai.
 mods:
     xor ebp, ebp                                   ; ebp = copie fatte in questo giro
     xor edx, edx                                   ; edx = primo in attesa da spostare (1: nessuno da spostare)
@@ -263,6 +277,10 @@ mods:
     push dword [ebx + 20]
     pop dword [eax]
 .copy:
+    cmp ebx, mod_start
+    jne .move
+    mov [k_len], ecx
+.move:
     call memmove
     inc ebp
 .drop:
@@ -349,6 +367,15 @@ mods:
     mov dword [edx + 4], 0
     jmp mods
 .done:
+    mov esi, [k_dst]
+    cmp esi, 0x100000
+    je .paged
+    mov ebp, esi
+    add ebp, [k_len]                               ; ebp = fine dei dati compressi
+    add esi, 4
+    mov edi, 0x100000
+    call unlz4
+.paged:
 
     ; tabelle di pagina: PML4 0x1000, PDPT 0x2000, PD 0x3000..0x6FFF.
     ; Identità su 0..4 GB con pagine da 2 MB (copre il framebuffer, es. QEMU/OVMF a 0x80000000).
@@ -413,6 +440,51 @@ boot32:
 halt:
     hlt
     jmp halt
+
+; LZ4 "legacy": da esi (dopo il magic) a edi, fino a ebp. Un blocco è una fila di sequenze:
+; token, letterali, poi (se il blocco non è finito) distanza a 16 bit e lunghezza della copia.
+unlz4:
+    cld
+.block:
+    cmp esi, ebp
+    jae .ret
+    lodsd
+    lea ebx, [esi + eax]                           ; ebx = fine del blocco
+.seq:
+    xor eax, eax
+    lodsb
+    mov edx, eax                                   ; token
+    shr eax, 4
+    call .len
+    rep movsb
+    cmp esi, ebx
+    jae .block
+    xor eax, eax
+    lodsw
+    push eax                                       ; distanza
+    mov eax, edx
+    and eax, 15
+    call .len
+    add ecx, 4
+    pop eax
+    push esi
+    mov esi, edi
+    sub esi, eax
+    rep movsb
+    pop esi
+    jmp .seq
+.len:                                              ; eax = mezzo token -> ecx = lunghezza
+    mov ecx, eax
+    cmp al, 15
+    jne .ret
+.more:
+    xor eax, eax
+    lodsb
+    add ecx, eax
+    cmp al, 255
+    je .more
+.ret:
+    ret
 
 ; copia ecx byte da esi a edi, all'indietro se le aree si sovrappongono
 memmove:
@@ -486,10 +558,12 @@ in_end:    dd 0, IN_DST, IN_MAX, 0x680, 'INST'
 fw_start:  dd 0
 fw_end:    dd 0, FW_DST, FW_MAX, 0x630, 'NVFW'
 mod_start: dd 0
-mod_end:   dd 0, 0x100000, 0x7fffffff, 0, 0
+mod_end:   dd 0
+k_dst:     dd 0x100000, 0x7fffffff, 0, 0
 mod_end_tab:
 
 section .bss
 align 4
 k32_start: resd 1
 k32_end:   resd 1
+k_len:     resd 1
