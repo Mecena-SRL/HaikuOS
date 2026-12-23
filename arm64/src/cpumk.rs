@@ -21,7 +21,7 @@ use haiku_mk::userland::MAX_APPS;
 use crate::puts;
 
 type Link = Chan<CpuMk, { haiku_cpu::pkg::MSG }, 2>;
-const N: usize = 8;
+const N: usize = crate::smp::CPUS;
 const DTB: usize = 0x4000_0000;
 
 macro_rules! id_reg {
@@ -61,7 +61,7 @@ fn fp(f: &Arm64) -> u32 {
     feat::fingerprint(&[w as u32, (w >> 32) as u32, (w >> 64) as u32, (w >> 96) as u32])
 }
 
-/// Risposte dei core, per indice logico (MPIDR Aff0 su QEMU virt, come `smp::start`).
+/// Risposte dei core, per indice logico (`core_id`).
 static MPIDR: [AtomicU64; N] = [const { AtomicU64::new(u64::MAX) }; N];
 static MIDR: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
 static FP: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
@@ -71,13 +71,24 @@ fn probe(_: usize) -> usize {
     if c < N {
         FP[c].store(fp(&features()), Ordering::SeqCst);
         MIDR[c].store(id_reg!("MIDR_EL1") as u32, Ordering::SeqCst);
-        MPIDR[c].store(id_reg!("MPIDR_EL1") & 0xFF_00FF_FFFF, Ordering::SeqCst);
+        MPIDR[c].store(crate::gic::affinity(), Ordering::SeqCst);
     }
     1
 }
 
 fn dec(v: u32) {
     haiku_cpu::boot::dec(v, &mut puts);
+}
+
+/// Le CPU del device tree, al massimo `dt::MAX_DT_CPUS`. Vuoto se non c'è. Dopo `heap::init`.
+pub fn dt_cpus() -> Vec<DtCpu> {
+    let mut v = alloc::vec![DtCpu::default(); dt::MAX_DT_CPUS];
+    // SAFETY: il DTB sta all'inizio della RAM (QEMU virt), mappato; lunghezza dall'intestazione.
+    let n = haiku_mk::fdt::total_size(unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) })
+        .filter(|n| *n <= 1 << 20)
+        .map_or(0, |n| dt::cpus(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }, &mut v));
+    v.truncate(n);
+    v
 }
 
 /// Scoperta, federazione e prova del canale col monolite. Dopo `smp::start`.
@@ -116,12 +127,8 @@ pub fn init(cores: u32) {
 
     // Device tree: posizione (cpu-map), nodo NUMA, capacità.
     // Strutture grandi sullo heap: la pila del core di avvio è piccola (linker.ld).
-    let mut dts = Box::new([DtCpu::default(); dt::MAX_DT_CPUS]);
-    // SAFETY: il DTB sta all'inizio della RAM (QEMU virt), mappato; lunghezza dall'intestazione.
-    let nd = haiku_mk::fdt::total_size(unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) })
-        .filter(|n| *n <= 1 << 20)
-        .map_or(0, |n| dt::cpus(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }, &mut dts[..]));
-    let dts = &dts[..nd];
+    let dts = &dt_cpus()[..];
+    let nd = dts.len();
     let mut t = Box::new(Topology::new());
     let mut nodes = 1u8;
     let mut mapped = 0;

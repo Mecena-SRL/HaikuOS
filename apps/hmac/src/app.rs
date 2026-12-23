@@ -128,6 +128,8 @@ unsafe fn take(e: Ev) {
         }
         Ev::Wheel(x, y) => if OVER != 0 { send(Event { kind: 22, who: win(OVER).number, at: here(OVER), by: (x / 10.0, y / 10.0), ..Event::default() }) },
         Ev::Key(k, down) => press(k, down, false),
+        Ev::Menus => menu::publish(true),
+        Ev::Chosen(n) => menu::chosen(n),
     }
 }
 /// Mentre c'è un menu aperto il puntatore si sposta e i bottoni si alzano lo stesso.

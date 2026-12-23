@@ -9,7 +9,7 @@ one() { # nome, versione attesa, opzioni della macchina
   local log=build-gic-$1.log; rm -f "$log"
   (sleep 3; printf 'K'; sleep 9) | timeout 14 qemu-system-aarch64 -M virt,$3 -cpu max -smp 4 -m 256M -nographic \
     -kernel target/aarch64-unknown-none/release/haiku-arm64 >"$log" 2>&1
-  for pat in "\[ok\] $2" "RX:K" "timer con interrupt: 3 tick" "core attivi: 4" "prelazione in EL0: 2 app infinite" "app infinita sul core 1 fermata" "scheduler: 3 core pesanti"; do
+  for pat in "\[ok\] $2" "RX:K" "timer con interrupt: 3 tick" "core attivi: 4" "prelazione in EL0: 2 app infinite" "app infinita fermata alla chiusura" "scheduler: 3 core pesanti"; do
     if grep -qE "$pat" "$log" <(perl -0pe 's/RX:K\r*\n//' "$log"); then echo "OK    $1: $pat"; else echo "FALLITO $1: $pat"; fail=1; fi
   done
   if grep -qE "ERRORE|ECCEZIONE|PANIC" "$log"; then echo "FALLITO $1: errori nel registro"; fail=1; fi

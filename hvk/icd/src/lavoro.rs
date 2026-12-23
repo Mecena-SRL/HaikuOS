@@ -136,6 +136,12 @@ impl Pagine {
         let p = unsafe { mmap(std::ptr::null_mut(), quante, 3, 0x4022, -1, 0) };
         (p as isize != -1).then_some(Pagine(p, quante))
     }
+    /// Le pagine di un file che guarda anche qualcun altro.
+    pub fn comuni(file: i32, quante: usize) -> Option<Pagine> {
+        // SAFETY: pagine nuove; MAP_SHARED.
+        let p = unsafe { mmap(std::ptr::null_mut(), quante, 3, 1, file, 0) };
+        (p as isize != -1).then_some(Pagine(p, quante))
+    }
     /// Le ridà al sistema: chi le tocca di nuovo le trova a zero.
     pub fn svuota(&self, da: usize, quante: usize) {
         // SAFETY: dentro le nostre pagine; MADV_DONTNEED.

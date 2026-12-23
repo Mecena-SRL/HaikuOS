@@ -73,7 +73,7 @@ pub fn init(g: Option<Gic>) -> bool {
 }
 
 /// Indirizzo di affinità del core: Aff3 in 39:32, Aff2..0 in 23:0.
-fn affinity() -> u64 {
+pub fn affinity() -> u64 {
     let m: u64;
     // SAFETY: registro ID.
     unsafe { asm!("mrs {}, mpidr_el1", out(reg) m, options(nomem, nostack)) };
@@ -177,6 +177,9 @@ pub fn id(iar: u32) -> u32 {
 }
 
 pub fn eoi(iar: u32) {
+    if (1020..1024).contains(&id(iar)) {
+        return; // nessun interrupt vero da chiudere
+    }
     if !V3.load(Relaxed) {
         return w32(GICC.load(Relaxed) + 0x10, iar);
     }

@@ -180,8 +180,11 @@ impl Shell {
             return self.prepara(cx);
         }
         if self.sh.radio.is_some() {
+            // Anche il numero da scrivere per abbinare una tastiera è una novità.
+            let testo = |s: &Sh| s.radio.as_ref().map(|r| r.testo.clone());
+            let prima = testo(&self.sh);
             let v = self.sh.radio_tick(cx);
-            let new = v.is_some();
+            let new = v.is_some() || testo(&self.sh) != prima;
             self.show(v.unwrap_or_default(), false);
             return new;
         }

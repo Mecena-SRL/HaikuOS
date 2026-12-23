@@ -36,7 +36,7 @@ unsafe extern "C" fn gone_menu(o: Ref) { lose::<Menu>(o, 1) }
 unsafe extern "C" fn gone_item(o: Ref) { lose::<Item>(o, 1) }
 pub unsafe fn copy(p: &mut Ref, t: Ref) { let n = if t == 0 { 0 } else { send!(t, "copy") }; objc_release(core::mem::replace(p, n)); }
 /// La striscia va rifatta se è cambiato un menu che si vede lì.
-unsafe fn changed(m: Ref) { if m != 0 && m == main_menu() { view::bars(); } }
+unsafe fn changed(m: Ref) { STALE = true; if m != 0 && m == main_menu() { view::bars(); } }
 unsafe fn main_menu() -> Ref { if NSApp == 0 { 0 } else { field(NSApp, 6) } }
 unsafe fn insert(m: Ref, i: Ref, at: isize) { if i == 0 { return; } let v = &mut menu(m).items; v.insert((at.max(0) as usize).min(v.len()), objc_retain(i)); item(i).menu = m; if item(i).sub != 0 { menu(item(i).sub).up = m; } tell("NSMenuDidAddItemNotification", m, 0); changed(m) }
 unsafe fn make_item(t: Ref, s: Sel, k: Ref) -> Ref { auto(send!(send!(&raw const NSMenuItem as Ref, "alloc"), "initWithTitle:action:keyEquivalent:", t, s, k)) }
@@ -122,8 +122,10 @@ unsafe fn combo(i: &Item) -> String {
     if i.key == 0 { return String::new(); }
     let k = string(i.key);
     let Some(c) = k.chars().next() else { return k };
-    let name: String = match c as u32 { 0xF700 => "↑".into(), 0xF701 => "↓".into(), 0xF702 => "←".into(), 0xF703 => "→".into(), n @ 0xF704..=0xF726 => alloc::format!("F{}", n - 0xF703), 0xF728 => "Canc".into(), 0xF729 => "Inizio".into(), 0xF72B => "Fine".into(), 0xF72C => "Pag↑".into(), 0xF72D => "Pag↓".into(), 8 | 0x7F => "Backspace".into(), 13 | 3 => "Invio".into(), 9 => "Tab".into(), 0x1B => "Esc".into(), 32 => "Spazio".into(), _ => c.to_uppercase().collect() };
-    [if i.mods & 0x100000 != 0 { "Ctrl+" } else { "" }, if i.mods & 0x40000 != 0 { "Super+" } else { "" }, if i.mods & 0x80000 != 0 { "Alt+" } else { "" }, if i.mods & 0x20000 != 0 || c.is_uppercase() { "Maiusc+" } else { "" }, &name].concat()
+    let it = cf::lang().starts_with("it");
+    let say = |a: &str, b: &str| String::from(if it { a } else { b });
+    let name: String = match c as u32 { 0xF700 => "↑".into(), 0xF701 => "↓".into(), 0xF702 => "←".into(), 0xF703 => "→".into(), n @ 0xF704..=0xF726 => alloc::format!("F{}", n - 0xF703), 0xF728 => say("Canc", "Delete"), 0xF729 => say("Inizio", "Home"), 0xF72B => say("Fine", "End"), 0xF72C => say("Pag↑", "PgUp"), 0xF72D => say("Pag↓", "PgDn"), 8 | 0x7F => "Backspace".into(), 13 | 3 => say("Invio", "Enter"), 9 => "Tab".into(), 0x1B => "Esc".into(), 32 => say("Spazio", "Space"), _ => c.to_uppercase().collect() };
+    [if i.mods & 0x100000 != 0 { "Ctrl+" } else { "" }, if i.mods & 0x40000 != 0 { "Super+" } else { "" }, if i.mods & 0x80000 != 0 { "Alt+" } else { "" }, &if i.mods & 0x20000 != 0 || c.is_uppercase() { say("Maiusc+", "Shift+") } else { String::new() }, &name].concat()
 }
 unsafe fn lay(m: Ref) -> Pop {
     let v: Vec<Ref> = menu(m).items.iter().copied().filter(|&i| !item(i).hidden && !item(i).alt).collect();
@@ -250,7 +252,47 @@ unsafe fn pop(m: Ref, w: Ref, at: Point) -> bool {
     follow(m)
 }
 
-// La striscia.
+// La barra dei menu della scrivania: le diciamo le voci, lei ci dice quale sceglie la persona.
+static mut STALE: bool = false;
+/// Quello che le abbiamo detto, e le voci nello stesso ordine.
+static mut TOLD: (String, Vec<Ref>) = (String::new(), Vec::new());
+/// Le voci di `m` e dei menu che contiene; `fresh`: la persona sta per guardarle, chi le riempie al momento lo fa adesso.
+unsafe fn list(m: Ref, deep: usize, fresh: bool, t: &mut String, v: &mut Vec<Ref>) {
+    if fresh {
+        ready(m);
+        for s in [sel!("menuWillOpen:"), sel!("menuDidClose:")] { let d = menu(m).del; if responds(d, s) { view::perform(d, s, m); } }
+    }
+    let (mut gap, mut any) = (0, false);
+    for i in menu(m).items.clone() {
+        let k = item(i);
+        // Nascondere le altre app e i «Servizi», che non ci sono, qui non vogliono dire niente.
+        if k.hidden || k.alt || k.sub != 0 && menu(k.sub).items.is_empty() || k.act != 0 && [sel!("hideOtherApplications:"), sel!("unhideAllApplications:")].contains(&k.act) { continue; }
+        if k.line { gap = if any { i } else { 0 }; continue; }
+        if gap != 0 { *t += &alloc::format!("{deep}D\n"); v.push(objc_retain(gap)); gap = 0; }
+        let name = title(i);
+        let name = if name.is_empty() && k.sub != 0 { let s = menu(k.sub).title; if s == 0 { name } else { string(s) } } else { name };
+        // Il primo menu è quello del programma.
+        let how = (k.off && k.sub == 0 || modal() != 0) as u8 | (k.state != 0) as u8 * 2 | (k.sub != 0) as u8 * 8 | (deep == 0 && !any) as u8 * 32;
+        *t += &alloc::format!("{deep}{}{}\t{}\n", (b'@' + how) as char, name.replace(['\t', '\n'], " "), combo(k));
+        v.push(objc_retain(i));
+        any = true;
+        if k.sub != 0 && deep < 8 { list(k.sub, deep + 1, fresh, t, v); }
+    }
+}
+pub unsafe fn publish(fresh: bool) {
+    if !way::bar() || !fresh && !STALE { return; }
+    let m = main_menu();
+    let (mut t, mut v) = (String::new(), Vec::new());
+    if m != 0 { list(m, 0, fresh, &mut t, &mut v); }
+    STALE = false;
+    let same = (*&raw const TOLD).0 == t;
+    if !same { way::menus(&t); }
+    for i in core::mem::replace(&mut *&raw mut TOLD, (t, v)).1 { objc_autorelease(i); }
+}
+/// La persona ha scelto la voce `n`, da uno.
+pub unsafe fn chosen(n: usize) { if modal() != 0 { return; } let Some(&i) = n.checked_sub(1).and_then(|n| (&*&raw const TOLD).1.get(n)) else { return }; let m = item(i).menu; if m != 0 { refresh(m); } fire(i); STALE = true; }
+
+// La striscia, dove la scrivania non mostra i menu (Linux).
 pub unsafe fn any() -> bool { let m = main_menu(); m != 0 && menu(m).items.iter().any(|&i| item(i).sub != 0) }
 unsafe fn boxes(_w: Ref) -> Vec<(f64, f64, Ref, String)> {
     let m = main_menu();

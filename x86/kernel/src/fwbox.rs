@@ -22,7 +22,7 @@ pub const RT: &str = "wifi-rtw89";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 77] = [
+const LIST: [(&str, &str, usize, &str); 85] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -37,6 +37,14 @@ const LIST: [(&str, &str, usize, &str); 77] = [
     (IW, "iwlwifi-QuZ-a0-hr-b0-77.ucode", 1406720, "536d8a81924b9079a9fdf645e5c1313b3e4b6ee63e20be3328ba2a729f20ad85"),
     (IW, "iwlwifi-ty-a0-gf-a0-77.ucode", 1594276, "d34502535929b09e568f251bbea5fbb032defa79794970db12f42a69df9cab5e"),
     (IW, "iwlwifi-ty-a0-gf-a0.pnvm", 55020, "73c6a20771c0b8f5026a9d491ef336f7e305316a45b945bd926d3d553567b3b2"),
+    (AMD, "navi21.tar.gz", 393380, "36600fafb293e781f089c1236b1a7fe6f8621d6699337180eb2899c449055a09"),
+    (AMD, "navi22.tar.gz", 381866, "2afbcfe4dc1be2250e70a73e6eb16d36405cd60ec7b983c92b0b48bfe1fa256b"),
+    (AMD, "navi23.tar.gz", 362286, "ba3cda86c139a6c047b7a7c4e99345d4e81048cebad95fc351c797d8cf0370a0"),
+    (AMD, "navi24.tar.gz", 360272, "4cbd5ea5d3e5b8657341a5a6fd9f518651999b2b16b11856c2f5bf833438a881"),
+    (AMD, "vangogh.tar.gz", 135544, "ed7cf8cb433435b6ff2363b3f0c8d5c01d3b7b2126283b6311f997d074ccb820"),
+    (AMD, "rembrandt.tar.gz", 135908, "29d8c1a1d26aa2ed4538bac3bae1589f785b2cca73035fa5752f50b4c6a549e2"),
+    (AMD, "raphael.tar.gz", 134171, "357b5a65d5d803bb9918e9ef745c5633d24a5e927bb058274b2ee8f65770d659"),
+    (AMD, "mendocino.tar.gz", 134225, "b897cb064544d210ca79204e8e26f6f21ac23890123dfb9d42a264e8f1251c8e"),
     // Firmware aperto della chiavetta Wi-Fi: pacchetto Debian firmware-ath9k-htc (firmware/ath9k_htc/SOURCE.md).
     (AR, "htc_9271-1.4.0.fw", 51008, "01777093f836f926db007792a8a54b9f1266022f6bd1021e2d541e35680e150b"),
     (NVIDIA, "gm200/acr/bl.bin", 832, "95102217121d14df98bffa514da5f8b8b399b20ff84add94686d3cdbc3bc3c61"),

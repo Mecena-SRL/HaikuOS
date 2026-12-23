@@ -52,12 +52,16 @@ struct Host {
     devs: Vec<(Dev, Vec<Ep>)>,
     cams: Vec<crate::uvc::Cam>,
     hubs: Vec<HubDev>,
+    /// Dischi accesi, solo da leggere: i loro file li mostra `usbvol.rs`.
+    disks: Vec<crate::usbatom::Msc>,
     /// Schede audio: posto, e il segno che dice al driver se è ancora attaccata.
     sounds: Vec<(usize, Arc<AtomicBool>)>,
     /// Schede di rete: posto, numero in `usbnet.rs`, segno di guasto.
     nets: Vec<(usize, usize, Arc<AtomicBool>)>,
     /// Wi-Fi e Bluetooth: posto e nome (`Radio::id`).
     radios: Vec<(usize, usize)>,
+    /// Fotocamere e telefoni con la sessione aperta.
+    ptps: Vec<crate::usbptp::Ptp>,
     /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
     seen: BTreeSet<usize>,
     moved: BTreeSet<usize>,
@@ -160,7 +164,7 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), disks: Vec::new(), sounds: Vec::new(), nets: Vec::new(), radios: Vec::new(), ptps: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
     }
 
     fn hub(&self, p: usize) -> Option<usize> {
@@ -212,6 +216,15 @@ impl Host {
         while let Some(k) = self.cams.iter().position(|c| c.d.port == p) {
             let c = self.cams.remove(k);
             self.hc.free_slot(c.d.slot);
+        }
+        while let Some(k) = self.disks.iter().position(|m| m.d.port == p) {
+            // Lo slot si spegne prima di liberare gli anelli e il buffer.
+            let m = self.disks.remove(k);
+            self.hc.free_slot(m.d.slot);
+        }
+        while let Some(k) = self.ptps.iter().position(|c| c.d.port == p) {
+            let c = self.ptps.remove(k);
+            self.hc.disable(c.d);
         }
         while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
             let n = self.nets.remove(k);
@@ -286,6 +299,8 @@ impl State {
                 host.hubs.push(x);
             }
             Some(Found::Cam(c)) => host.cams.push(c),
+            Some(Found::Disk(m)) => host.disks.push(m),
+            Some(Found::Ptp(c)) => host.ptps.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
             Some(Found::Radio(d, c, wifi)) => {
                 host.radios.push((p, host.hc.doorbell(d.slot)));
@@ -339,6 +354,8 @@ enum Found {
     Hid(Dev, Vec<Ep>),
     Hub(HubDev),
     Cam(crate::uvc::Cam),
+    Disk(crate::usbatom::Msc),
+    Ptp(crate::usbptp::Ptp),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
     /// Wi-Fi (vero) o Bluetooth, con la sua configurazione: parte come l'audio.
@@ -402,11 +419,19 @@ fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     if let Some((f, pl)) = &plan {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
+        } else if let Some(u) = crate::usbatom::ptp(pl).filter(|_| !crate::usbatom::has_video(pl)) {
+            crate::usbatom::record(f, pl, &[]);
+            return match crate::usbptp::open(hc, d, f, u) {
+                Ok(c) => Some(Found::Ptp(c)),
+                Err(d) => {
+                    hc.disable(d);
+                    None
+                }
+            };
         } else if crate::usbsnd::is_audio(&c) && !crate::usbatom::has_video(pl) {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
-            crate::usbatom::activate(hc, d, f, pl);
-            return None;
+            return crate::usbatom::activate(hc, d, f, pl).map(Found::Disk);
         }
     }
     if ifs.is_empty() {
@@ -563,6 +588,7 @@ pub fn byte() -> Option<(u8, bool)> {
         }
         radios();
         crate::wifi::tick();
+        crate::btusb::tick();
     }
     state()?.q.pop_front()
 }
@@ -651,6 +677,36 @@ fn trace(mouse: bool, r: &[u8]) {
         crate::console::puts(core::str::from_utf8(&h).unwrap_or("??"));
     }
     crate::console::puts("\n");
+}
+
+/// I dischi USB accesi: numero, byte per settore, settori.
+pub fn disks() -> Vec<(u32, u32, u64)> {
+    let Some(s) = state() else { return Vec::new() };
+    s.hosts.iter().flat_map(|h| &h.disks).map(|m| (m.id, m.sector_size(), m.sectors())).collect()
+}
+
+/// Il disco USB numero `id` con il suo controller. `None`: è stato staccato. Come l'ingresso, solo
+/// dal core 0.
+pub fn with_disk<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -> R) -> Option<R> {
+    let h = state()?.hosts.iter_mut().find(|h| h.disks.iter().any(|m| m.id == id))?;
+    let m = h.disks.iter_mut().find(|m| m.id == id)?;
+    Some(f(&mut h.hc, m))
+}
+
+/// Tutte le fotocamere accese, ognuna con il suo controller.
+pub fn ptps(mut f: impl FnMut(&mut Hc, &mut crate::usbptp::Ptp)) {
+    for h in state().into_iter().flat_map(|s| &mut s.hosts) {
+        for c in &mut h.ptps {
+            f(&mut h.hc, c);
+        }
+    }
+}
+
+/// La fotocamera `id`, se è ancora attaccata.
+pub fn with_ptp<R>(id: u32, f: impl FnOnce(&mut Hc, &mut crate::usbptp::Ptp) -> R) -> Option<R> {
+    let h = state()?.hosts.iter_mut().find(|h| h.ptps.iter().any(|c| c.id == id))?;
+    let c = h.ptps.iter_mut().find(|c| c.id == id)?;
+    Some(f(&mut h.hc, c))
 }
 
 /// La prima webcam con il suo controller (per la Fotocamera).

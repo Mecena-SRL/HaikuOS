@@ -108,12 +108,13 @@ extern "C" {
     static vectors: u8;
 }
 
-/// Indice del core (MPIDR Aff0 su QEMU virt).
+/// Numero logico del core (0 = quello di avvio): lo mettono in TPIDR_EL1 `_start` e `ap_entry`.
+/// L'MPIDR non basta: con più cluster Aff0 si ripete.
 pub fn core_id() -> u64 {
     let m: u64;
     // SAFETY: lettura di un registro di sistema.
-    unsafe { asm!("mrs {}, mpidr_el1", out(reg) m, options(nomem, nostack)) };
-    m & 0xff
+    unsafe { asm!("mrs {}, tpidr_el1", out(reg) m, options(nomem, nostack)) };
+    m
 }
 
 /// Gestisce un IRQ e ne restituisce il numero.
@@ -242,6 +243,7 @@ global_asm!(
     "_start:",
     "mrs x19, CurrentEL",
     "bl el2_to_el1",
+    "msr tpidr_el1, xzr", // core 0 (`core_id`)
     "adrp x0, __stack_top",
     "add x0, x0, :lo12:__stack_top",
     "mov sp, x0",
@@ -268,9 +270,8 @@ global_asm!(
     "mrs x9, CurrentEL",
     "cmp x9, #8",
     "b.ne 1f",
-    // HCR_EL2: RW (E2H resta se fisso, come sui Mac Apple), API e APK: le chiavi PAC senza trappole.
-    "mov x9, #(1 << 31)",
-    "movk x9, #0x300, lsl #32",
+    "mov x9, #(1 << 31)", // HCR_EL2.RW (E2H resta se fisso, come sui Mac Apple)
+    "orr x9, x9, #(3 << 40)", // APK, API: le chiavi PAC (`mmu::cfi_init`) senza trappola
     "msr hcr_el2, x9",
     "isb",
     "mrs x9, hcr_el2",
@@ -281,17 +282,22 @@ global_asm!(
     "mov x9, #(3 << 20)", // con E2H ha il formato di CPACR: FPEN
     "3:",
     "msr cptr_el2, x9",
-    "mrs x9, id_aa64pfr0_el1", // GICv3: registri di sistema dell'interfaccia CPU anche per EL1
-    "tst x9, #(0xf << 24)",
-    "b.eq 4f",
-    "mrs x9, S3_4_C12_C9_5", // ICC_SRE_EL2: SRE ed Enable
-    "orr x9, x9, #1",
-    "orr x9, x9, #8",
+    "msr cntvoff_el2, xzr",
+    "mrs x9, mpidr_el1", // ciò che EL1 leggerà come MPIDR e MIDR
+    "msr vmpidr_el2, x9",
+    "mrs x9, midr_el1",
+    "msr vpidr_el2, x9",
+    "mrs x9, id_aa64pfr0_el1",
+    "ubfx x9, x9, #24, #4",
+    "cbz x9, 4f",
+    "movz x9, #0x0800, lsl #16", // GICD: 0xFE8 vale 0 solo nella v3 (l'A64FX di QEMU ha i registri anche col GICv2)
+    "ldr w9, [x9, #0xfe8]",
+    "cbnz w9, 4f",
+    "mov x9, #0xf", // GICv3: ICC_SRE_EL2, i registri ICC_* anche a EL1
     "msr S3_4_C12_C9_5, x9",
     "isb",
     "msr S3_4_C12_C11_0, xzr", // ICH_HCR_EL2: nessun interrupt virtuale
     "4:",
-    "msr cntvoff_el2, xzr",
     "mov x9, #0x0800",
     "movk x9, #0x30d0, lsl #16", // SCTLR_EL1: MMU e cache spente, little endian
     "msr sctlr_el1, x9",
@@ -507,7 +513,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     let cfi = mmu::cfi_init(cfi_key());
     let cores = smp::start();
     puts("[ok] core attivi: ");
-    putc(b'0' + cores as u8);
+    put_dec(cores as u64);
     puts("\n");
     // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
     let ram_kb = dtb_ram_kb();
@@ -540,7 +546,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     }
     TICK_MS.store(100, Ordering::Relaxed);
     puts(if user::guard_selftest() {
-        "[ok] app sicure in EL0: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n"
+        "[ok] app sicure in EL0: registri a zero all'ingresso, app infinita fermata alla chiusura\n"
     } else {
         "[ERRORE] sicurezza app in EL0\n"
     });
