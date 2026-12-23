@@ -112,7 +112,7 @@ impl Patch {
             "Basso elettrico" | "Basso amplificato" => "basso.sfz",
             "Archi" | "Archi da camera" => "archi.sfz",
             "Flauto" => "flauto.sfz",
-            "Batteria Studio" => "batteria.sfz",
+            "Batteria Studio" | "Batteria Lo-fi" => "batteria.sfz",
             _ => return None,
         })
     }
