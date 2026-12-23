@@ -230,6 +230,10 @@ impl Deck {
         (self.mix.tracks.iter().map(|t| t.strip.meter.peak_db()), self.mix.master.meter.peak_db())
     }
 
+    pub fn bus_meters(&self) -> [[f32; 2]; 2] {
+        core::array::from_fn(|b| self.mix.buses[b].meter.peak_db())
+    }
+
     fn strips(&mut self) -> impl Iterator<Item = &mut Strip> {
         let Mixer { tracks, buses, master, .. } = &mut self.mix;
         tracks.iter_mut().map(|t| &mut t.strip).chain(buses).chain([master])
@@ -421,6 +425,8 @@ pub struct Mark {
     pub tick: u32,
     pub tracks: Vec<[f32; 2]>,
     pub master: [f32; 2],
+    /// I picchi di sala ed eco.
+    pub bus: [[f32; 2]; 2],
     pub probe: Option<Probe>,
 }
 
@@ -494,6 +500,7 @@ impl Stage {
             m.tracks.clear();
             m.tracks.extend(tracks.take(room));
             (m.at, m.tick, m.master) = (self.at, tick, master);
+            m.bus = self.deck.bus_meters();
             m.probe = self.watch.and_then(|w| self.deck.watched(w)).and_then(|e| e.probe());
             self.wire.back.push(Order::Mark(m));
         }

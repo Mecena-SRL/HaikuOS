@@ -1762,7 +1762,7 @@ fn main() {
         // Diapason (docs/diapason.md): il brano «Vento di mare» che suona, con una scheda finta che
         // va avanti da sé; un pezzo in mano, le forbici, la pagina «Comincia da».
         use haiku_desk::suono::Cosa;
-        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>);
+        struct Scheda(u32, Option<Box<dyn haudio::engine::Play>>, Option<Box<dyn haiku_desk::suono::Fonte>>, u64);
         impl haiku_desk::suono::Voce for Scheda {
             fn nota(&mut self, m: haudio::midi::Msg) {
                 self.1.iter_mut().for_each(|d| d.midi(m));
@@ -1778,16 +1778,26 @@ fn main() {
                 self.0
             }
             fn vai(&mut self, ms: u32) {
-                self.0 = ms;
+                (self.0, self.3) = (ms, ms as u64 * 48);
             }
             fn suona(&mut self, si: bool) {
                 self.0 += si as u32 * 40;
+                // Calcola come farebbe il sistema, 40 millesimi avanti: così gli strumenti si muovono.
+                let mut q = [0; 512];
+                while let Some(f) = self.2.as_mut().filter(|_| si && self.3 < (self.0 as u64 + 40) * 48) {
+                    f.riempi(&mut q);
+                    self.3 += 256;
+                }
             }
             fn vuota(&self) -> bool {
                 false
             }
         }
-        haiku_desk::suono::set_apri(|c| Some(Box::new(Scheda(0, if let Cosa::Viva(_, d, _) = c { Some(d) } else { None }))));
+        haiku_desk::suono::set_apri(|c| Some(Box::new(match c {
+            Cosa::Viva(_, d, _) => Scheda(0, Some(d), None, 0),
+            Cosa::Fonte(_, _, f) => Scheda(0, None, Some(f), 0),
+            _ => Scheda(0, None, None, 0),
+        })));
         // Con `STRUMENTI=strumenti.tar` gli strumenti registrati sono già sul disco, se no si offrono.
         use haiku_desk::apps::diapason::suoni::{set_disco, Disco};
         fn tar() -> Option<std::fs::File> {
@@ -1817,6 +1827,27 @@ fn main() {
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_suona");
         d.key(Key::Char(' '), Mods::NONE);
+        // Il mixer, fermo (col volume di tutto il brano) e che suona; poi le finestre degli effetti, dai
+        // punti dati in `PUNTI=x,y;x,y` (due clic sul secondo dell'eq).
+        d.key(Key::Char('x'), Mods::NONE);
+        for _ in 0..800 {
+            d.settle();
+        }
+        shot(&mut d, &dir, "diapason_mixa");
+        for (i, q) in std::env::var("PUNTI").unwrap_or_default().split(';').filter(|q| !q.is_empty()).enumerate() {
+            let (x, y) = q.split_once(',').unwrap();
+            // La schermata ridisegna: se no il clic cade sulle zone di prima.
+            shot(&mut d, &dir, "diapason_mixa");
+            d.click(x.parse().unwrap(), y.parse().unwrap());
+            d.key(Key::Char(' '), Mods::NONE);
+            for _ in 0..300 {
+                d.settle();
+            }
+            shot(&mut d, &dir, &format!("diapason_fx{i}"));
+            d.key(Key::Char(' '), Mods::NONE);
+            d.key(Key::Esc, Mods::NONE);
+        }
+        d.key(Key::Char('x'), Mods::NONE);
         let tasto = |left| Event::Button { left, right: false, middle: false };
         d.event(Event::Motion(x + 40 - d.mx, y + 40 + 66 * 3 + 30 - d.my));
         d.event(tasto(true));
