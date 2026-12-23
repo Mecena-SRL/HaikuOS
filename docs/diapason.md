@@ -13,7 +13,7 @@
 | La mano | `mano.rs` | Come una persona suona ciò che è scritto (§4). |
 | Motore | `sound.rs`, `plugin.rs` | Strumenti, effetti (`prisma::audio::fx`), mix. |
 | Brano di prova | `vento.rs` | «Vento di mare», 42 battute, 7 tracce, solo strumenti registrati. `suite/examples/brano.rs` lo suona su file e pesa il motore. |
-| Strumenti registrati | `suite/suoni/` | Dalle raccolte di pubblico dominio a un file solo, fuori dal kernel: §4. |
+| Strumenti registrati | `suite/suoni/` | Dalle raccolte libere a un file solo, fuori dal kernel: §4. |
 | Finestra | `desk/src/apps/diapason/mod.rs` | Gesti, tasti, menu, annulla, salvataggio. `vista.rs` disegna, `mixer.rs` e `finestra.rs` il mixer e le finestre degli effetti, `note.rs` è il pannello delle note, `suona.rs` manda il suono alla scheda. |
 | Banco | `desk/src/banco.rs` | Colori, fader, manopole, misuratori, M e S: gli stessi per Diapason e, quando ci sarà, per Moviola. |
 
@@ -40,18 +40,23 @@ Un cuore solo per effetto (`prisma::audio::fx`), che Diapason e Moviola chiamano
 
 ## 4. Strumenti registrati
 
-Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati restano, perché non pesano niente; accanto ci sono registrazioni vere, tutte **CC0**: si possono usare, cambiare e ridistribuire senza condizioni.
+Ivan al primo ascolto (22/12/2026): «si sente, molto midi». I suoni calcolati restano, perché non pesano niente; accanto ci sono registrazioni vere. Tutte sono **CC0**, cioè si possono usare, cambiare e ridistribuire senza condizioni, tranne il piano elettrico, che è **CC BY 4.0** e vuole il nome di chi l'ha fatto.
 
 | Strumento | Raccolta | Che cosa ne prendiamo |
 |---|---|---|
 | Pianoforte Steinway B | VCSL (Versilian Studios) | 21 note, 3 forze |
-| Violini, viole, violoncelli; flauto | VSCO 2 Community Edition | 18 e 10 note tenute, chiuse ad anello |
+| Piano elettrico (Rhodes Mark I del 1977) | [jRhodes3d](https://github.com/sfzinstruments/jlearman.jRhodes3d) di Jeffrey Learman, CC BY 4.0 | 15 note, 3 forze |
+| Violini, viole, violoncelli | VSCO 2 Community Edition | 18 note tenute, chiuse ad anello; 15 pizzicate, 2 forze, 2 colpi |
+| Flauto, clarinetto, corno, trombone, tromba | VSCO 2 Community Edition | 10-11 note tenute, 2 forze (il flauto una) |
+| Sassofono tenore | VCSL | 23 note tenute, 2 forze |
+| Arpa | VCSL | 23 note, 2 forze |
 | Chitarra acustica | Shinyguitar (Karoryfer) | 17 note, 4 forze, 2 colpi |
+| Chitarra elettrica (Gretsch, dentro l'amplificatore di Diapason) | Black and Green Guitars (Karoryfer) | 16 note, 3 forze, 2 colpi |
 | Basso elettrico | Black and Blue Basses (Karoryfer) | 21 note, 2 forze, 2 colpi |
 | Batteria, quattro microfoni mescolati | Virtuosity Drums (Versilian Studios) | 10 pezzi, fino a 9 forze e 4 colpi |
 | Mani, shaker, tamburello, campanaccio (nella batteria) | VCSL | 2-8 colpi |
 
-- `suite/suoni/raccolte.sh` scarica, `fai.py` sceglie, taglia, accorda e scrive `<strumento>.sfz` coi campioni in Opus: 27 MB in tutto. Una voce registrata libera non l'abbiamo trovata.
+- `suite/suoni/raccolte.sh` scarica, `fai.py` sceglie, taglia, accorda e scrive `<strumento>.sfz` coi campioni in Opus: 46 MB in tutto. La sezione fiati è fatta di sassofono, tromba e trombone insieme, con gli stessi campioni. Le note tenute si chiudono dove le due onde vanno più d'accordo, se no si sente uno scatto a ogni giro (`anello`). Una voce registrata libera non l'abbiamo trovata.
 - **Nel sistema** sono un file solo, `strumenti.tar`, nella release `suoni-N` (workflow «suoni», quando cambia `suite/suoni/VERSIONE`). Lo si scarica una volta, da «Scarica quello vero» sotto il suono della traccia (`desk/src/apps/diapason/suoni.rs`): a tratti che non fermano la scrivania, si riprende dopo un'interruzione, e l'ultimo tratto si scrive solo se l'impronta è quella scritta nel codice. Sta in `/Library/Audio`, uguale per tutti gli utenti. Cambiati i suoni: si alza VERSIONE e si aggiornano indirizzo, `NOME` e `FILE`.
 - **Prendono il posto del suono calcolato** (`Patch::recorded`): nel brano non si scrive niente, quindi lo stesso brano suona anche dove il file non c'è. Uno strumento entra quando ha tutti i suoi campioni, anche mentre si suona.
 - **Si apre solo ciò che si suona**: la mappa dello strumento, poi un campione per passo della scrivania (`Bank::record`, `Bank::step`). Ogni campione si apre lungo quanto la nota più lunga che lo suona, e con un canale solo se i due sono uguali: «Vento di mare» ne apre 212, 66 MB in memoria. Con meno di 48 MB liberi resta il suono calcolato e il pannello lo dice («Poca memoria. Riprova»); uno strumento che il brano non usa più lascia la memoria.
