@@ -15,29 +15,29 @@ type Ref = usize;
 pub struct Range { at: isize, n: isize }
 /// Come si tengono le cose di un elenco: `retain`, `release`, `equal`, `hash`. Zero: sono solo numeri.
 #[derive(Clone, Copy, Default)]
-struct Keep { retain: usize, release: usize, equal: usize, hash: usize }
-struct Map { all: BTreeMap<(usize, usize), (Ref, Ref)>, next: usize, key: Keep, value: Keep }
-enum Body {
+pub struct Keep { retain: usize, release: usize, equal: usize, hash: usize }
+pub struct Map { all: BTreeMap<(usize, usize), (Ref, Ref)>, next: usize, key: Keep, value: Keep }
+pub enum Body {
     Null, Bool(bool), Int(i64, i32), Real(f64, i32), Text(Vec<u16>, Vec<u8>), Data(Vec<u8>), List(Vec<Ref>, Keep), Dict(Map), Set(Map), Date(f64), Url(String, Ref, Ref), Uuid([u8; 16]),
-    Error(Ref, i64, Ref), Locale(String), Zone(String), Alloc([usize; 9]),
+    Error(Ref, i64, Ref), Locale(String), Zone(String), Alloc([usize; 9]), Sec(sec::Thing),
 }
 /// Il primo campo è la classe, come negli oggetti di Objective-C.
 #[repr(C)]
 pub struct Obj { class: usize, refs: AtomicUsize, body: Body }
 /// Un testo scritto nel programma: classe, forma, lettere, quante.
 #[repr(C)]
-pub struct Fixed { class: *const usize, form: usize, at: *const u8, n: usize }
+pub struct Fixed { pub class: *const usize, pub form: usize, pub at: *const u8, pub n: usize }
 // SAFETY: fissi, mai scritti.
 unsafe impl Sync for Fixed {}
 /// Non muore mai.
 const EVER: usize = usize::MAX / 2;
 
-static CLASS: [usize; 8] = [0; 8];
+pub static CLASS: [usize; 8] = [0; 8];
 export!("__CFConstantStringClassReference" => &raw const CLASS);
 
-fn made(body: Body) -> Ref { Box::into_raw(Box::new(Obj { class: 0, refs: AtomicUsize::new(1), body })) as Ref }
+pub fn made(body: Body) -> Ref { Box::into_raw(Box::new(Obj { class: 0, refs: AtomicUsize::new(1), body })) as Ref }
 unsafe fn fixed(r: Ref) -> bool { *(r as *const usize) == &raw const CLASS as usize }
-unsafe fn body<'a>(r: Ref) -> &'a mut Body {
+pub unsafe fn body<'a>(r: Ref) -> &'a mut Body {
     static mut EMPTY: Body = Null;
     if r == 0 || fixed(r) { return &mut *&raw mut EMPTY; }
     &mut (*(r as *mut Obj)).body
@@ -52,7 +52,7 @@ unsafe fn chars(r: Ref) -> Vec<u16> {
 }
 pub unsafe fn string(r: Ref) -> String { String::from_utf16_lossy(&chars(r)) }
 pub fn new(t: &str) -> Ref { made(Text(t.encode_utf16().collect(), Vec::new())) }
-unsafe fn held(r: Ref) -> Ref { if r != 0 { CFRetain(r); } r }
+pub unsafe fn held(r: Ref) -> Ref { if r != 0 { CFRetain(r); } r }
 
 /// Dove i testi hanno le lettere fuori dall'ASCII.
 fn decode(b: &[u8], code: u32) -> Option<Vec<u16>> {
@@ -101,9 +101,9 @@ unsafe extern "C" fn drop_it(_a: usize, r: Ref) { CFRelease(r) }
 pub struct Calls([*const u8; 6]);
 // SAFETY: fissi.
 unsafe impl Sync for Calls {}
-macro_rules! calls { ($($n:ident $k:ident;)*) => { $( static $n: Calls = Calls([core::ptr::null(), $k as *const u8, drop_it as *const u8, CFCopyDescription as *const u8, CFEqual as *const u8, CFHash as *const u8]); export!(stringify!($n) => &raw const $n); )* } }
+macro_rules! calls { ($($n:ident $k:ident;)*) => { $( pub static $n: Calls = Calls([core::ptr::null(), $k as *const u8, drop_it as *const u8, CFCopyDescription as *const u8, CFEqual as *const u8, CFHash as *const u8]); export!(stringify!($n) => &raw const $n); )* } }
 calls! { kCFTypeArrayCallBacks keep; kCFTypeSetCallBacks keep; kCFTypeDictionaryKeyCallBacks keep; kCFTypeDictionaryValueCallBacks keep; kCFCopyStringDictionaryKeyCallBacks copy; kCFCopyStringSetCallBacks copy; }
-fn usual() -> Keep { Keep { retain: keep as *const () as usize, release: drop_it as *const () as usize, equal: CFEqual as *const () as usize, hash: CFHash as *const () as usize } }
+pub fn usual() -> Keep { Keep { retain: keep as *const () as usize, release: drop_it as *const () as usize, equal: CFEqual as *const () as usize, hash: CFHash as *const () as usize } }
 
 impl Map {
     unsafe fn new(key: Keep, value: Keep) -> Map { Map { all: BTreeMap::new(), next: 0, key, value } }
@@ -127,14 +127,14 @@ impl Map {
     /// Nell'ordine in cui sono entrate.
     fn in_order(&self) -> Vec<(Ref, Ref)> { let mut v: Vec<_> = self.all.iter().map(|(k, e)| (k.1, *e)).collect(); v.sort_unstable_by_key(|e| e.0); v.into_iter().map(|e| e.1).collect() }
 }
-unsafe fn list<'a>(r: Ref) -> (&'a mut Vec<Ref>, Keep) { static mut NONE: Vec<Ref> = Vec::new(); match body(r) { List(v, k) => (v, *k), _ => (&mut *&raw mut NONE, Keep::default()) } }
+pub unsafe fn list<'a>(r: Ref) -> (&'a mut Vec<Ref>, Keep) { static mut NONE: Vec<Ref> = Vec::new(); match body(r) { List(v, k) => (v, *k), _ => (&mut *&raw mut NONE, Keep::default()) } }
 unsafe fn map<'a>(r: Ref) -> Option<&'a mut Map> { match body(r) { Dict(m) | Set(m) => Some(m), _ => None } }
-unsafe fn data<'a>(r: Ref) -> &'a mut Vec<u8> { static mut NONE: Vec<u8> = Vec::new(); match body(r) { Data(d) => d, _ => &mut *&raw mut NONE } }
+pub unsafe fn data<'a>(r: Ref) -> &'a mut Vec<u8> { static mut NONE: Vec<u8> = Vec::new(); match body(r) { Data(d) => d, _ => &mut *&raw mut NONE } }
 
 /// Un numero per genere: quelli che si chiedono coi nomi `CF…GetTypeID`.
 unsafe fn kind(r: Ref) -> usize {
     if r != 0 && fixed(r) { return 7; }
-    match body(r) { Null => 1, Bool(_) => 21, Int(..) | Real(..) => 22, Text(..) => 7, Data(_) => 20, List(..) => 19, Dict(_) => 18, Set(_) => 17, Date(_) => 42, Url(..) => 29, Uuid(_) => 34, Error(..) => 27, Locale(_) => 23, Zone(_) => 45, Alloc(_) => 2 }
+    match body(r) { Null => 1, Bool(_) => 21, Int(..) | Real(..) => 22, Text(..) => 7, Data(_) => 20, List(..) => 19, Dict(_) => 18, Set(_) => 17, Date(_) => 42, Url(..) => 29, Uuid(_) => 34, Error(..) => 27, Locale(_) => 23, Zone(_) => 45, Alloc(_) => 2, Sec(t) => sec::kind(t) }
 }
 /// Come lo mostra `%@`.
 pub unsafe fn shown(r: Ref) -> String {
@@ -146,7 +146,7 @@ pub unsafe fn shown(r: Ref) -> String {
         Data(d) => alloc::format!("{{length = {}, bytes = 0x{}}}", d.len(), hex(&d[..d.len().min(24)])),
         List(v, _) => row(&v.iter().map(|&x| (x, None)).collect::<Vec<_>>(), "(", ")"), Set(m) => row(&m.in_order().iter().map(|e| (e.0, None)).collect::<Vec<_>>(), "{(", ")}"),
         Dict(m) => row(&m.in_order().iter().map(|e| (e.0, Some(e.1))).collect::<Vec<_>>(), "{", "}"),
-        Date(t) => alloc::format!("{t}"), Url(u, ..) | Locale(u) | Zone(u) => u.clone(), Uuid(u) => dashed(u), Error(d, c, _) => alloc::format!("Error Domain={} Code={c}", string(*d)), Alloc(_) => "<CFAllocator>".into(),
+        Date(t) => alloc::format!("{t}"), Url(u, ..) | Locale(u) | Zone(u) => u.clone(), Uuid(u) => dashed(u), Error(d, c, _) => alloc::format!("Error Domain={} Code={c}", string(*d)), Alloc(_) => "<CFAllocator>".into(), Sec(t) => sec::shown(t),
     }
 }
 /// Dentro un elenco un testo con spazi o segni va fra virgolette.
@@ -154,7 +154,7 @@ unsafe fn quoted(r: Ref) -> String { let t = shown(r); if kind(r) == 7 && (t.is_
 fn hex(b: &[u8]) -> String { b.iter().map(|c| alloc::format!("{c:02x}")).collect() }
 fn dashed(u: &[u8; 16]) -> String { let h = hex(u).to_uppercase(); [&h[..8], "-", &h[8..12], "-", &h[12..16], "-", &h[16..20], "-", &h[20..]].concat() }
 /// Dal 1970 al 2001, dove cominciano le date del Mac.
-const SINCE_1970: f64 = 978_307_200.0;
+pub const SINCE_1970: f64 = 978_307_200.0;
 
 /// Oggetti fissi del sistema, e i loro nomi.
 macro_rules! fixed { ($($n:ident $v:ident $b:expr;)*) => { $( static mut $v: Obj = Obj { class: 0, refs: AtomicUsize::new(EVER), body: $b }; pub static mut $n: *const Obj = &raw const $v; export!(stringify!($n) => &raw const $n); )* } }
@@ -165,7 +165,8 @@ fixed! {
 }
 data! { kCFAllocatorDefault: usize = 0; kCFCoreFoundationVersionNumber: f64 = 4000.0; kCFAbsoluteTimeIntervalSince1970: f64 = SINCE_1970; kCFAbsoluteTimeIntervalSince1904: f64 = 3_061_152_000.0; }
 /// Nomi che i programmi usano come chiavi: conta che siano sempre gli stessi, e per alcuni che cosa dicono.
-macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &Fixed = &Fixed { class: &raw const CLASS as *const usize, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
+macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &$crate::cf::Fixed = &$crate::cf::Fixed { class: &raw const $crate::cf::CLASS as *const usize, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
+pub(crate) use names;
 names! {
     kCFLocaleIdentifier "kCFLocaleIdentifierKey"; kCFLocaleLanguageCode "kCFLocaleLanguageCodeKey"; kCFLocaleCountryCode "kCFLocaleCountryCodeKey"; kCFLocaleScriptCode "kCFLocaleScriptCodeKey"; kCFLocaleDecimalSeparator "kCFLocaleDecimalSeparatorKey";
     kCFLocaleGroupingSeparator "kCFLocaleGroupingSeparatorKey"; kCFLocaleCurrencySymbol "kCFLocaleCurrencySymbolKey"; kCFLocaleCurrencyCode "currency"; kCFLocaleMeasurementSystem "kCFLocaleMeasurementSystemKey"; kCFLocaleUsesMetricSystem "kCFLocaleUsesMetricSystemKey";
@@ -239,7 +240,7 @@ c! {
         if kind(a) == 7 { return (chars(a) == chars(b)) as u8; }
         let real = |x: &Body| match x { Int(i, _) => *i as f64, Real(f, _) => *f, _ => f64::NAN };
         (match (&*body(a), &*body(b)) {
-            (Bool(x), Bool(y)) => x == y, (Int(x, _), Int(y, _)) => x == y, (x @ (Int(..) | Real(..)), y) => real(x) == real(y), (Data(x), Data(y)) => x == y, (Date(x), Date(y)) => x == y, (Uuid(x), Uuid(y)) => x == y,
+            (Bool(x), Bool(y)) => x == y, (Int(x, _), Int(y, _)) => x == y, (x @ (Int(..) | Real(..)), y) => real(x) == real(y), (Data(x), Data(y)) => x == y, (Date(x), Date(y)) => x == y, (Sec(x), Sec(y)) => sec::same(x, y), (Uuid(x), Uuid(y)) => x == y,
             (Url(..), Url(..)) => whole(a) == whole(b), (Locale(x), Locale(y)) | (Zone(x), Zone(y)) => x == y, (Error(d, c, _), Error(e, f, _)) => c == f && CFEqual(*d, *e) != 0,
             (List(x, k), List(y, _)) => x.len() == y.len() && x.iter().zip(y).all(|(&x, &y)| k.same(x, y)),
             (Dict(x), Dict(y)) | (Set(x), Set(y)) => x.all.len() == y.all.len() && x.all.values().all(|e| y.get(e.0).is_some_and(|v| x.value.same(e.1, v))),

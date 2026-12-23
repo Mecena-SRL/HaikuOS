@@ -16,7 +16,7 @@ Per accendere la scheda (`gpudrv/src/nvidia.rs`, `nvidia/`) si legge nouveau, il
 - `nvkm/falcon/{base,gm200,gp102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
 - `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/fb/gp102.c`: chi controlla le firme, memoria chiusa all'accensione.
 - `nvkm/subdev/mmu/vmm{gf100,gp100}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
-- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
+- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
 
 Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
 

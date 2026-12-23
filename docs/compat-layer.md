@@ -127,16 +127,23 @@ programmi Go) partono subito se possono, se no le finisce il thread `watch` (`WA
 funzioni richiamate alla fine, né accesso con l'utente di un dominio.
 
 **Altri programmi.** `CreateProcess`, `system`, `_popen` e `_spawn…` (`hcrt/src/spawn.rs`) avviano un altro `.exe` nella stessa sandbox, con gli
-stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i soli tre canali, non le altre
-maniglie. `cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
+stessi permessi: canali, ambiente, cartella, codice d'uscita, fine forzata (`HaikuSpawn` in `win.rs`). Riceve i tre canali e le sole maniglie
+che chi lo avvia ha detto di passare (`Session::inherit`), con gli stessi numeri; `DuplicateHandle` ne dà una a un programma già avviato.
+`cmd.exe` non c'è, quindi niente `|` e `>`; di suo `system` capisce `pause` e `cls`. Eventi, mutex, semafori e memorie
 possono avere un nome (`known`, `Named`), e due programmi vedono davvero le stesse pagine (`mem::Zone`); un evento dice quando una cartella
 cambia (`eyes`). Valgono fra i programmi di una stessa app: due app non si vedono. Un'app con le finestre finisce con l'ultimo dei
 suoi programmi. Un indirizzo del web (`ShellExecute`) si apre nel Browser dopo che la persona ha detto Apri, ogni volta, anche senza il permesso
 della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno (`_getch`, `_kbhit`): `hcrt/src/conio.rs`.
 
+**Programmi fatti di più processi** (Chromium: Chrome, Edge, WhatsApp). I canali con un nome (`\\.\pipe\…`, `cushion/src/win/pipe.rs`) valgono
+fra i programmi di una stessa app, a messaggi o a flusso, e finiscono in una coda (`CreateIoCompletionPort`) come la rete. Un programma può
+scrivere codice e poi eseguirlo; una pagina resta comunque una cosa per volta. Ogni libreria di sistema ha la sua maniglia, così una funzione
+chiesta per numero si sa di chi è. Prova: `apps/win/tubi.c`. **Chrome non apre ancora la finestra:** gli manca DirectWrite, i caratteri di
+Windows. Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`).
+
 **Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-porte seriali, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
@@ -343,7 +350,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | ninja, flatc, astyle, uncrustify (C++) | funziona | funziona (ninja: si apre; compilare vuole una shell, che nella prova non c'è) |
 | DuckDB 2 (C++, 71 MB di libreria), doxygen, cppcheck, Cap'n Proto | funziona | non provati |
 | riga di comando di AWS 2.44 (dal suo `.pkg`: Python 3.14, 60 librerie, HTTPS) | funziona | non provata |
-| aria2 1.19 (dal suo `.dmg`, solo HTTP: il TLS di Apple non c'è) | funziona | parte (la rete non è provata) |
+| aria2 1.19 (dal suo `.dmg`) e 1.37, HTTPS con la libreria di Apple | funziona | funziona |
 | Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
 | LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
@@ -351,6 +358,10 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
+
+**Connessioni sicure** (`apps/hmac/src/sec.rs`): Security e SecureTransport di Apple con sotto `rustls`, che nel sistema c'è già. Un certificato si
+accetta se arriva a un'autorità di Mozilla (sono dentro) o di `/etc/ssl/cert.pem`; scaduto, di un altro nome o sconosciuto si rifiuta col numero di errore
+di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed è vuoto; presentarsi con un certificato proprio, fare da server e le chiavi (`SecKey`) non ancora.
 
 **Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,
 `da_mac`), che si apre dal Terminale col suo nome e si toglie portandolo nel Cestino. I file restano ai percorsi del Mac (`/Applications`,
@@ -366,7 +377,7 @@ che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.*
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (Security, IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC

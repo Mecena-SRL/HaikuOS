@@ -1,8 +1,9 @@
 //! Parti del contesto di GR che dipendono dalla topologia, confrontate con l'originale C di
-//! nouveau (`gf100_grctx_generate_floorsweep` con le funzioni `gp104_grctx`).
-use haiku_nvgr::ctx::{floorsweep, main, Bufs};
+//! nouveau (`gf100_grctx_generate_floorsweep` con le funzioni `gp104_grctx`; tutto
+//! `gf100_grctx_generate_main` anche con quelle degli altri chip).
+use haiku_nvgr::ctx::{attrib_cb_size, floorsweep, main, Bufs};
 use haiku_nvgr::init::Bar;
-use haiku_nvgr::topo::{gpc_unit, Topo};
+use haiku_nvgr::topo::{gpc_unit, Chip, Topo, GP102, GP104, GP107};
 
 /// (TPC per GPC, numero di scritture del C, FNV-1a 64 del testo "(0xa, 0xv),\n" del C).
 const CASES: &[(&[u32], usize, u64)] = &[
@@ -85,8 +86,8 @@ impl Bar for Rec {
     }
 }
 
-fn topo(tpc: &[u32]) -> Topo {
-    Topo::read(|r| match r {
+fn topo(chip: Chip, tpc: &[u32]) -> Topo {
+    Topo::read(chip, |r| match r {
         0x40_9604 => tpc.len() as u32,
         0x12_006c => 4,
         _ => (0..tpc.len())
@@ -165,6 +166,38 @@ const MAIN: &[(&[u32], usize, u64)] = &[
     (&[5, 4], 159, 0xcbf377aa9e9d3079),
 ];
 
+/// Gli altri chip: TPC per GPC, scritture, impronta, e byte del buffer degli attributi.
+type Case = (&'static [u32], usize, u64, u32);
+const OTHERS: [(Chip, &[Case]); 2] = [
+    (
+        GP102,
+        &[
+            (&[5, 5, 5, 5, 5, 5], 291, 0x1f9e774fbd93bcf2, 9824256),
+            (&[5, 5, 5, 5, 4, 4], 270, 0xf025c55e8770b228, 9627648),
+            (&[5, 4, 5, 5, 5, 5], 281, 0x6a3fa2d192550cc1, 9725952),
+            (&[5, 5, 5, 5, 5], 261, 0xeee39bb1eda02ac0, 8186880),
+            (&[4, 5, 3, 5, 5], 237, 0xcbc846b259c8006c, 7891968),
+        ],
+    ),
+    (
+        GP107,
+        &[
+            (&[1], 119, 0x842cad58803f5aa4, 217728),
+            (&[2], 122, 0x00eef02ef6ba96d9, 435456),
+            (&[3], 125, 0x30fcb7fed58e4c00, 653184),
+            (&[1, 1], 129, 0x66b49472d618a5b1, 435456),
+            (&[1, 2], 132, 0xf5d804c37f615201, 772608),
+            (&[1, 3], 135, 0xf43a4af6b8c2a2ac, 1109760),
+            (&[2, 1], 132, 0x29afc5cb69a2dbb1, 772608),
+            (&[2, 2], 135, 0xbe7b49be6f0c0052, 870912),
+            (&[2, 3], 139, 0x323a887dec392789, 1208064),
+            (&[3, 1], 135, 0xed1524ed7ff7e3f4, 1109760),
+            (&[3, 2], 139, 0xcb3d3af5654d2461, 1208064),
+            (&[3, 3], 142, 0x2c5d217e436dc04b, 1306368),
+        ],
+    ),
+];
+
 fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
 }
@@ -176,10 +209,18 @@ fn main_come_nouveau() {
     let m = |m: u32, class: u32, d: u32| (m << 14 | class, d);
     let method = [m(0x200, 0xc1c0, 5), m(0x204, 0xc1c0, 5), m(0x208, 0xc1c0, 6), m(0x300, 0xc197, 6), m(0x304, 0xc197, 8)];
     let bufs = Bufs { pagepool: 0x1_2345_6000, bundle: 0x1_0020_0000, attrib: 0x2_fff0_0000 };
-    for &(tpc, n, h) in MAIN {
+    let others = OTHERS.iter().flat_map(|(c, l)| l.iter().map(|l| (*c, l.0, l.1, l.2)));
+    for (chip, tpc, n, h) in MAIN.iter().map(|m| (GP104, m.0, m.1, m.2)).chain(others) {
         let mut b = Rec(String::new(), 0);
-        main(&mut b, &topo(tpc), &bufs, ctx.into_iter(), bundle.into_iter(), method.into_iter()).unwrap();
+        main(&mut b, &topo(chip, tpc), &bufs, ctx.into_iter(), bundle.into_iter(), method.into_iter()).unwrap();
         assert_eq!((b.1, fnv(&b.0)), (n, h), "{tpc:?}\n{}", b.0);
+    }
+}
+
+#[test]
+fn misure() {
+    for (chip, list) in OTHERS {
+        list.iter().for_each(|l| assert_eq!(attrib_cb_size(&topo(chip, l.0)), l.3, "{:?}", l.0));
     }
 }
 
@@ -187,7 +228,7 @@ fn main_come_nouveau() {
 fn come_nouveau() {
     for &(tpc, n, h) in CASES {
         let mut b = Rec(String::new(), 0);
-        floorsweep(&mut b, &topo(tpc));
+        floorsweep(&mut b, &topo(GP104, tpc));
         let fnv = b.0.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
         assert_eq!((b.1, fnv), (n, h), "{tpc:?}\n{}", b.0);
     }

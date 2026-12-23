@@ -1,4 +1,4 @@
-//! Le GPU NVIDIA Pascal dietro il contratto `hal` (docs/gpu-nvidia.md): per ora la GTX 1060 (GP106).
+//! Le GPU NVIDIA Pascal dietro il contratto `hal` (docs/gpu-nvidia.md): dalla GT 1030 alla GTX 1080 Ti.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM, che comincia
 //! mettendo tutto a posto e finisce scrivendo in RAM il numero dell'invio; la fila degli invii dice alla
@@ -21,7 +21,7 @@ use core::sync::atomic::{fence, Ordering};
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{sm50, Code};
-use haiku_nvgr::topo::Topo;
+use haiku_nvgr::topo::{Chip, Topo, GP102, GP104, GP107};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
 use chip::{Hw, Unit, TURN};
@@ -114,9 +114,20 @@ impl Pen<Prog> for Sheet<'_> {
     }
 }
 
-/// È una scheda di questo driver? Col nome nel catalogo.
+/// I chip di questo driver, col nome nel catalogo: le misure del motore di calcolo, e le cartelle di ciò
+/// che nei firmware cambia (chi avvia FECS e GPCCS, i loro due programmi, dati e firme, registri di
+/// partenza). Vengono dai collegamenti di `WHENCE`; di due file uguali ce n'è uno solo.
+const CHIPS: [(&str, Chip, [&str; 5]); 5] = [
+    ("GP102", GP102, ["gm200", "gp102", "gp102", "gp102", "gp102"]),
+    ("GP104", GP104, ["gm200", "gp104", "gp102", "gp104", "gp102"]),
+    ("GP106", GP104, ["gm200", "gp102", "gp102", "gp106", "gp102"]),
+    ("GP107", GP107, ["gp107"; 5]),
+    ("GP108", GP107, ["gp107", "gp108", "gp108", "gp108", "gp107"]),
+];
+
+/// È una scheda di questo driver?
 pub fn knows(name: &str) -> bool {
-    name == "GP106"
+    CHIPS.iter().any(|c| c.0 == name)
 }
 
 pub type Nvidia<'a, H, R> = Board<'a, Compute<H, R>>;
@@ -147,9 +158,7 @@ pub struct Compute<H: Host, R: Regs> {
 impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
     /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
-        if !knows(card.name) {
-            return Err(Error::Unsupported);
-        }
+        let &(_, chip, dirs) = CHIPS.iter().find(|c| c.0 == card.name).ok_or(Error::Unsupported)?;
         let mut hw = Hw { host, io, size: 0, main: Unit::default(), aim: !0 };
         let shown = card.screen.map_or((0, 0), |f| (f.at, f.at + f.pitch as u64 * f.h as u64));
         let (from, end) = hw.look(shown)?;
@@ -161,7 +170,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
             return Err(Error::Unsupported);
         };
         hw.main = main;
-        let files = Files::read(card.firmware).map_err(|name| {
+        let files = Files::read(card.firmware, dirs).map_err(|name| {
             hw.io.note(format_args!("firmware mancante o rovinato: {name}"));
             Error::Unsupported
         })?;
@@ -178,7 +187,7 @@ impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
         pages.show(&mut hw, wide.0 * BIG, wide.1 * BIG);
         pages.show(&mut hw, from, end);
         pages.changed(&mut hw)?;
-        let topo = Topo::read(|a| hw.io.r32(a)).filter(|t| stack(t) <= BLOCK - STACKS).ok_or_else(|| {
+        let topo = Topo::read(chip, |a| hw.io.r32(a)).filter(|t| stack(t) <= BLOCK - STACKS).ok_or_else(|| {
             hw.io.note(format_args!("unità di calcolo in un numero inatteso"));
             Error::Lost
         })?;
@@ -259,6 +268,10 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     fn reset(&mut self, done: u64) -> Result<(), Error> {
         self.hw.cut(self.tail > 0);
         self.tail = 0;
+        // Certe schede piccole, se il motore non resta spento a lungo, poi smettono di rispondere.
+        if self.topo.chip == GP107 {
+            self.hw.pause(50_000);
+        }
         // Chi sembrava fermo può aver finito proprio adesso.
         self.room.words()[0] = done as u32;
         self.hw.power(true);

@@ -4,7 +4,7 @@ use super::*;
 
 /// La persona: un solo utente, mai amministratore.
 pub(crate) const UID: u64 = 1000;
-const FOPEN: usize = 1024;
+pub(crate) const FOPEN: usize = 1024;
 /// Segnali che senza gestore non fanno niente: CHLD, CONT, STOP, TSTP, TTIN, TTOU, URG, WINCH.
 const QUIET: u64 = 0b111111 << 16 | 1 << 22 | 1 << 27;
 const NEVER: u64 = 1 << 8 | 1 << 18;
@@ -174,7 +174,9 @@ impl Session {
     }
 
     pub(crate) fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
-        self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), flags & 0x80000 != 0, 0)
+        // Un programma Windows passa a quelli che avvia solo le maniglie che dice lui.
+        let own = flags & 0x80000 != 0 || self.p(t)?.win.is_some();
+        self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), own, 0)
     }
 
     fn text(&mut self, t: usize, a: u64) -> Result<String, i64> {

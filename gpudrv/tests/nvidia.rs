@@ -34,6 +34,8 @@ const MB: u64 = 1 << 20;
 /// Una scheda da imitare.
 #[derive(Clone, Copy)]
 struct Model {
+    /// Il suo nome, e come si presenta.
+    chip: (&'static str, u32),
     /// Unità in ogni gruppo.
     gpcs: &'static [u32],
     /// Quanta memoria ha, come lo scrive lei, e quanta è.
@@ -60,11 +62,36 @@ struct Model {
     free: u64,
 }
 
-const MODELS: [Model; 3] = [
-    Model { gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
-    Model { gpcs: &[5, 4], says: 1 << 30 | 19 << 4 | 4, size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
-    Model { gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
+const MODELS: [Model; 5] = [
+    Model { chip: ("GP106", 0x1360_00a1), gpcs: &[5, 5], says: 1 << 4 | 7, size: 128 * MB, frame: 4 * MB - 0x1f00, video: [0x5809, 0x4_000b, 0x5a01], blind: false, list: 0, proto: false, closed: false, alone: false, queue: (0, 128), image: 0x6_1000, free: 80 },
+    Model { chip: ("GP104", 0x1340_00a1), gpcs: &[5, 4, 5, 5], says: 1 << 30 | 19 << 4 | 4, size: 285 * MB, frame: 210 * MB - 0x100, video: [0xc_e009, 0x7_9009, 0x3_d001], blind: false, list: 11, proto: true, closed: true, alone: false, queue: (1, 64), image: 0xd_4300, free: 46 },
+    Model { chip: ("GP108", 0x1380_00a1), gpcs: &[3], says: 3 << 4 | 5, size: 96 * MB, frame: 0x4_1000, video: [0x2_0009, 0x3_0009, 0x4_0001], blind: true, list: 6, proto: false, closed: true, alone: true, queue: (0, 80), image: 0x100, free: 54 },
+    Model { chip: ("GP102", 0x1320_00a1), gpcs: &[5, 5, 5, 5, 4, 4], says: 5 << 4 | 5, size: 160 * MB, frame: 96 * MB + 0x700, video: [0x5_a009, 0x5_b009, 0x5_b101], blind: false, list: 3, proto: false, closed: true, alone: false, queue: (0, 128), image: 0x1f_2c00, free: 50 },
+    Model { chip: ("GP107", 0x1370_00a1), gpcs: &[3, 2], says: 2 << 4 | 6, size: 128 * MB, frame: 124 * MB, video: [0x9_900b, 0x9_900b, 0x9_9003], blind: false, list: 1, proto: false, closed: false, alone: true, queue: (1, 96), image: 0x5_2a00, free: 84 },
 ];
+
+impl Model {
+    /// Un gruppo ha un blocco di unità solo; e il motore, prima di ricevere i suoi programmi, vuole 50 ms da spento.
+    fn small(&self) -> bool {
+        matches!(self.chip.0, "GP107" | "GP108")
+    }
+
+    /// Un file del suo motore di calcolo: i collegamenti di `WHENCE`, e di quelli uguali il primo.
+    fn file(&self, what: &str) -> &'static [u8] {
+        let dir = match (self.chip.0, what) {
+            (_, "sw_bundle_init" | "sw_method_init") => "gp102",
+            ("GP108", "fecs_bl" | "gpccs_bl" | "sw_ctx" | "sw_nonctx") => "gp107",
+            ("GP107", _) => "gp107",
+            ("GP108", _) => "gp108",
+            (_, "fecs_bl" | "gpccs_bl") => "gm200",
+            ("GP106", "fecs_inst") | (_, "gpccs_inst" | "sw_ctx" | "sw_nonctx") => "gp102",
+            ("GP102", _) => "gp102",
+            ("GP104", _) => "gp104",
+            _ => "gp106",
+        };
+        shipped(&format!("{dir}/gr/{what}.bin")).unwrap()
+    }
+}
 
 /// Chi si accende con quale bit.
 const FIFO: u32 = 1 << 8;
@@ -73,7 +100,6 @@ const SEC2: u32 = 1 << 14;
 const NVDEC: u32 = 1 << 15;
 /// Il pezzo di memoria chiuso dai firmware.
 const SHUT: u64 = 256 << 10;
-const BOOT: u32 = 0x1360_00a1;
 
 /// I registri fuori dai motori: numero, valore iniziale, e quello che devono avere quando parte la coda, se
 /// non dipende da dove stanno le cose.
@@ -191,8 +217,7 @@ fn signed(name: &str, proto: bool) -> Signed {
 }
 
 /// Chi avvia un programma: il codice (`nvfw_bl_desc`) e il numero del suo primo pezzo.
-fn starter(name: &str) -> (&'static [u8], usize) {
-    let b = shipped(name).unwrap();
+fn starter(b: &'static [u8]) -> (&'static [u8], usize) {
     let h = word(b, 12);
     (&b[word(b, 16) + word(b, h + 8)..][..word(b, h + 12)], word(b, h))
 }
@@ -207,7 +232,7 @@ struct Light {
     note: Vec<usize>,
 }
 
-fn light(who: u32) -> Light {
+fn light(m: &Model, who: u32) -> Light {
     if who == 7 {
         let about = shipped("gp102/sec2/desc-1.bin").unwrap();
         // `nvfw_ls_desc_head`: dall'inizio di chi avvia in poi.
@@ -223,10 +248,10 @@ fn light(who: u32) -> Light {
         };
     }
     let name = if who == 2 { "fecs" } else { "gpccs" };
-    let get = |dir: &str, what: &str| shipped(&format!("{dir}/gr/{name}_{what}.bin")).unwrap();
-    let (bl, tag) = starter(&format!("gm200/gr/{name}_bl.bin"));
+    let get = |what: &str| m.file(&format!("{name}_{what}"));
+    let (bl, tag) = starter(get("bl"));
     let mut image = vec![];
-    let ends = [bl, get("gp102", "inst"), get("gp106", "data")].map(|part| {
+    let ends = [bl, get("inst"), get("data")].map(|part| {
         image.extend(part);
         image.resize(round(image.len()), 0);
         image.len()
@@ -234,15 +259,15 @@ fn light(who: u32) -> Light {
     let (boot, code, data) = (ends[0], ends[1] - ends[0], ends[2] - ends[1]);
     Light {
         image,
-        sign: get("gp106", "sig"),
+        sign: get("sig"),
         tail: [0, ends[1], data, boot, tag << 8, 0, 256, boot, code, ends[1], data, if who == 3 { 8 } else { 0 }],
         note: vec![0, boot, 0, 0, code, 0, 0, 0, ends[1], 0, data],
     }
 }
 
 /// Le coppie di un elenco, e quelle di uno a tre colonne.
-fn pairs(name: &str, step: usize) -> Vec<(u32, u32)> {
-    shipped(name).unwrap().chunks(step).map(|c| (word(c, 0) as u32, word(c, step - 4) as u32)).collect()
+fn pairs(b: &[u8], step: usize) -> Vec<(u32, u32)> {
+    b.chunks(step).map(|c| (word(c, 0) as u32, word(c, step - 4) as u32)).collect()
 }
 
 /// A che punto è un piccolo processore.
@@ -288,6 +313,8 @@ fn small(proto: bool) -> HashMap<u32, u32> {
 #[derive(Default)]
 struct Grid {
     regs: HashMap<u32, u32>,
+    /// Quanto era rimasto spento.
+    rest: u64,
     /// Ciò che gli è stato scritto, in ordine.
     log: Vec<(u32, u32)>,
     bundles: Vec<(u32, u32)>,
@@ -425,7 +452,7 @@ impl Dev {
         let mut regs: HashMap<u32, u32> = REGISTERS.into_iter().chain(queues()).map(|(r, v, _)| (r, v)).collect();
         regs.extend((0x2_2700..).step_by(4).zip(units(m)));
         let on = if m.closed { NVDEC | if m.alone { 0 } else { SEC2 } } else { 0 };
-        regs.extend([(0, BOOT), (0x200, 0x4000_0121 | on), (0x2_1c04, m.blind as u32), (0x10_0ce0, m.says), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1]), (0x61_1494, m.video[2])]);
+        regs.extend([(0, m.chip.1), (0x200, 0x4000_0121 | on), (0x2_1c04, m.blind as u32), (0x10_0ce0, m.says), (0x61_9f04, m.video[0]), (0x61_0010, m.video[1]), (0x61_1494, m.video[2])]);
         Dev {
             m,
             now: 1000,
@@ -435,7 +462,8 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             quota: None,
-            vram: vec![0; m.size as usize / 4],
+            // Di una memoria enorme il driver tocca solo l'inizio.
+            vram: vec![0; m.size.min(300 * MB) as usize / 4],
             wet: vec![],
             pending: HashMap::new(),
             regs,
@@ -832,7 +860,7 @@ impl Dev {
         for unit in [FIFO, GRID, SEC2, NVDEC].into_iter().filter(|u| (old ^ new) & u != 0) {
             let on = new & unit != 0;
             assert!(!on || self.since.get(&unit).is_none_or(|t| self.now >= t + 20 || unit & (FIFO | GRID) == 0), "riacceso troppo presto");
-            self.since.insert(unit, self.now);
+            let rest = self.now - self.since.insert(unit, self.now).unwrap_or(self.now);
             self.later.retain(|l| l.1 != unit);
             match unit {
                 FIFO if !on => {
@@ -843,6 +871,7 @@ impl Dev {
                     self.halt();
                     self.grid = Grid::default();
                 }
+                GRID => self.grid.rest = rest,
                 SEC2 => self.blank(0),
                 NVDEC => self.blank(1),
                 _ => {}
@@ -981,7 +1010,7 @@ impl Dev {
                 });
             }
             0x100 | 0x130 => {
-                assert_eq!((v, f.regs[&0x100], f.regs[&0x84]), (2, 0x10 | if r == 0x130 { 0x40 } else { 0 }, BOOT), "via da {r:#x}");
+                assert_eq!((v, f.regs[&0x100], f.regs[&0x84]), (2, 0x10 | if r == 0x130 { 0x40 } else { 0 }, self.m.chip.1), "via da {r:#x}");
                 f.regs.insert(0x100, 0);
                 return match (k, f.job) {
                     (1, Job::Idle) => self.scrub(),
@@ -1043,15 +1072,15 @@ impl Dev {
 
     /// SEC2 fa partire l'ACR, che controlla gli altri e li chiude.
     fn seal(&mut self) {
-        let (code, tag) = starter("gp102/acr/bl.bin");
+        let (code, tag) = starter(shipped("gp102/acr/bl.bin").unwrap());
         let g = signed("gp102/acr/ucode_load.bin", self.m.proto);
         let f = &self.falcons[0];
         let top = f.space.expect("SEC2 non ha uno spazio di indirizzi");
         let va = pair(f.data[9], f.data[10]);
         let from = va + g.data[0] as u64;
-        // `flcn_bl_dmem_desc_v1`.
+        // `flcn_bl_dmem_desc_v1`, e niente per il programma (`flcn_bl_dmem_desc_v2`, sui chip più nuovi).
         let mut note = vec![0; 8];
-        note.extend([1, va as u32, (va >> 32) as u32, g.base as u32, g.open as u32, round(g.shut[0]) as u32, g.shut[1] as u32, 0, from as u32, (from >> 32) as u32, g.data[1] as u32]);
+        note.extend([1, va as u32, (va >> 32) as u32, g.base as u32, g.open as u32, round(g.shut[0]) as u32, g.shut[1] as u32, 0, from as u32, (from >> 32) as u32, g.data[1] as u32, 0, 0]);
         let end = ((f.regs[&0x108] & 0x1ff) << 8) as usize;
         self.starts(0, tag << 8, &[(end - code.len(), tag, false, code)], &note);
         let got: Vec<u32> = (0..g.image.len() as u64 / 4).map(|i| {
@@ -1092,7 +1121,7 @@ impl Dev {
             if h[0] == !0u32 as usize {
                 break;
             }
-            let l = light(h[0] as u32);
+            let l = light(self.m, h[0] as u32);
             assert_eq!(h[2..], [7, (h[0] != 7) as usize, word(l.sign, 0x50), 1]);
             let lsb = self.own(copy + h[1] as u64, 60);
             assert!(h[1] % 256 == 0 && lsb[..48] == words(l.sign), "firma di {}", h[0]);
@@ -1162,7 +1191,7 @@ impl Dev {
             f.regs.insert(read, (1 << 24 | at) + 16);
             let ok = self.hears("FECS");
             self.powered(GRID, 0);
-            assert!(self.grid.loaded & 1 << c[3] == 0);
+            assert!(self.grid.loaded & 1 << c[3] == 0 && (!self.m.small() || self.grid.rest >= 50_000));
             self.grid.loaded |= (ok as u32) << c[3];
             // La risposta, dall'inizio della coda se in fondo non ci sta.
             let f = &mut self.falcons[0];
@@ -1192,7 +1221,8 @@ impl Dev {
             // Unità del gruppo, e quali per ognuno dei suoi tre blocchi.
             return match r {
                 0x2608 => n,
-                0xc30 => 7,
+                0xc34.. if self.m.small() && r < 0xc40 => panic!("registro {at:#x} di un blocco che non c'è"),
+                0xc30 => (1 << n.min(3)) - 1,
                 0xc34 => (1 << n) - 1 & !7,
                 0xc38 => 0,
                 0xc50 => 1 + (n > 3) as u32 * 2,
@@ -1336,12 +1366,15 @@ impl Dev {
     /// tabelle uguali a quelle di tutti, e i suoi buffer.
     fn pools(&mut self) {
         let g = &self.grid;
-        let list = |name: &str, step| pairs(&format!("gp102/gr/{name}.bin"), step);
+        let list = |name: &str, step| pairs(self.m.file(name), step);
         let find = |from: usize, want: &[(u32, u32)]| from + g.log[from..].windows(want.len()).position(|w| w == want).expect("un elenco non è arrivato intero");
         let at = find(0, &list("sw_nonctx", 8));
         find(at, &list("sw_ctx", 12));
         assert!(g.bundles == list("sw_bundle_init", 8) && g.methods == list("sw_method_init", 8));
         let r = |r: u32| g.regs[&r] as u64;
+        // Le misure di questo chip; e il più grande alla fine vuole un ritocco in più.
+        let last = g.log.iter().rfind(|w| !(0x40_9000..0x40_a000).contains(&w.0)).unwrap().0;
+        assert_eq!((r(0x40_5830), last), (if self.m.small() { 0x540 } else { 0x320 }, if self.m.chip.0 == "GP102" { 0x40_8840 } else { 0x41_9a3c }));
         assert_eq!([r(0x41_8880), r(0x41_88b4), r(0x41_88b8), r(0x41_88b0)], [0x10_0c80, 0x10_0cc8, 0x10_0ccc, 0x10_0cc4].map(|r| (self.regs[&r] & if r == 0x10_0c80 { 0xf000_1fff } else { !0 }) as u64));
         assert_eq!((r(0x40_0208), r(0x40_0500) & 1), (0, 1));
         let who = g.who.unwrap();
@@ -1789,8 +1822,8 @@ type Driver = Nvidia<'static, Fake, Fake>;
 
 impl Fake {
     fn card(&self) -> Card<'static> {
-        let at = self.0.borrow().m.frame;
-        Card { name: "GP106", screen: Some(Frame { at, pitch: PITCH, w: WIDE, h: HIGH }), firmware: &shipped }
+        let m = self.0.borrow().m;
+        Card { name: m.chip.0, screen: Some(Frame { at: m.frame, pitch: PITCH, w: WIDE, h: HIGH }), firmware: &shipped }
     }
 
     fn start(&self, card: Card<'static>, lines: &'static Lines) -> Result<Driver, Error> {
@@ -1823,7 +1856,7 @@ impl banco::Fake for Fake {
     }
 
     fn name(&self) -> &'static str {
-        "GP106"
+        self.0.borrow().m.chip.0
     }
 
     fn lend(&self, words: usize) -> &'static mut [u32] {
@@ -1890,7 +1923,7 @@ fn non_si_accende() {
         assert!(e == Some(Error::Unsupported) && !wrote && note.starts_with(what), "{e:?} {wrote} {note}");
     };
     let f = new(0, |_| {});
-    no(f.clone(), Some(Card { name: "GP107", ..f.card() }), "");
+    no(f.clone(), Some(Card { name: "GP100", ..f.card() }), "");
     no(f.clone(), Some(Card { firmware: &|n| shipped(n).filter(|_| n != "gp106/gr/fecs_sig.bin"), ..f.card() }), "firmware mancante o rovinato: gp106/gr/fecs_sig.bin");
     let f = new(0, |_| {});
     no(f.clone(), Some(Card { firmware: &|n| shipped(n).map(|b| if n.contains("ucode") { &b[..0x900] } else { b }), ..f.card() }), "firmware mancante o rovinato: gp102/acr/ucode_load.bin");
@@ -1954,24 +1987,36 @@ fn la_fila_gira() {
     assert!(f.0.borrow().taken > 1024);
 }
 
-/// Il kernel aspetta misura e impronta giuste di ogni file che il driver chiede; e il catalogo chiama la
-/// scheda col nome che il driver conosce.
+/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede.
+#[test]
+fn memoria_enorme() {
+    let m = Box::leak(Box::new(Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] }));
+    let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(m)))), banco::lines());
+    let mut g = banco::Fake::power(&f, lines).unwrap();
+    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+}
+
+/// Il kernel aspetta misura e impronta giuste di ogni file che il driver chiede, e di nessun altro; e il
+/// catalogo chiama le schede coi nomi che il driver conosce.
 #[test]
 fn firmware_veri() {
     let asked = Mutex::new(BTreeSet::new());
-    let f = <Fake as banco::Fake>::new(0);
     let get = |n: &str| {
         asked.lock().unwrap().insert(n.to_string());
         shipped(n)
     };
-    Nvidia::new(f.clone(), f.clone(), banco::lines(), Card { firmware: &get, ..f.card() }).unwrap();
+    for (k, m) in MODELS.iter().enumerate() {
+        let f = <Fake as banco::Fake>::new(k);
+        Nvidia::new(f.clone(), f.clone(), banco::lines(), Card { firmware: &get, ..f.card() }).unwrap();
+        assert!(knows(m.chip.0) && catalog::nvidia(m.chip.1).unwrap().chip == Some(m.chip.0));
+    }
+    assert!(!knows("GP100") && !knows("GM206"));
     let list = include_str!("../../x86/kernel/src/fwbox.rs");
     let asked = asked.into_inner().unwrap();
-    assert_eq!(asked.len(), 18);
+    assert_eq!(asked.len(), list.matches("(NVIDIA, \"").count());
     for n in asked {
         let b = shipped(&n).unwrap();
         let line = format!("\"{n}\", {}, \"{:x}\"", b.len(), Blake2s256::digest(b));
         assert!(list.contains(&line), "{line}");
     }
-    assert!(knows("GP106") && !knows("GP107") && catalog::nvidia(BOOT).unwrap().chip == Some("GP106"));
 }
