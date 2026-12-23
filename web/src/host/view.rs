@@ -48,13 +48,15 @@ pub struct Show {
     pub inner: Vec<(NodeId, f32, f32)>,
     /// Il cursore di scrittura è nella metà del tempo in cui non si vede.
     pub off: bool,
+    /// Nell'ultimo giro è cambiato solo il fotogramma di qualche filmato.
+    pub films: bool,
 }
 
 impl Default for Show {
     fn default() -> Show {
         Show {
             fonts: &ApproxMeasure, images: ImageCache::default(), extra: Vec::new(), faces: String::new(), renew: false, pseudo: BTreeMap::new(), unseen: BTreeMap::new(), linked: BTreeMap::new(), known: Vec::new(), used: Vec::new(), engine: None, styles: Styles::default(), page: Page::default(),
-            seen: None, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false,
+            seen: None, drawn: None, lit: false, size: (0.0, 0.0), scroll: 0.0, inner: Vec::new(), off: false, films: false,
         }
     }
 }

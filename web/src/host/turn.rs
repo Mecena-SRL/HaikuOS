@@ -77,11 +77,12 @@ impl Interp {
         if fresh {
             self.need();
         }
-        let new = fresh || film || lit;
         // il cursore di scrittura: mezzo secondo si vede, mezzo no
         let h = &mut self.host;
         let off = h.show.page.caret && ((self.now_ms - h.hand.since) / 530.0) as u32 % 2 == 1;
-        core::mem::replace(&mut h.show.off, off) != off || new
+        let new = core::mem::replace(&mut h.show.off, off) != off || fresh || lit;
+        h.show.films = film && !new;
+        new || film
     }
     /// Chiama un aiuto di un pezzo in JavaScript, se la pagina lo usa; vero se ha avuto qualcosa da dire.
     pub(super) fn said(&mut self, i: usize, name: &str, args: &[Value]) -> bool {

@@ -2,7 +2,7 @@
 //! li ferma, quello che un elemento fa da sé (prende il fuoco, scrive, apre un menu, scorre).
 use super::*;
 use crate::field;
-use crate::layout::{byte, units};
+use crate::layout::{self, byte, units};
 use event::{BUBBLES, CANCEL};
 
 const BOTH: u16 = BUBBLES | CANCEL;
@@ -29,6 +29,8 @@ pub enum Act<'a> {
     Copy,
     Cut,
     Paste(&'a str),
+    /// Nome e password, da scrivere nei loro campi.
+    Login(&'a str, &'a str),
 }
 
 /// Quello che serve chiedere a chi ospita la pagina: le voci di un menu, dei file.
@@ -89,6 +91,10 @@ pub struct Hand {
 }
 
 impl Hand {
+    /// L'elemento sotto il puntatore.
+    pub fn over(&self) -> Option<NodeId> {
+        self.over
+    }
     pub fn mark(&self, st: &mut Vec<O>) {
         if let Drag::Thing(_, _, Some(o), ..) = self.drag {
             st.push(o);
@@ -175,6 +181,7 @@ impl Interp {
             Act::Copy => self.copy(false),
             Act::Cut => self.copy(true),
             Act::Paste(s) => self.paste(s),
+            Act::Login(user, secret) => self.sign_in(user, secret),
         };
         self.checkpoint();
         self.temps.truncate(base);
@@ -453,6 +460,54 @@ impl Interp {
     /// Forma del puntatore: 0 di sempre, 1 mano, 2 testo, 3 freccia, 4 spostamento, 5 vietato.
     pub fn shape(&self) -> u8 {
         self.host.hand.over.and_then(|n| self.host.show.styles.get(n)).map_or(0, |s| s.cursor)
+    }
+    /// I campi di un accesso: il nome e la password (uno dei due può mancare, quando si chiedono uno alla volta).
+    pub fn login(&self) -> Option<(Option<NodeId>, Option<NodeId>)> {
+        let h = &self.host;
+        let v: Vec<NodeId> = h.doc.walk(Document::ROOT).filter(|n| h.is_html(*n, "input") && self.writable(*n) && h.bare(*n).is_some()).collect();
+        let kind = |n: NodeId| h.doc.element(n).map_or("", field::kind);
+        if let Some(i) = v.iter().position(|n| kind(*n) == "password") {
+            let form = h.doc.form_of(v[i]);
+            let user = v[..i].iter().rev().copied().find(|n| matches!(kind(*n), "text" | "email" | "tel") && h.doc.form_of(*n) == form);
+            return Some((user, Some(v[i])));
+        }
+        let user = v.into_iter().find(|n| h.attr(*n, "autocomplete").is_some_and(|a| a.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("username"))))?;
+        Some((Some(user), None))
+    }
+    fn sign_in(&mut self, user: &str, secret: &str) -> bool {
+        let Some((u, p)) = self.login() else { return false };
+        for (n, s) in [(u, user), (p, secret)] {
+            let Some(n) = n.filter(|n| !s.is_empty() && self.host.live(*n)) else { continue };
+            self.set_focus(Some(n));
+            let end = units(&self.host.doc.written(n));
+            self.choose(n, 0, end, false);
+            self.put_chosen(n, s, "insertReplacementText");
+        }
+        true
+    }
+    /// Si sta scrivendo in un campo.
+    pub fn writing(&self) -> bool {
+        self.host.focus.is_some_and(|n| self.writable(n))
+    }
+    /// Quello che si può premere nella parte di pagina che si vede, dall'alto: riquadri di collegamenti, bottoni e campi,
+    /// in px della finestra (chi non ha un puntatore li sceglie coi numeri).
+    pub fn targets(&self) -> Vec<layout::Rect> {
+        let h = &self.host;
+        let (page, v) = (&h.show.page, h.view());
+        let mut links: Vec<&layout::Link> = Vec::new();
+        for l in &page.links {
+            if !links.iter().any(|k| k.href == l.href) {
+                links.push(l);
+            }
+        }
+        let links = links.into_iter().map(|l| {
+            let d = page.shift(l.place, &v);
+            layout::Rect { x: l.rect.x + d.0, y: l.rect.y + d.1, ..l.rect }
+        });
+        let rest = h.doc.walk(Document::ROOT).filter(|n| self.focusable(*n) && !h.is_html(*n, "a")).filter_map(|n| page.box_of(n, &v));
+        let mut all: Vec<layout::Rect> = links.chain(rest).map(|r| layout::Rect { y: r.y - h.show.scroll, ..r }).filter(|r| r.w > 0.0 && r.h > 0.0 && r.y >= 0.0 && r.y < h.viewport.1).collect();
+        all.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(core::cmp::Ordering::Equal));
+        all
     }
     fn wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
         self.go(Some((x, y)), self.host.hand.at == Some((x, y)));

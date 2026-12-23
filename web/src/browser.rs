@@ -120,6 +120,8 @@ pub struct Tab {
     session: Vec<(String, Shared)>,
     /// Ora dell'ultimo giro.
     beat: f64,
+    /// Dove si sta andando: si parte al giro dopo, così intanto chi mostra la scheda può dirlo.
+    go: Option<Go>,
 }
 
 impl Tab {
@@ -137,6 +139,10 @@ impl Tab {
     }
     fn inside(&self, d: i32) -> bool {
         self.current().and_then(|e| e.live.as_ref()).is_some_and(|it| it.host.spot(d).is_some())
+    }
+    /// L'indirizzo che si sta aprendo da un collegamento (vuoto = un modulo, o di nuovo questa pagina).
+    pub fn going(&self) -> Option<&str> {
+        self.go.as_ref().map(|g| if let Go::To(u, _) = g { u.as_str() } else { "" })
     }
     /// La pagina che si vede.
     pub fn page(&self) -> Option<&Interp> {
@@ -293,6 +299,8 @@ pub struct Browser {
     pub private_storage: Storage,
     /// Rete disponibile (`navigator.onLine`); la rete vera resta quella del connettore.
     pub online: bool,
+    /// La finestra non si vede: anche la scheda davanti lavora una volta al secondo, e non si sveglia.
+    pub hidden: bool,
     pub fonts: &'static dyn TextMeasure,
     /// Prepara ogni interprete nuovo: numeri a caso, fuso orario, memoria e pila del sistema.
     pub setup: Option<fn(&mut Interp)>,
@@ -352,6 +360,7 @@ impl Browser {
             storage: Storage::default(),
             private_storage: Storage::default(),
             online: true,
+            hidden: false,
             fonts,
             setup: None,
             now: 0.0,
@@ -382,7 +391,7 @@ impl Browser {
     }
     /// La pagina davanti sta ancora arrivando.
     pub fn busy(&self) -> bool {
-        self.page().is_some_and(|it| it.host.ready < 3 || it.host.load.busy() > 0)
+        self.tab().go.is_some() || self.page().is_some_and(|it| it.host.ready < 3 || it.host.load.busy() > 0)
     }
 
     // ── Memoria dei siti ──────────────────────────────────────────────────────────────────
@@ -776,7 +785,7 @@ impl Browser {
         let mut it = self.blank();
         let h = &mut it.host;
         self.last += 1;
-        (h.page, h.show.fonts, h.viewport, h.hidden, h.before) = (self.last, self.fonts, self.viewport, i != self.active, at);
+        (h.page, h.show.fonts, h.viewport, h.hidden, h.before) = (self.last, self.fonts, self.viewport, self.hidden || i != self.active, at);
         h.mute = !self.scripts || e.security.ours();
         let css = &mut h.show.extra;
         if e.security.ours() {
@@ -814,8 +823,14 @@ impl Browser {
         let t = &self.tabs[i];
         let over = over && !t.entries.is_empty();
         let at = if over || t.entries.is_empty() { t.index } else { t.index + 1 };
-        let mut it = self.open(i, at, &e, body);
-        e.title = it.host.doc.title().unwrap_or_default();
+        // una pagina nostra si apre al primo giro: la scheda nuova può averla già disegnata chi ospita il Browser
+        let mut it = (!e.security.ours()).then(|| self.open(i, at, &e, body));
+        e.title = match (&it, &e.source) {
+            (Some(it), _) => it.host.doc.title(),
+            (None, Some(s)) => crate::html::parse(s).title(),
+            _ => None,
+        }
+        .unwrap_or_default();
         if !e.security.ours() && !self.tabs[i].private {
             self.remember(&e.url, &e.title);
         }
@@ -827,8 +842,10 @@ impl Browser {
             t.entries.truncate(at);
             t.entries.push(e);
         }
-        self.look(i, &mut it);
-        self.tabs[i].entries[at].live = Some(it);
+        if let Some(it) = &mut it {
+            self.look(i, it);
+        }
+        self.tabs[i].entries[at].live = it;
         self.trim(i);
     }
     fn remember(&mut self, url: &str, title: &str) {
@@ -839,7 +856,7 @@ impl Browser {
     /// Si lascia la pagina della scheda `i`: gli script possono salvare quello che serve.
     fn leave(&mut self, i: usize) {
         let t = &mut self.tabs[i];
-        t.reader = None;
+        (t.reader, t.go) = (None, None);
         if let Some(it) = t.page_mut() {
             it.pass(false);
             self.console.append(&mut it.log);
@@ -933,7 +950,7 @@ impl Browser {
         client.now = (now / 1000.0) as u64;
         let mut new = false;
         for i in 0..self.tabs.len() {
-            if i == self.active || now - self.tabs[i].beat >= 1000.0 {
+            if i == self.active && !self.hidden || now - self.tabs[i].beat >= 1000.0 {
                 self.tabs[i].beat = now;
                 new |= self.run(client, i) && i == self.active;
             }
@@ -941,7 +958,11 @@ impl Browser {
         new
     }
     fn run<C: Connector>(&mut self, client: &mut Client<C>, i: usize) -> bool {
-        let front = i == self.active;
+        let front = i == self.active && !self.hidden;
+        if let Some(go) = self.tabs[i].go.take() {
+            self.follow(client, i, go);
+            return true;
+        }
         let Some((mut it, reader)) = self.tabs[i].take() else { return front && self.wake(client, i) };
         it.set_hidden(!front);
         it.host.viewport = self.viewport;
@@ -971,10 +992,8 @@ impl Browser {
         }
         let go = it.host.go.take();
         self.tabs[i].put(it, reader);
-        if let Some(go) = go {
-            self.follow(client, i, go);
-            return true;
-        }
+        new |= go.is_some();
+        self.tabs[i].go = go;
         new
     }
     /// I service worker del sito fanno un passo, e la posta fra loro e le pagine arriva.
