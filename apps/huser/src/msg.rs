@@ -384,16 +384,18 @@ unsafe fn arrived() -> Option<[i32; 6]> {
     st(|s| mine(s).raw.pop_front())
 }
 
-/// Un messaggio che nessuno ha ancora chiesto.
+/// Un messaggio che nessuno ha ancora chiesto, o di una finestra che un altro thread ha messo dentro a questa: va nella sua coda.
 unsafe fn keep(m: Msg) {
     st(|s| {
-        let (m, q) = (Msg { time: now() as u32, pt: s.mouse, ..m }, &mut mine(s).posted);
+        let tid = whose(s, &m);
+        let q = &mut queue(s, tid).posted;
         if m.msg == 0x200 && q.back().is_some_and(|l| (l.msg, l.hwnd) == (m.msg, m.hwnd)) {
             q.pop_back();
         }
-        q.push_back(m)
+        post(s, tid, m)
     });
 }
+unsafe fn whose(s: &State, m: &Msg) -> u32 { s.wnds.get(m.hwnd).map_or_else(|| GetCurrentThreadId(), |w| w.tid) }
 
 /// Il prossimo messaggio per questo thread, o `None` e fra quanto scatta il prossimo timer.
 unsafe fn next(h: Hwnd, lo: u32, hi: u32, take: bool) -> Result<Msg, u32> {
@@ -417,7 +419,7 @@ unsafe fn next(h: Hwnd, lo: u32, hi: u32, take: bool) -> Result<Msg, u32> {
         }
         if let Some(e) = arrived() {
             if let Some(m) = event(e) {
-                if take && st(|s| fits(&m, s)) {
+                if take && st(|s| fits(&m, s) && whose(s, &m) == GetCurrentThreadId()) {
                     return Ok(st(|s| stamp(s, m)));
                 }
                 // Solo guardato, o non era per questo giro: resta in coda.

@@ -107,6 +107,10 @@ impl Studio {
     pub fn letto(&self, posto: u32) -> bool {
         self.letti.contains(&posto)
     }
+    /// Ci scrive? Il suo ingresso è il primo costrutto, e tiene ciò che cambiano tutti gli altri.
+    pub fn scritto(&self, posto: u32) -> bool {
+        self.toccati.first().is_some_and(|t| t.binary_search(&posto).is_ok())
+    }
 }
 
 /// Ciò che il primo giro segna, prima di tirare le somme.
@@ -339,7 +343,7 @@ impl<'a, 'p> Giro<'a, 'p> {
     pub fn scrivi(p: &'p Programma<'p>, g: &'a Writer, mondo: &'p dyn Mondo<'a>) -> Esito<(Vec<U<'a>>, U<'a>)> {
         let mut t = Giro::nuovo(p, g, mondo, None);
         t.tutto()?;
-        Ok((p.escono.iter().map(|e| t.stato[e.0 as usize]).collect(), t.stato[0]))
+        Ok((p.usciti().map(|e| t.stato[e.0 as usize]).collect(), t.stato[0]))
     }
 
     /// Un conto fra costanti.

@@ -6,11 +6,9 @@ use alloc::{vec, vec::Vec};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Mem, Pipe, Point, Span, Work};
 use haiku_gpu::typed::Shader;
 
-/// Un programma dell'app, tradotto per una scheda.
-pub struct Programma {
-    vertici: Pipe,
-    /// Nessuno: scrive solo la profondità.
-    colori: Option<Pipe>,
+/// Ciò che di un programma conta per chi divide i disegni.
+#[derive(Clone, Copy)]
+struct Tratti {
     valori: u32,
     uscite: usize,
     /// Quali valori scrive di ogni uscita, quattro bit l'una.
@@ -20,14 +18,35 @@ pub struct Programma {
     /// Scrive in memoria: un pixel fuori dalla tela si noterebbe.
     scrive: bool,
 }
-impl Programma {
-    pub fn nuovo(gpu: &mut dyn Gpu, app: &dyn Fase, uscite: &[Uscita]) -> Result<Programma, Error> {
+/// Un programma dell'app, scritto nella nostra lingua.
+pub struct Scritto {
+    vertici: Shader,
+    colori: Option<Shader>,
+    tratti: Tratti,
+}
+impl Scritto {
+    pub fn nuovo(app: &dyn Fase, uscite: &[Uscita]) -> Scritto {
         let ordine = uscite.iter().any(|u| u.miscela.is_some()) || app.scarta() || app.tardi();
         let maschere = uscite.iter().rev().fold(0, |m, u| m << 4 | u.maschera as u32 & 15);
         let colori = if ordine { Some(pr::mescola(app, uscite)) } else { (maschere != 0).then(|| pr::colori(app, uscite)) };
-        let vertici = pipeline(gpu, &pr::vertici(app))?;
-        let colori = colori.map(|c| pipeline(gpu, &c)).transpose().inspect_err(|_| _ = gpu.drop_pipeline(vertici))?;
-        Ok(Programma { vertici, colori, valori: app.valori(), uscite: uscite.len(), maschere, ordine, scrive: app.scrive() })
+        Scritto { vertici: pr::vertici(app), colori, tratti: Tratti { valori: app.valori(), uscite: uscite.len(), maschere, ordine, scrive: app.scrive() } }
+    }
+    pub fn traduci(&self, gpu: &mut dyn Gpu) -> Result<Programma, Error> {
+        let vertici = pipeline(gpu, &self.vertici)?;
+        let colori = self.colori.as_ref().map(|c| pipeline(gpu, c)).transpose().inspect_err(|_| _ = gpu.drop_pipeline(vertici))?;
+        Ok(Programma { vertici, colori, tratti: self.tratti })
+    }
+}
+/// Lo stesso, tradotto per una scheda.
+pub struct Programma {
+    vertici: Pipe,
+    /// Nessuno: scrive solo la profondità.
+    colori: Option<Pipe>,
+    tratti: Tratti,
+}
+impl Programma {
+    pub fn nuovo(gpu: &mut dyn Gpu, app: &dyn Fase, uscite: &[Uscita]) -> Result<Programma, Error> {
+        Scritto::nuovo(app, uscite).traduci(gpu)
     }
     /// Da chiamare quando la scheda ha finito di usarlo.
     pub fn libera(self, gpu: &mut dyn Gpu) {
@@ -150,12 +169,12 @@ impl Registro {
 
     pub fn disegna(&mut self, p: &Programma, d: &Disegno) {
         let (mut fatti, tutti) = (0u64, d.triangoli as u64 * d.istanze as u64);
-        let passo = 4 + p.valori;
+        let passo = 4 + p.tratti.valori;
         while fatti < tutti {
             let t = &self.tratto;
             // Dove si colora solo chi si vede alla fine, tutti devono scrivere gli stessi valori: gli altri resterebbero di chi c'era prima.
-            let diverso = || if p.ordine { t.programmi[0] != p.colori || t.fisso != d.fisso } else { t.maschere != p.maschere };
-            let nuovo = !t.vertici.is_empty() && (t.ordine != p.ordine || diverso());
+            let diverso = || if p.tratti.ordine { t.programmi[0] != p.colori || t.fisso != d.fisso } else { t.maschere != p.tratti.maschere };
+            let nuovo = !t.vertici.is_empty() && (t.ordine != p.tratti.ordine || diverso());
             let posto = self.misure.triangoli.saturating_sub(t.triangoli).min(self.misure.angoli.saturating_sub(t.angoli) / (3 * passo));
             // In un tratto vuoto almeno uno ci sta sempre.
             let posto = if t.vertici.is_empty() { posto.max(1) } else { posto };
@@ -178,7 +197,7 @@ impl Registro {
         if numero == t.programmi.len() {
             t.programmi.push(p.colori);
         }
-        (t.ordine, t.maschere, t.fisso) = (p.ordine, p.maschere, d.fisso);
+        (t.ordine, t.maschere, t.fisso) = (p.tratti.ordine, p.tratti.maschere, d.fisso);
         let dove = self.disegni.len();
         let primo = t.vertici.first().map_or(dove as u32, |v| v.1);
         self.disegni.resize(dove + pr::DISEGNO as usize, 0);
@@ -194,7 +213,7 @@ impl Registro {
             let (a, b) = (d.vista[k], d.vista[k] + d.vista[k + 2]);
             let da = d.forbici[k].max(pixel(a.min(b)));
             let fine = d.forbici[k].saturating_add(d.forbici[k + 2]).min(pixel(a.max(b))).min(tutta);
-            (da.min(0x7FFF), if fine == tutta && !p.scrive { tutta.next_multiple_of(8) } else { fine })
+            (da.min(0x7FFF), if fine == tutta && !p.tratti.scrive { tutta.next_multiple_of(8) } else { fine })
         };
         let ((x0, x1), (y0, y1)) = (lato(0, self.tela.larga), lato(1, self.tela.alta));
         // Vuote: un rettangolo che finisce prima di cominciare.
@@ -210,7 +229,7 @@ impl Registro {
         t.vertici.push((p.vertici, dove as u32, quanti));
         t.triangoli += quanti;
         t.angoli += quanti * 3 * passo;
-        debug_assert!(p.uscite <= self.tela.colori.len());
+        debug_assert!(p.tratti.uscite <= self.tela.colori.len());
     }
     /// Chiude il tratto: da qui in poi chi disegna vede ciò che è stato disegnato prima.
     pub fn chiudi(&mut self) {

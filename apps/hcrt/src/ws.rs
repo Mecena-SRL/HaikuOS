@@ -35,7 +35,6 @@ extern "system" {
     fn SetEvent(h: Handle) -> i32;
     fn ResetEvent(h: Handle) -> i32;
     fn GetQueuedCompletionStatusEx(port: Handle, v: *mut [usize; 4], n: u32, had: *mut u32, ms: u32, alert: i32) -> i32;
-    fn WaitForMultipleObjectsEx(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32;
 }
 
 #[repr(C)]
@@ -747,7 +746,7 @@ k! {
     fn WSACloseEvent(h: Handle) -> i32 { CloseHandle(h) }
     fn WSASetEvent(h: Handle) -> i32 { SetEvent(h) }
     fn WSAResetEvent(h: Handle) -> i32 { ResetEvent(h) }
-    fn WSAWaitForMultipleEvents(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32 { WaitForMultipleObjectsEx(n, v, all, ms, alert) }
+    fn WSAWaitForMultipleEvents(n: u32, v: *const Handle, all: i32, ms: u32, alert: i32) -> u32 { k32::WaitForMultipleObjectsEx(n, v, all, ms, alert) }
     fn WSAEventSelect(h: Handle, e: Handle, mask: u32) -> i32 { select_on(h, if e == 0 { 0 } else { mask }, e, 0, 0) }
     fn WSAAsyncSelect(h: Handle, wnd: usize, msg: u32, mask: u32) -> i32 { select_on(h, mask, 0, wnd, msg) }
     /// `WSANETWORKEVENTS`: che cosa è successo, e dieci errori.

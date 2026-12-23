@@ -16,17 +16,18 @@ pub fn init() {
         return;
     }
     // 0xB: si ridisegnano quando cambiano misura e sentono il doppio clic.
-    let all: [(&str, Proc, u32, usize); 21] = [
+    let all: [(&str, Proc, u32, usize); 26] = [
         ("button", button, 0xB, 0), ("static", fixed, 0xB, 0), ("scrollbar", scroll::proc, 0xB, 0), ("edit", edit::proc, 0xB, 0),
-        ("listbox", list::proc, 0xB, 0), ("combolbox", list::proc, 0xB, 0), ("combobox", combo::proc, 0xB, 0), ("#32770", dlg::DefDlgProcW, 8, 64),
+        ("listbox", list::proc, 0xB, 0), ("combolbox", list::proc, 0xB, 0), ("combobox", combo::proc, 0xB, 0), ("#32770", dlg::DefDlgProcW, 8, 64), ("#32769", wnd::DefWindowProcW, 0, 0),
         ("msctls_statusbar32", bars::status, 0xB, 0), ("msctls_progress32", bars::progress, 0xB, 0), ("msctls_updown32", bars::updown, 0xB, 0), ("msctls_trackbar32", bars::track, 0xB, 0),
         ("systabcontrol32", tabs::proc, 0xB, 0), ("toolbarwindow32", tools::proc, 0xB, 0), ("tooltips_class32", tips::proc, 0xB, 0),
         ("sysheader32", header::proc, 0xB, 0), ("syslistview32", view::proc, 0xB, 0), ("systreeview32", tree::proc, 0xB, 0), ("rebarwindow32", band::rebar, 0xB, 0), ("comboboxex32", band::comboex, 0xB, 0),
+        ("richedit", rich::proc, 0xB, 0), ("richedit20a", rich::proc, 0xB, 0), ("richedit20w", rich::proc, 0xB, 0), ("richedit50w", rich::proc, 0xB, 0),
         ("mdiclient", mdi::proc, 8, 16),
     ];
     for (name, proc, style, extra) in all {
         // SAFETY: solo numeri: la freccia, o la barretta del testo.
-        let cursor = unsafe { res::LoadCursorW(0, if name == "edit" { 32513 } else { 32512 }) };
+        let cursor = unsafe { res::LoadCursorW(0, if name == "edit" || name.starts_with("rich") { 32513 } else { 32512 }) };
         let c = Class { name: name.encode_utf16().collect(), proc: proc as usize, wide: true, style, extra, cursor, brush: if extra > 0 { 16 } else { 0 }, ..Class::default() };
         st(|s| s.classes.push(c));
     }

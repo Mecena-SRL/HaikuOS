@@ -342,6 +342,12 @@ c! {
 
     fn qsort(b: *mut u8, n: usize, w: usize, f: Cmp) { sort(b, n, w, &mut |a, b| f(a, b)) }
     fn qsort_s(b: *mut u8, n: usize, w: usize, f: unsafe extern "C" fn(usize, *const u8, *const u8) -> i32, x: usize) { sort(b, n, w, &mut |a, b| f(x, a, b)) }
+    fn _lfind(k: *const u8, b: *const u8, n: *const u32, w: u32, f: Cmp) -> *const u8 {
+        (0..*n as usize).map(|i| b.add(i * w as usize)).find(|&p| f(k, p) == 0).unwrap_or(core::ptr::null())
+    }
+    fn _swab(a: *const u8, b: *mut u8, n: i32) {
+        for i in (0..n.max(0) as usize & !1).step_by(2) { let (x, y) = (*a.add(i), *a.add(i + 1)); (*b.add(i), *b.add(i + 1)) = (y, x); }
+    }
     fn bsearch(k: *const u8, b: *const u8, n: usize, w: usize, f: Cmp) -> *const u8 {
         let (mut lo, mut hi) = (0, n);
         while lo < hi {

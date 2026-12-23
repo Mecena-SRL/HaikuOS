@@ -275,6 +275,8 @@ unsafe fn focus(h: Hwnd) -> Hwnd {
     old
 }
 
+/// La scrivania vale come «nessuna finestra».
+pub unsafe fn bare(h: Hwnd) -> Hwnd { if h == st(|s| s.desk) { 0 } else { h } }
 unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
     ctl::init();
     let Some((k, proc, cw, extra)) = st(|s| class(s, &class_name, c.inst).map(|i| (i, s.classes[i].proc, s.classes[i].wide, s.classes[i].extra))) else {
@@ -287,6 +289,7 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
         return 0;
     }
     let mut c = c;
+    if !child { c.parent = bare(c.parent); }
     const DEFAULT: i32 = i32::MIN;
     if c.x == DEFAULT || c.w == DEFAULT {
         let (sw, sh) = msg::screen();
@@ -710,6 +713,19 @@ w! {
     fn GetWindowRect(h: Hwnd, to: *mut Rect) -> i32 {
         st(|s| { let Some(w) = s.wnds.get(h) else { return 0 }; let (o, c) = (on_screen(s, h), w.client()); *to = Rect::size(w.r.w(), w.r.h()).at(o.0 - c.l, o.1 - c.t); 1 })
     }
+    /// `WINDOWINFO`: misura, finestra e interno sullo schermo, stile, stile esteso, attiva, bordi, classe, versione.
+    fn GetWindowInfo(h: Hwnd, o: *mut u32) -> i32 {
+        let r = o.add(1) as *mut Rect;
+        if GetWindowRect(h, r) == 0 { return 0; }
+        let mut c = Rect::size(0, 0);
+        GetClientRect(h, &mut c);
+        *r.add(1) = { let p = st(|s| on_screen(s, h)); c.at(p.0, p.1) };
+        let b = (*r.add(1)).l - (*r).l;
+        let v = [GetWindowLongW(h, -16) as u32, GetWindowLongW(h, -20) as u32, (GetForegroundWindow() == h) as u32, b as u32, b as u32, 0x0A00_C000];
+        core::ptr::copy_nonoverlapping(v.as_ptr(), o.add(9), 6);
+        1
+    }
+    fn SetProcessDefaultLayout(_l: u32) -> i32 { 1 }
     fn GetClientRect(h: Hwnd, to: *mut Rect) -> i32 { st(|s| { let Some(w) = s.wnds.get(h) else { return 0 }; let c = w.client(); *to = Rect::size(c.w(), c.h()); 1 }) }
     fn ClientToScreen(h: Hwnd, p: *mut (i32, i32)) -> i32 { let o = st(|s| on_screen(s, h)); *p = ((*p).0 + o.0, (*p).1 + o.1); 1 }
     fn ScreenToClient(h: Hwnd, p: *mut (i32, i32)) -> i32 { let o = st(|s| on_screen(s, h)); *p = ((*p).0 - o.0, (*p).1 - o.1); 1 }
@@ -762,8 +778,9 @@ w! {
         was as i32
     }
     fn GetParent(h: Hwnd) -> Hwnd { st(|s| s.wnds.get(h).map_or(0, |w| if w.parent != 0 { w.parent } else { w.owner })) }
-    fn GetAncestor(h: Hwnd, how: u32) -> Hwnd { st(|s| match how { 1 => s.wnds.get(h).map_or(0, |w| w.parent), 2 => paint::top(s, h), _ => { let mut t = paint::top(s, h); while let Some(o) = s.wnds.get(t).map(|w| w.owner).filter(|&o| o != 0) { t = paint::top(s, o); } t } }) }
+    fn GetAncestor(h: Hwnd, how: u32) -> Hwnd { st(|s| match how { 1 => s.wnds.get(h).map_or(0, |w| if w.parent == 0 && h != s.desk { s.desk } else { w.parent }), 2 => paint::top(s, h), _ => { let mut t = paint::top(s, h); while let Some(o) = s.wnds.get(t).map(|w| w.owner).filter(|&o| o != 0) { t = paint::top(s, o); } t } }) }
     fn SetParent(h: Hwnd, to: Hwnd) -> Hwnd {
+        let to = bare(to);
         let was = st(|s| s.wnds.get(h).is_some_and(|w| w.style & WS_VISIBLE != 0));
         ShowWindow(h, 0);
         let old = st(|s| {
@@ -783,6 +800,7 @@ w! {
     fn IsChild(p: Hwnd, h: Hwnd) -> i32 { let mut k = h; while let Some(q) = st(|s| s.wnds.get(k).map(|w| w.parent)).filter(|&q| q != 0) { if q == p { return 1; } k = q; } 0 }
     fn GetWindow(h: Hwnd, how: u32) -> Hwnd {
         st(|s| {
+            if h == s.desk { return if how == 5 { s.tops.first().copied().unwrap_or(0) } else { 0 }; }
             let Some(w) = s.wnds.get(h) else { return 0 };
             let near = s.wnds.get(w.parent).map_or(&s.tops, |p| &p.kids);
             let i = near.iter().position(|&k| k == h).unwrap_or(0);
@@ -794,6 +812,11 @@ w! {
     fn ShowOwnedPopups(h: Hwnd, on: i32) -> i32 { st(|s| s.tops.iter().copied().filter(|&t| s.wnds.get(t).is_some_and(|w| w.owner == h)).collect::<Vec<_>>()).into_iter().for_each(|t| { ShowWindow(t, 8 * (on != 0) as i32); }); 1 }
     fn GetThreadDesktop(_t: u32) -> usize { 1 }
     fn GetProcessWindowStation() -> usize { 1 }
+    fn SetUserObjectInformationW(_h: usize, _k: i32, _p: usize, _n: u32) -> i32 { 1 }
+    fn WaitForInputIdle(_p: usize, _ms: u32) -> u32 { 0 }
+    /// Un programma non spegne il computer, e non preme i tasti al posto della persona.
+    fn ExitWindowsEx(_how: u32, _why: u32) -> i32 { 0 }
+    fn keybd_event(_k: u8, _s: u8, _f: u32, _x: usize) {}
     /// `UOI_FLAGS`: si vede; `UOI_NAME`.
     fn GetUserObjectInformationW(_h: usize, k: i32, o: *mut u8, n: u32, need: *mut u32) -> i32 {
         let v: Vec<u8> = if k == 1 { [0u32, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect() } else { wide(b"Default").iter().flat_map(|c| c.to_le_bytes()).collect() };
@@ -802,10 +825,22 @@ w! {
         core::ptr::copy_nonoverlapping(v.as_ptr(), o, v.len());
         1
     }
-    fn GetDesktopWindow() -> Hwnd { 0 }
+    fn GetDesktopWindow() -> Hwnd {
+        ctl::init();
+        let (x, y) = msg::screen();
+        st(|s| {
+            if s.desk == 0 {
+                let class = class(s, &crate::wide(b"#32769")[..6], 0).unwrap_or(0);
+                s.desk = s.wnds.add(Wnd { class, proc: DefWindowProcW as *const () as usize, wide: true, style: 0x9600_0000, tid: GetCurrentThreadId(), ..Default::default() });
+            }
+            if let Some(w) = s.wnds.get_mut(s.desk) { w.r = Rect::size(x, y); }
+            s.desk
+        })
+    }
     fn GetShellWindow() -> Hwnd { 0 }
     fn GetLastActivePopup(h: Hwnd) -> Hwnd { h }
     fn EnumChildWindows(h: Hwnd, f: extern "system" fn(Hwnd, isize) -> i32, arg: isize) -> i32 {
+        let h = bare(h);
         for k in st(|s| s.wnds.get(h).map_or(if h == 0 { s.tops.clone() } else { Vec::new() }, |w| w.kids.clone())) {
             if f(k, arg) == 0 || h != 0 && EnumChildWindows(k, f, arg) == 0 {
                 return 0;
@@ -821,7 +856,7 @@ w! {
         1
     }
     fn FindWindowExW(p: Hwnd, after: Hwnd, class: *const u16, name: *const u16) -> Hwnd {
-        let (c, n) = (name_of(class as usize), units(name).to_vec());
+        let (c, n, p) = (name_of(class as usize), units(name).to_vec(), bare(p));
         st(|s| {
             let near = s.wnds.get(p).map_or(&s.tops, |w| &w.kids);
             let from = near.iter().position(|&k| k == after).map_or(0, |i| i + 1);

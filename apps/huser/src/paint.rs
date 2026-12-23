@@ -238,10 +238,10 @@ pub struct PaintStruct {
 }
 
 w! {
-    fn GetDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
-    fn GetWindowDC(h: Hwnd) -> usize { if h == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
+    fn GetDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, flags(h), None) }
+    fn GetWindowDC(h: Hwnd) -> usize { if wnd::bare(h) == 0 { return dc::CreateCompatibleDC(0); } open(h, 1, None) }
     fn GetDCEx(h: Hwnd, rgn: usize, f: u32) -> usize {
-        if h == 0 {
+        if wnd::bare(h) == 0 {
             return dc::CreateCompatibleDC(0);
         }
         let only = if f & 0xC0 == 0x80 { st(|s| s.region(rgn).cloned()) } else { None };

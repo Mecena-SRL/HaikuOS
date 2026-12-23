@@ -1989,6 +1989,22 @@ fn main() {
         snap(&mut d, &dir, "diapason_voce");
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "diapason_voce_prove");
+        // L'evidenziatore: verde, giallo e rosso sui blocchi, poi si rifanno solo le frasi che ne sono senza.
+        let (v, lung) = (y + 66 * 7 + 44, (f.w - 232 - 237) * 2 / 42);
+        for (j, i, k) in [(0, 1, '3'), (1, 0, '2'), (1, 1, '1'), (2, 1, '1'), (2, 0, '1'), (3, 2, '3'), (0, 0, '1')] {
+            d.pointer(x + lung * j + 20, v + 66 + 44 * i + 20);
+            shot(&mut d, &dir, "diapason_colori");
+            d.key(Key::Char(k), Mods::NONE);
+        }
+        d.pointer(x + lung + 20, v + 66 + 44 + 20);
+        shot(&mut d, &dir, "diapason_colori");
+        snap(&mut d, &dir, "diapason_colori");
+        d.menu_action(4256);
+        passi(&mut d, 330);
+        d.key(Key::Char('2'), Mods::NONE);
+        d.settle();
+        snap(&mut d, &dir, "diapason_rifai");
+        d.key(Key::Char(' '), Mods::NONE);
         d.avvia(AppKind::Diapason);
         shot(&mut d, &dir, "diapason_inizio");
     }

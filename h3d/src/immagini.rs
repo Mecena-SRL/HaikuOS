@@ -102,6 +102,7 @@ pub fn blocchi(larga: u32, alta: u32) -> (u32, u32) {
 pub const DESCRITTA: u32 = 20;
 const LATI: u32 = 0;
 const CONTA: u32 = 1;
+pub const COME: u32 = 2;
 const BASI: u32 = 4;
 /// In [`come`]: il caso del formato, quanti byte ha un pixel (è una potenza di due: quale), per ognuno dei quattro valori il campo da cui
 /// si prende, per ogni campo il suo valore, e tre cose da sapere.
@@ -121,6 +122,10 @@ pub fn come(f: &Formato, byte: u32, volta: [u32; 4], uno_solo: bool, intera: boo
     let bit = |c: bool, k: u32| (c as u32) << k;
     let per = |da: u32, n: u32, v: [u32; 4]| v.iter().rev().fold(0, |t, v| t << n | v) << da;
     Some(caso | byte.ilog2() << BYTE | per(VOLTA, 3, v) | per(DRITTO, 2, [0, 1, 2, 3].map(dritto)) | bit(uno_solo, UNO_SOLO) | bit(v == [0, 1, 2, 3], DRITTI) | bit(intera, TRA_0_E_1))
+}
+/// Una parola letta dalla memoria può venire da [`come`]?
+pub fn vera(come: u32) -> bool {
+    come & (1 << BYTE) - 1 < CASI.len() as u32 && (0..4).all(|k| come >> (VOLTA + 3 * k) & 7 < 6)
 }
 /// Una parte di un'immagine che comincia alla parola `da`: i livelli e le fette dati, primo e quanti.
 pub fn descrivi(m: &Misure, da: u32, come: u32, livelli: [u32; 2], fette: [u32; 2]) -> [u32; DESCRITTA as usize] {

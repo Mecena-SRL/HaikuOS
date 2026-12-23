@@ -5,7 +5,7 @@
 mod exec;
 
 use haiku_gpu::{cpu, typed::Shader};
-use hvk::calcolo::{calcolo, Legami, COSTANTI, DESCRITTORE, GRUPPI, MOBILI, TAVOLA};
+use hvk::calcolo::{calcolo, Legami, Note, COSTANTI, DESCRITTORE, GRUPPI, MOBILI, TAVOLA};
 use hvk::modulo::{Errore, Modulo};
 use hvk::programma::Programma;
 
@@ -29,7 +29,7 @@ pub fn traduci(spv: &[u32], costanti: &[(u32, u32)]) -> Result<Shader, Errore> {
     let ingresso = m.ingressi.iter().find(|i| i.modello == 5).ok_or(Errore::Rotto("niente calcolo"))?;
     let p = Programma::nuovo(&m, ingresso, costanti)?;
     let legami = Legami { posti: (0..3).map(|k| ((0, k), (k * DESCRITTORE, None))).collect(), robusta: true };
-    calcolo(&p, &legami)
+    calcolo(&p, &legami, &Note::default())
 }
 
 /// Ciò che il programma scrive, con l'interprete o col compilatore.

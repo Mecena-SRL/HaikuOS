@@ -433,6 +433,7 @@ impl Diapason {
             p.stroke(z, 4, 1, b.ink);
         }
         if g.prova > 0 {
+            self.colori(p, b, t, g.prova, (g.at, g.end()), z);
             if z.w < 52 {
                 return;
             }

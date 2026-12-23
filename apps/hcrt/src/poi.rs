@@ -34,14 +34,14 @@ sempre! {
         SetWindowDisplayAffinity SymInitialize SymCleanup SymSetSearchPathW WinHttpCloseHandle WinHttpSetTimeouts CertControlStore
         CertAddStoreToCollection CryptMsgClose DwmFlush;
     // Zero è «tutto bene».
-    0 => RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket
+    0 => SHRestricted RegDisablePredefinedCache CoRevokeInitializeSpy CoAllowSetForegroundWindow CoSetProxyBlanket
         EventUnregister EventWrite EventWriteTransfer EventSetInformation UnregisterTraceGuids TraceEvent GetTraceLoggerHandle GetTraceEnableFlags
         GetTraceEnableLevel SetSecurityInfo SetNamedSecurityInfoW NotifyWinEvent DdeInitializeW DdeUninitialize SymSetOptions FreeAddrInfoExW
         FreeMibTable SetProcessDpiAwareness UiaRaiseAutomationEvent UiaRaiseAutomationPropertyChangedEvent UiaRaiseStructureChangedEvent
         UiaDisconnectProvider UiaDisconnectAllProviders UiaReturnRawElementProvider DsRoleFreeMemory NetFreeAadJoinInformation DhcpCApiInitialize
         CryptCATAdminReleaseContext NdfCloseIncident LsaDeregisterLogonProcess LsaFreeReturnBuffer MFShutdown DefRawInputProc;
     // Non c'è, detto come lo dice ognuno.
-    no(120) => CreateProcessAsUserW CreateProcessWithTokenW LogonUserW ImpersonateNamedPipeClient CreateRestrictedToken OpenSCManagerW
+    no(120) => BackupRead BackupSeek BeginUpdateResourceW UpdateResourceW EndUpdateResourceW CreateProcessAsUserW CreateProcessWithTokenW LogonUserW ImpersonateNamedPipeClient CreateRestrictedToken OpenSCManagerW
         OpenServiceW QueryServiceStatus RegisterEventSourceA ReportEventA CryptGetProvParam CryptSetHashParam CryptSignHashW
         CreateEnvironmentBlock GetProfileType MiniDumpWriteDump StackWalk64 SymFromAddr SymFunctionTableAccess64 SymGetLineFromAddr64
         SymGetModuleBase64 SymGetModuleInfo64 SymGetSearchPathW SymSrvGetFileIndexInfo CredUIPromptForWindowsCredentialsW
@@ -64,7 +64,10 @@ sempre! {
         SHChangeNotifyDeregister GetCurrencyFormatEx GetNumberFormatEx BeginPath EndPath CloseFigure FillPath StrokePath
         StrokeAndFillPath SelectClipPath WidenPath PolyBezierTo SetMiterLimit SetArcDirection ExtEscape GdiComment CancelDC
         CreateEnhMetaFileW CloseEnhMetaFile DeleteEnhMetaFile EnumEnhMetaFile GetEnhMetaFileBits GetEnhMetaFileHeader PlayEnhMetaFile
-        PlayEnhMetaFileRecord SetEnhMetaFileBits EnumFontFamiliesExA GetTextFaceA ModifyWorldTransform;
+        PlayEnhMetaFileRecord SetEnhMetaFileBits EnumFontFamiliesExA GetTextFaceA ModifyWorldTransform CreateMetaFileW CloseMetaFile
+        TerminateThread OleCreatePictureIndirect ScriptStringAnalyse InternetOpenW InternetOpenA InternetConnectW InternetConnectA InternetOpenUrlW
+        InternetCloseHandle InternetReadFile InternetSetOptionW HttpOpenRequestW HttpSendRequestW HttpQueryInfoW HttpAddRequestHeadersW
+        GetClipboardViewer SetSuspendState;
     11001 => GetAddrInfoExW GetAddrInfoExCancel;
     1010 => DeriveAppContainerSidFromAppContainerName;
     50 => GetAdaptersInfo GetIfTable2 GetInterfaceInfo IpReleaseAddress IpRenewAddress NotifyAddrChange CancelIPChangeNotify QueryDisplayConfig
@@ -75,6 +78,8 @@ sempre! {
     0xD => CM_Get_DevNode_PropertyW CM_Get_Device_IDW CM_Locate_DevNodeW;
     2 => midiInAddBuffer midiInClose midiInGetDevCapsW midiInOpen midiInPrepareHeader midiInReset midiInStart midiInUnprepareHeader
         midiOutClose midiOutGetDevCapsW midiOutLongMsg midiOutOpen midiOutPrepareHeader midiOutReset midiOutShortMsg midiOutUnprepareHeader;
+    // Nessun lettore di CD.
+    266 => mciSendCommandW mciSendCommandA;
     0xC000_0BB8 => PdhAddEnglishCounterW PdhCloseQuery PdhCollectQueryData PdhGetFormattedCounterValue PdhOpenQueryW PdhRemoveCounter;
     0xC011_0001 => HidP_GetButtonCaps HidP_GetCaps HidP_GetLinkCollectionNodes HidP_GetScaledUsageValue HidP_GetUsageValue HidP_GetUsagesEx
         HidP_GetValueCaps;
@@ -101,7 +106,8 @@ sempre! {
         GetHGlobalFromILockBytes PropVariantCopy RoGetAgileReference StgCreateDocfileOnILockBytes SHCreateAssociationRegistration
         SHGetPropertyStoreForWindow SHOpenFolderAndSelectItems SHOpenWithDialog AssocCreate CoInternetCreateSecurityManager
         NdfCreateWebIncident NdfExecuteDiagnosis DwmGetCompositionTimingInfo AccessibleChildren UiaGetReservedMixedAttributeValue
-        UiaGetReservedNotSupportedValue PrintDlgExW;
+        UiaGetReservedNotSupportedValue PrintDlgExW CreateBindCtx CreateDataAdviseHolder CreateOleAdviseHolder CreateItemMoniker
+        GetRunningObjectTable OleRegEnumVerbs OleRegGetUserType DispInvoke DispGetIDsOfNames IUnknown_QueryService;
 }
 
 /// Chi è: l'autorità e i numeri che seguono (`S-1-5-32-545`).
@@ -135,6 +141,16 @@ k! {
     }
     fn BuildSecurityDescriptorW(_o: usize, _g: usize, _n: u32, _e: usize, _a: u32, _s: usize, _old: usize, n: *mut u32, d: *mut usize) -> u32 { *n = 20; *d = descrizione(); 0 }
     fn ConvertStringSecurityDescriptorToSecurityDescriptorW(_s: usize, _r: u32, d: *mut usize, n: *mut u32) -> i32 { *d = descrizione(); if !n.is_null() { *n = 20; } 1 }
+    /// Testo a 16 bit: lo dice il segno in cima (8), o le lettere latine con la metà alta vuota (2). `w` chiede quali prove fare.
+    fn IsTextUnicode(p: *const u8, n: i32, w: *mut u32) -> i32 {
+        let b = core::slice::from_raw_parts(p, n.max(0) as usize);
+        let ask = if w.is_null() { !0 } else { *w };
+        let latin = b.chunks_exact(2).filter(|c| c[0] != 0 && c[1] == 0).count();
+        let got = ask & (if b.starts_with(&[0xFF, 0xFE]) { 8 } else { 0 } | if n > 1 && latin * 4 > n as usize { 2 } else { 0 });
+        if !w.is_null() { *w = got; }
+        (got != 0) as i32
+    }
+    fn GetSecurityDescriptorLength(_d: *const u8) -> u32 { 40 }
     fn IsValidSecurityDescriptor(d: *const u8) -> i32 { (!d.is_null() && *d == 1) as i32 }
     fn GetSecurityDescriptorControl(d: *const u16, c: *mut u16, r: *mut u32) -> i32 { *c = *d.add(1); *r = *d as u8 as u32; 1 }
     fn GetSecurityDescriptorDacl(_d: usize, on: *mut i32, a: *mut usize, def: *mut i32) -> i32 { (*on, *a, *def) = (0, 0, 0); 1 }

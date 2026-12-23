@@ -682,48 +682,42 @@ pub(crate) struct Assigned {
     pub temps: u32,
 }
 
-/// Registri veri: ognuno torna libero dopo l'ultima lettura. Un valore nato prima di un ciclo e
-/// letto dentro serve fino alla fine del ciclo.
-pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
-    let writes = writes(ops);
-    let n = writes.len();
-    let mut from = vec![usize::MAX; n];
-    let mut to = vec![0usize; n];
-    let mut constant = vec![false; n];
+/// Da quale a quale operazione vive ogni registro; `(usize::MAX, 0)` per quelli mai nominati. Un valore nato prima di un ciclo e
+/// letto dentro serve fino alla fine del ciclo. `before`: è nato prima della prima operazione.
+pub(crate) fn lives(ops: &[Op], n: usize, before: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut life = vec![(usize::MAX, 0); n];
     let mut loops: Vec<(usize, usize)> = Vec::new();
     let mut open = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
-        for r in op.src().chain(op.dst()) {
-            let r = r.0 as usize;
-            from[r] = from[r].min(i);
-            to[r] = i;
+    // Le operazioni si contano da uno: lo zero è prima di tutte.
+    for (i, op) in (1..).zip(ops) {
+        for r in op.src().chain(op.dst()).map(|r| r.0 as usize) {
+            life[r] = (if before(r) { 0 } else { life[r].0.min(i) }, i);
         }
-        match *op {
+        match op {
             Op::Loop => open.push(i),
             Op::EndLoop => loops.push((open.pop().unwrap_or(0), i)), // prima i cicli interni
-            _ => {
-                if let Some(d) = op.dst().filter(|d| imm(op) && writes[d.0 as usize] == 1) {
-                    constant[d.0 as usize] = true;
-                }
+            _ => {}
+        }
+    }
+    for (from, to) in &mut life {
+        for &(s, e) in loops.iter().filter(|_| *from != usize::MAX) {
+            if *from < s && *to > s {
+                *to = e.max(*to);
             }
         }
     }
-    for r in 0..n {
-        for &(s, e) in &loops {
-            if from[r] < s && to[r] > s {
-                to[r] = to[r].max(e);
-            }
-        }
-    }
+    life
+}
+
+/// Un posto a ognuno di `order`, che va dal primo a nascere all'ultimo: torna libero dopo l'ultima lettura. Dà quanti ne servono.
+pub(crate) fn places(order: &[usize], life: &[(usize, usize)], real: &mut [u32]) -> u32 {
     let mut free: Vec<u32> = Vec::new(); // liberi, il più piccolo in fondo
     let mut ends: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-    let mut real = vec![0u32; n];
     let mut top = 0u32;
-    let mut order: Vec<usize> = (0..n).filter(|&r| from[r] != usize::MAX && !constant[r]).collect();
-    order.sort_by_key(|&r| from[r]);
-    for r in order {
+    for &r in order {
+        let (from, to) = life[r];
         // Chi finisce dove questo comincia gli lascia il posto: si legge prima di scrivere.
-        while let Some(e) = ends.first_entry().filter(|e| *e.key() <= from[r]) {
+        while let Some(e) = ends.first_entry().filter(|e| *e.key() <= from) {
             free.extend(e.remove());
         }
         free.sort_by(|a, b| b.cmp(a));
@@ -732,12 +726,28 @@ pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
             top - 1
         });
         // Una scrittura mai letta tiene il registro per la sua operazione.
-        ends.entry(to[r].max(from[r] + (to[r] == from[r]) as usize)).or_default().push(real[r]);
+        ends.entry(to.max(from + (to == from) as usize)).or_default().push(real[r]);
     }
-    let mut regs = top;
+    top
+}
+
+/// Registri veri: le costanti stanno in fondo.
+pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
+    let writes = writes(ops);
+    let n = writes.len();
+    let life = lives(ops, n, |_| false);
+    let mut constant = vec![false; n];
+    for d in ops.iter().filter(|o| imm(o)).filter_map(|o| o.dst()).filter(|d| writes[d.0 as usize] == 1) {
+        constant[d.0 as usize] = true;
+    }
+    let mut real = vec![0u32; n];
+    let mut order: Vec<usize> = (0..n).filter(|&r| life[r].0 != usize::MAX && !constant[r]).collect();
+    order.sort_by_key(|&r| life[r].0);
+    let temps = places(&order, &life, &mut real);
+    let mut regs = temps;
     for r in (0..n).filter(|&r| constant[r]) {
         real[r] = regs;
         regs += 1;
     }
-    Assigned { real, regs, temps: top }
+    Assigned { real, regs, temps }
 }

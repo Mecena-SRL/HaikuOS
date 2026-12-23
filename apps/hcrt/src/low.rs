@@ -264,6 +264,10 @@ c! {
     fn _wfindnext64(h: Handle, o: *mut u8) -> i32 { next(h, o, true, true) }
     fn _wfindfirst64i32(p: *const u16, o: *mut u8) -> Handle { first(p, o, false, true) }
     fn _wfindnext64i32(h: Handle, o: *mut u8) -> i32 { next(h, o, false, true) }
+    fn _findfirst(p: *const u8, o: *mut u8) -> Handle { _findfirst64i32(p, o) }
+    fn _findnext(h: Handle, o: *mut u8) -> i32 { _findnext64i32(h, o) }
+    fn _wfindfirst(p: *const u16, o: *mut u8) -> Handle { _wfindfirst64i32(p, o) }
+    fn _wfindnext(h: Handle, o: *mut u8) -> i32 { _wfindnext64i32(h, o) }
     fn _findclose(h: Handle) -> i32 { ok(CloseHandle(h)) }
     fn _splitpath(p: *const u8, drive: *mut u8, dir: *mut u8, name: *mut u8, ext: *mut u8) {
         let p = bytes(p);

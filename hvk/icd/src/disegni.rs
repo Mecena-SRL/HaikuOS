@@ -5,16 +5,16 @@ use crate::istanza::Dispositivo;
 use crate::legami::Disposizione;
 use crate::memoria::Buffer;
 use crate::passate::Passata;
-use crate::programmi::{passo, Pipeline};
+use crate::programmi::{passo, Pipeline, Tenuto, Versioni};
 use crate::vk::*;
 use crate::{di, fila};
 use h3d::formati::Formato;
 use h3d::miscela::{Chi, Conto, Miscela, Peso, Uscita};
 use h3d::programmi::{facce, Fila};
-use h3d::quadro::{self, Misure, Registro};
+use h3d::quadro::{self, Misure, Registro, Scritto};
+use hvk::calcolo::{Legami, Note};
 use hvk::disegno::{Attributo, Disegno};
 use hvk::modulo::Errore;
-use hvk::programma::Programma;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -46,10 +46,28 @@ const MOBILI: &[(VkDynamicState, Copia)] = &[
 ];
 
 pub struct Grafica {
-    pub programma: quadro::Programma,
+    sorgente: Sorgente,
+    pub versioni: Versioni<quadro::Programma>,
     stato: Stato,
     /// Ciò che della pipeline non conta, perché lo dicono i comandi.
     mobili: Vec<Copia>,
+}
+/// Ciò che serve per tradurre i programmi di un disegno.
+struct Sorgente {
+    vertici: Tenuto,
+    pixel: Option<Tenuto>,
+    legami: Arc<Legami>,
+    attributi: BTreeMap<u32, Attributo>,
+    uscite: Vec<Uscita>,
+}
+impl Sorgente {
+    fn scrivi(&self, note: &Note) -> Result<Scritto, Errore> {
+        let f = Disegno::nuovo(self.vertici.p(), self.pixel.as_ref().map(|p| p.p()), &self.legami, note, &self.attributi, self.uscite.len() as u32);
+        // Un'immagine a cui nessuno dà un colore resta com'è.
+        let uscite: Vec<_> = (0..).zip(&self.uscite).map(|(k, u)| if f.colora(k) { *u } else { Uscita { miscela: None, maschera: 0, ..*u } }).collect();
+        let s = Scritto::nuovo(&f, &uscite);
+        f.fatto().map(|_| s)
+    }
 }
 
 fn peso(v: VkBlendFactor) -> Result<Peso, Errore> {
@@ -146,27 +164,15 @@ unsafe fn grafica(d: &Dispositivo, i: &VkGraphicsPipelineCreateInfo) -> Result<G
     if let Some(f) = fasi.iter().find(|f| !matches!(f.stage, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) {
         return Err(Errore::Manca("un programma per", f.stage));
     }
-    let fase = |q| fasi.iter().find(|f| f.stage == q);
-    let mut gpu = d.gpu.clone();
-    let mut unisci = |v: &Programma, p: Option<&Programma>| {
-        let f = Disegno::nuovo(v, p, &di::<Disposizione>(i.layout).legami, &attributi, uscite.len() as u32);
-        // Un'immagine a cui nessuno dà un colore resta com'è.
-        let uscite: Vec<_> = (0..).zip(&uscite).map(|(k, u)| if f.colora(k) { *u } else { Uscita { miscela: None, maschera: 0, ..*u } }).collect();
-        let fatto = quadro::Programma::nuovo(&mut gpu, &f, &uscite);
-        match (f.fatto(), fatto) {
-            (Ok(()), Ok(p)) => Ok(p),
-            (Err(e), Ok(p)) => {
-                p.libera(&mut gpu);
-                Err(e)
-            }
-            (e, Err(_)) => Err(e.err().unwrap_or(Errore::Grande)),
-        }
-    };
-    let programma = passo(fase(VK_SHADER_STAGE_VERTEX_BIT).ok_or(Errore::Rotto("un disegno senza vertici"))?, |v| match fase(VK_SHADER_STAGE_FRAGMENT_BIT) {
-        Some(p) => passo(p, |p| unisci(v, Some(p))),
-        None => unisci(v, None),
-    })?;
-    Ok(Grafica { programma, stato: s, mobili: copie })
+    let fase = |q| fasi.iter().find(|f| f.stage == q).map(|f| passo(f)).transpose();
+    let vertici = fase(VK_SHADER_STAGE_VERTEX_BIT)?.ok_or(Errore::Rotto("un disegno senza vertici"))?;
+    let sorgente = Sorgente { vertici, pixel: fase(VK_SHADER_STAGE_FRAGMENT_BIT)?, legami: di::<Disposizione>(i.layout).legami.clone(), attributi, uscite };
+    let note = Note::default();
+    let scritto = sorgente.scrivi(&note)?;
+    Ok(Grafica { sorgente, versioni: Versioni::nuove(note, || traduci(d, &scritto))?, stato: s, mobili: copie })
+}
+fn traduci(d: &Dispositivo, s: &Scritto) -> Result<quadro::Programma, Errore> {
+    s.traduci(&mut d.gpu.clone()).map_err(|_| Errore::Grande)
 }
 
 // ---- Ciò che si sceglie coi comandi.
@@ -214,6 +220,7 @@ impl Comandi {
     /// Un disegno con tutto ciò che è legato adesso; mancano solo i numeri dei vertici.
     fn modello(&mut self) -> Option<(&'static quadro::Programma, quadro::Disegno)> {
         let g = self.grafica()?;
+        let p = self.versione(0, |d, gruppi| g.versioni.scegli(d, gruppi, |note| traduci(d, &g.sorgente.scrivi(note)?)))?;
         let costanti = self.tavola(0);
         let s = &self.stato;
         let d = quadro::Disegno {
@@ -228,7 +235,7 @@ impl Comandi {
             fisso: s.fisso,
             ..Default::default()
         };
-        Some((&g.programma, d))
+        Some((p, d))
     }
 }
 /// Ciò che dice un comando di disegno, nell'ordine in cui sta in memoria.
