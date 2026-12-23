@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use haiku_blk::dma::{prp, PRP_PER_PAGE};
 use haiku_blk::nvme::{self, Cqe, Sqe};
 use haiku_blk::pump::{self, Done, Engine, Req};
+use haiku_blk::recover::{guarded, Recover};
 use haiku_blk::ring::{doorbell, Cq, Sq};
 use haiku_blk::{Block, Error, Info, Kind, Tuning};
 
@@ -39,6 +40,14 @@ impl Pair {
     fn new(qid: u16, size: u16, shift: u32) -> Option<Pair> {
         let order = ((size as usize) << shift).div_ceil(4096).next_power_of_two().trailing_zeros() as usize;
         Some(Pair { qid, sq: Sq::new(size), cq: Cq::new(size), sq_mem: Dma::new(order)?, cq_mem: Dma::new(0)?, shift })
+    }
+
+    /// Code vuote come appena create. Solo a controller spento.
+    fn reset(&mut self) {
+        self.sq = Sq::new(self.sq.size());
+        self.cq = Cq::new(self.cq.size());
+        self.sq_mem.bytes().fill(0);
+        self.cq_mem.bytes().fill(0);
     }
 
     fn push(&mut self, regs: Mmio, dstrd: u8, c: &Sqe) -> Result<(), Error> {
@@ -86,9 +95,58 @@ pub struct Nvme {
     /// Una pagina di lista PRP per tag.
     prp_lists: Dma,
     cid: u16,
+    pci: pci::Dev,
+    /// Attesa massima per accendere o spegnere il controller (CAP.TO), µs.
+    to: u64,
+    /// Richieste inviate e non ancora completate.
+    flying: u32,
+    offline: bool,
 }
 
 impl Nvme {
+    /// Vivo: registri leggibili (non tutti 1, cioè tolto dal bus) e nessun guasto fatale.
+    fn alive(regs: Mmio) -> bool {
+        let v = regs.r32(nvme::REG_CSTS);
+        v != u32::MAX && !nvme::csts(v).fatal
+    }
+
+    /// Spegne il controller: con RDY = 0 non tocca più la memoria e le richieste in volo sono perse.
+    fn disable(&mut self) -> Result<(), Error> {
+        let regs = self.regs;
+        if regs.r32(nvme::REG_CSTS) == u32::MAX {
+            return Err(Error::Controller);
+        }
+        regs.w32(nvme::REG_CC, regs.r32(nvme::REG_CC) & !1);
+        if !wait_until(self.to, || !nvme::csts(regs.r32(nvme::REG_CSTS)).ready) {
+            return Err(Error::Timeout);
+        }
+        self.flying = 0;
+        Ok(())
+    }
+
+    /// Da spento ad acceso, con code admin e I/O vuote.
+    fn enable(&mut self) -> Result<(), Error> {
+        self.disable()?;
+        self.admin.reset();
+        self.io.reset();
+        let regs = self.regs;
+        let aq = self.admin.sq.size();
+        regs.w32(nvme::REG_AQA, nvme::aqa(aq, aq));
+        regs.w64(nvme::REG_ASQ, self.admin.sq_mem.phys);
+        regs.w64(nvme::REG_ACQ, self.admin.cq_mem.phys);
+        regs.w32(nvme::REG_CC, nvme::CC_ENABLE);
+        if !wait_until(self.to, || nvme::csts(regs.r32(nvme::REG_CSTS)).ready) {
+            return Err(Error::Timeout);
+        }
+        if Nvme::alive(regs) { Ok(()) } else { Err(Error::Controller) }
+    }
+
+    fn create_io(&mut self) -> Result<(), Error> {
+        let qs = self.io.sq.size();
+        self.admin(nvme::create_cq(0, 1, qs, self.io.cq_mem.phys))?;
+        self.admin(nvme::create_sq(0, 1, qs, 1, self.io.sq_mem.phys))
+    }
+
     /// Comando admin sincrono.
     fn admin(&mut self, mut c: Sqe) -> Result<(), Error> {
         self.cid = (self.cid + 1) % ADMIN_Q;
@@ -112,32 +170,19 @@ impl Nvme {
     }
 
     /// `apple`: controller del chip T2 (106b:2005): voci I/O da 128 byte, niente Identify CNS 2.
-    fn init(regs: Mmio, apple: bool) -> Result<Nvme, Error> {
+    fn init(regs: Mmio, apple: bool, pci: pci::Dev) -> Result<Nvme, Error> {
         let cap = nvme::cap(regs.r64(nvme::REG_CAP));
         if !cap.nvm || cap.mps_min != 0 {
             return Err(Error::Controller);
         }
         let to = (cap.timeout_ms as u64 * 1000).max(500_000);
-        // Spegne il controller e aspetta RDY = 0.
-        regs.w32(nvme::REG_CC, regs.r32(nvme::REG_CC) & !1);
-        if !wait_until(to, || !nvme::csts(regs.r32(nvme::REG_CSTS)).ready) {
-            return Err(Error::Timeout);
-        }
         let aq = ADMIN_Q.min(cap.mqes.min(4096) as u16);
         let admin = Pair::new(0, aq, 6).ok_or(Error::Controller)?;
-        regs.w32(nvme::REG_AQA, nvme::aqa(aq, aq));
-        regs.w64(nvme::REG_ASQ, admin.sq_mem.phys);
-        regs.w64(nvme::REG_ACQ, admin.cq_mem.phys);
-        regs.w32(nvme::REG_CC, nvme::CC_ENABLE);
-        if !wait_until(to, || nvme::csts(regs.r32(nvme::REG_CSTS)).ready) {
-            return Err(Error::Timeout);
-        }
-        if nvme::csts(regs.r32(nvme::REG_CSTS)).fatal {
-            return Err(Error::Controller);
-        }
         let qs = IO_Q.min(cap.mqes.min(4096) as u16);
         let io = Pair::new(1, qs, if apple { 7 } else { 6 }).ok_or(Error::Controller)?;
         let prp_lists = Dma::new(5).ok_or(Error::Controller)?;
+        // Prima di `d`: se l'avvio fallisce, `d` si ferma (Drop) prima che questa pagina si liberi.
+        let mut page = Dma::new(0).ok_or(Error::Controller)?;
         let empty = haiku_blk::Text::empty();
         let mut d = Nvme {
             regs,
@@ -150,8 +195,12 @@ impl Nvme {
             io,
             prp_lists,
             cid: 0,
+            pci,
+            to,
+            flying: 0,
+            offline: false,
         };
-        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        d.enable()?;
         let pb = page.phys;
         d.admin(nvme::identify(0, 1, 0, pb))?;
         let ctrl = nvme::ctrl((&*page.bytes()).try_into().map_err(|_| Error::Controller)?);
@@ -168,8 +217,7 @@ impl Nvme {
         if ns.block_size == 0 || ns.meta != 0 || ns.blocks == 0 {
             return Err(Error::Controller);
         }
-        d.admin(nvme::create_cq(0, 1, qs, d.io.cq_mem.phys))?;
-        d.admin(nvme::create_sq(0, 1, qs, 1, d.io.sq_mem.phys))?;
+        d.create_io()?;
         let prp_max = (PRP_PER_PAGE as u64 + 1) * 4096;
         let max_req = nvme::max_transfer(ctrl.mdts, cap.mps_min).min(prp_max).min(65536 * ns.block_size as u64);
         d.vwc = ctrl.volatile_cache;
@@ -193,8 +241,39 @@ impl Nvme {
         let n = self.info.check(lba, len)?;
         let base = blkdev::phys_of(ptr, len, 4)?;
         let (ss, t) = (self.info.sector_size, self.tuning);
-        let mut e = Io { d: self, base, watch: Watch::new() };
-        pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        guarded(self, |d| {
+            let mut e = Io { d, base, watch: Watch::new() };
+            pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        })
+    }
+}
+
+impl Recover for Nvme {
+    fn offline(&self) -> bool {
+        self.offline
+    }
+    fn in_flight(&self) -> bool {
+        self.flying > 0
+    }
+    fn reset(&mut self) -> bool {
+        blkdev::warn("nvme: il disco non risponde, azzero il controller");
+        self.enable().and_then(|_| self.create_io()).is_ok()
+    }
+    fn shut(&mut self) {
+        if self.disable().is_err() {
+            blkdev::no_dma(&self.pci);
+        }
+        self.offline = true;
+        blkdev::warn("nvme: disco fuori servizio");
+    }
+}
+
+/// Prima di liberare code e pagine il controller deve essere fermo.
+impl Drop for Nvme {
+    fn drop(&mut self) {
+        if self.disable().is_err() {
+            blkdev::no_dma(&self.pci);
+        }
     }
 }
 
@@ -214,6 +293,7 @@ impl Engine for Io<'_> {
         let p = prp(self.base + r.offset as u64, bytes, list, lp)?;
         let c = nvme::rw(r.write, r.tag as u16 + IO_CID, d.nsid, r.lba, r.count, p.prp1, p.prp2);
         d.io.push(d.regs, d.dstrd, &c)?;
+        d.flying += 1;
         self.watch.progress();
         Ok(())
     }
@@ -221,16 +301,18 @@ impl Engine for Io<'_> {
     fn poll(&mut self) -> Result<Done, Error> {
         let d = &mut *self.d;
         let mut done = Done::default();
-        d.io.drain(d.regs, d.dstrd, |c| {
+        let n = d.io.drain(d.regs, d.dstrd, |c| {
             done.mask |= 1u64 << (c.cid.wrapping_sub(IO_CID) & 63);
             if let Err(e) = c.result() {
                 done.error.get_or_insert(e);
             }
         });
-        if done.mask != 0 {
+        d.flying = d.flying.saturating_sub(n);
+        if n > 0 {
             self.watch.progress();
-        } else if self.watch.expired() {
-            return Err(Error::Timeout);
+        } else {
+            let regs = d.regs;
+            self.watch.idle(|| Nvme::alive(regs))?;
         }
         Ok(done)
     }
@@ -282,7 +364,8 @@ impl Block for Nvme {
     /// Salute dal log SMART (Get Log Page 02h, tutto il controller). Solo lettura.
     fn health(&mut self) -> Result<Option<haiku_blk::health::Health>, Error> {
         let mut page = Dma::new(0).ok_or(Error::Controller)?;
-        self.admin(nvme::get_log(0, nvme::LOG_SMART, nvme::NSID_ALL, 512, page.phys))?;
+        let at = page.phys;
+        guarded(self, |d| d.admin(nvme::get_log(0, nvme::LOG_SMART, nvme::NSID_ALL, 512, at)))?;
         let log: &[u8; 512] = page.bytes()[..512].try_into().map_err(|_| Error::Controller)?;
         Ok(Some(haiku_blk::health::nvme_log(log)))
     }
@@ -292,8 +375,13 @@ impl Nvme {
     /// Un comando sulla coda I/O, sincrono (nessun trasferimento in volo in quel momento).
     fn io_sync(&mut self, mut c: Sqe) -> Result<(), Error> {
         c[0] = c[0] & 0xFFFF | (IO_CID as u32) << 16;
+        guarded(self, |d| d.io_once(&c))
+    }
+
+    fn io_once(&mut self, c: &Sqe) -> Result<(), Error> {
         let (regs, dstrd) = (self.regs, self.dstrd);
-        self.io.push(regs, dstrd, &c)?;
+        self.io.push(regs, dstrd, c)?;
+        self.flying = 1;
         let mut res = None;
         let io = &mut self.io;
         if !wait_until(blkdev::IO_TIMEOUT_US, || {
@@ -302,6 +390,7 @@ impl Nvme {
         }) {
             return Err(Error::Timeout);
         }
+        self.flying = 0;
         res.unwrap_or(Err(Error::Timeout))
     }
 }
@@ -330,7 +419,7 @@ pub fn probe() -> u32 {
         pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
         // Apple T2 (ANS2): quirk da Linux (nvme-pci, 2019) e FreeBSD. **da verificare** sul MacBook.
         let apple = pci::read(d.bus, d.dev, d.func, 0) == 0x2005_106B;
-        match Nvme::init(Mmio(bar), apple) {
+        match Nvme::init(Mmio(bar), apple, *d) {
             Ok(nv) => {
                 blkdev::register(Box::new(nv));
                 ready += 1;

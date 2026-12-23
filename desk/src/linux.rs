@@ -531,8 +531,8 @@ impl Run {
         let casa = Rc::new(if prova { Vec::new() } else { pacchetti::casa(&id).unwrap_or_default() });
         let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
         monta.iter().for_each(|&i| root.mount(fs, i));
-        let linux = pacchetti::origine(n) == Origin::Linux;
-        if !linux || pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
+        let (linux, windows) = (pacchetti::origine(n) == Origin::Linux, pacchetti::origine(n) == Origin::Windows);
+        if windows || linux && pacchetti::app(n).is_some_and(|a| a.window.is_some()) {
             let dir = if linux { "/usr/share/fonts/haiku" } else { "/Windows/Fonts" };
             for (nome, b) in crate::text::per_windows() {
                 let _ = root.tree.put_part(&format!("{dir}/{nome}.ttf"), &(Rc::new(b) as Rc<dyn Source>), 0, b.len() as u64, false);

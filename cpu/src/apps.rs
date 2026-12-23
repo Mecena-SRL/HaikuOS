@@ -20,16 +20,16 @@ pub struct Cores {
 
 impl Cores {
     /// Dai core di una maschera, in ordine (senza federazione).
-    pub fn from_mask(mask: u32) -> Cores {
+    pub fn from_mask(mask: u64) -> Cores {
         let mut c = Cores::default();
-        for (s, b) in c.cpu.iter_mut().zip((0..32).filter(|b| mask & (1 << b) != 0)) {
+        for (s, b) in c.cpu.iter_mut().zip((0..64).filter(|b| mask & (1 << b) != 0)) {
             *s = Some(b);
         }
         c
     }
 
-    pub fn mask(&self) -> u32 {
-        self.cpu.iter().flatten().filter(|c| **c < 32).fold(0, |m, c| m | 1 << c)
+    pub fn mask(&self) -> u64 {
+        self.cpu.iter().flatten().filter(|c| **c < 64).fold(0, |m, c| m | 1 << c)
     }
 
     pub fn len(&self) -> usize {

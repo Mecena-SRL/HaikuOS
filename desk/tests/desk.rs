@@ -1156,6 +1156,38 @@ fn files_hidden_trash_undo_and_enter_opens() {
     assert_eq!(unsafe { haiku_desk::apps::files::current_dir(&*f) }, viaggi);
 }
 
+/// `/System` mostra il volume firmato e non si tocca: niente copie, spostamenti, cartelle nuove.
+#[test]
+fn il_sistema_firmato_si_legge_soltanto() {
+    use haiku_desk::apps::files::{current_dir, Files};
+    let mut d = desk(1280, 800);
+    let files = |t| vec![("/Kernel/kernel.bin".to_string(), 24_110_524, t), ("/Firmware/ath9k_htc/htc_9271.fw".to_string(), 51_008, t)];
+    d.fs.sistema(&files(500_000));
+    let sys = d.fs.resolve(0, "/System").unwrap();
+    assert!(d.fs.lookup(sys, "kernel.bin").is_none(), "il file d'esempio non c'è più");
+    let (dir, k) = (d.fs.resolve(0, "/System/Kernel").unwrap(), d.fs.resolve(0, "/System/Kernel/kernel.bin").unwrap());
+    let (t, docs) = (d.fs.lookup(d.fs.docs, "Leggimi.txt").unwrap(), d.fs.docs);
+    assert!(d.fs.sigillata(sys) && d.fs.sigillata(k) && !d.fs.sigillata(docs) && !d.fs.sigillata(0));
+    assert!(d.fs.trash_it(k).is_err() && d.fs.rename(k, "x").is_err() && d.fs.move_to(k, docs).is_err() && d.fs.copy_to(k, docs, 0).is_err());
+    assert!(d.fs.move_to(t, dir).is_err() && d.fs.copy_to(t, dir, 0).is_err() && d.fs.copy_to(t, sys, 0).is_err());
+    assert!(haiku_desk::archivi::comprimi(&mut d.fs, &[k], 0).is_none());
+    // Da File: F10 (cartella nuova) avvisa e basta.
+    let id = d.open(AppKind::Files, Some(dir));
+    d.settle();
+    d.key(Key::F(10), Mods::NONE);
+    d.settle();
+    assert_eq!(d.fs.children(dir), [k]);
+    // Un aggiornamento rifà l'elenco mentre la cartella è aperta.
+    d.fs.sistema(&files(600_000));
+    d.settle();
+    render(&mut d);
+    assert_eq!((current_dir(app::<Files>(&mut d, id)), d.fs.children(dir)), (dir, vec![k]), "la cartella aperta è la stessa");
+    d.fs.sistema(&[]);
+    d.settle();
+    render(&mut d);
+    assert!(d.fs.children(sys).is_empty());
+}
+
 /// Tutto fermo: anche le righe delle schede, che partono quando l'intestazione si è disegnata.
 fn calma(d: &mut Desk) {
     for _ in 0..2 {

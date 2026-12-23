@@ -19,6 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub type Esito<T> = Result<T, &'static str>;
+pub use haiku_cushion::is_mac;
 pub const ROTTO: &str = "Il programma di installazione è rovinato.";
 pub const TROPPO: &str = "Dentro c'è troppa roba per la memoria di questo computer.";
 

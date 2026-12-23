@@ -73,6 +73,10 @@ aspetta "staccato un dispositivo" 1 5; esito $? "Wi-Fi staccato"
 tasto a; aspetta "tastiera: rapporto 00 00 04" 1 5; esito $? "la tastiera sullo stesso controller funziona"
 kill -USR1 $wifi
 aspetta "dopo lo stacco: $MB" 1 40; esito $? "Wi-Fi riattaccato: la rete torna da sola"
+aspetta 'da spento Some\("il Wi-Fi è spento"\), collegata false, indirizzo false' 1 10; esito $? "Wi-Fi spento: niente rete né ricerche"
+aspetta "riacceso: $MB" 1 30; esito $? "Wi-Fi riacceso: torna sulla rete di prima"
+c "spento per 5 s, ritorni 0" "Wi-Fi spento: non ci riprova da solo"
+c "Studio salutata" "Wi-Fi spento: saluta l'access point" $W
 aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
 aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
 kill -USR1 $bt; sleep 0.3

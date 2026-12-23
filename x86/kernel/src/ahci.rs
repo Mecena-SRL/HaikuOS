@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use haiku_blk::ata::{self as atom, AhciCap};
 use haiku_blk::dma::prdt;
 use haiku_blk::pump::{self, Done, Engine, Req};
+use haiku_blk::recover::{guarded, Recover};
 use haiku_blk::tags::ahci_done;
 use haiku_blk::{Block, Error, Info, Kind, Tuning};
 
@@ -27,6 +28,7 @@ const P_CMD: usize = 0x18;
 const P_TFD: usize = 0x20;
 const P_SIG: usize = 0x24;
 const P_SSTS: usize = 0x28;
+const P_SCTL: usize = 0x2C;
 const P_SERR: usize = 0x30;
 const P_SACT: usize = 0x34;
 const P_CI: usize = 0x38;
@@ -52,6 +54,8 @@ pub struct Port {
     /// SMART presente e acceso (IDENTIFY 82 e 85). Il driver non lo accende mai da sé.
     smart: bool,
     issued: u32,
+    pci: Dev,
+    offline: bool,
     info: Info,
     tuning: Tuning,
 }
@@ -65,19 +69,19 @@ impl Port {
         a && wait_until(500_000, || p.r32(P_CMD) & CMD_FR == 0)
     }
 
-    fn start(&self) -> bool {
+    fn start(&self, wait_us: u64) -> bool {
         let p = self.p;
         p.w32(P_SERR, u32::MAX);
         p.w32(P_IS, u32::MAX);
         p.w32(P_IE, 0);
         p.w32(P_CMD, p.r32(P_CMD) | CMD_FRE);
         // Il disco deve essere libero (né BSY né DRQ) prima di avviare il motore dei comandi.
-        let ready = wait_until(1_000_000, || p.r32(P_TFD) & (atom::ST_BSY | atom::ST_DRQ) as u32 == 0);
+        let ready = wait_until(wait_us, || p.r32(P_TFD) & (atom::ST_BSY | atom::ST_DRQ) as u32 == 0);
         p.w32(P_CMD, p.r32(P_CMD) | CMD_ST);
         ready
     }
 
-    fn init(p: Mmio) -> Result<Port, Error> {
+    fn init(p: Mmio, pci: Dev) -> Result<Port, Error> {
         let mem = Dma::new(2).ok_or(Error::Controller)?;
         let empty = haiku_blk::Text::empty();
         let port = Port {
@@ -87,6 +91,8 @@ impl Port {
             trim_blocks: 1,
             smart: false,
             issued: 0,
+            pci,
+            offline: false,
             info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false, trim_zeroes: false },
             tuning: Tuning::BASE,
         };
@@ -95,7 +101,7 @@ impl Port {
         }
         p.w64(P_CLB, port.mem.phys);
         p.w64(P_FB, port.mem.phys + FB_OFF);
-        if !port.start() {
+        if !port.start(1_000_000) {
             return Err(Error::Timeout);
         }
         Ok(port)
@@ -131,30 +137,51 @@ impl Port {
         self.issued |= 1 << tag;
     }
 
-    /// Errore del disco o dell'HBA: ferma e riavvia la porta (azzera PxCI e PxSACT).
-    fn recover(&mut self) -> Error {
-        let code = atom::tfd_code(self.p.r32(P_TFD));
-        self.stop();
-        self.start();
+    /// Ferma la porta (azzera PxCI e PxSACT) e la riavvia. `link`: azzera anche il collegamento
+    /// (COMRESET). Serve dopo un errore NCQ, perché il disco rifiuta ogni comando finché non lo si
+    /// azzera (o non si legge il log 10h), e quando il disco tace. `false`: porta non ripartita.
+    fn restart(&mut self, link: bool) -> bool {
+        let stopped = self.stop();
+        if link || !stopped {
+            let p = self.p;
+            let ctl = p.r32(P_SCTL) & !0xF;
+            p.w32(P_SCTL, ctl | 1);
+            let t = crate::timer::now_us() + 2_000; // almeno 1 ms
+            wait_until(10_000, || crate::timer::now_us() >= t);
+            p.w32(P_SCTL, ctl);
+            if !wait_until(1_000_000, || atom::link_up(p.r32(P_SSTS))) || !self.stop() {
+                return false;
+            }
+        }
         self.issued = 0;
-        Error::Device(code)
+        self.start(if link { 10_000_000 } else { 1_000_000 })
+    }
+
+    /// Errore segnalato dal disco o dall'HBA: codice, e porta di nuovo pronta. Se non riparte,
+    /// `Controller`: la regola di ripresa decide.
+    fn recover(&mut self, ncq: bool) -> Error {
+        let code = atom::tfd_code(self.p.r32(P_TFD));
+        if self.restart(ncq) { Error::Device(code) } else { Error::Controller }
     }
 
     /// Comando senza coda sullo slot 0, sincrono.
     fn sync(&mut self, fis: &[u8; 20], write: bool, buf: u64, len: usize) -> Result<(), Error> {
+        guarded(self, |d| d.sync_once(fis, write, buf, len))
+    }
+
+    fn sync_once(&mut self, fis: &[u8; 20], write: bool, buf: u64, len: usize) -> Result<(), Error> {
         self.build(0, fis, write, buf, len)?;
         self.issue(0, false);
         let p = self.p;
         let ok = wait_until(blkdev::IO_TIMEOUT_US, || p.r32(P_CI) & 1 == 0 || p.r32(P_IS) & atom::IS_ERRORS != 0);
         if p.r32(P_IS) & atom::IS_ERRORS != 0 {
-            return Err(self.recover());
+            return Err(self.recover(false));
         }
         p.w32(P_IS, p.r32(P_IS));
-        self.issued = 0;
         if !ok {
-            self.recover();
-            return Err(Error::Timeout);
+            return Err(Error::Timeout); // `issued` resta: la regola di ripresa azzera la porta
         }
+        self.issued = 0;
         Ok(())
     }
 
@@ -181,8 +208,41 @@ impl Port {
         let n = self.info.check(lba, len)?;
         let base = blkdev::phys_of(ptr, len, 2)?;
         let (ss, t) = (self.info.sector_size, self.tuning);
-        let mut e = Io { d: self, base, watch: Watch::new() };
-        pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        guarded(self, |d| {
+            let mut e = Io { d, base, watch: Watch::new() };
+            pump::run(&mut e, write, lba, n, ss, t, u32::MAX).map(|_| ())
+        })
+    }
+}
+
+impl Recover for Port {
+    fn offline(&self) -> bool {
+        self.offline
+    }
+    fn in_flight(&self) -> bool {
+        self.issued != 0
+    }
+    fn reset(&mut self) -> bool {
+        blkdev::warn("ahci: il disco non risponde, azzero il collegamento");
+        self.restart(true)
+    }
+    fn shut(&mut self) {
+        // Il bus master è di tutto il controller: si toglie solo se la porta non si ferma.
+        if !self.stop() {
+            blkdev::no_dma(&self.pci);
+        }
+        self.issued = 0;
+        self.offline = true;
+        blkdev::warn("ahci: disco fuori servizio");
+    }
+}
+
+/// Prima di liberare la memoria della porta il motore dei comandi deve essere fermo.
+impl Drop for Port {
+    fn drop(&mut self) {
+        if !self.stop() {
+            blkdev::no_dma(&self.pci);
+        }
     }
 }
 
@@ -210,7 +270,11 @@ impl Engine for Io<'_> {
         let is = d.p.r32(P_IS);
         if is & atom::IS_ERRORS != 0 {
             let mask = d.issued as u64;
-            let e = d.recover();
+            let ncq = d.ncq;
+            let e = d.recover(ncq);
+            if e == Error::Controller {
+                return Err(e);
+            }
             return Ok(Done { mask, error: Some(e) });
         }
         if is != 0 {
@@ -220,9 +284,9 @@ impl Engine for Io<'_> {
         d.issued &= !done;
         if done != 0 {
             self.watch.progress();
-        } else if self.watch.expired() {
-            d.recover();
-            return Err(Error::Timeout);
+        } else {
+            let p = d.p;
+            self.watch.idle(|| atom::link_up(p.r32(P_SSTS)))?;
         }
         Ok(Done { mask: done as u64, error: None })
     }
@@ -295,19 +359,24 @@ impl Block for Port {
     }
 }
 
-/// Cerca il controller AHCI (classe 01h, sottoclasse 06h, interfaccia 01h), stampa le porte e
+/// Cerca i controller AHCI (classe 01h, sottoclasse 06h, interfaccia 01h), stampa le porte e
 /// registra i dischi SATA avviati. Ritorna il numero di dischi SATA pronti.
 pub fn probe() -> u32 {
-    let mut found: Option<Dev> = None;
+    let mut devs = [None; 4];
+    let mut n = 0;
     pci::scan(|d| {
-        if d.class == 0x01 && d.sub == 0x06 && d.prog_if == 0x01 && found.is_none() {
-            found = Some(d);
+        if d.class == 0x01 && d.sub == 0x06 && d.prog_if == 0x01 && n < devs.len() {
+            devs[n] = Some(d);
+            n += 1;
         }
     });
-    let Some(d) = found else {
+    if n == 0 {
         console::puts("[ahci] nessun controller AHCI\n");
-        return 0;
-    };
+    }
+    devs.iter().flatten().map(|d| probe_one(*d)).sum()
+}
+
+fn probe_one(d: Dev) -> u32 {
     // BAR5 (ABAR): registri del controller, in memoria.
     let abar = (pci::read(d.bus, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as u64;
     // Abilita memoria (bit 1) e bus master (bit 2); interrupt INTx spenti (bit 10).
@@ -347,7 +416,7 @@ pub fn probe() -> u32 {
         if sig != atom::SIG_ATA {
             continue;
         }
-        match Port::init(p).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
+        match Port::init(p, d).and_then(|mut port| port.identify(cap.slots).map(|_| port)) {
             Ok(port) => {
                 console::puts(if port.ncq { "[ahci] NCQ attivo\n" } else { "[ahci] senza NCQ: un comando alla volta\n" });
                 blkdev::register(Box::new(port));

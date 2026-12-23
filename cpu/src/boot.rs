@@ -219,6 +219,8 @@ pub trait Flow {
     /// CPU su cui il thread gira davvero, e (pacchetto, CPU) dove la federazione lo vuole.
     fn on(&self, t: usize) -> (Option<u16>, Option<(u8, u16)>);
     fn alive(&self) -> u8;
+    /// `Federation::even`.
+    fn even(&self) -> bool;
     fn kill(&mut self, pkg: u8);
     fn stats(&self) -> crate::run::Stats;
 }
@@ -229,8 +231,10 @@ pub struct Moved {
     /// Processore guastato mentre i thread giravano (con almeno due), e ms per liberarne i core.
     pub victim: Option<u8>,
     pub ms: u32,
-    /// Il microkernel è ripartito e il carico è tornato anche là.
+    /// Il microkernel è ripartito e il carico è tornato anche là, se ce n'è abbastanza da dividere
+    /// (`shared`; altrimenti i thread restano insieme).
     pub back: bool,
+    pub shared: bool,
     pub stats: crate::run::Stats,
     /// Tutti i thread sono sempre andati avanti, nessun contesto perso.
     pub ok: bool,
@@ -288,7 +292,9 @@ pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
         m.ms = (k.now_ms() - t0) as u32;
         let from = counts(k);
         must(until(k, &mut |k| ahead(k, &from)), "thread fermi dopo il guasto");
-        m.back = until(k, &mut |k| k.alive() == all && (0..threads).any(|t| k.on(t).1.is_some_and(|x| x.0 == v) && k.on(t).0.is_some()));
+        let shared = |k: &dyn Flow| (0..threads).any(|t| k.on(t).1.is_some_and(|x| x.0 == v) && k.on(t).0.is_some());
+        m.back = until(k, &mut |k| k.alive() == all && (shared(k) || k.even()));
+        m.shared = shared(k);
         must(m.back, "carico non ridiviso");
     }
     let from = counts(k);
@@ -311,7 +317,11 @@ pub fn flow_report(m: &Moved, out: &mut dyn FnMut(&str)) {
         out(" guasto, liberato in ");
         dec(m.ms, out);
         out(" ms e thread ripresi sugli altri");
-        out(if m.back { "; ripartito, carico diviso di nuovo" } else { "; NON ripartito" });
+        out(match (m.back, m.shared) {
+            (true, true) => "; ripartito, carico diviso di nuovo",
+            (true, false) => "; ripartito, i thread restano insieme",
+            _ => "; NON ripartito",
+        });
     }
     out(" (");
     dec(m.stats.moves, out);
