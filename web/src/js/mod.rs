@@ -37,12 +37,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bigint::Big;
 pub use crate::host::{Ex, Host};
+use compile::Around;
 use core::cmp::Ordering;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use parse::{Goal, ASYNC, CLASS, GEN, METHOD, PLAIN, STRICT, TOP};
 pub use value::{Value, O};
 use value::*;
-use vm::{Bin, Code, EvalScope, Frame, Go, Ret, Source, Steps, Tail};
+use vm::{Bin, Code, Frame, Fun, Go, Ret, Site, Source, Steps, Tail};
 
 pub type Res = Result<Value, Value>;
 pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
@@ -51,8 +52,7 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 const CHUNK: i64 = 4096;
 /// Perché uno script troppo lungo si ferma.
 pub const LATE: &str = "tempo di esecuzione esaurito";
-/// Memoria che una pagina lascia sempre al resto del sistema.
-const RESERVE: usize = 16 << 20;
+use crate::mem::RESERVE;
 
 /// Chiave di una proprietà: indice intero, oppure testo unico o simbolo.
 #[derive(Clone, Debug)]
@@ -287,8 +287,6 @@ impl Default for Interp {
 /// Roba nuova prima di una pulizia (32 MB) e prima di guardare la memoria (8 MB).
 const YOUNG: usize = 1 << 20;
 const LOOK: usize = 1 << 18;
-/// Memoria di chi non dice quanta ne ha.
-static PLENTY: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Pila di Rust per una pagina, dal punto in cui nasce il suo motore: basta anche a chi ne ha solo 1 MB.
 const STACK_ROOM: usize = 600 << 10;
 
@@ -501,7 +499,7 @@ impl Interp {
         let prototype = atoms.get("prototype");
         let mut it = Interp {
             heap, atoms, frames: Vec::new(), stack: Vec::new(), pool: Vec::new(), temps: Vec::new(), lex: Props::default(), global, p, n: Symbols::new(), chars, callee: None, nt: None, tail: Tail::No, thrown: Value::Undef, nest: 0,
-            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
+            floor: here() - STACK_ROOM, max_depth: 8000, halt: None, late: 0, prototype, sosta: None, fuel: CHUNK, steps: 0, max_steps: 400_000_000, gc_at: YOUNG, look: 0, free: &crate::mem::PLENTY, alarm: usize::MAX, dry: false, odd_idx: false, odd_proto: false, gen_next: None, nexts: Vec::new(),
             array_next: None, typed_protos: Vec::new(), typed_ctors: Vec::new(), joining: Vec::new(), last_match: None, tpls: Vec::new(), helpers: Vec::new(),
             jobs: VecDeque::new(), modules: Vec::new(), loader: module::Loader::default(), registry: Vec::new(), keep: Vec::new(), rejected: Vec::new(), log: Vec::new(), timers: Vec::new(), vclock: 0.0, next_timer: 0, origin: 0.0, turn: 0,
             rng: 0x2545_F491_4F6C_DD1D, now_ms: 0.0, tz: 0, host: Host::default(),
@@ -648,7 +646,7 @@ impl Interp {
             Kind::Func { code, .. } => {
                 len = code.len as i32;
                 name = code.name.clone().unwrap_or(name);
-                let fl = code.fl as u16;
+                let fl = code.fl;
                 if fl & GEN != 0 {
                     proto = Some((if fl & ASYNC != 0 { self.p.async_generator } else { self.p.generator }, false));
                 } else if self.heap[f].is(CTOR) && fl & CLASS == 0 {
@@ -672,7 +670,7 @@ impl Interp {
         let mut ps = Props::default();
         ps.add(kl, len.into(), C);
         ps.add(kn, name.into(), C);
-        if matches!(&self.heap[f].kind, Kind::Func { code, .. } if code.fl as u16 & PLAIN == 0) {
+        if matches!(&self.heap[f].kind, Kind::Func { code, .. } if code.fl & PLAIN == 0) {
             // il valore si calcola quando serve (`activation`)
             ps.add(self.atoms.get("arguments"), Value::Hole, 0);
             ps.add(self.atoms.get("caller"), Value::Hole, 0);
@@ -2143,21 +2141,25 @@ impl Interp {
         Ok(())
     }
     pub fn source(text: &str, url: &str) -> Source {
-        Source { text: text.into(), url: url.into(), eval: false, value: false, hidden: false, imps: Default::default(), meta: Default::default() }
+        Source { text: text.into(), url: url.into(), eval: false, value: false, hidden: false, old: Default::default(), imps: Default::default(), meta: Default::default() }
     }
     /// Analizza e compila; un errore di sintassi diventa un'eccezione.
-    pub fn compile(&mut self, src: Source, goal: Goal, outer: Option<Rc<EvalScope>>) -> Result<(Rc<Code>, parse::ModInfo), Value> {
-        // L'albero e il codice prendono una ventina di volte il testo.
-        self.room(src.text.len() * 24, "Out of memory: the script is too large")?;
-        let src = Rc::new(src);
-        let r = parse::parse(&src.text, &mut self.atoms, goal, self.floor).and_then(|(f, i)| compile::compile(f, &mut self.atoms, src.clone(), outer, self.floor).map(|c| (c, i)));
+    pub fn compile(&mut self, src: Source, goal: Goal, outer: Option<Rc<Around>>) -> Result<(Rc<Code>, parse::ModInfo), Value> {
+        self.heap.since += src.text.len() / 4;
+        let (src, lim) = (Rc::new(src), self.limit());
+        let r = parse::parse(&src.text, &mut self.atoms, goal, lim).and_then(|(f, i)| match compile::missing(&i.privs, &outer) {
+            Some(n) => Err(parse::no_field(n)),
+            None => compile::compile(f, &mut self.atoms, src.clone(), outer, lim).map(|c| (c, i)),
+        });
         r.map_err(|e| self.syntax_error(&e))
     }
+    fn limit(&self) -> parse::Limit {
+        parse::Limit { floor: self.floor, free: crate::mem::Free(self.free) }
+    }
     pub fn syntax_error(&mut self, e: &str) -> Value {
-        match e.strip_prefix("Maximum call stack") {
-            Some(_) => self.err("RangeError", "Maximum call stack size exceeded"),
-            None => self.err("SyntaxError", e),
-        }
+        // questi due non sono colpa del testo, e la riga non dice niente
+        let short = ["Maximum call stack size exceeded", "Out of memory: the script is too large"].into_iter().find(|m| e.starts_with(m));
+        self.err(if short.is_some() { "RangeError" } else { "SyntaxError" }, short.unwrap_or(e))
     }
     /// Quadro di un codice che non è una funzione.
     fn frame(&mut self, code: Rc<Code>, this: Value, env: Option<O>, ret: Ret) -> Result<(), Value> {
@@ -2179,9 +2181,10 @@ impl Interp {
     /// `eval` chiamato per nome: vede le variabili di chi lo chiama.
     fn direct_eval(&mut self, x: &Value, code: &Rc<Code>, k: usize, env: Option<O>, ret: Ret) -> Result<Go, Value> {
         let Value::Str(s) = x else { return Ok(Go::Val(x.clone())) };
-        let scope = code.evals[k].clone();
+        let Site { scope, fl, .. } = &code.evals[k];
+        let (scope, fl) = (scope.clone(), *fl);
         let src = Source { eval: true, value: true, imps: code.src.imps.clone(), ..Self::source(s.as_str(), &code.src.url) };
-        let (c, _) = self.compile(src, Goal::Eval(parse::eval_cx(scope.fl), scope.fl & STRICT != 0), Some(scope))?;
+        let (c, _) = self.compile(src, Goal::Eval(parse::eval_cx(fl), fl & STRICT != 0), Some(scope))?;
         let this = self.frames.last().map_or(Value::Undef, |f| f.this.clone());
         self.frame(c, this, env, ret)?;
         Ok(Go::Frame)
@@ -2194,7 +2197,7 @@ impl Interp {
     }
 
     /// Classe nuova: costruttore e prototipo.
-    fn new_class(&mut self, parent: Option<Value>, code: Rc<Code>, env: Option<O>) -> Result<(O, O), Value> {
+    fn new_class(&mut self, parent: Option<Value>, code: Rc<Fun>, env: Option<O>) -> Result<(O, O), Value> {
         let (mut pp, mut cp) = (Some(self.p.object), self.p.function);
         if let Some(v) = parent {
             if let Value::Null = v {
@@ -2348,7 +2351,7 @@ impl Interp {
         self.stack.iter().for_each(|v| vm::mark(v, &mut st));
         self.frames.iter().for_each(|f| {
             Self::mark_frame(f, &mut st);
-            Self::mark_code(&f.code, &mut st);
+            Self::mark_source(&f.code.src, &mut st);
         });
         self.jobs.iter().for_each(|j| j.mark(&mut st));
         for t in &self.timers {
@@ -2373,7 +2376,7 @@ impl Interp {
                 match &ob.kind {
                     Kind::Func { code, env, home, fields } => {
                         st.extend(env.iter().chain(home).chain(fields));
-                        Self::mark_code(code, &mut st);
+                        Self::mark_source(&code.src, &mut st);
                     }
                     Kind::Clos(c) => c.1.iter().for_each(|v| vm::mark(v, &mut st)),
                     Kind::Bound(b) => {
@@ -2453,7 +2456,7 @@ impl Interp {
             Value::Null => "null".into(),
             Value::Big(b) => b.to_string(10),
             Value::Obj(o) => match &self.heap[*o].kind {
-                Kind::Func { code, .. } if !code.src.hidden => code.src.text.get(code.start as usize..code.end as usize).unwrap_or("").into(),
+                Kind::Func { code, .. } if !code.src.hidden => code.text().into(),
                 Kind::Array(_) => {
                     let s: Vec<String> = self.heap[*o].elems.iter().take(20).map(|v| if v.is_nil() || v.obj().is_some() { String::new() } else { self.show(v).trim_matches('"').into() }).collect();
                     s.join(",")

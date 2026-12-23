@@ -2,7 +2,7 @@
 # Crea x86/build/haikuos.iso avviabile da VM (BIOS/UEFI via GRUB, Multiboot2).
 # Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel x86-64 e i686 e firmware delle schede come
 # moduli, grub.cfg e ciò che dice ai MacBook Pro di non spegnere la GPU Intel (x86/boot/setos.rs).
-# Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools), openssl, sbsigntool.
+# Requisiti: nasm, binutils (ld), lz4, grub-mkrescue (grub-pc-bin, xorriso, mtools), openssl, sbsigntool.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -13,13 +13,16 @@ cd "$ROOT"
 [ -d /usr/lib/grub/i386-efi ] || echo "avviso: senza grub-efi-ia32-bin niente avvio da UEFI a 32 bit"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
 bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
+# Il kernel viaggia compresso (lo scioglie il loader), sempre col nome kernel.bin che GRUB e aggiornamenti conoscono.
+lz4 -l -9 -q -f build/kernel.bin build/kernel.lz4
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x2c00000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x4c00000 -e _start -o build/loader.elf build/loader.o
 rustup -q target add x86_64-unknown-uefi
 rustc --edition 2021 -O -C panic=abort --target x86_64-unknown-uefi boot/setos.rs -o build/setos.efi
 rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
-cp build/loader.elf build/setos.efi build/kernel.bin build/kernel32.bin build/iso/boot/
+cp build/loader.elf build/setos.efi build/kernel32.bin build/iso/boot/
+cp build/kernel.lz4 build/iso/boot/kernel.bin
 cp scripts/grub.cfg build/iso/boot/grub/
 # Tema del menu di avvio: immagini (mkbg.py) e caratteri DejaVu (fonts-dejavu-core), firmati sotto.
 F=/usr/share/fonts/truetype/dejavu
@@ -72,7 +75,8 @@ for d in "${FW_DIRS[@]}"; do cp ../firmware/$d/LICEN[CS]E.* build/iso/boot/; don
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
-cp build/loader.elf build/setos.efi build/kernel.bin build/kernel32.bin build/nvfw.tar build/esp/boot/
+cp build/loader.elf build/setos.efi build/kernel32.bin build/nvfw.tar build/esp/boot/
+cp build/kernel.lz4 build/esp/boot/kernel.bin
 # Microcodice delle CPU (docs/microcode.md): file dei produttori con la loro licenza, modulo GRUB "ucod".
 # Sta anche nel disco installato e negli aggiornamenti, che copiano boot/.
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \

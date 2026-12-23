@@ -171,6 +171,8 @@ enum Place {
 /// Ramo aperto.
 struct Open {
     varied: bool,
+    /// Un ciclo da cui si esce tutti insieme, anche se in un giro qualcuno salta la fine.
+    whole: bool,
     is_loop: bool,
     /// Prima del ramo alcuni fili potevano essere già spenti.
     was: bool,
@@ -198,8 +200,8 @@ struct Gen<'a> {
     /// Da qui in poi nel quadro: tre maschere per ogni ramo aperto, poi i registri alle barriere.
     masks: i32,
     consts: Label,
-    /// Accessi un filo per volta, scritti in fondo e chiamati.
-    subs: Vec<(Op, Label)>,
+    /// Accessi a indirizzi qualsiasi, scritti in fondo e chiamati; per le letture, se gli indirizzi sono per forza multipli di 4.
+    subs: Vec<(Op, bool, Label)>,
     /// Strade rare degli accessi in fila, scritte in fondo: operazione, dove tornare.
     rare: Vec<(Op, Label, Label, bool)>,
     end: Label,
@@ -548,21 +550,35 @@ impl Gen<'_> {
         }
     }
 
+    /// La routine di un accesso: una per tutti quelli uguali.
+    fn routine(&mut self, mut key: Op, even: bool) -> Label {
+        key.map(|_| Z);
+        if let Some(s) = self.subs.iter().find(|s| (s.0, s.1) == (key, even)) {
+            return s.2;
+        }
+        let l = self.a.label();
+        self.subs.push((key, even, l));
+        l
+    }
+    /// Legge a indirizzi qualsiasi: il risultato è in `T1`. I fili spenti leggono la prima parola.
+    fn gather(&mut self, op: Op, at: R) {
+        let sub = self.routine(op, self.shape(at).zeros > 1);
+        let rm = self.rm(at);
+        if self.masked {
+            self.a.bin(PAND, T1, EXEC, rm);
+            self.a.save(M(RDI, MASK), EXEC);
+        } else {
+            let on = self.konst(!0);
+            self.a.mov(T2, on);
+            self.a.save(M(RDI, MASK), T2);
+            self.a.mov(T1, rm);
+        }
+        self.a.call(sub);
+    }
+
     /// Chiama l'accesso un filo per volta: indirizzi, fili accesi e valori nel quadro.
     fn slow(&mut self, op: Op) {
-        let key = {
-            let mut k = op;
-            k.map(|_| Z);
-            k
-        };
-        let sub = match self.subs.iter().find(|s| s.0 == key) {
-            Some(s) => s.1,
-            None => {
-                let l = self.a.label();
-                self.subs.push((key, l));
-                l
-            }
-        };
+        let sub = self.routine(op, false);
         let mut src = op.src();
         let on = if self.masked { Rm::X(EXEC) } else { self.konst(!0) };
         for (at, m) in [(ADDR, src.next().map(|r| self.rm(r))), (VAL, src.next().map(|r| self.rm(r))), (RES, src.next().map(|r| self.rm(r))), (MASK, Some(on))] {
@@ -640,7 +656,7 @@ impl Gen<'_> {
     /// Apre un ramo e dà il suo posto.
     fn enter(&mut self, varied: bool, is_loop: bool, has_else: bool) -> usize {
         let to = [(); 3].map(|_| self.a.label());
-        self.open.push(Open { varied, is_loop, was: self.masked, to, has_else, other: false, left: false });
+        self.open.push(Open { varied, whole: false, is_loop, was: self.masked, to, has_else, other: false, left: false });
         self.open.len() - 1
     }
 
@@ -708,9 +724,10 @@ impl Gen<'_> {
             }
         }
     }
-    fn begin_loop(&mut self, varied: bool) {
+    fn begin_loop(&mut self, varied: bool, whole: bool) {
         let was = self.masked;
         let at = self.enter(varied, true, false);
+        self.open[at].whole = whole;
         if varied {
             if was {
                 self.a.save(self.mask(at, 0), EXEC);
@@ -741,7 +758,7 @@ impl Gen<'_> {
     /// Uscita dal ciclo (`quit`) o salto al giro dopo.
     fn leave(&mut self, c: R, quit: bool) {
         let Some(l) = self.open.iter().rposition(|o| o.is_loop) else { return };
-        if !self.open[l].varied {
+        if !self.open[l].varied || quit && self.open[l].whole {
             let to = self.open[l].to[if quit { 2 } else { 1 }];
             return self.test(c, true, to);
         }
@@ -770,14 +787,18 @@ impl Gen<'_> {
         self.masked = o.was;
         if o.varied {
             self.a.mov(EXEC, self.mask(at, 1));
-            self.a.jump_mask(EXEC, false, o.to[0]);
-            if o.was {
-                self.a.mov(EXEC, self.mask(at, 0));
+            if o.whole {
+                self.a.jmp(o.to[0]);
+            } else {
+                self.a.jump_mask(EXEC, false, o.to[0]);
             }
         } else {
             self.a.jmp(o.to[0]);
         }
         self.a.place(o.to[2]);
+        if o.varied && o.was {
+            self.a.mov(EXEC, self.mask(at, 0));
+        }
     }
 
     /// Ferma i fili del gruppo: salva i registri e torna; si riprende da qui.
@@ -883,13 +904,17 @@ impl Gen<'_> {
                 _ => self.div(d, a, b),
             },
             Op::Tri(_, d, c, a, b) => self.sel(d, c, a, b),
-            Op::Load(d, ..) | Op::Atom(_, d, ..) | Op::Cas(d, ..) => {
+            Op::Load(d, _, at) => {
                 if !self.fast(op) {
-                    self.slow(op);
-                    let t = self.out(d);
-                    self.a.mov(t, M(RDI, RES));
-                    self.put(d, t);
+                    self.gather(op, at);
+                    self.put(d, T1);
                 }
+            }
+            Op::Atom(_, d, ..) | Op::Cas(d, ..) => {
+                self.slow(op);
+                let t = self.out(d);
+                self.a.mov(t, M(RDI, RES));
+                self.put(d, t);
             }
             Op::Store(..) => {
                 if !self.fast(op) {
@@ -900,7 +925,7 @@ impl Gen<'_> {
             Op::If(c) => self.begin_if(c, self.shapes.fork[i] == Same::No, has_else),
             Op::Else => self.begin_else(),
             Op::EndIf => self.end_if(),
-            Op::Loop => self.begin_loop(self.shapes.fork[i] == Same::No),
+            Op::Loop => self.begin_loop(self.shapes.fork[i] == Same::No, self.shapes.quit[i] != Same::No),
             Op::BreakIf(c) | Op::NextIf(c) => self.leave(c, matches!(op, Op::BreakIf(_))),
             Op::EndLoop => self.end_loop(),
         }
@@ -1046,9 +1071,54 @@ impl Gen<'_> {
         }
     }
 
-    /// Un accesso per filo: controlla indirizzo e buffer, poi `op` sulla parola.
-    fn sub(&mut self, op: Op) {
+    /// Un accesso per filo: controlla indirizzo e buffer, poi `op` sulla parola. Le letture, da `T1` a `T1`, controllano gli
+    /// indirizzi tutti insieme, e un filo per volta solo se qualcuno è fuori posto.
+    fn sub(&mut self, op: Op, even: bool) {
         let entry = TABLE + 16 * op.mem().map_or(0, index);
+        let load = matches!(op, Op::Load(..));
+        if load {
+            let (odd, many, all) = (self.a.label(), self.a.label(), (1 << self.lanes) - 1);
+            self.a.save(M(RDI, ADDR), T1);
+            // Spesso l'indirizzo è uno solo: pixel vicini dello stesso triangolo.
+            self.a.splat(T2, Rm::X(T1));
+            self.a.bin(PCMPEQD, T2, T2, Rm::X(T1));
+            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
+            self.a.alu_i(7, Rm::X(RAX), all);
+            self.a.jcc(JNE, many);
+            self.a.word(MOVD_ST, T1, Rm::X(RCX));
+            self.a.bytes(&[0xf6, 0xc1, 3]); // test cl, 3
+            self.a.jcc(JNE, odd);
+            self.a.int(false, &[0x3b], RCX, M(RDI, entry + 8));
+            self.a.jcc(JAE, odd);
+            self.a.load64(RSI, M(RDI, entry));
+            self.a.splat(T1, I(RSI, RCX));
+            self.a.bytes(&[0xc3]);
+            self.a.place(many);
+            let sign = self.konst(SIGN);
+            self.a.splat(T2, M(RDI, entry + 8));
+            self.a.bin(PXOR, T2, T2, sign);
+            self.a.bin(PXOR, T0, T1, sign);
+            self.a.bin(PCMPGTD, T2, T2, Rm::X(T0));
+            if !even {
+                let (three, none) = (self.konst(3), self.konst(0));
+                self.a.bin(PAND, T1, T1, three);
+                self.a.bin(PCMPEQD, T1, T1, none);
+                self.a.bin(PAND, T2, T2, Rm::X(T1));
+            }
+            self.a.un(MOVMSKPS, RAX, Rm::X(T2));
+            self.a.alu_i(7, Rm::X(RAX), all);
+            self.a.jcc(JNE, odd);
+            self.a.load64(RSI, M(RDI, entry));
+            for i in 0..self.lanes {
+                self.a.load32(RCX, M(RDI, ADDR + 4 * i as i32));
+                self.a.insert(if i < 4 { T1 } else { T2 }, I(RSI, RCX), i as u8 & 3);
+            }
+            if self.lanes > 4 {
+                self.a.bin_i(VINSERTI128, T1, T1, Rm::X(T2), 1);
+            }
+            self.a.bytes(&[0xc3]);
+            self.a.place(odd);
+        }
         self.each(|a, next| {
             let (off, fault) = (a.label(), a.label());
             a.alu_i(7, L(MASK), 0);
@@ -1106,6 +1176,9 @@ impl Gen<'_> {
             a.place(off);
             a.store_i(L(RES), 0);
         });
+        if load {
+            self.a.mov(T1, M(RDI, RES));
+        }
         self.a.bytes(&[0xc3]);
     }
 
@@ -1122,17 +1195,17 @@ impl Gen<'_> {
                     let z = self.konst(0);
                     self.a.mov(t, z);
                 } else {
-                    self.slow(op);
-                    self.a.mov(t, M(RDI, RES));
+                    self.gather(op, at);
+                    self.a.mov(t, Rm::X(T1));
                 }
             } else {
                 self.slow(op);
             }
             self.a.jmp(back);
         }
-        for (op, l) in core::mem::take(&mut self.subs) {
+        for (op, even, l) in core::mem::take(&mut self.subs) {
             self.a.place(l);
-            self.sub(op);
+            self.sub(op, even);
         }
     }
 }

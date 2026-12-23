@@ -11,7 +11,6 @@
 
 extern crate alloc;
 
-pub mod commands;
 pub mod composite;
 pub mod conform;
 pub mod cpu;
@@ -26,7 +25,6 @@ pub mod math;
 pub mod op;
 pub mod opt;
 pub mod rdna;
-pub mod render;
 pub mod resize;
 pub mod rgba32;
 pub mod shape;

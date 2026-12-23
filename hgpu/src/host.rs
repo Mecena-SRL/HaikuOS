@@ -45,7 +45,7 @@ pub trait Host {
     /// La scheda non la usa più.
     fn free(&mut self, d: Dma);
 
-    /// Indirizzo per la scheda della RAM a `at`, se la può vedere tutta.
+    /// Indirizzo per la scheda della RAM a `at`, se la può vedere tutta e di seguito.
     fn bus(&self, at: usize, len: usize) -> Option<u64>;
 
     /// Porta in RAM ciò che la CPU ha solo in cache: serve alle schede che non guardano lì.

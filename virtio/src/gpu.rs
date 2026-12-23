@@ -101,6 +101,26 @@ impl W<'_> {
     }
 }
 
+/// Byte di `attach` con `n` pezzi.
+pub const fn attach_len(n: usize) -> usize {
+    HDR + 8 + 16 * n
+}
+
+/// Come `Cmd::Attach`, con la memoria a pezzi (indirizzo e byte). `out` ha `attach_len` byte, a zero.
+pub fn attach(id: u32, runs: &[(u64, u32)], out: &mut [u8]) -> usize {
+    let mut w = W { b: out, n: 0 };
+    w.u32(RESOURCE_ATTACH_BACKING);
+    w.n = HDR;
+    w.u32(id);
+    w.u32(runs.len() as u32);
+    for &(addr, len) in runs {
+        w.u64(addr);
+        w.u32(len);
+        w.u32(0);
+    }
+    w.n
+}
+
 impl Cmd {
     fn code(&self) -> u32 {
         match self {
@@ -249,6 +269,14 @@ mod tests {
 
     fn u32_at(b: &[u8], o: usize) -> u32 {
         u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn memoria_a_pezzi() {
+        let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
+        let n = Cmd::Attach { id: 3, addr: 0x1_2345_6000, len: 4096 }.encode(0, &mut a);
+        assert_eq!((attach(3, &[(0x1_2345_6000, 4096)], &mut b), attach_len(1), a), (n, n, b));
+        assert_eq!(attach(3, &[(0, 4), (8, 4)], &mut b), attach_len(2));
     }
 
     #[test]
