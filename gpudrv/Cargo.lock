@@ -63,6 +63,8 @@ dependencies = [
  "haiku-gpu",
  "haiku-nvgr",
  "haiku-virtio",
+ "hdraw",
+ "hvideo",
 ]
 
 [[package]]
@@ -71,6 +73,18 @@ version = "0.1.0"
 
 [[package]]
 name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
+]
+
+[[package]]
+name = "hvideo"
 version = "0.1.0"
 
 [[package]]

@@ -1,8 +1,8 @@
 //! Una scheda video che dipinge l'elenco (docs/disegno.md). Gli stessi pezzi, le stesse tessere e gli stessi pixel del
 //! processore: a ogni fotogramma la scheda riceve i comandi delle tessere cambiate, e una volta sola lettere, forme e immagini.
 use crate::geom::{Color, Rect};
-use crate::lista::{angolo, tessere, Lista, LATO};
-use crate::programmi::{self as pr, inverso};
+use crate::lista::{tessere, Lista, LATO};
+use crate::programmi::{self as pr, inverso, lati};
 use crate::px::{Bitmap, Px};
 use crate::raster::{Casella, Mask};
 use crate::tela::{velata, Angolo, Asta, Come, Cosa, Disegno, Griglia};
@@ -158,7 +158,7 @@ struct Lancio {
 struct Bozza {
     comandi: Vec<[u32; 16]>,
     lettere: Vec<[u32; 4]>,
-    /// Dove, prima voce, quante.
+    /// Dove; la prima voce; quante, e dal bit 12 il passo del fondo; da dove comincia, o il suo colore se il passo è zero.
     tessere: Vec<[u32; 4]>,
     voci: Vec<u32>,
     /// Tessera e voce, nell'ordine dei disegni, e quante ne ha ogni tessera.
@@ -188,11 +188,6 @@ pub struct Scheda {
     /// I vetri sfocati in questo fotogramma: l'impronta, il numero, il posto e quante parole.
     fatti: Vec<(u64, usize, u32, u32)>,
     b: Bozza,
-}
-
-/// I lati di `r`: sinistro e destro, alto e basso, sedici bit l'uno.
-fn lati(r: Rect) -> [u32; 2] {
-    [r.x as u32 | (r.r() as u32) << 16, r.y as u32 | (r.b() as u32) << 16]
 }
 
 fn byte(v: &[u32]) -> &[u8] {
@@ -277,32 +272,33 @@ impl Scheda {
         let (mut v, op) = ([0; 16], d.op);
         [v[1], v[2]] = lati(d.area);
         let tinta = |c: Color| velata(c, op);
-        let (mut tipo, mut r, mut buco) = (pr::TINTA, Rect::default(), Rect::default());
+        // Che cosa fa, il suo rettangolo, e il cuore: per chi ha un buco quello, per gli altri ciò che resta fra i quattro angoli.
+        let (mut tipo, mut r, mut buco) = (pr::TINTA, Rect::default(), None);
         match d.cosa {
             Cosa::Piena { r: q, c: [a, b], .. } if a == b => (r, v[3]) = (q, tinta(a)),
             Cosa::Piena { r: q, c: [a, b], .. } => {
                 let (m, s) = inverso(q.h.max(2) as u32);
-                (tipo, r, v[3], v[4], v[11], v[12]) = (pr::SFUMA | s << 16, q, a, b, op, m);
+                (tipo, r, v[3], v[12], v[13]) = (pr::SFUMA | s << 8, q, a, b, m);
             }
-            Cosa::Filo { r: q, rad, w, c } => (r, v[3], buco) = (q, tinta(c), q.inset(rad.max(w))),
-            Cosa::Ombra { r: q, b, buco: k, c, .. } => (r, v[3], buco) = (q.inset(-b), tinta(c), k),
+            Cosa::Filo { r: q, rad, w, c } => (r, v[3], buco) = (q, tinta(c), Some(q.inset(rad.max(w)))),
+            Cosa::Ombra { r: q, b, buco: k, c, .. } => (r, v[3], buco) = (q.inset(-b), tinta(c), Some(k)),
             Cosa::Segmento { a, d, rag, c } => {
                 let t = Asta::di(d, rag);
                 (tipo, v[3]) = (pr::ASTA, tinta(c));
-                v[5..11].copy_from_slice(&[a.0 as u32, a.1 as u32, t.dx.to_bits(), t.dy.to_bits(), t.inv.to_bits(), t.e]);
+                v[6..12].copy_from_slice(&[a.0 as u32, a.1 as u32, t.dx.to_bits(), t.dy.to_bits(), t.inv.to_bits(), t.e]);
             }
             Cosa::Maschera { c, .. } | Cosa::Scritta { c, .. } => v[3] = tinta(c),
             Cosa::Immagine { ref b, r: q, come, .. } => {
                 let (da, bw, bh, w, h) = (self.immagine(gpu, b)?, b.w as u32, b.h as u32, q.w as u32, q.h as u32);
-                (r, v[4]) = (q, op);
+                r = q;
                 if let Come::Da(x, y) = come {
-                    (tipo, v[11], v[12]) = (pr::POSA, da.wrapping_sub((y as u32).wrapping_mul(bw)).wrapping_sub(x as u32), bw);
+                    (tipo, v[12], v[13]) = (pr::POSA, da.wrapping_sub((y as u32).wrapping_mul(bw)).wrapping_sub(x as u32), bw);
                 } else {
                     if bw.max(bh) > 0xFFFF || (bw as u64 * w as u64).max(bh as u64 * h as u64) >= 1 << 25 {
                         return Err(Some(Error::Unsupported));
                     }
                     let ((mx, sx), (my, sy)) = (inverso(2 * w), inverso(2 * h));
-                    (tipo, v[11], v[12], v[13], v[14]) = (pr::STIRA | sx << 16 | sy << 24, da, bw | bh << 16, mx, my);
+                    (tipo, v[12], v[13], v[14], v[15]) = (pr::STIRA | sx << 8 | sy << 13, da, bw | bh << 16, mx, my);
                 }
             }
             Cosa::Vetro { r: q, tinta, n, .. } => {
@@ -319,27 +315,40 @@ impl Scheda {
                     _ => return Err(Some(Error::Unsupported)),
                 };
                 let (m, s) = inverso(z.f as u32);
-                (tipo, r, v[3], v[4]) = (pr::VETRO | s << 16, q, tinta, op);
-                v[11..16].copy_from_slice(&[da, (g.w | g.h << 16) as u32, m, g.x as u32, g.y as u32]);
+                (tipo, r, v[3]) = (pr::VETRO | s << 8, q, tinta);
+                // Comincia fuori dallo schermo al massimo di una cella, che non è più larga di 32.
+                v[12..].copy_from_slice(&[da, (g.w | g.h << 16) as u32, m, (g.x + 128 | (g.y + 128) << 16) as u32]);
             }
-            Cosa::Prendi { r: q, rad, da } => (tipo, r, v[10], v[11]) = (pr::PRENDI, q, rad as u32, da),
-            Cosa::Rendi { r: q, da, .. } => (tipo, r, v[11]) = (pr::RENDI, q, da),
-        }
-        if tipo != pr::ASTA {
-            v[5..9].copy_from_slice(&[r.x, r.y, r.w, r.h].map(|v| v as u32));
+            Cosa::Prendi { .. } | Cosa::Rendi { .. } => {}
         }
         if let Some(q) = &d.q {
-            (v[9], v[10]) = (self.forma(gpu, q)?, q.n as u32);
+            [v[4], v[5]] = lati(buco.unwrap_or(r.inset(q.n)).intersect(&Rect::new(0, 0, l.w, l.h)));
+            v[6..10].copy_from_slice(&[r.x, r.y, r.w, r.h].map(|v| v as u32));
+            (v[10], v[11]) = (self.forma(gpu, q)?, q.n as u32);
         }
-        let buco = buco.intersect(&Rect::new(0, 0, l.w, l.h));
-        if !buco.is_empty() {
+        if buco.is_some() {
             tipo |= pr::BUCO;
-            [v[11], v[12]] = lati(buco);
         }
         if op == 255 && d.cosa.copre().is_some() {
             tipo |= pr::COPRE;
         }
-        v[0] = tipo;
+        v[0] = tipo | op << 24;
+        Ok(v)
+    }
+
+    /// Il comando per l'angolo di lato `n` di `r` a destra e in basso, o no, dei quattro messi via da `da` in poi: per chi li rende,
+    /// con la forma `q`.
+    fn angolo(&mut self, gpu: &mut dyn Gpu, vede: Rect, (r, n, da): (Rect, i32, u32), lato: [bool; 2], q: Option<&Angolo>) -> Result<[u32; 16], Ferma> {
+        let mut v = [0; 16];
+        [v[1], v[2]] = lati(vede);
+        // Quanto manca al lato, da x e da y: la copertura cresce andando dentro, da qualunque parte si venga.
+        let [(x, dx), (y, dy)] = [(lato[0], r.x, r.r()), (lato[1], r.y, r.b())].map(|(oltre, a, b)| if oltre { (b - 1, -1) } else { (-a, 1) });
+        let suo = da as i32 + ((lato[0] as i32 + 2 * lato[1] as i32) * n + y) * n + x;
+        v[6..9].copy_from_slice(&[suo, dx, dy * n].map(|v| v as u32));
+        v[0] = pr::PRENDI;
+        if let Some(q) = q {
+            (v[0], v[9], v[10]) = (pr::RENDI, self.forma(gpu, q)?.wrapping_add((y * (n + 1) + x) as u32), (dy * (n + 1)) as u32);
+        }
         Ok(v)
     }
 
@@ -370,7 +379,7 @@ impl Scheda {
                     b.coppie.len() > prima
                 };
                 let numero = self.b.comandi.len() as u32;
-                if numero > 0xFFFF {
+                if numero > 0xFFF0 {
                     return Err(Some(Error::NoSpace));
                 }
                 let una;
@@ -380,12 +389,20 @@ impl Scheda {
                         una = [(m.clone(), x)];
                         (&una[..], y, 0, 0)
                     }
+                    Cosa::Prendi { r, rad, da } | Cosa::Rendi { r, rad, da } => {
+                        for lato in [[false, false], [true, false], [false, true], [true, true]] {
+                            let (x, y) = (if lato[0] { r.r() - rad } else { r.x }, if lato[1] { r.b() - rad } else { r.y });
+                            let vede = Rect::new(x, y, rad, rad).intersect(&d.area);
+                            let numero = self.b.comandi.len() as u32;
+                            if !vede.is_empty() && posa(&mut self.b, vede, numero, &|_| true) {
+                                let c = self.angolo(gpu, vede, (r, rad, da), lato, d.q.as_deref())?;
+                                self.b.comandi.push(c);
+                            }
+                        }
+                        continue;
+                    }
                     ref cosa => {
-                        let tocca = |q: Rect| {
-                            let c = d.area.intersect(&q);
-                            if let Cosa::Prendi { r, rad, .. } = cosa { angolo(&c, r, *rad) } else { cosa.tocca(&c) }
-                        };
-                        if posa(&mut self.b, d.area, numero, &tocca) {
+                        if posa(&mut self.b, d.area, numero, &|q| cosa.tocca(&d.area.intersect(&q))) {
                             let c = self.comando(gpu, l, d)?;
                             self.b.comandi.push(c);
                         }
@@ -415,7 +432,7 @@ impl Scheda {
                     self.b.comandi.push(c);
                 }
             }
-            self.b.tessere(l.tw);
+            self.b.tessere(l);
         }
         Ok(())
     }
@@ -491,8 +508,8 @@ impl Scheda {
             da + v.len()
         });
 
-        let (w, h) = (l.w as u32, l.h as u32);
-        let tutti = [w, h, w, nc + nl, nc];
+        let w = l.w as u32;
+        let tutti = [w, lati(Rect::new(0, 0, l.w, l.h))[1], nc + nl, nc];
         let [schermo, vetri] = [&self.schermo, &self.vetri.z].map(|z| z.tutta());
         let memorie = [schermo, self.lista.tutta(), f.z.tutta(), self.foto.z.tutta(), vetri, self.angoli.tutta()];
         let (due, una) = ([schermo, vetri], [vetri]);
@@ -554,8 +571,8 @@ fn invia(gpu: &mut dyn Gpu, aspetta: Aspetta, coda: usize, ultimo: &mut Point, c
 
 impl Bozza {
     /// Ordina per tessera le voci del pezzo, e le fa dipingere: chi ne ha troppe, in più lanci.
-    fn tessere(&mut self, tw: i32) {
-        let inizio = self.voci.len() as u32;
+    fn tessere(&mut self, l: &Lista) {
+        let (inizio, tutto) = (self.voci.len() as u32, Rect::new(0, 0, l.w, l.h));
         let mut da = inizio;
         for q in &mut self.quante {
             (*q, da) = (da, da + *q);
@@ -569,10 +586,21 @@ impl Bozza {
         // Ora `quante` dice dove finiscono.
         for lancio in 0.. {
             let (primo, mut da) = (self.tessere.len() as u32, inizio);
-            for (k, &fine) in (0..).zip(&self.quante) {
+            for ((_, q), &fine) in tessere(l.tw, tutto).zip(&self.quante) {
                 let v = da + lancio * pr::VOCI;
                 if v < fine {
-                    self.tessere.push([(k % tw as u32) << LATO | (k / tw as u32) << (LATO + 16), v, (fine - v).min(pr::VOCI), 0]);
+                    // La prima voce, se copre tutta la tessera con un colore o coi pixel di un'immagine, è il suo fondo.
+                    let prima = self.comandi.get(self.voci[v as usize] as usize).filter(|c| c[0] & pr::COPRE != 0 && pr::liscio(q.intersect(&tutto), &c[1..3], &c[4..6]));
+                    let fondo = prima.and_then(|c| match c[0] & 15 {
+                        pr::TINTA => Some((0, c[3])),
+                        pr::POSA if c[13] < pr::SOTTO => Some((c[13], c[12])),
+                        _ => None,
+                    });
+                    let n = (fine - v).min(pr::VOCI);
+                    self.tessere.push(match fondo {
+                        Some((passo, a)) => [lati(q)[0], v + 1, n - 1 | passo << 12, a],
+                        None => [lati(q)[0], v, n | pr::SOTTO << 12, 0],
+                    });
                 }
                 da = fine;
             }
@@ -608,6 +636,9 @@ impl Lista {
             aspetta(gpu, s.ultimo)?;
             let zone = self.unisci(&self.sporche(|_| false));
             if !zone.is_empty() {
+                if self.w.max(self.h) > pr::MISURA {
+                    return Err(Error::Unsupported);
+                }
                 let sporche = self.sue(s);
                 s.schermo.almeno(gpu, (self.w * self.h) as u32)?;
                 s.misura = (self.w, self.h);

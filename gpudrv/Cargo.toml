@@ -10,6 +10,9 @@ haiku-nvgr = { path = "../nvgr" }
 haiku-virtio = { path = "../virtio" }
 
 [dev-dependencies]
+# Il motore 2D: le schede finte dipingono anche la scrivania.
+hdraw = { path = "../hdraw" }
+hvideo = { path = "../hvideo" }
 blake2 = { version = "0.10", default-features = false }
 
 [workspace]

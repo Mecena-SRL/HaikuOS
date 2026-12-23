@@ -72,7 +72,7 @@ Da verificare sul tablet, oltre a ciò che dice il §3:
 Nessun emulatore imita questo chip: il banco è un Nexus 7 finto, severo, trovato in quattro stati diversi (tutto spento, lasciato acceso, a metà).
 
 - Un orologio cambiato mentre gira, un registro toccato senza corrente, una riga di cache dimenticata, una pagina resa mentre la GPU la ricorda: si ferma tutto. I valori giusti vengono dai sorgenti di Linux, Android e Mesa, non dal driver. I comandi si leggono dai bit, e i programmi girano nel simulatore del §3.
-- Tredici prove: le nove uguali per ogni scheda (`tests/banco`), pezzi rotti prima e durante il lavoro (`tablet_rotti`), il riposo, gli indirizzi finiti, i lanci troppo grandi.
+- Quattordici prove: le dieci uguali per ogni scheda (`tests/banco`), pezzi rotti prima e durante il lavoro (`tablet_rotti`), il riposo, gli indirizzi finiti, i lanci troppo grandi.
 - 220 guasti messi apposta nel driver, uno per volta. I primi giri ne lasciavano passare 39. Due non cambiano niente; per gli altri il tablet finto è diventato più severo, o si è tolto il codice che non serviva.
 
 Questo dice che il driver fa ciò che fanno Linux e Mesa, non che il tablet sia d'accordo. **Mai provato su un tablet vero.**

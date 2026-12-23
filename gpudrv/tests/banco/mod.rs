@@ -9,6 +9,9 @@ use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Mem, Part, Point, Screen, Spa
 use haiku_gpu::host::Host;
 use haiku_gpu::surface::Rect;
 use haiku_gpu::{conform, kernels, Program};
+use hdraw::raster::Mask;
+use hdraw::{Bitmap, Come, Cosa, Dove, Lista, Scheda};
+use std::sync::Arc;
 
 /// Lo schermo del firmware: byte da una riga all'altra e misura.
 pub const PITCH: u32 = 1280;
@@ -61,7 +64,7 @@ macro_rules! banco {
         })*
     };
     ($fake:ty) => {
-        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio);
+        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio scrivania);
     };
 }
 
@@ -157,6 +160,59 @@ pub fn programmi_a_caso<F: Fake>() {
         assert_eq!(c.differ(&c.want(threads), &got, 0.0), None, "seme {seed}, {}", f.name());
         bufs.iter().for_each(|b| g.free(b.mem).unwrap());
         g.drop_pipeline(pipe).unwrap();
+    }
+}
+
+/// Un po' di tutto ciò che il motore 2D sa disegnare: ogni fotogramma la finestra è un po' più in là.
+fn foglio(l: &mut Lista, foto: &Bitmap, lettere: &[Arc<Mask>], giro: i32) {
+    use hdraw::geom::Rect;
+    let (tutto, f) = (Rect::new(0, 0, 130, 100), Rect::new(9 + 3 * giro, 5 + giro, 108, 78));
+    let mut p = Dove::Elenco(l);
+    p.metti(tutto, 255, Cosa::Immagine { b: foto.clone(), r: tutto, rad: 0, come: Come::Da(-3, 0), opaca: false });
+    p.metti(tutto, 255, Cosa::Ombra { r: f.offset(0, 6), rad: 12, b: 14, buco: f.inset(12), c: 0x5000_0000 });
+    p.prendi(tutto, f, 12);
+    p.metti(f, 255, Cosa::Piena { r: f, rad: 0, c: [0xFFFF_FCF7; 2] });
+    p.metti(f, 200, Cosa::Piena { r: Rect { h: 22, ..f }, rad: 0, c: [0xFFF4_F0E8, 0xFF80_90D8] });
+    p.metti(f, 255, Cosa::Immagine { b: foto.clone(), r: Rect::new(f.x + 66, f.y + 26, 34, 22), rad: 7, come: Come::Stira, opaca: false });
+    p.metti(f, 255, Cosa::Filo { r: Rect::new(f.x + 66, f.y + 26, 34, 22), rad: 7, w: 2, c: 0x80D0_4020 });
+    p.metti(f, 255, Cosa::Segmento { a: (16 * f.x + 90, 16 * f.y + 700), d: (1400, 300), rag: 24, c: 0xC020_60D0 });
+    p.metti(f, 130, Cosa::Maschera { m: lettere[3].clone(), x: f.x + 80, y: f.y + 50, c: 0xFFE0_2040 });
+    for riga in 0..2 {
+        let parole = (0..7).map(|i| (lettere[(5 * i + riga) as usize % lettere.len()].clone(), f.x + 8 + 8 * i));
+        p.scritta(f, 255, parole, f.y + 30 + 13 * riga, f.y + 40 + 13 * riga, 200 * (riga % 2), 0xFF1B_2A3E);
+    }
+    p.rendi(tutto);
+    p.metti(tutto, 255, Cosa::Vetro { r: Rect::new(14, 66, 100, 30), rad: 14, tinta: 0xA0FF_FFFF, f: 6, passate: 2, n: 0 });
+}
+
+/// La scrivania dipinta dalla scheda: gli stessi pixel del processore, col programma nella sua lingua.
+pub fn scrivania<F: Fake>() {
+    const W: usize = 130;
+    let n = W * 100;
+    let foto = Bitmap { w: 140, h: 100, px: (0..140 * 100u32).map(|i| (i ^ i >> 9).wrapping_mul(0x1_0307) | 0xFF << 24).collect::<Vec<_>>().into() };
+    let lettere: Vec<_> = (1..20).map(|k: u32| Arc::new(Mask::new(0, 0, 7, 11, (0..77).map(|i| (i * k * 37 >> 2) as u8).collect()))).collect();
+    for (k, (f, mut g, lines)) in each::<F>().enumerate() {
+        let mut s = Scheda::nuova(&mut g, Point { line: 1, value: 0 }).unwrap();
+        let out = f.lend(n);
+        // SAFETY: `out` resta fino alla fine, e la si guarda quando la scheda ha finito.
+        let uscita = unsafe { g.import(&[Part { addr: out.as_ptr() as usize, len: 4 * n }]) }.unwrap();
+        let aspetta = |g: &mut dyn Gpu, p: Point| conform::wait(g, lines, p, &|| f.now_us());
+        let (mut a, mut mie, mut sue) = (vec![0u32; n], Lista::default(), Lista::default());
+        // Una finestra che si muove si vede sul primo modello: sugli altri basta un fotogramma.
+        for giro in 0..if k == 0 { 3 } else { 1 } {
+            for l in [&mut mie, &mut sue] {
+                l.comincia(W as i32, 100);
+                foglio(l, &foto, &lettere, giro);
+            }
+            mie.dipingi(&mut a, W, &hvideo::Solo);
+            sue.dipingi_su(&mut s, &mut g, &aspetta, Some(uscita)).unwrap();
+            s.consegna(&mut g, &aspetta, &mut sue).unwrap();
+            let male = a.iter().zip(&*out).position(|(a, b)| a != b);
+            assert_eq!(male.map(|k| (k % W, k / W)), None, "{}, giro {giro}: {}", f.name(), f.notes().join("\n"));
+        }
+        g.free(uscita).unwrap();
+        s.libera(&mut g);
+        assert_eq!(f.restarts(), 0, "{}", f.name());
     }
 }
 

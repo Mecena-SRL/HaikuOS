@@ -47,8 +47,12 @@ scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un
   ogni tessera l'elenco di chi la tocca.
 - **Una volta sola** le maschere delle lettere, gli angoli (ognuno si ricorda dov'è sulla scheda: `Casella`) e le immagini, che si riconoscono dalla
   versione di `Px`. Quando la memoria delle immagini è piena esce quella che non serve da più tempo.
+- **Il fondo di una tessera** (un colore, o i pixel di un'immagine posata) lo trova il processore e sta nei dati della tessera: dove non c'è altro
+  la scheda copia e basta.
 - **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco e l'ultima che lo
-  copre; poi ogni filo le passa in ordine sul suo pixel.
+  copre; poi ogni filo le passa in ordine sul suo pixel. La forma si guarda solo vicino agli angoli: altrove si copre tutto (il «cuore»).
+- **x e y in una parola sola**: un confronto con un rettangolo sono cinque operazioni, non quindici. Per questo lo schermo ha al massimo 16384
+  pixel per lato; oltre dipinge il processore.
 - **Il vetro** si sfoca lì, da ciò che ha appena dipinto. `Scheda::consegna`, da chiamare prima del prossimo elenco, ne riporta le celle in RAM: un
   vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
 - **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
@@ -113,6 +117,19 @@ Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (c
 | Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
 | Una lettera in Cerca | 12 | 7 | 7 | 4 |
 
+Sulla scheda, operazioni (e letture) per ogni pixel, contate su un foglio di 512×512 dipinto da capo (`hdraw/tests/conti.rs`): 64 fili vanno
+insieme, quindi un'operazione si paga se serve anche a uno solo.
+
+| | Prima | Adesso |
+|---|---|---|
+| Solo lo sfondo | 346 (31) | 58 (5) |
+| Una finestra vuota | 384 (34) | 158 (13) |
+| Una finestra di testo | 450 (38) | 247 (19) |
+| Dodici immagini stirate | 492 (40) | 353 (27) |
+| Un vetro grande | 408 (34) | 238 (17) |
+
+Il foglio della gara, con gli stessi programmi compilati per un processore solo: da 22,8 a 13,9 ms.
+
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
 
@@ -121,12 +138,12 @@ in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta q
 ```sh
 cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
 SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (due minuti)
+cargo test --release --test conti -- --nocapture   # quanto costa un pixel su una scheda; TRACCIA=1 dice dove
+cd ../gpudrv && cargo test scrivania        # Intel, AMD, NVIDIA e Adreno finte dipingono un foglio nella loro lingua: stessi pixel
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
 ## Prossimi passi
 
-- **Un programma più leggero per le schede.** Oggi ogni pixel di sola scrivania costa 260 operazioni, 300 con una finestra, e quattro su cinque
-  sono uguali per tutti i pixel vicini: si possono fare una volta per blocco. È ciò che decide se una scheda piccola conviene.
 - **La gara su una scheda vera.** Il pittore è provato sulla scheda di riferimento (`hgpu::soft`), sul renderer vero delle macchine virtuali
-  (virglrenderer con llvmpipe) e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.
+  (virglrenderer con llvmpipe), sulle schede finte dei quattro driver e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.

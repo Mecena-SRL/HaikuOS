@@ -59,7 +59,7 @@ Da verificare sulla scheda:
 QEMU non imita nessuna GPU NVIDIA: il banco è una scheda finta, severa, in 3 modelli con unità, memoria, uscite video e code diverse.
 
 - Vuole ogni pezzo dei firmware veri al suo posto, e i registri nell'ordine di Linux. Ciò che la CPU scrive nella memoria della scheda arriva tardi, e da ogni strada si vede solo il suo. Le voci vecchie delle tabelle e i dati nelle cache restano finché non si dice di dimenticarli. I comandi si leggono dai bit, e i programmi girano nel simulatore del §2. I firmware non si eseguono: si guarda solo se sono quelli, e dove stanno.
-- Tredici prove: le nove uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 27 casi), una scheda senza schermo, la fila degli invii che gira, i firmware veri.
+- Quattordici prove: le dieci uguali per ogni scheda (`tests/banco`), l'accensione che va male in ogni modo (`non_si_accende`, 27 casi), una scheda senza schermo, la fila degli invii che gira, i firmware veri.
 - 241 guasti messi apposta nel driver, uno per volta: 209 scoperti. Per gli altri 32 o si è tolto codice che non serviva, o si è resa più severa la scheda finta. Ora ne sfugge uno solo: il limite degli 8 MB di programmi, che nessuna prova riempie.
 - La scheda finta ha trovato due errori veri del driver, corretti: un indirizzo sbagliato dato a SEC2, e voci vecchie delle tabelle mai fatte dimenticare. Un terzo stava nel driver Intel ([gpu-intel.md](gpu-intel.md) §5).
 
