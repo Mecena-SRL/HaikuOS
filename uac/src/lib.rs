@@ -64,6 +64,8 @@ pub struct Node {
     pub from: Vec<u8>,
     /// UAC2: clock del terminale.
     pub clock: u8,
+    /// Ingressi: i posti dei canali attorno a chi ascolta; 0 = numerati e basta, come in uno studio.
+    pub map: u32,
     /// Regolazioni che si possono scrivere, dal canale 0 (tutti insieme): `MUTE`, `VOLUME`.
     /// Per un clock: `FREQ`.
     pub ctl: Vec<u8>,
@@ -267,7 +269,8 @@ fn node(v: Version, d: &D) -> Option<Node> {
     let many = |i| d.list(i + 1, d.b(i) as usize);
     let mut n = Node { id, sub, ..Default::default() };
     match (sub, two) {
-        (AC_INPUT_TERMINAL, _) => (n.term, n.clock) = (d.n(4, 2) as u16, if two { d.b(7) } else { 0 }),
+        (AC_INPUT_TERMINAL, true) => (n.term, n.clock, n.map) = (d.n(4, 2) as u16, d.b(7), d.n(9, 4)),
+        (AC_INPUT_TERMINAL, false) => (n.term, n.map) = (d.n(4, 2) as u16, d.n(8, 2)),
         (AC_OUTPUT_TERMINAL, _) => (n.term, n.from, n.clock) = (d.n(4, 2) as u16, one(7), if two { d.b(8) } else { 0 }),
         // Mixer e selettori.
         (4 | 5, _) | (AC_CLOCK_SELECTOR, true) => n.from = many(4),

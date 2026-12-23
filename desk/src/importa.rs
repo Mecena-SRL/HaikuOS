@@ -58,7 +58,7 @@ pub fn add_file(fs: &mut Fs, dir: Id, name: &str, data: alloc::vec::Vec<u8>, mti
     }
     let ext = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
     let size = data.len() as u64;
-    let text = |e: &str| matches!(e, "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg");
+    let text = |e: &str| matches!(e, "txt" | "md" | "csv" | "ics" | "vcf" | "log" | "ini" | "conf" | "canvas" | "hbase" | "diapason" | "html" | "htm" | "xml" | "json" | "yaml" | "yml" | "toml" | "svg");
     let code = |e: &str| matches!(e, "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "css" | "java" | "go");
     let kind = match ext.as_str() {
         e if e == "hdoc" || text(e) || code(e) => match String::from_utf8(data) {

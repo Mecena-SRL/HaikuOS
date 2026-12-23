@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 use haiku_gpu::{cpu, AtomOp, BinOp, Mem, Op, Program, TriOp, UnOp, R};
 
+pub mod blocchi;
+
 pub const OPS: usize = 2048;
 /// Parole del buffer d'ingresso (0), d'uscita per filo (1) e comuni a tutti (2).
 pub const IN: usize = 256;
@@ -758,10 +760,11 @@ pub fn angoli(div: bool, mut run: impl FnMut(&Program<OPS>, &[u32], &mut [Vec<u3
     }
 }
 
-/// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app.
+/// Chi legge oltre la memoria del blocco che ha chiesto non vede ciò che ha lasciato un'altra app; quella
+/// chiesta c'è tutta.
 pub fn pulita(run: impl FnOnce(&Program<OPS>, &mut [Vec<u32>])) {
     let mut p = Box::new(Program::new());
-    p.group = 10;
+    p.group = 300;
     let (l, two, five) = (p.lid(), p.konst(2), p.konst(5));
     let at = p.shl(l, two);
     let far = p.shl(at, five);
@@ -769,7 +772,13 @@ pub fn pulita(run: impl FnOnce(&Program<OPS>, &mut [Vec<u32>])) {
         let v = p.gload(a);
         p.store(k as u8, at, v);
     }
-    let mut bufs = [vec![1; 64], vec![1; 64]];
+    p.barrier();
+    let last = p.konst(4 * (300 - 64));
+    let last = p.add(at, last);
+    p.gstore(last, l);
+    let v = p.gload(last);
+    p.store(2, at, v);
+    let mut bufs = [vec![1; 64], vec![1; 64], vec![1; 64]];
     run(&p, &mut bufs);
-    assert_eq!(bufs, [vec![0; 64], vec![0; 64]]);
+    assert_eq!(bufs, [vec![0; 64], vec![0; 64], (0..64).collect()]);
 }

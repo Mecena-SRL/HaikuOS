@@ -83,11 +83,38 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 
 - **Un interruttore solo**, «Suona dal vivo» nel pannello di lato o Ctrl+K, e vale per la traccia scelta: scegliendone un'altra la mano la segue. Sotto c'è il ritardo letto dalla scheda e, se ce ne sono, gli effetti saltati perché farebbero aspettare. Esc smette.
 - **Chi suona**: una tastiera MIDI collegata; i tasti del computer (la fila A S D sono i bianchi, quella sopra i neri, Z X l'ottava, C V la forza, Maiusc più forte); i tasti disegnati in fondo alla finestra, dove più giù si preme e più forte suona. Si accendono tutti nello stesso posto, da qualunque parte arrivi la nota (`Motore::giu`). Per la batteria c'è un riquadro per tamburo. Intanto Spazio, le frecce e le scorciatoie con Ctrl funzionano come sempre.
-- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e un punto accanto al nome della traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
+- **Una voce o una chitarra vera** si ascolta invece di suonarla («Ascoltati dal vivo»). Il microfono si apre solo quando lo si chiede: scegliere una voce mentre si suona il pianoforte spegne, e la R accesa sulla traccia dice quando è aperto. Senza cuffie tace, e lo scrive.
 - **Lo strumento registrato si apre intero** (`Bank::record` con la traccia dal vivo): prima ciò che serve al brano, poi un colpo per ogni tasto, poi le altre forze, cinque secondi per campione. Se la memoria finisce suona con quelli che ha, ogni tasto col più vicino. Resta aperto finché non si suona altro.
 - **Le note del pannello si sentono** premendole, scrivendole, portandole su e giù, e toccando i tasti a sinistra: la traccia si apre per quello e si richiude quattro secondi dopo.
 
-Ciò che si suona non si scrive ancora nel brano: è la tappa 4.
+### Registrare e le prove
+
+`desk/src/apps/diapason/registra.rs`; il modello è in `suite/src/diapason/prove.rs`.
+
+- **Il tasto rosso, o R** (Ctrl+R mentre si suona la batteria, che usa la R): accende la traccia scelta, conta una battuta col metronomo e parte. Mentre il brano suona comincia lì, dal movimento in corso; premuto di nuovo smette e il brano va avanti; Spazio ferma tutto. Se il ciclo è acceso si parte da dove gira. Corallo è solo ciò che si registra adesso: il tasto, la R della traccia, il pezzo che nasce.
+- **Una nota sta dove si sentiva il brano quando il tasto è sceso.** Il giro della scheda segna l'ora di ogni colpo al fotogramma (`Filo` in `suona.rs`) e il brano, che è 40 ms avanti, dice che cosa si sentiva allora: la finestra lenta non sposta niente (nella prova, entro 4 ms). Chi anticipa la prima nota di un giro la ritrova in cima al suo giro. Il pedale tiene le note.
+- **Il pezzo finisce con la battuta dell'ultima nota**, non dove ci si è fermati. Se nel brano non c'è altro che tenga il tempo, il metronomo resta acceso; la traccia che si registra tace dove sta nascendo la prova nuova.
+- **La cartella** (`Track::prove`): suonando di nuovo nello stesso punto, o a ogni giro del ciclo, ciò che c'era e ciò che arriva restano come prove numerate, e si sente l'ultima. La prima registrazione da sola è un pezzo qualunque. Il numero accanto al nome dice quante sono, la freccia le apre. Una prova è una riga; un'altra strofa ricomincia dalla prima.
+- **La voce unica** sono i pezzi della traccia (`Track::regions`), ognuno col numero della prova da cui viene (`Region::prova`). Si sceglie toccando un blocco, il nome di una prova per intero, il numero scritto sul pezzo, o Alt e le frecce, anche mentre suona. I blocchi sono di due battute, o di una se si è suonato poco, e cominciano prima di chi anticipa il tempo (`Song::blocchi`). Il confine fra due prove si trascina ed è uno solo. Una nota ritoccata nella voce unica torna nella sua prova (`custodisci`). Tutto si annulla, e nel file le prove sono righe `cartella` e `prova`.
+- **Quello che hai suonato senza registrare** si può tenere lo stesso, dal menu Brano: dov'era se il brano suonava, alla testina se era fermo (l'ultima frase, fino a una pausa di quattro secondi).
+
+### Il microfono
+
+`desk/src/apps/diapason/{registra,nastri}.rs`; il suono registrato è un `Nastro` (`suite/src/diapason/nastro.rs`).
+
+- **Una traccia nuova «Voce» o «Chitarra dal vivo»** (il «+» sotto le tracce, il menu Brano o la Cerca), poi il tasto rosso: stessi gesti delle note, stesse prove. La forma d'onda nasce mentre si canta. Senza cuffie ci si registra lo stesso, solo non ci si sente.
+- **Ciò che si registra non è ciò che si ascolta.** L'ascolto salta per restare vicino e tace se fischia; la registrazione legge la scheda per conto suo (`Cosa::Ascolta`, `Voce::raccogli`) e non perde fotogrammi: se ne manca qualcuno ci mette silenzio, così il resto non si sposta. Il posto nel brano viene dall'orologio della scheda, medio su tutte le letture, meno il ritardo dichiarato (nella prova con un microfono finto, entro un millesimo).
+- **Un canale o due lo decide il suono** (`Canali`): uguali, o uno 30 dB sotto l'altro, vuol dire un microfono solo, e resta al centro.
+- **Un file per registrazione**, WAV a 24 bit e 48 kHz, in `Musica/Diapason` di chi registra (`nastri::Casa`; nel kernel `kfs::NASTRI`). Si scrive mentre si canta: se il computer si spegne il file c'è. I giri del ciclo sono prove dello stesso file, da punti diversi; un giro in silenzio, o fermato prima di una battuta, non è una prova. Se cambia il tempo del brano le registrazioni lo seguono.
+- **In memoria stanno intere solo le registrazioni che si sentono**, a 16 bit alzati fin dove si può (chi canta piano non perde niente); delle altre prove solo l'onda. All'apertura si leggono a tratti; un pezzo senza file, o senza memoria, lo dice e tace.
+- **I tagli cadono sul fotogramma**: fra una prova e l'altra un passaggio di 10 ms, due parti dello stesso canto restano attaccate, ai bordi liberi 2 ms perché non scrocchi (`Song::sounds`).
+- **Anche una voce si può tenere senza averla registrata**: degli ultimi sei minuti, se la traccia era accesa.
+
+Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato all'uscita: si registra, si spegne, alla riaccensione la forma d'onda c'è e suona (`x86/scripts/test-registra.sh`).
+
+Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
+
+Mancano i colori sulle prove, «Rifai solo quelle», la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
 
 ## 7. Il mixer e gli effetti
 

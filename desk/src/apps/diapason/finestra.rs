@@ -169,20 +169,28 @@ impl Diapason {
         if s.on { p.rrect(punto_z.centered(9, 9), 4, b.accento) } else { p.stroke(punto_z.centered(9, 9), 4, 1, b.ink3) }
         p.nome(punto_z, "Acceso");
         z.push((punto_z, Fin::Acceso));
-        let x = b.testo(p, Rect::new(q.x + 64, q.y, 150, 40), 2, s.name(), b.ink, true);
-        if w >= 560 && canale != s.name() {
-            b.vero(p, Rect::new(x + 12, q.y, 110, 40), 1, &canale, col, false);
+        // Il nome sta a destra, come nel titolo del sistema: l'effetto, poi il canale.
+        let nw = p.text_w_ex(b.t[2], s.name(), Face::Ui, Weight::Bold) + 1;
+        let cw = if w >= 560 && canale != s.name() { p.width_raw(b.t[1], &canale, Face::Ui, Weight::Regular).min(110) + 1 } else { 0 };
+        let tx = q.r() - 14 - nw - if cw > 0 { cw + 18 } else { 0 };
+        b.testo(p, Rect::new(tx, q.y, nw, 40), 2, s.name(), b.ink, true);
+        if cw > 0 {
+            p.rrect(Rect::new(tx + nw + 7, q.y + 19, 3, 3), 1, b.ink3);
+            b.vero(p, Rect::new(q.r() - 14 - cw, q.y, cw, 40), 1, &canale, col, false);
         }
         let info = s.sys();
         if info.is_some() {
+            // Prima, Dopo e Differenza al centro, finché il nome lascia posto.
             let dif = p.text_w(b.t[2], crate::lang::tr("Differenza")) + 22;
-            let d = Rect::new(q.r() - dif - 10, q.y + 8, dif, 24);
+            let parole = [(None, crate::lang::tr("Prima")), (None, crate::lang::tr("Dopo"))];
+            let larghe: i32 = parole.iter().map(|v| p.text_w(b.t[2], v.1) + 26).sum();
+            let gw = larghe + 8 + dif;
+            let gx = (q.cx() - gw / 2).min(tx - 12 - gw).max(q.x + 66);
+            let d = Rect::new(gx + larghe + 8, q.y + 8, dif, 24);
             p.rrect(d, 8, if differenza { b.linea } else { b.incavo });
             p.center_ex(d, b.t[2], crate::lang::tr("Differenza"), if differenza { b.ink } else { b.ink2 }, Face::Ui, Weight::Regular);
             z.push((d, Fin::Differenza));
-            let parole = [(None, crate::lang::tr("Prima")), (None, crate::lang::tr("Dopo"))];
-            let larghe: i32 = parole.iter().map(|v| p.text_w(b.t[2], v.1) + 26).sum();
-            for r in b.gruppo(p, cx.icons, Rect::new(d.x - larghe - 8, d.y, larghe, 24), &parole, !prima as usize) {
+            for r in b.gruppo(p, cx.icons, Rect::new(gx, d.y, larghe, 24), &parole, !prima as usize) {
                 z.push((r, Fin::PrimaDopo));
             }
         }

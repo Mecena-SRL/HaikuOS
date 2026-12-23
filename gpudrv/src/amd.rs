@@ -1,5 +1,5 @@
-//! Le GPU AMD RDNA 1 e 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon da RX 5500 a RX 6900, quelle del
-//! MacBook Pro 16" del 2019, la Steam Deck, e quelle dentro i Ryzen 6000 e 7000.
+//! Le GPU AMD dalle Vega alle RDNA 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon da RX Vega 56 a RX 6900,
+//! quelle dei MacBook Pro dal 2018, la Steam Deck, e quelle dentro i Ryzen dal 2000 al 9000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
@@ -20,10 +20,11 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{rdna, Code};
+use haiku_gpu::rdna::{self, Gen};
+use haiku_gpu::Code;
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
-use chip::{Hw, Model, Queue, Roots, INSIDE};
+use chip::{Hw, Model, Queue, Roots};
 use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK, TOP};
 use psp::{Desk, MB};
 
@@ -54,10 +55,13 @@ const NOP: u32 = 0xffff_1000;
 const SET: u32 = 0x76;
 /// Aspettare che i lanci prima siano finiti.
 const WAIT: [u32; 2] = [cmd(0x46, 1), 4 << 8 | 7];
-/// Dimenticare ciò che dicono le cache di chi calcola (`L0`), di tutti, o anche riportarlo in memoria.
-const NEAR: u32 = 1 << 9 | 1 << 8;
-const ALL: u32 = 1 << 15 | 1 << 14 | 1 << 9 | 1 << 8 | 1 << 7 | 1 << 5 | 1 << 4 | 1;
-const fn forget(what: u32) -> [u32; 8] {
+/// Dimenticare ciò che dicono le cache di chi calcola, o quelle di tutti, riportandolo prima in memoria.
+fn forget(gen: Gen, all: bool) -> [u32; 8] {
+    if gen < Gen::Rdna {
+        let what = 1 << 27 | 1 << 22 | if all { 1 << 29 | 1 << 23 | 1 << 18 } else { 0 };
+        return [cmd(0x58, 6), what, !0, 0xff_ffff, 0, 0, 10, NOP];
+    }
+    let what = 1 << 9 | 1 << 8 | if all { 1 << 15 | 1 << 14 | 1 << 7 | 1 << 5 | 1 << 4 | 1 } else { 0 };
     [cmd(0x58, 7), 0, !0, 0xff_ffff, 0, 0, 10, what]
 }
 
@@ -98,43 +102,49 @@ pub struct Prog {
     k: rdna::Kernel,
 }
 
-impl Pen<Prog> for Sheet<'_> {
+/// Chi scrive uno slot, e per quale generazione.
+struct Ink<'a> {
+    s: Sheet<'a>,
+    gen: Gen,
+}
+
+impl Pen<Prog> for Ink<'_> {
     /// L'ultimo gruppo può essere a metà.
     fn launch(&mut self, p: &Prog, args: &[u32], bufs: &[View], threads: u64) -> Result<(), Error> {
         let k = &p.k;
-        let (w, at) = self.state((k.words + 4 * k.bufs) as usize)?;
+        let (w, at) = self.s.state((k.words + 4 * k.bufs) as usize)?;
         let (head, table) = w.split_at_mut(k.words as usize);
         for (w, v) in head.iter_mut().zip(args) {
             *w = *v;
         }
         for (i, w) in table.chunks_exact_mut(4).enumerate() {
             let b = bufs.get(i).copied().unwrap_or_default();
-            w.copy_from_slice(&rdna::buffer(b.va, b.len as u32));
+            w.copy_from_slice(&rdna::buffer(self.gen, b.va, b.len as u32));
         }
         let (groups, rest) = (threads.div_ceil(k.width as u64) as u32, (threads % k.width as u64) as u32);
-        let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | 1 << 15;
+        let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | (self.gen == Gen::Rdna) as u32 * (1 << 15);
         let (code, one) = (p.va >> 8, 1 << 16 | 1);
-        self.put(&[cmd(SET, 4), 0x207, rest << 16 | k.width, one, one])?;
-        self.put(&[cmd(SET, 3), 0x20c, code as u32, (code >> 32) as u32])?;
-        self.put(&[cmd(SET, 3), 0x212, k.rsrc[0], k.rsrc[1]])?;
-        self.put(&[cmd(SET, 3), 0x240, at as u32, (at >> 32) as u32])?;
-        self.put(&[cmd(0x15, 4) | 1 << 1, groups, 1, 1, how])
+        self.s.put(&[cmd(SET, 4), 0x207, rest << 16 | k.width, one, one])?;
+        self.s.put(&[cmd(SET, 3), 0x20c, code as u32, (code >> 32) as u32])?;
+        self.s.put(&[cmd(SET, 3), 0x212, k.rsrc[0], k.rsrc[1]])?;
+        self.s.put(&[cmd(SET, 3), 0x240, at as u32, (at >> 32) as u32])?;
+        self.s.put(&[cmd(0x15, 4) | 1 << 1, groups, 1, 1, how])
     }
 
     fn barrier(&mut self) -> Result<(), Error> {
-        self.put(&WAIT)?;
-        self.put(&forget(NEAR))
+        self.s.put(&WAIT)?;
+        self.s.put(&forget(self.gen, false))
     }
 
     /// Passa dalla cache della scheda, come ciò che scrivono i lanci.
     fn clock(&mut self, va: u64, _: &Prog) -> Result<(), Error> {
-        self.put(&[cmd(0x49, 7), 5 << 8 | 0x28, 3 << 29 | 1 << 16, va as u32, (va >> 32) as u32, 0, 0, 0])
+        self.s.put(&[cmd(0x49, 7), 5 << 8 | 0x28, 3 << 29 | 1 << 16, va as u32, (va >> 32) as u32, 0, 0, 0])
     }
 }
 
 /// È una scheda di questo driver? Col nome nel catalogo.
 pub fn knows(name: &str) -> bool {
-    Model::find(name).is_some()
+    Model::find(name, 0).is_some()
 }
 
 pub type Amd<'a, H, R> = Board<'a, Compute<H, R>>;
@@ -160,9 +170,10 @@ pub struct Compute<H: Host, R: Regs> {
 impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
     /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
-        let model = Model::find(card.name).ok_or(Error::Unsupported)?;
+        let model = Model::find(card.name, card.device).ok_or(Error::Unsupported)?;
         let mut hw = Hw { host, io, model, size: 0, base: 0, real: 0 };
         hw.look()?;
+        let model = hw.model;
         // Il blocco del driver sta subito dopo lo schermo, dove la CPU arriva.
         let at = card.screen.map_or(0, |f| f.at + f.pitch as u64 * f.h as u64).next_multiple_of(BIG);
         // In cima alla memoria ci sono cose del suo firmware.
@@ -171,7 +182,8 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
             hw.io.note(format_args!("memoria in un posto inatteso ({} MB, da {:#x}, blocco a {} MB)", hw.size / MB, hw.base, at / MB));
             return Err(Error::Unsupported);
         }
-        let files = hw.files(card.firmware, model.work(card.device, card.revision))?;
+        let tail = hw.tail(card.device, card.revision);
+        let files = hw.files(card.firmware, tail)?;
         // Da qui la scheda cambia.
         let room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
         hw.open();
@@ -187,14 +199,14 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let from = at + BLOCK;
         let info = Info {
             name: card.name,
-            class: if model.fam & INSIDE == 0 { Class::Discrete } else { Class::Integrated },
-            isa: Isa::Rdna,
+            class: if model.card() { Class::Discrete } else { Class::Integrated },
+            isa: if model.old() { Isa::Gcn } else { Isa::Rdna },
             units: units as u16,
             local: end - from,
             shared: MAX,
             queues: &QUEUE,
             waits: false,
-            tick_ps: 10_000,
+            tick_ps: model.tick(),
             video: &[],
         };
         let screen = card.screen.filter(|f| f.at % 4 == 0 && f.pitch % 4 == 0).map(|f| (OWN + f.at, f));
@@ -240,7 +252,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     }
 
     fn build(&mut self, code: Code<'_>) -> Result<Prog, Error> {
-        let mut k = rdna::emit(code).map_err(Error::Program)?;
+        let mut k = rdna::emit(self.hw.model.gen, code).map_err(Error::Program)?;
         let text = take(&mut k.code);
         let at = self.code.alloc(4 * text.len() as u64, 256).ok_or(Error::NoSpace)?;
         for (i, w) in (0..).zip(text.chunks(2)) {
@@ -270,16 +282,21 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let slot = n as usize % SLOTS;
         let (at, count) = (SLOTTED + slot * SLOT, self.seen(COUNT));
         let seen = self.seen(at);
-        let mut s = Sheet::new(&mut self.room.words()[at..][..SLOT], seen);
+        let (gen, old) = (self.hw.model.gen, self.hw.model.old());
+        let mut ink = Ink { s: Sheet::new(&mut self.room.words()[at..][..SLOT], seen), gen };
         // Ciò che è uguale per ogni lancio: tutte le unità, nessuna memoria d'appoggio, si parte da zero.
-        s.put(&[cmd(0x79, 2), 0x7b, 0x20])?;
-        s.put(&[cmd(SET, 4), 0x204, 0, 0, 0])?;
-        s.put(&[cmd(SET, 7), 0x215, 0, !0, !0, 0, !0, !0])?;
-        s.put(&[cmd(SET, 6), 0x224, 0, 0, 0, 0, 0])?;
-        s.put(&[cmd(SET, 2), 0x27d, 0])?;
-        f(&mut s)?;
+        ink.s.put(&[cmd(0x79, 2), 0x7b, if old { 0 } else { 0x20 }])?;
+        ink.s.put(&[cmd(SET, 4), 0x204, 0, 0, 0])?;
+        ink.s.put(&[cmd(SET, 7), 0x215, 0, !0, !0, 0, !0, !0])?;
+        if !old {
+            ink.s.put(&[cmd(SET, 6), 0x224, 0, 0, 0, 0, 0])?;
+            ink.s.put(&[cmd(SET, 2), 0x27d, 0])?;
+        }
+        f(&mut ink)?;
+        let Ink { mut s, .. } = ink;
         // Quando tutto è finito e scritto in memoria, il numero dell'invio.
-        s.put(&[cmd(0x49, 7), 3 << 25 | 1 << 22 | 1 << 21 | 1 << 13 | 1 << 12 | 5 << 8 | 0x14, 2 << 29])?;
+        let what = if old { 1 << 21 | 1 << 17 | 1 << 16 | 1 << 15 } else { 3 << 25 | 1 << 22 | 1 << 21 | 1 << 13 | 1 << 12 };
+        s.put(&[cmd(0x49, 7), what | 5 << 8 | 0x14, 2 << 29])?;
         s.put(&[count as u32, (count >> 32) as u32, n as u32, (n >> 32) as u32, 0])?;
         while s.n % 8 != 0 {
             s.put(&[NOP])?;
@@ -290,11 +307,11 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
 
     fn send(&mut self, n: u64) -> Result<(), Error> {
         let slot = n as usize % SLOTS;
-        let at = self.seen(SLOTTED + slot * SLOT);
+        let (at, gen) = (self.seen(SLOTTED + slot * SLOT), self.hw.model.gen);
         let w = &mut self.room.words()[RING + (self.tail % TURN) as usize..][..REQUEST];
         w.fill(NOP);
         w[..2].copy_from_slice(&WAIT);
-        w[2..10].copy_from_slice(&forget(ALL));
+        w[2..10].copy_from_slice(&forget(gen, true));
         w[10..14].copy_from_slice(&[cmd(0x3f, 3), at as u32, (at >> 32) as u32, 1 << 24 | 1 << 23 | self.size[slot]]);
         self.tail += REQUEST as u64;
         fence(Ordering::SeqCst);

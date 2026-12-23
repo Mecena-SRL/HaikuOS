@@ -284,7 +284,7 @@ fn head(b: &[u8]) -> Option<container::Reader> {
 /// Un contenitore con suono e senza immagini in movimento (una copertina può esserci).
 pub(super) fn only_sound(b: &[u8]) -> bool {
     match container::sniff(b) {
-        Some(container::Format::Adts) => true,
+        Some(container::Format::Adts | container::Format::Ac3) => true,
         Some(container::Format::Mp4 | container::Format::Mkv) => {
             head(b).is_some_and(|r| r.tracks.iter().any(heard) && !r.tracks.iter().any(|t| t.video && !matches!(t.codec, Codec::Mjpeg | Codec::Png)))
         }
@@ -327,7 +327,9 @@ struct Packs {
 
 impl Packs {
     fn new(t: &Track, pk: Vec<Packet>) -> Result<Packs> {
-        let dec = codec::audio_decoder(t)?;
+        // Dolby Digital si descrive da sé: canali e frequenza stanno in ogni pacchetto.
+        let own = matches!(t.codec, Codec::Ac3 | Codec::Eac3).then(|| pk.first().map(|p| Track { codec_private: p.data.clone(), ..t.clone() })).flatten();
+        let dec = codec::audio_decoder(own.as_ref().unwrap_or(t))?;
         let ticks = t.timescale.max(1) as i64;
         let pre = match dec.delay() {
             0 => (pk.first().map_or(0, |p| -p.pts.clamp(-1 << 40, 0)) as u64 * dec.rate() as u64 / ticks as u64) as usize,
@@ -441,6 +443,9 @@ mod tests {
             ("pcm.avi", include_bytes!("../../tests/data/ct_mjpeg_pcm.avi"), 0),
             ("pcm.mov", include_bytes!("../../tests/data/ct_mjpeg_pcm.mov"), 0),
             ("aac_51.m4a", include_bytes!("../../tests/data/aac_51.m4a"), 100),
+            ("dd_51.ts", include_bytes!("../../tests/data/dd_51.ts"), 2),
+            ("dd_71.eac3", include_bytes!("../../tests/data/dd_71.eac3"), 2),
+            ("dd_uno.mkv", include_bytes!("../../tests/data/dd_uno.mkv"), 30),
         ] {
             let mut s = Stream::track(&mut demux(b).unwrap()).unwrap();
             let ch = s.channels as usize;

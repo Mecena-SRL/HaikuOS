@@ -21,7 +21,7 @@ use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
 use haiku_accounts::recovery::normalize;
 use haiku_desk::app::{Home, HomeOp};
-use haiku_desk::apps::diapason::suoni;
+use haiku_desk::apps::diapason::{nastri, suoni};
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -476,7 +476,7 @@ fn par_bench(p: &mut Pool, fs: DsId) {
         x ^= x << 17;
         data.push(if (i >> 16) & 1 == 0 { (i % 97) as u8 } else { x as u8 });
     }
-    let mut once = |p: &mut Pool| -> (u64, u64, bool) {
+    let mut once = |p: &mut Pool| -> (u64, u64, u64, bool) {
         let (mut w, mut r, mut ok) = (0, 0, true);
         for n in 0..16u8 {
             // Contenuto diverso a ogni giro: la deduplica non deve saltare il lavoro.
@@ -491,15 +491,27 @@ fn par_bench(p: &mut Pool, fs: DsId) {
             r += timer::now_us() - t;
         }
         ok &= p.unlink(fs, "/sistema/prova").and_then(|_| p.sync()).is_ok();
-        (w / 1000, r / 1000, ok)
+        // Tanti nomi e file piccoli: il tempo di chiusura è quasi tutto dei nodi dell'albero.
+        ok &= p.mkdir(fs, "/sistema/tanti").is_ok();
+        for i in 0..400 {
+            ok &= p.write_file(fs, &format!("/sistema/tanti/{}", i), &data[65_536 + i * 100..][..300]).is_ok();
+        }
+        let t = timer::now_us();
+        ok &= p.sync().is_ok();
+        let many = timer::now_us() - t;
+        for i in 0..400 {
+            ok &= p.unlink(fs, &format!("/sistema/tanti/{}", i)).is_ok();
+        }
+        ok &= p.rmdir(fs, "/sistema/tanti").and_then(|_| p.sync()).is_ok();
+        (w / 1000, r / 1000, many / 1000, ok)
     };
     let one = once(p);
     p.set_executor(Box::new(crate::smp::FsExec));
     let all = once(p);
     let cores = 1 + (1..crate::idt::CPUS).filter(|&c| crate::smp::online(c)).count();
     kprintln!(&format!(
-        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms; {} core: scrittura {} ms, lettura {} ms",
-        if one.2 && all.2 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, cores, all.0, all.1
+        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms; {} core: scrittura {} ms, lettura {} ms, 400 file piccoli {} ms",
+        if one.3 && all.3 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, one.2, cores, all.0, all.1, all.2
     ));
 }
 
@@ -1061,6 +1073,47 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
     fai().is_ok()
 }
 
+/// Le registrazioni di Diapason, nella Musica di chi le fa.
+pub static NASTRI: nastri::Casa = nastri::Casa { lungo: nastro_lungo, leggi: nastro_leggi, scrivi: nastro_scrivi, libera: crate::mem::heap_free };
+
+fn nastro_dir() -> String {
+    format!("{}/Diapason", st().home.as_ref().map_or_else(|| "/Library/Audio".into(), |h| format!("{h}/Music")))
+}
+
+fn nastro_lungo(nome: &str) -> Option<u64> {
+    let path = format!("{}/{nome}", nastro_dir());
+    let s = st();
+    let p = s.pool.as_mut()?;
+    p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i)).ok().map(|x| x.size)
+}
+
+fn nastro_leggi(nome: &str, at: u64, n: usize) -> Option<Vec<u8>> {
+    let path = format!("{}/{nome}", nastro_dir());
+    let s = st();
+    let p = s.pool.as_mut()?;
+    p.lookup(s.fs, &path).and_then(|i| p.read(s.fs, i, at, n)).ok()
+}
+
+/// Mentre si registra niente `sync` a ogni tratto: ci pensa il pool quando ne ha abbastanza in memoria.
+fn nastro_scrivi(nome: &str, at: u64, data: &[u8], fine: bool) -> bool {
+    if nome.contains('/') {
+        return false;
+    }
+    let dir = nastro_dir();
+    let path = format!("{dir}/{nome}");
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let mut fai = || {
+        let ino = match p.lookup(s.fs, &path) {
+            Err(Error::NotFound) => p.mkdir_all(s.fs, &dir).and_then(|_| p.create(s.fs, &path))?,
+            i => i?,
+        };
+        p.write(s.fs, ino, at, data)?;
+        if fine { p.sync() } else { Ok(()) }
+    };
+    fai().is_ok()
+}
+
 fn app_casa(id: &str) -> String {
     format!("/Library/Application Support/{id}/casa")
 }
@@ -1187,7 +1240,7 @@ fn carta_name(name: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
     parts.len() <= 4
         && parts.iter().all(|p| ok(p))
-        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".diapason", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.

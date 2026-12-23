@@ -5,7 +5,7 @@
 //! sul master un limitatore a -1 dBFS: niente distorsione digitale.
 use super::deck::Watch;
 use super::deck::{Change, Deck, Direct, Ears, Fader, Hands, Keys, Lane, Mark, Mic, Order, Place, Stage, Wire, BLOCK, MARKS};
-use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
+use super::{gen, plugin, Amp, Body, Fx, Kind, Region, Song, Track, EQ_HZ, TPQ};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec, vec::Vec};
 use prisma::audio::dsp::{self, Effect};
 use prisma::audio::math::db;
@@ -290,7 +290,9 @@ pub struct Bank {
     tight: bool,
     /// I campioni appena aperti: entrano nello strumento tutti insieme, che ogni volta le note si interrompono.
     draft: Option<(String, Vec<Sample>)>,
-    files: Vec<(String, Arc<Pcm>)>,
+    /// I file audio, e di quanto vanno abbassati (`Nastro::volume`); quante volte sono cambiati.
+    files: Vec<(String, Arc<Pcm>, f32)>,
+    aperti: u32,
     audio: Vec<(String, Arc<Pcm>)>,
     /// File che non si sono trovati o letti (per avvisare chi usa l'app).
     pub missing: Vec<String>,
@@ -336,9 +338,25 @@ impl Bank {
         self.files.iter().find(|f| f.0 == path).map(|f| f.1.clone())
     }
     pub fn add_file(&mut self, path: &str, p: Pcm) {
+        self.metti_file(path, p, 1.0);
+    }
+    pub fn add_tape(&mut self, path: &str, n: super::Nastro) {
+        let v = n.volume();
+        self.metti_file(path, n.pcm, v);
+    }
+    fn metti_file(&mut self, path: &str, p: Pcm, vol: f32) {
+        self.togli_file(path);
+        self.files.push((path.into(), Arc::new(p), vol));
+        self.aperti += 1;
+    }
+    fn togli_file(&mut self, path: &str) {
         self.files.retain(|f| f.0 != path);
-        self.audio.retain(|a| !a.0.starts_with(path));
-        self.files.push((path.into(), Arc::new(p)));
+        self.audio.retain(|a| a.0.split('|').next() != Some(path));
+    }
+    /// Lascia i file audio che non servono più, quando la memoria serve ad altro.
+    pub fn lascia_file(&mut self, serve: impl Fn(&str) -> bool) {
+        self.files.retain(|f| serve(&f.0));
+        self.audio.clear();
     }
 
     /// Carica quello che manca al brano: campionatori e file audio. `read` dà i byte di un
@@ -364,8 +382,8 @@ impl Bank {
         let paths: Vec<String> = song.tracks.iter().flat_map(|t| &t.regions).chain(song.live.cells.iter().map(|c| &c.region)).filter_map(|r| if let Body::Audio(a) = &r.body { Some(a.path.clone()) } else { None }).collect();
         for p in paths {
             if self.file(&p).is_none() {
-                match read(&p).and_then(|b| prisma::audio::decode(&b).ok()) {
-                    Some(pcm) => self.add_file(&p, pcm),
+                match read(&p).and_then(|b| super::Nastro::apri(&b)) {
+                    Some(n) => self.add_tape(&p, n),
                     None => self.missing.push(p),
                 }
             }
@@ -540,18 +558,23 @@ impl Bank {
     }
 
     /// Il file di una regione audio pronto per il motore: alla frequenza `rate`, adattato
-    /// al tempo del brano (Flex), trasposto e intonato. Calcolato una volta e tenuto.
-    pub fn region_audio(&mut self, song: &Song, a: &super::AudioRef, shift: i8, rate: u32) -> Option<Arc<Pcm>> {
+    /// al tempo del brano (Flex), trasposto e intonato. Calcolato una volta e tenuto; se è già come serve, è il file.
+    /// Col volume a cui va suonato.
+    pub fn region_audio(&mut self, song: &Song, a: &super::AudioRef, shift: i8, rate: u32) -> Option<(Arc<Pcm>, f32)> {
+        let (_, src, vol) = self.files.iter().find(|f| f.0 == a.path)?.clone();
+        let tempo = a.flex && a.bpm > 0 && a.bpm as u32 != song.bpm;
+        if src.rate == rate && src.channels <= 2 && !tempo && shift == 0 && a.tune == 0 {
+            return Some((src, vol));
+        }
         let key = alloc::format!("{}|{rate}|{}|{}|{shift}|{}|{}|{}|{}", a.path, song.bpm, a.bpm, a.tune, a.flex as u8, song.key, song.minor as u8);
         if let Some(x) = self.audio.iter().find(|x| x.0 == key) {
-            return Some(x.1.clone());
+            return Some((x.1.clone(), vol));
         }
-        let src = self.file(&a.path)?;
         let mut p = prisma::audio::resample::resample(&src, rate, prisma::audio::resample::Quality::Fast).ok()?;
         if p.channels == 1 {
             p = Pcm { rate, channels: 2, data: p.data.iter().flat_map(|&s| [s, s]).collect() };
         }
-        if a.flex && a.bpm > 0 && a.bpm as u32 != song.bpm {
+        if tempo {
             p = stretch(&p, song.bpm as f32 / a.bpm as f32);
         }
         if shift != 0 {
@@ -567,7 +590,7 @@ impl Bank {
             self.audio.remove(0);
         }
         self.audio.push((key, p.clone()));
-        Some(p)
+        Some((p, vol))
     }
 }
 
@@ -691,6 +714,8 @@ struct Prep {
     ready: Vec<bool>,
     /// Per traccia: i campioni che suona, per accorgersi che la banca ne ha aperti altri.
     zones: Vec<Option<Arc<[Sample]>>>,
+    /// Quanti file audio aveva aperto la banca l'ultima volta.
+    aperti: u32,
     /// Solo una traccia, da suonare adesso (`Engine::direct`).
     hands: Option<Hands>,
     /// Gli effetti saltati perché fanno aspettare: della traccia, della sala, dell'eco, e tutti insieme.
@@ -727,7 +752,7 @@ impl Engine {
 
     fn make(song: &Song, rate: u32, live: Option<usize>, hands: Option<Hands>, bank: &mut Bank) -> Engine {
         let mut deck = Box::new(Deck::new(song, rate));
-        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), zones: Vec::new(), hands, slow: Default::default(), skipped: Vec::new() };
+        let mut prep = Prep { rate, song: Song::default(), live, keys: Vec::new(), ready: Vec::new(), zones: Vec::new(), aperti: 0, hands, slow: Default::default(), skipped: Vec::new() };
         deck.take(Box::new(prep.change(song, true, bank)));
         deck.spent.clear();
         Engine { prep, deck }
@@ -816,6 +841,11 @@ impl Remote {
         self.wire.to.push(Order::Seek(t));
     }
 
+    /// Dopo `seek`: prima di partire una battuta di conteggio, che in `heard` si conta.
+    pub fn count_in(&mut self) {
+        self.wire.to.push(Order::Count);
+    }
+
     pub fn play(&mut self, key: u8, vel: u8) {
         self.prep.play(key, vel);
     }
@@ -880,6 +910,7 @@ impl Prep {
         }
         self.live = live;
         let more = !song.tracks.iter().zip(&self.zones).all(|(t, z)| same_zones(z, &bank.zones(t)));
+        let more = more || self.aperti != bank.aperti && song.tracks.iter().any(di_file);
         (more || *song != self.song).then(|| Order::Change(Box::new(self.change(song, false, bank))))
     }
 
@@ -918,7 +949,7 @@ impl Prep {
             let had = from[i].is_some_and(|k| self.ready[k]);
             let same = was.is_some_and(|w| same_sound(w, t)) && (old.key, old.minor) == (new.key, new.minor) && (t.sampler.is_none() || old.samplers == new.samplers);
             zones.push(bank.zones(t));
-            let same = same && from[i].is_some_and(|k| same_zones(&self.zones[k], &zones[i]));
+            let same = same && from[i].is_some_and(|k| same_zones(&self.zones[k], &zones[i])) && (self.aperti == bank.aperti || !di_file(t));
             ready.push(had && same || audible);
             let fresh = || Arc::new(Keys::new(64));
             let mut q = from[i].map_or_else(fresh, |k| self.keys[k].clone());
@@ -955,7 +986,7 @@ impl Prep {
             c.chains.push((Place::Master, v));
         }
         self.skipped = self.slow.concat();
-        (self.keys, self.ready, self.zones, self.song) = (keys, ready, zones, new.clone());
+        (self.keys, self.ready, self.zones, self.aperti, self.song) = (keys, ready, zones, bank.aperti, new.clone());
         c
     }
 }
@@ -963,7 +994,7 @@ impl Prep {
 /// Il brano con la sola traccia `i`, senza ciò che ha già registrato: ciò che serve per suonarla adesso.
 fn alone(song: &Song, i: usize) -> Song {
     let t = &song.tracks[i];
-    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
+    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), prove: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
     let master = Track { vol: song.master.vol, ..Track::new(Kind::Master, 0) };
     let Song { bpm, key, minor, sig, .. } = *song;
     Song { bpm, key, minor, sig, buses: song.buses.clone(), tracks: vec![bare(t)], master, samplers: song.samplers.clone(), stacks: song.stacks.clone(), ..Song::default() }
@@ -1049,6 +1080,11 @@ fn same_zones(a: &Option<Arc<[Sample]>>, b: &Option<Arc<[Sample]>>) -> bool {
     a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
 }
 
+/// La traccia suona dei file audio.
+fn di_file(t: &Track) -> bool {
+    t.regions.iter().any(|r| matches!(r.body, Body::Audio(_)))
+}
+
 /// Le due tracce hanno gli stessi effetti (le mandate sono del mixer).
 fn same_effects(a: &Track, b: &Track) -> bool {
     let dry = |t: &Track| Fx { reverb: 0, echo: 0, ..t.fx.clone() };
@@ -1066,14 +1102,27 @@ fn same_sound(a: &Track, b: &Track) -> bool {
 fn sounds(song: &Song, t: &Track, rate: u32, bank: &mut Bank) -> (Option<Part>, Vec<Clip>) {
     let to_f = |t: u32| frames(song.bpm, rate, t);
     let (mut notes, mut clips) = (Vec::new(), Vec::new());
-    for r in &t.regions {
+    for (i, r) in t.regions.iter().enumerate() {
         if let Body::Audio(a) = &r.body {
             // file audio (blu): adattato al brano e messo come clip
-            let Some(pcm) = bank.region_audio(song, a, r.shift, rate) else { continue };
-            let mut c = Clip::new(pcm, to_f(r.at));
-            c.len = c.len.min(to_f(r.end()) - to_f(r.at));
-            c.gain = db(r.gain as f32);
-            (c.fade_in, c.fade_out) = (to_f(r.fade_in), to_f(r.fade_out).min(c.len));
+            let Some((pcm, vol)) = bank.region_audio(song, a, r.shift, rate) else { continue };
+            // Dove comincia il file nel brano: chi taglia un pezzo non sposta il resto, neanche di un campione.
+            let zero = -(((r.skip as i64 - r.at as i64) * rate as i64 * 60).div_euclid(song.bpm.max(1) as i64 * TPQ as i64));
+            let uguale = |q: &Region| matches!(&q.body, Body::Audio(b) if a == b) && (q.at + r.skip, q.gain, q.shift) == (r.at + q.skip, r.gain, r.shift);
+            // Ai bordi un attimo di dissolvenza, che non scrocchi; fra due prove un passaggio di un centesimo.
+            let bordo = |q: Option<&Region>, f: u32| match q.filter(|q| matches!(q.body, Body::Audio(_))) {
+                _ if f > 0 => (0, to_f(f)),
+                Some(q) if uguale(q) => (0, 0),
+                Some(_) => (rate as u64 / 200, rate as u64 / 100),
+                None => (0, rate as u64 / 500),
+            };
+            let (prima, su) = bordo(i.checked_sub(1).and_then(|i| t.regions.get(i)).filter(|q| q.end() == r.at), r.fade_in);
+            let (dopo, giu) = bordo(t.regions.get(i + 1).filter(|q| q.at == r.end()), r.fade_out);
+            let mut c = Clip::new(pcm, to_f(r.at).saturating_sub(prima).max(zero.max(0) as u64));
+            c.offset = (c.start as i64 - zero) as u64;
+            c.len = (to_f(r.end()) + dopo).saturating_sub(c.start).min(c.len.saturating_sub(c.offset));
+            c.gain = db(r.gain as f32) * vol;
+            (c.fade_in, c.fade_out) = (su.min(c.len), giu.min(c.len));
             clips.push(c);
             continue;
         }

@@ -13,6 +13,7 @@ mod flatpak;
 mod progetto;
 mod rete;
 mod rpm;
+mod steam;
 mod windows;
 
 use std::io::Write;

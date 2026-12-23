@@ -11,8 +11,10 @@ mod deck;
 pub mod gen;
 pub mod mano;
 pub mod monta;
+pub mod nastro;
 pub mod scrivi;
 pub mod plugin;
+pub mod prove;
 pub mod sound;
 pub mod studio;
 pub mod tools;
@@ -20,7 +22,9 @@ pub mod vento;
 
 pub use gen::{drummers, loops, Drummer, Loop, Template, TEMPLATES};
 pub use plugin::{Preset, Slot, PLUGINS};
-pub use deck::{Direct, Mark, Place, Stage, Watch};
+pub use deck::{Direct, Mark, Place, Queue, Stage, Watch};
+pub use nastro::Nastro;
+pub use prove::Colpo;
 pub use sound::{render_at, render_song, render_with, Bank, Engine, Knob, Patch, Remote, Voice, CATS, PATCHES};
 pub use studio::{Cell, Chord, Live, Player, Sampler, Stack, Steps};
 pub use tools::tools;
@@ -123,11 +127,13 @@ pub struct Region {
     pub shift: i8,
     /// Da che punto del suo contenuto comincia: tagliare o accorciare non butta via niente.
     pub skip: u32,
+    /// Da quale prova della cartella viene (la prima è 1); 0 se non è una prova.
+    pub prova: u8,
 }
 
 impl Region {
     pub fn new(at: u32, len: u32, name: &str, body: Body) -> Region {
-        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0, skip: 0 }
+        Region { at, len: len.max(1), name: name.into(), body, gain: 0, fade_in: 0, fade_out: 0, shift: 0, skip: 0, prova: 0 }
     }
     pub fn end(&self) -> u32 {
         self.at + self.len
@@ -223,6 +229,8 @@ pub struct Track {
     /// Corsia di automazione visibile.
     pub show_auto: bool,
     pub regions: Vec<Region>,
+    /// Le prove registrate, una riga per prova: `regions` è la voce unica che se ne fa.
+    pub prove: Vec<Vec<Region>>,
     /// Plugin in serie (MIDI prima dello strumento, effetti dopo quelli del suono).
     pub fxs: Vec<Slot>,
     /// Strumento a campioni del brano (`Song::samplers`) al posto del suono.
@@ -281,6 +289,7 @@ impl Track {
             auto_pan: Vec::new(),
             show_auto: false,
             regions: Vec::new(),
+            prove: Vec::new(),
             fxs: Vec::new(),
             sampler: None,
             stack: 0,
@@ -618,6 +627,10 @@ impl Song {
             for r in &t.regions {
                 s += &region_text(r);
             }
+            for (i, v) in t.prove.iter().enumerate() {
+                s += &format!("cartella {}\n", i + 1);
+                v.iter().for_each(|r| s += &region_text(r));
+            }
         }
         if !self.live.cells.is_empty() || self.live != Live::default() {
             s += &format!("live {} {}\n", self.live.quant, self.live.scenes);
@@ -639,12 +652,22 @@ impl Song {
         let mut cur: Option<usize> = None;
         // cella Live Loops in attesa della sua regione, e se le note vanno alle celle
         let (mut cell, mut in_live): (Option<(u8, u8)>, bool) = (None, false);
+        // la riga della cartella delle prove a cui vanno le regioni (0: la traccia)
+        let mut fila = 0;
         for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (w, rest) = l.split_once(' ').unwrap_or((l, ""));
             let nums = || rest.split_whitespace().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>();
             let n = |i: usize, v: &[i64], lo: i64, hi: i64| v.get(i).copied().unwrap_or(lo).clamp(lo, hi);
             fn track(song: &mut Song, cur: Option<usize>) -> Option<&mut Track> {
                 song.canale_mut(cur?)
+            }
+            /// La regione a cui vanno le righe che la seguono.
+            fn ultima(song: &mut Song, cur: Option<usize>, in_live: bool, fila: usize) -> Option<&mut Region> {
+                if in_live {
+                    return song.live.cells.last_mut().map(|c| &mut c.region);
+                }
+                let t = track(song, cur)?;
+                if fila > 0 { t.prove.get_mut(fila - 1)?.last_mut() } else { t.regions.last_mut() }
             }
             match w {
                 "diapason" => {}
@@ -711,7 +734,7 @@ impl Song {
                     cell = Some((n(0, &v, 0, 63) as u8, n(1, &v, 0, 15) as u8));
                 }
                 "file" => {
-                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(Body::Audio(a)) = last.map(|r| &mut r.body) {
                         a.path = rest.trim().into();
                     }
@@ -720,7 +743,7 @@ impl Song {
                     let mut it = rest.split_whitespace();
                     let key = it.next().and_then(|x| x.parse::<u8>().ok()).ok_or_else(|| bad(l))?.min(127);
                     let vels: Vec<u8> = it.next().unwrap_or("").as_bytes().chunks(2).filter_map(|c| core::str::from_utf8(c).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).map(|v| v.min(127)).collect();
-                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(Body::Steps(st)) = last.map(|r| &mut r.body) {
                         if st.rows.len() < 32 {
                             let len = st.len as usize;
@@ -742,7 +765,21 @@ impl Song {
                     let (at, len) = (num()?.min(MAX_BARS - 1), num()?.clamp(1, MAX_BARS));
                     song.markers.push(Marker { at, len, name: it.next().unwrap_or("Sezione").into() });
                 }
+                "cartella" => {
+                    let k = n(0, &nums().map_err(|_| bad(l))?, 1, 99) as usize;
+                    if let Some(t) = track(&mut song, cur) {
+                        t.prove.resize(k.max(t.prove.len()), Vec::new());
+                        fila = k;
+                    }
+                }
+                "prova" => {
+                    let k = n(0, &nums().map_err(|_| bad(l))?, 0, 99) as u8;
+                    if let Some(r) = ultima(&mut song, cur, in_live, fila) {
+                        r.prova = k;
+                    }
+                }
                 "traccia" => {
+                    fila = 0;
                     let mut it = rest.splitn(6, ' ');
                     let kind = match it.next() {
                         Some("batterista") => Kind::Drummer,
@@ -842,16 +879,18 @@ impl Song {
                         continue;
                     }
                     in_live = false;
-                    match track(&mut song, cur) {
-                        Some(t) if !matches!(t.kind, Kind::Master | Kind::Bus) && t.regions.len() < 512 => t.regions.push(r),
-                        _ => {}
+                    if let Some(t) = track(&mut song, cur).filter(|t| !matches!(t.kind, Kind::Master | Kind::Bus)) {
+                        let v = if fila > 0 { &mut t.prove[fila - 1] } else { &mut t.regions };
+                        if v.len() < 512 {
+                            v.push(r);
+                        }
                     }
                 }
                 "da" => {
                     let k = nums().ok().and_then(|v| v.first().copied()).ok_or_else(|| bad(l))?;
-                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(r) = last {
-                        r.skip = k.clamp(0, (MAX_BARS * 4 * TPQ) as i64) as u32;
+                        r.skip = k.clamp(0, (MAX_BARS * 64 * TPQ) as i64) as u32;
                     }
                 }
                 "n" => {
@@ -859,7 +898,7 @@ impl Song {
                     if v.len() != 4 {
                         return Err(bad(l));
                     }
-                    let last = if in_live { song.live.cells.last_mut().map(|c| &mut c.region) } else { track(&mut song, cur).and_then(|t| t.regions.last_mut()) };
+                    let last = ultima(&mut song, cur, in_live, fila);
                     if let Some(Body::Midi(notes)) = last.map(|r| &mut r.body) {
                         if notes.len() < 4096 {
                             notes.push(Note::new(v[0], v[1], v[2], v[3]));
@@ -905,6 +944,9 @@ fn region_text(r: &Region) -> String {
     let mut s = format!("regione {} {} {} {} {} {} {body} | {}\n", r.at, r.len, r.gain, r.fade_in, r.fade_out, r.shift, r.name);
     if r.skip > 0 {
         s += &format!("da {}\n", r.skip);
+    }
+    if r.prova > 0 {
+        s += &format!("prova {}\n", r.prova);
     }
     match &r.body {
         Body::Steps(st) => {
