@@ -9,14 +9,28 @@ fn read(reg: u8) -> u8 {
     }
 }
 
-/// Ore e minuti locali. Il CMOS è in 24 ore (da verificare con la modalità 12 ore).
-pub fn time() -> (u8, u8) {
+/// Data e ora universali: (anno, mese 1..12, giorno, ore, minuti, secondi). Il CMOS è in 24 ore (da verificare con la
+/// modalità 12 ore).
+fn utc() -> (u32, u32, u32, u32, u32, u32) {
     let bin = read(0x0B) & 0x04 != 0;
-    let dec = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 0x0F) };
-    let (h, m) = (dec(read(0x04)), dec(read(0x02)));
-    let (d, mo, y) = (dec(read(0x07)) as u32, dec(read(0x08)) as u32, 2000 + dec(read(0x09)) as u32);
-    let off = if dst(y, mo, d, h as u32) { 2 } else { 1 };
-    ((h + off) % 24, m)
+    let get = |reg: u8| {
+        let v = read(reg) as u32;
+        if bin { v } else { (v >> 4) * 10 + (v & 0x0F) }
+    };
+    let (s, mi, h, d, mo, y) = (get(0x00), get(0x02), get(0x04), get(0x07), get(0x08), get(0x09));
+    (2000 + y, mo.clamp(1, 12), d, h, mi, s)
+}
+
+/// Ore da aggiungere all'ora universale, adesso.
+pub fn zone() -> u32 {
+    let (y, mo, d, h, ..) = utc();
+    1 + dst(y, mo, d, h) as u32
+}
+
+/// Ore e minuti locali.
+pub fn time() -> (u8, u8) {
+    let (.., h, mi, _) = utc();
+    (((h + zone()) % 24) as u8, mi as u8)
 }
 
 /// Giorno della settimana, 0 = domenica (algoritmo di Sakamoto).
@@ -43,12 +57,8 @@ fn dst(y: u32, mo: u32, d: u32, h: u32) -> bool {
 
 /// Data e ora locali: (anno, mese 1..12, giorno, ore, minuti, secondi).
 pub fn datetime() -> (u32, u32, u32, u32, u32, u32) {
-    let bin = read(0x0B) & 0x04 != 0;
-    let dec = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 0x0F) };
-    let (s, mi, h) = (dec(read(0x00)) as u32, dec(read(0x02)) as u32, dec(read(0x04)) as u32);
-    let (mut d, mut mo, mut y) = (dec(read(0x07)) as u32, dec(read(0x08)) as u32, 2000 + dec(read(0x09)) as u32);
-    let off = if dst(y, mo, d, h) { 2 } else { 1 };
-    let mut h = h + off;
+    let (mut y, mut mo, mut d, mut h, mi, s) = utc();
+    h += 1 + dst(y, mo, d, h) as u32;
     if h >= 24 {
         h -= 24;
         d += 1;
@@ -66,15 +76,13 @@ pub fn datetime() -> (u32, u32, u32, u32, u32, u32) {
             }
         }
     }
-    (y, mo.clamp(1, 12), d.max(1), h, mi, s)
+    (y, mo, d.max(1), h, mi, s)
 }
 
 /// Secondi Unix (UTC) dall'RTC. Serve al timestamp dell'handshake WireGuard.
 pub fn unix() -> u64 {
-    let bin = read(0x0B) & 0x04 != 0;
-    let dec = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 0x0F) };
-    let (s, mi, h) = (dec(read(0x00)) as u64, dec(read(0x02)) as u64, dec(read(0x04)) as u64);
-    let (d, mo, y) = (dec(read(0x07)) as u64, dec(read(0x08)).clamp(1, 12) as u64, 2000 + dec(read(0x09)) as u64);
+    let (y, mo, d, h, mi, s) = utc();
+    let [y, mo, d, h, mi, s] = [y, mo, d, h, mi, s].map(u64::from);
     // Giorni dal 1970-01-01 (algoritmo di Howard Hinnant).
     let (y, mo) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
     let era = y / 400;

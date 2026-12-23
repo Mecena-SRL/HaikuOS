@@ -1027,7 +1027,7 @@ fn suoni_lungo() -> Option<u64> {
 
 /// Con poca memoria non si legge: lo strumento resta quello calcolato.
 fn suoni_leggi(at: u64, n: usize) -> Option<Vec<u8>> {
-    if crate::mem::heap_room() < 48 << 20 {
+    if crate::mem::heap_free() < 48 << 20 {
         return None;
     }
     let s = st();

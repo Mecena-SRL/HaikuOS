@@ -365,7 +365,7 @@ fn fissi_e_appiccicosi_seguono_lo_scorrimento() {
     assert_eq!(p.pins.len(), 2, "{:?}", p.pins.iter().map(|p| p.fixed).collect::<Vec<_>>());
     let fixed = p.pins.iter().find(|p| p.fixed).unwrap();
     let sticky = p.pins.iter().find(|p| !p.fixed).unwrap();
-    let at = |scroll| View { scroll, inner: &[], height: 200.0 };
+    let at = |scroll| View { scroll, inner: &[], height: 200.0, off: false };
     let dy = |pin: &web::layout::Pin, s| p.pin_dy(p.pins.iter().position(|q| q == pin).unwrap() as u32, &at(s));
     assert_eq!(dy(fixed, 250.0), 250.0);
     assert_eq!(dy(sticky, 0.0), 0.0);

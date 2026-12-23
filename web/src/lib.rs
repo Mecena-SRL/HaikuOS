@@ -11,10 +11,13 @@ extern crate std;
 pub mod adblock;
 pub mod brotli;
 pub mod browser;
+pub mod charset;
 pub mod css;
 pub mod dom;
+pub mod field;
 pub mod font;
 pub mod h2;
+pub mod host;
 pub mod html;
 pub mod http;
 pub mod image;
@@ -69,8 +72,8 @@ pub fn render_html_with_images(
     (doc, page)
 }
 
-/// Stili e impaginazione di un documento. Se un `@container` guarda la misura del suo contenitore,
-/// si rifà una volta quando la misura è nota.
+/// Stili e impaginazione di un documento. Se ci sono contenitori (`container-type`), si rifà una volta
+/// quando la loro misura è nota.
 pub fn render(
     doc: &mut dom::Document,
     engine: &mut StyleEngine,
@@ -80,12 +83,12 @@ pub fn render(
     images: &image::ImageCache,
     viewport: (f32, f32),
 ) -> layout::Page {
-    let mut again = engine.uses_containers();
+    let mut again = true;
     loop {
-        let mut styles = engine.compute(doc, state);
-        engine.pseudos(doc, state, &mut styles);
+        let mut styles = engine.compute(doc, state, None);
+        engine.pseudos(doc, state, &mut styles, None);
         let mut sizes = alloc::collections::BTreeMap::new();
-        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport }, again.then_some(&mut sizes));
+        let page = layout::layout_document(layout::Input { doc, styles: &styles, measure, base, images, viewport, focus: state.focus }, again.then_some(&mut sizes));
         if !again || sizes == engine.containers {
             return page;
         }
@@ -138,16 +141,6 @@ pub fn image_links(doc: &dom::Document, base: &url::Url) -> Vec<String> {
         }
     }
     out
-}
-
-/// Sorgente di un `<video>`: `src`, il primo `<source>` WebM (o senza tipo), o il primo MP4.
-pub fn video_src(doc: &dom::Document, n: dom::NodeId) -> Option<&str> {
-    let e = doc.element(n)?;
-    if let Some(s) = e.attr("src").filter(|s| !s.trim().is_empty()) {
-        return Some(s);
-    }
-    let sources: Vec<_> = doc.find_all_in(n, "source").into_iter().filter_map(|k| doc.element(k)).filter(|s| s.attr("src").is_some()).collect();
-    ["webm", "mp4"].iter().find_map(|f| sources.iter().find(|s| s.attr("type").is_none_or(|t| t.contains(f))))?.attr("src")
 }
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.

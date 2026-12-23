@@ -235,6 +235,12 @@ pub extern "C" fn exception_entry(f: &mut Frame) {
             return;
         }
     }
+    if v == 13 && f.cs & 3 == 0 {
+        if let Some(to) = crate::microcode::trapped(f.rip) {
+            f.rip = to;
+            return;
+        }
+    }
     if f.cs & 3 == 3 {
         // Guasto di un'app in ring 3: si ferma solo l'app, il sistema continua.
         let cr2: u64;

@@ -151,21 +151,6 @@ fn img_prefers_lazy_and_srcset() {
 }
 
 #[test]
-fn keyframe_animation_opacity_and_translate() {
-    let p = page(
-        "<style>@keyframes su { from { opacity: 0; transform: translateY(20px) } to { opacity: 1; transform: none } }\
-         .a { height: 10px; background: #f00; animation: su 1s linear 2 alternate }</style><div class=a></div>",
-    );
-    let a = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => l.anim.clone(), _ => None }).expect("animazione");
-    assert_eq!((a.dur, a.iter, a.alternate, a.ease, a.frames.len()), (1000.0, 2.0, true, false, 2));
-    assert_eq!(a.at(0.0), Some((0.0, 0.0, 20.0)));
-    assert_eq!(a.at(500.0), Some((0.5, 0.0, 10.0)));
-    assert_eq!(a.at(1250.0), Some((0.75, 0.0, 5.0)));
-    assert_eq!(a.at(2000.0), None);
-    assert_eq!(p.anim_end(), Some(2000.0));
-}
-
-#[test]
 fn closed_dialog_and_details_are_hidden() {
     let p = page("<dialog><p>chiuso</p></dialog><dialog open><p>aperto</p></dialog><details><summary>titolo</summary><p>dentro</p></details>");
     let words: Vec<String> = comune::words(&p).into_iter().map(|w| w.0).collect();
@@ -213,15 +198,6 @@ fn lines_break_where_chromium_breaks_them() {
 }
 
 #[test]
-fn animation_fill_mode_holds_frames() {
-    let p = page("<style>@keyframes in { from { opacity: 0 } to { opacity: 1 } } div { height: 5px; background: #f00; opacity: 0; animation: in 1s 1s linear both }</style><div></div>");
-    let a = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => l.anim.clone(), _ => None }).unwrap();
-    assert_eq!((a.at(0.0), a.at(1500.0), a.at(5000.0), a.base.0), (Some((0.0, 0.0, 0.0)), Some((0.5, 0.0, 0.0)), Some((1.0, 0.0, 0.0)), 0.0));
-    // Il colore resta intero: è il disegno ad applicare l'opacità.
-    assert!(p.items.iter().any(|i| matches!(i, Item::Rect { color, .. } if color.r == 255 && color.a == 255)));
-}
-
-#[test]
 fn absolute_background_paints_under_later_positioned_sibling() {
     let p = page("<div style='position:relative'><div style='position:absolute;inset:0;background:#f00'></div><p style='position:relative'>sopra</p></div>");
     let red = p.items.iter().position(|i| matches!(i, Item::Rect { color, .. } if *color == RED)).unwrap();
@@ -254,13 +230,6 @@ fn background_clip_text_colors_the_text() {
 }
 
 #[test]
-fn keyframes_without_to_end_on_the_element_style() {
-    let p = page("<style>@keyframes in { from { opacity: 0 } } div { height: 5px; background: #f00; opacity: .8; animation: in 1s linear }</style><div></div>");
-    let a = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => l.anim.clone(), _ => None }).unwrap();
-    assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
-}
-
-#[test]
 fn transforms_and_filters_make_a_layer() {
     let p = page("<style>div { width: 100px; height: 40px; background: #f00; transform: translateX(10px) rotate(90deg) scale(2); transform-origin: left top; filter: grayscale(1) blur(2px) }</style><div></div>");
     let l = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => Some(l.clone()), _ => None }).expect("livello");
@@ -271,31 +240,6 @@ fn transforms_and_filters_make_a_layer() {
     let f = l.filter.unwrap();
     assert_eq!((f.gray, f.blur, f.bright), (1.0, 2.0, 1.0));
     assert_eq!((l.bounds.x, l.bounds.w), (12.0, 112.0));
-}
-
-#[test]
-fn spinning_animation_rotates_in_the_layer() {
-    let p = page("<style>@keyframes g { to { transform: rotate(360deg) } } div { width: 20px; height: 20px; border: 3px solid #ddd; border-top-color: red; border-radius: 50%; animation: g 1s linear infinite }</style><div></div>");
-    let a = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => l.anim.clone(), _ => None }).unwrap();
-    assert_eq!(a.spin_at(250.0), Some((90.0, 1.0)));
-    assert!(p.items.iter().any(|i| matches!(i, Item::Layer { spec: Some(l) } if l.anim.is_some())));
-    assert!(p.items.iter().any(|i| matches!(i, Item::Border { color, width, .. } if color[0] == RED && color[1] != RED && *width == [3.0; 4])));
-}
-
-#[test]
-fn transitions_start_from_the_old_value() {
-    let css = |v: &str| format!("<style>div {{ height: 10px; background: #f00; transition: opacity 1s linear, transform 1s linear; {v} }}</style><div></div>");
-    let old = page(&css("opacity: 1"));
-    let mut new = page(&css("opacity: 0; transform: rotate(90deg)"));
-    new.carry_transitions(&old, 0.0);
-    let a = new.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => l.anim.clone(), _ => None }).unwrap();
-    assert_eq!(a.at(500.0).map(|v| v.0), Some(0.5));
-    // Mezza strada da 0° a 90°: -45° rispetto alla rotazione nuova.
-    assert_eq!(a.spin_at(500.0), Some((-45.0, 1.0)));
-    assert_eq!(a.at(1500.0).map(|v| v.0), Some(0.0));
-    // Solo il colore: nessuna transizione da disegnare.
-    let c = page("<style>div { height: 10px; transition: color .3s }</style><div></div>");
-    assert!(!c.items.iter().any(|i| matches!(i, Item::Layer { .. })));
 }
 
 #[test]

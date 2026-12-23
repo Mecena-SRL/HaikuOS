@@ -1,5 +1,5 @@
 //! Disegno della display list di una pagina nell'area del contenuto: gruppi (ritagli, box fissi,
-//! riquadri che scorrono, livelli), animazioni, testo. Le coordinate della pagina sono px CSS.
+//! riquadri che scorrono, livelli), testo. Le coordinate della pagina sono px CSS.
 
 use crate::faces;
 use crate::rnd;
@@ -9,7 +9,6 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use haiku_gui::layout::Rect;
-use web::css::cascade::{mul, rotation};
 use web::css::values::Color;
 use web::font::{Face, Glyph};
 use web::image::{Image, ImageCache, Pic};
@@ -71,7 +70,6 @@ struct Run<'p> {
     page: &'p Page,
     images: Option<&'p ImageCache>,
     view: &'p View<'p>,
-    t: f32,
     /// Quel che si sta disegnando.
     all: Rect,
 }
@@ -85,30 +83,27 @@ fn grow(r: Rect, by: i32) -> Rect {
 }
 
 impl Painter {
-    /// Disegna `page` in `area` (px dello schermo) vista da `view`, con `zoom` px dello schermo per
-    /// px CSS e le animazioni al tempo `t` (ms dal caricamento).
-    #[allow(clippy::too_many_arguments)]
-    pub fn page(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32) {
+    /// Disegna `page` in `area` (px dello schermo) vista da `view`, con `zoom` px dello schermo per px CSS.
+    pub fn page(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32) {
         self.films.clear();
-        self.part(s, page, images, area, view, zoom, t, meet(area, Rect::new(0, 0, s.w, s.h)));
+        self.part(s, page, images, area, view, zoom, meet(area, Rect::new(0, 0, s.w, s.h)));
     }
 
     /// Come `page`, quando dall'ultima volta è cambiato solo il fotogramma dei video: ridipinge solo loro.
-    #[allow(clippy::too_many_arguments)]
-    pub fn films(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32) {
+    pub fn films(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32) {
         let films = core::mem::take(&mut self.films);
-        films.iter().for_each(|r| self.part(s, page, images, area, view, zoom, t, *r));
+        films.iter().for_each(|r| self.part(s, page, images, area, view, zoom, *r));
         self.films = films;
     }
 
     /// Il pezzo `all` della pagina.
     #[allow(clippy::too_many_arguments)]
-    fn part(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, t: f32, all: Rect) {
+    fn part(&mut self, s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: Rect, view: &View, zoom: f32, all: Rect) {
         let cut = Cut { r: all, round: None };
         let mut sheet = Sheet { px: s.buf, stride: s.w, r: Rect::new(0, 0, s.w, s.h) };
         sheet.rect(&cut, all, over(0xffff_ffff, premul(page.background)));
         let map = Map { z: zoom, x: area.x as f32, y: area.y as f32 }.shift(0, -rnd(view.scroll * zoom));
-        Run { p: self, page, images, view, t, all }.group(&mut sheet, 0, St { map, cut });
+        Run { p: self, page, images, view, all }.group(&mut sheet, 0, St { map, cut });
         if self.glyph_bytes > MAX_GLYPHS {
             self.glyphs.clear();
             self.glyph_bytes = 0;
@@ -135,9 +130,8 @@ impl Painter {
         Shape { r, c: radii.map(|(x, y)| self.corner(x, y)) }
     }
 
-    /// Disegno `svg` nel riquadro `r` del dispositivo; se è enorme o si muove, solo la parte che sta
-    /// in `cut`.
-    fn vector(&mut self, svg: &Rc<Svg>, r: Rect, cut: Rect, t: f32) -> Option<Tiled> {
+    /// Disegno `svg` nel riquadro `r` del dispositivo; se è enorme, solo la parte che sta in `cut`.
+    fn vector(&mut self, svg: &Rc<Svg>, r: Rect, cut: Rect) -> Option<Tiled> {
         let size = (r.w as f32, r.h as f32);
         let whole = Rect::new(0, 0, r.w, r.h);
         let mut part = whole;
@@ -146,7 +140,7 @@ impl Painter {
             let (x, y) = (-ceil(-b[0]), -ceil(-b[1]));
             part = Rect::new(x, y, ceil(b[2]) - x, ceil(b[3]) - y);
         }
-        if svg.live || part.w as i64 * part.h as i64 > MAX_SCALED {
+        if part.w as i64 * part.h as i64 > MAX_SCALED {
             part = meet(part, Rect::new(cut.x - r.x, cut.y - r.y, cut.w, cut.h));
         }
         if empty(part) {
@@ -154,7 +148,7 @@ impl Painter {
         }
         // Lo stesso disegno a ogni impaginazione è un altro oggetto: vale il contenuto.
         let same = |v: &(Rc<Svg>, (i32, i32), Rect, Rc<Vec<u32>>)| v.1 == (r.w, r.h) && v.2 == part && (Rc::ptr_eq(&v.0, svg) || v.0 == *svg);
-        let px = match self.vectors.iter().position(same).filter(|_| !svg.live) {
+        let px = match self.vectors.iter().position(same) {
             Some(i) => {
                 let mut e = self.vectors.remove(i);
                 e.0 = svg.clone();
@@ -162,10 +156,8 @@ impl Painter {
                 e.3
             }
             None => {
-                let px = Rc::new(svg.paint(size, (part.x, part.y), part.w, part.h, t));
-                if !svg.live {
-                    self.vectors.push((svg.clone(), (r.w, r.h), part, px.clone()));
-                }
+                let px = Rc::new(svg.paint(size, (part.x, part.y), part.w, part.h));
+                self.vectors.push((svg.clone(), (r.w, r.h), part, px.clone()));
                 while self.vectors.len() > 512 || (self.vectors.len() > 1 && self.vectors.iter().map(|i| i.3.len()).sum::<usize>() > MAX_IMAGES) {
                     self.vectors.remove(0);
                 }
@@ -260,15 +252,10 @@ impl<'p> Run<'p> {
     /// Livello: la parte dritta della trasformazione cambia solo le misure, il resto (rotazioni,
     /// filtri, trasparenza) passa da un foglio a parte.
     fn layer(&mut self, sh: &mut Sheet, k: usize, st: &St, l: &LayerSpec) -> usize {
-        let (opacity, dx, dy) = l.anim.as_ref().map_or((l.opacity, 0.0, 0.0), |a| a.at(self.t).unwrap_or(a.base));
-        let mut m = l.m;
-        if let Some((r, s)) = l.anim.as_ref().and_then(|a| a.spin_at(self.t)) {
-            m = mul(m, mul(rotation(r), [s, 0.0, 0.0, s]));
-        }
-        let z = st.map.z;
-        let o = ((l.origin.0 + dx) * z + st.map.x, (l.origin.1 + dy) * z + st.map.y);
+        let (m, z) = (l.m, st.map.z);
+        let o = ((l.origin.0 + l.shift.0) * z + st.map.x, (l.origin.1 + l.shift.1) * z + st.map.y);
         let det = m[0] * m[3] - m[1] * m[2];
-        let op = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let op = (l.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
         if op == 0 || det.abs() < 1e-5 {
             return self.skip(k);
         }
@@ -392,12 +379,12 @@ impl<'p> Run<'p> {
                     sh.fill(cut, &s, &ink);
                 }
             }
-            Item::Vector { rect, radius, svg } => {
+            Item::Vector { rect, radius, svg, .. } => {
                 let r = map.rect(rect);
                 if empty(r) || (!svg.open && empty(meet(r, cut.r))) {
                     return;
                 }
-                if let Some(t) = self.p.vector(svg, r, cut.r, self.t) {
+                if let Some(t) = self.p.vector(svg, r, cut.r) {
                     let s = if svg.open { Shape::plain(t.tile) } else { self.shape(map, rect, radius) };
                     sh.fill(cut, &s, &Ink::Image(t));
                 }
@@ -444,6 +431,10 @@ impl<'p> Run<'p> {
                 sh.shadow(cut, &m, r, premul(*color), *inset, &hole);
             }
             Item::Text { .. } => self.text(sh, st, it),
+            Item::Caret { rect, color } if !self.view.off => {
+                let r = map.rect(rect);
+                sh.rect(cut, Rect::new(r.x, r.y, r.w.max(1), r.h), premul(*color));
+            }
             Item::Bullet { x, y, size, kind, color } => {
                 let r = map.rect(&web::layout::Rect::new(*x, *y, *size, *size));
                 let (d, ink) = (r.w.max(1), Ink::Flat(premul(*color)));
@@ -496,7 +487,7 @@ impl<'p> Run<'p> {
                 Tiled { px, w, h, tile, repeat }
             }
             // Una mattonella che si ripete serve intera.
-            Pic::Vector(v) => Tiled { repeat, ..self.p.vector(v, tile, if repeat == (false, false) { seen } else { tile }, self.t)? },
+            Pic::Vector(v) => Tiled { repeat, ..self.p.vector(v, tile, if repeat == (false, false) { seen } else { tile })? },
             Pic::Film(f) => {
                 let p = meet(tile, seen);
                 if empty(p) {

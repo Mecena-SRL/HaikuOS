@@ -3,8 +3,8 @@
 //! a caso, e si ferma un po' più in là. Così non serve tenere vivo niente, e provare un'espressione non cambia nulla.
 use super::*;
 
-/// Un'istruzione vale un passo dell'interprete: oltre, il programma non finisce mai.
-const PASSI: u64 = 3_000_000;
+/// Giri di ciclo e chiamate (una riga ne vale dieci): oltre, il programma non finisce mai.
+const PASSI: u64 = 30_000_000;
 /// Quanto si scende nei valori, quante cose se ne mostrano per ognuno e in tutto.
 const FONDO: u8 = 4;
 const PER_UNO: usize = 40;
@@ -72,47 +72,71 @@ pub(super) struct Sosta {
     da: Option<Punto>,
     passo: Passo,
     prove: Vec<String>,
-    /// Quante variabili globali c'erano prima del programma.
+    /// Quante proprietà aveva l'oggetto globale prima del programma.
     base: usize,
     n: u64,
     riga: u32,
     esito: Option<Esito>,
 }
 
+/// Dove si è: gli ambiti, dal più interno, e l'ambiente di quello.
+type Qui<'a> = Option<(&'a Rc<EvalScope>, Option<O>)>;
+
+/// Le righe dove ci si può fermare.
+fn ferme(c: &Code, out: &mut Vec<u32>) {
+    out.extend(c.evals.iter().map(|e| e.line).filter(|l| *l > 0));
+    c.fns.iter().for_each(|f| ferme(f, out));
+}
+
 pub fn corri(src: &str, c: &Corsa) -> Esito {
-    let (prog, strict, ferme) = match parse::parse_righe(src) {
-        Ok(p) => p,
-        Err((r, e)) => return Esito { errore: Some((r, format!("SyntaxError: {e}"))), ..Default::default() },
+    let mut it = Interp::new();
+    it.max_steps = PASSI;
+    it.set_clock(c.ora);
+    let code = match it.compile(Interp::source(src, ""), Goal::Steps, None) {
+        Ok(c) => c.0,
+        Err(e) => {
+            let e = it.describe(&e);
+            let (m, r) = e.rsplit_once(" (line ").unwrap_or((&e, "1"));
+            return Esito { errore: Some((r.trim_end_matches(')').parse().unwrap_or(1), m.into())), ..Default::default() };
+        }
     };
     // Su una riga vuota, o in mezzo a un'istruzione, ci si ferma alla prossima che comincia.
-    let punti = c.punti.iter().filter_map(|&p| ferme.iter().copied().filter(|&r| r >= p).min()).collect();
-    let mut it = Interp::new();
-    (it.now_ms, it.max_steps, it.strict) = (c.ora, PASSI, strict);
-    let g = it.global.clone();
-    let base = g.vars.borrow().len();
+    let mut righe = Vec::new();
+    ferme(&code, &mut righe);
+    let punti = c.punti.iter().filter_map(|&p| righe.iter().copied().filter(|&r| r >= p).min()).collect();
+    let base = it.heap[it.global].props.v.len();
     it.sosta = Some(Box::new(Sosta { punti, da: c.da, passo: c.passo, prove: c.prove.into(), base, n: 0, riga: 0, esito: None }));
-    it.hoist_vars(&prog, &g);
-    it.hoist(&prog, &g);
-    let mut r = prog.iter().try_for_each(|s| it.exec(s, &g).map(|_| ()));
-    if r.is_ok() {
-        r = it.run_micro().and_then(|_| it.run_timers(10_000));
+    let mut e = it.exec(code, it.global.into(), None).err().map(|e| it.describe(&e));
+    it.run_jobs();
+    let limite = it.vclock + 10_000.0;
+    for _ in 0..10_000 {
+        let n = it.log.len();
+        if e.is_some() || it.halt.is_some() || !it.fire(limite, true) {
+            break;
+        }
+        it.run_jobs();
+        // Un errore in un timer ferma il programma, come negli altri posti.
+        if let Some(i) = (n..it.log.len()).find(|&i| it.log[i].starts_with("Uncaught ")) {
+            e = Some(it.log.remove(i)[9..].into());
+        }
     }
     let Some(s) = it.sosta.take() else { return Esito::default() };
     if let Some(e) = s.esito {
         return e;
     }
-    let errore = r.err().map(|e| (s.riga, it.to_str(&e).unwrap_or_else(|_| "errore".into())));
+    let errore = e.or_else(|| it.halt.map(String::from)).map(|e| (s.riga, e));
     // Anche finito si guardano i valori e si prova.
-    it.max_steps = u64::MAX;
-    it.fermati(None, errore, &g, base, &s.prove)
+    it.fermati(None, errore, None, base, &s.prove)
 }
 
 impl Interp {
-    /// Si sta per eseguire la riga `r`: ci si ferma?
-    pub(super) fn riga(&mut self, r: u32, env: &Rc<Env>) -> Result<(), Value> {
-        let fondo = self.depth;
+    /// Si sta per eseguire la riga di `a`: ci si ferma?
+    #[inline(never)]
+    pub(super) fn riga(&mut self, a: &Rc<EvalScope>, env: Option<O>) -> Result<(), Value> {
+        self.fuel -= 10;
+        let fondo = self.frames.len() as u32;
         let Some(s) = self.sosta.as_deref_mut() else { return Ok(()) };
-        (s.n, s.riga) = (s.n + 1, r);
+        (s.n, s.riga) = (s.n + 1, a.line);
         let q = s.da.map_or(0, |d| d.n);
         let giu = s.da.map_or(0, |d| d.fondo);
         let si = match s.passo {
@@ -122,56 +146,67 @@ impl Interp {
             Passo::Avanti if fondo <= giu => true,
             Passo::Fuori if fondo < giu => true,
             // Anche a passi, un punto di sosta ferma.
-            _ => s.punti.contains(&r),
+            _ => s.punti.contains(&a.line),
         };
         if !si {
             return Ok(());
         }
         let Some(mut s) = self.sosta.take() else { return Ok(()) };
-        s.esito = Some(self.fermati(Some(Punto { riga: r, n: s.n, fondo }), None, env, s.base, &s.prove));
+        s.esito = Some(self.fermati(Some(Punto { riga: a.line, n: s.n, fondo }), None, Some((a, env)), s.base, &s.prove));
         self.sosta = Some(s);
         // Da qui ogni istruzione è un errore: si esce da tutto, anche dai `try`.
-        self.max_steps = 0;
-        Err(Value::Undef)
+        self.stop("fermo")
     }
 
-    fn fermati(&mut self, fermo: Option<Punto>, errore: Option<(u32, String)>, env: &Rc<Env>, base: usize, prove: &[String]) -> Esito {
-        let voci = self.voci(env, base);
+    fn fermati(&mut self, fermo: Option<Punto>, errore: Option<(u32, String)>, qui: Qui, base: usize, prove: &[String]) -> Esito {
+        let voci = self.voci(qui, base);
         let via = self.log.len().saturating_sub(RIGHE);
         let log = self.log.split_off(via);
-        let prove = prove.iter().map(|p| {
-            (self.steps, self.max_steps) = (0, PASSI);
-            match self.eval_in(p, env) {
+        let mut fatte = Vec::new();
+        for p in prove {
+            (self.steps, self.halt) = (0, None);
+            fatte.push(match self.prova(p, qui) {
                 Ok(v) => Ok(self.inspect(&v, 1)),
-                Err(e) => Err(self.to_str(&e).unwrap_or_default()),
-            }
-        });
-        let prove = prove.collect();
-        Esito { log, fermo, errore, voci, prove }
+                Err(e) => Err(self.describe(&e)),
+            });
+        }
+        Esito { log, fermo, errore, voci, prove: fatte }
     }
 
-    /// Quel che si vede da `env`: prima la funzione (da fuori a dentro), poi il programma. Le funzioni no.
-    fn voci(&mut self, env: &Rc<Env>, base: usize) -> Vec<Voce> {
-        let (mut ambienti, mut e) = (Vec::new(), Some(env.clone()));
-        let mut visti: Vec<Rc<str>> = Vec::new();
-        while let Some(x) = e {
-            let globale = Rc::ptr_eq(&x, &self.global);
-            let v: Vec<(Rc<str>, Value)> = x.vars.borrow().iter().skip(if globale { base } else { 0 }).filter(|(n, v, _)| {
-                let suo = !n.starts_with('%') && !matches!(&**n, "this" | "arguments") && !Interp::is_callable(v) && !visti.contains(n);
-                if suo {
-                    visti.push(n.clone());
-                }
-                suo
-            }).map(|x| (x.0.clone(), x.1.clone())).collect();
-            ambienti.push((globale, v));
-            e = x.parent.clone();
+    /// Un'espressione, come un `eval` scritto lì.
+    fn prova(&mut self, p: &str, qui: Qui) -> Res {
+        let Some((a, env)) = qui else { return self.indirect_eval(&p.into()) };
+        let src = Source { eval: true, value: true, ..Self::source(p, "") };
+        let (c, _) = self.compile(src, Goal::Eval(parse::eval_cx(a.fl), a.fl & STRICT != 0), Some(a.clone()))?;
+        let this = self.frames.last().map_or(Value::Undef, |f| f.this.clone());
+        self.exec(c, this, env)
+    }
+
+    /// Quel che si vede da qui: prima la funzione (da fuori a dentro), poi il programma. Le funzioni no, e nemmeno
+    /// quel che non è ancora nato.
+    fn voci(&mut self, qui: Qui, base: usize) -> Vec<Voce> {
+        let mut ambienti = Vec::new();
+        if let Some((a, mut env)) = qui {
+            for s in &a.scopes {
+                let Some(e) = env.filter(|_| s.env) else { continue };
+                ambienti.push(s.names.iter().map(|(n, i, _)| (n.clone(), self.heap[e].elems.get(*i as usize).cloned().unwrap_or(Value::Hole))).collect::<Vec<_>>());
+                env = self.heap[e].proto;
+            }
         }
-        // Il programma per ultimo.
-        let programma = ambienti.pop();
+        // Un nome di dentro copre quello di fuori.
+        let mut visti: Vec<Str> = Vec::new();
+        for v in &mut ambienti {
+            v.retain(|(n, _)| !visti.contains(n));
+            visti.extend(v.iter().map(|x| x.0.clone()));
+        }
+        let globali = self.heap[self.global].props.v.iter().skip(base).chain(&self.lex.v);
+        let globali = globali.filter_map(|p| Some((p.k.clone()?, p.v.clone()))).filter(|(n, _)| !visti.contains(n)).collect();
         let mut o = Vec::new();
-        for (globale, v) in ambienti.into_iter().rev().chain(programma) {
+        for (globale, v) in ambienti.into_iter().rev().map(|v| (false, v)).chain([(true, globali)]) {
             for (n, v) in v {
-                self.apri(&mut o, 0, &n, &v, globale);
+                if !matches!(v, Value::Hole | Value::Acc(..)) && !n.as_str().starts_with('%') && !matches!(n.as_str(), "this" | "arguments") && !self.is_callable(&v) {
+                    self.apri(&mut o, 0, n.as_str(), &v, globale);
+                }
             }
         }
         o
@@ -193,62 +228,40 @@ impl Interp {
         }
     }
 
-    /// Il nome della classe di cui `proto` è il prototipo.
-    fn classe(&mut self, proto: ObjRef) -> Option<String> {
-        let c = proto.borrow().props.iter().find(|x| &*x.0 == "constructor")?.1.clone();
-        match self.get(&c, "name") {
-            // Le funzioni native si chiamano tutte così.
-            Ok(Value::Str(s)) if !matches!(&*s, "" | "constructor") && Interp::is_callable(&c) => Some(s.to_string()),
-            _ => None,
-        }
-    }
-
     /// Un valore in poche lettere, e quel che ha dentro. Nessun codice del programma parte per mostrarlo.
     fn breve(&mut self, v: &Value) -> (String, Vec<(String, Value)>) {
-        let Value::Obj(o) = v else {
-            let s = match v {
-                Value::Str(s) => {
-                    let t: String = s.chars().take(80).collect();
-                    format!("\"{}{}\"", t.replace('\n', "⏎"), if t.len() < s.len() { "…" } else { "" })
-                }
-                _ => self.inspect(v, 1),
-            };
-            return (s, Vec::new());
+        let x = match v {
+            Value::Str(s) => {
+                let t: String = s.as_str().chars().take(80).collect();
+                return (format!("\"{}{}\"", t.replace('\n', "⏎"), if t.len() < s.as_str().len() { "…" } else { "" }), Vec::new());
+            }
+            Value::Obj(x) => *x,
+            _ => return (self.inspect(v, 1), Vec::new()),
         };
-        if Interp::is_callable(v) {
-            return ("function".into(), Vec::new());
-        }
-        let proto = o.borrow().proto.clone();
-        let classe = proto.and_then(|p| self.classe(p));
-        let o = o.borrow();
+        let nome = self.class_name(x);
+        let o = &self.heap[x];
         let mut dentro: Vec<(String, Value)> = match &o.kind {
-            Kind::Array(a) => a.iter().enumerate().map(|(i, x)| (format!("[{i}]"), x.clone())).collect(),
-            Kind::Coll(c, true) => c.iter().enumerate().map(|(i, x)| (format!("[{i}]"), x.0.clone())).collect(),
-            Kind::Coll(c, false) => c.iter().map(|(k, x)| (chiave(k), x.clone())).collect(),
-            _ => Vec::new(),
+            _ if self.is_callable(v) => return ("function".into(), Vec::new()),
+            Kind::Error | Kind::Date(_) | Kind::Regex(_) | Kind::Prim(_) | Kind::Proxy(_) | Kind::View(_) => return (self.inspect(v, 1), Vec::new()),
+            Kind::Map(c) => c.pairs().map(|(k, v)| (chiave(k), v.clone())).collect(),
+            Kind::Set(c) => c.pairs().enumerate().map(|(i, x)| (format!("[{i}]"), x.0.clone())).collect(),
+            k => {
+                let serie = matches!(k, Kind::Array(_));
+                let e = o.elems.iter().enumerate().map(|(i, v)| (if serie { format!("[{i}]") } else { i.to_string() }, v.clone()));
+                e.filter(|x| !matches!(x.1, Value::Hole)).collect()
+            }
         };
-        let nome = match &o.kind {
-            Kind::Array(_) => "Array".into(),
-            Kind::Coll(_, set) => if *set { "Set" } else { "Map" }.into(),
-            Kind::Promise(_) => return ("Promise".into(), dentro),
-            Kind::Regex(_) => return ("RegExp".into(), dentro),
-            _ => classe.clone().unwrap_or_else(|| "Object".into()),
-        };
-        dentro.extend(o.props.iter().filter(|(k, v)| !k.starts_with(['%', '@']) && !k.starts_with("__") && !Interp::is_callable(v) && !matches!(v, Value::Obj(x) if x.try_borrow().is_ok_and(|x| matches!(x.kind, Kind::Accessor(..))))).map(|(k, v)| (k.to_string(), v.clone())));
-        // Un errore si legge dal suo messaggio.
-        if let Some((_, Value::Str(m))) = dentro.iter().find(|p| p.0 == "message") {
-            let suo = dentro.iter().find_map(|p| if let ("name", Value::Str(s)) = (&*p.0, &p.1) { Some(s.to_string()) } else { None });
-            return (format!("{}: {m}", suo.or(classe).unwrap_or_else(|| "Error".into())), Vec::new());
-        }
+        // I campi privati (`#x`) si vedono, i simboli no.
+        let suoi = o.props.iter().filter(|(k, p)| (k.is(PRIV) || !k.is(SYM)) && !matches!(p.v, Value::Acc(..)) && !self.is_callable(&p.v) && !(matches!(o.kind, Kind::Array(_)) && k.as_str() == "length"));
+        dentro.extend(suoi.map(|(k, p)| (k.as_str().to_string(), p.v.clone())));
         (format!("{nome}, {}", dentro.len()), dentro)
     }
 }
 
 fn chiave(k: &Value) -> String {
     match k {
-        Value::Str(s) => s.chars().take(40).collect(),
-        Value::Num(n) => num_str(*n),
-        Value::Bool(b) => b.to_string(),
-        _ => "{…}".into(),
+        Value::Str(s) => s.as_str().chars().take(40).collect(),
+        Value::Obj(_) => "{…}".into(),
+        k => k.as_num().map_or("…".into(), num_str),
     }
 }
