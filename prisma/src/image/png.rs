@@ -147,11 +147,19 @@ pub(crate) fn decode(b: &[u8], room: Room) -> Result<Image> {
 
 /// Un APNG, da guardare un fotogramma per volta.
 pub(crate) fn open(b: &[u8]) -> Result<Head> {
+    // lo dichiara prima dell'immagine: gli altri PNG non si leggono fino in fondo per saperlo
+    let mut at = 8;
+    while b.get(at + 4..at + 8).ok_or(Error::Eof)? != b"acTL" {
+        if &b[at + 4..at + 8] == b"IDAT" {
+            return Err(Error::Format);
+        }
+        at = at.saturating_add(12 + u32be(b, at)? as usize);
+    }
     let p = parse(b)?;
     if p.frames.is_empty() {
         return Err(Error::Format);
     }
-    Ok(Head { w: p.h.w, h: p.h.h, turns: p.turns, start: 0, film: Film::Png(p) })
+    Ok(Head { w: p.h.w, h: p.h.h, turns: p.turns, start: 0, still: p.frames.len() == 1, film: Film::Png(p) })
 }
 
 impl Png {

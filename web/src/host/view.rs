@@ -9,6 +9,7 @@ use crate::dom::Namespace;
 use crate::layout::{layout_document, resolve, ApproxMeasure, Input, Item, Page, Rect, TextMeasure, View};
 use crate::raster::{mul, M};
 use crate::svg::path::Path;
+use core::cell::Cell;
 
 /// Byte di un pezzo di disegno, con le zone e i riquadri della pagina.
 const ITEM: usize = 256;
@@ -183,7 +184,7 @@ impl Host {
             moves.leap();
         }
         let Show { fonts, images, engine: Some(engine), .. } = show else { return false };
-        engine.limit = limit;
+        (engine.limit, images.free) = (limit, limit.free);
         let cut = core::mem::take(&mut doc.cut);
         moves.forget(doc, cut);
         let mut again = true;
@@ -199,7 +200,7 @@ impl Host {
                 continue;
             }
             show.unseen.clear();
-            if page.short && !core::mem::replace(&mut self.short, true) {
+            if (page.short || doc.short) && !core::mem::replace(&mut self.short, true) {
                 self.notice = Some((Document::ROOT, "La pagina è troppo grande per la memoria: se ne vede solo una parte".into()));
             }
             (show.styles, show.page) = (styles, page);
@@ -218,7 +219,7 @@ impl Host {
         let now = |w: Who| if w.1 == 0 { styles.styles.get(w.0)?.clone() } else { pseudo.get(&(w.0, w.1 == 2)).cloned() };
         let Some(looks) = moves.glide(engine, now) else { return false };
         // i pezzi di un disegno SVG non hanno un gruppo loro: si rifà il disegno
-        let mut tops = Vec::new();
+        let (mut tops, left) = (Vec::new(), Cell::new(crate::svg::WORK));
         for n in page.pose(&looks.iter().map(|(w, s)| (layer(*w), s.clone())).collect()) {
             let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.ns == Namespace::Svg);
             let mut top = n;
@@ -236,7 +237,7 @@ impl Host {
         for it in &mut page.items {
             let Item::Vector { node, rect, svg, .. } = it else { continue };
             if let Some(k) = tops.iter().position(|t| t == node) {
-                *svg = Rc::new(crate::svg::inline(i, *node, rect.w, rect.h));
+                *svg = Rc::new(crate::svg::inline(i, *node, rect.w, rect.h, &left));
                 tops.swap_remove(k);
             }
         }
@@ -501,7 +502,7 @@ impl Interp {
     /// Misura vera di un'immagine.
     pub fn natural(&mut self, n: NodeId) -> (i32, i32) {
         let pic = self.host.picture(n);
-        let size = pic.and_then(|u| self.host.show.images.find(&u).map(|p| p.1.natural(300.0, 150.0)));
+        let size = pic.and_then(|u| self.host.show.images.find(&u).map(|p| p.natural(300.0, 150.0)));
         size.map_or((0, 0), |s| ((s.0 + 0.5) as i32, (s.1 + 0.5) as i32))
     }
 }

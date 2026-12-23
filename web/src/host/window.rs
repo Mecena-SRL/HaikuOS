@@ -529,9 +529,10 @@ pub static TOOLS: &[Def] = &[
     // un contorno come punti in fila; fra un pezzo e l'altro due NaN
     Def("flatPath", 1, |it, _, a| {
         let n = it.arg_node(a, 0)?;
-        let path = it.drawn(n, false).and_then(|d| d.2).or_else(|| it.host.attr(n, "d").map(crate::svg::path::parse));
+        let path = it.drawn(n, false).and_then(|d| d.2).or_else(|| it.host.attr(n, "d").map(|d| crate::svg::path::parse(d, it.host.limit))).unwrap_or_default();
+        it.room(path.cost() * 6, "path too long")?;
         let mut v: Vec<Value> = Vec::new();
-        for p in path.unwrap_or_default().flatten(64.0) {
+        for p in path.flatten(64.0) {
             if !v.is_empty() {
                 v.extend([Value::Num(f64::NAN), Value::Num(f64::NAN)]);
             }

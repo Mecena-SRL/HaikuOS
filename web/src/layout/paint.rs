@@ -518,15 +518,15 @@ impl<'a> Painter<'_, 'a> {
     fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, b: Rect) -> LayerSpec {
         let i = self.l.i;
         let side = [r.x, r.y, r.w, r.h];
-        let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side));
-        let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side));
-        let more = fx.as_ref().map_or(0.0, |f| f.spread());
+        let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side, &self.l.left));
+        let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side, &self.l.left));
+        let more = fx.as_ref().map_or([0.0; 4], |f| f.spread());
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
         let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
         let who = if s.moving > 0 { n } else { NodeId::MAX };
-        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([-more; 4]), ..LayerSpec::default() };
+        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([1, 2, 3, 0].map(|i| -more[i])), ..LayerSpec::default() };
         l.pose(s);
         l
     }
@@ -698,7 +698,7 @@ impl<'a> Painter<'_, 'a> {
             BgImage::Grad(_) => (String::new(), None),
             BgImage::Url(u) => {
                 let k = self.l.resolve(u);
-                let Some((_, img)) = self.l.i.images.find(&k) else {
+                let Some(img) = self.l.i.images.find(&k) else {
                     // Non ancora caricata: il browser legge da qui cosa scaricare.
                     return Some(Paint::Image { src: k, tile: a, repeat });
                 };
@@ -816,7 +816,7 @@ impl<'a> Painter<'_, 'a> {
         let mid = c.y + self.l.mid(c.h, s);
         match (e.name.as_str(), kind.as_str()) {
             ("svg", _) => {
-                let svg = svg::inline(self.l.i, n, c.w, c.h);
+                let svg = svg::inline(self.l.i, n, c.w, c.h, &self.l.left);
                 if !svg.kids.is_empty() {
                     out.push(Item::Vector { node: n, rect: c, radius, svg: Rc::new(svg) });
                 }

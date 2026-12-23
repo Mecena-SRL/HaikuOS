@@ -9,6 +9,8 @@ pub struct Reel {
     pub img: Image,
     /// Quante volte si guarda (0 = per sempre).
     pub turns: u32,
+    /// Ha un fotogramma solo.
+    pub still: bool,
     film: Film,
     /// Il prossimo fotogramma e il primo: dove cominciano nel file, o quali sono (APNG).
     at: usize,
@@ -31,6 +33,7 @@ pub(crate) struct Head {
     pub turns: u32,
     pub film: Film,
     pub start: usize,
+    pub still: bool,
 }
 
 /// Un fotogramma da posare sulla tela.
@@ -63,7 +66,7 @@ impl Reel {
         };
         check_dims(i.w, i.h)?;
         let img = Image { w: i.w, h: i.h, px: Vec::new() };
-        Ok(Reel { img, turns: i.turns, film: i.film, at: i.start, start: i.start, back: None })
+        Ok(Reel { img, turns: i.turns, still: i.still, film: i.film, at: i.start, start: i.start, back: None })
     }
 
     /// Il primo fotogramma di `b`, dimezzato per stare in `room`.

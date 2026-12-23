@@ -781,6 +781,9 @@ impl StyleEngine {
     #[allow(clippy::too_many_arguments)]
     fn copy(&self, m: &Matcher, st: &Styles, cache: &mut Cache, anc: &[u128], t: NodeId, style: &Rc<ComputedStyle>, root_font: f32, left: &mut u32, depth: u32) -> Shadow {
         let mut out = Shadow::default();
+        if *left == 0 {
+            return out;
+        }
         for k in m.doc.descendants(t) {
             let NodeData::Element(e) = &m.doc.node(k).data else { continue };
             let up = m.doc.parent(k).unwrap_or(0);

@@ -390,6 +390,24 @@ mod tests {
         assert_eq!(decode(&e).unwrap(), op);
     }
 
+    #[test]
+    fn halved() {
+        for f in [Format::Png, Format::Jpeg, Format::Gif, Format::Bmp, Format::Qoi, Format::Ico] {
+            let e = encode(&testutil::pattern(101, 67, false), f, 95).unwrap();
+            assert_eq!(size(&e), Some((101, 67)), "{f:?}");
+            let img = decode(&e).unwrap();
+            for k in 1..4 {
+                // il JPEG si riduce nelle frequenze: vicino alla media, non uguale
+                let far = testutil::maxdiff(&decode_within(&e, Room { half: (k, k), ..Room::WHOLE }).unwrap(), &shrink(img.clone(), k));
+                assert!(far <= if f == Format::Jpeg { 48 } else { 0 }, "{f:?} {k}: {far}");
+            }
+            // se non ci sta si dimezza da sé, quando può
+            let room = Room { half: (0, 3), px: 2000, bytes: u64::MAX };
+            assert_eq!(decode_within(&e, room).map(|i| (i.w, i.h)), Ok((51, 34)));
+            assert_eq!(decode_within(&e, Room { half: (0, 0), ..room }), Err(Error::Unsupported));
+        }
+    }
+
     /// `PRISMA_DUMP=dir cargo test -- --ignored dump`: scrive file da verificare con
     /// decodificatori esterni (tests/data/check_image.py).
     #[test]

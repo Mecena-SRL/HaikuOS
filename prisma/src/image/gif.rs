@@ -45,7 +45,22 @@ pub(crate) fn open(b: &[u8]) -> Result<Head> {
             turns = match u16::from_le_bytes([*lo, *hi]) as u32 { 0 => 0, n => n + 1 };
         }
     }
-    Ok(Head { w: u16le(b, 6)? as u32, h: u16le(b, 8)? as u32, turns, film: Film::Gif(pal), start })
+    let still = !follows(b, p).unwrap_or(false);
+    Ok(Head { w: u16le(b, 6)? as u32, h: u16le(b, 8)? as u32, turns, film: Film::Gif(pal), start, still })
+}
+
+/// Dopo il fotogramma in `p` ce n'è un altro?
+fn follows(b: &[u8], mut p: usize) -> Result<bool> {
+    let flags = *b.get(p + 9).ok_or(Error::Eof)?;
+    p += 10;
+    table(b, &mut p, flags)?;
+    p += 1;
+    blocks(b, &mut p)?;
+    while b.get(p) == Some(&0x21) {
+        p += 2;
+        blocks(b, &mut p)?;
+    }
+    Ok(b.get(p) == Some(&0x2C))
 }
 
 /// Il prossimo fotogramma da `p`; `gct` i colori comuni, `most` i pixel della tela.

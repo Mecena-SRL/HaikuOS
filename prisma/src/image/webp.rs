@@ -97,7 +97,8 @@ pub(crate) fn open(b: &[u8]) -> Result<Head> {
             (b"ANIM", d) => turns = u16le(d, 4)? as u32,
             (b"ANMF", _) => {
                 let (w, h) = size.ok_or(Error::Corrupt)?;
-                return Ok(Head { w, h, turns, film: Film::WebP, start });
+                let still = !core::iter::from_fn(|| chunk(b, &mut p)).any(|c| c.0 == b"ANMF");
+                return Ok(Head { w, h, turns, film: Film::WebP, start, still });
             }
             (b"VP8 " | b"VP8L", _) => return Err(Error::Format),
             _ => {}

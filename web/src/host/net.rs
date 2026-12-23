@@ -357,11 +357,11 @@ impl Interp {
                 }
             }
             What::Image(u) => {
-                let pic = good.and_then(|a| Pic::load(&a.body, self.host.show.fonts));
+                let pic = r.ok().filter(Answer::ok).and_then(|a| Pic::load(a.body, self.host.show.fonts, self.host.limit));
                 self.picture_in(u, pic);
             }
             What::Sprite(u) => {
-                if let Some(s) = good.and_then(|a| crate::svg::Sprite::load(&a.body)) {
+                if let Some(s) = good.and_then(|a| crate::svg::Sprite::load(&a.body, self.host.limit)) {
                     self.host.show.images.sprites.push((u, Rc::new(s)));
                     self.host.touch();
                 }

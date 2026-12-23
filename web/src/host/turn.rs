@@ -52,7 +52,8 @@ impl Interp {
                 self.tell(*n, ty, if *n == Document::ROOT { BUBBLES } else { 0 });
             }
         }
-        let film = self.run_media(dt);
+        let gifs = !self.host.hidden && self.host.show.images.advance(dt);
+        let film = self.run_media(dt) || gifs;
         self.host.layout();
         // chi si muove senza rifare la pagina si guarda ogni tanto
         let lit = core::mem::take(&mut self.host.show.lit);

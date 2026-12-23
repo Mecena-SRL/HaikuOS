@@ -10,14 +10,19 @@ use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::image::{ImageCache, Pic};
 use crate::layout::{resolve, Input, TextMeasure};
 use crate::math::{atan2, cos, sin, sqrt};
+use crate::mem::Limit;
 use crate::raster::{invert, mul, put, Gradient, Kind, ID, M};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
-/// Tetto ai pezzi di un disegno.
-const MAX_NODES: u32 = 100_000;
+/// Passi per leggere un disegno, al più. I costi: un elemento, un byte di contorno, un byte di testo.
+pub const WORK: usize = 1 << 29;
+const NODE: usize = 400;
+const BYTE: usize = 5;
+const CHAR: usize = 50;
 
 /// Dove ci si trova scendendo nel disegno.
 #[derive(Clone, Copy)]
@@ -33,22 +38,39 @@ struct Cx<'a> {
     depth: u8,
 }
 
-struct Build<'a> {
-    i: Input<'a>,
-    left: u32,
+pub(super) struct Build<'a> {
+    pub i: Input<'a>,
+    /// Passi che restano.
+    left: &'a Cell<usize>,
     /// Riempimento e tratto della linea di cui si disegnano le frecce.
     line: (Paint, Paint),
 }
 
 impl<'a> Build<'a> {
-    fn new(i: Input<'a>) -> Build<'a> {
-        Build { i, left: MAX_NODES, line: (Paint::None, Paint::None) }
+    fn new(i: Input<'a>, left: &'a Cell<usize>) -> Build<'a> {
+        Build { i, left, line: (Paint::None, Paint::None) }
+    }
+
+    /// Fa `n` passi. Falso se bisogna fermarsi: sono finiti, o non c'è più pila o memoria.
+    pub fn spend(&self, n: usize) -> bool {
+        self.left.set(self.left.get().saturating_sub(n));
+        self.left.get() > 0 && !self.i.limit.deep() && self.i.limit.room(1024)
+    }
+
+    /// Contorno scritto in `d`.
+    fn path(&self, d: &str) -> Path {
+        if self.spend(d.len() * BYTE) { path::parse(d, self.i.limit) } else { Path::default() }
+    }
+
+    /// Elenco di numeri scritto in `v`, se ci sta.
+    fn list(&self, v: &str) -> Vec<f32> {
+        if self.spend(v.len() * BYTE) && self.i.limit.room(v.len() * 6) { Scan::new(v).list() } else { Vec::new() }
     }
 }
 
-/// Disegno di un elemento `<svg>` della pagina in un riquadro `w`×`h`.
-pub fn inline(i: Input, n: NodeId, w: f32, h: f32) -> Svg {
-    let mut b = Build::new(i);
+/// Disegno di un elemento `<svg>` della pagina in un riquadro `w`×`h`, con `left` passi al più.
+pub fn inline(i: Input, n: NodeId, w: f32, h: f32, left: &Cell<usize>) -> Svg {
+    let mut b = Build::new(i, left);
     let e = i.doc.element(n);
     let view = e.and_then(View::of).unwrap_or(View { b: [0.0, 0.0, w.max(0.01), h.max(0.01)], align: (0.0, 0.0), fit: Fit::Meet });
     let cx = Cx { m: ID, vp: (view.b[2], view.b[3]), copy: None, clip: false, depth: 0 };
@@ -87,7 +109,8 @@ pub fn measure(i: Input, top: NodeId, n: NodeId, w: f32, h: f32) -> Option<(M, [
             (cx.m, cx.vp) = (mul(&cx.m, &m), view.map_or((r[2], r[3]), |v| (v.b[2], v.b[3])));
         }
     }
-    let (e, s, mut b) = (i.doc.element(n)?, i.styles.get(n)?, Build::new(i));
+    let left = Cell::new(WORK);
+    let (e, s, mut b) = (i.doc.element(n)?, i.styles.get(n)?, Build::new(i, &left));
     let at = Cx { m: ID, ..cx };
     let (path, mut kids) = (b.shape(e, s, &at), Vec::new());
     let mut back = ID;
@@ -124,7 +147,10 @@ impl core::fmt::Debug for Sprite {
 }
 
 impl Sprite {
-    pub fn load(data: &[u8]) -> Option<Sprite> {
+    pub fn load(data: &[u8], limit: Limit) -> Option<Sprite> {
+        if limit.deep() || !limit.room(data.len() * 4) {
+            return None;
+        }
         let text = String::from_utf8_lossy(data);
         // Il lettore di HTML capisce anche l'SVG: basta togliere l'intestazione XML e i prefissi.
         let from = text.find("<svg")?;
@@ -135,10 +161,11 @@ impl Sprite {
         if body.starts_with("<svg:") {
             body = body.replace("<svg:", "<").replace("</svg:", "</");
         }
-        let doc = crate::html::parse(&body);
+        let doc = crate::html::parse_within(&body, false, limit.free);
         let mut sheets = alloc::vec![Rc::new(Stylesheet::parse(SVG_CSS, Origin::UserAgent))];
         sheets.extend(document_stylesheets(&doc));
         let mut engine = StyleEngine::new(sheets, Viewport { width: 300.0, height: 150.0 });
+        engine.limit = limit;
         let styles = engine.compute(&doc, &MatchState::default(), None);
         Some(Sprite { doc, engine, styles })
     }
@@ -147,21 +174,30 @@ impl Sprite {
 impl Svg {
     /// Disegno di un file. Gli stili sono solo i suoi, le immagini solo quelle scritte dentro; i
     /// caratteri sono quelli di sistema.
-    pub fn load(data: &[u8], measure: &dyn TextMeasure) -> Option<Svg> {
-        let Sprite { doc, styles, .. } = Sprite::load(data)?;
+    pub fn load(data: &[u8], measure: &dyn TextMeasure, limit: Limit) -> Option<Svg> {
+        Svg::within(data, measure, limit, &Cell::new(WORK))
+    }
+
+    /// Come `load`, coi passi di un altro disegno che lo contiene.
+    pub(crate) fn within(data: &[u8], measure: &dyn TextMeasure, limit: Limit, left: &Cell<usize>) -> Option<Svg> {
+        left.set(left.get().checked_sub(data.len() * CHAR + 10 * NODE)?);
+        let Sprite { doc, styles, .. } = Sprite::load(data, limit)?;
         let root = doc.find_all_in(Document::ROOT, "svg").first().copied()?;
         let mut images = ImageCache::default();
         for n in doc.find_all_in(root, "image") {
             let href = doc.element(n).and_then(|e| e.attr("href").or_else(|| e.attr("xlink:href"))).unwrap_or("");
-            if let Some(p) = crate::url::data(href).and_then(|d| Pic::load(&d.1, measure)) {
+            if !limit.room(href.len() * 3) {
+                break;
+            }
+            if let Some(p) = crate::url::data(href).and_then(|d| Pic::within(d.1, measure, limit, left)) {
                 images.insert(href.into(), p);
             }
         }
         let s = styles.get(root)?;
         let side = |v: Size| match v { Size::Lp(l) if l.pct == 0.0 && l.px > 0.0 => Some(l.px), _ => None };
         let size = (side(s.width), side(s.height));
-        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0), focus: None, limit: Default::default() };
-        let mut out = inline(i, root, size.0.unwrap_or(300.0), size.1.unwrap_or(150.0));
+        let i = Input { doc: &doc, styles: &styles, measure, base: None, images: &images, viewport: (300.0, 150.0), focus: None, limit };
+        let mut out = inline(i, root, size.0.unwrap_or(300.0), size.1.unwrap_or(150.0), left);
         if doc.element(root).and_then(View::of).is_none() {
             // Senza `viewBox` il disegno si stira col suo riquadro.
             out.view.fit = Fit::None;
@@ -174,16 +210,16 @@ impl Svg {
 }
 
 /// Forma di `clip-path` di un elemento della pagina, sul riquadro `[x, y, larghezza, altezza]`.
-pub fn clip(i: Input, c: &ClipShape, r: [f32; 4]) -> Option<Rc<Vec<Node>>> {
-    let mut b = Build::new(i);
+pub fn clip(i: Input, c: &ClipShape, r: [f32; 4], left: &Cell<usize>) -> Option<Rc<Vec<Node>>> {
+    let mut b = Build::new(i, left);
     let cx = Cx { m: [1.0, 0.0, 0.0, 1.0, r[0], r[1]], vp: (r[2], r[3]), copy: None, clip: true, depth: 0 };
     b.clip(c, [0.0, 0.0, r[2], r[3]], &cx).map(Rc::new)
 }
 
 /// Filtro `url(#…)` di un elemento della pagina, sul riquadro `r`.
-pub fn filter(i: Input, url: &str, r: [f32; 4]) -> Option<Rc<Fx>> {
-    let f = Build::new(i).target(url)?;
-    Fx::read(i, f, &[1.0, 0.0, 0.0, 1.0, r[0], r[1]], [0.0, 0.0, r[2], r[3]]).map(Rc::new)
+pub fn filter(i: Input, url: &str, r: [f32; 4], left: &Cell<usize>) -> Option<Rc<Fx>> {
+    let b = Build::new(i, left);
+    Fx::read(&b, b.target(url)?, &[1.0, 0.0, 0.0, 1.0, r[0], r[1]], [0.0, 0.0, r[2], r[3]]).map(Rc::new)
 }
 
 /// Lunghezza di un attributo; le percentuali valgono su `whole`.
@@ -251,7 +287,7 @@ fn group(m: M, kids: Vec<Node>) -> Group {
 }
 
 /// `clip-path` con una forma di CSS, sul riquadro `r`.
-fn clip_shape(c: &ClipShape, r: [f32; 4]) -> Option<(Path, bool)> {
+fn clip_shape(b: &Build, c: &ClipShape, r: [f32; 4]) -> Option<(Path, bool)> {
     let [x, y, w, h] = r;
     let at = |p: &(Lp, Lp)| (x + p.0.resolve(w), y + p.1.resolve(h));
     Some(match c {
@@ -277,8 +313,12 @@ fn clip_shape(c: &ClipShape, r: [f32; 4]) -> Option<(Path, bool)> {
             };
             (path::ellipse(c.0, c.1, rx.max(0.0), ry.max(0.0)), false)
         }
-        ClipShape::Polygon(even, p) => (path::poly(&p.iter().flat_map(|p| <[f32; 2]>::from(at(p))).collect::<Vec<_>>(), true), *even),
-        ClipShape::Path(even, d) => (path::parse(d).seen(&[1.0, 0.0, 0.0, 1.0, x, y]), *even),
+        ClipShape::Polygon(even, p) if b.spend(p.len() * 20) && b.i.limit.room(p.len() * 96) => (path::poly(&p.iter().flat_map(|p| <[f32; 2]>::from(at(p))).collect::<Vec<_>>(), true), *even),
+        ClipShape::Polygon(..) => return None,
+        ClipShape::Path(even, d) => {
+            let p = b.path(d);
+            (if b.i.limit.room(p.0.len() * 28) { p.seen(&[1.0, 0.0, 0.0, 1.0, x, y]) } else { p }, *even)
+        }
     })
 }
 
@@ -297,6 +337,9 @@ impl<'a> Build<'a> {
 
     fn kids(&mut self, n: NodeId, cx: &Cx<'a>, out: &mut Vec<Node>) {
         for &k in self.i.doc.children(n) {
+            if !self.spend(20) {
+                return;
+            }
             self.node(k, cx, out);
         }
     }
@@ -305,10 +348,9 @@ impl<'a> Build<'a> {
         let doc = self.i.doc;
         let Some(e) = doc.element(n).filter(|e| e.ns == Namespace::Svg) else { return };
         let Some(s) = self.style(n, up).filter(|s| s.display != Display::None) else { return };
-        if up.depth > 100 || self.left == 0 {
+        if up.depth > 100 || !self.spend(NODE) {
             return;
         }
-        self.left -= 1;
         // Una trasformazione CSS prende il posto dell'attributo.
         let own = e.attr("transform").filter(|_| !s.turned()).map_or(ID, transform);
         let mut cx = Cx { m: mul(&up.m, &own), depth: up.depth + 1, ..*up };
@@ -345,18 +387,19 @@ impl<'a> Build<'a> {
             "text" if !s.visibility_hidden => self.text(n, e, s, &cx, &mut kids),
             _ => {
                 if let Some(p) = self.shape(e, s, &cx).filter(|_| !s.visibility_hidden) {
-                    let ink = if cx.clip { white(s.ink.clip_even) } else { self.ink(s, p.extent(&ID), &cx) };
+                    let area = p.extent(&ID);
+                    let ink = if cx.clip { white(s.ink.clip_even) } else { self.ink(s, area, &cx) };
                     let marks = !cx.clip && s.ink.markers.iter().any(Option::is_some) && matches!(e.name.as_str(), "path" | "line" | "polyline" | "polygon");
-                    let path = Rc::new(p);
-                    let line = marks.then(|| (ink.fill.clone(), ink.stroke.clone()));
-                    if ink.fill != Paint::None || ink.stroke != Paint::None {
-                        kids.push(Node::Shape(Shape { m: cx.m, path: path.clone(), ink }));
-                    }
-                    if let Some(line) = line {
-                        let old = core::mem::replace(&mut self.line, line);
-                        self.markers(&path, s, &cx, &mut kids);
+                    let mut points = Vec::new();
+                    if marks {
+                        let old = core::mem::replace(&mut self.line, (ink.fill.clone(), ink.stroke.clone()));
+                        self.markers(&p, s, &cx, &mut points);
                         self.line = old;
                     }
+                    if ink.fill != Paint::None || ink.stroke != Paint::None {
+                        kids.push(Node::Shape(Shape { m: cx.m, path: Rc::new(p), area, ink }));
+                    }
+                    kids.append(&mut points);
                 }
             }
         }
@@ -381,10 +424,14 @@ impl<'a> Build<'a> {
         let file = resolve(self.i.base, file);
         let Some((_, f)) = self.i.images.sprites.iter().find(|s| s.0 == file) else { return };
         let Some(&t) = f.styles.ids.get(id) else { return };
+        let all = f.doc.nodes.len();
+        if !self.spend(all * 20) || !self.i.limit.room(all * 32) {
+            return;
+        }
         let copy = f.engine.graft(&f.doc, &f.styles, t, &Rc::new(s.clone()));
-        let mut b = Build { left: self.left, ..Build::new(Input { doc: &f.doc, styles: &f.styles, ..self.i }) };
+        self.spend(copy.styles.len() * 5 * NODE);
+        let mut b = Build::new(Input { doc: &f.doc, styles: &f.styles, ..self.i }, self.left);
         b.put(t, side, &Cx { copy: Some(&copy), ..*cx }, out);
-        self.left = b.left;
     }
 
     /// `svg` o `symbol` interno: un'altra finestra nel riquadro `r`.
@@ -406,7 +453,7 @@ impl<'a> Build<'a> {
         let inside = |n: &[Node]| invert(&frame).and_then(|i| bounds(n, &i)).map_or(true, |b| b[0] >= -0.01 * w && b[1] >= -0.01 * h && b[2] <= 1.01 * w && b[3] <= 1.01 * h);
         if s.overflow != [0, 0] && !cx.clip && !inside(&out[at..]) {
             let kids = out.split_off(at);
-            let edge = Node::Shape(Shape { m: frame, path: Rc::new(path::rect(0.0, 0.0, w, h, 0.0, 0.0)), ink: white(false) });
+            let edge = Shape::new(frame, path::rect(0.0, 0.0, w, h, 0.0, 0.0), white(false));
             out.push(Node::Group(Box::new(Group { clip: Some(Rc::new(alloc::vec![edge])), ..group(frame, kids) })));
         }
     }
@@ -418,7 +465,7 @@ impl<'a> Build<'a> {
         let get = |k: &str, whole: f32| e.attr(k).and_then(|v| length(v, whole, s.font_size));
         let (x, y) = (|k: &str| get(k, vw).unwrap_or(0.0), |k: &str| get(k, vh).unwrap_or(0.0));
         Some(match e.name.as_str() {
-            "path" => path::parse(e.attr("d")?),
+            "path" => self.path(e.attr("d")?),
             "rect" => {
                 let side = |css: Size, k: &str, whole: f32| if let Size::Lp(l) = css { l.resolve(whole) } else { get(k, whole).unwrap_or(0.0) };
                 let (w, h) = (side(s.width, "width", vw), side(s.height, "height", vh));
@@ -438,7 +485,13 @@ impl<'a> Build<'a> {
                 path::ellipse(x("cx"), y("cy"), rx.or(ry).filter(|r| *r > 0.0)?, ry.or(rx).filter(|r| *r > 0.0)?)
             }
             "line" => path::poly(&[x("x1"), y("y1"), x("x2"), y("y2")], false),
-            k @ ("polyline" | "polygon") => path::poly(&Scan::new(e.attr("points")?).list(), k == "polygon"),
+            k @ ("polyline" | "polygon") => {
+                let v = self.list(e.attr("points")?);
+                if !self.i.limit.room(v.len() * 48) {
+                    return None;
+                }
+                path::poly(&v, k == "polygon")
+            }
             _ => return None,
         })
     }
@@ -501,7 +554,11 @@ impl<'a> Build<'a> {
         let chain = self.chain(n);
         let get = |k: &str| chain.iter().find_map(|&n| doc.element(n)?.attr(k));
         let mut stops: Vec<(f32, Color)> = Vec::new();
-        for &k in chain.iter().map(|&c| doc.children(c)).find(|l| l.iter().any(|&k| doc.element(k).is_some_and(|e| e.name == "stop"))).unwrap_or(&[]) {
+        let kids = chain.iter().map(|&c| doc.children(c)).find(|l| l.iter().any(|&k| doc.element(k).is_some_and(|e| e.name == "stop"))).unwrap_or(&[]);
+        if !self.spend(NODE + kids.len() * 50) || !self.i.limit.room(kids.len() * 40) {
+            return None;
+        }
+        for &k in kids {
             let (Some(e), Some(s)) = (doc.element(k).filter(|e| e.name == "stop"), self.style(k, cx)) else { continue };
             let at = e.attr("offset").and_then(|v| length(v, 1.0, 1.0)).unwrap_or(0.0).clamp(0.0, 1.0);
             stops.push((at.max(stops.last().map_or(0.0, |l| l.0)), faded(s.svg.stop, s.svg.stop_op * op)));
@@ -568,6 +625,9 @@ impl<'a> Build<'a> {
     /// Punte di freccia e altri segni sui vertici di una linea.
     fn markers(&mut self, p: &Path, s: &ComputedStyle, cx: &Cx<'a>, out: &mut Vec<Node>) {
         let doc = self.i.doc;
+        if !self.spend(p.0.len() * 20) || !self.i.limit.room(p.0.len() * 128) {
+            return;
+        }
         let c = p.corners();
         let last = c.len().saturating_sub(1);
         for (i, &(at, a, b)) in c.iter().enumerate() {
@@ -597,7 +657,7 @@ impl<'a> Build<'a> {
 
     fn image(&mut self, e: &Element, s: &ComputedStyle, at: [f32; 2], size: (Option<f32>, Option<f32>), cx: &Cx<'a>, out: &mut Vec<Node>) {
         let Some(href) = e.attr("href").or_else(|| e.attr("xlink:href")).filter(|_| !s.visibility_hidden) else { return };
-        let Some((_, pic)) = self.i.images.find(&resolve(self.i.base, href)) else { return };
+        let Some(pic) = self.i.images.find(&resolve(self.i.base, href)) else { return };
         let nat = pic.natural(300.0, 150.0);
         let (w, h) = match size {
             (Some(w), Some(h)) => (w, h),
@@ -612,7 +672,7 @@ impl<'a> Build<'a> {
         let frame = mul(&cx.m, &[1.0, 0.0, 0.0, 1.0, at[0], at[1]]);
         let img = Node::Image { m: mul(&frame, &v.place(w, h)), size: nat, pic: pic.clone() };
         if v.fit == Fit::Slice {
-            let edge = Node::Shape(Shape { m: frame, path: Rc::new(path::rect(0.0, 0.0, w, h, 0.0, 0.0)), ink: white(false) });
+            let edge = Shape::new(frame, path::rect(0.0, 0.0, w, h, 0.0, 0.0), white(false));
             out.push(Node::Group(Box::new(Group { clip: Some(Rc::new(alloc::vec![edge])), ..group(frame, alloc::vec![img]) })));
         } else {
             out.push(img);
@@ -636,7 +696,7 @@ impl<'a> Build<'a> {
             g.blend = s.blend;
             g.filter = s.filter.filter(|f| !f.clear());
             if let Some(u) = &s.filter_url {
-                g.fx = self.target(u).and_then(|f| Fx::read(self.i, f, &cx.m, area(&g.kids))).map(Rc::new);
+                g.fx = self.target(u).and_then(|f| Fx::read(self, f, &cx.m, area(&g.kids))).map(Rc::new);
             }
             if let Some(BgImage::Url(u)) = s.mask.image.first() {
                 g.mask = self.target(u).and_then(|n| self.mask(n, area(&g.kids), cx));
@@ -677,8 +737,8 @@ impl<'a> Build<'a> {
     /// Forme che ritagliano, nello spazio di `cx`; `area` è il riquadro di chi si ritaglia.
     fn clip(&mut self, c: &ClipShape, area: [f32; 4], cx: &Cx<'a>) -> Option<Vec<Node>> {
         let ClipShape::Url(u) = c else {
-            let (p, even) = clip_shape(c, area)?;
-            return Some(alloc::vec![Node::Shape(Shape { m: cx.m, path: Rc::new(p), ink: white(even) })]);
+            let (p, even) = clip_shape(self, c, area)?;
+            return Some(alloc::vec![Shape::new(cx.m, p, white(even))]);
         };
         let n = self.target(u)?;
         let e = self.i.doc.element(n).filter(|e| e.name == "clipPath" && cx.depth < 60)?;
@@ -743,7 +803,7 @@ impl<'a> Build<'a> {
     #[allow(clippy::too_many_arguments)]
     fn runs(&mut self, n: NodeId, e: &Element, s: &'a ComputedStyle, cx: &Cx<'a>, st: &mut Wait, along: Option<&(Rc<Path>, f32, bool)>, out: &mut Vec<(Run, &'a ComputedStyle)>) {
         let list = |k: &str, whole: f32| -> Option<Vec<f32>> {
-            let v = e.attr(k)?;
+            let v = e.attr(k).filter(|v| self.spend(v.len() * CHAR) && self.i.limit.room(v.len() * 8))?;
             Some(v.split([' ', ',', '\n', '\t']).filter_map(|p| length(p, whole, s.font_size)).collect())
         };
         // Le posizioni aspettano la prima lettera, anche se è di un elemento più interno.
@@ -754,8 +814,14 @@ impl<'a> Build<'a> {
         }
         let keep = e.attr("xml:space") == Some("preserve") || matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
         for &k in self.i.doc.children(n) {
+            if !self.spend(NODE + st.at.iter().map(|v| v.len()).sum::<usize>()) {
+                return;
+            }
             match &self.i.doc.node(k).data {
                 NodeData::Text(t) => {
+                    if !self.spend(t.len() * CHAR) || !self.i.limit.room(t.len() * 8) {
+                        return;
+                    }
                     let mut text = String::new();
                     for c in t.chars() {
                         let sp = matches!(c, ' ' | '\n' | '\t' | '\r');

@@ -12,6 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 /// Misura non imposta o non definita.
 pub(super) const FREE: f32 = -1.0;
@@ -213,8 +214,8 @@ pub(super) struct Layout<'a> {
     numbers: BTreeMap<NodeId, i32>,
     /// Colonne e righe di ogni griglia.
     pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
-    /// Passi fatti finora.
-    work: usize,
+    /// Passi che restano.
+    pub left: Cell<usize>,
     /// Qualcosa non ci stava, e al suo posto c'è `none`.
     pub short: bool,
     none: Rc<Frag>,
@@ -278,16 +279,20 @@ impl<'a> Layout<'a> {
         Layout {
             i, cache: alloc::vec![Vec::new(); n], widths: alloc::vec![None; n], margins: alloc::vec![None; n], kids: alloc::vec![None; n],
             runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
-            work: 0, short: false, none: Rc::new(Frag { node: Document::ROOT, kind: Kind::Anon, w: 0.0, h: 0.0, pad: [0.0; 4], kids: Vec::new(), base: None, over: (0.0, 0.0), clip: false, oof: Vec::new(), hdep: false }),
+            left: Cell::new(WORK), short: false, none: Rc::new(Frag { node: Document::ROOT, kind: Kind::Anon, w: 0.0, h: 0.0, pad: [0.0; 4], kids: Vec::new(), base: None, over: (0.0, 0.0), clip: false, oof: Vec::new(), hdep: false }),
         }
     }
 
     /// Conta `n` passi, e quelli per guardare i float. Vero se bisogna fermarsi: sono troppi, o non c'è più pila o memoria.
     pub fn full(&mut self, n: usize) -> bool {
-        self.work = self.work.saturating_add(n + self.floats.len() * 4);
-        let end = self.work > WORK || self.i.limit.deep() || !self.i.limit.room(0);
+        self.step(n);
+        let end = self.left.get() == 0 || self.i.limit.deep() || !self.i.limit.room(0);
         self.short |= end;
         end
+    }
+
+    fn step(&self, n: usize) {
+        self.left.set(self.left.get().saturating_sub(n + self.floats.len() * 4));
     }
 
     /// C'è posto per altri `n` byte?
@@ -755,7 +760,7 @@ impl<'a> Layout<'a> {
         while i <= kids.len() {
             let k = kids.get(i).copied();
             i += 1;
-            self.work += 10 + self.floats.len() * 4;
+            self.step(10);
             if let Some(k) = k {
                 let ks = self.style(k);
                 let text = self.is_text(k);
@@ -1337,7 +1342,7 @@ impl<'a> Layout<'a> {
             "object" => self.resolve(e.attr("data")?),
             _ => self.resolve(crate::img_src(e)?),
         };
-        let img = self.i.images.find(&key).map(|i| i.1);
+        let img = self.i.images.find(&key);
         Some((key, img))
     }
 

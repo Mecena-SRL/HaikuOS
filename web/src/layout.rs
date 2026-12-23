@@ -192,7 +192,7 @@ impl Default for LayerSpec {
 impl LayerSpec {
     /// Prende dallo stile quello che cambia da un fotogramma all'altro.
     fn pose(&mut self, s: &ComputedStyle) {
-        let (r, spread) = (self.rect, |f: &Option<Filter>| f.as_ref().map_or(0.0, fx::spread));
+        let (r, spread) = (self.rect, |f: &Option<Filter>| f.as_ref().map_or([0.0; 4], fx::spread));
         let m = s.matrix(r.w, r.h);
         self.m = [m[0], m[1], m[2], m[3]];
         self.origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
@@ -200,7 +200,8 @@ impl LayerSpec {
         self.shift = if s.moving & 2 != 0 { (m[4], m[5]) } else { (0.0, 0.0) };
         self.opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
         let was = core::mem::replace(&mut self.filter, s.filter.filter(|f| !f.clear()));
-        self.bounds = self.bounds.inset([spread(&was) - spread(&self.filter); 4]);
+        let (was, now) = (spread(&was), spread(&self.filter));
+        self.bounds = self.bounds.inset([1, 2, 3, 0].map(|i| was[i] - now[i]));
     }
 }
 

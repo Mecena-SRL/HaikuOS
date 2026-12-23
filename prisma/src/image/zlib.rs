@@ -265,7 +265,7 @@ impl<'a> Flow<'a> {
     #[cold]
     fn full(&mut self) -> Result<()> {
         if self.to.is_none() || self.v.len() - self.top > self.left {
-            return Err(Error::Corrupt);
+            return Err(Error::Unsupported);
         }
         self.give()?;
         let gone = self.v.len() - BACK;
@@ -286,7 +286,7 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// Decomprime un flusso deflate grezzo di al più `max` byte (oltre: `Corrupt`,
+/// Decomprime un flusso deflate grezzo di al più `max` byte (oltre: `Unsupported`,
 /// niente bombe di decompressione).
 pub fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(max.min(data.len().saturating_mul(4)));
