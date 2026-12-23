@@ -38,9 +38,9 @@ common() { # $1 = nome, $2 = thread minimi al lavoro (2): righe che ogni avvio d
   check "$1" "\[ok\] scheduler: "
   check "$1" "\[cpu\] ok: organizzatore, 4 thread in corso"
   if [ "$(grep -cE "^\[cpu\] pacchetto [0-9]" "build/cpu-$1.log")" -ge 2 ]; then
-    check "$1" "ok: app isolata della scrivania sul core [1-9], ferma lascia il core; processore [0-3] guasto, riprende sul core [1-9]"
+    check "$1" "ok: app isolata della scrivania sul core [1-9][0-9]*, ferma lascia il core; processore [0-3] guasto, riprende sul core [1-9][0-9]*"
   else
-    check "$1" "ok: app isolata della scrivania sul core [0-9], ferma lascia il core"
+    check "$1" "ok: app isolata della scrivania sul core [0-9]+, ferma lascia il core"
   fi
   check "$1" "\[cpu\] ok: thread chiesti da un'app: [${2:-2}-4] hanno lavorato, .*chiusi con lei"
   if grep -qF "[cpu] ERRORE" "build/cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
@@ -107,4 +107,22 @@ check uno "\[ok\] app da file ELF"
 check uno "\[ok\] superficie di pixel"
 common uno 1
 if grep -aE "ERRORE|PANIC" build/cpu-uno.log; then echo "FALLITO uno: errori all'avvio"; fail=1; fi
+
+# 7. Server da 64 CPU logiche su due socket: il massimo del kernel, con tutte al lavoro.
+boot genoa64 -cpu EPYC-Genoa -smp 64,sockets=2,cores=16,threads=2 -m 1G
+check genoa64 "\[cpu\] istruzioni: x86-64-v3, [0-9]+ funzioni, 63 core hanno risposto"
+check genoa64 "\[cpu\] 2 pacchetti, 64 CPU logiche, 32 core fisici, nodi NUMA 2, istruzioni uguali"
+check genoa64 "\[cpu\] scheduler delle app: 60 core per le app"
+check genoa64 "\[memoria\] prova: 64 core"
+check genoa64 "organizzatore, .*processore [0-3] guasto, liberato in [0-9]+ ms e thread ripresi sugli altri; ripartito"
+common genoa64
+if grep -aE "ERRORE|PANIC" build/cpu-genoa64.log; then echo "FALLITO genoa64: errori all'avvio"; fail=1; fi
+
+# 8. Più CPU di quante il kernel ne usi (96), con Meltdown: le altre restano spente, il resto va.
+boot tante96 -cpu SandyBridge -smp 96,sockets=2,cores=24,threads=2 -m 1G
+check tante96 "\[cpu\] istruzioni: .* 63 core hanno risposto"
+check tante96 "\[ok\] Meltdown: CPU vulnerabile, kernel fuori dalle tabelle delle app"
+check tante96 "\[ok\] tabelle di un'app: "
+common tante96
+if grep -aE "ERRORE|PANIC" build/cpu-tante96.log; then echo "FALLITO tante96: errori all'avvio"; fail=1; fi
 exit $fail

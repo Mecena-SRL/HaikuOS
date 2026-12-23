@@ -5,6 +5,20 @@
 
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{AcqRel, Acquire, Release}};
 
+/// Insieme di core: bit = numero logico. Al massimo `MASK_BITS` core.
+pub type Mask = u64;
+pub const MASK_BITS: usize = Mask::BITS as usize;
+
+/// I primi `n` core.
+pub fn first(n: usize) -> Mask {
+    if n >= MASK_BITS { Mask::MAX } else { (1 << n) - 1 }
+}
+
+/// I core di `m`, in ordine.
+pub fn each(m: Mask) -> impl Iterator<Item = usize> {
+    (0..MASK_BITS).filter(move |c| m & 1 << c != 0)
+}
+
 /// Lavoro: funzione pura su un argomento. Niente chiusure: entra in due parole.
 pub type Job = fn(usize) -> usize;
 
@@ -71,6 +85,11 @@ impl<const N: usize> Cores<N> {
         Some(v)
     }
 
+    /// Il core `c` ha un lavoro da fare o in corso: spegnerlo adesso lo perderebbe.
+    pub fn working(&self, c: usize) -> bool {
+        self.slots.get(c).is_some_and(|s| matches!(s.state.load(Acquire), QUEUED | RUNNING))
+    }
+
     pub fn busy(&self, c: usize) -> bool {
         self.slots.get(c).is_some_and(|s| s.state.load(Acquire) != FREE)
     }
@@ -84,9 +103,9 @@ impl<const N: usize> Default for Cores<N> {
 
 /// Core da usare per una classe: quelli del dominio, presenti (`online` core), al massimo `grant`
 /// (thread concessi dal monolite). Bitmask.
-pub fn pick(d: &crate::governor::Domain, online: usize, grant: usize) -> u32 {
-    let mut m = 0u32;
-    for c in 0..online.min(32) {
+pub fn pick(d: &crate::governor::Domain, online: usize, grant: usize) -> Mask {
+    let mut m: Mask = 0;
+    for c in 0..online.min(MASK_BITS) {
         if m.count_ones() as usize >= grant {
             break;
         }

@@ -6,6 +6,7 @@
 //! - [`tags`]: tag delle richieste in volo, a profondità fissa;
 //! - [`ring`]: coppia di code submission/completion (modello NVMe, riusato da AHCI con NCQ);
 //! - [`pump`]: motore che spezza un trasferimento in richieste e ne tiene N in volo;
+//! - [`recover`]: cosa fare quando un disco tace o sbaglia (azzerare, riprovare, spegnere);
 //! - [`dma`]: liste PRP (NVMe) e tabelle PRDT (AHCI);
 //! - [`ata`], [`nvme`]: IDENTIFY decodificati, comandi e registri codificati;
 //! - [`area`]: area di prova riservata e schema di dati per la verifica;
@@ -21,6 +22,7 @@ pub mod dma;
 pub mod health;
 pub mod nvme;
 pub mod pump;
+pub mod recover;
 pub mod ring;
 pub mod tags;
 pub mod tune;

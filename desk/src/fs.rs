@@ -30,6 +30,9 @@ pub const KNOWN: [(&str, &str, Sym); 13] = [
     (".Trash", "Cestino", Sym::Trash),
 ];
 
+/// Perché in `/System` non si scrive.
+pub const SIGILLATA: &str = "Il sistema è firmato: si legge soltanto";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Folder,
@@ -554,7 +557,9 @@ impl Fs {
     /// sistema, le app del sistema e, per chi non è amministratore, quelle installate.
     pub fn bloccato(&self, id: Id) -> Option<&'static str> {
         let n = self.get(id)?;
-        if id == ROOT || self.glyph(id).is_some() {
+        if n.parent != ROOT && self.sigillata(id) {
+            Some(SIGILLATA)
+        } else if id == ROOT || self.glyph(id).is_some() {
             Some("Cartella di sistema")
         } else if n.parent == self.apps && matches!(n.kind, Kind::App(_)) {
             Some("Fa parte di HaikuOS: non si toglie")
@@ -562,6 +567,45 @@ impl Fs {
             Some("Serve un amministratore")
         } else {
             None
+        }
+    }
+
+    /// `id` è `/System` o ci sta dentro: si legge soltanto, per chiunque.
+    pub fn sigillata(&self, id: Id) -> bool {
+        let mut c = id;
+        while c != ROOT {
+            let Some(n) = self.get(c) else { return false };
+            if n.parent == ROOT {
+                return n.name == "System";
+            }
+            c = n.parent;
+        }
+        false
+    }
+
+    /// `/System` del computer vero: i file del volume firmato (percorso, byte, minuti dal 1/1/2026), o niente.
+    pub fn sistema(&mut self, files: &[(String, u64, u32)]) {
+        let Some(sys) = self.lookup(ROOT, "System") else { return };
+        // Ciò che c'era già resta lo stesso nodo: un aggiornamento non chiude la cartella che si sta guardando.
+        let mut keep = alloc::vec![sys];
+        for (path, size, t) in files {
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let dir = self.mkdirs(sys, dir, *t);
+            let f = match self.lookup(dir, name) {
+                Some(f) => {
+                    let n = self.node_mut(f);
+                    (n.size, n.mtime) = (*size, *t);
+                    f
+                }
+                None => self.add(dir, name, Kind::Archive, *size, *t),
+            };
+            keep.extend(self.chain(f));
+        }
+        let old: Vec<Id> = (0..self.nodes.len()).filter(|&i| self.sigillata(i) && !keep.contains(&i)).collect();
+        for i in old {
+            if self.exists(i) {
+                self.remove(i);
+            }
         }
     }
 
@@ -699,6 +743,9 @@ impl Fs {
         if !self.node(dir).is_dir() {
             return Err("La destinazione non è una cartella");
         }
+        if self.sigillata(dir) {
+            return Err(SIGILLATA);
+        }
         if dir != self.trash && crate::pacchetti::di(self, id).is_some() {
             return Err("Le app stanno in Applicazioni: per toglierla portala nel Cestino");
         }
@@ -718,6 +765,12 @@ impl Fs {
         }
         if dir == self.apps && self.sola_lettura {
             return Err("Serve un amministratore");
+        }
+        if self.sigillata(dir) {
+            return Err(SIGILLATA);
+        }
+        if self.sigillata(id) {
+            return Err("I file di sistema non si copiano"); // qui c'è solo l'elenco, non i byte
         }
         let mut src = self.node(id).clone();
         match crate::pacchetti::byte(self, id) {

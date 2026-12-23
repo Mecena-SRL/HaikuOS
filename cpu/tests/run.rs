@@ -387,3 +387,27 @@ fn thread_aggiunti_mentre_l_app_gira() {
     assert_eq!(pc.org.collect(1).unwrap()[..4], [Some(7); 4]);
     assert_eq!(pc.fed.summary().tasks, 0);
 }
+
+/// Dopo un guasto e la ripartenza non resta niente da spostare, qualunque sia la grandezza dei
+/// processori: diviso se serve, insieme se un processore basta.
+#[test]
+fn ripartito_e_pari_su_ogni_misura() {
+    for (cores, smt) in [(1, 2), (2, 1), (2, 2), (4, 1), (4, 2), (6, 1), (6, 2), (8, 2), (12, 2), (16, 2), (24, 1)] {
+        let n = 2 * cores as usize * smt as usize;
+        let sys = (n / 4).clamp(1, 4) as u16;
+        for v in 0..2 {
+            let mut pc = Pc::new(&machine(2, cores, smt));
+            for c in 0..sys {
+                let p = (c as usize) / (cores as usize * smt as usize);
+                pc.fed.offline(&mut pc.links, p, c);
+            }
+            pc.launch(1, 4);
+            pc.run(200);
+            pc.links[v].kill();
+            pc.run(1000);
+            let even = pc.fed.even(&mut pc.links);
+            assert!(even, "2x{cores}x{smt}, guasto {v}: {} e {} su cento", pc.fed.pct(0), pc.fed.pct(1));
+            assert_eq!(pc.org.running(), 4.min(n - sys as usize));
+        }
+    }
+}
