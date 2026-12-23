@@ -78,8 +78,6 @@ struct State {
     /// Tasto tenuto (set 1, bit 7 = prefisso E0) e prossima ripetizione.
     held: u8,
     at: u64,
-    /// Il decodificatore aspetta pacchetti mouse da 4 byte (rotella).
-    wheel: bool,
     /// Ultimo rapporto della tastiera (una sola tastiera alla volta).
     last_kbd: [u8; 8],
     /// Configurazione PCI dei controller durante S3.
@@ -109,7 +107,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, sounds: Vec::new(), radios: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -155,7 +153,7 @@ impl State {
         for b in [b0, dx as u8, dy as u8] {
             self.q.push_back((b, true));
         }
-        if self.wheel {
+        if WHEEL.load(Relaxed) {
             let z = r.get(3).map_or(0, |&w| (w as i8).saturating_neg().clamp(-8, 7));
             self.q.push_back((z as u8 & 0x0F, true));
         }
@@ -571,17 +569,24 @@ pub fn feed(mouse: bool, r: &[u8]) {
     }
 }
 
+/// Vale anche per chi arriva dopo: lo stato può nascere più tardi, da `feed`.
+static WHEEL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Il decodificatore della scrivania vuole pacchetti mouse da 4 byte.
 pub fn set_wheel(on: bool) {
-    if let Some(s) = state() {
-        s.wheel = on;
-    }
+    WHEEL.store(on, Relaxed);
+}
+
+/// Ci sono byte già pronti: vanno presi prima di altri, per non spezzare un pacchetto.
+pub fn queued() -> bool {
+    state().is_some_and(|s| !s.q.is_empty())
 }
 
 /// Prossimo byte PS/2 dai dispositivi USB: `(byte, mouse)`.
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
         crate::bce::poll();
+        crate::i2chid::poll();
         crate::usbbus::poll();
         if let Some(s) = state() {
             poll(s);

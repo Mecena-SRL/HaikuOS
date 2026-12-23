@@ -66,6 +66,8 @@ haiku-rtw89 = { path = "../../rtw89" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
+haiku-i2chid = { path = "../../i2chid" }
+haiku-touch = { path = "../../touch" }
 haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-fatfs = { path = "../../fatfs" }

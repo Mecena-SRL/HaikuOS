@@ -4,6 +4,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod crs;
+
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec, vec::Vec};
 
 pub type Error = &'static str;
@@ -105,12 +107,14 @@ pub struct Aml<H: Host> {
     /// Dove è fallito l'ultimo metodo: percorso e posizione nella tabella.
     pub err_at: Option<(Vec<u8>, usize)>,
     timer: u64,
+    /// Dispositivi il cui `_INI` è già stato eseguito.
+    begun: Vec<Vec<u8>>,
 }
 
 /// `EISAID("PNP0C0A")` → intero come lo scrive iasl.
 pub fn eisa(id: &str) -> u32 {
     let b = id.as_bytes();
-    let c = |i: usize| (b[i] - 0x40) as u32 & 0x1F;
+    let c = |i: usize| b[i].wrapping_sub(0x40) as u32 & 0x1F;
     let hex = u32::from_str_radix(&id[3..7], 16).unwrap_or(0);
     (c(0) << 26 | c(1) << 21 | c(2) << 16 | hex).swap_bytes()
 }
@@ -139,7 +143,7 @@ impl<H: Host> Aml<H> {
         ns.insert(path("\\_OS"), Obj::Str("Microsoft Windows NT".into()));
         ns.insert(path("\\_REV"), Obj::Int(2));
         ns.insert(path("\\_GL"), Obj::Mutex);
-        Aml { host, ns, tabs: Vec::new(), t: 0, pc: 0, ones: u64::MAX, flow: 0, ret: Obj::None, depth: 0, loading: false, skipped: 0, err_at: None, timer: 0 }
+        Aml { host, ns, tabs: Vec::new(), t: 0, pc: 0, ones: u64::MAX, flow: 0, ret: Obj::None, depth: 0, loading: false, skipped: 0, err_at: None, timer: 0, begun: Vec::new() }
     }
 
     /// Carica una tabella intera (DSDT o SSDT, intestazione compresa).
@@ -201,6 +205,109 @@ impl<H: Host> Aml<H> {
                 hit && !matches!(self.child(d, "_STA", vec![]), Some(Ok(Obj::Int(v))) if v & 1 == 0)
             })
             .collect()
+    }
+
+    /// Tutti i dispositivi il cui `_CID` contiene `cid`, senza guardare `_STA`: certi portatili danno
+    /// `_HID` e `_STA` giusti solo dopo `_INI` ([`Self::prepare`]).
+    pub fn compatible(&mut self, cid: &str) -> Vec<Vec<u8>> {
+        let (n, s) = (eisa(cid) as u64, cid.as_bytes());
+        let keys: Vec<Vec<u8>> = self.ns.keys().filter(|k| k.ends_with(b"_CID")).map(|k| k[..k.len() - 4].to_vec()).collect();
+        let hit = |o: &Obj| match o {
+            Obj::Int(v) => *v == n,
+            Obj::Str(v) => v.as_bytes() == s,
+            _ => false,
+        };
+        keys.into_iter()
+            .filter(|d| match self.child(d, "_CID", vec![]) {
+                Some(Ok(Obj::Pkg(p))) => p.iter().any(hit),
+                Some(Ok(o)) => hit(&o),
+                _ => false,
+            })
+            .collect()
+    }
+
+    /// `_HID` come testo (gli EISAID si traducono), se c'è.
+    pub fn hid(&mut self, dev: &[u8]) -> Option<String> {
+        match self.child(dev, "_HID", vec![])? {
+            Ok(Obj::Str(s)) => Some(s),
+            Ok(Obj::Int(v)) => {
+                let v = (v as u32).swap_bytes();
+                let c = |s: u32| (0x40 + (v >> s & 0x1F) as u8) as char;
+                Some(format!("{}{}{}{:04X}", c(26), c(21), c(16), v & 0xFFFF))
+            }
+            _ => None,
+        }
+    }
+
+    /// `_STA` dice che c'è (manca = c'è).
+    pub fn present(&mut self, dev: &[u8]) -> bool {
+        !matches!(self.child(dev, "_STA", vec![]), Some(Ok(Obj::Int(v))) if v & 1 == 0)
+    }
+
+    /// Prima di usare `dev`: `_INI` dei dispositivi che lo contengono (sotto `\_SB`, già fatto da
+    /// [`Self::init`]) e il suo. Un antenato assente ferma la discesa. Vero se il dispositivo c'è.
+    pub fn prepare(&mut self, dev: &[u8]) -> bool {
+        for n in (8..=dev.len()).step_by(4) {
+            let d = &dev[..n];
+            if !matches!(self.ns.get(d), Some(Obj::Device)) {
+                continue;
+            }
+            if n < dev.len() && !self.present(d) {
+                return false;
+            }
+            if !self.begun.iter().any(|x| x == d) {
+                self.begun.push(d.to_vec());
+                let _ = self.child(d, "_INI", vec![]);
+            }
+        }
+        self.present(dev)
+    }
+
+    /// Accende `dev`: le risorse di `_PR0` che non sono già accese, poi `_PS0`.
+    pub fn power_on(&mut self, dev: &[u8]) {
+        if let Some(Ok(Obj::Pkg(p))) = self.child(dev, "_PR0", vec![]) {
+            for o in p {
+                let n = match o {
+                    Obj::Name(n) => n,
+                    Obj::Ref(t) => match *t {
+                        Target::Name(n) => n,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if !matches!(self.child(&n, "_STA", vec![]), Some(Ok(Obj::Int(1)))) {
+                    let _ = self.child(&n, "_ON", vec![]);
+                }
+            }
+        }
+        let _ = self.child(dev, "_PS0", vec![]);
+    }
+
+    /// `_CRS` di `dev`, già letto.
+    pub fn resources(&mut self, dev: &[u8]) -> Vec<crs::Res> {
+        match self.child(dev, "_CRS", vec![]) {
+            Some(Ok(Obj::Buf(b))) => crs::parse(&b),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `_DSM(uuid, revisione, funzione)` con un pacchetto vuoto. `uuid` come si scrive.
+    pub fn dsm(&mut self, dev: &[u8], uuid: &str, rev: u64, func: u64) -> Option<R<Obj>> {
+        let hex: Vec<u8> = uuid.bytes().filter(|&c| c != b'-').map(|c| (c as char).to_digit(16).unwrap_or(0) as u8).collect();
+        let b: Vec<u8> = hex.chunks(2).map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0)).collect();
+        if b.len() != 16 {
+            return Some(Err("uuid"));
+        }
+        // I primi tre gruppi sono little-endian (ACPI, ToUUID).
+        let le = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].map(|i: usize| b[i]).to_vec();
+        self.child(dev, "_DSM", vec![Obj::Buf(le), Obj::Int(rev), Obj::Int(func), Obj::Pkg(vec![])])
+    }
+
+    /// Percorso assoluto di `name` visto da `dev` (`\...`, `^...` o relativo).
+    pub fn locate(&self, name: &str, dev: &[u8]) -> Option<Vec<u8>> {
+        let up = name.bytes().take_while(|&c| c == b'^').count();
+        let abs = name.starts_with('\\');
+        self.find(&(abs, up, path(name.trim_start_matches('^'))), dev)
     }
 
     /// `\_INI`, `\_SB._INI`, poi `_REG(EC, 1)` sui controller EC: l'AML sa che l'EC risponde.
@@ -1133,6 +1240,11 @@ impl<H: Host> Aml<H> {
             0x12 => {
                 let found = if name_start(self.peek()?) {
                     let n = self.name()?;
+                    // `_OSI` lo dà l'interprete, non le tabelle: le condizioni sul sistema passano da qui.
+                    if n.2 == *b"_OSI" {
+                        self.target(f)?;
+                        return Ok(Obj::Int(self.ones));
+                    }
                     self.find(&n, &f.scope).map(Target::Name)
                 } else {
                     Some(self.target(f)?)

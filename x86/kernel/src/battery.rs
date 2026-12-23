@@ -1,9 +1,10 @@
 //! Batteria e alimentatore dall'AML (`haiku-aml`): DSDT e SSDT, EC sulle porte del suo `_CRS`.
-//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A): desktop e VM non lo usano.
+//! L'interprete parte solo se le tabelle dichiarano una batteria (PNP0C0A) o un dispositivo HID su I2C
+//! (PNP0C50, `i2chid.rs`): desktop e VM non lo usano.
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use haiku_aml::{Aml, Battery, Host, CMOS, EC, IO, MEM, PCI};
 
-struct Hw {
+pub struct Hw {
     ec: (u16, u16),
 }
 
@@ -93,14 +94,16 @@ impl Host for Hw {
 static mut AML: Option<Aml<Hw>> = None;
 static mut TRIED: bool = false;
 
-fn aml() -> Option<&'static mut Aml<Hw>> {
-    // SAFETY: solo il core di avvio legge la batteria (scrivania e avvio).
+/// L'interprete con DSDT e SSDT caricate, se serve a qualcuno.
+pub fn aml() -> Option<&'static mut Aml<Hw>> {
+    // SAFETY: solo il core di avvio usa l'interprete (avvio, scrivania, risveglio).
     unsafe {
         if !TRIED {
             TRIED = true;
             let aml_tabs = || crate::acpi::tables().filter(|t| matches!(crate::acpi::bytes(*t).get(..4), Some(b"DSDT" | b"SSDT")));
-            // EISAID("PNP0C0A") come lo scrive iasl.
-            if aml_tabs().any(|t| crate::acpi::bytes(t).windows(5).any(|w| w == [0x0C, 0x41, 0xD0, 0x0C, 0x0A])) {
+            // EISAID("PNP0C0A") e ("PNP0C50") come li scrive iasl, o il secondo per esteso.
+            let used = |w: &[u8]| matches!(w, [0x0C, 0x41, 0xD0, 0x0C, 0x0A | 0x50, ..] | b"PNP0C50");
+            if aml_tabs().any(|t| crate::acpi::bytes(t).windows(7).any(used)) {
                 let mut a = Aml::new(Hw { ec: (0x62, 0x66) });
                 for t in aml_tabs() {
                     let _ = a.load(crate::acpi::bytes(t));

@@ -74,6 +74,7 @@ mod usbvol;
 mod uart;
 mod uvc;
 mod bce;
+mod i2chid;
 mod xhci;
 mod nasd;
 mod hnet;

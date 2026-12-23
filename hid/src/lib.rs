@@ -14,6 +14,10 @@ pub struct Field {
     pub usage: u16,
     pub logical_min: i32,
     pub logical_max: i32,
+    /// Misura fisica dell'intervallo logico in micrometri (0 se il descrittore non dà una lunghezza).
+    pub um: u32,
+    /// Applicazione che contiene il campo: pagina << 16 | usage della collezione di primo livello.
+    pub app: u32,
     /// Input (true) o output/feature (false).
     pub input: bool,
     /// Feature (true): si legge con GET_REPORT di tipo feature.
@@ -39,9 +43,39 @@ struct State {
     usage_page: u16,
     logical_min: i32,
     logical_max: i32,
+    /// Lo stesso byte letto senza segno: vale quando il minimo non è negativo.
+    logical_max_u: u32,
+    physical: (i32, i32),
+    unit: u32,
+    exp: i32,
     size: u32,
     count: u32,
     report_id: u8,
+}
+
+impl State {
+    fn max(&self) -> i32 {
+        if self.logical_min >= 0 && self.logical_max < 0 && self.logical_max_u <= i32::MAX as u32 {
+            return self.logical_max_u as i32;
+        }
+        self.logical_max
+    }
+
+    /// Lunghezza fisica in micrometri: centimetri (0x11) o pollici (0x13), per 10^esponente.
+    /// Senza intervallo fisico vale quello logico (HID 1.11, 6.2.2.7).
+    fn um(&self) -> u32 {
+        let mut v = match self.unit {
+            0x11 => 10_000i64,
+            0x13 => 25_400,
+            _ => return 0,
+        };
+        let (a, b) = if self.physical == (0, 0) { (self.logical_min, self.max()) } else { self.physical };
+        v *= (b as i64 - a as i64).max(0);
+        for _ in 0..self.exp.unsigned_abs() {
+            v = if self.exp < 0 { v / 10 } else { v.saturating_mul(10) };
+        }
+        v.min(u32::MAX as i64) as u32
+    }
 }
 
 /// Analizza il descrittore e scrive i campi di input/output/feature in `out`.
@@ -49,12 +83,13 @@ struct State {
 pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
     let mut st = State::default();
     let mut stack = [State::default(); 4];
+    let (mut depth, mut app, mut first) = (0u32, 0u32, None);
     let mut sp = 0usize;
     let mut usages = [0u16; 8];
     let mut nusages = 0usize;
     // Bit correnti per ogni (report id, tipo): input, output e feature hanno posizioni separate
-    // (HID 1.11, 6.2.2.5). Fino a 16 combinazioni distinte.
-    let mut bits = [(0u8, 0u8, 0u32); 16];
+    // (HID 1.11, 6.2.2.5). Fino a 32 combinazioni distinte.
+    let mut bits = [(0u8, 0u8, 0u32); 32];
     let mut nbits = 0usize;
     let mut n = 0usize;
     let mut i = 0usize;
@@ -84,7 +119,15 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
             // Global
             0x04 => st.usage_page = val as u16,
             0x14 => st.logical_min = sval,
-            0x24 => st.logical_max = sval,
+            0x24 => {
+                st.logical_max = sval;
+                st.logical_max_u = val;
+            }
+            0x34 => st.physical.0 = sval,
+            0x44 => st.physical.1 = sval,
+            // Esponente: un nibble con segno.
+            0x54 => st.exp = if val & 8 != 0 { (val & 15) as i32 - 16 } else { (val & 15) as i32 },
+            0x64 => st.unit = val,
             0x74 => st.size = val,
             0x94 => st.count = val,
             0x84 => st.report_id = val as u8,
@@ -111,7 +154,8 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                     nusages += 1;
                 }
             }
-            0x18 | 0x28 => {} // usage min/max: non espansi, il primo usage basta per ora
+            0x18 => first = Some(val as u16), // usage min: vale come primo usage
+            0x28 => {}
             // Main
             0x80 | 0x90 | 0xB0 => {
                 // Input, Output, Feature.
@@ -126,30 +170,48 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                         nbits - 1
                     }
                 };
-                if n == out.len() {
-                    return Err(Error::Full);
-                }
                 let bit = bits[slot].2;
-                out[n] = Field {
-                    report_id: st.report_id,
-                    bit,
-                    size: st.size,
-                    count: st.count,
-                    usage_page: st.usage_page,
-                    usage: if nusages > 0 { usages[0] } else { 0 },
-                    logical_min: st.logical_min,
-                    logical_max: st.logical_max,
-                    input: tag == 0x80,
-                    feature: tag == 0xB0,
-                    constant: val & 1 != 0,
-                    variable: val & 2 != 0,
-                };
-                n += 1;
                 bits[slot].2 += st.size * st.count;
-                nusages = 0;
+                // Più usage in un campo variabile: un campo per usage, l'ultimo vale per il resto.
+                // I pulsanti in fila restano insieme.
+                let row = st.usage_page == 0x09 && usages[..nusages].windows(2).all(|w| w[1] == w[0].wrapping_add(1));
+                let parts = if val & 2 != 0 && !row { (nusages as u32).min(st.count).max(1) } else { 1 };
+                for k in 0..parts {
+                    if n == out.len() {
+                        return Err(Error::Full);
+                    }
+                    out[n] = Field {
+                        report_id: st.report_id,
+                        bit: bit + k * st.size,
+                        size: st.size,
+                        count: if k + 1 == parts { st.count - k } else { 1 },
+                        usage_page: st.usage_page,
+                        usage: if nusages > 0 { usages[k as usize] } else { first.unwrap_or(0) },
+                        logical_min: st.logical_min,
+                        logical_max: st.max(),
+                        um: st.um(),
+                        app,
+                        input: tag == 0x80,
+                        feature: tag == 0xB0,
+                        constant: val & 1 != 0,
+                        variable: val & 2 != 0,
+                    };
+                    n += 1;
+                }
+                (nusages, first) = (0, None);
             }
-            0xA0 => nusages = 0, // Collection: le usage locali si consumano
-            0xC0 => nusages = 0, // End Collection
+            0xA0 => {
+                // Collection: le usage locali si consumano; quella di primo livello è l'applicazione.
+                if depth == 0 {
+                    app = (st.usage_page as u32) << 16 | if nusages > 0 { usages[0] as u32 } else { 0 };
+                }
+                depth += 1;
+                (nusages, first) = (0, None);
+            }
+            0xC0 => {
+                depth = depth.saturating_sub(1);
+                (nusages, first) = (0, None);
+            }
             _ => {}              // tag sconosciuti: ignorati
         }
         i += 1 + len;
@@ -189,6 +251,23 @@ mod tests {
         // Codici tasto: array di 6 byte, dal bit 16 del report di input (come il protocollo boot).
         assert!(!out[4].variable && out[4].bit == 16 && out[4].count == 6);
         assert_eq!((out[4].logical_min, out[4].logical_max), (0, 0x65));
+    }
+
+    #[test]
+    fn usage_multipli_misure_e_applicazione() {
+        // Touchpad: conferma e punta in un campo solo, X e Y insieme, 0..4095 su 10,5 cm, massimo a 16 bit senza segno.
+        let d = [
+            0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0x09, 0x22, 0xA1, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x09, 0x47,
+            0x09, 0x42, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03, 0x05, 0x01, 0x26, 0xFF, 0x0F, 0x46, 0x1A, 0x04, 0x55, 0x0E, 0x65, 0x11,
+            0x75, 0x10, 0x95, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x02, 0xC0, 0x05, 0x09, 0x26, 0xFF, 0xFF, 0x09, 0x01, 0x09, 0x02,
+            0x75, 0x01, 0x81, 0x02, 0xC0,
+        ];
+        let mut out = [Field::default(); 8];
+        assert_eq!(parse(&d, &mut out), Ok(6));
+        let v: [(u16, u16, u32, u32); 6] = core::array::from_fn(|i| (out[i].usage_page, out[i].usage, out[i].bit, out[i].count));
+        assert_eq!(v, [(0x0D, 0x47, 0, 1), (0x0D, 0x42, 1, 1), (0x0D, 0, 2, 6), (1, 0x30, 8, 1), (1, 0x31, 24, 1), (9, 1, 40, 2)]);
+        assert_eq!((out[3].um, out[3].logical_max, out[5].logical_max), (105_000, 4095, 0xFFFF));
+        assert!(out[..6].iter().all(|f| f.app == 0x000D_0005));
     }
 
     #[test]

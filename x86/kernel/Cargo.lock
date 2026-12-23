@@ -747,6 +747,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-i2chid"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-nicdrv",
+ "haiku-touch",
+ "haiku-usb",
+]
+
+[[package]]
 name = "haiku-iwl"
 version = "0.1.0"
 dependencies = [
@@ -780,6 +790,7 @@ dependencies = [
  "haiku-gui",
  "haiku-hnet",
  "haiku-hwdb",
+ "haiku-i2chid",
  "haiku-iwl",
  "haiku-memcore",
  "haiku-messaggi",
@@ -802,6 +813,7 @@ dependencies = [
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
+ "haiku-touch",
  "haiku-trama",
  "haiku-uac",
  "haiku-unimem",
@@ -1044,6 +1056,13 @@ dependencies = [
 [[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-touch"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+]
 
 [[package]]
 name = "haiku-trama"

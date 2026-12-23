@@ -34,6 +34,31 @@ pub fn wake(d: Dev) {
     write(d.bus, d.dev, d.func, 0x04, read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
 }
 
+/// Riaccende il dispositivo se il firmware l'ha lasciato in risparmio (D3): stato D0 nella capacità 1.
+pub fn d0(d: Dev) {
+    let rd = |r| read(d.bus, d.dev, d.func, r);
+    if rd(4) >> 16 & 0x10 == 0 {
+        return;
+    }
+    let mut at = rd(0x34) as u8 & 0xFC;
+    for _ in 0..48 {
+        if at < 0x40 {
+            return;
+        }
+        let head = rd(at);
+        if head as u8 == 1 {
+            let pm = rd(at + 4);
+            if pm & 3 != 0 {
+                // Lo stato PME (bit 15) si cancella scrivendolo: non toccarlo.
+                write(d.bus, d.dev, d.func, at + 4, pm & 0xFFFF & !0x8003);
+                crate::blkdev::wait_until(10_000, || false);
+            }
+            return;
+        }
+        at = (head >> 8) as u8 & 0xFC;
+    }
+}
+
 /// Un dispositivo trovato: classe e sottoclasse PCI (es. 0x01/0x06 = AHCI).
 #[derive(Clone, Copy)]
 pub struct Dev {

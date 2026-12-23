@@ -99,12 +99,74 @@ impl Ps2 {
 
 /// Prossimo byte d'ingresso `(byte, mouse)`: porta PS/2, poi tastiere e mouse USB (`usbhid`).
 /// Senza controller PS/2 (Mac, PC recenti) lo stato vale 0xFF: non è un byte.
+///
+/// I pacchetti del mouse escono interi: quelli di dispositivi diversi non si mescolano.
 pub fn byte() -> Option<(u8, bool)> {
-    let st = unsafe { inb(STATUS) };
-    if st != 0xFF && st & 1 != 0 {
-        return Some((unsafe { inb(DATA) }, st & 0x20 != 0));
+    // SAFETY: solo il core 0 legge l'ingresso, e la funzione non rientra.
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(PACKET) };
+    let b = loop {
+        if p.out > 0 {
+            p.out -= 1;
+            break Some((p.b[(p.need - 1 - p.out) as usize], true));
+        }
+        let st = unsafe { inb(STATUS) };
+        if crate::usbhid::queued() || st == 0xFF || st & 1 == 0 {
+            break crate::usbhid::byte();
+        }
+        let b = unsafe { inb(DATA) };
+        let mouse = st & 0x20 != 0;
+        if !mouse || p.need == 0 {
+            break Some((b, mouse));
+        }
+        p.push(b);
+    };
+    if let Some((c, false)) = b {
+        crate::i2chid::typing(c);
     }
-    crate::usbhid::byte()
+    b
+}
+
+/// Pacchetto del mouse PS/2 in arrivo. Chi legge vuole sempre la rotella (4 byte): a un mouse, o a un
+/// touchpad in modo mouse, che ne manda 3 si aggiunge lo zero.
+struct Packet {
+    b: [u8; 4],
+    n: u8,
+    /// Byte che manda il mouse; 0 = i byte passano come arrivano.
+    len: u8,
+    need: u8,
+    /// Quanti byte di quello completo restano da dare.
+    out: u8,
+    /// Quando è arrivato l'ultimo: un pacchetto lasciato a metà si butta.
+    at: u64,
+}
+
+static mut PACKET: Packet = Packet { b: [0; 4], n: 0, len: 0, need: 0, out: 0, at: 0 };
+
+impl Packet {
+    fn push(&mut self, b: u8) {
+        let now = crate::timer::now_us();
+        if now.saturating_sub(self.at) > 200_000 {
+            self.n = 0;
+        }
+        self.at = now;
+        // Il primo byte ha sempre il bit 3: così ci si riallinea.
+        if self.n == 0 && b & 8 == 0 {
+            return;
+        }
+        self.b[self.n as usize] = b;
+        self.n += 1;
+        if self.n == self.len {
+            self.b[self.len as usize..].fill(0);
+            (self.n, self.out) = (0, self.need);
+        }
+    }
+}
+
+/// Da adesso i pacchetti del mouse sono di 4 byte; `wheel`: il mouse PS/2 ne manda già 4.
+pub fn packets(wheel: bool) {
+    // SAFETY: come in `byte`.
+    unsafe { PACKET = Packet { b: [0; 4], n: 0, len: if wheel { 4 } else { 3 }, need: 4, out: 0, at: 0 } };
+    crate::usbhid::set_wheel(true);
 }
 
 /// Evento per i giochi: clic del mouse (coordinate logiche) ed Esc.

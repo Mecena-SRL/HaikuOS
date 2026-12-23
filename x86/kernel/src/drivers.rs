@@ -186,6 +186,8 @@ pub fn boot() -> Boot {
     crate::wifi::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
+    // Touchpad, mouse e tastiere su I2C, dichiarati in ACPI.
+    crate::i2chid::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
     if up > 0 && cfg!(feature = "hotspot") {

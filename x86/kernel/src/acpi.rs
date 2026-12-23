@@ -185,6 +185,7 @@ pub fn suspend() -> bool {
     crate::apic::init();
     crate::snd::wake();
     crate::usbhid::wake();
+    crate::i2chid::wake();
     crate::wifi::wake();
     crate::smp::restart();
     crate::unimem::wake();

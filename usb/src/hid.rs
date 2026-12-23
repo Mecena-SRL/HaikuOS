@@ -64,10 +64,14 @@ pub fn layout(desc: &[u8]) -> Result<Layout, Error> {
 
 /// Come `layout`, per chi in un descrittore solo ha sia la tastiera sia il mouse (report con ID diversi).
 pub fn layouts(desc: &[u8]) -> Result<(Option<KbdLayout>, Option<MouseLayout>), Error> {
-    let (mut kbd, mut mouse) = (None, None);
     let mut f = [Field::default(); MAX_FIELDS];
     let n = parse(desc, &mut f).map_err(Error::Descriptor)?;
-    let f = &f[..n];
+    Ok(from_fields(&f[..n]))
+}
+
+/// Come `layouts`, dai campi già letti (`haiku_hid::parse`).
+pub fn from_fields(f: &[Field]) -> (Option<KbdLayout>, Option<MouseLayout>) {
+    let (mut kbd, mut mouse) = (None, None);
     // Il primo bit di un report con ID è dopo il byte dell'ID.
     let off = |x: &Field| x.bit + if x.report_id != 0 { 8 } else { 0 };
     let input = |x: &&Field| x.input && !x.constant;
@@ -107,7 +111,7 @@ pub fn layouts(desc: &[u8]) -> Result<(Option<KbdLayout>, Option<MouseLayout>), 
             }
         }
     }
-    Ok((kbd, mouse))
+    (kbd, mouse)
 }
 
 /// ID dei report di feature dichiarati (per la scoperta con GET_REPORT, sola lettura).

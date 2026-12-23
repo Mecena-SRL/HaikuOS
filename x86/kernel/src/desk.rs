@@ -111,8 +111,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     let wheel = init_ps2();
     let mut dec = Ps2::new();
-    dec.wheel = wheel;
-    crate::usbhid::set_wheel(wheel);
+    // La rotella può arrivare da USB o da un touchpad anche se il mouse PS/2 non ce l'ha.
+    dec.wheel = true;
+    crate::input::packets(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::apps::web::set_motore(&PAGINE);
     static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
@@ -224,6 +225,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
+    let mut finger = 0u8;
     let mut last_in = 0u64;
     // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
     let mut foto: Option<crate::usbptp::Import> = None;
@@ -269,6 +271,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         } else if voce.as_ref().is_some_and(|c| !c.busy()) {
             voce = None;
         }
+        let d_scale = d.scale.max(1);
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
@@ -305,6 +308,24 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 d.event(e);
                 moved = true;
             }
+        }
+        // Schermo a tocco: il puntatore va dov'è il dito (la scrivania prende spostamenti in pixel).
+        while let Some(t) = crate::i2chid::touched() {
+            let to = |v: u16, size: i32| ((v as i64 * (size as i64 - 1) + 32_767) / 65_535) as i32;
+            let step = |d: i32| (d * d_scale + d.signum() * 255) / 256;
+            let (dx, dy) = (step(to(t.x, d.w) - d.mx), step(to(t.y, d.h) - d.my));
+            if (dx, dy) != (0, 0) {
+                d.event(Event::Motion(dx, dy));
+            }
+            if t.buttons != finger {
+                finger = t.buttons;
+                d.event(Event::Button { left: finger & 1 != 0, right: finger & 2 != 0, middle: false });
+            }
+            if t.wheel != 0 {
+                d.event(Event::Wheel(t.wheel as i32));
+            }
+            last_in = timer::now_us();
+            moved = true;
         }
         // Tasti dal terminale; Esc può essere l'inizio di una sequenza: si aspettano 5 ms di quiete.
         if fo.is_none() {

@@ -46,7 +46,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub fatti (SuperSpeed solo su xHCI) |
-| Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
+| Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid scritto (sotto), Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
 
@@ -169,6 +169,18 @@ Crate `sdhci/` (sans-io, 6 test con un controller e due schede software) e `x86/
 - **Una scheda SD vuota non diventa mai da sola il disco dei dati** (`kfs.rs`): potrebbe essere quella della fotocamera. Dall'app Dischi si può scegliere.
 - **Provato** in QEMU con `x86/scripts/test-sd.sh`. **Non provato**: hardware vero, eMMC fuori dal modello.
 - **Manca**: UHS-I e HS200 (1,8 V e taratura), scheda infilata dopo l'avvio, TRIM, lettori non PCI (ACPI, device tree).
+
+## Touchpad dei portatili: HID su I2C (23/12/2026)
+
+Crate `i2chid/` (controller e protocollo, sans-io), `touch/src/pad.rs` (gesti), `aml/` (ricerca) e `x86/kernel/src/i2chid.rs`. Fatti da Linux 7.4 (`drivers/hid/i2c-hid/`, `drivers/i2c/busses/i2c-designware-*`, `drivers/mfd/intel-lpss*`, `drivers/acpi/acpi_apd.c`, `pinctrl-amd.h`; GPL-2.0: solo fatti) e dalla specifica Microsoft HID over I2C 1.0.
+
+- **Ricerca**: `aml` trova i dispositivi con `_CID` PNP0C50, esegue gli `_INI` dalla radice in giù (molti portatili decidono lì nome e indirizzo), legge `_DSM` e `_CRS`, accende `_PR0` e `_PS0`. `CondRefOf(\_OSI)` ora risponde di sì: prima le tabelle credevano di stare su un Windows del 2000.
+- **Controller**: DesignWare di Intel (190 ID PCI, da Skylake in poi, e i nomi ACPI da Haswell) e di AMD (AMDI0010, AMD0010, HYGO0010), con i tempi del firmware se li dà. Dietro la corazza dei registri: niente DMA.
+- **Senza interrupt**: si chiede ogni 7 ms con dita sopra, ogni 20 a riposo; su AMD si legge il livello del piedino e si chiede solo quando c'è qualcosa. Un trasferimento parte e si raccoglie al giro dopo; accensione e reset (circa 0,3 s) non rallentano l'avvio.
+- **Gesti**: puntatore con accelerazione in millimetri veri, scorrimento a due dita, tocco con uno, due e tre dita (sinistro, destro, centrale), tocco e trascina, superficie che si schiaccia, palmo e tocchi mentre si scrive ignorati. Schermi a tocco (`touch/src/screen.rs`): tocco, trascina, tocco lungo (destro), due dita per scorrere. Un touchpad senza modo di precisione funziona da mouse; anche mouse e tastiere su I2C.
+- **Rotella**: prima quella USB funzionava solo se c'era anche un mouse PS/2 con rotella. Ora sempre, e i pacchetti di dispositivi diversi non si mescolano (`input.rs`).
+- **Provato**: 10 test contro un controller e un chip finti che controllano l'ordine di ogni registro, 9 sui gesti, 4 sull'AML; in QEMU solo la ricerca (`x86/scripts/test-touchpad.sh`), che non emula il controller. **Mai su un portatile vero.**
+- **Manca**: tocchi nelle app a schermo intero e con lo schermo ruotato, `AMDI0019` (bus condiviso col processore di sicurezza), Bay Trail e Cherry Trail, risveglio dal touchpad, regolazioni nelle Impostazioni.
 
 ## Interrupt ARM64: GICv3 (23/12/2026)
 
