@@ -17,8 +17,8 @@ pub const ADRENO: &str = "gpu-adreno";
 pub const AR: &str = "wifi-ar9271";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
-/// veri dietro i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 24] = [
+/// veri dietro i collegamenti `nvidia/gp10x/...` di `WHENCE`, uno solo di quelli uguali (vedi docs/gpu-nvidia.md).
+const LIST: [(&str, &str, usize, &str); 49] = [
     // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
     (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
     (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
@@ -32,8 +32,12 @@ const LIST: [(&str, &str, usize, &str); 24] = [
     (NVIDIA, "gm200/gr/gpccs_bl.bin", 576, "a18dab9e2ffebb7a599e0970ce64d886ff89cc75119d525f516362f94073a548"),
     (NVIDIA, "gp102/acr/bl.bin", 1280, "43952cb09daae998ffa40b215960130b27000b50712c4b97c947a5b1233013d0"),
     (NVIDIA, "gp102/acr/ucode_load.bin", 17152, "19c1a42ff984729a0b5be59fa678350e18ca77eb81cf50deea908d365b89ad08"),
+    (NVIDIA, "gp102/gr/fecs_data.bin", 2256, "c8816970af174a4f5f8d80339fc3cfc0125bdae8d3421d74f3409a9194279e62"),
     (NVIDIA, "gp102/gr/fecs_inst.bin", 20927, "fd33e99a986e4fcfc9fb3b85dda08de88e45b7ee5391dfbe4b0ffef2367c0625"),
+    (NVIDIA, "gp102/gr/fecs_sig.bin", 192, "a966e2545136766571dea09aa168877b78068b10a236536978e0e96ab250bea4"),
+    (NVIDIA, "gp102/gr/gpccs_data.bin", 1832, "1a5763297ee55fd4cc723e76e287ce15262ae4d9fc11ff64f9134739949b4ed1"),
     (NVIDIA, "gp102/gr/gpccs_inst.bin", 13307, "1cbfd1c2ac1ab3713c0efd3562fe8056fb68894c27bdf680227d1999efeed003"),
+    (NVIDIA, "gp102/gr/gpccs_sig.bin", 192, "981957cd0b52f57b58682c57e7f1ff38c000c9c291288161fb73e8dc95dd917e"),
     (NVIDIA, "gp102/gr/sw_bundle_init.bin", 7680, "3dbca01bf0c529a75953de5c123abe9abbb4c2e5169dd4e601528ae77a9a60e1"),
     (NVIDIA, "gp102/gr/sw_ctx.bin", 6216, "39add5e43270000b8c74b33f4fef956d784200d19d48a668852af0c2ec84bb94"),
     (NVIDIA, "gp102/gr/sw_method_init.bin", 12288, "c0b3006f84d8956af2655e0db46477f352dd0ef01b955568f788830e48d71539"),
@@ -42,10 +46,31 @@ const LIST: [(&str, &str, usize, &str); 24] = [
     (NVIDIA, "gp102/sec2/desc-1.bin", 656, "5fe23a67c17572c69c4e8298c429ca4cccf87c46fa168908f475fd5be5bd07f1"),
     (NVIDIA, "gp102/sec2/image-1.bin", 109568, "2aacee56732287a6b4876cf9d2843df72f43109f9ebd51fcf95b6168beec7998"),
     (NVIDIA, "gp102/sec2/sig-1.bin", 192, "adc6c5e04a9cbee7e9ff4e5374777a196211a7fbed95127bb8630c9e5f074933"),
+    (NVIDIA, "gp104/gr/fecs_data.bin", 2576, "b7508ddae1c35567e2b527bb94f33c39bcb5d81cc87df5b5b33ca36efb751607"),
+    (NVIDIA, "gp104/gr/fecs_inst.bin", 22760, "02a13d57a40f5cbab0337cf3204ba12e1cec62ab29141a655858612188d735a2"),
+    (NVIDIA, "gp104/gr/fecs_sig.bin", 192, "0fa393369a08717acb0127ccd0b86f8a132d81020672bc35ab73ce196ba12a77"),
+    (NVIDIA, "gp104/gr/gpccs_data.bin", 1832, "6677ddbea50f4d62fd92fa233614ffe725272c709e48498daa29cbb048bd72c8"),
+    (NVIDIA, "gp104/gr/gpccs_sig.bin", 192, "60664f45bac0a35282dc575154aee4fbfb6ab9dd436b21beb46b887da743a448"),
     (NVIDIA, "gp106/gr/fecs_data.bin", 2256, "e0337258d5a87724371c7ebf7bb3e9aa64f7c6c881385e6ffca1f76528fd58de"),
     (NVIDIA, "gp106/gr/fecs_sig.bin", 192, "969fcc6f389c1cdf7494d85a773bada9b57dbe56ad53b1787c3d4668e0b88762"),
     (NVIDIA, "gp106/gr/gpccs_data.bin", 1832, "abf57dd5adc57bea429715aa7bf155e4d4832c305637a9810a02431c06886c21"),
     (NVIDIA, "gp106/gr/gpccs_sig.bin", 192, "f16db4d7abeff7a14ded71f76a9ae1a5b4a1bce698c0216c126e293b3c27e7a4"),
+    (NVIDIA, "gp107/gr/fecs_bl.bin", 576, "991184326bea2ad1613c4b49f3e5e8657f97cfee98ee14a7b413ba444ed4624c"),
+    (NVIDIA, "gp107/gr/fecs_data.bin", 2756, "33aa4d49aab5d9017eaab5ff3b715cba412a77314da2127cc124b8aff33bec97"),
+    (NVIDIA, "gp107/gr/fecs_inst.bin", 22879, "52e486ec0cf3a19439c64d54849db87a0e2c37452ac58b29a5851a1944b433b3"),
+    (NVIDIA, "gp107/gr/fecs_sig.bin", 192, "c3411c772127c16216e2d0184887eb970388e1780bfdbd43bed5a5de1df11438"),
+    (NVIDIA, "gp107/gr/gpccs_bl.bin", 576, "7907ccda17d2978119339834b9170571fba1b14a9e9f862a36745b2a70fbca92"),
+    (NVIDIA, "gp107/gr/gpccs_data.bin", 2100, "a4152cbec419865177bb7c85b3fa4c7576c88344d6c86164e2da19d42f490d42"),
+    (NVIDIA, "gp107/gr/gpccs_inst.bin", 12587, "3e78df90bfabc84fd44d3414ae19d8037dbbc94c21549d79672ed1cd8bae93ae"),
+    (NVIDIA, "gp107/gr/gpccs_sig.bin", 192, "8de77580276114573ac4ed3792f26c359a345a019bdcc97cd1c2e8e0e00cdfdb"),
+    (NVIDIA, "gp107/gr/sw_ctx.bin", 6000, "d4a728eb3c6fefad7b8abf7e49540e6c221508eb02524b671cdc33396c8351ad"),
+    (NVIDIA, "gp107/gr/sw_nonctx.bin", 2496, "39d87115cb914368f5dab77ce5c7020179be0c0b436c15ce79ef0631fb545c2f"),
+    (NVIDIA, "gp108/gr/fecs_data.bin", 2248, "72080762ca89878428ea4762f4eea4ceecbe738ad213056cef5479226283c708"),
+    (NVIDIA, "gp108/gr/fecs_inst.bin", 21161, "29a37287179d5d3342947c20df36b6db439fd3f6f5176fa14ef423ca253a5fbb"),
+    (NVIDIA, "gp108/gr/fecs_sig.bin", 192, "32774fb891b355166730a0d2a0823cf67277be459624f4889be9057a310511f6"),
+    (NVIDIA, "gp108/gr/gpccs_data.bin", 2092, "58875da3fe090e081381a7d6a905aaeb9c33288da2e921b4612a51a66545b9a8"),
+    (NVIDIA, "gp108/gr/gpccs_inst.bin", 13095, "c53be00c6d6bb632cbcc35891d22b303a0a327ecf148e1df44e2ca792f2d213c"),
+    (NVIDIA, "gp108/gr/gpccs_sig.bin", 192, "a52bd9737ec7b048dd827b52ad7c735f7000b4edbcde209151b6a6e89f772018"),
 ];
 
 fn archive() -> Option<&'static [u8]> {
