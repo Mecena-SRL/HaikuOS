@@ -44,7 +44,7 @@ fn main() {
             fn dump(c: &web::js::vm::Code, d: usize) {
                 println!("{:d$}-- {:?} registri {} parametri {}", "", c.name.as_ref().map(|n| n.as_str().to_string()), c.nregs, c.nparams);
                 for (i, o) in c.ops.iter().enumerate() { println!("{:d$}{i:4} {o:?}", ""); }
-                for f in &c.fns { dump(f, d + 4); }
+                for f in c.fns.iter().filter_map(|f| f.code.get()) { dump(f, d + 4); }
             }
             if let Ok((c, _)) = it.compile(Interp::source(&s, &f), web::js::parse::Goal::Script, None) { dump(&c, 0); }
             continue;

@@ -1,17 +1,18 @@
 //! La macchina a registri. Una chiamata fra funzioni JavaScript non usa la pila di Rust: i quadri stanno in
 //! `Interp::frames`, così la ricorsione ha un limite sicuro e generatori e `async` si sospendono staccando il
 //! loro quadro.
-use super::compile::KON;
-use super::parse::{Dk, ARROW, ASYNC, CLASS, DERIVED, GEN, MAPPED, METHOD, MODULE, M_FN, M_GET, PLAIN, STRICT};
+use super::compile::{self, Around, KON};
+use super::parse::{Later, ARROW, ASYNC, CLASS, DERIVED, GEN, MAPPED, METHOD, MODULE, M_FN, M_GET, PLAIN, STRICT};
 use super::regex::Regex;
 use super::value::*;
 use super::{strict_eq, Interp, Key, Native, Res};
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::mem::{swap, take};
 
 /// Bit di `Code::fl` oltre a quelli del parser: servono tutti gli argomenti, non solo i parametri.
@@ -210,6 +211,8 @@ pub struct Source {
     pub value: bool,
     /// Codice del motore: non si mostra.
     pub hidden: bool,
+    /// Il testo usa `f.arguments`: le funzioni semplici tengono da parte i loro argomenti.
+    pub old: Cell<bool>,
     /// Variabili importate: ambiente e posto.
     pub imps: RefCell<Vec<(O, u16)>>,
     pub meta: Cell<Option<O>>,
@@ -226,30 +229,42 @@ pub struct Handler {
     pub fin: bool,
 }
 
-/// Gli ambiti visibili da un `eval` diretto, dal più interno.
-pub struct EvalScope {
-    pub scopes: Vec<OpenScope>,
+/// Un punto da cui il codice che verrà vede le variabili intorno: un `eval` diretto, o una riga dove ci si può fermare.
+pub struct Site {
+    pub scope: Rc<Around>,
+    /// I bit della funzione che lo contiene.
     pub fl: u16,
     /// Per `Op::Step`.
     pub line: u32,
 }
-pub struct OpenScope {
-    pub names: Vec<(Str, u16, Dk)>,
-    /// Ha un ambiente suo.
-    pub env: bool,
-    pub with: bool,
-    /// Le `var` si fermano qui: 1 = funzione, 2 = programma.
-    pub top: u8,
+
+/// Una funzione del testo. Il suo codice nasce alla prima chiamata: in una pagina quasi tutte non servono mai.
+pub struct Fun {
+    pub fl: u16,
+    /// `length`
+    pub len: u16,
+    pub name: Option<Str>,
+    pub src: Rc<Source>,
+    pub start: u32,
+    pub end: u32,
+    pub code: OnceCell<Rc<Code>>,
+    /// Come farlo: da dove rileggerla e gli ambiti intorno.
+    pub later: Cell<Option<Box<(Later, Rc<Around>)>>>,
+}
+impl Fun {
+    pub fn text(&self) -> &str {
+        self.src.text.get(self.start as usize..self.end as usize).unwrap_or("")
+    }
 }
 
 pub struct Code {
     pub ops: Vec<Op>,
     pub k: Vec<Value>,
     pub keys: Vec<Str>,
-    pub fns: Vec<Rc<Code>>,
+    pub fns: Vec<Rc<Fun>>,
     pub regex: Vec<Rc<Regex>>,
     pub strs: Vec<(Vec<Option<Str>>, Vec<Str>)>,
-    pub evals: Vec<Rc<EvalScope>>,
+    pub evals: Vec<Site>,
     pub tries: Vec<Handler>,
     /// Variabili globali da creare all'inizio e il loro tipo (vedi `Interp::globals`).
     pub globals: Vec<(Str, u8)>,
@@ -261,13 +276,10 @@ pub struct Code {
     pub strict: Vec<(u32, u32)>,
     pub nregs: u16,
     pub nparams: u16,
-    /// `length` della funzione
-    pub len: u16,
     pub fl: u32,
     pub name: Option<Str>,
     pub src: Rc<Source>,
     pub start: u32,
-    pub end: u32,
 }
 
 /// Dove va il risultato di un quadro.
@@ -1587,6 +1599,7 @@ impl Interp {
             let code = match &self.heap[o].kind {
                 Kind::Func { code, env, .. } => {
                     let (code, env) = (code.clone(), *env);
+                    let code = self.made(&code)?;
                     self.enter(o, code, env, this, args, nt, ret)?;
                     return Ok(Go::Frame);
                 }
@@ -1783,9 +1796,18 @@ impl Interp {
         r
     }
 
+    /// Il codice di una funzione: la prima volta si compila.
+    fn made(&mut self, f: &Fun) -> Result<Rc<Code>, Value> {
+        if let Some(c) = f.code.get() {
+            return Ok(c.clone());
+        }
+        let lim = self.limit();
+        let c = compile::later(f, &mut self.atoms, lim).map_err(|e| self.syntax_error(&e))?;
+        Ok(f.code.get_or_init(|| c).clone())
+    }
     /// Una funzione JavaScript nuova.
-    pub(super) fn closure(&mut self, code: Rc<Code>, env: Option<O>) -> O {
-        let fl = code.fl as u16;
+    pub(super) fn closure(&mut self, code: Rc<Fun>, env: Option<O>) -> O {
+        let fl = code.fl;
         let proto = match (fl & ASYNC != 0, fl & GEN != 0) {
             (false, false) => self.p.function,
             (true, false) => self.p.async_function,
@@ -1889,9 +1911,9 @@ impl Interp {
         }
     }
     /// Un modulo importato resta vivo con chi lo usa.
-    pub(super) fn mark_code(c: &Code, st: &mut Vec<O>) {
-        st.extend(c.src.imps.borrow().iter().map(|x| x.0));
-        st.extend(c.src.meta.get());
+    pub(super) fn mark_source(s: &Source, st: &mut Vec<O>) {
+        st.extend(s.imps.borrow().iter().map(|x| x.0));
+        st.extend(s.meta.get());
     }
 }
 

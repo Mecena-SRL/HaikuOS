@@ -12,12 +12,13 @@ fn make<const FL: u16>(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
         ps += it.to_str(p)?.as_str();
     }
     let body = body.map_or(Ok(Str::from("")), |b| it.to_str(b))?;
-    let (f, text) = match parse::function(&ps, body.as_str(), FL, &mut it.atoms, it.floor) {
+    let lim = it.limit();
+    let (f, text) = match parse::function(&ps, body.as_str(), FL, &mut it.atoms, lim) {
         Ok(x) => x,
         Err(e) => return Err(it.syntax_error(&e)),
     };
     let src = Rc::new(Source { value: true, ..Interp::source(&text, "anonymous") });
-    let code = match compile::compile(f, &mut it.atoms, src, None, it.floor) {
+    let code = match compile::compile(f, &mut it.atoms, src, None, lim) {
         Ok(c) => c,
         Err(e) => return Err(it.syntax_error(&e)),
     };
@@ -68,7 +69,7 @@ pub fn to_string(it: &mut Interp, t: &Value, _: &[Value]) -> Res {
     let Some(o) = t.obj().filter(|_| it.is_callable(t)) else { return it.fail("TypeError", "Function.prototype.toString requires that 'this' be a Function") };
     if let Kind::Func { code, .. } = &it.heap[o].kind {
         if !code.src.hidden {
-            return Ok(code.src.text.get(code.start as usize..code.end as usize).unwrap_or("").into());
+            return Ok(code.text().into());
         }
     }
     // un nome che non si può scrivere (`$&`) si salta
