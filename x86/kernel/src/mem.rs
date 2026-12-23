@@ -149,12 +149,12 @@ pub fn free_pages(addr: u64, order: usize) {
     with_phys(|p| p.free((addr >> 12) as usize, order));
 }
 
-/// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Heap` (first-fit, con fusione).
+/// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Arena`.
 const HEAP_SIZE: usize = 2 << 20;
 #[repr(align(16))]
 struct HeapMem([u8; HEAP_SIZE]);
 static mut HEAP_MEM: HeapMem = HeapMem([0; HEAP_SIZE]);
-static mut HEAP: haiku_memcore::Heap = haiku_memcore::Heap::new();
+static mut HEAP: haiku_memcore::Arena = haiku_memcore::Arena::new();
 
 /// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 64 MB in su ci sono
 /// il buffer di lavoro del framebuffer (64..97 MB) e l'heap grande (128 MB in su).
@@ -224,17 +224,15 @@ pub fn big_heap() -> bool {
     ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE)
 }
 
-/// Byte liberi nel heap del kernel.
-pub fn heap_free() -> usize {
-    unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
+/// Il contatore dei byte liberi nel heap del kernel.
+pub fn heap_counter() -> &'static core::sync::atomic::AtomicUsize {
+    // SAFETY: un atomico in memoria statica, scritto solo come tale.
+    unsafe { &*core::ptr::addr_of!(HEAP.free) }
 }
 
-/// Come `heap_free`, contando mentre nessun altro processore alloca.
-pub fn heap_room() -> usize {
-    heap_lock();
-    let n = heap_free();
-    heap_unlock();
-    n
+/// Byte liberi nel heap del kernel.
+pub fn heap_free() -> usize {
+    heap_counter().load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le
@@ -330,9 +328,29 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
             unsafe { *(p as *mut usize) = f.free };
             (f.free, f.count) = (p as usize, f.count + 1);
         } else {
-            unsafe { heap.dealloc(p as usize, l.size()) };
+            unsafe { heap.dealloc(p as usize, l.size(), l.align()) };
         }
         heap_unlock();
+    }
+
+    /// Se le pagine dopo sono libere il blocco cresce dov'è: chi raddoppia una tabella grande non ne tiene due.
+    unsafe fn realloc(&self, p: *mut u8, l: core::alloc::Layout, size: usize) -> *mut u8 {
+        heap_lock();
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        let done = heap.contains(p as usize) && unsafe { heap.resize(p as usize, l.size(), size, l.align()) };
+        heap_unlock();
+        if done {
+            return p;
+        }
+        // SAFETY: come nella versione di serie.
+        unsafe {
+            let new = self.alloc(core::alloc::Layout::from_size_align_unchecked(size, l.align()));
+            if !new.is_null() {
+                core::ptr::copy_nonoverlapping(p, new, size.min(l.size()));
+                self.dealloc(p, l);
+            }
+            new
+        }
     }
 }
 

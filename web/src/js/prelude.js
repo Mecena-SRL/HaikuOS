@@ -974,10 +974,29 @@ const copyOf = (v, seen) => {
 
 const since = () => now() - $.origin();
 const marks = [];
-const entry = (name, entryType, startTime, duration, detail = null) => {
-  const e = { name: `${name}`, entryType, startTime, duration, detail };
+class PerformanceEntry {
+  constructor(v) {
+    for (const k in v) this[k] = v[k];
+  }
+  toJSON() {
+    return { ...this };
+  }
+}
+class PerformanceMark extends PerformanceEntry {
+  constructor(name, o) {
+    super({ name: `${name}`, entryType: "mark", startTime: o?.startTime ?? since(), duration: 0, detail: o?.detail ?? null });
+  }
+}
+class PerformanceMeasure extends PerformanceEntry {}
+class PerformanceResourceTiming extends PerformanceEntry {}
+class PerformanceNavigationTiming extends PerformanceResourceTiming {}
+for (const value of [PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceResourceTiming, PerformanceNavigationTiming]) defineProperty(G, value.name, { value, writable: true, configurable: true });
+const noted = (e) => {
   marks.push(e);
   return e;
+};
+const forget = (type) => (name) => {
+  for (let i = marks.length; i-- > 0;) if (marks[i].entryType === type && (name === undefined || marks[i].name === `${name}`)) marks.splice(i, 1);
 };
 /** I momenti del caricamento della pagina, contati da `from`. */
 const loading = (from, born) => {
@@ -988,7 +1007,7 @@ const loading = (from, born) => {
 };
 const opening = () => {
   const t = loading($.origin(), 0.1);
-  return { name: G.location?.href, entryType: "navigation", startTime: 0, duration: t.loadEventEnd, initiatorType: "navigation", type: "navigate", nextHopProtocol: "h2", redirectCount: 0, workerStart: 0, activationStart: 0, serverTiming: [], ...t, toJSON() { return { ...this }; } };
+  return new PerformanceNavigationTiming({ name: G.location?.href, entryType: "navigation", startTime: 0, duration: t.loadEventEnd, initiatorType: "navigation", type: "navigate", nextHopProtocol: "h2", redirectCount: 0, workerStart: 0, activationStart: 0, serverTiming: [], ...t });
 };
 const entries = () => [...G.document ? [opening()] : [], ...marks];
 const at = (k, def) => {
@@ -1015,10 +1034,10 @@ defineProperty(G, "performance", { writable: true, enumerable: true, configurabl
     return $.origin();
   },
   now: since,
-  mark: (name, o) => entry(name, "mark", o?.startTime ?? since(), 0, o?.detail),
+  mark: (name, o) => noted(new PerformanceMark(name, o)),
   measure(name, a, b) {
-    const o = isObj(a) ? a : { start: a, end: b }, from = at(o.start, 0), to = at(o.end, since());
-    return entry(name, "measure", from, o.duration ?? to - from, o.detail);
+    const o = isObj(a) ? a : { start: a, end: b }, startTime = at(o.start, 0), to = at(o.end, since());
+    return noted(new PerformanceMeasure({ name: `${name}`, entryType: "measure", startTime, duration: o.duration ?? to - startTime, detail: o.detail ?? null }));
   },
   get timing() {
     const o = $.origin();
@@ -1028,10 +1047,8 @@ defineProperty(G, "performance", { writable: true, enumerable: true, configurabl
   getEntries: entries,
   getEntriesByType: (t) => entries().filter((e) => e.entryType === t),
   getEntriesByName: (n) => entries().filter((e) => e.name === n),
-  clearMarks() {
-    marks.length = 0;
-  },
-  clearMeasures() {},
+  clearMarks: forget("mark"),
+  clearMeasures: forget("measure"),
   clearResourceTimings() {},
   setResourceTimingBufferSize() {},
   toJSON: () => ({ timeOrigin: $.origin() }),
