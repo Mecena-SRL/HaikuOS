@@ -1301,7 +1301,9 @@ impl Pool {
         for id in done {
             let h = self.heads.get_mut(&id).unwrap();
             let root = h.tree.as_ref().and_then(|t| t.root_ptr());
-            if root.map(|p| p.key()) != h.info.root.map(|p| p.key()) {
+            // Tutto il puntatore: una radice riscritta nella stessa transazione può cadere sullo stesso posto
+            // di prima, e cambia solo l'impronta.
+            if root != h.info.root {
                 h.info.root = root;
                 h.info_dirty = true;
             }
