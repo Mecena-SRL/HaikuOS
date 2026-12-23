@@ -365,12 +365,25 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
+                    crate::usbvol::reset(&mut d.fs);
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::library_read("Tables").and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);
                     console::puts(if t.is_empty() { "[tavoli] nuovi\n" } else { "[tavoli] ritrovati\n" });
                 }
+            }
+        }
+        // Chiavette USB collegate o staccate: un passo per giro, a scrivania aperta.
+        if !locked {
+            let (gen, now_min) = (d.fs.gen, d.now_min());
+            if let Some((title, body)) = crate::usbvol::step(&mut d.fs, now_min) {
+                d.notify(haiku_desk::app::AppKind::Files, &title, &body);
+                moved = true;
+            }
+            if d.fs.gen != gen {
+                d.invalidate();
+                moved = true;
             }
         }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega

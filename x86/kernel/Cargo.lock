@@ -663,6 +663,10 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-fatfs"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-fotocamera"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +743,7 @@ dependencies = [
  "haiku-disks",
  "haiku-elfload",
  "haiku-engine",
+ "haiku-fatfs",
  "haiku-fusion",
  "haiku-gpu",
  "haiku-gpudrv",

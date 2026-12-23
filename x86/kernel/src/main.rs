@@ -57,6 +57,7 @@ mod usbradio;
 mod usbhid;
 mod usbsnd;
 mod usbatom;
+mod usbvol;
 mod uart;
 mod uvc;
 mod bce;

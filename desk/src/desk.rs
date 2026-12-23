@@ -1301,6 +1301,13 @@ impl Desk {
     }
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        let file = match file {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta) => match self.locale(f) {
+                None => return 0,
+                c => c,
+            },
+            f => f,
+        };
         // Server e Dischi cambiano il sistema: serve un amministratore confermato da poco.
         if matches!(k, AppKind::Server | AppKind::Disks) && !core::mem::take(&mut self.admin_pass) && !self.admin_ok() {
             self.admin_sel = self.admins().iter().position(|&u| u == self.uid).unwrap_or(0);
@@ -1405,8 +1412,28 @@ impl Desk {
         self.wins.iter().any(|w| w.app.kind() == k && w.id != id)
     }
 
+    /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
+    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    fn locale(&mut self, f: Id) -> Option<Id> {
+        if !self.fs.is_remote(f) {
+            return Some(f);
+        }
+        let now = self.now_min();
+        match self.fs.local(f, now) {
+            Ok(c) => {
+                self.notify(AppKind::Files, "Copia in Download", &format!("{}: la chiavetta è in sola lettura", self.fs.node(c).name));
+                Some(c)
+            }
+            Err(e) => {
+                self.notify(AppKind::Files, "File non aperto", &format!("{}: {}", self.fs.node(f).name, e));
+                None
+            }
+        }
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        let Some(f) = self.locale(f) else { return };
         // Un'app installata parte; dal Cestino no: prima si rimette a posto.
         if let Some(n) = crate::pacchetti::di(&self.fs, f) {
             if self.fs.node(f).parent == self.fs.trash {
