@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Scrive src/vk.rs dal registro pubblico di Vulkan: solo i tipi, le costanti e le firme che i sorgenti qui accanto nominano, e la
-tabella delle funzioni `vk...` che definiscono.
+"""Scrive src/vk.rs dal registro pubblico di Vulkan: solo i tipi, le costanti e le firme che i sorgenti qui accanto nominano, la tabella
+delle funzioni `vk...` che definiscono, e come sono fatti i formati.
 
   vk.py [vk.xml]     (nel pacchetto libvulkan-dev; Khronos Group, Apache-2.0 OR MIT)"""
 import os, re, sys
@@ -117,9 +117,20 @@ testa = """//! Generato da `vk.py` dal registro pubblico di Vulkan (vk.xml, Khro
 use std::ffi::{c_char, c_ulong, c_void};
 
 """
+def formato(f):
+    """Numero, byte, da che bit comincia ogni canale e quanti ne ha, che numeri sono. Solo quelli coi pixel sciolti e un tipo solo."""
+    pezzi = [(c.get('name'), c.get('bits'), c.get('numericFormat')) for c in f.findall('component')]; n = f.get('name')
+    if f.get('compressed') or f.get('chroma') or 'X6' in n or 'X4' in n or len({p[2] for p in pezzi}) != 1 or {p[0] for p in pezzi} - set('RGBAD') or len(pezzi) > 4: return
+    da, posti = 0, {}
+    # Quelli impacchettati si scrivono dal bit più alto, gli altri dal primo byte.
+    for nome, bit, _ in reversed(pezzi) if f.get('packed') else pezzi: posti['R' if nome == 'D' else nome] = (da, int(bit)); da += int(bit)
+    numeri = 'EFLOAT' if n.startswith('VK_FORMAT_E5') else pezzi[0][2]
+    if numeri not in ('FIXED5',) and da <= 128: return n, f"    ({valori_f[n]}, {f.get('blockSize')}, [{', '.join(str(posti.get(c, (0, 0))) for c in 'RGBA')}], \"{numeri}\"),\n"
+valori_f = {n: v[1] for n, v in costanti.items() if v and v[0] == 'VkFormat'}
+formati = 'pub static FORMATI: &[(VkFormat, u8, [(u8, u8); 4], &str)] = &[\n' + ''.join(r[1] for r in map(formato, R.findall('formats/format')) if r and r[0] in valori_f) + '];\n'
 tabella = 'pub type Funzione = unsafe extern "system" fn();\n/// Le nostre funzioni, in ordine di nome.\npub static COMANDI: &[(&str, Funzione)] = &[\n' + ''.join(
     f'    ("{n}", unsafe {{ std::mem::transmute::<PFN_{n}, Funzione>({dove}) }}),\n' for n, dove in nostre) + '];\n'
-open(QUI + '/src/vk.rs', 'w').write(testa + '\n'.join(sorted(valori) + sorted(r for r in righe if r.startswith('pub type')) + sorted(r for r in righe if not r.startswith('pub type')) + firme) + '\n' + tabella)
+open(QUI + '/src/vk.rs', 'w').write(testa + '\n'.join(sorted(valori) + sorted(r for r in righe if r.startswith('pub type')) + sorted(r for r in righe if not r.startswith('pub type')) + firme) + '\n' + tabella + formati)
 estensioni = {x.get('name') for x in R.findall('extensions/extension')}
 manca = [n for n in nomi if n not in tipi and n not in costanti and n not in comandi and n not in estensioni and re.match(r'(vk[A-Z]|Vk[A-Z]|VK_[A-Z])', n) and n != 'vkGetPhysicalDevice']
 print(len(valori), 'costanti,', len(righe), 'tipi,', len(firme), 'firme' + (f"; sconosciuti: {' '.join(sorted(manca))}" if manca else ''))

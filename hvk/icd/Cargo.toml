@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 haiku-gpu = { path = "../../hgpu" }
 hvk = { path = ".." }
+h3d = { path = "../../h3d" }
 
 [workspace]
 

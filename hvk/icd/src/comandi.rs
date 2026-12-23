@@ -7,13 +7,13 @@ use crate::programmi::Pipeline;
 use crate::vk::*;
 use crate::{butta, di, fila, nuovo, Ali, CARICATORE};
 use haiku_gpu::hal::Pipe;
-use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI, PARAMETRI, TAVOLA};
+use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI, TAVOLA};
 use std::ffi::c_void;
 
 /// Un passo fatto dal processore, quando i comandi prima sono finiti.
 pub type Ospite = Box<dyn Fn(&Dispositivo) + Send + Sync>;
 pub enum Passo {
-    Lancio { pipe: Pipe, params: [u32; PARAMETRI], fili: u32 },
+    Lancio { pipe: Pipe, params: [u32; 16], fili: u32 },
     /// Quanti blocchi sono lo dice la memoria, al momento di partire.
     LancioDa { pipe: Pipe, tavola: u32, blocco: u32, da: u64 },
     Copia { da: u64, a: u64, n: u64 },
@@ -94,12 +94,12 @@ pub unsafe extern "system" fn vkResetCommandBuffer(c: VkCommandBuffer, _: VkComm
     comandi(c).vuota();
     VK_SUCCESS
 }
-unsafe fn comandi<'a>(c: VkCommandBuffer) -> &'a mut Comandi {
+pub unsafe fn comandi<'a>(c: VkCommandBuffer) -> &'a mut Comandi {
     di(c as u64)
 }
 
 impl Comandi {
-    fn d(&self) -> &Dispositivo {
+    pub fn d(&self) -> &'static Dispositivo {
         // SAFETY: il dispositivo vive più dei suoi comandi.
         unsafe { &*self.d }
     }
@@ -111,7 +111,7 @@ impl Comandi {
         debug_assert!(self.raccolta != 0);
     }
     /// `n` parole che vivono quanto i comandi: da che parola, e dove scriverle.
-    fn scrivi(&mut self, v: &[u32]) -> u32 {
+    pub fn scrivi(&mut self, v: &[u32]) -> u32 {
         let n = v.len() as u32;
         if self.usate + n > PEZZO {
             match self.d().prendi(PEZZO as u64 * 4) {
@@ -207,7 +207,7 @@ pub unsafe extern "system" fn vkCmdDispatch(c: VkCommandBuffer, x: u32, y: u32, 
 pub unsafe extern "system" fn vkCmdDispatchBase(c: VkCommandBuffer, bx: u32, by: u32, bz: u32, x: u32, y: u32, z: u32) {
     let c = comandi(c);
     let (tavola, p) = (c.tavola(1), &*c.legato[1].pipeline);
-    lanci(p.blocco, [bx, by, bz], [x, y, z], &mut |[bx, by, bz], [x, y, z], fili| c.passi.push(Passo::Lancio { pipe: p.pipe, params: [tavola, x, y, z, bx, by, bz], fili }));
+    lanci(p.blocco, [bx, by, bz], [x, y, z], &mut |[bx, by, bz], [x, y, z], fili| c.passi.push(Passo::Lancio { pipe: p.pipe, params: [tavola, x, y, z, bx, by, bz, 0, 0, 0, 0, 0, 0, 0, 0, 0], fili }));
 }
 pub unsafe extern "system" fn vkCmdDispatchIndirect(c: VkCommandBuffer, b: VkBuffer, da: VkDeviceSize) {
     let c = comandi(c);
