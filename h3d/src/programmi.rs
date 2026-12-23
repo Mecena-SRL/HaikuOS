@@ -2,7 +2,7 @@
 //! [`mescola`]. Il primo e gli ultimi due portano dentro il programma dell'app ([`Fase`]).
 
 
-use crate::immagini::Uscita;
+use crate::miscela::Uscita;
 use alloc::vec::Vec;
 use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
 use haiku_gpu::AtomOp::Or;

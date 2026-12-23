@@ -5,7 +5,7 @@ use crate::modulo::{classe, deco, Tipo};
 use crate::B;
 use haiku_gpu::AtomOp;
 
-const CORTA: Errore = Errore::Rotto("istruzione corta");
+pub(super) const CORTA: Errore = Errore::Rotto("istruzione corta");
 /// Quanti numeri si possono scegliere con un indice.
 const SCELTE: u32 = 4096;
 /// Dei vettori nella memoria dell'app, se nessuno dice altro.
@@ -56,7 +56,7 @@ impl<'a, 'p> Giro<'a, 'p> {
         Ok(())
     }
 
-    fn valore(&mut self, id: u32) -> Esito<Valore<'a>> {
+    pub(super) fn valore(&mut self, id: u32) -> Esito<Valore<'a>> {
         let k = id as usize;
         if let Some(c) = self.p.costanti.get(k).ok_or(ROTTO)? {
             return Ok(Valore::Numeri(c.iter().map(|v| self.g.k(*v)).collect()));
@@ -94,7 +94,7 @@ impl<'a, 'p> Giro<'a, 'p> {
     pub(super) fn uno(&mut self, id: u32) -> Esito<U<'a>> {
         self.numeri(id)?.first().copied().ok_or(ROTTO)
     }
-    fn luogo(&mut self, id: u32) -> Esito<Luogo<'a>> {
+    pub(super) fn luogo(&mut self, id: u32) -> Esito<Luogo<'a>> {
         match self.valore(id)? {
             Valore::Luogo(l) => Ok(l),
             _ => Err(Errore::Rotto("non è un puntatore")),
@@ -113,7 +113,7 @@ impl<'a, 'p> Giro<'a, 'p> {
         } else if c == classe::COSTANTI {
             Base::App(App { mem: self.mondo.costanti(self.g)?, viva: false, piu: 0, giu: None, forma: FITTA })
         } else if x.op == 59 {
-            Base::Risorsa(id, None)
+            Base::Risorsa(id, Quale::default())
         } else {
             return Err(Errore::Rotto("valore usato prima di nascere"));
         };
@@ -124,7 +124,7 @@ impl<'a, 'p> Giro<'a, 'p> {
 
     /// Il luogo di un pezzo: un indice per ogni livello.
     fn scendi(&mut self, mut l: Luogo<'a>, indici: &[u32]) -> Esito<Luogo<'a>> {
-        let (g, p) = (self.g, self.p);
+        let p = self.p;
         for &id in indici {
             let fisso = p.costante(id).ok();
             let mobile = if fisso.is_none() { Some(self.uno(id)?) } else { None };
@@ -133,8 +133,12 @@ impl<'a, 'p> Giro<'a, 'p> {
                 // Prima si sceglie quale, poi dentro quella.
                 if let Tipo::Array(t, _) | Tipo::Aperto(t) = *tipo {
                     let n = if let Tipo::Array(_, n) = *tipo { p.costante(n)? } else { 1 };
-                    let k = mobile.unwrap_or_else(|| g.k(fisso.unwrap_or(0)));
-                    l = Luogo { tipo: t, base: Base::Risorsa(v, Some(quale.map_or(k, |q| q * n + k))) };
+                    let prima = quale.mobile.map(|q| q * n);
+                    let mobile = match (prima, mobile) {
+                        (Some(a), Some(b)) => Some(a + b),
+                        (a, b) => a.or(b),
+                    };
+                    l = Luogo { tipo: t, base: Base::Risorsa(v, Quale { fisso: quale.fisso * n + fisso.unwrap_or(0), mobile }) };
                     continue;
                 }
                 l.base = Base::App(self.apri_risorsa(v, quale)?);
@@ -154,7 +158,7 @@ impl<'a, 'p> Giro<'a, 'p> {
                             a.piu = a.piu.wrapping_add(d(deco::DA).ok_or(Errore::Manca("un membro senza posto", l.tipo))?);
                             a.forma = Forma { numeri: 4, colonne: d(deco::PASSO_MATRICE).unwrap_or(0), righe: d(deco::RIGHE).is_some() };
                         }
-                        Base::Risorsa(..) => return Err(ROTTO),
+                        Base::Risorsa(..) | Base::Pixel(..) => return Err(ROTTO),
                     }
                     l.tipo = t;
                     continue;
@@ -187,13 +191,13 @@ impl<'a, 'p> Giro<'a, 'p> {
                         None => a.piu = a.piu.wrapping_add(fisso.unwrap_or(0).wrapping_mul(byte)),
                     }
                 }
-                Base::Risorsa(..) => return Err(ROTTO),
+                Base::Risorsa(..) | Base::Pixel(..) => return Err(ROTTO),
             }
             l.tipo = nuovo;
         }
         Ok(l)
     }
-    fn apri_risorsa(&mut self, v: u32, quale: Option<U<'a>>) -> Esito<App<'a>> {
+    fn apri_risorsa(&mut self, v: u32, quale: Quale<'a>) -> Esito<App<'a>> {
         let (p, r) = (self.p, self.p.risorsa(v)?);
         let Tipo::Struttura(m) = p.m.tipo(r.tipo)? else { return Err(Errore::Manca("una risorsa usata come memoria", v)) };
         // Un blocco di sola lettura non cambia mentre il programma gira.
@@ -308,6 +312,7 @@ impl<'a, 'p> Giro<'a, 'p> {
                 let app = self.apri_risorsa(*v, *quale)?;
                 return self.carica(&Luogo { tipo: l.tipo, base: Base::App(app) });
             }
+            Base::Pixel(mem, byte, dentro) => vec![B::from_mask(*dentro).sel(mem.bytes().at(*byte), 0)],
         })
     }
     /// Scrive in un luogo. Fuori dalle variabili lo fa solo questo pixel.
@@ -341,6 +346,7 @@ impl<'a, 'p> Giro<'a, 'p> {
                 let app = self.apri_risorsa(*r, *quale)?;
                 self.deposita(&Luogo { tipo: l.tipo, base: Base::App(app) }, v)?;
             }
+            Base::Pixel(mem, byte, dentro) if self.punto == 0 => self.g.when(B::from_mask(*dentro), || mem.bytes().put(*byte, v[0])),
             _ => {}
         }
         Ok(())
@@ -433,6 +439,7 @@ impl<'a, 'p> Giro<'a, 'p> {
                 let (l, v) = (self.luogo(q(0)?)?, self.numeri(q(3)?)?);
                 self.deposita(&l, &v)?;
             }
+            99 => self.scrivi_pixel(w)?,
             // Da qui in poi il pixel non conta più, ma va avanti: serve ai suoi vicini.
             5380 => self.scrivi_posto(0, g.k(!0u32)),
             _ if x.id == 0 => return Err(Errore::Manca("un'istruzione", x.op as u32)),
@@ -495,8 +502,21 @@ impl<'a, 'p> Giro<'a, 'p> {
             12 => return self.libreria(x, w).map(Valore::Numeri),
             61 => {
                 let l = self.luogo(q(0)?)?;
+                if let (Base::Risorsa(v, quale), Tipo::Immagine(_) | Tipo::Lettore | Tipo::Letta(_)) = (&l.base, p.m.tipo(l.tipo)?) {
+                    let f = Some((*v, *quale));
+                    return Ok(Valore::Figura(match p.m.tipo(l.tipo)? {
+                        Tipo::Immagine(_) => [f, None],
+                        Tipo::Lettore => [None, f],
+                        _ => [f, f],
+                    }));
+                }
                 self.carica(&l)?
             }
+            60 => return self.pixel(x, w).map(Valore::Luogo),
+            // Un'immagine e un lettore insieme, e di nuovo separati.
+            86 => return Ok(Valore::Figura([self.figura(q(0)?)?[0], self.figura(q(1)?)?[1]])),
+            100 => return Ok(Valore::Figura([self.figura(q(0)?)?[0], None])),
+            87..=98 | 103..=107 => self.immagine(op, x, w)?,
             65 | 66 => {
                 let l = self.luogo(q(0)?)?;
                 return self.scendi(l, &w[1..]).map(Valore::Luogo);
@@ -738,44 +758,58 @@ impl<'a, 'p> Giro<'a, 'p> {
         let q = |k: usize| w.get(k).copied().ok_or(CORTA);
         let l = self.luogo(q(0)?)?;
         let l = if let Base::Risorsa(v, quale) = l.base { Luogo { base: Base::App(self.apri_risorsa(v, quale)?), ..l } } else { l };
+        let mut dentro = None;
         let (mem, dove) = match &l.base {
             Base::Divisa(da, giu) => (self.divisa.ok_or(ROTTO)?, giu.map_or(g.k(*da), |g| g + *da)),
             Base::App(a) => (a.mem.viva.bytes(), *self.indirizzi(l.tipo, a, true)?.first().ok_or(ROTTO)?),
+            Base::Pixel(mem, byte, d) => {
+                dentro = Some(B::from_mask(*d));
+                (mem.bytes(), *byte)
+            }
             _ => return Err(Errore::Manca("un'operazione atomica su una variabile", op as u32)),
         };
-        if op == 230 {
-            let (nuovo, vecchio) = (self.uno(q(4)?)?, self.uno(q(5)?)?);
-            return Ok(mem.cas(dove, vecchio, nuovo));
-        }
-        let v = if matches!(op, 232 | 233) { g.k(1) } else { self.uno(q(3)?)? };
-        let (come, v) = match op {
-            229 => (AtomOp::Swap, v),
-            232 | 234 => (AtomOp::Add, v),
-            233 | 235 => (AtomOp::Add, 0 - v),
-            236 => (AtomOp::IMin, v),
-            237 => (AtomOp::Min, v),
-            238 => (AtomOp::IMax, v),
-            239 => (AtomOp::Max, v),
-            240 => (AtomOp::And, v),
-            241 => (AtomOp::Or, v),
-            242 => (AtomOp::Xor, v),
-            // Coi float si prova finché nessuno si è messo in mezzo.
-            _ => {
-                let vecchio = g.var(mem.at(dove));
-                g.repeat(|| {
-                    let ora = vecchio.get();
-                    let nuovo = match op {
-                        5614 => f(ora).min(f(v)),
-                        5615 => f(ora).max(f(v)),
-                        _ => f(ora) + f(v),
-                    };
-                    vecchio.set(mem.cas(dove, ora, b(nuovo)));
-                    g.stop_if(vecchio.live().eq(ora));
-                });
-                return Ok(vecchio.live());
-            }
+        let v = match op {
+            230 => self.uno(q(4)?)?,
+            232 | 233 => g.k(1),
+            _ => self.uno(q(3)?)?,
         };
-        Ok(mem.atom(come, dove, v))
+        let prima = if op == 230 { self.uno(q(5)?)? } else { v };
+        let fai = || {
+            let (come, v) = match op {
+                229 => (AtomOp::Swap, v),
+                230 => return mem.cas(dove, prima, v),
+                232 | 234 => (AtomOp::Add, v),
+                233 | 235 => (AtomOp::Add, 0 - v),
+                236 => (AtomOp::IMin, v),
+                237 => (AtomOp::Min, v),
+                238 => (AtomOp::IMax, v),
+                239 => (AtomOp::Max, v),
+                240 => (AtomOp::And, v),
+                241 => (AtomOp::Or, v),
+                242 => (AtomOp::Xor, v),
+                // Coi float si prova finché nessuno si è messo in mezzo.
+                _ => {
+                    let vecchio = g.var(mem.at(dove));
+                    g.repeat(|| {
+                        let ora = vecchio.get();
+                        let nuovo = match op {
+                            5614 => f(ora).min(f(v)),
+                            5615 => f(ora).max(f(v)),
+                            _ => f(ora) + f(v),
+                        };
+                        vecchio.set(mem.cas(dove, ora, b(nuovo)));
+                        g.stop_if(vecchio.live().eq(ora));
+                    });
+                    return vecchio.live();
+                }
+            };
+            mem.atom(come, dove, v)
+        };
+        // Un pixel fuori dall'immagine non si tocca.
+        let Some(dentro) = dentro else { return Ok(fai()) };
+        let vecchio = g.var(0u32);
+        g.when(dentro, || vecchio.set(fai()));
+        Ok(vecchio.live())
     }
 
     fn libreria(&mut self, x: &Istr, w: &[u32]) -> Esito<Vec<U<'a>>> {
