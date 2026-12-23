@@ -23,7 +23,7 @@ impl Default for Free {
 impl Free {
     /// C'è posto per altri `n` byte?
     pub fn room(self, n: usize) -> bool {
-        self.share(1) >= n
+        self.0.load(Relaxed) >= RESERVE.saturating_add(n)
     }
     /// Una parte su `n` della memoria che c'è adesso.
     pub fn share(self, n: usize) -> usize {
@@ -79,7 +79,7 @@ impl Limit {
     /// C'è posto per altri `n` byte?
     #[inline]
     pub fn room(self, n: usize) -> bool {
-        self.left() >= n
+        self.free.0.load(Relaxed) >= self.keep.saturating_add(n)
     }
     /// Altri `n` in fondo a un elenco ci stanno, anche se deve raddoppiare?
     #[inline]
@@ -103,10 +103,10 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Per un disegno grande `area` pixel: ognuno si può toccare qualche centinaio di volte. I pezzi uno dentro l'altro
-    /// possono scendere nella pila di mezzo mega.
+    /// Per un disegno grande `area` pixel: ognuno si può toccare un centinaio di volte (le pagine vere non passano la
+    /// trentina, disegni e sfocature compresi). I pezzi uno dentro l'altro possono scendere nella pila di mezzo mega.
     pub fn new(free: Free, area: usize) -> Meter {
-        Meter { limit: Limit::new(here().saturating_sub(1 << 19), free).part(2), left: Cell::new((256 << 20) + 200 * area as i64) }
+        Meter { limit: Limit::new(here().saturating_sub(1 << 19), free).part(2), left: Cell::new((64 << 20) + 64 * area as i64) }
     }
     /// I pixel che si possono ancora toccare.
     pub fn left(&self) -> i64 {

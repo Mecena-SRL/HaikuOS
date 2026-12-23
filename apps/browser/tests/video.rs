@@ -11,7 +11,7 @@ const H: i32 = 160;
 
 #[test]
 fn solo_il_riquadro_del_video() {
-    let mut film = Player::open("https://x.it/v.webm".into(), include_bytes!("../../../web/testdata/video/prova.webm")).unwrap();
+    let mut film = Player::open("https://x.it/v.webm".into(), include_bytes!("../../../web/testdata/video/prova.webm"), Default::default()).unwrap();
     let film = film.movie.as_mut().unwrap();
     let first = film.shot.clone().unwrap();
     film.seek(500, usize::MAX);

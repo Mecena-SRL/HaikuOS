@@ -115,7 +115,7 @@ impl Raster {
         if y >= end {
             return;
         }
-        self.left -= (4 + (end - y >> 8) + ((b.0 - a.0).abs() >> 8).min(self.w)) as i64;
+        self.left -= (20 + 12 * (end - y >> 8) + 4 * ((b.0 - a.0).abs() >> 8).min(self.w)) as i64;
         if self.left < 0 {
             return;
         }

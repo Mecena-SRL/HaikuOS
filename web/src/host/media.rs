@@ -1,5 +1,6 @@
 //! `<video>` e `<audio>`: il lettore di ogni elemento, e quello che gli script vedono e comandano.
 use super::*;
+use crate::mem::Free;
 use crate::video::Player;
 
 pub struct Media {
@@ -119,8 +120,9 @@ impl Interp {
     }
     /// Senza memoria per un altro filmato resta la locandina: meglio che fermare il sistema.
     fn ask_media(&mut self, n: NodeId) {
+        let room = crate::video::roomy(Free(self.free));
         let m = self.media(n);
-        if !m.asked && !m.url.is_empty() && crate::video::roomy() {
+        if !m.asked && !m.url.is_empty() && room {
             m.asked = true;
             let (url, new) = (m.url.clone(), !m.ready);
             if new {
@@ -132,10 +134,11 @@ impl Interp {
     /// La pagina non si vede più: i decoder si spengono, e se la si è lasciata (`gone`) o la memoria è poca si chiudono
     /// anche i file.
     pub fn rest_media(&mut self, gone: bool) {
+        let free = Free(self.free);
         for m in self.host.media.values_mut() {
             let Some(p) = &mut m.player else { continue };
             p.rest();
-            if gone || crate::video::crowded() {
+            if gone || crate::video::crowded(free) {
                 (m.left, m.asked, m.player) = (Some(p.pos), false, None);
             }
         }
@@ -163,7 +166,7 @@ impl Interp {
         if self.host.media.get(&n).is_none_or(|m| m.url != url) {
             return;
         }
-        let player = body.and_then(|b| Player::open(url.into(), &b));
+        let player = body.and_then(|b| Player::open(url.into(), &b, Free(self.free)));
         let (more, poster) = (sources(&self.host.doc, n).len(), self.host.attr(n, "poster").is_some());
         let m = self.media(n);
         if player.is_none() {
