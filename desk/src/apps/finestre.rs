@@ -49,7 +49,9 @@ fn voci(v: &[Item], da: usize, sopra: i32) -> Vec<MenuItem> {
             rami.push((&x.label, on));
         } else if !x.line {
             let label = rami.iter().map(|r| r.0).chain([x.label.as_str()]).collect::<Vec<_>>().join(" › ");
-            let key = x.key.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ");
+            // «Ctrl+N» si scrive «Ctrl N», e «Ctrl++» «Ctrl +».
+            let (tasti, piu) = x.key.split_at(x.key.len() - x.key.ends_with('+') as usize);
+            let key = tasti.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ") + piu;
             r.push(MenuItem { label, key: super::iso::intern(&key), id: VOCI + i as u16 + 1, enabled: on, checked: x.checked, ..MenuItem::sep() });
         } else if rami.is_empty() || v[i - 1].level >= x.level && v.get(i + 1).is_some_and(|n| n.level >= x.level) {
             // Un filo dentro un altro menu, fra due delle sue voci.

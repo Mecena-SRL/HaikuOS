@@ -38,6 +38,7 @@ static NSMenu *dentro(NSMenu *m, id nome) { NSMenu *d = [[NSMenu alloc] initWith
     [d addItemWithTitle:@"Esci da Comandi" action:@selector(terminate:) keyEquivalent:@"q"];
     d = dentro(m, @"Vista"); [[d addItemWithTitle:@"Griglia" action:@selector(voce:) keyEquivalent:@"g"] setTarget:self]; [d addItemWithTitle:@"Di nessuno" action:@selector(nessuno:) keyEquivalent:@""];
     d = dentro(d, @"Zoom"); [[d addItemWithTitle:@"Doppio" action:@selector(voce:) keyEquivalent:@"D"] setTarget:self];
+    [d addItem:[NSMenuItem separatorItem]]; [[d addItemWithTitle:@"Vicino" action:@selector(voce:) keyEquivalent:@"+"] setTarget:self];
     [NSApp setMainMenu:m];
 }
 - (void)voce:(id)v { [v setState:![v state]]; [self dice:[NSString stringWithFormat:@"voce %@ %ld", [v title], [v state]]]; }

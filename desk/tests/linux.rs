@@ -557,7 +557,7 @@ fn finestra_mac() {
     // I suoi menu sono nella barra di sistema, al posto dei nostri: il primo si apre dal nome.
     let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
     let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
-    assert_eq!(menu(&mut t), ("Informazioni su Comandi |- |Esci da Comandi Ctrl Q".into(), vec!["Vista: Griglia Ctrl G|-Di nessuno |Zoom › Doppio Ctrl Maiusc D".into()]));
+    assert_eq!(menu(&mut t), ("Informazioni su Comandi |- |Esci da Comandi Ctrl Q".into(), vec!["Vista: Griglia Ctrl G|-Di nessuno |Zoom › Doppio Ctrl Maiusc D|- |Zoom › Vicino Ctrl +".into()]));
     let barra = |t: &mut T, n: &str| {
         if t.0.isola_view().iter().all(|v| v.1 != n) {
             let r = t.0.freccia_isola();
@@ -585,7 +585,7 @@ fn finestra_mac() {
     assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom"]);
     let r = t.0.menu_rect_of(2);
     t.0.pointer(r.cx(), r.cy());
-    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom", "Doppio"]);
+    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom", "Doppio", "", "Vicino"]);
     let r = t.0.menu_view()[3].0;
     clic(&mut t, (r.cx(), r.cy()), false);
     schermo(&mut t);
