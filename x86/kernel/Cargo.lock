@@ -652,6 +652,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-discovery"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
@@ -747,6 +751,7 @@ dependencies = [
  "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",
+ "haiku-discovery",
  "haiku-disks",
  "haiku-elfload",
  "haiku-engine",
@@ -762,6 +767,7 @@ dependencies = [
  "haiku-net",
  "haiku-nicdrv",
  "haiku-office",
+ "haiku-pcie",
  "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
@@ -858,6 +864,10 @@ dependencies = [
  "sha2 0.10.9",
  "zeroize",
 ]
+
+[[package]]
+name = "haiku-pcie"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-phonecore"

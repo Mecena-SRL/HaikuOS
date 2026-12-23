@@ -12,6 +12,8 @@ haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
 haiku-unimem = { path = "../../unimem" }
 haiku-mk = { path = "../../mk" }
+haiku-pcie = { path = "../../pcie" }
+haiku-discovery = { path = "../../discovery" }
 haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
 haiku-caps = { path = "../../caps" }
@@ -79,6 +81,8 @@ usb-test = []
 nas-test = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
 iommu = []
+# Prova in QEMU: aspetta un dispositivo `edu` a caldo e prova il blocco del DMA (scripts/test-pcie.sh).
+pcie-test = []
 # Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
 prova-fpu = []
 # Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).
