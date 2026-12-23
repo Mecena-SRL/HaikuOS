@@ -241,6 +241,10 @@ pub fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
 
 /// Un programma ospitato cambia solo le cose della persona: mai le cartelle di sistema né le app.
 pub fn puo(fs: &Fs, i: Id) -> bool {
+    // Su una chiavetta si scrive solo da File e dal terminale: qui i byte non ci arriverebbero.
+    if fs.su_volume(i) {
+        return false;
+    }
     let c = fs.chain(i);
     c.iter().any(|&x| x == fs.home) || !c.get(1).is_some_and(|&t| ["System", "Library", "Applications", "Users"].contains(&fs.node(t).name.as_str()))
 }

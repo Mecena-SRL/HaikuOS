@@ -74,6 +74,11 @@ impl Volume {
         Ok(v)
     }
 
+    /// Quanti cluster ha: `writable` tiene un bit per ognuno.
+    pub fn clusters(&self) -> u32 {
+        self.clusters
+    }
+
     /// La cartella principale.
     pub fn root(&self) -> Entry {
         let first = match self.root {

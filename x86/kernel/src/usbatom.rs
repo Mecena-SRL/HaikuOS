@@ -2,8 +2,8 @@
 //! dispositivo xHCI (`Port`, che implementa `haiku_usb::pipe::Pipes`). Scoperta, piano, mass
 //! storage e registro sono nel crate `haiku-usb`. `usbhid.rs` chiama `plan` per ogni dispositivo:
 //! tastiera e mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva
-//! `activate`. Un disco USB resta acceso (`Msc`, lo tiene `usbhid.rs`) e si può solo leggere: i
-//! suoi file li mostra `usbvol.rs`. Gli hub li tiene `usbhid.rs`.
+//! `activate`. Un disco USB resta acceso (`Msc`, lo tiene `usbhid.rs`): si scrive solo dopo
+//! `Msc::enable_write`, e i suoi file li tiene `usbvol.rs`. Gli hub li tiene `usbhid.rs`.
 use alloc::boxed::Box;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -16,7 +16,7 @@ use haiku_usb::setup::Setup;
 use haiku_usb::{msc, registry};
 
 use crate::blkdev::Dma;
-use crate::xhci::{Dev, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
+use crate::xhci::{Dev, Hc, Ring, CHAIN, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Atomi che questo kernel sa eseguire. Mancano (e quindi restano spenti, fail closed):
 /// hid-report (report protocol), cdc-acm (codice nel crate, mai provato qui), trasporto in
@@ -58,7 +58,16 @@ pub struct Port<'a> {
     eps: Option<&'a mut [(u8, Ring); 2]>,
     /// Memoria DMA dei dati bulk: indirizzo e byte.
     buf: (u64, usize),
+    /// Attesa massima di un trasferimento bulk, in microsecondi.
+    wait: u64,
 }
+
+/// Un TRB non attraversa un confine di 64 KB.
+const TRB_MAX: usize = 64 << 10;
+/// Alla scoperta un dispositivo muto non deve fermare la scrivania; a disco aperto invece una
+/// chiavetta che riordina la sua memoria può tacere per secondi.
+const WAIT_OPEN: u64 = 2_000_000;
+const WAIT_DISK: u64 = 10_000_000;
 
 fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
@@ -67,7 +76,7 @@ fn dci(ep: u8) -> u32 {
 impl<'a> Port<'a> {
     /// Solo le richieste di controllo (schede di rete: i dati li muove `usbnet.rs`).
     pub fn control(hc: &'a mut Hc, d: &'a mut Dev) -> Port<'a> {
-        Port { hc, d, eps: None, buf: (0, 0) }
+        Port { hc, d, eps: None, buf: (0, 0), wait: WAIT_OPEN }
     }
 }
 
@@ -76,16 +85,35 @@ impl Port<'_> {
         self.eps.as_mut().and_then(|e| e.iter_mut().find(|e| e.0 == ep)).map(|e| &mut e.1).ok_or(XferError::Io)
     }
 
+    /// Un trasferimento dalla memoria DMA (allineata a 64 KB), in TRB concatenati da 64 KB: il
+    /// controller lo porta a termine senza tornare qui tra un pezzo e l'altro.
     fn bulk(&mut self, ep: u8, len: usize) -> Result<usize, XferError> {
-        let (slot, target, buf) = (self.d.slot, dci(ep), self.buf.0);
-        self.ring(ep)?.push(buf, len as u32, TRB_NORMAL << 10 | ISP | IOC);
+        let (slot, target, buf, wait) = (self.d.slot, dci(ep), self.buf.0, self.wait);
+        let ring = self.ring(ep)?;
+        let n = len.div_ceil(TRB_MAX).max(1);
+        let mut trbs = [0u64; 16];
+        if n > trbs.len() {
+            return Err(XferError::Io);
+        }
+        for (k, t) in trbs[..n].iter_mut().enumerate() {
+            let part = (len - k * TRB_MAX).min(TRB_MAX) as u32;
+            // Pacchetti che restano dopo questo pezzo (TD Size): almeno uno, fino a 31.
+            let left = if k + 1 < n { 31 << 17 } else { 0 };
+            let tail = if k + 1 < n { CHAIN } else { IOC };
+            *t = ring.push(buf + (k * TRB_MAX) as u64, part | left, TRB_NORMAL << 10 | ISP | tail);
+        }
         self.hc.ring_db(slot, target);
+        // L'evento di un trasferimento precedente (un pezzo corto ne può dare due) non è il nostro.
+        let ours = |p: u64| trbs[..n].iter().position(|&t| t == p);
         let e = self
             .hc
-            .wait(2_000_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target)
+            .wait(wait, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target && (ours(e.param).is_some() || !matches!(e.code(), 1 | 13)))
             .ok_or(XferError::Timeout)?;
         match e.code() {
-            1 | 13 => Ok(len.saturating_sub((e.status & 0xFF_FFFF) as usize)),
+            1 | 13 => {
+                let k = ours(e.param).unwrap_or(0);
+                Ok(((k + 1) * TRB_MAX).min(len).saturating_sub((e.status & 0xFF_FFFF) as usize))
+            }
             6 => Err(XferError::Stall),
             _ => Err(XferError::Io),
         }
@@ -197,15 +225,18 @@ pub fn record(f: &Found, plan: &Plan, caps: &[&str]) {
     }
 }
 
-/// Un disco USB acceso. Si può solo leggere: `msc::Disk` nasce in sola lettura e qui non c'è altro.
+/// Un disco USB acceso. `msc::Disk` nasce in sola lettura: si scrive solo dopo `enable_write`.
 pub struct Msc {
     pub d: Dev,
     /// Numero mai riusato: un disco staccato e ricollegato ne ha uno nuovo.
     pub id: u32,
     eps: [(u8, Ring); 2],
     disk: msc::Disk,
-    /// 64 KB allineati a 64 KB: un TRB non attraversa il confine.
+    /// 256 KB (64 se la memoria manca), allineati alla propria misura.
     buf: Dma,
+    /// Un trasferimento non è mai finito: il controller può ancora avere in coda i suoi pezzi, e
+    /// riusare la memoria manderebbe al disco dati sbagliati. Da qui non si legge né si scrive più.
+    dead: bool,
 }
 
 impl Msc {
@@ -216,19 +247,44 @@ impl Msc {
         self.disk.blocks
     }
 
-    /// Legge `out` (settori interi) da `lba`, 64 KB per comando.
-    pub fn read(&mut self, hc: &mut Hc, lba: u64, out: &mut [u8]) -> Result<(), msc::Error> {
+    /// Un comando su `len` byte da `lba`, se stanno nel disco.
+    fn run<R>(&mut self, hc: &mut Hc, lba: u64, len: usize, f: impl FnOnce(&mut msc::Disk, &mut Port, usize) -> Result<R, msc::Error>) -> Result<R, msc::Error> {
         let ss = self.disk.block_size as usize;
-        let end = lba.checked_add((out.len() / ss) as u64).ok_or(msc::Error::Short)?;
-        // READ(10) indirizza 2^32 settori: oltre i 2 TB (con settori da 512) non si legge.
-        if out.len() % ss != 0 || end > self.disk.blocks || end > u32::MAX as u64 {
+        let end = lba.checked_add((len / ss) as u64).ok_or(msc::Error::Short)?;
+        // READ(10) e WRITE(10) indirizzano 2^32 settori: oltre i 2 TB (con settori da 512) niente.
+        if self.dead || len % ss != 0 || end > self.disk.blocks || end > u32::MAX as u64 {
             return Err(msc::Error::Short);
         }
-        let mut p = Port { hc, d: &mut self.d, eps: Some(&mut self.eps), buf: (self.buf.phys, self.buf.len()) };
-        for (k, part) in out.chunks_mut(self.buf.len()).enumerate() {
-            self.disk.read(&mut p, lba as u32 + (k * self.buf.len() / ss) as u32, part)?;
-        }
-        Ok(())
+        let mut p = Port { hc, d: &mut self.d, eps: Some(&mut self.eps), buf: (self.buf.phys, self.buf.len()), wait: WAIT_DISK };
+        let r = f(&mut self.disk, &mut p, self.buf.len());
+        self.dead = matches!(r, Err(msc::Error::Xfer(XferError::Timeout)));
+        r
+    }
+
+    /// Legge `out` (settori interi) da `lba`.
+    pub fn read(&mut self, hc: &mut Hc, lba: u64, out: &mut [u8]) -> Result<(), msc::Error> {
+        self.run(hc, lba, out.len(), |disk, p, max| {
+            let step = (max / disk.block_size as usize) as u32;
+            out.chunks_mut(max).zip(0u32..).try_for_each(|(b, k)| disk.read(p, lba as u32 + k * step, b).map(|_| ()))
+        })
+    }
+
+    /// Scrive `data` (settori interi) da `lba`. Prima serve `enable_write`.
+    pub fn write(&mut self, hc: &mut Hc, lba: u64, data: &[u8]) -> Result<(), msc::Error> {
+        self.run(hc, lba, data.len(), |disk, p, max| {
+            let step = (max / disk.block_size as usize) as u32;
+            data.chunks(max).zip(0u32..).try_for_each(|(b, k)| disk.write(p, lba as u32 + k * step, b))
+        })
+    }
+
+    /// Ciò che è scritto passa dalla cache del disco al supporto.
+    pub fn flush(&mut self, hc: &mut Hc) -> Result<(), msc::Error> {
+        self.run(hc, 0, 0, |disk, p, _| disk.flush(p))
+    }
+
+    /// Permette di scrivere, se il disco non è protetto.
+    pub fn enable_write(&mut self, hc: &mut Hc) -> bool {
+        self.run(hc, 0, 0, |disk, p, _| Ok(disk.enable_write(p))).unwrap_or(false)
     }
 }
 
@@ -261,7 +317,7 @@ pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Msc> 
     };
     record(f, plan, &[core::str::from_utf8(&text[..n]).unwrap_or("")]);
     static ID: AtomicU32 = AtomicU32::new(0);
-    Some(Msc { d, id: ID.fetch_add(1, Ordering::Relaxed), eps, disk, buf })
+    Some(Msc { d, id: ID.fetch_add(1, Ordering::Relaxed), eps, disk, buf, dead: false })
 }
 
 type Open = ([(u8, Ring); 2], msc::Disk, Dma, usize);
@@ -271,16 +327,16 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
     let (i, o) = (u.ep(AtomId::BulkIn)?, u.ep(AtomId::BulkOut)?);
     let mut eps = [(i.addr, Ring::new(d.at(EP_RING[0]))), (o.addr, Ring::new(d.at(EP_RING[1])))];
     let cfg = f.config().ok()?.value;
-    let add = [(i.addr, 6, i.max_packet as u32, 0, eps[0].1.base() as u64), (o.addr, 2, o.max_packet as u32, 0, eps[1].1.base() as u64)];
+    let add = [(i.addr, 6, i.max_packet as u32 | (i.ss_burst as u32) << 16, 0, eps[0].1.base() as u64), (o.addr, 2, o.max_packet as u32 | (o.ss_burst as u32) << 16, 0, eps[1].1.base() as u64)];
     if !hc.configure(d, cfg, &add) {
         let _ = writeln!(Out, "[usb] mass storage: configurazione degli endpoint fallita");
         return None;
     }
-    let Some(buf) = Dma::new(4) else {
+    let Some(buf) = Dma::new(6).or_else(|| Dma::new(4)) else {
         let _ = writeln!(Out, "[usb] mass storage: memoria DMA insufficiente");
         return None;
     };
-    let mut p = Port { hc, d, eps: Some(&mut eps), buf: (buf.phys, buf.len()) };
+    let mut p = Port { hc, d, eps: Some(&mut eps), buf: (buf.phys, buf.len()), wait: WAIT_OPEN };
     // Una chiavetta vera può metterci un paio di secondi a essere pronta.
     let mut tries = 0;
     let mut disk = loop {

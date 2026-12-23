@@ -1417,8 +1417,15 @@ impl Desk {
         self.wins.iter().any(|w| w.app.kind() == k && w.id != id)
     }
 
-    /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
-    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    /// Le ultime modifiche ai file delle chiavette, prima di bloccare o spegnere.
+    fn riporta_tutto(&mut self) {
+        let now = self.now_min();
+        while self.fs.riporta(true, now).is_some() {}
+    }
+
+    /// Un file di un volume rimovibile si apre come copia in Download, dove le app lavorano; se il
+    /// volume si scrive, le modifiche ci tornano da sole (`Fs::riporta`). `None` se non si legge (e
+    /// lo dice).
     fn locale(&mut self, f: Id) -> Option<Id> {
         if !self.fs.is_remote(f) {
             return Some(f);
@@ -1426,7 +1433,14 @@ impl Desk {
         let now = self.now_min();
         match self.fs.local(f, now) {
             Ok(c) => {
-                self.notify(AppKind::Files, "Copia in Download", &format!("{}: la chiavetta è in sola lettura", self.fs.node(c).name));
+                let che = if self.fs.read_only(f) {
+                    crate::lang::say("la chiavetta è in sola lettura", "the stick is read-only")
+                } else if matches!(self.fs.node(c).kind, crate::fs::Kind::Image { .. }) {
+                    crate::lang::say("le modifiche restano nella copia", "changes stay in the copy")
+                } else {
+                    crate::lang::say("le modifiche tornano sulla chiavetta", "changes go back to the stick")
+                };
+                self.notify(AppKind::Files, "Copia in Download", &format!("{}: {che}", self.fs.node(c).name));
                 Some(c)
             }
             Err(e) => {
@@ -2593,6 +2607,7 @@ impl Desk {
 
     pub fn lock(&mut self) {
         self.save_all();
+        self.riporta_tutto();
         self.overlay = Overlay::Lock;
         self.suonava = self.media.playing;
         self.reset_pw = None;
@@ -6104,6 +6119,7 @@ impl Desk {
             3 | 6 => self.lock(),
             4 | 5 => {
                 self.save_all();
+                self.riporta_tutto();
                 if let Some(p) = self.power {
                     p(id == 4, &self.tables_text());
                 }

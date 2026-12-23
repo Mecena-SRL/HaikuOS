@@ -727,6 +727,12 @@ impl Rw {
         !self.ex() || r.start / 16 == (r.end - 1) / 16
     }
 
+    /// La voce `name` della cartella `path`, com'è adesso.
+    pub fn entry<B: BlocksMut>(&self, d: &mut Disk<B>, path: &[String], name: &str) -> Result<Entry, Error> {
+        let x = self.open(d, path)?;
+        self.find(&x, name).map(|f| f.1).ok_or(Error::NotFound)
+    }
+
     pub fn mkdir<B: BlocksMut>(&mut self, d: &mut Disk<B>, path: &[String], name: &str, now: Date) -> Result<(), Error> {
         self.change(d, |s, d| {
             let mut x = s.open(d, path)?;

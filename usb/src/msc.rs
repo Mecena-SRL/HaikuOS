@@ -1,5 +1,6 @@
 //! Atomi mass storage: trasporto Bulk-Only (CBW, dati, CSW, ripresa dopo lo stallo) e comandi
-//! SCSI (INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY, READ). Generico su `Pipes`.
+//! SCSI (INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY, READ, WRITE, SYNCHRONIZE CACHE).
+//! Generico su `Pipes`. Un disco nasce in sola lettura: per scrivere, `Disk::enable_write`.
 //! Specifica: USB Mass Storage Class Bulk-Only Transport 1.0; SCSI SPC/SBC.
 
 use crate::pipe::{Pipes, XferError};
@@ -69,6 +70,8 @@ pub const INQUIRY: u8 = 0x12;
 pub const READ_CAPACITY_10: u8 = 0x25;
 pub const READ_10: u8 = 0x28;
 pub const MODE_SENSE_6: u8 = 0x1A;
+pub const WRITE_10: u8 = 0x2A;
+pub const SYNCHRONIZE_CACHE_10: u8 = 0x35;
 
 /// Comandi che leggono soltanto: gli unici ammessi durante la scoperta.
 pub fn scsi_read_only(op: u8) -> bool {
@@ -97,6 +100,23 @@ pub fn read10(lba: u32, blocks: u16) -> [u8; 10] {
     let l = lba.to_be_bytes();
     let n = blocks.to_be_bytes();
     [READ_10, 0, l[0], l[1], l[2], l[3], 0, n[0], n[1], 0]
+}
+
+/// WRITE(10): come READ(10), coi dati verso il disco.
+pub fn write10(lba: u32, blocks: u16) -> [u8; 10] {
+    let mut c = read10(lba, blocks);
+    c[0] = WRITE_10;
+    c
+}
+
+/// SYNCHRONIZE CACHE(10) su tutto il disco.
+pub fn synchronize_cache10() -> [u8; 10] {
+    [SYNCHRONIZE_CACHE_10, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// MODE SENSE(6) di tutte le pagine: serve solo l'intestazione, che dice se il disco è protetto.
+pub fn mode_sense6(len: u8) -> [u8; 6] {
+    [MODE_SENSE_6, 0, 0x3F, 0, len, 0]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +279,8 @@ pub struct Disk {
     pub blocks: u64,
     pub block_size: u32,
     pub max_lun: u8,
+    /// Il disco ha rifiutato SYNCHRONIZE CACHE: non ha una cache da svuotare, non lo si chiede più.
+    no_sync: bool,
 }
 
 /// Apre il disco con soli comandi di lettura: GET_MAX_LUN, INQUIRY, TEST UNIT READY (con
@@ -295,7 +317,7 @@ pub fn open(p: &mut impl Pipes, iface: u8, ep_in: u8, ep_out: u8) -> Result<Disk
     let mut c = [0u8; 8];
     let n = bot.command(p, &read_capacity10(), Data::In(&mut c))?;
     let (last, block_size) = parse_capacity(&c[..n])?;
-    Ok(Disk { bot, info, blocks: last as u64 + 1, block_size, max_lun })
+    Ok(Disk { bot, info, blocks: last as u64 + 1, block_size, max_lun, no_sync: false })
 }
 
 impl Disk {
@@ -306,11 +328,86 @@ impl Disk {
             return Err(Error::Short);
         }
         let len = blocks * self.block_size as usize;
-        let n = self.bot.command(p, &read10(lba, blocks as u16), Data::In(&mut buf[..len]))?;
-        if n < len {
+        for last in [false, true] {
+            match self.bot.command(p, &read10(lba, blocks as u16), Data::In(&mut buf[..len])) {
+                Ok(n) if n == len => return Ok(n),
+                Ok(_) => return Err(Error::Short),
+                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                    Some((6, _, _)) if !last => {}
+                    s => return Err(Error::Failed(s)),
+                },
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::NotReady)
+    }
+
+    /// Permette di scrivere, se il disco non è protetto (interruttore, sola lettura di fabbrica).
+    /// Va chiesto: un disco appena aperto si può solo leggere. `false`: resta così.
+    pub fn enable_write(&mut self, p: &mut impl Pipes) -> bool {
+        let mut b = [0u8; 192];
+        match self.bot.command(p, &mode_sense6(192), Data::In(&mut b)) {
+            // Byte 2, bit 7: protetto dalla scrittura.
+            Ok(n) if n >= 4 => self.bot.read_only = b[2] & 0x80 != 0,
+            // Molte chiavette non conoscono MODE SENSE: se è protetta lo dirà la prima scrittura.
+            Ok(_) | Err(Error::Failed(_)) => {
+                let _ = self.bot.sense(p);
+                self.bot.read_only = false;
+            }
+            Err(_) => {}
+        }
+        !self.bot.read_only
+    }
+
+    pub fn writable(&self) -> bool {
+        !self.bot.read_only
+    }
+
+    /// Scrive `buf` (blocchi interi) da `lba`. Riscrivere gli stessi blocchi non fa danni: dopo una
+    /// "unit attention" si riprova una volta.
+    pub fn write(&mut self, p: &mut impl Pipes, lba: u32, buf: &[u8]) -> Result<(), Error> {
+        let bs = self.block_size as usize;
+        let blocks = buf.len() / bs;
+        if blocks == 0 || buf.len() % bs != 0 || blocks > u16::MAX as usize || lba as u64 + blocks as u64 > self.blocks {
             return Err(Error::Short);
         }
-        Ok(n)
+        for last in [false, true] {
+            match self.bot.command(p, &write10(lba, blocks as u16), Data::Out(buf)) {
+                Ok(n) if n == buf.len() => return Ok(()),
+                Ok(_) => return Err(Error::Short),
+                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                    Some((6, _, _)) if !last => {}
+                    Some(s) => {
+                        // Protetto (7): da qui in poi si legge soltanto.
+                        self.bot.read_only |= s.0 == 7;
+                        return Err(Error::Failed(Some(s)));
+                    }
+                    None => return Err(Error::Failed(None)),
+                },
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::NotReady)
+    }
+
+    /// Ciò che è stato scritto finisce davvero sul supporto.
+    pub fn flush(&mut self, p: &mut impl Pipes) -> Result<(), Error> {
+        for last in [false, true] {
+            if self.no_sync {
+                break;
+            }
+            match self.bot.command(p, &synchronize_cache10(), Data::None) {
+                Ok(_) => break,
+                Err(Error::Failed(_)) => match self.bot.sense(p) {
+                    // Comando sconosciuto: niente cache.
+                    Some((5, _, _)) => self.no_sync = true,
+                    Some((6, _, _)) if !last => {}
+                    s => return Err(Error::Failed(s)),
+                },
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Pagine VPD supportate (scoperta, sola lettura). Numero di pagine scritte in `out`.

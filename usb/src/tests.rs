@@ -93,6 +93,11 @@ struct Fake {
     reply: Vec<u8>,
     csw: Option<[u8; 13]>,
     stall_data_once: bool,
+    /// WRITE in corso: primo byte e quanti; poi protezione, cache e svuotamenti chiesti.
+    out: Option<(usize, usize)>,
+    protected: bool,
+    no_cache: bool,
+    syncs: u32,
     // CDC.
     line: Option<[u8; 7]>,
     lines: u16,
@@ -113,6 +118,10 @@ impl Fake {
             reply: Vec::new(),
             csw: None,
             stall_data_once: false,
+            out: None,
+            protected: false,
+            no_cache: false,
+            syncs: 0,
             line: None,
             lines: 0,
             sent: Vec::new(),
@@ -134,7 +143,31 @@ impl Fake {
         let len = u32::from_le_bytes([w[8], w[9], w[10], w[11]]) as usize;
         let cb = &w[15..15 + w[14] as usize];
         let mut status = 0;
+        let sense = |key: u8, asc: u8| [0x70, 0, key, 0, 0, 0, 0, 10, 0, 0, 0, 0, asc, 0, 0, 0, 0, 0];
         self.reply = match cb[0] {
+            msc::MODE_SENSE_6 => vec![3, 0, if self.protected { 0x80 } else { 0 }, 0],
+            msc::WRITE_10 if self.attention => {
+                (self.attention, self.sense, status) = (false, sense(6, 0x28), 1);
+                self.out = Some((0, 0));
+                vec![]
+            }
+            msc::WRITE_10 if self.protected => {
+                (self.sense, status) = (sense(7, 0x27), 1);
+                self.out = Some((0, 0));
+                vec![]
+            }
+            msc::WRITE_10 => {
+                let lba = u32::from_be_bytes([cb[2], cb[3], cb[4], cb[5]]) as usize;
+                self.out = Some((lba * 512, u16::from_be_bytes([cb[7], cb[8]]) as usize * 512));
+                vec![]
+            }
+            msc::SYNCHRONIZE_CACHE_10 => {
+                self.syncs += 1;
+                if self.no_cache {
+                    (self.sense, status) = (sense(5, 0x20), 1);
+                }
+                vec![]
+            }
             msc::INQUIRY if cb[1] & 1 == 1 && cb[2] == 0 => vec![0, 0, 0, 3, 0x00, 0x80, 0x83],
             msc::INQUIRY => {
                 let mut r = vec![0u8; 36];
@@ -151,7 +184,8 @@ impl Fake {
                 vec![]
             }
             msc::TEST_UNIT_READY => vec![],
-            msc::REQUEST_SENSE => self.sense.to_vec(),
+            // Come su un disco vero, leggere l'errore lo cancella.
+            msc::REQUEST_SENSE => core::mem::take(&mut self.sense).to_vec(),
             msc::READ_CAPACITY_10 => vec![0, 0, 0, 63, 0, 0, 2, 0],
             msc::READ_10 => {
                 let lba = u32::from_be_bytes([cb[2], cb[3], cb[4], cb[5]]) as usize;
@@ -246,6 +280,8 @@ impl Pipes for Fake {
     fn bulk_out(&mut self, _ep: u8, data: &[u8]) -> Result<usize, XferError> {
         if data.len() == 31 && data[..4] == 0x4342_5355u32.to_le_bytes() {
             self.scsi(data);
+        } else if let Some((at, n)) = self.out.take() {
+            self.disk[at..at + n].copy_from_slice(&data[..n]);
         } else {
             self.sent.extend_from_slice(data);
         }
@@ -359,6 +395,39 @@ fn disco_bulk_only_scoperta_e_lettura() {
     let reg = format!("{}\n{}", registry::HEADER, text);
     assert_eq!(registry::find(&reg, 0x46F4, 1, "SN42"), Some(text.trim_end()));
     assert_eq!(registry::find(&reg, 0x46F4, 2, "SN42"), None);
+}
+
+#[test]
+fn si_scrive_solo_se_chiesto_e_se_non_e_protetto() {
+    let mut f = Fake::new(device(0, 0x200, 1, 1), msc_config());
+    let mut disk = msc::open(&mut f, 0, 0x81, 0x02).unwrap();
+    let prima = f.disk.clone();
+    let b = [0xA5u8; 1024];
+    assert_eq!(disk.write(&mut f, 5, &b), Err(msc::Error::Refused));
+    assert_eq!(f.disk, prima);
+    assert!(disk.enable_write(&mut f) && disk.writable());
+    // Dopo una "unit attention" si riprova, e si scrive solo dove si deve.
+    f.attention = true;
+    assert_eq!(disk.write(&mut f, 5, &b), Ok(()));
+    let mut dopo = prima;
+    dopo[5 * 512..7 * 512].fill(0xA5);
+    assert_eq!(f.disk, dopo);
+    // Oltre la fine o a pezzi di blocco: niente comandi.
+    assert_eq!(disk.write(&mut f, 63, &b), Err(msc::Error::Short));
+    assert_eq!(disk.write(&mut f, 0, &b[..700]), Err(msc::Error::Short));
+    // Una cache che c'è si svuota ogni volta; chi non conosce il comando non se lo sente ripetere.
+    assert_eq!((disk.flush(&mut f), disk.flush(&mut f), f.syncs), (Ok(()), Ok(()), 2));
+    f.no_cache = true;
+    assert_eq!((disk.flush(&mut f), disk.flush(&mut f), f.syncs), (Ok(()), Ok(()), 3));
+    // Interruttore spostato mentre è collegata: l'errore chiude la scrittura.
+    f.protected = true;
+    assert!(matches!(disk.write(&mut f, 0, &b), Err(msc::Error::Failed(Some((7, _, _))))));
+    assert!(!disk.writable());
+    assert_eq!(disk.write(&mut f, 0, &b), Err(msc::Error::Refused));
+    // Protetto dall'inizio.
+    let mut disk = msc::open(&mut f, 0, 0x81, 0x02).unwrap();
+    assert!(!disk.enable_write(&mut f));
+    assert_eq!(f.disk, dopo);
 }
 
 #[test]
