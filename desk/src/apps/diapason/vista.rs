@@ -20,7 +20,7 @@ pub fn segno(cat: u8) -> Sym {
     [Sym::Tasti, Sym::Tasti, Sym::Tasti, Sym::Chitarra, Sym::Basso, Sym::Arco, Sym::Fiato, Sym::Tamburo, Sym::Voce, Sym::Chitarra][cat.min(9) as usize]
 }
 /// Il segno e il colore di una traccia.
-fn aspetto(t: &Track) -> (Sym, Color) {
+pub(super) fn aspetto(t: &Track) -> (Sym, Color) {
     let cat = t.patch().cat;
     let sole_perc = !t.regions.is_empty() && t.regions.iter().all(|r| matches!(&r.body, Body::Drums(g) if g.parts == PERC));
     let s = if sole_perc { Sym::Passi } else if t.patch().name.starts_with("Coro aah") { Sym::Coro } else { segno(cat) };
@@ -168,8 +168,12 @@ impl Diapason {
         let b = Banco::di(cx.th);
         self.zone.clear();
         p.fill(r, b.giunto);
+        // Il pannello delle note, quanto lo vuole chi lo tira: di suo meno di metà.
+        let voluto = p.posti[2];
+        let note = if self.rullo.su && r.h >= 300 { if voluto == 0 { (r.h * 9 / 20).min(340) } else { crate::ui::alto_di(voluto, r.h) } } else { 0 };
+        let intero = r;
         let lato = if self.lato && r.w >= 720 { LATO } else { 0 };
-        let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h);
+        let br = Rect::new(r.x, r.y, r.w - lato - (lato > 0) as i32, r.h - note - (note > 0) as i32);
         if lato > 0 {
             self.di_lato(cx, p, &b, Rect::new(br.r() + 1, r.y, lato, r.h));
         }
@@ -179,6 +183,9 @@ impl Diapason {
             self.adatta();
         }
         self.scorri_a(self.x0 as i64);
+        if core::mem::replace(&mut self.rullo.era, note > 0) != (note > 0) {
+            self.mostra_traccia();
+        }
         let tutte = self.song.tracks.len() as i32 * ALTA + 44;
         self.y0 = self.y0.clamp(0, (tutte - self.corsie.h).max(0));
         let c = self.corsie;
@@ -214,6 +221,11 @@ impl Diapason {
             p.fill(Rect::new(x, c.y - 12, 1, c.h + 12), b.ink);
             p.rrect(Rect::new(x - 4, c.y - 17, 9, 9), 3, b.ink);
             p.restore(old);
+        }
+        if note > 0 {
+            let q = Rect::new(br.x, intero.b() - note, br.w, note);
+            self.note(cx, p, &b, q);
+            crate::ui::bordo(p, 2, q, cx.th);
         }
     }
 
@@ -395,7 +407,26 @@ impl Diapason {
             b.testo(p, Rect::new(x, y, w, 26), 1, nome, b.ink2, false);
             b.destra(p, Rect::new(x + 70, y, w - 70, 26), 1, val, b.ink);
         };
+        let scelte = self.scelte_ora();
         let s = &self.song;
+        if let Some(n) = scelte.first() {
+            let titolo = if scelte.len() == 1 { "1 nota".into() } else { format!("{} {}", scelte.len(), crate::lang::tr("note")) };
+            b.testo(p, Rect::new(x, y, w, 30), 1, &titolo, b.ink, true);
+            let q = self.rullo.pezzo.unwrap_or_default();
+            let (bt, mv, sd) = s.bbt(s.pezzo(q).map_or(0, |r| r.at) + scelte.iter().map(|n| n.at).min().unwrap_or(n.at));
+            b.destra(p, Rect::new(x + 60, y, w - 60, 30), 1, &format!("{bt}.{mv}.{sd}"), b.ink3);
+            y += 30;
+            let ritmo = s.tracks[q.0].kind == Kind::Drummer;
+            for (nome, val) in Diapason::voci_note(&scelte, ritmo) {
+                voce(p, y, nome, &val);
+                if nome == "Forza" {
+                    self.zone.push((Rect::new(x, y, w, 26), Zona::ForzaScelte));
+                }
+                y += 26;
+            }
+            y += 8;
+            p.fill(Rect::new(r.x, y, r.w, 1), b.giunto);
+        }
         if let Some(g) = self.scelti.first().and_then(|&q| s.pezzo(q)) {
             let tanti = self.scelti.len();
             b.testo(p, Rect::new(x, y, w, 30), 1, if tanti > 1 { "Pezzi" } else { "Pezzo" }, b.ink, true);
