@@ -400,6 +400,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-office",
  "hdraw",
 ]
 
