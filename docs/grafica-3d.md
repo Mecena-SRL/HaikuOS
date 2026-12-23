@@ -51,7 +51,8 @@ Il motore è **`h3d/`**. Un tratto di disegni opachi, fino a 65.536 triangoli pe
    coperti non costano.
 
 Chi mescola i colori (vetri, fumo, scritte), scarta pixel o decide la profondità ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo
-(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito.
+(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito. Anche chi scarta può però chiedere che la profondità si decida prima di
+colorare (`Fase::presto`), e un programma che scrive in memoria non gira mai per un pixel fuori dalla tela (`Fase::scrive`).
 
 **Chi lo usa** scrive un `Fase` (che cosa fa di un vertice e di un pixel, nella lingua coi tipi) e ne fa un `Programma`; un `Registro` raccoglie i
 disegni e li divide in tratti da sé; `Motore::manda` li dà a qualunque `hal::Gpu`. Un esempio intero sono i cubi di `tests/scene/mod.rs`;
@@ -130,12 +131,15 @@ differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno 
 **Immagini** (`traduci/figure.rs`). Ogni istruzione che legge o scrive un pixel diventa una domanda al lettore del motore 3D. Un descrittore porta alle
 parole che descrivono l'immagine e a quelle del lettore: il formato, se il programma non lo dice, si scopre mentre gira.
 
-**Mancano:** vertici e pixel (il passo che segue); numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+**Vertici e pixel** (`disegno.rs`). Un programma di vertici e uno di pixel diventano insieme un `Fase` del motore 3D: solo i valori che i pixel
+leggono passano da uno all'altro. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
+I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza spezzare triangoli.
+
+**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
 
 ### La libreria
 
-**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Per ora sa calcolare e
-maneggiare immagini, non disegnare.
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Calcola, maneggia immagini e disegna; manca la finestra.
 
 - `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
   altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
@@ -144,13 +148,19 @@ maneggiare immagini, non disegnare.
 - `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
 - `immagini.rs`: immagini, viste, lettori, e che cosa si può fare di ogni formato. `copie.rs`: copie, pulizie e ingrandimenti, con pochi programmi
   nostri che nascono la prima volta che servono. Mettere un'immagine in un'altra «disposizione» non costa niente: in memoria sta sempre allo stesso modo.
+- `passate.rs`: le passate, e dove si disegna. Ciò che l'app disegna fra due attese diventa un `Registro` solo del motore 3D.
+  `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria.
 - `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
   `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
 - `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
 
 Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
-caso, passando dalla libreria) e `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte). `vulkan.py` è Vulkan
+caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
+`hvk/prove/disegni.py` (disegni a caso: programmi, vertici, mescolanze, profondità, tagli, disegni letti dalla memoria). `vulkan.py` è Vulkan
 da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+
+I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
+qua o di là. Di 400 disegni nuovi, 5 milioni e mezzo di pixel, ne sono diversi 27. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
 
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
@@ -161,8 +171,9 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 ## 4. Passi
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
-2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** per i programmi di calcolo (`hvk/`); vertici, pixel e immagini poi.
-3. Vulkan 1.0 per le app Linux. I calcoli: **fatti** (`hvk/icd/`). Poi il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
+2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
+3. Vulkan 1.0 per le app Linux. Calcoli, immagini e disegni: **fatti** (`hvk/icd/`). Poi la finestra e il cubo di prova (`vkcube`), poi Zink con le
+   app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 

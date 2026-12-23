@@ -122,6 +122,14 @@ impl<'m> Programma<'m> {
     pub fn butta(&self) -> bool {
         self.studio.butta
     }
+    /// Scrive nella memoria dell'app?
+    pub fn scrive(&self) -> bool {
+        self.studio.scrive
+    }
+    /// Il suo ingresso chiede di essere eseguito in quel modo (`ExecutionMode`)?
+    pub fn modo(&self, quale: u32) -> bool {
+        self.m.modo(self.ingresso.funzione, quale).is_some()
+    }
     /// Fili di un blocco nelle tre direzioni, per un programma di calcolo.
     pub fn blocco(&self) -> [u32; 3] {
         // Una costante decorata vince su ciò che c'è scritto.
