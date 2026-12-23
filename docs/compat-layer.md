@@ -50,7 +50,8 @@ base e l'app (`[Environment]`). Niente pacchetti di Ubuntu mescolati, tranne uno
 in una cartella sua con le sue librerie, per chi parla ancora X11. Chi disegna in 3D si porta anche il pezzo di Mesa che la base tiene a parte
 (`org.freedesktop.Platform.GL.default`), solo la parte che usa il processore: è dove entrerà il nostro motore. Chi prende il suo programma da un
 altro sito (`[Extra Data]`: Spotify, Discord) lo scarica da lì, controlla l'impronta scritta su Flathub e lo apre col suo `apply_extra`, nel cantiere e
-senza rete. **Ancora no:** le parti aggiuntive scelte dall'app (`[Extension …]` sue). Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+senza rete. Le parti in più che l'app o il runtime
+prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
 con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
 
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
