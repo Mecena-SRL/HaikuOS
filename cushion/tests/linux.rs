@@ -114,6 +114,22 @@ os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
 "#], "");
 }
 
+/// Memoria in comune chiusa coi sigilli: senza, Firefox rifiuta quella che gli passano gli altri suoi processi.
+#[test]
+fn sigilli() {
+    same(&["/usr/bin/python3", "-c", r#"
+import fcntl as c, mmap, os
+def prova(f, *a, **k):
+    try: return f(*a, **k) and 1
+    except OSError as e: return e.errno
+no = os.memfd_create("a"); f = os.memfd_create("b", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC); os.write(f, b"x" * 4096)
+print(c.fcntl(no, c.F_GET_SEALS), prova(c.fcntl, no, c.F_ADD_SEALS, 2), prova(c.fcntl, 0, c.F_GET_SEALS), c.fcntl(f, c.F_GET_SEALS))
+c.fcntl(f, c.F_ADD_SEALS, c.F_SEAL_SHRINK | c.F_SEAL_GROW); print(c.fcntl(f, c.F_GET_SEALS), prova(os.ftruncate, f, 0), prova(os.ftruncate, f, 8192), prova(os.ftruncate, f, 4096))
+print(prova(os.pwrite, f, b"yy", 4095), prova(os.pwrite, f, b"yy", 0), prova(os.posix_fallocate, f, 0, 9999))
+c.fcntl(f, c.F_ADD_SEALS, c.F_SEAL_WRITE | c.F_SEAL_SEAL); print(prova(os.pwrite, f, b"yy", 0), prova(c.fcntl, f, c.F_ADD_SEALS, 0), prova(mmap.mmap, f, 4096), len(mmap.mmap(f, 4096, prot=1)))
+"#], "");
+}
+
 /// Segnali letti da un descrittore (`signalfd`).
 #[test]
 fn segnali_letti() {
@@ -130,6 +146,30 @@ if os.fork() == 0: os._exit(3)
 p = select.epoll(); p.register(f, 1); print(p.poll() == [(f, 1)], leggi(), os.wait()[1] >> 8, leggi())
 os.kill(os.getpid(), signal.SIGUSR1); os.kill(os.getpid(), signal.SIGTERM); print(leggi(), signal.sigpending())
 m.value = 1 << signal.SIGTERM - 1; print(c.signalfd(f, ctypes.byref(m), 0) == f, leggi(), signal.sigpending())
+"#], "");
+}
+
+/// Un processo tenuto in mano (`pidfd`): si aspetta come un file, gli si scrive, e se ne chiede la fine.
+#[test]
+fn processi_in_mano() {
+    same(&["/usr/bin/python3", "-c", r#"
+import ctypes, os, select, signal
+c = ctypes.CDLL(None, use_errno=True)
+def giri(f, p):
+    print(select.select([f], [], [], 0)[0], os.readlink(f"/proc/self/fd/{f}"), os.get_inheritable(f))
+    signal.pidfd_send_signal(f, signal.SIGTERM); print(select.select([f], [], [], 5)[0] == [f]); r = os.waitid(os.P_PIDFD, f, os.WEXITED); print(r.si_pid == p, r.si_status, r.si_code)
+    for g in (lambda: signal.pidfd_send_signal(f, 0), lambda: os.waitid(os.P_PIDFD, f, os.WEXITED), lambda: os.read(f, 8), lambda: os.pidfd_open(p)):
+        try: print(g())
+        except OSError as e: print(e.errno)
+p = os.fork()
+if p == 0: signal.pause()
+giri(os.pidfd_open(p), p)
+f = ctypes.c_int(-1); p = c.syscall(56, 0x1000 | signal.SIGCHLD, 0, ctypes.byref(f), 0, 0)
+if p == 0: signal.pause()
+giri(f.value, p)
+print(c.syscall(247, 3, 0x7fffffff, 0, 5, 0), ctypes.get_errno())
+import socket
+u, v = socket.socketpair(); f = u.getsockopt(1, 77); print(f > 2, os.readlink(f"/proc/self/fd/{f}"), [r for r in open(f"/proc/self/fdinfo/{f}") if r.startswith("Pid:")] == [f"Pid:\t{os.getpid()}\n"])
 "#], "");
 }
 

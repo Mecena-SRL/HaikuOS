@@ -197,6 +197,8 @@ pub(crate) enum Obj {
     Timer(Rc<Cell<(u64, u64, bool)>>),
     /// `signalfd`: quali segnali, e di quale processo.
     Signals(Rc<Cell<(u64, i32)>>),
+    /// `pidfd`: un processo, e il conto che smette di essere zero quando finisce.
+    Child(i32, Rc<Cell<u64>>),
     /// `epoll`: i descrittori tenuti d'occhio.
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     /// Un thread di un programma Windows, per chi ne aspetta la fine.
@@ -387,6 +389,8 @@ pub struct Session {
     names: Vec<(String, alloc::rc::Weak<RefCell<unix::Name>>)>,
     /// Le pipe con un nome, per file.
     fifos: BTreeMap<u64, Rc<RefCell<Pipe>>>,
+    /// I sigilli dei file in memoria (`memfd_create`): cosa nessuno può più fargli.
+    seals: BTreeMap<u64, u32>,
     /// Syscall mai viste, per dire cosa manca.
     pub unknown: BTreeMap<u64, u32>,
 }
@@ -394,7 +398,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), fifos: BTreeMap::new(), seals: BTreeMap::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -480,6 +484,7 @@ impl Session {
             let held = self.way.holds(id) || self.procs.values().any(|p| p.exe == id || p.mem.holds(id) || p.fds.iter().any(open));
             if !held {
                 self.maps.remove(&id);
+                self.seals.remove(&id);
                 w.files.forget(id);
             }
             held
@@ -665,8 +670,10 @@ impl Session {
             self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
         }
         let parent = p.parent;
-        // Un programma Windows con le finestre può aprirne un altro e andarsene: l'app è quello che resta.
-        let resta = self.procs.values().find(|q| self.screen.size.0 > 0 && q.win.is_some() && q.zombie.is_none()).map(|q| q.pid);
+        // Un programma con le finestre può aprirne un altro e andarsene: l'app è quello che resta. Su Linux vale solo per
+        // chi non ha mai aperto una finestra (l'avviatore di VS Code): dopo, restano i servizi e l'app è finita.
+        let avvia = status == 0 && self.way.last == 0;
+        let resta = self.procs.values().find(|q| self.screen.size.0 > 0 && q.zombie.is_none() && (q.win.is_some() || avvia && q.parent == pid)).map(|q| q.pid);
         if let Some(q) = resta.filter(|_| pid == self.root) {
             self.root = q;
         } else if pid == self.root {

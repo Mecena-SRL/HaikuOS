@@ -11,6 +11,11 @@ const NEVER: u64 = 1 << 8 | 1 << 18;
 /// Ordine dei registri nel `sigcontext`.
 const ORDER: [usize; 18] = [7, 6, 5, 4, 3, 2, 1, 0, 9, 10, 8, 13, 11, 14, 12, 18, 15, 17];
 const USER: u64 = 1 << 47;
+/// Sigilli di un file in memoria: niente altri sigilli, niente tagli, niente crescita, niente scritture.
+const SEAL: u32 = 1;
+const SEAL_SHRINK: u32 = 2;
+const SEAL_GROW: u32 = 4;
+const SEAL_WRITE: u32 = 8;
 
 struct Meta {
     mode: u64,
@@ -336,6 +341,12 @@ impl Session {
                 let top = p.mem.stack;
                 txt(p.mem.list().map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
             }
+            _ if what.starts_with("fdinfo/") => {
+                let f = p.fds.get(fd(&what[7..])? as usize).and_then(|f| f.as_ref()).ok_or(ENOENT)?;
+                let o = f.open.borrow();
+                let chi = if let Obj::Child(n, _) = o.obj { format!("Pid:\t{n}\nNSpid:\t{n}\n") } else { String::new() };
+                txt(format!("pos:\t{}\nflags:\t0{:o}\nmnt_id:\t15\nino:\t1\n{chi}", o.pos, o.flags | (f.cloexec as u64) << 19))
+            }
             _ if what.starts_with("net/") => txt(self.net_table(&what[4..], w.net.is_some()).ok_or(ENOENT)?),
             _ => match what.strip_prefix("fd/") {
                 Some(n) => Ok(Some(p.fds.get(fd(n)? as usize).and_then(|f| f.as_ref()).ok_or(ENOENT)?.open.borrow().obj.clone())),
@@ -433,7 +444,7 @@ impl Session {
             Obj::Proc(d) => Meta { links: self.proc_list(d).iter().filter(|x| x.2 == 4).count() as u64, ..dev(0o40555, 0) },
             Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
-            Obj::Event(..) | Obj::Timer(_) | Obj::Signals(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
+            Obj::Event(..) | Obj::Timer(_) | Obj::Signals(_) | Obj::Child(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
     }
 
@@ -489,6 +500,19 @@ impl Session {
             p.write((s - k) as usize, &b[(s - off) as usize..(e - off) as usize]);
         }
         Ok(())
+    }
+
+    /// Un descrittore per il processo `pid` (`pidfd`).
+    pub(crate) fn pidfd(&mut self, t: usize, pid: i32, flags: u64) -> Out {
+        let done = self.procs.get(&pid).ok_or(ESRCH)?.done.clone();
+        self.add(t, Obj::Child(pid, done), 0x80002 | flags)
+    }
+
+    /// Si può fare `what` al file `id`? No, se un sigillo lo vieta.
+    fn sealed(&self, id: u64, what: u32) -> Result<(), i64> {
+        // Chi vieta le scritture future (0x10) vieta anche queste: le pagine già in mano restano.
+        let s = self.seals.get(&id).map_or(0, |s| s | (s & 0x10) >> 1);
+        if s & what != 0 { Err(EPERM) } else { Ok(()) }
     }
 
     pub(crate) fn resize_file(&self, w: &mut World, id: u64, len: u64) -> Result<(), i64> {
@@ -638,6 +662,7 @@ impl Session {
                 c.set(c.get() - v);
                 v.to_le_bytes().to_vec()
             }
+            Obj::Child(..) => return Err(Halt::E(EINVAL)),
             Obj::Signals(_) if n < 128 => return Err(Halt::E(EINVAL)),
             Obj::Signals(c) => {
                 let ((mask, pid), mut v) = (c.get(), Vec::new());
@@ -689,6 +714,7 @@ impl Session {
                 let i = *i;
                 let end = w.files.stat(i).ok_or(EIO)?.size;
                 let at = off.unwrap_or(if o.flags & 0x400 != 0 { end } else { o.pos });
+                self.sealed(i, SEAL_WRITE | if at + b.len() as u64 > end { SEAL_GROW } else { 0 })?;
                 self.write_file(w, i, at, b)?;
                 if off.is_none() {
                     o.pos = at + b.len() as u64;
@@ -945,7 +971,7 @@ impl Session {
                         Obj::Random => "/dev/urandom".into(),
                         Obj::Text(_) | Obj::Proc(_) => "/proc".into(),
                         Obj::Pipe(..) | Obj::Unix(_) | Obj::Sock(_) => format!("{}:[{}]", if m.mode & 0o170000 == 0o140000 { "socket" } else { "pipe" }, m.ino),
-                        o => format!("anon_inode:[{}]", match o { Obj::Event(..) => "eventfd", Obj::Timer(_) => "timerfd", Obj::Signals(_) => "signalfd", _ => "eventpoll" }),
+                        o => format!("anon_inode:[{}]", match o { Obj::Event(..) => "eventfd", Obj::Timer(_) => "timerfd", Obj::Signals(_) => "signalfd", Obj::Child(..) => "pidfd", _ => "eventpoll" }),
                     }
                 }
                 _ => return Err(Halt::E(EINVAL)),
@@ -975,6 +1001,7 @@ impl Session {
             }
             Obj::Event(c, _) => 4 | (c.get() > 0) as u64,
             Obj::Signals(c) => (self.caught(c.get().0, c.get().1) != 0) as u64,
+            Obj::Child(_, c) => (c.get() != 0) as u64,
             Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
             Obj::Sock(s) => s.borrow().ready(w),
             Obj::Unix(n) => n.borrow().ready(),
@@ -1159,6 +1186,9 @@ impl Session {
         if file.is_some() && shared && prot & W != 0 && self.open_of(t, fd)?.borrow().flags & 3 != 2 {
             return Err(Halt::E(EACCES));
         }
+        if let (Some(i), true, true) = (file, shared, prot & W != 0) {
+            self.sealed(i, SEAL_WRITE)?;
+        }
         let m = &mut self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?.mem;
         let at = if flags & 0x100000 != 0 {
             if !m.is_free(at, len) {
@@ -1197,6 +1227,12 @@ impl Session {
             return Err(Halt::E(EAGAIN));
         }
         let tid = self.pid();
+        // `CLONE_PIDFD`: il padre lo ha già in mano, il figlio non lo vede.
+        let (fds, done) = (if thread { Vec::new() } else { self.p(t)?.fds.clone() }, Rc::new(Cell::new(0)));
+        if flags & 0x1000 != 0 && !thread {
+            let fd = self.add(t, Obj::Child(tid, done.clone()), 0x80002)?;
+            self.m(t)?.write(ptid, &(fd as u32).to_le_bytes())?;
+        }
         let mut x = self.tasks[t].clone();
         (x.tid, x.pending, x.robust, x.clear_tid) = (tid, 0, 0, if flags & 0x200000 != 0 { ctid } else { 0 });
         let c = &mut x.cpu.regs;
@@ -1221,7 +1257,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, own: p.own.clone(), space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done: Rc::default(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, own: p.own.clone(), space, mem, fds, cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done, zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1272,6 +1308,11 @@ impl Session {
         x.saved.clear();
         self.tasks.insert(t.min(self.tasks.len()), x);
         Err(Halt::Gone)
+    }
+
+    /// Il processo di un `pidfd`.
+    fn child(&mut self, t: usize, fd: u64) -> Result<i32, i64> {
+        match self.open_of(t, fd)?.borrow().obj { Obj::Child(p, _) => Ok(p), _ => Err(EBADF) }
     }
 
     /// Un figlio finito e il suo stato; `None` se con `WNOHANG` non ce n'è. Con `WNOWAIT` resta lì.
@@ -1474,8 +1515,18 @@ impl Session {
             5 => Ok(self.m(t)?.write(a, &2u16.to_le_bytes()).map(|_| 0)?),
             6 | 7 | 8 | 9 => Ok(0),
             1031 | 1032 => Ok(65536),
-            // Sigilli di un `memfd`: chi li mette si fida, qui non servono.
-            1033 | 1034 => Ok(0),
+            1033 | 1034 => {
+                let o = o.borrow();
+                let s = match o.obj { Obj::File(i) => self.seals.get_mut(&i), _ => None }.ok_or(EINVAL)?;
+                if cmd == 1034 {
+                    return Ok(*s as u64);
+                }
+                if *s & SEAL != 0 || o.flags & 3 == 0 {
+                    return Err(Halt::E(EPERM));
+                }
+                *s |= a as u32 & 0x3F;
+                Ok(0)
+            }
             _ => Err(Halt::E(EINVAL)),
         }
     }
@@ -1861,7 +1912,7 @@ impl Session {
                 Ok(pid as u64)
             }
             247 => {
-                let who = match a[0] { 0 => -1, 1 if a[1] != 0 => a[1] as i32, 2 => -(a[1] as i32), _ => return Err(Halt::E(EINVAL)) };
+                let who = match a[0] { 0 => -1, 1 if a[1] != 0 => a[1] as i32, 2 => -(a[1] as i32), 3 => self.child(t, a[1])?, _ => return Err(Halt::E(EINVAL)) };
                 // `siginfo_t`: SIGCHLD, come è finito (uscito o ucciso), chi, e con che codice.
                 let (pid, z) = self.wait(t, who, a[3])?.unwrap_or_default();
                 let (how, code) = if z & 127 == 0 { (1, z >> 8 & 255) } else { (2, z & 127) };
@@ -1872,6 +1923,8 @@ impl Session {
                 Ok(0)
             }
             62 => self.send(t, a[0] as i32, a[1]),
+            424 => { let p = self.child(t, a[0])?; self.send(t, p, a[1]) }
+            434 => self.pidfd(t, a[0] as i32, a[1] & 0x800),
             200 => self.send_task(a[0] as i32, a[1]),
             234 => self.send_task(a[1] as i32, a[2]),
             63 => self.uname(t, a[0]),
@@ -1882,6 +1935,8 @@ impl Session {
                 } else {
                     match self.open_of(t, a[0])?.borrow().obj { Obj::File(i) => i, _ => return Err(Halt::E(EINVAL)) }
                 };
+                let size = w.files.stat(id).ok_or(EIO)?.size;
+                self.sealed(id, if a[1] < size { SEAL_SHRINK } else if a[1] > size { SEAL_GROW } else { 0 })?;
                 self.resize_file(w, id, a[1])?;
                 self.changed(w, id);
                 Ok(0)
@@ -2113,6 +2168,10 @@ impl Session {
                     return Err(Halt::E(EINVAL));
                 }
                 let o = self.memfd(w)?;
+                if let Obj::File(i) = o.borrow().obj {
+                    // Senza il permesso di sigillarlo (2) nasce già chiuso ai sigilli.
+                    self.seals.insert(i, if a[1] & 2 != 0 { 0 } else { SEAL });
+                }
                 self.put_fd(t, o, a[1] & 1 != 0, 0)
             }
             285 => {
@@ -2122,6 +2181,7 @@ impl Session {
                 }
                 let end = a[2].checked_add(a[3]).ok_or(EINVAL)?;
                 if end > w.files.stat(i).ok_or(EIO)?.size {
+                    self.sealed(i, SEAL_GROW)?;
                     self.resize_file(w, i, end)?;
                     self.changed(w, i);
                 }

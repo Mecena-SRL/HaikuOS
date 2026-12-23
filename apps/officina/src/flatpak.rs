@@ -231,7 +231,7 @@ impl<'a> Flathub<'a> {
         if voce(v[0], "ostree.ref-binding").and_then(dentro).is_none_or(|b| !b.into_iter().any(|b| testo(b) == r)) {
             return Err(ROTTO.into());
         }
-        let mut ramo = Ramo { radice: v[6].1.to_vec(), dati: voce(v[0], "xa.metadata").map(testo).unwrap_or_default(), dove: format!("deltas/{}", cartella(&id)), parti: Vec::new(), peso: 0, extra: Vec::new() };
+        let mut ramo = Ramo { radice: v[6].1.to_vec(), dati: voce(v[0], "xa.metadata").map(|m| pari(&testo(m))).unwrap_or_default(), dove: format!("deltas/{}", cartella(&id)), parti: Vec::new(), peso: 0, extra: Vec::new() };
         for e in voce(v[0], "xa.extra-data-sources").and_then(dentro).unwrap_or_default().into_iter().filter_map(dentro) {
             let n = testo(e[0]);
             if n.is_empty() || n.contains('/') || n.starts_with('.') {
@@ -321,6 +321,11 @@ fn firmata(meta: &[u8], c: &[u8], chiavi: &[u8]) -> bool {
     firme.iter().any(|f| chiavi.chunks(512).any(|k| verifica(f.1, c, k)))
 }
 
+/// Una scheda con le righe tutte `voce=valore`: le basi vere mettono gli spazi intorno all'uguale.
+fn pari(t: &str) -> String {
+    t.lines().map(|l| l.split_once('=').map_or(l.into(), |(k, v)| format!("{}={}", k.trim_end(), v.trim_start())) + "\n").collect()
+}
+
 /// `k` nel gruppo `g` di una scheda (`metadata`); vuoto se non c'è.
 fn valore(t: &str, g: &str, k: &str) -> String {
     gruppo(t, g).lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").trim().to_string()
@@ -368,14 +373,17 @@ fn mesa(f: &mut Flathub, base: &str, fab: &mut Fabbrica) -> Res<(String, String)
     let suo = format!("{dir}/default/");
     f.albero(&r, fab, "", |p| {
         let n = p.rsplit('/').next()?;
-        let altri = p.starts_with("share/") || p.starts_with("include/") || n.contains("vdpau") || n.ends_with("_drv_video.so") || n.ends_with(".a")
-            || n.starts_with("libvulkan_") && !n.starts_with("libvulkan_lvp") || p.starts_with("vulkan/") && !p.starts_with("vulkan/icd.d/lvp");
+        let altri = p.starts_with("share/") && !p.starts_with("share/glvnd/") || ["include/", "bin/", "OpenCL", "lib/OpenCL"].iter().any(|i| p.starts_with(i)) || p.contains("/clang/")
+            || ["vdpau", "Rusticl", "libclang", "libteflon", "VkLayer"].iter().any(|i| n.contains(i)) || n.ends_with("_drv_video.so") || n.ends_with(".a")
+            || n.starts_with("libvulkan_") && !n.starts_with("libvulkan_lvp") || n.contains("_icd.") && !n.starts_with("lvp");
         (!altri).then(|| format!("{suo}{p}"))
     })?;
-    // Le cartelle che la base guarda: dentro ci va quello che c'è in ogni pezzo.
-    let giunti = v("merge-dirs");
-    let sue: Vec<String> = fab.file.range(suo.clone()..).map_while(|x| x.0.strip_prefix(&suo)).filter(|p| giunti.split(';').any(|g| !g.is_empty() && p.strip_prefix(g).is_some_and(|p| p.starts_with('/')))).map(String::from).collect();
-    sue.iter().for_each(|p| fab.link(&format!("{dir}/{p}"), &format!("/{suo}{p}")));
+    // Le cartelle che la base guarda: dentro ci va quello che c'è in ogni pezzo, dove spesso sono collegamenti ad altre.
+    for g in v("merge-dirs").split(';').filter(|g| !g.is_empty()) {
+        let Some(vera) = strada(fab, &format!("{suo}{g}"), &mut Vec::new(), &mut BTreeSet::new()).map(|v| v + "/") else { continue };
+        let sue: Vec<String> = fab.file.range(vera.clone()..).map_while(|x| x.0.strip_prefix(&vera)).map(String::from).collect();
+        sue.iter().for_each(|p| fab.link(&format!("{dir}/{g}/{p}"), &format!("/{vera}{p}")));
+    }
     Ok((format!(":/{suo}lib"), format!("export __EGL_VENDOR_LIBRARY_DIRS=/{dir}/glvnd/egl_vendor.d LIBGL_DRIVERS_PATH=/{suo}lib/dri\n")))
 }
 
@@ -439,6 +447,10 @@ fn attrezzi(fab: &mut Fabbrica) -> Res<Vec<Pezzo>> {
 
 /// Il file vero a cui porta `n`; i collegamenti per strada vanno in `v`.
 fn segui(fab: &Fabbrica, n: &str, v: &mut Vec<Pezzo>, visti: &mut BTreeSet<String>) -> Option<String> {
+    strada(fab, n, v, visti).filter(|n| fab.file.contains_key(n))
+}
+
+fn strada(fab: &Fabbrica, n: &str, v: &mut Vec<Pezzo>, visti: &mut BTreeSet<String>) -> Option<String> {
     let (mut qui, mut resto) = (String::new(), n.split('/').rev().map(String::from).collect::<Vec<_>>());
     let mut giri = 0;
     while let Some(p) = resto.pop() {
@@ -465,7 +477,7 @@ fn segui(fab: &Fabbrica, n: &str, v: &mut Vec<Pezzo>, visti: &mut BTreeSet<Strin
             qui = q;
         }
     }
-    fab.file.contains_key(&qui).then_some(qui)
+    Some(qui)
 }
 
 /// Un file da solo (`.filez`): un capo, poi il contenuto compresso.
@@ -598,9 +610,17 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     let (n, resto) = base.split_once('/').ok_or(ROTTO)?;
     // Di cento lingue ne serve una: i suoi file si prendono uno a uno.
     let mut lingue = Vec::new();
-    for (r, dove) in [(format!("runtime/{id}.Locale/x86_64/stable"), "app"), (format!("runtime/{n}.Locale/{resto}"), "usr")] {
+    for (n, ramo, dove, dati) in [(id, "x86_64/stable", "app", &sua.dati), (n, resto, "usr", &sotto.dati)] {
+        let r = format!("runtime/{n}.Locale/{ramo}");
         if f.indice.contains_key(&r) {
-            lingue.push((f.ramo(&r, false)?, dove));
+            // Quasi sempre `share/runtime/locale`; Thunderbird e Firefox ne vogliono un'altra.
+            let sua = valore(dati, &format!("Extension {n}.Locale"), "directory");
+            let ramo = match f.ramo(&r, false) {
+                // Un avanzo di anni fa (GIMP), che l'app non nomina più e che ha una firma troppo debole.
+                Err(_) if sua.is_empty() => continue,
+                r => r?,
+            };
+            lingue.push((ramo, format!("{dove}/{}", Some(sua.trim_matches('/')).filter(|s| !s.is_empty()).unwrap_or("share/runtime/locale"))));
         }
     }
     let nome = corto(id);
@@ -618,7 +638,7 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
         app::posto(&p).or_else(|| app::icona(&p).then_some(p)).filter(|p| !p.starts_with("usr/include/") && !p.ends_with(".a"))
     })?;
     for (r, dove) in &lingue {
-        f.albero(r, &mut fab, "files/it/", |p| Some(format!("{dove}/share/runtime/locale/{p}")))?;
+        f.albero(r, &mut fab, "files/it/", |p| Some(format!("{dove}/{p}")))?;
     }
     if !sua.extra.is_empty() {
         let mut pezzi = attrezzi(&mut fab)?;
@@ -658,15 +678,27 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     let versione = app::versione(info.split_once("<release ").and_then(|t| t.1.split_once("version=\"")?.1.split('"').next()).unwrap_or(""));
     let desk = app::scheda_app(&fuori);
     let (come, icona) = fab.vesti(&fuori, desk.as_ref().map(|d| d.0.clone()), &nome);
-    let mut anche = format!("export FLATPAK_ID={id} PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib{librerie} XDG_CONFIG_DIRS=/app/etc/xdg:/etc/xdg XDG_DATA_DIRS=\"$d:/app/share:/usr/share\"\n{gl}{}", if vecchia { app::VECCHIE } else { "" });
+    let mut anche = format!("export FLATPAK_ID={id} PATH=/app/bin:/usr/bin LD_LIBRARY_PATH=/app/lib{librerie} XDG_CONFIG_DIRS=/app/etc/xdg:/etc/xdg XDG_DATA_DIRS=\"$d:/app/share:/usr/share\" XDG_CONFIG_HOME=\"$HOME/.config\" XDG_DATA_HOME=\"$HOME/.local/share\" XDG_CACHE_HOME=\"$HOME/.cache\" XDG_STATE_HOME=\"$HOME/.local/state\"\nmkdir -p \"$XDG_RUNTIME_DIR/app/$FLATPAK_ID\"\n{gl}{}", if vecchia { app::VECCHIE } else { "" });
     // Prima quello che vuole la base, poi quello che vuole l'app.
     for (k, v) in [&sotto.dati, &sua.dati].iter().flat_map(|t| gruppo(t, "Environment").lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>()) {
         if k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') && !v.contains('\'') && k != "XDG_DATA_DIRS" {
-            anche += &format!("export {k}='{v}'\n");
+            // In coda le nostre: Blender mette solo le sue, e senza il disegnatore 3D non si apre.
+            let poi = if k == "LD_LIBRARY_PATH" { ":$LD_LIBRARY_PATH" } else { "" };
+            anche += &format!("export {k}='{v}'{poi}\n");
         }
     }
     // Come nelle app fatte coi pacchetti di Ubuntu: chiudere e ridurre stanno già nel titolo del foglio.
     fab.file.insert("etc/glib-2.0/settings/defaults".into(), app::pronto("[org/gnome/desktop/wm/preferences]\nbutton-layout=':'\n[org/gnome/desktop/interface]\ncursor-theme='haiku'\n".into(), 0));
+    // Senza questo file i caratteri della base non si leggono; di qui passano anche quelli del sistema.
+    fab.file.insert("run/host/font-dirs.xml".into(), app::pronto("<fontconfig><include ignore_missing=\"yes\">/etc/fonts/local.conf</include></fontconfig>\n".into(), 0));
+    // Il vero `ldconfig` legge un elenco che qui non c'è, e Python non troverebbe le librerie.
+    if let Some(p) = strada(&fab, "usr/sbin/ldconfig", &mut Vec::new(), &mut BTreeSet::new()) {
+        fab.file.insert(p, app::pronto(app::LDCONFIG.into(), EXEC));
+    }
+    // Electron e Chrome chiedono a Flatpak una sandbox per ogni pagina: qui l'app intera è già chiusa.
+    if let Some(p) = strada(&fab, "app/bin/zypak-helper", &mut Vec::new(), &mut BTreeSet::new()) {
+        fab.file.insert(p, app::pronto(ZYPAK.into(), EXEC));
+    }
     let comando = chiede("command");
     let entry = fab.avvia(&format!("/app/bin/{comando}"), &desk.filter(|d| d.1 == comando).map_or(String::new(), |d| d.3), &versione, &anche);
     fab.link(&format!("usr/bin/{nome}"), &format!("/{entry}"));
@@ -674,6 +706,9 @@ fn prepara(f: &mut Flathub, id: &str, chiedi: bool) -> Res<Option<(Fabbrica, Str
     haiku_pkg::Manifest::parse(&m).map_err(no("L'app ha un nome che qui non va bene."))?;
     Ok(Some((fab, m)))
 }
+
+/// `zypak-helper host - PROGRAMMA …` avvia un programma fatto con Chromium.
+const ZYPAK: &str = "#!/bin/sh\nshift 2\nexec \"$@\" --no-sandbox --ozone-platform=wayland --disable-gpu\n";
 
 #[cfg(test)]
 mod tests {
@@ -684,6 +719,7 @@ mod tests {
     fn nomi() {
         assert_eq!(corto("info.febvre.Komikku"), "komikku");
         assert_eq!(corto("org.telegram.desktop"), "telegram");
+        assert_eq!(valore(&pari("[A]\nx = 1\n[B]\nx = a=b\ny=2"), "B", "x"), "a=b");
         for (a, b) in [("https://flathub.org/apps/info.febvre.Komikku", Some("info.febvre.Komikku")), ("https://flathub.org/it/apps/org.gnome.Podcasts?x=1", Some("org.gnome.Podcasts")), ("org.gnome.Podcasts", Some("org.gnome.Podcasts")), ("htop", None), ("linux-image-6.8.0-31", None), ("https://github.com/a/b.c.d", None), ("/tmp/a.b.c", None)] {
             assert_eq!(nome(a).as_deref(), b, "{a}");
         }

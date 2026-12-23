@@ -265,7 +265,6 @@ impl Session {
         Ok(0)
     }
 
-    /// Una porta che nessuno usa.
     /// Un file di `/proc/net`. In `tcp` e `tcp6` ci sono le porte su cui l'app ascolta e i suoi collegamenti, anche con sé stessa:
     /// da lì, col numero del socket, `lsof` risale al programma.
     pub(crate) fn net_table(&self, name: &str, net: bool) -> Option<String> {
@@ -310,6 +309,7 @@ impl Session {
         Some(s)
     }
 
+    /// Una porta che nessuno usa.
     fn free_port(&mut self) -> u16 {
         loop {
             self.last_port = self.last_port.wrapping_add(1).max(32768);
@@ -638,7 +638,9 @@ impl Session {
                     (1, 4, Ok(s)) => s.borrow().error(w),
                     (1, 7 | 8, _) => 65536,
                     (1, 39, Ok(s)) => if s.borrow().v6 { 10 } else { 2 },
-                    (6, 11, _) => return Err(Halt::E(ENOPROTOOPT)),
+                    // Chi c'è dall'altra parte, come descrittore (`SO_PEERPIDFD`): uno 0 sarebbe il descrittore 0, e chi lo riceve lo chiude.
+                    (1, 77, _) if who != 0 => self.pidfd(t, who, 0)? as i64,
+                    (6, 11, _) | (1, 76.., _) => return Err(Halt::E(ENOPROTOOPT)),
                     _ => 0,
                 };
                 self.addr_out(t, &(v as u32).to_le_bytes(), a[3], a[4])

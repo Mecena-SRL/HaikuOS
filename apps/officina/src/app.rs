@@ -50,6 +50,7 @@ const AVVIA: &str = r#"#!/bin/sh
 L=/usr/lib/x86_64-linux-gnu; d=$HOME/.cache/avvio-VERSIONE
 if [ ! -e "$d/fatto" ]; then
   rm -rf "$HOME"/.cache/avvio-*; mkdir -p "$d/mime" "$HOME/.local/share" "$HOME/.config"
+  for n in DOWNLOAD=Downloads DOCUMENTS=Documents MUSIC=Music PICTURES=Pictures VIDEOS=Videos; do mkdir -p "$HOME/${n#*=}"; echo "XDG_${n%=*}_DIR=\"\$HOME/${n#*=}\""; done > "$HOME/.config/user-dirs.dirs"
   [ ! -d /usr/share/glib-2.0/schemas ] || $L/glib-2.0/glib-compile-schemas --targetdir="$d" /usr/share/glib-2.0/schemas 2>/dev/null
   [ ! -x $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders ] || $L/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders > "$d/loaders.cache" 2>/dev/null
   [ ! -x /usr/bin/update-mime-database ] || { ln -s /usr/share/mime/packages "$d/mime/packages"; update-mime-database "$d/mime" 2>/dev/null; mv "$d/mime/mime.cache" "$d"; rm -rf "$d/mime"; mkdir "$d/mime"; mv "$d/mime.cache" "$d/mime"; }
@@ -282,10 +283,8 @@ impl Fabbrica {
         let s = AVVIA.replace("VECCHIE\n", anche).replace("VERSIONE", versione).replace("PROGRAMMA", cosa).replace("OPZIONI", opzioni);
         self.file.insert("usr/lib/haiku/avvia".into(), pronto(s.into(), EXEC));
         self.file.insert("usr/lib/haiku/hgtk.so".into(), pronto(HGTK.into(), 0));
-        // L'app intera è già chiusa: chi si vuole chiudere da solo (`bwrap`) parte e basta.
-        if let Some(f) = self.file.get_mut("usr/bin/bwrap") {
-            *f = pronto(BWRAP.into(), EXEC);
-        }
+        // L'app intera è già chiusa: chi si vuole chiudere da solo (`bwrap`), come chi legge le immagini di GTK, parte e basta.
+        self.file.insert("usr/bin/bwrap".into(), pronto(BWRAP.into(), EXEC));
         "usr/lib/haiku/avvia".into()
     }
 
@@ -759,6 +758,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let peso: u64 = tutti.iter().map(|p| p.byte).chain(zip.iter().map(|z| z.1)).sum();
     let scheda = |p: &Pacchetto| (p.file.clone(), p.byte, p.sha.clone());
     let mut da: Vec<(String, u64, String)> = tutti.into_iter().map(scheda).collect();
+    let da_dove = if cosa == "steam" { "steampowered.com".into() } else { da_dove };
     if !presentata && !presenta(chiedi, format!("{nome}\t{}\t{}\t{peso}\t{da_dove}\t\t{}", p.versione, resto.len() + 1, p.cosa))? {
         return Ok(());
     }
@@ -877,8 +877,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     fab.scrivi(&m)
 }
 
-const LDCONFIG: &str = "#!/bin/sh
-for f in /usr/lib/x86_64-linux-gnu/*.so.* /usr/lib/x86_64-linux-gnu/*/*.so.*; do echo \"\t${f##*/} (libc6,x86-64) => $f\"; done
+pub const LDCONFIG: &str = "#!/bin/sh
+for f in /app/lib/*.so* /usr/lib/x86_64-linux-gnu/*.so.* /usr/lib/x86_64-linux-gnu/*/*.so.*; do [ ! -e $f ] || echo \"\t${f##*/} (libc6,x86-64) => $f\"; done
 ";
 const BWRAP: &str = r#"#!/bin/sh
 while :; do
