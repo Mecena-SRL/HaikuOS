@@ -332,7 +332,7 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
         let _ = writeln!(Out, "[usb] mass storage: configurazione degli endpoint fallita");
         return None;
     }
-    let Some(buf) = Dma::new(6).or_else(|| Dma::new(4)) else {
+    let Some(buf) = Dma::new(4) else {
         let _ = writeln!(Out, "[usb] mass storage: memoria DMA insufficiente");
         return None;
     };

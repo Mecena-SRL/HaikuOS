@@ -238,11 +238,20 @@ fn operazioni_a_caso_contro_un_modello() {
     }
 }
 
-#[test]
-fn chiavetta_tolta_a_ogni_scrittura() {
+/// Un volume per prova: girano insieme.
+macro_rules! tolta {
+    ($($nome:ident $k:literal),*) => {$(#[test]
+    fn $nome() {
+        tolta_a_ogni_scrittura($k);
+    })*};
+}
+tolta!(tolta_0 0, tolta_1 1, tolta_2 2, tolta_3 3);
+
+fn tolta_a_ogni_scrittura(k: usize) {
     // Prima di ogni prova: qualche operazione. Poi una sola, interrotta a ogni settore scritto. Le
     // scritture non svuotate si perdono o no a caso, come in una chiavetta vera.
-    for (kind, sec) in IMAGES {
+    {
+        let (kind, sec) = IMAGES[k];
         let mut d = disk(unpack(sec));
         let mut rw = open(&mut d);
         let mut t = tree(&mut d, &rw.v).unwrap();
@@ -253,6 +262,11 @@ fn chiavetta_tolta_a_ogni_scrittura() {
         for round in 0..12u32 {
             let start = d.blocks.d.clone();
             let before = t.clone();
+            // L'esito voluto, da un'esecuzione senza interruzioni.
+            let mut full = disk(start.clone());
+            let mut rwf = open(&mut full);
+            let mut want = before.clone();
+            step(&mut rwf, &mut full, &mut want, &mut Rng(round * 31 + 99));
             let mut cuts = 0;
             for cut in 1.. {
                 let mut c = disk(start.clone());
@@ -269,11 +283,6 @@ fn chiavetta_tolta_a_ogni_scrittura() {
                     break;
                 }
                 cuts += 1;
-                // L'esito voluto, da un'esecuzione senza interruzioni.
-                let mut full = disk(start.clone());
-                let mut rwf = open(&mut full);
-                let mut want = before.clone();
-                step(&mut rwf, &mut full, &mut want, &mut Rng(round * 31 + 99));
                 let mut lost = c.blocks.solid.clone();
                 for (o, s) in &c.blocks.pending {
                     if r.next(2) == 0 {

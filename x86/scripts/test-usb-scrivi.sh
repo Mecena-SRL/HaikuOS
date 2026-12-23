@@ -84,5 +84,12 @@ if [ "$TIPO" != exfat ]; then
 import sys
 b=open(\"build/grande.bin\",\"rb\").read()
 sys.exit(b!=bytes(((i>>9)*7 ^ i)&255 for i in range(8<<20)))"'
+  mcopy -n -i build/usb-x.img ::strappo.bin build/strappo.bin
+  # Tutto di una stessa scrittura: ogni blocco da 512 byte dice da quale viene.
+  ok "strappo: il file è di una scrittura sola" 'python3 -c "
+import sys
+b=open(\"build/strappo.bin\",\"rb\").read()
+k=(b[512]-7)&255
+sys.exit(len(b)!=8<<20 or b!=bytes((((i>>9)*(k+7))&255 ^ i&255) for i in range(8<<20)))"'
 fi
 exit $fail
