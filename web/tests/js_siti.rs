@@ -1,32 +1,26 @@
 //! Quello che serve agli script dei siti veri (ubuntu.com, nodejs.org, pypi.org, rubygems.org,
 //! pub.dev): oggetto globale unico, `var` sollevati, API del DOM e della finestra, timer.
-use web::dom::Document;
-use web::js::dom::{live, run_in, serialize};
+mod comune;
+
 use web::js::Interp;
+
+const URL: &str = "https://example.com/a/b?x=1#h";
 
 /// Pagina con i suoi script eseguiti come nel browser: sorgente finale e console.
 fn page(html: &str) -> (String, Vec<String>) {
-    let mut it = live(web::html::parse(html), "https://example.com");
-    it.url = "https://example.com/a/b?x=1#h".into();
-    run_in(&mut it, &mut |_| None);
-    let mut s = String::new();
-    serialize(&it.doc, Document::ROOT, &mut s);
-    (s, it.log.clone())
+    let mut it = comune::open(html, URL, 200, &mut |_| None);
+    (comune::source(&mut it), it.log)
 }
 
 /// Valore di un'espressione dopo gli script della pagina.
 fn eval(html: &str, e: &str) -> String {
-    let mut it = live(web::html::parse(html), "https://example.com");
-    it.url = "https://example.com/a/b?x=1#h".into();
-    run_in(&mut it, &mut |_| None);
-    let r = it.eval_source(e).unwrap_or_else(|x| panic!("{x} — log {:?}", it.log));
-    it.show(&r)
+    comune::eval(&mut comune::open(html, URL, 50, &mut |_| None), e)
 }
 
 fn js(src: &str) -> String {
     let mut it = Interp::new();
     match it.eval_source(src) {
-        Ok(v) => it.show(&v),
+        Ok(v) => it.to_str(&v).map_or(String::new(), |s| s.as_str().into()),
         Err(e) => format!("ERR {e}"),
     }
 }
@@ -74,7 +68,7 @@ fn location_url_e_parametri() {
 fn finestra_media_query_e_navigator() {
     let h = "<p></p>";
     assert_eq!(eval(h, "[innerWidth, matchMedia('(min-width: 620px)').matches, matchMedia('(max-width: 500px)').matches, typeof matchMedia('x').addEventListener].join()"), "1280,true,false,function");
-    assert_eq!(eval(h, "[typeof navigator.userAgent, navigator.language, typeof requestAnimationFrame, typeof getComputedStyle(document.body).display].join()"), "string,en-US,function,string");
+    assert_eq!(eval(h, "[typeof navigator.userAgent, navigator.language, typeof requestAnimationFrame, typeof getComputedStyle(document.body).display].join()"), "string,it-IT,function,string");
     assert_eq!(eval(h, "var e = new CustomEvent('x', {detail: 5}); [e.type, e.detail, e instanceof Event].join()"), "x,5,true");
     assert_eq!(eval(h, "new TextDecoder().decode(new TextEncoder().encode('è€'))"), "è€");
     assert_eq!(eval(h, "var a = new Uint8Array(4); crypto.getRandomValues(a); [a.length, a.every(x => x >= 0 && x < 256), Uint8Array.from([257, -1]).join()].join()"), "4,true,1,255");
@@ -109,7 +103,7 @@ fn dom_moderno() {
     assert!(s.contains("data-state=\"open\""), "{s}");
     assert!(s.contains(">7userId|state</div>"), "{s}");
     assert!(s.contains("class=\"c b\""), "{s}");
-    assert!(s.contains("style=\"--x: 1; color: red\""), "{s}");
+    assert!(s.contains("style=\"--x: 1; color: red;\""), "{s}");
     assert!(s.contains("<p></p><p></p><i>t</i>fine"), "{s}");
     assert_eq!(log, ["2 c b red true true false"]);
 }
@@ -153,7 +147,7 @@ fn nomodule_saltato_e_in_sugli_elementi() {
 
 #[test]
 fn script_aggiunti_dalla_pagina_e_xhr() {
-    let mut it = live(web::html::parse("<p id=a></p><script>\
+    let mut it = comune::open("<p id=a></p><script>\
         var out = [];\
         var s = document.createElement('script'); s.textContent = 'out.push(\"in linea\")'; document.head.appendChild(s);\
         var e = document.createElement('script'); e.src = '/lib.js'; e.onload = function(){ out.push('caricato:' + lib()) }; document.body.appendChild(e);\
@@ -161,22 +155,12 @@ fn script_aggiunti_dalla_pagina_e_xhr() {
         document.getElementById('a').innerHTML = '<script>out.push(\"mai\")<\\/script>';\
         var x = new XMLHttpRequest(); x.addEventListener('load', function(ev){ out.push('xhr:' + JSON.parse(ev.target.responseText).n) }); x.open('GET', '/dati.json'); x.send();\
         window.addEventListener('load', function(){ out.push('window load') });\
-        </script>"), "https://example.com");
-    run_in(&mut it, &mut |_| None);
-    for _ in 0..3 {
-        for f in core::mem::take(&mut it.requests) {
-            let body = match f.url.as_str() {
-                "https://example.com/lib.js" => Some("function lib(){ return 42 }"),
-                "/dati.json" => Some("{\"n\": 7}"),
-                _ => None,
-            };
-            let res = body.map(|b| (200, f.url.clone(), vec![], b.to_string())).or(Some((404, f.url.clone(), vec![], String::new())));
-            web::js::fetch::respond(&mut it, &f, res);
-        }
-        let _ = it.run_micro();
-    }
-    let r = it.eval_source("out.join()").unwrap();
-    assert_eq!(it.show(&r), "in linea,window load,errore,caricato:42,xhr:7", "{:?}", it.log);
+        </script>", URL, 100, &mut |u| match u {
+        "https://example.com/lib.js" => Some("function lib(){ return 42 }".into()),
+        "https://example.com/dati.json" => Some("{\"n\": 7}".into()),
+        _ => None,
+    });
+    assert_eq!(comune::eval(&mut it, "out.join()"), "in linea,xhr:7,caricato:42,errore,window load", "{:?}", it.log);
 }
 
 // --- Quello che serve a Vue 3, jQuery, Leaflet (seconda batteria, 21/12/2026) ---

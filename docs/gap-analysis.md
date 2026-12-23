@@ -26,7 +26,7 @@ l'interfaccia: è **sicurezza strutturale** (isolamento dei programmi) e **uso d
 | Classe | Oggi | Stato dell'arte | Prossimo passo |
 |---|---|---|---|
 | CPU | 1 core; ✅ riposo con `hlt` | Tutti i core, stati C/P | SMP, poi stati P |
-| GPU | Dietro lo stesso contratto ([gpu-driver.md](gpu-driver.md)): virtio-gpu 2D/3D (QEMU), Intel dall'8ª all'11ª generazione, AMD Navi 10-14, NVIDIA GTX 1060. Calcolo e copia sullo schermo del firmware, lavori divisi fra più schede. Le tre famiglie vere sono provate su schede finte, mai su una scheda vera | Ogni GPU, 3D e video dalla scheda, più schermi, risparmio di energia | Prova sulle macchine di Ivan; poi Adreno 320 e le altre famiglie ([gpu-famiglie.md](gpu-famiglie.md)) |
+| GPU | Dietro lo stesso contratto ([gpu-driver.md](gpu-driver.md)): virtio-gpu 2D/3D (QEMU), Intel dall'8ª all'11ª generazione, AMD Navi 10-14, NVIDIA Pascal (GTX 10). Calcolo e copia sullo schermo del firmware, lavori divisi fra più schede. Le tre famiglie vere sono provate su schede finte, mai su una scheda vera | Ogni GPU, 3D e video dalla scheda, più schermi, risparmio di energia | Prova sulle macchine di Ivan; poi Adreno 320 e le altre famiglie ([gpu-famiglie.md](gpu-famiglie.md)) |
 | Audio | Intel HDA e AC97, un motore unico a bassa latenza (`docs/audio.md`); solo in emulatore | Intel HDA, USB Audio, Bluetooth | Prova su PC vero, USB Audio |
 | USB | ✅ xHCI comune (`xhci.rs`): tastiere e mouse HID boot (`usbhid.rs`), rete ECM, NCM e RNDIS, hub. Un controller ha un solo padrone | xHCI, hub, chiavette, telefoni | Archiviazione di massa |
 | Dischi | ATA, AHCI, NVMe | Uguale | Prove su SATA/NVMe reali |

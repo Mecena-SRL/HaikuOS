@@ -5,6 +5,7 @@ use std::rc::Rc;
 use web::browser::Browser;
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::ApproxMeasure;
+use web::storage::ACTIVE;
 
 struct Site(Rc<Cell<bool>>, Rc<Cell<u32>>);
 struct Canned(Vec<u8>);
@@ -61,14 +62,14 @@ const M: ApproxMeasure = ApproxMeasure;
 
 fn setup() -> (Browser, Client<Site>, Rc<Cell<bool>>) {
     let down = Rc::new(Cell::new(false));
-    (Browser::new((480.0, 272.0)), Client::new(Site(down.clone(), Rc::new(Cell::new(0)))), down)
+    (Browser::new((480.0, 272.0), &M), Client::new(Site(down.clone(), Rc::new(Cell::new(0)))), down)
 }
 
 fn go(b: &mut Browser, c: &mut Client<Site>, url: &str) -> String {
     b.tabs[b.active].address = url.to_string();
-    b.submit_address(c, &M);
-    b.pump(c, &M);
-    b.tab().page.as_ref().map(|p| p.text()).unwrap_or_default()
+    b.submit_address(c);
+    b.settle(c, 100.0);
+    b.layout().map(|p| p.text()).unwrap_or_default()
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn offline_app_renders_from_service_worker_cache() {
     assert!(go(&mut b, &mut c, "https://app.test/").contains("da app.js true"));
     {
         let s = b.storage.origins.get("https://app.test").unwrap().borrow();
-        assert!(s.workers.iter().any(|w| w.ready && w.scope == "/"));
+        assert!(s.workers.iter().any(|w| w.state == ACTIVE && w.scope == "/"));
         let urls: Vec<_> = s.caches[0].1.iter().map(|e| e.url.as_str()).collect();
         assert_eq!(urls, ["https://app.test/", "https://app.test/app.js"]);
     }

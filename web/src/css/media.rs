@@ -74,7 +74,7 @@ fn feature(c: &Cv, vp: Viewport) -> Option<bool> {
     if matches!(v.first()?, Cv::Block('(', _)) || matches!(v.first(), Some(Cv::Tok(Tok::Ident(i))) if i.eq_ignore_ascii_case("not") && v.len() > 1) {
         return None;
     }
-    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: vp.width, vh: vp.height };
+    let ctx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: vp.width, vh: vp.height, room: (vp.width, vp.height) };
     let ratio = vp.width / vp.height.max(1.0);
     // Valore come numero: lunghezza, rapporto `16/9`, risoluzione.
     let num = |v: &[&Cv]| -> Option<f32> {

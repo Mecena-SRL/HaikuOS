@@ -88,7 +88,8 @@ binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verif
 ## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
 Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
-processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), porte in ascolto che vede solo l'app stessa, `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
+processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), porte in ascolto che vede solo l'app stessa, `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminali (`termios`, e quelli che un programma si apre da sé:
+`/dev/ptmx`, `cushion/src/tty.rs`), memoria e semafori di System V (`ipc.rs`), `mmap` di file (caricati a pagine quando servono;
 quello condiviso è la stessa memoria per tutti i processi, e torna nel file a `msync` o quando nessuno lo tiene più), `inotify` che non segnala mai niente, memoria
 copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali (anche i processi, per `htop`). ELF fissi e PIE, statici e con `ld.so`.
 
@@ -106,7 +107,6 @@ alla fine della chiamata (`Mem::late`): prima si rifaceva la chiamata, e i byte 
 | Manca | Effetto |
 |---|---|
 | Porte in ascolto visibili da fuori, UDP oltre al DNS | niente server, niente `ping` |
-| Memoria System V, pseudo-terminali (`/dev/ptmx`) | niente alcuni database, `tmux`, altri terminali |
 | `signalfd` | errore pulito, quasi tutti ripiegano |
 | Programmi a 32 bit | niente Steam |
 | Scheda video | finestre e 3D li disegna il processore ([compat-layer.md](compat-layer.md) §0.3) |

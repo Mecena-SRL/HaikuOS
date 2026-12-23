@@ -15,9 +15,13 @@ Senza `apt-get update` prima, `apt-get install` non trova `qemu-system-x86`.
 
 ## Quanto può essere grande
 
-- **In memoria** codice, dati, bss e stack devono finire entro 44 MB (`linker.ld` si ferma prima di fare un kernel più grande): fin lì arrivano le
-  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 22/12/2026 si arriva a 33 MB.
-- **Sul disco di prova** il file ha 30 MB (`mkimage.py`), e oggi ne usa 27.
+- **In memoria** codice, dati, bss e stack devono finire entro 76 MB (`linker.ld` si ferma prima di fare un kernel più grande): fin lì arrivano le
+  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 23/12/2026 si arriva a 41 MB.
+  Sopra, a indirizzi fissi: firmware 80, microcodice 84, buffer video 96, archivio d'installazione 132, heap grande 160-320.
+- **Sul disco di prova** (non compresso) il file ha 44 MB (`mkimage.py`), e oggi ne usa 30.
+- **Nella ISO, sul disco installato e negli aggiornamenti** `kernel.bin` è compresso (`lz4 -l`, in `mkiso.sh`) e il loader lo scioglie:
+  30 MB diventano 17. Gli aggiornamenti (`slot.tar`) pesano il compresso: oggi 22 MB, e i sistemi installati prima del 22/12 ne scaricano al massimo 32.
+  Chi aggiunge dati al kernel non deve fare niente; i file grossi conviene comunque metterli già compressi (come `officina-x86_64.gz`).
 
 ## Virgola mobile e registri vettoriali
 

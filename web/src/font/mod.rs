@@ -273,6 +273,16 @@ impl FontSet {
         FontSet { rules: Rc::new(rules), faces: RefCell::default() }
     }
 
+    /// Le stesse regole di prima tengono i caratteri che hanno già.
+    pub fn renew(&self, rules: Vec<Rule>) -> FontSet {
+        for r in &rules {
+            if let Some(o) = self.rules.iter().find(|o| o.src == r.src && o.family == r.family) {
+                *r.state.borrow_mut() = o.state.borrow().clone();
+            }
+        }
+        FontSet::new(rules)
+    }
+
     /// Aggiunge un carattere già aperto (come `document.fonts.add`).
     pub fn add(&mut self, r: Rule, f: Font) {
         *r.state.borrow_mut() = State::Ready(Rc::new(f));
@@ -296,6 +306,17 @@ impl FontSet {
     pub fn settle(&self, rule: usize, font: Option<Font>) {
         *self.rules[rule].state.borrow_mut() = font.map_or(State::Broken, |f| State::Ready(Rc::new(f)));
         self.faces.borrow_mut().clear();
+    }
+
+    /// Come `settle`, per tutte le regole che aspettavano quelle sorgenti; falso se non le aspettava nessuna.
+    pub fn settle_src(&self, src: &[String], font: Option<Font>) -> bool {
+        let who: Vec<usize> = self.wanted().into_iter().filter(|w| w.1 == src).map(|w| w.0).collect();
+        let new = font.map(Rc::new);
+        for i in &who {
+            *self.rules[*i].state.borrow_mut() = new.clone().map_or(State::Broken, State::Ready);
+        }
+        self.faces.borrow_mut().clear();
+        !who.is_empty()
     }
 
     /// La lista di caratteri per uno stile.

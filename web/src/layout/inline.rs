@@ -35,8 +35,8 @@ enum Tk {
     Open(NodeId),
     Close,
     Atom(NodeId),
-    /// A capo: `clear` di `<br>`.
-    Br((bool, bool)),
+    /// A capo: `clear` di `<br>`, e il suo elemento.
+    Br((bool, bool), NodeId),
     Float(NodeId),
     Abs(NodeId),
     /// Blocco dentro un elemento in linea.
@@ -80,7 +80,7 @@ impl Run<'_> {
             let (mut n, mut used, mut content, mut cut, mut j) = (1, indent, false, None, 0);
             while let Some(t) = self.toks.get(j) {
                 let space = matches!(t.k, Tk::Space(..));
-                if matches!(t.k, Tk::Br(_)) {
+                if matches!(t.k, Tk::Br(..)) {
                     (n, used, content, cut) = (n + 1, 0.0, false, None);
                 } else if used + t.w > w + 0.02 && t.w > 0.0 && !space {
                     j = cut?;
@@ -135,6 +135,8 @@ struct Level {
     ink: u32,
     x: f32,
     y: f32,
+    /// Altezza del suo carattere; niente in una riga vuota.
+    h: f32,
     first: bool,
     out: Out,
 }
@@ -253,9 +255,10 @@ impl<'a> Layout<'a> {
         (h - lh) / 2.0 + floor((lh - a - d) / 2.0)
     }
 
-    /// Altezza di riga di un campo: mai meno di quella del carattere, che resterebbe tagliato.
+    /// Altezza di riga di un campo: se è stretta quanto il carattere, che resterebbe tagliato, vale quella normale.
     pub fn field_h(&mut self, s: &ComputedStyle) -> f32 {
-        self.line_h(s).max(self.own_line_h(s))
+        let lh = self.line_h(s);
+        if lh > s.font_size { lh } else { self.own_line_h(s) }
     }
 
     /// Testo su una riga come frammento a sé (segni degli elenchi, controlli).
@@ -345,7 +348,7 @@ impl<'a> Layout<'a> {
         } else if s.float {
             push(Tk::Float(n), 0.0, up, false);
         } else if e.name == "br" {
-            push(Tk::Br(s.clear), 0.0, up, false);
+            push(Tk::Br(s.clear, n), 0.0, up, false);
             r.space = true;
         } else if e.name == "wbr" {
             let at = r.buf.len() as u32;
@@ -386,7 +389,7 @@ impl<'a> Layout<'a> {
         for c in text.chars() {
             if c == '\n' && lines {
                 self.word(r, &mut a, ink, false);
-                r.toks.push(Tok { k: Tk::Br((false, false)), w: 0.0, ink, brk: false });
+                r.toks.push(Tok { k: Tk::Br((false, false), NodeId::MAX), w: 0.0, ink, brk: false });
                 (r.space, r.last, col, cap, prev) = (coll, None, 0, true, (' ', ' '));
                 continue;
             }
@@ -482,7 +485,7 @@ impl<'a> Layout<'a> {
                     }
                     continue;
                 }
-                Tk::Br(_) => {
+                Tk::Br(..) => {
                     (min, max) = (min.max(piece), max.max(line - tail + side));
                     (line, piece, tail, side) = (0.0, 0.0, 0.0, 0.0);
                     continue;
@@ -523,7 +526,8 @@ impl<'a> Layout<'a> {
                 piece = 0.0;
             }
         }
-        (min.max(piece), max.max(line - tail + side))
+        let max = max.max(line - tail + side);
+        (min.max(piece).min(max), max)
     }
 
     // --- Righe -------------------------------------------------------------------------------------
@@ -573,8 +577,10 @@ impl<'a> Layout<'a> {
                     break;
                 };
                 match t.k {
-                    Tk::Br(c) => {
+                    Tk::Br(c, _) => {
+                        line.push(Piece { t: j, a: 0, b: 0, w: 0.0, f: None, dots: false });
                         (j, off, last, content, clear) = (j + 1, 0, true, true, c);
+                        closing(toks, &mut j, &mut line);
                         break;
                     }
                     Tk::Block(_) => {
@@ -632,11 +638,7 @@ impl<'a> Layout<'a> {
                         line.truncate(np);
                         abs.retain(|a| a.0 <= np);
                         (j, off) = (nt, 0);
-                        // I bordi finali restano con il testo che chiudono.
-                        while let Some(t) = toks.get(j).filter(|t| t.k == Tk::Close) {
-                            line.push(Piece { t: j, a: 0, b: 0, w: t.w, f: None, dots: false });
-                            j += 1;
-                        }
+                        closing(toks, &mut j, &mut line);
                         break;
                     }
                     if !content && lw < w {
@@ -720,7 +722,7 @@ impl<'a> Layout<'a> {
         for p in line.iter_mut().rev() {
             match toks[p.t].k {
                 Tk::Space(_, _, c) if c || !l.last => (p.w, p.b) = (0.0, p.a),
-                Tk::Open(_) | Tk::Close => {}
+                Tk::Open(_) | Tk::Close | Tk::Br(..) => {}
                 _ => break,
             }
         }
@@ -740,7 +742,8 @@ impl<'a> Layout<'a> {
         // Primo giro: quanto sta sopra e sotto la linea di base.
         let quirk = self.i.doc.quirks != QuirksMode::NoQuirks;
         let words = line.iter().any(|p| matches!(toks[p.t].k, Tk::Word(..) | Tk::Space(..)));
-        let strut = l.content && (!quirk || words || line.is_empty());
+        let strut = l.content && (!quirk || words);
+        let bare = !line.iter().any(|p| matches!(toks[p.t].k, Tk::Atom(_)));
         let (mut up, mut down) = if strut { (r.inks[0].above, r.inks[0].below) } else { (0.0f32, 0.0f32) };
         let mut stack: Vec<(u32, f32)> = alloc::vec![(0, 0.0)];
         for &k in open.iter() {
@@ -783,7 +786,7 @@ impl<'a> Layout<'a> {
                         }
                     }
                 }
-                Tk::Word(..) if quirk => {
+                Tk::Word(..) | Tk::Br(..) if quirk && (bare || matches!(t.k, Tk::Word(..))) => {
                     let ink = r.inks[t.ink as usize];
                     (up, down) = (up.max(ink.above + sh), down.max(ink.below - sh));
                 }
@@ -804,16 +807,21 @@ impl<'a> Layout<'a> {
         let mut cx = l.x + l.indent + dx;
         let mut lv: Vec<Level> = Vec::new();
         for &(k, sh) in &opened[1..] {
-            lv.push(self.level(r, k, sh, cx, bl, sp.w, false));
+            lv.push(self.level(r, k, sh, cx, bl, sp.w, false, l.content));
         }
+        // Dove comincerebbe un blocco: sotto la riga, se prima c'è qualcosa.
+        let mut below = l.y;
         // Testo in attesa: stile, inizio, fine, ascissa, larghezza, spostamento.
         let mut txt: Option<(u32, u32, u32, f32, f32, f32)> = None;
         for (pi, p) in line.iter().enumerate() {
             for a in abs.iter().filter(|a| a.0 == pi) {
                 self.flush(r, &mut txt, extra, bl, &mut lv, out);
-                self.wait(a.1, cx, &l, sp, &mut lv, out);
+                self.wait(a.1, cx, l.y, below, sp, &mut lv, out);
             }
             let t = toks[p.t];
+            if !matches!(t.k, Tk::Open(_) | Tk::Close) {
+                below = l.y + up + down;
+            }
             let kind = if p.dots { Tk::Word(0, DOTS) } else { t.k };
             match kind {
                 Tk::Word(..) | Tk::Space(..) => {
@@ -829,10 +837,16 @@ impl<'a> Layout<'a> {
                     }
                     cx += w;
                 }
+                Tk::Br(_, n) if n != NodeId::MAX => {
+                    self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                    let k = r.inks[t.ink as usize];
+                    let f = Frag { node: n, kind: Kind::Inline(true, true), ..self.word_frag(&k, String::new(), 0.0, 0.0) };
+                    put(&mut lv, out, cx, bl - shift[pi] - k.asc, Rc::new(f));
+                }
                 Tk::Open(_) => {
                     self.flush(r, &mut txt, extra, bl, &mut lv, out);
                     let ks = r.inks[t.ink as usize].s;
-                    lv.push(self.level(r, t.ink, shift[pi], cx + mar(ks.margin[3], 0.0), bl, sp.w, true));
+                    lv.push(self.level(r, t.ink, shift[pi], cx + mar(ks.margin[3], 0.0), bl, sp.w, true, l.content));
                     cx += p.w;
                 }
                 Tk::Close => {
@@ -865,7 +879,7 @@ impl<'a> Layout<'a> {
         }
         self.flush(r, &mut txt, extra, bl, &mut lv, out);
         for a in abs.iter().filter(|a| a.0 >= line.len()) {
-            self.wait(a.1, cx, &l, sp, &mut lv, out);
+            self.wait(a.1, cx, l.y, below, sp, &mut lv, out);
         }
         *open = lv.iter().map(|v| v.ink).collect();
         while let Some(v) = lv.pop() {
@@ -940,9 +954,10 @@ impl<'a> Layout<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn level(&self, r: &Run<'a>, ink: u32, sh: f32, x: f32, bl: f32, w: f32, first: bool) -> Level {
+    fn level(&self, r: &Run<'a>, ink: u32, sh: f32, x: f32, bl: f32, w: f32, first: bool, full: bool) -> Level {
         let k = r.inks[ink as usize];
-        Level { ink, x, y: bl - sh - k.asc - k.s.padding[0].resolve(w) - k.s.border(0), first, out: Out::default() }
+        let (a, h) = if full { (k.asc, k.asc + k.desc) } else { (0.0, 0.0) };
+        Level { ink, x, y: bl - sh - a - k.s.padding[0].resolve(w) - k.s.border(0), h, first, out: Out::default() }
     }
 
     /// Chiude un elemento in linea: il suo pezzo su questa riga finisce a `right`.
@@ -952,7 +967,7 @@ impl<'a> Layout<'a> {
         let s = k.s;
         let pad = [0, 1, 2, 3].map(|i| s.padding[i].resolve(sp.w));
         let top = pad[0] + s.border(0);
-        let (w, h) = ((right - v.x).max(0.0), k.asc + k.desc + top + pad[2] + s.border(2));
+        let (w, h) = ((right - v.x).max(0.0), v.h + top + pad[2] + s.border(2));
         let mut o = v.out;
         if s.position != Position::Static {
             let oof = core::mem::take(&mut o.oof);
@@ -972,15 +987,23 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// Box assoluto incontrato nella riga: ricorda dove sarebbe stato.
-    fn wait(&self, k: NodeId, cx: f32, l: &Line, sp: &Space, lv: &mut [Level], out: &mut Out) {
-        let inline = self.style(k).was_inline;
-        let (x, y) = if inline { (cx, l.y) } else { (sp.x, l.y) };
+    /// Box assoluto incontrato nella riga: ricorda dove sarebbe stato, in linea o come blocco (`below`).
+    #[allow(clippy::too_many_arguments)]
+    fn wait(&self, k: NodeId, cx: f32, y: f32, below: f32, sp: &Space, lv: &mut [Level], out: &mut Out) {
+        let (x, y) = if self.style(k).was_inline { (cx, y) } else { (sp.x, below) };
         let (ox, oy, o) = match lv.last_mut() {
             Some(v) => (v.x, v.y, &mut v.out),
             None => (0.0, 0.0, out),
         };
         o.oof.push(Oof { node: k, x: x - ox, y: y - oy, ax: 0.0, ay: 0.0 });
+    }
+}
+
+/// Chi si chiude subito dopo un a capo finisce sulla riga prima, con ciò che chiude.
+fn closing(toks: &[Tok], j: &mut usize, line: &mut Vec<Piece>) {
+    while let Some(t) = toks.get(*j).filter(|t| t.k == Tk::Close) {
+        line.push(Piece { t: *j, a: 0, b: 0, w: t.w, f: None, dots: false });
+        *j += 1;
     }
 }
 

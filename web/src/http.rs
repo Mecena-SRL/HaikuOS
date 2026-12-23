@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 pub const MAX_REDIRECTS: usize = 20;
 /// Limiti difensivi.
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
-pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {
@@ -105,6 +105,8 @@ impl Request {
         }
         if h.get("accept").is_none() {
             h.set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+        }
+        if h.get("accept-language").is_none() {
             h.set("Accept-Language", "it-IT,it;q=0.9,en;q=0.8");
         }
         if h.get("accept-encoding").is_none() {
@@ -516,6 +518,8 @@ pub struct Client<C: Connector> {
     pub max_redirects: usize,
     /// Connessioni aperte in totale (utile nei test di keep-alive).
     pub connections_opened: usize,
+    /// Richieste andate davvero in rete.
+    pub sent: usize,
     /// Politiche opzionali (vedi [`crate::net`]): cookie, HSTS, cache. `None` = spente.
     pub cookies: Option<crate::net::CookieJar>,
     pub hsts: Option<crate::net::Hsts>,
@@ -540,6 +544,7 @@ impl<C: Connector> Client<C> {
             pool: Vec::new(),
             max_redirects: MAX_REDIRECTS,
             connections_opened: 0,
+            sent: 0,
             cookies: None,
             hsts: None,
             cache: None,
@@ -569,7 +574,7 @@ impl<C: Connector> Client<C> {
         let now = self.now;
         // Cache: una GET con risposta ancora valida non tocca la rete; una scaduta si rivalida.
         let mut revalidate = false;
-        if req.method == "GET" {
+        if req.method == "GET" && !req.headers.get("cache-control").is_some_and(|c| c.contains("no-")) {
             if let Some(c) = self.cache.as_mut() {
                 match c.lookup(&req.url, now) {
                     crate::net::Lookup::Fresh(r) => return Ok(r),
@@ -685,6 +690,7 @@ impl<C: Connector> Client<C> {
     }
 
     fn exchange(&mut self, req: &Request) -> Result<ResponseParser, HttpError> {
+        self.sent += 1;
         let tls = req.url.scheme() == "https";
         let host = req.url.host_str();
         let port = req.url.port_or_default().unwrap_or(if tls { 443 } else { 80 });

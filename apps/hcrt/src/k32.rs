@@ -710,7 +710,6 @@ k! {
     fn ExpandEnvironmentStringsW(p: *const u16, o: *mut u16, n: u32) -> u32 { let r = expand(units(p)); if r.len() as u32 + 1 <= n { put(&r, o, n); } r.len() as u32 + 1 }
     fn ExpandEnvironmentStringsA(p: *const u8, o: *mut u8, n: u32) -> u32 { let r = narrow(&expand(&wide(bytes(p))[..string::strlen(p).min(wide(bytes(p)).len() - 1)])); if r.len() as u32 + 1 <= n { put(&r, o, n); } r.len() as u32 + 1 }
     // Privilegi, utenti e permessi sui file di Windows: nella sandbox non ce ne sono, e i programmi ne fanno a meno.
-    fn OpenProcessToken(_p: Handle, _a: u32, o: *mut usize) -> i32 { *o = 0; err(5) as i32 }
     fn OpenThreadToken(_t: Handle, _a: u32, _s: i32, o: *mut usize) -> i32 { *o = 0; err(1008) as i32 }
     // Nessun certificato: di chi fidarsi lo sa il sistema.
     fn CertOpenStore() -> usize { err(2) as usize }
@@ -759,7 +758,6 @@ k! {
     fn RegisterEventSourceW(_s: usize, _n: usize) -> usize { 1 }
     fn DeregisterEventSource(_h: usize) -> i32 { 1 }
     fn ReportEventW() -> i32 { 1 }
-    fn GetTokenInformation(_t: usize, _c: i32, _b: usize, _n: u32, k: *mut u32) -> i32 { *k = 0; err(6) as i32 }
     fn AdjustTokenPrivileges(_t: usize, _off: i32, _n: usize, _k: u32, _p: usize, _r: usize) -> i32 { err(6) as i32 }
     fn LookupPrivilegeValueW(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
     fn LookupPrivilegeValueA(_s: usize, _n: usize, _o: usize) -> i32 { err(1313) as i32 }
@@ -831,13 +829,7 @@ k! {
     fn SetDefaultDllDirectories(_f: u32) -> i32 { 1 }
     fn DisableThreadLibraryCalls(_m: usize) -> i32 { 1 }
     fn RegisterApplicationRestart(_p: usize, _f: u32) -> i32 { 0 }
-    // Pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
-    fn CreateNamedPipeW(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
-    fn CreateNamedPipeA(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
-    fn ConnectNamedPipe(_h: Handle, _o: usize) -> i32 { err(6) as i32 }
-    fn DisconnectNamedPipe(_h: Handle) -> i32 { err(6) as i32 }
-    fn WaitNamedPipeW(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
-    fn WaitNamedPipeA(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
+    // Porte seriali: ancora no, e i programmi lo sanno chiedere.
     fn GetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
     fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }

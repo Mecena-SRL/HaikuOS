@@ -224,8 +224,7 @@ impl Cantiere {
     /// Scarica gli attrezzi, compila, e dà il progetto coi file pronti.
     pub fn costruisci(self, cat: &mut Catalogo) -> Res<Progetto> {
         let (mut p, peso) = (self.p, Cantiere::peso(&Cantiere { p: Progetto::default(), come: self.come, src: Vec::new(), debs: self.debs.clone(), altro: Vec::new() }, cat).1);
-        // Un errore qui non deve toccare un computer vero: il cantiere scrive in `/usr`.
-        if !std::fs::read_to_string("/etc/os-release").is_ok_and(|t| t.contains("ID=haikuos")) {
+        if !in_haiku() {
             return Err("Si compila solo dentro HaikuOS.".into());
         }
         let (mut fatti, mut alt, mut librerie) = (0u64, Vec::new(), BTreeMap::new());
@@ -539,6 +538,28 @@ fn installa(mut p: Progetto, script: &str, librerie: &BTreeMap<String, String>) 
     p.librerie.extend(std::fs::read_to_string("/var/tmp/chiesti").unwrap_or_default().lines().map(String::from));
     let _ = (std::fs::remove_dir_all(LAVORO), std::fs::remove_dir_all("/opt"), std::fs::remove_dir_all("/usr/local"));
     Ok(p)
+}
+
+/// Un'app di Flathub che prende il suo programma da un altro sito: `pezzi` sono quello che ha scaricato e gli attrezzi per
+/// aprirlo. Lo apre il suo `apply_extra`, senza rete; dà quello che ne esce.
+pub fn extra(pezzi: Vec<Pezzo>) -> Res<Vec<Pezzo>> {
+    if !in_haiku() {
+        return Err("Quest'app si prepara solo dentro HaikuOS.".into());
+    }
+    for (n, b, f) in pezzi {
+        let n = format!("/{n}");
+        if f == LINK { lega(&n, &String::from_utf8_lossy(&b))? } else { scrivi(&n, &b, f == EXEC)? }
+    }
+    esegui("PATH=/app/bin:$PATH LD_LIBRARY_PATH=/app/lib exec /app/bin/apply_extra", false, Some("/app/extra"), |_| {})?;
+    let mut v = Vec::new();
+    raccogli(Path::new("/app/extra"), "app/extra/", &mut v)?;
+    let _ = std::fs::remove_dir_all("/app");
+    Ok(v)
+}
+
+/// Un errore qui non deve toccare un computer vero: il cantiere scrive in `/usr`.
+fn in_haiku() -> bool {
+    std::fs::read_to_string("/etc/os-release").is_ok_and(|t| t.contains("ID=haikuos"))
 }
 
 /// Un installer dal suo nome e dal suo testo: che app è, se si capisce, e da dove dice di scaricare.

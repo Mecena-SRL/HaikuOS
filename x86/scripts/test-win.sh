@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Programmi Windows veri nel kernel vero, in QEMU (docs/compat-layer.md §0.1). Non stanno nel repo: li dà chi prova.
 # Uso: test-win.sh CARTELLA   (i programmi, i loro file e `righe`: un comando per riga, `~` per lo spazio)
-# Anche programmi del Mac: con CPU=max, perché vogliono un processore con SSE4.1.
+# Anche programmi del Mac: con CPU=max,avx2=off, perché vogliono un processore con SSE4.1 (docs/compat-layer.md §0.4).
 # Il kernel di prova si compila una volta (build/win.img, lo stesso di test-win-app.sh): PRONTO=1 lo riusa.
 set -uo pipefail
 cd "$(dirname "$0")/.."

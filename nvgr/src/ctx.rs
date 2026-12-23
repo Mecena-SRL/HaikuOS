@@ -1,16 +1,13 @@
-//! Contesto di GR (`ctxgf100.c` con le funzioni `gp104_grctx`): i registri scritti mentre FECS
-//! tiene legato il canale, prima del salvataggio del contesto d'oro.
+//! Contesto di GR (`ctxgf100.c` con le funzioni di `gm200_grctx`, `gp102_grctx`, `gp104_grctx` e
+//! `gp107_grctx`): i registri scritti mentre FECS tiene legato il canale, prima del salvataggio
+//! del contesto d'oro.
 
 use crate::init::Bar;
-use crate::topo::{gpc_unit, Topo, GPC, PPC};
+use crate::topo::{gpc_unit, Topo};
 
-/// Buffer globali di GR: misure fisse di `gp104_grctx` e indirizzi virtuali nel canale.
+/// Buffer globali di GR: misure uguali per ogni chip e indirizzi virtuali nel canale.
 pub const BUNDLE_SIZE: u32 = 0x3000;
 pub const PAGEPOOL_SIZE: u32 = 0x2_0000;
-const ALPHA_NR_MAX: u32 = 0xc00;
-const ALPHA_NR: u32 = 0x800;
-const ATTRIB_NR: u32 = 0x320;
-const GFXP_NR: u32 = 0xba8;
 
 pub struct Bufs {
     pub pagepool: u64,
@@ -18,10 +15,15 @@ pub struct Bufs {
     pub attrib: u64,
 }
 
-/// `gp102_grctx_generate_attrib_cb_size`.
+/// `alpha_nr_max`.
+fn alpha_max(t: &Topo) -> u32 {
+    t.chip.alpha / 2 * 3
+}
+
+/// `gp102_grctx_generate_attrib_cb_size`; per il Maxwell `gf100_grctx_generate_attrib_cb_size`.
 pub fn attrib_cb_size(t: &Topo) -> u32 {
-    let s = ALPHA_NR_MAX * t.tpc_total as u32 + t.gpc_nr as u32 * GFXP_NR * PPC as u32 * t.ppc_tpc_max as u32;
-    (s * 0x20 + 127) & !127
+    let tpcs = if t.chip.maxwell { t.tpc_total } else { t.gpc_nr * t.chip.ppc * t.ppc_tpc_max as usize };
+    ((alpha_max(t) * t.tpc_total as u32 + t.chip.gfxp * tpcs as u32) * 0x20).next_multiple_of(128)
 }
 
 const fn ppc_unit(g: usize, p: usize, r: u32) -> u32 {
@@ -29,54 +31,73 @@ const fn ppc_unit(g: usize, p: usize, r: u32) -> u32 {
 }
 
 /// Registri dei buffer globali (`gp100` pagepool, `gm107` bundle, `gp100` attrib_cb, `gp102`
-/// attrib): scritti subito per il contesto d'oro, poi nella lista mmio di ogni canale.
+/// attrib; per il Maxwell tutti `gm107`): scritti subito per il contesto d'oro, poi nella lista
+/// mmio di ogni canale.
 pub fn patch(t: &Topo, b: &Bufs, mut w: impl FnMut(u32, u32)) {
     let (pp, bu, at) = (b.pagepool, b.bundle, b.attrib);
     let state = 0x180.min(BUNDLE_SIZE / 0x20);
-    let size = attrib_cb_size(t);
+    let (c, old, max) = (&t.chip, t.chip.maxwell, alpha_max(t));
+    for (a, v) in [(0x40_800c, (pp >> 8) as u32), (0x40_8010, if old { 1 << 31 } else { 0x8007_d800 }), (0x41_9004, (pp >> 8) as u32), (0x41_9008, 0)] {
+        w(a, v);
+    }
+    if old {
+        w(0x40_64cc, 1 << 31);
+        w(0x41_8e30, 1 << 31);
+    }
     for (a, v) in [
-        (0x40_800c, (pp >> 8) as u32),
-        (0x40_8010, 0x8007_d800),
-        (0x41_9004, (pp >> 8) as u32),
-        (0x41_9008, 0),
         (0x40_8004, (bu >> 8) as u32),
         (0x40_8008, 0x8000_0000 | BUNDLE_SIZE >> 8),
         (0x41_8e24, (bu >> 8) as u32),
         (0x41_8e28, 0x8000_0000 | BUNDLE_SIZE >> 8),
-        (0x40_64c8, state << 16 | 0x900),
+        (0x40_64c8, state << 16 | c.token),
         (0x41_8810, 0x8000_0000 | (at >> 12) as u32),
         (0x41_9848, 0x1000_0000 | (at >> 12) as u32),
         (0x41_9c2c, 0x1000_0000 | (at >> 12) as u32),
-        (0x41_9b00, (at >> 12) as u32),
-        (0x41_9b04, 0x8000_0000 | size >> 7),
-        (0x40_5830, ATTRIB_NR),
-        (0x40_585c, ALPHA_NR),
-        (0x40_64c4, (ALPHA_NR / 4) << 16 | 0xffff),
     ] {
         w(a, v);
     }
-    let (mut ao, mut bo, mut n) = (0, ALPHA_NR_MAX * t.tpc_total as u32, 0u32);
-    let (bs, gs) = (ATTRIB_NR * t.ppc_tpc_max as u32, GFXP_NR * t.ppc_tpc_max as u32);
+    if old {
+        w(0x40_5830, c.attrib << 16 | c.alpha);
+    } else {
+        for (a, v) in [(0x41_9b00, (at >> 12) as u32), (0x41_9b04, 0x8000_0000 | attrib_cb_size(t) >> 7), (0x40_5830, c.attrib), (0x40_585c, c.alpha)] {
+            w(a, v);
+        }
+    }
+    w(0x40_64c4, (c.alpha / 4) << 16 | 0xffff);
+    // Nel Maxwell gli attributi vengono prima degli alfa, e ogni PPC ne ha per i TPC che possiede.
+    let (mut ao, mut bo, mut n) = if old { (c.gfxp * t.tpc_total as u32, 0, 0u32) } else { (0, max * t.tpc_total as u32, 0) };
     for g in 0..t.gpc_nr {
-        for p in 0..PPC {
+        for p in 0..c.ppc {
             let u = 0x41_8ea0 + n * 4;
             n += 1;
             if t.ppc_mask[g] & 1 << p == 0 {
                 continue;
             }
             let (o, nr) = (ppc_unit(g, p, 0), t.ppc_tpc_nr[g][p] as u32);
-            for (a, v) in [(o + 0xc0, gs), (gpc_unit(g, 0xc44 + p as u32 * 4), bs), (o + 0xf4, bo), (o + 0xf0, bs), (o + 0xe4, ALPHA_NR * nr), (o + 0xf8, ao), (u, bs)] {
-                w(a, v);
+            let own = if old { nr } else { t.ppc_tpc_max as u32 };
+            let (bs, gs) = (c.attrib * own, c.gfxp * own);
+            w(o + 0xc0, if old { bs } else { gs });
+            if !old {
+                w(gpc_unit(g, 0xc44 + p as u32 * 4), bs);
             }
+            w(o + 0xf4, bo);
+            if !old {
+                w(o + 0xf0, bs);
+            }
+            w(o + 0xe4, c.alpha * nr);
+            w(o + 0xf8, ao);
+            w(u, if old { (bs / 3) << 16 | bs } else { bs });
             bo += gs;
-            ao += ALPHA_NR_MAX * nr;
+            ao += max * nr;
         }
     }
-    w(0x41_81e4, 0x100);
-    w(0x41_befc, 0x100);
+    if !old {
+        w(0x41_81e4, 0x100);
+        w(0x41_befc, 0x100);
+    }
 }
 
-/// `gf100_grctx_generate_main` per `gp104_grctx`: lista `sw_ctx`, buffer globali, registri
+/// `gf100_grctx_generate_main`: lista `sw_ctx`, buffer globali, registri
 /// sconosciuti di `gk104`, floorsweep, bundle (`sw_bundle_init`, comandi interni con attesa sui
 /// GO_IDLE) e metodi delle classi (`sw_method_init`, coppie (metodo << 16 | classe, dato)).
 pub fn main<B: Bar>(
@@ -110,7 +131,14 @@ pub fn main<B: Bar>(
         }
         b.wr(0x40_4488, 0x8000_0000 | a);
     }
+    if t.chip.maxwell {
+        b.wr(0x41_8e94, 0xc423_0000); // `gm200_grctx_generate_r418e94`
+        b.wr(0x41_8e4c, 0x7000_0000);
+    }
     b.mask(0x41_9a3c, 0x14, 0); // `gm200_grctx_generate_r419a3c`
+    if t.chip.last {
+        b.mask(0x40_8840, 3, 0);
+    }
     idle(b)
 }
 
@@ -165,7 +193,7 @@ pub fn floorsweep<B: Bar>(b: &mut B, t: &Topo) {
     // `gm200_grctx_generate_dist_skip_table`: TPC oltre il minimo di ogni PPC.
     let mut skip = [0u8; 32];
     for g in 0..t.gpc_nr {
-        for p in 0..PPC {
+        for p in 0..t.chip.ppc {
             let mut m = t.ppc_tpc_mask[g][p];
             for _ in t.ppc_tpc_min..t.ppc_tpc_nr[g][p] {
                 m &= m.wrapping_sub(1);
@@ -178,20 +206,20 @@ pub fn floorsweep<B: Bar>(b: &mut B, t: &Topo) {
     }
     b.wr(0x40_6500, 0);
     b.wr(0x40_5b00, (t.tpc_total as u32) << 8 | t.gpc_nr as u32);
-    // `gm200_grctx_generate_tpc_mask` (5 TPC per GPC in `gp104_gr`).
-    let mask = t.tpc_nr[..t.gpc_nr].iter().enumerate().fold(0u32, |m, (g, &n)| m | ((1u32 << n) - 1) << (g * 5));
+    // `gm200_grctx_generate_tpc_mask`.
+    let mask = t.tpc_nr[..t.gpc_nr].iter().enumerate().fold(0u32, |m, (g, &n)| m | ((1u32 << n) - 1) << (g * t.chip.tpc));
     b.wr(0x40_41c4, mask);
-    // `gp100_grctx_generate_smid_config`.
+    // `gp100_grctx_generate_smid_config`; quella di `gm200` scrive solo i GPC che ci sono.
     let (mut dist, mut gpcs) = ([0u32; 12], [0u32; 16]);
     for (sm, &(g, tpc)) in t.sm[..t.sm_nr].iter().enumerate() {
         let (g, tpc) = (g as u32, tpc as u32);
         dist[sm / 4] |= (g << 4 | tpc) << (sm % 4 * 8);
-        gpcs[(g + GPC as u32 * (tpc / 4)) as usize] |= (sm as u32) << (tpc % 4 * 8);
+        gpcs[(g + t.chip.gpc as u32 * (tpc / 4)) as usize] |= (sm as u32) << (tpc % 4 * 8);
     }
     for (i, &v) in dist[..t.tpc_total.div_ceil(4)].iter().enumerate() {
         b.wr(0x40_5b60 + i as u32 * 4, v);
     }
-    for (i, &v) in gpcs.iter().enumerate() {
+    for (i, &v) in gpcs[..if t.chip.maxwell { t.gpc_nr } else { 16 }].iter().enumerate() {
         b.wr(0x40_5ba0 + i as u32 * 4, v);
     }
 }

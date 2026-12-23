@@ -21,13 +21,13 @@ fn main() {
     eprint!(", fogli {:.1}", ms(t));
     let t = Instant::now();
     let mut engine = StyleEngine::new(sheets, Viewport { width: vp.0, height: vp.1 });
-    let mut styles = engine.compute(&doc, &Default::default());
-    engine.pseudos(&mut doc, &Default::default(), &mut styles);
+    let mut styles = engine.compute(&doc, &Default::default(), None);
+    engine.pseudos(&mut doc, &Default::default(), &mut styles, None);
     eprint!(", stili {:.1}", ms(t));
     let (mut page, images) = Default::default();
     for _ in 0..2 {
         let t = Instant::now();
-        page = layout_document(Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: &images, viewport: vp }, None);
+        page = layout_document(Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: &images, viewport: vp, focus: None }, None);
         eprint!(", layout {:.1}", ms(t));
     }
     eprintln!(": {} disegni, {} riquadri, {}x{}", page.items.len(), page.boxes.len(), page.width, page.height);

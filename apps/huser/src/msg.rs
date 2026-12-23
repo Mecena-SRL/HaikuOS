@@ -13,6 +13,27 @@ pub struct Msg {
     pub l: isize,
     pub time: u32,
     pub pt: (i32, i32),
+    /// Riservato al sistema (`lPrivate`): di un tasto il carattere, i modificatori (24-26), se scende (27), e che viene da qui (31).
+    pub own: u32,
+}
+
+/// Un tasto cambia: `own` è quello del suo messaggio.
+fn strike(keys: &mut [u8; 256], vk: usize, own: u32) {
+    let was = keys[vk];
+    for (k, left, bit) in [(0x10, 0xA0, 24), (0x11, 0xA2, 25), (0x12, 0xA4, 26)] {
+        if k != vk { keys[k] = if own >> bit & 1 != 0 { 0x80 } else { 0 }; }
+        // La tastiera non dice quale dei due: quello di sinistra.
+        keys[left] = keys[k];
+    }
+    keys[vk] = if own >> 27 & 1 == 0 { was & 1 } else { 0x80 | if was & 0x80 == 0 { (was ^ 1) & 1 } else { was & 1 } };
+    if let Some(i) = [0x10, 0x11, 0x12].iter().position(|k| *k == vk) { keys[[0xA0, 0xA2, 0xA4][i]] = keys[vk]; }
+}
+
+/// Il messaggio è di chi l'ha chiesto: la tastiera, per lui, è a quel punto.
+fn took(s: &mut State, m: Msg) -> Msg {
+    if m.own >> 31 != 0 { strike(&mut s.keys, m.w & 255, m.own); }
+    mine(s).last = m;
+    m
 }
 
 struct Timer {
@@ -45,8 +66,6 @@ pub struct Queue {
     last: Msg,
     /// L'ultimo clic, per riconoscere il doppio: finestra, tasto, quando, dove.
     click: (Hwnd, u32, u64, (i32, i32)),
-    /// Il carattere dell'ultimo tasto premuto, che `TranslateMessage` trasforma in `WM_CHAR`.
-    char: u32,
     /// Il programma sta già rispondendo a un `SendMessage` di un altro thread.
     extra: isize,
     /// Il gancio che si sta chiamando (`hook.rs`).
@@ -64,7 +83,7 @@ fn queue(s: &mut State, tid: u32) -> &mut Queue {
     let i = s.queues.iter().position(|q| q.tid == tid).unwrap_or_else(|| {
         // SAFETY: evento senza nome.
         let wake = unsafe { CreateEventW(0, 0, 0, 0) };
-        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), char: 0, extra: 0, hook: (0, 0) });
+        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), extra: 0, hook: (0, 0) });
         s.queues.len() - 1
     });
     &mut s.queues[i]
@@ -147,7 +166,7 @@ const fn xy(x: i32, y: i32) -> isize {
 
 /// Bit dei tasti del mouse e di Maiusc e Ctrl che accompagnano i messaggi del mouse.
 fn held(s: &State) -> usize {
-    [(1, 1), (2, 2), (4, 0x10), (0x10, 4), (0x11, 8)].iter().filter(|(k, _)| s.keys[*k] & 0x80 != 0).map(|x| x.1).sum()
+    [(1, 1), (2, 2), (4, 0x10), (0x10, 4), (0x11, 8)].iter().filter(|(k, _)| s.down[*k] & 0x80 != 0).map(|x| x.1).sum()
 }
 
 /// La finestra più interna sotto un punto della superficie di `t`: accese, visibili, non trasparenti al mouse, e non
@@ -223,7 +242,8 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 s.mouse = at;
                 if kind == 2 {
                     let k = [1, 2, 4][(c as usize).min(2)];
-                    s.keys[k] = if d != 0 { 0x80 | (s.keys[k] ^ 1) & 1 } else { s.keys[k] & 1 };
+                    s.down[k] = if d != 0 { 0x80 | (s.down[k] ^ 1) & 1 } else { s.down[k] & 1 };
+                    s.keys[k] = s.down[k];
                 }
                 (if s.capture != 0 { s.capture } else { under(s, t, a, b, &[]) }, s.capture != 0)
             });
@@ -280,26 +300,18 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         4 => {
             // Un carattere senza tasto suo arriva come `VK_PACKET`.
             let vk = if a & 255 == 0 && b != 0 { 0xE7 } else { (a & 255) as usize };
-            let (focus, alt, was) = st(|s| {
-                for (k, bit) in [(0x10, 1), (0x11, 2), (0x12, 4)] {
-                    if k != vk {
-                        s.keys[k] = if d & bit != 0 { 0x80 } else { 0 };
-                    }
-                }
-                let was = s.keys[vk] & 0x80;
-                s.keys[vk] = if c != 0 { 0x80 | if was == 0 { (s.keys[vk] ^ 1) & 1 } else { s.keys[vk] & 1 } } else { s.keys[vk] & 1 };
-                // La tastiera non dice quale dei due: quello di sinistra.
-                for (k, left) in [(0x10, 0xA0), (0x11, 0xA2), (0x12, 0xA4)] { s.keys[left] = s.keys[k]; }
-                if c != 0 {
-                    mine(s).char = b as u32;
-                }
-                (s.focus, d & 4 != 0 && d & 2 == 0, was != 0)
+            let own = 1 << 31 | ((c != 0) as u32) << 27 | (d as u32 & 7) << 24 | if c != 0 { b as u32 & 0x1F_FFFF } else { 0 };
+            let (focus, was) = st(|s| {
+                let was = s.down[vk] & 0x80 != 0;
+                strike(&mut s.down, vk, own);
+                (s.focus, was)
             });
+            let alt = d & 4 != 0 && d & 2 == 0;
             let h = if focus != 0 { focus } else { t };
             let sys = alt || vk == 0x79 || focus == 0;
             let m = match (c != 0, sys) { (true, false) => 0x100, (false, false) => 0x101, (true, true) => 0x104, _ => 0x105 };
             let l = 1 | (scan(vk) as isize) << 16 | (alt as isize) << 29 | if c == 0 { 3 << 30 } else { (was as isize) << 30 };
-            Some(Msg { hwnd: h, msg: m, w: vk, l, ..Msg::default() })
+            Some(Msg { hwnd: h, msg: m, w: vk, l, own, ..Msg::default() })
         }
         // Detto prima che la finestra prendesse tutto lo schermo.
         5 | 9 if st(|s| s.wnds.get(t).is_some_and(|w| w.full)) => None,
@@ -356,47 +368,60 @@ fn scan(vk: usize) -> u32 {
 
 // ---- Prendere un messaggio ----
 
+/// Il prossimo evento dallo schermo, se ce n'è.
+unsafe fn arrived() -> Option<[i32; 6]> {
+    let mut e = [0; 6];
+    while HaikuEvent(&mut e) != 0 {
+        st(|s| {
+            let q = mine(s);
+            // Di tanti movimenti in fila conta l'ultimo.
+            if e[0] == 1 && q.raw.back().is_some_and(|l| l[0] == 1 && l[1] == e[1]) {
+                q.raw.pop_back();
+            }
+            q.raw.push_back(e)
+        });
+    }
+    st(|s| mine(s).raw.pop_front())
+}
+
+/// Un messaggio che nessuno ha ancora chiesto.
+unsafe fn keep(m: Msg) {
+    st(|s| {
+        let (m, q) = (Msg { time: now() as u32, pt: s.mouse, ..m }, &mut mine(s).posted);
+        if m.msg == 0x200 && q.back().is_some_and(|l| (l.msg, l.hwnd) == (m.msg, m.hwnd)) {
+            q.pop_back();
+        }
+        q.push_back(m)
+    });
+}
+
 /// Il prossimo messaggio per questo thread, o `None` e fra quanto scatta il prossimo timer.
 unsafe fn next(h: Hwnd, lo: u32, hi: u32, take: bool) -> Result<Msg, u32> {
     let fits = |m: &Msg, s: &State| (h == 0 || m.hwnd == h || h == usize::MAX && m.hwnd == 0 || inside(s, h, m.hwnd)) && ((lo | hi) == 0 || (lo..=hi).contains(&m.msg));
     let stamp = |s: &mut State, m: Msg| {
         let m = Msg { time: now() as u32, pt: s.mouse, ..m };
-        mine(s).last = m;
-        m
+        if take { took(s, m) } else { m }
     };
     loop {
         while answer() {}
         if let Some(m) = st(|s| {
             let i = { let v: Vec<Msg> = mine(s).posted.iter().copied().collect(); v.iter().position(|m| fits(m, s)) }?;
-            let q = mine(s);
-            let m = q.posted[i];
+            let m = mine(s).posted[i];
             if take {
-                q.posted.remove(i);
-                q.last = m;
+                mine(s).posted.remove(i);
+                took(s, m);
             }
             Some(m)
         }) {
             return Ok(m);
         }
-        let mut e = [0; 6];
-        while HaikuEvent(&mut e) != 0 {
-            st(|s| {
-                let q = mine(s);
-                // Di tanti movimenti in fila conta l'ultimo.
-                if e[0] == 1 && q.raw.back().is_some_and(|l| l[0] == 1 && l[1] == e[1]) {
-                    q.raw.pop_back();
-                }
-                q.raw.push_back(e)
-            });
-        }
-        if let Some(e) = st(|s| mine(s).raw.pop_front()) {
+        if let Some(e) = arrived() {
             if let Some(m) = event(e) {
-                let m = st(|s| stamp(s, m));
                 if take && st(|s| fits(&m, s)) {
-                    return Ok(m);
+                    return Ok(st(|s| stamp(s, m)));
                 }
                 // Solo guardato, o non era per questo giro: resta in coda.
-                st(|s| mine(s).posted.push_back(m));
+                keep(m);
             }
             continue;
         }
@@ -516,13 +541,15 @@ w! {
             return matches!(m.msg, 0x101 | 0x105) as i32;
         }
         st(|s| {
-            let c = core::mem::take(&mut mine(s).char);
+            // Il carattere si scrive una volta sola, anche se il messaggio passa di qui due volte.
+            let last = &mut mine(s).last;
+            let c = if (last.msg, last.w) == (m.msg, m.w) { core::mem::replace(&mut last.own, 0) & 0x1F_FFFF } else { 0 };
             let mut u = [0; 2];
             let me = GetCurrentThreadId();
             for (i, c) in char::from_u32(c).filter(|&c| c != '\0').map_or(&mut [][..], |c| c.encode_utf16(&mut u)).iter().enumerate() {
                 // Davanti a quello che c'è già: segue il suo tasto.
                 let (pt, q) = (s.mouse, mine(s));
-                q.posted.insert(i.min(q.posted.len()), Msg { hwnd: m.hwnd, msg: m.msg + 2, w: *c as usize, l: m.l, time: m.time, pt });
+                q.posted.insert(i.min(q.posted.len()), Msg { hwnd: m.hwnd, msg: m.msg + 2, w: *c as usize, l: m.l, time: m.time, pt, own: 0 });
                 SetEvent(queue(s, me).wake);
             }
         });
@@ -619,7 +646,7 @@ w! {
     // ---- Stato ----
     /// Giù: 0xFF80, come Windows; c'è chi guarda il bit 7 e chi il segno.
     fn GetKeyState(k: i32) -> i16 { st(|s| (s.keys[k as usize & 255] & 0x81) as i8 as i16) }
-    fn GetAsyncKeyState(k: i32) -> i16 { next(0, 0, 0, false).ok(); GetKeyState(k) & -0x8000 }
+    fn GetAsyncKeyState(k: i32) -> i16 { while let Some(e) = arrived() { if let Some(m) = event(e) { keep(m); } } st(|s| if s.down[k as usize & 255] & 0x80 != 0 { -0x8000 } else { 0 }) }
     fn GetKeyboardState(to: *mut u8) -> i32 { st(|s| core::ptr::copy_nonoverlapping(s.keys.as_ptr(), to, 256)); 1 }
     fn SetKeyboardState(_p: *const u8) -> i32 { 1 }
     fn MapVirtualKeyW(k: u32, how: u32) -> u32 {
@@ -653,7 +680,7 @@ w! {
         if scan & 0x8000 != 0 { return 0; } // un tasto che torna su non scrive
         let on = |i: usize| *keys.add(i) & 0x80 != 0;
         // Il tasto appena premuto scrive quello che ha detto la tastiera; con altri modificatori si prova a indovinare.
-        let (now, same) = st(|s| (if mine(s).last.w as u32 == k { mine(s).char } else { 0 }, (0x10..0x13).all(|i| on(i) == (s.keys[i] & 0x80 != 0))));
+        let (now, same) = st(|s| (if mine(s).last.w as u32 == k { mine(s).last.own & 0x1F_FFFF } else { 0 }, (0x10..0x13).all(|i| on(i) == (s.keys[i] & 0x80 != 0))));
         let c = match k {
             _ if now != 0 && same => now,
             0x41..=0x5A if on(0x11) => k - 0x40,

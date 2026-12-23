@@ -3534,6 +3534,8 @@ impl Desk {
                     self.commit_switch();
                 }
             }
+            // Un gioco che ha fermato il puntatore: il movimento è suo.
+            Event::Motion(dx, dy) if self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.spinge(dx, dy)) => {}
             Event::Motion(dx, dy) => {
                 let s = self.scale.max(1);
                 let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
@@ -8722,7 +8724,7 @@ impl Desk {
     /// Dove va il puntatore, vuoto se non si vede. La sua figura è pronta in `freccia`.
     fn zona_puntatore(&mut self) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide {
+        if !self.ingressi.puntatore || self.ptr_hide || self.cursor == Cursor::Niente {
             return Rect::default();
         }
         // Le curve si fanno una volta per forma, poi si posa la figura.

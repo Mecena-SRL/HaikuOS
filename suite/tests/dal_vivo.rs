@@ -129,3 +129,13 @@ fn a_giri_corti_o_lunghi_lo_stesso_suono() {
     println!("differenza massima {far}, suono {}", top(&a));
     assert!(far < top(&a) / 1000, "{far}");
 }
+
+/// La traccia dal vivo manda in sala: la sala è un canale coi suoi effetti, e anche lei non chiede memoria.
+#[test]
+fn la_sala_dal_vivo() {
+    let mut s = voce();
+    s.tracks[1].fx.reverb = 80;
+    let (_far, mut d) = Engine::direct(&s, 1, HZ, &mut Bank::new());
+    turns(&mut d, 400, 1 << 28);
+    assert!(top(&turns(&mut d, 400, 0)) > 1 << 12, "la coda della sala si sente");
+}

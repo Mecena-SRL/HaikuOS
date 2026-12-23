@@ -6,216 +6,22 @@
 //! stesso genitore e le stesse regole condividono lo stesso stile calcolato.
 
 pub use super::media::{media_matches, Viewport};
-pub use super::props::{mul, rotation};
+pub use super::props::rotation;
+pub use super::sheet::{imports, Origin, Stylesheet};
 pub use super::style::*;
-use super::media::{container_matches, container_name, supports};
-use super::props::{apply, compile, expand, global, Decl, P};
-use super::selector::{bloom, parse_nested, parse_selector_list, sibling_index, token_hash, MatchState, Matcher, Selector, Simple};
-use super::syntax::{parse_block, parse_declarations, parse_rule_list, parse_stylesheet, parse_values, Cv, Rule, Tok};
+use super::media::{container_matches, container_name};
+use super::play::{Fx, Key, Moves};
+use super::props::{apply, expand, global, Decl, P};
+use super::selector::{bloom, sibling_index, token_hash, MatchState, Matcher};
+use super::sheet::{declared, Entry, PSEUDO};
+use super::syntax::{Cv, Tok};
 use super::values::{keyword, UnitCtx};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
-use alloc::boxed::Box;
+use crate::mem::Free;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-
-// --- Fogli di stile -------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Origin {
-    UserAgent,
-    Author,
-}
-
-#[derive(Debug, Clone)]
-pub struct StyleRule {
-    pub selectors: Vec<Selector>,
-    pub decls: Rc<Vec<Decl>>,
-    /// Condizione (indice in `conds`, 0 = sempre) e strato (indice in `layers`, 0 = nessuno).
-    cond: u32,
-    layer: u32,
-}
-
-/// `@media` o `@container`, valida solo insieme a quella che la contiene.
-#[derive(Debug, Clone)]
-struct Cond {
-    parent: u32,
-    container: bool,
-    prelude: Vec<Cv>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Stylesheet {
-    pub origin: Origin,
-    pub rules: Vec<StyleRule>,
-    /// URL di `@import` da caricare, con la loro condizione di `@media` (chi carica la rispetta).
-    pub imports: Vec<(String, Vec<Cv>)>,
-    /// `@keyframes`: nome e fotogrammi (posizione 0..1, dichiarazioni).
-    pub keyframes: Vec<(String, Vec<(f32, Rc<Vec<Decl>>)>)>,
-    conds: Vec<Cond>,
-    /// Nomi completi degli strati in ordine di apparizione (`a`, `a.b`); il primo è vuoto.
-    layers: Vec<String>,
-    /// `@property`: nome, si eredita, valore iniziale.
-    props: Vec<(String, bool, Option<Rc<Vec<Cv>>>)>,
-}
-
-/// Dove ci si trova dentro un foglio: condizione, strato, selettori della regola che contiene.
-#[derive(Clone, Copy)]
-struct At<'a> {
-    cond: u32,
-    layer: u32,
-    parents: Option<&'a [Selector]>,
-}
-
-impl Stylesheet {
-    pub fn parse(css: &str, origin: Origin) -> Self {
-        Self::parse_media(css, origin, None)
-    }
-
-    /// Foglio con l'attributo `media` di `<link>` o `<style>`.
-    pub fn parse_media(css: &str, origin: Origin, media: Option<&str>) -> Self {
-        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new(), keyframes: Vec::new(), conds: Vec::new(), layers: alloc::vec![String::new()], props: Vec::new() };
-        s.conds.push(Cond { parent: 0, container: false, prelude: media.map(parse_values).unwrap_or_default() });
-        s.add_rules(parse_stylesheet(css), At { cond: 0, layer: 0, parents: None });
-        s
-    }
-
-    fn layer(&mut self, parent: u32, name: &str) -> u32 {
-        let mut full = self.layers[parent as usize].clone();
-        let mut last = parent;
-        // Anche gli strati che contengono (`a` di `a.b`) prendono il loro posto.
-        for part in name.split('.') {
-            if !full.is_empty() {
-                full.push('.');
-            }
-            full.push_str(part);
-            last = match self.layers.iter().position(|l| *l == full) {
-                Some(i) => i as u32,
-                None => {
-                    self.layers.push(full.clone());
-                    self.layers.len() as u32 - 1
-                }
-            };
-        }
-        last
-    }
-
-    fn push(&mut self, selectors: Vec<Selector>, decls: Vec<Decl>, at: At) {
-        if !decls.is_empty() {
-            self.rules.push(StyleRule { selectors, decls: Rc::new(decls), cond: at.cond, layer: at.layer });
-        }
-    }
-
-    fn add_rules(&mut self, rules: Vec<Rule>, at: At) {
-        for r in rules {
-            match r {
-                Rule::Style { prelude, decls, rules } => {
-                    let sel = match at.parents {
-                        Some(p) => parse_nested(&prelude, p),
-                        None => parse_selector_list(&prelude),
-                    };
-                    if let Some(sel) = sel {
-                        self.push(sel.clone(), compile(decls), at);
-                        if !rules.is_empty() {
-                            self.add_rules(rules, At { parents: Some(&sel), ..at });
-                        }
-                    }
-                }
-                Rule::At { name, prelude, block } => self.at_rule(&name, prelude, block, at),
-            }
-        }
-    }
-
-    /// Contenuto di una at-rule di gruppo: regole o, dentro una regola, dichiarazioni per il genitore.
-    fn group(&mut self, block: Vec<Cv>, at: At) {
-        match at.parents {
-            Some(p) => {
-                let (decls, rules) = parse_block(block);
-                self.push(p.to_vec(), compile(decls), at);
-                self.add_rules(rules, at);
-            }
-            None => self.add_rules(parse_rule_list(block), at),
-        }
-    }
-
-    fn at_rule(&mut self, name: &str, prelude: Vec<Cv>, block: Option<Vec<Cv>>, at: At) {
-        let word = |v: &[Cv]| v.iter().find_map(|c| match c { Cv::Tok(Tok::Ident(n) | Tok::Str(n)) => Some(n.clone()), _ => None });
-        match (name, block) {
-            ("media" | "container", Some(b)) => {
-                self.conds.push(Cond { parent: at.cond, container: name == "container", prelude });
-                let cond = self.conds.len() as u32 - 1;
-                self.group(b, At { cond, ..at });
-            }
-            ("supports", Some(b)) => {
-                if supports(&prelude) {
-                    self.group(b, at);
-                }
-            }
-            ("starting-style" | "-moz-document", _) => {}
-            ("scope", Some(b)) => self.group(b, at),
-            ("layer", None) => {
-                for part in prelude.split(|c| *c == Cv::Tok(Tok::Comma)) {
-                    self.layer(at.layer, &layer_name(part));
-                }
-            }
-            ("layer", Some(b)) => {
-                let n = layer_name(&prelude);
-                let n = if n.is_empty() { alloc::format!("\0{}", self.layers.len()) } else { n };
-                let layer = self.layer(at.layer, &n);
-                self.group(b, At { layer, ..at });
-            }
-            ("property", Some(b)) => {
-                let Some(name) = word(&prelude).filter(|n| n.starts_with("--")) else { return };
-                let (mut inh, mut init) = (true, None);
-                for d in parse_block(b).0 {
-                    match d.name.as_str() {
-                        "inherits" => inh = word(&d.value).as_deref() != Some("false"),
-                        "initial-value" => init = Some(Rc::new(d.value)),
-                        _ => {}
-                    }
-                }
-                self.props.push((name, inh, init));
-            }
-            ("keyframes" | "-webkit-keyframes", Some(b)) => {
-                let Some(name) = word(&prelude) else { return };
-                let mut frames = Vec::new();
-                for r in parse_rule_list(b) {
-                    let Rule::Style { prelude, decls, .. } = r else { continue };
-                    let decls = Rc::new(compile(decls));
-                    for c in &prelude {
-                        let t = match c {
-                            Cv::Tok(Tok::Percentage(p)) => p / 100.0,
-                            Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("from") => 0.0,
-                            Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("to") => 1.0,
-                            _ => continue,
-                        };
-                        frames.push((t, decls.clone()));
-                    }
-                }
-                frames.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
-                self.keyframes.retain(|k| k.0 != name);
-                self.keyframes.push((name, frames));
-            }
-            ("import", None) => {
-                let is_url = |c: &Cv| match c {
-                    Cv::Tok(Tok::Str(s) | Tok::Url(s)) => Some(s.clone()),
-                    Cv::Func(f, a) if f == "url" => word(a),
-                    _ => None,
-                };
-                if let Some(i) = prelude.iter().position(|c| is_url(c).is_some()) {
-                    let rest = prelude[i + 1..].iter().filter(|c| !matches!(c, Cv::Func(f, _) if f == "layer" || f == "supports") && !matches!(c, Cv::Tok(Tok::Ident(i)) if i == "layer")).cloned().collect();
-                    self.imports.extend(is_url(&prelude[i]).map(|u| (u, rest)));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn layer_name(v: &[Cv]) -> String {
-    v.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(n)) => Some(n.as_str()), Cv::Tok(Tok::Delim('.')) => Some("."), _ => None }).collect()
-}
 
 macro_rules! svg_css {
     () => {
@@ -234,7 +40,7 @@ legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
 head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
 [hidden], input[type=hidden], dialog:not([open]) { display: none; }
-details:not([open]) > :not(summary) { display: none; }
+details:not([open]) > :not(summary) { display: none !important; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0; }
 caption { display: table-caption; text-align: center; }
@@ -273,6 +79,8 @@ details[open] > summary { list-style-type: disclosure-open; }
 pre, code, kbd, samp, tt, listing, xmp, plaintext { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
 textarea { white-space: pre-wrap; }
+textarea[wrap=off] { white-space: pre; }
+:focus-visible { outline: 2px solid #0b57d0; }
 small { font-size: smaller; }
 big { font-size: larger; }
 sub, sup { font-size: smaller; }
@@ -315,15 +123,18 @@ pub struct Styles {
     pub ids: BTreeMap<String, NodeId>,
     /// Per ogni `<use>`, gli stili di quello a cui rimanda.
     pub uses: BTreeMap<NodeId, Shadow>,
-    /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca.
+    /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca; `::before` (0) e
+    /// `::after` (1) se non si vedono.
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
     pub plain: ComputedStyle,
+    /// Caselle aggiunte al documento per `::before` e `::after`: nodo, elemento, è `::after`.
+    pub made: Vec<(NodeId, NodeId, bool)>,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial() }
+        Styles { styles: Vec::new(), ids: BTreeMap::new(), uses: BTreeMap::new(), extra: BTreeMap::new(), plain: ComputedStyle::initial(), made: Vec::new() }
     }
 }
 
@@ -354,44 +165,59 @@ impl Styles {
 
 /// Fogli `<style>` del documento, in ordine (i `<link>` vanno caricati da chi chiama).
 pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
-    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(&doc.text_content(n), Origin::Author, doc.element(n).and_then(|e| e.attr("media"))))).collect()
+    doc.find_all_in(Document::ROOT, "style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(doc.text_content(n).into(), Origin::Author, doc.element(n).and_then(|e| e.attr("media")).unwrap_or(""), Free::default()))).collect()
 }
 
-const PSEUDO: [&str; 5] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar"];
-
-/// Selettore nell'indice: regola, posizione nella lista, specificità, antenati richiesti.
-#[derive(Clone, Copy)]
-struct Entry {
-    rule: u32,
-    sel: u32,
-    spec: u32,
-    mask: u128,
-}
-
-/// Selettori raggruppati per la chiave del composto soggetto (id, classe o tipo).
+/// I selettori in vigore, in ordine di chiave.
 #[derive(Default)]
 struct Index {
-    by: BTreeMap<u32, Vec<Entry>>,
-    any: Vec<Entry>,
+    list: Vec<Entry>,
+    /// Dove cominciano le chiavi con la stessa testa (`chiave >> shift`).
+    first: Vec<u32>,
+    shift: u32,
 }
 
-/// Regola in vigore: foglio, posizione, livello (0 = UA, poi gli strati, `u32::MAX` = fuori dagli
-/// strati), se ha dichiarazioni `!important`, condizione di `@container` da valutare sull'elemento.
+impl Index {
+    fn new(mut list: Vec<Entry>) -> Self {
+        list.sort_unstable_by_key(|e| e.key);
+        let bits = list.len().max(1).ilog2() + 1;
+        let shift = 32 - bits;
+        let mut first = alloc::vec![0; (1 << bits) + 1];
+        list.iter().for_each(|e| first[(e.key >> shift) as usize + 1] += 1);
+        for i in 1..first.len() {
+            first[i] += first[i - 1];
+        }
+        Index { list, first, shift }
+    }
+    fn get(&self, key: u32) -> impl Iterator<Item = &Entry> {
+        let k = (key >> self.shift) as usize;
+        self.list[self.first[k] as usize..self.first[k + 1] as usize].iter().filter(move |e| e.key == key)
+    }
+}
+
+/// Una regola di un foglio: livello (0 = UA, poi gli strati, `u32::MAX` = fuori dagli strati) e condizione di
+/// `@container` da valutare sull'elemento.
 struct Active {
     sheet: u32,
     rule: u32,
     level: u32,
-    imp: bool,
     container: u32,
 }
 
-/// Stile già calcolato per un genitore e un elenco di regole.
-struct Shared {
+/// Stile già calcolato per un genitore e un elenco di regole, con quello che serve a rifarlo.
+#[derive(Clone)]
+pub struct Shared {
     parent: Rc<ComputedStyle>,
     order: Vec<u32>,
     extra: String,
-    style: Rc<ComputedStyle>,
+    /// Dichiarazioni degli attributi, e di `style`.
+    own: [Vec<Decl>; 2],
+    root_font: f32,
+    is_root: bool,
+    pub style: Rc<ComputedStyle>,
 }
+
+type Cache = BTreeMap<u64, Vec<Rc<Shared>>>;
 
 /// Provenienze che non sono regole di un foglio, nell'elenco ordinato (`regola << 1 | important`).
 const HINTS: u32 = 0xffff_fff0;
@@ -413,17 +239,25 @@ pub struct StyleEngine {
     init: Rc<ComputedStyle>,
     /// Proprietà registrate che non si ereditano, con il valore iniziale.
     fixed: Vec<(String, Option<Rc<Vec<Cv>>>)>,
-    cache: BTreeMap<u64, Vec<Shared>>,
+    /// Proprietà registrate con un tipo.
+    typed: Vec<String>,
+    cache: Cache,
     cached: usize,
-    /// Misure dei contenitori di `@container`, dall'ultimo layout.
+    /// Interno dei contenitori (`container-type`), dall'ultima impaginazione.
     pub containers: BTreeMap<NodeId, (f32, f32)>,
+    /// Stile in comune e stile con le sue misure di ogni contenitore: chi sta dentro eredita dal secondo.
+    rooms: BTreeMap<NodeId, (Rc<Shared>, Rc<Shared>)>,
+    /// Quanta memoria resta.
+    pub free: Free,
 }
 
 impl StyleEngine {
     pub fn new(sheets: Vec<Rc<Stylesheet>>, vp: Viewport) -> Self {
         let mut init = ComputedStyle::initial();
-        let (mut custom, mut fixed) = (Custom::new(), Vec::new());
-        for (name, inh, v) in sheets.iter().flat_map(|s| &s.props) {
+        let (mut custom, mut fixed, mut typed) = (Custom::new(), Vec::new(), Vec::new());
+        for (name, inh, v, t) in sheets.iter().flat_map(|s| &s.props) {
+            typed.retain(|n| n != name);
+            typed.extend(t.then(|| name.clone()));
             if let Some(v) = v {
                 custom.insert(name.clone(), v.clone());
             }
@@ -433,17 +267,14 @@ impl StyleEngine {
             }
         }
         init.custom = Rc::new(custom);
+        init.room = (vp.width, vp.height);
         let mut e = StyleEngine {
             sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
-            init: Rc::new(init), fixed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(),
+            init: Rc::new(init), fixed, typed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(), rooms: BTreeMap::new(),
+            free: Free::default(),
         };
         e.index();
         e
-    }
-
-    /// Ci sono regole che dipendono dalla misura di un contenitore?
-    pub fn uses_containers(&self) -> bool {
-        self.rules.iter().any(|r| r.container != 0)
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -476,6 +307,7 @@ impl StyleEngine {
             }
         }
         visit(&names, "", &mut ranked);
+        let (mut normal, mut pseudo) = (Vec::new(), Vec::new());
         for (si, sh) in self.sheets.iter().enumerate() {
             let levels: Vec<u32> = sh.layers.iter().map(|l| if l.is_empty() { u32::MAX } else { ranked.iter().position(|r| *r == own(si, l)).unwrap_or(0) as u32 + 1 }).collect();
             // Condizioni della pagina valutate adesso; quelle dei contenitori restano da guardare.
@@ -484,38 +316,35 @@ impl StyleEngine {
                 let (up, dynamic) = if i == 0 { (true, 0) } else { ok[c.parent as usize] };
                 ok.push(if c.container { (up, i as u32) } else { (up && media_matches(&c.prelude, self.vp), dynamic) });
             }
-            for (ri, r) in sh.rules.iter().enumerate() {
-                let (on, container) = ok[r.cond as usize];
-                if !on {
-                    continue;
-                }
+            let base = self.rules.len() as u32;
+            self.rules.extend((0..).zip(&sh.rules).map(|(rule, r)| {
                 let level = if sh.origin == Origin::UserAgent { 0 } else { levels[r.layer as usize] };
-                let rule = self.rules.len() as u32;
-                self.rules.push(Active { sheet: si as u32, rule: ri as u32, level, imp: r.decls.iter().any(|d| d.imp), container });
-                for (i, sel) in r.selectors.iter().enumerate() {
-                    let ix = match &sel.pseudo_element {
-                        None => &mut self.normal,
-                        Some(p) => match PSEUDO.iter().position(|k| k == p) {
-                            Some(k) => {
-                                self.kinds[k] = true;
-                                &mut self.pseudo
-                            }
-                            None => continue,
-                        },
-                    };
-                    let (a, b, c) = sel.specificity();
-                    let e = Entry { rule, sel: i as u32, spec: a.min(1023) << 20 | b.min(1023) << 10 | c.min(1023), mask: sel.ancestors() };
-                    let last = &sel.parts[0].0;
-                    let key = last.iter().find_map(|x| match x { Simple::Id(v) => Some(token_hash(2, v)), _ => None })
-                        .or_else(|| last.iter().find_map(|x| match x { Simple::Class(v) => Some(token_hash(1, v)), _ => None }))
-                        .or_else(|| last.iter().find_map(|x| match x { Simple::Type(v) => Some(token_hash(0, v)), _ => None }));
-                    match key {
-                        Some(k) => ix.by.entry(k).or_default().push(e),
-                        None => ix.any.push(e),
+                Active { sheet: si as u32, rule, level, container: ok[r.cond as usize].1 }
+            }));
+            for e in sh.entries.iter().filter(|e| ok[sh.rules[e.rule as usize].cond as usize].0) {
+                let to = match e.kind {
+                    Some(k) => {
+                        self.kinds[k as usize] = true;
+                        &mut pseudo
                     }
-                }
+                    None => &mut normal,
+                };
+                to.push(Entry { rule: base + e.rule, ..*e });
             }
         }
+        (self.normal, self.pseudo) = (Index::new(normal), Index::new(pseudo));
+    }
+
+    /// Il puntatore che arriva su questi elementi o li lascia (con `press`: il tasto) può cambiare qualche stile?
+    pub fn reacts(&self, doc: &Document, state: &MatchState, nodes: &[NodeId], press: bool) -> bool {
+        let with = |v: &[NodeId]| {
+            let mut s = state.clone();
+            *(if press { &mut s.active } else { &mut s.hover }) = v.to_vec();
+            s
+        };
+        let (on, off) = (with(nodes), with(&[]));
+        let (on, off) = (Matcher::new(doc, &on), Matcher::new(doc, &off));
+        self.sheets.iter().flat_map(|s| &s.live[press as usize]).any(|c| nodes.iter().any(|n| on.compound(c, *n) != off.compound(c, *n)))
     }
 
     /// Le condizioni di `@container` valgono per l'elemento? Si guarda il contenitore più vicino.
@@ -545,11 +374,11 @@ impl StyleEngine {
     /// Regole che riguardano l'elemento (o un suo pseudo-elemento), con la loro priorità.
     fn find(&self, m: &Matcher, st: &Styles, e: &Element, n: NodeId, anc: u128, pseudo: Option<usize>, hits: &mut Vec<Hit>) {
         let ix = if pseudo.is_some() { &self.pseudo } else { &self.normal };
-        let mut run = |l: &[Entry]| {
-            for x in l.iter().filter(|x| x.mask & !anc == 0) {
+        let mut key = |k: u32| {
+            for x in ix.get(k).filter(|x| x.mask & !anc == 0) {
                 let r = &self.rules[x.rule as usize];
                 let sheet = &self.sheets[r.sheet as usize];
-                let sel = &sheet.rules[r.rule as usize].selectors[x.sel as usize];
+                let Some(sel) = sheet.selectors(r.rule).get(x.sel as usize) else { continue };
                 let ok = match pseudo {
                     None => m.matches(sel, n),
                     Some(k) => m.matches_pseudo(sel, n, PSEUDO[k]),
@@ -559,18 +388,13 @@ impl StyleEngine {
                 }
                 let ua = r.level == 0;
                 hits.push((if ua { 0 } else { 2 }, r.level, x.spec, x.rule, x.rule << 1));
-                if r.imp {
+                if sheet.rules[r.rule as usize].imp {
                     // Fra le importanti gli strati contano al contrario.
                     hits.push((if ua { 7 } else { 5 }, u32::MAX - r.level, x.spec, x.rule, x.rule << 1 | 1));
                 }
             }
         };
-        run(&ix.any);
-        let mut key = |k: u32| {
-            if let Some(l) = ix.by.get(&k) {
-                run(l);
-            }
-        };
+        key(0);
         key(token_hash(0, &e.name));
         if let Some(id) = e.id() {
             key(token_hash(2, id));
@@ -581,7 +405,7 @@ impl StyleEngine {
     }
 
     /// Stile per un elenco ordinato di provenienze, dalla memoria se è già stato calcolato.
-    fn style(&self, cache: &mut BTreeMap<u64, Vec<Shared>>, order: Vec<u32>, hints: String, inline: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<ComputedStyle>, bool) {
+    fn style(&self, cache: &mut Cache, order: Vec<u32>, hints: String, inline: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<Shared>, bool) {
         let mut extra = hints;
         let split = extra.len();
         extra.push_str(inline);
@@ -591,62 +415,57 @@ impl StyleEngine {
         }
         let slot = cache.entry(h).or_default();
         if let Some(s) = slot.iter().find(|s| Rc::ptr_eq(&s.parent, parent) && s.order == order && s.extra == extra) {
-            return (s.style.clone(), false);
+            return (s.clone(), false);
         }
-        let hints = compile(parse_declarations(&extra[..split]));
-        let inline = compile(parse_declarations(&extra[split..]));
+        let own = [&extra[..split], &extra[split..]].map(|t| declared(t, self.free));
+        let mut new = Shared { parent: parent.clone(), order, extra, own, root_font, is_root, style: self.init.clone() };
+        new.style = Rc::new(self.again(&new, parent, &[], None));
+        let new = Rc::new(new);
+        slot.push(new.clone());
+        (new, true)
+    }
+
+    /// Le dichiarazioni di uno stile, dalla più debole; vero = del foglio di sistema.
+    fn list<'a>(&'a self, sh: &'a Shared) -> Vec<(&'a Decl, bool)> {
         let mut list: Vec<(&Decl, bool)> = Vec::new();
-        for &o in &order {
+        for &o in &sh.order {
             let imp = o & 1 == 1;
             let (l, ua): (&[Decl], bool) = match o & !1 {
-                HINTS => (&hints, false),
-                INLINE => (&inline, false),
+                HINTS => (&sh.own[0], false),
+                INLINE => (&sh.own[1], false),
                 r if r > HINTS - 32 => continue,
                 r => {
                     let a = &self.rules[(r >> 1) as usize];
-                    (&self.sheets[a.sheet as usize].rules[a.rule as usize].decls, a.level == 0)
+                    (self.sheets[a.sheet as usize].decls(a.rule), a.level == 0)
                 }
             };
             list.extend(l.iter().filter(|d| d.imp == imp).map(|d| (d, ua)));
         }
-        let mut s = self.cascade(&list, parent, root_font, is_root);
-        self.animate(&mut s, &list, parent, root_font);
-        let style = Rc::new(s);
-        slot.push(Shared { parent: parent.clone(), order, extra, style: style.clone() });
-        (style, true)
+        list
     }
 
-    /// Fotogrammi di `animation` e `transition`.
-    fn animate(&self, s: &mut ComputedStyle, list: &[(&Decl, bool)], parent: &ComputedStyle, root_font: f32) {
-        let own = Frame { t: 0.0, opacity: s.opacity, translate: s.translate, rot: s.rot, sc: s.sc };
-        if let Some(mut a) = s.anim.take() {
-            // Ogni fotogramma: le regole dell'elemento più quelle del fotogramma, sopra a tutto.
-            let kf = self.sheets.iter().rev().find_map(|sh| sh.keyframes.iter().rev().find(|k| k.0 == a.name));
-            for (t, decls) in kf.map(|k| k.1.as_slice()).unwrap_or(&[]) {
-                let mut l = list.to_vec();
-                l.extend(decls.iter().map(|d| (d, false)));
-                let f = self.cascade(&l, parent, root_font, false);
-                a.frames.push(Frame { t: *t, opacity: f.opacity, translate: f.translate, rot: f.rot, sc: f.sc });
-            }
-            if let (Some(first), Some(last)) = (a.frames.first().map(|f| f.t), a.frames.last().map(|f| f.t)) {
-                // Senza `from` o `to` vale lo stile dell'elemento.
-                if first > 0.0 {
-                    a.frames.insert(0, own);
-                }
-                if last < 1.0 {
-                    a.frames.push(Frame { t: 1.0, ..own });
-                }
-            }
-            if a.frames.len() >= 2 && a.dur > 0.0 {
-                s.isolate = true;
-                s.anim = Some(a);
-            }
-        }
-        if let Some(t) = s.trans.filter(|t| t.dur > 0.0 && t.moves && s.anim.is_none()) {
-            // Fotogrammi fermi: il browser cambia il primo se il valore è cambiato.
-            let frames = alloc::vec![own, Frame { t: 1.0, ..own }];
-            s.anim = Some(Box::new(Anim { dur: t.dur, delay: t.delay, iter: 1.0, ease: t.ease, fill: 3, frames, trans: true, ..Anim::default() }));
-        }
+    /// Rifà uno stile dentro un altro genitore, con altre dichiarazioni in cima e i valori in movimento.
+    pub(super) fn again(&self, sh: &Shared, parent: &ComputedStyle, more: &[Decl], fx: Option<&Fx>) -> ComputedStyle {
+        let mut list = self.list(sh);
+        list.extend(more.iter().chain(fx.iter().flat_map(|f| &f.vars)).map(|d| (d, false)));
+        self.cascade(&list, parent, sh.root_font, sh.is_root, fx)
+    }
+
+    /// Un `!important` fissa questa proprietà?
+    pub(super) fn hard(&self, sh: &Shared, p: P) -> bool {
+        self.list(sh).iter().any(|(d, _)| d.imp && d.id == p)
+    }
+
+    pub(super) fn keyframes(&self, name: &str) -> Option<Rc<Vec<Key>>> {
+        self.sheets.iter().rev().find_map(|s| s.keyframes(name))
+    }
+
+    /// Le variabili registrate con un tipo: i loro valori si mescolano.
+    pub(super) fn all_typed(&self) -> impl Iterator<Item = &str> {
+        self.typed.iter().map(String::as_str)
+    }
+    pub(super) fn typed(&self, name: &str) -> bool {
+        self.typed.iter().any(|n| n == name)
     }
 
     /// Proprietà personalizzate dell'elemento: quelle del genitore, le registrate che non si
@@ -711,41 +530,40 @@ impl StyleEngine {
         state.insert(name, true);
     }
 
-    /// Dalle dichiarazioni in ordine di priorità allo stile calcolato.
-    fn cascade(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, root_font: f32, is_root: bool) -> ComputedStyle {
+    /// Dalle dichiarazioni in ordine di priorità allo stile calcolato; `fx`: i valori in movimento, al loro posto.
+    fn cascade(&self, list: &[(&Decl, bool)], parent: &ComputedStyle, root_font: f32, is_root: bool, fx: Option<&Fx>) -> ComputedStyle {
         let custom = self.customs(list, parent);
         let mut win: Vec<Option<Rc<Vec<Cv>>>> = alloc::vec![None; P::LONG.len()];
-        let mut set = |id: P, v: Option<Rc<Vec<Cv>>>, ua: bool| {
+        let mut hard = alloc::vec![false; if fx.is_some() { P::LONG.len() } else { 0 }];
+        let mut set = |id: P, v: Option<Rc<Vec<Cv>>>, ua: bool, imp: bool| {
             // `revert`: il valore del foglio di sistema.
             let v = if !ua && v.as_ref().is_some_and(|v| keyword(v, &mut [0; 40]) == "revert") {
                 list.iter().rev().find(|(d, ua)| *ua && d.id == id).map(|(d, _)| d.value.clone())
             } else {
                 v
             };
-            // Le forme brevi con un identificatore proprio annullano le lunghe scritte prima.
-            let clear = match id {
-                P::Animation => P::AnimationName as usize..P::AnimationFill as usize + 1,
-                P::Transition => P::TransitionProperty as usize..P::TransitionTiming as usize + 1,
-                P::BackgroundPosition => P::BackgroundPositionX as usize..P::BackgroundPositionY as usize + 1,
-                _ => 0..0,
-            };
-            win[clear].fill(None);
+            if id == P::BackgroundPosition {
+                win[P::BackgroundPositionX as usize..=P::BackgroundPositionY as usize].fill(None);
+            }
             win[id as usize] = v;
+            if let Some(h) = hard.get_mut(id as usize) {
+                *h = imp;
+            }
         };
         for (d, ua) in list {
             match d.id {
                 P::Custom => {}
-                P::All => P::LONG.iter().for_each(|&p| set(p, Some(d.value.clone()), *ua)),
+                P::All => P::LONG.iter().for_each(|&p| set(p, Some(d.value.clone()), *ua, d.imp)),
                 P::Short => {
                     // Shorthand con `var()`: si apre adesso; se non è valido, le proprietà tornano come non dichiarate.
                     let v = substitute(&d.value, &custom).and_then(|v| expand(&d.name, &v));
                     match v {
-                        Some(l) => l.into_iter().for_each(|(p, v)| set(p, Some(Rc::new(v)), *ua)),
-                        None => expand(&d.name, &unset()).into_iter().flatten().for_each(|(p, _)| set(p, None, *ua)),
+                        Some(l) => l.into_iter().for_each(|(p, v)| set(p, Some(Rc::new(v)), *ua, d.imp)),
+                        None => expand(&d.name, &unset()).into_iter().flatten().for_each(|(p, _)| set(p, None, *ua, d.imp)),
                     }
                 }
-                id if d.var => set(id, substitute(&d.value, &custom).map(Rc::new), *ua),
-                id => set(id, Some(d.value.clone()), *ua),
+                id if d.var => set(id, substitute(&d.value, &custom).map(Rc::new), *ua, d.imp),
+                id => set(id, Some(d.value.clone()), *ua, d.imp),
             }
         }
         let mut s = ComputedStyle::inherit_from(&self.init, parent);
@@ -760,25 +578,30 @@ impl StyleEngine {
                     rf = s.font_size;
                 }
             }
-            let Some(v) = &win[i] else { continue };
-            let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height };
-            let current = matches!(id, P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor | P::OutlineColor);
-            match keyword(v, &mut [0; 40]) {
-                "inherit" => id.copy(&mut s, parent),
-                "initial" | "unset" | "revert" | "revert-layer" if current => {}
-                "initial" => id.copy(&mut s, &self.init),
-                "unset" | "revert" | "revert-layer" => id.copy(&mut s, if id.inherited() { parent } else { &self.init }),
-                _ => {
-                    apply(&mut s, parent, id, v, &ctx);
+            if let Some(v) = &win[i] {
+                let ctx = UnitCtx { font_size: s.font_size, root_font_size: rf, vw: self.vp.width, vh: self.vp.height, room: parent.room };
+                let current = matches!(id, P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor | P::OutlineColor);
+                match keyword(v, &mut [0; 40]) {
+                    "inherit" => id.copy(&mut s, parent),
+                    "initial" | "unset" | "revert" | "revert-layer" if current => {}
+                    "initial" => id.copy(&mut s, &self.init),
+                    "unset" | "revert" | "revert-layer" => id.copy(&mut s, if id.inherited() { parent } else { &self.init }),
+                    _ => {
+                        apply(&mut s, parent, id, v, &ctx);
+                    }
                 }
+            }
+            if let Some(f) = fx {
+                f.put(id, hard[i], &mut s);
             }
         }
         fixup(&mut s, parent, is_root);
+        s.moving = fx.map_or(0, |f| f.moving);
         s
     }
 
-    /// Calcola gli stili di tutti gli elementi.
-    pub fn compute(&mut self, doc: &Document, state: &MatchState) -> Styles {
+    /// Calcola gli stili di tutti gli elementi; con `moves` si muovono: gli stili sono quelli di questo momento.
+    pub fn compute(&mut self, doc: &Document, state: &MatchState, mut moves: Option<&mut Moves>) -> Styles {
         let sib = sibling_index(doc);
         let m = Matcher { doc, state, sib: &sib };
         let mut st = Styles { styles: alloc::vec![None; doc.nodes.len()], ..Styles::default() };
@@ -791,6 +614,11 @@ impl StyleEngine {
         let quirks = doc.quirks == crate::dom::QuirksMode::Quirks;
         let mut root_font = 16.0;
         let mut uses = Vec::new();
+        // Lo stile di ognuno senza movimento, da cui ereditano gli altri senza movimento; chi sente quello di chi lo
+        // contiene; e questi già fatti (regole, genitore).
+        let mut base: Vec<Option<Rc<Shared>>> = alloc::vec![None; doc.nodes.len()];
+        let mut flows = alloc::vec![false; if moves.is_some() { doc.nodes.len() } else { 0 }];
+        let mut again: BTreeMap<(usize, usize), Rc<ComputedStyle>> = BTreeMap::new();
         // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
         for n in doc.descendants(Document::ROOT) {
             let NodeData::Element(e) = &doc.node(n).data else { continue };
@@ -801,15 +629,36 @@ impl StyleEngine {
             if let Some(id) = e.id().filter(|_| svg) {
                 st.ids.entry(id.into()).or_insert(n);
             }
-            let parent = match st.styles[up].clone() {
+            let shown = match st.styles[up].clone() {
                 // Sfumature e ritagli servono anche dentro un SVG nascosto.
                 Some(p) if p.display != Display::None || (svg && e.name != "svg") => p,
                 None if is_root => self.init.clone(),
                 _ => continue,
             };
+            let parent = base[up].as_ref().map_or(&self.init, |b| &b.style).clone();
             let quirk = if quirks && e.name == "table" { QUIRKS_TABLE } else { "" };
-            let (style, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
+            let (mut own, new) = self.element(&m, &st, &mut cache, n, e, anc[up], quirk, &parent, root_font, is_root);
             self.cached += new as usize;
+            if own.style.container > 0 {
+                own = self.room(n, own);
+            }
+            let mut style = own.style.clone();
+            if let Some(mv) = moves.as_deref_mut() {
+                let old = mv.base.get_mut(n).and_then(Option::take);
+                let fx = mv.meet(self, (n, 0), &own, old.as_ref(), &shown);
+                if let Some(f) = &fx {
+                    style = Rc::new(self.again(&own, &shown, &[], Some(f)));
+                    flows[n] = flows[up] || f.flows(&style);
+                } else if flows[up] {
+                    let k = (Rc::as_ptr(&own) as usize, Rc::as_ptr(&shown) as usize);
+                    style = again.entry(k).or_insert_with(|| Rc::new(self.again(&own, &shown, &[], None))).clone();
+                    flows[n] = true;
+                }
+                if style.room != own.style.room {
+                    Rc::make_mut(&mut style).room = own.style.room;
+                }
+            }
+            base[n] = Some(own);
             if is_root {
                 root_font = style.font_size;
             }
@@ -827,6 +676,10 @@ impl StyleEngine {
             }
         }
         self.cache = cache;
+        if let Some(mv) = moves {
+            mv.base = base;
+            mv.settle(false);
+        }
         // `overflow` della radice (o, se lì è visibile, di `<body>`) vale per la finestra.
         let root = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some_and(|e| e.name == "html"));
         let body = root.and_then(|r| doc.children(r).iter().copied().find(|&n| doc.element(n).is_some_and(|e| e.name == "body")));
@@ -836,9 +689,46 @@ impl StyleEngine {
         st
     }
 
+    /// Lo stile di un contenitore con le sue misure, per le unità `cq*` di chi ci sta dentro.
+    fn room(&mut self, n: NodeId, own: Rc<Shared>) -> Rc<Shared> {
+        let (mut room, size) = (own.style.room, self.containers.get(&n).copied().unwrap_or((self.vp.width, self.vp.height)));
+        room.0 = size.0;
+        if own.style.container == 2 {
+            room.1 = size.1;
+        }
+        match self.rooms.get(&n) {
+            Some((o, s)) if Rc::ptr_eq(o, &own) && s.style.room == room => s.clone(),
+            _ => {
+                let mut s = (*own).clone();
+                Rc::make_mut(&mut s.style).room = room;
+                let s = Rc::new(s);
+                self.rooms.insert(n, (own, s.clone()));
+                s
+            }
+        }
+    }
+
+    /// Lo stile di un elemento che `compute` ha saltato perché sta dentro un `display: none`.
+    pub fn hidden(&self, doc: &Document, state: &MatchState, st: &Styles, n: NodeId) -> Option<Rc<ComputedStyle>> {
+        let sib = sibling_index(doc);
+        let m = Matcher { doc, state, sib: &sib };
+        let mut line: Vec<NodeId> = core::iter::successors(Some(n), |n| doc.parent(*n)).filter(|n| *n != Document::ROOT).collect();
+        let root_font = line.last().and_then(|r| st.get(*r)).map_or(16.0, |s| s.font_size);
+        let (mut cache, mut anc, mut up) = (BTreeMap::new(), 0, self.init.clone());
+        while let Some(n) = line.pop() {
+            let e = doc.element(n)?;
+            up = match st.styles.get(n) {
+                Some(Some(s)) => s.clone(),
+                _ => self.element(&m, st, &mut cache, n, e, anc, "", &up, root_font, false).0.style.clone(),
+            };
+            anc |= own_tokens(e);
+        }
+        Some(up)
+    }
+
     /// Stile di un elemento: regole, attributi di presentazione, `style`. Dice anche se è nuovo.
     #[allow(clippy::too_many_arguments)]
-    fn element(&self, m: &Matcher, st: &Styles, cache: &mut BTreeMap<u64, Vec<Shared>>, n: NodeId, e: &Element, anc: u128, quirk: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<ComputedStyle>, bool) {
+    fn element(&self, m: &Matcher, st: &Styles, cache: &mut Cache, n: NodeId, e: &Element, anc: u128, quirk: &str, parent: &Rc<ComputedStyle>, root_font: f32, is_root: bool) -> (Rc<Shared>, bool) {
         let mut hits: Vec<Hit> = Vec::new();
         self.find(m, st, e, n, anc, None, &mut hits);
         let mut hints = hints(m.doc, n, e);
@@ -865,7 +755,7 @@ impl StyleEngine {
 
     /// Stili di `t`, a cui rimanda un `<use>`, e di ciò che contiene: figli dello stile del `<use>`.
     #[allow(clippy::too_many_arguments)]
-    fn copy(&self, m: &Matcher, st: &Styles, cache: &mut BTreeMap<u64, Vec<Shared>>, anc: &[u128], t: NodeId, style: &Rc<ComputedStyle>, root_font: f32, left: &mut u32, depth: u32) -> Shadow {
+    fn copy(&self, m: &Matcher, st: &Styles, cache: &mut Cache, anc: &[u128], t: NodeId, style: &Rc<ComputedStyle>, root_font: f32, left: &mut u32, depth: u32) -> Shadow {
         let mut out = Shadow::default();
         for k in m.doc.descendants(t) {
             let NodeData::Element(e) = &m.doc.node(k).data else { continue };
@@ -880,7 +770,7 @@ impl StyleEngine {
                 break;
             }
             *left -= 1;
-            let s = self.element(m, st, cache, k, e, anc[up], "", &parent, root_font, false).0;
+            let s = self.element(m, st, cache, k, e, anc[up], "", &parent, root_font, false).0.style.clone();
             if let Some(t) = aim(m, st, k).filter(|_| e.name == "use" && s.display != Display::None && depth < 8) {
                 let inner = self.copy(m, st, cache, anc, t, &s, root_font, left, depth + 1);
                 out.uses.insert(k, inner);
@@ -893,10 +783,14 @@ impl StyleEngine {
     /// Genera i pseudo-elementi: `::before`/`::after` con `content` diventano uno `<span
     /// data-hk-pseudo>` con il suo testo, primo o ultimo figlio dell'elemento; `::marker` e
     /// `::placeholder` solo uno stile. Va chiamata dopo `compute` (i selettori non vedono i nodi generati).
-    pub fn pseudos(&mut self, doc: &mut Document, state: &MatchState, st: &mut Styles) {
+    pub fn pseudos(&mut self, doc: &mut Document, state: &MatchState, st: &mut Styles, mut moves: Option<&mut Moves>) {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
+        let mut old = moves.as_deref_mut().map_or(BTreeMap::new(), |m| core::mem::take(&mut m.side));
         if !counting && self.kinds == [false; 5] {
+            if let Some(m) = moves {
+                m.settle(true);
+            }
             return;
         }
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
@@ -910,10 +804,11 @@ impl StyleEngine {
             let m = Matcher { doc, state, sib: &sib };
             let mut hits: Vec<Hit> = Vec::new();
             for &n in &nodes {
-                let (Some(e), Some(parent)) = (doc.element(n), st.styles[n].clone()) else { continue };
+                let (Some(e), Some(shown)) = (doc.element(n), st.styles[n].clone()) else { continue };
+                let parent = moves.as_ref().and_then(|m| Some(m.base.get(n)?.as_ref()?.style.clone())).unwrap_or_else(|| shown.clone());
                 let up = anc[doc.parent(n).unwrap_or(0)];
                 anc[n] = up | own_tokens(e);
-                if parent.display == Display::None || e.ns == Namespace::Svg {
+                if shown.display == Display::None || e.ns == Namespace::Svg {
                     continue;
                 }
                 hits.clear();
@@ -933,7 +828,7 @@ impl StyleEngine {
                     self.find(&m, st, e, n, up, Some(kind), &mut hits);
                     let decls = |h: &Hit| {
                         let a = &self.rules[h.3 as usize];
-                        self.sheets[a.sheet as usize].rules[a.rule as usize].decls.clone()
+                        self.sheets[a.sheet as usize].decls(a.rule)
                     };
                     // Senza `content` non c'è casella.
                     if hits.is_empty() || (box_ && !hits.iter().any(|h| decls(h).iter().any(|d| d.id == P::Content))) {
@@ -943,17 +838,31 @@ impl StyleEngine {
                     let mut order: Vec<u32> = hits.iter().map(|h| h.4).collect();
                     // Distingue in memoria lo pseudo-elemento dall'elemento.
                     order.push(HINTS - 16 + 2 * kind as u32);
-                    let (style, new) = self.style(&mut cache, order, String::new(), "", &parent, root_font, false);
+                    let (own, new) = self.style(&mut cache, order, String::new(), "", &parent, root_font, false);
                     self.cached += new as usize;
-                    if !box_ {
+                    let mut style = own.style.clone();
+                    if let Some(mv) = moves.as_deref_mut() {
+                        let who = (n, kind as u8 + 1);
+                        let fx = if box_ { mv.meet(self, who, &own, old.remove(&who).as_ref(), &shown) } else { None };
+                        if fx.is_some() || !Rc::ptr_eq(&parent, &shown) {
+                            style = Rc::new(self.again(&own, &shown, &[], fx.as_ref()));
+                        }
+                        if box_ {
+                            mv.side.insert(who, own);
+                        }
+                    }
+                    if !box_ || (style.content.is_some() && style.display == Display::None) {
                         st.extra.insert((n, kind as u8), style);
-                    } else if style.content.is_some() && style.display != Display::None {
+                    } else if style.content.is_some() {
                         found.push((n, kind, style));
                     }
                 }
             }
         }
         self.cache = cache;
+        if let Some(m) = moves {
+            m.settle(true);
+        }
         let mut next = found.into_iter().peekable();
         // I contatori seguono l'ordine del documento: dopo i discendenti di un elemento viene il suo `::after`.
         let mut open: Vec<(NodeId, Rc<ComputedStyle>)> = Vec::new();
@@ -1106,6 +1015,7 @@ fn pseudo_node(doc: &mut Document, st: &mut Styles, n: NodeId, kind: &str, style
     }
     st.styles.resize(doc.nodes.len(), None);
     st.styles[node] = Some(style);
+    st.made.push((node, n, kind == "after"));
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
@@ -1119,7 +1029,9 @@ fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
     if s.line_clamp > 0 && s.display == Display::Flex && !s.is_grid {
         s.display = Display::Block;
     }
-    s.clip_all |= s.backface == (true, true);
+    s.flip = s.flips() ^ (parent.preserve && parent.flip);
+    // il retro che non si mostra, e `inset(50%)`: testo per i soli lettori di schermo
+    s.clip_all |= (s.backface && s.flip) || matches!(s.clip_path.as_deref(), Some(ClipShape::Inset(e, _)) if e[0].pct + e[2].pct >= 100.0 || e[1].pct + e[3].pct >= 100.0);
     s.was_inline = matches!(s.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable);
     let blockify = is_root || s.float || matches!(s.position, Position::Absolute | Position::Fixed) || parent.blockify;
     if blockify {
@@ -1376,7 +1288,7 @@ mod tests {
         let doc = parse(html);
         let mut sheets = alloc::vec![Rc::new(Stylesheet::parse(UA_CSS, Origin::UserAgent))];
         sheets.extend(document_stylesheets(&doc));
-        let st = StyleEngine::new(sheets, VP).compute(&doc, &MatchState::default());
+        let st = StyleEngine::new(sheets, VP).compute(&doc, &MatchState::default(), None);
         (doc, st)
     }
 

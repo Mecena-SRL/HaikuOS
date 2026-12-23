@@ -22,7 +22,7 @@ use haiku_gpu::{surface::Rect, Code};
 use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer};
+use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer, unimem};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -32,6 +32,8 @@ const WORK: u8 = 1;
 const WORK2: u8 = 2;
 const OTHER: u8 = 3;
 pub const PAINT: u8 = 4;
+/// Chi lavora sulla memoria dei programmi (`fusione`).
+pub const SHARE: u8 = 5;
 const CARDS: u8 = 8;
 
 /// Ciò che il kernel dà ai driver. RAM in identità: l'indirizzo della CPU è quello della scheda.
@@ -67,7 +69,13 @@ impl Host for Kern {
     }
 
     fn bus(&self, at: usize, len: usize) -> Option<u64> {
-        blkdev::mapped(at as u64, len as u64).then_some(at as u64)
+        let (at, len) = (at as u64, len as u64);
+        if at < unimem::BASE {
+            return blkdev::mapped(at, len).then_some(at);
+        }
+        // Memoria dei programmi, ferma: può stare oltre 4 GB, dove le schede arrivano (39 bit la più
+        // corta) ma l'IOMMU, quando è accesa, non le lascia andare.
+        unimem::bus(at, len).filter(|b| b + len <= 4 << 30 || !cfg!(feature = "iommu"))
     }
 
     fn now_us(&self) -> u64 {
@@ -240,6 +248,25 @@ pub fn on<R>(k: usize, f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
     r
 }
 
+/// C'è ancora qualcuno che calcola.
+pub fn alive() -> bool {
+    let g = gpus();
+    let any = g.team.cards().enumerate().any(|(k, c)| g.good.devices >> k & 1 != 0 && c.2);
+    any
+}
+
+/// Tutte le schede che calcolano bene, come una sola.
+pub fn all<R>(f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
+    f(&mut gpus().team)
+}
+
+/// La scheda con più memoria propria tra quelle che calcolano bene, e quanta ne ha.
+pub fn roomy() -> Option<(usize, u64)> {
+    let g = gpus();
+    let cards = g.team.cards().enumerate().filter(|(k, c)| g.good.devices >> k & 1 != 0 && c.2 && c.0.local > 0);
+    cards.map(|(k, c)| (k, c.0.local)).max_by_key(|c| c.1)
+}
+
 /// Prende una scheda, che lavora con le altre. Se dice di saper calcolare, prima deve passare la
 /// prova uguale per tutte: qui si dice che cosa ha sbagliato.
 pub fn add(gpu: Box<dyn Gpu>) -> Result<(), Failure> {
@@ -301,16 +328,18 @@ pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
     })
 }
 
+/// Un programma compilato per il processore e i suoi core.
+pub fn compile(code: Code<'_>) -> Option<Box<Run>> {
+    let p = simd::Prog::new(code)?;
+    Some(Box::new(move |params: &[u32], bufs: &[&[AtomicU32]], first, threads| p.run(params, bufs, first, threads)))
+}
+
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati
 /// (`simd`) sui core liberi, e tutte imparano lo sfondo.
 pub fn start(cores: u32) {
-    let make = |code: Code<'_>| {
-        let p = simd::Prog::new(code)?;
-        Some(Box::new(move |params: &[u32], bufs: &[&[AtomicU32]], first, threads| p.run(params, bufs, first, threads)) as Box<Run>)
-    };
     // La RAM sua serve solo alla prova: i dati li vede dove sono.
     let cpu = Soft::<256, 128>::new("processore", vec![0; 1024].leak(), &mut [], &LINES, timer::now_ns);
-    let _ = add(Box::new(cpu.with(cores as u16, make)));
+    let _ = add(Box::new(cpu.with(cores as u16, compile)));
     if let Err(e) = gpus().learn_wall() {
         kprintln!(&format!("[ERRORE] sfondo delle schede: {e:?}"));
     }

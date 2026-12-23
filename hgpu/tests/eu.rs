@@ -8,10 +8,11 @@ mod sim;
 use caso::{Caso, TASTES};
 use haiku_gpu::eu::{emit, Chip, Kernel, HEAD};
 use haiku_gpu::{cpu, kernels, resize, rgba32, Error, Program};
-use sim::{read, Arg, Ins, Ram, Thread, Ty, NAMES};
+use sim::{read, Arg, Ins, Ram, Thread, Ty, NAMES, NOP, SYNC};
 
 const SKL: Chip = Chip { ver: 9, mul32: true, threads: 56, lanes: 16 };
-const CHIPS: [Chip; 4] = [SKL, Chip { mul32: false, threads: 42, ..SKL }, Chip { ver: 8, ..SKL }, Chip { ver: 11, mul32: false, ..SKL }];
+const NEW: Chip = Chip { ver: 12, mul32: false, threads: 64, lanes: 16 };
+const CHIPS: [Chip; 5] = [SKL, Chip { mul32: false, threads: 42, ..SKL }, Chip { ver: 8, ..SKL }, Chip { ver: 11, mul32: false, ..SKL }, NEW];
 
 const CONDS: [&str; 7] = ["", "eq", "ne", "gt", "ge", "lt", "le"];
 
@@ -26,10 +27,19 @@ fn text(i: &Ins, ver: u32) -> String {
         _ => {}
     }
     t += NAMES.iter().find(|n| n.0 == i.op).unwrap().1;
-    if i.op == 56 {
-        t += ["", ".inv", ".log", ".exp", ".sqt", ".rsqt", "", "", "", ".fdiv", "", "", ".iqot"][i.cond as usize];
-    }
-    if i.op != 48 {
+    t += match (i.op, i.cond) {
+        (56, f) => ["", ".inv", ".log", ".exp", ".sqt", ".rsqt", "", "", "", ".fdiv", "", "", ".iqot"][f as usize],
+        (49, 3) if ver == 12 => ".gtwy",
+        (49, 7) if ver == 12 => ".ts",
+        (49, 10) if ver == 12 => ".dc0",
+        (49, 12) if ver == 12 => ".dc1",
+        (SYNC, 2) => ".allrd",
+        (SYNC, 3) => ".allwr",
+        (SYNC, 14) => ".bar",
+        (SYNC, _) => ".nop",
+        _ => "",
+    };
+    if ![48, SYNC, NOP].contains(&i.op) {
         t += &format!(" ({}|M{})", i.size, if i.high { 8 } else { 0 });
     }
     let name = |a: &Arg, sub: bool| {
@@ -48,6 +58,12 @@ fn text(i: &Ins, ver: u32) -> String {
     match i.op {
         34 | 36 | 40 | 41 => return t + &format!(" {} {}", i.jip * 16, i.uip * 16),
         37 | 39 => return t + &format!(" {}", i.jip * 16),
+        NOP => {}
+        SYNC => t += " null",
+        49 if ver == 12 => {
+            let more = i.s.get(1).map_or("null".into(), |a| name(a, false));
+            t += &format!(" {} {} {more} {:#X} 0x{:08X}", name(&i.d, false), name(&i.s[0], false), i.more << 6, i.desc).replace("0X", "0x");
+        }
         49 | 51 => {
             // Il tipo di un messaggio non conta.
             t += &format!(" {}", name(&i.d, false));
@@ -57,7 +73,7 @@ fn text(i: &Ins, ver: u32) -> String {
             t += &format!(" {:#X} 0x{:08X}", i.cond | i.more << 6 | (i.eot as u32) << 5, i.desc).replace("0X", "0x");
         }
         _ => {
-            if matches!(i.op, 2 | 16) && i.cond > 0 {
+            if matches!(i.op, 2 | 16 | 18) && i.cond > 0 {
                 t += &format!(" ({})f0.0", CONDS[i.cond as usize]);
             }
             if i.op != 48 {
@@ -69,14 +85,28 @@ fn text(i: &Ins, ver: u32) -> String {
                     (3, Ty::D) => format!(" {}:{ty}", a.imm as i32),
                     (3, Ty::W) => format!(" {}:{ty}", a.imm as i16),
                     (3, _) => format!(" 0x{:X}:{ty}", a.imm),
-                    _ if i.op == 91 && k == 2 => format!(" {}<{}>:{ty}", name(a, true), a.h),
-                    _ if i.op == 91 => format!(" {}<{};{}>:{ty}", name(a, true), if ver == 11 || a.h == 0 { a.v } else { 2 }, a.h),
-                    _ => format!(" {}{}<{};{},{}>:{ty}", if a.neg { "-" } else { "" }, name(a, true), a.v, a.w, a.h),
+                    _ if matches!(i.op, 18 | 91) && k == 2 => format!(" {}<{}>:{ty}", name(a, true), a.h),
+                    _ if i.op == 18 => format!(" {}<4;1>:{ty}", name(a, true)),
+                    _ if i.op == 91 => format!(" {}<{};{}>:{ty}", name(a, true), if ver >= 11 || a.h == 0 { a.v } else { 2 }, a.h),
+                    _ => format!(" {}{}<{};{},{}>:{ty}", ["", "(abs)", "-", "-(abs)"][a.sign as usize], name(a, true), a.v, a.w, a.h),
                 };
             }
         }
     }
-    let more: Vec<&str> = [(i.acc, "AccWrEn"), (i.switch, "Switch"), (i.eot, "EOT")].iter().filter(|m| m.0).map(|m| m.1).collect();
+    let mut more: Vec<String> = [(i.acc, "AccWrEn"), (i.switch, "Switch"), (i.eot, "EOT")].iter().filter(|m| m.0).map(|m| m.1.into()).collect();
+    let (far, token) = if i.wait < 16 { (i.wait & 7, 0) } else { (if i.wait >> 7 == 1 { i.wait >> 4 & 7 } else { 0 }, i.wait >> 4) };
+    if far > 0 {
+        more.push(format!("@{far}"));
+    }
+    if token > 0 {
+        let what = match token {
+            3 => ".src",
+            2 => ".dst",
+            8.. if ![49, 56].contains(&i.op) => ".dst",
+            _ => "",
+        };
+        more.push(format!("${}{what}", i.wait & 15));
+    }
     if more.is_empty() { t } else { t + &format!(" {{{}}}", more.join(",")) }
 }
 
@@ -117,7 +147,10 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
                     r[at..at + 2].copy_from_slice(&((t * k.lanes + l) as u16).to_le_bytes());
                 }
                 let on = (0..k.lanes).filter(|l| t * k.lanes + l < width).fold(0, |m, l| m | 1 << l);
-                Thread::new(r, on, group % 2 == 0)
+                let new = Thread::new(r, on, group % 2 == 0);
+                // Appaiato a un thread che può fare tutt'altra strada.
+                let pair = if k.alone { 0 } else { (group * 64 + t + 1) as u64 * 0x9e37_79b9_7f4a_7c15 };
+                if ver == 12 { new.late(pair) } else { new }
             })
             .collect();
         sim::group(&code, &mut all, &mut m);
@@ -126,8 +159,8 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
 
 fn cases(n: u64) -> impl Iterator<Item = (u64, Chip, Caso)> {
     let n = std::env::var("SEMI").ok().and_then(|s| s.parse().ok()).unwrap_or(n);
-    // Una su cinque a 8 corsie, come i programmi che non stanno nei registri.
-    (0..n).map(|s| (s, Chip { lanes: if s % 5 == 4 { 8 } else { 16 }, ..CHIPS[s as usize / 3 % 4] }, caso::caso(s, TASTES[s as usize % 3])))
+    // Una su sette a 8 corsie, come i programmi che non stanno nei registri.
+    (0..n).map(|s| (s, Chip { lanes: if s % 7 == 6 { 8 } else { 16 }, ..CHIPS[s as usize / 3 % CHIPS.len()] }, caso::caso(s, TASTES[s as usize % 3])))
 }
 
 #[test]
@@ -150,11 +183,11 @@ fn programmi_a_caso() {
 
 #[test]
 fn angoli() {
-    let mut chips = CHIPS.iter().cycle();
-    caso::angoli(true, |p, params, bufs, threads| {
-        let chip = *chips.next().unwrap();
-        launch(&emit(p.code().unwrap(), chip).unwrap(), chip.ver, p.block, params, bufs, 0, threads);
-    });
+    for chip in CHIPS {
+        caso::angoli(true, |p, params, bufs, threads| {
+            launch(&emit(p.code().unwrap(), chip).unwrap(), chip.ver, p.block, params, bufs, 0, threads);
+        });
+    }
 }
 
 #[test]
@@ -223,7 +256,7 @@ fn programmi_del_sistema() {
 #[ignore]
 fn come_iga() {
     let dir = std::env::temp_dir();
-    for ver in [9, 11, 8] {
+    for ver in [9, 11, 8, 12] {
         let mut words = vec![];
         for (_, chip, c) in cases(400) {
             if let (true, Ok(k)) = (chip.ver == ver, emit(c.p.code().unwrap(), chip)) {
@@ -232,7 +265,8 @@ fn come_iga() {
         }
         let file = dir.join(format!("eu{ver}.krn"));
         std::fs::write(&file, words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
-        let out = std::process::Command::new("iga64").args([&format!("-p={ver}"), "-d", "-n", "-Xprint-hex-floats"]).arg(&file).output().unwrap();
+        let name = if ver == 12 { "-p=12p1".into() } else { format!("-p={ver}") };
+        let out = std::process::Command::new("iga64").args([&name, "-d", "-n", "-Xprint-hex-floats"]).arg(&file).output().unwrap();
         let list = String::from_utf8(out.stdout).unwrap();
         let lines: Vec<String> = list
             .lines()

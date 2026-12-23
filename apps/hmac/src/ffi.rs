@@ -77,6 +77,53 @@ unsafe extern "C" fn go(f: usize, regs: *const [u64; 14], stack: *const u64, n: 
         "2: lea rsp, [rbp-32]", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret")
 }
 
+/// Gli argomenti di una chiamata arrivata, presi dai registri (sei interi e otto decimali) e dallo stack.
+pub unsafe fn gather(ret: *mut Kind, args: &[*mut Kind], regs: &[u64; 14], mut stack: *const u64) -> Vec<Vec<u64>> {
+    let (mut g, mut x) = (((*ret).kind != 0 && (*ret).kind != LONG && places(ret).is_none()) as usize, 0);
+    args.iter().map(|&k| {
+        let reals = |p: &[bool]| p.iter().filter(|r| **r).count();
+        match places(k).filter(|p| x + reals(p) <= 8 && g + p.len() - reals(p) <= 6) {
+            Some(p) => { let mut v = alloc::vec![0; 2]; spread(&p, |i, n, real| v[i] = if real { regs[6 + x + n] } else { regs[g + n] }); x += reals(&p); g += p.len() - reals(&p); v }
+            None => { if (*k).align > 8 { stack = (stack as usize).next_multiple_of(16) as _; } let n = (*k).size.div_ceil(8); let v = core::slice::from_raw_parts(stack, n).to_vec(); stack = stack.add(n); v }
+        }
+    }).collect()
+}
+/// Una risposta di quel tipo, divisa come torna nei registri: due interi, due decimali.
+pub unsafe fn scatter(ret: *mut Kind, from: &[u64]) -> ([u64; 2], [u64; 2]) {
+    let (mut int, mut real) = ([0; 2], [0; 2]);
+    if (*ret).kind != 0 { if let Some(p) = places(ret) { spread(&p, |i, n, r| if r { real[n] = from[i] } else { int[n] = from[i] }); } }
+    (int, real)
+}
+/// Il tipo scritto con le lettere di Objective-C.
+pub unsafe fn of(t: &[u8]) -> *mut Kind {
+    let t = &t[t.iter().take_while(|c| b"rnNoORVA".contains(c)).count()..];
+    let k = match t.first() {
+        Some(b'v') | None => &ffi_type_void, Some(b'c') => &ffi_type_sint8, Some(b'C' | b'B') => &ffi_type_uint8, Some(b's') => &ffi_type_sint16, Some(b'S') => &ffi_type_uint16, Some(b'i' | b'l') => &ffi_type_sint32, Some(b'I' | b'L') => &ffi_type_uint32,
+        Some(b'f') => &ffi_type_float, Some(b'd') => &ffi_type_double, Some(b'D') => &ffi_type_longdouble,
+        Some(b'{' | b'[') => {
+            static mut SEEN: alloc::collections::BTreeMap<Vec<u8>, usize> = alloc::collections::BTreeMap::new();
+            LOCK.take();
+            let old = (*&raw const SEEN).get(t).copied();
+            LOCK.leave();
+            if let Some(k) = old { return k as *mut Kind; }
+            let mut v = Vec::new();
+            if t[0] == b'[' { let d = t[1..].iter().take_while(|c| c.is_ascii_digit()).count(); let n = t[1..1 + d].iter().fold(0, |n, c| n * 10 + (c - b'0') as usize); v.extend(core::iter::repeat_n(of(&t[1 + d..t.len() - 1]), n)); }
+            else { let mut i = t.iter().position(|&c| c == b'=').map_or(t.len(), |i| i + 1); while i < t.len() && t[i] != b'}' { let n = runtime::span(&t[i..]).max(1); v.push(of(&t[i..i + n])); i += n; } }
+            v.push(core::ptr::null_mut());
+            let k = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Kind { size: 0, align: 0, kind: STRUCT, parts: v.leak().as_ptr() }));
+            measure(k);
+            LOCK.take();
+            (*&raw mut SEEN).insert(t.to_vec(), k as usize);
+            LOCK.leave();
+            return k;
+        }
+        _ => &ffi_type_pointer,
+    };
+    k as *const Kind as *mut Kind
+}
+/// Chiama `f`; `k`: il tipo della risposta e poi quelli degli argomenti.
+pub unsafe fn plain(k: &[*mut Kind], f: usize, to: *mut u8, args: &[*const u8]) { let c = Call { abi: 2, n: args.len() as u32, args: k[1..].as_ptr(), ret: k[0], bytes: 0, flags: 0 }; ffi_call(&c, f, to, args.as_ptr()) }
+
 const HOOKS: usize = 1024;
 /// Di ogni gancio: preso, che tipi ha, chi chiama, con che cosa.
 static mut USED: [(bool, *mut Call, usize, usize); HOOKS] = [(false, core::ptr::null_mut(), 0, 0); HOOKS];
@@ -90,21 +137,13 @@ unsafe extern "C" fn hooks() {
         "mov rdi, [rbp+8]", "mov rsi, rsp", "lea rdx, [rbp+24]", "lea rcx, [rsp+112]", "call {}", "cmp eax, 4", "jne 2f", "fld tbyte ptr [rsp+144]",
         "2: mov rax, [rsp+112]", "mov rdx, [rsp+120]", "movsd xmm0, [rsp+128]", "movsd xmm1, [rsp+136]", "leave", "add rsp, 8", "ret", sym hooked)
 }
-unsafe extern "C" fn hooked(i: usize, regs: *const [u64; 14], mut stack: *const u64, back: *mut Back) -> u32 {
+unsafe extern "C" fn hooked(i: usize, regs: *const [u64; 14], stack: *const u64, back: *mut Back) -> u32 {
     let (_, call, f, with) = USED[i];
     let (c, ret) = (&*call, (*call).ret);
-    let (mut g, mut x, kept) = (0, 0, if (*ret).kind == 0 { Some(Vec::new()) } else { places(ret) });
+    let kept = if (*ret).kind == 0 { Some(Vec::new()) } else { places(ret) };
     let hidden = kept.is_none() && (*ret).kind != LONG;
-    if hidden { g = 1; }
-    let (mut whole, mut args): (Vec<[u64; 2]>, Vec<*const u8>) = (Vec::with_capacity(c.n as usize), Vec::new());
-    for k in 0..c.n as usize {
-        let k = *c.args.add(k);
-        let need = places(k).filter(|p| { let reals = p.iter().filter(|r| **r).count(); x + reals <= 8 && g + p.len() - reals <= 6 });
-        match need {
-            Some(p) => { let mut v = [0; 2]; spread(&p, |i, n, real| v[i] = if real { (*regs)[6 + x + n] } else { (*regs)[g + n] }); let reals = p.iter().filter(|r| **r).count(); x += reals; g += p.len() - reals; whole.push(v); args.push(whole.last().unwrap_or(&[0; 2]).as_ptr().cast()); }
-            None => { if (*k).align > 8 { stack = (stack as usize).next_multiple_of(16) as _; } args.push(stack.cast()); stack = stack.add((*k).size.div_ceil(8)); }
-        }
-    }
+    let whole = gather(ret, core::slice::from_raw_parts(c.args, c.n as usize), &*regs, stack);
+    let args: Vec<*const u8> = whole.iter().map(|v| v.as_ptr().cast()).collect();
     *back = Back::default();
     let mut room = [0u64; 2];
     let to = if hidden { (*regs)[0] as *mut u8 } else { room.as_mut_ptr().cast() };

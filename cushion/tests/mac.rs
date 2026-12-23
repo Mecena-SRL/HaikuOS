@@ -1,7 +1,7 @@
 //! Programmi del Mac nel layer: li mette in memoria il nostro `apps/hmac`, che dà loro anche la libreria di sistema.
 mod host;
 use haiku_cushion::files::{Files, Tree, What};
-use host::{run, Real};
+use host::{run, run_net, Real, Wire};
 
 fn bin(n: &str) -> String {
     format!("{}/../apps/bin/mac-{n}-x86_64", env!("CARGO_MANIFEST_DIR"))
@@ -27,6 +27,56 @@ fn apple() {
     let d = cartella("apple");
     let r = run(&mut Real::new(), &d, &[&bin("apple")], "", None, |_| {});
     std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
+/// Un server sicuro che si firma da solo e ripete quello che riceve: la sua porta.
+fn eco_sicuro() -> u16 {
+    use haiku_servertls::{Identity, Session};
+    use std::io::{Read, Write};
+    #[derive(Debug)]
+    struct Ora;
+    impl rustls::time_provider::TimeProvider for Ora {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            Some(rustls::pki_types::UnixTime::now())
+        }
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let cfg = Identity::new([7; 32], "prova.test", 1, "200101000000Z", "491231235959Z").config(std::sync::Arc::new(Ora)).unwrap();
+    std::thread::spawn(move || for c in l.incoming() {
+        let (mut c, mut b, mut s) = (c.unwrap(), [0; 4096], Session::new(cfg.clone()).unwrap());
+        while let Ok(n @ 1..) = c.read(&mut b) {
+            s.feed(&b[..n]);
+            let p = s.take_plain();
+            s.send(&p);
+            if c.write_all(&s.take_cipher()).is_err() || s.done() {
+                break;
+            }
+        }
+    });
+    port
+}
+
+/// Security e SecureTransport: chi non si conosce si rifiuta, a meno che il programma dica che va bene.
+#[test]
+fn connessione_sicura() {
+    let r = run_net(&mut Real::new(), "/tmp", &[&bin("apple"), "rete"], "", None, Some(&Wire::new(eco_sicuro())), |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
+/// Objective-C (`apps/mac/oggetti.m`): classi, messaggi, memoria, blocchi, eccezioni.
+#[test]
+fn oggetti() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("oggetti")], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
+/// Foundation (`apps/mac/foundation.m`): testi, numeri, raccolte, file, preferenze, avvisi, orologi, lavori in fila.
+#[test]
+fn foundation() {
+    let d = cartella("foundation");
+    let r = run(&mut Real::new(), &d, &[&bin("foundation")], "", None, |_| {});
     assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
 }
 

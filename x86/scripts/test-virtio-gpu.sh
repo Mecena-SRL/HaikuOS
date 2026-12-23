@@ -116,12 +116,13 @@ else
   # Fino al primo fotogramma della scrivania: lo sfondo lo calcola la GPU.
   for _ in $(seq 1 400); do grep -qF -e "[desk] sfondo" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
-  grep -F -e "virtio-gpu" -e "[gpu]" -e "processore" -e "[desk] sfondo" $L
+  grep -F -e "virtio-gpu" -e "[gpu]" -e "processore" -e "[desk] sfondo" -e "schede e memoria" $L
   check $L "[ok] virtio-gpu: schermo 640x480, senza calcolo"
   check $L "[gpu] sfondo 160x100, virtio-gpu 3D: uguale"
   check $L "[gpu] sfondo 160x100, metà virtio-gpu 3D e metà processore: uguale"
   check $L "calcolato da virtio-gpu 3D"
   check $L "[gpu] scrivania, virtio-gpu 3D: stessi pixel"
+  check $L "[ok] schede e memoria unificata, con memoria propria"
   absent $L "DIVERSI"
   absent $L "conformità fallita"
   absent $L "DIVERSO"

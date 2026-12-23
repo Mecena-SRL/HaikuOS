@@ -62,6 +62,11 @@ unsafe fn up(from: *const Type, p: *mut u8, to: *const Type) -> Option<*mut u8> 
 }
 /// Un `catch` di tipo `want` prende l'oggetto `o` di tipo `t`? Se sì, il puntatore che riceve.
 unsafe fn takes(want: *const Type, t: *const Type, o: *mut u8) -> Option<*mut u8> {
+    // Un oggetto di Objective-C lo prende chi vuole la sua classe, una sopra, o uno qualunque.
+    if is(want, &OBJECT) || is(t, &OBJECT) {
+        let c = (*want).more[0] as *const objc::Class;
+        return ((*want).kind == (*t).kind && (c.is_null() || objc::is_kind(*(o as *const usize), c))).then_some(o);
+    }
     if is(want, &POINTER) || is(want, &MEMBER) {
         if same(t, &raw const TI_NULL) { return Some(null_mut()); }
         if (*t).kind != (*want).kind { return None; }
@@ -156,6 +161,7 @@ extern "C" fn unhandled() {
         let (o, e) = (object(h), &raw mut (*h).thrown);
         if !mine(e) { say!("libc++abi: terminating due to uncaught foreign exception\n"); sys::abort(); }
         let t = (*of(o)).ty;
+        if core::ptr::eq((*t).kind, at(&raw const OBJECT)) { notes::uncaught(*(o as *const usize)); sys::abort(); }
         match takes(&raw const TI_exception, t, o) {
             Some(x) => { let what = *(*(x as *const *const unsafe extern "C" fn(*mut u8) -> *const u8)).add(2); say!("libc++abi: terminating due to uncaught exception of type {}: {}\n", pretty(t), text(what(x))) }
             None => say!("libc++abi: terminating due to uncaught exception of type {}\n", pretty(t)),
@@ -179,7 +185,7 @@ unsafe extern "C" fn clean(_why: i32, e: *mut Thrown) {
     release(object(h));
     if other { malloc::free(h.cast()); }
 }
-unsafe extern "C" fn throw(o: *mut u8, t: *const Type, d: Option<Drop>, r: *const Regs) -> ! {
+pub unsafe extern "C" fn throw(o: *mut u8, t: *const Type, d: Option<Drop>, r: *const Regs) -> ! {
     __cxa_init_primary_exception(o, t, d);
     (*of(o)).refs = 1;
     fly(of(o), r)
@@ -339,7 +345,7 @@ unsafe fn settle(g: *mut u32) {
 }
 
 // Le tabelle: i generi di tipo, i tipi di base, le classi della libreria standard.
-pub struct Table([*const u8; 8]);
+pub struct Table(#[allow(dead_code)] [*const u8; 8]);
 // SAFETY: tabelle fisse, mai scritte.
 unsafe impl Sync for Table {}
 unsafe impl Sync for Type {}
@@ -350,6 +356,10 @@ macro_rules! kinds { ($($v:ident $t:ident $n:literal;)*) => { $(
     static $t: Type = Type { kind: at(&raw const ONE), name: concat!("N10__cxxabiv1", $n, "E\0").as_ptr(), more: [null(); 2] };
     export!(concat!("_ZTVN10__cxxabiv1", $n, "E") => &raw const $v); export!(concat!("_ZTIN10__cxxabiv1", $n, "E") => &raw const $t);
 )* } }
+/// Il tipo di un oggetto di Objective-C lanciato: la terza parola è la classe, zero per «uno qualunque».
+pub static OBJECT: Table = Table([null(); 8]);
+export!("objc_ehtype_vtable" => &raw const OBJECT);
+impl Type { pub const fn object(name: *const u8, class: *const u8) -> Type { Type { kind: at(&OBJECT), name, more: [class, null()] } } }
 const fn at(t: *const Table) -> *const usize { (t as *const usize).wrapping_add(2) }
 kinds! {
     CLASS TI_K1 "17__class_type_info"; ONE TI_K2 "20__si_class_type_info"; MANY TI_K3 "21__vmi_class_type_info"; POINTER TI_K4 "19__pointer_type_info"; MEMBER TI_K5 "29__pointer_to_member_type_info";

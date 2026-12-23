@@ -13,6 +13,11 @@ trace = []
 haiku-caps = { path = "../caps" }
 # I pixel delle finestre: la scrivania li disegna senza copiarli.
 hdraw = { path = "../hdraw" }
+# DEFLATE, senza altro dietro.
+haiku-office = { path = "../office" }
 
 [dev-dependencies]
 libc = "0.2"
+# Il server di prova per le connessioni sicure dei programmi del Mac.
+haiku-servertls = { path = "../servertls" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
