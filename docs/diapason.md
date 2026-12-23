@@ -87,7 +87,18 @@ Sotto il brano, con due clic su un pezzo, con N o dal posto sotto del titolo. È
 - **Lo strumento registrato si apre intero** (`Bank::record` con la traccia dal vivo): prima ciò che serve al brano, poi un colpo per ogni tasto, poi le altre forze, cinque secondi per campione. Se la memoria finisce suona con quelli che ha, ogni tasto col più vicino. Resta aperto finché non si suona altro.
 - **Le note del pannello si sentono** premendole, scrivendole, portandole su e giù, e toccando i tasti a sinistra: la traccia si apre per quello e si richiude quattro secondi dopo.
 
-Ciò che si suona non si scrive ancora nel brano: è la tappa 4.
+### Registrare e le prove
+
+`desk/src/apps/diapason/registra.rs`; il modello è in `suite/src/diapason/prove.rs`.
+
+- **Il tasto rosso, o R** (Ctrl+R mentre si suona la batteria, che usa la R): accende la traccia scelta, conta una battuta col metronomo e parte. Mentre il brano suona comincia lì, dal movimento in corso; premuto di nuovo smette e il brano va avanti; Spazio ferma tutto. Se il ciclo è acceso si parte da dove gira. Corallo è solo ciò che si registra adesso: il tasto, la R della traccia, il pezzo che nasce.
+- **Una nota sta dove si sentiva il brano quando il tasto è sceso.** Il giro della scheda segna l'ora di ogni colpo al fotogramma (`Filo` in `suona.rs`) e il brano, che è 40 ms avanti, dice che cosa si sentiva allora: la finestra lenta non sposta niente (nella prova, entro 4 ms). Chi anticipa la prima nota di un giro la ritrova in cima al suo giro. Il pedale tiene le note.
+- **Il pezzo finisce con la battuta dell'ultima nota**, non dove ci si è fermati. Se nel brano non c'è altro che tenga il tempo, il metronomo resta acceso; la traccia che si registra tace dove sta nascendo la prova nuova.
+- **La cartella** (`Track::prove`): suonando di nuovo nello stesso punto, o a ogni giro del ciclo, ciò che c'era e ciò che arriva restano come prove numerate, e si sente l'ultima. La prima registrazione da sola è un pezzo qualunque. Il numero accanto al nome dice quante sono, la freccia le apre. Una prova è una riga; un'altra strofa ricomincia dalla prima.
+- **La voce unica** sono i pezzi della traccia (`Track::regions`), ognuno col numero della prova da cui viene (`Region::prova`). Si sceglie toccando un blocco, il nome di una prova per intero, il numero scritto sul pezzo, o Alt e le frecce, anche mentre suona. I blocchi sono di due battute, o di una se si è suonato poco, e cominciano prima di chi anticipa il tempo (`Song::blocchi`). Il confine fra due prove si trascina ed è uno solo. Una nota ritoccata nella voce unica torna nella sua prova (`custodisci`). Tutto si annulla, e nel file le prove sono righe `cartella` e `prova`.
+- **Quello che hai suonato senza registrare** si può tenere lo stesso, dal menu Brano: dov'era se il brano suonava, alla testina se era fermo (l'ultima frase, fino a una pausa di quattro secondi).
+
+Mancano il microfono, i colori sulle prove e «Rifai solo quelle».
 
 ## 7. Il mixer e gli effetti
 

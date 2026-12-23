@@ -1,15 +1,16 @@
-# GPU AMD, RDNA 1 e 2
+# GPU AMD, dalle GCN alle RDNA 2
 
-> Dal 2019: Radeon Pro 5300M, 5500M e 5600M (MacBook Pro 16" 2019, quello di Ivan), Radeon RX 5000 e 6000, Steam Deck, la grafica dentro i Ryzen 6000, 7000 e 9000. Le istruzioni sono le stesse per tutte. Contratto: [gpu-driver.md](gpu-driver.md). Mappa: [gpu-famiglie.md](gpu-famiglie.md).
+> RDNA, dal 2019: Radeon Pro 5300M, 5500M e 5600M (MacBook Pro 16" 2019, quello di Ivan), Radeon RX 5000 e 6000, Steam Deck, la grafica dentro i Ryzen 6000, 7000 e 9000. GCN, dal 2012: dalle Radeon HD 7000 alle Vega, coi Ryzen dal 2000 al 5000. Contratto: [gpu-driver.md](gpu-driver.md). Mappa: [gpu-famiglie.md](gpu-famiglie.md).
 
 ## 1. A che punto siamo
 
 | Pezzo | Per quali schede | Stato |
 |---|---|---|
-| Traduttore dei nostri programmi (`hgpu/src/rdna.rs`) | RDNA 1 e 2 | fatto, provato in un simulatore |
+| Traduttore dei nostri programmi (`hgpu/src/rdna.rs`) | RDNA 1 e 2, tutte le GCN | fatto, provato in un simulatore |
 | Driver (`gpudrv/src/amd.rs`) | RDNA 1: Navi 10, 12 e 14 (Radeon RX 5500, 5600, 5700, Radeon Pro del MacBook) | fatto, provato su una scheda finta |
 | Driver | RDNA 2, schede: Navi 21, 22, 23 e 24 (da Radeon RX 6400 a 6950) | come sopra |
 | Driver | RDNA 2, dentro un processore: Steam Deck, anche OLED; Ryzen 6000 e 7020 (portatili), 7000 e 9000 (da scrivania) | come sopra |
+| Driver | GCN | da fare: prima Vega e Ryzen dal 2000 al 5000, poi Radeon RX 400 e 500, poi le altre |
 
 **Mai provato su una scheda vera.**
 
@@ -17,7 +18,7 @@
 
 Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni della scheda.
 
-- **32 fili per volta.** Un'onda porta avanti 32 fili insieme; una maschera dice quali sono accesi.
+- **32 fili per volta** nelle RDNA, 64 nelle GCN. Li porta avanti un'onda; una maschera dice quali sono accesi.
 - **Costanti, parametri e indirizzi dei buffer** stanno nei registri comuni all'onda o dentro le istruzioni: quelli dei fili restano liberi per i conti.
 - **Il blocco sparisce** se il programma non usa memoria del blocco né barriere: ogni gruppo ha 64 fili.
 - **Buffer coi loro limiti**, controllati dalla scheda: fuori si legge zero e non si scrive. Un programma non esce mai dai suoi dati.
@@ -25,15 +26,16 @@ Un programma della nostra lingua ([gpu-api.md](gpu-api.md)) diventa istruzioni d
 - **Attese contate.** La memoria risponde dopo, in ordine: si aspetta solo il dato che serve, quando serve.
 - **Divisioni** a 32 bit intere (la scheda non le ha) e in virgola mobile col metodo di AMD.
 - **Difetti di RDNA 1** evitati sempre: costano poco e su RDNA 2 non fanno danno. Sono il salto lungo 63 parole, i buffer mescolati alla memoria del blocco attorno a un salto, la maschera che cambia mentre la memoria la sta leggendo.
+- **Un traduttore solo** per dieci anni di schede: tra una generazione e l'altra cambiano i numeri delle istruzioni, la larghezza delle maschere e poche regole (`Gen`). Le GCN leggono dall'onda un valore solo per istruzione, e fino alle RX 500 una somma sporca il risultato dell'ultimo confronto. Nelle Radeon HD 7000 si fa a mano anche un pezzo delle divisioni: coi numeri a 64 bit la scheda lo sbaglia (LLVM lo evita), coi nostri a 32 non si sa.
 - **Risultati dell'interprete** anche nei casi strani: divisione per zero, NaN, numeri troppo grandi, scorrimenti oltre 31.
 
 Che cosa deve trovare un'onda quando parte lo dice la testa del file (`Kernel`, `HEAD`, `buffer`).
 
 ## 3. Prove (`hgpu/tests/rdna.rs`)
 
-1. **Simulatore nostro** (`hgpu/tests/wave`), che legge i bit delle istruzioni e si ferma se il programma usa un dato prima che arrivi o cade in un difetto della scheda. 400 programmi a caso di norma (`SEMI=1500` per di più), ogni operazione coi valori più scomodi, i programmi del sistema: stessi risultati dell'interprete.
-2. **LLVM**, il compilatore che anche AMD usa, rilegge ciò che scriviamo: 17.902 istruzioni diverse, 130 forme, zero differenze, per RDNA 1 e per RDNA 2. Prova a parte: `cargo test --test rdna -- --ignored` (serve `llvm-18`).
-3. **Guasti messi apposta** nel traduttore, 54, uno per volta: 50 scoperti. Gli altri quattro non cambiano i risultati: attese di troppo, un giro in meno per affinare una divisione.
+1. **Simulatore nostro** (`hgpu/tests/wave`), che legge i bit delle istruzioni e si ferma se il programma usa un dato prima che arrivi o cade in un difetto della scheda. 600 programmi a caso di norma, a turno sulle cinque generazioni (`SEMI=1500` per di più), ogni operazione coi valori più scomodi, i programmi del sistema: stessi risultati dell'interprete.
+2. **LLVM**, il compilatore che anche AMD usa, scrive le stesse istruzioni: circa 18.500 diverse per ognuna di sette schede, dalla prima GCN a RDNA 2, zero differenze. Prova a parte: `cargo test --test rdna -- --ignored` (serve `llvm-18`).
+3. **Guasti messi apposta** nel traduttore, 94, uno per volta: 88 scoperti. Gli altri sei non cambiano i risultati: attese o somme più lunghe del necessario, un giro in meno per affinare una divisione.
 
 Radice, esponente, logaritmo e reciproco il simulatore li calcola come il processore: la loro precisione la dirà la scheda. Le divisioni intere sono provate anche con un reciproco sbagliato in su e in giù quanto la scheda può sbagliare.
 

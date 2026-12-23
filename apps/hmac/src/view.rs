@@ -337,10 +337,10 @@ pub unsafe fn commit_one(o: Ref) {
     objc_release(o);
 }
 /// Manda allo schermo tutto quello che è cambiato.
-pub unsafe fn commit() { for w in windows() { commit_one(w); } way::flush(); }
+pub unsafe fn commit() { menu::publish(false); for w in windows() { commit_one(w); } way::flush(); }
 /// Quanto è alta la striscia dei menu di una finestra: l'hanno quelle principali, se il programma ha dei menu.
-unsafe fn bar_of(o: Ref) -> f64 { let w = win(o); if w.style & 1 != 0 && !is_kind(o, &NSPanel.class) && w.level == 0 && w.up == 0 && menu::any() { menu::BAR } else { 0.0 } }
-pub unsafe fn bars() { for w in windows() { if win(w).seen { let b = bar_of(w); let k = win(w); if k.bar != b { k.bar = b; } k.needs = true; let c = content_of(k.style, k.frame); k.dirty = k.dirty.all(rect(0.0, c.size.h, c.size.w, b)); } } }
+unsafe fn bar_of(o: Ref) -> f64 { let w = win(o); if w.style & 1 != 0 && !is_kind(o, &NSPanel.class) && w.level == 0 && w.up == 0 && !way::bar() && menu::any() { menu::BAR } else { 0.0 } }
+pub unsafe fn bars() { if way::bar() { return; } for w in windows() { if win(w).seen { let b = bar_of(w); let k = win(w); if k.bar != b { k.bar = b; } k.needs = true; let c = content_of(k.style, k.frame); k.dirty = k.dirty.all(rect(0.0, c.size.h, c.size.w, b)); } } }
 /// Un menu, un suggerimento, un elenco: senza bordi e sopra un'altra finestra, si attacca a lei.
 unsafe fn anchor(o: Ref) -> Ref { let w = win(o); if w.style & 1 != 0 { return 0; } let ok = |p: Ref| p != 0 && p != o && win(p).seen && win(p).pane != 0; if ok(w.up) { return w.up; } let on = (*&raw const ALL).iter().rev().copied().find(|&p| ok(p) && win(p).popup && content_of(win(p).style, win(p).frame).inset(-8.0, -8.0).both(w.frame).size.w > 0.0 && w.level > 0); if let Some(p) = on { return p; } if ok(KEY) { KEY } else if ok(MAIN) { MAIN } else { (*&raw const ALL).iter().rev().copied().find(|&p| ok(p)).unwrap_or(0) } }
 /// La prima vista di `v`, o lei stessa, che vuole i tasti.

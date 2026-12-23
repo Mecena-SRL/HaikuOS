@@ -16,16 +16,18 @@ const UNREAD: usize = 4 << 20;
 /// Come i programmi chiamano il testo negli appunti, dal nome che preferiamo; e quanto ne può passare.
 const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const CLIP: usize = 4 << 20;
+/// Byte delle voci di menu di un programma.
+const MENU: usize = 1 << 18;
 /// Da qui i numeri degli oggetti li diamo noi.
 const OURS: u32 = 0xFF00_0000;
 /// Sotto a quello che il programma lascia trasparente.
 const PAPER: u32 = 0xFFF3_F1EE;
 
 /// Quello che offriamo, nell'ordine dei nomi (da 1), con la versione.
-const GLOBALS: [(&str, u32); 12] = [
+const GLOBALS: [(&str, u32); 13] = [
     ("wl_compositor", 5), ("wl_subcompositor", 1), ("wl_shm", 1), ("wl_seat", 7), ("wl_output", 4), ("wl_data_device_manager", 3),
     ("xdg_wm_base", 3), ("zxdg_decoration_manager_v1", 1), ("org_kde_kwin_server_decoration_manager", 1), ("wp_cursor_shape_manager_v1", 1),
-    ("zwp_pointer_constraints_v1", 1), ("zwp_relative_pointer_manager_v1", 1),
+    ("zwp_pointer_constraints_v1", 1), ("zwp_relative_pointer_manager_v1", 1), ("haiku_menu_v1", 1),
 ];
 
 /// La tastiera italiana: codice Linux del primo tasto di ogni fila, e di ogni tasto cosa scrive da solo, con Maiusc, con
@@ -163,6 +165,9 @@ enum Ob {
     Lock(u32),
     Pushes,
     Push,
+    /// I menu del programma nella barra della scrivania. È nostro, e lo usano le app del Mac (`apps/hmac`): richieste 0 `destroy`, 1
+    /// `set(more, text)`, le voci come `screen::Item::all`, a pezzi finché `more` non è 0; eventi 0 `opening`, 1 `chosen(n)`.
+    Menus,
     /// Ha solo richieste che non cambiano niente (`wl_region`…): il numero è quella che lo distrugge.
     Mute(u16),
 }
@@ -295,6 +300,9 @@ struct Client {
     /// Quello che ha copiato lui, e da dove lo stiamo leggendo.
     source: u32,
     copy: Option<(End, Vec<u8>)>,
+    /// I suoi menu, e il pezzo arrivato finora di quelli nuovi.
+    menu: Vec<screen::Item>,
+    items: String,
     dead: bool,
 }
 
@@ -366,7 +374,7 @@ fn over(d: &mut u32, s: u32) {
 impl Way {
     /// Un programma si è collegato: i capi che restano a noi.
     pub(crate) fn enter(&mut self, pid: i32, read: End, write: End) {
-        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: Vec::new(), holds: false, clip: 0, offer: OURS, source: 0, copy: None, dead: false });
+        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: Vec::new(), holds: false, clip: 0, offer: OURS, source: 0, copy: None, menu: Vec::new(), items: String::new(), dead: false });
     }
     /// Teniamo ancora il file `id`.
     pub(crate) fn holds(&self, id: u64) -> bool {
@@ -790,6 +798,18 @@ impl Client {
                 self.lock(&mut s.screen, f);
             }
             (Ob::Pushes, 1) => self.add(a.u()?, Ob::Push)?,
+            (Ob::Menus, 1) => {
+                let more = a.u()?;
+                self.items += a.s()?;
+                if self.items.len() > MENU {
+                    return None;
+                }
+                if more == 0 {
+                    self.menu = screen::Item::all(&core::mem::take(&mut self.items));
+                    let pid = self.pid;
+                    s.screen.windows.iter_mut().filter(|w| w.pid == pid && !w.popup).for_each(|w| w.menu.clone_from(&self.menu));
+                }
+            }
             (Ob::Lock(_), _) => {}
             (Ob::Mute(_) | Ob::Device | Ob::Source(_) | Ob::Offer, _) => {}
             _ => return None,
@@ -814,7 +834,8 @@ impl Client {
             9 => Ob::Kde,
             10 => Ob::Shapes,
             11 => Ob::Locks,
-            _ => Ob::Pushes,
+            12 => Ob::Pushes,
+            _ => Ob::Menus,
         })?;
         match n {
             3 => [0, 1].iter().for_each(|&f| self.ev(id, 0, &[f])),
@@ -1068,8 +1089,9 @@ impl Client {
             if sc.full() || popup && up == 0 {
                 return;
             }
+            let menu = if popup { Vec::new() } else { self.menu.clone() };
             s.way.last += 1;
-            sc.windows.push(Window { id: s.way.last, pid: self.pid, popup, title: x.title.clone(), cursor: x.cursor, ..Default::default() });
+            sc.windows.push(Window { id: s.way.last, pid: self.pid, popup, title: x.title.clone(), cursor: x.cursor, menu, ..Default::default() });
             s.way.last
         };
         let room = sc.room(win);
@@ -1085,6 +1107,7 @@ impl Client {
             (o.x, o.y) = (from[0].saturating_add(x.at[0]), from[1].saturating_add(x.at[1]));
         }
         o.full = x.full.is_some() || x.x11 != 0 && s.xwm.full(x.x11);
+        o.least = (x.limits[0].clamp(0, 1 << 14), x.limits[1].clamp(0, 1 << 14));
         o.sizable = !popup && !(x.limits[0] > 0 && x.limits[..2] == x.limits[2..]);
         o.shown = o.shown.wrapping_add(1).max(1);
         let Some(x) = self.sf(f) else { return };
@@ -1191,7 +1214,10 @@ impl Client {
                     }
                 }
                 Event::Picked { n, kind } => bus.picked(win, n, kind, &sc.picked),
-                Event::Menu(_) => {}
+                Event::Menu(screen::MENU_NONE) => {}
+                Event::Menu(n) => for k in self.every(|o| matches!(o, Ob::Menus)) {
+                    self.ev(k, (n != 0) as u32, &[n as u32][..(n != 0) as usize]);
+                },
             }
         }
     }
