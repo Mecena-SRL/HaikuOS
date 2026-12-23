@@ -65,6 +65,21 @@ fn connessione_sicura() {
     assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
 }
 
+/// Objective-C (`apps/mac/oggetti.m`): classi, messaggi, memoria, blocchi, eccezioni.
+#[test]
+fn oggetti() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("oggetti")], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
+/// Foundation (`apps/mac/foundation.m`): testi, numeri, raccolte, file, preferenze, avvisi, orologi, lavori in fila.
+#[test]
+fn foundation() {
+    let d = cartella("foundation");
+    let r = run(&mut Real::new(), &d, &[&bin("foundation")], "", None, |_| {});
+    assert_eq!((r.out.as_str(), r.code), ("0 errori\n", 0), "{}", r.err);
+}
+
 /// Quello che il Mac ha di suo (`apps/mac/sistema.c`): thread, segnali, `kqueue`, processi, `sysctl`, librerie.
 #[test]
 fn sistema() {

@@ -7,55 +7,79 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering::*};
+use crate::objc::{is_kind, Class, Front};
 use Body::*;
 
 type Ref = usize;
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Range { at: isize, n: isize }
+#[derive(Clone, Copy, Default)]
+pub struct Range { pub at: isize, pub n: isize }
 /// Come si tengono le cose di un elenco: `retain`, `release`, `equal`, `hash`. Zero: sono solo numeri.
 #[derive(Clone, Copy, Default)]
 pub struct Keep { retain: usize, release: usize, equal: usize, hash: usize }
-pub struct Map { all: BTreeMap<(usize, usize), (Ref, Ref)>, next: usize, key: Keep, value: Keep }
+pub struct Map { pub all: BTreeMap<(usize, usize), (Ref, Ref)>, next: usize, key: Keep, value: Keep }
 pub enum Body {
     Null, Bool(bool), Int(i64, i32), Real(f64, i32), Text(Vec<u16>, Vec<u8>), Data(Vec<u8>), List(Vec<Ref>, Keep), Dict(Map), Set(Map), Date(f64), Url(String, Ref, Ref), Uuid([u8; 16]),
-    Error(Ref, i64, Ref), Locale(String), Zone(String), Alloc([usize; 9]), Sec(sec::Thing),
+    Error(Ref, i64, Ref), Locale(String), Zone(String), Alloc([usize; 9]), Sec(sec::Thing), Run(Box<runloop::Item>),
 }
-/// Il primo campo è la classe, come negli oggetti di Objective-C.
+/// Un oggetto di Objective-C (`objc.rs`) con dentro una delle cose qui sopra: chi lo tiene in mano punta alla classe.
 #[repr(C)]
-pub struct Obj { class: usize, refs: AtomicUsize, body: Body }
+pub struct Obj { front: Front, class: *const Class, body: Body }
 /// Un testo scritto nel programma: classe, forma, lettere, quante.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Fixed { pub class: *const usize, pub form: usize, pub at: *const u8, pub n: usize }
 // SAFETY: fissi, mai scritti.
 unsafe impl Sync for Fixed {}
-/// Non muore mai.
-const EVER: usize = usize::MAX / 2;
+pub const CLASS: *const usize = &raw const found::NSConstantString as *const usize;
+export!("__CFConstantStringClassReference" => CLASS);
 
-pub static CLASS: [usize; 8] = [0; 8];
-export!("__CFConstantStringClassReference" => &raw const CLASS);
-
-pub fn made(body: Body) -> Ref { Box::into_raw(Box::new(Obj { class: 0, refs: AtomicUsize::new(1), body })) as Ref }
-unsafe fn fixed(r: Ref) -> bool { *(r as *const usize) == &raw const CLASS as usize }
+const fn front(refs: usize) -> Front { Front { refs: AtomicUsize::new(refs), info: AtomicUsize::new(objc::BODY) } }
+pub fn made(body: Body) -> Ref {
+    let class = match body { Null => &found::NSNull, Bool(_) => &found::__NSCFBoolean, Int(..) | Real(..) => &found::NSNumber, Text(..) => &found::NSMutableString, Data(_) => &found::NSMutableData, List(..) => &found::NSMutableArray, Dict(_) => &found::NSMutableDictionary,
+        Set(_) => &found::NSMutableSet, Date(_) => &found::NSDate, Url(..) => &found::NSURL, Uuid(_) => &found::NSUUID, Error(..) => &found::NSError, Locale(_) => &found::NSLocale, Zone(_) => &found::NSTimeZone, Alloc(_) | Sec(_) => &objc::NSObject, Run(ref i) => runloop::class(i) };
+    Box::into_raw(Box::new(Obj { front: front(1), class: &class.class, body })) as Ref + 16
+}
+/// Un oggetto della classe chiesta, ancora vuoto: lo riempie il suo `init`.
+pub unsafe fn blank(class: Ref) -> Ref { Box::into_raw(Box::new(Obj { front: front(1), class: class as *const Class, body: Null })) as Ref + 16 }
+pub unsafe fn fixed(r: Ref) -> bool { *(r as *const *const usize) == CLASS }
+pub unsafe fn theirs(r: Ref) -> bool { !fixed(r) && (objc::bare(r) || !ours(r)) }
+/// Ha dentro un `Body`?
+pub unsafe fn ours(r: Ref) -> bool { objc::front(r).info.load(Relaxed) & objc::BODY != 0 }
 pub unsafe fn body<'a>(r: Ref) -> &'a mut Body {
     static mut EMPTY: Body = Null;
-    if r == 0 || fixed(r) { return &mut *&raw mut EMPTY; }
-    &mut (*(r as *mut Obj)).body
+    if r == 0 || fixed(r) || !ours(r) { return &mut *&raw mut EMPTY; }
+    &mut (*((r - 16) as *mut Obj)).body
+}
+/// Un oggetto muore: lascia quello che teneva.
+pub unsafe fn empty(r: Ref) {
+    let b = body(r);
+    match b {
+        List(v, k) => for x in core::mem::take(v) { k.drop(x); },
+        Dict(m) | Set(m) => m.clear(),
+        Url(_, b, t) => { CFRelease(*b); CFRelease(*t); }
+        Error(d, _, i) => { CFRelease(*d); CFRelease(*i); }
+        Run(i) => runloop::empty(i),
+        _ => {}
+    }
+    *b = Null;
 }
 /// Le lettere di un testo, in UTF-16.
-unsafe fn chars(r: Ref) -> Vec<u16> {
+pub unsafe fn chars(r: Ref) -> Vec<u16> {
     if r != 0 && fixed(r) {
         let f = &*(r as *const Fixed);
         return if f.form & 0x10 != 0 { core::slice::from_raw_parts(f.at as *const u16, f.n).to_vec() } else { core::slice::from_raw_parts(f.at, f.n).iter().map(|&c| c as u16).collect() };
     }
-    match body(r) { Text(t, _) => t.clone(), Url(t, ..) | Locale(t) | Zone(t) => t.encode_utf16().collect(), _ => Vec::new() }
+    match body(r) { Text(t, _) => t.clone(), Url(t, ..) | Locale(t) | Zone(t) => t.encode_utf16().collect(),
+        // Una classe di testi scritta dal programma: le lettere le dà lei.
+        _ if r != 0 && !ours(r) && is_kind(r, &found::NSString.class) => (0..send!(r, "length")).map(|i| send!(r, "characterAtIndex:", i => u16)).collect(), _ => Vec::new() }
 }
 pub unsafe fn string(r: Ref) -> String { String::from_utf16_lossy(&chars(r)) }
 pub fn new(t: &str) -> Ref { made(Text(t.encode_utf16().collect(), Vec::new())) }
 pub unsafe fn held(r: Ref) -> Ref { if r != 0 { CFRetain(r); } r }
 
 /// Dove i testi hanno le lettere fuori dall'ASCII.
-fn decode(b: &[u8], code: u32) -> Option<Vec<u16>> {
+pub fn decode(b: &[u8], code: u32) -> Option<Vec<u16>> {
     let two = |f: fn([u8; 2]) -> u16| Some(b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
     match code {
         0x0800_0100 | 0x600 if code != 0x600 || b.is_ascii() => Some(core::str::from_utf8(b).ok()?.encode_utf16().collect()),
@@ -68,7 +92,7 @@ fn decode(b: &[u8], code: u32) -> Option<Vec<u16>> {
     }
 }
 /// `lost` al posto delle lettere che non ci stanno; zero: allora niente.
-fn encode(t: &[u16], code: u32, lost: u8) -> Option<Vec<u8>> {
+pub fn encode(t: &[u16], code: u32, lost: u8) -> Option<Vec<u8>> {
     let narrow = |top: u16| t.iter().map(|&c| if c <= top { Some(c as u8) } else { Some(lost).filter(|&l| l != 0) }).collect();
     match code {
         0x0800_0100 => Some(String::from_utf16_lossy(t).into_bytes()),
@@ -80,7 +104,7 @@ fn encode(t: &[u16], code: u32, lost: u8) -> Option<Vec<u8>> {
     }
 }
 /// Un pezzo di testo; fuori misura si accorcia.
-fn part(t: &[u16], r: Range) -> &[u16] {
+pub fn part(t: &[u16], r: Range) -> &[u16] {
     let a = (r.at.max(0) as usize).min(t.len());
     &t[a..a + (r.n.max(0) as usize).min(t.len() - a)]
 }
@@ -98,7 +122,7 @@ impl Keep {
 unsafe extern "C" fn keep(_a: usize, r: Ref) -> Ref { held(r) }
 unsafe extern "C" fn copy(_a: usize, r: Ref) -> Ref { CFStringCreateCopy(0, r) }
 unsafe extern "C" fn drop_it(_a: usize, r: Ref) { CFRelease(r) }
-pub struct Calls([*const u8; 6]);
+pub struct Calls(#[allow(dead_code)] [*const u8; 6]);
 // SAFETY: fissi.
 unsafe impl Sync for Calls {}
 macro_rules! calls { ($($n:ident $k:ident;)*) => { $( pub static $n: Calls = Calls([core::ptr::null(), $k as *const u8, drop_it as *const u8, CFCopyDescription as *const u8, CFEqual as *const u8, CFHash as *const u8]); export!(stringify!($n) => &raw const $n); )* } }
@@ -106,11 +130,11 @@ calls! { kCFTypeArrayCallBacks keep; kCFTypeSetCallBacks keep; kCFTypeDictionary
 pub fn usual() -> Keep { Keep { retain: keep as *const () as usize, release: drop_it as *const () as usize, equal: CFEqual as *const () as usize, hash: CFHash as *const () as usize } }
 
 impl Map {
-    unsafe fn new(key: Keep, value: Keep) -> Map { Map { all: BTreeMap::new(), next: 0, key, value } }
+    pub unsafe fn new(key: Keep, value: Keep) -> Map { Map { all: BTreeMap::new(), next: 0, key, value } }
     unsafe fn at(&self, k: Ref) -> Option<(usize, usize)> { let h = self.key.hash(k); self.all.range((h, 0)..=(h, usize::MAX)).find(|e| self.key.same(e.1.0, k)).map(|e| *e.0) }
-    unsafe fn get(&self, k: Ref) -> Option<Ref> { Some(self.all[&self.at(k)?].1) }
+    pub unsafe fn get(&self, k: Ref) -> Option<Ref> { Some(self.all[&self.at(k)?].1) }
     /// `how`: 0 solo se manca, 1 solo se c'è, 2 comunque.
-    unsafe fn put(&mut self, k: Ref, v: Ref, how: u8) {
+    pub unsafe fn put(&mut self, k: Ref, v: Ref, how: u8) {
         if let Some(at) = self.at(k) {
             if how == 0 { return; }
             let v = self.value.take(v);
@@ -121,51 +145,55 @@ impl Map {
             self.all.insert((self.key.hash(k), self.next), (k, self.value.take(v)));
         }
     }
-    unsafe fn cut(&mut self, k: Ref) { if let Some(e) = self.at(k).and_then(|at| self.all.remove(&at)) { self.key.drop(e.0); self.value.drop(e.1); } }
-    unsafe fn clear(&mut self) { for (_, e) in core::mem::take(&mut self.all) { self.key.drop(e.0); self.value.drop(e.1); } }
-    unsafe fn double(&self) -> Map { let mut m = Map::new(self.key, self.value); for e in self.in_order() { m.put(e.0, e.1, 2); } m }
+    pub unsafe fn cut(&mut self, k: Ref) { if let Some(e) = self.at(k).and_then(|at| self.all.remove(&at)) { self.key.drop(e.0); self.value.drop(e.1); } }
+    pub unsafe fn clear(&mut self) { for (_, e) in core::mem::take(&mut self.all) { self.key.drop(e.0); self.value.drop(e.1); } }
+    pub unsafe fn double(&self) -> Map { let mut m = Map::new(self.key, self.value); for e in self.in_order() { m.put(e.0, e.1, 2); } m }
     /// Nell'ordine in cui sono entrate.
-    fn in_order(&self) -> Vec<(Ref, Ref)> { let mut v: Vec<_> = self.all.iter().map(|(k, e)| (k.1, *e)).collect(); v.sort_unstable_by_key(|e| e.0); v.into_iter().map(|e| e.1).collect() }
+    pub fn in_order(&self) -> Vec<(Ref, Ref)> { let mut v: Vec<_> = self.all.iter().map(|(k, e)| (k.1, *e)).collect(); v.sort_unstable_by_key(|e| e.0); v.into_iter().map(|e| e.1).collect() }
 }
 pub unsafe fn list<'a>(r: Ref) -> (&'a mut Vec<Ref>, Keep) { static mut NONE: Vec<Ref> = Vec::new(); match body(r) { List(v, k) => (v, *k), _ => (&mut *&raw mut NONE, Keep::default()) } }
-unsafe fn map<'a>(r: Ref) -> Option<&'a mut Map> { match body(r) { Dict(m) | Set(m) => Some(m), _ => None } }
+pub unsafe fn map<'a>(r: Ref) -> Option<&'a mut Map> { match body(r) { Dict(m) | Set(m) => Some(m), _ => None } }
 pub unsafe fn data<'a>(r: Ref) -> &'a mut Vec<u8> { static mut NONE: Vec<u8> = Vec::new(); match body(r) { Data(d) => d, _ => &mut *&raw mut NONE } }
 
 /// Un numero per genere: quelli che si chiedono coi nomi `CF…GetTypeID`.
-unsafe fn kind(r: Ref) -> usize {
+pub unsafe fn kind(r: Ref) -> usize {
     if r != 0 && fixed(r) { return 7; }
-    match body(r) { Null => 1, Bool(_) => 21, Int(..) | Real(..) => 22, Text(..) => 7, Data(_) => 20, List(..) => 19, Dict(_) => 18, Set(_) => 17, Date(_) => 42, Url(..) => 29, Uuid(_) => 34, Error(..) => 27, Locale(_) => 23, Zone(_) => 45, Alloc(_) => 2, Sec(t) => sec::kind(t) }
+    if !ours(r) { return if is_kind(r, &found::NSString.class) { 7 } else if is_kind(r, &found::NSArray.class) { 19 } else if is_kind(r, &found::NSDictionary.class) { 18 } else if is_kind(r, &folder::NSBundle.class) { 36 } else if is_kind(r, &found::NSCharacterSet.class) { 24 } else { 1 << 16 }; }
+    match body(r) { Null => 1, Bool(_) => 21, Int(..) | Real(..) => 22, Text(..) => 7, Data(_) => 20, List(..) => 19, Dict(_) => 18, Set(_) => 17, Date(_) => 42, Url(..) => 29, Uuid(_) => 34, Error(..) => 27, Locale(_) => 23, Zone(_) => 45, Alloc(_) => 2, Sec(t) => sec::kind(t), Run(i) => runloop::kind(i) }
 }
 /// Come lo mostra `%@`.
+/// Il genere 17 è un numero senza segno troppo grande per averne uno.
+pub fn float(i: i64, k: i32) -> f64 { if k == 17 { i as u64 as f64 } else { i as f64 } }
 pub unsafe fn shown(r: Ref) -> String {
     if r == 0 { return "(null)".into(); }
     if fixed(r) { return string(r); }
+    if theirs(r) || !(**(r as *const *const Class)).ours() { let d = send!(r, "description"); return if d == 0 { "(null)".into() } else { string(d) }; }
     let row = |v: &[(Ref, Option<Ref>)], a: &str, z: &str| { let mut o = String::from(a); for (k, x) in v { o += &alloc::format!("\n    {}", quoted(*k)); if let Some(x) = x { o += &alloc::format!(" = {}", quoted(*x)); } o.push(if x.is_some() { ';' } else { ',' }); } if v.last().is_some_and(|e| e.1.is_none()) { o.pop(); } o + "\n" + z };
     match body(r) {
-        Null => "<null>".into(), Bool(b) => if *b { "1" } else { "0" }.into(), Int(i, _) => i.to_string(), Real(f, _) => f.to_string(), Text(t, _) => String::from_utf16_lossy(t),
+        Null => "<null>".into(), Bool(b) => if *b { "1" } else { "0" }.into(), Int(i, 17) => (*i as u64).to_string(), Int(i, _) => i.to_string(), Real(f, _) => f.to_string(), Text(t, _) => String::from_utf16_lossy(t),
         Data(d) => alloc::format!("{{length = {}, bytes = 0x{}}}", d.len(), hex(&d[..d.len().min(24)])),
         List(v, _) => row(&v.iter().map(|&x| (x, None)).collect::<Vec<_>>(), "(", ")"), Set(m) => row(&m.in_order().iter().map(|e| (e.0, None)).collect::<Vec<_>>(), "{(", ")}"),
         Dict(m) => row(&m.in_order().iter().map(|e| (e.0, Some(e.1))).collect::<Vec<_>>(), "{", "}"),
-        Date(t) => alloc::format!("{t}"), Url(u, ..) | Locale(u) | Zone(u) => u.clone(), Uuid(u) => dashed(u), Error(d, c, _) => alloc::format!("Error Domain={} Code={c}", string(*d)), Alloc(_) => "<CFAllocator>".into(), Sec(t) => sec::shown(t),
+        Date(t) => alloc::format!("{t}"), Url(u, ..) | Locale(u) | Zone(u) => u.clone(), Uuid(u) => dashed(u), Error(d, c, _) => alloc::format!("Error Domain={} Code={c}", string(*d)), Alloc(_) => "<CFAllocator>".into(), Sec(t) => sec::shown(t), Run(i) => alloc::format!("<CFRunLoop {}>", runloop::kind(i)),
     }
 }
 /// Dentro un elenco un testo con spazi o segni va fra virgolette.
-unsafe fn quoted(r: Ref) -> String { let t = shown(r); if kind(r) == 7 && (t.is_empty() || !t.bytes().all(|c| c.is_ascii_alphanumeric() || b"_$/:.".contains(&c))) { alloc::format!("{t:?}") } else { t.replace('\n', "\n    ") } }
-fn hex(b: &[u8]) -> String { b.iter().map(|c| alloc::format!("{c:02x}")).collect() }
-fn dashed(u: &[u8; 16]) -> String { let h = hex(u).to_uppercase(); [&h[..8], "-", &h[8..12], "-", &h[12..16], "-", &h[16..20], "-", &h[20..]].concat() }
+pub unsafe fn quoted(r: Ref) -> String { let t = shown(r); if kind(r) == 7 && (t.is_empty() || !t.bytes().all(|c| c.is_ascii_alphanumeric() || b"_$/:.".contains(&c))) { alloc::format!("{t:?}") } else { t.replace('\n', "\n    ") } }
+pub fn hex(b: &[u8]) -> String { b.iter().map(|c| alloc::format!("{c:02x}")).collect() }
+pub fn dashed(u: &[u8; 16]) -> String { let h = hex(u).to_uppercase(); [&h[..8], "-", &h[8..12], "-", &h[12..16], "-", &h[16..20], "-", &h[20..]].concat() }
 /// Dal 1970 al 2001, dove cominciano le date del Mac.
 pub const SINCE_1970: f64 = 978_307_200.0;
 
 /// Oggetti fissi del sistema, e i loro nomi.
-macro_rules! fixed { ($($n:ident $v:ident $b:expr;)*) => { $( static mut $v: Obj = Obj { class: 0, refs: AtomicUsize::new(EVER), body: $b }; pub static mut $n: *const Obj = &raw const $v; export!(stringify!($n) => &raw const $n); )* } }
+macro_rules! fixed { ($($n:ident $v:ident $c:ident $b:expr;)*) => { $( static mut $v: Obj = Obj { front: front(objc::EVER), class: &raw const found::$c.class, body: $b }; pub static mut $n: *const Obj = unsafe { &raw const $v.class as *const Obj }; export!(stringify!($n) => &raw const $n); )* } }
 fixed! {
-    kCFBooleanTrue TRUE Bool(true); kCFBooleanFalse FALSE Bool(false); kCFNull NULL Null; kCFAllocatorSystemDefault SYSTEM Alloc([0; 9]); kCFAllocatorMalloc MALLOC Alloc([0; 9]); kCFAllocatorMallocZone ZONE Alloc([0; 9]);
-    kCFAllocatorNull NOTHING Alloc([1; 9]); kCFAllocatorUseContext CONTEXT Alloc([0; 9]);
-    kCFNumberPositiveInfinity INF Real(f64::INFINITY, 6); kCFNumberNegativeInfinity MINUS_INF Real(f64::NEG_INFINITY, 6); kCFNumberNaN NAN Real(f64::NAN, 6);
+    kCFBooleanTrue TRUE __NSCFBoolean Bool(true); kCFBooleanFalse FALSE __NSCFBoolean Bool(false); kCFNull NULL NSNull Null; kCFAllocatorSystemDefault SYSTEM NSObject Alloc([0; 9]); kCFAllocatorMalloc MALLOC NSObject Alloc([0; 9]); kCFAllocatorMallocZone ZONE NSObject Alloc([0; 9]);
+    kCFAllocatorNull NOTHING NSObject Alloc([1; 9]); kCFAllocatorUseContext CONTEXT NSObject Alloc([0; 9]);
+    kCFNumberPositiveInfinity INF NSNumber Real(f64::INFINITY, 6); kCFNumberNegativeInfinity MINUS_INF NSNumber Real(f64::NEG_INFINITY, 6); kCFNumberNaN NAN NSNumber Real(f64::NAN, 6);
 }
 data! { kCFAllocatorDefault: usize = 0; kCFCoreFoundationVersionNumber: f64 = 4000.0; kCFAbsoluteTimeIntervalSince1970: f64 = SINCE_1970; kCFAbsoluteTimeIntervalSince1904: f64 = 3_061_152_000.0; }
 /// Nomi che i programmi usano come chiavi: conta che siano sempre gli stessi, e per alcuni che cosa dicono.
-macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &$crate::cf::Fixed = &$crate::cf::Fixed { class: &raw const $crate::cf::CLASS as *const usize, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
+macro_rules! names { ($($n:ident $t:literal;)*) => { $( pub static $n: &$crate::cf::Fixed = &$crate::cf::Fixed { class: $crate::cf::CLASS, form: 0x7C8, at: concat!($t, "\0").as_ptr(), n: $t.len() }; export!(stringify!($n) => &raw const $n); )* } }
 pub(crate) use names;
 names! {
     kCFLocaleIdentifier "kCFLocaleIdentifierKey"; kCFLocaleLanguageCode "kCFLocaleLanguageCodeKey"; kCFLocaleCountryCode "kCFLocaleCountryCodeKey"; kCFLocaleScriptCode "kCFLocaleScriptCodeKey"; kCFLocaleDecimalSeparator "kCFLocaleDecimalSeparatorKey";
@@ -175,7 +203,7 @@ names! {
     kCFErrorDomainPOSIX "NSPOSIXErrorDomain"; kCFErrorDomainOSStatus "NSOSStatusErrorDomain"; kCFErrorDomainMach "NSMachErrorDomain"; kCFErrorDomainCocoa "NSCocoaErrorDomain"; kCFErrorLocalizedDescriptionKey "NSLocalizedDescription";
     kCFBundleNameKey "CFBundleName"; kCFBundleVersionKey "CFBundleVersion"; kCFBundleIdentifierKey "CFBundleIdentifier"; kCFBundleExecutableKey "CFBundleExecutable";
 }
-fn lang() -> String {
+pub fn lang() -> String {
     // SAFETY: legge le variabili del programma.
     let l = unsafe { ["LC_ALL\0", "LC_CTYPE\0", "LANG\0"].iter().map(|k| stdlib::getenv(k.as_ptr())).find(|p| !p.is_null() && **p != 0).map(|p| text(p)) }.unwrap_or_default();
     match l.split('.').next() { Some("C" | "POSIX" | "") | None => "en_US".into(), Some(l) => l.into() }
@@ -189,58 +217,59 @@ fn zone() -> String {
     match t.split_once("zoneinfo/").map_or(&*t, |x| x.1).trim_start_matches(':') { "" => "GMT", t if t.starts_with('/') => "GMT", t => t }.into()
 }
 /// `%41` in un indirizzo è una `A`.
-fn unescape(t: &str) -> Vec<u8> {
+pub fn unescape(t: &str) -> Vec<u8> {
     let (b, mut o, mut i) = (t.as_bytes(), Vec::new(), 0);
     while i < b.len() {
         match (b[i], t.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) { (b'%', Some(c)) => { o.push(c); i += 3; } (c, _) => { o.push(c); i += 1; } }
     }
     o
 }
-fn escape(b: &[u8], also: &[u8]) -> String { b.iter().map(|&c| if c.is_ascii_alphanumeric() || also.contains(&c) { (c as char).to_string() } else { alloc::format!("%{c:02X}") }).collect() }
-const PATH: &[u8] = b"-._~/!$&'()*+,;=:@";
+pub fn escape(b: &[u8], also: &[u8]) -> String { b.iter().map(|&c| if c.is_ascii_alphanumeric() || also.contains(&c) { (c as char).to_string() } else { alloc::format!("%{c:02X}") }).collect() }
+pub const PATH: &[u8] = b"-._~/!$&'()*+,;=:@";
 /// Un indirizzo intero: quelli relativi si attaccano alla base.
-unsafe fn whole(r: Ref) -> String { match body(r) { Url(t, b, _) if *b != 0 && !t.contains("://") => { let b = whole(*b); if t.starts_with('/') { [&b[..b.find("://").map_or(0, |i| b[i + 3..].find('/').map_or(b.len(), |k| i + 3 + k))], t].concat() } else { [&b[..b.rfind('/').map_or(0, |i| i + 1)], t].concat() } } Url(t, ..) => t.clone(), _ => String::new() } }
+pub unsafe fn whole(r: Ref) -> String { match body(r) { Url(t, b, _) if *b != 0 && !t.contains("://") => { let b = whole(*b); if t.starts_with('/') { [&b[..b.find("://").map_or(0, |i| b[i + 3..].find('/').map_or(b.len(), |k| i + 3 + k))], t].concat() } else { dots([&b[..b.rfind('/').map_or(0, |i| i + 1)], t].concat()) } } Url(t, ..) => t.clone(), _ => String::new() } }
+/// `a/../b` è `b`: solo nel percorso.
+fn dots(u: String) -> String {
+    let a = u.find("://").map_or(0, |i| u[i + 3..].find('/').map_or(u.len(), |k| i + 3 + k));
+    let z = a + u[a..].find(['?', '#']).unwrap_or(u.len() - a);
+    let mut v: Vec<&str> = Vec::new();
+    let n = u[a..z].split('/').count();
+    for (i, p) in u[a..z].split('/').enumerate() { match p { ".." => { if v.len() > 1 { v.pop(); } if i + 1 == n { v.push(""); } } "." => if i + 1 == n { v.push(""); }, _ => v.push(p) } }
+    [&u[..a], &*v.join("/"), &u[z..]].concat()
+}
 /// I pezzi di un indirizzo: schema, computer (con porta), percorso, domanda, frammento.
-fn pieces(u: &str) -> (Option<&str>, Option<&str>, &str, Option<&str>, Option<&str>) {
+pub fn pieces(u: &str) -> (Option<&str>, Option<&str>, &str, Option<&str>, Option<&str>) {
     let (u, frag) = u.split_once('#').map_or((u, None), |(a, b)| (a, Some(b)));
     let (u, query) = u.split_once('?').map_or((u, None), |(a, b)| (a, Some(b)));
     let (scheme, r) = u.split_once(':').filter(|s| !s.0.contains('/')).map_or((None, u), |(a, b)| (Some(a), b));
     match r.strip_prefix("//") { Some(r) => { let k = r.find('/').unwrap_or(r.len()); (scheme, Some(&r[..k]), &r[k..], query, frag) } None => (scheme, None, r, query, frag) }
 }
-unsafe fn path(r: Ref) -> Vec<u8> { let u = whole(r); let mut p = unescape(pieces(&u).2); if p.len() > 1 && p.last() == Some(&b'/') { p.pop(); } p }
-fn file_url(p: &[u8], folder: bool) -> Ref {
+pub unsafe fn path(r: Ref) -> Vec<u8> { let u = whole(r); let mut p = unescape(pieces(&u).2); if p.len() > 1 && p.last() == Some(&b'/') { p.pop(); } p }
+pub fn file_url(p: &[u8], folder: bool) -> Ref {
     let full = if p.first() == Some(&b'/') { p.to_vec() } else { [here().as_bytes(), b"/", p].concat() };
     made(Url(["file://", &escape(&full, PATH), if folder && full.last() != Some(&b'/') { "/" } else { "" }].concat(), 0, 0))
 }
-fn here() -> String { let mut b = [0u8; 1024]; unsafe { raw!(79, b.as_mut_ptr(), 1024); text(b.as_ptr()) } }
+pub fn here() -> String { let mut b = [0u8; 1024]; unsafe { raw!(79, b.as_mut_ptr(), 1024); text(b.as_ptr()) } }
 fn maybe(t: Option<&str>) -> Ref { t.map_or(0, new) }
 
 c! {
-    fn CFRetain(r: Ref) -> Ref { if !fixed(r) { (*(r as *const Obj)).refs.fetch_add(1, Relaxed); } r }
-    fn CFRelease(r: Ref) {
-        if r == 0 || fixed(r) { return; }
-        let o = r as *mut Obj;
-        if (*o).refs.load(Relaxed) >= EVER / 2 || (*o).refs.fetch_sub(1, AcqRel) != 1 { return; }
-        match &mut (*o).body {
-            List(v, k) => for x in core::mem::take(v) { k.drop(x); },
-            Dict(m) | Set(m) => m.clear(),
-            Url(_, b, t) => { CFRelease(*b); CFRelease(*t); }
-            Error(d, _, i) => { CFRelease(*d); CFRelease(*i); }
-            _ => {}
-        }
-        drop(Box::from_raw(o));
-    }
-    fn CFAutorelease(r: Ref) -> Ref { r }
-    fn CFGetRetainCount(r: Ref) -> isize { if fixed(r) { isize::MAX } else { (*(r as *const Obj)).refs.load(Relaxed) as isize } }
+    fn CFRetain(r: Ref) -> Ref { objc::objc_retain(r) }
+    fn CFRelease(r: Ref) { objc::objc_release(r) }
+    fn CFAutorelease(r: Ref) -> Ref { objc::objc_autorelease(r) }
+    fn CFGetRetainCount(r: Ref) -> isize { send!(r, "retainCount" => isize) }
     fn CFGetTypeID(r: Ref) -> usize { kind(r) }
     fn CFGetAllocator(_r: Ref) -> usize { 0 }
     fn CFEqual(a: Ref, b: Ref) -> u8 {
         if a == b { return 1; }
-        if a == 0 || b == 0 || kind(a) != kind(b) { return 0; }
+        if a == 0 || b == 0 { return 0; }
+        // Un oggetto del programma sa da sé a chi è uguale.
+        if theirs(a) { return send!(a, "isEqual:", b => bool) as u8; }
+        if theirs(b) { return send!(b, "isEqual:", a => bool) as u8; }
+        if kind(a) != kind(b) { return 0; }
         if kind(a) == 7 { return (chars(a) == chars(b)) as u8; }
-        let real = |x: &Body| match x { Int(i, _) => *i as f64, Real(f, _) => *f, _ => f64::NAN };
+        let real = |x: &Body| match x { Int(i, k) => float(*i, *k), Real(f, _) => *f, _ => f64::NAN };
         (match (&*body(a), &*body(b)) {
-            (Bool(x), Bool(y)) => x == y, (Int(x, _), Int(y, _)) => x == y, (x @ (Int(..) | Real(..)), y) => real(x) == real(y), (Data(x), Data(y)) => x == y, (Date(x), Date(y)) => x == y, (Sec(x), Sec(y)) => sec::same(x, y), (Uuid(x), Uuid(y)) => x == y,
+            (Bool(x), Bool(y)) => x == y, (Int(x, k), Int(y, j)) => x == y && (*k == 17) == (*j == 17), (x @ (Int(..) | Real(..)), y) => real(x) == real(y), (Data(x), Data(y)) => x == y, (Date(x), Date(y)) => x == y, (Sec(x), Sec(y)) => sec::same(x, y), (Uuid(x), Uuid(y)) => x == y,
             (Url(..), Url(..)) => whole(a) == whole(b), (Locale(x), Locale(y)) | (Zone(x), Zone(y)) => x == y, (Error(d, c, _), Error(e, f, _)) => c == f && CFEqual(*d, *e) != 0,
             (List(x, k), List(y, _)) => x.len() == y.len() && x.iter().zip(y).all(|(&x, &y)| k.same(x, y)),
             (Dict(x), Dict(y)) | (Set(x), Set(y)) => x.all.len() == y.all.len() && x.all.values().all(|e| y.get(e.0).is_some_and(|v| x.value.same(e.1, v))),
@@ -250,8 +279,9 @@ c! {
     fn CFHash(r: Ref) -> usize {
         let of = |b: &mut dyn Iterator<Item = u64>| b.fold(0xCBF2_9CE4_8422_2325, |h: u64, c| (h ^ c).wrapping_mul(0x100_0000_01B3)) as usize;
         if r == 0 { return 0; }
+        if theirs(r) { return send!(r, "hash" => usize); }
         if kind(r) == 7 { return of(&mut chars(r).iter().map(|&c| c as u64)); }
-        match body(r) { Int(i, _) => of(&mut [(*i as f64).to_bits()].into_iter()), Real(f, _) | Date(f) => of(&mut [f.to_bits()].into_iter()), Data(d) => of(&mut d.iter().map(|&c| c as u64)), Uuid(u) => of(&mut u.iter().map(|&c| c as u64)), Url(..) => of(&mut whole(r).bytes().map(|c| c as u64)), Bool(b) => *b as usize, List(v, _) => v.len(), Dict(m) | Set(m) => m.all.len(), Null => 0, _ => r }
+        match body(r) { Int(i, k) => of(&mut [float(*i, *k).to_bits()].into_iter()), Real(f, _) | Date(f) => of(&mut [f.to_bits()].into_iter()), Data(d) => of(&mut d.iter().map(|&c| c as u64)), Uuid(u) => of(&mut u.iter().map(|&c| c as u64)), Url(..) => of(&mut whole(r).bytes().map(|c| c as u64)), Bool(b) => *b as usize, List(v, _) => v.len(), Dict(m) | Set(m) => m.all.len(), Null => 0, _ => r }
     }
     fn CFCopyDescription(r: Ref) -> Ref { new(&shown(r)) }
     fn CFCopyTypeIDDescription(k: usize) -> Ref { new(match k { 7 => "CFString", 17 => "CFSet", 18 => "CFDictionary", 19 => "CFArray", 20 => "CFData", 21 => "CFBoolean", 22 => "CFNumber", 29 => "CFURL", 42 => "CFDate", _ => "CFType" }) }
@@ -274,13 +304,13 @@ c! {
         made(match k { 1 | 7 => Int(*(p as *const i8) as i64, 1), 2 | 8 => Int((p as *const i16).read_unaligned() as i64, 2), 3 | 9 => Int((p as *const i32).read_unaligned() as i64, 3), 5 | 12 => Real((p as *const f32).read_unaligned() as f64, 5), 6 | 13 | 16 => Real((p as *const f64).read_unaligned(), 6), _ => Int((p as *const i64).read_unaligned(), 4) })
     }
     fn CFNumberGetValue(r: Ref, k: i64, p: *mut u8) -> u8 {
-        let (i, f) = match body(r) { Int(i, _) => (*i, *i as f64), Real(f, _) => (*f as i64, *f), Bool(b) => (*b as i64, *b as i64 as f64), _ => return 0 };
+        let (i, f) = match body(r) { Int(i, k) => (*i, float(*i, *k)), Real(f, _) => (*f as i64, *f), Bool(b) => (*b as i64, *b as i64 as f64), _ => return 0 };
         let whole = matches!(body(r), Int(..) | Bool(_)) || i as f64 == f;
         // Dice di no se il numero, lì, non è più lo stesso.
         (match k { 1 | 7 => { *p = i as u8; whole && i as i8 as i64 == i } 2 | 8 => { (p as *mut i16).write_unaligned(i as i16); whole && i as i16 as i64 == i } 3 | 9 => { (p as *mut i32).write_unaligned(i as i32); whole && i as i32 as i64 == i } 5 | 12 => { (p as *mut f32).write_unaligned(f as f32); f as f32 as f64 == f } 6 | 13 | 16 => { (p as *mut f64).write_unaligned(f); true } _ => { (p as *mut i64).write_unaligned(i); whole } }) as u8
     }
     fn CFNumberGetType(r: Ref) -> i64 { match body(r) { Int(_, k) | Real(_, k) => *k as i64, _ => 1 } }
-    fn CFNumberGetByteSize(r: Ref) -> isize { match body(r) { Int(_, k) | Real(_, k) => [1, 2, 4, 8, 4, 8][*k as usize - 1], _ => 1 } }
+    fn CFNumberGetByteSize(r: Ref) -> isize { match body(r) { Int(_, k) | Real(_, k) => [1, 2, 4, 8, 4, 8, 16][(*k as usize).min(7) - 1], _ => 1 } }
     fn CFNumberIsFloatType(r: Ref) -> u8 { matches!(body(r), Real(..)) as u8 }
     fn CFNumberCompare(a: Ref, b: Ref, _c: usize) -> i64 { let v = |r| { let mut f = 0f64; CFNumberGetValue(r, 6, &raw mut f as *mut u8); f }; v(a).partial_cmp(&v(b)).map_or(0, |o| o as i64) }
 
@@ -302,8 +332,11 @@ c! {
     fn CFStringCreateExternalRepresentation(_a: usize, r: Ref, code: u32, lost: u8) -> Ref { encode(&chars(r), code, lost).map_or(0, |b| made(Data(b))) }
     fn CFStringCreateByCombiningStrings(_a: usize, l: Ref, sep: Ref) -> Ref { let v: Vec<Vec<u16>> = list(l).0.iter().map(|&r| chars(r)).collect(); made(Text(v.join(&chars(sep)[..]), Vec::new())) }
     fn CFStringCreateArrayBySeparatingStrings(_a: usize, r: Ref, sep: Ref) -> Ref { made(List(string(r).split(&*string(sep)).map(new).collect(), usual())) }
-    fn CFStringGetLength(r: Ref) -> isize { if fixed(r) { (*(r as *const Fixed)).n as isize } else { chars(r).len() as isize } }
-    fn CFStringGetCharacterAtIndex(r: Ref, i: isize) -> u16 { chars(r).get(i as usize).copied().unwrap_or(0) }
+    fn CFStringGetLength(r: Ref) -> isize { if fixed(r) { return (*(r as *const Fixed)).n as isize; } match body(r) { Text(t, _) => t.len() as isize, _ => chars(r).len() as isize } }
+    fn CFStringGetCharacterAtIndex(r: Ref, i: isize) -> u16 {
+        if fixed(r) { let f = &*(r as *const Fixed); return if i as usize >= f.n { 0 } else if f.form & 0x10 == 0 { *f.at.add(i as usize) as u16 } else { *(f.at as *const u16).add(i as usize) }; }
+        match body(r) { Text(t, _) => t.get(i as usize).copied().unwrap_or(0), _ => chars(r).get(i as usize).copied().unwrap_or(0) }
+    }
     fn CFStringGetCharacters(r: Ref, g: Range, o: *mut u16) { let t = chars(r); let p = part(&t, g); core::ptr::copy_nonoverlapping(p.as_ptr(), o, p.len()); }
     fn CFStringGetCharactersPtr(r: Ref) -> *const u16 { match body(r) { Text(t, _) if !t.is_empty() => t.as_ptr(), _ => core::ptr::null() } }
     fn CFStringGetCStringPtr(r: Ref, code: u32) -> *const u8 {
@@ -476,15 +509,6 @@ c! {
     fn CFTimeZoneGetName(r: Ref) -> Ref { CFStringCreateMutableCopy(0, 0, r) }
 
     // Le preferenze di un'app: qui comincia ogni volta da capo, coi suoi valori di partenza.
-    fn CFPreferencesCopyAppValue(_k: Ref, _a: Ref) -> Ref { 0 }
-    fn CFPreferencesCopyValue(_k: Ref, _a: Ref, _u: Ref, _h: Ref) -> Ref { 0 }
-    fn CFPreferencesGetAppBooleanValue(_k: Ref, _a: Ref, ok: *mut u8) -> u8 { if !ok.is_null() { *ok = 0; } 0 }
-    fn CFPreferencesGetAppIntegerValue(_k: Ref, _a: Ref, ok: *mut u8) -> isize { if !ok.is_null() { *ok = 0; } 0 }
-    fn CFPreferencesSetAppValue(_k: Ref, _v: Ref, _a: Ref) {}
-    fn CFPreferencesSetValue(_k: Ref, _v: Ref, _a: Ref, _u: Ref, _h: Ref) {}
-    fn CFPreferencesAppSynchronize(_a: Ref) -> u8 { 1 }
-    fn CFPreferencesSynchronize(_a: Ref, _u: Ref, _h: Ref) -> u8 { 1 }
-
     fn CFURLCreateWithString(_a: usize, t: Ref, base: Ref) -> Ref { let t = string(t); if t.contains(' ') || t.is_empty() { 0 } else { made(Url(t, held(base), 0)) } }
     fn CFURLCreateWithBytes(a: usize, p: *const u8, n: isize, code: u32, base: Ref) -> Ref { let t = CFStringCreateWithBytes(a, p, n, code, 0); let u = CFURLCreateWithString(a, t, base); CFRelease(t); u }
     fn CFURLCreateWithFileSystemPath(_a: usize, t: Ref, _style: isize, folder: u8) -> Ref { file_url(string(t).as_bytes(), folder != 0) }

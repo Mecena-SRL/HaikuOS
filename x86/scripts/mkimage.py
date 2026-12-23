@@ -6,17 +6,17 @@ Layout (settori da 512 byte):
   LBA 1-32    stage 2
   LBA 33      intestazione kernel (u32 dimensione in byte)
   LBA 34..    kernel (binario piatto caricato a 0x100000)
-  LBA 61440   superblocco HAIKUFS1 (file system minimale di prova)
-  LBA 61441.. dati dei file (fino a 62768: salvataggi e profilo)
+  LBA 90112   superblocco HAIKUFS1 (file system minimale di prova)
+  LBA 90113.. dati dei file (fino a 91440: salvataggi e profilo)
 Uso: mkimage.py stage1.bin stage2.bin kernel.bin out.img
 """
 import struct
 import sys
 
 SECTOR = 512
-IMG_SIZE = 32 * 1024 * 1024
-FS_LBA = 61440  # il kernel (studio, font TTF, scrivania, app isolate) ha spazio fino a 30 MB
-SAVE_LBA = 62768  # area salvataggi (vedi kernel/src/storage.rs): i file devono finire prima
+IMG_SIZE = 46 * 1024 * 1024
+FS_LBA = 90112  # il kernel (studio, font TTF, scrivania, app isolate) ha spazio fino a 44 MB, come nella ISO
+SAVE_LBA = 91440  # area salvataggi (vedi kernel/src/storage.rs): i file devono finire prima
 
 s1_path, s2_path, k_path, out_path = sys.argv[1:5]
 img = bytearray(IMG_SIZE)

@@ -49,13 +49,22 @@ for l in hcrt huser; do
 done
 # Caricatore e libreria di sistema dei programmi del Mac: un programma Linux nostro senza libc.
 (cd hmac && RUSTFLAGS="-C relocation-model=pie -C target-feature=+crt-static -C link-args=-nostartfiles -C link-args=-nostdlib -C link-args=-static-pie" cargo build -q --release --target x86_64-unknown-linux-gnu)
-cp hmac/target/x86_64-unknown-linux-gnu/release/hmac bin/hmac-x86_64.elf
+python3 - hmac/target/x86_64-unknown-linux-gnu/release/hmac bin/hmac-x86_64.z <<'PY'
+# Compresso a pezzi da 64 KB: li scioglie `cushion/src/lib.rs`.
+import struct, sys, zlib
+d = open(sys.argv[1], 'rb').read()
+def z(b): c = zlib.compressobj(9, 8, -15); return c.compress(b) + c.flush()
+p = [z(d[i:i + 65536]) for i in range(0, len(d), 65536)]
+at = [8 + 4 * len(p)]
+for x in p: at.append(at[-1] + len(x))
+open(sys.argv[2], 'wb').write(struct.pack('<%dI' % (len(at) + 1), len(d), *at) + b''.join(p))
+PY
 # I programmi di prova del Mac (pacchetti `clang` e `lld`): gli header sono nostri (`mac/mac.h`), uno solo con tutti i nomi.
 h=$(mktemp -d)
 for n in ctype errno locale math setjmp signal stdio stdlib string time wchar; do echo '#include "mac.h"' > "$h/$n.h"; done
-for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c"; do
+for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c" "oggetti mac/oggetti.m" "foundation mac/foundation.m"; do
     set -- $p
-    clang -target x86_64-apple-macos11 -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+    clang -target x86_64-apple-macos11 -fblocks -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
     ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $3 "$h/p.o" -o "bin/mac-$1-x86_64"
 done
 # Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra. Al linker basta sapere come si chiama `libc++`.
