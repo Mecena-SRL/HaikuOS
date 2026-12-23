@@ -111,6 +111,10 @@ macro_rules! send {
     ($o:expr, $s:literal $(, $a:expr)* => $r:ty) => {{ let f: unsafe extern "C" fn(usize, usize $(, hole!($a))*) -> $r = core::mem::transmute($crate::objc::objc_msgSend as *const ()); f($o, sel!($s) $(, $a)*) }};
     ($o:expr, $s:literal $(, $a:expr)*) => { send!($o, $s $(, $a)* => usize) };
 }
+/// Come `send!`, quando la risposta è più lunga di 16 byte (un rettangolo): la scrive in memoria chi risponde.
+macro_rules! ask {
+    ($o:expr, $s:literal $(, $a:expr)* => $r:ty) => {{ let f: unsafe extern "C" fn(usize, usize $(, hole!($a))*) -> $r = core::mem::transmute($crate::objc::objc_msgSend_stret as *const ()); f($o, sel!($s) $(, $a)*) }};
+}
 /// Una classe nostra, coi suoi metodi: `-` degli oggetti, `+` della classe. Quello che resta di un suo oggetto lo butta `dies`.
 macro_rules! class {
     ($n:ident $(: $up:ident)? $(, $f:literal $(dies $d:path)?)?; $($t:tt)*) => {

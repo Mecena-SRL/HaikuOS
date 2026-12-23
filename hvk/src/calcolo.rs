@@ -4,7 +4,7 @@
 //! ogni gruppo di descrittori, quanto si spostano quelli mobili, le costanti. Un descrittore è di [`DESCRITTORE`] parole.
 use crate::modulo::{Errore, Esito};
 use crate::programma::{Numero, Programma, Risorsa};
-use crate::traduci::{Memoria, Mondo};
+use crate::traduci::{Figura, Memoria, Mondo, Quale};
 use crate::{F, U};
 use alloc::collections::BTreeMap;
 use haiku_gpu::typed::{Buf, Shader, Writer};
@@ -16,7 +16,8 @@ pub const MOBILI: u32 = 16;
 pub const COSTANTI: u32 = 256;
 /// Parole della tavola: i gruppi (da che parola), gli spostamenti (byte), le costanti, uno zero e un pozzo per chi va fuori posto.
 pub const TAVOLA: u32 = GRUPPI + MOBILI + COSTANTI / 4 + 2;
-/// Parole di un descrittore. Quello di un buffer: da che byte comincia, quanti sono.
+/// Parole di un descrittore. Quello di un buffer: da che byte comincia, quanti sono. Quello di un'immagine: da che parola comincia chi la
+/// descrive, e due dopo da che parola comincia chi dice come leggerla.
 pub const DESCRITTORE: u32 = 4;
 
 #[derive(Clone, Debug, Default)]
@@ -35,15 +36,22 @@ pub(crate) struct Tavola<'a, 'l> {
     pub legami: &'l Legami,
 }
 impl<'a> Tavola<'a, '_> {
-    pub fn memoria(&self, r: &Risorsa, quale: Option<U<'a>>) -> Esito<Memoria<'a>> {
+    /// Da che parola comincia un descrittore, e quale spostamento gli si somma: ogni elemento di una fila ha il suo.
+    fn descrittore(&self, r: &Risorsa, quale: Quale<'a>) -> Esito<(U<'a>, Option<u32>)> {
         let (primo, mobile) = *self.legami.posti.get(&(r.gruppo, r.legame)).filter(|_| r.gruppo < GRUPPI).ok_or(Errore::Rotto("risorsa non legata"))?;
-        let gruppo = self.ferma.at(self.da + r.gruppo);
-        let d = gruppo + primo;
-        let d = quale.map_or(d, |q| d + q * DESCRITTORE);
+        let d = self.ferma.at(self.da + r.gruppo) + (primo + quale.fisso * DESCRITTORE);
+        Ok((quale.mobile.map_or(d, |q| d + q * DESCRITTORE), mobile.map(|m| GRUPPI + m + quale.fisso)))
+    }
+    pub fn memoria(&self, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>> {
+        let (d, mobile) = self.descrittore(r, quale)?;
+        let sposta = mobile.map(|m| self.ferma.at(quale.mobile.map_or(self.da, |q| self.da + q) + m));
         let da = self.ferma.at(d);
-        // Ogni elemento di una fila ha il suo spostamento.
-        let da = mobile.map_or(da, |m| da + self.ferma.at(quale.map_or(self.da + (GRUPPI + m), |q| self.da + (GRUPPI + m) + q)));
-        Ok(Memoria { ferma: self.ferma, viva: self.viva, da, lunga: self.ferma.at(d + 1) })
+        Ok(Memoria { ferma: self.ferma, viva: self.viva, da: sposta.map_or(da, |s| da + s), lunga: self.ferma.at(d + 1) })
+    }
+    /// Un'immagine (`pezzo` 0) o come leggerla (2).
+    pub fn figura(&self, r: &Risorsa, quale: Quale<'a>, pezzo: u32) -> Esito<Figura<'a>> {
+        let (d, _) = self.descrittore(r, quale)?;
+        Ok(Figura { ferma: self.ferma, viva: self.viva, posto: self.ferma.at(d + pezzo), nota: None })
     }
     pub fn zero(&self) -> Option<U<'a>> {
         self.legami.robusta.then(|| (self.da + (TAVOLA - 2)) << 2)
@@ -117,8 +125,14 @@ impl<'a> Mondo<'a> for Calcolo<'a, '_> {
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2] {
         [g.k(0.0); 2]
     }
-    fn memoria(&self, _: &'a Writer, r: &Risorsa, quale: Option<U<'a>>) -> Esito<Memoria<'a>> {
+    fn memoria(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>> {
         self.tavola.memoria(r, quale)
+    }
+    fn immagine(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
+        self.tavola.figura(r, quale, 0)
+    }
+    fn lettore(&self, _: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
+        self.tavola.figura(r, quale, 2)
     }
     fn costanti(&self, g: &'a Writer) -> Esito<Memoria<'a>> {
         Ok(self.tavola.costanti(g))

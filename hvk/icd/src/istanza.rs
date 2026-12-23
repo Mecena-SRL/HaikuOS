@@ -1,11 +1,14 @@
 //! L'istanza, la scheda come l'app la vede, e il dispositivo.
 use crate::coda::Coda;
+use crate::copie::Interno;
+use crate::immagini::Cassetti;
 use crate::lavoro::{Pagine, Processore};
 use crate::memoria::PAGINA;
 use crate::vk::*;
 use crate::{attaccata, butta, catena, di, elenca, elenca_con, nome, nuovo, Ali, CARICATORE};
-use haiku_gpu::hal::{Gpu, Mem, Part, Space};
+use haiku_gpu::hal::{Gpu, Mem, Part, Pipe, Space};
 use hvk::calcolo::{COSTANTI, GRUPPI, MOBILI};
+use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::sync::Mutex;
 
@@ -36,11 +39,13 @@ const DELLA_SCHEDA: &[(&str, u32)] = &[
     ("VK_KHR_external_memory", 1),
     ("VK_KHR_external_semaphore", 1),
     ("VK_KHR_get_memory_requirements2", 1),
+    ("VK_KHR_image_format_list", 1),
     ("VK_KHR_maintenance1", 2),
     ("VK_KHR_maintenance2", 1),
     ("VK_KHR_maintenance3", 1),
     ("VK_KHR_maintenance4", 2),
     ("VK_KHR_relaxed_block_layout", 1),
+    ("VK_KHR_sampler_mirror_clamp_to_edge", 3),
     ("VK_KHR_spirv_1_4", 1),
     ("VK_KHR_storage_buffer_storage_class", 1),
     ("VK_KHR_synchronization2", 1),
@@ -115,8 +120,16 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, f
     let f = &mut *f;
     for v in [
         &mut f.robustBufferAccess,
+        &mut f.imageCubeArray,
+        &mut f.shaderImageGatherExtended,
+        &mut f.shaderResourceMinLod,
+        &mut f.shaderStorageImageExtendedFormats,
+        &mut f.shaderStorageImageReadWithoutFormat,
+        &mut f.shaderStorageImageWriteWithoutFormat,
         &mut f.shaderUniformBufferArrayDynamicIndexing,
         &mut f.shaderStorageBufferArrayDynamicIndexing,
+        &mut f.shaderSampledImageArrayDynamicIndexing,
+        &mut f.shaderStorageImageArrayDynamicIndexing,
     ] {
         *v = VK_TRUE;
     }
@@ -151,6 +164,8 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceFeatures2(s: VkPhysicalDevice, 
     }
 }
 
+/// Il lato più lungo di un'immagine.
+pub const LATO: u32 = 16384;
 const FASI: u32 = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
 pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice, p: *mut VkPhysicalDeviceProperties) {
     p.write_bytes(0, 1);
@@ -158,7 +173,7 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceProperties(s: VkPhysicalDevice,
     (p.apiVersion, p.driverVersion, p.vendorID, p.deviceID, p.deviceType) = (VERSIONE, 1, MARCA, MODELLO, VK_PHYSICAL_DEVICE_TYPE_CPU);
     p.deviceName = nome("HaikuOS");
     p.pipelineCacheUUID = std::mem::transmute::<[u32; 4], [u8; 16]>(IMPRONTA);
-    let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, 16384);
+    let (memoria, molti, lato) = (di::<Scheda>(s as u64).memoria, 1 << 20, LATO);
     let campioni = VK_SAMPLE_COUNT_1_BIT;
     p.limits = VkPhysicalDeviceLimits {
         maxImageDimension1D: lato,
@@ -311,20 +326,6 @@ pub unsafe extern "system" fn vkGetPhysicalDeviceQueueFamilyProperties(_: VkPhys
 pub unsafe extern "system" fn vkGetPhysicalDeviceQueueFamilyProperties2(_: VkPhysicalDevice, n: *mut u32, p: *mut VkQueueFamilyProperties2) {
     elenca_con(1, n, p, |_, q| q.queueFamilyProperties = CODA);
 }
-pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalDevice, _: VkFormat, p: *mut VkFormatProperties) {
-    p.write_bytes(0, 1);
-}
-pub unsafe extern "system" fn vkGetPhysicalDeviceFormatProperties2(s: VkPhysicalDevice, f: VkFormat, p: *mut VkFormatProperties2) {
-    vkGetPhysicalDeviceFormatProperties(s, f, &mut (*p).formatProperties);
-}
-pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties(_: VkPhysicalDevice, _: VkFormat, _: VkImageType, _: VkImageTiling, _: VkImageUsageFlags, _: VkImageCreateFlags, p: *mut VkImageFormatProperties) -> VkResult {
-    p.write_bytes(0, 1);
-    VK_ERROR_FORMAT_NOT_SUPPORTED
-}
-pub unsafe extern "system" fn vkGetPhysicalDeviceImageFormatProperties2(s: VkPhysicalDevice, i: *const VkPhysicalDeviceImageFormatInfo2, p: *mut VkImageFormatProperties2) -> VkResult {
-    let i = &*i;
-    vkGetPhysicalDeviceImageFormatProperties(s, i.format, i.type_, i.tiling, i.usage, i.flags, &mut (*p).imageFormatProperties)
-}
 pub unsafe extern "system" fn vkGetPhysicalDeviceSparseImageFormatProperties(_: VkPhysicalDevice, _: VkFormat, _: VkImageType, _: VkSampleCountFlagBits, _: VkImageUsageFlags, _: VkImageTiling, n: *mut u32, _: *mut VkSparseImageFormatProperties) {
     *n = 0;
 }
@@ -353,6 +354,9 @@ pub struct Dispositivo {
     pub lunga: u64,
     pub pagine: Pagine,
     pub spazio: Mutex<Box<Space<8192>>>,
+    pub cassetti: Mutex<Cassetti>,
+    /// I programmi nostri già tradotti: copie, pulizie, ingrandimenti.
+    pub interni: Mutex<BTreeMap<Interno, Pipe>>,
     pub coda: Coda,
     filo: Option<std::thread::JoinHandle<()>>,
     /// L'app vuole che chi va fuori da un buffer non tocchi niente.
@@ -378,7 +382,7 @@ pub unsafe extern "system" fn vkCreateDevice(s: VkPhysicalDevice, i: *const VkDe
     let mut spazio = Box::new(Space::new(lunga));
     // La prima pagina resta vuota: lì porta un descrittore mai scritto.
     spazio.alloc(PAGINA, PAGINA);
-    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), coda: Coda::default(), filo: None, robusta });
+    let v = nuovo(Dispositivo { caricatore: CARICATORE, gpu, tutta, lunga, pagine, spazio: Mutex::new(spazio), cassetti: Mutex::default(), interni: Mutex::default(), coda: Coda::default(), filo: None, robusta });
     let filo = std::thread::Builder::new().name("hvk coda".into()).spawn(move || {
         let d = &*(v as *const Dispositivo);
         d.coda.gira(d);
