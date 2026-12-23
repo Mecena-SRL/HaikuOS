@@ -1,8 +1,10 @@
 //! PNG e APNG: tutti i tipi colore e profondità (1..16 bit), Adam7, palette, tRNS.
 //! La codifica sceglie da sé grigi/palette/RGB(A) e il filtro per riga.
-use super::{argb, check_dims, check_frames, u32be, zlib, Frame};
+use super::reel::{Film, Head, Step, Then};
+use super::{argb, u32be, zlib, Frame, Room, Shrink};
 use crate::{Error, Image, Result};
-use alloc::{vec, vec::Vec};
+use alloc::{borrow::Cow, vec, vec::Vec};
+use core::ops::Range;
 
 const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
@@ -17,24 +19,26 @@ struct Hdr {
     key: Option<[u16; 3]>,
 }
 
-/// Fotogramma APNG grezzo: controllo (fcTL) e dati compressi.
+/// Fotogramma APNG: controllo (fcTL) e dove stanno, nel file, i suoi dati compressi.
 struct Fc {
     w: u32,
     h: u32,
     x: u32,
     y: u32,
     delay_ms: u32,
-    dispose: u8,
-    blend: u8,
-    data: Vec<u8>,
+    then: Then,
+    blend: bool,
+    data: Vec<Range<usize>>,
 }
 
-struct Png {
+pub(crate) struct Png {
     h: Hdr,
-    idat: Vec<u8>,
+    /// Dove sta, nel file, l'immagine principale.
+    idat: Vec<Range<usize>>,
     /// Fotogrammi APNG; `default_in_anim` se l'IDAT è anche il primo fotogramma.
     frames: Vec<Fc>,
     default_in_anim: bool,
+    turns: u32,
 }
 
 fn parse(b: &[u8]) -> Result<Png> {
@@ -44,7 +48,7 @@ fn parse(b: &[u8]) -> Result<Png> {
     let mut p = 8;
     let mut hdr: Option<Hdr> = None;
     let (mut idat, mut frames) = (Vec::new(), Vec::<Fc>::new());
-    let (mut anim, mut default_in_anim, mut seen_idat) = (false, false, false);
+    let (mut turns, mut default_in_anim) = (None, false);
     loop {
         let len = u32be(b, p)? as usize;
         let ty = b.get(p + 4..p + 8).ok_or(Error::Eof)?;
@@ -52,6 +56,7 @@ fn parse(b: &[u8]) -> Result<Png> {
         if u32be(b, p + 8 + len)? != zlib::crc32(0, &b[p + 4..p + 8 + len]) {
             return Err(Error::Corrupt);
         }
+        let at = p + 8..p + 8 + len;
         p += 12 + len;
         match ty {
             b"IHDR" => {
@@ -59,7 +64,6 @@ fn parse(b: &[u8]) -> Result<Png> {
                     return Err(Error::Corrupt);
                 }
                 let (w, h, depth, ctype) = (u32be(d, 0)?, u32be(d, 4)?, d[8], d[9]);
-                check_dims(w, h)?;
                 let ok = match ctype {
                     0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
                     3 => matches!(depth, 1 | 2 | 4 | 8),
@@ -89,34 +93,29 @@ fn parse(b: &[u8]) -> Result<Png> {
                     _ => {}
                 }
             }
-            b"acTL" => anim = true,
-            b"fcTL" if anim => {
+            b"acTL" => turns = Some(u32be(d, 4)?),
+            b"fcTL" if turns.is_some() => {
                 if d.len() < 26 {
                     return Err(Error::Corrupt);
                 }
                 let (num, den) = (u16::from_be_bytes([d[20], d[21]]) as u32, u16::from_be_bytes([d[22], d[23]]) as u32);
                 let den = if den == 0 { 100 } else { den };
-                if !seen_idat {
-                    default_in_anim = true;
-                }
+                default_in_anim |= idat.is_empty();
                 frames.push(Fc {
                     w: u32be(d, 4)?,
                     h: u32be(d, 8)?,
                     x: u32be(d, 12)?,
                     y: u32be(d, 16)?,
                     delay_ms: num * 1000 / den,
-                    dispose: d[24],
-                    blend: d[25],
+                    then: [Then::Stay, Then::Clear, Then::Back].get(d[24] as usize).copied().unwrap_or(Then::Stay),
+                    blend: d[25] == 1,
                     data: Vec::new(),
                 });
             }
-            b"IDAT" => {
-                seen_idat = true;
-                idat.extend_from_slice(d);
-            }
-            b"fdAT" if anim => {
+            b"IDAT" => idat.push(at),
+            b"fdAT" if turns.is_some() => {
                 let f = frames.last_mut().ok_or(Error::Corrupt)?;
-                f.data.extend_from_slice(d.get(4..).ok_or(Error::Corrupt)?);
+                f.data.push((at.start + 4).min(at.end)..at.end);
             }
             b"IEND" => break,
             _ if ty[0] & 0x20 == 0 => return Err(Error::Unsupported), // critico sconosciuto
@@ -127,51 +126,47 @@ fn parse(b: &[u8]) -> Result<Png> {
     if h.ctype == 3 && h.pal.is_empty() || idat.is_empty() {
         return Err(Error::Corrupt);
     }
-    Ok(Png { h, idat, frames, default_in_anim })
+    Ok(Png { h, idat, frames, default_in_anim, turns: turns.unwrap_or(1) })
+}
+
+/// I pezzi `at` del file, uno dopo l'altro.
+fn join<'a>(b: &'a [u8], at: &[Range<usize>]) -> Cow<'a, [u8]> {
+    match at {
+        [r] => Cow::Borrowed(&b[r.clone()]),
+        _ => Cow::Owned(at.iter().flat_map(|r| &b[r.clone()]).copied().collect()),
+    }
 }
 
 /// Decodifica la sola immagine principale.
-pub fn decode(b: &[u8]) -> Result<Image> {
+pub(crate) fn decode(b: &[u8], room: Room) -> Result<Image> {
     let p = parse(b)?;
-    pixels(&p.h, p.h.w, p.h.h, &p.idat)
+    let whole = if p.idat.len() > 1 { b.len() as u64 } else { 0 };
+    let k = room.fit(p.h.w, p.h.h, |_, px| 4 * px + 40 * p.h.w as u64 + whole)?;
+    pixels(&p.h, p.h.w, p.h.h, &join(b, &p.idat), k)
 }
 
-/// Decodifica tutti i fotogrammi APNG composti sulla tela (o l'unica immagine).
-pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
+/// Un APNG, da guardare un fotogramma per volta.
+pub(crate) fn open(b: &[u8]) -> Result<Head> {
     let p = parse(b)?;
     if p.frames.is_empty() {
-        return Ok(vec![Frame { img: pixels(&p.h, p.h.w, p.h.h, &p.idat)?, delay_ms: 0 }]);
+        return Err(Error::Format);
     }
-    let (cw, ch) = (p.h.w, p.h.h);
-    check_frames(p.frames.len(), cw, ch)?;
-    let mut canvas = Image { w: cw, h: ch, px: vec![0; (cw * ch) as usize] };
-    let mut out = Vec::with_capacity(p.frames.len());
-    for (i, f) in p.frames.iter().enumerate() {
-        if f.w == 0 || f.h == 0 || f.x.checked_add(f.w).is_none_or(|r| r > cw) || f.y.checked_add(f.h).is_none_or(|r| r > ch) {
+    Ok(Head { w: p.h.w, h: p.h.h, turns: p.turns, start: 0, film: Film::Png(p) })
+}
+
+impl Png {
+    /// Il fotogramma `i`, che passa al prossimo.
+    pub fn step(&self, b: &[u8], i: &mut usize) -> Result<Option<Step>> {
+        let Some(f) = self.frames.get(*i) else { return Ok(None) };
+        let fits = |at: u32, len: u32, most: u32| len > 0 && at.checked_add(len).is_some_and(|e| e <= most);
+        if !fits(f.x, f.w, self.h.w) || !fits(f.y, f.h, self.h.h) {
             return Err(Error::Corrupt);
         }
-        let data = if i == 0 && p.default_in_anim { &p.idat } else { &f.data };
-        let sub = pixels(&p.h, f.w, f.h, data)?;
-        let saved = if f.dispose == 2 { Some(canvas.px.clone()) } else { None };
-        for y in 0..f.h {
-            for x in 0..f.w {
-                let s = sub.px[(y * f.w + x) as usize];
-                let d = &mut canvas.px[((f.y + y) * cw + f.x + x) as usize];
-                *d = if f.blend == 1 { over(s, *d) } else { s };
-            }
-        }
-        out.push(Frame { img: canvas.clone(), delay_ms: f.delay_ms });
-        match (f.dispose, saved) {
-            (2, Some(px)) if i > 0 => canvas.px = px,
-            (1, _) | (2, _) => {
-                for y in f.y..f.y + f.h {
-                    canvas.px[(y * cw + f.x) as usize..(y * cw + f.x + f.w) as usize].fill(0);
-                }
-            }
-            _ => {}
-        }
+        let data = if *i == 0 && self.default_in_anim { &self.idat } else { &f.data };
+        let img = pixels(&self.h, f.w, f.h, &join(b, data), 0)?;
+        *i += 1;
+        Ok(Some(Step { img, x: f.x, y: f.y, blend: f.blend, ms: f.delay_ms, then: f.then }))
     }
-    Ok(out)
 }
 
 /// Composizione "source over" non premoltiplicata.
@@ -189,69 +184,88 @@ pub(crate) fn over(s: u32, d: u32) -> u32 {
     a << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
-/// Decomprime, defiltra (anche Adam7) e converte in ARGB un'immagine w×h.
-fn pixels(h: &Hdr, w: u32, hh: u32, z: &[u8]) -> Result<Image> {
-    let ch = [1, 0, 3, 1, 2, 0, 4][h.ctype as usize];
-    let bits = ch * h.depth as usize;
-    let bpp = bits.div_ceil(8);
-    let rowlen = |w: usize| (w * bits).div_ceil(8);
-    let (w, hh) = (w as usize, hh as usize);
+/// Un'immagine w×h dimezzata `k` volte: ogni riga si defiltra e si converte in ARGB appena decompressa.
+fn pixels(h: &Hdr, w: u32, hh: u32, z: &[u8], k: u32) -> Result<Image> {
+    let bits = [1, 0, 3, 1, 2, 0, 4][h.ctype as usize] * h.depth as usize;
+    // giri dell'Adam7: prima colonna e riga, e ogni quante
     const ADAM: [(usize, usize, usize, usize); 7] =
         [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
-    let passes: &[(usize, usize, usize, usize)] = if h.interlace { &ADAM } else { &[(0, 0, 1, 1)] };
-    let size: usize = passes
-        .iter()
-        .map(|&(x0, y0, dx, dy)| {
-            let (pw, ph) = ((w + dx - 1 - x0) / dx, (hh + dy - 1 - y0) / dy);
-            if pw == 0 { 0 } else { ph * (rowlen(pw) + 1) }
-        })
-        .sum();
-    let raw = zlib::decompress(z, size)?;
-    if raw.len() < size {
-        return Err(Error::Eof);
-    }
-    let mut img = Image { w: w as u32, h: hh as u32, px: vec![0; w * hh] };
-    let mut off = 0;
-    for &(x0, y0, dx, dy) in passes {
-        let (pw, ph) = ((w + dx - 1 - x0) / dx, (hh + dy - 1 - y0) / dy);
-        if pw == 0 || ph == 0 {
-            continue;
-        }
-        let rl = rowlen(pw);
-        let mut prev = vec![0u8; rl];
-        let mut cur = vec![0u8; rl];
-        for r in 0..ph {
-            let ft = raw[off];
-            cur.copy_from_slice(&raw[off + 1..off + 1 + rl]);
-            off += rl + 1;
-            unfilter(ft, &mut cur, &prev, bpp)?;
-            let y = y0 + r * dy;
-            for i in 0..pw {
-                img.px[y * w + x0 + i * dx] = sample(h, &cur, i);
+    let passes: &[_] = if h.interlace { &ADAM } else { &[(0, 0, 1, 1)] };
+    let mut rows = passes.iter().flat_map(|&(x0, y0, dx, dy)| {
+        let n = (w as usize + dx - 1 - x0) / dx;
+        (y0..if n > 0 { hh as usize } else { 0 }).step_by(dy).map(move |y| (x0, dx, n, y, y == y0))
+    });
+    let (mut now, mut cur, mut prev, mut line) = (rows.next(), Vec::new(), Vec::new(), Vec::new());
+    let mut out = Shrink::new(w, hh, k);
+    let end = zlib::decompress_to(z, usize::MAX, &mut |mut d| {
+        while let Some((x0, dx, n, y, first)) = now {
+            // il primo byte dice il filtro
+            let len = (n * bits).div_ceil(8) + 1;
+            let (a, b) = d.split_at(d.len().min(len - cur.len()));
+            cur.extend_from_slice(a);
+            if cur.len() < len {
+                return Ok(());
+            }
+            d = b;
+            if first {
+                prev.clear();
+                prev.resize(len, 0);
+            }
+            unfilter(&mut cur, &prev, bits.div_ceil(8))?;
+            line.clear();
+            argb_row(h, &cur[1..], n, &mut line);
+            if h.interlace {
+                line.iter().enumerate().for_each(|(i, &p)| out.dot(x0 + i * dx, y, p));
+            } else {
+                out.row(&line);
             }
             core::mem::swap(&mut prev, &mut cur);
+            cur.clear();
+            now = rows.next();
         }
+        Err(Error::Corrupt) // le righe ci sono tutte: quel che resta non serve
+    });
+    match now {
+        Some(_) => Err(end.err().unwrap_or(Error::Eof)),
+        None => Ok(out.done()),
     }
-    Ok(img)
 }
 
-fn unfilter(ft: u8, cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<()> {
-    let n = cur.len();
+/// Rimette a posto una riga (il primo byte è il filtro), data quella sopra.
+fn unfilter(row: &mut [u8], above: &[u8], bpp: usize) -> Result<()> {
+    let (ft, cur, up) = (row[0], &mut row[1..], &above[1..]);
+    match bpp {
+        1 => undo::<1>(ft, cur, up),
+        2 => undo::<2>(ft, cur, up),
+        3 => undo::<3>(ft, cur, up),
+        4 => undo::<4>(ft, cur, up),
+        6 => undo::<6>(ft, cur, up),
+        _ => undo::<8>(ft, cur, up),
+    }
+}
+
+fn undo<const B: usize>(ft: u8, cur: &mut [u8], up: &[u8]) -> Result<()> {
     match ft {
         0 => {}
-        1 => (bpp..n).for_each(|i| cur[i] = cur[i].wrapping_add(cur[i - bpp])),
-        2 => (0..n).for_each(|i| cur[i] = cur[i].wrapping_add(prev[i])),
-        3 => (0..n).for_each(|i| {
-            let a = if i >= bpp { cur[i - bpp] as u16 } else { 0 };
-            cur[i] = cur[i].wrapping_add(((a + prev[i] as u16) / 2) as u8)
-        }),
-        4 => (0..n).for_each(|i| {
-            let (a, c) = if i >= bpp { (cur[i - bpp], prev[i - bpp]) } else { (0, 0) };
-            cur[i] = cur[i].wrapping_add(paeth(a, prev[i], c))
-        }),
+        1 => add::<B>(cur, up, |a, _, _| a),
+        2 => cur.iter_mut().zip(up).for_each(|(x, b)| *x = x.wrapping_add(*b)),
+        3 => add::<B>(cur, up, |a, b, _| ((a as u16 + b as u16) / 2) as u8),
+        4 => add::<B>(cur, up, paeth),
         _ => return Err(Error::Corrupt),
     }
     Ok(())
+}
+
+/// Somma a ogni byte la previsione, dai byte a sinistra, sopra e sopra a sinistra dello stesso canale.
+#[inline(always)]
+fn add<const B: usize>(cur: &mut [u8], up: &[u8], guess: impl Fn(u8, u8, u8) -> u8) {
+    let (mut a, mut c) = ([0; B], [0; B]);
+    for (x, b) in cur.chunks_exact_mut(B).zip(up.chunks_exact(B)) {
+        for k in 0..B {
+            x[k] = x[k].wrapping_add(guess(a[k], b[k], c[k]));
+            (a[k], c[k]) = (x[k], b[k]);
+        }
+    }
 }
 
 #[inline]
@@ -261,7 +275,15 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
 }
 
-/// Pixel `x` di una riga defiltrata, in ARGB.
+/// Gli `n` pixel di una riga defiltrata, in ARGB.
+fn argb_row(h: &Hdr, row: &[u8], n: usize, out: &mut Vec<u32>) {
+    match (h.ctype, h.depth, h.key) {
+        (2, 8, None) => out.extend(row.chunks_exact(3).map(|c| argb(255, c[0], c[1], c[2]))),
+        (6, 8, _) => out.extend(row.chunks_exact(4).map(|c| argb(c[3], c[0], c[1], c[2]))),
+        _ => out.extend((0..n).map(|x| sample(h, row, x))),
+    }
+}
+
 #[inline]
 fn sample(h: &Hdr, row: &[u8], x: usize) -> u32 {
     let d = h.depth as usize;
@@ -501,6 +523,7 @@ pub fn encode_frames(frames: &[Frame], quality: u8) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::{decode, decode_frames};
     use crate::image::testutil::{maxdiff, pattern};
 
     #[test]

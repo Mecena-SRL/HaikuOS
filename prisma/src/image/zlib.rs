@@ -6,26 +6,39 @@ use alloc::{vec, vec::Vec};
 
 // ---------------------------------------------------------------- checksum
 
-const fn crc_table() -> [u32; 256] {
-    let mut t = [0u32; 256];
+/// Le tabelle dopo la prima valgono per un byte seguito da 1, 2 o 3 zeri: si va a 4 byte per volta.
+const fn crc_table() -> [[u32; 256]; 4] {
+    let mut t = [[0u32; 256]; 4];
     let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[i] = c;
+    while i < 1024 {
+        let (k, b) = (i / 256, i % 256);
+        t[k][b] = if k > 0 {
+            let c = t[k - 1][b];
+            t[0][(c & 0xFF) as usize] ^ c >> 8
+        } else {
+            let (mut c, mut n) = (b as u32, 0);
+            while n < 8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ c >> 1 } else { c >> 1 };
+                n += 1;
+            }
+            c
+        };
         i += 1;
     }
     t
 }
-static CRC: [u32; 256] = crc_table();
+static CRC: [[u32; 256]; 4] = crc_table();
 
 /// CRC-32 (PNG, zip) continuando da `crc` (0 all'inizio).
 pub fn crc32(crc: u32, data: &[u8]) -> u32 {
-    !data.iter().fold(!crc, |c, &b| CRC[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+    let words = data.chunks_exact(4);
+    let rest = words.remainder();
+    let at = |k: usize, c: u32| CRC[k][(c & 0xFF) as usize];
+    let c = words.fold(!crc, |c, w| {
+        let c = c ^ u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        at(3, c) ^ at(2, c >> 8) ^ at(1, c >> 16) ^ at(0, c >> 24)
+    });
+    !rest.iter().fold(c, |c, &b| at(0, c ^ b as u32) ^ c >> 8)
 }
 
 /// Adler-32 (zlib) continuando da `a` (1 all'inizio).
@@ -58,6 +71,13 @@ impl<'a> Bits<'a> {
     }
     #[inline]
     fn fill(&mut self) {
+        if let Some(d) = self.d.get(self.pos..self.pos + 8) {
+            // tutti in un colpo: i bit di troppo si rileggeranno uguali
+            self.buf |= u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]) << self.n;
+            self.pos += (63 - self.n as usize) / 8;
+            self.n |= 56;
+            return;
+        }
         while self.n <= 56 {
             let b = self.d.get(self.pos).copied().unwrap_or(0);
             self.buf |= (b as u64) << self.n;
@@ -220,15 +240,70 @@ fn fixed_lens() -> ([u8; 288], [u8; 30]) {
     (l, [5u8; 30])
 }
 
+/// Quanto può essere lontano quello che un flusso deflate richiama.
+const BACK: usize = 32 << 10;
+
+/// Byte che escono: tutti in `v`, oppure solo gli ultimi, se c'è chi li prende via via.
+struct Flow<'a> {
+    v: Vec<u8>,
+    /// Oltre questa lunghezza di `v` si passa da `full`.
+    top: usize,
+    /// Byte che possono ancora uscire oltre a quelli in `v`.
+    left: usize,
+    /// Quanti di `v` sono già stati dati a `to`.
+    sent: usize,
+    to: Option<&'a mut dyn FnMut(&[u8]) -> Result<()>>,
+}
+
+impl<'a> Flow<'a> {
+    /// In coda a `v`, lungo al più `max`.
+    fn whole(v: Vec<u8>, max: usize) -> Flow<'a> {
+        Flow { v, top: max, left: 0, sent: 0, to: None }
+    }
+
+    /// `v` è arrivato al tetto: errore, o si danno via i byte nuovi e restano gli ultimi.
+    #[cold]
+    fn full(&mut self) -> Result<()> {
+        if self.to.is_none() || self.v.len() - self.top > self.left {
+            return Err(Error::Corrupt);
+        }
+        self.give()?;
+        let gone = self.v.len() - BACK;
+        self.v.drain(..gone);
+        self.sent = BACK;
+        // `top` + `left` è quanto può ancora diventare lungo `v`
+        let most = self.top + self.left - gone;
+        self.top = most.min(4 * BACK);
+        self.left = most - self.top;
+        Ok(())
+    }
+
+    fn give(&mut self) -> Result<()> {
+        match &mut self.to {
+            Some(to) => to(&self.v[self.sent..]),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Decomprime un flusso deflate grezzo di al più `max` byte (oltre: `Corrupt`,
 /// niente bombe di decompressione).
 pub fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>> {
-    inflate_at(data, max).map(|(v, _)| v)
+    let mut out = Vec::with_capacity(max.min(data.len().saturating_mul(4)));
+    inflate_after(&mut out, data, max)?;
+    Ok(out)
 }
 
-/// Come `inflate`, restituisce anche i byte consumati.
-fn inflate_at(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)> {
-    let mut out = Vec::with_capacity(max.min(data.len().saturating_mul(4)));
+/// Come `inflate`, in coda a `out`: il flusso può richiamare quello che c'è già, e `max` è la lunghezza
+/// finale. Restituisce i byte consumati.
+pub fn inflate_after(out: &mut Vec<u8>, data: &[u8], max: usize) -> Result<usize> {
+    let mut o = Flow::whole(core::mem::take(out), max);
+    let n = run(data, &mut o);
+    *out = o.v;
+    n
+}
+
+fn run(data: &[u8], out: &mut Flow) -> Result<usize> {
     let mut b = Bits::new(data);
     loop {
         let last = b.get(1);
@@ -240,16 +315,12 @@ fn inflate_at(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)> {
                 if len != !u16::from_le_bytes([h[2], h[3]]) {
                     return Err(Error::Corrupt);
                 }
-                let s = data.get(p + 4..p + 4 + len as usize).ok_or(Error::Eof)?;
-                if out.len() + s.len() > max {
-                    return Err(Error::Corrupt);
-                }
-                out.extend_from_slice(s);
+                out.v.extend_from_slice(data.get(p + 4..p + 4 + len as usize).ok_or(Error::Eof)?);
                 b.seek(p + 4 + len as usize);
             }
             1 => {
                 let (l, d) = fixed_lens();
-                block(&mut b, &mut out, &Huff::new(&l)?, &Huff::new(&d)?, max)?;
+                block(&mut b, out, &Huff::new(&l)?, &Huff::new(&d)?)?;
             }
             2 => {
                 let hlit = b.get(5) as usize + 257;
@@ -280,30 +351,31 @@ fn inflate_at(data: &[u8], max: usize) -> Result<(Vec<u8>, usize)> {
                 if lens[256] == 0 {
                     return Err(Error::Corrupt);
                 }
-                block(&mut b, &mut out, &Huff::new(&lens[..hlit])?, &Huff::new(&lens[hlit..])?, max)?;
+                block(&mut b, out, &Huff::new(&lens[..hlit])?, &Huff::new(&lens[hlit..])?)?;
             }
             _ => return Err(Error::Corrupt),
         }
         if b.over() {
             return Err(Error::Eof);
         }
-        if out.len() > max {
-            return Err(Error::Corrupt);
+        if out.v.len() > out.top {
+            out.full()?;
         }
         if last == 1 {
-            return Ok((out, b.align()));
+            return Ok(b.align());
         }
     }
 }
 
-fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff, max: usize) -> Result<()> {
+fn block(b: &mut Bits, o: &mut Flow, lit: &Huff, dist: &Huff) -> Result<()> {
     loop {
         if b.over() {
             return Err(Error::Eof);
         }
-        if out.len() > max {
-            return Err(Error::Corrupt);
+        if o.v.len() > o.top {
+            o.full()?;
         }
+        let out = &mut o.v;
         let s = lit.read(b)? as usize;
         if s < 256 {
             out.push(s as u8);
@@ -333,20 +405,46 @@ fn block(b: &mut Bits, out: &mut Vec<u8>, lit: &Huff, dist: &Huff, max: usize) -
     }
 }
 
-/// Decomprime un flusso zlib (al più `max` byte) verificando l'Adler-32.
-pub fn decompress(data: &[u8], max: usize) -> Result<Vec<u8>> {
+/// Il flusso deflate dentro un involucro zlib, letta l'intestazione.
+fn body(data: &[u8]) -> Result<&[u8]> {
     if data.len() < 6 || data[0] & 15 != 8 || !(data[0] as u16 * 256 + data[1] as u16).is_multiple_of(31) {
         return Err(Error::Format);
     }
     if data[1] & 0x20 != 0 {
         return Err(Error::Unsupported); // dizionario preimpostato
     }
-    let (out, n) = inflate_at(&data[2..], max)?;
-    let a = data.get(2 + n..6 + n).ok_or(Error::Eof)?;
-    if u32::from_be_bytes([a[0], a[1], a[2], a[3]]) != adler32(1, &out) {
-        return Err(Error::Corrupt);
-    }
+    Ok(&data[2..])
+}
+
+/// L'Adler-32 dopo `n` byte di flusso è `sum`?
+fn sealed(body: &[u8], n: usize, sum: u32) -> Result<()> {
+    let a = body.get(n..n + 4).ok_or(Error::Eof)?;
+    if u32::from_be_bytes([a[0], a[1], a[2], a[3]]) == sum { Ok(()) } else { Err(Error::Corrupt) }
+}
+
+/// Decomprime un flusso zlib (al più `max` byte) verificando l'Adler-32.
+pub fn decompress(data: &[u8], max: usize) -> Result<Vec<u8>> {
+    let d = body(data)?;
+    let mut out = Vec::with_capacity(max.min(data.len().saturating_mul(4)));
+    let n = inflate_after(&mut out, d, max)?;
+    sealed(d, n, adler32(1, &out))?;
     Ok(out)
+}
+
+/// Come `decompress`, ma i byte passano a `to` un pezzo per volta: in memoria restano solo gli ultimi.
+pub fn decompress_to(data: &[u8], max: usize, to: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let d = body(data)?;
+    let mut sum = 1;
+    let mut to = |b: &[u8]| {
+        sum = adler32(sum, b);
+        to(b)
+    };
+    let top = max.min(4 * BACK);
+    let mut o = Flow { v: Vec::with_capacity(top + 64 + 65536), top, left: max - top, sent: 0, to: Some(&mut to) };
+    let n = run(d, &mut o)?;
+    o.give()?;
+    drop(o);
+    sealed(d, n, sum)
 }
 
 // ---------------------------------------------------------------- bit writer

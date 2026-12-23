@@ -2,61 +2,61 @@
 //! sottrazione del verde, palette con impacchettamento), cache colori, codici
 //! prefisso multipli. Lossy: il VP8 di `hvideo`, coi colori di libwebp, e il canale
 //! alfa (ALPH). Animazioni di tutti e due.
-use super::{check_dims, check_frames, png::over, u32le, zlib::{Bits, Huff}, Frame, MAX_PX};
+use super::reel::{Film, Head, Step, Then};
+use super::{shrink, u16le, u32le, zlib::{Bits, Huff}, Reel, Room};
 use crate::{video::Shot, Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
 /// Primo (o unico) fotogramma.
-pub fn decode(b: &[u8]) -> Result<Image> {
-    Ok(frames(b, true)?.swap_remove(0).img)
+pub(crate) fn decode(b: &[u8], room: Room) -> Result<Image> {
+    match still(b.get(12..).ok_or(Error::Format)?, room)? {
+        Some(img) => Ok(img),
+        None => Reel::first(b, room),
+    }
 }
 
-/// Tutti i fotogrammi (animazioni ANMF composte sulla tela).
-pub fn decode_frames(b: &[u8]) -> Result<Vec<Frame>> {
-    frames(b, false)
-}
-
-/// Sotto-chunk RIFF: (fourcc, dati).
-fn chunks(mut d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    core::iter::from_fn(move || {
-        let len = u32le(d, 4).ok()? as usize;
-        let id = d.get(..4)?;
-        let data = d.get(8..8 + len)?;
-        d = d.get(8 + len + (len & 1)..).unwrap_or(&[]);
-        Some((id, data))
-    })
+/// Il pezzo RIFF a `p`, che passa al prossimo: (fourcc, dati).
+fn chunk<'a>(b: &'a [u8], p: &mut usize) -> Option<(&'a [u8], &'a [u8])> {
+    let d = b.get(*p..)?;
+    let len = u32le(d, 4).ok()? as usize;
+    let data = d[8..].get(..len)?;
+    *p += 8 + len + (len & 1);
+    Some((&d[..4], data))
 }
 
 fn u24(d: &[u8], i: usize) -> Result<u32> {
     d.get(i..i + 3).map(|s| s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16).ok_or(Error::Eof)
 }
 
-/// L'immagine fra i sotto-chunk `d`, se c'è, con al più `max` pixel.
-fn still(d: &[u8], max: u64) -> Result<Option<Image>> {
-    let mut alph = None;
-    for (id, c) in chunks(d) {
+/// L'immagine fra i pezzi di `d`, se c'è.
+fn still(d: &[u8], room: Room) -> Result<Option<Image>> {
+    let (mut alph, mut p) = (None, 0);
+    while let Some((id, c)) = chunk(d, &mut p) {
         match id {
             b"ALPH" => alph = Some(c),
-            b"VP8L" => return vp8l(c, max).map(Some),
-            b"VP8 " => return lossy(c, alph, max).map(Some),
+            b"VP8L" => return vp8l(c, room).map(Some),
+            b"VP8 " => return lossy(c, alph, room).map(Some),
             _ => {}
         }
     }
     Ok(None)
 }
 
-fn lossy(d: &[u8], alph: Option<&[u8]>, max: u64) -> Result<Image> {
+fn lossy(d: &[u8], alph: Option<&[u8]>, room: Room) -> Result<Image> {
     // solo fotogrammi chiave
     if d.first().ok_or(Error::Eof)? & 1 != 0 {
         return Err(Error::Unsupported);
     }
-    let f = hvideo::vp8::Decoder::new(max as usize).decode(d)?.ok_or(Error::Corrupt)?;
-    let (w, h) = (f.w, f.h);
-    let mut img = Shot::Film(f).image(w as u32, h as u32);
-    if let Some(a) = alph {
-        img.px.iter_mut().zip(alpha(a, w, h)?).for_each(|(p, a)| *p = *p & 0xFF_FFFF | (a as u32) << 24);
-    }
-    Ok(img)
+    let (w, h) = (u16le(d, 6)? as u32 & 0x3FFF, u16le(d, 8)? as u32 & 0x3FFF);
+    let all = w as u64 * h as u64;
+    let k = room.fit(w, h, |k, px| 2 * all + 4 * px + if alph.is_some() { 5 * all + if k > 0 { 4 * all } else { 0 } } else { 0 })?;
+    let f = hvideo::vp8::Decoder::new(all as usize).decode(d)?.ok_or(Error::Corrupt)?;
+    let Some(a) = alph else {
+        return Ok(Shot::Film(f).image(w.div_ceil(1 << k), h.div_ceil(1 << k)));
+    };
+    let mut img = Shot::Film(f).image(w, h);
+    img.px.iter_mut().zip(alpha(a, w as usize, h as usize)?).for_each(|(p, a)| *p = *p & 0xFF_FFFF | (a as u32) << 24);
+    Ok(shrink(img, k))
 }
 
 /// Alfa: grezza o VP8L (canale verde), poi filtro inverso (orizzontale, verticale, gradiente).
@@ -87,53 +87,42 @@ fn alpha(a: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
-    if b.get(..4) != Some(b"RIFF") || b.get(8..12) != Some(b"WEBP") {
-        return Err(Error::Format);
-    }
-    let body = &b[12..b.len().min(8 + u32le(b, 4)? as usize).max(12)];
-    if let Some(img) = still(body, MAX_PX)? {
-        return Ok(vec![Frame { img, delay_ms: 0 }]);
-    }
-    let (mut canvas, mut out) = (None::<Image>, Vec::new());
-    for (id, d) in chunks(body) {
-        match id {
-            b"VP8X" => {
-                let (w, h) = (u24(d, 4)? + 1, u24(d, 7)? + 1);
-                check_dims(w, h)?;
-                canvas = Some(Image { w, h, px: vec![0; (w * h) as usize] });
+/// Un'animazione, da guardare un fotogramma per volta.
+pub(crate) fn open(b: &[u8]) -> Result<Head> {
+    let (mut size, mut turns, mut p) = (None, 1, 12);
+    loop {
+        let start = p;
+        match chunk(b, &mut p).ok_or(Error::Format)? {
+            (b"VP8X", d) => size = Some((u24(d, 4)? + 1, u24(d, 7)? + 1)),
+            (b"ANIM", d) => turns = u16le(d, 4)? as u32,
+            (b"ANMF", _) => {
+                let (w, h) = size.ok_or(Error::Corrupt)?;
+                return Ok(Head { w, h, turns, film: Film::WebP, start });
             }
-            b"ANMF" => {
-                let c = canvas.as_mut().ok_or(Error::Corrupt)?;
-                check_frames(out.len() + 1, c.w, c.h)?;
-                let (fx, fy, fw, fh) = (u24(d, 0)? * 2, u24(d, 3)? * 2, u24(d, 6)? + 1, u24(d, 9)? + 1);
-                let (dur, flags) = (u24(d, 12)?, *d.get(15).ok_or(Error::Eof)?);
-                // La misura si guarda prima di decodificare: un fotogramma che mente non prende altra memoria.
-                if fx + fw > c.w || fy + fh > c.h {
-                    return Err(Error::Corrupt);
-                }
-                let f = still(&d[16..], fw as u64 * fh as u64)?.filter(|f| (f.w, f.h) == (fw, fh)).ok_or(Error::Corrupt)?;
-                for y in 0..fh {
-                    for x in 0..fw {
-                        let s = f.px[(y * fw + x) as usize];
-                        let o = &mut c.px[((fy + y) * c.w + fx + x) as usize];
-                        *o = if flags & 2 != 0 { s } else { over(s, *o) };
-                    }
-                }
-                if first_only {
-                    return Ok(vec![Frame { img: canvas.take().unwrap(), delay_ms: dur }]);
-                }
-                out.push(Frame { img: c.clone(), delay_ms: dur });
-                if flags & 1 != 0 {
-                    for y in fy..fy + fh {
-                        c.px[(y * c.w + fx) as usize..(y * c.w + fx + fw) as usize].fill(0);
-                    }
-                }
-            }
+            (b"VP8 " | b"VP8L", _) => return Err(Error::Format),
             _ => {}
         }
     }
-    if out.is_empty() { Err(Error::Corrupt) } else { Ok(out) }
+}
+
+/// Il prossimo fotogramma da `p`, su una tela `w`×`h`.
+pub(crate) fn step(b: &[u8], p: &mut usize, (w, h): (u32, u32)) -> Result<Option<Step>> {
+    while let Some((id, d)) = chunk(b, p) {
+        if id != b"ANMF" {
+            continue;
+        }
+        let (x, y, fw, fh) = (u24(d, 0)? * 2, u24(d, 3)? * 2, u24(d, 6)? + 1, u24(d, 9)? + 1);
+        let (ms, flags) = (u24(d, 12)?, *d.get(15).ok_or(Error::Eof)?);
+        // La misura si guarda prima di decodificare: un fotogramma che mente non prende altra memoria.
+        if x + fw > w || y + fh > h {
+            return Err(Error::Corrupt);
+        }
+        let room = Room { px: fw as u64 * fh as u64, ..Room::WHOLE };
+        let img = still(&d[16..], room)?.filter(|f| (f.w, f.h) == (fw, fh)).ok_or(Error::Corrupt)?;
+        let then = if flags & 1 != 0 { Then::Clear } else { Then::Stay };
+        return Ok(Some(Step { img, x, y, blend: flags & 2 == 0, ms, then }));
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------- VP8L
@@ -147,7 +136,7 @@ enum Tr {
 }
 
 /// Decodifica un flusso VP8L.
-fn vp8l(d: &[u8], max: u64) -> Result<Image> {
+fn vp8l(d: &[u8], room: Room) -> Result<Image> {
     if d.first() != Some(&0x2F) {
         return Err(Error::Format);
     }
@@ -157,11 +146,8 @@ fn vp8l(d: &[u8], max: u64) -> Result<Image> {
     if b.get(3) != 0 {
         return Err(Error::Unsupported);
     }
-    check_dims(w, h)?;
-    if w as u64 * h as u64 > max {
-        return Err(Error::Corrupt);
-    }
-    Ok(Image { w, h, px: argb(&mut b, w as usize, h as usize)? })
+    let k = room.fit(w, h, |k, px| 9 * w as u64 * h as u64 + if k > 0 { 4 * px } else { 0 })?;
+    Ok(shrink(Image { w, h, px: argb(&mut b, w as usize, h as usize)? }, k))
 }
 
 /// I pixel di un flusso VP8L senza la sua intestazione.
@@ -456,7 +442,7 @@ fn image(b: &mut Bits, w: usize, h: usize, main: bool) -> Result<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::image::{decode, decode_frames};
     use crate::image::testutil::maxdiff;
 
     #[test]

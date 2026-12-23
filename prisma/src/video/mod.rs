@@ -120,7 +120,7 @@ impl Shot {
 /// Un fotogramma Motion-JPEG (AVI "MJPG", QuickTime "jpeg"): un JPEG intero,
 /// spesso senza tabelle Huffman (si usano quelle standard).
 pub fn mjpeg(b: &[u8]) -> Result<Image> {
-    image::jpeg::decode(b)
+    image::jpeg::decode(b, image::Room::WHOLE)
 }
 
 /// GIF, APNG o WebP animati come video: fotogrammi interi della tela con durata.
