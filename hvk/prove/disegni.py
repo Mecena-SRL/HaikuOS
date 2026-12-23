@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Disegni a caso sul Vulkan di Mesa e sul nostro: formati, vertici, numeri che passano ai pixel, profondità, mescolanze, comandi.
+
+  disegni.py SEME QUANTI     con uno solo che non torna fa vedere i programmi e i primi pixel diversi
+
+Prima `vkapi.sh`, che compila la libreria. Vuole glslang-tools, libvulkan-dev, mesa-vulkan-drivers, numpy."""
+import random, sys, numpy as np, vulkan as vk
+from immagini import COLORI, FONDI, Figura, GENERALE, MEM, U, aspetti, casuali, finezza, genere, numeri, pezzo
+V, P = vk.VK_SHADER_STAGE_VERTEX_BIT, vk.VK_SHADER_STAGE_FRAGMENT_BIT
+DATI = MEM | vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+VERTICI = [f for f, (n, c) in vk.FORMATI.items() if 'BLOCK' not in f and 'PLANE' not in f and all(k in 'RGBA' and b < 64 for k, b, _ in c) and all(x not in f for x in ('X6', 'X4', '420', '422', 'SRGB', 'E5B9', 'BOOL', 'A1B5'))]  # di A1B5G5R5 Mesa legge un verde sempre a zero
+
+class Insieme:
+    def __init__(s, schede):
+        p = {f: [vk.vkGetPhysicalDeviceFormatProperties(d.fisica, getattr(vk, f)) for d in schede] for f in dict.fromkeys(COLORI + FONDI + VERTICI)}; b = lambda n: getattr(vk, f'VK_FORMAT_FEATURE_{n}_BIT')
+        tutti = lambda n, campo='optimalTilingFeatures': [f for f, v in p.items() if all(getattr(v, campo) & b(n) for v in v)]
+        s.colori, s.miscele, s.fondi, s.vertici = tutti('COLOR_ATTACHMENT'), tutti('COLOR_ATTACHMENT_BLEND'), tutti('DEPTH_STENCIL_ATTACHMENT'), [f for f in tutti('VERTEX_BUFFER', 'bufferFeatures') if f in VERTICI]
+
+XYZW = 'xyzw'
+def tipo(q, n): return f'{q}vec{n}' if n > 1 else {'': 'float', 'u': 'uint', 'i': 'int'}[q]
+def pezzi(nome, n): return [f'{nome}.{XYZW[k]}' for k in range(n)] if n > 1 else [nome]
+
+class Programmi:
+    """I due programmi di un disegno: che cosa entra, che cosa passa, che cosa esce."""
+    def __init__(s, r, i, uscite, fondo, taglia, miscela, prova):
+        s.taglia = r.randrange(3) if r.random() < 0.15 else 0; s.attributi = []; s.sciolti = []; v, p = [], []
+        # I dati dei vertici: la posizione, e altri a caso.
+        reali, interi = [], ['uint(gl_VertexIndex)', 'uint(gl_InstanceIndex)', 'uint(gl_BaseVertexARB)', 'uint(gl_BaseInstanceARB)', 'uint(gl_DrawIDARB)', 'spinta.n.x', 'ferme.n[gl_VertexIndex & 3].y', 'memoria.n[gl_VertexIndex & 15]']
+        reali += ['spinta.v.x', 'spinta.v.w', 'ferme.v[gl_VertexIndex & 3].z', 'uintBitsToFloat(memoria.n[16 + (gl_InstanceIndex & 15)])']
+        v.append('layout(location = 0) in vec4 posto;')
+        for k in range(1, r.randint(1, 6)):
+            f = r.choice(i.vertici); q = genere(f); n = r.randint(1, 4); s.attributi.append((k, f)); v.append(f'layout(location = {k}) in {tipo(q, n)} a{k};')
+            campi = {'RGBA'.find(c): (b, che) for c, _, b, che in pezzo(f, 1)[1]}
+            for c, t in enumerate(pezzi(f'a{k}', n)):
+                b, che = campi.get(c, (1, ''))
+                if q: interi.append(f'uint({t})')
+                else: reali.append(f'({t} * {2.0 ** -b if che.endswith("SCALED") else 1.0})')
+        # Ciò che passa. In linea retta solo se tutto sta nella vista: a chi si taglia Mesa dà numeri che non sono numeri.
+        # Con la profondità niente che dipenda dall'ordine dei vertici: lo stesso triangolo fatto due volte in ordini diversi è un pareggio.
+        s.dritto = not taglia and not s.taglia and r.random() < 0.3
+        s.passa, corpo, posto = [], [], 0; fr, fi = [], []
+        for k in range(r.randint(0, 5)):
+            come = r.choice(['', ''] + ['flat '] * (not prova) + ['noperspective '] * 2 * s.dritto); q = r.choice(['', 'u', 'i']) if come == 'flat ' else ''; n = r.randint(1, 4); da = r.randint(0, 4 - n)
+            quanti = r.choice([0, 0, 0, 2]); riga = f'layout(location = {posto}{f", component = {da}" if da else ""}) {come}%s {tipo(q, n)} v{k}{f"[{quanti}]" if quanti else ""};'; posto += quanti or 1
+            v.append(riga % 'out'); p.append(riga % 'in')
+            for e in range(quanti or 1):
+                nome = f'v{k}[{e}]' if quanti else f'v{k}'
+                val = ', '.join(f'{tipo(q, 1)}({r.choice(interi)} + {r.randrange(9)}u)' if q else f'{r.choice(reali)} * {r.uniform(-1, 1):.3f} + {r.uniform(0, 1):.3f}' for _ in range(n)); corpo.append(f'{nome} = {tipo(q, n)}({val});')
+                for t in pezzi(nome, n): (fi if q else fr).append(f'uint({t})' if q else t)
+        if s.taglia: v.append(f'out float gl_ClipDistance[{s.taglia}];'); corpo += [f'gl_ClipDistance[{k}] = posto.{r.choice("xy")} * {r.uniform(-1, 1):.3f} + {r.uniform(0, 1):.3f} * posto.w;' for k in range(s.taglia)]
+        s.vertice = '#version 450\n#extension GL_ARB_shader_draw_parameters : enable\n' + DARE + '\n'.join(v) + '\nvoid main() {\n\tgl_Position = posto;\n\t' + '\n\t'.join(corpo) + '\n}\n'
+        # I pixel.
+        fr += ['gl_FragCoord.x * 0.011', 'gl_FragCoord.y * 0.013', 'gl_FragCoord.z', '(gl_FrontFacing ? 0.75 : 0.25)', 'spinta.v.y'] + ['ferme.v[gl_PrimitiveID & 3].x'] * (not prova); fi += ['uint(gl_FragCoord.x)', 'uint(gl_FragCoord.y) * 3u'] + ['uint(gl_PrimitiveID)', 'memoria.n[gl_PrimitiveID & 15]'] * (not prova)
+        s.w = r.random() < 0.2
+        if s.w: fr.append('gl_FragCoord.w * 0.3')
+        dolci = [t for t in fr if t[0] == 'v']
+        if dolci and r.random() < 0.3: s.deriva = True; fr += [f'{r.choice(["dFdx", "dFdy", "fwidth"])}({r.choice(dolci)})' for _ in range(2)]
+        else: s.deriva = False
+        R = lambda: f'{r.choice(fr)} * {r.uniform(-0.6, 1.2):.3f} + {r.choice(fr)} * {r.uniform(-0.3, 0.8):.3f}'; I = lambda: f'({r.choice(fi)} ^ {r.randrange(64)}u) + {r.choice(fi)}'
+        corpo = []; s.scritti = []; s.butta = r.random() < 0.2; s.profondo = bool(fondo) and r.random() < 0.15; s.presto = r.random() < 0.15; s.conta = r.random() < 0.15 and not (prova and s.presto)
+        if s.presto: p.append('layout(early_fragment_tests) in;')
+        if s.conta: p.append('layout(set = 0, binding = 2) buffer Conta { uint n[]; } conta;'); corpo.append('atomicAdd(conta.n[gl_PrimitiveID & 63], 1u);')
+        if s.butta: corpo.append(f'if ({R()} < {r.uniform(0, 0.6):.3f}) discard;' if r.random() < 0.5 else f'if ((({I()}) & 3u) == 0u) discard;')
+        for k, f in enumerate(uscite):
+            q = genere(f); n = r.choice([4, 4, 4, 4, 4 if miscela else max(3, len(pezzo(f, 1)[1]))])
+            if r.random() < 0.08: continue
+            s.scritti.append(k)
+            p.append(f'layout(location = {k}) out {tipo(q, n)} c{k};'); corpo.append(f'c{k} = {tipo(q, n)}(' + ', '.join(f'{tipo(q, 1)}({I()})' if q else R() for _ in range(n)) + ');')
+        if s.profondo: corpo.append(f'gl_FragDepth = clamp({R()}, 0.0, 1.0);')
+        s.pixel = '#version 450\n' + DARE + '\n'.join(p) + '\nvoid main() {\n\t' + '\n\t'.join(corpo) + '\n}\n'
+        s.senza = not any(c.startswith('c') for c in corpo) and not s.butta and not s.profondo and not s.conta and r.random() < 0.7
+DARE = '''layout(set = 0, binding = 0) uniform Ferme { vec4 v[4]; uvec4 n[4]; } ferme;
+layout(set = 0, binding = 1) readonly buffer Memoria { uint n[]; } memoria;
+layout(push_constant) uniform Spinta { vec4 v; uvec4 n; } spinta;
+'''
+
+class Quadro:
+    """Le immagini su cui si disegna, e la passata."""
+    def __init__(s, r, d, i, miscela):
+        s.d, s.lati = d, (r.choice([7, 30, 64, 90]), r.choice([5, 24, 64, 77]))
+        s.formati = [r.choice([f for f in (i.miscele if miscela else i.colori)]) for _ in range(r.choice([1, 1, 1, 2, 3, 4]))]; s.fondo = r.choice(i.fondi) if r.random() < 0.7 else None
+        s.fondo = s.fondo if s.fondo and 2 in aspetti(s.fondo) else None
+        s.figure, viste, allegati = [], [], []; s.pulisce = r.random() < 0.6
+        for f in s.formati + [s.fondo] * (s.fondo is not None):
+            uso = U('TRANSFER_SRC', 'TRANSFER_DST', 'COLOR_ATTACHMENT' if f != s.fondo else 'DEPTH_STENCIL_ATTACHMENT')
+            m = Figura.__new__(Figura); m.d, m.f, m.tipo, m.strati, m.livelli = d, f, '2D', r.choice([1, 1, 3]), r.choice([1, 1, 2]); l = r.randrange(m.livelli); k = r.randrange(m.strati); m.lati = (s.lati[0] << l, s.lati[1] << l, 1)
+            m.m = d.immagine(imageType=1, format=getattr(vk, f), extent=m.lati, mipLevels=m.livelli, arrayLayers=m.strati, usage=uso)
+            d.esegui(lambda c: vk.vkCmdPipelineBarrier(c, 1, 0x10000, 0, 0, None, 0, None, 1, vk.VkImageMemoryBarrier(dstAccessMask=0x1ffff, newLayout=GENERALE, image=m.m, subresourceRange=m.tutta())))
+            for a in aspetti(f): m.carica(r, a)
+            s.figure.append(m); viste.append(d.nato('ImageView', vk.VkImageViewCreateInfo(image=m.m, viewType=1, format=getattr(vk, f), subresourceRange=(sum(aspetti(f)), l, 1, k, 1))))
+            prima = r.choice([0, 1]); allegati.append(vk.VkAttachmentDescription(format=getattr(vk, f), samples=1, loadOp=prima, storeOp=0, stencilLoadOp=0, stencilStoreOp=0, initialLayout=GENERALE, finalLayout=GENERALE))
+        n = len(s.formati); s.allegati = allegati
+        fondo = {'pDepthStencilAttachment': vk.VkAttachmentReference(n, GENERALE)} if s.fondo else {}
+        s.passata = d.nato('RenderPass', vk.VkRenderPassCreateInfo(pAttachments=allegati, pSubpasses=[vk.VkSubpassDescription(pColorAttachments=[(k, GENERALE) for k in range(n)], **fondo)]))
+        s.quadro = d.nato('Framebuffer', vk.VkFramebufferCreateInfo(renderPass=s.passata, pAttachments=viste, width=s.lati[0], height=s.lati[1], layers=1))
+        s.colori = [vk.VkClearValue(color=vk.VkClearColorValue(**({'uint32': [r.randrange(8) for _ in range(4)]} if genere(f) else {'float32': [r.random() for _ in range(4)]}))) for f in s.formati]
+        s.colori.append(vk.VkClearValue(depthStencil=(r.choice([0.0, 0.5, 1.0]), 0)))
+
+def ripido(m, v):
+    """Quanto cambia un'immagine da un pixel a quelli accanto."""
+    da, fuori = 0, []
+    for l in range(m.livelli):
+        x, y, _ = m.misura(l); n = x * y * m.strati; p = np.nan_to_num(v[da:da + n].reshape(m.strati, y, x, 4)); da += n; r = np.zeros_like(p)
+        for asse in (1, 2):
+            q = np.abs(np.diff(p, axis=asse)); a, b = [(0, 1), (1, 0)]; largo = [(0, 0)] * 4
+            for lati in (a, b): largo[asse] = lati; r = np.maximum(r, np.pad(q, largo))
+        fuori.append(r.reshape(-1, 4))
+    return np.concatenate(fuori)
+def punti(r, quanti, taglia, dritto):
+    """Vertici: pochi triangoli grandi, o tanti piccoli; davanti, e a volte anche dietro."""
+    g = np.random.default_rng(r.getrandbits(32)); largo = r.choice([0.2, 0.7, 1.1]); c = g.uniform(-0.8, 0.8, (quanti // 3 + 1, 1, 2)); xy = (c + g.uniform(-largo, largo, (quanti // 3 + 1, 3, 2))).reshape(-1, 2)[:quanti]
+    if dritto: xy = xy.clip(-0.99, 0.99)
+    w = g.uniform(0.5, 3, quanti) if r.random() < 0.7 else np.ones(quanti); z = g.uniform(0.05, 0.95, quanti)
+    if taglia: w = np.where(g.random(quanti) < 0.2, -w * 0.5, w); z = g.uniform(-0.3, 1.3, quanti)
+    return np.stack([xy[:, 0] * w, xy[:, 1] * w, z * w, w], 1).astype('<f4')
+
+def disegna(r, d, i):
+    miscela, taglia = r.random() < 0.5, r.random() < 0.25; Q = Quadro(r, d, i, miscela); X, Y = Q.lati; n = len(Q.formati)
+    prova, scrive, confronto = int(Q.fondo is not None and r.random() < 0.85), int(r.random() < 0.8), r.choice([1, 3, 4, 6, 7, 5, 0, 2] if r.random() < 0.15 else [1, 3, 4, 6, 7]); prog = Programmi(r, i, Q.formati, Q.fondo, taglia, miscela, prova)
+    # Sotto tanti vetri gli arrotondamenti si sommano.
+    forma = r.choice([3, 3, 4, 5]); quanti = r.choice([3, 3, 9] + [60, 300] * (not miscela)) if not prova else r.choice([9, 12, 60]); g = np.random.default_rng(r.getrandbits(32))
+    # I vertici, in una o due file, uno per vertice o per istanza.
+    pos = punti(r, quanti, taglia, prog.dritto); passo = r.choice([16, 20, 32]); file = [(passo, 0, pos, 16)]; attributi = [vk.VkVertexInputAttributeDescription(0, 0, vk.VK_FORMAT_R32G32B32A32_SFLOAT, 0)]
+    dati = np.zeros((quanti, passo), np.uint8); dati[:, :16] = pos.view(np.uint8).reshape(quanti, 16); file = [(0, dati)]
+    if prog.attributi:
+        parti = [(k, f, pezzo(f, 1)[0]) for k, f in prog.attributi]; istanza = r.random() < 0.3; da = 0; dove = []
+        for k, f, b in parti: pari = 4; da = (da + pari - 1) // pari * pari; dove.append(da); da += b
+        passo = da + 3 & ~3; passo += r.choice([0, 0, 4, 12]); altri = np.zeros((quanti + 8, passo), np.uint8)
+        for (k, f, b), a in zip(parti, dove): altri[:, a:a + b] = casuali(r, f, 1, quanti + 8); attributi.append(vk.VkVertexInputAttributeDescription(k, 1, getattr(vk, f), a))
+        file.append((int(istanza), altri))
+    fila = r.randrange(3); legati = [d.buffer(np.concatenate([np.zeros(16 * k, np.uint8), v.reshape(-1)]), DATI)[0] for k, (_, v) in enumerate(file)]
+    # Le costanti.
+    ferme = np.zeros(32, '<u4'); ferme[:16] = g.uniform(0, 1, 16).astype('<f4').view('<u4'); ferme[16:] = g.integers(0, 1000, 16); mem = np.zeros(64, '<u4'); mem[:16] = g.integers(0, 255, 16); mem[16:] = g.uniform(0, 1, 48).astype('<f4').view('<u4')
+    spinta = np.zeros(8, '<u4'); spinta[:4] = g.uniform(0, 1, 4).astype('<f4').view('<u4'); spinta[4:] = g.integers(0, 99, 4)
+    b = [d.buffer(v, DATI) for v in (ferme, mem)] + [d.buffer(256, DATI)]
+    tipi = [vk.VkDescriptorSetLayoutBinding(binding=k, descriptorType=t, descriptorCount=1, stageFlags=V | P) for k, t in enumerate((6, 7, 7))]
+    s = d.nato('DescriptorSetLayout', vk.VkDescriptorSetLayoutCreateInfo(pBindings=tipi)); disp = d.nato('PipelineLayout', vk.VkPipelineLayoutCreateInfo(pSetLayouts=[s], pPushConstantRanges=[(V | P, 0, 32)]))
+    gruppo = vk.vkAllocateDescriptorSets(d.d, vk.VkDescriptorSetAllocateInfo(descriptorPool=d.gruppi, pSetLayouts=[s]))
+    for k, t in enumerate((6, 7, 7)): vk.vkUpdateDescriptorSets(d.d, 1, vk.VkWriteDescriptorSet(dstSet=gruppo, dstBinding=k, descriptorCount=1, descriptorType=t, pBufferInfo=[dict(buffer=b[k][0], range=vk.VK_WHOLE_SIZE)]), 0, None)
+    # Lo stato fisso.
+    def vista(): x, y, w, h = r.choice([(0, 0, X, Y), (0, Y, X, -Y), (r.uniform(-9, 9), r.uniform(-9, 9), r.uniform(5, 2 * X), r.uniform(5, 2 * Y))]); return vk.VkViewport(x, y, w, h, *r.choice([(0, 1), (1, 0), (0.2, 0.7)]))
+    def forbici(): x, y = r.randrange(X), r.randrange(Y); return r.choice([vk.VkRect2D((0, 0), (X, Y)), vk.VkRect2D((x, y), (r.randint(0, X - x), r.randint(0, Y - y)))])
+    v, f, fisso = vista(), forbici(), [r.random() for _ in range(4)]; mobili = r.sample([vk.VK_DYNAMIC_STATE_VIEWPORT, vk.VK_DYNAMIC_STATE_SCISSOR, vk.VK_DYNAMIC_STATE_BLEND_CONSTANTS], r.randrange(4))
+    pesi = list(range(15)); mescola = [vk.VkPipelineColorBlendAttachmentState(int(miscela and r.random() < 0.8), r.choice(pesi), r.choice(pesi[:14]), r.randrange(5), r.choice(pesi), r.choice(pesi[:14]), r.randrange(5), r.choice([15, 15, 15, r.randrange(16)]) if k in prog.scritti and not prog.senza else 0) for k in range(n)]
+    for q, m in zip(Q.formati, mescola):  # un'immagine con la sola alfa Mesa la mescola come se fosse un colore
+        if q == 'VK_FORMAT_A8_UNORM_KHR': m.srcColorBlendFactor, m.dstColorBlendFactor, m.colorBlendOp = m.srcAlphaBlendFactor, m.dstAlphaBlendFactor, m.alphaBlendOp
+    giro, davanti = r.choice([0, 0, 1, 2]), r.randrange(2)
+    stadi = [vk.VkPipelineShaderStageCreateInfo(stage=V, module=d.programma(prog.vertice, 'vert'), pName=b'main')] + ([] if prog.senza else [vk.VkPipelineShaderStageCreateInfo(stage=P, module=d.programma(prog.pixel, 'frag'), pName=b'main')])
+    pipe = vk.vkCreateGraphicsPipelines(d.d, 0, 1, vk.VkGraphicsPipelineCreateInfo(pStages=stadi, layout=disp, renderPass=Q.passata,
+        pVertexInputState=vk.VkPipelineVertexInputStateCreateInfo(pVertexBindingDescriptions=[(k, x.shape[1], q) for k, (q, x) in enumerate(file)], pVertexAttributeDescriptions=attributi),
+        pInputAssemblyState=vk.VkPipelineInputAssemblyStateCreateInfo(topology=forma), pViewportState=vk.VkPipelineViewportStateCreateInfo(viewportCount=1, scissorCount=1, pViewports=[v], pScissors=[f]),
+        pRasterizationState=vk.VkPipelineRasterizationStateCreateInfo(cullMode=giro, frontFace=davanti, lineWidth=1.0), pMultisampleState=vk.VkPipelineMultisampleStateCreateInfo(rasterizationSamples=1),
+        pDepthStencilState=vk.VkPipelineDepthStencilStateCreateInfo(depthTestEnable=prova, depthWriteEnable=scrive, depthCompareOp=confronto), pColorBlendState=vk.VkPipelineColorBlendStateCreateInfo(pAttachments=mescola, blendConstants=fisso),
+        **({'pDynamicState': vk.VkPipelineDynamicStateCreateInfo(pDynamicStates=mobili)} if mobili else {}))); d.nati.append((vk.vkDestroyPipeline, pipe))
+    # I comandi.
+    ordini, detto = [], []
+    for _ in range(r.choice([1, 1, 2, 4])):
+        che = r.choice(['draw', 'draw', 'indici', 'indici', 'lontano', 'lontani']); larghi = r.choice([2, 4]); primo = r.randrange(max(1, quanti // 2)); q = r.randint(3, max(3, quanti - primo)); q = min(q, quanti - primo); ist, prima = r.choice([(1, 0), (1, 3), (3, 0), (4, 2)])
+        cambi = [vista() if r.random() < 0.5 else v, forbici() if r.random() < 0.5 else f, [r.random() for _ in range(4)]]; pulisci = r.random() < 0.1; spinta2 = spinta.copy(); spinta2[0] = np.float32(r.random()).view('<u4')
+        nd = r.randint(1, 3); piu = r.randrange(0, 3); ind = np.concatenate([g.permutation(max(1, quanti - piu)) for _ in range(5 * quanti)])[:3 * quanti + 8].astype('<u2' if larghi == 2 else '<u4'); ib = d.buffer(np.concatenate([np.zeros(4 if larghi == 4 else 2, np.uint8), ind.view(np.uint8)]), DATI)[0]
+        if che in ('indici', 'lontani'): q = r.randint(3, 3 * quanti); primo = r.randrange(8)
+        testa = np.zeros(4 + 6 * nd, '<u4')
+        for k in range(nd): testa[4 + 6 * k:][:5] = [q, ist, primo, piu, prima] if che == 'lontani' else [max(0, q - 3 * k), ist, primo, prima, 0]
+        tb = d.buffer(testa, DATI)[0]; ordini.append((che, larghi, primo, q, ist, prima, cambi, pulisci, spinta2, nd, piu, ib, tb, r.random() < 0.5)); detto.append((che, primo, q, ist, prima, nd))
+    def registra(c):
+        vk.vkCmdBeginRenderPass(c, vk.VkRenderPassBeginInfo(renderPass=Q.passata, framebuffer=Q.quadro, renderArea=((0, 0), Q.lati), pClearValues=Q.colori[:n] + Q.colori[-1:]), 0)
+        vk.vkCmdBindPipeline(c, 0, pipe); vk.vkCmdBindDescriptorSets(c, 0, disp, 0, 1, [gruppo], 0, None); vk.vkCmdBindVertexBuffers(c, 0, len(legati), legati, [16 * k for k in range(len(legati))])
+        for che, larghi, primo, q, ist, prima, cambi, pulisci, spinta2, nd, piu, ib, tb, attende in ordini:
+            vk.vkCmdPushConstants(c, disp, V | P, 0, 32, vk._vesti(vk.C.c_void_p, vk.C.create_string_buffer(spinta2.tobytes(), 32)))
+            if vk.VK_DYNAMIC_STATE_VIEWPORT in mobili: vk.vkCmdSetViewport(c, 0, 1, cambi[0])
+            if vk.VK_DYNAMIC_STATE_SCISSOR in mobili: vk.vkCmdSetScissor(c, 0, 1, cambi[1])
+            if vk.VK_DYNAMIC_STATE_BLEND_CONSTANTS in mobili: vk.vkCmdSetBlendConstants(c, cambi[2])
+            if pulisci: vk.vkCmdClearAttachments(c, 1, vk.VkClearAttachment(1, 0, Q.colori[0]), 1, vk.VkClearRect(((X // 3, 0), (X - X // 3, Y // 2 + 1)), 0, 1))
+            if che in ('indici', 'lontani'): vk.vkCmdBindIndexBuffer(c, ib, 4 if larghi == 4 else 2, int(larghi == 4))
+            if che == 'draw': vk.vkCmdDraw(c, q, ist, primo, prima)
+            elif che == 'indici': vk.vkCmdDrawIndexed(c, q, ist, primo, piu, prima)
+            elif che == 'lontano': vk.vkCmdDrawIndirect(c, tb, 16, nd, 24)
+            else: vk.vkCmdDrawIndexedIndirect(c, tb, 16, nd, 24)
+        vk.vkCmdEndRenderPass(c); d.tutto(c)
+    d.esegui(registra)
+    dove = f'{Q.lati} {[f[10:] for f in Q.formati]} fondo {Q.fondo} forma {forma} quanti {quanti} taglia {int(taglia)} clip {prog.taglia} prova {prova, scrive, confronto} giro {giro, davanti} vista {v.x:.1f},{v.y:.1f},{v.width:.1f},{v.height:.1f} butta {int(prog.butta)} profondo {int(prog.profondo)} presto {int(prog.presto)} conta {int(prog.conta)} miscela {[(m.blendEnable, m.srcColorBlendFactor, m.dstColorBlendFactor, m.colorBlendOp, m.srcAlphaBlendFactor, m.dstAlphaBlendFactor, m.alphaBlendOp, m.colorWriteMask) for m in mescola]} ordini {detto}'
+    esiti = []
+    for m in Q.figure:
+        for a in aspetti(m.f):
+            colore = a == 1; passi = sum(o[4] * o[9] for o in ordini) if miscela else 1
+            piu = finezza(m.f, a) * (4 if miscela else 1) + (0 if genere(m.f, a) or a != 1 else 0.03 if miscela else 4e-3) + (1e-4 if a == 2 else 0); v = m.rendi(a)
+            # I vertici si arrotondano a un 256° di pixel: dove un'immagine cambia in fretta si vede.
+            esiti.append((f'{m.f[10:]} aspetto {a}: {dove}', v, piu + (0 if genere(m.f, a) else 0.05 * ripido(m, v)) + np.abs(v) * 1e-3, lambda j, m=m: f'pixel {j % m.lati[0], j // m.lati[0]} di {m.lati}\n{prog.vertice}{prog.pixel}'))
+    if prog.conta: esiti.append((f'conta: {dove}', b[2][1].view('<u4')[:64, None].astype(float).copy(), np.zeros((64, 1)), lambda j: prog.vertice + prog.pixel))
+    return esiti
+
+if __name__ == '__main__':
+    seme, quante = int(sys.argv[1]), int(sys.argv[2])
+    vuole = ['independentBlend', 'multiDrawIndirect', 'drawIndirectFirstInstance', 'fullDrawIndexUint32', 'vertexPipelineStoresAndAtomics', 'fragmentStoresAndAtomics', 'shaderClipDistance']
+    schede = vk.schede(vuole, ['VK_KHR_shader_draw_parameters']); insieme = Insieme(schede); male = []; pixel = rotti = 0
+    def fai(k, d): e = disegna(random.Random(k), d, insieme); d.pulisci(); return e
+    # Un numero troppo grande per un float da 16 bit diventa infinito o il più grande che c'è: si può fare in tutti e due i modi.
+    tieni = lambda v: np.nan_to_num(v, nan=np.nan).clip(-6e4, 6e4); diversi = lambda a, b, piu: ~((np.abs(tieni(a) - tieni(b)) <= piu) | (np.isnan(a) & np.isnan(b))).all(1)
+    for k in range(seme, seme + quante):
+        esiti = [fai(k, d) for d in schede]; ancora = None
+        for n, ((dove, a, piu, dire), (_, b, _, _)) in enumerate(zip(*esiti)):
+            pixel += len(a); m = diversi(a, b, piu)
+            # Qualche pixel di Mesa cambia da una volta all'altra: quelli non contano. I nostri non devono.
+            if m.any():
+                ancora = ancora or [[fai(k, d)[n:] for _ in range(3)] for d in schede]
+                m &= ~np.any([diversi(a, e[n - len(esiti[0])][1], piu * 0) for e in ancora[0]], 0); m |= np.any([diversi(b, e[n - len(esiti[0])][1], piu * 0) for e in ancora[1]], 0)
+            j = np.nonzero(m)[0]; rotti += len(j)
+            # Il triangolo di Mesa sbaglia ogni tanto un pixel sul bordo; il nostro è provato coi conti esatti in h3d.
+            if len(j) > 6:
+                male.append(k); print(f'{k}: {dove}\n    {len(j)} di {len(a)}, il {j[0]}: Mesa {a[j[0]]} noi {b[j[0]]}')
+                if quante == 1: print(dire(j[0]))
+                break
+    print(f'{quante} prove, {pixel} pixel, {rotti} diversi; prove che non tornano: {len(male)} {male[:20]}'); sys.exit(bool(male))
