@@ -114,7 +114,12 @@ impl Set {
             more.into_iter().for_each(|c| self.add(c, c));
             self.tidy();
         }
-        self.low = (0..128).filter(|c| self.slow(*c)).fold(0, |m, c| m | 1 << c);
+        self.low = if self.ic {
+            (0..128).filter(|c| self.slow(*c)).fold(0, |m, c| m | 1 << c)
+        } else {
+            let low = self.r.iter().take_while(|r| r.0 < 128).fold(0, |m, r| m | (!0u128 << r.0 & !0u128 >> (127 - r.1.min(127))));
+            if self.neg { !low } else { low }
+        };
         self
     }
     #[inline]
@@ -217,10 +222,9 @@ enum I {
     Set(u32, bool),
     /// Ripete l'istruzione dopo, che consuma un carattere: minimo, massimo, avido.
     Many(u32, u32, bool),
-    /// Prova di seguito, poi là.
-    Split(u32),
-    /// Prova là, poi di seguito.
-    SplitLast(u32),
+    /// Prova di seguito, poi là. I due insiemi dicono con che carattere può cominciare ognuno (`NO` = non si sa):
+    /// se uno dei due non può riuscire, non c'è niente da ricordare.
+    Split(u32, u32, u32),
     Jmp(u32),
     Save(u32),
     Clear(u32, u32),
@@ -231,7 +235,8 @@ enum I {
     LoopTo(u32, bool),
     /// Fine di un giro: contatore, inizio, minimo.
     Again(u32, u32, u32),
-    Look(u32, bool),
+    /// Uno sguardo: dove si continua, se è al contrario, se ha dei gruppi dentro.
+    Look(u32, bool, bool),
     LookEnd,
     Back(u32, bool, bool),
     Bol(bool),
@@ -262,17 +267,20 @@ pub struct Regex {
     free: Free,
 }
 
+/// Un ritorno, in 16 byte: `NO` = nessun posto.
 #[derive(Clone, Copy)]
 enum Bt {
     /// Riprende da qui.
-    At(u32, usize),
-    Cap(u32, usize),
-    Count(u32, u32, usize),
+    At(u32, u32),
+    Cap(u32, u32),
+    Count(u32, u32, u32),
     /// Ripetizione avida: istruzione dopo, dove può tornare al minimo, posizione.
-    Give(u32, usize, usize),
+    Give(u32, u32, u32),
     /// Ripetizione pigra: istruzione dopo, posizione, quante ancora.
-    Take(u32, usize, u32),
+    Take(u32, u32, u32),
 }
+/// Un insieme o un posto che non c'è.
+const NO: u32 = u32::MAX;
 
 struct P {
     s: Vec<u32>,
@@ -378,19 +386,18 @@ impl Regex {
             return Err(bad(if p.s[p.i] == 41 { "Unmatched ')'" } else { "Unexpected character" }));
         }
         p.resolve(&mut n).map_err(|e| bad(&e))?;
-        let mut c = Comp { prog: Vec::new(), backs: Vec::new(), counters: 0, u };
-        c.node(&n, false);
+        let mut c = Comp { prog: Vec::new(), backs: Vec::new(), sets: p.sets.into_iter().map(|s| s.seal(u)).collect(), counters: 0, u };
+        c.node(&n, false, NO);
         c.prog.push(I::Match);
-        let sets: Vec<Set> = p.sets.into_iter().map(|s| s.seal(u)).collect();
         let mut f = Set::default();
-        let first = if first(&n, &sets, &mut f, u) { Some(f.seal(u)) } else { None };
+        let first = first(&n, &c.sets, &mut f, u).then(|| f.seal(u));
         let anchored = match &n {
             N::Bol(false) => true,
             N::Seq(v) => matches!(v.first(), Some(N::Bol(false))),
             _ => false,
         };
         Ok(Regex {
-            source: src.to_string(), flags: flags.into(), global: has('g'), sticky: has('y'), unicode: u, ncaps: p.caps, names: p.names, prog: c.prog, sets, backs: c.backs, counters: c.counters, first, anchored,
+            source: src.to_string(), flags: flags.into(), global: has('g'), sticky: has('y'), unicode: u, ncaps: p.caps, names: p.names, prog: c.prog, sets: c.sets, backs: c.backs, counters: c.counters, first, anchored,
             buf: RefCell::new(Vec::new()), free: lim.free,
         })
     }
@@ -409,7 +416,7 @@ impl Regex {
         let n = s.len();
         spend(steps, self.counters / 16)?;
         let mut caps = alloc::vec![usize::MAX; self.ncaps * 2];
-        let mut counts = alloc::vec![(0u32, usize::MAX); self.counters];
+        let mut counts = alloc::vec![(0, NO); self.counters];
         let mut bt = self.buf.take();
         let mut i = start;
         let mut found = false;
@@ -507,9 +514,9 @@ impl Regex {
     }
 
     /// Esegue da `pc`: riesce a `Match` o alla fine di uno sguardo.
-    fn run<S: Src + Copy>(&self, s: S, mut pc: usize, mut i: usize, caps: &mut [usize], counts: &mut [(u32, usize)], bt: &mut Vec<Bt>, steps: &mut usize) -> Result<bool, ()> {
-        // un'istruzione non ne ricorda di più
-        let most = self.ncaps * 2 + 2;
+    fn run<S: Src + Copy>(&self, s: S, mut pc: usize, mut i: usize, caps: &mut [usize], counts: &mut [(u32, u32)], bt: &mut Vec<Bt>, steps: &mut usize) -> Result<bool, ()> {
+        // un'istruzione non ne ricorda di più; quelli sotto `base` sono di chi ha chiamato
+        let (most, base) = (self.ncaps * 2 + 2, bt.len());
         loop {
             spend(steps, 1)?;
             if bt.capacity() - bt.len() < most {
@@ -550,23 +557,24 @@ impl Regex {
                         }
                         spend(steps, (n - min) as usize / 8)?;
                         if i != low {
-                            bt.push(Bt::Give(pc as u32, low, i));
+                            bt.push(Bt::Give(pc as u32, low as u32, i as u32));
                         }
                         true
                     } else {
                         if n < max {
-                            bt.push(Bt::Take(pc as u32, i, max - n));
+                            bt.push(Bt::Take(pc as u32, i as u32, max - n));
                         }
                         true
                     }
                 }
-                I::Split(to) => {
-                    bt.push(Bt::At(to, i));
-                    true
-                }
-                I::SplitLast(to) => {
-                    bt.push(Bt::At(pc as u32, i));
-                    pc = to as usize;
+                I::Split(a, b, to) => {
+                    let c = if i < s.len() { self.peek(s, i) } else { NO };
+                    let can = |x: u32| x == NO || (c != NO && self.sets[x as usize].has(c));
+                    if !can(a) {
+                        pc = to as usize;
+                    } else if can(b) {
+                        bt.push(Bt::At(to, i as u32));
+                    }
                     true
                 }
                 I::Jmp(to) => {
@@ -574,7 +582,7 @@ impl Regex {
                     true
                 }
                 I::Save(n) => {
-                    bt.push(Bt::Cap(n, caps[n as usize]));
+                    bt.push(Bt::Cap(n, caps[n as usize] as u32));
                     caps[n as usize] = i;
                     true
                 }
@@ -582,7 +590,7 @@ impl Regex {
                     spend(steps, (b - a) as usize / 8)?;
                     for n in a..b {
                         if caps[n as usize] != usize::MAX {
-                            bt.push(Bt::Cap(n, caps[n as usize]));
+                            bt.push(Bt::Cap(n, caps[n as usize] as u32));
                             caps[n as usize] = usize::MAX;
                         }
                     }
@@ -591,7 +599,7 @@ impl Regex {
                 I::Zero(c) => {
                     let o = counts[c as usize];
                     bt.push(Bt::Count(c, o.0, o.1));
-                    counts[c as usize] = (0, usize::MAX);
+                    counts[c as usize] = (0, NO);
                     true
                 }
                 I::Loop(c, min, max) => {
@@ -603,16 +611,16 @@ impl Regex {
                     } else {
                         if o.0 >= min {
                             if greedy {
-                                bt.push(Bt::At(out, i));
+                                bt.push(Bt::At(out, i as u32));
                             } else {
                                 // prima si prova a uscire; il giro in più resta per dopo
-                                bt.push(Bt::At(pc as u32 - 1, i));
+                                bt.push(Bt::At(pc as u32 - 1, i as u32));
                                 pc = out as usize;
                                 continue;
                             }
                         }
                         bt.push(Bt::Count(c, o.0, o.1));
-                        counts[c as usize].1 = i;
+                        counts[c as usize].1 = i as u32;
                     }
                     true
                 }
@@ -621,13 +629,13 @@ impl Regex {
                     let I::Loop(c, ..) = self.prog[pc - 2] else { return Ok(false) };
                     let o = counts[c as usize];
                     bt.push(Bt::Count(c, o.0, o.1));
-                    counts[c as usize].1 = i;
+                    counts[c as usize].1 = i as u32;
                     true
                 }
                 I::Again(c, to, min) => {
                     let o = counts[c as usize];
                     // un giro che non consuma niente non vale (oltre il minimo)
-                    if o.1 == i && o.0 >= min {
+                    if o.1 == i as u32 && o.0 >= min {
                         false
                     } else {
                         bt.push(Bt::Count(c, o.0, o.1));
@@ -636,19 +644,20 @@ impl Regex {
                         true
                     }
                 }
-                I::Look(out, neg) => {
+                I::Look(out, neg, groups) => {
                     // un tentativo a sé: da fuori non ci si torna dentro
-                    spend(steps, caps.len() / 8)?;
-                    let old: Vec<usize> = caps.to_vec();
-                    let r = self.run(s, pc, i, caps, counts, &mut Vec::new(), steps)?;
+                    let (old, here) = (if groups { caps.to_vec() } else { Vec::new() }, bt.len());
+                    spend(steps, old.len() / 8)?;
+                    let r = self.run(s, pc, i, caps, counts, bt, steps)?;
+                    bt.truncate(here);
                     if r && !neg {
                         // i gruppi trovati restano; tornando indietro si annullano
                         for (n, o) in old.iter().enumerate() {
                             if caps[n] != *o {
-                                bt.push(Bt::Cap(n as u32, *o));
+                                bt.push(Bt::Cap(n as u32, *o as u32));
                             }
                         }
-                    } else {
+                    } else if groups {
                         caps.copy_from_slice(&old);
                     }
                     pc = out as usize;
@@ -688,28 +697,31 @@ impl Regex {
             }
             // si torna all'ultima scelta rimasta
             loop {
+                if bt.len() == base {
+                    return Ok(false);
+                }
                 match bt.pop() {
                     None => return Ok(false),
                     Some(Bt::At(p, j)) => {
-                        (pc, i) = (p as usize, j);
+                        (pc, i) = (p as usize, j as usize);
                         break;
                     }
-                    Some(Bt::Cap(n, v)) => caps[n as usize] = v,
+                    Some(Bt::Cap(n, v)) => caps[n as usize] = if v == NO { usize::MAX } else { v as usize },
                     Some(Bt::Count(c, a, b)) => counts[c as usize] = (a, b),
                     Some(Bt::Give(p, low, at)) => {
                         // restituisce un carattere
                         let back = matches!(self.prog[p as usize - 1], I::Char(_, true) | I::CharI(_, true) | I::Any(_, true) | I::Set(_, true));
-                        let Some((_, j)) = self.read(s, at, !back) else { continue };
-                        if j != low {
-                            bt.push(Bt::Give(p, low, j));
+                        let Some((_, j)) = self.read(s, at as usize, !back) else { continue };
+                        if j != low as usize {
+                            bt.push(Bt::Give(p, low, j as u32));
                         }
                         (pc, i) = (p as usize, j);
                         break;
                     }
                     Some(Bt::Take(p, at, left)) => {
-                        let Some(j) = self.one(self.prog[p as usize - 1], s, at) else { continue };
+                        let Some(j) = self.one(self.prog[p as usize - 1], s, at as usize) else { continue };
                         if left > 1 {
-                            bt.push(Bt::Take(p, j, left - 1));
+                            bt.push(Bt::Take(p, j as u32, left - 1));
                         }
                         (pc, i) = (p as usize, j);
                         break;
@@ -723,6 +735,7 @@ impl Regex {
 struct Comp {
     prog: Vec<I>,
     backs: Vec<Vec<usize>>,
+    sets: Vec<Set>,
     counters: usize,
     u: bool,
 }
@@ -743,7 +756,20 @@ fn empty(n: &N) -> bool {
 }
 
 impl Comp {
-    fn node(&mut self, n: &N, back: bool) {
+    /// Con che caratteri comincia uno di questi pezzi (`NO` = non si sa).
+    fn lead(&mut self, v: &[N]) -> u32 {
+        if let [N::Set(i)] = v {
+            return *i as u32;
+        }
+        let mut f = Set::default();
+        if v.len() > 32 || !v.iter().all(|n| !empty(n) && first(n, &self.sets, &mut f, self.u)) {
+            return NO;
+        }
+        self.sets.push(f.seal(self.u));
+        self.sets.len() as u32 - 1
+    }
+    /// `next`: i caratteri che possono venire dopo.
+    fn node(&mut self, n: &N, back: bool, next: u32) {
         match n {
             N::Empty => {}
             N::Char(c, ic) => {
@@ -756,23 +782,31 @@ impl Comp {
             N::Set(i) => self.prog.push(I::Set(*i as u32, back)),
             N::Seq(v) => {
                 if back {
-                    v.iter().rev().for_each(|n| self.node(n, back));
-                } else {
-                    v.iter().for_each(|n| self.node(n, back));
+                    v.iter().rev().for_each(|n| self.node(n, back, NO));
+                    return;
+                }
+                for (i, n) in v.iter().enumerate() {
+                    // serve solo a chi deve scegliere
+                    let after = match n {
+                        N::Rep(..) | N::Alt(_) | N::Cap(..) | N::Seq(_) if !single(n) => if let Some(x) = v.get(i + 1) { self.lead(core::slice::from_ref(x)) } else { next },
+                        _ => NO,
+                    };
+                    self.node(n, back, after);
                 }
             }
             N::Alt(v) => {
                 let mut ends = Vec::new();
                 for (i, n) in v.iter().enumerate() {
                     let at = self.prog.len();
+                    let (a, b) = if back || i + 1 == v.len() { (NO, NO) } else { (self.lead(&v[i..=i]), self.lead(&v[i + 1..])) };
                     if i + 1 < v.len() {
-                        self.prog.push(I::Split(0));
+                        self.prog.push(I::Jmp(0));
                     }
-                    self.node(n, back);
+                    self.node(n, back, next);
                     if i + 1 < v.len() {
                         ends.push(self.prog.len());
                         self.prog.push(I::Jmp(0));
-                        self.prog[at] = I::Split(self.prog.len() as u32);
+                        self.prog[at] = I::Split(a, b, self.prog.len() as u32);
                     }
                 }
                 let end = self.prog.len() as u32;
@@ -781,7 +815,7 @@ impl Comp {
             N::Cap(n, i) => {
                 let (a, b) = if back { (*i * 2 + 1, *i * 2) } else { (*i * 2, *i * 2 + 1) };
                 self.prog.push(I::Save(a as u32));
-                self.node(n, back);
+                self.node(n, back, next);
                 self.prog.push(I::Save(b as u32));
             }
             N::Rep(n, min, max, greedy, c0, c1) => {
@@ -790,16 +824,40 @@ impl Comp {
                 }
                 if single(n) {
                     self.prog.push(I::Many(*min, *max, *greedy));
-                    self.node(n, back);
+                    self.node(n, back, NO);
                     return;
                 }
-                if *min == 0 && *max == 1 && !empty(n) {
+                if *min <= 1 && matches!(*max, 1 | INF) && !empty(n) {
+                    // un pezzo che c'è o non c'è, o quante volte si vuole: senza contare
+                    let (own, next) = if back { (NO, NO) } else { (self.lead(core::slice::from_ref(n)), next) };
+                    let start = self.prog.len();
+                    if *min == 1 {
+                        self.prog.push(I::Jmp(0));
+                    }
                     let at = self.prog.len();
-                    self.prog.push(I::Split(0));
-                    self.node(n, back);
+                    self.prog.push(I::Jmp(0));
+                    if !greedy {
+                        self.prog.push(I::Jmp(0));
+                    }
+                    let body = self.prog.len() as u32;
+                    if *max == INF && c1 > c0 {
+                        self.prog.push(I::Clear(*c0 as u32 * 2, *c1 as u32 * 2));
+                    }
+                    self.node(n, back, NO);
+                    if *max == INF {
+                        self.prog.push(I::Jmp(at as u32));
+                    }
                     let end = self.prog.len() as u32;
-                    // pigra: prima si salta, poi si prova
-                    self.prog[at] = if *greedy { I::Split(end) } else { I::SplitLast(end) };
+                    // pigra: prima si prova a uscire
+                    if *greedy {
+                        self.prog[at] = I::Split(own, next, end);
+                    } else {
+                        self.prog[at] = I::Split(next, own, body);
+                        self.prog[at + 1] = I::Jmp(end);
+                    }
+                    if *min == 1 {
+                        self.prog[start] = I::Jmp(body);
+                    }
                     return;
                 }
                 let c = self.counters as u32;
@@ -811,16 +869,17 @@ impl Comp {
                 if c1 > c0 {
                     self.prog.push(I::Clear(*c0 as u32 * 2, *c1 as u32 * 2));
                 }
-                self.node(n, back);
+                self.node(n, back, NO);
                 self.prog.push(I::Again(c, top as u32, *min));
                 self.prog[top + 1] = I::LoopTo(self.prog.len() as u32, *greedy);
             }
             N::Look(n, neg, behind) => {
                 let at = self.prog.len();
-                self.prog.push(I::Look(0, *neg));
-                self.node(n, *behind);
+                self.prog.push(I::Look(0, *neg, false));
+                self.node(n, *behind, NO);
                 self.prog.push(I::LookEnd);
-                self.prog[at] = I::Look(self.prog.len() as u32, *neg);
+                let groups = self.prog[at..].iter().any(|i| matches!(i, I::Save(_)));
+                self.prog[at] = I::Look(self.prog.len() as u32, *neg, groups);
             }
             N::Back(v, ic) => {
                 self.backs.push(v.clone());
@@ -848,10 +907,20 @@ fn first(n: &N, sets: &[Set], out: &mut Set, u: bool) -> bool {
         }
         N::Set(i) => {
             let s = &sets[*i];
-            if s.neg || s.ic || s.r.len() > 64 || !s.strs.is_empty() {
+            if s.ic || s.r.len() > 64 {
                 return false;
             }
-            s.r.iter().for_each(|r| out.add(r.0, r.1));
+            if s.neg {
+                let mut x = Set { r: s.r.clone(), ..Set::default() };
+                x.invert();
+                out.r.extend(x.r);
+            } else {
+                out.r.extend(&s.r);
+            }
+            true
+        }
+        N::Any(all) => {
+            out.r.extend(if *all { &[(0, 0x10_ffff)][..] } else { &[(0, 9), (11, 12), (14, 0x2027), (0x202a, 0x10_ffff)] });
             true
         }
         N::Seq(v) => {
