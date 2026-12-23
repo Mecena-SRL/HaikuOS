@@ -212,11 +212,11 @@ impl<H: Host, R: Regs> Hw<H, R> {
         }
         // Un Maxwell lo dice a pezzi, con le cache che li servono. Conta ciò che ogni cache serve alla pari:
         // il resto (mezzo GB nella GTX 970) sta altrove, è lento, e non si usa.
-        let (caches, chips, off) = (r(0x2_2450).min(8), r(0x2_2458).min(2), r(0x2_1c14));
+        let [parts, caches, chips] = [(0x2_2438, 16), (0x2_2450, 8), (0x2_2458, 2)].map(|(at, max)| r(at).min(max));
         let (mut each, mut n) = (u32::MAX, 0);
-        for f in (0..r(0x2_2438).min(16)).filter(|f| r(0x2_1d38) >> f & 1 == 0) {
+        for f in (0..parts).filter(|f| r(0x2_1d38) >> f & 1 == 0) {
             let live = (!r(0x2_1d70 + 4 * f) & ((1 << caches) - 1)).count_ones();
-            let mb: u32 = (f * chips..(f + 1) * chips).filter(|c| off >> c & 1 == 0).map(|c| r(0x11_020c + 0x1000 * c)).filter(|mb| mb >> 16 == 0).sum();
+            let mb: u32 = (f * chips..(f + 1) * chips).filter(|c| r(0x2_1c14) >> c & 1 == 0).map(|c| r(0x11_020c + 0x1000 * c)).sum();
             if mb > 0 && live > 0 {
                 (each, n) = (each.min(mb / live), n + live);
             }

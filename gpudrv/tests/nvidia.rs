@@ -1310,7 +1310,7 @@ impl Dev {
             assert!(got == want, "non è chi riapre la memoria");
             if self.hears("ACR") {
                 self.after(PMU, 2_000, |d| {
-                    d.shut = if d.hears("riapre") { (0, 0) } else { d.shut };
+                    d.shut = if d.hears("firma") { (0, 0) } else { d.shut };
                     d.halts(2, 0x10, Job::Up);
                 });
             }
@@ -1339,6 +1339,9 @@ impl Dev {
             for i in 0..SHUT as usize / 4 {
                 let v = d.peek(copy as usize / 4 + i);
                 d.poke(start as usize / 4 + i, v);
+            }
+            if !d.hears("firma") {
+                return d.halts(k, 0x10, Job::Up);
             }
             d.shut = if d.hears("zona") { (start, stop) } else { (start + 0x2_0000, stop) };
             if old {
@@ -2198,7 +2201,10 @@ fn non_si_accende() {
     // Troppo poca memoria; o qualcuno usa già la finestra.
     no(new(0, |d| _ = d.regs.insert(0x10_0ce0, 5 << 4 | 4)), None, "memoria in un posto inatteso (80 MB");
     no(new(0, |d| _ = d.regs.insert(0x1704, 1 << 31 | 5)), None, "memoria in un posto inatteso");
-    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa.
+    // Un Maxwell che non risponde.
+    no(new(6, |d| d.regs.extend([0x2_2438, 0x2_2450, 0x2_2458, 0x2_1d38, 0x2_1c14].map(|r| (r, !0)))), None, "memoria in un posto inatteso (0 MB");
+    // Si ferma a metà, da un certo passo in poi. Il secondo modello ha anche la memoria chiusa; gli ultimi sono
+    // Maxwell, e comunque vada la ventola resta a chi la comanda e la memoria si riapre.
     for (k, deaf, what) in [
         (1, "NVDEC", "NVDEC non si accende"),
         (1, "NVDEC risponde", "NVDEC rifiuta il programma firmato"),
@@ -2220,12 +2226,46 @@ fn non_si_accende() {
         (0, "FECS risponde", "il motore di calcolo non parte"),
         (0, "lega", "il motore di calcolo non parte"),
         (0, "fila", "la fila delle code non risponde"),
+        (6, "tabelle", "le tabelle delle pagine non rispondono"),
+        (6, "PMU", "PMU non si accende"),
+        (6, "spazio", "PMU non legge le tabelle"),
+        (5, "firma", "PMU rifiuta il programma firmato"),
+        (6, "ACR", "PMU rifiuta il programma firmato"),
+        (6, "zona", "memoria chiusa da"),
+        (7, "FECS parte", "il motore di calcolo non parte"),
+        (5, "fila", "la fila delle code non risponde"),
     ] {
         let f = new(k, |_| {});
         f.0.borrow_mut().deaf = Some(deaf);
         let (e, _, note) = start(&f, f.card());
         assert!(e == Some(Error::Lost) && note.starts_with(what), "{deaf}: {e:?} {note}");
+        let d = f.0.borrow();
+        assert!(!d.m.old() || (d.cooled() || deaf == "PMU") && (d.shut.1 == 0 || deaf == "zona"), "{deaf}: {:x?}", d.shut);
     }
+}
+
+/// La ventola di un Maxwell. Se la ROM non dice chi la comanda il driver va lo stesso, e lo scrive; se la
+/// memoria chiusa non si riapre la scheda è persa, ma la ventola torna a chi la comandava.
+#[test]
+fn ventola() {
+    let (f, lines) = (<Fake as banco::Fake>::new(5), banco::lines());
+    {
+        let mut d = f.0.borrow_mut();
+        (d.rom, d.fan, d.calm) = (vec![], None, vec![]);
+    }
+    let mut g = banco::Fake::power(&f, lines).unwrap();
+    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    assert!(f.0.borrow().cooled() && f.0.borrow().notes[0].starts_with("la ventola resta com'è"));
+
+    let f = <Fake as banco::Fake>::new(6);
+    let mut g = banco::Fake::power(&f, lines).unwrap();
+    let m = g.alloc(4, Heap::Shared).unwrap();
+    f.0.borrow_mut().deaf = Some("firma");
+    banco::Fake::fuse(&f, 1);
+    let p = lines.next(0);
+    g.submit(0, &[Cmd::Fill { dst: banco::all(m, 1), value: 1 }], &[], p).unwrap();
+    assert_eq!(banco::until(&mut g, lines, p).last(), Some(&Error::Lost));
+    assert!(f.0.borrow().cooled() && f.0.borrow().notes.iter().any(|n| n.starts_with("PMU rifiuta il programma firmato")));
 }
 
 /// Una scheda che non è collegata a nessuno schermo, e che non ha nemmeno dove collegarlo.
@@ -2252,13 +2292,18 @@ fn la_fila_gira() {
     assert!(f.0.borrow().taken > 1024);
 }
 
-/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede.
+/// Di una scheda con più memoria di quella che le tabelle mostrano si usa ciò che si vede. Di un Maxwell si
+/// vede tutta: al massimo 12 GB, e l'ultimo MB non è del driver.
 #[test]
 fn memoria_enorme() {
-    let m = Box::leak(Box::new(Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] }));
-    let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(m)))), banco::lines());
-    let mut g = banco::Fake::power(&f, lines).unwrap();
-    assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    for m in [
+        Model { says: 24 << 4 | 10, size: 24 << 30, free: (16 << 10) - 98 - 38, ..MODELS[3] },
+        Model { parts: &[(0, [1024; 2]); 6], size: 12 << 30, free: (12 << 10) - 2 - 4 - 38, ..MODELS[7] },
+    ] {
+        let (f, lines) = (Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(m)))))), banco::lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    }
 }
 
 /// Il kernel aspetta misura e impronta giuste di ogni file che il driver chiede, e di nessun altro; e il
