@@ -15,7 +15,8 @@ const CMD_BUFS: usize = 4;
 pub const MGMT: usize = 0;
 pub const DATA: usize = 1;
 /// Trame in volo per coda (gestione, dati): meno delle voci dell'anello nella generazione 3.
-const TX_BUFS: [usize; 2] = [16, 64];
+/// La coda dati tiene più gruppi da 64: mentre uno è in aria si prepara il seguente.
+const TX_BUFS: [usize; 2] = [16, 256];
 const SLOT_LEN: [usize; 2] = [1024, 2048];
 /// Una scrittura di comando o di trama più lunga dei primi 20 byte va in un secondo pezzo.
 const TB0: usize = 20;
@@ -34,6 +35,8 @@ struct Map {
     tx_ring: [usize; 2],
     cmd_buf: usize,
     tx_buf: [usize; 2],
+    /// Trame ricevute che aspettano il loro turno: la scheda non le guarda.
+    store: usize,
     rx_buf: usize,
     /// Buffer di ricezione concessi (multiplo di 8).
     rx_bufs: usize,
@@ -52,10 +55,11 @@ const GEN2: Map = Map {
     byte_count: [4 * PAGE, 5 * PAGE],
     cmd_ring: 6 * PAGE,
     tx_ring: [8 * PAGE, 9 * PAGE],
-    cmd_buf: 13 * PAGE,
-    tx_buf: [17 * PAGE, 21 * PAGE],
-    rx_buf: 53 * PAGE,
-    rx_bufs: 96,
+    cmd_buf: 25 * PAGE,
+    tx_buf: [29 * PAGE, 33 * PAGE],
+    store: 161 * PAGE,
+    rx_buf: 236 * PAGE,
+    rx_bufs: 256,
     cmd_slots: 32,
     tx_slots: TX_BUFS,
     index: 0xff,
@@ -69,20 +73,25 @@ const GEN3: Map = Map {
     byte_count: [10 * PAGE, 11 * PAGE],
     cmd_ring: 12 * PAGE,
     tx_ring: [20 * PAGE, 28 * PAGE],
-    cmd_buf: 36 * PAGE,
-    tx_buf: [40 * PAGE, 44 * PAGE],
-    rx_buf: 92 * PAGE,
+    cmd_buf: 44 * PAGE,
+    tx_buf: [48 * PAGE, 52 * PAGE],
+    store: 196 * PAGE,
+    rx_buf: 271 * PAGE,
     rx_bufs: 256,
     cmd_slots: 128,
-    tx_slots: [128, 128],
+    tx_slots: [128, 256],
     index: 0xffff,
 };
 /// Solo generazione 3: configurazione, pagina che la scheda usa per sé, caricatore, dati della radio.
 const SCRATCH: usize = 8 * PAGE;
 const INFO: usize = 9 * PAGE;
-const LOADER: usize = 76 * PAGE;
-const PNVM: usize = 84 * PAGE;
+const LOADER: usize = 180 * PAGE;
+const PNVM: usize = 188 * PAGE;
 const EXTRA_LEN: usize = 8 * PAGE;
+
+/// Posti in `store`, e byte di ognuno: basta una trama con un pacchetto solo.
+pub const STORE: usize = 192;
+pub const STORE_LEN: usize = 1600;
 
 /// Intestazione di un pacchetto ricevuto (risposta, avviso o trama).
 #[derive(Clone, Copy, Debug)]
@@ -642,17 +651,30 @@ impl<'f, H: Hw> Card<'f, H> {
         Ok(())
     }
 
-    /// Trama 802.11: intestazione e corpo in due pezzi.
+    /// Mette da parte una trama, e la riprende.
+    pub fn save(&mut self, slot: usize, f: &[u8]) {
+        assert!(slot < STORE && f.len() <= STORE_LEN);
+        self.hw.dma_write(self.m.store + slot * STORE_LEN, f);
+    }
+    pub fn load(&mut self, slot: usize, f: &mut [u8]) {
+        assert!(slot < STORE && f.len() <= STORE_LEN);
+        self.hw.dma_read(self.m.store + slot * STORE_LEN, f);
+    }
+
+    /// Trama 802.11: intestazione (24 byte, o 26 con la priorità) e corpo in due pezzi.
     /// Falso: coda piena o assente, o trama troppo lunga.
-    pub fn send(&mut self, q: usize, head: &[u8; 24], body: [&[u8]; 2], flags: u32, rate: u32) -> bool {
+    pub fn send(&mut self, q: usize, head: &[u8], body: [&[u8]; 2], flags: u32, rate: u32) -> bool {
         // Comando di trasmissione prima della trama: 24 o 32 byte.
         const LONG: usize = 32;
         let gen3 = self.chip.gen3();
         let cmd = if gen3 { LONG } else { 24 };
         let t = self.q[q];
-        let len = 24 + body[0].len() + body[1].len();
+        // L'intestazione finisce sempre su una parola: i byte in più la scheda li salta.
+        let pad = head.len() % 4;
+        let start = cmd + head.len() + pad;
+        let len = head.len() + body[0].len() + body[1].len();
         let Some(id) = t.id.filter(|_| !self.dead) else { return false };
-        if cmd + len > SLOT_LEN[q] {
+        if cmd + len + pad > SLOT_LEN[q] {
             return false;
         }
         let now = self.hw.now_us();
@@ -669,17 +691,18 @@ impl<'f, H: Hw> Card<'f, H> {
         c[2..4].copy_from_slice(&((id & 0x1f) << 8 | t.write & 0xff).to_le_bytes());
         c[4..6].copy_from_slice(&(len as u16).to_le_bytes());
         // Opzioni, e lunghezza dell'intestazione in parole da 2 byte: posti scambiati tra le due.
-        let head_words = 12u32 << 8;
+        let head_words = (head.len() as u32 / 2) << 8 | ((pad > 0) as u32) << 13;
         let (a, b) = if gen3 { (flags, head_words) } else { (head_words, flags) };
         c[6..8].copy_from_slice(&(a as u16).to_le_bytes());
         c[8..12].copy_from_slice(&b.to_le_bytes());
         c[20..24].copy_from_slice(&rate.to_le_bytes());
         self.hw.dma_write(buf, &c[..cmd]);
         self.hw.dma_write(buf + cmd, head);
-        self.hw.dma_write(buf + cmd + 24, body[0]);
-        self.hw.dma_write(buf + cmd + 24 + body[0].len(), body[1]);
-        let parts = [TB0, cmd + 24 - TB0, len - 24];
-        let n = 2 + (len > 24) as usize;
+        self.hw.dma_write(buf + start - pad, &[0; 4][..pad]);
+        self.hw.dma_write(buf + start, body[0]);
+        self.hw.dma_write(buf + start + body[0].len(), body[1]);
+        let parts = [TB0, start - TB0, len - head.len()];
+        let n = 2 + (parts[2] > 0) as usize;
         self.tfd(self.m.tx_ring[q] + TFD * i, buf, &parts[..n]);
         let chunks = (2 + 10 * n).div_ceil(64) as u16 - 1;
         // Lunghezza della trama: in byte nella generazione 3, prima in parole da 4.
@@ -696,15 +719,30 @@ impl<'f, H: Hw> Card<'f, H> {
             return None;
         }
         let (id, status, ssn) = (le16(&self.pkt, 36), self.pkt[40], le16(&self.pkt, 44));
+        self.free(id, ssn);
+        Some(matches!(status, 1 | 2))
+    }
+
+    /// Conferma di un gruppo di trame in `pkt`: fin dove è arrivata ogni coda.
+    pub fn confirmed(&mut self, len: usize) {
+        let n = le16(&self.pkt, 32) as usize;
+        if len >= 36 && 36 + 8 * n <= len {
+            for o in (36..36 + 8 * n).step_by(8) {
+                self.free(le16(&self.pkt, o), le16(&self.pkt, o + 2));
+            }
+        }
+    }
+
+    /// Libera i posti della coda `id` prima dell'indice `ssn`.
+    fn free(&mut self, id: u16, ssn: u16) {
         let now = self.hw.now_us();
-        let i = self.q.iter().position(|t| t.id == Some(id))?;
+        let Some(i) = self.q.iter().position(|t| t.id == Some(id)) else { return };
         // Il numero porta solo i bit bassi dell'indice. Solo in avanti e mai oltre il mandato.
         let ahead = ssn.wrapping_sub(self.q[i].read) & (self.m.tx_slots[i] as u16 - 1);
         if ahead as usize <= self.pending(i) {
             self.q[i].read = self.q[i].read.wrapping_add(ahead) & self.m.index;
             self.q[i].moved = now;
         }
-        Some(matches!(status, 1 | 2))
     }
 
     /// Trame ancora in mano alla scheda.

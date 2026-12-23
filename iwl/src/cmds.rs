@@ -1,4 +1,5 @@
 //! Comandi al firmware (API 77): solo la disposizione dei byte, provata nei test.
+use haiku_wifi::ht::{Mode, Plan};
 use haiku_wifi::mac::{Mac, BROADCAST};
 
 /// Scrittore di campi little endian a posto fisso.
@@ -50,6 +51,9 @@ pub mod id {
     pub const MISSED_BEACONS: (u8, u8) = (0, 0xa2);
     pub const MAC_POWER: (u8, u8) = (0, 0xa9);
     pub const RX_MPDU: (u8, u8) = (0, 0xc1);
+    pub const BAR_RELEASE: (u8, u8) = (0, 0xc2);
+    pub const RELEASE: (u8, u8) = (0, 0xc3);
+    pub const BA_NOTE: (u8, u8) = (0, 0xc5);
     pub const MCC_UPDATE: (u8, u8) = (0, 0xc8);
     pub const SF_CFG: (u8, u8) = (0, 0xd1);
     pub const SOC_CONFIG: (u8, u8) = (2, 0x01);
@@ -59,6 +63,7 @@ pub mod id {
     pub const TEMP_THS: (u8, u8) = (4, 0x04);
     pub const RLC_CONFIG: (u8, u8) = (5, 0x08);
     pub const TLC_CONFIG: (u8, u8) = (5, 0x0f);
+    pub const RX_GROUPS: (u8, u8) = (5, 0x16);
     pub const QUEUE_CONFIG: (u8, u8) = (5, 0x17);
     pub const NVM_COMPLETE: (u8, u8) = (0x0c, 0x00);
     pub const NVM_INFO: (u8, u8) = (0x0c, 0x02);
@@ -70,6 +75,8 @@ pub struct Channel {
     pub number: u8,
     /// Il firmware vi può mandare sonde.
     pub active: bool,
+    /// Larghezza massima permessa partendo da qui, in MHz.
+    pub width: u8,
 }
 
 /// Canali nell'ordine delle tabelle del firmware (2,4 e 5 GHz; i 6 GHz che seguono non servono).
@@ -84,7 +91,7 @@ pub fn channels(table: &[u8]) -> ([Channel; MAX_CHANNELS], usize) {
     let (mut out, mut n) = ([Channel::default(); MAX_CHANNELS], 0);
     for (&number, f) in CHANNELS.iter().zip(table.chunks_exact(4)) {
         if f[0] & 1 != 0 {
-            out[n] = Channel { number, active: f[0] & 8 != 0 };
+            out[n] = Channel { number, active: f[0] & 8 != 0, width: if f[1] & 4 != 0 { 80 } else if f[1] & 2 != 0 { 40 } else { 20 } };
             n += 1;
         }
     }
@@ -162,9 +169,14 @@ pub fn scan_abort() -> Buf<8> {
     Buf::new()
 }
 
-pub fn phy_context(action: u32, channel: u8) -> Buf<32> {
+pub fn phy_context(action: u32, channel: u8, p: &Plan) -> Buf<32> {
     let mut b = Buf::new();
     b.w32(4, action).w32(8, channel as u32).w8(12, band(channel));
+    if p.width > 20 {
+        // Posto del canale rispetto al centro: distanza (10 MHz, poi 30) e bit 2 se sta sopra.
+        let far = (channel.abs_diff(p.center) * 5).saturating_sub(10) / 20;
+        b.w8(13, p.width / 40).w8(14, far | ((channel > p.center) as u8) << 2);
+    }
     b
 }
 
@@ -215,9 +227,9 @@ impl Beacon {
     }
 }
 
-/// Contesto MAC di una stazione: `bss` = (BSSID, canale), `joined` = (beacon, numero dato dall'AP).
-pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8)>, joined: Option<(Beacon, u16)>) -> Buf<148> {
-    let (bssid, channel) = bss.unwrap_or((BROADCAST, 1));
+/// Contesto MAC di una stazione: `bss` = (BSSID, canale, modo), `joined` = (beacon, numero dato dall'AP).
+pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8, Plan)>, joined: Option<(Beacon, u16)>) -> Buf<148> {
+    let (bssid, channel, p) = bss.unwrap_or((BROADCAST, 1, Plan::default()));
     let mut b = Buf::new();
     b.w32(4, action).w32(8, 5).b(16, &own).b(24, &bssid);
     // Velocità delle conferme: 1-11 a 2,4 GHz; 6, 12 e 24 ovunque.
@@ -225,7 +237,14 @@ pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8)>, joined: Option
     if channel > 14 || joined.is_some_and(|j| j.0.short_slot) {
         b.w32(48, 0x10);
     }
-    // Trame a gruppi; i beacon solo finché non si è collegati.
+    if p.mode != Mode::Legacy {
+        // Priorità e 802.11n; protezione dalle schede vecchie se l'AP la chiede.
+        b.w32(56, 1 | 2);
+        if matches!(p.protect, 1 | 3) || p.protect == 2 && p.width > 20 {
+            b.w32(40, 1 << 23 | 1 << 24);
+        }
+    }
+    // Trame a tutti; i beacon solo finché non si è collegati.
     b.w32(52, if joined.is_some() { 4 } else { 0x44 });
     for (i, (min, max, aifs, txop)) in [(15u16, 1023u16, 7u8, 0u16), (15, 1023, 3, 0), (7, 15, 2, 3008), (3, 7, 2, 1504)].into_iter().enumerate() {
         let at = 60 + 8 * i;
@@ -242,12 +261,18 @@ pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8)>, joined: Option
     b
 }
 
-/// L'AP come stazione 0; di nuovo con `aid` dopo l'associazione.
-pub fn station(ap: Mac, aid: Option<u16>) -> Buf<48> {
+/// L'AP come stazione 0; di nuovo con `aid` e il modo scelto dopo l'associazione.
+pub fn station(ap: Mac, joined: Option<(u16, Plan)>) -> Buf<48> {
+    let (aid, p) = (joined.map(|j| j.0), joined.map(|j| j.1).unwrap_or_default());
     let mut b = Buf::new();
     b.w8(0, aid.is_some() as u8).w16(2, 0xffff).b(8, &ap);
-    // Larghezza 20 MHz, un flusso, MIMO attivo o no: tutto a zero.
-    b.w32(24, 3 << 26 | 3 << 28 | 1 << 17).w16(36, aid.unwrap_or(0));
+    // Larghezza e flussi si dicono sempre; i gruppi che l'AP accetta solo da 802.11n in su.
+    let (mut flags, mut mask) = (0, 3 << 26 | 3 << 28 | 1 << 17);
+    if p.mode != Mode::Legacy {
+        flags = (p.width as u32 / 40) << 26 | (p.streams() as u32 - 1) << 28 | (p.group as u32) << 19 | (p.spacing as u32) << 23;
+        mask |= 0xf << 19 | 7 << 23;
+    }
+    b.w32(20, flags).w32(24, mask).w16(36, aid.unwrap_or(0));
     b
 }
 
@@ -258,10 +283,24 @@ pub fn session(ms: u32) -> Buf<24> {
     b
 }
 
-/// Scelta della velocità al firmware tra quelle comuni con l'AP (solo 802.11a/b/g).
-pub fn rates(channel: u8, antennas: u8) -> Buf<28> {
+/// Finestra di ricezione per i gruppi di una priorità: aperta da `first`, o chiusa.
+pub fn rx_groups(tid: u8, open: Option<(u16, u16)>) -> Buf<16> {
+    let mut b = Buf::new();
+    b.w32(0, if open.is_some() { 0 } else { 2 }).w32(4, 1).w8(8, tid);
+    if let Some((first, window)) = open {
+        b.w16(12, first).w16(14, window);
+    }
+    b
+}
+
+/// Scelta della velocità al firmware tra quelle comuni con l'AP. Coi gruppi in uscita fa tutto lui.
+pub fn rates(channel: u8, antennas: u8, p: &Plan) -> Buf<28> {
     let mut b = Buf::new();
     b.w8(6, antennas).w16(10, if channel <= 14 { 0xfff } else { 0xff0 });
+    if p.mode != Mode::Legacy {
+        b.w8(4, p.width / 40).w8(5, p.mode as u8).w8(7, p.short_gi).w16(8, p.stbc as u16 | (p.ldpc as u16) << 1);
+        b.w16(12, p.mcs[0]).w16(18, p.mcs[1]);
+    }
     b
 }
 

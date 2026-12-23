@@ -20,6 +20,7 @@ use core::task::{Context, Poll, Waker};
 
 use haiku_desk::wifi::{Esito, Lavoro, Rete, Stato};
 use haiku_nicdrv::Nic;
+use haiku_wifi::ht::Plan;
 use haiku_wifi::mac::{Bss, Scan, Security};
 
 use crate::ar9271::Ar9271;
@@ -38,6 +39,10 @@ pub trait Radio: Nic {
     /// In errore: il testo per chi usa il computer e quello per il registro.
     fn collega(&mut self, ssid: &[u8], password: &[u8], rnd: [u8; 96]) -> Result<Bss, (&'static str, String)>;
     fn lascia(&mut self);
+    /// Come si parla con l'AP, a collegamento fatto.
+    fn modo(&self) -> Plan {
+        Plan::default()
+    }
 }
 
 /// Errore di un driver per il registro.
@@ -249,6 +254,10 @@ fn on_pci(p: &mut Pci, job: Job) -> Out {
             rnd.chunks_mut(32).for_each(|x| x.copy_from_slice(&crate::rng::bytes32()));
             let r = c.collega(&ssid, &password, rnd);
             p.on = r.is_ok();
+            if p.on {
+                let m = c.modo();
+                puts(&format!("[wifi] {:?}, {} MHz, {} flussi: fino a {} Mbit/s\n", m.mode, m.width.max(20), m.streams(), m.top()));
+            }
             Out::Join(r.map_err(|(text, log)| {
                 // Chi ritenta da solo non riempie il registro.
                 if home().tries == 0 {

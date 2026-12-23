@@ -180,11 +180,11 @@ fn molte(mut f: Fake) {
     }
     // Senza esiti la coda si riempie e rifiuta, poi il blocco si riconosce.
     fake(&mut w).hold_tx = true;
-    let n = (0..100).filter(|_| w.send(&e)).count();
-    assert_eq!(n, 62);
+    let n = (0..300).filter(|_| w.send(&e)).count();
+    assert_eq!(n, 254);
     // Esito con un indice mai mandato: non libera niente.
     let mut r = [0u8; 48];
-    (r[36], r[40], r[44]) = (2, 1, fake(&mut w).queues[1].read.wrapping_add(63) as u8);
+    (r[36], r[40], r[44]) = (2, 1, fake(&mut w).queues[1].read.wrapping_add(255) as u8);
     fake(&mut w).notify(1, 0x1c, &r);
     assert_eq!(w.recv(&mut out), None);
     assert!(!w.send(&e));
@@ -387,7 +387,7 @@ fn file_firmware() {
     b[4] ^= 1;
     assert!(Image::parse(&b).is_none());
     // File veri della cartella firmware/, se ci sono: devono stare nella zona DMA.
-    for (n, fixed, id) in [("cc-a0-77", 53 + 96, 0x2723), ("QuZ-a0-hr-b0-77", 53 + 96, 0x02f0), ("ty-a0-gf-a0-77", 92 + 256, 0x2725)] {
+    for (n, fixed, id) in [("cc-a0-77", 236 + 256, 0x2723), ("QuZ-a0-hr-b0-77", 236 + 256, 0x02f0), ("ty-a0-gf-a0-77", 271 + 256, 0x2725)] {
         let p = format!("{}/../firmware/iwlwifi/iwlwifi-{n}.ucode", env!("CARGO_MANIFEST_DIR"));
         let b = std::fs::read(&p).expect(&p);
         let i = Image::parse(&b).unwrap();
@@ -407,4 +407,136 @@ fn file_firmware() {
     for n in 0..pnvm().len() {
         let _ = haiku_iwl::fw::pnvm(&pnvm()[..n], [7, 0, 0], 0x42, 0x10d);
     }
+}
+
+/// Elementi di un AP 802.11ac a due flussi, 80 MHz, sul canale 44.
+fn vht() -> Vec<u8> {
+    let mut e = vec![45, 26, 0x6f, 1, 3 | 4 << 2, 0xff, 0xff];
+    e.resize(28, 0);
+    e.extend([61, 22, 44, 5, 1]);
+    e.resize(52, 0);
+    e.extend([191, 12, 0x30, 1, 0x80, 3, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0, 192, 5, 1, 42, 0, 0, 0]);
+    e.extend([221, 8, 0, 0x50, 0xf2, 2, 1, 1, 0, 0]);
+    e
+}
+fn quick(mut f: Fake, wpa3: bool) -> Card {
+    (f.ap.channel, f.ap.fast, f.ap.wpa3, f.group_acks) = (44, vht(), wpa3, true);
+    joined(f)
+}
+/// Trama con priorità 0, numero `sn` e numero di pacchetto `pn`, che porta `n`; `to`: finestra del firmware.
+fn qos(w: &mut Card, sn: u16, pn: u64, n: u8, to: Option<u16>) {
+    let f = fake(w);
+    let mut b = f.frame([0x88, 2], OWN, [8; 6], &[&[0, 0, 0xaa, 0xaa, 3, 0, 0, 0, 8, 0][..], &[n; 40]].concat());
+    b[22..24].copy_from_slice(&(sn << 4).to_le_bytes());
+    f.reorder = to.map_or(0x7f << 24, |t| t as u32 | (sn as u32) << 12 | 5 << 24);
+    f.air(&b, Some((0, pn)));
+    f.reorder = 0x7f << 24;
+}
+/// Quello che esce verso il sistema: il numero dentro ogni trama.
+fn drain(w: &mut Card) -> Vec<u8> {
+    fake(w).notify(0, 0x99, &[]);
+    let mut out = [0u8; 1514];
+    std::iter::from_fn(|| w.recv(&mut out).map(|_| out[20])).collect()
+}
+/// Trama di azione dell'AP sui gruppi.
+fn action(w: &mut Card, body: &[u8], pn: Option<u64>) {
+    let f = fake(w);
+    let b = f.frame([0xd0, 0], OWN, AP, body);
+    f.air(&b, pn.map(|p| (0, p)));
+}
+const OPEN: [u8; 9] = [3, 0, 7, 3, 0x10, 0, 0, 0xe0, 0xff]; // priorità 0, 64 trame, dalla 4094
+
+#[test]
+fn ac_a_80_mhz() {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true)] {
+        let mut w = quick(f, wpa3);
+        let p = *w.plan().unwrap();
+        assert_eq!((p.width, p.center, p.streams(), p.top()), (80, 42, 2, 866));
+        let f = fake(&mut w);
+        let last = |g, c| f.cmds.iter().rfind(|x| (x.0.max(1), x.1) == (g, c)).unwrap().2.clone();
+        assert_eq!(last(1, 8)[8..15], [44, 0, 0, 0, 0, 2, 4], "80 MHz, canale appena sopra il centro");
+        let s = last(1, 0x18);
+        assert_eq!(common::le32(&s, 20), 2 << 26 | 1 << 28 | 7 << 19 | 4 << 23);
+        assert_eq!(common::le32(&s, 24), 3 << 26 | 3 << 28 | 1 << 17 | 15 << 19 | 7 << 23);
+        let t = last(5, 0x0f);
+        assert_eq!((&t[4..10], &t[12..14], &t[18..20]), (&[2, 2, 3, 7, 3, 0][..], &[0xff, 3][..], &[0xff, 3][..]));
+        let m = last(1, 0x28);
+        assert_eq!((common::le32(&m, 40), common::le32(&m, 56)), (0x180_0000, 3), "schede vecchie intorno");
+        // La richiesta di associazione porta gli elementi nuovi.
+        let a = f.ap.got.iter().find(|g| g[0] == 0).unwrap();
+        assert!(a.windows(3).any(|x| x == [45, 26, 0x6f]) && a.windows(3).any(|x| x == [191, 12, 0x30]));
+        // Dati a pieno anello, liberati dalle conferme a gruppi.
+        let e = [&[9; 6], &OWN[..], &[8, 0], &[1; 1500]].concat();
+        for i in 0..600 {
+            assert!(w.send(&e), "{i}");
+            assert!(drain(&mut w).is_empty());
+        }
+        assert_eq!(fake(&mut w).ap.got.last().unwrap()[24..], [&[0xaa, 0xaa, 3, 0, 0, 0][..], &e[12..]].concat());
+        clean(&mut w);
+    }
+}
+
+#[test]
+fn gruppi_e_riordino() {
+    for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true)] {
+        let mut w = quick(f, wpa3);
+        let pn = wpa3.then_some(900);
+        action(&mut w, &OPEN, pn);
+        assert_eq!(drain(&mut w), []);
+        let r = fake(&mut w).ap.got.last().unwrap().clone();
+        assert_eq!((r[0], r[1] & 0x40 != 0, &r[24..]), (0xd0, wpa3, &[3, 1, 7, 0, 0, 2, 0x10, 0, 0][..]));
+        assert_eq!(fake(&mut w).windows, [0]);
+        // Fuori ordine, attraverso il giro dei numeri: i numeri di pacchetto tornano in fila.
+        for (sn, p) in [(4095, 2), (1, 4), (0, 3), (4094, 1)] {
+            qos(&mut w, sn, p, p as u8, Some(4094));
+        }
+        assert_eq!(drain(&mut w), [1, 2, 3, 4]);
+        // Ripetuta con numero di sequenza vecchio, e una vecchia rimandata con un numero di sequenza nuovo.
+        qos(&mut w, 1, 4, 4, Some(2));
+        qos(&mut w, 2, 4, 4, Some(3));
+        assert_eq!(drain(&mut w), []);
+        // Ne manca una: la scheda dice di non aspettarla, con la trama dopo o con un avviso.
+        qos(&mut w, 4, 6, 6, Some(3));
+        assert_eq!(drain(&mut w), []);
+        qos(&mut w, 5, 7, 7, Some(6));
+        assert_eq!(drain(&mut w), [6, 7]);
+        qos(&mut w, 8, 10, 10, Some(6));
+        fake(&mut w).notify(1, 0xc3, &[5, 0, 9, 0]);
+        assert_eq!(drain(&mut w), [10]);
+        qos(&mut w, 11, 13, 13, Some(9));
+        fake(&mut w).notify(1, 0xc2, &[0, 0, 0, 0, 12, 0xb0, 0, 5]);
+        assert_eq!(drain(&mut w), [13]);
+        // Un avviso per una finestra mai aperta non conta.
+        qos(&mut w, 13, 15, 15, Some(12));
+        fake(&mut w).notify(1, 0xc3, &[9, 0, 50, 0]);
+        assert_eq!(drain(&mut w), []);
+        fake(&mut w).now += 101_000;
+        assert_eq!(drain(&mut w), [15], "attesa finita");
+        // Più pacchetti in una trama: rifiutati nella risposta, quindi non validi.
+        let f = fake(&mut w);
+        let b = f.frame([0x88, 2], OWN, [8; 6], &[&[0x80, 0][..], &[1; 80]].concat());
+        f.air(&b, Some((0, 50)));
+        assert_eq!(drain(&mut w), []);
+        // Chiusura: in chiaro con WPA3 non vale.
+        if wpa3 {
+            action(&mut w, &[3, 2, 0, 8, 1, 0], None);
+            assert_eq!((drain(&mut w), fake(&mut w).windows.len()), (vec![], 1));
+        }
+        action(&mut w, &[3, 2, 0, 8, 1, 0], wpa3.then_some(901));
+        assert_eq!(drain(&mut w), []);
+        assert!(fake(&mut w).windows.is_empty());
+        qos(&mut w, 700, 60, 60, None);
+        assert_eq!(drain(&mut w), [60]);
+        clean(&mut w);
+    }
+}
+
+#[test]
+fn ac_nei_limiti_del_paese() {
+    // Un AP senza elementi nuovi resta a 802.11g, e una richiesta di gruppi non ha effetto.
+    let mut w = joined(Fake::new());
+    assert_eq!(w.plan().unwrap().top(), 54);
+    action(&mut w, &OPEN, None);
+    assert_eq!((drain(&mut w), fake(&mut w).windows.len()), (vec![], 0));
+    clean(&mut w);
 }

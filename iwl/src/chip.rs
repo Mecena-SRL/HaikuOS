@@ -44,8 +44,8 @@ pub fn known(vendor: u16, device: u16) -> bool {
 }
 
 /// Zona DMA per il dispositivo: contigua, 2 MB o 4 MB (generazione 3).
-pub fn dma_len(device: u16) -> usize {
-    if device == 0x2725 { 4 << 20 } else { 2 << 20 }
+pub fn dma_len(_device: u16) -> usize {
+    4 << 20
 }
 
 impl Chip {

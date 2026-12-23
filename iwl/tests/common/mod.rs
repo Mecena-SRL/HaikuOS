@@ -28,6 +28,8 @@ pub struct Ap {
     pub mute: bool,
     pub authed: bool,
     pub got: Vec<Vec<u8>>,
+    /// Elementi 802.11n e ac del beacon; vuoto: rete vecchia.
+    pub fast: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -79,6 +81,11 @@ pub struct Fake {
     pub fw_sections: usize,
     pub hold_tx: bool,
     pub bad_mic: bool,
+    /// Finestre di ricezione aperte (priorità) e campo di riordino della prossima trama.
+    pub windows: Vec<u8>,
+    pub reorder: u32,
+    /// Esiti a gruppi al posto di quelli singoli.
+    pub group_acks: bool,
 }
 
 pub fn le16(b: &[u8], o: usize) -> u16 {
@@ -178,7 +185,7 @@ impl Fake {
             rb: None,
             queues: vec![],
             cmds: vec![],
-            ap: Ap { ssid: b"Casa", channel: 36, password: b"una password", gtk: Gtk { id: 1, key: [0x77; 16], rsc: 0 }, ptk: None, wpa3: false, sae: None, pmk: [0; 32], repeat_m3: 1, mute: false, authed: false, got: vec![] },
+            ap: Ap { ssid: b"Casa", channel: 36, password: b"una password", gtk: Gtk { id: 1, key: [0x77; 16], rsc: 0 }, ptk: None, wpa3: false, sae: None, pmk: [0; 32], repeat_m3: 1, mute: false, authed: false, got: vec![], fast: vec![] },
             keys: vec![],
             pn: 0,
             pn_group: 0,
@@ -192,6 +199,9 @@ impl Fake {
             fw_sections: 0,
             hold_tx: false,
             bad_mic: false,
+            windows: vec![],
+            reorder: 0x7f << 24,
+            group_acks: false,
         };
         f.regs.insert(HW_REV, 0x340);
         f.regs.insert(HW_RF_ID, 0x10a << 12);
@@ -354,7 +364,9 @@ impl Fake {
     pub fn air(&mut self, f: &[u8], key: Option<(u8, u64)>) {
         let at = if self.gen3 { 40 } else { 32 };
         let mut d = vec![0u8; at * 2 - 16];
-        let mut m = f[..24].to_vec();
+        let head = if f[0] & 0x8c == 0x88 { 26 } else { 24 };
+        let mut m = f[..head].to_vec();
+        d[16..20].copy_from_slice(&self.reorder.to_le_bytes());
         let mut status = 3u32;
         if let Some((k, pn)) = key {
             m[1] |= 0x40;
@@ -362,12 +374,14 @@ impl Fake {
             m.extend([p[0], p[1], 0, 0x20 | k << 6, p[2], p[3], p[4], p[5]]);
             status |= 2 << 8 | (!self.bad_mic as u32) << 6 | 1 << 11;
         }
-        m.extend([0xDD; 2]); // riempimento dopo intestazione e vettore
-        m.extend(&f[24..]);
+        if head == 24 {
+            m.extend([0xDD; 2]); // riempimento dopo intestazione e vettore
+        }
+        m.extend(&f[head..]);
         m.extend([0xFC; 4]); // codice di controllo
         d[..2].copy_from_slice(&(m.len() as u16).to_le_bytes());
         d[2] = 2 << 4;
-        d[3] = 12 | 0x20;
+        d[3] = head as u8 / 2 | if head == 24 { 0x20 } else { 0 };
         d[12..16].copy_from_slice(&status.to_le_bytes());
         (d[at], d[at + 1], d[at + 2]) = (0, 50, self.ap.channel);
         d[at + 4..at + 8].copy_from_slice(&(self.now as u32).to_le_bytes());
@@ -391,6 +405,7 @@ impl Fake {
         if !self.ap.password.is_empty() {
             b.extend(self.ap.akm().rsn_ie());
         }
+        b.extend(&self.ap.fast);
         self.frame([0x80, 0], [0xff; 6], AP, &b)
     }
 
@@ -424,6 +439,7 @@ impl Fake {
                 reply = vec![0u8; 20 + 4 * 51];
                 reply[16] = 51;
                 for i in 0..51 {
+                    reply[21 + 4 * i] = 7; // fino a 80 MHz
                     // 1-13 e 36-48 liberi, 52-144 solo ascolto (radar), il resto vietato.
                     reply[20 + 4 * i] = match i {
                         0..=12 | 14..=17 => 9,
@@ -478,13 +494,26 @@ impl Fake {
                 assert_eq!(le16(&body, 36), if body[0] == 1 { 5 } else { 0 });
                 reply[0] = 1;
             }
+            (5, 0x16) => {
+                size(16);
+                assert_eq!(le32(&body, 4), 1, "stazione 0");
+                match le32(&body, 0) {
+                    0 => {
+                        assert!(!self.windows.contains(&body[8]) && le16(&body, 14) <= 64);
+                        self.windows.push(body[8]);
+                        reply[0] = 5 + body[8];
+                    }
+                    2 => self.windows.retain(|w| *w != body[8]),
+                    a => panic!("azione {a}"),
+                }
+            }
             (5, 0x17) => {
                 size(36);
                 assert_eq!(le32(&body, 4), 1);
                 let id = self.queues.len() + 1;
                 assert_eq!(body[8], [15, 0][id - 1], "prima gestione, poi dati");
                 let q = Queue { counts: self.off(le64(&body, 20)), ring: self.off(le64(&body, 28)), size: 8 << body[16], write: self.first, read: self.first };
-                let sizes = if self.gen3 { [128, 128] } else { [16, 64] };
+                let sizes = if self.gen3 { [128, 256] } else { [16, 256] };
                 assert_eq!((q.size, q.ring % 256, q.counts % 256), (sizes[id - 1], 0, 0));
                 self.queues.push(q);
                 reply = vec![id as u8, 0, 0, 0, self.first as u8, (self.first >> 8) as u8, 0, 0];
@@ -513,7 +542,9 @@ impl Fake {
         let (len, rate) = (le16(&cmd, 4) as usize, le32(&cmd, 20));
         let (head, flags) = if self.gen3 { (le32(&cmd, 8), le16(&cmd, 6) as u32) } else { (le16(&cmd, 6) as u32, le32(&cmd, 8)) };
         assert_eq!(len, frame.len());
-        assert_eq!(head, 12 << 8);
+        let qos = frame[0] == 0x88;
+        assert_eq!(head, if qos { 13 << 8 | 1 << 13 } else { 12 << 8 });
+        assert_eq!(qos, frame[0] & 0xc == 8 && !self.ap.fast.is_empty(), "priorità solo con 802.11n");
         let mgmt = frame[0] & 0xc == 0;
         assert_eq!(mgmt, q == 0);
         assert_eq!(flags & 1 != 0, mgmt, "velocità fissa solo alla gestione");
@@ -525,6 +556,13 @@ impl Fake {
         let queue = &mut self.queues[q];
         if !self.hold_tx {
             queue.read = queue.read.wrapping_add(1);
+            if self.group_acks && q == 1 {
+                let mut r = vec![0u8; 44];
+                (r[32], r[36]) = (1, 2);
+                r[38..40].copy_from_slice(&queue.read.to_le_bytes());
+                self.rx(1, 0xc5, 0x8000, &r);
+                return self.ap_receive(frame, flags);
+            }
             let mut r = vec![0u8; 48];
             (r[36], r[40]) = (q as u8 + 1, 1);
             // Dodici bit dell'indice.
@@ -534,7 +572,12 @@ impl Fake {
         self.ap_receive(frame, flags);
     }
 
-    fn ap_receive(&mut self, f: Vec<u8>, flags: u32) {
+    fn ap_receive(&mut self, mut f: Vec<u8>, flags: u32) {
+        if f[0] == 0x88 {
+            // L'AP della prova ragiona su trame senza priorità.
+            f.drain(24..26);
+            f[0] = 0x08;
+        }
         self.ap.got.push(f.clone());
         if self.ap.mute {
             return;
@@ -661,8 +704,10 @@ impl Fake {
             let slot = i as usize % size;
             let tb = self.pull(ring + 256 * slot);
             let head = if self.gen3 { 32 } else { 24 };
-            assert_eq!((tb[0].len(), tb[1].len()), (20, head + 4));
-            let c = tb.concat();
+            let mut c = tb.concat();
+            let h = if c[head] == 0x88 { 26 } else { 24 };
+            assert_eq!((tb[0].len(), tb[1].len()), (20, head + h + h % 4 - 20));
+            c.drain(head + h..head + h + h % 4);
             let len = (c.len() - head) as u16;
             assert_eq!(le16(&self.dma, counts + 2 * slot), if self.gen3 { len } else { len.div_ceil(4) }, "conto dei byte");
             assert_eq!((c[0], c[2], c[3] as usize), (0x1c, i as u8, q));

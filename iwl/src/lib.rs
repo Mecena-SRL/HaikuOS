@@ -3,7 +3,8 @@
 //! a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati Ethernet cifrati dalla scheda.
 //!
 //! Scritto dai fatti del driver iwlwifi di Linux (formati, ordine dei comandi), non dal suo
-//! codice. Limiti voluti: velocità 802.11a/b/g, una coda dati, niente risparmio energetico, niente
+//! codice. Velocità fino a 802.11ac a 80 MHz e due flussi (866 Mbit/s), a gruppi di trame nei due
+//! versi. Limiti voluti: niente 802.11ax, un pacchetto per trama, una coda dati, niente risparmio energetico, niente
 //! 6 GHz. Mai provato su una scheda vera: i test usano una scheda finta.
 #![no_std]
 
@@ -13,11 +14,12 @@ pub mod cmds;
 pub mod fw;
 pub mod regs;
 
-use card::{Card, Pkt, DATA, MGMT};
+use card::{Card, Pkt, DATA, MGMT, STORE, STORE_LEN};
 use cmds::{id, Beacon, Channel, MAX_CHANNELS};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::Hw;
-use haiku_wifi::mac::{self, parse_bss, Bss, Fail, Link, Mac, Scan, Security, Step};
+use haiku_wifi::ht::{self, Ask, BlockAck, Caps, Held, Mode, Plan, Put, POOL};
+use haiku_wifi::mac::{self, parse_bss_on, Bss, Fail, Link, Mac, Scan, Security, Step};
 use haiku_wifi::wpa::Gtk;
 
 pub use card::identify;
@@ -83,8 +85,14 @@ const JOIN_US: u64 = 6_000_000;
 /// Beacon persi di fila (dall'ultima trama ricevuta) oltre cui la rete è persa.
 const LOST_BEACONS: u32 = 20;
 /// Trame per noi arrivate mentre si aspettava la risposta a un comando.
-const STASH: usize = 4;
-const STASH_LEN: usize = 1600;
+const STASH: usize = STORE - POOL;
+
+/// Contatori dei numeri di pacchetto: chiave di coppia per priorità (0-7), dati senza priorità,
+/// gestione, poi le chiavi di gruppo.
+const PN_PLAIN: u8 = 8;
+const PN_MGMT: u8 = 9;
+const PN_GROUP: u8 = 10;
+const PNS: usize = 14;
 
 /// Dati della trama appena letta, dal descrittore.
 #[derive(Clone, Copy)]
@@ -95,12 +103,18 @@ struct Frame {
     local: u32,
     /// Era cifrata, e la scheda l'ha decifrata.
     secure: bool,
+    /// Numero di pacchetto e contatore a cui appartiene.
+    pn: u64,
+    key: u8,
+    /// Diretta a noi con una priorità: quale, numero di sequenza, e fin dove è arrivata la finestra.
+    turn: Option<(u8, u16, Option<u16>)>,
 }
 
 /// Rete in uso.
 struct Join {
     link: Link,
     bss: Bss,
+    plan: Plan,
     /// La stazione conosce il numero dato dall'AP.
     numbered: bool,
     /// Il MAC è agganciato al beacon: collegamento attivo.
@@ -109,8 +123,8 @@ struct Join {
     gtk: [Option<[u8; 16]>; 4],
     /// Posto della prossima chiave di gruppo (1 o 2).
     slot: u8,
-    /// Ultimo numero di pacchetto accettato: coppia, poi una per chiave di gruppo.
-    pn: [u64; 5],
+    /// Ultimo numero di pacchetto accettato, per contatore.
+    pn: [u64; PNS],
     /// Il collegamento può passare dati.
     up: bool,
 }
@@ -130,7 +144,9 @@ pub struct Iwl<'f, H: Hw> {
     join: Option<Join>,
     /// Trama corrente ripulita (intestazione, corpo).
     frame: [u8; 4096],
-    stash: [[u8; STASH_LEN]; STASH],
+    /// Finestre aperte dall'AP, e la priorità di quelle numerate dal firmware.
+    ba: BlockAck,
+    windows: [Option<u8>; 32],
     stashed: [Option<Frame>; STASH],
     stash_first: usize,
     out: [u8; 1024],
@@ -160,7 +176,8 @@ impl<'f, H: Hw> Iwl<'f, H> {
             session: false,
             join: None,
             frame: [0; 4096],
-            stash: [[0; STASH_LEN]; STASH],
+            ba: BlockAck::default(),
+            windows: [None; 32],
             stashed: [None; STASH],
             stash_first: 0,
             out: [0; 1024],
@@ -186,6 +203,15 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// Canali permessi alla scheda.
     pub fn channels(&self) -> &[Channel] {
         &self.channels.0[..self.channels.1]
+    }
+    /// Come si parla con l'AP della rete in uso.
+    pub fn plan(&self) -> Option<&Plan> {
+        self.join.as_ref().filter(|j| j.up).map(|j| &j.plan)
+    }
+    /// Cosa sanno fare insieme scheda e antenne.
+    pub fn caps(&self) -> Caps {
+        let two = self.ants.0.count_ones().min(self.ants.1.count_ones()) > 1;
+        Caps { streams: 1 + two as u8, width: 80, vht: true, ldpc: true, stbc: true }
     }
     /// Rete in uso e pronta.
     pub fn joined(&self) -> Option<&Bss> {
@@ -283,6 +309,9 @@ impl<'f, H: Hw> Iwl<'f, H> {
             id::TX => {
                 self.card.sent(p.len);
             }
+            id::BA_NOTE => self.card.confirmed(p.len),
+            id::RELEASE if p.len >= 4 => self.release(self.card.pkt[0], self.card.u16(2)),
+            id::BAR_RELEASE if p.len >= 8 => self.release(self.card.pkt[7] & 0x3f, self.card.u16(4)),
             id::SCAN_DONE => self.scan_done = Some(p.len >= 8 && self.card.pkt[6] == 1),
             id::MISSED_BEACONS if p.len >= 20 && self.card.u32(4) >= LOST_BEACONS => {
                 if let Some(j) = &mut self.join {
@@ -295,21 +324,80 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
     }
 
-    /// Mette da parte una trama per noi (in `frame`); oltre quattro si perdono le nuove.
+    /// La finestra `n` del firmware è arrivata a `to`: le trame prima non verranno più.
+    fn release(&mut self, n: u8, to: u16) {
+        if let Some(tid) = self.windows.get(n as usize).copied().flatten() {
+            self.ba.release(tid, to & 0xfff);
+        }
+    }
+
+    /// Mette da parte una trama per noi (in `frame`); a posti finiti si perdono le nuove.
     fn keep(&mut self, f: Frame) {
         let used = self.stashed.iter().flatten().count();
-        if self.join.is_none() || used == STASH || f.len > STASH_LEN || self.frame[4..10] != self.card.mac {
+        if self.join.is_none() || used == STASH || f.len > STORE_LEN || self.frame[4..10] != self.card.mac {
             return;
         }
         let i = (self.stash_first + used) % STASH;
-        self.stash[i][..f.len].copy_from_slice(&self.frame[..f.len]);
+        self.card.save(POOL + i, &self.frame[..f.len]);
         self.stashed[i] = Some(f);
     }
 
-    /// Prossima trama buona in `frame`, prima quelle da parte. `None`: niente in arrivo.
+    /// Prossima trama buona in `frame`, nell'ordine in cui l'AP le ha numerate. `None`: niente in arrivo.
     fn next_frame(&mut self) -> Option<Frame> {
+        let mut empty = false;
+        loop {
+            let now = self.card.hw.now_us() / 1000;
+            if let Some(h) = self.ba.pop(now) {
+                let len = h.len as usize;
+                self.card.load(h.store as usize, &mut self.frame[..len]);
+                let f = Frame { len, rssi: 0, channel: 0, local: 0, secure: h.pn > 0, pn: h.pn, key: h.tid, turn: None };
+                if self.fresh_number(f) {
+                    return Some(f);
+                }
+                continue;
+            }
+            let Some(f) = self.arrival() else {
+                // Un avviso può aver liberato trame in attesa: un ultimo giro.
+                if empty {
+                    return None;
+                }
+                empty = true;
+                continue;
+            };
+            let Some((tid, sn, to)) = f.turn else {
+                if self.fresh_number(f) {
+                    return Some(f);
+                }
+                continue;
+            };
+            let put = if f.len > STORE_LEN { Put::Drop } else { self.ba.put(Held { tid, sn, store: 0, len: f.len as u16, pn: f.pn }, now) };
+            if let Put::Store(i) = put {
+                self.card.save(i as usize, &self.frame[..f.len]);
+            }
+            if let Some(to) = to {
+                self.ba.release(tid, to);
+            }
+            if put == Put::Pass && self.fresh_number(f) {
+                return Some(f);
+            }
+        }
+    }
+
+    /// Le trame ripetute si riconoscono dal numero di pacchetto, che va controllato nell'ordine giusto.
+    fn fresh_number(&mut self, f: Frame) -> bool {
+        if !f.secure {
+            return true;
+        }
+        let Some(last) = self.join.as_mut().and_then(|j| j.pn.get_mut(f.key as usize)) else { return false };
+        let ok = f.pn > *last;
+        *last = f.pn.max(*last);
+        ok
+    }
+
+    /// Prossima trama come arriva dalla scheda, prima quelle messe da parte.
+    fn arrival(&mut self) -> Option<Frame> {
         if let Some(f) = self.stashed[self.stash_first].take() {
-            self.frame[..f.len].copy_from_slice(&self.stash[self.stash_first][..f.len]);
+            self.card.load(POOL + self.stash_first, &mut self.frame[..f.len]);
             self.stash_first = (self.stash_first + 1) % STASH;
             return Some(f);
         }
@@ -354,26 +442,38 @@ impl<'f, H: Hw> Iwl<'f, H> {
         }
         self.frame[..24].copy_from_slice(&p[..24]);
         let secure = fc1 & 0x40 != 0;
+        let ours = p[4] & 1 == 0;
+        let tid = if qos { p[24] & 7 } else { 0 };
+        // Le trame vuote (bit 0x40) hanno una numerazione loro.
+        let turn = (qos && ours && fc0 & 0x40 == 0).then(|| {
+            let r = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
+            let known = self.windows.get((r >> 24 & 0x7f) as usize).is_some_and(|w| *w == Some(tid));
+            (tid, u16::from_le_bytes([p[22], p[23]]) >> 4, known.then_some(r as u16 & 0xfff))
+        });
+        let (mut pn, mut key) = (0, 0);
         if secure {
             // Solo CCMP, decifrata, con MIC buono e numero mai visto.
             if status >> 8 & 7 != 2 || status & 1 << 6 == 0 || len < head + 8 {
                 return None;
             }
             let v = &p[head..head + 8];
-            let pn = u64::from_le_bytes([v[0], v[1], v[4], v[5], v[6], v[7], 0, 0]);
-            let j = self.join.as_mut()?;
-            let k = if p[4] & 1 == 0 { 0 } else { 1 + (v[3] >> 6) as usize };
-            if p[10..16] != j.bss.bssid || pn <= j.pn[k] {
+            pn = u64::from_le_bytes([v[0], v[1], v[4], v[5], v[6], v[7], 0, 0]);
+            key = match (ours, data, qos) {
+                (false, ..) => PN_GROUP + (v[3] >> 6),
+                (_, false, _) => PN_MGMT,
+                (_, _, false) => PN_PLAIN,
+                _ => tid,
+            };
+            if pn == 0 || p[10..16] != self.join.as_ref()?.bss.bssid {
                 return None;
             }
-            j.pn[k] = pn;
             head += 8;
             self.frame[1] &= !0x40;
         }
         let body = &p[head + pad..len + pad];
         self.frame[24..24 + body.len()].copy_from_slice(body);
         self.frame[0] &= if data { !0x80 } else { 0xff };
-        let f = Frame { len: 24 + body.len(), rssi, channel, local, secure };
+        let f = Frame { len: 24 + body.len(), rssi, channel, local, secure, pn, key, turn };
         self.note(f);
         Some(f)
     }
@@ -385,10 +485,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
             return;
         }
         if let Some(n) = &mut self.nets {
-            if let Some(mut x) = parse_bss(b, f.rssi) {
-                if x.channel == 0 || f.channel > 14 {
-                    x.channel = f.channel;
-                }
+            if let Some(x) = parse_bss_on(b, f.rssi, f.channel) {
                 n.add(x);
             }
         }
@@ -476,19 +573,24 @@ impl<'f, H: Hw> Iwl<'f, H> {
             }
         }
         self.stashed = [None; STASH];
+        (self.ba, self.windows) = (BlockAck::default(), [None; 32]);
     }
 
     fn join(&mut self, bss: Bss, password: &[u8], rnd: [u8; 96]) -> Result<(), Error> {
         let own = self.card.mac;
-        let (link, first) = Link::start(bss, own, password, rnd, &mut self.out).map_err(Error::Join)?;
+        let (mut link, first) = Link::start(bss, own, password, rnd, &mut self.out).map_err(Error::Join)?;
+        let caps = self.caps();
+        let width = self.channels().iter().find(|c| c.number == bss.channel).map_or(20, |c| c.width);
+        let plan = bss.air.plan(&caps, bss.channel, width);
+        link.fast(plan, caps);
         let (_, rx) = self.ants;
         self.beacon = None;
-        self.join = Some(Join { link, bss, numbered: false, synced: false, tk: None, gtk: [None; 4], slot: 1, pn: [0; 5], up: false });
+        self.join = Some(Join { link, bss, plan, numbered: false, synced: false, tk: None, gtk: [None; 4], slot: 1, pn: [0; PNS], up: false });
         // Radio sul canale, poi MAC, AP come stazione e code.
-        self.cmd(id::PHY_CONTEXT, &cmds::phy_context(cmds::ADD, bss.channel).0)?;
+        self.cmd(id::PHY_CONTEXT, &cmds::phy_context(cmds::ADD, bss.channel, &plan).0)?;
         self.cmd(id::RLC_CONFIG, &cmds::rlc(rx).0)?;
         self.cmd_status(id::BINDING, &cmds::binding().0, 0)?;
-        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), None).0)?;
+        self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), None).0)?;
         self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, None).0, 1)?;
         for q in [MGMT, DATA] {
             let req = self.card.queue_request(q);
@@ -547,21 +649,21 @@ impl<'f, H: Hw> Iwl<'f, H> {
     /// Dopo la risposta di associazione: numero dell'AP, velocità, aggancio al beacon.
     fn associate(&mut self) -> Result<(), Error> {
         let Some(j) = &self.join else { return Ok(()) };
-        let (bss, aid) = (j.bss, j.link.bss().1);
+        let (bss, plan, aid) = (j.bss, j.plan, j.link.bss().1);
         if aid == 0 || j.synced {
             return Ok(());
         }
         if !j.numbered {
-            self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some(aid)).0, 1)?;
+            self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some((aid, plan))).0, 1)?;
             let (tx, _) = self.ants;
-            self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, tx).0)?;
+            self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, tx, &plan).0)?;
             if let Some(j) = &mut self.join {
                 j.numbered = true;
             }
         }
         if let Some(b) = self.beacon {
             let own = self.card.mac;
-            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel)), Some((b, aid))).0)?;
+            self.cmd(id::MAC_CONTEXT, &cmds::mac_context(cmds::MODIFY, own, Some((bss.bssid, bss.channel, plan)), Some((b, aid))).0)?;
             self.cmd(id::SF_CFG, &cmds::smart_fifo(true).0)?;
             self.cmd(id::MAC_POWER, &cmds::mac_power().0)?;
             if let Some(j) = &mut self.join {
@@ -581,6 +683,12 @@ impl<'f, H: Hw> Iwl<'f, H> {
         if mgmt && j.tk.is_some() && j.bss.security == Security::Wpa3 && !f.secure {
             return Ok(None);
         }
+        if b[0] == 0xd0 && j.plan.mode != Mode::Legacy && b[4..10] == self.card.mac && b[10..16] == j.bss.bssid {
+            if let Some(a) = ht::ask(&b[24..]) {
+                self.groups(a, f.secure)?;
+            }
+            return Ok(None);
+        }
         // Con le chiavi, in chiaro vale solo il messaggio 3 ripetuto, che non porta novità.
         match j.link.receive(b, &mut self.out) {
             Step::Nothing => Ok(None),
@@ -596,7 +704,13 @@ impl<'f, H: Hw> Iwl<'f, H> {
                 if let Some(k) = tk.filter(|k| j_tk(&self.join) != Some(*k)) {
                     self.install(0, 0, false, &k)?;
                     if let Some(j) = &mut self.join {
-                        (j.tk, j.pn[0]) = (Some(k), 0);
+                        j.tk = Some(k);
+                        j.pn[..PN_GROUP as usize].fill(0);
+                    }
+                    // Quello che è arrivato con la chiave di prima porta numeri che non valgono più.
+                    self.ba.drop_held();
+                    for f in self.stashed.iter_mut().flatten().filter(|f| f.secure && f.key < PN_GROUP) {
+                        (f.turn, f.pn) = (None, 0);
                     }
                 }
                 gtk.map_or(Ok(()), |g| self.group(g))?;
@@ -609,6 +723,39 @@ impl<'f, H: Hw> Iwl<'f, H> {
             }
             Step::Down(e) => Err(Error::Join(e)),
         }
+    }
+
+    /// L'AP vuole mandare trame a gruppi, o smette.
+    fn groups(&mut self, a: Ask, secure: bool) -> Result<(), Error> {
+        let old = |w: &Option<u8>, tid| *w == Some(tid);
+        let (Ask::Open { tid, .. } | Ask::Close { tid }) = a;
+        if let Some(i) = self.windows.iter().position(|w| old(w, tid)) {
+            self.windows[i] = None;
+            self.ba.close(tid);
+            self.cmd(id::RX_GROUPS, &cmds::rx_groups(tid, None).0)?;
+        }
+        let Ask::Open { first, token, params, .. } = a else { return Ok(()) };
+        let mut granted = self.ba.grant(tid, params);
+        if let Some(w) = granted {
+            let n = self.cmd(id::RX_GROUPS, &cmds::rx_groups(tid, Some((first, w))).0)?;
+            // Il firmware risponde col numero della finestra, o rifiuta.
+            match self.windows.get_mut(self.card.u32(0) as usize).filter(|_| n >= 4) {
+                Some(x) => {
+                    *x = Some(tid);
+                    self.ba.open(tid, first);
+                }
+                None => granted = None,
+            }
+        }
+        let Some(j) = &self.join else { return Ok(()) };
+        let (mut f, channel) = ([0u8; 33], j.bss.channel);
+        f[0] = 0xd0;
+        f[4..10].copy_from_slice(&j.bss.bssid);
+        f[10..16].copy_from_slice(&self.card.mac);
+        f[16..22].copy_from_slice(&j.bss.bssid);
+        f[24..].copy_from_slice(&BlockAck::answer(token, params, granted));
+        self.manage(&f, channel, secure);
+        Ok(())
     }
 
     fn install(&mut self, slot: u8, keyid: u8, group: bool, k: &[u8; 16]) -> Result<(), Error> {
@@ -626,7 +773,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         j.slot = 3 - slot;
         self.install(slot, g.id, true, &g.key)?;
         if let Some(j) = &mut self.join {
-            (j.gtk[i], j.pn[1 + i]) = (Some(g.key), g.rsc);
+            (j.gtk[i], j.pn[PN_GROUP as usize + i]) = (Some(g.key), g.rsc);
         }
         Ok(())
     }
@@ -651,13 +798,16 @@ impl<'f, H: Hw> Iwl<'f, H> {
 
     /// Trama con i 24 byte d'intestazione in testa a `f`, poi `more`. Falso: coda piena.
     fn transmit(&mut self, q: usize, f: &[u8], more: &[u8], flags: u32, rate: u32) -> bool {
-        let mut h = [0u8; 24];
-        h.copy_from_slice(&f[..24]);
+        let mut h = [0u8; 26];
+        h[..24].copy_from_slice(&f[..24]);
+        // Con 802.11n i dati portano la priorità (0): senza, niente gruppi.
+        let qos = q == DATA && self.join.as_ref().is_some_and(|j| j.plan.mode != Mode::Legacy);
+        h[0] |= (qos as u8) << 7;
         h[22..24].copy_from_slice(&(self.seq << 4).to_le_bytes());
         if flags & TX_CLEAR == 0 {
             h[1] |= 0x40;
         }
-        let ok = self.card.send(q, &h, [&f[24..], more], flags, rate);
+        let ok = self.card.send(q, &h[..24 + 2 * qos as usize], [&f[24..], more], flags, rate);
         if ok {
             self.seq = (self.seq + 1) & 0xfff;
         }

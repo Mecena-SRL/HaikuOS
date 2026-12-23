@@ -11,6 +11,7 @@
 
 pub mod ar9271;
 pub mod ccmp;
+pub mod ht;
 pub mod htc;
 pub mod mac;
 pub mod sae;

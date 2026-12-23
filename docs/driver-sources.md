@@ -143,9 +143,11 @@ Codice: `iwl/` (sans-io) e `x86/kernel/src/iwlwifi.rs`. Fonti: `drivers/net/wire
 
 **Nel kernel.** Una zona DMA da 2 MB (4 MB per la AX210), registri dietro la corazza `haiku_nicdrv::cage` (elenco chiuso, anche per i registri interni), nessun interrupt: si interroga. `wifi.rs`, comune alla chiavetta AR9271 e alle schede PCI, tiene la fila dei lavori, la rete scelta e i ricollegamenti da soli; se all'avvio c'è una chiavetta si usa quella. Il driver aspetta girando a vuoto, quindi ogni lavoro sta su una pila sua (`fibra.rs`) e cede il posto ogni millisecondo: la scrivania non si ferma. Collegata, è la scheda "wifi" della rete unica. Se il firmware cade o la rete si perde, il collegamento successivo riparte da un firmware pulito.
 
-**Limiti.** Velocità 802.11a/b/g (al massimo 54 Mbit/s nominali), niente 802.11n/ac/ax, aggregazione, QoS, risparmio energetico, 6 GHz. Durante una scansione la rete in uso non passa dati. Le AX201 con MAC Qu si riconoscono ma il loro firmware non è nel repo. Le AX211 (stessa generazione, altro firmware e valori), le AX210 con MAC So, BE200, 9560 e 7000-9000 non sono gestite. Il firmware arriva dal modulo GRUB `nvfw` (ISO live e disco installato): senza, la scheda resta ferma e il registro lo dice.
+**Velocità.** 802.11n e 802.11ac fino a 80 MHz e due flussi (866 Mbit/s nominali), se l'AP li offre e il paese permette il canale largo; a 2,4 GHz sempre 20 MHz. `wifi/src/ht.rs` (uguale per ogni scheda) legge gli elementi dell'AP, decide il modo e rimette in ordine le trame a gruppi: il numero di pacchetto si controlla dopo il riordino, per priorità, così una trama ripetuta non passa. In uscita i gruppi li fa il firmware. Più pacchetti nella stessa trama (A-MSDU) si rifiutano: è la strada di FragAttacks e su reti di casa rende poco.
 
-**Provato**: 14 test host contro una scheda finta delle due generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
+**Limiti.** Niente 802.11ax, 160 MHz, risparmio energetico, 6 GHz; priorità una sola in uscita. Durante una scansione la rete in uso non passa dati. Le AX201 con MAC Qu si riconoscono ma il loro firmware non è nel repo. Le AX211 (stessa generazione, altro firmware e valori), le AX210 con MAC So, BE200, 9560 e 7000-9000 non sono gestite. Il firmware arriva dal modulo GRUB `nvfw` (ISO live e disco installato): senza, la scheda resta ferma e il registro lo dice.
+
+**Provato**: 17 test host contro una scheda finta delle due generazioni con un access point dietro (`iwl/tests/`). **Mai su una scheda vera**: QEMU non la emula, quindi avvio e radio sono **da verificare**.
 
 ## Wi-Fi Realtek RTL8852BE (rtw89)
 
@@ -173,3 +175,7 @@ Crate `sdhci/` (sans-io, 6 test con un controller e due schede software) e `x86/
 ## La mappa all'avvio (23/12/2026)
 
 Ogni riga `[pci]` del registro di avvio dice identificativo e driver secondo `hwdb/`: `storage-sdhci`, `…, mai provato su hardware vero`, `manca il driver …` o `nessun driver nella mappa`. Così il registro di una macchina vera elenca da sé che cosa le manca.
+
+## Frequenza della CPU (23/12/2026)
+
+`cpu/src/pstate.rs` (4 test) e `x86/kernel/src/pstate.rs`: la scelta la fa la CPU, il sistema dice solo quanto spingere. Intel dal Skylake con HWP (MSR 0x770-0x774), AMD Zen con CPPC (MSR 0xc00102b0-b3), da Sandy Bridge a Broadwell rapporto fisso al massimo del turbo. Su ogni core all'avvio, dopo il risveglio da S3 e quando cambia l'alimentazione: a corrente si favorisce la prontezza, a batteria il consumo. Numeri dei registri dai manuali Intel e AMD, stranezze da `intel_pstate.c` e `amd-pstate.c` (GPL-2.0: solo fatti). **Mai su una CPU vera**: QEMU non ha questi registri, il driver lì resta spento. Mancano i portatili AMD senza MSR (CPPC via ACPI) e gli ARM.
