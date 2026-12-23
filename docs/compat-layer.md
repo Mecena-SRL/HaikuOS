@@ -330,7 +330,7 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 ## 0.4 Programmi del Mac (22/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust, mezzo MB più la libreria del C++): il cuscinetto lo avvia al suo posto
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 1,5 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -342,9 +342,15 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
   `sysctl`; e la risalita della pila (`unwind.rs`) per i panic di Rust e le eccezioni.
 - **C++** (`cxx.rs`): eccezioni, tipi a programma avviato e `new` sono nostri, dalla specifica «Itanium C++ ABI». `libc++` è quella di LLVM,
   libera (Apache 2.0 con eccezione), portata dentro `hmac` senza modifiche, e così zlib: `apps/hmac/libere/LEGGIMI.md`.
-- **Librerie di Apple, scritte da noi:** CoreFoundation (`cf.rs`: testi, numeri, elenchi, dizionari, date, indirizzi, lingua; preferenze e
-  giri di eventi ancora no), impronte di CommonCrypto (`digest.rs`), `libffi` (`ffi.rs`: chiamare funzioni coi tipi decisi a programma avviato,
+- **Librerie di Apple, scritte da noi:** CoreFoundation (`cf.rs`: testi, numeri, elenchi, dizionari, date, indirizzi, lingua), impronte di CommonCrypto (`digest.rs`), `libffi` (`ffi.rs`: chiamare funzioni coi tipi decisi a programma avviato,
   senza generare codice).
+- **Objective-C** (`objc.rs`, `runtime.rs`, `block.rs`), la lingua delle app del Mac: classi, messaggi (la strada già fatta si ricorda, in assembly),
+  chi tiene cosa, riferimenti deboli, `autorelease`, blocchi, categorie, eccezioni in comune col C++. Le classi di Apple si scrivono in Rust con
+  `class!` e un oggetto di CoreFoundation **è** anche quello di Foundation, senza copie.
+- **Foundation:** testi, numeri, date, indirizzi (`found.rs`), elenchi e dizionari (`coll.rs`), property list e JSON (`plist.rs`), file, pacchetto
+  dell'app e preferenze (`folder.rs`, salvate in `~/Library/Preferences`), eccezioni, avvisi, KVO, `NSInvocation`, thread e operazioni (`notes.rs`),
+  il giro degli eventi (`runloop.rs`) e i lavori in fila di Grand Central Dispatch (`gcd.rs`). Una classe che manca c'è, vuota, e dice il suo
+  nome quando le si chiede qualcosa. Mancano ancora `NSDateFormatter`, `NSNumberFormatter`, `NSCalendar`, `NSCoder`, `NSURLSession`.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -359,7 +365,7 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
 | LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
-| programmi di prova nostri in C, C++, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
+| programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
 `file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
 che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
@@ -382,7 +388,7 @@ di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed �
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (IOKit, Foundation…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (IOKit, CoreGraphics…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC

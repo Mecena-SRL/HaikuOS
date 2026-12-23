@@ -777,7 +777,7 @@ impl Session {
 
     /// Pagine di un file in una zona. Quelle intere si dividono con gli altri processi.
     pub(crate) fn map_file(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
-        let size = if file == HMAC_ID { HMAC.len() as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
+        let size = if file == HMAC_ID { hmac(0) as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
         for k in 0..len.div_ceil(PAGE) {
             let o = off + k * PAGE;
             if o >= size {
@@ -790,6 +790,18 @@ impl Session {
             }
             let p = match Some(file).filter(|&f| f != HMAC_ID).and_then(|f| w.files.page(f, o / PAGE)).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
                 Some(p) => p,
+                None if file == HMAC_ID => {
+                    // Si scioglie un pezzo intero, e le sue pagine restano per le prossime volte.
+                    let k = o / PIECE;
+                    for (i, c) in piece(k).chunks(PAGE as usize).enumerate() {
+                        let mut p = Page::zero();
+                        if let Some(p) = Rc::get_mut(&mut p) {
+                            p.0 .0.get_mut()[..c.len()].copy_from_slice(c);
+                        }
+                        cache.insert((file, k * PIECE / PAGE + i as u64), p);
+                    }
+                    cache.get(&(file, o / PAGE)).cloned().ok_or(EBADF)?
+                }
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
@@ -967,11 +979,22 @@ impl Session {
     }
 }
 
-/// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file.
-static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.elf");
+/// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file. È compresso a
+/// pezzi (`apps/build.sh`), così si scioglie solo quello che serve: quanto è lungo, dove comincia ogni pezzo, i pezzi in DEFLATE.
+static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.z");
+const PIECE: u64 = 1 << 16;
+fn hmac(i: usize) -> usize {
+    HMAC.get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+fn piece(k: u64) -> Vec<u8> {
+    let mut b = alloc::vec![0; (hmac(0) as u64).saturating_sub(k * PIECE).min(PIECE) as usize];
+    let n = HMAC.get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
+    b.truncate(n.unwrap_or(0));
+    b
+}
 const HMAC_ID: u64 = u64::MAX - 1;
 fn read(w: &World, file: u64, off: u64, b: &mut [u8]) -> usize {
-    if file == HMAC_ID { files::Source::read(&HMAC, off, b) } else { w.files.read(file, off, b) }
+    if file == HMAC_ID { files::Source::read(&piece(off / PIECE), off % PIECE, b) } else { w.files.read(file, off, b) }
 }
 /// Un programma del Mac: Mach-O a 64 bit, solo o con più processori insieme (lo stesso inizio dei `.class` di Java, che però
 /// lì hanno la versione, da 45 in su).
