@@ -1123,7 +1123,7 @@ impl Sh {
             }
             Some("remove" | "purge") if !nomi.is_empty() => {
                 for n in nomi {
-                    let (f, _) = ["linux", "windows"].iter().find_map(|o| crate::pacchetti::installata(cx.fs, &format!("{o}.{}", crate::officina::id(&n)))).ok_or(format!("{n}: non è installato"))?;
+                    let (f, _) = ["linux", "windows", "mac"].iter().find_map(|o| crate::pacchetti::installata(cx.fs, &format!("{o}.{}", crate::officina::id(&n)))).ok_or(format!("{n}: non è installato"))?;
                     cx.fs.trash_it(f)?;
                     io.say(&format!("{n}: {}", crate::lang::tr("nel Cestino")));
                 }
