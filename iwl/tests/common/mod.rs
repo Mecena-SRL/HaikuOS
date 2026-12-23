@@ -44,6 +44,8 @@ pub struct Queue {
 pub struct Fake {
     /// AX210: generazione 3.
     pub gen3: bool,
+    /// Regole del paese che vietano 802.11ax.
+    pub no_ax: bool,
     /// Firmware API 72: code e chiusura dei gruppi nella forma vecchia.
     pub old: bool,
     /// Dotazione detta nell'avviso di avvio, e dati della radio arrivati col campanello.
@@ -179,6 +181,7 @@ impl Fake {
         let mut f = Fake {
             gen3: false,
             old: false,
+            no_ax: false,
             sku: [0; 3],
             radio: None,
             first: 0,
@@ -444,7 +447,7 @@ impl Fake {
             (0x0c, 2) => {
                 size(4);
                 reply = vec![0u8; 28 + 440];
-                (reply[12], reply[16], reply[24]) = (3, 3, 110);
+                (reply[8], reply[12], reply[16], reply[24]) = (0x1f, 3, 3, 110);
                 reply[28] = 1;
             }
             (0, 0xd1) => size(92),
@@ -456,6 +459,7 @@ impl Fake {
             (0, 0xc8) => {
                 size(28);
                 reply = vec![0u8; 20 + 4 * 51];
+                reply[7] = (self.no_ax as u8) << 2;
                 reply[16] = 51;
                 for i in 0..51 {
                     reply[21 + 4 * i] = 7; // fino a 80 MHz
@@ -477,7 +481,7 @@ impl Fake {
                     assert_eq!((le32(&body, 116), le32(&body, 124), le32(&body, 136)), (100, 300, 5));
                     let ahead = le32(&body, 104).wrapping_sub(le32(&body, 140));
                     assert_eq!(ahead, 102_400, "prossimo DTIM tra un beacon");
-                    assert_eq!(le32(&body, 52), 4, "beacon non più inoltrati");
+                    assert_eq!(le32(&body, 52) & !(1 << 14), 4, "beacon non più inoltrati");
                     self.associated = true;
                 }
             }
@@ -501,6 +505,7 @@ impl Fake {
                 self.tuned = body[8];
                 assert_eq!(body[12], (body[8] <= 14) as u8);
             }
+            (5, 7) => size(88),
             (5, 8) => assert_eq!((body.len(), le32(&body, 4)), (32, 3 << 1 | 2 << 10 | 2 << 12)),
             (0, 0x2b) => {
                 size(28);

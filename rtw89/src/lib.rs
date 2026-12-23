@@ -129,7 +129,7 @@ const SNAP_BRIDGE: [u8; 6] = [0xaa, 0xaa, 3, 0, 0, 0xf8];
 const EAPOL: [u8; 2] = [0x88, 0x8e];
 
 /// Cosa sa fare la scheda.
-const CAPS: Caps = Caps { streams: 2, width: 80, vht: true, ldpc: true, stbc: true };
+const CAPS: Caps = Caps { streams: 2, width: 80, vht: true, ldpc: true, stbc: true, he: None };
 /// Quante volte si chiede all'AP di ricevere gruppi, e quanto si aspetta la risposta.
 const ASKS: u8 = 3;
 const ASK_US: u64 = 1_000_000;

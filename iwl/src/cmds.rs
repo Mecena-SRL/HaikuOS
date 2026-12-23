@@ -1,4 +1,5 @@
 //! Comandi al firmware (API 72 e 77): solo la disposizione dei byte, provata nei test.
+use haiku_wifi::he::He;
 use haiku_wifi::ht::{Mode, Plan};
 use haiku_wifi::mac::{Mac, BROADCAST};
 
@@ -63,6 +64,7 @@ pub mod id {
     pub const SESSION: (u8, u8) = (3, 0x05);
     pub const SESSION_NOTE: (u8, u8) = (3, 0xfb);
     pub const TEMP_THS: (u8, u8) = (4, 0x04);
+    pub const HE_STATION: (u8, u8) = (5, 0x07);
     pub const RLC_CONFIG: (u8, u8) = (5, 0x08);
     pub const TLC_CONFIG: (u8, u8) = (5, 0x0f);
     pub const RX_GROUPS: (u8, u8) = (5, 0x16);
@@ -239,15 +241,17 @@ pub fn mac_context(action: u32, own: Mac, bss: Option<(Mac, u8, Plan)>, joined: 
     if channel > 14 || joined.is_some_and(|j| j.0.short_slot) {
         b.w32(48, 0x10);
     }
+    let mut he = false;
     if p.mode != Mode::Legacy {
         // Priorità e 802.11n; protezione dalle schede vecchie se l'AP la chiede.
         b.w32(56, 1 | 2);
+        he = p.he.is_some();
         if matches!(p.protect, 1 | 3) || p.protect == 2 && p.width > 20 {
             b.w32(40, 1 << 23 | 1 << 24);
         }
     }
     // Trame a tutti; i beacon solo finché non si è collegati.
-    b.w32(52, if joined.is_some() { 4 } else { 0x44 });
+    b.w32(52, if joined.is_some() { 4 } else { 0x44 } | (he as u32) << 14);
     for (i, (min, max, aifs, txop)) in [(15u16, 1023u16, 7u8, 0u16), (15, 1023, 3, 0), (7, 15, 2, 3008), (3, 7, 2, 1504)].into_iter().enumerate() {
         let at = 60 + 8 * i;
         b.w16(at, min).w16(at + 2, max).w8(at + 4, aifs).w8(at + 5, 2 << i).w16(at + 6, txop);
@@ -271,7 +275,7 @@ pub fn station(ap: Mac, joined: Option<(u16, Plan)>) -> Buf<48> {
     // Larghezza e flussi si dicono sempre; i gruppi che l'AP accetta solo da 802.11n in su.
     let (mut flags, mut mask) = (0, 3 << 26 | 3 << 28 | 1 << 17);
     if p.mode != Mode::Legacy {
-        flags = (p.width as u32 / 40) << 26 | (p.streams() as u32 - 1) << 28 | (p.group as u32) << 19 | (p.spacing as u32) << 23;
+        flags = (p.width as u32 / 40) << 26 | (p.streams() as u32 - 1) << 28 | (p.group.min(9) as u32) << 19 | (p.spacing as u32) << 23;
         mask |= 0xf << 19 | 7 << 23;
     }
     b.w32(20, flags).w32(24, mask).w16(36, aid.unwrap_or(0));
@@ -307,9 +311,33 @@ pub fn rates(channel: u8, antennas: u8, p: &Plan) -> Buf<28> {
     let mut b = Buf::new();
     b.w8(6, antennas).w16(10, if channel <= 14 { 0xfff } else { 0xff0 });
     if p.mode != Mode::Legacy {
-        b.w8(4, p.width / 40).w8(5, p.mode as u8).w8(7, p.short_gi).w16(8, p.stbc as u16 | (p.ldpc as u16) << 1);
+        b.w8(4, p.width / 40).w8(5, p.mode as u8).w8(7, p.short_gi).w16(8, p.stbc as u16 | (p.ldpc as u16) << 1 | (p.he.is_some_and(|h| h.dcm()) as u16) << 3);
         b.w16(12, p.mcs[0]).w16(18, p.mcs[1]);
     }
+    b
+}
+
+/// Come parlare con un AP 802.11ax. `radar`: canale dove le trasmissioni strette possono sembrare un
+/// radar a chi non le conosce, quindi si vietano.
+pub fn he_station(h: &He, radar: bool) -> Buf<88> {
+    let mut b = Buf::new();
+    // Code valide; niente conferme miste, che non dichiariamo.
+    let mut flags = 1 << 8 | 1 << 13 | (radar as u32) << 14;
+    flags |= ((h.mac[2] >> 5 & 1) as u32) << 7 | ((h.mac[2] >> 7) as u32) << 11;
+    b.w8(1, 8);
+    for (i, p) in h.pad.iter().flatten().enumerate() {
+        b.b(24 + 2 * i, p);
+    }
+    b.w8(40, h.color).w8(41, h.tail).w16(42, h.rts);
+    if let Some(w) = h.waits {
+        flags |= 1 << 12;
+        // Al firmware prima BK, poi BE.
+        for (i, w) in [w[1], w[0], w[2], w[3]].into_iter().enumerate() {
+            let at = 48 + 8 * i;
+            b.w16(at, w[1] as u16 & 0xf).w16(at + 2, w[1] as u16 >> 4).w16(at + 4, w[0] as u16 & 0xf).w16(at + 6, w[2] as u16);
+        }
+    }
+    b.w32(4, flags);
     b
 }
 

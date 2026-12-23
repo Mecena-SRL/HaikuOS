@@ -3,8 +3,8 @@
 //! a reti aperte, WPA2 e WPA3 (`haiku_wifi::mac::Link`), dati Ethernet cifrati dalla scheda.
 //!
 //! Scritto dai fatti del driver iwlwifi di Linux (formati, ordine dei comandi), non dal suo
-//! codice. Velocità fino a 802.11ac a 80 MHz e due flussi (866 Mbit/s), a gruppi di trame nei due
-//! versi. Limiti voluti: niente 802.11ax, un pacchetto per trama, una coda dati, niente risparmio energetico, niente
+//! codice. Velocità fino a 802.11ax a 80 MHz e due flussi (1201 Mbit/s), a gruppi di trame nei due
+//! versi. Limiti voluti: niente 160 MHz, un pacchetto per trama, una coda dati, niente risparmio energetico, niente
 //! 6 GHz. Mai provato su una scheda vera: i test usano una scheda finta.
 #![no_std]
 
@@ -18,6 +18,7 @@ use card::{Card, Pkt, DATA, MGMT, STORE, STORE_LEN};
 use cmds::{id, Beacon, Channel, MAX_CHANNELS};
 use haiku_nicdrv::cage::Cage;
 use haiku_nicdrv::Hw;
+use haiku_wifi::he;
 use haiku_wifi::ht::{self, Ask, BlockAck, Caps, Held, Mode, Plan, Put, POOL};
 use haiku_wifi::mac::{self, parse_bss_on, Bss, Fail, Link, Mac, Scan, Security, Step};
 use haiku_wifi::wpa::Gtk;
@@ -147,6 +148,8 @@ pub struct Iwl<'f, H: Hw> {
     /// Finestre aperte dall'AP, e la priorità di quelle numerate dal firmware.
     ba: BlockAck,
     windows: [Option<u8>; 32],
+    /// La scheda può usare 802.11ax qui.
+    ax: bool,
     stashed: [Option<Frame>; STASH],
     stash_first: usize,
     out: [u8; 1024],
@@ -178,6 +181,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
             frame: [0; 4096],
             ba: BlockAck::default(),
             windows: [None; 32],
+            ax: false,
             stashed: [None; STASH],
             stash_first: 0,
             out: [0; 1024],
@@ -209,9 +213,23 @@ impl<'f, H: Hw> Iwl<'f, H> {
         self.join.as_ref().filter(|j| j.up).map(|j| &j.plan)
     }
     /// Cosa sanno fare insieme scheda e antenne.
-    pub fn caps(&self) -> Caps {
+    pub fn caps(&self, channel: u8) -> Caps {
         let two = self.ants.0.count_ones().min(self.ants.1.count_ones()) > 1;
-        Caps { streams: 1 + two as u8, width: 80, vht: true, ldpc: true, stbc: true }
+        Caps { streams: 1 + two as u8, width: 80, vht: true, ldpc: true, stbc: true, he: self.ax.then(|| self.he(channel, two)) }
+    }
+    /// 802.11ax come lo dichiara Linux per queste schede, meno quello che qui non si fa: campo di
+    /// controllo nelle trame, orari concordati, più priorità in un gruppo, 160 MHz.
+    fn he(&self, channel: u8, two: bool) -> he::Base {
+        let (high, gen3, gf) = (channel > 14, self.card.chip.gen3, self.card.chip.pnvm.is_some());
+        let mut b = [0, 8, 0x20, 0x80 | if high { 1 } else { 3 } << 3, 0, 0, (high as u8) << 2, 0x33, 0x0a, 9, 0x1d, 0, 0x0c, 6 | 8, 0, 0xb0, 1];
+        if two {
+            b[8] |= 4;
+            b[11] = 1;
+            b[13] = 6 | 0x10;
+        }
+        b[8] |= (gen3 as u8) << 6;
+        b[15] |= (gf as u8) * 0x0c;
+        b
     }
     /// Rete in uso e pronta.
     pub fn joined(&self) -> Option<&Bss> {
@@ -267,6 +285,8 @@ impl<'f, H: Hw> Iwl<'f, H> {
         self.ants = (pick(tx, fw_tx), pick(rx, fw_rx));
         let (tx, rx) = self.ants;
         let count = (self.card.u32(24) as usize).min(110);
+        // 802.11ax: nella dotazione della scheda, e permesso dalle regole del paese (sotto).
+        self.ax = self.card.u32(8) & 1 << 4 != 0;
         self.channels = cmds::channels(self.card.pkt[..n].get(28..28 + 4 * count).unwrap_or(&[]));
 
         self.cmd(id::SF_CFG, &cmds::smart_fifo(false).0)?;
@@ -281,6 +301,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         // Regole del paese: se la scheda risponde coi canali, valgono quelli.
         let n = self.cmd(id::MCC_UPDATE, &cmds::mcc_update().0)?;
         if n >= 20 {
+            self.ax &= self.card.u16(6) & 1 << 10 == 0;
             let count = (self.card.u32(16) as usize).min(110);
             let t = cmds::channels(self.card.pkt[..n].get(20..20 + 4 * count).unwrap_or(&[]));
             if t.1 > 0 {
@@ -581,7 +602,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
     fn join(&mut self, bss: Bss, password: &[u8], rnd: [u8; 96]) -> Result<(), Error> {
         let own = self.card.mac;
         let (mut link, first) = Link::start(bss, own, password, rnd, &mut self.out).map_err(Error::Join)?;
-        let caps = self.caps();
+        let caps = self.caps(bss.channel);
         let width = self.channels().iter().find(|c| c.number == bss.channel).map_or(20, |c| c.width);
         let plan = bss.air.plan(&caps, bss.channel, width);
         link.fast(plan, caps);
@@ -661,6 +682,9 @@ impl<'f, H: Hw> Iwl<'f, H> {
         if !j.numbered {
             self.cmd_status(id::ADD_STA, &cmds::station(bss.bssid, Some((aid, plan))).0, 1)?;
             let (tx, _) = self.ants;
+            if let Some(h) = &plan.he {
+                self.cmd(id::HE_STATION, &cmds::he_station(h, (52..=144).contains(&bss.channel)).0)?;
+            }
             self.cmd(id::TLC_CONFIG, &cmds::rates(bss.channel, tx, &plan).0)?;
             if let Some(j) = &mut self.join {
                 j.numbered = true;

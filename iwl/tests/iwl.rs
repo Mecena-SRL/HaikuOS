@@ -493,6 +493,42 @@ fn ac_a_80_mhz() {
 }
 
 #[test]
+fn wifi_6() {
+    // Capacità (LDPC, 32 bit di conferme, code da 8 µs), funzionamento (colore 42), attese su invito.
+    let ax = [
+        &[255, 22, 35, 1, 0x08, 0xa0, 0x08, 0, 0, 4, 0x20, 8, 0x18, 0, 0, 0, 0, 0, 0x40, 0, 0xfa, 0xff, 0xfa, 0xff][..],
+        &[255, 7, 36, 0xf4, 0x3f, 0, 0x2a, 0xfc, 0xff, 255, 14, 38, 0, 3, 0xa4, 8, 0x27, 0xa4, 9, 0x42, 0x43, 10, 0x62, 0x32, 11],
+    ]
+    .concat();
+    for (mut f, no_ax) in [(Fake::new(), false), (Fake::new3(), false), (Fake::new_so(), false), (Fake::new3(), true)] {
+        (f.ap.channel, f.ap.fast, f.no_ax) = (44, [vht(), ax.clone()].concat(), no_ax);
+        let gen3 = f.gen3;
+        let mut w = joined(f);
+        assert_eq!(w.plan().unwrap().top(), if no_ax { 866 } else { 1201 });
+        let f = fake(&mut w);
+        let find = |g, c| f.cmds.iter().rfind(|x| (x.0.max(1), x.1) == (g, c)).map(|x| x.2.clone());
+        let mac = common::le32(&find(1, 0x28).unwrap(), 52);
+        let asked = f.ap.got.iter().find(|g| g[0] == 0).unwrap().clone();
+        let ours = asked.windows(3).position(|x| x == [255, 22, 35]);
+        if no_ax {
+            assert_eq!((find(5, 7), mac, ours), (None, 4, None));
+            continue;
+        }
+        let h = find(5, 7).unwrap();
+        assert_eq!((h[..2].to_vec(), common::le32(&h, 4)), (vec![0, 8], 1 << 7 | 1 << 8 | 1 << 11 | 1 << 12 | 1 << 13));
+        assert_eq!((&h[24..40], &h[40..44]), (&[0, 7].repeat(8)[..], &[0x2a, 4, 0xff, 3][..]));
+        let w16 = |o: usize| u16::from_le_bytes([h[o], h[o + 1]]);
+        assert_eq!([48, 50, 52, 54, 56, 58, 60, 62].map(w16), [4, 10, 7, 9, 4, 10, 3, 8], "prima BK, poi BE");
+        let t = find(5, 0x0f).unwrap();
+        assert_eq!((&t[4..10], &t[12..14], &t[18..20]), (&[2, 3, 3, 0, 0xb, 0][..], &[0xff, 0xf][..], &[0xff, 0xf][..]));
+        assert_eq!(mac, 4 | 1 << 14);
+        let e = &asked[ours.unwrap() + 3..][..17];
+        assert_eq!((e[0], e[6], e[8] >> 6, e[15] & 0xc), (0, 4, gen3 as u8, if gen3 { 0xc } else { 0 }), "senza campo di controllo, 80 MHz");
+        clean(&mut w);
+    }
+}
+
+#[test]
 fn gruppi_e_riordino() {
     for (f, wpa3) in [(Fake::new(), false), (Fake::new3(), true), (Fake::new_so(), true)] {
         let mut w = quick(f, wpa3);

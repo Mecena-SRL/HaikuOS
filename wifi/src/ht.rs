@@ -3,7 +3,9 @@
 //! - `BlockAck`: le richieste dell'AP di mandarci gruppi, e il riordino delle trame che ne segue.
 //!
 //! Formati da IEEE 802.11-2020 §9.4.2.55-57 (HT), §9.4.2.157-158 (VHT), §9.6.4 (Block Ack), §10.25 (riordino).
-//! Limiti voluti: 20 MHz a 2,4 GHz (la banda è di tutti), fino a 80 a 5 GHz, due flussi; niente 802.11ax.
+//! Limiti voluti: 20 MHz a 2,4 GHz (la banda è di tutti), fino a 80 a 5 GHz, due flussi.
+
+use crate::he::{self, He};
 
 /// Cosa sa fare la scheda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +16,8 @@ pub struct Caps {
     pub vht: bool,
     pub ldpc: bool,
     pub stbc: bool,
+    /// 802.11ax, per la banda in uso.
+    pub he: Option<he::Base>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +29,8 @@ pub enum Mode {
     Ht,
     /// 802.11ac.
     Vht,
+    /// 802.11ax: solo in un `Plan`, un AP lo dice in `Air::he`.
+    He,
 }
 
 /// Cosa annuncia l'AP, o cosa si è deciso di usare con lui.
@@ -45,6 +51,7 @@ pub struct Air {
     pub spacing: u8,
     /// Protezione chiesta dall'AP per le schede vecchie (0 nessuna, 2 solo per i canali larghi).
     pub protect: u8,
+    pub he: Option<He>,
 }
 
 /// Come `Air`, già limitato alla scheda.
@@ -73,12 +80,14 @@ impl Air {
     /// Dagli elementi di un beacon (o di una risposta) dell'AP sul canale `channel`.
     pub fn parse<'a>(channel: u8, elements: impl Iterator<Item = (u8, &'a [u8])>) -> Air {
         let (mut cap, mut op, mut vcap, mut vop, mut wmm) = (None, None, None, None, false);
+        let mut he = [None; 3];
         for (id, v) in elements {
             match id {
                 45 if v.len() >= 26 => cap = Some(v),
                 61 if v.len() >= 22 => op = Some(v),
                 191 if v.len() >= 12 => vcap = Some(v),
                 192 if v.len() >= 5 => vop = Some(v),
+                255 if matches!(v.first(), Some(35 | 36 | 38)) => he[(v[0] as usize - 34) / 2] = Some(&v[1..]),
                 221 if v.len() >= 6 && v[..4] == [0, 0x50, 0xf2, 2] && v[4] <= 1 => wmm = true,
                 _ => {}
             }
@@ -97,11 +106,14 @@ impl Air {
             group: cap[2] & 3,
             spacing: cap[2] >> 2 & 7,
             protect: op[2] & 3,
+            he: None,
         };
         if a.mcs[0] == 0 {
             return Air::default();
         }
+        let he = he[0].zip(he[1]).and_then(|(c, o)| He::parse(c, o, he[2]));
         if channel <= 14 {
+            a.he = he;
             return a;
         }
         if info & 2 != 0 && op[1] & 4 != 0 {
@@ -128,6 +140,8 @@ impl Air {
             if a.mcs[0] == 0 {
                 return Air::default();
             }
+            // A 5 GHz 802.11ax sta sopra ad ac: larghezza e centro si leggono da lì.
+            a.he = he;
         }
         a
     }
@@ -137,12 +151,21 @@ impl Air {
         if self.mode == Mode::Legacy {
             return self;
         }
+        self.he = self.he.filter(|h| c.he.is_some() && (self.mode == Mode::Vht && c.vht || channel <= 14) && (h.ldpc() || self.width == 20));
+        if let Some(h) = self.he {
+            (self.mode, self.mcs, self.short_gi) = (Mode::He, h.mcs, 0);
+            (self.ldpc, self.stbc) = (h.ldpc(), h.stbc());
+            self.group += h.group();
+            if self.width > 20 && !h.wide() {
+                (self.width, self.center) = (20, channel);
+            }
+        }
         if self.mode == Mode::Vht && !c.vht {
             self.mode = Mode::Ht;
             self.mcs = self.mcs.map(|m| m & 0xff);
             self.group = self.group.min(3);
         }
-        let most = c.width.min(width).min(if self.mode == Mode::Vht { 80 } else { 40 });
+        let most = c.width.min(width).min(if self.mode >= Mode::Vht { 80 } else { 40 });
         if self.width > 40 && most < 80 {
             // La metà del blocco da 80 in cui sta il canale.
             self.width = 40;
@@ -151,8 +174,8 @@ impl Air {
         if self.width > 20 && most < 40 {
             (self.width, self.center) = (20, channel);
         }
-        // MCS 9 a 20 MHz non esiste con uno o due flussi.
-        if self.width == 20 {
+        // MCS 9 a 20 MHz non esiste con uno o due flussi, prima di 802.11ax.
+        if self.width == 20 && self.mode != Mode::He {
             self.mcs = self.mcs.map(|m| m & 0x1ff);
         }
         if c.streams < 2 {
@@ -171,7 +194,12 @@ impl Air {
     /// Velocità massima in Mbit/s (arrotondata), con l'intervallo che si usa.
     pub fn top(&self) -> u32 {
         let n = self.streams() as u32;
-        let Some(best) = (0..10).rev().find(|i| self.mcs[n as usize - 1] >> i & 1 != 0) else { return 54 };
+        let Some(best) = (0..12).rev().find(|i| self.mcs[n as usize - 1] >> i & 1 != 0) else { return 54 };
+        if self.mode == Mode::He {
+            // Simbolo di 12,8 µs più 0,8 di intervallo.
+            let tones = match self.width { 80 => 980, 40 => 468, _ => 234 };
+            return (n * tones * [15, 30, 45, 60, 90, 120, 135, 150, 180, 200, 225, 250][best] + 204) / 408;
+        }
         // Sottoportanti di dati per bit utili (in trentesimi) per simbolo, di 4 µs o 3,6 con l'intervallo breve.
         let tones = match self.width { 80 => 234, 40 => 108, _ => 52 };
         let bits = [15, 30, 45, 60, 90, 120, 135, 150, 180, 200][best];
@@ -202,7 +230,7 @@ pub fn elements(p: &Plan, c: &Caps, out: &mut [u8]) -> Option<usize> {
     (h[5], h[6]) = (0xff, if two { 0xff } else { 0 });
     h[17] = 1; // gli stessi MCS in trasmissione
     put(&h)?;
-    if p.mode == Mode::Vht {
+    if p.mode == Mode::Vht || p.mode == Mode::He && p.center > 14 {
         let mut v = [0u8; 14];
         (v[0], v[1]) = (191, 12);
         let info = (c.ldpc as u32) << 4 | ((p.width == 80) as u32) << 5 | (c.stbc as u32) << 8 | 7 << 23;
@@ -211,6 +239,9 @@ pub fn elements(p: &Plan, c: &Caps, out: &mut [u8]) -> Option<usize> {
         v[6..8].copy_from_slice(&map.to_le_bytes());
         v[10..12].copy_from_slice(&map.to_le_bytes());
         put(&v)?;
+    }
+    if let (Mode::He, Some(b)) = (p.mode, &c.he) {
+        put(&he::element(b, c.streams))?;
     }
     put(&[221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0])?;
     Some(n)
