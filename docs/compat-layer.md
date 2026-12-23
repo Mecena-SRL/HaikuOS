@@ -275,6 +275,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
    con un pezzo di `libasound2-plugins`. Provato campione per campione.
 7. **3D**: OpenGL e Vulkan li fa Mesa col processore (`TRE_D` e `MESA` nell'officina). Il nostro motore grafico, quando sarà pronto, prende il suo
    posto con una scheda in `usr/share/vulkan/icd.d`: sopra Vulkan, Mesa sa già fare OpenGL (Zink).
+8. **Comandi dei giochi**: tutto lo schermo (`Window::full`), tasti che restano giù finché li si tiene, puntatore fermo e nascosto mentre il
+   mouse gira lo sguardo (`Window::lock`, `Event::Push`). Con Super o Alt+Tab il puntatore torna alla scrivania.
 
 **Cosa parte** (installato da Ubuntu con la finestra Installa e aperto sul banco di prova, 22/12/2026):
 
@@ -286,7 +288,7 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 | Video e musica | Kdenlive, Shotcut, OBS, HandBrake, Audacity, LMMS |
 | Per chi programma | Godot 3, Kate, OpenSCAD, xterm, Konsole, Console di GNOME, tmux |
 | Giochi | OpenTTD, Battle for Wesnoth, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
-| Giochi 3D (col processore) | OpenArena, Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: si arriva al menu, non misurati in gioco |
+| Giochi 3D (col processore) | OpenArena (una partita a schermo intero, con mouse e tasti), Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: gli altri fino al menu, velocità non misurata |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
 | Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
@@ -294,7 +296,7 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (Steam); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`; chi pesa più di 1 GB in un pacchetto
+**Cosa non parte:** i programmi a 32 bit (anche Steam com'è oggi; la sua versione a 64 bit è in prova da Valve); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`; chi pesa più di 1 GB in un pacchetto
 solo (0 A.D.). **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:

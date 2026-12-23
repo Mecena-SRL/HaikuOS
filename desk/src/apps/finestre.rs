@@ -673,6 +673,7 @@ impl App for Finestra {
             32644 => Cursor::ResizeH,
             32645 => Cursor::ResizeV,
             32649 => Cursor::Hand,
+            1 => Cursor::Niente,
             _ => Cursor::Arrow,
         }
     }
@@ -714,8 +715,8 @@ impl App for Finestra {
         let (code, char) = tasto(k, m);
         let mut g = self.g.borrow_mut();
         g.tasto(self.id, code, char, true, m);
-        // Resta giù finché non lo si lascia, se si saprà. Un'app Linux i tasti tenuti li ripete da sé: per lei è un colpo.
-        if cx.tiene && code != 0 && crate::pacchetti::origine(g.n) == haiku_pkg::Origin::Windows {
+        // Resta giù finché non lo si lascia, se si saprà.
+        if cx.tiene && code != 0 {
             if !g.giu.contains(&code) {
                 g.giu.push(code);
             }
@@ -726,7 +727,7 @@ impl App for Finestra {
     }
     fn su(&mut self, cx: &mut Ctx, k: Option<Key>, m: Mods) {
         let mut g = self.g.borrow_mut();
-        if self.id == 0 || !self.fuoco || !cx.tiene || crate::pacchetti::origine(g.n) != haiku_pkg::Origin::Windows {
+        if self.id == 0 || !self.fuoco || !cx.tiene {
             return;
         }
         g.modifica(self.id, m);
@@ -735,6 +736,14 @@ impl App for Finestra {
             g.giu.remove(i);
             g.tasto(self.id, code, 0, false, m);
         }
+    }
+    fn spinge(&mut self, x: i32, y: i32) -> bool {
+        let mut g = self.g.borrow_mut();
+        let si = self.fuoco && g.finestra(self.id).is_some_and(|w| w.lock);
+        if si {
+            g.manda(self.id, Event::Push { x, y });
+        }
+        si
     }
     fn bare(&self) -> bool {
         self.g.borrow_mut().finestra(self.id).is_some_and(|w| w.full)

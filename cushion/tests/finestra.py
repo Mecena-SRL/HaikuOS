@@ -49,13 +49,13 @@ def numeri(b):
     return struct.unpack(f"<{len(b) // 4}i", b)
 
 
-REG, FINE, COMP, SHM, SEAT, DATI, WM, SUP, XSUP, TOP, POOL, BUF, TAST, TOPO, DEV, SORG = range(2, 18)
+REG, FINE, COMP, SHM, SEAT, DATI, WM, SUP, XSUP, TOP, POOL, BUF, TAST, TOPO, DEV, SORG, FERMI, FERMO, SPINTE, SPINTA = range(2, 22)
 di(1, 1, REG)
 di(1, 0, FINE)
 while (m := senti())[0] != FINE:
     if m[0] == REG:
         nomi[leggi(m[2], 4)] = numeri(m[2][:4])[0]
-for n, chi, v in [("wl_compositor", COMP, 4), ("wl_shm", SHM, 1), ("wl_seat", SEAT, 5), ("wl_data_device_manager", DATI, 3), ("xdg_wm_base", WM, 1)]:
+for n, chi, v in [("wl_compositor", COMP, 4), ("wl_shm", SHM, 1), ("wl_seat", SEAT, 5), ("wl_data_device_manager", DATI, 3), ("xdg_wm_base", WM, 1), ("zwp_pointer_constraints_v1", FERMI, 1), ("zwp_relative_pointer_manager_v1", SPINTE, 1)]:
     di(REG, 0, nomi[n], n, v, chi)
 di(SEAT, 1, TAST)
 di(SEAT, 0, TOPO)
@@ -97,5 +97,24 @@ t = leggi(aspetta(SORG, 1))
 os.write(fds[0], "copiato è".encode())
 os.close(fds.pop(0))
 print("tasto", k[2:], "copia", t)
+# Come un gioco: tutto lo schermo e il puntatore fermo; un tasto resta giù finché la persona non lo lascia.
+prima.clear()
+di(TOP, 11, 0)
+m = aspetta(TOP, 0)
+print("intera", numeri(m)[:2], numeri(m)[3:])
+di(SPINTE, 1, SPINTA, TOPO)
+di(FERMI, 1, FERMO, SUP, TOPO, 0, 1)
+aspetta(FERMO, 0)
+di(SUP, 2, 0, 0, L, A)
+di(SUP, 1, BUF, 0, 0)
+di(SUP, 6)
+print("spinta", [v / 256 for v in numeri(aspetta(SPINTA, 0))[2:4]])
+print("giù e su", *[numeri(aspetta(TAST, 3))[2:] for _ in range(4)])
+di(FERMO, 0)
+di(TOP, 12)
+m = aspetta(TOP, 0)
+print("com'era", numeri(m)[:2], numeri(m)[3:])
+di(SUP, 1, BUF, 0, 0)
+di(SUP, 6)
 aspetta(TOP, 1)
 print("chiude")
