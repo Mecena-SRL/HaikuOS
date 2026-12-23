@@ -497,7 +497,7 @@ impl Diapason {
         if tr.patch().recorded().is_some() && tr.sampler.is_none() {
             let q = Rect::new(x + 60, y, w - 60, 24);
             match self.suoni.stato() {
-                Stato::Senza => {}
+                Stato::Senza => y -= 24,
                 Stato::Manca => {
                     b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 27 MB" }, b.accento);
                     zone.push((q, Zona::Voce(REGISTRATI)));
