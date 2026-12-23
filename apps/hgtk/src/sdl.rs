@@ -13,6 +13,7 @@ extern "C" {
     fn munmap(at: P, n: usize) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn access(path: S, how: c_int) -> c_int;
+    fn getenv(n: S) -> S;
 }
 
 vere! { sdl &[c"libSDL2-2.0.so.0"];
@@ -272,88 +273,103 @@ unsafe extern "C" fn evento(_: P, e: *mut Evento) -> c_int {
     1
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn SDL_CreateWindow(t: S, x: c_int, y: c_int, w: c_int, h: c_int, flags: u32) -> P {
-    // Senza un motore 3D (`officina` lo mette a chi lo chiede) niente SDL_WINDOW_OPENGL: molti lo vogliono, ma poi si
-    // accontentano.
-    let tre_d = access(c"/usr/share/glvnd/egl_vendor.d".as_ptr(), 0) == 0;
-    sdl::SDL_CreateWindow(t, x, y, w, h, if tre_d { flags } else { flags & !2 })
+/// SDL 3 ha gli stessi nomi, ma con altri dati, e se la cava da solo: a chi lo usa si dà la sua funzione. L'app usa quello
+/// che si trova dopo di noi; se nessuno dei due è in vista, quello caricato.
+unsafe fn tre(n: S) -> Option<P> {
+    let di = |l: &core::ffi::CStr| crate::dlopen(l.as_ptr(), 5);
+    let (g, dopo) = (di(c"libSDL3.so.0"), crate::dlsym(-1isize as P, n));
+    let f = if g.is_null() { null_mut() } else { crate::dlsym(g, n) };
+    (!f.is_null() && (f == dopo || dopo.is_null() && di(c"libSDL2-2.0.so.0").is_null())).then_some(f)
 }
-#[no_mangle]
-pub unsafe extern "C" fn SDL_DestroyWindow(w: P) {
-    for x in mie() {
-        if let Some(f) = x.as_mut().filter(|f| f.win == w) {
-            if !f.render.is_null() {
-                sdl::SDL_DestroyRenderer(f.render);
-            }
-            f.lascia();
-            f.tela.as_mut().into_iter().for_each(|t| t.flags &= !4);
-            sdl::SDL_FreeSurface(f.tela);
-            *x = None;
+
+type Sei = unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> usize;
+macro_rules! nostre {
+    ($($n:ident)*) => { $(
+        #[no_mangle]
+        pub unsafe extern "C" fn $n(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+            let g = tre(concat!(stringify!($n), "\0").as_ptr() as S).unwrap_or(due::$n as P);
+            core::mem::transmute::<P, Sei>(g)(a, b, c, d, e, f)
         }
-    }
-    sdl::SDL_DestroyWindow(w);
+    )* };
 }
+nostre! { SDL_CreateWindow SDL_DestroyWindow SDL_GetWindowSurface SDL_UpdateWindowSurface SDL_UpdateWindowSurfaceRects SDL_CreateRenderer SDL_CreateWindowAndRenderer SDL_RenderPresent SDL_RenderSetVSync SDL_DestroyRenderer SDL_GetRenderer SDL_RenderGetWindow }
 
-#[no_mangle]
-unsafe extern "C" fn SDL_GetWindowSurface(w: P) -> *mut Tela {
-    let Some(f) = mia(w) else { return sdl::SDL_GetWindowSurface(w) };
-    f.misura();
-    f.tela
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_UpdateWindowSurface(w: P) -> c_int {
-    let Some(f) = mia(w) else { return sdl::SDL_UpdateWindowSurface(w) };
-    f.mostra(&[TUTTO]);
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_UpdateWindowSurfaceRects(w: P, r: *const [c_int; 4], n: c_int) -> c_int {
-    let Some(f) = mia(w) else { return sdl::SDL_UpdateWindowSurfaceRects(w, r, n) };
-    if n > 0 && !r.is_null() {
-        f.mostra(core::slice::from_raw_parts(r, n as usize));
-    }
-    0
-}
+/// Per SDL 2.
+#[allow(non_snake_case)]
+mod due {
+    use super::*;
 
-#[no_mangle]
-pub unsafe extern "C" fn SDL_CreateRenderer(w: P, i: c_int, flags: u32) -> P {
-    let Some(f) = mia(w).filter(|f| f.render.is_null()) else { return sdl::SDL_CreateRenderer(w, i, flags) };
-    f.calma = flags & 4 != 0;
-    f.render = sdl::SDL_CreateSoftwareRenderer(f.tela);
-    f.render
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_CreateWindowAndRenderer(w: c_int, h: c_int, flags: u32, win: *mut P, r: *mut P) -> c_int {
-    // Dove capita (SDL_WINDOWPOS_UNDEFINED).
-    *win = SDL_CreateWindow(null(), 0x1fff0000, 0x1fff0000, w, h, flags);
-    *r = if (*win).is_null() { null_mut() } else { SDL_CreateRenderer(*win, -1, 0) };
-    -((*r).is_null() as c_int)
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_RenderPresent(r: P) {
-    let Some(f) = cerca(|f| f.render == r && !r.is_null()) else { return sdl::SDL_RenderPresent(r) };
-    sdl::SDL_RenderFlush(r);
-    f.mostra(&[TUTTO]);
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_RenderSetVSync(r: P, on: c_int) -> c_int {
-    let Some(f) = cerca(|f| f.render == r && !r.is_null()) else { return sdl::SDL_RenderSetVSync(r, on) };
-    f.calma = on != 0;
-    0
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_DestroyRenderer(r: P) {
-    if let Some(f) = cerca(|f| f.render == r) {
-        f.render = null_mut();
+    pub unsafe extern "C" fn SDL_CreateWindow(t: S, x: c_int, y: c_int, w: c_int, h: c_int, flags: u32) -> P {
+        // Senza un motore 3D (`officina` lo mette a chi lo chiede) niente SDL_WINDOW_OPENGL: molti lo vogliono, ma poi si
+        // accontentano.
+        let tre_d = access(c"/usr/share/glvnd/egl_vendor.d".as_ptr(), 0) == 0 || !getenv(c"__EGL_VENDOR_LIBRARY_DIRS".as_ptr()).is_null();
+        sdl::SDL_CreateWindow(t, x, y, w, h, if tre_d { flags } else { flags & !2 })
     }
-    sdl::SDL_DestroyRenderer(r);
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_GetRenderer(w: P) -> P {
-    cerca(|f| f.win == w && !f.render.is_null()).map_or_else(|| sdl::SDL_GetRenderer(w), |f| f.render)
-}
-#[no_mangle]
-pub unsafe extern "C" fn SDL_RenderGetWindow(r: P) -> P {
-    cerca(|f| f.render == r && !r.is_null()).map_or_else(|| sdl::SDL_RenderGetWindow(r), |f| f.win)
+    pub unsafe extern "C" fn SDL_DestroyWindow(w: P) {
+        for x in mie() {
+            if let Some(f) = x.as_mut().filter(|f| f.win == w) {
+                if !f.render.is_null() {
+                    sdl::SDL_DestroyRenderer(f.render);
+                }
+                f.lascia();
+                f.tela.as_mut().into_iter().for_each(|t| t.flags &= !4);
+                sdl::SDL_FreeSurface(f.tela);
+                *x = None;
+            }
+        }
+        sdl::SDL_DestroyWindow(w);
+    }
+
+    pub unsafe extern "C" fn SDL_GetWindowSurface(w: P) -> *mut Tela {
+        let Some(f) = mia(w) else { return sdl::SDL_GetWindowSurface(w) };
+        f.misura();
+        f.tela
+    }
+    pub unsafe extern "C" fn SDL_UpdateWindowSurface(w: P) -> c_int {
+        let Some(f) = mia(w) else { return sdl::SDL_UpdateWindowSurface(w) };
+        f.mostra(&[TUTTO]);
+        0
+    }
+    pub unsafe extern "C" fn SDL_UpdateWindowSurfaceRects(w: P, r: *const [c_int; 4], n: c_int) -> c_int {
+        let Some(f) = mia(w) else { return sdl::SDL_UpdateWindowSurfaceRects(w, r, n) };
+        if n > 0 && !r.is_null() {
+            f.mostra(core::slice::from_raw_parts(r, n as usize));
+        }
+        0
+    }
+
+    pub unsafe extern "C" fn SDL_CreateRenderer(w: P, i: c_int, flags: u32) -> P {
+        let Some(f) = mia(w).filter(|f| f.render.is_null()) else { return sdl::SDL_CreateRenderer(w, i, flags) };
+        f.calma = flags & 4 != 0;
+        f.render = sdl::SDL_CreateSoftwareRenderer(f.tela);
+        f.render
+    }
+    pub unsafe extern "C" fn SDL_CreateWindowAndRenderer(w: c_int, h: c_int, flags: u32, win: *mut P, r: *mut P) -> c_int {
+        // Dove capita (SDL_WINDOWPOS_UNDEFINED).
+        *win = SDL_CreateWindow(null(), 0x1fff0000, 0x1fff0000, w, h, flags);
+        *r = if (*win).is_null() { null_mut() } else { SDL_CreateRenderer(*win, -1, 0) };
+        -((*r).is_null() as c_int)
+    }
+    pub unsafe extern "C" fn SDL_RenderPresent(r: P) {
+        let Some(f) = cerca(|f| f.render == r && !r.is_null()) else { return sdl::SDL_RenderPresent(r) };
+        sdl::SDL_RenderFlush(r);
+        f.mostra(&[TUTTO]);
+    }
+    pub unsafe extern "C" fn SDL_RenderSetVSync(r: P, on: c_int) -> c_int {
+        let Some(f) = cerca(|f| f.render == r && !r.is_null()) else { return sdl::SDL_RenderSetVSync(r, on) };
+        f.calma = on != 0;
+        0
+    }
+    pub unsafe extern "C" fn SDL_DestroyRenderer(r: P) {
+        if let Some(f) = cerca(|f| f.render == r) {
+            f.render = null_mut();
+        }
+        sdl::SDL_DestroyRenderer(r);
+    }
+    pub unsafe extern "C" fn SDL_GetRenderer(w: P) -> P {
+        cerca(|f| f.win == w && !f.render.is_null()).map_or_else(|| sdl::SDL_GetRenderer(w), |f| f.render)
+    }
+    pub unsafe extern "C" fn SDL_RenderGetWindow(r: P) -> P {
+        cerca(|f| f.render == r && !r.is_null()).map_or_else(|| sdl::SDL_RenderGetWindow(r), |f| f.win)
+    }
 }

@@ -51,7 +51,9 @@ in una cartella sua con le sue librerie, per chi parla ancora X11. Chi disegna i
 (`org.freedesktop.Platform.GL.default`), solo la parte che usa il processore: è dove entrerà il nostro motore. Chi prende il suo programma da un
 altro sito (`[Extra Data]`: Spotify, Discord) lo scarica da lì, controlla l'impronta scritta su Flathub e lo apre col suo `apply_extra`, nel cantiere e
 senza rete. Le parti in più che l'app o il runtime
-prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
+prendono da soli (`[Extension …]`, per esempio tutti i formati video) si scaricano e si montano al loro posto. **Ancora no:** quelle facoltative e OpenH264. Un pezzo di
+lingua abbandonato con una firma SHA-1 (GIMP) si salta: la firma debole non si accetta mai. Chi è fatto con Electron chiede a Flatpak una
+sandbox per ogni pagina (`zypak-helper`): qui il suo posto lo prende uno script, perché l'app intera è già chiusa. Prova: `apps/officina/prove/flathub.tar.gz`, un archivio piccolo fatto
 con `ostree` e `flatpak` veri; nel kernel `github-finto.py` ne serve uno intero da `CARTELLA/flathub`.
 
 **AppImage** (`apps/officina/src/appimage.rs`): il disco SquashFS 4 in coda al file (gzip, xz, zstd) lo leggiamo noi, il suo programma
@@ -315,16 +317,27 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 | Giochi 3D (col processore) | OpenArena (una partita a schermo intero, con mouse e tasti), 0 A.D., Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: gli altri fino al menu, velocità non misurata |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
+| Da Flathub vero (23/12/2026, solo sul banco) | GIMP 3.2, Blender 5.3 (un minuto prima di disegnare), FreeCAD, LibreOffice, Firefox, Thunderbird, Telegram, VLC, Obsidian, VSCodium, Godot 4, Komikku, Foliate, Wike, Fragments, Amberol, Secrets, Podcast; SuperTuxKart (una corsa vera), Luanti |
+| Steam a 64 bit | la finestra, anche nella scrivania dopo Installa, fino alla pagina «Accedi» |
 | Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
 
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (anche Steam com'è oggi; la sua versione a 64 bit è in prova da Valve); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Steam** (`apps/officina/src/steam.rs`): `steam` in Installa prende l'elenco dei pezzi dal sito di Valve (circa 700 MB), controlla le
+impronte e mette il client a 64 bit nell'app, che si apre senza il contenitore di Valve. Il login lo fa la persona. **Ancora no:** i giochi a
+32 bit, Proton (i giochi Windows), e una casa su disco per giochi da molti GB (oggi i file di un'app stanno in memoria).
+
+**Cosa non parte:** i programmi a 32 bit; Firefox, Chromium e Thunderbird da Ubuntu, che lì sono solo `snap` (si prendono da Flathub).
+Discord parte ma mostra la finestra solo dopo aver raggiunto il suo sito: da provare con la rete vera. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le
   finestre (libffi) e LibreOffice. Una pagina resta o scrivibile o eseguibile, mai tutte e due insieme.
+- **Processi come descrittori** (`pidfd`, `SO_PEERPIDFD`), **sigilli** dei file in memoria, `signalfd`, pipe con un nome, lucchetti che
+  avvisano se chi li tiene muore: senza, si fermano Telegram, Firefox, GIMP e Steam. Una domanda a cui non si sa rispondere dà un errore,
+  mai uno 0: GIMP lo prendeva per il descrittore 0 e lo chiudeva.
+- **Chi avvia e se ne va** (VS Code): se il primo processo finisce bene senza aver mai aperto una finestra, l'app è il figlio che resta.
 - **SDL 2 senza scheda video** (`apps/hgtk/src/sdl.rs`): SDL su Wayland mostra le immagini solo con OpenGL; qui passano dalla nostra memoria.
 - **Consigliati col nome dell'app** (`openttd-opengfx`) e **impostazioni copiate da `ucf`**: senza, OpenTTD è senza grafica e LibreOffice non parte.
 - Un'app può chiedere **una cartella intera** (portale versione 3): si apre la finestra File, e vede solo quella.

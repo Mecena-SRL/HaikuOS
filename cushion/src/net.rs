@@ -265,6 +265,50 @@ impl Session {
         Ok(0)
     }
 
+    /// Un file di `/proc/net`. In `tcp` e `tcp6` ci sono le porte su cui l'app ascolta e i suoi collegamenti, anche con sé stessa:
+    /// da lì, col numero del socket, `lsof` risale al programma.
+    pub(crate) fn net_table(&self, name: &str, net: bool) -> Option<String> {
+        let v6 = name.ends_with('6');
+        let mut s: String = match name {
+            // `lsof` guarda le parole, e per IPv6 una è diversa.
+            "tcp" | "tcp6" | "udp" | "udp6" => format!("  sl  local_address {}   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n", if v6 { "remote_address" } else { "rem_address" }),
+            "unix" => return Some("Num       RefCount Protocol Flags    Type St Inode Path\n".into()),
+            "dev" => {
+                let zeri = " 0".repeat(16);
+                return Some(format!("Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:{zeri}\n{}", if net { format!("  eth0:{zeri}\n") } else { String::new() }));
+            }
+            "route" => return Some(format!("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n{}", if net { "eth0\t00000000\tFE00000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" } else { "" })),
+            _ => return None,
+        };
+        let hex = |b: &[u8]| {
+            let ip = if v6 { &b[8..24] } else { &b[4..8] };
+            format!("{}:{:02X}{:02X}", ip.chunks(4).map(|c| format!("{:08X}", le(c, 0, 4))).collect::<String>(), b[2], b[3])
+        };
+        let (mut seen, nobody) = (alloc::collections::BTreeSet::new(), SocketAddr::new(if v6 { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() }, 0));
+        for f in self.procs.values().filter(|_| name.starts_with("tcp")).flat_map(|p| p.fds.iter().flatten()) {
+            let Ok(o) = f.open.try_borrow() else { continue };
+            let (ino, from, to, st) = match &o.obj {
+                Obj::Pipe(Some(End(p, _)), _) => match p.borrow().ports {
+                    Some((v, a, b)) if v == v6 => (Rc::as_ptr(p) as *const u8 as u64, local(v6, a), local(v6, b), 1),
+                    _ => continue,
+                },
+                Obj::Unix(n) => match n.borrow().port() {
+                    Some((v, a)) if v == v6 => (Rc::as_ptr(n) as *const u8 as u64, local(v6, a), nobody, 10),
+                    _ => continue,
+                },
+                Obj::Sock(s) => match s.try_borrow().ok().filter(|s| !s.udp && s.v6 == v6).and_then(|s| s.to) {
+                    Some(to) => (Rc::as_ptr(s) as *const u8 as u64, SocketAddr::new(IpAddr::from(link::ME), 40000), to, 1),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if seen.insert(ino) {
+                s += &format!("{:4}: {} {} {st:02X} 00000000:00000000 00:00000000 00000000 {:5}        0 {ino} 1 0000000000000000 20 4 30 10 -1\n", seen.len() - 1, hex(&write(v6, from)), hex(&write(v6, to)), sys::UID);
+            }
+        }
+        Some(s)
+    }
+
     /// Una porta che nessuno usa.
     fn free_port(&mut self) -> u16 {
         loop {
@@ -594,7 +638,9 @@ impl Session {
                     (1, 4, Ok(s)) => s.borrow().error(w),
                     (1, 7 | 8, _) => 65536,
                     (1, 39, Ok(s)) => if s.borrow().v6 { 10 } else { 2 },
-                    (6, 11, _) => return Err(Halt::E(ENOPROTOOPT)),
+                    // Chi c'è dall'altra parte, come descrittore (`SO_PEERPIDFD`): uno 0 sarebbe il descrittore 0, e chi lo riceve lo chiude.
+                    (1, 77, _) if who != 0 => self.pidfd(t, who, 0)? as i64,
+                    (6, 11, _) | (1, 76.., _) => return Err(Halt::E(ENOPROTOOPT)),
                     _ => 0,
                 };
                 self.addr_out(t, &(v as u32).to_le_bytes(), a[3], a[4])
