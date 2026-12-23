@@ -52,7 +52,7 @@ pub type Native = fn(&mut Interp, &Value, &[Value]) -> Res;
 const CHUNK: i64 = 4096;
 /// Perché uno script troppo lungo si ferma.
 pub const LATE: &str = "tempo di esecuzione esaurito";
-use crate::mem::RESERVE;
+use crate::mem::{here, RESERVE};
 
 /// Chiave di una proprietà: indice intero, oppure testo unico o simbolo.
 #[derive(Clone, Debug)]
@@ -289,14 +289,6 @@ const YOUNG: usize = 1 << 20;
 const LOOK: usize = 1 << 18;
 /// Pila di Rust per una pagina, dal punto in cui nasce il suo motore: basta anche a chi ne ha solo 1 MB.
 const STACK_ROOM: usize = 600 << 10;
-
-/// Dove è arrivata la pila.
-#[inline(always)]
-fn here() -> usize {
-    // una variabile vera: `&0` sarebbe una costante, lontana dalla pila
-    let x = 0u8;
-    core::ptr::from_ref(core::hint::black_box(&x)).addr()
-}
 
 // ── Conversioni senza codice ──────────────────────────────────────────────────────────────────
 

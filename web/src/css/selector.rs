@@ -548,7 +548,7 @@ pub type Sib = (u32, u32, u32);
 /// Posizioni di tutto il documento, in una passata sola.
 pub fn sibling_index(doc: &Document) -> Vec<Sib> {
     let mut out = alloc::vec![(1, 1, 0); doc.nodes.len()];
-    for nd in &doc.nodes {
+    for nd in doc.nodes.iter() {
         let (mut i, mut prev) = (0, 0);
         let els = nd.children.iter().copied().filter(|&k| doc.element(k).is_some());
         for k in els.clone() {

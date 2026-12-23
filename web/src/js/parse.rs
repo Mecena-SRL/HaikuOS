@@ -3,8 +3,7 @@
 use super::lex::{p, word, Kw, Lex, Tok, T};
 use super::regex::Regex;
 use super::value::{Atoms, Props, Str, Value, NO_IDX};
-use super::here;
-use crate::mem::Free;
+use crate::mem::here;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -269,12 +268,7 @@ pub struct Later {
     cx: u16,
     own: Option<Str>,
 }
-/// Fin dove si può arrivare: la pila non scende sotto `floor`, e deve restare memoria.
-#[derive(Clone, Copy)]
-pub struct Limit {
-    pub floor: usize,
-    pub free: Free,
-}
+pub use crate::mem::Limit;
 impl Limit {
     /// C'è posto per altri `n` byte?
     pub fn room(&self, n: usize) -> R<()> {

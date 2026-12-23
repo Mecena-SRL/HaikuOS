@@ -1,10 +1,11 @@
-//! Il documento ad arena: i nodi vivono in un `Vec` e si riferiscono per indice ([`NodeId`]). Niente conteggio
+//! Il documento ad arena: i nodi vivono in un elenco e si riferiscono per indice ([`NodeId`]). Niente conteggio
 //! dei riferimenti: il posto di un nodo staccato torna libero quando la pagina dice che nessuno lo usa più.
 
 use crate::html::tokenizer::Attribute;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::{Index, IndexMut};
 
 pub type NodeId = usize;
 
@@ -80,9 +81,56 @@ pub struct Field {
     pub error: String,
 }
 
+/// L'elenco dei nodi, a blocchi: crescendo non si copia, e nessuno chiede tanta memoria in un pezzo solo.
+#[derive(Debug, Clone, Default)]
+pub struct Nodes {
+    parts: Vec<Vec<Node>>,
+    len: usize,
+}
+
+const PART: usize = 512;
+
+impl Nodes {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn get(&self, n: NodeId) -> Option<&Node> {
+        self.parts.get(n / PART)?.get(n % PART)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Node> {
+        self.parts.iter().flatten()
+    }
+    fn push(&mut self, node: Node) {
+        if self.len % PART == 0 {
+            // il primo blocco cresce da sé: i documenti piccoli sono tanti
+            self.parts.push(Vec::with_capacity(if self.len == 0 { 0 } else { PART }));
+        }
+        self.parts[self.len / PART].push(node);
+        self.len += 1;
+    }
+}
+
+impl Index<NodeId> for Nodes {
+    type Output = Node;
+    #[inline]
+    fn index(&self, n: NodeId) -> &Node {
+        &self.parts[n / PART][n % PART]
+    }
+}
+
+impl IndexMut<NodeId> for Nodes {
+    #[inline]
+    fn index_mut(&mut self, n: NodeId) -> &mut Node {
+        &mut self.parts[n / PART][n % PART]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Document {
-    pub nodes: Vec<Node>,
+    pub nodes: Nodes,
     pub quirks: QuirksMode,
     pub fields: BTreeMap<NodeId, Field>,
     /// Sopra a tutto, nell'ordine in cui si sono aperti: finestre di dialogo (true = bloccano il resto) e riquadri.
@@ -91,6 +139,8 @@ pub struct Document {
     pub sheets: BTreeMap<NodeId, String>,
     /// Chi ha lasciato il suo posto dall'ultimo calcolo degli stili.
     pub cut: Vec<NodeId>,
+    /// La memoria non bastava: il resto della pagina non c'è.
+    pub short: bool,
     /// Posti liberi da riusare.
     free: Vec<NodeId>,
 }
@@ -105,13 +155,16 @@ impl Document {
     pub const ROOT: NodeId = 0;
 
     pub fn new() -> Self {
+        let mut nodes = Nodes::default();
+        nodes.push(Node { parent: None, children: Vec::new(), data: NodeData::Document });
         Self {
-            nodes: alloc::vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }],
+            nodes,
             quirks: QuirksMode::NoQuirks,
             fields: BTreeMap::new(),
             top: Vec::new(),
             sheets: BTreeMap::new(),
             cut: Vec::new(),
+            short: false,
             free: Vec::new(),
         }
     }
@@ -173,7 +226,10 @@ impl Document {
 
     pub fn detach(&mut self, id: NodeId) {
         if let Some(p) = self.nodes[id].parent.take() {
-            self.nodes[p].children.retain(|&c| c != id);
+            let kids = &mut self.nodes[p].children;
+            if let Some(i) = kids.iter().rposition(|&c| c == id) {
+                kids.remove(i);
+            }
             self.cut.push(id);
         }
     }
@@ -186,7 +242,7 @@ impl Document {
 
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: NodeId) {
         self.detach(child);
-        let pos = self.nodes[parent].children.iter().position(|&c| c == before).unwrap_or(self.nodes[parent].children.len());
+        let pos = self.nodes[parent].children.iter().rposition(|&c| c == before).unwrap_or(self.nodes[parent].children.len());
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.insert(pos, child);
     }
