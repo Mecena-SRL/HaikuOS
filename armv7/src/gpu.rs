@@ -28,13 +28,16 @@ const CALM: u32 = !0;
 struct Tablet;
 
 impl Tablet {
-    /// Un registro di una parte senza orologio ferma il processore per sempre: sullo schermo resta quale.
+    /// Prima di ogni registro. Uno di una parte senza orologio ferma il processore per sempre: sullo schermo
+    /// resta quale.
     fn touch(at: u32) {
         let last = TOUCHED.load(Relaxed);
         if last != at && last != CALM {
             TOUCHED.store(at, Relaxed);
             text::mark(Some(at));
         }
+        // Ciò che si è scritto in RAM deve esserci già arrivato: per chi guarda lo schermo, e per la GPU.
+        unsafe { asm!("dsb", options(nostack, preserves_flags)) };
     }
 }
 
@@ -46,11 +49,8 @@ impl Regs for Tablet {
     }
     fn w32(&mut self, at: u32, v: u32) {
         Tablet::touch(at);
-        // SAFETY: come sopra. Prima arriva in RAM ciò che la GPU deve trovarci.
-        unsafe {
-            asm!("dsb", options(nostack, preserves_flags));
-            write_volatile(at as *mut u32, v)
-        }
+        // SAFETY: come sopra.
+        unsafe { write_volatile(at as *mut u32, v) }
     }
     fn note(&self, line: Arguments) {
         say!("[adreno] {line}");
