@@ -14,7 +14,7 @@ torna da solo alla copia di prima. I dati delle persone (Kintsugi) non si toccan
 | GPT | Contenuto | Dimensione |
 |---|---|---|
 | 1 `EFI` | GRUB, `grub.cfg`, tema, `grubenv` (1 KB) | 256 MiB |
-| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin`, `nvfw.tar` (firmware delle schede) | 128 MiB |
+| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin`, `nvfw.tar` (firmware delle schede), `setos.efi` (MacBook Pro con due GPU) | 128 MiB |
 | 3 `HAIKU-B` | come A | 128 MiB |
 | 4 `HaikuOS` | Kintsugi: utenti, app, impostazioni | resto |
 
