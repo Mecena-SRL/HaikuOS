@@ -10,6 +10,8 @@ pub const READ_FPDMA: u8 = 0x60;
 pub const WRITE_FPDMA: u8 = 0x61;
 pub const FLUSH_EXT: u8 = 0xEA;
 pub const DSM: u8 = 0x06;
+/// Testine a riposo e motore fermo: prima di togliere corrente.
+pub const STANDBY_NOW: u8 = 0xE0;
 pub const SMART: u8 = 0xB0;
 /// Sottocomandi SMART (registro "features"). Solo lettura.
 pub const SMART_READ_DATA: u8 = 0xD0;

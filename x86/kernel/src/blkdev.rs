@@ -158,6 +158,24 @@ impl Watch {
     }
 }
 
+// ---------------------------------------------------------------- sospensione e spegnimento
+
+/// Quante volte i dischi sono stati addormentati. Un driver che ne ha vista una in meno deve
+/// rimettere in servizio il suo prima di usarlo (`Recover::stale`).
+static SLEEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+pub fn sleeps() -> u32 {
+    SLEEPS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Prima di togliere corrente (S3, S5, riavvio): ogni disco svuota la cache e si ferma. Non deve
+/// esserci I/O in corso. Se la corrente poi resta, i dischi ripartono da soli al primo uso.
+pub fn sleep() {
+    crate::nvme::sleep();
+    crate::ahci::sleep();
+    SLEEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
 // ---------------------------------------------------------------- IDE (base, invariato)
 
 /// Disco IDE del canale primario in PIO, sopra `ata.rs`: una richiesta alla volta.
