@@ -3764,6 +3764,13 @@ fn main() {
             }
             shot(&mut d, &dir, n);
         }
+        haiku_desk::wifi::accendi(false);
+        shot(&mut d, &dir, "wifi_spento");
+        d.show(Overlay::Control);
+        shot(&mut d, &dir, "wifi_regolazioni");
+        haiku_desk::wifi::in_aereo(true);
+        shot(&mut d, &dir, "wifi_aereo");
+        haiku_desk::wifi::accendi(true);
     }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che

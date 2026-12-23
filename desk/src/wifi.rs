@@ -1,7 +1,8 @@
 //! Wi-Fi per Impostazioni › Rete e per il Terminale. La radio è nel kernel e lavora in secondo piano: qui le
 //! si chiede un lavoro (`cerca`, `collega`, `scollega`), si ha un numero e l'esito si guarda con `esito`,
 //! senza fermare la scrivania. Collegati, la password va in Password e il nome della rete nel file `Wifi`
-//! della casa dell'utente: al prossimo accesso ci si ricollega da soli.
+//! della casa dell'utente: al prossimo accesso ci si ricollega da soli. Spenta (o in aereo) la radio lascia
+//! la rete e non trasmette; la scelta resta, e riaccesa ci torna.
 use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 #[cfg(not(test))]
 use core::ptr::addr_of_mut;
@@ -23,6 +24,8 @@ pub enum Lavoro {
     Cerca,
     Collega { nome: String, password: String },
     Scollega,
+    /// Accende o spegne la radio. La rete scelta resta.
+    Accendi(bool),
 }
 
 /// Le reti trovate (vuoto per gli altri lavori), o perché non è andata.
@@ -49,7 +52,7 @@ impl Stato {
 
 /// La radio del kernel.
 pub struct Radio {
-    /// Mette in fila un lavoro e ne dà il numero, mai 0.
+    /// Mette in fila un lavoro e ne dà il numero; 0 se non c'è da aspettare niente.
     pub chiedi: fn(Lavoro) -> u32,
     /// L'esito, una volta sola; `None` se non è finito.
     pub esito: fn(u32) -> Option<Esito>,
@@ -73,12 +76,15 @@ struct Store {
     esiti: VecDeque<(u32, Esito)>,
     /// Rete da ritrovare al prossimo accesso, e se vuole una password.
     scelta: Option<(String, bool)>,
+    spento: bool,
+    /// Uso in aereo: spegne anche se il Wi-Fi è acceso.
+    aereo: bool,
     dirty: bool,
 }
 
 impl Store {
     const fn new() -> Store {
-        Store { radio: None, attesi: Vec::new(), esiti: VecDeque::new(), scelta: None, dirty: false }
+        Store { radio: None, attesi: Vec::new(), esiti: VecDeque::new(), scelta: None, spento: false, aereo: false, dirty: false }
     }
 }
 
@@ -138,7 +144,40 @@ pub fn scollega() -> u32 {
     chiedi(Lavoro::Scollega, None)
 }
 
+pub fn acceso() -> bool {
+    let s = store();
+    !s.spento && !s.aereo
+}
+
+/// L'interruttore del Wi-Fi. Accenderlo in aereo toglie l'uso in aereo.
+pub fn accendi(on: bool) {
+    let aereo = store().aereo && !on;
+    regola(!on, aereo, true);
+}
+
+pub fn aereo() -> bool {
+    store().aereo
+}
+
+/// Uso in aereo: tolto, il Wi-Fi torna com'era.
+pub fn in_aereo(on: bool) {
+    regola(store().spento, on, true);
+}
+
+fn regola(spento: bool, aereo: bool, salva: bool) {
+    let (s, prima) = (store(), acceso());
+    s.dirty |= salva && (s.spento, s.aereo) != (spento, aereo);
+    (s.spento, s.aereo) = (spento, aereo);
+    if acceso() != prima {
+        chiedi(Lavoro::Accendi(!prima), None);
+    }
+}
+
+/// La rete scelta; niente se la radio è spenta.
 pub fn stato() -> Option<Stato> {
+    if !acceso() {
+        return None;
+    }
     store().radio.and_then(|r| (r.stato)())
 }
 
@@ -183,12 +222,15 @@ pub fn scelta() -> Option<&'static str> {
     store().scelta.as_ref().map(|s| s.0.as_str())
 }
 
-/// Il file salvato (`haikuwifi1<TAB>protetta<TAB>nome`, vuoto = nessuna): la radio cerca quella rete. Se la
-/// password non è più in Password, si aspetta che la persona la scriva.
+/// Il file salvato (`haikuwifi1<TAB>segni<TAB>nome`; segni: 1 protetta, 2 spento, 4 in aereo; vuoto = nessuna
+/// rete, acceso): la radio cerca quella rete. Se la password non è più in Password, si aspetta che la persona
+/// la scriva. L'uso in aereo vale per il computer: un altro utente che entra non lo toglie.
 pub fn load(file: &str) {
     let s = store();
     s.dirty = false;
-    s.scelta = file.strip_prefix("haikuwifi1\t").and_then(|f| f.split_once('\t')).filter(|f| !f.1.is_empty()).map(|(p, n)| (n.into(), p == "1"));
+    let (segni, nome) = file.strip_prefix("haikuwifi1\t").and_then(|f| f.split_once('\t')).and_then(|(p, n)| Some((p.parse::<u8>().ok()?, n))).unwrap_or((0, ""));
+    s.scelta = (!nome.is_empty()).then(|| (nome.into(), segni & 1 != 0));
+    regola(segni & 2 != 0, s.aereo || segni & 4 != 0, false);
     let (Some((nome, protetta)), Some(r)) = (&s.scelta, s.radio) else { return };
     let pw = if *protetta { crate::password_dati::wifi_password(nome) } else { Some(String::new()) };
     if let Some(p) = pw.filter(|p| p.is_empty() != *protetta) {
@@ -203,7 +245,12 @@ pub fn take_change() -> Option<String> {
 
 /// Il file da salvare, com'è adesso.
 pub fn file() -> String {
-    store().scelta.as_ref().map_or(String::new(), |(n, p)| format!("haikuwifi1\t{}\t{n}", *p as u8))
+    let s = store();
+    let (n, p) = s.scelta.as_ref().map_or(("", false), |(n, p)| (n, *p));
+    match p as u8 | (s.spento as u8) << 1 | (s.aereo as u8) << 2 {
+        0 if n.is_empty() => String::new(),
+        segni => format!("haikuwifi1\t{segni}\t{n}"),
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +269,7 @@ mod tests {
                         Lavoro::Cerca => "cerca".into(),
                         Lavoro::Collega { nome, password } => format!("collega {nome} {password}"),
                         Lavoro::Scollega => "scollega".into(),
+                        Lavoro::Accendi(on) => format!("accendi {on}"),
                     });
                     f.0
                 })
@@ -264,5 +312,37 @@ mod tests {
             load(x);
             assert!(scelta().is_none());
         }
+    }
+
+    #[test]
+    fn spento_e_in_aereo() {
+        set(finta());
+        let fatti = || FATTI.with_borrow_mut(|f| core::mem::take(&mut f.2));
+        load("haikuwifi1\t0\tCasa");
+        assert_eq!(fatti(), ["ricorda Casa "]);
+        // Spento due volte: un ordine solo. La rete scelta resta.
+        accendi(false);
+        accendi(false);
+        assert_eq!((fatti().join(","), take_change().as_deref(), scelta()), ("accendi false".into(), Some("haikuwifi1\t2\tCasa"), Some("Casa")));
+        // In aereo da spento e ritorno: resta spento, e alla radio non si dice niente.
+        in_aereo(true);
+        assert!(aereo() && !acceso() && take_change().is_some());
+        in_aereo(false);
+        assert!(!acceso() && fatti().is_empty());
+        // Da acceso torna acceso; acceso a mano, l'uso in aereo finisce.
+        accendi(true);
+        in_aereo(true);
+        in_aereo(false);
+        in_aereo(true);
+        accendi(true);
+        assert!(acceso() && !aereo());
+        assert_eq!(fatti().join(","), "accendi true,accendi false,accendi true,accendi false,accendi true");
+        // Un altro utente non toglie l'uso in aereo; il file lo rimette al riavvio. Niente rete: si salva lo stesso.
+        load("haikuwifi1\t6\t");
+        assert!(aereo() && take_change().is_none() && file() == "haikuwifi1\t6\t" && scelta().is_none());
+        load("");
+        assert!(aereo() && !acceso());
+        in_aereo(false);
+        assert!(acceso() && take_change().as_deref() == Some(""));
     }
 }
