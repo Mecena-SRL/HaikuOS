@@ -42,7 +42,7 @@ CLIC['ritorno-sc'] = () => { const u = primaSc() || usc1().at(-1), m = margSc() 
 CLIC['tick-sc'] = (x, e) => { const r = V.torna.r[+x.dataset.v]; if (r.no) return dice('Allunga il margine e rimandalo: arriva intero'); r.si = !r.si; rifai1('scambio'); };
 CLIC['prendi-sc'] = () => { const v = V.torna.r.filter(r => r.si); fatta('prendi'); guardaSc(''); azione('Prendi il colore', () => v.forEach(r => { const c = clip(r.id); c.g = [...c.g.filter(g => g.n !== 'Da ' + V.torna.p), nodoSc(c)]; })); V.torna = null; rifai1('scambio'); pillola('Colore nuovo su ' + v.length + (v.length === 1 ? ' pezzo' : ' pezzi')); };
 let guardo = ''; function guardaSc(id) { if (id === guardo) return; guardo = id; const c = clip(id); V.provaG = c ? { k: c.id, g: [...c.g, nodoSc(c)] } : null; V.spia = c ? [c, c.in + (c.d >> 1)] : null; spia1(); gradi(); }
-addEventListener('pointerover', e => { if (V.torna || guardo) guardaSc(e.target.closest?.('[data-guarda]')?.dataset.guarda || ''); });
+addEventListener('pointermove', e => { if (V.torna || guardo) guardaSc(e.target.closest?.('[data-guarda]')?.dataset.guarda || ''); });
 
 // Il mix è lungo quanto il film che era partito. Si taglia dove tagliavi tu e ogni parte va sotto il suo pezzo di adesso; dove il film è nuovo resta il suono che avevi.
 const haMix = () => M.clip.some(c => c.tr === 'mix'), pezziMix = f => { const v = []; for (const c of film()) { const x = f.find(x => x[0] === c.id); if (!x) continue; const a = Math.max(c.in, x[4]), b = Math.min(c.in + c.d, x[4] + x[3]); if (b <= a) continue; const p = { a: c.a + a - c.in, d: b - a, in: x[2] + a - x[4] }, u = v[v.length - 1]; if (u && u.a + u.d === p.a && u.in + u.d === p.in) u.d += p.d; else v.push(p); } return v; };
