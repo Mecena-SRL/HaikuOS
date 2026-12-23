@@ -203,7 +203,7 @@ fn k(v: u8) -> f32 {
 /// campioni (pianoforte, batterie, campionatori da file) li dà la `Bank`.
 pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instrument>> {
     if let Some(z) = bank.zones(t) {
-        return Some(if t.kind == Kind::Drummer { Box::new(phys::DrumKit::new(rate, z)) } else { Box::new(synth::shared_sampler(rate, z, 16)) });
+        return Some(if t.kind == Kind::Drummer { Box::new(phys::DrumKit::new(rate, z)) } else { Box::new(synth::shared_sampler(rate, z, 32)) });
     }
     let p = t.patch();
     let knob = |kn: Knob| p.knobs.iter().position(|&x| x == kn).map(|i| k(t.knobs[i]));

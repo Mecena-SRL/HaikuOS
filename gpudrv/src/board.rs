@@ -334,6 +334,12 @@ impl<'a, E: Engine> Board<'a, E> {
         Error::Lost
     }
 
+    /// Lascia la scheda, anche a metà di un lavoro: da qui in poi non tocca più la RAM, e un altro driver può
+    /// riaccenderla. La memoria che usava resta persa.
+    pub fn off(mut self) {
+        self.engine.stop()
+    }
+
     /// Registra una memoria nuova, o rende le pagine già mostrate alla scheda.
     fn add(&mut self, va: u64, len: u64, cpu: Option<usize>) -> Result<Mem, Error> {
         self.stock.mems.add(Area { va, len, place: Place::Ram(cpu, None) }).map(Mem).inspect_err(|_| self.engine.unmap(va - va % PAGE, pages(va, len)))

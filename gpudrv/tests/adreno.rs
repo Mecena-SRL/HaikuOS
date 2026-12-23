@@ -1163,6 +1163,25 @@ fn tablet_rotti() {
     }
 }
 
+/// Chi non vuole aspettare una GPU che non finisce la lascia, e un altro driver ricomincia da lì.
+#[test]
+fn lasciata() {
+    for k in &KINDS {
+        let (f, lines) = (Fake::new(k, None), lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        let m = g.alloc(4096, Heap::Local).unwrap();
+        banco::Fake::fuse(&f, 1);
+        g.submit(0, &[Cmd::Fill { dst: all(m, 1024), value: 1 }], &[], lines.next(0)).unwrap();
+        while !f.0.borrow().hung {
+            g.poll().unwrap();
+        }
+        g.off();
+        assert!(banco::Fake::silent(&f));
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        assert_eq!(conform::run(&mut g, lines, 3, &|| f.now_us()), Ok(()));
+    }
+}
+
 /// Senza lavoro va piano, e torna a correre appena ne arriva. L'orologio ha 64 bit.
 #[test]
 fn riposo() {

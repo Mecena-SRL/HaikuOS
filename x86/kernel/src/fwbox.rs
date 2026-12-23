@@ -1,7 +1,8 @@
 //! Sandbox del firmware originale (docs/firmware-sandbox.md, tipo A).
 //!
 //! I blob arrivano col modulo GRUB "nvfw" (tar ustar di `firmware/`, file non modificati, quelli AMD
-//! compressi, con la loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore.
+//! compressi, con la loro licenza accanto), copiato dal loader a 48 MB e tenuto fuori dall'allocatore. Sul
+//! Nexus 7, il cui kernel usa questo stesso file, il tar sta dopo il kernel (`armv7/scripts/mkboot.py`).
 //! Elenco chiuso: ogni file ha driver, misura e impronta BLAKE2s-256. Solo il suo driver lo
 //! riceve, in sola lettura (`&[u8]`); la CPU non lo esegue mai, lo copia nel dispositivo (GPU, chiavetta) e basta.
 
@@ -12,11 +13,15 @@ use blake2::{Blake2s256, Digest};
 
 pub const NVIDIA: &str = "gpu-nvidia";
 pub const AMD: &str = "gpu-amd";
-const AR: &str = crate::ar9271::DRIVER;
+pub const ADRENO: &str = "gpu-adreno";
+pub const AR: &str = "wifi-ar9271";
 
 /// (driver, percorso nella sua cartella, byte, BLAKE2s-256). Fonte: linux-firmware; per NVIDIA i file
 /// veri dietro i collegamenti `nvidia/gp106/...` di `WHENCE` (vedi docs/gpu-nvidia.md).
-const LIST: [(&str, &str, usize, &str); 22] = [
+const LIST: [(&str, &str, usize, &str); 24] = [
+    // I due programmi della GPU del Nexus 7 (firmware/qcom/SOURCE.md).
+    (ADRENO, "a300_pfp.fw", 1156, "da193316f3dd48a183ce81c6962e47e413255b2a6407c53c7b376e8ad996debf"),
+    (ADRENO, "a300_pm4.fw", 9220, "255f951b62c0a821ae89ffc638c321eee5ddfdc8bc0b8fcaeea3c36e4808f6d7"),
     // Una famiglia di schede per archivio (firmware/amdgpu/SOURCE.md).
     (AMD, "navi10.tar.gz", 307140, "7e4faa21694f950bda53b97acff193e7cdcf606bb0f131098eb231d9bf93ac01"),
     (AMD, "navi12.tar.gz", 323724, "5160534354396e5633788c606b9225e1e892d2ff06dba82f2dd4c6976108b357"),
@@ -70,6 +75,7 @@ fn dir(driver: &str) -> (&'static str, &'static str) {
     match driver {
         NVIDIA => ("nvidia", "LICENCE.nvidia"),
         AMD => ("amdgpu", "LICENSE.amdgpu"),
+        ADRENO => ("qcom", "LICENSE.qcom"),
         _ => ("ath9k_htc", "LICENCE.open-ath9k-htc-firmware"),
     }
 }
