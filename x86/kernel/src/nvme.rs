@@ -13,7 +13,7 @@ use haiku_blk::recover::{guarded, Recover};
 use haiku_blk::ring::{doorbell, Cq, Sq};
 use haiku_blk::{Block, Error, Info, Kind, Tuning};
 
-use crate::blkdev::{self, mem_r32, mem_w32, wait_until, Dma, Mmio, Watch};
+use crate::blkdev::{self, Mem, mem_r32, mem_w32, wait_until, Dma, Mmio, Watch};
 use crate::pci;
 
 /// Voci della coda admin e (al massimo) delle code I/O.
@@ -37,9 +37,9 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(qid: u16, size: u16, shift: u32) -> Option<Pair> {
+    fn new(mem: &Mem, qid: u16, size: u16, shift: u32) -> Option<Pair> {
         let order = ((size as usize) << shift).div_ceil(4096).next_power_of_two().trailing_zeros() as usize;
-        Some(Pair { qid, sq: Sq::new(size), cq: Cq::new(size), sq_mem: Dma::new(order)?, cq_mem: Dma::new(0)?, shift })
+        Some(Pair { qid, sq: Sq::new(size), cq: Cq::new(size), sq_mem: mem.alloc(order)?, cq_mem: mem.alloc(0)?, shift })
     }
 
     /// Code vuote come appena create. Solo a controller spento.
@@ -64,7 +64,8 @@ impl Pair {
     /// Legge i completamenti nuovi; chiama `f` per ognuno e aggiorna il doorbell della CQ.
     fn drain(&mut self, regs: Mmio, dstrd: u8, mut f: impl FnMut(Cqe)) -> u32 {
         let mut n = 0;
-        loop {
+        // Al massimo un giro di coda: un controller rotto o ostile che scrive senza sosta non ci tiene qui.
+        while n < self.cq.size() as u32 {
             let at = self.cq_mem.phys + self.cq.head() as u64 * 16;
             let dw3 = mem_r32(at + 12);
             let c = nvme::cqe(mem_r32(at + 8), dw3);
@@ -101,7 +102,12 @@ pub struct Nvme {
     /// Richieste inviate e non ancora completate.
     flying: u32,
     offline: bool,
+    mem: Mem,
 }
+
+/// Attesa massima per accendere un controller esterno: il valore dichiarato arriva a 127 s, e
+/// intanto la scrivania è ferma. **Da verificare** con SSD veri lenti ad accendersi.
+const HOT_TO_US: u64 = 5_000_000;
 
 impl Nvme {
     /// Vivo: registri leggibili (non tutti 1, cioè tolto dal bus) e nessun guasto fatale.
@@ -171,18 +177,35 @@ impl Nvme {
 
     /// `apple`: controller del chip T2 (106b:2005): voci I/O da 128 byte, niente Identify CNS 2.
     fn init(regs: Mmio, apple: bool, pci: pci::Dev) -> Result<Nvme, Error> {
+        Nvme::init_in(regs, apple, pci, Mem::System, u64::MAX)
+    }
+
+    /// Controller collegato a caldo: memoria DMA solo da `mem`, valori dichiarati non creduti.
+    /// `len`: byte della BAR 0.
+    pub fn hot(regs: Mmio, len: u64, pci: pci::Dev, mem: Mem) -> Result<Nvme, Error> {
+        Nvme::init_in(regs, false, pci, mem, len)
+    }
+
+    fn init_in(regs: Mmio, apple: bool, pci: pci::Dev, mem: Mem, len: u64) -> Result<Nvme, Error> {
         let cap = nvme::cap(regs.r64(nvme::REG_CAP));
         if !cap.nvm || cap.mps_min != 0 {
             return Err(Error::Controller);
         }
-        let to = (cap.timeout_ms as u64 * 1000).max(500_000);
+        // Il passo dei doorbell lo dichiara il disco: fuori dalla BAR scriveremmo su un altro dispositivo.
+        if doorbell(cap.dstrd, 1, true) as u64 + 4 > len || cap.mqes < 2 {
+            return Err(Error::Controller);
+        }
+        let mut to = (cap.timeout_ms as u64 * 1000).max(500_000);
+        if matches!(mem, Mem::Window(_)) {
+            to = to.min(HOT_TO_US);
+        }
         let aq = ADMIN_Q.min(cap.mqes.min(4096) as u16);
-        let admin = Pair::new(0, aq, 6).ok_or(Error::Controller)?;
+        let admin = Pair::new(&mem, 0, aq, 6).ok_or(Error::Controller)?;
         let qs = IO_Q.min(cap.mqes.min(4096) as u16);
-        let io = Pair::new(1, qs, if apple { 7 } else { 6 }).ok_or(Error::Controller)?;
-        let prp_lists = Dma::new(5).ok_or(Error::Controller)?;
+        let io = Pair::new(&mem, 1, qs, if apple { 7 } else { 6 }).ok_or(Error::Controller)?;
+        let prp_lists = mem.alloc(5).ok_or(Error::Controller)?;
         // Prima di `d`: se l'avvio fallisce, `d` si ferma (Drop) prima che questa pagina si liberi.
-        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        let mut page = mem.alloc(0).ok_or(Error::Controller)?;
         let empty = haiku_blk::Text::empty();
         let mut d = Nvme {
             regs,
@@ -199,6 +222,7 @@ impl Nvme {
             to,
             flying: 0,
             offline: false,
+            mem,
         };
         d.enable()?;
         let pb = page.phys;
@@ -348,7 +372,7 @@ impl Block for Nvme {
         if !self.info.trim || sectors == 0 {
             return Ok(());
         }
-        let page = Dma::new(0).ok_or(Error::Controller)?;
+        let page = self.mem.alloc(0).ok_or(Error::Controller)?;
         let ranges = unsafe { core::slice::from_raw_parts_mut(page.phys as *mut [u32; 4], nvme::DSM_MAX_RANGES) };
         let (mut at, mut left) = (lba, sectors);
         while left > 0 {
@@ -363,7 +387,7 @@ impl Block for Nvme {
 
     /// Salute dal log SMART (Get Log Page 02h, tutto il controller). Solo lettura.
     fn health(&mut self) -> Result<Option<haiku_blk::health::Health>, Error> {
-        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        let mut page = self.mem.alloc(0).ok_or(Error::Controller)?;
         let at = page.phys;
         guarded(self, |d| d.admin(nvme::get_log(0, nvme::LOG_SMART, nvme::NSID_ALL, 512, at)))?;
         let log: &[u8; 512] = page.bytes()[..512].try_into().map_err(|_| Error::Controller)?;

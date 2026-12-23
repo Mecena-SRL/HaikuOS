@@ -25,6 +25,7 @@ mod fwcfg;
 mod io;
 mod pci;
 mod pcie;
+mod hotdisk;
 mod agpu;
 mod ahci;
 mod timer;

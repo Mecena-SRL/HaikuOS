@@ -10,8 +10,10 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use haiku_blk::pump::{Done, Engine, Req};
 use haiku_blk::{area, tune, Block, Error, Info, Kind, Tuning};
@@ -67,12 +69,53 @@ pub fn window(phys: u64, len: u64) -> Option<usize> {
 pub struct Dma {
     pub phys: u64,
     order: usize,
+    /// Presa da una finestra concessa a un dispositivo esterno, non dalla memoria di sistema.
+    from: Option<Arc<Arena>>,
+}
+
+/// Prime 64 pagine di una finestra DMA già concessa, date a pezzi ai driver dei dispositivi esterni.
+/// Le pagine sono di chi ha concesso la finestra: qui si segna solo quali sono in uso.
+pub struct Arena {
+    base: u64,
+    used: AtomicU64,
+}
+
+impl Arena {
+    /// `base`: almeno 64 pagine contigue concesse al dispositivo, vive finché vive l'arena.
+    pub fn new(base: u64) -> Arena {
+        Arena { base, used: AtomicU64::new(0) }
+    }
+    fn mask(at: usize, order: usize) -> u64 {
+        (u64::MAX >> (64 - (1usize << order))) << at
+    }
+}
+
+/// Da dove un driver prende la memoria DMA.
+#[derive(Clone)]
+pub enum Mem {
+    System,
+    Window(Arc<Arena>),
+}
+
+impl Mem {
+    pub fn alloc(&self, order: usize) -> Option<Dma> {
+        let Mem::Window(a) = self else { return Dma::new(order) };
+        if order > 6 {
+            return None;
+        }
+        let used = a.used.load(Ordering::Relaxed);
+        let at = (0..64).step_by(1 << order).find(|&i| used & Arena::mask(i, order) == 0)?;
+        a.used.store(used | Arena::mask(at, order), Ordering::Relaxed);
+        let mut d = Dma { phys: a.base + at as u64 * 4096, order, from: Some(a.clone()) };
+        d.bytes().fill(0);
+        Some(d)
+    }
 }
 
 impl Dma {
     pub fn new(order: usize) -> Option<Dma> {
         let phys = mem::alloc_pages(order)?;
-        let d = Dma { phys, order };
+        let d = Dma { phys, order, from: None };
         unsafe { core::ptr::write_bytes(phys as *mut u8, 0, d.len()) };
         Some(d)
     }
@@ -86,7 +129,13 @@ impl Dma {
 
 impl Drop for Dma {
     fn drop(&mut self) {
-        mem::free_pages(self.phys, self.order);
+        match &self.from {
+            Some(a) => {
+                let at = ((self.phys - a.base) / 4096) as usize;
+                a.used.fetch_and(!Arena::mask(at, self.order), Ordering::Relaxed);
+            }
+            None => mem::free_pages(self.phys, self.order),
+        }
     }
 }
 
@@ -374,9 +423,14 @@ impl Block for MkBlock {
     }
 }
 
+/// Mette il driver dietro il canale mk.
+pub fn channel(dev: Box<dyn Block>) -> Box<dyn Block> {
+    Box::new(MkBlock { info: *dev.info(), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) })
+}
+
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
-    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
+    let dev = channel(dev);
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
