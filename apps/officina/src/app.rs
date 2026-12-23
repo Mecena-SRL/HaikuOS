@@ -4,6 +4,7 @@
 use crate::catalogo::{self, Catalogo, Pacchetto};
 use crate::cantiere::{Cantiere, Come};
 use crate::progetto::{self, Progetto, Trovato};
+use crate::flatpak;
 use crate::{no, passo, Res};
 use haiku_debpkg::{ar_find, tar_walk, Entry};
 use haiku_pkg::capo::{Capo, Voce};
@@ -37,10 +38,10 @@ const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,lib
 /// Chi parla X11, sempre o quando gli pare (Krita, Blender), si porta dietro un server che ne fa finestre di Wayland: parte
 /// quando qualcuno lo cerca (`cushion/src/xwm.rs`).
 const X11: &[&str] = &["libx11-6", "libxcb1"];
-const XWAYLAND: &str = "xwayland";
-const VECCHIE: &str = "export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11\n";
+pub const XWAYLAND: &str = "xwayland";
+pub const VECCHIE: &str = "export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11\n";
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
-const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
+pub const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
 /// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
 /// alle librerie come disegnare.
 const AVVIA: &str = r#"#!/bin/sh
@@ -68,17 +69,19 @@ exec "PROGRAMMA" OPZIONI"$@"
 const HGTK: &[u8] = include_bytes!("../../bin/hgtk-x86_64.so");
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
-enum Da {
+pub enum Da {
     /// Pacchetto, percorso nel suo archivio.
     Deb(usize, Vec<u8>),
+    /// Blocco di Flathub, dove comincia lì dentro.
+    Blocco(usize, usize),
     Byte(Vec<u8>),
 }
 
 pub struct File {
-    da: Da,
+    pub da: Da,
     size: u64,
     sha256: [u8; 32],
-    flags: u32,
+    pub flags: u32,
 }
 
 pub fn pronto(b: Vec<u8>, flags: u32) -> File {
@@ -146,6 +149,8 @@ pub fn da_scheda(n: &str, d: &[u8]) -> bool {
 pub struct Fabbrica {
     pub file: BTreeMap<String, File>,
     pub debs: Vec<Vec<u8>>,
+    /// L'ultimo blocco aperto.
+    aperto: Option<(usize, Vec<u8>)>,
     /// Interpreti chiamati dagli script.
     script: BTreeSet<&'static str>,
     /// Nomi alternativi chiesti dagli script: collegamento, file.
@@ -155,6 +160,38 @@ pub struct Fabbrica {
 }
 
 impl Fabbrica {
+    /// Il blocco `k` di Flathub decompresso: il primo byte dice come (`x` xz, `z` deflate, 0 niente).
+    pub fn blocco(&mut self, k: usize) -> Res<&[u8]> {
+        if self.aperto.as_ref().is_none_or(|a| a.0 != k) {
+            self.aperto = None;
+            let b = &self.debs[k];
+            let v = match b.first() {
+                Some(0) => Some(b[1..].to_vec()),
+                Some(b'x') => sgonfia(&b[1..], "xz"),
+                Some(b'z') => miniz_oxide::inflate::decompress_to_vec_with_limit(&b[1..], TAR_MAX as usize).ok(),
+                _ => None,
+            };
+            self.aperto = Some((k, v.ok_or("Un pezzo dell'app è rovinato.")?));
+        }
+        Ok(&self.aperto.as_ref().ok_or("")?.1)
+    }
+
+    /// Quello che c'è nel file `n`, che viene da Flathub.
+    pub fn leggi(&mut self, n: &str) -> Res<Vec<u8>> {
+        let f = self.file.get(n).ok_or("Un pezzo dell'app è rovinato.")?;
+        let size = f.size as usize;
+        match &f.da {
+            Da::Byte(b) => Ok(b.clone()),
+            &Da::Blocco(k, da) => Ok(self.blocco(k)?[da..da + size].to_vec()),
+            Da::Deb(..) => Err("Un pezzo dell'app è rovinato.".into()),
+        }
+    }
+
+    /// Un file che sta nel blocco `k`, da `da`.
+    pub fn pezzo(&mut self, nome: String, k: usize, da: usize, size: usize, flags: u32, sha256: [u8; 32]) {
+        self.file.insert(nome, File { da: Da::Blocco(k, da), size: size as u64, sha256, flags });
+    }
+
     /// Sceglie l'icona fra quelle in `fuori`, e il nome: quello della scheda, se si può scrivere; quello di un'app del
     /// sistema (`HAIKU_NOMI`) no. Dà il nome e la riga dell'icona.
     pub fn vesti(&mut self, fuori: &[(String, Vec<u8>)], scheda: Option<String>, nome: &str) -> (String, String) {
@@ -357,7 +394,7 @@ impl Fabbrica {
     /// Comandi che `k` (il numero di un pacchetto) porta.
     fn comandi(&self, k: usize) -> BTreeSet<String> {
         // I file di un progetto sono già pronti, e contano come il primo pacchetto.
-        let suo = |n: &str| self.file.get(n).is_some_and(|f| f.flags == EXEC && match f.da { Da::Deb(i, _) => i == k, Da::Byte(_) => k == 0 });
+        let suo = |n: &str| self.file.get(n).is_some_and(|f| f.flags == EXEC && match f.da { Da::Deb(i, _) => i == k, Da::Byte(_) => k == 0, Da::Blocco(..) => false });
         self.file.iter().filter_map(|(n, f)| {
             let (d, c) = n.rsplit_once('/')?;
             // Un collegamento conta se porta, qui dentro, a un programma dello stesso pacchetto.
@@ -378,7 +415,7 @@ impl Fabbrica {
 
     /// Scrive l'app sull'uscita: prima il capo, poi i file, ogni pacchetto decompresso una volta sola.
     pub fn scrivi(mut self, manifest: &str) -> Res<()> {
-        let ordine = |f: &File| match &f.da { Da::Byte(_) => 0, Da::Deb(k, _) => k + 1 };
+        let ordine = |f: &File| match &f.da { Da::Byte(_) => 0, Da::Deb(k, _) | Da::Blocco(k, _) => k + 1 };
         let mut nomi: Vec<String> = self.file.keys().cloned().collect();
         // I piccoli vicini, poi i grandi: gli spazi vuoti per allineare sono pochi.
         nomi.sort_by_key(|n| (ordine(&self.file[n]), self.file[n].size));
@@ -396,6 +433,7 @@ impl Fabbrica {
             std::io::copy(&mut std::io::repeat(0).take(v.at - qui), &mut o).map_err(e)?;
             match &f.da {
                 Da::Byte(b) => o.write_all(b).map_err(e)?,
+                &Da::Blocco(k, da) => o.write_all(self.blocco(k)?.get(da..da + v.size as usize).ok_or("")?).map_err(e)?,
                 Da::Deb(k, p) => {
                     if aperto.0 != *k {
                         aperto = (*k, Vec::new(), BTreeMap::new());
@@ -444,6 +482,9 @@ pub fn presenta(chiedi: bool, riga: String) -> Res<bool> {
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
+    if let Some(id) = flatpak::nome(cosa) {
+        return if flatpak::fai(&mut cat, &id, chiedi)? { Ok(()) } else { Err(format!("«{id}» su Flathub non c'è.")) };
+    }
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
@@ -520,11 +561,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             if !cat.p.contains_key(cosa) {
                 cat.leggi("universe")?;
             }
-            let p = cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi di Ubuntu 24.04."))?;
             // `1:1snap1-0ubuntu5`: il pacchetto c'è, ma dentro ha solo l'invito a prendere lo snap.
-            if p.versione.contains("snap1-") {
-                return Err(format!("«{cosa}» in Ubuntu c'è solo come snap, che qui non si può usare."));
-            }
+            let Some(p) = cat.p.remove(cosa).filter(|p| !p.versione.contains("snap1-")) else {
+                return if flatpak::fai(&mut cat, cosa, chiedi)? { Ok(()) } else { Err(format!("«{cosa}» non c'è né fra i programmi di Ubuntu 24.04 né su Flathub.")) };
+            };
             (cosa.into(), p)
         }
     };

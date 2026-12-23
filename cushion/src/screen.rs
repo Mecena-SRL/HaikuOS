@@ -17,6 +17,8 @@ const ITEMS: usize = 2000;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Event {
     Move { x: i32, y: i32 },
+    /// Il puntatore è fermo (`Window::lock`): di quanto si è mosso il mouse.
+    Push { x: i32, y: i32 },
     /// Tasto 0 sinistro, 1 destro, 2 in mezzo; `down`: giù o su.
     Button { x: i32, y: i32, which: u8, down: bool },
     /// Rotella: 120 è uno scatto, positivo in su (o a destra se `side`).
@@ -40,6 +42,7 @@ impl Event {
     fn pack(self, id: u32) -> [i32; 6] {
         let (k, v) = match self {
             Event::Move { x, y } => (1, [x, y, 0, 0]),
+            Event::Push { x, y } => (11, [x, y, 0, 0]),
             Event::Button { x, y, which, down } => (2, [x, y, which as i32, down as i32]),
             Event::Wheel { x, y, by, side } => (3, [x, y, by, side as i32]),
             Event::Key { code, char, down, mods } => (4, [code as i32, char as i32, down as i32, mods as i32]),
@@ -179,6 +182,8 @@ pub struct Window {
     pub popup: bool,
     /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
     pub full: bool,
+    /// Il puntatore resta dov'è e non si vede: conta solo di quanto si muove (i giochi in prima persona).
+    pub lock: bool,
     pub title: String,
     /// Posto che il programma pensa di avere sullo schermo: per i menu conta la differenza con `owner`.
     pub x: i32,
@@ -187,7 +192,7 @@ pub struct Window {
     pub h: i32,
     /// `w` per `h` colori 0xFFRRGGBB, dall'alto.
     pub px: Px,
-    /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
+    /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…; 1: nessuno).
     pub cursor: u16,
     /// La sua barra dei menu.
     pub menu: Vec<Item>,
@@ -257,6 +262,12 @@ impl Screen {
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
         let Some(wake) = self.get(id).map(|w| w.wake.clone()) else { return };
+        if let (Event::Push { x, y }, Some((w, Event::Push { x: a, y: b }))) = (e, self.events.back_mut()) {
+            if *w == id {
+                (*a, *b) = (a.saturating_add(x), b.saturating_add(y));
+                return;
+            }
+        }
         // Di due movimenti di fila, o due misure, o due posti, conta l'ultimo.
         if matches!(e, Event::Move { .. } | Event::Size { .. } | Event::Place { .. }) && self.events.back().is_some_and(|b| b.0 == id && discriminant(&b.1) == discriminant(&e)) {
             self.events.pop_back();
