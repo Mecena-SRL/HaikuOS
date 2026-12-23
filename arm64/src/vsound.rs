@@ -6,9 +6,6 @@ use core::arch::asm;
 use core::mem::offset_of;
 use core::ptr::{addr_of, addr_of_mut, copy_nonoverlapping, read_volatile as rv, write_volatile as wv};
 
-const BASE: u64 = 0x0a00_0000;
-const STRIDE: u64 = 0x200;
-const SLOTS: u64 = 32;
 const MAGIC: u32 = 0x7472_6976;
 const DEV_SOUND: u32 = 25;
 const QN: usize = 4;
@@ -144,8 +141,8 @@ fn setup_queue(base: u64, q: u32, vq: *mut Vq) -> bool {
 
 /// Trova il dispositivo virtio-sound e lo avvia con le code di controllo e TX.
 fn open() -> Option<Dev> {
-    let base = (0..SLOTS)
-        .map(|i| BASE + i * STRIDE)
+    let base = crate::board::get().virtio.iter()
+        .copied()
         .find(|&b| r(b, R_MAGIC) == MAGIC && r(b, R_VERSION) == 2 && r(b, R_DEVID) == DEV_SOUND)?;
     w(base, R_STATUS, 0);
     w(base, R_STATUS, 1 | ST_DRIVER);

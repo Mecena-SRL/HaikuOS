@@ -9,7 +9,7 @@ mod bit;
 mod bz;
 mod cab;
 mod inno;
-mod lzma;
+pub mod lzma;
 pub mod mac;
 mod msi;
 mod nsis;

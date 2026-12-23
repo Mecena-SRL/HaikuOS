@@ -32,7 +32,7 @@ pub struct Ac97 {
 
 impl Ac97 {
     pub fn new(bus: Box<dyn Bus>) -> Option<Ac97> {
-        let port = |input, kind| Port { input, kind, ch: 0b10, rates: rates(&[48_000]), fmts: Fmt::S16.bit(), plugged: true, fifo: 0 };
+        let port = |input, kind| Port { input, kind, ch: 0b10, loose: false, rates: rates(&[48_000]), fmts: Fmt::S16.bit(), plugged: true, fifo: 0 };
         let mut c = Ac97 { bus, ports: [port(false, Kind::Line), port(true, Kind::Line)], runs: [None, None], vra: false };
         if !c.start() {
             return None;
