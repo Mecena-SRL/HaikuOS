@@ -20,7 +20,8 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{rdna, Code};
+use haiku_gpu::rdna::{self, Gen};
+use haiku_gpu::Code;
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
 use chip::{Hw, Model, Queue, Roots, INSIDE};
@@ -109,7 +110,7 @@ impl Pen<Prog> for Sheet<'_> {
         }
         for (i, w) in table.chunks_exact_mut(4).enumerate() {
             let b = bufs.get(i).copied().unwrap_or_default();
-            w.copy_from_slice(&rdna::buffer(b.va, b.len as u32));
+            w.copy_from_slice(&rdna::buffer(Gen::Rdna, b.va, b.len as u32));
         }
         let (groups, rest) = (threads.div_ceil(k.width as u64) as u32, (threads % k.width as u64) as u32);
         let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | 1 << 15;
@@ -240,7 +241,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     }
 
     fn build(&mut self, code: Code<'_>) -> Result<Prog, Error> {
-        let mut k = rdna::emit(code).map_err(Error::Program)?;
+        let mut k = rdna::emit(Gen::Rdna, code).map_err(Error::Program)?;
         let text = take(&mut k.code);
         let at = self.code.alloc(4 * text.len() as u64, 256).ok_or(Error::NoSpace)?;
         for (i, w) in (0..).zip(text.chunks(2)) {

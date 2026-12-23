@@ -6,6 +6,7 @@
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
 pub mod aac;
+pub mod ac3;
 pub mod aiff;
 pub mod alac;
 pub mod dsp;

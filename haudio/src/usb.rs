@@ -192,7 +192,7 @@ fn fmt(s: &Stream) -> Option<Fmt> {
 fn port(s: &Stream) -> Option<Port> {
     let rates = RATES.iter().enumerate().filter(|(_, r)| s.has(**r)).fold(0, |m, (i, _)| m | 1 << i);
     let ok = s.pcm && rates != 0 && (1..=32).contains(&s.channels);
-    ok.then_some(Port { input: !s.playback, kind: Kind::Usb, ch: 1 << (s.channels - 1), rates, fmts: fmt(s)?.bit(), plugged: true, fifo: 0 })
+    ok.then_some(Port { input: !s.playback, kind: Kind::Usb, ch: 1 << (s.channels - 1), loose: false, rates, fmts: fmt(s)?.bit(), plugged: true, fifo: 0 })
 }
 
 impl Usb {
@@ -217,7 +217,8 @@ impl Usb {
                     let kind = if matches!(term, uac::TT_SPDIF | 0x0602 | 0x0606) { Kind::Digital } else { Kind::Usb };
                     lanes.push(Lane { alts: vec![i], clock: clocks[i] });
                     // Un pacchetto è già in viaggio quando la posizione lo conta.
-                    ports.push(Port { kind, fifo: if s.playback { 48 } else { 0 }, ..p });
+                    let loose = s.channels > 2 && dev.node(s.terminal).is_none_or(|n| n.map == 0);
+                    ports.push(Port { kind, loose, fifo: if s.playback { 48 } else { 0 }, ..p });
                 }
             }
         }

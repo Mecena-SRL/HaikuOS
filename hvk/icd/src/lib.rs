@@ -7,12 +7,15 @@
 mod coda;
 mod comandi;
 mod copie;
+mod disegni;
 mod immagini;
 mod istanza;
 mod lavoro;
 mod legami;
 mod memoria;
+mod passate;
 mod programmi;
+mod schermo;
 mod vk;
 
 use std::ffi::{c_char, c_void, CStr};

@@ -1,7 +1,5 @@
 //! I programmi del 3D (docs/grafica-3d.md §2), scritti nella nostra lingua: [`vertici`], [`triangoli`], [`visibile`], [`colori`] e
 //! [`mescola`]. Il primo e gli ultimi due portano dentro il programma dell'app ([`Fase`]).
-
-
 use crate::miscela::Uscita;
 use alloc::vec::Vec;
 use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
@@ -40,6 +38,9 @@ pub const INDICI: u32 = 21;
 pub const LARGHI: u32 = 22;
 /// L'angolo da cui si comincia: un disegno lungo si fa a pezzi.
 pub const SALTO: u32 = 23;
+/// Come i vertici diventano triangoli ([`Fila`]), e il numero che l'app dà al disegno.
+pub const FILA: u32 = 24;
+pub const NUMERO: u32 = 25;
 
 /// Parole di un triangolo pronto. Prima i segni: nei 16 bit bassi il disegno, poi…
 pub const TRI: u32 = 32;
@@ -495,6 +496,16 @@ pub trait Fase {
     fn tardi(&self) -> bool {
         false
     }
+    /// La profondità si prova e si scrive prima di colorare, anche per i pixel che poi si buttano.
+    fn presto(&self) -> bool {
+        false
+    }
+    /// Se [`presto`](Fase::presto): salta con `next_if` i pixel che il triangolo non copre davvero.
+    fn copre(&self, _: &Pixel) {}
+    /// Colorare scrive anche nella memoria dell'app: i pixel fuori dalla tela, che di solito finiscono nel resto dei blocchi, si notano.
+    fn scrive(&self) -> bool {
+        false
+    }
 }
 
 /// Che cosa dà chi colora un pixel: un colore per ogni immagine su cui si disegna, se il pixel si butta, la sua profondità.
@@ -508,32 +519,45 @@ pub struct Tinta<'a> {
 /// Che cosa riceve chi calcola un vertice.
 pub struct Vertice<'a> {
     pub g: &'a Writer,
-    /// La memoria dell'app, e la parola da cui cominciano le costanti del disegno.
+    /// La memoria dell'app: chi la legge soltanto, e chi ci scrive. Poi la parola da cui cominciano le costanti del disegno.
     pub mem: Buf<'a>,
+    pub viva: Buf<'a>,
     pub costanti: U<'a>,
     pub indice: U<'a>,
     pub istanza: U<'a>,
+    /// Quanto c'è già di sommato all'indice e all'istanza, e che triangolo è della sua istanza.
+    pub primo: U<'a>,
+    pub prima: U<'a>,
+    pub triangolo: U<'a>,
+    /// Il numero del disegno.
+    pub numero: U<'a>,
 }
 
 /// Come tre angoli diventano un triangolo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fila {
     /// Tre vertici nuovi ogni volta.
+    #[default]
     Sciolti,
     /// Uno nuovo, e gli ultimi due.
     Striscia,
     /// Uno nuovo, l'ultimo e il primo di tutti.
     Ventaglio,
 }
+impl Fila {
+    pub fn triangoli(self, vertici: u32) -> u32 {
+        if self == Fila::Sciolti { vertici / 3 } else { vertici.saturating_sub(2) }
+    }
+}
 
 /// Un filo per angolo: sceglie il vertice, chiama il programma dell'app e mette via ciò che dà.
 ///
-/// Memorie: 0 quella dell'app, 1 i disegni, 2 gli angoli.
-pub fn vertici(app: &dyn Fase, fila: Fila) -> Shader {
+/// Memorie: 0 quella dell'app, 1 i disegni, 2 gli angoli, 3 quella dell'app, dove si scrive.
+pub fn vertici(app: &dyn Fase) -> Shader {
     // Una funzione con un nome: i valori della lingua vivono quanto chi scrive.
-    fn corpo<'a>(g: &'a Writer, app: &dyn Fase, fila: Fila) {
+    fn corpo<'a>(g: &'a Writer, app: &dyn Fase) {
         let [disegno] = g.params();
-        let [mem, disegni, angoli] = [0, 1, 2].map(|k| g.buf(k));
+        let [mem, disegni, angoli, viva] = [0, 1, 2, 3].map(|k| g.buf(k));
         let p = |k: u32| disegni.at(disegno + k);
         let n = g.gid();
         g.when(n.lt(p(TRIANGOLI) * 3), || {
@@ -543,29 +567,28 @@ pub fn vertici(app: &dyn Fase, fila: Fila) -> Shader {
             let istanza = g.either(n.lt(per), || 0u32, || n / per);
             let n1 = n - istanza * per;
             let (t, k) = (n1 / 3, n1 % 3);
-            let v = match fila {
-                Fila::Sciolti => n1,
-                // Nei dispari si scambiano gli ultimi due, così girano tutti dalla stessa parte.
-                Fila::Striscia => t + (k.ne(0) & (t & 1).ne(0)).sel(3 - k, k),
-                Fila::Ventaglio => k.eq(2).sel(0u32, t + k + 1),
-            };
+            // In una striscia nei dispari si scambiano gli ultimi due, così girano tutti dalla stessa parte.
+            let (fila, striscia, ventaglio) = (p(FILA), t + (k.ne(0) & (t & 1).ne(0)).sel(3 - k, k), k.eq(2).sel(0u32, t + k + 1));
+            let v = fila.eq(Fila::Sciolti as u32).sel(n1, fila.eq(Fila::Striscia as u32).sel(striscia, ventaglio));
             let larghi = p(LARGHI);
             let v = g.either(larghi.eq(0), || v, || {
                 let byte = p(INDICI) + v * larghi;
                 let parola = mem.at(byte >> 2) >> (byte << 3);
                 larghi.eq(4).sel(parola, parola & (g.k(1u32) << (larghi << 3)) - 1)
             });
-            let (posto, valori) = app.vertice(&Vertice { g, mem, costanti: p(COSTANTI), indice: v + p(VERTICE), istanza: istanza + p(PRIMA) });
+            let (primo, prima) = (p(VERTICE), p(PRIMA));
+            let (posto, valori) = app.vertice(&Vertice { g, mem, viva, costanti: p(COSTANTI), indice: v + primo, istanza: istanza + prima, primo, prima, triangolo: t, numero: p(NUMERO) });
             posto.into_iter().chain(valori).take(4 + app.valori() as usize).enumerate().for_each(|(k, v)| angoli.put(dove + k as u32, v));
         });
     }
-    Shader::write(BLOCCO, |g| corpo(g, app, fila))
+    Shader::write(BLOCCO, |g| corpo(g, app))
 }
 
 /// Che cosa riceve chi colora un pixel.
 pub struct Pixel<'a> {
     pub g: &'a Writer,
     pub mem: Buf<'a>,
+    pub viva: Buf<'a>,
     pub costanti: U<'a>,
     pub x: U<'a>,
     pub y: U<'a>,
@@ -574,6 +597,7 @@ pub struct Pixel<'a> {
     /// Il centro del pixel.
     pub qui: Punto<'a>,
     piani: [[F<'a>; 3]; 3],
+    fondo: [F<'a>; 3],
     lontano: [F<'a>; 2],
     angoli: Buf<'a>,
     dove: [U<'a>; 3],
@@ -586,7 +610,7 @@ pub struct Punto<'a> {
     pub q: F<'a>,
 }
 impl<'a> Pixel<'a> {
-    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli]: [Buf<'a>; 4], primo: U<'a>, valori: u32, posto: U<'a>, q: &Qui<'a>) -> Self {
+    fn nuovo(g: &'a Writer, [mem, disegni, pronti, angoli, viva]: [Buf<'a>; 5], primo: U<'a>, valori: u32, posto: U<'a>, q: &Qui<'a>) -> Self {
         let r = |k: u32| pronti.at(posto + k);
         let (stato, dove) = (r(STATO), r(DOVE));
         let (passo, altro) = (4 + valori, (stato & SCAMBIO).ne(0));
@@ -594,12 +618,14 @@ impl<'a> Pixel<'a> {
         let mut p = Pixel {
             g,
             mem,
+            viva,
             costanti: disegni.at(primo + (stato & 0xFFFF) * DISEGNO + COSTANTI),
             x: q.x,
             y: q.y,
             davanti: (stato & RETRO).eq(0),
             qui: Punto { secondo: g.k(0.0), terzo: g.k(0.0), q: g.k(0.0) },
             piani: [0, 1, 2].map(|i| [0, 1, 2].map(|k| f(r(PESI + i * 3 + k)))),
+            fondo: [0, 1, 2].map(|k| f(r(Z + k))),
             lontano: [q.x.f() - f(r(DA)), q.y.f() - f(r(DA + 1))],
             angoli,
             dove: [dove, altro.sel(terzo, secondo), altro.sel(secondo, terzo)],
@@ -607,16 +633,33 @@ impl<'a> Pixel<'a> {
         p.qui = p.punto(None, None);
         p
     }
+    /// Quanto valgono dei piani a tanti pixel da qui.
+    fn piani<const N: usize>(&self, piani: [[F<'a>; 3]; N], [dx, dy]: [Option<F<'a>>; 2]) -> [F<'a>; N] {
+        let [x, y] = [(self.lontano[0], dx), (self.lontano[1], dy)].map(|(l, d)| if let Some(d) = d { l + d } else { l });
+        piani.map(|[v, dx, dy]| v + dx * x + dy * y)
+    }
     /// Il punto a tanti pixel da qui.
     pub fn punto(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> Punto<'a> {
-        let [x, y] = [(self.lontano[0], dx), (self.lontano[1], dy)].map(|(l, d)| if let Some(d) = d { l + d } else { l });
-        let [b, c, q] = self.piani.map(|[v, dx, dy]| v + dx * x + dy * y);
+        let [b, c, q] = self.piani(self.piani, [dx, dy]);
         let w = q.rcp();
         Punto { secondo: b * w, terzo: c * w, q }
     }
-    /// I due pixel accanto, nel quadrato di 2×2 in cui sta questo, e da che parte sono (1 o -1).
+    /// Lo stesso punto, ma misurato in linea retta sullo schermo invece che in prospettiva.
+    pub fn dritto(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> Punto<'a> {
+        let ([b, c, q], w) = (self.piani(self.piani, [dx, dy]), |k: usize| f(self.angoli.at(self.dove[k] + 3)));
+        Punto { secondo: b * w(1), terzo: c * w(2), q }
+    }
+    /// La profondità in quel punto.
+    pub fn fondo(&self, dx: Option<F<'a>>, dy: Option<F<'a>>) -> F<'a> {
+        self.piani([self.fondo], [dx, dy])[0]
+    }
+    /// Da che parte sono i due pixel accanto, nel quadrato di 2×2 in cui sta questo: 1 o -1.
+    pub fn verso(&self) -> [F<'a>; 2] {
+        [self.x, self.y].map(|v| 1.0 - (v & 1).f() * 2.0)
+    }
+    /// I due pixel accanto, e da che parte sono.
     pub fn accanto(&self) -> [(Punto<'a>, F<'a>); 2] {
-        let [dx, dy] = [self.x, self.y].map(|v| 1.0 - (v & 1).f() * 2.0);
+        let [dx, dy] = self.verso();
         [(self.punto(Some(dx), None), dx), (self.punto(None, Some(dy)), dy)]
     }
     /// Il valore `i` di un angolo, com'è.
@@ -652,8 +695,8 @@ impl<'a> Lancio<'a> {
 pub fn colori(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
     fn corpo<'a>(g: &'a Writer, app: &dyn Fase, uscite: &[Uscita]) {
         let l = Lancio(g.params());
-        let memorie = [0, 1, 2, 3].map(|k| g.buf(k));
-        let (chi, mem, n) = (g.buf(4), g.buf(5), g.gid());
+        let memorie = [0, 1, 2, 3, 5].map(|k| g.buf(k));
+        let (chi, mem, n) = (g.buf(4), memorie[4], g.gid());
         let v = chi.at(n);
         g.when((v >> 16).eq(l.0[3]), || {
             let p = Pixel::nuovo(g, memorie, l.0[19], app.valori(), (v & 0xFFFF) * TRI, &qui(n >> 6, n, l.griglia()));
@@ -672,8 +715,8 @@ pub fn colori(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
 pub fn mescola(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
     fn corpo<'a>(g: &'a Writer, app: &dyn Fase, uscite: &[Uscita]) {
         let l = Lancio(g.params());
-        let memorie = [0, 1, 2, 3].map(|k| g.buf(k));
-        let (pronti, maschere, mem, n) = (memorie[2], g.buf(4), g.buf(5), g.gid());
+        let memorie = [0, 1, 2, 3, 5].map(|k| g.buf(k));
+        let (pronti, maschere, mem, n) = (memorie[2], g.buf(4), memorie[4], g.gid());
         let q = qui(g.block(), g.lid(), l.griglia());
         let t = q.tessera(l.0[4], l.0[5]);
         g.when(maschere.at(t).ne(0), || {
@@ -683,10 +726,17 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
             let toccato = g.var(false);
             passa(g, pronti, maschere, t, &q, |dove, stato| {
                 let z = fondo.triangolo(|k| pronti.at(dove + k), stato, &q);
+                let pixel = || Pixel::nuovo(g, memorie, l.0[19], app.valori(), dove, &q);
+                if app.presto() {
+                    app.copre(&pixel());
+                }
                 if !app.tardi() {
                     fondo.prova(z, stato);
                 }
-                let tinta = app.colore(&Pixel::nuovo(g, memorie, l.0[19], app.valori(), dove, &q));
+                if app.presto() {
+                    fondo.segna(z, stato);
+                }
+                let tinta = app.colore(&pixel());
                 if let Some(c) = tinta.scarta {
                     g.next_if(c);
                 }
@@ -694,7 +744,9 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
                 if app.tardi() {
                     fondo.prova(z, stato);
                 }
-                fondo.segna(z, stato);
+                if !app.presto() {
+                    fondo.segna(z, stato);
+                }
                 for ((c, u), s) in tinta.colori.into_iter().zip(uscite).zip(&sotto) {
                     u.sopra(g, c, s.map(|v| v.get()), l.fisso()).into_iter().zip(s).for_each(|(v, s)| s.set(v));
                 }
@@ -702,8 +754,13 @@ pub fn mescola(app: &dyn Fase, uscite: &[Uscita]) -> Shader {
             });
             g.when(toccato.get(), || {
                 uscite.iter().zip(&sotto).enumerate().for_each(|(k, (u, s))| u.scrivi(g, mem, posto(k), s.map(|v| v.get())));
-                fondo.scrivi();
+                if !app.presto() {
+                    fondo.scrivi();
+                }
             });
+            if app.presto() {
+                fondo.scrivi();
+            }
         });
     }
     Shader::write(BLOCCO, |g| corpo(g, app, uscite))

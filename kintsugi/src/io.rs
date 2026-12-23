@@ -444,9 +444,10 @@ fn ctx(p: &BlockPtr) -> [u8; 11] {
 
 /// Trasforma `payload` (funzione pura, eseguibile in parallelo): i primi `clear` byte restano in
 /// chiaro (ma autenticati), il resto è compresso (se conviene) e cifrato (se ci sono chiavi).
-pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
+pub fn prepare(txg: u64, mut payload: Vec<u8>, clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
     let secret = &payload[clear..];
     let mut comp = COMP_NONE;
+    let lsize = payload.len();
     let mut body = None;
     if compress && secret.len() >= 256 {
         let c = lz::compress(secret);
@@ -455,14 +456,18 @@ pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, cryp
             body = Some(c);
         }
     }
-    let mut ptr = BlockPtr { kind, level, comp, lsize: payload.len() as u32, clear: clear as u32, birth: txg, ..Default::default() };
-    let body = body.as_deref().unwrap_or(secret);
-    let mut stored = Vec::with_capacity(clear + body.len());
-    stored.extend_from_slice(&payload[..clear]);
-    stored.extend_from_slice(body);
+    let mut ptr = BlockPtr { kind, level, comp, lsize: lsize as u32, clear: clear as u32, birth: txg, ..Default::default() };
     if let Some(k) = crypt {
         ptr.enc = 1;
-        ptr.siv = k.siv(&ctx(&ptr), payload);
+        ptr.siv = k.siv(&ctx(&ptr), &payload);
+    }
+    // Ciò che non si comprime si scrive da dov'è, senza copiarlo.
+    if let Some(c) = body {
+        payload.truncate(clear);
+        payload.extend_from_slice(&c);
+    }
+    let mut stored = payload;
+    if let Some(k) = crypt {
         k.xor(&ptr.siv, &mut stored[clear..]);
     }
     ptr.csize = stored.len() as u32;
@@ -473,23 +478,22 @@ pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, cryp
 
 /// Dai byte memorizzati (già verificati) al contenuto logico: decifra, decomprime, autentica.
 /// Funzione pura, eseguibile in parallelo.
-pub fn decode(p: &BlockPtr, stored: &[u8], crypt: Option<&Keys>) -> Result<Vec<u8>, Error> {
+pub fn decode(p: &BlockPtr, mut stored: Vec<u8>, crypt: Option<&Keys>) -> Result<Vec<u8>, Error> {
     let clear = p.clear as usize;
     let csize = p.csize as usize;
     if clear > csize || csize > stored.len() {
         return Err(Error::Corrupt);
     }
-    let mut plain = None;
+    stored.truncate(csize);
     if p.enc != 0 {
         let k = crypt.ok_or(Error::Locked)?;
-        k.xor(&p.siv, &mut plain.insert(stored[..csize].to_vec())[clear..]);
+        k.xor(&p.siv, &mut stored[clear..]);
     }
     let out = if p.comp == COMP_LZ {
-        let body = &plain.as_deref().unwrap_or(stored)[clear..csize];
         let n = (p.lsize as usize).checked_sub(clear).ok_or(Error::Corrupt)?;
-        lz::decompress_after(&stored[..clear], body, n).ok_or(Error::Corrupt)?
+        lz::decompress_after(&stored[..clear], &stored[clear..], n).ok_or(Error::Corrupt)?
     } else {
-        plain.unwrap_or_else(|| stored[..csize].to_vec())
+        stored
     };
     if out.len() != p.lsize as usize {
         return Err(Error::Corrupt);
@@ -594,10 +598,6 @@ impl Io {
 
     // ---------- scrittura ----------
 
-    pub fn prepare(&self, payload: &[u8], clear: usize, kind: u8, level: u8, crypt: Option<&Keys>, compress: bool) -> Prepared {
-        prepare(self.txg, payload, clear, kind, level, crypt, compress)
-    }
-
     /// Dispositivi per una scrittura: prima la classe preferita, poi più spazio libero
     /// (dischi di taglie diverse usati per intero, come SHR).
     fn order(&self, pref: Tier) -> Vec<usize> {
@@ -653,10 +653,11 @@ impl Io {
     }
 
     /// Alloca e scrive il blocco secondo la ridondanza richiesta.
-    pub fn place(&mut self, mut pr: Prepared, red: Red) -> Result<BlockPtr, Error> {
+    /// Se non riesce, `pr` resta com'era: ci si ritrova il contenuto con [`decode`].
+    pub fn place(&mut self, pr: &mut Prepared, red: Red) -> Result<BlockPtr, Error> {
         let pref = self.pref(red.hot);
         if red.parity > 0 {
-            if let Some(p) = self.place_stripe(&mut pr, red.parity.min(MAX_PARITY as u8), pref)? {
+            if let Some(p) = self.place_stripe(pr, red.parity.min(MAX_PARITY as u8), pref)? {
                 return Ok(p);
             }
             // Troppo pochi dischi per una stripe: mirror con la stessa tolleranza.
@@ -665,7 +666,7 @@ impl Io {
         self.place_mirror(pr, red.copies, pref)
     }
 
-    fn place_mirror(&mut self, mut pr: Prepared, copies: u8, pref: Tier) -> Result<BlockPtr, Error> {
+    fn place_mirror(&mut self, pr: &mut Prepared, copies: u8, pref: Tier) -> Result<BlockPtr, Error> {
         let n = pr.ptr.psize as u64;
         pr.stored.resize(n as usize * BS, 0);
         let order = self.order(pref);
@@ -759,14 +760,14 @@ impl Io {
             p.parity = m as u8;
             p.dvas[..k + m].copy_from_slice(&got);
             self.account(&p, (k + m) as u64);
+            pr.stored = data;
             return Ok(Some(p));
         }
         Ok(None)
     }
 
-    pub fn write(&mut self, payload: &[u8], clear: usize, kind: u8, level: u8, red: Red, crypt: Option<&Keys>, compress: bool) -> Result<BlockPtr, Error> {
-        let pr = self.prepare(payload, clear, kind, level, crypt, compress);
-        self.place(pr, red)
+    pub fn write(&mut self, payload: Vec<u8>, clear: usize, kind: u8, level: u8, red: Red, crypt: Option<&Keys>, compress: bool) -> Result<BlockPtr, Error> {
+        self.place(&mut prepare(self.txg, payload, clear, kind, level, crypt, compress), red)
     }
 
     /// Libera tutte le colonne o copie di un blocco (posizioni attuali). Nato nella txg aperta e
@@ -1111,7 +1112,7 @@ impl Io {
     /// Legge, decifra e decomprime. Il SIV autentica anche il prefisso in chiaro.
     pub fn read(&mut self, p: &BlockPtr, crypt: Option<&Keys>) -> Result<Vec<u8>, Error> {
         let stored = self.read_stored(p)?;
-        decode(p, &stored, crypt)
+        decode(p, stored, crypt)
     }
 
     /// Byte memorizzati senza verifica (prima copia, per la verifica in parallelo). Per le
@@ -1233,7 +1234,7 @@ impl Io {
         let e = self.eff(p);
         let mut stored = self.read_stored(p)?;
         stored.truncate(p.csize as usize);
-        let q = self.place(Prepared { stored, ptr: e }, red)?;
+        let q = self.place(&mut Prepared { stored, ptr: e }, red)?;
         // Con poco spazio `place` può fare meno copie del chiesto: qui sarebbe una perdita di
         // protezione silenziosa. Si rinuncia e il blocco resta dov'era.
         let want = if red.parity > 0 { red.parity.min(MAX_PARITY as u8) as usize } else { red.copies.clamp(1, MAX_COPIES as u8) as usize - 1 };

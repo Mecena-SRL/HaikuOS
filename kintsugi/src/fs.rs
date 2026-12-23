@@ -1174,9 +1174,7 @@ impl Pool {
     pub fn sync(&mut self) -> Result<(), Error> {
         self.flush_data()?;
         let ids: Vec<DsId> = self.heads.keys().copied().collect();
-        for id in ids {
-            self.flush_tree(id)?;
-        }
+        self.flush_trees(&ids)?;
         let rec = {
             let mut w = W::new();
             w.u8(VAL_RAW).u64(self.next_ds).u64(self.gc_gen);
@@ -1213,14 +1211,15 @@ impl Pool {
         for p in core::mem::take(&mut self.meta.drops) {
             self.io.free(&p);
         }
-        let root = self.meta.commit(&mut self.io)?;
+        crate::btree::commit_all(&mut self.io, &mut [&mut self.meta], &mut [0], &*self.exec)?;
+        let root = self.meta.root_ptr().ok_or(Error::Corrupt)?;
         self.io.commit(&root)?;
         Ok(())
     }
 
     fn flush_head(&mut self, id: DsId) -> Result<(), Error> {
         self.flush_data()?;
-        self.flush_tree(id)
+        self.flush_trees(&[id])
     }
 
     /// Scrive i record in attesa di tutti i volumi, prima i più grandi e sempre prima degli alberi: chi ha
@@ -1245,10 +1244,11 @@ impl Pool {
         let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
         {
             let tasks: Vec<crate::par::Job> = jobs
-                .iter()
+                .iter_mut()
                 .zip(out.iter_mut())
                 .map(|((id, _, _, b), o)| {
                     let (k, compress) = &cfg[id];
+                    let b = core::mem::take(b);
                     Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
                 })
                 .collect();
@@ -1257,9 +1257,9 @@ impl Pool {
         let mut all: Vec<_> = jobs.into_iter().zip(out).map(|(j, o)| (j, o.unwrap())).collect();
         all.sort_by_key(|(_, pr)| core::cmp::Reverse(pr.ptr.psize));
         let mut res = Ok(());
-        for ((id, ino, rec, b), pr) in all {
+        for ((id, ino, rec, _), mut pr) in all {
             if res.is_ok() {
-                res = self.place_record(id, ino, rec, b.len(), pr);
+                res = self.place_record(id, ino, rec, &mut pr);
                 if res.is_ok() {
                     continue;
                 }
@@ -1267,36 +1267,46 @@ impl Pool {
             let Pool { io, heads, .. } = self;
             let h = heads.get_mut(&id).unwrap();
             let k = Self::fkeys(io, h, ino)?;
-            let b = vopen(k.as_ref(), rec, b)?;
+            // Il contenuto sta solo nel blocco preparato.
+            let b = vopen(k.as_ref(), rec, crate::io::decode(&pr.ptr, pr.stored, cfg[&id].0.as_ref())?)?;
             h.dirty_bytes += b.len();
             h.dirty.insert((ino, rec), b);
         }
         res
     }
 
-    /// Scrive l'albero di un volume, quando i suoi record sono già al loro posto.
-    fn flush_tree(&mut self, id: DsId) -> Result<(), Error> {
-        if self.heads.get(&id).ok_or(Error::NotFound)?.tree.is_none() {
-            return Ok(());
+    /// Scrive gli alberi di questi volumi, tutti insieme, quando i loro record sono già al loro posto.
+    fn flush_trees(&mut self, ids: &[DsId]) -> Result<(), Error> {
+        for id in ids {
+            if self.heads.get(id).ok_or(Error::NotFound)?.tree.is_some() {
+                self.process_drops(*id)?;
+            }
         }
-        self.process_drops(id)?;
-        // I nodi che nascono qui sono del volume, anche se ci si ferma a metà.
-        let before = self.io.placed;
-        let Pool { io, heads, .. } = self;
-        let h = heads.get_mut(&id).unwrap();
-        let t = h.tree.as_mut().unwrap();
-        let root = if t.is_dirty() || h.info.root.is_none() { Some(t.commit(io)) } else { None };
-        h.charge(self.io.placed - before);
-        if let Some(r) = root {
-            h.info.root = Some(r?);
-            h.info_dirty = true;
+        let Pool { io, heads, exec, .. } = self;
+        let mut trees: Vec<(DsId, &mut Tree)> = heads.iter_mut().filter(|(id, _)| ids.contains(id)).filter_map(|(id, h)| Some((*id, h.tree.as_mut()?))).collect();
+        let done: Vec<DsId> = trees.iter().map(|t| t.0).collect();
+        let mut spent = alloc::vec![0; done.len()];
+        let mut refs: Vec<&mut Tree> = trees.iter_mut().map(|t| &mut *t.1).collect();
+        let r = crate::btree::commit_all(io, &mut refs, &mut spent, &**exec);
+        // I nodi nati qui sono dei volumi, anche se ci si ferma a metà.
+        for (id, n) in done.iter().zip(spent) {
+            heads.get_mut(id).unwrap().charge(n);
         }
-        (h.grow, h.names) = (0, 0);
-        if h.info_dirty {
-            h.info_dirty = false;
-            let v = h.info.enc();
-            self.infos.insert(id, h.info.clone());
-            self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), v)?;
+        r?;
+        for id in done {
+            let h = self.heads.get_mut(&id).unwrap();
+            let root = h.tree.as_ref().and_then(|t| t.root_ptr());
+            if root.map(|p| p.key()) != h.info.root.map(|p| p.key()) {
+                h.info.root = root;
+                h.info_dirty = true;
+            }
+            (h.grow, h.names) = (0, 0);
+            if h.info_dirty {
+                h.info_dirty = false;
+                let v = h.info.enc();
+                self.infos.insert(id, h.info.clone());
+                self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), v)?;
+            }
         }
         Ok(())
     }
@@ -2322,13 +2332,13 @@ impl Pool {
         {
             let k = keys.as_ref();
             let tasks: Vec<crate::par::Job> = raw
-                .iter()
+                .iter_mut()
                 .zip(recs.iter_mut())
-                .filter_map(|(r, o)| r.as_ref().map(|(p, b)| (p, b, o)))
+                .filter_map(|(r, o)| r.as_mut().map(|(p, b)| (p, b, o)))
                 .map(|(p, b, o)| {
                     Box::new(move || {
                         if crate::io::verify(p, b) {
-                            *o = crate::io::decode(p, b, k);
+                            *o = crate::io::decode(p, core::mem::take(b), k);
                         }
                     }) as crate::par::Job
                 })
@@ -2437,7 +2447,8 @@ impl Pool {
     }
 
     /// Ultima fase: deduplica, allocazione e inserimento nell'albero (sequenziale).
-    fn place_record(&mut self, ds: DsId, ino: Ino, rec: u64, len: usize, pr: crate::io::Prepared) -> Result<(), Error> {
+    fn place_record(&mut self, ds: DsId, ino: Ino, rec: u64, pr: &mut crate::io::Prepared) -> Result<(), Error> {
+        let len = pr.ptr.lsize as usize;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = Key::new(ino, K_EXTENT, rec);

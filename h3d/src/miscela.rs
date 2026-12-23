@@ -94,7 +94,13 @@ impl Uscita {
             _ => v,
         };
         let v = self.miscela.map_or(nuovo, |m| m.mescola(g, nuovo, sotto, fisso, limita));
-        core::array::from_fn(|k| if self.maschera & 1 << k != 0 { v[k] } else { sotto[k] })
+        // Come lo rileggerà il triangolo dopo: ciò che l'immagine non tiene non cambia (l'alfa di chi non ce l'ha è sempre 1), e sotto i 16
+        // bit i float non hanno il segno.
+        core::array::from_fn(|k| match self.formato.canali[k].1 {
+            n if n == 0 || self.maschera & 1 << k == 0 => sotto[k],
+            n if n < 16 && self.formato.numeri == Numeri::Float => v[k].max(0.0),
+            _ => v[k],
+        })
     }
     pub fn leggi<'a>(&self, g: &'a Writer, mem: Buf<'a>, posto: U<'a>) -> [F<'a>; 4] {
         let w: Vec<_> = (0..self.formato.parole()).map(|k| mem.at(posto + k)).collect();
