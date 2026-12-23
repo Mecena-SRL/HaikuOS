@@ -35,6 +35,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod sdhci;
 mod fusione;
 mod gpus;
 mod pittore;

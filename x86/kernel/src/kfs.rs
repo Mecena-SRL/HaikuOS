@@ -38,6 +38,8 @@ pub enum Bus {
     Ide,
     Ahci,
     Nvme,
+    Sd,
+    Emmc,
 }
 
 /// Un disco noto al file system di sistema, condiviso con l'app Dischi.
@@ -307,7 +309,12 @@ pub fn boot() {
     }
     for (name, dev) in blkdev::take_for_fs() {
         let model = String::from(dev.info().model.as_str().trim());
-        let bus = if dev.info().kind == haiku_blk::Kind::Nvme { Bus::Nvme } else { Bus::Ahci };
+        let bus = match dev.info().kind {
+            haiku_blk::Kind::Nvme => Bus::Nvme,
+            haiku_blk::Kind::Sd => Bus::Sd,
+            haiku_blk::Kind::Emmc => Bus::Emmc,
+            _ => Bus::Ahci,
+        };
         match BlkDisk::new(dev) {
             Some(b) => st().pending.push(Pending { boot: false, raw: Some(b.dev.clone()), name: Box::leak(name.into_boxed_str()), model, bus, dev: Box::new(b) }),
             None => kprintln!(&format!("[avviso] Kintsugi: {} ha settori non adatti, ignorato", name)),
@@ -347,6 +354,8 @@ pub fn boot() {
                 members.push(Some(d));
                 member_places.push((place, slot, name));
             }
+            // Una scheda SD vuota è della persona: il pool non ci nasce da solo.
+            Role::Blank(_) if s.disks[place.0].bus == Bus::Sd => {}
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
         }

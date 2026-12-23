@@ -52,6 +52,10 @@ pub enum Kind {
     Ide,
     Ahci,
     Nvme,
+    /// Scheda SD in un lettore SDHCI.
+    Sd,
+    /// Memoria eMMC saldata.
+    Emmc,
 }
 
 impl Kind {
@@ -60,6 +64,8 @@ impl Kind {
             Kind::Ide => "ide",
             Kind::Ahci => "ahci",
             Kind::Nvme => "nvme",
+            Kind::Sd => "sd",
+            Kind::Emmc => "emmc",
         }
     }
 }

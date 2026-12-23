@@ -730,6 +730,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hwdb"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
 name = "haiku-iwl"
 version = "0.1.0"
 dependencies = [
@@ -761,6 +768,7 @@ dependencies = [
  "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
+ "haiku-hwdb",
  "haiku-iwl",
  "haiku-memcore",
  "haiku-messaggi",
@@ -776,6 +784,7 @@ dependencies = [
  "haiku-rtw89",
  "haiku-scarta",
  "haiku-sched",
+ "haiku-sdhci",
  "haiku-serial",
  "haiku-server",
  "haiku-servertls",
@@ -937,6 +946,13 @@ dependencies = [
 [[package]]
 name = "haiku-sched"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-sdhci"
+version = "0.1.0"
+dependencies = [
+ "haiku-blk",
+]
 
 [[package]]
 name = "haiku-serial"

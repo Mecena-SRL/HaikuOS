@@ -14,6 +14,7 @@ haiku-unimem = { path = "../../unimem" }
 haiku-mk = { path = "../../mk" }
 haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
+haiku-hwdb = { path = "../../hwdb" }
 haiku-caps = { path = "../../caps" }
 haiku-sched = { path = "../../sched" }
 haiku-virtio = { path = "../../virtio" }
@@ -53,6 +54,7 @@ sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
+haiku-sdhci = { path = "../../sdhci" }
 haiku-wifi = { path = "../../wifi" }
 haiku-rtl8169 = { path = "../../rtl8169" }
 haiku-ehci = { path = "../../ehci" }

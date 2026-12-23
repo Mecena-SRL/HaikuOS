@@ -195,6 +195,8 @@ pub fn disk_list() -> Vec<Disk> {
                 kfs::Bus::Nvme => Bus::Nvme,
                 kfs::Bus::Ahci => Bus::Sata,
                 kfs::Bus::Ide => Bus::Ide,
+                kfs::Bus::Sd => Bus::Sd,
+                kfs::Bus::Emmc => Bus::Emmc,
             };
             let info = DiskInfo { model: e.model.clone(), bus };
             if e.dead {

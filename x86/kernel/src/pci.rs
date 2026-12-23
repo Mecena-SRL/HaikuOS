@@ -113,6 +113,26 @@ pub fn bar(d: Dev, n: u8) -> (u64, u64) {
     ((hi.unwrap_or(0) as u64) << 32 | (lo & !0xF) as u64, len)
 }
 
+/// Chi serve il dispositivo secondo la mappa `hwdb` (docs/driver-sources.md), per il log di avvio. Vuoto per i
+/// pezzi della scheda madre che non vogliono un driver.
+fn served(d: Dev) -> alloc::string::String {
+    use haiku_hwdb::{lookup, Id, Pci, State, ENTRIES};
+    let device = (read(d.bus, d.dev, d.func, 0) >> 16) as u16;
+    let id = Id { pci: Some(Pci { vendor: d.vendor, device, class: d.class, sub: d.sub, prog: d.prog_if }), ..Id::default() };
+    let mut hit = [&ENTRIES[0]; 4];
+    let n = lookup(&id, &mut hit);
+    let known = &hit[..n];
+    let what = match (known.iter().find(|e| e.state != State::Planned), known.first()) {
+        (Some(e), _) if e.state == State::Done => alloc::format!(": {}", e.driver),
+        (Some(e), _) => alloc::format!(": {}, mai provato su hardware vero", e.driver),
+        (None, Some(e)) => alloc::format!(": manca il driver {}", e.driver),
+        // Bridge, memoria, sensori: 05, 06, 08, 11.
+        _ if matches!(d.class, 0x05 | 0x06 | 0x08 | 0x11) => return alloc::string::String::new(),
+        _ => ": nessun driver nella mappa".into(),
+    };
+    alloc::format!(" {:04x}:{:04x}{}", d.vendor, device, what)
+}
+
 /// Nome leggibile della classe, solo per il log di avvio.
 pub fn class_name(d: Dev) -> &'static str {
     match (d.class, d.sub, d.prog_if) {
@@ -123,6 +143,7 @@ pub fn class_name(d: Dev) -> &'static str {
         (0x03, _, _) => "video",
         (0x04, 0x03, _) => "audio HDA",
         (0x06, 0x04, _) => "bridge PCI",
+        (0x08, 0x05, _) => "lettore SD",
         (0x0C, 0x03, 0x30) => "USB xHCI",
         _ => "altro",
     }
@@ -134,6 +155,7 @@ pub fn report() -> u32 {
         n += 1;
         console::puts("[pci] ");
         console::puts(class_name(d));
+        console::puts(&served(d));
         console::puts("\n");
     });
     n
