@@ -12,11 +12,11 @@ fn foto(s: &Session, n: usize) {
     for (i, w) in s.screen.windows.iter().enumerate() {
         let b: Vec<u8> = w.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
         std::fs::write(format!("{d}/{n:02}-{i}.ppm"), [format!("P6 {} {} 255\n", w.w, w.h).as_bytes(), &b].concat()).unwrap();
-        println!("{n:02}-{i}: «{}» {}x{} a {},{} di {} {}{}", w.title, w.w, w.h, w.x, w.y, w.owner, if w.popup { "menu " } else { "" }, w.cursor);
+        println!("{n:02}-{i}: «{}» {}x{} a {},{} di {} {}{}{}{}", w.title, w.w, w.h, w.x, w.y, w.owner, if w.popup { "menu " } else { "" }, if w.full { "intera " } else { "" }, if w.lock { "ferma " } else { "" }, w.cursor);
     }
 }
 
-/// Tutto il giro senza librerie: finestra, puntatore, tastiera e appunti (`finestra.py`).
+/// Tutto il giro senza librerie: finestra, puntatore, tastiera, appunti, e quello che vuole un gioco (`finestra.py`).
 #[test]
 fn finestra() {
     let py = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/finestra.py");
@@ -36,20 +36,28 @@ fn finestra() {
             _ if copiato => {
                 assert_eq!(s.screen.clip, "copiato è");
                 s.screen.copied = false;
-                s.screen.send(id, Event::Close);
             }
+            2 if w.full && w.lock => {
+                s.screen.send(id, Event::Push { x: 3, y: -2 });
+                s.screen.send(id, Event::Push { x: 1, y: 0 });
+                // Maiusc e W insieme; W ripetuto dalla tastiera non conta.
+                for (code, down, mods) in [(16, true, 1), (87, true, 1), (87, true, 1), (87, false, 1), (16, false, 0)] {
+                    s.screen.send(id, Event::Key { code, char: 0, down, mods });
+                }
+            }
+            3 if !w.full && !w.lock => s.screen.send(id, Event::Close),
             _ => return,
         }
         n += 1;
     });
-    assert_eq!((r.out.as_str(), r.code, n), ("tastiera 1 b'xkb_keymap' True\nmisura (0, 0)\nincolla dal sistema è\nentra [7.0, 9.0] preme (272, 1)\ntasto (16, 1) copia text/plain\nchiude\n", 0, 2), "{}", r.err);
+    assert_eq!((r.out.as_str(), r.code, n), ("tastiera 1 b'xkb_keymap' True\nmisura (0, 0)\nincolla dal sistema è\nentra [7.0, 9.0] preme (272, 1)\ntasto (16, 1) copia text/plain\nintera (1280, 800) (4, 2)\nspinta [4.0, -2.0]\ngiù e su (42, 1) (17, 1) (17, 0) (42, 0)\ncom'era (40, 30) (4,)\nchiude\n", 0, 4), "{}", r.err);
     // Quello che lascia trasparente mostra la carta.
     assert_eq!(punti, [0xFF10_2030, 0xFFF9_7877]);
 }
 
 /// Un programma a scelta, per provare a mano: `PROVA='comando' PASSI='c 10 20;t ciao;x' FOTO=dir cargo test --release --test way prova -- --ignored --nocapture`.
 /// Passi, sull'ultima finestra aperta (o `@n` per la n-esima): `m x y` muove, `c x y` clicca, `r x y` tasto destro, `d x y` giù, `u x y` su,
-/// `t testo` scrive, `k codice mod` preme, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `q` smette, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
+/// `t testo` scrive, `k codice mod` preme, `h codice giù` tiene un tasto (1) o lo lascia (0), `g x y` spinge il mouse, `w x y n` rotella, `s l a` misura, `l x y` posto sullo schermo, `a testo` negli appunti, `f percorso` risponde a chi vuole un file, `p` aspetta, `q` smette, `o 0` e `o 1` toglie e dà la tastiera, `x` chiude. Uno ogni volta che è tutto fermo.
 #[test]
 #[ignore]
 fn prova() {
@@ -112,6 +120,8 @@ fn prova() {
             "w" => s.screen.send(id, Event::Wheel { x, y, by: k(3), side: false }),
             "s" => s.screen.send(id, Event::Size { w: x, h: y }),
             "k" => [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: x as u8, char: 0, down, mods: y as u8 })),
+            "h" => s.screen.send(id, Event::Key { code: x as u8, char: 0, down: y != 0, mods: 0 }),
+            "g" => s.screen.send(id, Event::Push { x, y }),
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
             "q" => {

@@ -252,6 +252,13 @@ impl Writer {
         f();
         self.push(Op::EndLoop);
     }
+    /// `f` una volta sola: lì dentro `stop_if` salta alla fine.
+    pub fn once(&self, f: impl FnOnce()) {
+        self.repeat(|| {
+            f();
+            self.stop_if(self.k(true));
+        });
+    }
     pub fn stop_if(&self, c: V<bool>) {
         self.push(Op::BreakIf(c.r));
     }
@@ -296,7 +303,7 @@ impl<'a> Buf<'a> {
     }
     /// Il byte `i`, per i dati a 8 bit.
     pub fn byte(self, i: V<'a, u32>) -> V<'a, u32> {
-        self.at(i >> 2) >> ((i & 3) << 3) & 255
+        self.at(i >> 2) >> (i << 3) & 255 // si sposta di quanto dicono i cinque bit bassi
     }
     /// In un colpo solo: dà il valore vecchio.
     pub fn atom<T: Word>(self, o: AtomOp, i: impl Arg<'a, u32>, v: impl Arg<'a, T>) -> V<'a, T> {

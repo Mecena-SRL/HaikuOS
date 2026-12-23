@@ -53,7 +53,20 @@ macro_rules! variadic {
     )* };
 }
 
+#[macro_use]
+mod unwind;
+#[macro_use]
+mod objc;
+mod runtime;
+mod block;
 mod cf;
+mod coll;
+mod folder;
+mod found;
+mod gcd;
+mod notes;
+mod plist;
+mod runloop;
 mod dyld;
 mod file;
 mod ffi;
@@ -64,14 +77,13 @@ mod math;
 mod net;
 mod proc;
 mod regex;
+mod sec;
 mod stdio;
 mod stdlib;
 mod string;
 mod sys;
 mod thread;
 mod time;
-#[macro_use]
-mod unwind;
 mod cxx;
 mod digest;
 mod wide;

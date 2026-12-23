@@ -336,6 +336,8 @@ pub struct Session {
     /// Pagine dei file già lette: (file, pagina).
     cache: Cache,
     maps: Maps,
+    /// I programmi e le librerie di Windows che qualcuno tiene in memoria.
+    images: win::image::Pool,
     /// Pipe in cui è passato un socket.
     flying: Vec<alloc::rc::Weak<RefCell<Pipe>>>,
     /// Oltre queste pagine si guarda quali non usa più nessuno.
@@ -359,6 +361,7 @@ pub struct Session {
     socks: Vec<net::SockRef>,
     /// Eventi e memorie con un nome (`win.rs`).
     known: BTreeMap<String, Named>,
+    pipes: win::pipe::Pipes,
     /// Chi vuole sapere quando una cartella cambia: quale, anche dentro quelle sotto, che cosa, e l'evento.
     eyes: Vec<(u64, bool, u32, alloc::rc::Weak<Cell<u64>>)>,
     /// Stato d'uscita del primo processo, quando ha finito.
@@ -385,7 +388,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), images: Default::default(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), pipes: Default::default(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -484,6 +487,11 @@ impl Session {
         self.procs.values_mut().for_each(|p| p.mem.max = pages);
     }
 
+    /// Pagine vere di tutti: quelle in comune una volta sola.
+    fn pages(&self) -> usize {
+        self.procs.values().map(|p| p.mem.own()).sum::<usize>() + self.images.borrow().iter().filter_map(|i| i.upgrade()).map(|i| i.pages()).sum::<usize>()
+    }
+
     /// Un turno del thread `t`. Falso se aspetta.
     fn go(&mut self, m: &mut dyn Machine, w: &mut World, t: usize, end: u64) -> bool {
         let (tid, pid) = (self.tasks[t].tid, self.tasks[t].pid);
@@ -491,8 +499,12 @@ impl Session {
         if self.procs.values().any(|p| p.vfork == Some(pid)) {
             return false;
         }
-        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.procs.values().map(|p| p.mem.used()).sum::<usize>() > s.max_pages;
+        let full = |s: &Session, m: &dyn Machine| m.free() < RESERVE.min(s.max_pages / 16) || s.pages() > s.max_pages;
         if self.cache.len() > self.cache_max || full(self, m) {
+            self.images.borrow_mut().retain(|i| i.upgrade().is_some_and(|i| {
+                i.trim();
+                true
+            }));
             self.cache.retain(|_, p| Rc::strong_count(p) > 1);
             self.cache_max = 8192.max(self.cache.len() * 2);
         }
@@ -517,7 +529,7 @@ impl Session {
                     p.space = m.space().unwrap_or(u32::MAX);
                 }
                 if p.win.is_some() {
-                    win::Win::tick(&mut p.mem, w);
+                    win::Win::tick(&mut p.mem, w, m.tsc());
                 }
                 let mut d = core::mem::take(&mut p.mem.dirty);
                 d.sort_unstable();
@@ -740,7 +752,7 @@ impl Session {
 
     /// Memoria vera in uso, in KB (pagine divise contate una volta per processo).
     pub fn ram_kb(&self) -> usize {
-        self.procs.values().map(|p| p.mem.used() * 4).sum()
+        self.pages() * 4
     }
 
     /// Cartella o file di `path` da `cwd`, seguendo i collegamenti (l'ultimo solo se `follow`).
@@ -776,7 +788,7 @@ impl Session {
 
     /// Pagine di un file in una zona. Quelle intere si dividono con gli altri processi.
     pub(crate) fn map_file(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, at: u64, len: u64, file: u64, off: u64) -> Result<(), i64> {
-        let size = if file == HMAC_ID { HMAC.len() as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
+        let size = if file == HMAC_ID { hmac(0) as u64 } else { w.files.stat(file).ok_or(EBADF)?.size };
         for k in 0..len.div_ceil(PAGE) {
             let o = off + k * PAGE;
             if o >= size {
@@ -789,6 +801,18 @@ impl Session {
             }
             let p = match Some(file).filter(|&f| f != HMAC_ID).and_then(|f| w.files.page(f, o / PAGE)).filter(|_| o % PAGE == 0).or_else(|| cache.get(&(file, o / PAGE)).cloned()) {
                 Some(p) => p,
+                None if file == HMAC_ID => {
+                    // Si scioglie un pezzo intero, e le sue pagine restano per le prossime volte.
+                    let k = o / PIECE;
+                    for (i, c) in piece(k).chunks(PAGE as usize).enumerate() {
+                        let mut p = Page::zero();
+                        if let Some(p) = Rc::get_mut(&mut p) {
+                            p.0 .0.get_mut()[..c.len()].copy_from_slice(c);
+                        }
+                        cache.insert((file, k * PIECE / PAGE + i as u64), p);
+                    }
+                    cache.get(&(file, o / PAGE)).cloned().ok_or(EBADF)?
+                }
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
@@ -806,7 +830,7 @@ impl Session {
     /// Legge da un file la pagina che manca ad `a`, con le sue vicine.
     fn fetch(cache: &mut Cache, maps: &Maps, w: &World, mem: &mut Mem, a: u64) {
         let a = a & !(PAGE - 1);
-        if mem.file(a).is_none() {
+        if mem.file(a).is_none() || win::image::Image::bring(w, mem, a) {
             return;
         }
         for b in (a & !(16 * PAGE - 1)..).step_by(PAGE as usize).take(16) {
@@ -966,11 +990,22 @@ impl Session {
     }
 }
 
-/// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file.
-static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.elf");
+/// Caricatore e libreria di sistema dei programmi del Mac (`apps/hmac`): un programma Linux nostro, che non sta in nessun file. È compresso a
+/// pezzi (`apps/build.sh`), così si scioglie solo quello che serve: quanto è lungo, dove comincia ogni pezzo, i pezzi in DEFLATE.
+static HMAC: &[u8] = include_bytes!("../../apps/bin/hmac-x86_64.z");
+const PIECE: u64 = 1 << 16;
+fn hmac(i: usize) -> usize {
+    HMAC.get(i * 4..i * 4 + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+fn piece(k: u64) -> Vec<u8> {
+    let mut b = alloc::vec![0; (hmac(0) as u64).saturating_sub(k * PIECE).min(PIECE) as usize];
+    let n = HMAC.get(hmac(k as usize + 1)..hmac(k as usize + 2)).and_then(|z| haiku_office::inflate::inflate(z, &mut b));
+    b.truncate(n.unwrap_or(0));
+    b
+}
 const HMAC_ID: u64 = u64::MAX - 1;
 fn read(w: &World, file: u64, off: u64, b: &mut [u8]) -> usize {
-    if file == HMAC_ID { files::Source::read(&HMAC, off, b) } else { w.files.read(file, off, b) }
+    if file == HMAC_ID { files::Source::read(&piece(off / PIECE), off % PIECE, b) } else { w.files.read(file, off, b) }
 }
 /// Un programma del Mac: Mach-O a 64 bit, solo o con più processori insieme (lo stesso inizio dei `.class` di Java, che però
 /// lì hanno la versione, da 45 in su).

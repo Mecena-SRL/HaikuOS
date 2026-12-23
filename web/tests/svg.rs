@@ -9,7 +9,7 @@ use web::layout::{ApproxMeasure, Item};
 use web::svg::Svg;
 
 fn pixels(svg: &Svg, w: i32, h: i32) -> impl Fn(i32, i32) -> u32 {
-    let px = svg.paint((w as f32, h as f32), (0, 0), w, h, 0.0);
+    let px = svg.paint((w as f32, h as f32), (0, 0), w, h);
     move |x, y| px[(y * w + x) as usize]
 }
 

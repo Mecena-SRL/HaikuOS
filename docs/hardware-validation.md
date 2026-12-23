@@ -26,7 +26,7 @@ la VRAM si sommi automaticamente, o che più schede diano sempre meno latenza.
 | ARM64, QEMU virt | Script di boot e prova ELF nativa in EL0 | GPU nativa e compatibilità del SoC non provate |
 | ARMv7, QEMU virt | Boot di prova Cortex-A15 e Cortex-A7 | Board reale, loader applicativo e GPU della board |
 | Intel / AMD x86-64 | Percorso x86-64 comune, qui verificato solo in VM | Scegliere modello e PCI ID; driver e test per lo specifico controller grafico (Intel o AMD) |
-| NVIDIA Pascal (GTX 1060) | Driver nativo per calcolo e copia sullo schermo, coi firmware nella ISO; provato solo su una scheda finta | Collaudo sulla scheda; nessun 3D nativo dichiarato |
+| NVIDIA Pascal (GT 1030, GTX 1050-1080 Ti) | Driver nativo per calcolo e copia sullo schermo, coi firmware nella ISO; provato solo su una scheda finta | Collaudo sulla scheda; nessun 3D nativo dichiarato |
 | Apple Silicon M2 | Target ISA ARM64 generico, non un port Apple | Avvio, GPU e gestione energetica specifici della piattaforma; UTM è un test separato |
 | Apple Silicon M4 | Target ISA ARM64 generico, non un port Apple | Verifica separata da M2 di SoC, GPU e firmware; UTM è un test separato |
 | Qualcomm ARM64 / Adreno | Nessun boot nativo di una board specifica verificato qui | Scegliere modello e generazione; separare avvio e driver GPU |

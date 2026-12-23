@@ -1,17 +1,19 @@
-//! Le GPU NVIDIA Pascal dietro il contratto `hal` (docs/gpu-nvidia.md): per ora la GTX 1060 (GP106).
+//! Le GPU NVIDIA Pascal e Maxwell dietro il contratto `hal` (docs/gpu-nvidia.md): dalla GTX 950 alla GTX
+//! 1080 Ti.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM, che comincia
 //! mettendo tutto a posto e finisce scrivendo in RAM il numero dell'invio; la fila degli invii dice alla
 //! scheda dov'è lo slot. Niente interruzioni: guarda `poll`. I programmi e le tabelle delle pagine stanno
 //! nella memoria della scheda, che la CPU scrive un MB per volta passando dai registri.
 //!
-//! Registri, comandi e ordine da nouveau (Linux e Mesa, licenza MIT; `chip`, `pages` e `falcon` dicono da
-//! dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h` e `clc1c0.h`, licenza MIT). Mai provato su una
+//! Registri, comandi e ordine da nouveau (Linux e Mesa, licenza MIT; `chip`, `pages`, `falcon` e `rom`
+//! dicono da dove) e dai manuali di NVIDIA (`open-gpu-doc`, `clc06f.h` e `clc1c0.h`, licenza MIT). Mai provato su una
 //! scheda vera: `tests/nvidia.rs` ne imita una.
 
 mod chip;
 mod falcon;
 mod pages;
+mod rom;
 
 use core::fmt::Arguments;
 use core::mem::take;
@@ -21,7 +23,7 @@ use core::sync::atomic::{fence, Ordering};
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{sm50, Code};
-use haiku_nvgr::topo::Topo;
+use haiku_nvgr::topo::{Chip, Topo, GM200, GP102, GP104, GP107};
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
 use chip::{Hw, Unit, TURN};
@@ -30,10 +32,12 @@ use pages::{Pages, BIG, BLOCK, CODE, DOOR, HELPER, OWN, REACH, SIGNED, SPARE, ST
 
 const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
 
-/// La RAM della coda, in parole: l'ultimo invio finito, la fila degli invii, una pagina a perdere, gli slot.
+/// La RAM della coda, in parole: l'ultimo invio finito, la fila degli invii, una pagina a perdere, un posto
+/// per i programmi firmati, gli slot.
 const RING: usize = 1024;
 const BLANK: usize = 2 * 1024;
-const SLOTTED: usize = 3 * 1024;
+const GUARD: usize = 3 * 1024;
+const SLOTTED: usize = GUARD + ROOM / 4;
 /// Parole di uno slot: i comandi dall'inizio, gli argomenti dalla fine.
 const SLOT: usize = 16 << 10;
 
@@ -77,9 +81,10 @@ pub struct Card<'f> {
     pub firmware: &'f dyn Fn(&str) -> Option<&'static [u8]>,
 }
 
-/// Un programma: dove sta fra i programmi e come si lancia (`k`, senza più il codice).
+/// Un programma: dove sta fra i programmi e come si lancia (`k`, senza più il codice; `old`: in un Maxwell).
 pub struct Prog {
     at: u64,
+    old: bool,
     k: sm50::Kernel,
 }
 
@@ -90,7 +95,7 @@ impl Pen<Prog> for Sheet<'_> {
         // Il descrittore e gli argomenti cominciano a multipli di 256 byte.
         let (w, at) = self.state(64 + ((k.words + 1 + 3 * k.bufs) as usize).next_multiple_of(64))?;
         let (head, args_at) = w.split_at_mut(64);
-        head.copy_from_slice(&k.launch(p.at as u32, at + 256, threads.div_ceil(k.width)));
+        head.copy_from_slice(&k.launch(p.old, p.at as u32, at + 256, threads.div_ceil(k.width)));
         let (words, table) = args_at.split_at_mut(k.words as usize);
         words.iter_mut().zip(args).for_each(|(w, v)| *w = *v);
         table[0] = threads;
@@ -114,9 +119,23 @@ impl Pen<Prog> for Sheet<'_> {
     }
 }
 
-/// È una scheda di questo driver? Col nome nel catalogo.
+/// I chip di questo driver, col nome nel catalogo: le misure del motore di calcolo, e le cartelle di ciò
+/// che nei firmware cambia (l'ACR, chi avvia FECS e GPCCS, i loro due programmi, dati e firme, registri di
+/// partenza). Vengono dai collegamenti di `WHENCE`; di due file uguali ce n'è uno solo.
+const CHIPS: [(&str, Chip, [&str; 6]); 8] = [
+    ("GM200", GM200, ["gm200"; 6]),
+    ("GM204", GM200, ["gm200", "gm200", "gm200", "gm200", "gm204", "gm200"]),
+    ("GM206", GM200, ["gm206", "gm200", "gm200", "gm200", "gm206", "gm200"]),
+    ("GP102", GP102, ["gp102", "gm200", "gp102", "gp102", "gp102", "gp102"]),
+    ("GP104", GP104, ["gp102", "gm200", "gp104", "gp102", "gp104", "gp102"]),
+    ("GP106", GP104, ["gp102", "gm200", "gp102", "gp102", "gp106", "gp102"]),
+    ("GP107", GP107, ["gp102", "gp107", "gp107", "gp107", "gp107", "gp107"]),
+    ("GP108", GP107, ["gp102", "gp107", "gp108", "gp108", "gp108", "gp107"]),
+];
+
+/// È una scheda di questo driver?
 pub fn knows(name: &str) -> bool {
-    name == "GP106"
+    CHIPS.iter().any(|c| c.0 == name)
 }
 
 pub type Nvidia<'a, H, R> = Board<'a, Compute<H, R>>;
@@ -147,38 +166,37 @@ pub struct Compute<H: Host, R: Regs> {
 impl<'a, H: Host, R: Regs> Nvidia<'a, H, R> {
     /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
     pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
-        if !knows(card.name) {
-            return Err(Error::Unsupported);
-        }
-        let mut hw = Hw { host, io, size: 0, main: Unit::default(), aim: !0 };
+        let &(_, chip, dirs) = CHIPS.iter().find(|c| c.0 == card.name).ok_or(Error::Unsupported)?;
+        let old = chip.maxwell;
+        let mut hw = Hw { host, io, old, size: 0, main: Unit::default(), aim: !0 };
         let shown = card.screen.map_or((0, 0), |f| (f.at, f.at + f.pitch as u64 * f.h as u64));
         let (from, end) = hw.look(shown)?;
         // Nella finestra della CPU, subito dopo lo schermo, sta l'inizio del blocco.
         let wide = (shown.0 / BIG, shown.1.div_ceil(BIG));
         let door = wide.1 * BIG + DOOR;
-        let (Some(main), Some([sec2, nvdec]), true) = (hw.find(0), hw.falcons(), door < REACH && hw.io.reach(door)) else {
+        let (Some(main), Some([boss, nvdec]), true) = (hw.find(0), hw.falcons(), door < REACH && hw.io.reach(door)) else {
             hw.io.note(format_args!("manca un pezzo che serve"));
             return Err(Error::Unsupported);
         };
         hw.main = main;
-        let files = Files::read(card.firmware).map_err(|name| {
+        let files = Files::read(card.firmware, old, dirs).map_err(|name| {
             hw.io.note(format_args!("firmware mancante o rovinato: {name}"));
             Error::Unsupported
         })?;
         // Da qui la scheda cambia.
         let mut room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
         let (bus, n) = (room.bus, room.len() as u64 / PAGE);
-        let ram = &mut room.bytes()[4 * SLOTTED..][..ROOM];
+        let ram = &mut room.bytes()[4 * GUARD..][..ROOM];
         hw.open(bus + 4 * BLANK as u64, from + SPARE);
         hw.unlock(&files, nvdec, ram)?;
         let mut pages = Pages::new(&mut hw, from, wide)?;
         hw.window(from + WINDOW, from + DOOR)?;
         let va = pages.map(&mut hw, n, &|k| bus + k * PAGE)?;
-        let desk = hw.secure(&files, sec2, from + SIGNED, from + HELPER, ram, va + 4 * SLOTTED as u64)?;
+        let desk = hw.secure(&files, boss, from + SIGNED, from + HELPER, ram, va + 4 * GUARD as u64)?;
         pages.show(&mut hw, wide.0 * BIG, wide.1 * BIG);
         pages.show(&mut hw, from, end);
         pages.changed(&mut hw)?;
-        let topo = Topo::read(|a| hw.io.r32(a)).filter(|t| stack(t) <= BLOCK - STACKS).ok_or_else(|| {
+        let topo = Topo::read(chip, |a| hw.io.r32(a)).filter(|t| stack(t) <= BLOCK - STACKS).ok_or_else(|| {
             hw.io.note(format_args!("unità di calcolo in un numero inatteso"));
             Error::Lost
         })?;
@@ -249,7 +267,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
             self.hw.put(self.at + CODE + at + 4 * i, w);
         }
         self.hw.land();
-        Ok(Prog { at, k })
+        Ok(Prog { at, old: self.hw.old, k })
     }
 
     fn discard(&mut self, p: Prog) {
@@ -259,11 +277,16 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     fn reset(&mut self, done: u64) -> Result<(), Error> {
         self.hw.cut(self.tail > 0);
         self.tail = 0;
+        // Certe schede piccole, se il motore non resta spento a lungo, poi smettono di rispondere.
+        if self.topo.chip == GP107 {
+            self.hw.pause(50_000);
+        }
         // Chi sembrava fermo può aver finito proprio adesso.
         self.room.words()[0] = done as u32;
         self.hw.power(true);
         self.hw.queues(self.door);
-        self.hw.engine(&self.desk, &self.files, &self.topo, self.at)?;
+        let ram = &mut self.room.bytes()[4 * GUARD..][..ROOM];
+        self.hw.engine(&mut self.desk, &self.files, ram, &self.topo, self.at)?;
         let ring = self.seen(RING);
         self.hw.attach(self.at, ring)
     }
@@ -276,7 +299,8 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         let mut s = Sheet::new(&mut self.room.words()[at..][..SLOT], seen);
         // Il motore, le pile dei rami, le finestre dove un programma vede la sua memoria (sotto i 4 GB, che
         // sono vuoti), dove stanno i programmi; e chi calcola dimentica ciò che sapeva.
-        s.put(&[cmd(GRID, 0, 1), 0xc1c0, cmd(GRID, 0x790, 2), high(stacks), stacks as u32])?;
+        let class = if self.hw.old { 0xb1c0 } else { 0xc1c0 };
+        s.put(&[cmd(GRID, 0, 1), class, cmd(GRID, 0x790, 2), high(stacks), stacks as u32])?;
         for at in [0x2e4, 0x2f0] {
             s.put(&[cmd(GRID, at, 3), high(one), one as u32, 0xff])?;
         }
@@ -312,7 +336,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     /// Senza tabelle nessun lancio rimasto a metà arriva più in RAM.
     fn stop(&mut self) {
         self.hw.cut(self.tail > 0);
-        self.hw.sleep(self.desk.f);
+        self.hw.leave(&mut self.desk, &self.files, &mut self.room.bytes()[4 * GUARD..][..ROOM]);
         self.pages.hide(&mut self.hw);
     }
 

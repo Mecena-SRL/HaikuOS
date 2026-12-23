@@ -62,9 +62,9 @@ fn first_free_page() -> usize {
     end.max(0x10_0000).div_ceil(4096)
 }
 
-/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 48 MB e lascia a
+/// Archivio firmware (modulo GRUB "nvfw"): il loader lo copia a 80 MB e lascia a
 /// 0x630 'NVFW', indirizzo e byte. Le sue pagine restano fuori dall'allocatore.
-const FW_BASE: usize = 0x0300_0000;
+const FW_BASE: usize = 0x0500_0000;
 const FW_MAX: usize = 0x0040_0000;
 
 /// (indirizzo, byte) dell'archivio firmware, se il loader l'ha lasciato.
@@ -75,10 +75,42 @@ pub fn fw_module() -> Option<(usize, usize)> {
     (rd(0x630) == 0x5746_564e && rd(0x634) == FW_BASE && len > 0 && len <= FW_MAX).then_some((FW_BASE, len))
 }
 
+/// Microcodice (modulo GRUB "ucod", docs/microcode.md): il loader copia l'archivio a 84 MB e lascia a 0x6A0
+/// 'UCOD', indirizzo e byte. Serve intero solo all'avvio, prima di `init_phys`.
+const UC_BASE: usize = 0x0540_0000;
+const UC_MAX: usize = 0x00A0_0000;
+
+pub fn ucode_module() -> Option<&'static [u8]> {
+    // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
+    let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
+    let len = rd(0x6A8);
+    let ok = rd(0x6A0) == 0x444f_4355 && rd(0x6A4) == UC_BASE && len > 0 && len <= UC_MAX && ram_covers(UC_BASE, UC_BASE + len);
+    // SAFETY: zona in identità verificata in RAM. Si legge solo prima di `init_phys`, che la dà all'allocatore.
+    ok.then(|| unsafe { core::slice::from_raw_parts(UC_BASE as *const u8, len) })
+}
+
+/// L'aggiornamento scelto, copiato dopo l'archivio, da tenere sempre (serve a ogni risveglio): (inizio, fine).
+static mut UC_KEEP: (usize, usize) = (0, 0);
+
+/// Copia `u` in un posto suo, allineato a una pagina, e ne dà l'indirizzo. Prima di `init_phys`.
+pub fn keep_ucode(u: &[u8]) -> Option<usize> {
+    let to = (UC_BASE + ucode_module()?.len()).next_multiple_of(4096);
+    let end = to + u.len();
+    if end > PHYS_TOP || !ram_covers(to, end) {
+        return None;
+    }
+    // SAFETY: RAM oltre l'archivio, non ancora data all'allocatore; un solo core.
+    unsafe {
+        core::ptr::copy_nonoverlapping(u.as_ptr(), to as *mut u8, u.len());
+        UC_KEEP = (to, end);
+    }
+    Some(to)
+}
+
 /// Archivio d'installazione (modulo GRUB "inst", solo chiavetta live): il loader lo copia a
-/// 100 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
+/// 132 MB, sopra `PHYS_TOP` e sotto l'heap grande, e lascia a 0x680 'INST', indirizzo e byte.
 pub fn inst_module() -> Option<&'static [u8]> {
-    const BASE: usize = 0x0640_0000;
+    const BASE: usize = 0x0840_0000;
     // SAFETY: memoria bassa in identità, scritta solo dal loader (o mai toccata).
     let rd = |o: usize| unsafe { core::ptr::read_volatile(o as *const u32) } as usize;
     let len = rd(0x688);
@@ -94,11 +126,12 @@ pub fn live() -> bool {
 }
 
 /// Riempie l'allocatore con le regioni utili della mappa BIOS (pagine da 4 KB), escluse le
-/// pagine in uso (vedi `first_free_page`) e l'archivio firmware. Solo la RAM sotto 256 MB.
+/// pagine in uso (vedi `first_free_page`), l'archivio firmware e il microcodice. Solo la RAM sotto 256 MB.
 pub fn init_phys() -> usize {
     let mut pages = 0usize;
     let low = first_free_page();
-    let (hole_lo, hole_hi) = fw_module().map_or((0, 0), |(b, n)| (b / 4096, (b + n).div_ceil(4096)));
+    // Buchi in ordine di indirizzo.
+    let holes = [fw_module().map_or((0, 0), |(b, n)| (b, b + n)), unsafe { UC_KEEP }].map(|(a, b)| (a / 4096, b.div_ceil(4096)));
     unsafe {
         let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
         let phys = &mut *core::ptr::addr_of_mut!(PHYS);
@@ -111,14 +144,17 @@ pub fn init_phys() -> usize {
                 continue;
             }
             let first = (base as usize).div_ceil(4096).max(low);
-            // Sopra 64 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
+            // Sopra 96 MB: buffer di lavoro del framebuffer e heap grande della scrivania.
             let end = ((base + len) as usize / 4096).min(Phys::PAGES).min(PHYS_TOP / 4096);
-            // Sotto e sopra l'archivio firmware (senza archivio il buco è (0, 0)).
-            for (a, b) in [(first, end.min(hole_lo)), (first.max(hole_hi), end)] {
+            // Tra un buco e l'altro (quello che manca è (0, 0)).
+            let mut a = first;
+            for (lo, hi) in holes.into_iter().filter(|h| h.1 > 0).chain([(end, end)]) {
+                let b = end.min(lo);
                 if b > a {
                     phys.release(a, b - a);
                     pages += b - a;
                 }
+                a = a.max(hi);
             }
         }
     }
@@ -149,19 +185,19 @@ pub fn free_pages(addr: u64, order: usize) {
     with_phys(|p| p.free((addr >> 12) as usize, order));
 }
 
-/// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Heap` (first-fit, con fusione).
+/// Heap del kernel: 2 MB in .bss, gestito da `haiku_memcore::Arena`.
 const HEAP_SIZE: usize = 2 << 20;
 #[repr(align(16))]
 struct HeapMem([u8; HEAP_SIZE]);
 static mut HEAP_MEM: HeapMem = HeapMem([0; HEAP_SIZE]);
-static mut HEAP: haiku_memcore::Heap = haiku_memcore::Heap::new();
+static mut HEAP: haiku_memcore::Arena = haiku_memcore::Arena::new();
 
-/// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 64 MB in su ci sono
-/// il buffer di lavoro del framebuffer (64..97 MB) e l'heap grande (128 MB in su).
-const PHYS_TOP: usize = 0x0400_0000;
-/// Heap grande della scrivania (compositore, sfondo, miniature): 160 MB da 128 MB,
+/// Le pagine fisiche date dall'allocatore restano sotto questo limite: da 96 MB in su ci sono
+/// il buffer di lavoro del framebuffer (96..129 MB) e l'heap grande (160 MB in su).
+const PHYS_TOP: usize = 0x0600_0000;
+/// Heap grande della scrivania (compositore, sfondo, miniature): 160 MB da 160 MB,
 /// usato solo se la mappa BIOS dichiara quella RAM utilizzabile (QEMU: `-m 512M`).
-const BIG_HEAP: usize = 0x0800_0000;
+const BIG_HEAP: usize = 0x0a00_0000;
 const BIG_HEAP_SIZE: usize = 160 << 20;
 
 /// True se la RAM tra `a` e `b` è tutta in una voce utilizzabile della mappa BIOS.
@@ -224,17 +260,15 @@ pub fn big_heap() -> bool {
     ram_covers(BIG_HEAP, BIG_HEAP + BIG_HEAP_SIZE)
 }
 
-/// Byte liberi nel heap del kernel.
-pub fn heap_free() -> usize {
-    unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
+/// Il contatore dei byte liberi nel heap del kernel.
+pub fn heap_counter() -> &'static core::sync::atomic::AtomicUsize {
+    // SAFETY: un atomico in memoria statica, scritto solo come tale.
+    unsafe { &*core::ptr::addr_of!(HEAP.free) }
 }
 
-/// Come `heap_free`, contando mentre nessun altro processore alloca.
-pub fn heap_room() -> usize {
-    heap_lock();
-    let n = heap_free();
-    heap_unlock();
-    n
+/// Byte liberi nel heap del kernel.
+pub fn heap_free() -> usize {
+    heap_counter().load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le
@@ -330,9 +364,29 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
             unsafe { *(p as *mut usize) = f.free };
             (f.free, f.count) = (p as usize, f.count + 1);
         } else {
-            unsafe { heap.dealloc(p as usize, l.size()) };
+            unsafe { heap.dealloc(p as usize, l.size(), l.align()) };
         }
         heap_unlock();
+    }
+
+    /// Se le pagine dopo sono libere il blocco cresce dov'è: chi raddoppia una tabella grande non ne tiene due.
+    unsafe fn realloc(&self, p: *mut u8, l: core::alloc::Layout, size: usize) -> *mut u8 {
+        heap_lock();
+        let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
+        let done = heap.contains(p as usize) && unsafe { heap.resize(p as usize, l.size(), size, l.align()) };
+        heap_unlock();
+        if done {
+            return p;
+        }
+        // SAFETY: come nella versione di serie.
+        unsafe {
+            let new = self.alloc(core::alloc::Layout::from_size_align_unchecked(size, l.align()));
+            if !new.is_null() {
+                core::ptr::copy_nonoverlapping(p, new, size.min(l.size()));
+                self.dealloc(p, l);
+            }
+            new
+        }
     }
 }
 

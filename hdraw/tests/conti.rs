@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 const FILI: usize = 64;
-/// Operazioni e letture pagate da un blocco, sommate su tutti i blocchi di chi dipinge, e i blocchi.
-static CONTI: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Operazioni e letture pagate da un blocco, sommate su tutti i blocchi di chi dipinge.
+static CONTI: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Quante volte si è pagata ogni operazione, per chi vuole vedere dove vanno (`TRACCIA`).
 static DOVE: [AtomicU64; 4096] = [const { AtomicU64::new(0) }; 4096];
 
@@ -106,8 +106,8 @@ impl Blocco<'_> {
 
 fn conta(c: Code<'_>) -> Option<Box<Run>> {
     let p = opt::tune(c, opt::Target { native: |_| true, imm: opt::consts, flat: false }).unwrap();
-    // Chi dipinge è l'unico con tanti buffer.
-    let conta = c.ops().iter().any(|o| o.mem() == Some(Mem::Buf(5)));
+    // Chi dipinge scrive lo schermo leggendo altre memorie: chi sfoca un vetro no.
+    let conta = c.ops().iter().any(|o| matches!(o, Op::Store(Mem::Buf(0), ..))) && c.ops().iter().any(|o| matches!(o.mem(), Some(Mem::Buf(1..))));
     if conta && std::env::var("TRACCIA").is_ok() {
         println!("{} operazioni, {} registri", p.code().ops().len(), p.temps);
     }
@@ -118,7 +118,7 @@ fn conta(c: Code<'_>) -> Option<Box<Run>> {
             let mut b = Blocco { ops: c.ops(), p: params, bufs, suo, r: vec![[0; FILI]; c.regs()], primo, pagate: [0; 2], conta };
             b.corri(0, !0);
             if conta {
-                CONTI.iter().zip([b.pagate[0], b.pagate[1], 1]).for_each(|(c, n)| _ = c.fetch_add(n, Relaxed));
+                CONTI.iter().zip(b.pagate).for_each(|(c, n)| _ = c.fetch_add(n, Relaxed));
             }
         }
         if conta && std::env::var("TRACCIA").is_ok() {
@@ -175,8 +175,8 @@ fn costo(s: Scena) -> [u64; 2] {
     let n = (LATO * LATO) as usize;
     let foto = Bitmap { w: LATO, h: LATO, px: (0..n as u32).map(|i| (i ^ i >> 9).wrapping_mul(0x1_0307) | 0xFF << 24).collect::<Vec<_>>().into() };
     let lettere: Vec<_> = (1..40).map(|k: u32| Arc::new(Mask::new(0, 0, 7, 11, (0..77).map(|i| (i * k * 37 >> 2) as u8).collect()))).collect();
-    let (linee, mut ram, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 4096]);
-    let mut gpu = Soft::<16, 4>::new("conta", &mut ram, &mut ops, &linee, || 0).with(1, conta);
+    let (linee, mut ram, mut ops) = (Lines::new(), vec![0u32; 1 << 24], vec![Op::Barrier; 1 << 15]);
+    let mut gpu = Soft::<16, 8>::new("conta", &mut ram, &mut ops, &linee, || 0).with(1, conta);
     let mut card = Scheda::nuova(&mut gpu, Point { line: 0, value: 0 }).unwrap();
     let (mut a, mut b, mut mie, mut sue) = (vec![0u32; n], vec![0u32; n], Lista::default(), Lista::default());
     // SAFETY: `b` vive più della memoria che la mostra.
@@ -187,14 +187,13 @@ fn costo(s: Scena) -> [u64; 2] {
     CONTI.iter().for_each(|c| c.store(0, Relaxed));
     sue.dipingi_su(&mut card, &mut gpu, &|_, _| Ok(()), Some(uscita)).unwrap();
     assert!(a == b, "{s:?}: pixel diversi");
-    let [o, l, blocchi] = [0, 1, 2].map(|i| CONTI[i].load(Relaxed));
-    [o / blocchi, l / blocchi]
+    [0, 1].map(|i| CONTI[i].load(Relaxed) / (n / FILI) as u64)
 }
 
 /// Chi cambia i programmi qui vede quanto pesa: coi tetti di oggi, un po' larghi.
 #[test]
 fn quanto_costa_un_pixel() {
-    for (s, tetto) in [(Scena::Sfondo, [60, 6]), (Scena::Finestra, [165, 14]), (Scena::Testo, [255, 20]), (Scena::Immagini, [365, 28]), (Scena::Vetro, [245, 18])] {
+    for (s, tetto) in [(Scena::Sfondo, [36, 5]), (Scena::Finestra, [128, 13]), (Scena::Testo, [254, 23]), (Scena::Immagini, [333, 28]), (Scena::Vetro, [328, 26])] {
         let c = costo(s);
         println!("{s:?}: {} operazioni e {} letture per pixel", c[0], c[1]);
         assert!(c[0] <= tetto[0] && c[1] <= tetto[1], "{s:?}: {c:?}, tetto {tetto:?}");

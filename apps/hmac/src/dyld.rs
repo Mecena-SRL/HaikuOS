@@ -155,6 +155,19 @@ unsafe fn anywhere(name: &str) -> Option<usize> {
     images().iter().find_map(|i| i.export(name, 9)).or_else(|| ours(name))
 }
 
+/// Le parole fisse di Apple (`kC…`, `NS…Key`): un testo che i programmi confrontano solo con sé stesso. Se non è fra i nostri, dice il suo nome.
+unsafe fn word(name: &str) -> Option<usize> {
+    let k = name.strip_prefix('k').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
+    let n = name.starts_with("NS") && ["Name", "Key", "Notification", "Attribute", "Role", "Subrole", "Action", "Domain", "Type", "Mode", "Identifier", "Description", "ColorSpace", "Option", "Error", "Appearance", "Language", "Scheme"].iter().any(|e| name.ends_with(e));
+    if !k && !n { return None; }
+    static mut WORDS: Vec<(String, usize)> = Vec::new();
+    let w = &mut *&raw mut WORDS;
+    if let Some(e) = w.iter().find(|e| e.0 == name) { return Some(e.1); }
+    let f = give(&[cf::Fixed { class: cf::CLASS, form: 0x7C8, at: give(&[name.as_bytes(), b"\0"].concat()), n: name.len() }]);
+    w.push((name.to_string(), give(&[f as usize]) as usize));
+    w.last().map(|e| e.1)
+}
+
 /// Un nome che il modulo `me` vuole dalla libreria numero `lib`.
 unsafe fn resolve(who: usize, lib: isize, name: &str, weak: bool) -> usize {
     let found = match lib {
@@ -169,6 +182,11 @@ unsafe fn resolve(who: usize, lib: isize, name: &str, weak: bool) -> usize {
     };
     if let Some(a) = found { return a; }
     if weak { return 0; }
+    // Una classe che non c'è ancora: al suo posto una vuota, che dice il suo nome quando le si chiede qualcosa.
+    let name = name.strip_prefix('_').unwrap_or(name);
+    if let Some(n) = name.strip_prefix("OBJC_CLASS_$_") { return objc::absent(n) as usize; }
+    if let Some(n) = name.strip_prefix("OBJC_METACLASS_$_") { return (*objc::absent(n)).isa as usize; }
+    if let Some(a) = word(name) { return a; }
     let g = &mut *&raw mut GAPS;
     let i = g.iter().position(|x| x == name).unwrap_or_else(|| { g.push(name.to_string()); g.len() - 1 });
     gap as *const () as usize + i.min(HOLES - 1) * 10
@@ -409,6 +427,7 @@ unsafe fn load(path: &str, above: &[(String, String)]) -> Result<Lib, String> {
         }
     }
     variables(who);
+    objc::arrive(&parts(who));
     for &(a, n) in &images()[who].lock { raw!(10, a, n, 1); }
     (*&raw mut ADDED).push(who);
     Ok(Lib::Image(who))
@@ -448,11 +467,14 @@ unsafe extern "C" fn own(slot: usize) -> usize {
     p as usize
 }
 
+/// Nome, posto e lunghezza delle sezioni di un modulo.
+unsafe fn parts(who: usize) -> Vec<(String, usize, usize)> { images()[who].sections.iter().map(|s| (s.name.clone(), s.at, s.len)).collect() }
 /// Funzioni da chiamare prima del programma, le librerie per prime.
 unsafe fn start(who: usize) {
     if core::mem::replace(&mut images()[who].ready, true) { return; }
     for l in images()[who].libs.clone() { if let Lib::Image(i) = l { start(i); } }
     let (head, s) = (images()[who].head, images()[who].sections.clone());
+    objc::loads(&parts(who));
     type Init = extern "C" fn(i32, *mut *mut u8, *mut *mut u8, *const *const u8);
     let go = |f: usize| core::mem::transmute::<usize, Init>(f)(ARGC, ARGV, stdlib::environ, &raw const APPLE as *const *const u8);
     for s in &s {
@@ -513,7 +535,7 @@ unsafe fn note(e: String) -> usize {
     0
 }
 #[repr(C)]
-pub struct Info { file: *const u8, base: usize, name: *const u8, at: usize }
+pub struct Info { pub file: *const u8, base: usize, name: *const u8, at: usize }
 
 c! {
     fn dlopen(p: *const u8, how: i32) -> usize {
@@ -573,6 +595,8 @@ c! {
 }
 static mut NAME: *mut u8 = null_mut();
 
+/// Il file da cui viene il codice a quell'indirizzo; vuoto se non è di un programma.
+pub fn home_of(a: usize) -> String { unsafe { images() }.iter().find(|i| i.holds(a)).map_or(String::new(), |i| i.path.clone()) }
 /// Il modulo che contiene `a`: inizio, e la sezione `name` (indirizzo e lunghezza).
 pub unsafe fn module(a: usize, name: &str) -> Option<(usize, usize, usize)> {
     let i = images().iter().find(|i| i.holds(a))?;

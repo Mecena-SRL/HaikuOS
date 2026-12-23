@@ -1,5 +1,5 @@
 //! Programmi che ne avviano altri: `CreateProcess` e quello che la libreria C ci mette sopra. Il figlio gira nella stessa
-//! sandbox (`HaikuSpawn` in `cushion/src/win.rs`) e riceve i soli tre canali. `cmd.exe` non c'è: `system` avvia il programma
+//! sandbox (`HaikuSpawn` in `cushion/src/win.rs`) e riceve i tre canali e le maniglie che gli si danno. `cmd.exe` non c'è: `system` avvia il programma
 //! da sé, e di quella finestra sa fare solo le cose che i programmi chiedono di più.
 use crate::k32::{err, w, SearchPathW};
 use crate::*;
@@ -8,7 +8,7 @@ use core::ptr::{null, null_mut};
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
-    fn HaikuSpawn(path: *const u16, cmd: *const u16, env: *const u16, dir: *const u16, std: *const [Handle; 3], out: *mut [usize; 3]) -> i32;
+    fn HaikuSpawn(path: *const u16, cmd: *const u16, env: *const u16, dir: *const u16, std: *const [Handle; 3], out: *mut [usize; 3], also: *const Handle, n: usize) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -39,15 +39,15 @@ unsafe fn find(app: *const u16, cmd: &[u16]) -> Vec<u16> {
     }.unwrap_or_default()
 }
 /// Avvia `cmd` con questi canali: le maniglie del processo e del thread, e i loro numeri.
-unsafe fn spawn(app: *const u16, cmd: &[u16], env: *const u16, dir: *const u16, std: [Handle; 3]) -> Option<[usize; 3]> {
+unsafe fn spawn(app: *const u16, cmd: &[u16], env: *const u16, dir: *const u16, std: [Handle; 3], also: (*const Handle, usize)) -> Option<[usize; 3]> {
     let (mut path, cmd, mut o) = (find(app, cmd), cmd.iter().copied().chain([0]).collect::<Vec<_>>(), [0; 3]);
     if path.is_empty() { err(2); return None; }
     path.push(0);
-    (HaikuSpawn(path.as_ptr(), cmd.as_ptr(), env, dir, &std, &mut o) != 0).then_some(o)
+    (HaikuSpawn(path.as_ptr(), cmd.as_ptr(), env, dir, &std, &mut o, also.0, also.1) != 0).then_some(o)
 }
 unsafe fn start(cmd: &[u16], std: [Handle; 3]) -> Option<Handle> {
     io::fflush(null_mut());
-    let o = spawn(null(), cmd, null(), null(), std)?;
+    let o = spawn(null(), cmd, null(), null(), std, (null(), 0))?;
     CloseHandle(o[1]);
     Some(o[0])
 }
@@ -87,7 +87,7 @@ unsafe fn spawnv(how: i32, app: Vec<u16>, cmd: Vec<u16>) -> isize {
     let path = find(null(), &quoted[..quoted.len() - 1]);
     if path.is_empty() { return fail(2) as isize; }
     let path: Vec<u16> = path.into_iter().chain([0]).collect();
-    let Some(o) = spawn(path.as_ptr(), &cmd, null(), null(), [4, 8, 12]) else { return fail(8) as isize };
+    let Some(o) = spawn(path.as_ptr(), &cmd, null(), null(), [4, 8, 12], (null(), 0)) else { return fail(8) as isize };
     CloseHandle(o[1]);
     match how { 0 => done(o[0]) as isize, 2 => { let c = done(o[0]); start::exit(c) } _ => o[0] as isize }
 }
@@ -109,7 +109,7 @@ unsafe fn popen(cmd: &[u16], mode: *const u8) -> *mut io::File {
 }
 
 k! {
-    fn CreateProcessW(app: *const u16, cmd: *const u16, _p: usize, _t: usize, _i: i32, how: u32, env: *const u16, dir: *const u16, si: *const u8, o: *mut [usize; 3]) -> i32 {
+    fn CreateProcessW(app: *const u16, cmd: *const u16, _p: usize, _t: usize, give: i32, how: u32, env: *const u16, dir: *const u16, si: *const u8, o: *mut [usize; 3]) -> i32 {
         let line: Vec<u16> = if cmd.is_null() { [34].iter().chain(units(app)).chain(&[34]).copied().collect() } else { units(cmd).to_vec() };
         let mut e: Vec<u16> = Vec::new();
         if !env.is_null() && how & 0x400 == 0 {
@@ -118,17 +118,28 @@ k! {
             e.extend([0, 0]);
         }
         let std = if !si.is_null() && *(si.add(60) as *const u32) & 0x100 != 0 { *(si.add(80) as *const [Handle; 3]) } else { [4, 8, 12] };
-        let Some(x) = spawn(app, &line, if e.is_empty() { env } else { e.as_ptr() }, dir, std) else { return 0 };
+        // Oltre ai tre canali, le maniglie che il programma vuole dargli: là valgono gli stessi numeri.
+        let list = if how & 0x8_0000 != 0 && !si.is_null() { *(si.add(104) as *const *const [usize; 3]) } else { core::ptr::null() };
+        let also = if list.is_null() { None } else { (1..=(*list)[0]).map(|i| *list.add(i)).find(|x| x[0] == 0x2_0002) };
+        let also = also.map_or((null(), if give != 0 { usize::MAX } else { 0 }), |x| (x[1] as *const Handle, x[2] / 8));
+        let Some(x) = spawn(app, &line, if e.is_empty() { env } else { e.as_ptr() }, dir, std, also) else { return 0 };
         *o = x;
         1
     }
-    /// Le aggiunte a `STARTUPINFO` (quali maniglie passare): al figlio vanno comunque solo i tre canali.
-    fn InitializeProcThreadAttributeList(p: usize, n: u32, _f: u32, size: *mut usize) -> i32 {
-        let need = 48 + 24 * n as usize;
+    /// Le aggiunte a `STARTUPINFO` (quali maniglie passare): quante, poi che cosa, dove e quanto è lungo.
+    fn InitializeProcThreadAttributeList(p: *mut [usize; 3], n: u32, _f: u32, size: *mut usize) -> i32 {
+        let need = 24 + 24 * n as usize;
         let had = core::mem::replace(&mut *size, need);
-        if p == 0 || had < need { err(122) as i32 } else { 1 }
+        if p.is_null() || had < need { return err(122) as i32; }
+        *p = [0, n as usize, 0];
+        1
     }
-    fn UpdateProcThreadAttribute(_p: usize, _f: u32, _k: usize, _v: usize, _n: usize, _o: usize, _r: usize) -> i32 { 1 }
+    fn UpdateProcThreadAttribute(p: *mut [usize; 3], _f: u32, k: usize, v: usize, n: usize, _o: usize, _r: usize) -> i32 {
+        if (*p)[0] >= (*p)[1] { return err(87) as i32; }
+        (*p)[0] += 1;
+        *p.add((*p)[0]) = [k, v, n];
+        1
+    }
     fn DeleteProcThreadAttributeList(_p: usize) {}
     fn CreateProcessA(app: *const u8, cmd: *const u8, p: usize, t: usize, i: i32, how: u32, env: *const u16, dir: *const u8, si: *const u8, o: *mut [usize; 3]) -> i32 {
         CreateProcessW(w(app).p(), w(cmd).p(), p, t, i, how, env, w(dir).p(), si, o)

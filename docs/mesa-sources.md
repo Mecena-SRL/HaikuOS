@@ -7,16 +7,17 @@ Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA Maxwell
 - `src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp` (Copyright 2014 Red Hat Inc., MIT): codici operativi confrontati con NAK; `lib/gm107.asm`: routine vere, per le attese.
 - envytools `envydis/gm107.c` (MIT, commit `f102b82381f3f11cee113d16374c87091db039d9`): tavole delle istruzioni, lette come testo per confrontare ogni parola che il traduttore scrive.
 - `src/nouveau/compiler/nak/qmd.rs` (© 2024 Collabora, MIT) e `src/gallium/drivers/nouveau/nvc0/nve4_compute.c` (MIT): campi del QMD per Pascal e sequenza del lancio; `nvc0/drf.h` e `qmd.h` per la prova in C.
-- `src/nouveau/headers/nvidia/classes/clc0c0.h`, `clc0c0qmd.h` (© 2016 NVIDIA, MIT): metodi di `PASCAL_COMPUTE_A` (uguali in `_B`) e bit del QMD V02_01.
+- `src/nouveau/headers/nvidia/classes/clc0c0.h`, `clc0c0qmd.h` e `clb1c0.h`, `clb1c0qmd.h` (© 2016 NVIDIA, MIT): metodi di `PASCAL_COMPUTE_A` (uguali in `_B`) e `MAXWELL_COMPUTE_B`, bit del QMD V02_01 e V01_07.
 - `src/nouveau/vulkan/nvk_cmd_dispatch.c`, `nvk_queue.c`, `nvk_device.c` (MIT): stato iniziale di calcolo e misura della memoria locale.
 - `src/compiler/nir/nir_lower_idiv.c` (Copyright © 2015 Red Hat, MIT): divisione intera con reciproco in virgola mobile.
 
 Per accendere la scheda (`gpudrv/src/nvidia.rs`, `nvidia/`) si legge nouveau, il driver di Linux, allo stesso commit di i915 (più sotto): ogni file porta la licenza MIT, Copyright © 2012-2022 Red Hat Inc. e 2016-2017 NVIDIA CORPORATION. Da `drivers/gpu/drm/nouveau/`:
 
 - `nvkm/falcon/{base,gm200,gp102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
-- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/fb/gp102.c`: chi controlla le firme, memoria chiusa all'accensione.
+- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
+- `nvkm/subdev/bios/{image,pcir,npde,bit,pmu,P0260}.c`, `nvkm/subdev/devinit/gm200.c`, `nvkm/engine/gr/gm107.c`: la ROM della scheda, il programma della ventola, gli sbalzi di corrente.
 - `nvkm/subdev/mmu/vmm{gf100,gp100}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
-- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
+- `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
 
 Per confronto, sempre MIT e di NVIDIA CORPORATION: il suo driver per le schede Tegra, che conosce anche la GTX 1060 (`linux-nvgpu`, copia pubblica `OE4T/linux-nvgpu`, commit `7fbefcbf4b39643ab414454e6e4154865b333757`), e i manuali di `NVIDIA/open-gpu-doc` (`manuals/volta/gv100`, `pascal/gp100-mmu-format.pdf`, `classes/host/clc06f.h`, `classes/compute/clc1c0.h`, `clc1c0qmd.h`).
 

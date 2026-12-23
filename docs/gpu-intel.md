@@ -52,20 +52,20 @@ Registri, memoria e orologio glieli dà il kernel (`Regs`, `Host`): così si pro
 - **Funziona?** «Informazioni» dice sotto il nome della scheda quanti miliardi di operazioni fa al secondo. Se non lo dice, calcola solo il processore.
 - **Guai all'avvio.** Le righe `[intel]` restano sullo schermo 10 secondi, da fotografare. Nel menu di avvio «HaikuOS (grafica di base)» parte senza toccare le schede vere.
 - **Energia.** Frequenza massima mentre lavora, minima dopo un decimo di secondo di riposo.
+- **MacBook Pro con due schede grafiche.** Il firmware del Mac spegne la Intel a chi non dice di essere un sistema Apple. Lo dice GRUB prima del kernel, con un programma UEFI di 3 KB (`x86/boot/setos.rs`), solo sugli otto modelli che ne hanno bisogno, fra cui il 16" del 2019, e mai con «grafica di base». Lo schermo resta alla AMD: la Intel aiuta a calcolare. Provato in QEMU con un firmware finto (`x86/scripts/test-setos.sh`), **da verificare sul Mac**.
 
 Da fare, dopo la prima prova su una scheda vera:
 
 - Riposo profondo (RC6): senza, da ferma consuma di più. L'8ª e la 9ª generazione vogliono prima uno stato 3D vuoto (`gen8_renderstate.c` e `gen9_renderstate.c` in i915).
 - Dopo una sospensione la scheda si riprende solo quando scadono i 5 secondi; lo schermo di un PC vero non si riaccende da solo.
 - Modi video e cambio di pagina senza strappi: la parte schermo della scheda oggi non si tocca.
-- MacBook: il firmware nasconde la GPU Intel se all'avvio non gli si dice, con una chiamata EFI (`set_os`), che parte un sistema Apple. Lì lo schermo è della scheda AMD: Intel aiuterà solo a calcolare.
 - Cherry Trail chiede la frequenza per un'altra strada: per ora resta quella del firmware. Cannon Lake non parte. Dalla 12ª generazione in poi serve un altro driver.
 
 ## 5. Prove del driver (`gpudrv/tests/intel.rs`)
 
 QEMU non imita nessuna GPU Intel: il banco è una scheda finta, severa, per 12 modelli. I registri tacciono se dorme, le voci vecchie delle tabelle restano finché non le si dice di dimenticarle, chi non vede la cache della CPU trova la RAM com'è, gli eventi arrivano tardi; comandi e stati si leggono dai bit e i programmi girano nel simulatore del §3.
 
-- Undici prove: le dieci uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
+- Dodici prove: le undici uguali per ogni scheda vera (`tests/banco`: quella comune a tutte, programmi a caso con `SEMI=n`, schermo, programmi senza fine, coda piena, memoria che finisce, memoria del blocco, orologio, dati di un'altra app) e la frequenza.
 - Guasti messi apposta nel driver, uno per volta: restano nascosti solo quelli che non fanno danno, come una sveglia ripetuta.
 - Un errore vero, trovato il 22/12/2026 provando la scheda NVIDIA finta e corretto: se un programma fermo da 5 secondi finiva proprio mentre lo si buttava via, il driver poteva credere finiti anche gli invii dopo, e lasciar riusare la loro memoria troppo presto. Ora la scheda finta lo fa sempre.
 - `TRACCIA=file` scrive ogni comando letto: confrontati campo per campo con le descrizioni di Mesa (`genxml`), nessuna differenza.

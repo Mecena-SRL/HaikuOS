@@ -138,8 +138,9 @@ fn tri<C: Canvas>(c: &mut C, r: Rect, left: bool, t: Tok) {
     c.poly(&pts, t);
 }
 
-/// Disegna il chrome. `editing` e `cursor_on` governano la barra in modifica.
-pub fn draw<C: Canvas>(c: &mut C, l: &ChromeLayout, b: &Browser, editing: bool) {
+/// Disegna il chrome.
+pub fn draw<C: Canvas>(c: &mut C, l: &ChromeLayout, b: &Browser) {
+    let editing = b.tab().editing;
     let u = l.u;
     let fs = 10 * u;
     c.fill(l.tab_strip, T0);

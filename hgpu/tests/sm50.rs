@@ -13,7 +13,8 @@ fn field(q: &[u32; 64], lo: usize, n: u32) -> u32 {
     q[lo / 32] >> (lo % 32) & ((1u64 << n) - 1) as u32
 }
 
-/// Un lancio come lo fa il driver, letto dal suo descrittore.
+/// Un lancio come lo fa il driver, letto dal suo descrittore: metà programmi come in un Pascal, metà come
+/// in un Maxwell.
 fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
     let code = warp::decode(&k.code);
     let threads = threads.next_multiple_of(block);
@@ -26,15 +27,23 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
         // Una parola a metà in fondo non conta.
         args.extend(bufs.get(b).map_or([0; 3], |v| buffer(va(b), 4 * v.len() as u32 + b as u32 % 4)));
     }
-    let q = k.launch(0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
+    let old = k.code.len() / 8 % 2 == 1;
+    let q = k.launch(old, 0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
+    // Dove sta ciò che cambia: versione, profondità, argomenti con la loro misura, attese, registri, pila.
+    let (version, deep, addr, len, bars, regs, stack) = if old {
+        (0x17, 432, (928, 960, 8), field(&q, 975, 17), 1467, 1496, 1504)
+    } else {
+        (0x21, 448, (1024, 1056, 17), 16 * field(&q, 1075, 13), 955, 984, 992)
+    };
     // Il programma, gli argomenti, i gruppi in fila, una pila sola.
-    assert_eq!((field(&q, 256, 32), field(&q, 1024, 32), field(&q, 1056, 17), field(&q, 640, 8)), (0x1234_5678, 0xffff_ff00, 7, 1));
-    assert_eq!((field(&q, 416, 32), field(&q, 448, 16), field(&q, 608, 32), field(&q, 576, 8)), (1, 1, 1 << 16 | 1, 0x21));
-    let (groups, width, shared, regs) = (field(&q, 384, 32), field(&q, 592, 16), field(&q, 544, 18), field(&q, 984, 8));
-    // Un pezzo da quattro parole per volta: ciò che resta del pezzo non è degli argomenti.
-    args.truncate(4 * field(&q, 1075, 13) as usize);
+    assert_eq!((field(&q, 256, 32), field(&q, addr.0, 32), field(&q, addr.1, addr.2), field(&q, 640, 8)), (0x1234_5678, 0xffff_ff00, 7, 1));
+    assert_eq!((field(&q, 416, 16), field(&q, deep, 16), field(&q, 608, 32), field(&q, 576, 8)), (1, 1, 1 << 16 | 1, version));
+    let (groups, width, shared, regs) = (field(&q, 384, 32), field(&q, 592, 16), field(&q, 544, 18), field(&q, regs, 8));
+    // Ciò che resta dell'ultimo pezzo non è degli argomenti.
+    args.truncate(len as usize / 4);
     assert!(width == k.width && groups * width >= threads && shared % 256 == 0);
-    assert_eq!(field(&q, 955, 5), code.iter().any(|i| i.name == "bar") as u32);
+    assert!(!old || field(&q, 669, 3) * (16 << 10) >= shared, "la memoria del blocco non ci sta");
+    assert_eq!(field(&q, bars, 5), code.iter().any(|i| i.name == "bar") as u32);
     assert!(regs * width.next_multiple_of(128) <= 65536, "i fili di un gruppo non ci stanno");
     let mut count = 0;
     for group in 0..groups {
@@ -49,7 +58,7 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
         let mut all: Vec<Warp> = (0..width.div_ceil(32))
             .map(|w| {
                 let on = (0..32).filter(|l| w * 32 + l < width).fold(0, |m, l| m | 1 << l);
-                Warp::new(regs as usize, on, [w, group], field(&q, 992, 24) as usize / 16 - 32)
+                Warp::new(regs as usize, on, [w, group], field(&q, stack, 24) as usize / 16 - 32)
             })
             .collect();
         warp::group(&code, &mut all, &mut m);
@@ -388,7 +397,7 @@ fn programmi_del_sistema() {
     fn see<const N: usize>(name: &str, p: &Program<N>) {
         let k = emit(p.code().unwrap()).unwrap();
         let code = warp::decode(&k.code);
-        let regs = field(&k.launch(0, 0, 1), 984, 8);
+        let regs = field(&k.launch(false, 0, 0, 1), 984, 8);
         println!("{name}: {} istruzioni, {} cicli, {regs} registri", code.len(), code.iter().map(|i| i.delay).sum::<u32>());
     }
     fn made(f: fn(&mut Program<128>)) -> Program<128> {

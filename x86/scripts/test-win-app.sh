@@ -31,7 +31,7 @@ def muovi(x, y):
     while x or y:
         a, b = max(-100, min(100, x)), max(-100, min(100, y)); x -= a; y -= b
         eventi(("rel", {"axis": "x", "value": a}), ("rel", {"axis": "y", "value": b}))
-IT = {" ": "spc", ":": "shift dot", "-": "slash", ".": "dot", "/": "shift 7", "@": "alt_r semicolon", "_": "shift slash", "\\": "grave_accent"} # tastiera italiana
+IT = {" ": "spc", ":": "shift dot", "-": "slash", ".": "dot", "/": "shift 7", "@": "alt_r semicolon", "=": "shift 0", "_": "shift slash", "\\": "grave_accent"} # tastiera italiana
 cmd("qmp_capabilities"); tasti("ret"); time.sleep(4)
 for p in sys.argv[1:]:
     if p[:2] == "t:": [tasti(*IT.get(c, f"shift {c.lower()}" if c.isupper() else c).split()) for c in p[2:]]

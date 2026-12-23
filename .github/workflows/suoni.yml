@@ -1,4 +1,4 @@
-# Gli strumenti registrati di Diapason (docs/diapason.md §4): dalle raccolte di pubblico dominio alla
+# Gli strumenti registrati di Diapason (docs/diapason.md §4): dalle raccolte libere alla
 # release «suoni-N», un file solo. Il sistema lo scarica quando serve e ne conosce già l'impronta:
 # cambiato qualcosa in suite/suoni si alza N e si aggiorna l'impronta.
 name: suoni
@@ -24,4 +24,4 @@ jobs:
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           V=suoni-$(cat suite/suoni/VERSIONE)
-          gh release create "$V" strumenti.tar strumenti.sha256 --latest=false --target "$GITHUB_SHA" --title "Strumenti registrati di Diapason ($V)" --notes "Registrazioni di pubblico dominio (CC0) preparate da suite/suoni/fai.py: docs/diapason.md §4."
+          gh release create "$V" strumenti.tar strumenti.sha256 --latest=false --target "$GITHUB_SHA" --title "Strumenti registrati di Diapason ($V)" --notes "Registrazioni libere preparate da suite/suoni/fai.py: docs/diapason.md §4. Tutte CC0, tranne il piano elettrico, CC BY 4.0: Jeffrey Learman, jRhodes3d, https://github.com/sfzinstruments/jlearman.jRhodes3d"

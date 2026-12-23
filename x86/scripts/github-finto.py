@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GitHub finto per provare l'installazione da link (apps/officina) coi sorgenti e i programmi che si vogliono.
 CARTELLA/chi/cosa/: `scheda.json` ({"language", "description", "tag"}), `pubblicati/*` (i file della release, se c'è
-`tag`), `sorgenti.tar.gz`. `/ca` dà il file $CA_FINTA: il certificato di chi controlla la rete in cui si prova.
+`tag`), `sorgenti.tar.gz`. CARTELLA/flathub/: un archivio OSTree, al posto di Flathub. `/ca` dà il file $CA_FINTA: il certificato di chi controlla la rete in cui si prova.
 Uso: github-finto.py CARTELLA PORTA"""
 import hashlib, http.server, json, os, sys, urllib.parse
 
@@ -16,6 +16,9 @@ class G(http.server.BaseHTTPRequestHandler):
         io = f"http://{self.headers['Host']}"
         if v[0] == "ca":
             return self.manda(200, open(os.environ["CA_FINTA"], "rb").read() if "CA_FINTA" in os.environ else b"")
+        if v[0] == "flathub":
+            p = os.path.join(sys.argv[1], *v)
+            return self.manda(200, open(p, "rb").read()) if os.path.isfile(p) else self.manda(404)
         if v[0] == "file":  # come objects.githubusercontent.com: qui si arriva con un rinvio
             return self.manda(200, open(os.path.join(sys.argv[1], *v[1:]), "rb").read())
         if v[0] != "repos" or not os.path.exists(d := os.path.join(sys.argv[1], *v[1:3])):

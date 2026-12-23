@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 #[path = "../../../hgpu/tests/caso/mod.rs"]
 pub mod caso;
+#[path = "../../../h3d/tests/scene/mod.rs"]
+mod scene;
 
 use caso::Taste;
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Mem, Part, Point, Screen, Span, Work};
@@ -64,7 +66,7 @@ macro_rules! banco {
         })*
     };
     ($fake:ty) => {
-        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio scrivania);
+        $crate::banco!($fake: conformita programmi_a_caso schermo senza_fine fila_piena memorie resti ram_finita blocco_e_orologio scena scrivania);
     };
 }
 
@@ -244,12 +246,12 @@ pub fn schermo<F: Fake>() {
 /// una volta. Se succede tre volte di fila si rinuncia.
 pub fn senza_fine<F: Fake>() {
     for (f, mut g, lines) in each::<F>() {
-        let mems = [(); 6].map(|_| g.alloc(4000, Heap::Local).unwrap());
+        let mems = [(); 8].map(|_| g.alloc(4000, Heap::Local).unwrap());
         f.fuse(3);
         for (i, m) in mems.iter().enumerate() {
             g.submit(0, &[Cmd::Fill { dst: all(*m, 1000), value: i as u32 + 1 }], &[], Point { line: 0, value: i as u64 + 1 }).unwrap();
         }
-        assert_eq!(until(&mut g, lines, Point { line: 0, value: 6 }), [BUDGET], "{}", f.name());
+        assert_eq!(until(&mut g, lines, Point { line: 0, value: 8 }), [BUDGET], "{}", f.name());
         assert_eq!(f.restarts(), 1);
         assert!(f.notes()[0].contains("all'invio 4")); // il primo è del driver
         for (i, m) in mems.iter().enumerate() {
@@ -507,5 +509,18 @@ pub fn blocco_e_orologio<F: Fake>() {
             g.drop_pipeline(pipe).unwrap();
             g.free(t).unwrap();
         }
+    }
+}
+
+/// Una scena 3D intera (`h3d`): gli stessi pixel dell'interprete, a parte gli arrotondamenti delle divisioni.
+pub fn scena<F: Fake>() {
+    let (lati, l) = ([72, 60], lines());
+    let (mut ram, mut ops) = (vec![0u32; 1 << 22], vec![haiku_gpu::Op::Loop; 1 << 16]);
+    let vero = scene::quadro(&mut haiku_gpu::soft::Soft::<64, 64>::new("prova", &mut ram, &mut ops, l, || 0), l, lati);
+    assert!(vero.iter().filter(|p| **p != vero[0]).count() > 2000);
+    for (f, mut g, lines) in each::<F>() {
+        let vicini = |a: u32, b: u32| a.to_le_bytes().iter().zip(b.to_le_bytes()).all(|(a, b)| a.abs_diff(b) < 2);
+        let diversi = scene::quadro(&mut g, lines, lati).iter().zip(&vero).filter(|(a, b)| !vicini(**a, **b)).count();
+        assert!(diversi < 10, "{}: {diversi} pixel diversi", f.name());
     }
 }

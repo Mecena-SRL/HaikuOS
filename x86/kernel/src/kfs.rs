@@ -296,10 +296,10 @@ fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
     let live = crate::mem::live();
-    // Dalla chiavetta live anche il primo disco IDE è un disco qualunque (non quello di avvio).
+    // Il primo disco IDE è di avvio solo se è quello di `mkimage.py`: dalla chiavetta live, o installato, è uno qualunque.
     if let Some(d) = AtaDisk::probe(false) {
         let model = d.model.clone();
-        st().pending.push(Pending { boot: !live, raw: None, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
+        st().pending.push(Pending { boot: !live && crate::fs::superblock(&mut [0; 512]), raw: None, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
     }
     if let Some(d) = AtaDisk::probe(true) {
         let model = d.model.clone();
@@ -1027,7 +1027,7 @@ fn suoni_lungo() -> Option<u64> {
 
 /// Con poca memoria non si legge: lo strumento resta quello calcolato.
 fn suoni_leggi(at: u64, n: usize) -> Option<Vec<u8>> {
-    if crate::mem::heap_room() < 48 << 20 {
+    if crate::mem::heap_free() < 48 << 20 {
         return None;
     }
     let s = st();

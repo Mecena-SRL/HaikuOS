@@ -48,35 +48,59 @@ pub fn buffer(va: u64, bytes: u32) -> [u32; 3] {
 }
 
 impl Kernel {
-    /// Il descrittore di un lancio (QMD 2.1, `clc0c0qmd.h`): `at` è il posto del codice nella regione
-    /// dei programmi, `args` l'indirizzo degli argomenti, multiplo di 256.
-    pub fn launch(&self, at: u32, args: u64, groups: u32) -> [u32; 64] {
+    /// Il descrittore di un lancio: 2.1 nel Pascal (`clc0c0qmd.h`), 1.7 nel Maxwell (`old`, `clb1c0qmd.h`).
+    /// `at` è il posto del codice nella regione dei programmi, `args` l'indirizzo degli argomenti, multiplo
+    /// di 256.
+    pub fn launch(&self, old: bool, at: u32, args: u64, groups: u32) -> [u32; 64] {
         let mut q = [0; 64];
-        for (lo, bits, v) in [
-            (134, 1, 1),                       // SM_GLOBAL_CACHING_ENABLE
+        let mut put = |rows: &[(usize, u32, u32)]| {
+            for &(lo, bits, v) in rows {
+                debug_assert!((v as u64) < 1 << bits && lo % 32 + bits as usize <= 32);
+                q[lo / 32] |= v << (lo % 32);
+            }
+        };
+        put(&[
             (256, 32, at),                     // PROGRAM_OFFSET
             (366, 1, 1),                       // RELEASE_MEMBAR_TYPE: FE_SYSMEMBAR
             (368, 2, 1),                       // CWD_MEMBAR_TYPE: L1_SYSMEMBAR
             (378, 1, 1),                       // API_VISIBLE_CALL_LIMIT: NO_CHECK
-            (384, 32, groups),                 // CTA_RASTER_WIDTH, HEIGHT, DEPTH
+            (384, 32, groups),                 // CTA_RASTER_WIDTH, HEIGHT
             (416, 16, 1),
-            (448, 16, 1),
             (544, 18, self.shared),            // SHARED_MEMORY_SIZE
-            (576, 4, 1),                       // QMD_VERSION, MAJOR_VERSION
-            (580, 4, 2),
             (592, 16, self.width),             // CTA_THREAD_DIMENSION
             (608, 16, 1),
             (624, 16, 1),
             (640, 1, 1),                       // CONSTANT_BUFFER_VALID(0)
-            (955, 5, self.barrier as u32),     // BARRIER_COUNT
-            (984, 8, self.regs),               // REGISTER_COUNT
-            (992, 24, STACK),                  // SHADER_LOCAL_MEMORY_CRS_SIZE
-            (1024, 32, args as u32),           // CONSTANT_BUFFER_ADDR(0)
-            (1056, 17, (args >> 32) as u32),
-            (1075, 13, (self.words + 1 + 3 * self.bufs).div_ceil(4)), // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
-        ] {
-            debug_assert!((v as u64) < 1 << bits && lo % 32 + bits <= 32);
-            q[lo / 32] |= v << (lo % 32);
+        ]);
+        // Gli argomenti, a pezzi da 16 byte.
+        let size = (self.words + 1 + 3 * self.bufs).div_ceil(4);
+        if old {
+            put(&[
+                (432, 16, 1),                  // CTA_RASTER_DEPTH
+                (576, 4, 7),                   // QMD_VERSION, MAJOR_VERSION
+                (580, 4, 1),
+                (669, 3, self.shared.div_ceil(16 << 10).max(1)), // L1_CONFIGURATION: 16, 32 o 48 KB
+                (928, 32, args as u32),        // CONSTANT_BUFFER_ADDR(0)
+                (960, 8, (args >> 32) as u32),
+                (975, 17, 16 * size),          // CONSTANT_BUFFER_SIZE(0)
+                (1467, 5, self.barrier as u32), // BARRIER_COUNT
+                (1496, 8, self.regs),          // REGISTER_COUNT
+                (1504, 24, STACK),             // SHADER_LOCAL_MEMORY_CRS_SIZE
+                (1528, 8, 0x30),               // SASS_VERSION
+            ]);
+        } else {
+            put(&[
+                (134, 1, 1),                   // SM_GLOBAL_CACHING_ENABLE
+                (448, 16, 1),                  // CTA_RASTER_DEPTH
+                (576, 4, 1),                   // QMD_VERSION, MAJOR_VERSION
+                (580, 4, 2),
+                (955, 5, self.barrier as u32), // BARRIER_COUNT
+                (984, 8, self.regs),           // REGISTER_COUNT
+                (992, 24, STACK),              // SHADER_LOCAL_MEMORY_CRS_SIZE
+                (1024, 32, args as u32),       // CONSTANT_BUFFER_ADDR(0)
+                (1056, 17, (args >> 32) as u32),
+                (1075, 13, size),              // CONSTANT_BUFFER_SIZE_SHIFTED4(0)
+            ]);
         }
         q
     }

@@ -43,16 +43,13 @@ Una voce nuova dice in `Cosa` quattro cose: dove può toccare (`area`, `tocca`),
 `Lista::dipingi_su` al posto di `Lista::dipingi`: le stesse tessere e gli stessi pixel, ma li fa e li tiene la scheda (`Scheda`), con programmi
 scritti nella nostra lingua ([gpu-api.md](gpu-api.md)). Va su ogni scheda con un driver dietro `hgpu::hal`, e anche sul processore.
 
-- **A ogni fotogramma** alla scheda vanno solo i comandi che servono alle tessere cambiate, sedici parole una forma e quattro una lettera, e per
+- **A ogni fotogramma** alla scheda vanno solo i comandi che servono alle tessere cambiate, sedici parole una forma e cinque una lettera, e per
   ogni tessera l'elenco di chi la tocca.
 - **Una volta sola** le maschere delle lettere, gli angoli (ognuno si ricorda dov'è sulla scheda: `Casella`) e le immagini, che si riconoscono dalla
   versione di `Px`. Quando la memoria delle immagini è piena esce quella che non serve da più tempo.
-- **Il fondo di una tessera** (un colore, o i pixel di un'immagine posata) lo trova il processore e sta nei dati della tessera: dove non c'è altro
-  la scheda copia e basta.
-- **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco e l'ultima che lo
-  copre; poi ogni filo le passa in ordine sul suo pixel. La forma si guarda solo vicino agli angoli: altrove si copre tutto (il «cuore»).
-- **x e y in una parola sola**: un confronto con un rettangolo sono cinque operazioni, non quindici. Per questo lo schermo ha al massimo 16384
-  pixel per lato; oltre dipinge il processore.
+- **Sulla scheda** un blocco di 64 fili fa 8×8 pixel. Prima i fili si dividono le voci e segnano quelle che toccano il blocco, quelle che lo
+  riempiono tutto e l'ultima che lo copre. Poi ogni filo comincia dal colore di quella e passa in ordine, sul suo pixel, solo le altre.
+- **Una tessera coperta da una voce sola** (lo sfondo, il foglio di una finestra) la fa un programma a parte, di poche righe.
 - **Il vetro** si sfoca lì, da ciò che ha appena dipinto. `Scheda::consegna`, da chiamare prima del prossimo elenco, ne riporta le celle in RAM: un
   vetro che non cambia non si rifà, e il processore può subentrare in ogni momento.
 - **Gli stessi bit** perché i conti sono interi. La distanza da un segmento (`Asta`) è in virgola mobile, ma solo con somme e prodotti, uguali su
@@ -117,18 +114,16 @@ Nel kernel in QEMU, processore fissato a 250 milioni di istruzioni al secondo (c
 | Puntatore che accende un controllo | 6 | 5 | 2 | 1 |
 | Una lettera in Cerca | 12 | 7 | 7 | 4 |
 
-Sulla scheda, operazioni (e letture) per ogni pixel, contate su un foglio di 512×512 dipinto da capo (`hdraw/tests/conti.rs`): 64 fili vanno
-insieme, quindi un'operazione si paga se serve anche a uno solo.
+Su una scheda video, operazioni per pixel dipinto a 1280×800, contando anche i fili che aspettano gli altri quindici della loro onda, e fra
+parentesi quante leggono o scrivono la memoria. Prima e dopo che ciò che è uguale per tutto un blocco si guarda una volta sola:
 
 | | Prima | Adesso |
 |---|---|---|
-| Solo lo sfondo | 346 (31) | 58 (5) |
-| Una finestra vuota | 384 (34) | 158 (13) |
-| Una finestra di testo | 450 (38) | 247 (19) |
-| Dodici immagini stirate | 492 (40) | 353 (27) |
-| Un vetro grande | 408 (34) | 238 (17) |
-
-Il foglio della gara, con gli stessi programmi compilati per un processore solo: da 22,8 a 13,9 ms.
+| Scrivania vuota | 238 (27) | 38 (7) |
+| Aprire una finestra | 278 (31) | 90 (13) |
+| Finestra trascinata | 334 (37) | 144 (21) |
+| Finestra trascinata, con altre due | 433 (46) | 200 (28) |
+| Indice | 244 (27) | 72 (10) |
 
 Tutto provato in QEMU, **mai ancora su un PC vero**. A 2,1 GHz con quattro processori ogni fotogramma misurato sta
 in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta quasi.
@@ -137,13 +132,15 @@ in 16 ms; a 250 milioni di istruzioni al secondo trascinare a 1280×800 ci sta q
 
 ```sh
 cd hdraw && cargo test                      # fotogrammi a caso, dall'elenco e da capo: stessi pixel. Righe con e senza vettori: stessi bit
-SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (due minuti)
-cargo test --release --test conti -- --nocapture   # quanto costa un pixel su una scheda; TRACCIA=1 dice dove
-cd ../gpudrv && cargo test scrivania        # Intel, AMD, NVIDIA e Adreno finte dipingono un foglio nella loro lingua: stessi pixel
+SEMI=1200 cargo test --release              # molti di più: per chi tocca lista.rs, scheda.rs o programmi.rs (un minuto)
+cargo test --release --test conti -- --nocapture   # quanto costa un pixel su una scheda, con un tetto; TRACCIA=1 dice dove
+cd ../gpudrv && cargo test scrivania        # le schede finte di ogni driver dipingono un foglio nella loro lingua: stessi pixel
 cd ../desk && cargo test --release          # tests/scena.rs: lo stesso con la scrivania vera
 ```
 
 ## Prossimi passi
 
+- **Schede con un calcolatore a parte per ciò che è uguale in tutta l'onda** (AMD, Intel): il ciclo sulle voci potrebbe farlo lui. Manca ai
+  traduttori il modo di sapere che è uguale anche dopo che un filo ha lasciato una voce (`hgpu/src/shape.rs`).
 - **La gara su una scheda vera.** Il pittore è provato sulla scheda di riferimento (`hgpu::soft`), sul renderer vero delle macchine virtuali
-  (virglrenderer con llvmpipe), sulle schede finte dei quattro driver e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.
+  (virglrenderer con llvmpipe) e nel kernel in QEMU, dove la scheda è imitata dal processore: i pixel sono giusti, il guadagno è da misurare.

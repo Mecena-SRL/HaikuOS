@@ -5,7 +5,6 @@
 //! normalizzazione di `.` e `..` (anche `%2e`), lettere di unità Windows, serializzazione.
 //! Domini non ASCII: minuscole + Punycode (RFC 3492). Manca la tabella di mappatura UTS #46
 //! completa (normalizzazione NFC, caratteri vietati IDNA): vedi `docs/browser-roadmap.md`.
-//! Mancano anche i setter con "state override" dell'API `URL` di JavaScript.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -1111,6 +1110,86 @@ impl Url {
     /// Serializzazione completa (`href`).
     pub fn as_string(&self) -> String {
         self.to_string()
+    }
+
+    /// Un pezzo, con il nome che ha in JavaScript (`location.host`, `URL.search`…).
+    pub fn part(&self, name: &str) -> String {
+        let after = |c: char, s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map_or_else(String::new, |s| alloc::format!("{c}{s}"));
+        match name {
+            "origin" => self.origin(),
+            "protocol" => alloc::format!("{}:", self.scheme),
+            "username" => self.username.clone(),
+            "password" => self.password.clone(),
+            "host" => self.authority(),
+            "hostname" => self.host_str(),
+            "port" => self.port.map_or_else(String::new, |p| p.to_string()),
+            "pathname" => self.path(),
+            "search" => after('?', &self.query),
+            "hash" => after('#', &self.fragment),
+            _ => self.as_string(),
+        }
+    }
+
+    /// Cambia un pezzo (§6.1). Un valore sbagliato non cambia niente.
+    pub fn set_part(&mut self, name: &str, v: &str) {
+        let v: String = v.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let v = v.as_str();
+        let (special, file, empty) = (self.is_special(), self.scheme == "file", matches!(self.host, None | Some(Host::Empty)));
+        let named = !self.username.is_empty() || !self.password.is_empty() || self.port.is_some();
+        let code = |v: &str, set: Set| {
+            let mut o = String::new();
+            v.chars().for_each(|c| encode_into(&mut o, c, set));
+            o
+        };
+        match name {
+            "protocol" => {
+                let s = v.split(':').next().unwrap_or("").to_ascii_lowercase();
+                let ok = s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+                if ok && is_special(&s) == special && !(s == "file" && named) && !(file && empty) {
+                    self.scheme = s;
+                    self.port = self.port.filter(|p| default_port(&self.scheme) != Some(*p));
+                }
+            }
+            "username" if !empty && !file => self.username = code(v, Set::Userinfo),
+            "password" if !empty && !file => self.password = code(v, Set::Userinfo),
+            "host" | "hostname" if !self.has_opaque_path() => {
+                let v = v.split(|c| matches!(c, '/' | '?' | '#') || (special && c == '\\')).next().unwrap_or("");
+                let from = v.find(']').unwrap_or(0);
+                let cut = v[from..].find(':').map(|i| i + from);
+                let h = &v[..cut.unwrap_or(v.len())];
+                if (cut.is_some() && (name == "hostname" || h.is_empty())) || (h.is_empty() && ((special && !file) || named)) {
+                    return;
+                }
+                let Ok(h) = (if h.is_empty() { Ok(Host::Empty) } else { parse_host(h, !special) }) else { return };
+                self.host = Some(if file && h == Host::Domain("localhost".into()) { Host::Empty } else { h });
+                if let Some(p) = cut.map(|i| &v[i + 1..]).filter(|p| !p.is_empty()) {
+                    self.set_part("port", p);
+                }
+            }
+            "port" if !empty && !file => {
+                let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+                if v.is_empty() {
+                    self.port = None;
+                } else if let Ok(p) = v[..digits].parse() {
+                    self.port = Some(p).filter(|p| default_port(&self.scheme) != Some(*p));
+                }
+            }
+            "pathname" if !self.has_opaque_path() => {
+                if v.is_empty() && !special && self.host.is_some() {
+                    self.path = Path::List(Vec::new());
+                    return;
+                }
+                // lo rilegge la macchina a stati, dopo un host qualunque
+                let sep = if v.starts_with('/') || (special && v.starts_with('\\')) { "" } else { "/" };
+                let v = v.replace('?', "%3F").replace('#', "%23");
+                if let Ok(u) = Url::parse(&alloc::format!("{}://{}{sep}{v}", self.scheme, if file { "" } else { "h" })) {
+                    self.path = u.path;
+                }
+            }
+            "search" => self.query = (!v.is_empty()).then(|| code(v.strip_prefix('?').unwrap_or(v), if special { Set::SpecialQuery } else { Set::Query })),
+            "hash" => self.fragment = (!v.is_empty()).then(|| code(v.strip_prefix('#').unwrap_or(v), Set::Fragment)),
+            _ => {}
+        }
     }
 }
 

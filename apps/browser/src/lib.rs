@@ -6,7 +6,7 @@
 //! - [`sheet`]: i pixel (inchiostri, bordi, ombre, sfocatura, immagini ridimensionate).
 //! - [`faces`]: i caratteri delle pagine, per misurare e per disegnare.
 //! - [`chrome`]: schede, pulsanti, barra degli indirizzi con indicatore di sicurezza, a partire da 480×272.
-//! - [`app`]: eventi (clic, tasti, rotella) tradotti in azioni sul browser.
+//! - [`app`]: finestra completa: eventi (mouse, tasti, rotella) alla cornice o alla pagina.
 
 #![no_std]
 

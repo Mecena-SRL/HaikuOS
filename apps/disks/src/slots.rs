@@ -90,6 +90,11 @@ pub fn build(d: &Dev, s: u8) -> Option<u32> {
     core::str::from_utf8(&fat32::read_file(d, p, BUILD)?).ok()?.trim().parse().ok()
 }
 
+/// Un file dello slot `s`.
+pub fn file(d: &Dev, s: u8, name: &str) -> Option<Vec<u8>> {
+    fat32::read_file(d, &parts(d)?[if s == b'b' { 2 } else { 1 }], name)
+}
+
 /// Riscrive da zero lo slot `s` con i file dati (percorsi `boot/...`) e la build.
 /// Non tocca `grubenv`: lo slot diventa avviabile solo con `arm`.
 pub fn stage(d: &Dev, s: u8, files: &[(&str, &[u8])], build: u32, id: u32) -> Result<(), String> {

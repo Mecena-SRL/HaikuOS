@@ -22,9 +22,10 @@ const OURS: u32 = 0xFF00_0000;
 const PAPER: u32 = 0xFFF3_F1EE;
 
 /// Quello che offriamo, nell'ordine dei nomi (da 1), con la versione.
-const GLOBALS: [(&str, u32); 10] = [
+const GLOBALS: [(&str, u32); 12] = [
     ("wl_compositor", 5), ("wl_subcompositor", 1), ("wl_shm", 1), ("wl_seat", 7), ("wl_output", 4), ("wl_data_device_manager", 3),
     ("xdg_wm_base", 3), ("zxdg_decoration_manager_v1", 1), ("org_kde_kwin_server_decoration_manager", 1), ("wp_cursor_shape_manager_v1", 1),
+    ("zwp_pointer_constraints_v1", 1), ("zwp_relative_pointer_manager_v1", 1),
 ];
 
 /// La tastiera italiana: codice Linux del primo tasto di ogni fila, e di ogni tasto cosa scrive da solo, con Maiusc, con
@@ -39,7 +40,7 @@ const KEYS: [(u8, &str); 6] = [
 ];
 /// Gli altri tasti: codice Linux, codice di Windows (che usa `screen::Event`), nome.
 const NAMED: [(u8, u8, &str); 34] = [
-    (1, 27, "Escape"), (14, 8, "BackSpace"), (15, 9, "Tab"), (28, 13, "Return"), (29, 0, "Control_L"), (42, 0, "Shift_L"), (54, 0, "Shift_R"), (56, 0, "Alt_L"),
+    (1, 27, "Escape"), (14, 8, "BackSpace"), (15, 9, "Tab"), (28, 13, "Return"), (29, 17, "Control_L"), (42, 16, "Shift_L"), (54, 0, "Shift_R"), (56, 0, "Alt_L"),
     (58, 0, "Caps_Lock"), (59, 0x70, "F1"), (60, 0x71, "F2"), (61, 0x72, "F3"), (62, 0x73, "F4"), (63, 0x74, "F5"), (64, 0x75, "F6"), (65, 0x76, "F7"),
     (66, 0x77, "F8"), (67, 0x78, "F9"), (68, 0x79, "F10"), (87, 0x7A, "F11"), (88, 0x7B, "F12"), (99, 0x2C, "Print"), (100, 0, "ISO_Level3_Shift"),
     (102, 0x24, "Home"), (103, 0x26, "Up"), (104, 0x21, "Prior"), (105, 0x25, "Left"), (106, 0x27, "Right"), (107, 0x23, "End"), (108, 0x28, "Down"),
@@ -157,6 +158,11 @@ enum Ob {
     Offer,
     Shapes,
     Shape,
+    /// Chi ferma il puntatore, e chi dice di quanto si muove.
+    Locks,
+    Lock(u32),
+    Pushes,
+    Push,
     /// Ha solo richieste che non cambiano niente (`wl_region`…): il numero è quella che lo distrugge.
     Mute(u16),
 }
@@ -244,6 +250,8 @@ struct Surface {
     size: [i32; 2],
     /// Le abbiamo detto la sua misura; numero dell'ultima richiesta, e dell'ultima che ha accettato.
     told: bool,
+    /// A tutto schermo, e com'era prima.
+    full: Option<[i32; 2]>,
     asked: u32,
     done: u32,
     grab: bool,
@@ -278,8 +286,9 @@ struct Client {
     focus: u32,
     over: u32,
     mods: u32,
-    /// L'ultimo tasto giù: codice di Windows e di Linux.
-    down: Option<(u8, u32)>,
+    /// I tasti giù: codice di Windows e di Linux. `holds`: la scrivania dice anche quando Maiusc e Ctrl tornano su.
+    down: Vec<(u8, u32)>,
+    holds: bool,
     /// Gli appunti che gli abbiamo offerto, e l'ultimo numero dato da noi.
     clip: u32,
     offer: u32,
@@ -357,7 +366,7 @@ fn over(d: &mut u32, s: u32) {
 impl Way {
     /// Un programma si è collegato: i capi che restano a noi.
     pub(crate) fn enter(&mut self, pid: i32, read: End, write: End) {
-        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: None, clip: 0, offer: OURS, source: 0, copy: None, dead: false });
+        self.clients.push(Client { pid, read, write, ob: BTreeMap::new(), serial: 0, frames: Vec::new(), front: 0, focus: 0, over: 0, mods: 0, down: Vec::new(), holds: false, clip: 0, offer: OURS, source: 0, copy: None, dead: false });
     }
     /// Teniamo ancora il file `id`.
     pub(crate) fn holds(&self, id: u64) -> bool {
@@ -620,11 +629,13 @@ impl Client {
             // prendendola fra le nostre (`pointers`).
             (Ob::Pointer(_), 0) | (Ob::Shape, 1) => {
                 let (_, mut n) = (a.u()?, a.u()?);
+                let nessuno = op == 0 && n == 0;
                 if op == 0 {
                     let (x, y) = (a.u()?, a.u()?);
                     n = if y == 0 { x } else { 0 };
                 }
                 let c = match n {
+                    _ if nessuno => 1,
                     4 | 16 | 17 => 32649,
                     9 | 10 => 32513,
                     8 => 32515,
@@ -688,9 +699,19 @@ impl Client {
                     2 => x.title = Screen::title(a.s()?),
                     7 => x.limits[2..].copy_from_slice(&a.is::<2>()?),
                     8 => x.limits[..2].copy_from_slice(&a.is::<2>()?),
-                    // A tutto schermo, ingrandita: decide la scrivania, ma una risposta la vuole.
-                    9..=12 if x.told => self.configure(f),
+                    11 | 12 => {
+                        let all = [s.screen.size.0 as i32, s.screen.size.1 as i32];
+                        match x.full.take() {
+                            Some(v) if op == 12 => x.size = v,
+                            v if op == 11 => (x.full, x.size) = (Some(v.unwrap_or(x.size)), all),
+                            _ => {}
+                        }
+                    }
                     _ => {}
+                }
+                // Ingrandita: decide la scrivania, ma una risposta la vuole.
+                if (9..=12).contains(&op) && x.told {
+                    self.configure(f);
                 }
                 let (win, t) = self.sf(f).map(|x| (x.win, x.title.clone()))?;
                 if let (2, Some(w)) = (op, s.screen.get(win)) {
@@ -761,6 +782,15 @@ impl Client {
                 from => self.ev(from, 2, &[]),
             },
             (Ob::Shapes, 1 | 2) => self.add(a.u()?, Ob::Shape)?,
+            (Ob::Locks, 1 | 2) => {
+                let (new, f) = (a.u()?, a.u()?);
+                // Tenerlo dentro la finestra (2) non si può: gli si dice di sì, e non cambia niente.
+                self.add(new, if op == 1 { Ob::Lock(f) } else { Ob::Mute(0) })?;
+                self.ev(new, 0, &[]);
+                self.lock(&mut s.screen, f);
+            }
+            (Ob::Pushes, 1) => self.add(a.u()?, Ob::Push)?,
+            (Ob::Lock(_), _) => {}
             (Ob::Mute(_) | Ob::Device | Ob::Source(_) | Ob::Offer, _) => {}
             _ => return None,
         }
@@ -782,7 +812,9 @@ impl Client {
             7 => Ob::Wm,
             8 => Ob::Decorations,
             9 => Ob::Kde,
-            _ => Ob::Shapes,
+            10 => Ob::Shapes,
+            11 => Ob::Locks,
+            _ => Ob::Pushes,
         })?;
         match n {
             3 => [0, 1].iter().for_each(|&f| self.ev(id, 0, &[f])),
@@ -916,9 +948,10 @@ impl Client {
             Some(Ob::Top(f) | Ob::Popup(f)) => {
                 self.hide(&mut s.screen, f);
                 if let Some(x) = self.sf(f) {
-                    (x.role, x.top, x.parent, x.grab) = (Role::None, 0, 0, false);
+                    (x.role, x.top, x.parent, x.grab, x.full) = (Role::None, 0, 0, false, None);
                 }
             }
+            Some(Ob::Lock(f)) => self.lock(&mut s.screen, f),
             Some(Ob::Xdg(f)) => self.sf(f).into_iter().for_each(|x| x.xdg = 0),
             Some(Ob::Subsurface(f)) => {
                 let up = self.sf(f).map_or(0, |x| core::mem::take(&mut x.parent));
@@ -956,9 +989,9 @@ impl Client {
         let n = self.tick();
         let Some(x) = self.sf(f).filter(|x| x.x11 == 0) else { return };
         x.asked = n;
-        let (role, top, xdg, at, [w, h]) = (x.role, x.top, x.xdg, x.at, x.size);
+        let (role, top, xdg, at, [w, h], full) = (x.role, x.top, x.xdg, x.at, x.size, x.full.is_some());
         match role {
-            Role::Top => self.send(Msg::new(top, 0).u(w as u32).u(h as u32).b(if front { &[4, 0, 0, 0] } else { &[] })),
+            Role::Top => self.send(Msg::new(top, 0).u(w as u32).u(h as u32).b(&[4u32, 2].iter().zip([front, full]).filter(|x| x.1).flat_map(|x| x.0.to_le_bytes()).collect::<Vec<_>>())),
             Role::Popup => self.ev(top, 0, &[at[0] as u32, at[1] as u32, w as u32, h as u32]),
             _ => return,
         }
@@ -1051,6 +1084,7 @@ impl Client {
         if popup {
             (o.x, o.y) = (from[0].saturating_add(x.at[0]), from[1].saturating_add(x.at[1]));
         }
+        o.full = x.full.is_some() || x.x11 != 0 && s.xwm.full(x.x11);
         o.sizable = !popup && !(x.limits[0] > 0 && x.limits[..2] == x.limits[2..]);
         o.shown = o.shown.wrapping_add(1).max(1);
         let Some(x) = self.sf(f) else { return };
@@ -1058,6 +1092,7 @@ impl Client {
             x.size = [gw, gh];
         }
         if core::mem::replace(&mut x.win, win) != win {
+            self.lock(sc, f);
             self.refocus();
         }
     }
@@ -1099,8 +1134,17 @@ impl Client {
                 Event::Close if x11 != 0 => xwm.close(x11),
                 Event::Move { x: -1, y: -1 } => self.leave(),
                 Event::Move { x, y } => self.point(f, x, y, ms),
+                Event::Push { x, y } => {
+                    let us = ms as u64 * 1000;
+                    for k in self.every(|o| matches!(o, Ob::Push)) {
+                        self.ev(k, 0, &[(us >> 32) as u32, us as u32, fixed(x), fixed(y), fixed(x), fixed(y)]);
+                    }
+                    self.pointers(5, &[]);
+                }
                 Event::Button { x, y, which, down } => {
-                    self.point(f, x, y, ms);
+                    if !self.locked(f) {
+                        self.point(f, x, y, ms);
+                    }
                     let n = self.tick();
                     self.pointers(3, &[n, ms, 0x110 + which as u32, down as u32]);
                     self.pointers(5, &[]);
@@ -1176,6 +1220,17 @@ impl Client {
         self.pointers(5, &[]);
     }
 
+    /// Un programma ha fermato il puntatore su `f`?
+    fn locked(&self, f: u32) -> bool {
+        self.ob.values().any(|o| matches!(o, Ob::Lock(g) if *g == f))
+    }
+
+    fn lock(&mut self, sc: &mut Screen, f: u32) {
+        let on = self.locked(f);
+        let win = self.sf(f).map_or(0, |x| x.win);
+        sc.get(win).into_iter().for_each(|w| w.lock = on);
+    }
+
     fn leave(&mut self) {
         let f = core::mem::take(&mut self.over);
         if self.ob.contains_key(&f) {
@@ -1197,6 +1252,9 @@ impl Client {
         if old == to {
             return;
         }
+        if to == 0 {
+            self.down.clear();
+        }
         let n = self.tick();
         if self.ob.contains_key(&old) {
             self.keyboards(|k| Msg::new(k, 2).u(n).u(old));
@@ -1216,25 +1274,29 @@ impl Client {
         if self.focus == 0 {
             return;
         }
+        self.holds |= matches!(code, 16 | 17);
         let k = if down {
             let Some((k, m)) = key(code, char, mods) else { return };
             if self.mods != m {
                 let n = self.tick();
                 self.modify(n, m);
             }
-            self.down = Some((code, k));
+            // Un tasto tenuto lo ripete il programma da sé.
+            if self.down.contains(&(code, k)) {
+                return;
+            }
+            self.down.push((code, k));
             k
         } else {
-            match self.down.take() {
-                Some((c, k)) if c == code => k,
-                _ => return,
-            }
+            let Some(i) = self.down.iter().position(|d| d.0 == code) else { return };
+            self.down.remove(i).1
         };
         let n = self.tick();
         self.keyboards(|o| [n, ms, k, down as u32].iter().fold(Msg::new(o, 3), |a, &x| a.u(x)));
-        // Quando Ctrl torna su la scrivania non lo dice: un clic, dopo, sarebbe ancora con Ctrl.
-        if !down && self.mods != 0 {
-            self.modify(n, 0);
+        // Se di Ctrl che torna su la scrivania non dice niente, un clic, dopo, sarebbe ancora con Ctrl.
+        let m = if self.holds { (mods & 1) as u32 * SHIFT | (mods >> 1 & 1) as u32 * CTRL | (mods >> 2 & 1) as u32 * ALT } else { 0 };
+        if !down && self.mods != m {
+            self.modify(n, m);
         }
     }
 }

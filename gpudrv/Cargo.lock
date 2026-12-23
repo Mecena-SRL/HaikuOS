@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "h3d"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+]
+
+[[package]]
 name = "haiku-gpu"
 version = "0.1.0"
 
@@ -60,6 +67,7 @@ name = "haiku-gpudrv"
 version = "0.1.0"
 dependencies = [
  "blake2",
+ "h3d",
  "haiku-gpu",
  "haiku-nvgr",
  "haiku-virtio",
