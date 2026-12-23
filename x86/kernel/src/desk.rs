@@ -132,6 +132,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::update::set_fb(f);
     }
     haiku_desk::wifi::set(&crate::ar9271::HOOKS);
+    haiku_desk::bluetooth::set(&crate::btusb::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();
@@ -224,6 +225,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
     let mut last_in = 0u64;
+    // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
+    let mut foto: Option<crate::usbptp::Import> = None;
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
@@ -237,6 +240,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
             crate::ar9271::test();
+            crate::btusb::test();
         }
         crate::nasd::poll();
         crate::cpumk::organize();
@@ -378,12 +382,25 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
+                    foto = Some(crate::usbptp::Import::new());
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::library_read("Tables").and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);
                     console::puts(if t.is_empty() { "[tavoli] nuovi\n" } else { "[tavoli] ritrovati\n" });
                 }
+            }
+        }
+        // Una foto per giro: tra una e l'altra la scrivania ridisegna e legge l'ingresso.
+        if let Some(i) = foto.as_mut().filter(|_| !locked && now > last_in + 1_000_000) {
+            let gen = d.fs.gen;
+            let now_min = d.now_min();
+            if let Some((name, n)) = i.step(&mut d.fs, now_min) {
+                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini, solo per questa sessione"));
+            }
+            if d.fs.gen != gen {
+                d.invalidate();
+                moved = true;
             }
         }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega
@@ -500,6 +517,8 @@ const PERMS: &str = "/Library/Permissions";
 /// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
 const VPN: &str = "/Library/Vpn";
 const WIFI: &str = "/Library/Wifi";
+/// Dispositivi Bluetooth abbinati: del computer, perché la tastiera serve già all'accesso.
+const BLUETOOTH: &str = "/Library/Bluetooth";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
@@ -602,6 +621,9 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(WIFI) {
         haiku_desk::wifi::load(&t);
+    }
+    if let Some(t) = read_text(BLUETOOTH) {
+        haiku_desk::bluetooth::load(&t);
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -766,6 +788,10 @@ fn server_save(d: &mut Desk) {
     if let Some(t) = haiku_desk::vie::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
         console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
+    }
+    if let Some(t) = haiku_desk::bluetooth::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(BLUETOOTH, t.as_bytes());
+        console::puts(if ok { "[ok] bluetooth: dispositivi salvati\n" } else { "[avviso] bluetooth: dispositivi non salvati: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());

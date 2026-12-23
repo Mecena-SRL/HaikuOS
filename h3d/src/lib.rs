@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+pub mod formati;
 pub mod immagini;
+pub mod miscela;
+pub mod parola;
 pub mod programmi;
 pub mod quadro;

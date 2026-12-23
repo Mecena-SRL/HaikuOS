@@ -15,6 +15,7 @@ use alloc::{vec, vec::Vec};
 use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
 
 mod conti;
+mod figure;
 
 /// Un pezzo della memoria dell'app.
 #[derive(Clone, Copy)]
@@ -27,6 +28,21 @@ pub struct Memoria<'a> {
     pub lunga: U<'a>,
 }
 
+/// Quale di una fila di risorse: ciò che si sa già, e ciò che si sa solo mentre gira.
+#[derive(Clone, Copy, Default)]
+pub struct Quale<'a> {
+    pub fisso: u32,
+    pub mobile: Option<U<'a>>,
+}
+/// Chi descrive un'immagine o dice come leggerla (`h3d::immagini`): da che parola di `ferma`, e la sua parola più importante se si sa già.
+#[derive(Clone, Copy)]
+pub struct Figura<'a> {
+    pub ferma: Buf<'a>,
+    pub viva: Buf<'a>,
+    pub posto: U<'a>,
+    pub nota: Option<u32>,
+}
+
 /// Ciò che sta fuori dal programma: chi disegna o fa partire un calcolo sa dove si trova.
 pub trait Mondo<'a> {
     /// Un numero che entra: qui (`punto` 0), nel pixel accanto a destra o sinistra (1), sopra o sotto (2).
@@ -34,7 +50,9 @@ pub trait Mondo<'a> {
     /// Da che parte sono quei due pixel: 1 o -1.
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2];
     /// La memoria di una risorsa, la numero `quale` se sono tante.
-    fn memoria(&self, g: &'a Writer, r: &Risorsa, quale: Option<U<'a>>) -> Esito<Memoria<'a>>;
+    fn memoria(&self, g: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Memoria<'a>>;
+    fn immagine(&self, g: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>>;
+    fn lettore(&self, g: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>>;
     /// Le costanti che l'app dà col disegno.
     fn costanti(&self, g: &'a Writer) -> Esito<Memoria<'a>>;
     /// Per le app che vogliono memoria robusta: il byte di una parola che vale sempre zero, dove legge chi va oltre la fine di una
@@ -53,8 +71,14 @@ impl<'a> Mondo<'a> for Vuoto {
     fn accanto(&self, g: &'a Writer) -> [F<'a>; 2] {
         [g.k(0.0); 2]
     }
-    fn memoria(&self, g: &'a Writer, _: &Risorsa, _: Option<U<'a>>) -> Esito<Memoria<'a>> {
+    fn memoria(&self, g: &'a Writer, _: &Risorsa, _: Quale<'a>) -> Esito<Memoria<'a>> {
         self.costanti(g)
+    }
+    fn immagine(&self, g: &'a Writer, _: &Risorsa, _: Quale<'a>) -> Esito<Figura<'a>> {
+        Ok(Figura { ferma: g.buf(0), viva: g.buf(0), posto: g.k(0), nota: None })
+    }
+    fn lettore(&self, g: &'a Writer, r: &Risorsa, quale: Quale<'a>) -> Esito<Figura<'a>> {
+        self.immagine(g, r, quale)
     }
     fn costanti(&self, g: &'a Writer) -> Esito<Memoria<'a>> {
         Ok(Memoria { ferma: g.buf(0), viva: g.buf(0), da: g.k(0), lunga: g.k(0) })
@@ -110,6 +134,8 @@ struct Nota {
 enum Valore<'a> {
     Numeri(Vec<U<'a>>),
     Luogo(Luogo<'a>),
+    /// Un'immagine, un lettore, o tutti e due: che variabile, e quale della sua fila.
+    Figura([Option<(u32, Quale<'a>)>; 2]),
 }
 /// Dove punta un puntatore, e a che cosa.
 #[derive(Clone)]
@@ -125,7 +151,9 @@ enum Base<'a> {
     Divisa(u32, Option<U<'a>>),
     App(App<'a>),
     /// Una risorsa di cui non si è ancora scelto niente.
-    Risorsa(u32, Option<U<'a>>),
+    Risorsa(u32, Quale<'a>),
+    /// Un pixel di un'immagine: da che byte, e se c'è davvero.
+    Pixel(Buf<'a>, U<'a>, U<'a>),
 }
 #[derive(Clone, Copy)]
 struct App<'a> {
@@ -150,9 +178,11 @@ impl<'a> Valore<'a> {
     fn registri(&mut self) -> Vec<&mut U<'a>> {
         match self {
             Valore::Numeri(v) => v.iter_mut().collect(),
+            Valore::Figura(f) => f.iter_mut().flatten().filter_map(|f| f.1.mobile.as_mut()).collect(),
             Valore::Luogo(l) => match &mut l.base {
                 Base::Posti(_, v) => v.iter_mut().map(|v| &mut v.0).collect(),
-                Base::Divisa(_, g) | Base::Risorsa(_, g) => g.iter_mut().collect(),
+                Base::Divisa(_, g) | Base::Risorsa(_, Quale { mobile: g, .. }) => g.iter_mut().collect(),
+                Base::Pixel(_, byte, dentro) => vec![byte, dentro],
                 Base::App(a) => [&mut a.mem.da, &mut a.mem.lunga].into_iter().chain(&mut a.giu).collect(),
             },
         }
@@ -226,6 +256,8 @@ pub(crate) struct Giro<'a, 'p> {
     /// Il valore che si sta contando, e i nomi inventati per chi non ne ha.
     corrente: u32,
     nomi: u32,
+    /// L'ultima lettura di un'immagine che ha chiesto quanto cambia il punto, e la risposta: nei pixel accanto è la stessa.
+    cambiata: (u32, Option<[[F<'a>; 3]; 2]>),
 }
 
 /// I nomi dati alle variabili, dopo quelli dei valori (la specifica ne permette meno di così). Poi quelli inventati.
@@ -258,6 +290,7 @@ impl<'a, 'p> Giro<'a, 'p> {
             divisa: None,
             corrente: 0,
             nomi: INVENTATI,
+            cambiata: (0, None),
         }
     }
 

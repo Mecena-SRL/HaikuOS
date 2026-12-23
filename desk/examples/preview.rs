@@ -3839,6 +3839,47 @@ fn main() {
         shot(&mut d, &dir, "wifi_aereo");
         haiku_desk::wifi::accendi(true);
     }
+    // Impostazioni › Bluetooth con una radio finta: ogni stato del pannello.
+    if want("bluetooth") {
+        use haiku_desk::bluetooth::{Cosa, Dispositivo, Passo, Radio, Stato};
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static FASE: AtomicU32 = AtomicU32::new(0);
+        fn d1(n: u8, nome: &str, cosa: Cosa, collegato: bool, batteria: Option<u8>, da_rifare: bool) -> Dispositivo {
+            Dispositivo { id: [n; 6], nome: nome.into(), cosa, collegato, batteria, da_rifare }
+        }
+        static RADIO: Radio = Radio {
+            stato: || {
+                let f = FASE.load(Relaxed);
+                let vicini = vec![d1(4, "Tastiera Pebble", Cosa::Tastiera, false, None, false), d1(5, "MX Anywhere", Cosa::Ingresso, false, None, false), d1(6, "Cuffie di Ada", Cosa::Altro, false, None, false)];
+                let passo = [Passo::Scrivi(482913), Passo::Confronta(7042), Passo::Fallito("il codice non è giusto"), Passo::Fatto].get((f as usize).wrapping_sub(3));
+                let abbinati = vec![d1(1, "Mouse dello studio", Cosa::Mouse, true, Some(77), false), d1(2, "Tastiera del soggiorno", Cosa::Tastiera, false, None, f == 1)];
+                (f != 9).then(|| Stato { cerca: f == 1, abbinati: if f == 0 { vec![] } else { abbinati }, vicini: if f < 2 { vec![] } else { vicini }, abbina: passo.map(|p| ("Tastiera Pebble".into(), *p)) })
+            },
+            accendi: |_| {},
+            cerca: || {},
+            abbina: |_| {},
+            rispondi: |_| {},
+            dimentica: |_| {},
+            chiavi: || vec![],
+            cambiate: || false,
+            ricorda: |_| {},
+        };
+        haiku_desk::bluetooth::set(&RADIO);
+        let mut d = new(10);
+        haiku_desk::setup::finish();
+        let id = d.open(AppKind::Settings, None);
+        shot(&mut d, &dir, "bt_categorie");
+        let st = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        haiku_desk::apps::settings::open_pane(st, haiku_desk::apps::settings::Pane::Bluetooth);
+        for (f, n) in [(0, "bt_vuoto"), (1, "bt_cerca"), (2, "bt_trovati"), (3, "bt_scrivi"), (4, "bt_confronta"), (5, "bt_fallito"), (6, "bt_fatto"), (9, "bt_assente")] {
+            FASE.store(f, Relaxed);
+            shot(&mut d, &dir, n);
+        }
+        FASE.store(2, Relaxed);
+        haiku_desk::bluetooth::accendi(false);
+        shot(&mut d, &dir, "bt_spento");
+        haiku_desk::bluetooth::accendi(true);
+    }
     if want("settings") {
         // Impostazioni come KDE: primo avvio (passo Atmosfera), categorie, Scelte rapide, Cerca che
         // porta alla voce, frecce, Evidenzia le modifiche.

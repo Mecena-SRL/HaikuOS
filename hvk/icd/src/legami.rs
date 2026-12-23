@@ -14,6 +14,8 @@ pub struct Legame {
     pub da: u32,
     /// Quale spostamento, fra quelli del gruppo.
     pub mobile: Option<u32>,
+    /// I lettori scelti una volta per tutte: da che parola comincia ognuno.
+    fissi: Vec<u32>,
 }
 /// Com'è fatto un gruppo.
 pub struct Strato {
@@ -31,7 +33,9 @@ unsafe fn strato(i: &VkDescriptorSetLayoutCreateInfo) -> Strato {
     tutti.sort_by_key(|b| b.binding);
     for b in tutti {
         let mobile = matches!(b.descriptorType, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC | VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
-        let l = Legame { da: s.parole, mobile: mobile.then_some(s.mobili) };
+        let legge = matches!(b.descriptorType, VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+        let fissi = if legge { fila(b.pImmutableSamplers, b.descriptorCount) } else { &[] };
+        let l = Legame { da: s.parole, mobile: mobile.then_some(s.mobili), fissi: fissi.iter().map(|s| *di::<u32>(*s)).collect() };
         s.parole += b.descriptorCount * DESCRITTORE;
         s.mobili += if mobile { b.descriptorCount } else { 0 };
         s.legami.insert(b.binding, l);
@@ -127,7 +131,11 @@ pub unsafe extern "system" fn vkAllocateDescriptorSets(d: VkDevice, i: *const Vk
         };
         // Un descrittore mai scritto non porta da nessuna parte.
         let v2 = di::<Gruppo>(v);
-        di::<Dispositivo>(d as u64).parole(v2.da, v2.parole).fill(0);
+        let parole = di::<Dispositivo>(d as u64).parole(v2.da, v2.parole);
+        parole.fill(0);
+        for l in v2.strato.legami.values() {
+            l.fissi.iter().enumerate().for_each(|(k, s)| parole[l.da as usize + k * DESCRITTORE as usize + 2] = *s);
+        }
         *g.add(k) = v;
     }
     VK_SUCCESS
@@ -153,6 +161,16 @@ unsafe fn scrivi(d: &Dispositivo, g: &Gruppo, legame: u32, da: u32, n: u32, tipo
                 let i = &*(q as *const VkDescriptorBufferInfo);
                 let (da, lungo) = if i.buffer == 0 { (0, 0) } else { (di::<Buffer>(i.buffer).da + i.offset, di::<Buffer>(i.buffer).resto(i.offset, i.range)) };
                 p[..2].copy_from_slice(&[da as u32, lungo as u32]);
+            }
+            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => p[0] = (q as *const VkBufferView).as_ref().filter(|v| **v != 0).map_or(0, |v| *di::<u32>(*v)),
+            VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER | VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE | VK_DESCRIPTOR_TYPE_STORAGE_IMAGE | VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT => {
+                let i = &*(q as *const VkDescriptorImageInfo);
+                if tipo != VK_DESCRIPTOR_TYPE_SAMPLER {
+                    p[0] = if i.imageView == 0 { 0 } else { *di::<u32>(i.imageView) };
+                }
+                if matches!(tipo, VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) && l.fissi.is_empty() {
+                    p[2] = if i.sampler == 0 { 0 } else { *di::<u32>(i.sampler) };
+                }
             }
             _ => crate::dire(|| format!("descrittore di tipo {tipo}")),
         }

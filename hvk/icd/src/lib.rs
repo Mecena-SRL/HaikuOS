@@ -3,9 +3,11 @@
 //! Le funzioni hanno il nome che hanno nella specifica e stanno nel modulo di ciò che toccano; la tabella che le elenca la scrive
 //! `vk.py`. Le maniglie che l'app riceve sono indirizzi di oggetti nostri. Che siano ancora vivi, che i puntatori siano buoni e che due
 //! fili non tocchino insieme la stessa cosa lo promette l'app: è la regola di Vulkan, e vale per ogni `unsafe` di questa libreria.
-#![allow(non_snake_case, clippy::missing_safety_doc, clippy::too_many_arguments, clippy::not_unsafe_ptr_arg_deref)]
+#![allow(non_snake_case, clippy::missing_safety_doc, clippy::too_many_arguments, clippy::not_unsafe_ptr_arg_deref, clippy::precedence)]
 mod coda;
 mod comandi;
+mod copie;
+mod immagini;
 mod istanza;
 mod lavoro;
 mod legami;

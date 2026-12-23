@@ -1,6 +1,7 @@
-//! Le schede AMD Navi 10, 12 e 14, compresa quella del MacBook Pro 16" (docs/gpu-amd.md): microkernel di
-//! risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è `haiku_gpudrv::amd`, e da lì in poi
-//! è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera: QEMU non ne imita nessuna.
+//! Le GPU AMD delle due prime generazioni RDNA: Radeon RX 5000 e 6000, MacBook Pro 16", Steam Deck, Ryzen
+//! (docs/gpu-amd.md): microkernel di risorsa `gpu-amd`. Qui solo PCI, registri e firmware; il driver è
+//! `haiku_gpudrv::amd`, e da lì in poi è una scheda come le altre (`gpus.rs`). Mai provato su una scheda vera:
+//! QEMU non ne imita nessuna.
 
 use alloc::{boxed::Box, format, vec::Vec};
 use core::cell::OnceCell;

@@ -53,8 +53,8 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
     let mut usages = [0u16; 8];
     let mut nusages = 0usize;
     // Bit correnti per ogni (report id, tipo): input, output e feature hanno posizioni separate
-    // (HID 1.11, 6.2.2.5). Fino a 8 combinazioni distinte.
-    let mut bits = [(0u8, 0u8, 0u32); 8];
+    // (HID 1.11, 6.2.2.5). Fino a 16 combinazioni distinte.
+    let mut bits = [(0u8, 0u8, 0u32); 16];
     let mut nbits = 0usize;
     let mut n = 0usize;
     let mut i = 0usize;
