@@ -5,6 +5,7 @@ mod note;
 mod suona;
 pub mod suoni;
 mod vista;
+mod vivo;
 
 use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::banco;
@@ -48,6 +49,7 @@ const STACCATE: u16 = 4224;
 const SCALA: u16 = 4225;
 const OTTAVA_SU: u16 = 4226;
 const OTTAVA_GIU: u16 = 4227;
+const VIVO: u16 = 4228;
 /// Da qui in poi, uno per voce: griglia delle note, traccia nuova, aggancio, tonalità, suono, traccia in trasparenza.
 const GRIGLIA: u16 = 4230;
 const NUOVA: u16 = 4240;
@@ -92,6 +94,8 @@ enum Zona {
     Forza,
     /// La forza delle note scelte, nel pannello di lato.
     ForzaScelte,
+    /// Un tasto disegnato: di che traccia, e che nota.
+    Tasto(usize, u8),
 }
 
 /// Che cosa sta facendo la mano.
@@ -113,6 +117,8 @@ enum Gesto {
     /// Una mossa sulle note scelte: `i` è quella sotto la mano, `nuova` se è appena nata.
     Nota { m: Mossa, x: i32, y: i32, i: usize, copia: bool, nuova: bool, vivo: bool },
     LazoNote { x: i32, y: i32, x1: i32, y1: i32 },
+    /// Il puntatore che suona i tasti disegnati.
+    Dito,
 }
 
 pub struct Diapason {
@@ -132,6 +138,7 @@ pub struct Diapason {
     motore: suona::Motore,
     suoni: suoni::Suoni,
     rullo: note::Rullo,
+    dita: vivo::Dita,
     prima: u32,
     /// Punti per battuta (in 1/64), primo tick che si vede, quanto si è scesi.
     zoom: i32,
@@ -164,7 +171,7 @@ impl Diapason {
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
-            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), rullo: note::Rullo::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
+            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
         };
         d.song.click = false;
@@ -445,7 +452,7 @@ impl App for Diapason {
         self.song = if k == 1 { vento::brano() } else { suite::diapason::gen::template(nome) };
         self.nome = nome.into();
         self.adattato = false;
-        self.motore = suona::Motore::default();
+        (self.motore, self.dita) = (suona::Motore::default(), vivo::Dita::default());
         self.forme.get_mut().clear();
     }
     fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &crate::theme::Theme) {
@@ -480,7 +487,11 @@ impl App for Diapason {
         self.chiede.take()
     }
 
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        // Senza la tastiera non si saprebbe quando un tasto torna su.
+        if !focus {
+            self.lascia();
+        }
         self.notte = cx.th.dark;
         self.area = r;
         self.disegna(cx, p, r);
@@ -490,7 +501,7 @@ impl App for Diapason {
         let Some((r, z)) = self.zona(x, y) else { return };
         // I tasti vanno dove si è premuto per ultimo: ai pezzi o alle note. Il pannello di lato non cambia niente.
         let sotto = matches!(z, Zona::Accordi | Zona::Rullo | Zona::Nota(_) | Zona::Forza | Zona::Penna(_) | Zona::Griglia | Zona::Velo);
-        if x < self.corsie.r() {
+        if x < self.corsie.r() && !matches!(z, Zona::Tasto(..)) {
             self.rullo.fuoco = sotto;
         }
         match z {
@@ -581,6 +592,10 @@ impl App for Diapason {
                 self.gesto = Gesto::Lazo { x, y, x1: x, y1: y };
             }
             Zona::Scorri => self.gesto = Gesto::Scorri(x, self.x0),
+            Zona::Tasto(..) => {
+                self.gesto = Gesto::Dito;
+                self.tocca_tasto(x, y);
+            }
             _ => self.fai(cx, z, r),
         }
     }
@@ -588,6 +603,7 @@ impl App for Diapason {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         match self.gesto {
             Gesto::No => {}
+            Gesto::Dito => self.tocca_tasto(x, y),
             Gesto::Nota { .. } | Gesto::LazoNote { .. } => self.tira_note(x, y),
             Gesto::Testina if self.rullo.fuoco => self.giu_note(Zona::Accordi, x, y, 1, Mods::NONE),
             Gesto::Testina => {
@@ -628,6 +644,7 @@ impl App for Diapason {
     }
 
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.tocca(0, None);
         match core::mem::replace(&mut self.gesto, Gesto::No) {
             Gesto::Tira(..) | Gesto::Volume(..) => {
                 if self.fatte.last() == Some(&self.song) {
@@ -684,11 +701,11 @@ impl App for Diapason {
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {
-        m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char(c) if "zyxcvad+-=".contains(c.to_ascii_lowercase()))
+        m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char(c) if "zyxcvadk+-=".contains(c.to_ascii_lowercase()))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let k = if let Key::Char(c) = k { Key::Char(c.to_ascii_lowercase()) } else { k };
-        if self.gesto == Gesto::No && self.tasto_note(k, m) {
+        if self.gesto == Gesto::No && (self.tasto_vivo(k, m) || self.tasto_note(k, m)) {
             return true;
         }
         let id = match k {
@@ -700,6 +717,7 @@ impl App for Diapason {
             Key::Char('v') if m.cmd() => INCOLLA,
             Key::Char('d') if m.cmd() => DOPPIA,
             Key::Char('a') if m.cmd() => TUTTI,
+            Key::Char('k') if m.cmd() => VIVO,
             Key::Char('+' | '=') => PIU,
             Key::Char('-') => MENO,
             _ if m.cmd() || m.alt => return false,
@@ -745,6 +763,12 @@ impl App for Diapason {
         true
     }
 
+    fn su(&mut self, _cx: &mut Ctx, k: Option<Key>, _m: Mods) {
+        if let Some(Key::Char(c)) = k {
+            self.tasto_su(c);
+        }
+    }
+
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let dt = cx.now_ms.wrapping_sub(self.prima).min(500);
         self.prima = cx.now_ms;
@@ -752,9 +776,10 @@ impl App for Diapason {
         if arriva && self.suoni.passo(dt) {
             self.motore.riprova();
         }
-        let apre = self.motore.prepara(&self.song, &mut self.suoni);
+        let apre = self.motore.prepara(&self.song, self.intero(), &mut self.suoni);
+        let vivo = self.passo_vivo(cx.tiene);
         if !self.motore.suona() {
-            return arriva || apre;
+            return arriva || apre || vivo;
         }
         // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.
         if let Gesto::Volume(..) | Gesto::Tira(..) = self.gesto {
@@ -784,6 +809,7 @@ impl App for Diapason {
             ("Brano", vec![
                 MenuItem::new(if self.motore.suona() { "Ferma" } else { "Riproduci" }, "Spazio", SUONA), MenuItem::new("Torna all'inizio", "Invio", INIZIO),
                 MenuItem::new("Ripeti il ciclo", "C", CICLO).on(c.cycle_on), MenuItem::new("Metronomo", "K", METRONOMO).on(c.click), MenuItem::sep(),
+                MenuItem::new("Suona dal vivo", "Ctrl+K", VIVO).enabled(!c.tracks.is_empty()).on(self.dita.su),
                 MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()),
             ]),
             ("Note", self.menu_note()),
@@ -870,6 +896,7 @@ impl App for Diapason {
             ADATTA => self.adatta(),
             PIU | MENO => self.ingrandisci(id == PIU, self.x_di(self.testina).clamp(self.corsie.x, self.corsie.r())),
             LATO => self.lato ^= true,
+            VIVO => self.dal_vivo(!self.dita.su),
             NOTE => (self.rullo.su, self.rullo.fuoco) = (!self.rullo.su, !self.rullo.su),
             ATEMPO..=OTTAVA_GIU => self.verbo_note(id),
             GRIGLIA..NUOVA => self.rullo.griglia = ((id - GRIGLIA) as usize).min(note::GRIGLIE.len() - 1),

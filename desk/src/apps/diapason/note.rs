@@ -71,7 +71,7 @@ impl Diapason {
         q
     }
     fn ritmo(&self, q: Pezzo) -> bool {
-        self.song.tracks.get(q.0).is_some_and(|t| t.kind == Suona::Drummer || t.patch().cat == 7)
+        self.a_colpi(q.0)
     }
     /// Le note del pezzo dopo la mossa `m`, e quelle scelte: copiando sono le copie.
     fn dopo(&self, q: Pezzo, m: Mossa, copia: bool) -> (Vec<Note>, Vec<usize>) {
@@ -297,11 +297,13 @@ impl Diapason {
         }
 
         // I tasti, o i nomi dei tamburi; quelli che suonano adesso si accendono.
-        let (bianco, nero) = if b.notte { (rgb(0xD9DCE0), rgb(0x17191C)) } else { (rgb(0xFFFFFF), rgb(0x2A2E33)) };
+        let (bianco, nero) = vivo::avorio(b);
         p.fill(Rect::new(r.x, a.y, tasti, a.h), if ritmo { b.carta } else { bianco });
         for k in giu..=su {
             let z = Rect::new(r.x, self.ny(ritmo, k), tasti, alta);
             let acceso = accesi.contains(&k);
+            // Si toccano, e si sentono.
+            zone.push((z.intersect(&Rect::new(r.x, a.y, tasti, a.h)), Zona::Tasto(q.0, if ritmo { RITMO[k as usize].0 } else { k as u8 })));
             if ritmo {
                 b.testo(p, Rect::new(z.x + 16, z.y, z.w - 22, z.h), 0, RITMO[k as usize].1, if acceso { c } else { b.ink2 }, acceso);
                 continue;
@@ -401,6 +403,7 @@ impl Diapason {
                     l.scelte = vec![i];
                 }
                 (l.lunga, l.forza) = (v[i].len, v[i].vel);
+                self.tocca(q.0, Some((v[i].key, v[i].vel)));
                 self.gesto = match self.bordo_nota(q, i, x) {
                     Some(da) => nota(Mossa::Bordo { da, dt: 0 }, false, false, i),
                     None => nota(Mossa::Sposta { dt: 0, su: 0, ritmo }, m.alt, false, i),
@@ -416,6 +419,7 @@ impl Diapason {
                 w.push(Note::new(t, (lunga as i64).min(len as i64 - t), key as i64, self.rullo.forza as i64));
                 let i = w.len() - 1;
                 self.riscrivi(q, w, vec![i]);
+                self.tocca(q.0, Some((key, self.rullo.forza)));
                 self.gesto = nota(Mossa::Bordo { da: false, dt: 0 }, false, true, i);
             }
             Zona::Rullo => {
@@ -483,6 +487,11 @@ impl Diapason {
                     m => m,
                 };
                 self.gesto = Gesto::Nota { m, x: x0, y: y0, i, copia, nuova, vivo };
+                // Salendo e scendendo si sente dove si va.
+                if let (Mossa::Sposta { .. }, Some(k)) = (m, self.rullo.scelte.iter().position(|&k| k == i)) {
+                    let (v, s) = self.adesso(q);
+                    self.tocca(q.0, s.get(k).and_then(|&k| v.get(k)).map(|n| (n.key, n.vel)));
+                }
             }
             _ => {}
         }
