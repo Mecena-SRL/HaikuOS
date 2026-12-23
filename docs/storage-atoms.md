@@ -12,7 +12,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 
 ## 2. Atomi (crate `blk/`, `haiku-blk`)
 
-`no_std`, senza heap, solo interi. 52 test sull'host: `cd blk && cargo test`.
+`no_std`, senza heap, solo interi. 53 test sull'host: `cd blk && cargo test`.
 
 | Atomo | File | Cosa fa | Chi lo usa |
 |---|---|---|---|
@@ -109,6 +109,19 @@ Regola: **non si torna mai al chiamante con richieste in volo.** Il controller p
 - Un disco fuori servizio torna solo al riavvio.
 
 Prova: `x86/scripts/test-disk-recovery.sh` (circa 45 s), per NVMe e AHCI: disco che tace e torna, disco morto, settore con errore di I/O.
+
+## 4e. Sospensione e spegnimento
+
+In S3 i dischi perdono corrente: indirizzi, code e stato. Un comando mandato senza riaccenderli può perfino sembrare riuscito e restituire dati sbagliati (visto in QEMU su AHCI).
+
+- **Prima** (S3, S5, riavvio), `blkdev::sleep()`:
+  - NVMe: notifica di spegnimento (CC.SHN) a tutti i controller insieme, poi si aspetta CSTS.SHST. Il disco svuota la cache da sé.
+  - AHCI: FLUSH CACHE EXT, poi STANDBY IMMEDIATE (testine a riposo).
+  - Al massimo 5 s per passo. Un disco che non conferma dà un avviso, non blocca lo spegnimento.
+- **Dopo**, al primo uso: il driver vede di aver perso corrente (`Recover::stale`), rimette comando e BAR e azzera il controller. Se non riparte va fuori servizio. Nessuna chiamata al risveglio: vale anche se la sospensione fallisce.
+- IDE: ogni scrittura svuota già la cache.
+
+Prova: `test-s3.sh` sospende con un disco NVMe e uno SATA, poi scrive, rilegge e verifica. Bridge PCI e dischi reali dopo S3: **da verificare**.
 
 ## 5. Manopole nel profilo
 

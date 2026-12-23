@@ -530,6 +530,7 @@ pub extern "C" fn kmain() -> ! {
                 #[cfg(not(feature = "audio-test"))]
                 sleep();
                 microcode::report(cores);
+                blkdev::selftest(); // i dischi, dopo che hanno perso corrente
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
                 console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
