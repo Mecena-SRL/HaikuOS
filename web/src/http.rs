@@ -375,19 +375,14 @@ impl ResponseParser {
     }
 
     fn status_line(&mut self, line: &[u8]) -> Result<(), HttpError> {
-        let s = core::str::from_utf8(line).map_err(|_| HttpError::BadStatusLine)?;
-        let rest = s.strip_prefix("HTTP/").ok_or(HttpError::BadStatusLine)?;
-        let b = rest.as_bytes();
-        if b.len() < 7 || !b[0].is_ascii_digit() || b[1] != b'.' || !b[2].is_ascii_digit() || b[3] != b' ' {
+        let b = line.strip_prefix(b"HTTP/").ok_or(HttpError::BadStatusLine)?;
+        let digit = |i: usize| b.get(i).filter(|c| c.is_ascii_digit()).map(|c| c - b'0').ok_or(HttpError::BadStatusLine);
+        if b.get(1) != Some(&b'.') || b.get(3) != Some(&b' ') || b.get(7).is_some_and(|c| *c != b' ') {
             return Err(HttpError::BadStatusLine);
         }
-        self.version = (b[0] - b'0', b[2] - b'0');
-        let code = &rest[4..7];
-        if !code.bytes().all(|c| c.is_ascii_digit()) || (b.len() > 7 && b[7] != b' ') {
-            return Err(HttpError::BadStatusLine);
-        }
-        self.status = code.parse().map_err(|_| HttpError::BadStatusLine)?;
-        self.reason = rest.get(8..).unwrap_or("").to_string();
+        self.version = (digit(0)?, digit(2)?);
+        self.status = digit(4)? as u16 * 100 + digit(5)? as u16 * 10 + digit(6)? as u16;
+        self.reason = String::from_utf8_lossy(b.get(8..).unwrap_or_default()).into();
         Ok(())
     }
 

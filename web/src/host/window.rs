@@ -599,7 +599,8 @@ pub static TOOLS: &[Def] = &[
     Def("parse", 2, |it, _, a| {
         let (s, xml) = (it.arg_str(a, 0)?, truthy(arg(a, 1)));
         it.fits(s.units() * 8)?;
-        let mut tmp = crate::html::parse_within(s.as_str(), false, it.limit().free);
+        let (mut tmp, work) = crate::html::read(s.as_str(), false, it.limit().free);
+        it.host.doc.toil(work);
         if tmp.short {
             it.stop(FULL)?;
         }

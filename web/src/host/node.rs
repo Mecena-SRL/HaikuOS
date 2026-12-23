@@ -170,8 +170,8 @@ pub fn fragment(doc: &mut Document, html: &str, ctx: Option<&Element>, free: Fre
         },
         None => ("<body>", "body"),
     };
-    doc.toil(html.len() / 4);
-    let mut tmp = crate::html::parse_within(&format!("{pre}{html}"), true, free);
+    let (mut tmp, work) = crate::html::read(&format!("{pre}{html}"), true, free);
+    doc.toil(work);
     if tmp.short {
         return None;
     }
@@ -482,6 +482,7 @@ impl Interp {
             return;
         }
         let i = before.map_or(self.host.doc.children(p).len(), |b| self.host.place(b));
+        self.host.doc.toil((self.host.doc.children(p).len() - i) / 64);
         let prev = i.checked_sub(1).map(|i| self.host.doc.children(p)[i]);
         self.host.doc.nodes[p].children.splice(i..i, v.iter().copied());
         for (j, n) in v.iter().enumerate() {
@@ -511,6 +512,7 @@ impl Interp {
     pub fn detach(&mut self, n: NodeId) {
         let Some(p) = self.host.doc.parent(n) else { return };
         let i = self.host.place(n);
+        self.host.doc.toil((self.host.doc.children(p).len() - i) / 64);
         let kids = &mut self.host.doc.nodes[p].children;
         kids.remove(i);
         let (prev, next) = (i.checked_sub(1).map(|i| kids[i]), kids.get(i).copied());

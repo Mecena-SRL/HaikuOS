@@ -98,6 +98,8 @@ static PAGINE: haiku_desk::apps::web::Motore = haiku_desk::apps::web::Motore {
         it.rng = crate::rng::u64() | 1;
         it.host.random = Some(crate::rng::fill);
         it.set_stack(3 << 20);
+        // nell'emulatore delle prove, decine di volte più lento, gli script si fermano solo a passi
+        it.time = (!cfg!(feature = "web-test")).then_some(PAGINE.ora);
     },
     libera: crate::mem::heap_counter,
 };

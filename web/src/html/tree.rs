@@ -12,7 +12,6 @@ use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::mem::{Free, EACH};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
 /// Più in fondo di così gli elementi diventano fratelli, come in Chromium.
 const DEEP: usize = 512;
@@ -20,8 +19,8 @@ const DEEP: usize = 512;
 const OPEN: usize = 1024;
 /// Elementi di formattazione che si riaprono in ogni paragrafo.
 const AGAIN: usize = 256;
-/// Passi nelle pile: una pagina fatta apposta ne chiede il quadrato della sua lunghezza.
-const WORK: usize = 1 << 29;
+/// Passi nelle pile (di pochi nanosecondi): una pagina fatta apposta ne chiede il quadrato della sua lunghezza.
+const WORK: i64 = 1 << 28;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -68,10 +67,15 @@ pub fn parse_live(input: &str) -> Document {
 
 /// Come [`parse`] o [`parse_live`], finché c'è memoria: una pagina che non ci sta resta a metà (`Document::short`).
 pub fn parse_within(input: &str, scripts: bool, free: Free) -> Document {
+    read(input, scripts, free).0
+}
+
+/// Come [`parse_within`], e quanto lavoro è costato (per il conto dello script che lo chiede).
+pub(crate) fn read(input: &str, scripts: bool, free: Free) -> (Document, usize) {
     let mut b = Builder::new(input);
     (b.scripts, b.free) = (scripts, free);
     b.run();
-    b.doc
+    (b.doc, input.len() / 4 + b.work)
 }
 
 /// Come [`parse`], restituendo anche il numero di errori di costruzione dell'albero.
@@ -101,7 +105,8 @@ struct Builder<'a> {
     /// Gli script della pagina partiranno.
     scripts: bool,
     free: Free,
-    work: Cell<usize>,
+    /// Il lavoro fatto, in passi di script.
+    work: usize,
 }
 
 // --- Categorie di elementi ---------------------------------------------------------------------
@@ -269,12 +274,12 @@ impl<'a> Builder<'a> {
             stopped: false,
             scripts: false,
             free: Free::default(),
-            work: Cell::new(0),
+            work: 0,
         }
     }
 
     fn run(&mut self) {
-        while !self.stopped && self.work.get() < WORK {
+        while !self.stopped && self.doc.fuel.get() > -WORK {
             self.tok.allow_cdata = self.adjusted_current().map_or(false, |n| self.ns(n) != Namespace::Html);
             let t = self.tok.next_token();
             if self.skip_lf {
@@ -292,6 +297,7 @@ impl<'a> Builder<'a> {
                 break;
             }
         }
+        self.work = self.doc.fuel.replace(0).unsigned_abs() as usize / 16;
     }
 
     fn err(&mut self) {
@@ -299,7 +305,7 @@ impl<'a> Builder<'a> {
     }
 
     fn spend(&self, n: usize) {
-        self.work.set(self.work.get() + n);
+        self.doc.toil(n);
     }
 
     // --- Accesso ai nodi ----------------------------------------------------------------------
@@ -327,7 +333,7 @@ impl<'a> Builder<'a> {
     fn is_special(&self, n: NodeId) -> bool {
         let e = self.el(n);
         match e.ns {
-            Namespace::Html => SPECIAL.contains(&e.name.as_str()),
+            Namespace::Html => SPECIAL.binary_search(&e.name.as_str()).is_ok(),
             Namespace::MathMl => matches!(e.name.as_str(), "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
             Namespace::Svg => matches!(e.name.as_str(), "foreignObject" | "desc" | "title"),
         }
@@ -353,6 +359,7 @@ impl<'a> Builder<'a> {
     }
 
     fn in_open(&self, name: &str) -> bool {
+        self.spend(self.open.len());
         self.open.iter().any(|&n| self.is_html(n, name))
     }
 
@@ -405,6 +412,7 @@ impl<'a> Builder<'a> {
     fn insertion_place(&self, override_target: Option<NodeId>) -> (NodeId, Option<NodeId>) {
         let target = override_target.unwrap_or_else(|| self.cur());
         let (parent, before) = if self.foster && self.is_html_in(target, &["table", "tbody", "tfoot", "thead", "tr"]) {
+            self.spend(self.open.len() * 2);
             let last_template = self.open.iter().rposition(|&n| self.is_html(n, "template"));
             let last_table = self.open.iter().rposition(|&n| self.is_html(n, "table"));
             match (last_template, last_table) {
@@ -611,6 +619,7 @@ impl<'a> Builder<'a> {
             return true;
         }
         for _outer in 0..8 {
+            self.spend(self.open.len());
             // Elemento di formattazione: l'ultimo con quel nome dopo l'ultimo marcatore.
             let mut fe_idx = None;
             for (i, e) in self.afe.iter().enumerate().rev() {
@@ -1533,6 +1542,7 @@ impl<'a> Builder<'a> {
 
     fn any_other_end_tag(&mut self, name: &str) {
         for i in (0..self.open.len()).rev() {
+            self.spend(8);
             let node = self.open[i];
             if self.is_html(node, name) {
                 self.generate_implied_end_tags(Some(name));
