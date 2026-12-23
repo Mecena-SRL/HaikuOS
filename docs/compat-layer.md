@@ -397,7 +397,8 @@ di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed �
 
 **I menu nella barra** passano da un'estensione nostra di Wayland, `haiku_menu_v1` (`Ob::Menus` in `cushion/src/wayland.rs`): il programma manda le voci
 (una riga ciascuna, come `Item::all` in `screen.rs`), la scrivania le mostra e dice quale si sceglie. La può usare qualunque programma Wayland.
-Su un altro compositore la barra resta in cima alla finestra. **Una finestra che chiede più posto di quello che c'è** (`Window.least`) si vede tutta, un po'
+Su un altro compositore la barra resta in cima alla finestra. Un menu dentro il menu (Tools › Line) si apre di fianco
+(`rami` in `desk/src/desk.rs`; sugli schermi stretti le sue voci stanno in fila), anche per i programmi Windows. **Una finestra che chiede più posto di quello che c'è** (`Window.least`) si vede tutta, un po'
 più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale anche per le app Linux.
 
 **Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,

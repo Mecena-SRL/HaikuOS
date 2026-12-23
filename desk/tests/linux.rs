@@ -558,14 +558,20 @@ fn finestra_mac() {
     let voci = |v: &[MenuItem]| v.iter().map(|x| format!("{}{}{} {}", if x.checked { "✓" } else { "" }, if x.enabled { "" } else { "-" }, x.label, x.key)).collect::<Vec<_>>().join("|");
     let menu = |t: &mut T| { let a = t.0.app_of(id).unwrap(); (voci(&a.menu_nome().unwrap()), a.menus(&Default::default()).iter().map(|(n, v)| format!("{n}: {}", voci(v))).collect::<Vec<_>>()) };
     assert_eq!(menu(&mut t), ("Informazioni su Comandi |- |Esci da Comandi Ctrl Q".into(), vec!["Vista: Griglia Ctrl G|-Di nessuno |Zoom › Doppio Ctrl Maiusc D".into()]));
-    let barra = |t: &mut T, n: &str| { let r = t.0.isola_view().into_iter().find(|v| v.1 == n).unwrap().0; clic(t, (r.cx(), r.cy()), false); schermo(t); };
+    let barra = |t: &mut T, n: &str| {
+        if t.0.isola_view().iter().all(|v| v.1 != n) {
+            let r = t.0.freccia_isola();
+            clic(t, (r.cx(), r.cy()), false);
+        }
+        let r = t.0.isola_view().into_iter().find(|v| v.1 == n).unwrap().0;
+        clic(t, (r.cx(), r.cy()), false);
+        schermo(t);
+    };
     let voce = |t: &mut T, i| { let r = t.0.menu_rect_of(i); clic(t, (r.cx(), r.cy()), false); schermo(t); };
     barra(&mut t, "");
     assert_eq!(t.0.isola_view().iter().map(|v| &v.1[..]).collect::<Vec<_>>(), ["", "Vista"]);
     voce(&mut t, 0);
     titolo(&mut t, "voce Informazioni su Comandi 1");
-    let r = t.0.freccia_isola();
-    clic(&mut t, (r.cx(), r.cy()), false);
     barra(&mut t, "Vista");
     voce(&mut t, 0);
     titolo(&mut t, "voce Griglia 1");
@@ -573,6 +579,22 @@ fn finestra_mac() {
     t.0.key(Key::Char('g'), Mods { ctrl: true, ..Mods::NONE });
     schermo(&mut t);
     titolo(&mut t, "voce Griglia 0");
+    // Un menu dentro il menu si apre di fianco: col puntatore, poi coi tasti.
+    let righe = |t: &mut T| t.0.menu_view().into_iter().map(|v| v.1).collect::<Vec<_>>();
+    barra(&mut t, "Vista");
+    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom"]);
+    let r = t.0.menu_rect_of(2);
+    t.0.pointer(r.cx(), r.cy());
+    assert_eq!(righe(&mut t), ["Griglia", "-", "Zoom", "Doppio"]);
+    let r = t.0.menu_view()[3].0;
+    clic(&mut t, (r.cx(), r.cy()), false);
+    schermo(&mut t);
+    titolo(&mut t, "voce Doppio 1");
+    barra(&mut t, "Vista");
+    for k in [Key::Down, Key::Down, Key::Right, Key::Left, Key::Right, Key::Enter] {
+        tasto(&mut t, k);
+    }
+    titolo(&mut t, "voce Doppio 0");
     premi(&mut t, 30, 79);
     titolo(&mut t, "Ricorda la scelta 0");
     premi(&mut t, 250, 113);
@@ -1221,7 +1243,7 @@ fn menu_windows() {
     assert_eq!(titoli(&mut t), ["comando 100 da 1"]);
     // Il tasto destro: si sceglie con la tastiera, o si chiude e basta.
     let f = t.0.frame_of(id).unwrap();
-    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
+    for (tasti, detto) in [(&[Key::Down, Key::Down, Key::Right, Key::Down, Key::Enter][..], "Grande 311 8"), (&[Key::Esc], "niente 0 0")] {
         clic(&mut t, (f.cx(), f.cy()), true);
         schermo(&mut t);
         tasti.iter().for_each(|&k| t.0.key(k, Mods::NONE));
@@ -1469,7 +1491,7 @@ fn gira(t: &mut T, ms: u64) {
     }
 }
 
-/// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
+/// Un passo di `PASSI`: `x,y` clic, `@x,y` e `su:x,y` clic e puntatore in un punto dello schermo, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
 /// `tab`, `agita`, `aspetta` (un secondo vero; `aspetta5`: cinque), `finestra:Titolo`, `tieni:destra,500`, `gira:1000`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
@@ -1517,6 +1539,8 @@ fn passo(t: &mut T, p: &str) {
     } else if let Some((x, y)) = p.strip_prefix('@').and_then(|p| p.split_once(',')) {
         // Un punto dello schermo, per la barra di sistema.
         clic(t, (x.parse().unwrap(), y.parse().unwrap()), false);
+    } else if let Some((x, y)) = p.strip_prefix("su:").and_then(|p| p.split_once(',')) {
+        t.0.pointer(x.parse().unwrap(), y.parse().unwrap());
     } else if let Some((x, y)) = p.strip_prefix("vai:").and_then(|p| p.split_once(',')) {
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
         t.0.pointer(f.x + x.parse::<i32>().unwrap(), f.y + y.parse::<i32>().unwrap());
