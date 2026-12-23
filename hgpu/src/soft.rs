@@ -89,6 +89,12 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
         self
     }
 
+    /// Fa finta di avere memoria propria: per provare senza una scheda vera chi ci tiene delle copie.
+    pub fn apart(mut self) -> Self {
+        (self.info.class, self.info.local) = (Class::Discrete, self.info.shared);
+        self
+    }
+
     /// Un tratto già controllato da `Cmd::check`.
     fn words(&self, s: Span) -> Result<&[AtomicU32], Error> {
         let a = self.mems.get(s.mem.0)?;

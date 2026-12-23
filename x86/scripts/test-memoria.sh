@@ -43,6 +43,8 @@ fail=0
 check() { if grep -qaE -- "$2" $B/mm-$1.log; then echo "OK    $1: $2"; else echo "FALLITO $1: $2"; fail=1; fi; }
 for n in poca scri scri2 tanta; do
   check $n '^\[ok\] memoria unificata: 3 MB in 768 KB'
+  # Con 128 MB il kernel non accende le schede.
+  [ $n = poca ] || check $n '^\[ok\] schede e memoria unificata, scheda finta: .* copie [1-9]'
   check $n '^\[ok\] app con un quarto della RAM che le serve'
   check $n '^\[ok\] app in ring 3: quote dal monolite'
   check $n '^\[ok\] programma Linux in ring 3, e uno Windows'
@@ -55,7 +57,7 @@ check scri2 '^\[ok\] memoria unificata: [1-9][0-9]* profili di programmi ricorda
 check tanta 'memoria unificata: RAM [45][0-9]{3} MB'
 check sola '^\[ok\] memoria unificata: 3 MB in RAM'
 check sola 'niente VRAM libera'
-if grep -aE "ERRORE\] (memoria|app con poca|programm)|parole sbagliate|andata persa|ECCEZIONE|PANIC" $B/mm-*.log; then echo "FALLITO errori nei log"; fail=1; else echo "OK    nessun errore di memoria nei log"; fi
+if grep -aE "ERRORE\] (memoria|schede|app con poca|programm)|parole sbagliate|andata persa|ECCEZIONE|PANIC" $B/mm-*.log; then echo "FALLITO errori nei log"; fail=1; else echo "OK    nessun errore di memoria nei log"; fi
 if [ "$before" = "$(outside)" ]; then echo "OK    disco di scambio: fuori dall'area nessun byte cambiato"; else echo "FALLITO scritto fuori dall'area"; fail=1; fi
 # Le pagine casuali della prova finiscono sul disco: si cercano in chiaro, dal programma `word`.
 python3 - $B/mm-swap.img <<'PY' || fail=1

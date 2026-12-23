@@ -28,7 +28,7 @@ tabella `AMD_BASE` viene dal `README` di linux-firmware: chi ha il BIOS vecchio 
 - Sotto un ipervisore non si carica nulla: tocca alla macchina vera.
 - L'immagine disco BIOS di sviluppo (`haikuos.img`) non passa da GRUB e non ha microcodice.
 - Un disco installato prima di questa versione ha il vecchio `grub.cfg` nella partizione EFI, che gli aggiornamenti non toccano: niente microcodice finché non si reinstalla.
-- Gli aggiornamenti non portano microcodice nuovo: `slot.tar` deve restare sotto 32 MB, il limite dei sistemi già installati (ora è 64). Lo slot nuovo riceve quello dello slot avviato.
+- Gli aggiornamenti non portano microcodice nuovo: sono 7 MB in più a ogni scaricamento, che al massimo può essere di 64. Lo slot nuovo riceve quello dello slot avviato.
 - Mancano cinque famiglie di Intel da server (`firmware/microcode/SOURCE.md`).
 - Il kernel i686 e ARM64 non c'entrano.
 

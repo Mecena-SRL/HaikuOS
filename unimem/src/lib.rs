@@ -13,6 +13,8 @@
 //!   quindi finché il conto torna c'è sempre un posto libero dove mandare una vittima.
 //! - **Fuori dalla RAM tutto è cifrato** (ChaCha20-Poly1305, chiave nuova a ogni avvio, contatore mai
 //!   ripetuto). L'impronta sta in RAM: una pagina alterata, spostata o vecchia si riconosce.
+//! - **Pagine ferme** (`pin`): una scheda le legge e le scrive senza passare dalle tabelle della CPU,
+//!   quindi non se ne vanno finché non ha finito. Al massimo un quarto della RAM.
 //! - Una pagina di soli zeri non occupa memoria. Ogni frame dato è riscritto per intero: nessuno
 //!   vede dati altrui.
 #![cfg_attr(not(test), no_std)]
@@ -76,6 +78,8 @@ pub enum Error {
     BadPage,
     /// Contenuto perduto: disco guasto o dati alterati fuori dalla RAM.
     Lost,
+    /// Pagine ferme per una scheda: troppe insieme, o ancora in uso.
+    Busy,
 }
 
 /// Dove sta una pagina: 3 bit di tipo, 29 di indice.
@@ -96,10 +100,12 @@ pub struct PageMeta {
     heat: u8,
     /// Portata su in anticipo e non ancora usata.
     ahead: bool,
+    /// Quante volte è ferma.
+    pins: u8,
 }
 
 impl PageMeta {
-    pub const EMPTY: PageMeta = PageMeta { loc: 0, region: u8::MAX, heat: 0, ahead: false };
+    pub const EMPTY: PageMeta = PageMeta { loc: 0, region: u8::MAX, heat: 0, ahead: false, pins: 0 };
 
     fn loc(&self) -> Loc {
         let i = self.loc & (1 << 29) - 1;
@@ -190,6 +196,23 @@ pub struct Profile {
     pub parts: [u8; PARTS],
     /// Quota (0..=255) di pagine lette una dopo l'altra: decide quante portarne su in anticipo.
     pub seq: u8,
+    /// Uso di ogni parte da parte delle schede, sulla stessa scala; tutto a zero = nessun uso.
+    pub gpu: [u8; PARTS],
+}
+
+/// Uso di ogni parte rispetto alla media della regione (64), mediato con ciò che si sapeva già.
+fn share(r: &Region, seen: &[u32; PARTS], old: &mut [u8; PARTS], first: bool) -> bool {
+    let total: u64 = seen.iter().map(|&s| s as u64).sum();
+    if total == 0 {
+        return false;
+    }
+    for (k, (old, &s)) in old.iter_mut().zip(seen).enumerate() {
+        // Regioni più corte di `PARTS` pagine: le parti vuote restano nella media.
+        let pages = (0..r.len).filter(|&v| r.part(r.base + v) == k).count() as u64;
+        let new = if pages == 0 { 64 } else { (s as u64 * r.len as u64 * 64 / (total * pages)).min(255) };
+        *old = if first { new as u8 } else { ((*old as u64 + new) / 2) as u8 };
+    }
+    true
 }
 
 impl Profile {
@@ -216,6 +239,8 @@ struct Region {
     prof: Profile,
     /// Usi visti in questa esecuzione, per parte.
     seen: [u32; PARTS],
+    /// Lo stesso, per le schede.
+    gpu: [u32; PARTS],
     faults: u32,
     seq_faults: u32,
     last: u32,
@@ -227,8 +252,9 @@ impl Region {
         live: false,
         base: 0,
         len: 0,
-        prof: Profile { key: 0, runs: 0, parts: [0; PARTS], seq: 0 },
+        prof: Profile { key: 0, runs: 0, parts: [0; PARTS], seq: 0, gpu: [0; PARTS] },
         seen: [0; PARTS],
+        gpu: [0; PARTS],
         faults: 0,
         seq_faults: 0,
         last: NIL,
@@ -294,6 +320,8 @@ pub struct Engine {
     sample: usize,
     wb: usize,
     committed: usize,
+    /// Pagine ferme.
+    pinned: usize,
     ctr: u64,
     cipher: ChaCha20Poly1305,
     stats: Stats,
@@ -324,6 +352,7 @@ impl Engine {
             sample: 0,
             wb: 0,
             committed: 0,
+            pinned: 0,
             ctr: 0,
             cipher: ChaCha20Poly1305::new(Key::from_slice(key)),
             stats: Stats::default(),
@@ -455,6 +484,9 @@ impl Engine {
     pub fn free<H: Hw>(&mut self, h: &mut H, base: u32) -> Result<(), Error> {
         let i = self.regions.iter().position(|r| r.live && r.base == base).ok_or(Error::BadPage)?;
         let r = self.regions[i];
+        if self.pages[r.base as usize..(r.base + r.len) as usize].iter().any(|p| p.pins > 0) {
+            return Err(Error::Busy);
+        }
         for vp in r.base..r.base + r.len {
             if matches!(self.pages[vp as usize].loc(), Loc::Ram(_)) && h.unmap(vp) {
                 self.used(vp);
@@ -480,17 +512,18 @@ impl Engine {
     }
 
     fn learn(&mut self, i: usize) {
-        let r = &self.regions[i];
-        let total: u64 = r.seen.iter().map(|&s| s as u64).sum();
-        if total == 0 {
-            return; // nessuna pressione, nessuna misura: il profilo resta com'è
-        }
-        let mut p = r.prof;
-        for (k, (old, &s)) in p.parts.iter_mut().zip(&r.seen).enumerate() {
-            // Regioni più corte di `PARTS` pagine: le parti vuote restano nella media.
-            let pages = (0..r.len).filter(|&v| r.part(r.base + v) == k).count() as u64;
-            let new = if pages == 0 { 64 } else { (s as u64 * r.len as u64 * 64 / (total * pages)).min(255) };
-            *old = if p.runs == 0 { new as u8 } else { ((*old as u64 + new) / 2) as u8 };
+        let (r, mut p) = (&self.regions[i], self.regions[i].prof);
+        let first = p.runs == 0;
+        let new = p.gpu == [0; PARTS];
+        let gpu = share(r, &r.gpu, &mut p.gpu, new);
+        // Senza pressione né schede nessuna misura: il profilo resta com'è.
+        if !share(r, &r.seen, &mut p.parts, first) {
+            if !gpu {
+                return;
+            }
+            if first {
+                p.parts = [64; PARTS];
+            }
         }
         if r.faults >= 16 {
             let new = r.seq_faults as u64 * 255 / r.faults as u64;
@@ -520,15 +553,16 @@ impl Engine {
         core::mem::take(&mut self.learned)
     }
 
-    /// Scrive i profili in `out`: "HUP1", quanti, voci da 24 byte, FNV-1a. Torna i byte.
+    /// Scrive i profili in `out`: "HUP2", quanti, voci da 32 byte, FNV-1a. Torna i byte.
     pub fn export(&self, out: &mut [u8; EXPORT_MAX]) -> usize {
-        out[..4].copy_from_slice(b"HUP1");
+        out[..4].copy_from_slice(b"HUP2");
         let mut n = 8;
         for p in self.profiles.iter().filter(|p| p.runs > 0) {
             out[n..n + 8].copy_from_slice(&p.key.to_le_bytes());
             out[n + 8..n + 12].copy_from_slice(&p.runs.to_le_bytes());
             out[n + 12..n + 20].copy_from_slice(&p.parts);
             out[n + 20..n + 24].copy_from_slice(&[p.seq, 0, 0, 0]);
+            out[n + 24..n + 32].copy_from_slice(&p.gpu);
             n += ENTRY;
         }
         out[4..8].copy_from_slice(&(((n - 8) / ENTRY) as u32).to_le_bytes());
@@ -537,22 +571,91 @@ impl Engine {
         n + 4
     }
 
-    /// Rilegge i profili salvati. Dati alterati: non cambia nulla.
+    /// Rilegge i profili salvati, anche senza la parte delle schede ("HUP1", 24 byte). Dati alterati:
+    /// non cambia nulla.
     pub fn import(&mut self, b: &[u8]) -> Option<usize> {
         let (body, sum) = b.split_at_checked(b.len().checked_sub(4)?)?;
         let n = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?) as usize;
-        if &body[..4] != b"HUP1" || fnv(body).to_le_bytes() != sum || n > MAX_PROFILES || body.len() != 8 + n * ENTRY {
+        let size = match &body[..4] {
+            b"HUP1" => 24,
+            b"HUP2" => ENTRY,
+            _ => return None,
+        };
+        if fnv(body).to_le_bytes() != sum || n > MAX_PROFILES || body.len() != 8 + n * size {
             return None;
         }
-        for e in body[8..].chunks_exact(ENTRY) {
+        for e in body[8..].chunks_exact(size) {
             self.set_profile(Profile {
                 key: u64::from_le_bytes(e[..8].try_into().ok()?),
                 runs: u32::from_le_bytes(e[8..12].try_into().ok()?).max(1),
                 parts: e[12..20].try_into().ok()?,
                 seq: e[20],
+                gpu: e.get(24..32).map_or([0; PARTS], |g| g.try_into().unwrap_or_default()),
             });
         }
         Some(n)
+    }
+
+    // ---- pagine per le schede ----
+
+    /// Porta in RAM le `n` pagine da `at` e le ferma lì: tutte o nessuna. `Busy` se ne sono già ferme
+    /// troppe, `NoSpace` se da sole passano il limite.
+    pub fn pin<H: Hw>(&mut self, h: &mut H, at: u32, n: u32) -> Result<(), Error> {
+        let room = self.ours() / 4;
+        if n as usize > room {
+            return Err(Error::NoSpace);
+        }
+        for vp in at..at.checked_add(n).ok_or(Error::BadPage)? {
+            let e = match self.pages.get(vp as usize) {
+                Some(p) if p.pins == 0 && self.pinned == room || p.pins == u8::MAX => Error::Busy,
+                _ => match self.fault(h, vp) {
+                    Ok(_) => {
+                        let p = &mut self.pages[vp as usize];
+                        self.pinned += (p.pins == 0) as usize;
+                        p.pins += 1;
+                        continue;
+                    }
+                    Err(e) => e,
+                },
+            };
+            self.unpin(at, vp - at, false);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// La scheda ha finito con le `n` pagine da `at`. `cold`: ne tiene una copia sua, quindi qui possono
+    /// uscire per prime.
+    pub fn unpin(&mut self, at: u32, n: u32, cold: bool) {
+        for p in &mut self.pages[at as usize..(at + n) as usize] {
+            debug_assert!(p.pins > 0);
+            p.pins -= 1;
+            self.pinned -= (p.pins == 0) as usize;
+            if cold {
+                p.heat = 0;
+            }
+        }
+    }
+
+    pub fn pinned(&self) -> usize {
+        self.pinned
+    }
+
+    /// Un lavoro di una scheda ha usato `n` pagine da `at`, dalla RAM o da una copia sua: si impara quali
+    /// parti le servono.
+    pub fn gpu_used(&mut self, at: u32, n: u32) {
+        for vp in at..at + n {
+            let Some(r) = self.pages.get(vp as usize).and_then(|p| self.regions.get_mut(p.region as usize)) else { return };
+            let k = r.part(vp);
+            r.gpu[k] = r.gpu[k].saturating_add(1);
+        }
+    }
+
+    /// Quanto le schede hanno usato, nelle esecuzioni di prima, la parte in cui sta `vp`: 64 = media
+    /// della regione. `None` se non l'hanno mai usata.
+    pub fn gpu_learned(&self, vp: u32) -> Option<u8> {
+        let r = self.regions.get(self.pages.get(vp as usize)?.region as usize)?;
+        (r.prof.gpu != [0; PARTS]).then(|| r.prof.gpu[r.part(vp)])
     }
 
     // ---- errore di pagina ----
@@ -700,6 +803,12 @@ impl Engine {
         self.nfree += 1;
     }
 
+    /// Il frame ospita una pagina che può uscire, e non è già tra le vittime.
+    fn movable(&self, f: usize, skip: &[u32]) -> bool {
+        let m = &self.frames[f];
+        m.used == Use::Page && self.pages[m.link as usize].pins == 0 && !skip.contains(&m.link)
+    }
+
     /// Prossima vittima (algoritmo dell'orologio): chi è stato usato dall'ultimo giro si salva e
     /// si scalda, chi è caldo perde un grado, il primo freddo esce.
     fn victim<H: Hw>(&mut self, h: &mut H, skip: &[u32]) -> Option<u32> {
@@ -707,7 +816,7 @@ impl Engine {
         for _ in 0..self.active * 9 {
             let f = self.hand;
             self.hand = (self.hand + 1) % self.active;
-            if self.frames[f].used != Use::Page || skip.contains(&self.frames[f].link) {
+            if !self.movable(f, skip) {
                 continue;
             }
             let vp = self.frames[f].link;
@@ -732,7 +841,7 @@ impl Engine {
             p.heat -= 1;
         }
         // Tutto usato di continuo: una qualunque.
-        (0..self.active).map(|k| (self.hand + k) % self.active).find(|&f| self.frames[f].used == Use::Page && !skip.contains(&self.frames[f].link)).map(|f| self.frames[f].link)
+        (0..self.active).map(|k| (self.hand + k) % self.active).find(|&f| self.movable(f, skip)).map(|f| self.frames[f].link)
     }
 
     /// Libera almeno un frame, se possibile, mandando giù pagine a gruppi.
@@ -1020,6 +1129,9 @@ impl Engine {
                 Loc::Zero | Loc::Lost => {}
             }
         }
+        if self.pinned != self.pages.iter().filter(|p| p.pins > 0).count() || self.pages.iter().any(|p| p.pins > 0 && !matches!(p.loc(), Loc::Ram(_))) {
+            return Err("pagine ferme che non tornano");
+        }
         let count = |u: Use| self.frames.iter().filter(|f| f.used == u).count();
         if ram != count(Use::Page) || self.hosts != count(Use::Host) || self.nfree != count(Use::Free) || ram + self.hosts + self.nfree != self.ours() {
             return Err("frame che non tornano");
@@ -1034,7 +1146,7 @@ impl Engine {
     }
 }
 
-const ENTRY: usize = 24;
+const ENTRY: usize = 32;
 /// Spazio per [`Engine::export`].
 pub const EXPORT_MAX: usize = 8 + MAX_PROFILES * ENTRY + 4;
 
