@@ -6,6 +6,7 @@ mod mixer;
 pub mod nastri;
 mod note;
 mod registra;
+mod segna;
 mod suona;
 pub mod suoni;
 mod vista;
@@ -71,6 +72,9 @@ const TONO: u16 = 4270;
 const SUONO: u16 = 4300;
 const VELO: u16 = 4400;
 /// La prova che si sente nel pezzo scelto, da 1; e quante ne stanno nel menu.
+/// «Rifai solo quelle», e i tre colori (più 1, 2, 3).
+const RIFAI: u16 = 4256;
+const VOTO: u16 = 4256;
 const PROVA: u16 = 4464;
 const PROVE_MENU: usize = 35;
 /// Da 4500 gli effetti (`mixer`); poi il momento e le scelte di un valore.
@@ -100,6 +104,9 @@ enum Zona {
     Cartella(usize),
     Fila(usize, u8),
     Blocco(usize, u8, usize),
+    /// Uno dei tre colori su un blocco, e una frase da rifare.
+    Voto(usize, u8, usize, u8),
+    Rifai(usize),
     Quale(Pezzo),
     Corsa(usize),
     Pan(usize),
@@ -189,6 +196,9 @@ pub struct Diapason {
     /// La traccia di cui si vedono le prove, e la prova su cui si è aperto il menu.
     aperta: Option<usize>,
     fila: u8,
+    /// Il blocco sotto il puntatore (traccia, prova, blocco), e a che cosa va il colore scelto dal menu.
+    sopra: core::cell::Cell<Option<(usize, u8, usize)>>,
+    mira_voto: Option<segna::Tratto>,
     prima: u32,
     /// Punti per battuta (in 1/64), primo tick che si vede, quanto si è scesi.
     zoom: i32,
@@ -230,7 +240,7 @@ impl Diapason {
         let mut d = Diapason {
             song: letto.unwrap_or_else(|| suite::diapason::gen::template("Progetto vuoto")),
             file, nome, modificato: false, fatte: Vec::new(), rifare: Vec::new(), scelti: Vec::new(), presi: Vec::new(), traccia: 0, testina: 0, da: 0,
-            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), nastri: nastri::Nastri::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), presa: registra::Presa::default(), aperta: None, fila: 0, prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
+            motore: suona::Motore::default(), suoni: suoni::Suoni::default(), nastri: nastri::Nastri::default(), rullo: note::Rullo::default(), dita: vivo::Dita::default(), presa: registra::Presa::default(), aperta: None, fila: 0, sopra: Default::default(), mira_voto: None, prima: 0, zoom: 0, x0: 0, y0: 0, adattato: false, forbici: false, aggancio: 0, lato: true, gesto: Gesto::No,
             zone: Vec::new(), titolo: Vec::new(), corsie: Rect::default(), area: Rect::default(), notte: false, forme: RefCell::default(), chiede: None,
             momento: 0, mx: mixer::Mixer::default(), fin: None, versione: 1, scelta: 0, curve: RefCell::default(),
         };
@@ -496,6 +506,8 @@ impl Diapason {
                 self.cambia(|s| s.scegli_tutta(t, n));
             }
             Zona::Blocco(t, n, j) => self.blocco(t, n, j),
+            Zona::Voto(t, n, j, v) => self.vota_blocco(t, n, j, v),
+            Zona::Rifai(k) => self.rifai(cx, k),
             Zona::Quale(q) => {
                 (self.traccia, self.scelti) = (q.0, vec![q]);
                 self.chiede = sotto(self.menu_prove(q));
@@ -601,6 +613,7 @@ impl App for Diapason {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        self.mira_voto = None;
         let Some((r, z)) = self.zona(x, y) else { return };
         // I tasti vanno dove si è premuto per ultimo: ai pezzi o alle note. Il pannello di lato non cambia niente.
         let sotto = matches!(z, Zona::Accordi | Zona::Rullo | Zona::Nota(_) | Zona::Forza | Zona::Penna(_) | Zona::Griglia | Zona::Velo);
@@ -883,6 +896,10 @@ impl App for Diapason {
             Key::Char('a') if m.cmd() => TUTTI,
             Key::Char('k') if m.cmd() => VIVO,
             Key::Char('r') => REGISTRA,
+            Key::Char(c @ '1'..='3') if !m.cmd() && !m.alt && self.si_segna() => {
+                self.mira_voto = None;
+                VOTO + c as u16 - '0' as u16
+            }
             Key::Up | Key::Down if m.alt && self.altra_prova(k == Key::Up) => return true,
             Key::Char('+' | '=') => PIU,
             Key::Char('-') => MENO,
@@ -969,9 +986,9 @@ impl App for Diapason {
         }
         self.prima_del_passo();
         if let Some(t) = self.motore.passo(self.presa.sotto.as_ref().unwrap_or(&self.song), dt) {
+            self.testina = t;
             self.passo_presa();
             self.misura_effetto();
-            self.testina = t;
             if !self.presa.su && !self.song.cycle_on && t > self.song.end() + self.song.bar() {
                 self.motore.ferma();
                 self.testina = self.da;
@@ -1001,6 +1018,16 @@ impl App for Diapason {
                 MenuItem::new("Suona dal vivo", "Ctrl+K", VIVO).enabled(!c.tracks.is_empty()).on(self.dita.su),
                 MenuItem::new("Muta la traccia", "M", MUTO), MenuItem::new("Solo questa traccia", "S", SOLO), MenuItem::new("Elimina la traccia", "", VIA).enabled(!c.tracks.is_empty()),
             ]),
+            ("Prove", {
+                let (t, si) = (self.traccia, self.si_segna());
+                let ce = c.tracks.get(t).is_some_and(|k| !k.prove.is_empty());
+                let mut v = segna::voci_voti(si, 0);
+                v.extend([
+                    MenuItem::sep(), MenuItem::new("Rifai solo quelle senza verde o giallo", "", RIFAI).enabled(ce && !self.presa.su), MenuItem::sep(),
+                    MenuItem::new("Apri la cartella delle prove", "", CARTELLA).enabled(ce).on(ce && self.aperta == Some(t)), MenuItem::new("Tieni solo quello che si sente", "", BUTTATE).enabled(ce),
+                ]);
+                v
+            }),
             ("Note", self.menu_note()),
             ("Vista", vec![
                 MenuItem::new("Tutto il brano", "Z", ADATTA), MenuItem::new("Ingrandisci", "+", PIU), MenuItem::new("Riduci", "-", MENO), MenuItem::sep(),
@@ -1010,7 +1037,8 @@ impl App for Diapason {
         ]
     }
     fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
-        match self.zona(x, y)?.1 {
+        let z = self.zona(x, y)?.1;
+        match z {
             Zona::Piastra(c, i) | Zona::Punto(c, i) => {
                 self.scegli_canale(c);
                 self.mx.preso = (c, i);
@@ -1031,9 +1059,12 @@ impl App for Diapason {
                 ]);
                 Some(v)
             }
-            Zona::Fila(t, n) | Zona::Blocco(t, n, _) => {
+            Zona::Fila(t, n) | Zona::Blocco(t, n, _) | Zona::Voto(t, n, ..) => {
                 (self.traccia, self.fila) = (t, n);
-                Some(vec![MenuItem::new("Elimina questa prova", "", BUTTA), MenuItem::new("Tieni solo quello che si sente", "", BUTTATE)])
+                let j = if let Zona::Blocco(_, _, j) | Zona::Voto(_, _, j, _) = z { Some(j) } else { None };
+                let mut v = self.menu_voti(t, n, j);
+                v.extend([MenuItem::sep(), MenuItem::new("Elimina questa prova", "", BUTTA), MenuItem::new("Tieni solo quello che si sente", "", BUTTATE)]);
+                Some(v)
             }
             Zona::Testa(t) | Zona::Corsa(t) | Zona::Muto(t) | Zona::Solo(t) | Zona::Arma(t) | Zona::Cartella(t) => {
                 self.traccia = t;
@@ -1124,6 +1155,8 @@ impl App for Diapason {
                 self.cambia(|s| s.butta_prova(t, n));
             }
             BUTTATE if ce => self.cambia(|s| s.butta_prove(t)),
+            RIFAI => self.rifai(cx, 0),
+            4257..=4259 => self.vota((id - VOTO) as u8),
             PROVA..SCELTA if id < mixer::AGGIUNGI => {
                 if let Some(&p) = self.scelti.first() {
                     self.cambia_prova(p, (id - PROVA) as u8);

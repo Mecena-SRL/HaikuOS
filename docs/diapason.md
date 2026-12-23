@@ -114,7 +114,17 @@ Provato nel kernel in QEMU con una scheda finta che ha il microfono attaccato al
 
 Dal 23/12 i brani `.diapason` si salvano davvero sul disco: prima il kernel ne rifiutava il nome.
 
-Mancano i colori sulle prove, «Rifai solo quelle», la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+Mancano la scelta dell'ingresso (1, 2, o tutti e due), i confini dei blocchi sui respiri e la lettura dal disco mentre suona: oggi una registrazione che si sente occupa 6 MB al minuto per canale.
+
+### L'evidenziatore e «Rifai solo quelle»
+
+`desk/src/apps/diapason/segna.rs`; i colori stanno in `Track::segni` (`suite/src/diapason/segni.rs`), righe `segno` nel file.
+
+- **3 verde (mi piace), 2 giallo (così così), 1 rosso (da rifare)**; lo stesso di nuovo lo toglie. Ogni colore ha la sua altezza, così si legge anche senza distinguere i colori. Il verde va da solo nella voce unica, e con due verdi vale l'ultimo.
+- **A che cosa va il colore** (`da_segnare`): mentre suona, al blocco sentito un movimento fa, perché si preme un attimo dopo; mentre si registra, alla prova che sta nascendo; da fermi, al blocco sotto il puntatore, al pezzo scelto o alla testina. Passando sopra un blocco ci sono anche i tre segni da premere, e col tasto destro si colora una prova intera.
+- **«Rifai solo quelle»** è l'ultima riga della cartella, da quando c'è un colore: tratteggiate, le frasi senza un verde o un giallo (`Song::da_rifare`; due blocchi vicini fanno una frase, fino a quattro battute). Si parte una battuta prima (in cima al brano la conta il metronomo), si registra solo la frase, si passa alla prossima e si ricomincia dalla prima che manca; un tratteggio premuto comincia da quella. Il colore dato nella battuta fra una frase e l'altra è della frase appena finita. Quando non ne manca nessuna si ferma da solo; una frase in silenzio, o lasciata a metà, non è una prova.
+
+Mancano il testo da cantare, i colori proposti da intonazione e tempo, «Ascolta dove passi» e il brano in piccolo sopra le prove.
 
 ## 7. Il mixer e gli effetti
 
