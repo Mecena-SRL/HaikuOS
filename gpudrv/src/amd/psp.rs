@@ -1,8 +1,8 @@
-//! I firmware di una Navi. Sono di AMD, chiusi e firmati: li controlla e li avvia il processore di
+//! I firmware di una scheda. Sono di AMD, chiusi e firmati: li controlla e li avvia il processore di
 //! sicurezza della scheda (PSP), e il driver glieli porta così come sono. Se la GPU sta in un processore, il
 //! PSP è quello del computer, già acceso. Protocollo, ordine e forma dei file da amdgpu (Linux,
-//! `drivers/gpu/drm/amd/amdgpu`: `psp_v11_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`,
-//! `amdgpu_ucode.h`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
+//! `drivers/gpu/drm/amd/amdgpu`: `psp_v3_1.c`, `psp_v10_0.c`, `psp_v11_0.c`, `psp_v12_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`,
+//! `psp_gfx_if.h`, `amdgpu_ucode.h`; Copyright © Advanced Micro Devices, Inc., licenza MIT).
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -11,7 +11,7 @@ use core::iter::repeat;
 use haiku_gpu::hal::Error;
 use haiku_gpu::host::Host;
 
-use super::chip::{Hw, CARDS, INSIDE, MDN, RDNA1, RMB, RPL};
+use super::chip::{Hw, CARDS, GCN5, INSIDE, MDN, RDNA1, RMB, RN, RPL, VEGA, VG10, VG12, VG20};
 use super::Regs;
 use crate::board::PAGE;
 
@@ -27,8 +27,9 @@ const SYSTEM: u32 = 2 << 16;
 enum Piece {
     /// Tutto ciò che viene dopo l'intestazione.
     Body,
-    /// Senza la tabella in fondo, che il PSP si rifà.
+    /// Senza la tabella in fondo, e solo quella. Dalle RDNA il PSP se la rifà.
     Front,
+    Tail,
     /// Lunghezza e inizio; può essere vuoto.
     At(usize),
     /// Inizio, contato dalla fine dell'intestazione, e lunghezza.
@@ -36,26 +37,30 @@ enum Piece {
     /// Tutto ciò che viene prima di quello.
     Before(usize),
 }
-use Piece::{At, Before, Body, Front, In};
+use Piece::{At, Before, Body, Front, In, Tail};
 
 /// Le famiglie che hanno anche la memoria di chi governa il calcolo.
-const MORE: u16 = CARDS | RMB | RPL | MDN;
-const ALL: u16 = RDNA1 | CARDS | INSIDE;
+const MORE: u32 = CARDS | RMB | RPL | MDN;
+const RDNA: u32 = RDNA1 | CARDS | INSIDE;
+const ALL: u32 = RDNA | GCN5;
 
 /// I pezzi del suo sistema, in ordine: di quali famiglie, il comando che lo avvia, dove sta.
-const STEPS: [(u16, u32, Piece); 4] = [(RDNA1 | CARDS, 8 << 16, In(60)), (CARDS, 1 << 28, In(72)), (RDNA1 | CARDS, 1 << 16, Before(36)), (RDNA1 | CARDS, SYSTEM, In(36))];
+const STEPS: [(u32, u32, Piece); 4] = [(RDNA1 | CARDS, 8 << 16, In(60)), (CARDS, 1 << 28, In(72)), (RDNA1 | CARDS | VEGA, 1 << 16, Before(36)), (RDNA1 | CARDS | VEGA, SYSTEM, In(36))];
 
 /// Chi governa la corrente di una scheda, come lo chiama il PSP; e i firmware del calcolo, in ordine: di
-/// quali famiglie, come li chiama, il file, il pezzo. I due processori dei comandi di calcolo hanno lo stesso.
+/// quali famiglie, come li chiama, il file, il pezzo. I due processori dei comandi di calcolo hanno lo stesso; i
+/// Ryzen 4000 e 5000 ne hanno uno. Prima delle RDNA quelli della grafica e delle copie non servono.
 const POWER: u32 = 18;
-const PARTS: [(u16, u32, &str, Piece); 18] = [
-    (ALL, 9, "sdma", Body),
+const PARTS: [(u32, u32, &str, Piece); 20] = [
+    (RDNA, 9, "sdma", Body),
     (RDNA1, 10, "sdma1", Body),
-    (ALL, 3, "ce", Body),
-    (ALL, 2, "pfp", Body),
-    (ALL, 1, "me", Body),
+    (RDNA, 3, "ce", Body),
+    (RDNA, 2, "pfp", Body),
+    (RDNA, 1, "me", Body),
     (ALL, 4, "mec", Front),
-    (ALL, 4, "mec", Front),
+    (GCN5, 5, "mec", Tail),
+    (ALL & !RN, 4, "mec", Front),
+    (GCN5 & !RN, 6, "mec", Tail),
     (CARDS, 27, "rlc", At(204)),
     (CARDS, 28, "rlc", At(212)),
     (CARDS, 29, "rlc", At(220)),
@@ -76,6 +81,7 @@ fn piece(f: &[u8], p: Piece) -> Option<&[u8]> {
     let (from, len) = match p {
         Body => (body, len),
         Front => (body, len.checked_sub(4 * word(40)?)?),
+        Tail => (body + 4 * word(36)?, 4 * word(40)?),
         At(at) => (word(at + 4)?, word(at)?),
         In(at) => (body + word(at)?, word(at + 4)?),
         Before(at) => (body, word(at)?),
@@ -83,7 +89,8 @@ fn piece(f: &[u8], p: Piece) -> Option<&[u8]> {
     f.get(from..from.checked_add(len)?).filter(|b| b.len() <= MB as usize && (len > 0 || matches!(p, At(_))))
 }
 
-/// I pezzi da dargli, già trovati, col loro numero; `index` è l'elenco di quelli che seguono.
+/// I pezzi da dargli, già trovati, col loro numero; `index` è l'elenco di quelli che seguono, e prima delle RDNA è
+/// vuoto.
 pub struct Files<'f> {
     steps: Vec<(u32, &'f [u8])>,
     index: &'f [u8],
@@ -126,15 +133,19 @@ impl<H: Host, R: Regs> Hw<H, R> {
 
     /// Dà un pezzo del suo sistema al PSP, che è ancora fermo al primo passo.
     fn wake(&mut self, d: &Desk, b: &[u8], step: u32) -> Result<(), Error> {
-        let idle = |r: &R| r.r32(BOX + 35) & 0x8000_ffff == 1 << 31;
+        // Il più vecchio può avere altro da dire, e gli serve sempre un po' di tempo.
+        let first = self.model.fam & (VG10 | VG12) != 0;
+        let idle = |r: &R| r.r32(BOX + 35) & if first { 1 << 31 } else { 0x8000_ffff } == 1 << 31;
         if !self.until(2_000_000, idle) {
             return Err(self.dead("avvio"));
         }
         self.bring(d, b, MB);
         self.io.w32(BOX + 36, ((self.base + d.load) >> 20) as u32);
         self.io.w32(BOX + 35, step);
-        let ok = if step == SYSTEM {
+        if first || step == SYSTEM {
             self.pause(20_000);
+        }
+        let ok = if step == SYSTEM {
             self.until(2_000_000, |r| r.r32(BOX + 81) != 0)
         } else {
             self.until(2_000_000, idle)
@@ -176,25 +187,30 @@ impl<H: Host, R: Regs> Hw<H, R> {
         Ok(self.io.r64(d.talk + PAGE + 880) as u32 as u64)
     }
 
-    /// Cerca i firmware, senza toccare la scheda. `work`: quelli delle schede da lavoro.
-    pub fn files<'f>(&self, find: &dyn Fn(&str) -> Option<&'f [u8]>, work: bool) -> Result<Files<'f>, Error> {
-        let fam = self.model.fam;
-        let card = fam & INSIDE == 0;
-        if card && self.io.r32(BOX + 81) != 0 {
+    /// Cerca i firmware, senza toccare la scheda. `tail`: come finiscono i nomi di quelli che ha solo lei.
+    pub fn files<'f>(&self, find: &dyn Fn(&str) -> Option<&'f [u8]>, tail: &str) -> Result<Files<'f>, Error> {
+        let (fam, card, old) = (self.model.fam, self.model.card(), self.model.old());
+        // Il PSP di una Vega già accesa da un altro sistema si può usare com'è.
+        let awake = card && self.io.r32(BOX + 81) != 0;
+        if awake && !old {
             self.io.note(format_args!("il processore di sicurezza è già acceso: serve spegnere e riaccendere il computer"));
             return Err(Error::Unsupported);
         }
         let get = |name: &str, p: Piece| {
-            let tail = if work && !matches!(name, "sos" | "smc" | "sdma" | "sdma1" | "rlc") { "_wks" } else { "" };
-            let name = format!("{}_{name}{tail}.bin", self.model.files);
+            let own = if tail == "_wks" { !matches!(name, "sos" | "smc" | "sdma" | "sdma1" | "rlc") } else { name == "rlc" };
+            let name = format!("{}_{name}{}.bin", self.model.files, if own { tail } else { "" });
             find(&name).and_then(|f| piece(f, p)).ok_or_else(|| {
                 self.io.note(format_args!("il firmware {name} manca o è rovinato"));
                 Error::Unsupported
             })
         };
-        let steps = STEPS.into_iter().filter(|s| s.0 & fam != 0).map(|(_, n, p)| Ok((n, get("sos", p)?))).collect::<Result<_, _>>()?;
-        let index = if card { get("sos", In(48)) } else { get("toc", Body) }?;
-        let power = if card { Some(get("smc", Body)?) } else { None };
+        let steps = STEPS.into_iter().filter(|s| s.0 & fam != 0 && !awake).map(|(_, n, p)| Ok((n, get("sos", p)?))).collect::<Result<_, _>>()?;
+        let index = match card {
+            _ if old => &[][..],
+            true => get("sos", In(48))?,
+            false => get("toc", Body)?,
+        };
+        let power = if card && !old { Some(get("smc", Body)?) } else { None };
         let mut parts = Vec::new();
         for (_, n, name, p) in PARTS.into_iter().filter(|p| p.0 & fam != 0) {
             parts.push((n, get(name, p)?));
@@ -210,9 +226,10 @@ impl<H: Host, R: Regs> Hw<H, R> {
         for (step, b) in &f.steps {
             self.wake(d, b, *step)?;
         }
-        // La fila delle richieste.
+        // La fila delle richieste. Prima delle RDNA solo la Radeon VII dice quando si può chiederla.
+        let (old, mute) = (self.model.old(), self.model.fam & GCN5 & !VG20 != 0);
         let ready = |r: &R| r.r32(BOX + 64) >> 31 == 1;
-        if !self.until(2_000_000, ready) {
+        if !mute && !self.until(2_000_000, ready) {
             return Err(self.dead("fila"));
         }
         self.io.w64(d.talk + 2 * PAGE, 0);
@@ -224,12 +241,16 @@ impl<H: Host, R: Regs> Hw<H, R> {
         if !self.until(2_000_000, ready) || self.io.r32(BOX + 64) & 0xffff != 0 {
             return Err(self.dead("fila"));
         }
-        // Quanta memoria vuole per sé; poi, nelle schede, chi governa la corrente, che deve esserci prima di
-        // dargliela.
+        // Quanta memoria vuole per sé, sempre la stessa prima delle RDNA; poi, nelle schede, chi governa la corrente,
+        // che deve esserci prima di dargliela.
         let load = self.base + d.load;
         let (lo, hi) = (load as u32, (load >> 32) as u32);
-        self.bring(d, f.index, 0);
-        let size = self.ask(d, 0x20, &[lo, hi, f.index.len() as u32])?.next_multiple_of(PAGE);
+        let size = if old {
+            4 * MB
+        } else {
+            self.bring(d, f.index, 0);
+            self.ask(d, 0x20, &[lo, hi, f.index.len() as u32])?.next_multiple_of(PAGE)
+        };
         if size == 0 || size > top / 2 {
             return Err(self.dead("memoria"));
         }
@@ -246,7 +267,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         for (what, b) in &f.parts {
             give(self, d, *what, b)?;
         }
-        self.ask(d, 0x21, &[])?;
+        if !old {
+            self.ask(d, 0x21, &[])?;
+        }
         Ok(own)
     }
 }
