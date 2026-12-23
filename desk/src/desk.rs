@@ -316,6 +316,13 @@ fn tessera_accanto(h: i32) -> i32 {
     if h >= 20 { (h - 8).min(28) } else { 0 }
 }
 
+/// Il cerchio rosso che chiude, lo stesso del titolo, per le finestre che un'app apre al suo interno.
+/// Sta sempre in alto a sinistra.
+pub(crate) fn cerchio_chiudi(p: &mut Painter, cx: i32, cy: i32, sopra: bool) {
+    p.circle(cx, cy, 10, rgb(CTL_COL[0][sopra as usize]));
+    ctl_sign(p, 0, cx, cy, 20, 0, false, rgb(CTL_COL[0][3]));
+}
+
 /// La lista accanto a «Apri con ›»: le app per il file (la prima è quella che lo apre ora),
 /// «Usa sempre» acceso e l'ultimo punto del puntatore (per il triangolo che la tiene aperta).
 struct Accanto {
@@ -607,7 +614,6 @@ pub struct Desk {
     admin_pass: bool,
     lock_msg: &'static str,
     // Centro di controllo
-    pub bt: bool,
     pub focus_mode: bool,
     pub brightness: i32,
     snap_preview: Option<Rect>,
@@ -930,7 +936,6 @@ impl Desk {
             admin_sel: 0,
             admin_pass: false,
             lock_msg: "",
-            bt: true,
             focus_mode: false,
             brightness: 1000,
             snap_preview: None,
@@ -1301,6 +1306,13 @@ impl Desk {
     }
 
     pub fn open(&mut self, k: AppKind, file: Option<Id>) -> u32 {
+        let file = match file {
+            Some(f) if !matches!(k, AppKind::Files | AppKind::Proprieta) => match self.locale(f) {
+                None => return 0,
+                c => c,
+            },
+            f => f,
+        };
         // Server e Dischi cambiano il sistema: serve un amministratore confermato da poco.
         if matches!(k, AppKind::Server | AppKind::Disks) && !core::mem::take(&mut self.admin_pass) && !self.admin_ok() {
             self.admin_sel = self.admins().iter().position(|&u| u == self.uid).unwrap_or(0);
@@ -1405,8 +1417,28 @@ impl Desk {
         self.wins.iter().any(|w| w.app.kind() == k && w.id != id)
     }
 
+    /// Un file di un volume rimovibile si apre come copia in Download: il volume è in sola lettura,
+    /// e le app scrivono nel file che hanno aperto. `None` se non si legge (e lo dice).
+    fn locale(&mut self, f: Id) -> Option<Id> {
+        if !self.fs.is_remote(f) {
+            return Some(f);
+        }
+        let now = self.now_min();
+        match self.fs.local(f, now) {
+            Ok(c) => {
+                self.notify(AppKind::Files, "Copia in Download", &format!("{}: la chiavetta è in sola lettura", self.fs.node(c).name));
+                Some(c)
+            }
+            Err(e) => {
+                self.notify(AppKind::Files, "File non aperto", &format!("{}: {}", self.fs.node(f).name, e));
+                None
+            }
+        }
+    }
+
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        let Some(f) = self.locale(f) else { return };
         // Un'app installata parte; dal Cestino no: prima si rimette a posto.
         if let Some(n) = crate::pacchetti::di(&self.fs, f) {
             if self.fs.node(f).parent == self.fs.trash {
@@ -3027,6 +3059,7 @@ impl Desk {
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
         crate::wifi::tick();
+        crate::bluetooth::tick();
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -6736,7 +6769,7 @@ impl Desk {
         let on = |b: bool| tr(if b { "acceso" } else { "spento" });
         match k {
             1 => format!("Wi-Fi, {}", on(crate::wifi::acceso())),
-            2 => format!("Bluetooth, {}", on(self.bt && !crate::wifi::aereo())),
+            2 => format!("Bluetooth, {}", on(crate::bluetooth::acceso())),
             3 => format!("{}, {}", tr("Uso in aereo"), on(crate::wifi::aereo())),
             4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
             5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
@@ -6757,7 +6790,7 @@ impl Desk {
         self.cfoc = 0;
         match k {
             1 => crate::wifi::accendi(!crate::wifi::acceso()),
-            2 => self.bt = !self.bt,
+            2 => crate::bluetooth::accendi(!crate::bluetooth::acceso()),
             3 => crate::wifi::in_aereo(!crate::wifi::aereo()),
             4 => {
                 self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Silenzio");
@@ -8463,7 +8496,7 @@ impl Desk {
             let foc = self.cfoc == k;
             let (on, sy) = match k {
                 1 => (crate::wifi::acceso(), Sym::Wifi),
-                2 => (self.bt && !crate::wifi::aereo(), Sym::Bluetooth),
+                2 => (crate::bluetooth::acceso(), Sym::Bluetooth),
                 3 => (crate::wifi::aereo(), Sym::Airplane),
                 4 => (self.focus_mode, Sym::BellOff),
                 5 => (th.dark, Sym::Moon),

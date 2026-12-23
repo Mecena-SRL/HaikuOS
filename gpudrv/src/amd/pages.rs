@@ -30,7 +30,7 @@ const GB: u64 = 1 << 30;
 const RAM: u64 = 4 * GB;
 const RAMS: u64 = 4;
 pub const OWN: u64 = 16 * GB;
-const OWNS: u64 = 16;
+const OWNS: u64 = 32;
 /// Da qui in su lo spazio è della scheda.
 pub const END: u64 = OWN + OWNS * GB;
 

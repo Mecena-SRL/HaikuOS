@@ -11,9 +11,6 @@ pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
     Disegno {
         triangoli,
         istanze: 1,
-        prima_istanza: 0,
-        vertice: 0,
-        indici: None,
         costanti,
         vista: [0.0, 0.0, w as f32, h as f32],
         limiti: [0.0, 1.0],
@@ -21,7 +18,7 @@ pub fn disegno(triangoli: u32, costanti: u32, [w, h]: [u32; 2]) -> Disegno {
         facce: facce(false, false, false),
         passa: 1,
         scrive: true,
-        fisso: [0.0; 4],
+        ..Default::default()
     }
 }
 
@@ -153,8 +150,8 @@ pub fn quadro<G: Gpu>(g: &mut G, linee: &Lines, [w, h]: [u32; 2]) -> Vec<u32> {
 
     let come = Lettura { bordo: [Bordo::Ripete; 3], ..Lettura::default() };
     let uscita = Uscita::nuova(Formato::RGBA8);
-    let cubi = Programma::nuovo(g, &Cubo(come), Fila::Sciolti, &[uscita]).unwrap();
-    let vetro = Programma::nuovo(g, &Colorati, Fila::Sciolti, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }]).unwrap();
+    let cubi = Programma::nuovo(g, &Cubo(come), &[uscita]).unwrap();
+    let vetro = Programma::nuovo(g, &Colorati, &[Uscita { miscela: Some(Miscela::VETRO), ..uscita }]).unwrap();
     let mut r = Registro::nuovo(Tela { larga: w, alta: h, colori: vec![colore], fondo: Some(colore + pixel) }, Misure::default());
     r.disegna(&cubi, &Disegno { facce: facce(false, true, false), istanze: 9, prima_istanza: 9, ..disegno(12, 0, [w, h]) });
     r.disegna(&vetro, &Disegno { scrive: false, ..disegno(3, vetri as u32, [w, h]) });

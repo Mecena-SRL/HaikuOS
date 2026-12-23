@@ -19,10 +19,11 @@ use std::sync::{Mutex, OnceLock};
 use banco::caso::Rng;
 use banco::{HIGH, PITCH, WIDE};
 use blake2::{Blake2s256, Digest};
-use haiku_gpu::hal::{Error, Gpu, Lines};
+use haiku_gpu::hal::{Class, Error, Gpu, Lines};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::amd::{knows, Amd, Card, Regs};
-use haiku_gpudrv::{catalog, Frame};
+use haiku_gpudrv::catalog::{self, Fam, Found};
+use haiku_gpudrv::Frame;
 use wave::{Ins, Kind, Ram, Wave};
 
 banco!(Fake);
@@ -37,18 +38,28 @@ const FRAME: Frame = Frame { at: 2 * MB - 0x1f00, pitch: PITCH, w: WIDE, h: HIGH
 
 type Files = fn(&str) -> Option<&'static [u8]>;
 
+/// RDNA 1, RDNA 2, e RDNA 2 dentro un processore.
+#[derive(Clone, Copy, PartialEq)]
+enum Gen {
+    One,
+    Two,
+    Inside,
+}
+
 /// Una scheda da imitare.
 #[derive(Clone, Copy)]
 struct Model {
     name: &'static str,
+    gen: Gen,
     device: u16,
     revision: u8,
     files: Files,
     /// Firmware di calcolo delle schede da lavoro.
     work: bool,
-    /// Coppie di unità in ogni fila, e per ogni fila quelle spente.
+    /// Coppie di unità in ogni fila; per ogni fila, due per parte, le coppie spente; le file spente.
     pairs: u32,
     off: &'static [u32],
+    dark: u32,
     /// Quante sono le regolazioni di fabbrica, e la somma di controllo dei loro registri alla fine.
     gold: (usize, u32),
     /// Dove comincia la memoria: per chi sta nella scheda e per le tabelle delle pagine.
@@ -58,47 +69,144 @@ struct Model {
     own: u64,
 }
 
-const NAVI: Model = Model { name: "Navi 14", device: 0x7340, revision: 0x43, files: invented, work: false, pairs: 6, off: &[1 << 5, 1 << 2], gold: (38, 0x78b6_45e1), base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2 };
-const MODELS: [Model; 5] = [
+const NAVI: Model = Model { name: "Navi 14", gen: Gen::One, device: 0x7340, revision: 0x43, files: invented, work: false, pairs: 6, off: &[1 << 5, 1 << 2], dark: 0, gold: (38, 0x78b6_45e1), base: 0x80_0000_0000, real: 0x33_0000_0000, own: 9 * MB / 2 };
+const NEW: Model = Model { gen: Gen::Two, revision: 0xc1, ..NAVI };
+/// La sua memoria è un pezzo di RAM.
+const INSIDE: Model = Model { gen: Gen::Inside, base: 0xf4_0000_0000, real: 0x2_6000_0000, ..NEW };
+const MODELS: [Model; 13] = [
     NAVI,
     Model { device: 0x7341, revision: 0, work: true, off: &[0, 0], real: 0, own: 4 * MB, ..NAVI },
     Model { revision: 0, work: true, base: 0xf4_0000_0000, ..NAVI },
     Model { name: "Navi 10", device: 0x731f, revision: 0xc4, pairs: 5, off: &[1 << 4, 0, 1 << 1, 0], gold: (40, 0x2507_6fca), own: 5 * MB + PAGE, ..NAVI },
     Model { name: "Navi 12", device: 0x7360, revision: 0xc7, pairs: 5, off: &[0; 4], gold: (42, 0xb729_c09f), real: 0, ..NAVI },
+    Model { name: "Navi 21", device: 0x73bf, pairs: 5, off: &[0, 0b110, 0, 0, 0, 0, 1, 0], dark: 0b1100, gold: (48, 0x28ac_12db), own: 7 * MB, ..NEW },
+    Model { name: "Navi 22", device: 0x73df, pairs: 5, off: &[1 << 3, 0, 0, 0], gold: (47, 0x616c_3357), real: 0, ..NEW },
+    Model { name: "Navi 23", device: 0x73ff, pairs: 4, off: &[0, 0, 1 << 3, 0], gold: (41, 0xc33e_3356), ..NEW },
+    Model { name: "Navi 24", device: 0x743f, pairs: 4, off: &[0, 0], gold: (37, 0x9dd4_c755), own: 6 * MB - PAGE, ..NEW },
+    Model { name: "VanGogh", device: 0x163f, pairs: 4, off: &[0], gold: (30, 0x4d95_9585), ..INSIDE },
+    Model { name: "Rembrandt", device: 0x1681, pairs: 3, off: &[1, 0], dark: 0b10, gold: (25, 0xda96_aebc), own: 5 * MB, ..INSIDE },
+    Model { name: "Raphael", device: 0x164e, pairs: 1, off: &[0], gold: (27, 0xc3b5_4a5e), real: 0x10_4000_0000, ..INSIDE },
+    Model { name: "Mendocino", device: 0x1506, pairs: 1, off: &[0], gold: (27, 0xa533_da8f), ..INSIDE },
 ];
 
-/// I due blocchi che traducono gli indirizzi (calcolo, resto della scheda): dove cominciano i registri.
-const HUBS: [(u32, u32); 2] = [(0x2840, 0x296b), (0x1a680, 0x1a857)];
+/// Un blocco che traduce gli indirizzi, coi numeri che hanno nelle intestazioni di Linux VM_L2_CNTL, VM_L2_CNTL5 e
+/// MC_VM_FB_OFFSET; PAGE_TABLE_BASE, _START e _END dello spazio 0; SEM, REQ e ACK del motore 17, ADDR_RANGE del
+/// motore 0; e quanto distano due spazi, o due motori.
+#[derive(Clone, Copy)]
+struct Hub {
+    vm: u32,
+    five: u32,
+    mc: u32,
+    space: [u32; 3],
+    broom: [u32; 4],
+    step: u32,
+}
+const GC_10_1: Hub = Hub { vm: 0x2840, five: 0x2861, mc: 0x296b, space: [0x28eb, 0x290b, 0x292b], broom: [0x28a2, 0x28b4, 0x28c6, 0x28c7], step: 2 };
+const GC_10_3: Hub = Hub { vm: 0x281c, five: 0x283c, mc: 0x2947, space: [0x28c7, 0x28e7, 0x2907], broom: [0x287e, 0x2890, 0x28a2, 0x28a3], step: 2 };
+const MM_2_0: Hub = Hub { vm: 0x1a680, five: 0x1a6a1, mc: 0x1a857, space: [0x1a72b, 0x1a74b, 0x1a76b], broom: [0x1a6e2, 0x1a6f4, 0x1a706, 0x1a707], step: 2 };
+const MM_2_3: Hub = Hub { vm: 0x1a700, five: 0x1a720, mc: 0x1a8d7, space: [0x1a940, 0x1a942, 0x1a944], broom: [0x1aa88, 0x1aa89, 0x1aa8a, 0x1aa03], step: 8 };
+
+impl Model {
+    /// Chi traduce per il calcolo, e chi per il resto della scheda.
+    fn hubs(&self) -> [Hub; 2] {
+        match self.gen {
+            Gen::One => [GC_10_1, MM_2_0],
+            Gen::Two => [GC_10_3, MM_2_0],
+            Gen::Inside => [GC_10_3, MM_2_3],
+        }
+    }
+
+    /// CP_MEC_CNTL e RLC_CP_SCHEDULERS.
+    fn moved(&self) -> [u32; 2] {
+        if self.gen == Gen::One { [0x208d, 0xecaa] } else { [0x21b5, 0xeca1] }
+    }
+
+    /// GCUTCL2_HARVEST_BYPASS_GROUPS, per chi vuole sapere delle file spente prima di tradurre.
+    fn skip(&self) -> Option<u32> {
+        ["VanGogh", "Rembrandt"].contains(&self.name).then(|| (0..8).map(|k| (self.dark >> k & 1) * 3 << (2 * k)).sum())
+    }
+
+    /// Come cominciano i nomi dei suoi firmware.
+    fn prefix(&self) -> String {
+        self.name.to_lowercase().replace(' ', "")
+    }
+
+    /// I firmware del calcolo, nell'ordine di Linux (`AMDGPU_UCODE_ID`): il numero, il file, il pezzo.
+    fn order(&self) -> Vec<(u32, &'static str, usize)> {
+        let base = [(9, "sdma", 0), (10, "sdma1", 0), (3, "ce", 0), (2, "pfp", 0), (1, "me", 0), (4, "mec", 0), (4, "mec", 0)];
+        let rest = [(27, 6), (28, 7), (29, 8), (65, 9), (66, 10), (22, 1), (20, 2), (21, 3), (26, 4), (48, 5), (8, 0)].map(|(n, k)| (n, "rlc", k));
+        let has = |&(n, name, k): &(u32, &'static str, usize)| match n {
+            10 => self.gen == Gen::One,
+            // Una parte che non c'è non ha i suoi ritardi.
+            27..=29 | 65 | 66 => self.gen == Gen::Two && !piece(self, name, k).is_empty(),
+            26 | 48 => self.gen != Gen::One && self.name != "VanGogh",
+            _ => true,
+        };
+        base.into_iter().chain(rest).filter(has).collect()
+    }
+}
+
+/// Fin dove è arrivato il processore di sicurezza: quattro pezzi, poi il suo sistema è vivo, ascolta le richieste,
+/// ha avviato il calcolo.
+const ALIVE: usize = 4;
+const LISTENS: usize = 5;
+const RUNS: usize = 6;
+
 const EVERYONE: u32 = 0xe000_0000;
 const READY: u32 = 1 << 31;
 
-/// Ogni registro che il driver può toccare, tranne le regolazioni di fabbrica: numero, valore iniziale, e
-/// quello che deve avere quando parte la coda, se non dipende da dove stanno le cose.
-fn registers() -> Vec<(u32, u32, Option<u32>)> {
-    let mut t = vec![];
-    for (vm, mc) in HUBS {
-        // L2_CNTL..5, FAULT_CNTL2, i limiti delle finestre, CONTEXT0/1_CNTL, inizio e fine dei loro spazi.
-        t.extend([(0, 0x8_0602, 0x8_0e01), (1, 0, 3), (2, 0x8010_0007, 0x8013_0009), (9, 0xa_0000, 0xe_0000), (0x18, 0xc1, 1), (0x21, 0x3fe0, 0x3fe0)].map(|(r, v, w)| (vm + r, v, Some(w))));
-        t.extend([(0x12, !0), (0x13, 15), (0x14, 0), (0x15, 0), (0x16, 0), (0x17, 0), (0xcb, 0), (0xcc, 0), (0xcd, 0), (0xce, 0), (0xeb, !0), (0xec, 15), (0xed, !0), (0xee, 15)].map(|(r, w)| (vm + r, 0x1234, Some(w))));
-        t.extend([0x40, 0x41].map(|r| (vm + r, 0x7f_fe80, Some(0x55_5407))));
-        t.extend((0x87..0xab).map(|r| (vm + r, 0, Some(if r % 2 == 1 { !0 } else { 0x1f }))));
-        t.extend([0xc, 0xd, 0xe, 0xf, 0x10, 0x62, 0x74, 0x86, 0xab, 0xac, 0xad, 0xae].map(|r| (vm + r, 0, None)));
-        // AGP_TOP, AGP_BOT, AGP_BASE, MX_L1_TLB_CNTL; poi ciò che dipende dalla memoria.
-        t.extend([(0x17, 0x55, 0), (0x18, 0, 0xff_ffff), (0x19, 0x55, 0), (0x1c, 0x501, 0x1d59)].map(|(r, v, w)| (mc + r, v, Some(w))));
-        t.extend([0, 1, 2, 0x15, 0x1a, 0x1b].map(|r| (mc + r, 0, None)));
+/// Un registro: il numero, il valore iniziale, e quello che deve avere quando parte la coda, se non dipende da
+/// dove stanno le cose.
+type Reg = (u32, u32, Option<u32>);
+
+/// I registri di chi traduce gli indirizzi.
+fn paging(h: Hub) -> Vec<Reg> {
+    let (vm, mc) = (h.vm, h.mc);
+    // L2_CNTL5, L2_CNTL..4, FAULT_CNTL2, i limiti delle finestre, CONTEXT0/1_CNTL.
+    let mut t = vec![(h.five, 0x3fe0, Some(0x3fe0))];
+    t.extend([(0, 0x8_0602, 0x8_0e01), (1, 0, 3), (2, 0x8010_0007, 0x8013_0009), (9, 0xa_0000, 0xe_0000), (0x18, 0xc1, 1)].map(|(r, v, w)| (vm + r, v, Some(w))));
+    t.extend([(0x12, !0), (0x13, 15), (0x14, 0), (0x15, 0), (0x16, 0), (0x17, 0)].map(|(r, w)| (vm + r, 0x1234, Some(w))));
+    t.extend([0x40, 0x41].map(|r| (vm + r, 0x7f_fe80, Some(0x55_5407))));
+    // Dove sono le tabelle dei due spazi, dove cominciano e finiscono; chi dimentica, e fin dove.
+    let ([base, start, end], [sem, req, ack, range]) = (h.space, h.broom);
+    for at in [0, h.step] {
+        t.extend([(start, 0), (start + 1, 0), (end, !0), (end + 1, 15)].map(|(r, w)| (r + at, 0x1234, Some(w))));
+        t.extend([base, base + 1].map(|r| (r + at, 0, None)));
     }
+    t.extend((0..18).flat_map(|k| [(range + k * h.step, 0, Some(!0)), (range + k * h.step + 1, 0, Some(0x1f))]));
+    t.extend([sem, req, ack, vm + 0xc, vm + 0xd, vm + 0xe, vm + 0xf, vm + 0x10].map(|r| (r, 0, None)));
+    // AGP_TOP, AGP_BOT, AGP_BASE, MX_L1_TLB_CNTL; poi ciò che dipende dalla memoria.
+    t.extend([(0x17, 0x55, 0), (0x18, 0, 0xff_ffff), (0x19, 0x55, 0), (0x1c, 0x501, 0x1d59)].map(|(r, v, w)| (mc + r, v, Some(w))));
+    t.extend([0, 1, 2, 0x15, 0x1a, 0x1b].map(|r| (mc + r, 0, None)));
+    t
+}
+
+/// Ogni registro che il driver può toccare, tranne le regolazioni di fabbrica.
+fn registers(m: &Model) -> Vec<Reg> {
+    let mut t: Vec<Reg> = m.hubs().into_iter().flat_map(paging).collect();
+    let [engine, turns] = m.moved();
+    if m.gen != Gen::One {
+        // Le file di unità spente, in fabbrica o dal firmware del computer: di quelle che non ci sono dice a caso.
+        t.extend([(0x2249, (m.dark & 0xaa | 0xfe << m.off.len()) << 8 | 0x55, None), (0x224a, (m.dark & 0x55) << 8 | 0xaa, None)]);
+    }
+    t.extend(m.skip().map(|w| (0x2958, 0x5555, Some(w))));
     // Campanelli, svuotamento HDP, GRBM_CNTL, CP_MEC_CNTL, i suoi campanelli, CP_PQ_WPTR_POLL_CNTL, GRBM_GFX_CNTL,
     // GRBM_GFX_INDEX, RLC_SPM_MC_CNTL, RLC_SRM_CNTL.
-    t.extend([(0xde0, 0, 1), (0xe4d, 0x385c, 0x7f000), (0xff3, 0, 1), (0x2000, 0x18, 0xff), (0x208d, 0x5000_0000, 0), (0x305c, 0x110, 0), (0x305d, 0xfff_fffc, 0x450)].map(|(r, v, w)| (r, v, Some(w))));
+    t.extend([(0xde0, 0, 1), (0xe4d, 0x385c, 0x7f000), (0xff3, 0, 1), (0x2000, 0x18, 0xff), (engine, 0x5000_0000, 0), (0x305c, 0x110, 0), (0x305d, 0xfff_fffc, 0x450)].map(|(r, v, w)| (r, v, Some(w))));
     t.extend([(0x3083, READY | 1, 1), (0x2022, 0, 4), (0xc200, EVERYONE, EVERYONE), (0xec71, 0, 0xf), (0xec80, 2, 3)].map(|(r, v, w)| (r, v, Some(w))));
     // La coda: MQD_BASE.., ACTIVE, VMID, PERSISTENT_STATE, QUANTUM, PQ_.., DOORBELL, IB, DEQUEUE, MQD_CONTROL, EOP_...
     t.extend([(0x320c, 7, 0), (0x320d, 0xbe0_5301, 0xbe0_5301), (0x3210, 0, 0x111), (0x3213, 0x55, 0), (0x3218, 0, 0x4000_0018), (0x321a, 0x30_8509, 0xd030_8909)].map(|(r, v, w)| (r, v, Some(w))));
     t.extend([(0x321e, 0x30_0000, 0x30_0000), (0x3221, 0, 0), (0x322b, 0x100, 0x100), (0x3230, 6, 8), (0x323f, 0x55, 0), (0x3240, 0x55, 0)].map(|(r, v, w)| (r, v, Some(w))));
     t.extend([0x3209, 0x320a, 0x320b, 0x3211, 0x3212, 0x3214, 0x3215, 0x3216, 0x3217, 0x321d, 0x322e, 0x322f, 0x323c].map(|r| (r, 0, None)));
-    // Stato: GRBM, CP, CPC, il suo ultimo comando, RLC. CP_PQ_STATUS, RLC_CP_SCHEDULERS. Processore di sicurezza.
+    // Stato: GRBM, CP, CPC, il suo ultimo comando, RLC. CP_PQ_STATUS, RLC_CP_SCHEDULERS. Processore di sicurezza: quello
+    // di un computer è già acceso, e la sua accensione non riguarda il driver.
     t.extend([0xde3, 0xff1, 0x2004, 0x2084, 0x2085, 0x2086, 0x208e, 0x21a0, 0xee8d, 0x30b8].map(|r| (r, 0, None)));
-    t.push((0xecaa, 0x5850_4840, None));
-    t.extend([35, 36, 64, 67, 69, 70, 71, 81].map(|r| (0x16040 + r, 0, None)));
+    t.push((turns, 0x5850_4840, None));
+    t.extend([67, 69, 70, 71].map(|r| (0x16040 + r, 0, None)));
+    match m.gen {
+        Gen::Inside => t.push((0x16080, READY | 0x12_0005, None)),
+        _ => t.extend([35, 36, 64, 81].map(|r| (0x16040 + r, 0, None))),
+    }
     t
 }
 
@@ -122,26 +230,41 @@ fn shipped(name: &str) -> Option<&'static [u8]> {
 fn invented(name: &str) -> Option<&'static [u8]> {
     static ALL: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
     let all = ALL.get_or_init(|| {
-        let names = ["sos", "smc", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "ce_wks", "pfp_wks", "me_wks", "mec_wks"];
-        let files = ["navi10", "navi12", "navi14"].into_iter().flat_map(|f| names.map(|n| format!("{f}_{n}.bin")));
-        files.enumerate().map(|(i, name)| (name.clone(), invent(i as u64, &name))).collect()
+        let names = ["sos", "toc", "smc", "sdma", "sdma1", "rlc", "ce", "pfp", "me", "mec", "ce_wks", "pfp_wks", "me_wks", "mec_wks"];
+        let files = MODELS[2..].iter().flat_map(|m| names.map(|n| (m, format!("{}_{n}.bin", m.prefix()))));
+        files.enumerate().map(|(i, (m, name))| (name.clone(), invent(i as u64, m, &name))).collect()
     });
     all.get(name).map(|v| &v[..])
 }
 
-fn invent(seed: u64, name: &str) -> Vec<u8> {
+fn invent(seed: u64, m: &Model, name: &str) -> Vec<u8> {
     let mut dice = Rng(seed);
     let mut w: Vec<u32> = (0..1600 + 2 * seed as usize + 1).map(|_| dice.next() as u32 | 1).collect();
     let len = 4 * w.len() as u32;
     // size_bytes, header_size, versione della forma, ip, versione, ucode_size, ucode_offset, crc.
-    let form = if name.contains("sos") { 1 << 16 | 1 } else if name.contains("rlc") { 1 << 16 | 2 } else { 1 };
+    let (sos, rlc) = match m.gen {
+        Gen::One => (1, 1),
+        Gen::Two => (3, 4),
+        Gen::Inside => (0, 1 + (m.name != "VanGogh") as u32),
+    };
+    let form = if name.contains("sos") { sos << 16 | 1 } else if name.contains("rlc") { rlc << 16 | 2 } else { 1 };
     w[..8].copy_from_slice(&[len, 44, form, 11, 0x1234, len - 0x100, 0x100, 0xdead]);
     if name.contains("sos") {
-        // Versione, inizio e misura di sos, toc e kdb; prima di sos sta sys.
-        w[8..17].copy_from_slice(&[1, 0x700, 0x300, 2, 0xa00, 0x204, 3, 0xc10, 0x9c]);
+        // Versione, inizio e misura di sos, toc, kdb e spl; prima di sos sta sys.
+        w[8..20].copy_from_slice(&[1, 0x700, 0x300, 2, 0xa00, 0x204, 3, 0xc10, 0x9c, 4, 0xcb0, 0x58]);
     } else if name.contains("rlc") {
         w[5] = 0x700;
         w[27..39].copy_from_slice(&[1, 1, 0x100, 0x800, 1, 1, 0x204, 0x900, 1, 1, 0x304, 0xb04]);
+        if rlc > 1 {
+            w[39..43].copy_from_slice(&[0x108, 0xe08, 0x20c, 0xf10]);
+        }
+        if rlc > 3 {
+            // I ritardi: di tutta la scheda, e di ognuna delle sue parti, che possono essere quattro.
+            for k in 0..5 {
+                let there = k <= m.off.len() / 2;
+                w[51 + 2 * k..][..2].copy_from_slice(&if there { [0x80 + 4 * k as u32, 0x1120 + 0x100 * k as u32] } else { [0; 2] });
+            }
+        }
     } else {
         w[8..11].copy_from_slice(&[1, 0x40, 0x23]);
         w[5] -= if name.contains("smc") { 0x44 } else { 0 };
@@ -152,13 +275,16 @@ fn invent(seed: u64, name: &str) -> Vec<u8> {
 /// I pezzi di un firmware che il processore di sicurezza si aspetta, col numero che dà loro.
 fn piece(m: &Model, name: &str, part: usize) -> &'static [u8] {
     let own = m.work && ["ce", "pfp", "me", "mec"].contains(&name);
-    let f = (m.files)(&format!("{}_{name}{}.bin", m.name.to_lowercase().replace(' ', ""), if own { "_wks" } else { "" })).unwrap();
+    let f = (m.files)(&format!("{}_{name}{}.bin", m.prefix(), if own { "_wks" } else { "" })).unwrap();
     let w = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
     let (from, len) = (w(24), w(20));
     let (at, len) = match (name, part) {
         ("sos", 0) => (from, w(36)),
         ("sos", k) => (from + w(24 + 12 * k), w(28 + 12 * k)),
-        ("rlc", k) if k > 0 => (w(104 + 16 * k), w(100 + 16 * k)),
+        ("rlc", k) if k > 0 => {
+            let at = [116, 132, 148, 156, 164, 204, 212, 220, 228, 236][k - 1];
+            (w(at + 4), w(at))
+        }
         ("mec", _) => (from, len - 4 * w(40)),
         _ => (from, len),
     };
@@ -189,18 +315,20 @@ struct Launch {
     stuck: bool,
 }
 
-/// Lo svuotamento delle tabelle, in uno dei due blocchi.
+/// Lo svuotamento delle tabelle, in uno dei due blocchi: `old` finché ricorda quelle di prima.
 #[derive(Clone, Copy, Default)]
 struct Turn {
     mine: bool,
     ack: u32,
     asked: bool,
+    old: bool,
 }
 
 type Page<T> = Box<[T; 1024]>;
 
 struct Dev {
     m: &'static Model,
+    hubs: [Hub; 2],
     now: u64,
     clock: u64,
     dice: Rng,
@@ -209,8 +337,9 @@ struct Dev {
     blocks: BTreeMap<u64, Block>,
     next: u64,
     quota: Option<usize>,
-    /// La memoria della scheda; ciò che la CPU ci ha scritto e non è ancora arrivato; ciò che si ricorda
+    /// La memoria della scheda, che può essere più grande di quella che si guarda; ciò che la CPU ci ha scritto e non è ancora arrivato; ciò che si ricorda
     /// di averne letto.
+    size: u64,
     vram: Vec<u32>,
     wet: Vec<(usize, u32)>,
     dry: HashMap<usize, [u32; 16]>,
@@ -277,10 +406,11 @@ fn pair(lo: u32, hi: u32) -> u64 {
 
 impl Dev {
     fn new(m: &'static Model) -> Dev {
-        let mut regs: HashMap<u32, u32> = registers().into_iter().map(|(r, v, _)| (r, v)).collect();
+        let mut regs: HashMap<u32, u32> = registers(m).into_iter().map(|(r, v, _)| (r, v)).collect();
         regs.insert(0xde3, (SIZE / MB) as u32);
         Dev {
             m,
+            hubs: m.hubs(),
             now: 1000,
             clock: 0,
             dice: Rng(m.device as u64 * 256 + m.revision as u64),
@@ -288,6 +418,7 @@ impl Dev {
             blocks: BTreeMap::new(),
             next: 0x12_3456_7000,
             quota: None,
+            size: SIZE,
             // I resti di chi c'era prima: numeri a caso, o quelli che il driver aspetta come risposta.
             vram: (0..SIZE as u32 / 4).map(|i| if m.work { 1 } else { i.wrapping_mul(0x5bd1_e995) | 1 }).collect(),
             wet: vec![],
@@ -300,7 +431,7 @@ impl Dev {
             turns: [Turn { ack: 3, ..Turn::default() }; 2],
             lists: HashMap::new(),
             tlb: HashMap::new(),
-            step: 0,
+            step: if m.gen == Gen::Inside { ALIVE } else { 0 },
             quiet: 0,
             reading: None,
             window: WINDOW,
@@ -340,14 +471,16 @@ impl Dev {
 
     /// Appena accesa: il firmware del computer ha detto dove sta la memoria.
     fn wake(mut self) -> Dev {
-        self.after(200, |d| _ = d.regs.insert(0x16063, READY | 0x5a << 16));
+        if self.step == 0 {
+            self.after(200, |d| _ = d.regs.insert(0x16063, READY | 0x5a << 16));
+        }
         self.places();
         self
     }
 
     fn places(&mut self) {
-        for (_, mc) in HUBS {
-            self.regs.extend([(mc, (self.m.real >> 24) as u32), (mc + 0x15, (self.m.base >> 24) as u32)]);
+        for h in self.hubs {
+            self.regs.extend([(h.mc, (self.m.real >> 24) as u32), (h.mc + 0x15, (self.m.base >> 24) as u32)]);
         }
     }
 
@@ -355,7 +488,7 @@ impl Dev {
 
     /// Ciò che in memoria è solo del processore di sicurezza o del firmware.
     fn secret(&self, at: u64, len: u64) -> bool {
-        at + len > SIZE - 2 * MB || at < self.keep.1 && at + len > self.keep.0
+        at + len > self.size - 2 * MB || at < self.keep.1 && at + len > self.keep.0
     }
 
     /// La CPU tocca 8 byte della memoria della scheda.
@@ -413,7 +546,7 @@ impl Dev {
     }
 
     fn root(&self, vm: u32) -> u64 {
-        let at = HUBS[0].0 + 0xab + 2 * vm;
+        let at = self.hubs[0].space[0] + self.hubs[0].step * vm;
         let root = pair(self.regs[&at], self.regs[&(at + 1)]);
         assert_eq!(root & !WHERE, 1);
         root
@@ -496,7 +629,7 @@ impl Dev {
         assert!(self.wet.is_empty());
         let at = |r: u32| pair(self.regs[&r], self.regs[&(r + 1)]);
         let ring = at(0x16085) - self.m.base;
-        let mut hidden: BTreeSet<u64> = (0..3).map(|k| ring + k * PAGE).chain([(at(0x296c) << 12) - self.m.real]).collect();
+        let mut hidden: BTreeSet<u64> = (0..3).map(|k| ring + k * PAGE).chain([(at(self.hubs[0].mc + 1) << 12) - self.m.real]).collect();
         let (mut list, mut own, mut n) = (vec![(self.root(1), 3)], vec![], 0);
         while let Some((t, level)) = list.pop() {
             let t = (t & WHERE) - self.m.real;
@@ -534,16 +667,16 @@ impl Dev {
         if dry {
             self.dry.clear();
         }
-        for (h, (vm, _)) in HUBS.into_iter().enumerate() {
+        for (h, hub) in self.hubs.into_iter().enumerate() {
             let t = &mut self.turns[h];
-            match at.wrapping_sub(vm) {
-                0x62 => {
+            match hub.broom.iter().position(|r| *r == at) {
+                Some(0) => {
                     assert!(h == 1);
                     t.mine |= self.dice.next() % 3 == 0;
                     return t.mine as u32;
                 }
-                0x74 if t.asked => t.ack = 0,
-                0x86 => return t.ack,
+                Some(1) if t.asked => t.ack = 0,
+                Some(2) => return t.ack,
                 _ => {}
             }
         }
@@ -560,16 +693,17 @@ impl Dev {
         match at {
             0x226f | 0x2270 | 0x27ea | 0x27eb => {
                 let (engine, side) = (steer >> 16 & 0xff, steer >> 8 & 0xff);
-                assert!(steer & EVERYONE == 1 << 30 && side < 2);
                 let row = (2 * engine + side) as usize;
-                if at == 0x226f {
-                    let off = !0u32 << (16 + self.m.pairs) | self.m.off[row] << 16;
-                    return Some(self.gold.entry(0x226f).and_modify(|v| *v = off).or_insert(off));
+                assert!(steer & EVERYONE == 1 << 30 && side < 2 && self.m.dark >> row & 1 == 0, "fila {row}");
+                if at > 0x2270 {
+                    assert!(self.m.gen == Gen::One);
+                    return Some(&mut self.rows[row][(at - 0x27ea) as usize]);
                 }
-                if at == 0x2270 {
-                    return Some(self.gold.entry(0x2270).or_insert(0));
-                }
-                return Some(&mut self.rows[row][(at - 0x27ea) as usize]);
+                // Le coppie spente in fabbrica o dal firmware del computer: di quelle che non ci sono dice a caso.
+                let off = if at == 0x226f { self.m.off[row] & 0x55 | 0xfe << self.m.pairs } else { self.m.off[row] & 0xaa };
+                let c = self.gold.entry(at).or_insert(0);
+                *c = off << 16;
+                return Some(c);
             }
             0x230a | 0x230d => {
                 assert_eq!(select & !0xf0, 0);
@@ -577,37 +711,44 @@ impl Dev {
             }
             0x3209..=0x3240 => assert_eq!(select, 1 << 2, "registro {at:#x} di quale coda?"),
             0x2022 | 0xc200 => {}
+            // Finestre su altri registri: prima si dice quale.
+            0x329d => assert_eq!(self.gold.get(&0x329c), Some(&1)),
+            0x3281 => assert_eq!(self.gold.get(&0x3280), Some(&0x1a)),
             _ if core(at) => assert_eq!(steer, EVERYONE, "registro {at:#x} di una fila sola"),
             _ => {}
         }
         if self.regs.contains_key(&at) {
             return None;
         }
-        assert!(core(at) && self.step == 5 && !self.on, "registro {at:#x} che non c'è");
+        assert!(core(at) && self.step == RUNS && !self.on, "registro {at:#x} che non c'è");
         Some(self.gold.entry(at).or_insert(at.wrapping_mul(0x9e37_79b1)))
     }
 
     fn set(&mut self, at: u32, v: u32) {
         self.writes += 1;
-        for (h, (vm, _)) in HUBS.into_iter().enumerate() {
-            match at.wrapping_sub(vm) {
-                0x62 => {
+        let gc = self.hubs[0];
+        if (gc.vm..gc.mc + 0x20).contains(&at) && at != 0x2958 {
+            assert!(self.m.skip().is_none_or(|w| self.regs[&0x2958] == w), "scritto {at:#x} prima di dire quali file sono spente");
+        }
+        for (h, hub) in self.hubs.into_iter().enumerate() {
+            match hub.broom.iter().position(|r| *r == at) {
+                Some(0) => {
                     assert!(h == 1 && v == 0 && self.turns[1].mine);
                     return self.turns[1].mine = false;
                 }
-                0x74 => {
+                Some(1) => {
                     assert!(v == 3 | 31 << 19 && !self.turns[h].asked && (h == 0 || self.turns[1].mine), "svuotamento {v:#x}");
                     self.turns[h].asked = true;
                     return self.after(5, move |d| {
-                        (d.turns[h].asked, d.turns[h].ack) = (false, 3);
+                        d.turns[h] = Turn { asked: false, ack: 3, old: false, ..d.turns[h] };
                         if h == 0 {
                             d.tlb.clear();
                             d.lists.clear();
                         }
                     });
                 }
-                0x86 => panic!("si legge e basta"),
-                _ => {}
+                Some(2) => panic!("si legge e basta"),
+                _ => self.turns[h].old |= hub.space.contains(&at),
             }
         }
         match at {
@@ -619,14 +760,14 @@ impl Dev {
             0x16063 => return self.boot(v),
             0x16080 => return self.rings(v),
             0x16083 => return self.asks(v),
-            0x208d if v == 0 => {
-                assert_eq!(self.regs[&0x2022], 0);
-                self.unhalted = self.now;
+            _ if at == self.m.moved()[0] => {
+                assert!(self.regs[&0x2022] == 0 && [0, 0x5000_0000].contains(&v));
+                self.unhalted = if v == 0 { self.now } else { !0 };
+                self.on &= v == 0;
             }
-            0x208d => self.on = false,
             0x320b if v == 1 => self.start(),
             0x3221 if v != 0 => return self.cut(v),
-            0xde3 | 0x2004 | 0x2084..=0x2086 | 0x208e | 0x21a0 | 0x226f | 0x2270 | 0xee8d | 0x16091 => panic!("scritto {at:#x}"),
+            0xde3 | 0x2004 | 0x2084..=0x2086 | 0x208e | 0x21a0 | 0x2249 | 0x224a | 0x226f | 0x2270 | 0xee8d | 0x16091 => panic!("scritto {at:#x}"),
             _ => {}
         }
         match self.cell(at) {
@@ -646,7 +787,7 @@ impl Dev {
     fn boot(&mut self, v: u32) {
         assert_eq!(self.regs[&0x16063] & 0x8000_ffff, READY, "non è pronto");
         self.hub(1);
-        let (n, part) = [(8 << 16, 3), (1 << 16, 0), (2 << 16, 1)][self.step];
+        let (n, part) = [(8 << 16, 3), (1 << 28, 4), (1 << 16, 0), (2 << 16, 1)][self.step];
         assert_eq!(v, n, "passo {}", self.step);
         let at = (self.regs[&0x16064] as u64) << 20;
         let (got, want) = (self.bytes(at, MB as usize), piece(self.m, "sos", part));
@@ -656,12 +797,13 @@ impl Dev {
         if self.deaf == Some(self.step) {
             return;
         }
-        if self.step == 2 {
+        if self.step == ALIVE - 1 {
             self.quiet = self.now + 20_000;
         }
         self.after(300, |d| {
-            (d.reading, d.step) = (None, d.step + 1);
-            if d.step < 3 {
+            // Il secondo pezzo c'è solo dalle RDNA 2.
+            (d.reading, d.step) = (None, d.step + if d.step == 0 && d.m.gen == Gen::One { 2 } else { 1 });
+            if d.step < ALIVE {
                 _ = d.regs.insert(0x16063, READY | 0x77 << 16);
             } else {
                 d.regs.insert(0x16091, 0x21_3456);
@@ -672,20 +814,21 @@ impl Dev {
 
     /// La fila delle richieste.
     fn rings(&mut self, v: u32) {
-        assert_eq!((v, self.step, self.regs[&0x16080], self.regs[&0x16087]), (2 << 16, 3, READY, 4096));
+        assert_eq!((v, self.step, self.regs[&0x16080] >> 31, self.regs[&0x16087]), (2 << 16, ALIVE, 1, 4096));
         assert_eq!(self.regs[&0x16085] % 4096, 0);
+        self.hub(1);
         self.regs.insert(0x16080, v);
         self.quiet = self.now + 20_000;
         self.after(5_000, |d| {
-            d.regs.insert(0x16080, READY);
-            d.step = 4;
+            d.regs.insert(0x16080, READY | (d.deaf == Some(ALIVE)) as u32);
+            d.step = LISTENS;
         });
     }
 
     fn asks(&mut self, v: u32) {
-        assert!(self.step == 4 && v == (self.frames + 1) * 16 % 1024, "richiesta {v}");
+        assert!(self.step == LISTENS && v == (self.frames + 1) * 16 % 1024, "richiesta {v}");
         self.regs.insert(0x16083, v);
-        if self.deaf != Some(3) {
+        if self.deaf != Some(LISTENS) {
             self.after(100, |d| d.answer());
         }
     }
@@ -700,15 +843,18 @@ impl Dev {
         let c = self.vram[at..][..256].to_vec();
         let (d, len) = (&c[7..], c[9] as usize);
         let from = pair(c[7], c[8]);
+        // Prima l'elenco e la corrente, che dentro un processore è affare d'altri; poi la memoria; poi il calcolo.
+        let card = self.m.gen != Gen::Inside;
+        let (first, order) = (if card { &[24, 18][..] } else { &[24] }, self.m.order());
         let used = match c[2] {
             0x20 => {
-                assert!(self.got.is_empty() && self.bytes(from, len) == piece(self.m, "sos", 2));
+                assert!(self.got.is_empty() && self.bytes(from, len) == if card { piece(self.m, "sos", 2) } else { piece(self.m, "toc", 0) });
                 self.got.push(24);
                 self.vram[at + 220] = self.m.own as u32;
                 3
             }
             5 => {
-                assert_eq!(self.got, [24, 18]);
+                assert_eq!(self.got, first);
                 let own = from - self.m.base;
                 assert!(from % MB == 0 && len as u64 == self.m.own.next_multiple_of(PAGE) && !self.secret(own, len as u64) && d[3] == 2);
                 assert_eq!(pair(d[4], d[5]) - self.m.real, own);
@@ -717,18 +863,17 @@ impl Dev {
                 6
             }
             6 => {
-                const ORDER: [(u32, &str, usize); 11] = [(9, "sdma", 0), (10, "sdma1", 0), (3, "ce", 0), (2, "pfp", 0), (1, "me", 0), (4, "mec", 0), (4, "mec", 0), (22, "rlc", 1), (20, "rlc", 2), (21, "rlc", 3), (8, "rlc", 0)];
                 let (n, name, part) = match self.got.len() {
                     1 => (18, "smc", 0),
-                    k => ORDER[k - 3],
+                    k => order[k - first.len() - 1],
                 };
                 assert!(d[3] == n && self.bytes(from, len) == piece(self.m, name, part), "firmware {} al posto di {name} ({n})", d[3]);
                 self.got.push(n);
                 4
             }
             0x21 => {
-                assert_eq!(self.got.len(), 14);
-                if self.deaf != Some(4) {
+                assert_eq!(self.got.len(), first.len() + 1 + order.len());
+                if self.deaf != Some(RUNS) {
                     self.after(3_000, |d| d.reborn());
                 }
                 0
@@ -743,7 +888,7 @@ impl Dev {
 
     /// I firmware del calcolo sono partiti, e i suoi registri ricominciano.
     fn reborn(&mut self) {
-        self.regs.extend(registers().into_iter().filter(|r| core(r.0)).map(|r| (r.0, r.1)));
+        self.regs.extend(registers(self.m).into_iter().filter(|r| core(r.0)).map(|r| (r.0, r.1)));
         self.regs.insert(0x21a0, 0x8000_0001);
         self.places();
         self.gold.clear();
@@ -753,7 +898,7 @@ impl Dev {
             d.regs.insert(0xee8d, READY | 1);
             d.after(200, |d| {
                 d.regs.insert(0x21a0, 0);
-                d.step = 5;
+                d.step = RUNS;
             });
         });
     }
@@ -762,32 +907,31 @@ impl Dev {
 
     /// I registri di un blocco di traduzione, tutti come li vuole Linux.
     fn hub(&self, h: usize) {
-        let (vm, mc) = HUBS[h];
-        assert!(!self.turns[h].mine);
-        let near = |r: u32| (vm..vm + 0x100).contains(&r) || (mc..mc + 0x20).contains(&r);
-        for (r, _, want) in registers().into_iter().filter(|r| near(r.0)) {
+        let hub = self.hubs[h];
+        assert!(!self.turns[h].mine && !self.turns[h].old);
+        for (r, _, want) in paging(hub) {
             assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
         }
-        let (a, b) = (self.regs[&(mc + 0x1a)] as u64, self.regs[&(mc + 0x1b)] as u64);
-        assert_eq!((a << 18, b << 18 | 0x3_ffff), (self.m.base, self.m.base + SIZE - 1));
-        let root = |r: u32| pair(self.regs[&(vm + r)], self.regs[&(vm + r + 1)]);
-        assert_eq!(root(0xab), root(0xad));
-        let blank = (root(0xf)) << 12;
+        let (a, b) = (self.regs[&(hub.mc + 0x1a)] as u64, self.regs[&(hub.mc + 0x1b)] as u64);
+        assert_eq!((a << 18, b << 18 | 0x3_ffff), (self.m.base, self.m.base + self.size - 1));
+        let at = |r: u32| pair(self.regs[&r], self.regs[&(r + 1)]);
+        assert_eq!(at(hub.space[0]), at(hub.space[0] + hub.step));
+        let blank = at(hub.vm + 0xf) << 12;
         assert!(self.blocks.iter().any(|(bus, b)| blank >= *bus && blank + PAGE <= bus + b.len as u64), "pagina a perdere in RAM");
-        assert!((pair(self.regs[&(mc + 1)], self.regs[&(mc + 2)]) << 12) - self.m.real < SIZE - PAGE);
+        assert!((at(hub.mc + 1) << 12) - self.m.real < SIZE - PAGE);
     }
 
     /// La coda si accende: ogni registro al suo posto, e la descrizione in RAM uguale ai registri.
     fn start(&mut self) {
-        assert!(self.step == 5 && !self.on && self.now >= self.unhalted + 50);
+        assert!(self.step == RUNS && !self.on && self.unhalted != !0 && self.now >= self.unhalted + 50);
         self.hub(0);
         self.hub(1);
-        for (r, _, want) in registers() {
+        for (r, _, want) in registers(self.m) {
             assert!(want.is_none_or(|w| self.regs[&r] == w), "registro {r:#x}: {:#x} al posto di {want:x?}", self.regs[&r]);
         }
         assert!(self.spaces.iter().all(|s| *s == [0x2000_1000, 3 << 14]));
         let n = self.m.pairs;
-        for (row, off) in self.rows.iter().zip(self.m.off) {
+        for (row, off) in self.rows.iter().zip(self.m.off).filter(|_| self.m.gen == Gen::One) {
             let bits = |of: &dyn Fn(u32) -> u32| (0..n).filter(|k| off >> k & 1 == 1).fold(0, |v, k| v | of(k));
             // Restano com'erano i bit di chi non sta nelle coppie.
             assert_eq!(row[0], !0 << (4 * n) | bits(&|k| 3 << (2 * k) | 3 << (2 * n + 2 * k)));
@@ -824,7 +968,7 @@ impl Dev {
 
     /// La coda si spegne: i lanci in corso sono buttati via.
     fn cut(&mut self, v: u32) {
-        assert_eq!((v, self.regs[&0x2022], self.regs[&0xecaa] & 0xff00, self.on), (2, 1 << 2, 0, true));
+        assert_eq!((v, self.regs[&0x2022], self.regs[&self.m.moved()[1]] & 0xff00, self.on), (2, 1 << 2, 0, true));
         self.on = false;
         self.cuts += 1;
         self.running.clear();
@@ -1162,8 +1306,10 @@ impl banco::Fake for Fake {
         self.0.borrow_mut().vram[from - 64..from + PITCH as usize / 4 * HIGH as usize + 64].fill(7);
         let g = self.start(self.card(), lines)?;
         let mut d = self.0.borrow_mut();
-        let units = 2 * d.m.off.iter().map(|o| d.m.pairs - o.count_ones()).sum::<u32>();
-        assert_eq!((g.info().units as u32, g.info().tick_ps), (units, 10_000));
+        let on = (0..).zip(d.m.off).filter(|(row, _)| d.m.dark >> row & 1 == 0);
+        let units = 2 * on.map(|(_, off)| d.m.pairs - off.count_ones()).sum::<u32>();
+        let class = if d.m.gen == Gen::Inside { Class::Integrated } else { Class::Discrete };
+        assert_eq!((g.info().units as u32, g.info().tick_ps, g.info().class), (units, 10_000, class));
         d.seen();
         drop(d);
         Ok(g)
@@ -1235,7 +1381,7 @@ fn non_si_accende() {
     let no = |what: &str| (Some(Error::Unsupported), false, what.to_string());
     let lost = |what: &str| (Some(Error::Lost), true, what.to_string());
     let f = new();
-    assert_eq!(start(&f, Card { name: "Navi 21", ..f.card() }), no(""));
+    assert_eq!(start(&f, Card { name: "Navi 31", ..f.card() }), no(""));
     assert_eq!(start(&f, Card { firmware: &|n| invented(n).filter(|_| !n.contains("mec")), ..f.card() }), no("il firmware navi14_mec.bin manca o è rovinato"));
     let f = new();
     assert_eq!(start(&f, Card { firmware: &|n| invented(n).map(|b| if n.contains("rlc") { &b[..0x900] } else { b }), ..f.card() }), no("il firmware navi14_rlc.bin manca o è rovinato"));
@@ -1249,12 +1395,46 @@ fn non_si_accende() {
     let f = new();
     f.0.borrow_mut().regs.insert(0x16091, 5);
     assert_eq!(start(&f, f.card()), no("il processore di sicurezza è già acceso"));
+    // I due che traducono gli indirizzi non vedono la stessa memoria.
+    let f = new();
+    f.0.borrow_mut().regs.insert(MM_2_0.mc + 0x15, 1);
+    assert_eq!(start(&f, f.card()), no("i suoi registri stanno in un posto inatteso"));
     // Si ferma a metà: un pezzo del suo sistema, una richiesta, i firmware del calcolo.
-    for (deaf, what) in [(0, "il processore di sicurezza non risponde"), (2, "il processore di sicurezza non risponde"), (3, "il processore di sicurezza non risponde"), (4, "il motore di calcolo non è partito")] {
+    for (deaf, what) in [(0, "il processore di sicurezza non risponde"), (ALIVE - 1, "il processore di sicurezza non risponde"), (ALIVE, "il processore di sicurezza non risponde"), (LISTENS, "il processore di sicurezza non risponde"), (RUNS, "il motore di calcolo non è partito")] {
         let f = new();
         f.0.borrow_mut().deaf = Some(deaf);
         assert_eq!(start(&f, f.card()), lost(what), "{deaf}");
     }
+    // Un firmware vuoto, e uno che non sta dove il processore di sicurezza lo legge.
+    for len in [0, MB as u32 + 4] {
+        let mut b = vec![0; 0x100 + len as usize];
+        b[20..24].copy_from_slice(&len.to_le_bytes());
+        b[24..28].copy_from_slice(&0x100u32.to_le_bytes());
+        let (f, b): (_, &[u8]) = (new(), b.leak());
+        let find = Box::leak(Box::new(move |n: &str| if n.contains("pfp") { Some(b) } else { invented(n) }));
+        assert_eq!(start(&f, Card { firmware: find, ..f.card() }), no("il firmware navi14_pfp.bin manca o è rovinato"));
+    }
+    // Memoria troppo piccola, troppo grande, dove il driver mette le sue cose; o chiesta tutta per sé.
+    for (mb, base) in [(36, 0x8000), (33 << 10, 0x8000), (64, 0x40)] {
+        let f = new();
+        f.0.borrow_mut().regs.extend([(0xde3, mb), (GC_10_1.mc + 0x15, base), (MM_2_0.mc + 0x15, base)]);
+        assert_eq!(start(&f, f.card()), no("memoria in un posto inatteso"));
+    }
+    for own in [0, 40 * MB] {
+        let f = Fake(Rc::new(RefCell::new(Dev::new(Box::leak(Box::new(Model { own, ..NAVI }))))));
+        assert_eq!(start(&f, f.card()), lost("il processore di sicurezza non risponde"));
+    }
+    // Una da 32 GB si vede tutta.
+    let f = new();
+    f.0.borrow_mut().size = 32 << 30;
+    f.0.borrow_mut().regs.insert(0xde3, 32 << 10);
+    let g = f.start(f.card(), banco::lines()).unwrap();
+    assert!(g.info().local > (32 << 30) - 32 * MB && f.0.borrow_mut().seen() > 0);
+    // Dentro un processore: quello di sicurezza è già acceso, o non c'è niente da fare.
+    let steam = MODELS.iter().position(|m| m.name == "VanGogh").unwrap();
+    let f = <Fake as banco::Fake>::new(steam);
+    f.0.borrow_mut().regs.insert(0x16080, 5);
+    assert_eq!(start(&f, f.card()), lost("il processore di sicurezza non risponde"));
     // Senza schermo.
     let f = new();
     let g = f.start(Card { screen: None, ..f.card() }, banco::lines()).unwrap();
@@ -1262,17 +1442,29 @@ fn non_si_accende() {
 }
 
 /// I firmware veri, quelli che vanno nel sistema: il driver ci trova ogni pezzo, e il kernel ne aspetta
-/// misura e impronta giuste. E il catalogo chiama ogni scheda col nome che il driver conosce.
+/// misura e impronta giuste. E il catalogo chiama ogni scheda col nome che il driver conosce: di queste due
+/// generazioni manca solo quella di una console.
 #[test]
 fn firmware_veri() {
     let list = include_str!("../../x86/kernel/src/fwbox.rs");
-    for f in ["navi10", "navi12", "navi14"] {
+    for f in MODELS[2..].iter().map(Model::prefix) {
         let b = std::fs::read(format!("{SHIPPED}{f}.tar.gz")).unwrap();
         let line = format!("\"{f}.tar.gz\", {}, \"{:x}\"", b.len(), Blake2s256::digest(&b));
         assert!(list.contains(&line), "{line}");
     }
+    for d in 0..=!0 {
+        if let Some(Found { chip: Some(name), family }) = catalog::pci(0x1002, d) {
+            assert_eq!(knows(name), matches!(family.fam, Fam::Gfx10 | Fam::Gfx103) && name != "Cyan Skillfish", "{name}");
+        }
+    }
+    // Lo stesso chip con un altro nome: la Steam Deck OLED, i Ryzen 9000.
+    for (name, device, like) in [("Sephiroth", 0x1435, "VanGogh"), ("Granite Ridge", 0x13c0, "Raphael")] {
+        let f = <Fake as banco::Fake>::new(MODELS.iter().position(|m| m.name == like).unwrap());
+        assert_eq!(catalog::pci(0x1002, device).unwrap().chip, Some(name));
+        assert!(f.start(Card { name, device, ..f.card() }, banco::lines()).is_ok());
+    }
     for m in &MODELS {
-        assert!(knows(m.name) && catalog::pci(0x1002, m.device).unwrap().chip == Some(m.name));
+        assert_eq!(catalog::pci(0x1002, m.device).unwrap().chip, Some(m.name));
         let m = Box::leak(Box::new(Model { files: shipped, ..*m }));
         let f = Fake(Rc::new(RefCell::new(Dev::new(m))));
         banco::Fake::power(&f, banco::lines()).unwrap_or_else(|e| panic!("{}: {e:?} {:?}", m.name, f.0.borrow().notes));

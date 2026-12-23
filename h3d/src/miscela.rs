@@ -94,7 +94,8 @@ impl Uscita {
             _ => v,
         };
         let v = self.miscela.map_or(nuovo, |m| m.mescola(g, nuovo, sotto, fisso, limita));
-        core::array::from_fn(|k| if self.maschera & 1 << k != 0 { v[k] } else { sotto[k] })
+        // Un valore che l'immagine non tiene resta quello che si legge: l'alfa di chi non ce l'ha è sempre 1.
+        core::array::from_fn(|k| if self.maschera & 1 << k != 0 && self.formato.canali[k].1 != 0 { v[k] } else { sotto[k] })
     }
     pub fn leggi<'a>(&self, g: &'a Writer, mem: Buf<'a>, posto: U<'a>) -> [F<'a>; 4] {
         let w: Vec<_> = (0..self.formato.parole()).map(|k| mem.at(posto + k)).collect();

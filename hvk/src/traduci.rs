@@ -13,6 +13,7 @@ use crate::{F, U};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
 use haiku_gpu::typed::{Buf, Shader, Var, Writer, V};
+use haiku_gpu::{Mem, Op};
 
 mod conti;
 mod figure;
@@ -98,6 +99,8 @@ pub(crate) struct Studio {
     vicini: BTreeSet<u32>,
     letti: BTreeSet<u32>,
     pub butta: bool,
+    /// Scrive nella memoria dell'app.
+    pub scrive: bool,
 }
 impl Studio {
     /// Il programma legge questo posto?
@@ -301,10 +304,11 @@ impl<'a, 'p> Giro<'a, 'p> {
             t.tutto()?;
             Ok(t.nota.unwrap_or_default())
         }
-        Shader::write(1, |g| esito = percorri(p, g));
+        let scritto = Shader::write(1, |g| esito = percorri(p, g));
         let n = esito?;
         let vera = |k: &usize| n.salti.contains(k);
         let mut s = Studio { toccati: n.toccati.iter().map(|t| t.iter().copied().collect()).collect(), letti: n.letti, butta: n.butta, ..Studio::default() };
+        s.scrive = scritto.ops().iter().any(|o| matches!(o.mem(), Some(Mem::Buf(_))) && !matches!(o, Op::Load(..)));
         s.cornici = (0..s.toccati.len() + 1).map(|k| (vera(&k), n.attraversa.iter().any(|(a, v)| *a == k && v.iter().any(vera)))).collect();
         let fughe = n.fughe.iter().copied().chain(n.sospesi.iter().filter(|f| vera(&f.1)).map(|f| f.0)).collect::<BTreeSet<_>>();
         for id in fughe {
