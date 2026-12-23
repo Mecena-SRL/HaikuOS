@@ -30,6 +30,8 @@ pub struct Thread {
     mask: u64,
     /// Da chiamare alla fine (`thread_local` con un distruttore).
     ends: Vec<(usize, usize)>,
+    /// Gli oggetti da lasciare più tardi; uno zero dove comincia ogni gruppo.
+    pub pool: Vec<usize>,
     name: [u8; 64],
     pub text: [u8; 256],
     pub token: *mut u8,
@@ -37,6 +39,11 @@ pub struct Thread {
     /// Le eccezioni del C++ prese e non ancora finite, e quante sono in volo (`__cxa_get_globals`).
     pub caught: *mut cxx::Head,
     pub flying: u32,
+    /// Il suo giro (`runloop.rs`) e la fila per cui lavora adesso (`gcd.rs`).
+    pub run: usize,
+    pub queue: usize,
+    /// Il suo `NSThread`.
+    pub object: usize,
 }
 
 pub fn me() -> &'static mut Thread {
@@ -67,10 +74,10 @@ impl Lock {
     }
 }
 /// Dorme finché `*a` vale `v`; dà l'errore di Linux, o 0.
-unsafe fn wait(a: *const AtomicU32, v: u32, t: *const [i64; 2]) -> i32 {
+pub unsafe fn wait(a: *const AtomicU32, v: u32, t: *const [i64; 2]) -> i32 {
     -raw!(202, a, 128, v, t) as i32
 }
-unsafe fn wake(a: *const AtomicU32, n: i32) -> isize {
+pub unsafe fn wake(a: *const AtomicU32, n: i32) -> isize {
     raw!(202, a, 129, n)
 }
 
@@ -87,6 +94,7 @@ pub unsafe fn first(stack: usize) {
     raw!(158, 0x1001, t as *mut Thread);
     t.tid = raw!(186) as i32;
     core::ptr::write(&mut t.ends, Vec::new());
+    core::ptr::write(&mut t.pool, Vec::new());
 }
 
 #[repr(C)]
@@ -119,6 +127,7 @@ unsafe fn sweep() {
 /// Fine del thread: distruttori dei `thread_local`, poi delle chiavi, che possono riempirsi di nuovo.
 pub unsafe fn finish() {
     let t = me();
+    objc::objc_autoreleasePoolPop(1);
     while let Some((f, a)) = t.ends.pop() { core::mem::transmute::<usize, extern "C" fn(usize)>(f)(a); }
     for _ in 0..4 {
         let mut any = false;
@@ -161,6 +170,20 @@ unsafe fn left(t: *const [i64; 2]) -> [i64; 2] {
     [d / 1_000_000_000, d % 1_000_000_000]
 }
 
+// Un semaforo è un numero su cui si aspetta quando è zero.
+pub unsafe fn tally(n: u32) -> *mut AtomicU32 { let p = malloc::malloc(16) as *mut AtomicU32; p.write(AtomicU32::new(n)); p }
+pub unsafe fn up(s: *mut AtomicU32) -> i64 { (*s).fetch_add(1, Release); (wake(s, 1) > 0) as i64 }
+/// 49 se arriva prima l'ora `end`.
+pub unsafe fn down(s: *mut AtomicU32, end: u64) -> i64 {
+    loop {
+        if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { return 0; }
+        let d = end.saturating_sub(time::nanos(1));
+        if end != u64::MAX && d == 0 { return 49; }
+        let t = [(d / 1_000_000_000) as i64, (d % 1_000_000_000) as i64];
+        wait(s, 0, if end == u64::MAX { null() } else { &t });
+    }
+}
+
 c! {
     fn pthread_self() -> *mut Thread { me() }
     fn pthread_equal(a: usize, b: usize) -> i32 { (a == b) as i32 }
@@ -181,6 +204,7 @@ c! {
         p.detached = !attr.is_null() && (*attr).detached == 2;
         p.tid = -1;
         core::ptr::write(&mut p.ends, Vec::new());
+        core::ptr::write(&mut p.pool, Vec::new());
         // Nessun segnale finché il figlio non ha il suo `gs`.
         let all = !0u64;
         raw!(14, 0, &all as *const u64, &mut p.mask as *mut u64, 8);
@@ -348,20 +372,7 @@ c! {
     fn os_sync_wake_by_address_all(a: *const AtomicU32, _n: usize, _f: u32) -> i32 { if wake(a, i32::MAX) > 0 { 0 } else { fail(2) } }
 
     // Semafori di Grand Central Dispatch: un contatore. Il tempo è in nanosecondi dall'accensione.
-    fn dispatch_semaphore_create(n: i64) -> *mut AtomicU32 { let p = malloc::malloc(16) as *mut AtomicU32; p.write(AtomicU32::new(n as u32)); p }
-    fn dispatch_semaphore_signal(s: *mut AtomicU32) -> i64 { (*s).fetch_add(1, Release); (wake(s, 1) > 0) as i64 }
-    fn dispatch_semaphore_wait(s: *mut AtomicU32, end: u64) -> i64 {
-        loop {
-            if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { return 0; }
-            let d = end.saturating_sub(time::nanos(1));
-            if end != u64::MAX && d == 0 { return 49; }
-            let t = [(d / 1_000_000_000) as i64, (d % 1_000_000_000) as i64];
-            wait(s, 0, if end == u64::MAX { null() } else { &t });
-        }
-    }
     fn dispatch_time(from: u64, d: i64) -> u64 { if from == u64::MAX { from } else { (if from == 0 { time::nanos(1) } else { from }).saturating_add_signed(d) } }
-    fn dispatch_release(s: *mut u8) { malloc::free(s) }
-    fn dispatch_retain(_s: usize) {}
     fn dispatch_once_f(o: *mut Once, a: usize, f: extern "C" fn(usize)) {
         // Il programma guarda da sé se il primo numero è tutto uno.
         let n = &*(o as *const AtomicU32);
@@ -381,8 +392,8 @@ c! {
     fn sem_init(_s: usize, _p: i32, _n: u32) -> i32 { fail(78) }
     fn sem_destroy(_s: usize) -> i32 { fail(78) }
     fn sem_getvalue(_s: usize, _o: usize) -> i32 { fail(78) }
-    fn sem_post(s: *mut AtomicU32) -> i32 { dispatch_semaphore_signal(s); 0 }
-    fn sem_wait(s: *mut AtomicU32) -> i32 { dispatch_semaphore_wait(s, u64::MAX) as i32 }
+    fn sem_post(s: *mut AtomicU32) -> i32 { up(s); 0 }
+    fn sem_wait(s: *mut AtomicU32) -> i32 { down(s, u64::MAX) as i32 }
     fn sem_trywait(s: *mut AtomicU32) -> i32 { if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { 0 } else { fail(35) } }
 }
 static NAMED_LOCK: Lock = Lock::new();
@@ -392,7 +403,7 @@ unsafe extern "C" fn sem_open_with(n: *const u8, f: i32, va: fmt::Va) -> usize {
     let (name, n) = (text(n), if f & 0x200 != 0 { fmt::next(va); fmt::next(va) } else { 0 });
     NAMED_LOCK.take();
     let old = (*&raw const NAMED).get(&name).copied();
-    let r = match old { Some(_) if f & 0xA00 == 0xA00 => Err(17), Some(s) => Ok(s), None if f & 0x200 == 0 => Err(2), None => { let s = dispatch_semaphore_create(n as i64) as usize; (*&raw mut NAMED).insert(name, s); Ok(s) } };
+    let r = match old { Some(_) if f & 0xA00 == 0xA00 => Err(17), Some(s) => Ok(s), None if f & 0x200 == 0 => Err(2), None => { let s = tally(n as u32) as usize; (*&raw mut NAMED).insert(name, s); Ok(s) } };
     NAMED_LOCK.leave();
     r.unwrap_or_else(|e| fail(e) as usize)
 }

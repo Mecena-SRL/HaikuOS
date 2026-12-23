@@ -2,6 +2,7 @@
 //! Logica pura, no_std, senza heap: strutture a dimensione fissa, decisa a compilazione.
 #![cfg_attr(not(test), no_std)]
 
+pub mod arena;
 pub mod buddy;
 #[cfg(target_feature = "sse2")]
 pub mod bytes;
@@ -10,6 +11,7 @@ pub mod pool;
 pub mod prot;
 pub mod save;
 
+pub use arena::Arena;
 pub use buddy::Buddy;
 pub use heap::Heap;
 pub use pool::Pool;

@@ -409,6 +409,6 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         self.hw.io.note(format_args!("ferma all'invio {n}"));
         self.hw.tell();
         let [a, b] = self.pages.faults(&self.hw);
-        self.hw.io.note(format_args!("protezione {a:#x?} {b:#x?}"));
+        self.hw.io.note(format_args!("protezione {a:x?} {b:x?}"));
     }
 }

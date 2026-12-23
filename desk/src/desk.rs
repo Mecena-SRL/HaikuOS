@@ -607,7 +607,6 @@ pub struct Desk {
     admin_pass: bool,
     lock_msg: &'static str,
     // Centro di controllo
-    pub bt: bool,
     pub focus_mode: bool,
     pub brightness: i32,
     snap_preview: Option<Rect>,
@@ -930,7 +929,6 @@ impl Desk {
             admin_sel: 0,
             admin_pass: false,
             lock_msg: "",
-            bt: true,
             focus_mode: false,
             brightness: 1000,
             snap_preview: None,
@@ -3027,6 +3025,7 @@ impl Desk {
         busy |= now.wrapping_sub(self.isola_t0) < 240 || self.velo_scorre();
         let mut any = false;
         crate::wifi::tick();
+        crate::bluetooth::tick();
         {
             let mut cx = ctx!(self);
             for w in self.wins.iter_mut() {
@@ -3507,6 +3506,8 @@ impl Desk {
                     self.commit_switch();
                 }
             }
+            // Un gioco che ha fermato il puntatore: il movimento è suo.
+            Event::Motion(dx, dy) if self.overlay == Overlay::None && self.top_index().is_some_and(|i| self.wins[i].app.spinge(dx, dy)) => {}
             Event::Motion(dx, dy) => {
                 let s = self.scale.max(1);
                 let x = (self.mx + dx * 256 / s).clamp(0, self.w - 1);
@@ -6734,7 +6735,7 @@ impl Desk {
         let on = |b: bool| tr(if b { "acceso" } else { "spento" });
         match k {
             1 => format!("Wi-Fi, {}", on(crate::wifi::acceso())),
-            2 => format!("Bluetooth, {}", on(self.bt && !crate::wifi::aereo())),
+            2 => format!("Bluetooth, {}", on(crate::bluetooth::acceso())),
             3 => format!("{}, {}", tr("Uso in aereo"), on(crate::wifi::aereo())),
             4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
             5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
@@ -6755,7 +6756,7 @@ impl Desk {
         self.cfoc = 0;
         match k {
             1 => crate::wifi::accendi(!crate::wifi::acceso()),
-            2 => self.bt = !self.bt,
+            2 => crate::bluetooth::accendi(!crate::bluetooth::acceso()),
             3 => crate::wifi::in_aereo(!crate::wifi::aereo()),
             4 => {
                 self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Silenzio");
@@ -8461,7 +8462,7 @@ impl Desk {
             let foc = self.cfoc == k;
             let (on, sy) = match k {
                 1 => (crate::wifi::acceso(), Sym::Wifi),
-                2 => (self.bt && !crate::wifi::aereo(), Sym::Bluetooth),
+                2 => (crate::bluetooth::acceso(), Sym::Bluetooth),
                 3 => (crate::wifi::aereo(), Sym::Airplane),
                 4 => (self.focus_mode, Sym::BellOff),
                 5 => (th.dark, Sym::Moon),
@@ -8695,7 +8696,7 @@ impl Desk {
     /// Dove va il puntatore, vuoto se non si vede. La sua figura è pronta in `freccia`.
     fn zona_puntatore(&mut self) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide {
+        if !self.ingressi.puntatore || self.ptr_hide || self.cursor == Cursor::Niente {
             return Rect::default();
         }
         // Le curve si fanno una volta per forma, poi si posa la figura.

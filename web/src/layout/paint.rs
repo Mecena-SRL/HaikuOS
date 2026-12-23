@@ -3,14 +3,15 @@
 
 use crate::svg;
 use super::flow::{inline_level, len, mar, Frag, Kind, Layout, TextFrag};
-use super::{direction, AnimSpec, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
-use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign};
+use super::{byte, direction, units, Edit, BulletKind, Hit, How, Item, LayerSpec, Link, Page, Paint, Pin, Place, Radii, Rect, Scroller, SHARP};
+use crate::css::cascade::{BgImage, BgSize, BorderStyle, ComputedStyle, Display, Filter, Layers, Position, Size, TextAlign, WhiteSpace};
 use crate::css::syntax::parse_values;
 use crate::css::values::{parse_color, Color, Lp};
 use crate::dom::{Document, Element, NodeId};
 use crate::math::{floor, sqrt};
 use crate::raster::{Gradient, Kind as Way};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,6 +23,8 @@ const STILL: u32 = u32::MAX - 1;
 const BLUE: Color = Color::rgb(0x0b, 0x57, 0xd0);
 const GREY: Color = Color::rgb(0x76, 0x76, 0x76);
 const PALE: Color = Color::rgb(0xe3, 0xe3, 0xe3);
+/// Dietro il testo scelto.
+pub const CHOSEN: Color = Color { r: 0x0b, g: 0x57, b: 0xd0, a: 0x4d };
 
 /// Strato con `z-index`: valore, posto nel documento, disegno.
 type Z = (i32, u32, Vec<Item>);
@@ -318,6 +321,12 @@ fn fade(i: &mut Item, k: f32) -> bool {
     true
 }
 
+/// L'elemento forma un contesto di impilamento; `item`: è figlio di flex o griglia.
+fn stacks(s: &ComputedStyle, item: bool) -> bool {
+    s.opacity < 1.0 || s.moving > 0 || s.turned() || s.filter.is_some() || s.filter_url.is_some() || !s.mask.image.is_empty() || s.clip_path.is_some()
+        || s.blend != 0 || s.isolate || matches!(s.position, Position::Fixed | Position::Sticky) || (s.z_index.is_some() && (item || s.position != Position::Static))
+}
+
 struct Painter<'l, 'a> {
     l: &'l mut Layout<'a>,
     page: Page,
@@ -328,6 +337,8 @@ struct Painter<'l, 'a> {
     fills: Vec<Rc<(Rect, Paint)>>,
     /// Qualcuno si fonde con ciò che ha sotto.
     blends: bool,
+    /// Assoluti da disegnare dentro un contesto di impilamento che non è il loro contenitore.
+    strays: BTreeMap<NodeId, Vec<(Rc<Frag>, f32, f32, Env)>>,
 }
 
 pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
@@ -341,11 +352,12 @@ pub(super) fn paint(l: &mut Layout, root: Rc<Frag>) -> Page {
     let shows = |n: &NodeId| l.i.styles.get(*n).is_some_and(|s| !s.background_color.is_transparent() || !s.bg.image.is_empty());
     let canvas = html.filter(shows).or_else(|| doc.find("body").filter(shows));
     let (vw, vh) = l.i.viewport;
-    let mut p = Painter { l, page: Page { height: root.h, ..Page::default() }, order, canvas, fills: Vec::new(), blends: false };
+    let page = Page { height: root.h, tracks: core::mem::take(&mut l.tracks), ..Page::default() };
+    let mut p = Painter { l, page, order, canvas, fills: Vec::new(), blends: false, strays: BTreeMap::new() };
     let mut cx = Ctx::default();
     let env = Env { link: 0, cb: (0.0, root.h.max(vh)), scroller: PAGE, fill: 0, item: false, top: true };
+    p.kids(&root, 0.0, 0.0, env, &mut cx);
     for k in &root.kids {
-        p.frag(&k.f, k.x, k.y, env, &mut cx);
         if p.l.style(k.f.node).position != Position::Fixed {
             p.page.width = p.page.width.max(k.x + k.f.w.max(k.f.over.0));
             p.page.height = p.page.height.max(k.y + k.f.h.max(k.f.over.1));
@@ -381,59 +393,64 @@ impl<'a> Painter<'_, 'a> {
             _ => {}
         }
         let s = self.l.style(n);
-        if s.clip_all {
-            return;
-        }
-        let shift = (s.translate.0.resolve(f.w), s.translate.1.resolve(f.h));
-        if s.anim.is_none() {
+        let turn = s.matrix(f.w, f.h);
+        if s.moving & 2 == 0 {
             // Uno spostamento fermo si applica subito alle coordinate.
-            (x, y) = (x + shift.0, y + shift.1);
+            (x, y) = (x + turn[4], y + turn[5]);
         }
         let r = Rect::new(x, y, f.w, f.h);
         let placed = s.position != Position::Static;
         let fixed = s.position == Position::Fixed && env.top;
         let sticky = s.position == Position::Sticky && (s.top, s.bottom) != (Size::Auto, Size::Auto) && env.scroller != STILL;
         let zi = s.z_index.filter(|_| placed || env.item);
-        let flat = s.xform == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none() && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
-        let layer = !flat || s.opacity < 1.0 || s.anim.as_ref().is_some_and(|a| !a.trans);
-        let stack = layer || shift != (0.0, 0.0) || fixed || s.position == Position::Sticky || s.isolate || zi.is_some();
+        let flat = turn[..4] == [1.0, 0.0, 0.0, 1.0] && s.filter.is_none_or(|f| f.clear()) && s.filter_url.is_none() && s.mask.image.is_empty() && s.clip_path.is_none() && s.blend == 0;
+        let opacity = s.opacity * s.filter.map_or(1.0, |f| f.fade);
+        let layer = !flat || opacity < 1.0 || s.moving > 0;
+        let stack = stacks(s, env.item);
         let (cb, scroller) = (env.cb, env.scroller);
         if fixed {
             env.scroller = STILL;
         }
-        let close = Item::Layer { spec: None };
         if !(stack || placed || s.float || env.item || (matches!(f.kind, Kind::Box) && inline_level(s))) {
-            let m = cx.marks();
-            self.body(f, s, r, env, cx, if matches!(f.kind, Kind::Inline(..)) { Slot::Fg } else { Slot::Bg });
-            if s.anim.is_some() {
-                // Transizione ferma: il gruppo serve solo a chi confronta la pagina con la prossima.
-                let spec = self.spec(n, s, r, shift, r);
-                cx.wrap(m, Item::Layer { spec: Some(Box::new(spec)) }, close);
-            }
-            return;
+            return self.body(f, s, r, env, cx, if matches!(f.kind, Kind::Inline(..)) { Slot::Fg } else { Slot::Bg });
         }
         let mut c = Ctx::default();
         self.body(f, s, r, env, &mut c, Slot::Own);
+        for (k, x, y, e) in if stack { self.strays.remove(&n).unwrap_or_default() } else { Vec::new() } {
+            // Dentro un fisso si è già fermi.
+            let top = e.top && env.scroller != STILL;
+            self.frag(&k, x, y, Env { top, scroller: env.scroller, ..e }, &mut c);
+        }
         let mut v = if stack { c.flat() } else { c.whole(&mut cx.z) };
+        if s.clip_all {
+            // Non se ne vede niente, ma un posto ce l'ha.
+            v.retain_mut(|i| match i {
+                Item::Hit { node, live, .. } => {
+                    *live = false;
+                    *node != NodeId::MAX
+                }
+                _ => false,
+            });
+        }
         let apart = stack && self.blends && blended(&v);
-        if layer || apart || s.anim.is_some() {
-            let plain = flat && !apart && s.anim.is_none();
+        if layer || apart {
+            let plain = flat && !apart && s.moving == 0;
             // Un disegno solo: l'opacità va nel suo colore, senza un gruppo.
-            let faded = plain && s.opacity > 0.0 && {
+            let faded = plain && opacity > 0.0 && {
                 let mut seen = v.iter_mut().filter(|i| !matches!(i, Item::Hit { .. }));
                 match (seen.next(), seen.next()) {
-                    (Some(i), None) => fade(i, s.opacity),
+                    (Some(i), None) => fade(i, opacity),
                     (first, _) => first.is_none(),
                 }
             };
-            if plain && s.opacity <= 0.0 {
+            if plain && opacity <= 0.0 {
                 // Invisibile, ma si può ancora toccare.
                 v.retain(|i| i.bounds().is_none());
             } else if !faded {
                 let b = self.extent(&v).unwrap_or(r);
-                let spec = LayerSpec { apart, ..self.spec(n, s, r, shift, b) };
+                let spec = LayerSpec { apart, ..self.spec(n, s, r, b) };
                 self.blends |= s.blend != 0;
-                group(&mut v, 0, &Item::Layer { spec: Some(Box::new(spec)) }, &close);
+                group(&mut v, 0, &Item::Layer { spec: Some(Box::new(spec)) }, &Item::Layer { spec: None });
             }
         }
         if fixed || sticky {
@@ -453,20 +470,62 @@ impl<'a> Painter<'_, 'a> {
         }
     }
 
-    /// Gruppo di un elemento trasformato, trasparente, filtrato o animato.
-    fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, shift: (f32, f32), b: Rect) -> LayerSpec {
-        let anim = s.anim.as_ref().map(|a| AnimSpec::new(a, s, shift, (r.w, r.h), n));
+    /// Disegna i figli di `f`, che sta in `(x, y)`; gli assoluti nel contesto a cui appartengono.
+    fn kids(&mut self, f: &Frag, x: f32, y: f32, env: Env, cx: &mut Ctx) {
+        let homes: Vec<_> = f.kids.iter().map(|k| self.home(&k.f, f.node)).collect();
+        for (k, home) in f.kids.iter().zip(&homes) {
+            if let Some(h) = home {
+                self.strays.entry(*h).or_default().push((k.f.clone(), x + k.x, y + k.y, env));
+            }
+        }
+        for (k, home) in f.kids.iter().zip(&homes) {
+            if home.is_none() {
+                self.frag(&k.f, x + k.x, y + k.y, env, cx);
+            }
+        }
+        // Un contesto senza riquadri non ha disegnato niente.
+        for h in homes.into_iter().flatten() {
+            for (k, x, y, env) in self.strays.remove(&h).unwrap_or_default() {
+                self.frag(&k, x, y, env, cx);
+            }
+        }
+    }
+
+    /// Contesto di impilamento fra l'assoluto `f` e il suo contenitore `top`, se c'è. Con un
+    /// ritaglio in mezzo si lascia perdere: taglierebbe anche lui.
+    fn home(&self, f: &Frag, top: NodeId) -> Option<NodeId> {
+        let doc = self.l.i.doc;
+        if !matches!(f.kind, Kind::Box) || !matches!(self.l.style(f.node).position, Position::Absolute | Position::Fixed) {
+            return None;
+        }
+        let (mut home, mut up) = (None, doc.parent(f.node)?);
+        while up != top {
+            let (s, over) = (self.l.style(up), doc.parent(up)?);
+            if home.is_some() && s.clips() {
+                return None;
+            }
+            let item = over != Document::ROOT && matches!(self.l.style(over).display, Display::Flex | Display::InlineFlex);
+            home = home.or((s.display != Display::Contents && stacks(s, item)).then_some(up));
+            up = over;
+        }
+        home
+    }
+
+    /// Gruppo di un elemento trasformato, trasparente, filtrato o in movimento, che disegna in `b`.
+    fn spec(&self, n: NodeId, s: &ComputedStyle, r: Rect, b: Rect) -> LayerSpec {
         let i = self.l.i;
         let side = [r.x, r.y, r.w, r.h];
         let clip = s.clip_path.as_ref().and_then(|c| svg::clip(i, c, side));
         let fx = s.filter_url.as_ref().and_then(|u| svg::filter(i, u, side));
-        let blur = s.filter.as_ref().map_or(0.0, svg::fx::spread) + fx.as_ref().map_or(0.0, |f| f.spread());
+        let more = fx.as_ref().map_or(0.0, |f| f.spread());
         let pad = [s.border(0), s.border(1), s.border(2), s.border(3)];
         let clips = [r, r.inset(pad), r.inset([0, 1, 2, 3].map(|i| pad[i] + s.padding[i].resolve(r.w)))];
         let nth = |v: &[u8], i: usize| if v.is_empty() { 0 } else { v[i % v.len()] };
         let mask = (0..s.mask.image.len()).filter_map(|i| Some((clips[nth(&s.mask.clip, i) as usize], self.layer(&s.mask, i, r)?, nth(&s.mask.op, i)))).collect();
-        let origin = (r.x + s.origin.0.resolve(r.w), r.y + s.origin.1.resolve(r.h));
-        LayerSpec { mask, clip, fx, m: s.xform, origin, opacity: if anim.is_some() { 1.0 } else { s.opacity }, blend: s.blend, apart: false, filter: s.filter, bounds: b.inset([-blur; 4]), anim }
+        let who = if s.moving > 0 { n } else { NodeId::MAX };
+        let mut l = LayerSpec { who, roams: s.moving & 2 != 0, rect: r, mask, clip, fx, blend: s.blend, bounds: b.inset([-more; 4]), ..LayerSpec::default() };
+        l.pose(s);
+        l
     }
 
     /// Riquadro che contiene tutto il disegno di `v`.
@@ -483,13 +542,8 @@ impl<'a> Painter<'_, 'a> {
                     r.and_then(|r| match g {
                         Some(Item::Clip { rect: Some((c, _)) }) => r.meet(c),
                         Some(Item::Scroll { id: Some(s) }) => Some(self.page.scrollers[*s as usize].rect),
-                        Some(Item::Layer { spec: Some(l) }) => {
-                            let b = turn(&l.bounds, &l.m, l.origin);
-                            let Some(a) = &l.anim else { return Some(b) };
-                            // Un gruppo animato arriva fin dove lo portano i fotogrammi.
-                            let more = if a.spin.is_empty() { 0.0 } else { b.w.max(b.h) / 2.0 };
-                            Some(a.frames.iter().map(|f| (f.2, f.3)).chain([(a.base.1, a.base.2)]).fold(b, |u, (x, y)| u.union(&Rect { x: b.x + x, y: b.y + y, ..b })).inset([-more; 4]))
-                        }
+                        // Dove arriva chi si sposta non si sa.
+                        Some(Item::Layer { spec: Some(l) }) => Some(if l.roams { Rect::new(-1e6, -1e6, 2e6, 2e6) } else { turn(&l.bounds, &l.m, l.origin) }),
                         _ => Some(r),
                     })
                 }
@@ -502,16 +556,9 @@ impl<'a> Painter<'_, 'a> {
         stack.pop()?.0
     }
 
-    /// Indirizzo a cui porta un elemento: vivo («hk:id», per gli script), collegamento, video.
-    fn href(&self, n: NodeId, e: &Element) -> Option<String> {
-        if let Some(k) = e.attr("data-hk") {
-            return Some(alloc::format!("hk:{k}"));
-        }
-        match e.name.as_str() {
-            "a" | "area" => Some(self.l.resolve(e.attr("href")?)),
-            "video" => Some(alloc::format!("video:{}", self.l.resolve(crate::video_src(self.l.i.doc, n)?))),
-            _ => None,
-        }
+    /// Indirizzo a cui porta un elemento.
+    fn href(&self, e: &Element) -> Option<String> {
+        matches!(e.name.as_str(), "a" | "area").then(|| e.attr("href")).flatten().map(|h| self.l.resolve(h))
     }
 
     /// Sfondo, contenuto ritagliato e contorno di un elemento; `slot`: dove va lo sfondo.
@@ -520,7 +567,7 @@ impl<'a> Painter<'_, 'a> {
         let e = self.l.i.doc.element(n);
         let shown = !s.visibility_hidden;
         let mut own: Vec<Item> = Vec::new();
-        let href = e.and_then(|e| self.href(n, e));
+        let href = e.and_then(|e| self.href(e));
         if let Some(h) = href {
             // I pezzi dello stesso elemento su più righe hanno lo stesso indirizzo.
             if self.page.hrefs.last() != Some(&h) || env.link as usize == self.page.hrefs.len() {
@@ -572,7 +619,7 @@ impl<'a> Painter<'_, 'a> {
         let m = cx.marks();
         if matches!(f.kind, Kind::Box) && self.l.natural(n, s).is_some() {
             if shown {
-                self.control(n, s, pb.inset(f.pad), inner(rad, [0, 1, 2, 3].map(|i| bw[i] + f.pad[i])), &mut cx.fg);
+                self.control(n, s, pb.inset(f.pad), pb, inner(rad, [0, 1, 2, 3].map(|i| bw[i] + f.pad[i])), &mut cx.fg);
             }
         } else {
             let clip = s.clips() && matches!(f.kind, Kind::Box);
@@ -587,9 +634,7 @@ impl<'a> Painter<'_, 'a> {
             if clip {
                 env.scroller = if scroll { id - 1 } else { STILL };
             }
-            for k in &f.kids {
-                self.frag(&k.f, r.x + k.x, r.y + k.y, env, cx);
-            }
+            self.kids(f, r.x, r.y, env, cx);
             if scroll {
                 cx.wrap(m, Item::Scroll { id: Some(id - 1) }, Item::Scroll { id: None });
             }
@@ -736,7 +781,7 @@ impl<'a> Painter<'_, 'a> {
             out.push(sh);
             if h.blur > 1.0 {
                 let filter = Filter { blur: h.blur / 2.0, ..Filter::NONE };
-                let spec = LayerSpec { m: [1.0, 0.0, 0.0, 1.0], origin: (b.x, b.y), opacity: 1.0, blend: 0, apart: false, filter: Some(filter), fx: None, clip: None, bounds: b, mask: Vec::new(), anim: None };
+                let spec = LayerSpec { filter: Some(filter), bounds: b, ..LayerSpec::default() };
                 group(out, at, &Item::Layer { spec: Some(Box::new(spec)) }, &Item::Layer { spec: None });
             }
         }
@@ -759,9 +804,10 @@ impl<'a> Painter<'_, 'a> {
 
     // --- Immagini e controlli ------------------------------------------------------------------------
 
-    /// Contenuto di un elemento sostituito o di un controllo nel riquadro `c`.
-    fn control(&mut self, n: NodeId, s: &'a ComputedStyle, c: Rect, radius: Radii, out: &mut Vec<Item>) {
+    /// Contenuto di un elemento sostituito o di un controllo nel riquadro `c`; `pb`: tutto quello dentro il bordo.
+    fn control(&mut self, n: NodeId, s: &'a ComputedStyle, c: Rect, pb: Rect, radius: Radii, out: &mut Vec<Item>) {
         let Some(e) = self.l.i.doc.element(n) else { return };
+        let blue = s.accent.unwrap_or(BLUE);
         let kind = e.attr("type").unwrap_or("").to_ascii_lowercase();
         let num = |k: &str, d: f32| e.attr(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(d);
         let mid = c.y + self.l.mid(c.h, s);
@@ -769,7 +815,7 @@ impl<'a> Painter<'_, 'a> {
             ("svg", _) => {
                 let svg = svg::inline(self.l.i, n, c.w, c.h);
                 if !svg.kids.is_empty() {
-                    out.push(Item::Vector { rect: c, radius, svg: Rc::new(svg) });
+                    out.push(Item::Vector { node: n, rect: c, radius, svg: Rc::new(svg) });
                 }
             }
             ("img" | "video" | "canvas" | "object", _) | ("input", "image") => {
@@ -801,18 +847,19 @@ impl<'a> Painter<'_, 'a> {
             }
             ("input", "checkbox" | "radio") => {
                 if !s.no_appearance {
-                    tick(c, kind == "radio", e.attr("checked").is_some(), out);
+                    tick(c, kind == "radio", self.l.i.doc.checked(n), blue, out);
                 }
             }
             ("input", "range") if !s.no_appearance => {
                 let (lo, hi) = (num("min", 0.0), num("max", 100.0));
-                let k = ((num("value", (lo + hi) / 2.0) - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
+                let v = self.l.i.doc.value(n).parse().unwrap_or(lo);
+                let k = ((v - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
                 let (y, x) = (c.y + c.h / 2.0, c.x + 8.0 + (c.w - 16.0).max(0.0) * k);
                 out.push(fill(Rect::new(c.x, y - 2.0, c.w, 4.0), even(2.0), PALE));
-                out.push(fill(Rect::new(c.x, y - 2.0, x - c.x, 4.0), even(2.0), BLUE));
-                out.push(fill(Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), even(8.0), BLUE));
+                out.push(fill(Rect::new(c.x, y - 2.0, x - c.x, 4.0), even(2.0), blue));
+                out.push(fill(Rect::new(x - 8.0, y - 8.0, 16.0, 16.0), even(8.0), blue));
             }
-            ("input", "color") => out.push(fill(c, even(2.0), parse_color(&parse_values(e.attr("value").unwrap_or("#000")), Color::BLACK).unwrap_or(Color::BLACK))),
+            ("input", "color") => out.push(fill(c, even(2.0), parse_color(&parse_values(&self.l.i.doc.value(n)), Color::BLACK).unwrap_or(Color::BLACK))),
             ("input", "submit" | "button" | "reset") => {
                 let t = e.attr("value").unwrap_or(match kind.as_str() { "submit" => "Invia", "reset" => "Reset", _ => "" });
                 let w = self.l.measure_in(t, s);
@@ -823,10 +870,10 @@ impl<'a> Painter<'_, 'a> {
                 out.push(fill(r, even(3.0), Color::rgb(0xef, 0xef, 0xef)));
                 out.push(Item::Border { rect: r, radius: even(3.0), width: [1.0; 4], color: [GREY; 4], dash: [0; 4] });
                 self.label(n, s, super::flow::PICK.into(), c.x + 8.0, mid, Color::BLACK, out);
-                let t = e.attr("value").filter(|v| !v.is_empty()).unwrap_or(super::flow::NO_FILE);
-                self.label(n, s, t.into(), r.right() + 5.0, mid, s.color, out);
+                let t = self.l.i.doc.value(n);
+                self.label(n, s, if t.is_empty() { super::flow::NO_FILE.into() } else { t.into_owned() }, r.right() + 5.0, mid, s.color, out);
             }
-            ("input" | "textarea", _) if kind != "range" => self.field(n, s, e, &kind, c, out),
+            ("input" | "textarea", _) if kind != "range" => self.field(n, s, e, &kind, c, if e.name == "textarea" { pb } else { c }, out),
             ("select", _) => self.select(n, s, e, c, out),
             ("progress" | "meter", _) => {
                 let (lo, hi) = (if e.name == "meter" { num("min", 0.0) } else { 0.0 }, num("max", 1.0));
@@ -840,60 +887,118 @@ impl<'a> Painter<'_, 'a> {
                 }
                 if k > 0.0 {
                     let c = Rect { w: c.w * k, ..c };
-                    out.push(fill(c, even(rad.min(c.w / 2.0)), if e.name == "meter" { Color::rgb(0x1e, 0x8e, 0x3e) } else { BLUE }));
+                    out.push(fill(c, even(rad.min(c.w / 2.0)), if e.name == "meter" { Color::rgb(0x1e, 0x8e, 0x3e) } else { blue }));
                 }
             }
             _ => {}
         }
     }
 
-    /// Campo di testo: valore, o indicazione se è vuoto.
-    fn field(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, kind: &str, c: Rect, out: &mut Vec<Item>) {
-        let area = e.name == "textarea";
-        let value = if area { self.l.i.doc.text_content(n) } else { date(kind, e.attr("value").unwrap_or("")) };
-        let (text, st, color) = if !value.is_empty() {
-            (if kind == "password" { "•".repeat(value.chars().count()) } else { value }, s, s.color)
-        } else {
-            let st: &'a ComputedStyle = self.l.i.styles.extra.get(&(n, 3)).map_or(s, |p| p);
-            let faint = Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color };
-            let hint = super::flow::date_hint(kind).or(e.attr("placeholder")).unwrap_or("");
-            (hint.into(), st, if core::ptr::eq(st, s) { faint } else { st.color })
-        };
-        if text.is_empty() {
-            return;
-        }
-        let (a, d) = self.l.metrics(st);
-        let lh = self.l.line_h(st);
-        let lines = if area { self.wrap(&text, st, c.w) } else { alloc::vec![text.replace('\n', " ")] };
-        let mut y = c.y + if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, st) };
+    /// Campo di testo: valore, o indicazione se è vuoto, con la scelta e il cursore se ci si scrive. Quello che non ci sta
+    /// scorre dentro `view`.
+    #[allow(clippy::too_many_arguments)]
+    fn field(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, kind: &str, c: Rect, view: Rect, out: &mut Vec<Item>) {
+        let doc = self.l.i.doc;
+        let (area, own) = (e.name == "textarea", doc.fields.get(&n));
+        let date = crate::field::date(kind, &doc.value(n), own.map_or("", |f| &f.part));
+        let value = doc.written(n);
+        let empty = value.is_empty();
+        // ogni carattere di una password è un punto, uno per unità: così i posti restano gli stessi
+        let value = date.clone().unwrap_or_else(|| if kind == "password" { "•".repeat(units(&value) as usize) } else { value.into_owned() });
+        let (a, d) = self.l.metrics(s);
+        let lh = self.l.line_h(s);
+        let top = if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, s) };
+        let wide = if s.white_space == WhiteSpace::Pre || !area { f32::MAX } else { c.w };
+        let rows = if area { self.wrap(&value, s, wide) } else { alloc::vec![(0, value.replace('\n', " "))] };
+        let mut w = 0.0f32;
+        let lines: Vec<(u32, String, f32, f32)> = rows.into_iter().enumerate().map(|(i, (from, t))| {
+            let full = self.l.measure_in(&t, s);
+            w = w.max(full + 1.0);
+            let free = (c.w - full).max(0.0);
+            (from, t, c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 }, c.y + top + lh * i as f32)
+        }).collect();
+        let tall = if area { c.y - view.y + lh * lines.len() as f32 + view.bottom() - c.bottom() } else { 0.0 };
         let at = out.len();
-        for t in lines {
-            if y > c.bottom() {
-                break;
+        let color = if date.is_some() && empty { Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color } } else { s.color };
+        let hint = e.attr("placeholder").filter(|h| empty && date.is_none() && !h.is_empty());
+        if let Some(h) = hint {
+            let st: &'a ComputedStyle = self.l.i.styles.extra.get(&(n, 3)).map_or(s, |p| p);
+            let faint = if core::ptr::eq(st, s) { Color { a: (s.color.a as u32 * 54 / 100) as u8, ..s.color } } else { st.color };
+            let (a, d) = self.l.metrics(st);
+            let lh = self.l.line_h(st);
+            let mut y = c.y + if area { floor((lh - a - d) / 2.0) } else { self.l.mid(c.h, st) };
+            for (_, t) in if area { self.wrap(h, st, wide) } else { alloc::vec![(0, h.replace('\n', " "))] } {
+                let free = (c.w - self.l.measure_in(&t, st)).max(0.0);
+                self.label(n, st, t, c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 }, y, faint, out);
+                y += lh;
             }
-            let free = (c.w - self.l.measure_in(&t, st)).max(0.0);
-            let x = c.x + match s.text_align { TextAlign::Right => free, TextAlign::Center => free / 2.0, _ => 0.0 };
-            self.label(n, st, t, x, y, color, out);
-            y += lh;
         }
-        group(out, at, &Item::Clip { rect: Some((c, SHARP)) }, &Item::Clip { rect: None });
+        let face = self.l.i.face(s);
+        let edit = Edit { node: n, lines, lh, h: a + d, face, size: s.font_size, gap: (s.letter_spacing, s.word_spacing) };
+        let on = self.l.i.focus == Some(n) && !doc.disabled(n);
+        let end = units(&value);
+        let sel = own.filter(|_| on && date.is_none()).map_or((0, 0), |f| (f.sel.0.min(end), f.sel.1.min(end)));
+        for (i, (from, t, x, y)) in edit.lines.iter().enumerate() {
+            let len = units(t);
+            if sel.0 < sel.1 && sel.0 <= from + len && sel.1 > *from {
+                let to = |k: u32| edit.to(&t[..byte(t, k.clamp(*from, from + len) - from)]);
+                // un a capo scelto si vede come un pezzetto in più
+                let (l, r) = (to(sel.0), to(sel.1) + if sel.1 > from + len && edit.lines.get(i + 1).is_some_and(|l| l.0 > from + len) { a / 3.0 } else { 0.0 });
+                out.push(Item::Rect { rect: Rect::new(x + l, *y, r - l, a + d), color: CHOSEN });
+            }
+            self.label(n, s, t.clone(), *x, *y, color, out);
+        }
+        if on && date.is_none() && sel.0 == sel.1 && e.attr("readonly").is_none() {
+            let (x, y) = edit.place(sel.0);
+            out.push(Item::Caret { rect: Rect::new(x, y, 1.0, a + d), color: s.caret.unwrap_or(s.color) });
+            self.page.caret = true;
+        }
+        if date.is_none() {
+            self.page.edits.push(edit);
+        }
+        if (!area && w > c.w) || w > c.w + 1.0 || tall > view.h + 0.5 {
+            self.page.scrollers.push(Scroller {
+                node: n, rect: view, bars: area && !s.bar_none, axes: (area && s.overflow[0] != 1, area && s.overflow[1] != 1), place: 0,
+                content: (if area { (view.w + w - c.w).max(view.w) } else { w }, tall.max(view.h)),
+            });
+            let id = self.page.scrollers.len() as u32 - 1;
+            group(out, at, &Item::Scroll { id: Some(id) }, &Item::Scroll { id: None });
+        } else {
+            group(out, at, &Item::Clip { rect: Some((view, SHARP)) }, &Item::Clip { rect: None });
+        }
     }
 
-    /// Righe di un'area di testo larga `w`.
-    fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<String> {
-        let mut out = Vec::new();
-        for l in text.trim_end_matches('\n').split('\n') {
-            let (mut line, mut used) = (String::new(), 0.0);
-            for word in l.trim_end_matches('\r').split_inclusive(' ') {
-                let ww = self.l.measure_in(word, s);
-                if used + self.l.measure_in(word.trim_end(), s) > w && !line.is_empty() {
-                    out.push(core::mem::take(&mut line));
-                    used = 0.0;
+    /// Righe di un'area di testo larga `w`: il primo carattere di ognuna (UTF-16) e il suo testo.
+    fn wrap(&mut self, text: &str, s: &ComputedStyle, w: f32) -> Vec<(u32, String)> {
+        let (mut out, mut at) = (Vec::new(), 0);
+        for l in text.split('\n') {
+            let (mut line, mut from, mut used) = (String::new(), at, 0.0);
+            for word in l.split_inclusive(' ') {
+                let bare = self.l.measure_in(word.trim_end_matches(' '), s);
+                if used + bare > w && !line.is_empty() {
+                    out.push((from, core::mem::take(&mut line)));
+                    (from, used) = (at, 0.0);
                 }
-                line.push_str(word);
-                used += ww;
+                if bare > w {
+                    // più lunga della riga: si spezza dove arriva
+                    for c in word.chars() {
+                        let cw = self.l.measure_in(c.encode_utf8(&mut [0; 4]), s);
+                        if used + cw > w && c != ' ' && !line.is_empty() {
+                            out.push((from, core::mem::take(&mut line)));
+                            (from, used) = (at, 0.0);
+                        }
+                        line.push(c);
+                        used += cw;
+                        at += c.len_utf16() as u32;
+                    }
+                } else {
+                    line.push_str(word);
+                    used += self.l.measure_in(word, s);
+                    at += units(word);
+                }
             }
-            out.push(line);
+            out.push((from, line));
+            at += 1;
         }
         out
     }
@@ -902,7 +1007,7 @@ impl<'a> Painter<'_, 'a> {
     fn select(&mut self, n: NodeId, s: &'a ComputedStyle, e: &Element, c: Rect, out: &mut Vec<Item>) {
         let doc = self.l.i.doc;
         let opts = self.l.options(n);
-        let on = |o: NodeId| doc.element(o).is_some_and(|e| e.attr("selected").is_some());
+        let chosen = doc.chosen(n);
         let (a, d) = self.l.metrics(s);
         let at = out.len();
         let clip = Item::Clip { rect: Some((c, SHARP)) };
@@ -913,16 +1018,16 @@ impl<'a> Painter<'_, 'a> {
                 if y > c.bottom() {
                     break;
                 }
-                if on(o) {
+                if chosen.contains(&o) {
                     out.push(Item::Rect { rect: Rect::new(c.x, y, c.w, lh), color: Color::rgb(0xcf, 0xe0, 0xfc) });
                 }
+                out.push(Item::Hit { rect: Rect::new(c.x, y, c.w, lh), node: o, link: 0, live: true });
                 self.label(n, s, doc.text_content(o).trim().into(), c.x + 2.0, y + (lh - 1.0 - a - d) / 2.0, s.color, out);
             }
             group(out, at, &clip, &Item::Clip { rect: None });
             return;
         }
-        let pick = opts.iter().copied().rfind(|&o| on(o)).or(opts.first().copied());
-        let text = pick.map(|o| doc.text_content(o)).unwrap_or_default();
+        let text = chosen.first().map(|o| doc.element(*o).and_then(|e| e.attr("label")).map_or_else(|| doc.text_content(*o), String::from)).unwrap_or_default();
         let y = c.y + self.l.mid(c.h, s);
         self.label(n, s, text.trim().into(), c.x + if s.no_appearance { 0.0 } else { 4.0 }, y, s.color, out);
         group(out, at, &clip, &Item::Clip { rect: None });
@@ -940,7 +1045,7 @@ impl<'a> Painter<'_, 'a> {
         page.places.push(Place { up: 0, how: How::Page });
         page.items = Vec::with_capacity(items.len());
         let (mut at, mut stack) = (0u32, Vec::new());
-        for i in items {
+        for mut i in items {
             let how = match &i {
                 Item::Hit { rect, node: NodeId::MAX, link, .. } => {
                     page.links.push(Link { rect: *rect, href: page.hrefs[*link as usize - 1].clone(), place: at });
@@ -955,12 +1060,13 @@ impl<'a> Painter<'_, 'a> {
                 }
                 Item::Clip { rect: None } | Item::Pin { pin: None } | Item::Scroll { id: None } | Item::Layer { spec: None } => {
                     at = stack.pop().unwrap_or(0);
-                    // Un gruppo rimasto vuoto non serve.
-                    if matches!(page.items.last(), Some(Item::Clip { rect: Some(_) } | Item::Pin { pin: Some(_) } | Item::Scroll { id: Some(_) } | Item::Layer { spec: Some(_) })) {
-                        page.items.pop();
-                    } else {
-                        page.items.push(i);
-                    }
+                    // Un gruppo rimasto vuoto non serve, se sta fermo.
+                    let empty = match page.items.last() {
+                        Some(Item::Clip { rect: Some(_) } | Item::Pin { pin: Some(_) } | Item::Scroll { id: Some(_) }) => true,
+                        Some(Item::Layer { spec: Some(l) }) => l.who == NodeId::MAX,
+                        _ => false,
+                    };
+                    if empty { drop(page.items.pop()) } else { page.items.push(i) }
                     continue;
                 }
                 Item::Clip { rect: Some((r, _)) } => How::Clip(*r),
@@ -969,57 +1075,54 @@ impl<'a> Painter<'_, 'a> {
                     page.scrollers[*s as usize].place = at;
                     How::Scroll(*s)
                 }
-                Item::Layer { spec: Some(l) } => {
-                    let shift = l.anim.as_ref().map_or((0.0, 0.0), |a| (a.base.1, a.base.2));
-                    How::Turn(l.m, l.origin, shift)
-                }
+                Item::Layer { spec: Some(l) } => How::Turn(l.m, l.origin, l.shift),
                 _ => {
                     page.items.push(i);
                     continue;
                 }
             };
             stack.push(at);
-            if !matches!(how, How::Turn([1.0, 0.0, 0.0, 1.0], _, (0.0, 0.0))) {
+            let moves = matches!(&i, Item::Layer { spec: Some(l) } if l.who != NodeId::MAX);
+            if moves || !matches!(how, How::Turn([1.0, 0.0, 0.0, 1.0], _, (0.0, 0.0))) {
                 page.places.push(Place { up: at, how });
                 at = page.places.len() as u32 - 1;
             }
+            if let Item::Layer { spec: Some(l) } = &mut i {
+                l.place = at;
+            }
             page.items.push(i);
         }
-        // Un elemento su più righe ha un riquadro solo, quello che le contiene tutte.
+        // Un elemento su più righe ha un riquadro solo, quello che contiene tutti i pezzi non vuoti.
         page.boxes.sort_by_key(|b| b.0);
         page.boxes.dedup_by(|b, a| {
-            if a.0 == b.0 && a.2 == b.2 {
+            if a.0 != b.0 {
+                return false;
+            }
+            let empty = |r: &Rect| r.w <= 0.0 || r.h <= 0.0;
+            if empty(&a.1) {
+                *a = *b;
+            } else if a.2 == b.2 && !empty(&b.1) {
                 a.1 = a.1.union(&b.1);
             }
-            a.0 == b.0
+            true
         });
         page
     }
 }
 
-/// Valore di un campo come lo legge una persona: `2026-12-21` diventa `21/12/2026`.
-fn date(kind: &str, v: &str) -> String {
-    let (day, hour) = v.split_once('T').unwrap_or((v, ""));
-    let mut p = day.split('-');
-    match (kind, p.next(), p.next(), p.next()) {
-        ("date" | "datetime-local", Some(y), Some(m), Some(d)) => alloc::format!("{d}/{m}/{y}{}{hour}", if hour.is_empty() { "" } else { ", " }),
-        _ => v.into(),
-    }
-}
-
 /// Casella o pallino di sistema: bordo grigio, pieno di blu quando è scelto.
-fn tick(r: Rect, round: bool, on: bool, out: &mut Vec<Item>) {
+fn tick(r: Rect, round: bool, on: bool, blue: Color, out: &mut Vec<Item>) {
     let radius = even(if round { r.w / 2.0 } else { 2.5 });
     if !on || round {
         out.push(fill(r, radius, Color::WHITE));
-        out.push(Item::Border { rect: r, radius, width: [1.0; 4], color: [if on { BLUE } else { GREY }; 4], dash: [0; 4] });
+        out.push(Item::Border { rect: r, radius, width: [1.0; 4], color: [if on { blue } else { GREY }; 4], dash: [0; 4] });
         if on {
             let k = r.w * 0.24;
-            out.push(fill(r.inset([k; 4]), even(r.w / 2.0 - k), BLUE));
+            out.push(fill(r.inset([k; 4]), even(r.w / 2.0 - k), blue));
         }
         return;
     }
-    out.push(fill(r, radius, BLUE));
+    out.push(fill(r, radius, blue));
     // Spunta: due tratti a gradini, un pixel per volta.
     let u = r.w / 13.0;
     for (x, y) in [(3.0, 6.0), (4.0, 7.0), (5.0, 8.0), (6.0, 7.0), (7.0, 6.0), (8.0, 5.0), (9.0, 4.0)] {

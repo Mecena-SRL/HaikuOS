@@ -1,4 +1,5 @@
 // Prova del layer Windows (cushion/src/win.rs): solo kernel32, senza libreria C.
+// Se cambia, si rifanno anche i programmi di installazione di `scarta/tests` che ce l'hanno dentro (il come sta in `prova.nsi` e `inno.py`).
 // x86_64-w64-mingw32-windres -I apps/win apps/win/ciao.rc /tmp/ciao.o   (icona e versione)
 // x86_64-w64-mingw32-gcc -Os -s -nostdlib -ffreestanding -mno-stack-arg-probe -Wl,-e,start,--build-id=none -o apps/bin/win-ciao-x86_64.exe apps/win/ciao.c /tmp/ciao.o -lkernel32 -lsynchronization
 #include <windows.h>
@@ -42,7 +43,12 @@ void start(void) {
     prova("heap che cresce", a && a[99] == 7 && HeapFree(h, 0, a) && HeapFree(h, 0, b));
     char *v = VirtualAlloc(0, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     prova("VirtualAlloc", v && !v[12345] && VirtualFree(v, 0, MEM_RELEASE));
-    prova("mai scrivibile ed eseguibile", !VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    // Codice scritto mentre gira, e poi cambiato: `mov eax, 7; ret`.
+    v = VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    for (int i = 0; i < 6; i++) v[i] = "\xB8\7\0\0\0\xC3"[i];
+    int sette = ((int (*)(void))v)();
+    v[1] = 8;
+    prova("codice scritto qui", sette == 7 && ((int (*)(void))v)() == 8);
     // Thread, serrature, risvegli.
     HANDLE t[4];
     InitializeCriticalSection(&cs);

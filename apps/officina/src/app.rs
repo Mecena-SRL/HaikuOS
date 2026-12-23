@@ -4,6 +4,7 @@
 use crate::catalogo::{self, Catalogo, Pacchetto};
 use crate::cantiere::{Cantiere, Come};
 use crate::progetto::{self, Progetto, Trovato};
+use crate::flatpak;
 use crate::{no, passo, Res};
 use haiku_debpkg::{ar_find, tar_walk, Entry};
 use haiku_pkg::capo::{Capo, Voce};
@@ -12,8 +13,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 
-/// Un archivio non compresso più grande di così si rifiuta.
+/// Un archivio non compresso più grande di così non sta in memoria.
 pub const TAR_MAX: u64 = 1 << 30;
+/// Un pacchetto più grande di così, aperto, si scrive mentre passa; un suo file più grande di `ENORME` nemmeno si tiene.
+const GRANDE: u64 = 256 << 20;
+const ENORME: u64 = 64 << 20;
 /// Comandi che un'app dichiara al massimo.
 const COMANDI: usize = 250;
 /// Quello che in Ubuntu c'è sempre e nessuno dichiara: una shell coi comandi di base, solo dove manca quello
@@ -34,16 +38,13 @@ const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("
 const TRE_D: &[&str] = &["libgl1", "libopengl0", "libglx0", "libegl1", "libgles2", "libgl1-mesa-glx", "libglu1-mesa", "libglew2.2", "libglfw3", "libglut3.12", "libclutter-1.0-0", "libclutter-gtk-1.0-0", "libcogl20", "libvulkan1", "libsdl1.2debian"];
 const TRE: &str = "3D";
 const MESA: &str = "libgl1-mesa-dri,libegl-mesa0,libegl1,libglx-mesa0,libgl1,libgles2,mesa-libgallium,mesa-vulkan-drivers";
-/// Chi sa solo parlare X11 si porta dietro un server che ne fa finestre di Wayland (`cushion/src/xwm.rs`).
+/// Chi parla X11, sempre o quando gli pare (Krita, Blender), si porta dietro un server che ne fa finestre di Wayland: parte
+/// quando qualcuno lo cerca (`cushion/src/xwm.rs`).
 const X11: &[&str] = &["libx11-6", "libxcb1"];
-const XWAYLAND: &str = "xwayland";
-const VECCHIE: &str = r#"export DISPLAY=:0 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11
-rm -rf /tmp/.X11-unix /tmp/.X0-lock
-Xwayland :0 -rootless -ac -noreset -shm -nolisten tcp 2>/dev/null &
-n=0; until [ -S /tmp/.X11-unix/X0 ] || [ $n = 200 ]; do sleep 0.05; n=$((n+1)); done
-"#;
+pub const XWAYLAND: &str = "xwayland";
+pub const VECCHIE: &str = "export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11\n";
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
-const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
+pub const SENZA: &str = "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-vulkan-drivers mesa-libgallium dconf-service dconf-gsettings-backend gsettings-backend dbus dbus-x11 dbus-bin dbus-daemon dbus-user-session default-dbus-session-bus dbus-session-bus libpam-systemd systemd at-spi2-core xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils gtk-update-icon-cache colord cups-client polkitd pkexec udev locales language-pack-gnome-it ubuntu-mono perl session-migration";
 /// Un'app con le finestre parte da qui: la prima volta prepara gli elenchi che di solito fa l'installazione, poi dice
 /// alle librerie come disegnare.
 const AVVIA: &str = r#"#!/bin/sh
@@ -58,7 +59,7 @@ fi
 [ ! -e "$d/gschemas.compiled" ] || export GSETTINGS_SCHEMA_DIR="$d"
 [ ! -s "$d/loaders.cache" ] || export GDK_PIXBUF_MODULE_FILE="$d/loaders.cache"
 export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none
-export LIBGL_ALWAYS_SOFTWARE=1 XAUTHORITY=$XDG_RUNTIME_DIR/xauth GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software SAL_USE_VCLPLUGIN=gtk3
+export DISPLAY=:0 LIBGL_ALWAYS_SOFTWARE=1 XAUTHORITY=$XDG_RUNTIME_DIR/xauth GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software SAL_USE_VCLPLUGIN=gtk3
 # Per aprire e salvare si chiede al sistema (cushion/src/dbus.rs).
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native" DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GTK_USE_PORTAL=1 GDK_DEBUG=portals QT_QPA_PLATFORMTHEME=xdgdesktopportal
 # L'app intera è già chiusa: WebKit non deve farsi una sandbox sua.
@@ -71,36 +72,95 @@ exec "PROGRAMMA" OPZIONI"$@"
 const HGTK: &[u8] = include_bytes!("../../bin/hgtk-x86_64.so");
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
-enum Da {
+pub enum Da {
     /// Pacchetto, percorso nel suo archivio.
     Deb(usize, Vec<u8>),
+    /// Blocco di Flathub, dove comincia lì dentro.
+    Blocco(usize, usize),
+    /// File grande di un AppImage.
+    Disco(crate::appimage::Nodo),
     Byte(Vec<u8>),
 }
 
-struct File {
-    da: Da,
+pub struct File {
+    pub da: Da,
     size: u64,
     sha256: [u8; 32],
-    flags: u32,
+    pub flags: u32,
+    /// Chi viene prima fra quelli dello stesso pacchetto: i piccoli o, se è grande, chi arriva prima.
+    turno: u64,
 }
 
-fn pronto(b: Vec<u8>, flags: u32) -> File {
-    File { size: b.len() as u64, sha256: Sha256::digest(&b).into(), flags, da: Da::Byte(b) }
+pub fn pronto(b: Vec<u8>, flags: u32) -> File {
+    File { size: b.len() as u64, turno: b.len() as u64, sha256: Sha256::digest(&b).into(), flags, da: Da::Byte(b) }
 }
 
 /// Un membro del `.deb` (`control.tar.*`, `data.tar.*`), decompresso.
 fn membro(deb: &[u8], nome: &[u8]) -> Res<Vec<u8>> {
-    let rotto = "Il pacchetto è rovinato, o non è un pacchetto Debian.";
-    let (n, b) = ar_find(deb, |n| n.starts_with(nome)).map_err(no(rotto))?;
-    sgonfia(b, n.rsplit(|&c| c == b'.').next().and_then(|f| std::str::from_utf8(f).ok()).unwrap_or("")).ok_or(rotto.into())
+    let (b, forma) = chiuso(deb, nome)?;
+    sgonfia(b, forma).ok_or(ROTTO.into())
+}
+
+const ROTTO: &str = "Il pacchetto è rovinato, o non è un pacchetto Debian.";
+
+/// Lo stesso, ancora compresso, e come.
+fn chiuso<'a>(deb: &'a [u8], nome: &[u8]) -> Res<(&'a [u8], &'a str)> {
+    let (n, b) = ar_find(deb, |n| n.starts_with(nome)).map_err(no(ROTTO))?;
+    Ok((b, n.rsplit(|&c| c == b'.').next().and_then(|f| std::str::from_utf8(f).ok()).unwrap_or("")))
+}
+
+/// `b` che si decomprime mentre si legge.
+fn flusso<'a>(b: &'a [u8], forma: &str) -> Option<Box<dyn Read + 'a>> {
+    Some(match forma {
+        "xz" => Box::new(lzma_rust2::XzReader::new(b, true)),
+        "zst" => Box::new(ruzstd::decoding::StreamingDecoder::new(b).ok()?),
+        _ => Box::new(std::io::Cursor::new(sgonfia(b, forma)?)),
+    })
+}
+
+/// Un tar che passa e non si tiene: `f` riceve una voce per volta, e di un file enorme (non un programma) chi lo legge.
+/// Dà quanto era lungo.
+fn scorri(mut r: impl Read, mut f: impl FnMut(Entry, Option<&mut dyn Read>) -> Res<()>) -> Res<u64> {
+    let (mut b, mut tot) = (Vec::new(), 0);
+    loop {
+        let k = b.len();
+        r.by_ref().take(512).read_to_end(&mut b).map_err(no(ROTTO))?;
+        let Some(h) = b.get(k..k + 512).filter(|h| h.iter().any(|&c| c != 0)) else { return Ok(tot) };
+        let (len, tipo) = (u64::from_str_radix(String::from_utf8_lossy(&h[124..136]).trim_matches(['\0', ' ']), 8).map_err(no(ROTTO))?, h[156]);
+        let resto = len.next_multiple_of(512);
+        tot += 512 + resto;
+        let letti = r.by_ref().take(resto.min(4)).read_to_end(&mut b).map_err(no(ROTTO))? as u64;
+        let enorme = len > ENORME && matches!(tipo, 0 | b'0') && !b.ends_with(b"\x7fELF");
+        let mut via = if enorme {
+            // Per chi legge l'intestazione è vuoto: il contenuto arriva a parte.
+            let capo = b.split_off(k + 512);
+            b[k + 124..k + 136].copy_from_slice(b"00000000000\0");
+            Some(std::io::Cursor::new(capo).chain(r.by_ref().take(len - letti)))
+        } else {
+            let n = r.by_ref().take(resto - letti).read_to_end(&mut b).map_err(no(ROTTO))? as u64;
+            (n == resto - letti).then_some(()).ok_or(ROTTO)?;
+            None
+        };
+        if matches!(tipo, b'L' | b'K') {
+            continue; // il nome lungo della voce che viene dopo
+        }
+        let mut e = Ok(());
+        tar_walk(&b, |v| e = f(v, via.as_mut().map(|v| v as &mut dyn Read))).map_err(no(ROTTO))?;
+        e?;
+        if let Some(mut v) = via {
+            std::io::copy(&mut v, &mut std::io::sink()).map_err(no(ROTTO))?;
+            (v.into_inner().1.limit() == 0).then_some(()).ok_or(ROTTO)?;
+            std::io::copy(&mut r.by_ref().take(resto - len), &mut std::io::sink()).map_err(no(ROTTO))?;
+        }
+        b.clear();
+    }
 }
 
 /// Decomprime `b`; `forma` è come finisce il nome del file.
 pub fn sgonfia(b: &[u8], forma: &str) -> Option<Vec<u8>> {
     let mut v = Vec::new();
     match forma {
-        "xz" => _ = lzma_rust2::XzReader::new(b, true).take(TAR_MAX).read_to_end(&mut v).ok()?,
-        "zst" => _ = ruzstd::decoding::StreamingDecoder::new(b).ok()?.take(TAR_MAX).read_to_end(&mut v).ok()?,
+        "xz" | "zst" => _ = flusso(b, forma)?.take(TAR_MAX).read_to_end(&mut v).ok()?,
         "gz" => {
             // Intestazione gzip: 10 byte, e il nome se c'è.
             let h = b.get(..10).filter(|h| h.starts_with(b"\x1f\x8b") && h[3] & !8 == 0)?;
@@ -114,7 +174,7 @@ pub fn sgonfia(b: &[u8], forma: &str) -> Option<Vec<u8>> {
 }
 
 /// Dove sta `p` nell'app, o niente se non serve a farla girare: manuali, traduzioni, servizi di sistema.
-fn posto(p: &str) -> Option<String> {
+pub fn posto(p: &str) -> Option<String> {
     let p = if ["bin/", "sbin/", "lib/", "lib64/"].iter().any(|d| p.starts_with(d)) { format!("usr/{p}") } else { p.into() };
     const VIA: &[&str] = &[
         "usr/share/doc/", "usr/share/doc-base/", "usr/share/man/", "usr/share/info/", "usr/share/lintian/", "usr/share/bug/", "usr/share/menu/", "usr/share/help/", "usr/share/gtk-doc/", "usr/share/i18n/",
@@ -126,7 +186,7 @@ fn posto(p: &str) -> Option<String> {
         return None;
     }
     if let Some(l) = p.strip_prefix("usr/share/locale/") {
-        return l.starts_with("it/").then_some(p);
+        return (l == "it" || l.starts_with("it/")).then_some(p);
     }
     // Tabelle dei vecchi alfabeti: restano quelle che si incontrano ancora.
     if let Some((_, g)) = p.split_once("/gconv/") {
@@ -136,19 +196,25 @@ fn posto(p: &str) -> Option<String> {
 }
 
 /// Un'icona di un tema, che le app con le finestre cercano da sé.
-fn icona(p: &str) -> bool {
+pub fn icona(p: &str) -> bool {
     (p.starts_with("usr/share/icons/") || p.starts_with("usr/share/pixmaps/")) && !p.ends_with("/icon-theme.cache") && !p.contains("/cursors/") && !p.contains(['\\', '\n'])
 }
 
 /// Un file che dice com'è l'app: scheda o icona.
-fn da_scheda(n: &str, d: &[u8]) -> bool {
+pub fn da_scheda(n: &str, d: &[u8]) -> bool {
     n.starts_with("usr/share/applications/") || (n.ends_with(".png") || n.ends_with(".svg") && n.contains("/apps/")) && d.len() <= 1 << 20
 }
 
 #[derive(Default)]
 pub struct Fabbrica {
-    file: BTreeMap<String, File>,
-    debs: Vec<Vec<u8>>,
+    pub file: BTreeMap<String, File>,
+    pub debs: Vec<Vec<u8>>,
+    /// L'AppImage, se viene da lì.
+    disco: Option<crate::appimage::Disco>,
+    /// Quali di questi, aperti, non stanno in memoria.
+    grandi: BTreeSet<usize>,
+    /// L'ultimo blocco aperto.
+    aperto: Option<(usize, Vec<u8>)>,
     /// Interpreti chiamati dagli script.
     script: BTreeSet<&'static str>,
     /// Nomi alternativi chiesti dagli script: collegamento, file.
@@ -158,18 +224,90 @@ pub struct Fabbrica {
 }
 
 impl Fabbrica {
+    /// Il blocco `k` di Flathub decompresso: il primo byte dice come (`x` xz, `z` deflate, 0 niente).
+    pub fn blocco(&mut self, k: usize) -> Res<&[u8]> {
+        if self.aperto.as_ref().is_none_or(|a| a.0 != k) {
+            self.aperto = None;
+            let b = &self.debs[k];
+            let v = match b.first() {
+                Some(0) => Some(b[1..].to_vec()),
+                Some(b'x') => sgonfia(&b[1..], "xz"),
+                Some(b'z') => miniz_oxide::inflate::decompress_to_vec_with_limit(&b[1..], TAR_MAX as usize).ok(),
+                _ => None,
+            };
+            self.aperto = Some((k, v.ok_or("Un pezzo dell'app è rovinato.")?));
+        }
+        Ok(&self.aperto.as_ref().ok_or("")?.1)
+    }
+
+    /// Quello che c'è nel file `n`, che viene da Flathub.
+    pub fn leggi(&mut self, n: &str) -> Res<Vec<u8>> {
+        let f = self.file.get(n).ok_or("Un pezzo dell'app è rovinato.")?;
+        let size = f.size as usize;
+        match &f.da {
+            Da::Byte(b) => Ok(b.clone()),
+            &Da::Blocco(k, da) => Ok(self.blocco(k)?[da..da + size].to_vec()),
+            Da::Deb(..) | Da::Disco(_) => Err("Un pezzo dell'app è rovinato.".into()),
+        }
+    }
+
+    /// Un file che sta nel blocco `k`, da `da`.
+    pub fn pezzo(&mut self, nome: String, k: usize, da: usize, size: usize, flags: u32, sha256: [u8; 32]) {
+        self.file.insert(nome, File { da: Da::Blocco(k, da), size: size as u64, turno: size as u64, sha256, flags });
+    }
+
+    /// Sceglie l'icona fra quelle in `fuori`, e il nome: quello della scheda, se si può scrivere; quello di un'app del
+    /// sistema (`HAIKU_NOMI`) no. Dà il nome e la riga dell'icona.
+    pub fn vesti(&mut self, fuori: &[(String, Vec<u8>)], scheda: Option<String>, nome: &str) -> (String, String) {
+        let mut icona = String::new();
+        let png = fuori.iter().filter_map(|(n, b)| Some((lato(b).filter(|_| n.contains("/apps/") || n.contains("/pixmaps/"))?, b))).min_by_key(|x| x.0.abs_diff(256));
+        // Una PNG piccola è peggio del disegno.
+        let svg = || fuori.iter().find(|(n, _)| n.ends_with(".svg") && !n.contains("symbolic")).map(|f| ("svg", &f.1));
+        if let Some((e, b)) = png.filter(|p| p.0 >= 128).map(|p| ("png", p.1)).or_else(svg).or(png.map(|p| ("png", p.1))) {
+            self.file.insert(format!("icona.{e}"), pronto(b.clone(), 0));
+            icona = format!("icon = \"icona.{e}\"\n");
+        }
+        let sistema = std::env::var("HAIKU_NOMI").unwrap_or_default();
+        let mut come = scheda.filter(|n| !n.is_empty() && n.len() < 50 && !n.contains(['"', '\\', '/', '#']) && !n.starts_with('.')).unwrap_or_else(|| nome[..1].to_uppercase() + &nome[1..]);
+        if sistema.split(';').any(|s| s == come.to_lowercase()) {
+            come += " per Linux";
+        }
+        (come, icona)
+    }
+
+    /// Mette la partenza di un'app con le finestre, che poi apre `cosa`; `anche` sono righe sue. Dà dove sta.
+    pub fn avvia(&mut self, cosa: &str, opzioni: &str, versione: &str, anche: &str) -> String {
+        let s = AVVIA.replace("VECCHIE\n", anche).replace("VERSIONE", versione).replace("PROGRAMMA", cosa).replace("OPZIONI", opzioni);
+        self.file.insert("usr/lib/haiku/avvia".into(), pronto(s.into(), EXEC));
+        self.file.insert("usr/lib/haiku/hgtk.so".into(), pronto(HGTK.into(), 0));
+        // L'app intera è già chiusa: chi si vuole chiudere da solo (`bwrap`) parte e basta.
+        if let Some(f) = self.file.get_mut("usr/bin/bwrap") {
+            *f = pronto(BWRAP.into(), EXEC);
+        }
+        "usr/lib/haiku/avvia".into()
+    }
+
     /// Aggiunge i file di un `.deb`, tutti o `solo` quelli di una cartella. Dà quelli lasciati fuori che dicono com'è
     /// l'app (icona, scheda).
     fn metti(&mut self, deb: Vec<u8>, solo: &str) -> Res<Vec<(String, Vec<u8>)>> {
         let finestre = self.finestre;
         let posto = |p: &str| posto(p).or_else(|| (finestre && icona(p)).then(|| p.into())).filter(|p| p.starts_with(solo));
-        let (k, tar, mut fuori) = (self.debs.len(), membro(&deb, b"data.tar")?, Vec::new());
+        let (k, (tar, forma), mut fuori, mut turno) = (self.debs.len(), chiuso(&deb, b"data.tar")?, Vec::new(), 0);
         let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
         let mut hard = Vec::new();
-        tar_walk(&tar, |e| match e {
+        let lungo = scorri(flusso(tar, forma).ok_or(ROTTO)?, |e, enorme| Ok(match e {
             Entry::Dir(_) => {}
             Entry::File(p, d) => {
-                let Some(n) = s(p) else { return };
+                turno += 1;
+                let Some(n) = s(p) else { return Ok(()) };
+                if let Some(r) = enorme {
+                    let mut h = Sha256::new();
+                    let size = std::io::copy(r, &mut h).map_err(no(ROTTO))?;
+                    if let Some(n) = posto(&n) {
+                        self.file.insert(n, File { da: Da::Deb(k, p.into()), size, turno, sha256: h.finalize().into(), flags: 0 });
+                    }
+                    return Ok(());
+                }
                 if finestre && da_scheda(&n, d) {
                     fuori.push((n.clone(), d.to_vec()));
                 }
@@ -180,12 +318,15 @@ impl Fabbrica {
                     if finestre && (k == 0 || !n.rsplit('/').next().unwrap_or("").starts_with("lib")) && d.starts_with(b"\x7fELF") && [&b"SDL_GL_CreateContext\0"[..], b"libGL.so.1\0", b"libvulkan.so.1\0"].into_iter().any(ha) {
                         self.script.insert(TRE);
                     }
+                    if finestre && k == 0 && d.starts_with(b"\x7fELF") && [&b"libX11.so.6\0"[..], b"libxcb.so.1\0", b"QT_QPA_PLATFORM\0"].into_iter().any(ha) {
+                        self.script.insert(XWAYLAND);
+                    }
                     // Un comando che è uno script conta sui comandi veri, non su quelli ridotti di BusyBox.
                     if k == 0 && finestre && (n.starts_with("usr/bin/") || n.starts_with("usr/games/")) && d.starts_with(b"#!") && d[..d.len().min(20)].windows(2).any(|w| w == b"sh") {
                         self.script.insert("mktemp");
                     }
                     self.interpreti(d, 2); // chi vuole Python in un pacchetto Debian lo dichiara
-                    self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
+                    self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, turno, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
                 } else if da_scheda(&n, d) {
                     fuori.push((n, d.to_vec()));
                 }
@@ -196,11 +337,15 @@ impl Fabbrica {
                 }
             }
             Entry::Hard(p, to) => hard.extend(s(p).and_then(|n| posto(&n)).zip(s(to).and_then(|n| posto(&n)))),
-        })
-        .map_err(no("Il pacchetto è rovinato: l'archivio dentro non si legge."))?;
+        }))?;
+        if lungo > GRANDE {
+            self.grandi.insert(k);
+        } else {
+            self.file.values_mut().filter(|f| matches!(f.da, Da::Deb(i, _) if i == k)).for_each(|f| f.turno = f.size);
+        }
         for (n, to) in hard {
-            if let Some(File { da: Da::Deb(k, p), size, sha256, flags }) = self.file.get(&to) {
-                let f = File { da: Da::Deb(*k, p.clone()), size: *size, sha256: *sha256, flags: *flags };
+            if let Some(File { da: Da::Deb(k, p), size, sha256, flags, turno }) = self.file.get(&to) {
+                let f = File { da: Da::Deb(*k, p.clone()), size: *size, sha256: *sha256, flags: *flags, turno: *turno };
                 self.file.insert(n, f);
             }
         }
@@ -228,6 +373,12 @@ impl Fabbrica {
                 fuori.push((n, b));
             }
         }
+        for (n, d, flags) in p.lontani {
+            if let Some(n) = posto(&n) {
+                self.file.insert(n, File { size: d.len as u64, turno: d.len as u64, sha256: d.sha256, flags, da: Da::Disco(d) });
+            }
+        }
+        self.disco = p.disco;
         p.comandi.iter().for_each(|(c, a)| self.link(&format!("usr/bin/{c}"), &format!("/{a}")));
         self.alternative(&p.dopo);
         self.debs.push(Vec::new());
@@ -289,7 +440,7 @@ impl Fabbrica {
         }
     }
 
-    fn link(&mut self, da: &str, a: &str) {
+    pub fn link(&mut self, da: &str, a: &str) {
         if let (Some(da), true) = (posto(da), haiku_pkg::safe_path(da.as_bytes()).is_ok()) {
             self.file.entry(da).or_insert_with(|| pronto(a.into(), LINK));
         }
@@ -326,7 +477,7 @@ impl Fabbrica {
     /// Comandi che `k` (il numero di un pacchetto) porta.
     fn comandi(&self, k: usize) -> BTreeSet<String> {
         // I file di un progetto sono già pronti, e contano come il primo pacchetto.
-        let suo = |n: &str| self.file.get(n).is_some_and(|f| f.flags == EXEC && match f.da { Da::Deb(i, _) => i == k, Da::Byte(_) => k == 0 });
+        let suo = |n: &str| self.file.get(n).is_some_and(|f| f.flags == EXEC && match f.da { Da::Deb(i, _) => i == k, Da::Byte(_) => k == 0, _ => false });
         self.file.iter().filter_map(|(n, f)| {
             let (d, c) = n.rsplit_once('/')?;
             // Un collegamento conta se porta, qui dentro, a un programma dello stesso pacchetto.
@@ -346,25 +497,49 @@ impl Fabbrica {
     }
 
     /// Scrive l'app sull'uscita: prima il capo, poi i file, ogni pacchetto decompresso una volta sola.
-    fn scrivi(mut self, manifest: &str) -> Res<()> {
-        let ordine = |f: &File| match &f.da { Da::Byte(_) => 0, Da::Deb(k, _) => k + 1 };
+    pub fn scrivi(mut self, manifest: &str) -> Res<()> {
+        let ordine = |f: &File| match &f.da { Da::Byte(_) | Da::Disco(_) => 0, Da::Deb(k, _) | Da::Blocco(k, _) => k + 1 };
         let mut nomi: Vec<String> = self.file.keys().cloned().collect();
         // I piccoli vicini, poi i grandi: gli spazi vuoti per allineare sono pochi.
-        nomi.sort_by_key(|n| (ordine(&self.file[n]), self.file[n].size));
+        nomi.sort_by_key(|n| (ordine(&self.file[n]), self.file[n].turno));
         let mut voci: Vec<Voce> = nomi.iter().map(|n| { let f = &self.file[n]; Voce { path: n.clone(), at: 0, size: f.size, sha256: f.sha256, flags: f.flags } }).collect();
         let (capo, fine) = Capo::build(manifest, &mut voci).map_err(no("L'app è troppo grande."))?;
         let mut o = std::io::BufWriter::with_capacity(1 << 18, std::io::stdout().lock());
         let e = |_| "L'app non si è potuta scrivere.".to_string();
         o.write_all(&capo).map_err(e)?;
         let (mut qui, mut aperto) = (capo.len() as u64, (usize::MAX, Vec::new(), BTreeMap::new()));
-        for v in &voci {
-            if v.size == 0 {
-                continue;
-            }
-            let f = &self.file[&v.path];
+        // Un file al suo posto, dopo lo spazio vuoto che lo allinea.
+        let mut metti = |v: &Voce, d: &mut dyn Read| {
             std::io::copy(&mut std::io::repeat(0).take(v.at - qui), &mut o).map_err(e)?;
-            match &f.da {
-                Da::Byte(b) => o.write_all(b).map_err(e)?,
+            let n = std::io::copy(d, &mut o).map_err(e)?;
+            qui = v.at + v.size;
+            passo(70 + 30 * qui / fine.max(1), "Metto insieme l'app");
+            if n == v.size { Ok(()) } else { Err(ROTTO.to_string()) }
+        };
+        let mut voci = voci.iter().filter(|v| v.size > 0).peekable();
+        while let Some(v) = voci.next() {
+            match &self.file[&v.path].da {
+                Da::Byte(b) => metti(v, &mut &b[..])?,
+                Da::Disco(f) => metti(v, &mut &self.disco.as_mut().and_then(|d| d.file(f)).ok_or(ROTTO)?[..])?,
+                &Da::Blocco(k, da) => metti(v, &mut self.blocco(k)?.get(da..da + v.size as usize).ok_or("")?)?,
+                &Da::Deb(k, _) if self.grandi.contains(&k) => {
+                    // Passa una volta sola, e i suoi file sono in fila come arrivano.
+                    let (mut ora, mut turno) = (Some(v), 0);
+                    let (tar, forma) = chiuso(&self.debs[k], b"data.tar")?;
+                    scorri(flusso(tar, forma).ok_or(ROTTO)?, |e, mut enorme| {
+                        let Entry::File(_, mut d) = e else { return Ok(()) };
+                        turno += 1;
+                        while let Some(v) = ora.filter(|v| self.file[&v.path].turno == turno) {
+                            match &mut enorme { Some(r) => metti(v, r)?, None => metti(v, &mut d)? }
+                            ora = voci.next_if(|v| matches!(self.file[&v.path].da, Da::Deb(i, _) if i == k));
+                        }
+                        Ok(())
+                    })?;
+                    if ora.is_some() {
+                        return Err(ROTTO.into());
+                    }
+                    self.debs[k] = Vec::new();
+                }
                 Da::Deb(k, p) => {
                     if aperto.0 != *k {
                         aperto = (*k, Vec::new(), BTreeMap::new());
@@ -377,18 +552,16 @@ impl Fabbrica {
                         });
                     }
                     let r = aperto.2.get(p).cloned().ok_or("Il pacchetto è rovinato.")?;
-                    o.write_all(&aperto.1[r]).map_err(e)?;
+                    metti(v, &mut &aperto.1[r])?;
                 }
             }
-            qui = v.at + v.size;
-            passo(70 + 30 * qui / fine.max(1), "Metto insieme l'app");
         }
         o.flush().map_err(e)
     }
 }
 
 /// Tre numeri dalla versione Debian: `1:3.4.2-4build1` è `3.4.2`.
-fn versione(v: &str) -> String {
+pub fn versione(v: &str) -> String {
     let v = v.split_once(':').map_or(v, |x| x.1);
     let v = v.split(['-', '+', '~']).next().unwrap_or("");
     let mut n = v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse::<u64>().unwrap_or(0).min(65535));
@@ -413,6 +586,9 @@ pub fn presenta(chiedi: bool, riga: String) -> Res<bool> {
 
 pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
+    if let Some(id) = flatpak::nome(cosa) {
+        return if flatpak::fai(&mut cat, &id, chiedi)? { Ok(()) } else { Err(format!("«{id}» su Flathub non c'è.")) };
+    }
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
     let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
@@ -424,7 +600,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let trovato = match link {
         Some(l) => Some(progetto::prendi(&mut cat.rete, l)?),
         None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
-        None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, &leggi()?)?)),
+        None if file(".appimage") => Some(Trovato::Pronto(crate::appimage::apri(base, leggi()?)?)),
         None if file(".sh") => {
             let (p, src) = crate::cantiere::installer(base, leggi()?);
             Some(Trovato::Sorgenti(p, src, Come::Script))
@@ -489,11 +665,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             if !cat.p.contains_key(cosa) {
                 cat.leggi("universe")?;
             }
-            let p = cat.p.remove(cosa).ok_or_else(|| format!("«{cosa}» non c'è fra i programmi di Ubuntu 24.04."))?;
             // `1:1snap1-0ubuntu5`: il pacchetto c'è, ma dentro ha solo l'invito a prendere lo snap.
-            if p.versione.contains("snap1-") {
-                return Err(format!("«{cosa}» in Ubuntu c'è solo come snap, che qui non si può usare."));
-            }
+            let Some(p) = cat.p.remove(cosa).filter(|p| !p.versione.contains("snap1-")) else {
+                return if flatpak::fai(&mut cat, cosa, chiedi)? { Ok(()) } else { Err(format!("«{cosa}» non c'è né fra i programmi di Ubuntu 24.04 né su Flathub.")) };
+            };
             (cosa.into(), p)
         }
     };
@@ -543,12 +718,6 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
     }
-    // Per ultimo: se non è un programma con le finestre si lascia stare.
-    let x_da = resto.len();
-    if vecchie {
-        resto.extend(cat.dipendenze(&[], XWAYLAND, &gia(&resto))?);
-    }
-    let x_a = resto.len();
     if progetto {
         // Un progetto non dice se va in rete: i certificati ci vogliono (`openssl` serve solo a gestirli).
         resto.extend(cat.dipendenze(&[], "ca-certificates", &[gia(&resto), vec!["openssl".into()]].concat())?);
@@ -586,11 +755,6 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             fuori.extend(f.into_iter().filter(|(n, _)| suo || segno.as_ref().is_some_and(|s| n.contains(s))));
         }
         k += 1;
-        if vecchie && resto.len() - x_da == da.len() - k && x_da < x_a && scheda_app(&fuori).map_or(!progetto, |d| d.2) {
-            let su = da.len() - resto.len();
-            da.drain(su + x_da..su + x_a);
-            resto.drain(x_da..x_a);
-        }
         if k == da.len() {
             for (_, p) in INTERPRETI.iter().filter(|i| fab.script.contains(i.0) && !fab.file.contains_key(&format!("usr/bin/{}", i.0))) {
                 let v = cat.dipendenze(&[], p, &gia(&resto))?;
@@ -600,6 +764,12 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             if fab.script.contains(TRE) && !tre_d {
                 let gia: Vec<String> = gia(&resto).into_iter().filter(|g| resto.contains(g) || !MESA.split(',').any(|m| m == g)).collect();
                 let v = cat.dipendenze(&[], MESA.trim_end_matches(",mesa-vulkan-drivers"), &gia)?;
+                da.extend(v.iter().map(|n| scheda(&cat.p[n])));
+                resto.extend(v);
+            }
+            // Se non è un programma con le finestre si lascia stare.
+            if (vecchie || fab.script.contains(XWAYLAND)) && !resto.iter().any(|r| r == XWAYLAND) && scheda_app(&fuori).map_or(progetto, |d| !d.2) {
+                let v = cat.dipendenze(&[], XWAYLAND, &gia(&resto))?;
                 da.extend(v.iter().map(|n| scheda(&cat.p[n])));
                 resto.extend(v);
             }
@@ -643,20 +813,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         .or_else(|| cmd.iter().find(|c| nome.rsplit_once('-').is_some_and(|n| c.ends_with(n.1))).cloned()).or_else(|| cmd.iter().min_by_key(|c| (c.contains('/'), c.len())).cloned());
     let primo = primo.ok_or_else(|| format!("«{nome}» non è un programma: è una libreria o una raccolta di dati."))?;
 
-    let mut icona = String::new();
-    let png = fuori.iter().filter_map(|(n, b)| Some((lato(b).filter(|_| n.contains("/apps/") || n.contains("/pixmaps/"))?, b))).min_by_key(|x| x.0.abs_diff(256));
-    // Una PNG piccola è peggio del disegno.
-    let svg = || fuori.iter().find(|(n, _)| n.ends_with(".svg") && !n.contains("symbolic")).map(|f| ("svg", &f.1));
-    if let Some((e, b)) = png.filter(|p| p.0 >= 128).map(|p| ("png", p.1)).or_else(svg).or(png.map(|p| ("png", p.1))) {
-        fab.file.insert(format!("icona.{e}"), pronto(b.clone(), 0));
-        icona = format!("icon = \"icona.{e}\"\n");
-    }
-    // Il nome della scheda, se si può scrivere; quello di un'app del sistema (`HAIKU_NOMI`) no.
-    let sistema = std::env::var("HAIKU_NOMI").unwrap_or_default();
-    let mut come = desk.map(|d| d.0).filter(|n| !n.is_empty() && n.len() < 50 && !n.contains(['"', '\\', '/', '#']) && !n.starts_with('.')).unwrap_or_else(|| nome[..1].to_uppercase() + &nome[1..]);
-    if sistema.split(';').any(|s| s == come.to_lowercase()) {
-        come += " per Linux";
-    }
+    let (come, icona) = fab.vesti(&fuori, desk.map(|d| d.0), &nome);
     let id: String = nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect();
     let cmd: Vec<String> = std::iter::once(primo.clone()).chain(cmd.into_iter().filter(|c| *c != primo)).take(COMANDI).collect();
     if alsa {
@@ -665,14 +822,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut entry = if primo.contains('/') { primo } else { format!("usr/bin/{primo}") };
     let mut schermo = "";
     if finestre {
-        let s = AVVIA.replace("VECCHIE\n", if vecchie { VECCHIE } else { "" }).replace("VERSIONE", &versione(&p.versione)).replace("PROGRAMMA", &format!("/{entry}")).replace("OPZIONI", &opzioni);
-        entry = "usr/lib/haiku/avvia".into();
-        fab.file.insert(entry.clone(), pronto(s.into(), EXEC));
-        fab.file.insert("usr/lib/haiku/hgtk.so".into(), pronto(HGTK.into(), 0));
-        // L'app intera è già chiusa: chi si vuole chiudere da solo (`bwrap`) parte e basta.
-        if let Some(f) = fab.file.get_mut("usr/bin/bwrap") {
-            *f = pronto(BWRAP.into(), EXEC);
-        }
+        entry = fab.avvia(&format!("/{entry}"), &opzioni, &versione(&p.versione), if vecchie { VECCHIE } else { "" });
         // Python e qualche AppImage cercano le librerie nell'elenco di `ldconfig`.
         if fab.file.contains_key("usr/bin/python3") || fab.file.keys().any(|n| n.ends_with("/AppRun")) {
             fab.file.insert("usr/sbin/ldconfig".into(), pronto(LDCONFIG.into(), EXEC));
@@ -706,7 +856,7 @@ exec "$@"
 "#;
 
 /// Nome, comando, «vive nel Terminale» e opzioni dalla scheda `.desktop`: se sono più d'una, quella che apre l'app e basta.
-fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, String)> {
+pub fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, String)> {
     let schede = fuori.iter().filter(|f| f.0.ends_with(".desktop")).filter_map(|f| {
         let t = String::from_utf8_lossy(&f.1).into_owned();
         let t = t.split_once("[Desktop Entry]")?.1.split("\n[").next()?.to_string();
@@ -724,6 +874,38 @@ fn scheda_app(fuori: &[(String, Vec<u8>)]) -> Option<(String, String, bool, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un archivio che passa dà le stesse voci di uno tenuto intero; di un file enorme arriva chi lo legge.
+    #[test]
+    fn archivio_che_passa() {
+        let voce = |nome: &str, tipo: u8, d: &[u8]| {
+            let mut h = [0u8; 512];
+            h[..nome.len()].copy_from_slice(nome.as_bytes());
+            h[124..136].copy_from_slice(format!("{:011o}\0", d.len()).as_bytes());
+            h[156] = tipo;
+            let mut v = [&h[..], d].concat();
+            v.resize(v.len().next_multiple_of(512), 0);
+            v
+        };
+        let (lungo, grande) = (format!("usr/{}/f", "x".repeat(150)), vec![7; ENORME as usize + 1001]);
+        let t = [voce("usr/", b'5', b""), voce("././@LongLink", b'L', lungo.as_bytes()), voce("corto", b'0', b"ciao"), voce("usr/grande", b'0', &grande), voce("usr/dopo", b'0', &[1; 600]), vec![0; 1024]].concat();
+        let mut v = Vec::new();
+        let n = scorri(&t[..], |e, r| {
+            if let Entry::File(n, d) = e {
+                let mut d = d.to_vec();
+                assert_eq!(r.is_some(), n == b"usr/grande");
+                r.map(|r| r.read_to_end(&mut d).unwrap());
+                v.push((String::from_utf8(n.to_vec()).unwrap(), d));
+            }
+            Ok(())
+        });
+        assert_eq!(n, Ok(t.len() as u64 - 1024));
+        assert!(v == [(lungo, b"ciao".to_vec()), ("usr/grande".into(), grande), ("usr/dopo".into(), vec![1; 600])]);
+        // Chi non lo legge va avanti lo stesso; uno troncato non passa.
+        let mut quanti = 0;
+        assert!(scorri(&t[..], |_, _| { quanti += 1; Ok(()) }).is_ok() && quanti == 4);
+        assert!(scorri(&t[..t.len() - 1500], |_, _| Ok(())).is_err() && scorri(&t[..70_000], |_, _| Ok(())).is_err());
+    }
 
     #[test]
     fn posti_versioni_e_schede() {

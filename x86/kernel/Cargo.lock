@@ -545,6 +545,12 @@ dependencies = [
 [[package]]
 name = "haiku-bt"
 version = "0.1.0"
+dependencies = [
+ "aes",
+ "cmac",
+ "haiku-usb",
+ "p256",
+]
 
 [[package]]
 name = "haiku-calcolatrice"
@@ -591,6 +597,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "haiku-office",
  "hdraw",
 ]
 

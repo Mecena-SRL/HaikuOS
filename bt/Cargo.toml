@@ -2,6 +2,12 @@
 name = "haiku-bt"
 version = "0.1.0"
 edition = "2021"
-description = "Bluetooth sans-io: HCI su USB (comandi, eventi, avvio del controller, ricerca BR/EDR e LE)"
+description = "Bluetooth sans-io: HCI su USB, ricerca, abbinamento LE (SMP), tastiere e mouse LE (GATT, HOGP)"
+
+[dependencies]
+haiku-usb = { path = "../usb" }
+aes = { version = "0.8", default-features = false }
+cmac = { version = "0.7", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 
 [workspace]

@@ -1,4 +1,4 @@
-// Prova delle librerie di Apple che servono anche senza finestre: CoreFoundation, impronte (CommonCrypto), chiamate al volo (libffi).
+// Prova delle librerie di Apple che servono anche senza finestre: CoreFoundation, impronte (CommonCrypto), chiamate al volo (libffi), e con `rete` connessioni sicure.
 // Ogni riga che non torna viene scritta, e l'uscita è quante sono. Le dichiarazioni sono nostre, dalla documentazione.
 #include "mac.h"
 static int bad;
@@ -76,4 +76,25 @@ static void calls(void) {
     T(((double (*)(int, double, Mix, Big, long, long, long, long, long, long))f)(1, .5, m, h, 1, 2, 3, 4, 5, 60) == 1 + .5 + 3 + 8 + 60 + 1000); Big o = ((Big (*)(int))g)(77); T(o.v[0] == 1 && o.v[2] == 77); ffi_closure_free(k); ffi_closure_free(j);
 }
 
-int main(void) { core(); sums(); calls(); printf("%d errori\n", bad); return bad; }
+// Una connessione sicura (SecureTransport) con un server di prova che si firma da solo: prima rifiutata, poi accettata perché lo diciamo noi.
+int socket(int, int, int), connect(int, const void *, unsigned), SSLSetIOFuncs(Ref, void *, void *), SSLSetConnection(Ref, void *), SSLSetPeerDomainName(Ref, const char *, long), SSLSetSessionOption(Ref, int, int), SSLHandshake(Ref), SSLCopyPeerTrust(Ref, Ref *),
+    SSLWrite(Ref, const void *, long, long *), SSLRead(Ref, void *, long, long *), SSLClose(Ref), SSLGetNegotiatedProtocolVersion(Ref, int *), SecTrustSetPolicies(Ref, Ref), SecTrustSetAnchorCertificates(Ref, Ref); _Bool SecTrustEvaluateWithError(Ref, Ref *);
+Ref SSLCreateContext(Ref, int, int), SecPolicyCreateSSL(_Bool, Ref), SecTrustCopyCertificateChain(Ref), SecCertificateCopySubjectSummary(Ref), SecCertificateCopyData(Ref), SecCertificateCreateWithData(Ref, Ref);
+static int carry(long s, char *p, long *n, int out) { long want = *n, k; for (*n = 0; *n < want; *n += k) if ((k = out ? write(s, p + *n, want - *n) : read(s, p + *n, want - *n)) <= 0) return -9806; return 0; }
+static int get(void *s, void *p, long *n) { return carry((long)s, p, n, 0); }
+static int put(void *s, void *p, long *n) { return carry((long)s, p, n, 1); }
+static long s;
+static Ref line(const char *name, int mine) {
+    unsigned char a[16] = {16, 2, 0, 80, 10, 1, 2, 3}; s = socket(2, 1, 0); T(!connect(s, a, 16));
+    Ref c = SSLCreateContext(0, 1, 0); T(!SSLSetIOFuncs(c, get, put) && !SSLSetConnection(c, (void *)s) && !SSLSetPeerDomainName(c, name, strlen(name)) && !SSLSetSessionOption(c, 0, mine)); return c;
+}
+static void secure(void) {
+    Ref c = line("prova.test", 0), t, e = 0, v, d; T(SSLHandshake(c) == -9812 && !SSLClose(c) && !close(s)); CFRelease(c);
+    c = line("prova.test", 1); T(SSLHandshake(c) == -9841 && !SSLCopyPeerTrust(c, &t) && t && !SecTrustEvaluateWithError(t, &e) && CFErrorGetCode(e) == -67843); CFRelease(e);
+    T(CFArrayGetCount(v = SecTrustCopyCertificateChain(t)) == 1 && is(SecCertificateCopySubjectSummary(CFArrayGetValueAtIndex(v, 0)), "prova.test") && CFEqual(d = SecCertificateCreateWithData(0, SecCertificateCopyData(CFArrayGetValueAtIndex(v, 0))), CFArrayGetValueAtIndex(v, 0)));
+    T(!SecTrustSetAnchorCertificates(t, v) && SecTrustEvaluateWithError(t, &e)); T(!SecTrustSetPolicies(t, SecPolicyCreateSSL(1, S("altro.test"))) && !SecTrustEvaluateWithError(t, &e) && CFErrorGetCode(e) == -67602); CFRelease(d); CFRelease(v); CFRelease(t);
+    char *b = malloc(70000), *g = malloc(70000); long n, k = 0; int w; memset(b, 'x', 70000); T(!SSLHandshake(c) && !SSLGetNegotiatedProtocolVersion(c, &w) && w == 8); T(!SSLWrite(c, b, 70000, &n) && n == 70000);
+    while (k < 70000 && !SSLRead(c, g + k, 70000 - k, &n)) k += n; T(k == 70000 && !memcmp(b, g, k)); T(!SSLClose(c)); CFRelease(c); free(b); free(g);
+}
+
+int main(int n, char **v) { core(); sums(); calls(); if (n > 1) secure(); printf("%d errori\n", bad); return bad; }

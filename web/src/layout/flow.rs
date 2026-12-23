@@ -2,7 +2,7 @@
 //! assoluti, elementi sostituiti e contorni degli elenchi.
 
 use super::{BulletKind, Face, Input, Rect};
-use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, VAlign, WhiteSpace};
+use crate::css::cascade::{Align, ComputedStyle, Display, Justify, ListStyle, Position, Size, TextAlign, VAlign, WhiteSpace};
 use crate::css::values::{Color, Lp};
 use crate::dom::{Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 use crate::image::Pic;
@@ -208,6 +208,8 @@ pub(super) struct Layout<'a> {
     org: (f32, f32),
     /// Numeri degli elenchi già contati, per voce.
     numbers: BTreeMap<NodeId, i32>,
+    /// Colonne e righe di ogni griglia.
+    pub tracks: BTreeMap<NodeId, [Vec<f32>; 2]>,
 }
 
 /// Margine fisso (gli `auto` valgono zero).
@@ -241,7 +243,7 @@ pub(super) fn collapses(ws: WhiteSpace) -> bool {
 
 /// `transform`, `filter` e simili: contengono anche i box fissi.
 pub(super) fn turned(s: &ComputedStyle) -> bool {
-    s.xform != [1.0, 0.0, 0.0, 1.0] || s.translate != (Lp::ZERO, Lp::ZERO) || s.filter.is_some() || s.anim.as_ref().is_some_and(|a| !a.trans)
+    s.turned() || s.filter.is_some() || s.moving & 2 != 0
 }
 
 /// Contenuto spostato in verticale quando il box è più alto: frazione dello spazio libero.
@@ -267,7 +269,7 @@ impl<'a> Layout<'a> {
         let n = i.doc.nodes.len();
         Layout {
             i, cache: alloc::vec![Vec::new(); n], widths: alloc::vec![None; n], margins: alloc::vec![None; n], kids: alloc::vec![None; n],
-            runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(),
+            runs: BTreeMap::new(), faces: Vec::new(), floats: Vec::new(), org: (0.0, 0.0), numbers: BTreeMap::new(), tracks: BTreeMap::new(),
         }
     }
 
@@ -292,9 +294,18 @@ impl<'a> Layout<'a> {
         if self.i.doc.element(n).map_or(true, |e| e.template_contents.is_none()) {
             self.gather(n, &mut out);
         }
+        if self.shut(n) {
+            let first = out.iter().copied().find(|k| self.name(*k) == "summary");
+            out.retain(|k| Some(*k) == first || self.i.doc.element(*k).is_some_and(|e| e.attr("data-hk-pseudo").is_some()));
+        }
         let k = Rc::new(out);
         self.kids[n] = Some(k.clone());
         k
+    }
+
+    /// `<details>` chiuso: se ne vede solo il titolo, e il resto (vuoto) gli sta comunque sotto.
+    fn shut(&self, n: NodeId) -> bool {
+        self.name(n) == "details" && self.i.doc.element(n).is_some_and(|e| e.attr("open").is_none())
     }
 
     fn gather(&self, n: NodeId, out: &mut Vec<NodeId>) {
@@ -441,7 +452,11 @@ impl<'a> Layout<'a> {
         let inner = |v: f32, edge: f32| (v - if s.border_box { edge } else { 0.0 }).max(0.0);
         let avail = (c.cbw - mar(s.margin[1], c.cbw) - mar(s.margin[3], c.cbw) - ex).max(0.0);
         let (min_w, max_w) = if c.w == FREE { self.width_limits(n, s, c.cbw, ex) } else { (0.0, f32::MAX) };
-        let (min_h, max_h) = if c.h == FREE { self.height_limits(s, c.cbh, ey) } else { (0.0, f32::MAX) };
+        let (mut min_h, max_h) = if c.h == FREE { self.height_limits(s, c.cbh, ey) } else { (0.0, f32::MAX) };
+        if self.i.doc.quirks == QuirksMode::Quirks && c.cbh != FREE && matches!(s.height, Size::Auto) && self.name(n) == "body" {
+            // Nelle pagine senza doctype `<body>` riempie la finestra.
+            min_h = min_h.max(c.cbh - ey - mar(s.margin[0], 0.0) - mar(s.margin[2], 0.0));
+        }
         let mut h = if c.h != FREE { (c.h - ey).max(0.0) } else { len(s.height, c.cbh).map_or(FREE, |v| inner(v, ey)) };
         let nat = self.natural(n, s);
         // Altezza data dalle proporzioni: il contenuto può allungarla.
@@ -571,6 +586,9 @@ impl<'a> Layout<'a> {
                 out.shift(dy);
             }
         }
+        if out.base.is_none() && self.name(n) == "button" {
+            out.base = Some((e[0] + ch, e[0] + ch));
+        }
         let (bw, bh) = (w + ex, ch + ey);
         if s.clips() && nat.is_none() {
             // Lo spazio interno fa parte dell'area che scorre.
@@ -640,7 +658,8 @@ impl<'a> Layout<'a> {
         let s = self.style(n);
         let mut g = Mg { top: Mar::of(mar(s.margin[0], cbw)), bottom: Mar::of(mar(s.margin[2], cbw)), through: false };
         if !self.new_context(n, s) && self.natural(n, s).is_none() {
-            let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO;
+            let shut = self.shut(n);
+            let open = |i: usize| s.border(i) == 0.0 && s.padding[i] == Lp::ZERO && !(i == 2 && shut);
             let zero = |v: Size| match v {
                 Size::Auto => true,
                 Size::Lp(l) => l.relative() || l.px == 0.0,
@@ -713,12 +732,13 @@ impl<'a> Layout<'a> {
                         continue;
                     }
                     let at = y + if fresh { 0.0 } else { pend.sum() };
-                    if !text && is_abs(ks) {
-                        out.oof.push(Oof { node: k, x, y: at, ax: 0.0, ay: 0.0 });
+                    if !text && ks.float && !is_abs(ks) {
+                        self.float(k, x, w, at, sp.h, out);
                         continue;
                     }
-                    if !text {
-                        self.float(k, x, w, at, sp.h, out);
+                    // Un assoluto in linea in un testo centrato o a destra segue l'allineamento della riga.
+                    if !text && !(ks.was_inline && matches!(s.text_align, TextAlign::Center | TextAlign::Right)) {
+                        out.oof.push(Oof { node: k, x, y: at, ax: 0.0, ay: 0.0 });
                         continue;
                     }
                 }
@@ -842,7 +862,7 @@ impl<'a> Layout<'a> {
             y = top + h;
             (pend, fresh, first) = (g.bottom, false, false);
         }
-        let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto;
+        let open = !own && s.border(2) == 0.0 && s.padding[2] == Lp::ZERO && s.height == Size::Auto && !self.shut(n);
         if !open && !fresh {
             y += pend.sum();
         }
@@ -1010,6 +1030,11 @@ impl<'a> Layout<'a> {
             let x = place(l, r, cb.x, cb.w, f.w, m[3], m[1], auto[3], auto[1], o.x, o.ax);
             let y = place(t, b, cb.y, cb.h, f.h, m[0], m[2], auto[0], auto[2], o.y, o.ay);
             out.put(x, y, f);
+        }
+        if fixed && !out.oof.is_empty() {
+            // I fissi che stavano dentro gli assoluti appena posati.
+            let more = core::mem::take(&mut out.oof);
+            self.absolutes(more, cb, true, out);
         }
     }
 
@@ -1268,7 +1293,11 @@ impl<'a> Layout<'a> {
         let e = self.i.doc.element(n)?;
         let key = match e.name.as_str() {
             "canvas" => alloc::format!("canvas:{n}"),
-            "video" => self.resolve(crate::video_src(self.i.doc, n)?),
+            // il fotogramma di adesso, o la locandina
+            "video" => {
+                let mut film = crate::host::media::sources(self.i.doc, n).into_iter().map(|s| self.resolve(s));
+                film.find(|k| self.i.images.find(k).is_some()).or_else(|| Some(self.resolve(e.attr("poster")?)))?
+            }
             "object" => self.resolve(e.attr("data")?),
             _ => self.resolve(crate::img_src(e)?),
         };
@@ -1331,11 +1360,12 @@ impl<'a> Layout<'a> {
                         None => ctl(self.measure_in(e.attr("alt").unwrap_or("Invia"), s), lh),
                     },
                     "file" => {
-                        let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(e.attr("value").filter(|v| !v.is_empty()).unwrap_or(NO_FILE), s);
+                        let v = self.i.doc.value(n);
+                        let text = self.measure_in(PICK, s) + 20.0 + self.measure_in(if v.is_empty() { NO_FILE } else { &v }, s);
                         ctl(ceil(text.max(self.measure_in("0", s) * 34.0)), lh + 6.0)
                     }
-                    k => match date_hint(k) {
-                        Some(t) => ctl(self.measure_in(t, s) + 45.0, self.field_h(s) + 3.0),
+                    k => match crate::field::date(k, "", "") {
+                        Some(t) => ctl(self.measure_in(&t, s) + 45.0, self.field_h(s) + 3.0),
                         None => ctl(self.field_w(num("size").filter(|v| *v > 0.0).unwrap_or(20.0), s, true), self.field_h(s)),
                     },
                 }
@@ -1377,18 +1407,6 @@ pub(super) fn list_h(lh: f32, s: &ComputedStyle) -> f32 {
 
 /// Quello che un menu a tendina aggiunge alla scritta: 4 px prima, poi la freccia.
 const ARROW: f32 = 20.0;
-
-/// Come si scrive un campo di data o di ora vuoto.
-pub(super) fn date_hint(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "date" => "gg/mm/aaaa",
-        "datetime-local" => "gg/mm/aaaa, --:--",
-        "time" => "--:--",
-        "month" => "mm/aaaa",
-        "week" => "settimana --, ----",
-        _ => return None,
-    })
-}
 
 /// Scritte di un campo per scegliere un file.
 pub(super) const PICK: &str = "Scegli file";

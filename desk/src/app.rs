@@ -721,6 +721,8 @@ pub enum Cursor {
     ResizeV,
     ResizeD1,
     ResizeD2,
+    /// Non si vede: il programma ne disegna uno suo, o non lo vuole.
+    Niente,
 }
 
 /// Stato del documento, per il pallino fra il nome e l'app nel titolo (scelta di Ivan: quieto, si
@@ -1118,6 +1120,10 @@ pub trait App {
     /// Il tasto rosso del telefono a tasti (Super da solo): vero se l'app lo usa (in chiamata il
     /// Telefono termina), se no apre l'Indice.
     fn rosso(&mut self, _cx: &mut Ctx) -> bool {
+        false
+    }
+    /// Il mouse si è mosso di tanto: vero se l'app ha fermato il puntatore e il movimento è suo (un gioco).
+    fn spinge(&mut self, _x: i32, _y: i32) -> bool {
         false
     }
     /// A schermo intero l'app prende tutto il foglio, senza intestazione né riga in fondo

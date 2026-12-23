@@ -1,11 +1,37 @@
 //! Topologia di GR (`gf100_gr_oneinit` di nouveau): GPC, TPC, PPC, ROP; mappa dei tile dello
 //! schermo (`gm200_gr_oneinit_tiles`) e numerazione degli SM (`gf100_gr_oneinit_sm_id`).
 
-/// GPC e TPC al massimo (GP104: 6 GPC, 5 TPC; 8 TPC per GPC nell'hardware), PPC per GPC.
+/// GPC, TPC per GPC e PPC per GPC al massimo, in un Pascal o in un Maxwell 2.
 pub const GPC: usize = 6;
 pub const TPC: usize = 8;
 pub const PPC: usize = 3;
 const TILES: usize = GPC * TPC;
+
+/// Ciò che cambia da un chip all'altro: le misure di `gp10x_gr` e `gp10x_grctx`, e di `gm200`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// GPC, TPC per GPC e PPC per GPC previsti.
+    pub(crate) gpc: usize,
+    pub(crate) tpc: usize,
+    pub(crate) ppc: usize,
+    /// `bundle_token_limit`, `alpha_nr` (il massimo è una volta e mezza), `attrib_nr`, e `gfxp_nr`
+    /// (nel Maxwell `attrib_nr_max`).
+    pub(crate) token: u32,
+    pub(crate) alpha: u32,
+    pub(crate) attrib: u32,
+    pub(crate) gfxp: u32,
+    /// Vuole anche `gp102_grctx_generate_r408840`.
+    pub(crate) last: bool,
+    /// Maxwell 2: qualche registro diverso, e il buffer degli attributi senza la parte di riserva.
+    pub maxwell: bool,
+}
+
+/// GTX 900 (GM200, GM204 e GM206).
+pub const GM200: Chip = Chip { gpc: 6, tpc: 4, ppc: 2, token: 0x780, alpha: 0x1000, attrib: 0x400, gfxp: 0x600, last: false, maxwell: true };
+/// GTX 1080 Ti; GTX 1060, 1070 e 1080 (GP106 e GP104); GTX 1050 e GT 1030 (GP107 e GP108).
+pub const GP102: Chip = Chip { last: true, ..GP104 };
+pub const GP104: Chip = Chip { gpc: 6, tpc: 5, ppc: 3, token: 0x900, alpha: 0x800, attrib: 0x320, gfxp: 0xba8, last: false, maxwell: false };
+pub const GP107: Chip = Chip { gpc: 2, tpc: 3, ppc: 1, token: 0x300, attrib: 0x540, gfxp: 0xe94, ..GP104 };
 
 /// Registro `r` del GPC `g` (`GPC_UNIT`).
 pub const fn gpc_unit(g: usize, r: u32) -> u32 {
@@ -14,6 +40,7 @@ pub const fn gpc_unit(g: usize, r: u32) -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Topo {
+    pub chip: Chip,
     pub rop_nr: u8,
     pub gpc_nr: usize,
     pub tpc_nr: [u8; GPC],
@@ -35,14 +62,15 @@ pub struct Topo {
 }
 
 impl Topo {
-    /// Legge la topologia con `rd` (lettura di un registro BAR0). `None` se i numeri sono fuori
-    /// da quelli di un Pascal (GPC 1..=6, TPC 1..=8 per GPC).
-    pub fn read(mut rd: impl FnMut(u32) -> u32) -> Option<Topo> {
+    /// Legge la topologia con `rd` (lettura di un registro BAR0). `None` se ha più GPC di quel
+    /// `chip`, o più TPC di `TPC` per GPC.
+    pub fn read(chip: Chip, mut rd: impl FnMut(u32) -> u32) -> Option<Topo> {
         let gpc_nr = (rd(0x40_9604) & 0x1f) as usize;
-        if !(1..=GPC).contains(&gpc_nr) {
+        if !(1..=chip.gpc).contains(&gpc_nr) {
             return None;
         }
         let mut t = Topo {
+            chip,
             rop_nr: rd(0x12_006c) as u8,
             gpc_nr,
             tpc_nr: [0; GPC],
@@ -68,7 +96,7 @@ impl Topo {
             t.tpc_nr[g] = n;
             t.tpc_max = t.tpc_max.max(n);
             t.tpc_total += n as usize;
-            for p in 0..PPC {
+            for p in 0..chip.ppc {
                 let m = rd(gpc_unit(g, 0x0c30 + 4 * p as u32)) as u8;
                 if m == 0 {
                     continue;

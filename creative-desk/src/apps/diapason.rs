@@ -1448,7 +1448,7 @@ impl Diapason {
     /// Manopole mostrate negli Smart Controls: (etichetta, valore 0..=100).
     fn knob_list(&self, t: &Track) -> Vec<(&'static str, u8)> {
         if t.kind == Kind::Master {
-            return vec![("Volume", t.vol), ("Eco: tempo", self.doc.echo_time * 6), ("Eco: ripetizioni", self.doc.echo_fb), ("Compressione", t.fx.comp)];
+            return vec![("Volume", t.vol), ("Eco: tempo", self.doc.eco("ogni") * 6), ("Eco: ripetizioni", self.doc.eco("torna")), ("Compressione", t.fx.comp)];
         }
         (0..4).map(|i| (t.patch().knobs[i].label(), t.knob(i))).collect()
     }
@@ -1458,8 +1458,8 @@ impl Diapason {
         if master {
             match i {
                 0 => self.doc.master.vol = v,
-                1 => self.doc.echo_time = (v / 6).clamp(1, 16),
-                2 => self.doc.echo_fb = v.min(90),
+                1 => self.doc.set_eco("ogni", (v / 6).clamp(1, 16)),
+                2 => self.doc.set_eco("torna", v.min(90)),
                 _ => self.doc.master.fx.comp = v,
             }
         } else if let Some(t) = self.track_mut() {
