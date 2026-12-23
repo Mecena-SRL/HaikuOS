@@ -88,6 +88,8 @@ pub struct Hand {
     pub begun: bool,
     /// Il testo negli appunti del sistema, per Ctrl+V.
     pub board: String,
+    /// Il campo dell'accesso già riempito dal sistema.
+    pub filled: Option<NodeId>,
 }
 
 impl Hand {
@@ -476,12 +478,18 @@ impl Interp {
     }
     fn sign_in(&mut self, user: &str, secret: &str) -> bool {
         let Some((u, p)) = self.login() else { return false };
+        let was = self.host.focus;
+        self.host.hand.filled = p.or(u);
         for (n, s) in [(u, user), (p, secret)] {
             let Some(n) = n.filter(|n| !s.is_empty() && self.host.live(*n)) else { continue };
             self.set_focus(Some(n));
             let end = units(&self.host.doc.written(n));
             self.choose(n, 0, end, false);
             self.put_chosen(n, s, "insertReplacementText");
+        }
+        // chi scriveva altrove continua lì; se no resta sulla password, e Invio manda
+        if let Some(n) = was.filter(|n| self.host.live(*n)) {
+            self.set_focus(Some(n));
         }
         true
     }

@@ -1426,6 +1426,8 @@ fn carta_net(_chi: &str, host: &str, _: u16, _: bool) -> Result<Box<dyn web::htt
                 Some(b"/due") => b"<title>Seconda</title><p>Seconda pagina.</p>",
                 Some(b"/modulo") => b"<title>Modulo</title><body style=\"margin:0\"><select><option>Italiano<option selected>Apri<option>Deutsch</select>",
                 Some(b"/film") => b"<title>Film</title><body style=\"margin:0\"><video controls src=\"/barra.webm\" width=\"480\" height=\"120\"></video>",
+                Some(b"/viva") => b"<title>Viva</title><style>body{margin:0} body>*{display:block;box-sizing:border-box;width:200px;height:30px}</style><input id=a><button onclick=\"document.title=a.value\">Vai</button><a href=\"/due\">Due</a><div oncontextmenu=\"event.preventDefault();document.title='suo'\">Menu</div><a href=\"mailto:bea%40carta.test?subject=x\">Scrivi</a><script>document.onvisibilitychange=()=>document.title=document.visibilityState</script>",
+                Some(b"/accesso") => b"<title>Accesso</title><form><input name=chi><input type=password name=cosa></form><input name=cerca autofocus><script>addEventListener('focusin',oninput=e=>document.title+=' '+e.target.name+e.target.value)</script>",
                 Some(b"/barra.webm") => include_bytes!("../../web/testdata/video/barra.webm"),
                 _ => b"<title>Carta di prova</title><p><a href=\"/due\">Vai alla seconda pagina di prova, con un collegamento lungo</a></p><p>Una prova.</p>",
             };
@@ -1471,6 +1473,79 @@ fn un_clic_fa_partire_il_filmato() {
     draw(&mut d);
     assert!(web(&mut d).b.suona().is_none());
     assert_eq!(web(&mut d).url(), "https://carta.test/film");
+}
+
+/// La pagina è viva: si scrive in un campo, un pulsante cambia il titolo (e la cronologia non conta un'altra visita), gli
+/// appunti sono quelli del sistema, il tasto destro è prima suo, Ctrl+clic apre una scheda, `mailto:` va a Posta, e a
+/// finestra ridotta lo sa.
+#[test]
+fn la_pagina_del_browser_e_viva() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::web::{set_net, Web};
+    set_net(carta_net);
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let a = d.open(AppKind::Browser, None);
+    let web = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    let mut draw = |d: &mut Desk| {
+        for _ in 0..2 {
+            d.settle();
+            d.frame(&mut buf, 1280);
+        }
+    };
+    let title = |d: &mut Desk| web(d, a).b.tab().title().to_string();
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    draw(&mut d);
+    d.type_text("carta.test/viva");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    let f = d.frame_of(a).unwrap();
+    let riga = |k: i32| (f.x + 20, f.y + 55 + 30 * k);
+    d.click(riga(0).0, riga(0).1);
+    assert!(web(&mut d, a).b.page_mut().is_some_and(|p| p.writing()));
+    d.type_text("Ciao");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(d.clip, "Ciao");
+    d.click(riga(1).0, riga(1).1);
+    draw(&mut d);
+    assert_eq!(title(&mut d), "CiaoCiao");
+    assert!(d.memo.contains(" 1 https://carta.test/viva CiaoCiao\n"), "{}", d.memo);
+    d.right(riga(3).0, riga(3).1);
+    draw(&mut d);
+    assert!(d.menu_items.is_empty() && title(&mut d) == "suo");
+    d.mods = ctrl;
+    d.click(riga(2).0, riga(2).1);
+    d.mods = Mods::NONE;
+    draw(&mut d);
+    let b = *d.window_ids().iter().max().unwrap();
+    assert!(b != a && web(&mut d, b).url() == "https://carta.test/due" && web(&mut d, a).url() == "https://carta.test/viva");
+    assert_eq!(title(&mut d), "hidden", "dietro un'altra scheda");
+    d.key(Key::Char('w'), ctrl);
+    draw(&mut d);
+    assert_eq!(title(&mut d), "visible");
+    d.click(riga(4).0, riga(4).1);
+    draw(&mut d);
+    assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Mail));
+}
+
+/// A casa aperta il Browser riempie da sé l'accesso di un sito salvato, una volta sola, e chi aveva il fuoco lo ritrova.
+#[test]
+fn il_browser_riempie_l_accesso() {
+    use haiku_desk::{app::App, apps::web::{set_net, Web}, password_dati};
+    use haiku_password::vault::{Field, Item, Kind};
+    set_net(carta_net);
+    password_dati::set_key([5; 32]);
+    let voce = Item { kind: Kind::Login, id: [7; 16], when: 1, fields: vec![(Field::Site, "carta.test".into()), (Field::User, "bea".into()), (Field::Secret, "s3gr3t0".into())] };
+    password_dati::save(&[voce], &mut |b: &mut [u8]| b.fill(9));
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Browser, None);
+    let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Web) };
+    w.go("https://carta.test/accesso");
+    (0..3).for_each(|_| d.settle());
+    assert_eq!(w.b.tab().title(), "Accesso cerca chi chibea cosa cosas3gr3t0 cerca");
 }
 
 /// Il campo a scelta di una pagina e le sottocartelle di File aprono il menu del sistema, con le parole com'erano

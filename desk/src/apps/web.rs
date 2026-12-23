@@ -776,6 +776,15 @@ impl Web {
         }
         (self.keys.at, self.keys.seen) = (at, now);
         let hint = for_page(host(self.url())).filter(|h| self.view() == View::Page && (matches!(h, Hint::Fake { .. }) || self.b.page().is_some_and(|it| it.login().is_some())));
+        // A casa aperta riempie da sé (docs/password.md §6): una volta, campi vuoti e in vista, solo su una pagina sicura.
+        if let (Some(Hint::Login { user, secret, .. }), Some(it)) = (&hint, self.b.page()) {
+            let (u, p) = it.login().unwrap_or_default();
+            let libero = |n: Option<_>, s: &str| n.is_none_or(|n| [s, ""].contains(&&*it.host.doc.value(n)));
+            let sicura = self.b.tab().current().is_some_and(|e| e.security == Security::Secure);
+            if sicura && it.host.hand.filled != p.or(u) && libero(u, user) && libero(p, "") && self.b.input(Act::Login(user, secret), Insieme::default()) {
+                self.keys.done = Some((1, now));
+            }
+        }
         let new = hint.is_some() != self.keys.hint.is_some();
         self.keys.hint = hint;
         new
