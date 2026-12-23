@@ -160,21 +160,23 @@ impl Diapason {
         // La testata.
         let testa = Rect::new(q.x, q.y, q.w, 40);
         z.push((testa, Fin::Testa));
-        let punto_z = Rect::new(q.x + 8, q.y + 10, 20, 20);
+        let chiudi = Rect::new(q.x + 10, q.y + 10, 20, 20);
+        let su = p.tocco(chiudi) > 0;
+        crate::desk::cerchio_chiudi(p, chiudi.cx(), chiudi.cy(), su);
+        p.nome(chiudi, "Chiudi · Esc");
+        z.push((chiudi, Fin::Chiudi));
+        let punto_z = Rect::new(q.x + 38, q.y + 10, 20, 20);
         if s.on { p.rrect(punto_z.centered(9, 9), 4, b.accento) } else { p.stroke(punto_z.centered(9, 9), 4, 1, b.ink3) }
         p.nome(punto_z, "Acceso");
         z.push((punto_z, Fin::Acceso));
-        let x = b.testo(p, Rect::new(q.x + 34, q.y, 150, 40), 2, s.name(), b.ink, true);
+        let x = b.testo(p, Rect::new(q.x + 64, q.y, 150, 40), 2, s.name(), b.ink, true);
         if w >= 560 && canale != s.name() {
             b.vero(p, Rect::new(x + 12, q.y, 110, 40), 1, &canale, col, false);
         }
-        let chiudi = Rect::new(q.r() - 34, q.y + 8, 24, 24);
-        b.tasto(p, cx.icons, chiudi, Sym::Close, "Chiudi · Esc", b.ink2);
-        z.push((chiudi, Fin::Chiudi));
         let info = s.sys();
         if info.is_some() {
             let dif = p.text_w(b.t[2], crate::lang::tr("Differenza")) + 22;
-            let d = Rect::new(chiudi.x - dif - 8, q.y + 8, dif, 24);
+            let d = Rect::new(q.r() - dif - 10, q.y + 8, dif, 24);
             p.rrect(d, 8, if differenza { b.linea } else { b.incavo });
             p.center_ex(d, b.t[2], crate::lang::tr("Differenza"), if differenza { b.ink } else { b.ink2 }, Face::Ui, Weight::Regular);
             z.push((d, Fin::Differenza));
