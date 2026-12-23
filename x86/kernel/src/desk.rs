@@ -225,6 +225,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
     let mut last_in = 0u64;
+    // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
+    let mut foto: Option<crate::usbptp::Import> = None;
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
@@ -380,12 +382,25 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     load_docs(&mut d);
                     d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
+                    foto = Some(crate::usbptp::Import::new());
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::library_read("Tables").and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);
                     console::puts(if t.is_empty() { "[tavoli] nuovi\n" } else { "[tavoli] ritrovati\n" });
                 }
+            }
+        }
+        // Una foto per giro: tra una e l'altra la scrivania ridisegna e legge l'ingresso.
+        if let Some(i) = foto.as_mut().filter(|_| !locked && now > last_in + 1_000_000) {
+            let gen = d.fs.gen;
+            let now_min = d.now_min();
+            if let Some((name, n)) = i.step(&mut d.fs, now_min) {
+                d.notify(haiku_desk::app::AppKind::Photos, "Foto dal dispositivo USB", &alloc::format!("{name}: {n} foto in Immagini, solo per questa sessione"));
+            }
+            if d.fs.gen != gen {
+                d.invalidate();
+                moved = true;
             }
         }
         // Tavoli dell'utente: al massimo ogni 5 s, anche a scrivania ferma (un foglio che si lega

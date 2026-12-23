@@ -760,6 +760,7 @@ dependencies = [
  "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
+ "haiku-ptp",
  "haiku-router",
  "haiku-sched",
  "haiku-serial",
@@ -888,6 +889,13 @@ version = "0.1.0"
 [[package]]
 name = "haiku-ps2"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-ptp"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
 
 [[package]]
 name = "haiku-router"
