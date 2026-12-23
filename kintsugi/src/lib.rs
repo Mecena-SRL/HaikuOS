@@ -32,6 +32,8 @@ pub mod seal;
 pub mod send;
 pub mod simd;
 pub mod fold;
+#[cfg(feature = "guasti")]
+pub mod guasti;
 #[rustfmt::skip]
 mod fold_gen;
 

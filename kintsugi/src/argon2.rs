@@ -205,6 +205,18 @@ pub struct Params {
 impl Params {
     /// Raccomandazione OWASP 2023+ per Argon2id: 19 MiB, 2 passate, 1 corsia.
     pub const DEFAULT: Params = Params { t: 2, m: 19 * 1024, p: 1 };
+
+    /// Costi che si possono pagare. Arrivano anche dal disco, prima di sapere se la password è giusta: valori
+    /// falsi non devono fermare il sistema, né per il tempo né per la memoria.
+    pub fn check(self) -> Result<Params, crate::Error> {
+        let Params { t, m, p } = self;
+        if t == 0 || t > 64 || p == 0 || p > 64 || m < 8 * p || m > 1 << 18 {
+            return Err(crate::Error::Invalid);
+        }
+        // Se la memoria non c'è lo si scopre qui, dove è solo un errore.
+        Vec::<u8>::new().try_reserve_exact(m as usize * 1024).map_err(|_| crate::Error::TooBig)?;
+        Ok(self)
+    }
 }
 
 /// Argon2id completo: password, sale, segreto opzionale `k`, dati associati `x`.

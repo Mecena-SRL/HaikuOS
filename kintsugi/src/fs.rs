@@ -31,6 +31,8 @@ pub const REC: usize = 65536;
 /// File fino a questa taglia stanno dentro la foglia dell'albero (nessun blocco dati).
 pub const INLINE_MAX: usize = 2048;
 pub const NAME_MAX: usize = 255;
+/// Lunghezza massima della destinazione di un collegamento.
+pub const LINK_MAX: usize = 4096;
 /// Oltre questa quantità di dati sporchi la transazione si chiude da sola.
 pub const DIRTY_MAX: usize = 32 << 20;
 
@@ -301,7 +303,7 @@ impl DsInfo {
         let prev_snap = r.u64()?;
         let guid = r.arr()?;
         let salt = r.arr()?;
-        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?, parity: r.u8()? };
+        let props = Props { compress: r.u8()? != 0, dedup: r.u8()? != 0, copies: r.u8()?.clamp(1, MAX_COPIES as u8), parity: r.u8()?.min(MAX_PARITY as u8) };
         let crypt = if r.u8()? == 1 {
             Some(CryptInfo { kdf_salt: r.arr()?, kdf: crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }, wrapped: r.arr()?, tag: r.arr()? })
         } else {
@@ -315,11 +317,12 @@ impl DsInfo {
             if f & 1 == 0 {
                 target = None;
             }
-            let u = r.u64()?;
+            // Nessun pool arriva a questi numeri; tenendoli sotto, i conti dello spazio non traboccano.
+            let u = r.u64()?.min(1 << 44);
             used = (f & 2 != 0).then_some(u);
             nocase = f & 4 != 0;
             sealed = f & 8 != 0;
-            (quota, reserve) = (r.u64()?, r.u64()?);
+            (quota, reserve) = (r.u64()?.min(1 << 56), r.u64()?.min(1 << 56));
         }
         Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve, nocase, sealed })
     }
@@ -819,6 +822,11 @@ impl Pool {
         tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
         for (txg, strict) in tries {
             let (_, sb, _) = found.iter().find(|f| f.1.guid == guid && f.1.txg == txg).unwrap();
+            // Un disco ben più piccolo di quanto dica il superblocco: falso, e la mappa costerebbe memoria senza limite.
+            let short = |i: usize, me: usize| sb.devs.get(me).is_some_and(|d| devs[i].as_ref().is_some_and(|v| d.blocks / 2 > v.blocks()));
+            if ident.iter().enumerate().any(|(i, id)| id.is_some_and(|(me, _)| short(i, me))) {
+                continue;
+            }
             let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..sb.devs.len()).map(|_| None).collect();
             let mut from: Vec<Option<usize>> = alloc::vec![None; sb.devs.len()];
             for (i, id) in ident.iter().enumerate() {
@@ -1052,10 +1060,7 @@ impl Pool {
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
             let kdf_salt = self.rng.bytes::<16>();
-            let kdf = opts.kdf.unwrap_or(crate::argon2::Params::DEFAULT);
-            if kdf.t == 0 || kdf.p == 0 || kdf.m < 8 * kdf.p {
-                return Err(Error::Invalid);
-            }
+            let kdf = opts.kdf.unwrap_or(crate::argon2::Params::DEFAULT).check()?;
             let wk = crypto::passphrase_key(pass, &kdf_salt, kdf);
             let (wrapped, tag) = crypto::wrap(&wk, &master);
             info.crypt = Some(CryptInfo { kdf_salt, kdf, wrapped, tag });
@@ -1101,7 +1106,7 @@ impl Pool {
     pub fn load_key(&mut self, ds: DsId, pass: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.kdf);
+        let wk = crypto::passphrase_key(pass, &c.kdf_salt, c.kdf.check()?);
         let master = crypto::unwrap(&wk, &c.wrapped, &c.tag)?;
         let gen = self.gc_gen;
         let ndevs = self.io.ndevs();
@@ -1148,7 +1153,7 @@ impl Pool {
     pub fn change_key(&mut self, ds: DsId, old: &[u8], new: &[u8]) -> Result<(), Error> {
         let info = self.infos.get(&ds).ok_or(Error::NotFound)?.clone();
         let c = info.crypt.clone().ok_or(Error::Invalid)?;
-        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.kdf), &c.wrapped, &c.tag)?;
+        let master = crypto::unwrap(&crypto::passphrase_key(old, &c.kdf_salt, c.kdf.check()?), &c.wrapped, &c.tag)?;
         let kdf_salt = self.rng.bytes::<16>();
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(new, &kdf_salt, c.kdf), &master);
         let nc = CryptInfo { kdf_salt, kdf: c.kdf, wrapped, tag };
@@ -1296,7 +1301,9 @@ impl Pool {
         for id in done {
             let h = self.heads.get_mut(&id).unwrap();
             let root = h.tree.as_ref().and_then(|t| t.root_ptr());
-            if root.map(|p| p.key()) != h.info.root.map(|p| p.key()) {
+            // Tutto il puntatore: una radice riscritta nella stessa transazione può cadere sullo stesso posto
+            // di prima, e cambia solo l'impronta.
+            if root != h.info.root {
                 h.info.root = root;
                 h.info_dirty = true;
             }
@@ -1806,6 +1813,9 @@ impl Pool {
     }
 
     pub fn symlink(&mut self, ds: DsId, path: &str, target: &str) -> Result<Ino, Error> {
+        if target.len() > LINK_MAX {
+            return Err(Error::TooBig);
+        }
         let ino = self.make(ds, path, FileType::Symlink, 0o777)?;
         self.write(ds, ino, 0, target.as_bytes())?;
         Ok(ino)
@@ -1813,10 +1823,11 @@ impl Pool {
 
     pub fn readlink(&mut self, ds: DsId, path: &str) -> Result<String, Error> {
         let ino = self.lookup(ds, path)?;
-        if self.stat(ds, ino)?.ftype != FileType::Symlink {
+        let st = self.stat(ds, ino)?;
+        if st.ftype != FileType::Symlink || st.size > LINK_MAX as u64 {
             return Err(Error::Invalid);
         }
-        String::from_utf8(self.read(ds, ino, 0, usize::MAX)?).map_err(|_| Error::Corrupt)
+        String::from_utf8(self.read(ds, ino, 0, LINK_MAX)?).map_err(|_| Error::Corrupt)
     }
 
     /// Nuovo nome per un file esistente (hard link).
@@ -2296,6 +2307,10 @@ impl Pool {
         let end = st.size.min(off.saturating_add(len as u64));
         let first = off / REC as u64;
         let last = (end - 1) / REC as u64;
+        // La taglia può essere enorme (un file quasi tutto vuoto) o falsa: se non ci sta in memoria è un errore,
+        // non la fine del sistema.
+        let mut out: Vec<u8> = Vec::new();
+        out.try_reserve_exact((end - off) as usize).map_err(|_| Error::TooBig)?;
         // I/O in sequenza; verifica, decifratura e decompressione in parallelo.
         let mut recs: Vec<Result<Vec<u8>, Error>> = Vec::new();
         let mut raw: Vec<Option<(BlockPtr, Vec<u8>)>> = Vec::new();
@@ -2345,7 +2360,6 @@ impl Pool {
                 .collect();
             self.exec.run(tasks);
         }
-        let mut out = Vec::with_capacity((end - off) as usize);
         for (i, rec) in (first..=last).enumerate() {
             let buf = match core::mem::replace(&mut recs[i], Ok(Vec::new())) {
                 Ok(b) => b,
@@ -2586,7 +2600,7 @@ impl Pool {
             FileType::File => Some(self.read(ds, ino, 0, usize::MAX)?),
             FileType::Symlink => return Err(Error::Invalid),
         };
-        let kdf = kdf.unwrap_or(crate::argon2::Params::DEFAULT);
+        let kdf = kdf.unwrap_or(crate::argon2::Params::DEFAULT).check()?;
         let (master, salt) = (self.rng.bytes::<32>(), self.rng.bytes::<16>());
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &master);
         let mut w = W::new();
@@ -2625,7 +2639,7 @@ impl Pool {
         for slot in v[V_HEAD..].chunks(V_SLOT) {
             let mut r = R::new(slot);
             let salt = r.arr()?;
-            let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+            let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }.check()?;
             if let Ok(m) = crypto::unwrap(&crypto::passphrase_key(pass, &salt, kdf), &r.arr()?, &r.arr()?) {
                 h.v.open.insert(ino, m);
                 return Ok(());
@@ -2655,7 +2669,7 @@ impl Pool {
             return Err(Error::Invalid);
         }
         let mut r = R::new(&v[V_HEAD + 16..]);
-        let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? };
+        let kdf = crate::argon2::Params { t: r.u32()?, m: r.u32()?, p: r.u32()? }.check()?;
         let (wrapped, tag) = crypto::wrap(&crypto::passphrase_key(pass, &salt, kdf), &m);
         let mut w = W::new();
         w.bytes(&salt).u32(kdf.t).u32(kdf.m).u32(kdf.p).bytes(&wrapped).bytes(&tag);
@@ -3006,7 +3020,7 @@ impl Pool {
 
     /// `partial`: le radici danneggiate si segnano fin dove si leggono (solo per ricostruire).
     fn mark_from(&mut self, partial: bool) -> Result<Vec<Bitmap>, Error> {
-        let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(d.blocks)).collect();
+        let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(if d.dev.is_some() { d.blocks } else { 0 })).collect();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
             roots.push(p);

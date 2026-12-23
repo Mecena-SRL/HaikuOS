@@ -1,0 +1,37 @@
+# Le prove del file system a ogni modifica che lo tocca. Quelle in QEMU restano a mano: vogliono il kernel
+# intero (docs/kintsugi.md §11). Di notte il giro lungo, con semi diversi ogni giorno.
+name: kintsugi
+on:
+  pull_request:
+    paths: ['kintsugi/**', 'Cargo.lock', '.github/workflows/kintsugi.yml']
+  push:
+    branches: [main]
+    paths: ['kintsugi/**', 'Cargo.lock', '.github/workflows/kintsugi.yml']
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+concurrency: { group: 'kintsugi-${{ github.ref }}-${{ github.event_name }}', cancel-in-progress: true }
+permissions: { contents: read }
+env:
+  # Nel kernel una somma che trabocca passa in silenzio: qui deve fermare la prova.
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --release --locked -p kintsugi
+      # Il kernel lo usa senza libreria standard: basta un bersaglio che non ce l'ha.
+      - run: rustup target add thumbv7em-none-eabi && cargo build --release --locked -p kintsugi --target thumbv7em-none-eabi
+      - name: giro lungo
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          export KINTSUGI_SEED=$(date +%Y%m%d)
+          echo "seme $KINTSUGI_SEED"
+          KINTSUGI_FUZZ=20000 cargo test --release --locked -p kintsugi --test ostile -- --nocapture
+          KINTSUGI_STORAGE_STEPS=15000 cargo test --release --locked -p kintsugi --test storage random_ops
+          KINTSUGI_CRASH_ROUNDS=600 cargo test --release --locked -p kintsugi --test resilience crash
+          KINTSUGI_MODEL_STEPS=40000 cargo test --release --locked -p kintsugi --test model
