@@ -205,6 +205,12 @@ c! {
     fn vsnprintf(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(2, b, n, &text(t, va)) }
     fn _vsnprintf(b: *mut u8, n: usize, t: *const u8, va: Va) -> i32 { put(1, b, n, &text(t, va)) }
     fn _vsnwprintf(b: *mut u16, n: usize, t: *const u16, va: Va) -> i32 { put(1, b, n, &utf16(&text_w(t, va))) }
+    fn _vsnprintf_s(b: *mut u8, n: usize, max: usize, t: *const u8, va: Va) -> i32 {
+        let v = text(t, va);
+        let k = v.len().min(max).min(n.saturating_sub(1));
+        put(0, b, n, &v[..k]);
+        if k < v.len() { -1 } else { k as i32 }
+    }
     fn _vsnwprintf_s(b: *mut u16, n: usize, max: usize, t: *const u16, va: Va) -> i32 {
         let v = utf16(&text_w(t, va));
         let k = v.len().min(max).min(n.saturating_sub(1));
@@ -227,11 +233,13 @@ variadic! {
     _snprintf 3 _vsnprintf;
     _snwprintf 3 _vsnwprintf;
     _snwprintf_s 4 _vsnwprintf_s;
+    _snprintf_s 4 _vsnprintf_s;
     swprintf 3 vswprintf;
     swprintf_s 3 vswprintf;
     sprintf_s 3 vsprintf_s;
     scanf 1 vscanf;
     sscanf 2 vsscanf;
+    sscanf_s 2 vsscanf_s;
     swscanf 2 vswscanf;
     fscanf 2 vfscanf;
 }
@@ -265,7 +273,8 @@ fn blank(c: u8) -> bool {
     matches!(c, 9..=13 | 32)
 }
 
-unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool) -> i32 {
+/// `safe`: le versioni `_s`, dove dopo ogni testo c'è quanto è grande.
+unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool, safe: bool) -> i32 {
     let (mut i, mut done, mut read) = (0, 0, 0usize);
     let at = |i: usize| f.get(i).copied().unwrap_or(0);
     while i < f.len() {
@@ -353,6 +362,7 @@ unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool) -> i32 {
                         core::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
                         if end == 1 { *p.add(t.len()) = 0; }
                     }
+                    if safe { to(); }
                 }
                 t
             }
@@ -365,13 +375,14 @@ unsafe fn scan(mut s: In, f: &[u8], mut va: Va, large: bool) -> i32 {
 }
 
 c! {
-    fn __stdio_common_vsscanf(_o: u64, b: *const u8, n: usize, t: *const u8, _l: usize, va: Va) -> i32 { scan(In::Text(core::slice::from_raw_parts(b, string::strnlen(b, n))), bytes(t), va, false) }
-    fn __stdio_common_vswscanf(_o: u64, b: *const u16, n: usize, t: *const u16, _l: usize, va: Va) -> i32 { scan(In::Text(&narrow(core::slice::from_raw_parts(b, string::wcsnlen(b, n)))), &narrow(units(t)), va, true) }
-    fn __stdio_common_vfscanf(_o: u64, f: *mut File, t: *const u8, _l: usize, va: Va) -> i32 { scan(In::File(f), bytes(t), va, false) }
-    fn vsscanf(b: *const u8, t: *const u8, va: Va) -> i32 { scan(In::Text(bytes(b)), bytes(t), va, false) }
-    fn vswscanf(b: *const u16, t: *const u16, va: Va) -> i32 { scan(In::Text(&narrow(units(b))), &narrow(units(t)), va, true) }
-    fn vfscanf(f: *mut File, t: *const u8, va: Va) -> i32 { scan(In::File(f), bytes(t), va, false) }
-    fn vscanf(t: *const u8, va: Va) -> i32 { scan(In::File(io::iob(0)), bytes(t), va, false) }
+    fn __stdio_common_vsscanf(_o: u64, b: *const u8, n: usize, t: *const u8, _l: usize, va: Va) -> i32 { scan(In::Text(core::slice::from_raw_parts(b, string::strnlen(b, n))), bytes(t), va, false, false) }
+    fn __stdio_common_vswscanf(_o: u64, b: *const u16, n: usize, t: *const u16, _l: usize, va: Va) -> i32 { scan(In::Text(&narrow(core::slice::from_raw_parts(b, string::wcsnlen(b, n)))), &narrow(units(t)), va, true, false) }
+    fn __stdio_common_vfscanf(_o: u64, f: *mut File, t: *const u8, _l: usize, va: Va) -> i32 { scan(In::File(f), bytes(t), va, false, false) }
+    fn vsscanf(b: *const u8, t: *const u8, va: Va) -> i32 { scan(In::Text(bytes(b)), bytes(t), va, false, false) }
+    fn vsscanf_s(b: *const u8, t: *const u8, va: Va) -> i32 { scan(In::Text(bytes(b)), bytes(t), va, false, true) }
+    fn vswscanf(b: *const u16, t: *const u16, va: Va) -> i32 { scan(In::Text(&narrow(units(b))), &narrow(units(t)), va, true, false) }
+    fn vfscanf(f: *mut File, t: *const u8, va: Va) -> i32 { scan(In::File(f), bytes(t), va, false, false) }
+    fn vscanf(t: *const u8, va: Va) -> i32 { scan(In::File(io::iob(0)), bytes(t), va, false, false) }
 }
 
 /// Riga su stderr, per gli errori della libreria stessa.
