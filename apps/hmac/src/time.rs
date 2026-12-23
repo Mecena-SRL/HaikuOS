@@ -20,7 +20,7 @@ fn clock_id(c: i32) -> i32 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Tm { sec: i32, min: i32, hour: i32, day: i32, mon: i32, year: i32, wday: i32, yday: i32, dst: i32, off: i64, zone: usize }
+pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub day: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, dst: i32, off: i64, zone: usize }
 
 /// Cambi d'ora del fuso: da quando, secondi, legale, nome. Il primo vale anche prima.
 static mut ZONE: Option<Vec<(i64, i64, bool, usize)>> = None;
@@ -138,13 +138,13 @@ unsafe fn zone(t: i64) -> (i64, bool, usize) {
 }
 
 /// Giorni dal 1970.
-fn days(y: i64, m: i64, d: i64) -> i64 {
+pub fn days(y: i64, m: i64, d: i64) -> i64 {
     let (y, m) = (y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1);
     let y = if m <= 2 { y - 1 } else { y };
     let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * ((m + 9) % 12) + 2) / 5 + d - 1 - 719468
 }
-fn split(t: i64) -> Tm {
+pub fn split(t: i64) -> Tm {
     let (z, s) = (t.div_euclid(86400), t.rem_euclid(86400) as i32);
     let k = z + 719468;
     let (era, doe) = (k.div_euclid(146097), k.rem_euclid(146097));
@@ -155,7 +155,7 @@ fn split(t: i64) -> Tm {
     let y = yoe + era * 400 + (m <= 2) as i64;
     Tm { sec: s % 60, min: s / 60 % 60, hour: s / 3600, day: (doy - (153 * mp + 2) / 5 + 1) as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (z + 4).rem_euclid(7) as i32, yday: (z - days(y, 1, 1)) as i32, dst: 0, off: 0, zone: c"UTC".as_ptr() as usize }
 }
-fn join(t: &Tm) -> i64 {
+pub fn join(t: &Tm) -> i64 {
     days(t.year as i64 + 1900, t.mon as i64 + 1, t.day as i64) * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec as i64
 }
 const DAY: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];

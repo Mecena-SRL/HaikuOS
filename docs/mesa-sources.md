@@ -7,14 +7,15 @@ Per tradurre i programmi della lingua GPU (`hgpu/`) in istruzioni NVIDIA Maxwell
 - `src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp` (Copyright 2014 Red Hat Inc., MIT): codici operativi confrontati con NAK; `lib/gm107.asm`: routine vere, per le attese.
 - envytools `envydis/gm107.c` (MIT, commit `f102b82381f3f11cee113d16374c87091db039d9`): tavole delle istruzioni, lette come testo per confrontare ogni parola che il traduttore scrive.
 - `src/nouveau/compiler/nak/qmd.rs` (© 2024 Collabora, MIT) e `src/gallium/drivers/nouveau/nvc0/nve4_compute.c` (MIT): campi del QMD per Pascal e sequenza del lancio; `nvc0/drf.h` e `qmd.h` per la prova in C.
-- `src/nouveau/headers/nvidia/classes/clc0c0.h`, `clc0c0qmd.h` (© 2016 NVIDIA, MIT): metodi di `PASCAL_COMPUTE_A` (uguali in `_B`) e bit del QMD V02_01.
+- `src/nouveau/headers/nvidia/classes/clc0c0.h`, `clc0c0qmd.h` e `clb1c0.h`, `clb1c0qmd.h` (© 2016 NVIDIA, MIT): metodi di `PASCAL_COMPUTE_A` (uguali in `_B`) e `MAXWELL_COMPUTE_B`, bit del QMD V02_01 e V01_07.
 - `src/nouveau/vulkan/nvk_cmd_dispatch.c`, `nvk_queue.c`, `nvk_device.c` (MIT): stato iniziale di calcolo e misura della memoria locale.
 - `src/compiler/nir/nir_lower_idiv.c` (Copyright © 2015 Red Hat, MIT): divisione intera con reciproco in virgola mobile.
 
 Per accendere la scheda (`gpudrv/src/nvidia.rs`, `nvidia/`) si legge nouveau, il driver di Linux, allo stesso commit di i915 (più sotto): ogni file porta la licenza MIT, Copyright © 2012-2022 Red Hat Inc. e 2016-2017 NVIDIA CORPORATION. Da `drivers/gpu/drm/nouveau/`:
 
 - `nvkm/falcon/{base,gm200,gp102,cmdq,msgq,qmgr,fw}.c`, `nvkm/nvfw/`, `include/nvfw/`: piccoli processori, forma dei firmware, messaggi.
-- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/fb/gp102.c`: chi controlla le firme, memoria chiusa all'accensione.
+- `nvkm/subdev/acr/{base,gm200,gp102,lsfw}.c`, `nvkm/engine/sec2/gp102.c`, `nvkm/subdev/pmu/gm200.c`, `nvkm/subdev/fb/{gp102,ramgf100,ramgm200}.c`: chi controlla le firme, memoria chiusa all'accensione, quanta memoria ha un Maxwell.
+- `nvkm/subdev/bios/{image,pcir,npde,bit,pmu,P0260}.c`, `nvkm/subdev/devinit/gm200.c`, `nvkm/engine/gr/gm107.c`: la ROM della scheda, il programma della ventola, gli sbalzi di corrente.
 - `nvkm/subdev/mmu/vmm{gf100,gp100}.c`, `nvkm/subdev/bar/`, `nvkm/subdev/{mc,top,instmem}/`: tabelle delle pagine, finestre sulla memoria, elenco dei motori.
 - `nvkm/engine/fifo/{gk104,gk110,gm107,gp100}.c`, `nvkm/engine/gr/{gf100,gm200,gp102,gp104,gp107,gp108}.c`, `ctx*.c`: coda e motore di calcolo (il secondo nel crate `nvgr/`).
 
@@ -24,7 +25,7 @@ Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daa
 
 - `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole della generazione 9.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
@@ -33,17 +34,23 @@ Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driv
 - `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
+Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:
+
+- `intel/intel-graphics-compiler` (IGC), commit `af656b305ccb1cfaf6deedab62c815bc6b8161ba`, `visa/` (Copyright © 2017-2026): attese tra istruzioni, unità a coppie, che cosa la 12ª non ha più.
+- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/` (Copyright © 2019-2026): lancio, unità separate, cache L3.
+
 Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di Valve Corporation, Advanced Micro Devices, Red Hat e Bas Nieuwenhuizen. Da `src/amd/`:
 
-- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione e attese della memoria.
+- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
 - `common/ac_descriptors.c`, `ac_shader_util.h`, `ac_gpu_info.c`, `registers/gfx10.json` (Copyright 2012-2017 Advanced Micro Devices, Inc.): descrittori dei buffer, registri di lancio, misure.
+- `common/amdgpu_devices.c` (Copyright 2023 Google LLC): quante unità ha ogni modello e quali sono spente su schede vere.
 
 Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver di Linux, allo stesso commit di i915: anche qui ogni file porta la licenza MIT, Copyright © 2008-2024 Advanced Micro Devices, Inc. Da `drivers/gpu/drm/amd/`:
 
-- `amdgpu/psp_v11_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
-- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `mmhub_v2_0.c`, `amdgpu_vm.h`: tabelle delle pagine.
+- `amdgpu/psp_v11_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
+- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
 - `amdgpu/gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v10.c`, `nvd.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
-- `amdgpu/nv.c`, `nbio_v2_3.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/navi1*_ip_offset.h`: strade fra CPU e scheda, indirizzi dei registri.
+- `amdgpu/nv.c`, `nbio_v2_3.c`, `nbio_v7_2.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
 
 L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
 

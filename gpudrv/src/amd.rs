@@ -1,5 +1,5 @@
-//! Le GPU AMD Navi 10, 12 e 14 dietro il contratto `hal` (docs/gpu-amd.md): Radeon RX 5500, 5600 e 5700,
-//! e quelle del MacBook Pro 16" del 2019.
+//! Le GPU AMD RDNA 1 e 2 dietro il contratto `hal` (docs/gpu-amd.md): Radeon da RX 5500 a RX 6900, quelle del
+//! MacBook Pro 16" del 2019, la Steam Deck, e quelle dentro i Ryzen 6000 e 7000.
 //!
 //! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
 //! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
@@ -20,10 +20,11 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{rdna, Code};
+use haiku_gpu::rdna::{self, Gen};
+use haiku_gpu::Code;
 
 use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
-use chip::{Hw, Model, Queue, Roots};
+use chip::{Hw, Model, Queue, Roots, INSIDE};
 use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK, TOP};
 use psp::{Desk, MB};
 
@@ -109,7 +110,7 @@ impl Pen<Prog> for Sheet<'_> {
         }
         for (i, w) in table.chunks_exact_mut(4).enumerate() {
             let b = bufs.get(i).copied().unwrap_or_default();
-            w.copy_from_slice(&rdna::buffer(b.va, b.len as u32));
+            w.copy_from_slice(&rdna::buffer(Gen::Rdna, b.va, b.len as u32));
         }
         let (groups, rest) = (threads.div_ceil(k.width as u64) as u32, (threads % k.width as u64) as u32);
         let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | 1 << 15;
@@ -187,7 +188,7 @@ impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
         let from = at + BLOCK;
         let info = Info {
             name: card.name,
-            class: Class::Discrete,
+            class: if model.fam & INSIDE == 0 { Class::Discrete } else { Class::Integrated },
             isa: Isa::Rdna,
             units: units as u16,
             local: end - from,
@@ -240,7 +241,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     }
 
     fn build(&mut self, code: Code<'_>) -> Result<Prog, Error> {
-        let mut k = rdna::emit(code).map_err(Error::Program)?;
+        let mut k = rdna::emit(Gen::Rdna, code).map_err(Error::Program)?;
         let text = take(&mut k.code);
         let at = self.code.alloc(4 * text.len() as u64, 256).ok_or(Error::NoSpace)?;
         for (i, w) in (0..).zip(text.chunks(2)) {

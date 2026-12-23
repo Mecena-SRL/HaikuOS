@@ -9,6 +9,22 @@ extern "system" {
     fn GetEnvironmentVariableW(k: *const u16, o: *mut u16, n: u32) -> u32;
 }
 
+/// Il posto che il `TEB` tiene per COM: di ogni filo com'è entrato (`[5]`, lo leggono anche i programmi da soli) e quante
+/// volte (`[8]`).
+const OLE: usize = 0x1758;
+unsafe fn com(how: u32) -> i32 {
+    if teb(OLE) == 0 {
+        let p = HeapAlloc(GetProcessHeap(), 8, 64);
+        if p.is_null() { return 0x8007_000Eu32 as i32; }
+        core::arch::asm!("mov gs:[{}], {}", in(reg) OLE, in(reg) p, options(nostack));
+    }
+    let c = &mut *(teb(OLE) as *mut [u32; 16]);
+    let want = if how & 2 != 0 { 0x80 } else { 0x140 };
+    if c[8] > 0 && c[5] != want { return 0x8001_0106u32 as i32; }
+    (c[5], c[8]) = (want, c[8] + 1);
+    (c[8] > 1) as i32
+}
+
 /// Le cartelle speciali: numero vecchio (`CSIDL`), inizio di quello nuovo (`KNOWNFOLDERID`), posto. Senza `C:` stanno nella
 /// cartella dell'app.
 const FOLDERS: [(u32, u32, &str); 31] = [
@@ -164,12 +180,20 @@ k! {
     fn MapGenericMask(m: *mut u32, g: *const [u32; 4]) { let g = *g; for i in 0..4 { if *m & 1 << (31 - i) != 0 { *m = *m & !(1 << (31 - i)) | g[i as usize]; } } }
     fn SetSecurityDescriptorDacl(d: *mut [usize; 5], on: i32, acl: usize, _def: i32) -> i32 { (*d)[0] |= if on != 0 { 4 << 16 } else { 0 }; (*d)[4] = acl; 1 }
 
-    fn CoInitialize(_r: usize) -> i32 { 0 }
-    fn CoInitializeEx(_r: usize, _how: u32) -> i32 { 0 }
+    fn CoInitialize(_r: usize) -> i32 { com(2) }
+    fn CoInitializeEx(_r: usize, how: u32) -> i32 { com(how) }
+    fn RoInitialize(how: u32) -> i32 { com(if how == 0 { 2 } else { 0 }) }
     fn CoInitializeSecurity(_a: usize, _b: i32, _c: usize, _d: usize, _e: u32, _f: u32, _g: usize, _h: u32, _i: usize) -> i32 { 0 }
-    fn CoUninitialize() {}
-    fn OleInitialize(_r: usize) -> i32 { 0 }
-    fn OleUninitialize() {}
+    fn CoUninitialize() { let c = teb(OLE) as *mut [u32; 16]; if !c.is_null() && (*c)[8] > 0 { (*c)[8] -= 1; if (*c)[8] == 0 { (*c)[5] = 0; } } }
+    fn RoUninitialize() { CoUninitialize() }
+    fn OleInitialize(_r: usize) -> i32 { com(2) }
+    fn OleUninitialize() { CoUninitialize() }
+    /// 1 fili liberi, 3 un filo solo, com'è chi disegna finestre.
+    fn CoGetApartmentType(t: *mut i32, q: *mut i32) -> i32 {
+        let c = teb(OLE) as *const [u32; 16];
+        *q = 0;
+        match if c.is_null() { 0 } else { (*c)[5] } { 0 => { *t = -1; 0x8004_01F0u32 as i32 } k => { *t = if k == 0x80 { 3 } else { 1 }; 0 } }
+    }
     fn CoFreeUnusedLibraries() {}
     fn CoTaskMemAlloc(n: usize) -> *mut u8 { HeapAlloc(GetProcessHeap(), 0, n.max(1)) }
     fn CoTaskMemRealloc(p: *mut u8, n: usize) -> *mut u8 {

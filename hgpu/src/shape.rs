@@ -103,6 +103,8 @@ pub struct Shapes {
     pub path: Vec<Same>,
     /// Per ogni `If` e `Loop`, quali fili scelgono insieme.
     pub fork: Vec<Same>,
+    /// Per ogni `Loop`, quali fili ne escono insieme: anche se in un giro qualcuno salta la fine (`NextIf`), al prossimo ci sono tutti.
+    pub quit: Vec<Same>,
 }
 
 /// Chi «va insieme» (`Same::Near`).
@@ -115,12 +117,81 @@ pub enum Near {
     Row(Option<usize>),
 }
 
+/// Quali letture della memoria del blocco danno a tutti lo stesso valore, se l'indirizzo è lo stesso: quelle che non si incontrano
+/// mai con una scrittura fra due barriere.
+fn still(ops: &[Op]) -> Vec<bool> {
+    // Il programma a pezzi, e da quale si passa a quale senza barriere. `starts`: il primo pezzo e quelli dopo una barriera.
+    let (mut ways, mut starts, mut count, mut now) = (Vec::new(), vec![0], 1, 0);
+    // Rami aperti. Condizione: dove comincia e dove finisce l'altra metà. Ciclo: cima e uscita.
+    let mut open: Vec<(usize, usize, bool)> = Vec::new();
+    let mut at = Vec::with_capacity(ops.len());
+    let mut wet = Vec::new();
+    for op in ops {
+        at.push(now);
+        let mut new = || {
+            count += 1;
+            count - 1
+        };
+        match op {
+            Op::Barrier => {
+                now = new();
+                starts.push(now);
+            }
+            Op::If(_) => open.push((now, now, false)),
+            Op::Else => {
+                if let Some(o) = open.last_mut() {
+                    (o.1, now) = (now, o.0);
+                }
+            }
+            Op::EndIf => {
+                if let Some(o) = open.pop().filter(|o| o.1 != now) {
+                    let end = new();
+                    ways.extend([(now, end), (o.1, end)]);
+                    now = end;
+                }
+            }
+            Op::Loop => {
+                let top = new();
+                ways.push((now, top));
+                open.push((top, new(), true));
+                now = top;
+            }
+            Op::BreakIf(_) => ways.extend(open.iter().rfind(|o| o.2).map(|o| (now, o.1))),
+            Op::NextIf(_) => ways.extend(open.iter().rfind(|o| o.2).map(|o| (now, o.0))),
+            Op::EndLoop => {
+                if let Some(o) = open.pop() {
+                    ways.push((now, o.0));
+                    now = o.1;
+                }
+            }
+            Op::Load(..) => {}
+            _ if op.mem() == Some(Mem::Group) => wet.push(now),
+            _ => {}
+        }
+    }
+    let mut moving = vec![false; count];
+    for s in starts {
+        let (mut seen, mut todo) = (vec![false; count], vec![s]);
+        while let Some(n) = todo.pop() {
+            if !core::mem::replace(&mut seen[n], true) {
+                todo.extend(ways.iter().filter(|w| w.0 == n).map(|w| w.1));
+            }
+        }
+        if wet.iter().any(|w| seen[*w]) {
+            moving.iter_mut().zip(seen).for_each(|(m, s)| *m |= s);
+        }
+    }
+    at.into_iter().map(|a| !moving[a]).collect()
+}
+
 pub fn of(p: Code<'_>, near: Near) -> Shapes {
     let row = if let Near::Row(r) = near { r } else { None };
     let ops = p.ops();
+    let still = if near == Near::Block { still(ops) } else { Vec::new() };
     let mut now: Vec<Option<Shape>> = vec![None; p.regs()];
     let mut path = vec![Same::All; ops.len()];
     let mut fork = vec![Same::All; ops.len()];
+    let mut quit = fork.clone();
     let written: [bool; BUFS] = core::array::from_fn(|b| ops.iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Load(..))));
     let mut writes = vec![0u8; p.regs()];
     ops.iter().filter_map(|o| o.dst()).for_each(|d| writes[d.0 as usize] = (writes[d.0 as usize] + 1).min(2));
@@ -128,9 +199,12 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
     let mut more = true;
     while core::mem::take(&mut more) {
         round += 1;
-        let mut open: Vec<usize> = Vec::new();
+        // I rami aperti, e per i cicli chi non ha ancora saltato la fine di questo giro.
+        let mut open: Vec<(usize, Same)> = Vec::new();
         for (i, op) in ops.iter().enumerate() {
-            let here = open.iter().fold(Same::All, |s, &at| s.min(fork[at]));
+            let is_loop = |at: usize| matches!(ops[at], Op::Loop);
+            let from = |open: &[(usize, Same)]| open.iter().fold(Same::All, |s, &(at, next)| s.min(if is_loop(at) { quit[at].min(next) } else { fork[at] }));
+            let here = from(&open);
             path[i] = here;
             let g = |r: R| now[r.0 as usize].unwrap_or(Shape::is(0));
             let new = match *op {
@@ -139,22 +213,28 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
                 Op::Sys(_, Sys::Lid) if near != Near::Block => Shape::upto(Same::No, p.block() - 1),
                 Op::Sys(_, Sys::Group) if near != Near::Block => Shape::any(Same::No),
                 Op::Load(_, Mem::Buf(b), a) if !written[b as usize] => Shape::any(g(a).flat()),
+                Op::Load(_, Mem::Group, a) if still.get(i) == Some(&true) => Shape::any(g(a).flat().min(Same::Near)),
                 Op::If(c) => {
                     fork[i] = g(c).flat();
-                    open.push(i);
+                    open.push((i, Same::All));
                     continue;
                 }
                 Op::Loop => {
-                    open.push(i);
+                    open.push((i, Same::All));
                     continue;
                 }
                 Op::BreakIf(c) | Op::NextIf(c) => {
-                    // Chi esce o salta si separa dagli altri per tutto il ciclo.
-                    if let Some(at) = open.iter().rposition(|&o| matches!(ops[o], Op::Loop)) {
-                        let inside = open[at..].iter().fold(g(c).flat(), |s, o| s.min(fork[*o]));
-                        let h = &mut fork[open[at]];
-                        more |= inside < *h;
-                        *h = inside.min(*h);
+                    // Chi esce si separa dagli altri per tutto il ciclo, chi salta fino al prossimo giro.
+                    if let Some(at) = open.iter().rposition(|o| is_loop(o.0)) {
+                        let inside = from(&open[at..]).min(g(c).flat());
+                        let top = open[at].0;
+                        if matches!(op, Op::NextIf(_)) {
+                            open[at].1 = inside.min(open[at].1);
+                        } else {
+                            more |= inside < quit[top];
+                            quit[top] = inside.min(quit[top]);
+                        }
+                        fork[top] = inside.min(fork[top]);
                     }
                     continue;
                 }
@@ -180,7 +260,7 @@ pub fn of(p: Code<'_>, near: Near) -> Shapes {
             now[d] = Some(new);
         }
     }
-    Shapes { regs: now.into_iter().map(|s| s.unwrap_or(Shape::any(Same::No))).collect(), path, fork }
+    Shapes { regs: now.into_iter().map(|s| s.unwrap_or(Shape::any(Same::No))).collect(), path, fork, quit }
 }
 
 /// Forma del risultato di un'operazione, da quelle dei suoi operandi.

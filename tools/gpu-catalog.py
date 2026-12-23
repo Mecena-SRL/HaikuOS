@@ -33,7 +33,7 @@ FAMS = collections.OrderedDict((k, v) for k, *v in [
     ("IntelGen8", "Intel", "Gen8, HD 5300-6200", "2014-2016", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelGen9", "Intel", "Gen9, HD 500-UHD 630", "2015-2021", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelGen11", "Intel", "Gen11, Iris Plus", "2019-2021", [D + "i915", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
-    ("IntelXe", "Intel", "Xe LP, Iris Xe", "2020-2024", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
+    ("IntelXe", "Intel", "Xe LP, Iris Xe", "2020-2024", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "no", "tutto"),
     ("IntelXeHpg", "Intel", "Xe HPG e LPG, Arc A e Core Ultra 1", "2022-2025", [D + "i915", D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
     ("IntelXe2", "Intel", "Xe2 e Xe3, Arc B e Core Ultra 2-3", "2024-", [D + "xe", M + "gallium/drivers/iris", M + "intel"], "chiuso", "tutto"),
     ("IntelSgx", "Intel", "Atom con PowerVR SGX", "2008-2012", [D + "gma500"], "no", "schermo"),
@@ -148,7 +148,7 @@ EXTRA = [("Riva", "Riva 128", 0x12d2, 0x0018), ("Riva", "Riva 128", 0x12d2, 0x00
 # Schede AMD che Linux riconosce solo leggendo la scheda: nome in codice dall'elenco pubblico pci.ids (BSD).
 AMDNEW = [(re.compile(r), f) for r, f in [
     (r"Krackan|Strix|Phoenix|HawkPoint|Medusa|Navi 3", "Gfx11"), (r"Navi 4", "Gfx12"), (r"Aqua Vanjaram|Aldebaran|Arcturus", "Cdna"),
-    (r"Granite Ridge|Raphael|Mendocino|VanGogh|Navi 2", "Gfx103"), (r"Liverpool|Gladius", "Gfx7")]]
+    (r"Granite Ridge|Raphael|Mendocino|VanGogh|Sephiroth|Navi 2", "Gfx103"), (r"Liverpool|Gladius", "Gfx7")]]
 # Marche riconosciute dalla sola classe PCI, quando il modello non è in tabella.
 VENDORS = [(0x1002, "Gfx12"), (0x10de, "Blackwell"), (0x8086, "IntelXe2"), (0x1ed5, "Moore"), (0x0731, "Jingjia"), (0x6766, "Arise"), (0x1d17, "Arise"), (0x1a03, "Bmc"),
            (0x4c54, "Cinesi"), (0x8510, "Cinesi"), (0x1ec8, "Cinesi")]

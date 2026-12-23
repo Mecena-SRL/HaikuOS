@@ -158,7 +158,10 @@ pub unsafe fn data<'a>(r: Ref) -> &'a mut Vec<u8> { static mut NONE: Vec<u8> = V
 /// Un numero per genere: quelli che si chiedono coi nomi `CF…GetTypeID`.
 pub unsafe fn kind(r: Ref) -> usize {
     if r != 0 && fixed(r) { return 7; }
-    if !ours(r) { return if is_kind(r, &found::NSString.class) { 7 } else if is_kind(r, &found::NSArray.class) { 19 } else if is_kind(r, &found::NSDictionary.class) { 18 } else if is_kind(r, &folder::NSBundle.class) { 36 } else if is_kind(r, &found::NSCharacterSet.class) { 24 } else { 1 << 16 }; }
+    if !ours(r) { return if is_kind(r, &found::NSString.class) { 7 } else if is_kind(r, &found::NSArray.class) { 19 } else if is_kind(r, &found::NSDictionary.class) { 18 } else if is_kind(r, &folder::NSBundle.class) { 36 } else if is_kind(r, &found::NSCharacterSet.class) { 24 } else {
+        use crate::{text::*, view::IOSurface};
+        [(&NSFont, 280), (&NSFontDescriptor, 281), (&CTLine, 282), (&CTRun, 283), (&NSAttributedString, 62), (&IOSurface, 290)].into_iter().find(|k| is_kind(r, &k.0.class)).map_or_else(|| crate::quartz::kind(r), |k| k.1)
+    }; }
     match body(r) { Null => 1, Bool(_) => 21, Int(..) | Real(..) => 22, Text(..) => 7, Data(_) => 20, List(..) => 19, Dict(_) => 18, Set(_) => 17, Date(_) => 42, Url(..) => 29, Uuid(_) => 34, Error(..) => 27, Locale(_) => 23, Zone(_) => 45, Alloc(_) => 2, Sec(t) => sec::kind(t), Run(i) => runloop::kind(i) }
 }
 /// Come lo mostra `%@`.
@@ -488,11 +491,11 @@ c! {
     fn CFLocaleCopyPreferredLanguages() -> Ref { made(List([new(&lang().replace('_', "-"))].into(), usual())) }
     fn CFLocaleGetValue(r: Ref, k: Ref) -> Ref {
         let (l, k) = (string(r), string(k));
-        let italian = matches!(l.get(..2), Some("it" | "de" | "es" | "fr" | "pt" | "nl"));
+        let (own, money) = (format::tongue(&l), format::money(&l));
         let t = match k.as_str() {
             "kCFLocaleIdentifierKey" => &*l, "kCFLocaleLanguageCodeKey" => l.split('_').next().unwrap_or(""), "kCFLocaleCountryCodeKey" => match l.split_once('_') { Some(x) => x.1, None => return 0 },
-            "kCFLocaleDecimalSeparatorKey" => if italian { "," } else { "." }, "kCFLocaleGroupingSeparatorKey" => if italian { "." } else { "," },
-            "kCFLocaleCurrencySymbolKey" => if italian { "€" } else { "$" }, "currency" => if italian { "EUR" } else { "USD" }, "kCFLocaleMeasurementSystemKey" => if l.ends_with("US") { "U.S." } else { "Metric" },
+            "kCFLocaleDecimalSeparatorKey" => own.point, "kCFLocaleGroupingSeparatorKey" => own.group,
+            "kCFLocaleCurrencySymbolKey" => money.1, "currency" => money.0, "kCFLocaleQuotationBeginDelimiterKey" => own.quotes[0], "kCFLocaleQuotationEndDelimiterKey" => own.quotes[1], "kCFLocaleAlternateQuotationBeginDelimiterKey" => own.quotes[2], "kCFLocaleAlternateQuotationEndDelimiterKey" => own.quotes[3], "kCFLocaleMeasurementSystemKey" => if l.ends_with("US") { "U.S." } else { "Metric" },
             "kCFLocaleUsesMetricSystemKey" => return if l.ends_with("US") { &raw const FALSE as Ref } else { &raw const TRUE as Ref },
             _ => return 0,
         };

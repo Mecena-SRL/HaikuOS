@@ -1,0 +1,120 @@
+//! Come un colore nuovo si mette sopra quello che c'è, e come lo si scrive.
+use crate::formati::{Formato, Numeri};
+use crate::programmi::{F, U};
+use alloc::vec::Vec;
+use haiku_gpu::typed::{Buf, Writer};
+
+/// Quanto conta un colore quando si mescola: niente, tutto, o quanto dicono i colori o l'alfa di qualcuno (o il resto a 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Peso {
+    Zero,
+    Uno,
+    Colore(Chi),
+    MenoColore(Chi),
+    Alfa(Chi),
+    MenoAlfa(Chi),
+    /// Il minore fra l'alfa nuova e ciò che manca a quella sotto.
+    Satura,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chi {
+    Nuovo,
+    Sotto,
+    Fisso,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conto {
+    Somma,
+    /// Il nuovo meno ciò che c'è sotto, e il contrario.
+    Meno,
+    Contro,
+    /// Senza pesi.
+    Minimo,
+    Massimo,
+}
+/// Peso del nuovo, peso di ciò che c'è sotto, e che cosa se ne fa: per i tre colori e per l'alfa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Miscela(pub [(Peso, Peso, Conto); 2]);
+
+impl Miscela {
+    /// Un vetro: il nuovo per la sua alfa, sopra ciò che c'è.
+    pub const VETRO: Miscela = {
+        let sotto = Peso::MenoAlfa(Chi::Nuovo);
+        Miscela([(Peso::Alfa(Chi::Nuovo), sotto, Conto::Somma), (Peso::Uno, sotto, Conto::Somma)])
+    };
+
+    /// `limita` tiene nuovo, fisso, pesi e risultato fra i numeri che l'immagine sa tenere.
+    fn mescola<'a>(&self, g: &'a Writer, s: [F<'a>; 4], d: [F<'a>; 4], fisso: [F<'a>; 4], limita: impl Fn(F<'a>) -> F<'a>) -> [F<'a>; 4] {
+        let (s, fisso) = (s.map(&limita), fisso.map(&limita));
+        let di = |c: Chi| match c {
+            Chi::Nuovo => s,
+            Chi::Sotto => d,
+            Chi::Fisso => fisso,
+        };
+        core::array::from_fn(|k| {
+            let (a, b, conto) = self.0[k / 3];
+            let peso = |p: Peso| match p {
+                Peso::Zero => None,
+                Peso::Uno => Some(g.k(1.0f32)),
+                Peso::Colore(c) => Some(di(c)[k]),
+                Peso::MenoColore(c) => Some(1.0 - di(c)[k]),
+                Peso::Alfa(c) => Some(di(c)[3]),
+                Peso::MenoAlfa(c) => Some(1.0 - di(c)[3]),
+                Peso::Satura => Some(if k == 3 { g.k(1.0f32) } else { s[3].min(1.0 - d[3]) }),
+            };
+            let per = |v: F<'a>, p: Peso| peso(p).map_or(g.k(0.0f32), |p| v * limita(p));
+            match conto {
+                Conto::Somma => limita(per(s[k], a) + per(d[k], b)),
+                Conto::Meno => limita(per(s[k], a) - per(d[k], b)),
+                Conto::Contro => limita(per(d[k], b) - per(s[k], a)),
+                Conto::Minimo => s[k].min(d[k]),
+                Conto::Massimo => s[k].max(d[k]),
+            }
+        })
+    }
+}
+
+/// Un'immagine su cui si disegna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uscita {
+    pub formato: Formato,
+    pub miscela: Option<Miscela>,
+    /// Quali dei quattro valori si scrivono: un bit l'uno.
+    pub maschera: u8,
+}
+impl Uscita {
+    pub const fn nuova(formato: Formato) -> Uscita {
+        Uscita { formato, miscela: None, maschera: 15 }
+    }
+    /// Il colore che resta, messo `nuovo` sopra `sotto`.
+    pub fn sopra<'a>(&self, g: &'a Writer, nuovo: [F<'a>; 4], sotto: [F<'a>; 4], fisso: [F<'a>; 4]) -> [F<'a>; 4] {
+        let limita = |v: F<'a>| match self.formato.numeri {
+            Numeri::Unorm | Numeri::Srgb => v.clamp(0.0, 1.0),
+            Numeri::Snorm => v.clamp(-1.0, 1.0),
+            _ => v,
+        };
+        let v = self.miscela.map_or(nuovo, |m| m.mescola(g, nuovo, sotto, fisso, limita));
+        // Come lo rileggerà il triangolo dopo: ciò che l'immagine non tiene non cambia (l'alfa di chi non ce l'ha è sempre 1), e sotto i 16
+        // bit i float non hanno il segno.
+        core::array::from_fn(|k| match self.formato.canali[k].1 {
+            n if n == 0 || self.maschera & 1 << k == 0 => sotto[k],
+            n if n < 16 && self.formato.numeri == Numeri::Float => v[k].max(0.0),
+            _ => v[k],
+        })
+    }
+    pub fn leggi<'a>(&self, g: &'a Writer, mem: Buf<'a>, posto: U<'a>) -> [F<'a>; 4] {
+        let w: Vec<_> = (0..self.formato.parole()).map(|k| mem.at(posto + k)).collect();
+        self.formato.leggi(g, &w).map(|v| v.bits())
+    }
+    /// Scrive un pixel. I valori fuori dalla maschera restano quelli che erano, bit per bit.
+    pub fn scrivi<'a>(&self, g: &'a Writer, mem: Buf<'a>, posto: U<'a>, c: [F<'a>; 4]) {
+        for (k, (w, bit)) in self.formato.scrivi(g, c.map(|v| v.bits()), self.maschera).into_iter().enumerate() {
+            let p = posto + k as u32;
+            if self.maschera == 15 {
+                mem.put(p, w);
+            } else if bit != 0 {
+                mem.put(p, mem.at(p) & !bit | w);
+            }
+        }
+    }
+}

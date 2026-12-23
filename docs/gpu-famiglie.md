@@ -5,7 +5,7 @@
 
 ## 1. In breve
 
-- **85 famiglie, 1658 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
+- **85 famiglie, 1659 modelli PCI**, più le GPU dei telefoni e delle schede ARM, dal 1994 a oggi. HaikuOS le riconosce già tutte all'avvio, anche più di una insieme; per una scheda nuova di una marca nota dice almeno la famiglia.
 - **Traguardo «tutto»** (schermo, copie, calcolo, grafica) per 49 famiglie: Intel, AMD, NVIDIA, Adreno, Mali, PowerVR, Apple M1 e M2, Raspberry Pi, Vivante, macchine virtuali.
 - **Traguardo «schermo»** (schermo, copie, riempimenti) per 31: schede vecchie che non sanno calcolare, schede dei server, alcune cinesi.
 - **Solo il nome** per 5: Moore Threads, Lisuan e simili, Huawei Maleoon, Samsung Xclipse, Apple da M3 in poi. Non esistono né documenti né driver aperti: resta lo schermo preparato dal firmware d'avvio.
@@ -41,8 +41,8 @@ Kernel di Chromium OS: su GitHub non c'è una copia ufficiale, e il sito di Goog
 | Marca | Famiglie | Firmware | Da dove si prende | Traguardo | Dove si prova |
 |---|---|---|---|---|---|
 | Macchine virtuali | virtio-gpu, VMware, QXL, VirtualBox, Bochs, Hyper-V | no | Linux e Mesa, MIT; Bochs e Hyper-V fatti | tutto (virtio, VMware), schermo | QEMU |
-| Intel | Gen4 → Gen11 (2006-2021) | non serve | i915 e Mesa, MIT; manuali pubblici | tutto | MacBook di Ivan (Gen9) |
-| Intel | Xe, Arc, Xe2, Xe3 (2020 → oggi) | GuC chiuso | xe e Mesa, MIT | tutto | nessuna macchina |
+| Intel | Gen4 → Gen12 (2006-2024) | non serve | i915 e Mesa, MIT; manuali pubblici | tutto | MacBook di Ivan (Gen9) |
+| Intel | Arc, Core Ultra, Xe2, Xe3 (2022 → oggi) | GuC chiuso | xe e Mesa, MIT | tutto | nessuna macchina |
 | Intel | i740 → Gen3 (1998-2010) | no | i915 MIT, i810 fatti | schermo | nessuna macchina |
 | AMD | GCN 1 → RDNA 4, CDNA (2012 → oggi) | chiuso, firmato da Vega in poi | amdgpu e Mesa, MIT; manuali pubblici | tutto | MacBook di Ivan (Navi 14) |
 | AMD/ATI | TeraScale (2007-2012) | chiuso, senza firma | radeon e Mesa, MIT | tutto | nessuna macchina |

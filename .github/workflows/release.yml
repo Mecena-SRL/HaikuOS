@@ -25,7 +25,7 @@ jobs:
       - if: env.SEED == 'si'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q nasm xorriso mtools grub-pc-bin grub-efi-amd64-bin grub-common sbsigntool fonts-dejavu-core python3-pil
+          sudo apt-get install -y -q nasm lz4 xorriso mtools grub-pc-bin grub-efi-amd64-bin grub-common sbsigntool fonts-dejavu-core python3-pil
           rustup component add rust-src
           rustup target add i686-unknown-linux-gnu
       - if: env.SEED == 'si'

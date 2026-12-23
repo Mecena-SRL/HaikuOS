@@ -238,6 +238,8 @@ pub struct Host {
     pub baked: Vec<String>,
     /// `importmap`
     imports: Vec<(String, String)>,
+    /// Quanta memoria resta.
+    pub free: crate::mem::Free,
 }
 
 impl Host {

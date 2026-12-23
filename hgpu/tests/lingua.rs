@@ -43,7 +43,7 @@ fn ottimizzato_da_gli_stessi_bit() {
             let q = t.code();
             // Senza barriere: coi registri riusati non si vede più che i rami sono di tutti.
             let ops: Vec<Op> = q.ops().iter().copied().filter(|o| *o != Op::Barrier).collect();
-            Code::new(&ops, q.regs() as u16, q.block(), q.group()).unwrap_or_else(|e| panic!("seme {seed}: {e:?}"));
+            Code::new(&ops, q.regs() as u32, q.block(), q.group()).unwrap_or_else(|e| panic!("seme {seed}: {e:?}"));
             let [mut out, mut all] = c.start(64);
             cpu::run_code(q, &c.params(64), &mut [&mut c.input.clone(), &mut out, &mut all], 64).unwrap();
             assert_eq!(c.differ(&want, &[out, all], 0.0), None, "seme {seed}, scheda {k}");

@@ -80,12 +80,12 @@ pub(super) struct Sosta {
 }
 
 /// Dove si è: gli ambiti, dal più interno, e l'ambiente di quello.
-type Qui<'a> = Option<(&'a Rc<EvalScope>, Option<O>)>;
+type Qui<'a> = Option<(&'a Site, Option<O>)>;
 
 /// Le righe dove ci si può fermare.
 fn ferme(c: &Code, out: &mut Vec<u32>) {
     out.extend(c.evals.iter().map(|e| e.line).filter(|l| *l > 0));
-    c.fns.iter().for_each(|f| ferme(f, out));
+    c.fns.iter().filter_map(|f| f.code.get()).for_each(|f| ferme(f, out));
 }
 
 pub fn corri(src: &str, c: &Corsa) -> Esito {
@@ -132,7 +132,7 @@ pub fn corri(src: &str, c: &Corsa) -> Esito {
 impl Interp {
     /// Si sta per eseguire la riga di `a`: ci si ferma?
     #[inline(never)]
-    pub(super) fn riga(&mut self, a: &Rc<EvalScope>, env: Option<O>) -> Result<(), Value> {
+    pub(super) fn riga(&mut self, a: &Site, env: Option<O>) -> Result<(), Value> {
         self.fuel -= 10;
         let fondo = self.frames.len() as u32;
         let Some(s) = self.sosta.as_deref_mut() else { return Ok(()) };
@@ -177,7 +177,7 @@ impl Interp {
     fn prova(&mut self, p: &str, qui: Qui) -> Res {
         let Some((a, env)) = qui else { return self.indirect_eval(&p.into()) };
         let src = Source { eval: true, value: true, ..Self::source(p, "") };
-        let (c, _) = self.compile(src, Goal::Eval(parse::eval_cx(a.fl), a.fl & STRICT != 0), Some(a.clone()))?;
+        let (c, _) = self.compile(src, Goal::Eval(parse::eval_cx(a.fl), a.fl & STRICT != 0), Some(a.scope.clone()))?;
         let this = self.frames.last().map_or(Value::Undef, |f| f.this.clone());
         self.exec(c, this, env)
     }
@@ -187,9 +187,9 @@ impl Interp {
     fn voci(&mut self, qui: Qui, base: usize) -> Vec<Voce> {
         let mut ambienti = Vec::new();
         if let Some((a, mut env)) = qui {
-            for s in &a.scopes {
-                let Some(e) = env.filter(|_| s.env) else { continue };
-                ambienti.push(s.names.iter().map(|(n, i, _)| (n.clone(), self.heap[e].elems.get(*i as usize).cloned().unwrap_or(Value::Hole))).collect::<Vec<_>>());
+            for s in a.scope.outward() {
+                let Some(e) = env.filter(|_| s.env()) else { continue };
+                ambienti.push(s.names().map(|(n, i)| (n.clone(), self.heap[e].elems.get(i as usize).cloned().unwrap_or(Value::Hole))).collect::<Vec<_>>());
                 env = self.heap[e].proto;
             }
         }

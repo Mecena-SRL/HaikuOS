@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel da terminale partono (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux si installano e partono, da terminale (§0) e con le finestre (§0.3); i programmi Windows da terminale partono (§0.1), le finestre, i controlli, i dialoghi, i menu, Apri e Salva dei programmi Windows ci sono (§0.2), i programmi del Mac Intel partono, da terminale e, per ora LibreCAD, con le finestre (§0.4). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -145,8 +145,16 @@ della rete: potrebbe portarsi dietro dei dati. I tasti del Terminale uno per uno
 **Programmi fatti di più processi** (Chromium: Chrome, Edge, WhatsApp). I canali con un nome (`\\.\pipe\…`, `cushion/src/win/pipe.rs`) valgono
 fra i programmi di una stessa app, a messaggi o a flusso, e finiscono in una coda (`CreateIoCompletionPort`) come la rete. Un programma può
 scrivere codice e poi eseguirlo; una pagina resta comunque una cosa per volta. Ogni libreria di sistema ha la sua maniglia, così una funzione
-chiesta per numero si sa di chi è. Prova: `apps/win/tubi.c`. **Chrome non apre ancora la finestra:** gli manca DirectWrite, i caratteri di
-Windows. Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`).
+chiesta per numero si sa di chi è. Prove: `apps/win/tubi.c` e `chiede.c` (quello che Chromium chiede prima di fidarsi del sistema: maniglie in
+sola lettura, chi è la persona, COM). Parte senza la sua sandbox (c'è la nostra) e disegnato dal processore (`CROMO` in `finestre.rs`).
+- **Una libreria sola per tutti** (`cushion/src/win/image.rs`): le pagine di un programma nascono dal file quando servono, già corrette per il
+  posto in cui stanno, e sono le stesse per ogni processo finché qualcuno non ci scrive. Quella di Chrome è di 308 MB, e la usano tutti i suoi processi.
+- **Dentro il programma, senza fermarsi da noi** (`fast` in `win.rs`): blocchi, ore, chi sono. L'ora viene dal contatore della CPU, coi numeri che
+  `Win::tick` lascia nella pagina che Windows mostra a tutti.
+- **I tasti battuti in fretta** arrivano tutti: ogni messaggio si porta il suo carattere e i suoi modificatori (`Msg::own`), e `GetKeyState` dice
+  com'era la tastiera a quel punto, `GetAsyncKeyState` com'è adesso.
+- **DirectWrite** (`huser/src/{dwrite,sfnt,com}.rs`), i caratteri di Windows per chi disegna il testo da sé: famiglie, misure, punti, curve, caratteri
+  portati dal programma, e chi scrive quello che manca. Prova: `apps/win/lettere.c`. Le scritture dell'Asia mancano: il sistema non ne ha i caratteri.
 
 **Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
@@ -252,17 +260,18 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
+| Google Chrome 160 (quello ufficiale «for Testing», 717 MB) | solo sul banco di prova: si apre in una ventina di secondi; pagina iniziale, indirizzo scritto a mano coi suggerimenti, una pagina con JavaScript, WebAssembly, disegno e un pulsante, e una voce di Wikipedia dalla rete vera. Non provati: video, suono, file scaricati, accesso a un account, il kernel |
 | LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
 | mGBA 0.10.5 completo (quello ufficiale, fatto con Qt 5, dal suo setup) | menu e Impostazioni in italiano, scorciatoie, «Carica ROM…» con la nostra finestra dei file, il nostro `haiku-gba.gba` a velocità piena. All'avvio dice che manca OpenGL: si chiude e disegna col processore. Installato e aperto anche nel kernel in QEMU |
 | mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono,dase,lettere,chiede}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
 (`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, e `SUONO=file.wav` salva quello che si sente), `x86/scripts/test-hpk.sh` nel kernel.
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows`, `suono_windows` e `dase_windows` (chi si disegna tutto da sé) in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, `SUONO=file.wav` salva quello che si sente, `RETE=porta` manda le pagine `http` a un server di prova su questo computer), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 
@@ -329,10 +338,10 @@ Prove: `cushion/tests/way.rs` (`finestra`, un programma che parla Wayland senza 
 `cushion/tests/linux.rs`, `finestra_installa` in `desk/tests/linux.rs` (`NOME=mousepad PASSI=testo:ciao FOTO=cartella`),
 `POI="75 t:12+3 k:ret 3" ATTESA=170 RAM=2048 x86/scripts/test-app-linux.sh galculator 45` nel kernel.
 
-## 0.4 Programmi del Mac (22/12/2026)
+## 0.4 Programmi del Mac (23/12/2026)
 
 `./programma` nel Terminale, anche in catena con quelli Linux e Windows. Un programma del Mac (Mach-O a 64 bit, solo Intel o con dentro più
-processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 1,5 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
+processori) lo fa partire **un programma solo, nostro**, `apps/hmac` (Rust; nel kernel sta compresso a pezzi, 2 MB, e si scioglie solo quello che serve): il cuscinetto lo avvia al suo posto
 (`is_mac`, `HMAC` in `cushion/src/lib.rs`), lui mette in memoria programma e librerie e gli dà un migliaio di funzioni di `libSystem` scritte
 da noi. Gira **dentro la sandbox del programma**, quindi un suo difetto non tocca il sistema, e sotto usa le chiamate del
 cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
@@ -352,7 +361,15 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 - **Foundation:** testi, numeri, date, indirizzi (`found.rs`), elenchi e dizionari (`coll.rs`), property list e JSON (`plist.rs`), file, pacchetto
   dell'app e preferenze (`folder.rs`, salvate in `~/Library/Preferences`), eccezioni, avvisi, KVO, `NSInvocation`, thread e operazioni (`notes.rs`),
   il giro degli eventi (`runloop.rs`) e i lavori in fila di Grand Central Dispatch (`gcd.rs`). Una classe che manca c'è, vuota, e dice il suo
-  nome quando le si chiede qualcosa. Mancano ancora `NSDateFormatter`, `NSNumberFormatter`, `NSCalendar`, `NSCoder`, `NSURLSession`.
+  nome quando le si chiede qualcosa. Date, numeri e calendario in sette lingue
+  (`format.rs`). Mancano ancora `NSCoder` e `NSURLSession`.
+- **AppKit**, le finestre: parla Wayland col cuscinetto (`way.rs`), come le app Linux, e ogni finestra è un foglio della scrivania. Colori, percorsi e
+  immagini (`quartz.rs`, `paint.rs`, `shots.rs`), caratteri del sistema (`text.rs`), viste e finestre (`view.rs`), eventi, programma e finestre che
+  aspettano una risposta (`app.rs`), menu e scorciatoie (`menu.rs`: **i menu dell'app stanno nella barra di sistema**, come sul Mac: quello dell'app si apre dal suo nome, e gli altri
+  prendono il posto dei nostri; il Command del Mac è il nostro Ctrl),
+  appunti (`board.rs`), bottoni, caselle, tendine, scritte e avvisi coi colori di HaikuOS (`knobs.rs`), Apri e Salva (`panel.rs`: si apre la finestra
+  dei file del sistema, e il programma vede solo il file scelto). **Mancano:** scrivere in un campo di testo di AppKit, i file di interfaccia
+  (`.nib`, che le app native usano quasi sempre), stampa, scelta di colori e caratteri, Metal e OpenGL.
 - **Provarlo in un attimo:** `apps/hmac` è un programma Linux normale: `hmac PROGRAMMA ARGOMENTI` su un PC Linux.
 
 | Programma vero (conda-forge, per Mac Intel) | Banco di prova | Nel kernel (QEMU) |
@@ -367,38 +384,46 @@ cuscinetto che servono già alle app Linux: al kernel non si aggiunge niente.
 | Node 24.24 ufficiale (JavaScript compilato al volo, WebAssembly, thread, processi figli, HTTP) | funziona | non provato |
 | LuaJIT 2.1 (compila al volo) | funziona | funziona |
 | zstd, bzip2, file, less, nano (C) | funziona (nano: si apre e si scrive) | non provati |
+| **LibreCAD 2.2.0 (rc4)** (dal suo `.dmg`: finestre, Qt 5): si installa, disegna, salva e riapre un disegno | funziona | funziona (riaprire: solo sul banco) |
 | programmi di prova nostri in C, C++, Objective-C, Rust e Go (thread, eccezioni, panic, segnali; rete solo sul banco) | funziona | funziona |
 
-`file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max`: i programmi del Mac danno per scontato SSE4.1,
-che ogni Mac Intel e quasi ogni PC dal 2008 hanno. **Mai provato su un PC vero.**
+`file` dà le stesse risposte della sua versione Linux su 1200 file. In QEMU serve `CPU=max,avx2=off`: i programmi del Mac danno per scontato SSE4.1,
+che ogni Mac Intel e quasi ogni PC dal 2008 hanno; AVX2 si spegne perché QEMU 8.2 senza KVM sbaglia `vpmaskmovd` (legge anche i numeri esclusi dalla
+maschera, e Qt si ferma): su un processore vero va. **Mai provato su un PC vero.**
 
 **Connessioni sicure** (`apps/hmac/src/sec.rs`): Security e SecureTransport di Apple con sotto `rustls`, che nel sistema c'è già. Un certificato si
 accetta se arriva a un'autorità di Mozilla (sono dentro) o di `/etc/ssl/cert.pem`; scaduto, di un altro nome o sconosciuto si rifiuta col numero di errore
 di Apple; le revoche non si controllano. TLS 1.2 e 1.3. Il portachiavi c'è ed è vuoto; presentarsi con un certificato proprio, fare da server e le chiavi (`SecKey`) non ancora.
 
+**I menu nella barra** passano da un'estensione nostra di Wayland, `haiku_menu_v1` (`Ob::Menus` in `cushion/src/wayland.rs`): il programma manda le voci
+(una riga ciascuna, come `Item::all` in `screen.rs`), la scrivania le mostra e dice quale si sceglie. La può usare qualunque programma Wayland.
+Su un altro compositore la barra resta in cima alla finestra. Un menu dentro il menu (Tools › Line) si apre di fianco
+(`rami` in `desk/src/desk.rs`; sugli schermi stretti le sue voci stanno in fila), anche per i programmi Windows. **Una finestra che chiede più posto di quello che c'è** (`Window.least`) si vede tutta, un po'
+più piccola, invece che tagliata (`vuole` in `desk/src/apps/finestre.rs`): vale anche per le app Linux.
+
 **Installa:** un `.dmg`, un `.pkg`, uno `.zip` (da un link) o un programma da solo diventano **un file unico `.hmac`** in Applicazioni (`scarta/src/app.rs`,
 `da_mac`), che si apre dal Terminale col suo nome e si toglie portandolo nel Cestino. I file restano ai percorsi del Mac (`/Applications`,
 `/usr/local`), dentro la sua sandbox. Lo prepara la scrivania (`desk/src/exe.rs`) o, se la memoria non basta e per i link, l'officina
-(`apps/officina/src/windows.rs`). Provato con aria2 vero anche nel kernel in QEMU: dal `.dmg` in Download al comando nel Terminale. Un'app con le finestre si riconosce e si dice che ancora non parte.
+(`apps/officina/src/windows.rs`). Provato con aria2 vero anche nel kernel in QEMU: dal `.dmg` in Download al comando nel Terminale. Un'app con le finestre si apre dalla sua icona.
 
 **Pacchetti** (`scarta/src/mac/`), letti **senza eseguirli**: gli script di installazione non girano.
 - `.dmg` con tutti i modi di comprimere (zlib, bzip2, LZFSE, LZMA, ADC) e dentro HFS+, APFS o ISO 9660; `.pkg` (xar, `pbzx`, cpio); un `.pkg` dentro un `.dmg`.
 - `app.rs` ne fa un'app: nome, versione e icona da `Info.plist`, il programma, i comandi. Dei programmi per più processori tiene solo la metà
-  Intel; firme, manuali e simboli di prova restano fuori. Un'app con le finestre, solo per Apple Silicon o a 32 bit si riconosce e si dice.
+  Intel; firme, manuali e simboli di prova restano fuori. Un'app solo per Apple Silicon o a 32 bit si riconosce e si dice.
 - Provati su undici immagini vere (GrandPerspective, qBittorrent, DB Browser, LibreCAD, Avidemux…), tutte giuste col CRC-32 che portano
   scritto, tre confrontate file per file con 7-Zip, e sul `.pkg` di AWS (7795 file, 189 MB, 2 secondi). ADC, LZVN e i file compressi di APFS
   solo su immagini fatte da noi. Guardarci dentro: `cd scarta && cargo run --release --example dentro FILE [CARTELLA]`.
 
 **Non c'è ancora:** porte in ascolto (come per gli altri layer), il resto delle librerie di
-Apple (IOKit, CoreGraphics…), le finestre (AppKit), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
+Apple (IOKit, Metal…), Homebrew. L'ora è quella di `/etc/localtime` se c'è, se no UTC.
 **Codice generato al volo:** come per le app Linux, una pagina o si scrive o si esegue e il cuscinetto la gira da sé (`mem.flip`).
 **Non ci sarà:** estensioni del kernel, app protette da DRM o legate all'App
 Store. **Apple Silicon:** una app «universale» gira per la sua metà Intel. Per quelle solo ARM64 Ivan ha scelto (22/12/2026) un traduttore sui PC
 Intel, dopo le app Intel: è la sola eccezione a «niente emulazione della CPU». Non è ancora cominciato.
 
 Niente di Apple nel repo, né codice né header (`apps/mac/mac.h` è nostro): solo formati e funzioni documentati. Darling (GPL) non si copia.
-Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`); un comando a
-scelta con `PROVA=` come per Linux; nel kernel `CPU=max x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
+Prove: `cushion/tests/mac.rs` (`apps/mac/{sistema.c, apple.c, cpp.cpp}`, e `apps/win/{libc.c, cpp.cpp}`, le stesse di Windows), `desk/tests/linux.rs` (`programma_mac`, `pacchetto_del_mac`, `finestra_mac` con `apps/mac/comandi.m`); un comando a
+scelta con `PROVA=` come per Linux; nel kernel `CPU=max,avx2=off x86/scripts/test-win.sh CARTELLA`, e con Installa `test-win-app.sh`; pacchetti `scarta/src/mac/prove.rs` (fatti da `scarta/tests/mac.py`).
 
 ## 1. Proposta raccomandata
 
@@ -413,7 +438,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
 | 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre, controlli, dialoghi, menu, Apri e Salva fatti (§0.2). DirectX: molto dopo |
-| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel (§0.4). Le finestre (AppKit) sono un lavoro grande, app per app |
+| 6 | macOS `.dmg` / Mach-O | Mach-O + librerie di sistema scritte da noi; `.dmg` = disco (HFS+/APFS) compresso | **Fatto** per la riga di comando su Intel; le finestre (AppKit) sono cominciate, app per app: gira LibreCAD (§0.4) |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
 

@@ -40,8 +40,9 @@ impl Stream for Canned {
             ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
             ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
-            ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
+            ("grosso.test", "/" | "/funzione") => (200, "text/html", format!("<title>G</title><p id=p>x</p><script src={}.js></script>", if path == "/" { "/b" } else { &path })),
             ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(7 << 20))),
+            ("grosso.test", "/funzione.js") => (200, "text/javascript", format!("function mai() {{ //{}\n }} document.getElementById('p').textContent = 'ESEGUITO'", "x".repeat(7 << 20))),
             ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
             ("fogli.test", "/") => (200, "text/html", "<title>F</title><p style='color:#f00'><svg width=20 height=20 fill=currentColor><use href='/icone.svg#a'/></svg><svg width=20 height=20><use href='http://altri.test/x.svg#a'/></svg></p>".into()),
             ("fogli.test", "/icone.svg") => (200, "image/svg+xml", "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg'><style>.b{fill:lime}</style><symbol id='a' viewBox='0 0 2 1'><path d='M0 0h1v1H0z'/><path class='b' d='M1 0h1v1H1z'/></symbol></svg>".into()),
@@ -271,14 +272,14 @@ fn script_eseguiti_e_pagina_aggiornata() {
 
 #[test]
 fn programma_enorme() {
-    // Con poca memoria libera non parte, e la pagina resta.
-    static POCA: AtomicUsize = AtomicUsize::new(100 << 20);
-    for poca in [false, true] {
+    // Con poca memoria libera non parte, e la pagina resta; una funzione che nessuno chiama non pesa.
+    static POCA: AtomicUsize = AtomicUsize::new(60 << 20);
+    for (poca, url, si) in [(false, "", true), (true, "", false), (true, "/funzione", true)] {
         let (mut b, mut c) = nuovo();
         b.setup = poca.then_some(|it| it.free = &POCA);
-        go(&mut b, &mut c, "https://grosso.test");
-        assert_eq!(testo(&b).contains("ESEGUITO"), !poca);
-        assert_eq!(b.console.iter().any(|r| r.contains("Out of memory")), poca, "{:?}", b.console);
+        go(&mut b, &mut c, &format!("https://grosso.test{url}"));
+        assert_eq!(testo(&b).contains("ESEGUITO"), si);
+        assert_eq!(b.console.iter().any(|r| r.contains("Out of memory")), !si, "{:?}", b.console);
     }
 }
 

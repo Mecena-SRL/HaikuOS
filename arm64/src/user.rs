@@ -162,17 +162,19 @@ global_asm!(
     // Chiede 4 thread, 40% GPU, 1 MB RAM; poi esce.
     ".global app_good", ".global app_good_end",
     "app_good:",
-    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
-    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x8, #0", "svc #0",
+    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x8, #0", "svc #0",
     "brk #1",
     "1: .byte 1, 4, 0, 40, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
     ".balign 4",
     "app_good_end:",
-    // Prova a leggere il kernel (0x4020_0000): abort dati da EL0.
+    // Prova a leggere il kernel, all'indirizzo dov'è davvero (rilocato): abort dati da EL0.
+    ".balign 8",
     ".global app_peek", ".global app_peek_end",
     "app_peek:",
-    "mov x2, #0x40200000", "ldr x3, [x2]", "brk #1",
+    "ldr x2, 1f", "ldr x3, [x2]", "brk #1",
+    ".balign 8", "1: .quad __image_start",
     "app_peek_end:",
     // Registro di sistema da EL0: istruzione non permessa.
     ".global app_priv", ".global app_priv_end",
@@ -180,14 +182,15 @@ global_asm!(
     "mrs x0, sctlr_el1", "brk #1",
     "app_priv_end:",
     // Passa al kernel un suo puntatore: rifiutato senza leggerlo. Salva l'esito, esce.
+    ".balign 8",
     ".global app_badptr", ".global app_badptr_end",
     "app_badptr:",
-    "mov x0, #0x40200000", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
-    "mov x2, #0x4020", "movk x2, #0x8000, lsl #16", "str x0, [x2]",
-    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "ldr x0, 3f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x8, #0", "svc #0",
+    "mov x2, #0x4020", "movk x2, #0x8000, lsl #16", "movk x2, #0x60, lsl #32", "str x0, [x2]",
+    "adr x0, 2f", "mov x1, #0x4010", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x8, #0", "svc #0",
     "brk #1",
     "2: .byte 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0",
-    ".balign 4",
+    ".balign 8", "3: .quad __image_start",
     "app_badptr_end:",
     // App a più thread. Principale (offset 0): chiede 4 thread e 1 MB, poi finisce il suo thread.
     // Lavoratore (offset 0x200, x0 = indice t): somma splitmix64 su 65536 numeri da t*65536,
@@ -195,7 +198,7 @@ global_asm!(
     ".balign 512",
     ".global app_par", ".global app_par_end",
     "app_par:",
-    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x8, #0", "svc #0",
+    "adr x0, 1f", "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x8, #0", "svc #0",
     "mov x8, #1", "svc #0",
     "brk #1",
     "1: .byte 1, 4, 0, 0, 0x00, 0x04, 0, 0, 0, 0, 0, 0",
@@ -214,7 +217,7 @@ global_asm!(
     "eor x14, x14, x14, lsr #31",
     "add x12, x12, x14",
     "add x10, x10, #1", "cmp x10, x11", "b.lo 2b",
-    "mov x1, #0x4100", "movk x1, #0x8000, lsl #16", "str x12, [x1, x9, lsl #3]",
+    "mov x1, #0x4100", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "str x12, [x1, x9, lsl #3]",
     "mov x8, #1", "svc #0",
     "brk #1",
     "app_par_end:",
@@ -222,13 +225,13 @@ global_asm!(
     // nel passaggio tra due core farebbe ripartire il conto da zero.
     ".global app_count", ".global app_count_end",
     "app_count:",
-    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "add x1, x1, x0, lsl #3", "mov x2, #0",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "add x1, x1, x0, lsl #3", "mov x2, #0",
     "3: add x2, x2, #1", "str x2, [x1]", "b 3b",
     "app_count_end:",
     // Gira per sempre contando in dati + 0: si ferma solo col timer.
     ".global app_spin", ".global app_spin_end",
     "app_spin:",
-    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32",
     "3: ldr x2, [x1]", "add x2, x2, #1", "str x2, [x1]", "b 3b",
     "app_spin_end:",
     // Controlla di partire pulita: OR di x1..x30, v0..v31, FPSR e FPCR in dati + 0 (deve essere 0),
@@ -243,7 +246,7 @@ global_asm!(
     ".endr",
     "umov x1, v0.d[0]", "umov x2, v0.d[1]", "orr x0, x0, x1", "orr x0, x0, x2",
     "mrs x1, fpsr", "mrs x2, fpcr", "orr x0, x0, x1", "orr x0, x0, x2",
-    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x2, #1", "stp x0, x2, [x1]",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x2, #1", "stp x0, x2, [x1]",
     "mov x8, #1", "svc #0",
     "app_vec_end:",
     // CFI: firma l'indirizzo di ritorno (paciasp = hint #25): con PAC attivo x30 cambia. Scrive
@@ -251,7 +254,7 @@ global_asm!(
     ".global app_pac", ".global app_pac_end",
     "app_pac:",
     "mov x2, x30", "hint #25", "cmp x30, x2", "cset x3, ne", "hint #29",
-    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "str x3, [x1]",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "str x3, [x1]",
     "mov x8, #1", "svc #0",
     "app_pac_end:",
     // CFI: salto indiretto su un'istruzione che non è `bti`. Con BTI attivo è un guasto e dati + 0
@@ -259,7 +262,7 @@ global_asm!(
     ".global app_bti", ".global app_bti_end",
     "app_bti:",
     "adr x1, 1f", "br x1",
-    "1: mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "mov x3, #1", "str x3, [x1]",
+    "1: mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "movk x1, #0x60, lsl #32", "mov x3, #1", "str x3, [x1]",
     "mov x8, #1", "svc #0",
     "app_bti_end:",
     ".text",
@@ -354,7 +357,7 @@ fn current() -> (u8, usize) {
 /// l'app è in chiusura).
 #[no_mangle]
 extern "C" fn user_irq(f: *const Frame) {
-    if crate::irq_handler() != crate::timer::IRQ {
+    if crate::irq_handler() != crate::timer::irq() {
         return;
     }
     let (app, t) = current();
@@ -596,7 +599,7 @@ fn spin_job(_: usize) -> usize {
 }
 
 /// Sicurezza: (1) un'app parte coi registri a zero anche se il kernel ha appena usato NEON;
-/// (2) un'app in ciclo infinito su un core secondario si ferma quando il monolite la chiude, e lo
+/// (2) un'app in ciclo infinito (su un core secondario, se c'è) si ferma quando il monolite la chiude, e lo
 /// slot si riusa solo dopo. Dopo `smp::start`.
 pub fn guard_selftest() -> bool {
     use crate::smp::POOL;
@@ -613,6 +616,12 @@ pub fn guard_selftest() -> bool {
     close(userland::APP);
     if !load(PAR, &TEST_APP, spin) {
         return false;
+    }
+    if crate::CORES.load(Ordering::Relaxed) < 2 {
+        // Un core solo: l'app fa un turno qui, e dopo la chiusura non riparte.
+        let ran = run_slice(PAR, 0, USER_BASE) == PREEMPTED && userland::data_u64(&mut space(PAR), 0) != 0;
+        close(PAR);
+        return clean && ran && run_slice(PAR, 0, USER_BASE) == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle());
     }
     while !POOL.submit(1, spin_job, 0) {}
     // SAFETY: sveglia i core in `wfe`.

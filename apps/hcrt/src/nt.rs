@@ -97,7 +97,6 @@ k! {
         for (i, v) in [0, peb, (1 << cpu()) - 1, 8, GetCurrentProcessId() as usize, 0].into_iter().enumerate() { *o.add(i) = v; }
         0
     }
-    fn NtQueryObject(_h: usize, _class: u32, _o: usize, _n: u32, _need: usize) -> i32 { NO }
     fn NtQuerySystemInformation(_class: u32, _o: usize, _n: u32, _need: usize) -> i32 { NO }
     fn NtQueryVolumeInformationFile(_h: usize, _io: usize, _o: usize, _n: u32, _class: u32) -> i32 { NO }
 
@@ -154,7 +153,8 @@ k! {
     // ---- Misure ----
     fn K32GetPerformanceInfo(o: *mut u32, n: u32) -> i32 { zero(o as _, n as usize); *o = n; *(o as *mut usize).add(10) = 4096; 1 }
     fn K32GetProcessMemoryInfo(_p: usize, o: *mut u32, n: u32) -> i32 { zero(o as _, n as usize); *o = n; (*(o as *mut usize).add(1), *(o as *mut usize).add(2)) = (64 << 20, 64 << 20); 1 }
-    fn K32QueryWorkingSetEx(_p: usize, _o: usize, _n: u32) -> i32 { err(5) as i32 }
+    /// Pagina per pagina: tutte in memoria.
+    fn K32QueryWorkingSetEx(_p: usize, o: *mut [usize; 2], n: u32) -> i32 { for i in 0..n as usize / 16 { (*o.add(i))[1] = 0x41; } 1 }
     fn PrefetchVirtualMemory(_p: usize, _n: usize, _v: usize, _f: u32) -> i32 { 1 }
     fn DiscardVirtualMemory(_p: usize, _n: usize) -> u32 { 0 }
     fn QueryThreadCycleTime(_h: usize, o: *mut u64) -> i32 { *o = core::arch::x86_64::_rdtsc(); 1 }

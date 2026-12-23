@@ -94,6 +94,9 @@ fn device_tree_qemu() {
     assert_eq!(n, 8);
     assert_eq!(out[0].reg, 0);
     assert_eq!(out[5].node, 1);
+    // Con meno posti che CPU, quelle in più non toccano l'ultima presa.
+    let mut few = [DtCpu::default(); 3];
+    assert_eq!((cpus(&b, &mut few), &few[..]), (3, &out[..3]));
     let l0 = out[0].loc.unwrap();
     let l1 = out[1].loc.unwrap();
     let l4 = out[4].loc.unwrap();

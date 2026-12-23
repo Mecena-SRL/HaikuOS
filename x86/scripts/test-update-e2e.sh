@@ -12,11 +12,11 @@ D=build/upde2e; rm -rf "$D"; mkdir -p "$D"
 HAIKU_BUILD=2 bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build 2"; exit 1; }
 # GRUB accetta solo file firmati: stessa chiave di prova di mkiso.sh.
 sig() { GNUPGHOME="$ROOT/build/gnupg" gpg -q --batch --yes -u "HaikuOS boot test" --detach-sign "$1"; }
-mkdir -p "$D/esp/boot" && cp build/kernel.bin build/esp/boot/{loader.elf,kernel32.bin}{,.sig} "$D/esp/boot/" && sig "$D/esp/boot/kernel.bin"
+mkdir -p "$D/esp/boot" && lz4 -l -q -f build/kernel.bin "$D/esp/boot/kernel.bin" && cp build/esp/boot/{loader.elf,kernel32.bin}{,.sig} "$D/esp/boot/" && sig "$D/esp/boot/kernel.bin"
 tar --format=ustar -cf "$D/slot.tar" -C "$D/esp" boot
 printf '07%.0s' $(seq 32) | HAIKU_TEST_SIGN=1 cargo run -q --release --manifest-path ../devtools/Cargo.toml --bin devtools -- sign 2 "$D/slot.tar" > "$D/manifest.txt" || { echo "FALLITO firma"; exit 1; }
 HAIKU_UPDATE_BASE=http://10.0.2.2:8080 KERNEL_FEATURES=update-test bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build 1"; exit 1; }
-cp build/kernel.bin build/esp/boot/kernel.bin && sig build/esp/boot/kernel.bin
+lz4 -l -q -f build/kernel.bin build/esp/boot/kernel.bin && sig build/esp/boot/kernel.bin
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$D" >/dev/null 2>&1 & srv=$!
 sudo losetup -D
 IMG=build/e2e.img; rm -f "$IMG"; truncate -s 1G "$IMG"
@@ -42,5 +42,5 @@ boot 120 build/e2e-2.log
 ok "al riavvio parte B e viene confermata" '[ "$(env boot)" = b ] && [ "$(env slot)" = b ] && grep -qa "build 2 confermata" build/e2e-2.log'
 kill $srv 2>/dev/null; sudo losetup -d "$L"
 rm -rf "$IMG" build/e2e-vars.fd "$D"
-bash scripts/build.sh >/dev/null 2>&1 && cp build/kernel.bin build/esp/boot/kernel.bin && sig build/esp/boot/kernel.bin   # kernel normale di nuovo
+bash scripts/build.sh >/dev/null 2>&1 && lz4 -l -q -f build/kernel.bin build/esp/boot/kernel.bin && sig build/esp/boot/kernel.bin   # kernel normale di nuovo
 exit $fail

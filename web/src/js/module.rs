@@ -79,7 +79,7 @@ impl Mod {
         st.extend(self.ns.iter().flat_map(|x| [x.0, x.1]));
         self.bad.iter().chain(&self.err).for_each(|v| vm::mark(v, st));
         if let Some(c) = &self.code {
-            Interp::mark_code(c, st);
+            Interp::mark_source(&c.src, st);
         }
     }
 }
@@ -166,7 +166,7 @@ impl Interp {
             deps.push(self.module_at(&u, *json));
         }
         let m = &mut self.modules[i];
-        m.names = code.evals.last().map_or(Vec::new(), |e| e.scopes[0].names.iter().map(|x| (x.0.clone(), x.1)).collect());
+        m.names = code.evals.last().map_or(Vec::new(), |e| e.scope.names().map(|(n, i)| (n.clone(), i)).collect());
         (m.code, m.info, m.deps) = (Some(code), info.into(), deps);
         Ok(())
     }

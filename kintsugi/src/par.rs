@@ -10,6 +10,12 @@ pub type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
 pub trait Executor {
     /// Esegue tutti i lavori e ritorna quando sono finiti.
     fn run<'a>(&self, jobs: Vec<Job<'a>>);
+
+    /// Quanti lavori tenere pronti insieme, con `each` byte di appoggio l'uno. Uno solo se non c'è
+    /// parallelismo: di più occuperebbe memoria per niente.
+    fn batch(&self, _each: usize) -> usize {
+        1
+    }
 }
 
 /// Un lavoro dopo l'altro.
@@ -38,6 +44,9 @@ impl Threads {
 
 #[cfg(feature = "std")]
 impl Executor for Threads {
+    fn batch(&self, _each: usize) -> usize {
+        if self.0 > 1 { 256 } else { 1 }
+    }
     fn run<'a>(&self, jobs: Vec<Job<'a>>) {
         if jobs.len() <= 1 || self.0 <= 1 {
             return Serial.run(jobs);

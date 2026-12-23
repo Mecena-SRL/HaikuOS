@@ -10,6 +10,7 @@ haiku-nvgr = { path = "../nvgr" }
 haiku-virtio = { path = "../virtio" }
 
 [dev-dependencies]
+h3d = { path = "../h3d" }
 blake2 = { version = "0.10", default-features = false }
 
 [workspace]
