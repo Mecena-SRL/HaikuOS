@@ -23,7 +23,7 @@ struct Meta {
 
 /// Numeri di larghezza diversa uno dopo l'altro, come le strutture del C.
 pub(crate) fn pack(v: &[(u64, usize)]) -> Vec<u8> {
-    v.iter().flat_map(|&(x, n)| x.to_le_bytes().into_iter().take(n)).collect()
+    v.iter().flat_map(|&(x, n)| x.to_le_bytes().into_iter().chain(core::iter::repeat(0)).take(n)).collect()
 }
 
 fn words(v: &[u64]) -> Vec<u8> {
@@ -198,7 +198,8 @@ impl Session {
         let (d, n) = p.rsplit_once('/').map_or((".", p), |(d, n)| (if d.is_empty() { "/" } else { d }, n));
         match n {
             _ if path.is_empty() => Err(ENOENT),
-            "" | "." | ".." => Err(EEXIST),
+            // Se poi la cartella non c'è, Qt vuole saperlo.
+            "" | "." | ".." => Self::walk(w, from, d, true, 0).and(Err(EEXIST)),
             _ if n.len() > 255 => Err(ENAMETOOLONG),
             _ => Ok((Self::walk(w, from, d, true, 0)?, n.into())),
         }
@@ -226,7 +227,13 @@ impl Session {
                 "null" => Obj::Null,
                 "zero" => Obj::Zero,
                 "random" | "urandom" => Obj::Random,
-                "tty" if self.tty.is_some() => Obj::Tty(false),
+                "tty" => match self.p(t)?.own.clone() {
+                    Some(p) => return Ok(Some(p.upgrade().and_then(|p| self.pty(&format!("pts/{}", p.n))).ok_or(ENXIO)?)),
+                    None if self.term.tty.is_some() => Obj::Tty(false),
+                    None => return Ok(None),
+                },
+                "ptmx" => self.pty(d).ok_or(EIO)?,
+                _ if d.starts_with("pts/") => self.pty(d).ok_or(ENOENT)?,
                 "stdin" => self.open_of(t, 0)?.borrow().obj.clone(),
                 "stdout" => self.open_of(t, 1)?.borrow().obj.clone(),
                 "stderr" => self.open_of(t, 2)?.borrow().obj.clone(),
@@ -249,7 +256,7 @@ impl Session {
                 let free = all.saturating_sub(used);
                 return txt(format!("MemTotal: {all:>15} kB\nMemFree: {free:>16} kB\nMemAvailable: {free:>11} kB\nBuffers: {0:>16} kB\nCached: {0:>17} kB\nSwapTotal: {0:>14} kB\nSwapFree: {0:>15} kB\nShmem: {0:>18} kB\nSlab: {0:>19} kB\nSReclaimable: {0:>11} kB\n", 0));
             }
-            "cpuinfo" => return txt((0..w.cores).map(|c| format!("processor\t: {c}\nvendor_id\t: HaikuOS\nmodel name\t: HaikuOS\ncpu cores\t: {}\nflags\t\t: fpu sse sse2\n\n", w.cores)).collect()),
+            "cpuinfo" => return txt((0..w.cores).map(|c| format!("processor\t: {c}\nvendor_id\t: HaikuOS\ncpu family\t: 6\nmodel\t\t: 0\nmodel name\t: HaikuOS\nstepping\t: 0\ncpu MHz\t\t: 2000.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: {0}\ncore id\t\t: {c}\ncpu cores\t: {0}\nflags\t\t: fpu tsc cx8 cmov mmx fxsr sse sse2 syscall nx lm\nbogomips\t: 4000.00\naddress sizes\t: 40 bits physical, 48 bits virtual\n\n", w.cores)).collect()),
             "" => return Ok(Some(Obj::Proc(String::new()))),
             "stat" => {
                 let c = |n: &str| format!("cpu{n} {} 0 0 {} 0 0 0 0 0 0\n", ran / TICK, now.saturating_sub(ran) / TICK);
@@ -302,8 +309,11 @@ impl Session {
         match what {
             "" | "fd" | "task" => Ok(Some(Obj::Proc(if tid == p.pid { format!("{}/{what}", p.pid) } else { format!("{}/task/{tid}/{what}", p.pid) }.trim_end_matches('/').into()))),
             "stat" => {
-                let tty = if self.tty.is_some() { 0x8800 } else { 0 };
-                txt(format!("{tid} ({}) {st} {} {} {} {tty} {} 0 0 0 0 0 {} 0 0 0 20 0 {n} 0 {} {} {} {}{}\n", p.name, p.parent, p.group, p.group, self.fg, p.ran / TICK, p.born / TICK, p.mem.used() as u64 * PAGE, p.mem.used(), u64::MAX, " 0".repeat(27)))
+                let (tty, fg) = match p.own.as_ref().map(|o| o.upgrade()) {
+                    Some(o) => o.map_or((0, -1), |o| (0x8801 + o.n, o.term.borrow().fg)),
+                    None => (if self.term.tty.is_some() { 0x8800 } else { 0 }, self.term.fg),
+                };
+                txt(format!("{tid} ({}) {st} {} {} {} {tty} {} 0 0 0 0 0 {} 0 0 0 20 0 {n} 0 {} {} {} {}{}\n", p.name, p.parent, p.group, p.group, fg, p.ran / TICK, p.born / TICK, p.mem.used() as u64 * PAGE, p.mem.used(), u64::MAX, " 0".repeat(27)))
             }
             "statm" => txt(format!("{0} {0} 0 0 0 {0} 0\n", p.mem.used())),
             "exe" => Self::node(w, p.exe).map(Some),
@@ -399,7 +409,9 @@ impl Session {
                 };
                 Meta { mode: if w.files.writable(*i) { mode } else { mode & !0o222 }, size: if s.what == What::Dir { PAGE } else { s.size }, ino: i + 1, dev: 0, time: s.mtime, links: 1 }
             }
-            Obj::Tty(_) if self.tty.is_some() => dev(0o20620, 0x8800),
+            Obj::Tty(_) if self.term.tty.is_some() => dev(0o20620, 0x8800),
+            Obj::Pty(_, _, true) => dev(0o20666, 0x502),
+            Obj::Pty(p, ..) => Meta { ino: 1000 + p.n as u64, ..dev(0o20620, 0x8801 + p.n as u64) },
             Obj::Tty(_) => dev(0o10600, 0),
             // Ogni pipe ha il suo numero: `diff` lo usa per capire se sono lo stesso file.
             Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
@@ -521,7 +533,7 @@ impl Session {
         }
         let path = self.whole(t, dir, &path);
         if let Some(o) = self.special(w, t, &path)? {
-            return self.add(t, o, flags);
+            return self.open_tty(t, o, flags);
         }
         let from = self.base(t, dir, &path)?;
         let id = match Self::walk(w, from, &path, flags & 0x20000 == 0, 0) {
@@ -555,15 +567,6 @@ impl Session {
         self.add(t, obj, flags)
     }
 
-    /// Modalità a righe del terminale (`ICANON`): si legge solo quando la riga è finita.
-    fn lines(&self) -> bool {
-        self.tty.is_some() && self.termios[12] & 2 != 0
-    }
-
-    fn typed(&self) -> bool {
-        self.eof || if self.lines() { self.input.contains(&b'\n') || self.push && !self.input.is_empty() } else { !self.input.is_empty() }
-    }
-
     /// Fino a `n` byte, da `off` se dato (senza spostare la posizione).
     pub(crate) fn read(&mut self, w: &mut World, o: &Rc<RefCell<Open>>, n: u64, off: Option<u64>) -> Result<Vec<u8>, Halt> {
         let mut o = o.borrow_mut();
@@ -589,19 +592,14 @@ impl Session {
             Obj::Null => Vec::new(),
             Obj::Zero => alloc::vec![0; n],
             Obj::Random => random(w, n),
-            Obj::Tty(_) => {
-                if !self.typed() {
-                    // VMIN 0: chi guarda senza aspettare.
-                    return if !self.lines() && self.tty.is_some() && self.termios[23] == 0 { Ok(Vec::new()) } else { Err(wait) };
-                }
-                let line = self.input.iter().position(|&c| c == b'\n').filter(|_| self.lines()).map_or(self.input.len(), |i| i + 1);
-                if self.input.is_empty() && self.tty.is_some() {
-                    self.eof = false;
-                }
-                let v: Vec<u8> = self.input.drain(..line.min(n)).collect();
-                self.push &= !self.input.is_empty();
-                v
-            }
+            Obj::Tty(_) => match self.term.read(n) {
+                Some(v) => v,
+                None => return Err(wait),
+            },
+            Obj::Pty(p, _, show) => match p.read(*show, n)? {
+                Some(v) => v,
+                None => return Err(wait),
+            },
             Obj::Pipe(Some(End(p, _)), _) => {
                 let mut p = p.borrow_mut();
                 if p.buf.is_empty() && p.writers.strong_count() > 0 && n > 0 {
@@ -668,17 +666,20 @@ impl Session {
                 self.changed(w, i);
             }
             Obj::Tty(err) => {
-                let v = if *err && self.tty.is_none() { &mut self.err } else { &mut self.out };
-                if v.len() > 1 << 20 && !cfg!(feature = "trace") {
+                let alone = *err && self.term.tty.is_none();
+                if (if alone { self.err.len() } else { self.term.out.len() }) > 1 << 20 && !cfg!(feature = "trace") {
                     return Err(wait);
                 }
-                // `OPOST` e `ONLCR`: sul terminale l'a capo torna anche a inizio riga.
-                if self.tty.is_some() && self.termios[4] & 5 == 5 {
-                    b.iter().for_each(|&c| if c == 10 { v.extend([13, 10]) } else { v.push(c) });
-                } else {
-                    v.extend(b);
-                }
+                if alone { self.err.extend(b) } else { self.term.write(b) }
             }
+            Obj::Pty(p, _, true) => {
+                let v = p.term.borrow_mut().type_in(b);
+                let fg = p.term.borrow().fg;
+                v.into_iter().for_each(|g| self.front(fg, g));
+            }
+            Obj::Pty(p, ..) => if !p.write(b)? {
+                return Err(wait);
+            },
             Obj::Pipe(_, Some(End(p, _))) => {
                 let mut p = p.borrow_mut();
                 if p.readers.strong_count() == 0 {
@@ -892,6 +893,7 @@ impl Session {
             match o {
                 Obj::File(i) | Obj::Dir(i) if path.starts_with("/proc/") => Self::full(w, i),
                 Obj::Tty(_) if path.starts_with("/proc/") => "/dev/tty".into(),
+                Obj::Pty(p, _, show) if path.starts_with("/proc/") => if show { "/dev/ptmx".into() } else { format!("/dev/pts/{}", p.n) },
                 _ => return Err(Halt::E(EINVAL)),
             }
         } else {
@@ -906,7 +908,8 @@ impl Session {
     /// Eventi pronti: 1 si legge, 4 si scrive, 8 errore, 16 l'altro capo ha chiuso.
     pub(crate) fn ready(&self, w: &World, o: &Open) -> u64 {
         match &o.obj {
-            Obj::Tty(_) => 4 | self.typed() as u64,
+            Obj::Tty(_) => 4 | self.term.typed() as u64,
+            Obj::Pty(p, _, show) => p.ready(*show),
             Obj::Pipe(i, o) => {
                 let i = i.as_ref().map_or(0, |End(p, _)| !p.borrow().buf.is_empty() as u64 | if p.borrow().writers.strong_count() == 0 { 1 | 16 } else { 0 });
                 i | o.as_ref().map_or(0, |End(p, _)| if p.borrow().readers.strong_count() == 0 { if p.borrow().who < 0 { 4 } else { 4 | 8 } } else if p.borrow().buf.len() < 65536 { 4 } else { 0 })
@@ -925,6 +928,8 @@ impl Session {
         let come = match &o.obj {
             Obj::Pipe(Some(End(p, _)), _) => p.borrow().got + p.borrow().buf.len() as u64,
             Obj::Event(c, _) => c.get(),
+            Obj::Pty(p, _, true) => p.term.borrow().out.len() as u64,
+            Obj::Pty(p, ..) => p.term.borrow().input.len() as u64,
             _ => 0,
         };
         let now = (self.ready(w, o) & (x.events | 0x18), o.tries, come);
@@ -1156,7 +1161,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done: Rc::default(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, own: p.own.clone(), space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), done: Rc::default(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1344,43 +1349,18 @@ impl Session {
                 let n = s.borrow_mut().have(w) as u32;
                 return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
             }
-            (_, Obj::Tty(_)) if self.tty.is_some() => {}
+            (_, Obj::Pty(..)) => {}
+            (_, Obj::Tty(_)) if self.term.tty.is_some() => {}
             _ => return Err(Halt::E(ENOTTY)),
         }
-        let (cols, rows) = self.tty.unwrap_or_default();
-        let b = match req {
-            0x5421 => {
-                let on = self.m(t)?.u32(a)? != 0;
-                let mut o = o.borrow_mut();
-                o.flags = o.flags & !0x800 | if on { 0x800 } else { 0 };
-                return Ok(0);
-            }
-            0x5401 => self.termios.to_vec(),
-            // `termios2`: come sopra più le velocità.
-            0x802C_542A => [&self.termios[..], &pack(&[(38400, 4), (38400, 4)])].concat(),
-            0x5402..=0x5404 | 0x402C_542B..=0x402C_542D => {
-                let mut b = [0; 36];
-                self.m(t)?.read(a, &mut b)?;
-                self.termios = b;
-                // Fine della modalità a righe: quello già scritto si legge subito.
-                if !self.lines() {
-                    self.input.extend(self.line.drain(..));
-                }
-                return Ok(0);
-            }
-            0x5413 => pack(&[(rows as u64, 2), (cols as u64, 2), (0, 4)]),
-            0x540F => self.fg.to_le_bytes().to_vec(),
-            0x5410 => {
-                self.fg = self.m(t)?.u32(a)? as i32;
-                return Ok(0);
-            }
-            0x5429 => self.root.to_le_bytes().to_vec(),
-            0x541B => (self.input.len() as u32).to_le_bytes().to_vec(),
-            0x540B | 0x540E | 0x5414 | 0x5409 => return Ok(0),
-            _ => return Err(Halt::E(EINVAL)),
-        };
-        self.m(t)?.write(a, &b)?;
-        Ok(0)
+        if req == 0x5421 {
+            let on = self.m(t)?.u32(a)? != 0;
+            let mut o = o.borrow_mut();
+            o.flags = o.flags & !0x800 | if on { 0x800 } else { 0 };
+            return Ok(0);
+        }
+        let o = o.borrow().obj.clone();
+        self.tty_ctl(t, &o, req, a)
     }
 
     fn fcntl(&mut self, t: usize, fd: u64, cmd: u64, a: u64) -> Out {
@@ -1703,6 +1683,7 @@ impl Session {
             33 | 292 => self.dup_to(t, a[0], a[1], a[2] & 0x80000 != 0 && nr == 292),
             72 => self.fcntl(t, a[0], a[1], a[2]),
             24 | 73..=75 | 162 | 306 | 221 | 277 => Ok(0),
+            29..=31 | 64..=67 | 220 => self.sysv(w, t, nr, a),
             35 | 230 => {
                 let (clk, req, abs) = if nr == 35 { (1, a[0], false) } else { (a[0], a[2], a[1] & 1 != 0) };
                 let mut d = time(self.m(t)?, req, 1)?.ok_or(EFAULT)?;
@@ -1934,13 +1915,27 @@ impl Session {
             }
             112 => {
                 let p = self.p(t)?;
-                p.group = p.pid;
+                if p.group == p.pid {
+                    return Err(Halt::E(EPERM));
+                }
+                (p.group, p.own) = (p.pid, Some(Default::default()));
                 Ok(p.pid as u64)
             }
             124 => Ok(self.root as u64),
             137 | 138 => zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, 1 << 18, 1 << 17, 1 << 17, 1 << 16, 1 << 15, 1, 255, 4096, 0, 0, 0, 0, 0]))),
             140 => Ok(20),
-            141 | 144 | 145 | 203 => Ok(0),
+            141 | 142 | 144 | 145 | 203 => Ok(0),
+            // Priorità di un thread: tutti uguali (`SCHED_OTHER`).
+            143 => Ok(self.m(t)?.write(a[1], &[0; 4]).map(|_| 0)?),
+            146 | 147 => Ok(if matches!(a[0], 1 | 2) { if nr == 146 { 99 } else { 1 } } else { 0 }),
+            // In quale memoria stare: ce n'è una sola.
+            237 | 238 => Ok(0),
+            239 => {
+                if a[0] != 0 {
+                    self.m(t)?.write(a[0], &[0; 4])?;
+                }
+                Ok(0)
+            }
             157 => match a[0] {
                 15 => {
                     let n = self.m(t)?.cstr(a[1], 4096)?;

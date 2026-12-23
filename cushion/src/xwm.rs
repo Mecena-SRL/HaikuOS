@@ -473,6 +473,14 @@ impl Wm {
 }
 
 impl Session {
+    /// Qualcuno cerca X11 e nessuno risponde: se l'app ha `Xwayland`, parte adesso. Vero: aspettare.
+    pub(crate) fn wake_x11(&mut self, w: &mut World) -> bool {
+        if self.screen.size.0 > 0 && self.xwm.pid == 0 {
+            self.xwm.pid = self.launch(w, "/usr/bin/Xwayland :0 -rootless -ac -noreset -shm -nolisten tcp", true).unwrap_or(-1);
+        }
+        self.procs.get(&self.xwm.pid).is_some_and(|p| p.zombie.is_none())
+    }
+
     /// Un giro del gestore: le finestre nuove diventano finestre della scrivania.
     pub(crate) fn xwm(&mut self) -> bool {
         if !self.xwm.turn(&mut self.screen) && self.xwm.wins.iter().all(|w| w.surface == 0 || w.taken && !w.new) {
