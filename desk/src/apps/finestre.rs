@@ -49,13 +49,23 @@ fn voci(v: &[Item], da: usize, sopra: i32) -> Vec<MenuItem> {
             rami.push((&x.label, on));
         } else if !x.line {
             let label = rami.iter().map(|r| r.0).chain([x.label.as_str()]).collect::<Vec<_>>().join(" › ");
-            let key = x.key.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ");
+            // «Ctrl+N» si scrive «Ctrl N», e «Ctrl++» «Ctrl +».
+            let (tasti, piu) = x.key.split_at(x.key.len() - x.key.ends_with('+') as usize);
+            let key = tasti.replace("Shift", crate::lang::say("Maiusc", "Shift")).replace('+', " ") + piu;
             r.push(MenuItem { label, key: super::iso::intern(&key), id: VOCI + i as u16 + 1, enabled: on, checked: x.checked, ..MenuItem::sep() });
-        } else if rami.is_empty() {
+        } else if rami.is_empty() || v[i - 1].level >= x.level && v.get(i + 1).is_some_and(|n| n.level >= x.level) {
+            // Un filo dentro un altro menu, fra due delle sue voci.
             r.push(MenuItem::sep());
         }
     }
     r
+}
+
+/// La misura che si dice a una finestra che ha posto `r` e non vuole scendere sotto `least`: se non ci sta è più grande, della
+/// stessa forma di `r`, e la si mostra in piccolo. Così non ne resta mai fuori un pezzo.
+fn vuole(r: Rect, least: (i32, i32)) -> (i32, i32) {
+    let k = (least.0 * 1024 / r.w.max(1)).max(least.1 * 1024 / r.h.max(1));
+    if k <= 1024 && least.0 <= r.w && least.1 <= r.h { (r.w, r.h) } else { ((r.w * (k + 1) / 1024).max(least.0), (r.h * (k + 1) / 1024).max(least.1)) }
 }
 
 struct Programma {
@@ -156,17 +166,20 @@ impl Programma {
         }
         let casa = crate::linux::CASA;
         let mut env = super::sh::ambiente(cx.fs, casa, casa);
-        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Linux {
+        let origine = crate::pacchetti::origine(self.n);
+        if matches!(origine, haiku_pkg::Origin::Linux | haiku_pkg::Origin::Mac) {
             env.extend([("XDG_RUNTIME_DIR", crate::linux::CORSA), ("WAYLAND_DISPLAY", "wayland-0")].map(|(k, v)| (k.into(), v.into())));
         }
-        if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows {
+        if origine == haiku_pkg::Origin::Windows {
             // Finché non c'è il 3D, i giochi con SDL disegnano da sé anche se chiedono la scheda video.
             env.push(("SDL_RENDER_DRIVER".into(), "software".into()));
-            // Quelli con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
+        }
+        if origine != haiku_pkg::Origin::Linux {
+            // I programmi con Qt hanno due vesti: questa è piatta e prende i colori del sistema.
             env.push(("QT_STYLE_OVERRIDE".into(), "Fusion".into()));
         }
         // Un programma Windows parte dalla sua cartella: c'è chi cerca lì i suoi file.
-        let qui = if crate::pacchetti::origine(self.n) == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
+        let qui = if origine == haiku_pkg::Origin::Windows { format!("/{}", a.entry.rsplit_once('/').map_or("", |p| p.0)) } else { casa.into() };
         env.retain(|e| e.0 != "LANG");
         env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
         Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, &qui, None, Some(Vec::new()))
@@ -299,7 +312,11 @@ impl Finestra {
     /// sistema, che nessun programma può coprire o imitare.
     fn aperti(&self) -> Vec<(u32, Rect)> {
         let mut v = self.g.borrow_mut().sopra(self.id);
+        let (q, (w, h)) = (self.q, self.sua);
         for (_, s) in &mut v {
+            if q.w > 0 && w > 0 && h > 0 && (q.w, q.h) != (w, h) {
+                (s.x, s.y) = (q.x - self.r.x + s.x * q.w / w, q.y - self.r.y + s.y * q.h / h);
+            }
             s.x = (self.r.x + s.x).min(self.schermo.r() - s.w).max(self.schermo.x);
             s.y = (self.r.y + s.y).min(self.schermo.b() - s.h).max(self.schermo.y);
         }
@@ -418,7 +435,8 @@ impl App for Finestra {
         if self.id == 0 { PRIMA } else { self.sua }
     }
     fn min_size(&self) -> (i32, i32) {
-        (160, 80)
+        let l = self.g.borrow_mut().finestra(self.id).map_or((0, 0), |w| w.least);
+        (l.0.max(160), l.1.max(80))
     }
     fn rigida(&self) -> bool {
         self.g.borrow_mut().finestra(self.id).is_some_and(|w| !w.sizable && !w.full)
@@ -588,16 +606,19 @@ impl App for Finestra {
             if !intero && (prima.x, prima.y) != (r.x, r.y) {
                 g.manda(self.id, Event::Place { x: r.x, y: r.y });
             }
-            if !intero && self.detta != (r.w, r.h) && g.finestra(self.id).is_some_and(|w| w.sizable) {
-                self.detta = (r.w, r.h);
-                g.manda(self.id, Event::Size { w: r.w, h: r.h });
+            let m = g.finestra(self.id).map_or((r.w, r.h), |w| vuole(r, w.least));
+            if !intero && self.detta != m && g.finestra(self.id).is_some_and(|w| w.sizable) {
+                self.detta = m;
+                g.manda(self.id, Event::Size { w: m.0, h: m.1 });
             }
         }
-        let (w, h, intero) = self.g.borrow_mut().finestra(self.id).map_or((r.w, r.h, false), |w| (w.w, w.h, w.full));
+        let (w, h, intero, stretta) = self.g.borrow_mut().finestra(self.id).map_or((r.w, r.h, false, false), |w| (w.w, w.h, w.full, vuole(r, w.least) != (r.w, r.h)));
         let q = if intero && (w > r.w || h > r.h) {
             p.fill(r, 0xFF00_0000);
             let largo = (r.h * w / h.max(1)).min(r.w);
             r.centered(largo, largo * h / w.max(1))
+        } else if stretta && (w > r.w || h > r.h) {
+            r
         } else {
             Rect::new(r.x, r.y, w, h)
         };
@@ -641,9 +662,14 @@ impl App for Finestra {
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut g = self.g.borrow_mut();
         let v = g.finestra(self.id).map_or(&[][..], |w| &w.menu);
-        v.iter().enumerate().filter(|x| x.1.level == 0 && !x.1.line).map(|(i, x)| {
+        v.iter().enumerate().filter(|x| x.1.level == 0 && !x.1.line && !x.1.app).map(|(i, x)| {
             (super::iso::intern(&x.label), if x.sub { voci(v, i + 1, 0) } else { voci(&v[..=i], i, -1) })
         }).collect()
+    }
+    fn menu_nome(&self) -> Option<Vec<MenuItem>> {
+        let mut g = self.g.borrow_mut();
+        let v = &g.finestra(self.id)?.menu;
+        v.iter().position(|x| x.app).map(|i| voci(v, i + 1, 0))
     }
     fn menu_apre(&mut self) {
         self.g.borrow_mut().manda(self.id, Event::Menu(0));

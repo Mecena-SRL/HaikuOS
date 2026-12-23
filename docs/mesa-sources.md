@@ -25,7 +25,7 @@ Per le GPU Intel ([gpu-intel.md](gpu-intel.md)) si legge Mesa al commit `e6c6daa
 
 - `src/intel/compiler/{brw,elk,gen}/`: codifica delle istruzioni EU, messaggi, salti, regole della generazione 9.
 - `src/intel/dev/intel_device_info.c`: thread, fette e differenze tra le schede.
-- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`: comandi e tabelle in memoria.
+- `src/intel/genxml/gen80.xml`, `gen90.xml`, `gen110.xml`, `gen120.xml`: comandi e tabelle in memoria.
 - `src/intel/isl/isl_surface_state.c`, `src/intel/common/intel_l3_config.c`, `src/intel/vulkan{,_hasvk}/genX_*.c`, `src/gallium/drivers/iris/iris_state.c`: buffer, cache L3, stato iniziale e lancio.
 
 Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driver di Linux, al commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88` (20/12/2026). Linux è GPL, questi file no: ognuno porta la licenza MIT qui sotto, Copyright © 2008-2020 Intel Corporation. Da `drivers/gpu/drm/i915/`:
@@ -34,17 +34,23 @@ Per accendere la scheda (`gpudrv/src/intel.rs`, `intel/`) si legge i915, il driv
 - `gt/intel_ggtt.c`, `gt/intel_gtt.c`, `gt/gen8_ppgtt.c`: tabelle delle pagine.
 - `gt/intel_lrc.c`, `gt/intel_execlists_submission.c`, `gt/gen8_engine_cs.c`: contesto, coda, eventi, comandi di fine lavoro.
 
+Per la 12ª generazione si leggono anche, di Intel Corporation e con la stessa licenza MIT:
+
+- `intel/intel-graphics-compiler` (IGC), commit `af656b305ccb1cfaf6deedab62c815bc6b8161ba`, `visa/` (Copyright © 2017-2026): attese tra istruzioni, unità a coppie, che cosa la 12ª non ha più.
+- `intel/compute-runtime` (NEO), commit `5e6340e8c9998d9825d89ba83a465f9b1bd60488`, `shared/source/gen12lp/` (Copyright © 2019-2026): lancio, unità separate, cache L3.
+
 Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di Valve Corporation, Advanced Micro Devices, Red Hat e Bas Nieuwenhuizen. Da `src/amd/`:
 
-- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione e attese della memoria.
+- `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp`, `aco_opcodes.py` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione, attese della memoria, numeri delle istruzioni.
 - `common/ac_descriptors.c`, `ac_shader_util.h`, `ac_gpu_info.c`, `registers/gfx10.json` (Copyright 2012-2017 Advanced Micro Devices, Inc.): descrittori dei buffer, registri di lancio, misure.
+- `common/amdgpu_devices.c` (Copyright 2023 Google LLC): quante unità ha ogni modello e quali sono spente su schede vere.
 
 Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver di Linux, allo stesso commit di i915: anche qui ogni file porta la licenza MIT, Copyright © 2008-2024 Advanced Micro Devices, Inc. Da `drivers/gpu/drm/amd/`:
 
-- `amdgpu/psp_v11_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
-- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `mmhub_v2_0.c`, `amdgpu_vm.h`: tabelle delle pagine.
+- `amdgpu/psp_v11_0.c`, `psp_v13_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
+- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `gfxhub_v2_1.c`, `mmhub_v2_0.c`, `mmhub_v2_3.c`, `amdgpu_vm.h`: tabelle delle pagine.
 - `amdgpu/gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v10.c`, `nvd.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
-- `amdgpu/nv.c`, `nbio_v2_3.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/navi1*_ip_offset.h`: strade fra CPU e scheda, indirizzi dei registri.
+- `amdgpu/nv.c`, `nbio_v2_3.c`, `nbio_v7_2.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/*_ip_offset.h`, `display/include/dal_asic_id.h`: strade fra CPU e scheda, indirizzi dei registri, nomi dei modelli.
 
 L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
 

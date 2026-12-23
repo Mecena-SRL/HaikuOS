@@ -37,6 +37,7 @@ pub enum Pane {
     Security,
     Updates,
     Network,
+    Bluetooth,
     Messages,
     Disks,
     Apps,
@@ -44,7 +45,7 @@ pub enum Pane {
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 16] = [
+const PANES: [(Pane, Sym, &str, &str); 17] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -57,6 +58,7 @@ const PANES: [(Pane, Sym, &str, &str); 16] = [
     (Pane::Security, Sym::Lock, "Persone", "Password e accesso"),
     (Pane::Updates, Sym::Download, "Sistema", "Lingua, versione, aggiornamenti"),
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
+    (Pane::Bluetooth, Sym::Bluetooth, "Bluetooth", "Tastiere e mouse senza filo"),
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
     (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
@@ -64,7 +66,7 @@ const PANES: [(Pane, Sym, &str, &str); 16] = [
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 16] = [
+pub const PANE_WORDS: [&str; 17] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -77,6 +79,7 @@ pub const PANE_WORDS: [&str; 16] = [
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
+    "bluetooth tastiera mouse senza fili abbina dispositivi accoppia batteria",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -199,6 +202,8 @@ const MARK: u16 = 1103;
 const FOUND: u16 = 4000;
 /// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
 const LUCI: u16 = 2200;
+/// Bluetooth: interruttore, cerca, sì, no; da 10 gli abbinati, da 40 i vicini.
+const BT: u16 = 2100;
 
 pub struct Settings {
     pub pane: Pane,
@@ -260,6 +265,9 @@ pub struct Settings {
     radio: Option<(u32, Option<bool>)>,
     /// La rete collegata com'è disegnata.
     wifi: (bool, Option<crate::wifi::Stato>),
+    /// Il Bluetooth com'è disegnato, e l'abbinato di cui «Dimentica» aspetta la conferma.
+    bt: (bool, Option<crate::bluetooth::Stato>),
+    bt_via: Option<crate::bluetooth::Id>,
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -402,13 +410,16 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None) }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: (true, None), bt: (true, None), bt_via: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
     /// cambio, così verbi e ☰ sono già giusti prima del disegno.
     /// La radio ha finito, o la rete è cambiata da sola? Vero se c'è da ridisegnare.
     fn radio_tick(&mut self) -> bool {
+        if !self.home && self.pane == Pane::Bluetooth && (crate::bluetooth::acceso(), crate::bluetooth::stato()) != self.bt {
+            return true;
+        }
         let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && (crate::wifi::acceso(), crate::wifi::stato()) != self.wifi };
         let Some(r) = crate::wifi::esito(id) else { return false };
         self.radio = None;
@@ -618,6 +629,27 @@ impl Settings {
                             self.pw.set("");
                         }
                         Err(e) => self.esito = format!("Non collegata: {e}"),
+                    }
+                }
+                return;
+            }
+            BT..=2199 => {
+                use crate::bluetooth as b;
+                let s = b::stato().unwrap_or_default();
+                let via = self.bt_via.take();
+                match id - BT {
+                    0 => b::accendi(!b::acceso()),
+                    1 => b::cerca(),
+                    n @ (2 | 3) => b::rispondi(n == 2),
+                    n @ 10..=39 => {
+                        if let Some(d) = s.abbinati.get(n as usize - 10) {
+                            if via == Some(d.id) { b::dimentica(&d.id) } else { self.bt_via = Some(d.id) }
+                        }
+                    }
+                    n => {
+                        if let Some(d) = s.vicini.get((n as usize).wrapping_sub(40)) {
+                            b::abbina(&d.id);
+                        }
                     }
                 }
                 return;
@@ -1404,6 +1436,88 @@ impl Settings {
                     }
                 }
             }
+            Pane::Bluetooth => {
+                use crate::bluetooth::{Cosa, Passo};
+                let segno = |c: Cosa| Segno::Sym(match c {
+                    Cosa::Tastiera => Sym::Keyboard,
+                    Cosa::Mouse | Cosa::Ingresso => Sym::Mouse,
+                    Cosa::Altro => Sym::Bluetooth,
+                });
+                let bottone = |c: Rect, k: i32| Rect::new(c.r() - 96 - k * 104, c.cy() - 13, 96, 26);
+                self.bt = (crate::bluetooth::acceso(), crate::bluetooth::stato());
+                let (on, stato) = self.bt.clone();
+                if let Some(s) = stato {
+                    let g = group!(1);
+                    let c = line!(g, 0, "Bluetooth", if on { "Acceso" } else if crate::wifi::aereo() { "Spento: uso in aereo" } else { "Spento: la radio non trasmette" }, 40);
+                    self.toggle_at(p, cx, c, on, BT);
+                    if let Some((nome, passo)) = s.abbina.as_ref().filter(|_| on) {
+                        y = gruppo::titolo(p, area.x, y, area.w, if nome.is_empty() { "Abbinamento" } else { nome }, &th);
+                        let g = group!(1);
+                        let (si, no) = match passo {
+                            Passo::Confronta(_) => (Some("Sì"), "No"),
+                            x if x.finito() => (None, "Fine"),
+                            _ => (None, "Annulla"),
+                        };
+                        let row = Rect::new(area.x, g, area.w, rh);
+                        self.rows.push(row);
+                        let n = passo.numero();
+                        let v = match (&n, passo) {
+                            (Some(n), _) => Riga::new(n.as_str(), passo.testo()).vera(),
+                            (_, Passo::Fallito(e)) => Riga::new("Non abbinato", *e),
+                            _ => Riga::new(passo.testo(), ""),
+                        };
+                        let c = gruppo::riga(p, cx.icons, row, &v.fine(Fine::Posto(if si.is_some() { 200 } else { 96 })), &th);
+                        ui::button(p, bottone(c, 0), no, si.is_none() && passo.finito(), &th);
+                        self.hit(bottone(c, 0), BT + 3, false);
+                        if let Some(si) = si {
+                            ui::button(p, bottone(c, 1), si, true, &th);
+                            self.hit(bottone(c, 1), BT + 2, false);
+                        }
+                    }
+                    if !s.abbinati.is_empty() {
+                        y = gruppo::titolo(p, area.x, y, area.w, "I tuoi dispositivi", &th);
+                        let n = s.abbinati.len().min(30);
+                        let g = group!(n as i32);
+                        for (k, d) in s.abbinati.iter().take(n).enumerate() {
+                            let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                            self.rows.push(row);
+                            let via = self.bt_via == Some(d.id);
+                            let testo = if via { tr("Sicuro? Per usarlo andrà abbinato di nuovo").into() } else if on { d.testo() } else { String::new() };
+                            let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
+                            let c = gruppo::riga(p, cx.icons, row, &Riga::new(nome, testo).vera().segno(segno(d.cosa)).fine(Fine::Posto(96)), &th);
+                            ui::button(p, bottone(c, 0), if via { "Sì, togli" } else { "Dimentica" }, via, &th);
+                            self.hit(bottone(c, 0), BT + 10 + k as u16, false);
+                        }
+                    }
+                    if on {
+                        y = gruppo::titolo(p, area.x, y, area.w, "Nelle vicinanze", &th);
+                        let n = s.vicini.len().min(32);
+                        let g = group!(n as i32 + 1);
+                        let c = line!(g, 0, "Dispositivi nuovi", if s.cerca { "Cerco…" } else { "Mettilo in abbinamento, poi cercalo" }, 96);
+                        let libera = s.abbina.as_ref().is_none_or(|a| a.1.finito());
+                        if !s.cerca && libera {
+                            ui::button(p, bottone(c, 0), "Cerca", s.vicini.is_empty(), &th);
+                            self.hit(bottone(c, 0), BT + 1, false);
+                        }
+                        for (k, d) in s.vicini.iter().take(n).enumerate() {
+                            let row = Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh);
+                            self.rows.push(row);
+                            let nome = if d.nome.is_empty() { tr(d.cosa.nome()) } else { &d.nome };
+                            let usabile = d.cosa != Cosa::Altro && libera;
+                            let v = Riga::new(nome, tr(d.cosa.nome())).vera().segno(segno(d.cosa));
+                            let c = gruppo::riga(p, cx.icons, row, &if usabile { v.fine(Fine::Posto(96)) } else { v }, &th);
+                            if usabile {
+                                ui::button(p, bottone(c, 0), "Abbina", true, &th);
+                                self.hit(bottone(c, 0), BT + 40 + k as u16, false);
+                            }
+                        }
+                        y = gruppo::nota(p, area.x, y, area.w, "Funzionano tastiere e mouse Bluetooth LE. Cuffie, casse e dispositivi Bluetooth classici si vedono ma non si usano ancora.", &th);
+                    }
+                } else {
+                    let g = group!(1);
+                    line!(g, 0, "Nessun controller Bluetooth", "Il computer non ce l'ha, o non lo sappiamo usare: prova un adattatore USB", 0);
+                }
+            }
             Pane::Messages => {
                 let g = group!(2);
                 let c = line!(g, 0, "Ogni quanti minuti incontrarsi", "Come i tuoi contatti vi trovate nella stessa finestra");
@@ -1798,6 +1912,7 @@ impl App for Settings {
             "scrivanie" | "tavoli" => Pane::Spaces,
             "schermo" => Pane::Display,
             "tasti" => Pane::Keys,
+            "bluetooth" => Pane::Bluetooth,
             "sicurezza" | "password" => Pane::Security,
             "privacy" | "permessi" => Pane::Privacy,
             "sistema" | "aggiornamenti" => Pane::Updates,

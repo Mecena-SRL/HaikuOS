@@ -266,8 +266,8 @@ struct W<'a> {
     reads: Vec<u32>,
     shapes: Vec<Shape>,
     /// Registro vero di ogni registro; da `temps` in su sono i valori di `Target::imm`.
-    real: &'a [u16],
-    temps: u16,
+    real: &'a [u32],
+    temps: u32,
     fixed: Vec<Arg>,
     /// Parola degli argomenti col numero dei fili: dopo ci sono i descrittori.
     count: u32,
@@ -276,7 +276,7 @@ struct W<'a> {
     /// Prossimo registro d'appoggio.
     spare: u8,
     /// Il registro di cui `FLAG` dice già se è vero.
-    flag: Option<u16>,
+    flag: Option<u32>,
     open: Vec<Open>,
     /// Ciclo dell'ultima istruzione, e quanti ne tiene per sé.
     now: u32,
@@ -925,7 +925,7 @@ pub fn emit(p: Code<'_>) -> Result<Kernel, Error> {
         ops: &ops,
         at: 0,
         reads,
-        shapes: shape::of(Code { ops: &ops, regs: real.real.len() as u16, ..p }, Near::Block).regs,
+        shapes: shape::of(Code { ops: &ops, regs: real.real.len() as u32, ..p }, Near::Block).regs,
         real: &real.real,
         temps: real.temps,
         fixed,

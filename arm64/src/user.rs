@@ -596,7 +596,7 @@ fn spin_job(_: usize) -> usize {
 }
 
 /// Sicurezza: (1) un'app parte coi registri a zero anche se il kernel ha appena usato NEON;
-/// (2) un'app in ciclo infinito su un core secondario si ferma quando il monolite la chiude, e lo
+/// (2) un'app in ciclo infinito (su un core secondario, se c'è) si ferma quando il monolite la chiude, e lo
 /// slot si riusa solo dopo. Dopo `smp::start`.
 pub fn guard_selftest() -> bool {
     use crate::smp::POOL;
@@ -613,6 +613,12 @@ pub fn guard_selftest() -> bool {
     close(userland::APP);
     if !load(PAR, &TEST_APP, spin) {
         return false;
+    }
+    if crate::CORES.load(Ordering::Relaxed) < 2 {
+        // Un core solo: l'app fa un turno qui, e dopo la chiusura non riparte.
+        let ran = run_slice(PAR, 0, USER_BASE) == PREEMPTED && userland::data_u64(&mut space(PAR), 0) != 0;
+        close(PAR);
+        return clean && ran && run_slice(PAR, 0, USER_BASE) == KILLED && LIFE.reuse(PAR) && with_mono(|m| m.idle());
     }
     while !POOL.submit(1, spin_job, 0) {}
     // SAFETY: sveglia i core in `wfe`.

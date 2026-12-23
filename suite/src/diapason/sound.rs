@@ -108,10 +108,19 @@ impl Patch {
     pub fn recorded(&self) -> Option<&'static str> {
         Some(match self.name {
             "Pianoforte a coda" | "Pianoforte intimo" | "Pianoforte pop" => "pianoforte.sfz",
+            "Piano elettrico" | "Piano elettrico vintage" => "rhodes.sfz",
             "Chitarra acustica" => "chitarra.sfz",
+            "Chitarra pulita" | "Chitarra crunch" | "Chitarra solista" | "Chitarra jazz" => "elettrica.sfz",
             "Basso elettrico" | "Basso amplificato" => "basso.sfz",
-            "Archi" | "Archi da camera" => "archi.sfz",
+            "Archi" | "Archi da camera" | "Violoncello" => "archi.sfz",
+            "Archi pizzicato" => "pizzicato.sfz",
+            "Arpa" => "arpa.sfz",
             "Flauto" => "flauto.sfz",
+            "Clarinetto" => "clarinetto.sfz",
+            "Sezione fiati" => "fiati.sfz",
+            "Trombone" => "trombone.sfz",
+            "Corno" => "corno.sfz",
+            "Sax tenore" => "sassofono.sfz",
             "Batteria Studio" | "Batteria Lo-fi" => "batteria.sfz",
             _ => return None,
         })
@@ -175,7 +184,7 @@ pub static PATCHES: [Patch; 52] = [
     p("Sezione fiati", 6, Voice::Brass(0), [Tone, Comp, Echo, Room], None, [0, 0, 1, 1], 20, 20),
     p("Trombone", 6, Voice::Brass(1), [Tone, Comp, Echo, Room], None, [0; 4], 10, 20),
     p("Corno", 6, Voice::Brass(2), [Tone, Comp, Echo, Room], None, [0; 4], 0, 30),
-    p("Sax contralto", 6, Voice::Brass(3), [Tone, Comp, Echo, Room], None, [0, 0, 1, 0], 20, 20),
+    p("Sax tenore", 6, Voice::Brass(3), [Tone, Comp, Echo, Room], None, [0, 0, 1, 0], 20, 20),
     p("Batteria Studio", 7, Voice::Drums(0), KIT, None, [0; 4], 30, 15),
     p("Batteria Spazzole", 7, Voice::Drums(1), KIT, None, [0, 0, 0, -1], 10, 25),
     p("Batteria Elettronica", 7, Voice::Drums(2), [Comp, Drive, Crush, Room], None, [4, 0, 0, 2], 40, 10),
@@ -807,6 +816,11 @@ impl Remote {
         self.wire.to.push(Order::Seek(t));
     }
 
+    /// Dopo `seek`: prima di partire una battuta di conteggio, che in `heard` si conta.
+    pub fn count_in(&mut self) {
+        self.wire.to.push(Order::Count);
+    }
+
     pub fn play(&mut self, key: u8, vel: u8) {
         self.prep.play(key, vel);
     }
@@ -954,7 +968,7 @@ impl Prep {
 /// Il brano con la sola traccia `i`, senza ciò che ha già registrato: ciò che serve per suonarla adesso.
 fn alone(song: &Song, i: usize) -> Song {
     let t = &song.tracks[i];
-    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
+    let bare = |t: &Track| Track { name: t.name.clone(), fx: t.fx.clone(), fxs: t.fxs.clone(), sampler: t.sampler.clone(), regions: Vec::new(), prove: Vec::new(), auto_vol: Vec::new(), auto_pan: Vec::new(), mute: false, solo: false, ..*t };
     let master = Track { vol: song.master.vol, ..Track::new(Kind::Master, 0) };
     let Song { bpm, key, minor, sig, .. } = *song;
     Song { bpm, key, minor, sig, buses: song.buses.clone(), tracks: vec![bare(t)], master, samplers: song.samplers.clone(), stacks: song.stacks.clone(), ..Song::default() }

@@ -51,7 +51,8 @@ Il motore è **`h3d/`**. Un tratto di disegni opachi, fino a 65.536 triangoli pe
    coperti non costano.
 
 Chi mescola i colori (vetri, fumo, scritte), scarta pixel o decide la profondità ha bisogno dell'ordine: per loro i giri 3 e 4 sono uno solo
-(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito.
+(`mescola`), e il pixel passa i triangoli in ordine colorandoli subito. Anche chi scarta può però chiedere che la profondità si decida prima di
+colorare (`Fase::presto`), e un programma che scrive in memoria non gira mai per un pixel fuori dalla tela (`Fase::scrive`).
 
 **Chi lo usa** scrive un `Fase` (che cosa fa di un vertice e di un pixel, nella lingua coi tipi) e ne fa un `Programma`; un `Registro` raccoglie i
 disegni e li divide in tratti da sé; `Motore::manda` li dà a qualunque `hal::Gpu`. Un esempio intero sono i cubi di `tests/scene/mod.rs`;
@@ -65,25 +66,26 @@ della divisione per la distanza, senza tagliarli in pezzi. Due vicini hanno gli 
 insieme, anche quelli fuori dal triangolo. Da noi `Pixel::accanto` dà il punto dei due vicini, e si calcolano lì solo i valori che servono: niente
 pixel sprecati e nessuna istruzione nuova da chiedere alle schede.
 
-**Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Si leggono con le nostre formule:
-pixel più vicino, sfumato, fra due misure; bordo ripetuto, a specchio o fermo; ogni formato con canali fino a 32 bit, interi, sRGB o float. Le unità
-apposta delle schede si useranno dove il driver le offre.
+**Immagini** (`immagini.rs`). Stanno in blocchi di 8×8 pixel, sia quelle da leggere sia quelle su cui si disegna. Un lettore solo, con le nostre
+formule, sa fare ciò che chiede Vulkan: righe, piane, a tre dimensioni, cubi e file; pixel più vicino o sfumato, anche fra due misure; ogni modo di
+uscire dal bordo; confronti (ombre), quattro pixel in un colpo; 66 formati. Venti parole descrivono un'immagine e otto dicono come leggerla: ciò che
+si sa già quando si scrive il programma non costa niente (`parola.rs`), il resto lo decide leggendo quelle parole. Le unità apposta delle schede si
+useranno dove il driver le offre.
 
 **Quanto costa oggi**, a 1920×1080 su **un solo core** da 2,1 GHz con AVX2, senza scheda (`cargo run --release --example misura`):
 
 | Scena | Vertici e triangoli | Chi si vede | Colori | Totale |
 |---|---|---|---|---|
-| Un cubo a tutto schermo, con immagine | meno di 0,1 ms | 24 ms | 23 ms | 47 ms |
+| Un cubo a tutto schermo, con immagine | meno di 0,1 ms | 24 ms | 21 ms | 45 ms |
 | 1.000 cubi | 2 ms | 82 ms | 27 ms | 111 ms |
 | 8.000 cubi, 96.000 triangoli | 14 ms | 237 ms | 32 ms | 283 ms |
 
 **Come si prova.** Un disegnatore scritto a parte, coi numeri a 64 bit, rifà scene a caso con ogni prova di profondità, mescolanza e modo di dare i
 vertici, e confronta ogni pixel; `GIRI=3000` ne fa migliaia. Pavimenti che passano dietro a chi guarda e piani a quadretti contano quante volte si
-tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Una scena con cubi, immagini
-e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
+tocca ogni pixel: ne sbaglia uno ogni dieci milioni, dove un triangolo visto di taglio diventa più sottile di un 256°. Le letture delle immagini si
+rifanno a parte allo stesso modo: 765.000 a caso (`tests/immagini.rs`). Una scena con cubi, immagini e vetri dà gli stessi pixel su ogni scheda finta (`scena` in `gpudrv/tests/banco`) e sulla scheda virtuale di QEMU. **Mai su una scheda vera.**
 
-**Che cosa manca:** stencil, linee e punti, spostamento della profondità, bordi lisci (MSAA), immagini 3D e a cubo, ripartenza delle strisce,
-profondità a 16 e 24 bit; vertici in comune calcolati una volta sola; sul processore, i conti uguali per tutto il blocco fatti una volta sola.
+**Che cosa manca:** stencil, linee e punti, spostamento della profondità, bordi lisci (MSAA), ripartenza delle strisce, immagini compresse; vertici in comune calcolati una volta sola; sul processore, i conti uguali per tutto il blocco fatti una volta sola.
 
 ## 3. Al posto di Vulkan, OpenGL e DirectX
 
@@ -103,6 +105,69 @@ app Windows ─ DXVK ────┘   (SPIR-V → la nostra)       └─ hal::
 - **Memoria.** Quella di un'app sta in poche memorie grandi, fino a 4 GB l'una. Un descrittore è un posto e una lunghezza, e ogni accesso si controlla.
 - **DirectX 12**: vkd3d è LGPL, si può scaricare ma non copiare qui; oppure lo si scrive.
 
+### I programmi delle app
+
+SPIR-V è la forma in cui arrivano tutti i programmi grafici (anche quelli di DirectX, passati da DXVK). Lo traduce **`hvk/`**:
+
+1. `modulo.rs` lo legge e controlla che stia in piedi. Ogni nome vale una cosa sola; ciò che non torna è un errore, mai un arresto.
+2. `rami.rs` fa dei blocchi un albero di rami e cicli, la sola forma che la nostra lingua conosce. Chi va altrove (esce da un ciclo, torna
+   dalla funzione) fa un salto: una cornice attorno al pezzo, e una bandiera se le cornici da attraversare sono più d'una.
+3. `traduci.rs` percorre l'albero due volte. La prima volta guarda: che variabili cambia ogni ramo, che valori servono fuori da dove nascono,
+   che cosa bisogna contare anche per i due pixel accanto (le derivate). La seconda scrive. Le variabili di SPIR-V non diventano mai memoria:
+   di ognuna si segue il registro in cui sta adesso, e se ne fa una `Var` solo dove si incontrano due strade che la lasciano diversa. Così
+   un programma com'esce dal compilatore, pieno di copie, costa quanto uno già ottimizzato.
+4. `traduci/conti.rs` ha le istruzioni, `matematica.rs` la libreria di GLSL, `programma.rs` ciò che entra ed esce, `calcolo.rs` i programmi di
+   calcolo.
+
+**Memoria.** Quella dell'app è un buffer solo. Una tavola, scritta dal processore a ogni disegno, dice dove comincia ogni gruppo di descrittori;
+un descrittore dice da che byte comincia una memoria e quanti sono. Ciò che il programma non può cambiare si legge da una vista a parte, e
+l'ottimizzatore ne fa una lettura sola. Se l'app la vuole robusta, chi va oltre la fine legge zero o scrive in un pozzo.
+
+**Prove.** `hvk/prove/gara.py` scrive programmi a caso (rami, cicli, `switch` che cadono nel caso dopo, funzioni, strutture, matrici, memoria del
+gruppo, atomiche, indici fuori posto), li fa girare sul Vulkan di Mesa e sul nostro, e confronta le parole una per una: 5.000 programmi, nessuna
+differenza. Le funzioni si misurano contro il valore vero: arcoseno, arcocoseno e arcotangente sono da 250 a 2.000 volte più precise di quelle di Mesa. In
+`hvk/tests` restano 14 programmi con le risposte di Mesa, tutte le funzioni, e i programmi guastati a caso.
+
+**Immagini** (`traduci/figure.rs`). Ogni istruzione che legge o scrive un pixel diventa una domanda al lettore del motore 3D. Un descrittore porta alle
+parole che descrivono l'immagine e a quelle del lettore: il formato, se il programma non lo dice, si scopre mentre gira.
+
+**Vertici e pixel** (`disegno.rs`). Un programma di vertici e uno di pixel diventano insieme un `Fase` del motore 3D: solo i valori che i pixel
+leggono passano da uno all'altro. Dopo la tavola dei descrittori ci sono le memorie dei vertici, tre parole l'una (dove, quanti byte, il passo).
+I piani di taglio dell'app (`ClipDistance`) si guardano pixel per pixel, senza spezzare triangoli.
+
+**Mancano:** numeri da 8, 16 e 64 bit; indirizzi veri (`bufferDeviceAddress`).
+
+### La libreria
+
+**`hvk/icd/`** è `libvulkan_haiku.so`: ciò che un'app Linux trova quando cerca Vulkan. Calcola, maneggia immagini, disegna e mostra:
+**il cubo di prova di Khronos (`vkcube`) gira così com'è**, e viene uguale a quello di Mesa.
+
+- `lib.rs` risponde al caricatore di Khronos. `vk.rs` ha tipi e funzioni di Vulkan: lo scrive `vk.py` dal registro pubblico, solo quelli che gli
+  altri file nominano. Per aggiungere una funzione la si scrive col suo nome e si rilancia `vk.py`: nella tavola ci va da sola.
+- `istanza.rs`: che cosa la scheda dice di sapere (solo ciò che è vero) e il dispositivo. `memoria.rs`: tutta la memoria di un'app è un tratto solo,
+  riservato e non occupato finché non lo si tocca; la prima pagina resta vuota, e lì porta un descrittore mai scritto.
+- `legami.rs`: i descrittori stanno in quella memoria, quattro parole l'uno, come li legge il traduttore. `programmi.rs`: da SPIR-V a un programma pronto.
+- `immagini.rs`: immagini, viste, lettori, e che cosa si può fare di ogni formato. `copie.rs`: copie, pulizie e ingrandimenti, con pochi programmi
+  nostri che nascono la prima volta che servono. Mettere un'immagine in un'altra «disposizione» non costa niente: in memoria sta sempre allo stesso modo.
+- `passate.rs`: le passate, e dove si disegna. Ciò che l'app disegna fra due attese diventa un `Registro` solo del motore 3D.
+  `disegni.rs`: le pipeline coi vertici e i pixel, ciò che si sceglie coi comandi, e i disegni, anche coi numeri letti dalla memoria.
+- `comandi.rs`: registrare un comando costa una riga in un elenco; la tavola di ciò che è legato si riscrive solo se è cambiato qualcosa.
+  `coda.rs`: un filo esegue gli elenchi in ordine, e intanto l'app prosegue. Recinti, semafori ed eventi sono numeri e una campana sola.
+- `schermo.rs`: la finestra. Il filo della coda copia ogni fotogramma, da blocchi a righe, in una memoria che il sistema delle finestre legge: X11
+  (in comune, se sta sullo stesso computer) o Wayland (`wl_shm`). Appena copiata, l'immagine è di nuovo dell'app. Le librerie delle finestre si
+  cercano mentre si gira: chi calcola soltanto non le ha. A ritmo di schermo: Wayland dice quando, con X11 sono 60 al secondo.
+- `lavoro.rs`: il processore come una scheda qualsiasi (`hal::Gpu`), coi programmi compilati e divisi fra tutti i core. Una scheda vera prenderà il suo posto.
+
+Si prova con `hvk/prove/vkapi.sh` (ogni famiglia di funzioni, risposte uguali a quelle di Mesa), `ICD=manifesto.json hvk/prove/gara.py` (i programmi a
+caso, passando dalla libreria), `hvk/prove/immagini.py` (immagini a caso: caricate, copiate, pulite, ingrandite, lette e scritte) e
+`hvk/prove/disegni.py` (disegni a caso: programmi, vertici, mescolanze, profondità, tagli, disegni letti dalla memoria). `vulkan.py` è Vulkan
+da Python, fatto al volo dal registro: per una prova nuova bastano poche righe.
+
+`hvk/prove/cubo.sh` ferma `vkcube` allo stesso fotogramma con le due librerie e confronta le fotografie: ne cambiano al massimo 10 pixel su 250.000.
+
+I disegni non si confrontano bit per bit: dove un colore cambia in fretta conta dove cade il centro del pixel, e un pixel sul bordo può andare di
+qua o di là. Di 2.000 disegni, 31 milioni di pixel, ne sono diversi 168. Sui bordi, contro i conti esatti, sbaglia più Mesa di noi.
+
 Che cosa vogliono gli altri: DXVK 3 chiede Vulkan 1.4 con una decina di estensioni, DXVK 1.10 si ferma a 1.1. Zink per OpenGL 2.1 si accontenta di
 Vulkan 1.0 con una ventina di estensioni; per 3.2 servono gli stadi geometrici, per 4.0 la tassellazione. DaVinci Resolve 20 per Linux vuole OpenCL
 1.2 (o CUDA) e dichiara come minimo una scheda dedicata con 4 GB.
@@ -112,8 +177,9 @@ Oggi il 3D delle app Linux lo fa Mesa sul processore (llvmpipe, lavapipe): lento
 ## 4. Passi
 
 1. Il disegno 3D nella nostra lingua, provato sul processore e sulle schede finte. **Fatto** (`h3d/`), a parte ciò che manca qui sopra.
-2. Il traduttore da SPIR-V, provato con programmi veri compilati da glslang e confrontati con lavapipe.
-3. Vulkan 1.0 per le app Linux: prima il cubo di prova (`vkcube`), poi Zink con le app OpenGL.
+2. Il traduttore da SPIR-V, confrontato con lavapipe. **Fatto** (`hvk/`): calcoli, immagini, vertici e pixel.
+3. Vulkan 1.0 per le app Linux. Calcoli, immagini, disegni e finestra: **fatti** (`hvk/icd/`), il cubo di prova gira. Poi ciò che manca al 3D, e
+   Zink con le app OpenGL.
 4. Il dispositivo nel sistema, e la stessa strada sulle schede vere.
 5. Vulkan 1.1 e poi 1.3-1.4: DXVK, giochi Windows.
 

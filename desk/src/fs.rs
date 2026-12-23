@@ -153,7 +153,18 @@ pub struct Fs {
     pub sola_lettura: bool,
     /// Messa dall'installer (`pacchetti::installa`), che ha già chiesto a un amministratore.
     pub approvata: Option<Id>,
+    /// Volumi rimovibili montati in sola lettura (`mount`): cartelle sotto `/Volumes`.
+    volumes: Vec<Id>,
+    /// File il cui contenuto è ancora sul volume, con il numero da dare a `fetch`.
+    remote: BTreeMap<Id, u64>,
+    /// Legge dal volume il contenuto di un file (lo mette il kernel).
+    pub fetch: Option<fn(u64) -> Result<Vec<u8>, &'static str>>,
+    /// Copie già fatte in Download dei file del volume: (file, copia).
+    copies: BTreeMap<Id, Id>,
 }
+
+/// Errore di chi prova a scrivere su un volume rimovibile.
+pub const READ_ONLY: &str = "Il volume è in sola lettura";
 
 /// Formatta una dimensione in byte ("1,2 MB").
 pub fn human_size(n: u64) -> String {
@@ -240,7 +251,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), volumes: Vec::new(), remote: BTreeMap::new(), fetch: None, copies: BTreeMap::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -371,6 +382,65 @@ impl Fs {
     pub fn add(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
         // Un brano che arriva a byte (scaricato, estratto da un archivio) è subito un brano.
         let kind = if let Kind::Office(b) = kind { crate::suono::riconosci(name, b) } else { kind };
+        let parent = self.writable(parent);
+        self.add_raw(parent, name, kind, size, mtime)
+    }
+
+    /// Dove finisce ciò che si crea in `dir`: su un volume in sola lettura niente può nascere,
+    /// quindi va sulla scrivania.
+    fn writable(&self, dir: Id) -> Id {
+        if self.read_only(dir) { self.desktop } else { dir }
+    }
+
+    /// Monta un volume rimovibile: una cartella sotto `/Volumes`, da riempire con `add_remote`.
+    /// L'etichetta viene dal supporto e si ripulisce; se il nome è preso, ne ha uno libero.
+    pub fn mount(&mut self, label: &str, now: u32) -> Id {
+        let dir = self.lookup(ROOT, "Volumes").unwrap_or_else(|| self.add_raw(ROOT, "Volumes", Kind::Folder, 0, now));
+        let name = self.free_name(dir, &clean_name(label));
+        let v = self.add_raw(dir, &name, Kind::Folder, 0, now);
+        self.volumes.push(v);
+        v
+    }
+
+    /// Volumi rimovibili montati.
+    pub fn mounted(&self) -> &[Id] {
+        &self.volumes
+    }
+
+    /// `id` sta su un volume in sola lettura (o è il volume).
+    pub fn read_only(&self, id: Id) -> bool {
+        self.volumes.iter().any(|&v| self.is_within(id, v))
+    }
+
+    /// Voce di un volume: cartella, o file (`handle`) che si legge solo quando serve. Il nome viene
+    /// dal supporto: niente barre, caratteri di controllo o nomi come "..".
+    pub fn add_remote(&mut self, parent: Id, name: &str, handle: Option<u64>, size: u64, mtime: u32) -> Id {
+        let id = self.add_raw(parent, &clean_name(name), if handle.is_some() { Kind::Doc } else { Kind::Folder }, size, mtime);
+        if let Some(h) = handle {
+            self.remote.insert(id, h);
+        }
+        id
+    }
+
+    /// Il contenuto di `id` è ancora sul volume.
+    pub fn is_remote(&self, id: Id) -> bool {
+        self.remote.contains_key(&id)
+    }
+
+    /// Copia di un file del volume su cui le app possono lavorare: in Download, una per file.
+    pub fn local(&mut self, id: Id, now: u32) -> Result<Id, &'static str> {
+        if !self.is_remote(id) {
+            return Ok(id);
+        }
+        if let Some(&c) = self.copies.get(&id).filter(|&&c| self.exists(c) && self.node(c).parent != self.trash) {
+            return Ok(c);
+        }
+        let c = self.copy_to(id, self.downloads, now)?;
+        self.copies.insert(id, c);
+        Ok(c)
+    }
+
+    fn add_raw(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
         self.nodes.push(Some(Node { name: name.into(), kind, parent, size, mtime, tags: 0, rating: 0, note: String::new(), fav: false, from: None }));
         self.gen += 1;
         self.nodes.len() - 1
@@ -561,6 +631,8 @@ impl Fs {
             Some(SIGILLATA)
         } else if id == ROOT || self.glyph(id).is_some() {
             Some("Cartella di sistema")
+        } else if self.read_only(id) {
+            Some(READ_ONLY)
         } else if n.parent == self.apps && matches!(n.kind, Kind::App(_)) {
             Some("Fa parte di HaikuOS: non si toglie")
         } else if self.sola_lettura && (n.parent == self.apps || crate::pacchetti::di(self, id).is_some()) {
@@ -651,6 +723,7 @@ impl Fs {
     }
 
     pub fn mkdir(&mut self, dir: Id, base: &str, now: u32) -> Id {
+        let dir = self.writable(dir);
         let n = self.free_name(dir, base);
         self.add(dir, &n, Kind::Folder, 0, now)
     }
@@ -726,6 +799,9 @@ impl Fs {
         self.recents.retain(|&r| r != id);
         self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
+        self.volumes.retain(|&v| v != id);
+        self.remote.remove(&id);
+        self.copies.retain(|&a, &mut b| a != id && b != id);
         self.gen += 1;
     }
 
@@ -736,6 +812,9 @@ impl Fs {
     pub fn move_to(&mut self, id: Id, dir: Id) -> Result<(), &'static str> {
         if id == ROOT || self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
+        }
+        if self.read_only(dir) {
+            return Err(READ_ONLY);
         }
         if let Some(e) = self.bloccato(id) {
             return Err(e);
@@ -763,6 +842,9 @@ impl Fs {
         if self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
+        if self.read_only(dir) {
+            return Err(READ_ONLY);
+        }
         if dir == self.apps && self.sola_lettura {
             return Err("Serve un amministratore");
         }
@@ -779,6 +861,11 @@ impl Fs {
             _ => {}
         }
         let n = self.free_name(dir, &src.name);
+        if let Some(&h) = self.remote.get(&id) {
+            // Il contenuto arriva ora dal volume.
+            let data = self.fetch.ok_or("Il volume non si legge")?(h)?;
+            return Ok(crate::importa::add_file(self, dir, &n, data, src.mtime));
+        }
         let new = self.add(dir, &n, src.kind, src.size, now);
         let n = self.node_mut(new);
         (n.tags, n.rating, n.note) = (src.tags, src.rating, src.note);
@@ -937,6 +1024,12 @@ impl Fs {
     pub fn tagged(&self, tag: usize) -> Vec<Id> {
         self.nodes.iter().enumerate().filter(|(i, n)| n.as_ref().map_or(false, |n| n.tags & (1 << tag) != 0) && !self.is_within(*i, self.trash)).map(|(i, _)| i).collect()
     }
+}
+
+/// Nome che viene da un supporto: niente barre, caratteri di controllo o nomi fatti di punti.
+fn clean_name(s: &str) -> String {
+    let n: String = s.chars().map(|c| if c == '/' || c.is_control() { '_' } else { c }).collect();
+    if n.trim_matches(|c: char| c == '.' || c.is_whitespace()).is_empty() { "_".into() } else { n }
 }
 
 pub fn lower(s: &str) -> String {

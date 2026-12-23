@@ -54,7 +54,7 @@ pub fn can_play(t: &str) -> &'static str {
     if kind.trim().is_empty() || !KINDS.contains(&alloc::format!(" {} ", kind.trim())) {
         return "";
     }
-    const CODECS: &[&str] = &["avc1", "avc3", "hvc1", "hev1", "vp8", "vp08", "vp9", "vp09", "av01", "mp4a.40", "mp4a.67", "mp4a.69", "mp4a.6b", "mp3", "opus", "vorbis", "flac", "1"];
+    const CODECS: &[&str] = &["avc1", "avc3", "hvc1", "hev1", "vp8", "vp08", "vp9", "vp09", "av01", "mp4a.40", "mp4a.67", "mp4a.69", "mp4a.6b", "ac-3", "ec-3", "mp3", "opus", "vorbis", "flac", "1"];
     match rest.split_once("codecs") {
         None => "maybe",
         Some((_, c)) if c.trim_matches([' ', '=', '"', '\'']).split(',').all(|c| CODECS.iter().any(|k| c.trim().starts_with(k))) => "probably",

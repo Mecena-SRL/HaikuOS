@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Wi-Fi (AR9271) e Bluetooth USB finti in QEMU, sullo stesso controller di tastiera e hub: avvio insieme,
 # scansione, reti aperta, WPA2 e WPA3 con 2 MB da ognuna (mentre le chiavi si rinnovano), caduta decisa dall'AP,
-# stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Vuole il pacchetto Python `cryptography`.
+# stacco durante una scansione, riattacco: la rete torna da sola; poi un secondo avvio, che la ritrova. Intanto il
+# Bluetooth trova e abbina una tastiera e un mouse LE, che tornano da soli dopo spento, stacco e riavvio. Vuole il pacchetto Python `cryptography`.
 # Compila con le feature `radio-test,usb-test`: poi serve build.sh per tornare all'immagine normale.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 KERNEL_FEATURES=radio-test,usb-test bash scripts/build.sh >/dev/null 2>&1 || { echo "FALLITO build"; exit 1; }
 L=build/usb-radio.log; W=build/usb-wifi.log; B=build/usb-bt.log
 D=build/usb-radio-disk.img
-rm -f $L $W $B $D build/uw-*.sock
+rm -f $L $W $B $D build/uw-*.sock build/uw-chiavi.json
 truncate -s 64M $D
 python3 - <<'EOF2' &
 import http.server
@@ -25,7 +26,7 @@ trap 'kill $web $wifi $bt $vm 2>/dev/null' EXIT
 accendi() { # registri di seriale, Wi-Fi e Bluetooth
 rm -f build/uw-*.sock
 python3 scripts/usb-radio-finta.py build/uw-w.sock wifi ../firmware/ath9k_htc/htc_9271-1.4.0.fw 7301 7302 >$2 2>&1 & wifi=$!
-python3 scripts/usb-radio-finta.py build/uw-b.sock bt >$3 2>&1 & bt=$!
+python3 scripts/usb-radio-finta.py build/uw-b.sock bt $1 build/uw-chiavi.json >$3 2>&1 & bt=$!
 for _ in $(seq 50); do [ -S build/uw-w.sock ] && [ -S build/uw-b.sock ] && break; sleep 0.1; done
 timeout 280 qemu-system-x86_64 -smp ${SMP:-2} -m 512M -display none -device VGA,vgamem_mb=16 -no-reboot -snapshot \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -drive file=$D,format=raw,if=ide,index=1,media=disk,snapshot=off -serial file:$1 \
@@ -79,18 +80,30 @@ c "spento per 5 s, ritorni 0" "Wi-Fi spento: non ci riprova da solo"
 c "Studio salutata" "Wi-Fi spento: saluta l'access point" $W
 aspetta "scrivania ferma al più [0-9]{1,2} ms" 1 5; esito $? "la radio non ferma mai la scrivania per un decimo di secondo"
 aspetta "wifi: rete salvata" 1 5; esito $? "Wi-Fi: rete ricordata sul disco"
+c "prova trovati: Tastiera finta \(Tastiera\), Mouse finto \(Mouse\), Cuffie \(Non ancora supportato\)" "Bluetooth: ricerca, LE e classici"
+c "prova abbinato: Tastiera finta" "Bluetooth: tastiera abbinata scrivendo il numero"
+c "prova abbinato: Mouse finto" "Bluetooth: mouse abbinato (modo vecchio)"
+c "tastiera: rapporto \[00, 00, 05, 00\]" "Bluetooth: un tasto arriva"
+c "mouse: rapporto \[00, 7f, fd, 00\]" "Bluetooth: il mouse si muove"
+c "prova collegati: Tastiera finta Tastiera Some\(77\), Mouse finto Mouse Some\(55\)" "Bluetooth: batterie"
+c "prova da spento: 0 collegati" "Bluetooth spento: nessun collegamento"
+c "zitta per [2-9]" "Bluetooth spento: la radio tace" $B
+c "prova riacceso" "Bluetooth riacceso: tornano da soli"
+c "bluetooth: dispositivi salvati" "Bluetooth: abbinati salvati"
 kill -USR1 $bt; sleep 0.3
 aspetta "staccato un dispositivo" 2 15; esito $? "Bluetooth staccato"
 kill -USR1 $bt
 aspetta "bluetooth: a0:02" 2 15; esito $? "Bluetooth riattaccato: acceso"
+aspetta "prova dopo lo stacco: tornati" 1 15; esito $? "Bluetooth riattaccato: tornano da soli"
 kill $vm $wifi $bt; wait $vm $wifi $bt 2>/dev/null
 L2=build/usb-radio-2.log; rm -f $L2; accendi $L2 build/usb-wifi-2.log build/usb-bt-2.log
 P=$L; L=$L2
 aspetta "prova wifi dopo il riavvio: $MB" 1 90; esito $? "Wi-Fi: dopo il riavvio la rete torna da sola"
+aspetta "prova dopo il riavvio: tornati" 1 30; esito $? "Bluetooth: dopo il riavvio tornano da soli"
 kill $vm; wait $vm 2>/dev/null
 grep -aE "wifi" $L2; if grep -qaE "PANIC|ECCEZIONE" $L2; then echo "FALLITO eccezione al secondo avvio"; fail=1; fi
 L=$P
-grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 3 $B; grep -v terminating build/usb-radio-qemu.log | head -5
+grep -aE "wifi|\[bt\]|bluetooth|\[usb\] (stacc|porta)|hub USB" $L; tail -n 40 $W; tail -n 12 $B; grep -v terminating build/usb-radio-qemu.log | head -5
 if grep -qaE "PANIC|ECCEZIONE" $L; then echo "FALLITO eccezione"; fail=1; fi
-if grep -qE "SBAGLIATO|Traceback" $W $B; then echo "FALLITO radio finta"; fail=1; fi
+if grep -qE "SBAGLIATO|Traceback" $W $B build/usb-*-2.log; then echo "FALLITO radio finta"; fail=1; fi
 exit $fail

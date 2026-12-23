@@ -1046,6 +1046,10 @@ fn suoni_scrivi(at: u64, data: &[u8]) -> bool {
             i => i?,
         };
         if at == 0 {
+            // La raccolta di una versione vecchia non la legge più nessuno.
+            for e in p.readdir(s.fs, "/Library/Audio")?.iter().filter(|e| e.name.starts_with("strumenti-") && e.name != suoni::NOME) {
+                p.unlink(s.fs, &format!("/Library/Audio/{}", e.name))?;
+            }
             p.truncate(s.fs, ino, 0)?;
         }
         if p.stat(s.fs, ino)?.size != at {
