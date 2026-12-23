@@ -426,6 +426,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
             crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
+            if let Some(v) = crate::system::files() {
+                d.fs.sistema(&v);
+            }
             setup_save();
             // Disegni nuovi (sfondo, miniature): la cache su disco si aggiorna, al massimo ogni 5 s.
             if d.cache_gen() != saved && timer::now_us() > last_save + 5_000_000 {

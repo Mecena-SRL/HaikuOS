@@ -18,6 +18,7 @@ pub mod blake3;
 pub mod btree;
 pub mod chacha;
 pub mod crypto;
+pub mod defrag;
 pub mod dev;
 pub mod enc;
 pub mod fs;
@@ -35,6 +36,7 @@ pub mod fold;
 mod fold_gen;
 
 pub use dev::{BlockDevice, MemDev, Shared, BS};
+pub use defrag::Defrag;
 pub use fs::*;
 pub use io::{Red, Tier};
 
