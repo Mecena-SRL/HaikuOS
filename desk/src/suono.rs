@@ -73,7 +73,7 @@ pub(crate) fn apri(c: Cosa) -> Option<Box<dyn Voce>> {
 /// Un file che dal nome e dai byte è un brano diventa `Kind::Audio`, coi suoi titoli.
 pub fn riconosci(nome: &str, b: Vec<u8>) -> Kind {
     let e = crate::app::estensione(nome);
-    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
+    if !["mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "m4b", "aac", "mka", "ac3", "eac3", "ec3", "aif", "aiff", "aifc", "mid", "midi"].contains(&e.as_str()) {
         return Kind::Office(b);
     }
     let (ms, t) = if b.starts_with(b"MThd") {
