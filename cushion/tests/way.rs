@@ -115,7 +115,7 @@ fn prova() {
             "t" => v[1..].join(" ").chars().for_each(|c| [true, false].into_iter().for_each(|down| s.screen.send(id, Event::Key { code: c.to_ascii_uppercase() as u8, char: c as u32, down, mods: 0 }))),
             "p" => {}
             "q" => {
-                println!("{}\n--- errori\n{}\n--- stato aperto in {} ms, mancanti: {}", String::from_utf8_lossy(&s.out), String::from_utf8_lossy(&s.err), t0.elapsed().as_millis(), s.missing());
+                println!("{}\n--- errori\n{}\n--- stato aperto in {} ms, mancanti: {}", String::from_utf8_lossy(&s.term.out), String::from_utf8_lossy(&s.err), t0.elapsed().as_millis(), s.missing());
                 std::process::exit(0)
             }
             "o" => s.screen.send(id, Event::Focus(x != 0)),

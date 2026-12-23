@@ -281,7 +281,7 @@ impl Installer {
         let mut y = r.y + 32 + k;
         let titolo = match &scheda {
             Some(s) => s.nome.clone(),
-            None if self.step == Step::Cerca => tr("Un programma per Linux o Windows").into(),
+            None if self.step == Step::Cerca => tr("Un programma per Linux, Windows o Mac").into(),
             None => self.file.filter(|&f| cx.fs.exists(f)).map_or(self.nome.text.trim(), |f| &cx.fs.node(f).name).into(),
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
@@ -293,7 +293,7 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub o di un programma per Windows. Diventa un'app in un file solo."), th.text2) + 12;
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub o di un programma per Windows o Mac. Diventa un'app in un file solo."), th.text2) + 12;
                 self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
