@@ -306,8 +306,13 @@ fn conformita() {
     assert_eq!(bad, Err(("frequenza", None)));
 }
 
-/// Una scheda con la spina: `on` dice se è collegata.
-struct Plug(Wired, Arc<AtomicBool>, [Port; 2]);
+/// Una scheda che cambia da accesa: `on` arriva alla sua uscita con l'ultima funzione, che dice se è cambiata.
+struct Plug(Wired, Arc<AtomicBool>, [Port; 2], fn(&mut Port, bool) -> bool);
+
+/// La spina delle cuffie.
+fn spina(p: &mut Port, on: bool) -> bool {
+    core::mem::replace(&mut p.plugged, on) != on
+}
 
 impl Card for Plug {
     fn name(&self) -> &str {
@@ -329,8 +334,7 @@ impl Card for Plug {
         self.0.pos(port)
     }
     fn poll(&mut self) -> bool {
-        let on = self.1.load(Relaxed);
-        core::mem::replace(&mut self.2[0].plugged, on) != on
+        self.3(&mut self.2[0], self.1.load(Relaxed))
     }
 }
 
@@ -343,7 +347,7 @@ fn segue_le_cuffie_e_il_risveglio() {
     let soft = Soft::new(b.now.clone(), 0, 1);
     let mut ports = [soft.ports()[0], soft.ports()[1]];
     (ports[0].kind, ports[0].plugged) = (haudio::hal::Kind::Headphones, false);
-    b.e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on.clone(), ports)));
+    b.e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on.clone(), ports, spina)));
     let c = Config::new(48_000, 2, Fmt::S16);
     let p = Pipe::new(1 << 20);
     p.write(&bytes(Fmt::S16, &vec![1 << 29; 2 * 48_000]));
@@ -373,6 +377,53 @@ fn segue_le_cuffie_e_il_risveglio() {
     assert_eq!(*heard.lock().unwrap(), 0);
 }
 
+/// Un 5.1 dove di canali non ce ne sono abbastanza si riduce; collegate le altre casse, ognuna ha il suo; tolte, si
+/// riduce di nuovo. E un'interfaccia con quattro uscite numerate non è un impianto: suonano le prime due.
+#[test]
+fn casse_collegate_e_uscite_numerate() {
+    let b = Bench::new(0, 1, |_, _| ());
+    let (soft, frame) = (Soft::new(b.now.clone(), 0, 1), Arc::new(Mutex::new(vec![])));
+    let (mut e, f) = (Engine::new(), frame.clone());
+    let mut ports = [soft.ports()[0], soft.ports()[1]];
+    ports[0].ch = 0b10;
+    let on = Arc::new(AtomicBool::new(false));
+    let ear = Box::new(move |x: &[u8]| *f.lock().unwrap() = x.to_vec());
+    let casse = |p: &mut Port, on| {
+        let ch = [0b10, 0b10_0010][on as usize];
+        core::mem::replace(&mut p.ch, ch) != ch
+    };
+    e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on.clone(), ports, casse)));
+    let play = |e: &mut Engine| {
+        let p = Pipe::new(1 << 20);
+        let one: Vec<i32> = [0, 0, 0, 0, 1 << 29, 0].repeat(20_000);
+        p.write(&bytes(Fmt::S16, &one));
+        e.attach(1, To::Out, Config::new(48_000, 6, Fmt::S16), Source::Pipe(p)).unwrap()
+    };
+    // Dietro a sinistra, da solo: le uscite che suonano.
+    let heard = |e: &mut Engine| {
+        for _ in 0..100 {
+            b.now.fetch_add(1000, Relaxed);
+            e.tick(1000);
+        }
+        let x = frame.lock().unwrap();
+        x.chunks_exact(2).map(|s| s != [0, 0]).collect::<Vec<_>>()
+    };
+    let id = play(&mut e);
+    assert_eq!(heard(&mut e), [true, false]);
+    for (v, want) in [(true, &[false, false, false, false, true, false][..]), (false, &[true, false])] {
+        on.store(v, Relaxed);
+        assert!(e.rest());
+        assert_eq!(heard(&mut e), want);
+    }
+    e.detach(id);
+    let (soft, f) = (Soft::new(b.now.clone(), 0, 1), frame.clone());
+    (ports[0].ch, ports[0].loose, ports[0].kind) = (0b1000, true, haudio::hal::Kind::Usb);
+    let ear = Box::new(move |x: &[u8]| if x.len() == 8 { *f.lock().unwrap() = x.to_vec() });
+    e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on, ports, |_, _| false)));
+    play(&mut e);
+    assert_eq!(heard(&mut e), [true, false, false, false]);
+}
+
 /// Dal microfono agli altoparlanti dello stesso computer non si ascolta: fischierebbe. Con le cuffie sì, da sé.
 #[test]
 fn senza_cuffie_non_fischia() {
@@ -392,10 +443,10 @@ fn senza_cuffie_non_fischia() {
     };
     let (laptop, phones) = (wire(&b, true), wire(&b, true));
     b.e = Engine::new();
-    b.e.add_card(Box::new(Plug(laptop, Arc::new(AtomicBool::new(true)), kinds([Speaker, Mic]))));
+    b.e.add_card(Box::new(Plug(laptop, Arc::new(AtomicBool::new(true)), kinds([Speaker, Mic]), spina)));
     let mut p = kinds([Headphones, Mic]);
     (p[0].plugged, p[1].plugged) = (false, false);
-    b.e.add_card(Box::new(Plug(phones, on.clone(), p)));
+    b.e.add_card(Box::new(Plug(phones, on.clone(), p, spina)));
     let id = b.e.monitor(1, To::In, To::Out, HIFI, Box::new(Thru)).unwrap();
     (0..500).for_each(|_| b.tick(1000));
     assert!(b.e.howls(id) && b.heard(Fmt::S32).iter().all(|x| *x == 0));
