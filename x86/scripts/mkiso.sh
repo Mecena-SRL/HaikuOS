@@ -71,6 +71,10 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
 cp build/nvfw.tar build/iso/boot/
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/nvfw.tar build/esp/boot/
+# Microcodice delle CPU (docs/microcode.md): file dei produttori con la loro licenza, modulo GRUB "ucod".
+# Sta anche nel disco installato e negli aggiornamenti, che copiano boot/.
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/esp/boot/ucode.tar -C ../firmware --exclude='*.md' microcode
 # Firma del volume sigillato (docs/kintsugi.md), con la chiave degli aggiornamenti; senza la frase il disco
 # installato non ha il volume.
 if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
@@ -87,7 +91,10 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+    -cf - -C build/esp BIOS EFI boot | gzip -9n > build/iso/boot/inst.tgz
+# Oltre IN_MAX (loader.asm) il loader lo salterebbe e la chiavetta non saprebbe installare: meglio fermarsi qui.
+[ "$(stat -c %s build/iso/boot/inst.tgz)" -le $((0x1c00000)) ] || { echo "inst.tgz troppo grande per il loader"; exit 1; }
+cp build/esp/boot/ucode.tar build/iso/boot/
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \

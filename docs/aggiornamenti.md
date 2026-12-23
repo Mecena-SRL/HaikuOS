@@ -55,7 +55,7 @@ riuscito: la build N non è partita, sei sulla build M».
    `haiku-update v1 / build / sha256`, `updfetch::signed_message`). Chiave pubblica fissata nel
    kernel a compilazione (`HAIKU_RELEASE_PUBKEY`); senza chiave nessun aggiornamento è accettato.
 2. Build ≤ quella in uso: rifiutata (niente ritorno forzato a versioni vecchie con difetti noti).
-3. `slot.tar` (ustar dei file dello slot): SHA-256 uguale al manifest **prima** di scrivere il disco.
+3. `slot.tar` (ustar dei file dello slot, meno il microcodice, che passa dallo slot avviato; al massimo 32 MB): SHA-256 uguale al manifest **prima** di scrivere il disco.
 4. Con Secure Boot (ISO e, in futuro, disco installato) GRUB controlla ancora la firma GPG di ogni
    file: `slot.tar` porta anche i `.sig`, firmati con la chiave ricavata dalla frase segreta (secure-boot.md). Coerente con [secure-boot.md](secure-boot.md) e con
    [firmware-sandbox.md](firmware-sandbox.md): il firmware chiuso resta nel suo modulo, firmato come il resto.
@@ -95,6 +95,7 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 ## 8. Altre forme
 
 - **Live USB/ISO**: non si aggiorna (si rifà la chiavetta); Impostazioni lo dice.
+- **Disco installato e firmato prima del 23/12/2026**: GRUB rifiutava `grubenv`, che non ha firma, e avviava sempre lo slot A. Ora `grub.cfg` lo legge con `--skip-sig`, ma quel file sta nella partizione EFI, che gli aggiornamenti non toccano: serve reinstallare.
 - **Disco installato col vecchio schema** (solo EFI): niente slot; serve reinstallare. Messaggio chiaro.
 - **Telefoni (Nexus 7, Raspberry)**: stesso schema con due partizioni `boot_a/boot_b` dove il
   bootloader lo permette (Android A/B) o con U-Boot `bootcount`. Dopo il PC.
